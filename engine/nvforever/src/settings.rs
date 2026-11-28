@@ -3750,13 +3750,6 @@ mod tree_distance_tests {
     use clap::Parser;
     use nvf_play::settings::Settings;
 
-    #[test]
-    fn flashlight_tops_match_the_guards_bounds() {
-        assert_eq!(FLASHLIGHT_RANGE_MAX, nvf_coop::guard::LIGHT_RANGE_MAX);
-        assert_eq!(FLASHLIGHT_BRIGHTNESS_MAX, nvf_coop::guard::LIGHT_BRIGHTNESS_MAX);
-        assert_eq!(FLASHLIGHT_HALF_ANGLE_MAX, nvf_coop::guard::LIGHT_HALF_ANGLE_MAX);
-    }
-
     /// #3016: the Tree distance row is a slider of the distant LOD's far limit in steps of
     /// 0.02 (2,500 units at the defaults), starting at `--tree-distance`'s 40,000 on a step,
     /// shown in units; its note keeps to the budget.
@@ -3842,6 +3835,14 @@ mod flashlight_tests {
         app.insert_resource(FlashlightLook::default());
         register_flashlight(&mut app);
         app
+    }
+
+    /// The rows' tops are the co-op host's bounds on a guest's look (nvf-coop guard.rs).
+    #[test]
+    fn flashlight_tops_match_the_guards_bounds() {
+        assert_eq!(FLASHLIGHT_RANGE_MAX, nvf_coop::guard::LIGHT_RANGE_MAX);
+        assert_eq!(FLASHLIGHT_BRIGHTNESS_MAX, nvf_coop::guard::LIGHT_BRIGHTNESS_MAX);
+        assert_eq!(FLASHLIGHT_HALF_ANGLE_MAX, nvf_coop::guard::LIGHT_HALF_ANGLE_MAX);
     }
 
     /// Every Flashlight slider's value comes back unchanged from the INI's three places (as

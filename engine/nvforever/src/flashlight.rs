@@ -549,7 +549,10 @@ fn sync(mut commands: Commands, mut flashlight: ResMut<Flashlight>, mut runtime:
 
 /// Another co-op player's flashlight, player `id`'s, as their rows make it ([`LightLook`]),
 /// at `place` ([`placement`] from their puppet's eye). `coop.rs` makes it again when the
-/// look changes ([`PeerFlashlight`]).
+/// look changes ([`PeerFlashlight`]). It keeps Bevy's default `affects_lightmapped_mesh_diffuse`
+/// (true), not the own flashlight's mark ([`made`]): the first-person shapes' shader dims only
+/// this player's own light on their arms and weapon (`nvf_is_flashlight`), so another player's
+/// beam lights them at full strength [design].
 pub(crate) fn peer_light(commands: &mut Commands, id: u8, look: LightLook, place: Transform) -> Entity {
     let beam = FlashlightLook::from_wire(&look).beam([0; 3]);
     info!(
@@ -567,8 +570,8 @@ pub(crate) fn peer_light(commands: &mut Commands, id: u8, look: LightLook, place
     let color = crate::lights::display_color(beam.colour);
     let intensity = crate::lights::lumens(beam.brightness, crate::sky::light_unit());
     match made(&beam, color, intensity) {
-        Made::Spot(l) => e.insert(SpotLight { shadow_map_near_z: REMOTE_NEAR, ..l }),
-        Made::Point(l) => e.insert(PointLight { shadow_map_near_z: REMOTE_NEAR, ..l }),
+        Made::Spot(l) => e.insert(SpotLight { shadow_map_near_z: REMOTE_NEAR, affects_lightmapped_mesh_diffuse: true, ..l }),
+        Made::Point(l) => e.insert(PointLight { shadow_map_near_z: REMOTE_NEAR, affects_lightmapped_mesh_diffuse: true, ..l }),
     };
     e.id()
 }
@@ -724,6 +727,7 @@ mod tests {
         app.world_mut().flush();
         let p = app.world().entity(e).get::<PointLight>().expect("a point light");
         assert_eq!((p.range, p.shadow_maps_enabled, p.shadow_map_near_z), (1400.0, false, REMOTE_NEAR));
+        assert!(p.affects_lightmapped_mesh_diffuse, "a point light without the own flashlight's mark");
         assert_eq!(app.world().entity(e).get::<PeerFlashlight>(), Some(&PeerFlashlight(1, look)));
         assert!(app.world().entity(e).get::<PlayerFlashlight>().is_none(), "not the player's own light");
         // A spot keeps its shadows on, from the same near plane.
@@ -732,8 +736,9 @@ mod tests {
         let s = app.world().entity(spot).get::<SpotLight>().expect("a spot light");
         assert!(s.shadow_maps_enabled && s.shadow_map_near_z == REMOTE_NEAR);
         assert!(app.world().entity(spot).get::<PointLight>().is_none());
-        // It carries the flashlight's mark, as the player's own does.
-        assert!(!s.affects_lightmapped_mesh_diffuse);
+        // Neither carries the own flashlight's mark: Bevy's default, so another player's beam
+        // lights this player's first-person arms and weapon in full.
+        assert!(s.affects_lightmapped_mesh_diffuse);
         // A changed look differs, which is how coop.rs knows to make it again.
         assert_ne!(PeerFlashlight(1, look), PeerFlashlight(1, LightLook { range: 1500.0, ..look }));
     }
