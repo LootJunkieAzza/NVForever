@@ -351,6 +351,9 @@ kill 100 % and a torso kill 100 %: the torso part was the error.
   `nvf_play::combat::dismember_check` waits until that limb's condition reaches `<= 0`
   so stray bullets or extra shotgun pellets do not immediately roll dismemberment on intact
   corpse limbs, while live killing blows and limb-less corpse blasts stay unchanged [design].
+  Corpse limb wear goes only to the dismemberment check. It does not queue a live cripple
+  notice, a disarm or a player flinch. The wear/depletion policy awaits owner approval or a controlled
+  original-game comparison of low-damage hits on intact and already-crippled corpse limbs.
 
 The hit must land on a body part: a projectile's or the player's blow's; since 2026-10-25 a
 blast's, the part the line from the blast's centre to the actor first meets, and an NPC's
