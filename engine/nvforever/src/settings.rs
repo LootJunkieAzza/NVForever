@@ -414,11 +414,11 @@ const FLASHLIGHT_CUSTOM: &str = "Custom";
 /// spelling [documented: FalloutNV.esm's loading screen text, "Pip-Boy light"].
 const FLASHLIGHT_PIPBOY: &str = "Pip-Boy";
 /// The Flashlight range slider's reach at its top, game units (about 115 m).
-const FLASHLIGHT_RANGE_MAX: f32 = 8000.0;
+const FLASHLIGHT_RANGE_MAX: f32 = nvf_coop::guard::LIGHT_RANGE_MAX;
 /// The Flashlight brightness slider's brightness at its top: four times the default.
 const FLASHLIGHT_BRIGHTNESS_MAX: f32 = 4.0 * crate::flashlight::BRIGHTNESS;
 /// The Beam width slider's half-angle at its top, degrees (a cone 160 degrees across).
-const FLASHLIGHT_HALF_ANGLE_MAX: f32 = 80.0;
+const FLASHLIGHT_HALF_ANGLE_MAX: f32 = nvf_coop::guard::LIGHT_HALF_ANGLE_MAX;
 
 fn flashlight_look(w: &World) -> FlashlightLook {
     w.get_resource::<FlashlightLook>().copied().unwrap_or_default()
@@ -1375,7 +1375,7 @@ fn register_graphics(app: &mut App) {
         Setting { key: CLOUDS_KEY, group: GROUP_GRAPHICS, label: "Volumetric clouds (experimental)", note: CLOUDS_NOTE, switches: "--graphics-only", get: |_| false, set: |_, _| {}, slider: None },
         ChoiceList { names: |_| CLOUD_CHOICES.iter().map(|c| (*c).to_string()).collect(), chosen: clouds_chosen, pick: take_clouds, save: clouds_chosen, load: take_clouds, ask_keep: false },
     );
-    let switches: [Switch; 26] = [
+    let switches: [Switch; 27] = [
         (
             "fine-shadows",
             "Longer sun shadows",
@@ -1555,6 +1555,14 @@ fn register_graphics(app: &mut App) {
             |w, on| w.resource_mut::<Graphics>().physical_pbr = on,
         ),
         (
+            "subsurface-scattering",
+            "Subsurface scattering (experimental)",
+            SSS_NOTE,
+            "--graphics-only",
+            |w| w.resource::<Graphics>().subsurface_scattering,
+            |w, on| w.resource_mut::<Graphics>().subsurface_scattering = on,
+        ),
+        (
             "distant-lights",
             "Distant lights (experimental)",
             "On: at night, lamps in the places beyond the loaded area show as small glows, so towns can be seen from afar. They light nothing. Not in the original.",
@@ -1701,7 +1709,7 @@ pub(crate) fn authored_after_ini(command_line: bool, given: Option<&nvf_play::se
 }
 
 /// The Physical lighting row's note (graphics-enhanced.md §3.25).
-const PHYSICAL_PBR_NOTE: &str = "On: light, sky, fog and exposure follow physical rules instead of the original's display values. Still being tuned. Takes effect at the next start. Not in the original.";
+const PHYSICAL_PBR_NOTE: &str = "On: light, sky, fog and exposure follow physical rules instead of the original's display values. Takes effect at the next start. Not in the original.";
 
 /// The run's Physical PBR lighting state, decided before the first shader hook and material
 /// by [`authored_after_ini`]'s rule: the command line's (`--graphics-only physical-pbr`),
@@ -1713,6 +1721,21 @@ pub(crate) fn physical_pbr_after_ini(command_line: bool, given: Option<&nvf_play
     }
     let Some(given) = given else { return command_line };
     let stored = stored_at_start("physical-pbr").and_then(|v| nvf_play::settings::parse_switch(&v));
+    nvf_play::settings::switch_after_ini(command_line, stored, given, "--graphics-only")
+}
+
+/// The Subsurface scattering row's note (graphics-enhanced.md §3.26).
+const SSS_NOTE: &str = "On: light passes softly through skin; eyes get a wet cornea, hair a strand sheen, outfits a leather, cloth or metal look. Needs Physical lighting. Takes effect at the next start. Not in the original.";
+
+/// The run's Subsurface scattering state, decided before the first shader hook and material
+/// by [`physical_pbr_after_ini`]'s rule (`NVF_SSS=1`/`0` overrides in a build with the
+/// developer aids). nvf_assets `authored::sss_enabled` is off without Physical PBR.
+pub(crate) fn sss_after_ini(command_line: bool, given: Option<&nvf_play::settings::GivenSwitches>) -> bool {
+    if let Some(v) = crate::dev_aids::var("NVF_SSS") {
+        return v.trim() == "1";
+    }
+    let Some(given) = given else { return command_line };
+    let stored = stored_at_start("subsurface-scattering").and_then(|v| nvf_play::settings::parse_switch(&v));
     nvf_play::settings::switch_after_ini(command_line, stored, given, "--graphics-only")
 }
 
@@ -3423,6 +3446,7 @@ dlss-model=Preset K
             ("aerial-perspective", &["--graphics", "--graphics-only"]),
             ("night-sky-detail", &["--graphics", "--graphics-only"]),
             ("physical-pbr", &["--graphics-only"]),
+            ("subsurface-scattering", &["--graphics-only"]),
             ("distant-lights", &["--graphics", "--graphics-only"]),
             (VOLUMETRIC_LIGHT_KEY, &["--graphics-only"]),
             (VOLUMETRIC_LIGHT_STRENGTH_KEY, &[]),
@@ -3835,6 +3859,14 @@ mod flashlight_tests {
         app.insert_resource(FlashlightLook::default());
         register_flashlight(&mut app);
         app
+    }
+
+    /// The rows' tops are the co-op host's bounds on a guest's look (nvf-coop guard.rs).
+    #[test]
+    fn flashlight_tops_match_the_guards_bounds() {
+        assert_eq!(FLASHLIGHT_RANGE_MAX, nvf_coop::guard::LIGHT_RANGE_MAX);
+        assert_eq!(FLASHLIGHT_BRIGHTNESS_MAX, nvf_coop::guard::LIGHT_BRIGHTNESS_MAX);
+        assert_eq!(FLASHLIGHT_HALF_ANGLE_MAX, nvf_coop::guard::LIGHT_HALF_ANGLE_MAX);
     }
 
     /// Every Flashlight slider's value comes back unchanged from the INI's three places (as
