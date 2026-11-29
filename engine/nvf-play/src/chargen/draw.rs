@@ -231,34 +231,21 @@ impl Ctx<'_> {
         }
     }
 
-    /// The menus' headline over a box `w` wide at `x, y`: a line from the left end to
-    /// `gap.0` and from `gap.1` to the right end (the title between), and a line `corner`
-    /// long fading down from each end; Sharp: [`headline_drawing`].
+    /// The menus' headline over a box `w` wide at `x, y` with Sharp on
+    /// ([`headline_drawing`]): a line from the left end to `gap.0` and from `gap.1` to the
+    /// right end (the title between), and a side `corner` long down from each end. The
+    /// game's font keeps upstream's pieces at the call sites.
     #[allow(clippy::too_many_arguments)]
     pub fn headline(&mut self, p: &mut ChildSpawnerCommands, x: f32, y: f32, w: f32, gap: (f32, f32), corner: f32, color: Color) {
-        if self.sharp() {
-            self.drawing(p, &headline_drawing(w, gap, corner), x, y, color);
-            return;
-        }
-        self.line(p, x, y, gap.0, THICK, color);
-        self.fade(p, x, y, corner, false, color);
-        self.line(p, x + gap.1, y, w - gap.1, THICK, color);
-        self.fade(p, x + w - THICK, y, corner, false, color);
+        self.drawing(p, &headline_drawing(w, gap, corner), x, y, color);
     }
 
-    /// The information boxes' lines at `x, y + ys[k]`: each 3 short of `w` with a line
-    /// `corner` long fading down from the box's right end [documented: the menu files'
-    /// widths]; Sharp: [`corner_lines_drawing`], each line meeting its side.
+    /// The information boxes' lines at `x, y + ys[k]` with Sharp on
+    /// ([`corner_lines_drawing`]), each across `w` and meeting the side `corner` long down
+    /// from its right end. The game's font keeps upstream's pieces at the call sites.
     #[allow(clippy::too_many_arguments)]
     pub fn corner_lines(&mut self, p: &mut ChildSpawnerCommands, x: f32, y: f32, w: f32, ys: &[f32], corner: f32, color: Color) {
-        if self.sharp() {
-            self.drawing(p, &corner_lines_drawing(w, ys, corner), x, y, color);
-            return;
-        }
-        for yy in ys {
-            self.line(p, x, y + yy, w - 3.0, THICK, color);
-            self.fade(p, x + w - THICK, y + yy, corner, false, color);
-        }
+        self.drawing(p, &corner_lines_drawing(w, ys, corner), x, y, color);
     }
 
     /// A list's scroll bar `w` by `h` at `x, y` with its marker (`top`, height from the
@@ -281,13 +268,19 @@ impl Ctx<'_> {
         self.outline(p, x, y, w, h, line);
     }
 
-    /// A rectangle's four sides; Sharp: [`box_drawing`].
+    /// A rectangle's four sides; Sharp: [`box_drawing`]. The game's font keeps upstream's
+    /// four lines.
     pub fn outline(&mut self, p: &mut ChildSpawnerCommands, x: f32, y: f32, w: f32, h: f32, color: Color) {
         if self.sharp() {
             self.drawing(p, &box_drawing(w, h), x, y, color);
             return;
         }
-        outline(p, x, y, w, h, THICK, color);
+        for yy in [y, y + h - THICK] {
+            self.line(p, x, yy, w, THICK, color);
+        }
+        for xx in [x, x + w - THICK] {
+            self.line(p, xx, y + THICK, THICK, h - 2.0 * THICK, color);
+        }
     }
 
     pub fn face(&self, which: Which) -> &Face {

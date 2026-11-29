@@ -94,7 +94,9 @@ pub fn draw(
     (mut kit, mut shown): (Local<crate::interface::Kept<Kit>>, Local<Option<String>>),
 ) {
     let view_w = view_width(window.single().ok());
-    let key = screen.0.as_ref().map(|s| view_key(s, view.is_some(), view_w));
+    // The view's pixels too: the help box's whole-pixel lines and Sharp drawings are made
+    // for them (`crate::lockpick::help`).
+    let key = screen.0.as_ref().map(|s| format!("{}:{:?}", view_key(s, view.is_some(), view_w), crate::interface::view_px()));
     if key == *shown {
         return;
     }

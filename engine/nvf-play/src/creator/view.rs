@@ -50,12 +50,23 @@ pub fn highlight() -> Color {
     amber(128.0).with_alpha(0.25)
 }
 
-// The panel's backing, and the look-round hint's: in both Menu Font looks the boxes' own
-// backing (`crate::vector_menu::backing`, the Box Background row's darkness, sharp edged)
-// [design: owner 2026-11-27, "make sure that all in-game boxes have the same non-blurred
-// background box", "same gray background opacity"]. It was the Pip-Boy screens' picture, a
-// grey vignette in amber, at 0.98 so the text read over a bright room [observed: the first
-// shots at 1280 x 800, at 0.9 a wall of 152 showed through as 58]; the row darkens it.
+/// The dark backing when the game's picture cannot be read (the text must stay readable
+/// over a bright room).
+const PANEL: Color = Color::srgba(0.0, 0.0, 0.0, 0.8);
+/// The panel's backing: the Pip-Boy and terminal screens' picture, a grey vignette, in
+/// amber at the Pip-Boy page's brightness (`crate::pipboy::device_screen`), nearly opaque
+/// so that the text reads over a bright room [design]. Transparency mixes in linear light,
+/// so little of it goes a long way: at 0.9 a wall of 152 showed through as 58 and the wall
+/// could be read behind the text [observed: the first shots at 1280 x 800].
+///
+/// With Sharp on the panel's backing is the boxes' own (`crate::vector_menu`, the Box
+/// Background row's darkness, sharp edged, baked with the frame) and the look-round hints
+/// have none [design: owner 2026-11-27, "make sure that all in-game boxes have the same
+/// non-blurred background box", "box should be only behind the interaction boxes that have
+/// lines around their edges"]; the game's font keeps upstream's picture.
+const BACKING: &str = "interface\\shared\\background\\pipboy.dds";
+const BACKING_BRIGHTNESS: f32 = 120.0;
+const BACKING_ALPHA: f32 = 0.98;
 
 /// The faintest text on the panel, and the line saying what a page is for: a contrast of
 /// about 4 with the text's background over a white wall [design: worked out from the
@@ -293,6 +304,7 @@ struct Pieces {
     arrow_left: Option<Picture>,
     arrow_right: Option<Picture>,
     square: Option<Picture>,
+    backing: Option<Picture>,
 }
 
 pub struct Kit {
@@ -312,6 +324,7 @@ impl Kit {
             arrow_left: piece("arrow_left.dds"),
             arrow_right: piece("arrow_right.dds"),
             square: piece("square_filled.dds"),
+            backing: piece(BACKING),
         };
         Kit { head, body, pieces }
     }
@@ -345,20 +358,12 @@ pub fn text(p: &mut ChildSpawnerCommands, face: &Face, s: &str, x: f32, top: f32
     // The letters stand on a line three quarters of the font's size down [design: as
     // the menus' body text, chargen::draw::BODY_BASE for 31].
     let base = top + face.font.size * 0.75 * scale;
-    text_on(p, face, &line, s, x, base, scale, color);
-    w
-}
-
-/// `line` (the first line of `s`) `scale` times the font's size, starting at `x` and standing
-/// on `base`.
-#[allow(clippy::too_many_arguments)]
-fn text_on(p: &mut ChildSpawnerCommands, face: &Face, line: &Line, s: &str, x: f32, base: f32, scale: f32, color: Color) {
-    let line = line.clone();
-    let top = base - face.font.size * 0.75 * scale;
+    if face.vector.is_some() {
+        sharp_line(p, face, &line, x, base, scale, color);
+        return w;
+    }
     let Some((image, size)) = &face.image else {
-        // The sharp font (`crate::vector_font::screen_face`) and CJK letters: the line drawn as
-        // the other screens draw it, scaled about its start on the baseline.
-        if face.vector.is_some() || needs_cjk_line(face, &line) {
+        if needs_cjk_line(face, &line) {
             let transform = UiTransform {
                 scale: Vec2::splat(scale),
                 ..default()
@@ -370,11 +375,11 @@ fn text_on(p: &mut ChildSpawnerCommands, face: &Face, line: &Line, s: &str, x: f
                 n.spawn((Text::new(s.to_string()), TextFont { font_size: crate::interface::font_units(face.font.size * 0.75 * scale), ..default() }, TextColor(color)));
             });
         }
-        return;
+        return w;
     };
     if needs_cjk_line(face, &line) {
         set_scaled_bitmap_line(p, face, &line, x, base, scale, color, ());
-        return;
+        return w;
     }
     p.spawn(line_anchor(base)).with_children(|p| {
         for placed in &line.glyphs {
@@ -390,42 +395,64 @@ fn text_on(p: &mut ChildSpawnerCommands, face: &Face, line: &Line, s: &str, x: f
             ));
         }
     });
+    w
 }
 
-/// A button's title `scale` times the font's size, its ink in the middle of the box
-/// (`x`, `y`, `w`, `h`) across and its capitals' middle on the box's, in either font
-/// [design: owner 2026-11-27, "the text is not in the middle" of the creator's buttons; the
-/// title stood with its top 8 under the box's, its capitals about 6 units high].
+/// A line in the sharp font (`crate::vector_font::screen_face`) `scale` times its size,
+/// starting at `x` and standing on `base`: laid out at that size, in units `scale` times
+/// the scope's, as `crate::menu::readability::line` draws its lines. Drawn at the font's
+/// size inside a `UiTransform` scale instead, its letters were made at the full size and
+/// their pictures shrunk, so they came out soft at the panel's 0.5 to 0.85 [observed: the
+/// audit of 2026-11-29, the creator's text blurred with Sharp on]. The game's font keeps
+/// upstream's drawing ([`text`]).
+fn sharp_line(p: &mut ChildSpawnerCommands, face: &Face, line: &Line, x: f32, base: f32, scale: f32, color: Color) {
+    let _units = crate::interface::units_at(crate::interface::unit_scale() * scale);
+    set_line(p, face, line, x / scale, base / scale, color);
+}
+
+/// A button's title `scale` times the font's size with Sharp on, its ink in the middle of
+/// the box (`x`, `y`, `w`, `h`) across and its capitals' middle on the box's [design: owner
+/// 2026-11-27, "the text is not in the middle" of the creator's buttons; the title stood
+/// with its top 8 under the box's, its capitals about 6 units high]. The game's font keeps
+/// upstream's place ([`text`] centred, 8 down).
 #[allow(clippy::too_many_arguments)]
 fn button_title(p: &mut ChildSpawnerCommands, face: &Face, s: &str, [x, y, w, h]: [f32; 4], scale: f32, color: Color) {
     let line = first_line(face, s);
     let start = crate::chargen::draw::ink_centre_x(face, &line, x + w / 2.0, scale);
     let base = crate::chargen::draw::cap_base(face, y + h / 2.0, scale);
-    text_on(p, face, &line, s, start, base, scale, color);
+    text(p, face, s, start, base - face.font.size * 0.75 * scale, scale, Align::Left, color);
 }
 
 pub fn fill(p: &mut ChildSpawnerCommands, x: f32, y: f32, w: f32, h: f32, color: Color) {
     p.spawn((at(x, y, w, h), BackgroundColor(color)));
 }
 
-/// A box's four sides in one bordered node, so they always close
-/// (`crate::chargen::draw::outline`); Sharp: the kit's box (`crate::chargen::draw::box_drawing`,
-/// its lines `crate::vector_menu::LINE` thick).
+/// A box's four sides; Sharp: the kit's box (`crate::chargen::draw::box_drawing`, its lines
+/// `crate::vector_menu::LINE` thick). The game's font keeps upstream's four fills.
 fn outline(p: &mut ChildSpawnerCommands, x: f32, y: f32, w: f32, h: f32, t: f32, color: Color) {
     if crate::vector_menu::on() {
         vector(p, crate::chargen::draw::box_drawing(w, h), x, y, color);
         return;
     }
-    crate::chargen::draw::outline(p, x, y, w, h, t, color);
+    fill(p, x, y, w, t, color);
+    fill(p, x, y + h - t, w, t, color);
+    fill(p, x, y + t, t, h - 2.0 * t, color);
+    fill(p, x + w - t, y + t, t, h - 2.0 * t, color);
 }
 
 /// A vector drawing (`crate::vector_menu::spawn`) with its top left at `x, y`, tinted
 /// `color`. The panel is drawn without the images, so its picture is made as the commands
-/// run, in a node of its own at that place (none without the images: a test's world).
+/// run, in a node of its own at that place (none without the images: a test's world). The
+/// commands run after the draw's unit scope has ended, so the scale it drew at
+/// (`crate::interface::unit_scale`, the touch layout's `draw_scale`) goes with them: outside
+/// a scope the units are the menus' (`crate::interface::menu_scale`), and the picture and
+/// its node came out at that size where the two differ (Android).
 fn vector(p: &mut ChildSpawnerCommands, d: crate::vector_menu::Drawing, x: f32, y: f32, color: Color) {
     let node = p.spawn((at(x, y, d.size.x, d.size.y), Pickable::IGNORE)).id();
+    let scale = crate::interface::unit_scale();
     p.commands().queue(move |world: &mut World| {
         let made = world.try_resource_scope(|world, mut images: Mut<Assets<Image>>| {
+            let _units = crate::interface::units_at(scale);
             world.commands().entity(node).with_children(|n| {
                 crate::vector_menu::spawn(n, &d, 0.0, 0.0, color, &mut images);
             });
@@ -586,9 +613,10 @@ pub fn spawn(p: &mut ChildSpawnerCommands, m: &Model, kit: &Kit, layout: Layout)
     };
     if layout.use_menu_frame {
         let wide = lines.iter().map(|l| width(&kit.body, l, 0.6)).fold(0.0, f32::max);
-        // No backing: only boxes with lines round them have one [design: owner 2026-11-27, "box
-        // should be only behind the interaction boxes that have lines around their edges"].
-        let _ = wide;
+        // Sharp: no backing, only boxes with lines round them have one ([`BACKING`]).
+        if !crate::vector_menu::on() {
+            piece(p, &kit.pieces.backing, [28.0, 866.0, wide + 24.0, 60.0], amber(BACKING_BRIGHTNESS).with_alpha(BACKING_ALPHA), PANEL);
+        }
         for (k, line) in lines.iter().enumerate() {
             text(p, &kit.body, line, 40.0, 872.0 + 28.0 * k as f32, 0.6, Align::Left, bone(0.9));
         }
@@ -604,8 +632,10 @@ pub fn spawn(p: &mut ChildSpawnerCommands, m: &Model, kit: &Kit, layout: Layout)
             let hint_y = (layout.panel_y + layout.panel_h - hint_h).max(layout.safe_t);
             let line_step = 28.0 * ratio;
             let text_pad_y = 6.0 * ratio;
-            // No backing, as above.
-            let _ = (wide, hint_h);
+            // Sharp: no backing, as above.
+            if !crate::vector_menu::on() {
+                piece(p, &kit.pieces.backing, [hint_x, hint_y, wide + 24.0, hint_h], amber(BACKING_BRIGHTNESS).with_alpha(BACKING_ALPHA), PANEL);
+            }
             for (k, line) in lines.iter().enumerate() {
                 text(p, &kit.body, line, hint_x + 12.0, hint_y + text_pad_y + line_step * k as f32, hint_scale, Align::Left, bone(0.9));
             }
@@ -617,9 +647,10 @@ pub fn spawn(p: &mut ChildSpawnerCommands, m: &Model, kit: &Kit, layout: Layout)
 /// The panel, from its left edge; the rectangles it returns are too.
 fn spawn_panel(p: &mut ChildSpawnerCommands, m: &Model, kit: &Kit, layout: Layout) -> Vec<Hit> {
     let mut hits = vec![Hit { rect: [0.0, layout.panel_y, PANEL_W, layout.panel_h], what: HitWhat::Panel }];
-    // The backing over the frame only; in vector baked with its lines (`frame`).
+    // Sharp: the backing baked with the frame's lines (`frame`); the game's font keeps
+    // upstream's picture ([`BACKING`]).
     if !crate::vector_menu::on() {
-        crate::vector_menu::backing(p, 0.0, layout.panel_y, PANEL_W, layout.panel_h);
+        piece(p, &kit.pieces.backing, [0.0, layout.panel_y, PANEL_W, layout.panel_h], amber(BACKING_BRIGHTNESS).with_alpha(BACKING_ALPHA), PANEL);
     }
     frame(p, &kit.pieces, layout.panel_y, layout.panel_h);
     // The title and what the look is, and what the page is for.
@@ -758,7 +789,11 @@ fn spawn_panel(p: &mut ChildSpawnerCommands, m: &Model, kit: &Kit, layout: Layou
             fill(p, x, layout.actions_y, bw, 48.0, highlight());
         }
         outline(p, x, layout.actions_y, bw, 48.0, 2.0, if done || on { accent(1.0) } else { bone(0.35) });
-        button_title(p, &kit.head, a.title(), [x, layout.actions_y, bw, 48.0], 0.7, bone(if on || done { 1.0 } else { 0.8 }));
+        if crate::vector_menu::on() {
+            button_title(p, &kit.head, a.title(), [x, layout.actions_y, bw, 48.0], 0.7, bone(if on || done { 1.0 } else { 0.8 }));
+        } else {
+            text(p, &kit.head, a.title(), x + bw / 2.0, layout.actions_y + 8.0, 0.7, Align::Centre, bone(if on || done { 1.0 } else { 0.8 }));
+        }
         text(p, &kit.body, a.hint(), x + bw / 2.0, layout.actions_y + 54.0, 0.5, Align::Centre, bone(FAINT));
         hits.push(Hit { rect: [x, layout.actions_y, bw, 48.0], what: HitWhat::Action(i) });
     }
@@ -775,6 +810,26 @@ mod tests {
         assert_eq!(hit_at(&hits, Vec2::new(15.0, 15.0)), Some(HitWhat::Row(2)));
         assert_eq!(hit_at(&hits, Vec2::new(50.0, 50.0)), Some(HitWhat::Panel));
         assert_eq!(hit_at(&hits, Vec2::new(150.0, 50.0)), None);
+    }
+
+    #[test]
+    fn the_original_outline_is_upstreams_four_fills() {
+        // Sharp is off here (`crate::vector_font::sharp`): the game's font's box, as upstream
+        // 444d953ac drew it.
+        assert!(!crate::vector_menu::on());
+        let mut world = World::new();
+        let root = world.spawn_empty().id();
+        world.commands().entity(root).with_children(|p| outline(p, 10.0, 20.0, 100.0, 48.0, 2.0, Color::WHITE));
+        world.flush();
+        let mut q = world.query::<(&Node, &BackgroundColor)>();
+        let got: Vec<_> = q.iter(&world).map(|(n, c)| (n.left, n.top, n.width, n.height, c.0)).collect();
+        let want: Vec<_> = [[10.0, 20.0, 100.0, 2.0], [10.0, 66.0, 100.0, 2.0], [10.0, 22.0, 2.0, 44.0], [108.0, 22.0, 2.0, 44.0]]
+            .map(|[x, y, w, h]| {
+                let n = at(x, y, w, h);
+                (n.left, n.top, n.width, n.height, Color::WHITE)
+            })
+            .into();
+        assert_eq!(got, want);
     }
 
     #[test]

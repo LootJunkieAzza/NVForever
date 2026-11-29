@@ -122,7 +122,9 @@ pub fn draw(
     let view_w = view_width(window.single().ok());
     let now = time.elapsed_secs();
     let total = tweaks.is_some_and(|t| t.blackjack_total);
-    let key = screen.0.as_ref().map(|s| format!("{}:{:?}", view_key(s, now, view.is_some(), view_w), total.then(|| hand_line(s)).flatten()));
+    // The view's pixels too: the help box's whole-pixel lines and Sharp drawings are made
+    // for them (`crate::lockpick::help`).
+    let key = screen.0.as_ref().map(|s| format!("{}:{:?}:{:?}", view_key(s, now, view.is_some(), view_w), total.then(|| hand_line(s)).flatten(), crate::interface::view_px()));
     if key == *shown {
         return;
     }

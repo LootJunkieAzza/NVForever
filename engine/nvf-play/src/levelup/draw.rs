@@ -74,10 +74,20 @@ const PLUS_PIC: [&str; 2] = ["interface\\shared\\arrow\\adjust_increase.dds", "i
 pub fn spawn(root: &mut ChildSpawnerCommands, v: &View, c: &mut Ctx) {
     let bright = amber(255.0);
     root.spawn(Node { width: crate::interface::u(MAIN.x), height: crate::interface::u(MAIN.y), ..default() }).with_children(|p| {
-        // Sharp: the headline as one drawing (`Ctx::headline`).
-        let w = c.text(p, Which::Title, &v.title, TITLE_X, TITLE_Y, Align::Left, bright);
-        let h2 = TITLE_X + w + 20.0;
-        c.headline(p, 0.0, 0.0, MAIN.x, (HEAD_LINE, h2), HEAD_CORNER, bright);
+        // Sharp: the headline as one drawing (`Ctx::headline`); the game's font keeps
+        // upstream's pieces.
+        if c.sharp() {
+            let w = c.text(p, Which::Title, &v.title, TITLE_X, TITLE_Y, Align::Left, bright);
+            let h2 = TITLE_X + w + 20.0;
+            c.headline(p, 0.0, 0.0, MAIN.x, (HEAD_LINE, h2), HEAD_CORNER, bright);
+        } else {
+            c.line(p, 0.0, 0.0, HEAD_LINE, THICK, bright);
+            c.fade(p, 0.0, 0.0, HEAD_CORNER, false, bright);
+            let w = c.text(p, Which::Title, &v.title, TITLE_X, TITLE_Y, Align::Left, bright);
+            let h2 = TITLE_X + w + 20.0;
+            c.line(p, h2, 0.0, MAIN.x - h2, THICK, bright);
+            c.fade(p, MAIN.x - THICK, 0.0, HEAD_CORNER, false, bright);
+        }
         list(p, c, v);
         if let Some(icon) = v.icon.as_deref() {
             let [x, y, size] = ICON;
@@ -170,8 +180,15 @@ fn info(p: &mut ChildSpawnerCommands, c: &mut Ctx, v: &View) {
     let x = LIST_X + LIST_W + 10.0;
     let w = MAIN.x - x;
     let b = INFO_Y + INFO_B - THICK;
-    let t = if c.sharp() { crate::vector_menu::LINE } else { THICK };
-    c.corner_lines(p, x, INFO_Y, w, &[0.0, INFO_B - t], HEAD_CORNER, bright);
+    if c.sharp() {
+        c.corner_lines(p, x, INFO_Y, w, &[0.0, INFO_B - crate::vector_menu::LINE], HEAD_CORNER, bright);
+    } else {
+        let len = w - 3.0;
+        for y in [INFO_Y, b] {
+            c.line(p, x, y, len, THICK, bright);
+            c.fade(p, x + w - THICK, y, HEAD_CORNER, false, bright);
+        }
+    }
     c.wrapped(p, &v.info, x, INFO_Y + 20.0, w - 40.0, bright);
     if !v.counter.is_empty() {
         c.text(p, Which::Title, &v.counter, x, b + 20.0, Align::Left, bright);

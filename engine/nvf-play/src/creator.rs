@@ -997,16 +997,21 @@ fn draw(
     mut images: ResMut<Assets<Image>>,
     formats: Option<Res<CompressedImageFormatSupport>>,
     (windows, safe): (Query<&Window, With<PrimaryWindow>>, Option<Res<crate::touch_safe_area::SafeInsets>>),
-    mut font_revision: Local<u32>,
+    (mut font_revision, mut drawn_px): (Local<u32>, Local<(f32, f32)>),
 ) {
     let layout = current_layout(windows.single().ok(), safe.as_deref().copied().unwrap_or_default());
     let revision = crate::cjk_font::revision();
-    if !st.dirty && st.drawn_layout == Some(layout) && *font_revision == revision {
+    // The view's pixels too: on a desktop the layout follows the view's shape alone, and the
+    // whole-pixel lines (`crate::interface::line`) and the Sharp drawings are made for the
+    // pixels the view had.
+    let px = crate::interface::view_px();
+    if !st.dirty && st.drawn_layout == Some(layout) && *font_revision == revision && *drawn_px == px {
         return;
     }
     st.dirty = false;
     st.drawn_layout = Some(layout);
     *font_revision = revision;
+    *drawn_px = px;
     for e in &roots {
         commands.entity(e).despawn();
     }

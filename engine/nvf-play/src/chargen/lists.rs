@@ -510,10 +510,20 @@ pub fn spawn(root: &mut ChildSpawnerCommands, v: &ListView, c: &mut Ctx) {
     let main = Node { width: u(MAIN.x), height: u(MAIN.y), ..default() };
     root.spawn(main).with_children(|p| {
         // The headline: the short line, the title, the long line, a line fading down at
-        // each end (Sharp: one drawing, `Ctx::headline`).
-        let w = c.text(p, Which::Title, &v.title, TITLE_X, TITLE_Y, Align::Left, bright);
-        let h2 = TITLE_X + w + 20.0;
-        c.headline(p, 0.0, 0.0, MAIN.x, (HEAD_LINE, h2), HEAD_CORNER, bright);
+        // each end. Sharp: one drawing (`Ctx::headline`); the game's font keeps upstream's
+        // pieces.
+        if c.sharp() {
+            let w = c.text(p, Which::Title, &v.title, TITLE_X, TITLE_Y, Align::Left, bright);
+            let h2 = TITLE_X + w + 20.0;
+            c.headline(p, 0.0, 0.0, MAIN.x, (HEAD_LINE, h2), HEAD_CORNER, bright);
+        } else {
+            c.line(p, 0.0, 0.0, HEAD_LINE, THICK, bright);
+            c.fade(p, 0.0, 0.0, HEAD_CORNER, false, bright);
+            let w = c.text(p, Which::Title, &v.title, TITLE_X, TITLE_Y, Align::Left, bright);
+            let h2 = TITLE_X + w + 20.0;
+            c.line(p, h2, 0.0, MAIN.x - h2, THICK, bright);
+            c.fade(p, MAIN.x - THICK, 0.0, HEAD_CORNER, false, bright);
+        }
         list(p, c, v, &s);
         // The chosen row's picture.
         if let Some(icon) = v.icon.as_deref() {
@@ -617,8 +627,15 @@ fn info(p: &mut ChildSpawnerCommands, c: &mut Ctx, v: &ListView, s: &Shape) {
         // bar, whose arrows stand at the right; the counter (title font) 20 under the
         // second line.
         let b = y + 335.0 - THICK;
-        let low = if c.sharp() { 335.0 - crate::vector_menu::LINE } else { 335.0 - THICK };
-        c.corner_lines(p, x, y, w, &[0.0, low], HEAD_CORNER, bright);
+        if c.sharp() {
+            c.corner_lines(p, x, y, w, &[0.0, 335.0 - crate::vector_menu::LINE], HEAD_CORNER, bright);
+        } else {
+            let len = w - 3.0;
+            for yy in [y, b] {
+                c.line(p, x, yy, len, THICK, bright);
+                c.fade(p, x + w - THICK, yy, HEAD_CORNER, false, bright);
+            }
+        }
         let text_w = w - BAR_W;
         let node = Node { overflow: Overflow::clip(), ..at(x, y + 20.0, text_w, 275.0) };
         p.spawn(node).with_children(|t| {
@@ -649,8 +666,13 @@ fn buttons(p: &mut ChildSpawnerCommands, c: &mut Ctx, v: &ListView, s: &Shape) {
         if v.hover == Some(b) && on {
             c.outline(p, BUTTONS.x - bw, y, bw, bh, amber(200.0));
         }
-        // The words' capitals in the middle of the box, in either font (`draw::cap_base`).
-        let top = crate::chargen::draw::cap_base(c.face(Which::Body), y + bh / 2.0, 1.0) - crate::chargen::draw::BODY_BASE;
+        // Sharp: the words' capitals in the middle of the box (`draw::cap_base`); the game's
+        // font keeps upstream's place, `BUTTON_PAD` down.
+        let top = if c.sharp() {
+            crate::chargen::draw::cap_base(c.face(Which::Body), y + bh / 2.0, 1.0) - crate::chargen::draw::BODY_BASE
+        } else {
+            y + BUTTON_PAD
+        };
         c.text(p, Which::Body, label, BUTTONS.x - BUTTON_PAD, top, Align::Right, color);
         c.text(p, Which::Body, &hint, BUTTONS.x + HINT_X, top, Align::Left, color);
         p.spawn((Button, b, at(BUTTONS.x - bw, y, bw + 40.0, bh)));

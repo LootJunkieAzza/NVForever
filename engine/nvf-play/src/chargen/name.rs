@@ -12,8 +12,7 @@ use fnv_game::chargen;
 
 /// The box: 720 × 180, centred on the screen.
 pub const BOX: Vec2 = Vec2::new(720.0, 180.0);
-/// The room kept round the box when it is fitted to the view: the file's dark picture
-/// behind reached 25 out on every side.
+/// The dark picture behind: 25 out on every side.
 const BEHIND: f32 = 25.0;
 /// The question, centred, 32 down.
 const PROMPT_Y: f32 = 32.0;
@@ -33,15 +32,18 @@ const TOP_CORNER: f32 = 50.0;
 /// `fnv_game::ui_loading::game_string`; LEGAL.md) [design, #1028].
 pub const PROMPT_SETTING: &str = "sEnterName";
 pub const OK_SETTING: &str = "sOk";
-// The question and the name are in font 1, the glowing one [observed: their letters
-// have the glow on the screenshot; hypothesis: font 1 is the default of a text the file
-// gives no font]; Ok in font 2, a text box's default [documented: text_box.xml].
-//
-// Behind the box: the file's dark picture (`solid_black.dds`, soft edged, 25 out on every
-// side) is, in both Menu Font looks, the boxes' own backing over the box only
-// (`crate::vector_menu::backing`, the Box Background row's darkness, sharp edged) [design:
-// owner 2026-11-27, "make sure that all in-game boxes have the same non-blurred background
-// box"].
+/// The question and the name are in font 1, the glowing one [observed: their letters
+/// have the glow on the screenshot; hypothesis: font 1 is the default of a text the file
+/// gives no font]; Ok in font 2, a text box's default [documented: text_box.xml].
+///
+/// How dark the box makes what is behind it: by eye, about the message box's; darker
+/// since the owner's playtest list 7 item 2 (`crate::interface::TOP_MENU_SHADE`).
+///
+/// With Sharp on the boxes' own backing stands in for the picture, over the box only and
+/// sharp edged, baked with the brackets (`crate::vector_menu`) [design: owner 2026-11-27,
+/// "make sure that all in-game boxes have the same non-blurred background box"]; the
+/// game's font keeps upstream's picture.
+const SHADE: f32 = crate::interface::TOP_MENU_SHADE;
 
 /// The name menu's state.
 #[derive(Debug, Clone, PartialEq)]
@@ -227,7 +229,11 @@ pub fn spawn(root: &mut ChildSpawnerCommands, m: &NameMenu, c: &mut Ctx) {
                 .fill(0.0, 0.0, w, h);
             c.drawing(p, &d, 0.0, 0.0, bright);
         } else {
-            crate::vector_menu::backing(p, 0.0, 0.0, size.x, size.y);
+            let behind = at(-BEHIND, -BEHIND, size.x + 2.0 * BEHIND, size.y + 2.0 * BEHIND);
+            let shade = Color::srgba(0.0, 0.0, 0.0, SHADE);
+            if c.image(p, "interface\\shared\\background\\solid_black.dds", behind.clone(), shade, ()).is_none() {
+                p.spawn((behind, BackgroundColor(shade)));
+            }
             c.top_bracket(p, 0.0, 0.0, size.x, TOP_CORNER, bright);
             c.bottom_bracket(p, 0.0, size.y - THICK, size.x, bright);
         }
@@ -248,8 +254,13 @@ pub fn spawn(root: &mut ChildSpawnerCommands, m: &NameMenu, c: &mut Ctx) {
         if m.hover_ok && m.can_finish() {
             c.outline(p, ok_x, ok_y, ok_w, ok_h, amber(200.0));
         }
-        // The word's capitals in the middle of the box, in either font (`draw::cap_base`).
-        let ok_top = crate::chargen::draw::cap_base(c.face(Which::Body), ok_y + ok_h / 2.0, 1.0) - crate::chargen::draw::BODY_BASE;
+        // Sharp: the word's capitals in the middle of the box (`draw::cap_base`); the game's
+        // font keeps upstream's place, `BUTTON_PAD` down.
+        let ok_top = if c.sharp() {
+            crate::chargen::draw::cap_base(c.face(Which::Body), ok_y + ok_h / 2.0, 1.0) - crate::chargen::draw::BODY_BASE
+        } else {
+            ok_y + BUTTON_PAD
+        };
         c.text(p, Which::Body, &m.ok, ok_x + ok_w - BUTTON_PAD, ok_top, Align::Right, color);
         p.spawn((Button, OkButton, at(ok_x, ok_y, ok_w, ok_h)));
     });

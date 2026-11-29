@@ -563,11 +563,14 @@ fn draw_menu(
     formats: Option<Res<CompressedImageFormatSupport>>,
     glyphs: Res<crate::pad::PadGlyphs>,
     (windows, safe): (Query<&Window, With<PrimaryWindow>>, Option<Res<crate::touch_safe_area::SafeInsets>>),
-    mut last_frame: Local<Option<(Vec2, crate::touch_safe_area::SafeInsets, f32)>>,
+    mut last_frame: Local<Option<crate::chargen::FrameKey>>,
 ) {
     let view_px = windows.single().map_or(Vec2::new(1280.0, 720.0), |w| Vec2::new(w.width(), w.height()));
     let safe_insets = safe.as_deref().copied().unwrap_or_default();
-    let frame_key = (view_px, safe_insets, crate::interface::unit_scale());
+    // The view's pixels too: the whole-pixel lines (`crate::interface::line`) and the Sharp
+    // drawings are made for them, and a new resolution of the same logical size (another
+    // monitor's scaling) keeps the rest.
+    let frame_key = (view_px, safe_insets, crate::interface::unit_scale(), crate::interface::view_px());
     if st.open.is_some() && *last_frame != Some(frame_key) {
         st.dirty = true;
     }

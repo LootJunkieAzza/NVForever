@@ -382,15 +382,18 @@ pub fn spawn_clear(r: &mut ChildSpawnerCommands, c: &mut Ctx, help: &Help, view_
             let probe = frame_drawing(w, h, (SIDE + CORNER, SIDE + CORNER), (SIDE + CORNER, SIDE + CORNER)).fill(SIDE, TOP, w - SIDE, bottom);
             crate::vector_menu::spawn_backing(b, &probe, 0.0, 0.0, c.images);
         }
-        // The top: corners, title, the line on to the right corner.
+        // The top: corners, title, the line on to the right corner (the game's font: upstream's
+        // pieces in upstream's order; Sharp: one drawing at the end, `frame_drawing`).
+        if !sharp {
+            c.image(b, down, at(SIDE, TOP, THICK, FADE), bright);
+            c.image(b, solid, at(SIDE, TOP, CORNER, THICK), bright);
+        }
         let title_x = SIDE + CORNER + BUFFER;
         let title_h = c.font_size(FontKind::Title);
         let title_w = c.text_in(b, FontKind::Title, &help.title, title_x, TOP + t / 2.0 - title_h / 2.0 + 5.0, false, bright);
         let after = title_x + title_w + BUFFER;
         let right_corner = w - SIDE - CORNER;
         if !sharp {
-            c.image(b, down, at(SIDE, TOP, THICK, FADE), bright);
-            c.image(b, solid, at(SIDE, TOP, CORNER, THICK), bright);
             c.image(b, solid, at(after, TOP, (right_corner - after).max(0.0), THICK), bright);
             c.image(b, solid, at(right_corner, TOP, CORNER, THICK), bright);
             c.image(b, down, at(w - SIDE, TOP, THICK, FADE), bright);
@@ -438,6 +441,10 @@ pub fn spawn_clear(r: &mut ChildSpawnerCommands, c: &mut Ctx, help: &Help, view_
             b.spawn((HelpTrack, PointerState::default(), RelativeCursorPosition::default(), at(bar_x - BAR_GAP / 2.0, window_top, BAR_W + BAR_GAP, room)));
         }
         // The bottom: corners, the VDSG symbol and the manual's words, the line on.
+        if !sharp {
+            c.image(b, up, at(SIDE, bottom - FADE, THICK, FADE), bright);
+            c.image(b, solid, at(SIDE, bottom - THICK, CORNER, THICK), bright);
+        }
         let symbol_x = SIDE + CORNER + BUFFER - DEAD_SPACE;
         let symbol_y = bottom - t + (t - SYMBOL_H) / 2.0;
         c.image(b, SYMBOL, at(symbol_x, symbol_y, SYMBOL_FILE_W, SYMBOL_H), bright);
@@ -449,8 +456,6 @@ pub fn spawn_clear(r: &mut ChildSpawnerCommands, c: &mut Ctx, help: &Help, view_
             let frame = frame_drawing(w, h, (SIDE + CORNER, after), (SIDE + CORNER, line_x));
             crate::vector_menu::spawn(b, &frame, 0.0, 0.0, bright, c.images);
         } else {
-            c.image(b, up, at(SIDE, bottom - FADE, THICK, FADE), bright);
-            c.image(b, solid, at(SIDE, bottom - THICK, CORNER, THICK), bright);
             c.image(b, solid, at(line_x, bottom - THICK, (w - SIDE - line_x).max(0.0), THICK), bright);
             c.image(b, up, at(w - SIDE, bottom - FADE, THICK, FADE), bright);
         }

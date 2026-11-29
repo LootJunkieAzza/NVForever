@@ -120,11 +120,14 @@ impl Words {
         Words { buttons: BUTTONS.map(word), hints: hints(crate::pad::labels()), manual: word(MANUAL) }
     }
 }
-// The background: the file's picture (`solid_black.dds`, soft edged, 0.8 of the screen) is,
-// in both Menu Font looks, the boxes' own backing over the frame only
-// (`crate::vector_menu::backing`, the Box Background row's darkness, sharp edged) [design:
-// owner 2026-11-27, "make sure that all in-game boxes have the same non-blurred background
-// box"; the file's fill alpha of 32 of 255 left the text hard to read over the Pip-Boy].
+/// The background's darkness: the menus' (`crate::interface::MENU_BACKING`) [design: the
+/// file's fill alpha of 32 of 255 leaves the text hard to read over the Pip-Boy].
+///
+/// With Sharp on the boxes' own backing stands in for the file's picture, over the frame
+/// only and sharp edged (`crate::vector_menu`) [design: owner 2026-11-27, "make sure that
+/// all in-game boxes have the same non-blurred background box"]; the game's font keeps
+/// upstream's picture over the whole page.
+const SHADE: f32 = crate::interface::MENU_BACKING;
 /// The picture's width when its file cannot be read.
 pub(crate) const SYMBOL_W: f32 = 64.0;
 
@@ -382,7 +385,7 @@ struct TutorialRoot;
 /// menu is drawn from its tiles (the scroll and the hover are then not this drawing's) and
 /// the key hints (a change of input device draws it again).
 #[derive(Default, PartialEq)]
-struct Shown(Vec<Page>, usize, i32, Option<TmButton>, (i32, i32), bool, [String; 3]);
+struct Shown(Vec<Page>, usize, i32, Option<TmButton>, (i32, i32), bool, [String; 3], (f32, f32));
 
 pub struct TutorialMenuPlugin;
 
@@ -523,7 +526,7 @@ fn draw(
     let screen = windows.single().map_or(Vec2::new(1280.0, 960.0), |w| Vec2::new(960.0 * w.width() / w.height().max(1.0), 960.0));
     let page = view.page.min(pages.len().saturating_sub(1));
     let (scroll, hover) = if tiled { (0, None) } else { (view.scroll.round() as i32, view.hover) };
-    let now = Shown(pages.clone(), page, scroll, hover, (screen.x.round() as i32, screen.y.round() as i32), tiled, words.hints.clone());
+    let now = Shown(pages.clone(), page, scroll, hover, (screen.x.round() as i32, screen.y.round() as i32), tiled, words.hints.clone(), crate::interface::view_px());
     if now == *shown {
         return;
     }
@@ -583,16 +586,19 @@ fn draw(
 #[allow(clippy::too_many_arguments)]
 fn spawn_page(b: &mut ChildSpawnerCommands, c: &mut Ctx, l: &Layout, p: &Page, words: &Words, (n, of): (usize, usize), scroll: f32, max: f32, hover: Option<TmButton>) {
     let bright = amber(255.0);
-    let (w, h) = (l.w, l.h);
-    // The backing first, under the words: in vector on the frame's own pixels (its outer
-    // lines do not move with the gaps) [owner 2026-11-27, "background always ends with the
-    // lines"].
+    // The backing first, under the words. Sharp: in vector on the frame's own pixels (its
+    // outer lines do not move with the gaps) [owner 2026-11-27, "background always ends with
+    // the lines"]; the game's font keeps upstream's picture over the whole page ([`SHADE`]).
     if c.sharp() {
-        let probe = sharp_frame(w, h, &[], w).fill(EDGE_X, EDGE_Y, w - EDGE_X, h - EDGE_Y);
+        let probe = sharp_frame(l.w, l.h, &[], l.w).fill(EDGE_X, EDGE_Y, l.w - EDGE_X, l.h - EDGE_Y);
         crate::vector_menu::spawn_backing(b, &probe, 0.0, 0.0, c.images);
     } else {
-        crate::vector_menu::backing(b, EDGE_X, EDGE_Y, w - 2.0 * EDGE_X, h - 2.0 * EDGE_Y);
+        let shade = Color::srgba(0.0, 0.0, 0.0, SHADE);
+        if c.image(b, "interface\\shared\\background\\solid_black.dds", at(0.0, 0.0, l.w, l.h), shade, ()).is_none() {
+            b.spawn((at(0.0, 0.0, l.w, l.h), BackgroundColor(shade)));
+        }
     }
+    let (w, h) = (l.w, l.h);
     let right = w - EDGE_X;
     // Sharp: the frame as one drawing (`sharp_frame`) once its gaps are known; Original:
     // the game's pieces.

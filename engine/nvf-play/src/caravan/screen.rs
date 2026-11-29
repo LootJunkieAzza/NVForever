@@ -184,7 +184,9 @@ pub fn draw(
 ) {
     let view_w = view_width(window.single().ok());
     let table = view.as_ref().map(|v| v.image.clone()).filter(|_| screen.0.as_ref().is_some_and(|s| s.stage == Stage::Play));
-    let key = screen.0.as_ref().map(|s| view_key(s, view_w, table.is_some()));
+    // The view's pixels too: the help box's whole-pixel lines and Sharp drawings are made
+    // for them (`crate::lockpick::help`).
+    let key = screen.0.as_ref().map(|s| format!("{}:{:?}", view_key(s, view_w, table.is_some()), crate::interface::view_px()));
     if key == *shown {
         return;
     }
@@ -227,15 +229,29 @@ fn spawn(commands: &mut Commands, c: &mut Ctx, s: &Session, view_w: f32, table: 
         // The table at the UI scale, in the middle of the view (`crate::interface::menu_frame`,
         // #1631); the planks (or the 3D table) fill the view.
         crate::interface::in_menu_frame(r, crate::interface::MIDDLE, |r| {
-            // A view narrower than 16:9 (16:10, 4:3) shows the whole frame, smaller.
-            let frame = Node { position_type: PositionType::Absolute, left: u((view_w - FRAME_W) / 2.0), top: u(0.0), width: u(FRAME_W), height: u(960.0), ..default() };
-            let fit = UiTransform { scale: Vec2::splat((view_w / FRAME_W).min(1.0)), ..default() };
-            r.spawn((frame, fit)).with_children(|f| match s.stage {
-                Stage::Bet => bet(f, c, s, dim),
-                Stage::Deck => deck(f, c, s, dim),
-                Stage::Play => play(f, c, s, dim, flat),
-                Stage::Results => results(f, c, s, dim),
-        });
+            // A view narrower than 16:9 (16:10, 4:3) shows the whole frame, smaller. The game's
+            // font: upstream's frame scaled about its middle by a transform. Sharp: the frame
+            // laid out at that size in the same place, its contents in units `k` times the
+            // scope's, so the sharp letters are made at the size they are shown (a transform
+            // shrinks letters made at the full size, and they came out soft) [observed: the
+            // audit of 2026-11-29].
+            let k = (view_w / FRAME_W).min(1.0);
+            let (frame, fit) = if crate::vector_menu::on() {
+                let frame = Node { position_type: PositionType::Absolute, left: u((view_w - FRAME_W * k) / 2.0), top: u(480.0 * (1.0 - k)), width: u(FRAME_W * k), height: u(960.0 * k), ..default() };
+                (frame, UiTransform::default())
+            } else {
+                let frame = Node { position_type: PositionType::Absolute, left: u((view_w - FRAME_W) / 2.0), top: u(0.0), width: u(FRAME_W), height: u(960.0), ..default() };
+                (frame, UiTransform { scale: Vec2::splat(k), ..default() })
+            };
+            r.spawn((frame, fit)).with_children(|f| {
+                let _units = crate::vector_menu::on().then(|| crate::interface::units_at(crate::interface::unit_scale() * k));
+                match s.stage {
+                    Stage::Bet => bet(f, c, s, dim),
+                    Stage::Deck => deck(f, c, s, dim),
+                    Stage::Play => play(f, c, s, dim, flat),
+                    Stage::Results => results(f, c, s, dim),
+                }
+            });
         if let Some(h) = &s.help {
             let clear = help_clear(c, s, view_w);
             crate::lockpick::help::spawn_clear(r, c, h, view_w, clear);
