@@ -110,8 +110,10 @@ bitflags::bitflags! {
         const NVF_CLOUD_VOLUME                 = 1 << 19;
         // NVForever RTGI volume: bindings 47-49 ([`NvfRtgiVolumeBindings`]).
         const NVF_RTGI_VOLUME                  = 1 << 20;
-        // NVForever RT effects: bindings 51-54; 50 is the ALCS far maps' ([`NvfRtEffectsBindings`]).
-        const NVF_RT_EFFECTS                   = 1 << 21;
+        // NVForever skin colour: bindings 51-52 ([`NvfSkinAlbedoBindings`]).
+        const NVF_SKIN_ALBEDO                  = 1 << 21;
+        // NVForever RT effects: bindings 53-56 ([`NvfRtEffectsBindings`]).
+        const NVF_RT_EFFECTS                   = 1 << 22;
     }
 }
 
@@ -189,9 +191,9 @@ pub struct NvfRtgiVolumeBindings {
 
 /// NVForever RT effects (2026-11-27, engine/vendor/README.md): what a view's mesh view bind
 /// group holds for the ray-traced effects of a room (nvforever `rt_shadows`, #3009 RT look),
-/// at bindings 51 (a top level acceleration structure), 52 (a uniform: the view's lamp
-/// slots), 53 (the slots' visibility of the view's RT pass, an unfilterable float 2D texture,
-/// half resolution) and 54 (that pass's own view distances, an unfilterable float 2D texture),
+/// at bindings 53 (a top level acceleration structure), 54 (a uniform: the view's lamp
+/// slots), 55 (the slots' visibility of the view's RT pass, an unfilterable float 2D texture,
+/// half resolution) and 56 (that pass's own view distances, an unfilterable float 2D texture),
 /// all seen by the fragment stage alone (2026-11-27, slice S1b). A view with it gets
 /// [`MeshPipelineViewLayoutKey::NVF_RT_EFFECTS`] and those bindings, and its pipelines
 /// `MeshPipelineKey::NVF_RT_EFFECTS`; the mesh pipeline pushes no shader def for them: the
@@ -264,6 +266,21 @@ impl<P: bevy_render::render_phase::CachedRenderPipelinePhaseItem> bevy_render::r
         }
         bevy_render::render_phase::RenderCommandResult::Success
     }
+}
+
+/// NVForever skin colour (2026-11-26, engine/vendor/README.md): what a view's mesh view bind
+/// group holds for the game's screen-space skin scattering (nvforever `sss/screen.rs`), at
+/// binding 51 (`Rgba8Unorm` post-scatter colour + mark) and binding 52 (`Rgba16Float` HDR
+/// RGB specular light, kept out of the diffusion blur). A view with it gets
+/// [`MeshPipelineViewLayoutKey::NVF_SKIN_ALBEDO`] and those bindings, and its pipelines
+/// `MeshPipelineKey::NVF_SKIN_ALBEDO` with the shader def of the same name. As
+/// [`NvfAmbientOcclusionBindings`]: inserted or removed only during extraction; the texture
+/// views may change before `RenderSystems::PrepareBindGroups`. Bevy inserts none; without
+/// it views are as upstream's.
+#[derive(Component, Clone)]
+pub struct NvfSkinAlbedoBindings {
+    pub texture: TextureView,
+    pub spec: TextureView,
 }
 
 impl MeshPipelineViewLayoutKey {
@@ -360,6 +377,10 @@ impl From<MeshPipelineKey> for MeshPipelineViewLayoutKey {
         // NVForever RTGI volume.
         if value.contains(MeshPipelineKey::NVF_RTGI_VOLUME) {
             result |= MeshPipelineViewLayoutKey::NVF_RTGI_VOLUME;
+        }
+        // NVForever skin colour.
+        if value.contains(MeshPipelineKey::NVF_SKIN_ALBEDO) {
+            result |= MeshPipelineViewLayoutKey::NVF_SKIN_ALBEDO;
         }
         // NVForever RT effects.
         if value.contains(MeshPipelineKey::NVF_RT_EFFECTS) {
@@ -479,7 +500,7 @@ pub fn nvf_rtgi_layout_entries(
 }
 
 /// NVForever RT effects: the mesh view layout's entries for [`NvfRtEffectsBindings`] under
-/// `layout_key` (binding, entry): 51-54 with [`MeshPipelineViewLayoutKey::NVF_RT_EFFECTS`],
+/// `layout_key` (binding, entry): 53-56 with [`MeshPipelineViewLayoutKey::NVF_RT_EFFECTS`],
 /// none without. Fragment stage only: the vertex stage's buffer and structure counts stay
 /// upstream's.
 pub fn nvf_rt_effects_layout_entries(
@@ -489,15 +510,15 @@ pub fn nvf_rt_effects_layout_entries(
         return Vec::new();
     }
     vec![
-        (51, acceleration_structure().visibility(ShaderStages::FRAGMENT)),
-        (52, uniform_buffer_sized(false, None).visibility(ShaderStages::FRAGMENT)),
+        (53, acceleration_structure().visibility(ShaderStages::FRAGMENT)),
+        (54, uniform_buffer_sized(false, None).visibility(ShaderStages::FRAGMENT)),
         (
-            53,
+            55,
             texture_2d(TextureSampleType::Float { filterable: false })
                 .visibility(ShaderStages::FRAGMENT),
         ),
         (
-            54,
+            56,
             texture_2d(TextureSampleType::Float { filterable: false })
                 .visibility(ShaderStages::FRAGMENT),
         ),
@@ -785,6 +806,19 @@ fn layout_entries(
     for (binding, entry) in nvf_rtgi_layout_entries(layout_key) {
         entries = entries.extend_with_indices(((binding, entry),));
     }
+    // NVForever skin colour ([`NvfSkinAlbedoBindings`]).
+    if layout_key.contains(MeshPipelineViewLayoutKey::NVF_SKIN_ALBEDO) {
+        entries = entries.extend_with_indices((
+            (
+                51,
+                texture_storage_2d(TextureFormat::Rgba8Unorm, StorageTextureAccess::WriteOnly),
+            ),
+            (
+                52,
+                texture_storage_2d(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly),
+            ),
+        ));
+    }
     // NVForever RT effects ([`NvfRtEffectsBindings`]).
     for (binding, entry) in nvf_rt_effects_layout_entries(layout_key) {
         entries = entries.extend_with_indices(((binding, entry),));
@@ -964,6 +998,8 @@ pub fn prepare_mesh_view_bind_groups(
             Option<&NvfAmbientOcclusionBindings>,
             // NVForever RTGI volume.
             Option<&NvfRtgiVolumeBindings>,
+            // NVForever skin colour.
+            Option<&NvfSkinAlbedoBindings>,
             // NVForever RT effects.
             Option<&NvfRtEffectsBindings>,
         ),
@@ -1042,6 +1078,7 @@ pub fn prepare_mesh_view_bind_groups(
                 nvf_sun_visibility,
                 nvf_ambient_occlusion,
                 nvf_rtgi_volume,
+                nvf_skin_albedo,
                 nvf_rt_effects,
             ),
             has_atmosphere,
@@ -1280,16 +1317,22 @@ pub fn prepare_mesh_view_bind_groups(
                 ));
             }
 
+            // NVForever skin colour: present exactly when `check_views_need_specialization`
+            // gave the view's pipelines `MeshPipelineKey::NVF_SKIN_ALBEDO`.
+            if let Some(skin) = nvf_skin_albedo {
+                layout_key |= MeshPipelineViewLayoutKey::NVF_SKIN_ALBEDO;
+                entries = entries.extend_with_indices(((51, &skin.texture), (52, &skin.spec)));
+            }
             // NVForever RT effects: present exactly when `check_views_need_specialization`
             // gave the view's pipelines `MeshPipelineKey::NVF_RT_EFFECTS`.
             if let Some(rt) = nvf_rt_effects {
                 NVF_RT_EFFECTS_VIEW_BIND_GROUPS.fetch_add(1, Ordering::Relaxed);
                 layout_key |= MeshPipelineViewLayoutKey::NVF_RT_EFFECTS;
                 entries = entries.extend_with_indices((
-                    (51, rt.tlas.as_binding()),
-                    (52, rt.uniform.as_entire_binding()),
-                    (53, &rt.visibility),
-                    (54, &rt.depth),
+                    (53, rt.tlas.as_binding()),
+                    (54, rt.uniform.as_entire_binding()),
+                    (55, &rt.visibility),
+                    (56, &rt.depth),
                 ));
             }
 
