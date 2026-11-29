@@ -569,11 +569,16 @@ fn end_now(world: &mut World) {
         }
         crate::frame_telemetry::finish_for_exit(world);
         let why = if handed_over { "the run hands over to a new one" } else { "the loading window was closed" };
+        let mut teardown = || {
+            // Stop the device poller before Streamline shuts down, as in main.
+            crate::gpu_poll::stop();
+            crate::dlss::end_now(world, why, closed_during_load);
+        };
         #[cfg(windows)]
         if closed_during_load {
-            finish_loading_close(|| crate::dlss::end_now(world, why, true));
+            finish_loading_close(teardown);
         }
-        crate::dlss::end_now(world, why, false);
+        teardown();
         // Android's private restart activity owns termination and relaunch ordering.
         #[cfg(not(target_os = "android"))]
         std::process::exit(0);
