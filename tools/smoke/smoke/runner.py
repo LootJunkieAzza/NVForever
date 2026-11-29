@@ -20,6 +20,7 @@ from .front import Front
 from .plan import Launch, fmt
 from .scenarios import GAME, Scenario
 from .stacks import dump as dump_stacks
+from .win32_responsive import WindowProbe
 
 AID_PREFIXES = ("NVF_PLAY_TEST_", "NVF_PLAY_DEBUG_", "NVF_PLAY_AIDS_")
 # The world test aids (the console's lines, the script steps, keys, talks, screenshots…)
@@ -672,6 +673,7 @@ def run_launch(launch: Launch, env: Env, locks: Locks | None) -> tuple[int | Non
                 with open(log, "w", encoding="utf-8", errors="replace") as f:
                     p = subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, cwd=env.out,
                                          env=aid_free_environ(aids), **launch_popen_kw())
+                    probe = WindowProbe(p.pid) if os.name == "nt" and aids.get("NVF_SMOKE_WIN32_RESPONSIVE") == "1" else None
                     exe = Path(env.exe).name
                     # `front = true`: the launch's own window held in front until it ends.
                     front = Front(p.pid, log=env.out / f"{launch.name}.front.txt").start() if launch.front else None
@@ -695,6 +697,8 @@ def run_launch(launch: Launch, env: Env, locks: Locks | None) -> tuple[int | Non
                     finally:
                         if front:
                             front.stop()
+                        if probe:
+                            f.write(probe.finish())
             finally:
                 if locks:
                     locks.release(held)
