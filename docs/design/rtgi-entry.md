@@ -131,7 +131,8 @@ on the machine Doc Mitchell's house ran out of it in two runs and the Prospector
   waited for, in play the meshes whose new pipeline is not ready yet would not be drawn until it is
   (a pop) and the compiles would land in front of the player. Another texture of the same visit
   changes no key, so it may come at any time. The warm empty texture is that first binding: the late
-  volume replaces it (revision 2 after 1, plan.rs `Bind { new }`). Where the empty texture was not bound
+  volume replaces it (revision 2 after 1, plan.rs `Bind { new }`), as the exterior window's driver
+  replaces its own empty texture (`RtgiRequest::window_empty`). Where the empty texture was not bound
   by the time the screen settled, the render world ends the visit's light (`Why::Late`) and the late
   volume is never bound: the stock light, said in a refusal line.
 - **Admitted late.** The volume is published as in time, but at share 0 (`Phase::Arriving`); the render
@@ -140,7 +141,8 @@ on the machine Doc Mitchell's house ran out of it in two runs and the Prospector
   smoothstep (`visit::ramp`, no jump as it starts or settles), set once a frame in the main world and
   written by the extraction (112 bytes; nothing made or bound again). Both hooks scale the whole change
   by it: the display hook `light = was + share (light - was)`, the physical hook `mix(stock, ..,
-  support share)`. F8's modes multiply it (off stays 0). Lines: `... visit <n>: admitted late, N
+  support share)`; the exterior window's own read takes the share of its own request, outdoors, which
+  never meets a room's. F8's modes multiply it (off stays 0). Lines: `... visit <n>: admitted late, N
   ms after the screen lifted; fading in over 1.50 s: <as the in-time line>`, and at the fade's end
   `... visit <n>: faded in after S s (F frames); the bounce light at full share`.
 - **Its first draw, within the give-up limit's length of its publication** (visit.rs
@@ -157,7 +159,7 @@ on the machine Doc Mitchell's house ran out of it in two runs and the Prospector
   texture bound in play so that the view keeps its bindings (another one, revision 3, where a late
   volume was already published: its draw not come in time; where the render world ended the visit it
   takes the bindings away itself and revision 3 only stands in for the volume), never a removal in
-  front of the player.
+  front of the player. The exterior window's solved revisions start at 4, past the entry's.
 - **Leaving** (a travel, a load, the exit) while late cancels the worker and drops its result as in
   time: its reservations on the budget go as the worker returns, a kept room is given up by the render
   world, the request is taken away with the visit. Every result, word and texture is keyed by the
@@ -166,7 +168,8 @@ on the machine Doc Mitchell's house ran out of it in two runs and the Prospector
   room. Nothing else of the visit draws on the budget before it is bound: live updates take their room
   after the binding (their kept room waits in the render world, `Handoffs`) and the RT effects take
   theirs from the live updates' (`RoomShare`), so the order is the in-time one, entry, then live
-  updates, then the effects, and the peak is the entry's own.
+  updates, then the effects, and the peak is the entry's own. The exterior window's driver, the other
+  user of the run's one budget, has let its scene go as its visit ended at the door.
 - **Between the screen lifting and the late binding**, live updates do nothing for the visit (rounds
   are written only for a lit visit; its light was taken with the room and is held against play from
   the first lit frame, so a lamp switched meanwhile lights the room again then); the RT effects have no

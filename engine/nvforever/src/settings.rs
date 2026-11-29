@@ -3427,6 +3427,7 @@ dlss-model=Preset K
             ("night-sky-detail", &["--graphics", "--graphics-only"]),
             ("physical-pbr", &["--graphics-only"]),
             (crate::rt_settings::BOUNCE_KEY, &["--graphics-only"]),
+            (crate::rt_settings::OUTDOORS_KEY, &["--graphics-only"]),
             (crate::rt_settings::LOOK_KEY, &["--graphics-only"]),
             (crate::rt_settings::LAMP_SHADOWS_KEY, &["--graphics-only"]),
             ("distant-lights", &["--graphics", "--graphics-only"]),

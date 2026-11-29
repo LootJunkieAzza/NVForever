@@ -18,7 +18,8 @@ pub(crate) const SOLVED: u64 = 2;
 /// where it is what lets the volume go with the bindings kept; and the render world ending the
 /// visit's light (`Frame::ended`), where the render world drops the bindings anyway and the request
 /// only stands in for the volume, at share 0, until the visit ends. A late refusal before any
-/// publication keeps the warm texture ([`WARM`]) and asks for nothing.
+/// publication keeps the warm texture ([`WARM`]) and asks for nothing. The exterior window's solved
+/// revisions start past it (rtgi_window/driver.rs `FIRST`).
 pub(crate) const GAVE_UP: u64 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

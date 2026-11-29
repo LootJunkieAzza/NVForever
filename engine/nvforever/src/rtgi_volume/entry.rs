@@ -21,7 +21,7 @@
 //! with this aid unless `NVF_PLAY_DEBUG_RTGI_LIVE=0`.
 
 use super::{place, Charge, Fit, Place, RtgiRequest};
-use crate::rtgi_collect::assemble::{assemble, Limits, Observed, Stop};
+use crate::rtgi_collect::assemble::{assemble, Limits, Observed, SamplerBudget, Stop};
 use crate::rtgi_collect::capture::{Capture, CaptureLimits};
 use crate::rtgi_collect::worker::{Polled, Worker};
 use crate::rtgi_collect::Disk;
@@ -154,7 +154,8 @@ pub(crate) fn add(app: &mut App) {
     let visits = Visits::new(limits());
     let limits = visits.limits();
     let link = Link::default();
-    let budget = Budget::default();
+    // The run's one budget, which the exterior window's driver draws on too (#3009 exterior S4).
+    let budget = super::shared_budget();
     let live = live::wanted();
     {
         let mut s = link.lock();
@@ -400,7 +401,8 @@ fn flip(keys: Option<Res<ButtonInput<KeyCode>>>, mut entry: ResMut<Entry>, reque
     }
     entry.mode = entry.mode.next();
     let level = entry.visits.level(Instant::now());
-    // Only the entry's own visit's request.
+    // Only the entry's own visit's request: the exterior window's (another place) keeps its share
+    // and view.
     let mine = entry.visits.visit().map(|v| v.place);
     let solved = request.filter(|r| Some(r.place) == mine).is_some_and(|mut r| shown(&mut r, entry.mode, level));
     info!("rtgi entry: F8: {}{}", entry.mode.name(), if solved { "" } else { " (no solved volume now; kept for the next)" });
@@ -648,7 +650,7 @@ fn solve(observed: Observed, here: Place, disk: &Disk, link: &Link, budget: &Bud
     let late = |stage: &str| if cancel() { format!("{stage}: cancelled") } else { format!("the give-up limit passed in {stage}") };
     let floor = Progress::stage(progress, "navmeshes", || disk.floor(here.cell))?;
     // The RT effects' parts (their aid's hard arm alone): records asked and boxes found only then.
-    let limits = Limits { deadline: Some(deadline), parts: crate::rt_shadows::wants_parts(), ..Limits::default() };
+    let limits = Limits { sampling: Some(SamplerBudget::Entry(deadline)), parts: crate::rt_shadows::wants_parts(), ..Limits::default() };
     let collected = Progress::stage(progress, "assembly", || assemble(observed, floor, disk, &limits, &stop)).map_err(|e| match e {
         Stop::Refused(why) => format!("the room: {why}"),
         Stop::Cancelled => late("the room"),

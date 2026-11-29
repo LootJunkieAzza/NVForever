@@ -215,6 +215,7 @@ mod reflection;
 mod reflection_sky;
 mod rtgi_collect;
 mod rtgi_volume;
+mod rtgi_window;
 mod rt_settings;
 mod rt_shadows;
 mod minimap_render;
@@ -2391,6 +2392,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         rtgi_collect::add(&mut app, rtgi_collect::wanted());
         // The bounce light solved on the GPU under the loading screen: only with its row or developer aid (rtgi_volume/entry.rs).
         rtgi_volume::entry::add(&mut app);
+        // The exterior bounce light's window, solved a frame at a time: only with its row or developer aid (rtgi_window.rs).
+        rtgi_window::add(&mut app);
         // The bounce light's budget: the driver's structure sizes and the ceiling's aid (rtgi_volume/budget.rs).
         rtgi_volume::budget::configure();
         // Ray-traced lamp shadows, slice S1a's plumbing: only with its developer aid (rt_shadows.rs).
