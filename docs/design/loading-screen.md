@@ -11,13 +11,15 @@ behind the screen).
 
 ## Windows startup and load work
 
-[design] After the install is selected, the Windows startup worker opens plugins and
+[design] On Windows, opt into this path with `--responsive-loading`. The default
+keeps normal startup and load pacing. After the install is selected, the worker opens plugins and
 archives, reads and validates the startup save (or original-save position test aid),
 builds the world index and form tables, and prepares the starting sky, actors,
 furniture and navigation. The worker uses the same ordered loader for the normal
 Data folder and for layered installs. It also resolves the font configuration.
-A native progress window pumps messages until the worker completes. Closing it drops
-the completion receiver and lets the process exit without joining outstanding reads.
+A centered dark native splash draws the project logo and an animated progress arc
+while it pumps messages every 16 ms. Closing it marks any run log clean and lets the
+process exit without joining outstanding reads.
 A successor in a save handoff uses the old run's existing cover while its worker runs.
 
 [design] Bevy creates the renderer, installs resources and draws the menu or loading
@@ -37,11 +39,14 @@ is a 20 ms target for servicing sent window messages between those files within 
 same script tick [design]. Winit handles queued input, close and redraw on the usual
 event-loop turn. An individual script or engine operation can exceed the target.
 
-[design] During startup and a loading cover on Windows, Bevy polls for the render
-world between ticks. A graphics-driver or shader compilation wait on the rendering
-thread can then leave the UI thread free to dispatch window events. The main-thread
-executor is polled for up to 4 ms per extraction, with individual tasks allowed to
-finish. Bevy's usual extraction and pacing resume after the cover and startup waits.
+[design] During opted-in loading, the Windows runner defers the entire Bevy tick
+while the renderer holds its app, so extraction still sees every tick's removals and
+asset events. Winit handles native messages while it waits. The main-thread executor
+has a 4 ms polling target and individual tasks may exceed it. Loading and handoff
+settle only after a returned render frame includes the current cover or destination.
+Render waits also yield through the first uncovered frame. Usual pipelining then resumes.
+If covered cell preparation stalls, the destination shares a 1.5-second wall-clock
+wait before it falls back to time-sliced placement for interior and exterior cells.
 Closing a loading window lets ordered renderer shutdown run for up to two seconds
 after exit work and successor cleanup. If the driver still holds the process, Windows
 reclaims it without DLL detach [design].

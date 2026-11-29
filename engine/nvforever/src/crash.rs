@@ -257,18 +257,37 @@ fn ended_abnormally(text: &str) -> bool {
     !text.contains(CLEAN_EXIT) && !text.contains(ERROR_EXIT) && !text.contains("crash report written to")
 }
 
+/// [design] Serialize cancellation with publication of the startup worker's run log.
+#[derive(Clone, Default)]
+pub(crate) struct StartupCancellation(std::sync::Arc<Mutex<bool>>);
+
+#[cfg(windows)]
+impl StartupCancellation {
+    pub(crate) fn cancel(&self) {
+        let mut cancelled = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        *cancelled = true;
+        if let Some(log) = RUN_LOG.get() {
+            let mut writer = log.writer.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(writer) = writer.as_mut() {
+                let _ = writeln!(writer, "{CLEAN_EXIT} (startup cancelled)");
+                let _ = writer.flush();
+            }
+        }
+    }
+}
+
 /// Open the run log and set the panic hook. Call first thing in `main`; afterwards the
 /// log plugin takes [`file_layer`]. Failing to open the log only costs the file.
 /// `previous_running`: the run before this one is still going (it handed a load over to
 /// this one, handoff.rs), so its unfinished log is no sign of a crash.
-pub fn install(data: &Path, previous_running: bool) {
+pub fn install(data: &Path, previous_running: bool, cancel: Option<&StartupCancellation>) -> bool {
     let _ = COMMAND.set(std::env::args().collect::<Vec<_>>().join(" "));
     let dir = match logs_dir(data) {
         Ok(d) => d,
         Err(e) => {
             eprintln!("run log: not written ({})", redact(&e));
             set_hook();
-            return;
+            return true;
         }
     };
     let _ = LOG_DIR.set(dir.clone());
@@ -290,9 +309,19 @@ pub fn install(data: &Path, previous_running: bool) {
     {
         let _ = std::fs::remove_file(dir.join(old));
     }
-    match File::create(&path) {
-        Ok(f) => {
-            let _ = RUN_LOG.set(RunLog { path: path.clone(), writer: Mutex::new(Some(LineWriter::new(f))) });
+    let opened = {
+        // Coordinate only file creation and publication with the splash's close.
+        // A close wins before this block or sees an installed writer to mark clean.
+        let cancelled = cancel.map(|cancel| cancel.0.lock().unwrap_or_else(|e| e.into_inner()));
+        if cancelled.as_deref() == Some(&true) {
+            return false;
+        }
+        File::create(&path).map(|file| {
+            let _ = RUN_LOG.set(RunLog { path: path.clone(), writer: Mutex::new(Some(LineWriter::new(file))) });
+        })
+    };
+    match opened {
+        Ok(()) => {
             // How this process ends, when nothing in it sees that (exit_watch.rs), and
             // when something outside ends it (run_end.rs).
             crate::exit_watch::start(&path);
@@ -319,6 +348,7 @@ pub fn install(data: &Path, previous_running: bool) {
         Some((p, exit))
     });
     let _ = UNCLEAN.set(unclean);
+    true
 }
 
 /// The run before this one, when it did not end normally: its log, and what the log says
@@ -1125,6 +1155,75 @@ mod tests {
         assert_eq!(old_files(&names, "nvforever-", ".log", 2), vec!["nvforever-20261010-120000-9.log".to_string()]);
         assert!(old_files(&names, "nvforever-", ".log", 10).is_empty());
         assert_eq!(old_files(&names, "crash-", ".txt", 0), vec!["crash-20261001-000000-5.txt".to_string()]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_startup_close_is_clean_before_or_after_the_log_opens() {
+        use std::process::Command;
+        use std::time::Duration;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetWindowThreadProcessId, PostMessageW, WM_CLOSE};
+        const ROLE: &str = "NVF_TEST_STARTUP_CANCEL_LOG";
+        if let Ok(role) = std::env::var(ROLE) {
+            let home = PathBuf::from(std::env::var_os("NVFOREVER_HOME").unwrap());
+            let data = home.join("Data");
+            let (release, waiting) = std::sync::mpsc::channel();
+            let (acknowledge, finished) = std::sync::mpsc::channel();
+            let opened = role == "after";
+            let result = crate::startup_window::prepare(true, move |cancel| {
+                if opened {
+                    assert!(install(&data, false, cancel.as_ref()));
+                    assert!(run_log_path().is_some());
+                }
+                let class: Vec<_> = "NVForeverStartup".encode_utf16().chain(Some(0)).collect();
+                // SAFETY: the class is a terminated UTF-16 string, and WM_CLOSE has no pointer payload.
+                unsafe {
+                    let mut window = std::ptr::null_mut();
+                    loop {
+                        window = FindWindowExW(std::ptr::null_mut(), window, class.as_ptr(), std::ptr::null());
+                        assert!(!window.is_null(), "the native splash was not created");
+                        let mut pid = 0;
+                        GetWindowThreadProcessId(window, &mut pid);
+                        if pid == std::process::id() {
+                            assert_ne!(PostMessageW(window, WM_CLOSE, 0, 0), 0);
+                            break;
+                        }
+                    }
+                }
+                waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+                if !opened {
+                    assert!(!install(&data, false, cancel.as_ref()));
+                    assert!(run_log_path().is_none());
+                }
+                acknowledge.send(()).unwrap();
+            }).unwrap();
+            assert!(result.is_none(), "native close abandons the worker's result");
+            release.send(()).unwrap();
+            finished.recv_timeout(Duration::from_secs(5)).unwrap();
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("nvf-startup-close-{}", std::process::id()));
+        for role in ["before", "after"] {
+            let home = root.join(role);
+            let status = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "crash::tests::native_startup_close_is_clean_before_or_after_the_log_opens"])
+                .env(ROLE, role)
+                .env("NVFOREVER_HOME", &home)
+                .env("NVF_EXIT_WATCH", "0")
+                .status().unwrap();
+            assert!(status.success());
+            let logs: Vec<_> = std::fs::read_dir(home.join("logs")).unwrap().flatten()
+                .map(|entry| entry.path()).filter(|path| path.extension().is_some_and(|ext| ext == "log")).collect();
+            if role == "before" {
+                assert!(logs.is_empty(), "a late log open must honor cancellation");
+            } else {
+                assert_eq!(logs.len(), 1);
+                let log = std::fs::read_to_string(&logs[0]).unwrap();
+                assert!(log.contains("startup cancelled"));
+                assert!(!ended_abnormally(&log));
+            }
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

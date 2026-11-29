@@ -45,7 +45,7 @@ use crate::{
     create_windows,
     system::{create_monitors, CachedWindow, WinitWindowPressedKeys},
     AppSendEvent, CreateMonitorParams, CreateWindowParams, RawWinitWindowEvent, UpdateMode,
-    WinitSettings, WinitUserEvent, WINIT_WINDOWS,
+    WinitSettings, WinitUpdateGate, WinitUserEvent, WINIT_WINDOWS,
 };
 
 /// Persistent state that is used to run the [`App`] according to the current
@@ -71,6 +71,8 @@ pub(crate) struct WinitAppRunnerState {
     wait_elapsed: bool,
     /// Number of "forced" updates to trigger on application start
     startup_forced_updates: u32,
+    /// Retry a deferred update even when Windows has no redraw or input queued.
+    update_deferred: bool,
 
     /// Current app lifecycle state.
     lifecycle: AppLifecycle,
@@ -120,6 +122,7 @@ impl WinitAppRunnerState {
             wait_elapsed: false,
             // 3 seems to be enough, 5 is a safe margin
             startup_forced_updates: 5,
+            update_deferred: false,
             bevy_window_events: Vec::new(),
             raw_winit_events: Vec::new(),
             pending_modifiers: Vec::new(),
@@ -515,6 +518,7 @@ impl ApplicationHandler<WinitUserEvent> for WinitAppRunnerState {
                 && (self.startup_forced_updates > 0
                     || matches!(self.update_mode, UpdateMode::Reactive { .. })
                     || self.window_event_received
+                    || self.update_deferred
                     || headless_or_all_invisible())
             {
                 self.redraw_requested(event_loop);
@@ -634,6 +638,7 @@ impl WinitAppRunnerState {
         // This is recorded before running app.update(), to run the next cycle after a correct timeout.
         // If the cycle takes more than the wait timeout, it will be re-executed immediately.
         let begin_frame_time = Instant::now();
+        let mut update_deferred = false;
 
         if should_update {
             let (_, windows) = focused_windows_state.get(self.world()).unwrap();
@@ -646,12 +651,16 @@ impl WinitAppRunnerState {
             // If no windows are visible, redraw calls will never succeed, which results in no app update calls being performed.
             // This is a temporary solution, full solution is mentioned here: https://github.com/bevyengine/bevy/issues/1343#issuecomment-770091684
             if !self.ran_update_since_last_redraw || all_invisible {
-                self.run_app_update();
-                #[cfg(feature = "custom_cursor")]
-                self.update_cursors(event_loop);
-                #[cfg(not(feature = "custom_cursor"))]
-                self.update_cursors();
-                self.ran_update_since_last_redraw = true;
+                if self.run_app_update() {
+                    #[cfg(feature = "custom_cursor")]
+                    self.update_cursors(event_loop);
+                    #[cfg(not(feature = "custom_cursor"))]
+                    self.update_cursors();
+                    self.ran_update_since_last_redraw = true;
+                    self.update_deferred = false;
+                } else {
+                    update_deferred = true;
+                }
             } else {
                 self.redraw_requested = true;
             }
@@ -758,6 +767,16 @@ impl WinitAppRunnerState {
             }
         }
 
+        if update_deferred {
+            self.update_deferred = true;
+            // A redraw can be dispatched immediately on Windows. Leave this callback
+            // and retry on a timer so input can run without spinning on the renderer.
+            self.redraw_requested = false;
+            event_loop.set_control_flow(ControlFlow::WaitUntil(
+                Instant::now() + core::time::Duration::from_millis(4),
+            ));
+        }
+
         if self.redraw_requested && self.lifecycle != AppLifecycle::Suspended {
             WINIT_WINDOWS.with_borrow(|winit_windows| {
                 for window in winit_windows.windows.values() {
@@ -798,14 +817,20 @@ impl WinitAppRunnerState {
         handle_event && self.lifecycle.is_active()
     }
 
-    fn run_app_update(&mut self) {
+    fn run_app_update(&mut self) -> bool {
         self.reset_on_update();
-
         self.forward_bevy_events();
+
+        if let Some(gate) = self.world().get_resource::<WinitUpdateGate>().map(|gate| gate.0)
+            && !gate(self.world_mut())
+        {
+            return false;
+        }
 
         if self.app.plugins_state() == PluginsState::Cleaned {
             self.app.update();
         }
+        true
     }
 
     /// Apply the final per-window modifier state of this event batch to

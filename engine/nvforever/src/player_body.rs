@@ -2024,6 +2024,7 @@ fn ensure_body(
     root: Query<Entity, With<WorldRoot>>,
     (death, knock): (Res<crate::death_cam::DeathCam>, Res<crate::player_knockdown::PlayerKnockdown>),
     (mut script, real, mut last_look): (Option<ResMut<nvf_play::script::ScriptState>>, Res<Time<Real>>, Local<f32>),
+    responsive: Option<Res<nvf_play::loading::ResponsiveLoading>>,
 ) {
     let (Some(world), Ok(world_root)) = (world, root.single()) else { return };
     let (update_3d, equip_mask) = match script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
@@ -2064,7 +2065,7 @@ fn ensure_body(
         let mut ctx = ActorCtx { cache: &mut parts, models: &mut models };
         // [design] Queue both starting rigs' meshes and skeletons on the actor read
         // pool. Wait only before the first body, leaving explicit rebuilds immediate.
-        if state.body.is_none() && !force_body && !starting_rigs_ready(&world, &mut ctx, &worn, look.as_ref()) {
+        if responsive.is_some() && state.body.is_none() && !force_body && !starting_rigs_ready(&world, &mut ctx, &worn, look.as_ref()) {
             return;
         }
         let old = state.body.take();
@@ -5226,6 +5227,7 @@ mod tests {
         app.world_mut().spawn(WorldRoot);
         app.add_systems(PreUpdate, crate::actors::take_background_work);
         app.add_systems(Update, (ensure_body, apply_anim_overrides).chain());
+        app.init_resource::<nvf_play::loading::ResponsiveLoading>();
         // Drive the read-ahead intake before exercising one-frame rebuilds.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {

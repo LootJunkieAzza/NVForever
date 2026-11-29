@@ -133,3 +133,8 @@ impl UpdateMode {
         }
     }
 }
+
+/// Optional hook that can defer an app tick while winit keeps handling events.
+/// The runner retries on a later redraw without aging ECS messages or changes.
+#[derive(bevy_ecs::resource::Resource)]
+pub struct WinitUpdateGate(pub fn(&mut bevy_ecs::world::World) -> bool);

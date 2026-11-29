@@ -356,7 +356,7 @@ and Lonesome Road dropped, 36 more by the game layer; the base game's changes ba
   main menus) starts NVForever again with the same arguments and `--load` (those the save decides left out),
   so a save always lands in a world built fresh from the plugins and nothing of the run
   before carries over.
-- **Preparing the restore** [design]. The old run pauses and covers the game when
+- **Preparing the restore** [design]. With Windows `--responsive-loading`, the old run pauses and covers the game when
   it accepts the load. A worker reads the save header and its result replaces the
   cover picture and tip with location-specific art when available. The successor
   decodes, remaps and validates the save in startup preparation. A menu worker

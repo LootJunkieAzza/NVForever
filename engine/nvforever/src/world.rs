@@ -401,7 +401,7 @@ pub fn stream(
     time: Res<Time>,
     (actor_world, sim, mut ahead, pace): StreamActors,
     mut actor_parts: ResMut<ActorParts>,
-    loading: Option<Res<nvf_play::loading::Loading>>,
+    (loading, responsive): (Option<Res<nvf_play::loading::Loading>>, Option<Res<nvf_play::loading::ResponsiveLoading>>),
     children: Query<&Children>,
 ) {
     let (Ok(root), Ok(cam)) = (root.single(), camera.single()) else { return };
@@ -412,20 +412,32 @@ pub fn stream(
     // ([`start_pool_prep`]), unless a travel has gone out under it ([`start_pool_cells`]).
     let pool_prep = start_pool_prep();
     let pool_start = loading.as_deref().is_some_and(|l| start_pool_cells(pool_prep, l.starting(), l.travelling()));
-    let behind_screen = loading.is_some_and(|l| l.unseen_frames() || !streamer.settled);
+    let behind_screen = loading.is_some_and(|l| l.unseen_frames());
+    let responsive = responsive.is_some();
     let mut actors = actor_world.as_deref().map(|w| (w, &mut *actor_parts, sim.as_deref().map(|s| &s.world), &mut *ahead));
     // Before the start square is in, and behind a loading screen, the budgets are whole.
     let paced = streamer.settled && !behind_screen;
     despawn_dying_up_to(&mut commands, &mut streamer.dying, &children, if paced { pace.count(DESPAWN_PER_FRAME) } else { DESPAWN_PER_FRAME });
     if let Some(id) = streamer.interior {
-        if !streamer.settled {
-            let deadline = behind_screen.then_some(frame_start + LOADING_SCREEN_FRAME);
+        if !responsive && streamer.loaded.is_empty() {
+            let e = load_cell(&mut commands, &world, CellKey::Interior(id), &mut models, &mut terrain, &mut water, &mut trees, &mut grass, &mut emittance, &mut actors, &mut streamer);
+            commands.entity(root).add_child(e);
+            streamer.loaded.insert(INTERIOR_GRID, e);
+            streamer.stats.cells_loaded += 1;
+            streamer.stats.load_ms += frame_start.elapsed().as_secs_f64() * 1000.0;
+            streamer.settled = true;
+        } else if !streamer.settled {
+            let deadline = Some(frame_start + LOADING_SCREEN_FRAME);
             let mut sp = match streamer.spawning.remove(&INTERIOR_GRID) {
                 Some(sp) => sp,
                 None => {
-                    if behind_screen && pool_prep && !interior_ready(&world, &mut streamer, id, &mut models) {
-                        return;
+                    if behind_screen && pool_prep {
+                        let ready = interior_ready(&world, &mut streamer, id, &mut models);
+                        if !cover_prepared(ready, &mut streamer.ahead.cover_wait, frame_start) {
+                            return;
+                        }
                     }
+                    streamer.ahead.listing.remove(&INTERIOR_GRID);
                     streamer.ahead.listed.remove(&INTERIOR_GRID);
                     let tile = terrain.settings.tile;
                     let (entity, refs, origin, start) = begin_cell(&mut commands, &world, CellKey::Interior(id), None, tile, &mut models, &mut terrain, &mut water, behind_screen, &mut streamer);
@@ -507,11 +519,11 @@ pub fn stream(
     // [design] Behind the loading screen and in play, build cells over frames,
     // hidden until all their references are in (module docs of `CellSpawn`).
     let budgeted = streamer.settled && !behind_screen;
-    let sliced = budgeted || behind_screen;
+    let sliced = budgeted || (responsive && behind_screen);
     let deadline = frame_start + if budgeted { pace.time(SPAWN_BUDGET) } else { LOADING_SCREEN_FRAME };
     // Cells under way first, nearest first.
     let mut order: Vec<(i32, i32)> = streamer.spawning.keys().copied().collect();
-    order.sort_by_key(|c| (steps(c) * 1000 + (c.0 - centre.0).abs() + (c.1 - centre.1).abs(), c.1, c.0));
+    order.sort_by_key(|c| (steps(c) * 1000 + (c.0 - centre.0).abs() + (c.1 - centre.1).abs(), responsive.then_some((c.1, c.0))));
     for c in order {
         if sliced && std::time::Instant::now() >= deadline {
             break;
@@ -541,20 +553,26 @@ pub fn stream(
 
     let mut missing: Vec<(i32, i32)> =
         want.iter().filter(|c| !streamer.loaded.contains_key(c) && !streamer.spawning.contains_key(c)).copied().collect();
-    missing.sort_by_key(|c| (steps(c) * 1000 + (c.0 - centre.0).abs() + (c.1 - centre.1).abs(), c.1, c.0));
+    missing.sort_by_key(|c| (steps(c) * 1000 + (c.0 - centre.0).abs() + (c.1 - centre.1).abs(), responsive.then_some((c.1, c.0))));
     for (started, c) in missing.into_iter().enumerate() {
         // Behind a loading screen: as many cells as fit in the frame's loading time.
-        if (!behind_screen && started >= streamer.per_frame)
-            || (sliced && std::time::Instant::now() >= deadline)
-            || (behind_screen && !streamer.spawning.is_empty())
-        {
+        if sliced {
+            if (budgeted && started >= streamer.per_frame) || std::time::Instant::now() >= deadline || (behind_screen && !streamer.spawning.is_empty()) {
+                break;
+            }
+        } else if started >= streamer.per_frame && !(behind_screen && frame_start.elapsed() < LEGACY_COVER_FRAME) {
             break;
         }
         // Drawn once its models are prepared (read ahead), or after waiting long enough.
         let ready = cell_ready(&world, &mut streamer.ahead, c, &mut models);
         let since = *streamer.ahead.waiting.entry(c).or_insert(now);
         let pool_wait = (pool_start && !budgeted).then(|| streamer.ahead.start.waited(frame_start));
-        let forced = !ready && (!behind_screen || !pool_prep) && wait_over(budgeted, now - since, pool_wait);
+        let proceed = if responsive && behind_screen && pool_prep {
+            cover_prepared(ready, &mut streamer.ahead.cover_wait, frame_start)
+        } else {
+            ready || wait_over(budgeted, now - since, pool_wait)
+        };
+        let forced = !ready && proceed;
         if !ready && !forced {
             // Nearer cells first: a farther one does not jump the queue.
             break;
@@ -622,6 +640,12 @@ const SPAWN_BUDGET: std::time::Duration = std::time::Duration::from_millis(3);
 /// Seconds a cell waits for its read-ahead before it is drawn anyway, preparing what is
 /// missing on the main thread [engineering choice].
 const MAX_WAIT_SECS: f64 = 1.5;
+
+/// [design] One real-time preparation bound per destination, independent of the
+/// paused simulation clock. A stalled pool then uses the same sliced placement.
+fn cover_prepared(ready: bool, waiting: &mut Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    ready || now.saturating_duration_since(*waiting.get_or_insert(now)).as_secs_f64() >= MAX_WAIT_SECS
+}
 
 /// Whether a cell whose models are not all prepared is drawn now, the rest prepared on the
 /// main thread: in play once it has waited [`MAX_WAIT_SECS`] (`waited`, game seconds);
@@ -838,6 +862,8 @@ pub struct ReadAhead {
     listed: HashMap<(i32, i32), CellAhead>,
     /// When each cell wanted for drawing was first found not ready (seconds).
     waiting: HashMap<(i32, i32), f64>,
+    /// Real time of the first blocked preparation for this covered destination.
+    cover_wait: Option<std::time::Instant>,
     /// The start's cells read ahead on the read pool ([`start_pool_prep`]).
     start: StartPrep,
 }
@@ -1073,12 +1099,13 @@ pub fn take_cell_work(
     time: Res<Time<Real>>,
     streamer: Res<Streamer>,
     loading: Option<Res<nvf_play::loading::Loading>>,
+    responsive: Option<Res<nvf_play::loading::ResponsiveLoading>>,
     bytes: Option<ResMut<bevy::render::render_asset::RenderAssetBytesPerFrame>>,
     pace: Res<crate::stream_pace::StreamPace>,
 ) {
-    let behind_screen = loading.is_some_and(|l| l.unseen_frames() || !streamer.settled);
+    let behind_screen = loading.is_some_and(|l| l.unseen_frames());
     let free = !streamer.settled || behind_screen;
-    let intake = if behind_screen { Some(LOADING_SCREEN_FRAME) } else { (!free).then(|| pace.time(TAKE_IN_BUDGET)) };
+    let intake = if responsive.is_some() && behind_screen { Some(LOADING_SCREEN_FRAME) } else { (!free).then(|| pace.time(TAKE_IN_BUDGET)) };
     let started = std::time::Instant::now();
     models.take_fetched(time.elapsed_secs_f64(), intake);
     if !free {
@@ -1172,6 +1199,7 @@ pub fn report(mut exit: MessageReader<AppExit>, streamer: Res<Streamer>, models:
 
 /// [design] Target slice for cell spawning and prepared asset intake during loads.
 /// A reference or asset already being applied can run past the target.
+const LEGACY_COVER_FRAME: std::time::Duration = std::time::Duration::from_millis(200);
 const LOADING_SCREEN_FRAME: std::time::Duration = std::time::Duration::from_millis(20);
 const INTERIOR_GRID: (i32, i32) = (i32::MIN, i32::MIN);
 
@@ -1205,6 +1233,7 @@ pub fn start_pool_prep() -> bool {
 /// comes up, and [`take_cell_work`] takes the models in, so the cells find them ready
 /// once the hold is let go [design] ([`start_pool_prep`]).
 pub fn read_ahead_under_hold(
+    responsive: Option<Res<nvf_play::loading::ResponsiveLoading>>,
     world: Res<WorldData>,
     mut streamer: ResMut<Streamer>,
     camera: Query<&GlobalTransform, crate::fly::WorldCamera>,
@@ -1218,7 +1247,9 @@ pub fn read_ahead_under_hold(
         return;
     }
     if let Some(id) = streamer.interior {
-        interior_ready(&world, &mut streamer, id, &mut models);
+        if responsive.is_some() {
+            interior_ready(&world, &mut streamer, id, &mut models);
+        }
         return;
     }
     let g = bevy_to_game(cam.translation());
@@ -1260,6 +1291,7 @@ pub fn loading_gate(
     streamer: Res<Streamer>,
     mut loading: ResMut<nvf_play::loading::Loading>,
     gate: Res<crate::pipeline_gate::PipelineGate>,
+    responsive: Option<Res<nvf_play::loading::ResponsiveLoading>>,
 ) {
     let busy = !streamer.settled;
     if loading.render_busy != busy {
@@ -1276,7 +1308,7 @@ pub fn loading_gate(
     if std::mem::take(&mut loading.pipeline_cap_note) {
         gate.list_busy();
     }
-    loading.release_picture_hold(gate.frames() >= nvf_play::loading::PICTURE_FRAMES && gate.screen_busy() == 0, std::time::Instant::now());
+    loading.release_picture_hold_for_frame(responsive.as_deref(), gate.frames() >= nvf_play::loading::PICTURE_FRAMES && gate.screen_busy() == 0, std::time::Instant::now());
     // Actors around the player not drawn yet: a loading screen waits for them too, so
     // they are not seen appearing after it comes down (`readahead::actors_waiting`).
     let actors = crate::readahead::actors_waiting() > 0;
@@ -1433,14 +1465,21 @@ pub fn travel(
     let Some(t) = msgs.read().last().copied() else { return };
     streamer.travels += 1;
     let s = &mut *streamer;
-    for (_, e) in s.loaded.drain() {
-        retire(&mut commands, &mut s.dying, e);
+    if cfg!(windows) && args.responsive_loading {
+        for (_, e) in s.loaded.drain() {
+            retire(&mut commands, &mut s.dying, e);
+        }
+        for (_, sp) in s.spawning.drain() {
+            retire(&mut commands, &mut s.dying, sp.entity);
+        }
+        s.ahead.listing.remove(&INTERIOR_GRID);
+        s.ahead.listed.remove(&INTERIOR_GRID);
+        s.ahead.cover_wait = None;
+    } else {
+        for e in s.loaded.drain().map(|(_, e)| e).chain(s.spawning.drain().map(|(_, sp)| sp.entity)).chain(s.dying.drain(..)) {
+            commands.entity(e).despawn();
+        }
     }
-    for (_, sp) in s.spawning.drain() {
-        retire(&mut commands, &mut s.dying, sp.entity);
-    }
-    s.ahead.listing.remove(&INTERIOR_GRID);
-    s.ahead.listed.remove(&INTERIOR_GRID);
     // The destination appears at once, as after a loading screen.
     streamer.fades.clear();
     streamer.settled = false;
@@ -1658,6 +1697,30 @@ pub fn ref_affine(p: &Placement) -> Affine3A {
 type ActorDraw<'a, 'w> = (&'a crate::actors::ActorWorld, &'a mut ActorParts, Option<&'a fnv_sim::World<'w>>, &'a mut crate::readahead::ReadAhead);
 
 /// Load a cell whole in one go: [`begin_cell`], then every reference ([`spawn_ref`]).
+#[allow(clippy::too_many_arguments)]
+fn load_cell(
+    commands: &mut Commands,
+    world: &WorldData,
+    key: CellKey,
+    models: &mut ModelCtx,
+    terrain: &mut TerrainMaterials,
+    water: &mut WaterCtx,
+    trees: &mut crate::tree::TreeCtx,
+    grass: &mut crate::grass::GrassCtx,
+    emittance: &mut crate::emittance::EmittanceState,
+    actors: &mut Option<ActorDraw<'_, '_>>,
+    streamer: &mut Streamer,
+) -> Entity {
+    let tile = terrain.settings.tile;
+    let (cell_e, refs, origin, start) = begin_cell(commands, world, key, None, tile, models, terrain, water, false, streamer);
+    let mut sp = CellSpawn { entity: cell_e, refs, next: 0, origin, ms: 0.0, frames: 1, start, grass: None };
+    sp.start(commands, world, models, terrain, grass, false, || false);
+    for r in sp.refs {
+        spawn_ref(commands, world, cell_e, origin, r, models, water, trees, emittance, actors, streamer);
+    }
+    cell_e
+}
+
 /// Spawn a cell's entity with its water and begin its landscape (from `prep`, read ahead,
 /// or read here); returns it with the references to spawn into it, its origin (game space)
 /// and what is left of its start: the terrain's quadrants and the grass ([`CellStart`]).
@@ -2690,6 +2753,27 @@ pub(crate) mod tests {
     /// is drawn at once, unless under the start's screen with the pool preparation on
     /// (`start_pool_prep`), where it waits for the read pool up to `MAX_WAIT_SECS` of real
     /// time.
+    #[test]
+    fn stalled_cover_preparation_falls_back_to_slices_for_both_cell_kinds() {
+        use std::time::{Duration, Instant};
+        let start = Instant::now();
+        let mut task = nvf_assets::read_pool::read_pool().spawn(std::future::pending::<CellAhead>());
+        for cell in [CellKey::Exterior((0, 0)), CellKey::Interior(1)] {
+            let mut waiting = None;
+            let mut ready = || check_ready(&mut task).is_some();
+            assert!(!cover_prepared(ready(), &mut waiting, start), "{cell:?}");
+            assert!(!cover_prepared(ready(), &mut waiting, start + Duration::from_secs(1)), "{cell:?}");
+            assert!(cover_prepared(ready(), &mut waiting, start + Duration::from_secs_f64(MAX_WAIT_SECS)), "{cell:?}");
+            let refs = [1, 2, 3];
+            let mut placed = Vec::new();
+            let mut next = 0;
+            spawn_until(&refs, &mut next, Some(start), |id| placed.push(id));
+            assert!(placed.is_empty());
+            spawn_until(&refs, &mut next, None, |id| placed.push(id));
+            assert_eq!(placed, refs);
+        }
+    }
+
     #[test]
     fn cell_spawning_stops_at_its_deadline_and_resumes_in_reference_order() {
         let refs = [8, 3, 9];

@@ -11964,7 +11964,7 @@ areas = ["save", "loading"]
 paths = ["engine/nvforever/src/responsive_render.rs", "engine/nvforever/src/handoff.rs", "engine/nvf-play/src/load_task.rs"]
 platforms = ["windows"]
 env = { NVFOREVER_HOME = "save-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_SMOKE_WIN32_RESPONSIVE = "1" }
-args = ["--play", "--load", "smoke-roundtrip"]
+args = ["--responsive-loading", "--play", "--load", "smoke-roundtrip"]
 run_seconds = 18
 expect = [
   { re = 'load: restored .*smoke-roundtrip\.nvfsave: \d+ changed references', label = "the real save is restored" },
@@ -12556,7 +12556,7 @@ run_seconds = 90
 ends = "test aid NVF_PLAY_TEST_HANDOFF_EXIT: the new run took over and its world is in"
 expect = [
   { re = 'save: wrote .*handoff-test\.nvfsave', label = "the save is written" },
-  { re = 'loading screen destination art: .* for worldspace 000DA726 ', label = "the handoff cover takes artwork for the save's place" },
+  { re = 'loading screen (?:up|destination art): .* for worldspace 000DA726 ', label = "the handoff cover takes artwork for the save's place" },
   { re = 'load: handing over to a new run with --load .*handoff-test\.nvfsave', count = 1, label = "a new run starts behind it" },
   { re = 'load: .*handoff-test\.nvfsave .*starting at', label = "the new run starts at the saved place" },
   { re = 'load: restored .*handoff-test\.nvfsave: \d+ changed references', label = "the new run restores the save" },

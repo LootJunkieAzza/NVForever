@@ -344,6 +344,9 @@ struct Args {
     /// it is always the Data folder.
     #[arg(long, env = "NVFOREVER_DATA")]
     data: Option<PathBuf>,
+    /// Opt in to responsive startup and save loading on Windows.
+    #[arg(long)]
+    responsive_loading: bool,
     /// Plugins in load order (default: those turned on in NVForever's own plugins.txt in
     /// its home; with --data, the base game and the DLC masters present).
     #[arg(long, num_args = 1.., default_values_t = MASTERS.map(String::from))]
@@ -1333,11 +1336,13 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     let handoff = args.handoff.is_some();
     #[cfg(windows)]
     let show_startup = args.play && !handoff && args.split_p2.is_none();
-    let prepare = move || prepare_startup(args, install, developer_data, code_page_named, cjk_font_path);
     #[cfg(windows)]
-    let prepared = startup_window::prepare(show_startup, prepare);
+    let responsive = args.responsive_loading;
+    let prepare = move |cancel| prepare_startup(args, install, developer_data, code_page_named, cjk_font_path, cancel);
+    #[cfg(windows)]
+    let prepared = if responsive { startup_window::prepare(show_startup, prepare) } else { Ok(Some(prepare(None))) };
     #[cfg(not(windows))]
-    let prepared = Ok(Some(prepare()));
+    let prepared = Ok(Some(prepare(None)));
     let prepared = match prepared {
         Ok(Some(Ok(data))) => data,
         Ok(Some(Err(StartupError::Reported))) => return AppExit::error(),
@@ -1405,6 +1410,7 @@ fn prepare_startup(
     developer_data: bool,
     code_page_named: bool,
     cjk_font_path: Option<PathBuf>,
+    cancel: Option<crash::StartupCancellation>,
 ) -> Result<PreparedStartup, StartupError> {
     args.data = Some(install.data.clone());
     setup::install_fonts(&install, cjk_font_path);
@@ -1499,7 +1505,9 @@ fn prepare_startup(
         }
     }
     // The run log and crash reports in NVForever's home (crash.rs).
-    crash::install(args.data(), args.handoff.is_some());
+    if !crash::install(args.data(), args.handoff.is_some(), cancel.as_ref()) {
+        return Err(StartupError::Reported);
+    }
     reports::decide(developer_data, args.handoff.is_some());
     // The plugins, opened: a broken mod's plugin (and any that need it) is left out with
     // a warning, and the rest of the start uses the list without it (world.rs).
@@ -2027,8 +2035,9 @@ fn prepare_startup(
             Some(graphics::FrameTimes { every, cycle })
         }
     };
-    let sim = play.map(|data| nvf_play::PlayPlugin(data).prepare_sim(&game));
-    let animated_objects = actor_world.as_ref().map(|_| anim_objects::AnimObjects::build(&world));
+    let off_thread = cfg!(windows) && args.responsive_loading;
+    let sim = play.filter(|_| off_thread).map(|data| nvf_play::PlayPlugin(data).prepare_sim(&game));
+    let animated_objects = off_thread.then(|| actor_world.as_ref().map(|_| anim_objects::AnimObjects::build(&world))).flatten();
     Ok(PreparedStartup {
         args,
         game,
@@ -2928,7 +2937,10 @@ fn run_prepared(
         });
     }
     #[cfg(windows)]
-    responsive_render::install(&mut app);
+    if args.responsive_loading {
+        app.init_resource::<nvf_play::loading::ResponsiveLoading>();
+        responsive_render::install(&mut app);
+    }
     let exit = app.run();
     // The app and its renderer are gone; Streamline shut down before the device and instance it
     // used (dlss/, "Shutdown"). Nothing when Streamline was not loaded.
@@ -3490,6 +3502,15 @@ mod tests {
         let args = parse(&["--play", "--menu"]);
         assert!(args.play && args.menu);
         assert!(Args::try_parse_from(["nvforever", "--explore", "--play"]).is_err());
+    }
+
+    #[test]
+    fn responsive_loading_is_opt_in_and_survives_a_handoff() {
+        let default = Args::parse_from(with_default_mode(vec!["nvforever".into()]));
+        assert!(!default.responsive_loading);
+        let args = with_default_mode(vec!["nvforever".into(), "--responsive-loading".into()]);
+        assert!(Args::parse_from(&args).responsive_loading);
+        assert!(restart_args(&args).iter().any(|arg| arg == "--responsive-loading"));
     }
 
     #[test]

@@ -1093,51 +1093,35 @@ fn first_time(flag: &AtomicBool) -> bool {
     !flag.swap(true, Ordering::SeqCst)
 }
 
-/// The process is about to end without `App::run` returning (`handoff.rs` `end_now`, which
-/// calls `std::process::exit` from the main schedule, so `main` never reaches [`shutdown`]):
-/// the module's "Ending at once". With the renderer's device made through Streamline, the
-/// render app is taken back from the render thread (so Bevy renders nothing from here on),
-/// FSR frame generation's presenter threads are stopped and joined
-/// (`crate::frame_gen::stop_presenters`), device polling and pipeline creation are held off
-/// (`gpu_poll::quiet`), DLSS-G's mode is set off and the window's swapchain released
-/// (`frame_gen.rs` `end_now`), and then the shutdown runs as at any other exit ([`shutdown`]).
-/// `why` names the reason in the log lines (`exit: <why>: …`). Runs once; nothing to do
-/// without Streamline. Handovers wait for orderly teardown. On a user close during loading,
-/// the caller bounds the wait and we service sent window messages while returning the render app.
-/// The caller ends the process right after: the render app and the poll gate are kept (never
-/// given back) until then.
+/// Recover a rendering frame and stop the presenters before an immediate process exit.
+/// With Streamline, also quiet device polling and release its swapchain before shutdown.
 pub fn end_now(main_world: &mut World, why: &str, closing_load: bool) {
     if !first_time(&ENDING) {
         return;
     }
     #[cfg(windows)]
-    if streamline_loaded() {
+    if closing_load || streamline_loaded() {
         let mut render_app = render_app_back(main_world, closing_load);
-        match render_app.as_mut() {
-            // With the render thread idle no frame is handed to a presenter any more; each ends
-            // after presenting what it holds, before anything below drains or releases.
-            Some(app) => {
-                let stopped = crate::frame_gen::stop_presenters(app.world_mut());
-                if stopped > 0 {
-                    note(Level::INFO, format!("exit: {why}: {stopped} FSR frame generation presenter(s) stopped and joined"));
-                }
+        if let Some(app) = render_app.as_mut() {
+            let stopped = crate::frame_gen::stop_presenters(app.world_mut());
+            if stopped > 0 {
+                note(Level::INFO, format!("exit: {why}: {stopped} FSR frame generation presenter(s) stopped and joined"));
             }
-            None => note(
-                Level::WARN,
-                format!("exit: {why}: the render app could not be taken back from the render thread (no pipelined rendering, or the thread stopped); presenters and the window's swapchain left in place"),
-            ),
+        } else {
+            note(Level::WARN, format!("exit: {why}: no pipelined render app returned; presenters and the window's swapchain left in place"));
         }
-        // Taken only once the render thread has handed its app back and the presenters have
-        // ended (both may poll the device while finishing); held until the process ends.
-        let quiet = crate::gpu_poll::quiet();
-        frame_gen::end_now(render_app.as_mut().map(|a| a.world_mut()), why);
-        shutdown();
-        note(Level::INFO, format!("exit: {why}: Streamline shut down before the process ends"));
-        drain_log();
-        // Neither is dropped: the render world's non-send data belongs to this thread's
-        // teardown, which the process end skips; the poll gate stays shut until then.
+        if streamline_loaded() {
+            // The render thread and presenters can poll the device while finishing.
+            let quiet = crate::gpu_poll::quiet();
+            frame_gen::end_now(render_app.as_mut().map(|app| app.world_mut()), why);
+            shutdown();
+            note(Level::INFO, format!("exit: {why}: Streamline shut down before the process ends"));
+            drain_log();
+            std::mem::forget(quiet);
+        }
+        // At process exit the render world's non-send data would otherwise be
+        // torn down without the rest of the Bevy app.
         std::mem::forget(render_app);
-        std::mem::forget(quiet);
         return;
     }
     let _ = (main_world, why, closing_load);

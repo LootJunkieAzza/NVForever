@@ -139,7 +139,8 @@ HDR output (docs/design/hdr-output.md). Changes, marked `NVForever HDR output`:
   `NVF_HDR_GAMMA22` (set by nvforever's settings), and the upscaling pipeline's key takes
   them for a window camera whose target is `Rgba16Float` while the window's surface is
   HDR (`bevy_render`'s `NVF_HDR_SURFACE_ACTIVE`).
-- `src/upscaling/mod.rs` [design] specializes the window blit without blocking.
+- `src/upscaling/mod.rs` [design] supports deferring window blit specialization with the
+  Windows `--responsive-loading` option.
   The node can skip drawing until the requested pipeline is available, which
   keeps the next winit update from waiting for the shader compiler.
 

@@ -29,6 +29,10 @@ pub fn nvf_hdr_paper_white() -> u32 {
 
 pub use node::upscaling;
 
+/// NVForever opt-in loading can yield while a window blit variant compiles.
+#[derive(Resource)]
+pub struct DeferWindowBlitPipeline;
+
 pub struct UpscalingPlugin;
 
 impl Plugin for UpscalingPlugin {
@@ -65,7 +69,8 @@ fn clear_view_upscaling_pipelines(
 
 fn prepare_view_upscaling_pipelines(
     mut commands: Commands,
-    pipeline_cache: Res<PipelineCache>,
+    mut pipeline_cache: ResMut<PipelineCache>,
+    defer: Option<Res<DeferWindowBlitPipeline>>,
     mut pipelines: ResMut<SpecializedRenderPipelines<BlitPipeline>>,
     blit_pipeline: Res<BlitPipeline>,
     view_targets: Query<(
@@ -120,8 +125,11 @@ fn prepare_view_upscaling_pipelines(
         if maybe_pipeline.is_none_or(|ViewUpscalingPipeline(_, cached_key)| *cached_key != key) {
             let pipeline = pipelines.specialize(&pipeline_cache, &blit_pipeline, key);
 
-            // NVForever [design]: the upscaling node already skips a pending pipeline.
-            // Waiting here stalls the render thread and the next winit update.
+            if defer.is_none() {
+                // Preserve the default pacing. The opt-in path lets the upscaling
+                // node skip this draw while the variant is still compiling.
+                pipeline_cache.block_on_render_pipeline(pipeline);
+            }
 
             commands
                 .entity(entity)

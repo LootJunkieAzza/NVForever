@@ -770,7 +770,6 @@ impl Runtime {
     /// simulation's world and the game's own state. The random numbers start from a
     /// fresh position unless `NVF_PLAY_TEST_SAVE_SAME_ROLLS=1` (docs/design/save-load.md
     /// §5 q3). Returns the references the save changed or a saved fade move moved (to redraw).
-    #[cfg(test)]
     pub(crate) fn restore_save(&mut self, sim: &mut SimState, s: fnv_game::game::GameSnapshot) -> Result<Vec<FormId>, String> {
         let prepared = Self::prepare_restore(self.game.data, self.game.cfg, sim.forms, sim.refs, s, save_rng_jump())?;
         Ok(self.apply_restore(sim, prepared))
@@ -2431,6 +2430,7 @@ pub struct EntryFilePump {
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct EntryFileIo<'w> {
     pump: Option<Res<'w, EntryFilePump>>,
+    responsive: Option<Res<'w, crate::loading::ResponsiveLoading>>,
     // On Windows the Bevy scripts may service the UI thread's sent messages.
     #[cfg(windows)]
     _thread: bevy::ecs::system::NonSendMarker,
@@ -2458,6 +2458,12 @@ fn refuse_restore(path: &std::path::Path, error: &str, refused: &mut MessageWrit
     let why = format!("{}: {error}", path.display());
     warn!("load: {why}; starting again on the main menu");
     refused.write(crate::save::LoadRefused(why));
+}
+
+fn note_restored_save(rt: &mut Runtime, path: &std::path::Path, bytes: u64, changed_refs: &[FormId]) {
+    info!("load: restored {}: {} changed references, {} quests, {} script instances", path.display(), changed_refs.len(), rt.game.quests.len(), rt.game.instances.len());
+    let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    rt.game.save_files.loaded = Some(fnv_game::nvse_sup4::SaveFile { name, bytes });
 }
 
 /// One frame of scripts, then their effects.
@@ -2523,13 +2529,10 @@ pub(crate) fn run_scripts(
                         }
                     };
                     let changed_refs = rt.apply_restore(&mut sim, restore);
-                    info!("load: restored {}: {} changed references, {} quests, {} script instances", path.display(), changed_refs.len(), rt.game.quests.len(), rt.game.instances.len());
+                    note_restored_save(&mut rt, &path, bytes, &changed_refs);
                     if let Some(tweaks) = tweaks {
                         rt.game.bind_stewie_stat_settings(tweaks);
                     }
-                    // SUP's GetSaveName and GetLoadedSaveSize read the last save loaded.
-                    let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-                    rt.game.save_files.loaded = Some(fnv_game::nvse_sup4::SaveFile { name, bytes });
                     if let Some(doors) = doors.as_deref_mut() {
                         doors.rest_as_restored(&sim);
                     }
@@ -2566,31 +2569,62 @@ pub(crate) fn run_scripts(
                 // [design] XML and UIO can take seconds on a modded start. Prepare
                 // them off-thread before game scripts see either menu tree.
                 if rt.game.ui_files.is_none() || !matches!(&next, AfterMenus::New(None)) {
-                    match tiles.queue_load(&rt.game, &sim.world) {
-                        Ok(Some(task)) => {
-                            *pending_menus = Some(PendingMenus { rt, secs, next, task });
-                            return;
+                    if files.responsive.is_some() {
+                        match tiles.queue_load(&rt.game, &sim.world) {
+                            Ok(Some(task)) => {
+                                *pending_menus = Some(PendingMenus { rt, secs, next, task });
+                                return;
+                            }
+                            Ok(None) => {}
+                            Err(error) => warn!("ui: {error}; using the built-in interface"),
                         }
-                        Ok(None) => {}
-                        Err(error) => warn!("ui: {error}; using the built-in interface"),
+                        tiles.sync_window_and_cursor(&mut rt.game);
+                    } else {
+                        tiles.load(&mut rt.game, &sim.world);
                     }
-                    tiles.sync_window_and_cursor(&mut rt.game);
                 }
                 (rt, secs, next)
             };
-            let restored_refs = match next {
+            let next = match next {
                 AfterMenus::New(Some(PendingGame(snap, path))) => {
                     // MenuMode 1013 runs before a save comes back, with the quests'
                     // starting variables. Its MCM registrations are session edits.
                     with_world(&mut rt, &mut sim, start_menu_frames);
                     rt.start_frames_before_load = true;
-                    match PendingRestore::start(rt, &sim, snap, path.clone(), secs) {
-                        Ok(task) => *pending_restore = Some(task),
-                        Err(error) => refuse_restore(&path, &error, &mut refused),
+                    if files.responsive.is_some() {
+                        match PendingRestore::start(rt, &sim, snap, path.clone(), secs) {
+                            Ok(task) => *pending_restore = Some(task),
+                            Err(error) => refuse_restore(&path, &error, &mut refused),
+                        }
+                        return;
                     }
-                    return;
+                    let result = if std::env::var_os("NVF_PLAY_TEST_LOAD_FAILS_LATE").is_some() {
+                        Err("test aid NVF_PLAY_TEST_LOAD_FAILS_LATE".into())
+                    } else {
+                        rt.restore_save(&mut sim, *snap)
+                    };
+                    let changed_refs = match result {
+                        Ok(refs) => refs,
+                        Err(error) => {
+                            refuse_restore(&path, &error, &mut refused);
+                            return;
+                        }
+                    };
+                    let bytes = std::fs::metadata(&path).map_or(0, |m| m.len());
+                    note_restored_save(&mut rt, &path, bytes, &changed_refs);
+                    if let Some(tweaks) = tweaks {
+                        rt.game.bind_stewie_stat_settings(tweaks);
+                    }
+                    if let Some(doors) = doors.as_deref_mut() {
+                        doors.rest_as_restored(&sim);
+                    }
+                    tiles.load(&mut rt.game, &sim.world);
+                    AfterMenus::Restored(path, changed_refs)
                 }
-                AfterMenus::New(None) => None,
+                next => next,
+            };
+            let restored_refs = match next {
+                AfterMenus::New(_) => None,
                 AfterMenus::Restored(path, refs) => {
                     // Restore the engine's custom marker before the load's handlers.
                     crate::pipboy::data::restore_custom_marker(&mut rt.game, pending_engine.as_deref());
@@ -2606,12 +2640,16 @@ pub(crate) fn run_scripts(
         // [design] Run the restart's files after the save is in place, before publishing
         // the runtime or running LoadGame. Resume only between complete script files.
         let deadline = Instant::now() + std::time::Duration::from_millis(20);
-        let runs = with_world(&mut restart.runtime, &mut sim, |rt| rt.game.step_script_runner(&mut restart.files, || Instant::now() >= deadline));
-        let Some(runs) = runs else {
-            *pending_restart = Some(restart);
-            return;
-        };
-        log_script_runner(runs, Moment::Restart);
+        if files.responsive.is_some() {
+            let runs = with_world(&mut restart.runtime, &mut sim, |rt| rt.game.step_script_runner(&mut restart.files, || Instant::now() >= deadline));
+            let Some(runs) = runs else {
+                *pending_restart = Some(restart);
+                return;
+            };
+            log_script_runner(runs, Moment::Restart);
+        } else {
+            with_world(&mut restart.runtime, &mut sim, |rt| log_script_runner(rt.game.run_script_runner(Moment::Restart), Moment::Restart));
+        }
         let PendingRestart { runtime: mut rt, seconds: secs, restored_refs, .. } = restart;
         let restored = restored_refs.is_some();
         // The drawn world follows the restored simulation once restart scripts finish.

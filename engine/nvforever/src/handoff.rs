@@ -165,6 +165,7 @@ impl Drop for Successor {
     fn drop(&mut self) {
         if !self.handed_over && matches!(self.child.try_wait(), Ok(None)) {
             let _ = self.child.kill();
+            let _ = self.child.wait();
         }
         let _ = std::fs::remove_file(&self.file);
         let _ = std::fs::remove_file(started_marker(&self.file));
@@ -209,17 +210,57 @@ enum Leaving {
     /// [design] Read location art metadata without holding up the current window.
     ReadingDestination(LoadRequest, nvf_play::load_task::LoadTask<Option<fnv_world::loadscreen::Destination>>),
     /// The screen is up since this many frames.
-    Covered(Option<LoadRequest>, u32),
+    Covered(Option<LoadRequest>, CoverProgress),
     #[cfg(not(target_os = "android"))]
     Waiting(Successor),
     /// The new run is up: this one ends after this frame's `Last` ([`EndNow`]).
     HandedOver,
 }
 
+#[derive(Default)]
+struct CoverProgress {
+    ticks: u32,
+    target: Option<u64>,
+    observed: u64,
+}
+
 /// What this run is doing, and why the load it was started for was refused
 /// (`nvf_play::save::LoadRefused`), for the new run.
 #[derive(Resource, Default)]
-pub struct Handoff(Leaving, Option<String>);
+pub struct Handoff(Leaving, Option<String>, CloseRequest);
+
+#[derive(Default, PartialEq, Eq)]
+enum CloseRequest {
+    #[default]
+    None,
+    Normal,
+    #[cfg(windows)]
+    Loading,
+}
+
+fn primary_close_requested(world: &mut World) -> bool {
+    let mut primary = world.query_filtered::<Entity, With<PrimaryWindow>>();
+    let Ok(entity) = primary.single(world) else { return false };
+    world.get_resource::<Messages<bevy::window::WindowCloseRequested>>().is_some_and(|requests| {
+        requests.get_cursor().read(requests).any(|request| request.window == entity)
+    })
+}
+
+/// Latch close while the primary window still exists, before Update can release a child.
+fn latch_close(world: &mut World) {
+    if !world.contains_resource::<nvf_play::loading::ResponsiveLoading>()
+        || world.resource::<Handoff>().2 != CloseRequest::None
+        || !primary_close_requested(world)
+    {
+        return;
+    }
+    #[cfg(windows)]
+    if loading_can_exit(world) {
+        world.resource_mut::<Handoff>().2 = CloseRequest::Loading;
+        return;
+    }
+    world.resource_mut::<Handoff>().2 = CloseRequest::Normal;
+}
 
 impl Handoff {
     /// The screen is covered for a load or the main menu, and a new run takes over, or is
@@ -236,7 +277,7 @@ impl Handoff {
 
     /// Whether what it is leaving for is a load (not the main menu).
     pub fn loading(&self) -> bool {
-        matches!(&self.0, Leaving::Covered(Some(_), _) | Leaving::Asked(Some(_)) | Leaving::ReadingDestination(..))
+        matches!(&self.0, Leaving::Covered(Some(_), ..) | Leaving::Asked(Some(_)) | Leaving::ReadingDestination(..))
     }
 }
 
@@ -323,7 +364,7 @@ fn accept_load(
         Ok(task) => Leaving::ReadingDestination(request, task),
         Err(error) => {
             warn!("load: {error}; using a general loading screen");
-            Leaving::Covered(Some(request), 0)
+            Leaving::Covered(Some(request), CoverProgress::default())
         }
     }
 }
@@ -340,12 +381,18 @@ pub fn leave(
     #[cfg(not(target_os = "android"))]
     mut exit: MessageWriter<AppExit>,
     location: Res<nvf_play::Location>,
+    (frames, loading): (Option<Res<nvf_play::loading::ResponsiveLoading>>, Option<Res<Loading>>),
     window: Query<(Entity, &Window), With<PrimaryWindow>>,
     #[cfg(not(target_os = "android"))]
     mut winit: ResMut<WinitSettings>,
     _main_thread: NonSendMarker,
 ) {
     let handoff = &mut *handoff;
+    if handoff.2 != CloseRequest::None {
+        // Dropping the successor reaps it before removing both of its marker files.
+        handoff.0 = Leaving::No;
+        return;
+    }
     let why = refused.read().last().map(|r| r.0.clone());
     let request = asked.read().last().cloned().map(Some).or(to_menu.read().last().map(|_| None)).or(why.is_some().then_some(None));
     handoff.1 = why.or(handoff.1.take());
@@ -364,13 +411,18 @@ pub fn leave(
         // only a guest in a host's world holds).
         Leaving::Asked(None) if hold.as_deref().is_some_and(|h| h.holds()) => *h = Leaving::Asked(None),
         Leaving::Asked(Some(r)) => {
-            let request = r.clone();
-            let here = *location;
-            *h = accept_load(r, &mut cover, move || destination_of(&request, here));
+            if frames.is_some() {
+                let request = r.clone();
+                let here = *location;
+                *h = accept_load(r, &mut cover, move || destination_of(&request, here));
+            } else {
+                cover.write(CoverRequest { to: destination_of(&r, *location) });
+                *h = Leaving::Covered(Some(r), CoverProgress::default());
+            }
         }
         Leaving::Asked(None) => {
             cover.write(CoverRequest { to: None });
-            *h = Leaving::Covered(None, 0);
+            *h = Leaving::Covered(None, CoverProgress::default());
         }
         Leaving::ReadingDestination(r, mut task) => match task.poll() {
             Ok(None) => *h = Leaving::ReadingDestination(r, task),
@@ -380,11 +432,26 @@ pub fn leave(
                     Ok(_) => {}
                     Err(error) => warn!("load: {error}; using a general loading screen"),
                 }
-                *h = Leaving::Covered(Some(r), 0);
+                *h = Leaving::Covered(Some(r), CoverProgress::default());
             }
         },
-        Leaving::Covered(r, n) if n < COVER_FRAMES => *h = Leaving::Covered(r, n + 1),
-        Leaving::Covered(r, _) => {
+        Leaving::Covered(r, mut progress) => {
+            if let Some(frames) = frames {
+                if !frames.acknowledges(&mut progress.target, loading.is_some_and(|loading| loading.handoff_cover())) {
+                    progress.ticks = 0;
+                    *h = Leaving::Covered(r, progress);
+                    return;
+                }
+                if !frames.new_completion(&mut progress.observed) {
+                    *h = Leaving::Covered(r, progress);
+                    return;
+                }
+            }
+            if progress.ticks < COVER_FRAMES {
+                progress.ticks += 1;
+                *h = Leaving::Covered(r, progress);
+                return;
+            }
             let file = ready_file();
             let _ = std::fs::remove_file(&file);
             let _ = std::fs::remove_file(started_marker(&file));
@@ -478,6 +545,7 @@ pub struct EndNow;
 pub fn add_end_now(app: &mut App) {
     app.init_schedule(EndNow);
     app.world_mut().resource_mut::<bevy::app::MainScheduleOrder>().insert_after(Last, EndNow);
+    app.add_systems(First, latch_close);
     app.add_systems(EndNow, end_now);
 }
 
@@ -489,13 +557,9 @@ pub fn add_end_now(app: &mut App) {
 /// the detach being the cause is [hypothesis], #2733); the process ends
 /// here, the system freeing its memory at once.
 fn end_now(world: &mut World) {
-    end_now_with(world, crate::dlss::end_now);
-}
-
-fn end_now_with(world: &mut World, finish_renderer: impl FnOnce(&mut World, &str, bool)) {
     let handed_over = matches!(world.resource::<Handoff>().0, Leaving::HandedOver);
     #[cfg(windows)]
-    let closed_during_load = closing_during_load(world);
+    let closed_during_load = world.resource::<Handoff>().2 == CloseRequest::Loading;
     #[cfg(not(windows))]
     let closed_during_load = false;
     if handed_over || closed_during_load {
@@ -507,9 +571,9 @@ fn end_now_with(world: &mut World, finish_renderer: impl FnOnce(&mut World, &str
         let why = if handed_over { "the run hands over to a new one" } else { "the loading window was closed" };
         #[cfg(windows)]
         if closed_during_load {
-            finish_loading_close(|| finish_renderer(world, why, true));
+            finish_loading_close(|| crate::dlss::end_now(world, why, true));
         }
-        finish_renderer(world, why, false);
+        crate::dlss::end_now(world, why, false);
         // Android's private restart activity owns termination and relaunch ordering.
         #[cfg(not(target_os = "android"))]
         std::process::exit(0);
@@ -541,19 +605,21 @@ fn finish_loading_close(teardown: impl FnOnce()) -> ! {
     std::process::exit(0)
 }
 
-/// [design] Once the window plugin has accepted the close and Last has flushed saves
-/// and reports, use the same teardown as a handoff. Background loading owns no game
-/// state that needs a destructor to commit it.
+/// [design] The opted-in close path can finish without waiting for the renderer.
 #[cfg(windows)]
-fn closing_during_load(world: &World) -> bool {
-    world.get_resource::<Messages<AppExit>>().is_some_and(|exits| {
-        !exits.is_empty() && exits.get_cursor().read(exits).all(|exit| matches!(exit, AppExit::Success))
-    })
+fn loading_can_exit(world: &World) -> bool {
+    world.contains_resource::<nvf_play::loading::ResponsiveLoading>()
         && world.get_resource::<SaveWrites>().is_none_or(|writes| !writes.busy())
-        && world.get_resource::<Messages<bevy::window::WindowCloseRequested>>().is_some_and(|close| !close.is_empty())
-        && (world.get_resource::<Loading>().is_some_and(|loading| loading.active())
-            || world.get_resource::<nvf_play::loading::StartCover>().is_some()
+        && (world.get_resource::<Loading>().is_some_and(Loading::unseen_frames)
+            || world.contains_resource::<Hidden>()
+            || world.contains_resource::<nvf_play::loading::StartCover>()
             || world.get_resource::<nvf_play::script::ScriptState>().is_some_and(|script| script.loading()))
+}
+
+/// Called by the runner after it forwards native input, before deciding to defer the tick.
+#[cfg(windows)]
+pub(crate) fn can_close_while_loading(world: &mut World) -> bool {
+    world.contains_resource::<Handoff>() && loading_can_exit(world) && primary_close_requested(world)
 }
 
 /// A save given with `--load` that could not be loaded: the run opened the main menu
@@ -584,6 +650,9 @@ pub struct Hidden {
     started: Instant,
     /// Since when (and for how many frames) the screen has been up.
     ready: Option<(Instant, u32)>,
+    cover_frame: Option<u64>,
+    settled_frame: u64,
+    cover_state: Option<(u32, bool)>,
     /// Frames since the window was shown: the focus follows a frame later (a hidden window
     /// takes none), then the file.
     shown: Option<u32>,
@@ -600,7 +669,7 @@ pub struct Hidden {
 impl Hidden {
     pub fn new(file: PathBuf, maximize: bool) -> Self {
         let exit_after = std::env::var(EXIT_AID).is_ok_and(|v| v == "1");
-        Hidden { file, maximize, started: Instant::now(), ready: None, shown: None, exit_after, told: false, told_at: None, released: false }
+        Hidden { file, maximize, started: Instant::now(), ready: None, cover_frame: None, settled_frame: 0, cover_state: None, shown: None, exit_after, told: false, told_at: None, released: false }
     }
 }
 
@@ -637,7 +706,7 @@ pub fn reveal(
     hidden: Option<ResMut<Hidden>>,
     mut loading: ResMut<Loading>,
     main_menu: Option<Res<nvf_play::main_menu::MainMenu>>,
-    #[cfg(windows)] render: Option<Res<crate::pipeline_gate::PipelineGate>>,
+    (frames, render): (Option<Res<nvf_play::loading::ResponsiveLoading>>, Option<Res<crate::pipeline_gate::PipelineGate>>),
     streamer: Res<crate::world::Streamer>,
     phys: Option<Res<nvf_play::phys::PhysState>>,
     restoring: Restoring,
@@ -659,11 +728,25 @@ pub fn reveal(
             if !loading.unseen {
                 loading.unseen = true;
             }
-            let up = loading.active() || main_menu.is_some_and(|m| m.open);
-            // [design] Main-world ticks can advance while Windows is waiting for the
-            // render thread. Keep the old cover until the successor has rendered.
-            #[cfg(windows)]
-            let up = up && render.is_none_or(|g| g.frames() >= nvf_play::loading::PICTURE_FRAMES && g.screen_busy() == 0);
+            let menu = main_menu.is_some_and(|m| m.open);
+            let up = loading.active() || menu;
+            let up = if let Some(frames) = frames {
+                let state = (loading.shown, menu);
+                if h.cover_state.replace(state) != Some(state) {
+                    h.cover_frame = None;
+                    h.ready = None;
+                }
+                if !frames.acknowledges(&mut h.cover_frame, up) {
+                    h.ready = None;
+                    return;
+                }
+                if !frames.new_completion(&mut h.settled_frame) {
+                    return;
+                }
+                render.is_none_or(|gate| gate.screen_busy() == 0)
+            } else {
+                up
+            };
             let Some(late) = settle(&mut h, up, Instant::now()) else { return };
             info!("handoff: window shown after {:.2} s{}", h.started.elapsed().as_secs_f64(), if late { ", before its screen was up" } else { "" });
             window.visible = true;
@@ -775,8 +858,20 @@ mod tests {
             let mut app = App::new();
             app.add_plugins(MinimalPlugins);
             app.insert_sub_app(bevy::render::RenderApp, render);
-            app.add_plugins(PipelinedRenderingPlugin)
-                .add_message::<AppExit>().add_message::<WindowCloseRequested>();
+            app.add_plugins((PipelinedRenderingPlugin, bevy::window::WindowPlugin::default()))
+                .init_resource::<WinitSettings>()
+                .init_resource::<SaveWrites>()
+                .init_resource::<nvf_play::loading::ResponsiveLoading>()
+                .insert_resource(nvf_play::Location { world: 1, interior: None })
+                .add_message::<AppExit>()
+                .add_message::<LoadRequest>()
+                .add_message::<nvf_play::pause::MainMenuRequest>()
+                .add_message::<nvf_play::save::LoadRefused>()
+                .add_message::<CoverRequest>()
+                .add_message::<CoverDestination>()
+                .add_message::<Uncover>()
+                .add_systems(Update, leave);
+            add_end_now(&mut app);
             app.finish();
             app.cleanup();
             let world = app.world_mut();
@@ -792,15 +887,12 @@ mod tests {
             world.insert_resource(nvf_play::loading::StartCover);
             world.insert_resource(Handoff(Leaving::Waiting(Successor {
                 child, file: ready, started: Instant::now(), settings: WinitSettings::default(), handed_over: false,
-            }), None));
-            world.write_message(WindowCloseRequested { window: Entity::PLACEHOLDER });
-            world.write_message(AppExit::Success);
-            end_now_with(world, |world, _, closing| {
-                assert!(closing);
-                assert!(!world.contains_resource::<Handoff>());
-                crate::dlss::render_app_back(world, closing);
-                panic!("the held render frame should never return");
-            });
+            }), None, CloseRequest::None));
+            let mut primary = world.query_filtered::<Entity, With<PrimaryWindow>>();
+            let window = primary.single(world).unwrap();
+            world.write_message(WindowCloseRequested { window });
+            assert!(can_close_while_loading(world));
+            app.update();
             panic!("the loading close must exit the test subprocess");
         }
 
@@ -836,6 +928,7 @@ mod tests {
             }
         };
         assert!(status.is_some_and(|status| status.success()), "loading process: {status:?}");
+        assert!(now.elapsed() >= Duration::from_secs(2), "the non-Streamline close skipped waiting for the held frame");
         assert!(!successor_running);
         assert!(!ready.exists());
         assert!(!started_marker(&ready).exists());

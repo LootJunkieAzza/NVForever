@@ -2181,6 +2181,9 @@ fn init_phys(d: Res<PlayWorld>, mut phys: ResMut<PhysState>) {
 fn travel(
     mut msgs: MessageReader<Travel>,
     d: Res<PlayWorld>,
+    sim: Res<SimState>,
+    (data, responsive): (Option<Res<GameData>>, Option<Res<crate::loading::ResponsiveLoading>>),
+    mut player: ResMut<Player>,
     mut phys: ResMut<PhysState>,
     mut location: ResMut<Location>,
 ) {
@@ -2196,7 +2199,19 @@ fn travel(
         phys.set_world(&d, to.world);
     }
     *location = to;
-    phys.pending_arrival = Some(t);
+    if responsive.is_some() {
+        phys.pending_arrival = Some(t);
+        return;
+    }
+    let ctx = LoadCtx { d: &d, sim: &sim, data: data.as_deref() };
+    let around = match phys.cell_at(t.feet) {
+        PhysCell::Exterior(cx, cy) => cells::wanted((cx, cy)).into_iter().map(|(x, y)| PhysCell::Exterior(x, y)).collect(),
+        cell => vec![cell],
+    };
+    for cell in around {
+        phys.load(&ctx, cell);
+    }
+    finish_arrival(&mut phys, &mut player, &d, to, t);
 }
 
 fn finish_arrival(phys: &mut PhysState, player: &mut Player, d: &PlayData, to: Location, t: Travel) {
@@ -2324,7 +2339,7 @@ fn stream(
     data: Option<Res<GameData>>,
     mut player: ResMut<Player>,
     location: Res<Location>,
-    loading: Option<Res<crate::loading::Loading>>,
+    (loading, responsive): (Option<Res<crate::loading::Loading>>, Option<Res<crate::loading::ResponsiveLoading>>),
     mut phys: ResMut<PhysState>,
 ) {
     let t0 = Instant::now();
@@ -2339,7 +2354,7 @@ fn stream(
             phys.pending_arrival = None;
             finish_arrival(&mut phys, &mut player, &d, *location, travel);
         }
-    } else if covered && !playing {
+    } else if covered && !playing && responsive.is_some() {
         phys.stream_loading_around(&ctx, feet);
     } else {
         let budget = if covered { CELLS_BEHIND_LOADING_SCREEN } else { CELLS_PER_FRAME };
