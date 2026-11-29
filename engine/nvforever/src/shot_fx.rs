@@ -211,6 +211,8 @@ struct ShotFx {
     actor_flashes_at_shot: u32,
     /// Weapons drawn on other actors whose flash and projectile models were loaded.
     actor_weapons_loaded: HashSet<fnv_sim::FormId>,
+    /// Queued IPCT impact model paths prewarmed in bounded batches on `read_pool` [design].
+    impact_prewarm_queue: Option<Vec<String>>,
     projectiles: u32,
     no_model: u32,
     casings: u32,
@@ -435,42 +437,94 @@ fn load(models: &mut ModelCtx, fx: &mut ShotFx, what: &str, model: &str) -> Opti
     pm
 }
 
-/// Load the flash and projectile models of the weapon in use before its first shot: a
-/// model first asked for in the frame it is drawn in can miss that frame, which is the
-/// whole of a 0.04 s flash. The same for each weapon drawn on another actor, once per
-/// weapon: its default ammo's (a creature's body weapon too, `body_weapons.rs`).
+/// Async-prefetch the muzzle flash, projectile, and shell-casing FX NIFs of the player's
+/// equipped weapon (on equip/swap) and each newly drawn actor weapon via `models_ready` so
+/// the first shot never blocks the main thread on synchronous NIF/texture loads [design].
+#[allow(clippy::too_many_arguments)]
 fn preload(
     combat: Res<Combat>,
+    sfx: Option<Res<Sfx>>,
+    loading: Option<Res<nvf_play::loading::Loading>>,
     mut models: ModelCtx,
     mut fx: ResMut<ShotFx>,
-    mut last: Local<Option<fnv_sim::FormId>>,
+    mut last_projectile: Local<Option<fnv_sim::FormId>>,
+    mut last_weapon: Local<Option<fnv_sim::FormId>>,
     drawn: Query<&HeldWeapon, Added<HeldWeapon>>,
     body: Query<&crate::body_weapons::BodyWeapon, Changed<crate::body_weapons::BodyWeapon>>,
 ) {
     let fx = &mut *fx;
-    let mut models_of = |fx: &mut ShotFx, id: fnv_sim::FormId| {
+    // Background pre-warm of unique IPCT impact models on `read_pool` once gameplay starts
+    // so the first gunfire impact on dirt/flesh/metal/concrete never freezes the main thread [design].
+    if !loading.as_deref().is_some_and(nvf_play::loading::Loading::active) {
+        if fx.impact_prewarm_queue.is_none() {
+            if let Some(sfx) = sfx.as_deref() {
+                let mut seen = HashSet::new();
+                let mut list = Vec::new();
+                for imp in sfx.forms.impacts.values() {
+                    if let Some(m) = imp.model.as_deref() {
+                        let path = fnv_actor::resolve::mesh_path(m);
+                        if seen.insert(path.clone()) {
+                            list.push(path);
+                        }
+                    }
+                }
+                fx.impact_prewarm_queue = Some(list);
+            }
+        }
+        if let Some(queue) = fx.impact_prewarm_queue.as_mut() {
+            if !queue.is_empty() {
+                let batch_len = queue.len().min(6);
+                let batch: Vec<String> = queue.drain(..batch_len).collect();
+                let _ = models.models_ready(batch.iter().map(|p| (p.as_str(), &[][..])));
+            }
+        }
+    }
+    let mut prefetch: Vec<String> = Vec::new();
+    let queue_mesh = |prefetch: &mut Vec<String>, raw: &str| {
+        let path = fnv_actor::resolve::mesh_path(raw);
+        if !prefetch.iter().any(|p| p == &path) {
+            prefetch.push(path);
+        }
+    };
+    let queue_projectile = |prefetch: &mut Vec<String>, id: fnv_sim::FormId| {
         let Some(p) = combat.forms.projectiles.get(&id) else { return };
         if let Some(m) = p.muzzle_flash_model.as_deref().filter(|_| p.has("Muzzle Flash")) {
-            load(&mut models, fx, "muzzle flash", m);
+            queue_mesh(prefetch, m);
         }
         if let Some(m) = p.model.as_deref() {
-            load(&mut models, fx, "projectile", m);
+            queue_mesh(prefetch, m);
+        }
+    };
+    let queue_casing = |prefetch: &mut Vec<String>, weapon: fnv_sim::FormId| {
+        if let Some(m) = sfx.as_deref().and_then(|s| s.forms.weapons.get(&weapon)).and_then(|w| w.shell_casing_model.as_deref()) {
+            queue_mesh(prefetch, m);
         }
     };
     for w in drawn.iter().map(|h| h.weapon).chain(body.iter().map(|b| b.weapon)) {
         if fx.actor_weapons_loaded.insert(w) {
+            queue_casing(&mut prefetch, w);
             if let Some(p) = combat.forms.chain(w, None).and_then(|c| c.projectile) {
-                models_of(fx, p);
+                queue_projectile(&mut prefetch, p);
             }
         }
     }
-    let now = combat.projectile();
-    if *last == now {
-        return;
+    let now_weapon = combat.player_weapon();
+    if *last_weapon != now_weapon {
+        *last_weapon = now_weapon;
+        if let Some(w) = now_weapon {
+            queue_casing(&mut prefetch, w);
+        }
     }
-    *last = now;
-    if let Some(p) = now {
-        models_of(fx, p);
+    let now_proj = combat.projectile();
+    if *last_projectile != now_proj {
+        *last_projectile = now_proj;
+        if let Some(p) = now_proj {
+            queue_projectile(&mut prefetch, p);
+        }
+    }
+    if !prefetch.is_empty() {
+        // Kick off background NIF + texture loading on `read_pool` without blocking Main.
+        let _ = models.models_ready(prefetch.iter().map(|p| (p.as_str(), &[][..])));
     }
 }
 

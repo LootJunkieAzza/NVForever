@@ -83,11 +83,52 @@ pub struct Look {
     pub refraction: f32,
 }
 
+/// Epsilon below which animated material parameter updates skip `Assets::get_mut`
+/// so sub-perceptible float drift on looping/clamped/slow rigs does not force GPU
+/// material re-uploads every frame [design].
+const MATERIAL_ANIM_EPS: f32 = 1e-4;
+
 impl Look {
     /// A material's stored look: its emissive colour and multiplier and its alpha, the
     /// texture where the model puts it.
     pub fn stored(colour: [f32; 3], mult: f32, alpha: f32) -> Look {
         Look { colour, mult, uv: [0.0; 2], scale: [1.0; 2], rotate: 0.0, alpha, refraction: 0.0 }
+    }
+
+    /// Whether `self` (with `fade`) matches `other` (with `other_fade`) within `eps` on
+    /// every driven member while preserving exact `0.0` / `1.0` alpha endpoints and fade
+    /// activation transitions [design].
+    #[inline]
+    fn approx_eq(&self, fade: f32, other: &Look, other_fade: f32, driven: Driven, eps: f32) -> bool {
+        if (fade < 1.0) != (other_fade < 1.0) {
+            return false;
+        }
+        if driven.emissive {
+            for i in 0..3 {
+                let a = self.colour[i] * self.mult;
+                let b = other.colour[i] * other.mult;
+                if (a - b).abs() > eps || (a == 0.0) != (b == 0.0) {
+                    return false;
+                }
+            }
+        }
+        if driven.texture
+            && ((self.uv[0] - other.uv[0]).abs() > eps
+                || (self.uv[1] - other.uv[1]).abs() > eps
+                || (self.scale[0] - other.scale[0]).abs() > eps
+                || (self.scale[1] - other.scale[1]).abs() > eps
+                || (self.rotate - other.rotate).abs() > eps)
+        {
+            return false;
+        }
+        if driven.alpha || fade < 1.0 || other_fade < 1.0 {
+            let a = self.alpha * fade;
+            let b = other.alpha * other_fade;
+            if (a - b).abs() > eps || (a == 0.0) != (b == 0.0) || (a == 1.0) != (b == 1.0) {
+                return false;
+            }
+        }
+        !(driven.refraction && (self.refraction - other.refraction).abs() > eps)
     }
 
     /// Take the value of a track of `target` (`v`: its sample) into the look.
@@ -244,7 +285,13 @@ impl RigMaterials {
             }
             let Ok((current, override_)) = drawing.shapes.get(slot.entity) else { continue };
             let source = plain_material(&current.0, override_);
-            if slot.last == Some(v) && slot.faded == fade && slot.unlit_dark == unlit_dark && slot.driven == driven {
+            // [design] Guard `materials.get_mut(&slot.handle)` with a cached last-applied
+            // epsilon check so sub-`1e-4` float drift does not trigger GPU material re-uploads
+            // every frame while cumulative drift still applies smoothly once it crosses `1e-4`.
+            if slot.unlit_dark == unlit_dark
+                && slot.driven == driven
+                && slot.last.is_some_and(|last| v.approx_eq(fade, &last, slot.faded, driven, MATERIAL_ANIM_EPS))
+            {
                 continue;
             }
             // [design, #2557] Keep animating the bound private plain source. Another
@@ -637,5 +684,68 @@ mod tests {
         let (base, over) = (clip(0.0, 20), clip(1.0, 20));
         assert_eq!(value(&base, 1.0, &over, 1.0), 1.0);
         assert_eq!(value(&over, 1.0, &base, 1.0), 0.0);
+    }
+
+    #[test]
+    fn epsilon_guard_skips_sub_threshold_material_writes_and_applies_cumulative_drift() {
+        #[derive(Resource)]
+        struct Clock(f32);
+        #[derive(Resource, Default)]
+        struct ObservedChanged(bool);
+        let scroll = MaterialTrack {
+            shape: "Sign:0".into(),
+            target: MaterialTarget::UvOffset(0),
+            values: Arc::new(ValueTrack::Float(Channel::Keys(keys(&[(0.0, [0.0]), (10.0, [0.001])])))),
+            cycle: None,
+            priority: 0,
+        };
+        let mut app = App::new();
+        app.init_resource::<Assets<NifMaterial>>()
+            .insert_resource(Clock(0.0))
+            .init_resource::<ObservedChanged>()
+            .add_message::<AssetEvent<NifMaterial>>()
+            .add_systems(
+                Update,
+                (
+                    bind_rig_materials,
+                    |clock: Res<Clock>, mut rigs: Query<&mut RigMaterials>, mut drawing: RigMaterialDrawing| {
+                        for mut rig in &mut rigs {
+                            let tracks = rig.idle.clone();
+                            let dark = rig.dark;
+                            rig.apply(&tracks, clock.0, clock.0, dark, &mut drawing);
+                        }
+                    },
+                    |materials: Res<Assets<NifMaterial>>, mut obs: ResMut<ObservedChanged>| {
+                        obs.0 = materials.is_changed();
+                    },
+                )
+                    .chain(),
+            );
+        let shared = app.world_mut().resource_mut::<Assets<NifMaterial>>().add(NifMaterial::default());
+        let entity = app.world_mut().spawn(MeshMaterial3d(shared.clone())).id();
+        app.world_mut().entity_mut(entity).insert(RigMaterials {
+            slots: vec![MaterialSlot::new("Sign:0".into(), entity, shared.clone(), [0.0; 3], 1.0, 1.0)],
+            idle: Arc::new(vec![scroll]),
+            dark: false,
+            fade: 1.0,
+        });
+
+        // Initial apply writes the starting pose.
+        app.update();
+        let own = app.world().get::<MeshMaterial3d<NifMaterial>>(entity).unwrap().0.clone();
+        assert_ne!(own, shared);
+        let initial_uv = app.world().resource::<Assets<NifMaterial>>().get(&own).unwrap().base.uv_transform;
+
+        // Sub-epsilon step (u = 0.00005 < 1e-4): must NOT call `get_mut` or change material.
+        app.world_mut().resource_mut::<Clock>().0 = 0.5;
+        app.update();
+        assert!(!app.world().resource::<ObservedChanged>().0, "sub-1e-4 delta skips Assets::get_mut");
+        assert_eq!(app.world().resource::<Assets<NifMaterial>>().get(&own).unwrap().base.uv_transform, initial_uv);
+
+        // Cumulative drift crossing 1e-4 (u = 0.0002): must apply and update uv_transform.
+        app.world_mut().resource_mut::<Clock>().0 = 2.0;
+        app.update();
+        assert!(app.world().resource::<ObservedChanged>().0, "delta > 1e-4 applies");
+        assert_ne!(app.world().resource::<Assets<NifMaterial>>().get(&own).unwrap().base.uv_transform, initial_uv);
     }
 }

@@ -1033,6 +1033,11 @@ pub struct DistantLights {
     /// What the drawn mesh was built for: the centre and a digest of the cells' shares and
     /// keys.
     built: Option<(Grid, u64)>,
+    /// Monotonic revision bumped whenever `glows` or `want` mutates, paired with the last
+    /// non-fading digest input key `(centre, streamer_centre, streamer_radius, glows_rev)`
+    /// so steady frames skip hashing all `want` cells in `digest()` [design].
+    glows_rev: u64,
+    last_digest_inputs: Option<(Grid, Option<Grid>, i32, u64)>,
     since_check: f32,
     entity: Option<Entity>,
     /// The glows' entity is hidden (by day).
@@ -1114,6 +1119,7 @@ impl DistantLights {
         for (g, key, glows) in done {
             if self.want.contains(&g) {
                 self.glows.insert(g, CellGlows { glows, key });
+                self.glows_rev = self.glows_rev.wrapping_add(1);
             }
         }
     }
@@ -1134,6 +1140,8 @@ impl DistantLights {
         self.pass.clear();
         self.checking = None;
         self.built = None;
+        self.glows_rev = self.glows_rev.wrapping_add(1);
+        self.last_digest_inputs = None;
         self.entity.take()
     }
 
@@ -1182,7 +1190,9 @@ impl DistantLights {
         }
         if self.lists.get(&g).is_none_or(|l| **l != list) {
             self.lists.insert(g, Arc::new(list));
-            self.glows.remove(&g);
+            if self.glows.remove(&g).is_some() {
+                self.glows_rev = self.glows_rev.wrapping_add(1);
+            }
             self.merging.remove(&g);
         }
     }
@@ -1246,6 +1256,7 @@ impl DistantLights {
             } else {
                 used += c.here.len();
                 self.glows.insert(c.cell, CellGlows { glows: merge(&c.here, MERGE_DISTANCE), key });
+                self.glows_rev = self.glows_rev.wrapping_add(1);
             }
         }
         used
@@ -1401,6 +1412,8 @@ fn update(
         // A check under way could publish into a cell no longer wanted.
         st.checking = None;
         st.built = None;
+        st.glows_rev = st.glows_rev.wrapping_add(1);
+        st.last_digest_inputs = None;
         st.scan_models = 0;
     }
     // The scan: take in its job's result, then start its next job (one at a time, never
@@ -1469,9 +1482,18 @@ fn update(
         }
     }
     // The mesh again when the centre, a cell's share or its present lights changed.
+    // Skip re-hashing every cell in `digest()` on steady frames where no cell is fading,
+    // the camera/streamer grid is unchanged, and `glows_rev` has not moved [design].
     let (grid, radius) = (streamer.centre, streamer.radius);
+    let fades_active = !streamer.fades.is_empty();
+    let digest_inputs = (c, grid, radius, st.glows_rev);
+    let need_digest = fades_active || st.built.is_none() || st.last_digest_inputs != Some(digest_inputs);
+    if !need_digest {
+        return;
+    }
     let share = |g: Grid| cell_share(g, streamer.cell_level(g), grid, radius);
     let key = (c, st.digest(share));
+    st.last_digest_inputs = (!fades_active).then_some(digest_inputs);
     if st.built != Some(key) {
         st.built = Some(key);
         let cells = st.want.iter().filter_map(|g| st.glows.get(g).map(|cg| (*g, cg.glows.as_slice(), share(*g))));

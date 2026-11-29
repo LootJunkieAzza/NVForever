@@ -561,7 +561,15 @@ pub struct SurfaceCache {
     pub layout: HeightLayout,
     /// Round 10a review: frames in a row the front's materials have not settled.
     unsettled_frames: u32,
+    /// [design] Maximum newly-baked cells admitted per publication job (pacing `coc` /
+    /// arrival bursts to 1–2 cells per bake instead of baking all 9 cells in a single
+    /// frame). Already-published cells are copied cheaply on the GPU and do not count
+    /// against this budget. `0` disables pacing.
+    pub max_bake_cells: usize,
 }
+/// [design] Default per-job newly-baked cell budget: avoids 200+ ms `coc` arrival spikes
+/// when all 9 cells in the 3x3 window become resident simultaneously.
+const DEFAULT_MAX_BAKE_CELLS: usize = 2;
 /// [design] Round 10a review: the longest the replacement guard waits for the front's
 /// materials to settle (frames in a row) before it starts the replacement anyway. Far
 /// above every settlement a working publication needs, including the 120-frame
@@ -583,7 +591,7 @@ impl SurfaceCache {
         if self.context.is_none() { publication.coverage } else { retained_mask(publication, &self.current) }
     }
     pub fn with_resolution(resolution: u32) -> Self {
-        Self { generation: 0, signature: None, context: None, selected_centre: None, captured_inputs: default(), stitched_dirty: default(), epoch: 0, revision: 0, current: vec![], image_revisions: default(), removed_images: default(), awaited_images: default(), image_events: default(), retirement: 0, job: None, ready: None, submitted: default(), published: None, resolution, rejected: false, detail: false, layout: HeightLayout::STORED, unsettled_frames: 0 }
+        Self { generation: 0, signature: None, context: None, selected_centre: None, captured_inputs: default(), stitched_dirty: default(), epoch: 0, revision: 0, current: vec![], image_revisions: default(), removed_images: default(), awaited_images: default(), image_events: default(), retirement: 0, job: None, ready: None, submitted: default(), published: None, resolution, rejected: false, detail: false, layout: HeightLayout::STORED, unsettled_frames: 0, max_bake_cells: DEFAULT_MAX_BAKE_CELLS }
     }
 
     /// [design] Select independently of the immutable front, including while a job waits.
@@ -1576,10 +1584,10 @@ pub fn update_cache(
     cells: Query<(Entity, Ref<SurfaceCell>)>,
     events: Option<Res<Messages<AssetEvent<Image>>>>,
     readiness: Option<Res<crate::mesh_terrain_blend::BlendReadiness>>,
-    mut images: ResMut<Assets<Image>>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<TerrainMaterial>>,
-    mut captures: ResMut<Assets<SurfaceCaptureMaterial>>,
+    images: ResMut<Assets<Image>>,
+    meshes: ResMut<Assets<Mesh>>,
+    materials: ResMut<Assets<TerrainMaterial>>,
+    captures: ResMut<Assets<SurfaceCaptureMaterial>>,
 ) {
     // Also done before material conversion in the production schedule. Keep the guard
     // here so direct callers cannot accept a receipt without context validation.
@@ -1662,7 +1670,84 @@ pub fn update_cache(
     // publication back.
     let unsettled = cache.published.as_ref().is_some_and(|p| readiness.as_ref().is_some_and(|r| !r.settled(p.revision)));
     cache.unsettled_frames = if unsettled { cache.unsettled_frames.saturating_add(1) } else { 0 };
+    // [design] Pace newly-baked cells to at most `cache.max_bake_cells` per publication so
+    // `coc` / arrival bursts (up to 9 unbaked cells at once) spread across frames instead
+    // of causing a single 200+ ms bake spike. Already-published cells (GPU copies) and
+    // height-only cells (`quadrants.is_empty()`) are always admitted; unbaked cells are
+    // prioritized by (1) already being baked by an active job at the same origin so an
+    // in-flight job is never cancelled by newly arriving neighbours, then (2) distance to
+    // the centre cell `(origin.0 + 1, origin.1 + 1)`.
+    if cache.max_bake_cells > 0 {
+        let centre = (origin.0 + 1, origin.1 + 1);
+        let active_job_grids: HashSet<(i32, i32)> = cache.job.as_ref()
+            .filter(|j| j.publication.origin == origin)
+            .map(|j| j.publication.keys.iter().map(|k| k.grid).collect())
+            .unwrap_or_default();
+        let mut unbaked_indices: Vec<usize> = resident.iter().enumerate()
+            .filter(|&(idx, (_, c))| {
+                !c.quadrants.is_empty()
+                    && !cache.published.as_ref().is_some_and(|p| p.keys.contains(&keys[idx]))
+            })
+            .map(|(idx, _)| idx)
+            .collect();
+        if unbaked_indices.len() > cache.max_bake_cells {
+            unbaked_indices.sort_by_key(|&idx| {
+                let g = resident[idx].1.grid;
+                let dx = g.0 - centre.0;
+                let dy = g.1 - centre.1;
+                (!active_job_grids.contains(&g), dx * dx + dy * dy, g)
+            });
+            let admitted_unbaked: HashSet<usize> = unbaked_indices.into_iter().take(cache.max_bake_cells).collect();
+            let mut next_resident = Vec::with_capacity(resident.len());
+            let mut next_keys = Vec::with_capacity(keys.len());
+            for (idx, (item, key)) in resident.into_iter().zip(keys).enumerate() {
+                let needs_bake = !item.1.quadrants.is_empty()
+                    && !cache.published.as_ref().is_some_and(|p| p.keys.contains(&key));
+                if !needs_bake || admitted_unbaked.contains(&idx) {
+                    next_resident.push(item);
+                    next_keys.push(key);
+                }
+            }
+            resident = next_resident;
+            let signature_keys = next_keys;
+            let signature = Request { epoch: cache.epoch, origin, cells: signature_keys };
+            // Replace `keys` in scope by binding below.
+            return update_cache_with_signature(
+                commands, world, streamer, &cells, &colour_missing,
+                images, meshes, materials, captures, cache, origin, eye, layout, resolution,
+                width, resident, signature, unsettled,
+            );
+        }
+    }
     let signature = Request { epoch: cache.epoch, origin, cells: keys };
+    update_cache_with_signature(
+        commands, world, streamer, &cells, &colour_missing,
+        images, meshes, materials, captures, cache, origin, eye, layout, resolution,
+        width, resident, signature, unsettled,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn update_cache_with_signature(
+    mut commands: Commands,
+    world: Res<WorldData>,
+    streamer: Res<Streamer>,
+    cells: &Query<(Entity, Ref<SurfaceCell>)>,
+    colour_missing: &HashSet<Entity>,
+    mut images: ResMut<Assets<Image>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<TerrainMaterial>>,
+    mut captures: ResMut<Assets<SurfaceCaptureMaterial>>,
+    mut cache: ResMut<SurfaceCache>,
+    origin: (i32, i32),
+    eye: Vec3,
+    layout: HeightLayout,
+    resolution: u32,
+    width: u32,
+    resident: Vec<(Entity, Ref<'_, SurfaceCell>)>,
+    signature: Request,
+    unsettled: bool,
+) {
     if cache.signature.as_ref() != Some(&signature) {
         if let Some(old) = cache.job.take() {
             commands.entity(old.root).despawn();
@@ -2995,7 +3080,7 @@ pub(crate) mod tests {
         let (mut app, files) = crate::outfits::tests::asset_fixture();
         let mut detail_images = Vec::new();
         app.insert_resource(crate::outfits::tests::empty_world_data())
-            .insert_resource(SurfaceCache { detail, ..SurfaceCache::with_resolution(512) }).init_resource::<Assets<TerrainMaterial>>()
+            .insert_resource(SurfaceCache { detail, max_bake_cells: 0, ..SurfaceCache::with_resolution(512) }).init_resource::<Assets<TerrainMaterial>>()
             .init_resource::<Assets<SurfaceCaptureMaterial>>()
             .init_resource::<Messages<AssetEvent<Image>>>();
         if tracking {
@@ -3924,5 +4009,58 @@ pub(crate) mod tests {
         let mut cameras = app.world_mut().query_filtered::<(&Tonemapping, &DebandDither, &Msaa), With<BakeView>>();
         let (tonemapping, dither, msaa) = cameras.single(app.world()).unwrap();
         assert_eq!((*tonemapping, *dither, *msaa), (Tonemapping::None, DebandDither::Disabled, Msaa::Off));
+    }
+
+    /// [design] `coc` / arrival pacing: when all 9 cells in the 3x3 window become resident
+    /// simultaneously, default `SurfaceCache` bakes at most `DEFAULT_MAX_BAKE_CELLS` (2) new
+    /// cells per publication job (prioritizing the player's centre cell first) and copies
+    /// already-published cells cheaply on subsequent jobs until all 9 are published.
+    #[test]
+    fn arrival_bakes_are_paced_to_two_cells_per_job() {
+        let (mut app, _files) = crate::outfits::tests::asset_fixture();
+        app.insert_resource(crate::outfits::tests::empty_world_data())
+            .insert_resource(SurfaceCache::with_resolution(512))
+            .init_resource::<Assets<TerrainMaterial>>()
+            .init_resource::<Assets<SurfaceCaptureMaterial>>()
+            .init_resource::<Messages<AssetEvent<Image>>>()
+            .insert_resource(Streamer {
+                radius: 2, loaded: default(), fades: default(), fade_secs: 0.0, settled: true,
+                arrival: None, per_frame: 1, spawning: default(), dying: default(), ahead: default(),
+                hide: default(), interior: None, light_scale: 1.0, managed: default(), manage_actors: false,
+                stats: default(), buffer: default(), centre: None, waiting: default(), model_overrides: default(), coop_areas: Vec::new(), travels: 0,
+            });
+        for y in -1..=1 {
+            for x in -1..=1 {
+                let diffuse = app.world_mut().resource_mut::<Assets<Image>>().add(Image::default());
+                let mut cell = surface([CapturePath::Fallback { layers: 0 }; 4]);
+                cell.grid = (x, y);
+                cell.quadrants.push((
+                    Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, RenderAssetUsages::default()),
+                    CaptureDraw::Single(SurfaceCaptureMaterial::from_standard(&StandardMaterial { base_color_texture: Some(diffuse), ..default() }, false)),
+                ));
+                cell.refresh_dependencies();
+                let entity = app.world_mut().spawn(cell).id();
+                app.world_mut().resource_mut::<Streamer>().loaded.insert((x, y), entity);
+            }
+        }
+        app.world_mut().spawn((
+            Camera3d::default(),
+            crate::fly::FlyCam { yaw: 0.0, pitch: 0.0, speed: 0.0 },
+            GlobalTransform::from_translation(Vec3::new(1024.0, 600.0, -1024.0)),
+        ));
+
+        let mut baked_counts = Vec::new();
+        for _ in 0..5 {
+            tick(&mut app);
+            let job = app.world().resource::<SurfaceCache>().job.as_ref().expect("paced bake job");
+            assert!(job.baked <= DEFAULT_MAX_BAKE_CELLS, "baked {} cells > {}", job.baked, DEFAULT_MAX_BAKE_CELLS);
+            baked_counts.push(job.baked);
+            finish(&mut app);
+        }
+        assert_eq!(baked_counts, vec![2, 2, 2, 2, 1]);
+        assert_eq!(app.world().resource::<SurfaceCache>().published.as_ref().unwrap().cells, 9);
+        // Once all 9 are published, another tick starts no new job.
+        tick(&mut app);
+        assert!(app.world().resource::<SurfaceCache>().job.is_none());
     }
 }
