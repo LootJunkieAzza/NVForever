@@ -568,6 +568,7 @@ fn end_now(world: &mut World) {
             drop(world.remove_resource::<Handoff>());
         }
         crate::frame_telemetry::finish_for_exit(world);
+        crate::crash::handoff_exit();
         let why = if handed_over { "the run hands over to a new one" } else { "the loading window was closed" };
         let mut teardown = || {
             // Stop the device poller before Streamline shuts down, as in main.
@@ -614,17 +615,23 @@ fn finish_loading_close(teardown: impl FnOnce()) -> ! {
 #[cfg(windows)]
 fn loading_can_exit(world: &World) -> bool {
     world.contains_resource::<nvf_play::loading::ResponsiveLoading>()
-        && world.get_resource::<SaveWrites>().is_none_or(|writes| !writes.busy())
         && (world.get_resource::<Loading>().is_some_and(Loading::unseen_frames)
+            || world.get_resource::<Handoff>().is_some_and(Handoff::leaving)
             || world.contains_resource::<Hidden>()
             || world.contains_resource::<nvf_play::loading::StartCover>()
             || world.get_resource::<nvf_play::script::ScriptState>().is_some_and(|script| script.loading()))
 }
 
-/// Called by the runner after it forwards native input, before deciding to defer the tick.
+/// Called by the runner after it forwards native input. A latched loading close
+/// owns this gate until every save is written, independently of render extraction.
 #[cfg(windows)]
-pub(crate) fn can_close_while_loading(world: &mut World) -> bool {
-    world.contains_resource::<Handoff>() && loading_can_exit(world) && primary_close_requested(world)
+pub(crate) fn loading_close_ready(world: &mut World) -> Option<bool> {
+    world.get_resource::<Handoff>()?;
+    latch_close(world);
+    if world.resource::<Handoff>().2 != CloseRequest::Loading {
+        return None;
+    }
+    Some(nvf_play::save::writes_ready_to_close(world))
 }
 
 /// A save given with `--load` that could not be loaded: the run opened the main menu
@@ -680,17 +687,53 @@ impl Hidden {
 
 /// Whether a hidden new run's screen is up, and for how long; `Some(late)` once the window
 /// is to be shown (`late`: the time limit was reached first).
-fn settle(h: &mut Hidden, up: bool, now: Instant) -> Option<bool> {
-    if up {
+fn settle(h: &mut Hidden, up: Option<bool>, now: Instant) -> Option<bool> {
+    if up == Some(true) {
         let (since, frames) = h.ready.get_or_insert((now, 0));
         *frames += 1;
         if *frames >= SETTLE_FRAMES && now.duration_since(*since).as_secs_f64() >= SETTLE_SECS {
             return Some(false);
         }
-    } else {
+    } else if up == Some(false) {
         h.ready = None;
     }
     (now.duration_since(h.started).as_secs_f64() >= SHOW_AFTER_SECS).then_some(true)
+}
+
+fn show(h: &mut Hidden, window: &mut Window, loading: &mut Loading, late: bool) {
+    info!("handoff: window shown after {:.2} s{}", h.started.elapsed().as_secs_f64(), if late { ", before its screen was up" } else { "" });
+    window.visible = true;
+    if h.maximize {
+        window.set_maximized(true);
+    }
+    loading.unseen = false;
+    h.shown = Some(0);
+}
+
+/// [design] Apply the fallback on the event-loop thread if extraction still owns
+/// the render app. The ECS reveal schedule resumes when the render app returns.
+#[cfg(windows)]
+pub(crate) fn reveal_overdue(world: &mut World) {
+    let now = Instant::now();
+    let Some(mut h) = world.get_resource_mut::<Hidden>() else { return };
+    if h.shown.is_some() || settle(&mut h, None, now).is_none() {
+        return;
+    }
+    let mut query = world.query_filtered::<(Entity, &mut Window), With<PrimaryWindow>>();
+    world.resource_scope::<Hidden, _>(|world, mut h| {
+        world.resource_scope::<Loading, _>(|world, mut loading| {
+            let Ok((entity, mut window)) = query.single_mut(world) else { return };
+            bevy::winit::WINIT_WINDOWS.with_borrow(|windows| {
+                if let Some(native) = windows.get_window(entity) {
+                    native.set_visible(true);
+                    if h.maximize {
+                        native.set_maximized(true);
+                    }
+                    show(&mut h, &mut window, &mut loading, true);
+                }
+            });
+        });
+    });
 }
 
 /// The new run's save waits while [`Hidden`] says the old run has not ended
@@ -742,24 +785,17 @@ pub fn reveal(
                     h.ready = None;
                 }
                 if !frames.acknowledges(&mut h.cover_frame, up) {
-                    h.ready = None;
-                    return;
+                    Some(false)
+                } else if frames.new_completion(&mut h.settled_frame) {
+                    Some(render.is_none_or(|gate| gate.screen_busy() == 0))
+                } else {
+                    None
                 }
-                if !frames.new_completion(&mut h.settled_frame) {
-                    return;
-                }
-                render.is_none_or(|gate| gate.screen_busy() == 0)
             } else {
-                up
+                Some(up)
             };
             let Some(late) = settle(&mut h, up, Instant::now()) else { return };
-            info!("handoff: window shown after {:.2} s{}", h.started.elapsed().as_secs_f64(), if late { ", before its screen was up" } else { "" });
-            window.visible = true;
-            if h.maximize {
-                window.set_maximized(true);
-            }
-            loading.unseen = false;
-            h.shown = Some(0);
+            show(&mut h, &mut window, &mut loading, late);
         }
         Some(0) => {
             // Player 2's window in split screen never takes the focus (`crate::split`).
@@ -834,24 +870,39 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn closing_a_loading_window_exits_with_a_render_frame_in_flight() {
+    fn native_loading_close_waits_for_a_save_with_the_render_frame_held() {
         use bevy::ecs::schedule::ScheduleLabel;
         use bevy::render::pipelined_rendering::{PipelinedRenderingPlugin, RenderAppChannels};
-        use bevy::window::WindowCloseRequested;
+        use bevy::winit::{WinitPlugin, WinitUpdateGate};
         use std::process::Command;
+        use std::sync::mpsc;
         use windows_sys::Win32::Foundation::CloseHandle;
         use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, IsWindowVisible, PostMessageW, WM_CLOSE};
 
         const ROLE: &str = "NVF_TEST_RENDER_CLOSE";
+        const TITLE: &str = "NVForever native loading close regression";
+        const WAIT: Duration = Duration::from_secs(5);
+
+        #[derive(Resource)]
+        struct PendingSave(Option<mpsc::Sender<()>>);
+
         let mut this_test = Command::new(std::env::current_exe().unwrap());
-        this_test.args(["--exact", "handoff::tests::closing_a_loading_window_exits_with_a_render_frame_in_flight"]);
+        this_test.args(["--exact", "handoff::tests::native_loading_close_waits_for_a_save_with_the_render_frame_held"]);
         if let Some(role) = std::env::var_os(ROLE) {
             if role == "successor" {
                 std::thread::sleep(Duration::from_secs(30));
                 return;
             }
+            let home = PathBuf::from(std::env::var_os("NVFOREVER_HOME").unwrap());
+            assert!(crate::crash::install(&home.join("Data"), false, None));
+            if role == "classify" {
+                assert!(!crate::crash::previous_run_unclean());
+                crate::crash::handoff_exit();
+                return;
+            }
             let ready = PathBuf::from(role);
-            let (entered, in_flight) = std::sync::mpsc::sync_channel(1);
+            let (entered, in_flight) = mpsc::sync_channel(1);
             let mut render = bevy::app::SubApp::new();
             render.update_schedule = Some(Update.intern());
             render.add_systems(Update, move || {
@@ -861,15 +912,32 @@ mod tests {
                 }
             });
             let mut app = App::new();
-            app.add_plugins(MinimalPlugins);
+            app.add_plugins((
+                MinimalPlugins,
+                bevy::input::InputPlugin,
+                bevy::input_focus::InputFocusPlugin,
+                bevy::a11y::AccessibilityPlugin,
+                bevy::asset::AssetPlugin::default(),
+            ))
+            .init_resource::<Assets<Image>>();
             app.insert_sub_app(bevy::render::RenderApp, render);
-            app.add_plugins((PipelinedRenderingPlugin, bevy::window::WindowPlugin::default()))
-                .init_resource::<WinitSettings>()
+            app.add_plugins((
+                PipelinedRenderingPlugin,
+                bevy::window::WindowPlugin {
+                    primary_window: Some(Window { title: TITLE.into(), visible: false, ..default() }),
+                    ..default()
+                },
+                WinitPlugin { run_on_any_thread: true },
+            ))
+                .insert_resource(WinitSettings::continuous())
                 .init_resource::<SaveWrites>()
+                .init_resource::<nvf_play::save::SaveLog>()
                 .init_resource::<nvf_play::loading::ResponsiveLoading>()
+                .init_resource::<Loading>()
                 .insert_resource(nvf_play::Location { world: 1, interior: None })
                 .add_message::<AppExit>()
                 .add_message::<LoadRequest>()
+                .add_message::<nvf_play::save::SaveDone>()
                 .add_message::<nvf_play::pause::MainMenuRequest>()
                 .add_message::<nvf_play::save::LoadRefused>()
                 .add_message::<CoverRequest>()
@@ -879,29 +947,68 @@ mod tests {
             add_end_now(&mut app);
             app.finish();
             app.cleanup();
+            crate::responsive_render::install(&mut app);
             let world = app.world_mut();
             let mut channels = world.resource_mut::<RenderAppChannels>();
             let render = bevy::tasks::block_on(channels.recv()).unwrap();
             channels.send_blocking(render);
-            in_flight.recv_timeout(Duration::from_secs(5)).unwrap();
+            in_flight.recv_timeout(WAIT).unwrap();
+
+            let (release, wait) = mpsc::channel();
+            let (saving, started) = mpsc::channel();
+            nvf_play::save::start_test_save(world, home.join("held.nvfsave"), move || {
+                saving.send(()).unwrap();
+                wait.recv_timeout(WAIT).expect("native close must reach the gate");
+            });
+            started.recv_timeout(WAIT).unwrap();
+            world.insert_resource(PendingSave(Some(release)));
+            world.insert_resource(WinitUpdateGate(|world| {
+                let ready = crate::responsive_render::update_ready(world);
+                if world.resource::<Handoff>().2 != CloseRequest::Loading {
+                    return ready;
+                }
+                if let Some(release) = world.resource_mut::<PendingSave>().0.take() {
+                    assert!(!ready, "the close must wait for the in-flight save");
+                    release.send(()).unwrap();
+                }
+                ready
+            }));
 
             let child = this_test.env(ROLE, "successor").spawn().unwrap();
             std::fs::write(ready.with_extension("pid"), child.id().to_string()).unwrap();
             std::fs::write(&ready, b"").unwrap();
             mark_started(&ready).unwrap();
             world.insert_resource(nvf_play::loading::StartCover);
+            let mut hidden = Hidden::new(ready.with_extension("incoming"), false);
+            hidden.started -= Duration::from_secs_f64(SHOW_AFTER_SECS);
+            world.insert_resource(hidden);
             world.insert_resource(Handoff(Leaving::Waiting(Successor {
                 child, file: ready, started: Instant::now(), settings: WinitSettings::default(), handed_over: false,
             }), None, CloseRequest::None));
-            let mut primary = world.query_filtered::<Entity, With<PrimaryWindow>>();
-            let window = primary.single(world).unwrap();
-            world.write_message(WindowCloseRequested { window });
-            assert!(can_close_while_loading(world));
-            app.update();
+            std::thread::spawn(|| {
+                let title: Vec<_> = TITLE.encode_utf16().chain(Some(0)).collect();
+                let start = Instant::now();
+                loop {
+                    // SAFETY: the title is terminated and WM_CLOSE carries no pointers.
+                    let window = unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) };
+                    // Only the overdue fallback can show the hidden window while
+                    // there are no render acknowledgements.
+                    if !window.is_null() && unsafe { IsWindowVisible(window) } != 0 {
+                        assert_ne!(unsafe { PostMessageW(window, WM_CLOSE, 0, 0) }, 0);
+                        return;
+                    }
+                    assert!(start.elapsed() < WAIT, "the overdue native window did not become visible");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            });
+            app.run();
             panic!("the loading close must exit the test subprocess");
         }
 
         let ready = ready_file();
+        let home = std::env::temp_dir().join(format!("nvf-held-save-close-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        this_test.env("NVFOREVER_HOME", &home).env("NVF_EXIT_WATCH", "0");
         let now = Instant::now();
         let mut old = this_test.env(ROLE, &ready).spawn().unwrap();
         let status = loop {
@@ -933,10 +1040,17 @@ mod tests {
             }
         };
         assert!(status.is_some_and(|status| status.success()), "loading process: {status:?}");
-        assert!(now.elapsed() >= Duration::from_secs(2), "the non-Streamline close skipped waiting for the held frame");
+        assert!(now.elapsed() >= Duration::from_secs(2), "the close skipped waiting for the held frame");
         assert!(!successor_running);
         assert!(!ready.exists());
         assert!(!started_marker(&ready).exists());
+        let saved = fnv_save::read(&home.join("held.nvfsave")).unwrap();
+        assert_eq!(saved.body, b"held save");
+        let log = std::fs::read_dir(home.join("logs")).unwrap().flatten()
+            .find(|entry| entry.path().extension().is_some_and(|ext| ext == "log")).unwrap();
+        assert!(std::fs::read_to_string(log.path()).unwrap().contains(crate::crash::CLEAN_EXIT));
+        assert!(this_test.env(ROLE, "classify").status().unwrap().success());
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]
@@ -957,23 +1071,32 @@ mod tests {
         let t0 = Instant::now();
         let mut h = Hidden::new(PathBuf::new(), false);
         h.started = t0;
-        assert_eq!(settle(&mut h, false, t0), None);
+        assert_eq!(settle(&mut h, Some(false), t0), None);
         let late = |s: f64| t0 + Duration::from_secs_f64(s);
         // In, but not for long enough (frames, then time).
-        assert_eq!(settle(&mut h, true, late(1.0)), None);
-        assert_eq!(settle(&mut h, true, late(1.1)), None);
-        assert_eq!(settle(&mut h, true, late(1.2)), None);
-        assert_eq!(settle(&mut h, true, late(1.3)), Some(false));
+        assert_eq!(settle(&mut h, Some(true), late(1.0)), None);
+        assert_eq!(settle(&mut h, Some(true), late(1.1)), None);
+        assert_eq!(settle(&mut h, Some(true), late(1.2)), None);
+        assert_eq!(settle(&mut h, Some(true), late(1.3)), Some(false));
         // Out again starts the wait over.
         let mut h = Hidden::new(PathBuf::new(), false);
         h.started = t0;
         for s in [1.0, 1.1, 1.2] {
-            settle(&mut h, true, late(s));
+            settle(&mut h, Some(true), late(s));
         }
-        assert_eq!(settle(&mut h, false, late(1.3)), None);
-        assert_eq!(settle(&mut h, true, late(1.4)), None);
+        assert_eq!(settle(&mut h, Some(false), late(1.3)), None);
+        assert_eq!(settle(&mut h, Some(true), late(1.4)), None);
         // Never in: shown at the time limit.
-        assert_eq!(settle(&mut h, false, late(SHOW_AFTER_SECS)), Some(true));
+        assert_eq!(settle(&mut h, Some(false), late(SHOW_AFTER_SECS)), Some(true));
+        // Pending or previously sampled render frames contribute no new samples.
+        let mut h = Hidden::new(PathBuf::new(), false);
+        h.started = t0;
+        assert_eq!(settle(&mut h, Some(true), late(1.0)), None);
+        for elapsed in [2.0, 3.0, SHOW_AFTER_SECS - 0.1] {
+            assert_eq!(settle(&mut h, None, late(elapsed)), None);
+        }
+        assert_eq!(h.ready.map(|(_, frames)| frames), Some(1));
+        assert_eq!(settle(&mut h, None, late(SHOW_AFTER_SECS)), Some(true));
     }
 
     #[test]

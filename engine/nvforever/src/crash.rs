@@ -252,28 +252,38 @@ fn stop_reason(text: &str) -> Option<String> {
     text.lines().find_map(|l| l.strip_prefix(ERROR_EXIT)).map(|r| r.trim().to_string())
 }
 
+const STARTUP_PENDING: &str = "run log: startup splash pending";
+const STARTUP_ACCEPTED: &str = "run log: startup splash accepted";
+const NATIVE_FAULT: &str = "native crash, exception ";
+
 /// Whether a run log's text shows a run that did not end normally.
 fn ended_abnormally(text: &str) -> bool {
-    !text.contains(CLEAN_EXIT) && !text.contains(ERROR_EXIT) && !text.contains("crash report written to")
+    if text.contains(CLEAN_EXIT) || text.contains(ERROR_EXIT) || text.contains("crash report written to") {
+        return false;
+    }
+    let pending = text.lines().any(|line| line == STARTUP_PENDING);
+    let accepted = text.lines().any(|line| line == STARTUP_ACCEPTED);
+    !pending || accepted || text.contains(NATIVE_FAULT) || crate::exit_watch::said(text).is_some() || crate::run_end::said(text).is_some()
 }
 
-/// [design] Serialize cancellation with publication of the startup worker's run log.
+/// [design] The splash can abandon preparation even while the filesystem is stalled.
 #[derive(Clone, Default)]
-pub(crate) struct StartupCancellation(std::sync::Arc<Mutex<bool>>);
+pub(crate) struct StartupCancellation(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl StartupCancellation {
+    #[cfg(windows)]
+    pub(crate) fn cancel(&self) {
+        self.0.store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    fn cancelled(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
 
 #[cfg(windows)]
-impl StartupCancellation {
-    pub(crate) fn cancel(&self) {
-        let mut cancelled = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        *cancelled = true;
-        if let Some(log) = RUN_LOG.get() {
-            let mut writer = log.writer.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(writer) = writer.as_mut() {
-                let _ = writeln!(writer, "{CLEAN_EXIT} (startup cancelled)");
-                let _ = writer.flush();
-            }
-        }
-    }
+pub(crate) fn accept_startup() {
+    write_exit_line(format_args!("{STARTUP_ACCEPTED}"));
 }
 
 /// Open the run log and set the panic hook. Call first thing in `main`; afterwards the
@@ -281,6 +291,10 @@ impl StartupCancellation {
 /// `previous_running`: the run before this one is still going (it handed a load over to
 /// this one, handoff.rs), so its unfinished log is no sign of a crash.
 pub fn install(data: &Path, previous_running: bool, cancel: Option<&StartupCancellation>) -> bool {
+    install_with_open(data, previous_running, cancel, |path| File::create(path))
+}
+
+fn install_with_open(data: &Path, previous_running: bool, cancel: Option<&StartupCancellation>, open: impl FnOnce(&Path) -> std::io::Result<File>) -> bool {
     let _ = COMMAND.set(std::env::args().collect::<Vec<_>>().join(" "));
     let dir = match logs_dir(data) {
         Ok(d) => d,
@@ -300,6 +314,7 @@ pub fn install(data: &Path, previous_running: bool, cancel: Option<&StartupCance
     names.push(path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string());
     for old in old_files(&names, "nvforever-", ".log", KEEP_LOGS)
         .into_iter()
+        .chain(old_files(&names, "nvforever-", ".pending", KEEP_LOGS))
         .chain(old_files(&names, "crash-", ".txt", KEEP_REPORTS))
         .chain(old_files(&names, "recorder-", ".jsonl", KEEP_REPORTS))
         .chain(old_files(&names, "snapshot-", ".json", KEEP_REPORTS))
@@ -309,19 +324,33 @@ pub fn install(data: &Path, previous_running: bool, cancel: Option<&StartupCance
     {
         let _ = std::fs::remove_file(dir.join(old));
     }
-    let opened = {
-        // Coordinate only file creation and publication with the splash's close.
-        // A close wins before this block or sees an installed writer to mark clean.
-        let cancelled = cancel.map(|cancel| cancel.0.lock().unwrap_or_else(|e| e.into_inner()));
-        if cancelled.as_deref() == Some(&true) {
-            return false;
+    if cancel.is_some_and(StartupCancellation::cancelled) {
+        return false;
+    }
+    let opened = match cancel {
+        Some(_) => {
+            // Stage the pending record before it becomes eligible for previous-run
+            // classification. Closing the splash never has to wait for this write.
+            let staged = path.with_extension("pending");
+            let opened = open(&staged).and_then(|mut file| {
+                writeln!(file, "{STARTUP_PENDING}")?;
+                file.flush()?;
+                std::fs::rename(&staged, &path)?;
+                Ok(file)
+            });
+            if opened.is_err() {
+                let _ = std::fs::remove_file(staged);
+            }
+            opened
         }
-        File::create(&path).map(|file| {
-            let _ = RUN_LOG.set(RunLog { path: path.clone(), writer: Mutex::new(Some(LineWriter::new(file))) });
-        })
+        None => open(&path),
     };
+    if cancel.is_some_and(StartupCancellation::cancelled) {
+        return false;
+    }
     match opened {
-        Ok(()) => {
+        Ok(file) => {
+            let _ = RUN_LOG.set(RunLog { path: path.clone(), writer: Mutex::new(Some(LineWriter::new(file))) });
             // How this process ends, when nothing in it sees that (exit_watch.rs), and
             // when something outside ends it (run_end.rs).
             crate::exit_watch::start(&path);
@@ -665,7 +694,7 @@ pub struct FaultAt<'a> {
 /// then, when that was in a known overlay, which and what the player can do.
 fn native_lines(code: u32, dump: Option<&str>, at: Option<&FaultAt<'_>>) -> Vec<String> {
     let dump = dump.map_or_else(|| "no dump written".to_string(), |p| format!("dump written to {p}"));
-    let mut line = format!("native crash, exception 0x{code:08X}; {dump}");
+    let mut line = format!("{NATIVE_FAULT}0x{code:08X}; {dump}");
     let Some(at) = at else { return vec![line] };
     line.push_str(&format!("; at 0x{:X} {}+0x{:X}", at.address, at.module, at.offset));
     let mut lines = vec![line];
@@ -707,13 +736,28 @@ pub fn native_crash_line(code: u32, dump: Option<&Path>, at: Option<&FaultAt<'_>
     }
 }
 
-/// The game stops before the log plugin is up: the reason goes into the run log.
-pub fn early_exit(why: &str) {
+/// A handoff can terminate the process before the regular exit reporter runs.
+pub(crate) fn handoff_exit() {
+    write_exit_line(format_args!("{CLEAN_EXIT}"));
+}
+
+fn write_exit_line(line: std::fmt::Arguments<'_>) {
     let Some(log) = RUN_LOG.get() else { return };
     let mut w = log.writer.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(f) = w.as_mut() {
-        let _ = writeln!(f, "{ERROR_EXIT} {}", redact(why));
+        let _ = writeln!(f, "{line}");
+        let _ = f.flush();
     }
+}
+
+/// The game stops before the log plugin is up: the reason goes into the run log.
+pub fn early_exit(why: &str) {
+    write_exit_line(format_args!("{ERROR_EXIT} {}", redact(why)));
+}
+
+#[cfg(all(test, windows))]
+pub(crate) fn previous_run_unclean() -> bool {
+    UNCLEAN.get().expect("crash log installed").is_some()
 }
 
 /// A reason the game stops at the start that the player must see (a damaged archive): a
@@ -1159,24 +1203,23 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn native_startup_close_is_clean_before_or_after_the_log_opens() {
+    fn native_startup_close_is_clean_even_while_log_creation_is_held() {
         use std::process::Command;
+        use std::sync::mpsc;
         use std::time::Duration;
         use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetWindowThreadProcessId, PostMessageW, WM_CLOSE};
         const ROLE: &str = "NVF_TEST_STARTUP_CANCEL_LOG";
+        const LIMIT: Duration = Duration::from_secs(5);
         if let Ok(role) = std::env::var(ROLE) {
             let home = PathBuf::from(std::env::var_os("NVFOREVER_HOME").unwrap());
             let data = home.join("Data");
-            let (release, waiting) = std::sync::mpsc::channel();
-            let (acknowledge, finished) = std::sync::mpsc::channel();
-            let opened = role == "after";
-            let result = crate::startup_window::prepare(true, move |cancel| {
-                if opened {
-                    assert!(install(&data, false, cancel.as_ref()));
-                    assert!(run_log_path().is_some());
-                }
+            let (at_open, can_post) = mpsc::channel();
+            let (release, waiting) = mpsc::channel();
+            let (acknowledge, finished) = mpsc::channel();
+            let poster = std::thread::spawn(move || {
+                can_post.recv_timeout(LIMIT).unwrap();
                 let class: Vec<_> = "NVForeverStartup".encode_utf16().chain(Some(0)).collect();
-                // SAFETY: the class is a terminated UTF-16 string, and WM_CLOSE has no pointer payload.
+                // SAFETY: WM_CLOSE has no pointer payload. Find this process's native splash.
                 unsafe {
                     let mut window = std::ptr::null_mut();
                     loop {
@@ -1190,23 +1233,35 @@ mod tests {
                         }
                     }
                 }
-                waiting.recv_timeout(Duration::from_secs(5)).unwrap();
-                if !opened {
-                    assert!(!install(&data, false, cancel.as_ref()));
-                    assert!(run_log_path().is_none());
+            });
+            let opened = role == "after";
+            let result = crate::startup_window::prepare(true, move |cancel| {
+                let open = |path: &Path| {
+                    if !opened {
+                        at_open.send(()).unwrap();
+                        waiting.recv_timeout(LIMIT).expect("close must return while File::create is held");
+                    }
+                    File::create(path)
+                };
+                assert_eq!(install_with_open(&data, false, cancel.as_ref(), open), opened);
+                if opened {
+                    assert!(run_log_path().is_some());
+                    at_open.send(()).unwrap();
+                    waiting.recv_timeout(LIMIT).unwrap();
                 }
                 acknowledge.send(()).unwrap();
             }).unwrap();
             assert!(result.is_none(), "native close abandons the worker's result");
             release.send(()).unwrap();
-            finished.recv_timeout(Duration::from_secs(5)).unwrap();
+            finished.recv_timeout(LIMIT).unwrap();
+            poster.join().unwrap();
             return;
         }
         let root = std::env::temp_dir().join(format!("nvf-startup-close-{}", std::process::id()));
-        for role in ["before", "after"] {
+        for role in ["held", "after"] {
             let home = root.join(role);
             let status = Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "crash::tests::native_startup_close_is_clean_before_or_after_the_log_opens"])
+                .args(["--exact", "crash::tests::native_startup_close_is_clean_even_while_log_creation_is_held"])
                 .env(ROLE, role)
                 .env("NVFOREVER_HOME", &home)
                 .env("NVF_EXIT_WATCH", "0")
@@ -1214,14 +1269,10 @@ mod tests {
             assert!(status.success());
             let logs: Vec<_> = std::fs::read_dir(home.join("logs")).unwrap().flatten()
                 .map(|entry| entry.path()).filter(|path| path.extension().is_some_and(|ext| ext == "log")).collect();
-            if role == "before" {
-                assert!(logs.is_empty(), "a late log open must honor cancellation");
-            } else {
-                assert_eq!(logs.len(), 1);
-                let log = std::fs::read_to_string(&logs[0]).unwrap();
-                assert!(log.contains("startup cancelled"));
-                assert!(!ended_abnormally(&log));
-            }
+            assert_eq!(logs.len(), 1);
+            let log = std::fs::read_to_string(&logs[0]).unwrap();
+            assert!(log.contains(STARTUP_PENDING));
+            assert!(!ended_abnormally(&log));
         }
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -1231,6 +1282,10 @@ mod tests {
         assert!(!ended_abnormally(&format!("line\n{CLEAN_EXIT}\n")));
         assert!(!ended_abnormally("line\nERROR panic on thread 'main' at x: boom; crash report written to C:\\x\n"));
         assert!(ended_abnormally("line\nINFO streaming cell -2,26\n"));
+        assert!(!ended_abnormally(&format!("{STARTUP_PENDING}\n")));
+        assert!(ended_abnormally(&format!("{STARTUP_PENDING}\n{STARTUP_ACCEPTED}\n")));
+        assert!(ended_abnormally(&format!("{STARTUP_PENDING}\n{}\n", crate::exit_watch::line(1))));
+        assert!(ended_abnormally(&format!("{STARTUP_PENDING}\n{}\n", native_lines(0xC0000005, None, None)[0])));
         assert_eq!(stop_reason(&format!("a\n{ERROR_EXIT} --load: x was made with other plugins\n")).as_deref(), Some("--load: x was made with other plugins"));
         assert_eq!(stop_reason("a\nb\n"), None);
     }

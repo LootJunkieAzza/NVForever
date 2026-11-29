@@ -1060,6 +1060,10 @@ fn finish_save_shot(bridge: Res<ShotBridge>, mut state: ResMut<RenderSaveShot>) 
 }
 
 fn start_writer(w: &mut SaveWrites, batch: Vec<Unwritten>, shot: Option<Shot>) {
+    start_writer_after(w, batch, shot, || {});
+}
+
+fn start_writer_after(w: &mut SaveWrites, batch: Vec<Unwritten>, shot: Option<Shot>, before_write: impl FnOnce() + Send + 'static) {
     if batch.is_empty() {
         return;
     }
@@ -1067,12 +1071,28 @@ fn start_writer(w: &mut SaveWrites, batch: Vec<Unwritten>, shot: Option<Shot>) {
     let tx = w.tx.clone();
     w.threads.retain(|t| !t.is_finished());
     w.threads.push(std::thread::spawn(move || {
+        before_write();
         let png = shot.and_then(|s| thumbnail_rgb(s.w, s.h, &s.px, s.bgra)).and_then(|rgb| encode_png(&rgb, THUMB_W, THUMB_H)).unwrap_or_default();
         for u in batch {
             let result = fnv_save::write(&u.path, &u.header, &png, &u.body, u.kind != SaveKind::Manual).map(|()| (u.body.len(), png.len())).map_err(|e| e.to_string());
             let _ = tx.send(Written { path: u.path, kind: u.kind, result, refs: u.refs, t0: u.t0, snapshot_ms: u.snapshot_ms });
         }
     }));
+}
+
+/// Run the production save writer under a test-controlled barrier.
+#[cfg(feature = "test-support")]
+pub fn start_test_save(world: &mut World, path: PathBuf, before_write: impl FnOnce() + Send + 'static) {
+    let save = Unwritten {
+        path,
+        header: SaveHeader::new(SaveKind::Manual),
+        body: b"held save".to_vec(),
+        kind: SaveKind::Manual,
+        refs: 0,
+        t0: std::time::Instant::now(),
+        snapshot_ms: 0.0,
+    };
+    start_writer_after(&mut world.resource_mut::<SaveWrites>(), vec![save], None, before_write);
 }
 
 /// The corner message for a save that failed: which kind and a short reason, in
@@ -1148,16 +1168,31 @@ fn flush_on_exit(world: &mut World) {
     if world.resource::<Messages<AppExit>>().is_empty() || !world.resource::<SaveWrites>().busy() {
         return;
     }
-    let mut w = world.resource_mut::<SaveWrites>();
-    let batch = std::mem::take(&mut w.waiting);
-    w.asked = None;
-    w.shot_req.store(0, Ordering::Release);
-    start_writer(&mut w, batch, None);
-    let threads = std::mem::take(&mut w.threads);
+    begin_close_writes(&mut world.resource_mut::<SaveWrites>());
+    let threads = std::mem::take(&mut world.resource_mut::<SaveWrites>().threads);
     for t in threads {
         let _ = t.join();
     }
     report_written(world);
+}
+
+/// [design] Finish outstanding saves while the native event loop can still run.
+/// A renderer stalled during loading may never return the requested thumbnail.
+pub fn writes_ready_to_close(world: &mut World) -> bool {
+    let Some(mut writes) = world.get_resource_mut::<SaveWrites>() else { return true };
+    if !writes.busy() {
+        return true;
+    }
+    begin_close_writes(&mut writes);
+    report_written(world);
+    !world.resource::<SaveWrites>().busy()
+}
+
+fn begin_close_writes(writes: &mut SaveWrites) {
+    let batch = std::mem::take(&mut writes.waiting);
+    writes.asked = None;
+    writes.shot_req.store(0, Ordering::Release);
+    start_writer(writes, batch, None);
 }
 
 /// The thumbnail's RGB pixels from the window's picture (`px` 4 bytes a pixel, BGRA or

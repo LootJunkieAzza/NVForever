@@ -6,6 +6,7 @@
 name = "Deutsch"
 
 [words]
+"Loading NVForever..." = "NVForever wird geladen..."
 # [design, #2200; engine/nvf-play/src/pause.rs] NVForever's device selection.
 "Automatic Input Switching" = "Automatischer Eingabegerätewechsel"
 "On: a controller button, stick or trigger selects Controller; a key or mouse click selects Keyboard and Mouse (mouse motion does not). Off: choose Input Device yourself." = "An: Eine Controllertaste, ein Stick oder Trigger wählt den Controller; eine Taste oder ein Mausklick wählt Tastatur und Maus (Mausbewegung nicht). Aus: Eingabegerät selbst wählen."

@@ -446,7 +446,8 @@ pub fn stream(
                 }
             };
             let s = &mut *streamer;
-            spawn_until(&sp.refs, &mut sp.next, deadline, |r| {
+            let refs = loading_ref_slice(&sp.refs, sp.next, behind_screen);
+            spawn_until(refs, &mut sp.next, deadline, |r| {
                 spawn_ref(&mut commands, &world, sp.entity, sp.origin, r, &mut models, &mut water, &mut trees, &mut emittance, &mut actors, s)
             });
             sp.frames += 1;
@@ -536,7 +537,8 @@ pub fn stream(
         if started {
             let _span = info_span!("world::cell_refs").entered();
             let (e, origin) = (sp.entity, sp.origin);
-            spawn_until(&sp.refs, &mut sp.next, sliced.then_some(deadline), |r| {
+            let refs = loading_ref_slice(&sp.refs, sp.next, responsive && behind_screen);
+            spawn_until(refs, &mut sp.next, sliced.then_some(deadline), |r| {
                 spawn_ref(&mut commands, &world, e, origin, r, &mut models, &mut water, &mut trees, &mut emittance, &mut actors, s)
             });
         }
@@ -595,7 +597,8 @@ pub fn stream(
         let started = sp.start(&mut commands, &world, &mut models, &mut terrain, &mut grass, sliced, || sliced && std::time::Instant::now() >= deadline);
         if started {
             let _span = info_span!("world::cell_refs").entered();
-            spawn_until(&sp.refs, &mut sp.next, sliced.then_some(deadline), |r| {
+            let refs = loading_ref_slice(&sp.refs, sp.next, responsive && behind_screen);
+            spawn_until(refs, &mut sp.next, sliced.then_some(deadline), |r| {
                 spawn_ref(&mut commands, &world, e, origin, r, &mut models, &mut water, &mut trees, &mut emittance, &mut actors, s)
             });
         }
@@ -618,6 +621,15 @@ pub fn stream(
         pace.spent(frame_start.elapsed());
     }
     crate::profile::actor_spawns(streamer.stats.actors.equipment_spawns - before.0, streamer.stats.actors.record_spawns - before.1);
+}
+
+// [design] Bound the number of reference attempts in an opted-in cell slice as
+// well as its time, even when many inexpensive records fit before the deadline.
+const LOADING_REFS_PER_SLICE: usize = 1024;
+
+fn loading_ref_slice(refs: &[u32], next: usize, loading: bool) -> &[u32] {
+    let end = if loading { (next + LOADING_REFS_PER_SLICE).min(refs.len()) } else { refs.len() };
+    &refs[..end]
 }
 
 /// Spawn the references `refs[*next..]` one at a time with `spawn`, until all are in or,
@@ -2749,29 +2761,116 @@ pub(crate) mod tests {
         assert!((t.transform_point(Vec3::Z) - Vec3::Y).length() < 1e-5);
     }
 
-    /// A cell not ready: in play it waits `MAX_WAIT_SECS`; before the start square is in it
-    /// is drawn at once, unless under the start's screen with the pool preparation on
-    /// (`start_pool_prep`), where it waits for the read pool up to `MAX_WAIT_SECS` of real
-    /// time.
     #[test]
-    fn stalled_cover_preparation_falls_back_to_slices_for_both_cell_kinds() {
+    fn stalled_cover_preparation_streams_interior_and_exterior_in_slices() {
+        use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
+        use bevy::render::storage::ShaderBuffer;
+        use fnv_world::index::{Cell, Worldspace};
         use std::time::{Duration, Instant};
-        let start = Instant::now();
-        let mut task = nvf_assets::read_pool::read_pool().spawn(std::future::pending::<CellAhead>());
-        for cell in [CellKey::Exterior((0, 0)), CellKey::Interior(1)] {
-            let mut waiting = None;
-            let mut ready = || check_ready(&mut task).is_some();
-            assert!(!cover_prepared(ready(), &mut waiting, start), "{cell:?}");
-            assert!(!cover_prepared(ready(), &mut waiting, start + Duration::from_secs(1)), "{cell:?}");
-            assert!(cover_prepared(ready(), &mut waiting, start + Duration::from_secs_f64(MAX_WAIT_SECS)), "{cell:?}");
-            let refs = [1, 2, 3];
-            let mut placed = Vec::new();
-            let mut next = 0;
-            spawn_until(&refs, &mut next, Some(start), |id| placed.push(id));
-            assert!(placed.is_empty());
-            spawn_until(&refs, &mut next, None, |id| placed.push(id));
-            assert_eq!(placed, refs);
+
+        // Synthetic cells with enough references to require multiple slices even
+        // when all reference lookups hit the cheap missing-record path.
+        let plugins = Box::leak(Vec::<EsmPlugin>::new().into_boxed_slice());
+        let lo = Box::leak(Box::new(LoadOrder::new(plugins).unwrap()));
+        let schemas = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
+        let schema = Box::leak(Box::new(EsmSchema::load_dir(schemas.join("fnv")).unwrap()));
+        let dir = std::env::temp_dir().join(format!("nvf-stalled-stream-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let count = LOADING_REFS_PER_SLICE + 20;
+        assert!(start_pool_prep(), "this fixture requires the production read pool");
+
+        for interior in [None, Some(2)] {
+            let grid = if interior.is_some() { INTERIOR_GRID } else { (0, 0) };
+            let mut index = WorldIndex::default();
+            index.cells.insert(2, Cell {
+                form_id: 2,
+                world: interior.is_none().then_some(1),
+                grid: interior.is_none().then_some(grid),
+                refs: (0x800..).take(count).collect(),
+                ..default()
+            });
+            index.worldspaces.insert(1, Worldspace { form_id: 1, grid: [((0, 0), 2)].into(), ..default() });
+            let world = WorldData {
+                lo, schema, index: Box::leak(Box::new(index)), world: 1, persistent_by_grid: HashMap::new(),
+                imposters: Box::leak(Box::new(ImposterRegions::build(lo, schema))), weather_regions: &[],
+                dropped_plugins: Vec::new(),
+            };
+            let mut ahead = ReadAhead { world: 1, ..default() };
+            ahead.listing.insert(grid, nvf_assets::read_pool::read_pool().spawn(std::future::pending::<CellAhead>()));
+            let streamer = Streamer {
+                radius: 0, loaded: HashMap::new(), fades: HashMap::new(), fade_secs: 0.0, settled: false,
+                arrival: None, per_frame: 1, spawning: HashMap::new(), dying: Vec::new(), ahead, hide: Vec::new(),
+                interior, light_scale: 1.0, managed: HashSet::new(), manage_actors: false, stats: StreamStats::default(),
+                buffer: default(), centre: None, waiting: Vec::new(), model_overrides: HashMap::new(),
+                coop_areas: Vec::new(), travels: 0,
+            };
+            let data = nvf_assets::GameData::open_for_plugins(&dir, &[] as &[&str], &schemas.join("nif")).unwrap();
+            let mut a = App::new();
+            a.insert_resource(world)
+                .insert_resource(streamer)
+                .insert_resource(data)
+                .insert_resource(crate::terrain::TerrainSettings { tile: 256.0 })
+                .insert_resource(crate::grass::GrassConfig {
+                    enabled: false, fade_start: 0.0, fade_range: 0.0, light: (1.0, 1.0), generate: default(),
+                })
+                .insert_resource(crate::stream_pace::StreamPace::new(crate::stream_pace::Mode::Off))
+                .init_resource::<crate::terrain::TerrainCache>()
+                .init_resource::<Assets<crate::terrain::TerrainMaterial>>()
+                .init_resource::<Assets<crate::water::WaterMaterial>>()
+                .init_resource::<crate::water::WaterCache>()
+                .init_resource::<Assets<ShaderBuffer>>()
+                .init_resource::<crate::tree::TreeCache>()
+                .init_resource::<Assets<crate::tree::LeafMaterial>>()
+                .init_resource::<Assets<crate::tree::BarkMaterial>>()
+                .init_resource::<crate::grass::GrassCache>()
+                .init_resource::<Assets<crate::grass::GrassMaterial>>()
+                .init_resource::<Assets<Image>>()
+                .init_resource::<crate::grass::GrassBurn>()
+                .init_resource::<Assets<Mesh>>()
+                .init_resource::<Assets<NifMaterial>>()
+                .init_resource::<Assets<SkinnedMeshInverseBindposes>>()
+                .init_resource::<nvf_assets::ModelCache>()
+                .init_resource::<nvf_assets::TextureCache>()
+                .init_resource::<ActorParts>()
+                .init_resource::<crate::emittance::EmittanceState>()
+                .init_resource::<crate::readahead::ReadAhead>()
+                .init_resource::<Time>()
+                .init_resource::<nvf_play::loading::ResponsiveLoading>()
+                .init_resource::<nvf_play::loading::Loading>()
+                .add_systems(Update, stream);
+            a.world_mut().resource_mut::<nvf_play::loading::Loading>().unseen = true;
+            a.world_mut().spawn((WorldRoot, Transform::default()));
+            a.world_mut().spawn((Camera3d::default(), crate::fly::FlyCam { yaw: 0.0, pitch: 0.0, speed: 0.0 }));
+            a.update();
+            let mut state = a.world_mut().resource_mut::<Streamer>();
+            assert!(state.loaded.is_empty() && state.spawning.is_empty(), "{interior:?} started before its prep timeout");
+            assert!(state.ahead.listing.contains_key(&grid), "the read is still pending");
+            assert!(state.ahead.cover_wait.is_some(), "the production path began waiting for prep");
+            state.ahead.cover_wait = Some(Instant::now() - Duration::from_secs_f64(MAX_WAIT_SECS));
+            // Run actual stream ticks until fallback has started, then until placement
+            // completes. Both the time budget and the reference count bound apply.
+            let mut attempts = 0;
+            let mut partial = false;
+            for _ in 0..30 {
+                a.update();
+                let state = a.world().resource::<Streamer>();
+                assert!(state.stats.reference_attempts - attempts <= LOADING_REFS_PER_SLICE as u64);
+                attempts = state.stats.reference_attempts;
+                if let Some(sp) = state.spawning.get(&grid) {
+                    assert_eq!(*a.world().get::<Visibility>(sp.entity).unwrap(), Visibility::Hidden);
+                    partial |= sp.next > 0 && sp.next < count;
+                }
+                if let Some(&cell) = state.loaded.get(&grid) {
+                    assert_eq!(*a.world().get::<Visibility>(cell).unwrap(), Visibility::Inherited);
+                    break;
+                }
+            }
+            let state = a.world().resource::<Streamer>();
+            assert!(partial, "{interior:?} did not show partial placement");
+            assert!(state.settled && state.loaded.contains_key(&grid), "{interior:?} never finished without the worker");
+            assert_eq!(attempts, count as u64);
         }
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]

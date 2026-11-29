@@ -38,7 +38,11 @@ pub(crate) fn service_sent_messages() {
 
 /// [design] While loading, defer the whole tick until its extraction can run.
 /// Let winit dispatch messages in between attempts. In play, preserve overlap.
-fn update_ready(world: &mut World) -> bool {
+pub(crate) fn update_ready(world: &mut World) -> bool {
+    if let Some(ready) = crate::handoff::loading_close_ready(world) {
+        // The close path exits after Last and before extraction.
+        return ready;
+    }
     let Some(channels) = world.get_resource::<RenderAppChannels>() else { return true };
     let available = channels.ready_to_receive();
     let loading = world.get_resource::<Loading>().is_some_and(Loading::unseen_frames)
@@ -64,10 +68,7 @@ fn update_ready(world: &mut World) -> bool {
     if world.resource::<ResponsiveLoading>().completed(world.resource::<RenderWaitThrough>().0) {
         return true;
     }
-    // The production close path exits after Last and before extraction.
-    if crate::handoff::can_close_while_loading(world) {
-        return true;
-    }
+    crate::handoff::reveal_overdue(world);
     if let Some(ticker) = world.resource::<MainThreadExecutor>().0.ticker() {
         let start = std::time::Instant::now();
         while start.elapsed() < std::time::Duration::from_millis(4) && ticker.try_tick() {}

@@ -5,6 +5,7 @@
 name = "简体中文"
 
 [words]
+"Loading NVForever..." = "正在加载 NVForever…"
 "Automatic Input Switching" = "自动切换输入设备"
 "On: a controller button, stick or trigger selects Controller; a key or mouse click selects Keyboard and Mouse (mouse motion does not). Off: choose Input Device yourself." = "开启时，操作手柄按键、摇杆或扳机即可切换到手柄。按键盘或点击鼠标可切回键盘和鼠标，移动鼠标不会触发切换。关闭后请在「输入设备」中手动选择。"
 "Dialogue voice" = "对话配音"

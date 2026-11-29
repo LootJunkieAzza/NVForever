@@ -1,7 +1,8 @@
 //! [design] A native progress window while the startup worker reads game data.
 //! The Bevy window takes over after preparation. A save handoff already has a cover.
 
-use crate::crash::StartupCancellation;
+use crate::crash::{self, StartupCancellation};
+use fnv_util::words::tr;
 use nvf_play::load_task::LoadTask;
 use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
@@ -35,6 +36,13 @@ pub(crate) fn prepare<T: Send + 'static>(
             }
         }
         if let Some(result) = task.poll()? {
+            // Once the splash is gone, the worker can mark the log as an accepted
+            // startup. It is safe to wait here because there is no window to pump.
+            if window.is_some() {
+                drop(window);
+                std::thread::Builder::new().name("nvf-startup-log".into()).spawn(crash::accept_startup)
+                    .map_err(|err| err.to_string())?.join().map_err(|_| "startup log writer failed".to_string())?;
+            }
             return Ok(Some(result));
         }
         std::thread::sleep(PUMP_INTERVAL);
@@ -46,7 +54,7 @@ struct StartupWindow(HWND);
 impl StartupWindow {
     fn new() -> Self {
         let class = wide("NVForeverStartup");
-        let title = wide("Loading NVForever\u{2026}");
+        let title = splash_text();
         // Decode once, before the first paint.
         LOGO.get_or_init(Logo::decode);
         STARTED.get_or_init(Instant::now);
@@ -120,6 +128,11 @@ impl Drop for StartupWindow {
             }
         }
     }
+}
+
+fn splash_text() -> &'static [u16] {
+    static TEXT: OnceLock<Vec<u16>> = OnceLock::new();
+    TEXT.get_or_init(|| wide(tr("Loading NVForever...")))
 }
 
 static STARTED: OnceLock<Instant> = OnceLock::new();
@@ -273,7 +286,7 @@ unsafe fn draw(dc: HDC, client: RECT) {
         let previous = if font.is_null() { null_mut() } else { SelectObject(dc, font) };
         SetBkMode(dc, TRANSPARENT as i32);
         SetTextColor(dc, rgb([235, 238, 244]));
-        let line = wide("Loading NVForever...");
+        let line = splash_text();
         let mut label = RECT { left: 16, top: 230, right: client.right - 16, bottom: client.bottom - 17 };
         DrawTextW(dc, line.as_ptr(), -1, &mut label, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         SetTextColor(dc, rgb([168, 177, 193]));

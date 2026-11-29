@@ -1338,6 +1338,10 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     let show_startup = args.play && !handoff && args.split_p2.is_none();
     #[cfg(windows)]
     let responsive = args.responsive_loading;
+    #[cfg(windows)]
+    if responsive && show_startup && !settings::stored_at_start("language").is_some_and(|id| fnv_util::words::set_language(&id)) {
+        let _ = fnv_util::words::follow_code_page(fnv_util::text::code_page());
+    }
     let prepare = move |cancel| prepare_startup(args, install, developer_data, code_page_named, cjk_font_path, cancel);
     #[cfg(windows)]
     let prepared = if responsive { startup_window::prepare(show_startup, prepare) } else { Ok(Some(prepare(None))) };

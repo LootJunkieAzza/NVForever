@@ -31,6 +31,7 @@ class WindowProbe:
         user32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
         user32.IsWindowVisible.argtypes = (wintypes.HWND,)
         user32.IsHungAppWindow.argtypes = (wintypes.HWND,)
+        user32.GetClassNameW.argtypes = (wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
         user32.GetWindowTextW.argtypes = (wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
         user32.SendMessageTimeoutW.argtypes = (
             wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
@@ -47,15 +48,18 @@ class WindowProbe:
             if pid.value == self.pid and user32.IsWindowVisible(hwnd):
                 title = ctypes.create_unicode_buffer(512)
                 user32.GetWindowTextW(hwnd, title, len(title))
-                if title.value.startswith(("NVForever", "Loading NVForever")):
-                    windows.append((hwnd, title.value))
+                window_class = ctypes.create_unicode_buffer(256)
+                user32.GetClassNameW(hwnd, window_class, len(window_class))
+                splash = window_class.value == "NVForeverStartup"
+                if splash or title.value.startswith("NVForever"):
+                    windows.append((hwnd, title.value, splash))
             return True
 
         while not self.done.is_set():
             windows.clear()
             user32.EnumWindows(find_window, 0)
-            for hwnd, title in windows:
-                if title.startswith("Loading NVForever"):
+            for hwnd, title, splash in windows:
+                if splash:
                     self.startup += 1
                 else:
                     self.game += 1
