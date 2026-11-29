@@ -104,6 +104,10 @@ pub struct CoverRequest {
     pub to: Option<Destination>,
 }
 
+/// [design] Replace a handoff cover's generic artwork after reading its destination.
+#[derive(Message)]
+pub struct CoverDestination(pub Destination);
+
 /// Take down the screen a [`CoverRequest`] put up, and let the game go on.
 #[derive(Message, Clone, Copy, Debug, PartialEq)]
 pub struct Uncover;
@@ -416,13 +420,14 @@ impl Plugin for LoadingPlugin {
             .init_resource::<Look>()
             .add_message::<TravelRequest>()
             .add_message::<CoverRequest>()
+            .add_message::<CoverDestination>()
             .add_message::<Uncover>()
             .add_systems(Startup, read_screens)
             .add_systems(
                 PreUpdate,
                 hold_input.after(bevy::input::InputSystems).after(crate::pad::menu_keys).after(crate::test_aid::real_presses).before(bevy::ui::UiSystems::Focus),
             )
-            .add_systems(Update, (send.in_set(PlaySet::Input), (sync_location_load_screens, begin_start, begin, hold, look::fit_tip, look::turn_emblem).chain().in_set(PlaySet::Sync)))
+            .add_systems(Update, (send.in_set(PlaySet::Input), (sync_location_load_screens, begin_start, begin, hold, change_cover_art, look::fit_tip, look::turn_emblem).chain().in_set(PlaySet::Sync)))
             .add_systems(Last, finish);
         crate::settings::add_setting(
             app,
@@ -618,12 +623,57 @@ fn picture_node() -> Node {
     Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }
 }
 
+/// [design] Keep the picture and tip beneath the emblem while the destination changes.
+#[derive(Component)]
+struct LoadingArt;
+
+fn change_cover_art(
+    mut commands: Commands,
+    mut updates: MessageReader<CoverDestination>,
+    loading: Res<Loading>,
+    mut art: Art,
+    roots: Query<Entity, With<LoadingArt>>,
+) {
+    let Some(CoverDestination(to)) = updates.read().last() else { return };
+    let Ok(root) = roots.single() else { return };
+    if loading.cover {
+        commands.entity(root).despawn_children();
+        spawn_art(&mut commands, root, &loading, &mut art, Some(to), false, "destination art");
+    }
+}
+
 /// The screen's nodes: a picture for `to` (for anywhere without it), its tip and the emblem.
 fn spawn_screen(commands: &mut Commands, loading: &mut Loading, art: &mut Art, to: Option<&Destination>) {
-    let anywhere = Destination { interior: None, exterior: None };
-    let to = to.unwrap_or(&anywhere);
     loading.shown += 1;
     let plain = std::mem::take(&mut loading.plain_once);
+    let root = commands
+        .spawn((
+            LoadingRoot,
+            Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), overflow: Overflow::clip(), ..default() },
+            BackgroundColor(Color::BLACK),
+            GlobalZIndex(200),
+            // The pointer stops here: nothing beneath is hovered or clicked.
+            bevy::ui::FocusPolicy::Block,
+        ))
+        .id();
+    let picture_root = commands.spawn((LoadingArt, picture_node(), ChildOf(root))).id();
+    spawn_art(commands, picture_root, loading, art, to, plain, "up");
+    if let (Some(data), Some(images)) = (art.data.as_deref(), art.images.as_mut()) {
+        look::spawn_emblem(commands, root, &mut art.look, data, images, bc_supported(art.formats.as_deref()));
+    }
+}
+
+fn spawn_art(
+    commands: &mut Commands,
+    root: Entity,
+    loading: &Loading,
+    art: &mut Art,
+    to: Option<&Destination>,
+    plain: bool,
+    action: &str,
+) {
+    let anywhere = Destination { interior: None, exterior: None };
+    let to = to.unwrap_or(&anywhere);
     let prefer_location = loading.prefer_location || art.prefer_location.as_deref().is_some_and(|s| s.0);
     let screen = art.screens.as_deref().filter(|_| !plain).and_then(|s| choose_with(&s.0, to, roll(loading.shown), prefer_location));
     if plain {
@@ -634,7 +684,7 @@ fn spawn_screen(commands: &mut Commands, loading: &mut Loading, art: &mut Art, t
         _ => None,
     };
     info!(
-        "loading screen up: {} ({}) for {}",
+        "loading screen {action}: {} ({}) for {}",
         screen.map_or("none".to_string(), |s| s.edid.clone().unwrap_or_else(|| format!("{:08X}", s.form_id))),
         match (screen.and_then(|s| s.texture.as_deref()), picture.is_some()) {
             (Some(p), true) => p.to_string(),
@@ -647,16 +697,6 @@ fn spawn_screen(commands: &mut Commands, loading: &mut Loading, art: &mut Art, t
             (None, None) => "anywhere".to_string(),
         },
     );
-    let root = commands
-        .spawn((
-            LoadingRoot,
-            Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), overflow: Overflow::clip(), ..default() },
-            BackgroundColor(Color::BLACK),
-            GlobalZIndex(200),
-            // The pointer stops here: nothing beneath is hovered or clicked.
-            bevy::ui::FocusPolicy::Block,
-        ))
-        .id();
     if let Some(image) = picture {
         commands.spawn((ImageNode { image_mode: NodeImageMode::Stretch, ..ImageNode::new(image) }, picture_node(), ChildOf(root)));
     }
@@ -665,9 +705,6 @@ fn spawn_screen(commands: &mut Commands, loading: &mut Loading, art: &mut Art, t
         let style = screen.and_then(|s| s.tip).unwrap_or(TipStyle::FALLBACK);
         let node = Node { position_type: PositionType::Absolute, left: Val::Px(0.0), top: Val::Px(0.0), width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() };
         commands.spawn((look::Tip { text: text.to_string(), style, drawn_for: None }, node, ChildOf(root)));
-    }
-    if let (Some(data), Some(images)) = (art.data.as_deref(), art.images.as_mut()) {
-        look::spawn_emblem(commands, root, &mut art.look, data, images, bc_supported(art.formats.as_deref()));
     }
 }
 
@@ -715,7 +752,7 @@ fn missing(loading: &Loading, phys: Option<&PhysState>, scripts: Option<&crate::
     if start && loading.start_actors.is_some_and(|a| a.under_screen && a.left > 0) {
         out.push(ACTORS_TO_PLACE);
     }
-    if start && scripts.is_some_and(|s| s.loading() || s.pending_game_waiting() || s.covered_files_busy()) {
+    if start && scripts.is_some_and(|s| s.loading() || s.pending_game_waiting()) {
         out.push("the scripts");
     }
     if loading.pipelines_busy {
@@ -925,9 +962,6 @@ fn finish(
                 return;
             }
         } else if held_for_clouds(clouds, hold.ready, now) {
-            return;
-        }
-        if scripts.as_deref_mut().is_some_and(crate::script::ScriptState::begin_covered_files) {
             return;
         }
         loading.start = None;

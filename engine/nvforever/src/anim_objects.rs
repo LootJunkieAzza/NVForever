@@ -66,8 +66,11 @@ fn attachment_idle<'a>(idle: Option<&'a ActorIdle>, objects: &AnimObjects) -> Op
     idle.and_then(|i| i.0.cur.as_ref().filter(has).or(i.0.prev.as_ref().filter(has)))
 }
 
-/// Log the records prepared at startup.
-pub fn log_startup(mut a: ResMut<AnimObjects>) {
+/// Finish startup with the prepared records, or read them if none were supplied.
+pub fn read(mut a: ResMut<AnimObjects>, world: Res<WorldData>) {
+    if a.startup.is_none() {
+        *a = AnimObjects::build(&world);
+    }
     if let Some(line) = a.startup.take() {
         info!("{line}");
     }

@@ -29,17 +29,22 @@ rigs' meshes, skeletons and skin textures. Script data is built on its existing
 worker. The menu worker reads XML, resolves UIO overlays and builds the initial
 tile tree from the same ordered assets and game settings [design]. The ECS thread
 installs the tree and writes the live window and cursor state before scripts run.
-Runtime publication waits for the restart Script Runner batch. Once the
-start's world and player rig are ready, the start cover also stays up for the load
-or new-game Script Runner batch. A save dispatches LoadGame and PostLoadGame before
-its files and normal gameplay ticks resume when the cover comes down. Each batch
-yields between files at a 20 ms target [design]. An individual script or an engine
-operation can exceed the target.
+Runtime publication waits for the restart Script Runner batch, which yields between
+files at a 20 ms target [design]. LoadGame and PostLoadGame run on the original
+entry tick. Their files and the new-game files wait for the player rig, as before.
+NewGame still runs on the first regular tick when the rig is late. On Windows there
+is a 20 ms target for servicing sent window messages between those files within the
+same script tick [design]. Winit handles queued input, close and redraw on the usual
+event-loop turn. An individual script or engine operation can exceed the target.
 
 [design] During startup and a loading cover on Windows, Bevy polls for the render
 world between ticks. A graphics-driver or shader compilation wait on the rendering
-thread can then leave the UI thread free to dispatch window events. This uses
-Bevy's usual extraction and pacing after the cover and startup waits finish.
+thread can then leave the UI thread free to dispatch window events. The main-thread
+executor is polled for up to 4 ms per extraction, with individual tasks allowed to
+finish. Bevy's usual extraction and pacing resume after the cover and startup waits.
+Closing a loading window lets ordered renderer shutdown run for up to two seconds
+after exit work and successor cleanup. If the driver still holds the process, Windows
+reclaims it without DLL detach [design].
 
 ## 1. What happens
 

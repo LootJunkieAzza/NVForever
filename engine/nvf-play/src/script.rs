@@ -273,28 +273,6 @@ impl ScriptState {
         self.rt.is_none() && self.off.is_none()
     }
 
-    pub(crate) fn covered_files_busy(&self) -> bool {
-        self.rt.as_ref().is_some_and(|rt| rt.covered_files.is_some())
-    }
-
-    /// [design] Called after the rest of the start is ready to draw. The cover
-    /// stays up until the runtime has finished these files.
-    pub(crate) fn begin_covered_files(&mut self) -> bool {
-        let Some(rt) = self.rt.as_mut() else { return false };
-        if rt.covered_files.is_some() {
-            return true;
-        }
-        let moment = if rt.loaded_pending.is_some() || rt.load_files {
-            Moment::Load
-        } else if rt.new_game_files {
-            Moment::NewGame
-        } else {
-            return false;
-        };
-        rt.covered_files = Some((moment, fnv_game::script_runner::SrBatch::new(moment)));
-        true
-    }
-
     /// A save is waiting to be restored into the runtime.
     pub fn pending_game_waiting(&self) -> bool {
         self.pending_game.is_some()
@@ -338,7 +316,6 @@ pub struct Runtime {
     new_game_files_waited: u32,
     /// A save's Script Runner files (`Moment::Load`) wait for the player's models too.
     load_files: bool,
-    covered_files: Option<(Moment, fnv_game::script_runner::SrBatch)>,
     /// An actor the player woke by talking to it, and when (`Game::time`): the
     /// conversation starts once it is off its bed ([`Runtime::talk_when_awake`]).
     wake_talk: Option<(FormId, f64)>,
@@ -665,9 +642,12 @@ fn with_ray_caster<R>(phys: &mut PhysState, play: &PlayData, worldspace: u32, f:
         let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
         let mut w = world.borrow_mut();
         let hit = match kind {
-            fnv_game::ray::CastKind::Scene => w.queries().ray(a, d, len, &filter),
-            fnv_game::ray::CastKind::World => w.queries().ray(a, d, len, &fnv_phys::world::Filter { no_terrain: false, ..filter.clone() }),
-            fnv_game::ray::CastKind::CameraClearance => w.queries().ray(a, d, len, &fnv_phys::world::Filter {
+            fnv_game::ray::CastKind::Scene => w.queries_for_ray(a, d, len, &filter).ray(a, d, len, &filter),
+            fnv_game::ray::CastKind::World => {
+                let filter = fnv_phys::world::Filter { no_terrain: false, ..filter.clone() };
+                w.queries_for_ray(a, d, len, &filter).ray(a, d, len, &filter)
+            }
+            fnv_game::ray::CastKind::CameraClearance => w.queries_no_hitvol().ray(a, d, len, &fnv_phys::world::Filter {
                 exclude_layers: fnv_phys::layers::character_ignores().union(fnv_phys::layers::actor_volumes()),
                 no_dynamic: true,
                 no_actors: true,
@@ -758,7 +738,6 @@ impl Runtime {
             new_game_files: false,
             new_game_files_waited: 0,
             load_files: false,
-            covered_files: None,
             wake_talk: None,
             start: GameStart::default(),
             opening_notice: None,
@@ -847,7 +826,6 @@ impl Runtime {
         self.opening_pending = false;
         self.new_game_files = false;
         self.load_files = false;
-        self.covered_files = None;
         self.player_cell = None;
         self.restored_from_save = true;
         self.session_epoch = self.session_epoch.saturating_add(1);
@@ -881,34 +859,31 @@ impl Runtime {
         }
     }
 
-    fn step_covered_files(&mut self) {
-        let Some((moment, mut batch)) = self.covered_files.take() else { return };
-        self.run_start_menu_and_load_events();
-        self.follow_player();
-        let ready = !self.game.scene.uses_separate_player_models()
-            || self.game.scene.has_tree(FormId::PLAYER_REF, fnv_game::nif_blocks::ModelView::FirstPerson);
-        if !ready && self.new_game_files_waited < NEW_GAME_FILES_WAIT {
+    /// Keep the entry events, readiness counter and file execution in the same
+    /// logical script tick. The window may service sent messages between files.
+    fn run_play_entry_files(&mut self, pump: Option<&EntryFilePump>) {
+        if self.new_game_files || self.load_files {
+            let ready = !self.game.scene.uses_separate_player_models()
+                || self.game.scene.has_tree(FormId::PLAYER_REF, fnv_game::nif_blocks::ModelView::FirstPerson);
             self.new_game_files_waited += 1;
-            self.covered_files = Some((moment, batch));
-            return;
-        }
-        let files_pending = match moment {
-            Moment::Load => &mut self.load_files,
-            Moment::NewGame => &mut self.new_game_files,
-            _ => unreachable!("only load and new-game files run under the start cover"),
-        };
-        if std::mem::take(files_pending) {
-            if !ready {
-                info!("script runner: new game files run without the player's first-person model after {NEW_GAME_FILES_WAIT} frames");
+            if ready || self.new_game_files_waited > NEW_GAME_FILES_WAIT {
+                if !ready {
+                    info!("script runner: new game files run without the player's first-person model after {NEW_GAME_FILES_WAIT} frames");
+                }
+                self.new_game_files_waited = 0;
+                if std::mem::take(&mut self.load_files) {
+                    run_play_entry_batch(&mut self.game, Moment::Load, pump);
+                }
+                if std::mem::take(&mut self.new_game_files) {
+                    run_play_entry_batch(&mut self.game, Moment::NewGame, pump);
+                }
             }
-            self.observe_inventory();
         }
-        let deadline = Instant::now() + std::time::Duration::from_millis(20);
-        if let Some(runs) = self.game.step_script_runner(&mut batch, || Instant::now() >= deadline) {
-            log_script_runner(runs, moment);
-            self.new_game_files_waited = 0;
-        } else {
-            self.covered_files = Some((moment, batch));
+        if std::mem::take(&mut self.opening_pending) {
+            // A --cell start is CenterOnCell from the main menu, which runs no NewGame.
+            let n = self.game.dispatch_event("NewGame", Vec::new(), None);
+            info!("scripts: NewGame ({n} handlers ran)");
+            self.start_opening();
         }
     }
 
@@ -2446,7 +2421,38 @@ pub(crate) struct PendingMenus {
     task: crate::load_task::LoadTask<fnv_game::ui_loading::PreparedMenus>,
 }
 
-type StartupRuntime<'w, 's> = (ResMut<'w, ScriptState>, Local<'s, Option<PendingRestore>>, Local<'s, Option<PendingMenus>>, Local<'s, Option<PendingRestart>>);
+/// [design] An optional window service between complete Script Runner files.
+#[derive(Resource)]
+pub struct EntryFilePump {
+    pub interval: std::time::Duration,
+    pub service: fn(),
+}
+
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct EntryFileIo<'w> {
+    pump: Option<Res<'w, EntryFilePump>>,
+    // On Windows the Bevy scripts may service the UI thread's sent messages.
+    #[cfg(windows)]
+    _thread: bevy::ecs::system::NonSendMarker,
+}
+
+fn run_play_entry_batch(game: &mut Game<'_>, moment: Moment, pump: Option<&EntryFilePump>) {
+    let Some(pump) = pump else {
+        log_script_runner(game.run_script_runner(moment), moment);
+        return;
+    };
+    let mut batch = fnv_game::script_runner::SrBatch::new(moment);
+    loop {
+        let deadline = Instant::now() + pump.interval;
+        if let Some(runs) = game.step_script_runner(&mut batch, || Instant::now() >= deadline) {
+            log_script_runner(runs, moment);
+            return;
+        }
+        (pump.service)();
+    }
+}
+
+type StartupRuntime<'w, 's> = (ResMut<'w, ScriptState>, Local<'s, Option<PendingRestore>>, Local<'s, Option<PendingMenus>>, Local<'s, Option<PendingRestart>>, EntryFileIo<'w>);
 
 fn refuse_restore(path: &std::path::Path, error: &str, refused: &mut MessageWriter<crate::save::LoadRefused>) {
     let why = format!("{}: {error}", path.display());
@@ -2462,7 +2468,7 @@ pub(crate) fn run_scripts(
     mut phys: ResMut<PhysState>,
     location: Res<Location>,
     mut sim: ResMut<SimState>,
-    (mut script, mut pending_restore, mut pending_menus, mut pending_restart): StartupRuntime,
+    (mut script, mut pending_restore, mut pending_menus, mut pending_restart, files): StartupRuntime,
     mut hud: ResMut<ScriptHud>,
     mut corner: ResMut<crate::corner_messages::CornerMessages>,
     mut quest_lines: ResMut<crate::quest_messages::QuestMessages>,
@@ -2700,9 +2706,6 @@ pub(crate) fn run_scripts(
         // screen was still up]. The frozen frames after it (below) clear it again.
         if screen.active() {
             if let Some(rt) = st.rt.as_mut() {
-                if screen.starting() {
-                    with_world(rt, &mut sim, Runtime::step_covered_files);
-                }
                 rt.game.loading = true;
             }
         }
@@ -2805,39 +2808,8 @@ pub(crate) fn run_scripts(
             info!("script: the player used {item}: {} effect(s) started", r.effects.len());
         }
         rt.follow_player();
-        // The new game's files run once the player's models are in place, as in the
-        // original, where a new game's scripts start with the player loaded [observed: B42
-        // Inertia's `ln_B42Inertia.txt` asks `Player.GetNifScale "NeckController" 2` one
-        // frame after it runs; on NVForever's first frame the first-person tree was not yet
-        // told, the answer was 0 and its "Install latest Compatibility Skeleton" box showed,
-        // log nvforever-20261125-152502-11852.log; from a save the same question reads 1,
-        // log nvforever-20261125-153358-7876.log]. At most NEW_GAME_FILES_WAIT frames.
-        if rt.new_game_files || rt.load_files {
-            let ready = !rt.game.scene.uses_separate_player_models()
-                || rt.game.scene.has_tree(FormId::PLAYER_REF, fnv_game::nif_blocks::ModelView::FirstPerson);
-            rt.new_game_files_waited += 1;
-            if ready || rt.new_game_files_waited > NEW_GAME_FILES_WAIT {
-                if !ready {
-                    info!("script runner: new game files run without the player's first-person model after {NEW_GAME_FILES_WAIT} frames");
-                }
-                rt.new_game_files_waited = 0;
-                if std::mem::take(&mut rt.load_files) {
-                    log_script_runner(rt.game.run_script_runner(Moment::Load), Moment::Load);
-                }
-                if std::mem::take(&mut rt.new_game_files) {
-                    log_script_runner(rt.game.run_script_runner(Moment::NewGame), Moment::NewGame);
-                }
-            }
-        }
-        if std::mem::take(&mut rt.opening_pending) {
-            // The extender's NewGame event as the new game begins; a `--cell` start is
-            // the console's CenterOnCell from the main menu, which runs none
-            // [documented: NVSE Event Handling, NewGame "Doesn't run for entering the
-            // game using CenterOnCell from the main menu"].
-            let n = rt.game.dispatch_event("NewGame", Vec::new(), None);
-            info!("scripts: NewGame ({n} handlers ran)");
-            rt.start_opening();
-        }
+        // Keep the model wait and NewGame event on their original script ticks.
+        rt.run_play_entry_files(files.pump.as_deref());
         for a in &due {
             let r = match a {
                 ScriptAid::Walk(target) => fnv_game::runner::resolve(&rt.game, target).and_then(|r| {
@@ -3374,7 +3346,6 @@ impl ScriptState {
             new_game_files: false,
             new_game_files_waited: 0,
             load_files: false,
-            covered_files: None,
             wake_talk: None,
             start: GameStart::default(),
             opening_notice: None,
@@ -3636,11 +3607,95 @@ mod runtime_start_tests {
 }
 
 #[cfg(test)]
+pub(crate) static MOD_FILE_ROOTS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
 mod exit_script_tests {
     use super::*;
     use fnv_game::mod_files::{set_roots, Roots};
 
-    static ROOTS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    #[test]
+    fn yielding_entry_files_keep_events_and_menu_mode_on_their_original_ticks() {
+        use fnv_game::nif_blocks::ModelView;
+        use fnv_game::trace::EventKind;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+
+        static YIELDS: AtomicUsize = AtomicUsize::new(0);
+
+        let _guard = MOD_FILE_ROOTS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("nvf-entry-files-{}-{stamp}", std::process::id()));
+        let scripts = root.join("NVSE/Plugins/Scripts");
+        std::fs::create_dir_all(&scripts).unwrap();
+        for file in ["ln_b", "gl_b", "ln_a", "gl_a"] {
+            std::fs::write(scripts.join(format!("{file}.txt")), format!(
+                "if MenuMode 1007\nPrintC \"{file}: loading\"\nelse\nPrintC \"{file}: playing\"\nendif\n"
+            )).unwrap();
+        }
+        set_roots(Roots { read: vec![root.clone()], ..Roots::default() });
+
+        fn trace(load: bool, should_yield: bool) -> Vec<(u64, String)> {
+            let mut app = fresh_app();
+            if should_yield {
+                app.insert_resource(EntryFilePump { interval: Duration::ZERO, service: || { YIELDS.fetch_add(1, Ordering::Relaxed); } });
+            }
+            {
+                let mut st = app.world_mut().resource_mut::<ScriptState>();
+                let rt = st.rt.as_mut().unwrap();
+                rt.came_through = !load;
+                rt.start_frames_before_load = load;
+                rt.loaded_pending = load.then(|| PathBuf::from("saved.nvfsave"));
+                rt.new_game_files = !load;
+                rt.opening_pending = !load;
+                rt.game.loading = true;
+                rt.game.scene.use_separate_player_models();
+                for (event, args) in [("NewGame", ""), ("LoadGame", "string_var name"), ("PostLoadGame", "int ok")] {
+                    rt.game.run_source(&format!(
+                        "SetEventHandler \"{event}\" (Begin Function {{{args}}}\n\
+                         if MenuMode 1007\nPrintC \"{event}: loading\"\nelse\nPrintC \"{event}: playing\"\nendif\nEnd)"
+                    ), Default::default()).unwrap();
+                }
+            }
+            app.add_systems(Update, |mut state: ResMut<ScriptState>, pump: Option<Res<EntryFilePump>>| {
+                let rt = state.rt.as_mut().unwrap();
+                if rt.game.frame == 2 {
+                    rt.game.scene.set_tree_for(FormId::PLAYER_REF, ModelView::FirstPerson, Vec::new());
+                }
+                rt.run_start_menu_and_load_events();
+                rt.run_play_entry_files(pump.as_deref());
+                rt.game.loading = false;
+                rt.game.tick();
+            });
+            for _ in 0..4 {
+                app.update();
+            }
+            app.world().resource::<ScriptState>().rt.as_ref().unwrap().game.events.iter()
+                .filter_map(|e| match &e.kind {
+                    EventKind::ScriptPrint { text, .. } => Some((e.frame, text.clone())),
+                    _ => None,
+                }).collect()
+        }
+
+        let new_game = trace(false, false);
+        let save = trace(true, false);
+        let yielded_new_game = trace(false, true);
+        let yielded_save = trace(true, true);
+        set_roots(Roots::default());
+        for file in ["ln_b", "gl_b", "ln_a", "gl_a"] {
+            std::fs::remove_file(scripts.join(format!("{file}.txt"))).unwrap();
+        }
+        for dir in [scripts, root.join("NVSE/Plugins"), root.join("NVSE"), root] {
+            std::fs::remove_dir(dir).unwrap();
+        }
+        assert_eq!(yielded_new_game, new_game);
+        assert_eq!(yielded_save, save);
+        assert_eq!(new_game.iter().map(|(frame, text)| (*frame, text.as_str())).collect::<Vec<_>>(),
+            [(0, "NewGame: loading"), (2, "ln_a: playing"), (2, "ln_b: playing")]);
+        assert_eq!(save.iter().map(|(frame, text)| (*frame, text.as_str())).collect::<Vec<_>>(),
+            [(0, "LoadGame: loading"), (0, "PostLoadGame: loading"), (2, "gl_a: playing"), (2, "gl_b: playing"), (2, "ln_a: playing"), (2, "ln_b: playing")]);
+        assert_eq!(YIELDS.load(Ordering::Relaxed), 6);
+    }
 
     fn fresh_app() -> App {
         let mut app = App::new();
@@ -3659,7 +3714,7 @@ mod exit_script_tests {
 
     #[test]
     fn app_exit_runs_gx_scripts_once_and_flushes_cached_ini_to_disk() {
-        let _guard = ROOTS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = MOD_FILE_ROOTS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         let base = std::env::temp_dir().join(format!("nvf-play-gx-exit-{}-{stamp}", std::process::id()));
         let data = base.join("game/Data");
@@ -3711,7 +3766,7 @@ mod exit_script_tests {
 
     #[test]
     fn app_exit_without_gx_scripts_is_a_vanilla_no_op() {
-        let _guard = ROOTS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = MOD_FILE_ROOTS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         let base = std::env::temp_dir().join(format!("nvf-play-gx-empty-{}-{stamp}", std::process::id()));
         std::fs::create_dir_all(&base).unwrap();

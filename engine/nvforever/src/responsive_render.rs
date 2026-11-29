@@ -6,6 +6,10 @@ use bevy::render::pipelined_rendering::{RenderAppChannels, RenderExtractApp};
 use bevy::tasks::futures::check_ready;
 
 pub(crate) fn install(app: &mut App) {
+    app.insert_resource(nvf_play::script::EntryFilePump {
+        interval: std::time::Duration::from_millis(20),
+        service: service_sent_messages,
+    });
     let Some(extract) = app.get_sub_app_mut(RenderExtractApp) else { return };
     let Some(mut blocking_extract) = extract.take_extract() else { return };
     extract.set_extract(move |world, extract_world| {
@@ -15,6 +19,16 @@ pub(crate) fn install(app: &mut App) {
             blocking_extract(world, extract_world);
         }
     });
+}
+
+pub(crate) fn service_sent_messages() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MSG, PeekMessageW, PM_NOREMOVE};
+
+    let mut message = MSG::default();
+    // SAFETY: the script system runs on the window's thread. PeekMessageW dispatches
+    // sent messages such as WM_NULL. Leave queued input and redraws to winit, which
+    // is already inside this event-loop callback.
+    unsafe { PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_NOREMOVE) };
 }
 
 /// [design] Simulation is held during the cover, and the start menu can be kept

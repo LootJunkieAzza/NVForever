@@ -120,18 +120,11 @@
 //!   (the point of ending at once); so the swapchain is released by hand and the device
 //!   outlives `slShutdown`, as it does above.
 //!
-//!   The old run now waits, without a time limit, for the render thread's frame, the
-//!   presenters' last presents, the pipeline gate (a pipeline being compiled) and the GPU drain
-//!   (`Device::poll` wait, `vkDeviceWaitIdle`). Not bounded [design]: every other exit waits
-//!   for the same things without a limit (Bevy's `RenderAppChannels::drop` for the render
-//!   app, `Presenter::drop`, `win.rs` `shutdown`'s drain), and a limit that gave up would
-//!   leave exactly the exit that crashed. The new run is already shown by then (its loading
-//!   screen may still be up), so a short wait is not seen; the cost is the old process's RAM
-//!   and video memory held for as long as it waits, which a long wait would take from the new
-//!   run's loading or play. A renderer or driver that never returns would leave the old
-//!   process behind the new window holding that memory, as it would hang any exit. The
-//!   handoff's own limits (`handoff.rs` `ACK_WAIT_SECS`, `GIVE_UP_MARGIN_SECS`) time the new
-//!   run's start, not this.
+//!   After an ordinary handoff the old run waits for the render thread's frame, the
+//!   presenters' last presents, pipeline compilation and the GPU drain (`Device::poll`
+//!   wait, `vkDeviceWaitIdle`). The new window is already shown. On a Windows close during
+//!   loading, the render-app wait services sent window messages. If ordered teardown is
+//!   still blocked after two seconds, `handoff` ends the process without DLL detach [design].
 //!
 //! - **Frame generation** (#2317; docs/design/dlss-frame-generation.md): with the four files of
 //!   [`FG_FILES`] in the folder beside the four above, `slInit` asks for DLSS, DLSS Frame
@@ -1109,16 +1102,17 @@ fn first_time(flag: &AtomicBool) -> bool {
 /// (`gpu_poll::quiet`), DLSS-G's mode is set off and the window's swapchain released
 /// (`frame_gen.rs` `end_now`), and then the shutdown runs as at any other exit ([`shutdown`]).
 /// `why` names the reason in the log lines (`exit: <why>: …`). Runs once; nothing to do
-/// without Streamline. Waits without a time limit (the module's "Ending at once" says why).
+/// without Streamline. Handovers wait for orderly teardown. On a user close during loading,
+/// the caller bounds the wait and we service sent window messages while returning the render app.
 /// The caller ends the process right after: the render app and the poll gate are kept (never
 /// given back) until then.
-pub fn end_now(main_world: &mut World, why: &str) {
+pub fn end_now(main_world: &mut World, why: &str, closing_load: bool) {
     if !first_time(&ENDING) {
         return;
     }
     #[cfg(windows)]
     if streamline_loaded() {
-        let mut render_app = render_app_back(main_world);
+        let mut render_app = render_app_back(main_world, closing_load);
         match render_app.as_mut() {
             // With the render thread idle no frame is handed to a presenter any more; each ends
             // after presenting what it holds, before anything below drains or releases.
@@ -1146,7 +1140,7 @@ pub fn end_now(main_world: &mut World, why: &str) {
         std::mem::forget(quiet);
         return;
     }
-    let _ = (main_world, why);
+    let _ = (main_world, why, closing_load);
     shutdown();
 }
 
@@ -1157,13 +1151,26 @@ pub fn end_now(main_world: &mut World, why: &str) {
 /// rendering (no `RenderAppChannels`: the render app is the main app's and ran to the end of
 /// its frame before the main schedule) or when the render thread has stopped.
 #[cfg(windows)]
-fn render_app_back(main_world: &mut World) -> Option<bevy::app::SubApp> {
+pub(crate) fn render_app_back(main_world: &mut World, closing_load: bool) -> Option<bevy::app::SubApp> {
     use bevy::ecs::schedule::MainThreadExecutor;
     use bevy::render::pipelined_rendering::RenderAppChannels;
     use bevy::tasks::ComputeTaskPool;
 
     let executor = main_world.get_resource::<MainThreadExecutor>()?.clone();
     let mut channels = main_world.get_resource_mut::<RenderAppChannels>()?;
+    if closing_load {
+        let mut receive = std::pin::pin!(channels.recv());
+        let ticker = executor.0.ticker();
+        loop {
+            if let Some(app) = bevy::tasks::futures::check_ready(&mut receive) {
+                return app;
+            }
+            crate::responsive_render::service_sent_messages();
+            if !ticker.as_ref().is_some_and(|ticker| ticker.try_tick()) {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+    }
     ComputeTaskPool::get()
         .scope_with_executor(true, Some(&*executor.0), |s| {
             s.spawn(async { channels.recv().await });
