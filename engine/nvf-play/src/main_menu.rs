@@ -860,7 +860,9 @@ fn slideshow(
 }
 
 /// Every entry that can be taken bright, a greyed one at half, the highlight box round
-/// the chosen one; the column hidden while a page of the pause menu draws it [design].
+/// the chosen one; the column hidden while a page of the pause menu draws it [design]. No
+/// box while the Co-op screen is over the column (Join Lobby): the keys are the lobby's
+/// then, and a lit entry beside its panel read as a second thing chosen.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn show_entries(
     menu: Res<MainMenu>,
@@ -872,10 +874,12 @@ fn show_entries(
     mut texts: Query<&mut TextColor, Without<crate::interface::Halo>>,
     mut logo: Query<&mut Visibility, (With<Logo>, Without<EntryNode>)>,
     mut drawn: Local<[Option<(Color, usize)>; Entry::ALL.len()]>,
+    lobby: Option<Res<crate::lobby::LobbyScreen>>,
 ) {
     if !menu.open {
         return;
     }
+    let covered = lobby.is_some_and(|l| l.is_open());
     for mut v in &mut logo {
         v.set_if_neq(if *page == Page::Main && !menu.logo_hidden { Visibility::Inherited } else { Visibility::Hidden });
     }
@@ -884,7 +888,7 @@ fn show_entries(
         let shown = if *page == Page::Main && entry.shown(menu.coop) { Visibility::Inherited } else { Visibility::Hidden };
         vis.set_if_neq(shown);
         let c = color(if entry.enabled(menu.saves, menu.coop) { Shade::Bright } else { Shade::Dim });
-        let chosen = e.0 == menu.selected;
+        let chosen = e.0 == menu.selected && !covered;
         let (mut ink, mut count) = (None, 0);
         // [design, #2247] set_line/set_marked put the coloured nodes below a line
         // anchor (interface.rs); reach them even when the label has extra containers.
@@ -928,9 +932,10 @@ fn continue_picture(
     mut images: ResMut<Assets<Image>>,
     mut read: Local<Option<(PathBuf, Option<(Handle<Image>, f32)>)>>,
     mut picture: Query<(&mut ImageNode, &mut Node, &mut Visibility), With<ContinuePicture>>,
+    lobby: Option<Res<crate::lobby::LobbyScreen>>,
 ) {
     let Ok((mut image, mut node, mut vis)) = picture.single_mut() else { return };
-    let wanted = menu.open && *page == Page::Main && tweaks.as_ref().is_some_and(|t| t.continue_shows_save) && Entry::ALL.get(menu.selected) == Some(&Entry::Continue);
+    let wanted = menu.open && *page == Page::Main && !lobby.is_some_and(|l| l.is_open()) && tweaks.as_ref().is_some_and(|t| t.continue_shows_save) && Entry::ALL.get(menu.selected) == Some(&Entry::Continue);
     let path = menu.newest.as_ref().filter(|_| wanted);
     let Some(path) = path else {
         vis.set_if_neq(Visibility::Hidden);
@@ -1038,6 +1043,17 @@ mod tests {
                 assert_eq!(*app.world().get::<BorderColor>(*id).unwrap(), BorderColor::all(Color::NONE));
             }
         }
+        // The Co-op screen over the column: no entry's box is lit; closed, the chosen one's again.
+        let boxed = |app: &App, id: Entity| *app.world().get::<Visibility>(app.world().get::<Children>(id).unwrap().iter().find(|c| app.world().get::<EntryBox>(*c).is_some()).unwrap()).unwrap();
+        let mut lobby = crate::lobby::LobbyScreen::default();
+        lobby.open(crate::lobby::Mode::Join);
+        app.insert_resource(lobby);
+        app.update();
+        assert!(entries.iter().all(|(id, _, _)| boxed(&app, *id) == Visibility::Hidden), "no box under the lobby");
+        app.world_mut().remove_resource::<crate::lobby::LobbyScreen>();
+        app.update();
+        let new = entries.iter().find(|(_, e, _)| *e == Entry::New).unwrap().0;
+        assert_eq!(boxed(&app, new), Visibility::Inherited);
         *app.world_mut().resource_mut::<Page>() = Page::Settings { selected: None };
         app.update();
         for (id, _, _) in &entries {
