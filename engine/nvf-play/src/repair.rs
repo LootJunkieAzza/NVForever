@@ -97,13 +97,14 @@ const BUTTON_STEP: f32 = 47.0;
 // and the background fill alpha, 1134 by 910 from (-55, -115)]: faint, as the original's,
 // whose edge cannot be seen [observed: the owner's screenshot, 2026-10-19; the 0.75 of
 // the other menus drew a dark box far past the frame]. The original also blurs the world
-// behind the menu (not built). Ours darkened the whole screen as the character menus do
-// (playtest list 7 item 2); now only the menu's box is dark, from its headline to its
-// bottom bracket (`crate::vector_menu::backing`, the Box Background row's darkness), the
-// rest of the screen as it is, in both fonts [design: owner 2026-11-27, of the recipe menu,
-// whose look this one shares: "crafting menus should not make the whole screen dark -
-// standardize it with the rest of the boxes - dark background behind the box only and
-// normal background elsewhere"].
+// behind the menu (not built). Ours darkens the whole screen as the character menus do:
+// the owner found the world behind too bright for the text (playtest list 7 item 2,
+// `crate::interface::top_menu_backing`) [design]. With the Menu Font row at Sharp only the
+// menu's box is dark, from its headline to its bottom bracket (baked with their lines,
+// `box_drawing`; the Box Background row's darkness), the rest of the screen as it is
+// [design: owner 2026-11-27, of the recipe menu, whose look this one shares: "crafting
+// menus should not make the whole screen dark - standardize it with the rest of the boxes -
+// dark background behind the box only and normal background elsewhere"].
 
 /// A row or a figure that cannot be had: dimmer than the rest [observed: the dim rows of
 /// the owner's screenshots stand at about two thirds of the bright ones].
@@ -669,12 +670,6 @@ fn frame_color() -> Color {
     amber(200.0)
 }
 
-/// How thick the frames' lines are: the kit's with the sharp letters
-/// (`crate::vector_menu::LINE`), else the menus' own.
-fn thick() -> f32 {
-    if vector_menu::on() { vector_menu::LINE } else { LINE }
-}
-
 /// The headline in the kit's lines: along the top, open for the title from 50 to
 /// `title_end`, a short side down at its left, one at the right end of its middle part (at
 /// `v2`, before the caps) and one at its right; the corners joined.
@@ -766,15 +761,15 @@ fn spawn(commands: &mut Commands, look: &mut RepairLook, presentation:(&View,cra
                 .and_then(|p| look.pictures.picture(p, data, images, bc))
         })
         .collect();
-    commands.spawn((RepairRoot, crate::menu::normal_services::Rendered::new(guard,look.row.scale), Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, GlobalZIndex(crate::interface::TOP_MENU_Z))).with_children(|root| {
+    let sharp = vector_menu::on();
+    let mut screen = commands.spawn((RepairRoot, crate::menu::normal_services::Rendered::new(guard,look.row.scale), Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, GlobalZIndex(crate::interface::TOP_MENU_Z)));
+    // The whole screen darkened (the sheet's note above); Sharp: the box's backing baked
+    // with the headline's and the bottom bracket's lines (`box_drawing`) instead.
+    if !sharp {
+        screen.insert(crate::interface::top_menu_backing());
+    }
+    screen.with_children(|root| {
         root.spawn(node).with_children(|m| {
-            let sharp = vector_menu::on();
-            // The box's backing first, under everything else (the sheet's note above); in
-            // vector baked with the headline's and the bottom bracket's lines (`box_drawing`),
-            // so it ends where they end.
-            if !sharp {
-                vector_menu::backing(m, 0.0, 0.0, MAIN.x, MAIN.y + thick());
-            }
             // The headline: the title, the vendor's skill and the player's caps, each part
             // closed by a short side fading down [documented]. The words here and on the
             // buttons are the settings the menu files name (`sRepairServicesTitle`,
@@ -926,7 +921,7 @@ fn draw(
     glyphs: Res<crate::pad::PadGlyphs>,
     (switch, mut was_tiled): (Option<Res<crate::tiles::vanilla::TileMenus>>, Local<bool>),
     touch: Option<Res<crate::maintenance_touch::State>>,
-    readability:Option<Res<crate::menu_readability::MenuReadability>>,
+    (readability, mut drawn_for): (Option<Res<crate::menu_readability::MenuReadability>>, Local<Option<crate::vector_menu::DrawnFor>>),
 ) {
     let Some(open) = menu.0.as_mut() else { return };
     if touch.as_ref().is_some_and(|s| s.visible()) {
@@ -963,7 +958,9 @@ fn draw(
         return;
     };
     let text_size=crate::menu::readability::size(readability.as_deref(),crate::menu_readability::MenuKind::Repair);
-    let resized=look.row.scale!=text_size;
+    // The view and the letters too (`crate::vector_menu::DrawnFor`).
+    let now = Some(crate::vector_menu::drawn_for());
+    let resized=look.row.scale!=text_size || std::mem::replace(&mut *drawn_for, now) != now;
     if resized {look.title.scale=text_size;look.gain.scale=text_size;look.row.scale=text_size;}
     let Some(rt) = script.and_then(|s| s.into_inner().rt.as_mut()) else { return };
     // Back from the tiles (the file gone, its tree dropped): the hand-built menu is drawn anew.

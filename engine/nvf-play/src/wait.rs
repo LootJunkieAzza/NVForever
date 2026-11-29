@@ -941,12 +941,21 @@ struct SliderTrack;
 #[derive(Component, Clone, Copy)]
 struct WaitButton(Command);
 
-/// The HUD's colour [documented: `&hudmain;`]: the one the settings give it
-/// (`crate::interface::amber`), as the other menus draw in. The first colour, the slider's
-/// line in the screenshot (179, 140, 65), was the HUD colour dimmed by the screenshot's own
-/// brightness [observed: the HP bar of the owner's screenshots is (255, 182, 66)]. It was the
-/// default amber itself (`crate::interface::AMBER`), so the menu stayed amber with the HUD
-/// in another colour [observed: the owner's shot of 2026-11-27, the HUD white].
+/// The HUD's colour (`crate::interface::AMBER`) [documented: `&hudmain;`]. The first
+/// colour, the slider's line in the screenshot (179, 140, 65), was the HUD colour dimmed
+/// by the screenshot's own brightness [observed: the HP bar of the owner's screenshots is
+/// (255, 182, 66)].
+const AMBER: Color = Color::srgb(crate::interface::AMBER[0], crate::interface::AMBER[1], crate::interface::AMBER[2]);
+
+/// The menu's colour: with the Menu Font row at Sharp the one the settings give the HUD
+/// (`crate::interface::amber`), as the other menus draw in [observed: the owner's shot of
+/// 2026-11-27, the HUD white and this menu amber]; the game's font keeps upstream's
+/// [`AMBER`].
+fn colour(sharp: bool) -> Color {
+    if sharp { hud() } else { AMBER }
+}
+
+/// The HUD's colour as the settings give it (Sharp, [`colour`]).
 fn hud() -> Color {
     crate::interface::amber(255.0)
 }
@@ -982,11 +991,17 @@ const MARKER_GAP: f32 = 17.0;
 
 /// A button's width: room for its label, which ends at its right [design].
 const BUTTON_WIDTH: f32 = 200.0;
-/// How far in from the box's right edge the buttons' labels end: the 10 of the interface's
-/// 960 units the other menus' buttons keep from their frame (the recipe menu's Accept and
-/// Exit, `crate::crafting`), in this menu's 720 [design: owner 2026-11-27, "button prompts
-/// are not aligned correctly"; they stood 5 outside the box].
+/// How far in from the box's right edge the buttons' labels end with Sharp: the 10 of the
+/// interface's 960 units the other menus' buttons keep from their frame (the recipe menu's
+/// Accept and Exit, `crate::crafting`), in this menu's 720 [design: owner 2026-11-27, "button
+/// prompts are not aligned correctly"; they stood 5 outside the box]. The game's font keeps
+/// upstream's 5 outside ([`button_right`]).
 const BUTTON_RIGHT: f32 = 10.0 * 720.0 / 960.0;
+
+/// The buttons' right ends from the box's right edge, in the screenshot's pixels.
+fn button_right(sharp: bool) -> f32 {
+    if sharp { BUTTON_RIGHT } else { -5.0 }
+}
 
 /// A length of the screenshot (720 pixels high) as a part of the view's height, at the UI
 /// scale (`crate::interface::unit_scale`, #1631; at 100% `px / 7.2` exactly).
@@ -995,7 +1010,7 @@ fn u(px: f32) -> Val {
 }
 
 fn shade(part: f32) -> Color {
-    hud().with_alpha(part)
+    colour(crate::vector_menu::on()).with_alpha(part)
 }
 
 /// The menu's fonts, read when it is first drawn.
@@ -1087,7 +1102,7 @@ fn spawn_menu(commands: &mut Commands, images: &mut Assets<Image>) {
                 // The outline: a line along the top and the bottom, and at each corner a
                 // short side that fades out.
                 for y in [0.0, BOX.y - 1.5] {
-                    b.spawn((at(0.0, y, BOX.x, 1.5), BackgroundColor(hud())));
+                    b.spawn((at(0.0, y, BOX.x, 1.5), BackgroundColor(AMBER)));
                 }
                 for x in [0.0, BOX.x - 1.5] {
                     for (i, part) in [0.85, 0.55, 0.25].into_iter().enumerate() {
@@ -1097,14 +1112,14 @@ fn spawn_menu(commands: &mut Commands, images: &mut Assets<Image>) {
                     }
                 }
                 // The slider: the line, the hour marks on it and the two end marks.
-                b.spawn((at(65.0, LINE_Y, 516.0, 3.0), BackgroundColor(hud())));
+                b.spawn((at(65.0, LINE_Y, 516.0, 3.0), BackgroundColor(AMBER)));
                 for k in 1..=MAX_HOURS {
-                    b.spawn((at(MARK_X0 + MARK_STEP * k as f32 - 1.0, LINE_Y - 6.0, 2.0, 6.0), BackgroundColor(hud())));
+                    b.spawn((at(MARK_X0 + MARK_STEP * k as f32 - 1.0, LINE_Y - 6.0, 2.0, 6.0), BackgroundColor(AMBER)));
                 }
                 let last = MARK_X0 + MARK_STEP * (MAX_HOURS + 1) as f32;
                 for (x, foot) in [(MARK_X0, -7.0), (last, 2.5)] {
-                    b.spawn((at(x - 1.25, LINE_Y - 12.0, 2.5, 12.0), BackgroundColor(hud())));
-                    b.spawn((at(x + foot - 1.25, LINE_Y - 4.0, 7.0, 4.0), BackgroundColor(hud())));
+                    b.spawn((at(x - 1.25, LINE_Y - 12.0, 2.5, 12.0), BackgroundColor(AMBER)));
+                    b.spawn((at(x + foot - 1.25, LINE_Y - 4.0, 7.0, 4.0), BackgroundColor(AMBER)));
                 }
             }
             b.spawn((TitleText, Glyphs::new(TITLE_FONT, false), line(61.0)));
@@ -1121,7 +1136,7 @@ fn spawn_menu(commands: &mut Commands, images: &mut Assets<Image>) {
                 b.spawn((Marker, Node { overflow: Overflow::clip(), ..marker })).with_children(|m| {
                     m.spawn((
                         at((MARKER.x - side) / 2.0, -side / 2.0, side, side),
-                        BackgroundColor(hud()),
+                        BackgroundColor(AMBER),
                         UiTransform::from_rotation(Rot2::degrees(45.0)),
                     ));
                 });
@@ -1131,9 +1146,10 @@ fn spawn_menu(commands: &mut Commands, images: &mut Assets<Image>) {
             b.spawn((SliderTrack, Button, RelativeCursorPosition::default(), at(MARK_X0, LINE_Y - 34.0, MARK_STEP * (MAX_HOURS + 1) as f32, 46.0)));
             b.spawn((HoursText, Glyphs::new(HOURS_FONT, false), line(168.0)));
             b.spawn((DateText, Glyphs::new(TIME_FONT, false), line(243.0)));
-            // The two buttons, their right ends inside the box's as the other menus' are.
+            // The two buttons, their right ends a little outside the box's (Sharp: inside it
+            // as the other menus' are, [`button_right`]).
             for (y, cmd) in [(205.0, Command::Accept), (243.0, Command::Cancel)] {
-                let node = Node { position_type: PositionType::Absolute, right: u(BUTTON_RIGHT), top: u(y - 15.0), width: u(BUTTON_WIDTH), height: u(30.0), ..default() };
+                let node = Node { position_type: PositionType::Absolute, right: u(button_right(sharp)), top: u(y - 15.0), width: u(BUTTON_WIDTH), height: u(30.0), ..default() };
                 b.spawn((Button, WaitButton(cmd), node, Glyphs { color: shade(NORMAL), ..Glyphs::new(BUTTON_FONT, true) }));
             }
         });
@@ -1157,7 +1173,7 @@ fn draw(
     )>,
     mut marker: Query<&mut Node, With<Marker>>,
     (tiles, script): (Option<Res<crate::tiles::vanilla::TileMenus>>, Option<Res<ScriptState>>),
-    mut images: ResMut<Assets<Image>>,
+    (mut images, mut drawn_for): (ResMut<Assets<Image>>, Local<Option<crate::vector_menu::DrawnFor>>),
 ) {
     let Some(m) = menu.0.as_ref() else { return };
     // T15b: with `[UI] TileMenus=SleepWaitMenu` the menu is drawn from its file
@@ -1169,8 +1185,19 @@ fn draw(
         }
         return;
     }
+    // Drawn again at another view size or Menu Font (`crate::vector_menu::DrawnFor`): the
+    // box is drawn in the font's look.
+    let key = crate::vector_menu::drawn_for();
+    if !roots.is_empty() && *drawn_for != Some(key) {
+        for e in &roots {
+            commands.entity(e).despawn();
+        }
+        *drawn_for = None;
+        return;
+    }
     if roots.is_empty() {
         spawn_menu(&mut commands, &mut images);
+        *drawn_for = Some(key);
         // Filled in from the next frame on, when the texts exist.
         return;
     }
@@ -1263,12 +1290,18 @@ fn set_glyphs(
         let mut entity = commands.entity(e);
         entity.despawn_related::<Children>();
         let width = crate::pad::hint_width(face, &g.text, &glyphs);
-        // A centred line by its letters' ink, not its advances (`crate::chargen::draw::ink_centre_x`).
-        let x = if g.right { w - width } else { crate::chargen::draw::ink_centre_x(face, &crate::chargen::draw::first_line(&face.font, &g.text), w / 2.0, 1.0) };
-        // The capitals' ink in the line's middle (`crate::chargen::draw::cap_base`), not the
-        // game font's glow nor its size, so in the sharp font too [design]; the date and
-        // Cancel, in one font on one line, share a baseline.
-        let base = crate::chargen::draw::cap_base(face, h / 2.0, 1.0);
+        let (x, base) = if crate::vector_menu::on() {
+            // Sharp: a centred line by its letters' ink, not its advances
+            // (`crate::chargen::draw::ink_centre_x`), and the capitals' ink in the line's
+            // middle (`crate::chargen::draw::cap_base`), not the game font's glow nor its
+            // size [design]; the date and Cancel, in one font on one line, share a baseline.
+            let x = if g.right { w - width } else { crate::chargen::draw::ink_centre_x(face, &crate::chargen::draw::first_line(&face.font, &g.text), w / 2.0, 1.0) };
+            (x, crate::chargen::draw::cap_base(face, h / 2.0, 1.0))
+        } else {
+            let x = if g.right { w - width } else { (w - width) / 2.0 };
+            // The glyphs stand on a line a little below the middle [design].
+            (x, h / 2.0 + face.font.size * 0.3)
+        };
         entity.with_children(|p| { crate::pad::set_hint(p, face, &g.text, x, base, now.1, &glyphs); });
         g.drawn = Some(now);
     }
@@ -1334,11 +1367,14 @@ mod tests {
     }
 
     #[test]
-    fn the_menu_takes_the_hud_colour_and_its_buttons_stay_in_the_box() {
+    fn the_sharp_menu_takes_the_hud_colour_and_its_buttons_stay_in_the_box() {
         let _colours = crate::interface::colours_at([255, 255, 255], [26, 255, 128]);
-        assert_eq!(shade(1.0), Color::srgb(1.0, 1.0, 1.0));
-        assert_eq!(shade(NORMAL), Color::srgb(1.0, 1.0, 1.0).with_alpha(NORMAL));
+        assert_eq!(colour(true), Color::srgb(1.0, 1.0, 1.0));
+        // The game's font keeps upstream's amber and buttons whatever the HUD's colour.
+        assert_eq!(colour(false), AMBER);
+        assert_eq!(button_right(false), -5.0);
         // The labels end inside the box's right edge, as far in as the other menus'.
+        assert_eq!(button_right(true), BUTTON_RIGHT);
         assert!((BUTTON_RIGHT * 960.0 / 720.0 - 10.0).abs() < 1e-4);
         const { assert!(BUTTON_RIGHT > 0.0 && BUTTON_WIDTH + BUTTON_RIGHT < BOX.x) };
     }

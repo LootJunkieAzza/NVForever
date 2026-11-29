@@ -20,7 +20,8 @@
 //! - **The backing** of a box is plain black at the Box Background row's darkness
 //!   (`crate::interface::box_shade`), over the box only ([`backing`]).
 //! - Baked pictures are kept by what they draw and the pixels a unit (made again at another
-//!   view size or scale).
+//!   view size or scale), up to [`KEPT_BYTES`], the least lately used let go first; each is
+//!   set in a node of its own whole pixels, so none loses or doubles a row.
 
 use crate::interface::{at, box_shade};
 use crate::vector_hud::{self, Part, Shape};
@@ -49,6 +50,17 @@ pub fn px_per_unit() -> f32 {
         return 1.0;
     }
     (h * crate::interface::unit_scale() / 960.0).max(0.1)
+}
+
+/// What a menu's drawing was made for: the view's pixels and scale factor
+/// (`crate::interface::view_px`) and the letters (`crate::vector_font::letters`). The kit's
+/// pictures and whole-pixel lines are baked for the view, and the faces made for the letters,
+/// so a menu keyed on this draws again at another resolution or Menu Font.
+pub type DrawnFor = ((f32, f32), u32);
+
+/// [`DrawnFor`] now.
+pub fn drawn_for() -> DrawnFor {
+    (crate::interface::view_px(), crate::vector_font::letters())
 }
 
 /// A direction an arrow points.
@@ -177,22 +189,55 @@ impl Drawing {
     }
 }
 
-/// The baked pictures, by what they draw and the pixels a unit.
-static BAKED: Mutex<Option<HashMap<String, Handle<Image>>>> = Mutex::new(None);
-/// More than this many kept: all made again as asked for.
-const KEPT: usize = 512;
+/// The baked pictures, by what they draw and the pixels a unit: each with its bytes and when
+/// it was last asked for.
+static BAKED: Mutex<Option<Baked>> = Mutex::new(None);
+/// The most the kept pictures may take: the least lately asked for go first past it [design:
+/// a box's picture at 4K is a few MB, two a backed box; 512 of them had no bound in bytes].
+const KEPT_BYTES: usize = 64 << 20;
+
+#[derive(Default)]
+struct Baked {
+    map: HashMap<String, (Handle<Image>, usize, u64)>,
+    bytes: usize,
+    tick: u64,
+}
+
+impl Baked {
+    /// The picture kept for `key`, else `make`'s, `bytes` big, kept after the least lately
+    /// used are let go to make room.
+    fn get(&mut self, key: String, bytes: usize, make: impl FnOnce() -> Handle<Image>) -> Handle<Image> {
+        self.tick += 1;
+        if let Some((image, _, used)) = self.map.get_mut(&key) {
+            *used = self.tick;
+            return image.clone();
+        }
+        while self.bytes + bytes > KEPT_BYTES && !self.map.is_empty() {
+            let oldest = self.map.iter().min_by_key(|(_, e)| e.2).map(|(k, _)| k.clone()).unwrap();
+            if let Some((_, b, _)) = self.map.remove(&oldest) {
+                self.bytes -= b;
+            }
+        }
+        let image = make();
+        self.bytes += bytes;
+        self.map.insert(key, (image.clone(), bytes, self.tick));
+        image
+    }
+}
+
+/// `d`'s picture size in pixels at `scale`, with the glow's room (`vector_hud::pixels`).
+fn picture_px(d: &Drawing, scale: f32) -> (usize, usize) {
+    vector_hud::pixels(&Shape::new(d.size + 2.0 * Vec2::splat(vector_hud::glow_reach()), Vec::new()), scale)
+}
 
 /// `d` baked at the screen's pixels with the glow, kept for its next drawing.
 pub fn picture(d: &Drawing, images: &mut Assets<Image>) -> Handle<Image> {
     let scale = px_per_unit();
     let margin = vector_hud::glow_reach();
     let key = format!("{:?}|{}", d, scale.to_bits());
+    let (w, h) = picture_px(d, scale);
     let mut kept = BAKED.lock().unwrap_or_else(|e| e.into_inner());
-    let map = kept.get_or_insert_with(HashMap::new);
-    if map.len() > KEPT {
-        map.clear();
-    }
-    map.entry(key).or_insert_with(|| images.add(vector_hud::image(&d.shape(margin), scale))).clone()
+    kept.get_or_insert_with(Baked::default).get(key, w * h * 4, || images.add(vector_hud::image(&d.shape(margin), scale)))
 }
 
 /// `d`'s backing ([`Drawing::fill`]) baked white where it covers, on the pixels `d`'s lines
@@ -204,13 +249,10 @@ pub fn backing_picture(d: &Drawing, images: &mut Assets<Image>) -> Handle<Image>
     let scale = px_per_unit();
     let margin = vector_hud::glow_reach();
     let key = format!("fill|{:?}|{}", d, scale.to_bits());
+    let (pw, ph) = picture_px(d, scale);
     let mut kept = BAKED.lock().unwrap_or_else(|e| e.into_inner());
-    let map = kept.get_or_insert_with(HashMap::new);
-    if map.len() > KEPT {
-        map.clear();
-    }
-    map.entry(key)
-        .or_insert_with(|| {
+    kept.get_or_insert_with(Baked::default)
+        .get(key, pw * ph * 4, || {
             let shape = d.shape(margin);
             let snap = vector_hud::Snap::new(&shape, scale);
             let (w, h) = vector_hud::pixels(&shape, scale);
@@ -229,15 +271,13 @@ pub fn backing_picture(d: &Drawing, images: &mut Assets<Image>) -> Handle<Image>
             image.sampler = ImageSampler::nearest();
             images.add(image)
         })
-        .clone()
 }
 
 /// Draw `d` with its top left at `x, y` (interface units, from the parent's top left),
 /// tinted `color`: its picture over a box the glow's reach larger on every side, its
 /// backing ([`Drawing::fill`]) under it on the same box.
 pub fn spawn(p: &mut ChildSpawnerCommands, d: &Drawing, x: f32, y: f32, color: Color, images: &mut Assets<Image>) -> Entity {
-    let m = vector_hud::glow_reach();
-    let node = at(x - m, y - m, d.size.x + 2.0 * m, d.size.y + 2.0 * m);
+    let node = picture_node(d, x, y);
     if !d.fills.is_empty() {
         let back = backing_picture(d, images);
         p.spawn((node.clone(), backing_node(back), Pickable::IGNORE));
@@ -250,9 +290,27 @@ pub fn spawn(p: &mut ChildSpawnerCommands, d: &Drawing, x: f32, y: f32, color: C
 /// box whose words are set before its lines are drawn (the lines then drawn with
 /// [`Drawing::without_fills`]).
 pub fn spawn_backing(p: &mut ChildSpawnerCommands, d: &Drawing, x: f32, y: f32, images: &mut Assets<Image>) -> Entity {
-    let m = vector_hud::glow_reach();
     let back = backing_picture(d, images);
-    p.spawn((at(x - m, y - m, d.size.x + 2.0 * m, d.size.y + 2.0 * m), backing_node(back), Pickable::IGNORE)).id()
+    p.spawn((picture_node(d, x, y), backing_node(back), Pickable::IGNORE)).id()
+}
+
+/// The node `d`'s pictures stand in with its top left at `x, y`: the glow's reach larger on
+/// every side, placed in units, and sized in the pictures' own whole pixels
+/// ([`picture_px`]), so the node and the bake are the same pixels. A node sized in units
+/// that are not a whole number of pixels is laid out a pixel narrower or wider than the
+/// picture by where it stands (taffy rounds its size from its unrounded place), and the
+/// picture, sampled nearest, then loses or doubles a row or column of its lines
+/// [observed: a line a pixel thicker, a corner a pixel apart].
+fn picture_node(d: &Drawing, x: f32, y: f32) -> Node {
+    let m = vector_hud::glow_reach();
+    let mut node = at(x - m, y - m, d.size.x + 2.0 * m, d.size.y + 2.0 * m);
+    let (h, sf) = crate::interface::view_px();
+    if h > 0.0 && sf > 0.0 {
+        let (w, h) = picture_px(d, px_per_unit());
+        node.width = Val::Px(w as f32 / sf);
+        node.height = Val::Px(h as f32 / sf);
+    }
+    node
 }
 
 /// The backing's picture node: black at the Box Background row's darkness.
@@ -354,6 +412,43 @@ mod tests {
         let col = mask.width / 2;
         let last_lit = (0..mask.height).rev().find(|&y| mask.at(col, y) >= 0.5).unwrap();
         assert_eq!(snap.edge(1, 94.7 + m) as usize, last_lit + 1, "the backing's foot is the line's");
+    }
+
+    #[test]
+    fn the_picture_node_is_the_baked_pictures_pixels() {
+        // A size in units that is not a whole number of pixels at 50% on a 4K view: the node
+        // takes the bake's whole pixels, not the units' fraction.
+        let d = Drawing::new(200.3, 90.7);
+        let shape = d.shape(vector_hud::glow_reach());
+        assert_eq!(picture_px(&d, 1.125), vector_hud::pixels(&shape, 1.125));
+        assert_eq!(picture_px(&d, 2.25), vector_hud::pixels(&shape, 2.25));
+    }
+
+    #[test]
+    fn the_kept_pictures_stay_under_their_bytes_least_lately_used_first() {
+        let mut kept = Baked::default();
+        let big = KEPT_BYTES / 3;
+        let mut made = 0;
+        let mut get = |kept: &mut Baked, key: &str| kept.get(key.to_string(), big, || {
+            made += 1;
+            Handle::default()
+        });
+        for key in ["a", "b", "c"] {
+            get(&mut kept, key);
+        }
+        assert_eq!(kept.map.len(), 3);
+        // "a" asked for again: kept, made once; "d" then lets "b" go, the least lately used.
+        get(&mut kept, "a");
+        get(&mut kept, "d");
+        assert!(kept.bytes <= KEPT_BYTES);
+        assert!(kept.map.contains_key("a") && !kept.map.contains_key("b"));
+        assert!(kept.map.contains_key("c") && kept.map.contains_key("d"));
+        drop(get);
+        assert_eq!(made, 4);
+        // One picture larger than the bound is still made and kept alone.
+        let one = kept.get("huge".to_string(), 2 * KEPT_BYTES, Handle::default);
+        assert_eq!(one, Handle::default());
+        assert_eq!(kept.map.len(), 1);
     }
 
     #[test]

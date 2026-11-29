@@ -131,11 +131,14 @@ fn draw(
     mut images: ResMut<Assets<Image>>,
     formats: Option<Res<CompressedImageFormatSupport>>,
     glyphs: Res<crate::pad::PadGlyphs>,
-    mut kit: Local<crate::interface::Kept<crate::menu::look::Kit>>,
+    (mut kit, mut drawn_for): (Local<crate::interface::Kept<crate::menu::look::Kit>>, Local<crate::vector_menu::DrawnFor>),
 ) {
-    if st.drawn == st.open && (st.open.is_none() || !roots.is_empty()) {
+    // Drawn again at another view size or with other letters (`crate::vector_menu::DrawnFor`).
+    let now = crate::vector_menu::drawn_for();
+    if st.drawn == st.open && *drawn_for == now && (st.open.is_none() || !roots.is_empty()) {
         return;
     }
+    *drawn_for = now;
     for e in &roots {
         commands.entity(e).despawn();
     }

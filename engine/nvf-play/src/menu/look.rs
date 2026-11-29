@@ -123,6 +123,12 @@ const TITLE_BASE: f32 = 21.5;
 const LINE_PITCH: f32 = 35.0;
 /// The key hint stands this far right of its button's text ("Accept A)").
 const HINT_GAP: f32 = 16.0;
+/// How dark the original's picture behind the menu makes the world: about a third at its edge on
+/// the barter screenshot (the world behind is also blurred there; not built).
+/// Ours is as dark as a message box's, 0.93 black [design: the owner's wish after the
+/// playtest of 2026-10-17, the other menus' 0.75 (`crate::interface::MENU_BACKING`) still
+/// let the world show through too much]. Original only; Sharp backs its boxes ([`backings`]).
+const SHADE: f32 = 0.93;
 /// The caps arrow in vector (Sharp), in units from the picture's top left as it is drawn
 /// (120 by 360): pointing left (the player paid), its tip 94 down at the left edge, the head's
 /// back 35 in, the shaft's two lines 52 above and below the tip, ending 62 in; pointing right
@@ -471,12 +477,14 @@ pub fn spawn(root: &mut ChildSpawnerCommands, m: &MenuModel, note: Option<&str>,
     };
     let sharp = vector_menu::on();
     root.spawn(main).with_children(|p| {
-        // The boxes' backing in place of the original's soft picture behind ([`backings`]):
-        // each half's frame, and the area from under the footers to the bottom bracket.
-        // In vector each is baked with its frame's lines instead, so it ends where they end.
+        // Original: [documented] the dark picture behind, 40 left of and 105 above the menu.
+        // Sharp: the boxes' backing in its place ([`backings`]), each baked with its frame's
+        // lines so it ends where they end; the game's font keeps upstream's picture.
         if !sharp {
-            for (x, y, w, h) in backings(sharp) {
-                vector_menu::backing(p, x, y, w, h);
+            let behind = at(-40.0, -105.0, 1144.0, 970.0);
+            let shade = Color::srgba(0.0, 0.0, 0.0, SHADE);
+            if c.image(p, "interface\\shared\\background\\solid_black.dds", behind.clone(), shade).is_none() {
+                p.spawn((behind, BackgroundColor(shade)));
             }
         }
         for side in [Side::Player, Side::Container] {
@@ -538,10 +546,11 @@ pub fn spawn_note(root: &mut ChildSpawnerCommands, note: &str, kit: &mut Kit, da
 /// line to under its footer line, and the bottom area from there to under the bottom
 /// bracket's line, all as wide as their lines; `sharp` lines are [`LINE`] thick, the
 /// pictures' [`THICK`]. The original's picture behind the whole menu darkens the world about
-/// a third at its edge, soft edged (§3); ours, in both Menu Font looks, is the boxes' own
-/// backing (`crate::vector_menu::backing`: the Box Background row's darkness, sharp edged)
-/// over these only [design: owner 2026-11-27, "the transfer menu still has the old blurred
-/// background, make sure that all in-game boxes have the same non-blurred background box"].
+/// a third at its edge, soft edged (§3); Sharp's is the boxes' own backing (the Box
+/// Background row's darkness, sharp edged, baked with the frames' lines) over these only
+/// [design: owner 2026-11-27, "the transfer menu still has the old blurred background, make
+/// sure that all in-game boxes have the same non-blurred background box"]. The game's font
+/// keeps upstream's picture behind ([`SHADE`]).
 pub fn backings(sharp: bool) -> [(f32, f32, f32, f32); 3] {
     let thick = if sharp { LINE } else { THICK };
     let foot = TOP + FOOTER_Y + thick;
@@ -699,19 +708,27 @@ fn list(p: &mut ChildSpawnerCommands, c: &mut Ctx, m: &MenuModel, side: Side, x0
                     if sharp {
                         c.vector(row, &Drawing::new(row_w, h).frame(0.0, 0.0, row_w, h), 0.0, 0.0, amber(HIGHLIGHT_LINE));
                     } else {
-                        crate::chargen::draw::outline(row, 0.0, 0.0, row_w, h, THICK, amber(HIGHLIGHT_LINE));
+                        let line = amber(HIGHLIGHT_LINE);
+                        for yy in [0.0, h - THICK] {
+                            c.line(row, 0.0, yy, row_w, THICK, line);
+                        }
+                        for xx in [0.0, row_w - THICK] {
+                            c.line(row, xx, THICK, THICK, h - 2.0 * THICK, line);
+                        }
                     }
                 }
                 // [documented] A filled square for an equipped item, an open one for an
                 // item put up for the trade (Sharp: a frame and a block of the kit).
                 let mark = if r.bartered { Some(("square.dds", false)) } else if r.equipped || r.loaded { Some(("square_filled.dds", true)) } else { None };
+                // Sharp: smaller and on the capitals' middle ([`mark_box`]); the game's font
+                // keeps upstream's square at 15, 15.
                 if let Some((mark, filled)) = mark {
-                    let first_base = (TEXT_Y + BODY_BASE) * c.kit.text_size;
-                    let [x, y, w, h] = mark_box(&c.kit.body, first_base, c.kit.text_size);
                     if sharp {
+                        let first_base = (TEXT_Y + BODY_BASE) * c.kit.text_size;
+                        let [x, y, w, h] = mark_box(&c.kit.body, first_base, c.kit.text_size);
                         c.vector(row, &mark_drawing(w, h, filled), x, y, bright);
                     } else {
-                        c.image(row, mark, at(x, y, w, h), bright);
+                        c.image(row, mark, at(MARK_AT, MARK_AT, MARK, MARK), bright);
                     }
                 }
                 if let Some(icon) = r.ysi.as_ref().and_then(|d| d.icon.as_deref()) {
@@ -933,10 +950,13 @@ pub(super) fn spawn_quantity_reusing(root:&mut ChildSpawnerCommands,q:&Quantity,
     let boxed = Node { width: crate::interface::u(Q_BOX.x), height: crate::interface::u(Q_BOX.y), ..default() };
     let sharp = vector_menu::on();
     root.spawn((boxed, FocusPolicy::Block)).with_children(|b| {
-        // The box's backing, sharp edged, over its frame only, as every box's ([`backings`]):
-        // in vector baked with the frame's lines.
+        // Original: the dark picture over the whole box, as upstream's. Sharp: the frame's
+        // backing baked with its lines (the fill below) in its place.
         if !sharp {
-            vector_menu::backing(b, Q_IN.x, Q_IN.y, Q_W, Q_BOTTOM + THICK);
+            let shade = Color::srgba(0.0, 0.0, 0.0, SHADE);
+            if c.image(b, "interface\\shared\\background\\solid_black.dds", at(0.0, 0.0, Q_BOX.x, Q_BOX.y), shade).is_none() {
+                b.spawn((at(0.0, 0.0, Q_BOX.x, Q_BOX.y), BackgroundColor(shade)));
+            }
         }
         b.spawn(at(Q_IN.x, Q_IN.y, Q_W, Q_BOTTOM + THICK)).with_children(|p| {
             if sharp {
