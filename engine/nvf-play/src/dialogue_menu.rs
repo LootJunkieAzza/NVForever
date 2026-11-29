@@ -35,6 +35,12 @@ use nvf_assets::GameData;
 
 /// The dark band's width, centred on the screen.
 const BAND_WIDTH: f32 = 1080.0;
+/// The safe zone at each edge [documented: Fallout_default.ini `iSafeZoneY`, hud.md §3].
+const CROP_Y: f32 = 15.0;
+/// The line and the list are centred on this part of the height inside the safe zone,
+/// and kept this far above its bottom.
+const CENTRE: f32 = 0.8;
+const BOTTOM_ROOM: f32 = 40.0;
 /// The line starts this far into the band and wraps this much narrower than it.
 const TEXT_IN: f32 = 60.0;
 /// The band reaches this far above the line's top (less 5) and is this much taller.
@@ -66,11 +72,15 @@ const CHOICE_PAD: f32 = 20.0;
 const ARROW: Vec2 = Vec2::new(32.0, 16.0);
 const MARKER_WIDTH: f32 = 6.0;
 const MARKER_X: f32 = 12.0;
-/// The speaker's name and the Goodbye hint stand this far over the box's top line (their
-/// letters' foot), the name from the box's left end, the hint to its right end [design:
-/// owner 2026-11-27, "align the NPC name to the start of the box and a small space above
-/// it", "align the tab good bye prompt to the top end of the box - same spacing as the NPC
-/// name"].
+/// The name: this far left of the safe zone's right edge, and its top this far under the
+/// safe zone's top (with the safe zone counted twice, as the file does).
+const NAME_RIGHT: f32 = 50.0;
+const NAME_TOP: f32 = 170.0;
+/// While Sharp: the speaker's name and the Goodbye hint stand this far over the box's top
+/// line (their letters' foot), the name from the box's left end, the hint to its right end
+/// [design: owner 2026-11-27, "align the NPC name to the start of the box and a small space
+/// above it", "align the tab good bye prompt to the top end of the box - same spacing as the
+/// NPC name"]. The game's font keeps upstream's places ([`original_layout`]).
 const OVER_BOX: f32 = 12.0;
 /// The thickness of every line [documented: menus\globals.xml, on a PC].
 const THICK: f32 = 2.0;
@@ -80,6 +90,8 @@ const THICK: f32 = 2.0;
 /// The height of a line of font 6, and how far its letters stand under its top.
 const LINE: f32 = 38.0;
 const TEXT_BASE: f32 = 23.3;
+/// How far font 7's letters stand under its top.
+const NAME_BASE: f32 = 19.5;
 /// The choices stand this much higher in the list than the file puts them.
 const LIFT: f32 = 7.2;
 /// The tallest the list grows before it scrolls [hypothesis, §3].
@@ -91,6 +103,8 @@ const DOWN_MIDDLE: f32 = 35.0;
 const TRACK_TOP: f32 = 60.0;
 const TRACK_BOTTOM: f32 = 52.0;
 const MARKER: f32 = 40.0;
+/// How dark the band makes what is behind it.
+const SHADE: f32 = 0.87;
 /// Between a check's tag and the line.
 pub const TAG_GAP: &str = "  ";
 
@@ -107,6 +121,23 @@ pub fn goodbye_hint() -> String {
     let at = crate::pad::at_menu(fnv_game::game::menus::DIALOGUE);
     format!("{} Goodbye", crate::pad::hint_bracketed(&[KeyCode::Tab], at))
 }
+/// The hint's backing (the band's shade, flush against the band's left edge) reaches this
+/// far left of the words and this far above and below their ink (the pictures of their
+/// glyphs); the words' right end stands as far from the band [design].
+const HINT_PAD_X: f32 = 10.0;
+const HINT_PAD_Y: f32 = 8.0;
+/// Where the screen has no room at the side, the words stand under the bottom bracket in a
+/// strip of the band: this much clear room between their ink and the bracket's line, and
+/// between their ink and the band's lower edge, the band growing under the bracket as far
+/// as that takes; their left end is this far in from the band's edge (as the line of text
+/// starts) [design].
+const HINT_CLEAR: f32 = 15.0;
+const HINT_IN: f32 = TEXT_IN;
+/// How far the words' ink reaches above and below their baseline when the font has no
+/// pictures (the stand-in text): a capital's height in font 6, and nothing below
+/// [design].
+const STAND_IN_INK: (f32, f32) = (17.0, 0.0);
+
 /// The settings page's "Goodbye hint" switch (key `dialogue-goodbye-hint`): on by
 /// default [owner, list 5 item 62]; off hides the words, their backing and the narrow screens' strip; a tall list moves back down, Tab still says goodbye.
 #[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
@@ -215,10 +246,18 @@ fn text_height(lines: usize) -> f32 {
     LINE * lines as f32
 }
 
-/// Where a block `height` high starts: its middle where the Subtitle Position row puts the
-/// subtitles (`crate::interface::subtitle_top`, a part of the view's height up from its foot),
-/// the room `extra` under it (the Goodbye hint's) and all of it on the view.
+/// Where a block `height` high starts: centred on the centring line, but not lower than
+/// the room the safe zone leaves under it.
 fn centred(height: f32, extra: f32) -> f32 {
+    let inside = 960.0 - 2.0 * CROP_Y;
+    (inside * CENTRE - height / 2.0).min(inside - height - BOTTOM_ROOM - extra)
+}
+
+/// While Sharp, where a block `height` high starts: its middle where the Subtitle Position
+/// row puts the subtitles (`crate::interface::subtitle_top`, a part of the view's height up
+/// from its foot), the room `extra` under it (the Goodbye hint's) and all of it on the view.
+/// The game's font keeps upstream's place ([`centred`]).
+fn centred_sharp(height: f32, extra: f32) -> f32 {
     centred_at(crate::interface::subtitle_place(), height, extra, crate::interface::menu_scale())
 }
 
@@ -227,7 +266,7 @@ fn centred(height: f32, extra: f32) -> f32 {
 const BAND_ABOVE: f32 = BRACKET_ABOVE + LIST_BAND_UP;
 const BAND_BELOW: f32 = BRACKET_BELOW + LIST_BAND_DOWN;
 
-/// [`centred`] at the Subtitle Position row's `place` and the menus' `scale`: the band and
+/// [`centred_sharp`] at the Subtitle Position row's `place` and the menus' `scale`: the band and
 /// the room `extra` under it all on the view.
 fn centred_at(place: f32, height: f32, extra: f32, scale: f32) -> f32 {
     let anchor = crate::interface::BOTTOM_MIDDLE.y;
@@ -294,9 +333,146 @@ fn choice_heights(lines: &[Vec<Line>]) -> Vec<f32> {
     lines.iter().map(|l| text_height(l.len().max(1)) + CHOICE_PAD).collect()
 }
 
-/// `hint`: whether the "Goodbye hint" switch is on.
+/// The safe zone at the sides: as the height's in a 4:3 screen, narrower in units on a
+/// wider one [hypothesis, §3].
+fn crop_x(width: f32) -> f32 {
+    CROP_Y * 1280.0 / width
+}
+
+/// How far the pictures of `line`'s glyphs reach above and below the baseline they stand
+/// on: the greatest ascent, and the greatest of height less ascent (the glyph's own
+/// numbers, `fnv_font::Glyph`); [`STAND_IN_INK`] where none is drawn.
+fn glyph_ink(line: &Line, font: &Font) -> (f32, f32) {
+    let drawn: Vec<_> = line.glyphs.iter().map(|p| font.bitmap_glyph(p)).filter(|g| g.drawn()).collect();
+    if drawn.is_empty() {
+        return STAND_IN_INK;
+    }
+    let up = drawn.iter().map(|g| g.ascent).fold(f32::MIN, f32::max);
+    let down = drawn.iter().map(|g| g.height - g.ascent).fold(f32::MIN, f32::max);
+    (up.max(0.0), down.max(0.0))
+}
+
+/// How much the band grows under its bottom bracket for words whose ink is `ink`: what the
+/// ink and [`HINT_CLEAR`] above and below it need beyond the band's own strip there.
+fn hint_room(ink: (f32, f32)) -> f32 {
+    (ink.0 + ink.1 + 2.0 * HINT_CLEAR - (LIST_BAND_DOWN - THICK)).max(0.0)
+}
+
+/// Whether "[Tab] Goodbye", `words` wide, stands left of the band with its backing inside
+/// the safe zone.
+fn hint_at_side(words: f32, width: f32, band_x: f32) -> bool {
+    band_x - HINT_PAD_X - words - HINT_PAD_X >= crop_x(width)
+}
+
+/// Where "[Tab] Goodbye" stands, its letters on `base`, and its backing; `ink` is the words'
+/// [`glyph_ink`]. At the band's side: the words' right end [`HINT_PAD_X`] from the band's
+/// edge, their ink centred on the bottom bracket's line, on a backing flush against the
+/// band. Else (the screen is too narrow for that: it depends on the screen's width and the
+/// words', not on one aspect) inside the band, in the strip under the bottom bracket that
+/// [`hint_room`] makes tall enough, [`HINT_IN`] from the band's left edge (kept inside the
+/// safe zone), the ink centred in the strip: [`HINT_CLEAR`] clear of the bracket's line and
+/// corner, under the choices and the scroll bar [design].
+fn hint_place(line: Line, words: f32, ink: (f32, f32), width: f32, band_x: f32, bottom_line: f32) -> (Placed, Option<Area>) {
+    let (up, down) = ink;
+    if hint_at_side(words, width, band_x) {
+        let x = band_x - HINT_PAD_X - words;
+        let base = bottom_line + THICK / 2.0 + (up - down) / 2.0;
+        let back = [x - HINT_PAD_X, base - up - HINT_PAD_Y, words + 2.0 * HINT_PAD_X, up + down + 2.0 * HINT_PAD_Y];
+        return (Placed { x, base, line }, Some(back));
+    }
+    let right = band_x + BAND_WIDTH - HINT_IN - words;
+    let x = (band_x + HINT_IN).min(right).max(crop_x(width));
+    let strip = LIST_BAND_DOWN - THICK + hint_room(ink);
+    let base = bottom_line + THICK + (strip - up - down) / 2.0 + up;
+    (Placed { x, base, line }, None)
+}
+
+/// The menu set out for the letters drawn now: [`sharp_layout`] while the Menu Font row says
+/// Sharp (`crate::vector_font::sharp`), else upstream's [`original_layout`]. `hint`: whether
+/// the "Goodbye hint" switch is on.
 #[allow(clippy::too_many_arguments)]
 pub fn layout(view: &MenuView, first: usize, selected: usize, width: f32, hint: bool, body: &Font, name_font: &Font, glyphs: &crate::pad::PadGlyphs) -> Layout {
+    if crate::vector_font::sharp() {
+        sharp_layout(view, first, selected, width, hint, body, name_font, glyphs)
+    } else {
+        original_layout(view, first, selected, width, hint, body, name_font, glyphs)
+    }
+}
+
+/// The menu as upstream sets it out, for the game's font (Menu Font Original). `hint`:
+/// whether the "Goodbye hint" switch is on.
+#[allow(clippy::too_many_arguments)]
+pub fn original_layout(view: &MenuView, first: usize, selected: usize, width: f32, hint: bool, body: &Font, name_font: &Font, glyphs: &crate::pad::PadGlyphs) -> Layout {
+    let band_x = (width - BAND_WIDTH) / 2.0;
+    let name = Some(view.speaker.trim()).filter(|s| !s.is_empty()).map(|s| {
+        let line = name_font.lines(s, None).remove(0);
+        let right = width - 2.0 * crop_x(width) - NAME_RIGHT;
+        Placed { x: right - line.width, base: 2.0 * CROP_Y + NAME_TOP + NAME_BASE, line }
+    });
+    let mut out = Layout { name, band: None, text: Vec::new(), list: None, hint: None, hint_back: None, first: 0 };
+    if view.choices.is_empty() {
+        let Some(text) = view.line.as_deref().map(str::trim).filter(|t| !t.is_empty()) else { return out };
+        let lines = body.lines(text, Some(BAND_WIDTH - 2.0 * TEXT_IN));
+        let height = text_height(lines.len());
+        let top = centred(height, 0.0);
+        out.band = Some([band_x, top - TEXT_BAND_UP, BAND_WIDTH, height + TEXT_BAND_MORE]);
+        out.text = lines.into_iter().enumerate().map(|(i, line)| Placed { line, x: band_x + TEXT_IN, base: top + TEXT_BASE + LINE * i as f32 }).collect();
+        return out;
+    }
+
+    let list_x = band_x + LIST_IN;
+    let choice_x = list_x + SCROLL_WIDTH;
+    let lines = choice_lines(view, body);
+    let heights = choice_heights(&lines);
+    let (first, end) = window(first, selected, &heights);
+    let height = list_room(&heights).max(MIN_LIST);
+    // The hint's own words, and the room under the band they need where they stand in it.
+    let hint_text = hint_shown(view, hint).then(goodbye_hint);
+    let hint_line = hint_text.as_deref().map(|t| body.lines(t, None).remove(0));
+    let ink = hint_line.as_ref().map_or(STAND_IN_INK, |l| glyph_ink(l, body));
+    let words = hint_text.as_deref().map_or(0.0, |t| crate::pad::hint_width_font(body, t, glyphs));
+    let room = hint_text.as_deref().map_or(0.0, |_| if hint_at_side(words, width, band_x) { 0.0 } else { hint_room(ink) });
+    let top = centred(height, room);
+    let mut y = top - LIFT;
+    let mut choices = Vec::new();
+    for (i, ls) in lines.iter().enumerate().take(end).skip(first) {
+        let placed = ls
+            .iter()
+            .enumerate()
+            .map(|(j, l)| Placed { line: l.clone(), x: choice_x + CHOICE_TEXT.x, base: y + CHOICE_TEXT.y + TEXT_BASE + LINE * j as f32 })
+            .collect();
+        choices.push(ChoicePlace { index: i, area: [choice_x, y, CHOICE_WIDTH, heights[i]], lines: placed });
+        y += heights[i];
+    }
+    let bottom = top + height;
+    let scroll = (end - first < view.choices.len()).then(|| {
+        let (track_top, track_bottom) = (top + TRACK_TOP, bottom - TRACK_BOTTOM);
+        let hidden = view.choices.len() - (end - first);
+        let along = (track_bottom - track_top - MARKER).max(0.0) * first as f32 / hidden as f32;
+        ScrollBar {
+            up: [list_x, top + UP_MIDDLE - ARROW.y / 2.0, ARROW.x, ARROW.y],
+            down: [list_x, bottom - DOWN_MIDDLE - ARROW.y / 2.0, ARROW.x, ARROW.y],
+            marker: [list_x + MARKER_X, track_top + along, MARKER_WIDTH, MARKER],
+        }
+    });
+    let top_line = top - BRACKET_ABOVE;
+    let bottom_line = bottom + BRACKET_BELOW;
+    out.band = Some([band_x, top_line - LIST_BAND_UP, BAND_WIDTH, bottom_line - top_line + LIST_BAND_UP + LIST_BAND_DOWN + room]);
+    out.list = Some(ListPlace { area: [list_x, top, LIST_WIDTH, height], top_line, bottom_line, bracket_x: list_x + BRACKET_IN, bracket_width: LIST_WIDTH, choices, scroll });
+    out.first = first;
+    if let Some(line) = hint_line {
+        let (placed, back) = hint_place(line, words, ink, width, band_x, bottom_line);
+        (out.hint, out.hint_back) = (Some(placed), back);
+    }
+    out
+}
+
+/// The menu while the Menu Font row says Sharp: its block where the Subtitle Position row
+/// puts it, the spoken line centred, the name and the Goodbye hint over the box's ends
+/// [design: owner 2026-11-27]. The game's font keeps upstream's places
+/// ([`original_layout`]). `hint`: whether the "Goodbye hint" switch is on.
+#[allow(clippy::too_many_arguments)]
+pub fn sharp_layout(view: &MenuView, first: usize, selected: usize, width: f32, hint: bool, body: &Font, name_font: &Font, glyphs: &crate::pad::PadGlyphs) -> Layout {
     let band_x = (width - BAND_WIDTH) / 2.0;
     // The name over the box's (or the line's) left end ([`OVER_BOX`]), its letters' start on it.
     let name_line = Some(view.speaker.trim()).filter(|s| !s.is_empty()).map(|s| name_font.lines(s, None).remove(0));
@@ -306,7 +482,7 @@ pub fn layout(view: &MenuView, first: usize, selected: usize, width: f32, hint: 
         let Some(text) = view.line.as_deref().map(str::trim).filter(|t| !t.is_empty()) else { return out };
         let lines = body.lines(text, Some(BAND_WIDTH - 2.0 * TEXT_IN));
         let height = text_height(lines.len());
-        let top = centred(height, 0.0);
+        let top = centred_sharp(height, 0.0);
         out.band = Some([band_x, top - TEXT_BAND_UP, BAND_WIDTH, height + TEXT_BAND_MORE]);
         // Each line centred on the band, as the HUD's subtitles are [design: owner 2026-11-27,
         // "make sure subtitles are always centered"]; the name over the first line's capitals
@@ -330,7 +506,7 @@ pub fn layout(view: &MenuView, first: usize, selected: usize, width: f32, hint: 
     let hint_line = hint_text.as_deref().map(|t| body.lines(t, None).remove(0));
     let words = hint_text.as_deref().map_or(0.0, |t| crate::pad::hint_width_font(body, t, glyphs));
     let room = 0.0;
-    let top = centred(height, room);
+    let top = centred_sharp(height, room);
     let mut y = top - LIFT;
     let mut choices = Vec::new();
     for (i, ls) in lines.iter().enumerate().take(end).skip(first) {
@@ -392,6 +568,7 @@ const NAME_FONT: &str = "textures\\fonts\\baked-in_monofonto_large.fnt";
 pub(crate) struct Kit {
     pub(crate) body: Face,
     pub(crate) name: Face,
+    band: Option<Picture>,
     fade_down: Option<Picture>,
     fade_up: Option<Picture>,
     arrow_up: Option<Picture>,
@@ -402,6 +579,7 @@ pub(crate) struct Kit {
 pub(crate) fn load_kit(data: Option<&GameData>, images: &mut Assets<Image>, bc: bool) -> Kit {
     let mut pictures = Pictures::load(data);
     let mut picture = |path: &str| pictures.picture(path, data, images, bc);
+    let band = picture("interface\\shared\\background\\solid_black.dds");
     let fade_down = picture("interface\\shared\\line\\fade_to_bottom.dds");
     let fade_up = picture("interface\\shared\\line\\fade_to_top.dds");
     let arrow_up = picture("interface\\shared\\scrollbar\\arrow_up.dds");
@@ -410,6 +588,7 @@ pub(crate) fn load_kit(data: Option<&GameData>, images: &mut Assets<Image>, bc: 
     Kit {
         body: crate::interface::screen_face(BODY_FONT, plain_font(34.0, 17.0), data, images, bc),
         name: crate::interface::screen_face(NAME_FONT, plain_font(36.0, 16.0), data, images, bc),
+        band,
         fade_down,
         fade_up,
         arrow_up,
@@ -477,6 +656,10 @@ pub(crate) fn spawn_touch_menu(commands: &mut Commands, view: &MenuView, l: &Lay
 
 #[allow(clippy::too_many_arguments)]
 fn spawn_menu_on(commands: &mut Commands, view: &MenuView, l: &Layout, kit: &Kit, selected: usize, on_screen: Option<&ListId>, glyphs: &crate::pad::PadGlyphs, touch: bool, confirm: Option<(&str,f32)>, camera: Option<Entity>, mut images: Option<&mut Assets<Image>>) {
+    // While the Menu Font row says Sharp: the branch's drawing (below). Otherwise upstream's,
+    // word for word: the 0.87 band and the hint's backing from the game's picture, the lines
+    // from `at` (the game's font keeps upstream's look).
+    let sharp = crate::vector_font::sharp();
     // The lines and marks in vector while the Menu Font row says Sharp (`crate::vector_menu`;
     // the touch screen's own drawing keeps the pictures).
     let vector = crate::vector_menu::on() && images.is_some();
@@ -488,19 +671,37 @@ fn spawn_menu_on(commands: &mut Commands, view: &MenuView, l: &Layout, kit: &Kit
     if touch {root.insert((TouchNativeRoot,crate::dialogue_touch::PaletteRoot));} else {root.insert(MenuRoot);}
     if let Some(camera)=camera {root.insert(UiTargetCamera(camera));}
     root.with_children(|s| {
-        // A backing only behind the choices, inside their brackets' lines, plain and
-        // sharp-edged as Quick Loot's at the Box Background row's darkness; none behind the
-        // line being said (subtitles), nor the Goodbye hint [design: owner 2026-11-27, "the
+        // While Sharp: a backing only behind the choices, inside their brackets' lines, plain
+        // and sharp-edged as Quick Loot's at the Box Background row's darkness; none behind
+        // the line being said (subtitles), nor the Goodbye hint [design: owner 2026-11-27, "the
         // conversation box goes outside the line limit - fix it and remove the box for the
         // tab goodbye prompt", "remove the box from subtitles - box should be only behind the
         // interaction boxes that have lines around their edges"].
         // (Drawn with the brackets below: in vector baked with their lines, so it ends where
         // they end.)
+        if !sharp {
+            if let Some([x, y, w, h]) = l.band {
+                let shade = Color::srgba(0.0, 0.0, 0.0, SHADE);
+                match image(kit.band.as_ref(), shade) {
+                    Some(i) => s.spawn((at(x, y, w, h), i)),
+                    None => s.spawn((at(x, y, w, h), BackgroundColor(shade))),
+                };
+            }
+        }
         // The sharp lines' start shift (`VectorFace::shift`) taken back where words are set by
-        // their ink: the name's start on the box's, the hint's end on it, the spoken line centred.
+        // their ink: the name's start on the box's, the hint's end on it, the spoken line centred
+        // (0 for the game's font, which has no vector face).
         let shift = |f: &Face| f.vector.as_ref().map_or(0.0, |v| v.shift);
         if let Some(n) = &l.name {
             set_line(s, &kit.name, &n.line, n.x - shift(&kit.name), n.base, bright);
+        }
+        // Set by upstream's layout only ([`original_layout`]).
+        if let Some([x, y, w, h]) = l.hint_back {
+            let shade = Color::srgba(0.0, 0.0, 0.0, SHADE);
+            match image(kit.band.as_ref(), shade) {
+                Some(i) => s.spawn((at(x, y, w, h), i)),
+                None => s.spawn((at(x, y, w, h), BackgroundColor(shade))),
+            };
         }
         if let Some(hint) = &l.hint {
             crate::pad::set_hint(s, &kit.body, &goodbye_hint(), hint.x - shift(&kit.body), hint.base, bright, glyphs);
@@ -535,7 +736,9 @@ fn spawn_menu_on(commands: &mut Commands, view: &MenuView, l: &Layout, kit: &Kit
                 crate::vector_menu::spawn(s, &sb, ux, uy, bright, images);
             }
         } else {
-        crate::vector_menu::backing(s, bx, list.top_line, bw, list.bottom_line + THICK - list.top_line);
+        if sharp {
+            crate::vector_menu::backing(s, bx, list.top_line, bw, list.bottom_line + THICK - list.top_line);
+        }
         for (y, fade, ends_y) in [(list.top_line, &kit.fade_down, list.top_line), (list.bottom_line, &kit.fade_up, list.bottom_line + THICK - BRACKET_ENDS)] {
             s.spawn((at(bx, y, bw, THICK), BackgroundColor(bright)));
             for x in [bx, bx + bw - THICK] {
@@ -587,8 +790,9 @@ fn spawn_menu_on(commands: &mut Commands, view: &MenuView, l: &Layout, kit: &Kit
                     let h = ch - 1.0;
                     let (line, fill) = if row.short { (short_line(), Color::srgba_u8(62, 0, 0, 82)) } else { (amber(200.0), amber(128.0).with_alpha(0.1)) };
                     let shown = if c.index == selected { Visibility::Inherited } else { Visibility::Hidden };
-                    // Its lines whole pixels thick, each from its own edge, so all four match
-                    // (`crate::message_menu::box_lines`); in vector with their glow while Sharp.
+                    // While Sharp: its lines whole pixels thick, each from its own edge, so all
+                    // four match (`crate::message_menu::box_lines`); in vector with their glow.
+                    // The game's font keeps upstream's lines.
                     let mut frame = r.spawn((Frame(c.index), at(0.0, 0.0, cw, h), shown, BackgroundColor(fill)));
                     match (vector, images.as_deref_mut()) {
                         (true, Some(images)) => {
@@ -597,8 +801,18 @@ fn spawn_menu_on(commands: &mut Commands, view: &MenuView, l: &Layout, kit: &Kit
                                 crate::vector_menu::spawn(f, &d, 0.0, 0.0, line, images);
                             });
                         }
-                        _ => {
+                        _ if sharp => {
                             frame.with_children(|f| crate::message_menu::box_lines(f, line));
+                        }
+                        _ => {
+                            frame.with_children(|f| {
+                                for fy in [0.0, h - THICK] {
+                                    f.spawn((at(0.0, fy, cw, THICK), BackgroundColor(line)));
+                                }
+                                for fx in [0.0, cw - THICK] {
+                                    f.spawn((at(fx, THICK, THICK, h - 2.0 * THICK), BackgroundColor(line)));
+                                }
+                            });
                         }
                     }
                     // Said before: as bright as the interface's disabled text (128 of 255).
@@ -615,11 +829,15 @@ fn spawn_menu_on(commands: &mut Commands, view: &MenuView, l: &Layout, kit: &Kit
 
 /// What the drawn menu was made from: the menu's view, the first choice shown, the width
 /// in units, the "Goodbye hint" switch, the button labels and the current font revision.
-type MenuKey = (MenuView, usize, u32, bool, crate::pad::Labels, u32, [u32; 3]);
+type MenuKey = (MenuView, usize, u32, bool, crate::pad::Labels, u32, [u32; 5]);
 
 fn menu_key(view: Option<&MenuView>, creating: bool, first: usize, width: f32, hint: bool) -> Option<MenuKey> {
-    // The letters (the Menu Font row), the box's darkness and the subtitles' place too.
-    let look = [crate::vector_font::letters(), (crate::interface::box_backing() * 100.0).round() as u32, (crate::interface::subtitle_place() * 1000.0).round() as u32];
+    // The letters (the Menu Font row), the box's darkness and the subtitles' place too, and
+    // the view's physical pixels (`crate::interface::view_px`): the width in units is its
+    // aspect alone, and a new resolution at the same aspect left the vector pictures baked
+    // and the whole-pixel lines (`crate::interface::line`) at the old one's pixels.
+    let (px, sf) = crate::interface::view_px();
+    let look = [crate::vector_font::letters(), (crate::interface::box_backing() * 100.0).round() as u32, (crate::interface::subtitle_place() * 1000.0).round() as u32, px.to_bits(), sf.to_bits()];
     view.filter(|_| !creating).map(|v| (v.clone(), first, width.round() as u32, hint, crate::pad::labels(), crate::cjk_font::revision(), look))
 }
 
@@ -715,7 +933,7 @@ mod tests {
     }
 
     fn lay(v: &MenuView, width: f32, hint: bool) -> Layout {
-        layout(v, 0, 0, width, hint, &font(34.0), &font(36.0), &no_glyphs())
+        original_layout(v, 0, 0, width, hint, &font(34.0), &font(36.0), &no_glyphs())
     }
 
     /// No glyph pictures: the test's hints name no PlayStation button, so the width is the
@@ -724,45 +942,159 @@ mod tests {
         crate::pad::PadGlyphs::default()
     }
 
+    /// A font of the test's own numbers: the letters of the hint are pictures 10 wide (as
+    /// 17 on with the 7 after them, so the words are as wide as in `font`) whose top stands
+    /// 24 above their baseline and which are 24 high, except the brackets (top 40 above, 52 high:
+    /// they reach 12 below) and "y" (top 17 above, 29 high: it reaches 12 below).
+    fn pictured() -> Font {
+        let mut f = font(34.0);
+        let glyph = |ascent: f32, height: f32| fnv_font::Glyph { uv: [0.0, 0.0, 1.0, 1.0], width: 10.0, height, before: 0.0, after: 7.0, ascent };
+        for c in "TabGodye".bytes() {
+            f.glyphs[c as usize] = glyph(24.0, 24.0);
+        }
+        f.glyphs[b'[' as usize] = glyph(40.0, 52.0);
+        f.glyphs[b']' as usize] = glyph(40.0, 52.0);
+        f.glyphs[b'y' as usize] = glyph(17.0, 29.0);
+        f
+    }
+
+    fn lay_with(v: &MenuView, width: f32, hint: bool, body: &Font) -> Layout {
+        original_layout(v, 0, 0, width, hint, body, &font(36.0), &no_glyphs())
+    }
+
+    /// The hint's ink: left, top, right, bottom, from the numbers `up` above and `down`
+    /// below its baseline.
+    fn ink_box(h: &Placed, up: f32, down: f32) -> [f32; 4] {
+        [h.x, h.base - up, h.x + h.line.width, h.base + down]
+    }
+
+    fn meets(a: [f32; 4], b: Area) -> bool {
+        a[0] < b[0] + b[2] && b[0] < a[2] && a[1] < b[1] + b[3] && b[1] < a[3]
+    }
+
     fn goodbye(labels: &[&str]) -> MenuView {
         MenuView { goodbye: true, ..choices(labels) }
     }
 
     #[test]
-    fn the_name_and_the_hint_stand_over_the_box_at_its_ends() {
-        let v = goodbye(&["What happened here?", "Goodbye."]);
-        for width in [1280.0, 1707.0] {
-            let l = lay(&v, width, true);
-            let list = l.list.as_ref().unwrap();
-            let (name, hint) = (l.name.as_ref().unwrap(), l.hint.as_ref().unwrap());
-            // Both OVER_BOX over the top line, the name from the box's left end, the hint's
-            // words ending on its right end; no backing for the hint.
-            assert_eq!((name.base, hint.base), (list.top_line - OVER_BOX, list.top_line - OVER_BOX));
-            assert_eq!(name.x, list.bracket_x);
-            let words = crate::pad::hint_width_font(&font(34.0), &goodbye_hint(), &no_glyphs());
-            assert!((hint.x + words - (list.bracket_x + list.bracket_width)).abs() < 1e-3);
-            assert!(l.hint_back.is_none());
-            // The switch off: the words go, nothing else moves.
-            let off = lay(&v, width, false);
-            assert!(off.hint.is_none());
-            assert_eq!((off.list.as_ref(), off.name.as_ref()), (l.list.as_ref(), l.name.as_ref()));
+    fn the_hint_ink_is_read_from_the_glyphs() {
+        let line = pictured().lines(GOODBYE_HINT, None).remove(0);
+        // "[" and "]" reach 40 above and 12 below; "y" 12 below.
+        assert_eq!(glyph_ink(&line, &pictured()), (40.0, 12.0));
+        // A font with no pictures: the stand-in's numbers.
+        assert_eq!(glyph_ink(&font(34.0).lines(GOODBYE_HINT, None).remove(0), &font(34.0)), STAND_IN_INK);
+        // 52 of ink and 15 clear above and below it need 82 under the line, 54 more than the
+        // band has there; the stand-in's 17 need 19 more.
+        assert_eq!(hint_room((40.0, 12.0)), 54.0);
+        assert_eq!(hint_room(STAND_IN_INK), 19.0);
+        assert_eq!(hint_room((5.0, 0.0)), 7.0);
+        assert_eq!(hint_room((0.0, 0.0)), 2.0);
+    }
+
+    #[test]
+    fn the_goodbye_hint_stands_left_of_the_band_on_a_backing() {
+        let mut v = choices(&["What happened here?", "Goodbye."]);
+        assert!(lay(&v, 1707.0, true).hint.is_none(), "no hint without a Goodbye choice");
+        v.goodbye = true;
+        // With the tall, descending glyphs: ink 40 above the baseline, 12 below.
+        let body = pictured();
+        let l = lay_with(&v, 1707.0, true, &body);
+        let hint = l.hint.expect("the hint");
+        let (band, list, back) = (l.band.unwrap(), l.list.unwrap(), l.hint_back.expect("its backing"));
+        // The words end HINT_PAD_X from the band; their ink (28 high) is centred on the
+        // bottom bracket's line, 14 above the baseline.
+        assert!((hint.x + hint.line.width - (band[0] - HINT_PAD_X)).abs() < 0.01);
+        assert!((hint.base - 14.0 - (list.bottom_line + THICK / 2.0)).abs() < 0.01);
+        // The backing is flush against the band and reaches 10 and 8 round the ink.
+        let ink = ink_box(&hint, 40.0, 12.0);
+        assert!((back[0] + back[2] - band[0]).abs() < 0.01);
+        assert!((ink[0] - back[0] - 10.0).abs() < 0.01 && (ink[1] - back[1] - 8.0).abs() < 0.01);
+        assert!((back[1] + back[3] - ink[3] - 8.0).abs() < 0.01);
+        assert!(back[0] >= crop_x(1707.0));
+        // The band is the height it is without the hint.
+        assert_eq!(l.band, lay_with(&v, 1707.0, false, &body).band);
+        // A font with no pictures: the stand-in's 17 above, none below, centred the same way.
+        let l = lay(&v, 1707.0, true);
+        let hint = l.hint.expect("the hint");
+        assert!((hint.base - 8.5 - (l.list.unwrap().bottom_line + THICK / 2.0)).abs() < 0.01);
+    }
+
+    #[test]
+    fn the_goodbye_hint_moves_into_the_band_where_the_side_is_too_narrow() {
+        let v = goodbye(&["One", "Two", "Goodbye."]);
+        // 1280 units wide is 4:3 (1024x768 too); 1200 is 5:4; 1100 narrower. The band's left
+        // edge is 100, 60 and 10 from the screen's, the words 218 wide: no room at the side.
+        for width in [1280.0, 1200.0, 1100.0] {
+            for (body, up, down, room) in [(pictured(), 40.0, 12.0, 54.0), (font(34.0), 17.0, 0.0, 19.0)] {
+                let l = lay_with(&v, width, true, &body);
+                let hint = l.hint.expect("the hint");
+                let (band, list) = (l.band.unwrap(), l.list.unwrap());
+                assert!(l.hint_back.is_none(), "width {width}: no backing inside the band");
+                let [left, top, right, bottom] = ink_box(&hint, up, down);
+                // The strip under the bracket's line is 28 + room high, the ink centred in it:
+                // 15 clear above and below.
+                assert!((band[3] - lay_with(&v, width, false, &body).band.unwrap()[3] - room).abs() < 0.01, "width {width}: the band grew by {room}");
+                assert!((top - (list.bottom_line + THICK) - HINT_CLEAR).abs() < 0.01, "width {width}: clear of the bracket");
+                assert!((band[1] + band[3] - bottom - HINT_CLEAR).abs() < 0.01, "width {width}: clear of the band's bottom");
+                // HINT_IN from the band's left edge (or the safe zone's), inside the safe zone.
+                assert!((left - (band[0] + HINT_IN).max(crop_x(width))).abs() < 0.01, "width {width}");
+                assert!(left >= crop_x(width) && right <= width - crop_x(width), "width {width}: inside the safe zone");
+                assert!(band[1] + band[3] <= 960.0 - CROP_Y, "width {width}: the band ends inside the safe zone");
+            }
         }
     }
 
     #[test]
-    fn the_spoken_line_is_centred_with_the_name_over_it() {
-        let text = format!("{} {}", "a".repeat(55), "b".repeat(5));
-        let v = MenuView { speaker: "Bruce Isaac".into(), line: Some(text), choices: Vec::new(), goodbye: false };
-        let width = 960.0 * 16.0 / 9.0;
-        let l = layout(&v, 0, 0, width, true, &font(34.0), &font(36.0), &no_glyphs());
-        let middle = width / 2.0;
-        for t in &l.text {
-            assert!((t.x + t.line.width / 2.0 - middle).abs() < 1e-3, "every line centred");
+    fn the_goodbye_hint_never_covers_a_choice_or_the_scroll_bar() {
+        // Six long choices scroll (the list at its tallest); 5:4, 4:3, wider screens, the
+        // selection at both ends, the tall glyphs and the stand-in.
+        let long = "Tell me everything you know about the people who attacked the town last night";
+        let v = goodbye(&[long, long, long, long, long, "Goodbye."]);
+        for (body, up, down) in [(pictured(), 40.0, 12.0), (font(34.0), 17.0, 0.0)] {
+            for width in [1200.0, 1280.0, 1440.0, 1707.0, 2560.0] {
+                for selected in [0, 5] {
+                    let l = original_layout(&v, 0, selected, width, true, &body, &font(36.0), &no_glyphs());
+                    let hint = l.hint.expect("the hint");
+                    let ink = ink_box(&hint, up, down);
+                    let (band, list) = (l.band.unwrap(), l.list.unwrap());
+                    assert!(list.scroll.is_some());
+                    for c in &list.choices {
+                        assert!(!meets(ink, c.area), "width {width}: over choice {}", c.index);
+                    }
+                    let bar = list.scroll.as_ref().unwrap();
+                    for a in [bar.up, bar.down, bar.marker] {
+                        assert!(!meets(ink, a), "width {width}: over the scroll bar");
+                    }
+                    if let Some(back) = l.hint_back {
+                        assert!(!meets(ink, band) && back[0] >= crop_x(width), "width {width}: the side's backing is outside the band");
+                    }
+                    assert!(ink[0] >= crop_x(width) && ink[2] <= width - crop_x(width), "width {width}: inside the safe zone");
+                    assert!(band[1] + band[3] <= 960.0 - CROP_Y, "width {width}: the band ends inside the safe zone");
+                }
+            }
         }
-        let name = l.name.unwrap();
-        let left = l.text.iter().map(|t| t.x).fold(f32::MAX, f32::min);
-        assert_eq!(name.x, left);
-        assert!(name.base < l.text[0].base - rise(&font(34.0)), "over the first line's capitals");
+    }
+
+    #[test]
+    fn the_goodbye_hint_switch_changes_the_words_and_where_they_need_room() {
+        let v = goodbye(&["What happened here?", "Goodbye."]);
+        // At the side the words and their backing are all that change.
+        let (on, off) = (lay(&v, 1707.0, true), lay(&v, 1707.0, false));
+        assert!(on.hint.is_some() && on.hint_back.is_some());
+        assert!(off.hint.is_none() && off.hint_back.is_none());
+        assert_eq!((on.band, on.list, on.name), (off.band, off.list, off.name));
+        // Where they stand in the band, a short list stays and the band shrinks to its own.
+        let (on, off) = (lay(&v, 1280.0, true), lay(&v, 1280.0, false));
+        assert!(on.hint.is_some() && off.hint.is_none());
+        assert_eq!((on.list.as_ref(), on.name.as_ref()), (off.list.as_ref(), off.name.as_ref()));
+        assert!(on.band.unwrap()[3] > off.band.unwrap()[3]);
+        // But a list at its tallest moves up for the room: turning the hint on moves it up
+        // by up to the room (19 for the stand-in's ink).
+        let long = "Tell me everything you know about the people who attacked the town last night";
+        let v = goodbye(&[long, long, long, long, long, "Goodbye."]);
+        let (on, off) = (lay(&v, 1280.0, true), lay(&v, 1280.0, false));
+        let shift = off.list.unwrap().area[1] - on.list.unwrap().area[1];
+        assert!(shift > 0.0 && shift <= hint_room(STAND_IN_INK), "moved up by {shift}");
     }
 
     #[test]
@@ -790,38 +1122,26 @@ mod tests {
     }
 
     #[test]
-    fn the_subtitle_position_puts_the_block_anywhere_on_the_view() {
-        use crate::interface::subtitle_top_at as top;
-        // At 100%: a quarter up puts the middle 720 down; the middle at 480; the ends keep 15
-        // from the view's edges.
-        assert_eq!(top(0.25, 76.0, 1.0, 1.0), 720.0 - 38.0);
-        assert_eq!(top(0.5, 76.0, 1.0, 1.0), 480.0 - 38.0);
-        assert_eq!(top(0.0, 76.0, 1.0, 1.0), 960.0 - 15.0 - 76.0);
-        assert_eq!(top(1.0, 76.0, 1.0, 1.0), 15.0);
-        // At 50%, the menu's frame is the view's lower half: the view's middle is its top, and
-        // its top half above it.
-        assert_eq!(top(0.5, 76.0, 1.0, 0.5), -38.0);
-        assert_eq!(top(1.0, 76.0, 1.0, 0.5), -960.0 + 15.0);
-    }
-
-    #[test]
     fn the_line_is_centred_on_its_band() {
         // Two lines on a 16:9 screen, as the owner's screenshot of Bruce Isaac.
         let text = format!("{} {}", "a".repeat(55), "b".repeat(5));
         let v = MenuView { speaker: "Bruce Isaac".into(), line: Some(text), choices: Vec::new(), goodbye: false };
         let width = 960.0 * 16.0 / 9.0;
-        let l = layout(&v, 0, 0, width, true, &font(34.0), &font(36.0), &no_glyphs());
+        let l = original_layout(&v, 0, 0, width, true, &font(34.0), &font(36.0), &no_glyphs());
         assert_eq!(l.text.len(), 2);
-        // The text's top at 730 (its middle a fifth up the view, the Subtitle Position row's
-        // default), its first line standing 23.3 under it, the next 38 lower.
-        assert!((l.text[0].base - 753.3).abs() < 1e-3);
-        assert!((l.text[1].base - 791.3).abs() < 1e-3);
-        // The band 1080 wide and centred; each line centred on it.
+        // The text's top at 706, its first line standing 23.3 under it, the next 38 lower.
+        assert!((l.text[0].base - 729.3).abs() < 1e-3);
+        assert!((l.text[1].base - 767.3).abs() < 1e-3);
+        // Starts 60 into the band, which is 1080 wide and centred.
         let band = l.band.unwrap();
         assert!((band[0] - (width - 1080.0) / 2.0).abs() < 1e-3);
-        assert!((l.text[0].x + l.text[0].line.width / 2.0 - width / 2.0).abs() < 1e-3);
-        assert_eq!((band[1], band[3]), (685.0, 156.0));
+        assert!((l.text[0].x - band[0] - 60.0).abs() < 1e-3);
+        assert_eq!((band[1], band[3]), (661.0, 156.0));
         assert!(l.list.is_none());
+        // The name stands right of the middle at the top, ending short of the edge.
+        let n = l.name.unwrap();
+        assert!((n.x + n.line.width - (width - 2.0 * crop_x(width) - 50.0)).abs() < 1e-3);
+        assert_eq!(n.base, 219.5);
     }
 
     #[test]
@@ -830,33 +1150,33 @@ mod tests {
         // screenshot of Trudy; a fourth that does not fit.
         let long = "abcde ".repeat(12);
         let v = choices(&[&long, &long, "Do you know the robot?", &long]);
-        let l = layout(&v, 0, 1, 1280.0, true, &font(34.0), &font(36.0), &no_glyphs());
+        let l = original_layout(&v, 0, 1, 1280.0, true, &font(34.0), &font(36.0), &no_glyphs());
         let list = l.list.unwrap();
         assert_eq!(list.choices.len(), 3);
-        // The list is 250 high, its top at 643 (its middle a fifth up the view, the Subtitle
-        // Position row's default) and the brackets' lines 20 above and 10 below it.
-        assert_eq!(list.area, [120.0, 643.0, 1010.0, 250.0]);
-        assert_eq!((list.top_line, list.bottom_line, list.bracket_x), (623.0, 903.0, 135.0));
+        // The list is 250 high, its top at 619 and the brackets' lines 20 above and 10
+        // below it.
+        assert_eq!(list.area, [120.0, 619.0, 1010.0, 250.0]);
+        assert_eq!((list.top_line, list.bottom_line, list.bracket_x), (599.0, 879.0, 135.0));
         // The rows: 96, 96 and 58 high, starting 7.2 above the list's top, from the right
         // of the scroll bar.
         let tops: Vec<f32> = list.choices.iter().map(|c| c.area[1]).collect();
-        assert!((tops[0] - 635.8).abs() < 1e-3 && (tops[1] - 731.8).abs() < 1e-3 && (tops[2] - 827.8).abs() < 1e-3);
+        assert!((tops[0] - 611.8).abs() < 1e-3 && (tops[1] - 707.8).abs() < 1e-3 && (tops[2] - 803.8).abs() < 1e-3);
         assert_eq!(list.choices[0].area[0], 152.0);
         assert_eq!(list.choices[0].area[2], 973.0);
         let first = &list.choices[0].lines;
-        assert!((first[0].base - (635.8 + 15.0 + 23.3)).abs() < 1e-3);
+        assert!((first[0].base - (611.8 + 15.0 + 23.3)).abs() < 1e-3);
         assert_eq!(first[0].x, 177.0);
         // The scroll bar shows because the fourth choice does not fit.
         let bar = list.scroll.unwrap();
         assert_eq!(bar.up[0], 120.0);
-        assert!((bar.up[1] + 8.0 - 674.0).abs() < 1e-3);
+        assert!((bar.up[1] + 8.0 - 650.0).abs() < 1e-3);
         // The band: 30 above and below the brackets.
-        assert_eq!(l.band.unwrap(), [100.0, 593.0, 1080.0, 340.0]);
+        assert_eq!(l.band.unwrap(), [100.0, 569.0, 1080.0, 340.0]);
     }
 
     #[test]
     fn a_short_list_keeps_its_least_height() {
-        let l = layout(&choices(&["Goodbye."]), 0, 0, 1280.0, true, &font(34.0), &font(36.0), &no_glyphs());
+        let l = original_layout(&choices(&["Goodbye."]), 0, 0, 1280.0, true, &font(34.0), &font(36.0), &no_glyphs());
         let list = l.list.unwrap();
         assert_eq!(list.area[3], 110.0);
         assert!(list.scroll.is_none());
@@ -897,8 +1217,8 @@ mod tests {
         // In the layout the list and the band are the same at both scrolls.
         let two = "abcde ".repeat(12);
         let v = choices(&[&two, "Do you know the robot?", &two, "Short.", "Short.", "Goodbye."]);
-        let a = layout(&v, 0, 1, 1280.0, true, &font(34.0), &font(36.0), &no_glyphs());
-        let b = layout(&v, 0, 3, 1280.0, true, &font(34.0), &font(36.0), &no_glyphs());
+        let a = original_layout(&v, 0, 1, 1280.0, true, &font(34.0), &font(36.0), &no_glyphs());
+        let b = original_layout(&v, 0, 3, 1280.0, true, &font(34.0), &font(36.0), &no_glyphs());
         let (la, lb) = (a.list.unwrap(), b.list.unwrap());
         assert_eq!(la.area, lb.area);
         assert_eq!(a.band, b.band);
@@ -908,5 +1228,125 @@ mod tests {
         // second ends 38 above the list's foot.
         let last = &lb.choices[2];
         assert!((la.area[1] + la.area[3]) - (last.area[1] + last.area[3]) > 30.0);
+    }
+
+    #[test]
+    fn the_game_font_takes_upstreams_layout() {
+        // Menu Font Original (no test turns Sharp on): `layout` is upstream's, which reads
+        // neither the Box Background nor the Subtitle Position row.
+        assert!(!crate::vector_font::sharp());
+        for v in [goodbye(&["What happened here?", "Goodbye."]), MenuView { speaker: "Bruce Isaac".into(), line: Some("Hello.".into()), choices: Vec::new(), goodbye: false }] {
+            for width in [1280.0, 1707.0] {
+                assert_eq!(layout(&v, 0, 0, width, true, &font(34.0), &font(36.0), &no_glyphs()), lay(&v, width, true));
+            }
+        }
+    }
+
+    // ---- while the Menu Font row says Sharp ([`sharp_layout`]) ----
+
+    fn lay_sharp(v: &MenuView, width: f32, hint: bool) -> Layout {
+        sharp_layout(v, 0, 0, width, hint, &font(34.0), &font(36.0), &no_glyphs())
+    }
+
+    #[test]
+    fn sharp_the_name_and_the_hint_stand_over_the_box_at_its_ends() {
+        let v = goodbye(&["What happened here?", "Goodbye."]);
+        for width in [1280.0, 1707.0] {
+            let l = lay_sharp(&v, width, true);
+            let list = l.list.as_ref().unwrap();
+            let (name, hint) = (l.name.as_ref().unwrap(), l.hint.as_ref().unwrap());
+            // Both OVER_BOX over the top line, the name from the box's left end, the hint's
+            // words ending on its right end; no backing for the hint.
+            assert_eq!((name.base, hint.base), (list.top_line - OVER_BOX, list.top_line - OVER_BOX));
+            assert_eq!(name.x, list.bracket_x);
+            let words = crate::pad::hint_width_font(&font(34.0), &goodbye_hint(), &no_glyphs());
+            assert!((hint.x + words - (list.bracket_x + list.bracket_width)).abs() < 1e-3);
+            assert!(l.hint_back.is_none());
+            // The switch off: the words go, nothing else moves.
+            let off = lay_sharp(&v, width, false);
+            assert!(off.hint.is_none());
+            assert_eq!((off.list.as_ref(), off.name.as_ref()), (l.list.as_ref(), l.name.as_ref()));
+        }
+    }
+
+    #[test]
+    fn sharp_the_spoken_line_is_centred_with_the_name_over_it() {
+        let text = format!("{} {}", "a".repeat(55), "b".repeat(5));
+        let v = MenuView { speaker: "Bruce Isaac".into(), line: Some(text), choices: Vec::new(), goodbye: false };
+        let width = 960.0 * 16.0 / 9.0;
+        let l = sharp_layout(&v, 0, 0, width, true, &font(34.0), &font(36.0), &no_glyphs());
+        let middle = width / 2.0;
+        for t in &l.text {
+            assert!((t.x + t.line.width / 2.0 - middle).abs() < 1e-3, "every line centred");
+        }
+        let name = l.name.unwrap();
+        let left = l.text.iter().map(|t| t.x).fold(f32::MAX, f32::min);
+        assert_eq!(name.x, left);
+        assert!(name.base < l.text[0].base - rise(&font(34.0)), "over the first line's capitals");
+    }
+
+    #[test]
+    fn sharp_the_subtitle_position_puts_the_block_anywhere_on_the_view() {
+        use crate::interface::subtitle_top_at as top;
+        // At 100%: a quarter up puts the middle 720 down; the middle at 480; the ends keep 15
+        // from the view's edges.
+        assert_eq!(top(0.25, 76.0, 1.0, 1.0), 720.0 - 38.0);
+        assert_eq!(top(0.5, 76.0, 1.0, 1.0), 480.0 - 38.0);
+        assert_eq!(top(0.0, 76.0, 1.0, 1.0), 960.0 - 15.0 - 76.0);
+        assert_eq!(top(1.0, 76.0, 1.0, 1.0), 15.0);
+        // At 50%, the menu's frame is the view's lower half: the view's middle is its top, and
+        // its top half above it.
+        assert_eq!(top(0.5, 76.0, 1.0, 0.5), -38.0);
+        assert_eq!(top(1.0, 76.0, 1.0, 0.5), -960.0 + 15.0);
+    }
+
+    #[test]
+    fn sharp_the_line_is_centred_on_its_band() {
+        // Two lines on a 16:9 screen, as the owner's screenshot of Bruce Isaac.
+        let text = format!("{} {}", "a".repeat(55), "b".repeat(5));
+        let v = MenuView { speaker: "Bruce Isaac".into(), line: Some(text), choices: Vec::new(), goodbye: false };
+        let width = 960.0 * 16.0 / 9.0;
+        let l = sharp_layout(&v, 0, 0, width, true, &font(34.0), &font(36.0), &no_glyphs());
+        assert_eq!(l.text.len(), 2);
+        // The text's top at 730 (its middle a fifth up the view, the Subtitle Position row's
+        // default), its first line standing 23.3 under it, the next 38 lower.
+        assert!((l.text[0].base - 753.3).abs() < 1e-3);
+        assert!((l.text[1].base - 791.3).abs() < 1e-3);
+        // The band 1080 wide and centred; each line centred on it.
+        let band = l.band.unwrap();
+        assert!((band[0] - (width - 1080.0) / 2.0).abs() < 1e-3);
+        assert!((l.text[0].x + l.text[0].line.width / 2.0 - width / 2.0).abs() < 1e-3);
+        assert_eq!((band[1], band[3]), (685.0, 156.0));
+        assert!(l.list.is_none());
+    }
+
+    #[test]
+    fn sharp_the_choices_stand_between_the_brackets() {
+        // Three choices on a 4:3 screen, two of two lines and one of one, as the owner's
+        // screenshot of Trudy; a fourth that does not fit.
+        let long = "abcde ".repeat(12);
+        let v = choices(&[&long, &long, "Do you know the robot?", &long]);
+        let l = sharp_layout(&v, 0, 1, 1280.0, true, &font(34.0), &font(36.0), &no_glyphs());
+        let list = l.list.unwrap();
+        assert_eq!(list.choices.len(), 3);
+        // The list is 250 high, its top at 643 (its middle a fifth up the view, the Subtitle
+        // Position row's default) and the brackets' lines 20 above and 10 below it.
+        assert_eq!(list.area, [120.0, 643.0, 1010.0, 250.0]);
+        assert_eq!((list.top_line, list.bottom_line, list.bracket_x), (623.0, 903.0, 135.0));
+        // The rows: 96, 96 and 58 high, starting 7.2 above the list's top, from the right
+        // of the scroll bar.
+        let tops: Vec<f32> = list.choices.iter().map(|c| c.area[1]).collect();
+        assert!((tops[0] - 635.8).abs() < 1e-3 && (tops[1] - 731.8).abs() < 1e-3 && (tops[2] - 827.8).abs() < 1e-3);
+        assert_eq!(list.choices[0].area[0], 152.0);
+        assert_eq!(list.choices[0].area[2], 973.0);
+        let first = &list.choices[0].lines;
+        assert!((first[0].base - (635.8 + 15.0 + 23.3)).abs() < 1e-3);
+        assert_eq!(first[0].x, 177.0);
+        // The scroll bar shows because the fourth choice does not fit.
+        let bar = list.scroll.unwrap();
+        assert_eq!(bar.up[0], 120.0);
+        assert!((bar.up[1] + 8.0 - 674.0).abs() < 1e-3);
+        // The band: 30 above and below the brackets.
+        assert_eq!(l.band.unwrap(), [100.0, 593.0, 1080.0, 340.0]);
     }
 }

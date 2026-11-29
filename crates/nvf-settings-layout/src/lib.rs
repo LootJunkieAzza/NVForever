@@ -1189,6 +1189,10 @@ pub const NEEDS_CHOICE: &[(&str, &str, &[&str], &str)] = &[
     ("dialogue-hints-v1", "dialogue-theme-v1", &["Field Notes"], "Available with the Field Notes theme."),
     ("coop-router-port", "coop-connection", &["Automatic", "Direct only"], "Not with LAN only."),
     ("coop-relay", "coop-connection", &["Automatic", "Direct only"], "Not with LAN only."),
+    // The game's font keeps upstream's boxes and places: these two apply to the sharp
+    // letters' screens only [design: Menu Font Original draws as upstream].
+    ("box-background", "menu-font", &["Sharp"], "Menu Font Sharp only."),
+    ("subtitle-position", "menu-font", &["Sharp"], "Menu Font Sharp only."),
 ];
 
 /// What a row needs of another row to apply: `parent` on (a switch on, a list past its first

@@ -185,7 +185,15 @@ fn text_height(font: &Font, lines: usize) -> f32 {
     }
 }
 
+/// The box set out for the letters drawn now ([`layout_for`], sharp while the Menu Font row
+/// says Sharp, `crate::vector_font::sharp`).
 pub fn layout(view: &PanelView, body: &Font, title_font: &Font) -> Layout {
+    layout_for(view, body, title_font, crate::vector_font::sharp())
+}
+
+/// The box set out; `sharp`: the Menu Font row says Sharp (the buttons' words placed by
+/// their capitals), else upstream's places for the game's font.
+pub fn layout_for(view: &PanelView, body: &Font, title_font: &Font, sharp: bool) -> Layout {
     let room = if view.icon.is_some() { ICON_ROOM } else { 0.0 };
     let wrap = MAX_WIDTH - 2.0 * HOR_BUF - room;
     let text = view.text.trim_end();
@@ -225,12 +233,17 @@ pub fn layout(view: &PanelView, body: &Font, title_font: &Font) -> Layout {
     let mut rows = Vec::new();
     for b in &buttons {
         let height = text_height(body, b.len()) + BUTTON_PAD;
-        // The words' capitals in the middle of the frame (one unit short of the row), in
-        // either font [design: owner 2026-11-27, "align the text into the confirm prompts
-        // correctly in both fonts"]; the file's own place stood them low in the sharp font.
-        let block = rise(body) + pitch * b.len().saturating_sub(1) as f32;
-        let first = y + (height - 1.0 - block) / 2.0 + rise(body);
-        let sets = b.iter().enumerate().map(|(i, l)| Set { line: l.clone(), x: middle - l.width / 2.0, base: first + pitch * i as f32 }).collect();
+        let sets = if sharp {
+            // While Sharp: the words' capitals in the middle of the frame (one unit short of
+            // the row) [design: owner 2026-11-27, "align the text into the confirm prompts
+            // correctly in both fonts"]; the file's own place stood them low in the sharp
+            // font. The game's font keeps upstream's place (below).
+            let block = rise(body) + pitch * b.len().saturating_sub(1) as f32;
+            let first = y + (height - 1.0 - block) / 2.0 + rise(body);
+            b.iter().enumerate().map(|(i, l)| Set { line: l.clone(), x: middle - l.width / 2.0, base: first + pitch * i as f32 }).collect()
+        } else {
+            b.iter().enumerate().map(|(i, l)| Set { line: l.clone(), x: middle - l.width / 2.0, base: y + BUTTON_PAD + TEXT_BASE + pitch * i as f32 }).collect()
+        };
         rows.push(ButtonRow { y, height, lines: sets });
         y += height;
     }
@@ -248,6 +261,7 @@ struct Faces {
     title: Face,
     fade_down: Option<Handle<Image>>,
     fade_up: Option<Handle<Image>>,
+    shade: Option<Handle<Image>>,
 }
 
 const BODY_FONT: &str = "textures\\fonts\\monofonto_large.fnt";
@@ -255,12 +269,13 @@ const TITLE_FONT: &str = "textures\\fonts\\glow_monofonto_vl_dialogs.fnt";
 
 fn load_faces(data: Option<&GameData>, images: &mut Assets<Image>, bc: bool) -> Faces {
     let mut line = |name: &str| data.and_then(|d| texture(&format!("textures\\interface\\shared\\{name}.dds"), d, images, bc)).map(|t| t.0);
-    let (fade_down, fade_up) = (line("line\\fade_to_bottom"), line("line\\fade_to_top"));
+    let (fade_down, fade_up, shade) = (line("line\\fade_to_bottom"), line("line\\fade_to_top"), line("background\\solid_black"));
     Faces {
         body: crate::interface::screen_face(BODY_FONT, plain_font(31.0, 12.0), data, images, bc),
         title: crate::interface::screen_face(TITLE_FONT, plain_font(34.0, 14.0), data, images, bc),
         fade_down,
         fade_up,
+        shade,
     }
 }
 
@@ -285,39 +300,22 @@ pub(crate) fn box_lines(f: &mut ChildSpawnerCommands, colour: Color) {
     }
 }
 
-/// The box's backing and outline: the top line round the title, the bottom line, and at
-/// each corner a short line that fades out, all set from the edges of one node over the
-/// frame (down to the bottom line's foot).
-fn outline(b: &mut ChildSpawnerCommands, faces: &Faces, l: &Layout, bright: Color, images: &mut Assets<Image>) {
-    let (t, auto, zero, full) = (crate::interface::line(THICK), Val::Auto, Val::Px(0.0), Val::Percent(100.0));
+/// While Sharp, the box's backing and outline in vector, square-ended, with the letters'
+/// glow: the top line round the title, the bottom line and a short upright at each corner,
+/// the backing baked with the lines on their pixels (`crate::vector_menu`), all over the
+/// frame (down to the bottom line's foot). The game's font keeps upstream's picture and
+/// lines ([`spawn_box`]).
+fn outline(b: &mut ChildSpawnerCommands, l: &Layout, bright: Color, images: &mut Assets<Image>) {
+    let zero = Val::Px(0.0);
     let frame = Node { position_type: PositionType::Absolute, left: zero, top: zero, width: u(l.width), height: u(l.height + THICK), ..default() };
-    if crate::vector_menu::on() {
-        // While Sharp: the lines in vector, square-ended, with the letters' glow, the top line
-        // round the title and a short upright at each corner (`crate::vector_menu`).
-        let h = l.height + THICK;
-        let mut d = crate::vector_menu::Drawing::new(l.width, h).hline_up(0.0, l.width, h);
-        for &(x, len) in &l.top {
-            d = d.hline(x, x + len, 0.0);
-        }
-        // The backing baked with the lines, on their pixels.
-        d = d.vline(0.0, 0.0, CORNER).vline_left(l.width, 0.0, CORNER).vline(0.0, h - CORNER, h).vline_left(l.width, h - CORNER, h).fill(0.0, 0.0, l.width, h);
-        b.spawn((frame, Pickable::IGNORE)).with_children(|f| {
-            crate::vector_menu::spawn(f, &d, 0.0, 0.0, bright, images);
-        });
-        return;
+    let h = l.height + THICK;
+    let mut d = crate::vector_menu::Drawing::new(l.width, h).hline_up(0.0, l.width, h);
+    for &(x, len) in &l.top {
+        d = d.hline(x, x + len, 0.0);
     }
-    b.spawn((frame, BackgroundColor(crate::interface::box_shade()), Pickable::IGNORE)).with_children(|f| {
-        for &(x, len) in &l.top {
-            f.spawn((edge(u(x), zero, auto, auto, u(len), t), BackgroundColor(bright)));
-        }
-        f.spawn((edge(zero, auto, auto, zero, full, t), BackgroundColor(bright)));
-        for (left, right) in [(zero, auto), (auto, zero)] {
-            for (image, top, bottom) in [(&faces.fade_down, zero, auto), (&faces.fade_up, auto, zero)] {
-                if let Some(image) = image {
-                    f.spawn((edge(left, top, right, bottom, t, u(CORNER)), ImageNode { color: bright, image_mode: NodeImageMode::Stretch, ..ImageNode::new(image.clone()) }));
-                }
-            }
-        }
+    d = d.vline(0.0, 0.0, CORNER).vline_left(l.width, 0.0, CORNER).vline(0.0, h - CORNER, h).vline_left(l.width, h - CORNER, h).fill(0.0, 0.0, l.width, h);
+    b.spawn((frame, Pickable::IGNORE)).with_children(|f| {
+        crate::vector_menu::spawn(f, &d, 0.0, 0.0, bright, images);
     });
 }
 
@@ -340,7 +338,10 @@ struct BoxRoot;
 #[derive(Component)]
 struct Frame(usize);
 
-type BoxFrame = (Vec2, crate::touch_safe_area::SafeInsets, f32);
+/// The view's logical size, its safe insets, the unit scale, and its physical height and
+/// scale factor (`crate::interface::view_px`): a new resolution or scale factor at the same
+/// logical size left the whole-pixel lines and the baked vector pictures stale.
+type BoxFrame = (Vec2, crate::touch_safe_area::SafeInsets, f32, (f32, f32));
 
 fn spawn_box(
     commands: &mut Commands,
@@ -348,7 +349,7 @@ fn spawn_box(
     faces: &Faces,
     selected: usize,
     icon: Option<Handle<Image>>,
-    (view_px, safe, menu_scale): BoxFrame,
+    (view_px, safe, menu_scale, _): BoxFrame,
     images: &mut Assets<Image>,
 ) {
     let l = layout(view, &faces.body.font, &faces.title.font);
@@ -368,13 +369,36 @@ fn spawn_box(
     let bright = amber(255.0);
     commands.spawn((BoxRoot, screen, GlobalZIndex(108))).with_children(|root| {
         root.spawn(Node { width: u(l.width), height: u(l.height), ..default() }).with_children(|b| {
-            // The backing and the outline in one box over the frame, each line a whole number
-            // of pixels thick and set against the box's own edges, so the corners meet
-            // (`crate::interface::line`): the backing plain and sharp-edged as Quick Loot's,
-            // as dark as the Box Background row [design: owner 2026-11-27, "the grey
-            // background is same as for our quickloot menu"; the game's soft dark picture,
-            // wider than the box, read as blurred and out of place].
-            outline(b, faces, &l, bright, images);
+            if crate::vector_menu::on() {
+                // While Sharp: the backing and the outline in one drawing over the frame, the
+                // backing plain and sharp-edged as Quick Loot's, as dark as the Box Background
+                // row [design: owner 2026-11-27, "the grey background is same as for our
+                // quickloot menu"; the game's soft dark picture, wider than the box, read as
+                // blurred and out of place]. The game's font keeps upstream's (below).
+                outline(b, &l, bright, images);
+            } else {
+                // [documented] The dark picture behind: a tenth wider and three tenths taller
+                // than the box, a little up and left of it.
+                let (w, h) = (l.width * 1.1, l.height * 1.3);
+                let behind = at(-0.04 * w, -0.1 * h, w, h);
+                match &faces.shade {
+                    Some(image) => b.spawn((behind, ImageNode { color: Color::srgba(0.0, 0.0, 0.0, SHADE), image_mode: NodeImageMode::Stretch, ..ImageNode::new(image.clone()) })),
+                    None => b.spawn((behind, BackgroundColor(Color::srgba(0.0, 0.0, 0.0, SHADE)))),
+                };
+                // The outline: the top line around the title, the bottom line, and at each
+                // corner a short line that fades out.
+                for &(x, len) in &l.top {
+                    b.spawn((at(x, 0.0, len, THICK), BackgroundColor(bright)));
+                }
+                b.spawn((at(0.0, l.height, l.width, THICK), BackgroundColor(bright)));
+                for x in [0.0, l.width - THICK] {
+                    for (image, y) in [(&faces.fade_down, 0.0), (&faces.fade_up, l.height + THICK - CORNER)] {
+                        if let Some(image) = image {
+                            b.spawn((at(x, y, THICK, CORNER), ImageNode { color: bright, image_mode: NodeImageMode::Stretch, ..ImageNode::new(image.clone()) }));
+                        }
+                    }
+                }
+            }
             if let Some(t) = &l.title {
                 set_text(b, &faces.title, t, Vec2::ZERO, bright, ());
             }
@@ -391,16 +415,28 @@ fn spawn_box(
                     // a faint fill and a line around it.
                     let h = row.height - 1.0;
                     let shown = if i == selected { Visibility::Inherited } else { Visibility::Hidden };
-                    // 40 of 255, as dark as it reads where the game mixes it in.
-                    let fill = BackgroundColor(amber(128.0).with_alpha((40.0f32 / 255.0).powf(2.2)));
-                    r.spawn((Frame(i), at(0.0, 0.0, frame_w, h), fill, shown)).with_children(|f| {
-                        if crate::vector_menu::on() {
+                    if crate::vector_menu::on() {
+                        // While Sharp: the frame's lines in vector with their glow. The game's
+                        // font keeps upstream's (below).
+                        // 40 of 255, as dark as it reads where the game mixes it in.
+                        let fill = BackgroundColor(amber(128.0).with_alpha((40.0f32 / 255.0).powf(2.2)));
+                        r.spawn((Frame(i), at(0.0, 0.0, frame_w, h), fill, shown)).with_children(|f| {
                             let d = crate::vector_menu::Drawing::new(frame_w, h).frame(0.0, 0.0, frame_w, h);
                             crate::vector_menu::spawn(f, &d, 0.0, 0.0, amber(200.0), images);
-                        } else {
-                            box_lines(f, amber(200.0));
-                        }
-                    });
+                        });
+                    } else {
+                        r.spawn((Frame(i), at(0.0, 0.0, frame_w, h), shown)).with_children(|f| {
+                            // 40 of 255, as dark as it reads where the game mixes it in.
+                            f.spawn((at(0.0, 0.0, frame_w, h), BackgroundColor(amber(128.0).with_alpha((40.0f32 / 255.0).powf(2.2)))));
+                            let line = amber(200.0);
+                            for y in [0.0, h - THICK] {
+                                f.spawn((at(0.0, y, frame_w, THICK), BackgroundColor(line)));
+                            }
+                            for x in [0.0, frame_w - THICK] {
+                                f.spawn((at(x, THICK, THICK, h - 2.0 * THICK), BackgroundColor(line)));
+                            }
+                        });
+                    }
                     // Centred on the frame by their ink: the sharp lines' start shift
                     // (`VectorFace::shift`) is for words set from their start.
                     let shift = faces.body.vector.as_ref().map_or(0.0, |v| v.shift);
@@ -444,7 +480,7 @@ fn draw(
     let revision = crate::cjk_font::revision().wrapping_add(crate::vector_font::letters() << 12).wrapping_add(((crate::interface::box_backing() * 100.0).round() as u32) << 24);
     let view_px = windows.single().map_or(Vec2::new(1280.0, 720.0), |w| Vec2::new(w.width(), w.height()));
     let safe_insets = safe.as_deref().copied().unwrap_or_default();
-    let frame_key = (view_px, safe_insets, crate::interface::unit_scale());
+    let frame_key = (view_px, safe_insets, crate::interface::unit_scale(), crate::interface::view_px());
     let frame_changed = panel.view.is_some() && !tiled && *last_frame != Some(frame_key);
     if panel.view != *shown || tiled != *was_tiled || *font_revision != revision || frame_changed {
         *was_tiled = tiled;
@@ -512,18 +548,26 @@ People like you.", &["Ok"]);
         // each line is 56 letters, and two of them do not fit the wrap width.
         let line = "a".repeat(56);
         let text = vec![line.as_str(); 13].join(" ");
-        let l = layout(&view(Some("Title"), &text, &["OK"]), &font(31.0), &font(34.0));
+        let l = layout_for(&view(Some("Title"), &text, &["OK"]), &font(31.0), &font(34.0), false);
         assert_eq!(l.width, 696.0);
         assert_eq!(l.text.len(), 13);
         // The first line stands 58 under the top line, the next 35 lower.
         assert_eq!((l.text[0].x, l.text[0].base, l.text[1].base), (40.0, 58.0, 93.0));
-        // The button's row starts 514 down and is 51 high; its text's capitals stand in the
-        // middle of its frame (a stand-in's rise is three fifths of its size).
+        // The button's row starts 514 down and is 51 high; its text stands at 549.
         let b = &l.buttons[0];
-        assert_eq!((b.y, b.height), (514.0, 51.0));
-        let cap = 31.0 * 0.6;
-        assert!((b.lines[0].base - (514.0 + (50.0 - cap) / 2.0 + cap)).abs() < 1e-3, "{}", b.lines[0].base);
+        assert_eq!((b.y, b.height, b.lines[0].base), (514.0, 51.0, 549.0));
         assert_eq!(l.height, 585.0);
+        // The game's font (no test turns Sharp on) takes these places.
+        assert!(!crate::vector_font::sharp());
+        assert_eq!(layout(&view(Some("Title"), &text, &["OK"]), &font(31.0), &font(34.0)), l);
+        // While Sharp, the same box with the button's capitals in the middle of its frame
+        // (a stand-in's rise is three fifths of its size); nothing else moves.
+        let sharp = layout_for(&view(Some("Title"), &text, &["OK"]), &font(31.0), &font(34.0), true);
+        let sb = &sharp.buttons[0];
+        assert_eq!((sb.y, sb.height), (514.0, 51.0));
+        let cap = 31.0 * 0.6;
+        assert!((sb.lines[0].base - (514.0 + (50.0 - cap) / 2.0 + cap)).abs() < 1e-3, "{}", sb.lines[0].base);
+        assert_eq!((sharp.width, sharp.height, &sharp.text, &sharp.title), (l.width, l.height, &l.text, &l.title));
         // The title, and the top line around it.
         let t = l.title.as_ref().unwrap();
         assert_eq!((t.x, t.base, t.line.width), (60.0, 11.5, 55.0));

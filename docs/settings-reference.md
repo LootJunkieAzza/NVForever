@@ -715,26 +715,34 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
   `engine/nvf-play/src/vector_font.rs`
 ### `box-background`: Box background
 
-- On the page: How dark the box behind message boxes and the dialogue is. Quick Loot has its own.
-- A slider: 0% to 100% in steps of 5%; 70% by default, as Quick Loot's. The message boxes'
-  and the dialogue's backing is plain black at this darkness with sharp edges, set over the
-  frame only (it was the game's soft dark picture, wider than the box); the dialogue's spoken
-  line and its Goodbye hint have none, only boxes with lines round them do [design: owner
-  2026-11-27].
+- On the page: With Menu Font Sharp: how dark the box behind message boxes, the dialogue and
+  the menus is. Quick Loot has its own.
+- A slider: 0% to 100% in steps of 5%; 70% by default, as Quick Loot's. With Menu Font Sharp
+  the message boxes', the dialogue's and the menus' backing is plain black at this darkness
+  with sharp edges, set over the frame only (the game's is a soft dark picture, wider than
+  the box); the dialogue's spoken line and its Goodbye hint have none, only boxes with lines
+  round them do [design: owner 2026-11-27].
+- Greyed unless Menu Font is Sharp: with Original every box keeps upstream's backing (the
+  game's picture at its own darkness) [design: Menu Font Original draws as upstream].
 - Registered in `engine/nvf-play/src/interface.rs` (`box_rows`)
 
 ### `subtitle-position`: Subtitle position
 
-- On the page: Where the subtitles and the dialogue's words stand: 0% the bottom of the
-  screen, 50% the middle, 100% the top.
-- A slider: 0% to 100% in steps of 1%; 20% by default. The middle of the HUD's subtitles
-  (their first line's capitals to their last line's foot) and of the dialogue menu's line
-  or choices stands that part of the view's height up from its foot, the whole block kept
-  15 units (the safe zone) inside the view; the speaker's name stays [design: owner
+- On the page: With Menu Font Sharp: where the subtitles and the dialogue's words stand, 0%
+  the bottom of the screen, 50% the middle, 100% the top.
+- A slider: 0% to 100% in steps of 1%; 20% by default. With Menu Font Sharp the middle of
+  the HUD's subtitles (their first line's capitals to their last line's foot) and of the
+  dialogue menu's line or choices stands that part of the view's height up from its foot,
+  the whole block kept 15 units (the safe zone) inside the view; the speaker's name stays
+  over the box [design: owner
   2026-11-27, "make it 1-100% while 50% is the exact middle of the screen, 0 is bottom 100
   is top spanning the whole height of the screen"; then "subtitle position 20 should be the
   new default"]. The dialogue's spoken line is centred on the band, line by line, as the HUD's
   subtitles are.
+- Greyed unless Menu Font is Sharp: with Original the subtitles and the dialogue menu keep
+  upstream's places (the subtitles' first line 633 units down, the dialogue on the safe
+  zone's centring line, the speaker's name at the top right) [design: Menu Font Original
+  draws as upstream].
 - Registered in `engine/nvf-play/src/interface.rs` (`box_rows`)
 
 ### `sneak-gauges`: Light and noise gauges while sneaking

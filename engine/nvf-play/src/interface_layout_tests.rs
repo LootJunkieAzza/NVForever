@@ -357,3 +357,18 @@ fn a_sharp_line_stands_on_its_base_from_its_start() {
         app.world_mut().entity_mut(root).despawn();
     }
 }
+
+#[test]
+fn a_scaled_sharp_face_scales_its_start_shift() {
+    // `scaled_face` scales the sharp lines' start shift (`VectorFace::shift`, interface
+    // units) with the letters, or a scaled title's words start off their ink.
+    let m = crate::vector_font::metrics().unwrap();
+    let mut face = crate::vector_font::face(m, crate::vector_font::FONT_HANDLE, 31.0, crate::vector_font::REGULAR, 36.0);
+    face.vector.as_mut().unwrap().shift = 4.0;
+    let scaled = crate::interface::scaled_face(&face, 1.5);
+    let (v, was) = (scaled.vector.unwrap(), face.vector.unwrap());
+    assert_eq!((v.shift, v.em, v.base), (6.0, was.em * 1.5, was.base * 1.5));
+    // The game's font has none to scale.
+    let plain = Face { font: face.font.clone(), image: None, vector: None };
+    assert!(crate::interface::scaled_face(&plain, 1.5).vector.is_none());
+}

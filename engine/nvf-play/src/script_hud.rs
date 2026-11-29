@@ -187,6 +187,10 @@ use crate::tiles::vanilla::SubtitlesArea as SubtitleArea;
 /// The text may be as wide as the HUD's Subtitles rect [documented:
 /// menus\main\hud_main_menu.xml, `Subtitles` width 800].
 pub(crate) const SUBTITLE_WIDTH: f32 = 800.0;
+/// The first line's base under the view's top [observed: the owner's screenshot]. While the
+/// Menu Font row says Sharp the Subtitle Position row places them instead
+/// (`crate::interface::subtitle_top`); the game's font keeps this place.
+const SUBTITLE_BASE: f32 = 633.0;
 /// Lines are the font's size and this much apart [observed: 38 units on the screenshot].
 const SUBTITLE_LEADING: f32 = 2.0;
 /// Font 7, the HUD's text templates' [documented: menus\prefabs\hudtemplates.xml].
@@ -204,6 +208,19 @@ pub fn subtitle_layout(texts: &[String], font: &Font) -> Vec<(Line, f32, f32)> {
             (l, x, pitch * i as f32)
         })
         .collect()
+}
+
+/// The first line's base in the area, for `lines` lines in `face`: upstream's
+/// [`SUBTITLE_BASE`] for the game's font; while `sharp` (the Menu Font row says Sharp) the
+/// lines' middle (the first line's capitals to the last line's foot) where the Subtitle
+/// Position row says, in the area's frame kept at the view's middle (`spawn`).
+fn subtitle_first_base(face: &Face, lines: usize, sharp: bool) -> f32 {
+    if !sharp {
+        return SUBTITLE_BASE;
+    }
+    let cap = crate::quick_loot::cap(face);
+    let block = cap + (face.font.size + SUBTITLE_LEADING) * lines.saturating_sub(1) as f32;
+    crate::interface::subtitle_top(block, 0.5, crate::interface::ui_scale()) + cap
 }
 
 /// A clickable button of the message box (0-based).
@@ -405,7 +422,8 @@ fn draw(
         panel.show(p, showing);
     }
     // A CJK letter's picture made, the Subtitle Position row moved (its value in the high
-    // bits), or new letters (`crate::vector_font::screen_face`).
+    // bits; it places them only while Sharp), or new letters
+    // (`crate::vector_font::screen_face`).
     let revision = crate::cjk_font::revision().wrapping_add(((crate::interface::subtitle_place() * 1000.0).round() as u32) << 20);
     let font_changed = (std::mem::replace(&mut *font_revision, revision) != revision) | font.stale();
     if subs != *shown || font_changed {
@@ -417,13 +435,12 @@ fn draw(
             let face = font.get_or_make(|| crate::interface::screen_face(SUBTITLE_FONT, plain_font(36.0, 17.0), data.as_deref(), &mut images, bc_supported(formats.as_deref())));
             let lines = subtitle_layout(&subs.on_screen, &face.font);
             // Centred by their ink (the sharp lines' start shift is for words set from their
-            // start); their middle (the first line's capitals to the last line's foot) where
-            // the Subtitle Position row says, in the area's frame kept at the view's middle
-            // (`spawn`).
+            // start; 0 for the game's font). While Sharp, their middle (the first line's
+            // capitals to the last line's foot) where the Subtitle Position row says, in the
+            // area's frame kept at the view's middle (`spawn`); the game's font keeps
+            // upstream's place, [`SUBTITLE_BASE`].
             let shift = face.vector.as_ref().map_or(0.0, |v| v.shift);
-            let cap = crate::quick_loot::cap(face);
-            let block = cap + (face.font.size + SUBTITLE_LEADING) * lines.len().saturating_sub(1) as f32;
-            let top = crate::interface::subtitle_top(block, 0.5, crate::interface::ui_scale()) + cap;
+            let top = subtitle_first_base(face, lines.len(), crate::vector_font::sharp());
             for area in &areas {
                 commands.entity(area).despawn_related::<Children>().with_children(|a| {
                     for (line, x, base) in &lines {
@@ -536,6 +553,22 @@ mod tests {
         assert_eq!((l[1].1, l[1].2), (145.0, 38.0));
         // A second speaker's text starts a line of its own.
         assert_eq!((l[2].0.width, l[2].1, l[2].2), (51.0, 374.5, 76.0));
+    }
+
+    #[test]
+    fn the_game_font_keeps_upstreams_subtitle_place() {
+        // Menu Font Original: the first line's base 633 under the area's top for any number
+        // of lines (the Subtitle Position row is not read); only Sharp moves them.
+        let face = Face { font: plain_font(36.0, 17.0), image: None, vector: None };
+        for lines in [1, 3] {
+            assert_eq!(subtitle_first_base(&face, lines, false), SUBTITLE_BASE);
+        }
+        assert_eq!(SUBTITLE_BASE, 633.0);
+        // While Sharp the block's middle is where the row says (`subtitle_top`).
+        let cap = crate::quick_loot::cap(&face);
+        let sharp = subtitle_first_base(&face, 1, true);
+        let top = crate::interface::subtitle_top(cap, 0.5, crate::interface::ui_scale());
+        assert!((sharp - (top + cap)).abs() < 1e-3, "{sharp}");
     }
 
     fn text_box(text: &str) -> BoxMessage {

@@ -533,7 +533,8 @@ pub fn line_pixels(units: f32, scale: f32, view_px: f32) -> f32 {
 /// How dark the boxes behind the message boxes and the dialogue are (the Box Background
 /// row, 0 to 1), the bits of an `f32`: 0.7 by default, as Quick Loot's
 /// (`crate::quick_loot::backing`) [design: owner 2026-11-27, "the grey background is same as
-/// for our quickloot menu"].
+/// for our quickloot menu"]. Read only while the Menu Font row says Sharp: the game's font
+/// keeps upstream's backings (the row is greyed then, `settings_layout::NEEDS_CHOICE`).
 static BOX_BACKING: AtomicU32 = AtomicU32::new(0x3F33_3333);
 
 /// The boxes' darkness, 0 to 1 ([`BOX_BACKING`]).
@@ -555,7 +556,9 @@ pub fn box_shade() -> Color {
 /// middle of their lines that part of the view's height up from its foot, 0 the foot, 0.5 the
 /// middle, 1 the top; a fifth up by default [design: owner 2026-11-27, "make it 1-100% while
 /// 50% is the exact middle of the screen, 0 is bottom 100 is top spanning the whole height of
-/// the screen"; then "subtitle position 20 should be the new default"].
+/// the screen"; then "subtitle position 20 should be the new default"]. Read only while the
+/// Menu Font row says Sharp: the game's font keeps upstream's places (the row is greyed then,
+/// `settings_layout::NEEDS_CHOICE`).
 static SUBTITLE_PLACE: AtomicU32 = AtomicU32::new(0x3E4C_CCCD);
 
 /// The Subtitle Position row, 0 to 1.
@@ -590,7 +593,8 @@ pub fn subtitle_top_at(place: f32, height: f32, anchor_y: f32, scale: f32) -> f3
     (middle - height / 2.0).min(highest).max(lowest)
 }
 
-/// The settings page's rows of [`box_backing`] and [`subtitle_place`], in `group`.
+/// The settings page's rows of [`box_backing`] and [`subtitle_place`], in `group`: greyed
+/// unless Menu Font is Sharp (`settings_layout::NEEDS_CHOICE`).
 pub fn box_rows(app: &mut App, group: &'static str) {
     crate::settings::add_setting(
         app,
@@ -598,7 +602,7 @@ pub fn box_rows(app: &mut App, group: &'static str) {
             key: "box-background",
             group,
             label: "Box background",
-            note: "How dark the box behind message boxes and the dialogue is. Quick Loot has its own.",
+            note: "With Menu Font Sharp: how dark the box behind message boxes, the dialogue and the menus is. Quick Loot has its own.",
             switches: "",
             get: |_| false,
             set: |_, _| {},
@@ -611,7 +615,7 @@ pub fn box_rows(app: &mut App, group: &'static str) {
             key: "subtitle-position",
             group,
             label: "Subtitle position",
-            note: "Where the subtitles and the dialogue's words stand: 0% the bottom of the screen, 50% the middle, 100% the top.",
+            note: "With Menu Font Sharp: where the subtitles and the dialogue's words stand, 0% the bottom of the screen, 50% the middle, 100% the top.",
             switches: "",
             get: |_| false,
             set: |_, _| {},
@@ -1843,7 +1847,8 @@ pub fn scaled_face(face: &Face, k: f32) -> Face {
     for g in &mut font.glyphs {
         (g.width, g.height, g.before, g.after, g.ascent) = (g.width * k, g.height * k, g.before * k, g.after * k, g.ascent * k);
     }
-    let vector = face.vector.clone().map(|v| VectorFace { em: v.em * k, base: v.base * k, ..v });
+    // The sharp lines' start shift is in interface units too: scaled with the letters.
+    let vector = face.vector.clone().map(|v| VectorFace { em: v.em * k, base: v.base * k, shift: v.shift * k, ..v });
     Face { font, image: face.image.clone(), vector }
 }
 
