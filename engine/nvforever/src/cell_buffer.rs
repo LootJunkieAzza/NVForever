@@ -48,12 +48,13 @@ pub struct CellBuffer {
     exterior: HashMap<(u32, (i32, i32)), u64>,
     interior: HashMap<u32, u64>,
     frame: u64,
-    /// Interiors behind the load doors of the exterior cells drawn so far (Mid-Low),
-    /// child worldspaces (`world_parents`) behind those load doors ([design, #3052]),
-    /// and the exterior cells whose doors were looked at.
+    /// Interiors behind previously drawn exterior doors (Mid-Low) and child
+    /// worldspaces behind currently drawn exterior or interior doors [design, #3052].
     behind_doors: HashSet<u32>,
     behind_worlds: HashSet<u32>,
     doors_seen: HashSet<(u32, (i32, i32))>,
+    door_sources: HashSet<Key>,
+    next_door_sources: HashSet<Key>,
     /// Cells actors walked into this frame ([`CellBuffer::carry`]), taken in at the next
     /// [`CellBuffer::remember`].
     carried: std::sync::Mutex<Vec<Key>>,
@@ -98,40 +99,58 @@ impl CellBuffer {
         }
     }
 
-    /// Note the interiors and child worldspaces the load doors of the drawn exterior cells
-    /// of `world` lead to (each cell looked at once).
-    pub fn note_doors(&mut self, refs: &RefTable, world: u32, exterior: impl Iterator<Item = (i32, i32)>) {
-        let Some(grid) = refs.world_grid.get(&FormId(world)) else { return };
-        for c in exterior {
-            if !self.doors_seen.insert((world, c)) {
-                continue;
-            }
-            let Some(cell) = grid.get(&c) else { continue };
-            for r in refs.by_cell.get(cell).into_iter().flatten() {
-                let Some(to) = refs.get(*r).and_then(|p| p.teleport.as_ref()).and_then(|t| refs.teleport_cell(t)) else {
+    /// Retain historical exterior-to-interior buffering. Child worldspaces only count
+    /// while one of the currently drawn cells has a load door to them [design, #3052].
+    pub fn note_doors(
+        &mut self,
+        refs: &RefTable,
+        world: u32,
+        interior: Option<u32>,
+        exterior: impl Iterator<Item = (i32, i32)>,
+        persistent_by_grid: &HashMap<(i32, i32), Vec<u32>>,
+    ) {
+        let next = &mut self.next_door_sources;
+        next.clear();
+        match interior {
+            Some(cell) => { next.insert(Key::Interior(cell)); }
+            None => next.extend(exterior.map(|xy| Key::Exterior(world, xy))),
+        }
+        if self.door_sources == *next {
+            return;
+        }
+
+        std::mem::swap(&mut self.door_sources, next);
+        self.behind_worlds.clear();
+        for &source in &self.door_sources {
+            let (cell, persistent, note_interior) = match source {
+                Key::Interior(cell) => (Some(FormId(cell)), None, false),
+                Key::Exterior(world, xy) => (
+                    refs.world_grid.get(&FormId(world)).and_then(|grid| grid.get(&xy)).copied(),
+                    persistent_by_grid.get(&xy),
+                    self.doors_seen.insert((world, xy)),
+                ),
+            };
+            let cell_refs = cell.and_then(|cell| refs.by_cell.get(&cell)).into_iter().flatten().map(|&id| (id, note_interior));
+            let persistent_refs = persistent.into_iter().flatten().map(|&id| (FormId(id), false));
+            for (door, note_interior) in cell_refs.chain(persistent_refs) {
+                let Some(to) = refs.get(door).and_then(|p| p.teleport.as_ref()).and_then(|t| refs.teleport_cell(t)) else {
                     continue;
                 };
                 match refs.world_of(to) {
-                    None => {
-                        self.behind_doors.insert(to.0);
+                    None if note_interior => { self.behind_doors.insert(to.0); }
+                    Some(dest) if !matches!(source, Key::Exterior(world, _) if dest.0 == world)
+                        && refs.world_parents.contains_key(&dest) =>
+                    {
+                        self.behind_worlds.insert(dest.0);
                     }
-                    // A child worldspace (`refs.world_parents` has a parent, e.g. Oasis
-                    // behind WastelandDoorToOasis) behind a load door of a loaded exterior
-                    // cell counts as buffered at Mid-Low, as interiors behind doors do
-                    // [design, #3052]. Root worldspaces (such as WastelandNV / Wasteland)
-                    // are excluded so an exit door from a child worldspace never pins the
-                    // whole wasteland buffered and defeats `EXTERIOR_CELLS`.
-                    Some(dest_world) if dest_world.0 != world && refs.world_parents.contains_key(&dest_world) => {
-                        self.behind_worlds.insert(dest_world.0);
-                    }
-                    Some(_) => {}
+                    _ => {}
                 }
             }
         }
     }
 
-    /// Whether the cell at `feet` in `space` is in the buffer (or an interior / child
-    /// worldspace behind the doors of the cells drawn so far, module notes).
+    /// Whether the cell at `feet` in `space` is buffered, including the door destinations
+    /// described in [`Self::note_doors`].
     pub fn holds(&self, space: Space, feet: [f32; 3]) -> bool {
         if self.carried.lock().is_ok_and(|c| c.contains(&key(space, feet))) {
             return true;
@@ -149,7 +168,7 @@ impl CellBuffer {
 }
 
 /// A cell of the buffer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Key {
     Exterior(u32, (i32, i32)),
     Interior(u32),
@@ -183,12 +202,11 @@ pub fn remember(mut streamer: ResMut<Streamer>, world: Res<WorldData>, sim: Opti
     };
     let s = &mut *streamer;
     // The loading screen's placeholder key is no cell.
-    let drawn = || s.loaded.keys().copied().filter(|&(x, _)| x != i32::MIN);
-    if let (Some(refs), None) = (refs, s.interior) {
-        s.buffer.note_doors(refs, world.world, drawn());
+    let drawn = s.loaded.keys().copied().filter(|&(x, _)| x != i32::MIN);
+    if let Some(refs) = refs {
+        s.buffer.note_doors(refs, world.world, s.interior, drawn.clone(), &world.persistent_by_grid);
     }
-    let drawn: Vec<(i32, i32)> = drawn().collect();
-    s.buffer.remember(world.world, s.interior, drawn.into_iter());
+    s.buffer.remember(world.world, s.interior, drawn);
 }
 
 /// Tell the scripts' game the cells kept, when they change (GetBufferedCells,
@@ -332,15 +350,26 @@ mod tests {
 
         let mut b = CellBuffer::default();
         assert!(!b.holds(Space::World(w_oasis.0), [100.0, 100.0, 0.0]));
-        b.note_doors(&refs, w_main.0, std::iter::once((0, 0)));
+        b.note_doors(&refs, w_main.0, None, std::iter::once((0, 0)), &HashMap::new());
         assert!(b.holds(Space::World(w_oasis.0), [100.0, 100.0, 0.0]));
         assert!(!b.holds(Space::World(w_main.0), [100.0, 100.0, 0.0]));
         assert_eq!(b.len(), (0, 0), "GetBufferedCells stays unchanged");
 
+        // Leave the source grid, then return from an interior with its own door to Oasis.
+        b.note_doors(&refs, w_main.0, None, std::iter::once((1, 0)), &HashMap::new());
+        assert!(!b.holds(Space::World(w_oasis.0), [100.0, 100.0, 0.0]));
+        let interior = FormId(0x300);
+        let interior_door = FormId(0x3000);
+        refs.refs.insert(interior_door, door(interior_door, interior, d_oasis));
+        refs.by_cell.insert(interior, vec![interior_door]);
+        b.note_doors(&refs, w_main.0, Some(interior.0), std::iter::empty(), &HashMap::new());
+        assert!(b.holds(Space::World(w_oasis.0), [100.0, 100.0, 0.0]));
+
         // Looking at the exit door from child worldspace `w_oasis` back to root worldspace
         // `w_main` must NOT pin `w_main` in `behind_worlds`.
-        b.note_doors(&refs, w_oasis.0, std::iter::once((0, 0)));
+        b.note_doors(&refs, w_oasis.0, None, std::iter::once((0, 0)), &HashMap::new());
         assert!(!b.holds(Space::World(w_main.0), [100.0, 100.0, 0.0]), "root worldspace gate cell not pinned by behind_worlds");
+        assert!(!b.holds(Space::World(w_oasis.0), [100.0, 100.0, 0.0]), "leaving the interior evicts Oasis");
         assert!(!b.holds(Space::World(w_main.0), feet((10, 10))), "distant root worldspace cell not buffered");
         // Exterior LRU eviction (`EXTERIOR_CELLS = 36`) still applies to `w_main`.
         for y in 0..=4 {

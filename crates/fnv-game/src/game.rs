@@ -1481,6 +1481,8 @@ pub struct Game<'a> {
     /// SetPackageTargetReference): the changed copy, kept for the session (leaked, so it
     /// lives as long as the records; a few per session).
     pub(crate) package_overrides: std::collections::HashMap<FormId, &'a crate::package::PackageDef>,
+    pub(crate) changed_script_packages: BTreeSet<FormId>,
+    pub(crate) package_target_defs_changed: bool,
     /// The N7–N9 functions' session state and what the engine tells them
     /// (`crate::nvse_jip2`).
     pub jip2: crate::nvse_jip2::Jip2State,
@@ -2970,6 +2972,8 @@ impl<'a> Game<'a> {
             pp: Default::default(),
             udf_value_set: false,
             package_overrides: std::collections::HashMap::new(),
+            changed_script_packages: BTreeSet::new(),
+            package_target_defs_changed: false,
             jip2: Default::default(),
             gaps: Default::default(),
             hud: Default::default(),

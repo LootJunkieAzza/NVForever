@@ -268,15 +268,27 @@ impl Ai {
             self.far.remove(&actor);
         }
         // The share of its interval owed stays (updates stay spread over the interval).
-        let rate = match (was_far, level) {
-            (false, ProcessLevel::Low) => FAR_PROCESS_SECONDS / LOW_PROCESS_SECONDS,
-            (true, ProcessLevel::MidHigh) => LOW_PROCESS_SECONDS / FAR_PROCESS_SECONDS,
+        let rate = match (self.first_low.contains(&actor), was_far, level) {
+            (false, false, ProcessLevel::Low) => FAR_PROCESS_SECONDS / LOW_PROCESS_SECONDS,
+            (false, true, ProcessLevel::MidHigh) => LOW_PROCESS_SECONDS / FAR_PROCESS_SECONDS,
             _ => 1.0,
         };
         if let Some(Some(owed)) = self.low.get_mut(&actor) {
             *owed *= rate;
         }
         true
+    }
+
+    /// Classify a never-loaded handover before its first AI update. Share the first
+    /// 18 seconds between both low levels [design, #3052]. Far actors subsequently
+    /// run at the ordinary 120-second cadence.
+    pub fn set_handover_level(&mut self, game: &Game, actor: FormId, level: ProcessLevel) {
+        if matches!(level, ProcessLevel::MidHigh | ProcessLevel::Low) && self.is_high(actor)
+            && self.agents.contains_key(&actor) && !game.no_low_level_processing(actor)
+        {
+            self.first_low.insert(actor);
+        }
+        self.set_level(game, actor, level);
     }
 
     /// Put `actor` in the high process (it is in the loaded area) or out of it (at the
@@ -288,6 +300,7 @@ impl Ai {
         }
         if high {
             self.low.remove(&actor);
+            self.first_low.remove(&actor);
             self.far.remove(&actor);
             self.coming.remove(&actor);
             self.process_stats.came_back += 1;
@@ -295,7 +308,7 @@ impl Ai {
         }
         // Spread over the interval [design]: a share of it is owed already. "No Low Level
         // Processing": no update at all.
-        let share = (actor.0.wrapping_mul(0x9E37_79B9) >> 8) as f32 / (1u32 << 24) as f32;
+        let share = process_phase(actor);
         let owed = (!game.no_low_level_processing(actor)).then_some(share * LOW_PROCESS_SECONDS);
         self.process_stats.frozen += usize::from(owed.is_none());
         self.low.insert(actor, owed);
@@ -353,7 +366,7 @@ impl Ai {
             *owed += dt;
             let every = if self.coming.contains(actor) {
                 0.0
-            } else if self.far.contains(actor) {
+            } else if self.far.contains(actor) && !self.first_low.contains(actor) {
                 FAR_PROCESS_SECONDS
             } else {
                 LOW_PROCESS_SECONDS
@@ -363,6 +376,7 @@ impl Ai {
             }
         }
         for (actor, owed) in due {
+            self.first_low.remove(&actor);
             self.process_stats.far_updates += usize::from(self.far.contains(&actor));
             self.process_stats.coming_updates += usize::from(self.coming.contains(&actor));
             self.low_update(game, nav, actor, owed);
@@ -432,5 +446,29 @@ impl Ai {
                 break;
             }
         }
+    }
+}
+
+
+/// Multiplicative hashing spreads neighboring reference IDs without consuming RNG.
+fn process_phase(actor: FormId) -> f32 {
+    (actor.0.wrapping_mul(0x9E37_79B9) >> 8) as f32 / (1u32 << 24) as f32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strip_sized_handover_spreads_the_first_update_over_the_window() {
+        let mut per_second = [0; 18];
+        for raw in 0x06020000..0x06020000 + 230 {
+            let share = process_phase(FormId(raw));
+            assert!((0.0..1.0).contains(&share));
+            let delay = LOW_PROCESS_SECONDS * (1.0 - share);
+            per_second[(delay.ceil() as usize).saturating_sub(1)] += 1;
+        }
+        assert_eq!(per_second.iter().sum::<usize>(), 230);
+        assert!(per_second.into_iter().all(|count| (10..=16).contains(&count)));
     }
 }

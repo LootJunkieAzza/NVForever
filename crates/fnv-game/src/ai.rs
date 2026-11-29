@@ -89,6 +89,29 @@ impl<'a> Game<'a> {
         }
     }
 
+    /// Take package target changes since the streamed AI last checked. A definition or
+    /// base-list edit can affect multiple placed actors. An override affects one.
+    pub fn take_package_target_changes(&mut self) -> (bool, BTreeSet<FormId>) {
+        (std::mem::take(&mut self.package_target_defs_changed), std::mem::take(&mut self.changed_script_packages))
+    }
+
+    pub(crate) fn set_script_package(&mut self, actor: FormId, package: Option<FormId>) {
+        let slot = &mut self.extra.entry(actor).or_default().script_package;
+        if *slot != package {
+            *slot = package;
+            if self.world.placed.get(actor).is_some_and(|p| p.in_persistent_group || p.flags & fnv_sim::refs::FLAG_PERSISTENT != 0) {
+                self.changed_script_packages.insert(actor);
+            }
+        }
+    }
+
+    pub(crate) fn set_package_list(&mut self, base: FormId, list: Vec<FormId>) {
+        if self.other.package_lists.get(&base) != Some(&list) {
+            self.other.package_lists.insert(base, list);
+            self.package_target_defs_changed = true;
+        }
+    }
+
     /// A package's definition: a script's change of it, else the record's.
     pub fn package_def(&self, p: &FormId) -> Option<&'a PackageDef> {
         match self.package_overrides.get(p) {
@@ -233,7 +256,7 @@ impl<'a> Game<'a> {
             // hypothesis: that the duration is what holds them].
             let timed = e.package_ends.is_some_and(|(p, until)| e.package_ends_by_schedule && Some(p) == e.script_package && now < until);
             if e.script_package.is_some() && e.script_package == e.current_package && e.package_goal_met && !timed {
-                e.script_package = None;
+                self.set_script_package(actor, None);
             }
         }
         if let Some(p) = self.extra.get(&actor).and_then(|e| e.script_package) {
@@ -548,7 +571,7 @@ impl<'a> Game<'a> {
             let e = self.extra.entry(a).or_default();
             e.package_ends = None;
             if !done_state && e.script_package == p {
-                e.script_package = None;
+                self.set_script_package(a, None);
             }
             self.package_goal_met(a);
             if p.is_some_and(|p| self.extra.get(&a).is_some_and(|e| e.script_package != Some(p))) {

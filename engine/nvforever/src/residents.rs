@@ -1019,6 +1019,8 @@ struct Resident {
     named: bool,
     /// Handed to the AI (once the game state is there).
     joined: bool,
+    /// A never-loaded persistent handover starts in low process when off screen.
+    handover: bool,
     spawned: bool,
     /// Created by a script and not drawn yet: drawn in the first frame it is in view,
     /// past the read-ahead and the frame's spawn budget (`nav::Who::at_once`).
@@ -1340,10 +1342,9 @@ struct Core {
     /// their furniture, or found on it already), and actors left where they were because
     /// they were in the loaded area before the trip.
     arrivals: [usize; 3],
-    /// Persistent actors (without No Low Level Processing) indexed lazily once by each
-    /// non-home target cell their packages' static locations target
-    /// ([`Core::take_persistent_targeting`], #3052, #3036), and the loaded cells / runtime
-    /// `SetLinkedReference` overrides already scanned against it.
+    /// Persistent actors (without No Low Level Processing) by non-home package target
+    /// cell, and the loaded cells and runtime links last considered for handover
+    /// ([`Core::take_persistent_targeting`], #3052, #3036).
     persistent_by_target_cell: Option<PersistentTargetIndex>,
     persistent_loaded_seen: BTreeSet<FormId>,
     persistent_links_seen: HashMap<FormId, FormId>,
@@ -1594,6 +1595,8 @@ type ExteriorGridMap = HashMap<FormId, (FormId, (i32, i32))>;
 /// `Game::loaded_cells` [design, #3052, #3036].
 struct PersistentTargetIndex {
     by_target: HashMap<TargetCell, Vec<FormId>>,
+    by_actor: HashMap<FormId, Vec<TargetCell>>,
+    actors: Vec<FormId>,
     exterior_grid: ExteriorGridMap,
 }
 
@@ -1683,9 +1686,9 @@ fn is_target_loaded(game: &Game, world: &WorldData, streamer: &Streamer, tc: Tar
     }
 }
 
-/// Build the once-per-run reverse index from target cell -> persistent actors (without No
-/// Low Level Processing) placed elsewhere whose package list targets that cell
-/// [design, #3052, #3036].
+/// Build the reverse index from the placed persistent actors once. Runtime package
+/// changes refresh only the affected entries, or revisit this shortlist for a shared
+/// definition or list edit [design, #3052, #3036].
 fn build_persistent_target_index(game: &Game) -> PersistentTargetIndex {
     let refs = game.world.placed;
     let mut exterior_grid: ExteriorGridMap = HashMap::new();
@@ -1694,26 +1697,56 @@ fn build_persistent_target_index(game: &Game) -> PersistentTargetIndex {
             exterior_grid.insert(cell, (world, xy));
         }
     }
-    let mut by_target: HashMap<TargetCell, Vec<FormId>> = HashMap::new();
-    for (&id, pr) in &refs.refs {
-        if !matches!(&pr.sig, b"ACHR" | b"ACRE")
-            || !(pr.in_persistent_group || pr.flags & fnv_sim::refs::FLAG_PERSISTENT != 0)
-            || game.world.peek(id).is_some_and(|s| s.deleted())
-            || game.no_low_level_processing(id)
-        {
-            continue;
+    let actors = refs.refs.iter().filter_map(|(&actor, r)| {
+        (matches!(&r.sig, b"ACHR" | b"ACRE") && (r.in_persistent_group || r.flags & fnv_sim::refs::FLAG_PERSISTENT != 0)).then_some(actor)
+    }).collect();
+    let mut index = PersistentTargetIndex { by_target: HashMap::new(), by_actor: HashMap::new(), actors, exterior_grid };
+    index.rebuild(game);
+    index
+}
+
+impl PersistentTargetIndex {
+    fn rebuild(&mut self, game: &Game) {
+        self.by_target.clear();
+        self.by_actor.clear();
+        let actors = std::mem::take(&mut self.actors);
+        for &actor in &actors {
+            self.refresh_actor(game, actor);
         }
-        let home = pr.cell.map(|c| target_cell_of_place(refs, c, pr.pos));
-        let mut seen_cells = HashSet::new();
-        for pkg in game.package_list(id) {
-            if let Some(tc) = package_target_cell(game, id, pkg, Some(&exterior_grid)) {
-                if Some(tc) != home && seen_cells.insert(tc) {
-                    by_target.entry(tc).or_default().push(id);
+        self.actors = actors;
+    }
+
+    fn refresh_actor(&mut self, game: &Game, actor: FormId) {
+        if let Some(cells) = self.by_actor.remove(&actor) {
+            for cell in cells {
+                if let std::collections::hash_map::Entry::Occupied(mut entry) = self.by_target.entry(cell) {
+                    entry.get_mut().retain(|&id| id != actor);
+                    if entry.get().is_empty() {
+                        entry.remove();
+                    }
                 }
             }
         }
+        let refs = game.world.placed;
+        if !is_persistent_actor(refs, actor) || game.world.peek(actor).is_some_and(|s| s.deleted()) || game.no_low_level_processing(actor) {
+            return;
+        }
+        let placed = &refs.refs[&actor];
+        let home = placed.cell.map(|cell| target_cell_of_place(refs, cell, placed.pos));
+        let scripted = game.extra.get(&actor).and_then(|e| e.script_package);
+        let mut targets = Vec::new();
+        for package in game.package_list(actor).into_iter().chain(scripted) {
+            if let Some(cell) = package_target_cell(game, actor, package, Some(&self.exterior_grid)) {
+                if Some(cell) != home && !targets.contains(&cell) {
+                    self.by_target.entry(cell).or_default().push(actor);
+                    targets.push(cell);
+                }
+            }
+        }
+        if !targets.is_empty() {
+            self.by_actor.insert(actor, targets);
+        }
     }
-    PersistentTargetIndex { by_target, exterior_grid }
 }
 
 impl Residents {
@@ -2071,6 +2104,7 @@ impl Core {
             label,
             named,
             joined: false,
+            handover: false,
             spawned: false,
             at_once: false,
             root: None,
@@ -2221,6 +2255,9 @@ impl Core {
                     self.add(refs, FormId(*r), None);
                 }
                 if self.list.len() > had {
+                    for resident in &mut self.list[had..] {
+                        resident.handover = true;
+                    }
                     let names: Vec<&str> = self.list[had..].iter().map(|r| r.label.as_str()).collect();
                     let wname = world.index.worldspaces.get(&dest_world.0).and_then(|ws| ws.edid.as_deref()).unwrap_or("a worldspace");
                     info!("ai: {} persistent behind a door into {wname}: {}", names.len(), names.join(", "));
@@ -2315,62 +2352,52 @@ impl Core {
     /// targeting persistent exterior marker `MQ07FortyStartMark` in `Wasteland`) when a
     /// cell targeted by one of their packages loads [design, #3052, #3036]. Actors with
     /// `No Low Level Processing` are excluded.
-    fn take_persistent_targeting(&mut self, game: &Game) {
-        if self.persistent_loaded_seen == game.loaded_cells && self.persistent_links_seen == game.jip2.links {
+    fn take_persistent_targeting(&mut self, game: &mut Game) {
+        let (definitions_changed, mut actors_changed) = game.take_package_target_changes();
+        if self.persistent_links_seen != game.jip2.links {
+            actors_changed.extend(self.persistent_links_seen.keys().chain(game.jip2.links.keys()).copied().filter(|actor| {
+                self.persistent_links_seen.get(actor) != game.jip2.links.get(actor)
+            }));
+            self.persistent_links_seen.clone_from(&game.jip2.links);
+        }
+        let refresh = definitions_changed || !actors_changed.is_empty();
+        if !refresh && self.persistent_loaded_seen == game.loaded_cells {
             return;
         }
-        let index = self.persistent_by_target_cell.get_or_insert_with(|| build_persistent_target_index(game));
-        let refs = game.world.placed;
-        let mut found: Vec<(FormId, FormId)> = Vec::new();
-        for &cell in game.loaded_cells.difference(&self.persistent_loaded_seen) {
-            let Some(tc) = index.cell_key(refs, cell) else { continue };
-            if let Some(actors) = index.by_target.get(&tc) {
-                for &actor in actors {
-                    if !self.known.contains(&actor.0) {
-                        found.push((actor, cell));
+        let index = match &mut self.persistent_by_target_cell {
+            Some(index) => {
+                if definitions_changed {
+                    index.rebuild(game);
+                } else {
+                    for actor in actors_changed {
+                        index.refresh_actor(game, actor);
                     }
                 }
+                index
             }
-        }
-        // Respect runtime `SetLinkedReference` overrides even when applied after the
-        // static reverse index was built [design, #3052, #3036].
-        if !game.jip2.links.is_empty() {
-            let loaded_keys: HashMap<TargetCell, FormId> = game
-                .loaded_cells
-                .iter()
-                .filter_map(|&cell| index.cell_key(refs, cell).map(|tc| (tc, cell)))
-                .collect();
-            for &actor in game.jip2.links.keys() {
-                if self.known.contains(&actor.0)
-                    || !is_persistent_actor(refs, actor)
-                    || game.world.peek(actor).is_some_and(|s| s.deleted())
-                    || game.no_low_level_processing(actor)
-                {
-                    continue;
-                }
-                let home = refs.get(actor).and_then(|pr| pr.cell.map(|c| target_cell_of_place(refs, c, pr.pos)));
-                for pkg in game.package_list(actor) {
-                    if let Some(tc) = package_target_cell(game, actor, pkg, Some(&index.exterior_grid)) {
-                        if Some(tc) != home {
-                            if let Some(&cell) = loaded_keys.get(&tc) {
-                                found.push((actor, cell));
-                                break;
-                            }
-                        }
-                    }
-                }
+            slot @ None => slot.insert(build_persistent_target_index(game)),
+        };
+        let refs = game.world.placed;
+        let mut found = Vec::new();
+        for &cell in &game.loaded_cells {
+            if !refresh && self.persistent_loaded_seen.contains(&cell) {
+                continue;
+            }
+            let Some(target) = index.cell_key(refs, cell) else { continue };
+            if let Some(actors) = index.by_target.get(&target) {
+                found.extend(actors.iter().filter(|actor| !self.known.contains(&actor.0) && !game.world.peek(**actor).is_some_and(|s| s.deleted())).map(|&actor| (actor, cell)));
             }
         }
         self.persistent_loaded_seen = game.loaded_cells.clone();
-        self.persistent_links_seen = game.jip2.links.clone();
         for (id, target_cell) in found {
             if self.known.contains(&id.0) {
                 continue;
             }
             self.add(refs, id, None);
             self.far_targets.insert(id.0);
-            let label = self.list.last().map_or_else(|| id.to_string(), |r| r.label.clone());
-            debug!("ai [{}] {label}: persistent actor targeting loaded cell {}: handed to Low AI", self.clock_text, game.data.name(target_cell));
+            let resident = self.list.last_mut().expect("actor just added");
+            resident.handover = true;
+            debug!("ai [{}] {}: persistent actor targeting loaded cell {}: handed to Low AI", self.clock_text, resident.label, game.data.name(target_cell));
         }
     }
 
@@ -2469,7 +2496,7 @@ impl Core {
     }
 
     /// The residents not handed to the AI yet are.
-    fn join(&mut self, game: &Game) {
+    fn join(&mut self, game: &Game, view: Option<(&WorldData, &Streamer)>) {
         for r in self.list.iter_mut().filter(|r| !r.joined) {
             r.joined = true;
             if let Err(e) = self.ai.add(game, r.actor) {
@@ -2488,6 +2515,13 @@ impl Core {
                     // House's chamber, Turning Speed 30, never turns either (#2431).
                     self.ai.fix_heading(r.actor);
                     info!("ai: {} never turns (a fixture: Immobile, Unaggressive, Helps Nobody, unarmed): it keeps its heading", r.label);
+                }
+            }
+            if r.handover {
+                if let (Some((world, streamer)), Some(agent)) = (view, self.ai.agents.get(&r.actor)) {
+                    let (space, feet) = (agent.walker.space, agent.walker.feet);
+                    let level = level_for(simulated(world, streamer, space, feet), false, streamer.buffer.holds(space, feet));
+                    self.ai.set_handover_level(game, r.actor, level);
                 }
             }
         }
@@ -2535,7 +2569,7 @@ impl Core {
         if self.trip.is_none() {
             return;
         }
-        self.join(game);
+        self.join(game, Some((world, streamer)));
         // Once the cells around the player are all in (the screen stays up for them):
         // before, a walk's end could be in a cell not loaded yet and the walk left to be
         // made in sight (Boone stopped in the gift shop, the dinosaur's cell not in).
@@ -2652,7 +2686,7 @@ impl Core {
     /// console's `set GameHour to`).
     fn after_hour_jump(&mut self, game: &mut Game, nav: &NavState, world: &WorldData, streamer: &Streamer, mut phys: Option<&mut PhysState>) {
         let Some(jump) = game.take_hour_jump() else { return };
-        self.join(game);
+        self.join(game, Some((world, streamer)));
         let doors = interiors_behind_doors(world, streamer, game.world.placed);
         let unseen = |p: fnv_nav::Place| !drawn(world, streamer, p.space, p.pos) && (streamer.buffer.holds(p.space, p.pos) || matches!(p.space, Space::Interior(c) if doors.contains(&c)));
         let arrivals = self.ai.hour_jumped(game, &nav.graph, &unseen);
@@ -2905,7 +2939,7 @@ impl Core {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn think(&mut self, game: &mut Game, own: bool, restored: bool, nav: &NavState, world: &WorldData, doors: &mut nvf_play::doors::Doors, mut phys: Option<&mut PhysState>, mut blocks: Option<&mut ActorBlocks>, dt: f32, now: f32, waited: u32) {
+    fn think(&mut self, game: &mut Game, own: bool, restored: bool, nav: &NavState, world: &WorldData, streamer: &Streamer, doors: &mut nvf_play::doors::Doors, mut phys: Option<&mut PhysState>, mut blocks: Option<&mut ActorBlocks>, dt: f32, now: f32, waited: u32) {
         crate::profile::ai_count(crate::profile::AiCount::Think, 1);
         // Who a walker pushed since the last frame, and (below) who may be pushed in
         // the next: nobody while the game is held.
@@ -2966,7 +3000,7 @@ impl Core {
         }
         {
             let _span = info_span!("ai::join").entered();
-            self.join(game);
+            self.join(game, Some((world, streamer)));
         }
         if own {
             // The game being played advances its own calendar (`nvf_play::sim`) and
@@ -3378,7 +3412,7 @@ impl Core {
     /// FNV 1.4.0.525: with only the body moved, a guest heard the host's NPCs from where
     /// its own game last had them].
     fn follow(&mut self, game: &mut Game, remote: &HashMap<u32, RemotePose>, mut phys: Option<&mut PhysState>, blocks: Option<&mut ActorBlocks>, now: f32) {
-        self.join(game);
+        self.join(game, None);
         for (&id, pose) in remote {
             let Some(a) = self.ai.agents.get_mut(&FormId(id)) else { continue };
             if pose.space != 0 {
@@ -3949,7 +3983,7 @@ pub fn drive(
             res.core.after_hour_jump(game, &nav, &world, &streamer, None);
             res.core.arrive(game, &nav, &world, &streamer, None);
             let _span = info_span!("ai::think").entered();
-            res.core.think(game, true, false, &nav, &world, &mut doors, None, None, dt, now, 0);
+            res.core.think(game, true, false, &nav, &world, &streamer, &mut doors, None, None, dt, now, 0);
             // Without `--play` there is no start's screen.
             None
         }
@@ -3977,7 +4011,7 @@ pub fn drive(
                 drop(span);
                 if all {
                     core.take_placed_elsewhere(&rt.game);
-                    core.take_persistent_targeting(&rt.game);
+                    core.take_persistent_targeting(&mut rt.game);
                     if let Some(p) = phys.as_deref_mut() {
                         core.spread_created(&mut rt.game, p);
                     }
@@ -3999,7 +4033,7 @@ pub fn drive(
                 // outside co-op).
                 match remote {
                     Some(remote) => core.follow(&mut rt.game, remote, phys, blocks, now),
-                    None => core.think(&mut rt.game, false, restored, &nav, &world, &mut doors, phys, blocks, dt, now, waited),
+                    None => core.think(&mut rt.game, false, restored, &nav, &world, &streamer, &mut doors, phys, blocks, dt, now, waited),
                 }
                 drop(span);
                 starting.then(|| core.start_bodies(&rt.game))
@@ -5344,7 +5378,7 @@ mod tests {
             waiting: default(), model_overrides: default(), travels: 0, coop_areas: default(),
         };
         streamer.loaded.insert((0, 0), Entity::PLACEHOLDER);
-        streamer.buffer.note_doors(&refs, world.world, std::iter::once((0, 0)));
+        streamer.buffer.note_doors(&refs, world.world, None, std::iter::once((0, 0)), &world.persistent_by_grid);
 
         let mut residents = Residents::build(&empty_world_data(), &[], Clock { hour: 12.0, days_passed: 1.0, rate: 0.0 }, 100.0, true).unwrap();
         residents.core.take_cells(&world, &streamer, &refs);
@@ -5370,12 +5404,18 @@ mod tests {
         let (marker, shorty, non_pers, no_low, elsewhere) = (FormId(0x600), FormId(0x700), FormId(0x701), FormId(0x702), FormId(0x703));
         let (base_no_low, base_elsewhere, pkg_to_germantown, pkg_to_other) = (FormId(0x801), FormId(0x802), FormId(0x900), FormId(0x901));
 
+        let scripted = FormId(0x704);
+        let edited = FormId(0x705);
+        let base_edited = FormId(0x803);
+        let pkg_edited = FormId(0x902);
         let mut refs = fnv_sim::RefTable::default();
         refs.refs.insert(marker, placed_ref(marker, *b"REFR", FormId(0x50), c_germantown, true, None));
         refs.refs.insert(shorty, placed_ref(shorty, *b"ACHR", OTHER, c_bigtown, true, None));
         refs.refs.insert(non_pers, placed_ref(non_pers, *b"ACHR", OTHER, c_bigtown, false, None));
         refs.refs.insert(no_low, placed_ref(no_low, *b"ACHR", base_no_low, c_bigtown, true, None));
         refs.refs.insert(elsewhere, placed_ref(elsewhere, *b"ACHR", base_elsewhere, c_bigtown, true, None));
+        refs.refs.insert(scripted, placed_ref(scripted, *b"ACHR", base_elsewhere, c_bigtown, true, None));
+        refs.refs.insert(edited, placed_ref(edited, *b"ACHR", base_edited, c_bigtown, true, None));
         let refs: &'static fnv_sim::RefTable = Box::leak(Box::new(refs));
 
         let forms: &'static fnv_sim::FormStore = Box::leak(Box::new(actor_forms(vec![])));
@@ -5395,29 +5435,58 @@ mod tests {
             pkg_to_other,
             PackageDef { ty: PackageType::Travel, location: Some(Location { kind: LocationKind::InCell(Some(c_other)), radius: 0 }), ..default() },
         );
+        data.actors.insert(base_edited, ActorDef { sig: *b"NPC_", packages: vec![pkg_edited], ..default() });
+        data.package_defs.insert(pkg_edited, PackageDef { ty: PackageType::Travel, ..default() });
         let data: &'static fnv_game::GameData = Box::leak(Box::new(data));
         let mut g = fnv_game::game::Game::new(data, fnv_sim::World::new(forms, refs, Default::default()), Default::default());
 
         let mut residents = Residents::build(&empty_world_data(), &[], Clock { hour: 12.0, days_passed: 1.0, rate: 0.0 }, 100.0, true).unwrap();
         // Before GermPoliceHQ02 loads: nobody handed over yet.
         g.loaded_cells.insert(FormId(0x599));
-        residents.core.take_persistent_targeting(&g);
+        residents.core.take_persistent_targeting(&mut g);
         assert!(!residents.core.known.contains(&shorty.0));
+
+        let ctx = |opcode| fnv_game::functions::Ctx {
+            unit: "persistent handover".into(), opcode, on: Some(scripted), self_ref: None,
+            action_ref: None, quest: None, inst: None, in_condition: false,
+        };
+        let add = |g: &mut fnv_game::game::Game| {
+            use fnv_script::vm::{ArgValue, Value};
+            g.call_function(&ctx(0x1097), &[ArgValue::Value(Value::Ref(pkg_to_germantown.0))]);
+        };
+        let indexed = |core: &super::Core| core.persistent_by_target_cell.as_ref().unwrap().by_target
+            .get(&super::TargetCell::Interior(c_germantown)).unwrap().contains(&scripted);
+        add(&mut g);
+        residents.core.take_persistent_targeting(&mut g);
+        assert!(indexed(&residents.core), "the runtime package adds a target");
+        g.call_function(&ctx(0x1098), &[]);
+        residents.core.take_persistent_targeting(&mut g);
+        assert!(!indexed(&residents.core), "removal drops the extra target");
 
         // GermPoliceHQ02 loads: Shorty is handed over, while non-persistent, No Low Level Processing,
         // and actors targeting another unloaded cell stay out.
         g.loaded_cells.insert(c_germantown);
-        residents.core.take_persistent_targeting(&g);
+        residents.core.take_persistent_targeting(&mut g);
         assert!(residents.core.known.contains(&shorty.0), "persistent Shorty handed over");
         assert!(residents.core.far_targets.contains(&shorty.0));
         assert!(!residents.core.known.contains(&non_pers.0), "non-persistent actor skipped");
         assert!(!residents.core.known.contains(&no_low.0), "No Low Level Processing actor skipped");
         assert!(!residents.core.known.contains(&elsewhere.0), "actor targeting unloaded c_other stays out");
 
-        // Once c_other loads, `elsewhere` joins too.
+        // A runtime package hands off another actor even if the target is already loaded.
+        add(&mut g);
+        residents.core.take_persistent_targeting(&mut g);
+        assert!(residents.core.known.contains(&scripted.0));
+        assert!(residents.core.far_targets.contains(&scripted.0));
+
+        use fnv_script::vm::XVal;
+        fnv_game::nvse::call(&mut g, &Default::default(), "setpackagelocationreference", None, &[XVal::Ref(pkg_edited.0), XVal::Ref(marker.0)]).unwrap().unwrap();
+        residents.core.take_persistent_targeting(&mut g);
+        assert!(residents.core.known.contains(&edited.0), "a shared package edit refreshes the already loaded target");
+
         g.loaded_cells.insert(c_other);
-        residents.core.take_persistent_targeting(&g);
-        assert!(residents.core.known.contains(&elsewhere.0));
+        residents.core.take_persistent_targeting(&mut g);
+        assert!(residents.core.known.contains(&elsewhere.0), "the base list still targets its original cell");
     }
 
     /// #3052 / #3036: persistent exterior markers (whose `PlacedRef::cell` is the
@@ -5659,12 +5728,12 @@ mod tests {
             waiting: default(), model_overrides: default(), travels: 0, coop_areas: default(),
         };
         streamer.loaded.insert(ext_grid, Entity::PLACEHOLDER);
-        streamer.buffer.note_doors(refs, world.world, std::iter::once(ext_grid));
+        streamer.buffer.note_doors(refs, world.world, None, std::iter::once(ext_grid), &world.persistent_by_grid);
 
         let mut residents = Residents::build(&empty_world_data(), &[], Clock { hour: 12.0, days_passed: 1.0, rate: 0.0 }, 100.0, true).unwrap();
         g.loaded_cells.insert(FormId(c_waste_grid));
         residents.core.take_cells(&world, &streamer, refs);
-        residents.core.take_persistent_targeting(&g);
+        residents.core.take_persistent_targeting(&mut g);
 
         assert!(residents.core.known.contains(&forty.0), "2-hop Forty targeting persistent exterior marker handed over");
         assert!(residents.core.far_targets.contains(&forty.0));
@@ -5674,7 +5743,7 @@ mod tests {
 
         // Runtime SetLinkedReference applied after the static reverse index was built.
         g.jip2.links.insert(linked_actor, mark_forty);
-        residents.core.take_persistent_targeting(&g);
+        residents.core.take_persistent_targeting(&mut g);
         assert!(residents.core.known.contains(&linked_actor.0), "runtime SetLinkedReference picked up after index build");
         assert!(residents.core.far_targets.contains(&linked_actor.0));
         assert_eq!(
@@ -5684,7 +5753,7 @@ mod tests {
         );
 
         // Without an active loading-screen Trip, nobody is teleported.
-        residents.core.join(&g);
+        residents.core.join(&g, Some((&world, &streamer)));
         residents.core.switch_navmeshes(&mut g, &mut nav);
         residents.core.arrive(&mut g, &nav, &world, &streamer, None);
         assert_eq!(residents.core.ai.agents[&forty].walker.space, Space::Interior(c_pad));

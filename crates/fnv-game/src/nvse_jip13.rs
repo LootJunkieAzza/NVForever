@@ -331,7 +331,7 @@ impl Game<'_> {
                 id
             }
         };
-        self.extra.entry(actor).or_default().script_package = Some(id);
+        self.set_script_package(actor, Some(id));
         if self.runs_packages() {
             self.set_package(actor, Some(id));
         } else {

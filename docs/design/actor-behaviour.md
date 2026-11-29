@@ -1019,17 +1019,22 @@ in `crates/fnv-ai/tests/carry.rs` ("process levels") and `cell_buffer.rs`.
   - Load doors from loaded cells into a child worldspace (one with a parent worldspace,
     such as Oasis behind `WastelandDoorToOasis`, Freeside, or the Strip) hand over that
     child worldspace's persistent actors to the AI (`Core::take_cells`), and the child
-    worldspace counts as buffered at Mid-Low in `CellBuffer::note_doors` (as interiors
-    behind doors do), so an actor like TTW's Birch in Oasis can walk out through the gate
+    worldspace counts as buffered at Mid-Low while a door into it is in a currently
+    loaded cell (exterior or interior, `CellBuffer::note_doors`), so an actor like TTW's
+    Birch in Oasis can walk out through the gate
     to greet the player. Root worldspaces (`parent == None`, such as `WastelandNV` or
     `Wasteland`) are excluded in both places so exit doors from child worldspaces never
     dump the entire wasteland's persistent cell into AI or pin the whole wasteland
     buffered against `EXTERIOR_CELLS`.
   - Persistent actors placed anywhere in the load order (including never-loaded interiors
     not adjacent by a door, such as TTW's Shorty in `BigTownCommonHouse1` targeting
-    `GermPoliceHQ02`) without `No Low Level Processing` are indexed once by the cells their
-    packages' static locations target (`Core::take_persistent_targeting`) and handed over
-    at the Low level when a targeted cell loads. On a load-door or fast-travel `Trip`,
+    `GermPoliceHQ02`) without `No Low Level Processing` are indexed by their packages'
+    static target cells (`Core::take_persistent_targeting`). Script packages, runtime
+    package edits and linked-reference changes update the index, including targets
+    already loaded. A newly handed-off actor outside the loaded area enters low
+    process before its first update. Its reference ID phases the first update
+    across 18 seconds, then the process level's usual interval applies [design].
+    On a load-door or fast-travel `Trip`,
     such a never-loaded actor whose active package targets a newly loaded cell is also
     eligible for `Core::arrive` (and Low-level `Ai::low_update` / `Ai::pass_time` evaluate
     the initial package when `current_package` is still `None`).
