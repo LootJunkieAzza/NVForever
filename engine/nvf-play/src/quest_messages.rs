@@ -31,9 +31,10 @@ use std::collections::{HashMap, VecDeque};
 /// units: `QuestReminder`'s x (hud.md §14), where the tile-drawn copies stand
 /// (`crate::tiles::notices`).
 pub(crate) const TEXT_X: f32 = 45.0;
-/// Where the hand-built lines start: where the health piece's "HP" starts, so they start
-/// where it does in either font and the objectives' boxes stand where its bracket's upright
-/// does [design: playtest of 2026-11-27, the quest lines stood nearer the view's edge than
+/// Where the hand-built lines start in the sharp font ([`sharp_layout`]; the game's font keeps
+/// [`TEXT_X`]): where the health piece's "HP" starts, so they start where it does and the
+/// objectives' boxes stand where its bracket's upright does [design: playtest of
+/// 2026-11-27, the quest lines stood nearer the view's edge than
 /// the health piece; observed: at [`TEXT_X`] the boxes' squares stood 18 units left of the
 /// upright and the letters level with it, on the playtest's screenshot].
 pub(crate) const LINE_X: f32 = crate::hud::MARGIN_X + crate::hud::HP_LABEL_X;
@@ -292,13 +293,25 @@ pub enum Piece {
     Box { completed: bool, rect: [f32; 4] },
 }
 
-/// The pieces of a line, from the view's top left corner.
+/// The pieces of a line, from the view's top left corner: the game's font's places, from
+/// [`TEXT_X`].
 pub fn layout(n: &QuestNotice, label_font: &Font, title_font: &Font) -> Vec<Piece> {
+    layout_from(n, label_font, title_font, TEXT_X)
+}
+
+/// The sharp font's places: from [`LINE_X`], where the health piece's "HP" starts (the game's
+/// font keeps [`layout`]'s).
+pub fn sharp_layout(n: &QuestNotice, label_font: &Font, title_font: &Font) -> Vec<Piece> {
+    layout_from(n, label_font, title_font, LINE_X)
+}
+
+/// [`layout`] with the lines starting at `x0`.
+fn layout_from(n: &QuestNotice, label_font: &Font, title_font: &Font, x0: f32) -> Vec<Piece> {
     let mut out = Vec::new();
     match n {
         QuestNotice::Added(name) | QuestNotice::Completed(name) | QuestNotice::Failed(name) | QuestNotice::Discovered(name) => {
             if let Some(line) = label_font.lines(label(n).unwrap_or_default(), None).into_iter().next() {
-                out.push(Piece::Text { set: Set { line, x: LINE_X, base: LABEL_BASE }, title: false, from: 0.0 });
+                out.push(Piece::Text { set: Set { line, x: x0, base: LABEL_BASE }, title: false, from: 0.0 });
             }
             // The name in capitals (the font has no small letters), set letter by letter
             // so that each can come at its own time.
@@ -306,7 +319,7 @@ pub fn layout(n: &QuestNotice, label_font: &Font, title_font: &Font) -> Vec<Piec
             let width = line.width.max(1.0);
             for p in &line.glyphs {
                 let one = Line { glyphs: vec![Placed { x: 0.0, ..*p }], width: title_font.bitmap_glyph(p).advance() };
-                out.push(Piece::Text { set: Set { line: one, x: LINE_X + TITLE_X + p.x, base: TITLE_BASE }, title: true, from: SWEEP * p.x / width });
+                out.push(Piece::Text { set: Set { line: one, x: x0 + TITLE_X + p.x, base: TITLE_BASE }, title: true, from: SWEEP * p.x / width });
             }
         }
         QuestNotice::Objectives(list) => {
@@ -314,9 +327,9 @@ pub fn layout(n: &QuestNotice, label_font: &Font, title_font: &Font) -> Vec<Piec
             let mut base = LIST_BASE;
             for o in list {
                 let [x, y, w, h] = BOX;
-                out.push(Piece::Box { completed: o.completed, rect: [LINE_X + x, base + y, w, h] });
+                out.push(Piece::Box { completed: o.completed, rect: [x0 + x, base + y, w, h] });
                 for line in label_font.lines(&objective_text(o), Some(WRAP)) {
-                    out.push(Piece::Text { set: Set { line, x: LINE_X, base }, title: false, from: 0.0 });
+                    out.push(Piece::Text { set: Set { line, x: x0, base }, title: false, from: 0.0 });
                     base += pitch;
                 }
             }
@@ -379,7 +392,8 @@ pub fn over_menus(on: bool, state: Option<crate::PlayState>, pipboy_up: bool, te
 
 fn spawn_area(commands: &mut Commands, n: &QuestNotice, kit: &mut Kit, data: Option<&GameData>, images: &mut Assets<Image>, bc: bool) {
     let clear = amber(255.0).with_alpha(0.0);
-    let pieces = layout(n, &kit.label.font, &kit.title.font);
+    // The game's font: upstream's places; the sharp letters start where "HP" does.
+    let pieces = if kit.label.vector.is_some() { sharp_layout(n, &kit.label.font, &kit.title.font) } else { layout(n, &kit.label.font, &kit.title.font) };
     let root = Node { position_type: PositionType::Absolute, left: Val::Px(0.0), top: Val::Px(0.0), ..default() };
     commands.spawn((AreaRoot, root, GlobalZIndex(AREA_Z))).with_children(|a| {
         for piece in &pieces {
@@ -571,7 +585,7 @@ mod tests {
         let (l, t) = fonts();
         let p = layout(&QuestNotice::Added("Come Fly With Me".into()), &l, &t);
         let Piece::Text { set, title: false, from } = &p[0] else { panic!("{p:?}") };
-        assert_eq!((set.line.glyphs.len(), set.x, set.base, *from), (8, LINE_X, LABEL_BASE, 0.0));
+        assert_eq!((set.line.glyphs.len(), set.x, set.base, *from), (8, TEXT_X, LABEL_BASE, 0.0));
         // One piece a letter, coming from left to right.
         assert_eq!(p.len(), 1 + 13);
         let letters: Vec<(u8, f32, f32)> = p[1..]
@@ -581,9 +595,9 @@ mod tests {
                 _ => panic!("{q:?}"),
             })
             .collect();
-        assert_eq!(letters[0], (b'C', LINE_X + TITLE_X, 0.0));
+        assert_eq!(letters[0], (b'C', TEXT_X + TITLE_X, 0.0));
         assert_eq!(letters[1].0, b'O');
-        assert_eq!((letters[12].0, letters[12].1), (b'E', LINE_X + TITLE_X + 15.0 * 22.0));
+        assert_eq!((letters[12].0, letters[12].1), (b'E', TEXT_X + TITLE_X + 15.0 * 22.0));
         assert!((letters[12].2 - SWEEP * 15.0 / 16.0).abs() < 1e-6);
     }
 
@@ -593,7 +607,7 @@ mod tests {
         let p = layout(&objectives(&[("Talk to Sunny Smiles in the Prospector Saloon.", true), ("Meet Sunny.", false)]), &l, &t);
         // "COMPLETED: " and the text, broken at the wrap width: 40 letters fit a line.
         let pitch = 36.0 + LEADING;
-        assert_eq!(p[0], Piece::Box { completed: true, rect: [LINE_X - 16.0, LIST_BASE - 21.0, 26.0, 26.0] });
+        assert_eq!(p[0], Piece::Box { completed: true, rect: [TEXT_X - 16.0, LIST_BASE - 21.0, 26.0, 26.0] });
         // Each line as its letters (spaces are not set) and the line it stands on.
         let texts: Vec<(String, f32)> = p
             .iter()
@@ -610,7 +624,28 @@ mod tests {
                 ("MeetSunny.".to_string(), LIST_BASE + 2.0 * pitch),
             ]
         );
-        assert_eq!(p[3], Piece::Box { completed: false, rect: [LINE_X - 16.0, LIST_BASE + 2.0 * pitch - 21.0, 26.0, 26.0] });
+        assert_eq!(p[3], Piece::Box { completed: false, rect: [TEXT_X - 16.0, LIST_BASE + 2.0 * pitch - 21.0, 26.0, 26.0] });
+    }
+
+    /// The sharp letters start where the health piece's "HP" does: the same pieces as the
+    /// game font's, moved across by [`LINE_X`] - [`TEXT_X`].
+    #[test]
+    fn the_sharp_lines_start_where_hp_does() {
+        let (l, t) = fonts();
+        assert_eq!(LINE_X, 63.0);
+        for n in [QuestNotice::Added("Come Fly With Me".into()), objectives(&[("Meet Sunny.", false)])] {
+            let moved: Vec<Piece> = layout(&n, &l, &t)
+                .into_iter()
+                .map(|p| match p {
+                    Piece::Text { mut set, title, from } => {
+                        set.x += LINE_X - TEXT_X;
+                        Piece::Text { set, title, from }
+                    }
+                    Piece::Box { completed, rect: [x, y, w, h] } => Piece::Box { completed, rect: [x + LINE_X - TEXT_X, y, w, h] },
+                })
+                .collect();
+            assert_eq!(sharp_layout(&n, &l, &t), moved);
+        }
     }
 
     #[test]

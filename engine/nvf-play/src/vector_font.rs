@@ -51,7 +51,7 @@ pub fn ensure_font(fonts: &mut Assets<bevy::text::Font>) -> Handle<bevy::text::F
 /// used as part of the world should be left out. Only menus/hud/minigames"]: the screens
 /// drawn over the view take their faces through [`screen_face`] (via
 /// `crate::interface::screen_face`), which gives the sharp face of the game's font while the
-/// Menu Font row says Sharp (or the language needs it, `crate::pause::MenuFont::drawn_sharp`).
+/// Menu Font row says Sharp (the row alone, [`follow_menu_font`]).
 /// The Pip-Boy's pages and the terminals keep calling `crate::interface::face`: their letters
 /// are on a screen in the world. [`follow_menu_font`] keeps this flag and [`letters`] up to
 /// date, so a screen that keeps its faces makes them again when the row changes.
@@ -77,15 +77,24 @@ pub fn set_sharp(on: bool) {
     }
 }
 
-/// Follow the Menu Font row (and the language, `crate::pause::MenuFont::drawn_sharp`) each
-/// frame, the font's asset put in place before the first sharp face is drawn.
+/// Follow the Menu Font row each frame, the font's asset put in place before the first sharp
+/// face is drawn. The row alone: a language the game's font has no letters for turns only
+/// the places upstream drew sharp for it sharp (the main and pause menus and Quick Loot's
+/// letters, which ask `crate::pause::MenuFont::drawn_sharp` themselves); the HUD, the other
+/// menus and the minigames keep the game's font at Original, as upstream draws them
+/// [design: owner 2026-11-29, "vanilla and clean should stay separate"].
 pub fn follow_menu_font(menu_font: Option<Res<crate::pause::MenuFont>>, fonts: Option<ResMut<Assets<bevy::text::Font>>>) {
-    let on = menu_font.as_deref().is_some_and(crate::pause::MenuFont::drawn_sharp) && metrics().is_some();
+    let on = menu_font.as_deref().is_some_and(row_sharp) && metrics().is_some();
     if on {
         let Some(mut fonts) = fonts else { return };
         ensure_font(&mut fonts);
     }
     set_sharp(on);
+}
+
+/// Whether the Menu Font row says Sharp ([`follow_menu_font`]: not the language's fallback).
+fn row_sharp(menu_font: &crate::pause::MenuFont) -> bool {
+    menu_font.sharp
 }
 
 /// A text in Bevy's own font (NVForever's pieces with no game font: the sneak gauges' labels,
@@ -806,6 +815,14 @@ mod tests {
         app.update();
         let want = if sharp() { FONT_HANDLE } else { Handle::default() };
         assert_eq!(app.world().get::<TextFont>(text).unwrap().font, FontSource::Handle(want));
+    }
+
+    /// The HUD, the other menus and the minigames follow the row alone: a language the game's
+    /// font lacks turns only upstream's own sharp places sharp (`MenuFont::drawn_sharp`).
+    #[test]
+    fn the_screens_follow_the_row_not_the_languages_fallback() {
+        assert!(!row_sharp(&crate::pause::MenuFont { sharp: false }));
+        assert!(row_sharp(&crate::pause::MenuFont { sharp: true }));
     }
 
     #[test]

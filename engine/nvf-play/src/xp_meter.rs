@@ -48,8 +48,12 @@ const POINTER_PATH: &str = "textures\\interface\\hud\\glow_xp_bar_pointer.dds";
 const POINTER_X: (f32, f32) = (55.0, 270.0);
 /// `XPLastLevel` ends at x 70 (right-justified), `XPNextLevel` starts at 315, both in the
 /// menus' default font 1; `XPAmount` ends at 315 in font 8, `XPLabel` ("XP") at 350 in
-/// font 7, `XPLevelUp` ("LEVEL UP") at 360 in font 8. The texts are placed by their ink
-/// (below), at these places as the game's fonts ink them.
+/// font 7, `XPLevelUp` ("LEVEL UP") at 360 in font 8. The game's fonts set the texts at
+/// these places ([`set_out_original`]); the sharp one by their ink (below, [`set_out`]), at
+/// these places as the game's fonts ink them.
+const LAST_LEVEL_END: f32 = 70.0;
+const NEXT_LEVEL_X: f32 = 315.0;
+const AMOUNT_END: f32 = 315.0;
 const LABEL_END: f32 = 350.0;
 const LEVEL_UP_END: f32 = 360.0;
 const LEVEL_FONT: &str = "textures\\fonts\\glow_monofonto_large.fnt";
@@ -553,9 +557,51 @@ enum In {
     Amount = 2,
 }
 
-/// The texts set out in the meter, each with its face (`fonts` in [`In`]'s order): the last
-/// and the next level over the bar's ends, the amount and "XP" under its right end; or
-/// "LEVEL UP" alone in the amount's face (`third`).
+/// Where the amount, or "LEVEL UP" in its place, ends and the line it stands on.
+fn third_line(level_up: bool) -> (f32, f32) {
+    if level_up {
+        (LEVEL_UP_END, LEVEL_UP_BASE)
+    } else {
+        (AMOUNT_END, AMOUNT_BASE)
+    }
+}
+
+/// The texts as the game's fonts set them, at the file's places (upstream's): the last level
+/// ending at [`LAST_LEVEL_END`], the next from [`NEXT_LEVEL_X`], the amount (or "LEVEL UP"
+/// alone) and "XP" ending at theirs ([`third_line`], [`LABEL_END`]); in [`set_out`]'s order.
+fn set_out_original(fonts: [&Font; 3], (last, next, third): (&str, &str, &str)) -> Vec<(In, Set)> {
+    let [level, label, amount] = fonts;
+    let line = |f: &Font, t: &str| f.lines(t, None).into_iter().next();
+    let mut out = Vec::new();
+    if let Some(l) = line(level, last).filter(|_| third != LEVEL_UP_WORD) {
+        let x = LAST_LEVEL_END - l.width;
+        out.push((In::Level, Set { line: l, x, base: LEVEL_BASE }));
+    }
+    if let Some(l) = line(level, next).filter(|_| third != LEVEL_UP_WORD) {
+        out.push((In::Level, Set { line: l, x: NEXT_LEVEL_X, base: LEVEL_BASE }));
+    }
+    if third == LEVEL_UP_WORD {
+        if let Some(l) = line(amount, third) {
+            let (end, base) = third_line(true);
+            out.push((In::Amount, Set { x: end - l.width, line: l, base }));
+        }
+    } else {
+        if let Some(l) = line(amount, third) {
+            let (end, base) = third_line(false);
+            out.push((In::Amount, Set { x: end - l.width, line: l, base }));
+        }
+        if let Some(l) = line(label, XP_WORD) {
+            let x = LABEL_END - l.width;
+            out.push((In::Label, Set { line: l, x, base: LABEL_BASE }));
+        }
+    }
+    out
+}
+
+/// The texts set out in the meter in the sharp font, each with its face (`fonts` in [`In`]'s
+/// order): the last and the next level over the bar's ends, the amount and "XP" under its
+/// right end; or "LEVEL UP" alone in the amount's face (`third`). Placed by their ink, so
+/// they stand where the game's fonts' letters do ([`set_out_original`] for those).
 fn set_out(fonts: [(&Font, &Ink); 3], (last, next, third): (&str, &str, &str)) -> Vec<(In, Set)> {
     let line = |w: In, t: &str| fonts[w as usize].0.lines(t, None).into_iter().next();
     let [(level_font, level_ink), (label_font, label_ink), (amount_font, amount_ink)] = fonts;
@@ -651,8 +697,13 @@ fn draw(
     if *shown_texts != now {
         if let (Ok(e), Some((last, next, third))) = (texts.single(), &now) {
             commands.entity(e).despawn_related::<Children>().with_children(|p| {
-                let fonts = kit.faces.each_ref().map(|(f, i)| (&f.font, i));
-                for (w, set) in set_out(fonts, (last, next, third)) {
+                // The game's fonts at upstream's places; the sharp one by its ink.
+                let sets = if kit.faces[0].0.vector.is_some() {
+                    set_out(kit.faces.each_ref().map(|(f, i)| (&f.font, i)), (last, next, third))
+                } else {
+                    set_out_original(kit.faces.each_ref().map(|(f, _)| &f.font), (last, next, third))
+                };
+                for (w, set) in sets {
                     set_text(p, &kit.faces[w as usize].0, &set, Vec2::ZERO, colour, Faded);
                 }
             });
@@ -778,9 +829,34 @@ mod tests {
     }
 
     /// T12e: "LEVEL UP" stands 16 above the amount's line (the original's 12 pixels higher
-    /// at 720 lines), alone, its ink ending at its own place.
+    /// at 720 lines), ending at its own x.
     #[test]
     fn level_up_stands_above_the_amounts_line() {
+        assert_eq!(third_line(false), (AMOUNT_END, AMOUNT_BASE));
+        assert_eq!(third_line(true), (LEVEL_UP_END, AMOUNT_BASE - 16.0));
+    }
+
+    /// The game's fonts set the texts at the file's places, as upstream: the levels off the
+    /// bar's ends, the amount and "XP" ending at theirs; "LEVEL UP" alone.
+    #[test]
+    fn the_game_fonts_set_the_texts_at_the_files_places() {
+        let (fonts, _) = inked();
+        let fonts = [&fonts[0], &fonts[1], &fonts[2]];
+        let out = set_out_original(fonts, ("9", "10", "+10"));
+        let [(In::Level, l), (In::Level, n), (In::Amount, a), (In::Label, xp)] = &out[..] else { panic!("{out:?}") };
+        assert_eq!((l.x + l.line.width, l.base), (LAST_LEVEL_END, LEVEL_BASE));
+        assert_eq!((n.x, n.base), (NEXT_LEVEL_X, LEVEL_BASE));
+        assert_eq!((a.x + a.line.width, a.base), (AMOUNT_END, AMOUNT_BASE));
+        assert_eq!((xp.x + xp.line.width, xp.base), (LABEL_END, LABEL_BASE));
+        let out = set_out_original(fonts, ("9", "10", LEVEL_UP_WORD));
+        let [(In::Amount, s)] = &out[..] else { panic!("{out:?}") };
+        assert_eq!((s.x + s.line.width, s.base), (LEVEL_UP_END, LEVEL_UP_BASE));
+    }
+
+    /// In the sharp font "LEVEL UP" stands alone over the amount's line, its ink ending at
+    /// its own place.
+    #[test]
+    fn the_sharp_level_up_ends_by_its_ink() {
         let (fonts, inks) = inked();
         let fonts = [(&fonts[0], &inks[0]), (&fonts[1], &inks[1]), (&fonts[2], &inks[2])];
         let out = set_out(fonts, ("1", "2", LEVEL_UP_WORD));

@@ -1056,12 +1056,13 @@ struct ConditionRow;
 struct AmmoText;
 
 /// A fixed label of the HUD ("HP", "AP"): where it is drawn, so [`relabel`] can draw it again:
-/// from `x`, or ending at `end`; in the sharp font's bold when `bold`.
+/// from `x`, or starting where `end.1` would start ending at `end.0` (the label itself, or
+/// "ARM" where "CND" starts, as [`Places`] puts it); in the sharp font's bold when `bold`.
 #[derive(Component, Clone, Copy)]
 struct HudLabel {
     text: &'static str,
     x: f32,
-    end: Option<f32>,
+    end: Option<(f32, &'static str)>,
     base: f32,
     bold: bool,
 }
@@ -1071,13 +1072,19 @@ impl HudLabel {
         HudLabel { text, x, end: None, base, bold: false }
     }
 
+    /// Its start in `font` (the face it is drawn in): measured in that font, so it keeps its
+    /// place whichever letters the HUD was spawned in [observed: the CND and ARM labels stood
+    /// off their place after the row went from Sharp to Original, measured in the sharp font].
+    fn start(&self, font: &Font) -> f32 {
+        self.end.map_or(self.x, |(end, measured)| end - font.width(measured))
+    }
+
     /// Draw it in `face` (its bold while sharp and `bold`) [design: owner's test of
     /// 2026-11-27, "make HP and AP bold"].
     fn draw(&self, p: &mut ChildSpawnerCommands, face: &Face, color: Color) {
         let face = if self.bold { bold_face(face) } else { face.clone() };
         if let Some(line) = face.font.lines(self.text, None).into_iter().next() {
-            let x = self.end.map_or(self.x, |end| end - line.width);
-            set_line(p, &face, &line, x, self.base, color);
+            set_line(p, &face, &line, self.start(&face.font), self.base, color);
         }
     }
 }
@@ -1246,9 +1253,11 @@ fn spawn_hud(commands: &mut Commands, art: &mut Art, images: &mut Assets<Image>,
             spawn_bracket(p, &art.right_bracket, RIGHT_BRACKET_X, &[RIGHT_UPRIGHT, DIVIDER], color, Decoration::RightBracket);
             let vector = VectorRow { bracket: Decoration::RightBracket, picture_x: RIGHT_BRACKET_X, row_x: places.ap_meter, lift: 0.0 };
             spawn_row(p, Bar::ActionPoints, places.ap_meter, places.meter_y, METER_WIDTH, PIPS, amber(METER_BRIGHTNESS), vector);
-            label(p, HudLabel { end: Some(AP_LABEL_END), bold: true, ..HudLabel::at(AP, places.ap_label, UPPER_BASE) });
+            label(p, HudLabel { end: Some((AP_LABEL_END, AP)), bold: true, ..HudLabel::at(AP, places.ap_label, UPPER_BASE) });
             p.spawn((ConditionRow, at(0.0, 0.0, DIVIDER, AP_PANEL.y), Visibility::Inherited)).with_children(|row| {
-                label(row, HudLabel::at(CND, places.cnd_label, LOWER_BASE));
+                // Ending at its place, so it keeps it when the letters change ([`relabel`]):
+                // `Places::cnd_label` is measured in the font the HUD was spawned in.
+                label(row, HudLabel { end: Some((places.cnd_x - CND_LABEL_GAP, CND)), ..HudLabel::at(CND, places.cnd_label, LOWER_BASE) });
                 row.spawn((at(places.cnd_x, places.cnd_y, CND_BAR.x, CND_BAR.y), BackgroundColor(amber(GROUND_BRIGHTNESS)), OriginalOnly));
                 let fill = row.spawn((ConditionBar, at(places.cnd_x, places.cnd_y, CND_FILL_WIDTH, CND_BAR.y), BackgroundColor(amber(CONDITION_BRIGHTNESS)), OriginalOnly)).id();
                 sharp_bar(row, &places, fill);
@@ -1270,7 +1279,7 @@ fn spawn_hud(commands: &mut Commands, art: &mut Art, images: &mut Assets<Image>,
                 }
             });
             p.spawn((ArmorRow, at(0.0, ARMOR_DROP, DIVIDER, AP_PANEL.y), Visibility::Hidden)).with_children(|row| {
-                label(row, HudLabel::at(ARM, places.cnd_label, LOWER_BASE));
+                label(row, HudLabel { end: Some((places.cnd_x - CND_LABEL_GAP, CND)), ..HudLabel::at(ARM, places.cnd_label, LOWER_BASE) });
                 row.spawn((at(places.cnd_x, places.cnd_y, CND_BAR.x, CND_BAR.y), BackgroundColor(amber(GROUND_BRIGHTNESS)), OriginalOnly));
                 let fill = row.spawn((ArmorBar, at(places.cnd_x, places.cnd_y, CND_FILL_WIDTH, CND_BAR.y), BackgroundColor(amber(CONDITION_BRIGHTNESS)), OriginalOnly)).id();
                 sharp_bar(row, &places, fill);
@@ -2008,6 +2017,27 @@ mod tests {
     /// Letters 15 apart, as the HUD's font sets them.
     fn font() -> Font {
         plain_font(36.0, 15.0)
+    }
+
+    /// The labels drawn again in other letters ([`relabel`]) start where upstream's
+    /// [`Places`] put them in those letters, whatever font the HUD was spawned in: "AP" and
+    /// "CND" end at their places, "ARM" starts where "CND" does.
+    #[test]
+    fn the_labels_keep_their_places_when_the_letters_change() {
+        let spawned_in = Places::new(&plain_font(36.0, 21.0));
+        let labels = [
+            (HudLabel::at(HP, spawned_in.hp_label, UPPER_BASE), HP),
+            (HudLabel { end: Some((AP_LABEL_END, AP)), ..HudLabel::at(AP, spawned_in.ap_label, UPPER_BASE) }, AP),
+            (HudLabel { end: Some((spawned_in.cnd_x - CND_LABEL_GAP, CND)), ..HudLabel::at(CND, spawned_in.cnd_label, LOWER_BASE) }, CND),
+            (HudLabel { end: Some((spawned_in.cnd_x - CND_LABEL_GAP, CND)), ..HudLabel::at(ARM, spawned_in.cnd_label, LOWER_BASE) }, ARM),
+        ];
+        for drawn_in in [font(), plain_font(36.0, 21.0), plain_font(52.0, 9.0)] {
+            let upstream = Places::new(&drawn_in);
+            let want = [upstream.hp_label, upstream.ap_label, upstream.cnd_label, upstream.cnd_label];
+            for ((label, text), x) in labels.iter().zip(want) {
+                assert_eq!(label.start(&drawn_in), x, "{text}");
+            }
+        }
     }
 
     #[test]

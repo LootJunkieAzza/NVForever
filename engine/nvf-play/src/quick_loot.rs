@@ -924,8 +924,9 @@ struct Kit {
 
 /// What the drawing shows: the words, whether in the sharp font, the room to the HUD's right
 /// edge (whole units), the scale and the backing's darkness (percent), the view's height
-/// (physical pixels) and the words' language (`fnv_util::words::generation`).
-type Drawn = Option<(Spec, bool, i32, i32, i32, u32, u32, u32)>;
+/// (physical pixels), the words' language (`fnv_util::words::generation`), the CJK font's
+/// revision and whether the frame is in vector (`crate::vector_menu::on`).
+type Drawn = Option<(Spec, bool, i32, i32, i32, u32, u32, u32, bool)>;
 
 fn colour(ink: Ink, crime: bool) -> Color {
     let row = |full: bool| {
@@ -955,10 +956,10 @@ pub fn frame_drawing(laid: &Laid) -> crate::vector_menu::Drawing {
         .fold(crate::vector_menu::Drawing::new(laid.size.x, laid.box_h), |d, b| d.block(b.rect.min.x, b.rect.min.y, b.rect.max.x, b.rect.max.y))
 }
 
-fn spawn_panel(p: &mut ChildSpawnerCommands, laid: &Laid, faces: &Fonts, crime: bool, sharp: bool, images: &mut Assets<Image>) {
+fn spawn_panel(p: &mut ChildSpawnerCommands, laid: &Laid, faces: &Fonts, crime: bool, vector_frame: bool, images: &mut Assets<Image>) {
     let mut framed = false;
     for b in &laid.bars {
-        if sharp && b.ink == Ink::Frame {
+        if vector_frame && b.ink == Ink::Frame {
             // The frame's lines with the letters' dark glow, over the backing, under the rest.
             if !framed {
                 crate::vector_menu::spawn(p, &frame_drawing(laid), 0.0, 0.0, colour(Ink::Frame, crime), images);
@@ -1017,6 +1018,9 @@ fn draw(
     };
     let mut menu_font = menu_font;
     let sharp = menu_font.as_deref().is_some_and(crate::pause::MenuFont::drawn_sharp);
+    // The frame in vector only while the row says Sharp (`crate::vector_menu::on`): the
+    // letters follow the language too, as upstream's, the frame upstream's plain bars.
+    let vector_frame = crate::vector_menu::on();
     let key = |c: Control| bindings.as_deref().map_or_else(|| "?)".into(), |b| b.prompt(c));
     let spec = Spec::of(s, Columns::chosen(s.kind == Kind::Pocket), key);
     // The room from the list's left to the HUD's right edge, in the list's units at `size`
@@ -1031,7 +1035,7 @@ fn draw(
     // height at the list's scale).
     let tall = window.single().map_or(0, |w| w.physical_height());
     let px_at = |size: f32| if tall > 0 { 960.0 / (tall as f32 * size.max(0.1)) } else { 0.0 };
-    let now = Some((spec, sharp, max_w.round() as i32, (size * 100.0).round() as i32, (backing() * 100.0).round() as i32, tall, fnv_util::words::generation(), crate::cjk_font::revision()));
+    let now = Some((spec, sharp, max_w.round() as i32, (size * 100.0).round() as i32, (backing() * 100.0).round() as i32, tall, fnv_util::words::generation(), crate::cjk_font::revision(), vector_frame));
     if *drawn == now {
         return;
     }
@@ -1080,7 +1084,7 @@ fn draw(
         commands.entity(e).despawn_related::<Children>();
         let crime = spec.crime;
         let (laid, faces) = (laid.clone(), faces.clone());
-        commands.entity(e).with_children(|p| spawn_panel(p, &laid, &faces, crime, sharp, &mut images));
+        commands.entity(e).with_children(|p| spawn_panel(p, &laid, &faces, crime, vector_frame, &mut images));
     }
     *drawn = now;
 }

@@ -237,12 +237,16 @@ fn stand_in(cell: &mut ChildSpawnerCommands, kit: &Kit, s: &str, x: f32, base: f
 }
 
 /// The bracket on the panel's outer side: a line down its whole height, turning in at the
-/// top and the bottom.
+/// top and the bottom. Its line is a whole number of pixels (`nvf_play::interface::line`):
+/// at the panel's 0.6 of the HUD's size [`BRACKET_LINE`] is 1.35 pixels at 1080 lines, and a
+/// node that thin came out 1 or 2 pixels by where it stood [design: the scaling review of
+/// 2026-11-29].
 fn bracket(panel: &mut ChildSpawnerCommands) {
     let color = BackgroundColor(amber(BRACKET));
     let edge = |n: Node| Node { right: Val::Px(0.0), ..n };
-    let down = Node { position_type: PositionType::Absolute, top: Val::Px(0.0), bottom: Val::Px(0.0), width: u(BRACKET_LINE), ..default() };
-    let arm = Node { position_type: PositionType::Absolute, width: u(BRACKET_ARM), height: u(BRACKET_LINE), ..default() };
+    let thick = nvf_play::interface::line(BRACKET_LINE);
+    let down = Node { position_type: PositionType::Absolute, top: Val::Px(0.0), bottom: Val::Px(0.0), width: thick, ..default() };
+    let arm = Node { position_type: PositionType::Absolute, width: u(BRACKET_ARM), height: thick, ..default() };
     panel.spawn((edge(down), color));
     panel.spawn((edge(Node { top: Val::Px(0.0), ..arm.clone() }), color));
     panel.spawn((edge(Node { bottom: Val::Px(0.0), ..arm }), color));

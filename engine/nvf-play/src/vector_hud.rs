@@ -1156,8 +1156,14 @@ pub const BREATH_MARGIN: f32 = 5.5 / GRID;
 fn breath_tick(p: Pen, n: u8) -> Shape {
     let size = Vec2::splat(64.0 + 2.0 * BREATH_MARGIN);
     let (w, h) = pixels(&Shape::new(size, Vec::new()), p.s);
-    let c = Vec2::new(w as f32, h as f32) / 2.0;
-    let (out, long, half) = (p.len(33.0) + 0.5, p.len(9.0), p.t / 2.0);
+    // The middle where a line `t` thick centred on it has its edges on whole pixels: the
+    // box's middle for an odd width and an odd line (4K 50%, 83 pixels and 3), else the
+    // nearest such place, half a pixel off (1440 lines at 50%: 55 pixels, a 2-pixel line,
+    // the middle on a pixel's edge) [design: the vector HUD's scaling review of 2026-11-29,
+    // the ticks straddled pixels]. The ticks' outer ends then stand on whole pixels too.
+    let on_pixels = |n: usize| ((n as f32 - p.t) / 2.0).floor() + p.t / 2.0;
+    let c = Vec2::new(on_pixels(w), on_pixels(h));
+    let (out, long, half) = (p.len(33.0) + c.y.fract(), p.len(9.0), p.t / 2.0);
     let (sin, cos) = (22.5 * f32::from(n)).to_radians().sin_cos();
     let turn = |x: f32, y: f32| (c.x + x * cos - y * sin, c.y + x * sin + y * cos);
     let tick = [turn(-half, -out), turn(half, -out), turn(half, long - out), turn(-half, long - out)];
@@ -1254,7 +1260,33 @@ impl VectorPictures {
             self.made.clear();
             self.scale = scale;
         }
-        self.made.entry(kind).or_insert_with(|| images.add(image(&kind.shape_at(scale), scale))).clone()
+        self.made.entry(kind).or_insert_with(|| images.add(decoration_image(kind, scale))).clone()
+    }
+}
+
+/// `kind`'s picture at `scale`, sampled texel for pixel; the grenade indicator's linearly,
+/// as its mark turns to point at the grenade and a turned picture sampled nearest has
+/// jagged edges [design: the vector HUD's scaling review of 2026-11-29].
+fn decoration_image(kind: Decoration, scale: f32) -> Image {
+    let mut picture = image(&kind.shape_at(scale), scale);
+    if kind == Decoration::Grenade {
+        picture.sampler = ImageSampler::linear();
+    }
+    picture
+}
+
+/// The view a [`Decor`] is drawn for: the HUD's pixels a unit ([`hud_scale`]), the view's
+/// height in physical pixels and the physical pixels to a logical one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DecorView {
+    pub scale: f32,
+    pub height: f32,
+    pub scale_factor: f32,
+}
+
+impl DecorView {
+    fn key(self) -> [u32; 3] {
+        [self.scale.to_bits(), self.height.to_bits(), self.scale_factor.to_bits()]
     }
 }
 
@@ -1264,43 +1296,77 @@ impl VectorPictures {
 pub struct Decor {
     kind: Decoration,
     original: Option<(Handle<Image>, Option<Rect>)>,
-    /// Drawn for (sharp, the scale's bits).
-    drawn: Option<(bool, u32)>,
+    /// The node's width and height as spawned: put back while Original.
+    size: Option<(Val, Val)>,
+    /// Drawn for (sharp, the view's [`DecorView::key`]).
+    drawn: Option<(bool, [u32; 3])>,
 }
 
 impl Decor {
     pub fn new(kind: Decoration) -> Decor {
-        Decor { kind, original: None, drawn: None }
+        Decor { kind, original: None, size: None, drawn: None }
     }
 }
 
 /// Swap each [`Decor`]'s picture for its shape while Sharp (drawn for the view's size), back
 /// to the game's picture while Original; only when the switch or the size changed, or the
 /// node is new.
-pub fn follow_decor(windows: Query<&Window, With<PrimaryWindow>>, mut decors: Query<(&mut Decor, &mut ImageNode)>, mut pictures: ResMut<VectorPictures>, mut images: ResMut<Assets<Image>>) {
+pub fn follow_decor(windows: Query<&Window, With<PrimaryWindow>>, mut decors: Query<(&mut Decor, &mut ImageNode, &mut Node)>, mut pictures: ResMut<VectorPictures>, mut images: ResMut<Assets<Image>>) {
     let Ok(window) = windows.single() else { return };
-    let scale = hud_scale(window.physical_height() as f32);
+    let height = window.physical_height() as f32;
+    let view = DecorView { scale: hud_scale(height), height, scale_factor: window.scale_factor() };
     let sharp = crate::vector_font::sharp();
-    let key = (sharp, scale.to_bits());
-    for (mut decor, mut node) in &mut decors {
+    let key = (sharp, view.key());
+    for (mut decor, mut picture, mut node) in &mut decors {
         if decor.drawn != Some(key) {
-            swap(&mut decor, &mut node, sharp, scale, &mut pictures, &mut images);
+            swap(&mut decor, &mut picture, &mut node, sharp, view, &mut pictures, &mut images);
         }
     }
 }
 
-/// [`follow_decor`] for one node: the shape at `scale` when `sharp`, else the game's
-/// picture.
-fn swap(decor: &mut Decor, node: &mut ImageNode, sharp: bool, scale: f32, pictures: &mut VectorPictures, images: &mut Assets<Image>) {
-    let original = decor.original.get_or_insert_with(|| (node.image.clone(), node.rect)).clone();
+/// [`follow_decor`] for one node: the shape for `view` when `sharp`, its node as many whole
+/// pixels as the shape's picture ([`whole_pixel_size`]); else the game's picture and the
+/// node's size as spawned, exactly.
+fn swap(decor: &mut Decor, picture: &mut ImageNode, node: &mut Node, sharp: bool, view: DecorView, pictures: &mut VectorPictures, images: &mut Assets<Image>) {
+    let original = decor.original.get_or_insert_with(|| (picture.image.clone(), picture.rect)).clone();
+    let size = *decor.size.get_or_insert((node.width, node.height));
     if sharp {
-        node.image = pictures.get(decor.kind, scale, images);
-        node.rect = None;
+        picture.image = pictures.get(decor.kind, view.scale, images);
+        picture.rect = None;
+        let texels = images.get(&picture.image).map(|i| i.size());
+        if let Some((w, h)) = texels.and_then(|t| whole_pixel_size(size, t, view)) {
+            node.width = w;
+            node.height = h;
+        }
     } else {
-        node.image = original.0;
-        node.rect = original.1;
+        picture.image = original.0;
+        picture.rect = original.1;
+        if (node.width, node.height) != size {
+            node.width = size.0;
+            node.height = size.1;
+        }
     }
-    decor.drawn = Some((sharp, scale.to_bits()));
+    decor.drawn = Some((sharp, view.key()));
+}
+
+/// **A picture node in whole pixels** while Sharp: `spawned` (the node's size in view
+/// heights, `crate::interface::u`) as the `texels` of its shape's picture, in logical pixels,
+/// when the two are the same box (within a pixel each way). taffy rounds a node's size from
+/// its unrounded running position, so a node 42.75 pixels wide comes out 42 or 43 by where
+/// it stands, while its picture is drawn round(42.75) = 43 texels sampled nearest: a column
+/// dropped or doubled, shimmering as a compass mark moves [observed: the compass marks at
+/// 4K 50%, 38 units = 42.75 pixels; design: the vector HUD's scaling review of 2026-11-29].
+/// A node of a whole number of pixels is that many wherever it stands. The node keeps its
+/// place (its left and top); `None` for a node not sized in view heights or not the
+/// picture's box.
+pub fn whole_pixel_size(spawned: (Val, Val), texels: UVec2, view: DecorView) -> Option<(Val, Val)> {
+    let px = |v: Val| match v {
+        Val::Vh(h) => Some(h / 100.0 * view.height),
+        _ => None,
+    };
+    let (w, h) = (px(spawned.0)?, px(spawned.1)?);
+    let (tw, th) = (texels.x as f32, texels.y as f32);
+    ((w - tw).abs() <= 1.0 && (h - th).abs() <= 1.0 && view.scale_factor > 0.0).then(|| (Val::Px(tw / view.scale_factor), Val::Px(th / view.scale_factor)))
 }
 
 /// A node drawn only while Sharp (a shape with no picture to swap: the condition bar's) or
@@ -1714,18 +1780,127 @@ mod tests {
         let rect = Some(Rect::new(0.0, 0.5, 1.0, 1.0));
         let mut decor = Decor::new(Decoration::LeftBracket);
         let mut node = ImageNode { rect, ..ImageNode::new(original.clone()) };
-        let scale = 0.75;
-        swap(&mut decor, &mut node, false, scale, &mut pictures, &mut images);
+        // 512 x 256 units at 720 lines and 100%, a logical pixel two physical ones.
+        let view = DecorView { scale: 0.75, height: 720.0, scale_factor: 2.0 };
+        let spawned = Node { width: Val::Vh(512.0 / 9.6), height: Val::Vh(256.0 / 9.6), ..default() };
+        let mut box_ = spawned.clone();
+        swap(&mut decor, &mut node, &mut box_, false, view, &mut pictures, &mut images);
         assert_eq!(node.image, original, "Original: the picture");
-        swap(&mut decor, &mut node, true, scale, &mut pictures, &mut images);
+        assert_eq!((box_.width, box_.height), (spawned.width, spawned.height), "Original: the node as spawned");
+        swap(&mut decor, &mut node, &mut box_, true, view, &mut pictures, &mut images);
         assert_ne!(node.image, original, "Sharp: the shape");
         assert_eq!(node.rect, None);
         let image = images.get(&node.image).unwrap();
         assert_eq!((image.width(), image.height()), (384, 192), "512 x 256 units at 720 lines");
-        let again = pictures.get(Decoration::LeftBracket, scale, &mut images);
+        assert_eq!((box_.width, box_.height), (Val::Px(192.0), Val::Px(96.0)), "Sharp: the node the picture's pixels");
+        let again = pictures.get(Decoration::LeftBracket, view.scale, &mut images);
         assert_eq!(again, node.image);
-        swap(&mut decor, &mut node, false, scale, &mut pictures, &mut images);
+        swap(&mut decor, &mut node, &mut box_, false, view, &mut pictures, &mut images);
         assert_eq!((node.image.clone(), node.rect), (original, rect), "Original again: the picture and its part");
+        assert_eq!((box_.width, box_.height), (spawned.width, spawned.height), "Original again: the node's size exactly");
+        // The grenade's picture turns with its mark: sampled linearly, the others nearest.
+        let grenade = pictures.get(Decoration::Grenade, view.scale, &mut images);
+        assert_eq!(images.get(&grenade).unwrap().sampler, ImageSampler::linear());
+        assert_eq!(images.get(&again).unwrap().sampler, ImageSampler::nearest());
+    }
+
+    #[test]
+    fn a_picture_node_is_its_pictures_whole_pixels() {
+        // A compass mark at 4K 50%: 38 units are 42.75 pixels, its picture 43 texels.
+        let view = DecorView { scale: hud_scale_at(2160.0, 0.5), height: 2160.0, scale_factor: 1.5 };
+        let units = |u: f32| Val::Vh(u * 0.5 / 9.6);
+        let shape = Decoration::QuestMark.shape_at(view.scale);
+        let (w, h) = pixels(&shape, view.scale);
+        assert_eq!((w, h), (43, 43));
+        let got = whole_pixel_size((units(38.0), units(38.0)), UVec2::new(43, 43), view);
+        assert_eq!(got, Some((Val::Px(43.0 / 1.5), Val::Px(43.0 / 1.5))));
+        // Not the picture's box, or not in view heights: left as it is.
+        assert_eq!(whole_pixel_size((units(60.0), units(38.0)), UVec2::new(43, 43), view), None);
+        assert_eq!(whole_pixel_size((Val::Px(10.0), units(38.0)), UVec2::new(43, 43), view), None);
+        // Every shape's box is its node's as the pieces spawn them (`crate::hud`'s brackets,
+        // `crate::compass`'s marks, `crate::reticle`'s crosshairs and bars …), so each node
+        // takes its picture's pixels.
+        let condition = Vec2::new(60.0, 20.0) + 2.0 * CONDITION_MARGIN;
+        let boxes = [
+            (Decoration::LeftBracket, Vec2::new(512.0, 256.0)),
+            (Decoration::RightBracket, Vec2::new(512.0, 256.0)),
+            (Decoration::EnemyBracket, Vec2::new(500.0, 64.0)),
+            (Decoration::ConditionGround, condition),
+            (Decoration::ConditionFill, condition),
+            (Decoration::XpBracket, Vec2::new(512.0, 256.0)),
+            (Decoration::XpPointer, Vec2::splat(64.0)),
+            (Decoration::RadiationBracket, Vec2::new(512.0, 128.0)),
+            (Decoration::RadiationPointer, Vec2::new(46.0, 24.0)),
+            (Decoration::ActorTick, Vec2::splat(32.0)),
+            (Decoration::QuestMark, Vec2::splat(38.0)),
+            (Decoration::DoorMark, Vec2::splat(38.0)),
+            (Decoration::CrossLeft, Vec2::new(32.0, 64.0)),
+            (Decoration::CrossFilled, Vec2::splat(64.0)),
+            (Decoration::GunTop, Vec2::new(8.0, 32.0)),
+            (Decoration::GunLeft, Vec2::new(32.0, 8.0)),
+            (Decoration::PromptDivider, Vec2::new(512.0, 128.0)),
+            (Decoration::MessageBracket, Vec2::new(470.0, 192.0)),
+            (Decoration::QuestBoxOpen, Vec2::splat(26.0)),
+            (Decoration::Grenade, GRENADE_BOX),
+            (Decoration::BreathTick(1), Vec2::splat(64.0 + 2.0 * BREATH_MARGIN)),
+        ];
+        for scale in [hud_scale_at(1080.0, 0.5), hud_scale_at(1440.0, 0.5), view.scale, hud_scale_at(2160.0, 1.0)] {
+            for (d, size) in boxes {
+                assert!((d.shape_at(scale).size - size).abs().max_element() < 1e-3, "{d:?} at {scale}");
+            }
+        }
+    }
+
+    /// [`hud_scale`] at a HUD scale given, not this run's.
+    fn hud_scale_at(height: f32, hud: f32) -> f32 {
+        (height * hud / 960.0).max(0.1)
+    }
+
+    /// In Bevy's own layout a node sized in view heights to 42.75 pixels comes out 42 or 43
+    /// by where it stands; sized by [`whole_pixel_size`], 43 wherever it stands.
+    #[test]
+    fn in_the_layout_a_whole_pixel_node_keeps_its_size_wherever_it_stands() {
+        use bevy::app::{HierarchyPropagatePlugin, PropagateSet, TaskPoolPlugin};
+        use bevy::camera::{Camera, Camera2d, ComputedCameraValues, RenderTargetInfo};
+        use bevy::text::{FontCx, RemSize, ScaleCx, TextPipeline};
+        use bevy::ui::ui_surface::UiSurface;
+        use bevy::ui::update::propagate_ui_target_cameras;
+        use bevy::ui::{sync_font_size_to_em_size, ui_layout_system, ComputedNode, ComputedUiRenderTargetInfo, ComputedUiTargetCamera, UiScale, UiTargetCamera};
+        let mut app = App::new();
+        app.add_plugins(TaskPoolPlugin::default());
+        app.add_plugins(HierarchyPropagatePlugin::<ComputedUiTargetCamera>::new(PostUpdate));
+        app.add_plugins(HierarchyPropagatePlugin::<ComputedUiRenderTargetInfo>::new(PostUpdate));
+        app.init_resource::<UiScale>();
+        app.init_resource::<UiSurface>();
+        app.init_resource::<TextPipeline>();
+        app.init_resource::<FontCx>();
+        app.init_resource::<RemSize>();
+        app.init_resource::<ScaleCx>();
+        app.add_systems(PostUpdate, (ApplyDeferred, propagate_ui_target_cameras, sync_font_size_to_em_size, ui_layout_system).chain());
+        app.configure_sets(PostUpdate, PropagateSet::<ComputedUiTargetCamera>::default().after(propagate_ui_target_cameras).before(ui_layout_system));
+        app.configure_sets(PostUpdate, PropagateSet::<ComputedUiRenderTargetInfo>::default().after(propagate_ui_target_cameras).before(ui_layout_system));
+        let (height, sf) = (2160u32, 1.0);
+        let target = RenderTargetInfo { physical_size: UVec2::new(3840, height), scale_factor: sf };
+        let camera = app.world_mut().spawn((Camera2d, Camera { computed: ComputedCameraValues { target_info: Some(target), ..default() }, ..default() })).id();
+        let view = DecorView { scale: hud_scale_at(height as f32, 0.5), height: height as f32, scale_factor: sf };
+        let spawned = (Val::Vh(38.0 * 0.5 / 9.6), Val::Vh(38.0 * 0.5 / 9.6));
+        let (w, h) = whole_pixel_size(spawned, UVec2::new(43, 43), view).expect("the mark's box");
+        // Marks at lefts a quarter pixel apart, as a turning compass moves them.
+        let lefts: Vec<f32> = (0..8).map(|i| 100.0 + 0.25 * i as f32).collect();
+        let mut nodes = Vec::new();
+        for &left in &lefts {
+            let place = |width: Val, height: Val| Node { position_type: PositionType::Absolute, left: Val::Px(left), top: Val::Px(10.25), width, height, ..default() };
+            let vh = app.world_mut().spawn((place(spawned.0, spawned.1), UiTargetCamera(camera))).id();
+            let px = app.world_mut().spawn((place(w, h), UiTargetCamera(camera))).id();
+            nodes.push((vh, px));
+        }
+        app.update();
+        let size = |e: Entity| app.world().get::<ComputedNode>(e).unwrap().size;
+        let vh_widths: std::collections::BTreeSet<u32> = nodes.iter().map(|&(vh, _)| size(vh).x as u32).collect();
+        assert!(vh_widths.len() > 1, "in view heights the size varies with the place: {vh_widths:?}");
+        for &(_, px) in &nodes {
+            assert_eq!(size(px), Vec2::new(43.0, 43.0), "the picture's pixels wherever it stands");
+        }
     }
 
     // ---- the workshop's numbers [design: the owner's SVG workshop, approved 2026-11-28] ----
@@ -2010,6 +2185,25 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// At 1440 lines and 50% the breath meter's box is 55 pixels and its lines 2: its upright
+    /// and level ticks still stand on whole pixels, a line's width across, at every size.
+    #[test]
+    fn the_breath_ticks_stand_on_whole_pixels_at_every_size() {
+        for s in [0.5625, 0.75, G, 1.5, S2] {
+            let t = whole(LINE, s) as usize;
+            for n in [4u8, 8, 12, 16] {
+                let m = ink(&Decoration::BreathTick(n).shape_at(s), s);
+                assert!(m.alpha.iter().all(|&a| a == 0.0 || a == 1.0), "tick {n} at {s} straddles pixels");
+                let lit = m.alpha.iter().filter(|&&a| a > 0.0).count();
+                assert_eq!(lit % t, 0, "tick {n} at {s}: {lit} pixels, lines {t}");
+            }
+            let up = ink(&Decoration::BreathTick(16).shape_at(s), s);
+            let y = (0..up.height).find(|&y| !lit_columns(&up, y).is_empty()).unwrap();
+            assert_eq!(lit_columns(&up, y).len(), t, "at {s}");
+        }
+        assert_eq!(pixels(&Decoration::BreathTick(16).shape_at(0.75), 0.75), (55, 55));
     }
 
     #[test]
