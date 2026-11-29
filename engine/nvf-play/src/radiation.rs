@@ -366,10 +366,19 @@ fn draw(
     mut root: Query<&mut Visibility, With<MeterRoot>>,
     texts: Query<Entity, With<Texts>>,
     mut pointer: Query<&mut Node, With<Pointer>>,
-    mut seen: Local<u32>,
+    (roots, mut rebuild, mut seen): (Query<Entity, With<MeterRoot>>, crate::interface::HudRebuild, Local<u32>),
 ) {
     // The HUD's lengths at the UI scale (`crate::interface::hud_units`, #1631).
     let _hud = crate::interface::hud_units();
+    // The HUD's scale changed (split screen): the meter is made again at it.
+    if rebuild.stale() {
+        for e in &roots {
+            commands.entity(e).try_despawn();
+        }
+        *kit = None;
+        *shown = None;
+        return;
+    }
     if letters_changed(&mut seen) {
         // New letters (`crate::vector_font::screen_face`): the faces made again, the words
         // drawn again.

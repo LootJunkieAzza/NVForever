@@ -280,14 +280,17 @@ fn draw(
     mut root: Query<&mut Visibility, (With<WordsRoot>, Without<Word>)>,
     mut word_nodes: Query<(&Word, &mut Visibility), Without<WordsRoot>>,
     mut letters: Query<(&Letter, Option<&mut ImageNode>, Option<&mut TextColor>)>,
-    (roots, mut seen): (Query<Entity, With<WordsRoot>>, Local<u32>),
+    (roots, mut rebuild, mut seen): (Query<Entity, With<WordsRoot>>, crate::interface::HudRebuild, Local<u32>),
 ) {
     // The HUD's lengths at the UI scale (`crate::interface::hud_units`, #1631).
     let _hud = crate::interface::hud_units();
-    if letters_changed(&mut seen) && *spawned {
-        // New letters (`crate::vector_font::screen_face`): the words set out again.
+    // The HUD's scale changed (split screen), or new letters
+    // (`crate::vector_font::screen_face`): the words are set out again.
+    let stale = rebuild.stale();
+    let new_letters = letters_changed(&mut seen) && *spawned;
+    if stale || new_letters {
         for e in &roots {
-            commands.entity(e).despawn();
+            commands.entity(e).try_despawn();
         }
         *spawned = false;
         return;

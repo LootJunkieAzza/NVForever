@@ -300,7 +300,7 @@ fn draw(
     mut kit: Local<crate::interface::Kept<Kit>>,
     state: Option<Res<State<crate::PlayState>>>,
     driven: Option<Res<crate::player::ViewDriven>>,
-    (kill_cam, vats, photo): (Option<Res<crate::kill_cam::KillCam>>, Option<Res<crate::vats_mode::VatsMode>>, Option<Res<crate::photo_mode::PhotoMode>>),
+    (kill_cam, vats, photo, mut rebuild): (Option<Res<crate::kill_cam::KillCam>>, Option<Res<crate::vats_mode::VatsMode>>, Option<Res<crate::photo_mode::PhotoMode>>, crate::interface::HudRebuild),
 ) {
     // The HUD's lengths at the UI scale (`crate::interface::hud_units`, #1631).
     let _hud = crate::interface::hud_units();
@@ -340,13 +340,15 @@ fn draw(
         sync_count(&mut script, corner.total());
         return;
     }
-    let changed = corner.bypass_change_detection().step(time.delta_secs());
+    // The HUD's scale changed (split screen): the message on screen is drawn again at it.
+    let rebuilt = rebuild.stale();
+    let changed = corner.bypass_change_detection().step(time.delta_secs()) || rebuilt;
     sync_count(&mut script, corner.total());
     let strength = corner.strength();
     if changed {
         if !despawned {
             for (e, _) in &roots {
-                commands.entity(e).despawn();
+                commands.entity(e).try_despawn();
             }
         }
         if let Some(note) = corner.showing() {
