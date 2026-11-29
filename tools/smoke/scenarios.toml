@@ -30727,6 +30727,17 @@ expect = ["SGSR 2 dispatch active: Quality, 853x480 -> 1280x720", "SGSR 2 dispat
 forbid = ["settings: anti-aliasing Off", "FSR dispatch failed", "sgsr2-unsupported", "Shader validation error", "Validation Error"]
 
 [[scenario]]
+name = "android-sgsr2-presets"
+source = "[design] docs/design/android-performance.md: choose Battery and then 33% SGSR 2 through the mobile rows"
+areas = ["android", "graphics", "ui"]
+paths = ["engine/nvforever/src/mobile_performance*.rs", "engine/nvforever/src/upscaler*", "engine/nvforever/src/upscaler/**"]
+env = { WGPU_BACKEND = "vulkan", NVF_PLAY_TEST_ANDROID_PERFORMANCE = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "10:20", NVF_PLAY_TEST_SETTINGS = "11:mobile-performance=Battery,15:mobile-resolution=33% (SGSR 2)" }
+args = ["--cell", "GSDocMitchellHouse", "--play", "--size", "1280x720", "--upscaler", "off", "--no-voice", "--no-lodgen"]
+run_seconds = 22
+expect = ["mobile performance: Battery; frame cap 30; requested world 50% (SGSR 2)", "SGSR 2 dispatch active: Performance, 640x360 -> 1280x720", "mobile performance: Custom; frame cap 30; requested world 33% (SGSR 2)", "SGSR 2 dispatch active: Ultra Performance, 426x240 -> 1280x720"]
+forbid = ["sgsr2-unsupported", "Shader validation error", "Validation Error"]
+
+[[scenario]]
 name = "fsr-quality"
 source = "docs/design/fsr-upscaling.md: real FSR dispatch with skinned/alpha-tested inputs, full-resolution postprocessing and HUD"
 areas = ["graphics"]
