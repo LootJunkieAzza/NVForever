@@ -14,7 +14,7 @@ behind the screen).
 [design] On Windows, opt into this path with `--responsive-loading`. The default
 keeps normal startup and load pacing. After the install is selected, the worker opens plugins and
 archives, reads and validates the startup save (or original-save position test aid),
-builds the world index and form tables, and prepares the starting sky, actors,
+builds the world, physics reach and form indexes, and prepares the starting sky, actors,
 furniture and navigation. The worker uses the same ordered loader for the normal
 Data folder and for layered installs. It also resolves the font configuration.
 A centered dark native splash draws the project logo and an animated progress arc
@@ -37,7 +37,8 @@ entry tick. Their files and the new-game files wait for the player rig, as befor
 NewGame still runs on the first regular tick when the rig is late. On Windows there
 is a 20 ms target for servicing sent window messages between those files within the
 same script tick [design]. Winit handles queued input, close and redraw on the usual
-event-loop turn. An individual script or engine operation can exceed the target.
+event-loop turn. An individual script or engine operation can exceed the target. The unplaced
+player uses prepared collision even on the first tick before the cover's Sync systems run.
 
 [design] During opted-in loading, the Windows runner defers the entire Bevy tick
 while the renderer holds its app, so extraction still sees every tick's removals and

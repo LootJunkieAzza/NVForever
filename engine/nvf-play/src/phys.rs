@@ -73,6 +73,34 @@ pub const CELLS_PER_FRAME: usize = 1;
 /// The same behind a loading screen (`crate::loading`), where frame time does not show.
 pub const CELLS_BEHIND_LOADING_SCREEN: usize = 8;
 
+/// [design] The startup worker can index the first world before Bevy opens its window.
+#[derive(Resource)]
+pub struct PreparedReach {
+    index: Arc<ReachIndex>,
+    elapsed_ms: f64,
+}
+
+impl PreparedReach {
+    pub fn for_start(data: &PlayData) -> Self {
+        Self::build_for(data, data.world)
+    }
+
+    fn build_for(data: &PlayData, world: u32) -> Self {
+        let start = Instant::now();
+        let index = Arc::new(ReachIndex::build(data.lo, data.schema, data.index, world));
+        Self { index, elapsed_ms: ms_since(start) }
+    }
+
+    fn report(&self, world: u32) {
+        info!(
+            "physics: worldspace {world:08X}: {} references reach beyond their own square ({} square entries), indexed in {:.0} ms",
+            self.index.refs,
+            self.index.entries(),
+            self.elapsed_ms
+        );
+    }
+}
+
 /// The physics world. Ray queries for activation go through [`PhysState::ray`], which
 /// keeps the player's capsule out (or `world.queries()` after `world.update_queries()`).
 #[derive(Resource)]
@@ -774,16 +802,10 @@ impl PhysState {
         self.reach = match self.reach_by_world.get(&world) {
             Some(r) => r.clone(),
             None => {
-                let t = Instant::now();
-                let r = Arc::new(ReachIndex::build(d.lo, d.schema, d.index, world));
-                info!(
-                    "physics: worldspace {world:08X}: {} references reach beyond their own square ({} square entries), indexed in {:.0} ms",
-                    r.refs,
-                    r.entries(),
-                    ms_since(t)
-                );
-                self.reach_by_world.insert(world, r.clone());
-                r
+                let prepared = PreparedReach::build_for(d, world);
+                prepared.report(world);
+                self.reach_by_world.insert(world, prepared.index.clone());
+                prepared.index
             }
         };
         let ws = d.index.worldspaces.get(&world);
@@ -2169,7 +2191,12 @@ pub fn paced_step(full: f32, speed: f32) -> f32 {
     }
 }
 
-fn init_phys(d: Res<PlayWorld>, mut phys: ResMut<PhysState>) {
+fn init_phys(mut commands: Commands, d: Res<PlayWorld>, mut phys: ResMut<PhysState>, prepared: Option<Res<PreparedReach>>) {
+    if let Some(prepared) = prepared {
+        prepared.report(d.world);
+        phys.reach_by_world.insert(d.world, prepared.index.clone());
+        commands.remove_resource::<PreparedReach>();
+    }
     phys.set_world(&d, d.world);
     phys.space = match d.interior {
         Some(id) => Space::Interior(id),
@@ -2354,7 +2381,9 @@ fn stream(
             phys.pending_arrival = None;
             finish_arrival(&mut phys, &mut player, &d, *location, travel);
         }
-    } else if covered && !playing && responsive.is_some() {
+    } else if !playing && responsive.is_some() {
+        // The physics set can run before Sync creates the first cover. The
+        // unplaced player may wait for prepared collision on that tick too.
         phys.stream_loading_around(&ctx, feet);
     } else {
         let budget = if covered { CELLS_BEHIND_LOADING_SCREEN } else { CELLS_PER_FRAME };

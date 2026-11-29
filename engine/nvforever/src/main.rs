@@ -1398,7 +1398,7 @@ struct PreparedStartup {
     nav_state: Option<nav::NavState>,
     graphics: graphics::Graphics,
     frame_times: Option<graphics::FrameTimes>,
-    sim: Option<nvf_play::sim::SimState>,
+    prepared_play: Option<(nvf_play::sim::SimState, nvf_play::phys::PreparedReach)>,
     animated_objects: Option<anim_objects::AnimObjects>,
 }
 
@@ -2036,7 +2036,10 @@ fn prepare_startup(
         }
     };
     let off_thread = cfg!(windows) && args.responsive_loading;
-    let sim = play.filter(|_| off_thread).map(|data| nvf_play::PlayPlugin(data).prepare_sim(&game));
+    let prepared_play = play.filter(|_| off_thread).map(|data| {
+        let sim = nvf_play::PlayPlugin(data).prepare_sim(&game);
+        (sim, nvf_play::phys::PreparedReach::for_start(&data))
+    });
     let animated_objects = off_thread.then(|| actor_world.as_ref().map(|_| anim_objects::AnimObjects::build(&world))).flatten();
     Ok(PreparedStartup {
         args,
@@ -2065,7 +2068,7 @@ fn prepare_startup(
         nav_state,
         graphics,
         frame_times,
-        sim,
+        prepared_play,
         animated_objects,
     })
 }
@@ -2102,7 +2105,7 @@ fn run_prepared(
         nav_state,
         graphics,
         frame_times,
-        sim,
+        prepared_play,
         animated_objects,
     } = prepared;
     let mut app = App::new();
@@ -2525,8 +2528,10 @@ fn run_prepared(
         // actors and scripts are ready (nvf_play::loading::StartCover).
         app.insert_resource(nvf_play::loading::StartCover);
     }
-    if let (Some(data), Some(sim)) = (play, sim) {
-        app.insert_resource(sim);
+    if let Some(data) = play {
+        if let Some((sim, reach)) = prepared_play {
+            app.insert_resource(sim).insert_resource(reach);
+        }
         // Travel reloads cells before streaming runs again; the play systems run in
         // nvf-play's own sets.
         // Streaming follows the camera, which the player systems move: stream after them.
