@@ -257,6 +257,52 @@ fn a_job_knows_its_references_destruction_models() {
 }
 
 #[test]
+fn covered_collision_waits_and_commits_in_centre_first_order() {
+    let (d, sim) = (play_data(), sim());
+    let ctx = LoadCtx { d: &d, sim: &sim, data: None };
+    let feet = centre(0, 0);
+    let mut background = state(true);
+    background.stream_loading_around(&ctx, feet);
+    assert!(background.cells.is_empty(), "even the centre waits for the worker");
+    assert!(!background.ready_around(feet));
+    assert_eq!(background.loader.pending().count(), 9);
+    background.stream_loading_around(&ctx, feet);
+    assert!(background.cells.is_empty());
+
+    background.loader.run_manual(true);
+    background.stream_loading_around(&ctx, feet);
+    assert!(background.cells.len() <= CELLS_BEHIND_LOADING_SCREEN);
+    assert!(!background.ready_around(feet));
+    for _ in 0..9 {
+        background.stream_loading_around(&ctx, feet);
+    }
+    assert!(background.ready_around(feet));
+
+    let mut inline = state(true);
+    for cell in cells::plan(Space::Exterior, &[], feet).load {
+        inline.load(&ctx, cell);
+    }
+    assert_eq!(background.arrive_player(feet).feet, inline.arrive_player(feet).feet);
+    assert_eq!(fingerprint(&background), fingerprint(&inline));
+}
+
+#[test]
+fn a_new_destination_discards_old_loading_collision() {
+    let (d, sim) = (play_data(), sim());
+    let ctx = LoadCtx { d: &d, sim: &sim, data: None };
+    let mut p = state(true);
+    p.stream_loading_around(&ctx, centre(0, 0));
+    p.reset(Space::Interior(0x123));
+    // Use the fixture's empty interior for the new request. The old requests
+    // still own the synthetic exterior preparation jobs.
+    p.fake = None;
+    p.stream_loading_around(&ctx, centre(0, 0));
+    p.loader.run_manual(true);
+    p.stream_loading_around(&ctx, centre(0, 0));
+    assert_eq!(p.cells.keys().copied().collect::<Vec<_>>(), [PhysCell::Interior(0x123)]);
+}
+
+#[test]
 fn cells_go_in_in_request_order_whatever_order_they_finish() {
     let (d, sim) = (play_data(), sim());
     let ctx = LoadCtx { d: &d, sim: &sim, data: None };

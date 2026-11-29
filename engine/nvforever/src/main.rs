@@ -294,6 +294,10 @@ mod window_icon;
 mod window_mode;
 mod keep_awake;
 mod world;
+#[cfg(windows)]
+mod startup_window;
+#[cfg(windows)]
+mod responsive_render;
 mod worldspace;
 mod zones;
 
@@ -1276,7 +1280,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             std::env::set_var("NVF_PLAY_SCRIPT_FUNCTIONS", &functions);
         }
     }
-    let mut args = Args::parse_from(&line);
+    let args = Args::parse_from(&line);
     let _ = COMMAND_LINE.set(line);
     // Taking over a load: tell the old run at once that this run takes part (#1903).
     let handoff_marked = args.handoff.as_deref().map(handoff::mark_started);
@@ -1318,6 +1322,82 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             return AppExit::error();
         }
     };
+    let handoff = args.handoff.is_some();
+    #[cfg(windows)]
+    let show_startup = args.play && !handoff && args.split_p2.is_none();
+    let prepare = move || prepare_startup(args, install, developer_data, code_page_named, cjk_font_path);
+    #[cfg(windows)]
+    let prepared = startup_window::prepare(show_startup, prepare);
+    #[cfg(not(windows))]
+    let prepared = Ok(Some(prepare()));
+    let prepared = match prepared {
+        Ok(Some(Ok(data))) => data,
+        Ok(Some(Err(StartupError::Reported))) => return AppExit::error(),
+        Ok(Some(Err(StartupError::Failed(why)))) | Err(why) => return fail_start(why),
+        Ok(Some(Err(StartupError::Archive { why, text }))) => {
+            crash::tell_player_at_start(&text, handoff);
+            return fail_start(why);
+        }
+        Ok(None) => {
+            eprintln!("startup cancelled");
+            return AppExit::Success;
+        }
+    };
+    run_prepared(prepared, cpu_placed, handoff_marked)
+}
+
+enum StartupError {
+    Reported,
+    Failed(String),
+    Archive { why: String, text: String },
+}
+
+fn fail_start(why: String) -> AppExit {
+    eprintln!("error: {why}");
+    crash::early_exit(&why);
+    AppExit::error()
+}
+
+struct PreparedStartup {
+    args: Args,
+    game: GameData,
+    world: WorldData,
+    pending: Option<nvf_play::save::PendingLoad>,
+    load_failed: Option<String>,
+    start: Vec3,
+    interior: Option<u32>,
+    sky_state: sky::SkyState,
+    performance_shadows: bool,
+    screen_modifiers: imagespace::ScreenModifiers,
+    death_imod: Option<u32>,
+    msaa: Msaa,
+    grass_light: [f32; 2],
+    w: u32,
+    h: u32,
+    play: Option<nvf_play::PlayData>,
+    lodgen: Option<lod::GenState>,
+    lod_origin: (i32, i32),
+    actor_world: Option<actors::ActorWorld>,
+    creator_data: Option<nvf_play::creator::CreatorData>,
+    open_doors: bool,
+    residents: Option<residents::Residents>,
+    furnishings: Option<furniture::Furnishings>,
+    nav_state: Option<nav::NavState>,
+    graphics: graphics::Graphics,
+    frame_times: Option<graphics::FrameTimes>,
+    sim: Option<nvf_play::sim::SimState>,
+    animated_objects: Option<anim_objects::AnimObjects>,
+}
+
+/// [design] Build the run's data in the same sequence as the synchronous startup.
+/// Bevy registration, windows and the renderer stay on the event-loop thread.
+fn prepare_startup(
+    mut args: Args,
+    install: fnv_install::GameInstall,
+    developer_data: bool,
+    code_page_named: bool,
+    cjk_font_path: Option<PathBuf>,
+) -> Result<PreparedStartup, StartupError> {
     args.data = Some(install.data.clone());
     setup::install_fonts(&install, cjk_font_path);
     // Every `fnv_install::guard_write` from here on refuses writes into this install,
@@ -1334,7 +1414,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             }
             Err(e) => {
                 eprintln!("error: {e}");
-                return AppExit::error();
+                return Err(StartupError::Reported);
             }
         },
         None => None,
@@ -1391,7 +1471,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             Ok(_) => eprintln!("warning: the Mod Organizer 2 profile has no active plugins; loading the masters only"),
             Err(e) => {
                 eprintln!("error: {e}");
-                return AppExit::error();
+                return Err(StartupError::Reported);
             }
         }
     } else if default_plugins && !developer_data {
@@ -1399,7 +1479,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             Ok(p) => args.plugins = p,
             Err(e) => {
                 eprintln!("error: {e}");
-                return AppExit::error();
+                return Err(StartupError::Reported);
             }
         }
     } else if default_plugins {
@@ -1413,11 +1493,6 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // The run log and crash reports in NVForever's home (crash.rs).
     crash::install(args.data(), args.handoff.is_some());
     reports::decide(developer_data, args.handoff.is_some());
-    let fail = |e: String| {
-        eprintln!("error: {e}");
-        crash::early_exit(&e);
-        AppExit::error()
-    };
     // The plugins, opened: a broken mod's plugin (and any that need it) is left out with
     // a warning, and the rest of the start uses the list without it (world.rs).
     // The mods folders: with --mo2, an MO2 profile's mods from the highest priority down
@@ -1601,21 +1676,20 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     };
     let game = match game {
         Ok(g) => g,
-        Err(e) => return fail(e),
+        Err(e) => return Err(StartupError::Failed(e)),
     };
     // A damaged archive stops the start (owner 2026-10-25): the player is told which one
     // and why, and no save or world loads with its assets missing. A file inside a
     // readable archive that fails later is only that file's error.
     if let Some((why, text)) = damaged_archives(game.vfs.broken_archives()) {
-        crash::tell_player_at_start(&text, args.handoff.is_some());
-        return fail(why);
+        return Err(StartupError::Archive { why, text });
     }
     // Test aid NVF_PLAY_TEST_START_FOS: start where an original game's save stands (only
     // read; fos_start.rs).
     let fos_start = match std::env::var_os("NVF_PLAY_TEST_START_FOS").filter(|v| !v.is_empty()) {
         Some(p) => match fos_start::read(std::path::Path::new(&p), &args.plugins) {
             Ok(s) => Some(s),
-            Err(e) => return fail(format!("NVF_PLAY_TEST_START_FOS {}: {e}", std::path::Path::new(&p).display())),
+            Err(e) => return Err(StartupError::Failed(format!("NVF_PLAY_TEST_START_FOS {}: {e}", std::path::Path::new(&p).display()))),
         },
         None => None,
     };
@@ -1636,7 +1710,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     let t0 = std::time::Instant::now();
     let mut world = match WorldData::open(&args.esm_schema, opened, &args.world, bos_sources, hnvse_merge_region_lists) {
         Ok(w) => w,
-        Err(e) => return fail(e),
+        Err(e) => return Err(StartupError::Failed(e)),
     };
     info!("world index built in {:.2}s", t0.elapsed().as_secs_f64());
     if let Some(s) = fos_start {
@@ -1646,7 +1720,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         } else if world.index.cells.get(&s.at).is_some_and(|c| c.world.is_none()) {
             args.cell = format!("0x{:08X}", s.at);
         } else {
-            return fail(format!("NVF_PLAY_TEST_START_FOS: {:08X} is neither a worldspace nor an interior cell", s.at));
+            return Err(StartupError::Failed(format!("NVF_PLAY_TEST_START_FOS: {:08X} is neither a worldspace nor an interior cell", s.at)));
         }
         args.pos = Some(format!("{},{},{}", s.feet[0], s.feet[1], s.feet[2] + nvf_play::player::EYE_HEIGHT));
         args.eye_height = 0.0;
@@ -1669,7 +1743,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
                 args.heading = s.heading_deg;
                 args.eye_height = 0.0;
             }
-            Err(e) => return fail(format!("--new-game: {e}")),
+            Err(e) => return Err(StartupError::Failed(format!("--new-game: {e}"))),
         }
     }
     // Interior mode when --cell names an interior cell.
@@ -1678,7 +1752,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     let start = match args.pos.as_deref() {
         Some(p) => match parse_vec::<3>(p) {
             Some(v) => Vec3::from_array(v) + Vec3::Z * args.eye_height,
-            None => return fail(format!("--pos {p}: expected x,y,z")),
+            None => return Err(StartupError::Failed(format!("--pos {p}: expected x,y,z"))),
         },
         None if interior.is_some() => {
             // The middle of the cell's references, a little above.
@@ -1696,7 +1770,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
                 Some([x, y]) => (x as i32, y as i32),
                 None => match world.index.cell_by_name(&args.cell).and_then(|c| c.grid) {
                     Some(g) => g,
-                    None => return fail(format!("no exterior cell {}", args.cell)),
+                    None => return Err(StartupError::Failed(format!("no exterior cell {}", args.cell))),
                 },
             };
             // A provisional camera seed 400 units over the stored centre vertex: the
@@ -1723,7 +1797,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
                 eprintln!("warning: sky of the start worldspace: {e}; another worldspace's climate instead");
                 s
             }
-            Err(_) => return fail(e),
+            Err(_) => return Err(StartupError::Failed(e)),
         },
     };
     if let Some(saved) = pending.as_ref().and_then(|p| p.body.engine.extra.get(sky::SAVE_HOOK.key)) {
@@ -1743,11 +1817,11 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     for arg in &args.imod {
         match imagespace::parse_forced(&world, arg) {
             Ok(f) => screen_modifiers.forced.push(f),
-            Err(e) => return fail(e),
+            Err(e) => return Err(StartupError::Failed(e)),
         }
     }
     let death_imod = match args.death_imod.as_deref().map(|m| fnv_world::image_modifier::find_image_modifier(world.lo, world.schema, m).ok_or(m)) {
-        Some(Err(m)) => return fail(format!("--death-imod {m}: no image space modifier {m}")),
+        Some(Err(m)) => return Err(StartupError::Failed(format!("--death-imod {m}: no image space modifier {m}"))),
         Some(Ok(f)) => Some(f),
         None => None,
     };
@@ -1756,17 +1830,17 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     sky_state.days_passed = sky_day;
     if let Some(dir) = &args.timelapse {
         if let Err(e) = fnv_install::guard_write(dir, None) {
-            return fail(format!("--timelapse {}: {e}", dir.display()));
+            return Err(StartupError::Failed(format!("--timelapse {}: {e}", dir.display())));
         }
     }
     for (flag, path) in [("--screenshot", &args.screenshot), ("--frame-json", &args.frame_json)] {
         if let Some(Err(e)) = path.as_deref().map(|p| fnv_install::guard_write(p, None)) {
-            return fail(format!("{flag}: {e}"));
+            return Err(StartupError::Failed(format!("{flag}: {e}")));
         }
     }
     if let Some(dir) = &args.timelapse {
         if let Err(e) = std::fs::create_dir_all(dir) {
-            return fail(format!("--timelapse {}: {e}", dir.display()));
+            return Err(StartupError::Failed(format!("--timelapse {}: {e}", dir.display())));
         }
     }
     if let Some(id) = interior {
@@ -1776,7 +1850,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     if let Some(f) = args.fog.as_deref() {
         match parse_vec::<2>(f) {
             Some([n, fa]) => sky_state.fog_override = Some((n, fa)),
-            None => return fail(format!("--fog {f}: expected near,far")),
+            None => return Err(StartupError::Failed(format!("--fog {f}: expected near,far"))),
         }
     }
     let msaa = match args.msaa {
@@ -1784,18 +1858,18 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         2 => Msaa::Sample2,
         4 => Msaa::Sample4,
         8 => Msaa::Sample8,
-        n => return fail(format!("--msaa {n}: expected 1, 2, 4 or 8")),
+        n => return Err(StartupError::Failed(format!("--msaa {n}: expected 1, 2, 4 or 8"))),
     };
     let Some(grass_light) = parse_vec::<2>(&args.grass_light) else {
-        return fail(format!("--grass-light {}: expected ambient,sun", args.grass_light));
+        return Err(StartupError::Failed(format!("--grass-light {}: expected ambient,sun", args.grass_light)));
     };
     let Some([w, h]) = args.size.split_once('x').and_then(|(w, h)| Some([w.parse::<u32>().ok()?, h.parse::<u32>().ok()?])) else {
-        return fail(format!("--size {}: expected WxH", args.size));
+        return Err(StartupError::Failed(format!("--size {}: expected WxH", args.size)));
     };
 
     if let Some(dir) = args.screenshot.as_deref().and_then(|p| p.parent()).filter(|d| !d.as_os_str().is_empty()) {
         if let Err(e) = std::fs::create_dir_all(dir) {
-            return fail(format!("{}: {e}", dir.display()));
+            return Err(StartupError::Failed(format!("{}: {e}", dir.display())));
         }
     }
     let mut play = args.play.then_some(nvf_play::PlayData {
@@ -1819,7 +1893,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     } else {
         match lodgen_job(&args, &world, &game) {
             Ok(job) => Some(lod::GenState::new(job, args.lodgen_radius.max(0))),
-            Err(e) => return fail(e),
+            Err(e) => return Err(StartupError::Failed(e)),
         }
     };
     let lod_origin = lod::grid_origin(&game, &world);
@@ -1842,7 +1916,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     });
     // The character creator's choices and sliders (nvf_play::creator), in play; it says
     // what it has once the log is up.
-    let mut creator_data = actor_world
+    let creator_data = actor_world
         .as_ref()
         .filter(|_| play.is_some())
         .map(|a| nvf_play::creator::CreatorData(std::sync::Arc::new(fnv_actor::creator::Creator::build(&a.actors, |p| game.read(p)))));
@@ -1850,7 +1924,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // What the overlay system and the settings page go by.
     args.no_overlay |= args.frame_json.is_some() || (args.play && !args.overlay);
     if args.follow_npc && args.npc_travel.is_empty() && args.npc_sit.is_empty() && args.npc_packages.is_empty() {
-        return fail("--follow-npc needs --npc-travel, --npc-sit or --npc-packages".to_string());
+        return Err(StartupError::Failed("--follow-npc needs --npc-travel, --npc-sit or --npc-packages".to_string()));
     }
     // In play mode every actor of the loaded cells lives by its packages unless told
     // otherwise; the actor test aids pose the cell streamer's actors, so they keep them.
@@ -1884,7 +1958,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
                 r.set_keep_apart(!args.actors_pass_through);
                 Some(r)
             }
-            Err(e) => return fail(e),
+            Err(e) => return Err(StartupError::Failed(e)),
         }
     };
     // Furniture: used by the player in play mode and by --npc-sit travellers.
@@ -1898,7 +1972,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
                 }
                 Some(f)
             }
-            Err(e) => return fail(e),
+            Err(e) => return Err(StartupError::Failed(e)),
         }
     } else {
         None
@@ -1911,20 +1985,20 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     } else {
         match nav::NavState::build(&world, &trips, args.npc_speed, args.npc_ledges, args.show_navmesh, args.follow_npc && (!trips.is_empty() || residents.is_some())) {
             Ok(n) => Some(n),
-            Err(e) => return fail(e),
+            Err(e) => return Err(StartupError::Failed(e)),
         }
     };
     let mut graphics = match &args.graphics_only {
         Some(keys) => match graphics::Graphics::only(keys) {
             Ok(g) => g,
-            Err(e) => return fail(e),
+            Err(e) => return Err(StartupError::Failed(e)),
         },
         None => graphics::Graphics::preset(graphics_preset(&args)),
     };
     // The requested upscaler: the command line's (upscaler.rs `command_line_choice`).
     let requested_upscaler = match upscaler::command_line_choice(args.fsr, args.upscaler, args.upscaler_quality) {
         Ok(choice) => choice,
-        Err(e) => return fail(e),
+        Err(e) => return Err(StartupError::Failed(e)),
     };
     graphics.upscaler = requested_upscaler;
     graphics.dlss_model = args.dlss_model.unwrap_or_default();
@@ -1937,7 +2011,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         (Some(every), cycle) => {
             let cycle = match cycle.map(graphics::FrameTimes::parse_cycle).transpose() {
                 Ok(c) => c.unwrap_or_default(),
-                Err(e) => return fail(e),
+                Err(e) => return Err(StartupError::Failed(e)),
             };
             if let Some(first) = cycle.first() {
                 graphics = first.graphics;
@@ -1945,6 +2019,75 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             Some(graphics::FrameTimes { every, cycle })
         }
     };
+    let sim = play.map(|data| nvf_play::PlayPlugin(data).prepare_sim(&game));
+    let animated_objects = actor_world.as_ref().map(|_| anim_objects::AnimObjects::build(&world));
+    Ok(PreparedStartup {
+        args,
+        game,
+        world,
+        pending,
+        load_failed,
+        start,
+        interior,
+        sky_state,
+        performance_shadows,
+        screen_modifiers,
+        death_imod,
+        msaa,
+        grass_light,
+        w,
+        h,
+        play,
+        lodgen,
+        lod_origin,
+        actor_world,
+        creator_data,
+        open_doors,
+        residents,
+        furnishings,
+        nav_state,
+        graphics,
+        frame_times,
+        sim,
+        animated_objects,
+    })
+}
+
+fn run_prepared(
+    prepared: PreparedStartup,
+    cpu_placed: cpu_placement::Placement,
+    handoff_marked: Option<std::io::Result<()>>,
+) -> AppExit {
+    let PreparedStartup {
+        args,
+        game,
+        world,
+        pending,
+        load_failed,
+        start,
+        interior,
+        sky_state,
+        performance_shadows,
+        screen_modifiers,
+        death_imod,
+        msaa,
+        grass_light,
+        w,
+        h,
+        play,
+        lodgen,
+        lod_origin,
+        actor_world,
+        mut creator_data,
+        open_doors,
+        residents,
+        furnishings,
+        nav_state,
+        graphics,
+        frame_times,
+        sim,
+        animated_objects,
+    } = prepared;
     let mut app = App::new();
     // A command for an entity that is gone is logged, not fatal (stray_commands.rs).
     app.set_error_handler(stray_commands::handler);
@@ -2358,7 +2501,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         // actors and scripts are ready (nvf_play::loading::StartCover).
         app.insert_resource(nvf_play::loading::StartCover);
     }
-    if let Some(data) = play {
+    if let (Some(data), Some(sim)) = (play, sim) {
+        app.insert_resource(sim);
         // Travel reloads cells before streaming runs again; the play systems run in
         // nvf-play's own sets.
         // Streaming follows the camera, which the player systems move: stream after them.
@@ -2411,7 +2555,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         }
         app.insert_resource(a);
         let force_point = match args.head_track_point.as_deref().map(|p| parse_vec::<3>(p).ok_or(p)) {
-            Some(Err(p)) => return fail(format!("--head-track-point {p}: expected x,y,z")),
+            Some(Err(p)) => return fail_start(format!("--head-track-point {p}: expected x,y,z")),
             Some(Ok(p)) => Some(p),
             None => None,
         };
@@ -2558,8 +2702,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             .add_systems(Update, idles::drive.after(nvf_play::PlaySet::Scripts).after(residents::drive).before(locomotion::walk_test))
             .add_systems(Last, idles::report);
         // The props idles hold (anim_objects.rs): after the idles started and ended.
-        app.init_resource::<anim_objects::AnimObjects>()
-            .add_systems(Startup, anim_objects::read)
+        app.insert_resource(animated_objects.unwrap_or_default())
+            .add_systems(Startup, anim_objects::log_startup)
             .add_systems(Update, anim_objects::hold.after(idles::drive).before(advance_animations))
             .add_systems(Update, idles::play_npc_sequences.after(idles::drive).before(locomotion::drive))
             .add_systems(Last, anim_objects::report);
@@ -2768,6 +2912,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             s.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
         });
     }
+    #[cfg(windows)]
+    responsive_render::install(&mut app);
     let exit = app.run();
     // The app and its renderer are gone; Streamline shut down before the device and instance it
     // used (dlss/, "Shutdown"). Nothing when Streamline was not loaded.

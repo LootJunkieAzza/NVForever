@@ -72,6 +72,31 @@ fn n(v: XVal) -> f64 {
 }
 
 #[test]
+fn prepared_menus_match_inline_loading_with_ordered_uio_patches() {
+    use fnv_game::ui_loading::{self, MenuBuild};
+    let f = fixture();
+    let mut inline = game(&f);
+    let mut background = game(&f);
+    let source = || {
+        MemSource::default()
+            .with("menus/hud.xml", r#"<menu name="HUDMainMenu"><class>&HUDMainMenu;</class><rect name="Panel"/></menu>"#)
+            .with_loose("menus/prefabs/added.xml", "<rect name=\"Added\"><x>42</x></rect>")
+            .with("uio/public/a.txt", "added.xml::HUDMainMenu::Panel\n?Empty.esm")
+    };
+    let paths = || vec![String::from("menus/hud.xml")];
+    let expected = ui_loading::load(&mut inline, Box::new(source()), paths());
+    let build = MenuBuild::new(&background);
+    let prepared = std::thread::spawn(move || ui_loading::prepare(build, Box::new(source()), paths())).join().unwrap();
+    let actual = prepared.install(&mut background);
+
+    assert_eq!(background.ui_menus.class_path("HUDMainMenu"), inline.ui_menus.class_path("HUDMainMenu"));
+    assert_eq!((actual.menus, actual.tiles, actual.warnings), (expected.menus, expected.tiles, expected.warnings));
+    assert_eq!(background.ui_tree.uio.applied(), 1);
+    assert_eq!(inline.ui_tree.uio.applied(), 1);
+    assert_eq!(n(run(&mut background, "GetUIFloat", &[s("HUDMainMenu/Panel/Added/x")])), 42.0);
+}
+
+#[test]
 fn get_set_and_mod_by_path() {
     let f = fixture();
     let mut g = game(&f);

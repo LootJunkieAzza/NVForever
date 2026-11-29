@@ -213,6 +213,26 @@ fn each_prefix_runs_at_its_moment() {
 }
 
 #[test]
+fn a_yield_between_start_and_load_files_preserves_order_and_registrations() {
+    let _guard = files();
+    let f = fixture();
+    let mut inline = game(&f);
+    let mut stepped = game(&f);
+
+    for moment in [Moment::Restart, Moment::Load, Moment::NewGame] {
+        let expected = inline.run_script_runner(moment);
+        let mut batch = fnv_game::script_runner::SrBatch::new(moment);
+        for _ in &expected {
+            assert!(stepped.step_script_runner(&mut batch, || true).is_none());
+        }
+        assert_eq!(stepped.step_script_runner(&mut batch, || true), Some(expected));
+    }
+    for var in ["SROrder", "SRLate", "SRSize", "SRRegistered", "SRLoads", "SRNew"] {
+        assert_eq!(value(&mut stepped, var), value(&mut inline, var), "{var}");
+    }
+}
+
+#[test]
 fn register_sr_script_takes_subfolder_files_once() {
     let _guard = files();
     let f = fixture();

@@ -81,6 +81,8 @@ pub struct PhysState {
     pub stepper: Stepper,
     /// The player's character, once placed.
     pub player: Option<Character>,
+    /// [design] Travel whose destination collision is still being prepared.
+    pending_arrival: Option<Travel>,
     /// Characters of actors another system walks (`nvforever`'s residents), by
     /// reference: each is moved by its velocity at every fixed step, with the player.
     pub npcs: BTreeMap<u32, NpcBody>,
@@ -228,6 +230,7 @@ impl Default for PhysState {
             world: play_world(),
             stepper: Stepper::default(),
             player: None,
+            pending_arrival: None,
             npcs: BTreeMap::new(),
             worldspace: 0,
             space: Space::Exterior,
@@ -1002,7 +1005,7 @@ impl PhysState {
     /// Whether the player is placed and every cell asked for around them is in (the
     /// loading screen waits for this, `crate::loading`).
     pub fn loading_done(&self) -> bool {
-        self.player.as_ref().is_some_and(|c| self.ready_at(c.feet)) && self.loader.pending().next().is_none()
+        self.pending_arrival.is_none() && self.player.as_ref().is_some_and(|c| self.ready_at(c.feet)) && self.loader.pending().next().is_none()
     }
 
     /// Terrain height under (x, y), when that square is loaded and has terrain.
@@ -1944,6 +1947,7 @@ impl PhysState {
     }
 
     pub fn reset(&mut self, space: Space) {
+        self.pending_arrival = None;
         for id in self.npcs.keys().copied().collect::<Vec<_>>() {
             self.remove_npc(id);
         }
@@ -1989,6 +1993,34 @@ impl PhysState {
         for _ in 0..budget {
             let Some(p) = self.loader.pop_ready() else { break };
             self.insert(ctx, p);
+        }
+    }
+
+    /// [design] Behind the cover even the cell under the player can wait for the
+    /// worker. Prepared cells go in in the same centre-first order as inline travel.
+    fn stream_loading_around(&mut self, ctx: &LoadCtx, feet: [f32; 3]) {
+        let start = Instant::now();
+        self.loader.poll();
+        let mut known: Vec<_> = self.cells.keys().copied().collect();
+        known.extend(self.loader.pending());
+        let plan = cells::plan(self.space, &known, feet);
+        for cell in plan.unload {
+            self.unload(cell);
+        }
+        for cell in plan.load {
+            let work = self.work(ctx, cell);
+            if !self.loader.request(cell, work) {
+                // Keep the existing unavailable-worker fallback, one cell per frame.
+                self.load(ctx, cell);
+                return;
+            }
+        }
+        for _ in 0..CELLS_BEHIND_LOADING_SCREEN {
+            let Some(prepared) = self.loader.pop_ready() else { break };
+            self.insert(ctx, prepared);
+            if start.elapsed() >= std::time::Duration::from_millis(20) {
+                break;
+            }
         }
     }
 
@@ -2145,17 +2177,11 @@ fn init_phys(d: Res<PlayWorld>, mut phys: ResMut<PhysState>) {
     };
 }
 
-/// Door travel: drop every cell, switch worldspace if the destination lies in another,
-/// load the destination's own cell now and put the player there by the arrival rule (the
-/// rest streams in over the next frames).
-#[allow(clippy::too_many_arguments)]
+/// Door travel: discard old collision and stage the new arrival under the cover.
 fn travel(
     mut msgs: MessageReader<Travel>,
     d: Res<PlayWorld>,
-    sim: Res<SimState>,
-    data: Option<Res<GameData>>,
     mut phys: ResMut<PhysState>,
-    mut player: ResMut<Player>,
     mut location: ResMut<Location>,
 ) {
     let Some(t) = msgs.read().last().copied() else { return };
@@ -2170,20 +2196,10 @@ fn travel(
         phys.set_world(&d, to.world);
     }
     *location = to;
-    let ctx = LoadCtx { d: &d, sim: &sim, data: data.as_deref() };
-    // Outdoors the squares around the arrival too, before the player is placed: a
-    // reference placed in a neighbouring square can be the floor at the door (#1584:
-    // Vault 3's way out (0x000EC6EB to WastelandNVmini) lands on NVVault3Entrance, placed
-    // in the square to the west, so the player was put on the terrain inside it), as the start waits for them
-    // (`ready_around`, #1103).
-    let centre = phys.cell_at(t.feet);
-    let around: Vec<PhysCell> = match centre {
-        PhysCell::Exterior(cx, cy) => cells::wanted((cx, cy)).into_iter().map(|(x, y)| PhysCell::Exterior(x, y)).collect(),
-        c => vec![c],
-    };
-    for cell in around {
-        phys.load(&ctx, cell);
-    }
+    phys.pending_arrival = Some(t);
+}
+
+fn finish_arrival(phys: &mut PhysState, player: &mut Player, d: &PlayData, to: Location, t: Travel) {
     let hit = phys.arrive_player(t.feet).support;
     let feet = phys.player.as_ref().map_or(t.feet, |c| c.feet);
     player.feet = feet;
@@ -2194,7 +2210,7 @@ fn travel(
     }
     info!(
         "travel to {}: feet ({:.0}, {:.0}, {:.2}), floor {}, terrain {}",
-        to.interior.map_or_else(|| format!("worldspace {:08X} ({})", to.world, world_name(&d, to.world)), |c| format!("interior {c:08X}")),
+        to.interior.map_or_else(|| format!("worldspace {:08X} ({})", to.world, world_name(d, to.world)), |c| format!("interior {c:08X}")),
         feet[0],
         feet[1],
         feet[2],
@@ -2306,7 +2322,8 @@ fn stream(
     d: Res<PlayWorld>,
     sim: Res<SimState>,
     data: Option<Res<GameData>>,
-    player: Res<Player>,
+    mut player: ResMut<Player>,
+    location: Res<Location>,
     loading: Option<Res<crate::loading::Loading>>,
     mut phys: ResMut<PhysState>,
 ) {
@@ -2314,9 +2331,20 @@ fn stream(
     let playing = phys.player.is_some();
     let feet = phys.player.as_ref().map_or(player.feet, |c| c.feet);
     let ctx = LoadCtx { d: &d, sim: &sim, data: data.as_deref() };
-    // Behind a loading screen a long frame does not show: take more prepared cells.
-    let budget = if loading.is_some_and(|l| l.unseen_frames()) { CELLS_BEHIND_LOADING_SCREEN } else { CELLS_PER_FRAME };
-    phys.stream(&ctx, feet, budget);
+    let covered = loading.is_some_and(|l| l.unseen_frames());
+    if let Some(travel) = phys.pending_arrival {
+        // An adjacent square can contain the floor at the destination (Vault 3).
+        phys.stream_loading_around(&ctx, travel.feet);
+        if phys.ready_around(travel.feet) {
+            phys.pending_arrival = None;
+            finish_arrival(&mut phys, &mut player, &d, *location, travel);
+        }
+    } else if covered && !playing {
+        phys.stream_loading_around(&ctx, feet);
+    } else {
+        let budget = if covered { CELLS_BEHIND_LOADING_SCREEN } else { CELLS_PER_FRAME };
+        phys.stream(&ctx, feet, budget);
+    }
     // The broad phase takes in what was inserted now rather than in the player's first
     // step, so that the frame's streaming cost is measured in one place.
     let t = Instant::now();

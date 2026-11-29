@@ -110,6 +110,9 @@ HDR output (docs/design/hdr-output.md). Changes, marked `NVForever HDR output`:
   `NVF_HDR_GAMMA22` (set by nvforever's settings), and the upscaling pipeline's key takes
   them for a window camera whose target is `Rgba16Float` while the window's surface is
   HDR (`bevy_render`'s `NVF_HDR_SURFACE_ACTIVE`).
+- `src/upscaling/mod.rs` [design] specializes the window blit without blocking.
+  The node can skip drawing until the requested pipeline is available, which
+  keeps the next winit update from waiting for the shader compiler.
 
 Why: the window blit is the last pass that writes the swapchain, and the HUD is drawn
 into the picture before it, so the HUD's brightness in nits can only be set there.

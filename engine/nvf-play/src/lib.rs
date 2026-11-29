@@ -103,6 +103,7 @@ pub mod hud_target;
 pub mod aim_assist;
 pub mod knockouts;
 pub mod loading;
+pub mod load_task;
 pub mod loading_look;
 pub mod lobby;
 pub mod split_screen;
@@ -471,6 +472,16 @@ pub struct ItemUsed {
 
 pub struct PlayPlugin(pub PlayData);
 
+impl PlayPlugin {
+    /// [design] Prepare the simulation on the startup worker, before Bevy registers
+    /// systems that consume it. The data's mod roots must precede the GMST reads.
+    pub fn prepare_sim(&self, game_data: &nvf_assets::GameData) -> sim::SimState {
+        script_input::init_mod_file_roots(game_data);
+        let d = self.0;
+        sim::SimState::new(d.lo, d.schema, d.index)
+    }
+}
+
 impl Plugin for PlayPlugin {
     fn build(&self, app: &mut App) {
         let d = self.0;
@@ -483,11 +494,13 @@ impl Plugin for PlayPlugin {
                 app.insert_resource(script_input::ModFileRootsReady);
             }
         }
+        if !app.world().contains_resource::<sim::SimState>() {
+            app.insert_resource(sim::SimState::new(d.lo, d.schema, d.index));
+        }
         // Whose record names a file that is not there (game_files.rs, #2757).
         game_files::note_load_order(d.lo);
         app.insert_resource(PlayWorld(d))
             .insert_resource(Location { world: d.world, interior: d.interior })
-            .insert_resource(sim::SimState::new(d.lo, d.schema, d.index))
             .init_state::<PlayState>()
             .add_message::<Travel>()
             .add_message::<OpenContainer>()

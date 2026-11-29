@@ -715,7 +715,7 @@ fn missing(loading: &Loading, phys: Option<&PhysState>, scripts: Option<&crate::
     if start && loading.start_actors.is_some_and(|a| a.under_screen && a.left > 0) {
         out.push(ACTORS_TO_PLACE);
     }
-    if start && scripts.is_some_and(|s| s.loading() || s.pending_game_waiting()) {
+    if start && scripts.is_some_and(|s| s.loading() || s.pending_game_waiting() || s.covered_files_busy()) {
         out.push("the scripts");
     }
     if loading.pipelines_busy {
@@ -925,6 +925,9 @@ fn finish(
                 return;
             }
         } else if held_for_clouds(clouds, hold.ready, now) {
+            return;
+        }
+        if scripts.as_deref_mut().is_some_and(crate::script::ScriptState::begin_covered_files) {
             return;
         }
         loading.start = None;

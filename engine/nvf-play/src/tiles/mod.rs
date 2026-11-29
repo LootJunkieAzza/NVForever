@@ -139,12 +139,19 @@ impl MenuFiles<'_, '_> {
         }
     }
 
-    pub(crate) fn load(&self, game: &mut fnv_game::Game<'_>, world: &fnv_sim::World<'_>) {
-        self.sync_window_and_cursor(game);
-        let Some(data) = self.data.as_ref() else { return };
+    pub(crate) fn queue_load(&self, game: &fnv_game::Game<'_>, world: &fnv_sim::World<'_>) -> Result<Option<crate::load_task::LoadTask<ui_loading::PreparedMenus>>, String> {
+        let Some(data) = self.data.as_ref() else { return Ok(None) };
         let files = UiFiles::new(data.vfs.clone(), world);
-        let paths = files.menu_paths();
-        let report = ui_loading::load(game, Box::new(files), paths);
+        let build = ui_loading::MenuBuild::new(game);
+        crate::load_task::LoadTask::spawn("nvf-menu-files", move || {
+            let paths = files.menu_paths();
+            ui_loading::prepare(build, Box::new(files), paths)
+        }).map(Some)
+    }
+
+    pub(crate) fn install(&self, game: &mut fnv_game::Game<'_>, menus: ui_loading::PreparedMenus) {
+        self.sync_window_and_cursor(game);
+        let report = menus.install(game);
         self.write(game);
         game.ui_tree.update();
         for (file, messages) in &report.warnings {

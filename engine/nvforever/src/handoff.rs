@@ -206,6 +206,8 @@ enum Leaving {
     No,
     /// Asked; saves in flight are still being written. `None`: the main menu.
     Asked(Option<LoadRequest>),
+    /// [design] Read location art metadata without holding up the current window.
+    ReadingDestination(LoadRequest, nvf_play::load_task::LoadTask<Option<fnv_world::loadscreen::Destination>>),
     /// The screen is up since this many frames.
     Covered(Option<LoadRequest>, u32),
     #[cfg(not(target_os = "android"))]
@@ -234,7 +236,7 @@ impl Handoff {
 
     /// Whether what it is leaving for is a load (not the main menu).
     pub fn loading(&self) -> bool {
-        matches!(&self.0, Leaving::Covered(Some(_), _) | Leaving::Asked(Some(_)))
+        matches!(&self.0, Leaving::Covered(Some(_), _) | Leaving::Asked(Some(_)) | Leaving::ReadingDestination(..))
     }
 }
 
@@ -345,10 +347,33 @@ pub fn leave(
         // A co-op guest going to the main menu saves its own game first (`crate::coop`;
         // only a guest in a host's world holds).
         Leaving::Asked(None) if hold.as_deref().is_some_and(|h| h.holds()) => *h = Leaving::Asked(None),
-        Leaving::Asked(r) => {
-            cover.write(CoverRequest { to: r.as_ref().and_then(|r| destination_of(r, *location)) });
-            *h = Leaving::Covered(r, 0);
+        Leaving::Asked(Some(r)) => {
+            let request = r.clone();
+            let here = *location;
+            match nvf_play::load_task::LoadTask::spawn("nvf-save-location", move || destination_of(&request, here)) {
+                Ok(task) => *h = Leaving::ReadingDestination(r, task),
+                Err(error) => {
+                    warn!("load: {error}; using a general loading screen");
+                    cover.write(CoverRequest { to: None });
+                    *h = Leaving::Covered(Some(r), 0);
+                }
+            }
         }
+        Leaving::Asked(None) => {
+            cover.write(CoverRequest { to: None });
+            *h = Leaving::Covered(None, 0);
+        }
+        Leaving::ReadingDestination(r, mut task) => match task.poll() {
+            Ok(None) => *h = Leaving::ReadingDestination(r, task),
+            result => {
+                let to = result.unwrap_or_else(|error| {
+                    warn!("load: {error}; using a general loading screen");
+                    None
+                }).flatten();
+                cover.write(CoverRequest { to });
+                *h = Leaving::Covered(Some(r), 0);
+            }
+        },
         Leaving::Covered(r, n) if n < COVER_FRAMES => *h = Leaving::Covered(r, n + 1),
         Leaving::Covered(r, _) => {
             let file = ready_file();
@@ -455,13 +480,38 @@ pub fn add_end_now(app: &mut App) {
 /// the detach being the cause is [hypothesis], #2733); the process ends
 /// here, the system freeing its memory at once.
 fn end_now(world: &mut World) {
-    if matches!(world.resource::<Handoff>().0, Leaving::HandedOver) {
+    let handed_over = matches!(world.resource::<Handoff>().0, Leaving::HandedOver);
+    #[cfg(windows)]
+    let closed_during_load = closing_during_load(world);
+    #[cfg(not(windows))]
+    let closed_during_load = false;
+    if handed_over || closed_during_load {
+        // A cancelled handoff still owns its child and ready files.
+        if closed_during_load && !handed_over {
+            drop(world.remove_resource::<Handoff>());
+        }
         crate::frame_telemetry::finish_for_exit(world);
-        crate::dlss::end_now(world, "the run hands over to a new one");
+        let why = if handed_over { "the run hands over to a new one" } else { "the loading window was closed" };
+        crate::dlss::end_now(world, why);
         // Android's private restart activity owns termination and relaunch ordering.
         #[cfg(not(target_os = "android"))]
         std::process::exit(0);
     }
+}
+
+/// [design] Once the window plugin has accepted the close and Last has flushed saves
+/// and reports, use the same teardown as a handoff. Background loading owns no game
+/// state that needs a destructor to commit it.
+#[cfg(windows)]
+fn closing_during_load(world: &World) -> bool {
+    world.get_resource::<Messages<AppExit>>().is_some_and(|exits| {
+        !exits.is_empty() && exits.get_cursor().read(exits).all(|exit| matches!(exit, AppExit::Success))
+    })
+        && world.get_resource::<SaveWrites>().is_none_or(|writes| !writes.busy())
+        && world.get_resource::<Messages<bevy::window::WindowCloseRequested>>().is_some_and(|close| !close.is_empty())
+        && (world.get_resource::<Loading>().is_some_and(|loading| loading.active())
+            || world.get_resource::<nvf_play::loading::StartCover>().is_some()
+            || world.get_resource::<nvf_play::script::ScriptState>().is_some_and(|script| script.loading()))
 }
 
 /// A save given with `--load` that could not be loaded: the run opened the main menu
@@ -545,6 +595,7 @@ pub fn reveal(
     hidden: Option<ResMut<Hidden>>,
     mut loading: ResMut<Loading>,
     main_menu: Option<Res<nvf_play::main_menu::MainMenu>>,
+    #[cfg(windows)] render: Option<Res<crate::pipeline_gate::PipelineGate>>,
     streamer: Res<crate::world::Streamer>,
     phys: Option<Res<nvf_play::phys::PhysState>>,
     restoring: Restoring,
@@ -567,6 +618,10 @@ pub fn reveal(
                 loading.unseen = true;
             }
             let up = loading.active() || main_menu.is_some_and(|m| m.open);
+            // [design] Main-world ticks can advance while Windows is waiting for the
+            // render thread. Keep the old cover until the successor has rendered.
+            #[cfg(windows)]
+            let up = up && render.is_none_or(|g| g.frames() >= nvf_play::loading::PICTURE_FRAMES && g.screen_busy() == 0);
             let Some(late) = settle(&mut h, up, Instant::now()) else { return };
             info!("handoff: window shown after {:.2} s{}", h.started.elapsed().as_secs_f64(), if late { ", before its screen was up" } else { "" });
             window.visible = true;

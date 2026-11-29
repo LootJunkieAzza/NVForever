@@ -77,8 +77,18 @@ impl Loader {
         if let Some(m) = self.manual.as_mut() {
             unpoisoned(m).push(req);
         } else {
-            let w = self.worker.get_or_insert_with(|| Mutex::new(spawn(self.cancelled.clone())));
-            if unpoisoned(w).tx.send(req).is_err() {
+            if self.worker.is_none() {
+                match spawn(self.cancelled.clone()) {
+                    Ok(worker) => self.worker = Some(Mutex::new(worker)),
+                    Err(error) => {
+                        bevy::log::error!("could not start the physics loader: {error}");
+                        self.died();
+                        return false;
+                    }
+                }
+            }
+            let worker = self.worker.as_mut().expect("worker was started above");
+            if unpoisoned(worker).tx.send(req).is_err() {
                 self.died();
                 return false;
             }
@@ -176,7 +186,7 @@ fn unpoisoned<T>(m: &mut Mutex<T>) -> &mut T {
     m.get_mut().unwrap_or_else(|e| e.into_inner())
 }
 
-fn spawn(cancelled: Arc<Mutex<HashSet<u64>>>) -> Worker {
+fn spawn(cancelled: Arc<Mutex<HashSet<u64>>>) -> std::io::Result<Worker> {
     let (tx, jobs) = channel::<Request>();
     let (results, rx) = channel::<Done>();
     std::thread::Builder::new()
@@ -192,7 +202,6 @@ fn spawn(cancelled: Arc<Mutex<HashSet<u64>>>) -> Worker {
                     return;
                 }
             }
-        })
-        .expect("spawn the physics loader thread");
-    Worker { tx, rx }
+        })?;
+    Ok(Worker { tx, rx })
 }

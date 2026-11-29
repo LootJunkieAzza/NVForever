@@ -115,6 +115,20 @@ pub struct SrRun {
     pub result: Result<(), String>,
 }
 
+/// [design] A single Script Runner moment resumed between complete files.
+pub struct SrBatch {
+    moment: Moment,
+    cursor: usize,
+    started: bool,
+    runs: Vec<SrRun>,
+}
+
+impl SrBatch {
+    pub fn new(moment: Moment) -> Self {
+        Self { moment, cursor: 0, started: false, runs: Vec::new() }
+    }
+}
+
 /// The Script Runner's state for a game.
 #[derive(Default)]
 pub struct SrState<'a> {
@@ -163,24 +177,33 @@ impl<'a> Game<'a> {
     /// [`Moment::Exit`] is idempotent per [`Game`] instance and returns immediately with no
     /// work when no `gx_` files are discovered or registered [design].
     pub fn run_script_runner(&mut self, m: Moment) -> Vec<SrRun> {
-        if m == Moment::Exit {
-            if self.sr.exit_ran {
-                return Vec::new();
+        self.step_script_runner(&mut SrBatch::new(m), || false).expect("unbounded script runner finishes")
+    }
+
+    /// [design] Process files in their normal order, yielding only between files.
+    /// Registrations made by a file still extend the end of this same batch.
+    pub fn step_script_runner(&mut self, batch: &mut SrBatch, mut should_yield: impl FnMut() -> bool) -> Option<Vec<SrRun>> {
+        let m = batch.moment;
+        if !batch.started {
+            if m == Moment::Exit {
+                if self.sr.exit_ran {
+                    return Some(Vec::new());
+                }
+                self.sr.exit_ran = true;
             }
-            self.sr.exit_ran = true;
+            self.sr_list();
+            if !self.sr_has_files_for(m) {
+                return Some(Vec::new());
+            }
+            batch.started = true;
+            self.sr.running = Some(m);
         }
-        self.sr_list();
-        if !self.sr_has_files_for(m) {
-            return Vec::new();
-        }
-        self.sr.running = Some(m);
-        let mut runs = Vec::new();
-        let mut i = 0;
         loop {
             let listed = self.sr.files.as_ref().map_or(0, Vec::len);
+            let i = batch.cursor;
             let file = if i < listed { self.sr.files.as_ref().map(|f| f[i].clone()) } else { self.sr.registered.get(i - listed).cloned() };
             let Some(file) = file else { break };
-            i += 1;
+            batch.cursor += 1;
             if !file.prefix.runs_at(m) {
                 continue;
             }
@@ -202,7 +225,10 @@ impl<'a> Game<'a> {
             if let Err(e) = &result {
                 self.emit(crate::trace::EventKind::Skipped { unit: format!("Script Runner {}", file.path), what: e.clone() });
             }
-            runs.push(SrRun { path: file.path, result });
+            batch.runs.push(SrRun { path: file.path, result });
+            if should_yield() {
+                return None;
+            }
         }
         self.sr.running = None;
         let mut calls: Vec<_> = std::mem::take(&mut self.sr.call_times).into_iter().collect();
@@ -211,7 +237,7 @@ impl<'a> Game<'a> {
         if !top.is_empty() {
             tracing::info!("script runner: {} files' slowest functions: {}", m.name(), top.join(", "));
         }
-        runs
+        Some(std::mem::take(&mut batch.runs))
     }
 
     /// Run the Script Runner exit files (`gx_*.txt`) once on game shutdown.
