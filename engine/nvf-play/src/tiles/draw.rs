@@ -1211,6 +1211,12 @@ pub(crate) struct Drawn {
     /// The decorations baked in vector ([`Target::vector`]), by what they are and the
     /// pixels a unit they were baked at.
     vector: HashMap<(crate::vector_hud::VatsDecoration, u32), Handle<Image>>,
+    /// The "How many?" prompt's pieces in the sharp design, by tile, set before each painting
+    /// while its decorations are in vector (`super::menus::sharp_prompt`), and its meter's
+    /// shapes baked: the ground (0) and the ticks (1) by their sizes and the pixels a unit
+    /// ([`prompt_vector`]).
+    prompt: HashMap<TileId, super::menus::SharpPart>,
+    prompt_baked: HashMap<(u8, [u32; 4]), Handle<Image>>,
 }
 
 /// A `tile` picture baked into one image ([`crate::repeat`]): the image and its node's
@@ -1603,9 +1609,14 @@ fn sharp_menu(name: &str, sharp: bool) -> bool {
 /// Whether the window menu `name` drawn from tiles draws its decoration pictures in vector
 /// ([`Target::vector`]) while the Menu Font row says Sharp (`sharp`): the VATS target screen's
 /// brackets, queue divider and arrows [design: owner's test of 2026-11-30, "Looks like vats
-/// still uses the old decorations and not our vectorized, same for the arrows"].
-fn vector_decorations(name: &str, sharp: bool) -> bool {
-    sharp && name == super::vats_menu::VATS_MENU
+/// still uses the old decorations and not our vectorized, same for the arrows"], and the "How
+/// many?" prompt's frame, backing, meter, arrows and buttons' boxes
+/// (`super::menus::sharp_prompt`) [design: owner's test of 2026-11-30, "transfer how many box
+/// still uses old box design in Sharp"], but not over the Pip-Boy's ITEMS page
+/// (`over_pipboy`, the open menu the inventory): drawn in the window there too, the prompt is
+/// the Pip-Boy's, which keeps the game's pictures in either font.
+fn vector_decorations(name: &str, sharp: bool, over_pipboy: bool) -> bool {
+    sharp && (name == super::vats_menu::VATS_MENU || (name == super::menus::QUANTITY_MENU && !over_pipboy))
 }
 
 /// A picture drawn in vector in its piece's place: its baked shape, the shape's pixels, how
@@ -1641,29 +1652,94 @@ fn vats_vector(piece: &Piece, picture: Option<&SizedPicture>, kept: &mut HashMap
     Some(VectorPicture { image, px: UVec2::new(w as u32, h as u32), origin: VatsDecoration::origin(scale), scale, pixel_ratio: interface::view_px().1 })
 }
 
+/// A piece drawn in vector ([`Target::vector`]).
+enum Vectored {
+    /// A shape baked in its picture's place ([`vats_vector`], the prompt's meter ground).
+    Picture(VectorPicture),
+    /// A shape with its top left on the box's, cut to the box (the prompt's meter ticks, baked
+    /// over the whole meter).
+    Cut(VectorPicture),
+    /// A vector drawing (`crate::vector_menu`) its offset in units from the box's top left: its
+    /// lines in the piece's colour, its backing the boxes' (`super::menus::SharpPart`).
+    Drawing(crate::vector_menu::Drawing, Vec2),
+}
+
+/// `piece` of the "How many?" prompt drawn in vector as `part` says
+/// (`super::menus::sharp_prompt`): a drawing as it is; the meter's ground and ticks baked at the
+/// screen's pixels, kept in `kept` by what they are, their sizes and the pixels a unit, the ticks
+/// only over the picture they were measured on (8 x 32 texels) repeated as the file repeats it
+/// (a mod's other picture keeps its own).
+fn prompt_vector(piece: &Piece, part: &super::menus::SharpPart, picture: Option<&SizedPicture>, kept: &mut HashMap<(u8, [u32; 4]), Handle<Image>>, images: &mut Assets<Image>) -> Option<Vectored> {
+    use super::menus::SharpPart;
+    use crate::vector_hud as vh;
+    let scale = crate::vector_menu::px_per_unit();
+    let pixel_ratio = interface::view_px().1;
+    let mut bake = |key: (u8, [u32; 4]), shape: vh::Shape| {
+        let (w, h) = vh::pixels(&shape, scale);
+        (kept.entry(key).or_insert_with(|| images.add(vh::image(&shape, scale))).clone(), UVec2::new(w as u32, h as u32))
+    };
+    match part {
+        SharpPart::Drawing(d, offset) => Some(Vectored::Drawing(d.clone(), *offset)),
+        SharpPart::Ground => {
+            let size = Vec2::new(f(piece.rect.width), f(piece.rect.height));
+            let (image, px) = bake((0, [size.x.to_bits(), size.y.to_bits(), 0, scale.to_bits()]), vh::meter_ground(size, scale));
+            Some(Vectored::Picture(VectorPicture { image, px, origin: vh::VatsDecoration::origin(scale), scale, pixel_ratio }))
+        }
+        SharpPart::Ticks { full } => {
+            let Look::Picture { fit, .. } = &piece.look else { return None };
+            let (_, rect, size) = picture?;
+            let Placed::Repeat { width, height } = placed(*fit, rect.is_some(), (f64::from(size.x), f64::from(size.y))) else { return None };
+            if *size != Vec2::new(8.0, 32.0) {
+                return None;
+            }
+            let repeat = Vec2::new(f(width), f(height));
+            let (image, px) = bake((1, [full.to_bits(), repeat.x.to_bits(), repeat.y.to_bits(), scale.to_bits()]), vh::meter_ticks(*full, repeat, scale));
+            Some(Vectored::Cut(VectorPicture { image, px, origin: 0.0, scale, pixel_ratio }))
+        }
+    }
+}
+
 /// [`fill`] for a picture drawn in vector.
-fn fill_vector(s: &mut ChildSpawnerCommands, piece: &Piece, v: &VectorPicture) -> (Option<Entity>, Option<Entity>) {
+fn fill_vector(s: &mut ChildSpawnerCommands, piece: &Piece, v: &Vectored, images: &mut Assets<Image>) -> (Option<Entity>, Option<Entity>) {
     match piece.clip {
         Some(c) => {
             let mut wrapper = at(f(c.left), f(c.top), f(c.width), f(c.height));
             wrapper.overflow = Overflow::clip();
             let mut outer = None;
-            let id = s.spawn((wrapper, Pickable::IGNORE)).with_children(|w| outer = Some(spawn_vector(w, piece, v))).id();
+            let id = s.spawn((wrapper, Pickable::IGNORE)).with_children(|w| outer = Some(spawn_vector(w, piece, v, images))).id();
             (Some(id), outer)
         }
-        None => (None, Some(spawn_vector(s, piece, v))),
+        None => (None, Some(spawn_vector(s, piece, v, images))),
     }
 }
 
-/// A picture drawn in vector: its piece's box, not cut (the shape's glow reaches past it),
-/// moved and recoloured as a picture's is ([`change`], [`Ink`]), holding the shape's picture
-/// with its picture's top left on the box's (less the piece's crop), in the shape's own whole
-/// pixels (`crate::vector_hud::whole_pixel_size`'s reason).
-fn spawn_vector(p: &mut ChildSpawnerCommands, piece: &Piece, v: &VectorPicture) -> Entity {
+/// A picture drawn in vector: its piece's box, not cut (the shape's glow reaches past it) but
+/// for [`Vectored::Cut`], moved and recoloured as a picture's is ([`change`], [`Ink`]), holding
+/// the shape's picture with its picture's top left on the box's (less the piece's crop), in the
+/// shape's own whole pixels (`crate::vector_hud::whole_pixel_size`'s reason), or the drawing
+/// (`crate::vector_menu::spawn`, its lines recoloured, its backing kept).
+fn spawn_vector(p: &mut ChildSpawnerCommands, piece: &Piece, v: &Vectored, images: &mut Assets<Image>) -> Entity {
     let r = piece.rect;
     let (dx, dy) = piece.clip.map_or((0.0, 0.0), |c| (c.left, c.top));
     let [cr, cg, cb, ca] = piece.colour;
     let colour = Color::srgba(cr, cg, cb, ca);
+    let mut outer = at(f(r.left - dx), f(r.top - dy), f(r.width), f(r.height));
+    let v = match v {
+        Vectored::Picture(v) => v,
+        Vectored::Cut(v) => {
+            outer.overflow = Overflow::clip();
+            v
+        }
+        Vectored::Drawing(d, offset) => {
+            return p
+                .spawn((outer, Pickable::IGNORE))
+                .with_children(|c| {
+                    let lines = crate::vector_menu::spawn(c, d, offset.x, offset.y, colour, images);
+                    c.commands().entity(lines).insert(Ink::Drawn);
+                })
+                .id();
+        }
+    };
     let (cx, cy) = piece_crop(piece);
     let o = v.origin / v.scale;
     let mut picture = at(f(-cx) - o, f(-cy) - o, v.px.x as f32 / v.scale, v.px.y as f32 / v.scale);
@@ -1671,7 +1747,7 @@ fn spawn_vector(p: &mut ChildSpawnerCommands, piece: &Piece, v: &VectorPicture) 
         picture.width = Val::Px(v.px.x as f32 / v.pixel_ratio);
         picture.height = Val::Px(v.px.y as f32 / v.pixel_ratio);
     }
-    p.spawn((at(f(r.left - dx), f(r.top - dy), f(r.width), f(r.height)), Pickable::IGNORE))
+    p.spawn((outer, Pickable::IGNORE))
         .with_children(|c| {
             c.spawn((picture, ImageNode { color: colour, image_mode: NodeImageMode::Stretch, ..ImageNode::new(v.image.clone()) }, Ink::Drawn, Pickable::IGNORE));
         })
@@ -1692,6 +1768,9 @@ pub(crate) fn draw(mut commands: Commands, script: Res<ScriptState>, mut view: V
     let container_on = view.container.as_ref().is_some_and(|c| c.menu.is_some());
     let barter_on = view.barter.as_ref().is_some_and(|b| b.menu().is_some());
     let inventory_on = view.inventory.as_ref().is_some_and(|i| i.ready.is_some());
+    // The prompt open over the Pip-Boy's ITEMS page, drawn from tiles or by hand: the Pip-Boy's
+    // ([`vector_decorations`]).
+    let prompt_over_pipboy = view.active.as_ref().and_then(|a| a.0.as_ref()).is_some_and(|m| m.mode == crate::menu::model::Mode::Inventory);
     let mut blur_now = super::menus::TileMenuBlur::default();
     for (name, on, z, drawn) in [
         (super::menus::MESSAGE_MENU, game.is_some_and(|g| super::menus::message_tiled(switch.message, g)), MESSAGE_Z, &mut others.message),
@@ -1762,12 +1841,18 @@ pub(crate) fn draw(mut commands: Commands, script: Res<ScriptState>, mut view: V
             // queue out for a view 960 units high, and in a lower one they run into each
             // other (seen at 150 %).
             let _units = interface::units_at(interface::menu_scale());
-            let target = Target::window(scale * interface::menu_scale(), z).sharp_letters(sharp_menu(name, crate::vector_font::sharp())).vector_pictures(vector_decorations(name, crate::vector_font::sharp()));
+            let target = Target::window(scale * interface::menu_scale(), z).sharp_letters(sharp_menu(name, crate::vector_font::sharp())).vector_pictures(vector_decorations(name, crate::vector_font::sharp(), false));
             paint(&mut commands, drawn, pieces, target, Brightness::File, heading, ui, &mut kit, &mut nodes, &glyphs);
             continue;
         }
         let sharp = sharp_menu(name, crate::vector_font::sharp());
-        let target = Target::window(scale * interface::menu_scale(), z).in_frame(anchor).text_sized(text_scale).sharp_letters(sharp);
+        let vector = vector_decorations(name, crate::vector_font::sharp(), prompt_over_pipboy);
+        let target = Target::window(scale * interface::menu_scale(), z).in_frame(anchor).text_sized(text_scale).sharp_letters(sharp).vector_pictures(vector);
+        let mut pieces = pieces;
+        if vector {
+            // The prompt's pieces in the sharp design (`super::menus::sharp_prompt`).
+            drawn.prompt = ui.map_or_else(HashMap::new, |ui| super::menus::sharp_prompt(ui, &mut pieces));
+        }
         paint(&mut commands, drawn, pieces, target, Brightness::File, heading, ui, &mut kit, &mut nodes, &glyphs);
     }
     *blur = blur_now;
@@ -2337,7 +2422,7 @@ pub(crate) fn paint(commands: &mut Commands, drawn: &mut Drawn, mut pieces: Vec<
         let pictures = drawn.pictures.get_or_insert_with(|| Pictures::load(data));
         let mut made = Vec::with_capacity(spawn.len());
         // The pieces drawn in vector ([`Target::vector`]).
-        let mut vectors: HashMap<usize, VectorPicture> = HashMap::new();
+        let mut vectors: HashMap<usize, Vectored> = HashMap::new();
         for &i in &spawn {
             let piece = &pieces[i];
             let picture = match &piece.look {
@@ -2350,7 +2435,10 @@ pub(crate) fn paint(commands: &mut Commands, drawn: &mut Drawn, mut pieces: Vec<
                 _ => None,
             };
             if target.vector {
-                if let Some(v) = vats_vector(piece, picture.as_ref(), &mut drawn.vector, &mut kit.images) {
+                // The prompt's pieces as `super::menus::sharp_prompt` set them, else the VATS
+                // screen's pictures.
+                let prompt = drawn.prompt.get(&piece.tile).and_then(|part| prompt_vector(piece, part, picture.as_ref(), &mut drawn.prompt_baked, &mut kit.images));
+                if let Some(v) = prompt.or_else(|| vats_vector(piece, picture.as_ref(), &mut drawn.vector, &mut kit.images).map(Vectored::Picture)) {
                     vectors.insert(i, v);
                 }
             }
@@ -2449,7 +2537,7 @@ pub(crate) fn paint(commands: &mut Commands, drawn: &mut Drawn, mut pieces: Vec<
                 match drawn.slots.get_mut(&key) {
                     Some(slot) => {
                         let mut nodes = (None, None);
-                        commands.entity(slot.node).despawn_related::<Children>().with_children(|s| nodes = fill_vector(s, piece, &v));
+                        commands.entity(slot.node).despawn_related::<Children>().with_children(|s| nodes = fill_vector(s, piece, &v, &mut kit.images));
                         (slot.wrapper, slot.outer) = nodes;
                     }
                     None => {
@@ -2457,7 +2545,7 @@ pub(crate) fn paint(commands: &mut Commands, drawn: &mut Drawn, mut pieces: Vec<
                         let mut slot = None;
                         commands.entity(root).with_children(|r| {
                             let mut nodes = (None, None);
-                            let node = r.spawn((full, ZIndex(i as i32), Pickable::IGNORE)).with_children(|s| nodes = fill_vector(s, piece, &v)).id();
+                            let node = r.spawn((full, ZIndex(i as i32), Pickable::IGNORE)).with_children(|s| nodes = fill_vector(s, piece, &v, &mut kit.images)).id();
                             slot = Some(Slot { node, order: i, wrapper: nodes.0, outer: nodes.1, hud_size: None, hud_size_shape: (0, 0) });
                         });
                         drawn.slots.extend(slot.map(|s| (key, s)));
@@ -3769,9 +3857,9 @@ mod tests {
     fn the_vats_screens_decorations_are_drawn_in_vector_while_sharp() {
         use super::super::{menus, vats_menu};
         use crate::vector_hud::VatsDecoration;
-        assert!(vector_decorations(vats_menu::VATS_MENU, true) && !vector_decorations(vats_menu::VATS_MENU, false));
-        for name in [menus::QUANTITY_MENU, menus::MESSAGE_MENU, HUD_MENU] {
-            assert!(!vector_decorations(name, true), "{name} keeps its pictures");
+        assert!(vector_decorations(vats_menu::VATS_MENU, true, false) && !vector_decorations(vats_menu::VATS_MENU, false, false));
+        for name in [menus::MESSAGE_MENU, HUD_MENU] {
+            assert!(!vector_decorations(name, true, false), "{name} keeps its pictures");
         }
         let plain = Target::window(1.0, 5);
         assert!(!plain.vector && !Target::image(Entity::PLACEHOLDER, Vec2::ONE, 1.0, 1).vector);
@@ -3807,6 +3895,108 @@ mod tests {
         assert!(vats_vector(&turned, read(Vec2::new(128.0, 256.0)).as_ref(), &mut kept, &mut images).is_none());
         assert!(vats_vector(&piece("Interface\\VATS\\vats_right_divider_shadow.dds", Fit::Natural), read(Vec2::new(256.0, 128.0)).as_ref(), &mut kept, &mut images).is_none());
         assert!(vats_vector(&piece("Interface\\VATS\\vats_right_divider.dds", Fit::Natural), read(Vec2::new(256.0, 128.0)).as_ref(), &mut kept, &mut images).is_some());
+    }
+
+    /// While the row says Sharp the "How many?" prompt draws its decorations in vector too, but
+    /// not over the Pip-Boy's ITEMS page (the Pip-Boy's), and Original keeps its pictures
+    /// [design: owner's test of 2026-11-30, "transfer how many box still uses old box design in
+    /// Sharp"]. Its meter's ground and ticks are baked once a scale, the ticks only over the
+    /// picture they were measured on, repeated as the file repeats it.
+    #[test]
+    fn the_prompts_decorations_are_drawn_in_vector_while_sharp_but_over_the_pipboy() {
+        use super::super::menus::{self, SharpPart};
+        use super::super::{inventory_menu, map_menu, stats_menu};
+        assert!(vector_decorations(menus::QUANTITY_MENU, true, false));
+        assert!(!vector_decorations(menus::QUANTITY_MENU, true, true), "over the ITEMS page: the Pip-Boy's");
+        assert!(!vector_decorations(menus::QUANTITY_MENU, false, false), "Original keeps the pictures");
+        for name in [stats_menu::STATS_MENU, inventory_menu::INVENTORY_MENU, map_menu::MAP_MENU] {
+            assert!(!vector_decorations(name, true, false), "{name}");
+        }
+        let piece = |name: &str, fit: Fit, width: f64| Piece {
+            tile: Ui::new().screen(),
+            look: Look::Picture { name: name.into(), source: Source::Own, fit },
+            rect: TileRect { left: 441.5, top: 452.0, width, height: 24.0 },
+            clip: None,
+            colour: [1.0, 0.7, 0.3, 0.25],
+            depth: 0.0,
+            tex: None,
+            turn: None,
+            crop: None,
+        };
+        let mut images = Assets::<Image>::default();
+        let mut kept = HashMap::new();
+        let read = |size: Vec2| Some((Handle::<Image>::default(), None, size));
+        let scale = crate::vector_menu::px_per_unit();
+        let ground = piece("solid.dds", Fit::Stretch, 391.0);
+        let Some(Vectored::Picture(g)) = prompt_vector(&ground, &SharpPart::Ground, None, &mut kept, &mut images) else { panic!("the ground in vector") };
+        let shape = crate::vector_hud::meter_ground(Vec2::new(391.0, 24.0), scale);
+        let (w, h) = crate::vector_hud::pixels(&shape, scale);
+        assert_eq!((g.px, g.origin), (UVec2::new(w as u32, h as u32), crate::vector_hud::VatsDecoration::origin(scale)));
+        let ticks = piece("Interface\\HUD\\hud_tick_mark.dds", Fit::Tiled(100.0), 195.5);
+        let part = SharpPart::Ticks { full: 391.0 };
+        let Some(Vectored::Cut(t)) = prompt_vector(&ticks, &part, read(Vec2::new(8.0, 32.0)).as_ref(), &mut kept, &mut images) else { panic!("the ticks in vector") };
+        let (w, _) = crate::vector_hud::pixels(&crate::vector_hud::meter_ticks(391.0, Vec2::new(8.0, 32.0), scale), scale);
+        assert_eq!((t.px.x, t.origin), (w as u32, 0.0), "over the whole meter, cut to the box");
+        // Baked once: a fuller meter takes the same picture.
+        let fuller = piece("Interface\\HUD\\hud_tick_mark.dds", Fit::Tiled(100.0), 300.0);
+        let Some(Vectored::Cut(again)) = prompt_vector(&fuller, &part, read(Vec2::new(8.0, 32.0)).as_ref(), &mut kept, &mut images) else { panic!() };
+        assert_eq!((again.image, kept.len()), (t.image, 2));
+        // Not: the picture not read, of another size (a mod's), or stretched.
+        assert!(prompt_vector(&ticks, &part, None, &mut kept, &mut images).is_none());
+        assert!(prompt_vector(&ticks, &part, read(Vec2::new(16.0, 32.0)).as_ref(), &mut kept, &mut images).is_none());
+        let stretched = piece("Interface\\HUD\\hud_tick_mark.dds", Fit::Stretch, 195.5);
+        assert!(prompt_vector(&stretched, &part, read(Vec2::new(8.0, 32.0)).as_ref(), &mut kept, &mut images).is_none());
+    }
+
+    #[derive(Resource)]
+    struct PaintedPrompt(Ui, TileId, bool);
+
+    /// The prompt painted as `super::draw` paints it, in the sharp design when the resource says.
+    fn paint_prompt(mut commands: Commands, painted: Res<PaintedPrompt>, mut kit: FontKit, mut nodes: Nodes, glyphs: Res<crate::pad::PadGlyphs>, mut drawn: Local<Drawn>) {
+        let (mut set, _) = pieces(&painted.0, painted.1, &plain, Select::Whole { kept: &[], strip: None }, true);
+        // The pictures alone: no font is read here.
+        set.retain(|p| !matches!(p.look, Look::Text { .. }));
+        let vector = painted.2;
+        if vector {
+            drawn.prompt = super::super::menus::sharp_prompt(&painted.0, &mut set);
+        }
+        let target = Target::window(1.0, 1).sharp_letters(vector).vector_pictures(vector);
+        paint(&mut commands, &mut drawn, set, target, Brightness::File, 0.0, Some(&painted.0), &mut kit, &mut nodes, &glyphs);
+    }
+
+    /// Through the real painting: while Sharp the prompt's frame (its lines in the piece's
+    /// colour, recoloured in place, over its backing in the boxes' shade), arrows, Ok's box and
+    /// meter ground are drawn in vector; Original draws none of them. (The tick picture is not
+    /// read without the game's files, so the ticks keep the picture path here.)
+    #[test]
+    fn the_prompt_is_painted_in_the_sharp_design() {
+        let src = MemSource::default().with("q.xml", super::super::menus::SHARP_PROMPT_TEST_LAYOUT);
+        let mut ui = Ui::new();
+        let menu = ui.load_menu(&src, "q.xml").unwrap();
+        ui.update();
+        let mut app = App::new();
+        app.init_resource::<Assets<Image>>()
+            .init_resource::<TileFonts>()
+            .init_resource::<crate::pad::PadGlyphs>()
+            .init_resource::<super::super::runtime_images::RuntimeImages>()
+            .insert_resource(ScriptState::over_no_plugins())
+            .insert_resource(PaintedPrompt(ui, menu, true))
+            .add_systems(Update, paint_prompt);
+        let images = |app: &mut App| -> (Vec<Color>, Vec<Color>) {
+            let world = app.world_mut();
+            let all: Vec<(Option<Ink>, Color)> = world.query::<(Option<&Ink>, &ImageNode)>().iter(world).map(|(ink, i)| (ink.copied(), i.color)).collect();
+            (all.iter().filter(|a| a.0 == Some(Ink::Drawn)).map(|a| a.1).collect(), all.iter().filter(|a| a.0.is_none()).map(|a| a.1).collect())
+        };
+        app.update();
+        let (lines, backings) = images(&mut app);
+        assert_eq!(lines.len(), 5, "the frame, two arrows, Ok's box and the ground: {lines:?}");
+        assert_eq!(backings.len(), 1, "the frame's backing alone: {backings:?}");
+        let shade = backings[0].to_srgba();
+        assert!(shade.red == 0.0 && shade.green == 0.0 && shade.blue == 0.0, "black at the boxes' shade: {shade:?}");
+        app.world_mut().resource_mut::<PaintedPrompt>().2 = false;
+        app.update();
+        let (lines, backings) = images(&mut app);
+        assert!(lines.is_empty() && backings.is_empty(), "Original: the game's pictures only (none read here): {lines:?} {backings:?}");
     }
 
     #[test]

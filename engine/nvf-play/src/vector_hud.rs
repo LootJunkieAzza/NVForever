@@ -1387,6 +1387,41 @@ fn vats_arrow(x: f32, middle: f32, depth: f32, end: f32, t: f32, filled: bool) -
     parts
 }
 
+// ---- the "How many?" prompt's meter ---------------------------------------------------------
+
+/// The "How many?" prompt's meter ground while Sharp (`menus\quantity_menu.xml`'s
+/// `QM_AmountMeter`, `meter.xml`'s `MeterBackground`: `solid.dds` over the meter's box at a
+/// quarter of its colour, drawn by `crate::tiles::draw` for `crate::tiles::menus`) [design:
+/// owner's test of 2026-11-30, "transfer how many box still uses old box design in Sharp"]: a
+/// block `size` units on whole pixels from its box's top left, with the glow, in a picture
+/// [`VatsDecoration::origin`] pixels larger on every side, as the condition bar's ground
+/// ([`Decoration::ConditionGround`]).
+pub fn meter_ground(size: Vec2, scale: f32) -> Shape {
+    let o = VatsDecoration::origin(scale);
+    let (w, h) = ((size.x * scale).round().max(1.0), (size.y * scale).round().max(1.0));
+    in_pixels(Vec2::new(w + 2.0 * o, h + 2.0 * o) / scale, vec![rect(o, o, o + w, o + h)], scale)
+}
+
+/// The prompt's meter ticks while Sharp (`meter.xml`'s `MeterImage`: `hud_tick_mark.dds`, 8 x
+/// 32 texels, repeated from the meter's left at `repeat` units, a texel a unit at the file's
+/// zoom), over `full` units of the meter from its picture's top left: the ticks a whole step of
+/// pixels apart and a whole block wide, as the HUD's ([`crate::hud::tick_pixels`]: the
+/// picture's block of 6 texels and its 2 clear), as high as the picture's block (its top 22
+/// rows) and brightening downwards as the picture does, from 34 of 255 at its top to whole at
+/// its 17th row, as [`bar_tick`] [observed: the texture, read with `fnvtool bsa extract`,
+/// 2026-11-30]. The last tick is cut where `full` ends. Without the glow: the ticks lie on the
+/// meter's ground ([`meter_ground`]), as the condition bar's fill lies on its ground.
+pub fn meter_ticks(full: f32, repeat: Vec2, scale: f32) -> Shape {
+    let step = (repeat.x * scale).round().max(2.0);
+    let block = (repeat.x * 0.75 * scale).round().clamp(1.0, step - 1.0);
+    let row = repeat.y / 32.0;
+    let (h, whole) = ((22.0 * row * scale).round().max(1.0), (17.0 * row * scale).round());
+    let w = (full * scale).round().max(1.0);
+    let fade = Fade::y(0.0, 34.0 / 255.0, whole, 1.0);
+    let parts = (0..).map(|i| i as f32 * step).take_while(|&x| x < w).map(|x| rect(x, 0.0, (x + block).min(w), h).fade(fade)).collect();
+    Shape { glow: false, ..in_pixels(Vec2::new(w, h) / scale, parts, scale) }
+}
+
 // ---- swapping the pictures ---------------------------------------------------------------
 
 /// The shapes drawn so far at one scale: made again at another.
@@ -2393,6 +2428,47 @@ mod tests {
             assert_eq!(runs(&c, o + (30.0 * s) as usize).iter().map(|r| r.1 - r.0).collect::<Vec<_>>(), [t, t], "scale {s}: the frame's sides");
             let a = ink(&VatsDecoration::Arrow { right: false, hover: false }.shape_at(s), s);
             assert_eq!(lit_rows(&a, o + (50.0 * s) as usize).len(), 2 * t, "scale {s}: the shaft's lines");
+        }
+    }
+
+    /// The prompt's meter at 4K with the menus at 50% (1.125 pixels a unit): its ground the
+    /// file's 391 x 24 on whole pixels inside the glow's room, with the glow; its ticks 9 pixels
+    /// apart (the picture's 8 texels), 7 wide (its 6), 25 high (its 22 rows), the last cut where
+    /// the meter ends, brightening downwards to whole at the 17th row, without a glow (they lie
+    /// on the ground) [design: owner's test of 2026-11-30, "transfer how many box still uses old
+    /// box design in Sharp"].
+    #[test]
+    fn the_prompts_meter_ticks_and_ground_stand_on_whole_pixels() {
+        let o = VatsDecoration::origin(G) as usize;
+        let ground = meter_ground(Vec2::new(391.0, 24.0), G);
+        assert!(ground.glow);
+        let g = ink(&ground, G);
+        assert_eq!((g.width, g.height), (440 + 2 * o, 27 + 2 * o));
+        assert_eq!(runs(&g, o + 10), [(o, o + 440)]);
+        assert_eq!(lit_rows(&g, o + 10), span(o, o + 27));
+        assert!(g.alpha.iter().all(|&a| a == 0.0 || a == 1.0), "on whole pixels");
+        let ticks = meter_ticks(391.0, Vec2::new(8.0, 32.0), G);
+        assert!(!ticks.glow, "the ticks lie on the ground");
+        let t = ink(&ticks, G);
+        assert_eq!((t.width, t.height), (440, 25));
+        let lit = runs(&t, 24);
+        assert_eq!(lit.len(), 49, "a full stack's 49 ticks");
+        assert!(lit.iter().enumerate().take(48).all(|(i, r)| *r == (9 * i, 9 * i + 7)), "{lit:?}");
+        assert_eq!(lit[48], (432, 439), "the last one whole, ending a pixel short of the meter's end");
+        assert_eq!(runs(&ink(&meter_ticks(391.0 * 0.5 + 3.0, Vec2::new(8.0, 32.0), G), G), 24).last(), Some(&(216, 223)));
+        let cut = ink(&meter_ticks(100.0, Vec2::new(8.0, 32.0), G), G);
+        assert_eq!(runs(&cut, 24).last(), Some(&(108, 113)), "cut where the meter's part ends (112.5 pixels)");
+        // Faint at its top, whole from its 17th row (19 pixels) down.
+        assert!(t.at(3, 0) > 0.1 && t.at(3, 0) < 0.2, "{}", t.at(3, 0));
+        assert!(t.at(3, 10) < t.at(3, 15) && t.at(3, 19) == 1.0 && t.at(3, 24) == 1.0);
+        assert!((0..t.height).all(|y| t.at(7, y) == 0.0 && t.at(8, y) == 0.0), "the gap");
+        // At every scale a whole step and block, as the HUD's ticks.
+        for s in SCALES {
+            let m = ink(&meter_ticks(391.0, Vec2::new(8.0, 32.0), s), s);
+            let (step, block) = crate::hud::tick_pixels(960.0 * s);
+            let lit = runs(&m, m.height - 1);
+            assert!(lit.iter().rev().skip(1).all(|r| r.1 - r.0 == block as usize), "scale {s}: {lit:?}");
+            assert!(lit.windows(2).all(|w| w[1].0 - w[0].0 == step as usize), "scale {s}: {lit:?}");
         }
     }
 
