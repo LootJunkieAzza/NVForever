@@ -1584,6 +1584,18 @@ graphics preset leaves the switch off. Enhanced turns it on.
 - More: docs/design/graphics-enhanced.md §3.21
 - Registered in `engine/nvforever/src/settings.rs`
 
+### `actor-animation-lod`: Distant actor animation
+
+- On the page: Reduces pose updates for distant actors outside combat. Animation timing is unchanged.
+- In full: [design, #4716] A list with Off (default) and On, saved by name under
+  `[Settings]`. On reduces bone sampling for distant standing actors to 30 Hz
+  beyond 1,200 game units and 15 Hz beyond 2,200 at the default camera FOV.
+  These time intervals are staggered by actor and camera or scope magnification
+  scales the distances. Nearby actors keep full-rate poses in every direction.
+  Initial poses, combat, flinches, speech, seated actors and death poses keep
+  their usual update paths. Animation clocks and text keys advance every frame.
+- Registered in `engine/nvforever/src/settings.rs`
+
 ### `grass`: Grass
 
 - On the page: On: grass grows on the landscape; the cells around you get theirs over the

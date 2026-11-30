@@ -58,6 +58,11 @@ with the row they belong to:
 - HUD › Other has 3 rows the catalogue files under HUD but no HUD category fits: Facial
   Hair for Women, No Hotkey Wheel, Date Format.
 
+## Graphics › Detail and Distance
+
+Distant Actor Animation (`actor-animation-lod`) is an Off/On list after Distant
+Objects in this 21-row Graphics category [design, #4716]. The default is Off.
+
 ## The list
 
 Group (rows) › category (rows): row labels in the page's order.

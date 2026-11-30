@@ -493,6 +493,7 @@ mod shared_table_tests {
         ("occlusion-culling", "Graphics"),
         ("full-detail", "Graphics"),
         ("distant-objects", "Graphics"),
+        ("actor-animation-lod", "Graphics"),
         ("smooth-terrain", "Graphics"),
         ("decal-limit", "Graphics"),
         ("light-shafts", "Graphics"),

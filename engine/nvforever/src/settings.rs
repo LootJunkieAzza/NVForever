@@ -25,6 +25,7 @@ use crate::foot_ik::FootIkSettings;
 use crate::head_look::HeadLookSettings;
 use crate::lips::LipState;
 use crate::lod::LodState;
+use crate::locomotion::ActorAnimationLod;
 use crate::nav::NavState;
 use crate::perf_overlay::{FpsCounter, Low};
 use crate::player_body::PlayerBody;
@@ -1274,6 +1275,28 @@ fn register_graphics(app: &mut App) {
         },
         ChoiceList { names: |_| distant_objects_names(), chosen: distant_objects_chosen, pick: take_distant_objects, save: distant_objects_chosen, load: take_distant_objects, ask_keep: false },
     );
+    app.init_resource::<ActorAnimationLod>();
+    add_choice_list(
+        app,
+        Setting {
+            key: "actor-animation-lod",
+            group: GROUP_GRAPHICS,
+            label: "Distant actor animation",
+            note: "Reduces pose updates for distant actors outside combat. Animation timing is unchanged.",
+            switches: "",
+            get: |_| false,
+            set: |_, _| {},
+            slider: None,
+        },
+        ChoiceList {
+            names: |_| ["Off", "On"].into_iter().map(str::to_owned).collect(),
+            chosen: actor_animation_lod_choice,
+            pick: set_actor_animation_lod,
+            save: actor_animation_lod_choice,
+            load: set_actor_animation_lod,
+            ask_keep: false,
+        },
+    );
     // The sun's shadow maps' side, 2048 (the default) or 4096, changed in play (#2843); saved
     // as its name, the branch's older slider part (0 or 1) still loads.
     add_choice_list(
@@ -2037,6 +2060,19 @@ fn take_full_detail(w: &mut World, text: &str) -> bool {
         }
         None => false,
     }
+}
+
+fn actor_animation_lod_choice(world: &World) -> String {
+    if world.resource::<ActorAnimationLod>().0 { "On" } else { "Off" }.into()
+}
+
+fn set_actor_animation_lod(world: &mut World, name: &str) -> bool {
+    let name = name.trim();
+    let Some(choice) = ["Off", "On"].iter().position(|option| option.eq_ignore_ascii_case(name)) else {
+        return false;
+    };
+    world.resource_mut::<ActorAnimationLod>().0 = choice == 1;
+    true
 }
 
 /// The Distant objects row's key (#3014).
@@ -3620,6 +3656,25 @@ dlss-model=Preset K
         assert_eq!(nvf_play::settings::flip(app.world_mut(), i), Some(false));
         assert!(!app.world().resource::<Graphics>().authored_reflections);
         assert!(app.world().resource::<Graphics>().authored_materials, "the materials row is its own");
+    }
+
+    #[test]
+    fn distant_actor_animation_round_trips_both_graphics_choices() {
+        let dir = std::env::temp_dir().join(format!("nvf-actor-animation-lod-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("NVForever.ini");
+        let mut app = ini_app(&path, "[Settings]\n", UpscalerChoice::Off, GivenSwitches::default());
+        assert!(!app.world().resource::<ActorAnimationLod>().0);
+        for (name, enabled) in [("On", true), ("Off", false)] {
+            let index = row(&app, "actor-animation-lod");
+            assert!(nvf_play::settings::pick(app.world_mut(), index, name));
+            assert_eq!(app.world().resource::<ActorAnimationLod>().0, enabled);
+            let ini = std::fs::read_to_string(&path).unwrap();
+            assert_eq!(fnv_install::ini_get(&ini, nvf_play::settings::SECTION, "actor-animation-lod").as_deref(), Some(name));
+            app = ini_app(&path, &ini, UpscalerChoice::Off, GivenSwitches::default());
+            assert_eq!(app.world().resource::<ActorAnimationLod>().0, enabled);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A settings page with the INI at `path` holding `text`, `apply_stored` run once.

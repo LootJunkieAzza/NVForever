@@ -1,79 +1,108 @@
 use super::*;
 
 #[test]
-fn lod_stride_tiers_match_distance_and_facing() {
-    let fwd = Vec3::Y;
-    let s = 1.0;
-    // Near in front -> every frame.
-    assert_eq!(lod_stride(Vec3::new(0.0, 500.0, 0.0), fwd, s), 1);
-    assert_eq!(lod_stride(Vec3::new(0.0, 1200.0, 0.0), fwd, s), 1);
-    // Mid-range in front -> half rate.
-    assert_eq!(lod_stride(Vec3::new(0.0, 1500.0, 0.0), fwd, s), 2);
-    assert_eq!(lod_stride(Vec3::new(0.0, 2200.0, 0.0), fwd, s), 2);
-    // Far in front -> quarter rate.
-    assert_eq!(lod_stride(Vec3::new(0.0, 2500.0, 0.0), fwd, s), 4);
-    // Close behind camera (<= 400 units) -> stays full rate.
-    assert_eq!(lod_stride(Vec3::new(0.0, -350.0, 0.0), fwd, s), 1);
-    // Behind camera beyond 400 units -> quarter rate.
-    assert_eq!(lod_stride(Vec3::new(0.0, -500.0, 0.0), fwd, s), 4);
-    // Sideways (dot == 0) at 600 units -> not behind, stays full rate.
-    assert_eq!(lod_stride(Vec3::new(600.0, 0.0, 0.0), fwd, s), 1);
+fn lod_rates_follow_distance_in_every_direction() {
+    let rate = |units| lod_sample_rate(Vec3::Y * units, 1.0);
+    assert_eq!(rate(1200.0), None);
+    assert_eq!(rate(1500.0), Some(30.0));
+    assert_eq!(rate(2200.0), Some(30.0));
+    assert_eq!(rate(2500.0), Some(15.0));
+    // A nearby actor can cast a visible shadow even from behind the camera.
+    assert_eq!(rate(-500.0), None);
+    assert_eq!(rate(-1500.0), Some(30.0));
 }
 
 #[test]
-fn lod_stride_scales_distance_thresholds_by_field_of_view() {
-    let fwd = Vec3::Y;
-    let default_vfov = nvf_play::free_cam::vertical_fov(75.0);
-    let default_scale = lod_fov_scale(default_vfov);
-    assert!((default_scale - 1.0).abs() < 1e-5, "default 75-deg FOV scale is 1.0: {default_scale}");
-
-    // Through a zoomed scope (e.g. ~4x magnification, narrow vertical FOV ~12.5 deg),
-    // a target at 2500-4000 units must stay at full animation rate (stride 1), whereas at
-    // default FOV it would be quarter rate (stride 4).
-    let scope_vfov = 12.5_f32.to_radians();
-    let scope_scale = lod_fov_scale(scope_vfov);
+fn lod_scales_distance_thresholds_by_field_of_view() {
+    let default_scale = lod_fov_scale(nvf_play::free_cam::vertical_fov(75.0));
+    assert!((default_scale - 1.0).abs() < 1e-5);
+    let scope_scale = lod_fov_scale(12.5_f32.to_radians());
     assert!(scope_scale > 3.5, "scope FOV magnifies distance thresholds: {scope_scale}");
-    assert_eq!(lod_stride(Vec3::new(0.0, 2500.0, 0.0), fwd, default_scale), 4);
-    assert_eq!(lod_stride(Vec3::new(0.0, 2500.0, 0.0), fwd, scope_scale), 1);
-    assert_eq!(lod_stride(Vec3::new(0.0, 4000.0, 0.0), fwd, scope_scale), 1);
-    // Behind camera still decimates beyond 400 units even when zoomed in.
-    assert_eq!(lod_stride(Vec3::new(0.0, -500.0, 0.0), fwd, scope_scale), 4);
-}
-
-#[test]
-fn lod_never_skips_initial_pose_or_combat_flinch_talk() {
-    let cam = Some((Vec3::ZERO, Vec3::Y, 1.0));
-    let far = Some(Vec3::new(0.0, 3000.0, 0.0));
-    // Initial sample is never skipped even when far away on a non-stride frame.
-    assert!(!should_skip_lod_sample(false, false, false, false, cam, far, 1, 0));
-    // Active flinch, talk clip, or any combat state (Alert/Combat/Lost or attacking) is never skipped.
-    assert!(!should_skip_lod_sample(true, true, false, false, cam, far, 1, 0));
-    assert!(!should_skip_lod_sample(true, false, true, false, cam, far, 1, 0));
-    assert!(!should_skip_lod_sample(true, false, false, true, cam, far, 1, 0));
-    // Missing camera or actor transform never skips.
-    assert!(!should_skip_lod_sample(true, false, false, false, None, far, 1, 0));
-    assert!(!should_skip_lod_sample(true, false, false, false, cam, None, 1, 0));
-}
-
-#[test]
-fn lod_staggered_frames_sample_exactly_once_per_stride() {
-    let cam = Some((Vec3::ZERO, Vec3::Y, 1.0));
-    let mid = Some(Vec3::new(0.0, 1600.0, 0.0));
-    let far = Some(Vec3::new(0.0, 3000.0, 0.0));
-    // Over 4 consecutive frames, a mid-range actor samples 2 times and a far actor samples 1 time,
-    // staggered across entity indices.
-    for idx in 0..4u64 {
-        let mid_sampled = (0..4u64)
-            .filter(|&f| !should_skip_lod_sample(true, false, false, false, cam, mid, f, idx))
-            .count();
-        let far_sampled = (0..4u64)
-            .filter(|&f| !should_skip_lod_sample(true, false, false, false, cam, far, f, idx))
-            .count();
-        assert_eq!(mid_sampled, 2);
-        assert_eq!(far_sampled, 1);
+    for units in [2500.0, 4000.0] {
+        assert_eq!(lod_sample_rate(Vec3::Y * units, default_scale), Some(15.0));
+        assert_eq!(lod_sample_rate(Vec3::Y * units, scope_scale), None);
     }
-    // Two actors with adjacent indices do not both sample on the same frame at stride 4.
-    let a0 = (0..4u64).position(|f| !should_skip_lod_sample(true, false, false, false, cam, far, f, 0)).unwrap();
-    let a1 = (0..4u64).position(|f| !should_skip_lod_sample(true, false, false, false, cam, far, f, 1)).unwrap();
-    assert_ne!(a0, a1);
+}
+
+#[test]
+fn lod_time_slots_are_staggered_and_exempt_the_initial_pose() {
+    let frame = Some(LodFrame {
+        camera: Vec3::ZERO, fov_scale: 1.0, previous_secs: 0.0, now_secs: 0.005,
+    });
+    let far = Some(Vec3::Y * 3000.0);
+    assert!(should_skip_lod_sample(true, false, frame, far, 0));
+    assert!(!should_skip_lod_sample(true, false, frame, far, 31));
+    assert!(!should_skip_lod_sample(false, false, frame, far, 0));
+    assert!(!should_skip_lod_sample(true, true, frame, far, 0));
+    assert!(!should_skip_lod_sample(true, false, None, far, 0));
+    assert!(!should_skip_lod_sample(true, false, frame, None, 0));
+}
+
+#[test]
+fn changing_tiers_cannot_miss_a_slow_slot() {
+    let mid = Some(Vec3::Y * 2199.0);
+    let far = Some(Vec3::Y * 2201.0);
+    for actor in [0, 15, 31] {
+        let mut slow_slots = 0;
+        for tick in 1..=144 {
+            let frame = Some(LodFrame {
+                camera: Vec3::ZERO, fov_scale: 1.0,
+                previous_secs: f64::from(tick - 1) / 144.0,
+                now_secs: f64::from(tick) / 144.0,
+            });
+            if !should_skip_lod_sample(true, false, frame, far, actor) {
+                slow_slots += 1;
+                assert!(!should_skip_lod_sample(true, false, frame, mid, actor));
+            }
+        }
+        assert_eq!(slow_slots, 15);
+    }
+}
+
+fn sampled_frames(lod: ActorAnimationLod, distance: f32, fps: u32, alerted: bool) -> u64 {
+    use std::time::Duration;
+
+    let mut world = World::new();
+    world.init_resource::<Time>();
+    world.init_resource::<ActorAnimCost>();
+    world.insert_resource(lod);
+    world.spawn((
+        crate::fly::FlyCam { yaw: 0.0, pitch: 0.0, speed: 0.0 },
+        GlobalTransform::IDENTITY,
+    ));
+    let bone = world.spawn(Transform::IDENTITY).id();
+    let player = BlendPlayer::new(vec![bone], Arc::new(vec![Transform::IDENTITY]));
+    let mut motion = Locomotion::new(Arc::new(ClipSet::default()), 0.0);
+    motion.alerted = alerted;
+    world.spawn((motion, player, GlobalTransform::from(Transform::from_xyz(0.0, 0.0, distance))));
+    let drive = world.register_system(drive);
+    world.run_system(drive).unwrap();
+    assert_eq!(world.resource::<ActorAnimCost>().actor_frames, 1, "always sample the first pose");
+
+    for _ in 0..fps {
+        world.resource_mut::<Time>().advance_by(Duration::from_secs_f64(1.0 / f64::from(fps)));
+        world.run_system(drive).unwrap();
+    }
+    let cost = world.resource::<ActorAnimCost>();
+    assert_eq!(cost.actor_frames + cost.lod_skipped_frames, u64::from(fps) + 1);
+    if alerted {
+        assert_eq!(cost.lod_combat_sampled_frames, u64::from(fps) + 1);
+        assert_eq!(cost.lod_combat_frames, cost.lod_combat_sampled_frames);
+    }
+    cost.actor_frames - 1
+}
+
+#[test]
+fn default_off_and_alerted_actors_sample_every_frame() {
+    assert_eq!(sampled_frames(ActorAnimationLod::default(), 3000.0, 120, false), 120);
+    assert_eq!(sampled_frames(ActorAnimationLod(true), 3000.0, 120, true), 120);
+    assert_eq!(sampled_frames(ActorAnimationLod(true), 500.0, 120, false), 120);
+}
+
+#[test]
+fn opt_in_lod_samples_at_the_same_rate_across_refresh_rates() {
+    for fps in [30, 60, 120, 144] {
+        assert_eq!(sampled_frames(ActorAnimationLod(true), 1500.0, fps, false), 30, "{fps} FPS");
+        assert_eq!(sampled_frames(ActorAnimationLod(true), 3000.0, fps, false), 15, "{fps} FPS");
+    }
 }
