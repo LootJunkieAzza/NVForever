@@ -1628,13 +1628,12 @@ fn register_graphics(app: &mut App) {
         key: "streaming-pacing",
         group: GROUP_GRAPHICS,
         label: "Streaming pacing",
-        note: "On: spreads mesh blending and ALCS shadow updates over frames and adds a cooldown to routine procedural sky lighting rebuilds. The scene may take longer to settle.",
+        note: "On: spreads mesh blending and placed-light shadow updates over frames and adds a cooldown to routine procedural sky lighting rebuilds. The scene may take longer to settle.",
         switches: "",
         get: |w| w.get_resource::<StreamingPacing>().is_some_and(|p| p.0),
         set: |w, on| w.insert_resource(StreamingPacing(on)),
         slider: None,
     });
-    nvf_play::settings::set_disabled_status(app, "streaming-pacing", streaming_pacing_status);
     // World decal limit (#3776; decals.rs).
     crate::decals::add_row(app, GROUP_GRAPHICS);
     nvf_play::settings::set_needs_in_game(app, "terrain-parallax", |w| parallax_status(nvf_assets::authored::enabled(), w.get_resource::<Graphics>().is_some_and(|g| g.authored_materials)));
@@ -1651,18 +1650,6 @@ fn register_graphics(app: &mut App) {
         shafts_status(w.get_resource::<AirWanted>().is_some_and(|a| a.0), aid, w.get_resource::<AirStrengthSetting>().copied().unwrap_or_default().0)
     });
     add_setting(app, Setting::slider(VOLUMETRIC_LIGHT_STRENGTH_KEY, GROUP_GRAPHICS, "Volumetric light strength", VOLUMETRIC_LIGHT_STRENGTH_NOTE, air_strength_slider()));
-}
-
-/// Pacing applies as long as one consumer is active in this run. The mesh blend can
-/// be enabled by a dev aid, and authored reflections can replace procedural sky IBL.
-fn streaming_pacing_status(world: &World) -> Option<&'static str> {
-    let mesh_blend = world.get_resource::<crate::mesh_terrain_blend::BlendState>()
-        .is_some_and(|blend| blend.active.is_some());
-    let lamp_shadows = world.get_resource::<crate::light_shadows::LightShadows>()
-        .is_some_and(|shadows| crate::light_shadows::tuning(shadows.choice).is_some());
-    let sky_ibl = nvf_assets::authored::physical_pbr() && !nvf_assets::reflection_cube::enabled();
-    (!mesh_blend && !lamp_shadows && !sky_ibl)
-        .then_some("Needs Blend Meshes into Ground, ALCS, or Physical Lighting with procedural sky lighting.")
 }
 
 /// Why the Sun shafts row cannot apply: the light in the air is wanted (so drawn on this device)
@@ -3656,6 +3643,25 @@ dlss-model=Preset K
         assert_eq!(nvf_play::settings::flip(app.world_mut(), i), Some(false));
         assert!(!app.world().resource::<Graphics>().authored_reflections);
         assert!(app.world().resource::<Graphics>().authored_materials, "the materials row is its own");
+    }
+
+    #[test]
+    fn streaming_pacing_defaults_off_and_round_trips_without_a_required_parent() {
+        let dir = std::env::temp_dir().join(format!("nvf-streaming-pacing-ini-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("NVForever.ini");
+        let mut app = ini_app(&path, "[Settings]\n", UpscalerChoice::Off, GivenSwitches::default());
+        let i = row(&app, "streaming-pacing");
+        let settings = app.world().resource::<Settings>();
+        assert!(!(settings.list()[i].get)(app.world()));
+        assert_eq!(settings.disabled_status(app.world(), i), None);
+
+        assert_eq!(nvf_play::settings::flip(app.world_mut(), i), Some(true));
+        let ini = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(fnv_install::ini_get(&ini, nvf_play::settings::SECTION, "streaming-pacing").as_deref(), Some("1"));
+        let app = ini_app(&path, &ini, UpscalerChoice::Off, GivenSwitches::default());
+        assert!(app.world().resource::<StreamingPacing>().0);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A settings page with the INI at `path` holding `text`, `apply_stored` run once.

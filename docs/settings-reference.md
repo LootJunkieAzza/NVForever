@@ -1718,16 +1718,14 @@ graphics preset leaves the switch off. Enhanced turns it on.
 
 ### `streaming-pacing`: Streaming pacing
 
-- Default **Off**. Applies immediately. Independent of the graphics quality preset.
-- On: limits newly baked terrain blend cells to two per publication, spreads ALCS
-  shadow pre-draw and point-light shadow updates across frames, and applies a 250 ms
-  cooldown to routine procedural sky IBL rebuilds. Abrupt sky lighting changes bypass
-  the cooldown. Terrain blending and lighting may take longer to settle. [design]
-- Off: uses the usual terrain and lamp shadow schedules and launches needed sky IBL
-  rebuilds without the cooldown. Sky IBL rebuilds run asynchronously in either state.
-- Greyed in the game when none apply: Blend Meshes into Ground is off, ALCS is off,
-  and this run has no procedural sky IBL (Physical Lighting is off or authored
-  reflections replace the sky cube). The selected value is kept.
+- On the page: On: spreads mesh blending and placed-light shadow updates over frames and adds a cooldown to routine procedural sky lighting rebuilds. The scene may take longer to settle.
+- In full: [design, #4933] Off by default, with the existing terrain bake,
+  placed-light shadows and synchronous sky IBL schedules. The switch applies
+  immediately and has no required parent. On limits newly baked terrain blend
+  cells to two per publication, budgets placed-light shadows across frames,
+  and applies a 250 ms cooldown to routine procedural sky IBL rebuilds.
+  Initial creation and abrupt lighting changes bypass the cooldown.
+- Registered in `engine/nvforever/src/settings.rs`
 
 ### `occlusion-culling`: Occlusion culling
 

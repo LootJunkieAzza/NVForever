@@ -1031,15 +1031,6 @@ enum Found {
     Models(Vec<Arc<str>>),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct DigestInputs {
-    centre: Grid,
-    streamer_centre: Option<Grid>,
-    streamer_radius: i32,
-    glows_rev: u64,
-    ring_revision: Option<u64>,
-}
-
 /// The lights listed for the cells in reach, and what is drawn.
 #[derive(Resource, Default)]
 pub struct DistantLights {
@@ -1079,11 +1070,6 @@ pub struct DistantLights {
     /// What the drawn mesh was built for: the centre and a digest of the cells' shares and
     /// keys.
     built: Option<(Grid, u64)>,
-    /// Monotonic revision bumped whenever `glows` or `want` mutates, paired with the last
-    /// non-fading digest input key, including the full-detail ring's coverage revision,
-    /// so steady frames skip hashing all `want` cells in `digest()` [design].
-    glows_rev: u64,
-    last_digest_inputs: Option<DigestInputs>,
     since_check: f32,
     entity: Option<Entity>,
     /// The glows' entity is hidden (by day).
@@ -1165,7 +1151,6 @@ impl DistantLights {
         for (g, key, glows) in done {
             if self.want.contains(&g) {
                 self.glows.insert(g, CellGlows { glows, key });
-                self.glows_rev = self.glows_rev.wrapping_add(1);
             }
         }
     }
@@ -1186,8 +1171,6 @@ impl DistantLights {
         self.pass.clear();
         self.checking = None;
         self.built = None;
-        self.glows_rev = self.glows_rev.wrapping_add(1);
-        self.last_digest_inputs = None;
         self.entity.take()
     }
 
@@ -1236,9 +1219,7 @@ impl DistantLights {
         }
         if self.lists.get(&g).is_none_or(|l| **l != list) {
             self.lists.insert(g, Arc::new(list));
-            if self.glows.remove(&g).is_some() {
-                self.glows_rev = self.glows_rev.wrapping_add(1);
-            }
+            self.glows.remove(&g);
             self.merging.remove(&g);
         }
     }
@@ -1302,7 +1283,6 @@ impl DistantLights {
             } else {
                 used += c.here.len();
                 self.glows.insert(c.cell, CellGlows { glows: merge(&c.here, MERGE_DISTANCE), key });
-                self.glows_rev = self.glows_rev.wrapping_add(1);
             }
         }
         used
@@ -1459,8 +1439,6 @@ fn update(
         // A check under way could publish into a cell no longer wanted.
         st.checking = None;
         st.built = None;
-        st.glows_rev = st.glows_rev.wrapping_add(1);
-        st.last_digest_inputs = None;
         st.scan_models = 0;
     }
     // The scan: take in its job's result, then start its next job (one at a time, never
@@ -1529,29 +1507,14 @@ fn update(
         }
     }
     // The mesh again when the centre, a cell's share or its present lights changed.
-    // Skip re-hashing on steady frames. The ring revision also covers the arrival,
-    // departure and fade of full-detail copies that take over flagged model lights [design].
     let (grid, radius) = (streamer.centre, streamer.radius);
     let ring = ring.as_deref();
-    let fades_active = !streamer.fades.is_empty();
-    let digest_inputs = DigestInputs {
-        centre: c,
-        streamer_centre: grid,
-        streamer_radius: radius,
-        glows_rev: st.glows_rev,
-        ring_revision: ring.map(|r| r.coverage_revision),
-    };
-    let need_digest = fades_active || st.built.is_none() || st.last_digest_inputs != Some(digest_inputs);
-    if !need_digest {
-        return;
-    }
     let share = |g: Grid| {
         let loaded = streamer.cell_level(g);
         let ring_level = ring.and_then(|r| r.cells.get(&g)).map_or(0.0, |s| s.level);
         (cell_share(g, loaded, grid, radius), ring_cell_share(g, loaded, ring_level, grid, radius))
     };
     let key = (c, st.digest(share));
-    st.last_digest_inputs = (!fades_active).then_some(digest_inputs);
     if st.built != Some(key) {
         st.built = Some(key);
         let cells = st.want.iter().filter_map(|g| st.glows.get(g).map(|cg| (*g, cg.glows.as_slice(), share(*g))));

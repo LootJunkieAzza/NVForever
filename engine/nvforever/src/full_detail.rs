@@ -327,8 +327,6 @@ pub struct FullDetailRing {
     world: u32,
     travels: u64,
     pub cells: HashMap<Grid, RingCellState>,
-    /// Changes whenever streaming can alter which cells are drawn or their fade levels.
-    pub(crate) coverage_revision: u64,
     spawning: HashMap<Grid, RingSpawn>,
     dying: Vec<Entity>,
     ahead: ReadAhead,
@@ -398,7 +396,6 @@ impl FullDetailRing {
     /// Drop every ring cell and every reading now: a door's travel, a change of
     /// worldspace, going indoors (the loaded cells go at once then too).
     fn clear(&mut self, commands: &mut Commands) {
-        self.coverage_revision = self.coverage_revision.wrapping_add(1);
         for e in self.cells.drain().map(|(_, s)| s.entity).chain(self.spawning.drain().map(|(_, s)| s.entity)).chain(self.dying.drain(..)) {
             commands.entity(e).try_despawn();
         }
@@ -619,7 +616,6 @@ pub fn stream(
         return;
     }
     ring.quiet = None;
-    ring.coverage_revision = ring.coverage_revision.wrapping_add(1);
     let fading = streamer.fade_secs > 0.0;
     let loaded_at = |c: Grid| streamer.loaded.contains_key(&c).then(|| (streamer.cell_level(c), !streamer.fades.contains_key(&c)));
     let want = if outer > 0 { ring_cells(centre, loaded, outer) } else { Vec::new() };

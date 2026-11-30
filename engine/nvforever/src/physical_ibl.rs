@@ -29,8 +29,6 @@ use bevy::render::render_resource::{
 use bevy::render::renderer::RenderQueue;
 use bevy::render::texture::GpuImage;
 use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderSystems};
-use bevy::tasks::futures::check_ready;
-use bevy::tasks::{AsyncComputeTaskPool, Task};
 use fnv_world::sky::{ColorType, smoothstep};
 use std::f32::consts::TAU;
 
@@ -39,7 +37,7 @@ const SPECULAR_SIZE: u32 = 32;
 const SPECULAR_MIPS: u32 = 5;
 const SKY_LUT_SIZE: usize = 16;
 const BYTES_PER_TEXEL: u32 = 8;
-/// Minimum interval between routine sky-clock IBL rebuilds with Streaming Pacing on [design].
+/// Minimum interval for routine rebuilds with Streaming Pacing on [design].
 const MIN_REBUILD_INTERVAL_SECS: f64 = 0.25;
 
 fn cubemap_total_bytes(size: u32, mips: u32) -> usize {
@@ -64,12 +62,6 @@ impl Plugin for PhysicalIblPlugin {
     }
 }
 
-struct PendingIbl {
-    generation: u64,
-    params: IblParams,
-    task: Task<(Vec<u8>, Vec<u8>)>,
-}
-
 #[derive(Resource, Default)]
 struct PhysicalIblState {
     last: Option<IblParams>,
@@ -77,13 +69,6 @@ struct PhysicalIblState {
     specular: Option<Handle<Image>>,
     diff_bytes: Vec<u8>,
     spec_bytes: Vec<u8>,
-    /// Ping-pong spare buffers moved into `AsyncComputeTaskPool` rebuild tasks so
-    /// `diff_bytes`/`spec_bytes` remain intact for extraction with zero per-rebuild
-    /// heap reallocation after warmup [design].
-    scratch_diff: Vec<u8>,
-    scratch_spec: Vec<u8>,
-    in_flight: Option<PendingIbl>,
-    generation: u64,
     last_rebuild_secs: Option<f64>,
     /// Incremented on every in-place rebuild after initial `Image` asset creation.
     sent: u64,
@@ -506,17 +491,16 @@ fn push_rgba16f(out: &mut Vec<u8>, c: Vec3) {
 }
 
 fn cubemap_image(size: u32, mips: u32, data: Vec<u8>, label: &'static str) -> Image {
-    debug_assert_eq!(data.len(), cubemap_total_bytes(size, mips));
-    let mut img = Image::new_uninit(
+    let mut img = Image::new(
         Extent3d { width: size, height: size, depth_or_array_layers: 6 },
         TextureDimension::D2,
+        data,
         TextureFormat::Rgba16Float,
         RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
     );
     img.texture_descriptor.mip_level_count = mips;
     img.texture_descriptor.usage |= TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST;
     img.texture_descriptor.label = Some(label);
-    img.data = Some(data);
     img.data_order = TextureDataOrder::LayerMajor;
     img.texture_view_descriptor = Some(TextureViewDescriptor { dimension: Some(TextureViewDimension::Cube), ..default() });
     img.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
@@ -685,13 +669,6 @@ fn write_physical_ibl(mut upload: ResMut<PhysicalIblUpload>, images: Res<RenderA
     write_cubemap_texture(&queue, spec_gpu, spec_bytes, SPECULAR_SIZE, SPECULAR_MIPS);
 }
 
-fn rebuild_cooldown_passed(paced: bool, now_secs: Option<f64>, last_rebuild_secs: Option<f64>) -> bool {
-    match (paced, now_secs, last_rebuild_secs) {
-        (true, Some(now), Some(prev)) => now - prev >= MIN_REBUILD_INTERVAL_SECS,
-        _ => true,
-    }
-}
-
 #[allow(clippy::type_complexity)]
 fn update_physical_ibl(
     mut commands: Commands,
@@ -713,79 +690,30 @@ fn update_physical_ibl(
     let daylight = emittance.as_deref().map_or(0.0, |e| e.weather_daylight_luma);
     let params = IblParams::from_sky_with_daylight(&sky, daylight);
     let now_secs = time.as_deref().map(Time::elapsed_secs_f64);
-    let state = &mut *state;
-
-    // Poll any in-flight async cubemap build non-blockingly and swap buffers in place [design].
-    if let Some(mut pending) = state.in_flight.take() {
-        match check_ready(&mut pending.task) {
-            Some((new_diff, new_spec)) => {
-                if pending.generation == state.generation {
-                    state.scratch_diff = std::mem::replace(&mut state.diff_bytes, new_diff);
-                    state.scratch_spec = std::mem::replace(&mut state.spec_bytes, new_spec);
-                    state.last = Some(pending.params);
-                    state.sent += 1;
-                } else {
-                    // Stale generation: recycle buffers without overwriting newer IBL state.
-                    state.scratch_diff = new_diff;
-                    state.scratch_spec = new_spec;
-                }
-            }
-            None => {
-                state.in_flight = Some(pending);
-            }
-        }
-    }
-
-    let initial = state.diffuse.is_none() || state.specular.is_none();
-    if initial {
+    let cooling_down = pacing.is_some_and(|p| p.0)
+        && now_secs.zip(state.last_rebuild_secs).is_some_and(|(now, last)| now - last < MIN_REBUILD_INTERVAL_SECS);
+    if params.needs_rebuild(state.last) && (!cooling_down || params.is_jump(state.last)) {
+        let state = &mut *state;
+        let initial = state.diffuse.is_none() || state.specular.is_none();
         write_cubemap_bytes(params, &mut state.diff_bytes, &mut state.spec_bytes);
-        state.diffuse = Some(images.add(cubemap_image(
-            DIFFUSE_SIZE,
-            1,
-            state.diff_bytes.clone(),
-            "nvf_physical_ibl_diffuse",
-        )));
-        state.specular = Some(images.add(cubemap_image(
-            SPECULAR_SIZE,
-            SPECULAR_MIPS,
-            state.spec_bytes.clone(),
-            "nvf_physical_ibl_specular",
-        )));
+        if initial {
+            state.diffuse = Some(images.add(cubemap_image(
+                DIFFUSE_SIZE,
+                1,
+                state.diff_bytes.clone(),
+                "nvf_physical_ibl_diffuse",
+            )));
+            state.specular = Some(images.add(cubemap_image(
+                SPECULAR_SIZE,
+                SPECULAR_MIPS,
+                state.spec_bytes.clone(),
+                "nvf_physical_ibl_specular",
+            )));
+        } else {
+            state.sent += 1;
+        }
         state.last = Some(params);
         state.last_rebuild_secs = now_secs;
-    } else {
-        let compare_against = state.in_flight.as_ref().map(|p| p.params).or(state.last);
-        let needs = params.needs_rebuild(compare_against);
-        let jump = params.is_jump(compare_against);
-        let cooldown_ok = rebuild_cooldown_passed(
-            pacing.is_some_and(|p| p.0), now_secs, state.last_rebuild_secs,
-        );
-        let should_launch = if state.in_flight.is_some() {
-            // Only supersede an in-flight background build on an abrupt weather/interior jump.
-            jump
-        } else {
-            needs && (jump || cooldown_ok)
-        };
-        if should_launch {
-            if let Some(pool) = AsyncComputeTaskPool::try_get() {
-                state.generation = state.generation.wrapping_add(1);
-                let generation = state.generation;
-                let mut diff = std::mem::take(&mut state.scratch_diff);
-                let mut spec = std::mem::take(&mut state.scratch_spec);
-                let task = pool.spawn(async move {
-                    write_cubemap_bytes(params, &mut diff, &mut spec);
-                    (diff, spec)
-                });
-                state.in_flight = Some(PendingIbl { generation, params, task });
-                state.last_rebuild_secs = now_secs;
-            } else {
-                // Headless tests without `TaskPoolPlugin`: keep synchronous fallback.
-                write_cubemap_bytes(params, &mut state.diff_bytes, &mut state.spec_bytes);
-                state.last = Some(params);
-                state.last_rebuild_secs = now_secs;
-                state.sent += 1;
-            }
-        }
     }
 
     let (Some(diffuse_map), Some(specular_map)) = (&state.diffuse, &state.specular) else {
@@ -821,12 +749,44 @@ mod tests {
     use super::*;
 
     #[test]
-    fn routine_rebuild_cooldown_is_opt_in() {
-        let last = Some(1.0);
-        assert!(rebuild_cooldown_passed(false, last, last));
-        assert!(!rebuild_cooldown_passed(true, last, last));
-        assert!(!rebuild_cooldown_passed(true, Some(1.249), last));
-        assert!(rebuild_cooldown_passed(true, Some(1.250), last));
+    fn streaming_pacing_cools_down_only_routine_synchronous_ibl_rebuilds() {
+        use std::time::Duration;
+
+        for paced in [false, true] {
+            let mut world = World::new();
+            let sky = SkyState::default();
+            let last = IblParams::from_sky_with_daylight(&sky, 0.0);
+            // Start from a published cube. This checks the rebuild path in isolation
+            // from the render world's texture allocation and upload.
+            world.insert_resource(PhysicalIblState {
+                last: Some(last),
+                diffuse: Some(Handle::default()),
+                specular: Some(Handle::default()),
+                last_rebuild_secs: Some(0.0),
+                ..default()
+            });
+            world.insert_resource(sky);
+            world.init_resource::<Time>();
+            world.init_resource::<Assets<Image>>();
+            world.insert_resource(crate::settings::StreamingPacing(paced));
+            let mut schedule = Schedule::default();
+            schedule.add_systems(update_physical_ibl);
+
+            world.resource_mut::<Time>().advance_by(Duration::from_millis(50));
+            world.resource_mut::<SkyState>().flash = [0.02; 3];
+            schedule.run(&mut world);
+            assert_eq!(world.resource::<PhysicalIblState>().sent, u64::from(!paced));
+
+            world.resource_mut::<Time>().advance_by(Duration::from_millis(200));
+            schedule.run(&mut world);
+            assert_eq!(world.resource::<PhysicalIblState>().sent, 1);
+
+            world.resource_mut::<SkyState>().flash = [0.5; 3];
+            schedule.run(&mut world);
+            let state = world.resource::<PhysicalIblState>();
+            assert_eq!(state.sent, 2, "an abrupt change rebuilds on the same frame");
+            assert!(!state.diff_bytes.is_empty() && !state.spec_bytes.is_empty());
+        }
     }
 
     fn f16_to_f32(bits: u16) -> f32 {
@@ -1038,15 +998,6 @@ mod tests {
         // Trigger a sky change exceeding rebuild threshold; handles must stay identical.
         world.resource_mut::<SkyState>().flash = [0.5, 0.5, 0.5];
         schedule.run(&mut world);
-        // When another test in the process initialized `AsyncComputeTaskPool`, poll until
-        // the background cubemap build completes.
-        for _ in 0..200 {
-            if world.resource::<PhysicalIblState>().in_flight.is_none() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(2));
-            schedule.run(&mut world);
-        }
 
         let state = world.resource::<PhysicalIblState>();
         assert_eq!(state.diffuse.as_ref().unwrap().id(), first_diff);
@@ -1120,71 +1071,5 @@ mod tests {
         let night_irr = convolve_diffuse(&CompiledEnvironment::new(night), Vec3::Y);
         let day_irr = convolve_diffuse(&CompiledEnvironment::new(day), Vec3::Y);
         assert!(day_irr.x > night_irr.x * 1.4, "day={day_irr} night={night_irr}");
-    }
-
-    #[test]
-    fn async_rebuild_honors_cooldown_jumps_and_preserves_handles() {
-        use bevy::tasks::TaskPool;
-        AsyncComputeTaskPool::get_or_init(TaskPool::default);
-
-        let mut world = World::new();
-        world.insert_resource(SkyState::default());
-        world.insert_resource(Time::<()>::default());
-        world.insert_resource(crate::settings::StreamingPacing(true));
-        world.insert_resource(Assets::<Image>::default());
-        world.insert_resource(PhysicalIblState::default());
-        let cam = world.spawn((Camera3d::default(), ReflectionCamera)).id();
-
-        let mut schedule = Schedule::default();
-        schedule.add_systems(update_physical_ibl);
-
-        // Frame 0: synchronous initial cubemap build so handles exist immediately.
-        schedule.run(&mut world);
-        let first_diff = world.resource::<PhysicalIblState>().diffuse.as_ref().unwrap().id();
-        let first_spec = world.resource::<PhysicalIblState>().specular.as_ref().unwrap().id();
-        assert_eq!(world.resource::<PhysicalIblState>().sent, 0);
-        assert!(world.resource::<PhysicalIblState>().in_flight.is_none());
-        assert_eq!(world.entity(cam).get::<EnvironmentMapLight>().unwrap().diffuse_map.id(), first_diff);
-
-        // Small routine sky drift within the 0.25s cooldown must NOT spawn a rebuild.
-        world.resource_mut::<Time<()>>().advance_by(std::time::Duration::from_millis(50));
-        world.resource_mut::<SkyState>().flash = [0.02, 0.02, 0.02];
-        schedule.run(&mut world);
-        assert!(world.resource::<PhysicalIblState>().in_flight.is_none(), "routine drift held by cooldown");
-        assert_eq!(world.resource::<PhysicalIblState>().sent, 0);
-
-        // After >= 0.25s elapsed, routine drift spawns an async rebuild and completes on poll.
-        world.resource_mut::<Time<()>>().advance_by(std::time::Duration::from_millis(250));
-        schedule.run(&mut world);
-        for _ in 0..200 {
-            if world.resource::<PhysicalIblState>().sent == 1 {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(2));
-            schedule.run(&mut world);
-        }
-        let state = world.resource::<PhysicalIblState>();
-        assert_eq!(state.sent, 1);
-        assert_eq!(state.diffuse.as_ref().unwrap().id(), first_diff);
-        assert_eq!(state.specular.as_ref().unwrap().id(), first_spec);
-        assert!(!state.scratch_diff.is_empty(), "ping-pong buffer recycled");
-        assert!(!state.scratch_spec.is_empty(), "ping-pong buffer recycled");
-
-        // Abrupt interior jump bypasses the 0.25s cooldown immediately.
-        world.resource_mut::<Time<()>>().advance_by(std::time::Duration::from_millis(10));
-        world.resource_mut::<SkyState>().interior = Some(fnv_world::lighting::CellLighting {
-            ambient: [40, 40, 40],
-            ..Default::default()
-        });
-        schedule.run(&mut world);
-        for _ in 0..200 {
-            if world.resource::<PhysicalIblState>().sent == 2 {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(2));
-            schedule.run(&mut world);
-        }
-        assert_eq!(world.resource::<PhysicalIblState>().sent, 2);
-        assert_eq!(world.resource::<Assets<Image>>().len(), 2);
     }
 }
