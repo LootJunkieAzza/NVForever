@@ -15607,6 +15607,7 @@ run_seconds = 20
 expect = [
   { re = 'scope: WeapSniperRifle \(\S+\) up: interface.HUD.mildotscope\.NIF, sight FOV (?P<n>[\d.]+)°, a plain scope', range = [1, 74.9], label = "aimed, the sniper rifle's scope comes up at its sight FOV" },
   { re = 'scope view: meshes.interface.HUD.mildotscope\.NIF drawn \((?P<n>\d+) shapes\), 920 units high', range = [3, 8], label = "the MOD3 picture is drawn" },
+  { re = 'scope view: picture drawn in (?P<n>\d+) frames; its \d+ camera\(s\) and shapes are gone, the picture kept', range = [1, 600], label = "the picture's cameras render it once and go (#4781: its window-sized targets are not held while the scope is up)" },
   { re = 'scope sway: PSp [\d.]+, radius [\d.]+°', label = "the view sways through the scope" },
   { re = 'scope: down', label = "letting go of Block takes the scope down" },
   { re = 'scope: night vision', count = 0, label = "a plain scope gives no night vision" },
@@ -35361,6 +35362,24 @@ expect = [
 order = [["dialogue: conversation with VHDIntakeTowerCenturionREF started", "dialogue look: VHDIntakeTowerCenturionREF faces the player"]]
 
 [[scenario]]
+name = "ghost-courier-once"
+kind = "tool"
+source = "issue #5120: Ranger Ghost said \"You a Courier?\" twice in her first greeting. Her GREETING line 0x0015E605 says it as response 2, and its follow-up 0x0015E608 (her choices and end script) has that one response again; a follow-up's first responses that repeat its leader's word for word are passed over (Game::speak_from, repeated_responses)"
+note = "a headless new game talks to vMORangerGhostREF at once: the map marker of Nipton is not seen yet, so 0x0015E605 greets"
+areas = ["dialogue"]
+paths = ["crates/fnv-game/src/dialogue.rs"]
+commands = [
+  ["dialogue", "talk", "--schema", "schemas/fnv", "--actions", "tools/smoke/actions/ghost-first-greeting.actions.json", "{data}", "FalloutNV.esm"],
+]
+expect = [
+  { json = "events.?kind=line_started.info", equals = "0x0015E605", count = 1, label = "she greets with 0x0015E605" },
+  { json = "events.?kind=response_said.info", equals = "0x0015E605", count = 2, label = "both its responses are said (footsteps, then You a Courier?)" },
+  { json = "events.?kind=line_started.info", equals = "0x0015E608", count = 1, label = "its follow-up 0x0015E608 starts" },
+  { json = "events.?kind=response_said.info", equals = "0x0015E608", count = 0, label = "the follow-up does not say You a Courier? again" },
+  { json = "events.?kind=choices_offered.choices.*.topic_edid", equals = "vMojaveGhostvMORangerGhostTopic005", min = 1, label = "her choices follow (Depends on the work.)" },
+]
+
+[[scenario]]
 name = "anders-free-after-diane"
 kind = "tool"
 source = "issue #2472: Anders on the cross at Cottonwood Cove offered no choice to free him. In the data the freeing choice AndersFree is reached only through the topic AndersJackandDiane, which is not top-level and is added only by Diane's lines 0x00146698 (VMS46) and 0x00144651 (VMS45): before her errand he has none (docs/spec-notes/anders-cross.md)"
@@ -38174,6 +38193,25 @@ forbid = [
   { text = "co-op: the lobby browser:", label = "the Browse request does not fail" },
 ]
 [[scenario]]
+name = "coop-browse-location-outdoors"
+source = "[design] docs/design/coop-lobby-browser.md (the Browse table's Location column): a host outdoors lists the place as the Pip-Boy names it, Goodsprings's map region (#5002 test 5: a host in Goodsprings listed none)"
+note = "Hosts a public lobby outdoors in Goodsprings with the matchmaking service in the game (NVF_COOP_SIGNAL=local); the listing's place is logged when it changes, and the Browse tab lists the lobby"
+areas = ["coop", "menus"]
+paths = ["engine/nvforever/src/coop/browse.rs", "engine/nvf-play/src/pipboy/data.rs", "engine/nvf-play/src/pipboy/data/read.rs"]
+env = { NVF_PLAY_TEST_COOP = "on", NVF_COOP_HOST = "27993", NVF_COOP_SIGNAL = "local", NVF_COOP_PUBLIC = "1", NVF_COOP_TITLE = "Outdoor lobby", NVF_PLAY_TEST_LOBBY = "30:browse,34:row=0" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice"]
+run_seconds = 40
+expect = [
+  { re = 'co-op: hosting on UDP port 27993 \(encrypted', label = "the lobby opens" },
+  { text = "co-op: the lobby listing's place: Goodsprings", label = "a host outdoors lists Goodsprings" },
+  { re = 'lobby: Browse row 0: Outdoor lobby \(\w{3}-\w{3}\)', label = "the Browse tab lists the lobby" },
+]
+forbid = [
+  { text = "co-op: the lobby listing's place: (none)", label = "never no place" },
+  { text = "panicked", label = "no panic" },
+]
+
+[[scenario]]
 name = "barter-owned-loose-items"
 source = "#3350 (observer check 256 and its follow-up, 2026-11-28; docs/spec-notes/barter-menu.md §5.1): a merchant's barter menu offers the items it owns lying loose in its cell, as well as its stock; Blake at the Crimson Caravan sells the two medical books Bitter Springs Infirmary Blues asks for, which lie owned by him on the ground and are in no container"
 note = "Fresh game beside Blake (NVBlakeREF 0x000F1866); ShowBarterMenu at 4 s. With the change: 23 owned loose items, the two books among them (2026-11-28); on main the line does not exist and the books are not offered."
@@ -38355,4 +38393,24 @@ run_seconds = 24
 ends = "benchmark complete:"
 expect = [
   { re = '^\| vanilla \| torture-physics \| 0 \| 0 \| 0 \| 0 \| 0 \| 1152 \| [0-9.]', label = "report contains the procedural body population and a solver time" },
+]
+
+[[scenario]]
+name = "vault3-captives-out-of-the-fight"
+source = "#5018 (player report R-GBGVEB32): in Vault 3 Boone fought and killed the four caged captives (Unaggressive, Helps Nobody, FiendFriendFaction) during the player's fight with the Fiends"
+note = "Vault3b from its COC marker; Boone is brought to the player at 1 s and hired by his recruit line at 2 s; the player, god mode, shoots at the nearest actor from 6 s on while the Fiends around the cages come at them. Boone must not fight a captive, and no captive may fight anyone"
+areas = ["followers", "combat"]
+paths = ["crates/fnv-game/src/awareness.rs", "crates/fnv-game/src/provocation.rs", "crates/fnv-game/src/combat_group.rs"]
+env = { RUST_LOG = "info", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_EQUIP = "0000434F", NVF_PLAY_TEST_GIVE = "00004241:400", NVF_PLAY_TEST_SCRIPT = "1:moveto:0x00096BCE:player:0:-120:0,2:info:0x0015F30D:CraigBooneREF", NVF_PLAY_TEST_CONTROL = "5:weapon,6:aimactor,6.1:fire,20:fire,21:aimactor,21.1:fire,40:fire,41:aimactor,41.1:fire,60:fire,61:aimactor,61.1:fire,80:fire,81:aimactor,81.1:fire,100:fire" }
+args = ["--cell", "Vault3b", "--play", "--hour", "12", "--no-voice"]
+run_seconds = 150
+expect = [
+  { re = 'CraigBooneREF: package FollowersBooneFollowPlayerDEFAULT', label = "Boone hired: his Follow package" },
+  { re = 'npc combat: CraigBooneREF \S+ fights (?!the player)', label = "Boone joins the fight" },
+]
+forbid = [
+  { re = 'npc combat: CraigBooneREF \S+ fights V3Prisoner', label = "Boone fights a captive" },
+  { re = 'npc combat: V3Prisoner\S* \S+ fights', label = "a captive fights" },
+  { re = 'combat group: \S+ \S+ alarms V3Prisoner', label = "a Fiend's alarm reaches a captive (Unaggressive, Helps Nobody, kin by FiendFriendFaction)" },
+  { re = 'alert: Vault3Prisoner\S* \S+ Normal → Alert: saw an ally fight', label = "a captive takes up a Fiend's fight" },
 ]
