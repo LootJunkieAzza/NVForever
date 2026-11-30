@@ -1708,11 +1708,15 @@ graphics preset leaves the switch off. Enhanced turns it on.
 ### `streaming-pacing`: Streaming pacing
 
 - Default **Off**. Applies immediately. Independent of the graphics quality preset.
-- On: limits newly baked terrain blend cells to two per publication, and spreads lamp
-  shadow pre-draw and point-light shadow updates across frames. Arrival spikes may be
-  smaller, with terrain blending and shadows taking longer to settle. [design]
-- Off: uses the usual terrain and lamp shadow schedules. The IBL rebuild worker runs
-  in either state.
+- On: limits newly baked terrain blend cells to two per publication, spreads ALCS
+  shadow pre-draw and point-light shadow updates across frames, and applies a 250 ms
+  cooldown to routine procedural sky IBL rebuilds. Abrupt sky lighting changes bypass
+  the cooldown. Terrain blending and lighting may take longer to settle. [design]
+- Off: uses the usual terrain and lamp shadow schedules and launches needed sky IBL
+  rebuilds without the cooldown. Sky IBL rebuilds run asynchronously in either state.
+- Greyed in the game when none apply: Blend Meshes into Ground is off, ALCS is off,
+  and this run has no procedural sky IBL (Physical Lighting is off or authored
+  reflections replace the sky cube). The selected value is kept.
 
 ### `occlusion-culling`: Occlusion culling
 

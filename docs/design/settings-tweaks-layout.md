@@ -62,8 +62,9 @@ with the row they belong to:
 
 Group (rows) › category (rows): row labels in the page's order.
 
-Streaming Pacing is in Graphics › Detail and Distance (20 rows). The Tweaks tab
-uses the group and category counts below.
+Streaming Pacing is in Graphics › Detail and Distance (20 rows). It is greyed
+in the game when mesh blending, ALCS and procedural Physical Lighting sky IBL are
+all inactive (settings-page.md §0). The Tweaks tab uses the counts below.
 
 ### Gameplay (198)
 

@@ -46,7 +46,7 @@ const GROUP_PICTURE: &str = "Display";
 const GROUP_DEVELOPER: &str = "Debug";
 const GROUP_GRAPHICS: &str = "Graphics";
 
-/// [design] Opt in to spreading terrain bakes and point-light shadow work over frames.
+/// [design] Opt in to pacing terrain bakes, lamp shadows and routine sky IBL rebuilds.
 #[derive(Resource)]
 pub(crate) struct StreamingPacing(pub(crate) bool);
 
@@ -1620,12 +1620,13 @@ fn register_graphics(app: &mut App) {
         key: "streaming-pacing",
         group: GROUP_GRAPHICS,
         label: "Streaming pacing",
-        note: "On: spreads terrain blending and lamp shadow updates over more frames to reduce arrival spikes. The scene may take longer to settle.",
+        note: "On: spreads mesh blending and ALCS shadow updates over frames and adds a cooldown to routine procedural sky lighting rebuilds. The scene may take longer to settle.",
         switches: "",
         get: |w| w.get_resource::<StreamingPacing>().is_some_and(|p| p.0),
         set: |w, on| w.insert_resource(StreamingPacing(on)),
         slider: None,
     });
+    nvf_play::settings::set_disabled_status(app, "streaming-pacing", streaming_pacing_status);
     nvf_play::settings::set_needs_in_game(app, "terrain-parallax", |w| parallax_status(nvf_assets::authored::enabled(), w.get_resource::<Graphics>().is_some_and(|g| g.authored_materials)));
     // #3032 stage 3: the light in the air's strength, 0 to 200 % in steps of 10 (greyed while
     // its switch is off: `settings_layout::NEEDS`); Sun shafts are greyed while the light is
@@ -1640,6 +1641,18 @@ fn register_graphics(app: &mut App) {
         shafts_status(w.get_resource::<AirWanted>().is_some_and(|a| a.0), aid, w.get_resource::<AirStrengthSetting>().copied().unwrap_or_default().0)
     });
     add_setting(app, Setting::slider(VOLUMETRIC_LIGHT_STRENGTH_KEY, GROUP_GRAPHICS, "Volumetric light strength", VOLUMETRIC_LIGHT_STRENGTH_NOTE, air_strength_slider()));
+}
+
+/// Pacing applies as long as one consumer is active in this run. The mesh blend can
+/// be enabled by a dev aid, and authored reflections can replace procedural sky IBL.
+fn streaming_pacing_status(world: &World) -> Option<&'static str> {
+    let mesh_blend = world.get_resource::<crate::mesh_terrain_blend::BlendState>()
+        .is_some_and(|blend| blend.active.is_some());
+    let lamp_shadows = world.get_resource::<crate::light_shadows::LightShadows>()
+        .is_some_and(|shadows| crate::light_shadows::tuning(shadows.choice).is_some());
+    let sky_ibl = nvf_assets::authored::physical_pbr() && !nvf_assets::reflection_cube::enabled();
+    (!mesh_blend && !lamp_shadows && !sky_ibl)
+        .then_some("Needs Blend Meshes into Ground, ALCS, or Physical Lighting with procedural sky lighting.")
 }
 
 /// Why the Sun shafts row cannot apply: the light in the air is wanted (so drawn on this device)

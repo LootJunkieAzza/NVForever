@@ -65,6 +65,13 @@ one is broken. Read §1–§4 for how the page works.
    SettingsCategories`); the Tweaks tab's are closed by default and it shows one group at a
    time by its Category row.
 
+**Streaming Pacing** is greyed in the game when none of its consumers are active.
+Blend Meshes into Ground can be enabled by a test aid, ALCS can be in Performance or
+Quality, and the sky rebuild cooldown applies only when this run uses Physical Lighting
+with procedural sky lighting (authored reflections bypass it). The game checks the
+effective state via `set_disabled_status`. Any one consumer suffices, so no single parent
+is required in `NEEDS` or `NEEDS_CHOICE`. The launcher keeps the stored switch editable.
+
 ## 1. The registry stays as it is
 
 A row is registered once, by the module that owns its state (`add_setting`,

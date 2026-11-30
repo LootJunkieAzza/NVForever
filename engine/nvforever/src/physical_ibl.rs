@@ -39,7 +39,7 @@ const SPECULAR_SIZE: u32 = 32;
 const SPECULAR_MIPS: u32 = 5;
 const SKY_LUT_SIZE: usize = 16;
 const BYTES_PER_TEXEL: u32 = 8;
-/// Minimum interval between routine sky-clock IBL rebuilds when no weather/interior jump occurred [design].
+/// Minimum interval between routine sky-clock IBL rebuilds with Streaming Pacing on [design].
 const MIN_REBUILD_INTERVAL_SECS: f64 = 0.25;
 
 fn cubemap_total_bytes(size: u32, mips: u32) -> usize {
@@ -685,11 +685,19 @@ fn write_physical_ibl(mut upload: ResMut<PhysicalIblUpload>, images: Res<RenderA
     write_cubemap_texture(&queue, spec_gpu, spec_bytes, SPECULAR_SIZE, SPECULAR_MIPS);
 }
 
+fn rebuild_cooldown_passed(paced: bool, now_secs: Option<f64>, last_rebuild_secs: Option<f64>) -> bool {
+    match (paced, now_secs, last_rebuild_secs) {
+        (true, Some(now), Some(prev)) => now - prev >= MIN_REBUILD_INTERVAL_SECS,
+        _ => true,
+    }
+}
+
 #[allow(clippy::type_complexity)]
 fn update_physical_ibl(
     mut commands: Commands,
     sky: Res<SkyState>,
     time: Option<Res<Time>>,
+    pacing: Option<Res<crate::settings::StreamingPacing>>,
     emittance: Option<Res<crate::emittance::EmittanceState>>,
     mut images: ResMut<Assets<Image>>,
     mut state: ResMut<PhysicalIblState>,
@@ -750,10 +758,9 @@ fn update_physical_ibl(
         let compare_against = state.in_flight.as_ref().map(|p| p.params).or(state.last);
         let needs = params.needs_rebuild(compare_against);
         let jump = params.is_jump(compare_against);
-        let cooldown_ok = match (now_secs, state.last_rebuild_secs) {
-            (Some(now), Some(prev)) => now - prev >= MIN_REBUILD_INTERVAL_SECS,
-            _ => true,
-        };
+        let cooldown_ok = rebuild_cooldown_passed(
+            pacing.is_some_and(|p| p.0), now_secs, state.last_rebuild_secs,
+        );
         let should_launch = if state.in_flight.is_some() {
             // Only supersede an in-flight background build on an abrupt weather/interior jump.
             jump
@@ -813,6 +820,15 @@ fn update_physical_ibl(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn routine_rebuild_cooldown_is_opt_in() {
+        let last = Some(1.0);
+        assert!(rebuild_cooldown_passed(false, last, last));
+        assert!(!rebuild_cooldown_passed(true, last, last));
+        assert!(!rebuild_cooldown_passed(true, Some(1.249), last));
+        assert!(rebuild_cooldown_passed(true, Some(1.250), last));
+    }
 
     fn f16_to_f32(bits: u16) -> f32 {
         let exp = ((bits >> 10) & 0x1f) as i32;
