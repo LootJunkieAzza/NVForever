@@ -7487,10 +7487,10 @@ fn reachable_alert_search_restarts_when_noticed_alarm_stays_active() {
 
 /// #5096: a pack that found no way to its target at the same moment waits different
 /// lengths before it searches again (each actor its own, every time), and a search for a
-/// combat target looks at no more than `CLOSE_IN_MAX_EXPANDED` triangles.
+/// fight or a search for a hostile looks at no more than `ALERT_MAX_EXPANDED` triangles.
 #[test]
 fn no_way_waits_are_spread_between_actors() {
-    use fnv_ai::alert::{retry_spread, CLOSE_IN_MAX_EXPANDED, NO_WAY_RETRY_SPREAD};
+    use fnv_ai::alert::{retry_spread, ALERT_MAX_EXPANDED, NO_WAY_RETRY_SPREAD};
     let geckos: Vec<f64> = (0x0017_49BC..=0x0017_49C4).chain([0x0017_2882, 0x0016_8B71]).map(|id| retry_spread(FormId(id))).collect();
     assert!(geckos.iter().all(|s| (1.0..=1.0 + NO_WAY_RETRY_SPREAD).contains(s)), "{geckos:?}");
     assert_eq!(retry_spread(FormId(0x0017_49BE)), retry_spread(FormId(0x0017_49BE)));
@@ -7498,5 +7498,5 @@ fn no_way_waits_are_spread_between_actors() {
     let mut at: Vec<f64> = geckos.iter().map(|s| 2.0 * s).collect();
     at.sort_by(f64::total_cmp);
     assert!(at.windows(3).all(|w| w[2] - w[0] > 0.02), "{at:?}");
-    assert!(CLOSE_IN_MAX_EXPANDED < fnv_nav::PathParams::default().max_expanded / 10);
+    assert!(ALERT_MAX_EXPANDED < fnv_nav::PathParams::default().max_expanded / 10);
 }

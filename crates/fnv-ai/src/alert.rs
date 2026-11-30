@@ -161,13 +161,16 @@ pub const NO_WAY_RETRY_MAX: f64 = 16.0;
 /// on a rock they could not climb, searched together every 2, 4, 8 and 16 s, a frame of
 /// 2 to 2.7 s each time].
 pub const NO_WAY_RETRY_SPREAD: f64 = 0.5;
-/// The most triangles a search for a way to a combat target looks at ([`Ai::close_in`]),
-/// in place of the 400,000 of [`fnv_nav::PathParams::max_expanded`]: the target is within
-/// fighting distance, and a way to it is found in far fewer; one that is not found in
-/// these is no way for a fight [design, #5096: a fire gecko's search for the player on a
-/// rock it could not climb ran to the 400,000 (its safe drops opened the whole Mojave's
-/// navmesh to the search), 250 to 380 ms each, one per gecko of the pack].
-pub const CLOSE_IN_MAX_EXPANDED: usize = 8192;
+/// The most triangles a search for a way looks at in a fight or a search for a hostile:
+/// to a combat target ([`Ai::close_in`]), a combat post (cover, a flank …) and a search
+/// point near the alarm, in place of the 400,000 of [`fnv_nav::PathParams::max_expanded`].
+/// Each place is near the alarm or within fighting distance, and a way to it is found in
+/// far fewer; one that is not found in these is no way for a fight or a search. Fleeing
+/// keeps the whole limit (its spot may be far) [design, #5096: a fire gecko's search for
+/// the player on a rock it could not climb ran to the 400,000 (its safe drops opened the
+/// whole Mojave's navmesh to the search), 230 to 380 ms each, one per gecko of the pack,
+/// chasing it and, out of sight, searching at it].
+pub const ALERT_MAX_EXPANDED: usize = 8192;
 
 /// The factor, 1 to 1 + [`NO_WAY_RETRY_SPREAD`], that `actor`'s waits after no way was
 /// found are drawn out by: the same for an actor every time, different between actors.
@@ -707,7 +710,8 @@ impl Ai {
     /// without a way there the actor looks about where it stands.
     #[allow(clippy::too_many_arguments)]
     fn search_at(&mut self, game: &mut Game, nav: &NavGraph, actor: FormId, to: [f32; 3], centre: [f32; 3], alarm: [f32; 3], points: u32, walked: bool, about: FormId) {
-        let params = self.path_params(game, actor);
+        let mut params = self.path_params(game, actor);
+        params.max_expanded = params.max_expanded.min(ALERT_MAX_EXPANDED);
         let speed = self.alert_speeds(actor).walk;
         let now = game.time;
         let a = self.agents.get_mut(&actor).expect("listed");
@@ -742,7 +746,7 @@ impl Ai {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn close_in(&mut self, game: &mut Game, nav: &NavGraph, actor: FormId, target: FormId, at: [f32; 3], away: f32, stop: f32) {
         let mut params = self.path_params(game, actor);
-        params.max_expanded = params.max_expanded.min(CLOSE_IN_MAX_EXPANDED);
+        params.max_expanded = params.max_expanded.min(ALERT_MAX_EXPANDED);
         let aiming = game.awareness.aiming.contains(&actor);
         let own = self.alert_speeds(actor);
         let speed = if aiming { own.walk } else { own.run * game.awareness.pace_of(actor) };
@@ -859,6 +863,7 @@ impl Ai {
         // bound) are always in the fighter's current space; never route out through a load
         // door into another space to reach them [design, #3224].
         params.doors = false;
+        params.max_expanded = params.max_expanded.min(ALERT_MAX_EXPANDED);
         let speed = self.post_speed(game, actor, post);
         let a = self.agents.get_mut(&actor).expect("listed");
         let from = a.walker.feet;
