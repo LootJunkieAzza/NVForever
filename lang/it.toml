@@ -1164,3 +1164,11 @@ name = "Italiano"
 "Leave Lobby" = "Esci dalla lobby"
 "Players ({n} of {max}):" = "Giocatori ({n} su {max}):"
 "No answer from the host: check the code, and that their lobby is open." = "Nessuna risposta dall'host: controlla il codice, e che la sua lobby sia aperta."
+
+# [design, #5015] ANR download action and acknowledgment.
+"Download Apex Neural Rendering…" = "Scarica Apex Neural Rendering…"
+"Downloading Apex Neural Rendering…" = "Scaricamento di Apex Neural Rendering…"
+"Apex Neural Rendering files installed" = "File di Apex Neural Rendering installati"
+"Apex Neural Rendering download failed. Retry…" = "Impossibile scaricare Apex Neural Rendering. Riprova…"
+"Download Apex Neural Rendering?" = "Scaricare Apex Neural Rendering?"
+"Download the FG V.B20 beta binaries and model files from Apex Compute's GitHub release? Apex Compute has published no open-source license for these files. This download only installs the files. NVForever cannot use them for frame generation yet." = "Scaricare i file binari e dei modelli della beta FG V.B20 dalla versione pubblicata da Apex Compute su GitHub? Apex Compute non ha pubblicato una licenza open source per questi file. Il download installa solo i file. NVForever non può ancora usarli per generare fotogrammi."

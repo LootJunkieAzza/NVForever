@@ -2399,3 +2399,11 @@ name = "简体中文"
 "Leave Lobby" = "离开大厅"
 "Players ({n} of {max}):" = "玩家（{n}/{max}）："
 "No answer from the host: check the code, and that their lobby is open." = "主机没有回应：请检查代码，并确认对方的大厅已开放。"
+
+# [design, #5015] ANR download action and acknowledgment.
+"Download Apex Neural Rendering…" = "下载 Apex Neural Rendering…"
+"Downloading Apex Neural Rendering…" = "正在下载 Apex Neural Rendering…"
+"Apex Neural Rendering files installed" = "Apex Neural Rendering 文件已安装"
+"Apex Neural Rendering download failed. Retry…" = "Apex Neural Rendering 下载失败。重试…"
+"Download Apex Neural Rendering?" = "下载 Apex Neural Rendering？"
+"Download the FG V.B20 beta binaries and model files from Apex Compute's GitHub release? Apex Compute has published no open-source license for these files. This download only installs the files. NVForever cannot use them for frame generation yet." = "是否从 Apex Compute 在 GitHub 上发布的 FG V.B20 测试版下载二进制文件和模型文件？Apex Compute 尚未为这些文件发布开源许可证。下载只会安装文件。NVForever 目前还无法用它们生成帧。"
