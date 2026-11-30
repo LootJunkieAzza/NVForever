@@ -268,7 +268,7 @@ impl Ai {
             self.far.remove(&actor);
         }
         // The share of its interval owed stays (updates stay spread over the interval).
-        let rate = match (self.first_low.contains(&actor), was_far, level) {
+        let rate = match (self.agents[&actor].first_low, was_far, level) {
             (false, false, ProcessLevel::Low) => FAR_PROCESS_SECONDS / LOW_PROCESS_SECONDS,
             (false, true, ProcessLevel::MidHigh) => LOW_PROCESS_SECONDS / FAR_PROCESS_SECONDS,
             _ => 1.0,
@@ -284,9 +284,10 @@ impl Ai {
     /// run at the ordinary 120-second cadence.
     pub fn set_handover_level(&mut self, game: &Game, actor: FormId, level: ProcessLevel) {
         if matches!(level, ProcessLevel::MidHigh | ProcessLevel::Low) && self.is_high(actor)
-            && self.agents.contains_key(&actor) && !game.no_low_level_processing(actor)
+            && !game.no_low_level_processing(actor)
+            && let Some(agent) = self.agents.get_mut(&actor)
         {
-            self.first_low.insert(actor);
+            agent.first_low = true;
         }
         self.set_level(game, actor, level);
     }
@@ -300,7 +301,9 @@ impl Ai {
         }
         if high {
             self.low.remove(&actor);
-            self.first_low.remove(&actor);
+            if let Some(agent) = self.agents.get_mut(&actor) {
+                agent.first_low = false;
+            }
             self.far.remove(&actor);
             self.coming.remove(&actor);
             self.process_stats.came_back += 1;
@@ -363,10 +366,11 @@ impl Ai {
         self.process_stats.most_far = self.process_stats.most_far.max(self.far_count());
         let mut due = Vec::new();
         for (actor, owed) in self.low.iter_mut().filter_map(|(a, o)| Some((a, o.as_mut()?))) {
+            let Some(agent) = self.agents.get(actor) else { continue };
             *owed += dt;
             let every = if self.coming.contains(actor) {
                 0.0
-            } else if self.far.contains(actor) && !self.first_low.contains(actor) {
+            } else if self.far.contains(actor) && !agent.first_low {
                 FAR_PROCESS_SECONDS
             } else {
                 LOW_PROCESS_SECONDS
@@ -376,7 +380,9 @@ impl Ai {
             }
         }
         for (actor, owed) in due {
-            self.first_low.remove(&actor);
+            if let Some(agent) = self.agents.get_mut(&actor) {
+                agent.first_low = false;
+            }
             self.process_stats.far_updates += usize::from(self.far.contains(&actor));
             self.process_stats.coming_updates += usize::from(self.coming.contains(&actor));
             self.low_update(game, nav, actor, owed);

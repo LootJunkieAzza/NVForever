@@ -658,6 +658,8 @@ impl Mover for Passed {}
 
 /// One actor the AI moves.
 pub struct Agent {
+    /// Off-screen handovers share the 18-second interval for their first low update.
+    pub(crate) first_low: bool,
     pub walker: Walker,
     pub activity: Activity,
     /// The package the actor was last seen with.
@@ -753,8 +755,6 @@ pub struct Ai {
     /// The actors out of the high process, with the seconds owed to each since its last
     /// update, `None` for one that is not updated there at all ([`crate::process`]).
     pub(crate) low: BTreeMap<FormId, Option<f32>>,
-    /// Off-screen handovers share the 18-second interval for their first low update.
-    pub(crate) first_low: std::collections::BTreeSet<FormId>,
     /// Updates given to actors out of the high process, and changes of level.
     pub process_stats: crate::process::ProcessStats,
     /// Of the actors out of the high process, those in the original's Low level (cells
@@ -987,7 +987,7 @@ fn hdist(a: [f32; 3], b: [f32; 3]) -> f32 {
 
 impl Ai {
     pub fn new(cfg: AiConfig) -> Ai {
-        Ai { cfg, agents: BTreeMap::new(), events: Vec::new(), taken: BTreeMap::new(), furniture: Default::default(), social: Default::default(), low: BTreeMap::new(), first_low: Default::default(), process_stats: Default::default(), far: Default::default(), coming: Default::default(), loaded: None, speeds: BTreeMap::new(), paces: BTreeMap::new(), applied_switches: None, applied_locks: None, withheld_locks: Vec::new(), applied_obstacles: None, applied_presence: None, presence_index: None, closing_doors: Vec::new(), locked_doors: Vec::new(), unseen_greets: Default::default(), lead_progress: BTreeMap::new(), talk_ended: BTreeMap::new(), restrained: Default::default(), woken: Default::default(), columns: BTreeMap::new(), script_moved: BTreeMap::new(), restored: BTreeMap::new(), stalled: BTreeMap::new() }
+        Ai { cfg, agents: BTreeMap::new(), events: Vec::new(), taken: BTreeMap::new(), furniture: Default::default(), social: Default::default(), low: BTreeMap::new(), process_stats: Default::default(), far: Default::default(), coming: Default::default(), loaded: None, speeds: BTreeMap::new(), paces: BTreeMap::new(), applied_switches: None, applied_locks: None, withheld_locks: Vec::new(), applied_obstacles: None, applied_presence: None, presence_index: None, closing_doors: Vec::new(), locked_doors: Vec::new(), unseen_greets: Default::default(), lead_progress: BTreeMap::new(), talk_ended: BTreeMap::new(), restrained: Default::default(), woken: Default::default(), columns: BTreeMap::new(), script_moved: BTreeMap::new(), restored: BTreeMap::new(), stalled: BTreeMap::new() }
     }
 
     /// Give the AI what the assets say about furniture and skeletons ([`crate::furniture`]),
@@ -1451,7 +1451,7 @@ impl Ai {
             own_turning(&mut walker, s);
         }
         walker.pace = self.paces.get(&actor).copied().unwrap_or(1.0);
-        self.agents.insert(actor, Agent { walker, activity: Activity::None, package: None, goal: None, route_at: 0, trip_started: 0.0, trip_from: 0.0, waiting_at: None, using: None, held_seat: None, sandbox: None, wait_until: None, talk: None, pushed_at: None, chat: None, search: None, no_way_to: None, face_to: None, following: None, rooted: false, fixed: false, asked_door: None, weapon_order: None, errand: None, backing: None, walk_up: None, walk_pace: None, restarts: 0, calm_at: None, held: false });
+        self.agents.insert(actor, Agent { first_low: false, walker, activity: Activity::None, package: None, goal: None, route_at: 0, trip_started: 0.0, trip_from: 0.0, waiting_at: None, using: None, held_seat: None, sandbox: None, wait_until: None, talk: None, pushed_at: None, chat: None, search: None, no_way_to: None, face_to: None, following: None, rooted: false, fixed: false, asked_door: None, weapon_order: None, errand: None, backing: None, walk_up: None, walk_pace: None, restarts: 0, calm_at: None, held: false });
         Ok(())
     }
 
@@ -1497,7 +1497,7 @@ impl Ai {
         // #3041: VERStalkersSouth01 moves 18 stalkers at 0.1 s intervals before clearing
         // StalkersOn 1.8 s later) [design: matches `SCRIPT_MOVE_HOLD`].
         if !self.coming.contains(&actor) {
-            let every = if self.far.contains(&actor) && !self.first_low.contains(&actor) {
+            let every = if self.far.contains(&actor) && !self.agents.get(&actor).is_some_and(|a| a.first_low) {
                 crate::process::FAR_PROCESS_SECONDS
             } else {
                 crate::process::LOW_PROCESS_SECONDS

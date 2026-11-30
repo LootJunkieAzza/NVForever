@@ -4511,9 +4511,27 @@ fn a_melee_use_closes_in_on_its_target_within_its_reach() {
     assert!(s.events(R_LONER).iter().any(|e| matches!(e, AiEvent::WeaponUseOver)));
 }
 
-/// DisableNavmesh while an actor walks a way over that navmesh: it plans again, finds no
-/// way and sets the package aside; enabled again, the way is there (docs/design/
-/// script-stubs.md §3.5). The switches are applied once per change.
+#[test]
+fn a_removed_handover_does_not_pass_its_first_low_interval_to_a_replacement() {
+    use fnv_ai::ProcessLevel;
+
+    let f = fixture();
+    let mut s = sim(&f, &[R_TRAVEL]);
+    let actor = FormId(R_TRAVEL);
+    s.ai.set_handover_level(&s.game, actor, ProcessLevel::Low);
+    s.ai.agents.remove(&actor).unwrap();
+    s.run(f64::from(fnv_ai::LOW_PROCESS_SECONDS));
+    assert_eq!(s.ai.process_stats.far_updates, 0, "removed agent cannot update");
+    s.ai.add(&s.game, actor).unwrap();
+    assert!(s.ai.set_level(&s.game, actor, ProcessLevel::High));
+    assert!(s.ai.set_level(&s.game, actor, ProcessLevel::Low));
+    s.run(f64::from(fnv_ai::LOW_PROCESS_SECONDS));
+    assert_eq!(s.ai.process_stats.far_updates, 0, "replacement uses the normal far interval");
+    s.run(f64::from(fnv_ai::FAR_PROCESS_SECONDS));
+    assert!(s.ai.process_stats.far_updates > 0);
+}
+
+/// A disabled navmesh blocks a route and sends its actor to plan again.
 #[test]
 fn a_navmesh_disabled_under_a_walk_sends_the_actor_to_plan_again() {
     let f = fixture();

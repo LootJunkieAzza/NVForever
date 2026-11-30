@@ -1036,18 +1036,15 @@ in `crates/fnv-ai/tests/carry.rs` ("process levels") and `cell_buffer.rs`.
     `GermPoliceHQ02`) without `No Low Level Processing` are indexed by their packages'
     static target cells (`Core::take_persistent_targeting`). Script packages, runtime
     package edits and linked-reference changes update the index, including targets
-    already loaded. A `NearReference` marker moved by script can leave its old cell in
-    the index until a package or link change refreshes the actor. The move alone does
-    not invalidate the entry. A newly handed-off actor outside the loaded area enters low
+    already loaded. Moving a marker by script refreshes the entries of actors whose
+    `NearReference` or `NearLinked` packages target it. A newly handed-off actor outside the loaded area enters low
     process before its first update. Its reference ID phases the first update
     across 18 seconds, then the process level's usual interval applies [design].
     This gives far actors an 18-second first interval before their ordinary 120-second
     interval. TTW Strip-gate tail frame-time effects still need a matched rerun.
-    `first_low` clears after the first update or promotion to High. An actor removed
-    before either can leave a stale entry.
-    In both drive paths, navmesh switches apply before hour-jump processing and arrival,
-    so those paths see the switched navigation graph. That ordering affects all arrivals
-    and still needs a load-door control with a script-switched navmesh.
+    The first-update flag belongs to the agent and clears on update or promotion to High.
+    Both drive paths process hour jumps and load-door arrivals with the current navigation
+    graph before applying queued navmesh switches to ordinary AI.
     On a load-door or fast-travel `Trip`,
     such a never-loaded actor whose active package targets a newly loaded cell is also
     eligible for `Core::arrive` (and Low-level `Ai::low_update` / `Ai::pass_time` evaluate
