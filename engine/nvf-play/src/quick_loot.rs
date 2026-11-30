@@ -322,13 +322,16 @@ pub struct Fonts {
     pub title: Face,
     pub head: Face,
     pub small: Face,
+    /// The name and its place ("1/4") in the rows' face (small) instead of the title's and the
+    /// heads' ([`Fonts::with_name_as_rows`]).
+    pub name_as_rows: bool,
 }
 
 impl Fonts {
     /// The game's faces as they are: font 7, and font 3 for the heads and figures (it has no
     /// bold).
     pub fn raster(f: &Faces) -> Fonts {
-        Fonts { entry: f.entry.clone(), title: f.title.clone(), head: f.small.clone(), small: f.small.clone() }
+        Fonts { entry: f.entry.clone(), title: f.title.clone(), head: f.small.clone(), small: f.small.clone(), name_as_rows: false }
     }
 
     /// The sharp font's (`crate::vector_font`, its metrics `m`): `f` as the Menu Font row
@@ -336,7 +339,17 @@ impl Fonts {
     pub fn sharp(f: &Faces, m: &crate::vector_font::Metrics, font: Handle<bevy::text::Font>) -> Fonts {
         use crate::vector_font::{face, BOLD, SMALL_EM};
         let s = f.sharp(m, font.clone());
-        Fonts { head: face(m, font, SMALL_EM, BOLD, f.small.font.size), entry: s.entry, title: s.title, small: s.small }
+        Fonts { head: face(m, font, SMALL_EM, BOLD, f.small.font.size), entry: s.entry, title: s.title, small: s.small, name_as_rows: false }
+    }
+
+    /// The faces as the list is drawn while the Menu Font row says Sharp: the name in the rows'
+    /// face, at their size and in their weight, not the title's larger bold one, and its place
+    /// ("1/4") with it; its line stays every line's height ([`LINE`]), the words' capitals
+    /// centred in it as a row's [design: owner's test of 2026-11-30, "Make the NPC name in quick
+    /// loot the same size as the rest of the text."]. The game's font, and the sharp letters a
+    /// language draws under Original, keep upstream's faces.
+    pub fn with_name_as_rows(self) -> Fonts {
+        Fonts { name_as_rows: true, ..self }
     }
 }
 
@@ -521,8 +534,11 @@ pub fn layout_on(spec: &Spec, fonts: &Fonts, max_w: f32, px: f32) -> Laid {
     // The box is at least as wide as the keys' line with the words' room on both sides [design,
     // #2933: step 2 and third look].
     let prompts_w = spec.prompts.iter().map(|p| width(Which::Small, p)).sum::<f32>() + PROMPT_SPACE * spec.prompts.len().saturating_sub(1) as f32;
-    let position_w = width(Which::Head, &spec.position);
-    let title_w = width(Which::Title, &spec.title);
+    // The name's face and its place's: the title's and the heads'; Sharp: the rows'
+    // ([`Fonts::with_name_as_rows`]).
+    let (name_in, place_in) = if fonts.name_as_rows { (Which::Small, Which::Small) } else { (Which::Title, Which::Head) };
+    let position_w = width(place_in, &spec.position);
+    let title_w = width(name_in, &spec.title);
     let others = col_w.iter().map(|w| GAP + w).sum::<f32>() + if count_w > 0.0 { GAP + count_w } else { 0.0 };
     let wanted = (2.0 * x0 + names.max(NAME_MIN) + others).max(2.0 * x0 + prompts_w).max(2.0 * x0 + NAME_MIN.max(title_w) + GAP + position_w);
     let w = wide(wanted.min(max_w.max(2.0 * x0 + NAME_MIN + others).max(2.0 * x0 + prompts_w)));
@@ -540,9 +556,9 @@ pub fn layout_on(spec: &Spec, fonts: &Fonts, max_w: f32, px: f32) -> Laid {
     // columns' heads on a line of their own.
     let mut y = frame + half_gap;
     line(y);
-    let title = crate::pause::fit_text(|t| width(Which::Title, t), &spec.title, x1 - x0 - GAP - position_w);
-    piece(title, Which::Title, x0, centred(&fonts.title, y), Ink::Hud);
-    piece(spec.position.clone(), Which::Head, x1 - position_w, centred(&fonts.head, y), Ink::Hud);
+    let title = crate::pause::fit_text(|t| width(name_in, t), &spec.title, x1 - x0 - GAP - position_w);
+    piece(title, name_in, x0, centred(face(fonts, name_in), y), Ink::Hud);
+    piece(spec.position.clone(), place_in, x1 - position_w, centred(face(fonts, place_in), y), Ink::Hud);
     y += line_h + half_gap;
     let rule = y;
     bars.push(Bar { rect: Rect::new(pad_x, rule, w - pad_x, rule + rule_h), ink: Ink::Dim });
@@ -1045,6 +1061,8 @@ fn draw(
         (true, Some(m), Some(menu), Some(fonts)) => Fonts::sharp(raster, m, menu.handle(fonts)),
         _ => Fonts::raster(raster),
     };
+    // While the row says Sharp the name at the rows' size ([`Fonts::with_name_as_rows`]).
+    let faces = if vector_frame { faces.with_name_as_rows() } else { faces };
     let mut laid = layout_on(&spec, &faces, max_w, px_at(size));
     let (mut size, mut half, mut edge) = (size, half, edge);
     // Wider than its room even with the names cut (every column on a narrow screen, long
@@ -1330,6 +1348,27 @@ mod tests {
             assert_eq!((place.which, head.which), (Which::Head, Which::Head), "{font}");
             assert!(l.pieces.iter().filter(|p| p.text == "225").all(|p| p.which == Which::Small), "{font}: the figures in the small face");
             assert_eq!(fonts.head.font.size, fonts.small.font.size, "{font}: heads and figures one size");
+        }
+    }
+
+    /// Owner's test of 2026-11-30: while the row says Sharp the name and its place are in the
+    /// rows' face, their size and weight, centred in a line of every line's height as a row's
+    /// words are; nothing overlaps.
+    #[test]
+    fn the_sharp_name_is_in_the_rows_face() {
+        for (font, fonts) in both_fonts() {
+            let fonts = fonts.with_name_as_rows();
+            for c in [Columns::default(), ALL] {
+                let l = layout(&spec(c, rows()), &fonts, room());
+                assert_eq!(overlaps(&l, &fonts), Vec::<String>::new(), "{font}, {c:?}");
+                assert!(l.lines.iter().all(|r| (r.height() - LINE).abs() < 0.01), "{font}: every line {LINE} high");
+                let (title, place, row) = (find(&l, "Footlocker"), find(&l, "3/8"), find(&l, "10mm Pistol"));
+                assert_eq!((title.which, place.which, row.which), (Which::Small, Which::Small, Which::Small), "{font}");
+                // As far under its line's top as a row's words under theirs.
+                let top = |base: f32| l.lines.iter().find(|r| base > r.min.y && base <= r.max.y).unwrap().min.y;
+                assert!((title.base - top(title.base) - (row.base - top(row.base))).abs() < 0.01, "{font}");
+                assert!((place.base - title.base).abs() < 0.01, "{font}: the place on the name's line");
+            }
         }
     }
 

@@ -60,7 +60,7 @@ use crate::script::ScriptState;
 use crate::sim::SimState;
 use crate::start_menu::{color, highlight_colors, Shade, LINE};
 use crate::ui_sounds::{UiEvent, UiMenu, UiSound};
-use crate::vector_menu::{self, Dir, Drawing};
+use crate::vector_menu::{self, Dir, Drawing, ARROW_GAP, LINE_GAP};
 use fnv_util::words::trf;
 use crate::{PlaySet, PlayState};
 use bevy::image::CompressedImageFormatSupport;
@@ -115,14 +115,11 @@ const VALUE_FONT: usize = 3;
 const ROW_FONT: usize = 2;
 
 /// The list's title over its box's top line: its top this far over the line, its left
-/// arrow this far in from the box's left [the places the menu had].
+/// arrow this far in from the box's left [the places the menu had]. Between each title arrow
+/// and the title's ink, and between an arrow and the top line's end, the kit's
+/// (`crate::vector_menu::ARROW_GAP`, `LINE_GAP`), as the trading menu's titles.
 const TITLE_ABOVE: f32 = 28.0;
 const TITLE_ARROW_X: f32 = 30.0;
-/// Between each title arrow and the title's ink, the same on both sides, and between an
-/// arrow and the top line's end [design: owner 2026-11-27, "fix the recipe alignment and
-/// the arrows"].
-const ARROW_GAP: f32 = 6.0;
-const LINE_GAP: f32 = 5.0;
 /// The room the recipe box's top line leaves each side of its first heading's ink.
 const HEADING_GAP: f32 = 10.0;
 
@@ -947,10 +944,15 @@ fn bracket_drawing(w: f32, h: f32, open: (f32, f32)) -> Drawing {
     d.vline(0.0, 0.0, vector_menu::STUB).vline_left(w, 0.0, vector_menu::STUB).bracket_up(0.0, w, foot).fill(0.0, 0.0, w, foot)
 }
 
-/// A card's lines (the weight and value under the list): a line along its top, `w` long,
-/// and a short side `side` down at its right, the corner joined.
-fn card_drawing(w: f32, side: f32) -> Drawing {
-    Drawing::new(w, side.max(CARD_H)).hline(0.0, w, 0.0).vline_left(w, 0.0, side).fill(0.0, 0.0, w, CARD_H)
+/// A card's lines (the weight and value under the list) with the sharp letters: the trading
+/// menu's figures card (`crate::menu::look::card_corner`), a line along its top, `w` long,
+/// and a [`vector_menu::STUB`] down at its right, the corner joined; its backing from the top
+/// line to the side's foot, so it ends on the lines' pixels [design: owner's test of
+/// 2026-11-30, "Looks like the weight and value box it missing line"; a side 30 long over a
+/// backing 50 high left the backing's lower part without a line]. The game's font keeps
+/// upstream's two lines, `CARD_SIDE` down, and no backing.
+fn card_drawing(w: f32) -> Drawing {
+    crate::menu::look::card_corner(w).fill(0.0, 0.0, w, vector_menu::STUB)
 }
 
 /// The highlight box round a row `w` by `h`, in the kit's lines.
@@ -1184,11 +1186,16 @@ fn spawn(commands: &mut Commands, look: &RecipeLook, presentation:(&View,crate::
             // read them [design, #4495: in place of the abbreviations read from the
             // original's screen].
             let words = ["sInventoryWeightUpper", "sInventoryValue"].map(crate::pipboy::labels::built_in_label);
+            // With the sharp letters the weight's word as the crosshair's prompt and the trading
+            // menu's card write it, "Weight" (`crate::menu::look::sharp_card_title`) [design:
+            // owner's test of 2026-11-30, "also WEIGHT should be just Weight"].
+            let sharp_weight = sharp.then(|| crate::menu::look::sharp_card_title(words[0]));
+            let words = match &sharp_weight { Some(w) => [w.as_str(), words[1]], None => words };
             for (k, (name, s)) in [(words[0], wg), (words[1], val)].into_iter().enumerate() {
                 let x = CARDS_X + k as f32 * CARD_STEP;
                 // With the sharp letters one drawing, its corner joined.
                 if sharp {
-                    vector_menu::spawn(m, &card_drawing(CARD_W, CARD_SIDE), x, CARDS_Y, frame_color(), images);
+                    vector_menu::spawn(m, &card_drawing(CARD_W), x, CARDS_Y, frame_color(), images);
                 } else {
                     rule(m, x, CARDS_Y, CARD_W, LINE);
                     rule(m, x + CARD_W - LINE, CARDS_Y, LINE, CARD_SIDE);
@@ -1596,12 +1603,28 @@ mod tests {
             // Top left, top right (round the title's gap) and the bottom bracket.
             assert_eq!(pieces(&bracket_drawing(BOX_WIDTH, 480.0, (24.3, 171.7)), scale), 3, "{scale}");
             assert_eq!(pieces(&bracket_drawing(BOX_WIDTH, 515.0, (25.0, 160.0)), scale), 3, "{scale}");
-            assert_eq!(pieces(&card_drawing(CARD_W, CARD_SIDE), scale), 1, "{scale}");
+            assert_eq!(pieces(&card_drawing(CARD_W), scale), 1, "{scale}");
             assert_eq!(pieces(&highlight_drawing(BOX_WIDTH - 15.0 - ROWS_BAR_W, 52.7), scale), 1, "{scale}");
         }
         // The bottom line's top edge where the menus' own stands.
         let d = bracket_drawing(100.0, 480.0, (25.0, 60.0));
         assert_eq!(d.size, Vec2::new(100.0, 480.0 + vector_menu::LINE));
+    }
+
+    /// Owner's test of 2026-11-30: the weight and value cards are the trading menu's, a top
+    /// line and a side STUB down at the right, and their backing ends where the side ends, not
+    /// under it.
+    #[test]
+    fn a_cards_backing_ends_on_its_lines() {
+        use vector_menu::{LINE, STUB};
+        let d = card_drawing(CARD_W);
+        let rects: Vec<Rect> = d.parts.iter().map(|p| match &p.form {
+            crate::vector_hud::Form::Rect(r) => *r,
+            _ => panic!("a line is a rectangle"),
+        }).collect();
+        assert_eq!(rects, vec![Rect::new(0.0, 0.0, CARD_W, LINE), Rect::new(CARD_W - LINE, 0.0, CARD_W, STUB)]);
+        assert_eq!(d.fills, vec![Rect::new(0.0, 0.0, CARD_W, STUB)], "from the top line to the side's foot, as wide as the line");
+        assert_eq!(d.size, Vec2::new(CARD_W, STUB));
     }
 
     #[test]

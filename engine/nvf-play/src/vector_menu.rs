@@ -36,6 +36,12 @@ pub const LINE: f32 = 3.0;
 pub const STUB: f32 = 40.0;
 /// The titles' arrows: 17.5 by 35 [documented: the menus' `ARROW`].
 pub const ARROW: Vec2 = Vec2::new(17.5, 35.0);
+/// A title between two [`ARROW`]s in a box's top line: the room between each arrow and the
+/// title's ink, the same on both sides, and between each arrow and the line's cut [design:
+/// owner 2026-11-27, "fix the recipe alignment and the arrows"; owner's test of 2026-11-30,
+/// "Arrows in the trading menu are not aligned correctly to the line."].
+pub const ARROW_GAP: f32 = 6.0;
+pub const LINE_GAP: f32 = 5.0;
 
 /// Whether the menus draw their lines and marks here (the Menu Font row says Sharp).
 pub fn on() -> bool {

@@ -116,7 +116,9 @@ pub(super) struct Measured {
 /// units), to them: it never shrinks, so the backing does not jump as the numbers change.
 pub(super) fn measure(kit: &Kit, rows: &[Row], width: &mut f32) -> Measured {
     let font = &kit.face.font;
-    let values: Vec<_> = rows.iter().map(|r| tabular(font, &r.value)).collect();
+    // Sharp: each value as the sharp letters draw it ([`sharp_value`]); the game's font sets
+    // them with even-width figures ([`tabular`]).
+    let values: Vec<_> = rows.iter().map(|r| match &kit.face.vector { Some(v) => sharp_value(font, v.shift, &r.value), None => tabular(font, &r.value) }).collect();
     let widest = values.iter().map(|l| l.width).fold(0.0, f32::max);
     let label_width = rows.iter().map(|r| font.width(r.label)).fold(0.0, f32::max);
     let label_column = label_width + MARK_GAP + kit.mark_width;
@@ -217,6 +219,23 @@ fn tabular(font: &Font, s: &str) -> Line {
     line
 }
 
+/// `s` as the sharp letters draw it, measured in their face (`font`, the sharp font's table,
+/// `nvf_play::vector_font::screen_face`): a sharp line is drawn as its words and spaces
+/// (`fnv_font::Line::text_spaced`), not glyph by glyph at its places, so the value is set as
+/// that text, and its width is the text's and `shift` more, as far right of its place as a
+/// sharp line is drawn (`nvf_play::interface::VectorFace::shift`). [`tabular`]'s even-width
+/// cells measured the value narrower than it was drawn: each padding space, a figure wide
+/// there, came out as up to three of the face's spaces, and the shift was not counted, so the
+/// frame rate row ran past the panel's right edge and its bracket [design: owner's test of
+/// 2026-11-30, "the Framerate monitor box/text does not fit correctly"]. Now the value ends
+/// [`PAD_BRACKET`] before the panel's right edge, as the label starts [`PAD`] and the same
+/// shift after its left edge.
+fn sharp_value(font: &Font, shift: f32, s: &str) -> Line {
+    let mut line = font.lines(s, None).into_iter().next().unwrap_or_default();
+    line.width += shift;
+    line
+}
+
 /// A line of text in a cell: the game's glyphs, or the stand-in's text.
 fn text(cell: &mut ChildSpawnerCommands, kit: &Kit, s: &str, x: f32, base: f32, color: Color) {
     if kit.set() {
@@ -279,6 +298,20 @@ mod tests {
         for (ga, gb) in a.glyphs.iter().zip(&b.glyphs).filter(|(g, _)| g.code == b'.' || g.code == b'm') {
             assert_eq!(ga.x, gb.x);
         }
+    }
+
+    /// Owner's test of 2026-11-30: in the sharp letters a value is measured as it is drawn,
+    /// its text with the spaces as written and the line's shift; set in even-width cells the
+    /// same value is drawn wider than the cells measure, past the panel's edge.
+    #[test]
+    fn a_sharp_value_is_as_wide_as_it_is_drawn() {
+        let f = uneven();
+        let s = " 90  11.1 ms";
+        let line = sharp_value(&f, 3.0, s);
+        assert_eq!(line.text_spaced(&f), s, "drawn as written");
+        assert_eq!(line.width, f.width(s) + 3.0, "the text's width and the shift");
+        let cells = tabular(&f, s);
+        assert!(f.width(&cells.text_spaced(&f)) > cells.width, "the cells' padding spaces drawn wider than measured");
     }
 
     #[test]

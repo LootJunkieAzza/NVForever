@@ -269,6 +269,43 @@ pub fn title_zone(title_width: f32) -> (f32, f32) {
     (left, right + ARROW.x - left)
 }
 
+/// Where a heading's parts stand while the letters are sharp ([`sharp_heading`]), from its
+/// half's left end and the top line's top edge.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SharpHeading {
+    /// The arrows' left edges.
+    pub left: f32,
+    pub right: f32,
+    /// Where the title is written from.
+    pub text_x: f32,
+    /// The top line after the right arrow (start, length).
+    pub line: (f32, f32),
+    /// The arrows' top.
+    pub arrow_top: f32,
+    /// The title's top as `Ctx::text` takes it (its baseline [`TITLE_BASE`] under it).
+    pub text_top: f32,
+}
+
+/// A heading's places for `title` in `face` drawn `scale` times its size, as the recipe menu's
+/// list title stands in its line (`crate::crafting`'s `title_place`): the left arrow
+/// [`ARROW_X`] in, the title's ink [`vector_menu::ARROW_GAP`] after it and the right arrow as
+/// far after the ink, by the letters' ink (`crate::chargen::draw::ink_span`), not the advances,
+/// which left more room after the title than before it; the top line cut
+/// [`vector_menu::LINE_GAP`] before the left arrow ([`half_frame`]) and after the right one;
+/// the arrows' middle and the title's capitals' middle on the line's middle [design: owner's
+/// test of 2026-11-30, "Arrows in the trading menu are not aligned correctly to the line."; the
+/// arrows stood 10 over the line's top, their middle 6 under the line's]. The game's font keeps
+/// upstream's places ([`heading`]).
+pub fn sharp_heading(face: &Face, title: &str, scale: f32) -> SharpHeading {
+    let (l, r) = crate::chargen::draw::ink_span(face, &first_line(&face.font, title));
+    let text_x = ARROW_X + ARROW.x + vector_menu::ARROW_GAP - l * scale;
+    let right = text_x + r * scale + vector_menu::ARROW_GAP;
+    let line_x = right + ARROW.x + vector_menu::LINE_GAP;
+    let mid = LINE / 2.0;
+    let base = crate::chargen::draw::cap_base(face, mid, scale);
+    SharpHeading { left: ARROW_X, right, text_x, line: (line_x, (HALF_W - line_x).max(0.0)), arrow_top: mid - ARROW.y / 2.0, text_top: base - TITLE_BASE * scale }
+}
+
 /// Where the caps figure is centred, from the menu's left: the file's "somewhat centred"
 /// rule, which moves a figure wider than 70 by its excess (left when the player pays,
 /// right when paid).
@@ -557,12 +594,13 @@ pub fn backings(sharp: bool) -> [(f32, f32, f32, f32); 3] {
     [(LEFT_X, TOP, HALF_W, foot - TOP), (RIGHT_X, TOP, HALF_W, foot - TOP), (LEFT_X, foot, MAIN.x, BRACKET_Y + thick - foot)]
 }
 
-/// A half's frame in vector, from the half's top left: the heading line's 25 before the
-/// title and the rest after it (`line_x`, `line_len`, [`heading`]), a [`STUB`] down at each
-/// end, and the footer, a bracket open above along [`FOOTER_Y`], one drawing so every
-/// corner is joined [design: owner 2026-11-27, "the transfer menu has disconnected lines"].
+/// A half's frame in vector, from the half's top left: the heading line up to
+/// [`vector_menu::LINE_GAP`] before the left arrow (25) and the rest after the title (`line_x`,
+/// `line_len`, [`sharp_heading`]), a [`STUB`] down at each end, and the footer, a bracket open
+/// above along [`FOOTER_Y`], one drawing so every corner is joined [design: owner 2026-11-27,
+/// "the transfer menu has disconnected lines"].
 pub fn half_frame(line_x: f32, line_len: f32) -> Drawing {
-    let mut d = Drawing::new(HALF_W, FOOTER_Y + LINE).hline(0.0, 25.0, 0.0).vline(0.0, 0.0, STUB);
+    let mut d = Drawing::new(HALF_W, FOOTER_Y + LINE).hline(0.0, ARROW_X - vector_menu::LINE_GAP, 0.0).vline(0.0, 0.0, STUB);
     if line_len > 0.0 {
         d = d.hline(line_x, line_x + line_len, 0.0);
     }
@@ -608,6 +646,15 @@ fn half(p: &mut ChildSpawnerCommands, c: &mut Ctx, m: &MenuModel, side: Side) {
     let title = half_title(m, side);
     let title_w = first_line(&c.kit.title.font, &title).width*c.kit.text_size;
     let (left_arrow, title_x, right_arrow, (line_x, line_len)) = heading(title_w);
+    // Sharp: the arrows and the title centred on the top line, the line cut as far before and
+    // after them ([`sharp_heading`]); the game's font keeps upstream's places (the arrows 10
+    // over the line).
+    let (left_arrow, title_x, right_arrow, (line_x, line_len), title_top, arrow_top) = if sharp {
+        let h = sharp_heading(&c.kit.title, &title, c.kit.text_size);
+        (h.left, h.text_x, h.right, h.line, TOP + h.text_top, TOP + h.arrow_top)
+    } else {
+        (left_arrow, title_x, right_arrow, (line_x, line_len), title_top, TOP - 10.0)
+    };
     // The heading (Sharp: the whole frame, footer too, one drawing).
     if sharp {
         c.vector(p, &half_frame(line_x, line_len).fill(0.0, 0.0, HALF_W, FOOTER_Y + LINE), x0, TOP, bright);
@@ -618,7 +665,7 @@ fn half(p: &mut ChildSpawnerCommands, c: &mut Ctx, m: &MenuModel, side: Side) {
     c.text(p, true, &title, x0 + title_x, title_top, Align::Left, bright);
     // Over the arrows and the title, where the wheel and horizontal touch swipe step the category.
     // Spawned before the arrows so arrows sit above it in UiStack for direct taps.
-    let (zone_x, zone_w) = title_zone(title_w);
+    let (zone_x, zone_w) = if sharp { (left_arrow, right_arrow + ARROW.x - left_arrow) } else { title_zone(title_w) };
     p.spawn((at(x0 + zone_x, TOP - 20.0, zone_w, 56.0), FocusPolicy::Pass, PointerState::default(), CategoryTitle(side)));
     for (x, name, dir, by) in [(left_arrow, "main_arrow_left.dds", Dir::Left, -1), (right_arrow, "main_arrow_right.dds", Dir::Right, 1)] {
         // Generous 52x52 hit container centered on the exact 17.5x35 arrow artwork.
@@ -626,7 +673,7 @@ fn half(p: &mut ChildSpawnerCommands, c: &mut Ctx, m: &MenuModel, side: Side) {
         let hit_h = 52.0;
         let dx = (hit_w - ARROW.x) * 0.5;
         let dy = (hit_h - ARROW.y) * 0.5;
-        p.spawn((at(x0 + x - dx, TOP - 10.0 - dy, hit_w, hit_h), Button, CmdButton(Command::Category(side, by)))).with_children(|btn| {
+        p.spawn((at(x0 + x - dx, arrow_top - dy, hit_w, hit_h), Button, CmdButton(Command::Category(side, by)))).with_children(|btn| {
             if sharp {
                 c.vector(btn, &title_arrow(dir), dx, dy, bright);
             } else {
@@ -804,6 +851,8 @@ fn item_data(p: &mut ChildSpawnerCommands, c: &mut Ctx, m: &MenuModel, r: &Row, 
     let shown: Vec<String> = tiles.iter().map(|t| if t.value.is_empty() { t.title.clone() } else { format!("{} {}", t.title, t.value) }).collect();
     info!("menu: figures of {}: {}", r.name, shown.join(", "));
     for t in tiles {
+        // Sharp: the weight's word "Weight" ([`sharp_card_title`]).
+        let t = if vector_menu::on() { crate::pipboy::items::Tile { title: sharp_card_title(&t.title), ..t } } else { t };
         let (x, y, w) = (x0 + t.rect.min.x, DATA_Y + t.rect.min.y, t.rect.width());
         card(p, c, x, y, w, &t.title, &t.value);
         if let Some(fill) = t.meter {
@@ -849,9 +898,30 @@ fn card(p: &mut ChildSpawnerCommands, c: &mut Ctx, x: f32, y: f32, w: f32, title
     }
 }
 
-/// A figures tile's top line and right side in vector, `w` wide.
-fn card_corner(w: f32) -> Drawing {
+/// A figures tile's top line and right side in vector, `w` wide (the recipe menu's weight
+/// and value cards too, `crate::crafting`).
+pub(crate) fn card_corner(w: f32) -> Drawing {
     Drawing::new(w, STUB).hline(0.0, w, 0.0).vline_left(w, 0.0, STUB)
+}
+
+/// `word` with its first letter a capital and the rest small: "WEIGHT" as "Weight", as the
+/// crosshair's prompt writes it (`crate::reticle`'s own).
+fn first_capital(word: &str) -> String {
+    let mut chars = word.chars();
+    chars.next().map_or_else(String::new, |c| c.to_uppercase().chain(chars.flat_map(char::to_lowercase)).collect())
+}
+
+/// A figures card's title while the letters are sharp: the weight's word
+/// (`sInventoryWeightUpper`) with only its first letter a capital ([`first_capital`]), as the
+/// value's word beside it and the crosshair's prompt write theirs; any other title as it is.
+/// The game's font keeps the card's "WEIGHT" [design: owner's test of 2026-11-30, "WEIGHT in
+/// trading menu to Weight also"].
+pub fn sharp_card_title(title: &str) -> String {
+    if title == crate::pipboy::labels::built_in_label("sInventoryWeightUpper") {
+        first_capital(title)
+    } else {
+        title.to_string()
+    }
 }
 
 // ---- the "How many?" prompt -----------------------------------------------------------
@@ -1076,6 +1146,53 @@ mod tests {
         // Larger letters (the readability size) move it with their middle.
         let [_, y, _, h] = mark_box(&face_with_h(22.0, 22.0), 52.5, 1.5);
         assert_eq!(y + h / 2.0, 52.5 - 16.5);
+    }
+
+    /// Owner's test of 2026-11-30: with the sharp letters a heading's arrows and title stand
+    /// centred on the top line, the title's ink as far from each arrow, and the line cut as far
+    /// before the left arrow as after the right one; in the game's font's measures and a sharp
+    /// face's alike, at the readability size too.
+    #[test]
+    fn a_sharp_headings_arrows_and_title_are_centred_on_the_line_with_even_gaps() {
+        use vector_menu::{ARROW_GAP, LINE_GAP};
+        let face = |vector: Option<f32>| {
+            let mut f = face_with_h(24.0, 26.0);
+            let h = &mut f.font.glyphs[usize::from(b'H')];
+            (h.before, h.after) = (2.0, 4.0);
+            f.vector = vector.map(|shift| crate::interface::VectorFace { font: Handle::default(), em: 31.0, weight: 400, base: 24.0, caps: false, shift });
+            f
+        };
+        for (f, scale) in [(face(None), 1.0), (face(None), 1.5), (face(Some(3.0)), 1.0), (face(Some(3.0)), 1.25)] {
+            let h = sharp_heading(&f, "HHH", scale);
+            let (l, r) = crate::chargen::draw::ink_span(&f, &first_line(&f.font, "HHH"));
+            let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+            assert_eq!(h.left, ARROW_X, "the left arrow stays");
+            assert!(near(h.text_x + l * scale - (h.left + ARROW.x), ARROW_GAP), "{h:?}");
+            assert!(near(h.right - (h.text_x + r * scale), ARROW_GAP), "{h:?}");
+            // The line's cut: LINE_GAP before the left arrow (the frame's first line) and after
+            // the right one, the rest of the line to the half's end.
+            let frame = rects(&half_frame(h.line.0, h.line.1));
+            assert!(near(h.left - frame[0][2], LINE_GAP) && near(h.line.0 - (h.right + ARROW.x), LINE_GAP), "{h:?}");
+            assert!(near(frame[2][0], h.line.0) && near(frame[2][2], HALF_W), "{frame:?}");
+            // The arrows' middle and the capitals' middle on the line's middle.
+            assert!(near(h.arrow_top + ARROW.y / 2.0, LINE / 2.0), "{h:?}");
+            let mid = crate::chargen::draw::cap_mid(&f, h.text_top + TITLE_BASE * scale, scale);
+            assert!(near(mid, LINE / 2.0), "{mid}");
+        }
+    }
+
+    /// Owner's test of 2026-11-30: with the sharp letters the weight's card reads "Weight", as
+    /// the value's beside it; other cards' titles stay.
+    #[test]
+    fn the_sharp_weight_card_has_one_capital() {
+        use crate::pipboy::labels::built_in_label;
+        assert_eq!(first_capital("WEIGHT"), "Weight");
+        assert_eq!(first_capital(""), "");
+        let weight = built_in_label("sInventoryWeightUpper");
+        assert_eq!(sharp_card_title(weight), first_capital(weight));
+        for other in [built_in_label("sInventoryValue"), built_in_label("sInventoryDamagePerSecond"), "DAM"] {
+            assert_eq!(sharp_card_title(other), other);
+        }
     }
 
     /// Issue #1827: with a controller each list names the trigger that picks it, as the
