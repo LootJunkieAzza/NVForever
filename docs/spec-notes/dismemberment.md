@@ -351,6 +351,11 @@ kill 100 % and a torso kill 100 %: the torso part was the error.
   `nvf_play::combat::dismember_check` waits until that limb's condition reaches `<= 0`
   so stray bullets or extra shotgun pellets do not immediately roll dismemberment on intact
   corpse limbs, while live killing blows and limb-less corpse blasts stay unchanged [design].
+  If a one-shot kill leaves a limb intact and unworn, follow-up hits must first consume
+  that limb's condition pool (the actor's max health multiplied by the part's health
+  percentage). NVForever starts rolling for dismemberment on the hit that brings the
+  condition to zero. Larger pools can take more follow-up hits at the same damage.
+  A limb already depleted when the actor died can roll on the first postmortem hit [design].
   Corpse limb wear goes only to the dismemberment check. It does not queue a live cripple
   notice, a disarm or a player flinch. The wear/depletion policy awaits owner approval or a controlled
   original-game comparison of low-damage hits on intact and already-crippled corpse limbs.
