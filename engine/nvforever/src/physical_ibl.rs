@@ -696,8 +696,7 @@ fn rebuild_cooldown_passed(paced: bool, now_secs: Option<f64>, last_rebuild_secs
 fn update_physical_ibl(
     mut commands: Commands,
     sky: Res<SkyState>,
-    time: Option<Res<Time>>,
-    pacing: Option<Res<crate::settings::StreamingPacing>>,
+    (time, pacing): (Option<Res<Time>>, Option<Res<crate::settings::StreamingPacing>>),
     emittance: Option<Res<crate::emittance::EmittanceState>>,
     mut images: ResMut<Assets<Image>>,
     mut state: ResMut<PhysicalIblState>,
