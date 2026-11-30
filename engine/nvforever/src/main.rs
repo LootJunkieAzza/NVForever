@@ -132,6 +132,7 @@ mod nv_low_latency;
 mod frame_pace;
 mod frame_telemetry;
 mod blit_warm;
+mod benchmark;
 mod handoff;
 mod distant_objects;
 mod full_detail;
@@ -716,6 +717,31 @@ struct Args {
     /// modes' layouts) and `shadow-thin=<ratio>` change them.
     #[arg(long, requires = "log_frame_times", allow_hyphen_values = true)]
     graphics_cycle: Option<String>,
+    /// Run a benchmark suite, a named stock scene, or a camera-path TOML/JSON file.
+    #[arg(long, value_name = "SUITE|SCENE|FILE", conflicts_with_all = [
+        "play", "explore", "screenshot", "timelapse", "frame_json", "run_seconds", "auto_fly",
+        "graphics_cycle", "log_frame_times", "graphics_only", "frame_generation", "npc_packages",
+        "npc_travel", "npc_sit", "follow_npc", "no_actors", "cell", "world", "pos", "heading",
+        "pitch", "eye_height", "hour", "weather", "weather_seed", "day", "time_scale",
+    ])]
+    benchmark: Option<String>,
+    /// Benchmark these graphics presets in order, separated by commas.
+    #[arg(long, value_enum, value_delimiter = ',', requires = "benchmark", conflicts_with = "graphics")]
+    benchmark_presets: Vec<graphics::Preset>,
+    /// Benchmark with placed actors and their NPC packages active.
+    #[arg(long, requires = "benchmark")]
+    benchmark_actors: bool,
+    /// Write benchmark reports to this new directory.
+    #[arg(long, requires = "benchmark")]
+    benchmark_out: Option<PathBuf>,
+    /// Save one screenshot per scene and preset after the measured path.
+    #[arg(long, requires = "benchmark")]
+    benchmark_screenshots: bool,
+    /// Compare two JSON benchmark reports without starting the renderer.
+    #[arg(long, value_names = ["BEFORE", "AFTER"], num_args = 2, conflicts_with = "benchmark")]
+    benchmark_compare: Vec<PathBuf>,
+    #[arg(long, hide = true, requires = "benchmark")]
+    benchmark_job: bool,
     /// Play: the camera is the player, walking with collision, activating with E
     /// (Layer 4, nvf-play) instead of the free-fly camera.
     #[arg(long)]
@@ -1166,10 +1192,10 @@ fn report_archives(data: Res<GameData>, world: Res<WorldData>) {
 
 /// Arguments that choose a world or a mode. A command line with none of them is the game
 /// on its main menu (`with_default_mode`); with any of them it means what it did before.
-const MODE_ARGS: [&str; 23] = [
+const MODE_ARGS: [&str; 25] = [
     "--play", "--explore", "--menu", "--new-game", "--load", "--handoff", "--cell", "--pos", "--world", "--screenshot", "--frame-json",
     "--timelapse", "--time-scale", "--auto-fly", "--npc-travel", "--npc-sit", "--npc-packages", "--follow-npc", "--head-track-camera",
-    "--actor-walk-test", "--actor-turn-test", "--actor-weapon-test", "--show-navmesh",
+    "--actor-walk-test", "--actor-turn-test", "--actor-weapon-test", "--show-navmesh", "--benchmark", "--benchmark-compare",
 ];
 
 /// The command line (program name first) with `--play --menu` added when none of its
@@ -1281,6 +1307,7 @@ pub fn run_android() {
 }
 
 fn run_with_args(line: Vec<String>) -> AppExit {
+    let launched = std::time::Instant::now();
     let mut line = with_default_mode(line);
     if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(std::path::Path::to_path_buf)) {
         line = with_schemas_beside(line, &dir);
@@ -1294,7 +1321,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // Even help, version and parse errors need their standard streams before printing.
     #[cfg(windows)]
     launch_console::init(parsed.as_ref().is_ok_and(|args| args.console));
-    let args = parsed.unwrap_or_else(|error| error.exit());
+    let mut args = parsed.unwrap_or_else(|error| error.exit());
     if std::env::var_os("NVF_GAMECONTROLLERDB_FILE").is_none() {
         if let Some(db) = setup::user_controller_db() {
             // Before any thread starts; read by vendored gilrs (`MappingDb::add_env_mappings`).
@@ -1302,6 +1329,17 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             eprintln!("setup: controller mappings from {}", db.display());
         }
     }
+    if !args.benchmark_compare.is_empty() {
+        return benchmark::exit_status(benchmark::compare(&args.benchmark_compare));
+    }
+    let benchmark = match (args.benchmark.as_deref(), args.benchmark_job) {
+        (Some(selection), false) => return benchmark::exit_status(benchmark::run(&args, selection, &line)),
+        (Some(_), true) => match benchmark::Job::receive(&mut args) {
+            Ok(job) => Some(job),
+            Err(e) => return benchmark::exit_status(Err(e)),
+        },
+        _ => None,
+    };
     let _ = COMMAND_LINE.set(line);
     // Taking over a load: tell the old run at once that this run takes part (#1903).
     let handoff_marked = args.handoff.as_deref().map(handoff::mark_started);
@@ -1352,7 +1390,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     if responsive && show_startup && !settings::stored_at_start("language").is_some_and(|id| fnv_util::words::set_language(&id)) {
         let _ = fnv_util::words::follow_code_page(fnv_util::text::code_page());
     }
-    let prepare = move |cancel| prepare_startup(args, install, developer_data, code_page_named, cjk_font_path, cancel);
+    let prepare = move |cancel| prepare_startup(args, install, developer_data, code_page_named, cjk_font_path, benchmark, cancel);
     #[cfg(windows)]
     let prepared = if responsive { startup_window::prepare(show_startup, prepare) } else { Ok(Some(prepare(None))) };
     #[cfg(not(windows))]
@@ -1360,6 +1398,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     let prepared = match prepared {
         Ok(Some(Ok(data))) => data,
         Ok(Some(Err(StartupError::Reported))) => return AppExit::error(),
+        Ok(Some(Err(StartupError::Exit(exit)))) => return exit,
         Ok(Some(Err(StartupError::Failed(why)))) | Err(why) => return fail_start(why),
         Ok(Some(Err(StartupError::Archive { why, text }))) => {
             crash::tell_player_at_start(&text, handoff);
@@ -1370,11 +1409,12 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             return AppExit::Success;
         }
     };
-    run_prepared(prepared, cpu_placed, handoff_marked)
+    run_prepared(prepared, cpu_placed, handoff_marked, launched)
 }
 
 enum StartupError {
     Reported,
+    Exit(AppExit),
     Failed(String),
     Archive { why: String, text: String },
 }
@@ -1387,6 +1427,7 @@ fn fail_start(why: String) -> AppExit {
 
 struct PreparedStartup {
     args: Args,
+    benchmark: Option<benchmark::Job>,
     pre_window_start: std::time::Instant,
     pre_window: start_times::PreWindowTimes,
     game: GameData,
@@ -1426,8 +1467,12 @@ fn prepare_startup(
     developer_data: bool,
     code_page_named: bool,
     cjk_font_path: Option<PathBuf>,
+    benchmark: Option<benchmark::Job>,
     cancel: Option<crash::StartupCancellation>,
 ) -> Result<PreparedStartup, StartupError> {
+    let benchmarking = benchmark.is_some();
+    let stock_benchmark = benchmark.as_ref().is_some_and(benchmark::Job::builtin);
+    let ttw_benchmark = benchmark.as_ref().is_some_and(benchmark::Job::ttw);
     args.data = Some(install.data.clone());
     setup::install_fonts(&install, cjk_font_path);
     // Every `fnv_install::guard_write` from here on refuses writes into this install,
@@ -1504,7 +1549,7 @@ fn prepare_startup(
                 return Err(StartupError::Reported);
             }
         }
-    } else if default_plugins && !developer_data {
+    } else if default_plugins && (!developer_data || ttw_benchmark) {
         match setup::plugin_list(&install) {
             Ok(p) => args.plugins = p,
             Err(e) => {
@@ -1519,6 +1564,9 @@ fn prepare_startup(
         if addons.len() < MASTERS.len() - 1 {
             eprintln!("setup: playing without the add-ons not installed; masters: {}", args.plugins.join(", "));
         }
+    }
+    if let Some(exit) = benchmark.as_ref().and_then(|job| job.skip_if_missing_ttw(&args.plugins)) {
+        return Err(StartupError::Exit(exit));
     }
     // The run log and crash reports in NVForever's home (crash.rs).
     if !crash::install(args.data(), args.handoff.is_some(), cancel.as_ref()) {
@@ -1538,13 +1586,14 @@ fn prepare_startup(
             roots.reverse();
             roots
         }
+        None if stock_benchmark => Vec::new(),
         None => fnv_install::EngineHome::user().map(|h| h.mods()).into_iter().collect(),
     };
     // Test aid (reflections, #2981): the PBR reflection field's generated sets written into a
     // fresh folder of this run under an explicit NVFOREVER_HOME, every file created new, then
     // mounted over every other loose layer for this run only, so the mount has authored sets
     // (nvf_assets pbr_field/reflect.rs `seed_mount_pack`). No mods folder is written.
-    let mount_pack: Option<PathBuf> = if nvf_assets::mount_pack_requested() {
+    let mount_pack: Option<PathBuf> = if !stock_benchmark && nvf_assets::mount_pack_requested() {
         match nvf_assets::seed_mount_pack() {
             Ok((dir, n)) => {
                 eprintln!("pbr mount pack: {n} generated files written under {} (this run's own folder, mounted over every other loose layer)", dir.display());
@@ -1574,7 +1623,9 @@ fn prepare_startup(
     } else {
         Vec::new()
     };
-    let opened = if mo2.is_some() {
+    let opened = if stock_benchmark {
+        world::open_plugins(&args.plugins, |n| fnv_install::plugins::plugin_path_in(args.data(), &[], n))
+    } else if mo2.is_some() {
         world::open_plugins(&args.plugins, |n| fnv_install::plugins::plugin_path_in(args.data(), &mods, n))
     } else {
         let layered = fnv_install::plugins::layered_plugin_files(&launcher_layers, mods_dir.is_dir().then_some(mods_dir.as_path()));
@@ -1583,6 +1634,9 @@ fn prepare_startup(
     };
     pre_window.plugins = t0.elapsed().as_secs_f64();
     args.plugins = opened.plugins.iter().map(|p| p.name.clone()).collect();
+    if let Some(exit) = benchmark.as_ref().and_then(|job| job.skip_if_missing_ttw(&args.plugins)) {
+        return Err(StartupError::Exit(exit));
+    }
     // Co-op's lobbies compare load orders by their hash (coop/connect.rs).
     coop::set_load_order(&args.plugins);
     // No setting names the code page: the plugins' own text says it, else the language
@@ -1629,7 +1683,7 @@ fn prepare_startup(
     // Under `--mo2` the profile's list decides instead (below), so the INI's is not read at
     // all: the VFS takes one list per run, and setting this one first would drop the
     // profile's without a word (owner report 2026-11-18).
-    if mo2.is_none() {
+    if mo2.is_none() && !stock_benchmark {
         if let Some((list, from)) = nvf_play::game_start::archive_list_for_run() {
             if fnv_vfs::set_archive_list(list.clone()).is_ok() {
                 if std::env::var(fnv_vfs::ARCHIVE_ORDER_ENV).is_ok_and(|v| !v.trim().is_empty()) {
@@ -1677,7 +1731,7 @@ fn prepare_startup(
     // NVFOREVER_HOME, every file created new, then mounted over every other loose layer for
     // this run only (nvf_assets pbr_field/ground.rs `seed_ground_pack`, terrain.rs
     // `ground_pack_diffuses`). No mods folder is written.
-    let ground_pack: Option<PathBuf> = if let Some(kind) = nvf_assets::ground_pack_requested() {
+    let ground_pack: Option<PathBuf> = if let Some(kind) = (!stock_benchmark).then(nvf_assets::ground_pack_requested).flatten() {
         match terrain::ground_pack_diffuses(&opened.plugins, &args.esm_schema).and_then(|d| nvf_assets::seed_ground_pack(kind, &d)) {
             Ok((dir, sets, files)) => {
                 eprintln!("pbr ground pack: {sets} height-only sets for the landscape textures ({files} generated files, depth {}) written under {} (this run's own folder, mounted over every other loose layer)", nvf_assets::GROUND_DEPTH, dir.display());
@@ -1704,6 +1758,12 @@ fn prepare_startup(
     // are the highest loose layers.
     let t0 = std::time::Instant::now();
     let game = match &mo2 {
+        None if stock_benchmark => {
+            let vfs = fnv_vfs::Vfs::open_base_archives(args.data());
+            fnv_nif::Schema::load_dir(&args.nif_schema)
+                .map(|schema| GameData::new(std::sync::Arc::new(vfs), std::sync::Arc::new(schema)))
+                .map_err(|e| e.to_string())
+        }
         Some(l) => {
             // The test aids' folders as the highest layers, for this run only.
             let mut roots = l.mod_roots();
@@ -1751,7 +1811,8 @@ fn prepare_startup(
         .and_then(Result::ok)
         .is_some_and(|bytes| fnv_world::audio::parse_hnvse_merge_region_lists(&String::from_utf8_lossy(&bytes)));
     let t0 = std::time::Instant::now();
-    let mut world = match WorldData::open(&args.esm_schema, opened, &args.world, bos_sources, hnvse_merge_region_lists) {
+    let seed = args.weather_seed.unwrap_or(sky::DEFAULT_WEATHER_SEED);
+    let mut world = match WorldData::open(&args.esm_schema, opened, &args.world, bos_sources, hnvse_merge_region_lists, benchmarking.then_some(seed)) {
         Ok(w) => w,
         Err(e) => return Err(StartupError::Failed(e)),
     };
@@ -1791,6 +1852,11 @@ fn prepare_startup(
     }
     // Interior mode when --cell names an interior cell.
     let interior = world.index.cell_by_name(&args.cell).filter(|c| c.world.is_none()).map(|c| c.form_id);
+    if let Some(job) = &benchmark {
+        if let Err(e) = job.validate_world(&world, interior.is_some()) {
+            return Err(StartupError::Failed(e));
+        }
+    }
     // Start position (game space).
     let start = match args.pos.as_deref() {
         Some(p) => match parse_vec::<3>(p) {
@@ -1829,7 +1895,6 @@ fn prepare_startup(
             Vec3::new((grid.0 as f32 + 0.5) * s, (grid.1 as f32 + 0.5) * s, ground + 400.0)
         }
     };
-    let seed = args.weather_seed.unwrap_or(sky::DEFAULT_WEATHER_SEED);
     // A start worldspace without a usable climate (a broken mod) takes another's sky
     // (sky.rs `fallback`); travel keeps the previous sky instead (worldspace.rs).
     let mut sky_state = match sky::SkyState::new(&world, args.weather.as_deref(), args.start_weather.as_deref(), args.hour, seed) {
@@ -2051,6 +2116,9 @@ fn prepare_startup(
         },
         None => graphics::Graphics::preset(graphics_preset(&args)),
     };
+    if let Some(job) = &benchmark {
+        job.apply_graphics(&mut graphics);
+    }
     // The requested upscaler: the command line's (upscaler.rs `command_line_choice`).
     let requested_upscaler = match upscaler::command_line_choice(args.fsr, args.upscaler, args.upscaler_quality) {
         Ok(choice) => choice,
@@ -2083,6 +2151,7 @@ fn prepare_startup(
     let animated_objects = off_thread.then(|| actor_world.as_ref().map(|_| anim_objects::AnimObjects::build(&world))).flatten();
     Ok(PreparedStartup {
         args,
+        benchmark,
         pre_window_start,
         pre_window,
         game,
@@ -2119,9 +2188,11 @@ fn run_prepared(
     prepared: PreparedStartup,
     cpu_placed: cpu_placement::Placement,
     handoff_marked: Option<std::io::Result<()>>,
+    launched: std::time::Instant,
 ) -> AppExit {
     let PreparedStartup {
         args,
+        benchmark,
         pre_window_start,
         mut pre_window,
         game,
@@ -2152,6 +2223,8 @@ fn run_prepared(
         prepared_play,
         animated_objects,
     } = prepared;
+    let benchmarking = benchmark.is_some();
+    let synthetic_benchmark = benchmark.as_ref().is_some_and(benchmark::Job::synthetic);
     // A handoff's new run: the old run ends before this one's GPU device opens
     // (handoff.rs).
     if let Some(file) = args.handoff.as_deref() {
@@ -2251,7 +2324,7 @@ fn run_prepared(
         .set(task_pools(cpu_placed.pool_threads))
         // Bevy's own renderer plugin, with the GPU the DLSS loader checked asked for by
         // name when it pinned one (dlss/ "Adapter pin"); otherwise `RenderPlugin::default()`.
-        .set(dlss::render_plugin())
+        .set(dlss::render_plugin(benchmarking))
         .add_before::<bevy::render::RenderPlugin>(handoff::BeforeGpuLogPlugin)
         .set(ImagePlugin {
             default_sampler: ImageSamplerDescriptor {
@@ -2313,8 +2386,9 @@ fn run_prepared(
                 skip_taskbar: args.split_p2.is_some(),
                 // Taking over a load: shown once its loading screen is up (handoff.rs).
                 visible: args.handoff.is_none(),
+                resizable: !benchmarking,
                 // Measuring frame times: not held to the display's refresh.
-                present_mode: if args.log_frame_times.is_some() { bevy::window::PresentMode::AutoNoVsync } else { default() },
+                present_mode: if args.log_frame_times.is_some() || benchmarking { bevy::window::PresentMode::AutoNoVsync } else { default() },
                 // `NVF_SWAPCHAIN_LATENCY=<n>`: frames the swapchain may queue (images: n + 1;
                 // Bevy's 2 otherwise), for measuring frame generation's pacing.
                 desired_maximum_frame_latency: std::env::var("NVF_SWAPCHAIN_LATENCY").ok().and_then(|v| v.trim().parse::<u32>().ok()).and_then(std::num::NonZeroU32::new),
@@ -2361,7 +2435,7 @@ fn run_prepared(
     .add_plugins(perf_overlay::PerfOverlayPlugin(args.fps, play.is_some().then(|| settings::given_switches(&args, &command_line()))))
     // Vsync as Bevy's default, off while frame times are measured; no frame-rate cap unless
     // --frame-cap asks for one (a measuring run only: the page's row decides otherwise).
-    .add_plugins(frame_pace::FramePacePlugin(frame_pace::FramePace { sync: if args.log_frame_times.is_none() { frame_pace::DisplaySync::Vsync } else { frame_pace::DisplaySync::Off }, cap: args.frame_cap.unwrap_or(0) }))
+    .add_plugins(frame_pace::FramePacePlugin(frame_pace::FramePace { sync: if args.log_frame_times.is_none() && !benchmarking { frame_pace::DisplaySync::Vsync } else { frame_pace::DisplaySync::Off }, cap: args.frame_cap.unwrap_or(0) }))
     .add_plugins(anti_lag::AntiLagPlugin(args.latency_reduction))
     // Defaults snapshots this command-line/default choice before apply_stored reads the INI.
     .add_plugins(frame_gen::FrameGenPlugin(args.frame_generation.unwrap_or_default()))
@@ -2465,7 +2539,7 @@ fn run_prepared(
     .insert_resource(args.clone())
     .add_systems(Startup, (world::setup_root, setup, sky::setup_sky))
     .add_systems(Update, sky::tell_sky_colors.after(sky::update_sky))
-    .add_systems(Update, (fly::fly.run_if(move || play.is_none()), sky::sky_keys.run_if(move || play.is_none()), sky::weather_region.after(nvf_play::PlaySet::Physics), sky::update_sky, sky::interior_clip, sky::update_clouds, sky::update_night_sky, world::stream.run_if(world::world_not_held), imposters::update, fade::fade_cells, world::face_billboards, lod::update_lod, treelod::update_distant_trees, overlay, keys).chain())
+    .add_systems(Update, (fly::fly.run_if(move || play.is_none() && !benchmarking), sky::sky_keys.run_if(move || play.is_none() && !benchmarking), sky::weather_region.after(nvf_play::PlaySet::Physics), sky::update_sky, sky::interior_clip, sky::update_clouds, sky::update_night_sky, world::stream.run_if(world::world_not_held).run_if(move || !synthetic_benchmark), imposters::update, fade::fade_cells, world::face_billboards, lod::update_lod, treelod::update_distant_trees, overlay, keys.run_if(move || !benchmarking)).chain())
     .add_systems(Update, world::note_other_cameras.after(world::stream))
     // 4 x 4 near's redraws by distance (#2676): after streaming spawned this frame's cells.
     .add_plugins(terrain_lod::TerrainLodPlugin)
@@ -3003,6 +3077,9 @@ fn run_prepared(
     if args.responsive_loading {
         app.init_resource::<nvf_play::loading::ResponsiveLoading>();
         responsive_render::install(&mut app);
+    }
+    if let Some(job) = benchmark {
+        benchmark::install(&mut app, job, launched);
     }
     let exit = app.run();
     // The device-polling thread ended and waited for before anything else (gpu_poll.rs, #1825):
