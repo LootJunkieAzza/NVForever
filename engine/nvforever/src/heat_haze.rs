@@ -465,6 +465,7 @@ pub(crate) struct HazePipelines {
 #[derive(Component)]
 pub(crate) struct HazeView {
     pipeline: CachedRenderPipelineId,
+    resolved: Option<CachedRenderPipelineId>,
     multi: bool,
     format: TextureFormat,
 }
@@ -499,11 +500,11 @@ fn init_pipelines(mut commands: Commands, device: Res<RenderDevice>, assets: Res
     commands.insert_resource(HazePipelines { layouts, sampler, base, ids: HashMap::default() });
 }
 
-fn prepare(mut commands: Commands, cache: Res<PipelineCache>, mut pipelines: ResMut<HazePipelines>, views: Query<(Entity, &ExtractedView, &Msaa), With<HeatHaze>>) {
-    for (entity, view, msaa) in &views {
+fn prepare(mut commands: Commands, cache: Res<PipelineCache>, mut pipelines: ResMut<HazePipelines>, views: Query<(Entity, &ExtractedView, &Msaa, Has<crate::ssao::AmbientOcclusion>), With<HeatHaze>>) {
+    for (entity, view, msaa, ao) in &views {
         let multi = msaa.samples() > 1;
         let format = view.target_format;
-        let pipeline = match pipelines.ids.get(&(format, multi)) {
+        let mut pipeline_for = |multi| match pipelines.ids.get(&(format, multi)) {
             Some(id) => *id,
             None => {
                 let mut d = pipelines.base.clone();
@@ -519,21 +520,23 @@ fn prepare(mut commands: Commands, cache: Res<PipelineCache>, mut pipelines: Res
                 id
             }
         };
-        commands.entity(entity).insert(HazeView { pipeline, multi, format });
+        let pipeline = pipeline_for(multi);
+        let resolved = (multi && ao && *crate::ssao::AO_RESOLVE_DEPTH).then(|| pipeline_for(false));
+        commands.entity(entity).insert(HazeView { pipeline, resolved, multi, format });
     }
 }
 
 /// The picture read again from slightly displaced places where the mask allows.
 #[allow(clippy::type_complexity)]
 pub(crate) fn heat_pass(
-    view: ViewQuery<(&ViewTarget, &DynamicUniformIndex<HeatHaze>, &HeatHaze, &HazeView, &ViewPrepassTextures, &ExtractedView)>,
+    view: ViewQuery<(&ViewTarget, &DynamicUniformIndex<HeatHaze>, &HeatHaze, &HazeView, &ViewPrepassTextures, &ExtractedView, Option<&crate::ssao::AoView>)>,
     pipelines: Res<HazePipelines>,
     cache: Res<PipelineCache>,
     uniforms: Res<ComponentUniforms<HeatHaze>>,
     device: Res<RenderDevice>,
     mut ctx: RenderContext,
 ) {
-    let (target, index, haze, hv, prepass, extracted) = view.into_inner();
+    let (target, index, haze, hv, prepass, extracted, ao) = view.into_inner();
     // Nothing that would show (night, indoors, rain, haze, a tiny strength), unless the mask
     // is drawn.
     let size = extracted.viewport.zw();
@@ -543,15 +546,16 @@ pub(crate) fn heat_pass(
     if crate::ssao::depth_multisampled(prepass) != Some(hv.multi) || !crate::ssao::format_matches(target, hv.format) {
         return;
     }
-    let Some(depth) = prepass.depth_only_view() else { return };
-    let Some(pipeline) = cache.get_render_pipeline(hv.pipeline) else { return };
+    let resolved = hv.resolved.and_then(|id| Some((ao?.sample_zero_depth()?, false, cache.get_render_pipeline(id)?)));
+    let Some((depth, multi, pipeline)) = resolved.or_else(|| Some((prepass.depth_only_view()?, hv.multi, cache.get_render_pipeline(hv.pipeline)?)))
+    else { return };
     let Some(binding) = uniforms.uniforms().binding() else { return };
     // GPU time of the pass (recorded with --log-frame-times, graphics.rs).
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let span = diagnostics.time_span(ctx.command_encoder(), "nvf_heat_haze");
     let post = target.post_process_write();
-    let layout = cache.get_bind_group_layout(&pipelines.layouts[hv.multi as usize]);
+    let layout = cache.get_bind_group_layout(&pipelines.layouts[multi as usize]);
     let bind_group = device.create_bind_group("heat_haze_bind_group", &layout, &BindGroupEntries::sequential((post.source, &pipelines.sampler, binding, depth)));
     let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
         label: Some("heat_haze_pass"),
@@ -567,7 +571,7 @@ pub(crate) fn heat_pass(
     drop(pass);
     span.end(ctx.command_encoder());
     if !DRAWN.swap(true, std::sync::atomic::Ordering::Relaxed) {
-        info!("heat haze: pass drawn ({}x{}, multisampled depth {})", size.x, size.y, if hv.multi { "yes" } else { "no" });
+        info!("heat haze: pass drawn ({}x{}, multisampled depth {})", size.x, size.y, if multi { "yes" } else { "no" });
     }
 }
 

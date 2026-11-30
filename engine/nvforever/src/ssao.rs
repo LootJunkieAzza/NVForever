@@ -28,7 +28,7 @@
 //! On the main camera only, while it carries [`AmbientOcclusion`], at the Ambient occlusion
 //! row's level ([`AoLevel`]: Performance marches one slice direction a pixel instead of
 //! Quality's two). Under multisampling the passes read the depth resolved once to one sample
-//! ([`resolve_depth`]), not the multisampled prepass.
+//! ([`resolve_scene_depth`]), not the multisampled prepass.
 //!
 //! In the lighting (#2897 stage two, ssao_lighting.rs, docs/design/graphics-enhanced.md
 //! §3.1.2; the default placement, [`AoDebug`]): the factor is not multiplied into the picture
@@ -273,7 +273,7 @@ pub(crate) static AO_BEFORE_FSR: std::sync::LazyLock<bool> =
     std::sync::LazyLock::new(|| !std::env::var("NVF_AO_BEFORE_FSR").is_ok_and(|v| v.trim() == "0"));
 
 /// Whether a multisampled depth prepass is resolved once to one sample for the occlusion
-/// ([`resolve_depth`]); `NVF_AO_RESOLVE_DEPTH=0` reads the multisampled depth in every pass
+/// ([`resolve_scene_depth`]); `NVF_AO_RESOLVE_DEPTH=0` reads the multisampled depth in every pass
 /// instead (the way of builds before 2026-11-19), for cost comparisons. The picture is the same
 /// either way.
 pub(crate) static AO_RESOLVE_DEPTH: std::sync::LazyLock<bool> =
@@ -686,7 +686,13 @@ impl Plugin for SsaoPlugin {
             .add_systems(Render, prepare.in_set(RenderSystems::PrepareResources))
             // In the lighting: after the depth prepass is complete, before the main pass reads
             // it (Bevy's own SSAO takes the same place).
-            .add_systems(Core3d, ao_lighting_pass.after(Core3dSystems::Prepass).before(Core3dSystems::MainPass))
+            .add_systems(
+                Core3d,
+                (resolve_scene_depth, ao_lighting_pass)
+                    .chain()
+                    .after(Core3dSystems::Prepass)
+                    .before(Core3dSystems::MainPass),
+            )
             .add_systems(Core3d, ao_pass.in_set(Core3dSystems::PostProcess).after(tonemapping).before(bevy::anti_alias::fxaa::fxaa).before(bevy::anti_alias::smaa::smaa).before(crate::imagespace::blur_pass))
             .add_systems(Core3d, ao_before_fsr.in_set(Core3dSystems::EarlyPostProcess).before(crate::fsr::fsr_pass).before(crate::dlss::dlss_pass).before(crate::upscaler::sgsr2::sgsr2_pass));
     }
@@ -769,7 +775,7 @@ pub(crate) struct AoPipelines {
     denoise_layouts: [BindGroupLayoutDescriptor; 2],
     denoise_base: RenderPipelineDescriptor,
     denoise: HashMap<bool, CachedRenderPipelineId>,
-    /// Under multisampling: the resolve of the depth to one sample ([`resolve_depth`]), its
+    /// Under multisampling: the resolve of the depth to one sample ([`resolve_scene_depth`]), its
     /// layout (the multisampled depth and the uniform) and pipeline (queued the first time a
     /// view needs it).
     resolve_layout: BindGroupLayoutDescriptor,
@@ -787,8 +793,8 @@ pub(crate) struct AoView {
     /// The view's depth prepass is multisampled.
     multi: bool,
     /// Under multisampling, the depth resolved once to one sample for the passes
-    /// ([`resolve_depth`]); `None` without multisampling or with `NVF_AO_RESOLVE_DEPTH=0`.
-    resolve: Option<AoResolve>,
+    /// ([`resolve_scene_depth`]); `None` without multisampling or with `NVF_AO_RESOLVE_DEPTH=0`.
+    resolve: Option<ResolvedSceneDepth>,
     /// The picture's format the apply pipeline was built for.
     format: TextureFormat,
     texture: CachedTexture,
@@ -802,15 +808,30 @@ pub(crate) struct AoView {
 
 /// A view's resolved depth ([`AoView::resolve`]): the pipeline and the single-sampled texture
 /// at the depth prepass's size.
-pub(crate) struct AoResolve {
+struct ResolvedSceneDepth {
     pipeline: CachedRenderPipelineId,
     texture: CachedTexture,
+    sample_zero: bool,
+    ready: bool,
 }
 
 impl AoView {
     /// The passes' pipelines read a multisampled depth: the prepass's, not resolved.
     fn reads_multi(&self) -> bool {
         self.multi && self.resolve.is_none()
+    }
+
+    /// The completed prepass snapshot for effects which only read sample zero. The AO
+    /// nearest-sample override, a pending pipeline, or a changed source all use raw depth.
+    pub(crate) fn sample_zero_depth(&self) -> Option<&TextureView> {
+        self.resolve.as_ref().filter(|depth| depth.ready && depth.sample_zero).map(|depth| &depth.texture.default_view)
+    }
+
+    fn depth<'a>(&'a self, prepass: &'a ViewPrepassTextures) -> Option<&'a TextureView> {
+        match self.resolve.as_ref() {
+            Some(resolve) => resolve.ready.then_some(&resolve.texture.default_view),
+            None => prepass.depth_only_view().filter(|_| depth_multisampled(prepass) == Some(self.multi)),
+        }
     }
 }
 
@@ -1133,7 +1154,12 @@ fn prepare(
                         view_formats: &[],
                     },
                 );
-                Some(AoResolve { pipeline, texture })
+                Some(ResolvedSceneDepth {
+                    pipeline,
+                    texture,
+                    sample_zero: (settings.variant.z as u32 & VARIANT_NEAREST) == 0,
+                    ready: false,
+                })
             }
             _ => None,
         };
@@ -1236,50 +1262,52 @@ pub(crate) fn depth_multisampled(prepass: &ViewPrepassTextures) -> Option<bool> 
     prepass.depth.as_ref().map(|d| d.texture.texture.sample_count() > 1)
 }
 
-/// The depth the passes read this frame, `None` when they cannot run: the prepass's own, or,
-/// while the view resolves it ([`AoView::resolve`]), the prepass's multisampled depth
-/// resolved here to one sample, sample 0 as every pass read it (ssao.wesl `resolve_depth`).
-/// The passes then read single-sampled texels close together in memory instead of sample 0
-/// of the multisampled texture at each of their 26 reads a half-resolution texel
-/// (docs/design/frame-rate-audit.md §9: 0.3 of AO's 0.6 ms at 1440p 4x) [engineering
-/// choice]. Checked against the prepass texture itself: in the frame the multisampling or
-/// the window's size changes the view's settings and its textures can disagree.
-#[allow(clippy::too_many_arguments)]
-fn resolve_depth<'a>(
-    ctx: &mut RenderContext,
-    device: &RenderDevice,
-    pipelines: &AoPipelines,
-    cache: &PipelineCache,
-    ao: &'a AoView,
-    prepass: &'a ViewPrepassTextures,
-    binding: BindingResource<'_>,
-    index: u32,
-) -> Option<&'a TextureView> {
-    let Some(resolve) = ao.resolve.as_ref() else {
-        return prepass.depth_only_view().filter(|_| depth_multisampled(prepass) == Some(ao.multi));
-    };
-    let source = prepass.depth.as_ref()?;
+/// Resolve the completed prepass once, before lighting or post-processing samples it.
+#[allow(clippy::type_complexity)]
+fn resolve_scene_depth(
+    view: ViewQuery<(&mut AoView, &DynamicUniformIndex<AmbientOcclusion>, &ViewPrepassTextures)>,
+    pipelines: Res<AoPipelines>,
+    cache: Res<PipelineCache>,
+    device: Res<RenderDevice>,
+    uniforms: Res<ComponentUniforms<AmbientOcclusion>>,
+    mut ctx: RenderContext,
+    mut groups: Local<AoBindGroupCache>,
+) {
+    let (mut ao, index, prepass) = view.into_inner();
+    let Some(resolve) = ao.resolve.as_mut() else { return };
+    let Some(source) = prepass.depth.as_ref() else { return };
     if source.texture.texture.sample_count() <= 1 || source.texture.texture.size() != resolve.texture.texture.size() {
-        return None;
+        return;
     }
-    let depth = prepass.depth_only_view()?;
-    let pipeline = cache.get_render_pipeline(resolve.pipeline)?;
-    let layout = cache.get_bind_group_layout(&pipelines.resolve_layout);
-    let bind_group = device.create_bind_group("ssao_resolve_bind_group", &layout, &BindGroupEntries::sequential((depth, binding)));
-    let ops = Operations { load: LoadOp::Clear(0.0), store: StoreOp::Store };
-    let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
-        label: Some("ssao_resolve_depth_pass"),
-        color_attachments: &[],
-        depth_stencil_attachment: Some(RenderPassDepthStencilAttachment { view: &resolve.texture.default_view, depth_ops: Some(ops), stencil_ops: None }),
-        timestamp_writes: None,
-        occlusion_query_set: None,
-        multiview_mask: None,
+    let (Some(depth), Some(pipeline), Some(binding), Some(buffer)) = (
+        prepass.depth_only_view(),
+        cache.get_render_pipeline(resolve.pipeline),
+        uniforms.uniforms().binding(),
+        uniforms.uniforms().buffer(),
+    ) else { return };
+    let bind_group = AoBindGroupCache::get_or_insert(&mut groups.resolve, (depth.id(), buffer.id()), || {
+        let layout = cache.get_bind_group_layout(&pipelines.resolve_layout);
+        device.create_bind_group("ssao_resolve_bind_group", &layout, &BindGroupEntries::sequential((depth, binding)))
     });
-    pass.set_pipeline(pipeline);
-    pass.set_bind_group(0, &bind_group, &[index]);
-    pass.draw(0..3, 0..1);
-    drop(pass);
-    Some(&resolve.texture.default_view)
+    let ops = Operations { load: LoadOp::Clear(0.0), store: StoreOp::Store };
+    let diagnostics = ctx.diagnostic_recorder();
+    let diagnostics = diagnostics.as_deref();
+    let span = diagnostics.time_span(ctx.command_encoder(), "nvf_resolved_scene_depth");
+    {
+        let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
+            label: Some("ssao_resolve_depth_pass"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(RenderPassDepthStencilAttachment { view: &resolve.texture.default_view, depth_ops: Some(ops), stencil_ops: None }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &bind_group, &[index.index()]);
+        pass.draw(0..3, 0..1);
+    }
+    span.end(ctx.command_encoder());
+    resolve.ready = true;
 }
 
 /// The occlusion into the view's texture.
@@ -1391,7 +1419,7 @@ pub(crate) fn ao_pass(
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let span = diagnostics.time_span(ctx.command_encoder(), "nvf_ambient_occlusion");
-    let Some(depth) = resolve_depth(&mut ctx, &device, &pipelines, &cache, ao, prepass, binding.clone(), index.index()) else {
+    let Some(depth) = ao.depth(prepass) else {
         span.end(ctx.command_encoder());
         return;
     };
@@ -1478,35 +1506,7 @@ pub(crate) fn ao_lighting_pass(
         ))
     });
     let ready = ready.and_then(|(p, occlusion, denoise, binding, buf_id, index)| {
-        let depth = if let Some(resolve) = ao.resolve.as_ref() {
-            let source = p.depth.as_ref()?;
-            if source.texture.texture.sample_count() <= 1 || source.texture.texture.size() != resolve.texture.texture.size() {
-                return None;
-            }
-            let src_depth = p.depth_only_view()?;
-            let pipeline = cache.get_render_pipeline(resolve.pipeline)?;
-            let layout = cache.get_bind_group_layout(&pipelines.resolve_layout);
-            let bind_group = AoBindGroupCache::get_or_insert(&mut bg_cache.resolve, (src_depth.id(), buf_id), || {
-                device.create_bind_group("ssao_resolve_bind_group", &layout, &BindGroupEntries::sequential((src_depth, binding.clone())))
-            });
-            let ops = Operations { load: LoadOp::Clear(0.0), store: StoreOp::Store };
-            let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
-                label: Some("ssao_resolve_depth_pass"),
-                color_attachments: &[],
-                depth_stencil_attachment: Some(RenderPassDepthStencilAttachment { view: &resolve.texture.default_view, depth_ops: Some(ops), stencil_ops: None }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, &bind_group, &[index]);
-            pass.draw(0..3, 0..1);
-            drop(pass);
-            &resolve.texture.default_view
-        } else {
-            p.depth_only_view().filter(|_| depth_multisampled(p) == Some(ao.multi))?
-        };
-        Some((depth, occlusion, denoise, binding, buf_id, index))
+        Some((ao.depth(p)?, occlusion, denoise, binding, buf_id, index))
     });
     let Some((depth, occlusion, denoise, binding, buf_id, index)) = ready else {
         clear_open(&mut ctx, &lighting.denoised);

@@ -884,7 +884,12 @@ pub(crate) struct BlurPipelines {
 /// The blur pipelines of a view, whether its depth is multisampled, and the picture's
 /// format they were built for.
 #[derive(Component)]
-pub(crate) struct BlurPipelineIds([CachedRenderPipelineId; BLUR_ENTRIES.len()], bool, TextureFormat);
+pub(crate) struct BlurPipelineIds {
+    raw: [CachedRenderPipelineId; BLUR_ENTRIES.len()],
+    resolved: Option<[CachedRenderPipelineId; BLUR_ENTRIES.len()]>,
+    multi: bool,
+    format: TextureFormat,
+}
 
 /// The blur shader's passes, in the order they run: the motion blur, photo mode's lens
 /// blur (`crate::bokeh`), then the modifiers' blur across and down.
@@ -912,12 +917,12 @@ fn prepare_blur(
     mut commands: Commands,
     cache: Res<PipelineCache>,
     mut pipelines: ResMut<BlurPipelines>,
-    views: Query<(Entity, &ExtractedView, &Msaa), With<ImageSpaceGrade>>,
+    views: Query<(Entity, &ExtractedView, &Msaa, Has<crate::ssao::AmbientOcclusion>), With<ImageSpaceGrade>>,
 ) {
-    for (entity, view, msaa) in &views {
+    for (entity, view, msaa, ao) in &views {
         let format = view.target_format;
         let multi = msaa.samples() > 1;
-        let ids = match pipelines.by_format.get(&(format, multi)) {
+        let mut pipeline_ids = |multi| match pipelines.by_format.get(&(format, multi)) {
             Some(ids) => *ids,
             None => {
                 let ids = BLUR_ENTRIES.map(|entry| {
@@ -936,37 +941,44 @@ fn prepare_blur(
                 ids
             }
         };
-        commands.entity(entity).insert(BlurPipelineIds(ids, multi, format));
+        let raw = pipeline_ids(multi);
+        let resolved = (multi && ao && *crate::ssao::AO_RESOLVE_DEPTH).then(|| pipeline_ids(false));
+        commands.entity(entity).insert(BlurPipelineIds { raw, resolved, multi, format });
     }
 }
 
 /// Smear the picture by its motion while a motion blur is on, draw photo mode's lens blur
 /// while its Blur is up, then blur it across and down while a modifier blurs or a depth of
 /// field is on (a view without a depth prepass is not blurred).
+#[allow(clippy::type_complexity)]
 pub(crate) fn blur_pass(
-    view: ViewQuery<(&ViewTarget, &DynamicUniformIndex<ImageSpaceGrade>, &ImageSpaceGrade, &BlurPipelineIds, &ViewPrepassTextures)>,
+    view: ViewQuery<(&ViewTarget, &DynamicUniformIndex<ImageSpaceGrade>, &ImageSpaceGrade, &BlurPipelineIds, &ViewPrepassTextures, Option<&crate::ssao::AoView>)>,
     pipelines: Res<BlurPipelines>,
     cache: Res<PipelineCache>,
     uniforms: Res<ComponentUniforms<ImageSpaceGrade>>,
     device: Res<RenderDevice>,
     mut ctx: RenderContext,
 ) {
-    let (target, index, grade, ids, prepass) = view.into_inner();
+    let (target, index, grade, ids, prepass, ao) = view.into_inner();
     let (smear, bokeh, blur) = (grade.motion.x > 0.0, grade.bokeh.x > 0.0, grade.blur > 0.0 || grade.dof.x != 0.0);
-    if !(smear || bokeh || blur) || crate::ssao::depth_multisampled(prepass) != Some(ids.1) || !crate::ssao::format_matches(target, ids.2) {
+    if !(smear || bokeh || blur) || crate::ssao::depth_multisampled(prepass) != Some(ids.multi) || !crate::ssao::format_matches(target, ids.format) {
         return;
     }
-    let Some(depth) = prepass.depth_only_view() else { return };
     let wanted = [smear, bokeh, bokeh, bokeh, blur, blur];
-    let mut passes = Vec::with_capacity(wanted.len());
-    for (id, on) in ids.0.iter().zip(wanted) {
-        if on {
-            let Some(p) = cache.get_render_pipeline(*id) else { return };
-            passes.push(p);
+    let ready = |ids: &[CachedRenderPipelineId; BLUR_ENTRIES.len()]| {
+        let mut passes = Vec::with_capacity(wanted.len());
+        for (&id, on) in ids.iter().zip(wanted) {
+            if on {
+                passes.push(cache.get_render_pipeline(id)?);
+            }
         }
-    }
+        Some(passes)
+    };
+    let resolved = ids.resolved.as_ref().and_then(|ids| Some((ao?.sample_zero_depth()?, false, ready(ids)?)));
+    let Some((depth, multi, passes)) = resolved.or_else(|| Some((prepass.depth_only_view()?, ids.multi, ready(&ids.raw)?)))
+    else { return };
     let Some(binding) = uniforms.uniforms().binding() else { return };
-    let layout = cache.get_bind_group_layout(&pipelines.layouts[ids.1 as usize]);
+    let layout = cache.get_bind_group_layout(&pipelines.layouts[multi as usize]);
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let span = bevy::render::diagnostic::RecordDiagnostics::time_span(&diagnostics, ctx.command_encoder(), "nvf_imagespace_blur");

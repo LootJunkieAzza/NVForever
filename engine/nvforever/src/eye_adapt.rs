@@ -344,33 +344,40 @@ fn init_mask_pipelines(mut commands: Commands, assets: Res<AssetServer>, fullscr
 /// Draw the metering mask: per mask pixel the share of the world (not the sky dome) in
 /// the depth prepass, weighted between [`SKY_WEIGHT`] and 1.
 fn mask_pass(
-    view: ViewQuery<(&AutoExposure, &ViewPrepassTextures, &ExtractedView)>,
+    view: ViewQuery<(&AutoExposure, &ViewPrepassTextures, &ExtractedView, Option<&crate::ssao::AoView>)>,
     mut pipelines: ResMut<MaskPipelines>,
     cache: Res<PipelineCache>,
     images: Res<RenderAssets<GpuImage>>,
     device: Res<RenderDevice>,
     mut ctx: RenderContext,
 ) {
-    let (exposure, prepass, extracted) = view.into_inner();
-    let Some(multi) = crate::ssao::depth_multisampled(prepass) else { return };
-    let Some(depth) = prepass.depth_only_view() else { return };
+    let (exposure, prepass, extracted, ao) = view.into_inner();
+    let Some(source_multi) = crate::ssao::depth_multisampled(prepass) else { return };
+    let Some(source) = prepass.depth_only_view() else { return };
     let Some(mask) = images.get(&exposure.metering_mask) else { return };
-    let id = match pipelines.ids.get(&multi) {
-        Some(id) => *id,
-        None => {
-            let mut d = pipelines.base.clone();
-            d.layout = vec![pipelines.layouts[multi as usize].clone()];
-            if multi {
-                if let Some(f) = d.fragment.as_mut() {
-                    f.shader_defs.push("MULTISAMPLED".into());
+    let resolved = ao.and_then(crate::ssao::AoView::sample_zero_depth);
+    let mut pipeline_for = |multi| {
+        let id = match pipelines.ids.get(&multi) {
+            Some(id) => *id,
+            None => {
+                let mut d = pipelines.base.clone();
+                d.layout = vec![pipelines.layouts[multi as usize].clone()];
+                if multi {
+                    if let Some(f) = d.fragment.as_mut() {
+                        f.shader_defs.push("MULTISAMPLED".into());
+                    }
                 }
+                let id = cache.queue_render_pipeline(d);
+                pipelines.ids.insert(multi, id);
+                id
             }
-            let id = cache.queue_render_pipeline(d);
-            pipelines.ids.insert(multi, id);
-            id
-        }
+        };
+        cache.get_render_pipeline(id)
     };
-    let Some(pipeline) = cache.get_render_pipeline(id) else { return };
+    let Some((depth, multi, pipeline)) = resolved
+        .and_then(|depth| pipeline_for(false).map(|pipeline| (depth, false, pipeline)))
+        .or_else(|| pipeline_for(source_multi).map(|pipeline| (source, source_multi, pipeline)))
+    else { return };
     // Bevy's infinite reverse-depth projection keeps the near plane here.
     let near = extracted.clip_from_view.w_axis.z;
     let params = [crate::sky::SKY_DEPTH_FROM, near, SKY_WEIGHT, 0.0];

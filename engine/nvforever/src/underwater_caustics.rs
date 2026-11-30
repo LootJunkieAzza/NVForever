@@ -226,6 +226,7 @@ struct Pipelines {
 #[derive(Component)]
 struct CausticsView {
     pipeline: CachedRenderPipelineId,
+    resolved: Option<CachedRenderPipelineId>,
     format: TextureFormat,
     multi: bool,
     /// The variant that multiplies the gain into the HDR picture before the upscaler, while
@@ -303,14 +304,15 @@ fn prepare(
     mut commands: Commands,
     cache: Res<PipelineCache>,
     mut pipelines: ResMut<Pipelines>,
-    views: Query<(Entity, &ExtractedView, &Msaa, Has<crate::upscaler::prep::PreparedUpscale>), With<UnderwaterCaustics>>,
+    views: Query<(Entity, &ExtractedView, &Msaa, Has<crate::upscaler::prep::PreparedUpscale>, Has<crate::ssao::AmbientOcclusion>), With<UnderwaterCaustics>>,
     mut placed_before: Local<HashMap<Entity, bool>>,
 ) {
     placed_before.retain(|entity, _| views.contains(*entity));
-    for (entity, view, msaa, upscaled) in &views {
+    for (entity, view, msaa, upscaled, ao) in &views {
         let format = view.target_format;
         let multi = msaa.samples() > 1;
         let pipeline = variant(&mut pipelines, &cache, format, multi, false);
+        let resolved = (multi && ao && *crate::ssao::AO_RESOLVE_DEPTH).then(|| variant(&mut pipelines, &cache, format, false, false));
         // An upscaled view is single-sampled and HDR (upscaler/prep.rs `prepare`).
         let before = *BEFORE_UPSCALER && upscaled && !multi;
         let before_upscaler = before.then(|| variant(&mut pipelines, &cache, format, false, true));
@@ -321,7 +323,7 @@ fn prepare(
                 info!("underwater caustics: after tonemapping at the display size, after the upscaler");
             }
         }
-        commands.entity(entity).insert(CausticsView { pipeline, format, multi, before_upscaler });
+        commands.entity(entity).insert(CausticsView { pipeline, resolved, format, multi, before_upscaler });
     }
 }
 
@@ -385,14 +387,14 @@ fn caustics_before_upscaler(
 }
 #[allow(clippy::type_complexity)]
 fn caustics_pass(
-    view: ViewQuery<(&ViewTarget, &ViewPrepassTextures, &CausticsView, &DynamicUniformIndex<UnderwaterCaustics>, &UnderwaterCaustics)>,
+    view: ViewQuery<(&ViewTarget, &ViewPrepassTextures, &CausticsView, &DynamicUniformIndex<UnderwaterCaustics>, &UnderwaterCaustics, Option<&crate::ssao::AoView>)>,
     pipelines: Res<Pipelines>,
     cache: Res<PipelineCache>,
     uniforms: Res<ComponentUniforms<UnderwaterCaustics>>,
     device: Res<RenderDevice>,
     mut ctx: RenderContext,
 ) {
-    let (target, prepass, prepared, index, _) = view.into_inner();
+    let (target, prepass, prepared, index, _, ao) = view.into_inner();
     // Applied before the upscaler already ([`caustics_before_upscaler`]).
     if prepared.before_upscaler.is_some() {
         return;
@@ -400,11 +402,12 @@ fn caustics_pass(
     if !crate::ssao::format_matches(target, prepared.format) || crate::ssao::depth_multisampled(prepass) != Some(prepared.multi) {
         return;
     }
-    let Some(depth) = prepass.depth_only_view() else { return };
-    let Some(pipeline) = cache.get_render_pipeline(prepared.pipeline) else { return };
+    let resolved = prepared.resolved.and_then(|id| Some((ao?.sample_zero_depth()?, false, cache.get_render_pipeline(id)?)));
+    let Some((depth, multi, pipeline)) = resolved.or_else(|| Some((prepass.depth_only_view()?, prepared.multi, cache.get_render_pipeline(prepared.pipeline)?)))
+    else { return };
     let Some(binding) = uniforms.uniforms().binding() else { return };
     let post = target.post_process_write();
-    let layout = cache.get_bind_group_layout(&pipelines.layouts[prepared.multi as usize]);
+    let layout = cache.get_bind_group_layout(&pipelines.layouts[multi as usize]);
     let group =
         device.create_bind_group("underwater_caustics_group", &layout, &BindGroupEntries::sequential((depth, binding, post.source, &pipelines.sampler)));
     let diagnostics = ctx.diagnostic_recorder();
