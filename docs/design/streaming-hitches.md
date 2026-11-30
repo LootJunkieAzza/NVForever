@@ -873,12 +873,25 @@ fallback is 2 GiB. Native telemetry stays optional.
   Vulkan 1.1 `VkPhysicalDeviceIDProperties`] On Windows NVForever selects DXGI by the
   current device's LUID. DXGI supplies dedicated capacity and a local-segment
   budget/usage fallback for DX12 or Vulkan without the extension.
+  [design] Those DXGI readings also enable the existing default-on graphics
+  failsafe for unmodded play. It can warn above 95% of the measured budget and
+  lower shadow resolution or MSAA after two successive two-second samples
+  above 95% outside loading screens. It waits at least ten seconds between reductions.
 - [design] GPU soft/high/critical marks are 72/85/95% of effective budget, with
   recovery at 66/75/90%. System RAM has independent 85/90/96% marks with 78/80/91%
   recovery. Normal, soft and high retention use full, half and quarter of the
   smaller RAM/VRAM scale, whose references are 16/8 GiB. The scale tops out at twice
   the reference policy and floors at 30 s and 128 entries outside critical pressure.
-  Critical pressure retires every currently eligible cold entry.
+  Critical pressure retires eligible GPU assets. CPU-prepared geometry has a separate
+  RAM-only retention pass with the same scale, grace and count rules. Cell sweeps leave
+  those CPU limits intact. Critical RAM pressure can retire both layers.
+- [design] For an idle CPU-backed static model with reloadable textures, retain the
+  prepared geometry and material parameters after releasing GPU asset handles. Rebuild
+  mesh and material handles from that template on a cell revisit. The readiness path
+  uses the existing worker queue and publishes images before the model. CPU-backed
+  rigs, mutable meshes and materials with unreloadable dependencies keep their
+  resident handles for the RAM-controlled grace. A requested model gets one sweep
+  of grace while the caller waits for GPU admission.
 - [design] Normal, soft and high cold GPU texture ceilings are 1/16, 1/32 and 1/64
   of effective allowance. Age and entry ceilings apply first, followed by oldest
   unused textures, with larger images first at equal ages. The byte estimates come

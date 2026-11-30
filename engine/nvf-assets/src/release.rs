@@ -55,6 +55,8 @@ impl Default for KeepLimits {
 #[derive(Resource, Clone, Copy, Debug)]
 pub struct ResidencyLimits {
     pub cold_image_bytes: u64,
+    /// Retain CPU-prepared models using the independent system RAM policy.
+    pub cpu_models: Option<KeepLimits>,
     pub read_ahead_bytes: u64,
     /// Incremented after gameplay enters a different cell.
     pub cell_epoch: u64,
@@ -70,6 +72,7 @@ impl Default for ResidencyLimits {
     fn default() -> Self {
         Self {
             cold_image_bytes: u64::MAX,
+            cpu_models: None,
             read_ahead_bytes: u64::MAX,
             cell_epoch: 0,
             trim_epoch: 0,
@@ -332,6 +335,7 @@ impl CacheShare {
 #[derive(Default)]
 pub struct ModelSweeps {
     pub models: Unused<String>,
+    pub cpu_models: Unused<String>,
     pub billboards: Unused<u32>,
     pub particles: Unused<String>,
 }
@@ -402,7 +406,8 @@ fn release_unused(
     // the texture sweep sees from the next sweep on, as unused since the model was.
     s.hints.prune(now);
     if let Some(m) = models.as_deref_mut() {
-        dropped[0] = m.release(&mut s.models, &mut s.hints, materials, now, keep);
+        let cpu = policy.cpu_models.zip(textures.as_deref());
+        dropped[0] = m.release(&mut s.models, &mut s.hints, materials, now, keep, cpu);
     }
     if let Some(p) = parts.as_deref_mut() {
         (dropped[1], dropped[2]) = p.release(&mut s.parts, &mut s.part_materials, &mut s.hints, materials, now, keep);

@@ -68,6 +68,7 @@ pub(super) fn effective_mb(
 #[derive(Debug, PartialEq)]
 pub(super) struct Policy {
     pub(super) models: KeepLimits,
+    pub(super) cpu_models: KeepLimits,
     pub(super) cold_image_bytes: u64,
     pub(super) read_ahead_bytes: u64,
     pub(super) attachment_idle_frames: usize,
@@ -79,6 +80,7 @@ impl Policy {
         ram_mb: Option<u64>,
         free_ram_mb: Option<u64>,
         pressure: Pressure,
+        ram_pressure: Pressure,
     ) -> Self {
         let full = KeepLimits::default();
         let ram_share = ram_mb.map_or(1.0, |ram| ram as f64 / FULL_RAM_MB as f64);
@@ -91,14 +93,26 @@ impl Policy {
             Pressure::High => (0.25, 64, 256, 0),
             Pressure::Critical => (0.0, 0, 0, 0),
         };
-        let models = if pressure == Pressure::Critical {
-            KeepLimits { secs: 0.0, max: 0 }
-        } else {
-            KeepLimits {
-                secs: (full.secs * scale * retention).max(MIN_LIMITS.secs),
-                max: ((full.max as f64 * scale * retention) as usize).max(MIN_LIMITS.max),
+        let retain = |scale: f64, share: f64| {
+            if share == 0.0 {
+                KeepLimits { secs: 0.0, max: 0 }
+            } else {
+                KeepLimits {
+                    secs: (full.secs * scale * share).max(MIN_LIMITS.secs),
+                    max: ((full.max as f64 * scale * share) as usize).max(MIN_LIMITS.max),
+                }
             }
         };
+        let models = retain(scale, retention);
+        // Prepare once and keep the CPU geometry warm through GPU pressure. Only
+        // the independent RAM tier and the RAM-derived cache scale shorten its life.
+        let ram_retention = match ram_pressure {
+            Pressure::Normal => 1.0,
+            Pressure::Soft => 0.5,
+            Pressure::High => 0.25,
+            Pressure::Critical => 0.0,
+        };
+        let cpu_models = retain(ram_share.min(2.0), ram_retention);
         let gpu_bytes = gpu_mb.saturating_mul(MB);
         let free_bytes = free_ram_mb.unwrap_or(512).saturating_mul(MB);
         let cold_image_bytes = gpu_bytes.checked_div(cold_divisor).unwrap_or(0);
@@ -108,6 +122,7 @@ impl Policy {
             .min(free_bytes / 16);
         Self {
             models,
+            cpu_models,
             cold_image_bytes,
             read_ahead_bytes,
             attachment_idle_frames,
@@ -116,6 +131,7 @@ impl Policy {
 
     pub(super) fn apply(self, keep: &mut KeepLimits, residency: &mut ResidencyLimits) {
         *keep = self.models;
+        residency.cpu_models = Some(self.cpu_models);
         residency.cold_image_bytes = self.cold_image_bytes;
         residency.read_ahead_bytes = self.read_ahead_bytes;
         residency.attachment_idle_frames = self.attachment_idle_frames;
@@ -131,13 +147,25 @@ mod tests {
         let mut prev = 0;
         for gib in [2, 4, 6, 8, 12, 16, 24, 32] {
             let mb = gib * 1024;
-            let p = Policy::new(mb, Some(64 * 1024), Some(8 * 1024), Pressure::Normal);
+            let p = Policy::new(
+                mb,
+                Some(64 * 1024),
+                Some(8 * 1024),
+                Pressure::Normal,
+                Pressure::Normal,
+            );
             assert_eq!(p.cold_image_bytes / MB, mb / 16);
             assert_eq!(p.read_ahead_bytes / MB, (mb / 64).min(512));
             assert!(p.models.max >= prev);
             prev = p.models.max;
         }
-        let p = Policy::new(24 * 1024, Some(8 * 1024), Some(256), Pressure::Normal);
+        let p = Policy::new(
+            24 * 1024,
+            Some(8 * 1024),
+            Some(256),
+            Pressure::Normal,
+            Pressure::Normal,
+        );
         assert_eq!(p.read_ahead_bytes / MB, 16);
         assert_eq!(p.models.max, KeepLimits::default().max / 2);
     }
@@ -157,8 +185,11 @@ mod tests {
             tier = tier.next(Some(usage / cap as f64), None);
             assert_eq!(tier, expected);
         }
-        let p = Policy::new(3800, Some(16 * 1024), Some(2000), tier);
+        let p = Policy::new(3800, Some(16 * 1024), Some(2000), tier, Pressure::Normal);
         assert_eq!(p.models.max, 0);
+        assert_eq!(p.cpu_models, KeepLimits::default());
+        let ram_critical = Policy::new(3800, Some(16 * 1024), Some(100), tier, Pressure::Critical);
+        assert_eq!(ram_critical.cpu_models, KeepLimits { secs: 0.0, max: 0 });
         assert_eq!(p.cold_image_bytes, 0);
         assert_eq!(p.read_ahead_bytes, 0);
         assert_eq!(tier.next(Some(0.92), None), Pressure::Critical);

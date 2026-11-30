@@ -180,7 +180,7 @@ pub(crate) fn worker_texture_exact(
     worker_texture_key((fnv_vfs::normalize(path), usage), data, cached, workers, images, bc_supported)
 }
 
-fn worker_texture_key(
+pub(crate) fn worker_texture_key(
     key: (String, TextureUsage),
     data: &GameData,
     cached: &TextureSnapshot,
@@ -1029,6 +1029,25 @@ impl TextureCache {
         let (raw, cube) = split_cube(raw_path);
         let path = cube_key(resolved_path(raw, |p| data.vfs.exists(p)), cube);
         self.load_key(path, usage, clamp, data, images, formats)
+    }
+
+    /// Reload by the original cache key, preserving its role and cube marker.
+    pub(crate) fn reload_key(
+        &mut self,
+        key: &(String, TextureUsage),
+        data: &GameData,
+        images: &mut Assets<Image>,
+        formats: Option<&CompressedImageFormatSupport>,
+    ) -> Option<Handle<Image>> {
+        self.load_key(key.0.clone(), key.1, false, data, images, formats).map(|(handle, _)| handle)
+    }
+
+    /// Keys that the worker can reload, indexed by the resident handle at demotion.
+    pub(crate) fn reloadable_images(&self) -> HashMap<AssetId<Image>, &(String, TextureUsage)> {
+        self.map.iter().filter_map(|(key, entry)| {
+            let (handle, _) = entry.as_ref()?;
+            Some((handle.id(), key))
+        }).collect()
     }
 
     fn load_key(

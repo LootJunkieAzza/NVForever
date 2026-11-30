@@ -264,6 +264,7 @@ pub struct MemoryBudget {
     capacity_mb: Option<u64>,
     policy_override_mb: Option<u64>,
     pressure: Pressure,
+    ram_pressure: Pressure,
     /// The last check's figures, kept for the performance overlay (`perf_overlay`), which
     /// reads nothing a second time: this process's use of the GPU budget and the budget,
     /// MB (the test aid's cap applied), and the machine's RAM in use, a share (the test
@@ -693,11 +694,12 @@ fn read_budgets(
     let vram_use_mb = vram.as_ref().ok().and_then(|v| v.used_mb.map(|used| (used, vram_mb.unwrap_or(v.budget_mb))));
     let ram_in_use = ram.map(|r| ram_share(r, aid_ram));
     let pressure = Pressure::Normal.next(vram_use_mb.map(|(used, _)| used as f64 / effective as f64), ram_in_use);
+    let ram_pressure = Pressure::Normal.next(None, ram_in_use);
     *budget = MemoryBudget {
-        vram_mb, capacity_mb, policy_override_mb, pressure, vram_use_mb, ram_share: ram_in_use,
+        vram_mb, capacity_mb, policy_override_mb, pressure, ram_pressure, vram_use_mb, ram_share: ram_in_use,
         aid_vram, aid_ram, vram_peak_mb: vram_use_mb.map_or(0, |u| u.0), ..default()
     };
-    let policy = Policy::new(effective, ram_mb, free_for_policy(ram, ram_mb), pressure);
+    let policy = Policy::new(effective, ram_mb, free_for_policy(ram, ram_mb), pressure, ram_pressure);
     say_policy(effective, pressure, &policy, vram_use_mb);
     residency.trim_epoch = 1;
     policy.apply(&mut limits, &mut residency);
@@ -764,7 +766,8 @@ fn watch_use(
     }
     let effective = effective_mb(budget.capacity_mb, budget.vram_mb, ram_mb, shared, budget.policy_override_mb);
     let pressure = budget.pressure.next(gpu.map(|(_, used)| used as f64 / effective as f64), budget.ram_share);
-    let policy = Policy::new(effective, ram_mb, free_for_policy(ram, ram_mb), pressure);
+    let ram_pressure = budget.ram_pressure.next(None, budget.ram_share);
+    let policy = Policy::new(effective, ram_mb, free_for_policy(ram, ram_mb), pressure, ram_pressure);
     let changed_pressure = pressure != budget.pressure;
     if changed_pressure || (prior_budget != budget.vram_mb && prior_budget.unwrap_or(0).abs_diff(budget.vram_mb.unwrap_or(0)) >= 128) {
         say_policy(effective, pressure, &policy, budget.vram_use_mb);
@@ -772,12 +775,13 @@ fn watch_use(
             debug!("memory budget: allocator live bytes={}, committed bytes={}", report.total_allocated_bytes, report.total_reserved_bytes);
         }
     }
-    if pressure > budget.pressure
+    if pressure > budget.pressure || ram_pressure > budget.ram_pressure
         || policy.cold_image_bytes < residency.cold_image_bytes.saturating_sub(8 * MB)
     {
         residency.trim_epoch = residency.trim_epoch.wrapping_add(1);
     }
     budget.pressure = pressure;
+    budget.ram_pressure = ram_pressure;
     policy.apply(&mut limits, &mut residency);
 }
 
