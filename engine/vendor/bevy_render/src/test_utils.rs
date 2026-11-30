@@ -6,13 +6,19 @@ use wgpu::{
     NoopBackendOptions, RequestAdapterOptions,
 };
 
-use crate::renderer::{RenderDevice, RenderQueue};
+use crate::renderer::{RenderAdapterInfo, RenderDevice, RenderQueue};
 
 /// Creates a dummy [`RenderDevice`] and [`RenderQueue`] on `wgpu`'s noop backend.
 ///
 /// This lets tests exercise real `wgpu` resource creation without requiring a
 /// GPU adapter, so they can run in headless environments.
 pub fn create_dummy_device() -> (RenderDevice, RenderQueue) {
+    let (device, queue, _) = create_dummy_device_with_adapter_info();
+    (device, queue)
+}
+
+/// Creates the noop device and its adapter information for render diagnostics tests.
+pub fn create_dummy_device_with_adapter_info() -> (RenderDevice, RenderQueue, RenderAdapterInfo) {
     let instance = Instance::new(InstanceDescriptor {
         backends: Backends::NOOP,
         flags: InstanceFlags::default(),
@@ -35,5 +41,9 @@ pub fn create_dummy_device() -> (RenderDevice, RenderQueue) {
     }))
     .expect("the noop backend should always produce a device");
 
-    (RenderDevice::from(device), RenderQueue::new(queue))
+    (
+        RenderDevice::from(device),
+        RenderQueue::new(queue),
+        RenderAdapterInfo::new(adapter.get_info()),
+    )
 }

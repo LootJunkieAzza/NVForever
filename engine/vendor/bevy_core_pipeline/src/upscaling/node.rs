@@ -102,4 +102,5 @@ pub fn upscaling(
     }
 
     time_span.end(ctx.command_encoder());
+    ctx.nvf_finish_inline();
 }

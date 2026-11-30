@@ -1051,6 +1051,29 @@ not `Send`).
 (Goodsprings 0.88 → 0.58 ms, battle-50 2.3 → 1.8 ms). The blended pass is recorded last
 among the big ones and finishes in 0.8-1.8 ms, so it is what is still waited for.
 
+Ordered render waves (Part of #5053) [design], in
+`bevy_render/src/renderer/render_context.rs`: systems that record through
+`RenderContext` run on the schedule's recording thread and reuse its open encoder
+when the same view (or the global preparation context) and wave bucket match.
+The shadow, prepass, main 3D and post/UI buckets bound finish latency. A wave seals
+after 16 systems, when its key changes, at an explicit encoder split, when a
+separate encoder or command buffer is inserted, or before submission. Returning an
+encoder on drop requires a matching lease. Interior mutability lets recording
+systems borrow the pending buffers alongside read-only world access.
+
+Each system closes its own encoder span by the profiler's SpanId before returning
+a shared encoder, splitting, or inserting a buffer. The next encoder access
+opens a fresh span for that system. Encoder spans stay top-level and existing
+pass span paths are preserved.
+
+A bounded finish ring hands sealed native encoders to the compute pool, with a
+caller-side fallback for unstarted work. Submission reassembles command buffers
+by recording index. The upscaling pass in
+`bevy_core_pipeline/src/upscaling/node.rs` marks its short encoder for inline
+finish. A shared wave finishes inline only when every recorded system requests
+it. wasm finishes sequentially. `NVF_WAVE_COALESCING=0` selects per-system
+recording.
+
 Another change (one resolve, docs/design/frame-rate-audit.md §9), in `src/view/mod.rs`,
 marked `NVForever one resolve`: `ViewTarget::set_resolve_deferred` and
 `ViewTarget::resolve_deferred`. While set, `get_color_attachment` hands out the multisampled
@@ -1434,6 +1457,41 @@ upstream bounds transform-propagation worker count and empty-queue spinning.
 
 Source: crates.io `bevy_transform` 0.20.1, archive SHA-256
 `ef20be97ccdd905cc3f9b66dbea1108ac6bffb1bb9cf9d0b44acd057d10116e9`.
+
+## wgpu-core 30.0.1 (MIT OR Apache-2.0, the gfx-rs developers)
+
+Source: crates.io `wgpu-core` 30.0.1, archive SHA-256
+`14c018fce9b6270aa203c2fdd56f3cce996713534bd757e4ea58c8560b121f14`.
+The local patch for #5053 preserves both upstream licenses and uses the existing
+version and dependencies.
+
+- `src/binding_model.rs` and `src/snatch.rs` cache successful raw binding validation
+  against the device's destruction generation. Buffer destruction, texture
+  destruction and surface presentation decide whether to advance the generation
+  while holding the exclusive snatch lock. Bind-group creation publishes its
+  binding marker while holding the corresponding read guard. `src/command/{pass,render,compute}.rs`
+  deduplicate repeated bind-group checks per compatible usage scope. A scope
+  containing a write, a different use or a stale generation takes normal tracking.
+- `src/resource.rs`, `src/device/resource.rs`, `src/present.rs` and
+  `src/command/{memory_init,transfer}.rs` maintain texture initialization,
+  eligibility, and cache invalidation across discards, copies, presentation and
+  destruction. `src/init_tracker/{mod,texture}.rs` detect when a texture has
+  no remaining uninitialized ranges. `src/lock/rank.rs` records lock ordering
+  for the added cache and tracker locks.
+- `src/track/{buffer,texture,metadata,mod}.rs` seal eligible fully initialized,
+  read-only texture groups and ordered read-only buffer groups. The trackers
+  retain their ownership, preserve first use and promote groups to per-resource
+  tracking when conflicting use or invalidation requires it. Encoder and queue
+  submission paths replay deferred groups in recording order so a later
+  read-only bind does not override an earlier write or suppress its transition.
+- `src/command/mod.rs`, `src/command/compute.rs`, `src/device/{queue,resource}.rs`
+  and `src/track/{blas,query_set,stateless,buffer,texture,metadata,mod}.rs`
+  recycle tracker backing storage and clear only occupied indices. Full-range
+  texture updates avoid per-subresource iteration where the range is uniform.
+  The device retains up to 64 cleared trackers with backing capacity.
+- `src/command/render.rs` caches vertex and instance limits in eight per-pass
+  slots. Reuse requires both the pipeline identity and the per-slot
+  vertex-buffer binding sizes to match.
 
 ## wgpu-hal 30.0.1 (MIT OR Apache-2.0, the gfx-rs developers)
 
