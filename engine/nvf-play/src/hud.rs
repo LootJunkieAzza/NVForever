@@ -1009,14 +1009,56 @@ struct PipRow {
 }
 
 /// Where a bar's ticks stand in vector: in its bracket's picture
-/// (`crate::vector_hud::pips_in`), the picture at `picture_x` of the piece and the row at
-/// `row_x`, lifted `lift` units.
+/// (`crate::vector_hud::pips_in`), the picture at `picture_x` of the piece, lifted `lift`
+/// units over the row.
 #[derive(Clone, Copy)]
 struct VectorRow {
     bracket: Decoration,
     picture_x: f32,
-    row_x: f32,
     lift: f32,
+}
+
+/// A row's ticks' holder while Sharp ([`sharp_holder`]).
+#[derive(Component)]
+struct SharpPips(Entity);
+
+/// The node a bar's ticks stand in while Sharp: the row's, but standing `picture_x` across
+/// its piece as the bracket's picture does, given as the very same length, so the holder and
+/// the picture are rounded to the same pixel and the ticks, set in whole pixels from it, stand
+/// on the picture's pixels where it has them (`crate::vector_hud::pips_in`). The row's own
+/// place, rounded on its own, put them a pixel off: at 4K and 50% the action points' row
+/// (68 units, 76.5 pixels) came out at 76 against the 77 reckoned, its ticks a pixel left, a
+/// gap of 1 before them and 3 after [observed: the owner's screenshot of 2026-11-30; Bevy's
+/// layout in `sharp_ticks_stand_their_gap_from_both_ends`]. In the units the row was set in
+/// (the HUD's, `crate::interface::hud_units`, which the caller holds).
+fn holder_node(row: &Node, picture_x: f32) -> Node {
+    Node { left: u(picture_x), ..row.clone() }
+}
+
+/// The ticks' holder of `row` (its node `row_node`, in the piece `piece`) while Sharp: made
+/// once, beside the row in its piece, under the bracket and shown only while Sharp
+/// (`crate::vector_hud::SharpOnly`); `made` emptied and placed again.
+fn sharp_holder(commands: &mut Commands, row: Entity, picture_x: f32, row_node: &Node, piece: Entity, made: Option<Entity>) -> Entity {
+    let node = holder_node(row_node, picture_x);
+    match made {
+        Some(holder) => {
+            commands.entity(holder).despawn_related::<Children>().insert(node);
+            holder
+        }
+        None => {
+            let holder = commands.spawn((node, ZIndex(-1), crate::vector_hud::SharpOnly, Visibility::Inherited, ChildOf(piece))).id();
+            commands.entity(row).insert(SharpPips(holder));
+            holder
+        }
+    }
+}
+
+/// A tick's node while Sharp, its block `left` pixels across its holder: its picture the
+/// glow's `margin` larger all round, `width` by `height` pixels in it, lifted `lift` units.
+fn sharp_pip_node(left: f32, width: f32, height: f32, margin: f32, lift: f32, scale: f32, sf: f32) -> Node {
+    let px = |v: f32| Val::Px(v / sf);
+    let top = -margin - (lift * scale).round();
+    Node { position_type: PositionType::Absolute, left: px(left - margin), top: px(top), width: px(width + 2.0 * margin), height: px(height + 2.0 * margin), ..default() }
 }
 
 /// The enemy's ticks stand 2 units over its line in vector, as the health and action points
@@ -1198,7 +1240,7 @@ fn spawn_hud(commands: &mut Commands, art: &mut Art, images: &mut Assets<Image>,
           wrapper.spawn((HpPiece, piece.clone(), DrawnByTiles)).with_children(|p| {
             spawn_bracket(p, &art.left_bracket, 0.0, &[LEFT_UPRIGHT], color, Decoration::LeftBracket);
             label(p, HudLabel { bold: true, ..HudLabel::at(HP, places.hp_label, UPPER_BASE) });
-            let vector = VectorRow { bracket: Decoration::LeftBracket, picture_x: 0.0, row_x: places.hp_meter, lift: 0.0 };
+            let vector = VectorRow { bracket: Decoration::LeftBracket, picture_x: 0.0, lift: 0.0 };
             spawn_row(p, Bar::Health, places.hp_meter, places.meter_y, METER_WIDTH, PIPS, amber(METER_BRIGHTNESS), vector);
           });
         });
@@ -1251,7 +1293,7 @@ fn spawn_hud(commands: &mut Commands, art: &mut Art, images: &mut Assets<Image>,
         root.spawn((screen.clone(), Pickable::IGNORE, crate::hud_readability::HudSize(crate::hud_readability::Part::ActionPoints))).with_children(|wrapper| {
           wrapper.spawn((ApPiece, piece, DrawnByTiles)).with_children(|p| {
             spawn_bracket(p, &art.right_bracket, RIGHT_BRACKET_X, &[RIGHT_UPRIGHT, DIVIDER], color, Decoration::RightBracket);
-            let vector = VectorRow { bracket: Decoration::RightBracket, picture_x: RIGHT_BRACKET_X, row_x: places.ap_meter, lift: 0.0 };
+            let vector = VectorRow { bracket: Decoration::RightBracket, picture_x: RIGHT_BRACKET_X, lift: 0.0 };
             spawn_row(p, Bar::ActionPoints, places.ap_meter, places.meter_y, METER_WIDTH, PIPS, amber(METER_BRIGHTNESS), vector);
             label(p, HudLabel { end: Some((AP_LABEL_END, AP)), bold: true, ..HudLabel::at(AP, places.ap_label, UPPER_BASE) });
             p.spawn((ConditionRow, at(0.0, 0.0, DIVIDER, AP_PANEL.y), Visibility::Inherited)).with_children(|row| {
@@ -1317,7 +1359,7 @@ fn spawn_hud(commands: &mut Commands, art: &mut Art, images: &mut Assets<Image>,
                 }
             }
             let (from, to) = (bx + ENEMY_MARKS.0, bx + ENEMY_MARKS.1);
-            let vector = VectorRow { bracket: Decoration::EnemyBracket, picture_x: bx, row_x: from, lift: ENEMY_LIFT };
+            let vector = VectorRow { bracket: Decoration::EnemyBracket, picture_x: bx, lift: ENEMY_LIFT };
             spawn_row(p, Bar::Enemy, from, by + ENEMY_LINE_Y - ENEMY_METER_GAP - TICK.y, to - from, ENEMY_PIPS, red, vector);
             p.spawn((EnemyName, at(0.0, 0.0, ENEMY.x, ENEMY.y)));
             p.spawn((EnemyStats, at(0.0, 0.0, ENEMY.x, ENEMY.y)));
@@ -1574,6 +1616,7 @@ fn pips(
     mut set_for: Local<Option<(f32, f32, u32)>>,
     mut tick: Local<Option<Option<Handle<Image>>>>,
     (tweaks, mut rebuild, mut vector_ticks): (Option<Res<crate::tweaks::TweakSettings>>, crate::interface::HudRebuild, Local<std::collections::HashMap<[u32; 4], Handle<Image>>>),
+    (row_places, holders): (Query<(&Node, &ChildOf), With<PipRow>>, Query<&SharpPips>),
 ) {
     // The HUD made again (`draw`): its new rows get their ticks.
     if rebuild.stale() {
@@ -1612,9 +1655,10 @@ fn pips(
             // their glow does not fall on it [design: the inspection, "move the bars behind
             // the decoration so the decoration does not have their shadow/glow on it"].
             let (first, lefts, width) = if sharp {
-                let v = row.vector;
-                let (lefts, width) = crate::vector_hud::pips_in(v.bracket, scale);
-                ((v.picture_x * scale).round() - (v.row_x * scale).round(), lefts, width)
+                // From the left of their holder, which stands where the picture does
+                // ([`sharp_holder`]).
+                let (lefts, width) = crate::vector_hud::pips_in(row.vector.bracket, scale);
+                (0.0, lefts, width)
             } else {
                 row_ticks(row.bar, row.width * height / 960.0, step, width, row.count, false)
             };
@@ -1625,15 +1669,26 @@ fn pips(
                     .or_insert_with(|| images.add(crate::vector_hud::image(&crate::vector_hud::bar_tick(width, row_px, margin, scale), scale)))
                     .clone()
             });
+            // While Sharp the ticks stand in their holder, at the picture's place, and the row
+            // is left empty [design: owner's test of 2026-11-30, "AP points are still a little
+            // bit misaligned - you can see that there is a bigger gap on the right side than
+            // the left"].
+            if let Some(shape) = &shape {
+                commands.entity(e).despawn_related::<Children>();
+                let Ok((row_node, parent)) = row_places.get(e) else { continue };
+                let _hud = crate::interface::hud_units();
+                let holder = sharp_holder(&mut commands, e, row.vector.picture_x, row_node, parent.parent(), holders.get(e).ok().map(|h| h.0));
+                commands.entity(holder).with_children(|h| {
+                    for (index, left) in lefts.iter().enumerate() {
+                        let node = sharp_pip_node(first + left, width, row_px, margin, row.vector.lift, scale, sf);
+                        h.spawn((Pip { bar: row.bar, index }, node, ImageNode { color: row.color, ..ImageNode::new(shape.clone()) }));
+                    }
+                });
+                continue;
+            }
             commands.entity(e).despawn_related::<Children>().with_children(|r| {
                 for (index, left) in lefts.iter().enumerate() {
                     let pip = Pip { bar: row.bar, index };
-                    if let Some(shape) = &shape {
-                        let top = -margin - (row.vector.lift * scale).round();
-                        let node = Node { position_type: PositionType::Absolute, left: px(first + left - margin), top: px(top), width: px(width + 2.0 * margin), height: px(row_px + 2.0 * margin), ..default() };
-                        r.spawn((pip, node, ImageNode { color: row.color, ..ImageNode::new(shape.clone()) }));
-                        continue;
-                    }
                     let node = Node { position_type: PositionType::Absolute, left: px(first + left), top: Val::Px(0.0), width: px(width), height: Val::Percent(100.0), ..default() };
                     match &image {
                         // The picture's block: its top part, as high as a tick.
@@ -2254,5 +2309,111 @@ mod tests {
         let blank = font.lines("x", None).remove(0);
         let x = centred_x(&plain_font(36.0, 15.0), &blank, ENEMY_MIDDLE);
         assert_eq!(x, ENEMY_MIDDLE - blank.width / 2.0);
+    }
+
+    /// While Sharp the health, action points and enemy ticks stand as far from the mark at
+    /// one end of their bracket as from the mark at the other, in the screen's pixels as Bevy
+    /// lays them out: their holder rounds to the picture's pixel ([`holder_node`]), so they
+    /// stand on the picture's pixels where `crate::vector_hud::pips_in` has them, at the HUD
+    /// scales of `crate::vector_hud`'s tests and two pixel ratios [design: owner's test of
+    /// 2026-11-30, "there is a bigger gap on the right side than the left"].
+    #[test]
+    fn sharp_ticks_stand_their_gap_from_both_ends() {
+        use crate::vector_hud::{ink, pips_in, whole_pixel_size, DecorView};
+        use bevy::app::{HierarchyPropagatePlugin, PropagateSet, TaskPoolPlugin};
+        use bevy::camera::{Camera, Camera2d, ComputedCameraValues, RenderTargetInfo};
+        use bevy::text::{FontCx, RemSize, ScaleCx, TextPipeline};
+        use bevy::ui::ui_surface::UiSurface;
+        use bevy::ui::update::propagate_ui_target_cameras;
+        use bevy::ui::{sync_font_size_to_em_size, ui_layout_system, ComputedNode, ComputedUiRenderTargetInfo, ComputedUiTargetCamera, UiGlobalTransform, UiScale, UiTargetCamera};
+        let mut app = App::new();
+        app.add_plugins(TaskPoolPlugin::default());
+        app.add_plugins(HierarchyPropagatePlugin::<ComputedUiTargetCamera>::new(PostUpdate));
+        app.add_plugins(HierarchyPropagatePlugin::<ComputedUiRenderTargetInfo>::new(PostUpdate));
+        app.init_resource::<UiScale>();
+        app.init_resource::<UiSurface>();
+        app.init_resource::<TextPipeline>();
+        app.init_resource::<FontCx>();
+        app.init_resource::<RemSize>();
+        app.init_resource::<ScaleCx>();
+        app.add_systems(PostUpdate, (ApplyDeferred, propagate_ui_target_cameras, sync_font_size_to_em_size, ui_layout_system).chain());
+        app.configure_sets(PostUpdate, PropagateSet::<ComputedUiTargetCamera>::default().after(propagate_ui_target_cameras).before(ui_layout_system));
+        app.configure_sets(PostUpdate, PropagateSet::<ComputedUiRenderTargetInfo>::default().after(propagate_ui_target_cameras).before(ui_layout_system));
+        let places = Places::new(&font());
+        let (bx, by) = (ENEMY_BRACKET_AT.x, ENEMY_BRACKET_AT.y);
+        let (from, to) = (bx + ENEMY_MARKS.0, bx + ENEMY_MARKS.1);
+        // The HUD at 50%, the view `s` × 1920 pixels high for each of the vector HUD tests'
+        // scales; 4K (1.125) is the owner's.
+        let ui = 0.5;
+        let _units = crate::interface::units_at(ui);
+        let mut checked = 0;
+        for s in [1.125, 2.25, 1.125 * 0.6, 0.75, 1.0, 1.3, 0.5625] {
+            for sf in [1.5, 1.0] {
+                let height = (s * 960.0 / ui).round();
+                let width = (height * 16.0 / 9.0).round();
+                let target = RenderTargetInfo { physical_size: UVec2::new(width as u32, height as u32), scale_factor: sf };
+                let camera = app.world_mut().spawn((Camera2d, Camera { computed: ComputedCameraValues { target_info: Some(target), ..default() }, ..default() })).id();
+                let screen = Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() };
+                let root = app.world_mut().spawn((screen, UiTargetCamera(camera))).id();
+                let view = DecorView { scale: s, height, scale_factor: sf };
+                // Each bar's piece, its bracket's picture (in its whole pixels, as while
+                // Sharp) and its row, as `spawn_hud` sets them.
+                let hp = Node { position_type: PositionType::Absolute, left: u(MARGIN_X), bottom: u(MARGIN_Y), width: u(HP_PANEL.x), height: u(HP_PANEL.y), ..default() };
+                let ap = Node { position_type: PositionType::Absolute, right: u(MARGIN_X), bottom: u(MARGIN_Y), width: u(AP_PANEL.x), height: u(AP_PANEL.y), ..default() };
+                let enemy = Node { position_type: PositionType::Absolute, left: Val::Percent(50.0), margin: UiRect::left(u(-ENEMY.x / 2.0)), bottom: u(MARGIN_Y + enemy_top()), width: u(ENEMY.x), height: u(ENEMY.y), ..default() };
+                let pieces = [
+                    (Decoration::LeftBracket, hp, (0.0, 0.0, BRACKET), at(places.hp_meter, places.meter_y, METER_WIDTH, TICK.y), 0.0),
+                    (Decoration::RightBracket, ap, (RIGHT_BRACKET_X, 0.0, BRACKET), at(places.ap_meter, places.meter_y, METER_WIDTH, TICK.y), 0.0),
+                    (Decoration::EnemyBracket, enemy, (bx, by, ENEMY_BRACKET), at(from, by + ENEMY_LINE_Y - ENEMY_METER_GAP - TICK.y, to - from, TICK.y), ENEMY_LIFT),
+                ];
+                let (step, tick_w) = tick_pixels(s * 960.0);
+                let (row_px, margin) = ((TICK.y * s).round().max(1.0), (crate::vector_hud::glow_reach() * s).ceil());
+                let mut spawned = Vec::new();
+                for (kind, piece, (x, y, size), row, lift) in pieces {
+                    let piece = app.world_mut().spawn((piece, ChildOf(root))).id();
+                    let mut picture = at(x, y, size.x, size.y);
+                    let shape = kind.shape_at(s);
+                    let (pw, ph) = crate::vector_hud::pixels(&shape, s);
+                    let (w, h) = whole_pixel_size((picture.width, picture.height), UVec2::new(pw as u32, ph as u32), view).expect("the picture's box");
+                    (picture.width, picture.height) = (w, h);
+                    let picture = app.world_mut().spawn((picture, ChildOf(piece))).id();
+                    app.world_mut().spawn((row.clone(), ChildOf(piece)));
+                    let holder = app.world_mut().spawn((holder_node(&row, x), ChildOf(piece))).id();
+                    let (lefts, w) = pips_in(kind, s);
+                    assert_eq!(w, tick_w);
+                    let ends = [lefts[0], lefts[lefts.len() - 1]];
+                    let ticks: Vec<Entity> = ends.iter().map(|&left| app.world_mut().spawn((sharp_pip_node(left, w, row_px, margin, lift, s, sf), ChildOf(holder))).id()).collect();
+                    spawned.push((kind, picture, ticks, lefts, w, shape));
+                }
+                app.update();
+                let left_of = |e: Entity| {
+                    let (n, t) = (app.world().get::<ComputedNode>(e).unwrap(), app.world().get::<UiGlobalTransform>(e).unwrap());
+                    t.translation.x - n.size.x / 2.0
+                };
+                for (kind, picture, ticks, lefts, w, shape) in spawned {
+                    let at = format!("{kind:?} at scale {s}, {sf} pixels a point");
+                    let pic = left_of(picture);
+                    let (first, last) = (left_of(ticks[0]) + margin, left_of(ticks[1]) + margin);
+                    assert_eq!(pic.fract(), 0.0, "{at}: the picture on whole pixels");
+                    // On the picture's pixels where it has them.
+                    assert_eq!((first - pic, last - pic), (lefts[0], lefts[lefts.len() - 1]), "{at}");
+                    // The marks either side, on a row just over the line: the line's top is the
+                    // first lit row over the middle tick.
+                    let m = ink(&shape, s);
+                    let mid = (lefts[lefts.len() / 2] + w / 2.0) as usize;
+                    let line = (0..m.height).find(|&y| m.at(mid, y) >= 0.5).unwrap();
+                    let lit: Vec<f32> = (0..m.width).filter(|&x| m.at(x, line - 2) >= 0.5).map(|x| x as f32).collect();
+                    let before = lit.iter().copied().filter(|&x| x < lefts[0]).fold(f32::MIN, f32::max) + 1.0;
+                    let after = lit.iter().copied().filter(|&x| x >= lefts[lefts.len() - 1] + w).fold(f32::MAX, f32::min);
+                    let (left_gap, right_gap) = (first - (pic + before), (pic + after) - (last + w));
+                    assert_eq!(left_gap, right_gap, "{at}: the gap before the ticks and after them");
+                    assert_eq!(left_gap, step - w, "{at}: a tick's gap");
+                    checked += 1;
+                }
+                app.world_mut().entity_mut(root).despawn();
+                app.world_mut().entity_mut(camera).despawn();
+            }
+        }
+        assert_eq!(checked, 7 * 2 * 3);
     }
 }

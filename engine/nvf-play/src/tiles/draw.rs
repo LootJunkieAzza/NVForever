@@ -1020,19 +1020,23 @@ pub struct Target {
     /// the Menu Font row says Sharp [design: owner 2026-11-24, "make the How many prompt sharp
     /// too"]. A change paints every piece again.
     pub sharp: bool,
+    /// Its decoration pictures in vector ([`crate::vector_hud::VatsDecoration`]): the VATS
+    /// screen's while the Menu Font row says Sharp ([`vector_decorations`]). A change paints
+    /// every piece again.
+    pub vector: bool,
 }
 
 impl Target {
     /// In the window, at `scale` logical pixels to an interface unit.
     pub fn window(scale: f32, z: i32) -> Target {
-        Target { camera: None, canvas: None, scale, image_scale: 1.0, text_scale: 1.0, z, frame: None, sharp: false }
+        Target { camera: None, canvas: None, scale, image_scale: 1.0, text_scale: 1.0, z, frame: None, sharp: false, vector: false }
     }
 
     /// An image a camera renders: `canvas` is the part of it the pieces lie on. The image
     /// is as many logical pixels as interface units (`crate::pipboy::TARGET`), so one unit
     /// is one logical pixel whatever `image_scale` is [design: pipboy.rs, its module notes].
     pub fn image(camera: Entity, canvas: Vec2, image_scale: f32, z: i32) -> Target {
-        Target { camera: Some(camera), canvas: Some(canvas), scale: 1.0, image_scale, text_scale: 1.0, z, frame: None, sharp: false }
+        Target { camera: Some(camera), canvas: Some(canvas), scale: 1.0, image_scale, text_scale: 1.0, z, frame: None, sharp: false, vector: false }
     }
 
     /// A menu in the window drawn at the UI scale in a frame kept at `anchor`
@@ -1044,6 +1048,11 @@ impl Target {
     /// Its texts in the sharp font when `on` ([`Target::sharp`]).
     pub fn sharp_letters(self, on: bool) -> Target {
         Target { sharp: on, ..self }
+    }
+
+    /// Its decoration pictures in vector when `on` ([`Target::vector`]).
+    pub fn vector_pictures(self, on: bool) -> Target {
+        Target { vector: on, ..self }
     }
 
     /// The same fixed canvas, with glyphs measured and painted at this size.
@@ -1183,6 +1192,9 @@ pub(crate) struct Drawn {
     tex: super::texmod::State,
     /// What was said once about the runtime pictures (`super::runtime_images`).
     runtime_told: super::runtime_images::Told,
+    /// The decorations baked in vector ([`Target::vector`]), by what they are and the
+    /// pixels a unit they were baked at.
+    vector: HashMap<(crate::vector_hud::VatsDecoration, u32), Handle<Image>>,
 }
 
 /// A `tile` picture baked into one image ([`crate::repeat`]): the image and its node's
@@ -1572,6 +1584,84 @@ fn sharp_menu(name: &str, sharp: bool) -> bool {
     sharp && (name == super::menus::QUANTITY_MENU || name == super::vats_menu::VATS_MENU)
 }
 
+/// Whether the window menu `name` drawn from tiles draws its decoration pictures in vector
+/// ([`Target::vector`]) while the Menu Font row says Sharp (`sharp`): the VATS target screen's
+/// brackets, queue divider and arrows [design: owner's test of 2026-11-30, "Looks like vats
+/// still uses the old decorations and not our vectorized, same for the arrows"].
+fn vector_decorations(name: &str, sharp: bool) -> bool {
+    sharp && name == super::vats_menu::VATS_MENU
+}
+
+/// A picture drawn in vector in its piece's place: its baked shape, the shape's pixels, how
+/// many pixels in its picture's top left stands, the pixels a unit it was baked at and the
+/// physical pixels to a logical one ([`vats_vector`]).
+struct VectorPicture {
+    image: Handle<Image>,
+    px: UVec2,
+    origin: f32,
+    scale: f32,
+    pixel_ratio: f32,
+}
+
+/// `piece`'s picture in vector, when it is one of the VATS screen's decorations
+/// ([`crate::vector_hud::VatsDecoration`]) drawn as the file draws it: read (`picture`, the
+/// game's, so it shows only where the picture would), unturned and at its texels' size, those
+/// of the picture the shape was measured on (a mod's other picture stays as it is). Baked once
+/// for each scale (`kept`).
+fn vats_vector(piece: &Piece, picture: Option<&SizedPicture>, kept: &mut HashMap<(crate::vector_hud::VatsDecoration, u32), Handle<Image>>, images: &mut Assets<Image>) -> Option<VectorPicture> {
+    use crate::vector_hud::{self as vh, VatsDecoration};
+    let Look::Picture { name, fit, .. } = &piece.look else { return None };
+    let kind = VatsDecoration::of(name)?;
+    let (_, rect, size) = picture?;
+    let texels = (f64::from(size.x), f64::from(size.y));
+    let natural = placed(*fit, rect.is_some(), texels) == Placed::At { width: texels.0, height: texels.1 };
+    if piece.turn.is_some() || !natural || *size != kind.texels() {
+        return None;
+    }
+    let scale = crate::vector_menu::px_per_unit();
+    let shape = kind.shape_at(scale);
+    let (w, h) = vh::pixels(&shape, scale);
+    let image = kept.entry((kind, scale.to_bits())).or_insert_with(|| images.add(vh::image(&shape, scale))).clone();
+    Some(VectorPicture { image, px: UVec2::new(w as u32, h as u32), origin: VatsDecoration::origin(scale), scale, pixel_ratio: interface::view_px().1 })
+}
+
+/// [`fill`] for a picture drawn in vector.
+fn fill_vector(s: &mut ChildSpawnerCommands, piece: &Piece, v: &VectorPicture) -> (Option<Entity>, Option<Entity>) {
+    match piece.clip {
+        Some(c) => {
+            let mut wrapper = at(f(c.left), f(c.top), f(c.width), f(c.height));
+            wrapper.overflow = Overflow::clip();
+            let mut outer = None;
+            let id = s.spawn((wrapper, Pickable::IGNORE)).with_children(|w| outer = Some(spawn_vector(w, piece, v))).id();
+            (Some(id), outer)
+        }
+        None => (None, Some(spawn_vector(s, piece, v))),
+    }
+}
+
+/// A picture drawn in vector: its piece's box, not cut (the shape's glow reaches past it),
+/// moved and recoloured as a picture's is ([`change`], [`Ink`]), holding the shape's picture
+/// with its picture's top left on the box's (less the piece's crop), in the shape's own whole
+/// pixels (`crate::vector_hud::whole_pixel_size`'s reason).
+fn spawn_vector(p: &mut ChildSpawnerCommands, piece: &Piece, v: &VectorPicture) -> Entity {
+    let r = piece.rect;
+    let (dx, dy) = piece.clip.map_or((0.0, 0.0), |c| (c.left, c.top));
+    let [cr, cg, cb, ca] = piece.colour;
+    let colour = Color::srgba(cr, cg, cb, ca);
+    let (cx, cy) = piece_crop(piece);
+    let o = v.origin / v.scale;
+    let mut picture = at(f(-cx) - o, f(-cy) - o, v.px.x as f32 / v.scale, v.px.y as f32 / v.scale);
+    if v.pixel_ratio > 0.0 {
+        picture.width = Val::Px(v.px.x as f32 / v.pixel_ratio);
+        picture.height = Val::Px(v.px.y as f32 / v.pixel_ratio);
+    }
+    p.spawn((at(f(r.left - dx), f(r.top - dy), f(r.width), f(r.height)), Pickable::IGNORE))
+        .with_children(|c| {
+            c.spawn((picture, ImageNode { color: colour, image_mode: NodeImageMode::Stretch, ..ImageNode::new(v.image.clone()) }, Ink::Drawn, Pickable::IGNORE));
+        })
+        .id()
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw(mut commands: Commands, script: Res<ScriptState>, mut view: View, mut kit: FontKit, (mut drawn, mut others): (Local<Drawn>, Local<MenusDrawn>), mut nodes: Nodes, mut blur: ResMut<super::menus::TileMenuBlur>, glyphs: Res<crate::pad::PadGlyphs>) {
     let scale = view.windows.single().map_or(1.0, |w| w.height() / 960.0);
@@ -1656,7 +1746,7 @@ pub(crate) fn draw(mut commands: Commands, script: Res<ScriptState>, mut view: V
             // queue out for a view 960 units high, and in a lower one they run into each
             // other (seen at 150 %).
             let _units = interface::units_at(interface::menu_scale());
-            let target = Target::window(scale * interface::menu_scale(), z).sharp_letters(sharp_menu(name, crate::vector_font::sharp()));
+            let target = Target::window(scale * interface::menu_scale(), z).sharp_letters(sharp_menu(name, crate::vector_font::sharp())).vector_pictures(vector_decorations(name, crate::vector_font::sharp()));
             paint(&mut commands, drawn, pieces, target, Brightness::File, heading, ui, &mut kit, &mut nodes, &glyphs);
             continue;
         }
@@ -2230,6 +2320,8 @@ pub(crate) fn paint(commands: &mut Commands, drawn: &mut Drawn, mut pieces: Vec<
         let data = kit.data.as_deref();
         let pictures = drawn.pictures.get_or_insert_with(|| Pictures::load(data));
         let mut made = Vec::with_capacity(spawn.len());
+        // The pieces drawn in vector ([`Target::vector`]).
+        let mut vectors: HashMap<usize, VectorPicture> = HashMap::new();
         for &i in &spawn {
             let piece = &pieces[i];
             let picture = match &piece.look {
@@ -2241,6 +2333,11 @@ pub(crate) fn paint(commands: &mut Commands, drawn: &mut Drawn, mut pieces: Vec<
                 },
                 _ => None,
             };
+            if target.vector {
+                if let Some(v) = vats_vector(piece, picture.as_ref(), &mut drawn.vector, &mut kit.images) {
+                    vectors.insert(i, v);
+                }
+            }
             // A `tile` picture's repeats, baked into one image.
             let baked = match (&piece.look, &picture, data) {
                 // A runtime picture's texels are not read back: Bevy's tiles repeat it.
@@ -2331,6 +2428,27 @@ pub(crate) fn paint(commands: &mut Commands, drawn: &mut Drawn, mut pieces: Vec<
         for (i, picture, baked, strip, model) in made {
             let piece = &pieces[i];
             let key = keys[i];
+            // Drawn in vector: as below, with its shape in its picture's place.
+            if let Some(v) = vectors.remove(&i) {
+                match drawn.slots.get_mut(&key) {
+                    Some(slot) => {
+                        let mut nodes = (None, None);
+                        commands.entity(slot.node).despawn_related::<Children>().with_children(|s| nodes = fill_vector(s, piece, &v));
+                        (slot.wrapper, slot.outer) = nodes;
+                    }
+                    None => {
+                        let full = Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() };
+                        let mut slot = None;
+                        commands.entity(root).with_children(|r| {
+                            let mut nodes = (None, None);
+                            let node = r.spawn((full, ZIndex(i as i32), Pickable::IGNORE)).with_children(|s| nodes = fill_vector(s, piece, &v)).id();
+                            slot = Some(Slot { node, order: i, wrapper: nodes.0, outer: nodes.1, hud_size: None, hud_size_shape: (0, 0) });
+                        });
+                        drawn.slots.extend(slot.map(|s| (key, s)));
+                    }
+                }
+                continue;
+            }
             match drawn.slots.get_mut(&key) {
                 Some(slot) => {
                     let mut nodes = (None, None);
@@ -3626,6 +3744,53 @@ mod tests {
         assert!((right[0].1 + right[0].0.width - box_width as f32).abs() < 1e-3);
         let centre = text_lines(&sharp.font, 7, "Torso", None, Alignment::Center, 100.0);
         assert!((centre[0].1 * 2.0 + centre[0].0.width - 100.0).abs() < 1e-3);
+    }
+
+    /// While the row says Sharp the VATS screen, and only it, draws its decoration pictures
+    /// in vector, each where the file draws its picture (at its texels' size, unturned); a
+    /// flip is another target, so every piece is painted again; Original keeps the pictures.
+    #[test]
+    fn the_vats_screens_decorations_are_drawn_in_vector_while_sharp() {
+        use super::super::{menus, vats_menu};
+        use crate::vector_hud::VatsDecoration;
+        assert!(vector_decorations(vats_menu::VATS_MENU, true) && !vector_decorations(vats_menu::VATS_MENU, false));
+        for name in [menus::QUANTITY_MENU, menus::MESSAGE_MENU, HUD_MENU] {
+            assert!(!vector_decorations(name, true), "{name} keeps its pictures");
+        }
+        let plain = Target::window(1.0, 5);
+        assert!(!plain.vector && !Target::image(Entity::PLACEHOLDER, Vec2::ONE, 1.0, 1).vector);
+        let vector = plain.vector_pictures(true);
+        assert!(plain != vector && plain.same_root(&vector), "the same root, the pieces again");
+        let piece = |name: &str, fit: Fit| Piece {
+            tile: Ui::new().screen(),
+            look: Look::Picture { name: name.into(), source: Source::Own, fit },
+            rect: TileRect { left: 30.0, top: 203.0, width: 86.0, height: 134.0 },
+            clip: None,
+            colour: [1.0, 0.7, 0.3, 1.0],
+            depth: 0.0,
+            tex: None,
+            turn: None,
+            crop: None,
+        };
+        let mut images = Assets::<Image>::default();
+        let mut kept = HashMap::new();
+        let read = |size: Vec2| Some((Handle::<Image>::default(), None, size));
+        let arrow = piece(" Interface\\Barter\\barter_arrow_sell.dds ", Fit::Natural);
+        let v = vats_vector(&arrow, read(Vec2::new(128.0, 256.0)).as_ref(), &mut kept, &mut images).expect("the arrow in vector");
+        let scale = crate::vector_menu::px_per_unit();
+        let (w, h) = crate::vector_hud::pixels(&VatsDecoration::Arrow { right: false, hover: false }.shape_at(scale), scale);
+        assert_eq!((v.px, v.origin), (UVec2::new(w as u32, h as u32), VatsDecoration::origin(scale)));
+        // Baked once for its scale.
+        let again = vats_vector(&arrow, read(Vec2::new(128.0, 256.0)).as_ref(), &mut kept, &mut images).unwrap();
+        assert_eq!((again.image, kept.len()), (v.image, 1));
+        // Not: a picture not read, of another size (a mod's), stretched, turned, or another.
+        assert!(vats_vector(&arrow, None, &mut kept, &mut images).is_none());
+        assert!(vats_vector(&arrow, read(Vec2::new(256.0, 256.0)).as_ref(), &mut kept, &mut images).is_none());
+        assert!(vats_vector(&piece("Interface\\Barter\\barter_arrow_sell.dds", Fit::Stretch), read(Vec2::new(128.0, 256.0)).as_ref(), &mut kept, &mut images).is_none());
+        let turned = Piece { turn: Some(layout::Turn { angle: 0.5, pivot: (0.0, 0.0) }), ..arrow.clone() };
+        assert!(vats_vector(&turned, read(Vec2::new(128.0, 256.0)).as_ref(), &mut kept, &mut images).is_none());
+        assert!(vats_vector(&piece("Interface\\VATS\\vats_right_divider_shadow.dds", Fit::Natural), read(Vec2::new(256.0, 128.0)).as_ref(), &mut kept, &mut images).is_none());
+        assert!(vats_vector(&piece("Interface\\VATS\\vats_right_divider.dds", Fit::Natural), read(Vec2::new(256.0, 128.0)).as_ref(), &mut kept, &mut images).is_some());
     }
 
     #[test]

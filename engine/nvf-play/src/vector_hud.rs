@@ -27,7 +27,9 @@
 //!   door marks (`crate::compass`), the condition bars with their arrows cut out
 //!   ([`SharpOnly`], [`SharpFill`]), the quest messages' objective boxes, the grenade
 //!   indicator and the breath meter's ticks (`crate::hud_breath`, which draws its word in
-//!   the sharp font). The Vault Boy pictures and the item icons stay the game's.
+//!   the sharp font), and the VATS screen's brackets, queue divider and arrows
+//!   ([`VatsDecoration`], drawn by `crate::tiles::draw`). The Vault Boy pictures and the item
+//!   icons stay the game's.
 //! - **Drawn at the screen's own pixels**: each shape is drawn on the CPU into an image as
 //!   many pixels across as its box covers on the screen ([`hud_scale`]), sampled texel for
 //!   pixel, its design pixels laid on the screen's by one rule ([`Pen`]): an edge at
@@ -736,13 +738,17 @@ impl Decoration {
                 let (mid, base, half) = (p.at(26.0), p.at(18.0), p.len(9.0));
                 in_pixels(Vec2::new(46.0, 24.0), vec![poly(&[(mid - half, base), (mid + half, base), (mid, base - half)]).as_drawn()], scale)
             }
-            // A line from under the corner bracket's lower line (the window standing 65 units
+            // A bar from under the corner bracket's lower line (the window standing 65 units
             // down the piece) to where the picture's bar ended; the actors' ticks stay above
             // the rail [design: owner 2026-11-27, "the NPC indicator goes into the HP bar and
-            // decoration"; "NPC/ENEMY markers should stay at the top"].
+            // decoration"; "NPC/ENEMY markers should stay at the top"]. Two lines wide, about
+            // the middle of the one line it was (10-13), which takes half a pixel's turn when
+            // a line is odd pixels (9-15 at 4K 50%, its middle 12, [`mark_anchor`]) [design:
+            // owner's test of 2026-11-30, "Double the width of NPC pip indicator in compass
+            // for both friendly and enemy NPCs, it is too thin currently"].
             Decoration::ActorTick => {
-                let x = p.at(10.0);
-                in_pixels(Vec2::splat(32.0), vec![rect(x, p.at(12.0), x + t, p.at(30.0))], scale)
+                let x = p.at(10.0) - (t / 2.0).floor();
+                in_pixels(Vec2::splat(32.0), vec![rect(x, p.at(12.0), x + 2.0 * t, p.at(30.0))], scale)
             }
             Decoration::QuestMark => mark(vec![poly(&quest_points(p)).as_drawn()]),
             Decoration::PlaceMark => mark(vec![poly(&place_points(p, true)).as_drawn()]),
@@ -805,7 +811,7 @@ pub const MARK_TOP: f32 = (45.0 + 3.0) / GRID;
 /// bearing) and its top (at [`MARK_TOP`]; the actors' ticks keep their own place).
 pub fn mark_anchor(kind: Decoration) -> Vec2 {
     match kind {
-        Decoration::ActorTick => Vec2::new(11.5, 12.0) / GRID,
+        Decoration::ActorTick => Vec2::new(12.0, 12.0) / GRID,
         Decoration::DoorMark => Vec2::new(23.0, 9.0) / GRID,
         _ => Vec2::new(13.0, 5.0) / GRID,
     }
@@ -1242,6 +1248,143 @@ pub fn compass_rail(half: [f32; 8], scale: f32) -> Shape {
         parts.push(rect(m, middle, m + t, foot));
     }
     Shape { wrap: true, ..in_pixels(Vec2::new(1024.0, 64.0), parts, scale) }
+}
+
+// ---- the VATS screen's decorations ------------------------------------------------------------
+
+/// The VATS target screen's decoration pictures drawn as shapes while Sharp: the brackets
+/// round a body part's chance and condition, the queue's divider and the target arrows of
+/// the game's file (`menus\vats_menu.xml`, drawn by `crate::tiles::draw` for
+/// `crate::tiles::vats_menu`) [design: owner's test of 2026-11-30, "Looks like vats still uses
+/// the old decorations and not our vectorized, same for the arrows"]. Each stands where its
+/// picture is drawn, at its texels' size (a texel a unit, the file sets no zoom), in a box
+/// [`VatsDecoration::origin`] pixels larger on every side for the glow. The lines are
+/// [`LINE`] thick on whole pixels and end square where the picture's fading lines are at half
+/// strength; the half arrow and the arrows' heads have the HUD's right angle, the arrows'
+/// heads drawn as the crosshair's chevrons are. The meters' fill and ground (`solid.dds`),
+/// the brackets' shadows and the buttons stay the game's [observed: each picture read with
+/// `fnvtool bsa extract`, 2026-11-30].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum VatsDecoration {
+    /// `vats_right_divider.dds`, 256 x 128 (a part's box with `justify` right): the upright
+    /// at 19 from the line at 18 down to 76 (the fade's half: full to 64, gone by 90), the
+    /// line to 134 (full to 119, gone by 141), and the half arrow 11 x 11 hanging from the
+    /// line, its upright side at 104.
+    RightDivider,
+    /// `vats_left_divider.dds`: the right one turned over about 76.5 (its upright's outer side
+    /// at 134, the half arrow's at 49).
+    LeftDivider,
+    /// `vats_chest_divider.dds`, 128 x 64: a frame from 0, 0 to 88, 60.
+    ChestDivider,
+    /// `vats_head_divider.dds`, 128 x 128: the line at 19 from 19 to 107 and an upright down
+    /// to 76 at each end.
+    HeadDivider,
+    /// `glow_vats_queue_divider.dds`, 512 x 128 in a 512 x 64 box: the line at 58 from 8 to
+    /// 361 and the upright at its right end from 6 (a glow picture: its strokes' cores).
+    QueueDivider,
+    /// `barter_arrow_sell.dds` and `barter_arrow_buy.dds`, 128 x 256 in an 86 x 134 box, the
+    /// target arrows: the head pointing left from 0 (`right`: pointing right from 85), 67
+    /// down; `hover`: their `_on` pictures, the arrow filled faintly (a third, fading out
+    /// along the shaft).
+    Arrow { right: bool, hover: bool },
+}
+
+impl VatsDecoration {
+    /// The decoration a picture of the VATS file is, by its file's name.
+    pub fn of(name: &str) -> Option<VatsDecoration> {
+        let file = name.trim().rsplit(['\\', '/']).next()?.to_ascii_lowercase();
+        Some(match file.as_str() {
+            "vats_right_divider.dds" => VatsDecoration::RightDivider,
+            "vats_left_divider.dds" => VatsDecoration::LeftDivider,
+            "vats_chest_divider.dds" => VatsDecoration::ChestDivider,
+            "vats_head_divider.dds" => VatsDecoration::HeadDivider,
+            "glow_vats_queue_divider.dds" => VatsDecoration::QueueDivider,
+            "barter_arrow_sell.dds" => VatsDecoration::Arrow { right: false, hover: false },
+            "barter_arrow_sell_on.dds" => VatsDecoration::Arrow { right: false, hover: true },
+            "barter_arrow_buy.dds" => VatsDecoration::Arrow { right: true, hover: false },
+            "barter_arrow_buy_on.dds" => VatsDecoration::Arrow { right: true, hover: true },
+            _ => return None,
+        })
+    }
+
+    /// Its picture's texels: the units it is drawn over.
+    pub fn texels(self) -> Vec2 {
+        match self {
+            VatsDecoration::RightDivider | VatsDecoration::LeftDivider => Vec2::new(256.0, 128.0),
+            VatsDecoration::ChestDivider => Vec2::new(128.0, 64.0),
+            VatsDecoration::HeadDivider => Vec2::new(128.0, 128.0),
+            VatsDecoration::QueueDivider => Vec2::new(512.0, 128.0),
+            VatsDecoration::Arrow { .. } => Vec2::new(128.0, 256.0),
+        }
+    }
+
+    /// How many pixels in from its shape's box's top left its picture's top left stands at
+    /// `scale`: the glow's reach, whole.
+    pub fn origin(scale: f32) -> f32 {
+        (glow_reach() * scale).ceil()
+    }
+
+    /// The shape at `scale` pixels a unit: its picture's texels and [`VatsDecoration::origin`]
+    /// on every side.
+    pub fn shape_at(self, scale: f32) -> Shape {
+        let (o, t) = (VatsDecoration::origin(scale), whole(LINE, scale));
+        // A place on the picture, in units, as a pixel edge of the box.
+        let at = |u: f32| o + (u * scale + 1e-3).round();
+        let texels = self.texels();
+        let size = Vec2::new((texels.x * scale).round(), (texels.y * scale).round()) + 2.0 * o;
+        let shape = |parts: Vec<Part>| in_pixels(size / scale, parts, scale);
+        match self {
+            VatsDecoration::RightDivider => {
+                let (x, y, h) = (at(19.0), at(18.0), (11.0 * scale).round().max(1.0));
+                let n = at(104.0);
+                shape(vec![rect(x, y, x + t, at(76.0)), rect(x, y, at(134.0), y + t), poly(&[(n, y + t), (n + h, y + t), (n, y + t + h)]).as_drawn()])
+            }
+            // Columns c and (19 + 134 edges) - 1 - c are each other's mirror.
+            VatsDecoration::LeftDivider => Shape { flip_x: Some((at(19.0) + at(134.0)) / scale), ..VatsDecoration::RightDivider.shape_at(scale) },
+            VatsDecoration::ChestDivider => {
+                let (x0, y0, x1, y1) = (at(0.0), at(0.0), at(88.0), at(60.0));
+                shape(vec![rect(x0, y0, x1, y0 + t), rect(x0, y1 - t, x1, y1), rect(x0, y0, x0 + t, y1), rect(x1 - t, y0, x1, y1)])
+            }
+            VatsDecoration::HeadDivider => {
+                let (x0, x1, y, end) = (at(19.0), at(107.0), at(19.0), at(76.0));
+                shape(vec![rect(x0, y, x1, y + t), rect(x0, y, x0 + t, end), rect(x1 - t, y, x1, end)])
+            }
+            VatsDecoration::QueueDivider => {
+                let (x0, x1, y) = (at(8.0), at(361.0), at(58.0));
+                shape(vec![rect(x0, y, x1, y + t), rect(x1 - t, at(6.0), x1, y + t)])
+            }
+            VatsDecoration::Arrow { right: false, hover } => shape(vats_arrow(at(0.0), at(67.0), (38.0 * scale).round(), at(58.0), t, hover)),
+            // Columns c and (0 + 85 edges) - 1 - c are each other's mirror.
+            VatsDecoration::Arrow { right: true, hover } => Shape { flip_x: Some((at(0.0) + at(85.0)) / scale), ..VatsDecoration::Arrow { right: false, hover }.shape_at(scale) },
+        }
+    }
+}
+
+/// The VATS arrow pointing left, in pixels: its tip at `x` on the row edge `middle`, its head
+/// the crosshair's chevron ([`chevron`]: arms a line `t` thick at 45 degrees, a right angle at
+/// the tip, mitred) `depth` deep and as high each way, the arms running on into the shaft's
+/// two lines along the head's top and bottom, out to `end`; `filled`, the inside a third
+/// strong, fading out to the shaft's end [observed: `barter_arrow_sell_on.dds`, its inside
+/// 84 of 255 at the head, nothing by its shaft's end]. Turned 45 degrees from the picture's
+/// steeper head (38 deep and 66 each way), the head keeps the picture's depth and its tips the
+/// rows the picture's shaft lines stand on (29 and 105).
+fn vats_arrow(x: f32, middle: f32, depth: f32, end: f32, t: f32, filled: bool) -> Vec<Part> {
+    let (d, k, back) = (depth, t * std::f32::consts::SQRT_2, t * (std::f32::consts::SQRT_2 - 1.0));
+    // The upper half; the lower its mirror about `middle` (a pixel edge, so to the pixel).
+    let half = |dir: f32| {
+        let y = |dy: f32| middle + dir * dy;
+        vec![
+            poly(&[(x, middle), (x + d, y(d)), (x + d + back, y(d - t)), (x + k, middle)]).as_drawn(),
+            rect(x + d, y(d).min(y(d - t)), end, y(d).max(y(d - t))),
+        ]
+    };
+    let mut parts = half(-1.0);
+    parts.extend(half(1.0));
+    if filled {
+        let inside = [(x + k, middle), (x + d + back, middle - d + t), (end, middle - d + t), (end, middle + d - t), (x + d + back, middle + d - t)];
+        parts.push(poly(&inside).as_drawn().fade(Fade::x(x, 1.0 / 3.0, end, 0.0)));
+    }
+    parts
 }
 
 // ---- swapping the pictures ---------------------------------------------------------------
@@ -2119,13 +2262,138 @@ mod tests {
         assert!(p.at(12, 12) == 0.0 && p.at(13, 12) == 0.0);
         let pl = ink(&Decoration::PlayerMark.shape_at(G), G);
         assert_eq!(runs(&pl, 20), [(5, 8), (18, 21)]);
-        // The actor's tick 10-13 from 12 to 30.
+        // The actor's tick 9-15 (two lines, about the one line's 10-13) from 12 to 30, its
+        // middle (12) on the bearing.
         let a = ink(&Decoration::ActorTick.shape_at(G), G);
-        assert_eq!(lit_columns(&a, 20), [10, 11, 12]);
+        assert_eq!(lit_columns(&a, 20), span(9, 15));
         assert_eq!((lit_rows(&a, 11)[0], *lit_rows(&a, 11).last().unwrap()), (12, 29));
+        assert_eq!(mark_anchor(Decoration::ActorTick).x * G, 12.0);
         // The marks' tops 3 under the letters' baseline (45): the window's 48.
         assert!((MARK_TOP * G - 48.0).abs() < 1e-4);
         assert!((mark_anchor(Decoration::QuestMark) * G - Vec2::new(13.0, 5.0)).length() < 1e-4);
+    }
+
+    /// The compass's actor tick (neutral, hostile, companion) is two lines wide at every
+    /// scale, on whole pixels, its middle within half a pixel of the one line's middle it was
+    /// and of its anchor, which stands on the bearing (`crate::compass`'s `mark_left`)
+    /// [design: owner's test of 2026-11-30, "Double the width of NPC pip indicator"].
+    #[test]
+    fn the_actor_tick_is_two_lines_wide_on_its_bearing() {
+        for s in SCALES {
+            let t = whole(LINE, s);
+            let m = ink(&Decoration::ActorTick.shape_at(s), s);
+            assert!(m.alpha.iter().all(|&a| a == 0.0 || a == 1.0), "scale {s}: on whole pixels");
+            let cols = lit_columns(&m, (20.0 * s) as usize);
+            assert_eq!(cols.len() as f32, 2.0 * t, "scale {s}: {cols:?}");
+            assert!(cols.windows(2).all(|c| c[1] == c[0] + 1), "scale {s}: {cols:?}");
+            let middle = (cols[0] + cols[cols.len() - 1] + 1) as f32 / 2.0;
+            let was = Pen::new(s).at(10.0) + t / 2.0;
+            assert!((middle - was).abs() <= 0.5, "scale {s}: the middle {middle}, the one line's {was}");
+            assert!((middle - mark_anchor(Decoration::ActorTick).x * s).abs() <= 0.5, "scale {s}: the middle {middle} off its anchor");
+        }
+    }
+
+    /// Every VATS decoration and its arrows' hovered and right-pointing kinds.
+    const VATS: [VatsDecoration; 9] = [
+        VatsDecoration::RightDivider,
+        VatsDecoration::LeftDivider,
+        VatsDecoration::ChestDivider,
+        VatsDecoration::HeadDivider,
+        VatsDecoration::QueueDivider,
+        VatsDecoration::Arrow { right: false, hover: false },
+        VatsDecoration::Arrow { right: false, hover: true },
+        VatsDecoration::Arrow { right: true, hover: false },
+        VatsDecoration::Arrow { right: true, hover: true },
+    ];
+
+    #[test]
+    fn the_vats_pictures_are_known_by_their_files() {
+        assert_eq!(VatsDecoration::of(" Interface\\Barter\\barter_arrow_sell.dds "), Some(VatsDecoration::Arrow { right: false, hover: false }));
+        assert_eq!(VatsDecoration::of("Interface\\Barter\\barter_arrow_buy_on.dds"), Some(VatsDecoration::Arrow { right: true, hover: true }));
+        assert_eq!(VatsDecoration::of("Interface\\VATS\\VATS_Right_Divider.dds"), Some(VatsDecoration::RightDivider));
+        assert_eq!(VatsDecoration::of("interface/vats/vats_head_divider.dds"), Some(VatsDecoration::HeadDivider));
+        assert_eq!(VatsDecoration::of("Interface\\VATS\\glow_vats_queue_divider.dds"), Some(VatsDecoration::QueueDivider));
+        // The shadows, the meters' fill and the buttons stay the game's pictures.
+        for other in ["Interface\\VATS\\vats_right_divider_shadow.dds", "solid.dds", "glow_general_button_a.dds", "Interface\\Shared\\scrollbar\\arrow_up.dds"] {
+            assert_eq!(VatsDecoration::of(other), None, "{other}");
+        }
+    }
+
+    /// At 4K and 50% (1.125 pixels a unit, 5 pixels of glow room) each decoration stands
+    /// where its picture's strokes are: a body part's bracket, the chest's frame, the head's
+    /// bracket, the queue's divider and the arrow with its right-angled head.
+    #[test]
+    fn the_vats_decorations_stand_on_their_pictures_strokes() {
+        let o = VatsDecoration::origin(G) as usize;
+        assert_eq!(o, 5);
+        let r = ink(&VatsDecoration::RightDivider.shape_at(G), G);
+        assert_eq!((r.width, r.height), (288 + 2 * o, 144 + 2 * o));
+        // The upright 19 (21.4 pixels in), the line at 18 (20.25) to 134 (150.75), down to
+        // 76 (85.5); the half arrow at 104 (117), 11 (12.4) each way.
+        assert_eq!(lit_columns(&r, o + 50), [o + 21, o + 22, o + 23]);
+        assert_eq!(lit_rows(&r, o + 60), [o + 20, o + 21, o + 22]);
+        assert_eq!(runs(&r, o + 21), [(o + 21, o + 151)]);
+        assert_eq!(lit_rows(&r, o + 22).last(), Some(&(o + 85)));
+        assert!((o + 23..o + 34).all(|y| r.at(o + 117, y) >= 0.5 && r.at(o + 116, y) == 0.0), "the half arrow's upright side");
+        let l = ink(&VatsDecoration::LeftDivider.shape_at(G), G);
+        let n = 2 * o + 21 + 151;
+        for y in 0..r.height {
+            assert!((0..n).all(|x| r.at(x, y) == l.at(n - 1 - x, y)), "the left bracket the right one turned over, row {y}");
+        }
+        let c = ink(&VatsDecoration::ChestDivider.shape_at(G), G);
+        assert_eq!(runs(&c, o + 30), [(o, o + 3), (o + 96, o + 99)]);
+        assert_eq!(lit_rows(&c, o + 40), [o, o + 1, o + 2, o + 65, o + 66, o + 67]);
+        let h = ink(&VatsDecoration::HeadDivider.shape_at(G), G);
+        assert_eq!(runs(&h, o + 50), [(o + 21, o + 24), (o + 117, o + 120)]);
+        assert_eq!(runs(&h, o + 22), [(o + 21, o + 120)]);
+        let q = ink(&VatsDecoration::QueueDivider.shape_at(G), G);
+        assert_eq!(runs(&q, o + 66), [(o + 9, o + 406)]);
+        assert_eq!(runs(&q, o + 30), [(o + 403, o + 406)]);
+        assert_eq!(lit_rows(&q, o + 404).first(), Some(&(o + 7)));
+        // The arrow: its tip at 0 on the row edge 67 (75.4), its head 38 (42.75) deep and as
+        // high each way, the shaft's lines on from there to 58 (65.25).
+        let a = ink(&VatsDecoration::Arrow { right: false, hover: false }.shape_at(G), G);
+        let (tip, mid, d, end) = (o, o + 75, 43, o + 65);
+        assert_eq!(runs(&a, mid - d + 1).last().unwrap().1, end);
+        assert_eq!(lit_rows(&a, end - 1), [mid - d, mid - d + 1, mid - d + 2, mid + d - 3, mid + d - 2, mid + d - 1]);
+        assert!(a.at(tip, mid) > 0.0 && a.at(tip, mid - 1) > 0.0 && (0..tip).all(|x| a.at(x, mid) == 0.0));
+        // The head's outer edges at 45 degrees: a row up, a pixel right; the two halves alike.
+        let first = |y: usize| (0..a.width).find(|&x| a.at(x, y) >= 0.5).unwrap() as i64;
+        let ends: Vec<i64> = (mid - d + 2..mid - 2).map(first).collect();
+        assert!(ends.windows(2).all(|w| w[0] - w[1] == 1), "{ends:?}");
+        assert!((0..a.height.min(2 * mid)).all(|y| (0..a.width).all(|x| a.at(x, y) == a.at(x, 2 * mid - 1 - y))));
+        // Hovered: filled faintly inside, fading out along the shaft.
+        let on = ink(&VatsDecoration::Arrow { right: false, hover: true }.shape_at(G), G);
+        let (near, far) = (on.at(tip + 10, mid), on.at(end - 2, mid));
+        assert!(near > 0.2 && near < 0.34 && far < 0.05 && on.at(end + 1, mid) == 0.0, "{near} {far}");
+        assert_eq!(a.at(tip + 10, mid), 0.0);
+        // The right arrow the left one turned over within its tip's 85 (95.6).
+        let b = ink(&VatsDecoration::Arrow { right: true, hover: false }.shape_at(G), G);
+        let n = 2 * o + 96;
+        for y in 0..a.height {
+            assert!((0..n).all(|x| a.at(x, y) == b.at(n - 1 - x, y)), "row {y}");
+        }
+    }
+
+    /// At every scale the VATS decorations' lines are a line's width, and their glow fits in
+    /// their box.
+    #[test]
+    fn the_vats_decorations_keep_their_lines_and_glow_at_every_scale() {
+        for s in SCALES {
+            let (o, t) = (VatsDecoration::origin(s) as usize, whole(LINE, s) as usize);
+            for d in VATS {
+                let m = ink(&d.shape_at(s), s);
+                let edge = |x: usize, y: usize| x < o || y < o || x >= m.width - o || y >= m.height - o;
+                assert!((0..m.height).all(|y| (0..m.width).all(|x| !(edge(x, y) && m.at(x, y) > 0.0))), "{d:?} at {s}: ink in the glow's room");
+            }
+            let r = ink(&VatsDecoration::RightDivider.shape_at(s), s);
+            assert_eq!(lit_columns(&r, o + (50.0 * s) as usize).len(), t, "scale {s}: the upright");
+            assert_eq!(lit_rows(&r, o + (60.0 * s) as usize).len(), t, "scale {s}: the line");
+            let c = ink(&VatsDecoration::ChestDivider.shape_at(s), s);
+            assert_eq!(runs(&c, o + (30.0 * s) as usize).iter().map(|r| r.1 - r.0).collect::<Vec<_>>(), [t, t], "scale {s}: the frame's sides");
+            let a = ink(&VatsDecoration::Arrow { right: false, hover: false }.shape_at(s), s);
+            assert_eq!(lit_rows(&a, o + (50.0 * s) as usize).len(), 2 * t, "scale {s}: the shaft's lines");
+        }
     }
 
     #[test]
@@ -2279,3 +2547,4 @@ mod tests {
         }
     }
 }
+
