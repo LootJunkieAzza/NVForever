@@ -1000,6 +1000,12 @@ pub struct ActorAnimCost {
     pub actor_frames: u64,
     pub layer_frames: u64,
     pub tracks: u64,
+    /// Standing actor frames that advanced their clips but reused the last bone pose.
+    pub lod_skipped_frames: u64,
+    /// Standing actor frames observed in a combat state at the LOD decision.
+    pub lod_combat_frames: u64,
+    /// Combat actor frames that reached bone sampling.
+    pub lod_combat_sampled_frames: u64,
     /// Frames in which an actor sampled more than one clip, summed over actors.
     pub blend_frames: u64,
     /// Frames in which an actor's clip was a turn on the spot, summed over actors.
@@ -1368,26 +1374,31 @@ fn drive_one(
     player.pose_only = lo.under_layer(player);
     let under = player.pose_only.as_ref().is_some_and(|l| l.weight > 0.0);
     cost.under_frames += u64::from(under);
-    let layers = player.layers.iter().flatten().count() as u64 + u64::from(under);
-    cost.layer_frames += layers;
-    cost.blend_frames += u64::from(layers > 1);
     // Distance / behind-camera animation LOD: clocks & layers stepped above, so audio and
     // gameplay timing stay exact, while distant or off-screen non-combat NPCs decimate
     // bone sampling & transform writes to cut Transform propagation and hitvol churn [design].
+    let combat = in_combat || lo.alerted || pose.as_deref().is_some_and(|p| p.attack.is_some());
+    cost.lod_combat_frames += u64::from(combat);
     let skip_sample = should_skip_lod_sample(
         lo.sampled_once,
         flinch.is_some(),
         talk.is_some(),
-        in_combat || lo.alerted || pose.as_deref().is_some_and(|p| p.attack.is_some()),
+        combat,
         cam_pose,
         global.map(GlobalTransform::translation),
         cur_frame,
         entity.index().index() as u64,
     );
-    if !skip_sample {
+    if skip_sample {
+        cost.lod_skipped_frames += 1;
+    } else {
         lo.sampled_once = true;
+        let layers = player.layers.iter().flatten().count() as u64 + u64::from(under);
+        cost.layer_frames += layers;
+        cost.blend_frames += u64::from(layers > 1);
         cost.tracks += player.sample_into(scratch, out) as u64;
         cost.actor_frames += 1;
+        cost.lod_combat_sampled_frames += u64::from(combat);
     }
 }
 
@@ -1398,6 +1409,9 @@ impl ActorAnimCost {
         self.actor_frames += o.actor_frames;
         self.layer_frames += o.layer_frames;
         self.tracks += o.tracks;
+        self.lod_skipped_frames += o.lod_skipped_frames;
+        self.lod_combat_frames += o.lod_combat_frames;
+        self.lod_combat_sampled_frames += o.lod_combat_sampled_frames;
         self.blend_frames += o.blend_frames;
         self.turn_frames += o.turn_frames;
         self.under_frames += o.under_frames;
