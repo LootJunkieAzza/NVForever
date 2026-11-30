@@ -1705,6 +1705,15 @@ graphics preset leaves the switch off. Enhanced turns it on.
 - More: docs/design/graphics-enhanced.md §3.14
 - Registered in `engine/nvforever/src/settings.rs`
 
+### `streaming-pacing`: Streaming pacing
+
+- Default **Off**. Applies immediately. Independent of the graphics quality preset.
+- On: limits newly baked terrain blend cells to two per publication, and spreads lamp
+  shadow pre-draw and point-light shadow updates across frames. Arrival spikes may be
+  smaller, with terrain blending and shadows taking longer to settle. [design]
+- Off: uses the usual terrain and lamp shadow schedules. The IBL rebuild worker runs
+  in either state.
+
 ### `occlusion-culling`: Occlusion culling
 
 - On the page: On: hidden objects are skipped before drawing. Helps when the GPU limits

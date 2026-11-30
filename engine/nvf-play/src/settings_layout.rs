@@ -489,6 +489,7 @@ mod shared_table_tests {
         ("terrain-anti-tiling", "Graphics"),
         ("terrain-parallax", "Graphics"),
         ("mesh-terrain-blend", "Graphics"),
+        ("streaming-pacing", "Graphics"),
         ("occlusion-culling", "Graphics"),
         ("full-detail", "Graphics"),
         ("distant-objects", "Graphics"),

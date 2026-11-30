@@ -46,6 +46,10 @@ const GROUP_PICTURE: &str = "Display";
 const GROUP_DEVELOPER: &str = "Debug";
 const GROUP_GRAPHICS: &str = "Graphics";
 
+/// [design] Opt in to spreading terrain bakes and point-light shadow work over frames.
+#[derive(Resource)]
+pub(crate) struct StreamingPacing(pub(crate) bool);
+
 /// The settings switches this run's command line gave (`nvf_play::settings::GivenSwitches`):
 /// the `--name` of each argument, without the `--size` a run taking over a load is given
 /// (the window's size then, handoff.rs). They win over the INI in a test run: a timed,
@@ -1612,6 +1616,16 @@ fn register_graphics(app: &mut App) {
     // Read once at the start like Authored materials; the row keeps the next start's choice
     // (gpu_occlusion.rs).
     crate::gpu_occlusion::add_row(app, GROUP_GRAPHICS);
+    add_setting(app, Setting {
+        key: "streaming-pacing",
+        group: GROUP_GRAPHICS,
+        label: "Streaming pacing",
+        note: "On: spreads terrain blending and lamp shadow updates over more frames to reduce arrival spikes. The scene may take longer to settle.",
+        switches: "",
+        get: |w| w.get_resource::<StreamingPacing>().is_some_and(|p| p.0),
+        set: |w, on| w.insert_resource(StreamingPacing(on)),
+        slider: None,
+    });
     nvf_play::settings::set_needs_in_game(app, "terrain-parallax", |w| parallax_status(nvf_assets::authored::enabled(), w.get_resource::<Graphics>().is_some_and(|g| g.authored_materials)));
     // #3032 stage 3: the light in the air's strength, 0 to 200 % in steps of 10 (greyed while
     // its switch is off: `settings_layout::NEEDS`); Sun shafts are greyed while the light is
