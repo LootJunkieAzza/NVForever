@@ -1130,6 +1130,7 @@ mod tests {
         let mut world = World::new();
         world.insert_resource(SkyState::default());
         world.insert_resource(Time::<()>::default());
+        world.insert_resource(crate::settings::StreamingPacing(true));
         world.insert_resource(Assets::<Image>::default());
         world.insert_resource(PhysicalIblState::default());
         let cam = world.spawn((Camera3d::default(), ReflectionCamera)).id();
