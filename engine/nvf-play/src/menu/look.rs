@@ -51,6 +51,10 @@ const MARK: f32 = 25.0;
 /// 2026-11-27: "fix the box alignment in selected items make the boxes a bit smaller"; the
 /// file's square at 15 down stood over the letters' middle in the sharp font].
 const MARK_DRAWN: f32 = MARK * 0.75;
+/// The mark as Sharp draws it: about two thirds of [`MARK_DRAWN`], a whole number of the
+/// screen's pixels square, its left edge where [`MARK_DRAWN`]'s was ([`mark_box`]) [design:
+/// owner's test of 2026-11-30, "make the equipped item squares smaller"].
+const MARK_SHARP: f32 = MARK_DRAWN * 2.0 / 3.0;
 const NAME_X: f32 = 40.0;
 const TEXT_Y: f32 = 20.0;
 const PRICE_RIGHT: f32 = 403.0;
@@ -342,14 +346,17 @@ fn row_lines(m: &MenuModel, side: Side, kit: &Kit) -> (Vec<Vec<Line>>, Vec<f32>)
     (texts, heights)
 }
 
-/// Where a row's mark stands in the row: left, top, side. [`MARK_DRAWN`] square, in the
-/// middle of the file's square across, its middle on the middle of the capitals of the row's
-/// first line, which stands on `first_base` in a face drawn `scale` times its size
-/// (`crate::chargen::draw::cap_mid`): by the letters' ink, so the game font's glow and the
-/// sharp font's taller capitals place it alike.
-fn mark_box(face: &Face, first_base: f32, scale: f32) -> [f32; 4] {
+/// Where a row's mark stands in the row (Sharp): left, top, side. [`MARK_SHARP`] square, as
+/// many whole pixels as come nearest at `px` pixels a unit (at least one), so its sides are
+/// as many pixels each and its lines as thick; its left edge where the three-quarter mark's
+/// was, [`MARK_DRAWN`] in the middle of the file's square across; its middle on the middle of
+/// the capitals of the row's first line, which stands on `first_base` in a face drawn `scale`
+/// times its size (`crate::chargen::draw::cap_mid`): by the letters' ink, so the game font's
+/// glow and the sharp font's taller capitals place it alike.
+fn mark_box(face: &Face, first_base: f32, scale: f32, px: f32) -> [f32; 4] {
     let mid = crate::chargen::draw::cap_mid(face, first_base, scale);
-    [MARK_AT + (MARK - MARK_DRAWN) / 2.0, mid - MARK_DRAWN / 2.0, MARK_DRAWN, MARK_DRAWN]
+    let side = (MARK_SHARP * px).round().max(1.0) / px;
+    [MARK_AT + (MARK - MARK_DRAWN) / 2.0, mid - side / 2.0, side, side]
 }
 
 /// A row's mark in vector, `w` by `h` ([`mark_box`]): the open square a frame, the filled
@@ -772,7 +779,7 @@ fn list(p: &mut ChildSpawnerCommands, c: &mut Ctx, m: &MenuModel, side: Side, x0
                 if let Some((mark, filled)) = mark {
                     if sharp {
                         let first_base = (TEXT_Y + BODY_BASE) * c.kit.text_size;
-                        let [x, y, w, h] = mark_box(&c.kit.body, first_base, c.kit.text_size);
+                        let [x, y, w, h] = mark_box(&c.kit.body, first_base, c.kit.text_size, vector_menu::px_per_unit());
                         c.vector(row, &mark_drawing(w, h, filled), x, y, bright);
                     } else {
                         c.image(row, mark, at(MARK_AT, MARK_AT, MARK, MARK), bright);
@@ -850,9 +857,12 @@ fn item_data(p: &mut ChildSpawnerCommands, c: &mut Ctx, m: &MenuModel, r: &Row, 
     let tiles = tiles_in(&i, Vec2::new(3.0 * TILE.x, 3.0 * TILE.y));
     let shown: Vec<String> = tiles.iter().map(|t| if t.value.is_empty() { t.title.clone() } else { format!("{} {}", t.title, t.value) }).collect();
     info!("menu: figures of {}: {}", r.name, shown.join(", "));
+    // Sharp: the cards set by the sharp letters' measures ([`sharp_cards`]).
+    if vector_menu::on() {
+        sharp_cards(p, c, x0, tiles);
+        return;
+    }
     for t in tiles {
-        // Sharp: the weight's word "Weight" ([`sharp_card_title`]).
-        let t = if vector_menu::on() { crate::pipboy::items::Tile { title: sharp_card_title(&t.title), ..t } } else { t };
         let (x, y, w) = (x0 + t.rect.min.x, DATA_Y + t.rect.min.y, t.rect.width());
         card(p, c, x, y, w, &t.title, &t.value);
         if let Some(fill) = t.meter {
@@ -862,6 +872,98 @@ fn item_data(p: &mut ChildSpawnerCommands, c: &mut Ctx, m: &MenuModel, r: &Row, 
             p.spawn((at(mx, my, mw * fill, 20.0), BackgroundColor(bright)));
         }
     }
+}
+
+/// The figures' cards while the letters are sharp, from `x0` across: each card's words as
+/// [`sharp_card_words`] fits them, the weight's word "Weight" ([`sharp_card_title`]); the
+/// condition meter where [`sharp_meter`] puts it, and the cards under it a row ([`TILE`])
+/// lower when it takes a row of its own. The game's font keeps upstream's cards
+/// ([`item_data`]).
+fn sharp_cards(p: &mut ChildSpawnerCommands, c: &mut Ctx, x0: f32, tiles: Vec<crate::pipboy::items::Tile>) {
+    let bright = amber(255.0);
+    let scale = c.kit.text_size;
+    // The meter's place in its card and the top of its card's row.
+    let meter = tiles.iter().find(|t| t.meter.is_some()).map(|t| {
+        let (title, _) = sharp_card_words(&c.kit.body.font, &sharp_card_title(&t.title), t.rect.width(), &t.value, scale);
+        (t.rect.min.y, sharp_meter(&c.kit.body, &title, t.rect.width(), scale))
+    });
+    for t in tiles {
+        let lower = meter.filter(|(row, m)| m.own_row && t.rect.min.y > row + 1.0).map_or(0.0, |_| TILE.y);
+        let (x, y, w) = (x0 + t.rect.min.x, DATA_Y + t.rect.min.y + lower, t.rect.width());
+        sharp_card(p, c, x, y, w, &sharp_card_title(&t.title), &t.value);
+        if let (Some(fill), Some((_, m))) = (t.meter, meter) {
+            let (mx, my, mw) = (x + m.left, y + m.top, m.width);
+            p.spawn((at(mx, my, mw, METER_H), BackgroundColor(amber(255.0).with_alpha(0.15))));
+            p.spawn((at(mx, my, mw * fill, METER_H), BackgroundColor(bright)));
+        }
+    }
+}
+
+/// A figures card's text while the letters are sharp: the title at [`CARD_TEXT_X`], the
+/// value's right end [`CARD_VALUE_IN`] short of the card, [`CARD_GAP`] between them at least.
+const CARD_TEXT_X: f32 = 5.0;
+const CARD_VALUE_IN: f32 = 10.0;
+const CARD_GAP: f32 = 10.0;
+/// The condition meter [documented: meter.xml placed 62 in, 15 down, 20 high, 72 short of the
+/// tile, so its right end 10 short of it]; while the letters are sharp it starts [`METER_GAP`]
+/// after its title's ink, or takes a row of its own where that leaves it shorter than
+/// [`METER_LEAST`] ([`sharp_meter`]).
+const METER_TOP: f32 = 15.0;
+const METER_H: f32 = 20.0;
+const METER_RIGHT: f32 = 10.0;
+const METER_GAP: f32 = 10.0;
+const METER_LEAST: f32 = 40.0;
+
+/// Where the condition meter stands in its card ([`sharp_meter`]), from the card's top left.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MeterPlace {
+    pub left: f32,
+    pub top: f32,
+    pub width: f32,
+    /// On a row of its own under the title: the cards under it a row lower.
+    pub own_row: bool,
+}
+
+/// The condition meter in a card `w` wide whose title `title` is drawn in `face` `scale`
+/// times its size, while the letters are sharp: from [`METER_GAP`] after the title's ink
+/// (`crate::chargen::draw::ink_span`) to where the file ends it ([`METER_RIGHT`] short of the
+/// card), on the title's line; where that leaves it shorter than [`METER_LEAST`] (a long
+/// title, the larger letters of the menus' readability size), on a row of its own under the
+/// title, from the title's ink to the same end, as far down that row as on the title's
+/// [design: owner's test of 2026-11-30, "condition does not fit transfer menu"; the file's
+/// place 62 in stood over the sharp "Condition" from its fifth letter]. The game's font keeps
+/// the file's place ([`item_data`]).
+pub fn sharp_meter(face: &Face, title: &str, w: f32, scale: f32) -> MeterPlace {
+    let (l, r) = crate::chargen::draw::ink_span(face, &first_line(&face.font, title));
+    let right = w - METER_RIGHT;
+    let left = CARD_TEXT_X + r * scale + METER_GAP;
+    if right - left >= METER_LEAST {
+        return MeterPlace { left, top: METER_TOP, width: right - left, own_row: false };
+    }
+    let left = CARD_TEXT_X + l * scale;
+    MeterPlace { left, top: TILE.y + METER_TOP, width: (right - left).max(0.0), own_row: true }
+}
+
+/// A figures card's title and value lines while the letters are sharp, drawn `scale` times
+/// their size in a card `w` wide, measured by `font`: the value broken into lines as upstream
+/// breaks it (`crate::pipboy::frame::card_value_lines`, [`CARD_GAP`] beside the title) but for
+/// the letters' drawn size, and the title cut ("...", `crate::pause::fit_text`) where it would
+/// run past the card or come closer than a line's width ([`LINE`]) to the value's widest part,
+/// so no title runs into its value or out of its card (the ammunition's card with a long name,
+/// the readability sizes; "Strength Req." beside a 10 stays whole, 3.6 apart) [design: owner's
+/// test of 2026-11-30, "condition does not fit transfer menu", the other cards checked alike].
+pub fn sharp_card_words(font: &Font, title: &str, w: f32, value: &str, scale: f32) -> (String, Vec<String>) {
+    let scale = scale.max(0.1);
+    // The room from the title's start to the value's end, in the font's own units.
+    let room = (w - CARD_TEXT_X - CARD_VALUE_IN) / scale;
+    let widest = value.split(", ").map(|part| font.width(part)).fold(0.0, f32::max);
+    let title_room = if value.is_empty() { room } else { room - LINE / scale - widest };
+    let title = crate::pause::fit_text(|t| font.width(t), title, title_room.max(0.0));
+    // `card_value_lines` leaves the room `width - 25 - title`: a width whose room is the
+    // drawn room's.
+    let width = room - CARD_GAP / scale + CARD_TEXT_X + CARD_VALUE_IN + CARD_GAP;
+    let lines = crate::pipboy::frame::card_value_lines(font, &title, width, value);
+    (title, lines)
 }
 
 /// The figures of the selected row in these menus: the Pip-Boy's ([`Info`]), with the weight
@@ -878,23 +980,32 @@ pub fn item_figures(m: &MenuModel, r: &Row, info: Option<&Info>) -> Info {
     i
 }
 
-/// A tile of figures `w` wide: a line along its top and one fading down its right side
-/// (Sharp: one drawing, the corner joined, the side [`STUB`] long and square), the title at
-/// the left and the value at the right.
+/// A tile of figures `w` wide: a line along its top and one fading down its right side,
+/// the title at the left and the value at the right.
 fn card(p: &mut ChildSpawnerCommands, c: &mut Ctx, x: f32, y: f32, w: f32, title: &str, value: &str) {
     let bright = amber(255.0);
-    if vector_menu::on() {
-        c.vector(p, &card_corner(w), x, y, bright);
-    } else {
-        c.line(p, x, y, w, THICK, bright);
-        c.fade(p, x + w - THICK, y, false, bright);
-    }
+    c.line(p, x, y, w, THICK, bright);
+    c.fade(p, x + w - THICK, y, false, bright);
     c.text(p, false, title, x + 5.0, y + 20.0, Align::Left, bright);
     // A value too long for the room beside the title goes on in lines under it, as on the
     // Pip-Boy's cards (#2537).
     let pitch = c.kit.body.font.size;
     for (i, l) in crate::pipboy::frame::card_value_lines(&c.kit.body.font, title, w, value).iter().enumerate() {
         c.text(p, false, l, x + w - 10.0, y + 20.0 + pitch * i as f32, Align::Right, bright);
+    }
+}
+
+/// [`card`] while the letters are sharp: its top line and right side one drawing, the corner
+/// joined, the side [`STUB`] long and square ([`card_corner`]); the title and the value's
+/// lines as [`sharp_card_words`] fits them, the lines as far apart as the letters are drawn.
+fn sharp_card(p: &mut ChildSpawnerCommands, c: &mut Ctx, x: f32, y: f32, w: f32, title: &str, value: &str) {
+    let bright = amber(255.0);
+    c.vector(p, &card_corner(w), x, y, bright);
+    let (title, lines) = sharp_card_words(&c.kit.body.font, title, w, value, c.kit.text_size);
+    c.text(p, false, &title, x + CARD_TEXT_X, y + 20.0, Align::Left, bright);
+    let pitch = c.kit.body.font.size * c.kit.text_size;
+    for (i, l) in lines.iter().enumerate() {
+        c.text(p, false, l, x + w - CARD_VALUE_IN, y + 20.0 + pitch * i as f32, Align::Right, bright);
     }
 }
 
@@ -977,6 +1088,21 @@ fn quantity_frame() -> Drawing {
         .vline_left(Q_W, foot - Q_FADE, foot)
 }
 
+/// A tick's block in the tick's picture: its first 6 of 8 texels across, the rest the gap
+/// [observed: `hud_tick_mark.dds`, as the HUD's bars draw it (`crate::hud`'s `TICK_BLOCK`)].
+const Q_TICK_BLOCK: f32 = 6.0;
+
+/// The meter's first `count` ticks in vector (Sharp), from the meter's top left: the kit's
+/// blocks (`crate::vector_menu::Drawing::block`), each [`Q_TICK_BLOCK`] wide and the meter's
+/// height, [`Q_TICK`] apart as the picture's, the last cut at the meter's end, square and with
+/// the letters' dark glow like the menus' other lines [design: owner 2026-11-27, "make the lines
+/// end sharply instead of the gradual opacity change", "same dark glow behind all elements"; the
+/// owner's test of 2026-11-30 showed the game's tick pictures under the sharp letters].
+fn quantity_ticks_drawing(count: usize) -> Drawing {
+    let (w, h) = (Q_METER.width(), Q_METER.height());
+    (0..count).map(|i| i as f32 * Q_TICK).filter(|&x| x < w).fold(Drawing::new(w, h), |d, x| d.block(x, 0.0, (x + Q_TICK_BLOCK).min(w), h))
+}
+
 /// How many ticks of the meter show for a part of the stack (a tick partly in shows,
 /// cut).
 pub fn quantity_ticks(part: f32) -> usize {
@@ -1046,6 +1172,12 @@ pub(super) fn spawn_quantity_reusing(root:&mut ChildSpawnerCommands,q:&Quantity,
             // The meter: its ground, the ticks as far as the amount, and over them what
             // takes the pointer.
             let (mx, my, mw, mh) = (Q_METER.min.x, Q_METER.min.y, Q_METER.width(), Q_METER.height());
+            // Sharp: the ground a plain fill and the ticks the kit's blocks with the letters'
+            // dark glow ([`quantity_ticks_drawing`]), not the game's pictures.
+            if sharp {
+                p.spawn((at(mx, my, mw, mh), BackgroundColor(bright.with_alpha(0.25)), Pickable::IGNORE));
+                c.vector(p, &quantity_ticks_drawing(quantity_ticks(q.part())), mx, my, bright);
+            } else {
             c.line(p, mx, my, mw, mh, bright.with_alpha(0.25));
             let tick = c.kit.tick.clone();
             for i in 0..quantity_ticks(q.part()) {
@@ -1055,6 +1187,7 @@ pub(super) fn spawn_quantity_reusing(root:&mut ChildSpawnerCommands,q:&Quantity,
                     Some(image) => p.spawn((at(x, my, w, mh), ImageNode { rect: Some(Rect::new(0.0, 0.0, w, 20.0)), color: bright, ..ImageNode::new(image.clone()) })),
                     None => p.spawn((at(x, my, (w - 3.0).max(1.0), mh), BackgroundColor(bright))),
                 };
+            }
             }
             let node=at(mx,my-6.0,mw,mh+12.0);
             let mut paint=paint;
@@ -1131,21 +1264,147 @@ mod tests {
         Face { font, image: None, vector: None }
     }
 
+    /// Owner's test of 2026-11-30, "make the equipped item squares smaller": about two thirds of
+    /// the three-quarter mark, a whole number of pixels square at every view, its left edge
+    /// where it was, its middle on the capitals' middle.
     #[test]
     fn the_mark_is_smaller_and_on_the_capitals_middle() {
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
         // The game's font 2: H's picture 24 over the line and 26 high (2 of glow over its 22
         // of ink); a sharp face's table: H as high as its capitals, 22.
-        for face in [face_with_h(24.0, 26.0), face_with_h(22.0, 22.0)] {
-            let [x, y, w, h] = mark_box(&face, 35.0, 1.0);
-            assert_eq!((w, h), (MARK * 0.75, MARK * 0.75));
-            // Across: in the middle of the file's square.
-            assert_eq!(x + w / 2.0, MARK_AT + MARK / 2.0);
-            // Down: its middle on the capitals' middle, 11 over the line.
-            assert_eq!(y + h / 2.0, 35.0 - 11.0);
+        for px in [1.125, 2.25, 0.75, 0.5625, 1.0] {
+            for face in [face_with_h(24.0, 26.0), face_with_h(22.0, 22.0)] {
+                let [x, y, w, h] = mark_box(&face, 35.0, 1.0, px);
+                assert_eq!(w, h, "square");
+                assert!(near(w * px, (w * px).round()), "{px}: {w} units is whole pixels");
+                assert!((w - MARK_DRAWN * 2.0 / 3.0).abs() <= 0.5 / px + 1e-3, "{px}: {w}");
+                // Across: its left edge where the three-quarter mark's was.
+                assert_eq!(x, MARK_AT + (MARK - MARK_DRAWN) / 2.0);
+                // Down: its middle on the capitals' middle, 11 over the line.
+                assert!(near(y + h / 2.0, 35.0 - 11.0), "{px}: {y} {h}");
+            }
         }
+        // At 4K with the menus at 50% (1.125 pixels a unit): 14 pixels, the three-quarter mark
+        // 21.
+        assert!(near(mark_box(&face_with_h(22.0, 22.0), 35.0, 1.0, 1.125)[2] * 1.125, 14.0));
+        assert_eq!((MARK_DRAWN * 1.125).round(), 21.0);
         // Larger letters (the readability size) move it with their middle.
-        let [_, y, _, h] = mark_box(&face_with_h(22.0, 22.0), 52.5, 1.5);
-        assert_eq!(y + h / 2.0, 52.5 - 16.5);
+        let [_, y, _, h] = mark_box(&face_with_h(22.0, 22.0), 52.5, 1.5, 1.125);
+        assert!(near(y + h / 2.0, 52.5 - 16.5));
+    }
+
+    /// The sharp face of the menus' body text at `em` (`crate::vector_font::face`).
+    fn sharp_body(em: f32) -> Option<Face> {
+        let m = crate::vector_font::metrics()?;
+        Some(crate::vector_font::face(m, Handle::default(), em, crate::vector_font::REGULAR, 31.0))
+    }
+
+    /// Owner's test of 2026-11-30, "condition does not fit transfer menu": with the sharp
+    /// letters the condition meter starts 10 after its title's ink and ends where the file ends
+    /// it; where that leaves less than 40, it takes a row of its own under the title.
+    #[test]
+    fn the_sharp_condition_meter_stands_after_its_title() {
+        let condition = crate::pipboy::labels::built_in_label("sInventoryCondition");
+        let card_w = TILE.x;
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+        let mut seen = (false, false);
+        for em in [20.0, 25.0, 31.0] {
+            let Some(face) = sharp_body(em) else { return };
+            for scale in [0.5, 1.0, 1.25, 1.5, 2.0] {
+                let (title, _) = sharp_card_words(&face.font, condition, card_w, "", scale);
+                let m = sharp_meter(&face, &title, card_w, scale);
+                let (l, r) = crate::chargen::draw::ink_span(&face, &first_line(&face.font, &title));
+                // Its right end where the file's (62 in, 72 short of the card) ends.
+                assert!(near(m.left + m.width, 62.0 + card_w - 72.0), "{em} {scale}: {m:?}");
+                if m.own_row {
+                    seen.1 = true;
+                    // Under the title, from its ink, as far down its row as on the title's.
+                    assert!(near(m.left, CARD_TEXT_X + l * scale) && near(m.top, TILE.y + 15.0), "{em} {scale}: {m:?}");
+                    assert!(card_w - METER_RIGHT - (CARD_TEXT_X + r * scale + METER_GAP) < METER_LEAST, "{em} {scale}");
+                } else {
+                    seen.0 = true;
+                    // On the title's line, 10 after its ink, at least 40 long.
+                    assert!(near(m.left, CARD_TEXT_X + r * scale + METER_GAP) && near(m.top, 15.0), "{em} {scale}: {m:?}");
+                    assert!(m.width >= METER_LEAST, "{em} {scale}: {m:?}");
+                }
+            }
+            let (title, _) = sharp_card_words(&face.font, condition, card_w, "", 1.0);
+            assert_eq!(title, condition, "{em}: the title whole");
+        }
+        assert_eq!(seen, (true, true), "both places tried");
+        // The menus' body font (monofonto_large, its capitals 24 over the line [observed:
+        // docs/spec-notes/fonts.md]) is sharp at em 25 (`crate::vector_font::sharp_size`): at the
+        // letters' own size "Condition" is 94.8 wide and the meter runs from 109.8 to the file's
+        // end, 56.9 long, on its line; the file's 62 stood after "Condi".
+        let Some(face) = sharp_body(25.0) else { return };
+        let m = sharp_meter(&face, condition, card_w, 1.0);
+        assert!(!m.own_row && (m.left - 109.76).abs() < 0.05 && (m.width - 56.90).abs() < 0.05, "{m:?}");
+        assert!((face.font.width("Condi") + CARD_TEXT_X - 62.0).abs() < 0.1);
+        // At the readability sizes from 1.25 it takes its own row.
+        assert!(sharp_meter(&face, condition, card_w, 1.25).own_row);
+    }
+
+    /// The other cards with the sharp letters: no title runs into its value or out of its card,
+    /// at the letters' own size and the readability sizes; at their own size the usual cards
+    /// stand as upstream's measures put them.
+    #[test]
+    fn the_sharp_cards_words_fit_their_cards() {
+        use crate::pipboy::labels::built_in_label;
+        let Some(face) = sharp_body(25.0) else { return };
+        let f = &face.font;
+        let one = TILE.x;
+        let cards = [
+            (built_in_label("sInventoryDamagePerSecond"), one, "37"),
+            (built_in_label("sInventoryDamage"), one, "16"),
+            (built_in_label("sInventoryStrReq"), one, "10"),
+            (built_in_label("sInventoryValue"), one, "12345"),
+            ("Weight", one, "1.50"),
+            ("Electron Charge Pack, Overcharged (1000/1000)", 2.0 * one + 10.0, ""),
+            ("9mm (13/32)", 2.0 * one + 10.0, ""),
+            (built_in_label("sInventoryEffects"), 3.0 * one + 20.0, "HP +5, Rads -3, FOD +41, STR -1, Damage resist +10, Weapon wear x0.50"),
+        ];
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            for (title, w, value) in cards {
+                let (t, lines) = sharp_card_words(f, title, w, value, scale);
+                // The title within the card, its end a line's width clear of the value's first
+                // line (less the comma a broken line ends with).
+                let title_end = CARD_TEXT_X + f.width(&t) * scale;
+                assert!(title_end <= w - CARD_VALUE_IN + 1e-3, "{scale} {title}: {t}");
+                if let Some(first) = lines.first() {
+                    let value_start = w - CARD_VALUE_IN - f.width(first) * scale;
+                    assert!(value_start - title_end >= LINE - f.width(",") * scale - 1e-3, "{scale} {title}: {t} / {first}");
+                }
+                // A title left whole: the value's lines as upstream's at the letters' own size.
+                if scale == 1.0 && t == title {
+                    assert_eq!(lines, crate::pipboy::frame::card_value_lines(f, title, w, value), "{title}: as upstream's");
+                }
+            }
+        }
+        // At the letters' own size the usual cards keep their titles whole: "Strength Req."
+        // beside a 10 too (133.4 + 3.6 + 24.7 of the 161.7 between the title's start and the
+        // value's end).
+        for (title, w, value) in cards.iter().take(5).chain(cards.iter().skip(6)) {
+            assert_eq!(sharp_card_words(f, title, *w, value, 1.0).0, *title);
+        }
+        // The long ammunition name is cut in its card.
+        let (cut, _) = sharp_card_words(f, cards[5].0, cards[5].1, "", 1.0);
+        assert!(cut.ends_with("...") && cut.len() < cards[5].0.len(), "{cut}");
+    }
+
+    /// The prompt's meter with the sharp letters: its ticks the kit's blocks, as many and as far
+    /// apart as the picture's, within the meter.
+    #[test]
+    fn the_sharp_quantity_ticks_are_blocks_in_the_meter() {
+        assert!(quantity_ticks_drawing(0).parts.is_empty());
+        let full = quantity_ticks(1.0);
+        let r = rects(&quantity_ticks_drawing(full));
+        assert_eq!(r.len(), full);
+        for (i, q) in r.iter().enumerate() {
+            assert_eq!(q[0], i as f32 * Q_TICK, "{i}");
+            assert_eq!((q[1], q[3]), (0.0, Q_METER.height()));
+            assert!(q[2] - q[0] <= Q_TICK_BLOCK && q[2] <= Q_METER.width(), "{q:?}");
+        }
+        assert_eq!(rects(&quantity_ticks_drawing(quantity_ticks(0.5))).len(), 25);
     }
 
     /// Owner's test of 2026-11-30: with the sharp letters a heading's arrows and title stand

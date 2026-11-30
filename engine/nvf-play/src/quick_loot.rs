@@ -322,8 +322,8 @@ pub struct Fonts {
     pub title: Face,
     pub head: Face,
     pub small: Face,
-    /// The name and its place ("1/4") in the rows' face (small) instead of the title's and the
-    /// heads' ([`Fonts::with_name_as_rows`]).
+    /// The name and its place ("1/4") at the rows' size, bold in the sharp font (the heads'
+    /// face), instead of the title's and the heads' ([`Fonts::with_name_as_rows`]).
     pub name_as_rows: bool,
 }
 
@@ -342,12 +342,14 @@ impl Fonts {
         Fonts { head: face(m, font, SMALL_EM, BOLD, f.small.font.size), entry: s.entry, title: s.title, small: s.small, name_as_rows: false }
     }
 
-    /// The faces as the list is drawn while the Menu Font row says Sharp: the name in the rows'
-    /// face, at their size and in their weight, not the title's larger bold one, and its place
-    /// ("1/4") with it; its line stays every line's height ([`LINE`]), the words' capitals
-    /// centred in it as a row's [design: owner's test of 2026-11-30, "Make the NPC name in quick
-    /// loot the same size as the rest of the text."]. The game's font, and the sharp letters a
-    /// language draws under Original, keep upstream's faces.
+    /// The faces as the list is drawn while the Menu Font row says Sharp: the name at the rows'
+    /// size, not the title's larger one, and bold, in the heads' face (the rows' em and lines in
+    /// the sharp font's bold, [`Fonts::sharp`]; the game's font 3 as the rows' where the letters
+    /// are the game's), and its place ("1/4") with it; its line stays every line's height
+    /// ([`LINE`]), the words' capitals centred in it as a row's [design: owner's test of
+    /// 2026-11-30, "Make the NPC name in quick loot the same size as the rest of the text.";
+    /// the second test of that day, "make the npc title bold in quick loot menu"]. The game's
+    /// font, and the sharp letters a language draws under Original, keep upstream's faces.
     pub fn with_name_as_rows(self) -> Fonts {
         Fonts { name_as_rows: true, ..self }
     }
@@ -534,9 +536,9 @@ pub fn layout_on(spec: &Spec, fonts: &Fonts, max_w: f32, px: f32) -> Laid {
     // The box is at least as wide as the keys' line with the words' room on both sides [design,
     // #2933: step 2 and third look].
     let prompts_w = spec.prompts.iter().map(|p| width(Which::Small, p)).sum::<f32>() + PROMPT_SPACE * spec.prompts.len().saturating_sub(1) as f32;
-    // The name's face and its place's: the title's and the heads'; Sharp: the rows'
-    // ([`Fonts::with_name_as_rows`]).
-    let (name_in, place_in) = if fonts.name_as_rows { (Which::Small, Which::Small) } else { (Which::Title, Which::Head) };
+    // The name's face and its place's: the title's and the heads'; Sharp: both the heads', the
+    // rows' size in bold ([`Fonts::with_name_as_rows`]).
+    let (name_in, place_in) = if fonts.name_as_rows { (Which::Head, Which::Head) } else { (Which::Title, Which::Head) };
     let position_w = width(place_in, &spec.position);
     let title_w = width(name_in, &spec.title);
     let others = col_w.iter().map(|w| GAP + w).sum::<f32>() + if count_w > 0.0 { GAP + count_w } else { 0.0 };
@@ -1351,19 +1353,26 @@ mod tests {
         }
     }
 
-    /// Owner's test of 2026-11-30: while the row says Sharp the name and its place are in the
-    /// rows' face, their size and weight, centred in a line of every line's height as a row's
-    /// words are; nothing overlaps.
+    /// Owner's tests of 2026-11-30: while the row says Sharp the name and its place are at the
+    /// rows' size and bold (the heads' face: the rows' em and lines, the sharp font's bold),
+    /// centred in a line of every line's height as a row's words are; nothing overlaps.
     #[test]
     fn the_sharp_name_is_in_the_rows_face() {
         for (font, fonts) in both_fonts() {
             let fonts = fonts.with_name_as_rows();
+            // The heads' face: the rows' size; in the sharp font the same em, bold.
+            assert_eq!(fonts.head.font.size, fonts.small.font.size, "{font}");
+            if let (Some(head), Some(small)) = (&fonts.head.vector, &fonts.small.vector) {
+                assert_eq!((head.em, head.weight, small.weight), (small.em, crate::vector_font::BOLD, crate::vector_font::REGULAR), "{font}");
+            }
             for c in [Columns::default(), ALL] {
                 let l = layout(&spec(c, rows()), &fonts, room());
                 assert_eq!(overlaps(&l, &fonts), Vec::<String>::new(), "{font}, {c:?}");
                 assert!(l.lines.iter().all(|r| (r.height() - LINE).abs() < 0.01), "{font}: every line {LINE} high");
                 let (title, place, row) = (find(&l, "Footlocker"), find(&l, "3/8"), find(&l, "10mm Pistol"));
-                assert_eq!((title.which, place.which, row.which), (Which::Small, Which::Small, Which::Small), "{font}");
+                assert_eq!((title.which, place.which, row.which), (Which::Head, Which::Head, Which::Small), "{font}");
+                // Measured in the face it is drawn in (the bold's advances).
+                assert!((title.width - ink_width(&fonts.head, "Footlocker")).abs() < 0.01, "{font}");
                 // As far under its line's top as a row's words under theirs.
                 let top = |base: f32| l.lines.iter().find(|r| base > r.min.y && base <= r.max.y).unwrap().min.y;
                 assert!((title.base - top(title.base) - (row.base - top(row.base))).abs() < 0.01, "{font}");

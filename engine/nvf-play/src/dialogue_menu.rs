@@ -630,13 +630,35 @@ pub(crate) fn load_kit(data: Option<&GameData>, images: &mut Assets<Image>, bc: 
     let marker = picture("interface\\shared\\scrollbar\\vert_marker.dds");
     Kit {
         body: crate::interface::screen_face(BODY_FONT, plain_font(34.0, 17.0), data, images, bc),
-        name: crate::interface::screen_face(NAME_FONT, plain_font(36.0, 16.0), data, images, bc),
+        // Bold while the letters are sharp; the game's font as it is ([`bold_name`]).
+        name: bold_name(crate::interface::screen_face(NAME_FONT, plain_font(36.0, 16.0), data, images, bc)),
         band,
         fade_down,
         fade_up,
         arrow_up,
         arrow_down,
         marker,
+    }
+}
+
+/// The speaker's name's face: font 7's as the screens draw it
+/// (`crate::interface::screen_face`); while the letters are sharp its bold
+/// (`crate::vector_font::BOLD`) at the same size, measured as bold, so the name is centred over
+/// the spoken line and starts on the box's left end by the bold letters' width and ink, its
+/// letters standing where the regular's do (`VectorFace::shift`); "[Tab] Goodbye", the line
+/// and the choices stay regular ([`Kit::body`]) [design: owner's test of 2026-11-30, "make the
+/// npc title bold when above subtitles/conversation box"]. The game's font (Menu Font
+/// Original) is returned as it is.
+fn bold_name(face: Face) -> Face {
+    match (&face.vector, crate::vector_font::metrics()) {
+        (Some(v), Some(m)) => {
+            let mut bold = crate::vector_font::face_with(m, v.font.clone(), v.em, crate::vector_font::BOLD, face.font.size, v.caps);
+            if let Some(b) = bold.vector.as_mut() {
+                b.shift = v.shift;
+            }
+            bold
+        }
+        _ => face,
     }
 }
 
@@ -1337,6 +1359,37 @@ mod tests {
         assert!((name.x + name.line.width / 2.0 - middle).abs() < 1e-3);
         assert!((l.text[0].x + l.text[0].line.width / 2.0 - middle).abs() < 1e-3);
         assert!((l.text[0].base - name.base - 2.0 * LINE).abs() < 1e-3);
+    }
+
+    /// Owner's test of 2026-11-30, "make the npc title bold when above subtitles/conversation
+    /// box": with the sharp letters the name's face is the bold of font 7's sharp face, as large,
+    /// its letters standing where the regular's do; it is measured bold, so the name stands
+    /// centred over the spoken line and on the box's left end by the bold width. The game's
+    /// font is left as it is.
+    #[test]
+    fn sharp_the_name_is_bold_and_placed_by_its_bold_width() {
+        let raster = Face { font: font(36.0), image: None, vector: None };
+        assert!(bold_name(raster.clone()).vector.is_none() && bold_name(raster).font.size == 36.0, "the game's font as it is");
+        let Some(m) = crate::vector_font::metrics() else { return };
+        let mut regular = crate::vector_font::face(m, Handle::default(), 30.0, crate::vector_font::REGULAR, 36.0);
+        regular.vector.as_mut().unwrap().shift = 4.5;
+        let bold = bold_name(regular.clone());
+        let (r, b) = (regular.vector.as_ref().unwrap(), bold.vector.as_ref().unwrap());
+        assert_eq!((b.weight, b.em, b.shift, b.caps, bold.font.size), (crate::vector_font::BOLD, r.em, r.shift, r.caps, regular.font.size));
+        let width = |f: &Face, s: &str| f.font.lines(s, None).remove(0).width;
+        let bold_table = crate::vector_font::metric_table(m, 30.0, 36.0, crate::vector_font::BOLD);
+        assert!((width(&bold, "Easy Pete") - bold_table.width("Easy Pete")).abs() < 1e-3, "measured bold");
+        assert_ne!(width(&bold, "Easy Pete"), width(&regular, "Easy Pete"));
+        let w = 960.0 * 16.0 / 9.0;
+        let line = MenuView { speaker: "Chet".into(), line: Some("I've got plenty of supplies for sale.".into()), choices: Vec::new(), goodbye: false };
+        let l = sharp_layout(&line, 0, 0, w, true, &font(34.0), &bold.font, &no_glyphs());
+        let name = l.name.unwrap();
+        assert!((name.line.width - width(&bold, "Chet")).abs() < 1e-3);
+        assert!((name.x + name.line.width / 2.0 - w / 2.0).abs() < 1e-3, "centred by the bold width");
+        let list = goodbye(&["What happened here?", "Goodbye."]);
+        let l = sharp_layout(&list, 0, 0, w, true, &font(34.0), &bold.font, &no_glyphs());
+        let (name, box_x) = (l.name.unwrap(), l.list.unwrap().bracket_x);
+        assert_eq!(name.x, box_x, "its letters' start on the box's left end");
     }
 
     /// The room between a choice's frame (its row less FRAME_SHORT at the foot) and the box's
