@@ -1020,9 +1020,13 @@ in `crates/fnv-ai/tests/carry.rs` ("process levels") and `cell_buffer.rs`.
     such as Oasis behind `WastelandDoorToOasis`, Freeside, or the Strip) hand over that
     child worldspace's persistent actors to the AI (`Core::take_cells`), and the child
     worldspace counts as buffered at Mid-Low while a door into it is in a currently
-    loaded cell (exterior or interior, `CellBuffer::note_doors`), so an actor like TTW's
-    Birch in Oasis can walk out through the gate
-    to greet the player. Root worldspaces (`parent == None`, such as `WastelandNV` or
+    loaded cell (exterior or interior, `CellBuffer::note_doors`). The corresponding
+    original-game crossing and generalized handover rule are [hypothesis]. The
+    [Birch observer check](../handoff/observer-checks/3052-birch-oasis-gate.md)
+    [observed] Birch already at the exterior greeting marker on his greeting package
+    in Low process while the player was indoors, and at High process when the player
+    reached the gate. The sampled interval began after Birch reached the marker.
+    Root worldspaces (`parent == None`, such as `WastelandNV` or
     `Wasteland`) are excluded in both places so exit doors from child worldspaces never
     dump the entire wasteland's persistent cell into AI or pin the whole wasteland
     buffered against `EXTERIOR_CELLS`.
@@ -1037,7 +1041,8 @@ in `crates/fnv-ai/tests/carry.rs` ("process levels") and `cell_buffer.rs`.
     On a load-door or fast-travel `Trip`,
     such a never-loaded actor whose active package targets a newly loaded cell is also
     eligible for `Core::arrive` (and Low-level `Ai::low_update` / `Ai::pass_time` evaluate
-    the initial package when `current_package` is still `None`).
+    the initial package when `current_package` is still `None`). The corresponding
+    original-game behavior for Shorty's never-loaded interior is [hypothesis].
   - Still not done: persistent actors in never-loaded cells whose packages do not target
     any loaded cell (and are not behind a door from the loaded cells) are still left out
     until their cell or a target cell loads (or a script moves them with `MoveTo`).
