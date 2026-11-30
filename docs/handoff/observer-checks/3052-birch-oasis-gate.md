@@ -16,7 +16,7 @@ PR #4286 proposes giving persistent actors in child worldspaces behind load door
 
 [observed] Run the [Birch Oasis gate capture job](../../../tools/capture/jobs/birch_oasis_gate.steps.json) with the original FNV 1.4.0.525 executable and a staged profile using the installed TTW data supplied alongside the 3.4 installer, xNVSE 6.4.9, JIP LN NVSE 57.30, JohnnyGuitar 5.28, TTW NVSE 333 and NVForeverCapture 12. Start a fresh character with `coc GSProspectorSaloonInterior`, sample Birch from the saloon, and move only the player to the Capital Wasteland side of the Oasis gate. Dismiss the message box and wait about 4.68 game hours at TimeScale 600 with the player outside Oasis.
 
-Birch (`0602A2C5`) was already at the exterior greeting marker on package `0602A2CF` in the first sample, at Low processing (`process=3`) while the player was indoors. When the player reached the gate, Birch was in exterior cell `060012C1` in worldspace `0607EA1F`, on the same package and at High processing (`process=0`). He stayed High through the last sample. The probe printed:
+While the player was indoors, Birch (`0602A2C5`) was in Low processing (`process=3`) on greeting package `0602A2CF`. The first sample reported worldspace `0607EA1F`, no cell (`cell=00000000`), and coordinates consistent with the area near the Oasis gate. When the player reached the gate, Birch was in the loaded exterior cell `060012C1`, on the same package and at High processing (`process=0`). He stayed High through the last sample. The `player_marker_distance` field measures the player's distance to the marker. The probe printed:
 
 ```text
 T108_BIRCH|indoors_pre_gate|hour=12.0454|day=5.5019|birch=0602A2C5|cell=00000000|world=0607EA1F|package=0602A2CF|process=3|xyz=-10630.2,117876.7,17990.9|player_cell=00106185|player_world=00000000|player_in_oasis=0|player_marker_distance=340282346638528859811704183484516925440.0|menu=0
@@ -24,4 +24,4 @@ T108_BIRCH|outside_before|hour=12.0460|day=5.5019|birch=0602A2C5|cell=060012C1|w
 T108_BIRCH|outside_after|hour=16.7256|day=5.6969|birch=0602A2C5|cell=060012C1|world=0607EA1F|package=0602A2CF|process=0|xyz=-10630.2,117876.7,17987.6|player_cell=060012C1|player_world=0607EA1F|player_in_oasis=0|player_marker_distance=824.4|menu=0
 ```
 
-The first sample already shows the arrival state. The time and mechanism of Birch's departure from Oasis, the generalized handover rule, and Shorty's never-loaded interior case remain [hypothesis].
+Birch's exact arrival at the marker was outside the measurement. The time and mechanism of his departure from Oasis, the generalized handover rule, and Shorty's never-loaded interior case remain [hypothesis].

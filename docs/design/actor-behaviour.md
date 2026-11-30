@@ -1023,9 +1023,10 @@ in `crates/fnv-ai/tests/carry.rs` ("process levels") and `cell_buffer.rs`.
     loaded cell (exterior or interior, `CellBuffer::note_doors`). The corresponding
     original-game crossing and generalized handover rule are [hypothesis]. The
     [Birch observer check](../handoff/observer-checks/3052-birch-oasis-gate.md)
-    [observed] Birch already at the exterior greeting marker on his greeting package
-    in Low process while the player was indoors, and at High process when the player
-    reached the gate. The sampled interval began after Birch reached the marker.
+    [observed] on 2026-11-30 that Birch was on his greeting package in Low process
+    while the player was indoors, with gate-area coordinates and no reported cell.
+    He was in the loaded exterior cell at High process when the player reached the gate.
+    The probe measured player-to-marker distance. Birch's exact marker arrival is open.
     Root worldspaces (`parent == None`, such as `WastelandNV` or
     `Wasteland`) are excluded in both places so exit doors from child worldspaces never
     dump the entire wasteland's persistent cell into AI or pin the whole wasteland
@@ -1035,9 +1036,18 @@ in `crates/fnv-ai/tests/carry.rs` ("process levels") and `cell_buffer.rs`.
     `GermPoliceHQ02`) without `No Low Level Processing` are indexed by their packages'
     static target cells (`Core::take_persistent_targeting`). Script packages, runtime
     package edits and linked-reference changes update the index, including targets
-    already loaded. A newly handed-off actor outside the loaded area enters low
+    already loaded. A `NearReference` marker moved by script can leave its old cell in
+    the index until a package or link change refreshes the actor. The move alone does
+    not invalidate the entry. A newly handed-off actor outside the loaded area enters low
     process before its first update. Its reference ID phases the first update
     across 18 seconds, then the process level's usual interval applies [design].
+    This gives far actors an 18-second first interval before their ordinary 120-second
+    interval. TTW Strip-gate tail frame-time effects still need a matched rerun.
+    `first_low` clears after the first update or promotion to High. An actor removed
+    before either can leave a stale entry.
+    In both drive paths, navmesh switches apply before hour-jump processing and arrival,
+    so those paths see the switched navigation graph. That ordering affects all arrivals
+    and still needs a load-door control with a script-switched navmesh.
     On a load-door or fast-travel `Trip`,
     such a never-loaded actor whose active package targets a newly loaded cell is also
     eligible for `Core::arrive` (and Low-level `Ai::low_update` / `Ai::pass_time` evaluate
