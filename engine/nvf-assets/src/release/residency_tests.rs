@@ -18,21 +18,31 @@ fn byte_pressure_uses_age_then_size_and_excludes_live_entries() {
     ];
     let since = |key: &&str| Some(if *key == "old" { 0.0 } else { 1.0 });
     assert_eq!(
-        idle.sweep_bytes(2.0, entries, keep, 10, since),
+        idle.sweep_bytes(2.0, entries, keep, (10, 0.0), since),
         (vec!["old"], 4)
     );
     let higher = entries.into_iter().filter(|(key, _, _)| *key != "old");
     assert_eq!(
-        idle.sweep_bytes(3.0, higher, keep, 2, since),
+        idle.sweep_bytes(3.0, higher, keep, (2, 0.0), since),
         (vec!["same-age large"], 8)
     );
     let critical = entries
         .into_iter()
         .filter(|(key, _, _)| matches!(*key, "active scope" | "same-age small"));
     assert_eq!(
-        idle.sweep_bytes(4.0, critical, keep, 0, since),
+        idle.sweep_bytes(4.0, critical, keep, (0, 0.0), since),
         (vec!["same-age small"], 2)
     );
+}
+
+#[test]
+fn cold_images_observe_grace_even_with_an_old_hint_and_a_zero_byte_ceiling() {
+    let mut idle = Unused::default();
+    let keep = KeepLimits { secs: 30.0, max: 128 };
+    let entries = [("recent", false, 8), ("live", true, 64)];
+    assert!(idle.sweep_bytes(30.0, entries, keep, (0, 15.0), |_| Some(0.0)).0.is_empty());
+    assert!(idle.sweep_bytes(44.0, entries, keep, (0, 15.0), |_| None).0.is_empty());
+    assert_eq!(idle.sweep_bytes(45.0, entries, keep, (0, 15.0), |_| None), (vec!["recent"], 8));
 }
 
 fn get_image(app: &mut App, name: &str, srgb: bool, data: &crate::GameData) -> Handle<Image> {
@@ -74,8 +84,8 @@ fn cell_transition_releases_cold_geometry_and_images_then_demand_reloads() {
     .init_resource::<ModelCache>()
     .init_resource::<TextureCache>()
     .insert_resource(KeepLimits {
-        secs: 300.0,
-        max: 2,
+        secs: 30.0,
+        max: 128,
     })
     .init_resource::<ResidencyLimits>();
     let files = OwnedData::new();
@@ -131,6 +141,10 @@ fn cell_transition_releases_cold_geometry_and_images_then_demand_reloads() {
         .space_epoch = 1;
     update_after(&mut app, 0);
     assert!(app.world().resource::<ModelCache>().billboard(2).is_some());
+    assert!(app.world().resource::<ModelCache>().billboard(1).is_some());
+    update_after(&mut app, 26);
+    assert!(app.world().resource::<ModelCache>().billboard(1).is_some());
+    update_after(&mut app, 2);
     assert!(app.world().resource::<ModelCache>().billboard(1).is_none());
     assert_eq!(
         app.world().resource::<ModelCache>().billboard(3),
@@ -205,5 +219,5 @@ fn oversized_read_ahead_declines_without_poisoning_a_demand_load() {
     );
     cache.release_with_images(&mut idle, &hints, Some(&images), 1.0, KeepLimits::default());
     assert!(!cache.has_or_ahead(path));
-    assert!(cache.read_ahead_full());
+    assert!(!cache.offer(path.into(), files.data.read(path).unwrap(), 1.0));
 }

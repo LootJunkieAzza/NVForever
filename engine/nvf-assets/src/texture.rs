@@ -191,20 +191,30 @@ pub(crate) fn worker_texture_key(
     if let Some(found) = cached.get(&key) {
         return Some(found.clone());
     }
-    let usage = key.1;
-    workers.load_once(key, images, |key_path| {
-        let (path, cube) = split_cube(key_path);
-        let bytes = data.read(path).ok_or_else(|| "not in any archive".to_string())?;
-        let mut decoded = decode(&bytes, cube, usage, bc_supported)?;
-        decoded.image.texture_descriptor.label = Some(folder_label(path));
-        crate::authored::srgb_warning(&workers.authored, path, usage, decoded.srgb_code);
-        let size = decoded.image.texture_descriptor.size;
-        crate::authored::note_source(&workers.authored, path, decoded.source, (size.width, size.height));
-        Ok(decoded)
-    })
+    workers.load_texture_file(key, images, bc_supported, |path| data.read(path))
 }
 
 impl WorkerTextures {
+    pub(crate) fn load_texture_file(
+        &self,
+        key: (String, TextureUsage),
+        images: &AssetHandleProvider,
+        bc_supported: bool,
+        read: impl FnOnce(&str) -> Option<Vec<u8>>,
+    ) -> Option<(Handle<Image>, TextureFormat, bool)> {
+        let usage = key.1;
+        self.load_once(key, images, |key_path| {
+            let (path, cube) = split_cube(key_path);
+            let bytes = read(path).ok_or_else(|| "not in any archive".to_string())?;
+            let mut decoded = decode(&bytes, cube, usage, bc_supported)?;
+            decoded.image.texture_descriptor.label = Some(folder_label(path));
+            crate::authored::srgb_warning(&self.authored, path, usage, decoded.srgb_code);
+            let size = decoded.image.texture_descriptor.size;
+            crate::authored::note_source(&self.authored, path, decoded.source, (size.width, size.height));
+            Ok(decoded)
+        })
+    }
+
     fn load_gate(&self, key: &(String, TextureUsage)) -> Arc<Mutex<()>> {
         let mut loading = self.loading.lock().expect("worker texture gates");
         if let Some(gate) = loading.get(key).and_then(Weak::upgrade) {
@@ -714,11 +724,10 @@ impl TextureCache {
         self.trim_read_ahead(now, policy.read_ahead_bytes);
         // Pending uploads must publish their reserved handles. A worker that lost the
         // canonical-key race may still have a live material sampling its distinct handle.
-        let worker_keep = match policy.attachment_idle_frames {
-            _ if policy.cold_image_bytes == 0 => 0.0,
-            0 => 1.0,
-            1 => WORKER_KEEP_SECS / 4.0,
-            _ => WORKER_KEEP_SECS,
+        let worker_keep = if policy.cold_image_bytes == u64::MAX {
+            WORKER_KEEP_SECS
+        } else {
+            policy.cold_image_min_secs.min(WORKER_KEEP_SECS)
         };
         self.workers.entries.lock().expect("worker textures").retain(|key, w| {
             w.stored_at.is_none_or(|t| now - t < worker_keep)
@@ -742,7 +751,7 @@ impl TextureCache {
                 tracked_bytes = tracked_bytes.saturating_add(bytes);
                 (key, used, bytes)
             });
-            idle.sweep_bytes(now, sized, keep, policy.cold_image_bytes, since)
+            idle.sweep_bytes(now, sized, keep, (policy.cold_image_bytes, policy.cold_image_min_secs), since)
         } else {
             let keys = idle.sweep_timed(now, entries, keep.secs, keep.max, since);
             (keys.into_iter().map(|(key, _)| key).collect(), 0)
@@ -804,8 +813,7 @@ impl TextureCache {
     }
 
     /// The bytes of the texture file at `path` (resolved: [`resolved_path`]), read ahead on
-    /// a worker thread, for the first load of it. Returns false when over the staging
-    /// allowance, so callers can perform demand loading instead of waiting.
+    /// a worker thread, for the first load of it. Returns false when over the staging allowance.
     pub fn offer(&mut self, path: String, bytes: Vec<u8>, now: f64) -> bool {
         if TEXTURE_USAGES.iter().any(|&usage| self.map.contains_key(&(path.clone(), usage)) || self.clamped.contains_key(&(path.clone(), usage))) {
             return true;
@@ -820,8 +828,11 @@ impl TextureCache {
         true
     }
 
-    pub(crate) fn read_ahead_full(&self) -> bool {
-        self.ahead_bytes >= self.residency.unwrap_or_default().read_ahead_bytes
+    /// The exact role is available to the material loader without synchronous I/O.
+    pub(crate) fn demand_ready(&self, key: &(String, TextureUsage)) -> bool {
+        self.map.contains_key(key)
+            || self.workers.entries.lock().expect("worker textures").contains_key(key)
+            || self.workers.failed.lock().expect("worker textures").contains_key(key)
     }
 
     fn trim_read_ahead(&mut self, now: f64, cap: u64) {
@@ -845,7 +856,7 @@ impl TextureCache {
         }
     }
 
-    fn take_read_ahead(&mut self, path: &str) -> Option<Vec<u8>> {
+    pub(crate) fn take_read_ahead(&mut self, path: &str) -> Option<Vec<u8>> {
         let (bytes, _) = self.ahead.remove(path)?;
         self.ahead_bytes -= bytes.len() as u64;
         Some(bytes)

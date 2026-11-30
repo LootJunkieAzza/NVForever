@@ -22,7 +22,7 @@ fn critical_gpu_cell_revisit_reuses_cpu_geometry_and_reloads_evicted_images() {
     .init_resource::<Time<Real>>()
     .init_resource::<ModelCache>()
     .init_resource::<TextureCache>()
-    .insert_resource(KeepLimits { secs: 0.0, max: 0 })
+    .insert_resource(KeepLimits { secs: 30.0, max: 128 })
     .insert_resource(ResidencyLimits {
         cold_image_bytes: 0,
         cpu_models: Some(KeepLimits::default()),
@@ -92,7 +92,11 @@ fn critical_gpu_cell_revisit_reuses_cpu_geometry_and_reloads_evicted_images() {
     app.world_mut()
         .resource_mut::<ResidencyLimits>()
         .space_epoch = 1;
-    for _ in 0..4 {
+    for _ in 0..14 {
+        sweep(&mut app);
+    }
+    assert!(app.world().resource::<Assets<Mesh>>().get(old_mesh).is_some());
+    for _ in 0..5 {
         sweep(&mut app);
     }
     let world = app.world();
@@ -115,7 +119,7 @@ fn critical_gpu_cell_revisit_reuses_cpu_geometry_and_reloads_evicted_images() {
     let started = Instant::now();
     let restored = loop {
         let mut models = state.get_mut(app.world_mut()).expect("model stores exist");
-        models.take_fetched(10.0, None);
+        models.take_fetched(40.0, None);
         if let Some(result) = models.model_with_cpu_ready(PATH) {
             break result.expect("revisit must reuse the template without reading the absent NIF");
         }
@@ -148,14 +152,18 @@ fn critical_gpu_cell_revisit_reuses_cpu_geometry_and_reloads_evicted_images() {
     assert!(app.world().resource::<ModelCache>().failures.is_empty());
     assert!(app.world().resource::<ModelCache>().cpu_models.is_empty());
 
-    // Real RAM pressure can still clear both layers after the last request and
-    // render owner have gone.
+    // Critical RAM pressure clears CPU templates without cutting the GPU grace.
     drop(restored);
     app.world_mut().resource_mut::<ResidencyLimits>().cpu_models =
         Some(KeepLimits { secs: 0.0, max: 0 });
     sweep(&mut app);
-    sweep(&mut app);
-    assert!(app.world().resource::<ModelCache>().is_empty());
+    assert!(!app.world().resource::<ModelCache>().is_empty());
+    for _ in 0..18 {
+        sweep(&mut app);
+    }
+    let cache = app.world().resource::<ModelCache>();
+    assert!(cache.is_empty());
+    assert!(cache.cpu_models.is_empty());
 }
 
 fn sweep(app: &mut App) {

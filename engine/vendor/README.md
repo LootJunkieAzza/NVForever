@@ -1035,7 +1035,8 @@ Deck with Light glow on) until the owner decides where the format applies.
 [design] `src/texture/texture_cache.rs::trim_idle` lets the game's memory budget shorten
 the render-target pool's idle grace in the Render cleanup schedule, before the normal
 pool update clears the frame's ownership markers. It drops pool references and reports
-their estimated bytes. Texture storage requested by a view that frame stays in the pool.
+their estimated bytes. The grace is at least two frames, including for alternate-frame views.
+Trace logs report the pool's estimated resident, allocated and retired bytes.
 
 [documented: `src/render_resource/pipeline_cache.rs::create_pipeline_task`, #2317]
 `RENDER_DEVICE_API_GATE` gates pipeline creation on task threads (and synchronous creation).

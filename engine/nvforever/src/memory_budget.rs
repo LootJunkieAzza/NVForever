@@ -83,6 +83,7 @@
 //! free part shrinks by what was taken off).
 
 use bevy::prelude::*;
+use bevy::window::PrimaryWindow;
 use bevy::render::renderer::{RenderAdapterInfo, RenderDevice};
 use nvf_assets::{KeepLimits, release::ResidencyLimits};
 
@@ -120,7 +121,7 @@ pub const TELL_TEXT: &str = "Graphics memory is almost full. If the game stutter
 /// The share of the GPU budget held over which a step of [`next_shed`] is taken [design:
 /// the same share at which the player is told].
 pub const SHED_SHARE: f64 = TELL_SHARE;
-/// Checks in a row (2 s apart) over [`SHED_SHARE`], with no loading screen up, before a
+/// Checks in a row (2 s apart) over [`SHED_SHARE`], with the primary window focused and no loading screen up, before a
 /// step is taken [design: a moment's peak, such as a load, does not lower anything].
 pub const SHED_AFTER_CHECKS: u32 = 2;
 /// The least time between two steps, seconds [design: the memory of the step before is
@@ -291,6 +292,15 @@ pub struct MemoryBudget {
 }
 
 impl MemoryBudget {
+    fn shed_due(&mut self, now: f64, share: Option<f64>, focused: bool, loading: bool) -> bool {
+        self.over_checks = if focused && !loading && share.is_some_and(|s| s > SHED_SHARE) {
+            self.over_checks.saturating_add(1)
+        } else {
+            0
+        };
+        self.over_checks >= SHED_AFTER_CHECKS && self.shed_at.is_none_or(|at| now - at >= SHED_WAIT_SECS)
+    }
+
     pub fn pressed(&self) -> bool {
         self.pressure >= Pressure::High
     }
@@ -368,13 +378,12 @@ fn trim_attachments(
 ) {
     let transitioned = *last_space != limits.space_epoch;
     *last_space = limits.space_epoch;
-    let keep = if transitioned { 0 } else { limits.attachment_idle_frames };
-    if keep < 2 {
-        let bytes = cache.trim_idle(keep);
-        if bytes > 0 {
-            debug!("render target residency: retiring {bytes} estimated bytes (transition={transitioned})");
-        }
-    }
+    let keep = if transitioned { 2 } else { limits.attachment_idle_frames };
+    let bytes = if keep < 3 { cache.trim_idle(keep) } else { 0 };
+    trace!(
+        "render target residency: resident {} estimated bytes, retiring {bytes} estimated bytes (transition={transitioned})",
+        cache.estimated_bytes(),
+    );
 }
 
 /// One memory heap from `VK_EXT_memory_budget`: device-local or not, its budget and this
@@ -699,7 +708,7 @@ fn read_budgets(
         vram_mb, capacity_mb, policy_override_mb, pressure, ram_pressure, vram_use_mb, ram_share: ram_in_use,
         aid_vram, aid_ram, vram_peak_mb: vram_use_mb.map_or(0, |u| u.0), ..default()
     };
-    let policy = Policy::new(effective, ram_mb, free_for_policy(ram, ram_mb), pressure, ram_pressure);
+    let policy = Policy::new((effective, shared && policy_override_mb.is_none() && aid_vram.is_none()), ram_mb, free_for_policy(ram, ram_mb), pressure, ram_pressure);
     say_policy(effective, pressure, &policy, vram_use_mb);
     residency.trim_epoch = 1;
     policy.apply(&mut limits, &mut residency);
@@ -711,11 +720,17 @@ fn watch_use(
     real: Res<Time<Real>>,
     device: Option<Res<RenderDevice>>,
     adapter: Option<Res<RenderAdapterInfo>>,
-    (hardware, mut budget): (Res<Hardware>, ResMut<MemoryBudget>),
+    (hardware, mut budget, primary): (Res<Hardware>, ResMut<MemoryBudget>, Query<&Window, With<PrimaryWindow>>),
     (mut limits, mut residency): (ResMut<KeepLimits>, ResMut<ResidencyLimits>),
     (mut corner, mut commands, loading): (Option<ResMut<nvf_play::corner_messages::CornerMessages>>, Commands, Option<Res<nvf_play::loading::Loading>>),
     mut last: Local<f64>,
 ) {
+    let focused = primary.single().is_ok_and(|window| window.focused);
+    let loading_now = loading.as_deref().is_some_and(nvf_play::loading::Loading::active);
+    // Reset even if focus or loading changes between two hardware samples.
+    if !focused || loading_now {
+        budget.over_checks = 0;
+    }
     let now = real.elapsed_secs_f64();
     if now - *last < f64::from(nvf_assets::release::SWEEP_SECS) {
         return;
@@ -747,10 +762,7 @@ fn watch_use(
         if let Some((step, before)) = budget.shed_before.take() {
             info!("memory budget: after {} this process holds {used} of {b} MB (it held {before} MB)", step.what());
         }
-        // A loading screen's peak (the cells and pipelines coming in) does not count.
-        let loading_now = loading.as_deref().is_some_and(nvf_play::loading::Loading::active);
-        budget.over_checks = if share > SHED_SHARE && !loading_now { budget.over_checks + 1 } else { 0 };
-        if budget.over_checks >= SHED_AFTER_CHECKS && budget.shed_at.is_none_or(|t| now - t >= SHED_WAIT_SECS) {
+        if budget.shed_due(now, Some(share), focused, loading_now) {
             budget.shed_at = Some(now);
             commands.queue(move |world: &mut World| {
                 let Some(step) = shed_one(world) else { return };
@@ -764,10 +776,13 @@ fn watch_use(
             });
         }
     }
+    if gpu.is_none() {
+        budget.over_checks = 0;
+    }
     let effective = effective_mb(budget.capacity_mb, budget.vram_mb, ram_mb, shared, budget.policy_override_mb);
     let pressure = budget.pressure.next(gpu.map(|(_, used)| used as f64 / effective as f64), budget.ram_share);
     let ram_pressure = budget.ram_pressure.next(None, budget.ram_share);
-    let policy = Policy::new(effective, ram_mb, free_for_policy(ram, ram_mb), pressure, ram_pressure);
+    let policy = Policy::new((effective, shared && budget.policy_override_mb.is_none() && budget.aid_vram.is_none()), ram_mb, free_for_policy(ram, ram_mb), pressure, ram_pressure);
     let changed_pressure = pressure != budget.pressure;
     if changed_pressure || (prior_budget != budget.vram_mb && prior_budget.unwrap_or(0).abs_diff(budget.vram_mb.unwrap_or(0)) >= 128) {
         say_policy(effective, pressure, &policy, budget.vram_use_mb);
@@ -909,7 +924,10 @@ mod tests {
         let old = pool.get(&device, desc.clone());
         pool.update();
         assert_eq!(pool.get(&device, desc.clone()).texture.id(), active.texture.id());
-        assert_eq!(pool.trim_idle(0), 64);
+        assert_eq!(pool.trim_idle(0), 0);
+        pool.update();
+        assert_eq!(pool.get(&device, desc.clone()).texture.id(), active.texture.id());
+        assert_eq!(pool.trim_idle(2), 64);
         pool.update();
         assert_eq!(pool.get(&device, desc.clone()).texture.id(), active.texture.id());
         let reopened = pool.get(&device, desc);
@@ -975,5 +993,55 @@ mod tests {
         assert_eq!(capped(Some(1000), Some(2048)), Some(1000));
         assert_eq!(capped(None, Some(2048)), Some(2048));
         assert_eq!(capped(Some(12000), None), Some(12000));
+    }
+}
+
+
+#[cfg(test)]
+mod focus_tests {
+    use super::*;
+
+    #[test]
+    fn texture_cache_reuses_alternate_frame_targets_at_high_and_critical() {
+        use bevy::render::texture::TextureCache;
+        let (device, _) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let device = RenderDevice::from(device);
+        let descriptor = wgpu::TextureDescriptor {
+            label: Some("alternate-frame view"),
+            size: wgpu::Extent3d { width: 8, height: 8, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        };
+        for pressure in [Pressure::High, Pressure::Critical] {
+            let keep = Policy::new((512, false), None, None, pressure, Pressure::Normal).attachment_idle_frames;
+            let mut cache = TextureCache::default();
+            let initial = cache.get(&device, descriptor.clone()).texture.id();
+            cache.update();
+            for frame in 1..12 {
+                if frame % 2 == 0 {
+                    assert_eq!(cache.get(&device, descriptor.clone()).texture.id(), initial);
+                }
+                assert_eq!(cache.trim_idle(keep), 0);
+                cache.update();
+            }
+            assert_eq!(cache.trim_idle(keep), 8 * 8 * 4);
+        }
+    }
+
+    #[test]
+    fn unfocused_or_loading_samples_cannot_shed() {
+        let mut budget = MemoryBudget::default();
+        let critical = Some(1.1);
+        assert!(!budget.shed_due(2.0, critical, true, false));
+        assert!(!budget.shed_due(4.0, critical, false, false));
+        assert!(!budget.shed_due(6.0, critical, false, false));
+        assert!(!budget.shed_due(8.0, critical, true, false));
+        assert!(!budget.shed_due(10.0, critical, true, true));
+        assert!(!budget.shed_due(12.0, critical, true, false));
+        assert!(budget.shed_due(14.0, critical, true, false));
     }
 }

@@ -55,6 +55,8 @@ impl Default for KeepLimits {
 #[derive(Resource, Clone, Copy, Debug)]
 pub struct ResidencyLimits {
     pub cold_image_bytes: u64,
+    /// Minimum time observed idle before age, count, or byte eviction.
+    pub cold_image_min_secs: f64,
     /// Retain CPU-prepared models using the independent system RAM policy.
     pub cpu_models: Option<KeepLimits>,
     pub read_ahead_bytes: u64,
@@ -72,12 +74,13 @@ impl Default for ResidencyLimits {
     fn default() -> Self {
         Self {
             cold_image_bytes: u64::MAX,
+            cold_image_min_secs: 0.0,
             cpu_models: None,
             read_ahead_bytes: u64::MAX,
             cell_epoch: 0,
             trim_epoch: 0,
             space_epoch: 0,
-            attachment_idle_frames: 2,
+            attachment_idle_frames: 3,
         }
     }
 }
@@ -94,7 +97,7 @@ impl Plugin for AssetReleasePlugin {
 /// When each unused entry was first seen unused (real seconds), by key.
 #[derive(Debug, Default)]
 pub struct Unused<K> {
-    since: HashMap<K, f64>,
+    since: HashMap<K, (f64, f64)>,
 }
 
 impl<K: Hash + Eq + Clone> Unused<K> {
@@ -112,10 +115,10 @@ impl<K: Hash + Eq + Clone> Unused<K> {
         now: f64,
         entries: impl IntoIterator<Item = (K, bool, u64)>,
         keep: KeepLimits,
-        cap: u64,
+        (cap, min_secs): (u64, f64),
         since: impl FnMut(&K) -> Option<f64>,
     ) -> (Vec<K>, u64) {
-        let retired = self.sweep_weighted(now, entries, keep, cap, since);
+        let retired = self.sweep_weighted(now, entries, keep, (cap, min_secs), since);
         let bytes = retired.iter().map(|(_, _, bytes)| *bytes).sum();
         (retired.into_iter().map(|(key, _, _)| key).collect(), bytes)
     }
@@ -132,7 +135,7 @@ impl<K: Hash + Eq + Clone> Unused<K> {
         keep_max: usize,
         since: impl FnMut(&K) -> Option<f64>,
     ) -> Vec<(K, f64)> {
-        self.sweep_weighted(now, entries.into_iter().map(|(k, used)| (k, used, 0)), KeepLimits { secs: keep_secs, max: keep_max }, u64::MAX, since)
+        self.sweep_weighted(now, entries.into_iter().map(|(k, used)| (k, used, 0)), KeepLimits { secs: keep_secs, max: keep_max }, (u64::MAX, 0.0), since)
             .into_iter().map(|(key, at, _)| (key, at)).collect()
     }
 
@@ -141,7 +144,7 @@ impl<K: Hash + Eq + Clone> Unused<K> {
         now: f64,
         entries: impl IntoIterator<Item = (K, bool, u64)>,
         keep: KeepLimits,
-        cap: u64,
+        (cap, min_secs): (u64, f64),
         mut hint: impl FnMut(&K) -> Option<f64>,
     ) -> Vec<(K, f64, u64)> {
         let mut seen = HashMap::new();
@@ -150,27 +153,32 @@ impl<K: Hash + Eq + Clone> Unused<K> {
                 self.since.remove(&key);
                 continue;
             }
-            let at = *self.since.entry(key.clone()).or_insert_with(|| hint(&key).map_or(now, |at| at.min(now)));
-            seen.insert(key, (at, bytes));
+            let (at, observed) = *self.since.entry(key.clone()).or_insert_with(|| (hint(&key).map_or(now, |at| at.min(now)), now));
+            seen.insert(key, (at, bytes, observed));
         }
         // Keys no longer cached (dropped elsewhere) are forgotten.
         self.since.retain(|key, _| seen.contains_key(key));
         let mut idle: Vec<_> = seen.into_iter().collect();
         // Bulk admissions share timestamps. Within an age, prefer the larger allocation.
-        idle.sort_unstable_by(|(_, (at, bytes)), (_, (other_at, other_bytes))| {
+        idle.sort_unstable_by(|(_, (at, bytes, _)), (_, (other_at, other_bytes, _))| {
             at.total_cmp(other_at).then_with(|| other_bytes.cmp(bytes))
         });
-        let mut retained_bytes: u64 = idle.iter().map(|(_, (_, bytes))| *bytes).sum();
+        let mut retained_bytes: u64 = idle.iter().map(|(_, (_, bytes, _))| *bytes).sum();
         let over = idle.len().saturating_sub(keep.max);
         let mut dropped = Vec::new();
-        for (i, (key, (at, bytes))) in idle.into_iter().enumerate() {
-            if i < over || now - at >= keep.secs || (bytes != 0 && retained_bytes > cap) {
+        for (i, (key, (at, bytes, observed))) in idle.into_iter().enumerate() {
+            if now - observed >= min_secs && (i < over || now - at >= keep.secs || (bytes != 0 && retained_bytes > cap)) {
                 self.since.remove(&key);
                 retained_bytes = retained_bytes.saturating_sub(bytes);
                 dropped.push((key, at, bytes));
             }
         }
         dropped
+    }
+
+    /// Keep tracking a candidate that still has another retention policy to clear.
+    pub(crate) fn keep_idle(&mut self, key: K, since: f64) {
+        self.since.insert(key, (since, since));
     }
 
     pub fn len(&self) -> usize {
@@ -389,17 +397,14 @@ fn release_unused(
     let s = &mut *s;
     let none = Assets::default();
     let materials = materials.as_deref().unwrap_or(&none);
-    let mut keep = limits.as_deref().copied().unwrap_or_default();
+    let keep = limits.as_deref().copied().unwrap_or_default();
     if transition {
-        keep.secs *= 0.5;
-        keep.max /= 2;
         if policy.cold_image_bytes != u64::MAX {
             policy.cold_image_bytes /= 2;
+        }
+        if policy.read_ahead_bytes != u64::MAX {
             policy.read_ahead_bytes /= 2;
         }
-    } else if crossed_cell {
-        // Preserve nearby recent entries when walking over a grid boundary.
-        keep.secs *= 0.75;
     }
     let mut dropped = [0usize; 4];
     // Models before textures: a dropped model's materials let go of their images, which

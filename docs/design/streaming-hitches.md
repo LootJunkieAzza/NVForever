@@ -859,8 +859,9 @@ machine, or with a real 2 GB card, which pages rather than pressing.
 
 [design] NVForever's two-second memory watch refreshes live allowance even when usage
 is unknown. It sizes the caches from the smaller of the active adapter's dedicated
-capacity and reported allowance. A unified-memory adapter uses one quarter of total
-system RAM for cache sizing. When both readings are missing, the discrete/unknown
+capacity and reported allowance. A unified-memory adapter uses the RAM-based model retention scale. One quarter
+of system RAM sizes its speculative file ceiling and its image ceiling under pressure.
+At Normal pressure, unified memory keeps the RAM-based image age and count limits. When both readings are missing, the discrete/unknown
 fallback is 2 GiB. Native telemetry stays optional.
 
 - [documented: Vulkan 1.1 `VkMemoryHeap`, `VkPhysicalDeviceMemoryProperties2`;
@@ -876,15 +877,16 @@ fallback is 2 GiB. Native telemetry stays optional.
   [design] Those DXGI readings also enable the existing default-on graphics
   failsafe for unmodded play. It can warn above 95% of the measured budget and
   lower shadow resolution or MSAA after two successive two-second samples
-  above 95% outside loading screens. It waits at least ten seconds between reductions.
+  above 95% with the primary window focused and the loading screen down. Losing
+  focus or showing a load screen resets the streak. The failsafe waits at least ten
+  seconds between reductions.
 - [design] GPU soft/high/critical marks are 72/85/95% of effective budget, with
   recovery at 66/75/90%. System RAM has independent 85/90/96% marks with 78/80/91%
   recovery. Normal, soft and high retention use full, half and quarter of the
   smaller RAM/VRAM scale, whose references are 16/8 GiB. The scale tops out at twice
-  the reference policy and floors at 30 s and 128 entries outside critical pressure.
-  Critical pressure retires eligible GPU assets. CPU-prepared geometry has a separate
-  RAM-only retention pass with the same scale, grace and count rules. Cell sweeps leave
-  those CPU limits intact. Critical RAM pressure can retire both layers.
+  the reference policy and floors at 30 s and 128 entries, including at Critical (#898).
+  CPU-only templates have an independent RAM-based retention pass. Critical RAM
+  pressure drops idle templates and stops capturing new ones from GPU cache victims.
 - [design] For an idle CPU-backed static model with reloadable textures, retain the
   prepared geometry and material parameters after releasing GPU asset handles. Rebuild
   mesh and material handles from that template on a cell revisit. The readiness path
@@ -894,7 +896,9 @@ fallback is 2 GiB. Native telemetry stays optional.
   of grace while the caller waits for GPU admission.
 - [design] Normal, soft and high cold GPU texture ceilings are 1/16, 1/32 and 1/64
   of effective allowance. Age and entry ceilings apply first, followed by oldest
-  unused textures, with larger images first at equal ages. The byte estimates come
+  unused textures, with larger images first at equal ages. Idle images get at least
+  20/15/5/2 seconds of observed idle grace at Normal/Soft/High/Critical before any
+  eviction through this sweep. The Critical ceiling is zero after that grace. The byte estimates come
   from mip descriptors. Bevy assets, worker snapshots and in-flight commands retain
   their own handles. Prepared models, actor parts, textures, and pooled render
   attachments can retire only after passing their existing ownership or idle checks.
@@ -903,16 +907,16 @@ fallback is 2 GiB. Native telemetry stays optional.
   existing emergency graphics-quality fallback remains independent of cache policy.
 - [design] Speculative DDS files are limited to 1/64, 1/128 or 1/256 of effective
   allowance, and at most 1/16 of free RAM (512 MiB free assumed if unreadable).
-  Critical pressure stops speculative retention. Declining a file lets actor
-  loading proceed through the demand path. Stored worker entries have shorter grace
+  Critical pressure stops speculative retention. Actor skin and texture overrides
+  load on the worker pool as demand, with at most 16 jobs admitted at once. Stored worker entries have shorter grace
   under pressure, while outstanding decoded images and live worker handles survive.
-- [design] An exterior grid step advances the sweep and uses 75% of the current idle
-  TTL. Worldspace or interior changes and jumps of more than two grid cells halve
-  the idle TTL and cold quotas for a pass and a follow-up, allowing time for Bevy
-  to release material dependencies. Resource sharing makes per-cell distance an
+- [design] An exterior grid step advances the sweep. Worldspace or interior changes and
+  jumps of more than two grid cells halve the cold byte quotas for a pass and a
+  follow-up, allowing time for Bevy to release material dependencies. Resource sharing makes per-cell distance an
   unsuitable ownership signal. The camera and materials continue to own active
   shadows, reflections, scope targets, IBL, and UI textures. Render cleanup can
-  shorten the pool's recent-use grace under memory pressure or after a space change.
+  trim pool entries after two frames under High/Critical pressure or on a space
+  change. This preserves an alternate-frame view's targets.
 - [design] Startup logs detected capacity, effective budget and watermarks.
   Pressure changes log live/committed allocator bytes when the backend supplies
   them. Retirement diagnostics give estimated tracked/retired image and attachment

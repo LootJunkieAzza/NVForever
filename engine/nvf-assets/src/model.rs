@@ -987,11 +987,13 @@ impl ModelCache {
         } else {
             Vec::new()
         };
-        let mut dropped_models = expired_cpu.len();
-        for (key, since) in &expired_cpu {
-            self.cpu_models.remove(key);
-            if let Some(Some(model)) = self.map.remove(key) {
-                residency::note_images(&model, hints, materials, *since, now);
+        let mut dropped_models = 0;
+        let mut expired_resident = HashMap::new();
+        for (key, since) in expired_cpu {
+            if self.cpu_models.remove(&key).is_some() {
+                dropped_models += 1;
+            } else {
+                expired_resident.insert(key, since);
             }
         }
         let entries = self.map.iter().filter_map(|(key, model)| {
@@ -1002,17 +1004,27 @@ impl ModelCache {
         let mut image_keys = None;
         for (key, since) in victims {
             let model = self.map[&key].as_deref().expect("sweep only selects prepared entries");
-            if let Some((_, textures)) = cpu.filter(|_| residency::has_cpu(model)) {
-                if !residency::can_demote(model) {
+            // A resident model also has to pass the GPU sweep's reuse floor.
+            // CPU expiry decides whether a GPU victim may keep a template.
+            if let Some((_, textures)) = cpu.filter(|_| {
+                expired_resident.remove(&key).is_none() && residency::has_cpu(model)
+            }) {
+                let template = residency::can_demote(model).then(|| {
+                    let keys = image_keys.get_or_insert_with(|| textures.reloadable_images());
+                    residency::CpuModel::capture(model, materials, keys)
+                }).flatten();
+                let Some(template) = template else {
+                    s.models.keep_idle(key, since);
                     continue;
-                }
-                let keys = image_keys.get_or_insert_with(|| textures.reloadable_images());
-                let Some(template) = residency::CpuModel::capture(model, materials, keys) else { continue };
+                };
                 self.cpu_models.insert(key.clone(), Arc::new(template));
             }
             residency::note_images(model, hints, materials, since, now);
             self.map.remove(&key);
             dropped_models += 1;
+        }
+        for (key, since) in expired_resident {
+            s.cpu_models.keep_idle(key, since);
         }
         self.requested_cpu.clear();
         let entries = self.billboards.iter().filter_map(|(&k, b)| b.as_ref().map(|(m, t)| (k, held_beyond(m, 1) || held_beyond(t, 1))));
