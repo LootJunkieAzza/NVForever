@@ -231,6 +231,9 @@ pub struct ActorParts {
     /// nothing (so an actor does not wait for them).
     texture_reads: HashMap<String, Task<TextureFiles>>,
     textures_unread: std::collections::HashSet<String>,
+    /// A speculative read completed but its result would exceed the staging allowance.
+    /// Let demand loading proceed without re-enqueuing that read while the actor spawns.
+    textures_read_through: HashMap<String, f64>,
     pub failures: Vec<String>,
 }
 
@@ -391,12 +394,16 @@ impl ActorParts {
             }
             None => true,
         });
+        self.textures_read_through.retain(|_, at| now - *at < FETCHED_KEEP_SECS);
         for (path, files) in read {
             if !files.iter().any(|(p, _)| *p == path) {
-                self.textures_unread.insert(path);
+                self.textures_unread.insert(path.clone());
             }
             for (t, bytes) in files {
-                textures.offer(t, bytes, now);
+                let primary = t == path;
+                if !textures.offer(t, bytes, now) && primary {
+                    self.textures_read_through.insert(path.clone(), now);
+                }
             }
         }
         // Harvest finished background KF clip prefetches into `self.clips` so subsequent
@@ -754,6 +761,7 @@ impl ActorCtx<'_, '_> {
     /// that a material made with one ([`Self::material_with_texture`]) reads no file on this
     /// thread. The rest are read, with the normal map beside each, on a worker thread
     /// (once), taken in by [`ActorParts::take_fetched`]. Missing files count as ready.
+    /// When staging is full or declined, demand loading reads the original file.
     /// Reading a race's skin texture there cost an NPC 5-6 ms in the frame it was drawn
     /// [observed 2026-11-07, #1429, Sierra Madre lobby].
     pub fn textures_ready<'p>(&mut self, paths: impl IntoIterator<Item = &'p str>) -> bool {
@@ -761,7 +769,9 @@ impl ActorCtx<'_, '_> {
         for raw in paths {
             let vfs = &self.models.data.vfs;
             let path = crate::texture::resolved_path(raw, |p| vfs.exists(p));
-            if !vfs.exists(&path) || self.cache.textures_unread.contains(&path) || self.models.textures.has_or_ahead(&path) {
+            if self.models.textures.read_ahead_full() || self.cache.textures_read_through.contains_key(&path)
+                || !vfs.exists(&path) || self.cache.textures_unread.contains(&path) || self.models.textures.has_or_ahead(&path)
+            {
                 continue;
             }
             ready = false;

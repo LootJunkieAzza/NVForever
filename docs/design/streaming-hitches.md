@@ -818,16 +818,16 @@ the owner has not decided whether that delay is acceptable [design].
 
 ## 5. Asset caches and the machine's memory (#1170, 2026-10-31)
 
-The release sweep (`nvf_assets::release`) keeps unused models, actor parts and textures
+Before capacity-aware retention, the release sweep (`nvf_assets::release`) kept unused models, actor parts and textures
 for five minutes, at most 2048 per cache. Those numbers were set on the owner's machine
-(48 GB of RAM, a 12 GB card). They are now the `KeepLimits` resource, set at the start by
+(48 GB of RAM, a 12 GB card). That policy used the `KeepLimits` resource, set at the start by
 nvforever `memory_budget.rs` from the machine's RAM (`GlobalMemoryStatusEx`) and the GPU's
 memory budget (`VK_EXT_memory_budget`, read through wgpu's Vulkan device: the device-local
 heaps' `heapBudget`). Under 16 GB of RAM or an 8 GB budget they scale down by the smaller
 share, to no less than 30 s and 128 entries. An integrated GPU has no GPU budget: its
 memory is the RAM.
 
-Every 2 s the GPU budget is read again (other programs change it) with this process's
+That policy reread the GPU budget every 2 s (other programs change it) with this process's
 use of the same heaps (`heapUsage`: what the driver gave the process, blocks the
 allocator keeps empty included, #898), and the machine's free RAM. Over 85 % of the GPU
 budget used, or under 10 % of the RAM free, presses the caches: 30 s and 128 entries
@@ -848,12 +848,67 @@ and 32 entries (the first choice), the press came at 77 s (1,826 of 2,048 MB) an
 let go, because the vendored allocator keeps emptied blocks (#898) and the process's use
 does not fall when assets go. Meshes kept fell from about 8,070 to 3,430, and
 re-preparing what was dropped cost frame time: 1 % low 94.6 ms against 35.3 ms, worst
-250 ms against 89, actors drawn 2.4 s against 0.8 s. Pressed now keeps 30 s and 128
+250 ms against 89, actors drawn 2.4 s against 0.8 s. The original pressed policy was revised to keep 30 s and 128
 entries instead. The same slice again with that (the machine was not reported busy, but a
 smoke game ran beside it for part of the lap): pressed at 77 s again and held, meshes
 kept about 3,990 at the end; mean 17.5 ms against 17.2, 1 % low 43.7 ms against 35.3,
 one 432 ms frame, actors drawn 1.4 s against 0.8 s. Still not measured on an idle
 machine, or with a real 2 GB card, which pages rather than pressing.
+
+### Capacity-aware cache retention
+
+[design] NVForever's two-second memory watch refreshes live allowance even when usage
+is unknown. It sizes the caches from the smaller of the active adapter's dedicated
+capacity and reported allowance. A unified-memory adapter uses one quarter of total
+system RAM for cache sizing. When both readings are missing, the discrete/unknown
+fallback is 2 GiB. Native telemetry stays optional.
+
+- [documented: Vulkan 1.1 `VkMemoryHeap`, `VkPhysicalDeviceMemoryProperties2`;
+  `VK_EXT_memory_budget` revision 1] Vulkan exposes sizes of device-local heaps and,
+  when enabled, the live process budget and usage of those heaps. The Linux amdgpu
+  fallback uses the selected adapter's sysfs and per-process fdinfo as described in
+  `memory_budget.rs`.
+- [documented: Windows SDK DXGI 1.4 `IDXGIFactory4::EnumAdapterByLuid`,
+  `DXGI_ADAPTER_DESC1::DedicatedVideoMemory`, `IDXGIAdapter3::QueryVideoMemoryInfo`;
+  Vulkan 1.1 `VkPhysicalDeviceIDProperties`] On Windows NVForever selects DXGI by the
+  current device's LUID. DXGI supplies dedicated capacity and a local-segment
+  budget/usage fallback for DX12 or Vulkan without the extension.
+- [design] GPU soft/high/critical marks are 72/85/95% of effective budget, with
+  recovery at 66/75/90%. System RAM has independent 85/90/96% marks with 78/80/91%
+  recovery. Normal, soft and high retention use full, half and quarter of the
+  smaller RAM/VRAM scale, whose references are 16/8 GiB. The scale tops out at twice
+  the reference policy and floors at 30 s and 128 entries outside critical pressure.
+  Critical pressure retires every currently eligible cold entry.
+- [design] Normal, soft and high cold GPU texture ceilings are 1/16, 1/32 and 1/64
+  of effective allowance. Age and entry ceilings apply first, followed by oldest
+  unused textures, with larger images first at equal ages. The byte estimates come
+  from mip descriptors. Bevy assets, worker snapshots and in-flight commands retain
+  their own handles. Prepared models, actor parts, textures, and pooled render
+  attachments can retire only after passing their existing ownership or idle checks.
+  Unused materials and their bindings follow Bevy's asset removal lifecycle. Pending
+  decoded images still publish their reserved handles before reclamation. The
+  existing emergency graphics-quality fallback remains independent of cache policy.
+- [design] Speculative DDS files are limited to 1/64, 1/128 or 1/256 of effective
+  allowance, and at most 1/16 of free RAM (512 MiB free assumed if unreadable).
+  Critical pressure stops speculative retention. Declining a file lets actor
+  loading proceed through the demand path. Stored worker entries have shorter grace
+  under pressure, while outstanding decoded images and live worker handles survive.
+- [design] An exterior grid step advances the sweep and uses 75% of the current idle
+  TTL. Worldspace or interior changes and jumps of more than two grid cells halve
+  the idle TTL and cold quotas for a pass and a follow-up, allowing time for Bevy
+  to release material dependencies. Resource sharing makes per-cell distance an
+  unsuitable ownership signal. The camera and materials continue to own active
+  shadows, reflections, scope targets, IBL, and UI textures. Render cleanup can
+  shorten the pool's recent-use grace under memory pressure or after a space change.
+- [design] Startup logs detected capacity, effective budget and watermarks.
+  Pressure changes log live/committed allocator bytes when the backend supplies
+  them. Retirement diagnostics give estimated tracked/retired image and attachment
+  bytes separately from freed CPU read-ahead bytes and measured process residency.
+  Driver and allocator retention can delay a decrease in measured process residency.
+- [design] `NVF_VRAM_BUDGET_OVERRIDE_MB` sets an exact cache allowance for repeatable
+  tests. `NVF_PLAY_TEST_VRAM_MB` remains a cap on reported budget and
+  `NVF_PLAY_TEST_RAM_MB` a cap on system RAM. No render resolution or pixel data
+  changes are part of the retention policy.
 
 ## 6. A new game through character creation in Doc Mitchell's house (#2406, 2026-11-15)
 

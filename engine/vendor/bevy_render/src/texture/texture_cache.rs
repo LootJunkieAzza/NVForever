@@ -83,6 +83,36 @@ impl TextureCache {
         }
     }
 
+    /// Drop the pool's idle references under memory pressure. A texture requested by any
+    /// view this frame is excluded. Existing render passes still hold their own references.
+    /// Returns the estimated bytes of the references retired from the pool.
+    pub fn trim_idle(&mut self, keep_idle_frames: usize) -> u64 {
+        let mut bytes = 0u64;
+        self.textures.retain(|_, textures| {
+            textures.retain(|entry| {
+                if entry.taken || entry.frames_since_last_use < keep_idle_frames {
+                    return true;
+                }
+                let texture = &entry.texture;
+                let (bw, bh) = texture.format().block_dimensions();
+                let block_bytes = u64::from(texture.format().block_copy_size(None).unwrap_or(4));
+                for level in 0..texture.mip_level_count() {
+                    let size = texture.size().mip_level_size(level, texture.dimension());
+                    bytes = bytes.saturating_add(
+                        u64::from(size.width.div_ceil(bw))
+                            * u64::from(size.height.div_ceil(bh))
+                            * u64::from(size.depth_or_array_layers)
+                            * block_bytes
+                            * u64::from(texture.sample_count()),
+                    );
+                }
+                false
+            });
+            !textures.is_empty()
+        });
+        bytes
+    }
+
     /// Returns `true` if the texture cache contains no textures.
     pub fn is_empty(&self) -> bool {
         self.textures.is_empty()

@@ -82,6 +82,9 @@ pub struct TextureCache {
     /// Files read ahead on a worker thread ([`Self::offer`]), by resolved path, with when
     /// they came in.
     ahead: HashMap<String, (Vec<u8>, f64)>,
+    ahead_bytes: u64,
+    residency: Option<crate::release::ResidencyLimits>,
+    log_transition: bool,
     /// Textures decoded on worker threads for models prepared there
     /// (`ModelCtx::models_ready`), shared with them.
     pub(crate) workers: Arc<WorkerTextures>,
@@ -689,31 +692,73 @@ impl TextureCache {
     /// counted from when the model or part that last held one went unused, where `hints`
     /// says (release.rs [`ImageHints`](crate::release::ImageHints)).
     pub fn release(&mut self, idle: &mut crate::release::Unused<(String, TextureUsage, bool)>, hints: &crate::release::ImageHints, now: f64, keep: crate::release::KeepLimits) -> usize {
-        use crate::release::held_beyond;
+        self.release_with_images(idle, hints, None, now, keep)
+    }
+
+    pub(crate) fn set_residency(&mut self, policy: crate::release::ResidencyLimits, transition: bool) {
+        self.residency = Some(policy);
+        self.log_transition = transition;
+    }
+
+    pub(crate) fn release_with_images(
+        &mut self,
+        idle: &mut crate::release::Unused<(String, TextureUsage, bool)>,
+        hints: &crate::release::ImageHints,
+        images: Option<&Assets<Image>>,
+        now: f64,
+        keep: crate::release::KeepLimits,
+    ) -> usize {
+        use crate::release::{held_beyond, image_bytes};
+        let policy = self.residency.unwrap_or_default();
+        let ahead_before = self.ahead_bytes;
+        self.trim_read_ahead(now, policy.read_ahead_bytes);
+        // Pending uploads must publish their reserved handles. A worker that lost the
+        // canonical-key race may still have a live material sampling its distinct handle.
+        let worker_keep = match policy.attachment_idle_frames {
+            _ if policy.cold_image_bytes == 0 => 0.0,
+            0 => 1.0,
+            1 => WORKER_KEEP_SECS / 4.0,
+            _ => WORKER_KEEP_SECS,
+        };
+        self.workers.entries.lock().expect("worker textures").retain(|key, w| {
+            w.stored_at.is_none_or(|t| now - t < worker_keep)
+                || (self.map.get(key).and_then(Option::as_ref).is_none_or(|(h, _)| *h != w.handle)
+                    && held_beyond(&w.handle, 1))
+        });
         let mut ids = HashMap::new();
-        let entries: Vec<_> = [(false, &self.map), (true, &self.clamped)]
+        let entries = [(false, &self.map), (true, &self.clamped)]
             .into_iter()
             .flat_map(|(clamp, map)| map.iter().filter_map(move |((p, usage), h)| h.as_ref().map(|(h, _)| ((p.clone(), *usage, clamp), h))))
             .map(|(k, h)| {
                 ids.insert(k.clone(), h.id());
                 (k, held_beyond(h, 1))
             })
-            .collect();
-        self.ahead.retain(|_, (_, at)| now - *at < AHEAD_KEEP_SECS);
-        // A worker may lose the canonical-key race while its distinct handle is
-        // still sampled by a material. Keep that handle discoverable only while
-        // an external owner holds it; canonical copies retain their usual grace.
-        let canonical: std::collections::HashSet<_> = ids.values().copied().collect();
-        self.workers.entries.lock().expect("worker textures").retain(|_, w| {
-            w.stored_at.is_none_or(|t| now - t < WORKER_KEEP_SECS)
-                || (!canonical.contains(&w.handle.id()) && held_beyond(&w.handle, 1))
-        });
-        let drop = idle.sweep_timed(now, entries, keep.secs, keep.max, |k| ids.get(k).and_then(|&id| hints.since(id)));
-        for ((p, usage, clamp), _) in &drop {
-            (if *clamp { &mut self.clamped } else { &mut self.map }).remove(&(p.clone(), *usage));
+            .collect::<Vec<_>>();
+        let since = |k: &(String, TextureUsage, bool)| ids.get(k).and_then(|&id| hints.since(id));
+        let mut tracked_bytes = 0u64;
+        let (dropped, retired_bytes) = if let Some(images) = images {
+            let sized = entries.into_iter().map(|(key, used)| {
+                let bytes = ids.get(&key).and_then(|&id| images.get(id)).map_or(0, image_bytes);
+                tracked_bytes = tracked_bytes.saturating_add(bytes);
+                (key, used, bytes)
+            });
+            idle.sweep_bytes(now, sized, keep, policy.cold_image_bytes, since)
+        } else {
+            let keys = idle.sweep_timed(now, entries, keep.secs, keep.max, since);
+            (keys.into_iter().map(|(key, _)| key).collect(), 0)
+        };
+        for (path, usage, clamp) in &dropped {
+            (if *clamp { &mut self.clamped } else { &mut self.map }).remove(&(path.clone(), *usage));
         }
-        self.generation += u64::from(!drop.is_empty());
-        drop.len()
+        self.generation += u64::from(!dropped.is_empty());
+        let released_ahead = ahead_before - self.ahead_bytes;
+        if self.log_transition || retired_bytes > 0 || released_ahead > 0 {
+            debug!(
+                "texture residency: transition={}, tracked image bytes={}, retiring image bytes={}, freed read-ahead bytes={}, retained read-ahead bytes={}",
+                self.log_transition, tracked_bytes, retired_bytes, released_ahead, self.ahead_bytes
+            );
+        }
+        dropped.len()
     }
 
     /// Put the images worker threads decoded into the image store and the cache (a texture
@@ -759,12 +804,51 @@ impl TextureCache {
     }
 
     /// The bytes of the texture file at `path` (resolved: [`resolved_path`]), read ahead on
-    /// a worker thread, for the first load of it; kept unless it is loaded already.
-    pub fn offer(&mut self, path: String, bytes: Vec<u8>, now: f64) {
-        let loaded = TEXTURE_USAGES.iter().any(|&usage| self.map.contains_key(&(path.clone(), usage)) || self.clamped.contains_key(&(path.clone(), usage)));
-        if !loaded {
-            self.ahead.insert(path, (bytes, now));
+    /// a worker thread, for the first load of it. Returns false when over the staging
+    /// allowance, so callers can perform demand loading instead of waiting.
+    pub fn offer(&mut self, path: String, bytes: Vec<u8>, now: f64) -> bool {
+        if TEXTURE_USAGES.iter().any(|&usage| self.map.contains_key(&(path.clone(), usage)) || self.clamped.contains_key(&(path.clone(), usage))) {
+            return true;
         }
+        let previous = self.ahead.get(&path).map_or(0, |(b, _)| b.len() as u64);
+        let next = (self.ahead_bytes - previous).saturating_add(bytes.len() as u64);
+        if next > self.residency.unwrap_or_default().read_ahead_bytes {
+            return previous != 0;
+        }
+        self.ahead.insert(path, (bytes, now));
+        self.ahead_bytes = next;
+        true
+    }
+
+    pub(crate) fn read_ahead_full(&self) -> bool {
+        self.ahead_bytes >= self.residency.unwrap_or_default().read_ahead_bytes
+    }
+
+    fn trim_read_ahead(&mut self, now: f64, cap: u64) {
+        let bytes = &mut self.ahead_bytes;
+        self.ahead.retain(|_, (data, at)| {
+            if now - *at < AHEAD_KEEP_SECS {
+                return true;
+            }
+            *bytes -= data.len() as u64;
+            false
+        });
+        if self.ahead_bytes > cap {
+            let mut oldest: Vec<_> = self.ahead.iter().map(|(path, (_, at))| (*at, path.clone())).collect();
+            oldest.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            for (_, path) in oldest {
+                self.take_read_ahead(&path);
+                if self.ahead_bytes <= cap {
+                    break;
+                }
+            }
+        }
+    }
+
+    fn take_read_ahead(&mut self, path: &str) -> Option<Vec<u8>> {
+        let (bytes, _) = self.ahead.remove(path)?;
+        self.ahead_bytes -= bytes.len() as u64;
+        Some(bytes)
     }
 
     /// Whether the texture at the resolved path `path` is loaded (or failed to load), being
@@ -993,7 +1077,7 @@ impl TextureCache {
         let read_span = bevy::log::info_span!("texture::read").entered();
         // The file behind the key: a cube map's key is its path with [`CUBE_KEY`] added.
         let (file, cube) = split_cube(&path);
-        let read = self.ahead.remove(file).map(|(bytes, _)| bytes).or_else(|| data.read(file));
+        let read = self.take_read_ahead(file).or_else(|| data.read(file));
         drop(read_span);
         let decode_span = bevy::log::info_span!("texture::decode").entered();
         let result = match read {

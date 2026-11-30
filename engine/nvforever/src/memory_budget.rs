@@ -30,16 +30,11 @@
 //! only logged: the press check then stays on RAM. The log's second line says which of the
 //! two it got.
 //!
-//! **Keep limits** ([`nvf_assets::KeepLimits`], read by the release sweep each 2 s) scale
-//! down from five minutes and 2048 unused entries per cache on a machine with less than
-//! [`FULL_RAM_MB`] of RAM or [`FULL_VRAM_MB`] of GPU budget, by the smaller share ([`limits_for`]).
-//! **Pressed** ([`pressed`], checked every 2 s, the GPU budget read again each time so other
-//! programs' use counts): when the process uses over 85 % of the GPU budget, or the machine
-//! has under 10 % of its RAM free, the sweep keeps [`PRESSED`] (unused entries go after
-//! 30 s, at most 128 per cache, the longest unused first) until the GPU use is under 75 % and
-//! over 20 % of the RAM is free. Each change is logged. Each check's figures stay on
-//! [`MemoryBudget`] (`vram_use_mb`, `ram_share`) for the performance overlay's VRAM and
-//! RAM rows (`perf_overlay`, issue #1868), which do not read them again.
+//! **Retention.** The budget is sampled every two seconds. The lower of physical capacity
+//! and current allowance sizes the cold caches; the RAM budget also bounds speculative
+//! read-ahead. Live usage drives hysteretic soft, high and critical trimming. A cell change
+//! wakes the release sweep, and a larger travel trims again after Bevy sees the asset drops.
+//! Details and fallbacks are in docs/design/streaming-hitches.md.
 //!
 //! **The GPU allocator's blocks** (#2754: a 2 GB GeForce GT 1030 ran out of GPU memory at
 //! the default settings). wgpu takes GPU memory from the driver in blocks and hands parts
@@ -89,7 +84,12 @@
 
 use bevy::prelude::*;
 use bevy::render::renderer::{RenderAdapterInfo, RenderDevice};
-use nvf_assets::KeepLimits;
+use nvf_assets::{KeepLimits, release::ResidencyLimits};
+
+mod hardware;
+mod policy;
+use hardware::Hardware;
+use policy::{Policy, Pressure, effective_mb};
 
 /// RAM at which the caches keep their full limits [design: the stress tour's process
 /// stays under about 5 GB (owner 2026-10-22: about 4.7 GB used); 16 GB leaves the rest of
@@ -105,12 +105,6 @@ pub const GPU_PRESSURE: (f64, f64) = (0.85, 0.75);
 /// the game's own commit (about 5 GB in a soak) on an 8 GB machine leaves about a quarter
 /// free, which is not pressed].
 pub const RAM_PRESSURE: (f64, f64) = (0.90, 0.80);
-/// The keep limits while pressed: the least the budgets scale to [design: 10 s and 32
-/// entries were tried first; on a tour slice capped at a 2 GB card they pressed at 77 s
-/// and never let go (the allocator keeps emptied blocks, #898, so dropping assets does not
-/// lower the process's use), and re-preparing what was dropped took the 1 % low from 35 to
-/// 95 ms; streaming-hitches.md §5].
-pub const PRESSED: KeepLimits = MIN_LIMITS;
 /// The least the scaled limits go to [design].
 const MIN_LIMITS: KeepLimits = KeepLimits { secs: 30.0, max: 128 };
 
@@ -267,6 +261,9 @@ fn remember(budget_mb: u64) {
 pub struct MemoryBudget {
     /// The GPU budget, `None` when not read (not Vulkan, no extension, an integrated GPU).
     pub vram_mb: Option<u64>,
+    capacity_mb: Option<u64>,
+    policy_override_mb: Option<u64>,
+    pressure: Pressure,
     /// The last check's figures, kept for the performance overlay (`perf_overlay`), which
     /// reads nothing a second time: this process's use of the GPU budget and the budget,
     /// MB (the test aid's cap applied), and the machine's RAM in use, a share (the test
@@ -278,9 +275,6 @@ pub struct MemoryBudget {
     /// The test aids' caps (MB), applied again at each check.
     aid_vram: Option<u64>,
     aid_ram: Option<u64>,
-    /// The limits the budgets give, when not pressed.
-    pub base: KeepLimits,
-    pub pressed: bool,
     /// The player was told the GPU memory is almost full (once a run).
     told: bool,
     /// The most of the GPU budget this process held at a check, MB.
@@ -295,34 +289,90 @@ pub struct MemoryBudget {
     shed_before: Option<(Shed, u64)>,
 }
 
+impl MemoryBudget {
+    pub fn pressed(&self) -> bool {
+        self.pressure >= Pressure::High
+    }
+}
+
 pub struct MemoryBudgetPlugin;
 
 impl Plugin for MemoryBudgetPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<MemoryBudget>().add_systems(Startup, read_budgets).add_systems(Update, watch_use).add_systems(Last, say_peak);
+        use bevy::render::{ExtractSchedule, Render, RenderApp, RenderSystems};
+        app.init_resource::<MemoryBudget>()
+            .init_resource::<Hardware>()
+            .init_resource::<KeepLimits>()
+            .init_resource::<ResidencyLimits>()
+            .add_systems(Startup, read_budgets)
+            .add_systems(Update, watch_use)
+            .add_systems(PostUpdate, watch_cell)
+            .add_systems(Last, say_peak);
+        if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
+            render_app
+                .init_resource::<ResidencyLimits>()
+                .add_systems(ExtractSchedule, extract_residency)
+                .add_systems(Render, trim_attachments.in_set(RenderSystems::Cleanup)
+                    .before(bevy::render::texture::update_texture_cache_system));
+        }
     }
 }
 
-/// The keep limits for `ram_mb` of RAM and `vram_mb` of GPU budget: full at
-/// [`FULL_RAM_MB`] / [`FULL_VRAM_MB`] and over, else by the smaller share, no lower than
-/// 30 s and 128 entries. An unknown budget does not count.
-pub fn limits_for(ram_mb: Option<u64>, vram_mb: Option<u64>) -> KeepLimits {
-    let share = |have: Option<u64>, full: u64| have.map_or(1.0, |h| (h as f64 / full as f64).min(1.0));
-    let s = share(ram_mb, FULL_RAM_MB).min(share(vram_mb, FULL_VRAM_MB));
-    let full = KeepLimits::default();
-    KeepLimits { secs: (full.secs * s).round().max(MIN_LIMITS.secs), max: ((full.max as f64 * s).round() as usize).max(MIN_LIMITS.max) }
+type Cell = (nvf_play::Location, Option<(i32, i32)>);
+
+fn watch_cell(
+    location: Option<Res<nvf_play::Location>>,
+    streamer: Option<Res<crate::world::Streamer>>,
+    mut previous: Local<Option<Cell>>,
+    mut limits: ResMut<ResidencyLimits>,
+) {
+    let current = location.map(|location| {
+        let grid = if location.interior.is_some() {
+            None
+        } else {
+            streamer.and_then(|streamer| streamer.centre)
+        };
+        (*location, grid)
+    });
+    if let Some(displaced) = previous.zip(current).and_then(|(from, to)| cell_displacement(from, to)) {
+        limits.cell_epoch = limits.cell_epoch.wrapping_add(1);
+        if displaced {
+            limits.space_epoch = limits.space_epoch.wrapping_add(1);
+        }
+    }
+    *previous = current;
 }
 
-/// Whether the caches are pressed now, from each budget's share used with its
-/// (press, let go) thresholds: over a press threshold presses them, under every let-go
-/// threshold lets go, between keeps `was`.
-pub fn pressed(was: bool, shares: &[(f64, (f64, f64))]) -> bool {
-    if shares.iter().any(|&(s, (on, _))| s > on) {
-        true
-    } else if shares.iter().all(|&(s, (_, off))| s < off) {
-        false
-    } else {
-        was
+/// Ordinary grid steps have overlapping streamed neighborhoods. Longer jumps or space
+/// changes leave at least a row behind and use the more aggressive transition sweep.
+fn cell_displacement(from: Cell, to: Cell) -> Option<bool> {
+    if from.0 != to.0 {
+        return Some(true);
+    }
+    let ((x, y), (nx, ny)) = from.1.zip(to.1)?;
+    (from.1 != to.1).then(|| x.abs_diff(nx).max(y.abs_diff(ny)) > 2)
+}
+
+fn extract_residency(
+    main: bevy::render::Extract<Res<ResidencyLimits>>,
+    mut render: ResMut<ResidencyLimits>,
+) {
+    *render = **main;
+}
+
+fn trim_attachments(
+    limits: Res<ResidencyLimits>,
+    mut cache: ResMut<bevy::render::texture::TextureCache>,
+    mut last_space: Local<u64>,
+) {
+    let transitioned = *last_space != limits.space_epoch;
+    *last_space = limits.space_epoch;
+    let keep = if transitioned { 0 } else { limits.attachment_idle_frames };
+    if keep < 2 {
+        let bytes = cache.trim_idle(keep);
+        if bytes > 0 {
+            debug!("render target residency: retiring {bytes} estimated bytes (transition={transitioned})");
+        }
     }
 }
 
@@ -430,6 +480,7 @@ fn read_heaps(device: &RenderDevice) -> Result<Vec<Heap>, String> {
 /// The GPU budget, and this process's use of it when the driver gives that, MB.
 struct Vram {
     budget_mb: u64,
+    capacity_mb: Option<u64>,
     /// `None` where only the card's whole use is readable: that is every program's, so it
     /// neither feeds the press check nor is labelled this process's.
     used_mb: Option<u64>,
@@ -440,7 +491,7 @@ struct Vram {
 }
 
 /// The GPU budget and this process's use of it, MB, or why not.
-fn read_vram(device: Option<&RenderDevice>, integrated: bool, pci_bus_id: Option<&str>) -> Result<Vram, String> {
+fn read_vram(device: Option<&RenderDevice>, hardware: &Hardware, integrated: bool, pci_bus_id: Option<&str>) -> Result<Vram, String> {
     if integrated {
         return Err("an integrated GPU: its memory is the RAM".into());
     }
@@ -448,12 +499,13 @@ fn read_vram(device: Option<&RenderDevice>, integrated: bool, pci_bus_id: Option
         .and_then(|heaps| device_local(&heaps, false).ok_or_else(|| "no device-local heap budget".to_string()));
     match from_extension {
         Ok((b, u)) => Ok(Vram {
-            budget_mb: b / MB,
+            budget_mb: (b / MB).max(1),
+            capacity_mb: None,
             used_mb: Some(u / MB),
             source: "VK_EXT_memory_budget, device-local heaps".into(),
             detail: None,
         }),
-        Err(why) => vram_beside_the_extension(pci_bus_id, why),
+        Err(why) => hardware.live_dxgi().map_or_else(|| vram_beside_the_extension(pci_bus_id, why), Ok),
     }
 }
 
@@ -466,6 +518,7 @@ fn vram_beside_the_extension(pci_bus_id: Option<&str>, why: String) -> Result<Vr
     let ours = process_vram_mb(id);
     Ok(Vram {
         budget_mb: b,
+        capacity_mb: Some(b),
         used_mb: ours,
         source: "amdgpu sysfs, the card's VRAM".into(),
         detail: Some(match ours {
@@ -582,16 +635,27 @@ fn integrated(adapter: Option<&RenderAdapterInfo>) -> bool {
 }
 
 /// Read the budgets, log them and set the keep limits.
-fn read_budgets(mut commands: Commands, device: Option<Res<RenderDevice>>, adapter: Option<Res<RenderAdapterInfo>>, mut budget: ResMut<MemoryBudget>) {
+fn read_budgets(
+    device: Option<Res<RenderDevice>>,
+    adapter: Option<Res<RenderAdapterInfo>>,
+    mut hardware: ResMut<Hardware>,
+    mut budget: ResMut<MemoryBudget>,
+    (mut limits, mut residency): (ResMut<KeepLimits>, ResMut<ResidencyLimits>),
+) {
     let ram = read_ram();
     let aid_ram = aid_mb("NVF_PLAY_TEST_RAM_MB");
     let ram_mb = capped(ram.map(|r| r.0), aid_ram);
-    let vram = read_vram(device.as_deref(), integrated(adapter.as_deref()), adapter.as_deref().map(|a| a.device_pci_bus_id.as_str()));
+    let shared = integrated(adapter.as_deref());
+    if let Some(device) = device.as_deref().filter(|_| !shared) {
+        *hardware = Hardware::discover(device);
+    }
+    let pci = adapter.as_deref().map(|a| a.device_pci_bus_id.as_str());
+    let vram = read_vram(device.as_deref(), &hardware, shared, pci);
     let aid_vram = aid_mb("NVF_PLAY_TEST_VRAM_MB");
-    let vram_mb = match &vram {
-        Ok(v) => capped(Some(v.budget_mb), aid_vram),
-        Err(_) => aid_vram,
-    };
+    let policy_override_mb = aid_mb("NVF_VRAM_BUDGET_OVERRIDE_MB");
+    let vram_mb = capped(vram.as_ref().ok().map(|v| v.budget_mb), aid_vram);
+    let capacity_mb = hardware.capacity_mb.or_else(|| vram.as_ref().ok().and_then(|v| v.capacity_mb));
+    let effective = effective_mb(capacity_mb, vram_mb, ram_mb, shared, policy_override_mb);
     let source = match &vram {
         Ok(v) => match v.used_mb {
             Some(used) => format!("{}; this process uses {used} MB", v.source),
@@ -599,7 +663,6 @@ fn read_budgets(mut commands: Commands, device: Option<Res<RenderDevice>>, adapt
         },
         Err(e) => format!("not read: {e}"),
     };
-    let base = limits_for(ram_mb, vram_mb);
     let ram_text = match (ram, ram_mb) {
         (Some((t, free)), Some(mb)) if mb < t => format!("RAM {mb} MB (test aid; the machine has {t} MB, {free} free)"),
         (Some((t, free)), _) => format!("RAM {t} MB ({free} free)"),
@@ -611,7 +674,8 @@ fn read_budgets(mut commands: Commands, device: Option<Res<RenderDevice>>, adapt
         (_, Some(mb)) => format!("GPU budget {mb} MB ({source})"),
         (_, None) => format!("GPU budget {source}"),
     };
-    info!("memory budget: {ram_text}, {vram_text}; caches keep unused models and textures {:.0} s, at most {} per cache", base.secs, base.max);
+    let capacity = capacity_mb.map_or("unknown".into(), |mb| format!("{mb} MiB"));
+    info!("memory budget: {ram_text}, {vram_text}; dedicated capacity {capacity}; effective cache budget {effective} MiB");
     if let Ok(v) = &vram {
         if let Some(detail) = &v.detail {
             info!("memory budget: {detail}");
@@ -628,8 +692,15 @@ fn read_budgets(mut commands: Commands, device: Option<Res<RenderDevice>>, adapt
     }
     let vram_use_mb = vram.as_ref().ok().and_then(|v| v.used_mb.map(|used| (used, vram_mb.unwrap_or(v.budget_mb))));
     let ram_in_use = ram.map(|r| ram_share(r, aid_ram));
-    *budget = MemoryBudget { vram_mb, vram_use_mb, ram_share: ram_in_use, aid_vram, aid_ram, base, pressed: false, told: false, vram_peak_mb: vram_use_mb.map_or(0, |u| u.0), ..default() };
-    commands.insert_resource(base);
+    let pressure = Pressure::Normal.next(vram_use_mb.map(|(used, _)| used as f64 / effective as f64), ram_in_use);
+    *budget = MemoryBudget {
+        vram_mb, capacity_mb, policy_override_mb, pressure, vram_use_mb, ram_share: ram_in_use,
+        aid_vram, aid_ram, vram_peak_mb: vram_use_mb.map_or(0, |u| u.0), ..default()
+    };
+    let policy = Policy::new(effective, ram_mb, free_for_policy(ram, ram_mb), pressure);
+    say_policy(effective, pressure, &policy, vram_use_mb);
+    residency.trim_epoch = 1;
+    policy.apply(&mut limits, &mut residency);
 }
 
 /// Every 2 s: this process's use of the GPU budget (both read again: other programs change
@@ -638,8 +709,8 @@ fn watch_use(
     real: Res<Time<Real>>,
     device: Option<Res<RenderDevice>>,
     adapter: Option<Res<RenderAdapterInfo>>,
-    mut budget: ResMut<MemoryBudget>,
-    mut limits: ResMut<KeepLimits>,
+    (hardware, mut budget): (Res<Hardware>, ResMut<MemoryBudget>),
+    (mut limits, mut residency): (ResMut<KeepLimits>, ResMut<ResidencyLimits>),
     (mut corner, mut commands, loading): (Option<ResMut<nvf_play::corner_messages::CornerMessages>>, Commands, Option<Res<nvf_play::loading::Loading>>),
     mut last: Local<f64>,
 ) {
@@ -648,17 +719,21 @@ fn watch_use(
         return;
     }
     *last = now;
-    let gpu = budget.vram_mb.and_then(|_| {
-        let pci = adapter.as_deref().map(|a| a.device_pci_bus_id.as_str());
-        read_vram(device.as_deref(), integrated(adapter.as_deref()), pci).ok()
-    }).and_then(|v| v.used_mb.map(|used| (capped(Some(v.budget_mb), budget.aid_vram).unwrap_or(v.budget_mb), used)));
+    let shared = integrated(adapter.as_deref());
+    let pci = adapter.as_deref().map(|a| a.device_pci_bus_id.as_str());
+    let reading = read_vram(device.as_deref(), &hardware, shared, pci).ok();
+    let latest = reading.as_ref().map(|v| v.budget_mb);
+    let prior_budget = budget.vram_mb;
+    if let Some(live) = latest {
+        budget.vram_mb = capped(Some(live), budget.aid_vram);
+    }
+    let gpu = reading.and_then(|v| v.used_mb.zip(budget.vram_mb)).map(|(used, cap)| (cap, used));
     let ram = read_ram();
+    let ram_mb = capped(ram.map(|r| r.0), budget.aid_ram);
     budget.vram_use_mb = gpu.map(|(b, used)| (used, b));
     budget.ram_share = ram.map(|r| ram_share(r, budget.aid_ram));
-    let mut shares = Vec::new();
     if let Some((b, used)) = gpu {
         let share = used as f64 / b.max(1) as f64;
-        shares.push((share, GPU_PRESSURE));
         budget.vram_peak_mb = budget.vram_peak_mb.max(used);
         if share > TELL_SHARE && !budget.told {
             budget.told = true;
@@ -687,22 +762,34 @@ fn watch_use(
             });
         }
     }
-    if let Some(r) = ram {
-        shares.push((ram_share(r, budget.aid_ram), RAM_PRESSURE));
+    let effective = effective_mb(budget.capacity_mb, budget.vram_mb, ram_mb, shared, budget.policy_override_mb);
+    let pressure = budget.pressure.next(gpu.map(|(_, used)| used as f64 / effective as f64), budget.ram_share);
+    let policy = Policy::new(effective, ram_mb, free_for_policy(ram, ram_mb), pressure);
+    let changed_pressure = pressure != budget.pressure;
+    if changed_pressure || (prior_budget != budget.vram_mb && prior_budget.unwrap_or(0).abs_diff(budget.vram_mb.unwrap_or(0)) >= 128) {
+        say_policy(effective, pressure, &policy, budget.vram_use_mb);
+        if let Some(report) = device.as_deref().filter(|_| changed_pressure).and_then(|d| d.wgpu_device().generate_allocator_report()) {
+            debug!("memory budget: allocator live bytes={}, committed bytes={}", report.total_allocated_bytes, report.total_reserved_bytes);
+        }
     }
-    let now_pressed = pressed(budget.pressed, &shares);
-    if now_pressed == budget.pressed {
-        return;
+    if pressure > budget.pressure
+        || policy.cold_image_bytes < residency.cold_image_bytes.saturating_sub(8 * MB)
+    {
+        residency.trim_epoch = residency.trim_epoch.wrapping_add(1);
     }
-    budget.pressed = now_pressed;
-    *limits = if now_pressed { PRESSED } else { budget.base };
-    let gpu_text = gpu.map_or("?".to_string(), |(b, used)| format!("{used} of {b} MB"));
-    let ram_text = ram.map_or("?".to_string(), |r| format!("{:.0} % in use", ram_share(r, budget.aid_ram) * 100.0));
+    budget.pressure = pressure;
+    policy.apply(&mut limits, &mut residency);
+}
+
+fn free_for_policy(ram: Option<(u64, u64)>, cap: Option<u64>) -> Option<u64> {
+    ram.map(|(total, available)| available.saturating_sub(total - cap.unwrap_or(total)))
+}
+
+fn say_policy(effective: u64, pressure: Pressure, policy: &Policy, live: Option<(u64, u64)>) {
+    let (soft, high, critical) = policy::watermarks(effective);
     info!(
-        "memory budget: {} (GPU: this process uses {gpu_text}; RAM: {ram_text}); caches keep unused {:.0} s, at most {} per cache",
-        if now_pressed { "near a budget, caches pressed" } else { "back under the budgets" },
-        limits.secs,
-        limits.max
+        "memory budget: {pressure:?}; effective {effective} MiB, soft/high/critical marks {soft}/{high}/{critical} MiB, process use/budget MiB {live:?}; cold images {} MiB, speculative files {} MiB, unused models {:.0}s/{}",
+        policy.cold_image_bytes / MB, policy.read_ahead_bytes / MB, policy.models.secs, policy.models.max,
     );
 }
 
@@ -735,17 +822,6 @@ mod tests {
     }
 
     use super::*;
-
-    #[test]
-    fn keep_limits_scale_with_the_smaller_budget_share() {
-        let full = KeepLimits::default();
-        assert_eq!(limits_for(Some(48 * 1024), Some(12 * 1024)), full, "the owner's machine");
-        assert_eq!(limits_for(None, None), full, "nothing read: as before");
-        assert_eq!(limits_for(Some(8 * 1024), None), KeepLimits { secs: 150.0, max: 1024 }, "8 GB of RAM: half");
-        assert_eq!(limits_for(Some(32 * 1024), Some(4 * 1024)), KeepLimits { secs: 150.0, max: 1024 }, "a 4 GB card: half");
-        assert_eq!(limits_for(Some(8 * 1024), Some(2 * 1024)), KeepLimits { secs: 75.0, max: 512 }, "the smaller share");
-        assert_eq!(limits_for(Some(1024), Some(256)), MIN_LIMITS, "never under the least");
-    }
 
     /// The Linux RAM read: `/proc/meminfo`'s two lines, kB as MB; another key that starts the
     /// same way, or a missing line, does not fool it.
@@ -798,14 +874,66 @@ mod tests {
     }
 
     #[test]
-    fn caches_are_pressed_near_a_budget_and_let_go_well_under() {
-        assert!(!pressed(false, &[]));
-        assert!(pressed(false, &[(0.5, GPU_PRESSURE), (0.9, GPU_PRESSURE)]), "one budget over 85 %");
-        assert!(pressed(true, &[(0.8, GPU_PRESSURE), (0.2, RAM_PRESSURE)]), "between: stays pressed");
-        assert!(!pressed(false, &[(0.8, GPU_PRESSURE)]), "between: stays let go");
-        assert!(!pressed(true, &[(0.7, GPU_PRESSURE), (0.74, RAM_PRESSURE)]), "every budget under its let-go share");
-        assert!(!pressed(false, &[(0.88, RAM_PRESSURE)]), "RAM 88 % in use: not yet");
-        assert!(pressed(false, &[(0.92, RAM_PRESSURE)]), "under 10 % of the RAM free");
+    fn grid_steps_and_worldspace_changes_trigger_distinct_sweeps() {
+        let exterior = nvf_play::Location { world: 1, interior: None };
+        let inside = nvf_play::Location { interior: Some(10), ..exterior };
+        let start = (exterior, Some((0, 0)));
+        assert_eq!(cell_displacement(start, start), None);
+        assert_eq!(cell_displacement(start, (exterior, Some((1, -1)))), Some(false));
+        assert_eq!(cell_displacement(start, (exterior, Some((0, 3)))), Some(true));
+        assert_eq!(cell_displacement(start, (inside, None)), Some(true));
+        assert_eq!(cell_displacement((inside, None), start), Some(true));
+    }
+
+    #[test]
+    fn render_cleanup_trims_unused_targets_and_reopens_with_new_storage() {
+        use bevy::render::texture::TextureCache;
+        let (device, _) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let device = RenderDevice::from(device);
+        let mut pool = TextureCache::default();
+        let desc = wgpu::TextureDescriptor {
+            label: Some("test render target"),
+            size: wgpu::Extent3d { width: 4, height: 4, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        };
+        let active = pool.get(&device, desc.clone());
+        let old = pool.get(&device, desc.clone());
+        pool.update();
+        assert_eq!(pool.get(&device, desc.clone()).texture.id(), active.texture.id());
+        assert_eq!(pool.trim_idle(0), 64);
+        pool.update();
+        assert_eq!(pool.get(&device, desc.clone()).texture.id(), active.texture.id());
+        let reopened = pool.get(&device, desc);
+        assert_ne!(reopened.texture.id(), old.texture.id());
+        assert_eq!(reopened.texture.size(), old.texture.size());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    #[ignore = "requires a Windows discrete GPU with Vulkan and DX12"]
+    fn native_budget_queries_on_a_discrete_adapter() {
+        for backend in [wgpu::Backends::VULKAN, wgpu::Backends::DX12] {
+            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+                backends: backend,
+                ..wgpu::InstanceDescriptor::new_without_display_handle()
+            });
+            let options = wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..default() };
+            let adapter = bevy::tasks::block_on(instance.request_adapter(&options)).expect("native adapter");
+            assert_eq!(adapter.get_info().device_type, wgpu::DeviceType::DiscreteGpu);
+            let (device, _) = bevy::tasks::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("native device");
+            let device = RenderDevice::from(device);
+            let hardware = Hardware::discover(&device);
+            let capacity = hardware.capacity_mb.expect("capacity from the selected adapter");
+            let live = read_vram(Some(&device), &hardware, false, None).expect("live local segment budget");
+            assert!(live.budget_mb > 0);
+            assert!(live.used_mb.is_some());
+            println!("{backend:?}: {capacity} MiB dedicated, {} MiB live budget, {} MiB used ({})", live.budget_mb, live.used_mb.unwrap(), live.source);
+        }
     }
 
     /// The GPU budget is the device-local heaps' only, and the use compared with it is

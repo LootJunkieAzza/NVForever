@@ -1021,6 +1021,11 @@ screen takes the image-space grade; HDR output and the upscalers are not tested 
 is there to measure the bandwidth saving (#3973: 1.1-1.5 ms a frame at 1080p on a Steam
 Deck with Light glow on) until the owner decides where the format applies.
 
+[design] `src/texture/texture_cache.rs::trim_idle` lets the game's memory budget shorten
+the render-target pool's idle grace in the Render cleanup schedule, before the normal
+pool update clears the frame's ownership markers. It drops pool references and reports
+their estimated bytes. Texture storage requested by a view that frame stays in the pool.
+
 [documented: `src/render_resource/pipeline_cache.rs::create_pipeline_task`, #2317]
 `RENDER_DEVICE_API_GATE` gates pipeline creation on task threads (and synchronous creation).
 Each compilation holds its read side. NVForever's device poll thread shares it;
