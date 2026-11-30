@@ -155,6 +155,26 @@ pub const LOOK_SECONDS: f64 = 4.0;
 pub const NO_WAY_RETRY_SECONDS: f64 = 2.0;
 /// See [`NO_WAY_RETRY_SECONDS`].
 pub const NO_WAY_RETRY_MAX: f64 = 16.0;
+/// Each actor's waits are its own share longer, up to this share (from its FormID,
+/// [`retry_spread`]), so a pack that found no way at the same moment does not search again
+/// in the same frame [design, #5096: twelve fire geckos that noticed the player at once,
+/// on a rock they could not climb, searched together every 2, 4, 8 and 16 s, a frame of
+/// 2 to 2.7 s each time].
+pub const NO_WAY_RETRY_SPREAD: f64 = 0.5;
+/// The most triangles a search for a way to a combat target looks at ([`Ai::close_in`]),
+/// in place of the 400,000 of [`fnv_nav::PathParams::max_expanded`]: the target is within
+/// fighting distance, and a way to it is found in far fewer; one that is not found in
+/// these is no way for a fight [design, #5096: a fire gecko's search for the player on a
+/// rock it could not climb ran to the 400,000 (its safe drops opened the whole Mojave's
+/// navmesh to the search), 250 to 380 ms each, one per gecko of the pack].
+pub const CLOSE_IN_MAX_EXPANDED: usize = 8192;
+
+/// The factor, 1 to 1 + [`NO_WAY_RETRY_SPREAD`], that `actor`'s waits after no way was
+/// found are drawn out by: the same for an actor every time, different between actors.
+pub fn retry_spread(actor: FormId) -> f64 {
+    let mixed = actor.0.wrapping_mul(0x9E37_79B1) >> 16;
+    1.0 + NO_WAY_RETRY_SPREAD * f64::from(mixed) / f64::from(u16::MAX)
+}
 /// A walk to a search point that has not arrived after this long ends where it is
 /// [engineering choice].
 pub const SEARCH_WALK_SECONDS: f64 = 30.0;
@@ -721,7 +741,8 @@ impl Ai {
     /// Without a way there the actor holds its ground.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn close_in(&mut self, game: &mut Game, nav: &NavGraph, actor: FormId, target: FormId, at: [f32; 3], away: f32, stop: f32) {
-        let params = self.path_params(game, actor);
+        let mut params = self.path_params(game, actor);
+        params.max_expanded = params.max_expanded.min(CLOSE_IN_MAX_EXPANDED);
         let aiming = game.awareness.aiming.contains(&actor);
         let own = self.alert_speeds(actor);
         let speed = if aiming { own.walk } else { own.run * game.awareness.pace_of(actor) };
@@ -745,12 +766,13 @@ impl Ai {
         (a.walker.speed, a.walk_pace) = (speed, None);
         let path = point.and_then(|p| a.walker.go_to(nav, Place { space, pos: p }, &params).ok()).map(|path| path.length);
         if !retry_later {
-            a.no_way_to = match (path, a.no_way_to) {
+            let wait = match (path, a.no_way_to) {
                 (Some(_), _) => None,
                 // Failed again for the same target: wait twice as long.
-                (None, Some((t, _, wait))) if t == target => Some((target, now + (wait * 2.0).min(NO_WAY_RETRY_MAX), (wait * 2.0).min(NO_WAY_RETRY_MAX))),
-                (None, _) => Some((target, now + NO_WAY_RETRY_SECONDS, NO_WAY_RETRY_SECONDS)),
+                (None, Some((t, _, wait))) if t == target => Some((wait * 2.0).min(NO_WAY_RETRY_MAX)),
+                (None, _) => Some(NO_WAY_RETRY_SECONDS),
             };
+            a.no_way_to = wait.map(|w| (target, now + w * retry_spread(actor), w));
         }
         let first = !matches!(a.search, Some(Search::Closing { target: t, .. }) if t == target);
         match (point, path) {
