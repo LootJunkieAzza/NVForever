@@ -12612,7 +12612,7 @@ run_seconds = 90
 ends = "test aid NVF_PLAY_TEST_HANDOFF_EXIT: the new run took over and its world is in"
 expect = [
   { re = 'save: wrote .*handoff-test\.nvfsave', label = "the save is written" },
-  { re = 'loading screen (?:up|destination art): .* for worldspace 000DA726 ', label = "the handoff cover takes artwork for the save's place" },
+  { re = 'loading screen up: .* for worldspace 000DA726 ', label = "a loading screen for the save's place comes up" },
   { re = 'load: handing over to a new run with --load .*handoff-test\.nvfsave', count = 1, label = "a new run starts behind it" },
   { re = 'load: .*handoff-test\.nvfsave .*starting at', label = "the new run starts at the saved place" },
   { re = 'load: restored .*handoff-test\.nvfsave: \d+ changed references', label = "the new run restores the save" },

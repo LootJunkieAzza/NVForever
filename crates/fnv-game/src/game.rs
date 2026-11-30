@@ -5845,11 +5845,18 @@ impl<'a> Game<'a> {
     /// These frames also admit the title-screen group 4, preserving the existing
     /// 1013/no-argument blocks. Ordinary held pause pages gain no title context.
     pub fn came_through_start_menu(&mut self, frames: u32, dt: f64) {
+        self.came_through_start_menu_with(frames, dt, || {});
+    }
+
+    /// Run the full start-menu sequence and give the host a chance to service its
+    /// window after each complete synthetic tick.
+    pub fn came_through_start_menu_with(&mut self, frames: u32, dt: f64, mut tick_complete: impl FnMut()) {
         let keep = self.cfg.frame_seconds;
         self.cfg.frame_seconds = dt;
         self.start_frames = true;
         for _ in 0..frames {
             self.page_tick(menus::START);
+            tick_complete();
         }
         self.start_frames = false;
         self.cfg.frame_seconds = keep;

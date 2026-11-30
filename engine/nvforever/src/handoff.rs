@@ -305,6 +305,11 @@ impl Handoff {
     }
 }
 
+/// The original process must service the handoff until takeover or refusal.
+pub(crate) fn run_limit_available(handoff: Option<Res<Handoff>>) -> bool {
+    handoff.is_none_or(|handoff| matches!(handoff.0, Leaving::No))
+}
+
 /// The new run's arguments: this run's without those the save or the window decide
 /// (`keep`), and what to open.
 pub fn new_run_args(keep: &[String], what: Option<&LoadRequest>, placement: Option<Placement>, file: &Path) -> Vec<String> {
@@ -1210,6 +1215,19 @@ mod death_smoke_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_limit_waits_for_handoff_and_resumes_after_refusal() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        assert!(world.run_system_once(run_limit_available).unwrap());
+        world.insert_resource(Handoff(Leaving::Covered(None, CoverProgress::default()), None, CloseRequest::None));
+        assert!(!world.run_system_once(run_limit_available).unwrap());
+        world.resource_mut::<Handoff>().0 = Leaving::HandedOver;
+        assert!(!world.run_system_once(run_limit_available).unwrap());
+        world.resource_mut::<Handoff>().0 = Leaving::No;
+        assert!(world.run_system_once(run_limit_available).unwrap());
+    }
 
     #[test]
     fn accepting_a_load_pauses_the_game_before_the_header_read_finishes() {

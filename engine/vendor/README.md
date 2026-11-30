@@ -36,6 +36,12 @@ PC's keyboard and mouse are player 1's, whichever window has the focus, while in
 app writes as messages itself (test aids) still arrives. Off by default; nothing else
 changes.
 
+[design] `src/winit_config.rs` exposes the optional `WinitUpdateGate`. In `src/state.rs`,
+the event loop defers the whole application update when the gate refuses it and retries
+on a 4 ms `WaitUntil` deadline while still dispatching native events. Windows
+`--responsive-loading` installs the gate so that simulation and render extraction remain
+paired while the render app is busy. With no gate, winit uses its ordinary update path.
+
 Source: crates.io `bevy_winit` 0.20.1, archive SHA-256
 `397c685e6ab6d4d87b89fb4ce11993c223d0e3c7b34c415cb4b9f69f213d85b6`.
 
@@ -1016,6 +1022,11 @@ The largest per-view sum, capped by the texture limits, sets the starting layer 
 spot shadows.
 
 ## bevy_render 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
+
+[design] `src/pipelined_rendering.rs` exposes the nonblocking
+`RenderAppChannels::ready_to_receive` query. The Windows loading gate uses it to
+schedule an update once the render app returns. Channel receive and extraction
+stay in their existing schedule.
 
 [design, #3973] `src/camera.rs`, where an HDR view's main target format is chosen: the
 test aid `NVF_PLAY_TEST_HDR_FORMAT=rg11b10` takes `Rg11b10Ufloat` (32 bits a pixel) instead

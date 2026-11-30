@@ -3011,7 +3011,9 @@ fn run_prepared(
                 commands.write_message(AppExit::Success);
             }
         };
-        app.add_systems(Update, summary);
+        // Keep the automatic run limit out of an in-flight handoff. The successor
+        // gets its own run limit once its startup cover comes down.
+        app.add_systems(Update, summary.after(handoff::leave).run_if(handoff::run_limit_available));
     }
     if play.is_none() {
         app.add_systems(Startup, || info!("{}", nvf_play::smooth_terrain::describe()));

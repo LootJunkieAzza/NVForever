@@ -119,7 +119,9 @@ fn clean(g: &Game<'_>) {
 #[test]
 fn source_title_start_registers_the_recipient_before_the_load_event() {
     let f = fixture(); let mut g = game(&f);
-    g.came_through_start_menu(3, 0.02);
+    let mut serviced = 0;
+    g.came_through_start_menu_with(3, 0.02, || serviced += 1);
+    assert_eq!(serviced, 3);
     assert_eq!(value(&g, TITLE_VISITS), 3.0, "the real startup consumer must admit the source group-4 block");
     assert_eq!((value(&g, TITLE_BOOTS), value(&g, LEGACY_BOOTS)), (1.0, 1.0));
     assert_eq!((value(&g, TITLE_QUERY), value(&g, TITLE_LEGACY_QUERY)), (1.0, 1.0));

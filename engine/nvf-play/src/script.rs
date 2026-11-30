@@ -837,7 +837,7 @@ impl Runtime {
         changed
     }
 
-    fn run_start_menu_and_load_events(&mut self) {
+    fn run_start_menu_and_load_events(&mut self, pump: Option<&EntryFilePump>) {
         // The original's main menu is its start menu: its MenuMode 1013 blocks run there
         // before the game, where MCM mods add themselves to MCM's list; NVForever comes
         // straight into the game, so a second of them runs first (fnv_game, module notes).
@@ -845,7 +845,7 @@ impl Runtime {
             self.came_through = true;
             // A run that begins in a save ran them before the save was read (`run_scripts`).
             if !std::mem::take(&mut self.start_frames_before_load) {
-                start_menu_frames(self);
+                start_menu_frames(self, pump);
             }
             if let Some(path) = self.loaded_pending.take() {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -2355,14 +2355,27 @@ fn runtime_waits(held: bool, menu_to_open: bool) -> bool {
 /// owner's run of 2026-11-12, the box after a settings change restarted the game into its
 /// save]. The frame's own sync drops the menu again. The caller puts the played world in
 /// the game (`with_world`).
-fn start_menu_frames(rt: &mut Runtime) {
+fn start_menu_frames(rt: &mut Runtime, pump: Option<&EntryFilePump>) {
     if rt.game.ui_files.is_some() {
         for line in fnv_game::ui_loading::sync(&mut rt.game, false, true).changes {
             info!("ui: {line} (for the start menu's frames before the game)");
         }
         rt.game.ui_tree.update();
     }
-    rt.game.came_through_start_menu(START_MENU_FRAMES, 1.0 / 60.0);
+    if let Some(pump) = pump {
+        let started = Instant::now();
+        let mut previous = started;
+        let mut longest = std::time::Duration::ZERO;
+        rt.game.came_through_start_menu_with(START_MENU_FRAMES, 1.0 / 60.0, || {
+            longest = longest.max(previous.elapsed());
+            (pump.service)();
+            previous = Instant::now();
+        });
+        info!("scripts: startup MenuMode work took {:.0} ms, longest synthetic tick {:.0} ms",
+            started.elapsed().as_secs_f64() * 1000.0, longest.as_secs_f64() * 1000.0);
+    } else {
+        rt.game.came_through_start_menu(START_MENU_FRAMES, 1.0 / 60.0);
+    }
     info!("scripts: the start menu's MenuMode 1013 blocks ran {START_MENU_FRAMES} frames before the game, as under the original's main menu");
 }
 
@@ -2589,7 +2602,7 @@ pub(crate) fn run_scripts(
                 AfterMenus::New(Some(PendingGame(snap, path))) => {
                     // MenuMode 1013 runs before a save comes back, with the quests'
                     // starting variables. Its MCM registrations are session edits.
-                    with_world(&mut rt, &mut sim, start_menu_frames);
+                    with_world(&mut rt, &mut sim, |rt| start_menu_frames(rt, files.pump.as_deref()));
                     rt.start_frames_before_load = true;
                     if files.responsive.is_some() {
                         match PendingRestore::start(rt, &sim, snap, path.clone(), secs) {
@@ -2828,7 +2841,7 @@ pub(crate) fn run_scripts(
         rt.game.hud.sync_corner_queue(corner.total());
     }
     with_world(rt, &mut sim, |rt| {
-        rt.run_start_menu_and_load_events();
+        rt.run_start_menu_and_load_events(files.pump.as_deref());
         rt.observe_inventory();
         let aid_from = rt.game.events.len();
         for &(item, limb) in &used {
@@ -3700,7 +3713,7 @@ mod exit_script_tests {
                 if rt.game.frame == 2 {
                     rt.game.scene.set_tree_for(FormId::PLAYER_REF, ModelView::FirstPerson, Vec::new());
                 }
-                rt.run_start_menu_and_load_events();
+                rt.run_start_menu_and_load_events(pump.as_deref());
                 rt.run_play_entry_files(pump.as_deref());
                 rt.game.loading = false;
                 rt.game.tick();
