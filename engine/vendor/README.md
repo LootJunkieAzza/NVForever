@@ -1024,14 +1024,6 @@ spot shadows.
 
 ## bevy_render 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
-[design, #5050] `src/texture/gpu_image.rs` and `src/texture/mod.rs` share GPU
-image samplers with identical descriptors in a per-device, 64-entry cache. The
-optional image upload budget, enabled by `NVF_TEXTURE_UPLOAD_BUDGET=1`, uses
-Bevy's render-asset retry queue for unchanged payloads past 16 MiB per frame.
-One oversized head upload may run by itself. Images with no data do not use
-the budget. Remove the patches when Bevy offers equivalent image sampler
-interning and an image-only retry budget.
-
 [design, #3973] `src/camera.rs`, where an HDR view's main target format is chosen: the
 test aid `NVF_PLAY_TEST_HDR_FORMAT=rg11b10` takes `Rg11b10Ufloat` (32 bits a pixel) instead
 of `Rgba16Float` (64), read once. Nothing changes without it. With it the target has no
@@ -1039,6 +1031,12 @@ alpha, so the Pip-Boy screen's mark (`imagespace.wesl` `SCREEN_MARK`) is lost an
 screen takes the image-space grade; HDR output and the upscalers are not tested with it. It
 is there to measure the bandwidth saving (#3973: 1.1-1.5 ms a frame at 1080p on a Steam
 Deck with Light glow on) until the owner decides where the format applies.
+
+[design, #5050] The optional GPU image upload budget uses Bevy's render-asset
+retry queue for unchanged payloads past 16 MiB per frame. The game enables it
+through the dev-aids switch NVF_TEXTURE_UPLOAD_BUDGET=1. An oversized head
+upload can run by itself, and images without data do not use the budget.
+Remove this patch when Bevy offers an equivalent image-only retry budget.
 
 [documented: `src/render_resource/pipeline_cache.rs::create_pipeline_task`, #2317]
 `RENDER_DEVICE_API_GATE` gates pipeline creation on task threads (and synchronous creation).

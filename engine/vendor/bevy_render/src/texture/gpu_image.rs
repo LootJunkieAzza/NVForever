@@ -8,32 +8,11 @@ use bevy_ecs::{
     resource::Resource,
     system::{lifetimeless::{SRes, SResMut}, ResMut, SystemParamItem},
 };
-use bevy_image::{Image, ImageSampler, ImageSamplerDescriptor};
+use bevy_image::{Image, ImageSampler};
 use bevy_log::warn;
 use bevy_math::{AspectRatio, UVec2};
 use wgpu::{Extent3d, TexelCopyBufferLayout, TextureFormat, TextureUsages};
 use wgpu_types::{TextureDescriptor, TextureViewDescriptor};
-
-/// NVForever image samplers. Keep a bounded cache of exact descriptors per render device.
-#[derive(Resource, Default)]
-pub struct ImageSamplerCache {
-    entries: std::collections::VecDeque<(ImageSamplerDescriptor, Sampler)>,
-}
-
-impl ImageSamplerCache {
-    pub fn get_or_create(&mut self, device: &RenderDevice, descriptor: &ImageSamplerDescriptor) -> Sampler {
-        const CAPACITY: usize = 64;
-        if let Some((_, sampler)) = self.entries.iter().find(|(key, _)| key == descriptor) {
-            return sampler.clone();
-        }
-        let sampler = device.create_sampler(&descriptor.as_wgpu());
-        if self.entries.len() == CAPACITY {
-            self.entries.pop_front();
-        }
-        self.entries.push_back((descriptor.clone(), sampler.clone()));
-        sampler
-    }
-}
 
 /// NVForever's optional per-frame budget for image payloads.
 #[derive(Resource, Default)]
@@ -83,7 +62,6 @@ impl RenderAsset for GpuImage {
         SRes<RenderDevice>,
         SRes<RenderQueue>,
         SRes<DefaultImageSampler>,
-        SResMut<ImageSamplerCache>,
         Option<SResMut<GpuImageUploadBudget>>,
     );
 
@@ -119,7 +97,7 @@ impl RenderAsset for GpuImage {
     fn prepare_asset(
         image: Self::SourceAsset,
         _: AssetId<Self::SourceAsset>,
-        (render_device, render_queue, default_sampler, samplers, budget): &mut SystemParamItem<Self::Param>,
+        (render_device, render_queue, default_sampler, budget): &mut SystemParamItem<Self::Param>,
         previous_asset: Option<&Self>,
     ) -> Result<Self, PrepareAssetError<Self::SourceAsset>> {
         if let Some(budget) = budget.as_deref_mut()
@@ -226,7 +204,7 @@ impl RenderAsset for GpuImage {
         let sampler = match image.sampler {
             ImageSampler::Default => (***default_sampler).clone(),
             ImageSampler::Descriptor(descriptor) => {
-                samplers.get_or_create(render_device, &descriptor)
+                render_device.create_sampler(&descriptor.as_wgpu())
             }
         };
 
@@ -276,20 +254,7 @@ impl GpuImage {
 
 #[cfg(test)]
 mod upload_budget_tests {
-    use super::{GpuImageUploadBudget, ImageSamplerCache, ImageSamplerDescriptor};
-    use crate::test_utils::create_dummy_device;
-
-    #[test]
-    fn exact_image_sampler_descriptors_share_ids_and_different_filters_do_not() {
-        let (device, _) = create_dummy_device();
-        let mut cache = ImageSamplerCache::default();
-        let linear = ImageSamplerDescriptor::linear();
-        let a = cache.get_or_create(&device, &linear);
-        let same = cache.get_or_create(&device, &linear);
-        let nearest = cache.get_or_create(&device, &ImageSamplerDescriptor::nearest());
-        assert_eq!(a.id(), same.id());
-        assert_ne!(a.id(), nearest.id());
-    }
+    use super::GpuImageUploadBudget;
 
     #[test]
     fn exactly_full_budget_defers_payloads_but_allows_targets_and_one_oversize_head() {

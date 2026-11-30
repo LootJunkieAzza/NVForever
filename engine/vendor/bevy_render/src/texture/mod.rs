@@ -36,7 +36,6 @@ impl Plugin for TexturePlugin {
             render_app
                 .init_resource::<ManualTextureViews>()
                 .init_gpu_resource::<TextureCache>()
-                .init_gpu_resource::<ImageSamplerCache>()
                 .add_systems(Render, reset_image_upload_budget.in_set(RenderSystems::PrepareAssets).before(prepare_assets::<GpuImage>))
                 .allow_ambiguous_resource::<TextureCache>()
                 .add_systems(

@@ -2353,7 +2353,10 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .init_resource::<nvf_assets::actor::ActorParts>()
     // Cached models, actor parts and textures no live entity uses go after a grace time
     // (nvf_assets::release): otherwise every visited cell's GPU assets stay.
-    .add_plugins(nvf_assets::AssetReleasePlugin)
+    .add_plugins(nvf_assets::AssetReleasePlugin {
+        cold_texture_budget: dev_aids::var("NVF_COLD_TEXTURE_BUDGET").is_some_and(|value| value == "1"),
+        texture_upload_budget: dev_aids::var("NVF_TEXTURE_UPLOAD_BUDGET").is_some_and(|value| value == "1"),
+    })
     // Their keep limits follow the machine's RAM and GPU memory budget (memory_budget.rs).
     .add_plugins(memory_budget::MemoryBudgetPlugin)
     // wgpu's clean-up of finished GPU work on a thread of its own, not the render thread's

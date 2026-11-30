@@ -52,18 +52,27 @@ impl Default for KeepLimits {
 }
 
 /// Adds the sweep (the game; the viewer keeps everything it loaded).
-pub struct AssetReleasePlugin;
+#[derive(Default)]
+pub struct AssetReleasePlugin {
+    /// Enable the experimental cold texture ceiling for this run.
+    pub cold_texture_budget: bool,
+    /// Enable the experimental per-frame GPU image upload budget.
+    pub texture_upload_budget: bool,
+}
+
+#[derive(Resource)]
+struct ColdTextureBudget;
 
 impl Plugin for AssetReleasePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Sweeps>().init_resource::<KeepLimits>().add_systems(Last, release_unused);
-        if let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) {
-            crate::texture::install_gpu_storage_sharing(render_app);
-            if std::env::var_os("NVF_TEXTURE_UPLOAD_BUDGET").is_some_and(|value| value == "1") {
-                render_app.init_resource::<bevy::render::texture::GpuImageUploadBudget>();
-            }
-            app.init_resource::<TextureCache>();
-            app.world_mut().resource_mut::<TextureCache>().share_gpu_storage = true;
+        if self.cold_texture_budget {
+            app.insert_resource(ColdTextureBudget);
+        }
+        if self.texture_upload_budget
+            && let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp)
+        {
+            render_app.init_resource::<bevy::render::texture::GpuImageUploadBudget>();
         }
     }
 }
@@ -335,7 +344,11 @@ struct Sweeps {
     textures: Unused<(String, crate::texture::TextureUsage, bool)>,
 }
 
-type ReleaseAssets<'w> = (Option<Res<'w, Assets<crate::NifMaterial>>>, Option<Res<'w, Assets<Image>>>);
+type ReleaseAssets<'w> = (
+    Option<Res<'w, Assets<crate::NifMaterial>>>,
+    Option<Res<'w, Assets<Image>>>,
+    Option<Res<'w, ColdTextureBudget>>,
+);
 
 fn release_unused(
     time: Res<Time<Real>>,
@@ -343,7 +356,7 @@ fn release_unused(
     mut models: Option<ResMut<ModelCache>>,
     mut parts: Option<ResMut<ActorParts>>,
     mut textures: Option<ResMut<TextureCache>>,
-    (materials, images): ReleaseAssets<'_>,
+    (materials, images, texture_budget): ReleaseAssets<'_>,
     limits: Option<Res<KeepLimits>>,
 ) {
     s.since += time.delta_secs();
@@ -367,7 +380,8 @@ fn release_unused(
         (dropped[1], dropped[2]) = p.release(&mut s.parts, &mut s.part_materials, &mut s.hints, materials, now, keep);
     }
     if let Some(t) = textures.as_deref_mut() {
-        dropped[3] = t.release_with_images(&mut s.textures, &s.hints, images.as_deref(), now, keep);
+        let sized_images = texture_budget.and(images.as_deref());
+        dropped[3] = t.release_with_images(&mut s.textures, &s.hints, sized_images, now, keep);
     }
     if dropped.iter().any(|&n| n > 0) {
         debug!("assets released: {} models, {} actor parts, {} part materials, {} textures", dropped[0], dropped[1], dropped[2], dropped[3]);

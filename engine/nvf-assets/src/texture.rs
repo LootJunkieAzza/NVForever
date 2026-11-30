@@ -76,16 +76,9 @@ type CachedTextures = HashMap<(String, TextureUsage), Option<(Handle<Image>, boo
 /// Each loaded handle retains its source's alpha classification.
 #[derive(Resource, Default)]
 pub struct TextureCache {
-    /// Loaded textures by (VFS path, usage); `None` remembers a failure.
-    /// Each loaded handle retains its source's alpha classification.
     map: CachedTextures,
     /// Copies sampled with clamped edges ([`Self::get_clamped`]), by the same key.
     clamped: CachedTextures,
-    /// Sampler-only variants (`variant_id -> (canonical_source_id, strong_source_handle)`)
-    /// sharing the canonical source's GPU `Texture` and `TextureView` in `RenderAssets<GpuImage>`
-    /// with only a distinct `Sampler`.
-    sampler_aliases: HashMap<AssetId<Image>, (AssetId<Image>, Handle<Image>)>,
-    pub(crate) share_gpu_storage: bool,
     /// Files read ahead on a worker thread ([`Self::offer`]), by resolved path, with when
     /// they came in.
     ahead: HashMap<String, (Vec<u8>, f64)>,
@@ -708,29 +701,13 @@ impl TextureCache {
         keep: crate::release::KeepLimits,
     ) -> usize {
         use crate::release::{held_beyond, image_bytes};
-        // Scale the cold-byte budget with the existing memory tier [design]. At the default
-        // 2,048 entries this holds up to 512 MiB of unreferenced texture mip chains.
-        const COLD_BYTES_PER_ENTRY: u64 = 256 * 1024;
-        let mut alias_refs: HashMap<AssetId<Image>, usize> = HashMap::new();
-        for (source_id, _) in self.sampler_aliases.values() {
-            *alias_refs.entry(*source_id).or_insert(0) += 1;
-        }
-        let live_roots: std::collections::HashSet<_> = self.map.values().chain(self.clamped.values())
-            .flatten()
-            .filter_map(|(handle, _)| {
-                let (root, _) = self.sampler_aliases.get(&handle.id())?;
-                held_beyond(handle, 1).then_some(*root)
-            })
-            .collect();
         let mut ids = HashMap::new();
         let entries: Vec<_> = [(false, &self.map), (true, &self.clamped)]
             .into_iter()
             .flat_map(|(clamp, map)| map.iter().filter_map(move |((p, usage), h)| h.as_ref().map(|(h, _)| ((p.clone(), *usage, clamp), h))))
             .map(|(k, h)| {
-                let id = h.id();
-                ids.insert(k.clone(), id);
-                let own = 1 + alias_refs.get(&id).copied().unwrap_or(0);
-                (k, held_beyond(h, own) || live_roots.contains(&id))
+                ids.insert(k.clone(), h.id());
+                (k, held_beyond(h, 1))
             })
             .collect();
         self.ahead.retain(|_, (_, at)| now - *at < AHEAD_KEEP_SECS);
@@ -743,50 +720,28 @@ impl TextureCache {
                 || (!canonical.contains(&w.handle.id()) && held_beyond(&w.handle, 1))
         });
         let since = |k: &(String, TextureUsage, bool)| ids.get(k).and_then(|&id| hints.since(id));
-        let mut drop: Vec<_> = if let Some(images) = images {
-            let sized = entries.into_iter().map(|(k, used)| {
-                // Sampler-only aliases share GPU texture storage with their canonical source,
-                // so their marginal GPU footprint is 0 bytes (never double-counted).
+        let drop = if let Some(images) = images {
+            // [design, #5050] Scale the experimental byte ceiling with the entry limit.
+            const COLD_BYTES_PER_ENTRY: u64 = 256 * 1024;
+            let sized = entries.into_iter().map(|(key, used)| {
                 let bytes = if used {
                     0
                 } else {
-                    ids.get(&k)
-                        .filter(|id| !self.sampler_aliases.contains_key(id))
-                        .and_then(|&id| images.get(id))
-                        .map_or(0, image_bytes)
+                    ids.get(&key).and_then(|&id| images.get(id)).map_or(0, image_bytes)
                 };
-                (k, used, bytes)
+                (key, used, bytes)
             });
             let cap = (keep.max as u64).saturating_mul(COLD_BYTES_PER_ENTRY);
             idle.sweep_cold_bytes(now, sized, keep, cap, since)
         } else {
-            idle.sweep_timed(now, entries, keep.secs, keep.max, since).into_iter().map(|(k, _)| k).collect()
+            idle.sweep_timed(now, entries, keep.secs, keep.max, since)
+                .into_iter().map(|(key, _)| key).collect()
         };
-        if !drop.is_empty() && !self.sampler_aliases.is_empty() {
-            let evicted_sources: std::collections::HashSet<_> = drop.iter()
-                .filter_map(|key| ids.get(key))
-                .copied()
-                .collect();
-            // Root bytes count against the cold budget once. Retire any remaining
-            // idle aliases with their root so that eviction frees the storage.
-            // A live alias makes its root ineligible above.
-            for (key, id) in &ids {
-                if self.sampler_aliases.get(id).is_some_and(|(source, _)| evicted_sources.contains(source))
-                    && !evicted_sources.contains(id)
-                {
-                    idle.forget(key);
-                    drop.push(key.clone());
-                }
-            }
+        for (path, usage, clamp) in &drop {
+            (if *clamp { &mut self.clamped } else { &mut self.map }).remove(&(path.clone(), *usage));
         }
-        let dropped = drop.len();
-        for (p, usage, clamp) in drop {
-            if let Some(Some((removed, _))) = (if clamp { &mut self.clamped } else { &mut self.map }).remove(&(p, usage)) {
-                self.sampler_aliases.remove(&removed.id());
-            }
-        }
-        self.generation += u64::from(dropped != 0);
-        dropped
+        self.generation += u64::from(!drop.is_empty());
+        drop.len()
     }
 
     /// Put the images worker threads decoded into the image store and the cache (a texture
@@ -1020,64 +975,6 @@ impl TextureCache {
         self.load_key(path, usage, clamp, data, images, formats)
     }
 
-    fn try_reuse_sibling_variant(
-        &mut self,
-        path: String,
-        usage: TextureUsage,
-        clamp: bool,
-        images: &mut Assets<Image>,
-        gpu_share: bool,
-    ) -> Option<(Handle<Image>, bool)> {
-        let sibling = (if clamp { &self.map } else { &self.clamped }).get(&(path.clone(), usage)).cloned();
-        let (existing_handle, lacks_alpha) = sibling.flatten()?;
-        let existing_image = images.get(&existing_handle)?;
-        if !matches!(existing_image.sampler, ImageSampler::Descriptor(_)) {
-            return None;
-        }
-        let target_mode = if clamp { ImageAddressMode::ClampToEdge } else { ImageAddressMode::Repeat };
-        if gpu_share {
-            let mut variant = Image {
-                data: None,
-                data_order: existing_image.data_order,
-                texture_descriptor: existing_image.texture_descriptor.clone(),
-                sampler: existing_image.sampler.clone(),
-                texture_view_descriptor: existing_image.texture_view_descriptor.clone(),
-                asset_usage: RenderAssetUsages::MAIN_WORLD,
-                copy_on_resize: false,
-            };
-            if let ImageSampler::Descriptor(d) = &mut variant.sampler {
-                d.address_mode_u = target_mode;
-                d.address_mode_v = target_mode;
-            }
-            filtering::publish(&mut variant);
-            let variant_handle = images.add(variant);
-            // Always chain aliases to the canonical root source handle so aliases stay 1-hop.
-            let (source_id, source_handle) = self
-                .sampler_aliases
-                .get(&existing_handle.id())
-                .cloned()
-                .unwrap_or_else(|| (existing_handle.id(), existing_handle.clone()));
-            self.sampler_aliases.insert(variant_handle.id(), (source_id, source_handle));
-            let h = (variant_handle, lacks_alpha);
-            (if clamp { &mut self.clamped } else { &mut self.map }).insert((path, usage), Some(h.clone()));
-            self.generation += 1;
-            Some(h)
-        } else if existing_image.data.is_some() {
-            let mut variant = existing_image.clone();
-            filtering::publish(&mut variant);
-            if let ImageSampler::Descriptor(d) = &mut variant.sampler {
-                d.address_mode_u = target_mode;
-                d.address_mode_v = target_mode;
-            }
-            let h = (images.add(variant), lacks_alpha);
-            (if clamp { &mut self.clamped } else { &mut self.map }).insert((path, usage), Some(h.clone()));
-            self.generation += 1;
-            Some(h)
-        } else {
-            None
-        }
-    }
-
     fn load_key(
         &mut self,
         path: String,
@@ -1120,11 +1017,6 @@ impl TextureCache {
                 return None;
             }
         }
-        // Repeat and clamp use identical texels for the same path and role. In a
-        // rendering app the sibling can share the texture even after extraction takes its bytes.
-        if let Some(h) = self.try_reuse_sibling_variant(path.clone(), usage, clamp, images, self.share_gpu_storage) {
-            return Some(h);
-        }
         let bc = formats.is_none_or(|f| f.0.contains(CompressedImageFormats::BC));
         let read_span = bevy::log::info_span!("texture::read").entered();
         // The file behind the key: a cube map's key is its path with [`CUBE_KEY`] added.
@@ -1159,222 +1051,6 @@ impl TextureCache {
         (if clamp { &mut self.clamped } else { &mut self.map }).insert((path, usage), handle.clone());
         self.generation += 1;
         handle
-    }
-    /// Snapshot active sampler-only GPU aliases with their current [`ImageSampler`]
-    /// (picking up runtime anisotropy updates from `apply_anisotropy`).
-    pub(crate) fn snapshot_sampler_aliases(&self, images: &Assets<Image>) -> Vec<(AssetId<Image>, AssetId<Image>, ImageSampler)> {
-        self.sampler_aliases
-            .iter()
-            .filter_map(|(&variant_id, &(source_id, _))| {
-                let sampler = images.get(variant_id)?.sampler.clone();
-                Some((variant_id, source_id, sampler))
-            })
-            .collect()
-    }
-}
-
-/// Render-world state tracking sampler-only `GpuImage` aliases sharing their canonical
-/// source's `Texture` and `TextureView`.
-#[derive(Resource, Default)]
-struct SharedSamplerVariants {
-    last_key: Option<(u64, u16)>,
-    desired: Vec<(AssetId<Image>, AssetId<Image>, ImageSampler)>,
-    live: HashMap<AssetId<Image>, (bevy::render::render_resource::TextureViewId, ImageSampler)>,
-}
-
-/// Register the systems which publish sampler-only aliases after their source images.
-pub(crate) fn install_gpu_storage_sharing(render_app: &mut bevy::app::SubApp) {
-    use bevy::render::{ExtractSchedule, GpuResourceAppExt, Render, RenderSystems};
-    render_app
-        .init_gpu_resource::<SharedSamplerVariants>()
-        .add_systems(ExtractSchedule, extract_shared_sampler_variants)
-        .add_systems(
-            Render,
-            prepare_shared_sampler_variants
-                .in_set(RenderSystems::PrepareAssets)
-                .after(bevy::render::render_asset::prepare_assets::<bevy::render::texture::GpuImage>)
-                .before(
-                    bevy::render::erased_render_asset::prepare_erased_assets::<MeshMaterial3d<crate::NifMaterial>>,
-                )
-                .before(
-                    bevy::render::erased_render_asset::prepare_erased_assets::<MeshMaterial3d<StandardMaterial>>,
-                ),
-        );
-}
-
-fn extract_shared_sampler_variants(
-    cache: bevy::render::Extract<Option<Res<TextureCache>>>,
-    images: bevy::render::Extract<Option<Res<Assets<Image>>>>,
-    mut shared: ResMut<SharedSamplerVariants>,
-) {
-    let (Some(cache), Some(images)) = (cache.as_deref(), images.as_deref()) else {
-        if !shared.desired.is_empty() {
-            shared.desired.clear();
-            shared.last_key = None;
-        }
-        return;
-    };
-    let key = (cache.generation(), ANISOTROPY.load(Ordering::Relaxed));
-    if shared.last_key == Some(key) {
-        return;
-    }
-    shared.last_key = Some(key);
-    shared.desired = cache.snapshot_sampler_aliases(images);
-}
-
-fn prepare_shared_sampler_variants(
-    mut shared: ResMut<SharedSamplerVariants>,
-    mut gpu_images: ResMut<bevy::render::render_asset::RenderAssets<bevy::render::texture::GpuImage>>,
-    render_device: Res<bevy::render::renderer::RenderDevice>,
-    default_sampler: Res<bevy::render::render_resource::DefaultImageSampler>,
-    mut samplers: ResMut<bevy::render::texture::ImageSamplerCache>,
-) {
-    if shared.desired.is_empty() && shared.live.is_empty() {
-        return;
-    }
-    let mut keep = std::collections::HashSet::with_capacity(shared.desired.len());
-    let SharedSamplerVariants { desired, live, .. } = &mut *shared;
-    for (variant_id, source_id, sampler) in desired.iter() {
-        let Some(source_gpu) = gpu_images.get(*source_id).cloned() else {
-            continue;
-        };
-        keep.insert(*variant_id);
-        let view_id = source_gpu.texture_view.id();
-        if live.get(variant_id).is_some_and(|(tid, s)| *tid == view_id && s == sampler) && gpu_images.get(*variant_id).is_some() {
-            continue;
-        }
-        let gpu_sampler = match sampler {
-            ImageSampler::Default => (**default_sampler).clone(),
-            ImageSampler::Descriptor(desc) => samplers.get_or_create(&render_device, desc),
-        };
-        gpu_images.insert(
-            *variant_id,
-            bevy::render::texture::GpuImage {
-                texture: source_gpu.texture,
-                texture_view: source_gpu.texture_view,
-                sampler: gpu_sampler,
-                texture_descriptor: source_gpu.texture_descriptor,
-                texture_view_descriptor: source_gpu.texture_view_descriptor,
-                had_data: true,
-            },
-        );
-        live.insert(*variant_id, (view_id, sampler.clone()));
-    }
-    live.retain(|variant_id, _| {
-        let alive = keep.contains(variant_id);
-        if !alive {
-            gpu_images.remove(*variant_id);
-        }
-        alive
-    });
-}
-
-#[cfg(test)]
-mod sampler_dedup_tests {
-    use super::*;
-
-    #[test]
-    fn clamped_variant_reuses_decoded_repeat_image_without_disk_reload() {
-        let mut images = Assets::<Image>::default();
-        let mut img = checked_image(4, 4, 1, TextureFormat::Bc5RgUnorm, vec![0u8; 16]).unwrap();
-        img.sampler = sampler();
-        let repeat_handle = images.add(img);
-
-        let mut cache = TextureCache::default();
-        let key = ("textures\\landscape\\grass\\test_n.dds".to_string(), TextureUsage::Normal);
-        cache.map.insert(key.clone(), Some((repeat_handle.clone(), true)));
-
-        let tmp = std::env::temp_dir().join(format!("nvf-tex-dedup-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&tmp);
-        let schemas = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../schemas/nif");
-        let data = GameData::open_for_plugins(&tmp, &[] as &[&str], &schemas).unwrap();
-
-        let clamped = cache.load_key(key.0.clone(), key.1, true, &data, &mut images, None).expect("reused from repeat map despite absent file");
-
-        assert!(clamped.1, "lacks_alpha flag preserved");
-        assert_ne!(clamped.0.id(), repeat_handle.id());
-        let clamped_img = images.get(&clamped.0).unwrap();
-        assert_eq!(clamped_img.texture_descriptor.format, TextureFormat::Bc5RgUnorm, "BC5 format preserved");
-        assert_eq!(clamped_img.texture_descriptor.usage, images.get(&repeat_handle).unwrap().texture_descriptor.usage);
-        match &clamped_img.sampler {
-            ImageSampler::Descriptor(d) => {
-                assert_eq!(d.address_mode_u, ImageAddressMode::ClampToEdge);
-                assert_eq!(d.address_mode_v, ImageAddressMode::ClampToEdge);
-            }
-            other => panic!("expected descriptor sampler, got {other:?}"),
-        }
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
-
-    #[test]
-    fn cold_root_eviction_also_releases_its_idle_gpu_aliases() {
-        use crate::release::{ImageHints, KeepLimits, Unused};
-
-        let mut cache = TextureCache::default();
-        let mut images = Assets::default();
-        let path = "shared.dds".to_owned();
-        let mut image = checked_image(512, 512, 1, TextureFormat::Rgba8Unorm, vec![0; 512 * 512 * 4]).unwrap();
-        image.sampler = sampler();
-        let root = images.add(image);
-        cache.map.insert((path.clone(), TextureUsage::Linear), Some((root, false)));
-        let alias = cache.try_reuse_sibling_variant(path, TextureUsage::Linear, true, &mut images, true).unwrap();
-        let mut idle = Unused::default();
-        let keep = KeepLimits { secs: 180.0, max: 3 };
-        assert_eq!(cache.release_with_images(&mut idle, &ImageHints::default(), Some(&images), 1.0, keep), 0);
-        drop(alias);
-        assert_eq!(cache.release_with_images(&mut idle, &ImageHints::default(), Some(&images), 2.0, keep), 2);
-        assert!(cache.is_empty());
-        assert!(cache.sampler_aliases.is_empty());
-    }
-
-    #[test]
-    fn gpu_storage_sharing_aliases_uploaded_image_without_cloning_bytes_and_cleans_up_on_release() {
-        let mut images = Assets::<Image>::default();
-        let mut img = checked_image(256, 256, 1, TextureFormat::Bc3RgbaUnormSrgb, vec![0u8; 65_536]).unwrap();
-        img.sampler = sampler();
-        // Simulate frame-1 GPU extraction: Bevy drops CPU pixel bytes (`data: None`) while
-        // retaining metadata in `Assets<Image>`.
-        img.data = None;
-        let repeat_handle = images.add(img);
-
-        let mut cache = TextureCache::default();
-        let key = ("textures\\landscape\\grass\\shared_d.dds".to_string(), TextureUsage::Color);
-        cache.map.insert(key.clone(), Some((repeat_handle.clone(), false)));
-
-        let (clamped_handle, lacks_alpha) = cache
-            .try_reuse_sibling_variant(key.0.clone(), key.1, true, &mut images, true)
-            .expect("gpu storage sharing succeeds even when source image.data is None");
-
-        assert!(!lacks_alpha);
-        assert_ne!(clamped_handle.id(), repeat_handle.id());
-
-        let clamped_img = images.get(&clamped_handle).unwrap();
-        assert!(clamped_img.data.is_none(), "zero CPU byte clone");
-        assert_eq!(clamped_img.asset_usage, RenderAssetUsages::MAIN_WORLD, "no duplicate RenderAsset GPU upload");
-        assert_eq!(clamped_img.texture_descriptor.format, TextureFormat::Bc3RgbaUnormSrgb);
-        match &clamped_img.sampler {
-            ImageSampler::Descriptor(d) => {
-                assert_eq!(d.address_mode_u, ImageAddressMode::ClampToEdge);
-                assert_eq!(d.address_mode_v, ImageAddressMode::ClampToEdge);
-            }
-            other => panic!("expected descriptor sampler, got {other:?}"),
-        }
-
-        // Snapshot exposes alias -> canonical source + updated anisotropy sampler.
-        let aliases = cache.snapshot_sampler_aliases(&images);
-        assert_eq!(aliases.len(), 1);
-        assert_eq!(aliases[0].0, clamped_handle.id());
-        assert_eq!(aliases[0].1, repeat_handle.id());
-
-        // Dropping external handles lets release_with_images evict both and clear sampler_aliases.
-        drop(clamped_handle);
-        drop(repeat_handle);
-        let mut idle = crate::release::Unused::default();
-        let hints = crate::release::ImageHints::default();
-        let keep = crate::release::KeepLimits { secs: 10.0, max: 64 };
-        assert_eq!(cache.release_with_images(&mut idle, &hints, Some(&images), 0.0, keep), 0);
-        assert_eq!(cache.release_with_images(&mut idle, &hints, Some(&images), 20.0, keep), 2);
-        assert!(cache.snapshot_sampler_aliases(&images).is_empty(), "alias cleaned up on release");
     }
 }
 
@@ -2655,7 +2331,9 @@ pub(crate) mod bc5_tests {
         let live = insert("live", 512);
         let mut idle = crate::release::Unused::default();
         let limits = crate::release::KeepLimits { secs: 60.0, max: 3 };
-        assert_eq!(cache.release_with_images(&mut idle, &Default::default(), Some(&images), 1.0, limits), 1);
+        let hints = Default::default();
+        assert_eq!(cache.release(&mut idle, &hints, 1.0, limits), 0);
+        assert_eq!(cache.release_with_images(&mut idle, &hints, Some(&images), 2.0, limits), 1);
         let snapshot = cache.snapshot(&images);
         assert!(snapshot.contains_key(&("small".into(), TextureUsage::Linear)));
         assert!(!snapshot.contains_key(&("large".into(), TextureUsage::Linear)));
