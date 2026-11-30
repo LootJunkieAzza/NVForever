@@ -13,7 +13,7 @@ pub use texture_attachment::*;
 pub use texture_cache::*;
 
 use crate::{
-    extract_resource::ExtractResourcePlugin, init_gpu_resource, render_asset::RenderAssetPlugin,
+    extract_resource::ExtractResourcePlugin, init_gpu_resource, render_asset::{prepare_assets, RenderAssetPlugin},
     render_resource::DefaultImageSamplerDescriptor, GpuResourceAppExt, Render, RenderApp,
     RenderStartup, RenderSystems,
 };
@@ -36,6 +36,8 @@ impl Plugin for TexturePlugin {
             render_app
                 .init_resource::<ManualTextureViews>()
                 .init_gpu_resource::<TextureCache>()
+                .init_gpu_resource::<ImageSamplerCache>()
+                .add_systems(Render, reset_image_upload_budget.in_set(RenderSystems::PrepareAssets).before(prepare_assets::<GpuImage>))
                 .allow_ambiguous_resource::<TextureCache>()
                 .add_systems(
                     Render,

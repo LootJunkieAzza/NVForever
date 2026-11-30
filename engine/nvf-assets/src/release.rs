@@ -57,6 +57,14 @@ pub struct AssetReleasePlugin;
 impl Plugin for AssetReleasePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Sweeps>().init_resource::<KeepLimits>().add_systems(Last, release_unused);
+        if let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) {
+            crate::texture::install_gpu_storage_sharing(render_app);
+            if std::env::var_os("NVF_TEXTURE_UPLOAD_BUDGET").is_some_and(|value| value == "1") {
+                render_app.init_resource::<bevy::render::texture::GpuImageUploadBudget>();
+            }
+            app.init_resource::<TextureCache>();
+            app.world_mut().resource_mut::<TextureCache>().share_gpu_storage = true;
+        }
     }
 }
 
@@ -112,6 +120,43 @@ impl<K: Hash + Eq + Clone> Unused<K> {
             self.since.remove(k);
         }
         drop
+    }
+
+    /// Enforce age and entry limits first, then evict the largest remaining cold images
+    /// until their combined allocation fits the byte budget.
+    pub(crate) fn sweep_cold_bytes(
+        &mut self,
+        now: f64,
+        entries: impl IntoIterator<Item = (K, bool, u64)>,
+        keep: KeepLimits,
+        cap: u64,
+        since: impl FnMut(&K) -> Option<f64>,
+    ) -> Vec<K> {
+        let entries: Vec<_> = entries.into_iter().collect();
+        let mut retired: Vec<_> = self.sweep_timed(
+            now, entries.iter().map(|(key, used, _)| (key.clone(), *used)), keep.secs, keep.max, since,
+        ).into_iter().map(|(key, _)| key).collect();
+        let mut cold: Vec<_> = entries.into_iter().filter_map(|(key, _, bytes)| {
+            let &at = self.since.get(&key)?;
+            (bytes > 0).then_some((key, at, bytes))
+        }).collect();
+        let mut bytes = cold.iter().fold(0u64, |sum, entry| sum.saturating_add(entry.2));
+        if bytes > cap {
+            cold.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.1.total_cmp(&b.1)));
+            for (key, _, size) in cold {
+                if bytes <= cap {
+                    break;
+                }
+                bytes = bytes.saturating_sub(size);
+                self.forget(&key);
+                retired.push(key);
+            }
+        }
+        retired
+    }
+
+    pub(crate) fn forget(&mut self, key: &K) {
+        self.since.remove(key);
     }
 
     pub fn len(&self) -> usize {
@@ -290,13 +335,15 @@ struct Sweeps {
     textures: Unused<(String, crate::texture::TextureUsage, bool)>,
 }
 
+type ReleaseAssets<'w> = (Option<Res<'w, Assets<crate::NifMaterial>>>, Option<Res<'w, Assets<Image>>>);
+
 fn release_unused(
     time: Res<Time<Real>>,
     mut s: ResMut<Sweeps>,
     mut models: Option<ResMut<ModelCache>>,
     mut parts: Option<ResMut<ActorParts>>,
     mut textures: Option<ResMut<TextureCache>>,
-    materials: Option<Res<Assets<crate::NifMaterial>>>,
+    (materials, images): ReleaseAssets<'_>,
     limits: Option<Res<KeepLimits>>,
 ) {
     s.since += time.delta_secs();
@@ -320,7 +367,7 @@ fn release_unused(
         (dropped[1], dropped[2]) = p.release(&mut s.parts, &mut s.part_materials, &mut s.hints, materials, now, keep);
     }
     if let Some(t) = textures.as_deref_mut() {
-        dropped[3] = t.release(&mut s.textures, &s.hints, now, keep);
+        dropped[3] = t.release_with_images(&mut s.textures, &s.hints, images.as_deref(), now, keep);
     }
     if dropped.iter().any(|&n| n > 0) {
         debug!("assets released: {} models, {} actor parts, {} part materials, {} textures", dropped[0], dropped[1], dropped[2], dropped[3]);

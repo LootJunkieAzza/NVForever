@@ -1007,6 +1007,14 @@ spot shadows.
 
 ## bevy_render 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
+[design, #5050] `src/texture/gpu_image.rs` and `src/texture/mod.rs` share GPU
+image samplers with identical descriptors in a per-device, 64-entry cache. The
+optional image upload budget, enabled by `NVF_TEXTURE_UPLOAD_BUDGET=1`, uses
+Bevy's render-asset retry queue for unchanged payloads past 16 MiB per frame.
+One oversized head upload may run by itself. Images with no data do not use
+the budget. Remove the patches when Bevy offers equivalent image sampler
+interning and an image-only retry budget.
+
 [design, #3973] `src/camera.rs`, where an HDR view's main target format is chosen: the
 test aid `NVF_PLAY_TEST_HDR_FORMAT=rg11b10` takes `Rg11b10Ufloat` (32 bits a pixel) instead
 of `Rgba16Float` (64), read once. Nothing changes without it. With it the target has no
