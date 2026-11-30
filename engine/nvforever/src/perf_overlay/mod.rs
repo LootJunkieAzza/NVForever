@@ -470,7 +470,7 @@ fn draw(
         }
         handle
     });
-    draw::spawn(&mut commands, kit, &rows, &measured, *width, graph);
+    draw::spawn(&mut commands, kit, &rows, &measured, *width, graph, &mut images);
 }
 
 #[cfg(test)]

@@ -283,10 +283,18 @@ pub fn backing_picture(d: &Drawing, images: &mut Assets<Image>) -> Handle<Image>
 /// tinted `color`: its picture over a box the glow's reach larger on every side, its
 /// backing ([`Drawing::fill`]) under it on the same box.
 pub fn spawn(p: &mut ChildSpawnerCommands, d: &Drawing, x: f32, y: f32, color: Color, images: &mut Assets<Image>) -> Entity {
+    spawn_shaded(p, d, x, y, color, box_shade(), images)
+}
+
+/// [`spawn`] with the backing tinted `shade` rather than the Box Background row's darkness:
+/// for a panel that keeps a darkness of its own (the frame rate counter's faint one, so the
+/// world shows through) [design: owner's test of 2026-11-30, "check all box UIs and make
+/// sure they have their Sharp font version"].
+pub fn spawn_shaded(p: &mut ChildSpawnerCommands, d: &Drawing, x: f32, y: f32, color: Color, shade: Color, images: &mut Assets<Image>) -> Entity {
     let node = picture_node(d, x, y);
     if !d.fills.is_empty() {
         let back = backing_picture(d, images);
-        p.spawn((node.clone(), backing_node(back), Pickable::IGNORE));
+        p.spawn((node.clone(), ImageNode { color: shade, ..backing_node(back) }, Pickable::IGNORE));
     }
     let image = picture(d, images);
     p.spawn((node, ImageNode { color, image_mode: NodeImageMode::Stretch, ..ImageNode::new(image) }, Pickable::IGNORE)).id()

@@ -139,7 +139,7 @@ pub(super) fn graph_pixels(kit: &Kit, width: f32, view_height: u32) -> (u32, u32
 
 /// Spawn the panel of `rows` at the top right, `width` wide ([`measure`]); the graph row
 /// shows `graph`.
-pub(super) fn spawn(commands: &mut Commands, kit: &Kit, rows: &[Row], measured: &Measured, width: f32, graph: Option<Handle<Image>>) {
+pub(super) fn spawn(commands: &mut Commands, kit: &Kit, rows: &[Row], measured: &Measured, width: f32, graph: Option<Handle<Image>>, images: &mut Assets<Image>) {
     if rows.is_empty() {
         return;
     }
@@ -163,8 +163,21 @@ pub(super) fn spawn(commands: &mut Commands, kit: &Kit, rows: &[Row], measured: 
         min_width: u(width),
         ..default()
     };
-    commands.spawn((PanelRoot, node, BackgroundColor(Color::BLACK.with_alpha(BACKING)), GlobalZIndex(Z), Pickable::IGNORE)).with_children(|panel| {
-        bracket(panel);
+    // Sharp: the bracket in vector with the dark glow and the backing baked on its pixels, at
+    // the panel's own faint darkness ([`sharp_bracket`]) [design: owner's test of 2026-11-30,
+    // "check all box UIs and make sure they have their Sharp font version"]. The game's font
+    // keeps upstream's fill and lines.
+    let sharp = nvf_play::vector_menu::on();
+    let backing = if sharp { Color::NONE } else { Color::BLACK.with_alpha(BACKING) };
+    commands.spawn((PanelRoot, node, BackgroundColor(backing), GlobalZIndex(Z), Pickable::IGNORE)).with_children(|panel| {
+        if sharp {
+            // In the HUD's units, so its line is the HUD's (`nvf_play::vector_hud::LINE`).
+            let _hud = units_at(ui_scale());
+            let (w, h) = (width * TEXT_SCALE, panel_height(rows, pitch) * TEXT_SCALE);
+            nvf_play::vector_menu::spawn_shaded(panel, &sharp_bracket(w, h), 0.0, 0.0, amber(BRACKET), Color::BLACK.with_alpha(BACKING), images);
+        } else {
+            bracket(panel);
+        }
         for (row, value) in rows.iter().zip(values) {
             if row.graph {
                 // Across the inner width, given outright: a percentage of the panel, whose
@@ -255,6 +268,21 @@ fn stand_in(cell: &mut ChildSpawnerCommands, kit: &Kit, s: &str, x: f32, base: f
     });
 }
 
+/// The panel's height in the text's units: its padding and its rows, `pitch` each, the
+/// frame graph's [`GRAPH_PITCHES`] of them.
+fn panel_height(rows: &[Row], pitch: f32) -> f32 {
+    2.0 * PAD.1 + rows.iter().map(|r| if r.graph { pitch * GRAPH_PITCHES } else { pitch }).sum::<f32>()
+}
+
+/// The bracket with Sharp on, for a panel `w` by `h` in the HUD's units: the line down its
+/// right side the whole height and the arms turning in at the top and the bottom
+/// ([`BRACKET_ARM`] long, at the HUD's size), [`nvf_play::vector_menu::LINE`] thick and
+/// joined in the corners, over the panel's backing on the lines' pixels.
+fn sharp_bracket(w: f32, h: f32) -> nvf_play::vector_menu::Drawing {
+    let arm = BRACKET_ARM * TEXT_SCALE;
+    nvf_play::vector_menu::Drawing::new(w, h).vline_left(w, 0.0, h).hline(w - arm, w, 0.0).hline_up(w - arm, w, h).fill(0.0, 0.0, w, h)
+}
+
 /// The bracket on the panel's outer side: a line down its whole height, turning in at the
 /// top and the bottom. Its line is a whole number of pixels (`nvf_play::interface::line`):
 /// at the panel's 0.6 of the HUD's size [`BRACKET_LINE`] is 1.35 pixels at 1080 lines, and a
@@ -286,6 +314,30 @@ mod tests {
         glyphs[b'.' as usize] = fnv_font::Glyph { width: 3.0, height: 3.0, before: 1.0, after: 1.0, ..Default::default() };
         glyphs[b'm' as usize] = fnv_font::Glyph { width: 11.0, height: 8.0, before: 1.0, after: 1.0, ..Default::default() };
         Font { size: 20.0, texture: String::new(), glyphs, extra: Default::default() }
+    }
+
+    /// Owner's test of 2026-11-30: with Sharp the bracket is the kit's lines on the panel's
+    /// right edge, joined in its corners, over the backing to their pixels.
+    #[test]
+    fn the_sharp_bracket_closes_the_panels_right_side() {
+        use nvf_play::vector_menu::LINE;
+        let row = |graph: bool| Row { label: "FPS", value: String::new(), warn: false, graph };
+        let h = panel_height(&[row(false), row(false), row(true)], 20.0);
+        assert_eq!(h, 2.0 * PAD.1 + 40.0 + 20.0 * GRAPH_PITCHES);
+        let d = sharp_bracket(300.0, h);
+        let r: Vec<Rect> = d
+            .parts
+            .iter()
+            .map(|p| match &p.form {
+                nvf_play::vector_hud::Form::Rect(r) => *r,
+                _ => panic!("a line is a rectangle"),
+            })
+            .collect();
+        let arm = BRACKET_ARM * TEXT_SCALE;
+        assert_eq!(r[0], Rect::new(300.0 - LINE, 0.0, 300.0, h), "down the right side");
+        assert_eq!(r[1], Rect::new(300.0 - arm, 0.0, 300.0, LINE), "the top arm into its corner");
+        assert_eq!(r[2], Rect::new(300.0 - arm, h - LINE, 300.0, h), "the bottom arm into its corner");
+        assert_eq!(d.fills, vec![Rect::new(0.0, 0.0, 300.0, h)]);
     }
 
     #[test]

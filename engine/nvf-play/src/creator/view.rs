@@ -463,6 +463,45 @@ fn vector(p: &mut ChildSpawnerCommands, d: crate::vector_menu::Drawing, x: f32, 
     });
 }
 
+/// How far a slider's box starts above its track's top (`ty`): the knob's reach, 10 up from
+/// it and 22 tall.
+const SLIDER_UP: f32 = 10.0;
+
+/// A slider's parts with Sharp on, each in a box from [`LEFT`] to [`RIGHT`] and from
+/// [`SLIDER_UP`] above the track's top, the knob's height: its ground (the track, its middle
+/// where the 2-high fill's was, and the tick at its middle), the race's tick, the lit part
+/// from the middle to the knob, the knob, and the two arrows, the kit's triangle in the
+/// pictures' boxes. The lines are the kit's line and the ticks as wide, the knob the fill's
+/// 10 by 22 [design: owner's test of 2026-11-30, "check all box UIs and make sure they have
+/// their Sharp font version"].
+struct SharpSlider {
+    ground: crate::vector_menu::Drawing,
+    race: Option<crate::vector_menu::Drawing>,
+    lit: Option<crate::vector_menu::Drawing>,
+    knob: crate::vector_menu::Drawing,
+    arrows: crate::vector_menu::Drawing,
+}
+
+/// [`SharpSlider`] at `fraction` along the track, the race's place at `race`.
+fn sharp_slider(fraction: f32, race: Option<f32>) -> SharpSlider {
+    use crate::vector_menu::{Dir, Drawing, LINE};
+    let (w, h) = (RIGHT - LEFT, 22.0);
+    let x = |v: f32| v - LEFT;
+    let y = |v: f32| v + SLIDER_UP;
+    let (span, mid) = (TRACK_X1 - TRACK_X0, TRACK_X0 + (TRACK_X1 - TRACK_X0) / 2.0);
+    let line = |d: Drawing, a: f32, b: f32| d.block(x(a), y(1.0) - LINE / 2.0, x(b), y(1.0) + LINE / 2.0);
+    let tick = |d: Drawing, at: f32, top: f32, bottom: f32| d.block(x(at) - LINE / 2.0, y(top), x(at) + LINE / 2.0, y(bottom));
+    let ground = tick(line(Drawing::new(w, h), LEFT + BAR_INSET, RIGHT - BAR_INSET), mid, -5.0, 7.0);
+    let race = race.map(|r| tick(Drawing::new(w, h), TRACK_X0 + span * r, -8.0, -2.0));
+    let kx = TRACK_X0 + span * fraction;
+    let (a, b) = if kx < mid { (kx, mid) } else { (mid, kx) };
+    let lit = (b > a).then(|| line(Drawing::new(w, h), a, b));
+    let knob = Drawing::new(w, h).block(x(kx) - 5.0, y(-10.0), x(kx) + 5.0, y(12.0));
+    let arrow_y = y(1.0) - ARROW.y / 2.0;
+    let arrows = Drawing::new(w, h).arrow(0.0, arrow_y, ARROW.x, ARROW.y, Dir::Left).arrow(w - ARROW.x, arrow_y, ARROW.x, ARROW.y, Dir::Right);
+    SharpSlider { ground, race, lit, knob, arrows }
+}
+
 /// The panel's frame with Sharp on, over the panel `panel_h` high: the top and bottom lines
 /// across it and the sides from their ends ([`TOP_CORNER`] down, [`BOTTOM_CORNER`] up)
 /// ending square, joined in the corners, `crate::vector_menu::LINE` thick.
@@ -703,20 +742,32 @@ fn spawn_panel(p: &mut ChildSpawnerCommands, m: &Model, kit: &Kit, layout: Layou
                 // [observed: the note's §4]; the arrows step it, as a list row's do.
                 let arrow = if on { accent(1.0) } else { bone(0.6) };
                 let arrow_y = ty + 1.0 - ARROW.y / 2.0;
-                fill(p, LEFT + BAR_INSET, ty, RIGHT - LEFT - 2.0 * BAR_INSET, 2.0, bone(0.35));
-                piece(p, &kit.pieces.arrow_left, [LEFT, arrow_y, ARROW.x, ARROW.y], arrow, arrow);
-                piece(p, &kit.pieces.arrow_right, [RIGHT - ARROW.x, arrow_y, ARROW.x, ARROW.y], arrow, arrow);
-                let mid = TRACK_X0 + span / 2.0;
-                fill(p, mid - 1.0, ty - 5.0, 2.0, 12.0, bone(0.35));
-                if let Some(r) = race {
-                    // Where the race alone puts the face.
-                    let rx = TRACK_X0 + span * r;
-                    fill(p, rx - 1.0, ty - 8.0, 2.0, 6.0, sand(0.8));
+                if crate::vector_menu::on() {
+                    // Sharp: the same parts in vector, the arrows the kit's triangles in their
+                    // boxes (`sharp_slider`).
+                    let s = sharp_slider(*fraction, *race);
+                    let colours = [bone(0.35), sand(0.8), accent(if on { 0.95 } else { 0.6 }), if on { bone(1.0) } else { bone(0.75) }, arrow];
+                    for (d, colour) in [Some(s.ground), s.race, s.lit, Some(s.knob), Some(s.arrows)].into_iter().zip(colours) {
+                        if let Some(d) = d {
+                            vector(p, d, LEFT, ty - SLIDER_UP, colour);
+                        }
+                    }
+                } else {
+                    fill(p, LEFT + BAR_INSET, ty, RIGHT - LEFT - 2.0 * BAR_INSET, 2.0, bone(0.35));
+                    piece(p, &kit.pieces.arrow_left, [LEFT, arrow_y, ARROW.x, ARROW.y], arrow, arrow);
+                    piece(p, &kit.pieces.arrow_right, [RIGHT - ARROW.x, arrow_y, ARROW.x, ARROW.y], arrow, arrow);
+                    let mid = TRACK_X0 + span / 2.0;
+                    fill(p, mid - 1.0, ty - 5.0, 2.0, 12.0, bone(0.35));
+                    if let Some(r) = race {
+                        // Where the race alone puts the face.
+                        let rx = TRACK_X0 + span * r;
+                        fill(p, rx - 1.0, ty - 8.0, 2.0, 6.0, sand(0.8));
+                    }
+                    let kx = TRACK_X0 + span * fraction;
+                    let (a, b) = if kx < mid { (kx, mid) } else { (mid, kx) };
+                    fill(p, a, ty - 1.0, b - a, 4.0, accent(if on { 0.95 } else { 0.6 }));
+                    fill(p, kx - 5.0, ty - 10.0, 10.0, 22.0, if on { bone(1.0) } else { bone(0.75) });
                 }
-                let kx = TRACK_X0 + span * fraction;
-                let (a, b) = if kx < mid { (kx, mid) } else { (mid, kx) };
-                fill(p, a, ty - 1.0, b - a, 4.0, accent(if on { 0.95 } else { 0.6 }));
-                fill(p, kx - 5.0, ty - 10.0, 10.0, 22.0, if on { bone(1.0) } else { bone(0.75) });
                 text(p, &kit.body, low, LEFT, ty + 12.0, 0.55, Align::Left, bone(FAINT));
                 text(p, &kit.body, high, RIGHT, ty + 12.0, 0.55, Align::Right, bone(FAINT));
                 hits.push(Hit { rect: [TRACK_X0 - 12.0, ty - 16.0, span + 24.0, 34.0], what: HitWhat::Track(i) });
@@ -851,6 +902,36 @@ mod tests {
         assert_eq!(sharp_marker(room, 0.0, 300.0, 900.0).0, 0.0);
         let (top, len) = sharp_marker(room, 600.0, 300.0, 900.0);
         assert!((top + len - track).abs() < 1e-3, "{top} {len} {track}");
+    }
+
+    #[test]
+    fn the_sharp_slider_keeps_its_parts_places() {
+        use crate::vector_menu::LINE;
+        let rects = |d: &crate::vector_menu::Drawing| -> Vec<Rect> {
+            d.parts
+                .iter()
+                .filter_map(|p| match &p.form {
+                    crate::vector_hud::Form::Rect(r) => Some(*r),
+                    _ => None,
+                })
+                .collect()
+        };
+        let s = sharp_slider(0.75, Some(0.25));
+        // Back in the panel's units: x from LEFT, y from the track's top.
+        let back = |r: Rect| Rect::new(r.min.x + LEFT, r.min.y - SLIDER_UP, r.max.x + LEFT, r.max.y - SLIDER_UP);
+        let ground = rects(&s.ground).into_iter().map(back).collect::<Vec<_>>();
+        let mid = (TRACK_X0 + TRACK_X1) / 2.0;
+        // The track's middle where the fill's was (1 under the top), the tick on the middle.
+        assert_eq!(ground[0], Rect::new(LEFT + BAR_INSET, 1.0 - LINE / 2.0, RIGHT - BAR_INSET, 1.0 + LINE / 2.0));
+        assert_eq!(ground[1].center().x, mid);
+        let kx = TRACK_X0 + (TRACK_X1 - TRACK_X0) * 0.75;
+        let lit = back(rects(s.lit.as_ref().unwrap())[0]);
+        assert_eq!((lit.min.x, lit.max.x, lit.center().y), (mid, kx, 1.0));
+        assert_eq!(back(rects(&s.knob)[0]), Rect::new(kx - 5.0, -10.0, kx + 5.0, 12.0), "the fill's knob");
+        assert_eq!(back(rects(s.race.as_ref().unwrap())[0]).center().x, TRACK_X0 + (TRACK_X1 - TRACK_X0) * 0.25);
+        // Two triangles; at the middle nothing lit.
+        assert_eq!((s.arrows.parts.len(), rects(&s.arrows).len()), (2, 0));
+        assert!(sharp_slider(0.5, None).lit.is_none() && sharp_slider(0.5, None).race.is_none());
     }
 
     #[test]

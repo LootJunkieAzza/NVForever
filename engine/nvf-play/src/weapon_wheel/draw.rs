@@ -403,7 +403,7 @@ fn draw(
                     text(m, &kit.medium, n, mid.x, mid.y + 40.0, 0, bright.with_alpha(strength.max(0.68)));
                 }
             }
-            hub_text(m, kit, &s.hub, c, bright);
+            hub_text(m, kit, &s.hub, c, bright, &mut images);
         });
         let hint = "Release: use      1-8 or mouse: pick      Esc: cancel";
         text(r, &kit.medium, hint, width / 2.0, top + SIZE - 10.0, 0, bright.with_alpha(0.8));
@@ -560,12 +560,50 @@ fn hub_layout(h: &HubView, large: &fnv_font::Font, medium: &fnv_font::Font, r: f
     Vec::new()
 }
 
-fn hub_text(m: &mut ChildSpawnerCommands, kit: &Kit, h: &HubView, c: f32, bright: Color) {
+/// The hub's rule with Sharp on, `w` long: the kit's line, square-ended with the dark glow
+/// [design: owner's test of 2026-11-30, "check all box UIs and make sure they have their Sharp
+/// font version"].
+fn sharp_rule(w: f32) -> crate::vector_menu::Drawing {
+    crate::vector_menu::Drawing::new(w, crate::vector_menu::LINE).hline(0.0, w, 0.0)
+}
+
+/// A figure's bar `w` by [`BAR_H`] with Sharp on: its outline the kit's frame, and `fill` of
+/// the room inside it lit, edge to edge with the frame's lines.
+fn sharp_bar(w: f32, fill: f32) -> (crate::vector_menu::Drawing, Option<crate::vector_menu::Drawing>) {
+    let line = crate::vector_menu::LINE;
+    let frame = crate::vector_menu::Drawing::new(w, BAR_H).frame(0.0, 0.0, w, BAR_H);
+    let lit = (w - 2.0 * line) * fill.clamp(0.0, 1.0);
+    let inside = (lit > 0.0).then(|| crate::vector_menu::Drawing::new(w, BAR_H).block(line, line, line + lit, BAR_H - line));
+    (frame, inside)
+}
+
+/// A figure's bar's height (the game's font: a box this high with a 1-pixel border).
+const BAR_H: f32 = 10.0;
+
+fn hub_text(m: &mut ChildSpawnerCommands, kit: &Kit, h: &HubView, c: f32, bright: Color, images: &mut Assets<Image>) {
+    // Sharp: the rule and the figures' bars in vector ([`sharp_rule`], [`sharp_bar`]); the
+    // game's font keeps upstream's fills and borders.
+    let sharp = crate::vector_menu::on();
     for piece in hub_layout(h, &kit.large.font, &kit.medium.font, HUB - HUB_PAD) {
         match piece {
             Piece::Text { big, s, y, alpha } => text(m, if big { &kit.large } else { &kit.medium }, &s, c, c + y, 0, bright.with_alpha(alpha)),
+            Piece::Rule { y, half } if sharp => {
+                // Its middle where the fill's was.
+                crate::vector_menu::spawn(m, &sharp_rule(2.0 * half), c - half, c + y + 0.75 - crate::vector_menu::LINE / 2.0, bright.with_alpha(0.5), images);
+            }
             Piece::Rule { y, half } => {
                 m.spawn((at(c - half, c + y, 2.0 * half, 1.5), BackgroundColor(bright.with_alpha(0.5))));
+            }
+            Piece::Bar { label, fill, value, y, half } if sharp => {
+                let y = c + y;
+                text(m, &kit.medium, label, c - half, y, -1, bright.with_alpha(0.9));
+                let (x0, w) = (c - half + 54.0, 2.0 * half - 138.0);
+                let (frame, inside) = sharp_bar(w, fill);
+                crate::vector_menu::spawn(m, &frame, x0, y + 6.0, bright.with_alpha(0.45), images);
+                if let Some(inside) = inside {
+                    crate::vector_menu::spawn(m, &inside, x0, y + 6.0, bright.with_alpha(0.9), images);
+                }
+                text(m, &kit.medium, &value, c + half, y, 1, bright.with_alpha(0.9));
             }
             Piece::Bar { label, fill, value, y, half } => {
                 let y = c + y;
@@ -587,6 +625,23 @@ fn hub_text(m: &mut ChildSpawnerCommands, kit: &Kit, h: &HubView, c: f32, bright
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sharp_bar_fills_its_frame_edge_to_edge() {
+        use crate::vector_menu::LINE;
+        let rect = |p: &crate::vector_hud::Part| match &p.form {
+            crate::vector_hud::Form::Rect(r) => *r,
+            _ => panic!("a line is a rectangle"),
+        };
+        let (frame, inside) = sharp_bar(100.0, 0.5);
+        assert_eq!(frame.size, Vec2::new(100.0, BAR_H));
+        assert_eq!(frame.parts.len(), 4, "the four sides");
+        let lit = rect(&inside.unwrap().parts[0]);
+        assert_eq!(lit, Rect::new(LINE, LINE, LINE + (100.0 - 2.0 * LINE) * 0.5, BAR_H - LINE));
+        // Full: to the right side's inner edge; empty: no fill.
+        assert_eq!(rect(&sharp_bar(100.0, 1.0).1.unwrap().parts[0]).max.x, 100.0 - LINE);
+        assert!(sharp_bar(100.0, 0.0).1.is_none());
+    }
 
     #[test]
     fn the_slices_sit_inside_the_square() {
