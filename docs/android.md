@@ -223,8 +223,8 @@ Android pixels, performance, save/Doc exit or loading-cure result is inferred.
 ## Mobile performance
 
 **Mobile > Mobile performance** offers
-Battery (30 FPS, 50% with SGSR 2), Balanced (60 FPS, 67% with SGSR 2) and
-Quality (60 FPS, native). The frame limit and world resolution can also be selected
+Battery (30 FPS, 33% with SGSR 2 Ultra Performance), Balanced (30 FPS, 50% with SGSR 2 Performance) and
+Quality (60 FPS, native at 100%). The frame limit and world resolution can also be selected
 separately. The world-resolution choices are Native (100%) and SGSR 2 at 67%, 59%,
 50%, or 33%. Reduced scales require SGSR 2 support. Menus stay at display resolution.
 Manually selected FSR 3.1 appears as Custom.

@@ -1,6 +1,6 @@
 # Android performance controls and opt-in thermal adaptation
 
-[design] Battery selects 30 FPS and SGSR 2 Performance (50%); Balanced selects 60 FPS and SGSR 2 Quality (67%); Quality selects 60 FPS and Native (100%). The separate world-resolution list offers Native (100%), 67% (SGSR 2), 59% (SGSR 2), 50% (SGSR 2), and 33% (SGSR 2). These percentages describe world width and height. Menus draw at display resolution.
+[design] Battery selects 30 FPS and SGSR 2 Ultra Performance (33%). Balanced selects 30 FPS and SGSR 2 Performance (50%). Quality selects 60 FPS and Native (100%). The separate world-resolution list offers Native (100%), 67% (SGSR 2), 59% (SGSR 2), 50% (SGSR 2), and 33% (SGSR 2). These percentages describe world width and height. Menus draw at display resolution.
 
 [design] The mobile rows use the canonical frame limit, upscaler and quality settings. Reduced resolutions check SGSR 2's WGSL compute and texture support independently of FSR. The renderer bounds the output against the device's texture and dispatch limits and clamps render dimensions to at least one pixel. Unsupported SGSR 2 choices are disabled with a reason. A stored unsupported SGSR 2 request is kept and labeled as a native fallback. Legacy mobile preset and resolution strings are INI metadata. A saved or manually selected FSR 3.1 request remains authoritative and the mobile preset and world-resolution lists show Custom.
 

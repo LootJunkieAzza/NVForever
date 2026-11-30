@@ -98,12 +98,15 @@ impl Preset {
             .find(|p| p.name().eq_ignore_ascii_case(name.trim()))
     }
     fn cap(self) -> u32 {
-        if self == Self::Battery { 30 } else { 60 }
+        match self {
+            Self::Battery | Self::Balanced => 30,
+            Self::Quality => 60,
+        }
     }
     fn rendering(self) -> Rendering {
         match self {
-            Self::Battery => Rendering::Performance,
-            Self::Balanced => Rendering::Quality,
+            Self::Battery => Rendering::UltraPerformance,
+            Self::Balanced => Rendering::Performance,
             Self::Quality => Rendering::Native,
         }
     }
@@ -288,7 +291,7 @@ pub fn register(app: &mut App) {
         setting(
             PRESET_KEY,
             "Mobile preset",
-            "Battery: 30 FPS at 50%. Balanced: 60 FPS at 67%. Quality: 60 FPS at native resolution. Battery and Balanced use SGSR 2. Menus stay at display resolution.",
+            "Battery: 30 FPS at 33% (SGSR 2 Ultra Performance). Balanced: 30 FPS at 50% (SGSR 2 Performance). Quality: 60 FPS at native resolution (100%). Menus stay at display resolution.",
         ),
         ChoiceList {
             names: |w| {
@@ -608,9 +611,10 @@ mod tests {
         assert_eq!(app.world().resource::<FramePace>().cap, 30);
         assert_eq!(
             app.world().resource::<Graphics>().upscaler,
-            UpscalerChoice::Sgsr2(UpscaleQuality::Performance)
+            UpscalerChoice::Sgsr2(UpscaleQuality::UltraPerformance)
         );
         assert_eq!(preset_chosen(app.world()), "Battery");
+        assert_eq!(rendering_chosen(app.world()), "33% (SGSR 2)");
         assert_eq!(
             app.world().resource::<FramePace>().sync,
             DisplaySync::Off,
@@ -625,12 +629,12 @@ mod tests {
         set_cap(&mut app, 60);
         assert_eq!(preset_chosen(app.world()), CUSTOM);
         assert!(pick(&mut app, PRESET_KEY, "Balanced"));
-        assert_eq!(app.world().resource::<FramePace>().cap, 60);
+        assert_eq!(app.world().resource::<FramePace>().cap, 30);
         assert_eq!(
             app.world().resource::<Graphics>().upscaler,
-            UpscalerChoice::Sgsr2(UpscaleQuality::Quality)
+            UpscalerChoice::Sgsr2(UpscaleQuality::Performance)
         );
-        assert_eq!(rendering_chosen(app.world()), "67% (SGSR 2)");
+        assert_eq!(rendering_chosen(app.world()), "50% (SGSR 2)");
         assert_eq!(preset_chosen(app.world()), "Balanced");
         assert!(pick(&mut app, RESOLUTION_KEY, "59% (SGSR 2)"));
         assert_eq!(
@@ -644,6 +648,7 @@ mod tests {
             UpscalerChoice::Off
         );
         assert_eq!(app.world().resource::<FramePace>().cap, 60);
+        assert_eq!(rendering_chosen(app.world()), "Native (100%)");
     }
     #[test]
     fn unsupported_sgsr2_refuses_the_whole_preset_before_cap_or_render_changes() {
@@ -695,14 +700,14 @@ mod tests {
     fn unsupported_stored_request_is_named_as_native_fallback_without_rewriting_it() {
         let mut app = app(false);
         app.world_mut().resource_mut::<Graphics>().upscaler =
-            UpscalerChoice::Sgsr2(UpscaleQuality::Performance);
+            UpscalerChoice::Sgsr2(UpscaleQuality::UltraPerformance);
         app.world_mut().resource_mut::<FramePace>().cap = 30;
         let settings = app.world().resource::<Settings>();
         let r = settings.index(RESOLUTION_KEY).unwrap();
         let p = settings.index(PRESET_KEY).unwrap();
         assert!(
             settings
-                .choice_label(app.world(), r, "50% (SGSR 2)")
+                .choice_label(app.world(), r, "33% (SGSR 2)")
                 .contains("native fallback")
         );
         assert!(
@@ -712,7 +717,7 @@ mod tests {
         );
         assert_eq!(
             app.world().resource::<Graphics>().upscaler,
-            UpscalerChoice::Sgsr2(UpscaleQuality::Performance)
+            UpscalerChoice::Sgsr2(UpscaleQuality::UltraPerformance)
         );
     }
     #[test]
@@ -744,7 +749,7 @@ mod tests {
         );
         assert_eq!(
             fnv_install::ini_get(&saved, "Settings", "upscaler-quality"),
-            Some("Performance".into())
+            Some("Ultra Performance".into())
         );
         // Reload only these canonical and aggregate rows. Other settings have global
         // library selectors unrelated to this test and must not be replayed here.
@@ -769,22 +774,22 @@ mod tests {
         loaded.insert_resource(SettingsFile(Some(path.clone())));
         settings::apply_stored(loaded.world_mut());
         assert_eq!(preset_chosen(loaded.world()), "Battery");
-        assert!(pick(&mut loaded, RESOLUTION_KEY, "33% (SGSR 2)"));
-        let ultra = std::fs::read_to_string(&path).unwrap();
+        assert!(pick(&mut loaded, RESOLUTION_KEY, "59% (SGSR 2)"));
+        let edited_resolution = std::fs::read_to_string(&path).unwrap();
         assert_eq!(
-            fnv_install::ini_get(&ultra, "Settings", "upscaler-quality").as_deref(),
-            Some("Ultra Performance")
+            fnv_install::ini_get(&edited_resolution, "Settings", "upscaler-quality").as_deref(),
+            Some("Balanced")
         );
         let mut reloaded = app(true);
         reloaded.insert_resource(SettingsFile(Some(path.clone())));
         settings::apply_stored(reloaded.world_mut());
         assert_eq!(
             reloaded.world().resource::<Graphics>().upscaler,
-            UpscalerChoice::Sgsr2(UpscaleQuality::UltraPerformance)
+            UpscalerChoice::Sgsr2(UpscaleQuality::Balanced)
         );
-        assert_eq!(rendering_chosen(reloaded.world()), "33% (SGSR 2)");
+        assert_eq!(rendering_chosen(reloaded.world()), "59% (SGSR 2)");
         assert_eq!(preset_chosen(reloaded.world()), CUSTOM);
-        // A person changes canonical values; aggregate names still say Battery/50%.
+        // A person changes canonical values; aggregate names still say Battery/33%.
         let mut changed = fnv_install::ini_set(&focused, "Settings", "upscaler", "Off");
         let index = frame_pace::CAPS.iter().position(|&v| v == 60).unwrap();
         changed = fnv_install::ini_set(
@@ -827,7 +832,8 @@ mod tests {
     fn combined_app_thermal_adjustment_changes_real_upscaler_status_but_not_requested_settings() {
         let mut app = app(true);
         app.add_systems(Update, crate::upscaler::follow_request);
-        assert!(pick(&mut app, PRESET_KEY, "Balanced"));
+        assert!(pick(&mut app, RESOLUTION_KEY, "67% (SGSR 2)"));
+        set_cap(&mut app, 60);
         feedback(&mut app, 0, 3, 1100);
         assert_eq!(
             runtime_cap(app.world(), 60),
@@ -862,7 +868,7 @@ mod tests {
             app.world().resource::<Graphics>().upscaler,
             UpscalerChoice::Sgsr2(UpscaleQuality::Quality)
         );
-        assert_eq!(preset_chosen(app.world()), "Balanced");
+        assert_eq!(preset_chosen(app.world()), CUSTOM);
         assert_eq!(
             app.world()
                 .resource::<ThermalRuntime>()
@@ -1011,10 +1017,10 @@ mod tests {
         assert!(pick(&mut app, PRESET_KEY, "Balanced"));
         automatic(&mut app);
         feedback(&mut app, 0, 3, 1100);
-        // Actual manual edits write settings; reselecting 60 would intentionally be a no-op.
+        // Actual manual edits write settings; reselecting 30 would intentionally be a no-op.
         // The final write must persist the latest baseline, not the hot override.
-        assert!(pick(&mut app, "mobile-fps", "30"));
         assert!(pick(&mut app, "mobile-fps", "60"));
+        assert!(pick(&mut app, "mobile-fps", "30"));
         let text = std::fs::read_to_string(&path).unwrap();
         assert_eq!(
             fnv_install::ini_get(&text, "Settings", "mobile-thermal-auto").as_deref(),
@@ -1028,14 +1034,14 @@ mod tests {
         loaded.insert_resource(SettingsFile(Some(path.clone())));
         settings::apply_stored(loaded.world_mut());
         assert!(loaded.world().resource::<ThermalSettings>().automatic);
-        assert_eq!(loaded.world().resource::<FramePace>().cap, 60);
+        assert_eq!(loaded.world().resource::<FramePace>().cap, 30);
         assert_eq!(
             loaded.world().resource::<Graphics>().upscaler,
-            UpscalerChoice::Sgsr2(UpscaleQuality::Quality)
+            UpscalerChoice::Sgsr2(UpscaleQuality::Performance)
         );
         assert_eq!(
-            runtime_cap(loaded.world(), 60),
-            60,
+            runtime_cap(loaded.world(), 30),
+            30,
             "no old thermal level is persisted"
         );
         assert_eq!(
