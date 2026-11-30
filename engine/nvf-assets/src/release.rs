@@ -69,8 +69,8 @@ impl Plugin for AssetReleasePlugin {
         if self.cold_texture_budget {
             app.insert_resource(ColdTextureBudget);
         }
-        if self.texture_upload_budget
-            && let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp)
+        if let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp)
+            .filter(|_| self.texture_upload_budget)
         {
             render_app.init_resource::<bevy::render::texture::GpuImageUploadBudget>();
         }
