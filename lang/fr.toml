@@ -6,6 +6,7 @@
 name = "Français"
 
 [words]
+"Battery: 30 FPS at 33% (SGSR 2 Ultra Performance). Balanced: 30 FPS at 50% (SGSR 2 Performance). Quality: 60 FPS at native resolution (100%). Menus stay at display resolution." = "Battery à 30 FPS et 33 % (SGSR 2 Ultra Performance). Équilibré à 30 FPS et 50 % (SGSR 2 Performance). Qualité à 60 FPS en résolution native (100 %). Les menus restent à la résolution de l’écran."
 # [design, #2200; engine/nvf-play/src/pause.rs] NVForever's device selection.
 "Automatic Input Switching" = "Changement automatique de périphérique"
 "On: a controller button, stick or trigger selects Controller; a key or mouse click selects Keyboard and Mouse (mouse motion does not). Off: choose Input Device yourself." = "Activé : un bouton, stick ou gâchette choisit la manette ; une touche ou un clic, clavier et souris (bouger la souris, non). Désactivé : périphérique choisi à la main."

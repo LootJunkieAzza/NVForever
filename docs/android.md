@@ -227,7 +227,9 @@ Battery (30 FPS, 33% with SGSR 2 Ultra Performance), Balanced (30 FPS, 50% with 
 Quality (60 FPS, native at 100%). The frame limit and world resolution can also be selected
 separately. The world-resolution choices are Native (100%) and SGSR 2 at 67%, 59%,
 50%, or 33%. Reduced scales require SGSR 2 support. Menus stay at display resolution.
-Manually selected FSR 3.1 appears as Custom.
+Existing Battery or Balanced settings saved with FSR 3.1 keep their renderer,
+quality and frame limit. Saved or manually selected FSR 3.1 appears as Custom in
+both mobile lists. Choosing Battery or Balanced again requests SGSR 2 when supported.
 
 Automatic thermal adjustment starts off. When enabled, Warm limits frames to at most
 45 FPS and SGSR 2 or FSR to 59%. Hot limits frames to at most 30 FPS and SGSR 2 or

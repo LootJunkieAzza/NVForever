@@ -5,6 +5,7 @@
 name = "简体中文"
 
 [words]
+"Battery: 30 FPS at 33% (SGSR 2 Ultra Performance). Balanced: 30 FPS at 50% (SGSR 2 Performance). Quality: 60 FPS at native resolution (100%). Menus stay at display resolution." = "Battery 为 30 FPS、33% 分辨率（SGSR 2 Ultra Performance）。均衡为 30 FPS、50% 分辨率（SGSR 2 Performance）。画质为 60 FPS、原生分辨率（100%）。菜单仍以显示分辨率呈现。"
 "Automatic Input Switching" = "自动切换输入设备"
 "On: a controller button, stick or trigger selects Controller; a key or mouse click selects Keyboard and Mouse (mouse motion does not). Off: choose Input Device yourself." = "开启时，操作手柄按键、摇杆或扳机即可切换到手柄。按键盘或点击鼠标可切回键盘和鼠标，移动鼠标不会触发切换。关闭后请在「输入设备」中手动选择。"
 "Dialogue voice" = "对话配音"
