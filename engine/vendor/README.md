@@ -125,6 +125,12 @@ block. `std` is linked for the clock (wgpu-hal turns the crate's `std` feature o
 
 ## bevy_core_pipeline 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
+[design, #5052] The prepass extractor in src/core_3d/mod.rs removes prepass
+textures from inactive cameras. bevy_render/src/camera.rs releases their
+main color, MSAA and depth references. The ordinary texture cache controls
+reuse and expiry, and preparation restores attachments on reactivation.
+Drop these patches once upstream clears stale attachments on inactive views.
+
 HDR output (docs/design/hdr-output.md). Changes, marked `NVForever HDR output`:
 
 - `src/blit/mod.rs`: `BlitPipelineKey` gains `hdr` (a blit to an HDR window) and

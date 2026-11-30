@@ -13,7 +13,7 @@ use crate::{
         ColorGrading, ExtractedView, ExtractedWindow, Msaa, NoIndirectDrawing,
         RenderExtractedVisibleEntities, RenderVisibleEntities, RenderVisibleEntitiesClass,
         ResolvedCompositingSpace, RetainedViewEntity, ViewUniformOffset,
-        VisibilityExtractionSystemParam,
+        ViewDepthStencilTexture, ViewTarget, VisibilityExtractionSystemParam,
     },
     Extract, ExtractSchedule, Render, RenderApp, RenderSystems,
 };
@@ -547,7 +547,14 @@ pub fn extract_cameras(
             // Note: `RenderVisibleEntities` is here because several other retained data `ViewBinnedRenderPhase<Opaque3d>` will be removed when camera is not active
             commands
                 .entity(render_entity)
-                .remove::<(ExtractedCameraComponents, RenderVisibleEntities)>();
+                // Inactive render entities stay synced, so their view components would
+                // otherwise keep the color (including MSAA) and depth textures alive.
+                .remove::<(
+                    ExtractedCameraComponents,
+                    RenderVisibleEntities,
+                    ViewTarget,
+                    ViewDepthStencilTexture,
+                )>();
             continue;
         }
 

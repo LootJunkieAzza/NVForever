@@ -719,6 +719,9 @@ fn update_reflection(
 }
 
 #[cfg(test)]
+mod attachment_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::authored_test_records::{record, sub, tes4, top, z};

@@ -34,7 +34,7 @@ fn vendored(file: &str) -> String {
 }
 
 /// wgpu's no-op device, adapter and queue: real resource creation and validation, no GPU.
-pub(super) fn noop() -> (RenderDevice, RenderAdapter, RenderQueue) {
+pub(crate) fn noop() -> (RenderDevice, RenderAdapter, RenderQueue) {
     use bevy::tasks::block_on;
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::NOOP,

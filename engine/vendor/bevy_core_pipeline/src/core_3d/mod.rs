@@ -580,6 +580,8 @@ pub fn extract_camera_prepass_phase(
     ) in cameras_3d.iter()
     {
         if !camera.is_active {
+            // The persistent camera will not reach prepass texture preparation.
+            commands.entity(entity).try_remove::<ViewPrepassTextures>();
             continue;
         }
 

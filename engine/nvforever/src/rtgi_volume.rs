@@ -236,3 +236,5 @@ mod made_tests;
 mod owner_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::noop as noop_test_device;
