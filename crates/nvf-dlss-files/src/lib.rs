@@ -19,9 +19,10 @@ use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 
 pub mod download;
-pub use download::anr;
 #[cfg(windows)]
 pub mod security;
+
+pub use download::anr;
 
 /// NVIDIA's licence for the downloaded `nvngx_*.dll`, as it comes in their archive
 /// (`streamline-sdk-v2.14.16.zip`, `bin/x64/nvngx_dlss.license.txt`): NVIDIA's text, not under

@@ -86,40 +86,45 @@ pub(super) fn check_range(value: Option<&str>, start: u64, len: u64) -> Result<(
 /// The longest an answer's body of `len` bytes may take [design]: a minute, plus a second for
 /// each 8 KiB (a 30 MB range gets about an hour: only a line slower than 64 kbit/s fails).
 #[cfg_attr(not(windows), allow(dead_code))]
-pub(super) fn body_time(len: u64) -> std::time::Duration {
+pub(crate) fn body_time(len: u64) -> std::time::Duration {
     std::time::Duration::from_secs(60 + len / (8 * 1024))
 }
 
 #[cfg(windows)]
 pub(super) use http::Http;
-
 #[cfg(windows)]
-pub(super) fn http_agent() -> ureq::Agent {
-    use std::time::Duration;
-
-    const CONNECT: Duration = Duration::from_secs(20);
-    const READ: Duration = Duration::from_secs(30);
-    let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
-    ureq::Agent::config_builder()
-        .tls_config(tls)
-        .http_status_as_error(false)
-        .max_redirects(0)
-        .accept_encoding("identity")
-        .timeout_resolve(Some(CONNECT))
-        .timeout_connect(Some(CONNECT))
-        .timeout_recv_response(Some(READ))
-        .timeout_per_read(Some(READ))
-        .user_agent(concat!("NVForever/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .into()
-}
+pub(crate) use http::http_agent;
 
 #[cfg(windows)]
 mod http {
     use std::io::Read;
+    use std::time::Duration;
 
     use super::super::{ASSET_SIZE, ASSET_URL, Failure, RangeSource, TEST_URL_VAR};
     use super::{check_range, is_loopback_http, redirect_allowed};
+
+    /// How long connecting (and resolving the name) may take.
+    const CONNECT: Duration = Duration::from_secs(20);
+    /// How long the answer's headers, and each read of its body, may take.
+    const READ: Duration = Duration::from_secs(30);
+
+    /// The HTTP policy shared by the optional GPU downloads. Each caller handles status
+    /// codes and decides which addresses to contact.
+    pub(crate) fn http_agent() -> ureq::Agent {
+        let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
+        ureq::Agent::config_builder()
+            .tls_config(tls)
+            .http_status_as_error(false)
+            .max_redirects(0)
+            .accept_encoding("identity")
+            .timeout_resolve(Some(CONNECT))
+            .timeout_connect(Some(CONNECT))
+            .timeout_recv_response(Some(READ))
+            .timeout_per_read(Some(READ))
+            .user_agent(concat!("NVForever/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .into()
+    }
 
     /// The archive over HTTP. Visible to the download module only: nothing else reaches the
     /// network through it, and the download starts only with a `LicenceAccepted`.
@@ -146,8 +151,7 @@ mod http {
         }
 
         pub(in crate::download) fn with_url(start_url: String, test_aid: bool) -> Self {
-            let agent = super::http_agent();
-            Self { agent, start_url, test_aid, resolved: None }
+            Self { agent: http_agent(), start_url, test_aid, resolved: None }
         }
 
         /// A `GET` of `len` bytes from `start`.
