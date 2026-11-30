@@ -1278,6 +1278,12 @@ visible list and an entity never binned twice. `CachedBinnedEntity` gains
 `nvf_input_uniform_index`, the index `add` binned the entity with, which the test is given
 (2026-11-25: the stale entries of a kept phase, bevy_pbr above).
 
+[design, #5051] `src/mesh/allocator.rs` refreshes dense GPU buffer entries
+only for affected slabs and drops the cache's buffer reference when a slab
+empties. The retired-byte counter measures buffers removed from that cache.
+Slab-growth notices include metadata alongside vertex and index data. Drop
+this change when the upstream mesh allocator maintains an equivalent cache.
+
 Pipeline compiling (perf/pipeline-cache, 2026-11-19; nvforever
 `src/pipeline_disk_cache.rs` has the measurements), in `src/render_resource/pipeline_cache.rs`,
 each part marked by a comment starting `NVForever`:

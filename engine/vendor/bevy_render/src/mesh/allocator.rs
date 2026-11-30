@@ -13,6 +13,7 @@ use bevy_ecs::{
 };
 use bevy_log::warn;
 use bevy_mesh::Indices;
+use bevy_platform::collections::HashSet;
 use bevy_shape::{Aabb2d, BoundingVolume};
 use glam::Vec4;
 use wgpu::{BufferUsages, DownlevelFlags, COPY_BUFFER_ALIGNMENT};
@@ -189,6 +190,18 @@ pub enum ElementClass {
     MorphTarget,
 }
 
+fn mesh_allocation_keys(id: AssetId<Mesh>) -> impl Iterator<Item = MeshAllocationKey> {
+    [
+        ElementClass::Metadata,
+        ElementClass::Vertex,
+        ElementClass::Index,
+        #[cfg(feature = "morph")]
+        ElementClass::MorphTarget,
+    ]
+    .into_iter()
+    .map(move |class| MeshAllocationKey::new(id, class))
+}
+
 /// Information about the size of individual elements within a slab.
 ///
 /// Slab objects are allocated in units of *slots*. Usually, each element takes
@@ -291,6 +304,8 @@ pub struct NvfMeshAlloc {
     pub slabs_made: u64,
     pub slab_bytes: u64,
     pub copied_bytes: u64,
+    /// Bytes of empty slabs retired from the mesh cache.
+    pub retired_slab_bytes: u64,
 }
 
 impl NvfMeshAlloc {
@@ -305,13 +320,14 @@ impl NvfMeshAlloc {
             slabs_made: self.slabs_made.saturating_sub(before.slabs_made),
             slab_bytes: self.slab_bytes.saturating_sub(before.slab_bytes),
             copied_bytes: self.copied_bytes.saturating_sub(before.copied_bytes),
+            retired_slab_bytes: self.retired_slab_bytes.saturating_sub(before.retired_slab_bytes),
         }
     }
 }
 
 /// [`NvfMeshAlloc`]'s sums: runs, microseconds, worst microseconds, written, freed, slabs
-/// made, slab bytes, copied bytes.
-static NVF_MESH_ALLOC: [core::sync::atomic::AtomicU64; 8] = [const { core::sync::atomic::AtomicU64::new(0) }; 8];
+/// made, slab bytes, copied bytes, retired bytes.
+static NVF_MESH_ALLOC: [core::sync::atomic::AtomicU64; 9] = [const { core::sync::atomic::AtomicU64::new(0) }; 9];
 
 /// Count a slab buffer made, `bytes` long, with `copied` bytes copied into it.
 pub(crate) fn nvf_count_slab(bytes: u64, copied: u64) {
@@ -334,6 +350,7 @@ pub fn nvf_mesh_alloc() -> NvfMeshAlloc {
         slabs_made: n(5),
         slab_bytes: n(6),
         copied_bytes: n(7),
+        retired_slab_bytes: n(8),
     }
 }
 
@@ -402,24 +419,26 @@ impl MeshAllocator {
         Some(SlabAllocationBufferSlice::new(buffer, range.clone()))
     }
 
-    fn refresh_dense_buffers(&mut self) {
-        let max_id = self
-            .slab_allocator
-            .slabs
-            .keys()
-            .map(|id| id.id.get() as usize)
-            .max();
-        match max_id {
-            None => self.dense_buffers.clear(),
-            Some(max_id) => {
-                self.dense_buffers.clear();
-                self.dense_buffers.resize(max_id + 1, None);
-                for (slab_id, slab) in &self.slab_allocator.slabs {
-                    if let Some(buf) = slab.buffer() {
-                        self.dense_buffers[slab_id.id.get() as usize] = Some(buf.clone());
-                    }
+    fn refresh_dense_buffers(&mut self, changed_slabs: HashSet<MeshSlabId>) {
+        use core::sync::atomic::Ordering::Relaxed;
+        for slab in changed_slabs {
+            let index = slab.id.get() as usize;
+            if let Some(buffer) = self.slab_allocator.buffer_for_slab(slab) {
+                if self.dense_buffers.len() <= index {
+                    self.dense_buffers.resize(index + 1, None);
                 }
+                let slot = &mut self.dense_buffers[index];
+                if slot.as_ref().is_none_or(|cached| cached.id() != buffer.id()) {
+                    *slot = Some(buffer.clone());
+                }
+            } else if let Some(slot) = self.dense_buffers.get_mut(index)
+                && let Some(buffer) = slot.take()
+            {
+                NVF_MESH_ALLOC[8].fetch_add(buffer.size(), Relaxed);
             }
+        }
+        while self.dense_buffers.last().is_some_and(Option::is_none) {
+            self.dense_buffers.pop();
         }
     }
 
@@ -489,23 +508,23 @@ impl MeshAllocator {
         )
     }
 
-    /// Meshes that had the buffer under their vertex or index data replaced this frame by a slab
+    /// Meshes that had the buffer under their vertex, index, or metadata replaced this frame by a slab
     /// they were already resident in growing, so that anything caching those buffers can rebuild
     /// just the affected entries.
     ///
     /// **It is not the full set of meshes whose buffers changed this frame, and is not meant to be.**
     /// Callers must handle [`ExtractedAssets`] themselves if they want the full set of changed buffers.
     ///
-    /// A mesh is yielded twice if both its vertex and its index slab grew, since those are separate
+    /// A mesh may be yielded more than once if several of its slabs grew, since those are separate
     /// allocations, so deduplicate if repeating the work per mesh would be expensive.
     ///
-    /// Morph target and metadata allocations are filtered out.
+    /// Morph target allocations are filtered out.
     ///
     /// See [`SlabAllocator::keys_displaced_by_slab_growth`], which this wraps.
     pub fn meshes_displaced_by_slab_growth(&self) -> impl Iterator<Item = AssetId<Mesh>> {
         self.keys_displaced_by_slab_growth()
             .iter()
-            .filter(|key| matches!(key.class, ElementClass::Vertex | ElementClass::Index))
+            .filter(|key| matches!(key.class, ElementClass::Vertex | ElementClass::Index | ElementClass::Metadata))
             .map(|key| key.mesh_id)
     }
 
@@ -670,6 +689,10 @@ impl MeshAllocator {
         render_device: &RenderDevice,
         render_queue: &RenderQueue,
     ) {
+        let mut changed_slabs: HashSet<_> = extracted_meshes.extracted.iter()
+            .flat_map(|(id, _)| mesh_allocation_keys(*id))
+            .filter_map(|key| self.key_to_slab.get(&key).copied())
+            .collect();
         let mut allocation_stage = self.slab_allocator.stage_allocation();
 
         // Loop over each mesh that was extracted this frame.
@@ -771,7 +794,11 @@ impl MeshAllocator {
 
         if !extracted_meshes.extracted.is_empty() || !self.keys_displaced_by_slab_growth().is_empty()
         {
-            self.refresh_dense_buffers();
+            changed_slabs.extend(extracted_meshes.extracted.iter()
+                .flat_map(|(id, _)| mesh_allocation_keys(*id))
+                .chain(self.keys_displaced_by_slab_growth().iter().copied())
+                .filter_map(|key| self.key_to_slab.get(&key).copied()));
+            self.refresh_dense_buffers(changed_slabs);
             for (mesh_id, _) in &extracted_meshes.extracted {
                 self.refresh_dense_mesh(mesh_id);
             }
@@ -909,8 +936,7 @@ impl MeshAllocator {
         {
             return;
         }
-        let mut deallocation_stage = self.slab_allocator.stage_deallocation();
-        let extracted_ids: bevy_platform::collections::HashSet<AssetId<Mesh>> = extracted_meshes
+        let extracted_ids: HashSet<AssetId<Mesh>> = extracted_meshes
             .extracted
             .iter()
             .map(|(id, _)| *id)
@@ -925,21 +951,24 @@ impl MeshAllocator {
             .copied()
             .collect();
 
+        self.release_meshes(&meshes_to_free);
+    }
+
+    fn release_meshes(&mut self, meshes_to_free: &[AssetId<Mesh>]) {
         if meshes_to_free.is_empty() {
             return;
         }
-
-        for mesh_id in &meshes_to_free {
-            deallocation_stage.free(&MeshAllocationKey::new(*mesh_id, ElementClass::Metadata));
-            deallocation_stage.free(&MeshAllocationKey::new(*mesh_id, ElementClass::Vertex));
-            deallocation_stage.free(&MeshAllocationKey::new(*mesh_id, ElementClass::Index));
-            #[cfg(feature = "morph")]
-            deallocation_stage.free(&MeshAllocationKey::new(*mesh_id, ElementClass::MorphTarget));
+        let changed_slabs: HashSet<_> = meshes_to_free.iter()
+            .flat_map(|id| mesh_allocation_keys(*id))
+            .filter_map(|key| self.key_to_slab.get(&key).copied())
+            .collect();
+        let mut deallocation_stage = self.slab_allocator.stage_deallocation();
+        for key in meshes_to_free.iter().flat_map(|id| mesh_allocation_keys(*id)) {
+            deallocation_stage.free(&key);
         }
-
         deallocation_stage.commit();
-        self.refresh_dense_buffers();
-        for mesh_id in &meshes_to_free {
+        self.refresh_dense_buffers(changed_slabs);
+        for mesh_id in meshes_to_free {
             self.refresh_dense_mesh(mesh_id);
         }
     }
@@ -948,7 +977,6 @@ impl MeshAllocator {
     /// this frame.
     #[cfg(test)]
     fn free_meshes(&mut self, extracted_meshes: &ExtractedAssets<RenderMesh>) {
-        let mut deallocation_stage = self.slab_allocator.stage_deallocation();
 
         // TODO: Consider explicitly reusing allocations for changed meshes of
         // the same size
@@ -966,19 +994,7 @@ impl MeshAllocator {
             .copied()
             .collect();
 
-        for mesh_id in &meshes_to_free {
-            deallocation_stage.free(&MeshAllocationKey::new(*mesh_id, ElementClass::Metadata));
-            deallocation_stage.free(&MeshAllocationKey::new(*mesh_id, ElementClass::Vertex));
-            deallocation_stage.free(&MeshAllocationKey::new(*mesh_id, ElementClass::Index));
-            #[cfg(feature = "morph")]
-            deallocation_stage.free(&MeshAllocationKey::new(*mesh_id, ElementClass::MorphTarget));
-        }
-
-        deallocation_stage.commit();
-        self.refresh_dense_buffers();
-        for mesh_id in &meshes_to_free {
-            self.refresh_dense_mesh(mesh_id);
-        }
+        self.release_meshes(&meshes_to_free);
     }
 }
 
@@ -1564,4 +1580,50 @@ mod tests {
         assert!(mesh_allocator.mesh_vertex_slice(&id_gen0).is_none());
         assert!(mesh_allocator.mesh_slabs(&id_gen0).is_none());
     }
+    #[test]
+    fn retiring_one_mesh_drops_its_cached_slab_and_preserves_a_live_peer() {
+        let (device, queue) = create_dummy_device();
+        let settings = small_slab_settings();
+        let mut layouts = MeshVertexBufferLayouts::default();
+        let mut allocator = mesh_allocator(false);
+        let cold = AssetId::<Mesh>::from(bevy_asset::AssetIndex::from_bits(10));
+        let live = AssetId::<Mesh>::from(bevy_asset::AssetIndex::from_bits(11));
+        allocator.allocate_meshes(&settings, &extracted_mesh(cold, full_mesh()), &mut layouts, &device, &queue);
+        allocator.allocate_meshes(&settings, &extracted_mesh(live, full_mesh()), &mut layouts, &device, &queue);
+        let cold_slab = allocator.mesh_id_to_vertex_slab(&cold).unwrap().id.get() as usize;
+        let live_buffer = allocator.mesh_vertex_slice(&live).unwrap().buffer.id();
+        let mut removed = ExtractedAssets::<RenderMesh>::default();
+        removed.removed.insert(cold);
+        allocator.free_meshes_except_extracted(&removed);
+        assert!(allocator.dense_buffers[cold_slab].is_none());
+        assert!(allocator.mesh_vertex_slice(&cold).is_none());
+        assert_eq!(allocator.mesh_vertex_slice(&live).unwrap().buffer.id(), live_buffer);
+        assert!(allocator.mesh_metadata_slice(&live).is_some());
+    }
+
+    #[test]
+    fn metadata_slab_growth_reports_existing_mesh_and_updates_dense_buffer() {
+        let (device, queue) = create_dummy_device();
+        let mut settings = small_slab_settings();
+        settings.slab_allocator_settings.min_slab_size = size_of::<MeshMetadata>() as u64;
+        let mut layouts = MeshVertexBufferLayouts::default();
+        let mut allocator = mesh_allocator(false);
+        let a = AssetId::<Mesh>::from(bevy_asset::AssetIndex::from_bits(10));
+        let b = AssetId::<Mesh>::from(bevy_asset::AssetIndex::from_bits(11));
+        allocator.allocate_meshes(&settings, &extracted_mesh(a, full_mesh()), &mut layouts, &device, &queue);
+        let original = allocator.mesh_metadata_slice(&a).unwrap().buffer.id();
+        allocator.clear_displaced_keys();
+
+        allocator.allocate_meshes(&settings, &extracted_mesh(b, full_mesh()), &mut layouts, &device, &queue);
+
+        assert!(allocator.keys_displaced_by_slab_growth().iter().any(|key| key.mesh_id == a && key.class == ElementClass::Metadata));
+        assert!(allocator.meshes_displaced_by_slab_growth().any(|id| id == a));
+        let updated = allocator.mesh_metadata_slice(&a).unwrap();
+        let slab = *allocator.mesh_id_to_metadata_slab(&a).unwrap();
+        let direct = allocator.slab_allocation_slice(&MeshAllocationKey::new(a, ElementClass::Metadata), slab).unwrap();
+        assert_ne!(updated.buffer.id(), original);
+        assert_eq!(updated.buffer.id(), direct.buffer.id());
+        assert_eq!(updated.range, direct.range);
+    }
+
 }

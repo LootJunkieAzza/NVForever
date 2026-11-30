@@ -10,7 +10,7 @@
 //! nan actors <n>, ragdolls <n>,
 //! projectiles <n>[, gpu allocated <MB>, gpu reserved <MB>, gpu blocks <n>], mesh alloc
 //! <ms> ms, mesh alloc worst <ms> ms, meshes written <n>, meshes freed <n>, slabs made <n>,
-//! slab mb <MB>, slab mb copied <MB>, startup frames <n>, hidden frames <n>, phase changes
+//! slab mb <MB>, slab mb copied <MB>, retired slab mb <MB>, startup frames <n>, hidden frames <n>, phase changes
 //! <n>, window <ms> ms, at <place>`
 //! (the mesh allocator's work over the window: vendored bevy_render `nvf_mesh_alloc`,
 //! #3057)
@@ -591,14 +591,15 @@ fn sample(
     let m = mesh_now.since(&s.mesh_from);
     s.mesh_from = mesh_now;
     let mesh = format!(
-        ", mesh alloc {:.1} ms, mesh alloc worst {:.1} ms, meshes written {}, meshes freed {}, slabs made {}, slab mb {:.1}, slab mb copied {:.1}",
+        ", mesh alloc {:.1} ms, mesh alloc worst {:.1} ms, meshes written {}, meshes freed {}, slabs made {}, slab mb {:.1}, slab mb copied {:.1}, retired slab mb {:.1}",
         m.ms,
         m.worst_ms,
         m.written,
         m.freed,
         m.slabs_made,
         m.slab_bytes as f64 / 1e6,
-        m.copied_bytes as f64 / 1e6
+        m.copied_bytes as f64 / 1e6,
+        m.retired_slab_bytes as f64 / 1e6
     );
     let nan = actors.iter().filter(|r| r.nodes.first().and_then(|&e| globals.get(e).ok()).is_some_and(|g| !g.translation().is_finite())).count();
     let loaded = counts.read();
