@@ -122,7 +122,10 @@ pub fn tip_lines(font: &Font, text: &str, style: &TipStyle, window: Vec2) -> Vec
 pub struct Tip {
     pub text: String,
     pub style: TipStyle,
-    pub drawn_for: Option<Vec2>,
+    /// The window's logical size and its scale factor the tip was drawn for: a scale
+    /// change alone (a new run's window moving to a 150% display) leaves the sharp letters'
+    /// text measured at the old scale, so it is drawn again then too [design].
+    pub drawn_for: Option<Vec3>,
 }
 
 /// What the screens read once and keep: the emblem, its textures, the band and the font.
@@ -173,6 +176,7 @@ pub fn fit_tip(
     let Ok(window) = windows.single() else { return };
     let Some(mut images) = images else { return };
     let size = Vec2::new(window.width(), window.height());
+    let drawn_for = size.extend(window.scale_factor());
     let bc = bc_supported(formats.as_deref());
     let data = data.as_deref();
     let look = &mut *look;
@@ -181,10 +185,10 @@ pub fn fit_tip(
         look.letters = crate::vector_font::letters();
     }
     for (entity, mut tip) in &mut tips {
-        if tip.drawn_for == Some(size) {
+        if tip.drawn_for == Some(drawn_for) {
             continue;
         }
-        tip.drawn_for = Some(size);
+        tip.drawn_for = Some(drawn_for);
         let number = font_number(&tip.style);
         let font = look.faces.entry(number).or_insert_with(|| {
             // The stand-in's size and advance are about those of the game's font 6.

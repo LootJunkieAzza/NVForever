@@ -573,6 +573,16 @@ fn right_edges(b: &[u8]) -> Option<Vec<i16>> {
         .collect()
 }
 
+/// How far below its place at the original's size the prompt stands at UI scale `scale`,
+/// in the HUD's units: the HUD's pieces keep to the view's foot, the prompt is placed from
+/// the view's middle, so at 100% the prompt's lines stand level with the HP and AP
+/// decorations as in the original and at any other scale they would part. Moved by the
+/// view's half (480 units) less its half at the scale, they stay level at every scale
+/// [design: the prompt aligned to the HP/AP decorations at every HUD scale, as at 100%].
+pub(crate) fn prompt_drop(scale: f32) -> f32 {
+    if scale > 0.0 { 480.0 * (1.0 / scale - 1.0) } else { 0.0 }
+}
+
 // ---- drawing ----------------------------------------------------------------------------
 
 /// The enemy health bar names the actor it shows (`crate::hud_target`): while it shows the
@@ -808,7 +818,7 @@ fn spawn(commands: &mut Commands, kit: &Kit) {
                 r.spawn((Bar { dir: *dir }, at(rect.min.x, rect.min.y, rect.width(), rect.height()), picture_node(p.clone(), color), Visibility::Hidden, DrawnByTiles, Decor::new(shape)));
             }
         }
-        r.spawn((Texts, Node { position_type: PositionType::Absolute, ..default() }));
+        r.spawn((Texts, Node { position_type: PositionType::Absolute, top: crate::interface::u(prompt_drop(crate::interface::ui_scale())), ..default() }));
     });
 }
 
@@ -1176,6 +1186,17 @@ mod tests {
     /// The game font's ink, as font 7's: from 6 units into each letter's room to 4 past it.
     fn font7_ink() -> Ink {
         Ink::Picture(vec![Some((6.0, 21.0)); 256])
+    }
+
+    #[test]
+    fn the_prompt_keeps_its_place_above_the_views_foot_at_every_scale() {
+        // At the original's size it stands where the original's does.
+        assert_eq!(prompt_drop(1.0), 0.0);
+        // Its distance from the view's foot, in view units, scales as the HUD's pieces do.
+        let from_foot = |scale: f32| 480.0 - scale * (ACTION_BASE + prompt_drop(scale));
+        for scale in [0.5, 0.75, 1.25, 1.5] {
+            assert!((from_foot(scale) - scale * from_foot(1.0)).abs() < 1e-3, "{scale}");
+        }
     }
 
     #[test]
