@@ -1,6 +1,6 @@
 # The sharp interface (Menu Font = Sharp)
 
-NVForever's own look, not the original's [design]. The settings page's Menu Font row
+NVForever's own look, not the original's [design, #5220]. The settings page's Menu Font row
 (`menu-font`, docs/settings-reference.md) picks between the game's raster fonts and pictures
 (Original) and sharp letters with vector decorations (Sharp). This note says what Sharp
 covers, the rules its shapes follow, and how Original is kept apart.
