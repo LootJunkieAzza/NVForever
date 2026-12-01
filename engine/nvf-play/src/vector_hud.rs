@@ -49,6 +49,10 @@
 //!   (`follow_decor`, every frame that the switch or the view's size changed); the bars'
 //!   ticks (`crate::hud`'s `pips`) and the compass strip (`crate::hud`, [`compass_rail`])
 //!   are set out again themselves.
+//! - **In a part drawn larger or smaller** (`crate::hud_readability`'s sizes, a transform
+//!   over the health, action points and compass groups): each picture is drawn at the view's
+//!   pixels times that size and set against the transform ([`countered`]), so it still lands
+//!   one texel to a pixel instead of being stretched over them.
 
 use crate::interface::{DROP, DROP_ALPHA, GLOW_RINGS};
 use bevy::asset::RenderAssetUsages;
@@ -1424,21 +1428,31 @@ pub fn meter_ticks(full: f32, repeat: Vec2, scale: f32) -> Shape {
 
 // ---- swapping the pictures ---------------------------------------------------------------
 
-/// The shapes drawn so far at one scale: made again at another.
+/// The shapes drawn so far, by scale: the view's and the HUD parts' sizes over it
+/// (`crate::hud_readability`), the [`SCALES_KEPT`] last used; the oldest let go for another.
 #[derive(Resource, Default)]
 pub struct VectorPictures {
-    scale: f32,
-    made: HashMap<Decoration, Handle<Image>>,
+    /// The scales kept, the latest used last.
+    scales: Vec<u32>,
+    made: HashMap<(Decoration, u32), Handle<Image>>,
 }
+
+/// The scales [`VectorPictures`] keeps pictures at: the view's and each HUD part's.
+const SCALES_KEPT: usize = 4;
 
 impl VectorPictures {
     /// `kind` drawn at `scale` (pixels a unit).
     pub fn get(&mut self, kind: Decoration, scale: f32, images: &mut Assets<Image>) -> Handle<Image> {
-        if self.scale != scale {
-            self.made.clear();
-            self.scale = scale;
+        let bits = scale.to_bits();
+        if self.scales.last() != Some(&bits) {
+            self.scales.retain(|&s| s != bits);
+            self.scales.push(bits);
+            if self.scales.len() > SCALES_KEPT {
+                let gone = self.scales.remove(0);
+                self.made.retain(|&(_, s), _| s != gone);
+            }
         }
-        self.made.entry(kind).or_insert_with(|| images.add(decoration_image(kind, scale))).clone()
+        self.made.entry((kind, bits)).or_insert_with(|| images.add(decoration_image(kind, scale))).clone()
     }
 }
 
@@ -1476,43 +1490,63 @@ pub struct Decor {
     original: Option<(Handle<Image>, Option<Rect>)>,
     /// The node's width and height as spawned: put back while Original.
     size: Option<(Val, Val)>,
-    /// Drawn for (sharp, the view's [`DecorView::key`]).
-    drawn: Option<(bool, [u32; 3])>,
+    /// Drawn for (sharp, the view's [`DecorView::key`], its part's size).
+    drawn: Option<(bool, [u32; 3], u32)>,
+    /// Its own transform set against its part's ([`countered`]): put back when it is not.
+    countered: bool,
 }
 
 impl Decor {
     pub fn new(kind: Decoration) -> Decor {
-        Decor { kind, original: None, size: None, drawn: None }
+        Decor { kind, original: None, size: None, drawn: None, countered: false }
     }
 }
 
-/// Swap each [`Decor`]'s picture for its shape while Sharp (drawn for the view's size), back
-/// to the game's picture while Original; only when the switch or the size changed, or the
-/// node is new.
-pub fn follow_decor(windows: Query<&Window, With<PrimaryWindow>>, mut decors: Query<(&mut Decor, &mut ImageNode, &mut Node)>, mut pictures: ResMut<VectorPictures>, mut images: ResMut<Assets<Image>>) {
+/// Swap each [`Decor`]'s picture for its shape while Sharp (drawn for the view's size and its
+/// part's, `crate::hud_readability::PartScales`), back to the game's picture while Original;
+/// only when the switch or a size changed, or the node is new.
+#[allow(clippy::type_complexity)]
+pub fn follow_decor(
+    windows: Query<&Window, With<PrimaryWindow>>,
+    mut decors: Query<(Entity, &mut Decor, &mut ImageNode, &mut Node, &mut UiTransform)>,
+    mut pictures: ResMut<VectorPictures>,
+    mut images: ResMut<Assets<Image>>,
+    parts: crate::hud_readability::PartScales,
+) {
     let Ok(window) = windows.single() else { return };
     let height = window.physical_height() as f32;
     let view = DecorView { scale: hud_scale(height), height, scale_factor: window.scale_factor() };
     let sharp = crate::vector_font::sharp();
-    let key = (sharp, view.key());
-    for (mut decor, mut picture, mut node) in &mut decors {
-        if decor.drawn != Some(key) {
-            swap(&mut decor, &mut picture, &mut node, sharp, view, &mut pictures, &mut images);
+    for (entity, mut decor, mut picture, mut node, mut transform) in &mut decors {
+        // Its part's size counts only while Sharp: Original keeps the game's picture under the
+        // part's transform, as upstream draws it.
+        let k = if sharp { parts.of(entity) } else { 1.0 };
+        if decor.drawn != Some((sharp, view.key(), k.to_bits())) {
+            swap(&mut decor, &mut picture, &mut node, &mut transform, (sharp, k), view, &mut pictures, &mut images);
         }
     }
 }
 
 /// [`follow_decor`] for one node: the shape for `view` when `sharp`, its node as many whole
-/// pixels as the shape's picture ([`whole_pixel_size`]); else the game's picture and the
-/// node's size as spawned, exactly.
-fn swap(decor: &mut Decor, picture: &mut ImageNode, node: &mut Node, sharp: bool, view: DecorView, pictures: &mut VectorPictures, images: &mut Assets<Image>) {
+/// pixels as the shape's picture ([`whole_pixel_size`]), or in a part drawn `k` times its size
+/// the shape drawn `k` times larger and set against the part's transform ([`countered`]);
+/// else the game's picture and the node's size as spawned, exactly.
+#[allow(clippy::too_many_arguments)]
+fn swap(decor: &mut Decor, picture: &mut ImageNode, node: &mut Node, transform: &mut UiTransform, (sharp, k): (bool, f32), view: DecorView, pictures: &mut VectorPictures, images: &mut Assets<Image>) {
     let original = decor.original.get_or_insert_with(|| (picture.image.clone(), picture.rect)).clone();
     let size = *decor.size.get_or_insert((node.width, node.height));
+    let mut counter = None;
     if sharp {
-        picture.image = pictures.get(decor.kind, view.scale, images);
+        picture.image = pictures.get(decor.kind, view.scale * k, images);
         picture.rect = None;
         let texels = images.get(&picture.image).map(|i| i.size());
-        if let Some((w, h)) = texels.and_then(|t| whole_pixel_size(size, t, view)) {
+        if k != 1.0 {
+            counter = texels.and_then(|t| countered_box(size, t, view, k));
+            if let Some(c) = counter {
+                node.width = Val::Px(c.size.x / view.scale_factor);
+                node.height = Val::Px(c.size.y / view.scale_factor);
+            }
+        } else if let Some((w, h)) = texels.and_then(|t| whole_pixel_size(size, t, view)) {
             node.width = w;
             node.height = h;
         }
@@ -1524,7 +1558,67 @@ fn swap(decor: &mut Decor, picture: &mut ImageNode, node: &mut Node, sharp: bool
             node.height = size.1;
         }
     }
-    decor.drawn = Some((sharp, view.key()));
+    match counter {
+        Some(c) => {
+            c.set(transform, view.scale_factor);
+            decor.countered = true;
+        }
+        None if decor.countered => {
+            Countered::NONE.set(transform, view.scale_factor);
+            decor.countered = false;
+        }
+        None => {}
+    }
+    decor.drawn = Some((sharp, view.key(), k.to_bits()));
+}
+
+/// **A picture set against its part's transform** ([`countered`]): its node's size in whole
+/// physical pixels, and its own transform's scale and shift (physical pixels, before the
+/// part's scale).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Countered {
+    pub size: Vec2,
+    pub scale: Vec2,
+    pub shift: Vec2,
+}
+
+impl Countered {
+    /// No transform of its own.
+    pub const NONE: Countered = Countered { size: Vec2::ZERO, scale: Vec2::ONE, shift: Vec2::ZERO };
+
+    /// Put the scale and shift on `transform` (its turn kept), the shift in logical pixels.
+    pub fn set(self, transform: &mut UiTransform, scale_factor: f32) {
+        let t = UiTransform { scale: self.scale, translation: Val2::px(self.shift.x / scale_factor, self.shift.y / scale_factor), rotation: transform.rotation };
+        if *transform != t {
+            *transform = t;
+        }
+    }
+}
+
+/// **A picture of `texels` in a part drawn `k` times its size** (`crate::hud_readability`'s
+/// transform over the part), placed `offset` physical pixels right of and below where its
+/// node's top left corner lands under that transform: its node a whole number of pixels,
+/// round(texels / k), and its own transform scaled by texels / (node * k) about its middle and
+/// shifted so its corner keeps its place. Under the part's transform it then covers exactly
+/// `texels` pixels from there, one texel to a pixel, whatever `k` is; the part's transform
+/// alone stretched it over texels * k, a column doubled in every few at nearest sampling
+/// [design: Menu Font Sharp, the HUD's lines on whole pixels at every HUD size].
+pub fn countered(texels: Vec2, offset: Vec2, k: f32) -> Countered {
+    let size = (texels / k).round().max(Vec2::ONE);
+    Countered { size, scale: texels / (size * k), shift: offset / k + (texels / k - size) / 2.0 }
+}
+
+/// [`countered`] for a [`Decor`]'s node `spawned` (in view heights) at `k`, its corner kept,
+/// when its shape's picture of `texels` is that box `k` times larger (within a pixel each
+/// way); `None` otherwise (as [`whole_pixel_size`]).
+fn countered_box(spawned: (Val, Val), texels: UVec2, view: DecorView, k: f32) -> Option<Countered> {
+    let px = |v: Val| match v {
+        Val::Vh(h) => Some(h / 100.0 * view.height * k),
+        _ => None,
+    };
+    let (w, h) = (px(spawned.0)?, px(spawned.1)?);
+    let t = texels.as_vec2();
+    ((w - t.x).abs() <= 1.0 && (h - t.y).abs() <= 1.0 && view.scale_factor > 0.0 && k > 0.0).then(|| countered(t, Vec2::ZERO, k))
 }
 
 /// **A picture node in whole pixels** while Sharp: `spawned` (the node's size in view
@@ -1575,12 +1669,14 @@ pub struct SharpFill(pub Entity, pub f32);
 
 /// Each [`SharpFill`] cut to its plain fill's share of the vector bar
 /// ([`sharp_fill_width`]) and its shape in that fill's colour.
-pub fn follow_sharp_fills(windows: Query<&Window, With<PrimaryWindow>>, mut fills: Query<(&SharpFill, &mut Node, &Children)>, sources: Query<(&Node, &BackgroundColor), Without<SharpFill>>, mut inks: Query<&mut ImageNode>) {
+pub fn follow_sharp_fills(windows: Query<&Window, With<PrimaryWindow>>, mut fills: Query<(Entity, &SharpFill, &mut Node, &Children)>, sources: Query<(&Node, &BackgroundColor), Without<SharpFill>>, mut inks: Query<&mut ImageNode>, parts: crate::hud_readability::PartScales) {
     let Ok(window) = windows.single() else { return };
-    let scale = hud_scale(window.physical_height() as f32);
+    let view = hud_scale(window.physical_height() as f32);
     let _hud = crate::interface::hud_units();
-    for (fill, mut node, children) in &mut fills {
+    for (entity, fill, mut node, children) in &mut fills {
         let Ok((source, colour)) = sources.get(fill.0) else { continue };
+        // At its part's size, as its bar's picture is drawn ([`follow_decor`]).
+        let scale = view * parts.of(entity);
         // The plain fill's width in units (both are `crate::interface::u`'s).
         let width = match (source.width, crate::interface::u(1.0)) {
             (Val::Vh(v), Val::Vh(one)) if one > 0.0 => crate::interface::u(sharp_fill_width(v / one, fill.1, scale)),
@@ -1962,10 +2058,11 @@ mod tests {
         let view = DecorView { scale: 0.75, height: 720.0, scale_factor: 2.0 };
         let spawned = Node { width: Val::Vh(512.0 / 9.6), height: Val::Vh(256.0 / 9.6), ..default() };
         let mut box_ = spawned.clone();
-        swap(&mut decor, &mut node, &mut box_, false, view, &mut pictures, &mut images);
+        let mut turn = UiTransform::IDENTITY;
+        swap(&mut decor, &mut node, &mut box_, &mut turn, (false, 1.0), view, &mut pictures, &mut images);
         assert_eq!(node.image, original, "Original: the picture");
         assert_eq!((box_.width, box_.height), (spawned.width, spawned.height), "Original: the node as spawned");
-        swap(&mut decor, &mut node, &mut box_, true, view, &mut pictures, &mut images);
+        swap(&mut decor, &mut node, &mut box_, &mut turn, (true, 1.0), view, &mut pictures, &mut images);
         assert_ne!(node.image, original, "Sharp: the shape");
         assert_eq!(node.rect, None);
         let image = images.get(&node.image).unwrap();
@@ -1973,13 +2070,117 @@ mod tests {
         assert_eq!((box_.width, box_.height), (Val::Px(192.0), Val::Px(96.0)), "Sharp: the node the picture's pixels");
         let again = pictures.get(Decoration::LeftBracket, view.scale, &mut images);
         assert_eq!(again, node.image);
-        swap(&mut decor, &mut node, &mut box_, false, view, &mut pictures, &mut images);
+        swap(&mut decor, &mut node, &mut box_, &mut turn, (false, 1.0), view, &mut pictures, &mut images);
         assert_eq!((node.image.clone(), node.rect), (original, rect), "Original again: the picture and its part");
         assert_eq!((box_.width, box_.height), (spawned.width, spawned.height), "Original again: the node's size exactly");
         // The grenade's picture turns with its mark: sampled linearly, the others nearest.
         let grenade = pictures.get(Decoration::Grenade, view.scale, &mut images);
         assert_eq!(images.get(&grenade).unwrap().sampler, ImageSampler::linear());
         assert_eq!(images.get(&again).unwrap().sampler, ImageSampler::nearest());
+    }
+
+    #[test]
+    fn a_countered_picture_covers_its_texels_one_to_a_pixel_from_its_corner() {
+        // Every size the HUD parts take (`crate::hud_readability`, 75% to 200% by 5%).
+        for i in 0..=25 {
+            let k = 0.75 + 0.05 * i as f32;
+            for (texels, offset) in [(Vec2::new(576.0, 288.0), Vec2::ZERO), (Vec2::new(43.0, 43.0), Vec2::ZERO), (Vec2::new(17.0, 31.0), Vec2::new(41.0, -9.0))] {
+                let c = countered(texels, offset, k);
+                assert_eq!(c.size, c.size.round(), "the node in whole pixels at {k}");
+                // Under the part's scale k: its width, and its left and top from its node's
+                // corner (its own transform is about its middle).
+                let drawn = c.size * c.scale * k;
+                let corner = k * (c.size / 2.0 - c.size * c.scale / 2.0 + c.shift);
+                assert!((drawn - texels).abs().max_element() < 1e-3, "{texels} drawn over {drawn} at {k}");
+                assert!((corner - offset).abs().max_element() < 1e-3, "{offset} came out {corner} at {k}");
+            }
+        }
+    }
+
+    #[test]
+    fn in_a_larger_part_the_picture_is_drawn_larger_and_set_against_it() {
+        let mut images = Assets::<Image>::default();
+        let mut pictures = VectorPictures::default();
+        let original = images.add(Image::default());
+        let mut decor = Decor::new(Decoration::LeftBracket);
+        let mut node = ImageNode::new(original.clone());
+        let view = DecorView { scale: 0.75, height: 720.0, scale_factor: 2.0 };
+        let spawned = Node { width: Val::Vh(512.0 / 9.6), height: Val::Vh(256.0 / 9.6), ..default() };
+        let mut box_ = spawned.clone();
+        let mut turn = UiTransform::IDENTITY;
+        // The health group at 130%: 512 x 256 units at 0.975 pixels a unit.
+        swap(&mut decor, &mut node, &mut box_, &mut turn, (true, 1.3), view, &mut pictures, &mut images);
+        let image = images.get(&node.image).unwrap();
+        assert_eq!((image.width(), image.height()), (499, 250), "drawn at 130%");
+        // 499 / 1.3 = 383.8 and 250 / 1.3 = 192.3 pixels: 384 and 192, two to a logical one.
+        assert_eq!((box_.width, box_.height), (Val::Px(192.0), Val::Px(96.0)));
+        let c = countered(Vec2::new(499.0, 250.0), Vec2::ZERO, 1.3);
+        assert_eq!((turn.scale, turn.translation), (c.scale, Val2::px(c.shift.x / 2.0, c.shift.y / 2.0)));
+        assert_ne!(turn.scale, Vec2::ONE);
+        // Back to the usual size: the picture at the view's scale and no transform of its own.
+        swap(&mut decor, &mut node, &mut box_, &mut turn, (true, 1.0), view, &mut pictures, &mut images);
+        assert_eq!(images.get(&node.image).unwrap().size(), UVec2::new(384, 192));
+        assert_eq!(turn, UiTransform::IDENTITY);
+        // Original under a larger part: the game's picture, as spawned, stretched as upstream's.
+        swap(&mut decor, &mut node, &mut box_, &mut turn, (true, 1.3), view, &mut pictures, &mut images);
+        swap(&mut decor, &mut node, &mut box_, &mut turn, (false, 1.0), view, &mut pictures, &mut images);
+        assert_eq!((node.image.clone(), box_.width, box_.height, turn), (original, spawned.width, spawned.height, UiTransform::IDENTITY));
+        // The pictures at both scales kept, the oldest let go after four more.
+        let at_view = pictures.get(Decoration::LeftBracket, 0.75, &mut images);
+        assert_eq!(pictures.get(Decoration::LeftBracket, 0.75, &mut images), at_view);
+        for k in [1.1, 1.2, 1.3, 1.4] {
+            pictures.get(Decoration::LeftBracket, 0.75 * k, &mut images);
+        }
+        assert_ne!(pictures.get(Decoration::LeftBracket, 0.75, &mut images), at_view);
+    }
+
+    /// In Bevy's own layout, under a part's transform as `crate::hud_readability` sets it, a
+    /// countered picture's node lands on the place the plain node lands, its texels wide.
+    #[test]
+    fn in_the_layout_a_countered_picture_is_its_texels_wide_under_its_part() {
+        use bevy::app::{HierarchyPropagatePlugin, PropagateSet, TaskPoolPlugin};
+        use bevy::camera::{Camera, Camera2d, ComputedCameraValues, RenderTargetInfo};
+        use bevy::text::{FontCx, RemSize, ScaleCx, TextPipeline};
+        use bevy::ui::ui_surface::UiSurface;
+        use bevy::ui::update::propagate_ui_target_cameras;
+        use bevy::ui::{sync_font_size_to_em_size, ui_layout_system, ComputedNode, ComputedUiRenderTargetInfo, ComputedUiTargetCamera, UiGlobalTransform, UiScale, UiTargetCamera};
+        let mut app = App::new();
+        app.add_plugins(TaskPoolPlugin::default());
+        app.add_plugins(HierarchyPropagatePlugin::<ComputedUiTargetCamera>::new(PostUpdate));
+        app.add_plugins(HierarchyPropagatePlugin::<ComputedUiRenderTargetInfo>::new(PostUpdate));
+        app.init_resource::<UiScale>();
+        app.init_resource::<UiSurface>();
+        app.init_resource::<TextPipeline>();
+        app.init_resource::<FontCx>();
+        app.init_resource::<RemSize>();
+        app.init_resource::<ScaleCx>();
+        app.add_systems(PostUpdate, (ApplyDeferred, propagate_ui_target_cameras, sync_font_size_to_em_size, ui_layout_system).chain());
+        app.configure_sets(PostUpdate, PropagateSet::<ComputedUiTargetCamera>::default().after(propagate_ui_target_cameras).before(ui_layout_system));
+        app.configure_sets(PostUpdate, PropagateSet::<ComputedUiRenderTargetInfo>::default().after(propagate_ui_target_cameras).before(ui_layout_system));
+        let sf = 1.5;
+        let target = RenderTargetInfo { physical_size: UVec2::new(3840, 2160), scale_factor: sf };
+        let camera = app.world_mut().spawn((Camera2d, Camera { computed: ComputedCameraValues { target_info: Some(target), ..default() }, ..default() })).id();
+        let k = 1.35;
+        // The health group's transform at 135%: its bottom left corner kept.
+        let part = UiTransform { scale: Vec2::splat(k), translation: Val2::percent(-50.0 * (1.0 - k), 50.0 * (1.0 - k)), ..UiTransform::IDENTITY };
+        let full = Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() };
+        let root = app.world_mut().spawn((full, part, UiTargetCamera(camera))).id();
+        let texels = Vec2::new(499.0, 250.0);
+        let c = countered(texels, Vec2::ZERO, k);
+        let place = |w: f32, h: f32| Node { position_type: PositionType::Absolute, left: Val::Px(100.3), top: Val::Px(1200.6), width: Val::Px(w / sf), height: Val::Px(h / sf), ..default() };
+        let plain = app.world_mut().spawn((place(c.size.x, c.size.y), ChildOf(root))).id();
+        let mut own = UiTransform::IDENTITY;
+        c.set(&mut own, sf);
+        let picture = app.world_mut().spawn((place(c.size.x, c.size.y), own, ChildOf(root))).id();
+        app.update();
+        let corner = |e: Entity| {
+            let size = app.world().get::<ComputedNode>(e).unwrap().size;
+            let t = app.world().get::<UiGlobalTransform>(e).unwrap();
+            (t.transform_point2(-size / 2.0), t.transform_point2(size / 2.0))
+        };
+        let ((plain_min, _), (min, max)) = (corner(plain), corner(picture));
+        assert!((min - plain_min).abs().max_element() < 1e-2, "at the plain node's corner: {min} against {plain_min}");
+        assert!((max - min - texels).abs().max_element() < 1e-2, "its texels wide and high: {}", max - min);
     }
 
     #[test]

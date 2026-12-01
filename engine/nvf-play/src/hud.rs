@@ -1061,6 +1061,24 @@ fn sharp_pip_node(left: f32, width: f32, height: f32, margin: f32, lift: f32, sc
     Node { position_type: PositionType::Absolute, left: px(left - margin), top: px(top), width: px(width + 2.0 * margin), height: px(height + 2.0 * margin), ..default() }
 }
 
+/// [`sharp_pip_node`] in a HUD part drawn `k` times its size (`crate::hud_readability`), the
+/// tick drawn at `scale` (the view's pixels a unit times `k`): its node at its holder's corner
+/// and set against the part's transform (`crate::vector_hud::countered`), so its picture
+/// covers its own pixels one texel to a pixel, `left` and the lift from the holder's corner as
+/// the part draws it. The bracket's picture is set alike from the same corner
+/// ([`holder_node`]), so the ticks stand on its pixels where `crate::vector_hud::pips_in` has
+/// them at that scale [design: Menu Font Sharp, the HUD's lines on whole pixels at every HUD
+/// size].
+fn countered_pip_node(left: f32, width: f32, height: f32, margin: f32, lift: f32, (scale, k): (f32, f32), sf: f32) -> (Node, UiTransform) {
+    let texels = Vec2::new(width + 2.0 * margin, height + 2.0 * margin);
+    let top = -margin - (lift * scale).round();
+    let c = crate::vector_hud::countered(texels, Vec2::new(left - margin, top), k);
+    let mut own = UiTransform::IDENTITY;
+    c.set(&mut own, sf);
+    let px = |v: f32| Val::Px(v / sf);
+    (Node { position_type: PositionType::Absolute, left: px(0.0), top: px(0.0), width: px(c.size.x), height: px(c.size.y), ..default() }, own)
+}
+
 /// The enemy's ticks stand 2 units over its line in vector, as the health and action points
 /// ticks over theirs (`METER_GAP` less the 2 units `LINE_Y` is into the line) [design: owner's
 /// test of 2026-11-27, "they overlay the bottom line of the decoration"].
@@ -1427,15 +1445,19 @@ fn sharp_strip(
     original: Option<Res<StripOriginal>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut images: ResMut<Assets<Image>>,
-    mut strips: Query<(&mut Strip, &mut ImageNode, &mut Node, &ChildOf), Without<StripLetters>>,
+    mut strips: Query<(Entity, &mut Strip, &mut ImageNode, &mut Node, &ChildOf), Without<StripLetters>>,
     mut holders: Query<(Entity, &mut Node), (With<StripLetters>, Without<Strip>)>,
     mut compass_nodes: Query<&mut Node, CompassNodes>,
     mut drawn: Local<Option<(bool, u32)>>,
+    parts: crate::hud_readability::PartScales,
 ) {
     let _hud = crate::interface::hud_units();
     let (Some(original), Ok(window)) = (original, windows.single()) else { return };
-    let scale = crate::vector_hud::hud_scale(window.physical_height() as f32);
     let sharp = crate::vector_font::sharp();
+    // While Sharp the rail is drawn at its HUD part's size too (`crate::hud_readability`), so
+    // under the part's transform it covers its own pixels rather than the view's stretched.
+    let part = if sharp { strips.iter().next().map_or(1.0, |(e, ..)| parts.of(e)) } else { 1.0 };
+    let scale = crate::vector_hud::hud_scale(window.physical_height() as f32) * part;
     // Original at a new size, or first seen in Original: the game's strip as spawned.
     let key = (sharp, if sharp { scale.to_bits() } else { 0 });
     if drawn.is_none() && !sharp {
@@ -1452,7 +1474,7 @@ fn sharp_strip(
         for mut node in &mut compass_nodes {
             node.width = u(width);
         }
-        for (mut strip, mut image, mut node, parent) in &mut strips {
+        for (_, mut strip, mut image, mut node, parent) in &mut strips {
             let texels = if sharp {
                 let (w, _, rgba) = crate::vector_hud::draw(&crate::vector_hud::compass_rail(letter_halves(face.as_ref()), scale), scale);
                 StripTexels::new(rgba, w)
@@ -1613,10 +1635,10 @@ fn pips(
     rows: Query<(Entity, &PipRow)>,
     mut ticks: Query<(&Pip, &mut Visibility, Option<&mut ImageNode>, Option<&mut BackgroundColor>)>,
     real: Res<Time<Real>>,
-    mut set_for: Local<Option<(f32, f32, u32)>>,
+    mut set_for: Local<Option<((f32, f32, u32), [u32; 3])>>,
     mut tick: Local<Option<Option<Handle<Image>>>>,
     (tweaks, mut rebuild, mut vector_ticks): (Option<Res<crate::tweaks::TweakSettings>>, crate::interface::HudRebuild, Local<std::collections::HashMap<[u32; 4], Handle<Image>>>),
-    (row_places, holders): (Query<(&Node, &ChildOf), With<PipRow>>, Query<&SharpPips>),
+    (row_places, holders, parts): (Query<(&Node, &ChildOf), With<PipRow>>, Query<&SharpPips>, crate::hud_readability::PartScales),
 ) {
     // The HUD made again (`draw`): its new rows get their ticks.
     if rebuild.stale() {
@@ -1634,7 +1656,10 @@ fn pips(
     if rows.is_empty() {
         return;
     }
-    if *set_for != Some(key) {
+    // While Sharp set again too when a HUD part's size changes: its ticks are drawn at it
+    // ([`countered_pip_node`]).
+    let sizes = if crate::vector_font::sharp() { parts.key() } else { [0; 3] };
+    if *set_for != Some((key, sizes)) {
         let image = tick
             .get_or_insert_with(|| data.as_deref().and_then(|d| texture(&format!("{HUD_TEXTURES}hud_tick_mark.dds"), d, &mut images, bc_supported(formats.as_deref()))).map(|t| t.0))
             .clone();
@@ -1654,10 +1679,15 @@ fn pips(
             // and a gap from its lines (`crate::vector_hud::pips_in`), and under the bracket so
             // their glow does not fall on it [design: the inspection, "move the bars behind
             // the decoration so the decoration does not have their shadow/glow on it"].
+            // In a HUD part drawn larger or smaller (`crate::hud_readability`) the ticks are drawn
+            // at its size, as its bracket's picture is (`crate::vector_hud::follow_decor`).
+            let k = if sharp { parts.of(e) } else { 1.0 };
+            let drawn_at = scale * k;
+            let (row_px, margin) = if k == 1.0 { (row_px, margin) } else { ((TICK.y * drawn_at).round().max(1.0), (crate::vector_hud::glow_reach() * drawn_at).ceil()) };
             let (first, lefts, width) = if sharp {
                 // From the left of their holder, which stands where the picture does
                 // ([`sharp_holder`]).
-                let (lefts, width) = crate::vector_hud::pips_in(row.vector.bracket, scale);
+                let (lefts, width) = crate::vector_hud::pips_in(row.vector.bracket, drawn_at);
                 (0.0, lefts, width)
             } else {
                 row_ticks(row.bar, row.width * height / 960.0, step, width, row.count, false)
@@ -1665,8 +1695,8 @@ fn pips(
             commands.entity(e).insert(ZIndex(if sharp { -1 } else { 0 }));
             let shape = sharp.then(|| {
                 vector_ticks
-                    .entry([width.to_bits(), row_px.to_bits(), margin.to_bits(), scale.to_bits()])
-                    .or_insert_with(|| images.add(crate::vector_hud::image(&crate::vector_hud::bar_tick(width, row_px, margin, scale), scale)))
+                    .entry([width.to_bits(), row_px.to_bits(), margin.to_bits(), drawn_at.to_bits()])
+                    .or_insert_with(|| images.add(crate::vector_hud::image(&crate::vector_hud::bar_tick(width, row_px, margin, drawn_at), drawn_at)))
                     .clone()
             });
             // While Sharp the ticks stand in their holder, at the picture's place, and the row
@@ -1680,8 +1710,12 @@ fn pips(
                 let holder = sharp_holder(&mut commands, e, row.vector.picture_x, row_node, parent.parent(), holders.get(e).ok().map(|h| h.0));
                 commands.entity(holder).with_children(|h| {
                     for (index, left) in lefts.iter().enumerate() {
-                        let node = sharp_pip_node(first + left, width, row_px, margin, row.vector.lift, scale, sf);
-                        h.spawn((Pip { bar: row.bar, index }, node, ImageNode { color: row.color, ..ImageNode::new(shape.clone()) }));
+                        let pip = (Pip { bar: row.bar, index }, ImageNode { color: row.color, ..ImageNode::new(shape.clone()) });
+                        if k == 1.0 {
+                            h.spawn((pip, sharp_pip_node(first + left, width, row_px, margin, row.vector.lift, scale, sf)));
+                        } else {
+                            h.spawn((pip, countered_pip_node(first + left, width, row_px, margin, row.vector.lift, (drawn_at, k), sf)));
+                        }
                     }
                 });
                 continue;
@@ -1698,7 +1732,7 @@ fn pips(
                 }
             });
         }
-        *set_for = Some(key);
+        *set_for = Some((key, sizes));
         return;
     }
     let enemy = target.0.as_ref().map_or(0.0, |t| t.health);
@@ -2415,5 +2449,109 @@ mod tests {
             }
         }
         assert_eq!(checked, 7 * 2 * 3);
+    }
+
+    /// While Sharp in a HUD part drawn larger or smaller (`crate::hud_readability`'s
+    /// transform), the bracket's picture and its ticks are drawn at the part's size and set
+    /// against its transform: in the screen's pixels as Bevy lays them out, each covers its
+    /// texels one to a pixel, and the ticks stand on the picture's pixels where
+    /// `crate::vector_hud::pips_in` has them at that size, as at 100%.
+    #[test]
+    fn sharp_ticks_keep_to_their_bracket_in_a_sized_part() {
+        use crate::vector_hud::{countered, pips_in};
+        use bevy::app::{HierarchyPropagatePlugin, PropagateSet, TaskPoolPlugin};
+        use bevy::camera::{Camera, Camera2d, ComputedCameraValues, RenderTargetInfo};
+        use bevy::text::{FontCx, RemSize, ScaleCx, TextPipeline};
+        use bevy::ui::ui_surface::UiSurface;
+        use bevy::ui::update::propagate_ui_target_cameras;
+        use bevy::ui::{sync_font_size_to_em_size, ui_layout_system, ComputedNode, ComputedUiRenderTargetInfo, ComputedUiTargetCamera, UiGlobalTransform, UiScale, UiTargetCamera};
+        let mut app = App::new();
+        app.add_plugins(TaskPoolPlugin::default());
+        app.add_plugins(HierarchyPropagatePlugin::<ComputedUiTargetCamera>::new(PostUpdate));
+        app.add_plugins(HierarchyPropagatePlugin::<ComputedUiRenderTargetInfo>::new(PostUpdate));
+        app.init_resource::<UiScale>();
+        app.init_resource::<UiSurface>();
+        app.init_resource::<TextPipeline>();
+        app.init_resource::<FontCx>();
+        app.init_resource::<RemSize>();
+        app.init_resource::<ScaleCx>();
+        app.add_systems(PostUpdate, (ApplyDeferred, propagate_ui_target_cameras, sync_font_size_to_em_size, ui_layout_system).chain());
+        app.configure_sets(PostUpdate, PropagateSet::<ComputedUiTargetCamera>::default().after(propagate_ui_target_cameras).before(ui_layout_system));
+        app.configure_sets(PostUpdate, PropagateSet::<ComputedUiRenderTargetInfo>::default().after(propagate_ui_target_cameras).before(ui_layout_system));
+        let places = Places::new(&font());
+        let ui = 0.5;
+        let _units = crate::interface::units_at(ui);
+        let mut checked = 0;
+        for s in [1.125, 0.75] {
+            for sf in [1.5, 1.0] {
+                for k in [0.75, 1.35, 2.0] {
+                    let height = (s * 960.0 / ui).round();
+                    let width = (height * 16.0 / 9.0).round();
+                    let target = RenderTargetInfo { physical_size: UVec2::new(width as u32, height as u32), scale_factor: sf };
+                    let camera = app.world_mut().spawn((Camera2d, Camera { computed: ComputedCameraValues { target_info: Some(target), ..default() }, ..default() })).id();
+                    let drawn_at = s * k;
+                    let (row_px, margin) = ((TICK.y * drawn_at).round().max(1.0), (crate::vector_hud::glow_reach() * drawn_at).ceil());
+                    let screen = Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() };
+                    let root = app.world_mut().spawn((screen, UiTargetCamera(camera))).id();
+                    let hp = Node { position_type: PositionType::Absolute, left: u(MARGIN_X), bottom: u(MARGIN_Y), width: u(HP_PANEL.x), height: u(HP_PANEL.y), ..default() };
+                    let ap = Node { position_type: PositionType::Absolute, right: u(MARGIN_X), bottom: u(MARGIN_Y), width: u(AP_PANEL.x), height: u(AP_PANEL.y), ..default() };
+                    let pieces = [
+                        (crate::hud_readability::Part::Health, Decoration::LeftBracket, hp, 0.0, at_node(places.hp_meter, places.meter_y)),
+                        (crate::hud_readability::Part::ActionPoints, Decoration::RightBracket, ap, RIGHT_BRACKET_X, at_node(places.ap_meter, places.meter_y)),
+                    ];
+                    let mut spawned = Vec::new();
+                    for (part, kind, piece, x, row) in pieces {
+                        // The part's wrapper with its transform, as `crate::hud_readability` sets it.
+                        let anchor = if part == crate::hud_readability::Part::ActionPoints { 1.0 } else { 0.0 };
+                        let transform = UiTransform { scale: Vec2::splat(k), translation: Val2::percent((anchor - 0.5) * (1.0 - k) * 100.0, (1.0 - k) * 50.0), ..UiTransform::IDENTITY };
+                        let full = Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() };
+                        let wrapper = app.world_mut().spawn((full, transform, ChildOf(root))).id();
+                        let piece = app.world_mut().spawn((piece, ChildOf(wrapper))).id();
+                        // The bracket's picture as `crate::vector_hud::follow_decor` sets it in a part.
+                        let (pw, ph) = crate::vector_hud::pixels(&kind.shape_at(drawn_at), drawn_at);
+                        let texels = Vec2::new(pw as f32, ph as f32);
+                        let c = countered(texels, Vec2::ZERO, k);
+                        let mut own = UiTransform::IDENTITY;
+                        c.set(&mut own, sf);
+                        let picture = Node { width: Val::Px(c.size.x / sf), height: Val::Px(c.size.y / sf), ..at(x, 0.0, BRACKET.x, BRACKET.y) };
+                        let picture = app.world_mut().spawn((picture, own, ChildOf(piece))).id();
+                        let holder = app.world_mut().spawn((holder_node(&row, x), ChildOf(piece))).id();
+                        let (lefts, w) = pips_in(kind, drawn_at);
+                        let ticks: Vec<(Entity, f32)> = [0, lefts.len() - 1]
+                            .into_iter()
+                            .map(|i| (app.world_mut().spawn((countered_pip_node(lefts[i], w, row_px, margin, 0.0, (drawn_at, k), sf), ChildOf(holder))).id(), lefts[i]))
+                            .collect();
+                        spawned.push((kind, picture, texels, ticks, w));
+                    }
+                    app.update();
+                    let corners = |e: Entity| {
+                        let (n, t) = (app.world().get::<ComputedNode>(e).unwrap(), app.world().get::<UiGlobalTransform>(e).unwrap());
+                        (t.transform_point2(-n.size / 2.0), t.transform_point2(n.size / 2.0))
+                    };
+                    for (kind, picture, texels, ticks, w) in spawned {
+                        let at_ = format!("{kind:?} at scale {s}, {sf} pixels a point, the part at {k}");
+                        let (pic, pic_end) = corners(picture);
+                        assert!((pic_end - pic - texels).abs().max_element() < 1e-2, "{at_}: the picture its texels wide: {}", pic_end - pic);
+                        for (tick, left) in ticks {
+                            let (min, max) = corners(tick);
+                            let size = Vec2::new(w, row_px) + 2.0 * margin;
+                            assert!((max - min - size).abs().max_element() < 1e-2, "{at_}: the tick its texels wide: {}", max - min);
+                            // On the picture's pixels where it has them: the same fraction of a
+                            // pixel over, and the picture's pixel `left` across.
+                            assert!((min.x + margin - pic.x - left).abs() < 1e-2, "{at_}: {} against {left}", min.x + margin - pic.x);
+                        }
+                        checked += 1;
+                    }
+                    app.world_mut().entity_mut(root).despawn();
+                    app.world_mut().entity_mut(camera).despawn();
+                }
+            }
+        }
+        assert_eq!(checked, 2 * 2 * 3 * 2);
+    }
+
+    /// A bar's row node, as `spawn_row` sets it.
+    fn at_node(x: f32, y: f32) -> Node {
+        at(x, y, METER_WIDTH, TICK.y)
     }
 }
