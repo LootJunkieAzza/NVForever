@@ -43,6 +43,11 @@ when the fit finds them, with peak strength 0.20 and no per-shaft boost. From ea
 it reads the original card's weather-driven colour. It mixes 30% of the ambient hue at
 the same luminance, limits the phase gain to 1.6, and fades in over the first 96 units
 from the eye. A prism's narrow half-width is at least 35% of its wide half-width.
+Each model's fit is made on a worker (the async compute pool) the first time one of its
+cards is seen on High; until it lands that model's cards stay the original cards, so no frame
+shows neither a card nor its shaft, or both [design]. Finished fits, and models that gave no
+shapes or could not be read, are kept for the session across room changes (a new mount of the
+game's files drops them). With the row Off nothing is read or fitted.
 The camera picks the nearest shapes that fit within 48 shafts. Very faint sources
 below one display step at peak strength keep their cards.
 

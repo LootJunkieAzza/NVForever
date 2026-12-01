@@ -14,11 +14,12 @@ use bevy::math::Affine3A;
 use bevy::prelude::*;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::render_resource::ShaderType;
+use bevy::tasks::{futures::check_ready, AsyncComputeTaskPool, Task, TaskPool};
 use nvf_assets::room_rays::{ray_shapes, RayBeam, RayShape};
 use nvf_assets::GameData;
 use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 /// The fitted prototype look: separate shafts with no brightness boost.
 const PEAK: f32 = 0.20;
@@ -143,10 +144,60 @@ fn cooled(colour: Vec3, ambient: Vec3, cool: f32) -> Vec3 {
     colour.lerp(ambient / a * luma(colour), cool.clamp(0.0, 1.0))
 }
 
+/// One model's ray-card fit (`nvf_assets::room_rays::ray_shapes`): read and fitted on a
+/// worker, then kept.
+enum Fit {
+    /// The worker is reading and fitting the model; its cards stay the original cards.
+    Pending(Task<Vec<RayShape>>),
+    /// The model's ray shapes. Empty when it has none or could not be read (`ray_shapes`
+    /// answers both with no shapes): remembered like any other answer, so it is not read
+    /// again.
+    Ready(Vec<RayShape>),
+}
+
+/// The fits of the models whose cards were seen, kept across room changes so a model is read
+/// and fitted once a session [design, #4698 review]. They belong to one mount of the game's
+/// files: a new VFS drops them (and cancels the fits in flight with their tasks).
+#[derive(Default)]
+struct Fits {
+    models: HashMap<Arc<str>, Fit>,
+    mount: Weak<fnv_vfs::Vfs>,
+}
+
+impl Fits {
+    /// Forget the fits made from another mount than `vfs`.
+    fn follow_mount(&mut self, vfs: &Arc<fnv_vfs::Vfs>) {
+        if !std::ptr::eq(self.mount.as_ptr(), Arc::as_ptr(vfs)) {
+            self.models.clear();
+            self.mount = Arc::downgrade(vfs);
+        }
+    }
+
+    /// The shapes of the model at `path`, or `None` while its fit is being made: `spawn` starts
+    /// that fit the first time the model is asked for, never again (a pending, finished or
+    /// failed fit is kept).
+    fn get(&mut self, path: &Arc<str>, spawn: impl FnOnce() -> Task<Vec<RayShape>>) -> Option<&[RayShape]> {
+        let fit = self.models.entry(path.clone()).or_insert_with(|| Fit::Pending(spawn()));
+        if let Fit::Pending(task) = fit {
+            let shapes = check_ready(task)?;
+            *fit = Fit::Ready(shapes);
+        }
+        match fit {
+            Fit::Ready(shapes) => Some(shapes),
+            Fit::Pending(_) => None,
+        }
+    }
+}
+
+/// The fit of the model at `path` on a worker (off the main thread).
+fn spawn_fit(data: &GameData, path: &Arc<str>) -> Task<Vec<RayShape>> {
+    let (data, path) = (data.clone(), path.clone());
+    AsyncComputeTaskPool::get_or_init(TaskPool::default).spawn(async move { ray_shapes(&data, &path) })
+}
 
 #[derive(Resource, Default)]
 struct Beams {
-    models: HashMap<Arc<str>, Vec<RayShape>>,
+    fits: Fits,
     view: Option<(Entity, u32)>,
     counts: Option<(usize, usize)>,
 }
@@ -173,7 +224,6 @@ impl Beams {
     fn clear(&mut self, commands: &mut Commands) {
         if let Some((camera, _)) = self.view.take() {
             commands.entity(camera).try_remove::<RoomBeamCamera>();
-            self.models.clear();
             if self.counts.is_some_and(|(cards, _)| cards > 0) {
                 info!("room beam: replacement cleared");
             }
@@ -219,6 +269,7 @@ fn sync(
     let eye = transform.translation();
     let ambient = sky.interior.map(|l| Vec3::from_array(l.ambient.map(|b| b as f32 / 255.0)));
     let physical = nvf_assets::authored::physical_pbr();
+    state.fits.follow_mount(&data.vfs);
     let mut colours = HashMap::new();
     let mut found = Vec::new();
     for (entity, source, transform, shown, room_hidden) in &cards {
@@ -233,7 +284,9 @@ fn sync(
         }
         // The physical-lighting camera composites in linear light.
         let colour = if physical { colour.max(Vec3::ZERO).powf(2.2) } else { colour };
-        let fits = state.models.entry(source.path.clone()).or_insert_with(|| ray_shapes(&data, &source.path));
+        // A card whose model is still being fitted stays the original card this frame (it is
+        // not requested, so the renderer neither removes it nor draws a shaft for it).
+        let Some(fits) = state.fits.get(&source.path, || spawn_fit(&data, &source.path)) else { continue };
         let Some(fit) = fits.iter().find(|s| s.block == source.block) else { continue };
         let Ok(whole) = fit.beam else { continue };
         if !whole.is_long() {
@@ -285,6 +338,106 @@ mod tests {
             u: Vec3::X, v: Vec3::Y, half_a: [45.0, 28.0], half_b: [45.0, 28.0],
             lean: [0.5, 0.0], share: 1.0,
         }
+    }
+
+    /// A fit task that answers `shapes` (as a worker's `ray_shapes` would).
+    fn answering(shapes: Vec<RayShape>) -> Task<Vec<RayShape>> {
+        AsyncComputeTaskPool::get_or_init(TaskPool::default).spawn(async move { shapes })
+    }
+
+    /// A fit task that never finishes (a model still being read).
+    fn stuck() -> Task<Vec<RayShape>> {
+        AsyncComputeTaskPool::get_or_init(TaskPool::default).spawn(std::future::pending::<Vec<RayShape>>())
+    }
+
+    fn shape(block: u32) -> RayShape {
+        RayShape { block, name: None, beam: Ok(beam()), shafts: Vec::new() }
+    }
+
+    /// Ask for `path` until its fit lands; `spawned` counts the tasks started from here.
+    fn settle(fits: &mut Fits, path: &Arc<str>, spawned: &mut usize) -> Vec<RayShape> {
+        for _ in 0..100_000 {
+            if let Some(shapes) = fits.get(path, || {
+                *spawned += 1;
+                answering(Vec::new())
+            }) {
+                return shapes.to_vec();
+            }
+            std::thread::yield_now();
+        }
+        panic!("the fit never landed");
+    }
+
+    /// While the worker fits a model its cards have no fit (they stay the original cards), and
+    /// asking again starts no second fit.
+    #[test]
+    fn a_pending_fit_gives_nothing_and_is_started_once() {
+        let mut fits = Fits::default();
+        let path: Arc<str> = "meshes\\test\\rays.nif".into();
+        let mut spawned = 0;
+        for _ in 0..3 {
+            assert!(fits.get(&path, || {
+                spawned += 1;
+                stuck()
+            }).is_none());
+        }
+        assert_eq!(spawned, 1);
+        assert!(matches!(fits.models.get(&path), Some(Fit::Pending(_))));
+    }
+
+    /// A finished fit is answered from then on without a new task.
+    #[test]
+    fn a_finished_fit_is_kept() {
+        let mut fits = Fits::default();
+        let path: Arc<str> = "meshes\\test\\rays.nif".into();
+        let _ = fits.get(&path, || answering(vec![shape(4), shape(9)]));
+        let mut spawned = 0;
+        let shapes = settle(&mut fits, &path, &mut spawned);
+        assert_eq!(shapes.iter().map(|s| s.block).collect::<Vec<_>>(), [4, 9]);
+        assert_eq!(spawned, 0, "the first fit's answer, not a new one");
+        assert!(matches!(fits.models.get(&path), Some(Fit::Ready(_))));
+        assert_eq!(fits.get(&path, || panic!("a kept fit is not made again")).map(<[RayShape]>::len), Some(2));
+    }
+
+    /// A model that has no ray shapes or cannot be read (no shapes either way) is remembered:
+    /// it is not read again every frame.
+    #[test]
+    fn a_failed_fit_is_remembered() {
+        let mut fits = Fits::default();
+        let path: Arc<str> = "meshes\\test\\missing.nif".into();
+        let mut spawned = 0;
+        assert!(settle(&mut fits, &path, &mut spawned).is_empty());
+        assert_eq!(spawned, 1);
+        for _ in 0..3 {
+            assert_eq!(fits.get(&path, || panic!("a remembered failure is not fitted again")).map(<[RayShape]>::len), Some(0));
+        }
+    }
+
+    /// The fits outlive the room (`Beams::clear` keeps them) and are dropped only with the mount
+    /// they were read from; a pending fit dropped that way is cancelled with its task.
+    #[test]
+    fn fits_survive_room_changes_and_follow_the_mount() {
+        // Two mounts of an empty folder made for the test.
+        let dir = std::env::temp_dir().join(format!("nvf-room-beam-fits-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mount = || Arc::new(fnv_vfs::Vfs::open(&dir, &[]).unwrap());
+        let vfs = mount();
+        let mut beams = Beams::default();
+        beams.fits.follow_mount(&vfs);
+        let (ready, pending): (Arc<str>, Arc<str>) = ("meshes\\a.nif".into(), "meshes\\b.nif".into());
+        let mut spawned = 0;
+        settle(&mut beams.fits, &ready, &mut spawned);
+        assert!(beams.fits.get(&pending, stuck).is_none());
+        beams.view = Some((Entity::PLACEHOLDER, 1));
+        let mut queue = bevy::ecs::world::CommandQueue::default();
+        let world = World::new();
+        beams.clear(&mut Commands::new(&mut queue, &world));
+        assert_eq!(beams.view, None);
+        assert_eq!(beams.fits.models.len(), 2, "a room change keeps the fits, the pending one too");
+        beams.fits.follow_mount(&vfs);
+        assert_eq!(beams.fits.models.len(), 2, "the same mount keeps them");
+        beams.fits.follow_mount(&mount());
+        assert!(beams.fits.models.is_empty(), "a new mount drops them");
     }
 
     #[test]
