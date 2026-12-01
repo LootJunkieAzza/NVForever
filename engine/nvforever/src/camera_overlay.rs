@@ -12,7 +12,8 @@
 //!   (`order: -5`, transparent clear) synced to the main camera's perspective FOV/aspect,
 //!   composited full-screen via `ImageNode` at `GlobalZIndex(PRE_UI_Z_INDEX)` (`-2`, after
 //!   `ImageSpaceGrade` and strictly under HUD/UI tiles and loading screens). The offscreen
-//!   camera stays inactive whenever `PreUI` has no attached children or a loading screen is up.
+//!   pass runs only with a visible mesh descendant and no loading cover. Its camera,
+//!   target image and composite node are reclaimed after 120 consecutive idle frames.
 //! - **Loading screen suppression [documented: JohnnyGuitar NVSE 5.28 release notes,
 //!   "Don't render camera overlays during loading screen"]:** while `Loading::active()` is
 //!   true, both stages are hidden and the `PreUI` offscreen camera is deactivated.
@@ -47,6 +48,9 @@ pub const PRE_UI_Z_INDEX: i32 = -2;
 /// camera-space overlay planes placed nearer than the world camera's 5.0 near plane].
 const PRE_UI_NEAR: f32 = 0.1;
 const PRE_UI_FAR: f32 = 10_000.0;
+
+/// Consecutive frames without visible overlay geometry or with loading cover [design].
+pub(crate) const PRE_UI_IDLE_RECLAIM_FRAMES: u32 = 120;
 
 /// Which JohnnyGuitar camera overlay stage a root belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -86,10 +90,11 @@ struct PreUiTarget {
 }
 
 struct PreUiStage {
-    camera: Entity,
+    camera: Option<Entity>,
     root: Entity,
     scene_root: Entity,
     target: Option<PreUiTarget>,
+    idle_frames: u32,
 }
 
 /// Runtime state of the camera overlay roots and lazy `PreUI` offscreen pass.
@@ -145,14 +150,29 @@ fn teardown_pre_is(commands: &mut Commands, stage: PreIsStage) {
     commands.entity(stage.root).try_despawn();
 }
 
-fn teardown_pre_ui(commands: &mut Commands, stage: PreUiStage, images: Option<&mut Assets<Image>>) {
-    if let Some(target) = stage.target {
+fn reclaim_pre_ui_pass(
+    commands: &mut Commands,
+    stage: &mut PreUiStage,
+    images: Option<&mut Assets<Image>>,
+) {
+    if let Some(target) = stage.target.take() {
         commands.entity(target.ui_node).try_despawn();
         if let Some(images) = images {
             images.remove(&target.image);
         }
     }
-    commands.entity(stage.camera).try_despawn();
+    if let Some(camera) = stage.camera.take() {
+        commands.entity(camera).try_despawn();
+    }
+}
+
+fn teardown_pre_ui(
+    commands: &mut Commands,
+    mut stage: PreUiStage,
+    images: Option<&mut Assets<Image>>,
+) {
+    reclaim_pre_ui_pass(commands, &mut stage, images);
+    commands.entity(stage.root).try_despawn();
 }
 
 fn teardown_all(
@@ -178,16 +198,102 @@ pub(crate) type PreUiCams<'w, 's> = Query<
 pub(crate) type OverlayNodes<'w, 's> = Query<
     'w,
     's,
-    (&'static mut Visibility, Option<&'static Children>),
-    (Without<CameraOverlayPreUiNode>, Without<CameraOverlayPreUiCamera>),
+    (
+        Option<&'static mut Visibility>,
+        Option<&'static Children>,
+        Has<Mesh3d>,
+    ),
+    (
+        Without<CameraOverlayPreUiNode>,
+        Without<CameraOverlayPreUiCamera>,
+    ),
 >;
 
-pub(crate) type PreUiUiNodes<'w, 's> = Query<
-    'w,
-    's,
-    (&'static mut Visibility, &'static mut ImageNode),
-    With<CameraOverlayPreUiNode>,
->;
+/// The renderer controls the root's visibility. Only descendants can hide a mesh.
+fn has_visible_mesh_descendant(root: Entity, overlay_nodes: &OverlayNodes) -> bool {
+    let Ok((_, Some(children), _)) = overlay_nodes.get(root) else {
+        return false;
+    };
+    // Save only unvisited siblings, so a single chain needs no heap allocation.
+    let mut pending = Vec::new();
+    let mut children = children.iter();
+    loop {
+        let Some(entity) = children.next() else {
+            let Some(next) = pending.pop() else {
+                return false;
+            };
+            children = next;
+            continue;
+        };
+        let Ok((visibility, nested, has_mesh)) = overlay_nodes.get(entity) else {
+            continue;
+        };
+        if visibility == Some(&Visibility::Hidden) {
+            continue;
+        }
+        if has_mesh {
+            return true;
+        }
+        if let Some(nested) = nested {
+            if children.len() != 0 {
+                pending.push(children);
+            }
+            children = nested.iter();
+        }
+    }
+}
+
+fn spawn_pre_ui_camera(
+    commands: &mut Commands,
+    projection: Projection,
+    image: Handle<Image>,
+) -> Entity {
+    commands
+        .spawn((
+            Name::new("JG Camera Overlay PreUI Camera"),
+            CameraOverlayPreUiCamera,
+            Camera3d::default(),
+            Camera {
+                order: -5,
+                clear_color: ClearColorConfig::Custom(Color::NONE),
+                ..default()
+            },
+            RenderTarget::Image(ImageRenderTarget::from(image)),
+            projection,
+            Tonemapping::Linear,
+            Msaa::Off,
+            AmbientLight {
+                color: Color::WHITE,
+                brightness: 500.0,
+                ..default()
+            },
+            Transform::IDENTITY,
+            RenderLayers::layer(OVERLAY_PRE_UI_LAYER),
+        ))
+        .id()
+}
+
+fn spawn_pre_ui_node(commands: &mut Commands, image: Handle<Image>) -> Entity {
+    commands
+        .spawn((
+            Name::new("JG Camera Overlay PreUI Picture"),
+            CameraOverlayPreUiNode,
+            Node {
+                position_type: PositionType::Absolute,
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                ..default()
+            },
+            ImageNode::new(image),
+            GlobalZIndex(PRE_UI_Z_INDEX),
+            Pickable::IGNORE,
+            Visibility::Inherited,
+        ))
+        .id()
+}
+
+pub(crate) type PreUiUiNodes<'w, 's> =
+    Query<'w, 's, (&'static mut Visibility, &'static mut ImageNode), With<CameraOverlayPreUiNode>>;
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sync(
@@ -269,8 +375,8 @@ pub(crate) fn sync_game(
         };
         let alive = state.pre_is.as_ref().is_some_and(|s| {
             main.is_some_and(|(cam, _)| cam == s.camera)
-                && overlay_nodes.get(s.root).is_ok()
-                && overlay_nodes.get(s.scene_root).is_ok()
+                && overlay_nodes.get(s.root).is_ok_and(|(vis, _, _)| vis.is_some())
+                && overlay_nodes.get(s.scene_root).is_ok_and(|(vis, _, _)| vis.is_some())
         });
         if !alive {
             if let Some(old) = state.pre_is.take() {
@@ -308,10 +414,8 @@ pub(crate) fn sync_game(
                 });
             }
         } else if let Some(stage) = &state.pre_is {
-            if let Ok((mut vis, _)) = overlay_nodes.get_mut(stage.root) {
-                if *vis != desired_vis {
-                    *vis = desired_vis;
-                }
+            if let Ok((Some(mut vis), _, _)) = overlay_nodes.get_mut(stage.root) {
+                vis.set_if_neq(desired_vis);
             }
         }
     } else if let Some(old) = state.pre_is.take() {
@@ -319,213 +423,156 @@ pub(crate) fn sync_game(
     }
 
     // ---- Stage 2: JG_CameraOverlayRef_PreUI (offscreen Camera3d composited under HUD/UI) ----
-    if want_pre_ui {
-        let proj = overlay_projection(main.map(|(_, p)| p));
-        let size = window
-            .iter()
-            .next()
-            .map(|w| UVec2::new(w.physical_width().max(1), w.physical_height().max(1)))
-            .unwrap_or(UVec2::new(1280, 720));
+    if !want_pre_ui {
+        if let Some(old) = state.pre_ui.take() {
+            teardown_pre_ui(&mut commands, old, images.as_deref_mut());
+        }
+        return;
+    }
 
-        let alive = state.pre_ui.as_ref().is_some_and(|s| {
-            pre_ui_cams.get(s.camera).is_ok()
-                && overlay_nodes.get(s.root).is_ok()
-                && overlay_nodes.get(s.scene_root).is_ok()
-        });
-        if !alive {
-            if let Some(old) = state.pre_ui.take() {
-                teardown_pre_ui(&mut commands, old, images.as_deref_mut());
-            }
-            let layer = RenderLayers::layer(OVERLAY_PRE_UI_LAYER);
-            let mut cam_cmd = commands.spawn((
-                Name::new("JG Camera Overlay PreUI Camera"),
-                CameraOverlayPreUiCamera,
-                Camera3d::default(),
-                Camera {
-                    order: -5,
-                    is_active: false,
-                    clear_color: ClearColorConfig::Custom(Color::NONE),
-                    ..default()
-                },
-                proj.clone(),
-                Tonemapping::Linear,
-                Msaa::Off,
-                AmbientLight {
-                    color: Color::WHITE,
-                    brightness: 500.0,
-                    ..default()
-                },
-                Transform::IDENTITY,
-                layer.clone(),
-            ));
-            let target = images.as_deref_mut().map(|imgs| {
-                let image = new_target_image(imgs, size);
-                cam_cmd.insert(RenderTarget::Image(ImageRenderTarget::from(image.clone())));
-                image
-            });
-            let camera = cam_cmd.id();
-            let ui_node = target.map(|image| {
-                let node = commands
-                    .spawn((
-                        Name::new("JG Camera Overlay PreUI Picture"),
-                        CameraOverlayPreUiNode,
-                        Node {
-                            position_type: PositionType::Absolute,
-                            width: Val::Percent(100.0),
-                            height: Val::Percent(100.0),
-                            ..default()
-                        },
-                        ImageNode::new(image.clone()),
-                        GlobalZIndex(PRE_UI_Z_INDEX),
-                        Pickable::IGNORE,
-                        Visibility::Hidden,
-                    ))
-                    .id();
-                PreUiTarget {
-                    image,
-                    ui_node: node,
-                    size,
-                }
-            });
-            let root = commands
-                .spawn((
-                    Name::new("JG Camera Overlay PreUI"),
-                    CameraOverlayRoot {
-                        stage: OverlayStage::PreUi,
-                    },
-                    RefVisual(CAMERA_OVERLAY_PRE_UI.0),
-                    crate::world::game_to_bevy(),
-                    Visibility::Hidden,
-                    layer.clone(),
-                    ChildOf(camera),
-                ))
-                .id();
-            let scene_root = commands
-                .spawn((
-                    Name::new("Scene Root"),
-                    CameraOverlaySceneRoot,
-                    Transform::IDENTITY,
-                    Visibility::Inherited,
-                    layer,
-                    ChildOf(root),
-                ))
-                .id();
-            state.pre_ui = Some(PreUiStage {
-                camera,
-                root,
-                scene_root,
-                target: ui_node,
-            });
-        } else if let Some(stage) = state.pre_ui.as_mut() {
-            // PreUI only activates its offscreen camera and composite node once something
-            // is attached under its root or "Scene Root" (and no loading screen is up).
-            let root_extra_children = overlay_nodes
-                .get(stage.root)
-                .ok()
-                .and_then(|(_, ch)| ch)
-                .is_some_and(|ch| ch.iter().any(|c| c != stage.scene_root));
-            let scene_children = overlay_nodes
+    let holders_alive = state.pre_ui.as_ref().is_some_and(|stage| {
+        overlay_nodes
+            .get(stage.root)
+            .is_ok_and(|(vis, _, _)| vis.is_some())
+            && overlay_nodes
                 .get(stage.scene_root)
-                .ok()
-                .and_then(|(_, ch)| ch)
-                .is_some_and(|ch| !ch.is_empty());
-            let active = !loading_active && (root_extra_children || scene_children);
-            let desired_vis = if active {
-                Visibility::Inherited
-            } else {
-                Visibility::Hidden
-            };
+                .is_ok_and(|(vis, _, _)| vis.is_some())
+    });
+    if !holders_alive {
+        if let Some(old) = state.pre_ui.take() {
+            teardown_pre_ui(&mut commands, old, images.as_deref_mut());
+        }
+        let layer = RenderLayers::layer(OVERLAY_PRE_UI_LAYER);
+        // The holders outlive the pass. Both the root and the offscreen camera use
+        // world space, so reclaiming the camera leaves all attachments in place.
+        let root = commands
+            .spawn((
+                Name::new("JG Camera Overlay PreUI"),
+                CameraOverlayRoot {
+                    stage: OverlayStage::PreUi,
+                },
+                RefVisual(CAMERA_OVERLAY_PRE_UI.0),
+                crate::world::game_to_bevy(),
+                Visibility::Hidden,
+                layer.clone(),
+            ))
+            .id();
+        let scene_root = commands
+            .spawn((
+                Name::new("Scene Root"),
+                CameraOverlaySceneRoot,
+                Transform::IDENTITY,
+                Visibility::Inherited,
+                layer,
+                ChildOf(root),
+            ))
+            .id();
+        state.pre_ui = Some(PreUiStage {
+            camera: None,
+            root,
+            scene_root,
+            target: None,
+            idle_frames: 0,
+        });
+        return;
+    }
 
-            if let Ok((mut vis, _)) = overlay_nodes.get_mut(stage.root) {
-                if *vis != desired_vis {
-                    *vis = desired_vis;
-                }
-            }
-            if let Ok((mut cam, mut cam_proj)) = pre_ui_cams.get_mut(stage.camera) {
-                if cam.is_active != active {
-                    cam.is_active = active;
-                }
-                if let (Projection::Perspective(cur), Projection::Perspective(want)) =
-                    (&*cam_proj, &proj)
-                {
-                    if (cur.fov - want.fov).abs() > 1e-5
-                        || (cur.aspect_ratio - want.aspect_ratio).abs() > 1e-5
-                    {
-                        *cam_proj = proj.clone();
-                    }
-                }
-            }
+    let stage = state.pre_ui.as_mut().unwrap();
+    let active = !loading_active && has_visible_mesh_descendant(stage.root, &overlay_nodes);
+    let desired_vis = if active {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    };
+    if let Ok((Some(mut vis), _, _)) = overlay_nodes.get_mut(stage.root) {
+        vis.set_if_neq(desired_vis);
+    }
 
-            if let Some(imgs) = images.as_deref_mut() {
-                let need_resize = stage
-                    .target
-                    .as_ref()
-                    .is_none_or(|t| t.size != size || pre_ui_ui.get(t.ui_node).is_err());
-                if need_resize {
-                    let old_target = stage.target.take();
-                    let new_image = new_target_image(imgs, size);
-                    commands
-                        .entity(stage.camera)
-                        .insert(RenderTarget::Image(ImageRenderTarget::from(
-                            new_image.clone(),
-                        )));
-                    let ui_node = if let Some(old) = old_target {
-                        imgs.remove(&old.image);
-                        if let Ok((mut vis, mut img_node)) = pre_ui_ui.get_mut(old.ui_node) {
-                            img_node.image = new_image.clone();
-                            *vis = desired_vis;
-                            old.ui_node
-                        } else {
-                            commands
-                                .spawn((
-                                    Name::new("JG Camera Overlay PreUI Picture"),
-                                    CameraOverlayPreUiNode,
-                                    Node {
-                                        position_type: PositionType::Absolute,
-                                        width: Val::Percent(100.0),
-                                        height: Val::Percent(100.0),
-                                        ..default()
-                                    },
-                                    ImageNode::new(new_image.clone()),
-                                    GlobalZIndex(PRE_UI_Z_INDEX),
-                                    Pickable::IGNORE,
-                                    desired_vis,
-                                ))
-                                .id()
-                        }
-                    } else {
-                        commands
-                            .spawn((
-                                Name::new("JG Camera Overlay PreUI Picture"),
-                                CameraOverlayPreUiNode,
-                                Node {
-                                    position_type: PositionType::Absolute,
-                                    width: Val::Percent(100.0),
-                                    height: Val::Percent(100.0),
-                                    ..default()
-                                },
-                                ImageNode::new(new_image.clone()),
-                                GlobalZIndex(PRE_UI_Z_INDEX),
-                                Pickable::IGNORE,
-                                desired_vis,
-                            ))
-                            .id()
-                    };
-                    stage.target = Some(PreUiTarget {
-                        image: new_image,
-                        ui_node,
-                        size,
-                    });
-                } else if let Some(target) = &stage.target {
-                    if let Ok((mut vis, _)) = pre_ui_ui.get_mut(target.ui_node) {
-                        if *vis != desired_vis {
-                            *vis = desired_vis;
-                        }
-                    }
-                }
+    if !active {
+        let Some(camera) = stage.camera else {
+            return;
+        };
+        stage.idle_frames += 1;
+        if stage.idle_frames >= PRE_UI_IDLE_RECLAIM_FRAMES {
+            reclaim_pre_ui_pass(&mut commands, stage, images.as_deref_mut());
+            return;
+        }
+        if let Ok((mut cam, _)) = pre_ui_cams.get_mut(camera) {
+            if cam.is_active {
+                cam.is_active = false;
             }
         }
-    } else if let Some(old) = state.pre_ui.take() {
-        teardown_pre_ui(&mut commands, old, images.as_deref_mut());
+        if let Some(target) = &stage.target {
+            if let Ok((mut vis, _)) = pre_ui_ui.get_mut(target.ui_node) {
+                vis.set_if_neq(Visibility::Hidden);
+            }
+        }
+        return;
     }
+
+    stage.idle_frames = 0;
+    let Some(images) = images.as_deref_mut() else {
+        return;
+    };
+    let proj = overlay_projection(main.map(|(_, p)| p));
+    let size = window
+        .iter()
+        .next()
+        .map(|w| UVec2::new(w.physical_width().max(1), w.physical_height().max(1)))
+        .unwrap_or(UVec2::new(1280, 720));
+
+    if let Some(camera) = stage.camera {
+        if let Ok((mut cam, mut cam_proj)) = pre_ui_cams.get_mut(camera) {
+            if !cam.is_active {
+                cam.is_active = true;
+            }
+            if let (Projection::Perspective(cur), Projection::Perspective(want)) =
+                (&*cam_proj, &proj)
+            {
+                if (cur.fov - want.fov).abs() > 1e-5
+                    || (cur.aspect_ratio - want.aspect_ratio).abs() > 1e-5
+                {
+                    *cam_proj = proj.clone();
+                }
+            }
+        } else {
+            reclaim_pre_ui_pass(&mut commands, stage, Some(images));
+        }
+    }
+
+    if let Some(target) = &stage.target {
+        if target.size == size && images.contains(&target.image) {
+            if let Ok((mut vis, _)) = pre_ui_ui.get_mut(target.ui_node) {
+                vis.set_if_neq(Visibility::Inherited);
+                return;
+            }
+        }
+    }
+
+    let image = new_target_image(images, size);
+    let ui_node = if let Some(old) = stage.target.take() {
+        images.remove(&old.image);
+        if let Ok((mut vis, mut node)) = pre_ui_ui.get_mut(old.ui_node) {
+            node.image = image.clone();
+            *vis = Visibility::Inherited;
+            old.ui_node
+        } else {
+            commands.entity(old.ui_node).try_despawn();
+            spawn_pre_ui_node(&mut commands, image.clone())
+        }
+    } else {
+        spawn_pre_ui_node(&mut commands, image.clone())
+    };
+    if let Some(camera) = stage.camera {
+        commands
+            .entity(camera)
+            .insert(RenderTarget::Image(ImageRenderTarget::from(image.clone())));
+    } else {
+        stage.camera = Some(spawn_pre_ui_camera(&mut commands, proj, image.clone()));
+    }
+    stage.target = Some(PreUiTarget {
+        image,
+        ui_node,
+        size,
+    });
 }

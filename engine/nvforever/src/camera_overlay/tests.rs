@@ -6,10 +6,13 @@ use crate::authored_test_records as common;
 use crate::camera_overlay::{
     self, CameraOverlayPreUiCamera, CameraOverlayPreUiNode, CameraOverlayRoot,
     CameraOverlaySceneRoot, CameraOverlayState, OverlayStage, OVERLAY_PRE_IS_LAYER,
-    OVERLAY_PRE_UI_LAYER, PRE_UI_Z_INDEX,
+    OVERLAY_PRE_UI_LAYER, PRE_UI_IDLE_RECLAIM_FRAMES, PRE_UI_Z_INDEX,
 };
 use crate::nif_attachments::{self, AttachedNode, Owned, State as AttachState};
+use bevy::camera::RenderTarget;
 use bevy::camera::visibility::RenderLayers;
+use bevy::ecs::message::MessageCursor;
+use bevy::render::render_resource::{TextureFormat, TextureUsages};
 use bevy::window::PrimaryWindow;
 use fnv_game::nvse_jg_nif::CAMERA_OVERLAY_PRE_IS;
 use fnv_game::{game::RunCtx, Game, GameConfig};
@@ -666,38 +669,272 @@ fn pre_is_overlay_spawns_transforms_overrides_materials_and_removes() {
     );
 }
 
-#[test]
-fn pre_ui_overlay_activates_with_content_hides_on_loading_resizes_and_cleans_on_session_reset() {
-    let (mut app, _files, _main_cam, win) = harness();
-
-    // Merely watching PreUI via ModelHasBlock spawns the stage but keeps its offscreen camera inactive.
+fn watch_pre_ui(app: &mut App) {
     assert_eq!(
         num(
-            &mut app,
+            app,
             "ref rCam\nlet rCam := EditorIDToFormID \"JG_CameraOverlayRef_PreUI\"\nSetFunctionValue (ModelHasBlock rCam \"OverlayShape\")"
         ),
         0.0
     );
     app.update();
-    app.update();
-    let (cam_active, z_index, ui_vis) = {
-        let cam_active = app
-            .world_mut()
-            .query::<(&Camera, &CameraOverlayPreUiCamera)>()
-            .single(app.world())
-            .unwrap()
-            .0
-            .is_active;
-        let (z, v, _) = app
-            .world_mut()
-            .query::<(&GlobalZIndex, &Visibility, &CameraOverlayPreUiNode)>()
-            .single(app.world())
-            .unwrap();
-        (cam_active, z.0, *v)
+}
+
+fn assert_no_pre_ui_pass(app: &mut App) {
+    let world = app.world_mut();
+    assert_eq!(
+        world
+            .query::<&CameraOverlayPreUiCamera>()
+            .iter(world)
+            .count(),
+        0
+    );
+    assert_eq!(
+        world.query::<&CameraOverlayPreUiNode>().iter(world).count(),
+        0
+    );
+    assert!(world.resource::<Assets<Image>>().is_empty());
+}
+
+fn assert_pre_ui_pass(
+    app: &mut App,
+    active: bool,
+    size: UVec2,
+) -> (Entity, Entity, AssetId<Image>) {
+    let world = app.world_mut();
+    let (camera, settings, target, msaa, _) = world
+        .query::<(
+            Entity,
+            &Camera,
+            &RenderTarget,
+            &Msaa,
+            &CameraOverlayPreUiCamera,
+        )>()
+        .single(world)
+        .unwrap();
+    assert_eq!(settings.is_active, active);
+    assert_eq!(settings.order, -5);
+    assert_eq!(*msaa, Msaa::Off);
+    let RenderTarget::Image(target) = target else {
+        panic!("PreUI camera must render to an image");
     };
-    assert!(!cam_active, "empty PreUI camera must stay inactive");
-    assert_eq!(z_index, PRE_UI_Z_INDEX);
-    assert_eq!(ui_vis, Visibility::Hidden);
+    let image_id = target.handle.id();
+    let (ui, node, visibility, z, _) = world
+        .query::<(
+            Entity,
+            &ImageNode,
+            &Visibility,
+            &GlobalZIndex,
+            &CameraOverlayPreUiNode,
+        )>()
+        .single(world)
+        .unwrap();
+    assert_eq!(
+        *visibility,
+        if active {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        }
+    );
+    assert_eq!(z.0, PRE_UI_Z_INDEX);
+    assert_eq!(node.image.id(), image_id);
+
+    let images = world.resource::<Assets<Image>>();
+    assert_eq!(images.len(), 1);
+    let image = images.get(image_id).unwrap();
+    assert_eq!(
+        image.texture_descriptor.format,
+        TextureFormat::Bgra8UnormSrgb
+    );
+    assert_eq!(image.texture_descriptor.sample_count, 1);
+    assert_eq!(image.texture_descriptor.mip_level_count, 1);
+    assert_eq!(image.texture_descriptor.size.depth_or_array_layers, 1);
+    assert!(image
+        .texture_descriptor
+        .usage
+        .contains(TextureUsages::RENDER_ATTACHMENT));
+    assert_eq!(image.size(), size);
+    assert_eq!(
+        image.data.as_ref().unwrap().len(),
+        size.x as usize * size.y as usize * 4
+    );
+    (camera, ui, image_id)
+}
+
+#[test]
+fn pre_ui_reclaims_hidden_mesh_at_frame_120_and_recreates_pass_at_current_size() {
+    let (mut app, _files, _main_cam, window) = harness();
+    let initial_size = UVec2::new(1280, 720);
+    let next_size = UVec2::new(1600, 900);
+    watch_pre_ui(&mut app);
+    let world = app.world_mut();
+    let scene_root = world
+        .query_filtered::<Entity, With<CameraOverlaySceneRoot>>()
+        .single(world)
+        .unwrap();
+    let holder = world.spawn((Transform::IDENTITY, ChildOf(scene_root))).id();
+    app.update();
+    assert_no_pre_ui_pass(&mut app);
+
+    let world = app.world_mut();
+    let parent = world
+        .spawn((Transform::IDENTITY, Visibility::Hidden, ChildOf(holder)))
+        .id();
+    let mesh = world
+        .spawn((Mesh3d::default(), Visibility::Visible, ChildOf(parent)))
+        .id();
+    app.update();
+    assert_no_pre_ui_pass(&mut app);
+
+    *app.world_mut().get_mut::<Visibility>(parent).unwrap() = Visibility::Inherited;
+    *app.world_mut().get_mut::<Visibility>(mesh).unwrap() = Visibility::Hidden;
+    app.update();
+    assert_no_pre_ui_pass(&mut app);
+
+    *app.world_mut().get_mut::<Visibility>(mesh).unwrap() = Visibility::Inherited;
+    app.update();
+    let first = assert_pre_ui_pass(&mut app, true, initial_size);
+
+    *app.world_mut().get_mut::<Visibility>(parent).unwrap() = Visibility::Hidden;
+    app.world_mut()
+        .get_mut::<Window>(window)
+        .unwrap()
+        .resolution
+        .set_physical_resolution(next_size.x, next_size.y);
+    app.update();
+    assert_eq!(assert_pre_ui_pass(&mut app, false, initial_size), first);
+    for _ in 1..PRE_UI_IDLE_RECLAIM_FRAMES - 1 {
+        app.update();
+    }
+    assert_eq!(assert_pre_ui_pass(&mut app, false, initial_size), first);
+
+    app.update();
+    assert_no_pre_ui_pass(&mut app);
+    assert!(app.world().get_entity(first.0).is_err());
+    assert!(app.world().get_entity(first.1).is_err());
+    assert!(app.world().get::<Mesh3d>(mesh).is_some());
+    assert!(app
+        .world()
+        .get::<CameraOverlaySceneRoot>(scene_root)
+        .is_some());
+
+    *app.world_mut().get_mut::<Visibility>(parent).unwrap() = Visibility::Inherited;
+    app.update();
+    let second = assert_pre_ui_pass(&mut app, true, next_size);
+    assert_ne!(first.0, second.0);
+    assert_ne!(first.1, second.1);
+    assert_ne!(first.2, second.2);
+
+    app.world_mut().entity_mut(mesh).remove::<Mesh3d>();
+    for _ in 0..PRE_UI_IDLE_RECLAIM_FRAMES - 1 {
+        app.update();
+    }
+    assert_eq!(assert_pre_ui_pass(&mut app, false, next_size), second);
+    app.world_mut().entity_mut(mesh).insert(Mesh3d::default());
+    app.update();
+    assert_eq!(assert_pre_ui_pass(&mut app, true, next_size), second);
+
+    app.world_mut().entity_mut(mesh).remove::<Mesh3d>();
+    app.update();
+    assert_eq!(
+        assert_pre_ui_pass(&mut app, false, next_size),
+        second,
+        "restoring a mesh resets the consecutive idle count"
+    );
+    for _ in 1..PRE_UI_IDLE_RECLAIM_FRAMES {
+        app.update();
+    }
+    assert_no_pre_ui_pass(&mut app);
+    assert!(app.world().get_entity(mesh).is_ok());
+}
+
+#[test]
+fn pre_ui_loading_cover_defers_allocation_and_reclaims_a_live_pass() {
+    let (mut app, _files, _main_cam, _window) = harness();
+    app.add_plugins(AssetPlugin {
+        watch_for_changes_override: Some(false),
+        ..default()
+    })
+    .init_asset::<Image>();
+    let size = UVec2::new(1280, 720);
+    app.world_mut().resource_mut::<TestLoading>().0 = true;
+    watch_pre_ui(&mut app);
+    let world = app.world_mut();
+    let root = world
+        .query_filtered::<Entity, With<CameraOverlayRoot>>()
+        .single(world)
+        .unwrap();
+    let mesh = world.spawn((Mesh3d::default(), ChildOf(root))).id();
+    app.update();
+    assert_no_pre_ui_pass(&mut app);
+
+    app.world_mut().resource_mut::<TestLoading>().0 = false;
+    app.update();
+    let first = assert_pre_ui_pass(&mut app, true, size);
+
+    app.world_mut().resource_mut::<TestLoading>().0 = true;
+    for _ in 0..PRE_UI_IDLE_RECLAIM_FRAMES - 1 {
+        app.update();
+    }
+    assert_eq!(assert_pre_ui_pass(&mut app, false, size), first);
+    app.update();
+    assert_no_pre_ui_pass(&mut app);
+    app.update();
+    assert_no_pre_ui_pass(&mut app);
+    // Bevy's render asset cache releases an image when its last handle is dropped.
+    let mut events = MessageCursor::default();
+    assert!(events
+        .read(app.world().resource::<Messages<AssetEvent<Image>>>())
+        .any(|event| event.is_unused(first.2)));
+
+    app.world_mut().resource_mut::<TestLoading>().0 = false;
+    app.update();
+    let second = assert_pre_ui_pass(&mut app, true, size);
+    assert_ne!(first.0, second.0);
+    assert_ne!(first.1, second.1);
+    assert_ne!(first.2, second.2);
+    assert_eq!(app.world().get::<ChildOf>(mesh).unwrap().parent(), root);
+}
+
+#[test]
+fn pre_ui_recovers_missing_camera_and_composite_without_leaking_resources() {
+    let (mut app, _files, _main_cam, _window) = harness();
+    let size = UVec2::new(1280, 720);
+    watch_pre_ui(&mut app);
+    let world = app.world_mut();
+    let root = world
+        .query_filtered::<Entity, With<CameraOverlayRoot>>()
+        .single(world)
+        .unwrap();
+    let mesh = world.spawn((Mesh3d::default(), ChildOf(root))).id();
+    app.update();
+    let first = assert_pre_ui_pass(&mut app, true, size);
+
+    app.world_mut().entity_mut(first.1).remove::<ImageNode>();
+    app.update();
+    let second = assert_pre_ui_pass(&mut app, true, size);
+    assert_eq!(second.0, first.0);
+    assert!(app.world().get_entity(first.1).is_err());
+    assert!(!app.world().resource::<Assets<Image>>().contains(first.2));
+
+    app.world_mut().despawn(second.0);
+    app.update();
+    let third = assert_pre_ui_pass(&mut app, true, size);
+    assert_ne!(third.0, second.0);
+    assert!(app.world().get_entity(second.1).is_err());
+    assert!(!app.world().resource::<Assets<Image>>().contains(second.2));
+    assert_eq!(app.world().get::<ChildOf>(mesh).unwrap().parent(), root);
+}
+
+#[test]
+fn pre_ui_overlay_activates_with_content_hides_on_loading_resizes_and_cleans_on_session_reset() {
+    let (mut app, _files, _main_cam, win) = harness();
+
+    // Watching an overlay makes its holders available for script attachments.
+    watch_pre_ui(&mut app);
+    app.update();
+    assert_no_pre_ui_pass(&mut app);
 
     // Attaching a model activates the PreUI camera and shows the composite UI node.
     eval(
@@ -736,10 +973,15 @@ fn pre_ui_overlay_activates_with_content_hides_on_loading_resizes_and_cleans_on_
             .expect("PreUI OverlayShape");
         (cam_active, fov, ui_vis, layer)
     };
-    assert!(cam_active, "PreUI camera must activate once an overlay model is attached");
+    assert!(
+        cam_active,
+        "PreUI camera must activate once an overlay model is attached"
+    );
     assert!((proj_fov - 75.0f32.to_radians()).abs() < 1e-4);
     assert_eq!(ui_vis, Visibility::Inherited);
     assert_eq!(shape_layer, RenderLayers::layer(OVERLAY_PRE_UI_LAYER));
+
+    let pass_before_loading = assert_pre_ui_pass(&mut app, true, UVec2::new(1280, 720));
 
     // Also attach PreIS to verify loading-screen suppression hides BOTH stages.
     eval(
@@ -756,16 +998,17 @@ fn pre_ui_overlay_activates_with_content_hides_on_loading_resizes_and_cleans_on_
         .query::<(&CameraOverlayRoot, &Visibility)>()
         .iter(app.world())
     {
-        assert_eq!(*vis, Visibility::Hidden, "{:?} must hide during loading screen", root.stage);
+        assert_eq!(
+            *vis,
+            Visibility::Hidden,
+            "{:?} must hide during loading screen",
+            root.stage
+        );
     }
-    let pre_ui_active_loading = app
-        .world_mut()
-        .query::<(&Camera, &CameraOverlayPreUiCamera)>()
-        .single(app.world())
-        .unwrap()
-        .0
-        .is_active;
-    assert!(!pre_ui_active_loading, "PreUI camera must deactivate during loading screen");
+    assert_eq!(
+        assert_pre_ui_pass(&mut app, false, UVec2::new(1280, 720)),
+        pass_before_loading,
+    );
 
     // Ending loading screen restores both stages.
     app.world_mut().resource_mut::<TestLoading>().0 = false;
@@ -775,38 +1018,36 @@ fn pre_ui_overlay_activates_with_content_hides_on_loading_resizes_and_cleans_on_
         .query::<(&CameraOverlayRoot, &Visibility)>()
         .iter(app.world())
     {
-        assert_eq!(*vis, Visibility::Inherited, "{:?} must restore after loading screen", root.stage);
+        assert_eq!(
+            *vis,
+            Visibility::Inherited,
+            "{:?} must restore after loading screen",
+            root.stage
+        );
     }
 
-    // Window resize replaces the target Image in-place without despawning attached shapes.
-    let img_before = app
-        .world_mut()
-        .query::<(&ImageNode, &CameraOverlayPreUiNode)>()
-        .single(app.world())
-        .unwrap()
-        .0
-        .image
-        .id();
+    // Active resize replaces the image and reuses the camera and UI node.
+    let (camera, ui_node, img_before) = assert_pre_ui_pass(&mut app, true, UVec2::new(1280, 720));
+    assert_eq!((camera, ui_node, img_before), pass_before_loading);
     app.world_mut()
         .get_mut::<Window>(win)
         .unwrap()
         .resolution
         .set_physical_resolution(1920, 1080);
-    app.update();
-    let img_after = app
+    let shape = app
         .world_mut()
-        .query::<(&ImageNode, &CameraOverlayPreUiNode)>()
-        .single(app.world())
-        .unwrap()
-        .0
-        .image
-        .id();
-    assert_ne!(img_before, img_after, "resize must allocate a new PreUI render target");
-    assert_eq!(
-        app.world().resource::<Assets<Image>>().len(),
-        1,
-        "old PreUI render target must be freed on resize"
-    );
+        .query::<(Entity, &Name)>()
+        .iter(app.world())
+        .find(|(_, name)| name.as_str() == "OverlayShape")
+        .map(|(entity, _)| entity)
+        .unwrap();
+    app.update();
+    let (camera_after, ui_after, img_after) =
+        assert_pre_ui_pass(&mut app, true, UVec2::new(1920, 1080));
+    assert_eq!((camera_after, ui_after), (camera, ui_node));
+    assert_ne!(img_before, img_after);
+    assert!(!app.world().resource::<Assets<Image>>().contains(img_before));
+    assert!(app.world().get::<Mesh3d>(shape).is_some());
     assert_eq!(
         num(
             &mut app,
@@ -816,7 +1057,14 @@ fn pre_ui_overlay_activates_with_content_hides_on_loading_resizes_and_cleans_on_
         "attached overlay model must survive window resize"
     );
 
-    // Replacing Game (save load / new session) cleanly tears down all overlay entities.
+    // Replacing Game (save load / new session) tears down both overlay stages,
+    // including a pass still in its idle grace period.
+    app.world_mut().resource_mut::<TestLoading>().0 = true;
+    app.update();
+    assert_eq!(
+        assert_pre_ui_pass(&mut app, false, UVec2::new(1920, 1080)),
+        (camera, ui_node, img_after),
+    );
     let src: &'static Source = Box::leak(Box::new(source()));
     let fresh = Game::new(
         &src.data,
@@ -835,20 +1083,10 @@ fn pre_ui_overlay_activates_with_content_hides_on_loading_resizes_and_cleans_on_
             .count(),
         0
     );
-    assert_eq!(
-        app.world_mut()
-            .query::<&CameraOverlayPreUiCamera>()
-            .iter(app.world())
-            .count(),
-        0
-    );
-    assert_eq!(
-        app.world_mut()
-            .query::<&CameraOverlayPreUiNode>()
-            .iter(app.world())
-            .count(),
-        0
-    );
+    assert_no_pre_ui_pass(&mut app);
+    assert!(app.world().get_entity(shape).is_err());
+    assert!(app.world().get_entity(camera).is_err());
+    assert!(app.world().get_entity(ui_node).is_err());
 }
 
 #[test]
