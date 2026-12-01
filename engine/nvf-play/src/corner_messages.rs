@@ -342,7 +342,12 @@ fn draw(
     }
     // The HUD's scale changed (split screen): the message on screen is drawn again at it.
     let rebuilt = rebuild.stale();
-    let changed = corner.bypass_change_detection().step(time.delta_secs()) || rebuilt;
+    // The Menu Font row changed the letters (`crate::interface::Kept`): the message on
+    // screen is drawn again in the new ones, not logged again [design: the smoke tour of
+    // 2026-12-01, a message shown before the switch stayed in the old letters].
+    let relettered = kit.get().is_some() && kit.stale();
+    let stepped = corner.bypass_change_detection().step(time.delta_secs());
+    let changed = stepped || rebuilt || relettered;
     sync_count(&mut script, corner.total());
     let strength = corner.strength();
     if changed {
@@ -354,13 +359,15 @@ fn draw(
         if let Some(note) = corner.showing() {
             let bc = bc_supported(formats.as_deref());
             let kit = kit.get_or_make(|| Kit::load(data.as_deref(), &mut images, bc));
-            info!(
-                "corner message: \"{}\" for {} s, icon {} ({} waiting)",
-                note.text.replace('\n', " / "),
-                seconds(note),
-                note.icon.as_deref().map_or("default".into(), file_name),
-                corner.waiting()
-            );
+            if stepped || rebuilt {
+                info!(
+                    "corner message: \"{}\" for {} s, icon {} ({} waiting)",
+                    note.text.replace('\n', " / "),
+                    seconds(note),
+                    note.icon.as_deref().map_or("default".into(), file_name),
+                    corner.waiting()
+                );
+            }
             spawn_area(&mut commands, note, kit, data.as_deref(), &mut images, bc, strength);
         }
         return;

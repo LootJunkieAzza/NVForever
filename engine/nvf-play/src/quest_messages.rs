@@ -488,8 +488,12 @@ fn draw(
     // The HUD's scale changed (split screen): the line on screen is drawn again at it,
     // without its sound again.
     let rebuilt = rebuild.stale();
+    // The Menu Font row changed the letters (`crate::interface::Kept`): the line on screen is
+    // drawn again in the new ones, without its sound [design: the smoke tour of 2026-12-01,
+    // a line shown before the switch stayed in the old letters].
+    let relettered = kit.get().is_some() && kit.stale();
     let stepped = quests.bypass_change_detection().step(dt);
-    if stepped || rebuilt {
+    if stepped || rebuilt || relettered {
         for (e, _, _) in &roots {
             commands.entity(e).try_despawn();
         }
