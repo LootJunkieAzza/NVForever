@@ -1215,6 +1215,10 @@ pub const NEEDS_CHOICE: &[(&str, &str, &[&str], &str)] = &[
     // letters' screens only [design: Menu Font Original draws as upstream].
     ("box-background", "menu-font", &["Sharp"], "Menu Font Sharp only."),
     ("subtitle-position", "menu-font", &["Sharp"], "Menu Font Sharp only."),
+    // #5135: the terrain march never runs where anti-tiling applies (engine terrain.rs
+    // `TerrainLayersKey`), so the row greys while it is on (the game's page also says so by
+    // its own rule, nvforever settings.rs `parallax_status`).
+    ("terrain-parallax", "terrain-anti-tiling", &["Off"], "Not with Terrain anti-tiling."),
 ];
 
 /// What a row needs of another row to apply: `parent` on (a switch on, a list past its first

@@ -6506,22 +6506,6 @@ order = [[
 forbid = [{ re = 'quick loot: drawn .*overlaps: ', label = "something overlaps" }]
 
 [[scenario]]
-name = "sharp-font-screens"
-source = "[design] docs/design/sharp-interface.md: with Menu Font Sharp the HUD, the menus and the minigames are drawn in the sharp font too (vector_font::screen_face), the Pip-Boy and the terminals in the game's own; Original draws them in the game's font again"
-note = "GSHouseInterior03 beside the refrigerator (its prompt, the HUD); Menu Font Sharp on the settings page at 10.5 s, a shot of the HUD at 13.5 s (sharp_font_hud.png); Original again at 15.5 s, a shot at 18 s (sharp_font_original.png)"
-areas = ["hud", "menus"]
-paths = ["engine/nvf-play/src/vector_font.rs", "engine/nvf-play/src/interface.rs", "engine/nvf-play/src/hud.rs", "engine/nvf-play/src/reticle.rs"]
-env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_NEAR = "00105658", NVF_PLAY_TEST_PAUSE = "10:12,15:16.5", NVF_PLAY_TEST_SETTINGS = "10.5:menu-font=Sharp,15.5:menu-font=Original", NVF_PLAY_TEST_SHOTS = "13.5:sharp_font_hud.png,18:sharp_font_original.png" }
-args = ["--cell", "GSHouseInterior03", "--play", "--no-voice", "--no-messages", "--size", "1280x720"]
-run_seconds = 20
-order = [[
-  "settings: menu-font Sharp",
-  { re = 'interface: the HUD, menus and minigames in the sharp \(Roboto Condensed\) font', label = "the screens follow the row to Sharp" },
-  "settings: menu-font Original",
-  { re = "interface: the HUD, menus and minigames in the game's own font", label = "and back to the game's font" },
-]]
-
-[[scenario]]
 name = "quick-loot-pickpocket"
 source = "[design] #2933, docs/design/quick-loot.md: sneaking, a person's pocket shows in the list with each item's chance to steal it, no Take All; E steals the selected stack, rolling its chance (unseen or caught, as the pickpocket menu)"
 note = "pickpocket-steal's set-up (Chet held, given two Stimpaks, the player sneaking in front of him); Quick Loot on at 5.5 s on the settings page and its scale set to 80% at 6 s, in the game's font; E at 10 s; the rolls seeded (NVF_PLAY_TEST_PICKPOCKET_SEED)"
@@ -12716,10 +12700,10 @@ expect = [
 
 [[scenario]]
 name = "main-menu"
-source = "owner 2026-10-15: the main menu (engine/nvf-play/src/main_menu.rs): loading screens behind it, its theme, Continue and Load greyed without saves, Settings, New Game starts the opening"
+source = "owner 2026-10-15: the main menu (engine/nvf-play/src/main_menu.rs): loading screens behind it, its theme, Continue greyed without saves, Settings, New Game starts the opening. Owner decision 2026-12-01 (#4984): Load opens the save list even without saves to allow explicit import."
 areas = ["main-menu", "save"]
 paths = ["engine/nvf-play/src/main_menu.rs", "engine/nvf-play/src/pause.rs", "engine/nvf-play/src/start_menu.rs", "engine/nvf-play/src/cursor.rs", "engine/nvf-play/src/intro.rs", "engine/nvf-play/src/game_start.rs"]
-env = { NVFOREVER_HOME = "menu-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_MAIN_MENU = "4.5:down,5:shot,6:continue,6.5:load,7:settings,11:new", NVF_PLAY_TEST_PAUSE_MENU = "8.5:shot,9:back", NVF_PLAY_TEST_INTRO_SHOT = "6", NVF_PLAY_TEST_INTRO_SKIP = "8" }
+env = { NVFOREVER_HOME = "menu-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_MAIN_MENU = "4.5:down,5:shot,6:continue,6.5:load,8:settings,11:new", NVF_PLAY_TEST_PAUSE_MENU = "7:back,8.5:shot,9:back", NVF_PLAY_TEST_INTRO_SHOT = "6", NVF_PLAY_TEST_INTRO_SKIP = "8" }
 args = ["--play", "--menu"]
 run_seconds = 34
 expect = [
@@ -12731,7 +12715,8 @@ expect = [
   "pause menu: screenshot main_menu_pause_settings.png",
   { re = 'main menu: slide interface.loading.', label = "a loading screen behind it" },
   "main menu: Continue is greyed out",
-  "main menu: Load Game is greyed out",
+  "main menu: Load Game",
+  "pause menu: load page: 0 save(s)",
   "main menu: Settings",
   "pause menu: Settings { selected: None } page for another menu",
   "main menu: New Game",
@@ -12746,6 +12731,25 @@ expect = [
   "main menu: theme faded out",
 ]
 order = [["main menu: Settings", "main menu: New Game", "pointer: hidden (the intro film)", "intro: the opening begins", "new game: VCG00 started at stage 0"]]
+
+[[scenario]]
+name = "load-original-save-browser"
+source = "[design, #4974] docs/design/save-load.md §6.2. The main menu opens Load Game with an empty NVForever saves folder. Explicit Import uses the empty test-aid scan and Back returns to Load Game."
+areas = ["main-menu", "save"]
+paths = ["engine/nvf-play/src/main_menu.rs", "engine/nvf-play/src/pause.rs", "engine/nvf-play/src/pause/fos_import.rs", "crates/fnv-save/src/fos.rs"]
+env = { NVFOREVER_HOME = "original-save-browser-home", NVF_PLAY_TEST_ORIGINAL_SAVE_DIR = "off", NVF_PLAY_TEST_MAIN_MENU = "4:load", NVF_PLAY_TEST_PAUSE_MENU = "6:import,9:shot,10:back" }
+args = ["--play", "--menu"]
+run_seconds = 12
+expect = [
+  "pause menu: load page: 0 save(s)",
+  "save import: opened",
+  "save import: test aid disabled directory scanning",
+  "save import: no original saves found",
+  "pause menu: screenshot main_menu_pause_import.png",
+  "save import: back to Load Game",
+]
+order = [["pause menu: load page: 0 save(s)", "save import: opened", "save import: back to Load Game"]]
+manual = "main_menu_pause_import.png shows the original save browser and Browse for save file action."
 
 [[scenario]]
 name = "main-menu-no-3d"
@@ -14243,19 +14247,19 @@ expect = [
 
 [[scenario]]
 name = "first-person-limp-bob"
-source = "issue #4940: a crippled leg stopped the first-person weapon's bob; the original keeps bobbing it. The owner's decision of 2026-11-30 (#4954, #4682): the clips stay as they are and Weapon Inertia, on by default, gives the bob (engine/nvforever/src/main.rs, view_sway.rs)"
-note = "the issue's repro with no switch given, so Weapon Inertia is on by default: the pistol 000E3778 equipped from the start and drawn at 4 s, the console crippling the player's left leg at 3 s, then the player walking at 9 s, running at 16 s and stopping at 20 s. The first-person hurt clips (locomotion/hurt/1hp*_hurt.kf) move the root only (animation.md §9.5), so the arms' bob is Weapon Inertia's. The bob's band is the weapon-sway scenario's (at least 0.3 units, within the 0.9 unit dip). Never loosen it to make a run pass: mark the expectation known_failing with the reason instead"
+source = "issue #4940: a crippled leg stopped the first-person weapon's bob; the original keeps bobbing it. The owner's decision of 2026-11-30 (#4954, #4682): the clips stay as they are and Weapon Inertia, on by default, gives the bob (engine/nvforever/src/main.rs, view_sway.rs). #5117: with a weapon drawn the player does not limp, so the weapon's own clips play"
+note = "the issue's repro with no switch given, so Weapon Inertia is on by default: the pistol 000E3778 equipped from the start and drawn at 4 s, the console crippling the player's left leg at 3 s, then the player walking at 9 s, running at 16 s and stopping at 20 s. With the weapon drawn the player does not limp (#5117): the arms play the weapon's own 1hpforward and 1hpfastforward clips, and the leg still slows the walk. The check below keeps Weapon Inertia's bob in the weapon-sway band on the crippled leg (at least 0.3 units, within the 0.9 unit dip). Never loosen it to make a run pass: mark the expectation known_failing with the reason instead"
 areas = ["player-body", "combat"]
-paths = ["engine/nvforever/src/view_sway.rs", "engine/nvforever/src/player_body.rs", "engine/nvforever/src/main.rs"]
+paths = ["engine/nvforever/src/view_sway.rs", "engine/nvforever/src/player_body.rs", "engine/nvforever/src/locomotion.rs", "engine/nvforever/src/main.rs"]
 env = { NVF_PLAY_TEST_EQUIP = "000E3778", NVF_PLAY_TEST_CONTROL = "4:weapon", NVF_PLAY_TEST_CONSOLE = "3:player.damageav LeftMobilityCondition 100;3.3:close", NVF_PLAY_TEST_MOVE = "9:1:0:walk,16:1:0,20:0:0" }
 args = ["--cell", "Goodsprings", "--play", "--no-voice", "--hour", "12"]
 run_seconds = 23
 expect = [
   "combat: player's left leg crippled",
   { re = "movement: the player's legs allow 85% of the speed", label = "the player slows on a crippled leg before the walk" },
-  { re = 'player First rig: limping Move\(Stand, \w+, false, Forward, Some\("1hp"\), true, false\) plays meshes.characters._1stperson.locomotion.hurt.1hpforward_hurt\.kf', label = "the arms rig limps walking on the pistol's hurt clip (root-only)" },
-  { re = 'player First rig: limping Move\(Stand, \w+, true, Forward, Some\("1hp"\), true, false\) plays meshes.characters._1stperson.locomotion.hurt.1hpfastforward_hurt\.kf', label = "... and running on the hurt fast clip" },
-  { re = 'player body summary: weapon sway on, .*deepest bob (?P<n>[\d.]+) units', range = [0.3, 0.91], label = "Weapon Inertia, on by default, bobs the limping arms, within the 0.9 unit dip" },
+  { re = 'player First rig: Move\(Stand, \w+, false, Forward, Some\("1hp"\), false, false\) plays meshes.characters._1stperson.locomotion.1hpforward\.kf', label = "the arms walk on the pistol's own forward clip, with the leg crippled and no limp while it is drawn (#5117)" },
+  { re = 'player First rig: Move\(Stand, \w+, true, Forward, Some\("1hp"\), false, false\) plays meshes.characters._1stperson.locomotion.1hpfastforward\.kf', label = "... and run on its fast forward clip" },
+  { re = 'player body summary: weapon sway on, .*deepest bob (?P<n>[\d.]+) units', range = [0.3, 0.91], label = "Weapon Inertia, on by default, bobs the arms, within the 0.9 unit dip" },
 ]
 
 [[scenario]]
@@ -34449,7 +34453,7 @@ forbid = [{ text = "Caught rendering error", label = "a rendering error" }, { te
 
 [[scenario]]
 name = "main-menu-disabled-glyphs"
-source = "[design, #2247] main_menu::show_entries must reach glyphs under the line anchor (docs/spec-notes/fonts.md section 3.2), using the existing start_menu::color shades"
+source = "[design, #2247] main_menu::show_entries must reach glyphs under the line anchor (docs/spec-notes/fonts.md section 3.2), using the existing start_menu::color shades. Owner decision 2026-12-01 (#4984): Load Game stays Bright for explicit import."
 areas = ["main-menu", "save"]
 paths = ["engine/nvf-play/src/main_menu.rs", "engine/nvf-play/src/interface.rs", "engine/nvf-play/src/start_menu.rs"]
 env = { NVFOREVER_HOME = "menu-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
@@ -34458,7 +34462,7 @@ run_seconds = 8
 expect = [
   { re = 'main menu: open \(\d+ loading screens, 0 saves\)', label = "the isolated empty home has no saves" },
   { re = 'main menu: Continue glyph colour rgba \[127, 91, 33, 127\] \([1-9]\d* glyphs\)', label = "Continue glyphs carry the existing Dim RGBA" },
-  { re = 'main menu: Load Game glyph colour rgba \[127, 91, 33, 127\] \([1-9]\d* glyphs\)', label = "Load Game glyphs carry the existing Dim RGBA" },
+  { re = 'main menu: Load Game glyph colour rgba \[255, 182, 66, 255\] \([1-9]\d* glyphs\)', label = "Load Game remains Bright for first-time imports" },
   { re = 'main menu: New Game glyph colour rgba \[255, 182, 66, 255\] \([1-9]\d* glyphs\)', label = "New Game glyphs stay Bright" },
 ]
 
@@ -37493,6 +37497,36 @@ forbid = [
 manual = "Open terrain-alpha-height-shots/terrain_parallax_ab_9s_a.png and _b.png: the ridge grid in relief in b only."
 
 [[scenario]]
+name = "terrain-alpha-height-anti-tiling"
+source = "[design, #5135] engine/nvforever/src/terrain.rs \"Heights from a diffuse's alpha\" (`alpha_heights_wanted`), docs/spec-notes/pbr-materials.md \"Heights from a ground pack's diffuse alpha\": over the generated DXT5 diffuses with a height map in the alpha (NVF_PLAY_TEST_PBR_GROUND_PACK=alpha-height), started with Terrain parallax and Terrain anti-tiling both on: the aid's flip of the parallax row is asked for and refused (the row is greyed under anti-tiling); anti-tiling switched off, the loaded folded materials take alpha heights then, which they could not if they had been made with them, so none was read while anti-tiling was on"
+note = "parallax is flipped at 11 s (refused: greyed) and anti-tiling at 12 s, on the settings page"
+areas = ["renderer", "graphics", "terrain", "textures", "settings"]
+paths = [
+  "engine/nvforever/src/terrain.rs", "engine/nvforever/src/settings.rs", "engine/nvf-assets/src/texture.rs",
+  "engine/nvf-assets/src/pbr_field/ground.rs", "engine/nvf-assets/src/pbr_field/ground/", "crates/nvf-settings-layout/src/lib.rs",
+]
+env = { NVF_PLAY_TEST_PBR_GROUND_PACK = "alpha-height", NVFOREVER_HOME = "terrain-alpha-height-anti-tiling-home", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "10:16", NVF_PLAY_TEST_SETTINGS = "11:terrain-parallax,12:terrain-anti-tiling" }
+args = ["--pos=-72000,2152,8390", "--heading", "90", "--play", "--no-voice", "--no-messages", "--no-grass", "--hour", "12", "--size", "1280x720", "--graphics-only", "authored-materials,terrain-parallax,terrain-anti-tiling,no-eye-adaptation"]
+run_seconds = 22
+timeout = 180
+expect = [
+  { re = 'pbr ground pack: no sets; a diffuse for each landscape texture with the height map in its alpha', count = 1, label = "the generated alpha-height diffuses are in" },
+  { re = 'terrain: the first 6 texture layers of a quadrant are folded into its base', label = "the GPU folds the layers, so folded materials are made" },
+]
+order = [[
+  { text = "test aid NVF_PLAY_TEST_SETTINGS: terrain-parallax", label = "the aid asked for the parallax row's flip (refused: the forbid below)" },
+  "settings: terrain-anti-tiling off",
+  { re = 'terrain: anti-tiling off \(\d+ folded quadrant materials, [1-9]\d* changed\)', label = "the loaded folded materials flipped back" },
+  { re = 'terrain: heights from diffuse alphas on: [1-9]\d* folded quadrant materials changed, [1-9]\d* textures', label = "anti-tiling off: the materials take the alpha heights, which none held while it was on" },
+]]
+forbid = [
+  { re = 'settings: terrain-parallax (on|off)', label = "the parallax row is greyed while anti-tiling is on: its flip is refused" },
+  { text = "pbr ground pack: FAIL", label = "the ground pack was not written (terrain-alpha-height-anti-tiling)" },
+  { text = "Caught rendering error", label = "a rendering (validation) error with the alpha heights" },
+  { text = "failed and will not be tried again", label = "a pipeline that failed for good (terrain-alpha-height-anti-tiling)" },
+]
+
+[[scenario]]
 name = "terrain-base-height"
 source = "[design, #3846] engine/nvforever/src/terrain.rs \"Parallax\", docs/spec-notes/pbr-materials.md \"The base marches too\": over generated height sets (NVF_PLAY_TEST_PBR_GROUND_PACK=1) a quadrant without painted layers is drawn by the folded material and its base's height map moves with the Terrain parallax switch, at the aid's spot on such a quadrant (NVF_PLAY_TEST_TERRAIN_PARALLAX_AB, base); off again the picture is the first one"
 areas = ["renderer", "graphics", "terrain", "textures"]
@@ -38128,10 +38162,11 @@ manual = "check_before.png: third-person body, arms down; check_glance_*after_*.
 
 [[scenario]]
 name = "physical-lighting"
-source = "[design, #3827 part 5] docs/design/graphics-enhanced.md §3.25 (engine/nvforever/src/lights.rs `physical_patched`, physical_ibl.rs, fog.rs, eye_adapt.rs): with --graphics-only physical-pbr at Goodsprings at noon, the run's switch is on, the physical light loop is installed and the sky's image-based light is made, without a pipeline or rendering error. Whether the look is right is checked in pictures by hand"
+source = "[design, #3827 part 5, #5131] docs/design/graphics-enhanced.md §3.25 (engine/nvforever/src/lights.rs `physical_patched`, physical_ibl.rs, fog.rs, eye_adapt.rs, reflection_sky.rs `run_switch`): with --graphics-only physical-pbr at Goodsprings at noon, the run's switch is on, the physical light loop is installed and the sky's image-based light is made (Reflections on authored materials is on by default, but without an authored set in the mount no reflection cube takes the view's environment map), without a pipeline or rendering error. Whether the look is right is checked in pictures by hand"
 areas = ["renderer", "graphics"]
-paths = ["engine/nvforever/src/physical_ibl.rs", "engine/nvforever/src/lights.rs", "engine/nvforever/src/lights/display_shader.rs", "engine/nvforever/src/fog.rs", "engine/nvforever/src/eye_adapt.rs"]
+paths = ["engine/nvforever/src/physical_ibl.rs", "engine/nvforever/src/lights.rs", "engine/nvforever/src/lights/display_shader.rs", "engine/nvforever/src/lights/reflection_gate.rs", "engine/nvforever/src/reflection_sky.rs", "engine/nvforever/src/fog.rs", "engine/nvforever/src/eye_adapt.rs"]
 args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12", "--graphics-only", "physical-pbr"]
+env = { NVFOREVER_HOME = "physical-lighting-home" }
 run_seconds = 20
 expect = [
   { text = "physical PBR: on", count = 1, label = "the run's switch is on" },
@@ -38139,6 +38174,8 @@ expect = [
   { text = "lights: physical PBR, the main view keeps Tony McMapface", count = 1, label = "the main view tonemaps with Tony McMapface, not the clip" },
   { text = "fog: the game's fog curve installed", label = "the game's fog, not a fog of Physical lighting's own" },
   { re = 'graphics: .*physical PBR lighting', label = "the graphics line names it" },
+  { text = "authored reflections: on, but no authored set in the mount reads a cube (Physical lighting: the sky's image-based light reaches every surface)", count = 1, label = "vanilla data in its own home, reflections on by default: no cube takes the view's environment map (#5131)" },
+  { text = "physical PBR: the sky's image-based light is attached to a world camera", count = 1, label = "the sky's image-based light reaches the world camera (#5131)" },
 ]
 forbid = [
   { text = "Caught rendering error", label = "a rendering (validation) error" },
@@ -38151,7 +38188,7 @@ note = "Written 2026-11-25 (the split of #3828); first run 2026-11-26 on vanilla
 name = "physical-lighting-volumetric"
 source = "[design, agreed with the volumetric work 2026-11-26] docs/design/graphics-enhanced.md §3.25 (engine/nvforever/src/sky.rs `physical_cloud_light`, volumetric_clouds.rs `compose_uniform`): started with --graphics-only physical-pbr,volumetric-clouds-high,volumetric-light at Goodsprings at 17:30, the volumetric rows run under Physical lighting: the graphics line names both, the light in the air is wanted, and nothing fails to compile"
 areas = ["renderer", "graphics"]
-paths = ["engine/nvforever/src/graphics.rs", "engine/nvforever/src/volumetric_clouds.rs", "engine/nvforever/src/volumetric_clouds.wesl", "engine/nvforever/src/sky.rs", "engine/nvforever/src/medium_air_demand.rs", "engine/nvf-assets/src/tone_input.wesl", "crates/nvf-settings-layout/src/lib.rs"]
+paths = ["engine/nvforever/src/graphics.rs", "engine/nvforever/src/volumetric_clouds.rs", "engine/nvforever/src/volumetric_clouds.wesl", "engine/nvforever/src/sky.rs", "engine/nvforever/src/medium_air_demand.rs", "engine/nvf-assets/src/tone_input.wesl", "crates/nvf-settings-layout/src/lib.rs", "engine/nvforever/src/lights/reflection_gate.rs", "engine/nvforever/src/reflection_sky.rs", "engine/nvforever/src/physical_ibl.rs"]
 args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "17.5", "--graphics-only", "physical-pbr,volumetric-clouds-high,volumetric-light"]
 run_seconds = 20
 expect = [
@@ -38513,69 +38550,38 @@ expect = [
 ]
 
 [[scenario]]
-name = "sharp-font-dialogue"
-source = "[design] docs/design/sharp-interface.md: with Menu Font Sharp the dialogue's name, spoken line, choices box, highlight and [Tab] Goodbye in the Sharp design (dialogue_menu.rs sharp_layout)"
-note = "dialogue-goodbye-hint's run at 1920x1080 with Menu Font Sharp set on the settings page during a pause at 4-6 s; shots of Chet's spoken line (16 s) and the choices (30 s, 33 s) for a look by eye"
-areas = ["dialogue", "menus"]
-paths = ["engine/nvf-play/src/dialogue_menu.rs", "engine/nvf-play/src/vector_menu.rs"]
-env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "4:6", NVF_PLAY_TEST_SETTINGS = "4.5:menu-font=Sharp", NVF_PLAY_TEST_TALK = "11:GSChetRef=", NVF_PLAY_TEST_TALK_DELAY = "60", NVF_PLAY_TEST_KEYS = "36:tab", NVF_PLAY_TEST_SHOTS = "16:sharp_dialogue_spoken.png,30:sharp_dialogue_choices.png,33:sharp_dialogue_choices_2.png" }
-args = ["--cell", "GSGeneralStore", "--play", "--no-voice", "--no-messages", "--size", "1920x1080"]
-run_seconds = 48
-order = [[
-  "settings: menu-font Sharp",
-  { re = 'interface: the HUD, menus and minigames in the sharp \(Roboto Condensed\) font', label = "the screens follow the row to Sharp" },
-  { re = 'dialogue: conversation with GSChetRef ended \(goodbye,', label = "the real Tab ends it by its Goodbye line" },
-]]
+name = "benchmark-shared-process"
+source = "[design, #5085] docs/design/benchmark-mode.md (Shared process)"
+note = "An interior in WastelandNV, then an exterior in TheStripWorldNew, in one engine process: the second scene goes in through door travel's reset behind the black cover"
+areas = ["benchmark", "rendering"]
+paths = ["engine/nvforever/src/benchmark/**", "engine/nvforever/src/worldspace.rs", "tools/smoke/fixtures/benchmark-shared.toml"]
+args = ["--benchmark", "{repo}/tools/smoke/fixtures/benchmark-shared.toml", "--benchmark-process", "shared", "--size", "960x540"]
+run_seconds = 90
+ends = "benchmark complete:"
+expect = [
+  { re = '^benchmark: vanilla / ', count = 1, label = "one engine process for the preset" },
+  { re = '^benchmark: vanilla / shared-saloon, shared-strip$', label = "it runs both scenes in order" },
+  { text = "benchmark: scene 2 of 2: shared-strip", label = "the process goes on into the second scene" },
+  { re = 'render: worldspace [0-9A-F]{8} -> [0-9A-F]{8} \(TheStripWorldNew\)', count = 1, label = "the worldspace switches once, to the Strip's" },
+  { re = '^\| vanilla \| shared-saloon \| [1-9][0-9]* \|', label = "the first scene has measured frames" },
+  { re = '^\| vanilla \| shared-strip \| [1-9][0-9]* \|', label = "the second scene has measured frames" },
+]
 
 [[scenario]]
-name = "sharp-font-container"
-source = "[design] docs/design/sharp-interface.md: with Menu Font Sharp the container menu (headings, cards, condition meter, marks) and its How many? prompt, drawn from QuantityMenu by default, in the Sharp design"
-note = "container-default-drawing's give and keys at 1920x1080 with the default tile menus (the prompt from its file) and Menu Font Sharp set during a pause at 4-6 s; shots for a look by eye"
-areas = ["menus"]
-paths = ["engine/nvf-play/src/menu/look.rs", "engine/nvf-play/src/tiles/menus.rs", "engine/nvf-play/src/vector_menu.rs"]
-env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "4:6", NVF_PLAY_TEST_SETTINGS = "4.5:menu-font=Sharp", NVF_PLAY_TEST_GIVE = "00004241:20,000E9C3B,0008F21A,0003307F,00015169:2,00022102,000E3778,00020423,00034045,0008C214,0008ED0B,0001519E", NVF_PLAY_TEST_EQUIP = "000E3778", NVF_PLAY_TEST_KEYS = "12:f10,14:a,16:enter,17.5:e,18:enter,18.5:a,20:d,22:a,22.2:down,22.4:down,22.6:down,22.8:down,23:down,23.2:down,23.4:down,23.6:down,25:wheel-down,25.5:wheel-up,33:r,35:f10,36.5:e", NVF_PLAY_TEST_SHOTS = "13:sharp_container_open.png,17:sharp_container_prompt.png,21:sharp_container_right.png,22.5:sharp_container_card_weapon.png,22.7:sharp_container_card_armour.png,23.1:sharp_container_card_aid.png" }
-args = ["--cell", "GSSchoolHouse", "--pos", "1000,-560,3340", "--heading", "0", "--play", "--no-voice", "--no-messages", "--size", "1920x1080"]
-run_seconds = 40
-order = [[
-  "settings: menu-font Sharp",
-  { re = 'interface: the HUD, menus and minigames in the sharp \(Roboto Condensed\) font', label = "the screens follow the row to Sharp" },
-  "F10: nearest container",
-  { re = 'how many\? \(70 of 70\)', label = "the prompt asks" },
-  { re = 'menu: AmountOk: ', label = "the stack moved" },
-  "menu: close",
-]]
-
-[[scenario]]
-name = "sharp-font-barter"
-source = "[design] docs/design/sharp-interface.md: with Menu Font Sharp the barter menu's headings (arrows centred on the line), cards (Weight) and prompt in the Sharp design"
-note = "barter-default-drawing's script, give and keys at 1920x1080 with the default tile menus and Menu Font Sharp set during a pause at 4-6 s; shots for a look by eye"
-areas = ["menus"]
-paths = ["engine/nvf-play/src/menu/look.rs", "engine/nvf-play/src/vector_menu.rs"]
-env = { NVF_PLAY_AIDS_FROM_SCRIPTS = "0", NVF_PLAY_TEST_SCRIPT_MENUS = "off", NVF_PLAY_TEST_PAUSE = "4:6", NVF_PLAY_TEST_SETTINGS = "4.5:menu-font=Sharp", NVF_PLAY_TEST_SCRIPT = "9:call:0x00104C79:ShowBarterMenu", NVF_PLAY_TEST_GIVE = "0000000F:100,0000434F:1,00176AC4:3", NVF_PLAY_TEST_KEYS = "14.5:enter,16:right,16.2:up,16.5:enter,18:left,18.5:enter,19:enter,20.5:a,22:bracketleft,24:bracketright,29:down,30:pagedown,31:wheel-down,32:right,36.5:x", NVF_PLAY_TEST_SHOTS = "13:sharp_barter_open.png,15:sharp_barter_offered.png,19:sharp_barter_sale.png,23:sharp_barter_category.png" }
-args = ["--cell", "GSGeneralStore", "--play", "--no-voice", "--no-messages", "--size", "1920x1080"]
-run_seconds = 42
-order = [[
-  "settings: menu-font Sharp",
-  "menu: a script opens the barter menu with 0x00104C79",
-  "menu: Accept: Traded",
-  "menu: close",
-]]
-
-[[scenario]]
-name = "sharp-font-vats"
-source = "[design] docs/design/sharp-interface.md: with Menu Font Sharp the classic VATS screen's brackets, queue divider and arrows in vector (tiles::draw vector_decorations)"
-note = "vats-classic-menu-file's run at 1920x1080 with Menu Font Sharp set during a pause at 1-2.5 s (the aids' clock runs on); shots of the target screen before and after the first queued attack"
-areas = ["vats", "ui"]
-paths = ["engine/nvf-play/src/tiles/draw.rs", "engine/nvf-play/src/vector_hud.rs"]
-env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_PAUSE = "1:2.5", NVF_PLAY_TEST_SETTINGS = "1.5:menu-font=Sharp", NVF_PLAY_TEST_SCRIPT = "3:combat:0x000F573F:player,3:combat:0x0013E5BB:player", NVF_PLAY_TEST_EQUIP = "0008F216", NVF_PLAY_TEST_GIVE = "0008ED02:24", NVF_PLAY_TEST_CONTROL = "3:weapon,4.5:reload,9.8:aimvats", NVF_PLAY_TEST_KEYS = "10:v,11:s,11.5:mouse-left,12:mouse-left,12.5:e", NVF_PLAY_TEST_VATS_STYLE = "classic", NVF_PLAY_TEST_SHOTS = "10.8:sharp_vats.png,11.8:sharp_vats_queued.png" }
-args = ["--cell", "Goodsprings", "--pos=-45600,65000,7000", "--play", "--hour", "12", "--no-voice", "--no-messages", "--npc-packages", "000F573F,0013E5BB", "--size", "1920x1080"]
-run_seconds = 20
-order = [[
-  "settings: menu-font Sharp",
-  { re = 'ui: built VATSMenu \(menus\\vats_menu\.xml, \d+ tiles\)', label = "the game's VATS menu file is built" },
-  { re = 'tiles: VATSMenu drawn from tiles: [1-9]\d* parts, selected ".+" \d+, 1 queued', label = "an attack queued" },
-  "vats mode: firing 2 marked shots",
-]]
+name = "benchmark-shared-bad-weather"
+source = "[design, #5085] docs/design/benchmark-mode.md (Shared process): every scene's sky is checked before the window opens"
+note = "The second scene of the route names a weather no load order has; a shared run must fail on it at validation, not measure it under the first scene's sky"
+areas = ["benchmark"]
+paths = ["engine/nvforever/src/benchmark/**", "engine/nvforever/src/worldspace.rs", "tools/smoke/fixtures/benchmark-shared-bad-weather.toml"]
+args = ["--benchmark", "{repo}/tools/smoke/fixtures/benchmark-shared-bad-weather.toml", "--benchmark-process", "shared", "--size", "960x540"]
+run_seconds = 60
+exit = 1
+ends = "benchmark: vanilla-shared exited with"
+expect = [
+  { text = "error: shared-strip: sky: no weather NVFSmokeNoSuchWeather", count = 1, label = "the later scene's sky fails the run by its scene's name" },
+  { text = "benchmark: scene 2 of 2", count = 0, label = "no scene was run after the first" },
+  { text = "benchmark shared-saloon: load", count = 0, label = "nothing was measured" },
+]
 
 [[scenario]]
 name = "vault3-captives-out-of-the-fight"
@@ -38657,6 +38663,141 @@ expect = [
 ]
 
 [[scenario]]
+name = "physical-lighting-occlusion"
+source = "[design, #3827 part 2] docs/design/graphics-enhanced.md §3.25 (engine/nvforever/src/ssao_lighting/hook.rs `PHYSICAL_HOOK_EDITS`, ssao_lighting.wesl `nvf_physical_occlusion`): with --graphics-only physical-pbr,ambient-occlusion at Goodsprings at noon, the occlusion goes into the physical light loop (the local occlusion, the sky visibility and the sun's contact shadow), every material that reads it compiles and draws, and the RTGI hook says why it waits. Whether the look is right is checked in pictures by hand"
+areas = ["renderer", "graphics"]
+paths = ["engine/nvforever/src/ssao*", "engine/nvforever/src/ssao_lighting/**", "engine/nvforever/src/lights.rs", "engine/nvforever/src/lights/display_shader.rs", "engine/nvf-shader-tests/**"]
+args = ["--cell", "Goodsprings", "--hour", "12", "--play", "--no-voice", "--no-messages", "--graphics-only", "physical-pbr,ambient-occlusion"]
+run_seconds = 16
+order = [[
+  { text = "lights: physical PBR linear lighting installed", label = "the physical light loop (Goodsprings)" },
+  { text = "lights: ambient occlusion hook installed", label = "the physical hook after it (Goodsprings)" },
+  { text = "ambient occlusion: on the ambient light in the lighting (main camera)", label = "the bindings on the main camera once the hook is in (Goodsprings)" },
+]]
+expect = [
+  { text = "physical PBR: on", count = 1, label = "the run's switch is on (Goodsprings)" },
+  { text = "ambient occlusion: on the ambient light in the lighting (main camera)", count = 1, label = "said once: it stays in the lighting (Goodsprings)" },
+  { text = "RTGI volume: not under physical PBR yet (its hook is written for the display-value sum)", count = 1, label = "the bounce light's hook waits, and says why (Goodsprings)" },
+]
+forbid = [
+  { text = "Caught rendering error", label = "a rendering (validation) error with the occlusion in the physical loop (Goodsprings)" },
+  { text = "Shader validation error", label = "a material shader with NVF_AMBIENT_OCCLUSION under Physical lighting does not compile (Goodsprings)" },
+  { text = "failed and will not be tried again", label = "a pipeline that failed for good (Goodsprings)" },
+  { text = "hook's anchors not found", label = "the lighting hooks apply to the physical loop (Goodsprings)" },
+  { text = "lighting hook is not installed", label = "the occlusion goes into the lighting, not the fallback (Goodsprings)" },
+  { text = "DeviceLost", label = "the GPU device was lost (Goodsprings)" },
+]
+note = "Written 2026-11-26 (#4287, the occlusion's hook for the physical loop); first run 2026-11-26 on vanilla data: PASS."
+
+[[scenario]]
+name = "physical-lighting-occlusion-interior"
+source = "[design, #3827 part 2] docs/design/graphics-enhanced.md §3.25 (engine/nvforever/src/ssao_lighting/hook.rs `PHYSICAL_HOOK_EDITS`, ssao_lighting.wesl `nvf_physical_occlusion`): with --graphics-only physical-pbr,ambient-occlusion in the Prospector Saloon, lit by lamps, the occlusion goes into the physical light loop (the local occlusion, the sky visibility and the sun's contact shadow), every material that reads it compiles and draws, and the RTGI hook says why it waits. Whether the look is right is checked in pictures by hand"
+areas = ["renderer", "graphics"]
+paths = ["engine/nvforever/src/ssao*", "engine/nvforever/src/ssao_lighting/**", "engine/nvforever/src/lights.rs", "engine/nvforever/src/lights/display_shader.rs", "engine/nvf-shader-tests/**"]
+args = ["--cell", "GSProspectorSaloonInterior", "--play", "--no-voice", "--no-messages", "--graphics-only", "physical-pbr,ambient-occlusion"]
+run_seconds = 16
+order = [[
+  { text = "lights: physical PBR linear lighting installed", label = "the physical light loop (the saloon)" },
+  { text = "lights: ambient occlusion hook installed", label = "the physical hook after it (the saloon)" },
+  { text = "ambient occlusion: on the ambient light in the lighting (main camera)", label = "the bindings on the main camera once the hook is in (the saloon)" },
+]]
+expect = [
+  { text = "physical PBR: on", count = 1, label = "the run's switch is on (the saloon)" },
+  { text = "ambient occlusion: on the ambient light in the lighting (main camera)", count = 1, label = "said once: it stays in the lighting (the saloon)" },
+  { text = "RTGI volume: not under physical PBR yet (its hook is written for the display-value sum)", count = 1, label = "the bounce light's hook waits, and says why (the saloon)" },
+]
+forbid = [
+  { text = "Caught rendering error", label = "a rendering (validation) error with the occlusion in the physical loop (the saloon)" },
+  { text = "Shader validation error", label = "a material shader with NVF_AMBIENT_OCCLUSION under Physical lighting does not compile (the saloon)" },
+  { text = "failed and will not be tried again", label = "a pipeline that failed for good (the saloon)" },
+  { text = "hook's anchors not found", label = "the lighting hooks apply to the physical loop (the saloon)" },
+  { text = "lighting hook is not installed", label = "the occlusion goes into the lighting, not the fallback (the saloon)" },
+  { text = "DeviceLost", label = "the GPU device was lost (the saloon)" },
+]
+note = "Written 2026-11-26 (#4287, the occlusion's hook for the physical loop); first run 2026-11-26 on vanilla data: PASS."
+
+[[scenario]]
+name = "sharp-font-screens"
+source = "[design] docs/design/sharp-interface.md: with Menu Font Sharp the HUD, the menus and the minigames are drawn in the sharp font too (vector_font::screen_face), the Pip-Boy and the terminals in the game's own; Original draws them in the game's font again"
+note = "GSHouseInterior03 beside the refrigerator (its prompt, the HUD); Menu Font Sharp on the settings page at 10.5 s, a shot of the HUD at 13.5 s (sharp_font_hud.png); Original again at 15.5 s, a shot at 18 s (sharp_font_original.png)"
+areas = ["hud", "menus"]
+paths = ["engine/nvf-play/src/vector_font.rs", "engine/nvf-play/src/interface.rs", "engine/nvf-play/src/hud.rs", "engine/nvf-play/src/reticle.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_NEAR = "00105658", NVF_PLAY_TEST_PAUSE = "10:12,15:16.5", NVF_PLAY_TEST_SETTINGS = "10.5:menu-font=Sharp,15.5:menu-font=Original", NVF_PLAY_TEST_SHOTS = "13.5:sharp_font_hud.png,18:sharp_font_original.png" }
+args = ["--cell", "GSHouseInterior03", "--play", "--no-voice", "--no-messages", "--size", "1280x720"]
+run_seconds = 20
+order = [[
+  "settings: menu-font Sharp",
+  { re = 'interface: the HUD, menus and minigames in the sharp \(Roboto Condensed\) font', label = "the screens follow the row to Sharp" },
+  "settings: menu-font Original",
+  { re = "interface: the HUD, menus and minigames in the game's own font", label = "and back to the game's font" },
+]]
+
+[[scenario]]
+name = "sharp-font-dialogue"
+source = "[design] docs/design/sharp-interface.md: with Menu Font Sharp the dialogue's name, spoken line, choices box, highlight and [Tab] Goodbye in the Sharp design (dialogue_menu.rs sharp_layout)"
+note = "dialogue-goodbye-hint's run at 1920x1080 with Menu Font Sharp set on the settings page during a pause at 4-6 s; shots of Chet's spoken line (16 s) and the choices (30 s, 33 s) for a look by eye"
+areas = ["dialogue", "menus"]
+paths = ["engine/nvf-play/src/dialogue_menu.rs", "engine/nvf-play/src/vector_menu.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "4:6", NVF_PLAY_TEST_SETTINGS = "4.5:menu-font=Sharp", NVF_PLAY_TEST_TALK = "11:GSChetRef=", NVF_PLAY_TEST_TALK_DELAY = "60", NVF_PLAY_TEST_KEYS = "36:tab", NVF_PLAY_TEST_SHOTS = "16:sharp_dialogue_spoken.png,30:sharp_dialogue_choices.png,33:sharp_dialogue_choices_2.png" }
+args = ["--cell", "GSGeneralStore", "--play", "--no-voice", "--no-messages", "--size", "1920x1080"]
+run_seconds = 48
+order = [[
+  "settings: menu-font Sharp",
+  { re = 'interface: the HUD, menus and minigames in the sharp \(Roboto Condensed\) font', label = "the screens follow the row to Sharp" },
+  { re = 'dialogue: conversation with GSChetRef ended \(goodbye,', label = "the real Tab ends it by its Goodbye line" },
+]]
+
+[[scenario]]
+name = "sharp-font-container"
+source = "[design] docs/design/sharp-interface.md: with Menu Font Sharp the container menu (headings, cards, condition meter, marks) and its How many? prompt, drawn from QuantityMenu by default, in the Sharp design"
+note = "container-default-drawing's give and keys at 1920x1080 with the default tile menus (the prompt from its file) and Menu Font Sharp set during a pause at 4-6 s; shots for a look by eye"
+areas = ["menus"]
+paths = ["engine/nvf-play/src/menu/look.rs", "engine/nvf-play/src/tiles/menus.rs", "engine/nvf-play/src/vector_menu.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "4:6", NVF_PLAY_TEST_SETTINGS = "4.5:menu-font=Sharp", NVF_PLAY_TEST_GIVE = "00004241:20,000E9C3B,0008F21A,0003307F,00015169:2,00022102,000E3778,00020423,00034045,0008C214,0008ED0B,0001519E", NVF_PLAY_TEST_EQUIP = "000E3778", NVF_PLAY_TEST_KEYS = "12:f10,14:a,16:enter,17.5:e,18:enter,18.5:a,20:d,22:a,22.2:down,22.4:down,22.6:down,22.8:down,23:down,23.2:down,23.4:down,23.6:down,25:wheel-down,25.5:wheel-up,33:r,35:f10,36.5:e", NVF_PLAY_TEST_SHOTS = "13:sharp_container_open.png,17:sharp_container_prompt.png,21:sharp_container_right.png,22.5:sharp_container_card_weapon.png,22.7:sharp_container_card_armour.png,23.1:sharp_container_card_aid.png" }
+args = ["--cell", "GSSchoolHouse", "--pos", "1000,-560,3340", "--heading", "0", "--play", "--no-voice", "--no-messages", "--size", "1920x1080"]
+run_seconds = 40
+order = [[
+  "settings: menu-font Sharp",
+  { re = 'interface: the HUD, menus and minigames in the sharp \(Roboto Condensed\) font', label = "the screens follow the row to Sharp" },
+  "F10: nearest container",
+  { re = 'how many\? \(70 of 70\)', label = "the prompt asks" },
+  { re = 'menu: AmountOk: ', label = "the stack moved" },
+  "menu: close",
+]]
+
+[[scenario]]
+name = "sharp-font-barter"
+source = "[design] docs/design/sharp-interface.md: with Menu Font Sharp the barter menu's headings (arrows centred on the line), cards (Weight) and prompt in the Sharp design"
+note = "barter-default-drawing's script, give and keys at 1920x1080 with the default tile menus and Menu Font Sharp set during a pause at 4-6 s; shots for a look by eye"
+areas = ["menus"]
+paths = ["engine/nvf-play/src/menu/look.rs", "engine/nvf-play/src/vector_menu.rs"]
+env = { NVF_PLAY_AIDS_FROM_SCRIPTS = "0", NVF_PLAY_TEST_SCRIPT_MENUS = "off", NVF_PLAY_TEST_PAUSE = "4:6", NVF_PLAY_TEST_SETTINGS = "4.5:menu-font=Sharp", NVF_PLAY_TEST_SCRIPT = "9:call:0x00104C79:ShowBarterMenu", NVF_PLAY_TEST_GIVE = "0000000F:100,0000434F:1,00176AC4:3", NVF_PLAY_TEST_KEYS = "14.5:enter,16:right,16.2:up,16.5:enter,18:left,18.5:enter,19:enter,20.5:a,22:bracketleft,24:bracketright,29:down,30:pagedown,31:wheel-down,32:right,36.5:x", NVF_PLAY_TEST_SHOTS = "13:sharp_barter_open.png,15:sharp_barter_offered.png,19:sharp_barter_sale.png,23:sharp_barter_category.png" }
+args = ["--cell", "GSGeneralStore", "--play", "--no-voice", "--no-messages", "--size", "1920x1080"]
+run_seconds = 42
+order = [[
+  "settings: menu-font Sharp",
+  "menu: a script opens the barter menu with 0x00104C79",
+  "menu: Accept: Traded",
+  "menu: close",
+]]
+
+[[scenario]]
+name = "sharp-font-vats"
+source = "[design] docs/design/sharp-interface.md: with Menu Font Sharp the classic VATS screen's brackets, queue divider and arrows in vector (tiles::draw vector_decorations)"
+note = "vats-classic-menu-file's run at 1920x1080 with Menu Font Sharp set during a pause at 1-2.5 s (the aids' clock runs on); shots of the target screen before and after the first queued attack"
+areas = ["vats", "ui"]
+paths = ["engine/nvf-play/src/tiles/draw.rs", "engine/nvf-play/src/vector_hud.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_PAUSE = "1:2.5", NVF_PLAY_TEST_SETTINGS = "1.5:menu-font=Sharp", NVF_PLAY_TEST_SCRIPT = "3:combat:0x000F573F:player,3:combat:0x0013E5BB:player", NVF_PLAY_TEST_EQUIP = "0008F216", NVF_PLAY_TEST_GIVE = "0008ED02:24", NVF_PLAY_TEST_CONTROL = "3:weapon,4.5:reload,9.8:aimvats", NVF_PLAY_TEST_KEYS = "10:v,11:s,11.5:mouse-left,12:mouse-left,12.5:e", NVF_PLAY_TEST_VATS_STYLE = "classic", NVF_PLAY_TEST_SHOTS = "10.8:sharp_vats.png,11.8:sharp_vats_queued.png" }
+args = ["--cell", "Goodsprings", "--pos=-45600,65000,7000", "--play", "--hour", "12", "--no-voice", "--no-messages", "--npc-packages", "000F573F,0013E5BB", "--size", "1920x1080"]
+run_seconds = 20
+order = [[
+  "settings: menu-font Sharp",
+  { re = 'ui: built VATSMenu \(menus\\vats_menu\.xml, \d+ tiles\)', label = "the game's VATS menu file is built" },
+  { re = 'tiles: VATSMenu drawn from tiles: [1-9]\d* parts, selected ".+" \d+, 1 queued', label = "an attack queued" },
+  "vats mode: firing 2 marked shots",
+]]
+
+[[scenario]]
 name = "sharp-font-loading"
 source = "[design] docs/design/sharp-interface.md: the loading screen's tip in the sharp letters, on its band, wrapped inside the LSCT's box"
 note = "loading-screen-look's run with Menu Font Sharp set during a pause at 2-3.5 s (before the door at 5 s); the door's loading screen is shot (sharp-font-loading.png) for a look by eye"
@@ -38696,4 +38837,3 @@ env = { NVFOREVER_HOME = "sharp-hud-scale-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0
 args = ["--cell", "GSHouseInterior03", "--play", "--no-voice", "--no-messages"]
 run_seconds = 14
 expect = [{ re = 'interface: UI scale 50% \(the HUD drawn at 50%', label = "the HUD at 50%, read from the home" }]
-
