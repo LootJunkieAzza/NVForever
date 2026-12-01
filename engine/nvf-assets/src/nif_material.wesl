@@ -1214,37 +1214,44 @@ fn nif_fragment(
     // The weight, normal and status views are drawn as unlit colour without fog (no early
     // return: the lighting code after it keeps uniform control flow), their emission
     // cleared below.
-    @if(MESH_TERRAIN_BLEND && !PREPASS_PIPELINE) let terrain_unlit = mesh_terrain_unlit_view(mesh_terrain_view(in.instance_index));
-    // [design] Round 10a: the lookup's inputs, with the game-xy derivatives captured at the
-    // top of nif_fragment (before any discard), passed in for the lookup's branches; #2661
-    // review: the face's steepness from the world-position derivatives captured there.
-    @if(MESH_TERRAIN_BLEND && !PREPASS_PIPELINE) let terrain_inputs = MeshTerrainInputs(distance(view.world_position, in.world_position.xyz), terrain_dx, terrain_dy, view.mip_bias, mesh_terrain_shading(in.instance_index), mesh_terrain_face_up(terrain_wdx, terrain_wdy, pbr_input.world_normal));
+    @if(MESH_TERRAIN_BLEND && !PREPASS_PIPELINE) let terrain_view = mesh_terrain_view(in.instance_index);
+    @if(MESH_TERRAIN_BLEND && !PREPASS_PIPELINE) let terrain_unlit = mesh_terrain_unlit_view(terrain_view);
     // [design] Reflections (NVF_PBR_REFLECT, below): the mesh's share of the reflection, 1
     // unless full mesh terrain shading moves the material towards the landscape's.
     @if(!PREPASS_PIPELINE && NVF_PBR_REFLECT) var reflect_share = 1.0;
     @if(MESH_TERRAIN_BLEND && !PREPASS_PIPELINE) {
-        let terrain = mesh_terrain_lookup(in.instance_index, in.world_position.xyz, pbr_input.world_normal, terrain_inputs);
-        let terrain_view = mesh_terrain_view(in.instance_index);
-        if terrain_unlit {
-            pbr_input.material.base_color = vec4(mesh_terrain_diagnostic(terrain_view, terrain, pbr_input.material.base_color.rgb), pbr_input.material.base_color.a);
-            pbr_input.material.flags = (pbr_input.material.flags | STANDARD_MATERIAL_FLAGS_UNLIT_BIT) & ~STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT;
-        } else if terrain_view == 3u {
-            pbr_input.material.base_color = vec4(mesh_terrain_diagnostic(terrain_view, terrain, pbr_input.material.base_color.rgb), pbr_input.material.base_color.a);
-        } else if terrain.status == LOOKUP_SUCCESS && terrain.weight > 0.0 {
-            let w = terrain.weight;
-            pbr_input.material.base_color = vec4(mix(pbr_input.material.base_color.rgb, mesh_terrain_target_colour(terrain), w), pbr_input.material.base_color.a);
-            if mesh_terrain_shading(in.instance_index) == 1u {
-                pbr_input.N = mesh_terrain_blend_normal(pbr_input.N, mesh_terrain_target_normal(terrain), w);
-                pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, LAND_ROUGHNESS, w);
-                pbr_input.material.reflectance = mix(pbr_input.material.reflectance, vec3(LAND_REFLECTANCE), w);
-                pbr_input.material.metallic = mix(pbr_input.material.metallic, 0.0, w);
-                pbr_input.material.emissive = vec4(pbr_input.material.emissive.rgb * (1.0 - w), pbr_input.material.emissive.a);
-                pbr_input.material.clearcoat *= 1.0 - w;
-                pbr_input.material.anisotropy_strength *= 1.0 - w;
-                pbr_input.anisotropy_strength *= 1.0 - w;
-                // The reflection fades with the mesh's share, so the dielectric sheen is gone
-                // at w = 1 as well as the metal.
-                @if(NVF_PBR_REFLECT) reflect_share = 1.0 - w;
+        let terrain_view_dist = distance(view.world_position, in.world_position.xyz);
+        // [design] Fade the sub-pixel contact band out before skipping the lookup.
+        let terrain_dist_fade = 1.0 - smoothstep(2560.0, 3072.0, terrain_view_dist);
+        if terrain_unlit || terrain_view == 3u || terrain_dist_fade > 0.0 {
+            // [design] Round 10a: the lookup's inputs, with the game-xy derivatives captured at the
+            // top of nif_fragment (before any discard), passed in for the lookup's branches; #2661
+            // review: the face's steepness from the world-position derivatives captured there.
+            let terrain_inputs = MeshTerrainInputs(terrain_view_dist, terrain_dx, terrain_dy, view.mip_bias, mesh_terrain_shading(in.instance_index), mesh_terrain_face_up(terrain_wdx, terrain_wdy, pbr_input.world_normal));
+            let terrain = mesh_terrain_lookup(in.instance_index, in.world_position.xyz, pbr_input.world_normal, terrain_inputs);
+            if terrain_unlit {
+                pbr_input.material.base_color = vec4(mesh_terrain_diagnostic(terrain_view, terrain, pbr_input.material.base_color.rgb), pbr_input.material.base_color.a);
+                pbr_input.material.flags = (pbr_input.material.flags | STANDARD_MATERIAL_FLAGS_UNLIT_BIT) & ~STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT;
+            } else if terrain_view == 3u {
+                pbr_input.material.base_color = vec4(mesh_terrain_diagnostic(terrain_view, terrain, pbr_input.material.base_color.rgb), pbr_input.material.base_color.a);
+            } else if terrain.status == LOOKUP_SUCCESS && terrain.weight > 0.0 {
+                let w = terrain.weight * terrain_dist_fade;
+                if w > 0.0 {
+                    pbr_input.material.base_color = vec4(mix(pbr_input.material.base_color.rgb, mesh_terrain_target_colour(terrain), w), pbr_input.material.base_color.a);
+                    if mesh_terrain_shading(in.instance_index) == 1u {
+                        pbr_input.N = mesh_terrain_blend_normal(pbr_input.N, mesh_terrain_target_normal(terrain), w);
+                        pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, LAND_ROUGHNESS, w);
+                        pbr_input.material.reflectance = mix(pbr_input.material.reflectance, vec3(LAND_REFLECTANCE), w);
+                        pbr_input.material.metallic = mix(pbr_input.material.metallic, 0.0, w);
+                        pbr_input.material.emissive = vec4(pbr_input.material.emissive.rgb * (1.0 - w), pbr_input.material.emissive.a);
+                        pbr_input.material.clearcoat *= 1.0 - w;
+                        pbr_input.material.anisotropy_strength *= 1.0 - w;
+                        pbr_input.anisotropy_strength *= 1.0 - w;
+                        // The reflection fades with the mesh's share, so the dielectric sheen is gone
+                        // at w = 1 as well as the metal.
+                        @if(NVF_PBR_REFLECT) reflect_share = 1.0 - w;
+                    }
+                }
             }
         }
     }

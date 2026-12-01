@@ -228,15 +228,16 @@ fn composed_production_blend_module_validates_with_key_on_and_off() {
     assert_eq!(shared("dpdx(in.world_position.xyz)"), 1, "the world-position derivatives are taken once");
     assert_eq!(shared("dpdy(in.world_position.xyz)"), 1, "the world-position derivatives are taken once");
     assert!(at("mesh_terrain_face_up(terrain_wdx, terrain_wdy, pbr_input.world_normal)") > at("let terrain_inputs = MeshTerrainInputs("), "the face's steepness is one of the lookup's inputs");
-    let inputs = at("let terrain_inputs = MeshTerrainInputs(distance(view.world_position, in.world_position.xyz), terrain_dx, terrain_dy, view.mip_bias,");
-    assert!(inputs < at("let terrain = mesh_terrain_lookup("));
-    let line_start = body[..inputs].rfind('\n').unwrap();
-    assert_eq!(body[line_start + 1..inputs].trim(), "@if(MESH_TERRAIN_BLEND && !PREPASS_PIPELINE)", "a top-level statement, not inside a branch");
-    // [design] Zero weight leaves every shading input as it was: the surface blend sits
-    // inside the positive-weight branch, which hybrid v2 keeps.
-    let branch = material.find("} else if terrain.status == LOOKUP_SUCCESS && terrain.weight > 0.0 {").expect("the positive-weight branch");
+    let distance = at("let terrain_view_dist = distance(view.world_position, in.world_position.xyz);");
+    let gate = at("if terrain_unlit || terrain_view == 3u || terrain_dist_fade > 0.0 {");
+    let inputs = at("let terrain_inputs = MeshTerrainInputs(terrain_view_dist, terrain_dx, terrain_dy, view.mip_bias,");
+    assert!(distance < gate && gate < inputs && inputs < at("let terrain = mesh_terrain_lookup("));
+    // Zero faded weight leaves every shading input as it was.
+    let weight = at("let w = terrain.weight * terrain_dist_fade;");
+    let branch = at("if w > 0.0 {");
+    assert!(at("} else if terrain.status == LOOKUP_SUCCESS && terrain.weight > 0.0 {") < weight && weight < branch);
     for input in ["pbr_input.material.base_color = vec4(mix(pbr_input.material.base_color.rgb, mesh_terrain_target_colour(terrain), w)", "pbr_input.N = mesh_terrain_blend_normal(pbr_input.N, mesh_terrain_target_normal(terrain), w)", "pbr_input.material.perceptual_roughness = mix(", "pbr_input.material.emissive = vec4(pbr_input.material.emissive.rgb * (1.0 - w)"] {
-        assert!(material.find(input).unwrap() > branch, "{input}");
+        assert!(at(input) > branch, "{input}");
     }
     // [design] The layer detail is read only inside the lookup's positive-weight, positive-
     // share branch, with explicit gradients from the inputs, and normal maps only for full
