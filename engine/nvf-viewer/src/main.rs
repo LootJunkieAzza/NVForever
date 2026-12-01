@@ -214,9 +214,13 @@ fn quit_keys(input: Res<ButtonInput<KeyCode>>, mut commands: Commands, mut count
     }
 }
 
-fn setup(mut commands: Commands) {
+fn setup(mut commands: Commands, anchor: Res<nvf_assets::nif_material::TransmissionAnchorAssets>) {
+    // This preview draws arbitrary NIFs, including additive and refracting materials.
+    let anchor = anchor.spawn(&mut commands);
+    commands.entity(anchor).insert(Visibility::Visible);
     commands.spawn((
         Camera3d::default(),
+        bevy::pbr::ScreenSpaceTransmission { steps: 1, ..default() },
         Projection::Perspective(PerspectiveProjection { far: 200_000.0, near: 1.0, ..default() }),
         Transform::from_xyz(0.0, 100.0, 300.0),
         Orbit { target: Vec3::ZERO, distance: 300.0, yaw: 0.6, pitch: -0.35 },
