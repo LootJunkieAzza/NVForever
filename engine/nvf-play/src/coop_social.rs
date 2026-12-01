@@ -557,7 +557,7 @@ fn social_aid(
             }
             AidStep::Pick(kind) => match social.wheel.as_mut() {
                 Some(w) => {
-                    w.picked = Kind::ALL.iter().position(|&k| k == kind).unwrap_or(0);
+                    w.picked = Kind::ALL.iter().position(|&k| k == kind).filter(|&i| i < w.n).unwrap_or(0);
                     info!("test aid: social pick {}", kind.label());
                 }
                 None => info!("test aid: social pick {}: no wheel open", kind.label()),
@@ -642,7 +642,7 @@ fn start(s: &mut Social, with: u8, kind: Kind, nonce: u16, inviter: bool, mates:
 }
 
 /// The social state and combat `target` reads.
-type TargetState<'w> = (ResMut<'w, Social>, Option<Res<'w, crate::combat::Combat>>, Option<Res<'w, crate::script::ScriptState>>);
+type TargetState<'w> = (ResMut<'w, Social>, Option<Res<'w, crate::combat::Combat>>, Option<Res<'w, crate::script::ScriptState>>, Option<Res<'w, crate::extra_games::ExtraGames>>);
 
 /// The Interact prompt on another player in reach, and E on it opens the wheel.
 #[allow(clippy::too_many_arguments)]
@@ -654,7 +654,7 @@ fn target(
     control: Res<crate::control::PlayerControl>,
     mates: Res<SocialMates>,
     mut found: ResMut<crate::activate::Target>,
-    (mut social, combat, script): TargetState,
+    (mut social, combat, script, extra): TargetState,
     vats: Option<Res<crate::vats_mode::VatsMode>>,
 ) {
     let Some(player) = player else { return };
@@ -703,7 +703,10 @@ fn target(
         social.say(tr("Finish what you are doing first"), now);
         return;
     }
-    let mut w = Wheel::new(m.id, m.name.clone());
+    // Play Caravan is NVForever's own addition: on the wheel only while the Extra Co-op Games
+    // are on (the host's choice counts for the party).
+    let extra_games = crate::extra_games::enabled(extra.as_deref());
+    let mut w = Wheel::new(m.id, m.name.clone(), extra_games);
     let mut clear_seen = [0.0f32; 8];
     let room = phys.as_deref_mut().is_some_and(|p| {
         let mut f = p.player.as_ref().map_or_else(fnv_phys::Filter::default, |c| fnv_phys::Filter::excluding(c.key()));
@@ -725,7 +728,9 @@ fn target(
     });
     let pistol = pistol_in_hand(combat.as_deref());
     w.refusals[0] = duel::duel_refusal(room, pistol).map(str::to_string);
-    w.refusals[2] = caravan_refusal(caravan_cards(script.as_deref()));
+    if extra_games {
+        w.refusals[2] = caravan_refusal(caravan_cards(script.as_deref()));
+    }
     info!("co-op social: wheel open on {} (player {}); duel: room {room} (clear N..NW {:?}, indoors {}), pistol {pistol}", m.name, m.id + 1, clear_seen.map(|d| d.round() as i32), mates.interior);
     social.stats.wheels += 1;
     social.wheel = Some(w);
@@ -750,7 +755,7 @@ fn hold(social: Res<Social>, mut intent: ResMut<MoveIntent>, mut control: ResMut
 }
 
 /// The messages heard, the invitations' timeouts, the sessions of players gone.
-fn talk(real: Res<Time<Real>>, mut tables: ResMut<Tables>, mut social: ResMut<Social>, mates: Res<SocialMates>, sim: Res<SimState>, mut wire: ResMut<crate::caravan::PvpWire>) {
+fn talk(real: Res<Time<Real>>, mut tables: ResMut<Tables>, mut social: ResMut<Social>, mates: Res<SocialMates>, sim: Res<SimState>, mut wire: ResMut<crate::caravan::PvpWire>, extra: Option<Res<crate::extra_games::ExtraGames>>) {
     let now = real.elapsed_secs();
     let s = &mut *social;
     let mut out: Vec<(u8, Msg)> = Vec::new();
@@ -778,14 +783,17 @@ fn talk(real: Res<Time<Real>>, mut tables: ResMut<Tables>, mut social: ResMut<So
         let nonce = m.nonce();
         match m {
             Msg::Invite { kind, nonce } => {
-                let busy = s.busy();
+                // A game NVForever adds is not on this game while the Extra Co-op Games are off:
+                // the invitation is declined without a prompt, as when busy.
+                let off = kind == Kind::Caravan && !crate::extra_games::enabled(extra.as_deref());
+                let busy = s.busy() || off;
                 let shown_before = s.invites.asked.len();
                 if let Some(Settled::Accepted { with, kind, nonce, inviter }) = s.invites.heard(me, from, kind, nonce, now, busy, &mut out) {
                     start(s, with, kind, nonce, inviter, &mates, now, &mut out);
                 } else if s.invites.asked.len() > shown_before {
                     info!("co-op social: player {} asks: {}", from + 1, invite::invite_line(&name_of(&mates, from), kind));
                 } else if busy {
-                    info!("co-op social: player {}'s invitation declined: this player is busy", from + 1);
+                    info!("co-op social: player {}'s invitation declined: {}", from + 1, if off { "the Extra Co-op Games are off" } else { "this player is busy" });
                 }
             }
             Msg::Answer { nonce, yes } => match s.invites.answered(from, nonce, yes) {
@@ -1346,7 +1354,7 @@ mod caravan_link_tests {
         let rt = script.rt.as_ref().unwrap();
         let (forms, refs) = (rt.game.world.forms, rt.game.world.placed);
         let sim = SimState { forms, refs, world: fnv_sim::World::new(forms, refs, fnv_sim::SimConfig::default()) };
-        let mate = |id| Mate { id, name: format!("P{id}"), reference: 0x1000 + u32::from(id), here: true, feet: [0.0; 3], yaw: 0.0, down: false, body: None, lost: false };
+        let mate = |id| Mate { id, name: format!("P{id}"), reference: 0x1000 + u32::from(id), here: true, feet: [0.0; 3], yaw: 0.0, down: false, body: None, lost: false, ..Default::default() };
         let mut app = App::new();
         app.init_resource::<Time<Real>>()
             .init_resource::<Social>()
@@ -1381,6 +1389,29 @@ mod caravan_link_tests {
         let wire = app.world().resource::<PvpWire>();
         assert!(wire.open.is_some(), "the menu is asked to open");
         assert_eq!(wire.inbox, vec![PvpIn::Bet { funds: 80, offer: None, agreed: false }], "the other's caps reach the menu");
+    }
+
+    #[test]
+    fn a_caravan_invitation_is_declined_while_the_extra_games_are_off() {
+        for (on, asked) in [(false, 0), (true, 1)] {
+            let mut app = app(1);
+            let mut games = crate::extra_games::ExtraGames::default();
+            games.set_own(on);
+            app.insert_resource(games);
+            hear(&mut app, 0, 1, Msg::Invite { kind: Kind::Caravan, nonce: 5 });
+            frame(&mut app);
+            assert_eq!(app.world().resource::<Social>().invites.asked.len(), asked, "extra games {on}");
+            let answered: Vec<_> = app.world().resource::<Tables>().actions_out.iter().filter(|a| a.1 == game::SOCIAL).collect();
+            assert_eq!(answered.len(), 1 - asked, "off: one decline goes back; on: the player is asked");
+        }
+    }
+
+    #[test]
+    fn a_duel_invitation_is_not_gated_by_the_extra_games() {
+        let mut app = app(1);
+        hear(&mut app, 0, 1, Msg::Invite { kind: Kind::Duel, nonce: 6 });
+        frame(&mut app);
+        assert_eq!(app.world().resource::<Social>().invites.asked.len(), 1, "no resource, extra games off: duels and trades still ask");
     }
 
     #[test]
