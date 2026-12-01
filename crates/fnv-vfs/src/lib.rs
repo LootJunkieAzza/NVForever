@@ -10,7 +10,7 @@
 //! archive overrides the base archives. Still [hypothesis]: `Update.bsa` below the DLC
 //! archives, DLC against DLC by load order, and loose files above every archive.
 
-use fnv_bsa::Archive;
+use fnv_bsa::{Archive, ArchiveFile};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -187,7 +187,7 @@ pub struct Vfs {
     data_dir: PathBuf,
     archives: Vec<(String, Mutex<Archive>)>,
     /// The file each `archives` entry was opened from (`Data` or a mod folder, #1526).
-    archive_files: Vec<PathBuf>,
+    archive_files: Vec<(PathBuf, ArchiveFile)>,
     index: HashMap<String, Location>,
     /// Lower-cased loose path → winning physical path (preserving filesystem casing).
     loose: HashMap<String, PathBuf>,
@@ -397,8 +397,8 @@ impl Vfs {
                     Location::Archive { archive: ai, folder: e.folder_index, file: e.file_index },
                 );
             }
+            vfs.archive_files.push((file.clone(), a.file()));
             vfs.archives.push((name.clone(), Mutex::new(a)));
-            vfs.archive_files.push(file.clone());
         }
         vfs
     }
@@ -609,7 +609,7 @@ impl Vfs {
     /// The file the archive `name` was opened from: `Data`'s folder, or a mod's (#1526).
     pub fn archive_path(&self, name: &str) -> Option<&Path> {
         let i = self.archives.iter().position(|(n, _)| n.eq_ignore_ascii_case(name))?;
-        self.archive_files.get(i).map(PathBuf::as_path)
+        self.archive_files.get(i).map(|(path, _)| path.as_path())
     }
 
     /// The game's `Data` folder (its top-level files, `Credits.txt`, are not in the asset
@@ -656,6 +656,12 @@ impl Vfs {
         Some(self.read_at(&key, *self.index.get(&key)?))
     }
 
+    /// [design] A worker-local reader with the same mounted source precedence as
+    /// this VFS. Archive handles are opened on first use, with their own seek cursors.
+    pub fn independent_reader(&self) -> IndependentReader<'_> {
+        IndependentReader { vfs: self, archives: HashMap::new() }
+    }
+
     /// Decoded contents of the highest archive copy of `path`, also when a loose file
     /// replaces it; `None` when no archive has it. Menu files are compared with the
     /// copy a loose replacement hides (docs/design/ui-tile-tree.md, #975).
@@ -670,12 +676,7 @@ impl Vfs {
 
     fn read_at(&self, key: &str, at: Location) -> std::io::Result<Vec<u8>> {
         match at {
-            Location::Loose => {
-                let t = std::time::Instant::now();
-                let bytes = std::fs::read(&self.loose[key]);
-                count_read(bytes.as_ref().map_or(0, |b| b.len()), std::time::Duration::ZERO, t.elapsed());
-                bytes
-            }
+            Location::Loose => self.read_loose(key),
             Location::Archive { archive, folder, file } => {
                 // The lock covers only the seek and read of the stored bytes; inflating
                 // happens after it is let go, so workers reading the same archive do not
@@ -707,6 +708,13 @@ impl Vfs {
             Location::Loose => self.read_loose_at_most(&key, stored.min(contents)),
             Location::Archive { archive, folder, file } => self.read_archived_at_most(&key, (archive, folder, file), stored, contents),
         })
+    }
+
+    fn read_loose(&self, key: &str) -> std::io::Result<Vec<u8>> {
+        let t = std::time::Instant::now();
+        let bytes = std::fs::read(&self.loose[key]);
+        count_read(bytes.as_ref().map_or(0, |b| b.len()), std::time::Duration::ZERO, t.elapsed());
+        bytes
     }
 
     fn read_loose_at_most(&self, key: &str, most: usize) -> std::io::Result<Vec<u8>> {
@@ -763,6 +771,39 @@ impl Vfs {
         let mut v: Vec<String> = self.index.keys().filter(|k| pred(k)).cloned().collect();
         v.sort();
         v
+    }
+}
+
+/// A read-only view for one worker. Lookups use the mounted index, including loose
+/// layers. If a winning archive can't be reopened, its documents remain cache misses.
+pub struct IndependentReader<'a> {
+    vfs: &'a Vfs,
+    archives: HashMap<usize, Result<Archive, fnv_bsa::BsaError>>,
+}
+
+impl IndependentReader<'_> {
+    pub fn read(&mut self, path: &str) -> Option<std::io::Result<Vec<u8>>> {
+        let key = normalize(path);
+        Some(match *self.vfs.index.get(&key)? {
+            Location::Loose => self.vfs.read_loose(&key),
+            Location::Archive { archive, folder, file } => self.read_archive(archive, folder, file),
+        })
+    }
+
+    fn read_archive(&mut self, archive: usize, folder: usize, file: usize) -> std::io::Result<Vec<u8>> {
+        let (path, mounted) = &self.vfs.archive_files[archive];
+        let reader = self.archives.entry(archive).or_insert_with(|| mounted.reopen(path));
+        let reader = reader.as_mut().map_err(|e| std::io::Error::other(e.to_string()))?;
+        let record = reader
+            .folders
+            .get(folder)
+            .and_then(|folder| folder.files.get(file))
+            .cloned()
+            .ok_or_else(|| std::io::Error::other("archive directory changed after mounting"))?;
+        let start = std::time::Instant::now();
+        let stored = reader.read_stored(&record);
+        count_read(record.stored_size() as usize, std::time::Duration::ZERO, start.elapsed());
+        stored.and_then(|b| b.decode()).map_err(std::io::Error::other)
     }
 }
 
@@ -1156,6 +1197,31 @@ mod tests {
         assert_eq!(vfs.read_archived("menus\\main\\only.xml").unwrap().unwrap(), b"top");
         assert!(vfs.read_archived("menus\\main\\new.xml").is_none());
         assert!(vfs.read_archived("menus\\main\\absent.xml").is_none());
+        let mut worker = vfs.independent_reader();
+        assert_eq!(
+            worker
+                .read("mEnUs/Main/HUD_Main_Menu.xml")
+                .unwrap()
+                .unwrap(),
+            b"loose"
+        );
+        assert_eq!(
+            worker.read(r"Menus\\MAIN\only.XML").unwrap().unwrap(),
+            b"top"
+        );
+        assert!(worker.read("menus/main/absent.xml").is_none());
+        drop(worker);
+
+        // The original handles still read the mounted files after a replacement.
+        std::fs::rename(dir.join("High.bsa"), dir.join("Old.bsa")).unwrap();
+        std::fs::copy(dir.join("Low.bsa"), dir.join("High.bsa")).unwrap();
+        assert!(vfs
+            .independent_reader()
+            .read("menus/main/only.xml")
+            .unwrap()
+            .is_err());
+        assert_eq!(vfs.read("menus/main/only.xml").unwrap().unwrap(), b"top");
+        drop(vfs);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

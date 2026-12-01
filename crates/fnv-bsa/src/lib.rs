@@ -152,11 +152,29 @@ pub struct Archive {
     /// `total_file_name_length`). Empty in canonical archives; 105 bytes in
     /// `Fallout - Voices1.bsa` [observed].
     pub name_block_tail: Vec<u8>,
-    file: File,
+    file: ArchiveFile,
     file_len: u64,
 }
 
+/// The mounted archive file, usable to open a separate cursor for a worker.
+#[derive(Clone)]
+pub struct ArchiveFile(std::sync::Arc<File>);
+
+impl ArchiveFile {
+    /// [design] Reopen the same archive with an independent cursor. If the path was
+    /// replaced after mounting, the caller must treat the result as unavailable.
+    pub fn reopen(&self, path: &Path) -> Result<Archive, BsaError> {
+        let mounted = same_file::Handle::from_file(self.0.try_clone()?)?;
+        let reopened = same_file::Handle::from_path(path)?;
+        if mounted != reopened {
+            return Err(io::Error::other("archive file changed after mounting").into());
+        }
+        Archive::open_file(reopened.as_file().try_clone()?)
+    }
+}
+
 /// A flattened view of one file in the archive.
+
 #[derive(Debug, Clone)]
 pub struct Entry<'a> {
     pub folder: &'a FolderRecord,
@@ -231,7 +249,15 @@ fn read_bstring_z(c: &mut Cursor) -> Result<Vec<u8>, BsaError> {
 
 impl Archive {
     pub fn open(path: impl AsRef<Path>) -> Result<Archive, BsaError> {
-        let mut file = File::open(path.as_ref())?;
+        Self::open_file(File::open(path.as_ref())?)
+    }
+
+    /// The mounted archive's handle, for opening a separate reader later.
+    pub fn file(&self) -> ArchiveFile {
+        self.file.clone()
+    }
+
+    fn open_file(mut file: File) -> Result<Archive, BsaError> {
         let file_len = file.metadata()?.len();
         if file_len < HEADER_SIZE as u64 {
             return Err(BsaError::Truncated(format!("the file is {file_len} bytes, shorter than the {HEADER_SIZE}-byte header")));
@@ -447,7 +473,7 @@ impl Archive {
         for w in &warnings {
             tracing::debug!(code = w.code, detail = %w.detail, "BSA layout anomaly");
         }
-        Ok(Archive { header, folders, warnings, name_block_tail, file, file_len })
+        Ok(Archive { header, folders, warnings, name_block_tail, file: ArchiveFile(file.into()), file_len })
     }
 
     /// The tables' half of [`check`]: every file record's data lies inside the file. An
@@ -501,8 +527,10 @@ impl Archive {
             return Err(BsaError::Truncated(format!("data for {} beyond end", fnv_util::text::decode(&r.name))));
         }
         let mut buf = vec![0u8; size];
-        self.file.seek(SeekFrom::Start(r.offset as u64))?;
-        self.file.read_exact(&mut buf)?;
+        let mut file = self.file.0.as_ref();
+        file.seek(SeekFrom::Start(r.offset as u64))?;
+        let _span = tracing::trace_span!("bsa_read_stored_bytes").entered();
+        file.read_exact(&mut buf)?;
         Ok(buf)
     }
 

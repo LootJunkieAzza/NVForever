@@ -3,14 +3,14 @@
 use crate::{game::menus, Game};
 use fnv_sim::{settings::Setting, World};
 use fnv_ui::{
-    tree::prefab_path,
-    uio::Target,
+    uio::Decision,
     value::{menu_class_name, menu_class_number},
     xml,
     GameStrings, MenuIndex, Source, Ui, Value,
 };
-use fnv_vfs::Vfs;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use fnv_vfs::{IndependentReader, Vfs};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
@@ -216,6 +216,8 @@ pub struct UiFiles {
     warmup: Option<Warmup>,
     #[cfg(test)]
     after_warm_read: Option<WarmReadHook>,
+    #[cfg(test)]
+    publishing: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 #[cfg(test)]
@@ -266,6 +268,8 @@ impl UiFiles {
             warmup: None,
             #[cfg(test)]
             after_warm_read: None,
+            #[cfg(test)]
+            publishing: None,
         }
     }
 
@@ -303,7 +307,7 @@ impl Source for UiFiles {
         Some(Arc::clone(&prepared.doc))
     }
 
-    fn warm_menu_documents(&mut self, roots: Vec<String>, injections: BTreeMap<String, Vec<String>>) {
+    fn warm_menu_documents(&mut self, roots: Vec<String>, decisions: &[Decision]) {
         if self.warmup.is_some() {
             self.stop_warmup();
             self.parsed = Arc::default();
@@ -315,43 +319,43 @@ impl Source for UiFiles {
         let parsed = Arc::clone(&self.parsed);
         let cancel = Arc::new(AtomicBool::new(false));
         let canceled = Arc::clone(&cancel);
+        let decisions = decisions.iter().filter(|d| d.enabled).cloned().collect();
         #[cfg(test)]
-        let after_warm_read = self.after_warm_read.clone();
+        let after_read = self.after_warm_read.clone();
+        #[cfg(test)]
+        let publishing = self.publishing.take();
+        #[cfg(test)]
+        let dispatch = tracing::dispatcher::get_default(Clone::clone);
         // [design] The normal loader handles misses while the worker runs or if it cannot start.
         let worker = thread::Builder::new().name("pipboy-xml".into()).spawn(move || {
-            let mut pending = VecDeque::from(roots);
-            let mut visited = BTreeSet::new();
-            let mut ready = BTreeMap::new();
-            while let Some(path) = pending.pop_front() {
-                if canceled.load(Ordering::Acquire) {
-                    return;
-                }
-                let path = fnv_vfs::normalize(&path);
-                if !visited.insert(path.clone()) {
-                    continue;
-                }
-                let bytes = vfs.read(&path);
+            #[cfg(test)]
+            let _dispatch = tracing::dispatcher::set_default(&dispatch);
+            let source = WarmSource {
+                vfs: &vfs,
+                reader: RefCell::new(vfs.independent_reader()),
+                docs: RefCell::default(),
+                canceled: &canceled,
                 #[cfg(test)]
-                if let Some(after_read) = &after_warm_read {
-                    after_read(&path, &canceled);
-                }
+                after_read,
+            };
+            // [design] Use the real loader to discover documents. Menu UIO selectors
+            // can depend on tiles created by includes or earlier injections.
+            let mut scratch = Ui::new();
+            scratch.uio.decisions = decisions;
+            for path in roots {
                 if canceled.load(Ordering::Acquire) {
                     return;
                 }
-                let Some(Ok(bytes)) = bytes else { continue };
-                let doc = Arc::new(xml::parse(&xml::decode(&bytes)));
-                if canceled.load(Ordering::Acquire) {
-                    return;
-                }
-                collect_includes(&doc.nodes, &mut pending);
-                if let Some(includes) = injections.get(&path) {
-                    pending.extend(includes.iter().cloned());
-                }
-                let loose_bytes = (vfs.source_of(&path) == Some("loose")).then(|| bytes.into());
-                ready.insert(path, PreparedDoc { doc, loose_bytes });
+                let _ = scratch.load_menu(&source, &path);
             }
             if !canceled.load(Ordering::Acquire) {
-                let _ = parsed.set(ready);
+                let _ = parsed.get_or_init(|| {
+                    #[cfg(test)]
+                    if let Some(publishing) = publishing {
+                        publishing();
+                    }
+                    source.docs.into_inner().into_iter().filter_map(|(path, doc)| doc.map(|doc| (path, doc))).collect()
+                });
             }
         });
         if let Ok(worker) = worker {
@@ -372,13 +376,52 @@ impl Source for UiFiles {
     }
 }
 
-fn collect_includes(nodes: &[xml::Node], pending: &mut VecDeque<String>) {
-    for node in nodes {
-        let xml::Node::Element(element) = node else { continue };
-        if element.is("include") {
-            pending.push_back(prefab_path(element.attr("src").unwrap_or("")));
+/// [design] Collect unpatched documents as the normal loader reads them. This
+/// private source and the scratch tree exist only for the duration of warmup.
+struct WarmSource<'a> {
+    vfs: &'a Vfs,
+    reader: RefCell<IndependentReader<'a>>,
+    docs: RefCell<BTreeMap<String, Option<PreparedDoc>>>,
+    canceled: &'a AtomicBool,
+    #[cfg(test)]
+    after_read: Option<WarmReadHook>,
+}
+
+impl Source for WarmSource<'_> {
+    fn read(&self, path: &str) -> Option<Vec<u8>> {
+        if self.canceled.load(Ordering::Acquire) {
+            return None;
         }
-        collect_includes(&element.children, pending);
+        let bytes = self.reader.borrow_mut().read(path);
+        #[cfg(test)]
+        if let Some(after_read) = &self.after_read {
+            after_read(&fnv_vfs::normalize(path), self.canceled);
+        }
+        if self.canceled.load(Ordering::Acquire) {
+            return None;
+        }
+        bytes?.ok()
+    }
+
+    fn is_loose(&self, path: &str) -> bool {
+        self.vfs.source_of(path) == Some("loose")
+    }
+
+    fn read_doc(&self, path: &str) -> Option<xml::Doc> {
+        if self.canceled.load(Ordering::Acquire) {
+            return None;
+        }
+        let mut docs = self.docs.borrow_mut();
+        let prepared = docs.entry(fnv_vfs::normalize(path)).or_insert_with(|| {
+            let bytes = self.read(path)?;
+            let doc = Arc::new(xml::parse(&xml::decode(&bytes)));
+            if self.canceled.load(Ordering::Acquire) {
+                return None;
+            }
+            let loose_bytes = self.is_loose(path).then(|| bytes.into());
+            Some(PreparedDoc { doc, loose_bytes })
+        });
+        Some((*prepared.as_ref()?.doc).clone())
     }
 }
 
@@ -386,18 +429,7 @@ const PIPBOY_MENUS: [&str; 3] = ["StatsMenu", "InventoryMenu", "MapMenu"];
 
 fn warm_pipboy_documents(ui: &Ui, files: &mut dyn Source, index: &MenuIndex) {
     let roots = PIPBOY_MENUS.iter().filter_map(|name| index.path(name).map(str::to_owned)).collect();
-    let mut injections = BTreeMap::<_, Vec<_>>::new();
-    for decision in ui.uio.decisions.iter().filter(|d| d.enabled) {
-        let target = match &decision.entry.target {
-            Target::Prefab(path) => Some(path.as_str()),
-            Target::Menu(name) if PIPBOY_MENUS.iter().any(|menu| name.eq_ignore_ascii_case(menu)) => index.path(name),
-            Target::Menu(_) => None,
-        };
-        if let Some(target) = target {
-            injections.entry(fnv_vfs::normalize(target)).or_default().push(prefab_path(&decision.entry.include));
-        }
-    }
-    files.warm_menu_documents(roots, injections);
+    files.warm_menu_documents(roots, &ui.uio.decisions);
 }
 
 /// The text of the game setting `name` for the engine's own menus that stand in for menu
@@ -494,6 +526,7 @@ pub fn load(game: &mut Game<'_>, mut files: Box<dyn Source + Send + Sync>, paths
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fnv_ui::uio::Target;
     use std::{
         fs,
         path::PathBuf,
@@ -531,37 +564,124 @@ mod tests {
         }
     }
 
+    fn assert_fallback_before_resume(files: &UiFiles, path: &str, resume: mpsc::Sender<()>) {
+        let result = thread::scope(|scope| {
+            let (send, result) = mpsc::channel();
+            scope.spawn(move || {
+                let mut ui = Ui::new();
+                let loaded = ui
+                    .load_menu(files, path)
+                    .map(|root| ui.find_child_path(root, "Fallback").is_some());
+                send.send(loaded).unwrap();
+            });
+            let loaded = result.recv_timeout(TIMEOUT);
+            let pending = files.parsed.get().is_none();
+            let resumed = resume.send(());
+            (loaded, pending, resumed)
+        });
+        assert_eq!(result, (Ok(Ok(true)), true, Ok(())));
+        assert!(wait_for_publication(&files.parsed).contains_key(&fnv_vfs::normalize(path)));
+    }
+
     #[test]
-    fn menu_load_falls_back_while_warmup_is_pending() {
+    fn menu_load_falls_back_while_once_lock_is_initializing() {
         let forms = Default::default();
         let refs = Default::default();
         let world = World::new(&forms, &refs, Default::default());
         let path = "menus/stats.xml";
-        let (dir, mut files) = loose_files("pending", &world, &[(path, r#"<menu name="StatsMenu"><rect name="Fallback"/></menu>"#)]);
-        let (reading, read_started) = mpsc::channel();
+        let (dir, mut files) = loose_files(
+            "publishing",
+            &world,
+            &[(
+                path,
+                r#"<menu name="StatsMenu"><rect name="Fallback"/></menu>"#,
+            )],
+        );
+        let (publishing, publication_started) = mpsc::channel();
         let (resume, paused) = mpsc::channel();
         let paused = Mutex::new(paused);
-        files.after_warm_read = Some(Arc::new(move |_, _| {
-            reading.send(()).unwrap();
-            paused.lock().unwrap().recv_timeout(TIMEOUT).unwrap();
+        files.publishing = Some(Box::new(move || {
+            publishing.send(()).unwrap();
+            paused.lock().unwrap().recv_timeout(TIMEOUT * 2).unwrap();
         }));
-        files.warm_menu_documents(vec![path.into()], BTreeMap::new());
-        read_started.recv_timeout(TIMEOUT).unwrap();
-        let result = thread::scope(|scope| {
-            let (send, result) = mpsc::channel();
-            let files = &files;
-            scope.spawn(move || {
-                let mut ui = Ui::new();
-                let root = ui.load_menu(files, path).unwrap();
-                send.send(ui.find_child_path(root, "Fallback").is_some()).unwrap();
-            });
-            let loaded = result.recv_timeout(TIMEOUT);
-            let pending = files.parsed.get().is_none();
-            resume.send(()).unwrap();
-            (loaded, pending)
+        files.warm_menu_documents(vec![path.into()], &[]);
+        publication_started.recv_timeout(TIMEOUT).unwrap();
+        assert_fallback_before_resume(&files, path, resume);
+        drop(files);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn menu_load_falls_back_while_warmer_reads_stored_bsa_bytes() {
+        use fnv_bsa::{flags, write_archive, WriteFile, WriteFolder};
+        use tracing::span::Id;
+        use tracing_subscriber::{layer::Context, prelude::*, Layer};
+
+        struct PauseStoredRead {
+            entered: mpsc::Sender<()>,
+            resume: Mutex<mpsc::Receiver<()>>,
+        }
+
+        impl<S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>> Layer<S>
+            for PauseStoredRead
+        {
+            fn on_enter(&self, id: &Id, ctx: Context<'_, S>) {
+                if ctx
+                    .span(id)
+                    .is_some_and(|span| span.metadata().name() == "bsa_read_stored_bytes")
+                {
+                    self.entered.send(()).unwrap();
+                    self.resume
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(TIMEOUT * 2)
+                        .unwrap();
+                }
+            }
+        }
+
+        let forms = Default::default();
+        let refs = Default::default();
+        let world = World::new(&forms, &refs, Default::default());
+        let dir = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("nvf-ui-warm-bsa-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let folder = WriteFolder {
+            name: b"menus".to_vec(),
+            files: vec![WriteFile {
+                name: b"stats.xml".to_vec(),
+                size_flag_bits: 0,
+                data: br#"<menu name="StatsMenu"><rect name="Fallback"/></menu>"#.to_vec(),
+            }],
+        };
+        let mut bytes = Vec::new();
+        write_archive(
+            &mut bytes,
+            flags::DIR_NAMES | flags::FILE_NAMES,
+            0,
+            0,
+            &[folder],
+        )
+        .unwrap();
+        fs::write(dir.join("Test.bsa"), bytes).unwrap();
+        let vfs = Arc::new(Vfs::open(&dir, &["Test.bsa".into()]).unwrap());
+        let mut files = UiFiles::new(vfs, &world);
+        let path = "menus/stats.xml";
+        let (entered, reading) = mpsc::channel();
+        let (resume, paused) = mpsc::channel();
+        // Only the worker inherits this subscriber. It pauses between the
+        // archive seek and read_exact, inside the stored-byte read.
+        let subscriber = tracing_subscriber::registry().with(PauseStoredRead {
+            entered,
+            resume: Mutex::new(paused),
         });
-        assert_eq!(result, (Ok(true), true));
-        assert!(wait_for_publication(&files.parsed).contains_key(r"menus\stats.xml"));
+        tracing::subscriber::with_default(subscriber, || {
+            files.warm_menu_documents(vec![path.into()], &[])
+        });
+        reading.recv_timeout(TIMEOUT).unwrap();
+        assert_fallback_before_resume(&files, path, resume);
         drop(files);
         fs::remove_dir_all(dir).unwrap();
     }
@@ -626,7 +746,11 @@ mod tests {
         let forms = Default::default();
         let refs = Default::default();
         let data = game_data(&refs);
-        let mut game = Game::new(&data, World::new(&forms, &refs, Default::default()), Default::default());
+        let mut game = Game::new(
+            &data,
+            World::new(&forms, &refs, Default::default()),
+            Default::default(),
+        );
         let path = "/MENUS//MODS/Stats_Replacement.XML";
         let winner = "menus/mods/stats_replacement.xml";
         let stock = "menus/main/stats_menu.xml";
@@ -634,7 +758,7 @@ mod tests {
         let inventory = "menus/mods/inventory_replacement.xml";
         let map = "menus/mods/map_replacement.xml";
         let paths = [
-            (winner, r#"<menu name="StatsMenu"><include src="MiX/first.xml"/><include src="missing.xml"/></menu><!--"#),
+            (winner, r#"<menu name="StatsMenu"><include src="MiX/first.xml"/><include src="missing.xml"/><include src="depth/0.xml"/></menu><!--"#),
             (stock, r#"<menu name="StatsMenu"><include src="loser.xml"/></menu>"#),
             (hud, r#"<menu name="HUDMainMenu"><include src="hud.xml"/></menu>"#),
             (inventory, r#"<menu name="InventoryMenu"/>"#),
@@ -643,15 +767,35 @@ mod tests {
             ("menus/prefabs/mix/second.xml", r#"<rect name="Second"><include src="mix/first.xml"/></rect>"#),
             ("menus/prefabs/menu-patch.xml", r#"<rect name="MenuPatch"><include src="patch-leaf.xml"/></rect>"#),
             ("menus/prefabs/prefab-patch.xml", r#"<rect name="PrefabPatch"/>"#),
+            ("menus/prefabs/skipped-menu.xml", r#"<rect name="SkippedMenu"/>"#),
+            ("menus/prefabs/skipped-prefab.xml", r#"<rect name="SkippedPrefab"/>"#),
             ("menus/prefabs/patch-leaf.xml", r#"<rect name="PatchLeaf"><x>5</x></rect>"#),
             ("menus/prefabs/hud.xml", r#"<rect name="HudPrefab"/>"#),
             ("menus/prefabs/hud-patch.xml", r#"<rect name="HudPatch"/>"#),
             ("menus/prefabs/loser.xml", r#"<rect name="Loser"/>"#),
             (
                 "uio/public/test.txt",
-                "menu-patch.xml::sTaTsMeNu\ntrue\nprefab-patch.xml::@prefabs/patch-leaf.xml\ntrue\nhud-patch.xml::@prefabs/hud.xml\ntrue\n",
+                "menu-patch.xml::sTaTsMeNu::fIrSt\ntrue\nprefab-patch.xml::@prefabs/patch-leaf.xml::pAtChLeAf\ntrue\nskipped-menu.xml::StatsMenu::MissingTile\ntrue\nskipped-prefab.xml::@prefabs/patch-leaf.xml::MissingTile\ntrue\nhud-patch.xml::@prefabs/hud.xml\ntrue\n",
             ),
         ];
+        // Keep a unique file at each level, so the first forbidden document
+        // can be distinguished from the last file the loader is allowed to read.
+        let depth_files: Vec<_> = (0..=16)
+            .map(|i| {
+                (
+                    format!("menus/prefabs/depth/{i}.xml"),
+                    format!(r#"<include src="depth/{}.xml"/>"#, i + 1),
+                )
+            })
+            .collect();
+        let paths: Vec<_> = paths
+            .into_iter()
+            .chain(
+                depth_files
+                    .iter()
+                    .map(|(path, xml)| (path.as_str(), xml.as_str())),
+            )
+            .collect();
         let (dir, files) = loose_files("startup", &game.world, &paths);
         let cache = Arc::clone(&files.parsed);
         let load_tree = |files: &dyn Source| {
@@ -666,12 +810,20 @@ mod tests {
         assert_eq!(game.ui_menus.path("StatsMenu"), Some(r"menus\mods\stats_replacement.xml"));
         assert!(game.ui_tree.find_tile("HUDMainMenu/HudPatch").is_some());
         let files = game.ui_files.as_deref().unwrap();
-        assert_eq!(wait_for_publication(&cache).len(), 8);
+        assert_eq!(wait_for_publication(&cache).len(), 24);
         assert!(files.parsed_doc(path).is_some());
         assert!(files.parsed_doc(inventory).is_some());
         assert!(files.parsed_doc(map).is_some());
         assert!(files.parsed_doc("menus/prefabs/menu-patch.xml").is_some());
         assert!(files.parsed_doc("menus/prefabs/prefab-patch.xml").is_some());
+        for include in ["skipped-menu.xml", "skipped-prefab.xml"] {
+            let decision = cold.uio.decisions.iter().find(|d| d.entry.include == include).unwrap();
+            assert!(decision.enabled);
+            assert_eq!(decision.applied, 0);
+            assert!(files.parsed_doc(&format!("menus/prefabs/{include}")).is_none());
+        }
+        assert!(files.parsed_doc("menus/prefabs/depth/15.xml").is_some());
+        assert!(files.parsed_doc("menus/prefabs/depth/16.xml").is_none());
         assert!(files.parsed_doc(stock).is_none());
         assert!(files.parsed_doc("menus/prefabs/loser.xml").is_none());
         let first = files.parsed_doc("MENUS/PREFABS/MIX/FIRST.XML").unwrap();
@@ -687,8 +839,8 @@ mod tests {
         assert!(cold.warnings.iter().any(|w| w.contains("nested too deep")));
         assert!(cold.warnings.iter().any(|w| w.contains("missing.xml: not found")));
         assert_eq!(cold.live_tiles(), warm.live_tiles());
-        assert_eq!(cold.get("StatsMenu/MenuPatch/PatchLeaf/x"), Some(&Value::Num(5.0)));
-        assert_eq!(cold.get("StatsMenu/MenuPatch/PatchLeaf/x"), warm.get("StatsMenu/MenuPatch/PatchLeaf/x"));
+        assert_eq!(cold.get("StatsMenu/First/MenuPatch/PatchLeaf/x"), Some(&Value::Num(5.0)));
+        assert_eq!(cold.get("StatsMenu/First/MenuPatch/PatchLeaf/x"), warm.get("StatsMenu/First/MenuPatch/PatchLeaf/x"));
         let mut pending = vec![(cold_root, warm_root)];
         while let Some((a, b)) = pending.pop() {
             let (a, b) = (cold.tile(a), warm.tile(b));

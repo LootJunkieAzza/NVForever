@@ -46,9 +46,16 @@ pub trait Source {
     fn parsed_doc(&self, _path: &str) -> Option<Arc<xml::Doc>> {
         None
     }
-    /// [design] Startup may prepare documents reachable from the selected menu paths.
-    /// Injection edges map the target document path to the files it can include.
-    fn warm_menu_documents(&mut self, _roots: Vec<String>, _injections: BTreeMap<String, Vec<String>>) {}
+    /// [design] A document with no per-load UIO edits, ready for the loader to mutate.
+    fn read_doc(&self, path: &str) -> Option<xml::Doc> {
+        Some(match self.parsed_doc(path) {
+            Some(prepared) => (*prepared).clone(),
+            None => xml::parse(&xml::decode(&self.read(path)?)),
+        })
+    }
+    /// [design] Startup may prepare documents reached by loading the selected menus,
+    /// using the already evaluated UIO decisions (including tile selectors).
+    fn warm_menu_documents(&mut self, _roots: Vec<String>, _decisions: &[crate::uio::Decision]) {}
     /// [design] Whether the winning file is loose; sources without provenance return false.
     fn is_loose(&self, _path: &str) -> bool {
         false
@@ -1054,10 +1061,7 @@ impl Ui {
     }
 
     fn read_doc(&mut self, src: &dyn Source, path: &str) -> Option<xml::Doc> {
-        let mut doc = match src.parsed_doc(path) {
-            Some(prepared) => (*prepared).clone(),
-            None => xml::parse(&xml::decode(&src.read(path)?)),
-        };
+        let mut doc = src.read_doc(path)?;
         for w in &doc.warnings {
             self.warnings.push(format!("{path}: {w}"));
         }
