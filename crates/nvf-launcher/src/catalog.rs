@@ -338,6 +338,7 @@ pub fn list_choices() -> HashMap<&'static str, &'static [&'static str]> {
         ("volumetric-clouds", &["Off", "Performance", "Normal", "High"][..]),
         // nvforever flashlight.rs `LightKind::name` (the Tweaks › Flashlight Type row, #3280).
         ("flashlight-type", &["Spot", "Point"][..]),
+        ("interior-beams", &["Off", "High"][..]),
     ])
 }
 
