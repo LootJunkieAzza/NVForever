@@ -1156,7 +1156,11 @@ pub(super) fn spawn_quantity_reusing(root:&mut ChildSpawnerCommands,q:&Quantity,
         }
         b.spawn(at(Q_IN.x, Q_IN.y, Q_W, Q_BOTTOM + THICK)).with_children(|p| {
             if sharp {
-                c.vector(p, &quantity_frame().fill(0.0, 0.0, Q_W, Q_BOTTOM + LINE), 0.0, 0.0, bright);
+                // At least as dark as the game's prompt sheet ([`SHADE`]): over a menu, the
+                // list behind must not read through the prompt [design: the smoke tour of
+                // 2026-12-01, the list behind read through at the Box Background's 70%].
+                let shade = vector_menu::shade_at_least(SHADE);
+                vector_menu::spawn_shaded(p, &quantity_frame().fill(0.0, 0.0, Q_W, Q_BOTTOM + LINE), 0.0, 0.0, bright, shade, c.images);
             } else {
                 for (y, up) in [(0.0, false), (Q_BOTTOM, true)] {
                     c.line(p, 0.0, y, Q_W, THICK, bright);
