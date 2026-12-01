@@ -95,28 +95,29 @@ struct TransmissionConsumers<'w, 's> {
 }
 
 impl TransmissionConsumers<'_, '_> {
-    /// Returns whether the view has a native copy trigger, and whether another reader
-    /// needs a copy supplied by the anchor.
+    /// Returns whether the view has a native copy trigger and whether it needs the anchor.
+    /// A visible native trigger can still be waiting for its render material to prepare.
     fn demand(&self, visible: &VisibleEntities) -> (bool, bool) {
+        let mut native = false;
         let mut needs_copy = false;
         for &entity in visible.get(TypeId::of::<Mesh3d>()) {
             let Ok((water, glow, nif)) = self.meshes.get(entity) else { continue };
-            if water {
-                return (true, false);
-            }
+            native |= water;
             needs_copy |= glow;
             if let Some(nif) = nif {
                 let id = nif.0.id();
                 if self.readers.refracting.contains(&id) {
-                    if self.materials.get(id).is_some_and(|m| m.base.specular_transmission > 0.0) {
-                        return (true, false);
-                    }
-                    needs_copy = true;
+                    let native_refract = self.materials.get(id).is_some_and(|m| m.base.specular_transmission > 0.0);
+                    native |= native_refract;
+                    needs_copy |= !native_refract;
                 }
                 needs_copy |= self.readers.add_display.contains(&id);
             }
+            if native && needs_copy {
+                break;
+            }
         }
-        (false, needs_copy)
+        (native, needs_copy)
     }
 }
 
@@ -126,7 +127,7 @@ type WorldViews<'w, 's> = Query<'w, 's, (
     Option<&'static RenderLayers>,
     &'static mut VisibleEntities,
     &'static mut ScreenSpaceTransmission,
-), (With<Camera3d>, Or<(With<FlyCam>, With<ExtraCameraTag>)>, Without<ReflectionCamera>)>;
+), (With<Camera3d>, Or<(With<FlyCam>, With<ExtraCameraTag>, With<ReflectionCamera>)>)>;
 
 fn update_views(
     mut commands: Commands,
@@ -320,39 +321,55 @@ mod tests {
     }
 
     #[test]
+    fn visible_water_keeps_the_anchor_for_additive_readers() {
+        let mut app = test_app();
+        let camera = world_view(&mut app);
+        let water = mesh(&mut app, MeshMaterial3d::<WaterMaterial>::default());
+        let (additive, _handle) = nif_mesh(&mut app, additive());
+        app.update();
+
+        assert!(sees(&app, camera, water));
+        assert!(sees(&app, camera, additive));
+        assert_eq!(steps(&app, camera), 1);
+        let (anchor_entity, visibility) = anchor(&mut app).unwrap();
+        assert_eq!(visibility, Visibility::Visible);
+        assert!(sees(&app, camera, anchor_entity));
+    }
+
+    #[test]
     fn glow_copy_is_queued_only_for_the_view_that_needs_an_anchor() {
         let mut app = test_app();
         let camera = world_view(&mut app);
         let extra = app.world_mut().spawn((Camera3d::default(), ExtraCameraTag, RenderLayers::from_layers(&[0, 1]))).id();
         let glow = mesh(&mut app, MeshMaterial3d::<GlowMaterial>::default());
-        let water = mesh(&mut app, MeshMaterial3d::<WaterMaterial>::default());
-        app.world_mut().entity_mut(water).insert(RenderLayers::layer(1));
+        app.world_mut().entity_mut(glow).insert(RenderLayers::layer(1));
+        mesh(&mut app, MeshMaterial3d::<WaterMaterial>::default());
         app.update();
         let (anchor_entity, visibility) = anchor(&mut app).unwrap();
         assert_eq!(visibility, Visibility::Visible);
         assert_eq!(steps(&app, camera), 1);
         assert_eq!(steps(&app, extra), 1);
-        assert!(sees(&app, camera, anchor_entity));
-        assert!(!sees(&app, extra, anchor_entity));
+        assert!(!sees(&app, camera, anchor_entity));
+        assert!(sees(&app, extra, anchor_entity));
 
         app.world_mut().entity_mut(glow).insert(Visibility::Hidden);
         app.update();
-        assert_eq!(steps(&app, camera), 0);
+        assert_eq!(steps(&app, camera), 1);
         assert_eq!(steps(&app, extra), 1);
         assert_eq!(anchor(&mut app), Some((anchor_entity, Visibility::Hidden)));
     }
 
     #[test]
-    fn inactive_reflection_and_non_world_views_stay_at_zero() {
+    fn reflection_view_requests_a_copy_only_when_it_sees_a_reader() {
         let mut app = test_app();
         let camera = world_view(&mut app);
-        let mirror = world_view(&mut app);
-        app.world_mut().entity_mut(mirror).insert(ReflectionCamera);
+        let mirror = app.world_mut().spawn((Camera3d::default(), ReflectionCamera)).id();
         let other = app.world_mut().spawn(Camera3d::default()).id();
-        let (additive, _) = nif_mesh(&mut app, additive());
+        let (additive, _handle) = nif_mesh(&mut app, additive());
         app.world_mut().entity_mut(additive).insert(RenderLayers::layer(1));
         app.update();
         assert_eq!(steps(&app, camera), 0);
+        assert_eq!(steps(&app, mirror), 0);
         assert_eq!(anchor(&mut app), None);
 
         app.world_mut().entity_mut(additive).remove::<RenderLayers>();
@@ -360,9 +377,12 @@ mod tests {
         app.update();
         assert!(sees(&app, mirror, additive));
         assert!(sees(&app, other, additive));
-        for camera in [camera, mirror, other] {
+        for camera in [camera, other] {
             assert_eq!(steps(&app, camera), 0);
         }
-        assert_eq!(anchor(&mut app), None);
+        assert_eq!(steps(&app, mirror), 1);
+        let (anchor_entity, visibility) = anchor(&mut app).unwrap();
+        assert_eq!(visibility, Visibility::Visible);
+        assert!(sees(&app, mirror, anchor_entity));
     }
 }

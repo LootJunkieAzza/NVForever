@@ -1293,8 +1293,8 @@ fn respecialize_on_hdr_switch(mut seen: Local<bool>, mut materials: ResMut<Asset
 ///
 /// The game adds colour × alpha to the frame's display values [hypothesis,
 /// docs/spec-notes/nif.md §6 "Additive blend"]. Bevy adds linear light, so the shader
-/// reads the frame behind the shape (Bevy's copy of the opaque frame, which
-/// [`TransmissionAnchor`] supplies for additive-only views), adds in display values and returns the
+/// reads the frame behind the shape (Bevy's copy of the opaque frame, requested by
+/// [`TransmissionAnchor`]), adds in display values and returns the
 /// difference in linear light. The sum is held to [`ADD_DISPLAY_MAX`] (or the frame's
 /// own value, if brighter).
 pub fn add_display(colour: Vec3, alpha: f32, behind: Vec3) -> Vec3 {
@@ -1416,7 +1416,7 @@ pub fn needs_refract_transmission(material: &NifMaterial) -> bool {
 }
 
 /// A zero-area transmissive mesh that requests an opaque copy for shader readers
-/// in views with no native transmissive item [design].
+/// such as display-space additive meshes, even while native materials prepare [design].
 #[derive(Component)]
 pub struct TransmissionAnchor;
 
