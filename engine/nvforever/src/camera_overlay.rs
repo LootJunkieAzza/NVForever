@@ -12,7 +12,7 @@
 //!   (`order: -5`, transparent clear) synced to the main camera's perspective FOV/aspect,
 //!   composited full-screen via `ImageNode` at `GlobalZIndex(PRE_UI_Z_INDEX)` (`-2`, after
 //!   `ImageSpaceGrade` and strictly under HUD/UI tiles and loading screens). The offscreen
-//!   pass runs only with a visible mesh descendant and no loading cover. Its camera,
+//!   pass runs only with visible mesh or live particle geometry and no loading cover. Its camera,
 //!   target image and composite node are reclaimed after 120 consecutive idle frames.
 //! - **Loading screen suppression [documented: JohnnyGuitar NVSE 5.28 release notes,
 //!   "Don't render camera overlays during loading screen"]:** while `Loading::active()` is
@@ -20,11 +20,12 @@
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::RenderLayers;
-use bevy::camera::{ImageRenderTarget, RenderTarget};
+use bevy::camera::{CameraUpdateSystems, ImageRenderTarget, RenderTarget};
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::light::AmbientLight;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
+use bevy::ui::UiSystems;
 use bevy::window::PrimaryWindow;
 use fnv_game::nvse_jg_nif::{CAMERA_OVERLAY_PRE_IS, CAMERA_OVERLAY_PRE_UI};
 use nvf_play::loading::Loading;
@@ -112,7 +113,16 @@ impl CameraOverlayState {
 }
 
 pub(crate) fn install(app: &mut App) {
-    app.init_resource::<CameraOverlayState>();
+    app.init_resource::<CameraOverlayState>().add_systems(
+        PostUpdate,
+        // These ordering edges flush the mirror's deferred hierarchy and visibility edits
+        // before the gate, then flush the gate's new camera and node before Bevy sees them.
+        sync_pre_ui_pass
+            .after(crate::nif_mirror::MirrorSystems)
+            .before(TransformSystems::Propagate)
+            .before(CameraUpdateSystems)
+            .before(UiSystems::Prepare),
+    );
 }
 
 fn new_target_image(images: &mut Assets<Image>, size: UVec2) -> Handle<Image> {
@@ -188,20 +198,28 @@ fn teardown_all(
     }
 }
 
-pub(crate) type PreUiCams<'w, 's> = Query<
+type PreUiCams<'w, 's> = Query<
     'w,
     's,
-    (&'static mut Camera, &'static mut Projection),
+    (&'static mut Camera, &'static mut Projection, &'static mut RenderTarget),
     (With<CameraOverlayPreUiCamera>, Without<crate::fly::FlyCam>),
 >;
 
-pub(crate) type OverlayNodes<'w, 's> = Query<
+type HolderVisibility<'w, 's> = Query<
+    'w,
+    's,
+    &'static mut Visibility,
+    Or<(With<CameraOverlayRoot>, With<CameraOverlaySceneRoot>)>,
+>;
+
+type OverlayNodes<'w, 's> = Query<
     'w,
     's,
     (
-        Option<&'static mut Visibility>,
+        Option<&'static Visibility>,
         Option<&'static Children>,
         Has<Mesh3d>,
+        Option<&'static crate::particles::PreUiParticleMesh>,
     ),
     (
         Without<CameraOverlayPreUiNode>,
@@ -209,9 +227,41 @@ pub(crate) type OverlayNodes<'w, 's> = Query<
     ),
 >;
 
-/// The renderer controls the root's visibility. Only descendants can hide a mesh.
-fn has_visible_mesh_descendant(root: Entity, overlay_nodes: &OverlayNodes) -> bool {
-    let Ok((_, Some(children), _)) = overlay_nodes.get(root) else {
+pub(crate) type EmitterVisibility<'w, 's> = Query<
+    'w,
+    's,
+    (Option<&'static Visibility>, &'static ChildOf),
+    Without<CameraOverlayPreUiNode>,
+>;
+
+/// Particle meshes are placed directly under the holder in camera space. Their
+/// emitters still belong to the attachment hierarchy and can be hidden or removed.
+/// Loading controls the holder's visibility separately.
+pub(crate) fn pre_ui_emitter_visible(
+    root: Entity,
+    mut emitter: Entity,
+    emitters: &EmitterVisibility,
+) -> bool {
+    while emitter != root {
+        let Ok((visibility, parent)) = emitters.get(emitter) else {
+            return false;
+        };
+        if visibility == Some(&Visibility::Hidden) {
+            return false;
+        }
+        emitter = parent.parent();
+    }
+    true
+}
+
+/// The holder's loading visibility is handled separately. Only descendants can
+/// hide a mesh, and particle draw culling does not determine pass eligibility.
+fn has_visible_mesh_descendant(
+    root: Entity,
+    overlay_nodes: &OverlayNodes,
+    emitters: &EmitterVisibility,
+) -> bool {
+    let Ok((_, Some(children), _, _)) = overlay_nodes.get(root) else {
         return false;
     };
     // Save only unvisited siblings, so a single chain needs no heap allocation.
@@ -225,9 +275,15 @@ fn has_visible_mesh_descendant(root: Entity, overlay_nodes: &OverlayNodes) -> bo
             children = next;
             continue;
         };
-        let Ok((visibility, nested, has_mesh)) = overlay_nodes.get(entity) else {
+        let Ok((visibility, nested, has_mesh, particle)) = overlay_nodes.get(entity) else {
             continue;
         };
+        if let Some(particle) = particle {
+            if has_mesh && particle.has_geometry && pre_ui_emitter_visible(root, particle.emitter, emitters) {
+                return true;
+            }
+            continue;
+        }
         if visibility == Some(&Visibility::Hidden) {
             continue;
         }
@@ -292,53 +348,23 @@ fn spawn_pre_ui_node(commands: &mut Commands, image: Handle<Image>) -> Entity {
         .id()
 }
 
-pub(crate) type PreUiUiNodes<'w, 's> =
+type PreUiUiNodes<'w, 's> =
     Query<'w, 's, (&'static mut Visibility, &'static mut ImageNode), With<CameraOverlayPreUiNode>>;
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn sync(
-    mut script: Option<ResMut<ScriptState>>,
+pub(crate) fn sync_holders(
+    script: Option<Res<ScriptState>>,
     mut state: ResMut<CameraOverlayState>,
-    commands: Commands,
-    main_cam: Query<(Entity, &Projection), crate::fly::WorldCamera>,
-    pre_ui_cams: PreUiCams,
-    overlay_nodes: OverlayNodes,
-    pre_ui_ui: PreUiUiNodes,
-    window: Query<&Window, With<PrimaryWindow>>,
-    images: Option<ResMut<Assets<Image>>>,
+    mut commands: Commands,
+    main_cam: Query<Entity, crate::fly::WorldCamera>,
+    mut holders: HolderVisibility,
+    mut images: Option<ResMut<Assets<Image>>>,
     loading: Option<Res<Loading>>,
 ) {
+    let state = &mut *state;
     let game = script
-        .as_deref_mut()
-        .and_then(|s| s.rt.as_mut())
+        .as_deref()
+        .and_then(|s| s.rt.as_ref())
         .map(|rt| &rt.game);
-    sync_game(
-        game,
-        &mut state,
-        commands,
-        main_cam,
-        pre_ui_cams,
-        overlay_nodes,
-        pre_ui_ui,
-        window,
-        images,
-        loading.as_deref().is_some_and(Loading::active),
-    );
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn sync_game(
-    game: Option<&fnv_game::Game<'_>>,
-    state: &mut CameraOverlayState,
-    mut commands: Commands,
-    main_cam: Query<(Entity, &Projection), crate::fly::WorldCamera>,
-    mut pre_ui_cams: PreUiCams,
-    mut overlay_nodes: OverlayNodes,
-    mut pre_ui_ui: PreUiUiNodes,
-    window: Query<&Window, With<PrimaryWindow>>,
-    mut images: Option<ResMut<Assets<Image>>>,
-    loading_active: bool,
-) {
     let Some(game) = game else {
         if !state.is_empty() || state.session.is_some() {
             teardown_all(&mut commands, state, images.as_deref_mut());
@@ -364,25 +390,23 @@ pub(crate) fn sync_game(
         return;
     }
 
-    let main = main_cam.iter().next();
+    let desired_vis = if loading.as_deref().is_some_and(Loading::active) {
+        Visibility::Hidden
+    } else {
+        Visibility::Inherited
+    };
 
     // ---- Stage 1: JG_CameraOverlayRef_PreIS (drawn by main camera before ImageSpaceGrade) ----
     if want_pre_is {
-        let desired_vis = if loading_active {
-            Visibility::Hidden
-        } else {
-            Visibility::Inherited
-        };
+        let main = main_cam.iter().next();
         let alive = state.pre_is.as_ref().is_some_and(|s| {
-            main.is_some_and(|(cam, _)| cam == s.camera)
-                && overlay_nodes.get(s.root).is_ok_and(|(vis, _, _)| vis.is_some())
-                && overlay_nodes.get(s.scene_root).is_ok_and(|(vis, _, _)| vis.is_some())
+            main == Some(s.camera) && holders.contains(s.root) && holders.contains(s.scene_root)
         });
         if !alive {
             if let Some(old) = state.pre_is.take() {
                 teardown_pre_is(&mut commands, old);
             }
-            if let Some((cam_entity, _)) = main {
+            if let Some(cam_entity) = main {
                 let layer = RenderLayers::layer(OVERLAY_PRE_IS_LAYER);
                 let root = commands
                     .spawn((
@@ -414,7 +438,7 @@ pub(crate) fn sync_game(
                 });
             }
         } else if let Some(stage) = &state.pre_is {
-            if let Ok((Some(mut vis), _, _)) = overlay_nodes.get_mut(stage.root) {
+            if let Ok(mut vis) = holders.get_mut(stage.root) {
                 vis.set_if_neq(desired_vis);
             }
         }
@@ -431,12 +455,7 @@ pub(crate) fn sync_game(
     }
 
     let holders_alive = state.pre_ui.as_ref().is_some_and(|stage| {
-        overlay_nodes
-            .get(stage.root)
-            .is_ok_and(|(vis, _, _)| vis.is_some())
-            && overlay_nodes
-                .get(stage.scene_root)
-                .is_ok_and(|(vis, _, _)| vis.is_some())
+        holders.contains(stage.root) && holders.contains(stage.scene_root)
     });
     if !holders_alive {
         if let Some(old) = state.pre_ui.take() {
@@ -453,7 +472,7 @@ pub(crate) fn sync_game(
                 },
                 RefVisual(CAMERA_OVERLAY_PRE_UI.0),
                 crate::world::game_to_bevy(),
-                Visibility::Hidden,
+                desired_vis,
                 layer.clone(),
             ))
             .id();
@@ -474,19 +493,32 @@ pub(crate) fn sync_game(
             target: None,
             idle_frames: 0,
         });
-        return;
+    } else if let Some(stage) = &state.pre_ui {
+        // Uncovered emitters must be able to start birthing while the pass is idle.
+        if let Ok(mut vis) = holders.get_mut(stage.root) {
+            vis.set_if_neq(desired_vis);
+        }
     }
+}
 
-    let stage = state.pre_ui.as_mut().unwrap();
-    let active = !loading_active && has_visible_mesh_descendant(stage.root, &overlay_nodes);
-    let desired_vis = if active {
-        Visibility::Inherited
-    } else {
-        Visibility::Hidden
+#[allow(clippy::too_many_arguments)]
+fn sync_pre_ui_pass(
+    mut state: ResMut<CameraOverlayState>,
+    mut commands: Commands,
+    main_cam: Query<&Projection, crate::fly::WorldCamera>,
+    mut pre_ui_cams: PreUiCams,
+    overlay_nodes: OverlayNodes,
+    emitters: EmitterVisibility,
+    mut pre_ui_ui: PreUiUiNodes,
+    window: Query<&Window, With<PrimaryWindow>>,
+    mut images: Option<ResMut<Assets<Image>>>,
+    loading: Option<Res<Loading>>,
+) {
+    let Some(stage) = state.pre_ui.as_mut() else {
+        return;
     };
-    if let Ok((Some(mut vis), _, _)) = overlay_nodes.get_mut(stage.root) {
-        vis.set_if_neq(desired_vis);
-    }
+    let active = !loading.as_deref().is_some_and(Loading::active)
+        && has_visible_mesh_descendant(stage.root, &overlay_nodes, &emitters);
 
     if !active {
         let Some(camera) = stage.camera else {
@@ -497,7 +529,7 @@ pub(crate) fn sync_game(
             reclaim_pre_ui_pass(&mut commands, stage, images.as_deref_mut());
             return;
         }
-        if let Ok((mut cam, _)) = pre_ui_cams.get_mut(camera) {
+        if let Ok((mut cam, _, _)) = pre_ui_cams.get_mut(camera) {
             if cam.is_active {
                 cam.is_active = false;
             }
@@ -514,7 +546,7 @@ pub(crate) fn sync_game(
     let Some(images) = images.as_deref_mut() else {
         return;
     };
-    let proj = overlay_projection(main.map(|(_, p)| p));
+    let proj = overlay_projection(main_cam.iter().next());
     let size = window
         .iter()
         .next()
@@ -522,7 +554,7 @@ pub(crate) fn sync_game(
         .unwrap_or(UVec2::new(1280, 720));
 
     if let Some(camera) = stage.camera {
-        if let Ok((mut cam, mut cam_proj)) = pre_ui_cams.get_mut(camera) {
+        if let Ok((mut cam, mut cam_proj, _)) = pre_ui_cams.get_mut(camera) {
             if !cam.is_active {
                 cam.is_active = true;
             }
@@ -563,10 +595,13 @@ pub(crate) fn sync_game(
     } else {
         spawn_pre_ui_node(&mut commands, image.clone())
     };
-    if let Some(camera) = stage.camera {
-        commands
-            .entity(camera)
-            .insert(RenderTarget::Image(ImageRenderTarget::from(image.clone())));
+    if let Some((_, mut projection, mut target)) =
+        stage.camera.and_then(|camera| pre_ui_cams.get_mut(camera).ok())
+    {
+        *target = RenderTarget::Image(ImageRenderTarget::from(image.clone()));
+        // Bevy refreshes the computed target size on a projection change even
+        // when the new image has the same aspect ratio and its event is pending.
+        projection.set_changed();
     } else {
         stage.camera = Some(spawn_pre_ui_camera(&mut commands, proj, image.clone()));
     }

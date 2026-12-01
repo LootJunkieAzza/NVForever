@@ -349,6 +349,14 @@ struct Live {
     camera_local: bool,
 }
 
+/// Geometry availability after simulation, before the PreUI camera and particle
+/// draw culling run. The mesh entity can still be hidden by the last draw.
+#[derive(Component)]
+pub(crate) struct PreUiParticleMesh {
+    pub(crate) emitter: Entity,
+    pub(crate) has_geometry: bool,
+}
+
 /// CPU-side particle geometry exchanged with a live mesh after each draw.
 ///
 /// The mesh and this scratch storage each retain one set of capacities. Replacing mesh
@@ -817,6 +825,9 @@ fn systems_of<'a>(
         };
         let prepared: Option<Arc<PreparedParticles>> = path.as_deref().and_then(|p| models.particles(p));
         let live = prepared.filter(|pp| !pp.systems.is_empty()).map(|pp| {
+            let pre_ui = camera_local && layer.is_some_and(|layers| {
+                layers.iter().any(|layer| layer == crate::camera_overlay::OVERLAY_PRE_UI_LAYER)
+            });
             if p.described.insert(source.clone()) {
                 p.tally.insert(source.clone(), pp.systems.iter().map(|d| (d.name.clone(), 0)).collect());
                 // Systems a sequence of the model drives, and those sequences' names.
@@ -845,6 +856,9 @@ fn systems_of<'a>(
                         .id();
                     if let Some(layer) = layer {
                         commands.entity(entity).insert(layer.clone());
+                    }
+                    if let Some(emitter) = key.instance.filter(|_| pre_ui) {
+                        commands.entity(entity).insert(PreUiParticleMesh { emitter, has_geometry: false });
                     }
                     if let (Some(idle), Some(owner)) = (idle, key.instance) {
                         if let Some(materials) = def.idle_materials(entity, &idle.clip) {
@@ -926,6 +940,8 @@ fn emit(
     transforms: Query<&Transform>,
     parents: Query<&ChildOf>,
     body: Option<Res<crate::player_body::PlayerBody>>,
+    loading: Option<Res<nvf_play::loading::Loading>>,
+    overlay_visibility: crate::camera_overlay::EmitterVisibility,
 ) {
     let world_root = root.single().ok();
     // The camera in game space: emitters nearest it are served first.
@@ -946,6 +962,7 @@ fn emit(
     // but makes nothing. Not in its first frame, before its visibility was worked out:
     // a muzzle flash lives one frame [design].
     let hidden = |age: f32, v: Option<&InheritedVisibility>| age > 0.0 && v.is_some_and(|v| !v.get());
+    let loading_active = loading.as_deref().is_some_and(nvf_play::loading::Loading::active);
     // [design: effect_shaders::player_addon] A player's hidden part suppresses births
     // immediately, including an emitter's first frame before visibility propagates.
     let part_seen = |part: Option<&crate::effect_shaders::PlayerEffectEmitter>| part.is_none_or(|part| body.as_deref().is_some_and(|b| b.sees_effect(part.0)));
@@ -995,12 +1012,22 @@ fn emit(
             em.clock = now;
             Drive { rig: e, playing: span, began }
         });
-        if em.placed.is_some() && hidden(em.age, v) {
+        // Use the current cover and the attached branch's own visibility. The
+        // holder's inherited visibility still reflects the previous frame's cover.
+        let pre_ui_root = em.space_root.filter(|_| {
+            em.placed == Some(fnv_game::nvse_jg_nif::CAMERA_OVERLAY_PRE_UI.0)
+        });
+        let hidden = if let Some(root) = pre_ui_root {
+            loading_active || !crate::camera_overlay::pre_ui_emitter_visible(root, e, &overlay_visibility)
+        } else {
+            hidden(em.age, v)
+        };
+        if em.placed.is_some() && hidden {
             hidden_now.insert(e);
         }
         // A held model whose clips switch nothing on costs nothing.
         let idle = em.driven.as_ref().is_some_and(HashMap::is_empty);
-        if part_seen(part) && !hidden(em.age, v) && !idle {
+        if part_seen(part) && !hidden && !idle {
             sources.push((e, Key { source: Source::Model(em.path.clone()), instance }, em.age, em.placed, drive, em.driven.clone(), (em.size.max(0.0), em.scale_radius_with_holder), em.layer.clone(), em.space_root));
         }
         em.age += dt;
@@ -1188,7 +1215,11 @@ fn emit(
 }
 
 /// Ageing and movement of every live particle.
-fn simulate(time: Res<Time>, mut p: ResMut<Particles>) {
+fn simulate(
+    time: Res<Time>,
+    mut p: ResMut<Particles>,
+    mut pre_ui: Query<&mut PreUiParticleMesh>,
+) {
     let dt = time.delta_secs();
     let mut alive = 0;
     for live in p.systems.values_mut().flatten().flatten() {
@@ -1249,6 +1280,16 @@ fn simulate(time: Res<Time>, mut p: ResMut<Particles>) {
             }
         }
         live.particles.retain(|q| q.age < q.life);
+        if live.camera_local {
+            if let Ok(mut mesh) = pre_ui.get_mut(live.entity) {
+                // Billboards always have vertices. Strip births seed their trail
+                // with the starting point, so a live strip also has geometry.
+                let has_geometry = !live.particles.is_empty();
+                if mesh.has_geometry != has_geometry {
+                    mesh.has_geometry = has_geometry;
+                }
+            }
+        }
         alive += live.particles.len();
     }
     p.most_alive = p.most_alive.max(alive);

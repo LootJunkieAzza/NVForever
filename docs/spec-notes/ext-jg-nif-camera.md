@@ -88,7 +88,7 @@ references [observed: Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + JohnnyGuitarN
 remains `[hypothesis]`.
 
 **Renderer-side 3D camera overlay consumer (`engine/nvforever/src/camera_overlay.rs`).**
-`camera_overlay::sync` runs in `PostUpdate` ahead of `nif_attachments::produce` and
+`camera_overlay::sync_holders` runs in `PostUpdate` ahead of `nif_attachments::produce` and
 `nif_mirror::mirror` with an O(1) vanilla empty fast-path (`SceneMirror::is_watched`):
 when neither overlay reference is watched, zero overlay roots, cameras, render targets,
 or UI nodes are spawned [design]. Once watched, each stage spawns a `RefVisual` holder
@@ -101,12 +101,19 @@ pipelines [design; hypothesis: overlay camera-local axes follow game-space NIF c
 - `JG_CameraOverlayRef_PreIS` spawns under the main `WorldCamera` on dedicated
   `OVERLAY_PRE_IS_LAYER` (18), rendered by the main camera before `ImageSpaceGrade` and
   excluded from sun shadows, water reflection, scope lens, and extra PiP cameras [design].
-- `JG_CameraOverlayRef_PreUI` spawns under a lazily created offscreen `Camera3d` (`order: -5`,
-  transparent clear, `near: 0.1`, `far: 10_000.0`, FOV/aspect synced from the main camera)
-  on dedicated `OVERLAY_PRE_UI_LAYER` (19), composited full-screen via `ImageNode` at
+- `JG_CameraOverlayRef_PreUI` uses a standalone holder on `OVERLAY_PRE_UI_LAYER` (19).
+  After deferred attachment and script visibility edits, an uncovered visible mesh or live
+  particle geometry activates a lazily created offscreen `Camera3d` (`order: -5`, transparent
+  clear, `near: 0.1`, `far: 10_000.0`, FOV/aspect synced from the main camera). The pass and
+  composite are ready for Bevy's camera and UI preparation in the same frame, with an
+  `ImageNode` composited full-screen at
   `GlobalZIndex(-2)` (after `ImageSpaceGrade`, strictly beneath HUD/UI tiles and loading
-  screens); the offscreen camera remains inactive until geometry or particles are attached
-  and resizes its target texture in-place on window resize [design].
+  screens). Uncovered emitters can start while the pass is idle, and particle eligibility
+  comes from live simulation geometry before camera culling. An active resize replaces the
+  window-sized `Bgra8UnormSrgb` target on both the camera and composite and refreshes camera
+  metadata on the swap frame. After 120 consecutive idle frames, the camera, target and
+  composite are reclaimed. The holder and its attachments persist, and the pass uses the
+  current window size when visible content returns [design].
 - Both stages hide their roots (and deactivate the `PreUI` offscreen camera and composite
   node) while `Loading::active()` is true [documented: JohnnyGuitar NVSE 5.28 release
   notes, "Don't render camera overlays during loading screen"], and tear down cleanly on

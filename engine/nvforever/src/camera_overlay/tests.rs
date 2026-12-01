@@ -4,23 +4,25 @@
 use super::*;
 use crate::authored_test_records as common;
 use crate::camera_overlay::{
-    self, CameraOverlayPreUiCamera, CameraOverlayPreUiNode, CameraOverlayRoot,
-    CameraOverlaySceneRoot, CameraOverlayState, OverlayStage, OVERLAY_PRE_IS_LAYER,
-    OVERLAY_PRE_UI_LAYER, PRE_UI_IDLE_RECLAIM_FRAMES, PRE_UI_Z_INDEX,
+    CameraOverlayPreUiCamera, CameraOverlayPreUiNode, CameraOverlayRoot,
+    CameraOverlaySceneRoot, OverlayStage, OVERLAY_PRE_IS_LAYER, OVERLAY_PRE_UI_LAYER,
+    PRE_UI_IDLE_RECLAIM_FRAMES, PRE_UI_Z_INDEX,
 };
-use crate::nif_attachments::{self, AttachedNode, Owned, State as AttachState};
-use bevy::camera::RenderTarget;
+use crate::nif_attachments::AttachedNode;
+use bevy::asset::AssetEventSystems;
+use bevy::camera::{CameraPlugin, CameraUpdateSystems, RenderTarget};
 use bevy::camera::visibility::RenderLayers;
 use bevy::ecs::message::MessageCursor;
 use bevy::render::render_resource::{TextureFormat, TextureUsages};
-use bevy::window::PrimaryWindow;
+use bevy::ui::ComputedUiTargetCamera;
+use bevy::window::{ExitCondition, PrimaryWindow, WindowPlugin, WindowResized};
 use fnv_game::nvse_jg_nif::CAMERA_OVERLAY_PRE_IS;
-use fnv_game::{game::RunCtx, Game, GameConfig};
-use fnv_script::{vm::XVal, FunctionTable};
-use fnv_sim::{FormStore, RefTable};
-use nvf_assets::model::{ModelCache, ModelCtx};
+use fnv_game::game::RunCtx;
+use fnv_script::vm::XVal;
+use nvf_assets::model::ModelCache;
 use nvf_assets::particles::{Emitter, ParticleSystemDef};
 use nvf_assets::texture::TextureCache;
+use nvf_play::loading::Loading;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -205,6 +207,44 @@ fn overlay_nif() -> Vec<u8> {
     overlay_nif_with_stencil(0)
 }
 
+/// A camera-space box emitter five units ahead, with no static drawable shape.
+fn particle_only_nif() -> Vec<u8> {
+    let mut system = Bytes::default();
+    av(&mut system, 1, [0., 0., 0.], &[]);
+    system.0[8..12].copy_from_slice(&4i32.to_le_bytes()); // NiObjectNET controller.
+    system.i32(2).i32(-1).u32(0).i32(-1).u8(0); // NiGeometry.
+    system.u8(0).u32(1).i32(3); // Local space, one emitter modifier.
+
+    let mut data = Bytes::default();
+    data.i32(0).u16(16).u8(0).u8(0).u8(0).u16(0).u8(0);
+    data.f(&[0.; 4]).u8(0).u16(0).i32(-1); // NiGeometryData, no static vertices.
+    data.u8(0).u16(0);
+    data.0.extend([0; 7]); // Remaining particle-data flags and empty subtexture list.
+
+    let mut emitter = Bytes::default();
+    emitter.u32(2).u32(1000).i32(1).u8(1);
+    emitter.f(&[0.; 6]).f(&[1.; 4]).f(&[0.25, 0., 0.15, 0.]);
+    emitter.i32(0).f(&[0.; 3]); // Emit from the root, at a single point.
+
+    let mut controller = Bytes::default();
+    controller.i32(-1).u16(8).f(&[1., 0., 0., 1.]).i32(1);
+    controller.i32(5).u32(2).i32(-1);
+    let mut rate = Bytes::default();
+    rate.f(&[10.]).i32(-1);
+
+    nif(
+        &[
+            ("NiNode", node(0, [0., 5., 0.], &[1])),
+            ("NiParticleSystem", system.0),
+            ("NiPSysData", data.0),
+            ("NiPSysBoxEmitter", emitter.0),
+            ("NiPSysEmitterCtlr", controller.0),
+            ("NiFloatInterpolator", rate.0),
+        ],
+        &["ParticleRoot", "OverlayParticle", "Box Emitter"],
+    )
+}
+
 struct OverlayFiles(PathBuf);
 impl OverlayFiles {
     fn new() -> Self {
@@ -219,6 +259,7 @@ impl OverlayFiles {
         ));
         std::fs::create_dir_all(root.join("meshes/overlay")).unwrap();
         std::fs::write(root.join("meshes/overlay/test.nif"), overlay_nif()).unwrap();
+        std::fs::write(root.join("meshes/overlay/particles.nif"), particle_only_nif()).unwrap();
         for mode in 0u16..=3 {
             let flags = (mode << 10) | 0x0015;
             std::fs::write(
@@ -236,12 +277,7 @@ impl Drop for OverlayFiles {
     }
 }
 
-struct Source {
-    data: fnv_game::GameData,
-    forms: FormStore,
-    refs: RefTable,
-}
-fn source() -> Source {
+fn script_state() -> ScriptState {
     use common::*;
     let placed = record(
         b"REFR",
@@ -280,157 +316,58 @@ fn source() -> Source {
     ]
     .concat();
     let plugins = [fnv_esm::Plugin::parse(&bytes, "OverlayTest.esm".into()).unwrap()];
-    let lo = fnv_esm::LoadOrder::new(&plugins).unwrap();
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
-    let schema = fnv_esm::Schema::load_dir(root.join("fnv")).unwrap();
-    let catalogue = root.join("script/functions.json");
-    let forms = FormStore::build(&lo, &schema);
-    let refs = RefTable::build(&lo, &schema);
-    let raw = serde_json::from_slice(&std::fs::read(&catalogue).unwrap()).unwrap();
-    let data = fnv_game::GameData::build(
-        &lo,
-        &schema,
-        FunctionTable::load(&catalogue).unwrap(),
-        &raw,
-        &refs,
-    );
-    Source { data, forms, refs }
-}
-
-#[derive(Resource)]
-struct TestGame(Game<'static>);
-#[derive(Resource, Default)]
-struct TestMemory(Memory);
-#[derive(Resource, Default)]
-struct TestLoading(bool);
-
-#[allow(clippy::too_many_arguments)]
-fn sys_overlay(
-    game: Res<TestGame>,
-    mut state: ResMut<CameraOverlayState>,
-    commands: Commands,
-    main_cam: Query<(Entity, &Projection), crate::fly::WorldCamera>,
-    pre_ui_cams: camera_overlay::PreUiCams,
-    overlay_nodes: camera_overlay::OverlayNodes,
-    pre_ui_ui: camera_overlay::PreUiUiNodes,
-    window: Query<&Window, With<PrimaryWindow>>,
-    images: Option<ResMut<Assets<Image>>>,
-    loading: Res<TestLoading>,
-) {
-    camera_overlay::sync_game(
-        Some(&game.0),
-        &mut state,
-        commands,
-        main_cam,
-        pre_ui_cams,
-        overlay_nodes,
-        pre_ui_ui,
-        window,
-        images,
-        loading.0,
-    );
-}
-
-#[allow(clippy::too_many_arguments)]
-fn sys_produce(
-    mut game: ResMut<TestGame>,
-    mut state: ResMut<AttachState>,
-    commands: Commands,
-    models: Option<ModelCtx>,
-    rigs: Rigs,
-    visuals: Visuals,
-    nodes: NodeQuery,
-    parents: Query<&ChildOf>,
-    layers: Query<&RenderLayers>,
-    owned: Owned,
-) {
-    nif_attachments::produce_game(
-        Some(&mut game.0),
-        &mut state,
-        commands,
-        models,
-        rigs,
-        visuals,
-        nodes,
-        parents,
-        layers,
-        owned,
-    );
-}
-
-#[allow(clippy::too_many_arguments)]
-fn sys_mirror(
-    mut game: ResMut<TestGame>,
-    rigs: Rigs,
-    visuals: Visuals,
-    parents: Query<&ChildOf>,
-    nodes: NodeQuery,
-    commands: Commands,
-    mut memory: ResMut<TestMemory>,
-    materials: Materials,
-    shapes: Shapes,
-    extra: Extra,
-    dropped: Dropped,
-) {
-    mirror_game(
-        &mut game.0,
-        rigs,
-        visuals,
-        parents,
-        nodes,
-        commands,
-        &mut memory.0,
-        materials,
-        shapes,
-        extra,
-        dropped,
-    );
+    let mut script = ScriptState::over_plugins(&plugins);
+    script.rt.as_mut().unwrap().game.cfg.strict = true;
+    script
 }
 
 fn harness() -> (App, OverlayFiles, Entity, Entity) {
     let files = OverlayFiles::new();
-    let src: &'static Source = Box::leak(Box::new(source()));
-    let game = Game::new(
-        &src.data,
-        fnv_sim::World::new(&src.forms, &src.refs, Default::default()),
-        GameConfig {
-            strict: true,
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        AssetPlugin {
+            watch_for_changes_override: Some(false),
             ..default()
         },
-    );
-    let mut app = App::new();
-    app.add_plugins(bevy::transform::TransformPlugin);
+        bevy::mesh::MeshPlugin,
+        CameraPlugin,
+        bevy::transform::TransformPlugin,
+        bevy::input::InputPlugin,
+        WindowPlugin {
+            primary_window: Some(Window {
+                resolution: bevy::window::WindowResolution::new(1280, 720),
+                ..default()
+            }),
+            exit_condition: ExitCondition::DontExit,
+            ..default()
+        },
+        bevy::text::TextPlugin,
+        bevy::picking::DefaultPickingPlugins,
+        bevy::ui::UiPlugin,
+        NifMirrorPlugin,
+    ));
     let schema = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../schemas/nif");
     let data = GameData::open_for_plugins(&files.0, &[] as &[&str], &schema).unwrap();
     app.insert_resource(data)
-        .init_resource::<Assets<Mesh>>()
+        .init_asset::<Image>()
+        .init_asset::<bevy::image::TextureAtlasLayout>()
         .init_resource::<Assets<NifMaterial>>()
-        .init_resource::<Assets<Image>>()
-        .init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>()
         .init_resource::<TextureCache>()
         .init_resource::<ModelCache>()
-        .init_resource::<TestLoading>()
         .init_resource::<crate::particles::Particles>()
-        .insert_resource(TestGame(game))
-        .init_resource::<TestMemory>();
-    camera_overlay::install(&mut app);
-    nif_attachments::install(&mut app);
-    app.add_systems(
-        PostUpdate,
-        (sys_overlay, sys_produce, sys_mirror)
-            .chain()
-            .before(TransformSystems::Propagate),
-    );
-    let win = app
-        .world_mut()
-        .spawn((
-            Window {
-                resolution: bevy::window::WindowResolution::new(1280, 720),
-                ..default()
-            },
-            PrimaryWindow,
-        ))
-        .id();
+        .init_resource::<bevy::render::texture::ManualTextureViews>()
+        .insert_resource(script_state())
+        // Use the renderer's real camera update without opening a GPU device.
+        .add_systems(
+            PostUpdate,
+            bevy::render::camera::camera_system
+                .in_set(CameraUpdateSystems)
+                .before(AssetEventSystems)
+                .before(bevy::camera::visibility::update_frusta),
+        );
+    let world = app.world_mut();
+    let win = world.query_filtered::<Entity, With<PrimaryWindow>>().single(world).unwrap();
     let main_cam = app
         .world_mut()
         .spawn((
@@ -455,10 +392,21 @@ fn harness() -> (App, OverlayFiles, Entity, Entity) {
 
 fn eval(app: &mut App, body: &str) -> XVal {
     let code = format!("Begin Function {{ }}\n{body}\nEnd\n");
-    let mut game = app.world_mut().resource_mut::<TestGame>();
-    game.0
+    let mut script = app.world_mut().resource_mut::<ScriptState>();
+    script.rt.as_mut().unwrap().game
         .run_query(&code, RunCtx::default())
         .unwrap_or_else(|e| panic!("script failed: {e}\n{body}"))
+}
+
+fn set_loading(app: &mut App, active: bool) {
+    app.insert_resource(if active { Loading::starting_for_test(false) } else { Loading::default() });
+}
+
+fn resize_window(app: &mut App, window: Entity, size: UVec2) {
+    let world = app.world_mut();
+    world.get_mut::<Window>(window).unwrap().resolution
+        .set_physical_resolution(size.x, size.y);
+    world.write_message(WindowResized { window, width: size.x as f32, height: size.y as f32 });
 }
 
 fn num(app: &mut App, body: &str) -> f64 {
@@ -713,6 +661,7 @@ fn assert_pre_ui_pass(
         .single(world)
         .unwrap();
     assert_eq!(settings.is_active, active);
+    assert_eq!(settings.physical_target_size(), Some(size));
     assert_eq!(settings.order, -5);
     assert_eq!(*msaa, Msaa::Off);
     let RenderTarget::Image(target) = target else {
@@ -739,6 +688,11 @@ fn assert_pre_ui_pass(
     );
     assert_eq!(z.0, PRE_UI_Z_INDEX);
     assert_eq!(node.image.id(), image_id);
+    if active {
+        assert_eq!(world.get::<ComputedNode>(ui).unwrap().size(), size.as_vec2());
+        let composite_camera = world.get::<ComputedUiTargetCamera>(ui).unwrap().get().unwrap();
+        assert!(world.get::<crate::fly::FlyCam>(composite_camera).is_some());
+    }
 
     let images = world.resource::<Assets<Image>>();
     assert_eq!(images.len(), 1);
@@ -797,11 +751,7 @@ fn pre_ui_reclaims_hidden_mesh_at_frame_120_and_recreates_pass_at_current_size()
     let first = assert_pre_ui_pass(&mut app, true, initial_size);
 
     *app.world_mut().get_mut::<Visibility>(parent).unwrap() = Visibility::Hidden;
-    app.world_mut()
-        .get_mut::<Window>(window)
-        .unwrap()
-        .resolution
-        .set_physical_resolution(next_size.x, next_size.y);
+    resize_window(&mut app, window, next_size);
     app.update();
     assert_eq!(assert_pre_ui_pass(&mut app, false, initial_size), first);
     for _ in 1..PRE_UI_IDLE_RECLAIM_FRAMES - 1 {
@@ -852,13 +802,8 @@ fn pre_ui_reclaims_hidden_mesh_at_frame_120_and_recreates_pass_at_current_size()
 #[test]
 fn pre_ui_loading_cover_defers_allocation_and_reclaims_a_live_pass() {
     let (mut app, _files, _main_cam, _window) = harness();
-    app.add_plugins(AssetPlugin {
-        watch_for_changes_override: Some(false),
-        ..default()
-    })
-    .init_asset::<Image>();
     let size = UVec2::new(1280, 720);
-    app.world_mut().resource_mut::<TestLoading>().0 = true;
+    set_loading(&mut app, true);
     watch_pre_ui(&mut app);
     let world = app.world_mut();
     let root = world
@@ -869,11 +814,11 @@ fn pre_ui_loading_cover_defers_allocation_and_reclaims_a_live_pass() {
     app.update();
     assert_no_pre_ui_pass(&mut app);
 
-    app.world_mut().resource_mut::<TestLoading>().0 = false;
+    set_loading(&mut app, false);
     app.update();
     let first = assert_pre_ui_pass(&mut app, true, size);
 
-    app.world_mut().resource_mut::<TestLoading>().0 = true;
+    set_loading(&mut app, true);
     for _ in 0..PRE_UI_IDLE_RECLAIM_FRAMES - 1 {
         app.update();
     }
@@ -888,7 +833,7 @@ fn pre_ui_loading_cover_defers_allocation_and_reclaims_a_live_pass() {
         .read(app.world().resource::<Messages<AssetEvent<Image>>>())
         .any(|event| event.is_unused(first.2)));
 
-    app.world_mut().resource_mut::<TestLoading>().0 = false;
+    set_loading(&mut app, false);
     app.update();
     let second = assert_pre_ui_pass(&mut app, true, size);
     assert_ne!(first.0, second.0);
@@ -928,15 +873,9 @@ fn pre_ui_recovers_missing_camera_and_composite_without_leaking_resources() {
 }
 
 #[test]
-fn pre_ui_overlay_activates_with_content_hides_on_loading_resizes_and_cleans_on_session_reset() {
-    let (mut app, _files, _main_cam, win) = harness();
-
-    // Watching an overlay makes its holders available for script attachments.
-    watch_pre_ui(&mut app);
-    app.update();
-    assert_no_pre_ui_pass(&mut app);
-
-    // Attaching a model activates the PreUI camera and shows the composite UI node.
+fn pre_ui_scripted_unhide_prepares_the_pass_on_the_reclaim_boundary_and_after_reclaim() {
+    let (mut app, _files, _main_cam, _window) = harness();
+    let size = UVec2::new(1280, 720);
     eval(
         &mut app,
         "ref rCam\n\
@@ -944,6 +883,137 @@ fn pre_ui_overlay_activates_with_content_hides_on_loading_resizes_and_cleans_on_
          AttachModel rCam 3 \"Scene Root|overlay\\test.nif\"",
     );
     app.update();
+    let first = assert_pre_ui_pass(&mut app, true, size);
+    let hide_shape = |app: &mut App, hidden: bool| {
+        eval(
+            app,
+            &format!(
+                "ref rCam\nlet rCam := EditorIDToFormID \"JG_CameraOverlayRef_PreUI\"\n\
+                 rCam.SetNifBlockFlag \"OverlayNode\" 0 {}",
+                u8::from(hidden)
+            ),
+        );
+    };
+
+    hide_shape(&mut app, true);
+    for _ in 0..PRE_UI_IDLE_RECLAIM_FRAMES - 1 {
+        app.update();
+    }
+    assert_eq!(assert_pre_ui_pass(&mut app, false, size), first);
+    hide_shape(&mut app, false);
+    app.update();
+    assert_eq!(assert_pre_ui_pass(&mut app, true, size), first);
+
+    hide_shape(&mut app, true);
+    for _ in 0..PRE_UI_IDLE_RECLAIM_FRAMES {
+        app.update();
+    }
+    assert_no_pre_ui_pass(&mut app);
+    hide_shape(&mut app, false);
+    app.update();
+    let restarted = assert_pre_ui_pass(&mut app, true, size);
+    assert_ne!(restarted.0, first.0);
+    assert_ne!(restarted.1, first.1);
+    assert_ne!(restarted.2, first.2);
+}
+
+fn assert_pre_ui_particle_geometry(app: &mut App) -> Entity {
+    let world = app.world_mut();
+    let (entity, mesh, visibility, layer) = world
+        .query_filtered::<(Entity, &Mesh3d, &InheritedVisibility, &RenderLayers), With<crate::particles::PreUiParticleMesh>>()
+        .single(world)
+        .unwrap();
+    assert!(visibility.get());
+    assert_eq!(*layer, RenderLayers::layer(OVERLAY_PRE_UI_LAYER));
+    let mesh = world.resource::<Assets<Mesh>>().get(&mesh.0).unwrap();
+    assert!(mesh.count_vertices() >= 4);
+    entity
+}
+
+#[test]
+fn pre_ui_particle_only_attachment_starts_cold_and_restarts_after_reclaim() {
+    let (mut app, _files, _main_cam, _window) = harness();
+    app.add_plugins(crate::particles::ParticlesPlugin).insert_resource(
+        bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::from_millis(50)),
+    );
+    let size = UVec2::new(1280, 720);
+    eval(
+        &mut app,
+        "ref rCam\n\
+         let rCam := EditorIDToFormID \"JG_CameraOverlayRef_PreUI\"\n\
+         AttachModel rCam 3 \"Scene Root|overlay\\particles.nif\"",
+    );
+    app.update(); // Attachment produced after Update's particle simulation.
+    assert_no_pre_ui_pass(&mut app);
+    {
+        let world = app.world_mut();
+        assert_eq!(world.query::<&crate::particles::ModelEmitter>().iter(world).count(), 1);
+        assert_eq!(world.query::<&Mesh3d>().iter(world).count(), 0);
+    }
+    app.update(); // The 10/s emitter has accrued only half a birth.
+    assert_no_pre_ui_pass(&mut app);
+    assert_eq!(app.world().resource::<crate::particles::Particles>().born, 0);
+    app.update(); // First geometry makes the camera and composite usable this frame.
+    let first = assert_pre_ui_pass(&mut app, true, size);
+    let particle_mesh = assert_pre_ui_particle_geometry(&mut app);
+
+    let set_rate = |app: &mut App, rate: u32| {
+        assert_eq!(
+            num(app, &format!(
+                "ref rCam\nlet rCam := EditorIDToFormID \"JG_CameraOverlayRef_PreUI\"\n\
+                 SetFunctionValue (rCam.SetParticleEmitterSpawnRate \"ParticleRoot\" {rate})"
+            )),
+            1.0
+        );
+    };
+    set_rate(&mut app, 0);
+    for _ in 0..PRE_UI_IDLE_RECLAIM_FRAMES + 4 {
+        app.update();
+    }
+    assert_no_pre_ui_pass(&mut app);
+    assert!(app.world().get::<Mesh3d>(particle_mesh).is_some());
+
+    set_rate(&mut app, 40);
+    app.update(); // The mirror applies the rate after this frame's simulation.
+    assert_no_pre_ui_pass(&mut app);
+    app.update();
+    let restarted = assert_pre_ui_pass(&mut app, true, size);
+    assert_ne!(restarted.0, first.0);
+    assert_eq!(assert_pre_ui_particle_geometry(&mut app), particle_mesh);
+
+    let born = app.world().resource::<crate::particles::Particles>().born;
+    set_loading(&mut app, true);
+    app.update();
+    assert_eq!(assert_pre_ui_pass(&mut app, false, size), restarted);
+    assert_eq!(app.world().resource::<crate::particles::Particles>().born, born);
+    assert!(!app.world().get::<InheritedVisibility>(particle_mesh).unwrap().get());
+
+    set_loading(&mut app, false);
+    app.update();
+    assert_eq!(assert_pre_ui_pass(&mut app, true, size), restarted);
+    assert_eq!(assert_pre_ui_particle_geometry(&mut app), particle_mesh);
+
+    eval(
+        &mut app,
+        "ref rCam\n\
+         let rCam := EditorIDToFormID \"JG_CameraOverlayRef_PreUI\"\n\
+         rCam.SetNifBlockFlag \"ParticleRoot\" 0 1",
+    );
+    app.update();
+    assert_eq!(assert_pre_ui_pass(&mut app, false, size), restarted);
+}
+
+#[test]
+fn pre_ui_overlay_activates_on_attach_and_refreshes_same_aspect_resize_on_the_swap_frame() {
+    let (mut app, _files, _main_cam, win) = harness();
+
+    // The first reference use creates the holders, attachment and prepared pass in one update.
+    eval(
+        &mut app,
+        "ref rCam\n\
+         let rCam := EditorIDToFormID \"JG_CameraOverlayRef_PreUI\"\n\
+         AttachModel rCam 3 \"Scene Root|overlay\\test.nif\"",
+    );
     app.update();
     let (cam_active, proj_fov, ui_vis, shape_layer) = {
         let (cam_active, fov) = {
@@ -991,7 +1061,7 @@ fn pre_ui_overlay_activates_with_content_hides_on_loading_resizes_and_cleans_on_
          AttachModel rCam 3 \"Scene Root|overlay\\test.nif\"",
     );
     app.update();
-    app.world_mut().resource_mut::<TestLoading>().0 = true;
+    set_loading(&mut app, true);
     app.update();
     for (root, vis) in app
         .world_mut()
@@ -1011,7 +1081,7 @@ fn pre_ui_overlay_activates_with_content_hides_on_loading_resizes_and_cleans_on_
     );
 
     // Ending loading screen restores both stages.
-    app.world_mut().resource_mut::<TestLoading>().0 = false;
+    set_loading(&mut app, false);
     app.update();
     for (root, vis) in app
         .world_mut()
@@ -1029,11 +1099,7 @@ fn pre_ui_overlay_activates_with_content_hides_on_loading_resizes_and_cleans_on_
     // Active resize replaces the image and reuses the camera and UI node.
     let (camera, ui_node, img_before) = assert_pre_ui_pass(&mut app, true, UVec2::new(1280, 720));
     assert_eq!((camera, ui_node, img_before), pass_before_loading);
-    app.world_mut()
-        .get_mut::<Window>(win)
-        .unwrap()
-        .resolution
-        .set_physical_resolution(1920, 1080);
+    resize_window(&mut app, win, UVec2::new(1920, 1080));
     let shape = app
         .world_mut()
         .query::<(Entity, &Name)>()
@@ -1059,22 +1125,13 @@ fn pre_ui_overlay_activates_with_content_hides_on_loading_resizes_and_cleans_on_
 
     // Replacing Game (save load / new session) tears down both overlay stages,
     // including a pass still in its idle grace period.
-    app.world_mut().resource_mut::<TestLoading>().0 = true;
+    set_loading(&mut app, true);
     app.update();
     assert_eq!(
         assert_pre_ui_pass(&mut app, false, UVec2::new(1920, 1080)),
         (camera, ui_node, img_after),
     );
-    let src: &'static Source = Box::leak(Box::new(source()));
-    let fresh = Game::new(
-        &src.data,
-        fnv_sim::World::new(&src.forms, &src.refs, Default::default()),
-        GameConfig {
-            strict: true,
-            ..default()
-        },
-    );
-    app.insert_resource(TestGame(fresh));
+    app.insert_resource(script_state());
     app.update();
     assert_eq!(
         app.world_mut()

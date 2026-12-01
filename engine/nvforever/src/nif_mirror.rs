@@ -37,7 +37,7 @@ impl Plugin for NifMirrorPlugin {
         app.add_systems(
             PostUpdate,
             (
-                crate::camera_overlay::sync,
+                crate::camera_overlay::sync_holders,
                 crate::nif_attachments::produce,
                 mirror,
             )
