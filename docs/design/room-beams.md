@@ -53,6 +53,12 @@ at edges. The second pass applies a single bound, `(1 - exp(-tau)) / (1 - exp(-1
 before adding the result to the main HDR image. The default look follows the display
 addition used for the ray cards. Physical lighting adds in linear light.
 
+While the row is High the main view is drawn in HDR everywhere, outdoors as well as
+indoors [design]: the shafts are composed into the fp16 picture, and keeping the picture
+format for the whole session spares a camera reconfiguration and pipeline specialisation at
+every door (graphics.rs `apply`). Switching the row to Off drops that demand; the view is then
+HDR only when another row asks for it.
+
 The main camera alone can request these passes. Near first-person depth keeps the
 beams behind the held weapon and arms. The original cards stay visible while the
 pipelines compile. With both pipelines and depth ready, the main camera's transparent

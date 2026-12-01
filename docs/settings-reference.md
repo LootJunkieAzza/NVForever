@@ -1423,6 +1423,9 @@ below cover them all.
 
 - On the page: Daylight through windows shows as soft beams in the air indoors, in place of the flat ray cards.
 - Choices: Off and High. Off is the default in every preset. The row takes effect in the current room.
+- In full: while the row is High, the whole view is drawn through the HDR picture (fp16),
+  indoors and outdoors alike, so going through a door does not switch the camera's picture
+  format; Off gives the view back to the other rows' choice [design, #4698].
 - Command line: `--graphics-only interior-beams` selects High for a run.
 
 
