@@ -1314,6 +1314,9 @@ fn flush_out(mut screen: ResMut<CaravanScreen>, mut wire: ResMut<PvpWire>) {
     }
 }
 
+/// What [`open_pvp`] reads beside the screen and the scripts.
+type OpenPvpRes<'w> = (ResMut<'w, CaravanStats>, Option<ResMut<'w, crate::corner_messages::CornerMessages>>, MessageWriter<'w, UiSound>, Res<'w, crate::bindings::Bindings>, ResMut<'w, SimState>);
+
 /// The menu against another player, asked for by `crate::coop_social`: at the bet, the
 /// stake to agree ([`crate::stake`]). It waits while the player is not in the world.
 #[allow(clippy::too_many_arguments)]
@@ -1325,7 +1328,7 @@ fn open_pvp(
     paused: Res<Paused>,
     mut script: Option<ResMut<ScriptState>>,
     time: AidTime,
-    (mut stats, mut corner, mut sounds, bindings, mut sim): (ResMut<CaravanStats>, Option<ResMut<crate::corner_messages::CornerMessages>>, MessageWriter<UiSound>, Res<crate::bindings::Bindings>, ResMut<SimState>),
+    (mut stats, mut corner, mut sounds, bindings, mut sim): OpenPvpRes,
 ) {
     if wire.open.is_none() || *state.get() != PlayState::Playing || screen.0.is_some() || paused.0 {
         return;

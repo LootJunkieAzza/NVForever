@@ -144,6 +144,12 @@ impl GameRule for Social {
             Msg::DuelFreeze { delay_ms, .. } => (DELAY_MS.0..=DELAY_MS.1).contains(&delay_ms),
             Msg::DuelOver { winner, .. } => winner == from || winner == to || winner == u8::MAX, // 255: nobody
             Msg::Thrown { velocity, .. } => velocity.iter().all(|v| v.abs() <= THROW_MAX),
+            // A Caravan deck: card forms this load order has, at most what a deck holds.
+            Msg::CaravanDeck { cards, .. } => cards.len() <= nvf_play::coop_social::wire::DECK_PAGE && cards.iter().all(|&c| item_ok(c)),
+            // A move's side is one of the two, its track and cards within the board's.
+            Msg::CaravanMove { mv, .. } => nvf_play::coop_social::wire::CaravanMove::in_bounds(&mv),
+            // A stake offer is no more than the caps the sender says it holds.
+            Msg::CaravanBet { funds, offer, .. } => offer.is_none_or(|o| o <= funds),
             // The rest carry nothing to bound: a session's own words.
             Msg::Invite { .. } | Msg::Answer { .. } | Msg::Quit { .. } | Msg::DuelReady { .. } | Msg::DuelHit { .. } | Msg::TradeBrowse { .. } => true,
         };

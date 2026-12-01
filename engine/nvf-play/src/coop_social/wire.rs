@@ -63,6 +63,19 @@ impl CaravanMove {
         })
     }
 
+    /// The move's numbers lie within the board: a card of the hand, one of the two sides,
+    /// one of the tracks, a place on a caravan no further than the longest one [design:
+    /// the host's check of a guest's message, `nvforever::coop::social`].
+    pub fn in_bounds(&self) -> bool {
+        use fnv_game::caravan::{HAND, TRACKS};
+        const LONGEST: u8 = 16;
+        match *self {
+            CaravanMove::Play { card, side, track, on } => usize::from(card) < HAND && side <= 1 && usize::from(track) < TRACKS && on.is_none_or(|i| i < LONGEST),
+            CaravanMove::Discard { card } => usize::from(card) < HAND,
+            CaravanMove::DiscardTrack { track } => usize::from(track) < TRACKS,
+        }
+    }
+
     /// The move as the receiving game has it: the sides swapped, so what the sender called
     /// its own caravans are the receiver's opponent's.
     pub fn flipped(self) -> fnv_game::caravan::Move {

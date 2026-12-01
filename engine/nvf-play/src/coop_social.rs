@@ -309,6 +309,10 @@ impl Plugin for CoopSocialPlugin {
     }
 }
 
+/// What [`input`] reads beside the controls: the tables, the others, the menu key's hold,
+/// and the scripts (for the cards the player owns).
+type InputExtras<'w> = (ResMut<'w, Tables>, Res<'w, SocialMates>, Option<ResMut<'w, crate::flashlight::MenuKeyHold>>, Option<Res<'w, crate::script::ScriptState>>);
+
 /// Keys and the mouse while the wheel or the trade panel is open, and the Y/N of an
 /// invitation; the game's own controls stay off meanwhile (as the weapon wheel's,
 /// `PlayerControl::wheel`), and while the duel's countdown holds the player.
@@ -321,7 +325,7 @@ fn input(
     windows: Query<&Window, With<PrimaryWindow>>,
     mut social: ResMut<Social>,
     mut control: ResMut<crate::control::PlayerControl>,
-    (mut tables, mates, mut menu_key, script): (ResMut<Tables>, Res<SocialMates>, Option<ResMut<crate::flashlight::MenuKeyHold>>, Option<Res<crate::script::ScriptState>>),
+    (mut tables, mates, mut menu_key, script): InputExtras,
 ) {
     let now = real.elapsed_secs();
     let s = &mut *social;
