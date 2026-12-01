@@ -438,6 +438,7 @@ mod tests {
         assert_eq!(beams.fits.models.len(), 2, "the same mount keeps them");
         beams.fits.follow_mount(&mount());
         assert!(beams.fits.models.is_empty(), "a new mount drops them");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

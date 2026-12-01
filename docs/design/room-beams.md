@@ -62,7 +62,8 @@ While the row is High the main view is drawn in HDR everywhere, outdoors as well
 indoors [design]: the shafts are composed into the fp16 picture, and keeping the picture
 format for the whole session spares a camera reconfiguration and pipeline specialisation at
 every door (graphics.rs `apply`). Switching the row to Off drops that demand; the view is then
-HDR only when another row asks for it.
+HDR only when another row asks for it. A pass that runs only on an HDR view (subsurface
+scattering's screen pass, sss/screen.rs) therefore also runs outdoors while the row is High.
 
 The main camera alone can request these passes. Near first-person depth keeps the
 beams behind the held weapon and arms. The original cards stay visible while the

@@ -1379,7 +1379,7 @@ fn register_graphics(app: &mut App) {
         app,
         Setting {
             key: "interior-beams", group: GROUP_GRAPHICS, label: "Interior light beams (experimental)",
-            note: "Daylight through windows shows as soft beams in the air indoors, in place of the flat ray cards.",
+            note: "Daylight through windows shows as soft beams in the air indoors, in place of the flat ray cards. Not in the original.",
             switches: "--graphics-only", get: |_| false, set: |_, _| {}, slider: None,
         },
         ChoiceList {
