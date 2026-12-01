@@ -36,6 +36,8 @@ const START_FADE: f32 = 0.25;
 const START_FADE_AID: &str = "NVF_PLAY_DEBUG_ROOM_BEAM_START_FADE";
 #[cfg(any(test, debug_assertions, feature = "dev-aids"))]
 const PEAK_AID: &str = "NVF_PLAY_DEBUG_ROOM_BEAM_PEAK";
+#[cfg(any(test, debug_assertions, feature = "dev-aids"))]
+const NEAR_FADE_AID: &str = "NVF_PLAY_DEBUG_ROOM_BEAM_NEAR_FADE";
 const MIN_ASPECT: f32 = 0.35;
 const AMBIENT_SHARE: f32 = 0.30;
 /// Keep upload and overdraw bounded [design, #4698].
@@ -213,11 +215,12 @@ fn spawn_fit(data: &GameData, path: &Arc<str>) -> Task<Vec<RayShape>> {
 struct Look {
     peak: f32,
     start_fade: f32,
+    near_fade: f32,
 }
 
 impl Default for Look {
     fn default() -> Self {
-        Self { peak: PEAK, start_fade: START_FADE }
+        Self { peak: PEAK, start_fade: START_FADE, near_fade: NEAR_FADE }
     }
 }
 
@@ -232,9 +235,10 @@ impl Look {
     fn read() -> Self {
         let start_fade = aid_value(crate::dev_aids::var(START_FADE_AID).as_deref(), 0.0, 0.9);
         let peak = aid_value(crate::dev_aids::var(PEAK_AID).as_deref(), 0.0, 4.0);
-        let look = Self { peak: peak.unwrap_or(PEAK), start_fade: start_fade.unwrap_or(START_FADE) };
-        if start_fade.is_some() || peak.is_some() {
-            info!("room beam: dev aids: peak {} start fade {}", look.peak, look.start_fade);
+        let near_fade = aid_value(crate::dev_aids::var(NEAR_FADE_AID).as_deref(), 0.0, 4096.0);
+        let look = Self { peak: peak.unwrap_or(PEAK), start_fade: start_fade.unwrap_or(START_FADE), near_fade: near_fade.unwrap_or(NEAR_FADE) };
+        if start_fade.is_some() || peak.is_some() || near_fade.is_some() {
+            info!("room beam: dev aids: peak {} start fade {} near fade {}", look.peak, look.start_fade, look.near_fade);
         }
         look
     }
@@ -245,7 +249,7 @@ impl Look {
     }
 
     fn tuning(&self) -> Vec4 {
-        Vec4::new(self.peak, PHASE_G, PHASE_CAP, NEAR_FADE)
+        Vec4::new(self.peak, PHASE_G, PHASE_CAP, self.near_fade)
     }
 }
 
@@ -674,7 +678,7 @@ mod tests {
         assert_eq!(aid_value(Some("NaN"), 0.0, 0.9), None);
         assert_eq!(aid_value(Some("high"), 0.0, 0.9), None);
         assert_eq!(aid_value(None, 0.0, 0.9), None);
-        assert_eq!(Look::default(), Look { peak: PEAK, start_fade: START_FADE });
+        assert_eq!(Look::default(), Look { peak: PEAK, start_fade: START_FADE, near_fade: NEAR_FADE });
         assert_eq!(Look::default().tuning(), Vec4::new(0.20, 0.4, 1.6, 96.0));
     }
 
