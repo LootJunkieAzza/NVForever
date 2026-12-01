@@ -283,10 +283,9 @@ impl Ai {
     /// 18 seconds between both low levels [design, #3052]. Far actors subsequently
     /// run at the ordinary 120-second cadence.
     pub fn set_handover_level(&mut self, game: &Game, actor: FormId, level: ProcessLevel) {
-        if matches!(level, ProcessLevel::MidHigh | ProcessLevel::Low) && self.is_high(actor)
-            && !game.no_low_level_processing(actor)
-            && let Some(agent) = self.agents.get_mut(&actor)
-        {
+        let phase_first = matches!(level, ProcessLevel::MidHigh | ProcessLevel::Low)
+            && self.is_high(actor) && !game.no_low_level_processing(actor);
+        if let Some(agent) = self.agents.get_mut(&actor).filter(|_| phase_first) {
             agent.first_low = true;
         }
         self.set_level(game, actor, level);

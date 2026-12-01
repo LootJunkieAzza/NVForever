@@ -1770,16 +1770,18 @@ impl PersistentTargetIndex {
         for package in game.package_list(actor).into_iter().chain(scripted) {
             let Some(target) = package_target(game, actor, package) else { continue };
             // Keep the dependency even if the marker currently shares the actor's home cell.
-            if let PackageTarget::Reference(reference) = target
-                && reference != FormId::PLAYER_REF
-                && !is_actor(refs, reference)
-                && !targets.references.contains(&reference)
-            {
-                self.by_reference.entry(reference).or_default().insert(actor);
-                targets.references.push(reference);
+            match target {
+                PackageTarget::Reference(reference)
+                    if reference != FormId::PLAYER_REF && !is_actor(refs, reference)
+                        && !targets.references.contains(&reference) =>
+                {
+                    self.by_reference.entry(reference).or_default().insert(actor);
+                    targets.references.push(reference);
+                }
+                _ => {}
             }
             if let Some(cell) = target.cell(game, Some(&self.exterior_grid))
-                && Some(cell) != home && !targets.cells.contains(&cell)
+                .filter(|cell| Some(*cell) != home && !targets.cells.contains(cell))
             {
                 self.by_target.entry(cell).or_default().push(actor);
                 targets.cells.push(cell);
