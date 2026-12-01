@@ -123,37 +123,130 @@ fn explicit_default_slice_matches_plan_move() {
 }
 
 #[test]
-fn three_tick_slice_walks_the_same_floor_and_stops_at_a_thin_wall() {
-    let walk = |batch: u32, wall: bool| {
-        let mut w = PhysWorld::new(PhysParams::default());
-        w.add_ref(&pose(10, [0.0, 0.0, -50.0]), &[static_box([500.0, 500.0, 50.0])]);
-        if wall {
-            w.add_ref(&pose(11, [35.0, 0.0, 100.0]), &[static_box([1.0, 200.0, 100.0])]);
-        }
-        let mut c = w.add_character(1, CharacterParams::default(), [0.0, 0.0, 1.0]);
-        for _ in 0..6 {
-            w.move_character(&mut c, CharacterInput::default());
-            w.step();
-        }
-        let input = CharacterInput { velocity: [700.0, 0.0], ..Default::default() };
-        for _ in 0..3 / batch {
-            w.update_queries();
-            let dt = w.params.dt;
-            let (s, push) = w.plan_move_for_dt(&mut c, input, dt * batch as f32);
-            assert!(s.grounded);
-            assert_eq!(push.dt, dt * batch as f32);
-            w.apply_move(&c, push);
-            w.step();
-            assert_eq!(w.params.dt, dt);
-        }
-        c.feet
-    };
+fn long_sweep_requires_a_continuous_floor_with_no_obstacle() {
     for wall in [false, true] {
-        let baseline = walk(1, wall);
-        let batch = walk(3, wall);
-        assert!((batch[0] - baseline[0]).abs() < 0.15, "{baseline:?} vs {batch:?}");
-        assert!((batch[2] - baseline[2]).abs() < 0.05, "{baseline:?} vs {batch:?}");
-        assert!(if wall { (0.0..15.0).contains(&batch[0]) } else { batch[0] > 34.0 }, "{batch:?}");
+        let mut w = PhysWorld::new(PhysParams::default());
+        w.add_ref(&pose(10, [300.0, 300.0, -50.0]), &[static_box([500.0, 500.0, 50.0])]);
+        if wall {
+            w.add_ref(&pose(11, [335.0, 300.0, 100.0]), &[static_box([1.0, 200.0, 100.0])]);
+        }
+        let mut c = w.add_character(1, CharacterParams::default(), [300.0, 300.0, 0.5]);
+        c.grounded = true;
+        w.update_queries();
+        let dt = w.params.dt;
+        let v = [700.0, 0.0];
+        let mut fixed = c.clone();
+        let batch = w.plan_walk_batch(&mut c, v, dt * 3.0);
+        assert_eq!(batch.is_none(), wall);
+        for _ in 0..3 {
+            let (step, _) = w.plan_move(&mut fixed, CharacterInput { velocity: v, ..Default::default() });
+            assert!(step.grounded);
+        }
+        if let Some((step, push)) = batch {
+            assert!(step.grounded && step.landed_speed.is_none());
+            assert_eq!(push.dt, dt * 3.0);
+            assert!((c.feet[0] - fixed.feet[0]).abs() < 0.01, "{:?} vs {:?}", c.feet, fixed.feet);
+            assert!((c.feet[2] - fixed.feet[2]).abs() < 0.01);
+        } else {
+            assert_eq!(c.feet, [300.0, 300.0, 0.5]);
+            assert!(fixed.feet[0] < 315.0);
+        }
+    }
+}
+
+#[test]
+fn flat_terrain_certifies_its_interior_but_not_the_cell_edge() {
+    let mut w = PhysWorld::new(PhysParams::default());
+    let side = fnv_world::land::SIDE;
+    w.add_terrain((0, 0), &vec![0.0; side * side]);
+    let mut c = w.add_character(1, CharacterParams::default(), [500.0, 500.0, TERRAIN_SHELL]);
+    c.grounded = true;
+    w.update_queries();
+    let dt = w.params.dt * 3.0;
+    let (step, _) = w.plan_walk_batch(&mut c, [600.0, 0.0], dt).expect("continuous flat terrain");
+    assert!(step.grounded);
+    assert!(step.landed_speed.is_none());
+    assert!((step.feet[0] - 530.0).abs() < 0.01);
+    c.feet[0] = fnv_world::CELL_SIZE - c.params.radius;
+    assert!(!w.can_batch_walk(&c, [600.0, 0.0], dt));
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Transition {
+    Step,
+    Slope,
+    Ledge,
+    Water,
+    MovingObstacle,
+}
+
+#[test]
+fn unsupported_batches_replay_fixed_footing_landings_water_and_moving_obstacles() {
+    for scene in [Transition::Step, Transition::Slope, Transition::Ledge, Transition::Water, Transition::MovingObstacle] {
+        let run = |attempt_batch| {
+            let mut w = PhysWorld::new(PhysParams::default());
+            w.add_ref(&pose(10, [0.0, 500.0, -50.0]), &[static_box([800.0, 400.0, 50.0])]);
+            let mut start = [-32.0, 500.0, 0.5];
+            match scene {
+                Transition::Step => {
+                    w.add_ref(&pose(11, [160.0, 500.0, -38.0]), &[static_box([140.0, 300.0, 50.0])]);
+                }
+                Transition::Slope => {
+                    let a = -0.25_f32;
+                    let (s, c) = a.sin_cos();
+                    let mut ramp = pose(11, [100.0, 500.0, 0.0]);
+                    ramp.rotation = [c, 0.0, s, 0.0, 1.0, 0.0, -s, 0.0, c];
+                    w.add_ref(&ramp, &[static_box([110.0, 200.0, 20.0])]);
+                }
+                Transition::Ledge => {
+                    w.add_ref(&pose(11, [-200.0, 500.0, 20.0]), &[static_box([200.0, 200.0, 44.0])]);
+                    start[2] = 64.5;
+                }
+                Transition::Water => {
+                    start[0] = -14.0;
+                    w.set_water(crate::WaterArea::Exterior(0, 0), Some(160.0));
+                }
+                Transition::MovingObstacle => {
+                    let mut obstacle = static_box([5.0, 50.0, 50.0]);
+                    obstacle.motion = Motion::Keyframed;
+                    w.add_ref(&pose(11, [4.0, 500.0, 50.5]), &[obstacle]);
+                }
+            }
+            let mut c = w.add_character(1, CharacterParams::default(), start);
+            c.grounded = true;
+            let input = CharacterInput { velocity: [450.0, 0.0], ..Default::default() };
+            w.update_queries();
+            if attempt_batch {
+                let dt = w.params.dt * 3.0;
+                assert!(w.plan_walk_batch(&mut c, input.velocity, dt).is_none(), "{scene:?}");
+                assert_eq!(c.feet, start, "{scene:?}");
+            }
+            let mut trace = Vec::new();
+            for tick in 0..50 {
+                if matches!(scene, Transition::MovingObstacle) {
+                    let x = 4.0 + (tick as f32 - 3.0).max(0.0) * 3.0;
+                    assert!(w.pose_ref_object(&pose(11, [x, 500.0, 50.5]), 0, &Iso::IDENTITY, &Iso::IDENTITY));
+                }
+                let s = w.move_character(&mut c, input);
+                trace.push((s.feet, s.grounded, s.swimming, s.landed_speed, s.touched));
+                w.step();
+            }
+            trace
+        };
+        let fixed = run(false);
+        assert_eq!(fixed, run(true), "{scene:?}");
+        match scene {
+            Transition::Step | Transition::Slope => assert!(fixed.iter().any(|s| s.0[2] > 4.0), "{scene:?}"),
+            Transition::Ledge => {
+                assert!(fixed.iter().any(|s| !s.1));
+                assert!(fixed.iter().any(|s| s.3.is_some_and(|v| v > 30.0)));
+            }
+            Transition::Water => assert!(fixed.iter().any(|s| s.2)),
+            Transition::MovingObstacle => {
+                assert!(fixed[2].0[0] < -12.0);
+                assert!(fixed[49].0[0] > fixed[2].0[0] + 10.0);
+            }
+        }
     }
 }
 

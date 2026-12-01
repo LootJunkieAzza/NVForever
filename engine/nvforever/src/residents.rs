@@ -518,11 +518,7 @@ fn open_door(doors: &mut nvf_play::doors::Doors, door: u32) -> bool {
 
 /// A held actor's physics body (if it has one) stands still; the speed it had.
 fn stop_body(phys: Option<&mut PhysState>, id: u32) -> f32 {
-    phys.and_then(|p| p.npcs.get_mut(&id)).map_or(0.0, |b| {
-        let was = b.velocity[0].hypot(b.velocity[1]);
-        b.velocity = [0.0, 0.0];
-        was
-    })
+    phys.map_or(0.0, |p| p.stop_npc(id))
 }
 
 impl Mover for PhysMover<'_> {
@@ -4325,6 +4321,23 @@ mod tests {
     use fnv_sim::FormId;
     use std::collections::{HashMap, HashSet};
     use super::Skip;
+
+    #[test]
+    fn stop_body_cancels_resident_walk_and_jump() {
+        let mut phys = nvf_play::phys::PhysState::default();
+        let feet = [4500.0, 0.0, 0.5];
+        let ch = phys.world.add_character(7, nvf_play::phys::npc_params(None), feet);
+        phys.npcs.insert(7, nvf_play::phys::NpcBody {
+            standing_height: ch.params.height, ch, prev_feet: feet, velocity: [3.0, 4.0],
+            jump: true, sink: 0.0, lift: Default::default(), sneak_crouch: false,
+        });
+        assert_eq!(super::stop_body(Some(&mut phys), 7), 5.0);
+        assert_eq!(phys.npcs[&7].velocity, [0.0; 2]);
+        assert_eq!(phys.npcs[&7].ch.feet, feet);
+        assert!(!phys.npcs[&7].jump);
+        assert_eq!(super::stop_body(Some(&mut phys), 8), 0.0);
+        assert_eq!(super::stop_body(None, 7), 0.0);
+    }
 
     /// #3341: the last stretch's skip lets a fighter go back to physics; a stuck one's
     /// holds it, fighting or not, and every skip ends at its time.

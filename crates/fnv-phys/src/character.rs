@@ -600,9 +600,82 @@ impl PhysWorld {
         self.plan_move_for_dt(c, input, self.params.dt)
     }
 
-    /// Plan a character move over a positive time slice without changing the world's
-    /// fixed tick. All collision checks still run over the resulting displacement.
-    pub fn plan_move_for_dt(&self, c: &mut Character, input: CharacterInput, dt: f32) -> (CharacterStep, Push) {
+    /// Replay an original fixed tick using the duration recorded when it was
+    /// queued. The world's current rate may have changed since then.
+    pub fn plan_fixed_slice(&self, c: &mut Character, input: CharacterInput, recorded_dt: f32) -> (CharacterStep, Push) {
+        self.plan_move_for_dt(c, input, recorded_dt)
+    }
+
+    /// A longer walk is safe only on a continuous, dry, fixed floor, with nothing
+    /// else in the swept capsule's neighborhood. Check the entire horizontal
+    /// envelope: a cast or a few samples could miss a gap between samples.
+    /// The caller must refresh queries first.
+    pub fn can_batch_walk(&self, c: &Character, velocity: [f32; 2], dt: f32) -> bool {
+        if !c.grounded || c.swimming || c.vertical_speed != 0.0 || c.since_landing.is_some()
+            || c.perch_base.is_some() || c.held.is_some()
+        {
+            return false;
+        }
+        let k = self.k;
+        let end = [c.feet[0] + velocity[0] * dt, c.feet[1] + velocity[1] * dt, c.feet[2]];
+        let from = vec3(c.feet) * k;
+        let to = vec3(end) * k;
+        if !to.is_finite() {
+            return false;
+        }
+        let margin = (c.params.radius + c.params.step_height + c.gap) * k;
+        let lo = from.min(to) - Vector::splat(margin);
+        let hi = from.max(to) + Vector::new(margin, margin, c.params.height * k + margin);
+        let aabb = Aabb::new(lo, hi);
+        let solid = solid_for(c.ignore_layers, c.passes_characters);
+        let filter = QueryFilter::default().exclude_sensors().exclude_rigid_body(c.body).predicate(&solid);
+        let q = self.w.query_pipeline_with_filter(filter);
+        let mut support = false;
+        for (handle, collider) in q.intersect_aabb_conservative(aabb) {
+            let owner = Owner::decode(collider.user_data);
+            if support || collider.position().rotation * Vector::Z != Vector::Z
+                || collider.parent().is_some_and(|body| !self.w.bodies[body].is_fixed()
+                    || matches!(owner, Some(Owner::Ref { form_id, .. })
+                        if self.keyframed.get(&form_id).is_some_and(|parts| parts.contains(&body))))
+            {
+                return false;
+            }
+            let (min, max) = if let Some(box_shape) = collider.shape().as_cuboid() {
+                (-box_shape.half_extents, box_shape.half_extents)
+            } else if let (Some(Owner::Terrain { .. }), Some(land)) = (owner, collider.shape().as_trimesh()) {
+                let bounds = land.local_aabb();
+                if bounds.mins.z != bounds.maxs.z {
+                    return false;
+                }
+                // Terrain meshes cover their entire cell. A flat cell has no gap
+                // between triangles, but the capsule must stay clear of its edges.
+                (bounds.mins, bounds.maxs)
+            } else {
+                return false;
+            };
+            // Work in the floor's local axes. A rotated box's world AABB can
+            // contain empty corners. Keep the rounded foot inside the top face.
+            let a = collider.position().inverse_transform_point(from);
+            let b = collider.position().inverse_transform_point(to);
+            let reach = (c.params.radius + c.gap) * k;
+            if a.x.min(b.x) - reach <= min.x || a.x.max(b.x) + reach >= max.x
+                || a.y.min(b.y) - reach <= min.y || a.y.max(b.y) + reach >= max.y
+                || ((a.z - max.z) / k - c.params.rest_gap(self.shell_of(handle))).abs() > 1e-3
+            {
+                return false;
+            }
+            support = true;
+        }
+        support && self.dry_walk_envelope(c.feet, end)
+    }
+
+    /// Plan a batch only when its full path is certified. On refusal the caller
+    /// retains the original inputs and plans them at their fixed tick lengths.
+    pub fn plan_walk_batch(&self, c: &mut Character, velocity: [f32; 2], dt: f32) -> Option<(CharacterStep, Push)> {
+        self.can_batch_walk(c, velocity, dt).then(|| self.plan_move_for_dt(c, CharacterInput { velocity, ..Default::default() }, dt))
+    }
+
+    fn plan_move_for_dt(&self, c: &mut Character, input: CharacterInput, dt: f32) -> (CharacterStep, Push) {
         if let Some(held) = self.held_move(c, &input, dt) {
             return held;
         }

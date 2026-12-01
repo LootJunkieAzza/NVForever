@@ -120,6 +120,17 @@ impl Waters {
 }
 
 impl PhysWorld {
+    /// A same-cell walk at constant height cannot enter cell water on its way.
+    /// Placed volumes can begin anywhere within the route.
+    pub(crate) fn dry_walk_envelope(&self, from: [f32; 3], to: [f32; 3]) -> bool {
+        // Allow for the unit conversion and settling tolerance of the sweep.
+        let lo = cell_of(from[0].min(to[0]) - 1e-3, from[1].min(to[1]) - 1e-3);
+        let hi = cell_of(from[0].max(to[0]) + 1e-3, from[1].max(to[1]) + 1e-3);
+        self.water.placed.is_empty()
+            && (self.water.cells.is_empty() || lo == hi)
+            && self.water_surface_for(from).is_none_or(|z| from[2] > z + 1e-3)
+    }
+
     /// Set (or with `None` remove) the water surface height of an area.
     pub fn set_water(&mut self, area: WaterArea, surface: Option<f32>) {
         match surface.filter(|s| s.is_finite()) {

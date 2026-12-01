@@ -1909,6 +1909,17 @@ impl PhysState {
         true
     }
 
+    /// An imposed stop cancels walking and any jump or walk queued by the cadence.
+    pub fn stop_npc(&mut self, id: u32) -> f32 {
+        self.npc_sweeps.forget(id);
+        self.npcs.get_mut(&id).map_or(0.0, |body| {
+            let was = body.velocity[0].hypot(body.velocity[1]);
+            body.velocity = [0.0; 2];
+            body.jump = false;
+            was
+        })
+    }
+
     pub fn remove_npc(&mut self, id: u32) {
         self.npc_sweeps.forget(id);
         if let Some(b) = self.npcs.remove(&id) {
