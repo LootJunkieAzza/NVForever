@@ -703,7 +703,7 @@ pub mod draw {
         let bc = crate::interface::bc_supported(formats.as_deref());
         let data = data.as_deref();
         // In the sharp letters while the Menu Font row says Sharp, as the weapon wheel's
-        // (`crate::interface::screen_face`) [design: owner's test of 2026-11-30, "check all
+        // (`crate::interface::screen_face`) [design: "check all
         // box UIs and make sure they have their Sharp font version"].
         let kit = kit.get_or_make(|| Kit {
             large: screen_face(FONT_1, plain_font(31.0, 12.0), data, &mut images, bc),

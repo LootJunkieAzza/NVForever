@@ -83,7 +83,7 @@ const LABEL_BASE: f32 = 103.0;
 // Where the texts' ink stands (`crate::reticle::Ink`), so the meter looks the same in the
 // game's fonts and the sharp one, whose letters stand elsewhere in their room (Roboto
 // Condensed's "1" ends 0.18 of the em before its room's end, a few units left of the game
-// font's) [design: playtest of 2026-11-27, the meter's texts out of line]:
+// font's) [design: the meter's texts stood out of line]:
 // - the last level's ink ends, and the next level's starts, `LEVEL_GAP` from the middle of
 //   the bar's end tick, the same on both sides [design; observed: the file's places in font
 //   1, whose figures are inked from 2-3 units into their room to 0-1 before its end, put

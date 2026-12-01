@@ -309,7 +309,7 @@ fn info_lines() -> crate::vector_menu::Drawing {
 /// An information box's bracket with Sharp on, in a box `w` by `h`: [`info_lines`]' two
 /// lines, the left side down its height and the bottom across its width, meeting in the
 /// corner. The casino games' and caravan's boxes are lockpicking's ([`sharp_info_box`])
-/// [design: owner's test of 2026-11-30, "check all box UIs and make sure they have their
+/// [design: "check all box UIs and make sure they have their
 /// Sharp font version"].
 pub(crate) fn info_bracket(w: f32, h: f32) -> crate::vector_menu::Drawing {
     crate::vector_menu::Drawing::new(w, h).vline(0.0, 0.0, h).hline_up(0.0, w, h)

@@ -532,7 +532,7 @@ pub fn line_pixels(units: f32, scale: f32, view_px: f32) -> f32 {
 
 /// How dark the boxes behind the message boxes and the dialogue are (the Box Background
 /// row, 0 to 1), the bits of an `f32`: 0.7 by default, as Quick Loot's
-/// (`crate::quick_loot::backing`) [design: owner 2026-11-27, "the grey background is same as
+/// (`crate::quick_loot::backing`) [design: "the grey background is same as
 /// for our quickloot menu"]. Read only while the Menu Font row says Sharp: the game's font
 /// keeps upstream's backings (the row is greyed then, `settings_layout::NEEDS_CHOICE`).
 static BOX_BACKING: AtomicU32 = AtomicU32::new(0x3F33_3333);
@@ -554,7 +554,7 @@ pub fn box_shade() -> Color {
 
 /// Where the subtitles stand (the Subtitle Position row, 0 to 1, the bits of an `f32`): the
 /// middle of their lines that part of the view's height up from its foot, 0 the foot, 0.5 the
-/// middle, 1 the top; a fifth up by default [design: owner 2026-11-27, "make it 1-100% while
+/// middle, 1 the top; a fifth up by default [design: "make it 1-100% while
 /// 50% is the exact middle of the screen, 0 is bottom 100 is top spanning the whole height of
 /// the screen"; then "subtitle position 20 should be the new default"]. Read only while the
 /// Menu Font row says Sharp: the game's font keeps upstream's places (the row is greyed then,

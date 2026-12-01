@@ -332,7 +332,7 @@ fn bet(p: &mut ChildSpawnerCommands, c: &mut Ctx, s: &Session, dim: f32) {
     let b = amber(255.0);
     let (x, y, w, h) = BET_BRACKET;
     // Sharp: lockpicking's bracket in vector over the boxes' backing, which takes the glass's
-    // place (`crate::lockpick::screen::sharp_info_box`) [design: owner's test of 2026-11-30,
+    // place (`crate::lockpick::screen::sharp_info_box`) [design:
     // "check all box UIs and make sure they have their Sharp font version"]. The game's
     // font keeps upstream's pictures and glass.
     let sharp = crate::vector_menu::on();
@@ -404,8 +404,8 @@ fn deck(p: &mut ChildSpawnerCommands, c: &mut Ctx, s: &Session, dim: f32) {
     button(p, c, tr("Randomize Caravan Deck"), &s.hint(&[KeyCode::KeyS]), 1380.0, 395.0, CaravanInput::Randomize, true);
     if crate::vector_menu::on() {
         // Sharp: the line and the kit's triangles at its ends in vector, square-ended with the
-        // dark glow, their middles on the line's (`sharp_deck_line`) [design: owner's test of
-        // 2026-11-30, "check all box UIs and make sure they have their Sharp font version"].
+        // dark glow, their middles on the line's (`sharp_deck_line`) [design:
+        // "check all box UIs and make sure they have their Sharp font version"].
         // The game's font keeps upstream's picture and "<" ">".
         crate::vector_menu::spawn(p, &sharp_deck_line(), 0.0, DECK_LINE_MID - crate::vector_menu::ARROW.y / 2.0, b, c.images);
     } else {
@@ -518,7 +518,7 @@ fn mark(p: &mut ChildSpawnerCommands, c: &mut Ctx, at0: Vec2, size: Vec2, shown:
     if crate::vector_menu::on() {
         // Sharp: the outline as one frame in vector round the place, its corners joined on the
         // pixel, the kit's line for both (the one shown told by its brightness)
-        // (`sharp_mark`) [design: owner's test of 2026-11-30, "check all box UIs and make
+        // (`sharp_mark`) [design: "check all box UIs and make
         // sure they have their Sharp font version"]. The game's font keeps upstream's pictures.
         let t = crate::vector_menu::LINE;
         crate::vector_menu::spawn(p, &sharp_mark(size), at0.x - t, at0.y - t, col, c.images);

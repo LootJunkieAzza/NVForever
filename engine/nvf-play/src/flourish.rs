@@ -275,7 +275,7 @@ fn show(
         };
         let ring = kit.ring.get_or_insert_with(|| images.add(ring_image(128))).clone();
         // Sharp: the words in the sharp letters at the title's size (`sharp_title`) and the line
-        // under them in vector (below) [design: owner's test of 2026-11-30, "check all box UIs
+        // under them in vector (below) [design: "check all box UIs
         // and make sure they have their Sharp font version"]. The game's font keeps upstream's.
         let sharp = crate::vector_menu::on();
         let sharp_face;

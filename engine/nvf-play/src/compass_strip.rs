@@ -99,8 +99,8 @@ impl FadeLut {
         Self { alpha, left_end, right_start }
     }
 
-    /// No column faded: the vector strip's (`crate::hud`'s `sharp_strip`) [design: owner's
-    /// test of 2026-11-27, "disable the fade at the end of the compass"].
+    /// No column faded: the vector strip's (`crate::hud`'s `sharp_strip`) [design:
+    /// "disable the fade at the end of the compass"].
     fn none(columns: usize) -> Self {
         Self { alpha: vec![1.0; columns], left_end: 0, right_start: columns }
     }

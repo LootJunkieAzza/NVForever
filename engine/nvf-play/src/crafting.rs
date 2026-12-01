@@ -96,8 +96,8 @@ const ICON_SIZE: f32 = 256.0;
 // screen as the character menus do: the owner found the world behind too bright for the
 // text (playtest list 7 item 2, `crate::interface::top_menu_backing`) [design]. With the
 // Menu Font row at Sharp only the boxes are dark, each framed box's backing baked with its
-// lines (the Box Background row's darkness), the rest of the screen as it is [design: owner
-// 2026-11-27, "crafting menus should not make the whole screen dark - standardize it with
+// lines (the Box Background row's darkness), the rest of the screen as it is [design:
+// "crafting menus should not make the whole screen dark - standardize it with
 // the rest of the boxes - dark background behind the box only and normal background
 // elsewhere"].
 
@@ -108,8 +108,8 @@ const NOT_READY: f32 = 190.0;
 
 /// Fonts by the number the menu file gives them [documented: Fallout_default.ini]. The
 /// file sets the recipe box's values (where it is made, the skill) in font 3; with the Menu
-/// Font row at Sharp they are in the rows' font as the ingredients under them [design: owner
-/// 2026-11-27, "fix the crafting menu text sizes and alignment"].
+/// Font row at Sharp they are in the rows' font as the ingredients under them [design:
+/// "fix the crafting menu text sizes and alignment"].
 const TITLE_FONT: usize = 6;
 const VALUE_FONT: usize = 3;
 const ROW_FONT: usize = 2;
@@ -127,7 +127,7 @@ const HEADING_GAP: f32 = 10.0;
 /// entries (where it is made, the skill, the ingredients), all in the rows' font, from
 /// `VALUE_X` (and a ySI picture's room more when an ingredient has one), the first
 /// `UNDER_HEADING` under the heading's top, `ENTRY_GAP` between entries and `SECTION_GAP`
-/// from the last to the next heading [design: owner 2026-11-27, "fix the crafting menu
+/// from the last to the next heading [design: "fix the crafting menu
 /// text sizes and alignment"; the 60 and the 8 are the ingredients' places before].
 const HEADING_X: f32 = 50.0;
 const VALUE_X: f32 = 70.0;
@@ -914,7 +914,7 @@ fn thick() -> f32 {
 /// `title_gap.1`) with short sides going down, and one along the bottom with short sides
 /// going up [documented: recipe_menu.xml headline and footer lines, 40 high sides]. With
 /// the sharp letters one drawing of the kit's lines, so its corners join
-/// (`crate::vector_menu`) [design: owner 2026-11-27, "make sure all corner lines connect"].
+/// (`crate::vector_menu`) [design: "make sure all corner lines connect"].
 fn brackets(p: &mut ChildSpawnerCommands, x: f32, y: f32, w: f32, bottom: f32, title_gap: (f32, f32), images: &mut Assets<Image>) {
     if vector_menu::on() {
         vector_menu::spawn(p, &bracket_drawing(w, bottom - y, title_gap), x, y, frame_color(), images);
@@ -947,8 +947,8 @@ fn bracket_drawing(w: f32, h: f32, open: (f32, f32)) -> Drawing {
 /// A card's lines (the weight and value under the list) with the sharp letters: the trading
 /// menu's figures card (`crate::menu::look::card_corner`), a line along its top, `w` long,
 /// and a [`vector_menu::STUB`] down at its right, the corner joined; its backing from the top
-/// line to the side's foot, so it ends on the lines' pixels [design: owner's test of
-/// 2026-11-30, "Looks like the weight and value box it missing line"; a side 30 long over a
+/// line to the side's foot, so it ends on the lines' pixels [design:
+/// "Looks like the weight and value box it missing line"; a side 30 long over a
 /// backing 50 high left the backing's lower part without a line]. The game's font keeps
 /// upstream's two lines, `CARD_SIDE` down, and no backing.
 fn card_drawing(w: f32) -> Drawing {
@@ -976,7 +976,7 @@ struct TitlePlace {
 
 /// Where a box's title stands for `text`, from its node `TITLE_ABOVE` over the box's top
 /// line: its capitals' middle on the line's middle, as the message boxes' titles stand in
-/// theirs [design: owner 2026-11-27, "fix the crafting at alignment"; the titles stood on the
+/// theirs [design: "fix the crafting at alignment"; the titles stood on the
 /// line, their foot under it].
 fn title_top(face: &Face) -> f32 {
     let s = face.scale;
@@ -986,8 +986,8 @@ fn title_top(face: &Face) -> f32 {
 /// The list's title and its arrows: the left arrow `TITLE_ARROW_X` in, the title's ink
 /// `ARROW_GAP` after it and the right arrow `ARROW_GAP` after the ink, by the letters' ink
 /// in either font (`crate::chargen::draw::ink_span`), not their advances, which left the
-/// right arrow over the S; the arrows' middle on the capitals' (`cap_mid`) [design: owner
-/// 2026-11-27, "fix the recipe alignment and the arrows"].
+/// right arrow over the S; the arrows' middle on the capitals' (`cap_mid`) [design:
+/// "fix the recipe alignment and the arrows"].
 fn title_place(face: &Face, title: &str) -> TitlePlace {
     let s = face.scale;
     let line = face.font.lines(title, None).into_iter().next().unwrap_or_default();
@@ -1033,8 +1033,8 @@ fn recipe_row_height(face:&Face,label:&str)->f32 {
 /// Where a recipe row's name starts (the `top` [`wrapped`] takes) so that its ink stands in
 /// the middle of the row's highlight box, `height` high: from the first line's capitals to
 /// the last line's baseline, by the letters' ink, not the game font's glow
-/// (`crate::chargen::draw::cap_base`), so in the game's font and the sharp one alike [owner
-/// 2026-11-27: "align the hover box correctly"; it started 6 down, which left the words
+/// (`crate::chargen::draw::cap_base`), so in the game's font and the sharp one alike [design:
+/// "align the hover box correctly"; it started 6 down, which left the words
 /// high in the box]. The row's children stand inside its border ([`LINE`]), so for them the
 /// box's middle is that much higher.
 fn row_text_top(face: &Face, label: &str, height: f32) -> f32 {
@@ -1188,7 +1188,7 @@ fn spawn(commands: &mut Commands, look: &RecipeLook, presentation:(&View,crate::
             let words = ["sInventoryWeightUpper", "sInventoryValue"].map(crate::pipboy::labels::built_in_label);
             // With the sharp letters the weight's word as the crosshair's prompt and the trading
             // menu's card write it, "Weight" (`crate::menu::look::sharp_card_title`) [design:
-            // owner's test of 2026-11-30, "also WEIGHT should be just Weight"].
+            // "also WEIGHT should be just Weight"].
             let sharp_weight = sharp.then(|| crate::menu::look::sharp_card_title(words[0]));
             let words = match &sharp_weight { Some(w) => [w.as_str(), words[1]], None => words };
             for (k, (name, s)) in [(words[0], wg), (words[1], val)].into_iter().enumerate() {
@@ -1611,7 +1611,7 @@ mod tests {
         assert_eq!(d.size, Vec2::new(100.0, 480.0 + vector_menu::LINE));
     }
 
-    /// Owner's test of 2026-11-30: the weight and value cards are the trading menu's, a top
+    /// With Sharp the weight and value cards are the trading menu's, a top
     /// line and a side STUB down at the right, and their backing ends where the side ends, not
     /// under it.
     #[test]

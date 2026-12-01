@@ -124,7 +124,7 @@ impl Words {
 /// file's fill alpha of 32 of 255 leaves the text hard to read over the Pip-Boy].
 ///
 /// With Sharp on the boxes' own backing stands in for the file's picture, over the frame
-/// only and sharp edged (`crate::vector_menu`) [design: owner 2026-11-27, "make sure that
+/// only and sharp edged (`crate::vector_menu`) [design: "make sure that
 /// all in-game boxes have the same non-blurred background box"]; the game's font keeps
 /// upstream's picture over the whole page.
 const SHADE: f32 = crate::interface::MENU_BACKING;
@@ -262,7 +262,7 @@ pub fn layout(w: f32, h: f32, widths: [f32; 3], text_h: f32) -> Layout {
 /// from corner to corner, open over `top_gaps` (the title, the page count) and from the
 /// bottom stub's end to `foot_from` (the symbol and the manual's words), and the corners'
 /// sides ending square, all `crate::vector_menu::LINE` thick and joined in the corners
-/// [design: owner 2026-11-27, "make sure all corner lines connect", "make the lines end
+/// [design: "make sure all corner lines connect", "make the lines end
 /// sharply"]. One page: the top line runs on to the right corner (the file's room for the
 /// count is not left open).
 pub fn sharp_frame(w: f32, h: f32, top_gaps: &[(f32, f32)], foot_from: f32) -> crate::vector_menu::Drawing {
@@ -587,7 +587,7 @@ fn draw(
 fn spawn_page(b: &mut ChildSpawnerCommands, c: &mut Ctx, l: &Layout, p: &Page, words: &Words, (n, of): (usize, usize), scroll: f32, max: f32, hover: Option<TmButton>) {
     let bright = amber(255.0);
     // The backing first, under the words. Sharp: in vector on the frame's own pixels (its
-    // outer lines do not move with the gaps) [owner 2026-11-27, "background always ends with
+    // outer lines do not move with the gaps) [design: "background always ends with
     // the lines"]; the game's font keeps upstream's picture over the whole page ([`SHADE`]).
     if c.sharp() {
         let probe = sharp_frame(l.w, l.h, &[], l.w).fill(EDGE_X, EDGE_Y, l.w - EDGE_X, l.h - EDGE_Y);

@@ -19,8 +19,8 @@
 //!   screen, where the owner placed it ([`CENTRE_Y`]).
 //! - **In vector while Sharp** (`crate::vector_hud`, the Menu Font row): the sixteen ticks
 //!   drawn as lines round the middle with the HUD's glow and the word in the sharp font, in
-//!   place of the model's pictures, each lit as its tick is [design: the owner's vector HUD
-//!   workshop, approved 2026-11-28].
+//!   place of the model's pictures, each lit as its tick is [design: the vector HUD
+//!   workshop].
 //! - **With `[UI] TileMenus=HUDMainMenu`** the tile HUD draws `BreathMeter` from its tile
 //!   with this module's reading and pieces (`crate::tiles::model`, hud.md §14.12) and this
 //!   meter is hidden.

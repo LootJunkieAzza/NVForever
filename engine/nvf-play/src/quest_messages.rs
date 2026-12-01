@@ -33,8 +33,8 @@ use std::collections::{HashMap, VecDeque};
 pub(crate) const TEXT_X: f32 = 45.0;
 /// Where the hand-built lines start in the sharp font ([`sharp_layout`]; the game's font keeps
 /// [`TEXT_X`]): where the health piece's "HP" starts, so they start where it does and the
-/// objectives' boxes stand where its bracket's upright does [design: playtest of
-/// 2026-11-27, the quest lines stood nearer the view's edge than
+/// objectives' boxes stand where its bracket's upright does [design:
+/// the quest lines stood nearer the view's edge than
 /// the health piece; observed: at [`TEXT_X`] the boxes' squares stood 18 units left of the
 /// upright and the letters level with it, on the playtest's screenshot].
 pub(crate) const LINE_X: f32 = crate::hud::MARGIN_X + crate::hud::HP_LABEL_X;
@@ -489,7 +489,7 @@ fn draw(
     // without its sound again.
     let rebuilt = rebuild.stale();
     // The Menu Font row changed the letters (`crate::interface::Kept`): the line on screen is
-    // drawn again in the new ones, without its sound [design: the smoke tour of 2026-12-01,
+    // drawn again in the new ones, without its sound [design: a smoke tour,
     // a line shown before the switch stayed in the old letters].
     let relettered = kit.get().is_some() && kit.stale();
     let stepped = quests.bypass_change_detection().step(dt);

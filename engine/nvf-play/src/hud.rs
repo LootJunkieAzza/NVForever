@@ -469,8 +469,8 @@ pub const STRIP_FADE: (f32, f32) = (273.0, 341.0);
 ///
 /// `mirrored` (the HUD in vector, `crate::vector_hud`): the action points' row the health
 /// row's mirror, its clear strip before its first tick, so its ticks stand as far from the
-/// right bracket's step cap and upright as the health ticks from the left's [design: owner's
-/// test of 2026-11-27, "the AP points are not aligned correctly or the decoration"].
+/// right bracket's step cap and upright as the health ticks from the left's [design:
+/// "the AP points are not aligned correctly or the decoration"].
 fn row_ticks(bar: Bar, room: f32, step: f32, width: f32, count: usize, mirrored: bool) -> (f32, Vec<f32>, f32) {
     let clear = (step - width).max(1.0);
     let (lefts, width) = tick_lefts((room - clear).round(), width, count);
@@ -1080,8 +1080,8 @@ fn countered_pip_node(left: f32, width: f32, height: f32, margin: f32, lift: f32
 }
 
 /// The enemy's ticks stand 2 units over its line in vector, as the health and action points
-/// ticks over theirs (`METER_GAP` less the 2 units `LINE_Y` is into the line) [design: owner's
-/// test of 2026-11-27, "they overlay the bottom line of the decoration"].
+/// ticks over theirs (`METER_GAP` less the 2 units `LINE_Y` is into the line) [design:
+/// "they overlay the bottom line of the decoration"].
 const ENEMY_LIFT: f32 = 2.0;
 
 /// A tick of a bar, `index` from the bar's left end.
@@ -1139,8 +1139,8 @@ impl HudLabel {
         self.end.map_or(self.x, |(end, measured)| end - font.width(measured))
     }
 
-    /// Draw it in `face` (its bold while sharp and `bold`) [design: owner's test of
-    /// 2026-11-27, "make HP and AP bold"].
+    /// Draw it in `face` (its bold while sharp and `bold`) [design:
+    /// "make HP and AP bold"].
     fn draw(&self, p: &mut ChildSpawnerCommands, face: &Face, color: Color) {
         let face = if self.bold { bold_face(face) } else { face.clone() };
         if let Some(line) = face.font.lines(self.text, None).into_iter().next() {
@@ -1205,8 +1205,8 @@ fn spawn_row(p: &mut ChildSpawnerCommands, bar: Bar, x: f32, y: f32, width: f32,
 /// A condition bar in vector (`crate::vector_hud`), shown while Sharp in place of the plain
 /// ground and `fill` (and the arrows' picture): its ground with the jamming threshold's
 /// arrows cut out and the glow, and over it the same shape in the fill's colour, cut to the
-/// fill's width (`crate::vector_hud::follow_sharp_fills`) [design: owner's test of
-/// 2026-11-27, "remake the CND bar - the two white arrows are suppose to be a cutout into the
+/// fill's width (`crate::vector_hud::follow_sharp_fills`) [design:
+/// "remake the CND bar - the two white arrows are suppose to be a cutout into the
 /// shade not added on top of the bar - make it follow the huds color and the background
 /// glow"].
 fn sharp_bar(row: &mut ChildSpawnerCommands, places: &Places, fill: Entity) {
@@ -1403,7 +1403,7 @@ struct CompassWindow;
 type CompassNodes = (Or<(With<CompassWindow>, With<CompassMarks>, With<CompassTicks>)>, Without<Strip>, Without<StripLetters>);
 
 /// The compass window's width: while Sharp from its left to where the HP decoration's lines
-/// end, so the rail and its letters end on their upright line [design: the owner's third
+/// end, so the rail and its letters end on their upright line [design: the third
 /// review of the vector HUD]; the game's 345 otherwise.
 fn compass_width(sharp: bool) -> f32 {
     if sharp {
@@ -1434,7 +1434,7 @@ fn letter_halves(face: Option<&Face>) -> [f32; 8] {
 
 /// **The compass strip in vector while Sharp** (`crate::vector_hud`): the window baked from
 /// the vector rail drawn at the view's pixels ([`crate::vector_hud::compass_rail`]) instead
-/// of the game's strip, not faded at its right end [design: owner's test of 2026-11-27,
+/// of the game's strip, not faded at its right end [design:
 /// "disable the fade at the end of the compass"], and the letters in the sharp font over
 /// it, moved with the strip; the game's strip again while Original. Only a strip baked from the
 /// game's texels changes (without them the strip is the moving one, `StripNode::Moving`).
@@ -1700,7 +1700,7 @@ fn pips(
                     .clone()
             });
             // While Sharp the ticks stand in their holder, at the picture's place, and the row
-            // is left empty [design: owner's test of 2026-11-30, "AP points are still a little
+            // is left empty [design: "AP points are still a little
             // bit misaligned - you can see that there is a bigger gap on the right side than
             // the left"].
             if let Some(shape) = &shape {
@@ -2349,8 +2349,8 @@ mod tests {
     /// one end of their bracket as from the mark at the other, in the screen's pixels as Bevy
     /// lays them out: their holder rounds to the picture's pixel ([`holder_node`]), so they
     /// stand on the picture's pixels where `crate::vector_hud::pips_in` has them, at the HUD
-    /// scales of `crate::vector_hud`'s tests and two pixel ratios [design: owner's test of
-    /// 2026-11-30, "there is a bigger gap on the right side than the left"].
+    /// scales of `crate::vector_hud`'s tests and two pixel ratios [design:
+    /// "there is a bigger gap on the right side than the left"].
     #[test]
     fn sharp_ticks_stand_their_gap_from_both_ends() {
         use crate::vector_hud::{ink, pips_in, whole_pixel_size, DecorView};
@@ -2377,7 +2377,7 @@ mod tests {
         let (bx, by) = (ENEMY_BRACKET_AT.x, ENEMY_BRACKET_AT.y);
         let (from, to) = (bx + ENEMY_MARKS.0, bx + ENEMY_MARKS.1);
         // The HUD at 50%, the view `s` × 1920 pixels high for each of the vector HUD tests'
-        // scales; 4K (1.125) is the owner's.
+        // scales; 4K (1.125) is the design grid's.
         let ui = 0.5;
         let _units = crate::interface::units_at(ui);
         let mut checked = 0;

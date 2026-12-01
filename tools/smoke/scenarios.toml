@@ -6507,7 +6507,7 @@ forbid = [{ re = 'quick loot: drawn .*overlaps: ', label = "something overlaps" 
 
 [[scenario]]
 name = "sharp-font-screens"
-source = "[design] owner 2026-11-23: with Menu Font Sharp the HUD, the menus and the minigames are drawn in the sharp font too (vector_font::screen_face), the Pip-Boy and the terminals in the game's own; Original draws them in the game's font again"
+source = "[design] docs/design/sharp-interface.md: with Menu Font Sharp the HUD, the menus and the minigames are drawn in the sharp font too (vector_font::screen_face), the Pip-Boy and the terminals in the game's own; Original draws them in the game's font again"
 note = "GSHouseInterior03 beside the refrigerator (its prompt, the HUD); Menu Font Sharp on the settings page at 10.5 s, a shot of the HUD at 13.5 s (sharp_font_hud.png); Original again at 15.5 s, a shot at 18 s (sharp_font_original.png)"
 areas = ["hud", "menus"]
 paths = ["engine/nvf-play/src/vector_font.rs", "engine/nvf-play/src/interface.rs", "engine/nvf-play/src/hud.rs", "engine/nvf-play/src/reticle.rs"]
@@ -38479,7 +38479,7 @@ expect = [
 
 [[scenario]]
 name = "sharp-font-dialogue"
-source = "[design] owner's tests of 2026-11-29/30: with Menu Font Sharp the dialogue's name, spoken line, choices box, highlight and [Tab] Goodbye in the Sharp design (dialogue_menu.rs sharp_layout)"
+source = "[design] docs/design/sharp-interface.md: with Menu Font Sharp the dialogue's name, spoken line, choices box, highlight and [Tab] Goodbye in the Sharp design (dialogue_menu.rs sharp_layout)"
 note = "dialogue-goodbye-hint's run at 1920x1080 with Menu Font Sharp set on the settings page during a pause at 4-6 s; shots of Chet's spoken line (16 s) and the choices (30 s, 33 s) for a look by eye"
 areas = ["dialogue", "menus"]
 paths = ["engine/nvf-play/src/dialogue_menu.rs", "engine/nvf-play/src/vector_menu.rs"]
@@ -38494,7 +38494,7 @@ order = [[
 
 [[scenario]]
 name = "sharp-font-container"
-source = "[design] owner's tests of 2026-11-30: with Menu Font Sharp the container menu (headings, cards, condition meter, marks) and its How many? prompt, drawn from QuantityMenu by default, in the Sharp design"
+source = "[design] docs/design/sharp-interface.md: with Menu Font Sharp the container menu (headings, cards, condition meter, marks) and its How many? prompt, drawn from QuantityMenu by default, in the Sharp design"
 note = "container-default-drawing's give and keys at 1920x1080 with the default tile menus (the prompt from its file) and Menu Font Sharp set during a pause at 4-6 s; shots for a look by eye"
 areas = ["menus"]
 paths = ["engine/nvf-play/src/menu/look.rs", "engine/nvf-play/src/tiles/menus.rs", "engine/nvf-play/src/vector_menu.rs"]
@@ -38512,7 +38512,7 @@ order = [[
 
 [[scenario]]
 name = "sharp-font-barter"
-source = "[design] owner's tests of 2026-11-30: with Menu Font Sharp the barter menu's headings (arrows centred on the line), cards (Weight) and prompt in the Sharp design"
+source = "[design] docs/design/sharp-interface.md: with Menu Font Sharp the barter menu's headings (arrows centred on the line), cards (Weight) and prompt in the Sharp design"
 note = "barter-default-drawing's script, give and keys at 1920x1080 with the default tile menus and Menu Font Sharp set during a pause at 4-6 s; shots for a look by eye"
 areas = ["menus"]
 paths = ["engine/nvf-play/src/menu/look.rs", "engine/nvf-play/src/vector_menu.rs"]
@@ -38528,7 +38528,7 @@ order = [[
 
 [[scenario]]
 name = "sharp-font-vats"
-source = "[design] owner's test of 2026-11-30: with Menu Font Sharp the classic VATS screen's brackets, queue divider and arrows in vector (tiles::draw vector_decorations)"
+source = "[design] docs/design/sharp-interface.md: with Menu Font Sharp the classic VATS screen's brackets, queue divider and arrows in vector (tiles::draw vector_decorations)"
 note = "vats-classic-menu-file's run at 1920x1080 with Menu Font Sharp set during a pause at 1-2.5 s (the aids' clock runs on); shots of the target screen before and after the first queued attack"
 areas = ["vats", "ui"]
 paths = ["engine/nvf-play/src/tiles/draw.rs", "engine/nvf-play/src/vector_hud.rs"]

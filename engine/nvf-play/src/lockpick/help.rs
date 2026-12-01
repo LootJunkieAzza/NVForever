@@ -335,7 +335,7 @@ pub fn frame_lines((left, top, w, h): (f32, f32, f32, f32)) -> (f32, f32) {
 /// from corner to corner, open where the title (`title`: from, to) and the symbol with the
 /// manual's words (`foot`) stand, and the corners' short sides ending square, all
 /// [`crate::vector_menu::LINE`] thick, joined in the corners and inside the lines
-/// [`frame_lines`] names [design: owner 2026-11-27, "make sure all corner lines connect"].
+/// [`frame_lines`] names [design: "make sure all corner lines connect"].
 pub fn frame_drawing(w: f32, h: f32, title: (f32, f32), foot: (f32, f32)) -> crate::vector_menu::Drawing {
     let (right, bottom) = (w - SIDE, h - TOP);
     crate::vector_menu::Drawing::new(w, h)
@@ -377,7 +377,7 @@ pub fn spawn_clear(r: &mut ChildSpawnerCommands, c: &mut Ctx, help: &Help, view_
         let bottom = h - TOP;
         if sharp {
             // The backing first, under the words, on the frame's own pixels (its outer lines
-            // do not move with the title's room) [owner 2026-11-27, "background always ends with
+            // do not move with the title's room) [design: "background always ends with
             // the lines"].
             let probe = frame_drawing(w, h, (SIDE + CORNER, SIDE + CORNER), (SIDE + CORNER, SIDE + CORNER)).fill(SIDE, TOP, w - SIDE, bottom);
             crate::vector_menu::spawn_backing(b, &probe, 0.0, 0.0, c.images);

@@ -1706,7 +1706,7 @@ const KNOB: Vec2 = Vec2::new(6.0, 18.0);
 /// A slider's track `w` long with Sharp on, its middle where the picture's 2-high track had
 /// it (1 under `ty`): the dim track the kit's line ([`sharp_rule`]), and over it the part up
 /// to `share` the same line lit with the knob at its end ([`sharp_slider_lit`]), in
-/// `colours.1` [design: owner's test of 2026-11-30, "check all box UIs and make sure they
+/// `colours.1` [design: "check all box UIs and make sure they
 /// have their Sharp font version"].
 fn sharp_slider(p: &mut ChildSpawnerCommands, c: &mut Ctx, x: f32, ty: f32, w: f32, share: f32, colours: (Color, Color)) {
     let mid = ty + 1.0;

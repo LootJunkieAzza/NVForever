@@ -322,7 +322,7 @@ fn a_sharp_line_stands_on_its_base_from_its_start() {
     // At 960 pixels high a unit is a pixel. Bevy's own text layout places the letters: the
     // 'H' (Roboto Condensed starts it 157 font units into its 2048) from the line's start
     // and `shift` (`VectorFace::shift`), its foot on the line's base, within a pixel of
-    // rounding (the owner's test of 2026-11-24: "double check every alignment").
+    // rounding [design: "double check every alignment"].
     let (mut app, camera) = text_app(960);
     let m = crate::vector_font::metrics().unwrap();
     for (em, shift) in [(28.0, 0.0), (31.0, 4.7), (48.5, -0.5)] {

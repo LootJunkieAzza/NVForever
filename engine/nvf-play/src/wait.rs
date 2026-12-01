@@ -993,7 +993,7 @@ const MARKER_GAP: f32 = 17.0;
 const BUTTON_WIDTH: f32 = 200.0;
 /// How far in from the box's right edge the buttons' labels end with Sharp: the 10 of the
 /// interface's 960 units the other menus' buttons keep from their frame (the recipe menu's
-/// Accept and Exit, `crate::crafting`), in this menu's 720 [design: owner 2026-11-27, "button
+/// Accept and Exit, `crate::crafting`), in this menu's 720 [design: "button
 /// prompts are not aligned correctly"; they stood 5 outside the box]. The game's font keeps
 /// upstream's 5 outside ([`button_right`]).
 const BUTTON_RIGHT: f32 = 10.0 * 720.0 / 960.0;
@@ -1055,8 +1055,8 @@ const IU: f32 = 960.0 / 720.0;
 
 /// The box's frame with Sharp on, in interface units: the top and bottom lines across the
 /// box and the corners' short sides (the fading ones, 30 pixels, the kit's
-/// [`crate::vector_menu::STUB`]) ending square, joined in the corners [design: owner
-/// 2026-11-27, "make sure all corner lines connect", "make the lines end sharply"].
+/// [`crate::vector_menu::STUB`]) ending square, joined in the corners [design:
+/// "make sure all corner lines connect", "make the lines end sharply"].
 fn sharp_frame() -> crate::vector_menu::Drawing {
     let (w, h) = (BOX.x * IU, BOX.y * IU);
     crate::vector_menu::Drawing::new(w, h).bracket_down(0.0, w, 0.0).bracket_up(0.0, w, h)

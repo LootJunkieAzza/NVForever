@@ -40,7 +40,7 @@ pub const OK_SETTING: &str = "sOk";
 /// since the owner's playtest list 7 item 2 (`crate::interface::TOP_MENU_SHADE`).
 ///
 /// With Sharp on the boxes' own backing stands in for the picture, over the box only and
-/// sharp edged, baked with the brackets (`crate::vector_menu`) [design: owner 2026-11-27,
+/// sharp edged, baked with the brackets (`crate::vector_menu`) [design:
 /// "make sure that all in-game boxes have the same non-blurred background box"]; the
 /// game's font keeps upstream's picture.
 const SHADE: f32 = crate::interface::TOP_MENU_SHADE;

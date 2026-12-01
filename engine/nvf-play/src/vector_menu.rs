@@ -1,4 +1,4 @@
-//! **The menus' lines and marks in vector** [design: owner 2026-11-27, second test of the
+//! **The menus' lines and marks in vector** [design: second test of the
 //! sharp letters: "disconnected lines are a common issue - make sure all corner lines
 //! connect", "make the lines end sharply instead of the gradual opacity change - make them the
 //! same thickness as the loot menu is", "standardize all elements - same gray background
@@ -38,7 +38,7 @@ pub const STUB: f32 = 40.0;
 pub const ARROW: Vec2 = Vec2::new(17.5, 35.0);
 /// A title between two [`ARROW`]s in a box's top line: the room between each arrow and the
 /// title's ink, the same on both sides, and between each arrow and the line's cut [design:
-/// owner 2026-11-27, "fix the recipe alignment and the arrows"; owner's test of 2026-11-30,
+/// "fix the recipe alignment and the arrows";
 /// "Arrows in the trading menu are not aligned correctly to the line."].
 pub const ARROW_GAP: f32 = 6.0;
 pub const LINE_GAP: f32 = 5.0;
@@ -94,7 +94,7 @@ impl Drawing {
 
     /// The box's backing from `(x0, y0)` to `(x1, y1)`: plain black at the Box Background
     /// row's darkness, drawn under the lines on the same pixels, so it ends where they end
-    /// [design: owner 2026-11-27, "the box background is aligned correctly to the end of the
+    /// [design: "the box background is aligned correctly to the end of the
     /// line on one end of box but ends before the line ends on the other end - fix for all
     /// boxes, background always ends with the lines"; a backing node of its own was rounded
     /// to the pixel apart from the lines' picture].
@@ -324,7 +324,7 @@ pub fn spawn(p: &mut ChildSpawnerCommands, d: &Drawing, x: f32, y: f32, color: C
 
 /// [`spawn`] with the backing tinted `shade` rather than the Box Background row's darkness:
 /// for a panel that keeps a darkness of its own (the frame rate counter's faint one, so the
-/// world shows through) [design: owner's test of 2026-11-30, "check all box UIs and make
+/// world shows through) [design: "check all box UIs and make
 /// sure they have their Sharp font version"].
 pub fn spawn_shaded(p: &mut ChildSpawnerCommands, d: &Drawing, x: f32, y: f32, color: Color, shade: Color, images: &mut Assets<Image>) -> Entity {
     let node = picture_node(d, x, y);

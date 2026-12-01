@@ -78,7 +78,7 @@ const NAME_RIGHT: f32 = 50.0;
 const NAME_TOP: f32 = 170.0;
 /// While Sharp: the speaker's name and the Goodbye hint stand this far over the box's top
 /// line (their letters' foot), the name from the box's left end, the hint to its right end
-/// [design: owner 2026-11-27, "align the NPC name to the start of the box and a small space
+/// [design: "align the NPC name to the start of the box and a small space
 /// above it", "align the tab good bye prompt to the top end of the box - same spacing as the
 /// NPC name"], and one line of their own text higher still ([`sharp_layout`]). The game's
 /// font keeps upstream's places ([`original_layout`]).
@@ -86,8 +86,8 @@ const OVER_BOX: f32 = 12.0;
 /// While Sharp: the box's lines, as the vector brackets draw them (`crate::vector_menu::LINE`).
 const SHARP_LINE: f32 = crate::vector_menu::LINE;
 /// While Sharp: the room between the selected choice's frame and the box's lines, the same on
-/// all four sides, over the first choice and under the last one too [design: owner's test of
-/// 2026-11-30, "You can see that the padding is different around the highlight box - smaller
+/// all four sides, over the first choice and under the last one too [design:
+/// "You can see that the padding is different around the highlight box - smaller
 /// on top"]: the room the box leaves beside the choices across (its width less its two lines
 /// and the choices'), shared equally left and right. The game's font keeps upstream's places
 /// ([`original_layout`]).
@@ -479,7 +479,7 @@ pub fn original_layout(view: &MenuView, first: usize, selected: usize, width: f3
 /// The menu while the Menu Font row says Sharp: its block where the Subtitle Position row
 /// puts it, the spoken line centred with the name centred over it, the name and the Goodbye
 /// hint over the box's ends, the selected choice's frame [`SHARP_GAP`] inside the box's lines
-/// on every side [design: owner 2026-11-27; owner's test of 2026-11-30]. The game's font keeps
+/// on every side [design, docs/design/sharp-interface.md]. The game's font keeps
 /// upstream's places ([`original_layout`]). `hint`: whether the "Goodbye hint" switch is on.
 #[allow(clippy::too_many_arguments)]
 pub fn sharp_layout(view: &MenuView, first: usize, selected: usize, width: f32, hint: bool, body: &Font, name_font: &Font, glyphs: &crate::pad::PadGlyphs) -> Layout {
@@ -502,7 +502,7 @@ fn sharp_layout_at(place: f32, scale: f32, view: &MenuView, first: usize, select
         let height = text_height(lines.len());
         // The name centred over the line, as the line is, with one empty line between them:
         // its letters' foot a line of the text and one of its own over the first line's
-        // [design: owner's test of 2026-11-30, "Move the NPC name to the middle (both name and
+        // [design: "Move the NPC name to the middle (both name and
         // subtitles should be mid aligned) and add one empty line under it so it is not pressed
         // directly on the subtitles"]. Its letters' foot from the line's top; kept on the view
         // with the line.
@@ -510,7 +510,7 @@ fn sharp_layout_at(place: f32, scale: f32, view: &MenuView, first: usize, select
         let above = name_line.as_ref().map_or(BAND_ABOVE, |_| BAND_ABOVE.max(reach(name_font) - name_base));
         let top = centred_at(place, height, above, BAND_BELOW, scale);
         out.band = Some([band_x, top - TEXT_BAND_UP, BAND_WIDTH, height + TEXT_BAND_MORE]);
-        // Each line centred on the band, as the HUD's subtitles are [design: owner 2026-11-27,
+        // Each line centred on the band, as the HUD's subtitles are [design:
         // "make sure subtitles are always centered"].
         let middle = band_x + BAND_WIDTH / 2.0;
         out.text = lines.into_iter().enumerate().map(|(i, line)| Placed { x: middle - line.width / 2.0, base: top + TEXT_BASE + LINE * i as f32, line }).collect();
@@ -543,7 +543,7 @@ fn sharp_layout_at(place: f32, scale: f32, view: &MenuView, first: usize, select
     let line_below = SHARP_GAP - FRAME_SHORT + SHARP_LINE - THICK;
     // The name's and the hint's letters' foot, from the list's top: a line of their own text
     // over where they stood (OVER_BOX over the top line), one empty line between them and the
-    // box [design: owner's test of 2026-11-30, "Add a one empty line between the NPC
+    // box [design: "Add a one empty line between the NPC
     // name/Goodbye prompt and the conversation box"].
     let name_base = -(line_above + OVER_BOX + name_pitch);
     let hint_base = -(line_above + OVER_BOX + LINE);
@@ -646,7 +646,7 @@ pub(crate) fn load_kit(data: Option<&GameData>, images: &mut Assets<Image>, bc: 
 /// (`crate::vector_font::BOLD`) at the same size, measured as bold, so the name is centred over
 /// the spoken line and starts on the box's left end by the bold letters' width and ink, its
 /// letters standing where the regular's do (`VectorFace::shift`); "[Tab] Goodbye", the line
-/// and the choices stay regular ([`Kit::body`]) [design: owner's test of 2026-11-30, "make the
+/// and the choices stay regular ([`Kit::body`]) [design: "make the
 /// npc title bold when above subtitles/conversation box"]. The game's font (Menu Font
 /// Original) is returned as it is.
 fn bold_name(face: Face) -> Face {
@@ -738,7 +738,7 @@ fn spawn_menu_on(commands: &mut Commands, view: &MenuView, l: &Layout, kit: &Kit
     root.with_children(|s| {
         // While Sharp: a backing only behind the choices, inside their brackets' lines, plain
         // and sharp-edged as Quick Loot's at the Box Background row's darkness; none behind
-        // the line being said (subtitles), nor the Goodbye hint [design: owner 2026-11-27, "the
+        // the line being said (subtitles), nor the Goodbye hint [design: "the
         // conversation box goes outside the line limit - fix it and remove the box for the
         // tab goodbye prompt", "remove the box from subtitles - box should be only behind the
         // interaction boxes that have lines around their edges"].
@@ -791,7 +791,7 @@ fn spawn_menu_on(commands: &mut Commands, view: &MenuView, l: &Layout, kit: &Kit
             let d = crate::vector_menu::Drawing::new(bw, h).bracket_down(0.0, bw, 0.0).bracket_up(0.0, bw, h).fill(0.0, 0.0, bw, h);
             crate::vector_menu::spawn(s, &d, x0, y0, bright, images);
             // The scroll bar a drawing of its own: it stands left of the brackets, outside
-            // their drawing's box, which cut its arrows [owner 2026-11-27, "part of the arrow is
+            // their drawing's box, which cut its arrows [design: "part of the arrow is
             // cut out"].
             if let Some(bar) = &list.scroll {
                 let [ux, uy, uw, _] = bar.up;
@@ -1361,7 +1361,7 @@ mod tests {
         assert!((l.text[0].base - name.base - 2.0 * LINE).abs() < 1e-3);
     }
 
-    /// Owner's test of 2026-11-30, "make the npc title bold when above subtitles/conversation
+    /// [design] "make the npc title bold when above subtitles/conversation
     /// box": with the sharp letters the name's face is the bold of font 7's sharp face, as large,
     /// its letters standing where the regular's do; it is measured bold, so the name stands
     /// centred over the spoken line and on the box's left end by the bold width. The game's
@@ -1407,7 +1407,7 @@ mod tests {
 
     #[test]
     fn sharp_the_selected_frame_has_the_same_room_on_every_side() {
-        // The owner's test: Easy Pete's four one-line choices at 16:9, the first and the last
+        // As seen in play: Easy Pete's four one-line choices at 16:9, the first and the last
         // selected; one choice alone (shorter than the list's least height upstream); a
         // two-line choice last; six two-line choices that scroll, at both ends of the list.
         let long = "Tell me everything you know about the people who attacked the town last night";
@@ -1438,8 +1438,8 @@ mod tests {
 
     #[test]
     fn sharp_the_choices_text_keeps_its_place_in_its_frame() {
-        // The text stands in its row as upstream's does (centred in the frame by eye: the
-        // owner's screenshot), whatever moved around the rows.
+        // The text stands in its row as upstream's does (centred in the frame by eye on a
+        // screenshot), whatever moved around the rows.
         let long = "abcde ".repeat(12);
         let v = goodbye(&[&long, "Why are you called Easy Pete?", &long, "Goodbye."]);
         for selected in 0..4 {

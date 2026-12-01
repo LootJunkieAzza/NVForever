@@ -103,7 +103,7 @@ const BUTTON_STEP: f32 = 47.0;
 // `crate::interface::top_menu_backing`) [design]. With the Menu Font row at Sharp only the
 // menu's box is dark, from its headline to its bottom bracket (baked with their lines,
 // `box_drawing`; the Box Background row's darkness), the rest of the screen as it is
-// [design: owner 2026-11-27, of the recipe menu, whose look this one shares: "crafting
+// [design: as the recipe menu, whose look this one shares: "crafting
 // menus should not make the whole screen dark - standardize it with the rest of the boxes -
 // dark background behind the box only and normal background elsewhere"].
 

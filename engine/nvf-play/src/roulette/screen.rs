@@ -164,8 +164,8 @@ fn spawn(commands: &mut Commands, c: &mut Ctx, s: &Session, view: Option<&Roulet
             m.spawn(info).with_children(|b| {
                 if crate::vector_menu::on() {
                     // Sharp: lockpicking's bracket in vector over the boxes' backing
-                    // (`crate::lockpick::screen::sharp_info_box`) [design: owner's test of
-                    // 2026-11-30, "check all box UIs and make sure they have their Sharp font
+                    // (`crate::lockpick::screen::sharp_info_box`) [design:
+                    // "check all box UIs and make sure they have their Sharp font
                     // version"]. The game's font keeps upstream's glass and pictures.
                     crate::lockpick::screen::sharp_info_box(b, c, 0.0, 0.0, info_w, INFO.y, bright);
                 } else {

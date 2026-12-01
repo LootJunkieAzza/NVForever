@@ -103,7 +103,7 @@ const DIVIDER_BELOW: f32 = 8.5;
 const STEM_X: f32 = -4.0;
 /// While the letters are sharp the key's line, the name's and the divider's stem are centred,
 /// by their ink, on the view's middle line, the crosshair's ([`layout_inked`]) [design:
-/// playtest of 2026-11-27, the lines to follow the middle line; the game's font keeps the
+/// the lines to follow the middle line; the game's font keeps the
 /// places above].
 const MIDDLE: f32 = 0.0;
 /// The item's figures: their line under the divider picture's top; from the stem, where
@@ -133,7 +133,7 @@ fn weight_word() -> &'static str {
 }
 
 /// The weight's word in the sharp prompt: only its first letter a capital, as the value's
-/// word ("Weight", not the card's "WEIGHT") [design: owner's test of 2026-11-27].
+/// word ("Weight", not the card's "WEIGHT") [design].
 /// `word` with its first letter a capital and the rest small.
 fn first_capital(word: &str) -> String {
     let mut chars = word.chars();
@@ -142,7 +142,7 @@ fn first_capital(word: &str) -> String {
 
 /// How far the divider and the figures under it stand nearer the name while the letters are
 /// sharp, in units: the sharp letters stand higher in their line than the game font's, which
-/// left a wide gap over the divider [design: owner's test of 2026-11-27, "the space between
+/// left a wide gap over the divider [design: "the space between
 /// the decoration and drinking glass/item name text is too big"].
 const SHARP_RAISE: f32 = 8.0;
 

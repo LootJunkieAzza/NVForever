@@ -873,7 +873,7 @@ fn vector_shape(mark: Mark) -> crate::vector_hud::Decoration {
 
 /// A map, quest, player or door mark's box's top in the window: while Sharp its shape's top
 /// a line's width under the letters' baseline (`crate::vector_hud::MARK_TOP`) [design: the
-/// owner's review of the vector HUD, "only location/quest markers should be on the bottom"].
+/// review of the vector HUD, "only location/quest markers should be on the bottom"].
 fn landmark_top(mark: Mark, sharp: bool) -> f32 {
     if sharp {
         crate::vector_hud::MARK_TOP - crate::vector_hud::mark_anchor(vector_shape(mark)).y

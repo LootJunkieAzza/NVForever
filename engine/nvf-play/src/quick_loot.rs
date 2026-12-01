@@ -346,8 +346,8 @@ impl Fonts {
     /// size, not the title's larger one, and bold, in the heads' face (the rows' em and lines in
     /// the sharp font's bold, [`Fonts::sharp`]; the game's font 3 as the rows' where the letters
     /// are the game's), and its place ("1/4") with it; its line stays every line's height
-    /// ([`LINE`]), the words' capitals centred in it as a row's [design: owner's test of
-    /// 2026-11-30, "Make the NPC name in quick loot the same size as the rest of the text.";
+    /// ([`LINE`]), the words' capitals centred in it as a row's [design:
+    /// "Make the NPC name in quick loot the same size as the rest of the text.";
     /// the second test of that day, "make the npc title bold in quick loot menu"]. The game's
     /// font, and the sharp letters a language draws under Original, keep upstream's faces.
     pub fn with_name_as_rows(self) -> Fonts {
@@ -1353,7 +1353,7 @@ mod tests {
         }
     }
 
-    /// Owner's tests of 2026-11-30: while the row says Sharp the name and its place are at the
+    /// While the row says Sharp the name and its place are at the
     /// rows' size and bold (the heads' face: the rows' em and lines, the sharp font's bold),
     /// centred in a line of every line's height as a row's words are; nothing overlaps.
     #[test]

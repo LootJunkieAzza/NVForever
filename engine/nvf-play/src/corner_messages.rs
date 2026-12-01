@@ -51,7 +51,7 @@ pub(crate) const WRAP: f32 = AREA_WIDTH - TEXT_X;
 
 /// The width the text is broken at: [`WRAP`], or while Sharp what is left to where the
 /// vector bracket's line ends (`crate::vector_hud::MESSAGE_LINE_END`), so the text ends
-/// under it [design: owner 2026-11-27, "Yes, wrap at the line"].
+/// under it [design: "Yes, wrap at the line"].
 pub(crate) fn wrap(sharp: bool) -> f32 {
     if sharp {
         crate::vector_hud::MESSAGE_LINE_END - TEXT_X
@@ -249,8 +249,8 @@ fn spawn_area(commands: &mut Commands, note: &Note, kit: &mut Kit, data: Option<
         let [x, y, w, h] = BRACKET;
         match bracket {
             Some(p) => {
-                // In vector while Sharp (`crate::vector_hud`) [design: owner's test of
-                // 2026-11-27, "the top item notification decoration is still not vector"].
+                // In vector while Sharp (`crate::vector_hud`) [design:
+                // "the top item notification decoration is still not vector"].
                 a.spawn((at(x, y, w, h), picture(p, faint), Part(BRACKET_STRENGTH), crate::vector_hud::Decor::new(crate::vector_hud::Decoration::MessageBracket)));
             }
             // Without the game's picture: a line across and a shorter one down.

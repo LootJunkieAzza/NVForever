@@ -235,7 +235,7 @@ pub fn layout_for(view: &PanelView, body: &Font, title_font: &Font, sharp: bool)
         let height = text_height(body, b.len()) + BUTTON_PAD;
         let sets = if sharp {
             // While Sharp: the words' capitals in the middle of the frame (one unit short of
-            // the row) [design: owner 2026-11-27, "align the text into the confirm prompts
+            // the row) [design: "align the text into the confirm prompts
             // correctly in both fonts"]; the file's own place stood them low in the sharp
             // font. The game's font keeps upstream's place (below).
             let block = rise(body) + pitch * b.len().saturating_sub(1) as f32;
@@ -372,7 +372,7 @@ fn spawn_box(
             if crate::vector_menu::on() {
                 // While Sharp: the backing and the outline in one drawing over the frame, the
                 // backing plain and sharp-edged as Quick Loot's, as dark as the Box Background
-                // row [design: owner 2026-11-27, "the grey background is same as for our
+                // row [design: "the grey background is same as for our
                 // quickloot menu"; the game's soft dark picture, wider than the box, read as
                 // blurred and out of place]. The game's font keeps upstream's (below).
                 outline(b, &l, bright, images);

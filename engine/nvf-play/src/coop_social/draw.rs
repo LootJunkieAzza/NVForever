@@ -94,7 +94,7 @@ fn draw_wheel(
     let bc = crate::interface::bc_supported(formats.as_deref());
     let data = data.as_deref();
     // In the sharp letters while the Menu Font row says Sharp, as the weapon wheel's
-    // (`crate::interface::screen_face`) [design: owner's test of 2026-11-30, "check all box
+    // (`crate::interface::screen_face`) [design: "check all box
     // UIs and make sure they have their Sharp font version"].
     let kit = kit.get_or_make(|| Kit {
         large: screen_face(FONT_1, plain_font(31.0, 12.0), data, &mut images, bc),
@@ -321,7 +321,7 @@ fn draw_banner(
     let (bw, bh) = (widest + 2.0 * BOX_SIDE, bottom - BOX_TOP);
     // Sharp: the backing plain and sharp-edged, as dark as the Box Background row, and the
     // rule the kit's square-ended line, baked together on the same pixels (`sharp_banner`), as
-    // the message boxes' [design: owner's test of 2026-11-30, "check all box UIs and make sure
+    // the message boxes' [design: "check all box UIs and make sure
     // they have their Sharp font version"]. The game's font keeps upstream's soft backing
     // and fading rule.
     let sharp = crate::vector_menu::on();

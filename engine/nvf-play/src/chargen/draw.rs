@@ -80,8 +80,8 @@ pub fn outline(p: &mut ChildSpawnerCommands, x: f32, y: f32, w: f32, h: f32, thi
 
 // ---- the lines with Sharp on (`crate::vector_menu`) -----------------------------------------
 //
-// With the Menu Font row at Sharp the menus' lines are the kit's drawings [design: owner
-// 2026-11-27, "make sure all corner lines connect", "make the lines end sharply instead of
+// With the Menu Font row at Sharp the menus' lines are the kit's drawings [design:
+// "make sure all corner lines connect", "make the lines end sharply instead of
 // the gradual opacity change", "same line thickness"]: `crate::vector_menu::LINE` thick, the
 // fading corner lines drawn to their end and ending square, one drawing a connected frame so
 // its corners meet on the pixel, with the letters' dark glow. Original keeps the pictures.

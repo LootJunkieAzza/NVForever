@@ -45,7 +45,7 @@ pub fn ensure_font(fonts: &mut Assets<bevy::text::Font>) -> Handle<bevy::text::F
     FONT_HANDLE
 }
 
-/// **The HUD, the menus and the minigames in the sharp font too** [design: owner 2026-11-23,
+/// **The HUD, the menus and the minigames in the sharp font too** [design:
 /// "can it also be implemented for the rest of the game like subtitles/dialog menu
 /// choices/loading screen tips"; "Terminals, Pip-Boy and any in-game place where the font is
 /// used as part of the world should be left out. Only menus/hud/minigames"]: the screens
@@ -82,7 +82,7 @@ pub fn set_sharp(on: bool) {
 /// the places upstream drew sharp for it sharp (the main and pause menus and Quick Loot's
 /// letters, which ask `crate::pause::MenuFont::drawn_sharp` themselves); the HUD, the other
 /// menus and the minigames keep the game's font at Original, as upstream draws them
-/// [design: owner 2026-11-29, "vanilla and clean should stay separate"].
+/// [design: "vanilla and clean should stay separate"].
 pub fn follow_menu_font(menu_font: Option<Res<crate::pause::MenuFont>>, fonts: Option<ResMut<Assets<bevy::text::Font>>>) {
     let on = menu_font.as_deref().is_some_and(row_sharp) && metrics().is_some();
     if on {

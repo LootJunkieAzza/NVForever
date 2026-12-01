@@ -61,7 +61,7 @@ const PANEL: Color = Color::srgba(0.0, 0.0, 0.0, 0.8);
 ///
 /// With Sharp on the panel's backing is the boxes' own (`crate::vector_menu`, the Box
 /// Background row's darkness, sharp edged, baked with the frame) and the look-round hints
-/// have none [design: owner 2026-11-27, "make sure that all in-game boxes have the same
+/// have none [design: "make sure that all in-game boxes have the same
 /// non-blurred background box", "box should be only behind the interaction boxes that have
 /// lines around their edges"]; the game's font keeps upstream's picture.
 const BACKING: &str = "interface\\shared\\background\\pipboy.dds";
@@ -411,8 +411,8 @@ fn sharp_line(p: &mut ChildSpawnerCommands, face: &Face, line: &Line, x: f32, ba
 }
 
 /// A button's title `scale` times the font's size with Sharp on, its ink in the middle of
-/// the box (`x`, `y`, `w`, `h`) across and its capitals' middle on the box's [design: owner
-/// 2026-11-27, "the text is not in the middle" of the creator's buttons; the title stood
+/// the box (`x`, `y`, `w`, `h`) across and its capitals' middle on the box's [design:
+/// "the text is not in the middle" of the creator's buttons; the title stood
 /// with its top 8 under the box's, its capitals about 6 units high]. The game's font keeps
 /// upstream's place ([`text`] centred, 8 down).
 #[allow(clippy::too_many_arguments)]
@@ -472,7 +472,7 @@ const SLIDER_UP: f32 = 10.0;
 /// where the 2-high fill's was, and the tick at its middle), the race's tick, the lit part
 /// from the middle to the knob, the knob, and the two arrows, the kit's triangle as high as
 /// the pictures' chevrons ([`sharp_arrow`]). The lines are the kit's line and the ticks as wide, the knob the fill's
-/// 10 by 22 [design: owner's test of 2026-11-30, "check all box UIs and make sure they have
+/// 10 by 22 [design: "check all box UIs and make sure they have
 /// their Sharp font version"].
 struct SharpSlider {
     ground: crate::vector_menu::Drawing,

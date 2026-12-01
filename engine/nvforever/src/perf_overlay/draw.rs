@@ -164,7 +164,7 @@ pub(super) fn spawn(commands: &mut Commands, kit: &Kit, rows: &[Row], measured: 
         ..default()
     };
     // Sharp: the bracket in vector with the dark glow and the backing baked on its pixels, at
-    // the panel's own faint darkness ([`sharp_bracket`]) [design: owner's test of 2026-11-30,
+    // the panel's own faint darkness ([`sharp_bracket`]) [design:
     // "check all box UIs and make sure they have their Sharp font version"]. The game's font
     // keeps upstream's fill and lines.
     let sharp = nvf_play::vector_menu::on();
@@ -239,8 +239,8 @@ fn tabular(font: &Font, s: &str) -> Line {
 /// sharp line is drawn (`nvf_play::interface::VectorFace::shift`). [`tabular`]'s even-width
 /// cells measured the value narrower than it was drawn: each padding space, a figure wide
 /// there, came out as up to three of the face's spaces, and the shift was not counted, so the
-/// frame rate row ran past the panel's right edge and its bracket [design: owner's test of
-/// 2026-11-30, "the Framerate monitor box/text does not fit correctly"]. Now the value ends
+/// frame rate row ran past the panel's right edge and its bracket [design:
+/// "the Framerate monitor box/text does not fit correctly"]. Now the value ends
 /// [`PAD_BRACKET`] before the panel's right edge, as the label starts [`PAD`] and the same
 /// shift after its left edge.
 fn sharp_value(font: &Font, shift: f32, s: &str) -> Line {
@@ -286,8 +286,8 @@ fn sharp_bracket(w: f32, h: f32) -> nvf_play::vector_menu::Drawing {
 /// The bracket on the panel's outer side: a line down its whole height, turning in at the
 /// top and the bottom. Its line is a whole number of pixels (`nvf_play::interface::line`):
 /// at the panel's 0.6 of the HUD's size [`BRACKET_LINE`] is 1.35 pixels at 1080 lines, and a
-/// node that thin came out 1 or 2 pixels by where it stood [design: the scaling review of
-/// 2026-11-29].
+/// node that thin came out 1 or 2 pixels by where it stood [design: the scaling
+/// review].
 fn bracket(panel: &mut ChildSpawnerCommands) {
     let color = BackgroundColor(amber(BRACKET));
     let edge = |n: Node| Node { right: Val::Px(0.0), ..n };
@@ -316,7 +316,7 @@ mod tests {
         Font { size: 20.0, texture: String::new(), glyphs, extra: Default::default() }
     }
 
-    /// Owner's test of 2026-11-30: with Sharp the bracket is the kit's lines on the panel's
+    /// With Sharp the bracket is the kit's lines on the panel's
     /// right edge, joined in its corners, over the backing to their pixels.
     #[test]
     fn the_sharp_bracket_closes_the_panels_right_side() {
@@ -352,7 +352,7 @@ mod tests {
         }
     }
 
-    /// Owner's test of 2026-11-30: in the sharp letters a value is measured as it is drawn,
+    /// In the sharp letters a value is measured as it is drawn,
     /// its text with the spaces as written and the line's shift; set in even-width cells the
     /// same value is drawn wider than the cells measure, past the panel's edge.
     #[test]

@@ -1,4 +1,4 @@
-//! **The HUD's decorations in vector** [design: owner 2026-11-27, "would it be possible to
+//! **The HUD's decorations in vector** [design: "would it be possible to
 //! recreate the HUD elements/decoration so they look the same but are in vector and we can
 //! apply the same dark glow to them as we do to text?"]: while the Menu Font row says Sharp
 //! (`crate::vector_font::sharp`), the HUD's brackets, its bars' ticks, the condition bar's
@@ -11,15 +11,15 @@
 //! Original keeps the pictures, exactly as before.
 //!
 //! - **The shapes** are lines, ticks and triangles at the places the pictures show them
-//!   [observed: each texture read with `fnvtool bsa extract`, 2026-11-27], drawn as the
-//!   owner's SVG workshop drew them on the pixel grid of a 4K view with the HUD at 50%
-//!   ([`GRID`], 1.125 pixels a unit) and approved [design: owner 2026-11-28, "perfect,
+//!   [observed: each texture read with `fnvtool bsa extract`, 2026-11-27], drawn as an
+//!   SVG workshop drew them on the pixel grid of a 4K view with the HUD at 50%
+//!   ([`GRID`], 1.125 pixels a unit) and approved [design: "perfect,
 //!   implement all into game build"]. Every line is [`LINE`] thick, as Quick Loot's frame,
 //!   and ends sharply; doubled lines stand a line's width apart; the corner pieces (HP, AP,
 //!   XP, radiation, the corner message) are one width and height; every triangle has a right
 //!   angle at its tip (a half arrow is its 45-degree half); what is the mirror of something
 //!   else is drawn as its pixels turned over, so the two are alike to the pixel [design:
-//!   owner's tests and reviews of 2026-11-27, "standardize all elements - same dark glow
+//!   "standardize all elements - same dark glow
 //!   behind all elements and text, same line thickness", "make sure all spacing is equal
 //!   and symmetrical"].
 //! - Beyond the HUD's own pieces: the crosshairs (both styles, the boxed one), the prompt's
@@ -555,26 +555,26 @@ pub fn hud_scale(physical_height: f32) -> f32 {
     (physical_height * crate::interface::ui_scale() / 960.0).max(0.1)
 }
 
-// ---- the decorations [design: the owner's SVG workshop, approved 2026-11-28] ---------------
+// ---- the decorations [design: the SVG workshop] --------------------------------------------
 
 /// Every line's thickness, as Quick Loot's frame (`crate::quick_loot`'s `FRAME`, drawn with
-/// `crate::interface::line`): a whole number of pixels [design: owner 2026-11-27, "make them
+/// `crate::interface::line`): a whole number of pixels [design: "make them
 /// the same thickness as the loot menu is", "standardize all elements"].
 pub const LINE: f32 = 3.0;
 /// Room round the condition bar's picture for its glow, in units.
 pub const CONDITION_MARGIN: f32 = 6.0;
 
-/// The design grid: the owner's 4K view with the HUD at 50%, 1.125 pixels a unit. The
+/// The design grid: a 4K view with the HUD at 50%, 1.125 pixels a unit. The
 /// workshop drew every decoration in those pixels, so that every edge, gap and step is a
-/// whole pixel there and equal gaps are equal to the pixel [design: the owner's review of
-/// 2026-11-27, "make sure all spacing is equal and symmetrical"]; the shapes here are its
-/// numbers ([`Pen`]), approved as a whole [design: owner 2026-11-28, "perfect, implement all
+/// whole pixel there and equal gaps are equal to the pixel [design:
+/// "make sure all spacing is equal and symmetrical"]; the shapes here are its
+/// numbers ([`Pen`]), approved as a whole [design: "perfect, implement all
 /// into game build"].
 pub const GRID: f32 = 1.125;
 
 /// The corner pieces' width from the upright's outer side to the line's end, and their
 /// uprights' height, in design pixels: the HP decoration's, for HP, AP, XP, radiation and the
-/// corner message alike [design: the owner's third review].
+/// corner message alike [design: the third review].
 const CORNER_W: f32 = 388.0;
 const CORNER_H: f32 = 123.0;
 
@@ -744,11 +744,11 @@ impl Decoration {
             }
             // A bar from under the corner bracket's lower line (the window standing 65 units
             // down the piece) to where the picture's bar ended; the actors' ticks stay above
-            // the rail [design: owner 2026-11-27, "the NPC indicator goes into the HP bar and
+            // the rail [design: "the NPC indicator goes into the HP bar and
             // decoration"; "NPC/ENEMY markers should stay at the top"]. Two lines wide, about
             // the middle of the one line it was (10-13), which takes half a pixel's turn when
             // a line is odd pixels (9-15 at 4K 50%, its middle 12, [`mark_anchor`]) [design:
-            // owner's test of 2026-11-30, "Double the width of NPC pip indicator in compass
+            // "Double the width of NPC pip indicator in compass
             // for both friendly and enemy NPCs, it is too thin currently"].
             Decoration::ActorTick => {
                 let x = p.at(10.0) - (t / 2.0).floor();
@@ -764,7 +764,7 @@ impl Decoration {
             Decoration::CrossFilled => {
                 // The box's left side, its arms ending 5 design pixels short of the middle and
                 // clear of the arrow, and the left arrow; the right half the left's mirror
-                // [design: owner's test of 2026-11-27, "make sure they do not touch the
+                // [design: "make sure they do not touch the
                 // crosshair"].
                 let m = (64.0 * scale).round();
                 let (x, top, end) = (p.at(13.0), p.at(20.0), p.at(31.0));
@@ -808,7 +808,7 @@ const MARK_BOX: f32 = 38.0;
 
 /// The place, quest and player marks' tops in the compass window while Sharp, units: a
 /// line's width under the letters' baseline (45 design pixels down the window) [design: the
-/// owner's fourth review, "only location/quest markers should be on the bottom"].
+/// fourth review, "only location/quest markers should be on the bottom"].
 pub const MARK_TOP: f32 = (45.0 + 3.0) / GRID;
 
 /// Where a compass mark's shape stands in its box, units: its middle across (on the
@@ -832,7 +832,7 @@ fn quest_points(p: Pen) -> Vec<(f32, f32)> {
 
 /// A place's mark: found, the HUD's triangle as wide as the quest marker (its base half a
 /// pixel past each side, so its sharp corners light the marker's 16 columns); not found yet,
-/// its two sides alone, an open chevron of two strokes a line across [design: the owner's
+/// its two sides alone, an open chevron of two strokes a line across [design: the
 /// fourth review].
 fn place_points(p: Pen, open: bool) -> Vec<(f32, f32)> {
     let (a, base) = (p.at(13.0), p.at(5.0) + p.len(8.0));
@@ -871,7 +871,7 @@ fn player_inside(p: Pen) -> Vec<(f32, f32)> {
 /// A door: a block 24 design pixels square, its doorway cut out in perspective, the handle a
 /// pixel's upright line a pixel from the doorway's edge, and the arrow pointing in cut out,
 /// the HUD's triangle (6 deep, 12 tall) with its tip on the block's middle row and a 6-pixel
-/// shaft from it out through the block's right edge [design: owner 2026-11-28, "center the
+/// shaft from it out through the block's right edge [design: "center the
 /// arrow and then run a 3px line from the arrow to the edge of the symbol to mimic the
 /// vanilla icon", "make the arrow extended line 6px", "make the door handle thinner and make
 /// the spacing from the door the same as the doorhandle width"].
@@ -907,7 +907,7 @@ fn door(p: Pen) -> Vec<Part> {
 /// The crosshair's left arrow, pointing in: its arms at 45 degrees, a line thick and mitred
 /// at the tip (a right angle), 10 design pixels wide, its outer tip 5 short of `edge` (the
 /// middle), so it stands its width from its mirror; on the row `middle` [design: the
-/// inspection, "make the arrows have perfect 90 degree angle"; owner's test of 2026-11-27,
+/// inspection, "make the arrows have perfect 90 degree angle";
 /// "make the space the same as it the width of the arrow"].
 fn chevron(p: Pen, edge: f32, middle: f32) -> Part {
     let o = p.t / (2.0 * std::f32::consts::SQRT_2);
@@ -931,8 +931,8 @@ pub const CORNER_TURN: f32 = 380.0;
 /// [`CORNER_W`] long) and joined to the lower line by a quarter circle of radius 8 round where
 /// their middles meet; the step cap, the half triangle 18 x 18, a pip's gap after the last
 /// pip ([`pips_in`]), and the notch under the lower line, the HUD's triangle 22 x 11 on 187.
-/// The right bracket is the same turned over within [`CORNER_TURN`] units [design: owner
-/// 2026-11-27, "make sure the decoration on the right/left are identical"], with the divider
+/// The right bracket is the same turned over within [`CORNER_TURN`] units [design:
+/// "make sure the decoration on the right/left are identical"], with the divider
 /// at 197 in place of the notch and the lower line broken 10 before it [observed: the
 /// picture].
 fn corner(right: bool, scale: f32) -> Shape {
@@ -1023,7 +1023,7 @@ fn cap_px(scale: f32) -> f32 {
 /// The condition bar, 68 x 23 design pixels [`CONDITION_MARGIN`] in, with the jamming
 /// threshold's two arrows cut out of it, the HUD's triangle 12 wide, pointing in from its top
 /// and bottom edges at three quarters of its length (`crate::hud::JAM_CONDITION`) [design:
-/// owner 2026-11-27, "the two white arrows are suppose to be a cutout into the shade"].
+/// "the two white arrows are suppose to be a cutout into the shade"].
 fn condition_bar(glow: bool, scale: f32) -> Shape {
     let p = Pen::new(scale);
     let x0 = (CONDITION_MARGIN * scale).round();
@@ -1071,8 +1071,8 @@ fn xp_bracket(scale: f32) -> Shape {
 /// upright's outer side (561, kept), the upright [`CORNER_H`] down; the two half arrows
 /// (16 x 16, 45 degrees) hanging from the line with their upright sides at 193 and 535, and
 /// between them fourteen knobs a line wide and fifteen equal gaps (a 23-pixel step), the
-/// third, sixth, ninth and twelfth as long as the half arrows [design: the workshop; owner
-/// 2026-11-27, "the half arrow should have a right angle"].
+/// third, sixth, ninth and twelfth as long as the half arrows [design: the workshop;
+/// "the half arrow should have a right angle"].
 fn radiation_bracket(scale: f32) -> Shape {
     let p = Pen::new(scale);
     let t = p.t;
@@ -1102,7 +1102,7 @@ const DIVIDER_AXIS: f32 = 160.5;
 /// The prompt's divider: the top line 15 design pixels down, the lower a line's width under
 /// it, broken by the two stems a line's width apart either side of [`DIVIDER_AXIS`], each
 /// joined to the lower line by a quarter circle of radius 8 and running down to 66; the right
-/// half the left's mirror [design: the workshop; owner 2026-11-27, "make sure the bottom 2
+/// half the left's mirror [design: the workshop; "make sure the bottom 2
 /// are identical just mirrored"]. (The workshop's middle stood a pixel left, at 179.5: here
 /// it is the picture's 160.5 units, so the stems stay on the text's middle.)
 fn prompt_divider(scale: f32) -> Shape {
@@ -1169,7 +1169,7 @@ fn breath_tick(p: Pen, n: u8) -> Shape {
     // The middle where a line `t` thick centred on it has its edges on whole pixels: the
     // box's middle for an odd width and an odd line (4K 50%, 83 pixels and 3), else the
     // nearest such place, half a pixel off (1440 lines at 50%: 55 pixels, a 2-pixel line,
-    // the middle on a pixel's edge) [design: the vector HUD's scaling review of 2026-11-29,
+    // the middle on a pixel's edge) [design: the vector HUD's scaling review,
     // the ticks straddled pixels]. The ticks' outer ends then stand on whole pixels too.
     let on_pixels = |n: usize| ((n as f32 - p.t) / 2.0).floor() + p.t / 2.0;
     let c = Vec2::new(on_pixels(w), on_pixels(h));
@@ -1182,13 +1182,13 @@ fn breath_tick(p: Pen, n: u8) -> Shape {
 
 /// The corner message's bracket's line's end, units across its picture (its upright's outer
 /// side 34 design pixels in, [`CORNER_W`] on): where its text wraps while Sharp
-/// (`crate::corner_messages`) [design: owner 2026-11-27, "Yes, wrap at the line"].
+/// (`crate::corner_messages`) [design: "Yes, wrap at the line"].
 pub const MESSAGE_LINE_END: f32 = (34.0 + CORNER_W) / GRID;
 
 /// The compass window's right end while Sharp, units across the health piece: where the HP
 /// decoration's lines end (its upright's outer side 15 design pixels in, [`CORNER_W`] on), so
 /// the rail and letters end on the same upright line as the bracket's lines [design: the
-/// owner's third review].
+/// third review].
 pub const COMPASS_END: f32 = (15.0 + CORNER_W) / GRID;
 
 /// A bar's tick (`hud_tick_mark.dds`: a block brightening from a seventh at its top to whole
@@ -1259,7 +1259,7 @@ pub fn compass_rail(half: [f32; 8], scale: f32) -> Shape {
 /// The VATS target screen's decoration pictures drawn as shapes while Sharp: the brackets
 /// round a body part's chance and condition, the queue's divider and the target arrows of
 /// the game's file (`menus\vats_menu.xml`, drawn by `crate::tiles::draw` for
-/// `crate::tiles::vats_menu`) [design: owner's test of 2026-11-30, "Looks like vats still uses
+/// `crate::tiles::vats_menu`) [design: "Looks like vats still uses
 /// the old decorations and not our vectorized, same for the arrows"]. Each stands where its
 /// picture is drawn, at its texels' size (a texel a unit, the file sets no zoom), in a box
 /// [`VatsDecoration::origin`] pixels larger on every side for the glow. The lines are
@@ -1396,7 +1396,7 @@ fn vats_arrow(x: f32, middle: f32, depth: f32, end: f32, t: f32, filled: bool) -
 /// The "How many?" prompt's meter ground while Sharp (`menus\quantity_menu.xml`'s
 /// `QM_AmountMeter`, `meter.xml`'s `MeterBackground`: `solid.dds` over the meter's box at a
 /// quarter of its colour, drawn by `crate::tiles::draw` for `crate::tiles::menus`) [design:
-/// owner's test of 2026-11-30, "transfer how many box still uses old box design in Sharp"]: a
+/// "transfer how many box still uses old box design in Sharp"]: a
 /// block `size` units on whole pixels from its box's top left, with the glow, in a picture
 /// [`VatsDecoration::origin`] pixels larger on every side, as the condition bar's ground
 /// ([`Decoration::ConditionGround`]).
@@ -1458,7 +1458,7 @@ impl VectorPictures {
 
 /// `kind`'s picture at `scale`, sampled texel for pixel; the grenade indicator's linearly,
 /// as its mark turns to point at the grenade and a turned picture sampled nearest has
-/// jagged edges [design: the vector HUD's scaling review of 2026-11-29].
+/// jagged edges [design: the vector HUD's scaling review].
 fn decoration_image(kind: Decoration, scale: f32) -> Image {
     let mut picture = image(&kind.shape_at(scale), scale);
     if kind == Decoration::Grenade {
@@ -1627,7 +1627,7 @@ fn countered_box(spawned: (Val, Val), texels: UVec2, view: DecorView, k: f32) ->
 /// its unrounded running position, so a node 42.75 pixels wide comes out 42 or 43 by where
 /// it stands, while its picture is drawn round(42.75) = 43 texels sampled nearest: a column
 /// dropped or doubled, shimmering as a compass mark moves [observed: the compass marks at
-/// 4K 50%, 38 units = 42.75 pixels; design: the vector HUD's scaling review of 2026-11-29].
+/// 4K 50%, 38 units = 42.75 pixels; design: the vector HUD's scaling review].
 /// A node of a whole number of pixels is that many wherever it stands. The node keeps its
 /// place (its left and top); `None` for a node not sized in view heights or not the
 /// picture's box.
@@ -1710,7 +1710,7 @@ mod tests {
         &m.alpha[y * m.width..(y + 1) * m.width]
     }
 
-    /// The HUD's scales on the owner's 4K view at 50% and 100%, at 1080 and 720 lines, and
+    /// The HUD's scales on a 4K view at 50% and 100%, at 1080 and 720 lines, and
     /// some uneven ones.
     const SCALES: [f32; 7] = [1.125, 2.25, 1.125 * 0.6, 0.75, 1.0, 1.3, 0.5625];
 
@@ -2282,7 +2282,7 @@ mod tests {
         }
     }
 
-    // ---- the workshop's numbers [design: the owner's SVG workshop, approved 2026-11-28] ----
+    // ---- the workshop's numbers [design: the SVG workshop] ---------------------------------
     //
     // At 4K with the HUD at 50% (`G`, 1.125 pixels a unit) each shape's pixels are the
     // workshop's (`tools/gen_px.py` there, its pixels); at 2.25 (4K at 100%) the same rule
@@ -2512,7 +2512,7 @@ mod tests {
     /// The compass's actor tick (neutral, hostile, companion) is two lines wide at every
     /// scale, on whole pixels, its middle within half a pixel of the one line's middle it was
     /// and of its anchor, which stands on the bearing (`crate::compass`'s `mark_left`)
-    /// [design: owner's test of 2026-11-30, "Double the width of NPC pip indicator"].
+    /// [design: "Double the width of NPC pip indicator"].
     #[test]
     fn the_actor_tick_is_two_lines_wide_on_its_bearing() {
         for s in SCALES {
@@ -2636,7 +2636,7 @@ mod tests {
     /// file's 391 x 24 on whole pixels inside the glow's room, with the glow; its ticks 9 pixels
     /// apart (the picture's 8 texels), 7 wide (its 6), 25 high (its 22 rows), the last cut where
     /// the meter ends, brightening downwards to whole at the 17th row, without a glow (they lie
-    /// on the ground) [design: owner's test of 2026-11-30, "transfer how many box still uses old
+    /// on the ground) [design: "transfer how many box still uses old
     /// box design in Sharp"].
     #[test]
     fn the_prompts_meter_ticks_and_ground_stand_on_whole_pixels() {

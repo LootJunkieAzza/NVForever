@@ -1017,7 +1017,7 @@ pub struct Target {
     /// its size: its picture is what scales) [design: #1631].
     pub frame: Option<Vec2>,
     /// Its texts in the sharp font (`crate::vector_font::sharp`): the quantity prompt's while
-    /// the Menu Font row says Sharp [design: owner 2026-11-24, "make the How many prompt sharp
+    /// the Menu Font row says Sharp [design: "make the How many prompt sharp
     /// too"]. A change paints every piece again.
     pub sharp: bool,
     /// Its decoration pictures in vector ([`crate::vector_hud::VatsDecoration`]): the VATS
@@ -1597,8 +1597,8 @@ pub fn menu_anchor(dialog: bool) -> Vec2 {
 
 /// Whether the window menu `name` drawn from tiles sets its texts in the sharp font
 /// ([`Target::sharp`]) while the Menu Font row says Sharp (`sharp`): the quantity prompt
-/// [design: owner 2026-11-24] and the VATS target screen, its chances, part names, queue and
-/// key hints [design: owner 2026-11-27, "vats is still in the old font"]. The text is still
+/// [design] and the VATS target screen, its chances, part names, queue and
+/// key hints [design: "vats is still in the old font"]. The text is still
 /// measured in the game's font for the layout; drawn in the sharp one in the same boxes, a
 /// right-aligned or centred text keeps its box's edge or middle ([`text_lines`]). The
 /// Pip-Boy's pages are painted elsewhere and keep the game's font (in-world screens).
@@ -1608,10 +1608,10 @@ fn sharp_menu(name: &str, sharp: bool) -> bool {
 
 /// Whether the window menu `name` drawn from tiles draws its decoration pictures in vector
 /// ([`Target::vector`]) while the Menu Font row says Sharp (`sharp`): the VATS target screen's
-/// brackets, queue divider and arrows [design: owner's test of 2026-11-30, "Looks like vats
+/// brackets, queue divider and arrows [design: "Looks like vats
 /// still uses the old decorations and not our vectorized, same for the arrows"], and the "How
 /// many?" prompt's frame, backing, meter, arrows and buttons' boxes
-/// (`super::menus::sharp_prompt`) [design: owner's test of 2026-11-30, "transfer how many box
+/// (`super::menus::sharp_prompt`) [design: "transfer how many box
 /// still uses old box design in Sharp"], but not over the Pip-Boy's ITEMS page
 /// (`over_pipboy`, the open menu the inventory): drawn in the window there too, the prompt is
 /// the Pip-Boy's, which keeps the game's pictures in either font.
@@ -3902,7 +3902,7 @@ mod tests {
 
     /// While the row says Sharp the "How many?" prompt draws its decorations in vector too, but
     /// not over the Pip-Boy's ITEMS page (the Pip-Boy's), and Original keeps its pictures
-    /// [design: owner's test of 2026-11-30, "transfer how many box still uses old box design in
+    /// [design: "transfer how many box still uses old box design in
     /// Sharp"]. Its meter's ground and ticks are baked once a scale, the ticks only over the
     /// picture they were measured on, repeated as the file repeats it.
     #[test]

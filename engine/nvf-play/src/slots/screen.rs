@@ -155,8 +155,8 @@ fn spawn(commands: &mut Commands, c: &mut Ctx, s: &Session, now: f32, view_w: f3
             m.spawn(info).with_children(|b| {
                 if crate::vector_menu::on() {
                     // Sharp: lockpicking's bracket in vector over the boxes' backing
-                    // (`crate::lockpick::screen::sharp_info_box`) [design: owner's test of
-                    // 2026-11-30, "check all box UIs and make sure they have their Sharp font
+                    // (`crate::lockpick::screen::sharp_info_box`) [design:
+                    // "check all box UIs and make sure they have their Sharp font
                     // version"]. The game's font keeps upstream's glass and pictures.
                     crate::lockpick::screen::sharp_info_box(b, c, 0.0, 0.0, info_w, INFO.y, bright);
                 } else {
@@ -243,7 +243,7 @@ fn reels(r: &mut ChildSpawnerCommands, c: &mut Ctx, s: &Session, now: f32, view_
     let b = amber(255.0 * light);
     if crate::vector_menu::on() {
         // Sharp: its two lines in vector, square-ended with the dark glow, their outer edges
-        // where the pictures' are ([`sharp_payline`]) [design: owner's test of 2026-11-30,
+        // where the pictures' are ([`sharp_payline`]) [design:
         // "check all box UIs and make sure they have their Sharp font version"].
         crate::vector_menu::spawn(r, &sharp_payline(width), left - 20.0, REELS_TOP + SYMBOL.y, b, c.images);
     } else {

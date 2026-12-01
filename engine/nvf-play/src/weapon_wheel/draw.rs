@@ -561,7 +561,7 @@ fn hub_layout(h: &HubView, large: &fnv_font::Font, medium: &fnv_font::Font, r: f
 }
 
 /// The hub's rule with Sharp on, `w` long: the kit's line, square-ended with the dark glow
-/// [design: owner's test of 2026-11-30, "check all box UIs and make sure they have their Sharp
+/// [design: "check all box UIs and make sure they have their Sharp
 /// font version"].
 fn sharp_rule(w: f32) -> crate::vector_menu::Drawing {
     crate::vector_menu::Drawing::new(w, crate::vector_menu::LINE).hline(0.0, w, 0.0)

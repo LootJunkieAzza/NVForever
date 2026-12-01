@@ -47,13 +47,13 @@ const SCROLL_STEP: f32 = 26.0;
 const MARK_AT: f32 = 15.0;
 const MARK: f32 = 25.0;
 /// The mark as drawn: three quarters of the file's 25, in the middle of the file's square
-/// across, and with its middle on the first line's capitals ([`mark_box`]) [owner
-/// 2026-11-27: "fix the box alignment in selected items make the boxes a bit smaller"; the
+/// across, and with its middle on the first line's capitals ([`mark_box`]) [design:
+/// "fix the box alignment in selected items make the boxes a bit smaller"; the
 /// file's square at 15 down stood over the letters' middle in the sharp font].
 const MARK_DRAWN: f32 = MARK * 0.75;
 /// The mark as Sharp draws it: about two thirds of [`MARK_DRAWN`], a whole number of the
 /// screen's pixels square, its left edge where [`MARK_DRAWN`]'s was ([`mark_box`]) [design:
-/// owner's test of 2026-11-30, "make the equipped item squares smaller"].
+/// "make the equipped item squares smaller"].
 const MARK_SHARP: f32 = MARK_DRAWN * 2.0 / 3.0;
 const NAME_X: f32 = 40.0;
 const TEXT_Y: f32 = 20.0;
@@ -296,8 +296,8 @@ pub struct SharpHeading {
 /// far after the ink, by the letters' ink (`crate::chargen::draw::ink_span`), not the advances,
 /// which left more room after the title than before it; the top line cut
 /// [`vector_menu::LINE_GAP`] before the left arrow ([`half_frame`]) and after the right one;
-/// the arrows' middle and the title's capitals' middle on the line's middle [design: owner's
-/// test of 2026-11-30, "Arrows in the trading menu are not aligned correctly to the line."; the
+/// the arrows' middle and the title's capitals' middle on the line's middle [design:
+/// "Arrows in the trading menu are not aligned correctly to the line."; the
 /// arrows stood 10 over the line's top, their middle 6 under the line's]. The game's font keeps
 /// upstream's places ([`heading`]).
 pub fn sharp_heading(face: &Face, title: &str, scale: f32) -> SharpHeading {
@@ -427,7 +427,7 @@ pub fn spawn_rows_bar(p: &mut ChildSpawnerCommands, kit: &mut Kit, data: Option<
 /// A list's scroll bar, `BAR_W` wide at `x`, `y` and `height` high; `marker` gives the
 /// marker (top, height) in the track between the arrows, `None` (nothing drawn) when the
 /// list fits. Sharp: the kit's bar (`crate::vector_menu::scrollbar`: the titles' arrow
-/// turned, a thin marker) [design: owner 2026-11-27, "recreate the scrollbar - it should be
+/// turned, a thin marker) [design: "recreate the scrollbar - it should be
 /// vector and a bit thinner, make the arrows the same arrows as are before/next to ITEMS"];
 /// Original: the atlas's pictures.
 fn scroll_bar(p: &mut ChildSpawnerCommands, c: &mut Ctx, (x, y, height): (f32, f32, f32), marker: impl Fn(f32) -> Option<(f32, f32)>) {
@@ -559,7 +559,7 @@ pub fn spawn(root: &mut ChildSpawnerCommands, m: &MenuModel, note: Option<&str>,
                 // [documented: the arrow points the way the item would go]
                 let (name, dir, dy) = if m.focus == Side::Player { ("right.dds", Dir::Right, 0.0) } else { ("left.dds", Dir::Left, 6.0) };
                 if sharp {
-                    // [design: owner 2026-11-27, "recreate the transfer arrow"]
+                    // [design: "recreate the transfer arrow"]
                     c.vector(p, &vector_menu::transfer_arrow(64.0, 128.0, dir), ITEM_ARROW_X, ITEM_ARROW_Y + dy, bright);
                 } else {
                     c.image(p, &format!("interface\\shared\\arrow\\{name}"), at(ITEM_ARROW_X, ITEM_ARROW_Y + dy, 64.0, 128.0), bright);
@@ -592,7 +592,7 @@ pub fn spawn_note(root: &mut ChildSpawnerCommands, note: &str, kit: &mut Kit, da
 /// pictures' [`THICK`]. The original's picture behind the whole menu darkens the world about
 /// a third at its edge, soft edged (§3); Sharp's is the boxes' own backing (the Box
 /// Background row's darkness, sharp edged, baked with the frames' lines) over these only
-/// [design: owner 2026-11-27, "the transfer menu still has the old blurred background, make
+/// [design: "the transfer menu still has the old blurred background, make
 /// sure that all in-game boxes have the same non-blurred background box"]. The game's font
 /// keeps upstream's picture behind ([`SHADE`]).
 pub fn backings(sharp: bool) -> [(f32, f32, f32, f32); 3] {
@@ -604,7 +604,7 @@ pub fn backings(sharp: bool) -> [(f32, f32, f32, f32); 3] {
 /// A half's frame in vector, from the half's top left: the heading line up to
 /// [`vector_menu::LINE_GAP`] before the left arrow (25) and the rest after the title (`line_x`,
 /// `line_len`, [`sharp_heading`]), a [`STUB`] down at each end, and the footer, a bracket open
-/// above along [`FOOTER_Y`], one drawing so every corner is joined [design: owner 2026-11-27,
+/// above along [`FOOTER_Y`], one drawing so every corner is joined [design:
 /// "the transfer menu has disconnected lines"].
 pub fn half_frame(line_x: f32, line_len: f32) -> Drawing {
     let mut d = Drawing::new(HALF_W, FOOTER_Y + LINE).hline(0.0, ARROW_X - vector_menu::LINE_GAP, 0.0).vline(0.0, 0.0, STUB);
@@ -930,7 +930,7 @@ pub struct MeterPlace {
 /// card), on the title's line; where that leaves it shorter than [`METER_LEAST`] (a long
 /// title, the larger letters of the menus' readability size), on a row of its own under the
 /// title, from the title's ink to the same end, as far down that row as on the title's
-/// [design: owner's test of 2026-11-30, "condition does not fit transfer menu"; the file's
+/// [design: "condition does not fit transfer menu"; the file's
 /// place 62 in stood over the sharp "Condition" from its fifth letter]. The game's font keeps
 /// the file's place ([`item_data`]).
 pub fn sharp_meter(face: &Face, title: &str, w: f32, scale: f32) -> MeterPlace {
@@ -950,8 +950,8 @@ pub fn sharp_meter(face: &Face, title: &str, w: f32, scale: f32) -> MeterPlace {
 /// the letters' drawn size, and the title cut ("...", `crate::pause::fit_text`) where it would
 /// run past the card or come closer than a line's width ([`LINE`]) to the value's widest part,
 /// so no title runs into its value or out of its card (the ammunition's card with a long name,
-/// the readability sizes; "Strength Req." beside a 10 stays whole, 3.6 apart) [design: owner's
-/// test of 2026-11-30, "condition does not fit transfer menu", the other cards checked alike].
+/// the readability sizes; "Strength Req." beside a 10 stays whole, 3.6 apart) [design:
+/// "condition does not fit transfer menu", the other cards checked alike].
 pub fn sharp_card_words(font: &Font, title: &str, w: f32, value: &str, scale: f32) -> (String, Vec<String>) {
     let scale = scale.max(0.1);
     // The room from the title's start to the value's end, in the font's own units.
@@ -1025,7 +1025,7 @@ fn first_capital(word: &str) -> String {
 /// A figures card's title while the letters are sharp: the weight's word
 /// (`sInventoryWeightUpper`) with only its first letter a capital ([`first_capital`]), as the
 /// value's word beside it and the crosshair's prompt write theirs; any other title as it is.
-/// The game's font keeps the card's "WEIGHT" [design: owner's test of 2026-11-30, "WEIGHT in
+/// The game's font keeps the card's "WEIGHT" [design: "WEIGHT in
 /// trading menu to Weight also"].
 pub fn sharp_card_title(title: &str) -> String {
     if title == crate::pipboy::labels::built_in_label("sInventoryWeightUpper") {
@@ -1095,9 +1095,9 @@ const Q_TICK_BLOCK: f32 = 6.0;
 /// The meter's first `count` ticks in vector (Sharp), from the meter's top left: the kit's
 /// blocks (`crate::vector_menu::Drawing::block`), each [`Q_TICK_BLOCK`] wide and the meter's
 /// height, [`Q_TICK`] apart as the picture's, the last cut at the meter's end, square and with
-/// the letters' dark glow like the menus' other lines [design: owner 2026-11-27, "make the lines
-/// end sharply instead of the gradual opacity change", "same dark glow behind all elements"; the
-/// owner's test of 2026-11-30 showed the game's tick pictures under the sharp letters].
+/// the letters' dark glow like the menus' other lines [design: "make the lines
+/// end sharply instead of the gradual opacity change", "same dark glow behind all elements"; a
+/// test in play showed the game's tick pictures under the sharp letters].
 fn quantity_ticks_drawing(count: usize) -> Drawing {
     let (w, h) = (Q_METER.width(), Q_METER.height());
     (0..count).map(|i| i as f32 * Q_TICK).filter(|&x| x < w).fold(Drawing::new(w, h), |d, x| d.block(x, 0.0, (x + Q_TICK_BLOCK).min(w), h))
@@ -1268,7 +1268,7 @@ mod tests {
         Face { font, image: None, vector: None }
     }
 
-    /// Owner's test of 2026-11-30, "make the equipped item squares smaller": about two thirds of
+    /// [design] "make the equipped item squares smaller": about two thirds of
     /// the three-quarter mark, a whole number of pixels square at every view, its left edge
     /// where it was, its middle on the capitals' middle.
     #[test]
@@ -1303,7 +1303,7 @@ mod tests {
         Some(crate::vector_font::face(m, Handle::default(), em, crate::vector_font::REGULAR, 31.0))
     }
 
-    /// Owner's test of 2026-11-30, "condition does not fit transfer menu": with the sharp
+    /// [design] "condition does not fit transfer menu": with the sharp
     /// letters the condition meter starts 10 after its title's ink and ends where the file ends
     /// it; where that leaves less than 40, it takes a row of its own under the title.
     #[test]
@@ -1411,7 +1411,7 @@ mod tests {
         assert_eq!(rects(&quantity_ticks_drawing(quantity_ticks(0.5))).len(), 25);
     }
 
-    /// Owner's test of 2026-11-30: with the sharp letters a heading's arrows and title stand
+    /// With the sharp letters a heading's arrows and title stand
     /// centred on the top line, the title's ink as far from each arrow, and the line cut as far
     /// before the left arrow as after the right one; in the game's font's measures and a sharp
     /// face's alike, at the readability size too.
@@ -1444,7 +1444,7 @@ mod tests {
         }
     }
 
-    /// Owner's test of 2026-11-30: with the sharp letters the weight's card reads "Weight", as
+    /// With the sharp letters the weight's card reads "Weight", as
     /// the value's beside it; other cards' titles stay.
     #[test]
     fn the_sharp_weight_card_has_one_capital() {

@@ -618,8 +618,8 @@ pub fn prompt_frame(w: f32, below: f32, side: f32) -> crate::vector_menu::Drawin
         .vline_left(w, foot - side, foot)
 }
 
-/// The prompt's pieces in the sharp design while the Menu Font row says Sharp [design: owner's
-/// test of 2026-11-30, "transfer how many box still uses old box design in Sharp"], as the
+/// The prompt's pieces in the sharp design while the Menu Font row says Sharp [design:
+/// "transfer how many box still uses old box design in Sharp"], as the
 /// hand-built prompt draws them then (`crate::menu::look::spawn_quantity`), each from its
 /// tiles' places and sizes and in its piece's colour; what to draw for each piece kept is
 /// returned by its tile:
@@ -1410,7 +1410,7 @@ mod tests {
         assert_eq!(quantity_tile(&ui, tile("QM_AmountChosen")), None);
     }
 
-    /// The prompt in the sharp design [design: owner's test of 2026-11-30, "transfer how many
+    /// The prompt in the sharp design [design: "transfer how many
     /// box still uses old box design in Sharp"]: the brackets one frame in the top line's place
     /// with its backing (the hand-built prompt's `quantity_frame` with its fill, from the same
     /// numbers), drawn first, in place of the background picture; the meter's ground and ticks;
