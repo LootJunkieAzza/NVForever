@@ -99,3 +99,77 @@ fn player_same_input_hold_releases_immediately_on_turn() {
     assert!(step.feet[0] < corner_feet[0] - 0.5 && step.feet[1] < corner_feet[1] - 0.5, "turning away must break same-input hold immediately");
     assert!(player.held.is_none());
 }
+
+#[test]
+fn explicit_default_slice_matches_plan_move() {
+    let fixture = || {
+        let mut w = PhysWorld::new(PhysParams::default());
+        w.add_ref(&pose(10, [0.0, 0.0, -50.0]), &[static_box([500.0, 500.0, 50.0])]);
+        let c = w.add_character(1, CharacterParams::default(), [0.0, 0.0, 1.0]);
+        w.update_queries();
+        (w, c)
+    };
+    let (a, mut baseline) = fixture();
+    let (b, mut explicit) = fixture();
+    let input = CharacterInput { velocity: [200.0, 50.0], ..Default::default() };
+    let (baseline_step, baseline_push) = a.plan_move(&mut baseline, input);
+    let (explicit_step, explicit_push) = b.plan_move_for_dt(&mut explicit, input, b.params.dt);
+    assert_eq!(baseline_step.feet, explicit_step.feet);
+    assert_eq!(baseline_step.grounded, explicit_step.grounded);
+    assert_eq!(baseline_step.touched, explicit_step.touched);
+    assert_eq!(baseline.velocity, explicit.velocity);
+    assert_eq!(baseline.vertical_speed, explicit.vertical_speed);
+    assert_eq!(baseline_push.dt, explicit_push.dt);
+}
+
+#[test]
+fn three_tick_slice_walks_the_same_floor_and_stops_at_a_thin_wall() {
+    let walk = |batch: u32, wall: bool| {
+        let mut w = PhysWorld::new(PhysParams::default());
+        w.add_ref(&pose(10, [0.0, 0.0, -50.0]), &[static_box([500.0, 500.0, 50.0])]);
+        if wall {
+            w.add_ref(&pose(11, [35.0, 0.0, 100.0]), &[static_box([1.0, 200.0, 100.0])]);
+        }
+        let mut c = w.add_character(1, CharacterParams::default(), [0.0, 0.0, 1.0]);
+        for _ in 0..6 {
+            w.move_character(&mut c, CharacterInput::default());
+            w.step();
+        }
+        let input = CharacterInput { velocity: [700.0, 0.0], ..Default::default() };
+        for _ in 0..3 / batch {
+            w.update_queries();
+            let dt = w.params.dt;
+            let (s, push) = w.plan_move_for_dt(&mut c, input, dt * batch as f32);
+            assert!(s.grounded);
+            assert_eq!(push.dt, dt * batch as f32);
+            w.apply_move(&c, push);
+            w.step();
+            assert_eq!(w.params.dt, dt);
+        }
+        c.feet
+    };
+    for wall in [false, true] {
+        let baseline = walk(1, wall);
+        let batch = walk(3, wall);
+        assert!((batch[0] - baseline[0]).abs() < 0.15, "{baseline:?} vs {batch:?}");
+        assert!((batch[2] - baseline[2]).abs() < 0.05, "{baseline:?} vs {batch:?}");
+        assert!(if wall { (0.0..15.0).contains(&batch[0]) } else { batch[0] > 34.0 }, "{batch:?}");
+    }
+}
+
+#[test]
+fn held_npc_accounts_for_the_explicit_slice() {
+    let mut w = PhysWorld::new(PhysParams::default());
+    w.add_ref(&pose(10, [0.0, 0.0, -50.0]), &[static_box([500.0, 500.0, 50.0])]);
+    let mut c = w.add_character(1, CharacterParams::default(), [0.0, 0.0, 1.0]);
+    c.hold_when_idle_static = true;
+    for _ in 0..10 {
+        w.move_character(&mut c, CharacterInput::default());
+        w.step();
+    }
+    let before = c.held.as_ref().expect("held on the floor").secs;
+    let dt = w.params.dt * 3.0;
+    let (_, push) = w.plan_move_for_dt(&mut c, CharacterInput::default(), dt);
+    assert_eq!(push.dt, dt);
+    assert!((c.held.as_ref().expect("still held").secs - before - dt).abs() < 1e-6);
+}

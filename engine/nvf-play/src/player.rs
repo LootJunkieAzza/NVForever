@@ -28,6 +28,10 @@ use crate::phys::cells::Space;
 use crate::phys::PhysState;
 use crate::sim::SimState;
 use crate::{space, PlaySet, PlayState, PlayWorld, Travel};
+use bevy::camera::{
+    primitives::{Frustum, Sphere},
+    visibility::RenderLayers,
+};
 use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::prelude::*;
 use bevy::tasks::{ComputeTaskPool, ParallelSliceMut};
@@ -1579,8 +1583,12 @@ fn step(
     (mut blocks, noclip, mut inertia): (Option<ResMut<crate::blocking::ActorBlocks>>, Res<NoClip>, ResMut<crate::inertia::MovementInertia>),
     (mut falls, mut fell, mut lunge): (Option<ResMut<crate::falls::Falls>>, MessageWriter<crate::falls::Fell>, ResMut<Lunge>),
     (tweaks, mut control): (Option<Res<crate::tweaks::TweakSettings>>, Option<ResMut<PlayerControl>>),
+    (cameras, script): (NpcSweepCameras, Option<Res<crate::script::ScriptState>>),
 ) {
     if *state.get() != PlayState::Playing {
+        if !phys.npc_sweeps.pending.is_empty() {
+            phys.npc_sweeps.clear();
+        }
         // No time reaches the stepper while not playing, so nothing steps; its remainder is
         // kept, and with it the share of a step everything is drawn at (`draw_alpha`), so
         // nothing drawn between steps shifts when a menu opens or closes. (Zeroed, it drew
@@ -1588,6 +1596,9 @@ fn step(
         // menu, and a frame later back where it was.)
         return;
     }
+    let npc_view = script.as_ref().and_then(|state| state.rt.as_ref())
+        .and_then(|rt| NpcSweepView::from_cameras(&cameras, &rt.game));
+    let npc_view = npc_view.as_ref();
     // Measuring: the frame's time, always, for the physics rate's guard (`PhysRate`); with
     // `--log-frame-times` each step's time and the counts too, into `PhysLoad`.
     let mut meter = crate::phys_load::Meter::start(load.as_deref_mut(), rate.as_deref_mut());
@@ -1607,7 +1618,8 @@ fn step(
         for _ in 0..n {
             let _tick = info_span!("phys::tick").entered();
             let began = meter.now();
-            let listed = step_npcs_alone(&mut p.world, &mut p.npcs, &p.actor_block_radii, body, blocks.as_deref_mut(), falls.as_deref_mut(), &mut fell);
+            let listed = step_npcs_alone(&mut p.world, &mut p.npcs, &p.actor_block_radii, body, blocks.as_deref_mut(), falls.as_deref_mut(), &mut fell,
+                (npc_view, &mut p.npc_sweeps));
             p.world.step();
             meter.tick(began, p.npcs.len(), listed);
         }
@@ -1649,7 +1661,8 @@ fn step(
             // Not falling: no fall, landing or fall damage while it flies.
             c.grounded = true;
             c.ground_gap = Some(0.0);
-            let listed = step_npcs_alone(&mut p.world, &mut p.npcs, &p.actor_block_radii, None, blocks.as_deref_mut(), falls.as_deref_mut(), &mut fell);
+            let listed = step_npcs_alone(&mut p.world, &mut p.npcs, &p.actor_block_radii, None, blocks.as_deref_mut(), falls.as_deref_mut(), &mut fell,
+                (npc_view, &mut p.npc_sweeps));
             p.world.step();
             meter.tick(began, p.npcs.len(), listed);
         }
@@ -1798,7 +1811,7 @@ fn step(
         let blocks_span = info_span!("phys::blocks").entered();
         let mut listed = None;
         let mut go = [vx, vy];
-        let mut walking: Vec<[f32; 2]> = p.npcs.values().map(|b| b.velocity).collect();
+        let mut walking = p.npc_sweeps.steps(&mut p.npcs, npc_view, blocks.as_deref(), dt);
         let mut pushed = [0.0f32; 2];
         c.passes_characters = blocks.is_some();
         for n in p.npcs.values_mut() {
@@ -1816,18 +1829,7 @@ fn step(
             // First the walking actors: what they push is their owner's to move, but for
             // the player, which their pushes move in this step.
             let mut pushes: Vec<Push> = Vec::new();
-            let mut stopped = false;
-            for (v, n) in walking.iter_mut().zip(p.npcs.values()) {
-                let asked = *v;
-                let radius = crate::blocking::walking_radius(n.ch.params.radius, p.actor_block_radii.get(&n.ch.id).copied());
-                *v = if b.carried.contains(&n.ch.id) {
-                    crate::blocking::clip_pushing_nobody(n.ch.id, asked, n.ch.feet, radius, n.ch.params.height, dt, &mut all)
-                } else {
-                    clip(n.ch.id, asked, n.ch.feet, radius, n.ch.params.height, dt, &mut all, &mut pushes)
-                };
-                stopped |= *v != asked;
-            }
-            b.steps_actor_blocked += u64::from(stopped);
+            clip_npc_steps(&mut walking, &p.npcs, &p.actor_block_radii, b, &mut all, &mut pushes);
             for push in pushes.iter().filter(|p| p.actor == PLAYER) {
                 pushed = [pushed[0] + push.by[0], pushed[1] + push.by[1]];
             }
@@ -1898,7 +1900,7 @@ fn step(
             }
         }
         drop(move_span);
-        move_npcs(&mut p.world, &mut p.npcs, walking, falls.as_deref_mut(), &mut fell, dt);
+        move_npcs(&mut p.world, &mut p.npcs, walking, falls.as_deref_mut(), &mut fell);
         {
             let _span = info_span!("phys::world_step").entered();
             p.world.step();
@@ -1930,43 +1932,226 @@ fn step(
     }
 }
 
-/// The actors another system walks, by the velocity it gave each: their moves planned at
-/// once on the compute pool (`PhysWorld::plan_move`, which only reads the world), then put
-/// into the world in turn, as each would have been alone.
+type NpcSweepCameras<'w, 's> = Query<'w, 's, (
+    &'static Camera, &'static GlobalTransform, Option<&'static Frustum>,
+    Option<&'static RenderLayers>, Has<crate::PlayerCamera>,
+), With<Camera3d>>;
+
+struct NpcSweepView<'a, 'g> {
+    eye: Vec3,
+    frusta: Vec<&'a Frustum>,
+    game: &'a fnv_game::Game<'g>,
+}
+
+impl<'a, 'g> NpcSweepView<'a, 'g> {
+    fn from_cameras(cameras: &'a NpcSweepCameras, game: &'a fnv_game::Game<'g>) -> Option<Self> {
+        let world_layer = RenderLayers::layer(0);
+        let mut eye = None;
+        let mut frusta = Vec::new();
+        for (camera, transform, frustum, layers, player_camera) in cameras {
+            if !camera.is_active {
+                continue;
+            }
+            if player_camera {
+                eye = Some(transform.translation());
+            }
+            if layers.is_none_or(|layers| layers.intersects(&world_layer)) {
+                // If an active world camera has no usable frustum yet, keep every sweep.
+                frusta.push(frustum?);
+            }
+        }
+        Some(Self { eye: eye?, frusta, game })
+    }
+
+    fn can_defer(&self, id: u32, npc: &crate::phys::NpcBody) -> bool {
+        let actor = &npc.ch;
+        if npc.jump || !actor.grounded || actor.swimming {
+            return false;
+        }
+        let feet = space::to_bevy(actor.feet);
+        // [design] Keep near NPCs at the full rate, even behind the player.
+        if feet.distance_squared(self.eye) <= 3500.0f32.powi(2) {
+            return false;
+        }
+        let id = FormId(id);
+        // Awareness includes Alert and Lost. A scripted alert, conversation, or walk-up
+        // greeting can still be active while the actor's awareness is Normal.
+        if self.game.awareness.state(id).in_combat()
+            || self.game.extra.get(&id).is_some_and(|extra| extra.alerted)
+            || self.game.walk_up_pending(id).is_some()
+            || self.game.in_actor_conversation(id)
+            || self.game.is_greeting_player(id)
+        {
+            return false;
+        }
+        // [design] Include room for held objects and animated limbs in every world view.
+        let sphere = Sphere {
+            center: (feet + Vec3::Y * (actor.params.height * 0.5)).into(),
+            radius: actor.params.height.max(actor.params.radius) + 256.0,
+        };
+        self.frusta.iter().all(|frustum| !frustum.intersects_sphere(&sphere, true))
+    }
+}
+
+// NPC sweep cadence (also exercised against real PhysWorld by the local benchmark).
+// [design] A scheduled batch uses at most 50 ms (three normal 60 Hz ticks).
+const NPC_SWEEP_SECONDS: f32 = 0.050;
+const NPC_SWEEP_EPSILON: f32 = 1e-7;
+
+#[derive(Default)]
+pub(crate) struct NpcSweepCadence {
+    pending: std::collections::HashMap<u32, PendingNpcSweep>,
+}
+
+struct PendingNpcSweep {
+    feet: [f32; 3],
+    seconds: f32,
+    motion: Vec2,
+}
+
+#[derive(Clone, Copy)]
+struct NpcSweepStep {
+    velocity: [f32; 2],
+    seconds: f32,
+    // Split when a rate change would overrun the cap, or when a new jump must
+    // start at the current tick rather than at the beginning of the batch.
+    split_after: Option<f32>,
+}
+
+impl NpcSweepCadence {
+    pub(crate) fn clear(&mut self) {
+        self.pending.clear();
+    }
+
+    pub(crate) fn forget(&mut self, id: u32) {
+        self.pending.remove(&id);
+    }
+
+    fn due(
+        &mut self, id: u32, feet: [f32; 3], velocity: [f32; 2], dt: f32, defer: bool, jump: bool,
+    ) -> Option<NpcSweepStep> {
+        let pending = self.pending.remove(&id).filter(|p| p.feet == feet);
+        // Idle characters still use the controller's ordinary held/support checks.
+        let defer = defer && velocity != [0.0; 2] && dt < NPC_SWEEP_SECONDS;
+        if !defer && pending.is_none() {
+            return Some(NpcSweepStep { velocity, seconds: dt, split_after: None });
+        }
+        let mut step = pending.unwrap_or(PendingNpcSweep { feet, seconds: 0.0, motion: Vec2::ZERO });
+        let before = step.seconds;
+        step.seconds += dt;
+        step.motion += Vec2::from_array(velocity) * dt;
+        if defer && step.seconds < NPC_SWEEP_SECONDS - NPC_SWEEP_EPSILON
+            && step.seconds + dt <= NPC_SWEEP_SECONDS + NPC_SWEEP_EPSILON
+        {
+            self.pending.insert(id, step);
+            return None;
+        }
+        // [design] Promoting (including coming to rest) spends all pending motion now.
+        Some(NpcSweepStep {
+            velocity: (step.motion / step.seconds).to_array(),
+            seconds: step.seconds,
+            split_after: (before > 0.0 && (jump || step.seconds > NPC_SWEEP_SECONDS + NPC_SWEEP_EPSILON)).then_some(before),
+        })
+    }
+}
+
+impl NpcSweepCadence {
+    fn steps(
+        &mut self,
+        npcs: &mut std::collections::BTreeMap<u32, crate::phys::NpcBody>,
+        view: Option<&NpcSweepView<'_, '_>>,
+        blocks: Option<&crate::blocking::ActorBlocks>,
+        dt: f32,
+    ) -> Vec<Option<NpcSweepStep>> {
+        self.pending.retain(|id, _| npcs.contains_key(id));
+        npcs.iter_mut().map(|(&id, npc)| {
+            // Interpolation and actor blocks still see the last actual pose on skipped ticks.
+            npc.prev_feet = npc.ch.feet;
+            let defer = npc.velocity != [0.0; 2]
+                && view.is_some_and(|view| view.can_defer(id, npc))
+                && blocks.is_none_or(|b| !b.attacking.contains(&id) && !b.carried.contains(&id));
+            self.due(id, npc.ch.feet, npc.velocity, dt, defer, npc.jump)
+        }).collect()
+    }
+}
+
+/// Clip the whole scheduled displacement against actor blocks before the world
+/// sweep. With ActorBlocks enabled, the controller itself passes other characters.
+fn clip_npc_steps(
+    walking: &mut [Option<NpcSweepStep>],
+    npcs: &std::collections::BTreeMap<u32, crate::phys::NpcBody>,
+    radii: &std::collections::HashMap<u32, f32>,
+    blocks: &mut crate::blocking::ActorBlocks,
+    all: &mut [crate::blocking::Block],
+    pushes: &mut Vec<crate::blocking::Push>,
+) {
+    use crate::blocking::{clip, clip_pushing_nobody, walking_radius};
+    let mut stopped = false;
+    for (step, npc) in walking.iter_mut().zip(npcs.values()) {
+        let Some(step) = step else { continue };
+        let ch = &npc.ch;
+        let asked = step.velocity;
+        let radius = walking_radius(ch.params.radius, radii.get(&ch.id).copied());
+        step.velocity = if blocks.carried.contains(&ch.id) {
+            clip_pushing_nobody(ch.id, asked, ch.feet, radius, ch.params.height, step.seconds, all)
+        } else {
+            clip(ch.id, asked, ch.feet, radius, ch.params.height, step.seconds, all, pushes)
+        };
+        stopped |= step.velocity != asked;
+    }
+    blocks.steps_actor_blocked += u64::from(stopped);
+}
+
+/// Plan due actors' moves on the compute pool, then apply their pushes in order.
 fn move_npcs(
     world: &mut fnv_phys::PhysWorld,
     npcs: &mut std::collections::BTreeMap<u32, crate::phys::NpcBody>,
-    walking: Vec<[f32; 2]>,
+    walking: Vec<Option<NpcSweepStep>>,
     mut falls: Option<&mut crate::falls::Falls>,
     fell: &mut MessageWriter<crate::falls::Fell>,
-    dt: f32,
 ) {
     let plan_span = info_span!("phys::npc_plan").entered();
+    let mut moving: Vec<_> = npcs.iter_mut().zip(walking)
+        .filter_map(|((&id, npc), step)| step.map(|step| (id, npc, step))).collect();
+    if moving.is_empty() {
+        return;
+    }
     world.update_queries_for(fnv_phys::QueryConsumer::Npc);
     let reader = &*world;
-    let mut moving: Vec<(u32, &mut crate::phys::NpcBody, [f32; 2])> = npcs.iter_mut().zip(walking).map(|((&id, b), v)| (id, b, v)).collect();
-    let plan = |b: &mut crate::phys::NpcBody, v: [f32; 2]| {
-        b.prev_feet = b.ch.feet;
-        let was_footing = crate::phys::step_lift::footing(&b.ch);
-        let (s, push) = reader.plan_move(&mut b.ch, CharacterInput { velocity: v, jump: std::mem::take(&mut b.jump), ..Default::default() });
-        (was_footing, s, push)
+    let plan = |b: &mut crate::phys::NpcBody, step: NpcSweepStep| {
+        let jump = std::mem::take(&mut b.jump);
+        let mut part = |seconds, jump| {
+            let from = b.ch.feet;
+            let was_footing = crate::phys::step_lift::footing(&b.ch);
+            let input = CharacterInput { velocity: step.velocity, jump, ..Default::default() };
+            let (s, push) = reader.plan_move_for_dt(&mut b.ch, input, seconds);
+            let f = s.feet;
+            b.lift.step(f[2] - from[2], (f[0] - from[0]).hypot(f[1] - from[1]), was_footing && crate::phys::step_lift::footing(&b.ch), seconds);
+            (from[2], s, push)
+        };
+        let first = step.split_after.map(|seconds| part(seconds, false));
+        let last = part(step.seconds - step.split_after.unwrap_or(0.0), jump);
+        (first, last)
     };
     let plans: Vec<_> = if moving.len() < PARALLEL_MOVES {
-        moving.iter_mut().map(|(_, b, v)| plan(b, *v)).collect()
+        moving.iter_mut().map(|(_, b, step)| plan(b, *step)).collect()
     } else {
-        moving.par_chunk_map_mut(ComputeTaskPool::get(), MOVE_CHUNK, |_, chunk| chunk.iter_mut().map(|(_, b, v)| plan(b, *v)).collect::<Vec<_>>()).into_iter().flatten().collect()
+        moving.par_chunk_map_mut(ComputeTaskPool::get(), MOVE_CHUNK, |_, chunk| {
+            chunk.iter_mut().map(|(_, b, step)| plan(b, *step)).collect::<Vec<_>>()
+        }).into_iter().flatten().collect()
     };
     drop(plan_span);
     let _apply = info_span!("phys::npc_apply").entered();
-    for ((id, b, _), (was_footing, s, push)) in moving.into_iter().zip(plans) {
-        world.apply_move(&b.ch, push);
-        let (f, from) = (b.ch.feet, b.prev_feet);
-        b.lift.step(f[2] - from[2], (f[0] - from[0]).hypot(f[1] - from[1]), was_footing && crate::phys::step_lift::footing(&b.ch), dt);
-        if let Some(height) = falls.as_deref_mut().and_then(|f| f.step(id, b.prev_feet[2], &s)) {
-            fell.write(crate::falls::Fell { actor: FormId(id), height, feet: s.feet });
+    for ((id, b, _), (first, last)) in moving.into_iter().zip(plans) {
+        for (from_z, s, push) in first.into_iter().chain(std::iter::once(last)) {
+            world.apply_move(&b.ch, push);
+            if let Some(height) = falls.as_deref_mut().and_then(|f| f.step(id, from_z, &s)) {
+                fell.write(crate::falls::Fell { actor: FormId(id), height, feet: s.feet });
+            }
         }
     }
 }
+
 
 /// One step of the actors another system walks while the player's character is not
 /// moved by [`step`]'s own rule: held by furniture, or flying with ToggleCollision. Without
@@ -1985,11 +2170,13 @@ fn step_npcs_alone(
     blocks: Option<&mut crate::blocking::ActorBlocks>,
     falls: Option<&mut crate::falls::Falls>,
     fell: &mut MessageWriter<crate::falls::Fell>,
+    cadence: (Option<&NpcSweepView<'_, '_>>, &mut NpcSweepCadence),
 ) -> Option<usize> {
-    use crate::blocking::{clip, Block, Push, PLAYER};
+    use crate::blocking::{Block, Push, PLAYER};
     let dt = world.params.dt;
     let mut listed = None;
-    let mut walking: Vec<[f32; 2]> = npcs.values().map(|b| b.velocity).collect();
+    let (view, cadence) = cadence;
+    let mut walking = cadence.steps(npcs, view, blocks.as_deref(), dt);
     for n in npcs.values_mut() {
         n.ch.passes_characters = blocks.is_some();
     }
@@ -2002,27 +2189,20 @@ fn step_npcs_alone(
         }
         listed = Some(all.len());
         let mut pushes: Vec<Push> = Vec::new();
-        let mut stopped = false;
-        for (v, n) in walking.iter_mut().zip(npcs.values()) {
-            let asked = *v;
-            let radius = crate::blocking::walking_radius(n.ch.params.radius, actor_block_radii.get(&n.ch.id).copied());
-            *v = if b.carried.contains(&n.ch.id) {
-                crate::blocking::clip_pushing_nobody(n.ch.id, asked, n.ch.feet, radius, n.ch.params.height, dt, &mut all)
-            } else {
-                clip(n.ch.id, asked, n.ch.feet, radius, n.ch.params.height, dt, &mut all, &mut pushes)
-            };
-            stopped |= *v != asked;
-        }
-        b.steps_actor_blocked += u64::from(stopped);
+        clip_npc_steps(&mut walking, npcs, actor_block_radii, b, &mut all, &mut pushes);
         pushes.retain(|p| p.actor != PLAYER);
         b.steps_pushing[1] += u64::from(!pushes.is_empty());
         b.pushes.extend(pushes);
         all.truncate(placed);
         b.list = all;
     }
-    move_npcs(world, npcs, walking, falls, fell, dt);
+    move_npcs(world, npcs, walking, falls, fell);
     listed
 }
+
+#[cfg(test)]
+#[path = "player_npc_sweep_tests.rs"]
+mod npc_sweep_tests;
 
 /// Feet, cell, heading and pitch last written to the simulation.
 type SimPose = ([f32; 3], Option<u32>, f32, f32);
@@ -2246,13 +2426,18 @@ mod tests {
                 .add_message::<crate::falls::Fell>()
                 .add_systems(Update, step);
             let dt = app.world().resource::<PhysState>().world.params.dt;
-            app.world_mut().resource_mut::<PhysState>().stepper.accumulated = f64::from(dt) * 0.4;
+            {
+                let mut p = app.world_mut().resource_mut::<PhysState>();
+                p.stepper.accumulated = f64::from(dt) * 0.4;
+                assert!(p.npc_sweeps.due(7, [4000.0, 0.0, 0.0], [60.0, 0.0], dt, true, false).is_none());
+            }
             let before = app.world().resource::<PhysState>().draw_alpha();
             for _ in 0..3 {
                 app.update();
             }
             let p = app.world().resource::<PhysState>();
             assert_eq!(p.draw_alpha(), before, "{state:?}");
+            assert!(p.npc_sweeps.pending.is_empty(), "{state:?}");
             assert!((before - 0.4).abs() < 1e-5);
         }
     }

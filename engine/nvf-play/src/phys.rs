@@ -82,8 +82,9 @@ pub struct PhysState {
     /// The player's character, once placed.
     pub player: Option<Character>,
     /// Characters of actors another system walks (`nvforever`'s residents), by
-    /// reference: each is moved by its velocity at every fixed step, with the player.
+    /// reference, moved by their requested velocity with the player.
     pub npcs: BTreeMap<u32, NpcBody>,
+    pub(crate) npc_sweeps: crate::player::NpcSweepCadence,
     /// The worldspace whose exterior cells and persistent references load outdoors
     /// (FormID; set with [`PhysState::set_world`]).
     pub worldspace: u32,
@@ -236,6 +237,7 @@ impl Default for PhysState {
             stepper: Stepper::default(),
             player: None,
             npcs: BTreeMap::new(),
+            npc_sweeps: Default::default(),
             worldspace: 0,
             space: Space::Exterior,
             cells: BTreeMap::new(),
@@ -1896,6 +1898,7 @@ impl PhysState {
     /// sliding there. False when it has no character.
     pub fn place_npc(&mut self, id: u32, feet: [f32; 3]) -> bool {
         let Some(mut b) = self.npcs.remove(&id) else { return false };
+        self.npc_sweeps.forget(id);
         self.world.place_character(&mut b.ch, feet);
         b.prev_feet = feet;
         b.velocity = [0.0, 0.0];
@@ -1907,6 +1910,7 @@ impl PhysState {
     }
 
     pub fn remove_npc(&mut self, id: u32) {
+        self.npc_sweeps.forget(id);
         if let Some(b) = self.npcs.remove(&id) {
             self.left.insert(id, (b.ch.feet, b.sink));
             self.world.remove_character(b.ch);
@@ -1996,6 +2000,7 @@ impl PhysState {
     }
 
     pub fn reset(&mut self, space: Space) {
+        self.npc_sweeps.clear();
         for id in self.npcs.keys().copied().collect::<Vec<_>>() {
             self.remove_npc(id);
         }
