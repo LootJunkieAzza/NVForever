@@ -1,7 +1,7 @@
-//! The interaction wheel: two slices (Duel on the left, Trade on the right), picked as
-//! the weapon wheel's are (`crate::weapon_wheel`): the pointer's movement since it opened
-//! (as the weapon wheel moves its own pointer), past [`crate::weapon_wheel::DEAD_ZONE`]; 1
-//! and 2 pick by key.
+//! The interaction wheel: three slices (Duel at the top, Trade lower right, Play Caravan
+//! lower left), picked as the weapon wheel's are (`crate::weapon_wheel`): the pointer's
+//! movement since it opened (as the weapon wheel moves its own pointer), past
+//! [`crate::weapon_wheel::DEAD_ZONE`]; 1 to 3 pick by key.
 //! A slice with a reason it cannot be chosen shows the reason and does nothing.
 
 use super::wire::Kind;
@@ -11,8 +11,8 @@ use bevy::math::Vec2;
 pub const SLICES: usize = Kind::ALL.len();
 /// Each slice's span, degrees.
 pub const SPAN: f32 = 360.0 / SLICES as f32;
-/// The first slice's middle, degrees clockwise from straight up: the left [design].
-const FIRST: f32 = 270.0;
+/// The first slice's middle, degrees clockwise from straight up: the top [design].
+const FIRST: f32 = 0.0;
 
 /// A slice's middle, degrees clockwise from straight up.
 pub fn angle_of(i: usize) -> f32 {
@@ -104,9 +104,12 @@ mod tests {
             assert_eq!(slice_at(point(angle_of(i) + SPAN / 2.0 - 5.0, 100.0)), i);
             assert_eq!(slice_at(point(angle_of(i) - SPAN / 2.0 + 5.0, 100.0)), i);
         }
-        assert_eq!(Kind::ALL[0], Kind::Duel);
-        assert_eq!(slice_at(Vec2::new(-50.0, 0.0)), 0, "the left is Duel");
-        assert_eq!(slice_at(Vec2::new(50.0, 0.0)), 1, "the right is Trade");
+        assert_eq!(Kind::ALL, [Kind::Duel, Kind::Trade, Kind::Caravan]);
+        assert_eq!(SLICES, 3);
+        assert_eq!(slice_at(Vec2::new(0.0, -50.0)), 0, "the top is Duel");
+        assert_eq!(slice_at(Vec2::new(50.0, 40.0)), 1, "the lower right is Trade");
+        assert_eq!(slice_at(Vec2::new(-50.0, 40.0)), 2, "the lower left is Play Caravan");
+        assert_eq!(SPAN, 120.0);
     }
 
     #[test]
@@ -119,7 +122,21 @@ mod tests {
         w.refusals[0] = Some("Not enough room to duel here".into());
         assert_eq!(w.step(Vec2::ZERO, None, Some(0), false, false), Step::Refused("Not enough room to duel here".into()));
         assert_eq!(w.step(Vec2::ZERO, None, Some(1), false, false), Step::Chose(Kind::Trade));
-        assert_eq!(w.step(Vec2::ZERO, None, Some(2), false, false), Step::Nothing, "no third slice");
+        assert_eq!(w.step(Vec2::ZERO, None, Some(2), false, false), Step::Chose(Kind::Caravan), "the third key");
+        let mut fresh = Wheel::new(1, "B".into());
+        assert_eq!(fresh.step(Vec2::ZERO, None, Some(3), false, false), Step::Nothing, "no fourth slice");
         assert_eq!(w.step(Vec2::ZERO, None, None, false, true), Step::Cancelled);
+    }
+
+    #[test]
+    fn a_greyed_caravan_slice_says_why_and_stays_on_the_wheel() {
+        let mut w = Wheel::new(1, "B".into());
+        w.refusals[2] = Some("Needs 30 Caravan cards".into());
+        assert_eq!(w.step(point(angle_of(2), 150.0), None, None, false, false), Step::Moved);
+        assert_eq!(w.picked, 2, "it can still be pointed at");
+        assert_eq!(w.step(Vec2::ZERO, None, None, true, false), Step::Refused("Needs 30 Caravan cards".into()));
+        assert_eq!(w.step(Vec2::ZERO, None, Some(2), false, false), Step::Refused("Needs 30 Caravan cards".into()));
+        assert_eq!(w.step(Vec2::ZERO, None, Some(0), false, false), Step::Chose(Kind::Duel), "the others are not greyed with it");
+        assert_eq!(w.step(Vec2::ZERO, None, Some(1), false, false), Step::Chose(Kind::Trade));
     }
 }

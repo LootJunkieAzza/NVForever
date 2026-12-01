@@ -57,6 +57,7 @@ fn icon_of(kind: Kind) -> &'static str {
     match kind {
         Kind::Duel => r"Interface\Icons\PipboyImages\Perks\perk_cowboy.dds",
         Kind::Trade => r"Interface\Icons\PipboyImages\Perks\perk_scrounger.dds",
+        Kind::Caravan => r"Interface\Icons\PipboyImages\Items\item_caravan_deck.dds",
     }
 }
 

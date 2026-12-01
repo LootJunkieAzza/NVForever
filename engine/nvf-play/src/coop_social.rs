@@ -1,6 +1,6 @@
 //! The co-op interaction wheel [design]: looking at another player shows an Interact
 //! prompt, as Talk shows on an NPC; E opens a wheel styled as the weapon wheel's with
-//! **Duel** and **Trade**. Choosing one asks the other player with a Y/N prompt that
+//! **Duel**, **Trade** and **Play Caravan**. Choosing one asks the other player with a Y/N prompt that
 //! names the sender ([`invite`]).
 //!
 //! - **Duel** ([`duel`]): pistols only, and only with room (outdoors, an open line through
@@ -15,6 +15,12 @@
 //! - **Trade** ([`trade`]): browse the other's inventory and ask for items; the owner
 //!   prices each item asked for (a price for one); the asker buys for caps. On the barter
 //!   menu's own screen, keys and mouse ([`barter`]).
+//!
+//! - **Play Caravan**: the Caravan menu against the other player, both games opened at the
+//!   bet (`crate::caravan`, the stake in `crate::stake`). The slice is greyed on the wheel
+//!   while the player owns too few cards. This module carries the menu's messages
+//!   ([`caravan_bridge`], `crate::caravan::PvpWire`): the stake, each deck, every move,
+//!   and the end of the session (leaving, a lost link).
 //!
 //! The messages ride the players' actions ([`wire`], `crate::coop_tables`); nvforever
 //! `coop.rs` fills [`SocialMates`] with where the others are each frame. The loser's own
@@ -35,7 +41,7 @@
 //! draw lasts; `turnback` turns the back to the nearest other player over
 //! [`AID_TURNBACK_SECONDS`], only while a duel is getting into position with the two far
 //! enough apart (a duel's stance, for recorded demos: give it again and again);
-//! `pick=duel|trade` points the open wheel at a slice.
+//! `pick=duel|trade|caravan` points the open wheel at a slice.
 
 pub mod barter;
 pub mod draw;
@@ -59,6 +65,7 @@ use fnv_sim::FormId;
 use invite::{Invites, Settled};
 use rand_core::{RngCore, SeedableRng};
 use trade::{Sale, Trade};
+use fnv_game::caravan as rules;
 use wheel::Wheel;
 use wire::{Kind, Msg};
 
@@ -75,6 +82,9 @@ const TRADE_LINGER: f32 = 6.0;
 /// A guest that has lost the host this long is taken as the one who disconnected: its duel
 /// is called off [design: long enough to ride out a short drop].
 const DROPPED_SECONDS: f32 = 10.0;
+/// Real seconds an accepted game of Caravan waits for the player to be free to open it
+/// (not in a menu or paused) before it is called off [design].
+const CARAVAN_OPEN_SECONDS: f32 = 15.0;
 /// The orange sweep: how long it crosses and how long its grade fades (real seconds).
 pub const SWEEP_SECONDS: f32 = crate::vats_mode::ENTER_SWIPE;
 pub const SWEEP_FADE: f32 = 0.9;
@@ -104,12 +114,33 @@ pub struct TradeUi {
 }
 
 /// The interaction wheel's state: invitations, the wheel, the session going on.
+/// A game of Caravan with another player: the session the menu plays ([`caravan_bridge`]).
+#[derive(Debug)]
+pub struct CaravanLink {
+    pub with: u8,
+    pub nonce: u16,
+    /// This player invited: it deals and proposes the stake.
+    pub inviter: bool,
+    /// The menu was asked to open (at, real seconds).
+    opened: Option<f32>,
+    /// The other's deck as its pages come.
+    deck_in: wire::DeckPages,
+    /// The other player's leaving or this player's lost link was passed to the menu.
+    gone: bool,
+}
+
+/// The seed both games of a session deal Caravan from: the session's nonce, spread.
+pub fn caravan_seed(nonce: u16) -> u64 {
+    (nonce as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xC0A7_CA2A
+}
+
 #[derive(Resource, Default, Debug)]
 pub struct Social {
     pub invites: Invites,
     pub wheel: Option<Wheel>,
     pub duel: Option<Duel>,
     pub trade: Option<TradeUi>,
+    pub caravan: Option<CaravanLink>,
     /// A line shown under the crosshair, until (real seconds).
     pub banner: Option<(String, f32)>,
     /// When the duel's sweep began (real seconds).
@@ -145,6 +176,7 @@ struct Stats {
     accepted: u32,
     duels: u32,
     trades: u32,
+    caravans: u32,
     sold: u32,
     bought: u32,
 }
@@ -173,7 +205,7 @@ impl Social {
 
     /// Busy with another player: invitations are declined by themselves.
     pub fn busy(&self) -> bool {
-        self.duel.is_some() || self.trade.is_some()
+        self.duel.is_some() || self.trade.is_some() || self.caravan.is_some()
     }
 
     /// The image-space look of the duel's signal, as VATS mode's ([`crate::vats_mode::VatsMode::look`]).
@@ -270,7 +302,7 @@ impl Plugin for CoopSocialPlugin {
             .add_systems(Update, input.in_set(PlaySet::Input).after(crate::weapon_wheel::WheelRead).after(crate::flashlight::menu_key).before(crate::control::read_controls))
             .add_systems(Update, hold.after(crate::control::enforce_locks).after(PlaySet::Input).before(PlaySet::Physics))
             .add_systems(Update, target.in_set(PlaySet::Activation).after(crate::activate::find_target).before(crate::activate::activate))
-            .add_systems(Update, (talk, duel_step, trade_step).chain().in_set(PlaySet::Ui))
+            .add_systems(Update, (talk, duel_step, trade_step, caravan_bridge).chain().in_set(PlaySet::Ui))
             .add_systems(Update, trade_screen.in_set(PlaySet::Ui).after(crate::menu::MenuSystems).after(trade_step))
             .add_systems(Last, report);
         draw::build(app);
@@ -289,7 +321,7 @@ fn input(
     windows: Query<&Window, With<PrimaryWindow>>,
     mut social: ResMut<Social>,
     mut control: ResMut<crate::control::PlayerControl>,
-    (mut tables, mates, mut menu_key): (ResMut<Tables>, Res<SocialMates>, Option<ResMut<crate::flashlight::MenuKeyHold>>),
+    (mut tables, mates, mut menu_key, script): (ResMut<Tables>, Res<SocialMates>, Option<ResMut<crate::flashlight::MenuKeyHold>>, Option<Res<crate::script::ScriptState>>),
 ) {
     let now = real.elapsed_secs();
     let s = &mut *social;
@@ -298,8 +330,14 @@ fn input(
     let keys = &input.keys;
     // The invitation on screen.
     if playing && s.wheel.is_none() && s.invites.shown().is_some() {
-        if let Some(yes) = answer(&input) {
+        if let Some(mut yes) = answer(&input) {
             let shown = *s.invites.shown().unwrap();
+            // A game of Caravan needs a deck: with too few cards the invitation is declined.
+            let owned = caravan_cards(script.as_deref());
+            if yes && shown.kind == Kind::Caravan && owned < rules::MIN_DECK {
+                s.say(crate::caravan::refusal_line(owned), now);
+                yes = false;
+            }
             info!("co-op social: {} the invitation of player {} ({})", if yes { "accepted" } else { "declined" }, shown.with + 1, shown.kind.label());
             if let Some(Settled::Accepted { with, kind, nonce, inviter }) = s.invites.answer(yes, &mut out) {
                 start(s, with, kind, nonce, inviter, &mates, now, &mut out);
@@ -424,7 +462,8 @@ fn aid_steps(v: &str) -> Result<Vec<(f32, AidStep)>, String> {
                 "turnback" => AidStep::TurnBack,
                 "pick=duel" => AidStep::Pick(Kind::Duel),
                 "pick=trade" => AidStep::Pick(Kind::Trade),
-                _ => return Err(format!("{rest:?}: expected face, drawface, drawshoot, turnback or pick=duel|trade")),
+                "pick=caravan" => AidStep::Pick(Kind::Caravan),
+                _ => return Err(format!("{rest:?}: expected face, drawface, drawshoot, turnback or pick=duel|trade|caravan")),
             };
             Ok((t, step))
         })
@@ -533,6 +572,17 @@ fn social_aid_trigger(time: crate::pause::AidTime, mut shoot: ResMut<AidShoot>, 
     control.trigger = control.weapon_out && now >= since && (now - since).rem_euclid(AID_SHOT_EVERY) < AID_SHOT_SECONDS;
 }
 
+/// How many Caravan cards the player owns (0 when the scripts are not running).
+fn caravan_cards(script: Option<&crate::script::ScriptState>) -> usize {
+    script.and_then(|s| s.rt.as_ref()).map_or(0, |rt| rules::owned(&rt.game).len())
+}
+
+/// Why the Play Caravan slice is greyed: too few cards to make a deck (short, for the
+/// wheel's two lines).
+pub fn caravan_refusal(owned: usize) -> Option<String> {
+    (owned < rules::MIN_DECK).then(|| trf("Needs {n} Caravan cards", &[("n", &rules::MIN_DECK)]))
+}
+
 fn dist2(a: [f32; 3], b: [f32; 3]) -> f32 {
     (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)
 }
@@ -571,6 +621,10 @@ fn start(s: &mut Social, with: u8, kind: Kind, nonce: u16, inviter: bool, mates:
             s.duel = Some(Duel::new(me, with, nonce, inviter, now));
             s.attacks = None;
         }
+        Kind::Caravan => {
+            s.stats.caravans += 1;
+            s.caravan = Some(CaravanLink { with, nonce, inviter, opened: None, deck_in: Default::default(), gone: false });
+        }
         Kind::Trade => {
             s.stats.trades += 1;
             let book = Trade::new(with, nonce);
@@ -582,7 +636,7 @@ fn start(s: &mut Social, with: u8, kind: Kind, nonce: u16, inviter: bool, mates:
 }
 
 /// The social state and combat `target` reads.
-type TargetState<'w> = (ResMut<'w, Social>, Option<Res<'w, crate::combat::Combat>>);
+type TargetState<'w> = (ResMut<'w, Social>, Option<Res<'w, crate::combat::Combat>>, Option<Res<'w, crate::script::ScriptState>>);
 
 /// The Interact prompt on another player in reach, and E on it opens the wheel.
 #[allow(clippy::too_many_arguments)]
@@ -594,7 +648,7 @@ fn target(
     control: Res<crate::control::PlayerControl>,
     mates: Res<SocialMates>,
     mut found: ResMut<crate::activate::Target>,
-    (mut social, combat): TargetState,
+    (mut social, combat, script): TargetState,
     vats: Option<Res<crate::vats_mode::VatsMode>>,
 ) {
     let Some(player) = player else { return };
@@ -665,6 +719,7 @@ fn target(
     });
     let pistol = pistol_in_hand(combat.as_deref());
     w.refusals[0] = duel::duel_refusal(room, pistol).map(str::to_string);
+    w.refusals[2] = caravan_refusal(caravan_cards(script.as_deref()));
     info!("co-op social: wheel open on {} (player {}); duel: room {room} (clear N..NW {:?}, indoors {}), pistol {pistol}", m.name, m.id + 1, clear_seen.map(|d| d.round() as i32), mates.interior);
     social.stats.wheels += 1;
     social.wheel = Some(w);
@@ -689,14 +744,17 @@ fn hold(social: Res<Social>, mut intent: ResMut<MoveIntent>, mut control: ResMut
 }
 
 /// The messages heard, the invitations' timeouts, the sessions of players gone.
-fn talk(real: Res<Time<Real>>, mut tables: ResMut<Tables>, mut social: ResMut<Social>, mates: Res<SocialMates>, sim: Res<SimState>) {
+fn talk(real: Res<Time<Real>>, mut tables: ResMut<Tables>, mut social: ResMut<Social>, mates: Res<SocialMates>, sim: Res<SimState>, mut wire: ResMut<crate::caravan::PvpWire>) {
     let now = real.elapsed_secs();
     let s = &mut *social;
     let mut out: Vec<(u8, Msg)> = Vec::new();
     let Some(me) = tables.me.filter(|_| tables.on) else {
         // Out of co-op: everything ends.
-        if s.duel.is_some() || s.trade.is_some() || s.wheel.is_some() || s.invites.out.is_some() || !s.invites.asked.is_empty() {
+        if s.duel.is_some() || s.trade.is_some() || s.caravan.is_some() || s.wheel.is_some() || s.invites.out.is_some() || !s.invites.asked.is_empty() {
             info!("co-op social: the session ended: everything with the others is off");
+            if s.caravan.as_ref().is_some_and(|c| !c.gone) {
+                wire.inbox.push(crate::caravan::PvpIn::Dropped);
+            }
             let stats = std::mem::take(&mut s.stats);
             *s = Social { stats, ..Default::default() };
         }
@@ -749,6 +807,14 @@ fn talk(real: Res<Time<Real>>, mut tables: ResMut<Tables>, mut social: ResMut<So
                 s.say(line, now);
                 close_trade(s, now);
             }
+            Msg::Quit { .. } if s.caravan.as_ref().is_some_and(|c| c.nonce == nonce && c.with == from) => wire.inbox.push(crate::caravan::PvpIn::Forfeit),
+            Msg::CaravanBet { funds, offer, agreed, .. } if s.caravan.as_ref().is_some_and(|c| c.nonce == nonce && c.with == from) => wire.inbox.push(crate::caravan::PvpIn::Bet { funds, offer, agreed }),
+            Msg::CaravanMove { mv, .. } if s.caravan.as_ref().is_some_and(|c| c.nonce == nonce && c.with == from) => wire.inbox.push(crate::caravan::PvpIn::Move(mv.flipped())),
+            Msg::CaravanDeck { page, pages, cards, .. } if s.caravan.as_ref().is_some_and(|c| c.nonce == nonce && c.with == from) => {
+                if let Some(deck) = s.caravan.as_mut().and_then(|c| c.deck_in.push(page, pages, cards)) {
+                    wire.inbox.push(crate::caravan::PvpIn::Deck(deck.into_iter().map(FormId).collect()));
+                }
+            }
             m if s.trade.as_ref().is_some_and(|t| t.book.nonce == nonce && t.book.with == from) => trade_heard(s, m, &sim, now, &mut out),
             _ => debug!("co-op social: a message of a session that is over: {m:?}"),
         }
@@ -786,6 +852,17 @@ fn talk(real: Res<Time<Real>>, mut tables: ResMut<Tables>, mut social: ResMut<So
         duel_outs(s, outs, &mates, now, &mut out);
         s.duel = None;
     }
+    // A game of Caravan: the menu is told, and the one who disconnects loses.
+    if let Some(c) = s.caravan.as_mut().filter(|c| !c.gone && (dropped || left(c.with))) {
+        c.gone = true;
+        if dropped {
+            info!("co-op social: caravan with player {}: this player's link was lost", c.with + 1);
+            wire.inbox.push(crate::caravan::PvpIn::Dropped);
+        } else {
+            info!("co-op social: caravan with player {}: they left", c.with + 1);
+            wire.inbox.push(crate::caravan::PvpIn::Forfeit);
+        }
+    }
     if s.trade.as_ref().is_some_and(|t| gone(t.book.with) && t.closing.is_none()) {
         close_trade(s, now);
     }
@@ -802,6 +879,63 @@ fn invitation_word(kind: Kind) -> &'static str {
     match kind {
         Kind::Duel => tr("your challenge"),
         Kind::Trade => tr("your offer to trade"),
+        Kind::Caravan => tr("your game of Caravan"),
+    }
+}
+
+/// The Caravan menu's messages to the other player, and the session's end: the menu is
+/// asked to open once the invitation is accepted; what it says goes out (the stake, a deck
+/// in pages, each move, leaving) and the session is over when the menu has closed.
+fn caravan_bridge(real: Res<Time<Real>>, mut social: ResMut<Social>, mut tables: ResMut<Tables>, mut wire: ResMut<crate::caravan::PvpWire>, mates: Res<SocialMates>) {
+    let now = real.elapsed_secs();
+    let s = &mut *social;
+    let Some(c) = s.caravan.as_mut() else {
+        wire.out.clear();
+        wire.open = None;
+        // An open menu still has to hear that the session is gone.
+        if wire.playing.is_none() {
+            wire.inbox.clear();
+        }
+        return;
+    };
+    let (with, nonce) = (c.with, c.nonce);
+    match c.opened {
+        None if wire.open.is_none() && wire.playing.is_none() => {
+            c.opened = Some(now);
+            let reference = mate(&mates, with).map_or(0, |m| m.reference);
+            wire.inbox.clear();
+            wire.open = Some(crate::caravan::PvpOpen { mate: with, name: name_of(&mates, with), reference: FormId(reference), leads: c.inviter, seed: caravan_seed(nonce) });
+            info!("co-op social: caravan with player {}: the menu is asked to open", with + 1);
+            return;
+        }
+        Some(at) if wire.open.is_some() && now - at >= CARAVAN_OPEN_SECONDS => {
+            info!("co-op social: caravan with player {}: this player could not open the menu in time; called off", with + 1);
+            wire.open = None;
+            wire.out.push(crate::caravan::PvpOut::Forfeit);
+        }
+        _ => {}
+    }
+    for o in std::mem::take(&mut wire.out) {
+        let msgs = match o {
+            crate::caravan::PvpOut::Deck(d) => wire::deck_pages(nonce, &d.into_iter().map(|f| f.0).collect::<Vec<_>>()),
+            crate::caravan::PvpOut::Move(m) => match wire::CaravanMove::of(m) {
+                Some(mv) => vec![Msg::CaravanMove { nonce, mv }],
+                None => {
+                    warn!("co-op social: a caravan move that does not fit the wire: {m:?}");
+                    Vec::new()
+                }
+            },
+            crate::caravan::PvpOut::Bet { funds, offer, agreed } => vec![Msg::CaravanBet { nonce, funds, offer, agreed }],
+            crate::caravan::PvpOut::Forfeit => vec![Msg::Quit { nonce }],
+        };
+        for m in msgs {
+            tables.send(with as u32, game::SOCIAL, m.encode());
+        }
+    }
+    // The menu closed (or never opened): the session is over.
+    if c.opened.is_some() && wire.open.is_none() && wire.playing.is_none() {
+        info!("co-op social: caravan with player {} is over", with + 1);
+        s.caravan = None;
     }
 }
 
@@ -1109,8 +1243,8 @@ fn report(mut exit: MessageReader<AppExit>, social: Res<Social>) {
         return;
     }
     info!(
-        "co-op social summary: {} wheels opened, {} invitations sent, {} accepted; {} duels, {} trades ({} sold, {} bought)",
-        s.wheels, s.invites, s.accepted, s.duels, s.trades, s.sold, s.bought
+        "co-op social summary: {} wheels opened, {} invitations sent, {} accepted; {} duels, {} trades ({} sold, {} bought), {} games of Caravan",
+        s.wheels, s.invites, s.accepted, s.duels, s.trades, s.sold, s.bought, s.caravans
     );
 }
 
@@ -1131,8 +1265,31 @@ mod tests {
     }
 
     #[test]
+    fn the_caravan_slice_is_greyed_below_the_minimum_deck() {
+        assert_eq!(caravan_refusal(0).as_deref(), Some("Needs 30 Caravan cards"));
+        assert!(caravan_refusal(rules::MIN_DECK - 1).is_some());
+        assert_eq!(caravan_refusal(rules::MIN_DECK), None);
+        assert!(caravan_refusal(0).unwrap().len() <= 32, "short enough for the wheel's two lines");
+    }
+
+    #[test]
+    fn both_games_deal_one_caravan() {
+        assert_eq!(caravan_seed(5), caravan_seed(5));
+        assert_ne!(caravan_seed(5), caravan_seed(6));
+    }
+
+    #[test]
+    fn a_game_of_caravan_makes_the_player_busy() {
+        let mut s = Social::default();
+        assert!(!s.busy());
+        s.caravan = Some(CaravanLink { with: 1, nonce: 1, inviter: true, opened: None, deck_in: Default::default(), gone: false });
+        assert!(s.busy(), "invitations are declined by themselves");
+    }
+
+    #[test]
     fn the_social_aid_reads_its_steps() {
         assert_eq!(aid_steps("3:face, 4.5:pick=trade, 6:drawface, 7:turnback, 8:drawshoot").unwrap(), vec![(3.0, AidStep::Face), (4.5, AidStep::Pick(Kind::Trade)), (6.0, AidStep::DrawFace), (7.0, AidStep::TurnBack), (8.0, AidStep::DrawShoot)]);
+        assert_eq!(aid_steps("4:pick=caravan").unwrap(), vec![(4.0, AidStep::Pick(Kind::Caravan))]);
         assert!(aid_steps("3:wave").is_err());
     }
 
