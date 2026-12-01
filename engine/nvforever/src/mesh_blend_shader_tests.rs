@@ -500,13 +500,13 @@ fn complete_nif_forward_and_prepass_compose_with_both_interfaces() {
     sources(&root, "nvf_assets", &root, &mut modules);
     // The detail's height blending functions (#2550) live in this crate.
     modules.push(("embedded://nvforever/terrain_weights.wesl".into(), include_str!("terrain_weights.wesl").into()));
-    // #2149/#2661: the blend's forward pass at the stored layout and at the 4 x 4 surface's.
+    // #2149/#2661: cover the stored, 2 x 2, and 4 x 4 layouts in the blended forward pass.
     use nvf_assets::nif_surface_blend::HeightLayout;
     for bindless in [false, true] { for blend in [false, true] { for prepass in [false, true] {
         let entry = if prepass { "embedded://nvf_assets/nif_prepass.wesl" } else { "embedded://nvf_assets/nif_material.wesl" };
         // SOFT_EDGES is a main-pass variant; the unlit diagnostics write its coverage.
         let soft: &[bool] = if prepass { &[false] } else { &[false, true] };
-        let layouts: &[HeightLayout] = if blend && !prepass { &[HeightLayout::STORED, HeightLayout::new(4)] } else { &[HeightLayout::STORED] };
+        let layouts: &[HeightLayout] = if blend && !prepass { &[HeightLayout::STORED, HeightLayout::new(2), HeightLayout::new(4)] } else { &[HeightLayout::STORED] };
         for (&soft_edges, &layout) in soft.iter().flat_map(|s| layouts.iter().map(move |l| (s, l))) {
             let blended = compose(&modules, entry, &nif_defs(bindless, blend, prepass, soft_edges, layout));
             if blend && !bindless {
