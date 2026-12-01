@@ -23,7 +23,7 @@ design unless it says otherwise; the rules of the game itself are the single-pla
 
 - Both games open the Caravan menu at its bet screen [design].
 - Every stake starts at 0 caps, and Accept at 0 plays an unbetted game with no pot
-  [design: owner rule that bets for player games start at 0 in case nobody wants one].
+  [design: bets for player games start at 0, in case nobody wants one].
 - The inviter proposes a stake. The other player matches it (Auto Match, then Accept),
   raises it (a new offer the inviter then matches), or leaves [design]. The most is what
   the poorer of the two holds in caps, Raise steps by a tenth of that (as the single-player
