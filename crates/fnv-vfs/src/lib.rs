@@ -10,7 +10,7 @@
 //! archive overrides the base archives. Still [hypothesis]: `Update.bsa` below the DLC
 //! archives, DLC against DLC by load order, and loose files above every archive.
 
-use fnv_bsa::{Archive, ArchiveFile};
+use fnv_bsa::{Archive, ArchiveFile, BsaError, FolderRecord, Header};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -183,11 +183,32 @@ enum Location {
     Loose,
 }
 
+struct MountedArchive {
+    name: String,
+    path: PathBuf,
+    file: ArchiveFile,
+    header: Header,
+    file_len: u64,
+    // Both readers use the immutable directory from mount time without taking the cursor lock.
+    folders: Vec<FolderRecord>,
+    reader: Mutex<Archive>,
+}
+
+impl MountedArchive {
+    fn reopen(&self) -> Result<Archive, BsaError> {
+        let mut reader = self.file.reopen(&self.path)?;
+        if reader.header != self.header || reader.file_len() != self.file_len {
+            return Err(std::io::Error::other("archive header or length changed after mounting").into());
+        }
+        // Release the reopened directory. Payload selection uses the mounted records.
+        reader.folders = Vec::new();
+        Ok(reader)
+    }
+}
+
 pub struct Vfs {
     data_dir: PathBuf,
-    archives: Vec<(String, Mutex<Archive>)>,
-    /// The file each `archives` entry was opened from (`Data` or a mod folder, #1526).
-    archive_files: Vec<(PathBuf, ArchiveFile)>,
+    archives: Vec<MountedArchive>,
     index: HashMap<String, Location>,
     /// Lower-cased loose path → winning physical path (preserving filesystem casing).
     loose: HashMap<String, PathBuf>,
@@ -366,7 +387,6 @@ impl Vfs {
         let mut vfs = Vfs {
             data_dir: data_dir.to_path_buf(),
             archives: Vec::new(),
-            archive_files: Vec::new(),
             index: HashMap::new(),
             loose: HashMap::new(),
             loose_sorted: Mutex::new(None),
@@ -377,7 +397,7 @@ impl Vfs {
         };
         for (name, file) in archives {
             // A bad or wrong-version archive is skipped; the others still load.
-            let a = match Archive::open(file) {
+            let mut a = match Archive::open(file) {
                 Ok(a) => a,
                 Err(e) => {
                     tracing::warn!(archive = %name, path = %file.display(), error = %e, "archive skipped: cannot be read");
@@ -397,8 +417,15 @@ impl Vfs {
                     Location::Archive { archive: ai, folder: e.folder_index, file: e.file_index },
                 );
             }
-            vfs.archive_files.push((file.clone(), a.file()));
-            vfs.archives.push((name.clone(), Mutex::new(a)));
+            vfs.archives.push(MountedArchive {
+                name: name.clone(),
+                path: file.clone(),
+                file: a.file(),
+                header: a.header.clone(),
+                file_len: a.file_len(),
+                folders: std::mem::take(&mut a.folders),
+                reader: Mutex::new(a),
+            });
         }
         vfs
     }
@@ -603,13 +630,12 @@ impl Vfs {
     }
 
     pub fn archives(&self) -> impl Iterator<Item = &str> {
-        self.archives.iter().map(|(n, _)| n.as_str())
+        self.archives.iter().map(|archive| archive.name.as_str())
     }
 
     /// The file the archive `name` was opened from: `Data`'s folder, or a mod's (#1526).
     pub fn archive_path(&self, name: &str) -> Option<&Path> {
-        let i = self.archives.iter().position(|(n, _)| n.eq_ignore_ascii_case(name))?;
-        self.archive_files.get(i).map(|(path, _)| path.as_path())
+        self.archives.iter().find(|archive| archive.name.eq_ignore_ascii_case(name)).map(|archive| archive.path.as_path())
     }
 
     /// The game's `Data` folder (its top-level files, `Credits.txt`, are not in the asset
@@ -635,7 +661,7 @@ impl Vfs {
     /// Which source provides `path`: an archive name, or `"loose"`.
     pub fn source_of(&self, path: &str) -> Option<&str> {
         match self.index.get(&normalize(path))? {
-            Location::Archive { archive, .. } => Some(&self.archives[*archive].0),
+            Location::Archive { archive, .. } => Some(&self.archives[*archive].name),
             Location::Loose => Some("loose"),
         }
     }
@@ -678,16 +704,17 @@ impl Vfs {
         match at {
             Location::Loose => self.read_loose(key),
             Location::Archive { archive, folder, file } => {
+                let mounted = &self.archives[archive];
+                let record = &mounted.folders[folder].files[file];
                 // The lock covers only the seek and read of the stored bytes; inflating
                 // happens after it is let go, so workers reading the same archive do not
                 // queue behind each other's decompression (#997).
                 let stored = {
                     let asked = std::time::Instant::now();
-                    let mut a = self.archives[archive].1.lock().unwrap_or_else(|p| p.into_inner());
+                    let mut reader = mounted.reader.lock().unwrap_or_else(|p| p.into_inner());
                     let got = std::time::Instant::now();
-                    let r = a.folders[folder].files[file].clone();
-                    let stored = a.read_stored(&r);
-                    count_read(r.stored_size() as usize, got - asked, got.elapsed());
+                    let stored = reader.read_stored(record);
+                    count_read(record.stored_size() as usize, got - asked, got.elapsed());
                     stored
                 };
                 stored.and_then(|b| b.decode()).map_err(std::io::Error::other)
@@ -727,17 +754,18 @@ impl Vfs {
 
     fn read_archived_at_most(&self, key: &str, (archive, folder, file): (usize, usize, usize), stored: usize, contents: usize) -> std::io::Result<Vec<u8>> {
         let broken = |e| std::io::Error::other(format!("{key}: {e}"));
+        let mounted = &self.archives[archive];
+        let record = &mounted.folders[folder].files[file];
+        let size = record.stored_size() as usize;
+        if size > stored {
+            return Err(too_large(key, format_args!("{size} bytes stored, more than the {stored} allowed")));
+        }
         // The lock as in `read_at`: for the seek and the read of the stored bytes alone.
         let block = {
             let asked = std::time::Instant::now();
-            let mut a = self.archives[archive].1.lock().unwrap_or_else(|p| p.into_inner());
+            let mut reader = mounted.reader.lock().unwrap_or_else(|p| p.into_inner());
             let got = std::time::Instant::now();
-            let r = a.folders[folder].files[file].clone();
-            let size = r.stored_size() as usize;
-            if size > stored {
-                return Err(too_large(key, format_args!("{size} bytes stored, more than the {stored} allowed")));
-            }
-            let block = a.read_stored(&r);
+            let block = reader.read_stored(record);
             count_read(size, got - asked, got.elapsed());
             block.map_err(broken)?
         };
@@ -778,7 +806,7 @@ impl Vfs {
 /// layers. If a winning archive can't be reopened, its documents remain cache misses.
 pub struct IndependentReader<'a> {
     vfs: &'a Vfs,
-    archives: HashMap<usize, Result<Archive, fnv_bsa::BsaError>>,
+    archives: HashMap<usize, Result<Archive, BsaError>>,
 }
 
 impl IndependentReader<'_> {
@@ -791,17 +819,12 @@ impl IndependentReader<'_> {
     }
 
     fn read_archive(&mut self, archive: usize, folder: usize, file: usize) -> std::io::Result<Vec<u8>> {
-        let (path, mounted) = &self.vfs.archive_files[archive];
-        let reader = self.archives.entry(archive).or_insert_with(|| mounted.reopen(path));
+        let mounted = &self.vfs.archives[archive];
+        let reader = self.archives.entry(archive).or_insert_with(|| mounted.reopen());
         let reader = reader.as_mut().map_err(|e| std::io::Error::other(e.to_string()))?;
-        let record = reader
-            .folders
-            .get(folder)
-            .and_then(|folder| folder.files.get(file))
-            .cloned()
-            .ok_or_else(|| std::io::Error::other("archive directory changed after mounting"))?;
+        let record = &mounted.folders[folder].files[file];
         let start = std::time::Instant::now();
-        let stored = reader.read_stored(&record);
+        let stored = reader.read_stored(record);
         count_read(record.stored_size() as usize, std::time::Duration::ZERO, start.elapsed());
         stored.and_then(|b| b.decode()).map_err(std::io::Error::other)
     }
