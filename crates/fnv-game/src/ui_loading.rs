@@ -11,7 +11,9 @@ use fnv_ui::{
 };
 use fnv_vfs::Vfs;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread::{self, JoinHandle};
 
 /// Where a headless run (`runner::run`, as `fnvtool ext queries`) reads the menus: the
 /// files and the menu paths, made from the run's world. Without it the tree stays empty
@@ -210,10 +212,37 @@ pub fn sync(game: &mut Game<'_>, paused: bool, main_menu: bool) -> LifetimeRepor
 pub struct UiFiles {
     vfs: Arc<Vfs>,
     strings: GameStrings,
-    parsed: Arc<RwLock<BTreeMap<String, PreparedDoc>>>,
+    parsed: Arc<OnceLock<BTreeMap<String, PreparedDoc>>>,
+    warmup: Option<Warmup>,
+    #[cfg(test)]
+    after_warm_read: Option<WarmReadHook>,
 }
 
-#[derive(Clone)]
+#[cfg(test)]
+type WarmReadHook = Arc<dyn Fn(&str, &AtomicBool) + Send + Sync>;
+
+struct Warmup {
+    cancel: Arc<AtomicBool>,
+    worker: JoinHandle<()>,
+}
+
+impl UiFiles {
+    // [design] Only startup replacement and shutdown wait for a canceled read or
+    // parse to finish. Foreground menu loads never touch the worker handle.
+    fn stop_warmup(&mut self) {
+        if let Some(Warmup { cancel, worker }) = self.warmup.take() {
+            cancel.store(true, Ordering::Release);
+            let _ = worker.join();
+        }
+    }
+}
+
+impl Drop for UiFiles {
+    fn drop(&mut self) {
+        self.stop_warmup();
+    }
+}
+
 struct PreparedDoc {
     doc: Arc<xml::Doc>,
     /// Indexed loose files can still change or disappear between loads [design].
@@ -230,7 +259,14 @@ impl UiFiles {
             Some(Setting::Str(value)) => Some((name.as_str(), value.clone())),
             _ => None,
         }));
-        Self { vfs, strings, parsed: Default::default() }
+        Self {
+            vfs,
+            strings,
+            parsed: Default::default(),
+            warmup: None,
+            #[cfg(test)]
+            after_warm_read: None,
+        }
     }
 
     /// The table `&-sName;` reads from.
@@ -257,37 +293,70 @@ impl Source for UiFiles {
     }
 
     fn parsed_doc(&self, path: &str) -> Option<Arc<xml::Doc>> {
-        let prepared = self.parsed.read().unwrap_or_else(|p| p.into_inner()).get(&fnv_vfs::normalize(path))?.clone();
-        if let Some(bytes) = prepared.loose_bytes {
+        let prepared = self.parsed.get()?.get(&fnv_vfs::normalize(path))?;
+        if let Some(bytes) = &prepared.loose_bytes {
             let current = self.read(path)?;
             if current.as_slice() != bytes.as_ref() {
                 return None;
             }
         }
-        Some(prepared.doc)
+        Some(Arc::clone(&prepared.doc))
     }
 
-    fn warm_menu_documents(&self, paths: Vec<String>) {
+    fn warm_menu_documents(&mut self, roots: Vec<String>, injections: BTreeMap<String, Vec<String>>) {
+        if self.warmup.is_some() {
+            self.stop_warmup();
+            self.parsed = Arc::default();
+        }
+        if roots.is_empty() {
+            return;
+        }
         let vfs = Arc::clone(&self.vfs);
         let parsed = Arc::clone(&self.parsed);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let canceled = Arc::clone(&cancel);
+        #[cfg(test)]
+        let after_warm_read = self.after_warm_read.clone();
         // [design] The normal loader handles misses while the worker runs or if it cannot start.
-        let _ = std::thread::Builder::new().name("pipboy-xml".into()).spawn(move || {
-            let mut pending = VecDeque::from(paths);
+        let worker = thread::Builder::new().name("pipboy-xml".into()).spawn(move || {
+            let mut pending = VecDeque::from(roots);
             let mut visited = BTreeSet::new();
             let mut ready = BTreeMap::new();
             while let Some(path) = pending.pop_front() {
+                if canceled.load(Ordering::Acquire) {
+                    return;
+                }
                 let path = fnv_vfs::normalize(&path);
                 if !visited.insert(path.clone()) {
                     continue;
                 }
-                let Some(Ok(bytes)) = vfs.read(&path) else { continue };
+                let bytes = vfs.read(&path);
+                #[cfg(test)]
+                if let Some(after_read) = &after_warm_read {
+                    after_read(&path, &canceled);
+                }
+                if canceled.load(Ordering::Acquire) {
+                    return;
+                }
+                let Some(Ok(bytes)) = bytes else { continue };
                 let doc = Arc::new(xml::parse(&xml::decode(&bytes)));
+                if canceled.load(Ordering::Acquire) {
+                    return;
+                }
                 collect_includes(&doc.nodes, &mut pending);
+                if let Some(includes) = injections.get(&path) {
+                    pending.extend(includes.iter().cloned());
+                }
                 let loose_bytes = (vfs.source_of(&path) == Some("loose")).then(|| bytes.into());
                 ready.insert(path, PreparedDoc { doc, loose_bytes });
             }
-            parsed.write().unwrap_or_else(|p| p.into_inner()).extend(ready);
+            if !canceled.load(Ordering::Acquire) {
+                let _ = parsed.set(ready);
+            }
         });
+        if let Ok(worker) = worker {
+            self.warmup = Some(Warmup { cancel, worker });
+        }
     }
 
     fn read_archived(&self, path: &str) -> Option<Vec<u8>> {
@@ -313,24 +382,22 @@ fn collect_includes(nodes: &[xml::Node], pending: &mut VecDeque<String>) {
     }
 }
 
-const PIPBOY_MENUS: [(&str, &str); 3] = [
-    ("StatsMenu", "menus\\main\\stats_menu.xml"),
-    ("InventoryMenu", "menus\\main\\inventory_menu.xml"),
-    ("MapMenu", "menus\\main\\map_menu.xml"),
-];
+const PIPBOY_MENUS: [&str; 3] = ["StatsMenu", "InventoryMenu", "MapMenu"];
 
-fn warm_pipboy_documents(ui: &Ui, files: &dyn Source) {
-    let mut paths: Vec<_> = PIPBOY_MENUS.iter().map(|(_, path)| (*path).into()).collect();
-    paths.extend(ui.uio.decisions.iter().filter(|d| d.enabled).filter_map(|d| {
-        match &d.entry.target {
-            Target::Prefab(_) => Some(prefab_path(&d.entry.include)),
-            Target::Menu(name) if PIPBOY_MENUS.iter().any(|(menu, _)| name.eq_ignore_ascii_case(menu)) => {
-                Some(prefab_path(&d.entry.include))
-            }
+fn warm_pipboy_documents(ui: &Ui, files: &mut dyn Source, index: &MenuIndex) {
+    let roots = PIPBOY_MENUS.iter().filter_map(|name| index.path(name).map(str::to_owned)).collect();
+    let mut injections = BTreeMap::<_, Vec<_>>::new();
+    for decision in ui.uio.decisions.iter().filter(|d| d.enabled) {
+        let target = match &decision.entry.target {
+            Target::Prefab(path) => Some(path.as_str()),
+            Target::Menu(name) if PIPBOY_MENUS.iter().any(|menu| name.eq_ignore_ascii_case(menu)) => index.path(name),
             Target::Menu(_) => None,
+        };
+        if let Some(target) = target {
+            injections.entry(fnv_vfs::normalize(target)).or_default().push(prefab_path(&decision.entry.include));
         }
-    }));
-    files.warm_menu_documents(paths);
+    }
+    files.warm_menu_documents(roots, injections);
 }
 
 /// The text of the game setting `name` for the engine's own menus that stand in for menu
@@ -360,14 +427,16 @@ impl LoadReport {
     }
 }
 
-pub fn load(game: &mut Game<'_>, files: Box<dyn Source + Send + Sync>, paths: impl IntoIterator<Item = String>) -> LoadReport {
+pub fn load(game: &mut Game<'_>, mut files: Box<dyn Source + Send + Sync>, paths: impl IntoIterator<Item = String>) -> LoadReport {
+    // [design] Retire the previous source before starting work for the rebuilt tree.
+    drop(game.ui_files.take());
     let mut ui = Ui::new();
     ui.configure_uio(files.as_ref(), |name| game.data.load_order.iter().any(|p| p.eq_ignore_ascii_case(name)));
-    warm_pipboy_documents(&ui, files.as_ref());
     if !ui.load_globals(files.as_ref()) {
         ui.warnings.push("menus\\globals.xml: not found".into());
     }
     let index = MenuIndex::build(files.as_ref(), paths);
+    warm_pipboy_documents(&ui, files.as_mut(), &index);
     ui.warnings.extend(index.warnings.iter().cloned());
     let mut report = LoadReport::default();
     let menu_search = crate::ui_search_bar::menu_search_enabled(game);
@@ -426,57 +495,194 @@ pub fn load(game: &mut Game<'_>, files: Box<dyn Source + Send + Sync>, paths: im
 mod tests {
     use super::*;
     use std::{
-        fs, thread,
+        fs,
+        path::PathBuf,
+        sync::mpsc,
         time::{Duration, Instant},
     };
 
+    const TIMEOUT: Duration = Duration::from_secs(5);
+
+    fn game_data(refs: &fnv_sim::RefTable) -> crate::GameData {
+        let plugins = fnv_esm::LoadOrder::new(&[]).unwrap();
+        crate::GameData::build(&plugins, &Default::default(), Default::default(), &serde_json::Value::Null, refs)
+    }
+
+    fn loose_files(tag: &str, world: &World<'_>, paths: &[(&str, &str)]) -> (PathBuf, UiFiles) {
+        let dir = std::env::temp_dir().canonicalize().unwrap().join(format!("nvf-ui-warm-{tag}-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        for (path, text) in paths {
+            let path = dir.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        let vfs = Arc::new(Vfs::open(&dir, &[]).unwrap());
+        (dir, UiFiles::new(vfs, world))
+    }
+
+    fn wait_for_publication(cache: &OnceLock<BTreeMap<String, PreparedDoc>>) -> &BTreeMap<String, PreparedDoc> {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            if let Some(docs) = cache.get() {
+                return docs;
+            }
+            assert!(Instant::now() < deadline, "background XML warm did not complete");
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     #[test]
-    fn warm_menu_documents_follow_nested_and_uio_includes() {
+    fn menu_load_falls_back_while_warmup_is_pending() {
+        let forms = Default::default();
+        let refs = Default::default();
+        let world = World::new(&forms, &refs, Default::default());
+        let path = "menus/stats.xml";
+        let (dir, mut files) = loose_files("pending", &world, &[(path, r#"<menu name="StatsMenu"><rect name="Fallback"/></menu>"#)]);
+        let (reading, read_started) = mpsc::channel();
+        let (resume, paused) = mpsc::channel();
+        let paused = Mutex::new(paused);
+        files.after_warm_read = Some(Arc::new(move |_, _| {
+            reading.send(()).unwrap();
+            paused.lock().unwrap().recv_timeout(TIMEOUT).unwrap();
+        }));
+        files.warm_menu_documents(vec![path.into()], BTreeMap::new());
+        read_started.recv_timeout(TIMEOUT).unwrap();
+        let result = thread::scope(|scope| {
+            let (send, result) = mpsc::channel();
+            let files = &files;
+            scope.spawn(move || {
+                let mut ui = Ui::new();
+                let root = ui.load_menu(files, path).unwrap();
+                send.send(ui.find_child_path(root, "Fallback").is_some()).unwrap();
+            });
+            let loaded = result.recv_timeout(TIMEOUT);
+            let pending = files.parsed.get().is_none();
+            resume.send(()).unwrap();
+            (loaded, pending)
+        });
+        assert_eq!(result, (Ok(true), true));
+        assert!(wait_for_publication(&files.parsed).contains_key(r"menus\stats.xml"));
+        drop(files);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn restore_retires_the_first_warmup_before_the_second_load() {
+        let forms = Default::default();
+        let refs = Default::default();
+        let data = game_data(&refs);
+        let make_world = || World::new(&forms, &refs, Default::default());
+        let mut game = Game::new(&data, make_world(), Default::default());
+        let old = "menus/old.xml";
+        let (old_dir, mut first) = loose_files("before-restore", &game.world, &[
+            (old, r#"<menu name="StatsMenu"><include src="old-leaf.xml"/></menu>"#),
+            ("menus/prefabs/old-leaf.xml", r#"<rect name="Old"/>"#),
+        ]);
+        let old_vfs = Arc::downgrade(&first.vfs);
+        let old_cache = Arc::clone(&first.parsed);
+        let (signal, reads) = mpsc::channel();
+        let (canceled, cancellation) = mpsc::channel();
+        first.after_warm_read = Some(Arc::new(move |path, cancel| {
+            signal.send(path.to_owned()).unwrap();
+            let deadline = Instant::now() + TIMEOUT;
+            while !cancel.load(Ordering::Acquire) {
+                assert!(Instant::now() < deadline, "old warmer was never canceled");
+                thread::sleep(Duration::from_millis(1));
+            }
+            canceled.send(()).unwrap();
+        }));
+        load(&mut game, Box::new(first), [old.into()]);
+        assert_eq!(reads.recv_timeout(TIMEOUT).unwrap(), r"menus\old.xml");
+
+        let mut restored = Game::restore(&data, make_world(), game.cfg, &game.snapshot()).unwrap();
+        restored.put_session(game.take_session());
+        game = restored;
+        // The first worker has joined, given up its VFS, and skipped parsing and
+        // publication after the paused read.
+        cancellation.try_recv().unwrap();
+        assert!(old_vfs.upgrade().is_none());
+        assert!(old_cache.get().is_none());
+        assert_eq!(reads.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+
+        let new = "menus/new.xml";
+        let (new_dir, second) = loose_files("after-restore", &game.world, &[(new, r#"<menu name="StatsMenu"><rect name="New"/></menu>"#)]);
+        let new_cache = Arc::clone(&second.parsed);
+        let new_vfs = Arc::downgrade(&second.vfs);
+        load(&mut game, Box::new(second), [new.into()]);
+        assert_eq!(wait_for_publication(&new_cache).len(), 1);
+        let files = game.ui_files.as_deref().unwrap();
+        assert!(files.parsed_doc(old).is_none());
+        assert!(files.parsed_doc(new).is_some());
+        assert!(game.ui_tree.find_tile("StatsMenu/New").is_some());
+        drop(game);
+        assert!(new_vfs.upgrade().is_none());
+        fs::remove_dir_all(old_dir).unwrap();
+        fs::remove_dir_all(new_dir).unwrap();
+    }
+
+    #[test]
+    fn startup_warms_menu_index_winners_and_reachable_uio_includes() {
         // Synthetic loose files exercise VFS normalization, mutation and removal.
-        let dir = std::env::temp_dir().join(format!("nvf-ui-warm-{}", std::process::id()));
+        let forms = Default::default();
+        let refs = Default::default();
+        let data = game_data(&refs);
+        let mut game = Game::new(&data, World::new(&forms, &refs, Default::default()), Default::default());
+        let path = "/MENUS//MODS/Stats_Replacement.XML";
+        let winner = "menus/mods/stats_replacement.xml";
+        let stock = "menus/main/stats_menu.xml";
+        let hud = "menus/main/hud.xml";
+        let inventory = "menus/mods/inventory_replacement.xml";
+        let map = "menus/mods/map_replacement.xml";
         let paths = [
-            (PIPBOY_MENUS[0].1, r#"<menu name="StatsMenu"><include src="MiX/first.xml"/><include src="missing.xml"/></menu><!--"#),
+            (winner, r#"<menu name="StatsMenu"><include src="MiX/first.xml"/><include src="missing.xml"/></menu><!--"#),
+            (stock, r#"<menu name="StatsMenu"><include src="loser.xml"/></menu>"#),
+            (hud, r#"<menu name="HUDMainMenu"><include src="hud.xml"/></menu>"#),
+            (inventory, r#"<menu name="InventoryMenu"/>"#),
+            (map, r#"<menu name="MapMenu"/>"#),
             ("menus/prefabs/mix/first.xml", r#"<rect name="First"><include src="./mix/SECOND.XML"/></rect>"#),
             ("menus/prefabs/mix/second.xml", r#"<rect name="Second"><include src="mix/first.xml"/></rect>"#),
             ("menus/prefabs/menu-patch.xml", r#"<rect name="MenuPatch"><include src="patch-leaf.xml"/></rect>"#),
             ("menus/prefabs/prefab-patch.xml", r#"<rect name="PrefabPatch"/>"#),
             ("menus/prefabs/patch-leaf.xml", r#"<rect name="PatchLeaf"><x>5</x></rect>"#),
-            ("menus/prefabs/unrelated.xml", r#"<rect name="Unrelated"/>"#),
+            ("menus/prefabs/hud.xml", r#"<rect name="HudPrefab"/>"#),
+            ("menus/prefabs/hud-patch.xml", r#"<rect name="HudPatch"/>"#),
+            ("menus/prefabs/loser.xml", r#"<rect name="Loser"/>"#),
             (
                 "uio/public/test.txt",
-                "menu-patch.xml::sTaTsMeNu\ntrue\nprefab-patch.xml::@prefabs/mix/first.xml\ntrue\nunrelated.xml::HUDMainMenu\ntrue\n",
+                "menu-patch.xml::sTaTsMeNu\ntrue\nprefab-patch.xml::@prefabs/patch-leaf.xml\ntrue\nhud-patch.xml::@prefabs/hud.xml\ntrue\n",
             ),
         ];
-        for (path, text) in paths {
-            let path = dir.join(path.replace('\\', "/"));
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, text).unwrap();
-        }
-        let vfs = Arc::new(Vfs::open(&dir, &[]).unwrap());
-        let files = UiFiles { vfs, strings: GameStrings::default(), parsed: Default::default() };
-        let load_tree = || {
+        let (dir, files) = loose_files("startup", &game.world, &paths);
+        let cache = Arc::clone(&files.parsed);
+        let load_tree = |files: &dyn Source| {
             let mut ui = Ui::new();
-            ui.configure_uio(&files, |_| false);
+            ui.configure_uio(files, |_| false);
             ui
         };
-        let path = "/MENUS//MAIN/Stats_Menu.XML";
-        let mut cold = load_tree();
+        let mut cold = load_tree(&files);
         let cold_root = cold.load_menu(&files, path).unwrap();
-        let mut warm = load_tree();
-        warm_pipboy_documents(&warm, &files);
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while files.parsed_doc(path).is_none() {
-            assert!(Instant::now() < deadline, "background XML warm did not complete");
-            thread::sleep(Duration::from_millis(1));
-        }
-        assert_eq!(files.parsed.read().unwrap().len(), 6);
+        let menu_paths = files.menu_paths();
+        load(&mut game, Box::new(files), menu_paths);
+        assert_eq!(game.ui_menus.path("StatsMenu"), Some(r"menus\mods\stats_replacement.xml"));
+        assert!(game.ui_tree.find_tile("HUDMainMenu/HudPatch").is_some());
+        let files = game.ui_files.as_deref().unwrap();
+        assert_eq!(wait_for_publication(&cache).len(), 8);
+        assert!(files.parsed_doc(path).is_some());
+        assert!(files.parsed_doc(inventory).is_some());
+        assert!(files.parsed_doc(map).is_some());
+        assert!(files.parsed_doc("menus/prefabs/menu-patch.xml").is_some());
+        assert!(files.parsed_doc("menus/prefabs/prefab-patch.xml").is_some());
+        assert!(files.parsed_doc(stock).is_none());
+        assert!(files.parsed_doc("menus/prefabs/loser.xml").is_none());
         let first = files.parsed_doc("MENUS/PREFABS/MIX/FIRST.XML").unwrap();
         let alias = files.parsed_doc(r"menus\prefabs\mix\first.xml").unwrap();
         assert!(Arc::ptr_eq(&first, &alias));
         assert!(files.parsed_doc("menus/prefabs/missing.xml").is_none());
-        assert!(files.parsed_doc("menus/prefabs/unrelated.xml").is_none());
+        assert!(files.parsed_doc("menus/prefabs/hud.xml").is_none());
+        assert!(files.parsed_doc("menus/prefabs/hud-patch.xml").is_none());
 
-        let warm_root = warm.load_menu(&files, path).unwrap();
+        let mut warm = load_tree(files);
+        let warm_root = warm.load_menu(files, path).unwrap();
         assert_eq!(cold.warnings, warm.warnings);
         assert!(cold.warnings.iter().any(|w| w.contains("nested too deep")));
         assert!(cold.warnings.iter().any(|w| w.contains("missing.xml: not found")));
@@ -494,14 +700,15 @@ mod tests {
         }
         assert!(warm.uio.decisions.iter().any(|d| matches!(&d.entry.target, Target::Prefab(_)) && d.applied > 0));
 
-        let loose_menu = dir.join(PIPBOY_MENUS[0].1.replace('\\', "/"));
+        let loose_menu = dir.join(winner);
         fs::write(&loose_menu, r#"<menu name="Edited"/>"#).unwrap();
         assert!(files.parsed_doc(path).is_none());
-        let root = warm.load_menu(&files, path).unwrap();
+        let root = warm.load_menu(files, path).unwrap();
         assert_eq!(warm.tile(root).name, "Edited");
         fs::remove_file(loose_menu).unwrap();
         assert!(files.parsed_doc(path).is_none());
-        assert_eq!(warm.load_menu(&files, path), Err(format!("{path}: not found")));
+        assert_eq!(warm.load_menu(files, path), Err(format!("{path}: not found")));
+        drop(game);
         fs::remove_dir_all(dir).unwrap();
     }
 }

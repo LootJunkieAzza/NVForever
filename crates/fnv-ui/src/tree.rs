@@ -46,8 +46,9 @@ pub trait Source {
     fn parsed_doc(&self, _path: &str) -> Option<Arc<xml::Doc>> {
         None
     }
-    /// [design] Optionally prepare a batch of documents for future reads.
-    fn warm_menu_documents(&self, _paths: Vec<String>) {}
+    /// [design] Startup may prepare documents reachable from the selected menu paths.
+    /// Injection edges map the target document path to the files it can include.
+    fn warm_menu_documents(&mut self, _roots: Vec<String>, _injections: BTreeMap<String, Vec<String>>) {}
     /// [design] Whether the winning file is loose; sources without provenance return false.
     fn is_loose(&self, _path: &str) -> bool {
         false
