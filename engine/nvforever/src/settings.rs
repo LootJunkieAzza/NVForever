@@ -1807,11 +1807,12 @@ fn take_ao(world: &mut World, text: &str) -> bool {
     true
 }
 
-/// The Volumetric clouds row's key and note (volumetric_clouds.rs `CloudLevel`).
+/// The Interior light beams row's choice: High or Off (`Graphics::interior_beams`, #4698).
 fn interior_beams_chosen(world: &World) -> String {
     if world.resource::<Graphics>().interior_beams { "High" } else { "Off" }.into()
 }
 
+/// Take the Interior light beams row's choice by its name, in any case; another name is refused.
 fn take_interior_beams(world: &mut World, text: &str) -> bool {
     let want = match text.trim() {
         text if text.eq_ignore_ascii_case("High") => true,
@@ -1822,6 +1823,7 @@ fn take_interior_beams(world: &mut World, text: &str) -> bool {
     true
 }
 
+/// The Volumetric clouds row's key and note (volumetric_clouds.rs `CloudLevel`).
 const CLOUDS_KEY: &str = "volumetric-clouds";
 const CLOUDS_NOTE: &str = "The weather's clouds drawn with depth and lit by the sun: Off, or Performance, Normal or High. A prototype. Not in the original.";
 
