@@ -811,7 +811,8 @@ mod shared_table_tests {
         assert_eq!(at("streaming-pacing"), "Graphics > Detail and Distance");
         assert!(needs("streaming-pacing").is_empty(), "streaming pacing has no required parent");
         assert_eq!(at("terrain-parallax"), "Graphics > Detail and Distance", "after terrain anti-tiling (#3322)");
-        assert_eq!(nvf_settings_layout::needs("terrain-parallax").iter().map(|r| r.parent).collect::<Vec<_>>(), ["authored-materials"], "it draws the authored height maps");
+        assert_eq!(nvf_settings_layout::needs("terrain-parallax").iter().map(|r| r.parent).collect::<Vec<_>>(), ["authored-materials", "terrain-anti-tiling"], "it draws the authored height maps, and never marches under anti-tiling (#5135)");
+        assert!(needs("terrain-parallax").iter().any(|r| r.parent == "terrain-anti-tiling" && r.choices == ["Off"]), "greyed while anti-tiling is on");
         assert_eq!(at("cloud-shadows"), "Graphics > Shadows", "after Longer sun shadows (#2670)");
         assert_eq!(at("terrain-shadows"), "Graphics > Shadows", "after Cloud shadows (#2671)");
         assert_eq!(at("light-shadows"), "Graphics > Shadows", "after Terrain shadows (light_shadows.rs)");
