@@ -32,6 +32,14 @@ log adds the block and fitted position, axis and length of each candidate. The c
 does not install systems or read ray meshes while the switch is off. Release builds
 without `dev-aids` omit the census.
 
+Two more aids in the same builds tune the look without a rebuild:
+`NVF_PLAY_DEBUG_ROOM_BEAM_START_FADE=<0..0.9>` replaces the start fade's share of the
+shaft length (0.25; 0 turns the fade off), and `NVF_PLAY_DEBUG_ROOM_BEAM_PEAK=<value>`
+replaces the peak display addition (0.20; held to 0..4). Values outside the range are held
+to it; text that is not a number leaves the default. They are read once at start, which logs
+one `room beam: dev aids` line when either is set. Release builds without `dev-aids` do
+not read them.
+
 This slice covers static shapes streamed with the cell. Rigged, posed, morphing and
 billboard shapes stay outside the census. Later slices will cover script-drawn rays
 and additional shape families.
@@ -51,9 +59,26 @@ game's files drops them). With the row Off nothing is read or fitted.
 The camera picks the nearest shapes that fit within 48 shafts. Very faint sources
 below one display step at peak strength keep their cards.
 
+**Start fade.** Each shaft's density rises from zero at its bright end to full over the
+first quarter of its length (`START_FADE` = 0.25, a smoothstep of the distance along the
+axis), and is unchanged from there on [design]. The reason is where the game puts the ray
+models: the census positions show some of them loosely placed. In a Goodsprings house two
+ray models have their bright ends on the wall above the window, against the ceiling (shafts
+starting at height 2409 to 2485, the axis pointing down and into the room, length 272); in
+the Prospector Saloon one sits beside a window under a wall lamp. A shaft is densest at its
+bright end, so without the fade those placements give a bright smear on the ceiling,
+"horns" rising from the window top, and detached patches where the wall cuts off a shaft's
+start. Our reading of why the original does not show this is that its cards are faint and
+additive, so their brightest edge lying against a wall or ceiling adds little that stands
+out [hypothesis]. A start fade of 0 gives the earlier picture exactly.
+
 The first pass sums optical depth in a floating-point target. A five-point
 Gauss-Legendre rule integrates the smooth density profile along each ray, clipped to
-the prism and to scene depth. It uses the nearest and farthest MSAA depth samples
+the prism and to scene depth. The density is a polynomial of degree nine along a ray,
+which that rule integrates exactly; inside the start fade the smoothstep makes it degree
+twelve (fifteen together with the fade near the eye), so the ray is split where the fade
+ends and that part takes an eight-point rule, exact to degree fifteen [design]. The CPU
+mirror in room_beam.rs's tests checks both against a fine sum. It uses the nearest and farthest MSAA depth samples
 at edges. The second pass applies a single bound, `(1 - exp(-tau)) / (1 - exp(-1))`,
 before adding the result to the main HDR image. The default look follows the display
 addition used for the ray cards. Physical lighting adds in linear light.

@@ -24,7 +24,18 @@ use std::sync::{Arc, Weak};
 /// The fitted prototype look: separate shafts with no brightness boost.
 const PEAK: f32 = 0.20;
 const PHASE_CAP: f32 = 1.6;
-const TUNING: Vec4 = Vec4::new(PEAK, 0.4, PHASE_CAP, 96.0);
+const PHASE_G: f32 = 0.4;
+const NEAR_FADE: f32 = 96.0;
+/// The share of a shaft's length over which its density rises smoothly (a smoothstep) from zero
+/// at the bright end to full [design, docs/design/room-beams.md "Start fade"]: the game places
+/// some ray models with their bright end against a wall or ceiling beside the window, and the
+/// part pressed there would otherwise be the shaft's brightest. 0 gives no fade.
+const START_FADE: f32 = 0.25;
+/// Dev aids (debug and `dev-aids` builds) overriding [`START_FADE`] (0 to 0.9) and [`PEAK`].
+#[cfg(any(test, debug_assertions, feature = "dev-aids"))]
+const START_FADE_AID: &str = "NVF_PLAY_DEBUG_ROOM_BEAM_START_FADE";
+#[cfg(any(test, debug_assertions, feature = "dev-aids"))]
+const PEAK_AID: &str = "NVF_PLAY_DEBUG_ROOM_BEAM_PEAK";
 const MIN_ASPECT: f32 = 0.35;
 const AMBIENT_SHARE: f32 = 0.30;
 /// Keep upload and overdraw bounded [design, #4698].
@@ -68,7 +79,8 @@ pub struct GpuBeam {
     /// xyz: the axis (unit, from the window into the room); w: 1 / the geometric mean of the
     /// section's full widths.
     pub axis: Vec4,
-    /// xy: how the end planes lean (distance along the axis per unit of u and v); zw unused.
+    /// xy: how the end planes lean (distance along the axis per unit of u and v); z: the start
+    /// fade, a share of the length ([`START_FADE`]); w unused.
     pub lean: Vec4,
     /// rgb: the colour (display values) with the ambient hue mixed in; w unused.
     pub colour: Vec4,
@@ -94,7 +106,7 @@ fn section(h: [f32; 2], min_aspect: f32) -> [f32; 2] {
 
 /// A beam in world space from its shape's world transform: a prism of the mean of its two ends'
 /// sections (widening is a later slice), the narrow side raised by `min_aspect`.
-fn gpu_beam(b: &RayBeam, world: &Affine3A, min_aspect: f32, colour: Vec3) -> Option<GpuBeam> {
+fn gpu_beam(b: &RayBeam, world: &Affine3A, min_aspect: f32, start_fade: f32, colour: Vec3) -> Option<GpuBeam> {
     let along = world.transform_vector3(b.axis);
     let k = along.length();
     if !(k.is_finite() && k > 1e-6) {
@@ -117,7 +129,7 @@ fn gpu_beam(b: &RayBeam, world: &Affine3A, min_aspect: f32, colour: Vec3) -> Opt
         u: u.extend(h[0]),
         v: v.extend(h[1]),
         axis: axis.extend(1.0 / (2.0 * (h[0] * h[1]).sqrt())),
-        lean: Vec4::new(b.lean[0], b.lean[1], 0.0, 0.0),
+        lean: Vec4::new(b.lean[0], b.lean[1], start_fade.clamp(0.0, 0.9), 0.0),
         colour: colour.extend(0.0),
     })
 }
@@ -195,8 +207,51 @@ fn spawn_fit(data: &GameData, path: &Arc<str>) -> Task<Vec<RayShape>> {
     AsyncComputeTaskPool::get_or_init(TaskPool::default).spawn(async move { ray_shapes(&data, &path) })
 }
 
+/// The look's tunable values: the constants, or in a debug or `dev-aids` build the aids'
+/// overrides.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Look {
+    peak: f32,
+    start_fade: f32,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Self { peak: PEAK, start_fade: START_FADE }
+    }
+}
+
+/// An aid's value: a finite number, held to `lo..=hi`.
+#[cfg(any(test, debug_assertions, feature = "dev-aids"))]
+fn aid_value(text: Option<&str>, lo: f32, hi: f32) -> Option<f32> {
+    text?.trim().parse::<f32>().ok().filter(|v| v.is_finite()).map(|v| v.clamp(lo, hi))
+}
+
+impl Look {
+    #[cfg(any(test, debug_assertions, feature = "dev-aids"))]
+    fn read() -> Self {
+        let start_fade = aid_value(crate::dev_aids::var(START_FADE_AID).as_deref(), 0.0, 0.9);
+        let peak = aid_value(crate::dev_aids::var(PEAK_AID).as_deref(), 0.0, 4.0);
+        let look = Self { peak: peak.unwrap_or(PEAK), start_fade: start_fade.unwrap_or(START_FADE) };
+        if start_fade.is_some() || peak.is_some() {
+            info!("room beam: dev aids: peak {} start fade {}", look.peak, look.start_fade);
+        }
+        look
+    }
+
+    #[cfg(not(any(test, debug_assertions, feature = "dev-aids")))]
+    fn read() -> Self {
+        Self::default()
+    }
+
+    fn tuning(&self) -> Vec4 {
+        Vec4::new(self.peak, PHASE_G, PHASE_CAP, NEAR_FADE)
+    }
+}
+
 #[derive(Resource, Default)]
 struct Beams {
+    look: Look,
     fits: Fits,
     view: Option<(Entity, u32)>,
     counts: Option<(usize, usize)>,
@@ -206,7 +261,7 @@ pub(crate) struct RoomBeamPlugin;
 
 impl Plugin for RoomBeamPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Beams>()
+        app.insert_resource(Beams { look: Look::read(), ..default() })
             .add_plugins(ExtractComponentPlugin::<RoomBeamCamera>::default())
             .add_systems(PostUpdate, sync
                 .after(bevy::transform::TransformSystems::Propagate)
@@ -270,6 +325,7 @@ fn sync(
     let ambient = sky.interior.map(|l| Vec3::from_array(l.ambient.map(|b| b as f32 / 255.0)));
     let physical = nvf_assets::authored::physical_pbr();
     state.fits.follow_mount(&data.vfs);
+    let look = state.look;
     let mut colours = HashMap::new();
     let mut found = Vec::new();
     for (entity, source, transform, shown, room_hidden) in &cards {
@@ -279,7 +335,7 @@ fn sync(
         let Some(xemi) = source.xemi else { continue };
         let Some(colour) = *colours.entry(xemi).or_insert_with(|| emittance.room_ray_colour(&sky, xemi)) else { continue };
         let colour = ambient.map_or(colour, |a| cooled(colour, a, AMBIENT_SHARE));
-        if colour.max_element() * PEAK * PHASE_CAP < 1.0 / 255.0 {
+        if colour.max_element() * look.peak * PHASE_CAP < 1.0 / 255.0 {
             continue;
         }
         // The physical-lighting camera composites in linear light.
@@ -295,7 +351,7 @@ fn sync(
         let mut nearest = f32::MAX;
         let parts = if fit.shafts.is_empty() { std::slice::from_ref(&whole) } else { &fit.shafts };
         let shafts: Vec<_> = parts.iter().filter_map(|part| {
-            let box_beam = gpu_beam(part, &transform.affine(), MIN_ASPECT, colour)?;
+            let box_beam = gpu_beam(part, &transform.affine(), MIN_ASPECT, look.start_fade, colour)?;
             let (lo, hi) = gpu_corners(&box_beam).into_iter().fold((Vec3::MAX, Vec3::MIN), |(l, h), c| (l.min(c), h.max(c)));
             if !frustum.intersects_obb(&Aabb::from_min_max(lo, hi), &Affine3A::IDENTITY, true, true) {
                 return None;
@@ -324,7 +380,7 @@ fn sync(
     if beams.is_empty() {
         commands.entity(camera).try_remove::<RoomBeamCamera>();
     } else {
-        commands.entity(camera).insert(RoomBeamCamera { beams, tune: TUNING, physical, cards: requested });
+        commands.entity(camera).insert(RoomBeamCamera { beams, tune: look.tuning(), physical, cards: requested });
     }
 }
 
@@ -481,7 +537,14 @@ mod tests {
         slab(r.s0, r.sd, 0.0, b.a.w, range)
     }
 
-    fn density(b: &GpuBeam, r: &Ray, t: f32) -> f32 {
+    /// WGSL's smoothstep (edges `lo < hi`).
+    fn smoothstep(lo: f32, hi: f32, x: f32) -> f32 {
+        let t = ((x - lo) / (hi - lo)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+
+    /// Today's density without the start fade (the picture `START_FADE = 0` keeps).
+    fn plain_density(b: &GpuBeam, r: &Ray, t: f32) -> f32 {
         let x = (r.o.x + r.d.x * t) / b.u.w;
         let y = (r.o.y + r.d.y * t) / b.v.w;
         let w = (r.s0 + r.sd * t) / b.a.w;
@@ -489,12 +552,48 @@ mod tests {
         px * px * py * py * pw
     }
 
-    const G5: [(f32, f32); 5] = [(0.0, 0.568_888_9), (-0.538_469_3, 0.478_628_67), (0.538_469_3, 0.478_628_67), (-0.906_179_8, 0.236_926_88), (0.906_179_8, 0.236_926_88)];
+    /// room_beam.wesl `beam_density` without the near fade.
+    fn density(b: &GpuBeam, r: &Ray, t: f32) -> f32 {
+        let density = plain_density(b, r, t);
+        if b.lean.z > 0.0 {
+            density * smoothstep(0.0, b.lean.z, (r.s0 + r.sd * t) / b.a.w)
+        } else {
+            density
+        }
+    }
 
-    fn gauss(b: &GpuBeam, r: &Ray, t0: f32, t1: f32) -> f32 {
+    const G5: [(f32, f32); 5] = [(0.0, 0.568_888_9), (-0.538_469_3, 0.478_628_67), (0.538_469_3, 0.478_628_67), (-0.906_179_8, 0.236_926_88), (0.906_179_8, 0.236_926_88)];
+    const G8: [(f32, f32); 8] = [
+        (-0.183_434_64, 0.362_683_77), (0.183_434_64, 0.362_683_77), (-0.525_532_4, 0.313_706_64), (0.525_532_4, 0.313_706_64),
+        (-0.796_666_5, 0.222_381_04), (0.796_666_5, 0.222_381_04), (-0.960_289_84, 0.101_228_535), (0.960_289_84, 0.101_228_535),
+    ];
+
+    fn rule(nodes: &[(f32, f32)], f: impl Fn(f32) -> f32, t0: f32, t1: f32) -> f32 {
         let (mid, half) = (0.5 * (t0 + t1), 0.5 * (t1 - t0));
-        let nodes = &G5;
-        nodes.iter().map(|(x, w)| w * density(b, r, mid + half * x)).sum::<f32>() * half
+        nodes.iter().map(|(x, w)| w * f(mid + half * x)).sum::<f32>() * half
+    }
+
+    /// room_beam.wesl `beam_part` without the near fade: one five-point rule with no start fade;
+    /// with one, split at the fade's end plane, the eight-point rule inside it.
+    fn gauss(b: &GpuBeam, r: &Ray, t0: f32, t1: f32) -> f32 {
+        let f = |t| density(b, r, t);
+        if b.lean.z <= 0.0 {
+            return rule(&G5, f, t0, t1);
+        }
+        let end = b.lean.z * b.a.w;
+        let cut = if r.sd.abs() > 1e-8 { ((end - r.s0) / r.sd).clamp(t0, t1) } else { t0 };
+        let piece = |p0: f32, p1: f32| {
+            let inside = r.s0 + r.sd * (0.5 * (p0 + p1)) < end;
+            rule(if inside { &G8[..] } else { &G5[..] }, f, p0, p1)
+        };
+        let mut sum = 0.0;
+        if cut > t0 {
+            sum += piece(t0, cut);
+        }
+        if t1 > cut {
+            sum += piece(cut, t1);
+        }
+        sum
     }
 
     fn steps(b: &GpuBeam, r: &Ray, t0: f32, t1: f32, n: usize) -> f64 {
@@ -502,32 +601,81 @@ mod tests {
         (0..n).map(|i| density(b, r, (t0 as f64 + (i as f64 + 0.5) * dt) as f32) as f64).sum::<f64>() * dt
     }
 
+    /// The rules integrate the density exactly: outside the start fade it is a polynomial of
+    /// degree nine along the ray (five points: exact to degree nine); inside it the smoothstep
+    /// (cubic in the ray's distance) makes it degree twelve, which the eight-point rule (exact to
+    /// degree fifteen) integrates, the shader's near-fade cubic on top included. Checked against
+    /// a fine sum with no fade, the default fade and long ones, through the fade's part of the
+    /// beam and past it.
     #[test]
     fn the_quadrature_is_the_integral() {
-        let g = gpu_beam(&beam(), &Affine3A::IDENTITY, 0.35, Vec3::ONE).expect("a beam");
-        let centre = g.a.truncate() + g.axis.truncate() * (0.3 * g.a.w);
-        // Rays from all around through points of the beam, and from inside it.
-        let mut checked = 0;
-        for i in 0..64 {
-            let k = i as f32;
-            let dir = Vec3::new((k * 1.37).sin(), (k * 0.71).cos(), (k * 2.13).sin() * 0.8).normalize();
-            let target = centre + g.u.truncate() * (g.u.w * 0.6 * (k * 0.9).sin()) + g.v.truncate() * (g.v.w * 0.5 * (k * 1.7).cos());
-            let eye = if i % 8 == 0 { target } else { target - dir * 1500.0 };
-            {
-                let r = beam_ray(&g, eye, dir);
-                let (t0, t1) = clip(&g, &r, 1e6);
-                if t1 <= t0 {
-                    continue;
+        for start_fade in [0.0, START_FADE, 0.6, 0.9] {
+            let g = gpu_beam(&beam(), &Affine3A::IDENTITY, 0.35, start_fade, Vec3::ONE).expect("a beam");
+            assert_eq!(g.lean.z, start_fade);
+            for along in [0.1, 0.3] {
+                let centre = g.a.truncate() + g.axis.truncate() * (along * g.a.w);
+                // Rays from all around through points of the beam, and from inside it.
+                let mut checked = 0;
+                for i in 0..64 {
+                    let k = i as f32;
+                    let dir = Vec3::new((k * 1.37).sin(), (k * 0.71).cos(), (k * 2.13).sin() * 0.8).normalize();
+                    let target = centre + g.u.truncate() * (g.u.w * 0.6 * (k * 0.9).sin()) + g.v.truncate() * (g.v.w * 0.5 * (k * 1.7).cos());
+                    let eye = if i % 8 == 0 { target } else { target - dir * 1500.0 };
+                    let r = beam_ray(&g, eye, dir);
+                    let (t0, t1) = clip(&g, &r, 1e6);
+                    if t1 <= t0 {
+                        continue;
+                    }
+                    let exact = steps(&g, &r, t0, t1, 4096);
+                    let quad = gauss(&g, &r, t0, t1) as f64;
+                    if exact > 1e-3 {
+                        assert!(((quad - exact) / exact).abs() < 1e-4, "fade {start_fade}, {along}, {i}: {quad} against {exact}");
+                        checked += 1;
+                    }
                 }
-                let exact = steps(&g, &r, t0, t1, 4096);
-                let quad = gauss(&g, &r, t0, t1) as f64;
-                if exact > 1e-3 {
-                    assert!(((quad - exact) / exact).abs() < 1e-3, "{i}: {quad} against {exact}");
-                    checked += 1;
-                }
+                assert!(checked >= 60, "fade {start_fade}, {along}: {checked}");
             }
         }
-        assert!(checked >= 60, "{checked}");
+    }
+
+    /// A start fade of 0 is today's density and today's single five-point rule, to the bit; with
+    /// one the density is 0 at the bright end, rises, and is untouched from the fade's end on.
+    #[test]
+    fn the_start_fade_shapes_only_the_bright_end() {
+        let plain = gpu_beam(&beam(), &Affine3A::IDENTITY, 0.35, 0.0, Vec3::ONE).expect("a beam");
+        let faded = gpu_beam(&beam(), &Affine3A::IDENTITY, 0.35, START_FADE, Vec3::ONE).expect("a beam");
+        assert_eq!(GpuBeam { lean: plain.lean.with_z(START_FADE), ..plain }, faded, "the fade changes nothing else");
+        // A ray along the axis's middle, from behind the bright end out past the far one.
+        let (eye, dir) = (Vec3::new(0.0, 0.0, -50.0), Vec3::Z);
+        let r = beam_ray(&plain, eye, dir);
+        let (t0, t1) = clip(&plain, &r, 1e6);
+        assert!(t1 > t0);
+        assert_eq!(gauss(&plain, &r, t0, t1).to_bits(), rule(&G5, |t| plain_density(&plain, &r, t), t0, t1).to_bits());
+        for t in [t0, t0 + 10.0, t0 + 40.0, t0 + 120.0, t1 - 1.0] {
+            assert_eq!(density(&plain, &r, t).to_bits(), plain_density(&plain, &r, t).to_bits());
+        }
+        let rf = beam_ray(&faded, eye, dir);
+        let at = |share: f32| t0 + share * faded.a.w;
+        assert_eq!(density(&faded, &rf, at(0.0)), 0.0);
+        assert!(density(&faded, &rf, at(0.05)) < density(&faded, &rf, at(0.1)));
+        assert!(density(&faded, &rf, at(0.1)) < 0.5 * plain_density(&faded, &rf, at(0.1)));
+        for share in [0.26, 0.4, 0.7, 0.95] {
+            assert_eq!(density(&faded, &rf, at(share)), plain_density(&faded, &rf, at(share)), "{share}");
+        }
+        assert!(gauss(&faded, &rf, t0, t1) < gauss(&plain, &r, t0, t1));
+    }
+
+    /// The aids' values: numbers held to their range; anything else leaves the constant.
+    #[test]
+    fn the_aids_read_numbers_in_range() {
+        assert_eq!(aid_value(Some(" 0.4 "), 0.0, 0.9), Some(0.4));
+        assert_eq!(aid_value(Some("2"), 0.0, 0.9), Some(0.9));
+        assert_eq!(aid_value(Some("-1"), 0.0, 0.9), Some(0.0));
+        assert_eq!(aid_value(Some("NaN"), 0.0, 0.9), None);
+        assert_eq!(aid_value(Some("high"), 0.0, 0.9), None);
+        assert_eq!(aid_value(None, 0.0, 0.9), None);
+        assert_eq!(Look::default(), Look { peak: PEAK, start_fade: START_FADE });
+        assert_eq!(Look::default().tuning(), Vec4::new(0.20, 0.4, 1.6, 96.0));
     }
 
 }

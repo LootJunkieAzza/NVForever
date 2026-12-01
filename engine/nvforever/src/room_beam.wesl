@@ -1,6 +1,8 @@
 // Accumulate optical depth for the window shafts [design, #4698].
 // The depth prepass clips the view ray against the scene. A five-point Gauss-Legendre
-// rule integrates the degree-nine density outside the near fade.
+// rule integrates the degree-nine density outside the near fade and the start fade; an
+// eight-point rule (exact to degree fifteen) integrates the part inside the start fade, where
+// the smoothstep raises the degree to twelve, fifteen with the near fade as well.
 
 import nvf_assets::first_person_depth::FIRST_PERSON_DEPTH_SHARE;
 
@@ -28,7 +30,8 @@ struct Beam {
     v: vec4<f32>,
     // xyz: the axis (from the window into the room); w: 1 / the geometric mean of the full widths.
     axis: vec4<f32>,
-    // xy: how the end planes lean (along the axis per unit of u and v).
+    // xy: how the end planes lean (along the axis per unit of u and v); z: the start fade (the
+    // share of the length over which the density rises from zero at the bright end; 0: none).
     lean: vec4<f32>,
     // rgb: the colour (display values).
     colour: vec4<f32>,
@@ -46,6 +49,8 @@ const BEAM_BOX = array<u32, 36>(0u, 2u, 1u, 0u, 3u, 2u, 4u, 5u, 6u, 4u, 6u, 7u, 
 // Gauss-Legendre nodes and weights on [-1, 1] (room_beam.rs tests mirror them).
 const BEAM_G5_X = array<f32, 5>(0.0, -0.5384693, 0.5384693, -0.9061798, 0.9061798);
 const BEAM_G5_W = array<f32, 5>(0.5688889, 0.47862867, 0.47862867, 0.23692688, 0.23692688);
+const BEAM_G8_X = array<f32, 8>(-0.18343464, 0.18343464, -0.5255324, 0.5255324, -0.7966665, 0.7966665, -0.96028984, 0.96028984);
+const BEAM_G8_W = array<f32, 8>(0.36268377, 0.36268377, 0.31370664, 0.31370664, 0.22238104, 0.22238104, 0.101228535, 0.101228535);
 const BEAM_MEAN: f32 = 0.53333336;
 
 struct BeamOut {
@@ -121,7 +126,12 @@ fn beam_density(b: Beam, r: BeamRay, t: f32, near: f32) -> f32 {
     let px = max(1.0 - x * x, 0.0);
     let py = max(1.0 - y * y, 0.0);
     let pw = clamp(1.0 - w, 0.0, 1.0);
-    let density = px * px * py * py * pw;
+    var density = px * px * py * py * pw;
+    // The start fade: 0 at the bright end, 1 from `lean.z` of the length on (room_beam.rs
+    // START_FADE).
+    if b.lean.z > 0.0 {
+        density = density * smoothstep(0.0, b.lean.z, w);
+    }
     if near > 0.0 {
         return density * smoothstep(0.0, near, t);
     }
@@ -138,7 +148,44 @@ fn beam_gauss(b: Beam, r: BeamRay, t0: f32, t1: f32, near: f32) -> f32 {
     return sum * half;
 }
 
-// The integral over `range`, split where the near fade ends.
+fn beam_gauss8(b: Beam, r: BeamRay, t0: f32, t1: f32, near: f32) -> f32 {
+    let mid = 0.5 * (t0 + t1);
+    let half = 0.5 * (t1 - t0);
+    var sum = 0.0;
+    for (var i = 0u; i < 8u; i = i + 1u) {
+        sum = sum + BEAM_G8_W[i] * beam_density(b, r, mid + half * BEAM_G8_X[i], near);
+    }
+    return sum * half;
+}
+
+// One side of the start fade's end plane: the eight-point rule inside the fade, else the five.
+fn beam_piece(b: Beam, r: BeamRay, t0: f32, t1: f32, near: f32) -> f32 {
+    if r.s0 + r.sd * (0.5 * (t0 + t1)) < b.lean.z * b.a.w {
+        return beam_gauss8(b, r, t0, t1, near);
+    }
+    return beam_gauss(b, r, t0, t1, near);
+}
+
+// The integral over t0..t1, split where the start fade ends (no fade: today's single rule).
+fn beam_part(b: Beam, r: BeamRay, t0: f32, t1: f32, near: f32) -> f32 {
+    if b.lean.z <= 0.0 {
+        return beam_gauss(b, r, t0, t1, near);
+    }
+    var cut = t0;
+    if abs(r.sd) > 1e-8 {
+        cut = clamp((b.lean.z * b.a.w - r.s0) / r.sd, t0, t1);
+    }
+    var sum = 0.0;
+    if cut > t0 {
+        sum = sum + beam_piece(b, r, t0, cut, near);
+    }
+    if t1 > cut {
+        sum = sum + beam_piece(b, r, cut, t1, near);
+    }
+    return sum;
+}
+
+// The integral over `range`, split where the near fade ends and where the start fade ends.
 fn beam_integral(b: Beam, r: BeamRay, range: vec2<f32>, near: f32) -> f32 {
     if range.y <= range.x {
         return 0.0;
@@ -146,10 +193,10 @@ fn beam_integral(b: Beam, r: BeamRay, range: vec2<f32>, near: f32) -> f32 {
     let split = clamp(near, range.x, range.y);
     var sum = 0.0;
     if split > range.x {
-        sum = sum + beam_gauss(b, r, range.x, split, near);
+        sum = sum + beam_part(b, r, range.x, split, near);
     }
     if range.y > split {
-        sum = sum + beam_gauss(b, r, split, range.y, 0.0);
+        sum = sum + beam_part(b, r, split, range.y, 0.0);
     }
     return sum;
 }
