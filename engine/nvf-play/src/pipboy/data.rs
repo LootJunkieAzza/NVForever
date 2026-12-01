@@ -833,6 +833,8 @@ pub struct Game<'w> {
     places: Option<Res<'w, RadioPlaces>>,
     phys: Option<ResMut<'w, crate::phys::PhysState>>,
     holotape: Option<ResMut<'w, crate::holotape::Holotape>>,
+    /// The other co-op players (nvforever `coop.rs`): their heads on the maps, travelled to.
+    mates: Option<Res<'w, crate::coop_mates::SocialMates>>,
 }
 
 /// What the player presses.
@@ -3070,6 +3072,16 @@ fn world_map(st: &mut DataState, game: &Game, pointer: Option<Vec2>, aiming: boo
             (r, d) => r.or(d),
         });
     }
+    // The other co-op players: outdoors in a worldspace of this map where they stand, indoors at
+    // a door outdoors into their interior, with "In <cell>" under the name.
+    for (mate, (mate_world, at), inside) in mate_spots(st, game) {
+        let Some(projection) = map_for(st, game, mate_world).filter(|p| p.root == m.root) else { continue };
+        let uv = projection.uv(at[0], at[1]);
+        marks.push(MapMark { icon: Some((HEAD_KIND, true)), custom_icon: Some(crate::coop_mates::HEAD.into()), highlighted: false, at: on_map(uv), form: mate.reference, uv: Some(uv), name: if st.tile_rows { mate.name.clone() } else { String::new() }, detail: inside.clone().filter(|_| st.tile_rows), recent: false, outside: None });
+        names.push(mate.name.clone());
+        forms.push(mate.reference);
+        details.push(inside);
+    }
     let mut quests = Vec::new();
     let mut targets = Vec::new();
     let mut target_uvs = Vec::new();
@@ -3553,6 +3565,18 @@ fn local_map(st: &mut DataState, game: &Game, pointer: Option<Vec2>) -> MapShown
             }
         }
     }
+    // The other co-op players in this interior, or outdoors in this worldspace.
+    for mate in game.mates.iter().flat_map(|m| m.mates.iter()).filter(|m| m.interior == loc.interior && (m.interior.is_some() || m.world == loc.world)) {
+        let at = on_map(mate.feet[0], mate.feet[1]);
+        let uv = Some(view.local_uv(mate.feet[0], mate.feet[1]));
+        if inside(at) {
+            marks.push(MapMark { icon: Some((HEAD_KIND, true)), custom_icon: Some(crate::coop_mates::HEAD.into()), highlighted: false, at, form: mate.reference, uv, name: String::new(), detail: None, recent: false, outside: None });
+            names.push(mate.name.clone());
+        }
+        if st.tile_rows {
+            rows.push(MapMark { icon: Some((HEAD_KIND, true)), custom_icon: Some(crate::coop_mates::HEAD.into()), highlighted: false, at, form: mate.reference, uv, name: mate.name.clone(), detail: None, recent: false, outside: None });
+        }
+    }
     // Quest markers stay inside the window [documented: map_menu.xml
     // LocalMapQuestMarkerTemplate, clamped to the view rectangle].
     let targets: Vec<Target> = quest_targets(st, game).into_iter().filter(|t| t.interior == loc.interior && (t.interior.is_some() || t.world == loc.world)).collect();
@@ -3704,6 +3728,41 @@ pub(crate) fn refresh_quest_targets(time: Res<Time<Real>>, state: Option<ResMut<
         }
     }
     st.target_checks = checks;
+}
+
+/// A co-op player's head on a map is drawn with the map marker pictures' kind 0 (its own
+/// picture is the custom icon, [`crate::coop_mates::HEAD`]).
+const HEAD_KIND: u8 = 0;
+
+/// The other co-op players for the World Map: each one with the worldspace and spot its head
+/// stands at, and the line under its name. Outdoors: where it stands. Indoors: at a door
+/// outdoors into its interior (`Game::doors_into`, as a quest target indoors, [`targets_of`]),
+/// "In <the cell's name>"; one whose interior has no way outdoors is not drawn [design].
+/// One co-op player's head for the World Map: the player, the worldspace and spot, the line under its name.
+type MateSpot = (crate::coop_mates::Mate, (u32, [f32; 3]), Option<String>);
+
+fn mate_spots(st: &mut DataState, game: &Game) -> Vec<MateSpot> {
+    let mut out = Vec::new();
+    for mate in game.mates.iter().flat_map(|m| m.mates.iter()).filter(|m| !m.lost) {
+        match mate.interior {
+            None => out.push((mate.clone(), (mate.world, mate.feet), None)),
+            Some(cell) => {
+                let (Some(sim), Some(rt)) = (game.sim.as_ref(), game.script.as_ref().and_then(|s| s.rt.as_ref())) else { continue };
+                let refs = sim.refs;
+                let direct = st.doors_into.entry(cell).or_insert_with(|| rt.game.doors_into(FormId(cell)));
+                let door = fnv_game::quest_targets::marker_door(&sim.world, direct, true).and_then(|d| {
+                    let pos = sim.world.peek(d).map(|s| s.pos).or_else(|| refs.get(d).map(|p| p.pos))?;
+                    let world = refs.cell_world.get(&refs.get(d)?.cell?)?.0;
+                    Some((world, pos))
+                });
+                if let Some(spot) = door {
+                    let name = rt.game.data.full_names.get(&FormId(cell)).cloned().unwrap_or_else(|| rt.game.data.name(FormId(cell)));
+                    out.push((mate.clone(), spot, Some(format!("In {name}"))));
+                }
+            }
+        }
+    }
+    out
 }
 
 /// The targets of the active quest's objectives shown and not done whose conditions pass

@@ -540,6 +540,10 @@ pub mod more_flag {
     /// Somewhere no one may fast travel to this player: in a conversation or a scene that
     /// holds the controls, or with fast travel turned off by a script.
     pub const NO_TRAVEL: u8 = 4;
+    /// Behind a loading screen (a fast travel, a door): the others' copies of this player
+    /// are not in the place it was last seen in, so they are taken out of it at once, not
+    /// left standing there until the load is over.
+    pub const LOADING: u8 = 16;
 }
 
 impl PlayerState {
@@ -550,6 +554,11 @@ impl PlayerState {
 
     pub fn has(&self, f: u8) -> bool {
         self.flags & f != 0
+    }
+
+    /// Behind a loading screen ([`more_flag::LOADING`]).
+    pub fn loading(&self) -> bool {
+        self.more & more_flag::LOADING != 0
     }
 
     pub fn worn(&self) -> &[u32] {

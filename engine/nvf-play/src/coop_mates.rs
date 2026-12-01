@@ -24,6 +24,10 @@ use crate::activate::outcome::Action;
 use crate::player::Player;
 use crate::PlaySet;
 
+/// The picture of a player's head on the maps (a Vault Boy face of the game's message icons,
+/// under `textures\`) [design: the plain face for every player].
+pub const HEAD: &str = "interface\\icons\\message icons\\glow_message_vaultboy_neutral.dds";
+
 /// Another player, as this game draws it ([`SocialMates`]).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Mate {
@@ -41,6 +45,17 @@ pub struct Mate {
     pub body: Option<[f32; 3]>,
     /// Its connection is lost for now.
     pub lost: bool,
+    /// Where it is: the interior cell it stands in (`Some`), else the worldspace it stands
+    /// in outdoors (`world`). For the maps' heads and the fast travel to it
+    /// (`crate::pipboy::data`).
+    pub interior: Option<u32>,
+    pub world: u32,
+    /// In a fight, or somewhere fast travel to it is turned off: the others' fast travel to
+    /// this player is refused (`crate::pipboy::data::travel`).
+    pub combat: bool,
+    pub no_travel: bool,
+    /// Behind a loading screen: where it was last seen is not where it is.
+    pub loading: bool,
 }
 
 /// The other players in this co-op game (empty outside co-op).
