@@ -470,8 +470,8 @@ const SLIDER_UP: f32 = 10.0;
 /// A slider's parts with Sharp on, each in a box from [`LEFT`] to [`RIGHT`] and from
 /// [`SLIDER_UP`] above the track's top, the knob's height: its ground (the track, its middle
 /// where the 2-high fill's was, and the tick at its middle), the race's tick, the lit part
-/// from the middle to the knob, the knob, and the two arrows, the kit's triangle in the
-/// pictures' boxes. The lines are the kit's line and the ticks as wide, the knob the fill's
+/// from the middle to the knob, the knob, and the two arrows, the kit's triangle as high as
+/// the pictures' chevrons ([`sharp_arrow`]). The lines are the kit's line and the ticks as wide, the knob the fill's
 /// 10 by 22 [design: owner's test of 2026-11-30, "check all box UIs and make sure they have
 /// their Sharp font version"].
 struct SharpSlider {
@@ -497,9 +497,25 @@ fn sharp_slider(fraction: f32, race: Option<f32>) -> SharpSlider {
     let (a, b) = if kx < mid { (kx, mid) } else { (mid, kx) };
     let lit = (b > a).then(|| line(Drawing::new(w, h), a, b));
     let knob = Drawing::new(w, h).block(x(kx) - 5.0, y(-10.0), x(kx) + 5.0, y(12.0));
-    let arrow_y = y(1.0) - ARROW.y / 2.0;
-    let arrows = Drawing::new(w, h).arrow(0.0, arrow_y, ARROW.x, ARROW.y, Dir::Left).arrow(w - ARROW.x, arrow_y, ARROW.x, ARROW.y, Dir::Right);
+    let (aw, ah) = sharp_arrow();
+    let arrow_y = y(1.0) - ah / 2.0;
+    let arrows = Drawing::new(w, h).arrow(0.0, arrow_y, aw, ah, Dir::Left).arrow(w - aw, arrow_y, aw, ah, Dir::Right);
     SharpSlider { ground, race, lit, knob, arrows }
+}
+
+/// How much of the arrows' picture's height its chevron takes, on the box's middle: 26 of the
+/// atlas piece's 31 texels, from 2.5 to 28.5, the point at the piece's edge and the open ends
+/// 2.5 of its 15 in [observed: `textures\interface\interfaceshared0.dds`, `arrow_right.dds`'s
+/// and `arrow_left.dds`'s cells at 736 and 752, 832, texels at half strength or more, read
+/// 2026-12-01; 13 texels deep and 26 high, a right angle at the point].
+const CHEVRON_HEIGHT: f32 = 26.0 / 31.0;
+
+/// A slider's arrow with Sharp on (width, height): the menus' one triangle (90 degrees at its
+/// point) as high as the picture's chevron in the arrow's box ([`ARROW`], [`CHEVRON_HEIGHT`]),
+/// its point at the box's outer side as the chevron's [design: Menu Font Sharp].
+fn sharp_arrow() -> (f32, f32) {
+    let h = ARROW.y * CHEVRON_HEIGHT;
+    (h / 2.0, h)
 }
 
 /// The panel's frame with Sharp on, over the panel `panel_h` high: the top and bottom lines
@@ -716,7 +732,12 @@ fn spawn_panel(p: &mut ChildSpawnerCommands, m: &Model, kit: &Kit, layout: Layou
             fill(p, THICK, y, PANEL_W - 2.0 * THICK, h - 6.0, highlight());
             // The small square the game's lists mark a row with, level with the label.
             let mark_y = y + if matches!(v, RowView::Choice { .. }) { 14.0 } else { 10.0 };
-            piece(p, &kit.pieces.square, [MARK_X, mark_y, MARK_SIZE, MARK_SIZE], accent(1.0), accent(1.0));
+            if crate::vector_menu::on() {
+                // Sharp: the picture's square in vector (`crate::vector_menu::marker`).
+                vector(p, crate::vector_menu::marker(MARK_SIZE), MARK_X, mark_y, accent(1.0));
+            } else {
+                piece(p, &kit.pieces.square, [MARK_X, mark_y, MARK_SIZE, MARK_SIZE], accent(1.0), accent(1.0));
+            }
         }
         hits.push(Hit { rect: [0.0, y, PANEL_W, h], what: HitWhat::Row(i) });
         let label_colour = if on { bone(1.0) } else { bone(0.78) };
@@ -929,8 +950,18 @@ mod tests {
         assert_eq!((lit.min.x, lit.max.x, lit.center().y), (mid, kx, 1.0));
         assert_eq!(back(rects(&s.knob)[0]), Rect::new(kx - 5.0, -10.0, kx + 5.0, 12.0), "the fill's knob");
         assert_eq!(back(rects(s.race.as_ref().unwrap())[0]).center().x, TRACK_X0 + (TRACK_X1 - TRACK_X0) * 0.25);
-        // Two triangles; at the middle nothing lit.
+        // Two triangles, their points at the arrows' boxes' outer sides, as high as the
+        // pictures' chevrons (16.8 of 20) on the track's middle, right-angled; at the middle
+        // nothing lit.
         assert_eq!((s.arrows.parts.len(), rects(&s.arrows).len()), (2, 0));
+        let (aw, ah) = sharp_arrow();
+        assert!((ah - 20.0 * 26.0 / 31.0).abs() < 1e-4 && (aw * 2.0 - ah).abs() < 1e-4);
+        let crate::vector_hud::Form::Poly(left) = &s.arrows.parts[0].form else { panic!("a triangle") };
+        let crate::vector_hud::Form::Poly(right) = &s.arrows.parts[1].form else { panic!("a triangle") };
+        let on_track = |q: &Vec2| (q.y - (SLIDER_UP + 1.0)).abs() < 1e-4;
+        assert!(left.iter().any(|q| q.x == 0.0 && on_track(q)));
+        assert!(right.iter().any(|q| (q.x - (RIGHT - LEFT)).abs() < 1e-4 && on_track(q)));
+        assert!(left.iter().all(|q| (q.y - (SLIDER_UP + 1.0)).abs() <= ah / 2.0 + 1e-4));
         assert!(sharp_slider(0.5, None).lit.is_none() && sharp_slider(0.5, None).race.is_none());
     }
 

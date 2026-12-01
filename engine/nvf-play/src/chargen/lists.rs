@@ -571,7 +571,12 @@ fn list(p: &mut ChildSpawnerCommands, c: &mut Ctx, v: &ListView, s: &Shape) {
                 }
                 let color = if r.dim { amber(128.0) } else { bright };
                 if r.marked {
-                    c.image(row, "square_filled.dds", at(MARK.x, MARK.y, MARK_SIZE, MARK_SIZE), color, ());
+                    if sharp {
+                        // Sharp: the picture's square in vector (`crate::vector_menu::marker`).
+                        c.drawing(row, &crate::vector_menu::marker(MARK_SIZE), MARK.x, MARK.y, color);
+                    } else {
+                        c.image(row, "square_filled.dds", at(MARK.x, MARK.y, MARK_SIZE, MARK_SIZE), color, ());
+                    }
                 }
                 c.wrapped(row, &r.text, s.text_x, TEXT_Y, s.wrap, color);
                 if let Some(val) = &r.value {
@@ -581,14 +586,31 @@ fn list(p: &mut ChildSpawnerCommands, c: &mut Ctx, v: &ListView, s: &Shape) {
                 // arrow under the pointer too.
                 if r.minus {
                     let lit = v.hover == Some(ListButton::Minus(i));
-                    arrow(row, c, MINUS_PIC[usize::from(lit)], ATTR_MINUS_X, "-", ListButton::Minus(i));
+                    if sharp {
+                        sharp_arrow(row, c, (lit, false), ATTR_MINUS_X, ListButton::Minus(i));
+                    } else {
+                        arrow(row, c, MINUS_PIC[usize::from(lit)], ATTR_MINUS_X, "-", ListButton::Minus(i));
+                    }
                 }
                 if r.plus {
                     let lit = v.hover == Some(ListButton::Plus(i)) || (i == v.selected && v.hover != Some(ListButton::Minus(i)));
-                    arrow(row, c, PLUS_PIC[usize::from(lit)], ATTR_PLUS_X, "+", ListButton::Plus(i));
+                    if sharp {
+                        sharp_arrow(row, c, (lit, true), ATTR_PLUS_X, ListButton::Plus(i));
+                    } else {
+                        arrow(row, c, PLUS_PIC[usize::from(lit)], ATTR_PLUS_X, "+", ListButton::Plus(i));
+                    }
                 }
             });
         }
+    });
+}
+
+/// An attribute row's "+" or "−" with Sharp on: the picture's shape as the menus' triangle in the
+/// picture's box (`crate::vector_menu::adjust_arrow`), filled when `lit` (the `_over` picture)
+/// and an outline otherwise, the "+" when `increase`; above the rows around it as [`arrow`].
+fn sharp_arrow(row: &mut ChildSpawnerCommands, c: &mut Ctx, (lit, increase): (bool, bool), x: f32, part: ListButton) {
+    row.spawn((at(x, ARROW_Y, ARROW, ARROW), Button, part, GlobalZIndex(crate::interface::TOP_MENU_Z + 1))).with_children(|a| {
+        c.drawing(a, &crate::vector_menu::adjust_arrow(ARROW, increase, lit), 0.0, 0.0, amber(255.0));
     });
 }
 

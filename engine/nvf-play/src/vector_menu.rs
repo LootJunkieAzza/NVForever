@@ -163,6 +163,42 @@ impl Drawing {
         self
     }
 
+    /// [`Drawing::arrow`] hollow: the triangle's sides [`LINE`] thick inside its box, its back
+    /// a line of the kit's (whole pixels from its near edge) and its inside cut out, so the
+    /// slanted sides are as thick as the back, measured across [design: Menu Font Sharp, a
+    /// game picture drawn as an outline].
+    pub fn hollow_arrow(mut self, x: f32, y: f32, w: f32, h: f32, dir: Dir) -> Drawing {
+        let (x1, y1, mx, my) = (x + w, y + h, x + w / 2.0, y + h / 2.0);
+        // Back to tip and half across, and the inside's: the back moves in a line, the tip
+        // back by a line over the sine of the tip's half angle.
+        let (depth, half) = match dir {
+            Dir::Left | Dir::Right => (w, h / 2.0),
+            Dir::Up | Dir::Down => (h, w / 2.0),
+        };
+        let sine = half / (half * half + depth * depth).sqrt();
+        let inner = (depth - LINE - LINE / sine.max(1e-3)).max(0.0);
+        let inner_half = inner * half / depth.max(1e-3);
+        // A point `along` from the back towards the tip, `across` off the middle.
+        let to = |along: f32, across: f32| match dir {
+            Dir::Right => (x + along, my + across),
+            Dir::Left => (x1 - along, my + across),
+            Dir::Down => (mx + across, y + along),
+            Dir::Up => (mx + across, y1 - along),
+        };
+        self = self.arrow(x, y, w, h, dir);
+        self = match dir {
+            Dir::Right => self.vline(x, y, y1),
+            Dir::Left => self.vline_left(x1, y, y1),
+            Dir::Down => self.hline(x, x1, y),
+            Dir::Up => self.hline_up(x, x1, y1),
+        };
+        if inner > 0.0 {
+            let points = [to(LINE, -inner_half), to(LINE + inner, 0.0), to(LINE, inner_half)];
+            self.parts.push(vector_hud::poly(&points).cut());
+        }
+        self
+    }
+
     /// A filled rectangle (a scroll marker, a tick).
     pub fn block(mut self, x0: f32, y0: f32, x1: f32, y1: f32) -> Drawing {
         self.parts.push(vector_hud::rect(x0, y0, x1, y1));
@@ -387,6 +423,59 @@ pub fn transfer_arrow(w: f32, h: f32, dir: Dir) -> Drawing {
     d
 }
 
+/// How much of its picture's box the lists' marker square fills, from the box's top left, as
+/// a part of the box's side: the square 19 texels of the 32 at the cell's top left, drawn
+/// from the atlas piece's 31 (the half texel in from each side), so its edge falls 18.5 of
+/// the 31 in [observed: `textures\interface\interfaceshared0.dds`, `square_filled.dds`'s
+/// cell at 544, 832, and `interface\shared\marker\square_filled.dds`, read 2026-12-01; its
+/// inside is a little fainter, alpha 221 of 255 within a 3-texel rim, not drawn here].
+pub const MARKER_SQUARE: f32 = 18.5 / 31.0;
+
+/// The lists' marker (`square_filled.dds`) in its picture's box `size` square, Sharp only: a
+/// filled square [`MARKER_SQUARE`] of the box at its top left, where the picture's is, its
+/// sides alike to the pixel (the drawing's top left on the box's) [design: Menu Font Sharp].
+pub fn marker(size: f32) -> Drawing {
+    let side = size * MARKER_SQUARE;
+    Drawing::new(size, size).block(0.0, 0.0, side, side)
+}
+
+/// The adjust arrows' shapes in their 64-texel pictures (left, top, right, bottom, texels):
+/// a box with a 90-degree point, 23 high, the increase's from 16 to its point at 45, the
+/// decrease's from its point at 20 to 49, both from 20 to 43 down; the plain one an outline 3
+/// texels thick round a "+" or "−", the lit one (`_over`) filled [observed:
+/// `textures\interface\shared\arrow\adjust_increase.dds`, `adjust_increase_over.dds`,
+/// `adjust_decrease.dds`, `adjust_decrease_over.dds`, texels at half strength or more, read
+/// 2026-12-01].
+pub const ADJUST_INCREASE: [f32; 4] = [16.0, 20.0, 45.0, 43.0];
+pub const ADJUST_DECREASE: [f32; 4] = [20.0, 20.0, 49.0, 43.0];
+/// The adjust arrows' pictures' texels across.
+const ADJUST_TEXELS: f32 = 64.0;
+
+/// A list row's "+" (`increase`) or "−" in its picture's box `size` square, Sharp only: the
+/// menus' one triangle ([`ARROW`]'s 90 degrees) as high as the picture's shape and on its
+/// middle, pointing as it does, filled when `lit` (the `_over` picture's) and an outline
+/// otherwise (the plain one's) [design: Menu Font Sharp; the shapes: [`ADJUST_INCREASE`]].
+pub fn adjust_arrow(size: f32, increase: bool, lit: bool) -> Drawing {
+    let k = size / ADJUST_TEXELS;
+    let [l, t, r, b] = if increase { ADJUST_INCREASE } else { ADJUST_DECREASE };
+    let (h, mid) = ((b - t) * k, (l + r) / 2.0 * k);
+    let (w, x, y) = (h / 2.0, mid - h / 4.0, t * k);
+    let dir = if increase { Dir::Right } else { Dir::Left };
+    let d = Drawing::new(size, size);
+    if lit {
+        d.arrow(x, y, w, h, dir)
+    } else {
+        d.hollow_arrow(x, y, w, h, dir)
+    }
+}
+
+/// A backing at least `alpha` dark: the Box Background row's darkness, or `alpha` where that
+/// is darker (a box over a busy list, the "How many?" prompt, whose game file's own backing is
+/// darker than the row's default) [design: Menu Font Sharp].
+pub fn shade_at_least(alpha: f32) -> Color {
+    Color::BLACK.with_alpha(crate::interface::box_backing().max(alpha.clamp(0.0, 1.0)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -472,6 +561,67 @@ mod tests {
         let d = scrollbar(32.0, 365.0, Some((10.0, 50.0)));
         assert_eq!(d.parts.len(), 3);
         assert_eq!(scrollbar(32.0, 365.0, None).parts.len(), 2);
+    }
+
+    #[test]
+    fn the_marker_is_a_square_where_the_pictures_is() {
+        let d = marker(25.0);
+        let r = match &d.parts[0].form {
+            vector_hud::Form::Rect(r) => *r,
+            _ => panic!("a block"),
+        };
+        assert!((r.max.x - 25.0 * 18.5 / 31.0).abs() < 1e-4 && r.min == Vec2::ZERO && r.max.x == r.max.y, "{r:?}");
+        // As many pixels across as down at 50% on a 4K view.
+        let mask = vector_hud::ink(&d.shape(vector_hud::glow_reach()), 1.125);
+        let lit = |x: usize, y: usize| mask.at(x, y) >= 0.5;
+        let across = (0..mask.width).filter(|&x| (0..mask.height).any(|y| lit(x, y))).count();
+        let down = (0..mask.height).filter(|&y| (0..mask.width).any(|x| lit(x, y))).count();
+        assert_eq!(across, down);
+    }
+
+    #[test]
+    fn the_adjust_arrows_are_the_one_triangle_on_the_pictures_shapes() {
+        // The "+": 23 high on the shape's middle (30.5, 31.5 texels), half as deep (90 degrees).
+        let lit = adjust_arrow(64.0, true, true);
+        let vector_hud::Form::Poly(p) = &lit.parts[0].form else { panic!("a triangle") };
+        let (lo, hi) = p.iter().fold((Vec2::splat(f32::MAX), Vec2::splat(f32::MIN)), |(a, b), q| (a.min(*q), b.max(*q)));
+        assert!((hi.y - lo.y - 23.0).abs() < 1e-4 && (hi.x - lo.x - 11.5).abs() < 1e-4);
+        assert!(((lo.x + hi.x) / 2.0 - 30.5).abs() < 1e-4 && ((lo.y + hi.y) / 2.0 - 31.5).abs() < 1e-4);
+        assert_eq!(lit.parts.len(), 1);
+        // The "−" points left on its own shape's middle (34.5).
+        let minus = adjust_arrow(64.0, false, true);
+        let vector_hud::Form::Poly(p) = &minus.parts[0].form else { panic!("a triangle") };
+        assert!(p.iter().any(|q| (q.x - (34.5 - 5.75)).abs() < 1e-4 && (q.y - 31.5).abs() < 1e-4), "{p:?}");
+        // The plain one: the outline, its inside cut.
+        let plain = adjust_arrow(64.0, true, false);
+        assert!(plain.parts.last().is_some_and(|p| p.cut));
+    }
+
+    #[test]
+    fn a_hollow_arrow_is_lit_on_its_sides_and_empty_inside() {
+        // A right-pointing 90-degree triangle 40 high at 2 pixels a unit.
+        let d = Drawing::new(20.0, 40.0).hollow_arrow(0.0, 0.0, 20.0, 40.0, Dir::Right);
+        let mask = vector_hud::ink(&d.shape(0.0), 2.0);
+        let row = mask.height / 2;
+        let lit: Vec<usize> = (0..mask.width).filter(|&x| mask.at(x, row) >= 0.5).collect();
+        // The back a line (6 pixels), the inside empty, the tip lit.
+        assert_eq!(lit.iter().take_while(|&&x| x < 6).count(), 6, "{lit:?}");
+        assert!(mask.at(15, row) < 0.5 && mask.at(10, row) < 0.5, "{lit:?}");
+        assert!(mask.at(37, row) >= 0.5);
+        // Each way it points, mirrored.
+        let l = Drawing::new(20.0, 40.0).hollow_arrow(0.0, 0.0, 20.0, 40.0, Dir::Left);
+        let ml = vector_hud::ink(&l.shape(0.0), 2.0);
+        for x in 0..mask.width {
+            assert!((mask.at(x, row) - ml.at(mask.width - 1 - x, row)).abs() < 0.3, "{x}");
+        }
+    }
+
+    #[test]
+    fn a_backing_is_at_least_as_dark_as_asked() {
+        let row = crate::interface::box_backing();
+        assert_eq!(shade_at_least(0.0).alpha(), row);
+        assert_eq!(shade_at_least(1.0).alpha(), 1.0);
+        assert_eq!(shade_at_least(row.max(0.93)).alpha(), row.max(0.93));
     }
 
     #[test]

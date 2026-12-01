@@ -578,8 +578,12 @@ pub fn meter_box(ui: &Ui) -> Option<super::layout::Rect> {
 #[derive(Clone, Debug, PartialEq)]
 pub enum SharpPart {
     /// A vector drawing (`crate::vector_menu`), its top left `at` units from the piece's box's:
-    /// the frame with its backing, an arrow, a button's box.
+    /// an arrow, a button's box.
     Drawing(crate::vector_menu::Drawing, bevy::prelude::Vec2),
+    /// The frame with its backing, on the piece's box's top left: the backing at least as dark
+    /// as the file's background picture was to be drawn (its alpha, 0 to 1), the Box
+    /// Background row's darkness where that is darker (`crate::vector_menu::shade_at_least`).
+    Backed(crate::vector_menu::Drawing, f32),
     /// The meter's ground (`crate::vector_hud::meter_ground`).
     Ground,
     /// The meter's ticks over `full` units of the meter (`crate::vector_hud::meter_ticks`), cut
@@ -624,7 +628,11 @@ pub fn prompt_frame(w: f32, below: f32, side: f32) -> crate::vector_menu::Drawin
 ///   frame's box, with the boxes' backing over the frame alone, ending on its lines' pixels
 ///   (`crate::vector_menu::Drawing::fill`), in place of the background picture
 ///   (`QM_Background`, `solid_black.dds` over the whole box), as the hand-built prompt's. The
-///   frame is drawn first, under everything; the other pieces are dropped.
+///   backing is as dark as that picture was to be drawn ([`SharpPart::Backed`], its alpha,
+///   `background_alpha`'s 237 of 255 as written) where the Box Background row is lighter (70%
+///   by default), so the list behind the prompt does not show through its words [design: Menu
+///   Font Sharp, the item list read busy through the row's 70%]. The frame is drawn first,
+///   under everything; the other pieces are dropped.
 /// - **The meter** (`meter.xml`): its ground and its ticks ([`SharpPart::Ground`],
 ///   [`SharpPart::Ticks`], over the ground's width).
 /// - **The arrows** (`main_arrow_left.dds`, `main_arrow_right.dds`): the menus' one triangle
@@ -660,9 +668,12 @@ pub fn sharp_prompt(ui: &Ui, pieces: &mut Vec<super::draw::Piece>) -> HashMap<Ti
         if w > 0.0 && below > 0.0 && side > 0.0 {
             let background = ui.find_tile(BACKGROUND).and_then(|t| pieces.iter().position(|p| p.tile == t && shows(p, "solid_black.dds")));
             let frame = prompt_frame(w, below, side);
-            let frame = if background.is_some() { frame.fill(0.0, 0.0, w, below + LINE) } else { frame };
+            let part = match background {
+                Some(b) => SharpPart::Backed(frame.fill(0.0, 0.0, w, below + LINE), pieces[b].colour[3]),
+                None => SharpPart::Drawing(frame, Vec2::ZERO),
+            };
             pieces[top[0]].rect.height = f64::from(below + LINE);
-            parts.insert(pieces[top[0]].tile, SharpPart::Drawing(frame, Vec2::ZERO));
+            parts.insert(pieces[top[0]].tile, part);
             dropped.extend(top[1..].iter().chain(&bottom).chain(&background).map(|&i| pieces[i].tile));
             first = Some(pieces[top[0]].tile);
         }
@@ -913,10 +924,11 @@ pub fn describe_quantity(ui: &Ui) -> String {
 /// names, which are what [`sharp_prompt`] reads, and the places and sizes docs/spec-notes/
 /// barter-menu.md §7 describes: the frame 690 wide, its bottom line 290 lower, sides 50 long;
 /// the meter 391 x 24 at 149.5, 115, half full; the arrows 17.5 x 35 at 130 and 549; Ok's box
-/// shown (the pointer over it), Cancel's not.
+/// shown (the pointer over it), Cancel's not; the background at 237, as [`write_quantity`]
+/// writes it.
 #[cfg(test)]
 pub(crate) const SHARP_PROMPT_TEST_LAYOUT: &str = r#"<menu name="QuantityMenu"><rect name="NOGLOW_BRANCH">
-  <image name="QM_Background"><filename>Interface\Shared\background\solid_black.dds</filename><x>270</x><y>295</y><width>740</width><height>370</height><zoom>-1</zoom><depth>1</depth></image>
+  <image name="QM_Background"><filename>Interface\Shared\background\solid_black.dds</filename><x>270</x><y>295</y><width>740</width><height>370</height><zoom>-1</zoom><alpha>237</alpha><depth>1</depth></image>
   <hotrect name="QM_MainRect"><x>292</x><y>337</y><depth>2</depth>
     <rect name="QM_TopBracket"><width>690</width><height>50</height>
       <image name="MainLine"><filename>solid.dds</filename><texatlas>Interface\InterfaceShared.tai</texatlas><width>690</width><height>2</height></image>
@@ -1434,7 +1446,8 @@ mod tests {
             .vline(0.0, 243.0, 293.0)
             .vline_left(690.0, 243.0, 293.0)
             .fill(0.0, 0.0, 690.0, 293.0);
-        assert_eq!(parts[&frame.tile], SharpPart::Drawing(hand_built, Vec2::ZERO));
+        // Its backing at least the background picture's alpha (the layout's 237).
+        assert_eq!(parts[&frame.tile], SharpPart::Backed(hand_built, 237.0 / 255.0));
         // The meter.
         assert_eq!(parts[&tile("QM_AmountMeter/MeterBackground")], SharpPart::Ground);
         assert_eq!(parts[&tile("QM_AmountMeter/MeterImage")], SharpPart::Ticks { full: 391.0 });

@@ -26,7 +26,8 @@
 //! 1010 from 75 down, 47 apart; the bottom bracket at 680. Observed: the screenshots for
 //! the words and how dim the dim rows are]. With the Menu Font row at Sharp the headline,
 //! the cards' lines, the highlight box and the bottom bracket are the shared kit's
-//! (`crate::vector_menu`), their corners joined.
+//! (`crate::vector_menu`), their corners joined, and the equipped square and the arrow its
+//! square and triangle in the pictures' places.
 //!
 //! Test aid `NVF_PLAY_TEST_REPAIR=<seconds>:<action>[,…]`: `down`, `up`, `repair` (the
 //! chosen row), `all` (Repair All), `done`, `shot` (a screenshot `repair_menu.png` in the
@@ -701,6 +702,20 @@ fn highlight_drawing(w: f32, h: f32) -> Drawing {
     Drawing::new(w, h).frame(0.0, 0.0, w, h)
 }
 
+/// The arrow between the figures now and after the repair with Sharp on, in its picture's
+/// box ([`ARROW`], 80 square): the menus' one triangle pointing down, hollow as the picture's
+/// outline is, as wide as the picture's head and its point where the picture's is, so 40
+/// deep from 21.25 to 61.25 [observed: `textures\interface\shared\arrow\repair_arrow_down.dds`,
+/// read 2026-12-01: in its 64 texels, two uprights from 18 down to a head across the whole
+/// width at 31 closing to its point at 49, its lines 3 texels thick; the head, 64 across and
+/// 18 deep, is not a right angle, so the triangle keeps the width and the point and runs up
+/// over the uprights, 17 to 49 against the picture's 18 to 49] [design: Menu Font Sharp].
+fn repair_arrow() -> Drawing {
+    let k = ARROW.width() / 64.0;
+    let (w, tip) = (64.0 * k, 49.0 * k);
+    Drawing::new(ARROW.width(), ARROW.height()).hollow_arrow(0.0, tip - w / 2.0, w, w / 2.0, vector_menu::Dir::Down)
+}
+
 /// A card as `card_info.xml`: a line along its top, a short side fading down at its
 /// right, the title at 5 and the value right-aligned 10 before the end, 20 down. With the
 /// sharp letters its lines are the kit's, one drawing, the corner joined.
@@ -816,7 +831,10 @@ fn spawn(commands: &mut Commands, look: &mut RepairLook, presentation:(&View,cra
                     }
                     wrapped(row, &look.row, &r.label, name_x, NAME_Y*look.row.scale, name_wrap, c);
                     bar(row, BAR, r.condition, c);
-                    if r.extra.equipped {
+                    if r.extra.equipped && sharp {
+                        // Sharp: the picture's square in vector (`vector_menu::marker`).
+                        vector_menu::spawn(row, &vector_menu::marker(MARKER.width()), MARKER.min.x, MARKER.min.y, c, images);
+                    } else if r.extra.equipped {
                         let node = at(MARKER.min.x, MARKER.min.y, MARKER.width(), MARKER.height());
                         match &marker {
                             Some((img, rect)) => {
@@ -858,7 +876,10 @@ fn spawn(commands: &mut Commands, look: &mut RepairLook, presentation:(&View,cra
                 }
                 match r.quote {
                     Quote::Repair { to, cost } => {
-                        if let Some((img, rect)) = &arrow {
+                        if sharp {
+                            // Sharp: the picture's arrowhead as the menus' triangle (`repair_arrow`).
+                            vector_menu::spawn(m, &repair_arrow(), sx + ARROW.min.x, sy + ARROW.min.y, bright, images);
+                        } else if let Some((img, rect)) = &arrow {
                             m.spawn((at(sx + ARROW.min.x, sy + ARROW.min.y, ARROW.width(), ARROW.height()), ImageNode { rect: *rect, color: bright, image_mode: NodeImageMode::Stretch, ..ImageNode::new(img.clone()) }));
                         }
                         let g = crate::pipboy::frame::base(&look.gain.font);

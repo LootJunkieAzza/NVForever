@@ -1660,8 +1660,9 @@ enum Vectored {
     /// over the whole meter).
     Cut(VectorPicture),
     /// A vector drawing (`crate::vector_menu`) its offset in units from the box's top left: its
-    /// lines in the piece's colour, its backing the boxes' (`super::menus::SharpPart`).
-    Drawing(crate::vector_menu::Drawing, Vec2),
+    /// lines in the piece's colour, its backing the boxes' (`super::menus::SharpPart`), at least
+    /// as dark as the alpha given (`crate::vector_menu::shade_at_least`).
+    Drawing(crate::vector_menu::Drawing, Vec2, Option<f32>),
 }
 
 /// `piece` of the "How many?" prompt drawn in vector as `part` says
@@ -1679,7 +1680,8 @@ fn prompt_vector(piece: &Piece, part: &super::menus::SharpPart, picture: Option<
         (kept.entry(key).or_insert_with(|| images.add(vh::image(&shape, scale))).clone(), UVec2::new(w as u32, h as u32))
     };
     match part {
-        SharpPart::Drawing(d, offset) => Some(Vectored::Drawing(d.clone(), *offset)),
+        SharpPart::Drawing(d, offset) => Some(Vectored::Drawing(d.clone(), *offset, None)),
+        SharpPart::Backed(d, alpha) => Some(Vectored::Drawing(d.clone(), Vec2::ZERO, Some(*alpha))),
         SharpPart::Ground => {
             let size = Vec2::new(f(piece.rect.width), f(piece.rect.height));
             let (image, px) = bake((0, [size.x.to_bits(), size.y.to_bits(), 0, scale.to_bits()]), vh::meter_ground(size, scale));
@@ -1730,11 +1732,12 @@ fn spawn_vector(p: &mut ChildSpawnerCommands, piece: &Piece, v: &Vectored, image
             outer.overflow = Overflow::clip();
             v
         }
-        Vectored::Drawing(d, offset) => {
+        Vectored::Drawing(d, offset, least) => {
+            let shade = crate::vector_menu::shade_at_least(least.unwrap_or(0.0));
             return p
                 .spawn((outer, Pickable::IGNORE))
                 .with_children(|c| {
-                    let lines = crate::vector_menu::spawn(c, d, offset.x, offset.y, colour, images);
+                    let lines = crate::vector_menu::spawn_shaded(c, d, offset.x, offset.y, colour, shade, images);
                     c.commands().entity(lines).insert(Ink::Drawn);
                 })
                 .id();
@@ -3993,6 +3996,8 @@ mod tests {
         assert_eq!(backings.len(), 1, "the frame's backing alone: {backings:?}");
         let shade = backings[0].to_srgba();
         assert!(shade.red == 0.0 && shade.green == 0.0 && shade.blue == 0.0, "black at the boxes' shade: {shade:?}");
+        // As dark as the file's background (the layout's 237) or the Box Background row's.
+        assert!(shade.alpha >= 237.0 / 255.0 - 1e-6 && shade.alpha >= crate::interface::box_backing(), "{shade:?}");
         app.world_mut().resource_mut::<PaintedPrompt>().2 = false;
         app.update();
         let (lines, backings) = images(&mut app);

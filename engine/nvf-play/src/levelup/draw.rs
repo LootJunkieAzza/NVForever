@@ -143,23 +143,45 @@ fn list(p: &mut ChildSpawnerCommands, c: &mut Ctx, v: &View) {
                         // arrow under the pointer too.
                         if r.minus {
                             let lit = v.hover == Some(Part::Minus(i));
-                            arrow(row, c, MINUS_PIC[usize::from(lit)], MINUS_X, "-", Part::Minus(i));
+                            if sharp {
+                                sharp_arrow(row, c, (lit, false), MINUS_X, Part::Minus(i));
+                            } else {
+                                arrow(row, c, MINUS_PIC[usize::from(lit)], MINUS_X, "-", Part::Minus(i));
+                            }
                         }
                         if r.plus {
                             let lit = v.hover == Some(Part::Plus(i)) || (i == v.selected && v.hover != Some(Part::Minus(i)));
-                            arrow(row, c, PLUS_PIC[usize::from(lit)], PLUS_X, "+", Part::Plus(i));
+                            if sharp {
+                                sharp_arrow(row, c, (lit, true), PLUS_X, Part::Plus(i));
+                            } else {
+                                arrow(row, c, PLUS_PIC[usize::from(lit)], PLUS_X, "+", Part::Plus(i));
+                            }
                         }
                     }
                     Page::Perks => {
                         let color = if r.dim { amber(DIM_ROW) } else { bright };
                         if r.marked {
-                            c.image(row, "square_filled.dds", at(MARK.x, MARK.y, MARK_SIZE, MARK_SIZE), color, ());
+                            if sharp {
+                                // Sharp: the picture's square in vector (`crate::vector_menu::marker`).
+                                c.drawing(row, &crate::vector_menu::marker(MARK_SIZE), MARK.x, MARK.y, color);
+                            } else {
+                                c.image(row, "square_filled.dds", at(MARK.x, MARK.y, MARK_SIZE, MARK_SIZE), color, ());
+                            }
                         }
                         c.wrapped(row, &r.text, PERK_TEXT_X, TEXT_Y, PERK_WRAP, color);
                     }
                 }
             });
         }
+    });
+}
+
+/// A row's "+" or "−" with Sharp on: the picture's shape as the menus' triangle in the
+/// picture's box (`crate::vector_menu::adjust_arrow`), filled when `lit` (the `_over` picture)
+/// and an outline otherwise, the "+" when `increase`; above the rows around it as [`arrow`].
+fn sharp_arrow(row: &mut ChildSpawnerCommands, c: &mut Ctx, (lit, increase): (bool, bool), x: f32, part: Part) {
+    row.spawn((at(x, ARROW_Y, ARROW, ARROW), Button, part, GlobalZIndex(crate::interface::TOP_MENU_Z + 1))).with_children(|a| {
+        c.drawing(a, &crate::vector_menu::adjust_arrow(ARROW, increase, lit), 0.0, 0.0, amber(255.0));
     });
 }
 
