@@ -1028,7 +1028,7 @@ struct SharpPips(Entity);
 /// on the picture's pixels where it has them (`crate::vector_hud::pips_in`). The row's own
 /// place, rounded on its own, put them a pixel off: at 4K and 50% the action points' row
 /// (68 units, 76.5 pixels) came out at 76 against the 77 reckoned, its ticks a pixel left, a
-/// gap of 1 before them and 3 after [observed: the owner's screenshot of 2026-11-30; Bevy's
+/// gap of 1 before them and 3 after [observed: a playtest screenshot of 2026-11-30; Bevy's
 /// layout in `sharp_ticks_stand_their_gap_from_both_ends`]. In the units the row was set in
 /// (the HUD's, `crate::interface::hud_units`, which the caller holds).
 fn holder_node(row: &Node, picture_x: f32) -> Node {

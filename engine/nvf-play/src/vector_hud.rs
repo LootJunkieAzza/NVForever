@@ -6,7 +6,7 @@
 //! meter's bracket and pointer and the radiation meter's bracket and pointer are drawn from
 //! the shapes here instead of the game's pictures, which are 1 texel to 2 interface units
 //! (the corner brackets' atlas pieces) or 1 to 1, stretched over two pixels and more at 4K
-//! [observed: the owner's screenshots; `interfaceshared0.dds` is 1024 texels square in
+//! [observed: playtest screenshots; `interfaceshared0.dds` is 1024 texels square in
 //! `Fallout - Textures2.bsa`, its bracket pieces 256 x 128 drawn over 512 x 256 units].
 //! Original keeps the pictures, exactly as before.
 //!

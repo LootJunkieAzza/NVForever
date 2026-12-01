@@ -187,7 +187,7 @@ use crate::tiles::vanilla::SubtitlesArea as SubtitleArea;
 /// The text may be as wide as the HUD's Subtitles rect [documented:
 /// menus\main\hud_main_menu.xml, `Subtitles` width 800].
 pub(crate) const SUBTITLE_WIDTH: f32 = 800.0;
-/// The first line's base under the view's top [observed: the owner's screenshot]. While the
+/// The first line's base under the view's top [observed: a playtest screenshot]. While the
 /// Menu Font row says Sharp the Subtitle Position row places them instead
 /// (`crate::interface::subtitle_top`); the game's font keeps this place.
 const SUBTITLE_BASE: f32 = 633.0;

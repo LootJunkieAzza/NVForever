@@ -948,7 +948,7 @@ struct WaitButton(Command);
 const AMBER: Color = Color::srgb(crate::interface::AMBER[0], crate::interface::AMBER[1], crate::interface::AMBER[2]);
 
 /// The menu's colour: with the Menu Font row at Sharp the one the settings give the HUD
-/// (`crate::interface::amber`), as the other menus draw in [observed: the owner's shot of
+/// (`crate::interface::amber`), as the other menus draw in [observed: a playtest shot of
 /// 2026-11-27, the HUD white and this menu amber]; the game's font keeps upstream's
 /// [`AMBER`].
 fn colour(sharp: bool) -> Color {

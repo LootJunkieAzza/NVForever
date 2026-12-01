@@ -509,7 +509,7 @@ pub fn follow_view(windows: Query<&Window, With<bevy::window::PrimaryWindow>>) {
 /// A line's thickness of `units` as [`u`] makes it, but a whole number of the screen's
 /// pixels (at least one): a line 2 units thick is 2.25 pixels at 50% on a 4K view, and the
 /// layout's rounding made one side of a frame 2 pixels and the other 3, its corners a pixel
-/// apart [observed: the owner's screenshots, 2026-11-27]. With a whole width a line's two
+/// apart [observed: playtest screenshots, 2026-11-27]. With a whole width a line's two
 /// edges round alike wherever it stands.
 pub fn line(units: f32) -> Val {
     let (h, sf) = (f32::from_bits(VIEW_PX.load(Ordering::Relaxed)), f32::from_bits(VIEW_SCALE.load(Ordering::Relaxed)));

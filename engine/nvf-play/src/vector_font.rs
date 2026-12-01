@@ -126,7 +126,7 @@ pub fn follow_sharp_texts(mut seen: Local<u32>, mut texts: ParamSet<(Query<&mut 
 }
 
 /// The 'H' of font 7, the font the menus' sizes were set by ([`ENTRY_EM`]), in interface
-/// units, its glow included [observed: the owner's screenshots, module notes].
+/// units, its glow included [observed: playtest screenshots, module notes].
 const FONT7_CAP: f32 = 30.0;
 
 /// The game's font `raster` (read from `path`) as the screens over the view draw it: as it
