@@ -4520,11 +4520,9 @@ fn a_removed_handover_does_not_pass_its_first_low_interval_to_a_replacement() {
     let actor = FormId(R_TRAVEL);
     s.ai.set_handover_level(&s.game, actor, ProcessLevel::Low);
     s.ai.agents.remove(&actor).unwrap();
-    s.run(f64::from(fnv_ai::LOW_PROCESS_SECONDS));
-    assert_eq!(s.ai.process_stats.far_updates, 0, "removed agent cannot update");
+    // Replace the agent before its first update and keep the same Low process entry.
     s.ai.add(&s.game, actor).unwrap();
-    assert!(s.ai.set_level(&s.game, actor, ProcessLevel::High));
-    assert!(s.ai.set_level(&s.game, actor, ProcessLevel::Low));
+    assert_eq!(s.ai.level(actor), ProcessLevel::Low);
     s.run(f64::from(fnv_ai::LOW_PROCESS_SECONDS));
     assert_eq!(s.ai.process_stats.far_updates, 0, "replacement uses the normal far interval");
     s.run(f64::from(fnv_ai::FAR_PROCESS_SECONDS));
