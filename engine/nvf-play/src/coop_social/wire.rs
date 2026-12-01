@@ -64,13 +64,16 @@ impl CaravanMove {
     }
 
     /// The move's numbers lie within the board: a card of the hand, one of the two sides,
-    /// one of the tracks, a place on a caravan no further than the longest one [design:
-    /// the host's check of a guest's message, `nvforever::coop::social`].
+    /// one of the tracks [design: the host's check of a guest's message,
+    /// `nvforever::coop::social`]. The place on a caravan (`on`) has no bound of its own:
+    /// the rules set no longest caravan (a caravan holds cards until the deck runs out,
+    /// and a deck is every card a player owns, in pages), so the host never drops a legal
+    /// move for it; a place that does not exist is refused by the receiving game's rules
+    /// (`fnv_game::caravan::Game::apply`).
     pub fn in_bounds(&self) -> bool {
         use fnv_game::caravan::{HAND, TRACKS};
-        const LONGEST: u8 = 16;
         match *self {
-            CaravanMove::Play { card, side, track, on } => usize::from(card) < HAND && side <= 1 && usize::from(track) < TRACKS && on.is_none_or(|i| i < LONGEST),
+            CaravanMove::Play { card, side, track, .. } => usize::from(card) < HAND && side <= 1 && usize::from(track) < TRACKS,
             CaravanMove::Discard { card } => usize::from(card) < HAND,
             CaravanMove::DiscardTrack { track } => usize::from(track) < TRACKS,
         }
@@ -411,6 +414,17 @@ mod tests {
         assert_eq!(asm.push(0, 3, vec![5]), None);
         assert_eq!(asm.push(2, 3, vec![7]), None);
         assert_eq!(asm.push(1, 3, vec![6]), Some(vec![5, 6, 7]));
+    }
+
+    #[test]
+    fn a_long_caravan_still_takes_a_move() {
+        // A caravan can be longer than 16 cards (low cards, a deck of every card owned).
+        for on in [0u8, 15, 16, 17, 40, 200, 255] {
+            assert!(CaravanMove::Play { card: 7, side: 1, track: 2, on: Some(on) }.in_bounds(), "a place {on} deep");
+        }
+        assert!(!CaravanMove::Play { card: 8, side: 0, track: 0, on: None }.in_bounds(), "a ninth card of the hand");
+        assert!(!CaravanMove::Play { card: 0, side: 2, track: 0, on: None }.in_bounds(), "a third side");
+        assert!(!CaravanMove::DiscardTrack { track: 3 }.in_bounds(), "a fourth track");
     }
 
     #[test]

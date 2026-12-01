@@ -31,6 +31,8 @@ pub struct Stake {
     pub theirs: Option<u32>,
     /// This player's last offer sent.
     pub sent: Option<u32>,
+    /// Every offer this player has sent: the only stakes the leader's announcement may name.
+    offered: Vec<u32>,
     pub agreed: Option<u32>,
 }
 
@@ -60,7 +62,7 @@ impl Stake {
     pub fn raise(&mut self) -> bool {
         let before = self.mine;
         if self.open() {
-            self.mine = (self.mine + self.step()).min(self.max());
+            self.mine = self.mine.saturating_add(self.step()).min(self.max());
         }
         self.mine != before
     }
@@ -96,6 +98,9 @@ impl Stake {
             return None;
         }
         self.sent = Some(self.mine);
+        if !self.offered.contains(&self.mine) {
+            self.offered.push(self.mine);
+        }
         self.decide();
         Some(self.mine)
     }
@@ -110,7 +115,10 @@ impl Stake {
         if !self.open() {
             return;
         }
-        match offer.filter(|_| agreed && !self.leads) {
+        // The announcement is the leader's decision, but only a stake this player itself
+        // offered and both can pay: anything else is just another offer [design: a hostile
+        // leader cannot name a stake the other never put up].
+        match offer.filter(|v| agreed && !self.leads && self.offered.contains(v) && *v <= self.max()) {
             Some(v) => self.take(v),
             None => {
                 self.mine = self.mine.min(self.max());
@@ -121,8 +129,8 @@ impl Stake {
 
     /// The leader: agreed when its last offer and the other's are the same.
     fn decide(&mut self) {
-        if self.leads && self.sent.is_some() && self.theirs == self.sent {
-            self.take(self.sent.unwrap_or(0));
+        if let Some(v) = self.sent.filter(|&v| self.leads && self.theirs == Some(v) && v <= self.max()) {
+            self.take(v);
         }
     }
 
@@ -139,7 +147,7 @@ impl Stake {
 
     /// What both players put in together, once agreed.
     pub fn pot(&self) -> u32 {
-        self.agreed.unwrap_or(0) * 2
+        self.agreed.unwrap_or(0).saturating_mul(2)
     }
 }
 
@@ -257,10 +265,60 @@ mod tests {
         assert_eq!(t[1].agreed, None);
         assert_eq!(t[1].as_bet().bid, 40);
         // An announcement of the leader's is taken by the other, and by nobody else.
+        t[1].mine = 40;
+        assert_eq!(t[1].accept(), Some(40));
         t[1].heard(100, Some(40), true);
         assert_eq!(t[1].agreed, Some(40));
         let mut l = Stake::new(true, 100);
         l.heard(100, Some(40), true);
         assert_eq!(l.agreed, None, "the leader decides, whatever is announced to it");
+    }
+
+    #[test]
+    fn an_announced_stake_the_player_never_offered_is_refused() {
+        let mut t = pair(500, 500);
+        t[1].theirs = Some(0);
+        t[1].mine = 40;
+        assert_eq!(t[1].accept(), Some(40));
+        // A hostile leader names another stake, one above both players' caps, or one the
+        // player never put up: each is only an offer, and nothing is agreed.
+        for v in [41, 0, 500, 100_000, u32::MAX] {
+            t[1].heard(500, Some(v), true);
+            assert_eq!(t[1].agreed, None, "{v} was never offered");
+        }
+        // An old offer of the player's own is fine, as long as both can pay it.
+        t[1].theirs = Some(0);
+        t[1].mine = 60;
+        assert_eq!(t[1].accept(), Some(60));
+        t[1].heard(500, Some(40), true);
+        assert_eq!(t[1].agreed, Some(40));
+    }
+
+    #[test]
+    fn a_stake_over_what_the_poorer_player_holds_is_never_agreed() {
+        let mut t = pair(500, 500);
+        t[1].theirs = Some(0);
+        t[1].mine = 400;
+        assert_eq!(t[1].accept(), Some(400));
+        t[1].heard(100, Some(400), true);
+        assert_eq!(t[1].agreed, None, "the leader now says it holds 100");
+        // The leader's own offer that no longer fits is not agreed either.
+        let mut l = Stake::new(true, 500);
+        l.heard(500, None, false);
+        l.mine = 300;
+        assert_eq!(l.accept(), Some(300));
+        l.heard(50, Some(300), false);
+        assert_eq!(l.agreed, None);
+    }
+
+    #[test]
+    fn the_stake_arithmetic_does_not_overflow() {
+        let mut huge = Stake::new(true, u32::MAX);
+        huge.heard(u32::MAX, None, false);
+        huge.mine = u32::MAX - 1;
+        assert!(huge.raise());
+        assert_eq!(huge.mine, u32::MAX);
+        huge.agreed = Some(u32::MAX);
+        assert_eq!(huge.pot(), u32::MAX, "saturates, never wraps");
     }
 }

@@ -127,6 +127,8 @@ pub struct CaravanLink {
     deck_in: wire::DeckPages,
     /// The other player's leaving or this player's lost link was passed to the menu.
     gone: bool,
+    /// The host: since when the other's link has been lost (real seconds).
+    mate_lost_since: Option<f32>,
 }
 
 /// The seed both games of a session deal Caravan from: the session's nonce, spread.
@@ -627,7 +629,7 @@ fn start(s: &mut Social, with: u8, kind: Kind, nonce: u16, inviter: bool, mates:
         }
         Kind::Caravan => {
             s.stats.caravans += 1;
-            s.caravan = Some(CaravanLink { with, nonce, inviter, opened: None, deck_in: Default::default(), gone: false });
+            s.caravan = Some(CaravanLink { with, nonce, inviter, opened: None, deck_in: Default::default(), gone: false, mate_lost_since: None });
         }
         Kind::Trade => {
             s.stats.trades += 1;
@@ -856,8 +858,15 @@ fn talk(real: Res<Time<Real>>, mut tables: ResMut<Tables>, mut social: ResMut<So
         duel_outs(s, outs, &mates, now, &mut out);
         s.duel = None;
     }
-    // A game of Caravan: the menu is told, and the one who disconnects loses.
-    if let Some(c) = s.caravan.as_mut().filter(|c| !c.gone && (dropped || left(c.with))) {
+    // A game of Caravan: the menu is told, and the one who disconnects loses. The host sees
+    // its mate's link lost, not its own: after the grace period the mate is the one who
+    // disconnected, and the host's game ends (the mate's own game forfeits for itself).
+    if let Some(c) = s.caravan.as_mut() {
+        let lost = mates.me == Some(0) && mate(&mates, c.with).is_some_and(|m| m.lost);
+        c.mate_lost_since = if lost { c.mate_lost_since.or(Some(now)) } else { None };
+    }
+    let mate_dropped = |c: &CaravanLink| c.mate_lost_since.is_some_and(|t| now - t >= DROPPED_SECONDS);
+    if let Some(c) = s.caravan.as_mut().filter(|c| !c.gone && (dropped || left(c.with) || mate_dropped(c))) {
         c.gone = true;
         if dropped {
             info!("co-op social: caravan with player {}: this player's link was lost", c.with + 1);
@@ -907,7 +916,8 @@ fn caravan_bridge(real: Res<Time<Real>>, mut social: ResMut<Social>, mut tables:
         None if wire.open.is_none() && wire.playing.is_none() => {
             c.opened = Some(now);
             let reference = mate(&mates, with).map_or(0, |m| m.reference);
-            wire.inbox.clear();
+            // What the other already said (its caps beside its answer) stays: `talk` only
+            // passes on the messages of this session, so none is stale.
             wire.open = Some(crate::caravan::PvpOpen { mate: with, name: name_of(&mates, with), reference: FormId(reference), leads: c.inviter, seed: caravan_seed(nonce) });
             info!("co-op social: caravan with player {}: the menu is asked to open", with + 1);
             return;
@@ -940,6 +950,7 @@ fn caravan_bridge(real: Res<Time<Real>>, mut social: ResMut<Social>, mut tables:
     if c.opened.is_some() && wire.open.is_none() && wire.playing.is_none() {
         info!("co-op social: caravan with player {} is over", with + 1);
         s.caravan = None;
+        wire.inbox.clear();
     }
 }
 
@@ -1286,7 +1297,7 @@ mod tests {
     fn a_game_of_caravan_makes_the_player_busy() {
         let mut s = Social::default();
         assert!(!s.busy());
-        s.caravan = Some(CaravanLink { with: 1, nonce: 1, inviter: true, opened: None, deck_in: Default::default(), gone: false });
+        s.caravan = Some(CaravanLink { with: 1, nonce: 1, inviter: true, opened: None, deck_in: Default::default(), gone: false, mate_lost_since: None });
         assert!(s.busy(), "invitations are declined by themselves");
     }
 
@@ -1320,5 +1331,108 @@ mod tests {
         let fading = sweep_look(Some(SWEEP_SECONDS + SWEEP_FADE / 2.0));
         assert!((fading[3] - 0.5).abs() < 1e-3);
         assert_eq!(sweep_look(Some(SWEEP_SECONDS + SWEEP_FADE)), [0.0; 4]);
+    }
+}
+
+/// The Caravan link through the real systems (`talk`, `caravan_bridge`): messages of the
+/// other player arriving beside the answer, a lost link.
+#[cfg(test)]
+mod caravan_link_tests {
+    use super::*;
+    use crate::caravan::{PvpIn, PvpOut, PvpWire};
+
+    fn app(me: u8) -> App {
+        let script = crate::script::ScriptState::over_no_plugins();
+        let rt = script.rt.as_ref().unwrap();
+        let (forms, refs) = (rt.game.world.forms, rt.game.world.placed);
+        let sim = SimState { forms, refs, world: fnv_sim::World::new(forms, refs, fnv_sim::SimConfig::default()) };
+        let mate = |id| Mate { id, name: format!("P{id}"), reference: 0x1000 + u32::from(id), here: true, feet: [0.0; 3], yaw: 0.0, down: false, body: None, lost: false };
+        let mut app = App::new();
+        app.init_resource::<Time<Real>>()
+            .init_resource::<Social>()
+            .init_resource::<PvpWire>()
+            .insert_resource(Tables { on: true, me: Some(me), host: me == 0, ..Default::default() })
+            .insert_resource(SocialMates { me: Some(me), interior: false, mates: [0u8, 1].into_iter().filter(|&i| i != me).map(mate).collect() })
+            .insert_resource(sim)
+            .add_systems(Update, (talk, caravan_bridge).chain());
+        app
+    }
+
+    fn frame(app: &mut App) {
+        app.world_mut().resource_mut::<Time<Real>>().advance_by(std::time::Duration::from_millis(500));
+        app.update();
+    }
+
+    fn hear(app: &mut App, from: u8, me: u8, m: Msg) {
+        app.world_mut().resource_mut::<Tables>().actions_in.push((from, u32::from(me), game::SOCIAL, m.encode()));
+    }
+
+    #[test]
+    fn the_others_caps_beside_its_answer_are_not_thrown_away() {
+        let mut app = app(0);
+        let nonce = {
+            let mut out = Vec::new();
+            app.world_mut().resource_mut::<Social>().invites.send(0, 1, Kind::Caravan, 0.0, &mut out).unwrap()
+        };
+        // One batch: the answer, then the opening bet of the other game.
+        hear(&mut app, 1, 0, Msg::Answer { nonce, yes: true });
+        hear(&mut app, 1, 0, Msg::CaravanBet { nonce, funds: 80, offer: None, agreed: false });
+        frame(&mut app);
+        let wire = app.world().resource::<PvpWire>();
+        assert!(wire.open.is_some(), "the menu is asked to open");
+        assert_eq!(wire.inbox, vec![PvpIn::Bet { funds: 80, offer: None, agreed: false }], "the other's caps reach the menu");
+    }
+
+    #[test]
+    fn a_session_that_is_over_leaves_no_stale_messages() {
+        let mut app = app(0);
+        app.world_mut().resource_mut::<Social>().caravan = Some(CaravanLink { with: 1, nonce: 3, inviter: true, opened: Some(0.0), deck_in: Default::default(), gone: false, mate_lost_since: None });
+        app.world_mut().resource_mut::<PvpWire>().inbox.push(PvpIn::Forfeit);
+        frame(&mut app);
+        assert!(app.world().resource::<Social>().caravan.is_none());
+        assert!(app.world().resource::<PvpWire>().inbox.is_empty());
+    }
+
+    #[test]
+    fn the_host_ends_the_game_when_its_mates_link_stays_lost() {
+        let mut app = app(0);
+        let link = CaravanLink { with: 1, nonce: 3, inviter: true, opened: Some(0.0), deck_in: Default::default(), gone: false, mate_lost_since: None };
+        app.world_mut().resource_mut::<Social>().caravan = Some(link);
+        app.world_mut().resource_mut::<PvpWire>().playing = Some(1);
+        app.world_mut().resource_mut::<SocialMates>().mates[0].lost = true;
+        frame(&mut app);
+        assert!(app.world().resource::<PvpWire>().inbox.is_empty(), "not at once: a short drop is ridden out");
+        for _ in 0..(DROPPED_SECONDS as usize * 2 + 2) {
+            frame(&mut app);
+        }
+        assert_eq!(app.world().resource::<PvpWire>().inbox, vec![PvpIn::Forfeit], "the mate is the one who disconnected: the host's game ends once");
+        // A link that came back in time starts the count again.
+        let mut app = self::app(0);
+        let link = CaravanLink { with: 1, nonce: 3, inviter: true, opened: Some(0.0), deck_in: Default::default(), gone: false, mate_lost_since: None };
+        app.world_mut().resource_mut::<Social>().caravan = Some(link);
+        app.world_mut().resource_mut::<PvpWire>().playing = Some(1);
+        for round in 0..6 {
+            app.world_mut().resource_mut::<SocialMates>().mates[0].lost = round % 2 == 0;
+            for _ in 0..8 {
+                frame(&mut app);
+            }
+        }
+        assert!(app.world().resource::<PvpWire>().inbox.is_empty());
+    }
+
+    #[test]
+    fn a_guest_that_lost_the_host_tells_the_menu_it_dropped() {
+        let mut app = app(1);
+        app.world_mut().resource_mut::<Social>().caravan = Some(CaravanLink { with: 0, nonce: 3, inviter: false, opened: Some(0.0), deck_in: Default::default(), gone: false, mate_lost_since: None });
+        app.world_mut().resource_mut::<PvpWire>().playing = Some(0);
+        app.world_mut().resource_mut::<SocialMates>().mates[0].lost = true;
+        for _ in 0..(DROPPED_SECONDS as usize * 2 + 2) {
+            frame(&mut app);
+        }
+        assert_eq!(app.world().resource::<PvpWire>().inbox, vec![PvpIn::Dropped]);
+        // The menu's forfeit goes out as a Quit even then (the link may still carry it).
+        app.world_mut().resource_mut::<PvpWire>().out.push(PvpOut::Forfeit);
+        frame(&mut app);
+        assert!(app.world().resource::<PvpWire>().out.is_empty(), "taken for sending");
     }
 }

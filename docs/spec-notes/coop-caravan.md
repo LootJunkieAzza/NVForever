@@ -37,6 +37,12 @@ design unless it says otherwise; the rules of the game itself are the single-pla
   own player its stake back and the other's, so both inventories agree. Leaving or
   forfeiting after that loses the stake; leaving before the other's deck came gives the
   stake back [design].
+- The inviter's announcement of the agreed stake is taken only if it is a stake this player
+  itself offered and both can pay; any other is just an offer. A win pays the winner's own
+  held stake and the loser's, never more than this game held nor the caps the other said it
+  had. All sums saturate; none wraps or goes negative [design].
+- Both giving up at once (each game's Quit crossing the other's, or both leaving the deck
+  screen with stakes held) is a draw: each takes its own stake back [design].
 
 ## 3. The game
 
@@ -53,6 +59,9 @@ design unless it says otherwise; the rules of the game itself are the single-pla
   [documented: `caravan.md` §5].
   Both games reach the same result from the same moves; the test of the engine plays
   scripted games from both sides to prove it [design].
+- The deal is tried every frame, so it happens whichever came last: this player's Play
+  Caravan or the other's deck. A move heard before the deal is kept (at most four) and
+  played right after it [design].
 - Leaving, forfeiting (Cancel twice), the other player leaving the session, or a lost link
   tells the other game, which wins. A link lost looks the same from both ends, so the one
   whose own session dropped (a guest that lost the host for ten seconds, or a game out of
@@ -70,3 +79,8 @@ the existing Quit for leaving [design]. A message that does not parse is dropped
 - Records against a player are kept for the sitting only; they do not enter the saved
   per-opponent records or the Caravan statistics [design].
 - A game against more than one other player is not made (the stake logic is for two).
+
+A lost link also sends the forfeit (harmless when the link is dead), and the host ends the
+game when its mate's link has stayed lost for the same ten seconds [design]. The host's
+check of a move places no bound on the caravan position (the rules have no longest caravan),
+and only the inviter may announce an agreed stake [design].

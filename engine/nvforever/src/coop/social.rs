@@ -148,8 +148,9 @@ impl GameRule for Social {
             Msg::CaravanDeck { cards, .. } => cards.len() <= nvf_play::coop_social::wire::DECK_PAGE && cards.iter().all(|&c| item_ok(c)),
             // A move's side is one of the two, its track and cards within the board's.
             Msg::CaravanMove { mv, .. } => nvf_play::coop_social::wire::CaravanMove::in_bounds(&mv),
-            // A stake offer is no more than the caps the sender says it holds.
-            Msg::CaravanBet { funds, offer, .. } => offer.is_none_or(|o| o <= funds),
+            // A stake offer is no more than the caps the sender says it holds, and only the
+            // inviter (whose id is in the nonce) announces the stake as agreed.
+            Msg::CaravanBet { funds, offer, agreed, .. } => offer.is_none_or(|o| o <= funds) && (!agreed || nonce >> 12 == u16::from(from & 0xF)),
             // The rest carry nothing to bound: a session's own words.
             Msg::Invite { .. } | Msg::Answer { .. } | Msg::Quit { .. } | Msg::DuelReady { .. } | Msg::DuelHit { .. } | Msg::TradeBrowse { .. } => true,
         };
@@ -489,6 +490,27 @@ mod tests {
         assert_eq!(check(&acts, 2, game::SOCIAL, 0, thrown([-226, 226, 180]), now), Verdict::Accept);
         assert_eq!(check(&acts, 2, game::SOCIAL, 0, thrown([0, 0, 50_000]), now), Verdict::Drop(Reason::Bounds), "faster than a duel throws");
         assert_eq!(check(&acts, 3, game::SOCIAL, 0, thrown([0, 0, 10]), now), NO_SUCH, "not in the duel");
+    }
+
+    #[test]
+    fn a_caravan_move_may_go_deep_and_only_the_inviter_announces_the_stake() {
+        use nvf_play::coop_social::wire::CaravanMove;
+        let open = Open::default();
+        let acts = host_rules(open.clone());
+        let now = Instant::now();
+        let nonce = 1 << 12 | 5;
+        open.invited(nonce, 1, 2);
+        let mv = |on| Msg::CaravanMove { nonce, mv: CaravanMove::Play { card: 3, side: 1, track: 2, on } }.encode();
+        for on in [None, Some(0), Some(16), Some(17), Some(60)] {
+            assert_eq!(check(&acts, 1, game::SOCIAL, 2, mv(on), now), Verdict::Accept, "a legal place {on:?}");
+        }
+        let off_board = Msg::CaravanMove { nonce, mv: CaravanMove::Play { card: 9, side: 1, track: 2, on: None } }.encode();
+        assert_eq!(check(&acts, 1, game::SOCIAL, 2, off_board, now), Verdict::Drop(Reason::Bounds));
+        let bet = |funds, offer, agreed| Msg::CaravanBet { nonce, funds, offer, agreed }.encode();
+        assert_eq!(check(&acts, 1, game::SOCIAL, 2, bet(100, Some(40), true), now), Verdict::Accept, "the inviter agrees");
+        assert_eq!(check(&acts, 2, game::SOCIAL, 1, bet(100, Some(40), true), now), Verdict::Drop(Reason::Bounds), "the other cannot announce");
+        assert_eq!(check(&acts, 2, game::SOCIAL, 1, bet(100, Some(40), false), now), Verdict::Accept, "but may offer");
+        assert_eq!(check(&acts, 2, game::SOCIAL, 1, bet(30, Some(40), false), now), Verdict::Drop(Reason::Bounds), "more than it holds");
     }
 
     #[test]
