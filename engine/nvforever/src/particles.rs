@@ -1331,7 +1331,8 @@ fn take_basis(
 fn draw(
     mut p: ResMut<Particles>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut visibility: Query<&mut Visibility>,
+    mut visibility: ParamSet<(Query<&mut Visibility>, crate::camera_overlay::EmitterVisibility)>,
+    pre_ui: Query<(&PreUiParticleMesh, Option<&ChildOf>)>,
     views: ParticleViews,
     mut counts: Option<ResMut<crate::profile::ParticleCull>>,
 ) {
@@ -1342,8 +1343,17 @@ fn draw(
     for live in p.systems.values_mut().flatten().flatten() {
         let Some([right, up, back]) = (if live.camera_local { Some([Vec3::X, Vec3::Z, -Vec3::Y]) } else { world_basis }) else { continue };
         let alive = !live.particles.is_empty();
-        let seen = alive && frame.may_see(particle_bounds(&live.def, &live.particles), live.entity, &views);
-        if let Ok(mut v) = visibility.get_mut(live.entity) {
+        // The mesh is parented to the holder. Mirror edits can hide or detach its
+        // emitter after simulation, even while another mesh keeps the pass active.
+        let seen = alive
+            && (!live.camera_local
+                || pre_ui.get(live.entity).ok().is_none_or(|(particle, holder)| {
+                    holder.is_some_and(|holder| {
+                        crate::camera_overlay::pre_ui_emitter_visible(holder.parent(), particle.emitter, &visibility.p1())
+                    })
+                }))
+            && frame.may_see(particle_bounds(&live.def, &live.particles), live.entity, &views);
+        if let Ok(mut v) = visibility.p0().get_mut(live.entity) {
             let want = if seen { Visibility::Inherited } else { Visibility::Hidden };
             if *v != want {
                 *v = want;

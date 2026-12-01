@@ -109,11 +109,13 @@ pipelines [design; hypothesis: overlay camera-local axes follow game-space NIF c
   `ImageNode` composited full-screen at
   `GlobalZIndex(-2)` (after `ImageSpaceGrade`, strictly beneath HUD/UI tiles and loading
   screens). Uncovered emitters can start while the pass is idle, and particle eligibility
-  comes from live simulation geometry before camera culling. An active resize replaces the
-  window-sized `Bgra8UnormSrgb` target on both the camera and composite and refreshes camera
-  metadata on the swap frame. After 120 consecutive idle frames, the camera, target and
-  composite are reclaimed. The holder and its attachments persist, and the pass uses the
-  current window size when visible content returns [design].
+  comes from live simulation geometry before camera culling. Particle drawing rechecks the
+  emitter's attachment hierarchy after mirror edits, hiding its mesh on the frame the
+  emitter is hidden or detached even when another mesh keeps the pass active. An active
+  resize replaces the window-sized `Bgra8UnormSrgb` target on both the camera and composite
+  and refreshes camera metadata on the swap frame. After 120 consecutive idle frames,
+  the camera, target and composite are reclaimed. The holder and its attachments persist,
+  and the pass uses the current window size when visible content returns [design].
 - Both stages hide their roots (and deactivate the `PreUI` offscreen camera and composite
   node) while `Loading::active()` is true [documented: JohnnyGuitar NVSE 5.28 release
   notes, "Don't render camera overlays during loading screen"], and tear down cleanly on

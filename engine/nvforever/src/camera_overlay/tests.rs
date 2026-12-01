@@ -1004,6 +1004,60 @@ fn pre_ui_particle_only_attachment_starts_cold_and_restarts_after_reclaim() {
 }
 
 #[test]
+fn pre_ui_hides_live_particles_on_the_script_hide_frame_with_a_static_mesh() {
+    let (mut app, _files, _main_cam, _window) = harness();
+    let (mesh, pass) = attach_mixed_pre_ui(&mut app);
+    eval(
+        &mut app,
+        "ref rCam\n\
+         let rCam := EditorIDToFormID \"JG_CameraOverlayRef_PreUI\"\n\
+         rCam.SetNifBlockFlag \"ParticleRoot\" 0 1",
+    );
+    app.update();
+
+    assert_eq!(assert_pre_ui_pass(&mut app, true, UVec2::new(1280, 720)), pass);
+    assert_eq!(app.world().get::<Visibility>(mesh), Some(&Visibility::Hidden));
+    assert!(!app.world().get::<InheritedVisibility>(mesh).unwrap().get());
+}
+
+#[test]
+fn pre_ui_hides_live_particles_on_the_script_detach_frame_with_a_static_mesh() {
+    let (mut app, _files, _main_cam, _window) = harness();
+    let (mesh, pass) = attach_mixed_pre_ui(&mut app);
+    let emitter = app.world().get::<crate::particles::PreUiParticleMesh>(mesh).unwrap().emitter;
+    eval(
+        &mut app,
+        "ref rCam\n\
+         let rCam := EditorIDToFormID \"JG_CameraOverlayRef_PreUI\"\n\
+         AttachModel rCam 2 \"Scene Root|overlay\\particles.nif\"",
+    );
+    app.update();
+
+    assert_eq!(assert_pre_ui_pass(&mut app, true, UVec2::new(1280, 720)), pass);
+    assert!(app.world().get_entity(emitter).is_err());
+    assert_eq!(app.world().get::<Visibility>(mesh), Some(&Visibility::Hidden));
+    assert!(!app.world().get::<InheritedVisibility>(mesh).unwrap().get());
+}
+
+fn attach_mixed_pre_ui(app: &mut App) -> (Entity, (Entity, Entity, AssetId<Image>)) {
+    app.add_plugins(crate::particles::ParticlesPlugin).insert_resource(
+        bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::from_millis(50)),
+    );
+    eval(
+        app,
+        "ref rCam\n\
+         let rCam := EditorIDToFormID \"JG_CameraOverlayRef_PreUI\"\n\
+         AttachModel rCam 3 \"Scene Root|overlay\\test.nif\"\n\
+         AttachModel rCam 3 \"Scene Root|overlay\\particles.nif\"",
+    );
+    for _ in 0..3 {
+        app.update();
+    }
+    let pass = assert_pre_ui_pass(app, true, UVec2::new(1280, 720));
+    (assert_pre_ui_particle_geometry(app), pass)
+}
+
+#[test]
 fn pre_ui_overlay_activates_on_attach_and_refreshes_same_aspect_resize_on_the_swap_frame() {
     let (mut app, _files, _main_cam, win) = harness();
 
