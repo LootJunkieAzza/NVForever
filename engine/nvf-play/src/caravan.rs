@@ -154,6 +154,9 @@ pub struct Pvp {
     pub held: u32,
     /// The other player was told this player left or gave up.
     pub told: bool,
+    /// When this player first was seen to have told it: a leave or forfeit of the other
+    /// long after that is not a crossing one (the stake stays lost) [design].
+    pub told_at: Option<f32>,
     /// The other's moves that came before the game was dealt, played once it is.
     pub queued: Vec<Move>,
 }
@@ -1407,7 +1410,7 @@ fn open_pvp(
         better: Default::default(),
         better_keys: Default::default(),
         rng: ChaCha8Rng::seed_from_u64(o.seed ^ 0x5EED),
-        pvp: Some(Pvp { mate: o.mate, leads: o.leads, seed: o.seed, mine: None, theirs: None, stake, held: 0, told: false, queued: Vec::new() }),
+        pvp: Some(Pvp { mate: o.mate, leads: o.leads, seed: o.seed, mine: None, theirs: None, stake, held: 0, told: false, told_at: None, queued: Vec::new() }),
         outgoing: Vec::new(),
     };
     s.show_help(rt, rules::Help::Betting, &bindings);
@@ -1487,6 +1490,9 @@ fn send_deck(s: &mut Session, rt: &mut crate::script::Runtime, sim: &mut SimStat
 /// decks are in.
 #[allow(clippy::too_many_arguments)]
 fn pvp_step(s: &mut Session, rt: &mut crate::script::Runtime, sim: &mut SimState, inbox: Vec<PvpIn>, now: f32, stats: &mut CaravanStats, sounds: &mut MessageWriter<UiSound>, bindings: &crate::bindings::Bindings) {
+    if let Some(p) = s.pvp.as_mut().filter(|p| p.told && p.told_at.is_none()) {
+        p.told_at = Some(now);
+    }
     for m in inbox {
         match m {
             PvpIn::Bet { funds, offer, agreed } => {
@@ -1537,7 +1543,7 @@ fn pvp_step(s: &mut Session, rt: &mut crate::script::Runtime, sim: &mut SimState
                 }
             }
             // This player already gave up or left: both did, and each stake comes back.
-            PvpIn::Forfeit if s.pvp.as_ref().is_some_and(|p| p.told) => abandoned_together(s, rt, sim, stats),
+            PvpIn::Forfeit if s.pvp.as_ref().is_some_and(|p| p.told && p.told_at.is_none_or(|t| now - t < CROSSING_SECONDS)) => abandoned_together(s, rt, sim, stats),
             PvpIn::Forfeit => match s.game.as_mut() {
                 Some(g) if g.phase != Phase::Over => {
                     g.forfeit(OPPONENT);
@@ -1620,6 +1626,10 @@ fn deal_when_both_decks_are_in(s: &mut Session, rt: &mut crate::script::Runtime,
         }
     }
 }
+
+/// How long after telling the other that this player left, the other's leave still counts as
+/// crossing ours [design].
+const CROSSING_SECONDS: f32 = 5.0;
 
 /// Both players gave up (or left) at once, each telling the other as it did: neither wins,
 /// so each takes its own stake back.
@@ -2263,7 +2273,7 @@ mod tests {
     /// A session of a game against another player with nothing but its wire state.
     fn pvp_session() -> Session {
         let mut s = report_progress_fixture_for_tests();
-        s.pvp = Some(Pvp { mate: 1, leads: true, seed: 1, mine: None, theirs: None, stake: crate::stake::Stake::new(true, 50), held: 0, told: false, queued: Vec::new() });
+        s.pvp = Some(Pvp { mate: 1, leads: true, seed: 1, mine: None, theirs: None, stake: crate::stake::Stake::new(true, 50), held: 0, told: false, told_at: None, queued: Vec::new() });
         s
     }
 
@@ -2585,7 +2595,7 @@ mod pvp_flow {
             s.stage = Stage::Deck;
             s.deck = forms(mine);
             s.owned = forms(mine);
-            s.pvp = Some(Pvp { mate: 1, leads, seed: 7, mine: None, theirs: None, stake, held: 0, told: false, queued: Vec::new() });
+            s.pvp = Some(Pvp { mate: 1, leads, seed: 7, mine: None, theirs: None, stake, held: 0, told: false, told_at: None, queued: Vec::new() });
             let mut app = App::new();
             app.init_resource::<Time>()
                 .init_resource::<crate::pause::PlayClock>()

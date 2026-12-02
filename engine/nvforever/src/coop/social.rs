@@ -127,8 +127,9 @@ impl GameRule for Social {
         let to = table as u8;
         let nonce = m.nonce();
         // Play Caravan is a game NVForever adds: with the Extra Co-op Games off nobody may
-        // start one or play one on this host's party [design].
-        let caravan = matches!(m, Msg::Invite { kind: nvf_play::coop_social::wire::Kind::Caravan, .. } | Msg::CaravanDeck { .. } | Msg::CaravanMove { .. } | Msg::CaravanBet { .. });
+        // start one on this host's party; a game already begun is carried on, and its messages
+        // still pass, whatever the row says now [design].
+        let caravan = matches!(m, Msg::Invite { kind: nvf_play::coop_social::wire::Kind::Caravan, .. });
         if caravan && !self.0.extra() {
             return Verdict::Drop(Reason::Rule("social: the extra co-op games are off"));
         }
@@ -533,7 +534,7 @@ mod tests {
     }
 
     #[test]
-    fn a_caravan_message_is_dropped_while_the_extra_games_are_off() {
+    fn a_caravan_invitation_is_dropped_while_the_extra_games_are_off() {
         use nvf_play::coop_social::wire::{CaravanMove, Kind};
         let open = Open::default();
         let acts = host_rules(open.clone());
@@ -547,9 +548,9 @@ mod tests {
         open.invited(nonce, 1, 2);
         let mv = Msg::CaravanMove { nonce, mv: CaravanMove::Play { card: 3, side: 1, track: 2, on: None } }.encode();
         let bet = Msg::CaravanBet { nonce, funds: 10, offer: None, agreed: false }.encode();
-        let deck = Msg::CaravanDeck { nonce, page: 0, pages: 1, cards: vec![] }.encode();
-        for blob in [mv.clone(), bet, deck] {
-            assert_eq!(check(&acts, 1, game::SOCIAL, 2, blob, now), off);
+        // A game already begun carries on whatever the row says now.
+        for blob in [mv.clone(), bet] {
+            assert_eq!(check(&acts, 1, game::SOCIAL, 2, blob, now), Verdict::Accept);
         }
         open.set_extra(true);
         assert_eq!(check(&acts, 1, game::SOCIAL, 2, mv, now), Verdict::Accept, "on: the host lets it through");

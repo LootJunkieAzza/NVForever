@@ -18,16 +18,22 @@ pub fn span(n: usize) -> f32 {
 }
 /// The first slice's middle, degrees clockwise from straight up: the top [design].
 const FIRST: f32 = 0.0;
+/// With the two plain slices the wheel stays as it was: Duel left, Trade right.
+const FIRST_PLAIN: f32 = 270.0;
+
+fn first(n: usize) -> f32 {
+    if n == 2 { FIRST_PLAIN } else { FIRST }
+}
 
 /// A slice's middle, degrees clockwise from straight up.
 pub fn angle_of(i: usize, n: usize) -> f32 {
-    (FIRST + i as f32 * span(n)).rem_euclid(360.0)
+    (first(n) + i as f32 * span(n)).rem_euclid(360.0)
 }
 
 /// The slice in direction `p` from the centre (y down), of `n` slices.
 pub fn slice_at(p: Vec2, n: usize) -> usize {
     let a = p.x.atan2(-p.y).to_degrees().rem_euclid(360.0);
-    (((a - FIRST + span(n) / 2.0).rem_euclid(360.0) / span(n)).floor() as usize) % n
+    (((a - first(n) + span(n) / 2.0).rem_euclid(360.0) / span(n)).floor() as usize) % n
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -121,7 +127,8 @@ mod tests {
         assert_eq!(slice_at(Vec2::new(50.0, 40.0), 3), 1, "the lower right is Trade");
         assert_eq!(slice_at(Vec2::new(-50.0, 40.0), 3), 2, "the lower left is Play Caravan");
         assert_eq!(span(3), 120.0);
-        assert_eq!(slice_at(Vec2::new(-50.0, 40.0), 2), 1, "with two slices the lower half is Trade");
+        assert_eq!(slice_at(Vec2::new(-50.0, 40.0), 2), 0, "with two slices the left half is Duel");
+        assert_eq!(slice_at(Vec2::new(50.0, -40.0), 2), 1, "with two slices the right half is Trade");
         assert_eq!(span(2), 180.0);
     }
 
