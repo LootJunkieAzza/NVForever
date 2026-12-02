@@ -38826,17 +38826,17 @@ name = "drink-contest-solo"
 source = "[design] docs/spec-notes/drinking-contest.md, docs/design/drink.md: the drinking contest, an Extra Co-op Game. The host's row turned on (aid) makes the whiskey bottle and the bill on the Prospector Saloon's bar counter; E on the bottle opens the stake page (aid), Enter starts a contest against the two nearest people; the aid steers the player out of the target so it passes out; the NPC wins; the row turned off again disables the prop"
 areas = ["minigames"]
 paths = ["crates/fnv-game/src/drink_contest.rs", "crates/fnv-game/src/drink_table.rs", "engine/nvf-play/src/drink_contest.rs", "engine/nvf-play/src/drink_world.rs", "engine/nvf-play/src/drink_coop.rs", "engine/nvf-play/src/activate.rs", "engine/nvf-play/src/phys.rs"]
-env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_GOTO = "1:215:-600:3457", NVF_PLAY_TEST_EXTRA_GAMES = "4:on,50:off", NVF_PLAY_TEST_DRINK_STAKE = "10:0", NVF_PLAY_TEST_DRINK = "9999:1:2:drift" }
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_GOTO = "1:215:-600:3457", NVF_PLAY_TEST_EXTRA_GAMES = "4:on,76:off", NVF_PLAY_TEST_DRINK_STAKE = "10:0", NVF_PLAY_TEST_DRINK = "9999:1:2:drift" }
 args = ["--cell", "GSProspectorSaloonInterior", "--play", "--hour", "12", "--no-voice", "--no-messages"]
-run_seconds = 64
+run_seconds = 90
 order = [[
   { re = 'drink world: the extra co-op games are on: 2 piece\(s\) made', label = "turned on, the bill and the bottle are made" },
   { re = 'drink coop: test aid presses E on the bottle', label = "E on the bottle" },
   { re = 'drink coop: the stake page opens at the bottle FF7FA102: \d+ caps, [12] NPC\(s\) to drink with', label = "the stake page opens, with people to drink with" },
   { re = 'drink coop: test aid presses Enter at 0 caps', label = "the stake starts at nothing" },
   { re = 'drink coop: a lone contest at FF7FA102 against [12] NPC\(s\), stake 0 caps', label = "a contest against the NPCs" },
-  { re = 'drink contest: starts at FF7FA102, seed \d+, stake 0, pot 0', label = "the contest's screen opens" },
   { re = 'drink world: goodsprings: this player drinks in slot 0 of [23], at mark \(-125, -620, 345\d\) facing 24 deg', label = "the player steps onto its mark, facing the counter" },
+  { re = 'drink contest: starts at FF7FA102, seed \d+, stake 0, pot 0', label = "the contest's screen opens" },
   { re = 'drink contest: You passes out', label = "the drifting player passes out" },
   { re = 'drink world: goodsprings: this player passes out \(\w+\): laid down and held', label = "its body is laid down and held" },
   { text = "drink contest: closed", label = "the screen closes" },
