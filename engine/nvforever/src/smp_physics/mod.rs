@@ -108,8 +108,10 @@ type GeneratedMesh = (Handle<Mesh>, Handle<SkinnedMeshInverseBindposes>, Arc<gen
 pub struct SmpCache {
     settings: Option<SmpSettings>,
     systems: HashMap<String, Option<Arc<xml::SystemDef>>>,
-    /// Rigged meshes by the mesh they were made from, so a hair model's two layers share.
-    meshes: HashMap<AssetId<Mesh>, GeneratedMesh>,
+    /// Rigged meshes by the mesh they were made from and the skeleton they were bound to, so a
+    /// hair model's two layers share, and a second actor with another skeleton does not reuse
+    /// the first one's bind poses.
+    meshes: HashMap<(AssetId<Mesh>, usize), GeneratedMesh>,
     /// Shapes whose rigging was logged (once each).
     logged: std::collections::HashSet<String>,
     time: f32,
@@ -563,7 +565,8 @@ fn rig_generated(
         (nodes, anchor_slot, pts, own, loose, top, Vec2::new(bind.translation.x, bind.translation.y), bind, gen::DRAPE, own_ibp)
     };
     let own_joints = own_nodes.len();
-    let generated = match cache.meshes.get(&mesh_handle.id()) {
+    let mesh_key = mesh_cache_key(mesh_handle.id(), &cand.skel);
+    let generated = match cache.meshes.get(&mesh_key) {
         Some((_, _, g)) => g.clone(),
         None => {
             let g = Arc::new(gen::generate(gen::Shape { points: &points, own: &own, own_joints, looseness: &loose, center, top, anchor: anchor_bind }, params)?);
@@ -581,12 +584,12 @@ fn rig_generated(
             ibps.extend(g.bones.iter().map(|b| Mat4::from(b.rest.inverse()) * to_root));
             let entry = (meshes.add(m), binds.add(SkinnedMeshInverseBindposes::from(ibps)), g.clone());
             // Entries whose drawn mesh is gone (the actor left) are dropped with it.
-            cache.meshes.retain(|id, _| meshes.contains(*id));
-            cache.meshes.insert(mesh_handle.id(), entry);
+            cache.meshes.retain(|(id, _), _| meshes.contains(*id));
+            cache.meshes.insert(mesh_key, entry);
             g
         }
     };
-    let (new_mesh, new_binds, _) = cache.meshes.get(&mesh_handle.id())?.clone();
+    let (new_mesh, new_binds, _) = cache.meshes.get(&mesh_key)?.clone();
     // Rig bones: the shape's own joints (driven), then the generated ones.
     let mut bones: Vec<Bone> = own_nodes.iter().map(|_| Bone::driven()).collect();
     let mut rests: Vec<Affine3A> = own_nodes.iter().map(|&j| cand.skel.bind_world[j]).collect();
@@ -795,9 +798,23 @@ fn simulate(
     }
 }
 
+/// The generated-mesh cache key: the source mesh and the skeleton the rig was bound to.
+fn mesh_cache_key(id: AssetId<Mesh>, skel: &Arc<nvf_assets::actor::PreparedSkeleton>) -> (AssetId<Mesh>, usize) {
+    (id, Arc::as_ptr(skel) as usize)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One mesh bound to two skeletons gets two cache entries, and the same skeleton the same one.
+    #[test]
+    fn the_mesh_cache_key_tells_two_skeletons_apart() {
+        let id = AssetId::<Mesh>::default();
+        let (a, b) = (Arc::new(nvf_assets::actor::PreparedSkeleton::default()), Arc::new(nvf_assets::actor::PreparedSkeleton::default()));
+        assert_eq!(mesh_cache_key(id, &a), mesh_cache_key(id, &a.clone()));
+        assert_ne!(mesh_cache_key(id, &a), mesh_cache_key(id, &b));
+    }
 
     /// A mesh whose data went to the render world reads as having no vertices, not a
     /// panic (the generator once read an extracted actor mesh); the
