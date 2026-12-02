@@ -2262,6 +2262,7 @@ fn init_phys(mut commands: Commands, d: Res<PlayWorld>, mut phys: ResMut<PhysSta
 }
 
 /// Door travel: discard old collision and stage the new arrival under the cover.
+#[allow(clippy::too_many_arguments)]
 fn travel(
     mut msgs: MessageReader<Travel>,
     d: Res<PlayWorld>,
