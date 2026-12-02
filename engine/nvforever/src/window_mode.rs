@@ -453,9 +453,11 @@ fn apply_display(args: Res<Args>, full: Res<FullScreenSize>, modes: Res<MonitorM
     // macOS: full screen below the display's own size is a render scale, not a video mode
     // (`full_screen_render_scale`).
     if let Some(mut wanted) = scale_wanted {
-        let next = crate::upscaler::scale::RenderScaleWanted(full_screen_render_scale(cfg!(target_os = "macos"), args.window, full.0, split_holds_window(&args)));
+        let aid = test_render_scale();
+        let next = crate::upscaler::scale::RenderScaleWanted(aid.or_else(|| full_screen_render_scale(cfg!(target_os = "macos"), args.window, full.0, modes.desktop, split_holds_window(&args))));
         if *wanted != next {
             match next.0 {
+                Some(s) if aid.is_some() => info!("window: the test aid's render scale, the scene drawn to cost {} (NVF_PLAY_TEST_RENDER_SCALE)", size_text(s)),
                 Some(s) => info!("window: full screen at the display's size, the scene drawn to cost {} (render scale)", size_text(s)),
                 None if wanted.0.is_some() => info!("window: render scale off"),
                 None => {}
@@ -560,9 +562,21 @@ fn apply_display(args: Res<Args>, full: Res<FullScreenSize>, modes: Res<MonitorM
 /// whole desktop's resolution, and a mode of another aspect than the display's (1920x1080 on
 /// a 3440x1440 ultrawide) shows the game as a box in the middle of the screen [observed
 /// 2026-12-02, M1 Pro, macOS 27.2.1]. Elsewhere the video mode stays, as on main. `None`
-/// in a window, at the display's own size, and while split screen holds the window.
-fn full_screen_render_scale(macos: bool, window: WindowChoice, full: Option<UVec2>, split: bool) -> Option<UVec2> {
-    full.filter(|_| macos && window == WindowChoice::Borderless && !split)
+/// in a window, while split screen holds the window, and unless the size has fewer pixels
+/// than the display's own (`desktop`; not known yet: none): an INI full-screen size at the
+/// display's own (`1920x1080;3440x1440` on a 3440x1440 display) would otherwise turn the
+/// multisampling off with nothing to scale (`scale::render_size` is `None` there).
+fn full_screen_render_scale(macos: bool, window: WindowChoice, full: Option<UVec2>, desktop: Option<UVec2>, split: bool) -> Option<UVec2> {
+    let below = |s: &UVec2| desktop.is_some_and(|d| u64::from(s.x) * u64::from(s.y) < u64::from(d.x) * u64::from(d.y));
+    full.filter(|s| macos && window == WindowChoice::Borderless && !split && below(s))
+}
+
+/// Test aid `NVF_PLAY_TEST_RENDER_SCALE=<W>x<H>`: the scene drawn to cost that size on any
+/// platform and in any window mode, so a smoke run on Windows and Linux covers the render
+/// scale's pass (upscaler/scale.rs) where full screen keeps the video mode.
+fn test_render_scale() -> Option<UVec2> {
+    static AID: std::sync::OnceLock<Option<UVec2>> = std::sync::OnceLock::new();
+    *AID.get_or_init(|| std::env::var("NVF_PLAY_TEST_RENDER_SCALE").ok().and_then(|v| parse_size(&v)))
 }
 
 /// Split screen has the window: player 2's game always, player 1's while split screen is
@@ -716,13 +730,19 @@ mod tests {
     #[test]
     fn full_screen_below_the_display_is_a_render_scale_on_macos_only() {
         let hd = Some(UVec2::new(1920, 1080));
-        assert_eq!(full_screen_render_scale(true, WindowChoice::Borderless, hd, false), hd);
+        let ultrawide = Some(UVec2::new(3440, 1440));
+        assert_eq!(full_screen_render_scale(true, WindowChoice::Borderless, hd, ultrawide, false), hd);
         // Off macOS the video mode stays, as on main.
-        assert_eq!(full_screen_render_scale(false, WindowChoice::Borderless, hd, false), None);
+        assert_eq!(full_screen_render_scale(false, WindowChoice::Borderless, hd, ultrawide, false), None);
         // The display's own size, a window, or split screen: no scale.
-        assert_eq!(full_screen_render_scale(true, WindowChoice::Borderless, None, false), None);
-        assert_eq!(full_screen_render_scale(true, WindowChoice::Windowed, hd, false), None);
-        assert_eq!(full_screen_render_scale(true, WindowChoice::Borderless, hd, true), None);
+        assert_eq!(full_screen_render_scale(true, WindowChoice::Borderless, None, ultrawide, false), None);
+        assert_eq!(full_screen_render_scale(true, WindowChoice::Windowed, hd, ultrawide, false), None);
+        assert_eq!(full_screen_render_scale(true, WindowChoice::Borderless, hd, ultrawide, true), None);
+        // The INI's full-screen size at (or above) the display's own, or the display not
+        // known yet: no scale, so the multisampling stays (#5424 review, point 2).
+        assert_eq!(full_screen_render_scale(true, WindowChoice::Borderless, ultrawide, ultrawide, false), None);
+        assert_eq!(full_screen_render_scale(true, WindowChoice::Borderless, Some(UVec2::new(5120, 2160)), ultrawide, false), None);
+        assert_eq!(full_screen_render_scale(true, WindowChoice::Borderless, hd, None, false), None);
     }
 
     #[test]

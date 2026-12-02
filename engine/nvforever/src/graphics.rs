@@ -1138,8 +1138,25 @@ fn apply(
     // A plain render scale (upscaler/scale.rs, macOS full screen below the display's size):
     // only without a temporal upscaler, which already draws below the window's size. It needs
     // the single-sampled HDR view the upscalers' common preparation needs.
-    let scale = scale_wanted.and_then(|w| w.0).filter(|_| !temporal);
+    let asked_scale = scale_wanted.and_then(|w| w.0);
+    let scale = asked_scale.filter(|_| !temporal);
+    // Said when a temporal upscaler takes the render scale's place, since `window_mode`
+    // announced the scale without knowing the upscaler.
+    // (A static: `apply` is at Bevy's limit of system parameters.)
+    static SET_ASIDE: std::sync::Mutex<Option<(UVec2, UpscalerChoice)>> = std::sync::Mutex::new(None);
+    let aside = asked_scale.filter(|_| temporal).map(|s| (s, upscaler));
+    if let Ok(mut said) = SET_ASIDE.lock() {
+        if *said != aside {
+            if let Some((s, u)) = aside {
+                info!("graphics: render scale {}x{} set aside: {} draws below the window's size instead", s.x, s.y, u.upscaler().name());
+            }
+            *said = aside;
+        }
+    }
     let single_sampled = temporal || scale.is_some();
+    // TAA steps aside under the render scale as under an upscaler: its jitter and mip bias
+    // would be the scale's zeros (`scale::policy`), and it would resolve the stretched picture.
+    let taa_on = g.screen_aa == ScreenAa::Taa && !single_sampled;
     // Blended shapes that draw the same as cut-outs (the corn rows) are cut-outs for a
     // temporal upscaler, which needs their depth and motion (nif_material::BlendedCutouts).
     if let Some(mut cutouts) = cutouts {
@@ -1149,7 +1166,7 @@ fn apply(
     let aa_matches = cams.iter().all(|(_, actual_msaa, actual_fsr, actual_dlss, actual_sgsr2, taa, fxaa, smaa)| {
         *actual_msaa == want_msaa && actual_fsr.map(|f| f.quality) == fsr && actual_dlss.map(|d| d.quality) == dlss
             && actual_sgsr2.map(|s| s.0) == sgsr2
-            && taa == (g.screen_aa == ScreenAa::Taa && !temporal)
+            && taa == taa_on
             && fxaa == (g.screen_aa == ScreenAa::Fxaa && !temporal)
             && smaa == (g.screen_aa == ScreenAa::Smaa && !temporal)
     }) && (scaled.iter().count() == if scale.is_some() { cam_count } else { 0 })
@@ -1225,7 +1242,7 @@ fn apply(
         if *cam_msaa != want_msaa {
             e.insert(want_msaa);
         }
-        if g.screen_aa == ScreenAa::Taa && !temporal {
+        if taa_on {
             e.insert(crate::taa::components());
         } else {
             e.remove::<(crate::taa::TemporalAa, TemporalJitter, MipBias)>();
@@ -1388,6 +1405,52 @@ mod tests {
                 assert_native_aa(&app, camera, selected);
             }
         }
+    }
+
+    /// The render scale (upscaler/scale.rs): single-sampled and HDR with its zero jitter while
+    /// on, TAA set aside like under an upscaler, and off leaves the native choice exactly as
+    /// before it, with no jitter or mip bias left behind (#5424 review).
+    #[test]
+    fn the_render_scale_single_samples_and_off_restores_the_native_choice() {
+        use crate::upscaler::scale::{RenderScale, RenderScaleWanted};
+        let asked = UVec2::new(1920, 1080);
+        for selected in [ScreenAa::Off, ScreenAa::Taa, ScreenAa::Fxaa, ScreenAa::Smaa] {
+            let (mut app, camera) = aa_app(selected, true);
+            app.insert_resource(RenderScaleWanted(None));
+            app.update();
+            assert_native_aa(&app, camera, selected);
+
+            app.insert_resource(RenderScaleWanted(Some(asked)));
+            app.update();
+            let entity = app.world().entity(camera);
+            assert_eq!(entity.get::<RenderScale>(), Some(&RenderScale(asked)), "{selected:?}");
+            assert_eq!(*entity.get::<Msaa>().unwrap(), Msaa::Off);
+            assert!(entity.contains::<bevy::camera::Hdr>());
+            assert!(!entity.contains::<crate::taa::TemporalAa>(), "TAA steps aside under the scale");
+            assert_eq!(entity.get::<MipBias>().map(|m| m.0), Some(0.0));
+            assert!(entity.contains::<TemporalJitter>());
+            assert_eq!(entity.contains::<Fxaa>(), selected == ScreenAa::Fxaa);
+            assert_eq!(entity.contains::<Smaa>(), selected == ScreenAa::Smaa);
+            assert_eq!(app.world().resource::<Graphics>().screen_aa, selected, "the scale keeps the saved native AA choice");
+
+            app.insert_resource(RenderScaleWanted(None));
+            app.update();
+            assert!(!app.world().entity(camera).contains::<RenderScale>());
+            assert_native_aa(&app, camera, selected);
+        }
+    }
+
+    /// A temporal upscaler wins over the render scale: no `RenderScale` while FSR draws.
+    #[test]
+    fn a_temporal_upscaler_sets_the_render_scale_aside() {
+        use crate::upscaler::scale::{RenderScale, RenderScaleWanted};
+        let (mut app, camera) = aa_app(ScreenAa::Off, true);
+        app.insert_resource(RenderScaleWanted(Some(UVec2::new(1920, 1080))));
+        app.world_mut().resource_mut::<Graphics>().set_fsr(Some(FsrQuality::Quality));
+        app.update();
+        let entity = app.world().entity(camera);
+        assert!(entity.contains::<FsrUpscaling>());
+        assert!(!entity.contains::<RenderScale>());
     }
 
     #[test]

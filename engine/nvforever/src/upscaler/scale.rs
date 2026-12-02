@@ -135,6 +135,34 @@ mod tests {
         assert_eq!(render_size(UVec2::new(1920, 1080), UVec2::ZERO), None);
     }
 
+    /// Every pass that draws into the render-size picture before an upscaler (ordered
+    /// `.before(sgsr2_pass)`: the occlusion, the caustics) is ordered before this pass too;
+    /// otherwise Bevy may run it after the stretch, onto the stretched picture (#5424 review).
+    #[test]
+    fn the_passes_before_the_upscalers_run_before_the_scale_too() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut stack = vec![src];
+        let mut checked = 0;
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                if path.extension().is_none_or(|e| e != "rs") || path.ends_with("upscaler/sgsr2.rs") || path.ends_with("upscaler/scale.rs") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                let before_sgsr2 = text.matches(".before(crate::upscaler::sgsr2::sgsr2_pass)").count();
+                let before_scale = text.matches(".before(crate::upscaler::scale::scale_pass)").count();
+                assert_eq!(before_scale, before_sgsr2, "{}: a pass before SGSR 2 is not ordered before the render scale", path.display());
+                checked += before_sgsr2;
+            }
+        }
+        assert!(checked >= 2, "the occlusion and the caustics are found");
+    }
+
     #[test]
     fn the_policy_has_no_jitter_or_mip_bias() {
         let limits = wgpu::Limits::default();
