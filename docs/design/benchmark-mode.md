@@ -1,0 +1,348 @@
+# Automated FPS benchmarking
+
+[design, #4973] Benchmark mode runs a scripted free camera through stock locations or a
+user-authored route. The benchmark driver starts one fresh desktop engine process per
+preset and scene, in preset order and then scene order. Each process loads its own world
+and builds the requested graphics pipelines before the measured route.
+`--benchmark-process shared` runs each preset's world routes in one process instead
+([Shared process](#shared-process)). `--benchmark-settings stored` adds the player's
+stored Graphics and Display rows to the look ([Stored settings](#stored-settings)). On-disk shader
+and terrain caches, the OS file cache, driver state and machine load can vary across runs.
+Keep the same machine, display mode, graphics flags and cache conditions when comparing
+builds. Two runs show observed variance.
+
+## Run it
+
+```text
+nvforever --benchmark default --benchmark-out bench-a --size 1920x1080
+nvforever --benchmark strip-night --benchmark-screenshots --benchmark-out strip
+nvforever --benchmark all --benchmark-presets vanilla,enhanced --benchmark-out presets
+nvforever --benchmark ttw --benchmark-out capital
+nvforever --benchmark torture --benchmark-screenshots --benchmark-out stress
+nvforever --benchmark my-route.toml --benchmark-actors --benchmark-out route
+nvforever --benchmark all --benchmark-process shared --benchmark-out one-process
+nvforever --benchmark default --benchmark-upload
+nvforever --benchmark all --benchmark-settings stored --benchmark-out my-settings
+nvforever --benchmark-compare bench-a/benchmark.json bench-b/benchmark.json
+```
+
+- [design] `default` and `all` select the same five scenes in the order below. Each ID
+  also selects one scene. A `.toml` or `.json` argument loads a camera-path file.
+- [design] Built-in scenes use `FalloutNV.esm` and the base-game archives, including
+  `Update.bsa` when installed. Loose replacements, additional masters, mod layers and
+  custom archive lists are ignored. Custom routes use the usual plugin and asset options.
+- [design] `--benchmark-presets` accepts `vanilla` and `enhanced` in the supplied order.
+  The single-preset default is vanilla. Use `--graphics enhanced` to choose one preset,
+  and the regular `--upscaler` and `--upscaler-quality` flags to control upscaling
+  for the invocation. The driver forces uncapped presentation and disables frame generation.
+  Sun shadows use Quality unless an explicit shadow option is given, as the play mode
+  starts them.
+  The Strip enables Performance lamp shadows unless a lamp-shadow mode is given.
+  Hoover Vista also enables volumetric clouds in its enhanced run. Those two choices
+  are the default `--benchmark-settings flags` run's; a stored run keeps the player's rows
+  ([Stored settings](#stored-settings)).
+- [design] Hour, weather and elapsed game days come from the path. Weather rolls use
+  the engine's fixed default weather seed, as do random Base Object Swapper rules
+  on custom routes. Free-camera controls and the advancing sky
+  clock stay inactive. By default, the world draws without actors or NPC packages.
+  `--benchmark-actors` adds placed actors and NPC packages at a fixed game hour.
+  This measures the explorer's NPC update work. Scripts, player input and a loaded
+  player character are outside its scope. `--fps` can add the performance overlay.
+- [design] `--benchmark-out` names a new directory. If omitted, the engine chooses a
+  directory under `benchmarks` in the engine home. Reports are written only after all
+  scenes succeed. Completed individual captures remain as dot-prefixed JSON files
+  if an invocation stops midway. Closing a scene window before capture fails the run.
+- [design] `--benchmark-screenshots` saves a PNG per scene and preset, at the last key
+  after timing ends. Capture is optional and outside the measured interval.
+- [design, #5090] `--benchmark-upload` sends the finished result once to NVForever's
+  report server after `benchmark complete`: written first to the engine home's
+  `reports/pending` folder, then sent, never during the measurement. It needs reports
+  turned on (Settings > Gameplay > Bug Reports; the result carries the install ID). Without
+  them the run still completes, prints `benchmark upload: not sent: uploads need reports
+  turned on ...` and writes or sends nothing. What is sent (the run, each scene's
+  conditions and statistics, a frame-time histogram and GPU pass medians; not the frames),
+  where it may go and what happens to a result the server did not take:
+  docs/design/player-reports.md §3.4. Results are private; there is no public page.
+
+| Scene | Environment | Workload |
+| --- | --- | --- |
+| `goodsprings-day` | Goodsprings at noon | Doc Mitchell's hill, the Prospector Saloon, and the Mojave horizon |
+| `strip-night` | The Strip at 22:00 | Signs, casino lights, emissive and reflective materials |
+| `mojave-stream` | The Mojave roads around Freeside | Cell crossings, near and distant geometry, streaming hitches |
+| `saloon-interior` | The Prospector Saloon | An aisle sweep across clutter, fixtures and interior lighting |
+| `hoover-vista` | Hoover Dam and Lake Mead | Water, sky and distant canyon terrain |
+
+### From the launcher
+
+[design, #5085] The launcher's Benchmark page starts this driver; the engine is unchanged. A
+press of Run is `--benchmark default` and, when `TaleOfTwoWastelands.esm` and `Fallout3.esm` are both on in
+the load order, then `--benchmark ttw` as a second invocation, each with `--benchmark-out` naming a new folder under the home's
+`benchmarks` and no `--data`. The second starts only after the first wrote its report. Two
+kinds of run:
+
+- Fixed look: `--benchmark-presets vanilla` or `enhanced`, in the default `--size` window.
+- My settings: `--benchmark-settings stored` ([Stored settings](#stored-settings)) plus the
+  window the player plays in, which a stored run does not read from the INI: `--window
+  borderless` when `[Settings] borderless` is on, else `--size` from the window part of
+  `[Settings] resolution`, else the default window. A non-desktop full-screen size cannot be
+  given (borderless ignores `--size`).
+
+With "Send the result" ticked (shown only with reports on), every run of the press also
+gets `--benchmark-upload`, and the page shows each run's `benchmark upload: …` line with its
+result. The page shows the newest report's `benchmark.md` (docs/design/launcher.md, "Benchmark").
+
+## Shared process
+
+[design, #5085] `--benchmark-process fresh` (the default) starts one engine process per
+preset and scene, as above. `--benchmark-process shared` starts one per preset, which
+runs all of the preset's world routes in order (stock, TTW or a custom file). Torture
+scenes and `--benchmark-actors` keep one process per scene: torture switches world
+streaming off and installs its own rigs, and actors build the start worldspace's
+residents and navmesh once. The driver says so on its output when it falls back.
+Before the window opens, the process checks every scene it will run: worldspace, start
+cell, exterior keys and the sky its hour and weather make, so a bad later route fails
+the run before anything is measured. A sky or generated-terrain job that still cannot be
+built when a later scene goes in fails the run, as it fails a fresh process's start.
+
+[design] Between two scenes a black full-window cover goes up and stays for two drawn
+frames, as the play mode's loading screen does before a door travel. The next scene then
+goes in through door travel's reset (`worldspace::switch_to`, then `world::travel`),
+also when it is in the same worldspace. The cover comes down when the scene's cells are
+loaded, before warm-up, so warm-up shows the scene as a fresh process does and no
+measured frame contains the cover. Warm-up waits for two render frames of the scene
+itself, counted from its travel, before the pipeline gate can end it.
+
+| State | Between scenes |
+| --- | --- |
+| Loaded, spawning and dying cells, fades, interior or exterior, arrival cell | Dropped by `world::travel`; streaming loads the scene's cells around the camera |
+| Interior lighting and grade, distant LOD on or off | Set by `world::travel` |
+| Worldspace grid and persistent references | Indexed again for the scene's worldspace |
+| Distant LOD and generated terrain | A new LOD state and terrain job; loading waits for it as at the start |
+| Distant water | Dropped |
+| Sky entities | Spawned again |
+| Sky clock, day and weather | A new sky from the scene's hour, day and weather with the fixed weather seed, so the rolls match a fresh process. Shadows, grade, fog and the plugin INI settings stay; the previous scene's clock and weather do not |
+| The Strip's lamp shadows, Hoover Vista's clouds | Set for the scene and undone for the next |
+| Camera | Posed at the scene's first key |
+| Frames, GPU samples, conditions | Started afresh |
+| Render pipelines | Kept; warm-up still waits for the pipeline gate, over the scene's own frames |
+| Model, texture and terrain caches, read-ahead | Kept |
+
+[design] Kept caches are what makes a shared run differ from a fresh one: later scenes
+can find assets of earlier ones already loaded, GPU and process memory are higher, and
+on a card near its memory budget that can change what is drawn. Scene order matters for
+the same reason. Each scene's conditions record `process` (`fresh` or `shared`) and
+`ordinal`, its place among the scenes its process ran (always 0 when fresh). A shared
+run of one scene runs as a fresh one does and is recorded as `fresh`. The comparison
+accepts only equal conditions, so a shared run of several scenes never compares against
+a fresh one. For scenes after the first, `load_s` runs from the travel to the settled streamer
+and finished terrain job, not from process start. Fresh stays the default until a
+measured run puts shared scenes inside the spread of two fresh runs.
+
+[observed 2026-12-01: this change at cb199af2c, release build, Ryzen 9 7945HX3D and
+GeForce RTX 5070 Ti (Vulkan), 1280x720, `--benchmark all`, vanilla, two fresh and two
+shared runs alternated] It does not yet. Median frame time, the two fresh runs and then
+the two shared: the first scene, Goodsprings, 2.41 and 2.53 against 2.45 and 2.70 ms (the
+means 0.10 apart, the fresh runs 0.12); the Strip 1.99 and 2.03 against 2.22 and 2.46; the
+Mojave roads 2.32 and 2.70 against 2.71 and 2.76 (the means 0.23 apart, the fresh runs
+0.38); the saloon 1.88 and 2.10 against 2.44 and 2.40; Hoover Dam 1.84 and 1.92 against
+2.27 and 2.22. So the Strip, the saloon and Hoover Dam were slower shared by more than
+their two fresh runs differ, and Goodsprings and the Mojave roads were not.
+Entities, loaded cells and every GPU pass's time were the same in both modes; the
+difference is the render thread's time a frame (the saloon 1.60 ms in the first fresh run,
+2.13 and 2.10 shared), with GPU memory at 1,714 to 2,226 MiB in later shared scenes against 665 to 1,434
+fresh. The frame here is held by the processor at about 2 ms, so 0.4 ms shows; where the
+GPU holds the frame it may not [hypothesis]. What the render thread still carries after a
+travel is not traced.
+
+## Stored settings
+
+[design, #5085, #5229] `--benchmark-settings flags` (the default) draws with the preset
+and the command line alone; no `NVForever.ini` is read, as before the option existed. The
+one difference: each scene logs `benchmark <id>: multisampling Nx, settings from the
+command line` (a stored run's says `settings stored (N rows)`).
+`--benchmark-settings stored` measures the game as the player has set it up: each engine
+process registers the renderer's settings rows and applies the values stored in
+`[Settings]` of the player's `NVForever.ini` (the engine home's, or `NVFOREVER_HOME`'s) over
+the preset, by the rows' own rules, as the play mode's start does (`apply_stored`). The
+rows that are decided before the renderer exists (authored materials and their
+reflections, physical lighting, subsurface scattering, the upscaler, occlusion culling)
+are read at that point too, as in the game. The driver names the file on its output.
+
+[design] A row the INI lacks starts where a player's game starts it when the INI is silent:
+the preset's state (vanilla unless `--benchmark-presets` or `--graphics` names another, as
+the play mode's default look is vanilla) and the command line's, with the sun's shadows on
+at Quality as `--play` starts them. When the INI holds none of the rows the run reads (no
+file, an empty one, or one with other keys only, such as the `[Game]` section the start's
+setup writes into a new home) the run is still valid: it is a fresh install's settings,
+every row at that start state. The driver names the file it will read and cannot tell yet
+(`graphics and display settings from <path> (read only; a fresh install's where it holds
+none)`); each process judges from the text it read, not from whether the file exists, and
+logs `a fresh install's settings: <path> holds none of the N graphics and display rows`,
+the report records `no_stored_rows` and `benchmark.md` says the rows are a fresh install's.
+Two such runs with the same rows compare, whether the file was missing or held no rows.
+
+[design] What is read: every row the settings page shows on its Graphics or Display tab
+(`nvf_settings_layout::SECTIONS`), but those listed below. The INI's text is cut to those
+rows (and the Upscaler row's older key, `fsr-upscaling`) before any row reads it, so a row
+another module registers in every run (the player reports' rows, HDR output) never takes a
+stored value. A switch given on the benchmark's command line keeps its state over the
+INI's, as in any measured run (#1382): `--msaa 8` wins over a stored `anti-aliasing=Off`,
+and `--graphics enhanced` over every row a look sets (`--benchmark-presets` is no such switch).
+
+| Left out | Why |
+| --- | --- |
+| Quality preset | It reads the rows it covers and sets none at the start; its Steam Deck first start writes the INI |
+| Head tracking, feet follow the ground, sky follows the game clock | Animation and the clock, not the picture; a benchmark's clock stands still |
+| Head tracking, feet follow the ground with `--benchmark-actors` | They cost processor time there, and keep the command line's state (`--no-head-tracking`, `--no-foot-ik`) |
+| Monitor, resolution, full screen, split layout, HDR output | The window is the benchmark's own (`--size`) |
+| Display sync, frame rate limit | Every benchmark presents its frames uncapped |
+| Physics rate | The play mode's physics, which a benchmark does not run |
+| Frame generation, generated frames | Every benchmark draws without generated frames |
+| The Interface and Colours rows, the performance overlay's rows | What a benchmark does not draw |
+
+The list is `settings.rs` `BENCHMARK_ABSENT`; a test keeps every Graphics and Display row
+either read or on it with its reason.
+
+[design] What stays forced in both modes: uncapped presentation, no frame generation,
+no sound, music or voice, the path's hour, weather, day and weather seed, and
+the stock scenes' load order. Both modes start the sun's shadows at Quality, as the play
+mode does; a stored Sun shadows row then sets them like any row. What a stored run does not
+force: the Strip's Performance lamp shadows and Hoover Vista's enhanced clouds. The
+player's ALCS and Volumetric clouds rows stand instead, for every scene; in a shared
+process no scene sets a choice of its own. Torture scenes bring their own graphics and
+refuse `--benchmark-settings stored`.
+
+[design] The file is only read. Each engine process the benchmark starts reads it once,
+when it starts, and then lets it go (`nvf_play::settings::setup_rows_only`): nothing in
+those processes can write it, and the page's other files (the launcher's
+`settings-menu.json`, the key bindings) are not touched. The driver process is as before:
+without `--data` it can store a chosen game folder in the INI, as any start can. The
+field of view is not a Graphics or Display row and keeps the command line's. The CPU
+placement is decided before the rows, in both modes: in the player's own home it keeps the
+command line's (the driver's measuring aid makes the process unattended); with
+`NVFOREVER_HOME` set it reads `cpu-cache-placement` from that home's INI, as any
+unattended run there does.
+
+[design] Each scene's conditions record `settings`: every row the run read, as the INI
+keeps it (`"anti-aliasing": "Off"`), after it was applied; the process logs the same list
+once. A flags run records no `settings` (as every report written before the field), so the
+comparison never pairs a stored run with a flags run, nor two stored runs whose rows
+differ, nor a fresh install's run with one that read stored rows. `benchmark.md` says when a run
+used stored rows, or a fresh install's.
+
+## Optional suites
+
+[design] `--benchmark ttw` selects the three routes below. Each scene can also
+be selected by ID. TTW uses the regular load order, including an explicitly
+supplied `--plugins` list or a Mod Organizer 2 profile. Both `Fallout3.esm`
+and `TaleOfTwoWastelands.esm` must resolve in the selected load order. If either
+is absent, the run succeeds with a skip reason in the log and reports. This
+check runs before mounting the scene's archives or starting a renderer.
+
+| Scene | Route |
+| --- | --- |
+| `ttw-megaton-night` | A 22:00 sweep over the crater with Performance lamp shadows by default |
+| `ttw-dc-ruins` | The Mall at 20:00 from the Monument side toward the Capitol |
+| `ttw-capital-stream` | A multi-cell flight from Springvale past Megaton toward the Super-Duper Mart |
+
+[design] `--benchmark torture` selects four constructed arenas. Scene IDs can
+also be selected individually. The arena uses procedural geometry and suppresses
+ordinary world streaming. It uses the normal renderer, GPU telemetry and stock
+water and sky where needed. The load order stays base-game-only.
+
+| Scene | Workload |
+| --- | --- |
+| `torture-lights` | 64 overlapping animated point lights, eight with shadow maps, and 64 spheres with varied roughness and metalness |
+| `torture-geometry` | 1,024 mesh instances across 64 materials and 324 two-joint skinned rigs |
+| `torture-overdraw` | 96 blended sheets, a reflective pool and the engine's volumetric clouds and air lighting enabled |
+| `torture-physics` | 1,152 dynamic rigid bodies inside fixed colliders. Each measured frame advances one 1/60-second Rapier step. The pile resets every 180 steps |
+
+[design] Torture reports include a scene `workload` descriptor with the counts.
+Physics frames also include `physics_step_ms` when a preceding solver step
+was sampled. Measured time is still wall-clock time. Simulation advances by a
+fixed amount each step, so the amount of simulated time depends on frame rate.
+`--benchmark-actors` applies to the regular and TTW routes. Torture scenes
+have their own rig population.
+
+## Camera path schema 1
+
+[design] Both formats use a top-level `schema_version` integer and a `scenes` array.
+This TOML example has one scene.
+
+```toml
+schema_version = 1
+
+[[scenes]]
+id = "my-view"
+world = "WastelandNV"
+cell = "Goodsprings"
+hour = 12.0
+weather = "NVWastelandClear"
+day = 1.0
+warmup_secs = 8.0
+waypoints = [
+  { x = -72650.0, y = 2150.0, z = 9210.0, yaw = 92.0, pitch = -17.0, duration_secs = 0.0 },
+  { x = -69750.0, y = 2220.0, z = 8890.0, yaw = 46.0, pitch = -15.0, duration_secs = 6.0 },
+]
+```
+
+[design] `world`, `cell` and `weather` accept the game identifiers used by the existing
+world and weather flags. Exterior keys must land in cells present in that worldspace.
+An interior route stays in its named cell. Coordinates are in game units with Z up
+and specify the camera's eye. Yaw is a compass heading in degrees in `[0, 360)`.
+Pitch is in degrees in `[-89, 89]` and negative looks down. Each key's `duration_secs`
+is the travel time from the preceding key. The first key takes zero seconds. Cubic
+smoothstep eases position and angles at every key and yaw follows the shorter arc.
+The camera uses the monotonic real clock. Author paths whose segments clear the
+terrain and structures. The camera has no collision or automatic waypoint correction.
+
+[design] Scene IDs start with a lowercase ASCII letter and contain up to 48 lowercase
+ASCII letters, digits or hyphens. A file can have 1–32 unique scenes and 2–128 keys per
+scene. Warmup accepts 0–120 seconds, individual travel steps take 0.01–300 seconds,
+and the complete path takes 0.1–300 seconds.
+
+## Report schema 1
+
+[design] `benchmark.md` is the summary. `benchmark.json` contains `schema_version`,
+engine version and checkout revision (or the frame-telemetry revision availability
+reason), stock/custom selection, actor mode, weather seed and ordered `presets`. Each
+preset has pooled `overall` frame statistics and ordered `scenes`. Each scene records
+the exact `path`, `load_s`, `warmup_s`, `conditions`, `stats`, `frames` and `gpu_samples`.
+Conditions include the CPU and adapter, driver and backend, physical resolution, Bevy
+window present-mode setting, loaded plugin names, graphics features, MSAA, FOV, stream
+radius, requested and observed upscaler, drawn lamp-shadow mode, and the process mode
+and ordinal ([Shared process](#shared-process)); reports written before those two
+fields existed load as `fresh` and 0. A run with stored settings adds `settings`, the
+rows it read ([Stored settings](#stored-settings)); without it the run was a flags run.
+An Auto present mode describes the engine's request to the driver.
+
+[design] Load time starts at child entry (in a shared process, at the travel into the
+scene) and ends when the streamer settles and generated terrain has no pending work. The camera stays at the first key for at least
+the requested warmup, until the render pipeline gate reports no pending work.
+The benchmark then measures whole update-to-update monotonic intervals, including a
+possible final interval that crosses the nominal path endpoint. Only those intervals
+contribute to steady-state stats, and mid-route streaming hitches stay in the sample.
+An empty interval, failed child or start-loading timeout fails the invocation.
+
+[design] `frames[].duration_ns` is the raw cadence. Mean FPS is 1,000 divided by mean
+milliseconds. The median uses the middle value or the mean of the two middle values.
+p95 and p99 use nearest rank. Each low is the mean of the slowest
+`max(1, floor(N / 100))` or `max(1, floor(N / 1000))` durations, also expressed as
+reciprocal FPS. Hitch counts use strict cutoffs of 33.3 ms and 50 ms. Overall statistics
+pool the raw frame intervals for a preset.
+
+[design] Main and render wall times reuse the performance overlay's schedule spans.
+The render span includes surface wait, which is also given separately. A missing
+reading is null. Cell and entity counts are snapshots. GPU memory uses the latest
+engine-tracked VRAM reading in MiB, which can be reused across consecutive frames.
+GPU samples are asynchronous and carry the encoder recording offset in nanoseconds
+from the measurement start. They include the encoder timestamp envelope and
+individual top-level pass intervals when supported. Benchmark mode enables timestamps
+while leaving pipeline-statistics counters disabled. Nested or overlapping GPU spans
+must not be added to calculate wall time. The drain window allows some late samples
+to arrive. A missing or delayed sample does not invalidate the cadence.
+
+[design] The comparison command aligns rows by preset and scene ID and accepts only
+matching paths and recorded run conditions. It prints before/after FPS and deltas in
+FPS, FPS percentage, p99 and both lows. The table is descriptive. Build and
+driver/OS cache state are outside the comparability check.

@@ -92,6 +92,15 @@ ignored, one the text is "a part of" left out), so every row names the same swit
 before: in a test run a switch given keeps its rows at the command line's state over the
 INI's (`GivenSwitches`, `apply_stored`, `after_ini`), as #1382 has it.
 
+**Outside the play mode** [design: #5085, #5229]: a benchmark run with
+`--benchmark-settings stored` registers the renderer's Graphics and Display rows without the
+page (nvforever `settings::register_for_benchmark`, not the play mode's rows), reads them
+from the INI once through `nvf_play::settings::setup_rows_only` and lets the file go, so it
+never writes it. Its switches given on the command line win as in any measured run. Which
+rows it leaves out and why: `BENCHMARK_ABSENT` and docs/design/benchmark-mode.md, "Stored
+settings". A row added to the Graphics or Display tab is read by such a run unless it is
+added to that list; the test that keeps the list says which.
+
 ## 2. The layout table
 
 **Since the menu overhaul (2026-11-15)** the table is `SECTIONS` (`crates/nvf-settings-layout`
@@ -187,15 +196,23 @@ row), #3569's `difficulty-player-damage`, `difficulty-npc-damage` and `difficult
 (Gameplay › Game, under `difficulty`, greyed unless Custom), #3280's ten `flashlight-*`
 rows (Tweaks › Quality of Life › Flashlight), #3348's `hdr-output` (Display › Screen,
 after `resolution`: a list, so before the switch `borderless`), #3783's `occlusion-culling`
-(Detail and Distance, after `mesh-terrain-blend`; read at the next start), #3843's
+(Detail and Distance, after `mesh-terrain-blend`; read at the next start), #3776's
+`decal-limit` (Graphics › Detail and Distance, after `smooth-terrain`), #3843's
 `localized-dt-dr` (Gameplay › Combat), `physical-pbr` (Lighting and Effects, after
 `night-sky-detail`; read at the next start), `subsurface-scattering` (after
-`physical-pbr`; read at the next start), #4690's `tonemap-preset` (after
-`subsurface-scattering`, a list of the presets found at the start), split screen's `split-layout`
+`physical-pbr`; read at the next start), `ssgi` (after `subsurface-scattering`), #4690's
+`tonemap-preset` (after `ssgi`, a list of the presets found at the start), split screen's `split-layout`
 (Display › Screen, after `borderless`; greyed while Co-op is off), and the Pip-Boy glance's
 `PipBoyGlance` (NVF Features › Gameplay, after `sprint`: the owner's word, 2026-11-27). The
 original puts the HUD and Pip-Boy colours and the crosshair in its Display category
 [observed: #1953], hence Interface there.
+
+The glance's two page controls (Controls, Glance Previous Page and Next Page: STATS, ITEMS, DATA) are the one exception to
+"a new NVForever control ships unbound": they are Q and E, but only inside the glance's input
+mode (`bindings::Control::in_glance`, `ControlHold`). While the glance is up the game's other
+controls are held, so Q and E (Auto Move and Activate in the game) do nothing else; with it
+down the two controls are not read. They may share a key with a game control, never with
+each other (a rebind swaps them, whatever the Duplicate Binds tweak says) [design].
 
 **How the table is applied** (`resolve_layout`) [design: #1953]:
 
