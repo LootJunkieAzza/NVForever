@@ -17,6 +17,7 @@
 //! reference can be activated, looking at it.
 
 pub mod safe;
+mod npc_sweep_metrics;
 
 #[cfg(test)]
 #[path = "player_control_event_tests.rs"]
@@ -437,6 +438,7 @@ pub struct PlayerPlugin;
 
 impl Plugin for PlayerPlugin {
     fn build(&self, app: &mut App) {
+        npc_sweep_metrics::install(app);
         app.init_resource::<MoveIntent>()
             .init_resource::<SneakBoundingBox>()
             .add_message::<crate::rumble::Landed>()
@@ -1611,9 +1613,13 @@ fn step(
         // menu, and a frame later back where it was.)
         return;
     }
-    let npc_view = script.as_ref().and_then(|state| state.rt.as_ref())
-        .map(|rt| NpcSweepView::before_physics(&cameras, &player, control.as_deref(),
-            zoom.as_deref(), &rt.game));
+    let npc_view = script.as_ref().and_then(|state| state.rt.as_ref()).map(|rt| {
+        if phys.npc_sweeps.enabled {
+            NpcSweepView::before_physics(&cameras, &player, control.as_deref(), zoom.as_deref(), &rt.game)
+        } else {
+            NpcSweepView { view: None, game: &rt.game }
+        }
+    });
     let npc_view = npc_view.as_ref();
     // Measuring: the frame's time, always, for the physics rate's guard (`PhysRate`); with
     // `--log-frame-times` each step's time and the counts too, into `PhysLoad`.
@@ -2083,10 +2089,20 @@ impl<'a, 'g> NpcSweepView<'a, 'g> {
 // [design] A scheduled batch uses at most 50 ms (three normal 60 Hz ticks).
 const NPC_SWEEP_SECONDS: f32 = 0.050;
 const NPC_SWEEP_EPSILON: f32 = 1e-7;
+const NO_OFFSCREEN_NPC_SWEEP_BATCH: &str = "NVF_NO_OFFSCREEN_NPC_SWEEP_BATCH";
 
-#[derive(Default)]
 pub(crate) struct NpcSweepCadence {
+    enabled: bool,
     pending: std::collections::HashMap<u32, PendingNpcSweep>,
+}
+
+impl Default for NpcSweepCadence {
+    fn default() -> Self {
+        Self {
+            enabled: !std::env::var(NO_OFFSCREEN_NPC_SWEEP_BATCH).is_ok_and(|value| value.trim() == "1"),
+            pending: Default::default(),
+        }
+    }
 }
 
 struct PendingNpcSweep {
@@ -2121,7 +2137,7 @@ impl NpcSweepCadence {
     ) -> Option<NpcSweepStep> {
         let pending = self.pending.remove(&id).filter(|p| p.feet == feet);
         let current = NpcSweepTick { velocity, seconds: dt };
-        let defer = defer && !jump && velocity != [0.0; 2] && dt < NPC_SWEEP_SECONDS;
+        let defer = self.enabled && defer && !jump && velocity != [0.0; 2] && dt < NPC_SWEEP_SECONDS;
         if !defer && pending.is_none() {
             return Some(NpcSweepStep { queued: Vec::new(), current, batch_seconds: None });
         }
@@ -2158,6 +2174,7 @@ impl NpcSweepCadence {
             world.update_queries_for(fnv_phys::QueryConsumer::Npc);
         }
         let dt = world.params.dt;
+        let metrics = npc_sweep_metrics::get();
         let steps = npcs.iter_mut().map(|(&id, npc)| {
             npc.prev_feet = npc.ch.feet;
             // Dialogue packages that permit walking still get the full rate.
@@ -2173,11 +2190,18 @@ impl NpcSweepCadence {
             let can_defer = npc.velocity != [0.0; 2]
                 && view.is_some_and(|view| view.can_defer(id, npc))
                 && blocking.as_ref().is_none_or(|b| b.clear_path(npc, radius))
-                && world.can_batch_walk(&npc.ch, npc.velocity, NPC_SWEEP_SECONDS);
+                && npc_sweep_metrics::measure(metrics, || {
+                    let clear = world.can_batch_walk(&npc.ch, npc.velocity, NPC_SWEEP_SECONDS);
+                    (clear, npc_sweep_metrics::Kind::Check)
+                });
             let step = self.due(id, npc.ch.feet, npc.velocity, dt, can_defer, npc.jump)?;
             let was_footing = crate::phys::step_lift::footing(&npc.ch);
             let batch = step.batch_seconds.and_then(|seconds| {
-                world.plan_walk_batch(&mut npc.ch, step.current.velocity, seconds)
+                npc_sweep_metrics::measure(metrics, || {
+                    let plan = world.plan_walk_batch(&mut npc.ch, step.current.velocity, seconds);
+                    let kind = if plan.is_some() { npc_sweep_metrics::Kind::Batch } else { npc_sweep_metrics::Kind::Check };
+                    (plan, kind)
+                })
                     .map(|(step, push)| (seconds, step, push))
             });
             if let Some((seconds, step, push)) = batch {
@@ -2215,9 +2239,10 @@ fn replay_npc_ticks(
     mut falls: Option<&mut crate::falls::Falls>,
     fell: &mut MessageWriter<crate::falls::Fell>,
 ) {
+    let metrics = npc_sweep_metrics::get();
     for tick in ticks {
         let tick = blocking.as_deref_mut().map_or(tick, |b| b.clip(npc, radius, tick));
-        let (from_z, step, push) = plan_npc_tick(world, npc, tick, false);
+        let (from_z, step, push) = plan_npc_tick(world, npc, tick, false, metrics);
         world.apply_move(&npc.ch, push);
         record_npc_fall(npc.ch.id, from_z, &step, falls.as_deref_mut(), fell);
         if let Some(b) = blocking.as_deref_mut() {
@@ -2375,11 +2400,14 @@ fn move_npc_lift(npc: &mut crate::phys::NpcBody, from: [f32; 3], was_footing: bo
 
 fn plan_npc_tick(
     world: &fnv_phys::PhysWorld, npc: &mut crate::phys::NpcBody, tick: NpcSweepTick, jump: bool,
+    metrics: Option<&npc_sweep_metrics::Counters>,
 ) -> (f32, CharacterStep, fnv_phys::Push) {
     let from = npc.ch.feet;
     let was_footing = crate::phys::step_lift::footing(&npc.ch);
     let input = CharacterInput { velocity: tick.velocity, jump, ..Default::default() };
-    let (step, push) = world.plan_fixed_slice(&mut npc.ch, input, tick.seconds);
+    let (step, push) = npc_sweep_metrics::measure(metrics, || {
+        (world.plan_fixed_slice(&mut npc.ch, input, tick.seconds), npc_sweep_metrics::Kind::Fixed)
+    });
     move_npc_lift(npc, from, was_footing, &step, tick.seconds);
     (from[2], step, push)
 }
@@ -2406,9 +2434,10 @@ fn move_npcs(
     }
     world.update_queries_for(fnv_phys::QueryConsumer::Npc);
     let reader = &*world;
+    let metrics = npc_sweep_metrics::get();
     let plan = |b: &mut crate::phys::NpcBody, tick| {
         let jump = std::mem::take(&mut b.jump);
-        plan_npc_tick(reader, b, tick, jump)
+        plan_npc_tick(reader, b, tick, jump, metrics)
     };
     let plans: Vec<_> = if moving.len() < PARALLEL_MOVES {
         moving.iter_mut().map(|(_, b, tick)| plan(b, *tick)).collect()

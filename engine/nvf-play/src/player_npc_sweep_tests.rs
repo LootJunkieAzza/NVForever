@@ -128,6 +128,98 @@ fn uniform_dry_static_walk_combines_three_ticks() {
 }
 
 #[test]
+fn env_off_switch_keeps_eligible_npc_at_fixed_cadence() {
+    // Set the process environment before the child starts, without mutating it
+    // while other tests and Bevy workers are running.
+    if std::env::var(NO_OFFSCREEN_NPC_SWEEP_BATCH).as_deref() != Ok("1") {
+        let module = module_path!().split_once("::").unwrap().1;
+        let test = format!("{module}::env_off_switch_keeps_eligible_npc_at_fixed_cadence");
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &test, "--nocapture"])
+            .env(NO_OFFSCREEN_NPC_SWEEP_BATCH, "1")
+            .output().unwrap();
+        let output = String::from_utf8_lossy(&result.stdout);
+        assert!(result.status.success() && output.contains("1 passed"),
+            "{output}\n{}", String::from_utf8_lossy(&result.stderr));
+        return;
+    }
+    let mut app = physics_app();
+    assert!(!physics(&app).npc_sweeps.enabled);
+    for tick in 1..=3 {
+        advance(&mut app, DT);
+        assert_walked(&app, tick as f32);
+    }
+}
+
+#[test]
+fn certified_fixed_vs_batched_pose_and_arrival() {
+    const WINDOWS: usize = 30;
+    let velocity = Vec2::new(77.0, 13.0);
+    for (surface, z) in [("box", 0.5), ("terrain", fnv_phys::TERRAIN_SHELL)] {
+        let start = Vec3::new(FAR[0], 500.0, z);
+        let fixture = |enabled| {
+            let mut app = physics_app();
+            let p = app.world_mut().resource_mut::<PhysState>().into_inner();
+            p.world.remove_ref(100);
+            if surface == "terrain" {
+                let side = fnv_world::land::SIDE;
+                p.world.add_terrain((1, 0), &vec![0.0; side * side]);
+            } else {
+                add_box(&mut p.world, 100, [start.x, start.y, -50.0], [1000.0, 1000.0, 50.0]);
+            }
+            let body = p.npcs.get_mut(&ID).unwrap();
+            p.world.place_character(&mut body.ch, start.to_array());
+            body.ch.grounded = true;
+            body.velocity = velocity.to_array();
+            p.npc_sweeps.enabled = enabled;
+            app
+        };
+        let mut fixed = fixture(false);
+        let mut batched = fixture(true);
+        let mut max_boundary = 0.0f32;
+        let mut max_between = 0.0f32;
+        let feet = |app: &App| Vec3::from_array(physics(app).npcs[&ID].ch.feet);
+        for tick in 1..=WINDOWS * 3 {
+            let previous = feet(&batched);
+            let certified = if tick % 3 == 0 {
+                let p = physics(&batched);
+                let mut actor = p.npcs[&ID].ch.clone();
+                let (plan, _) = p.world.plan_walk_batch(&mut actor, velocity.to_array(), DT * 3.0)
+                    .expect("the complete walk must have certified support");
+                Some(Vec3::from_array(plan.feet))
+            } else {
+                None
+            };
+            advance(&mut fixed, DT);
+            advance(&mut batched, DT);
+            let queued = physics(&batched).npc_sweeps.pending.get(&ID);
+            let delta = feet(&fixed).distance(feet(&batched));
+            if let Some(certified) = certified {
+                assert!(queued.is_none());
+                assert_eq!(feet(&batched), certified, "{surface} did not use the certified plan");
+                assert!(physics(&batched).npcs[&ID].ch.grounded);
+                max_boundary = max_boundary.max(delta);
+            } else {
+                assert_eq!(queued.map(|q| q.ticks.len()), Some(tick % 3), "{surface} not eligible");
+                assert_eq!(previous, feet(&batched));
+                max_between = max_between.max(delta);
+            }
+        }
+        let goal = start + (velocity * (WINDOWS as f32 * NPC_SWEEP_SECONDS)).extend(0.0);
+        let (fixed_feet, batch_feet) = (feet(&fixed), feet(&batched));
+        let (fixed_arrival, batch_arrival) = (fixed_feet.distance(goal), batch_feet.distance(goal));
+        let mm = |units| units * 1000.0 / physics(&fixed).world.params.units_per_metre;
+        println!("{surface}: fixed={fixed_feet:?} batch={batch_feet:?} goal={goal:?} \
+                  final_delta_units={:.9} max_boundary_units={max_boundary:.9} max_boundary_mm={:.9} \
+                  max_between_units={max_between:.9} max_between_mm={:.9} \
+                  fixed_arrival_units={fixed_arrival:.9} batch_arrival_units={batch_arrival:.9}",
+                 fixed_feet.distance(batch_feet), mm(max_boundary), mm(max_between));
+        assert!(max_boundary < 0.05, "{surface}: {max_boundary}");
+        assert!((fixed_arrival - batch_arrival).abs() < 0.05);
+    }
+}
+
+#[test]
 fn camera_turn_from_input_promotes_before_place_camera_on_the_same_frame() {
     let mut app = physics_app();
     app.add_systems(Update, (|mut player: ResMut<Player>, mut frame: Local<u8>| {
