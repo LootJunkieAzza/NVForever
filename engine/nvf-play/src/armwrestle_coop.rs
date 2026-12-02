@@ -447,6 +447,14 @@ impl Decider {
         self.forget(now);
     }
 
+    /// The players seated or wrestling at a table that `present` does not say are in the session.
+    pub fn absent_players(&self, present: impl Fn(u8) -> bool) -> Vec<u8> {
+        let mut out: Vec<u8> = self.tables.iter().flat_map(|d| d.seats.iter().flatten().map(|s| s.0)).filter_map(Wrestler::player).filter(|id| !present(*id)).collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
     /// A table with nobody left and its last match over for [`SHOW_RESULT`] is forgotten.
     fn forget(&mut self, now: f32) {
         self.tables.retain(|d| d.seats.iter().any(Option::is_some) || d.bout.as_ref().is_some_and(|b| b.ended.is_none_or(|e| now - e < SHOW_RESULT)));
@@ -766,6 +774,12 @@ fn arm_coop(
             }
             _ => {}
         }
+    }
+    // A player who dropped out of the session gets up: the chair is free, its match goes to the
+    // other side.
+    for id in decider.absent_players(|id| id == me || tables.names.contains_key(&id)) {
+        info!("arm wrestling: player {id} left the session: the seat is freed");
+        decider.leave(Wrestler::Player(id), now);
     }
     if host {
         decider.step(now);
@@ -1295,6 +1309,22 @@ mod tests {
         assert!(current(true, &d, &ArmFeed::default(), 0, 1.0).is_some());
         assert!(current(false, &d, &ArmFeed::default(), 1, 1.0).is_none(), "a guest has only what it was sent");
         assert_eq!(current(false, &Decider::default(), &feed, 1, 11.0).map(|c| c.0), Some(TABLE_KEY));
+    }
+
+    #[test]
+    fn a_player_gone_from_the_session_gives_up_the_chair() {
+        let mut d = Decider::default();
+        d.sit(TABLE_KEY, 0, Wrestler::Player(1), 5, 0.0, 1);
+        d.sit(TABLE_KEY, 1, Wrestler::Player(2), 5, 0.0, 1);
+        assert_eq!(d.absent_players(|id| id != 2), [2]);
+        for id in d.absent_players(|id| id != 2) {
+            d.leave(Wrestler::Player(id), 1.0);
+        }
+        let t = d.table(TABLE_KEY).unwrap();
+        assert!(t.seats[1].is_none());
+        assert_eq!(t.bout.as_ref().and_then(|b| b.winner), Some(0), "the match goes to the one still here");
+        assert!(d.absent_players(|id| id != 2).is_empty());
+        assert!(!d.sit(TABLE_KEY, 0, Wrestler::Player(1), 5, 2.0, 1), "sitting again against nobody starts nothing");
     }
 
     #[test]

@@ -55,7 +55,11 @@ impl GameRule for ArmWrestle {
         let mut seated = self.seated.lock().unwrap_or_else(|e| e.into_inner());
         seated.retain(|_, (_, at)| ctx.now.saturating_duration_since(*at) < SEAT_STALE);
         match a {
-            ArmAction::Sit { side, .. } => {
+            ArmAction::Sit { side, strength } => {
+                // A guest's Strength is a SPECIAL value: 1 to 10 [design].
+                if !(1..=10).contains(&strength) {
+                    return Verdict::Drop(Reason::Bounds);
+                }
                 if seated.iter().any(|(who, (s, _))| *who != from && *s == side) {
                     return Verdict::Drop(Reason::Rule("arm wrestling: that chair is taken"));
                 }
@@ -143,6 +147,18 @@ mod tests {
         assert_eq!(check(&acts, 1, TABLE_KEY, vec![], now), unread);
         assert_eq!(check(&acts, 1, 0x1234, ArmAction::Leave.encode(), now), Verdict::Drop(Reason::Rule("arm wrestling: no such table")));
         assert_eq!(at(&acts, 1, ArmAction::Leave, now), Verdict::Accept);
+    }
+
+    #[test]
+    fn a_seat_says_a_strength_of_one_to_ten() {
+        let now = Instant::now();
+        let acts = rules(true);
+        for strength in [0, 11, 255] {
+            assert_eq!(at(&acts, 1, ArmAction::Sit { side: 0, strength }, now), Verdict::Drop(Reason::Bounds), "{strength}");
+        }
+        for strength in [1, 10] {
+            assert_eq!(at(&acts, 1, ArmAction::Sit { side: 0, strength }, now), Verdict::Accept, "{strength}");
+        }
     }
 
     #[test]

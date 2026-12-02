@@ -274,6 +274,23 @@ struct Session {
     born: f64,
 }
 
+/// The host's co-op id.
+pub const HOST_ID: u8 = 0;
+/// How long a player who said yes waits for the Start or Cancel, seconds [design].
+pub const YES_WAIT_SECONDS: f32 = 30.0;
+
+/// A contest led by a guest decides the caps against the host only at stake 0 [design: only the
+/// host leads a contest for caps; the host's game declines such an invitation].
+fn guest_decides_for_caps(s: &Session, from: u8) -> bool {
+    from != HOST_ID && s.stake > 0 && s.drinkers.contains(&HOST_ID)
+}
+
+/// Whether an invitation this player answered (or not) is dead: its inviter left the session, or
+/// a yes has waited past [`YES_WAIT_SECONDS`] for its Start or Cancel.
+fn invite_stale(answered: Option<bool>, since: f32, now: f32, leader_present: bool) -> bool {
+    !leader_present || (answered == Some(true) && now - since >= YES_WAIT_SECONDS)
+}
+
 /// The least time between one player's invitations, seconds [design].
 pub const INVITE_GAP: f64 = 1.0;
 /// The most sessions the host keeps, and how long one lives, seconds [design: a contest is
@@ -370,6 +387,9 @@ impl Registry {
             }
             Msg::Snap { nonce, slots, .. } => {
                 let s = self.session(*nonce).ok_or("drink: no such contest")?;
+                if guest_decides_for_caps(s, from) {
+                    return Err("drink: a guest does not decide a contest for caps against the host");
+                }
                 if s.phase != Phase::Running || from != s.leader || !everyone || slots.len() != s.drinkers.len() {
                     return Err("drink: a snap only from the inviter of a running contest");
                 }
@@ -382,6 +402,9 @@ impl Registry {
             }
             Msg::Over { nonce, winner } => {
                 let s = self.session(*nonce).ok_or("drink: no such contest")?;
+                if guest_decides_for_caps(s, from) {
+                    return Err("drink: a guest does not decide a contest for caps against the host");
+                }
                 if s.phase != Phase::Running || from != s.leader || !everyone || winner.is_some_and(|w| !s.drinkers.contains(&w)) {
                     return Err("drink: an end only from the inviter, naming a drinker");
                 }
@@ -623,7 +646,17 @@ fn others(t: &Tables) -> Vec<u8> {
 
 /// With the Extra Co-op Games off here, everything of the game is put away (and the page
 /// closed): a stake held for a contest still to start is not held.
-fn reset_when_off(extra: Option<Res<ExtraGames>>, mut page: ResMut<StakePage>, mut coop: ResMut<DrinkCoop>, state: Res<State<PlayState>>, mut next: ResMut<NextState<PlayState>>) {
+#[allow(clippy::too_many_arguments)]
+fn reset_when_off(
+    extra: Option<Res<ExtraGames>>,
+    mut page: ResMut<StakePage>,
+    mut coop: ResMut<DrinkCoop>,
+    state: Res<State<PlayState>>,
+    mut next: ResMut<NextState<PlayState>>,
+    mut link: ResMut<DrinkLink>,
+    mut screen: ResMut<DrinkScreen>,
+    (mut sim, mut script): (ResMut<SimState>, Option<ResMut<ScriptState>>),
+) {
     if extra_games::enabled(extra.as_deref()) {
         return;
     }
@@ -635,6 +668,16 @@ fn reset_when_off(extra: Option<Res<ExtraGames>>, mut page: ResMut<StakePage>, m
     }
     coop.lobby = None;
     coop.invited = None;
+    // A contest on is ended here: the screen closed, the lock let go, this player's own stake back.
+    if let Some(a) = coop.active.take() {
+        give_caps(&mut sim, a.taken);
+        info!("drink coop: the extra co-op games went off: the contest ends here, {} caps given back", a.taken);
+        screen.0 = None;
+        if let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) {
+            rt.game.other.alt_locks.remove(crate::drink_contest::LOCK_KEY);
+        }
+        *link = DrinkLink::default();
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -783,6 +826,12 @@ fn hear(
     }
     let Some(me) = tables.me.filter(|_| tables.on) else { return };
     let now = time.elapsed_secs();
+    if let Some(i) = coop.invited.as_ref() {
+        if invite_stale(i.answered, i.since, now, tables.names.contains_key(&i.leader)) {
+            info!("drink coop: the invitation {:04X} is dead (its inviter left or never started it)", i.nonce);
+            coop.invited = None;
+        }
+    }
     for (from, table, blob) in heard {
         let Some(m) = Msg::decode(&blob) else { continue };
         if from == me {
@@ -794,8 +843,13 @@ fn hear(
                 let near = near_bottle(&mut sim, bottle);
                 let caps = caps_of(&mut sim);
                 let endurance = endurance_of(&mut script, &mut sim);
-                if busy || !near || caps < stake {
-                    info!("drink coop: invitation {nonce:04X} from {}: declined ({})", tables.name(from), if busy { "busy" } else if !near { "not near the bottle" } else { "cannot cover the stake" });
+                let for_caps = tables.host && from != HOST_ID && stake > 0;
+                if busy || !near || caps < stake || for_caps {
+                    info!(
+                        "drink coop: invitation {nonce:04X} from {}: declined ({})",
+                        tables.name(from),
+                        if for_caps { "only the host leads a contest for caps" } else if busy { "busy" } else if !near { "not near the bottle" } else { "cannot cover the stake" }
+                    );
                     tables.send(u32::from(from), game::DRINK, Msg::Answer { nonce, yes: false, caps, endurance }.encode());
                 } else {
                     info!("drink coop: invitation {nonce:04X} from {}: stake {stake} caps", tables.name(from));
@@ -814,11 +868,17 @@ fn hear(
                     l.no.push(from);
                 }
             }
-            Msg::Start { nonce, .. } => {
+            Msg::Start { nonce, stake, .. } => {
                 let ok = coop.invited.as_ref().is_some_and(|i| i.nonce == nonce && i.leader == from && i.answered == Some(true));
                 if ok && coop.active.is_none() {
                     coop.invited = None;
-                    begin(&mut coop, &mut link, &mut starts, &mut sim, &tables, me, from, &m);
+                    if caps_of(&mut sim) < stake {
+                        // The caps went since the yes: no part in it, no stake taken.
+                        info!("drink coop: contest {nonce:04X}: this player can no longer cover the stake, takes no part");
+                        tables.send(u32::from(from), game::DRINK, Msg::Leave { nonce }.encode());
+                    } else {
+                        begin(&mut coop, &mut link, &mut starts, &mut sim, &tables, me, from, &m);
+                    }
                 }
             }
             Msg::Cancel { nonce } => {
@@ -878,6 +938,11 @@ fn lobby_tick(
         return;
     }
     let Some(l) = coop.lobby.take() else { return };
+    if caps_of(&mut sim) < l.stake {
+        tables.send(game::EVERYONE, game::DRINK, Msg::Cancel { nonce: l.nonce }.encode());
+        info!("drink coop: the leader's caps no longer cover the stake: invitation {:04X} called off", l.nonce);
+        return;
+    }
     let mut yes: Vec<(u8, u8)> = l.yes.into_iter().filter(|y| tables.names.contains_key(&y.0)).collect();
     yes.sort_unstable();
     yes.truncate(dt::MARKS - 1);
@@ -953,7 +1018,15 @@ fn during(mut coop: ResMut<DrinkCoop>, mut link: ResMut<DrinkLink>, screen: Res<
     if a.ids.is_empty() {
         return; // a lone player's contest: nothing on the wire
     }
-    let Some(mut tables) = tables.filter(|t| t.on) else { return };
+    let Some(mut tables) = tables.filter(|t| t.on) else {
+        // The session ended: for a follower the inviter is gone, the contest ends in a draw here.
+        if !a.authority && !a.called_off {
+            a.called_off = true;
+            link.winner = Some(None);
+            info!("drink coop: the session ended: the contest ends in a draw");
+        }
+        return;
+    };
     let Some(d) = d else { return };
     link.steer = a.steers.clone();
     if a.authority {
@@ -1362,6 +1435,35 @@ mod tests {
         r.note_own(0, &start(n, &[0, 2]), 2.0);
         assert_eq!(all(&mut r, 2, 0, Msg::Steer { nonce: n, tick: 3, steer: [1, 1] }.encode(), 3.0), Ok(()));
         assert!(all(&mut r, 3, 0, Msg::Steer { nonce: n, tick: 3, steer: [1, 1] }.encode(), 3.0).is_err());
+    }
+
+    #[test]
+    fn a_guest_does_not_decide_a_contest_for_caps_against_the_host() {
+        let mut r = Registry::default();
+        let n = nonce_for(LEADER, 1);
+        all(&mut r, LEADER, game::EVERYONE, invite(LEADER, 1, 50), 0.0).unwrap();
+        // The host's own yes is noted as it goes out.
+        r.note_own(0, &Msg::Answer { nonce: n, yes: true, caps: 100, endurance: 5 }.encode(), 1.0);
+        all(&mut r, LEADER, game::EVERYONE, start(n, &[LEADER, 0]), 2.0).unwrap();
+        let over = Msg::Over { nonce: n, winner: Some(LEADER) }.encode();
+        assert!(all(&mut r, LEADER, game::EVERYONE, over, 3.0).is_err(), "a guest's end against the host at stake");
+        // At stake 0 the same contest is allowed.
+        let mut r = Registry::default();
+        let n0 = nonce_for(LEADER, 2);
+        all(&mut r, LEADER, game::EVERYONE, invite(LEADER, 2, 0), 0.0).unwrap();
+        r.note_own(0, &Msg::Answer { nonce: n0, yes: true, caps: 0, endurance: 5 }.encode(), 1.0);
+        let st = Msg::Start { nonce: n0, bottle: BOTTLE, seed: 1, stake: 0, drinkers: vec![(LEADER, 5), (0, 5)] }.encode();
+        all(&mut r, LEADER, game::EVERYONE, st, 2.0).unwrap();
+        assert_eq!(all(&mut r, LEADER, game::EVERYONE, Msg::Over { nonce: n0, winner: Some(0) }.encode(), 3.0), Ok(()));
+    }
+
+    #[test]
+    fn a_yes_that_nobody_followed_up_runs_out() {
+        assert!(!invite_stale(Some(true), 10.0, 20.0, true));
+        assert!(invite_stale(Some(true), 10.0, 10.0 + YES_WAIT_SECONDS, true), "no Start or Cancel in time");
+        assert!(invite_stale(Some(true), 10.0, 11.0, false), "the inviter left");
+        assert!(invite_stale(None, 10.0, 11.0, false));
+        assert!(!invite_stale(None, 10.0, 100.0, true), "the unanswered one has its own timeout");
     }
 
     #[test]

@@ -31,7 +31,7 @@ or off is followed while the game runs.
   pushes 37 % weaker, 60 % further apart, drinks 60 % slower [design].
 - **Whom.** Alone, the two nearest people who may drink (not a creature, a child, a dead,
   knocked-out or fighting one); in co-op, the players who join [design].
-- **The end.** The last one conscious wins the pot (the stake times the drinkers); two falling on
+- **The end.** The last one conscious wins the pot (the stake times the players; an NPC puts nothing in); two falling on
   the same tick is a draw and the stakes go back. The winner dances in a fixed, lit win shot; the
   others lie where they fell until it ends [design].
 - **Deterministic.** Everything that happens to a slot comes from the contest's seed, the slot,

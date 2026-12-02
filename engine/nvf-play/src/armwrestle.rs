@@ -350,7 +350,7 @@ fn open(
         opened: time.elapsed_secs(),
     });
     if arm.coop {
-        arm.at = Some((TABLE_KEY, i as u8, player_strength.round().clamp(0.0, 255.0) as u8));
+        arm.at = Some((TABLE_KEY, i as u8, player_strength.round().clamp(1.0, 10.0) as u8));
         arm.asked_npc = false;
     }
 }

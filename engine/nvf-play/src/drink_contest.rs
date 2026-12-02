@@ -798,7 +798,7 @@ mod tests {
         assert_eq!(d.contest.winner, Some(Some(0)));
         assert_eq!(standings(&d.contest), [0, 1, 2]);
         assert_eq!(d.won(), Some(true));
-        assert_eq!(d.contest.pot(), 30);
+        assert_eq!(d.contest.pot(), 10, "NPCs put nothing in");
         assert_eq!(board_after(true), crate::flourish::LIFE);
     }
 

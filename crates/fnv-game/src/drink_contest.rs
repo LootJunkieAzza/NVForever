@@ -417,9 +417,9 @@ impl Contest {
         Contest { seed, stake, drinkers, slots, tick: 0, winner: None, follower: false }
     }
 
-    /// The pot: every drinker's stake.
+    /// The pot: every player's stake. An NPC puts nothing in [design: no caps from nowhere].
     pub fn pot(&self) -> u32 {
-        self.stake.saturating_mul(self.drinkers.len() as u32)
+        self.stake.saturating_mul(self.drinkers.iter().filter(|d| matches!(d.who, Who::Player(_))).count() as u32)
     }
 
     pub fn conscious(&self) -> usize {
@@ -594,7 +594,7 @@ mod tests {
         }
         assert!(ev.contains(&Event::PassedOut { slot: 0, why: Why::Outside }), "{ev:?}");
         assert_eq!(c.winner, Some(Some(1)));
-        assert!(ev.contains(&Event::Winner { slot: Some(1), pot: 20 }));
+        assert!(ev.contains(&Event::Winner { slot: Some(1), pot: 10 }));
         // About OUT_LIMIT after leaving the first target (0.86 at 0.9 a second ~ 1 s).
         let (t, _) = c.slots[0].out.unwrap();
         assert!(t > COUNTDOWN + OUT_LIMIT && t < COUNTDOWN + OUT_LIMIT + 2 * TICK_HZ, "{t}");
@@ -622,7 +622,7 @@ mod tests {
         assert!(ev.iter().all(|e| matches!(e, Event::Shrink { .. } | Event::Push { .. })));
         assert_eq!(c.mark_out(1, 900, Why::Outside), Some(Event::PassedOut { slot: 1, why: Why::Outside }));
         assert_eq!(c.mark_out(1, 901, Why::Outside), None);
-        assert_eq!(c.settle_as(Some(0)), Some(Event::Winner { slot: Some(0), pot: 10 }));
+        assert_eq!(c.settle_as(Some(0)), Some(Event::Winner { slot: Some(0), pot: 0 }));
         assert_eq!(c.settle_as(Some(1)), None);
     }
 
@@ -630,7 +630,7 @@ mod tests {
     fn leaving_forfeits() {
         let mut c = Contest::start(npcs(&[5, 5]), 1, 5);
         let ev = c.leave(0);
-        assert_eq!(ev, [Event::PassedOut { slot: 0, why: Why::Left }, Event::Winner { slot: Some(1), pot: 10 }]);
+        assert_eq!(ev, [Event::PassedOut { slot: 0, why: Why::Left }, Event::Winner { slot: Some(1), pot: 0 }]);
     }
 
     /// NPC contests end, at lengths that suit a bar game, and Endurance tells.
