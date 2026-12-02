@@ -1200,9 +1200,7 @@ pub fn prepare_lights(
     *nvf_was_on = nvf_on;
     NVF_COUNTING.store(nvf_on, core::sync::atomic::Ordering::Relaxed);
     if nvf_switched {
-        // Keep track of tagged entities until they wake or the sweep drops them.
-        let parked_lights = mem::take(&mut nvf_light_record.parked_lights);
-        *nvf_light_record = NvfLightShadowRecord { parked_lights, ..Default::default() };
+        *nvf_light_record = NvfLightShadowRecord::default();
         *nvf_view_cache = NvfShadowViewCache::default();
     }
     if let Some(parked) = nvf_parked.as_deref_mut() {
@@ -2077,15 +2075,6 @@ pub fn prepare_lights(
         ) = point_lights.get_mut(*light_entity).unwrap();
 
         if !light.shadow_maps_enabled {
-            // NVForever pooled shadow views [design]: the ALCS slot owns the parked faces.
-            if hold_lights.is_some()
-                && nvf_cube_of.contains_key(light_entity)
-                && !point_and_spot_light_view_entities.0.is_empty()
-            {
-                nvf_light_record.park(&mut commands, *light_entity, &point_and_spot_light_view_entities.0);
-                continue;
-            }
-            nvf_light_record.parked_lights.remove(light_entity);
             // NVForever light view counts.
             nvf_event(NVF_DESPAWNED, point_and_spot_light_view_entities.0.len() as u64);
             despawn_entities(
@@ -2100,9 +2089,6 @@ pub fn prepare_lights(
             nvf_light_record.made_from.remove(light_entity);
             continue;
         }
-        let was_parked = nvf_light_record.unpark(
-            &mut commands, *light_entity, &point_and_spot_light_view_entities.0,
-        );
 
         // NVForever held light shadow maps: the views' cube and texture.
         // NVForever ALCS far maps: the texture and side of the light's cube.
@@ -2125,8 +2111,7 @@ pub fn prepare_lights(
         let nvf_remake = point_and_spot_light_view_entities.0.is_empty()
             || nvf_views_stale
             || nvf_switched
-            || (was_parked && hold_lights.is_none())
-            || ((was_parked || changed_point_lights.get(*light_entity).is_ok())
+            || (changed_point_lights.get(*light_entity).is_ok()
                 && (!nvf_view_cache_on
                     || nvf_light_record.made_from.get(light_entity) != Some(&nvf_source)));
         if !point_and_spot_light_view_entities.0.is_empty()
@@ -2342,15 +2327,6 @@ pub fn prepare_lights(
         ) = point_lights.get_mut(*light_entity).unwrap();
 
         if !light.shadow_maps_enabled {
-            // NVForever pooled shadow views [design]: the ALCS slot owns the parked view.
-            if hold_lights.is_some()
-                && nvf_spot_of.contains_key(light_entity)
-                && !point_and_spot_light_view_entities.0.is_empty()
-            {
-                nvf_light_record.park(&mut commands, *light_entity, &point_and_spot_light_view_entities.0);
-                continue;
-            }
-            nvf_light_record.parked_lights.remove(light_entity);
             // NVForever light view counts.
             nvf_event(NVF_DESPAWNED, point_and_spot_light_view_entities.0.len() as u64);
             despawn_entities(
@@ -2363,9 +2339,6 @@ pub fn prepare_lights(
             nvf_light_record.made_from.remove(light_entity);
             continue;
         }
-        let was_parked = nvf_light_record.unpark(
-            &mut commands, *light_entity, &point_and_spot_light_view_entities.0,
-        );
 
         // NVForever held light shadow maps: the light's slot (else its index, as in Bevy)
         // past the cascades; a layer the texture has no room for draws nothing.
@@ -2395,8 +2368,7 @@ pub fn prepare_lights(
         let nvf_remake = point_and_spot_light_view_entities.0.is_empty()
             || nvf_views_stale
             || nvf_switched
-            || (was_parked && hold_lights.is_none())
-            || ((was_parked || changed_point_lights.get(*light_entity).is_ok())
+            || (changed_point_lights.get(*light_entity).is_ok()
                 && (!nvf_view_cache_on
                     || nvf_light_record.made_from.get(light_entity) != Some(&nvf_source)));
         if !point_and_spot_light_view_entities.0.is_empty()
@@ -2904,32 +2876,6 @@ pub fn prepare_lights(
     // NVForever kept shadow views: a light gone from the render world (hidden, despawned)
     // has its views made anew when it is back.
     nvf_light_record.made_from.retain(|entity, _| point_lights.contains(*entity));
-    // A disabled light can fall outside the point/spot loops' view limits. Drop
-    // parked views whose slot was evicted even if those loops never saw the light.
-    let NvfLightShadowRecord { parked_lights, views, made_from, static_faces, .. } = &mut *nvf_light_record;
-    parked_lights.retain(|entity| {
-        let Ok((_, main, light, mut light_views, ..)) = point_lights.get_mut(*entity) else {
-            // Removing the light's view-list component despawns its views.
-            return false;
-        };
-        let has_slot = hold_lights.as_deref().is_some_and(|hold| {
-            if light.spot_light_angles.is_some() {
-                hold.spot_slots.contains_key(&main.id())
-            } else {
-                hold.slots.contains_key(&main.id())
-                    || (nvf_far_size > 0 && hold.far_slots.contains_key(&main.id()))
-            }
-        });
-        if has_slot {
-            return true;
-        }
-        nvf_event(NVF_DESPAWNED, light_views.0.len() as u64);
-        despawn_entities(&mut commands, mem::take(&mut light_views.0));
-        views.remove(entity);
-        made_from.remove(entity);
-        static_faces.remove(entity);
-        false
-    });
     nvf_event(NVF_PHASES_DROPPED, (nvf_phases - shadow_render_phases.len()) as u64);
     light_key_cache.retain(|entity, _| nvf_kept(entity));
     specialized_shadow_material_pipeline_cache.retain(|entity, _| nvf_kept(entity));
@@ -3191,7 +3137,7 @@ pub struct SpecializedShadowMaterialViewPipelineCache {
 }
 
 pub fn check_views_lights_need_specialization(
-    view_light_entities: Query<(&LightEntity, &ExtractedView), Without<NvfParkedView>>,
+    view_light_entities: Query<(&LightEntity, &ExtractedView)>,
     shadow_render_phases: Res<ViewBinnedRenderPhases<Shadow>>,
     mut light_key_cache: ResMut<LightKeyCache>,
     mut dirty_specializations: ResMut<DirtySpecializations>,
@@ -3254,7 +3200,7 @@ pub(crate) struct SpecializeShadowsSystemParam<'w, 's> {
     // NVForever kept shadow phases: written for the kept views' removed entities.
     shadow_render_phases: ResMut<'w, ViewBinnedRenderPhases<Shadow>>,
     render_lightmaps: Res<'w, RenderLightmaps>,
-    view_light_entities: Query<'w, 's, (&'static LightEntity, &'static ExtractedView), Without<NvfParkedView>>,
+    view_light_entities: Query<'w, 's, (&'static LightEntity, &'static ExtractedView)>,
     shadow_map_visible_entities_query: Query<'w, 's, &'static RenderShadowMapVisibleEntities>,
     light_key_cache: Res<'w, LightKeyCache>,
     specialized_shadow_material_pipeline_cache: ResMut<'w, SpecializedShadowMaterialPipelineCache>,
@@ -3600,7 +3546,7 @@ pub fn queue_shadows(
     mut shadow_render_phases: ResMut<ViewBinnedRenderPhases<Shadow>>,
     gpu_preprocessing_support: Res<GpuPreprocessingSupport>,
     mesh_allocator: Res<MeshAllocator>,
-    view_light_entities: Query<(&LightEntity, &ExtractedView, &RenderLayers, Has<RootNonCameraView>), Without<NvfParkedView>>,
+    view_light_entities: Query<(&LightEntity, &ExtractedView, &RenderLayers, Has<RootNonCameraView>)>,
     shadow_map_visible_entities_query: Query<&RenderShadowMapVisibleEntities>,
     specialized_material_pipeline_cache: Res<SpecializedShadowMaterialPipelineCache>,
     mut pending_shadow_queues: ResMut<PendingShadowQueues>,
@@ -4624,7 +4570,7 @@ fn nvf_count_hidden_views(views: &Query<&PointAndSpotLightViewEntities>, light: 
 
 /// NVForever light view counts: count this frame's point and spot light shadow views, and
 /// those that run (render world, once the views of the frame are made: `RenderSystems::Prepare`).
-pub fn nvf_count_light_views(views: Query<(&LightEntity, Has<RootNonCameraView>), Without<NvfParkedView>>) {
+pub fn nvf_count_light_views(views: Query<(&LightEntity, Has<RootNonCameraView>)>) {
     use core::sync::atomic::Ordering::Relaxed;
     if !nvf_counting() {
         return;
@@ -4640,12 +4586,6 @@ pub fn nvf_count_light_views(views: Query<(&LightEntity, Has<RootNonCameraView>)
     NVF_LIGHT_VIEWS.fetch_add(alive, Relaxed);
     NVF_LIGHT_VIEWS_RUN.fetch_add(run, Relaxed);
 }
-
-/// NVForever pooled shadow views [design]: marks a point/spot shadow view entity parked
-/// while its ALCS lamp's `shadow_maps_enabled` is temporarily false so specialization,
-/// queueing, and view-counting skip it without despawning/respawning the entity.
-#[derive(Component, Clone, Copy, Debug, Default)]
-pub struct NvfParkedView;
 
 /// NVForever held light shadow maps: what each layer was last drawn with (the light and the
 /// texture), by layer of the point cube texture and of the directional texture (spot lights).
@@ -4663,33 +4603,6 @@ pub struct NvfLightShadowRecord {
     /// NVForever kept shadow views: what each light's (render entity) views were last made
     /// from.
     made_from: EntityHashMap<NvfViewSource>,
-    /// NVForever pooled shadow views: lights whose shadow view entities are currently
-    /// parked with [`NvfParkedView`] while their ALCS slot stays active [design].
-    parked_lights: EntityHashSet,
-}
-
-impl NvfLightShadowRecord {
-    fn park(&mut self, commands: &mut Commands, light: Entity, views: &[Entity]) {
-        if self.parked_lights.insert(light) {
-            self.static_faces.remove(&light);
-            for &view in views {
-                commands
-                    .entity(view)
-                    .remove::<(RootNonCameraView, NvfStaticShadowFace)>()
-                    .insert(NvfParkedView);
-            }
-        }
-    }
-
-    fn unpark(&mut self, commands: &mut Commands, light: Entity, views: &[Entity]) -> bool {
-        if !self.parked_lights.remove(&light) {
-            return false;
-        }
-        for &view in views {
-            commands.entity(view).remove::<NvfParkedView>();
-        }
-        true
-    }
 }
 
 /// NVForever hosted shadow views (2026-11-25, engine/vendor/README.md "hosted shadow
