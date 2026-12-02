@@ -6,7 +6,7 @@ use bevy::asset::{AssetEventSystems, AssetId};
 use bevy::camera::visibility::{RenderLayers, ViewVisibility, VisibilityClass, VisibilitySystems, VisibleEntities};
 use bevy::ecs::system::SystemParam;
 use bevy::pbr::ScreenSpaceTransmission;
-use bevy::platform::collections::HashSet;
+use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use nvf_assets::nif_material::{
     needs_add_display_transmission, needs_refract_transmission, TransmissionAnchor, TransmissionAnchorAssets,
@@ -14,6 +14,7 @@ use nvf_assets::nif_material::{
 use nvf_assets::NifMaterial;
 
 use crate::distant_lights::GlowMaterial;
+use crate::scope_view::PictureCamera;
 use crate::water::WaterMaterial;
 
 /// Seconds between counts.
@@ -27,10 +28,22 @@ struct Counts {
     most: usize,
 }
 
+#[derive(Clone, Copy, Default)]
+struct Demand {
+    native: bool,
+    anchor: bool,
+}
+
+impl Demand {
+    fn any(self) -> bool {
+        self.native || self.anchor
+    }
+}
+
 #[derive(Resource, Default)]
-struct TransmissionMaterials {
-    refracting: HashSet<AssetId<NifMaterial>>,
-    add_display: HashSet<AssetId<NifMaterial>>,
+struct TransmissionReaders {
+    materials: HashMap<AssetId<NifMaterial>, Demand>,
+    nif_entities: HashSet<Entity>,
 }
 
 pub struct RefractionPlugin;
@@ -38,87 +51,117 @@ pub struct RefractionPlugin;
 impl Plugin for RefractionPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Counts>()
-            .init_resource::<TransmissionMaterials>()
+            .init_resource::<TransmissionReaders>()
             .add_systems(
                 PostUpdate,
-                (track_materials.after(AssetEventSystems), update_views.after(VisibilitySystems::MarkNewlyHiddenEntitiesInvisible)).chain(),
+                (track_readers.after(AssetEventSystems), update_views.after(VisibilitySystems::MarkNewlyHiddenEntitiesInvisible)).chain(),
             )
             .add_systems(PostUpdate, count.after(VisibilitySystems::CheckVisibility))
             .add_systems(Last, report);
     }
 }
 
-fn track_materials(
+type NifReaders<'w, 's> = Query<'w, 's, (Entity, &'static MeshMaterial3d<NifMaterial>), Without<TransmissionAnchor>>;
+type ChangedNifReaders<'w, 's> = Query<'w, 's, (Entity, &'static MeshMaterial3d<NifMaterial>), (Changed<MeshMaterial3d<NifMaterial>>, Without<TransmissionAnchor>)>;
+
+fn track_readers(
     mut events: MessageReader<AssetEvent<NifMaterial>>,
     materials: Res<Assets<NifMaterial>>,
-    mut readers: ResMut<TransmissionMaterials>,
+    mut readers: ResMut<TransmissionReaders>,
+    meshes: NifReaders,
+    changed: ChangedNifReaders,
+    mut removed: RemovedComponents<MeshMaterial3d<NifMaterial>>,
+    mut initialized: Local<bool>,
 ) {
+    let mut membership_changed = !*initialized;
+    let readers = readers.bypass_change_detection();
+    let mut update_material = |id, material: Option<&NifMaterial>| {
+        let demand = material.map_or(Demand::default(), |material| {
+            let refracts = needs_refract_transmission(material);
+            let native = refracts && material.base.specular_transmission > 0.0;
+            Demand { native, anchor: (refracts && !native) || needs_add_display_transmission(material) }
+        });
+        if demand.any() {
+            membership_changed |= readers.materials.insert(id, demand).is_none();
+        } else {
+            membership_changed |= readers.materials.remove(&id).is_some();
+        }
+    };
+    if !*initialized {
+        for (id, material) in materials.iter() {
+            update_material(id, Some(material));
+        }
+        *initialized = true;
+    }
     for event in events.read() {
         let id = match *event {
             AssetEvent::Added { id } | AssetEvent::Modified { id } | AssetEvent::Removed { id }
             | AssetEvent::LoadedWithDependencies { id } => id,
             AssetEvent::Unused { .. } => continue,
         };
-        readers.refracting.remove(&id);
-        readers.add_display.remove(&id);
-        if let Some(material) = materials.get(id) {
-            if needs_refract_transmission(material) {
-                readers.refracting.insert(id);
-            }
-            if needs_add_display_transmission(material) {
-                readers.add_display.insert(id);
+        update_material(id, materials.get(id));
+    }
+
+    for entity in removed.read() {
+        readers.nif_entities.remove(&entity);
+    }
+    if membership_changed {
+        readers.nif_entities.clear();
+        if !readers.materials.is_empty() {
+            readers.nif_entities.extend(meshes.iter().filter_map(|(entity, material)| {
+                readers.materials.contains_key(&material.id()).then_some(entity)
+            }));
+        }
+    } else if !readers.materials.is_empty() {
+        for (entity, material) in &changed {
+            if readers.materials.contains_key(&material.id()) {
+                readers.nif_entities.insert(entity);
+            } else {
+                readers.nif_entities.remove(&entity);
             }
         }
     }
 }
 
-type Consumer = Or<(
-    With<MeshMaterial3d<WaterMaterial>>,
-    With<MeshMaterial3d<GlowMaterial>>,
-    With<MeshMaterial3d<NifMaterial>>,
-)>;
+type WaterOrGlow = Or<(With<MeshMaterial3d<WaterMaterial>>, With<MeshMaterial3d<GlowMaterial>>)>;
 
-type ConsumerComponents = (
+type VisibleWaterOrGlow<'w, 's> = Query<'w, 's, (
+    Entity,
     Has<MeshMaterial3d<WaterMaterial>>,
     Has<MeshMaterial3d<GlowMaterial>>,
-    Option<&'static MeshMaterial3d<NifMaterial>>,
-);
+    &'static ViewVisibility,
+), (WaterOrGlow, Without<TransmissionAnchor>)>;
 
 #[derive(SystemParam)]
 struct TransmissionConsumers<'w, 's> {
-    readers: Res<'w, TransmissionMaterials>,
-    materials: Res<'w, Assets<NifMaterial>>,
-    meshes: Query<'w, 's, ConsumerComponents, (Consumer, Without<TransmissionAnchor>)>,
+    readers: Res<'w, TransmissionReaders>,
+    water_or_glow: VisibleWaterOrGlow<'w, 's>,
+    nif_meshes: Query<'w, 's, (&'static MeshMaterial3d<NifMaterial>, &'static ViewVisibility), Without<TransmissionAnchor>>,
 }
 
 impl TransmissionConsumers<'_, '_> {
-    /// Returns whether the view has a native copy trigger and whether it needs the anchor.
-    /// A visible native trigger can still be waiting for its render material to prepare.
-    fn demand(&self, visible: &VisibleEntities) -> (bool, bool) {
-        let mut native = false;
-        let mut needs_copy = false;
-        for &entity in visible.get(TypeId::of::<Mesh3d>()) {
-            let Ok((water, glow, nif)) = self.meshes.get(entity) else { continue };
-            native |= water;
-            needs_copy |= glow;
-            if let Some(nif) = nif {
-                let id = nif.0.id();
-                if self.readers.refracting.contains(&id) {
-                    let native_refract = self.materials.get(id).is_some_and(|m| m.base.specular_transmission > 0.0);
-                    native |= native_refract;
-                    needs_copy |= !native_refract;
-                }
-                needs_copy |= self.readers.add_display.contains(&id);
-            }
-            if native && needs_copy {
-                break;
+    fn collect_visible(&self, visible: &mut HashMap<Entity, Demand>) {
+        visible.clear();
+        for (entity, native, anchor, seen) in &self.water_or_glow {
+            if seen.get() {
+                visible.insert(entity, Demand { native, anchor });
             }
         }
-        (native, needs_copy)
+        for &entity in &self.readers.nif_entities {
+            let Ok((material, seen)) = self.nif_meshes.get(entity) else { continue };
+            if !seen.get() {
+                continue;
+            }
+            let Some(demand) = self.readers.materials.get(&material.id()) else { continue };
+            let entry = visible.entry(entity).or_default();
+            entry.native |= demand.native;
+            entry.anchor |= demand.anchor;
+        }
     }
 }
 
-// [design] Use the visibility list of every 3D view. This also covers the scope lens,
+// [design] Use the visibility list of every 3D view that can request transmission.
+// This covers the live scope lens,
 // JohnnyGuitar PreUI, the minimap, the dialogue capture app and menu/preview cameras.
 // Their layers and the materials they actually see determine demand.
 type TransmissionViews<'w, 's> = Query<'w, 's, (
@@ -127,7 +170,7 @@ type TransmissionViews<'w, 's> = Query<'w, 's, (
     Option<&'static RenderLayers>,
     &'static mut VisibleEntities,
     &'static mut ScreenSpaceTransmission,
-), With<Camera3d>>;
+), (With<Camera3d>, Without<PictureCamera>)>;
 
 type TransmissionAnchors<'w, 's> = Query<'w, 's, (
     Entity,
@@ -142,15 +185,40 @@ fn update_views(
     consumers: TransmissionConsumers,
     assets: Res<TransmissionAnchorAssets>,
     mut anchors: TransmissionAnchors,
+    mut visible_readers: Local<HashMap<Entity, Demand>>,
+    mut had_demand: Local<bool>,
 ) {
+    consumers.collect_visible(&mut visible_readers);
+    // Views start at zero. Revisit them once when the last reader leaves so
+    // their steps and the shared anchor are reset before skipping dry frames.
+    if visible_readers.is_empty() && !*had_demand {
+        return;
+    }
+    *had_demand = false;
     let existing = anchors.single_mut().ok();
     let mut anchor = existing.as_ref().map(|anchor| anchor.0);
     let mut anchor_layers = RenderLayers::none();
     let mesh_class = TypeId::of::<Mesh3d>();
 
     for (entity, camera, layers, mut visible, mut transmission) in &mut views {
-        let (native, needs_copy) = if camera.is_active { consumers.demand(&visible) } else { (false, false) };
-        let steps = usize::from(native || needs_copy);
+        let mut demand = Demand::default();
+        if camera.is_active {
+            // Bevy sorts each visibility list before this system. Probe it with
+            // the sparse set of readers instead of inspecting every opaque mesh.
+            let meshes = visible.get(mesh_class);
+            for (&reader, current) in visible_readers.iter() {
+                if meshes.binary_search(&reader).is_ok() {
+                    demand.native |= current.native;
+                    demand.anchor |= current.anchor;
+                    if demand.native && demand.anchor {
+                        break;
+                    }
+                }
+            }
+        }
+        let Demand { native, anchor: needs_copy } = demand;
+        *had_demand |= demand.any();
+        let steps = usize::from(demand.any());
         if transmission.is_added() || transmission.steps != steps {
             debug!("screen-space transmission: view {entity}, steps={steps}, native={native}, needs_copy={needs_copy}");
         }
@@ -224,6 +292,7 @@ mod tests {
     use super::*;
     use bevy::asset::{AssetApp, AssetPlugin};
     use bevy::camera::visibility::{NoFrustumCulling, VisibilityPlugin};
+    use bevy::ecs::system::RunSystemOnce;
     use bevy::mesh::MeshPlugin;
     use bevy::transform::TransformPlugin;
 
@@ -475,4 +544,67 @@ mod tests {
         assert!(sees(&app, mirror, anchor_entity));
         assert!(sees(&app, other, anchor_entity));
     }
+
+    #[test]
+    fn one_shot_scope_picture_stays_at_zero_with_visible_readers() {
+        let mut app = test_app();
+        let layer = RenderLayers::layer(1);
+        let picture = app.world_mut().run_system_once({
+            let layer = layer.clone();
+            move |mut commands: Commands| {
+                crate::scope_view::spawn_scope_camera(&mut commands, "scope picture", 0,
+                    Color::NONE, Handle::<Image>::default(), bevy::math::Affine3A::IDENTITY, layer.clone())
+            }
+        }).unwrap();
+        let control = app.world_mut().spawn((Camera3d::default(), layer.clone())).id();
+        let mut material = NifMaterial::default();
+        nvf_assets::nif_spawn::refraction_material(&mut material, 0.1, 0.0);
+        let (refracting, _) = nif_mesh(&mut app, material);
+        let glow = mesh(&mut app, MeshMaterial3d::<GlowMaterial>::default());
+        for entity in [refracting, glow] {
+            app.world_mut().entity_mut(entity).insert(layer.clone());
+        }
+        app.update();
+
+        assert!(sees(&app, picture, refracting));
+        assert!(sees(&app, picture, glow));
+        assert_eq!(steps(&app, picture), 0);
+        assert_eq!(steps(&app, control), 1);
+        let (anchor, _) = anchor(&mut app).unwrap();
+        assert!(!sees(&app, picture, anchor));
+        assert!(sees(&app, control, anchor));
+    }
+
+    #[test]
+    fn dry_views_skip_writes_and_material_swaps_reopen_and_clear_transmission() {
+        let mut app = test_app();
+        let camera = world_view(&mut app);
+        let (mesh, opaque) = nif_mesh(&mut app, NifMaterial::default());
+        let mut material = NifMaterial::default();
+        nvf_assets::nif_spawn::refraction_material(&mut material, 0.1, 0.0);
+        let refracting = app.world_mut().resource_mut::<Assets<NifMaterial>>().add(material);
+        app.update();
+        assert!(sees(&app, camera, mesh));
+        assert_eq!(steps(&app, camera), 0);
+        assert!(app.world().resource::<TransmissionReaders>().nif_entities.is_empty());
+
+        app.world_mut().entity_mut(mesh).insert(MeshMaterial3d(refracting));
+        app.update();
+        assert_eq!(steps(&app, camera), 1);
+        let tick = |app: &App| app.world().entity(camera)
+            .get_ref::<ScreenSpaceTransmission>().unwrap().last_changed();
+        let active_tick = tick(&app);
+        app.update();
+        assert_eq!(tick(&app), active_tick);
+
+        app.world_mut().entity_mut(mesh).insert(MeshMaterial3d(opaque));
+        app.update();
+        assert_eq!(steps(&app, camera), 0);
+        assert!(app.world().resource::<TransmissionReaders>().nif_entities.is_empty());
+        let dry_tick = tick(&app);
+        app.update();
+        assert_eq!(tick(&app), dry_tick);
+        assert_eq!(anchor(&mut app), None);
+    }
+
 }
