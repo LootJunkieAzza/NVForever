@@ -14,9 +14,6 @@ use nvf_assets::nif_material::{
 use nvf_assets::NifMaterial;
 
 use crate::distant_lights::GlowMaterial;
-use crate::extra_camera::ExtraCameraTag;
-use crate::fly::FlyCam;
-use crate::reflection::ReflectionCamera;
 use crate::water::WaterMaterial;
 
 /// Seconds between counts.
@@ -121,25 +118,34 @@ impl TransmissionConsumers<'_, '_> {
     }
 }
 
-type WorldViews<'w, 's> = Query<'w, 's, (
+// [design] Use the visibility list of every 3D view. This also covers the scope lens,
+// JohnnyGuitar PreUI, the minimap, the dialogue capture app and menu/preview cameras.
+// Their layers and the materials they actually see determine demand.
+type TransmissionViews<'w, 's> = Query<'w, 's, (
     Entity,
     &'static Camera,
     Option<&'static RenderLayers>,
     &'static mut VisibleEntities,
     &'static mut ScreenSpaceTransmission,
-), (With<Camera3d>, Or<(With<FlyCam>, With<ExtraCameraTag>, With<ReflectionCamera>)>)>;
+), With<Camera3d>>;
+
+type TransmissionAnchors<'w, 's> = Query<'w, 's, (
+    Entity,
+    &'static mut Visibility,
+    &'static mut ViewVisibility,
+    &'static mut RenderLayers,
+), (With<TransmissionAnchor>, Without<Camera3d>)>;
 
 fn update_views(
     mut commands: Commands,
-    mut views: WorldViews,
+    mut views: TransmissionViews,
     consumers: TransmissionConsumers,
     assets: Res<TransmissionAnchorAssets>,
-    mut anchors: Query<(Entity, &mut Visibility, &mut ViewVisibility), With<TransmissionAnchor>>,
+    mut anchors: TransmissionAnchors,
 ) {
     let existing = anchors.single_mut().ok();
-    let mut anchor = existing.as_ref().map(|(entity, _, _)| *entity);
-    let mut show_anchor = false;
-    let world_layer = RenderLayers::layer(0);
+    let mut anchor = existing.as_ref().map(|anchor| anchor.0);
+    let mut anchor_layers = RenderLayers::none();
     let mesh_class = TypeId::of::<Mesh3d>();
 
     for (entity, camera, layers, mut visible, mut transmission) in &mut views {
@@ -151,16 +157,17 @@ fn update_views(
         if transmission.steps != steps {
             transmission.steps = steps;
         }
-        if needs_copy && layers.unwrap_or_default().intersects(&world_layer) {
+        if needs_copy {
+            anchor_layers = anchor_layers.union(layers.unwrap_or_default());
             let anchor = *anchor.get_or_insert_with(|| {
                 let entity = assets.spawn(&mut commands);
-                // [design] Select the anchor per view. The stock layer/frustum
-                // check would also queue it in other world-layer views.
+                // [design] Bevy's stock visibility uses layer intersection. Insert
+                // the anchor after that check so only requesting views receive it,
+                // even when a view without readers shares some of the same layers.
                 commands.entity(entity).remove::<VisibilityClass>()
                     .insert((Visibility::Visible, ViewVisibility::VISIBLE));
                 entity
             });
-            show_anchor = true;
             let meshes = visible.get_mut(mesh_class);
             if let Err(index) = meshes.binary_search(&anchor) {
                 meshes.insert(index, anchor);
@@ -168,9 +175,13 @@ fn update_views(
         }
     }
 
-    if let Some((_, mut visibility, mut view_visibility)) = existing {
+    if let Some((_, mut visibility, mut view_visibility, mut layers)) = existing {
+        let show_anchor = anchor_layers != RenderLayers::none();
         visibility.set_if_neq(if show_anchor { Visibility::Visible } else { Visibility::Hidden });
         view_visibility.set_if_neq(if show_anchor { ViewVisibility::VISIBLE } else { ViewVisibility::HIDDEN });
+        layers.set_if_neq(anchor_layers);
+    } else if let Some(anchor) = anchor {
+        commands.entity(anchor).insert(anchor_layers);
     }
 }
 
@@ -215,6 +226,12 @@ mod tests {
     use bevy::camera::visibility::{NoFrustumCulling, VisibilityPlugin};
     use bevy::mesh::MeshPlugin;
     use bevy::transform::TransformPlugin;
+
+    use crate::camera_overlay::{CameraOverlayPreUiCamera, OVERLAY_PRE_UI_LAYER};
+    use crate::extra_camera::ExtraCameraTag;
+    use crate::fly::FlyCam;
+    use crate::reflection::{ReflectionCamera, WATER_LAYER};
+    use crate::scope_view::LensCamera;
 
     fn test_app() -> App {
         let mut app = App::new();
@@ -288,6 +305,79 @@ mod tests {
         app.world_mut().despawn(refracting);
         app.update();
         assert_eq!(steps(&app, camera), 0);
+    }
+
+    #[test]
+    fn scope_lens_requests_a_copy_for_each_kind_of_reader() {
+        let mut app = test_app();
+        let lens = app.world_mut().spawn((Camera3d::default(), LensCamera, RenderLayers::from_layers(&[0, WATER_LAYER]))).id();
+        let mut refracting = NifMaterial::default();
+        nvf_assets::nif_spawn::refraction_material(&mut refracting, 0.1, 0.0);
+
+        let readers = [
+            (mesh(&mut app, MeshMaterial3d::<WaterMaterial>::default()), WATER_LAYER, false),
+            (nif_mesh(&mut app, refracting).0, 0, false),
+            (mesh(&mut app, MeshMaterial3d::<GlowMaterial>::default()), 0, true),
+            (nif_mesh(&mut app, additive()).0, 0, true),
+        ];
+        for (reader, layer, _) in readers {
+            app.world_mut().entity_mut(reader).insert((RenderLayers::layer(layer), Visibility::Hidden));
+        }
+        for (reader, _, needs_anchor) in readers {
+            app.world_mut().entity_mut(reader).insert(Visibility::Visible);
+            app.update();
+            assert!(sees(&app, lens, reader));
+            assert_eq!(steps(&app, lens), 1);
+            if needs_anchor {
+                let (entity, Visibility::Visible) = anchor(&mut app).unwrap() else { panic!("anchor was hidden") };
+                assert!(sees(&app, lens, entity));
+            }
+            app.world_mut().despawn(reader);
+            app.update();
+            assert_eq!(steps(&app, lens), 0);
+            if let Some((entity, visibility)) = anchor(&mut app) {
+                assert_eq!(visibility, Visibility::Hidden);
+                assert!(!sees(&app, lens, entity));
+            }
+        }
+    }
+
+    #[test]
+    fn preui_and_world_anchor_layers_follow_demand() {
+        let mut app = test_app();
+        let world = world_view(&mut app);
+        let preui_layers = RenderLayers::layer(OVERLAY_PRE_UI_LAYER);
+        let preui = app.world_mut().spawn((Camera3d::default(), CameraOverlayPreUiCamera, preui_layers.clone())).id();
+        let (overlay, _) = nif_mesh(&mut app, additive());
+        app.world_mut().entity_mut(overlay).insert(preui_layers.clone());
+        app.update();
+
+        let (entity, visibility) = anchor(&mut app).unwrap();
+        assert_eq!(visibility, Visibility::Visible);
+        assert_eq!(app.world().get::<RenderLayers>(entity), Some(&preui_layers));
+        assert!(sees(&app, preui, entity));
+        assert_eq!(steps(&app, preui), 1);
+        assert!(!sees(&app, world, entity));
+        assert_eq!(steps(&app, world), 0);
+
+        let (world_reader, _) = nif_mesh(&mut app, additive());
+        app.update();
+        assert_eq!(app.world().get::<RenderLayers>(entity), Some(&preui_layers.with(0)));
+        assert!(sees(&app, preui, entity));
+        assert!(sees(&app, world, entity));
+
+        app.world_mut().despawn(overlay);
+        app.update();
+        assert_eq!(app.world().get::<RenderLayers>(entity), Some(&RenderLayers::layer(0)));
+        assert_eq!(steps(&app, preui), 0);
+        assert!(!sees(&app, preui, entity));
+
+        app.world_mut().despawn(world_reader);
+        app.update();
+        assert_eq!(steps(&app, world), 0);
+        assert_eq!(anchor(&mut app), Some((entity, Visibility::Hidden)));
+        assert_eq!(app.world().get::<RenderLayers>(entity), Some(&RenderLayers::none()));
+        assert!(!sees(&app, world, entity));
     }
 
     #[test]
@@ -377,12 +467,12 @@ mod tests {
         app.update();
         assert!(sees(&app, mirror, additive));
         assert!(sees(&app, other, additive));
-        for camera in [camera, other] {
-            assert_eq!(steps(&app, camera), 0);
-        }
+        assert_eq!(steps(&app, camera), 0);
+        assert_eq!(steps(&app, other), 1);
         assert_eq!(steps(&app, mirror), 1);
         let (anchor_entity, visibility) = anchor(&mut app).unwrap();
         assert_eq!(visibility, Visibility::Visible);
         assert!(sees(&app, mirror, anchor_entity));
+        assert!(sees(&app, other, anchor_entity));
     }
 }

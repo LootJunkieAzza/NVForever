@@ -215,7 +215,9 @@ fn quit_keys(input: Res<ButtonInput<KeyCode>>, mut commands: Commands, mut count
 }
 
 fn setup(mut commands: Commands, anchor: Res<nvf_assets::nif_material::TransmissionAnchorAssets>) {
-    // This preview draws arbitrary NIFs, including additive and refracting materials.
+    // [design] The standalone model viewer has one layer-0 camera and draws arbitrary
+    // NIFs, including additive and refracting materials. Keep its always-on copy
+    // and layer-0 anchor here so previews work independently of the game app.
     let anchor = anchor.spawn(&mut commands);
     commands.entity(anchor).insert(Visibility::Visible);
     commands.spawn((
