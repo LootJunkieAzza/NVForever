@@ -102,6 +102,7 @@ mod distant_lights;
 mod knockouts;
 mod coop;
 mod emote_play;
+mod puppet_pipboy;
 mod mate_heads;
 mod split;
 mod player_knockdown;
@@ -753,6 +754,20 @@ struct Args {
     /// only read, and switches given here still win); the report lists the rows.
     #[arg(long, value_enum, requires = "benchmark")]
     benchmark_settings: Option<benchmark::SettingsSource>,
+    /// on (default): every scene process draws the performance overlay's frame rate row and
+    /// frame-time graph from its first frame, whatever --fps and the settings say. off: drawn
+    /// without it, for measuring what it costs; the report records which, and a comparison
+    /// refuses to mix the two.
+    #[arg(long, value_enum, requires = "benchmark")]
+    benchmark_overlay: Option<benchmark::Overlay>,
+    /// Apply the game folder's quality preset (low.ini to VeryHigh.ini; steam-deck: High's
+    /// without sun shadows or smooth terrain) over each look in every scene process, as the
+    /// settings' Quality row sets it (no INI is read or written); a switch given here for a
+    /// row the preset sets keeps its value. Not with --benchmark-settings stored or torture
+    /// scenes; the report records the preset and its rows. The look's anti-aliasing stays (a
+    /// Deck's first start also takes SMAA, which no switch here sets; --msaa sets multisampling).
+    #[arg(long, value_enum, requires = "benchmark")]
+    benchmark_quality: Option<benchmark::QualityArg>,
     /// Compare two JSON benchmark reports without starting the renderer.
     #[arg(long, value_names = ["BEFORE", "AFTER"], num_args = 2, conflicts_with = "benchmark")]
     benchmark_compare: Vec<PathBuf>,
@@ -2251,6 +2266,9 @@ fn run_prepared(
     let synthetic_benchmark = benchmark.as_ref().is_some_and(benchmark::Job::synthetic);
     // Stored benchmarks use the renderer's settings rows and INI values.
     let stored_benchmark = benchmark.as_ref().is_some_and(benchmark::Job::stored_settings);
+    // `--benchmark-quality`: the same rows with no INI, the quality preset over them
+    // (settings.rs `register_for_benchmark_quality`, benchmark `apply_quality`).
+    let quality_benchmark = benchmark.as_ref().is_some_and(|job| job.quality().is_some());
     // A handoff's new run: the old run ends before this one's GPU device opens
     // (handoff.rs).
     if let Some(file) = args.handoff.as_deref() {
@@ -2813,6 +2831,8 @@ fn run_prepared(
             app.add_plugins(coop::CoopPlugin(coop::Config { host: args.host, join: p2_join.or_else(|| args.join.clone()), name: coop_name }));
             // Emotes on the player's body and the other players' puppets (emote_play.rs).
             app.add_plugins(emote_play::EmotePlayPlugin);
+            // The other players' raised Pip-Boy arm on their puppets (puppet_pipboy.rs).
+            app.add_plugins(puppet_pipboy::PuppetPipboyPlugin);
             // The other players' name tags over their drawn heads, seated or not (mate_heads.rs).
             app.add_plugins(mate_heads::MateHeadsPlugin);
             app.add_plugins(split::SplitPlugin(split::SplitArgs { start: args.split, p2: args.split_p2.clone() }));
@@ -3077,12 +3097,15 @@ fn run_prepared(
         // gets its own run limit once its startup cover comes down.
         app.add_systems(Update, summary.after(handoff::leave).run_if(handoff::run_limit_available));
     }
-    // A stored benchmark says it once the INI is read (`fix_smooth_terrain`).
-    if play.is_none() && !stored_benchmark {
+    // A stored or quality benchmark says it once its rows are set (`fix_smooth_terrain`).
+    if play.is_none() && !stored_benchmark && !quality_benchmark {
         app.add_systems(Startup, || info!("{}", nvf_play::smooth_terrain::describe()));
     }
     if stored_benchmark {
         settings::register_for_benchmark(&mut app);
+    }
+    if quality_benchmark {
+        settings::register_for_benchmark_quality(&mut app);
     }
     if play.is_some() {
         settings::register(&mut app);
