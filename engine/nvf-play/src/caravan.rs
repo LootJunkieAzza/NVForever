@@ -1468,8 +1468,15 @@ fn stake_agreed(s: &mut Session, rt: &mut crate::script::Runtime, bindings: &cra
 fn send_deck(s: &mut Session, rt: &mut crate::script::Runtime, sim: &mut SimState, sounds: &mut MessageWriter<UiSound>) {
     let name = s.opponent_name.clone();
     let deck = s.deck.clone();
+    // The stake agreed is held in full or the deck stays unsent: the other game pays its winner
+    // from the stake this one holds, so a smaller hold would make caps [design].
+    let agreed = s.pvp.as_ref().filter(|p| p.mine.is_none()).map_or(0, |p| p.stake.agreed.unwrap_or(0));
+    if agreed > player_caps(sim) {
+        s.status = Some(trf("You no longer hold the {n} caps of the stake.", &[("n", &agreed)]));
+        return;
+    }
     let Some(p) = s.pvp.as_mut().filter(|p| p.mine.is_none()) else { return };
-    let ante = p.stake.agreed.unwrap_or(0).min(player_caps(sim));
+    let ante = agreed;
     if ante > 0 {
         with_world(rt, sim, |rt| {
             let _ = rt.game.world.remove_item(FormId::PLAYER_REF, CAPS, caps_i32(ante));
@@ -1493,6 +1500,18 @@ fn pvp_step(s: &mut Session, rt: &mut crate::script::Runtime, sim: &mut SimState
     if let Some(p) = s.pvp.as_mut().filter(|p| p.told && p.told_at.is_none()) {
         p.told_at = Some(now);
     }
+    // A deck this load order cannot play (cards it has no record of, fewer than a deck needs)
+    // is no honest deck: that player gave up [design].
+    let inbox: Vec<PvpIn> = inbox
+        .into_iter()
+        .map(|m| match m {
+            PvpIn::Deck(d) if d.iter().filter(|f| rt.game.data.caravan_cards.contains_key(f)).count() < MIN_DECK || d.iter().any(|f| !rt.game.data.caravan_cards.contains_key(f)) => {
+                warn!("caravan: {}'s deck is not playable: the player gave up", s.opponent_name);
+                PvpIn::Forfeit
+            }
+            m => m,
+        })
+        .collect();
     for m in inbox {
         match m {
             PvpIn::Bet { funds, offer, agreed } => {

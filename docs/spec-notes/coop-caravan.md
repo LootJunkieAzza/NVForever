@@ -84,3 +84,17 @@ A lost link also sends the forfeit (harmless when the link is dead), and the hos
 game when its mate's link has stayed lost for the same ten seconds [design]. The host's
 check of a move places no bound on the caravan position (the rules have no longest caravan),
 and only the inviter may announce an agreed stake [design].
+
+## Hardening notes (2026-12-02)
+
+- A deck whose cards this load order has no record of, or that holds fewer than a deck needs, is
+  treated as that player giving up [design]. The two games deal from the same seed and have each
+  other's decks, so either client can work out the other's hand and draw order; that is how a
+  lockstep game of this kind works and the host does not hide it [design].
+- A player whose caps fell below the agreed stake between the bet screen and Play Caravan cannot
+  send the deck until they hold it again; the stake is held in full or not at all [design].
+- When the host's link is lost during a game between two guests, neither can tell which of them
+  lost it, so both forfeit and both stakes are lost [design]. Refunding both would let a player
+  drop the link on a losing game and keep the stake while the other wins, so the loss is kept.
+- A leave of the other more than five seconds after this player's own is not a crossing one: the
+  stake of the one who gave up first stays lost [design].
