@@ -18,11 +18,12 @@
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::{RenderLayers, VisibilitySystems};
-use bevy::camera::{RenderTarget, ScalingMode};
+use bevy::camera::{CameraUpdateSystems, RenderTarget, ScalingMode};
 use bevy::light::{SimulationLightSystems, cascade::NoDirectionalLightCascades};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
 use bevy::transform::TransformSystems;
+use nvf_play::player::{NpcSweepPromotion, PendingWorldView};
 use nvf_play::tiles::modern_minimap::{rendered, request, Request};
 
 /// The runtime picture's name (`nvf_play::tiles::runtime_images`).
@@ -177,14 +178,27 @@ pub struct MinimapRenderPlugin;
 
 impl Plugin for MinimapRenderPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, setup).add_systems(
-            PostUpdate,
-            update
-                .after(TransformSystems::Propagate)
-                .before(VisibilitySystems::UpdateFrusta)
-                .before(SimulationLightSystems::UpdateDirectionalLightCascades),
-        );
+        app.init_resource::<PendingWorldView>()
+            .add_systems(Startup, setup)
+            .add_systems(Update, prepare_capture.after(nvf_play::PlaySet::Sync).before(NpcSweepPromotion))
+            .add_systems(
+                PostUpdate,
+                update
+                    .after(TransformSystems::Propagate)
+                    .before(CameraUpdateSystems)
+                    .before(VisibilitySystems::UpdateFrusta)
+                    .before(SimulationLightSystems::UpdateDirectionalLightCascades),
+            );
     }
+}
+
+fn prepare_capture(
+    script: Option<Res<nvf_play::script::ScriptState>>,
+    mut pending: ResMut<PendingWorldView>,
+) {
+    // Sample the settled HUD request before actor pose sync and render that same
+    // request in PostUpdate. The first capture can see layer-0 NPCs.
+    pending.minimap = script.as_ref().and_then(|s| s.rt.as_ref()).and_then(|rt| request(&rt.game.ui_tree));
 }
 
 fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>, data: Option<Res<nvf_assets::GameData>>) {
@@ -219,6 +233,7 @@ fn publish_image(runtime: &mut nvf_play::tiles::runtime_images::RuntimeImages, i
 /// picture's name to the window (`rendered`); otherwise the camera stays off.
 fn update(
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
+    pending: Res<PendingWorldView>,
     image: Option<Res<MinimapImage>>,
     runtime: Option<ResMut<nvf_play::tiles::runtime_images::RuntimeImages>>,
     mut camera: Query<(&mut Camera, &mut Transform, &mut GlobalTransform, &mut Projection), With<MinimapCamera>>,
@@ -229,7 +244,7 @@ fn update(
         cam.is_active = false;
         return;
     };
-    let Some(r) = request(&rt.game.ui_tree) else {
+    let Some(r) = pending.minimap else {
         cam.is_active = false;
         return;
     };
@@ -252,6 +267,7 @@ mod tests {
     use std::sync::Arc;
 
     mod render_prepare;
+    mod npc_sweeps;
 
     fn shadow_scene() -> (App, Entity, [Entity; 3], [Entity; 3]) {
         let mut app = App::new();

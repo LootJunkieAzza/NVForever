@@ -883,7 +883,8 @@ impl Plugin for DlssPassPlugin {
         if let Ok(value) = std::env::var(RESIZE_ENV) {
             match resizes_from(&value) {
                 Ok(steps) => {
-                    app.insert_resource(ResizePlan { steps, next: 0 }).add_systems(Update, resize_aid);
+                    app.insert_resource(ResizePlan { steps, next: 0 })
+                        .add_systems(Update, resize_aid.before(nvf_play::player::NpcSweepPromotion));
                 }
                 Err(line) => warn!("{line}"),
             }

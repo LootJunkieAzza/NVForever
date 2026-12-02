@@ -360,7 +360,7 @@ impl Plugin for SplitPlugin {
                 .add_systems(PreUpdate, p2_receive.before(gamepad_connection_system))
                 .add_systems(PreUpdate, p2_strip_real_pads.after(gamepad_connection_system).before(gamepad_event_processing_system))
                 .add_systems(PreUpdate, p2_count_input.before(bevy::input::InputSystems))
-                .add_systems(Update, (p2_session, p2_give_focus_back.after(p2_session), p2_picker, split_ui.after(p2_session), sound::p2_sound));
+                .add_systems(Update, (p2_session.before(nvf_play::player::NpcSweepPromotion), p2_give_focus_back.after(p2_session), p2_picker, split_ui.after(p2_session), sound::p2_sound));
         } else {
             // Player 1's game, or one that may become it (the menus' entries).
             nvf_play::split_screen::register_layout(app, "Display");

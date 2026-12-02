@@ -1,7 +1,7 @@
 use super::*;
 use crate::blocking::{ActorBlocks, Block};
 use crate::phys::NpcBody;
-use bevy::camera::{CameraProjection, PerspectiveProjection};
+use bevy::camera::{CameraProjection, PerspectiveProjection, RenderTargetInfo};
 use bevy::ecs::system::SystemState;
 use fnv_collide::{CollisionObject, Iso, Motion, Shape};
 use fnv_game::awareness::State as Awareness;
@@ -11,6 +11,7 @@ const ID: u32 = 7;
 const DT: f32 = 1.0 / 60.0;
 const FAR: [f32; 3] = [4500.0, 0.0, 0.5];
 const V: [f32; 2] = [60.0, 0.0];
+const WINDOW_SIZE: UVec2 = UVec2::splat(600);
 
 fn npc(phys: &mut PhysState) -> NpcBody {
     let mut ch = phys.world.add_character(ID, crate::phys::npc_params(None), FAR);
@@ -40,9 +41,11 @@ fn add_box(world: &mut fnv_phys::PhysWorld, id: u32, at: [f32; 3], half: [f32; 3
 fn camera(app: &mut App, rot: Quat, active: bool, primary: bool) -> Entity {
     let transform = Transform::from_rotation(rot).with_translation(Vec3::Y * 120.0);
     let global = GlobalTransform::from(transform);
-    let projection = PerspectiveProjection { far: 10_000.0, ..Default::default() };
+    let projection = PerspectiveProjection { far: 10_000.0, aspect_ratio: 1.0, ..Default::default() };
+    let mut view = Camera { is_active: active, ..default() };
+    view.computed.target_info = Some(RenderTargetInfo { physical_size: WINDOW_SIZE, scale_factor: 1.0 });
     let mut camera = app.world_mut().spawn((
-        Camera3d::default(), Camera { is_active: active, ..default() }, transform, global,
+        Camera3d::default(), view, transform, global,
         projection.compute_frustum(&global), Projection::Perspective(projection),
     ));
     if primary {
@@ -80,6 +83,7 @@ fn physics_app() -> App {
         .configure_sets(Update, (PlaySet::Physics, PlaySet::Sync).chain())
         .add_systems(Update, (step, crate::control::place_camera).chain().in_set(PlaySet::Physics))
         .add_systems(Update, npc_sweep_promotion());
+    app.world_mut().spawn((Window { resolution: bevy::window::WindowResolution::new(WINDOW_SIZE.x, WINDOW_SIZE.y), ..default() }, PrimaryWindow));
     camera(&mut app, Quat::IDENTITY, true, true);
     app
 }
@@ -199,6 +203,48 @@ fn a_secondary_view_activating_in_sync_promotes_without_a_fixed_tick() {
     advance(&mut app, 0.0);
     assert_walked(&app, 1.0);
     assert_eq!(physics(&app).world.steps(), steps);
+}
+
+#[test]
+fn a_wider_window_flushes_the_first_visible_pose_without_a_fixed_tick() {
+    use bevy::render::{camera::camera_system, texture::ManualTextureViews};
+    use bevy::window::{WindowCreated, WindowResized, WindowScaleFactorChanged};
+
+    let mut app = physics_app();
+    let actor = drawn_actor(&mut app);
+    app.add_message::<WindowResized>()
+        .add_message::<WindowCreated>()
+        .add_message::<WindowScaleFactorChanged>()
+        .add_message::<AssetEvent<Image>>()
+        .init_resource::<Assets<Image>>()
+        .init_resource::<ManualTextureViews>()
+        .add_systems(PostUpdate, camera_system);
+    let heading = 45.0f32.to_radians();
+    let world = app.world_mut();
+    world.resource_mut::<Player>().heading = heading;
+    let window = world.query_filtered::<Entity, With<PrimaryWindow>>().single(world).unwrap();
+    let camera = world.query_filtered::<Entity, With<crate::PlayerCamera>>().single(world).unwrap();
+    let pose = Transform::from_rotation(space::look_rotation(heading, 0.0)).with_translation(Vec3::Y * 120.0);
+    world.entity_mut(camera).insert((pose, GlobalTransform::from(pose)));
+
+    advance(&mut app, DT);
+    assert!(physics(&app).npc_sweeps.pending.contains_key(&ID));
+    assert_eq!(app.world().get::<Transform>(actor).unwrap().translation.x, FAR[0]);
+    let steps = physics(&app).world.steps();
+    let world = app.world_mut();
+    world.get_mut::<Window>(window).unwrap().resolution.set_physical_resolution(1800, 600);
+    world.write_message(WindowResized { window, width: 1800.0, height: 600.0 });
+
+    advance(&mut app, 0.0);
+
+    let Some(Projection::Perspective(projection)) = app.world().get::<Projection>(camera) else { panic!("perspective camera") };
+    assert_eq!(projection.aspect_ratio, 3.0);
+    let frustum = projection.compute_frustum(&GlobalTransform::from(*app.world().get::<Transform>(camera).unwrap()));
+    let feet = physics(&app).npcs[&ID].ch.feet;
+    assert!(frustum.intersects_sphere(&Sphere { center: space::to_bevy(feet).into(), radius: 1.0 }, true));
+    assert_eq!(physics(&app).world.steps(), steps);
+    assert_walked(&app, 1.0);
+    assert_eq!(app.world().get::<Transform>(actor).unwrap().translation.to_array(), feet);
 }
 
 #[test]
@@ -358,7 +404,7 @@ fn attacks_and_carries_independently_promote_a_pending_walk() {
 #[test]
 fn padded_frustum_protects_feet_outside_the_visible_edge() {
     let mut app = physics_app();
-    let mut system: SystemState<NpcSweepCameras> = SystemState::new(app.world_mut());
+    let mut system: SystemState<NpcSweepViews> = SystemState::new(app.world_mut());
     let mut n = npc(&mut PhysState::default());
     let projection = PerspectiveProjection { far: 10_000.0, fov: FRAC_PI_2, aspect_ratio: 1.0, ..Default::default() };
     let pose = GlobalTransform::IDENTITY;
@@ -371,7 +417,7 @@ fn padded_frustum_protects_feet_outside_the_visible_edge() {
     world.entity_mut(entity).insert((Transform::IDENTITY, Projection::Perspective(projection)));
     let game = crate::script::ScriptState::over_no_plugins().rt.unwrap().game;
     let cameras = system.get(app.world()).unwrap();
-    let view = NpcSweepView::current(&cameras, None, &game);
+    let view = NpcSweepView::current(&cameras, &game);
     assert!(!view.can_defer(ID, &n));
     n.ch.feet[0] += 1200.0;
     assert!(view.can_defer(ID, &n));

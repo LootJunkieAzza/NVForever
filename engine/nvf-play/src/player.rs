@@ -29,7 +29,7 @@ use crate::phys::PhysState;
 use crate::sim::SimState;
 use crate::{space, PlaySet, PlayState, PlayWorld, Travel};
 use bevy::camera::{
-    CameraProjection,
+    CameraProjection, NormalizedRenderTarget, RenderTarget,
     primitives::{Frustum, Sphere},
     visibility::RenderLayers,
 };
@@ -390,10 +390,14 @@ pub struct BodySet;
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct NpcSweepPromotion;
 
-/// A secondary world view can activate in PostUpdate from an existing request.
-/// Its owner keeps this guard current so physics and pose sync can act first.
+/// World views that can first become visible in PostUpdate. Each owner publishes
+/// its own request before pose sync.
 #[derive(Resource, Default)]
-pub struct PendingWorldView(pub bool);
+pub struct PendingWorldView {
+    pub mirror: bool,
+    pub minimap: Option<crate::tiles::modern_minimap::Request>,
+    pub table: bool,
+}
 
 /// Named NVForever option `sneak-bounding-box` (off by default; #3845): when enabled,
 /// crouching shrinks the character collider height for the player and crouching human
@@ -1594,7 +1598,7 @@ fn step(
     (mut blocks, noclip, mut inertia): (Option<ResMut<crate::blocking::ActorBlocks>>, Res<NoClip>, ResMut<crate::inertia::MovementInertia>),
     (mut falls, mut fell, mut lunge): (Option<ResMut<crate::falls::Falls>>, MessageWriter<crate::falls::Fell>, ResMut<Lunge>),
     (tweaks, mut control): (Option<Res<crate::tweaks::TweakSettings>>, Option<ResMut<PlayerControl>>),
-    (cameras, script, zoom, pending_view): NpcSweepInputs,
+    (cameras, script, zoom): NpcSweepInputs,
 ) {
     if *state.get() != PlayState::Playing {
         if !phys.npc_sweeps.pending.is_empty() {
@@ -1609,7 +1613,7 @@ fn step(
     }
     let npc_view = script.as_ref().and_then(|state| state.rt.as_ref())
         .map(|rt| NpcSweepView::before_physics(&cameras, &player, control.as_deref(),
-            zoom.as_deref(), pending_view.as_deref(), &rt.game));
+            zoom.as_deref(), &rt.game));
     let npc_view = npc_view.as_ref();
     // Measuring: the frame's time, always, for the physics rate's guard (`PhysRate`); with
     // `--log-frame-times` each step's time and the counts too, into `PhysLoad`.
@@ -1949,13 +1953,21 @@ fn step(
 }
 
 type NpcSweepCameras<'w, 's> = Query<'w, 's, (
-    &'static Camera, &'static Transform, &'static GlobalTransform, Option<&'static Projection>,
+    &'static Camera, &'static RenderTarget, &'static Transform, &'static GlobalTransform, Option<&'static Projection>,
     Option<&'static RenderLayers>, Has<ChildOf>, Has<crate::PlayerCamera>,
 ), With<Camera3d>>;
 
+#[derive(bevy::ecs::system::SystemParam)]
+struct NpcSweepViews<'w, 's> {
+    cameras: NpcSweepCameras<'w, 's>,
+    primary_window: Query<'w, 's, Entity, With<PrimaryWindow>>,
+    windows: Query<'w, 's, &'static Window>,
+    pending: Option<Res<'w, PendingWorldView>>,
+}
+
 type NpcSweepInputs<'w, 's> = (
-    NpcSweepCameras<'w, 's>, Option<Res<'w, crate::script::ScriptState>>,
-    Option<Res<'w, crate::aim_zoom::AimZoom>>, Option<Res<'w, PendingWorldView>>,
+    NpcSweepViews<'w, 's>, Option<Res<'w, crate::script::ScriptState>>,
+    Option<Res<'w, crate::aim_zoom::AimZoom>>,
 );
 
 struct NpcSweepView<'a, 'g> {
@@ -1964,44 +1976,61 @@ struct NpcSweepView<'a, 'g> {
 }
 
 fn npc_sweep_primary<'a>(
-    cameras: &'a NpcSweepCameras, pending: Option<&PendingWorldView>, game: &fnv_game::Game<'_>,
+    views: &'a NpcSweepViews, game: &fnv_game::Game<'_>,
 ) -> Option<(&'a Transform, &'a GlobalTransform, &'a PerspectiveProjection)> {
-    if pending.is_some_and(|pending| pending.0) || !game.extra_cameras().is_empty() {
+    if views.pending.as_ref().is_some_and(|p| p.mirror || p.minimap.is_some() || p.table)
+        || !game.extra_cameras().is_empty()
+    {
         return None;
     }
     let world_layer = RenderLayers::layer(0);
-    let mut views = cameras.iter().filter(|(camera, _, _, _, layers, ..)| {
+    let mut active = views.cameras.iter().filter(|(camera, _, _, _, _, layers, ..)| {
         camera.is_active && layers.is_none_or(|layers| layers.intersects(&world_layer))
     });
-    let (camera, local, global, Some(Projection::Perspective(projection)), _, false, true) = views.next()? else {
+    let (camera, target, local, global, Some(Projection::Perspective(projection)), _, false, true) = active.next()? else {
         return None;
     };
-    // Protect every actor if a secondary view can see the world or the primary pose
-    // depends on a parent whose transform has yet to propagate.
-    (views.next().is_none() && camera.sub_camera_view.is_none()).then_some((local, global, projection))
+    if active.next().is_some() || camera.sub_camera_view.is_some() {
+        return None;
+    }
+    // Bevy updates the target, viewport and aspect in PostUpdate. Compare the live
+    // window and viewport with the values the current projection was built for.
+    let Some(NormalizedRenderTarget::Window(window)) = target.normalize(views.primary_window.iter().next()) else {
+        return None;
+    };
+    let window = views.windows.get(window.entity()).ok()?;
+    let size = window.resolution.physical_size();
+    let viewport = camera.viewport.as_ref().map(|v| v.physical_size);
+    let logical = camera.logical_viewport_size()?;
+    (camera.physical_target_size() == Some(size)
+        && camera.target_scaling_factor() == Some(window.scale_factor())
+        && camera.computed.old_viewport_size == viewport
+        && camera.viewport.as_ref().is_none_or(|v| v.physical_position.saturating_add(v.physical_size).cmple(size).all())
+        && logical.x > 0.0 && logical.y > 0.0
+        && projection.aspect_ratio == logical.x / logical.y)
+        .then_some((local, global, projection))
 }
 
 impl<'a, 'g> NpcSweepView<'a, 'g> {
-    fn current(cameras: &NpcSweepCameras, pending: Option<&PendingWorldView>, game: &'a fnv_game::Game<'g>) -> Self {
+    fn current(cameras: &NpcSweepViews, game: &'a fnv_game::Game<'g>) -> Self {
         // Camera drivers have written the root transform and projection. Bevy will
         // propagate them and refresh its own frustum in PostUpdate.
-        let view = npc_sweep_primary(cameras, pending, game).map(|(pose, _, projection)| {
+        let view = npc_sweep_primary(cameras, game).map(|(pose, _, projection)| {
             (pose.translation, projection.compute_frustum(&GlobalTransform::from(*pose)))
         });
         Self { view, game }
     }
 
     fn before_physics(
-        cameras: &NpcSweepCameras,
+        cameras: &NpcSweepViews,
         player: &Player,
         control: Option<&PlayerControl>,
         zoom: Option<&crate::aim_zoom::AimZoom>,
-        pending: Option<&PendingWorldView>,
         game: &'a fnv_game::Game<'g>,
     ) -> Self {
         let steady = control.is_some_and(|c| !c.third_person_view() && c.portrait.is_none() && c.talk_camera == 0.0)
             && player.body_view.is_none();
-        let primary = if steady { npc_sweep_primary(cameras, pending, game) } else { None };
+        let primary = if steady { npc_sweep_primary(cameras, game) } else { None };
         let view = primary.filter(|(_, pose, _)| {
             let expected = space::look_rotation(player.heading, player.pitch);
             // Input has already updated Player. Reject a turn away from the propagated view.
@@ -2201,13 +2230,28 @@ fn npc_sweep_promotion() -> bevy::ecs::schedule::ScheduleConfigs<bevy::ecs::syst
     promote_visible_npc_sweeps.in_set(NpcSweepPromotion).after(PlaySet::Sync)
 }
 
-/// A camera turn can reveal a queued actor even when the stepper advances by zero
+#[cfg(feature = "test-fixtures")]
+#[doc(hidden)]
+pub mod npc_sweep_fixtures {
+    use super::*;
+
+    pub fn install_promotion(app: &mut App) {
+        app.add_message::<crate::falls::Fell>().add_systems(Update, npc_sweep_promotion());
+    }
+
+    pub fn queue_tick(phys: &mut PhysState, id: u32, velocity: [f32; 2]) {
+        let feet = phys.npcs[&id].ch.feet;
+        assert!(phys.npc_sweeps.due(id, feet, velocity, phys.world.params.dt, true, false).is_none());
+    }
+}
+
+/// A view change can reveal a queued actor even when the stepper advances by zero
 /// ticks. Flush its earned ticks before the actor pose is written.
 fn promote_visible_npc_sweeps(
     state: Res<State<PlayState>>,
     phys: Option<ResMut<PhysState>>,
     script: Option<Res<crate::script::ScriptState>>,
-    (cameras, pending_view): (NpcSweepCameras, Option<Res<PendingWorldView>>),
+    (cameras, control): (NpcSweepViews, Option<Res<PlayerControl>>),
     blocks: Option<ResMut<crate::blocking::ActorBlocks>>,
     mut falls: Option<ResMut<crate::falls::Falls>>,
     mut fell: MessageWriter<crate::falls::Fell>,
@@ -2217,7 +2261,12 @@ fn promote_visible_npc_sweeps(
     if *state.get() != PlayState::Playing || phys.npc_sweeps.pending.is_empty() {
         return;
     }
-    let view = NpcSweepView::current(&cameras, pending_view.as_deref(), game);
+    // KillCam's later transform writer follows this flag set during Activation.
+    let view = if control.is_some_and(|c| c.cinematic) {
+        NpcSweepView { view: None, game }
+    } else {
+        NpcSweepView::current(&cameras, game)
+    };
     let p = &mut *phys;
     let promote: Vec<_> = p.npcs.iter().filter_map(|(&id, npc)| {
         (p.npc_sweeps.pending.contains_key(&id)

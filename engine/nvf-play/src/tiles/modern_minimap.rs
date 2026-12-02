@@ -47,15 +47,16 @@ pub fn rendered(ui: &mut Ui, r: &Request, filename: &str) {
     ui.set_string(&format!("{ROOT}/MapRender/filename"), filename);
 }
 
-#[cfg(test)]
-mod tests {
+#[cfg(any(test, feature = "test-fixtures"))]
+#[doc(hidden)]
+pub mod fixtures {
     use super::*;
     use fnv_ui::MemSource;
 
     /// The mod's window as its file lays the traits out (the formulas cut down to the
     /// ones read here: `_Render` from `_ForceUpdate` and the picture's offset), settled
     /// once as the HUD's tree is every frame before the renderer reads it.
-    fn ui(render: &str, plr: [f64; 2]) -> Ui {
+    pub fn window(render: &str, plr: [f64; 2]) -> Ui {
         let path = r"menus\main\hud_main_menu.xml";
         let file = format!(
             r#"<menu name="HUDMainMenu"> <rect name="ModernMinimap">
@@ -74,6 +75,11 @@ mod tests {
         ui.update();
         ui
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{fixtures::window as ui, *};
 
     #[test]
     fn a_render_is_asked_only_while_render_reads_true() {

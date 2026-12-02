@@ -73,7 +73,10 @@ pub struct RouletteViewPlugin;
 impl Plugin for RouletteViewPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<TableCamera>()
+            .init_resource::<TableCameraFov>()
+            .init_resource::<nvf_play::player::PendingWorldView>()
             .add_systems(Update, show.after(nvf_play::PlaySet::Ui).before(nvf_play::PlaySet::Sync))
+            .add_systems(Update, protect_pending_table.after(nvf_play::PlaySet::Sync).before(nvf_play::player::NpcSweepPromotion))
             .add_systems(PostUpdate, world_camera.before(bevy::transform::TransformSystems::Propagate));
     }
 }
@@ -84,17 +87,33 @@ impl Plugin for RouletteViewPlugin {
 #[derive(Resource, Default, Debug, Clone, Copy, PartialEq)]
 pub struct TableCamera(pub Option<(Transform, f32)>);
 
+#[derive(Resource, Default)]
+struct TableCameraFov(Option<f32>);
+
+fn protect_pending_table(
+    want: Res<TableCamera>,
+    saved: Res<TableCameraFov>,
+    slots: Option<Res<nvf_play::slots::SlotsScreen>>,
+    reels: Option<Res<nvf_play::slots::SlotsReels3d>>,
+    mut pending: ResMut<nvf_play::player::PendingWorldView>,
+) {
+    // A table shot can move the world camera, and closing a table can widen it
+    // by restoring the base FOV. The slot shot is prepared after actor posing.
+    pending.table = want.0.is_some() || saved.0.is_some()
+        || (slots.is_some_and(|s| s.0.is_some()) && reels.is_some_and(|r| r.0));
+}
+
 /// The game's camera at the table's while [`TableCamera`] says so (after the player's
 /// camera has been placed this frame, as the darts' throw line is); its field of view
 /// put back after.
-fn world_camera(want: Res<TableCamera>, mut cams: Query<(&mut Transform, &mut Projection), With<nvf_play::PlayerCamera>>, mut saved: Local<Option<f32>>) {
+fn world_camera(want: Res<TableCamera>, mut cams: Query<(&mut Transform, &mut Projection), With<nvf_play::PlayerCamera>>, mut saved: ResMut<TableCameraFov>) {
     let Ok((mut t, mut proj)) = cams.single_mut() else { return };
     let Projection::Perspective(p) = &mut *proj else { return };
     match want.0 {
         Some((at, fov_deg)) if at.translation.is_finite() && at.rotation.is_finite() => {
             *t = at;
-            if saved.is_none() {
-                *saved = Some(p.fov);
+            if saved.0.is_none() {
+                saved.0 = Some(p.fov);
             }
             let fov = fov_deg.to_radians();
             if p.fov != fov {
@@ -103,7 +122,7 @@ fn world_camera(want: Res<TableCamera>, mut cams: Query<(&mut Transform, &mut Pr
         }
         Some(_) => {}
         None => {
-            if let Some(f) = saved.take() {
+            if let Some(f) = saved.0.take() {
                 p.fov = f;
             }
         }

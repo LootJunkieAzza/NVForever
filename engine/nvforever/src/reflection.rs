@@ -141,7 +141,7 @@ impl Plugin for ReflectionPlugin {
 fn protect_pending_mirror(probe: Res<WaterProbe>, mut pending: ResMut<nvf_play::player::PendingWorldView>) {
     // A new probe resets its GPU evidence. Only an existing probe can enable an
     // inactive mirror later this frame, after actor poses have been written.
-    pending.0 = probe.target.is_some() && probe.buffer.is_some();
+    pending.mirror = probe.target.is_some() && probe.buffer.is_some();
 }
 
 fn texture_size(window: &Window) -> Extent3d {

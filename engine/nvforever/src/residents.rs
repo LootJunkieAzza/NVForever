@@ -3563,6 +3563,9 @@ type Held<'w, 's> = (
 
 pub(crate) fn install(app: &mut App) {
     app.add_systems(Startup, log_startup)
+        .configure_sets(Update, nvf_play::player::NpcSweepPromotion
+            .after(crate::window_mode::ApplyWindowMode)
+            .after(crate::sky::interior_clip))
         .add_systems(Update, drive
             .after(crate::world::stream)
             .after(crate::readahead::read_ahead)
@@ -4343,7 +4346,9 @@ mod tests {
         fn promotion() {}
         let mut app = App::new();
         super::install(&mut app);
-        app.add_plugins((nvf_play::aim_zoom::AimZoomPlugin, crate::slots_view::SlotsViewPlugin))
+        app.add_plugins((nvf_play::aim_zoom::AimZoomPlugin, crate::slots_view::SlotsViewPlugin,
+                crate::minimap_render::MinimapRenderPlugin, crate::roulette_view::RouletteViewPlugin,
+                crate::window_mode::WindowModePlugin))
             .add_systems(Update, (
                 promotion.in_set(NpcSweepPromotion).after(nvf_play::PlaySet::Sync),
                 crate::nav::drive,
