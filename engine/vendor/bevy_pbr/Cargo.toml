@@ -244,6 +244,12 @@ default-features = false
 [dependencies.wgpu-types]
 version = "30"
 
+# Headless render-world tests use the no-op device.
+[dev-dependencies.wgpu]
+version = "30"
+features = ["noop"]
+default-features = false
+
 [lints.clippy]
 alloc_instead_of_core = "warn"
 allow_attributes = "warn"
@@ -279,3 +285,23 @@ unused_qualifications = "warn"
 level = "warn"
 priority = 0
 check-cfg = ["cfg(docsrs_dep)"]
+
+# Run the vendored tests against the patched renderer dependencies used by the engine.
+[workspace]
+resolver = "2"
+
+[patch.crates-io]
+bevy_core_pipeline = { path = "../bevy_core_pipeline" }
+bevy_light = { path = "../bevy_light" }
+bevy_render = { path = "../bevy_render" }
+bevy_shader = { path = "../bevy_shader" }
+bevy_transform = { path = "../bevy_transform" }
+gpu-allocator = { path = "../gpu-allocator" }
+naga = { path = "../naga" }
+wgpu-hal = { path = "../wgpu-hal" }
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

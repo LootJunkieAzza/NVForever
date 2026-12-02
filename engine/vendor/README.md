@@ -617,6 +617,15 @@ part of the measured 1.4 ms a held light's switch-on cost goes; the view spawn a
 faces' Core3d runs stay. Not measured in game yet.] Upstream has no way to keep a shadow
 view's phase without the view.
 
+**Pooled shadow views** [design], in `bevy_pbr/src/render/light.rs`. ALCS can keep the
+point faces or spot view entities while its slot is held and shadow map drawing is disabled.
+Parking removes their root schedule and marks them `NvfParkedView`, so shadow specialization,
+queueing and active view counts skip them. The owning slot's eviction despawns the parked
+entities, including lights beyond the current view limits. On wake, the existing slot,
+texture and light-source checks rebind changed inputs, and the draw decision restores the
+root schedule for faces that run. Retained shadow phases still follow the existing
+`NvfParkedShadowViews` rules.
+
 Gated materials (#2661, docs/design/graphics-enhanced.md §3.14 "Off"), in `src/material.rs`,
 each part marked `NVForever gated materials`: `MaterialPlugin::gated(MaterialGate)` (a new
 `gate` field, `None` by default). With a gate, the material type's own systems run only
