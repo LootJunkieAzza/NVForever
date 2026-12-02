@@ -941,6 +941,14 @@ decides what the next query refresh costs.
     overlapping parts to the lower part index (then the earlier segment), always. Before,
     either could win depending on the tree.
 
+- **Filtered casts** [design]. A gameplay ray or all-hit ray whose filter excludes actors
+  or both actor-volume layers uses the no-hit-volume query path. A ray excluding only one
+  layer can still hit the other layer. The stand and reach probes use the same fast path
+  with their existing layer filter. The terrain and land-texture script casts query past
+  actors and dynamic bodies and select the first terrain hit. This lets an actor-only dirty
+  mark stay pending until a query needs it or the world steps. Scene and world script casts
+  keep their actor-aware path.
+
 ### 5.2 Drawing between steps (2026-11-11)
 
 The world steps at the physics rate, 60 times a second of the game's clock by default (`PhysParams::dt`, §5.4), the frames come

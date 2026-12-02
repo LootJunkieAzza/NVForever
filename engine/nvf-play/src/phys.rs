@@ -1041,8 +1041,7 @@ impl PhysState {
         if let Some(c) = &self.player {
             filter.exclude.push(c.key());
         }
-        self.world.update_queries();
-        self.world.queries().ray(origin, dir, max_distance, &filter)
+        self.world.queries_for_filter(&filter).ray(origin, dir, max_distance, &filter)
     }
 
     /// Every hit of a ray (game space), nearest first, never the player's own capsule.
@@ -1050,8 +1049,7 @@ impl PhysState {
         if let Some(c) = &self.player {
             filter.exclude.push(c.key());
         }
-        self.world.update_queries();
-        self.world.queries().ray_all(origin, dir, max_distance, &filter)
+        self.world.queries_for_filter(&filter).ray_all(origin, dir, max_distance, &filter)
     }
 
     /// What stands under `at`, from `up` above it to `down` below, ignoring the layers
