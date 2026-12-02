@@ -1318,9 +1318,18 @@ fn spawn_unturned(p: &mut ChildSpawnerCommands, piece: &Piece, ctx: &Ctx<'_>, pi
     let node = at(f(r.left - dx), f(r.top - dy), f(r.width), f(r.height));
     match &piece.look {
         Look::Box => Some(p.spawn((node, BackgroundColor(colour), Ink::Fill, Pickable::IGNORE)).id()),
-        Look::Picture { fit, .. } => {
+        Look::Picture { fit, name, .. } => {
             let (image, rect, size) = picture?;
+            // A co-op player's head on the maps: its face stretched over the marker's box,
+            // not through the marker template's zoom and crop (a corner of the picture).
+            let head = crate::coop_mates::is_head(name);
+            let rect = if head { Some(crate::coop_mates::head_part(rect.unwrap_or(Rect::new(0.0, 0.0, size.x, size.y)))) } else { rect };
+            let fit = if head { &Fit::Stretch } else { fit };
             let picture = |image_mode| ImageNode { color: colour, rect, image_mode, ..ImageNode::new(image.clone()) };
+            if head {
+                // Over the whole box: the template's crop offset and zoom are the marker icons'.
+                return Some(p.spawn((node, picture(NodeImageMode::Stretch), Ink::Drawn, Pickable::IGNORE)).id());
+            }
             let mut cut = node.clone();
             cut.overflow = Overflow::clip();
             Some(match placed(*fit, rect.is_some(), (f64::from(size.x), f64::from(size.y))) {

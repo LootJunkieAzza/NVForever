@@ -4535,7 +4535,19 @@ fn map(p: &mut ChildSpawnerCommands, c: &mut Ctx, m: &MapShown) {
             // The player's tweak draws a marker found in this run red [design: docs/design/tweaks.md].
             let colour = if mk.recent { Color::srgb(1.0, 0.25, 0.2).with_alpha(amber(brightness).alpha()) } else { amber(brightness) };
             let node = at(mk.at.x - size / 2.0, mk.at.y - size / 2.0, size, size);
-            if c.image(p, &mk.picture(), node.clone(), colour).is_none() {
+            let path = mk.picture();
+            // A co-op player's head: the face part of its picture ([`crate::coop_mates::HEAD_ART`]).
+            let drawn = if crate::coop_mates::is_head(&path) {
+                c.picture(&path).map(|(image, rect)| {
+                    // A picture that is its own file has no part: its whole texture is cut.
+                    let whole = rect.or_else(|| c.images.get(&image).map(|i| Rect::from_corners(Vec2::ZERO, i.size_f32())));
+                    let rect = whole.map(crate::coop_mates::head_part);
+                    p.spawn((node.clone(), ImageNode { rect, color: colour, image_mode: NodeImageMode::Stretch, ..ImageNode::new(image) })).id()
+                })
+            } else {
+                c.image(p, &path, node.clone(), colour)
+            };
+            if drawn.is_none() {
                 if let Some((kind, found)) = mk.icon.filter(|_| mk.custom_icon.is_some()) {
                     c.image(p, &model::marker_icon(kind, found), node, colour);
                 } else if mk.outside.is_some() {
