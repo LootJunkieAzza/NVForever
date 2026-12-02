@@ -449,7 +449,20 @@ mod display_check {
 /// change (and again once the monitor's modes are known, for exclusive full screen). Runs
 /// on the main thread, where winit changes the display's mode too.
 #[allow(clippy::too_many_arguments)]
-fn apply_display(args: Res<Args>, full: Res<FullScreenSize>, modes: Res<MonitorModes>, monitor: Res<MonitorChoice>, mut windows: Query<&mut Window, With<PrimaryWindow>>, mut last: Local<Option<DisplayWant>>, mut state: Local<DisplayState>, _main_thread: NonSendMarker) {
+fn apply_display(args: Res<Args>, full: Res<FullScreenSize>, modes: Res<MonitorModes>, monitor: Res<MonitorChoice>, mut windows: Query<&mut Window, With<PrimaryWindow>>, mut last: Local<Option<DisplayWant>>, mut state: Local<DisplayState>, scale_wanted: Option<ResMut<crate::upscaler::scale::RenderScaleWanted>>, _main_thread: NonSendMarker) {
+    // macOS: full screen below the display's own size is a render scale, not a video mode
+    // (`full_screen_render_scale`).
+    if let Some(mut wanted) = scale_wanted {
+        let next = crate::upscaler::scale::RenderScaleWanted(full_screen_render_scale(cfg!(target_os = "macos"), args.window, full.0, split_holds_window(&args)));
+        if *wanted != next {
+            match next.0 {
+                Some(s) => info!("window: full screen at the display's size, the scene drawn to cost {} (render scale)", size_text(s)),
+                None if wanted.0.is_some() => info!("window: render scale off"),
+                None => {}
+            }
+            *wanted = next;
+        }
+    }
     // Split screen places its windows itself (`crate::split`, each on its half, no frame):
     // full screen from the settings first put player 2's window over the whole screen,
     // its loading screen and black syncing screen there for 6 s, and leaving it showed
@@ -490,6 +503,8 @@ fn apply_display(args: Res<Args>, full: Res<FullScreenSize>, modes: Res<MonitorM
     let mode = match (args.window, full.0) {
         (WindowChoice::Windowed, _) => WindowMode::Windowed,
         (WindowChoice::Borderless, None) => WindowMode::BorderlessFullscreen(selection),
+        // macOS: never the display's video mode (`full_screen_render_scale`).
+        (WindowChoice::Borderless, Some(_)) if cfg!(target_os = "macos") => WindowMode::BorderlessFullscreen(selection),
         (WindowChoice::Borderless, Some(s)) => match modes.mode_of(s) {
             Some(m) => WindowMode::Fullscreen(selection, VideoModeSelection::Specific(m)),
             None => {
@@ -537,6 +552,17 @@ fn apply_display(args: Res<Args>, full: Res<FullScreenSize>, modes: Res<MonitorM
             }
         }
     }
+}
+
+/// The render scale full screen asks for: on macOS (`macos`) a full-screen resolution below
+/// the display's own stays borderless at the display's size, and the scene is drawn to cost
+/// the chosen size instead (upscaler/scale.rs). An exclusive video mode there changes the
+/// whole desktop's resolution, and a mode of another aspect than the display's (1920x1080 on
+/// a 3440x1440 ultrawide) shows the game as a box in the middle of the screen [observed
+/// 2026-12-02, M1 Pro, macOS 27.2.1]. Elsewhere the video mode stays, as on main. `None`
+/// in a window, at the display's own size, and while split screen holds the window.
+fn full_screen_render_scale(macos: bool, window: WindowChoice, full: Option<UVec2>, split: bool) -> Option<UVec2> {
+    full.filter(|_| macos && window == WindowChoice::Borderless && !split)
 }
 
 /// Split screen has the window: player 2's game always, player 1's while split screen is
@@ -686,6 +712,18 @@ fn log_mode(args: Res<Args>, modes: Res<MonitorModes>, windows: Query<&Window, W
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_screen_below_the_display_is_a_render_scale_on_macos_only() {
+        let hd = Some(UVec2::new(1920, 1080));
+        assert_eq!(full_screen_render_scale(true, WindowChoice::Borderless, hd, false), hd);
+        // Off macOS the video mode stays, as on main.
+        assert_eq!(full_screen_render_scale(false, WindowChoice::Borderless, hd, false), None);
+        // The display's own size, a window, or split screen: no scale.
+        assert_eq!(full_screen_render_scale(true, WindowChoice::Borderless, None, false), None);
+        assert_eq!(full_screen_render_scale(true, WindowChoice::Windowed, hd, false), None);
+        assert_eq!(full_screen_render_scale(true, WindowChoice::Borderless, hd, true), None);
+    }
 
     #[test]
     fn the_line_names_the_surface_size_and_the_size_asked_when_they_differ() {
