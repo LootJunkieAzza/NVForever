@@ -299,6 +299,13 @@ fn got_up_elsewhere(ground: f32, stood: f32) -> bool {
     (ground - stood).abs() >= GOT_UP_ELSEWHERE
 }
 
+fn report(mut exit: MessageReader<AppExit>, shows: Res<KnockoutShows>) {
+    if exit.read().last().is_none() || shows.fell == 0 {
+        return;
+    }
+    info!("knockouts shown: {} fell ({} as ragdolls), {} got up ({} with a get-up clip)", shows.fell, shows.ragdolls, shows.got_up, shows.clips);
+}
+
 #[cfg(test)]
 mod got_up_tests {
     use super::*;
@@ -311,11 +318,4 @@ mod got_up_tests {
         assert!(got_up_elsewhere(-150.0, 100.0));
         assert!(got_up_elsewhere(160.0, 100.0));
     }
-}
-
-fn report(mut exit: MessageReader<AppExit>, shows: Res<KnockoutShows>) {
-    if exit.read().last().is_none() || shows.fell == 0 {
-        return;
-    }
-    info!("knockouts shown: {} fell ({} as ragdolls), {} got up ({} with a get-up clip)", shows.fell, shows.ragdolls, shows.got_up, shows.clips);
 }
