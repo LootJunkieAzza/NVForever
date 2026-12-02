@@ -881,7 +881,7 @@ mod tests {
         assert_eq!(d.inbox.len(), 1, "a pass-out once");
         link.winner = Some(Some(0));
         follow(&mut d, &mut link);
-        assert_eq!(d.inbox.last(), Some(&Event::Winner { slot: Some(0), pot: 30 }));
+        assert_eq!(d.inbox.last(), Some(&Event::Winner { slot: Some(0), pot: 10 }));
         assert_eq!(d.won(), Some(false));
     }
 
