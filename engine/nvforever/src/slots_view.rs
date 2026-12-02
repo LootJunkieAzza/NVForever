@@ -107,7 +107,9 @@ pub struct SlotsViewPlugin;
 
 impl Plugin for SlotsViewPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, (drums, camera).chain().after(crate::advance_animations).after(nvf_play::PlaySet::Ui).before(nvf_play::PlaySet::Sync))
+        // NPC pose sync precedes the animation pass. Apply the slot poses over the
+        // resulting animation, and let PostUpdate place the table camera.
+        app.add_systems(Update, (drums, camera).chain().after(crate::advance_animations).after(nvf_play::PlaySet::Ui))
             .add_systems(Last, report);
     }
 }

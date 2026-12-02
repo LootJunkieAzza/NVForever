@@ -114,7 +114,11 @@ pub struct ReflectionPlugin;
 impl Plugin for ReflectionPlugin {
     fn build(&self, app: &mut App) {
         clouds::install(app);
-        app.init_resource::<WaterPixels>().init_resource::<WaterProbe>().init_resource::<ReflectionGate>().add_systems(Startup, setup_reflection).add_systems(
+        app.init_resource::<WaterPixels>().init_resource::<WaterProbe>().init_resource::<ReflectionGate>()
+            .init_resource::<nvf_play::player::PendingWorldView>()
+            .add_systems(Startup, setup_reflection)
+            .add_systems(Update, protect_pending_mirror.before(nvf_play::PlaySet::Physics));
+        app.add_systems(
             PostUpdate,
             (resize_reflection, read_water_pixels, update_reflection)
                 .chain()
@@ -132,6 +136,12 @@ impl Plugin for ReflectionPlugin {
                 .add_systems(Render, reset_water_pixels.in_set(RenderSystems::PrepareResources));
         }
     }
+}
+
+fn protect_pending_mirror(probe: Res<WaterProbe>, mut pending: ResMut<nvf_play::player::PendingWorldView>) {
+    // A new probe resets its GPU evidence. Only an existing probe can enable an
+    // inactive mirror later this frame, after actor poses have been written.
+    pending.0 = probe.target.is_some() && probe.buffer.is_some();
 }
 
 fn texture_size(window: &Window) -> Extent3d {

@@ -43,7 +43,7 @@ fn camera(app: &mut App, rot: Quat, active: bool, primary: bool) -> Entity {
     let projection = PerspectiveProjection { far: 10_000.0, ..Default::default() };
     let mut camera = app.world_mut().spawn((
         Camera3d::default(), Camera { is_active: active, ..default() }, transform, global,
-        projection.compute_frustum(&global),
+        projection.compute_frustum(&global), Projection::Perspective(projection),
     ));
     if primary {
         camera.insert(crate::PlayerCamera);
@@ -77,8 +77,9 @@ fn physics_app() -> App {
         .init_resource::<crate::inertia::MovementInertia>()
         .add_message::<crate::rumble::Landed>()
         .add_message::<crate::falls::Fell>()
-        .add_systems(Update, (step, crate::control::place_camera).chain())
-        .add_systems(Last, promote_visible_npc_sweeps);
+        .configure_sets(Update, (PlaySet::Physics, PlaySet::Sync).chain())
+        .add_systems(Update, (step, crate::control::place_camera).chain().in_set(PlaySet::Physics))
+        .add_systems(Update, npc_sweep_promotion());
     camera(&mut app, Quat::IDENTITY, true, true);
     app
 }
@@ -99,6 +100,14 @@ fn displacement(app: &App) -> f32 {
 fn assert_walked(app: &App, units: f32) {
     assert!((displacement(app) - units).abs() < 0.01, "feet: {:?}", physics(app).npcs[&ID].ch.feet);
     assert!(physics(app).npc_sweeps.pending.is_empty());
+}
+
+fn drawn_actor(app: &mut App) -> Entity {
+    let actor = app.world_mut().spawn(Transform::from_translation(Vec3::from_array(FAR))).id();
+    app.add_systems(Update, (move |phys: Res<PhysState>, mut transforms: Query<&mut Transform>| {
+        transforms.get_mut(actor).unwrap().translation = Vec3::from_array(phys.npc_drawn_feet(ID).unwrap());
+    }).after(NpcSweepPromotion));
+    actor
 }
 
 #[test]
@@ -156,21 +165,87 @@ fn newly_active_world_camera_promotes_even_with_a_stale_frustum() {
 }
 
 #[test]
-fn late_camera_activation_promotes_on_a_frame_with_no_fixed_tick() {
+fn a_turn_flushes_feet_and_actor_pose_on_the_first_visible_frame_without_a_fixed_tick() {
+    let mut app = physics_app();
+    let actor = drawn_actor(&mut app);
+    advance(&mut app, DT);
+    assert!(physics(&app).npc_sweeps.pending.contains_key(&ID));
+    assert_eq!(app.world().get::<Transform>(actor).unwrap().translation.x, FAR[0]);
+
+    let steps = physics(&app).world.steps();
+    app.world_mut().resource_mut::<Player>().heading = FRAC_PI_2;
+    advance(&mut app, 0.0);
+
+    assert_walked(&app, 1.0);
+    assert_eq!(physics(&app).world.steps(), steps);
+    let drawn = app.world().get::<Transform>(actor).unwrap().translation;
+    assert_eq!(drawn.to_array(), physics(&app).npc_drawn_feet(ID).unwrap());
+    assert_eq!(drawn.x, physics(&app).npcs[&ID].ch.feet[0]);
+}
+
+#[test]
+fn a_secondary_view_activating_in_sync_promotes_without_a_fixed_tick() {
     let mut app = physics_app();
     let scope = camera(&mut app, space::look_rotation(FRAC_PI_2, 0.0), false, false);
-    app.add_systems(PostUpdate, move |mut cameras: Query<&mut Camera>, mut frame: Local<u8>| {
+    app.add_systems(Update, (move |mut cameras: Query<&mut Camera>, mut frame: Local<u8>| {
         *frame += 1;
         if *frame == 2 {
             cameras.get_mut(scope).unwrap().is_active = true;
         }
-    });
+    }).in_set(PlaySet::Sync));
     advance(&mut app, DT);
     assert!(physics(&app).npc_sweeps.pending.contains_key(&ID));
     let steps = physics(&app).world.steps();
     advance(&mut app, 0.0);
     assert_walked(&app, 1.0);
     assert_eq!(physics(&app).world.steps(), steps);
+}
+
+#[test]
+fn releasing_aim_zoom_keeps_actors_inside_the_base_fov_at_full_rate() {
+    use crate::aim_zoom::{AimZoom, AimZoomPlugin, ZOOM_SECONDS};
+
+    let mut app = physics_app();
+    let actor = drawn_actor(&mut app);
+    app.add_plugins(AimZoomPlugin).init_resource::<crate::combat::WeaponAnim>();
+    let mut time = Time::<Real>::default();
+    time.advance_by(std::time::Duration::from_secs_f32(ZOOM_SECONDS));
+    app.insert_resource(time);
+
+    let base = FRAC_PI_2;
+    let sight = 20.0f32.to_radians();
+    let heading = 60.0f32.to_radians();
+    app.insert_resource(AimZoom::down_the_sights(base, sight));
+    app.world_mut().resource_mut::<Player>().heading = heading;
+    let world = app.world_mut();
+    let camera = world.query_filtered::<Entity, With<crate::PlayerCamera>>().single(world).unwrap();
+    let pose = Transform::from_rotation(space::look_rotation(heading, 0.0)).with_translation(Vec3::Y * 120.0);
+    let global = GlobalTransform::from(pose);
+    let projection = PerspectiveProjection { fov: sight, aspect_ratio: 1.0, far: 10_000.0, ..default() };
+    let zoomed = projection.compute_frustum(&global);
+    let unzoomed = PerspectiveProjection { fov: base, ..projection.clone() }.compute_frustum(&global);
+    let body = &world.resource::<PhysState>().npcs[&ID].ch;
+    let bounds = Sphere {
+        center: (space::to_bevy(FAR) + Vec3::Y * (body.params.height * 0.5)).into(),
+        radius: body.params.height.max(body.params.radius) + 256.0,
+    };
+    assert!(!zoomed.intersects_sphere(&bounds, true));
+    assert!(unzoomed.intersects_sphere(&bounds, true));
+    world.entity_mut(camera).insert((pose, global, zoomed, Projection::Perspective(projection)));
+    // Start at the batch boundary with two earned ticks still pending.
+    for _ in 0..2 {
+        assert!(world.resource_mut::<PhysState>().npc_sweeps.due(ID, FAR, V, DT, true, false).is_none());
+    }
+
+    advance(&mut app, DT * 1.5);
+
+    assert_eq!(app.world().resource::<AimZoom>().blend, 0.0);
+    assert!(matches!(app.world().get::<Projection>(camera), Some(Projection::Perspective(p)) if p.fov == base));
+    assert_walked(&app, 3.0);
+    let npc = &physics(&app).npcs[&ID];
+    assert!((npc.prev_feet[0] - FAR[0] - 2.0).abs() < 0.01, "queued ticks must be replayed before the current tick");
+    let drawn = app.world().get::<Transform>(actor).unwrap().translation;
+    assert!((drawn.x - FAR[0] - 2.5).abs() < 0.01, "first unzoomed pose: {drawn:?}");
 }
 
 #[test]
@@ -283,7 +358,6 @@ fn attacks_and_carries_independently_promote_a_pending_walk() {
 #[test]
 fn padded_frustum_protects_feet_outside_the_visible_edge() {
     let mut app = physics_app();
-    let entity = camera(&mut app, Quat::IDENTITY, true, false);
     let mut system: SystemState<NpcSweepCameras> = SystemState::new(app.world_mut());
     let mut n = npc(&mut PhysState::default());
     let projection = PerspectiveProjection { far: 10_000.0, fov: FRAC_PI_2, aspect_ratio: 1.0, ..Default::default() };
@@ -292,10 +366,12 @@ fn padded_frustum_protects_feet_outside_the_visible_edge() {
     n.ch.feet = [4200.0, 4000.0, 0.0];
     let center = (space::to_bevy(n.ch.feet) + Vec3::Y * (n.ch.params.height * 0.5)).into();
     assert!(!frustum.intersects_sphere(&Sphere { center, radius: n.ch.params.radius }, true));
-    app.world_mut().entity_mut(entity).insert(frustum);
+    let world = app.world_mut();
+    let entity = world.query_filtered::<Entity, With<crate::PlayerCamera>>().single(world).unwrap();
+    world.entity_mut(entity).insert((Transform::IDENTITY, Projection::Perspective(projection)));
     let game = crate::script::ScriptState::over_no_plugins().rt.unwrap().game;
     let cameras = system.get(app.world()).unwrap();
-    let view = NpcSweepView::rendered(&cameras, &game);
+    let view = NpcSweepView::current(&cameras, None, &game);
     assert!(!view.can_defer(ID, &n));
     n.ch.feet[0] += 1200.0;
     assert!(view.can_defer(ID, &n));
@@ -306,7 +382,8 @@ fn distance_footing_jump_and_awareness_control_deferral() {
     let mut game = crate::script::ScriptState::over_no_plugins().rt.unwrap().game;
     let mut n = npc(&mut PhysState::default());
     fn can_defer(game: &fnv_game::Game<'_>, npc: &NpcBody) -> bool {
-        NpcSweepView { eye: Some(Vec3::ZERO), frusta: vec![], game }.can_defer(ID, npc)
+        let frustum = PerspectiveProjection { far: 10_000.0, ..default() }.compute_frustum(&GlobalTransform::IDENTITY);
+        NpcSweepView { view: Some((Vec3::ZERO, frustum)), game }.can_defer(ID, npc)
     }
     assert!(can_defer(&game, &n));
     n.ch.feet[0] = 3500.0;

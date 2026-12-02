@@ -240,7 +240,7 @@ impl Plugin for ScopeViewPlugin {
                     sway.in_set(nvf_play::PlaySet::Activation).run_if(resource_exists::<Combat>),
                     // After the desert haze and the aerial perspective (fog.rs FogWriters): the
                     // lens copies the main camera's fog.
-                    lens_camera.after(show).after(crate::fog::FogWriters),
+                    lens_camera.after(show).after(crate::fog::FogWriters).before(nvf_play::player::NpcSweepPromotion),
                     settle_picture.after(show),
                 ),
             )

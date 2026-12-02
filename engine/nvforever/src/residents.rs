@@ -3561,6 +3561,18 @@ type Held<'w, 's> = (
     Query<'w, 's, (&'static RefVisual, &'static crate::creature_stance::CreatureStance), Without<crate::locomotion::Dying>>,
 );
 
+pub(crate) fn install(app: &mut App) {
+    app.add_systems(Startup, log_startup)
+        .add_systems(Update, drive
+            .after(crate::world::stream)
+            .after(crate::readahead::read_ahead)
+            .after(nvf_play::PlaySet::Scripts)
+            .after(nvf_play::player::NpcSweepPromotion)
+            .before(nav::drive))
+        .add_systems(Update, melee_knockback::arrange.after(drive).run_if(resource_exists::<nvf_play::MeleeKnockbackAid>))
+        .add_systems(Last, report.after(bevy::window::ExitSystems));
+}
+
 /// Run the package choice and the walks, log what happens, keep the visuals in step.
 #[allow(clippy::too_many_arguments)]
 pub fn drive(
@@ -4321,6 +4333,34 @@ mod tests {
     use fnv_sim::FormId;
     use std::collections::{HashMap, HashSet};
     use super::Skip;
+
+    #[test]
+    fn residents_schedule_promotes_npc_sweeps_before_writing_actor_poses() {
+        use bevy::ecs::schedule::Schedules;
+        use bevy::prelude::*;
+        use nvf_play::player::NpcSweepPromotion;
+
+        fn promotion() {}
+        let mut app = App::new();
+        super::install(&mut app);
+        app.add_plugins((nvf_play::aim_zoom::AimZoomPlugin, crate::slots_view::SlotsViewPlugin))
+            .add_systems(Update, (
+                promotion.in_set(NpcSweepPromotion).after(nvf_play::PlaySet::Sync),
+                crate::nav::drive,
+                crate::idles::drive.after(super::drive),
+                crate::anim_objects::hold.after(crate::idles::drive).before(crate::advance_animations),
+                crate::advance_animations,
+            ));
+
+        let mut schedule = app.world_mut().resource_mut::<Schedules>().remove(Update).unwrap();
+        schedule.initialize(app.world_mut()).unwrap();
+        let order: Vec<_> = schedule.systems().unwrap().map(|(_, system)| system.as_ref().system_type()).collect();
+        let position = |id| order.iter().position(|&system| system == id).unwrap();
+        let before = position(IntoSystem::system_type_id(&promotion));
+        let residents = position(IntoSystem::system_type_id(&super::drive));
+        let nav = position(IntoSystem::system_type_id(&crate::nav::drive));
+        assert!(before < residents && residents < nav);
+    }
 
     #[test]
     fn stop_body_cancels_resident_walk_and_jump() {
