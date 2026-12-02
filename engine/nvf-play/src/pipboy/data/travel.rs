@@ -426,6 +426,11 @@ pub fn go(
             info!("fast travel: {} cannot be reached now: no trip", x.name);
             return;
         }
+        // In a fight, or travel to it turned off, since the question was asked.
+        if x.combat || x.no_travel {
+            info!("fast travel: {} is busy now: no trip", x.name);
+            return;
+        }
         let from = if same_world { phys.player.as_ref().map(|c| c.feet) } else { None };
         let distance = from.map_or(0.0, |f| (feet[0] - f[0]).hypot(feet[1] - f[1]));
         let scale = sim.world.time_scale().unwrap_or(OWN_TIME_SCALE);

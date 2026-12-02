@@ -1362,6 +1362,9 @@ fn at_main_menu(m: Option<&nvf_play::main_menu::MainMenu>) -> bool {
     m.is_some_and(|m| m.open)
 }
 
+/// A guest behind a loading screen for longer than this (seconds) is held as out of touch.
+const LOADING_CAP: f32 = 120.0;
+
 /// A player in the lobby besides this one.
 #[derive(Default)]
 struct Peer {
@@ -1390,6 +1393,12 @@ struct Peer {
     /// Down, as last seen ([`downed`]); drawn anew (standing) on the next frame.
     down: bool,
     redraw: bool,
+    /// Since when (seconds of `Time`) its states have been marked as loading, without a
+    /// state that is not ([`note_loading`]).
+    loading_since: Option<f32>,
+    /// It has been behind a loading screen for longer than [`LOADING_CAP`]: held as out of
+    /// touch ([`Peer::lost`]) until a state that is not loading comes.
+    loading_capped: bool,
     /// Every body of this player in the world is taken away before it is drawn again
     /// ([`Peer::undraw`]).
     purge: bool,
@@ -1525,6 +1534,10 @@ struct Doing<'w> {
 /// does, and its look.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn send(coop: Res<Coop>, player: Option<Res<Player>>, loc: Option<Res<Location>>, state: Option<Res<State<PlayState>>>, loading: Option<Res<Loading>>, main_menu: Option<Res<nvf_play::main_menu::MainMenu>>, doing: Doing, (mut was_lying, mut last): (Local<bool>, Local<Option<PlayerState>>)) {
+    // No link (none yet, or the session ended): no state of an earlier session is kept to send.
+    if coop.link.is_none() {
+        *last = None;
+    }
     let (Some(link), Some(player), Some(loc)) = (coop.link.as_ref(), player, loc) else { return };
     // At the main menu there is no player in the world yet.
     if at_main_menu(main_menu.as_deref()) {
@@ -1583,8 +1596,11 @@ fn send(coop: Res<Coop>, player: Option<Res<Player>>, loc: Option<Res<Location>>
     if doing.phys.as_ref().and_then(|p| p.player.as_ref()).is_some_and(|c| c.swimming) {
         s.more |= net::more_flag::SWIMMING;
     }
-    // What stops the others travelling to this player (their map heads): a fight, or fast
-    // travel turned off by a script.
+    // What stops the others travelling to this player (their map heads): a fight, a
+    // conversation, or fast travel turned off by a script.
+    if state.as_ref().is_some_and(|s| *s.get() == PlayState::Dialogue) {
+        s.more |= net::more_flag::NO_TRAVEL;
+    }
     if doing.cues.as_deref().is_some_and(|c| c.combat) {
         s.more |= net::more_flag::COMBAT;
     }
@@ -1778,9 +1794,29 @@ fn clamp_limb(mut h: RelayedHit, cap: f64) -> RelayedHit {
 }
 
 /// Guest `id` as the host's checks take it: where its newest state put it.
+/// None while it is behind a loading screen (the place it was last seen in is not where it
+/// is: the checks refuse its world actions as from an absent guest).
 fn guest_at(coop: &Coop, id: u8) -> Option<checks::Guest> {
-    let s = coop.peers.get(&id)?.newest()?;
+    let s = coop.peers.get(&id)?.newest().filter(|s| !s.loading())?;
     Some(checks::Guest { space: space_of(s.place), feet: s.feet })
+}
+
+/// A state came from `p`: `loading` is its loading mark. A player marked as loading for
+/// longer than [`LOADING_CAP`] is held as out of touch; its first state without the mark
+/// brings it back (a loss the link reported is the link's to end, [`Event::Back`]).
+fn note_loading(p: &mut Peer, loading: bool, now: f32) {
+    if loading {
+        let since = *p.loading_since.get_or_insert(now);
+        if now - since > LOADING_CAP {
+            p.loading_capped = true;
+            p.lost = true;
+        }
+    } else {
+        p.loading_since = None;
+        if std::mem::take(&mut p.loading_capped) {
+            p.lost = false;
+        }
+    }
 }
 
 /// A place as the network names a space (`NpcState::space`): the cell indoors, the
@@ -1898,6 +1934,7 @@ fn take_events(
                 if p.newest().is_some_and(|was| was.loading()) != state.loading() {
                     info!("co-op: {} {}", label(id, &p.name), if state.loading() { "is behind a loading screen: its copy leaves this place" } else { "is out of its loading screen" });
                 }
+                note_loading(p, state.loading(), now);
                 p.samples.push_back((now, state));
                 while p.samples.len() > 16 {
                     p.samples.pop_front();
@@ -4454,6 +4491,30 @@ mod tests {
         // The flag is its own bit, clear of the ones in use.
         assert!(PlayerState { more: net::more_flag::LOADING, ..on }.loading() && !on.loading());
         assert_eq!(net::more_flag::LOADING & (net::more_flag::SWIMMING | net::more_flag::COMBAT | net::more_flag::NO_TRAVEL), 0);
+    }
+
+    /// A guest behind a loading screen is no guest for the host's checks, and one that stays
+    /// there past the cap is held as out of touch until a state without the mark comes.
+    #[test]
+    fn a_guest_stuck_behind_a_loading_screen_is_refused_then_held_as_lost() {
+        let mut app = lights_app();
+        let here = Place::Exterior(0xA001);
+        set_peer(&mut app, Some(PlayerState::at(here, [1.0, 2.0, 3.0], 0.0)));
+        assert!(guest_at(app.world().resource::<Coop>(), 1).is_some());
+        set_peer(&mut app, Some(PlayerState { more: net::more_flag::LOADING, ..PlayerState::at(here, [1.0, 2.0, 3.0], 0.0) }));
+        assert!(guest_at(app.world().resource::<Coop>(), 1).is_none(), "its world actions are refused");
+        let mut p = Peer::default();
+        note_loading(&mut p, true, 10.0);
+        note_loading(&mut p, true, 10.0 + LOADING_CAP);
+        assert!(!p.lost, "not yet past the cap");
+        note_loading(&mut p, true, 10.0 + LOADING_CAP + 1.0);
+        assert!(p.lost && p.loading_capped, "past the cap");
+        note_loading(&mut p, false, 200.0);
+        assert!(!p.lost && !p.loading_capped && p.loading_since.is_none(), "back with its first normal state");
+        // A loss the link reported stays.
+        p.lost = true;
+        note_loading(&mut p, false, 201.0);
+        assert!(p.lost);
     }
 
     #[test]

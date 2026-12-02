@@ -3566,7 +3566,7 @@ fn local_map(st: &mut DataState, game: &Game, pointer: Option<Vec2>) -> MapShown
         }
     }
     // The other co-op players in this interior, or outdoors in this worldspace.
-    for mate in game.mates.iter().flat_map(|m| m.mates.iter()).filter(|m| m.interior == loc.interior && (m.interior.is_some() || m.world == loc.world)) {
+    for mate in game.mates.iter().flat_map(|m| m.mates.iter()).filter(|m| !m.lost && !m.loading && m.interior == loc.interior && (m.interior.is_some() || m.world == loc.world)) {
         let at = on_map(mate.feet[0], mate.feet[1]);
         let uv = Some(view.local_uv(mate.feet[0], mate.feet[1]));
         if inside(at) {
@@ -3743,7 +3743,7 @@ type MateSpot = (crate::coop_mates::Mate, (u32, [f32; 3]), Option<String>);
 
 fn mate_spots(st: &mut DataState, game: &Game) -> Vec<MateSpot> {
     let mut out = Vec::new();
-    for mate in game.mates.iter().flat_map(|m| m.mates.iter()).filter(|m| !m.lost) {
+    for mate in game.mates.iter().flat_map(|m| m.mates.iter()).filter(|m| !m.lost && !m.loading) {
         match mate.interior {
             None => out.push((mate.clone(), (mate.world, mate.feet), None)),
             Some(cell) => {
