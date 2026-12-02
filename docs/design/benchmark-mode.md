@@ -21,6 +21,7 @@ nvforever --benchmark ttw --benchmark-out capital
 nvforever --benchmark torture --benchmark-screenshots --benchmark-out stress
 nvforever --benchmark my-route.toml --benchmark-actors --benchmark-out route
 nvforever --benchmark all --benchmark-process shared --benchmark-out one-process
+nvforever --benchmark default --benchmark-upload
 nvforever --benchmark all --benchmark-settings stored --benchmark-out my-settings
 nvforever --benchmark-compare bench-a/benchmark.json bench-b/benchmark.json
 ```
@@ -53,6 +54,15 @@ nvforever --benchmark-compare bench-a/benchmark.json bench-b/benchmark.json
   if an invocation stops midway. Closing a scene window before capture fails the run.
 - [design] `--benchmark-screenshots` saves a PNG per scene and preset, at the last key
   after timing ends. Capture is optional and outside the measured interval.
+- [design, #5090] `--benchmark-upload` sends the finished result once to NVForever's
+  report server after `benchmark complete`: written first to the engine home's
+  `reports/pending` folder, then sent, never during the measurement. It needs reports
+  turned on (Settings > Gameplay > Bug Reports; the result carries the install ID). Without
+  them the run still completes, prints `benchmark upload: not sent: uploads need reports
+  turned on ...` and writes or sends nothing. What is sent (the run, each scene's
+  conditions and statistics, a frame-time histogram and GPU pass medians; not the frames),
+  where it may go and what happens to a result the server did not take:
+  docs/design/player-reports.md §3.4. Results are private; there is no public page.
 
 | Scene | Environment | Workload |
 | --- | --- | --- |
@@ -61,6 +71,25 @@ nvforever --benchmark-compare bench-a/benchmark.json bench-b/benchmark.json
 | `mojave-stream` | The Mojave roads around Freeside | Cell crossings, near and distant geometry, streaming hitches |
 | `saloon-interior` | The Prospector Saloon | An aisle sweep across clutter, fixtures and interior lighting |
 | `hoover-vista` | Hoover Dam and Lake Mead | Water, sky and distant canyon terrain |
+
+### From the launcher
+
+[design, #5085] The launcher's Benchmark page starts this driver; the engine is unchanged. A
+press of Run is `--benchmark default` and, when `TaleOfTwoWastelands.esm` and `Fallout3.esm` are both on in
+the load order, then `--benchmark ttw` as a second invocation, each with `--benchmark-out` naming a new folder under the home's
+`benchmarks` and no `--data`. The second starts only after the first wrote its report. Two
+kinds of run:
+
+- Fixed look: `--benchmark-presets vanilla` or `enhanced`, in the default `--size` window.
+- My settings: `--benchmark-settings stored` ([Stored settings](#stored-settings)) plus the
+  window the player plays in, which a stored run does not read from the INI: `--window
+  borderless` when `[Settings] borderless` is on, else `--size` from the window part of
+  `[Settings] resolution`, else the default window. A non-desktop full-screen size cannot be
+  given (borderless ignores `--size`).
+
+With "Send the result" ticked (shown only with reports on), every run of the press also
+gets `--benchmark-upload`, and the page shows each run's `benchmark upload: …` line with its
+result. The page shows the newest report's `benchmark.md` (docs/design/launcher.md, "Benchmark").
 
 ## Shared process
 
