@@ -606,6 +606,20 @@ fn register_custom_gameplay_tweaks(app: &mut App) {
             slider: None,
         },
     );
+
+    add_setting(
+        app,
+        Setting {
+            key: "sofia-flush-grenades",
+            group: GROUP_WORLD,
+            label: "Sofia AI: Anti-camper flush grenades",
+            note: "On: NPCs carrying grenades check ceiling headroom and lob a flush grenade when you camp behind cover out of sight for > 4s.",
+            switches: "",
+            get: |_| fnv_sim::custom_tweaks::sofia_flush_grenades(),
+            set: |_, on| fnv_sim::custom_tweaks::set_sofia_flush_grenades(on),
+            slider: None,
+        },
+    );
 }
 
 /// List the renderer's switches: those whose module is part of this run.

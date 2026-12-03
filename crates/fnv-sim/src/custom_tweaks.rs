@@ -27,10 +27,11 @@ static SOFIA_SUPPRESSION: AtomicBool = AtomicBool::new(true);
 static SOFIA_SNIPER_SCATTER: AtomicBool = AtomicBool::new(true);
 static SOFIA_OCCLUDED_FLANK: AtomicBool = AtomicBool::new(true);
 static SOFIA_PLAYSTYLE_ADAPT: AtomicBool = AtomicBool::new(true);
-// Sofia AI Suite — Wave 2: Humanized Marksmanship, Gunfire Echo & Smart Launchers
+// Sofia AI Suite — Wave 2: Humanized Marksmanship, Gunfire Echo, Smart Launchers & Flush Grenades
 static SOFIA_HUMAN_AIM: AtomicBool = AtomicBool::new(true);
 static SOFIA_BATTLE_ECHO: AtomicBool = AtomicBool::new(true);
 static SOFIA_SMART_LAUNCHERS: AtomicBool = AtomicBool::new(true);
+static SOFIA_FLUSH_GRENADES: AtomicBool = AtomicBool::new(true);
 static SOFIA_PLAYER_LIGHT: AtomicU32 = AtomicU32::new(0x42c8_0000); // 100.0f32
 static SOFIA_PIP_LIGHT_ON: AtomicBool = AtomicBool::new(false);
 static MULTIPLIED_CELLS: OnceLock<Mutex<HashSet<u32>>> = OnceLock::new();
@@ -40,6 +41,8 @@ static SOFIA_SNIPER_ALERTS: OnceLock<Mutex<Vec<SofiaSniperAlert>>> = OnceLock::n
 static SOFIA_PLAYSTYLE: OnceLock<Mutex<SofiaPlaystyle>> = OnceLock::new();
 static SOFIA_NPC_MOVED_AT: OnceLock<Mutex<HashMap<u32, f32>>> = OnceLock::new();
 static SOFIA_PLAYER_MOTION: OnceLock<Mutex<([f32; 3], [f32; 2], f32)>> = OnceLock::new();
+static SOFIA_CAMP_WATCH: OnceLock<Mutex<([f32; 3], f32)>> = OnceLock::new();
+static SOFIA_FLUSH_CD: OnceLock<Mutex<(f32, HashMap<u32, f32>)>> = OnceLock::new();
 
 #[derive(Debug, Clone, Copy)]
 pub struct SofiaSniperAlert {
@@ -520,4 +523,47 @@ pub fn sofia_smart_launchers() -> bool {
 
 pub fn set_sofia_smart_launchers(on: bool) {
     SOFIA_SMART_LAUNCHERS.store(on, Ordering::Relaxed);
+}
+
+/// Sofia AI Suite — Anti-Camper Flush Grenades + Ceiling Headroom Check toggle.
+pub fn sofia_flush_grenades() -> bool {
+    SOFIA_FLUSH_GRENADES.load(Ordering::Relaxed)
+}
+
+pub fn set_sofia_flush_grenades(on: bool) {
+    SOFIA_FLUSH_GRENADES.store(on, Ordering::Relaxed);
+}
+
+/// Track how many seconds the player has camped within 220 units of the same spot.
+pub fn sofia_update_camp_watch(player_pos: [f32; 3], clock: f32) -> f32 {
+    let m = SOFIA_CAMP_WATCH.get_or_init(|| Mutex::new((player_pos, clock)));
+    let Ok(mut g) = m.lock() else {
+        return 0.0;
+    };
+    let moved = (player_pos[0] - g.0[0]).hypot(player_pos[1] - g.0[1]);
+    if moved > 220.0 || clock < g.1 {
+        *g = (player_pos, clock);
+        return 0.0;
+    }
+    (clock - g.1).max(0.0)
+}
+
+/// Reserve a flush-grenade throw slot if both global (5s) and per-actor (12s) cooldowns allow.
+pub fn sofia_take_flush_slot(actor_id: u32, clock: f32) -> bool {
+    let m = SOFIA_FLUSH_CD.get_or_init(|| Mutex::new((-100.0, HashMap::new())));
+    let Ok(mut g) = m.lock() else {
+        return false;
+    };
+    if clock - g.0 < 5.0 {
+        return false;
+    }
+    if g.1.get(&actor_id).is_some_and(|&t| clock - t < 12.0) {
+        return false;
+    }
+    g.0 = clock;
+    g.1.insert(actor_id, clock);
+    if g.1.len() > 256 {
+        g.1.retain(|_, &mut t| clock - t < 20.0);
+    }
+    true
 }

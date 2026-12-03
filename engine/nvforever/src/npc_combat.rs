@@ -1686,6 +1686,7 @@ pub(crate) fn fight(
     let clock = time.elapsed_secs();
     let player_feet = player.as_deref().map(|p| p.feet);
     let sofia_player_vel = player_feet.map_or([0.0, 0.0], |pf| fnv_sim::custom_tweaks::sofia_update_player_motion(pf, clock));
+    let sofia_camp_secs = player_feet.map_or(0.0, |pf| fnv_sim::custom_tweaks::sofia_update_camp_watch(pf, clock));
     actor_vels.insert(FormId::PLAYER_REF.0, sofia_player_vel);
     let mut sofia_heavy_used: usize = 0;
     let space = location.as_deref().map(|l| l.interior.map_or(Space::World(l.world), Space::Interior));
@@ -2966,16 +2967,27 @@ pub(crate) fn fight(
                             info!("npc combat: {me_name} keeps its grenade: {} would be caught in its blast at {target_name} (radius {:.0})", tactics::who(g, by), gr.blast);
                         }
                         Decision::Throw(throw) => {
-                            if let Some(throw) = npc_grenades::commit(throw, |weapon| g.world.remove_item(me, weapon, 1)) {
-                                let gr = throw.grenade;
-                                fire.write(ActorFire { shooter: me, weapon: gr.weapon, origin: throw.origin, aim: throw.aim, cone: GRENADE_CONE, muzzle: None, harmless: false, sure: None });
-                                anims.write(PlayAttack { actor: id, weapon: Some(gr.weapon), melee: false, sights: false, kind: Move::Attack, power: None, swing: None });
-                                let left = g.world.peek(me).and_then(|s| s.inventory.as_ref()).map_or(0, |i| i.free_count(gr.weapon));
-                                f.stats.grenades += 1;
-                                info!("npc combat: {me_name} throws {} at {target_name} ({away_feet:.0} units, blast {:.0}); {left} left", g.data.name(gr.weapon), gr.blast);
-                                g.attack_line(me, Some(target), false, true);
+                            let headroom_ok = if fnv_sim::custom_tweaks::sofia_flush_grenades() {
+                                let lift = (away_feet * 0.22).clamp(90.0, 260.0);
+                                let up = [eyes[0], eyes[1], eyes[2] + 120.0];
+                                let mid = [(eyes[0] + tfeet[0]) * 0.5, (eyes[1] + tfeet[1]) * 0.5, (eyes[2] + tfeet[2]) * 0.5 + lift];
+                                crate::detection::clear_sight(phys.as_deref_mut(), eyes, up)
+                                    && crate::detection::clear_sight(phys.as_deref_mut(), [eyes[0], eyes[1], eyes[2] + 60.0], mid)
                             } else {
-                                debug!("npc combat: {me_name} keeps its grenade: its selected item could not be spent");
+                                true
+                            };
+                            if headroom_ok {
+                                if let Some(throw) = npc_grenades::commit(throw, |weapon| g.world.remove_item(me, weapon, 1)) {
+                                    let gr = throw.grenade;
+                                    fire.write(ActorFire { shooter: me, weapon: gr.weapon, origin: throw.origin, aim: throw.aim, cone: GRENADE_CONE, muzzle: None, harmless: false, sure: None });
+                                    anims.write(PlayAttack { actor: id, weapon: Some(gr.weapon), melee: false, sights: false, kind: Move::Attack, power: None, swing: None });
+                                    let left = g.world.peek(me).and_then(|s| s.inventory.as_ref()).map_or(0, |i| i.free_count(gr.weapon));
+                                    f.stats.grenades += 1;
+                                    info!("npc combat: {me_name} throws {} at {target_name} ({away_feet:.0} units, blast {:.0}); {left} left", g.data.name(gr.weapon), gr.blast);
+                                    g.attack_line(me, Some(target), false, true);
+                                } else {
+                                    debug!("npc combat: {me_name} keeps its grenade: its selected item could not be spent");
+                                }
                             }
                         }
                     }
@@ -2985,6 +2997,51 @@ pub(crate) fn fight(
                     fighter.burst.tick(dt);
                 }
                 Arm::Gun(w) => {
+                    // Sofia AI Suite (`sofia-flush-grenades`): if the player camps behind cover
+                    // out of LOS for >= 4s, an armed human carrying a grenade checks ceiling
+                    // headroom and lobs a flush grenade to force them out!
+                    if fnv_sim::custom_tweaks::sofia_flush_grenades()
+                        && person
+                        && target == FormId::PLAYER_REF
+                        && !fleeing
+                        && !sees_now
+                        && sofia_camp_secs >= 4.0
+                    {
+                        let away_feet = vec::len(vec::sub(tfeet, eyes));
+                        if let Some(gr) = g
+                            .world
+                            .peek(me)
+                            .and_then(|s| s.inventory.as_ref())
+                            .and_then(|inv| crate::npc_grenades::carried(&c.forms, inv.free_iter()))
+                        {
+                            if crate::npc_grenades::in_band(&gr, away_feet, gravity) {
+                                let ally_in_blast = places.iter().any(|(k, p)| {
+                                    *k != id
+                                        && *k != target.0
+                                        && !g.would_attack(me, FormId(*k))
+                                        && vec::len(vec::sub(p.0, tfeet)) < gr.blast + 64.0
+                                });
+                                let lift = (away_feet * 0.22).clamp(90.0, 260.0);
+                                let up = [eyes[0], eyes[1], eyes[2] + 120.0];
+                                let mid = [(eyes[0] + tfeet[0]) * 0.5, (eyes[1] + tfeet[1]) * 0.5, (eyes[2] + tfeet[2]) * 0.5 + lift];
+                                if !ally_in_blast
+                                    && crate::detection::clear_sight(phys.as_deref_mut(), eyes, up)
+                                    && crate::detection::clear_sight(phys.as_deref_mut(), [eyes[0], eyes[1], eyes[2] + 60.0], mid)
+                                {
+                                    if let Some(aim) = fnv_combat::vats::lob_dir(eyes, tfeet, gr.speed, gr.gravity_mult * gravity) {
+                                        if fnv_sim::custom_tweaks::sofia_take_flush_slot(id, clock)
+                                            && g.world.remove_item(me, gr.weapon, 1).is_ok()
+                                        {
+                                            fire.write(ActorFire { shooter: me, weapon: gr.weapon, origin: eyes, aim, cone: GRENADE_CONE, muzzle: None, harmless: false, sure: None });
+                                            anims.write(PlayAttack { actor: id, weapon: Some(gr.weapon), melee: false, sights: false, kind: Move::Attack, power: None, swing: None });
+                                            f.stats.grenades += 1;
+                                            g.attack_line(me, Some(target), false, true);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     let Some(ws) = c.forms.weapons.get(w) else { continue };
                     let Some((cycle, reload_timed)) = fighter.ranged.as_mut().and_then(RangedAttack::firearm_mut) else { continue };
                     // Its reload takes as long as its reload clips in its rig, once known
