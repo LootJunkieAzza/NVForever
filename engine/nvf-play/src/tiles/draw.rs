@@ -2607,7 +2607,7 @@ mod tests {
     #[test]
     fn only_a_map_markers_head_picture_is_cropped() {
         assert!(is_map_head(true, crate::coop_mates::HEAD) && !is_map_head(false, crate::coop_mates::HEAD));
-        assert!(!is_map_head(true, "interface\icons\world map\icon_map_vault.dds"));
+        assert!(!is_map_head(true, r"interface\icons\world map\icon_map_vault.dds"));
         let (mut ui, src) = hud();
         let menu = ui.menu(HUD_MENU).unwrap();
         ui.add_code_tile_from_template(&src, "HUDMainMenu/Piece", "row", None).unwrap();
