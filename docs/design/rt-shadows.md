@@ -457,7 +457,7 @@ is set (`rt_shadows.rs` `arm`), so every scenario with it runs as before. Withou
   supplies zero weight. `stack` keeps the previous product of G and raw contact visibility.
   With screen-space occlusion off, contact alone attenuates the material-occluded bounce.
 - [documented: `rt_settings.rs` LOOKS, `ssao.rs` LIGHTING_STRENGTH, `ssao_lighting.wesl`
-  nvf_ao_multibounce] At full coverage, full side weight and full blockage, the packed contact
+  nvf_ao_multibounce_linear] At full coverage, full side weight and full blockage, the packed contact
   visibilities are 94/255 (Pronounced) and 122/255 (Softer). Relative to stack, darker can
   increase the probe term by at most 255/94 (2.71×) or 255/122 (2.09×), since it never exceeds
   G. At raw G = 0.45, a white channel with multibounce gives G = 0.865. Pronounced then

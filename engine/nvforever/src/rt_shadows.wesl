@@ -6,7 +6,7 @@
 // nif_material.rs `rt_defs`) in a view whose mesh view bind group holds bindings 53-56 (bevy_pbr
 // mesh_view_bindings.rs `NvfRtEffectsBindings`).
 
-@if(NVF_RT_CONTACT_AO) import nvforever::ssao_lighting::nvf_ao_multibounce;
+@if(NVF_RT_CONTACT_AO) import nvforever::ssao_lighting::nvf_ao_multibounce_linear;
 
 @if(NVF_RT_BOUNCE_CONTACT && !NVF_RT_HALF_CONTACT) enable wgpu_ray_query;
 @if(NVF_RT_BOUNCE_CONTACT && !NVF_RT_HALF_CONTACT) @group(0) @binding(53) var nvf_contact_scene: acceleration_structure;
@@ -57,7 +57,7 @@
     let tune = f32(nvf_rt_slots.counts.w & 255u) / 255.0;
     let weight = nvf_half_coverage * (strength / tune);
     let visibility = 1.0 - strength * nvf_half_blocked;
-    let contact = nvf_contact_material_ao * nvf_ao_multibounce(visibility, nvf_contact_albedo);
+    let contact = nvf_contact_material_ao * nvf_ao_multibounce_linear(visibility, nvf_contact_albedo);
     @if(NVF_RT_CONTACT_DARKER) let estimate = min(screen, contact);
     @if(!NVF_RT_CONTACT_DARKER) let estimate = contact;
     return screen + weight * (estimate - screen);

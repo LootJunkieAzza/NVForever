@@ -155,9 +155,9 @@ fn indoor_contact_ao_modes_use_the_supported_estimate() {
     let tune = expression(ao, "let tune = ");
     let weight = expression(ao, "let weight = ");
     let visibility = expression(ao, "let visibility = ");
-    let contact = expression(ao, "let contact = ").replace("nvf_ao_multibounce(visibility, nvf_contact_albedo)", "multibounced");
+    let contact = expression(ao, "let contact = ").replace("nvf_ao_multibounce_linear(visibility, nvf_contact_albedo)", "multibounced");
     let lighting = include_str!("../../nvforever/src/ssao_lighting.wesl");
-    let fit = lighting.split_once("fn nvf_ao_multibounce(").unwrap().1;
+    let fit = lighting.split_once("fn nvf_ao_multibounce_linear(").unwrap().1;
     let polynomial = fit.split_once("    let a = ").unwrap().1.split_once("\n}").unwrap().0;
     let polynomial = format!("const a = {polynomial}").replace("let ", "const ").replace("return ", "const coloured = ");
     let replace = expression(ao, "@if(!NVF_RT_CONTACT_DARKER) let estimate = ");
