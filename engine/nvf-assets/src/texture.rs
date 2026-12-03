@@ -29,6 +29,9 @@ pub enum TextureUsage {
     /// The game's normal maps: BC5 is expanded to RGBA on the CPU (dds-bc5.md), so every
     /// result is a three-channel map whose alpha may be a specular mask.
     Normal,
+    /// Offscreen Metal prototype: only terrain may discard the normal's alpha.
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    TerrainNormalBc1,
     /// An authored set's `_n` (#2981, docs/spec-notes/pbr-materials.md): unsigned BC5 on the
     /// block grid goes to the GPU as it is (`Bc5RgUnorm`), so Bevy rebuilds Z from the two
     /// channels (`TWO_COMPONENT_NORMAL_MAP`, with the vendored clamp, engine/vendor/README.md);
@@ -308,6 +311,29 @@ fn dds_texture(bytes: &[u8], usage: TextureUsage, bc_supported: bool, top_only: 
     crate::guard::guarded(|| dds_image_unguarded(bytes, usage, bc_supported, top_only))
 }
 
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+fn terrain_bc1(levels: &[&[u8]]) -> Vec<u8> {
+    let mut data = Vec::with_capacity(levels.iter().map(|level| level.len() / 2).sum());
+    for block in levels.iter().flat_map(|level| level.as_chunks::<16>().0) {
+        // BC2/BC3 store alpha first and use four RGB palette entries unconditionally.
+        // BC1 needs descending endpoints for that palette. Swapping the endpoints
+        // swaps both pairs of indices (0↔1, 2↔3). Equal endpoints use opaque entry 0.
+        let mut a = u16::from_le_bytes([block[8], block[9]]);
+        let mut b = u16::from_le_bytes([block[10], block[11]]);
+        let mut indices = u32::from_le_bytes(block[12..16].try_into().unwrap());
+        if a == b {
+            indices = 0;
+        } else if a < b {
+            std::mem::swap(&mut a, &mut b);
+            indices ^= 0x5555_5555;
+        }
+        data.extend(a.to_le_bytes());
+        data.extend(b.to_le_bytes());
+        data.extend(indices.to_le_bytes());
+    }
+    data
+}
+
 fn dds_image_unguarded(bytes: &[u8], usage: TextureUsage, bc_supported: bool, top_only: bool) -> Result<DecodedTexture, String> {
     let srgb = usage == TextureUsage::Color;
     let dds = Dds::parse(bytes).map_err(|e| e.to_string())?;
@@ -316,9 +342,21 @@ fn dds_image_unguarded(bytes: &[u8], usage: TextureUsage, bc_supported: bool, to
     let (w, h) = (dds.header.width, dds.header.height);
     // The GPU takes block formats only when the top level's sides are multiples of 4.
     let aligned = w % 4 == 0 && h % 4 == 0;
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    let usage = if usage == TextureUsage::TerrainNormalBc1
+        && !(bc_supported && aligned && matches!(dds.format, Format::Dxt3 | Format::Dxt5))
+    {
+        TextureUsage::Normal
+    } else {
+        usage
+    };
     // The colour space follows the role, never a DX10 header's `_SRGB` code (#2981,
     // dds.md §6): legacy files state none, and the hint is only reported.
     let (format, data) = match dds.format {
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        Format::Dxt3 | Format::Dxt5 if usage == TextureUsage::TerrainNormalBc1 => {
+            (TextureFormat::Bc1RgbaUnorm, terrain_bc1(levels))
+        }
         Format::Dxt1 | Format::Dxt3 | Format::Dxt5 => {
             if !bc_supported || !aligned {
                 // Reuse the bounded DDS decoder when BC sampling is unavailable, or
@@ -823,6 +861,18 @@ impl TextureCache {
         self.load(raw_path, TextureUsage::Normal, false, data, images, formats)
     }
 
+    /// Only used by the opt-in offscreen Metal experiment, not the shared normal loader.
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    pub fn terrain_normal_bc1(
+        &mut self,
+        raw_path: &str,
+        data: &GameData,
+        images: &mut Assets<Image>,
+        formats: Option<&CompressedImageFormatSupport>,
+    ) -> Option<Handle<Image>> {
+        self.load(raw_path, TextureUsage::TerrainNormalBc1, false, data, images, formats).map(|(image, _)| image)
+    }
+
     /// Load (once) the file at exactly `path` in role `usage`: normalised only, never turned
     /// to another file by [`resolved_path`]. For an authored set's members, by the path the
     /// index names (#2981).
@@ -1004,6 +1054,12 @@ impl TextureCache {
         let handle = match result {
             Ok(DecodedTexture { mut image, lacks_alpha, srgb_code, source }) => {
                 image.texture_descriptor.label = Some(folder_label(file));
+                #[cfg(any(target_os = "macos", target_os = "ios"))]
+                if usage == TextureUsage::TerrainNormalBc1 && matches!(source, Some(Format::Dxt3 | Format::Dxt5))
+                    && image.texture_descriptor.format == TextureFormat::Bc1RgbaUnorm
+                {
+                    bevy::log::info!("terrain BC1 prototype: converted {file} ({source:?}, {} bytes)", image.data.as_ref().map_or(0, Vec::len));
+                }
                 crate::authored::srgb_warning(&self.workers.authored, file, usage, srgb_code);
                 let size = image.texture_descriptor.size;
                 crate::authored::note_source(&self.workers.authored, file, source, (size.width, size.height));
@@ -2205,6 +2261,38 @@ pub(crate) mod bc5_tests {
         cache.take_workers(&mut images, 4.0);
         assert_eq!(cache.failures.len(), 1);
         assert_eq!(cache.normal("signed.dds", &owned.data, &mut images, None).unwrap(), normal);
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[test]
+    fn terrain_bc1_normal_keeps_shared_alpha_and_bc5_fallback() {
+        let owned = OwnedData::new();
+        let mut cache = TextureCache::default();
+        let mut images = Assets::<Image>::default();
+        let terrain = cache.terrain_normal_bc1("old.dds", &owned.data, &mut images, None).unwrap();
+        let (shared, lacks_alpha) = cache.normal("old.dds", &owned.data, &mut images, None).unwrap();
+        assert_ne!(terrain, shared);
+        assert!(!lacks_alpha);
+        let terrain = images.get(&terrain).unwrap();
+        let shared = images.get(&shared).unwrap();
+        assert_eq!(terrain.texture_descriptor.format, TextureFormat::Bc1RgbaUnorm);
+        assert_eq!(terrain.data.as_deref(), Some([255, 255, 255, 255, 0, 0, 0, 0].as_slice()));
+        assert_eq!(shared.texture_descriptor.format, TextureFormat::Bc3RgbaUnorm);
+        assert_eq!(shared.data.as_deref(), Some([255; 16].as_slice()));
+
+        // Ascending endpoints and all four source indices (0, 1, 2, 3 in each row).
+        let bc2 = dds(b"DXT3", 4, 4, 1, &[0, 0, 0, 0, 0, 0, 0, 0, 31, 0, 0, 248, 228, 228, 228, 228]);
+        let terrain = dds_texture(&bc2, TextureUsage::TerrainNormalBc1, true, false).unwrap().image;
+        assert_eq!(terrain.texture_descriptor.format, TextureFormat::Bc1RgbaUnorm);
+        // The BC1 block must use descending endpoints and indices 1, 0, 3, 2.
+        assert_eq!(terrain.data.as_deref(), Some([0, 248, 31, 0, 177, 177, 177, 177].as_slice()));
+
+        let terrain = cache.terrain_normal_bc1("signed.dds", &owned.data, &mut images, None).unwrap();
+        let (shared, _) = cache.normal("signed.dds", &owned.data, &mut images, None).unwrap();
+        let terrain = images.get(&terrain).unwrap();
+        let shared = images.get(&shared).unwrap();
+        assert_eq!(terrain.texture_descriptor.format, TextureFormat::Rgba8Unorm);
+        assert_eq!(terrain.data, shared.data);
     }
 
     /// The authored `_n` role (#2981): unsigned BC5 on the block grid goes up natively,

@@ -1222,6 +1222,13 @@ impl TerrainCtx<'_, '_, '_> {
 
     fn normal(&mut self, path: &str) -> Option<Handle<Image>> {
         let a = &mut *self.assets;
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        {
+            static PROTOTYPE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            if *PROTOTYPE.get_or_init(|| std::env::var_os("NVF_TERRAIN_BC1_PROTOTYPE").is_some_and(|v| v == "1")) {
+                return a.textures.terrain_normal_bc1(path, &a.data, &mut a.images, a.formats.as_deref());
+            }
+        }
         a.textures.normal(path, &a.data, &mut a.images, a.formats.as_deref()).map(|(image, _)| image)
     }
 
