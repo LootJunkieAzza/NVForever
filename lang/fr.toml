@@ -1188,11 +1188,7 @@ name = "Français"
 "Slot {n}: {name}. Choose its emote:" = "Emplacement {n} : {name}. Choisissez son emote :"
 "The emote wheel's slots. Choose a slot, then the emote to put in it." = "Les emplacements de la roue d'emotes. Choisissez un emplacement, puis l'emote à y mettre."
 "slot" = "emplacement"
-# [design; engine/nvf-play/src/extra_games.rs, lobby.rs] The Extra Co-op Games row (the Lobby page): games NVForever adds that the original does not have. {state} is filled in.
-"Extra Co-op Games" = "Jeux coop supplémentaires"
 "On: games NVForever adds, not in the original (arm wrestling, drinking, Caravan against a player), appear. Off: none do. The host's choice counts for all." = "Activé : les jeux ajoutés par NVForever, absents de l'original (bras de fer, concours de boisson, Caravan contre un joueur), apparaissent. Désactivé : aucun. Le choix de l'hôte vaut pour tous."
-"Extra Co-op Games: {state}" = "Jeux coop supplémentaires : {state}"
-"Extra Co-op Games: games NVForever adds that the original does not have. Off until you choose." = "Jeux coop supplémentaires : jeux ajoutés par NVForever et absents de l'original. Désactivés tant que vous ne les choisissez pas."
 "{name} would like to play Caravan" = "{name} voudrait jouer à Caravan"
 "Needs {n} Caravan cards" = "Il faut {n} cartes de Caravan"
 "your game of Caravan" = "votre partie de Caravan"
@@ -1214,7 +1210,7 @@ name = "Français"
 "You both gave up. Your {ante} caps are back." = "Vous avez tous les deux abandonné. Vos {ante} capsules vous sont rendues."
 "You no longer hold the {n} caps of the stake." = "Vous n'avez plus les {n} capsules de la mise."
 
-# [design; engine/nvf-play/src/armwrestle.rs, armwrestle_coop.rs] Arm wrestling at the saloon's table (an Extra Co-op Game).
+# [design; engine/nvf-play/src/armwrestle.rs, armwrestle_coop.rs] Arm wrestling at the saloon's table (an Extra co-op game).
 "The Settler" = "Le colon"
 "{who} is ready." = "{who} est prêt."
 "Start the bout" = "Commencer le bras de fer"
@@ -1232,7 +1228,7 @@ name = "Français"
 "{a} vs {b}" = "{a} contre {b}"
 "{who} wins" = "{who} gagne"
 
-# [design; engine/nvf-play/src/drink_contest.rs, drink_coop.rs, flourish.rs] The drinking contest at the saloon's bar (an Extra Co-op Game): its stake page, invitation, screen and highlight. {n}, {k}, {a}, {name} and {names} are filled in.
+# [design; engine/nvf-play/src/drink_contest.rs, drink_coop.rs, flourish.rs] The drinking contest at the saloon's bar (an Extra co-op game): its stake page, invitation, screen and highlight. {n}, {k}, {a}, {name} and {names} are filled in.
 "LAST ONE STANDING" = "LE DERNIER DEBOUT"
 "1 drink" = "1 verre"
 "{n} drinks" = "{n} verres"
@@ -1258,3 +1254,9 @@ name = "Français"
 "{name} invites you to a drinking contest for {n} caps each." = "{name} vous invite à un concours de boisson à {n} capsules chacun."
 "Enter: join    N: decline" = "Entrée : participer    N : refuser"
 "Waiting for the others to answer: {a} of {n}." = "En attente des réponses des autres : {a} sur {n}."
+"this slot" = "cet emplacement"
+# [design; engine/nvf-play/src/extra_games.rs, lobby.rs] The Extra co-op games row (the Lobby page): games NVForever adds that the original does not have. {state} is filled in.
+"Extra co-op games" = "Jeux coop supplémentaires"
+"On: games NVForever adds, not in the original (today, Caravan against a player), appear. Off: none do. The host's choice counts for all." = "Activé : les jeux ajoutés par NVForever, absents de l'original (pour l'instant, Caravan contre un joueur), apparaissent. Désactivé : aucun. Le choix de l'hôte vaut pour tous."
+"Extra co-op games: {state}" = "Jeux coop supplémentaires : {state}"
+"Extra co-op games: games NVForever adds that the original does not have (today, Caravan against a player). Off until you choose." = "Jeux coop supplémentaires : jeux ajoutés par NVForever et absents de l'original (pour l'instant, Caravan contre un joueur). Désactivés tant que vous ne les choisissez pas."

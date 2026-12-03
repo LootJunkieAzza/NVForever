@@ -5,7 +5,7 @@
 //!
 //! - **Starting** ([`DrinkStart`]): sent by the stake page (`drink_coop`), alone or in co-op
 //!   on every machine with the same seed and drinkers, once the bottle prop is activated
-//!   (`drink_world`). Only with the Extra Co-op Games on [design]. The screen opens at once
+//!   (`drink_world`). Only with the Extra co-op games on [design]. The screen opens at once
 //!   ([`DrinkScreen`]). The world goes on under it (the pass-out's fall: `drink_world`); the
 //!   player's moving,
 //!   looking, fighting, Pip-Boy and sneaking are held while it is open, as a script's
@@ -330,7 +330,7 @@ impl Plugin for DrinkContestPlugin {
 
 fn open(mut starts: MessageReader<DrinkStart>, mut screen: ResMut<DrinkScreen>, time: AidTime, link: Res<DrinkLink>, mut script: Option<ResMut<ScriptState>>, extra: Option<Res<ExtraGames>>) {
     for s in starts.read() {
-        // A game NVForever adds: nothing starts it with the Extra Co-op Games off [design].
+        // A game NVForever adds: nothing starts it with the Extra co-op games off [design].
         if !extra_games::enabled(extra.as_deref()) {
             info!("drink contest: the extra co-op games are off; the start at {:08X} is not taken", s.bottle);
             continue;

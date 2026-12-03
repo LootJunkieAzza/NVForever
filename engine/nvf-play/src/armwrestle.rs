@@ -4,7 +4,7 @@
 //! and going are `fnv_game::armwrestle_table` [design; the original game has no arm
 //! wrestling].
 //!
-//! - **Only with the Extra Co-op Games on** (`crate::extra_games`): this plugin tells the
+//! - **Only with the Extra co-op games on** (`crate::extra_games`): this plugin tells the
 //!   game each frame whether they are (`fnv_game::Game::extra_games`), which makes the table
 //!   or takes it away; with them off nothing here finds a table, offers a seat or draws a
 //!   card, and a player seated when they go off is stood up.
@@ -207,7 +207,7 @@ impl Plugin for ArmWrestlePlugin {
     }
 }
 
-/// Tells the game whether the Extra Co-op Games are on (`fnv_game::Game::extra_games`: it
+/// Tells the game whether the Extra co-op games are on (`fnv_game::Game::extra_games`: it
 /// makes the table, or takes it away) and logs each change [design].
 fn gate(extra: Option<Res<ExtraGames>>, mut script: Option<ResMut<ScriptState>>, mut last: Local<Option<bool>>) {
     let on = extra_games::enabled(extra.as_deref());
@@ -222,8 +222,8 @@ fn gate(extra: Option<Res<ExtraGames>>, mut script: Option<ResMut<ScriptState>>,
 }
 
 /// In the saloon: the table and chairs the game made, found (looked for again while not
-/// there, and when the ones found are gone, as after loading a save). With the Extra Co-op
-/// Games off none is found.
+/// there, and when the ones found are gone, as after loading a save). With the Extra co-op
+/// games off none is found.
 #[allow(clippy::too_many_arguments)]
 fn look(
     mut sim: ResMut<SimState>,
@@ -620,7 +620,7 @@ fn leave(
     extra: Option<Res<ExtraGames>>,
 ) {
     let now = time.elapsed_secs();
-    // The Extra Co-op Games went off with the player at the table: up.
+    // The Extra co-op games went off with the player at the table: up.
     if !extra_games::enabled(extra.as_deref()) {
         if let Some(a) = screen.0.as_mut().filter(|a| !a.leaving) {
             info!("arm wrestle: the extra co-op games went off; getting up");

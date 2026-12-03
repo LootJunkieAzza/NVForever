@@ -3,7 +3,7 @@
 //! them (`social::host_rules` registers [`ArmWrestle`]).
 //!
 //! What the host lets through [design]:
-//! - only while the host's Extra Co-op Games are on: with them off every message of the
+//! - only while the host's Extra co-op games are on: with them off every message of the
 //!   game is dropped;
 //! - only for the table's own key (`TABLE_KEY`), in a blob that reads;
 //! - a seat is chair 0 or 1 (the blob's own reading takes anything else), and not one

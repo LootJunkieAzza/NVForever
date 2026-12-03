@@ -2,7 +2,7 @@
 //! the original has none]. One contest at a bottle; the game of the player who started it (the
 //! leader) runs the contest, every other drinker's screen follows it.
 //!
-//! - **Only with the Extra Co-op Games on** [design]: the page does not open, nobody is invited
+//! - **Only with the Extra co-op games on** [design]: the page does not open, nobody is invited
 //!   and every message of the game is ignored with them off here; on the host, the guard drops a
 //!   guest's message ([`Registry::check`], nvforever `coop/drink.rs`).
 //! - **The stake page** ([`StakePage`]): E on the bottle opens the bet card the casino games
@@ -316,7 +316,7 @@ impl Registry {
     }
 
     /// Guest `from`'s message (`table`, `blob`) at `now`: `Ok` when the host lets it through
-    /// (and notes it), else why not. `extra`: the host's Extra Co-op Games row.
+    /// (and notes it), else why not. `extra`: the host's Extra co-op games row.
     pub fn check(&mut self, from: u8, table: u32, blob: &[u8], now: f64, extra: bool) -> Result<(), &'static str> {
         if !extra {
             return Err("drink: the extra co-op games are off");
@@ -644,7 +644,7 @@ fn others(t: &Tables) -> Vec<u8> {
     ids
 }
 
-/// With the Extra Co-op Games off here, everything of the game is put away (and the page
+/// With the Extra co-op games off here, everything of the game is put away (and the page
 /// closed): a stake held for a contest still to start is not held.
 #[allow(clippy::too_many_arguments)]
 fn reset_when_off(

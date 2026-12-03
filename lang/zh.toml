@@ -2426,11 +2426,7 @@ name = "简体中文"
 "Slot {n}: {name}. Choose its emote:" = "栏位 {n}:{name}。选择它的表情:"
 "The emote wheel's slots. Choose a slot, then the emote to put in it." = "表情轮盘的栏位。先选一个栏位,再选放进去的表情。"
 "slot" = "栏位"
-# [design; engine/nvf-play/src/extra_games.rs, lobby.rs] The Extra Co-op Games row (the Lobby page): games NVForever adds that the original does not have. {state} is filled in.
-"Extra Co-op Games" = "额外合作游戏"
 "On: games NVForever adds, not in the original (arm wrestling, drinking, Caravan against a player), appear. Off: none do. The host's choice counts for all." = "开:显示 NVForever 新增、原版没有的游戏(掰手腕、拼酒、与玩家对战的卡拉万)。关:一个也不显示。主机的选择对所有人生效。"
-"Extra Co-op Games: {state}" = "额外合作游戏:{state}"
-"Extra Co-op Games: games NVForever adds that the original does not have. Off until you choose." = "额外合作游戏:NVForever 新增、原版没有的游戏。在你选择之前保持关闭。"
 "{name} would like to play Caravan" = "{name} 想玩 Caravan"
 "Needs {n} Caravan cards" = "需要 {n} 张 Caravan 卡牌"
 "your game of Caravan" = "你的 Caravan 对局"
@@ -2452,7 +2448,7 @@ name = "简体中文"
 "You both gave up. Your {ante} caps are back." = "你们都放弃了。你的 {ante} 枚瓶盖已退还。"
 "You no longer hold the {n} caps of the stake." = "你已不再持有赌注的 {n} 枚瓶盖。"
 
-# [design; engine/nvf-play/src/armwrestle.rs, armwrestle_coop.rs] Arm wrestling at the saloon's table (an Extra Co-op Game).
+# [design; engine/nvf-play/src/armwrestle.rs, armwrestle_coop.rs] Arm wrestling at the saloon's table (an Extra co-op game).
 "The Settler" = "定居者"
 "{who} is ready." = "{who}已准备好。"
 "Start the bout" = "开始比赛"
@@ -2469,7 +2465,7 @@ name = "简体中文"
 "{a} vs {b}" = "{a} 对 {b}"
 "{who} wins" = "{who}获胜"
 
-# [design; engine/nvf-play/src/drink_contest.rs, drink_coop.rs, flourish.rs] The drinking contest at the saloon's bar (an Extra Co-op Game): its stake page, invitation, screen and highlight. {n}, {k}, {a}, {name} and {names} are filled in.
+# [design; engine/nvf-play/src/drink_contest.rs, drink_coop.rs, flourish.rs] The drinking contest at the saloon's bar (an Extra co-op game): its stake page, invitation, screen and highlight. {n}, {k}, {a}, {name} and {names} are filled in.
 "LAST ONE STANDING" = "最后站着的人"
 "1 drink" = "1 杯"
 "{n} drinks" = "{n} 杯"
@@ -2495,3 +2491,9 @@ name = "简体中文"
 "{name} invites you to a drinking contest for {n} caps each." = "{name} 邀请你参加拼酒比赛，每人 {n} 瓶盖。"
 "Enter: join    N: decline" = "回车：加入    N：拒绝"
 "Waiting for the others to answer: {a} of {n}." = "正在等待其他人回应：{a}/{n}。"
+"this slot" = "此栏位"
+# [design; engine/nvf-play/src/extra_games.rs, lobby.rs] The Extra co-op games row (the Lobby page): games NVForever adds that the original does not have. {state} is filled in.
+"Extra co-op games" = "额外合作游戏"
+"On: games NVForever adds, not in the original (today, Caravan against a player), appear. Off: none do. The host's choice counts for all." = "开:显示 NVForever 新增、原版没有的游戏(目前是与玩家对战的卡拉万)。关:一个也不显示。主机的选择对所有人生效。"
+"Extra co-op games: {state}" = "额外合作游戏:{state}"
+"Extra co-op games: games NVForever adds that the original does not have (today, Caravan against a player). Off until you choose." = "额外合作游戏:NVForever 新增、原版没有的游戏(目前是与玩家对战的卡拉万)。在你选择之前保持关闭。"

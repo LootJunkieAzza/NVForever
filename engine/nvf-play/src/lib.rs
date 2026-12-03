@@ -548,9 +548,9 @@ impl Plugin for PlayPlugin {
             .add_plugins(save::SavePlugin)
             .add_plugins(main_menu::MainMenuPlugin)
             .add_plugins(lobby::LobbyPlugin)
-            // Arm wrestling at the saloon's table (an Extra Co-op Game, `extra_games`).
+            // Arm wrestling at the saloon's table (an Extra co-op game, `extra_games`).
             .add_plugins((armwrestle::ArmWrestlePlugin, armwrestle_coop::ArmCoopPlugin))
-            // The drinking contest at the saloon's bar (an Extra Co-op Game): the game, its stake page and
+            // The drinking contest at the saloon's bar (an Extra co-op game): the game, its stake page and
             // co-op, and its bottle in the world.
             .add_plugins((drink_contest::DrinkContestPlugin, drink_coop::DrinkCoopPlugin, drink_world::DrinkWorldPlugin))
             // Co-op's social layer: the interaction wheel, one conversation per NPC, name

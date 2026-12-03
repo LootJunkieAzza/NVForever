@@ -56,7 +56,7 @@
 //!   bounds takes whole, the floor at both seats with them, so the opponent could not
 //!   reach his seat [observed: a test run, "the goal cannot be reached (0
 //!   triangles searched)"]; no path crosses the spot.
-//! - **The gate**: the table is one of the Extra Co-op Games (`nvf_play::extra_games`, which
+//! - **The gate**: the table is one of the Extra co-op games (`nvf_play::extra_games`, which
 //!   writes [`Game::extra_games`] each frame). With them off it is not made, one a save kept
 //!   is disabled (so it is not drawn, not solid, not offered), and [`find`] does not see it;
 //!   turned on, it is enabled again, or made, where the saloon is loaded [design].
@@ -214,7 +214,7 @@ fn table_heading() -> f32 {
     wrap(TABLE_HEADING + turn.to_radians())
 }
 
-/// The table and stools, when they are made and enabled (the Extra Co-op Games are on).
+/// The table and stools, when they are made and enabled (the Extra co-op games are on).
 pub fn find(g: &Game) -> Option<ArmTable> {
     let cell = saloon(g)?;
     let table = created_at(g, table_base(g)?, cell, TABLE_POS)?;
@@ -230,7 +230,7 @@ pub fn seat_of(g: &Game, stool: FormId) -> Option<u8> {
     t.stools.iter().position(|&s| s == stool).map(|i| i as u8)
 }
 
-/// With the Extra Co-op Games on: make the table and stools when the saloon is loaded and
+/// With the Extra co-op games on: make the table and stools when the saloon is loaded and
 /// they are not there (any one missing is made again, one disabled is enabled), under
 /// [`REFS`]: a co-op guest makes its own under the same numbers as the host's. With them
 /// off: disable the ones that exist and make nothing. Nothing with a load order lacking the
@@ -374,7 +374,7 @@ fn needs_work(extra: bool, standing: bool, loaded: bool) -> bool {
 /// opponent called to it, when he is about; when no player sits there any more, he is let
 /// go [design].
 pub fn tick(g: &mut Game) {
-    // The gate: the table follows the Extra Co-op Games, made or unmade when they change.
+    // The gate: the table follows the Extra co-op games, made or unmade when they change.
     let loaded = saloon(g).is_some_and(|c| g.loaded_cells.contains(&c));
     if needs_work(g.extra_games, find(g).is_some(), loaded) {
         ensure(g);

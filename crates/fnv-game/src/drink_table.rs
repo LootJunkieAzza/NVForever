@@ -4,7 +4,7 @@
 //! `drink_world`); the contest itself is `crate::drink_contest`. In the Prospector Saloon the
 //! prop stands on the bar counter's short end by the side wall [design].
 //!
-//! - **Only with the Extra Co-op Games on** [design]: the prop is a game NVForever adds, so
+//! - **Only with the Extra co-op games on** [design]: the prop is a game NVForever adds, so
 //!   [`ensure`] makes it only while `Game::extra_games` is on, and with it off disables the
 //!   pieces it made (nothing is drawn, collided with or offered). Turning the row on again
 //!   enables them again. nvf-play calls [`ensure`] when the row changes and when the saloon's
@@ -238,14 +238,14 @@ pub fn bar_of_bottle(r: FormId) -> Option<&'static Bar> {
 /// is tested without a world].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Wanted {
-    /// The Extra Co-op Games are on: make the pieces that are missing and enable the ones
+    /// The Extra co-op games are on: make the pieces that are missing and enable the ones
     /// that are disabled.
     Make,
     /// They are off: disable the pieces there are, make none.
     Hide,
 }
 
-/// With the Extra Co-op Games on, [`Wanted::Make`]; off, [`Wanted::Hide`].
+/// With the Extra co-op games on, [`Wanted::Make`]; off, [`Wanted::Hide`].
 pub fn wanted_action(extra_games: bool) -> Wanted {
     if extra_games {
         Wanted::Make

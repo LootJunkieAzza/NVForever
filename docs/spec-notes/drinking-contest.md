@@ -6,7 +6,7 @@ everything here is a design choice, tagged so. Tags: `[design]` a choice made he
 a guess that play should confirm. Numbers live in the code and are tuned by play; this page
 records the rules and what they stand on. It adds no game data.
 
-It is one of the Extra Co-op Games [design]: with the host's row off, the prop is not made
+It is one of the Extra co-op games [design]: with the host's row off, the prop is not made
 (a prop that was made is disabled), the bottle offers nothing, no stake page opens, no contest
 starts, a game ignores every message of it, and the host drops a guest's. Turning the row on
 or off is followed while the game runs.
@@ -52,7 +52,7 @@ or off is followed while the game runs.
   made, a stake in range, answers only to the inviter and only a yes that covers the stake, a
   start only from the inviter naming only players who said yes, steering and getting up only
   from a drinker of a running contest (the tick not running back), snaps and the end only from
-  the inviter, naming a drinker; a rate for every kind; and, with the Extra Co-op Games off, none
+  the inviter, naming a drinker; a rate for every kind; and, with the Extra co-op games off, none
   at all.
 
 ## Where it is [design]

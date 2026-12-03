@@ -14,7 +14,7 @@
 //!   match starts when both seats are taken, by two players or by a player and the NPC
 //!   opponent. Sitting again after a match asks for another; getting up loses a match
 //!   under way.
-//! - **Only with the Extra Co-op Games on** (`crate::extra_games`): with them off the host
+//! - **Only with the Extra co-op games on** (`crate::extra_games`): with them off the host
 //!   takes none of a guest's messages (its rule, nvforever `coop/arm.rs`, and here), keeps
 //!   no match, and sends no view; a guest ignores views.
 //!
@@ -702,7 +702,7 @@ fn arm_coop(
         return;
     };
     seat.coop = true;
-    // The Extra Co-op Games are the host's choice for the party: off, no match is kept,
+    // The Extra co-op games are the host's choice for the party: off, no match is kept,
     // none of a guest's messages is taken and nothing is sent.
     if !extra_games::enabled(extra.as_deref()) {
         let _ = tables.take_actions(game::ARMWRESTLE);

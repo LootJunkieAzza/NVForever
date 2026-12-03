@@ -1,7 +1,7 @@
 # Arm wrestling (NVForever's own bar game)
 
 The original game has no arm wrestling. It is NVForever's own game [design], one of the
-Extra Co-op Games (`engine/nvf-play/src/extra_games.rs`: off by default, the host's choice for
+Extra co-op games (`engine/nvf-play/src/extra_games.rs`: off by default, the host's choice for
 the whole party), so almost everything here is a design choice, tagged so. Tags: `[design]`
 a choice made here, `[observed: <source>]` something read from the game's records or seen in
 game, `[hypothesis]` a guess that play should confirm. Numbers live in the code and are tuned
@@ -26,7 +26,7 @@ by play; this page records the rules and what they stand on. It adds no game dat
 ## 2. The table (`crates/fnv-game/src/armwrestle_table.rs`)
 
 - **Where.** A plank workbench with two chairs, one either side across its narrow end, in the
-  Prospector Saloon's back hall, made when the cell loads and only while the Extra Co-op Games
+  Prospector Saloon's back hall, made when the cell loads and only while the Extra co-op games
   are on [design]. The workbench is the Fort's plank workbench record, the chairs the game's
   diner chairs (the base forms are named in the file) [observed: FalloutNV.esm STAT and FURN
   records]. The spot, heading and scale are chosen so a seated body's thighs clear the battens

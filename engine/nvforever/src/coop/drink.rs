@@ -2,7 +2,7 @@
 //! `nvf_play::coop_tables::game::DRINK`), judged before the host's game sees them
 //! (`social::host_rules` registers [`Drink`]).
 //!
-//! What the host lets through [design]: only while its Extra Co-op Games are on, and then what
+//! What the host lets through [design]: only while its Extra co-op games are on, and then what
 //! [`nvf_play::drink_coop::Registry`] says of the contests it saw begin (its module notes: a
 //! nonce under the guest's own id, a bottle the game made, answers to the inviter, a start
 //! naming those who said yes, steering and getting up only from a seated drinker, snaps and the

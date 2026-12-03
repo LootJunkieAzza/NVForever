@@ -39083,13 +39083,13 @@ expect = [
   { re = 'emotes: slot 3 is now wave', label = "slot 3 is given the wave" },
   { text = "lobby: KillTalk", label = "the host's rule is taken" },
   { text = "co-op talk: players cannot kill NPCs in conversation", label = "the rule turned off, kept in the settings" },
-  { text = "lobby: ExtraGames", label = "the host's Extra Co-op Games row is taken" },
+  { text = "lobby: ExtraGames", label = "the host's Extra co-op games row is taken" },
   { text = "co-op: extra games on", label = "off by default, turned on by the host, kept in the settings" },
 ]
 
 [[scenario]]
 name = "armwrestle-solo"
-source = "Arm wrestling at the Prospector Saloon's table [design], an Extra Co-op Game (engine/nvf-play/src/extra_games.rs): a hosted session of one (the matchmaking service in the game, no guest) with the host's Extra Co-op Games row turned on from the Lobby page (aid), which makes the table and its two chairs in the back hall (fnv-game armwrestle_table); the player sits on the west chair, the card waits for the Goodsprings Settler to walk over and sit, the host's game calls him into the match when the player asks for it (the test aid starts the bout 2 s after he sits and taps 9 a second against his about 6), the bout is won, the Strength highlight shows, the player gets up and the end view plays (engine/nvforever/src/armwrestle_end.rs)"
+source = "Arm wrestling at the Prospector Saloon's table [design], an Extra co-op game (engine/nvf-play/src/extra_games.rs): a hosted session of one (the matchmaking service in the game, no guest) with the host's Extra co-op games row turned on from the Lobby page (aid), which makes the table and its two chairs in the back hall (fnv-game armwrestle_table); the player sits on the west chair, the card waits for the Goodsprings Settler to walk over and sit, the host's game calls him into the match when the player asks for it (the test aid starts the bout 2 s after he sits and taps 9 a second against his about 6), the bout is won, the Strength highlight shows, the player gets up and the end view plays (engine/nvforever/src/armwrestle_end.rs)"
 areas = ["minigames", "furniture", "coop"]
 paths = ["crates/fnv-game/src/armwrestle.rs", "crates/fnv-game/src/armwrestle_table.rs", "crates/fnv-ai/src/goal.rs", "engine/nvf-play/src/armwrestle.rs", "engine/nvf-play/src/armwrestle_coop.rs", "engine/nvforever/src/armwrestle_arm.rs", "engine/nvforever/src/armwrestle_end.rs", "engine/nvforever/src/armwrestle_view.rs", "engine/nvforever/src/coop/arm.rs"]
 env = { NVF_PLAY_TEST_COOP = "on", NVF_COOP_HOST = "27983", NVF_COOP_SIGNAL = "local", NVF_PLAY_TEST_LOBBY = "12:options,13:extra-games,14:back", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_GOTO = "1:350:190:3457,15:315:260:3457", NVF_PLAY_TEST_LOOK = "16:0:-20,17.5:0:-45", NVF_PLAY_TEST_ACTIVATE = "19", NVF_PLAY_TEST_ARMWRESTLE = "9:2", NVF_PLAY_TEST_SHOTS = "22:armwrestle_card.png,40:armwrestle_bout.png,55:armwrestle_result.png,62:armwrestle_end.png" }
@@ -39116,11 +39116,11 @@ expect = [
 forbid = [
   { text = "arm wrestling: the extra co-op games are off; the matches are dropped", label = "no match is dropped while the games are on" },
 ]
-note = "Written 2026-12-01 (port of the fork's armwrestle-solo onto the Extra Co-op Games gate); not yet run on this branch (no release build yet); the run result goes here. The guest side is covered by the host rule's unit tests (engine/nvforever/src/coop/arm.rs); NVF_COOP_TEST_GUEST has no window to sit at a chair."
+note = "Written 2026-12-01 (port of the fork's armwrestle-solo onto the Extra co-op games gate); not yet run on this branch (no release build yet); the run result goes here. The guest side is covered by the host rule's unit tests (engine/nvforever/src/coop/arm.rs); NVF_COOP_TEST_GUEST has no window to sit at a chair."
 
 [[scenario]]
 name = "armwrestle-gate-off"
-source = "Arm wrestling is an Extra Co-op Game (engine/nvf-play/src/extra_games.rs), off by default: in the Prospector Saloon with the row never turned on no table or chairs are made, nothing is found or offered, and the player cannot sit where they would be"
+source = "Arm wrestling is an Extra co-op game (engine/nvf-play/src/extra_games.rs), off by default: in the Prospector Saloon with the row never turned on no table or chairs are made, nothing is found or offered, and the player cannot sit where they would be"
 areas = ["minigames", "furniture", "coop"]
 paths = ["crates/fnv-game/src/armwrestle_table.rs", "engine/nvf-play/src/armwrestle.rs", "engine/nvf-play/src/extra_games.rs"]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_GOTO = "1:350:190:3457,3:315:260:3457", NVF_PLAY_TEST_LOOK = "4:0:-20,5.5:0:-45", NVF_PLAY_TEST_ACTIVATE = "8", NVF_PLAY_TEST_ARMWRESTLE = "9:2" }
@@ -39139,7 +39139,7 @@ note = "Written 2026-12-01; not yet run on this branch (no release build yet); t
 
 [[scenario]]
 name = "drink-contest-solo"
-source = "[design] docs/spec-notes/drinking-contest.md, docs/design/drink.md: the drinking contest, an Extra Co-op Game. The host's row turned on (aid) makes the whiskey bottle and the bill on the Prospector Saloon's bar counter; E on the bottle opens the stake page (aid), Enter starts a contest against the two nearest people; the aid steers the player out of the target so it passes out; the NPC wins; the row turned off again disables the prop"
+source = "[design] docs/spec-notes/drinking-contest.md, docs/design/drink.md: the drinking contest, an Extra co-op game. The host's row turned on (aid) makes the whiskey bottle and the bill on the Prospector Saloon's bar counter; E on the bottle opens the stake page (aid), Enter starts a contest against the two nearest people; the aid steers the player out of the target so it passes out; the NPC wins; the row turned off again disables the prop"
 areas = ["minigames"]
 paths = ["crates/fnv-game/src/drink_contest.rs", "crates/fnv-game/src/drink_table.rs", "engine/nvf-play/src/drink_contest.rs", "engine/nvf-play/src/drink_world.rs", "engine/nvf-play/src/drink_coop.rs", "engine/nvf-play/src/activate.rs", "engine/nvf-play/src/phys.rs"]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_GOTO = "1:215:-600:3457", NVF_PLAY_TEST_EXTRA_GAMES = "4:on,76:off", NVF_PLAY_TEST_DRINK_STAKE = "10:0", NVF_PLAY_TEST_DRINK = "9999:1:2:drift" }
@@ -39194,7 +39194,7 @@ note = "Written 2026-12-01; not yet run on this branch (no release build yet); t
 
 [[scenario]]
 name = "drink-contest-gate-off"
-source = "[design] docs/spec-notes/drinking-contest.md: with the Extra Co-op Games off (the default) the drinking contest does not exist: no bill or bottle is made, E on the bottle's place opens nothing, no contest starts"
+source = "[design] docs/spec-notes/drinking-contest.md: with the Extra co-op games off (the default) the drinking contest does not exist: no bill or bottle is made, E on the bottle's place opens nothing, no contest starts"
 areas = ["minigames"]
 paths = ["crates/fnv-game/src/drink_table.rs", "engine/nvf-play/src/drink_world.rs", "engine/nvf-play/src/drink_coop.rs", "engine/nvf-play/src/drink_contest.rs"]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_GOTO = "1:215:-600:3457", NVF_PLAY_TEST_DRINK_STAKE = "8:0", NVF_PLAY_TEST_DRINK = "10:1:2:bot" }

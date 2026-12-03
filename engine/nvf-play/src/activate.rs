@@ -145,7 +145,7 @@ pub fn describe(sim: &SimState, index: &fnv_world::WorldIndex, form_id: u32) -> 
     let name = sim.name(base.id)?.to_string();
     let state = sim.world.peek(id);
     let placed = sim.refs.get(id);
-    // The drinking contest's prop (`fnv_game::drink_table`, an Extra Co-op Game): the bottle
+    // The drinking contest's prop (`fnv_game::drink_table`, an Extra co-op game): the bottle
     // starts the contest ("Drink"), the bill under it is not offered. Made only with the
     // games on; a bar's piece with them off is disabled and never gets here.
     match fnv_game::drink_table::piece_of(id).map(|(_, p)| p) {

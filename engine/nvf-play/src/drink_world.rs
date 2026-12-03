@@ -3,7 +3,7 @@
 //! prop is `fnv_game::drink_table`; the contest and its screen are `crate::drink_contest`;
 //! the stake page and co-op are `crate::drink_coop`.
 //!
-//! - **Only with the Extra Co-op Games on** [design]: [`props`] keeps `Game::extra_games` as
+//! - **Only with the Extra co-op games on** [design]: [`props`] keeps `Game::extra_games` as
 //!   the row says and makes, enables or disables the prop when the row changes or the
 //!   saloon's cell loads; a bottle used with them off starts nothing.
 //! - **Activation**: E on the bottle ("Drink Whiskey", `crate::activate`, never picked
@@ -492,7 +492,7 @@ pub fn props_key(on: bool, loaded: impl Iterator<Item = u32>) -> (bool, u64) {
     (on, loaded.fold(0u64, |a, c| a.wrapping_add(u64::from(c)).rotate_left(7)))
 }
 
-/// Keeps the prop as the Extra Co-op Games row says (`fnv_game::drink_table::ensure`): the
+/// Keeps the prop as the Extra co-op games row says (`fnv_game::drink_table::ensure`): the
 /// game's flag follows the row, and when the row or the loaded cells change the pieces are
 /// made, enabled or disabled [design: re-evaluated as the host changes the row].
 fn props(mut extra: Option<ResMut<ExtraGames>>, mut script: Option<ResMut<ScriptState>>, mut sim: ResMut<SimState>, mut last: Local<Option<(bool, u64)>>, time: crate::pause::AidTime, mut aid: Local<Option<Vec<(f32, bool)>>>) {

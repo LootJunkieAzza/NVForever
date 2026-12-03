@@ -1999,7 +1999,7 @@ pub struct Game<'a> {
     /// quests, so this player talks only to trade, to play and to change chips at a casino's
     /// cashier ([`Game::guest_lines`]) and no script starts a conversation with it.
     pub coop_guest: bool,
-    /// The host's "Extra Co-op Games" row is on for this game (`nvf_play::extra_games`),
+    /// The host's "Extra co-op games" row is on for this game (`nvf_play::extra_games`),
     /// written by nvf-play each frame: the arm-wrestling table exists only while it is
     /// (`crate::armwrestle_table`). Not saved.
     pub extra_games: bool,
@@ -5551,7 +5551,7 @@ impl<'a> Game<'a> {
         self.sup7_tick();
         // SUP's HUD bars: their visibility conditions and fades (`crate::ui_hudbar`).
         crate::ui_hudbar::tick(self);
-        // The arm-wrestling table: made and unmade with the Extra Co-op Games, its opponent
+        // The arm-wrestling table: made and unmade with the Extra co-op games, its opponent
         // comes to a player sitting there alone.
         crate::armwrestle_table::tick(self);
         self.expire_aux_timers();

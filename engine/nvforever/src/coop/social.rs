@@ -55,7 +55,7 @@ const OPEN_PER_INVITER: usize = 2;
 const INVITE_GAP: Duration = Duration::from_secs(1);
 
 impl Open {
-    /// The host's "Extra Co-op Games" row (`nvf_play::extra_games`), told each frame by
+    /// The host's "Extra co-op games" row (`nvf_play::extra_games`), told each frame by
     /// [`pump`]: off, the host takes no Caravan invitation or message from a guest.
     pub(super) fn set_extra(&self, on: bool) {
         self.1.store(on, Ordering::Relaxed);
@@ -65,7 +65,7 @@ impl Open {
         self.1.load(Ordering::Relaxed)
     }
 
-    /// The host's "Extra Co-op Games" row as [`pump`] last told it (for the other games'
+    /// The host's "Extra co-op games" row as [`pump`] last told it (for the other games'
     /// rules, `arm.rs`).
     pub(super) fn extra_on(&self) -> bool {
         self.extra()
@@ -132,7 +132,7 @@ impl GameRule for Social {
         }
         let to = table as u8;
         let nonce = m.nonce();
-        // Play Caravan is a game NVForever adds: with the Extra Co-op Games off nobody may
+        // Play Caravan is a game NVForever adds: with the Extra co-op games off nobody may
         // start one on this host's party; a game already begun is carried on, and its messages
         // still pass, whatever the row says now [design].
         let caravan = matches!(m, Msg::Invite { kind: nvf_play::coop_social::wire::Kind::Caravan, .. });
