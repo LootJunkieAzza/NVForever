@@ -269,6 +269,55 @@ fn register_custom_gameplay_tweaks(app: &mut App) {
         },
     );
 
+    const SPAWN_CAP_CHOICES: &[(&str, u32)] = &[("10", 10), ("20", 20), ("35", 35), ("50", 50), ("Unlimited", 0)];
+    add_choice_list(
+        app,
+        Setting {
+            key: "enemy-spawn-cap",
+            group: GROUP_WORLD,
+            label: "Enemy spawn cap / cell",
+            note: "Maximum extra enemy clones added per cell by Enemy spawn multiplier (prevents slideshows in dense cells).",
+            switches: "",
+            get: |_| false,
+            set: |_, _| {},
+            slider: None,
+        },
+        ChoiceList {
+            names: |_| SPAWN_CAP_CHOICES.iter().map(|(n, _)| (*n).to_string()).collect(),
+            chosen: |_| {
+                let cur = fnv_sim::custom_tweaks::enemy_spawn_cap();
+                SPAWN_CAP_CHOICES
+                    .iter()
+                    .find(|(_, v)| *v == cur)
+                    .map(|(n, _)| (*n).to_string())
+                    .unwrap_or_else(|| if cur == 0 { "Unlimited".to_string() } else { cur.to_string() })
+            },
+            pick: |_, name| {
+                let val = SPAWN_CAP_CHOICES
+                    .iter()
+                    .find(|(n, _)| n.eq_ignore_ascii_case(name.trim()))
+                    .map(|(_, v)| *v)
+                    .unwrap_or_else(|| name.trim().parse::<u32>().unwrap_or(20));
+                fnv_sim::custom_tweaks::set_enemy_spawn_cap(val);
+                true
+            },
+            save: |_| {
+                let cur = fnv_sim::custom_tweaks::enemy_spawn_cap();
+                if cur == 0 { "Unlimited".to_string() } else { cur.to_string() }
+            },
+            load: |_, name| {
+                let val = SPAWN_CAP_CHOICES
+                    .iter()
+                    .find(|(n, _)| n.eq_ignore_ascii_case(name.trim()))
+                    .map(|(_, v)| *v)
+                    .unwrap_or_else(|| name.trim().parse::<u32>().unwrap_or(20));
+                fnv_sim::custom_tweaks::set_enemy_spawn_cap(val);
+                true
+            },
+            ask_keep: false,
+        },
+    );
+
     const STAT_CHOICES: &[(&str, f32)] = &[
         ("0.5x", 0.5),
         ("1x", 1.0),

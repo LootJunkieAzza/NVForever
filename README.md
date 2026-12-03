@@ -152,7 +152,8 @@ Custom Linux mod-manager integration, world/combat tweaks, and the **Sofia AI Su
 - **All world loot respawns** (`all-loot-respawns`): Respawns all non-merchant containers and picked-up loose world items when a cell resets.
 - **Shop restock hours** (`shop-restock-hours`): Configurable merchant stock & caps reset interval (`Default` Wed/Sun midnight, or `1h`–`72h`).
 - **Store caps multiplier** (`shop-caps-mult`): `1x`, `2x`, `3x`, `5x`, `10x` multiplier on merchant caps (`Caps001`) whenever shop stock restocks.
-- **Enemy spawn multiplier** (`enemy-spawn-mult`): `1x`–`5x` multiplier for enabled, unscripted, hostile generic respawning enemies (resolved after Encounter Zone levels are locked so leveled lists match your level).
+- **Enemy spawn multiplier** (`enemy-spawn-mult`): `1x`–`5x` multiplier for enabled, hostile generic respawning enemies (resolved after Encounter Zone levels are locked, with save/reload dedup, 20-unit interior-safe spacing, and dead-clone cleanup on cell reset).
+- **Enemy spawn cap / cell** (`enemy-spawn-cap`): `10`, `20`, `35`, `50`, or `Unlimited` max extra enemy clones added per cell.
 - **Enemy HP multiplier** (`enemy-hp-mult`): `0.5x`–`5x` scaling on non-player actor max health.
 - **Enemy damage multiplier** (`enemy-damage-mult`): `0.5x`–`5x` scaling on damage dealt to the player (stacks with any difficulty preset).
 - **Headshot damage multiplier** (`headshot-damage-mult`): `0.5x`–`5x` scaling on headshot damage dealt to non-player actors.

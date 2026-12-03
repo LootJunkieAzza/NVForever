@@ -14,6 +14,7 @@ static SHOP_CAPS_MULT: AtomicU32 = AtomicU32::new(1); // 1x..=10x merchant caps 
 static ALL_CELLS_RESET: AtomicBool = AtomicBool::new(false);
 static ALL_LOOT_RESPAWNS: AtomicBool = AtomicBool::new(false);
 static ENEMY_SPAWN_MULT: AtomicU32 = AtomicU32::new(1);
+static ENEMY_SPAWN_CAP: AtomicU32 = AtomicU32::new(20); // 0 = Unlimited, else max extra clones/cell
 static ENEMY_HP_MULT: AtomicU32 = AtomicU32::new(0x3f80_0000); // 1.0f32
 static ENEMY_DAMAGE_MULT: AtomicU32 = AtomicU32::new(0x3f80_0000); // 1.0f32
 static HEADSHOT_DAMAGE_MULT: AtomicU32 = AtomicU32::new(0x3f80_0000); // 1.0f32
@@ -116,6 +117,14 @@ pub fn enemy_spawn_mult() -> u32 {
 
 pub fn set_enemy_spawn_mult(mult: u32) {
     ENEMY_SPAWN_MULT.store(mult.clamp(1, 10), Ordering::Relaxed);
+}
+
+pub fn enemy_spawn_cap() -> u32 {
+    ENEMY_SPAWN_CAP.load(Ordering::Relaxed)
+}
+
+pub fn set_enemy_spawn_cap(cap: u32) {
+    ENEMY_SPAWN_CAP.store(cap, Ordering::Relaxed);
 }
 
 pub fn enemy_hp_mult() -> f64 {

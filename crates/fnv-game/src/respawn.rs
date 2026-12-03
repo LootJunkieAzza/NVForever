@@ -136,6 +136,16 @@ impl Game<'_> {
             return Some(reset);
         };
         fnv_sim::custom_tweaks::clear_cell_multiplied(cell.0);
+        // Purge dead runtime clones (`0xFF...`) when a cell resets so bodies don't pile up
+        // forever or bloat the save file.
+        let mut old_clones = Vec::new();
+        self.world.changed_in_cell(cell, &mut old_clones);
+        for id in old_clones {
+            if id.0 >= 0xFF00_0000 && self.is_dead(id) {
+                let _ = self.world.set_deleted(id, true);
+                self.extra.remove(&id);
+            }
+        }
         let placed = self.world.placed;
         let dead: Vec<FormId> = placed
             .by_cell
@@ -205,10 +215,10 @@ impl Game<'_> {
             .collect();
         let extra_copies = mult - 1;
         let mut spawned = 0u32;
-        const MAX_EXTRA_PER_CELL: u32 = 20;
+        let max_extra = fnv_sim::custom_tweaks::enemy_spawn_cap();
         for (base, pos, rot) in candidates {
             for i in 0..extra_copies {
-                if spawned >= MAX_EXTRA_PER_CELL {
+                if max_extra > 0 && spawned >= max_extra {
                     break;
                 }
                 let angle = (i as f32) * std::f32::consts::TAU / (extra_copies as f32);
