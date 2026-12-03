@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 static CELL_RESPAWN_HOURS: AtomicU32 = AtomicU32::new(0); // f32 bits; 0.0 = default
+static SHOP_RESTOCK_HOURS: AtomicU32 = AtomicU32::new(0); // f32 bits; 0.0 = default (Wed/Sun midnight)
 static ENEMY_SPAWN_MULT: AtomicU32 = AtomicU32::new(1);
 static ENEMY_HP_MULT: AtomicU32 = AtomicU32::new(0x3f80_0000); // 1.0f32
 static ENEMY_DAMAGE_MULT: AtomicU32 = AtomicU32::new(0x3f80_0000); // 1.0f32
@@ -23,6 +24,16 @@ pub fn cell_respawn_hours() -> Option<f32> {
 pub fn set_cell_respawn_hours(hours: Option<f32>) {
     let v = hours.filter(|&h| h > 0.0).unwrap_or(0.0);
     CELL_RESPAWN_HOURS.store(v.to_bits(), Ordering::Relaxed);
+}
+
+pub fn shop_restock_hours() -> Option<f32> {
+    let v = f32::from_bits(SHOP_RESTOCK_HOURS.load(Ordering::Relaxed));
+    (v > 0.0).then_some(v)
+}
+
+pub fn set_shop_restock_hours(hours: Option<f32>) {
+    let v = hours.filter(|&h| h > 0.0).unwrap_or(0.0);
+    SHOP_RESTOCK_HOURS.store(v.to_bits(), Ordering::Relaxed);
 }
 
 pub fn enemy_spawn_mult() -> u32 {

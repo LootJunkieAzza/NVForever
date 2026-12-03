@@ -127,6 +127,58 @@ fn register_custom_gameplay_tweaks(app: &mut App) {
         },
     );
 
+    add_choice_list(
+        app,
+        Setting {
+            key: "shop-restock-hours",
+            group: GROUP_WORLD,
+            label: "Shop restock hours",
+            note: "In-game hours between merchant stock and caps resets. Default uses the vanilla Wed/Sun midnight schedule.",
+            switches: "",
+            get: |_| false,
+            set: |_, _| {},
+            slider: None,
+        },
+        ChoiceList {
+            names: |_| RESPAWN_CHOICES.iter().map(|(n, _)| (*n).to_string()).collect(),
+            chosen: |_| {
+                let cur = fnv_sim::custom_tweaks::shop_restock_hours();
+                RESPAWN_CHOICES
+                    .iter()
+                    .find(|(_, v)| *v == cur)
+                    .map(|(n, _)| (*n).to_string())
+                    .unwrap_or_else(|| "Default".to_string())
+            },
+            pick: |_, name| {
+                let val = RESPAWN_CHOICES
+                    .iter()
+                    .find(|(n, _)| n.eq_ignore_ascii_case(name.trim()))
+                    .map(|(_, v)| *v)
+                    .unwrap_or_else(|| name.trim().trim_end_matches('h').parse::<f32>().ok().filter(|&h| h > 0.0));
+                fnv_sim::custom_tweaks::set_shop_restock_hours(val);
+                true
+            },
+            save: |_| {
+                let cur = fnv_sim::custom_tweaks::shop_restock_hours();
+                RESPAWN_CHOICES
+                    .iter()
+                    .find(|(_, v)| *v == cur)
+                    .map(|(n, _)| (*n).to_string())
+                    .unwrap_or_else(|| "Default".to_string())
+            },
+            load: |_, name| {
+                let val = RESPAWN_CHOICES
+                    .iter()
+                    .find(|(n, _)| n.eq_ignore_ascii_case(name.trim()))
+                    .map(|(_, v)| *v)
+                    .unwrap_or_else(|| name.trim().trim_end_matches('h').parse::<f32>().ok().filter(|&h| h > 0.0));
+                fnv_sim::custom_tweaks::set_shop_restock_hours(val);
+                true
+            },
+            ask_keep: false,
+        },
+    );
+
     const SPAWN_CHOICES: &[(&str, u32)] = &[("1x", 1), ("2x", 2), ("3x", 3), ("4x", 4), ("5x", 5)];
     add_choice_list(
         app,

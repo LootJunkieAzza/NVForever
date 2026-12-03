@@ -1428,9 +1428,20 @@ impl<'a> World<'a> {
     /// day is the one GameDaysPassed starts — the authored clock's GameDaysPassed (5.0)
     /// and GameHour (12) disagree by half a day, while saves keep them together]
     fn restock_merchants(&mut self, from: f64, to: f64) -> Result<(), SimError> {
-        let (first, last) = (from.floor() as i64 + 1, to.floor() as i64);
-        let Some(day) = (first..=last).rev().take(7).find(|&d| is_merchant_restock_day(d)) else {
-            return Ok(());
+        let restock_stamp: f32 = if let Some(hours) = crate::custom_tweaks::shop_restock_hours() {
+            let interval_days = (hours as f64) / 24.0;
+            let prev_bucket = (from / interval_days).floor() as i64;
+            let curr_bucket = (to / interval_days).floor() as i64;
+            if curr_bucket <= prev_bucket {
+                return Ok(());
+            }
+            (curr_bucket as f64 * interval_days) as f32
+        } else {
+            let (first, last) = (from.floor() as i64 + 1, to.floor() as i64);
+            let Some(day) = (first..=last).rev().take(7).find(|&d| is_merchant_restock_day(d)) else {
+                return Ok(());
+            };
+            day as f32
         };
         let due: Vec<(FormId, FormId)> = self
             .sorted_refs
@@ -1444,7 +1455,7 @@ impl<'a> World<'a> {
             let inv = self.roll_inventory(base, self.item_level(id))?;
             let s = self.get(id)?;
             s.inventory = with_live(s.inventory.as_ref(), inv);
-            s.last_restock = Some(day as f32);
+            s.last_restock = Some(restock_stamp);
         }
         Ok(())
     }
