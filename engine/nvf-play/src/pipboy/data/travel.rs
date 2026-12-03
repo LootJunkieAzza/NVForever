@@ -8,7 +8,9 @@
 //!   and clicks (`super::take_input`); Yes is a [`FastTravelGo`].
 //! - [`go`] puts the Pip-Boy away and keeps the trip; once the game runs again
 //!   ([`depart`]) the trip goes out as a door's does (`crate::loading::TravelRequest`),
-//!   the clock moves on by the travel time ([`travel_hours`]) and the player's teammates
+//!   the clock moves on by the travel time ([`travel_hours`], the straight distance to the spot;
+//!   a trip into an interior or another worldspace has no distance and moves it by none [design])
+//!   and the player's teammates
 //!   come along (`fnv_game::Game::bring_teammates`).
 
 use super::{read, DataState};
@@ -431,6 +433,7 @@ pub fn go(
             info!("fast travel: {} is busy now: no trip", x.name);
             return;
         }
+        // Into an interior or another worldspace there is no distance to walk: the clock does not move [design].
         let from = if same_world { phys.player.as_ref().map(|c| c.feet) } else { None };
         let distance = from.map_or(0.0, |f| (feet[0] - f[0]).hypot(feet[1] - f[1]));
         let scale = sim.world.time_scale().unwrap_or(OWN_TIME_SCALE);
