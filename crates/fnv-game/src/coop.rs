@@ -1144,11 +1144,14 @@ fn story_speakers(data: &GameData) -> std::collections::HashMap<FormId, Vec<Form
     out
 }
 
-/// Whether a `RemoveAllTypedItems` type code is a weapon check's typed hand-over, the only kind
-/// the guests answer with the host: a positive form-type code. -1 (everything: Dead Money's
-/// whole-gear strip) and 0 are not.
+/// The form-type code of a weapon (the casinos' and the Fort's weapon checks).
+pub const WEAPON_TYPE: i32 = 40;
+
+/// Whether a `RemoveAllTypedItems` type code is a weapon check's hand-over, the only kind
+/// the guests answer with the host: weapons. Not -1 (everything: Dead Money's whole-gear
+/// strip), 0, nor another type (a mod's ammo or aid sorter).
 pub fn is_typed_weapon_check(code: i32) -> bool {
-    code > 0
+    code == WEAPON_TYPE
 }
 
 /// A co-op guest at the host's checkpoint (observed: buckallobill, in game, FNV 1.4.0.525; `Game::coop_checked`):
@@ -1201,8 +1204,15 @@ impl Game<'_> {
     /// Give this player back everything every checkpoint holds of its (it left co-op, or the
     /// link is gone: nobody else will); how many.
     pub fn coop_check_out_all(&mut self) -> i32 {
-        let all: Vec<FormId> = self.coop_checked.keys().copied().collect();
-        all.into_iter().map(|c| self.coop_check_out(c)).sum()
+        self.coop_weapon_holds().into_iter().map(|c| self.coop_check_out(c)).sum()
+    }
+
+    /// The checkpoints that hold this player's weapons: not Dead Money's whole-gear strip
+    /// containers ([`strip_containers_of`]), whose story gives its own back.
+    pub fn coop_weapon_holds(&mut self) -> Vec<FormId> {
+        let data = self.data;
+        let strip = self.strip_containers.get_or_insert_with(|| strip_containers_of(data));
+        self.coop_checked.keys().copied().filter(|c| !strip.contains(c)).collect()
     }
 
     /// Give this player back what checkpoint `container` holds of its; how many. The
@@ -1388,7 +1398,8 @@ impl Game<'_> {
 mod tests {
     #[test]
     fn only_a_typed_hand_over_is_a_weapon_check_not_the_whole_gear_strip() {
-        assert!(super::is_typed_weapon_check(40) && super::is_typed_weapon_check(47));
+        assert!(super::is_typed_weapon_check(40));
+        assert!(!super::is_typed_weapon_check(47), "a mod's ammo sorter is no weapon check");
         assert!(!super::is_typed_weapon_check(-1), "Dead Money's RemoveAllItems");
         assert!(!super::is_typed_weapon_check(0));
     }

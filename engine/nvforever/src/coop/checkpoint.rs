@@ -73,7 +73,7 @@ impl Parties {
     /// The host's player was checked at `place` (`now`): a party of the guests in `place`.
     /// The effect to send each member.
     pub fn check(&mut self, now: f32, place: Place, container: u32, code: i32, except: u32, guests: &[(u8, Place)]) -> Vec<(u8, Effect)> {
-        if code <= 0 {
+        if !fnv_game::coop::is_typed_weapon_check(code) {
             return Vec::new();
         }
         let members: BTreeSet<u8> = guests.iter().filter(|(_, p)| *p == place).map(|(id, _)| *id).collect();
@@ -151,18 +151,21 @@ pub(super) fn settle(held: &mut BTreeMap<u32, Held>, indoors: bool) -> Vec<u32> 
 }
 
 /// Bring the held containers in line with what the game (and its save) holds: a container
-/// held but not known (a loaded save, a reset) is fresh again; one no longer held is forgotten.
+/// held but not known (a loaded save, a reset) counts as handed over indoors: no host give-back
+/// will come after a reload, so the next time this game is outdoors (at once, when it loaded
+/// outdoors) it comes back; one no longer held is forgotten.
 pub(super) fn adopt(held: &mut BTreeMap<u32, Held>, checked: &[u32]) {
     held.retain(|c, _| checked.contains(c));
     for &c in checked {
-        held.entry(c).or_insert(Held::Fresh);
+        held.entry(c).or_insert(Held::Indoors);
     }
 }
 
 /// Whether a guest entering a place with a weapon check hands over its own: only while the
-/// host's player is not in that place (`cell`); with the host there, its check decides.
+/// host's player is known to be elsewhere (not in that place, `cell`; not unknown, just
+/// joined); with the host there, its check decides.
 pub(super) fn entry_check_applies(host: Option<Place>, cell: u32) -> bool {
-    host != Some(Place::Interior(cell))
+    host.is_some_and(|h| h != Place::Interior(cell))
 }
 
 /// Whether the host's hand-over for a container the game holds from its own entry
@@ -186,7 +189,8 @@ pub(super) fn guest_checkout(mut coop: ResMut<Coop>, loc: Option<Res<Location>>,
         coop.repl.host_held.clear();
         return;
     }
-    let checked: Vec<u32> = rt.game.coop_checked.keys().map(|c| c.0).collect();
+    // Only weapon holds: Dead Money's strip containers give their own back (their story's).
+    let checked: Vec<u32> = rt.game.coop_weapon_holds().into_iter().map(|c| c.0).collect();
     if checked.is_empty() && coop.repl.held_typed.is_empty() {
         return;
     }
@@ -317,6 +321,7 @@ mod tests {
     fn a_party_whose_members_are_gone_goes_after_its_greeting() {
         let mut p = Parties::default();
         p.check(100.0, CASINO, BOX, 40, 0, &[(1, CASINO), (3, CASINO)]);
+        assert!(p.check(100.0, CASINO, BOX + 1, 47, 0, &[(1, CASINO)]).is_empty(), "ammo is no weapon check");
         p.prune(105.0, &[1]);
         assert_eq!(p.0[0].members.iter().copied().collect::<Vec<_>>(), vec![1]);
         p.prune(106.0, &[]);
@@ -351,7 +356,9 @@ mod tests {
     fn held_weapons_are_held_again_after_a_load_and_forgotten_once_returned() {
         let mut held = BTreeMap::new();
         adopt(&mut held, &[BOX]);
-        assert_eq!(held[&BOX], Held::Fresh);
+        assert_eq!(held[&BOX], Held::Indoors);
+        assert_eq!(settle(&mut held, false), vec![BOX], "loaded outdoors: back at once, no host give-back will come");
+        adopt(&mut held, &[BOX]);
         adopt(&mut held, &[]);
         assert!(held.is_empty());
     }
@@ -360,7 +367,7 @@ mod tests {
     fn the_guest_is_not_disarmed_for_entering_with_the_host_there() {
         let cell = 0x0012_7931;
         assert!(entry_check_applies(Some(STREET), cell));
-        assert!(entry_check_applies(None, cell));
+        assert!(!entry_check_applies(None, cell), "just joined: the host's place is not known yet");
         assert!(!entry_check_applies(Some(CASINO), cell));
     }
 
