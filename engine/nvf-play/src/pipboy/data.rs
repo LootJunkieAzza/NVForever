@@ -3699,6 +3699,12 @@ const HEAD_KIND: u8 = 0;
 /// One co-op player's head for the World Map: the player, the worldspace and spot, the line under its name.
 type MateSpot = (crate::coop_mates::Mate, (u32, [f32; 3]), Option<String>);
 
+/// The line under a head's name for a player in an interior: "In <full name>", none for a cell
+/// with no full name (its editor ID would be shown otherwise).
+fn inside_line(full_name: Option<&str>) -> Option<String> {
+    full_name.map(str::trim).filter(|n| !n.is_empty()).map(|n| format!("In {n}"))
+}
+
 fn mate_spots(st: &mut DataState, game: &Game) -> Vec<MateSpot> {
     let mut out = Vec::new();
     for mate in game.mates.iter().flat_map(|m| m.mates.iter()).filter(|m| !m.lost && !m.loading) {
@@ -3714,8 +3720,8 @@ fn mate_spots(st: &mut DataState, game: &Game) -> Vec<MateSpot> {
                     Some((world, pos))
                 });
                 if let Some(spot) = door {
-                    let name = rt.game.data.full_names.get(&FormId(cell)).cloned().unwrap_or_else(|| rt.game.data.name(FormId(cell)));
-                    out.push((mate.clone(), spot, Some(format!("In {name}"))));
+                    // A cell with no full name has only an editor ID, which is not shown [design].
+                    out.push((mate.clone(), spot, inside_line(rt.game.data.full_names.get(&FormId(cell)).map(String::as_str))));
                 }
             }
         }
@@ -4650,6 +4656,13 @@ pub fn report_local_map_progress_fixture(step: usize) -> DataState {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_head_in_an_interior_says_where_only_with_the_cells_full_name() {
+        assert_eq!(super::inside_line(Some("Prospector Saloon")).as_deref(), Some("In Prospector Saloon"));
+        assert_eq!(super::inside_line(None), None, "an editor ID is not shown");
+        assert_eq!(super::inside_line(Some("  ")), None);
+    }
+
     use super::*;
 
     #[test]
