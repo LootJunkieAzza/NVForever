@@ -170,7 +170,7 @@ pub const SECTIONS: &[Section] = &[
     section("Gameplay", Some("Dialogue"), &["dialogue-zoom", "dialogue-look", "dialogue-recentre", "menu-pause", "dialogue-goodbye-hint", "lip-sync"]),
     section("Gameplay", Some("Saving"), &["autosave-travel", "autosave-fast-travel", "autosave-wait", "autosave-sleep", "autosave-scripts"]),
     section("Gameplay", Some("Combat"), &["localized-dt-dr", "cell-respawn-hours", "all-cells-reset", "all-loot-respawns", "shop-restock-hours", "enemy-spawn-mult", "enemy-hp-mult", "enemy-damage-mult", "headshot-damage-mult"]),
-    section("Gameplay", Some("Sofia AI Suite"), &["sofia-ai-lod", "sofia-ai-budget", "sofia-sight-budget", "sofia-cover-reload", "sofia-suppression", "sofia-sniper-scatter", "sofia-occluded-flank", "sofia-playstyle-adapt", "sofia-human-aim", "sofia-battle-echo", "sofia-smart-launchers", "sofia-flush-grenades", "sofia-cover-prefire", "sofia-smart-retreat"]),
+    section("Gameplay", Some("Sofia AI Suite"), &["sofia-ai-lod", "sofia-ai-budget", "sofia-sight-budget", "sofia-cover-reload", "sofia-suppression", "sofia-sniper-scatter", "sofia-occluded-flank", "sofia-playstyle-adapt", "sofia-human-aim", "sofia-battle-echo", "sofia-smart-launchers", "sofia-flush-grenades", "sofia-cover-prefire", "sofia-smart-retreat", "sofia-door-hold"]),
     section("Gameplay", Some("Menus"), &["quantity-select-short-keys"]),
     section("Gameplay", Some("Bug Reports"), &["send-reports", "reports-delete"]),
     // Co-op: its switch, its networking (docs/design/coop-networking.md §10), then what only

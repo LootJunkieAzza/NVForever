@@ -2542,6 +2542,55 @@ pub(crate) fn fight(
                         want_post = current;
                     }
                 }
+                // Sofia AI Suite (`sofia-door-hold`): before a lone human gunman walks through
+                // a narrow doorway/chokepoint into a hidden threat, hold back briefly so a
+                // nearby comrade (within 650 units) can stack up instead of trickling in 1-by-1.
+                if fnv_sim::custom_tweaks::sofia_door_hold() && person {
+                    if sees_now {
+                        fnv_sim::custom_tweaks::sofia_clear_door_hold(id);
+                    } else if want_post.is_none() && away > 200.0 && away < 1200.0 {
+                        let mut buddy_close = false;
+                        let mut backup_nearby = false;
+                        for (&other_id, &(ofeet, ..)) in &places {
+                            if other_id != id
+                                && other_id != target.0
+                                && g.comrades(me, FormId(other_id))
+                                && !g.awareness.tactics.flights.contains_key(&FormId(other_id))
+                            {
+                                let d = (ofeet[0] - feet[0]).hypot(ofeet[1] - feet[1]);
+                                if d < 180.0 {
+                                    buddy_close = true;
+                                    break;
+                                } else if d < 650.0 {
+                                    backup_nearby = true;
+                                }
+                            }
+                        }
+                        if buddy_close {
+                            fnv_sim::custom_tweaks::sofia_clear_door_hold(id);
+                        } else if backup_nearby {
+                            let dx = tfeet[0] - feet[0];
+                            let dy = tfeet[1] - feet[1];
+                            let dlen = dx.hypot(dy).max(1.0);
+                            let fx = dx / dlen;
+                            let fy = dy / dlen;
+                            let rx = -fy;
+                            let ry = fx;
+                            let probe_z = feet[2] + 48.0;
+                            let origin = [feet[0], feet[1], probe_z];
+                            let left = [feet[0] - rx * 95.0, feet[1] - ry * 95.0, probe_z];
+                            let right = [feet[0] + rx * 95.0, feet[1] + ry * 95.0, probe_z];
+                            let narrow = !crate::detection::clear_sight(phys.as_deref_mut(), origin, left)
+                                && !crate::detection::clear_sight(phys.as_deref_mut(), origin, right);
+                            if narrow {
+                                let step_back = [feet[0] - fx * 85.0, feet[1] - fy * 85.0, feet[2]];
+                                if let Some(hold_at) = fnv_sim::custom_tweaks::sofia_door_hold_pos(id, step_back, clock) {
+                                    want_post = Some(Post { at: hold_at, kind: PostKind::Cover, run: false });
+                                }
+                            }
+                        }
+                    }
+                }
                 t.last_post = want_post.map(|p| p.kind);
                 match want_post {
                     Some(p) => {

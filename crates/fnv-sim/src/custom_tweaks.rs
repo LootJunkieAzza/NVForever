@@ -34,6 +34,7 @@ static SOFIA_SMART_LAUNCHERS: AtomicBool = AtomicBool::new(true);
 static SOFIA_FLUSH_GRENADES: AtomicBool = AtomicBool::new(true);
 static SOFIA_COVER_PREFIRE: AtomicBool = AtomicBool::new(true);
 static SOFIA_SMART_RETREAT: AtomicBool = AtomicBool::new(true);
+static SOFIA_DOOR_HOLD: AtomicBool = AtomicBool::new(true);
 static SOFIA_PLAYER_LIGHT: AtomicU32 = AtomicU32::new(0x42c8_0000); // 100.0f32
 static SOFIA_PIP_LIGHT_ON: AtomicBool = AtomicBool::new(false);
 static MULTIPLIED_CELLS: OnceLock<Mutex<HashSet<u32>>> = OnceLock::new();
@@ -47,6 +48,7 @@ static SOFIA_CAMP_WATCH: OnceLock<Mutex<([f32; 3], f32)>> = OnceLock::new();
 static SOFIA_FLUSH_CD: OnceLock<Mutex<(f32, HashMap<u32, f32>)>> = OnceLock::new();
 static SOFIA_LAST_SEEN: OnceLock<Mutex<HashMap<u32, (u32, [f32; 3], f32)>>> = OnceLock::new();
 static SOFIA_FLEE_IMMUNE: OnceLock<Mutex<HashMap<u32, f32>>> = OnceLock::new();
+static SOFIA_DOOR_HOLDS: OnceLock<Mutex<HashMap<u32, ([f32; 3], f32)>>> = OnceLock::new();
 
 #[derive(Debug, Clone, Copy)]
 pub struct SofiaSniperAlert {
@@ -638,4 +640,55 @@ pub fn sofia_is_flee_immune(actor_id: u32, clock: f32) -> bool {
         .and_then(|m| m.lock().ok())
         .and_then(|g| g.get(&actor_id).copied())
         .is_some_and(|until| clock < until)
+}
+
+/// Sofia AI Suite — Doorway Funnel Discipline (Hold for Backup) toggle.
+pub fn sofia_door_hold() -> bool {
+    SOFIA_DOOR_HOLD.load(Ordering::Relaxed)
+}
+
+pub fn set_sofia_door_hold(on: bool) {
+    SOFIA_DOOR_HOLD.store(on, Ordering::Relaxed);
+}
+
+/// Start or continue a doorway backup-hold for `actor_id` (up to 3.5s, with a 6s cooldown
+/// before holding again). Returns the hold position while active, or `None` once expired.
+pub fn sofia_door_hold_pos(actor_id: u32, hold_pos: [f32; 3], clock: f32) -> Option<[f32; 3]> {
+    if !sofia_door_hold() {
+        return None;
+    }
+    let m = SOFIA_DOOR_HOLDS.get_or_init(|| Mutex::new(HashMap::new()));
+    let Ok(mut g) = m.lock() else {
+        return None;
+    };
+    if g.len() > 512 {
+        g.retain(|_, &mut (_, since)| clock - since < 12.0);
+    }
+    match g.get(&actor_id).copied() {
+        Some((pos, since)) => {
+            let elapsed = clock - since;
+            if elapsed < 3.5 {
+                Some(pos)
+            } else if elapsed < 9.5 {
+                // Cooldown before holding another doorway.
+                None
+            } else {
+                g.insert(actor_id, (hold_pos, clock));
+                Some(hold_pos)
+            }
+        }
+        None => {
+            g.insert(actor_id, (hold_pos, clock));
+            Some(hold_pos)
+        }
+    }
+}
+
+/// Clear an active doorway hold when a teammate has stacked up or the target is visible.
+pub fn sofia_clear_door_hold(actor_id: u32) {
+    if let Some(m) = SOFIA_DOOR_HOLDS.get() {
+        if let Ok(mut g) = m.lock() {
+            g.remove(&actor_id);
+        }
+    }
 }

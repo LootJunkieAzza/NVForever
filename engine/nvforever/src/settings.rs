@@ -648,6 +648,20 @@ fn register_custom_gameplay_tweaks(app: &mut App) {
             slider: None,
         },
     );
+
+    add_setting(
+        app,
+        Setting {
+            key: "sofia-door-hold",
+            group: GROUP_WORLD,
+            label: "Sofia AI: Doorway hold for backup",
+            note: "On: lone gunmen approaching a narrow doorway/chokepoint hold back briefly for nearby teammates (within 600 units) to stack up instead of trickling in one-by-one.",
+            switches: "",
+            get: |_| fnv_sim::custom_tweaks::sofia_door_hold(),
+            set: |_, on| fnv_sim::custom_tweaks::set_sofia_door_hold(on),
+            slider: None,
+        },
+    );
 }
 
 /// List the renderer's switches: those whose module is part of this run.
