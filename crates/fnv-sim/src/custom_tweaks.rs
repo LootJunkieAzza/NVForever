@@ -27,8 +27,9 @@ static SOFIA_SUPPRESSION: AtomicBool = AtomicBool::new(true);
 static SOFIA_SNIPER_SCATTER: AtomicBool = AtomicBool::new(true);
 static SOFIA_OCCLUDED_FLANK: AtomicBool = AtomicBool::new(true);
 static SOFIA_PLAYSTYLE_ADAPT: AtomicBool = AtomicBool::new(true);
-// Sofia AI Suite — Wave 2: Humanized Marksmanship (Aim Settle, Lateral Sprint Evasion, Darkness vs Pip-Boy Light)
+// Sofia AI Suite — Wave 2: Humanized Marksmanship & Gunfire Echo Reinforcements
 static SOFIA_HUMAN_AIM: AtomicBool = AtomicBool::new(true);
+static SOFIA_BATTLE_ECHO: AtomicBool = AtomicBool::new(true);
 static SOFIA_PLAYER_LIGHT: AtomicU32 = AtomicU32::new(0x42c8_0000); // 100.0f32
 static SOFIA_PIP_LIGHT_ON: AtomicBool = AtomicBool::new(false);
 static MULTIPLIED_CELLS: OnceLock<Mutex<HashSet<u32>>> = OnceLock::new();
@@ -500,4 +501,13 @@ pub fn sofia_human_aim_bloom(
     }
 
     bloom
+}
+
+/// Sofia AI Suite — Gunfire Echo & Battle-Sound Reinforcements toggle.
+pub fn sofia_battle_echo() -> bool {
+    SOFIA_BATTLE_ECHO.load(Ordering::Relaxed)
+}
+
+pub fn set_sofia_battle_echo(on: bool) {
+    SOFIA_BATTLE_ECHO.store(on, Ordering::Relaxed);
 }

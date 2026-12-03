@@ -664,6 +664,128 @@ impl Game<'_> {
         alarmed
     }
 
+    /// Sofia AI Suite (`sofia-battle-echo`): unsilenced gunfire (`loud > 0.0`) carries across
+    /// vaults and camps so idle allies down the hall hear friendly gunfire ("battle" sound)
+    /// and hostile guards hear loud player gunshots, coming to investigate — while silenced /
+    /// suppressed weapons (`loud <= 0.0`) emit zero battle echo!
+    pub fn raise_battle_echo(
+        &mut self,
+        near: &BTreeMap<FormId, [f32; 3]>,
+        shots: &std::collections::HashMap<u32, f64>,
+    ) -> usize {
+        if !fnv_sim::custom_tweaks::sofia_battle_echo() || shots.is_empty() {
+            return 0;
+        }
+        let hearers = self.alarm_hearers(near);
+        let t = self.awareness.timers.unwrap_or_default();
+        let now = self.time;
+        let mut echoed = 0;
+
+        for (&shooter_u32, &loud) in shots {
+            // Silenced / suppressed weapons produce `loud <= 0.0` and stay completely quiet!
+            if loud <= 0.0 {
+                continue;
+            }
+            let shooter = FormId(shooter_u32);
+            let Some(&from) = near.get(&shooter) else { continue };
+
+            if shooter == FormId::PLAYER_REF {
+                // Loud player gunshot: idle hostiles within echo range hear the shot and investigate.
+                let echo_radius = if loud > 50.0 { 3200.0 } else { 2200.0 };
+                for (&receiver, &where_) in &hearers {
+                    if receiver == FormId::PLAYER_REF
+                        || (where_[0] - from[0]).hypot(where_[1] - from[1]) > echo_radius
+                    {
+                        continue;
+                    }
+                    if self.is_dead(receiver)
+                        || !self.present(receiver)
+                        || self.awareness.state(receiver) != State::Normal
+                        || self.combat_disabled(receiver)
+                        || self.asleep(receiver)
+                    {
+                        continue;
+                    }
+                    if !self.package_allows(receiver, crate::package::fallout::OBSERVE_COMBAT) {
+                        continue;
+                    }
+                    if !self.would_attack(receiver, FormId::PLAYER_REF) {
+                        continue;
+                    }
+                    self.awareness
+                        .actors
+                        .entry(receiver)
+                        .or_default()
+                        .alarm(FormId::PLAYER_REF, from, 0.0, Cause::Ally, now, &t);
+                    echoed += 1;
+                }
+            } else {
+                // Friendly NPC gunfire ("battle" sound): idle allies within echo range come reinforce!
+                if self.awareness.state(shooter) != State::Combat {
+                    continue;
+                }
+                let Some(about) = self
+                    .awareness
+                    .get(shooter)
+                    .and_then(|a| a.targets.keys().next().copied())
+                else {
+                    continue;
+                };
+                if self.allies_stay_out(shooter, about)
+                    || self.special_combat_faction(shooter, about).is_some()
+                {
+                    continue;
+                }
+                let echo_radius = if loud > 50.0 { 3600.0 } else { 2600.0 };
+                let at = near.get(&about).copied().unwrap_or(from);
+                for (&receiver, &where_) in &hearers {
+                    if receiver == shooter
+                        || receiver == about
+                        || receiver == FormId::PLAYER_REF
+                        || (where_[0] - from[0]).hypot(where_[1] - from[1]) > echo_radius
+                    {
+                        continue;
+                    }
+                    if self.is_dead(receiver)
+                        || !self.present(receiver)
+                        || self.awareness.state(receiver) != State::Normal
+                        || self.combat_disabled(receiver)
+                        || self.asleep(receiver)
+                    {
+                        continue;
+                    }
+                    if !self.package_allows(receiver, crate::package::fallout::OBSERVE_COMBAT) {
+                        continue;
+                    }
+                    let relation = self.reaction_to(receiver, shooter);
+                    let assistance =
+                        actor_value(self, receiver, crate::actor_values::ASSISTANCE).unwrap_or(0.0) as i64;
+                    let kin = self.kin(receiver, shooter);
+                    let keeps_out = assistance == 0
+                        && actor_value(self, receiver, crate::actor_values::AGGRESSION).unwrap_or(0.0) as i64 == 0;
+                    if (!kin || keeps_out) && !crate::provocation::helps(assistance, relation) {
+                        continue;
+                    }
+                    if self.comrades(receiver, about) || self.stays_out(receiver, shooter) {
+                        continue;
+                    }
+                    if !self.would_attack(receiver, about) {
+                        self.provocations
+                            .grudges
+                            .insert((receiver, about), Grudge { why: Why::Assist { victim: shooter }, since: now });
+                    }
+                    self.awareness
+                        .actors
+                        .entry(receiver)
+                        .or_default()
+                        .alarm(about, at, 0.0, Cause::Ally, now, &t);
+                    echoed += 1;
+                }
+            }
+        }
+        echoed
+    }
+
     /// `actor` was hit by `by`, another actor (not the player), and lives (module notes):
     /// it may turn on `by`. Returns whether it now holds a grudge. Called by
     /// [`Game::attacked_by`] for hits by actors other than the player.

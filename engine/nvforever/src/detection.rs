@@ -1341,6 +1341,7 @@ fn measure(
         // (`fnv_game::combat_group`); only those measured here: drawn (the loaded area).
         let near: std::collections::BTreeMap<FormId, [f32; 3]> = people.iter().map(|p| (FormId(p.id), p.feet)).collect();
         g.raise_alarms(&near);
+        g.raise_battle_echo(&near, &shots);
         g.end_detection_round();
         let held = std::mem::take(&mut g.awareness.held_back);
         for (topic, who, by) in &held {

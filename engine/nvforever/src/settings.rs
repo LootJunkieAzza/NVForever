@@ -578,6 +578,20 @@ fn register_custom_gameplay_tweaks(app: &mut App) {
             slider: None,
         },
     );
+
+    add_setting(
+        app,
+        Setting {
+            key: "sofia-battle-echo",
+            group: GROUP_WORLD,
+            label: "Sofia AI: Gunfire echo & reinforcements",
+            note: "On: unsilenced gunfire echoes down vaults/camps so nearby idle allies come investigate the battle, while silenced/suppressed shots stay completely quiet.",
+            switches: "",
+            get: |_| fnv_sim::custom_tweaks::sofia_battle_echo(),
+            set: |_, on| fnv_sim::custom_tweaks::set_sofia_battle_echo(on),
+            slider: None,
+        },
+    );
 }
 
 /// List the renderer's switches: those whose module is part of this run.
