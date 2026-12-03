@@ -77,7 +77,7 @@ pub const DECAL_LAYER: usize = 12;
 /// (`iMaxDecalsPerFrame` = 10), countdown once a decal begins fading (`fDecalLifetime` = 10 s),
 /// and fade-out duration ([design] 1 s).
 pub const MAX_DECALS: usize = 100;
-/// Choices offered by the Graphics › Detail and Distance `decal-limit` row ([design, #3776]:
+/// Choices offered by the Graphics › Advanced `decal-limit` row ([design, #3776]:
 /// <= 7 choices so it stays a dropdown list under settings-page.md §0 rule 5).
 pub const DECAL_LIMIT_CHOICES: [usize; 4] = [100, 200, 300, 500];
 /// Minimum burst headroom above [`DecalConfig::world_limit`] for decals currently counting
@@ -136,7 +136,7 @@ fn take_decal_limit(w: &mut World, text: &str) -> bool {
     true
 }
 
-/// Registers the `decal-limit` row (Graphics › Detail and Distance; `nvf-settings-layout`
+/// Registers the `decal-limit` row (Graphics › Advanced; `nvf-settings-layout`
 /// places it) [design, #3776].
 pub fn add_row(app: &mut App, group: &'static str) {
     app.init_resource::<DecalConfig>();
