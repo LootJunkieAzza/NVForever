@@ -91,6 +91,12 @@ pub struct TextureCache {
     /// Counts changes to `map`, so a copy of it for worker threads is made again only
     /// when it changed ([`Self::snapshot`]).
     generation: u64,
+    /// Original normal handles seen in successful, fully prepared mesh materials. IDs
+    /// only, so the detector doesn't keep the images alive.
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    mesh_normals: std::collections::HashSet<AssetId<Image>>,
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    mesh_normals_changed: bool,
     pub failures: Vec<String>,
 }
 
@@ -132,6 +138,12 @@ pub struct WorkerTextures {
     /// Authored material sets' scalar files and warnings (`crate::authored::find`), shared
     /// by the main thread and the workers.
     pub(crate) authored: crate::authored::Memo,
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub fn terrain_bc1_prototype() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("NVF_TERRAIN_BC1_PROTOTYPE").is_some_and(|v| v == "1"))
 }
 
 struct WorkerTexture {
@@ -742,10 +754,18 @@ impl TextureCache {
         // still sampled by a material. Keep that handle discoverable only while
         // an external owner holds it; canonical copies retain their usual grace.
         let canonical: std::collections::HashSet<_> = ids.values().copied().collect();
-        self.workers.entries.lock().expect("worker textures").retain(|_, w| {
+        let mut workers = self.workers.entries.lock().expect("worker textures");
+        workers.retain(|_, w| {
             w.stored_at.is_none_or(|t| now - t < WORKER_KEEP_SECS)
                 || (!canonical.contains(&w.handle.id()) && held_beyond(&w.handle, 1))
         });
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        if !self.mesh_normals.is_empty() {
+            let mut known = canonical;
+            known.extend(workers.values().map(|w| w.handle.id()));
+            self.mesh_normals.retain(|id| known.contains(id));
+        }
+        drop(workers);
         let drop = idle.sweep_timed(now, entries, keep.secs, keep.max, |k| ids.get(k).and_then(|&id| hints.since(id)));
         for ((p, usage, clamp), _) in &drop {
             (if *clamp { &mut self.clamped } else { &mut self.map }).remove(&(p.clone(), *usage));
@@ -785,6 +805,12 @@ impl TextureCache {
         self.map
             .iter()
             .filter_map(|(k, h)| {
+                // Worker models can only read the original; an in-flight snapshot must
+                // not pin a terrain-only copy after the last terrain material rebinds.
+                #[cfg(any(target_os = "macos", target_os = "ios"))]
+                if k.1 == TextureUsage::TerrainNormalBc1 {
+                    return None;
+                }
                 let (h, lacks_alpha) = h.as_ref()?;
                 Some((k.clone(), (h.clone(), images.get(h)?.texture_descriptor.format, *lacks_alpha)))
             })
@@ -861,7 +887,59 @@ impl TextureCache {
         self.load(raw_path, TextureUsage::Normal, false, data, images, formats)
     }
 
-    /// Only used by the opt-in offscreen Metal experiment, not the shared normal loader.
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    pub(crate) fn record_mesh_normals(&mut self, normals: impl Iterator<Item = AssetId<Image>>) {
+        let before = self.mesh_normals.len();
+        self.mesh_normals.extend(normals);
+        self.mesh_normals_changed |= self.mesh_normals.len() != before;
+    }
+
+    /// Resolve an original that a prepared mesh actually uses, including a worker handle
+    /// that lost the canonical-key race. A miss must not load the original.
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    fn ready_mesh_normal(&self, path: String, images: &Assets<Image>) -> Option<Handle<Image>> {
+        if self.mesh_normals.is_empty() {
+            return None;
+        }
+        let key = (path, TextureUsage::Normal);
+        let confirmed = |h: &Handle<Image>| self.mesh_normals.contains(&h.id()) && images.contains(h);
+        self.map.get(&key).and_then(Option::as_ref)
+            .map(|(h, _)| h).filter(|h| confirmed(h)).cloned()
+            .or_else(|| {
+                let workers = self.workers.entries.lock().expect("worker textures");
+                workers.get(&key).map(|w| &w.handle).filter(|h| confirmed(h)).cloned()
+            })
+    }
+
+    /// Existing terrain variants whose mesh originals have arrived since the last check.
+    /// The caller checks GPU readiness before replacing any live material's binding.
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    pub fn terrain_normal_replacements(&mut self, images: &Assets<Image>) -> Vec<(AssetId<Image>, Handle<Image>)> {
+        if !std::mem::take(&mut self.mesh_normals_changed) {
+            return Vec::new();
+        }
+        self.map.iter().filter_map(|((path, usage), variant)| {
+            if *usage != TextureUsage::TerrainNormalBc1 {
+                return None;
+            }
+            let old = variant.as_ref()?.0.id();
+            Some((old, self.ready_mesh_normal(path.clone(), images)?))
+        }).collect()
+    }
+
+    /// The cache no longer needs these variants once terrain has rebound. Other readers
+    /// (for example an extracted material) keep their own handles until done.
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    pub fn retire_terrain_normals(&mut self, rebound: &HashMap<AssetId<Image>, Handle<Image>>) {
+        self.map.retain(|(_, usage), v| {
+            *usage != TextureUsage::TerrainNormalBc1
+                || !v.as_ref().is_some_and(|(h, _)| rebound.contains_key(&h.id()))
+        });
+    }
+
+    /// Terrain can reuse a prepared mesh's original normal, including a worker handle
+    /// that lost the canonical-key race. Otherwise keep the BC1 path without loading an
+    /// original just to check for sharing.
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     pub fn terrain_normal_bc1(
         &mut self,
@@ -870,7 +948,13 @@ impl TextureCache {
         images: &mut Assets<Image>,
         formats: Option<&CompressedImageFormatSupport>,
     ) -> Option<Handle<Image>> {
-        self.load(raw_path, TextureUsage::TerrainNormalBc1, false, data, images, formats).map(|(image, _)| image)
+        let (raw, cube) = split_cube(raw_path);
+        let path = cube_key(resolved_path(raw, |p| data.vfs.exists(p)), cube);
+        if let Some(original) = self.ready_mesh_normal(path.clone(), images) {
+            bevy::log::debug!("terrain BC1 prototype: shared mesh normal {path} ({:?})", original.id());
+            return Some(original);
+        }
+        self.load_key(path, TextureUsage::TerrainNormalBc1, false, data, images, formats).map(|(image, _)| image)
     }
 
     /// Load (once) the file at exactly `path` in role `usage`: normalised only, never turned
@@ -2293,6 +2377,39 @@ pub(crate) mod bc5_tests {
         let shared = images.get(&shared).unwrap();
         assert_eq!(terrain.texture_descriptor.format, TextureFormat::Rgba8Unorm);
         assert_eq!(terrain.data, shared.data);
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[test]
+    fn terrain_reuses_the_confirmed_mesh_handle_not_the_first_cached_copy() {
+        let owned = OwnedData::new();
+        let mut cache = TextureCache::default();
+        let mut images = Assets::<Image>::default();
+        let (canonical, _) = cache.normal("old.dds", &owned.data, &mut images, None).unwrap();
+        let fallback = cache.terrain_normal_bc1("old.dds", &owned.data, &mut images, None).unwrap();
+        assert_eq!(images.get(&fallback).unwrap().texture_descriptor.format, TextureFormat::Bc1RgbaUnorm);
+        let snapshot = cache.snapshot(&images);
+        assert!(snapshot.values().any(|(h, _, _)| h == &canonical));
+        assert!(!snapshot.values().any(|(h, _, _)| h == &fallback), "worker snapshots must not keep terrain copies alive");
+        assert!(cache.terrain_normal_replacements(&images).is_empty(), "a cached normal alone isn't proof of mesh use");
+        // A worker with an older snapshot can decode a second handle for this key.
+        let (mesh, _, _) = worker_texture("old.dds", TextureUsage::Normal, &owned.data,
+            &TextureSnapshot::new(), &cache.workers, &images.get_handle_provider(), true).unwrap();
+        assert_ne!(mesh, canonical);
+        assert_eq!(cache.take_workers(&mut images, 1.0), 1);
+        cache.record_mesh_normals(std::iter::once(mesh.id()));
+        let ready: HashMap<_, _> = cache.terrain_normal_replacements(&images).into_iter().collect();
+        assert_eq!(ready, HashMap::from([(fallback.id(), mesh.clone())]));
+        let count = images.len();
+        assert_eq!(cache.terrain_normal_bc1("Textures/OLD.DDS", &owned.data, &mut images, None), Some(mesh.clone()));
+        assert_eq!(images.len(), count, "terrain must not allocate a BC1 copy");
+        cache.retire_terrain_normals(&ready);
+        assert_eq!(cache.normal("old.dds", &owned.data, &mut images, None).unwrap().0, canonical);
+        assert_eq!(cache.terrain_normal_bc1("old.dds", &owned.data, &mut images, None), Some(mesh));
+        assert!(images.contains(&fallback), "retirement must not remove an image another reader still holds");
+
+        cache.mesh_normals.clear();
+        assert_ne!(cache.terrain_normal_bc1("old.dds", &owned.data, &mut images, None), Some(fallback));
     }
 
     /// The authored `_n` role (#2981): unsigned BC5 on the block grid goes up natively,
