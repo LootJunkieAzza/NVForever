@@ -1683,6 +1683,7 @@ pub(crate) fn fight(
     let grenades = c.live_grenades();
     let clock = time.elapsed_secs();
     let player_feet = player.as_deref().map(|p| p.feet);
+    let sofia_player_vel = player_feet.map_or([0.0, 0.0], |pf| fnv_sim::custom_tweaks::sofia_update_player_motion(pf, clock));
     let mut sofia_heavy_used: usize = 0;
     let space = location.as_deref().map(|l| l.interior.map_or(Space::World(l.world), Space::Interior));
     let nav = nav.as_deref().map(|n| &n.graph);
@@ -1738,6 +1739,8 @@ pub(crate) fn fight(
                         hold_for_use(x);
                         g.awareness.crouching.remove(&me);
                         still.push(id);
+            let npc_speed = loco.map_or(0.0, |l| l.velocity[0].hypot(l.velocity[1]));
+            fnv_sim::custom_tweaks::sofia_note_npc_speed(id, npc_speed, clock);
                     }
                     continue;
                 }
@@ -1770,6 +1773,8 @@ pub(crate) fn fight(
                         g.awareness.aiming.remove(&me);
                         g.awareness.crouching.remove(&me);
                         still.push(id);
+            let npc_speed = loco.map_or(0.0, |l| l.velocity[0].hypot(l.velocity[1]));
+            fnv_sim::custom_tweaks::sofia_note_npc_speed(id, npc_speed, clock);
                     }
                 }
                 continue;
@@ -1778,6 +1783,8 @@ pub(crate) fn fight(
                 x.target_absent_since = None;
             }
             still.push(id);
+            let npc_speed = loco.map_or(0.0, |l| l.velocity[0].hypot(l.velocity[1]));
+            fnv_sim::custom_tweaks::sofia_note_npc_speed(id, npc_speed, clock);
             // How fast it runs (`pace`).
             // Not for a creature's body weapon: it carries nothing in its hands (§19).
             let two = crate::attack_anims::drawn(hold) && weapons.get(&id).and_then(|w| c.forms.weapons.get(w)).is_some_and(|ws| ws.two_handed() && !ws.embedded);
@@ -3124,7 +3131,16 @@ pub(crate) fn fight(
                                 let actor_spread = shot_spread(&c.rules, &c.tuning, ws, &st, g.gun_wobble_off(me));
                                 g.other.jg9.spreads.insert(me, actor_spread);
                                 let supp_bloom = (fnv_sim::custom_tweaks::sofia_suppression_of(id) / 100.0) * 4.0;
-                                let cone = spread::cone_deg(actor_spread, 0.0, ws, &[]) + settling(fighter.firing_for) + supp_bloom;
+                                let human_bloom = fnv_sim::custom_tweaks::sofia_human_aim_bloom(
+                                    id,
+                                    npc_speed,
+                                    feet,
+                                    target == FormId::PLAYER_REF,
+                                    tfeet,
+                                    sofia_player_vel,
+                                    clock,
+                                );
+                                let cone = (spread::cone_deg(actor_spread, 0.0, ws, &[]) + settling(fighter.firing_for) + supp_bloom + human_bloom).max(0.05);
                                 fire.write(ActorFire { shooter: me, weapon: *w, origin, aim, cone, muzzle, harmless: false, sure: None });
                                 anims.write(PlayAttack { actor: id, weapon: Some(*w), melee: false, sights: fighter.sights, kind: Move::Attack, power: None, swing: None });
                                 f.stats.shots += 1;

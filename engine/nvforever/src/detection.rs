@@ -1036,6 +1036,7 @@ fn measure(
     if let Some(&l) = light.first() {
         let (lo, hi) = state.stats.player_light.unwrap_or((l, l));
         state.stats.player_light = Some((lo.min(l), hi.max(l)));
+        fnv_sim::custom_tweaks::set_sofia_player_light(l as f32, pip_on);
     }
     if pip_on {
         state.stats.pip_light_on += 1;

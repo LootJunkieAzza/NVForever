@@ -564,6 +564,20 @@ fn register_custom_gameplay_tweaks(app: &mut App) {
             slider: None,
         },
     );
+
+    add_setting(
+        app,
+        Setting {
+            key: "sofia-human-aim",
+            group: GROUP_WORLD,
+            label: "Sofia AI: Humanized marksmanship",
+            note: "On: NPCs need 0.6s to settle aim after sprinting, lose tracking accuracy when you sprint laterally, and shoot worse in the dark unless your Pip-Boy light is on.",
+            switches: "",
+            get: |_| fnv_sim::custom_tweaks::sofia_human_aim(),
+            set: |_, on| fnv_sim::custom_tweaks::set_sofia_human_aim(on),
+            slider: None,
+        },
+    );
 }
 
 /// List the renderer's switches: those whose module is part of this run.

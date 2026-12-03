@@ -27,11 +27,17 @@ static SOFIA_SUPPRESSION: AtomicBool = AtomicBool::new(true);
 static SOFIA_SNIPER_SCATTER: AtomicBool = AtomicBool::new(true);
 static SOFIA_OCCLUDED_FLANK: AtomicBool = AtomicBool::new(true);
 static SOFIA_PLAYSTYLE_ADAPT: AtomicBool = AtomicBool::new(true);
+// Sofia AI Suite — Wave 2: Humanized Marksmanship (Aim Settle, Lateral Sprint Evasion, Darkness vs Pip-Boy Light)
+static SOFIA_HUMAN_AIM: AtomicBool = AtomicBool::new(true);
+static SOFIA_PLAYER_LIGHT: AtomicU32 = AtomicU32::new(0x42c8_0000); // 100.0f32
+static SOFIA_PIP_LIGHT_ON: AtomicBool = AtomicBool::new(false);
 static MULTIPLIED_CELLS: OnceLock<Mutex<HashSet<u32>>> = OnceLock::new();
 static SOFIA_NEXT_TACTIC: OnceLock<Mutex<HashMap<u32, f32>>> = OnceLock::new();
 static SOFIA_SUPPRESSION_MAP: OnceLock<Mutex<HashMap<u32, f32>>> = OnceLock::new();
 static SOFIA_SNIPER_ALERTS: OnceLock<Mutex<Vec<SofiaSniperAlert>>> = OnceLock::new();
 static SOFIA_PLAYSTYLE: OnceLock<Mutex<SofiaPlaystyle>> = OnceLock::new();
+static SOFIA_NPC_MOVED_AT: OnceLock<Mutex<HashMap<u32, f32>>> = OnceLock::new();
+static SOFIA_PLAYER_MOTION: OnceLock<Mutex<([f32; 3], [f32; 2], f32)>> = OnceLock::new();
 
 #[derive(Debug, Clone, Copy)]
 pub struct SofiaSniperAlert {
@@ -378,4 +384,120 @@ pub fn sofia_playstyle_scores() -> SofiaPlaystyle {
         .and_then(|m| m.lock().ok())
         .map(|g| *g)
         .unwrap_or_default()
+}
+
+/// Sofia AI Suite — Humanized Marksmanship toggle.
+pub fn sofia_human_aim() -> bool {
+    SOFIA_HUMAN_AIM.load(Ordering::Relaxed)
+}
+
+pub fn set_sofia_human_aim(on: bool) {
+    SOFIA_HUMAN_AIM.store(on, Ordering::Relaxed);
+}
+
+/// Published by `detection.rs` each measurement round: player's illumination (0..=100)
+/// and whether their Pip-Boy light / flashlight is switched on.
+pub fn set_sofia_player_light(light: f32, pip_on: bool) {
+    SOFIA_PLAYER_LIGHT.store(light.clamp(0.0, 100.0).to_bits(), Ordering::Relaxed);
+    SOFIA_PIP_LIGHT_ON.store(pip_on, Ordering::Relaxed);
+}
+
+/// Update horizontal player velocity from frame-to-frame feet movement.
+pub fn sofia_update_player_motion(feet: [f32; 3], clock: f32) -> [f32; 2] {
+    let m = SOFIA_PLAYER_MOTION.get_or_init(|| Mutex::new((feet, [0.0, 0.0], clock)));
+    let Ok(mut g) = m.lock() else {
+        return [0.0, 0.0];
+    };
+    let dt = clock - g.2;
+    if dt > 0.001 && dt < 0.5 {
+        let vx = (feet[0] - g.0[0]) / dt;
+        let vy = (feet[1] - g.0[1]) / dt;
+        // Smooth velocity slightly and ignore teleports (> 2000 u/s).
+        if vx.hypot(vy) < 2000.0 {
+            g.1 = [g.1[0] * 0.5 + vx * 0.5, g.1[1] * 0.5 + vy * 0.5];
+        } else {
+            g.1 = [0.0, 0.0];
+        }
+        g.0 = feet;
+        g.2 = clock;
+    } else if dt >= 0.5 {
+        g.0 = feet;
+        g.1 = [0.0, 0.0];
+        g.2 = clock;
+    }
+    g.1
+}
+
+/// Record when `actor_id` was moving (> 40 u/s) so post-sprint aim settle can decay after stopping.
+pub fn sofia_note_npc_speed(actor_id: u32, speed: f32, clock: f32) {
+    if !sofia_human_aim() || speed <= 40.0 {
+        return;
+    }
+    let m = SOFIA_NPC_MOVED_AT.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut g) = m.lock() {
+        if g.len() > 2048 {
+            g.retain(|_, &mut t| clock - t < 5.0);
+        }
+        g.insert(actor_id, clock);
+    }
+}
+
+/// Compute additional NPC spread cone degrees (or beacon reduction) under `sofia-human-aim`:
+/// 1. Post-sprint aim settle (0.6s settle window after NPC stops running: up to +2.4°)
+/// 2. Lateral sprint evasion (perpendicular player velocity relative to line of fire: up to +3.0°)
+/// 3. Darkness vs. Pip-Boy light (up to +3.5° in darkness when light is off; -0.5° beacon when Pip-Boy light is on!)
+pub fn sofia_human_aim_bloom(
+    shooter_id: u32,
+    shooter_speed: f32,
+    shooter_pos: [f32; 3],
+    target_is_player: bool,
+    target_pos: [f32; 3],
+    player_vel: [f32; 2],
+    clock: f32,
+) -> f32 {
+    if !sofia_human_aim() {
+        return 0.0;
+    }
+    let mut bloom = 0.0_f32;
+
+    // 1. Post-sprint aim settle (0.6s after stopping).
+    if shooter_speed <= 40.0 {
+        if let Some(last_moved) = SOFIA_NPC_MOVED_AT
+            .get()
+            .and_then(|m| m.lock().ok())
+            .and_then(|g| g.get(&shooter_id).copied())
+        {
+            let since = (clock - last_moved).max(0.0);
+            if since < 0.6 {
+                bloom += (1.0 - since / 0.6) * 2.4;
+            }
+        }
+    }
+
+    if target_is_player {
+        let dx = target_pos[0] - shooter_pos[0];
+        let dy = target_pos[1] - shooter_pos[1];
+        let dist = dx.hypot(dy).max(1.0);
+        // Unit perpendicular vector in XY plane.
+        let px = -dy / dist;
+        let py = dx / dist;
+        // 2. Lateral sprint evasion: perpendicular speed component (full bonus around ~280 u/s).
+        let lateral_speed = (player_vel[0] * px + player_vel[1] * py).abs();
+        let evade_frac = ((lateral_speed - 60.0).max(0.0) / 240.0).clamp(0.0, 1.0);
+        bloom += evade_frac * 3.0;
+
+        // 3. Darkness vs. Pip-Boy light.
+        let light = f32::from_bits(SOFIA_PLAYER_LIGHT.load(Ordering::Relaxed));
+        let pip_on = SOFIA_PIP_LIGHT_ON.load(Ordering::Relaxed);
+        if pip_on {
+            // Leaving your Pip-Boy light on makes you an easy glowing beacon!
+            bloom -= 0.5;
+        } else if light < 60.0 {
+            let dark_frac = ((60.0 - light) / 60.0).clamp(0.0, 1.0);
+            let range_scale = if dist > 800.0 { 1.35 } else { 1.0 };
+            bloom += dark_frac * 3.2 * range_scale;
+        }
+    }
+
+    bloom
 }
