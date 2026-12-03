@@ -2246,6 +2246,23 @@ pub(crate) fn fight(
                     if t.cover_search_in <= 0.0 {
                         t.cover_search_in = tactics::COVER_RETRY;
                         let taken: Vec<[f32; 3]> = g.awareness.tactics.posts.iter().filter(|(k, _)| **k != me).map(|(_, p)| p.at).chain(t.bad_cover.iter().copied()).collect();
+                        // Sofia AI Suite — Unseen-Sniper Scatter: if an ally nearby was just
+                        // dropped by a sneak/distant shot, avoid the corpse killzone and
+                        // scramble into cover facing the estimated sniper vector.
+                        let sniper_alert = if !sees_now {
+                            fnv_sim::custom_tweaks::sofia_nearby_sniper_alert(feet, dt)
+                        } else {
+                            None
+                        };
+                        if let Some(alert) = sniper_alert {
+                            t.use_cover = true;
+                            if !t.bad_cover.iter().any(|p| (p[0] - alert.corpse[0]).hypot(p[1] - alert.corpse[1]) < 96.0) {
+                                if t.bad_cover.len() >= 16 {
+                                    t.bad_cover.remove(0);
+                                }
+                                t.bad_cover.push(alert.corpse);
+                            }
+                        }
                         let dist_to_player = player_feet.map_or(0.0, |pf| (feet[0] - pf[0]).hypot(feet[1] - pf[1]));
                         if !fnv_sim::custom_tweaks::sofia_allow_heavy_tactic(id, clock, dist_to_player, &mut sofia_heavy_used) {
                             t.cover_search_in = 0.05;
@@ -2256,8 +2273,10 @@ pub(crate) fn fight(
                             let eye = (eyes[2] - feet[2]) / if crouched_now.contains(&id) { stance::CROUCH_EYE } else { 1.0 };
                             // Its peek point, past the edge, within its reach too (§16).
                             let farthest = (want.1 - tactics::PEEK_STEP).max(want.0);
-                            // From the gunmen firing at it, nearest first, then from its target.
-                            let found = tactics::threats(&shooters, tactics::Threat { actor: target.0, chest: tchest }, feet)
+                            // From the gunmen firing at it, nearest first, then from its target
+                            // (or the estimated unseen-sniper lane when scattered).
+                            let primary_threat = sniper_alert.map_or(tchest, |a| a.threat_from);
+                            let found = tactics::threats(&shooters, tactics::Threat { actor: target.0, chest: primary_threat }, feet)
                                 .into_iter()
                                 .find_map(|from| tactics::find_cover(nav, phys.as_deref_mut(), space, feet, from, tchest, eye, radius, farthest, &taken, person));
                             if let Some(cv) = found {
@@ -2325,7 +2344,12 @@ pub(crate) fn fight(
                 {
                     // A launcher keeps clear of its own blast (§16); a short-reach gun ends
                     // its step back short of where it stops closing in (#2351).
-                    let (within, until) = tactics::back_off_band(gun.map_or(0.0, |r| r.clearance()), gun.map(|_| want.0), min_range);
+                    let (mut within, mut until) = tactics::back_off_band(gun.map_or(0.0, |r| r.clearance()), gun.map(|_| want.0), min_range);
+                    let playstyle = fnv_sim::custom_tweaks::sofia_playstyle_scores();
+                    if playstyle.rusher > 0.35 {
+                        within *= 1.45;
+                        until *= 1.45;
+                    }
                     let current = g.awareness.tactics.posts.get(&me).copied().filter(|p| p.kind == PostKind::BackOff);
                     let near = away < if current.is_some() { until } else { within };
                     // A creature with a melee arm strikes instead, unless its style is
@@ -2412,7 +2436,19 @@ pub(crate) fn fight(
                         let n = mates.iter().filter_map(|m| places.get(m)).count().max(1) as f32;
                         let centre = mates.iter().filter_map(|m| places.get(m)).fold([0.0f32; 3], |a, p| [a[0] + p.0[0] / n, a[1] + p.0[1] / n, a[2] + p.0[2] / n]);
                         let radius = away.min(want.0);
-                        let at = tactics::flank_point(tfeet, centre, radius, tactics::flank_turn(index));
+                        let playstyle = fnv_sim::custom_tweaks::sofia_playstyle_scores();
+                        let spread_mult = if playstyle.sniper > 0.35 || playstyle.explosive > 0.35 { 1.35 } else { 1.0 };
+                        let base_turn = tactics::flank_turn(index) * spread_mult;
+                        let at = if fnv_sim::custom_tweaks::sofia_occluded_flank() {
+                            let candidates = [base_turn, -base_turn, base_turn + 35.0, base_turn - 35.0];
+                            candidates
+                                .into_iter()
+                                .map(|deg| tactics::flank_point(tfeet, centre, radius, deg))
+                                .find(|p| !crate::detection::clear_sight(phys.as_deref_mut(), teyes, [p[0], p[1], p[2] + 60.0]))
+                                .unwrap_or_else(|| tactics::flank_point(tfeet, centre, radius, base_turn))
+                        } else {
+                            tactics::flank_point(tfeet, centre, radius, base_turn)
+                        };
                         if (at[0] - feet[0]).hypot(at[1] - feet[1]) >= tactics::FLANK_MIN_MOVE {
                             if current.is_none_or(|c| (c.at[0] - at[0]).hypot(c.at[1] - at[1]) >= tactics::FLANK_MIN_MOVE) {
                                 battle.flanks += 1;

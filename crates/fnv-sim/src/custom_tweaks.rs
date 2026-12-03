@@ -23,9 +23,30 @@ static SOFIA_SIGHT_BUDGET: AtomicU32 = AtomicU32::new(512); // 256 / 512 / 1024
 // Sofia AI Suite — Phase 2: Firefight Realism (Tactical Cover Reload & Bullet Suppression)
 static SOFIA_COVER_RELOAD: AtomicBool = AtomicBool::new(true);
 static SOFIA_SUPPRESSION: AtomicBool = AtomicBool::new(true);
+// Sofia AI Suite — Phases 3-5: Unseen-Sniper Scatter, Sight-Occluded Flanking, Playstyle Adaptation
+static SOFIA_SNIPER_SCATTER: AtomicBool = AtomicBool::new(true);
+static SOFIA_OCCLUDED_FLANK: AtomicBool = AtomicBool::new(true);
+static SOFIA_PLAYSTYLE_ADAPT: AtomicBool = AtomicBool::new(true);
 static MULTIPLIED_CELLS: OnceLock<Mutex<HashSet<u32>>> = OnceLock::new();
 static SOFIA_NEXT_TACTIC: OnceLock<Mutex<HashMap<u32, f32>>> = OnceLock::new();
 static SOFIA_SUPPRESSION_MAP: OnceLock<Mutex<HashMap<u32, f32>>> = OnceLock::new();
+static SOFIA_SNIPER_ALERTS: OnceLock<Mutex<Vec<SofiaSniperAlert>>> = OnceLock::new();
+static SOFIA_PLAYSTYLE: OnceLock<Mutex<SofiaPlaystyle>> = OnceLock::new();
+
+#[derive(Debug, Clone, Copy)]
+pub struct SofiaSniperAlert {
+    pub corpse: [f32; 3],
+    pub threat_from: [f32; 3],
+    pub expires_at: f32,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SofiaPlaystyle {
+    pub sniper: f32,
+    pub stealth: f32,
+    pub rusher: f32,
+    pub explosive: f32,
+}
 
 pub fn cell_respawn_hours() -> Option<f32> {
     let v = f32::from_bits(CELL_RESPAWN_HOURS.load(Ordering::Relaxed));
@@ -238,4 +259,123 @@ pub fn sofia_suppression_of(actor_id: u32) -> f32 {
         .and_then(|m| m.lock().ok())
         .and_then(|g| g.get(&actor_id).copied())
         .unwrap_or(0.0)
+}
+
+/// Sofia AI Suite — Unseen-Sniper Scatter toggle.
+pub fn sofia_sniper_scatter() -> bool {
+    SOFIA_SNIPER_SCATTER.load(Ordering::Relaxed)
+}
+
+pub fn set_sofia_sniper_scatter(on: bool) {
+    SOFIA_SNIPER_SCATTER.store(on, Ordering::Relaxed);
+}
+
+/// Sofia AI Suite — Sight-Occluded Flanking toggle.
+pub fn sofia_occluded_flank() -> bool {
+    SOFIA_OCCLUDED_FLANK.load(Ordering::Relaxed)
+}
+
+pub fn set_sofia_occluded_flank(on: bool) {
+    SOFIA_OCCLUDED_FLANK.store(on, Ordering::Relaxed);
+}
+
+/// Sofia AI Suite — Playstyle Adaptation Dossier toggle.
+pub fn sofia_playstyle_adapt() -> bool {
+    SOFIA_PLAYSTYLE_ADAPT.load(Ordering::Relaxed)
+}
+
+pub fn set_sofia_playstyle_adapt(on: bool) {
+    SOFIA_PLAYSTYLE_ADAPT.store(on, Ordering::Relaxed);
+}
+
+/// Record an unseen/distant sniper kill so nearby comrades scatter to cover facing the
+/// estimated threat vector (±20° angular uncertainty) and avoid the corpse killzone.
+pub fn sofia_record_sniper_kill(corpse: [f32; 3], shooter: [f32; 3], seed: u32) {
+    if !sofia_sniper_scatter() {
+        return;
+    }
+    let dx = shooter[0] - corpse[0];
+    let dy = shooter[1] - corpse[1];
+    let dist = dx.hypot(dy).max(1.0);
+    // Deterministic ±20° angular uncertainty from seed.
+    let frac = ((seed.wrapping_mul(2654435761) >> 16) as f32 / 65535.0) * 2.0 - 1.0;
+    let jitter = frac * 20.0_f32.to_radians();
+    let base_ang = dy.atan2(dx) + jitter;
+    let est_dist = dist.clamp(600.0, 2400.0);
+    let threat_from = [
+        corpse[0] + base_ang.cos() * est_dist,
+        corpse[1] + base_ang.sin() * est_dist,
+        shooter[2],
+    ];
+    let list = SOFIA_SNIPER_ALERTS.get_or_init(|| Mutex::new(Vec::new()));
+    if let Ok(mut guard) = list.lock() {
+        if guard.len() >= 32 {
+            guard.remove(0);
+        }
+        guard.push(SofiaSniperAlert { corpse, threat_from, expires_at: 18.0 });
+    }
+}
+
+/// Tick active sniper alerts by `dt` seconds and return the nearest active alert within
+/// 1200 units of `pos`.
+pub fn sofia_nearby_sniper_alert(pos: [f32; 3], dt: f32) -> Option<SofiaSniperAlert> {
+    if !sofia_sniper_scatter() {
+        return None;
+    }
+    let list = SOFIA_SNIPER_ALERTS.get()?;
+    let mut guard = list.lock().ok()?;
+    for a in guard.iter_mut() {
+        a.expires_at -= dt;
+    }
+    guard.retain(|a| a.expires_at > 0.0);
+    guard
+        .iter()
+        .copied()
+        .filter(|a| (a.corpse[0] - pos[0]).hypot(a.corpse[1] - pos[1]) < 1200.0)
+        .min_by(|a, b| {
+            let da = (a.corpse[0] - pos[0]).hypot(a.corpse[1] - pos[1]);
+            let db = (b.corpse[0] - pos[0]).hypot(b.corpse[1] - pos[1]);
+            da.total_cmp(&db)
+        })
+}
+
+/// Update the rolling player playstyle dossier from a player combat hit.
+pub fn sofia_record_playstyle_hit(dist: f32, sneak: bool, explosion: bool) {
+    if !sofia_playstyle_adapt() {
+        return;
+    }
+    let m = SOFIA_PLAYSTYLE.get_or_init(|| Mutex::new(SofiaPlaystyle::default()));
+    if let Ok(mut p) = m.lock() {
+        // Gentle decay on each new evidence sample so recent tactics dominate.
+        p.sniper *= 0.94;
+        p.stealth *= 0.94;
+        p.rusher *= 0.94;
+        p.explosive *= 0.94;
+        if sneak {
+            p.stealth = (p.stealth + 0.30).min(1.0);
+            p.rusher *= 0.80;
+        }
+        if dist > 1100.0 {
+            p.sniper = (p.sniper + 0.28).min(1.0);
+            p.rusher *= 0.82;
+        } else if dist < 350.0 {
+            p.rusher = (p.rusher + 0.28).min(1.0);
+            p.sniper *= 0.82;
+        }
+        if explosion {
+            p.explosive = (p.explosive + 0.35).min(1.0);
+        }
+    }
+}
+
+/// Read the current rolling player playstyle dossier scores (0.0..=1.0).
+pub fn sofia_playstyle_scores() -> SofiaPlaystyle {
+    if !sofia_playstyle_adapt() {
+        return SofiaPlaystyle::default();
+    }
+    SOFIA_PLAYSTYLE
+        .get()
+        .and_then(|m| m.lock().ok())
+        .map(|g| *g)
+        .unwrap_or_default()
 }

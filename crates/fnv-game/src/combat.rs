@@ -717,6 +717,18 @@ impl Game<'_> {
         }
         if target != FormId::PLAYER_REF && damage > 0.0 {
             fnv_sim::custom_tweaks::sofia_add_suppression(target.0, 35.0);
+            if info.attacker == Some(FormId::PLAYER_REF) {
+                let ppos = self.world.get(FormId::PLAYER_REF).ok().map(|s| s.pos);
+                let tpos = self.world.get(target).ok().map(|s| s.pos);
+                if let (Some(ppos), Some(tpos)) = (ppos, tpos) {
+                    let dist = (ppos[0] - tpos[0]).hypot(ppos[1] - tpos[1]);
+                    fnv_sim::custom_tweaks::sofia_record_playstyle_hit(dist, info.sneak_attack, info.explosion);
+                    let before_hp = actor::actor_value(self, target, HEALTH).unwrap_or(100.0);
+                    if before_hp - damage <= 0.0 && (info.sneak_attack || dist > 900.0) {
+                        fnv_sim::custom_tweaks::sofia_record_sniper_kill(tpos, ppos, target.0);
+                    }
+                }
+            }
         }
         let max_health = actor::actor_value_base(self, target, HEALTH);
         if self.is_dead(target) || self.is_immune(target) {

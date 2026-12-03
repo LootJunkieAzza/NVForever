@@ -521,6 +521,49 @@ fn register_custom_gameplay_tweaks(app: &mut App) {
             slider: None,
         },
     );
+
+    // Sofia AI Suite — Phases 3-5: Unseen-Sniper Scatter, Sight-Occluded Flanking, Playstyle Adaptation
+    add_setting(
+        app,
+        Setting {
+            key: "sofia-sniper-scatter",
+            group: GROUP_WORLD,
+            label: "Sofia AI: Unseen-sniper scatter",
+            note: "On: when an ally is dropped by a sneak or distant shot, nearby comrades avoid the corpse killzone and scramble into cover facing the estimated shot lane.",
+            switches: "",
+            get: |_| fnv_sim::custom_tweaks::sofia_sniper_scatter(),
+            set: |_, on| fnv_sim::custom_tweaks::set_sofia_sniper_scatter(on),
+            slider: None,
+        },
+    );
+
+    add_setting(
+        app,
+        Setting {
+            key: "sofia-occluded-flank",
+            group: GROUP_WORLD,
+            label: "Sofia AI: Sight-occluded flanking",
+            note: "On: flankers prefer flank spots and bowed approaches hidden from the player's line of sight.",
+            switches: "",
+            get: |_| fnv_sim::custom_tweaks::sofia_occluded_flank(),
+            set: |_, on| fnv_sim::custom_tweaks::set_sofia_occluded_flank(on),
+            slider: None,
+        },
+    );
+
+    add_setting(
+        app,
+        Setting {
+            key: "sofia-playstyle-adapt",
+            group: GROUP_WORLD,
+            label: "Sofia AI: Adapt to player playstyle",
+            note: "On: tracks whether you fight as a sniper, stealth, rusher, or explosives player — enemies spread wider vs snipers/explosives and kite backward vs rushers.",
+            switches: "",
+            get: |_| fnv_sim::custom_tweaks::sofia_playstyle_adapt(),
+            set: |_, on| fnv_sim::custom_tweaks::set_sofia_playstyle_adapt(on),
+            slider: None,
+        },
+    );
 }
 
 /// List the renderer's switches: those whose module is part of this run.
