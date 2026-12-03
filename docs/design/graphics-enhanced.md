@@ -1311,8 +1311,8 @@ Where a placed road, rock or cliff meets the landscape, the mesh's lower edge ta
 landscape's own colour and shading over a short height band, so a broken asphalt shoulder
 reads as ground-lit dirt instead of a hard seam (#2661). Off by default and in `vanilla`,
 left out of `enhanced` (false in both looks, so `quality.rs::enhanced_keys` leaves it out;
-a test says so) until the maintainer decides; the settings row is under Graphics > Detail
-and Distance after the terrain rows, kept in the INI like them, `--graphics-only
+a test says so) until the maintainer decides; the settings row is under Graphics > Advanced
+with the terrain rows (#5521), kept in the INI like them, `--graphics-only
 mesh-terrain-blend` on the command line. Skyrim Community Shaders has a Terrain Blending
 feature; the design is our own. Every band, angle, resolution and selection rule below is
 NVForever's choice [design], not a fact about the original game or another renderer.
@@ -2068,7 +2068,7 @@ it on nor logs it.
 about the original game and never used to explain a difference from it. Off by default and
 in no preset, `--graphics enhanced` (`Graphics::preset(Preset::Enhanced)`) included (a test
 checks it); only the settings page's `enhanced` row went with the menu overhaul. The row
-"Heat haze (experimental)" (Graphics > Lighting and Effects) or `--graphics-only heat-haze`
+"Heat haze (experimental)" (Graphics > Advanced) or `--graphics-only heat-haze`
 turns it on. Code: `heat_haze.rs`, `heat_haze.wesl`.
 
 - **What.** The shimmer over hot ground in the distance: on a hot, clear day the far ground
@@ -2203,7 +2203,7 @@ mist, so it was reframed (on the issue): a **thin dust haze that thickens with d
 toward the ground, far ridges fading in layers, warmer toward the sun**, outdoors only, as
 far as the shown weather's own fog leaves room for it. The `enhanced` row the issue named no
 longer exists (the settings menu overhaul); the haze is a row of its own, "Desert haze
-(experimental)" under Graphics > Lighting and Effects, off by default and in every preset.
+(experimental)" under Graphics > Advanced, off by default and in every preset.
 
 - **Technique.** Exponential height fog: the density falls as e^(-k y) with the height y
   above a base height, integrated in closed form along the view ray from the camera to the
@@ -3245,7 +3245,7 @@ fog.rs `GAME_FOG`, a patch of the vendored bevy_pbr fog uniform.
 [design, #2995] An addition of NVForever's own, an engineering choice for the enhanced look:
 not a fact about the original game, never a parity item, and never to be used to explain a
 difference from the original's frames (`vanilla` stays the parity picture). The row "Night
-sky detail (experimental)" (Graphics > Lighting and Effects, after Aerial perspective) is off by
+sky detail (experimental)" (Graphics > Advanced, after Aerial perspective) is off by
 default and in every preset, `--graphics enhanced` included (`graphics.rs` test). Issue #2995
 predates the settings menu overhaul; the old `enhanced` row no longer exists, so this is a
 row of its own. `--graphics-only night-sky-detail` and a `--graphics-cycle` set turn it on
@@ -3760,7 +3760,7 @@ not a fact about the original game, never a parity item, and never to be used to
 difference from the original's frames. Placed lights exist only with their cell (world.rs,
 lights.rs), so past the loaded 5 x 5 cells no lamp is drawn and a town at night is a dark
 shape until its cells load. With the row "Distant lights (experimental)" (Graphics >
-Detail and Distance, the last row, with the other distance rows; it needs no other row:
+Advanced, with the sky and air rows since #5521; it needs no other row:
 it does not draw on the distant LOD) on, the placed lights of the cells beyond the loaded ones, and the
 statics that are the places' lights, show as small glows. Sprites only: no light entity, no
 shadow, no game state. Code: `distant_lights.rs`, `distant_lights.wesl`,
@@ -4024,7 +4024,7 @@ what the feature mostly shows.
 [design, #2991, #3032] An addition of NVForever's own, an engineering choice for the enhanced look:
 not a fact about the original game (which draws its weather's cloud layers as flat textures on
 the sky dome, sky.rs), never a parity item, and never to be used to explain a difference from
-the original's frames. The row "Volumetric clouds (experimental)" (Graphics > Lighting and Effects:
+the original's frames. The row "Volumetric clouds (experimental)" (Graphics > Advanced:
 Off, Performance, Normal, High) or `--graphics-only volumetric-clouds` (Normal;
 `volumetric-clouds-performance`, `volumetric-clouds-high`) turns it on.
 
@@ -4827,7 +4827,7 @@ original's frames. Off in both presets; with every row below off, the picture is
 display-value lighting of world.md §8 unchanged. Every value in the table below is an
 engineering choice tuned by eye on this machine (`[design]`) unless the row says otherwise.
 
-**Physical PBR lighting** (`physical-pbr`, Graphics > Lighting and Effects; read once at
+**Physical PBR lighting** (`physical-pbr`, Graphics > Advanced; read once at
 the start, so a change applies at the next start; in a build with the developer aids,
 `NVF_PHYSICAL_PBR=1` / `0` overrides the row, settings.rs `physical_pbr_after_ini`).
 The display-value lighting sum (world.md §8) is replaced by linear lighting:
@@ -4983,7 +4983,7 @@ Carried over from #3828's branch and the work after it on mfangless's experiment
 
 [design, #1503] An addition of NVForever's own, as §3.25: not a fact about the original,
 never a parity item. All of it is behind **Subsurface scattering**
-(`subsurface-scattering`, Graphics > Lighting and Effects, after Physical lighting; read
+(`subsurface-scattering`, Graphics > Advanced, after Physical lighting; read
 once at the start; greyed without Physical lighting and off in a run without it; in a build
 with the developer aids `NVF_SSS=1` / `0` overrides the row). Which shapes
 count is read from the data: skin from the skin shader and FaceGen heads, eyes from the
