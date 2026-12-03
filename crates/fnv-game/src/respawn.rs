@@ -153,16 +153,24 @@ impl Game<'_> {
         Some(reset)
     }
 
-    /// Spawn extra copies of enabled, hostile, unscripted respawning enemies in `cell`
-    /// when `enemy-spawn-mult > 1`. Called in `set_loaded` *after* `fix_cell_levels(cell)`
-    /// so leveled lists resolve at the exact Encounter Zone / player level, and disabled
+    /// Spawn extra copies of enabled, hostile respawning enemies in `cell` when
+    /// `enemy-spawn-mult > 1`. Called in `set_loaded` *after* `fix_cell_levels(cell)` so
+    /// leveled lists resolve at the exact Encounter Zone / player level, and disabled
     /// quest-event or friendly actors are never cloned.
     pub(crate) fn multiply_cell_enemies(&mut self, cell: FormId) {
         let mult = fnv_sim::custom_tweaks::enemy_spawn_mult();
         if mult <= 1 || !fnv_sim::custom_tweaks::mark_cell_multiplied(cell.0) {
             return;
         }
+        // Prevent double-multiplying when reloading a save that already has runtime clones
+        // (FormID >= 0xFF00_0000) in this cell.
+        let mut existing = Vec::new();
+        self.world.changed_in_cell(cell, &mut existing);
+        if existing.into_iter().any(|id| id.0 >= 0xFF00_0000 && self.present(id)) {
+            return;
+        }
         self.sync_player_level();
+        self.begin_faction_frame();
         let placed = self.world.placed;
         let candidates: Vec<(FormId, [f32; 3], [f32; 3])> = placed
             .by_cell
@@ -176,14 +184,13 @@ impl Game<'_> {
                 // 2. Must be currently enabled & present (`self.present(r)` blocks Initially
                 //    Disabled quest-stage / event spawns like NCR quest patrols!).
                 // 3. Must be alive and not a placed corpse.
-                // 4. Must be flagged Respawn (generic enemies only) and carry no ref script.
+                // 4. Must be flagged Respawn (generic enemies only; skips unique quest NPCs).
                 // 5. Must actually be hostile to the player right now!
                 if !matches!(&p.sig, b"ACHR" | b"ACRE")
                     || !self.present(r)
                     || self.is_dead(r)
                     || self.starts_dead(r)
                     || !self.respawns(r)
-                    || self.ref_script(r).is_some()
                     || !self.would_attack(r, FormId::PLAYER_REF)
                 {
                     return None;
@@ -197,12 +204,23 @@ impl Game<'_> {
             })
             .collect();
         let extra_copies = mult - 1;
+        let mut spawned = 0u32;
+        const MAX_EXTRA_PER_CELL: u32 = 20;
         for (base, pos, rot) in candidates {
             for i in 0..extra_copies {
+                if spawned >= MAX_EXTRA_PER_CELL {
+                    break;
+                }
                 let angle = (i as f32) * std::f32::consts::TAU / (extra_copies as f32);
-                let offset_pos = [pos[0] + 64.0 * angle.cos(), pos[1] + 64.0 * angle.sin(), pos[2]];
-                let _ = self.create_at(base, Some(cell), offset_pos, rot);
+                // Tight 20-unit offset stays inside interior rooms/corridors without clipping walls.
+                let offset_pos = [pos[0] + 20.0 * angle.cos(), pos[1] + 20.0 * angle.sin(), pos[2]];
+                if self.create_at(base, Some(cell), offset_pos, rot).is_ok() {
+                    spawned += 1;
+                }
             }
+        }
+        if spawned > 0 {
+            tracing::info!("sofia spawn-mult: cell {cell} +{spawned} hostile enemies ({mult}x)");
         }
     }
 
