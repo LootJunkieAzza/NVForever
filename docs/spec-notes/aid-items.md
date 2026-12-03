@@ -45,8 +45,10 @@ ALCH, as xEdit defines it [documented: xEdit ALCH, `schemas/fnv/objects.json`]:
   RadAway 20), and the nine with it clear all have value 0 [observed]]. Those nine are worth
   their effect count: Sunset Sarsaparilla 3, Irradiated Sunset Sarsaparilla 4, Legate's
   healing powder 2, human remains 2, Bitter Drink 1, Bleak Venom 1, Silver Sting 2,
-  Mother Darkness 3, Tremble 5 [observed: `fnvtool esm decode`, #5461]. What the original
-  shows for them is observer check 5461-auto-calculated-aid-value.
+  Mother Darkness 3, Tremble 5 [observed: `fnvtool esm decode`, #5461]. The record's value
+  is kept as it is (`Item::value`, what `fnvtool sim items` and the lab's L4.sim.items
+  read); what an item is worth (`Item::worth`, the menus' VAL and barter) takes the count.
+  What the original shows for them is observer check 5461-auto-calculated-aid-value.
 - Only base effects with "Self" may be used in ingestibles [documented: Ingestible].
 - An ingestible all of whose effects are Detrimental and Hostile is a poison [documented:
   Ingestible]; poisons are not modelled here.

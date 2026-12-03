@@ -74,6 +74,11 @@ pub struct Item {
     /// playtest list 7, item 7].
     #[serde(skip)]
     pub money: Option<i32>,
+    /// An ingestible with Auto-Calculate on: what it is worth, its effect count, in place of
+    /// `value` (the record's Potion Value, 0 on those) [documented: GECK wiki Ingestible;
+    /// #5461]. [`Item::worth`] gives it first.
+    #[serde(skip)]
+    pub auto_worth: Option<i32>,
     pub weight: Option<f32>,
     /// ARMO BMDT biped flags: the body slots the item occupies when worn.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -227,10 +232,10 @@ impl Item {
     /// and non-playable biped items (armour) not in the player's either, while
     /// non-playable weapons and ammo are [documented: GECK wiki "Unplayable Items"]. Other
     /// kinds never carry the flag in the records; set on one, it hides it everywhere.
-    /// What the item is worth in caps: its Value, or a note's or coin's
-    /// [`Item::money`].
+    /// What the item is worth in caps: an auto-calculated ingestible's
+    /// [`Item::auto_worth`], its Value, or a note's or coin's [`Item::money`].
     pub fn worth(&self) -> Option<i32> {
-        self.value.or(self.money)
+        self.auto_worth.or(self.value).or(self.money)
     }
 
     pub fn listed(&self, players: bool) -> bool {
@@ -636,6 +641,7 @@ fn load_one(lo: &LoadOrder, schema: &Schema, id: FormId, pi: usize, r: &Record, 
                         kind,
                         value: None,
                         money: None,
+                        auto_worth: None,
                         weight: None,
                         slots: None,
                         projectile: None,
@@ -814,19 +820,16 @@ fn kind_has_value_weight(kind: ItemKind) -> bool {
 /// price has it set, the nine without it have value 0, #5461].
 const AID_NO_AUTO_CALC: &str = "No Auto-Calc (Unused)";
 
-/// An ingestible's value (docs/spec-notes/aid-items.md §1): its Potion Value, or, when
-/// Auto-Calculate is on (the "No Auto-Calc" flag clear), the number of its effects
+/// What an ingestible with Auto-Calculate on (the "No Auto-Calc" flag clear) is worth: the
+/// number of its effects, in place of its Potion Value (docs/spec-notes/aid-items.md §1)
 /// [documented: GECK wiki Ingestible, "the cost will be equal to the number of effects the
-/// Ingestible has, instead of the Potion Value field"]. Sunset Sarsaparilla is one; what the
-/// original shows for it is observer check 5461-auto-calculated-aid-value.
-fn aid_value(d: &[Decoded]) -> Option<i64> {
+/// Ingestible has, instead of the Potion Value field"]. `None` for one priced by its Potion
+/// Value. Sunset Sarsaparilla is one; what the original shows for it is observer check
+/// 5461-auto-calculated-aid-value.
+fn aid_auto_worth(d: &[Decoded]) -> Option<i32> {
     let enit = first(d, b"ENIT")?;
     let auto = enit.get("flags").is_some_and(|f| !has_flag(f, AID_NO_AUTO_CALC));
-    if auto {
-        Some(d.iter().filter(|x| &x.sig == b"EFID").count() as i64)
-    } else {
-        int(enit, "value")
-    }
+    auto.then(|| d.iter().filter(|x| &x.sig == b"EFID").count() as i32)
 }
 
 fn item(kind: ItemKind, d: &[Decoded]) -> Option<Item> {
@@ -836,7 +839,7 @@ fn item(kind: ItemKind, d: &[Decoded]) -> Option<Item> {
             (data.and_then(|v| int(v, "value")), data.and_then(|v| num(v, "weight")))
         }
         ItemKind::Ammo => (data.and_then(|v| int(v, "value")), first(d, b"DAT2").and_then(|v| num(v, "weight"))),
-        ItemKind::Aid => (aid_value(d), data.and_then(Value::as_f64)),
+        ItemKind::Aid => (first(d, b"ENIT").and_then(|v| int(v, "value")), data.and_then(Value::as_f64)),
         ItemKind::Light => {
             let data = data?;
             if !data.get("flags").is_some_and(|f| has_flag(f, "Can be Carried")) {
@@ -920,6 +923,10 @@ fn item(kind: ItemKind, d: &[Decoded]) -> Option<Item> {
         value: value.map(|v| v as i32),
         money: match kind {
             ItemKind::CaravanMoney => data.and_then(Value::as_i64).map(|v| v as i32),
+            _ => None,
+        },
+        auto_worth: match kind {
+            ItemKind::Aid => aid_auto_worth(d),
             _ => None,
         },
         weight: weight.map(|w| w as f32).filter(|w| w.is_finite()),
@@ -1188,10 +1195,13 @@ mod aid_value_tests {
         // Sunset Sarsaparilla's shape: value 0, "No Auto-Calc" clear, three effects (#5461).
         let effects = || ["0x000F04AB", "0x0000014E", "0x00162BCB"].map(|e| sub(b"EFID", json!(e)));
         let with = |first: Decoded| std::iter::once(first).chain(effects()).collect::<Vec<Decoded>>();
-        assert_eq!(aid_value(&with(enit(0, &[]))), Some(3));
+        let auto = item(ItemKind::Aid, &with(enit(0, &[]))).unwrap();
+        assert_eq!((auto.value, auto.auto_worth, auto.worth()), (Some(0), Some(3), Some(3)), "the record's value is kept as it is");
         // A priced one (a Stimpak's shape): the Potion Value, whatever its effects.
-        assert_eq!(aid_value(&with(enit(75, &[AID_NO_AUTO_CALC, "Medicine"]))), Some(75));
-        // No ENIT: no value, as before.
-        assert_eq!(aid_value(&effects()), None);
+        let priced = item(ItemKind::Aid, &with(enit(75, &[AID_NO_AUTO_CALC, "Medicine"]))).unwrap();
+        assert_eq!((priced.value, priced.auto_worth, priced.worth()), (Some(75), None, Some(75)));
+        // No ENIT: nothing auto-calculated.
+        assert_eq!(aid_auto_worth(&effects()), None);
     }
+
 }
