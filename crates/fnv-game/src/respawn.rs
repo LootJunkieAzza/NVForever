@@ -126,7 +126,6 @@ impl Game<'_> {
         let containers = if by_time || timed.is_none() { containers } else { self.world.reset_containers(cell) };
         let Some(hours_away) = timed else {
             if !expired {
-                self.multiply_cell_enemies(cell);
                 return None;
             }
             // ResetInterior's reset: no actor comes back (module notes). `attach_cell`
@@ -134,7 +133,6 @@ impl Game<'_> {
             let containers = self.world.reset_containers(cell);
             let reset = CellReset { cell, hours_away: away.unwrap_or(0.0), respawned: Vec::new(), containers };
             self.cell_resets.push(reset.clone());
-            self.multiply_cell_enemies(cell);
             return Some(reset);
         };
         fnv_sim::custom_tweaks::clear_cell_multiplied(cell.0);
@@ -152,16 +150,19 @@ impl Game<'_> {
         }
         let reset = CellReset { cell, hours_away, respawned: dead, containers };
         self.cell_resets.push(reset.clone());
-        self.multiply_cell_enemies(cell);
         Some(reset)
     }
 
-    /// Spawn extra copies of living respawning actors in `cell` when `enemy-spawn-mult > 1`.
-    fn multiply_cell_enemies(&mut self, cell: FormId) {
+    /// Spawn extra copies of enabled, hostile, unscripted respawning enemies in `cell`
+    /// when `enemy-spawn-mult > 1`. Called in `set_loaded` *after* `fix_cell_levels(cell)`
+    /// so leveled lists resolve at the exact Encounter Zone / player level, and disabled
+    /// quest-event or friendly actors are never cloned.
+    pub(crate) fn multiply_cell_enemies(&mut self, cell: FormId) {
         let mult = fnv_sim::custom_tweaks::enemy_spawn_mult();
         if mult <= 1 || !fnv_sim::custom_tweaks::mark_cell_multiplied(cell.0) {
             return;
         }
+        self.sync_player_level();
         let placed = self.world.placed;
         let candidates: Vec<(FormId, [f32; 3], [f32; 3])> = placed
             .by_cell
@@ -171,11 +172,28 @@ impl Game<'_> {
             .copied()
             .filter_map(|r| {
                 let p = placed.get(r)?;
-                if !matches!(&p.sig, b"ACHR" | b"ACRE") || self.is_dead(r) || self.starts_dead(r) || !self.respawns(r) {
+                // 1. Must be an actor reference (ACHR / ACRE).
+                // 2. Must be currently enabled & present (`self.present(r)` blocks Initially
+                //    Disabled quest-stage / event spawns like NCR quest patrols!).
+                // 3. Must be alive and not a placed corpse.
+                // 4. Must be flagged Respawn (generic enemies only) and carry no ref script.
+                // 5. Must actually be hostile to the player right now!
+                if !matches!(&p.sig, b"ACHR" | b"ACRE")
+                    || !self.present(r)
+                    || self.is_dead(r)
+                    || self.starts_dead(r)
+                    || !self.respawns(r)
+                    || self.ref_script(r).is_some()
+                    || !self.would_attack(r, FormId::PLAYER_REF)
+                {
                     return None;
                 }
-                let base = base_of(self, r)?;
-                Some((base, p.pos, p.rot))
+                let raw_base = base_of(self, r)?;
+                // Resolve leveled lists (`LVLN` / `LVLC`) using `r`'s freshly locked
+                // Encounter Zone + level modifier (`display_base`) so Level 1 never rolls
+                // high-tier enemies!
+                let concrete_base = self.display_base(raw_base, r);
+                Some((concrete_base, p.pos, p.rot))
             })
             .collect();
         let extra_copies = mult - 1;

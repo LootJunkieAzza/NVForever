@@ -6997,6 +6997,11 @@ impl<'a> Game<'a> {
         for &c in &new {
             self.fix_cell_levels(c);
         }
+        if !self.world_logic_off {
+            for &c in &new {
+                self.multiply_cell_enemies(c);
+            }
+        }
         self.loaded_cells = cells;
         // The references of a reset cell run their OnReset blocks, before OnLoad
         // (`crate::respawn`).
