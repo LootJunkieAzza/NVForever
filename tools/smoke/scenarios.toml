@@ -39130,8 +39130,8 @@ name = "poker-coop-table-hosted"
 source = "docs/spec-notes/coop-shared-tables.md section 11: in a co-op session the poker menu is at a table the host's game keeps; with no guest the host is the only player: walk up, the host deals a hand, this game plays it on its copy (its seat on auto asks the host for its choices), then the player leaves"
 areas = ["coop", "poker", "menus"]
 paths = ["engine/nvf-play/src/poker.rs", "engine/nvf-play/src/poker/**", "engine/nvf-play/src/coop_tables.rs", "engine/nvf-play/src/coop_tables/poker.rs", "engine/nvforever/src/coop/casino_tables.rs"]
-note = "Written 2026-12-01 beside the code; its first run is the check of its expectations. One game, the host alone at the table with the table's opponents. Poker is shared only with the host's Extra Co-op Games on, so the lobby aid turns it on first."
-env = { NVF_PLAY_TEST_COOP = "on", NVF_COOP_HOST = "28013", NVF_COOP_SIGNAL = "local", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_LOBBY = "8:options,10:extra-games,12:back", NVF_PLAY_TEST_POKER = "2:seed:7,2:caps:500,16:open:t,18:auto,70:exit" }
+note = "Written 2026-12-01 beside the code; its first run is the check of its expectations. One game, the host alone at the table with the table's opponents. Poker is shared only with the host's Extra Co-op Games on, so the lobby aid turns it on first; it flips the switch, so the scenario has a home of its own (a home with the switch already on would turn it off)."
+env = { NVFOREVER_HOME = "poker-coop-home", NVF_PLAY_TEST_COOP = "on", NVF_COOP_HOST = "28013", NVF_COOP_SIGNAL = "local", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_LOBBY = "8:options,10:extra-games,12:back", NVF_PLAY_TEST_POKER = "2:seed:7,2:caps:500,16:open:t,18:auto,70:exit" }
 args = ["--cell", "GSHouseInterior02", "--play", "--no-voice"]
 run_seconds = 80
 order = [[
