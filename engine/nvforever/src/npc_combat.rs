@@ -3084,12 +3084,22 @@ pub(crate) fn fight(
                     fighter.pull_in = (fighter.pull_in - dt).max(0.0);
                     fighter.burst.tick(dt);
                     let pull = if ws.automatic { fighter.burst.may_fire() } else { !fighter.pulled && fighter.pull_in <= 0.0 };
-                    let mut trigger = ready && !reloading && pull;
+                    if sees_now && ready {
+                        fnv_sim::custom_tweaks::sofia_note_last_seen(id, target.0, tchest, clock);
+                    }
+                    let prefire_lkp = if !sees_now && !fleeing && !hold_fire && !reloading && blast == 0.0 && shot_distance > 260.0 {
+                        fnv_sim::custom_tweaks::sofia_prefire_target(id, target.0, clock)
+                    } else {
+                        None
+                    };
+                    let mut trigger = (ready || prefire_lkp.is_some()) && !reloading && pull;
                     // A wall in the way holds the shot (`combat_tactics` module notes),
                     // looked at as the trigger is pulled, not every frame; the shot goes
-                    // at the point the line is clear to.
-                    let mut aim_at = tchest;
-                    if trigger {
+                    // at the point the line is clear to. Under `sofia-cover-prefire`, a
+                    // fresh last-known cover edge (`prefire_lkp`) fires suppressively at
+                    // that edge for ~2.5s!
+                    let mut aim_at = prefire_lkp.unwrap_or(tchest);
+                    if trigger && prefire_lkp.is_none() {
                         let t = &mut fighter.tactic;
                         let line = t.shot_line.filter(|(k, until, _)| *k == target.0 && clock < *until).map(|l| l.2);
                         if let Some(p) = line {

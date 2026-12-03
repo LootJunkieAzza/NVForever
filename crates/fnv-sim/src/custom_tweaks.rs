@@ -32,6 +32,7 @@ static SOFIA_HUMAN_AIM: AtomicBool = AtomicBool::new(true);
 static SOFIA_BATTLE_ECHO: AtomicBool = AtomicBool::new(true);
 static SOFIA_SMART_LAUNCHERS: AtomicBool = AtomicBool::new(true);
 static SOFIA_FLUSH_GRENADES: AtomicBool = AtomicBool::new(true);
+static SOFIA_COVER_PREFIRE: AtomicBool = AtomicBool::new(true);
 static SOFIA_PLAYER_LIGHT: AtomicU32 = AtomicU32::new(0x42c8_0000); // 100.0f32
 static SOFIA_PIP_LIGHT_ON: AtomicBool = AtomicBool::new(false);
 static MULTIPLIED_CELLS: OnceLock<Mutex<HashSet<u32>>> = OnceLock::new();
@@ -43,6 +44,7 @@ static SOFIA_NPC_MOVED_AT: OnceLock<Mutex<HashMap<u32, f32>>> = OnceLock::new();
 static SOFIA_PLAYER_MOTION: OnceLock<Mutex<([f32; 3], [f32; 2], f32)>> = OnceLock::new();
 static SOFIA_CAMP_WATCH: OnceLock<Mutex<([f32; 3], f32)>> = OnceLock::new();
 static SOFIA_FLUSH_CD: OnceLock<Mutex<(f32, HashMap<u32, f32>)>> = OnceLock::new();
+static SOFIA_LAST_SEEN: OnceLock<Mutex<HashMap<u32, (u32, [f32; 3], f32)>>> = OnceLock::new();
 
 #[derive(Debug, Clone, Copy)]
 pub struct SofiaSniperAlert {
@@ -566,4 +568,40 @@ pub fn sofia_take_flush_slot(actor_id: u32, clock: f32) -> bool {
         g.1.retain(|_, &mut t| clock - t < 20.0);
     }
     true
+}
+
+/// Sofia AI Suite — Suppressive Blind-Fire on Last Known Position toggle.
+pub fn sofia_cover_prefire() -> bool {
+    SOFIA_COVER_PREFIRE.load(Ordering::Relaxed)
+}
+
+pub fn set_sofia_cover_prefire(on: bool) {
+    SOFIA_COVER_PREFIRE.store(on, Ordering::Relaxed);
+}
+
+/// Record the target's last clearly seen chest position for `actor_id`.
+pub fn sofia_note_last_seen(actor_id: u32, target_id: u32, pos: [f32; 3], clock: f32) {
+    if !sofia_cover_prefire() {
+        return;
+    }
+    let m = SOFIA_LAST_SEEN.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut g) = m.lock() {
+        if g.len() > 1024 {
+            g.retain(|_, &mut (_, _, t)| clock - t < 5.0);
+        }
+        g.insert(actor_id, (target_id, pos, clock));
+    }
+}
+
+/// If `actor_id` saw `target_id` within the last 2.5s, return that last known cover edge
+/// position for suppressive blind-fire.
+pub fn sofia_prefire_target(actor_id: u32, target_id: u32, clock: f32) -> Option<[f32; 3]> {
+    if !sofia_cover_prefire() {
+        return None;
+    }
+    let m = SOFIA_LAST_SEEN.get()?;
+    let g = m.lock().ok()?;
+    let &(tid, pos, seen_at) = g.get(&actor_id)?;
+    let elapsed = clock - seen_at;
+    (tid == target_id && elapsed > 0.05 && elapsed <= 2.5).then_some(pos)
 }

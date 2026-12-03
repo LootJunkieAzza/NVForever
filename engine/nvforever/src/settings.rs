@@ -620,6 +620,20 @@ fn register_custom_gameplay_tweaks(app: &mut App) {
             slider: None,
         },
     );
+
+    add_setting(
+        app,
+        Setting {
+            key: "sofia-cover-prefire",
+            group: GROUP_WORLD,
+            label: "Sofia AI: Suppressive cover prefire",
+            note: "On: gunners keep firing suppressive bursts at your last-seen cover edge for ~2.5s after you duck out of sight.",
+            switches: "",
+            get: |_| fnv_sim::custom_tweaks::sofia_cover_prefire(),
+            set: |_, on| fnv_sim::custom_tweaks::set_sofia_cover_prefire(on),
+            slider: None,
+        },
+    );
 }
 
 /// List the renderer's switches: those whose module is part of this run.
