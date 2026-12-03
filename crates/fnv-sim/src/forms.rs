@@ -809,6 +809,26 @@ fn kind_has_value_weight(kind: ItemKind) -> bool {
     !matches!(kind, ItemKind::Note | ItemKind::CasinoChip | ItemKind::CaravanMoney | ItemKind::CaravanCard)
 }
 
+/// The `ENIT` flag the editor's Auto-Calculate box leaves clear (xEdit names bit 0 "No
+/// Auto-Calc (Unused)") [documented: xEdit ALCH; observed: FalloutNV.esm, every ALCH with a
+/// price has it set, the nine without it have value 0, #5461].
+const AID_NO_AUTO_CALC: &str = "No Auto-Calc (Unused)";
+
+/// An ingestible's value (docs/spec-notes/aid-items.md §1): its Potion Value, or, when
+/// Auto-Calculate is on (the "No Auto-Calc" flag clear), the number of its effects
+/// [documented: GECK wiki Ingestible, "the cost will be equal to the number of effects the
+/// Ingestible has, instead of the Potion Value field"]. Sunset Sarsaparilla is one; what the
+/// original shows for it is observer check 5461-auto-calculated-aid-value.
+fn aid_value(d: &[Decoded]) -> Option<i64> {
+    let enit = first(d, b"ENIT")?;
+    let auto = enit.get("flags").is_some_and(|f| !has_flag(f, AID_NO_AUTO_CALC));
+    if auto {
+        Some(d.iter().filter(|x| &x.sig == b"EFID").count() as i64)
+    } else {
+        int(enit, "value")
+    }
+}
+
 fn item(kind: ItemKind, d: &[Decoded]) -> Option<Item> {
     let data = first(d, b"DATA");
     let (value, weight) = match kind {
@@ -816,7 +836,7 @@ fn item(kind: ItemKind, d: &[Decoded]) -> Option<Item> {
             (data.and_then(|v| int(v, "value")), data.and_then(|v| num(v, "weight")))
         }
         ItemKind::Ammo => (data.and_then(|v| int(v, "value")), first(d, b"DAT2").and_then(|v| num(v, "weight"))),
-        ItemKind::Aid => (first(d, b"ENIT").and_then(|v| int(v, "value")), data.and_then(Value::as_f64)),
+        ItemKind::Aid => (aid_value(d), data.and_then(Value::as_f64)),
         ItemKind::Light => {
             let data = data?;
             if !data.get("flags").is_some_and(|f| has_flag(f, "Can be Carried")) {
@@ -1147,4 +1167,31 @@ fn leveled(lo: &LoadOrder, pi: usize, id: FormId, d: &[Decoded], issues: &mut Is
         }
     }
     out
+}
+
+#[cfg(test)]
+mod aid_value_tests {
+    use super::*;
+    use fnv_esm::decode::SubStatus;
+    use serde_json::json;
+
+    fn sub(sig: &[u8; 4], value: Value) -> Decoded {
+        Decoded { sig: *sig, status: SubStatus::Ok, value: Some(value) }
+    }
+
+    fn enit(value: i64, set: &[&str]) -> Decoded {
+        sub(b"ENIT", json!({ "value": value, "flags": { "value": 0, "set": set } }))
+    }
+
+    #[test]
+    fn an_auto_calculated_ingestible_is_worth_its_effect_count() {
+        // Sunset Sarsaparilla's shape: value 0, "No Auto-Calc" clear, three effects (#5461).
+        let effects = || ["0x000F04AB", "0x0000014E", "0x00162BCB"].map(|e| sub(b"EFID", json!(e)));
+        let with = |first: Decoded| std::iter::once(first).chain(effects()).collect::<Vec<Decoded>>();
+        assert_eq!(aid_value(&with(enit(0, &[]))), Some(3));
+        // A priced one (a Stimpak's shape): the Potion Value, whatever its effects.
+        assert_eq!(aid_value(&with(enit(75, &[AID_NO_AUTO_CALC, "Medicine"]))), Some(75));
+        // No ENIT: no value, as before.
+        assert_eq!(aid_value(&effects()), None);
+    }
 }
