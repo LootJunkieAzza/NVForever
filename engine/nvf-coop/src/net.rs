@@ -83,7 +83,7 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// [`crate::action::ACTION`], the social layer's duels and trades), which a 140 host refuses.
 /// 142: a player's state carries its flashlight's look ([`PlayerState::light`], while
 /// [`flag::LIGHT`] is set).
-pub const VERSION: u8 = 145;
+pub const VERSION: u8 = 149;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
 /// A peer that sends nothing for this long is lost (shown frozen, still in its slot).
