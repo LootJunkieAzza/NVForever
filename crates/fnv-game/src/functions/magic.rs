@@ -74,8 +74,22 @@ pub fn remove_spell(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> 
 pub fn cast_immediate_on_self(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
     let s = magic_item(g, a)?;
-    g.apply_magic_item(r, s, Some(r), false);
-    g.spread_area(r, s, Some(r), false);
+    // Quickthrow casts its animation spell before recording the current POV.
+    // Let that quest event finish before its effect reads the new value.
+    let quickthrow_quest = match ctx.inst {
+        Some(InstKey::Quest { quest }) => Some(quest),
+        _ => None,
+    };
+    if g.quickthrow_cast_depth == Some(g.depth) && r == FormId::PLAYER_REF && quickthrow_quest.is_some_and(|quest| {
+        g.data.by_edid("xlrQTq") == Some(quest)
+            && g.data.by_edid("xlrQTActorEffect") == Some(s)
+            && g.data.load_order.get((quest.0 >> 24) as usize).is_some_and(|plugin| plugin.eq_ignore_ascii_case("Quickthrow.esp"))
+            && (quest.0 >> 24) == (s.0 >> 24)
+    }) {
+        g.quickthrow_casts.push(s);
+    } else {
+        g.cast_on_self(r, s);
+    }
     none()
 }
 

@@ -2426,6 +2426,10 @@ pub struct Game<'a> {
     /// Magic effects active on actors, in the order they started.
     pub effects: Vec<ActiveEffect>,
     pub next_effect: u32,
+    /// Animation spells queued until the calling Quickthrow quest event returns. Not saved.
+    pub(crate) quickthrow_casts: Vec<FormId>,
+    /// VM depth of the quest GameMode blocks whose event wrapper will drain these casts.
+    pub(crate) quickthrow_cast_depth: Option<u32>,
     /// Bringing an actor's abilities and worn enchantments up to date
     /// (`crate::abilities`): not again inside. Not saved.
     pub(crate) syncing_effects: bool,
@@ -3421,6 +3425,8 @@ impl<'a> Game<'a> {
             forms: FormChanges::default(),
             effects: Vec::new(),
             next_effect: 1,
+            quickthrow_casts: Vec::new(),
+            quickthrow_cast_depth: None,
             syncing_effects: false,
             condition_check_due: 0.0,
             image_modifiers: Vec::new(),
@@ -5236,7 +5242,17 @@ impl<'a> Game<'a> {
         // A quest's script, or an object's that names a quest, hands out to co-op guests
         // (`crate::coop_rewards::RewardLedger::open_script`).
         let opened = self.coop_rewards.on && self.open_coop_script(key, script);
+        let queued_casts = self.quickthrow_casts.len();
+        let cast_depth = (event == event::GAME_MODE && matches!(key, InstKey::Quest { .. }))
+            .then_some(self.depth + 1);
+        let outer_cast_depth = std::mem::replace(&mut self.quickthrow_cast_depth, cast_depth);
         let ran = self.run_blocks(key, script, event, subject, ctx, false);
+        self.quickthrow_cast_depth = outer_cast_depth;
+        if self.quickthrow_casts.len() > queued_casts {
+            for spell in self.quickthrow_casts.split_off(queued_casts) {
+                self.cast_on_self(FormId::PLAYER_REF, spell);
+            }
+        }
         if opened {
             self.coop_rewards.close_script();
         }
@@ -7601,6 +7617,11 @@ impl<'a> Game<'a> {
     // AI package choice: crate::ai.
 
     // ---- magic effects (docs/spec-notes/scripts.md §7.6) --------------------------
+
+    pub(crate) fn cast_on_self(&mut self, actor: FormId, spell: FormId) {
+        self.apply_magic_item(actor, spell, Some(actor), false);
+        self.spread_area(actor, spell, Some(actor), false);
+    }
 
     /// Apply the effects of a magic item (an ingestible the actor consumes, a spell
     /// cast on it, an ability added to it) to `target`. Each effect whose conditions
