@@ -1144,6 +1144,13 @@ fn story_speakers(data: &GameData) -> std::collections::HashMap<FormId, Vec<Form
     out
 }
 
+/// Whether a `RemoveAllTypedItems` type code is a weapon check's typed hand-over, the only kind
+/// the guests answer with the host: a positive form-type code. -1 (everything: Dead Money's
+/// whole-gear strip) and 0 are not.
+pub fn is_typed_weapon_check(code: i32) -> bool {
+    code > 0
+}
+
 /// A co-op guest at the host's checkpoint (observed: buckallobill, in game, FNV 1.4.0.525; `Game::coop_checked`):
 /// a Strip casino's weapon check took the host's player's weapons into a container, all
 /// but those in an exception list (the guard's dialogue result, `RemoveAllTypedItems`
@@ -1189,6 +1196,13 @@ impl Game<'_> {
         }
         tracing::info!("co-op: checkpoint {container}: {carried} stack(s) carried, {took} item(s) handed over (type {code}); {other_type} of another type, {kept} kept (excepted, quest or unplayable armour)");
         took
+    }
+
+    /// Give this player back everything every checkpoint holds of its (it left co-op, or the
+    /// link is gone: nobody else will); how many.
+    pub fn coop_check_out_all(&mut self) -> i32 {
+        let all: Vec<FormId> = self.coop_checked.keys().copied().collect();
+        all.into_iter().map(|c| self.coop_check_out(c)).sum()
     }
 
     /// Give this player back what checkpoint `container` holds of its; how many. The
@@ -1372,6 +1386,13 @@ impl Game<'_> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_typed_hand_over_is_a_weapon_check_not_the_whole_gear_strip() {
+        assert!(super::is_typed_weapon_check(40) && super::is_typed_weapon_check(47));
+        assert!(!super::is_typed_weapon_check(-1), "Dead Money's RemoveAllItems");
+        assert!(!super::is_typed_weapon_check(0));
+    }
+
     #[test]
     fn a_weapon_check_hands_over_the_list_its_sneak_picks_per_type() {
         use super::WeaponCheck;

@@ -143,6 +143,9 @@ pub(super) struct Repl {
     /// back with the host's give-back, or when this game is outdoors again after being in
     /// ([`super::checkpoint::guest_checkout`]).
     pub(super) held_typed: std::collections::BTreeMap<u32, super::checkpoint::Held>,
+    /// A guest's: the containers whose hand-over came from the host's check (so a later part
+    /// of the same check, another type, applies too).
+    pub(super) host_held: std::collections::BTreeSet<u32>,
     /// The host's: body parts gone here, for the guests ([`dismember_out`]); a guest's:
     /// those the host sent, to take off here ([`dismember_in`]).
     dismembered: Vec<Effect>,
@@ -647,9 +650,12 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
         r.dirty.clear();
         if let Some(g) = game {
             g.coop_effects = None;
-            // Nobody to tell: the checks of a host playing alone are not kept for later.
-            g.coop_checkpoints.clear();
+            // Nobody to tell: the checks of a host playing alone are not kept for later, a
+            // give-back is (a guest that lost the link still holds its own).
+            super::checkpoint::keep_backs(&mut g.coop_checkpoints);
         }
+        let known: Vec<u8> = coop.peers.keys().copied().collect();
+        r.parties.prune(now, &known);
         return moved;
     }
     sim.world.set_tracking(true);
@@ -724,6 +730,8 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
             }
         }
         checkpoint.extend(r.parties.late(now, &at));
+        let known: Vec<u8> = coop.peers.keys().copied().collect();
+        r.parties.prune(now, &known);
         for (id, e) in checkpoint {
             info!("replication: the host's weapon check reaches player {}: {}", id + 1, if matches!(e, Effect::Checkpoint { back: true, .. }) { "its own come back" } else { "it hands over its own" });
             r.effects_sent += 1;
@@ -1101,14 +1109,16 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                             let c = FormId(container);
                             if back {
                                 r.held_typed.remove(&container);
+                                r.host_held.remove(&container);
                                 let n = nvf_play::script::with_world(rt, sim, |rt| rt.game.coop_check_out(c));
                                 info!("co-op: the checkpoint {c} gives this player's own back: {n} item(s)");
                             } else {
                                 // Already handed over by this game's own entry (`checkpoint::guest_casino`): its
                                 // own Sneak list stands, not the host's.
-                                let had = rt.game.coop_checked.contains_key(&c);
-                                if code != -1 && !had {
-                                    r.held_typed.insert(container, super::checkpoint::Held::Fresh);
+                                let had = super::checkpoint::skip_host_part(rt.game.coop_checked.contains_key(&c), r.host_held.contains(&container));
+                                if code > 0 && !had {
+                                    r.host_held.insert(container);
+                                    r.held_typed.entry(container).or_insert(super::checkpoint::Held::Fresh);
                                 }
                                 let n = if had { 0 } else { nvf_play::script::with_world(rt, sim, |rt| rt.game.coop_check_in(c, code, (except != 0).then_some(FormId(except)))) };
                                 info!("co-op: the checkpoint {c} takes this player's own (type {code}): {n} item(s)");
