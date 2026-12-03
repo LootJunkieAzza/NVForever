@@ -94,7 +94,6 @@ use nvf_play::save::{LoadRequest, Restoring, SaveWrites};
 use std::path::{Path, PathBuf};
 #[cfg(not(target_os = "android"))]
 use std::process::Child;
-#[cfg(not(target_os = "android"))]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 #[cfg(any(not(target_os = "android"), test))]
@@ -393,6 +392,15 @@ pub fn leave(
         }
         Leaving::Covered(r, n) if !cover_wait_done(n, window.single().is_ok_and(|(_, w)| matches!(w.mode, WindowMode::Fullscreen(..)))) => {
             *h = Leaving::Covered(r, n + 1);
+        }
+        // A co-op follower (`--pilot-follow`, a test run) has nothing to play once its
+        // lobby ends: the run ends instead of starting a new one at the main menu, which
+        // stood there until its time ran out (the co-op pilot sweep, 2026-12-01 [observed]).
+        #[cfg(not(target_os = "android"))]
+        Leaving::Covered(None, _) if crate::command_line().iter().any(|a| a == "--pilot-follow") => {
+            info!("load: a co-op follower going to the main menu: the run ends");
+            *h = Leaving::HandedOver(None);
+            exit.write(AppExit::Success);
         }
         Leaving::Covered(r, _) => {
             if window.single().is_ok_and(|(_, w)| matches!(w.mode, WindowMode::Fullscreen(..))) {
