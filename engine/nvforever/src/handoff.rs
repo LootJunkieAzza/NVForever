@@ -480,6 +480,15 @@ pub fn leave(
                 *h = Leaving::Covered(r, progress);
                 return;
             }
+            // A co-op follower has nothing to play after its lobby ends.
+            // Finish the run and write its pilot report instead of restarting in the menu.
+            #[cfg(not(target_os = "android"))]
+            if r.is_none() && crate::command_line().iter().any(|a| a == "--pilot-follow") {
+                info!("load: a co-op follower going to the main menu: the run ends");
+                *h = Leaving::HandedOver;
+                exit.write(AppExit::Success);
+                return;
+            }
             let file = ready_file();
             let _ = std::fs::remove_file(&file);
             let _ = std::fs::remove_file(started_marker(&file));
