@@ -201,10 +201,14 @@ fn indoor_contact_ao_modes_use_the_supported_estimate() {
 #[test]
 fn faithful_keeps_its_composed_text() {
     let mut compiler = Compiler::with_rt_shadows_hook();
-    // FNV-1a of sorted items from Compiler::with_rt_shadows_hook at the stack base
-    // 4ed8bb6b0, with the four sets of definitions below. Sorting removes cache traversal order.
+    // FNV-1a of sorted items from Compiler::with_rt_shadows_hook at the stack base (the contact
+    // AO's parent: 4ed8bb6b0, then rtgi-catchup-pr3 once upstream main b8dd9055c was merged in,
+    // whose own shader sources change the composed text), with the four sets of definitions
+    // below. Sorting removes cache traversal order. Every mismatch is said at once, with the
+    // value the base gives, so a moved base is pinned again in one run.
+    let mut wrong = Vec::new();
     for (ao, shadows, baseline) in [
-        (false, false, 0xd3f6_c218_c858_5b84), (true, false, 0xcf0d_7dad_6648_1eaf),
+        (false, false, 0xed7f_f256_0a53_16e4u64), (true, false, 0xcf0d_7dad_6648_1eaf),
         (false, true, 0x5395_1a54_a3cb_9d63), (true, true, 0x9baa_9d19_15e7_187a),
     ] {
         let mut defs = vec!["NVF_RTGI_VOLUME"];
@@ -212,8 +216,11 @@ fn faithful_keeps_its_composed_text() {
         if shadows { defs.push("NVF_RT_SHADOWS"); }
         let faithful = compiler.compile(NIF, &defs);
         let hash = items(&faithful.wgsl).concat().bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
-        assert_eq!(hash, baseline, "Faithful, GTAO {ao}, lamp shadows {shadows}");
+        if hash != baseline {
+            wrong.push(format!("Faithful, GTAO {ao}, lamp shadows {shadows}: {hash:#018x}, pinned {baseline:#018x}"));
+        }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 #[test]
