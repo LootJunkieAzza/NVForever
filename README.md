@@ -151,6 +151,7 @@ Custom Linux mod-manager integration, world/combat tweaks, and the **Sofia AI Su
 - **All cells reset** (`all-cells-reset`): Ignores Encounter Zone *Never Resets* flags so every cell can reset on your respawn timer.
 - **All world loot respawns** (`all-loot-respawns`): Respawns all non-merchant containers and picked-up loose world items when a cell resets.
 - **Shop restock hours** (`shop-restock-hours`): Configurable merchant stock & caps reset interval (`Default` Wed/Sun midnight, or `1h`–`72h`).
+- **Store caps multiplier** (`shop-caps-mult`): `1x`, `2x`, `3x`, `5x`, `10x` multiplier on merchant caps (`Caps001`) whenever shop stock restocks.
 - **Enemy spawn multiplier** (`enemy-spawn-mult`): `1x`–`5x` multiplier for enabled, unscripted, hostile generic respawning enemies (resolved after Encounter Zone levels are locked so leveled lists match your level).
 - **Enemy HP multiplier** (`enemy-hp-mult`): `0.5x`–`5x` scaling on non-player actor max health.
 - **Enemy damage multiplier** (`enemy-damage-mult`): `0.5x`–`5x` scaling on damage dealt to the player (stacks with any difficulty preset).
