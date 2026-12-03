@@ -1452,7 +1452,20 @@ impl<'a> World<'a> {
             })
             .collect();
         for (id, base) in due {
-            let inv = self.roll_inventory(base, self.item_level(id))?;
+            let mut inv = self.roll_inventory(base, self.item_level(id))?;
+            let caps_mult = crate::custom_tweaks::shop_caps_mult();
+            if caps_mult > 1 {
+                if let Some(ref mut rolled) = inv {
+                    const CAPS: FormId = FormId(0x0000_000F);
+                    let base_caps = rolled.count(CAPS);
+                    if base_caps > 0 {
+                        let extra = base_caps.saturating_mul((caps_mult - 1) as i32);
+                        if extra > 0 {
+                            rolled.add(CAPS, extra);
+                        }
+                    }
+                }
+            }
             let s = self.get(id)?;
             s.inventory = with_live(s.inventory.as_ref(), inv);
             s.last_restock = Some(restock_stamp);

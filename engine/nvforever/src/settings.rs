@@ -179,6 +179,37 @@ fn register_custom_gameplay_tweaks(app: &mut App) {
         },
     );
 
+    const CAPS_CHOICES: &[(&str, u32)] = &[("1x", 1), ("2x", 2), ("3x", 3), ("5x", 5), ("10x", 10)];
+    add_choice_list(
+        app,
+        Setting {
+            key: "shop-caps-mult",
+            group: GROUP_WORLD,
+            label: "Store caps multiplier",
+            note: "Multiplies merchant caps (Caps001) whenever shop stock restocks (1x = vanilla).",
+            switches: "",
+            get: |_| false,
+            set: |_, _| {},
+            slider: None,
+        },
+        ChoiceList {
+            names: |_| CAPS_CHOICES.iter().map(|(n, _)| (*n).to_string()).collect(),
+            chosen: |_| format!("{}x", fnv_sim::custom_tweaks::shop_caps_mult()),
+            pick: |_, name| {
+                let val = name.trim().trim_end_matches('x').parse::<u32>().unwrap_or(1);
+                fnv_sim::custom_tweaks::set_shop_caps_mult(val);
+                true
+            },
+            save: |_| format!("{}x", fnv_sim::custom_tweaks::shop_caps_mult()),
+            load: |_, name| {
+                let val = name.trim().trim_end_matches('x').parse::<u32>().unwrap_or(1);
+                fnv_sim::custom_tweaks::set_shop_caps_mult(val);
+                true
+            },
+            ask_keep: false,
+        },
+    );
+
     add_setting(
         app,
         Setting {

@@ -10,6 +10,7 @@ use std::sync::{Mutex, OnceLock};
 
 static CELL_RESPAWN_HOURS: AtomicU32 = AtomicU32::new(0); // f32 bits; 0.0 = default
 static SHOP_RESTOCK_HOURS: AtomicU32 = AtomicU32::new(0); // f32 bits; 0.0 = default (Wed/Sun midnight)
+static SHOP_CAPS_MULT: AtomicU32 = AtomicU32::new(1); // 1x..=10x merchant caps multiplier
 static ALL_CELLS_RESET: AtomicBool = AtomicBool::new(false);
 static ALL_LOOT_RESPAWNS: AtomicBool = AtomicBool::new(false);
 static ENEMY_SPAWN_MULT: AtomicU32 = AtomicU32::new(1);
@@ -83,6 +84,14 @@ pub fn shop_restock_hours() -> Option<f32> {
 pub fn set_shop_restock_hours(hours: Option<f32>) {
     let v = hours.filter(|&h| h > 0.0).unwrap_or(0.0);
     SHOP_RESTOCK_HOURS.store(v.to_bits(), Ordering::Relaxed);
+}
+
+pub fn shop_caps_mult() -> u32 {
+    SHOP_CAPS_MULT.load(Ordering::Relaxed).clamp(1, 20)
+}
+
+pub fn set_shop_caps_mult(mult: u32) {
+    SHOP_CAPS_MULT.store(mult.clamp(1, 20), Ordering::Relaxed);
 }
 
 pub fn all_cells_reset() -> bool {
