@@ -689,7 +689,8 @@ struct Args {
     /// volumetric-clouds-high instead of volumetric-clouds, which is Normal; rt-bounce-look-softer or
     /// rt-bounce-look-pronounced instead of the bounce light's Faithful look), for comparing them one at a time.
     /// The switches on in vanilla are left on unless named off: no-glow, no-eye-adaptation,
-    /// no-neon-glow, no-water-mirror, no-authored-materials, no-authored-reflections.
+    /// no-neon-glow, no-water-mirror, no-authored-materials, no-authored-reflections; the bounce
+    /// light's outdoor part, on in every preset, likewise: no-rt-bounce-light-outdoors.
     #[arg(long, value_delimiter = ',', conflicts_with = "graphics")]
     graphics_only: Option<Vec<String>>,
     /// Ambient occlusion on at this level whatever the look (--graphics, --graphics-only)
