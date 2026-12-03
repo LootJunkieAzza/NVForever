@@ -1682,6 +1682,8 @@ pub(crate) fn fight(
     // Live grenades, to get away from (§17.7).
     let grenades = c.live_grenades();
     let clock = time.elapsed_secs();
+    let player_feet = player.as_deref().map(|p| p.feet);
+    let mut sofia_heavy_used: usize = 0;
     let space = location.as_deref().map(|l| l.interior.map_or(Space::World(l.world), Space::Interior));
     let nav = nav.as_deref().map(|n| &n.graph);
     let mut still: Vec<u32> = Vec::new();
@@ -2244,7 +2246,10 @@ pub(crate) fn fight(
                     if t.cover_search_in <= 0.0 {
                         t.cover_search_in = tactics::COVER_RETRY;
                         let taken: Vec<[f32; 3]> = g.awareness.tactics.posts.iter().filter(|(k, _)| **k != me).map(|(_, p)| p.at).chain(t.bad_cover.iter().copied()).collect();
-                        if let (Some(nav), Some(space)) = (nav, space) {
+                        let dist_to_player = player_feet.map_or(0.0, |pf| (feet[0] - pf[0]).hypot(feet[1] - pf[1]));
+                        if !fnv_sim::custom_tweaks::sofia_allow_heavy_tactic(id, clock, dist_to_player, &mut sofia_heavy_used) {
+                            t.cover_search_in = 0.05;
+                        } else if let (Some(nav), Some(space)) = (nav, space) {
                             let radius = style.map_or(0.0, |s| s.cover_search_radius);
                             let radius = if radius > 0.0 { radius } else { tactics::COVER_SEARCH_DEFAULT }.min(tactics::COVER_MAX_RUN);
                             // Standing eyes: a crouched fighter looks from where it would stand.
@@ -2486,8 +2491,11 @@ pub(crate) fn fight(
                             if exposed {
                                 let taken: Vec<V3> = g.awareness.tactics.posts.iter().filter(|(k, _)| **k != me).map(|(_, p)| p.at).collect();
                                 let pick = usize::from(next_unit(&mut f.stance_rng) < 0.5);
+                                let dist_to_player = player_feet.map_or(0.0, |pf| (feet[0] - pf[0]).hypot(feet[1] - pf[1]));
                                 let found = match (nav, space) {
-                                    (Some(nav), Some(space)) => tactics::find_bound(nav, phys.as_deref_mut(), space, feet, tfeet, teyes, chest, &taken, pick),
+                                    (Some(nav), Some(space)) if fnv_sim::custom_tweaks::sofia_allow_heavy_tactic(id, clock, dist_to_player, &mut sofia_heavy_used) => {
+                                        tactics::find_bound(nav, phys.as_deref_mut(), space, feet, tfeet, teyes, chest, &taken, pick)
+                                    }
                                     _ => None,
                                 };
                                 match found {
@@ -2971,7 +2979,12 @@ pub(crate) fn fight(
                                         None => {
                                             // Standing eyes: a crouched fighter steps aside standing.
                                             let eye = (eyes[2] - feet[2]) / if crouched { stance::CROUCH_EYE } else { 1.0 };
-                                            let step = tactics::wall_step(phys.as_deref_mut(), feet, eye, tfeet, tchest, id % 2 == 0);
+                                            let dist_to_player = player_feet.map_or(0.0, |pf| (feet[0] - pf[0]).hypot(feet[1] - pf[1]));
+                                            let step = if fnv_sim::custom_tweaks::sofia_allow_heavy_tactic(id, clock, dist_to_player, &mut sofia_heavy_used) {
+                                                tactics::wall_step(phys.as_deref_mut(), feet, eye, tfeet, tchest, id % 2 == 0)
+                                            } else {
+                                                None
+                                            };
                                             battle.wall_holds += 1;
                                             if step.is_some() {
                                                 battle.wall_steps += 1;

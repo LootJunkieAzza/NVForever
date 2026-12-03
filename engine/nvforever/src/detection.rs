@@ -1150,7 +1150,7 @@ fn measure(
             .iter()
             .map(|&(i, j)| i == 0 || j == 0 || g.awareness.get(FormId(people[i].id)).is_some_and(|a| a.state.in_combat() && a.targets.contains_key(&FormId(people[j].id))))
             .collect();
-        let mut budget = SIGHT_BUDGET;
+        let mut budget = fnv_sim::custom_tweaks::sofia_sight_budget();
         let mut look = |asked: Vec<(usize, [f32; 3], bool)>, answers: &mut Vec<bool>| {
             let mut cast = Vec::new();
             let mut would = Vec::new();

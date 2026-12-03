@@ -4,7 +4,7 @@
 //! - `enemy-hp-mult`: scale non-player actor max health (1.0 = vanilla)
 //! - `enemy-damage-mult`: scale damage dealt to the player (1.0 = vanilla)
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -16,7 +16,12 @@ static ENEMY_SPAWN_MULT: AtomicU32 = AtomicU32::new(1);
 static ENEMY_HP_MULT: AtomicU32 = AtomicU32::new(0x3f80_0000); // 1.0f32
 static ENEMY_DAMAGE_MULT: AtomicU32 = AtomicU32::new(0x3f80_0000); // 1.0f32
 static HEADSHOT_DAMAGE_MULT: AtomicU32 = AtomicU32::new(0x3f80_0000); // 1.0f32
+// Sofia AI Suite — Phase 1: Performance (Distance LOD, Think Budget, Sight Ray Budget)
+static SOFIA_AI_LOD: AtomicU32 = AtomicU32::new(1); // 0 = Off, 1 = Balanced, 2 = Aggressive
+static SOFIA_AI_BUDGET: AtomicU32 = AtomicU32::new(16); // 0 = Unlimited, else max heavy searches/frame
+static SOFIA_SIGHT_BUDGET: AtomicU32 = AtomicU32::new(512); // 256 / 512 / 1024
 static MULTIPLIED_CELLS: OnceLock<Mutex<HashSet<u32>>> = OnceLock::new();
+static SOFIA_NEXT_TACTIC: OnceLock<Mutex<HashMap<u32, f32>>> = OnceLock::new();
 
 pub fn cell_respawn_hours() -> Option<f32> {
     let v = f32::from_bits(CELL_RESPAWN_HOURS.load(Ordering::Relaxed));
@@ -102,4 +107,68 @@ pub fn clear_cell_multiplied(cell_id: u32) {
             s.remove(&cell_id);
         }
     }
+}
+
+/// Sofia AI Suite — Distance LOD mode: 0 = Off, 1 = Balanced, 2 = Aggressive.
+pub fn sofia_ai_lod() -> u32 {
+    SOFIA_AI_LOD.load(Ordering::Relaxed).min(2)
+}
+
+pub fn set_sofia_ai_lod(mode: u32) {
+    SOFIA_AI_LOD.store(mode.min(2), Ordering::Relaxed);
+}
+
+/// Sofia AI Suite — Max heavy tactical searches per frame (0 = Unlimited).
+pub fn sofia_ai_budget() -> usize {
+    SOFIA_AI_BUDGET.load(Ordering::Relaxed) as usize
+}
+
+pub fn set_sofia_ai_budget(budget: u32) {
+    SOFIA_AI_BUDGET.store(budget, Ordering::Relaxed);
+}
+
+/// Sofia AI Suite — Sight raycast budget per detection measurement.
+pub fn sofia_sight_budget() -> usize {
+    SOFIA_SIGHT_BUDGET.load(Ordering::Relaxed).clamp(64, 4096) as usize
+}
+
+pub fn set_sofia_sight_budget(budget: u32) {
+    SOFIA_SIGHT_BUDGET.store(budget.clamp(64, 4096), Ordering::Relaxed);
+}
+
+/// Returns `true` if `actor_id` is allowed to run an expensive tactical search (cover,
+/// bound, wall-step raycast) on this frame under the active Sofia AI LOD and budget.
+pub fn sofia_allow_heavy_tactic(actor_id: u32, clock: f32, dist_to_player: f32, used_this_frame: &mut usize) -> bool {
+    let budget = sofia_ai_budget();
+    if budget > 0 && *used_this_frame >= budget {
+        return false;
+    }
+    let lod = sofia_ai_lod();
+    if lod > 0 {
+        let interval = if dist_to_player < 1500.0 {
+            0.0
+        } else if dist_to_player < 3500.0 {
+            if lod == 2 { 0.15 } else { 0.08 }
+        } else if lod == 2 {
+            0.40
+        } else {
+            0.20
+        };
+        if interval > 0.0 {
+            let map = SOFIA_NEXT_TACTIC.get_or_init(|| Mutex::new(HashMap::new()));
+            if let Ok(mut guard) = map.lock() {
+                if guard.len() > 2048 {
+                    guard.retain(|_, &mut next| next > clock);
+                }
+                if let Some(&next) = guard.get(&actor_id) {
+                    if clock < next {
+                        return false;
+                    }
+                }
+                guard.insert(actor_id, clock + interval);
+            }
+        }
+    }
+    *used_this_frame += 1;
+    true
 }

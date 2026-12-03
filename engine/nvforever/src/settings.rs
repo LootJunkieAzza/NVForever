@@ -378,6 +378,120 @@ fn register_custom_gameplay_tweaks(app: &mut App) {
             ask_keep: false,
         },
     );
+
+    // Sofia AI Suite — Phase 1: Performance (Distance LOD, Think Budget, Sight Ray Budget)
+    const LOD_CHOICES: &[(&str, u32)] = &[("Off", 0), ("Balanced", 1), ("Aggressive", 2)];
+    add_choice_list(
+        app,
+        Setting {
+            key: "sofia-ai-lod",
+            group: GROUP_WORLD,
+            label: "Sofia AI: Distance LOD",
+            note: "Throttles expensive tactical searches (cover, bounding, wall-step raycasts) for distant fighters while keeping animations and shooting smooth.",
+            switches: "",
+            get: |_| false,
+            set: |_, _| {},
+            slider: None,
+        },
+        ChoiceList {
+            names: |_| LOD_CHOICES.iter().map(|(n, _)| (*n).to_string()).collect(),
+            chosen: |_| {
+                let cur = fnv_sim::custom_tweaks::sofia_ai_lod();
+                LOD_CHOICES.iter().find(|(_, v)| *v == cur).map(|(n, _)| (*n).to_string()).unwrap_or_else(|| "Balanced".to_string())
+            },
+            pick: |_, name| {
+                let val = LOD_CHOICES.iter().find(|(n, _)| n.eq_ignore_ascii_case(name.trim())).map(|(_, v)| *v).unwrap_or(1);
+                fnv_sim::custom_tweaks::set_sofia_ai_lod(val);
+                true
+            },
+            save: |_| {
+                let cur = fnv_sim::custom_tweaks::sofia_ai_lod();
+                LOD_CHOICES.iter().find(|(_, v)| *v == cur).map(|(n, _)| (*n).to_string()).unwrap_or_else(|| "Balanced".to_string())
+            },
+            load: |_, name| {
+                let val = LOD_CHOICES.iter().find(|(n, _)| n.eq_ignore_ascii_case(name.trim())).map(|(_, v)| *v).unwrap_or(1);
+                fnv_sim::custom_tweaks::set_sofia_ai_lod(val);
+                true
+            },
+            ask_keep: false,
+        },
+    );
+
+    const BUDGET_CHOICES: &[(&str, u32)] = &[("Unlimited", 0), ("8", 8), ("16", 16), ("32", 32)];
+    add_choice_list(
+        app,
+        Setting {
+            key: "sofia-ai-budget",
+            group: GROUP_WORLD,
+            label: "Sofia AI: Think budget / frame",
+            note: "Caps expensive navmesh/raycast tactical searches per frame to prevent frame-time spikes in large firefights.",
+            switches: "",
+            get: |_| false,
+            set: |_, _| {},
+            slider: None,
+        },
+        ChoiceList {
+            names: |_| BUDGET_CHOICES.iter().map(|(n, _)| (*n).to_string()).collect(),
+            chosen: |_| {
+                let cur = fnv_sim::custom_tweaks::sofia_ai_budget() as u32;
+                BUDGET_CHOICES.iter().find(|(_, v)| *v == cur).map(|(n, _)| (*n).to_string()).unwrap_or_else(|| "16".to_string())
+            },
+            pick: |_, name| {
+                let val = BUDGET_CHOICES
+                    .iter()
+                    .find(|(n, _)| n.eq_ignore_ascii_case(name.trim()))
+                    .map(|(_, v)| *v)
+                    .unwrap_or_else(|| name.trim().parse::<u32>().unwrap_or(16));
+                fnv_sim::custom_tweaks::set_sofia_ai_budget(val);
+                true
+            },
+            save: |_| {
+                let cur = fnv_sim::custom_tweaks::sofia_ai_budget() as u32;
+                BUDGET_CHOICES.iter().find(|(_, v)| *v == cur).map(|(n, _)| (*n).to_string()).unwrap_or_else(|| "16".to_string())
+            },
+            load: |_, name| {
+                let val = BUDGET_CHOICES
+                    .iter()
+                    .find(|(n, _)| n.eq_ignore_ascii_case(name.trim()))
+                    .map(|(_, v)| *v)
+                    .unwrap_or_else(|| name.trim().parse::<u32>().unwrap_or(16));
+                fnv_sim::custom_tweaks::set_sofia_ai_budget(val);
+                true
+            },
+            ask_keep: false,
+        },
+    );
+
+    const SIGHT_CHOICES: &[(&str, u32)] = &[("256", 256), ("512", 512), ("1024", 1024)];
+    add_choice_list(
+        app,
+        Setting {
+            key: "sofia-sight-budget",
+            group: GROUP_WORLD,
+            label: "Sofia AI: Sight ray budget",
+            note: "Maximum line-of-sight physics raycasts per detection measurement round (lower saves CPU with high enemy multipliers).",
+            switches: "",
+            get: |_| false,
+            set: |_, _| {},
+            slider: None,
+        },
+        ChoiceList {
+            names: |_| SIGHT_CHOICES.iter().map(|(n, _)| (*n).to_string()).collect(),
+            chosen: |_| format!("{}", fnv_sim::custom_tweaks::sofia_sight_budget()),
+            pick: |_, name| {
+                let val = name.trim().parse::<u32>().unwrap_or(512);
+                fnv_sim::custom_tweaks::set_sofia_sight_budget(val);
+                true
+            },
+            save: |_| format!("{}", fnv_sim::custom_tweaks::sofia_sight_budget()),
+            load: |_, name| {
+                let val = name.trim().parse::<u32>().unwrap_or(512);
+                fnv_sim::custom_tweaks::set_sofia_sight_budget(val);
+                true
+            },
+            ask_keep: false,
+        },
+    );
 }
 
 /// List the renderer's switches: those whose module is part of this run.
