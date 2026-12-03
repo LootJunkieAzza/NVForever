@@ -62,6 +62,244 @@ pub(crate) fn given_switches(args: &Args, line: &[String]) -> nvf_play::settings
     nvf_play::settings::GivenSwitches { given, win }
 }
 
+/// Register custom gameplay tweaks (cell respawn hours + enemy spawn/HP/damage multipliers)
+/// in the Pause Menu → Settings → Gameplay → Combat and `NVForever.ini`.
+fn register_custom_gameplay_tweaks(app: &mut App) {
+    const RESPAWN_CHOICES: &[(&str, Option<f32>)] = &[
+        ("Default", None),
+        ("1h", Some(1.0)),
+        ("2h", Some(2.0)),
+        ("6h", Some(6.0)),
+        ("12h", Some(12.0)),
+        ("24h", Some(24.0)),
+        ("48h", Some(48.0)),
+        ("72h", Some(72.0)),
+    ];
+    add_choice_list(
+        app,
+        Setting {
+            key: "cell-respawn-hours",
+            group: GROUP_WORLD,
+            label: "Cell respawn hours",
+            note: "In-game hours away before cleared cells and respawning enemies reset. Default uses the game/plugin value (72h).",
+            switches: "",
+            get: |_| false,
+            set: |_, _| {},
+            slider: None,
+        },
+        ChoiceList {
+            names: |_| RESPAWN_CHOICES.iter().map(|(n, _)| (*n).to_string()).collect(),
+            chosen: |_| {
+                let cur = fnv_sim::custom_tweaks::cell_respawn_hours();
+                RESPAWN_CHOICES
+                    .iter()
+                    .find(|(_, v)| *v == cur)
+                    .map(|(n, _)| (*n).to_string())
+                    .unwrap_or_else(|| "Default".to_string())
+            },
+            pick: |_, name| {
+                let val = RESPAWN_CHOICES
+                    .iter()
+                    .find(|(n, _)| n.eq_ignore_ascii_case(name.trim()))
+                    .map(|(_, v)| *v)
+                    .unwrap_or_else(|| name.trim().trim_end_matches('h').parse::<f32>().ok().filter(|&h| h > 0.0));
+                fnv_sim::custom_tweaks::set_cell_respawn_hours(val);
+                true
+            },
+            save: |_| {
+                let cur = fnv_sim::custom_tweaks::cell_respawn_hours();
+                RESPAWN_CHOICES
+                    .iter()
+                    .find(|(_, v)| *v == cur)
+                    .map(|(n, _)| (*n).to_string())
+                    .unwrap_or_else(|| "Default".to_string())
+            },
+            load: |_, name| {
+                let val = RESPAWN_CHOICES
+                    .iter()
+                    .find(|(n, _)| n.eq_ignore_ascii_case(name.trim()))
+                    .map(|(_, v)| *v)
+                    .unwrap_or_else(|| name.trim().trim_end_matches('h').parse::<f32>().ok().filter(|&h| h > 0.0));
+                fnv_sim::custom_tweaks::set_cell_respawn_hours(val);
+                true
+            },
+            ask_keep: false,
+        },
+    );
+
+    const SPAWN_CHOICES: &[(&str, u32)] = &[("1x", 1), ("2x", 2), ("3x", 3), ("4x", 4), ("5x", 5)];
+    add_choice_list(
+        app,
+        Setting {
+            key: "enemy-spawn-mult",
+            group: GROUP_WORLD,
+            label: "Enemy spawn multiplier",
+            note: "Multiplies living respawning enemies when entering or resetting a cell (1x = vanilla).",
+            switches: "",
+            get: |_| false,
+            set: |_, _| {},
+            slider: None,
+        },
+        ChoiceList {
+            names: |_| SPAWN_CHOICES.iter().map(|(n, _)| (*n).to_string()).collect(),
+            chosen: |_| format!("{}x", fnv_sim::custom_tweaks::enemy_spawn_mult()),
+            pick: |_, name| {
+                let val = name.trim().trim_end_matches('x').parse::<u32>().unwrap_or(1);
+                fnv_sim::custom_tweaks::set_enemy_spawn_mult(val);
+                true
+            },
+            save: |_| format!("{}x", fnv_sim::custom_tweaks::enemy_spawn_mult()),
+            load: |_, name| {
+                let val = name.trim().trim_end_matches('x').parse::<u32>().unwrap_or(1);
+                fnv_sim::custom_tweaks::set_enemy_spawn_mult(val);
+                true
+            },
+            ask_keep: false,
+        },
+    );
+
+    const STAT_CHOICES: &[(&str, f32)] = &[
+        ("0.5x", 0.5),
+        ("1x", 1.0),
+        ("1.5x", 1.5),
+        ("2x", 2.0),
+        ("3x", 3.0),
+        ("4x", 4.0),
+        ("5x", 5.0),
+    ];
+    add_choice_list(
+        app,
+        Setting {
+            key: "enemy-hp-mult",
+            group: GROUP_WORLD,
+            label: "Enemy HP multiplier",
+            note: "Scales non-player actor maximum health (1x = vanilla).",
+            switches: "",
+            get: |_| false,
+            set: |_, _| {},
+            slider: None,
+        },
+        ChoiceList {
+            names: |_| STAT_CHOICES.iter().map(|(n, _)| (*n).to_string()).collect(),
+            chosen: |_| {
+                let cur = fnv_sim::custom_tweaks::enemy_hp_mult() as f32;
+                STAT_CHOICES
+                    .iter()
+                    .find(|(_, v)| (*v - cur).abs() < 0.01)
+                    .map(|(n, _)| (*n).to_string())
+                    .unwrap_or_else(|| format!("{cur}x"))
+            },
+            pick: |_, name| {
+                let val = name.trim().trim_end_matches('x').parse::<f32>().unwrap_or(1.0);
+                fnv_sim::custom_tweaks::set_enemy_hp_mult(val);
+                true
+            },
+            save: |_| {
+                let cur = fnv_sim::custom_tweaks::enemy_hp_mult() as f32;
+                STAT_CHOICES
+                    .iter()
+                    .find(|(_, v)| (*v - cur).abs() < 0.01)
+                    .map(|(n, _)| (*n).to_string())
+                    .unwrap_or_else(|| format!("{cur}x"))
+            },
+            load: |_, name| {
+                let val = name.trim().trim_end_matches('x').parse::<f32>().unwrap_or(1.0);
+                fnv_sim::custom_tweaks::set_enemy_hp_mult(val);
+                true
+            },
+            ask_keep: false,
+        },
+    );
+
+    add_choice_list(
+        app,
+        Setting {
+            key: "enemy-damage-mult",
+            group: GROUP_WORLD,
+            label: "Enemy damage multiplier",
+            note: "Scales damage dealt to the player on top of difficulty (1x = vanilla).",
+            switches: "",
+            get: |_| false,
+            set: |_, _| {},
+            slider: None,
+        },
+        ChoiceList {
+            names: |_| STAT_CHOICES.iter().map(|(n, _)| (*n).to_string()).collect(),
+            chosen: |_| {
+                let cur = fnv_sim::custom_tweaks::enemy_damage_mult() as f32;
+                STAT_CHOICES
+                    .iter()
+                    .find(|(_, v)| (*v - cur).abs() < 0.01)
+                    .map(|(n, _)| (*n).to_string())
+                    .unwrap_or_else(|| format!("{cur}x"))
+            },
+            pick: |_, name| {
+                let val = name.trim().trim_end_matches('x').parse::<f32>().unwrap_or(1.0);
+                fnv_sim::custom_tweaks::set_enemy_damage_mult(val);
+                true
+            },
+            save: |_| {
+                let cur = fnv_sim::custom_tweaks::enemy_damage_mult() as f32;
+                STAT_CHOICES
+                    .iter()
+                    .find(|(_, v)| (*v - cur).abs() < 0.01)
+                    .map(|(n, _)| (*n).to_string())
+                    .unwrap_or_else(|| format!("{cur}x"))
+            },
+            load: |_, name| {
+                let val = name.trim().trim_end_matches('x').parse::<f32>().unwrap_or(1.0);
+                fnv_sim::custom_tweaks::set_enemy_damage_mult(val);
+                true
+            },
+            ask_keep: false,
+        },
+    );
+
+    add_choice_list(
+        app,
+        Setting {
+            key: "headshot-damage-mult",
+            group: GROUP_WORLD,
+            label: "Headshot damage multiplier",
+            note: "Scales headshot damage dealt to non-player actors on top of normal limb multipliers (1x = vanilla).",
+            switches: "",
+            get: |_| false,
+            set: |_, _| {},
+            slider: None,
+        },
+        ChoiceList {
+            names: |_| STAT_CHOICES.iter().map(|(n, _)| (*n).to_string()).collect(),
+            chosen: |_| {
+                let cur = fnv_sim::custom_tweaks::headshot_damage_mult() as f32;
+                STAT_CHOICES
+                    .iter()
+                    .find(|(_, v)| (*v - cur).abs() < 0.01)
+                    .map(|(n, _)| (*n).to_string())
+                    .unwrap_or_else(|| format!("{cur}x"))
+            },
+            pick: |_, name| {
+                let val = name.trim().trim_end_matches('x').parse::<f32>().unwrap_or(1.0);
+                fnv_sim::custom_tweaks::set_headshot_damage_mult(val);
+                true
+            },
+            save: |_| {
+                let cur = fnv_sim::custom_tweaks::headshot_damage_mult() as f32;
+                STAT_CHOICES
+                    .iter()
+                    .find(|(_, v)| (*v - cur).abs() < 0.01)
+                    .map(|(n, _)| (*n).to_string())
+                    .unwrap_or_else(|| format!("{cur}x"))
+            },
+            load: |_, name| {
+                let val = name.trim().trim_end_matches('x').parse::<f32>().unwrap_or(1.0);
+                fnv_sim::custom_tweaks::set_headshot_damage_mult(val);
+                true
+            },
+            ask_keep: false,
+        },
+    );
+}
+
 /// List the renderer's switches: those whose module is part of this run.
 pub fn register(app: &mut App) {
     let given = given_switches(app.world().resource::<Args>(), &crate::command_line());
@@ -129,6 +367,9 @@ pub fn register(app: &mut App) {
             slider: None,
         },
     );
+    // Custom gameplay tweaks: cell respawn hours, enemy spawn count multiplier,
+    // enemy HP multiplier, and enemy damage multiplier.
+    register_custom_gameplay_tweaks(app);
     // The resolution first, then full screen [owner 2026-10-18].
     register_window_display(app);
     if has_body {

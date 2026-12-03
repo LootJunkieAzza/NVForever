@@ -2448,11 +2448,11 @@ impl<'a> World<'a> {
         self.advance_hours(seconds * scale / 3600.0)
     }
 
-    /// The respawn delay in game hours: the config's, else the `iHoursToRespawnCell`
-    /// setting from the plugins, else [`DEFAULT_RESPAWN_HOURS`].
+    /// The respawn delay in game hours: the runtime tweak if set, else the config's,
+    /// else the `iHoursToRespawnCell` setting from the plugins, else [`DEFAULT_RESPAWN_HOURS`].
     pub fn respawn_hours(&self) -> f32 {
-        self.cfg
-            .respawn_hours
+        crate::custom_tweaks::cell_respawn_hours()
+            .or(self.cfg.respawn_hours)
             .or_else(|| self.setting_f32(RESPAWN_SETTING))
             .unwrap_or(DEFAULT_RESPAWN_HOURS)
     }

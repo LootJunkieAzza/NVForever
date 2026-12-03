@@ -143,7 +143,7 @@ impl Game<'_> {
     /// `fDiffMultHPToPC<level>` (Custom: its own): the damage the player takes is
     /// multiplied by it.
     pub fn damage_to_player_mult(&self) -> f64 {
-        self.difficulty_multipliers(self.difficulty).taken
+        self.difficulty_multipliers(self.difficulty).taken * fnv_sim::custom_tweaks::enemy_damage_mult()
     }
 
     /// `fDiffMultXP<level>` (Custom: its own): kill XP is multiplied by it.

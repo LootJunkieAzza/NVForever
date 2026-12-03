@@ -286,12 +286,58 @@ impl Layout {
             }
         }
 
-        // If the profiles dir has more than one dir inside of it, but it has a Default profile, return that
-        let default = profiles_dir.join("Default");
-        if default.exists() && default.is_dir() {
-            return Some("Default".to_string());
+        // If the profiles dir has more than one dir inside of it, but it has a Default/default profile, return that
+        if let Ok(dirs) = profiles_dir.read_dir() {
+            for entry in dirs.flatten() {
+                if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    if name.eq_ignore_ascii_case("default") {
+                        return Some(name);
+                    }
+                }
+            }
         }
         None
+    }
+
+    /// Auto-detect Amethyst Mod Manager's Fallout New Vegas instance (Flatpak or native)
+    /// and open its active profile (or the explicitly requested `profile`).
+    /// Returns the opened [`Layout`] and, when present in Amethyst's `paths.json`, the
+    /// configured `game_path`.
+    pub fn open_amethyst(profile: Option<&str>) -> Result<(Layout, Option<PathBuf>), InstallError> {
+        let config_dir = amethyst_config_dir().ok_or_else(|| {
+            InstallError::Config(
+                "Amethyst Mod Manager config directory not found (checked ~/.var/app/io.github.Amethyst.ModManager/config/AmethystModManager and ~/.config/AmethystModManager)".to_string(),
+            )
+        })?;
+        let paths_json = config_dir.join("games").join("Fallout New Vegas").join("paths.json");
+        let paths_text = std::fs::read_to_string(&paths_json).map_err(|e| {
+            InstallError::Config(format!("failed to read Amethyst paths.json at {}: {e}", paths_json.display()))
+        })?;
+        let staging_path = json_string_field(&paths_text, "staging_path").ok_or_else(|| {
+            InstallError::Config(format!("{}: missing staging_path", paths_json.display()))
+        })?;
+        let game_path = json_string_field(&paths_text, "game_path")
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+
+        let effective_profile: Option<String> = match profile {
+            Some(p) => Some(p.to_string()),
+            None => {
+                let ini_path = config_dir.join("amethyst.ini");
+                std::fs::read_to_string(&ini_path).ok().and_then(|ini| {
+                    let last_game = ini_value(&ini, "session", "last_game");
+                    if last_game.as_deref().is_some_and(|g| g.eq_ignore_ascii_case("Fallout New Vegas")) {
+                        ini_value(&ini, "session", "last_profile").filter(|p| !p.is_empty())
+                    } else {
+                        None
+                    }
+                })
+            }
+        };
+
+        let layout = Self::open(Path::new(&staging_path), effective_profile.as_deref())?;
+        Ok((layout, game_path))
     }
 
     /// The layout of the instance that started this process (`None` when MO2 did not).
@@ -373,12 +419,12 @@ impl Layout {
         roots
     }
 
-    /// The profile's `plugins.txt`: the active plugins in load order, as MO2 writes it
-    /// ([`parse`]).
+    /// The profile's `plugins.txt`: the active plugins in load order, as MO2 or Amethyst
+    /// writes it ([`parse`], falling back to headerless `plugins.txt` for Amethyst).
     pub fn profile_plugins(&self) -> Result<Vec<String>, InstallError> {
         let path = self.profile.join("plugins.txt");
         let bytes = std::fs::read(&path).map_err(|e| InstallError::Io(path.clone(), e))?;
-        parse(&bytes).ok_or_else(|| InstallError::Config(format!("{} is not an MO2 plugins list (no header line)", path.display())))
+        Ok(parse(&bytes).unwrap_or_else(|| parse_relaxed(&bytes)))
     }
 
     /// The `*.bsa` files the enabled mods hold at their root, highest priority first,
@@ -689,6 +735,66 @@ pub fn parse(bytes: &[u8]) -> Option<Vec<String>> {
         }
     }
     Some(names)
+}
+
+/// Like [`parse`], but does not require MO2's header line (used for Amethyst Mod Manager
+/// profiles whose `plugins.txt` lists plugins directly without the MO2 header).
+pub fn parse_relaxed(bytes: &[u8]) -> Vec<String> {
+    let text = match std::str::from_utf8(bytes) {
+        Ok(t) => t.to_string(),
+        Err(_) => bytes.iter().map(|&b| b as char).collect(),
+    };
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let mut names: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        let name = t.strip_prefix('*').unwrap_or(t).trim();
+        if !name.is_empty() && !names.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+            names.push(name.to_string());
+        }
+    }
+    names
+}
+
+/// Locate Amethyst Mod Manager's config directory (Flatpak or native).
+pub fn amethyst_config_dir() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from)?;
+    let candidates = [
+        home.join(".var/app/io.github.Amethyst.ModManager/config/AmethystModManager"),
+        home.join(".config/AmethystModManager"),
+    ];
+    candidates.into_iter().find(|p| p.is_dir())
+}
+
+/// Minimal JSON string-field extractor (avoids adding a serde_json dependency to fnv-install).
+fn json_string_field(json: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\"");
+    let idx = json.find(&needle)?;
+    let after_key = &json[idx + needle.len()..];
+    let colon = after_key.find(':')?;
+    let after_colon = after_key[colon + 1..].trim_start();
+    let rest = after_colon.strip_prefix('"')?;
+    let mut out = String::new();
+    let mut chars = rest.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => return Some(out),
+            '\\' => match chars.next()? {
+                '"' => out.push('"'),
+                '\\' => out.push('\\'),
+                '/' => out.push('/'),
+                'n' => out.push('\n'),
+                'r' => out.push('\r'),
+                't' => out.push('\t'),
+                other => out.push(other),
+            },
+            other => out.push(other),
+        }
+    }
+    None
 }
 
 /// What to load from MO2's list: its plugins present in `Data` (MO2's merged one), in its

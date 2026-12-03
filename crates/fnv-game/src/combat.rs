@@ -382,12 +382,13 @@ impl Game<'_> {
                 + (level - 1.0).max(0.0) * setting(self, "fAVDHealthLevelMult", 5.0)
                 + d.base_health as f64;
         }
+        let hp_mult = fnv_sim::custom_tweaks::enemy_hp_mult();
         if &d.sig == b"CREA" {
-            return (d.base_health as f64).max(1.0);
+            return (d.base_health as f64 * hp_mult).max(1.0);
         }
         let autocalc = self.acbs_flag(id, d, crate::actor_values::acbs::AUTOCALC, |d| d.autocalc);
         let by_level = if autocalc { (level - 1.0).max(0.0) * setting(self, "fAVDNPCHealthLevelMult", 5.0) } else { 0.0 };
-        (d.base_health as f64 + (end - 1.0).max(0.0) * setting(self, "fAVDNPCHealthEnduranceMult", 5.0) + by_level).max(1.0)
+        ((d.base_health as f64 + (end - 1.0).max(0.0) * setting(self, "fAVDNPCHealthEnduranceMult", 5.0) + by_level) * hp_mult).max(1.0)
     }
 
     pub fn is_dead(&self, r: FormId) -> bool {
@@ -703,7 +704,12 @@ impl Game<'_> {
     pub fn hit(&mut self, target: FormId, damage: f64, mut info: HitInfo) -> HitResult {
         // The difficulty scales the player's hits and the hits on the player, limb damage
         // too (`crate::difficulty`, docs/spec-notes/difficulty.md §3).
-        let mult = self.damage_mult(info.attacker, target);
+        let mut mult = self.damage_mult(info.attacker, target);
+        if target != FormId::PLAYER_REF
+            && info.limb.is_some_and(|l| l.condition == 25 /* PerceptionCondition (head) */)
+        {
+            mult *= fnv_sim::custom_tweaks::headshot_damage_mult();
+        }
         let base = damage;
         let damage = damage * mult;
         if let Some(l) = info.limb.as_mut() {

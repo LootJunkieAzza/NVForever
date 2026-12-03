@@ -123,6 +123,7 @@ impl Game<'_> {
         let containers = if by_time || timed.is_none() { containers } else { self.world.reset_containers(cell) };
         let Some(hours_away) = timed else {
             if !expired {
+                self.multiply_cell_enemies(cell);
                 return None;
             }
             // ResetInterior's reset: no actor comes back (module notes). `attach_cell`
@@ -130,8 +131,10 @@ impl Game<'_> {
             let containers = self.world.reset_containers(cell);
             let reset = CellReset { cell, hours_away: away.unwrap_or(0.0), respawned: Vec::new(), containers };
             self.cell_resets.push(reset.clone());
+            self.multiply_cell_enemies(cell);
             return Some(reset);
         };
+        fnv_sim::custom_tweaks::clear_cell_multiplied(cell.0);
         let placed = self.world.placed;
         let dead: Vec<FormId> = placed
             .by_cell
@@ -146,7 +149,40 @@ impl Game<'_> {
         }
         let reset = CellReset { cell, hours_away, respawned: dead, containers };
         self.cell_resets.push(reset.clone());
+        self.multiply_cell_enemies(cell);
         Some(reset)
+    }
+
+    /// Spawn extra copies of living respawning actors in `cell` when `enemy-spawn-mult > 1`.
+    fn multiply_cell_enemies(&mut self, cell: FormId) {
+        let mult = fnv_sim::custom_tweaks::enemy_spawn_mult();
+        if mult <= 1 || !fnv_sim::custom_tweaks::mark_cell_multiplied(cell.0) {
+            return;
+        }
+        let placed = self.world.placed;
+        let candidates: Vec<(FormId, [f32; 3], [f32; 3])> = placed
+            .by_cell
+            .get(&cell)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter_map(|r| {
+                let p = placed.get(r)?;
+                if !matches!(&p.sig, b"ACHR" | b"ACRE") || self.is_dead(r) || self.starts_dead(r) || !self.respawns(r) {
+                    return None;
+                }
+                let base = base_of(self, r)?;
+                Some((base, p.pos, p.rot))
+            })
+            .collect();
+        let extra_copies = mult - 1;
+        for (base, pos, rot) in candidates {
+            for i in 0..extra_copies {
+                let angle = (i as f32) * std::f32::consts::TAU / (extra_copies as f32);
+                let offset_pos = [pos[0] + 64.0 * angle.cos(), pos[1] + 64.0 * angle.sin(), pos[2]];
+                let _ = self.create_at(base, Some(cell), offset_pos, rot);
+            }
+        }
     }
 
     /// The reference `r` starts again as authored, alive (module notes).

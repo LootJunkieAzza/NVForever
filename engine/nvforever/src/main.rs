@@ -357,6 +357,10 @@ struct Args {
     /// plugins load, with MO2 closed (issue #1526).
     #[arg(long, value_name = "INSTANCE")]
     mo2: Option<PathBuf>,
+    /// Auto-detect Amethyst Mod Manager's Fallout New Vegas instance and active profile
+    /// (override the profile with --profile).
+    #[arg(long, conflicts_with = "mo2")]
+    amethyst: bool,
     /// The profile in that instance (default: the instance's selected_profile).
     #[arg(long, value_name = "NAME")]
     profile: Option<String>,
@@ -1421,6 +1425,25 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     for problem in fnv_util::words::load(&fnv_util::words::dirs(exe_dir.as_deref(), home.as_deref())) {
         eprintln!("warning: language file skipped: {problem}");
     }
+    // Auto-detect Amethyst Mod Manager when `--amethyst` is passed.
+    let amethyst_layout = if args.amethyst {
+        match fnv_install::mo2::Layout::open_amethyst(args.profile.as_deref()) {
+            Ok((l, game_path)) => {
+                if args.data.is_none() {
+                    if let Some(gp) = game_path {
+                        args.data = Some(gp);
+                    }
+                }
+                Some(l)
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                return AppExit::error();
+            }
+        }
+    } else {
+        None
+    };
     // The game's folder: `--data`, NVForever.ini or asked for; its files checked (setup.rs).
     let install = match setup::game_install(args.data.as_deref()) {
         Ok(g) => g,
@@ -1435,20 +1458,25 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // also where the writer has none at hand (saves, test aids; #994).
     fnv_install::remember_game(&install);
     let default_plugins = args.plugins.iter().map(String::as_str).eq(MASTERS);
-    // A Mod Organizer 2 instance named on the command line (#1526): its selected (or
-    // `--profile`) profile's mods layer over Data and its plugins load, with MO2 closed.
-    let mo2 = match &args.mo2 {
-        Some(instance) => match fnv_install::mo2::Layout::open(instance, args.profile.as_deref()) {
-            Ok(l) => {
-                eprintln!("setup: Mod Organizer 2 instance: {} profile {} ({} mod folder(s))", l.mods.display(), l.profile_name(), l.mod_roots().len());
-                Some(l)
-            }
-            Err(e) => {
-                eprintln!("error: {e}");
-                return AppExit::error();
-            }
-        },
-        None => None,
+    // A Mod Organizer 2 (or Amethyst) instance named on the command line (#1526): its
+    // selected (or `--profile`) profile's mods layer over Data and its plugins load.
+    let mo2 = if let Some(l) = amethyst_layout {
+        eprintln!("setup: Amethyst Mod Manager instance: {} profile {} ({} mod folder(s))", l.mods.display(), l.profile_name(), l.mod_roots().len());
+        Some(l)
+    } else {
+        match &args.mo2 {
+            Some(instance) => match fnv_install::mo2::Layout::open(instance, args.profile.as_deref()) {
+                Ok(l) => {
+                    eprintln!("setup: Mod Organizer 2 instance: {} profile {} ({} mod folder(s))", l.mods.display(), l.profile_name(), l.mod_roots().len());
+                    Some(l)
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return AppExit::error();
+                }
+            },
+            None => None,
+        }
     };
     // `--mo2` phase 2b: the profile's own saves and INI files. MO2's `settings.ini` keeps
     // `LocalSaves` (saves in `<profile>/saves`, which MO2 maps over the game's own folder)
