@@ -1636,14 +1636,16 @@ pub(crate) fn fight(
         let i = embedded_node_index(&rig.skel.names, node)?;
         nodes.get(*rig.nodes.get(i)?).ok().map(|g| bevy_to_game(g.translation()).to_array())
     };
-    // Where everyone is: feet and chest (game space), and size.
+    // Where everyone is: feet and chest (game space), size, and horizontal velocity.
     let mut places: HashMap<u32, (V3, V3, f32)> = HashMap::new();
-    for (rig, g, vis, _, dying, corpse, ..) in &actors {
+    let mut actor_vels: HashMap<u32, [f32; 2]> = HashMap::new();
+    for (rig, g, vis, _, dying, corpse, _, _, loco) in &actors {
         if vis.get() && !dying && !corpse {
             let feet = bevy_to_game(g.translation()).to_array();
             let scale = g.affine().transform_vector3(Vec3::Z).length().max(0.1);
             let eye = EYE_HEIGHT * scale * if crouched_now.contains(&rig.reference) { stance::CROUCH_EYE } else { 1.0 };
             places.insert(rig.reference, (feet, crate::detection::eyes_of(phys.as_deref(), rig.reference, feet, eye), scale));
+            actor_vels.insert(rig.reference, loco.map_or([0.0, 0.0], |l| l.velocity));
         }
     }
     if let Some(p) = player.as_deref() {
@@ -1684,6 +1686,7 @@ pub(crate) fn fight(
     let clock = time.elapsed_secs();
     let player_feet = player.as_deref().map(|p| p.feet);
     let sofia_player_vel = player_feet.map_or([0.0, 0.0], |pf| fnv_sim::custom_tweaks::sofia_update_player_motion(pf, clock));
+    actor_vels.insert(FormId::PLAYER_REF.0, sofia_player_vel);
     let mut sofia_heavy_used: usize = 0;
     let space = location.as_deref().map(|l| l.interior.map_or(Space::World(l.world), Space::Interior));
     let nav = nav.as_deref().map(|n| &n.graph);
@@ -2182,13 +2185,41 @@ pub(crate) fn fight(
             let mut hold_fire = fleeing || range_hold.is_some();
             // Its blast would catch a comrade or a bystander (§17.6).
             let blast = gun.map_or(0.0, |r| r.blast);
+            let smart_launcher = blast > 0.0 && fnv_sim::custom_tweaks::sofia_smart_launchers();
+            let proj_speed = if smart_launcher {
+                held.and_then(|w| c.forms.chain(w, None))
+                    .and_then(|ch| ch.projectile)
+                    .and_then(|p| c.forms.projectiles.get(&p))
+                    .map_or(1800.0, |p| p.speed.max(400.0))
+            } else {
+                1800.0
+            };
             let caught = if blast > 0.0 {
                 let spares = style.is_none_or(|s| g.spares_spectators(me, s));
                 let ignores_group = style.is_some_and(|s| s.ignore_damaging_group);
+                let lead = if smart_launcher {
+                    (vec::len(vec::sub(tchest, eyes)) / proj_speed).clamp(0.0, 1.35)
+                } else {
+                    0.0
+                };
+                let tvel = actor_vels.get(&target.0).copied().unwrap_or([0.0, 0.0]);
+                let impact = [tchest[0] + tvel[0] * lead, tchest[1] + tvel[1] * lead, tchest[2]];
+                let safe_radius = if smart_launcher { blast + 48.0 } else { blast };
                 places
                     .iter()
                     .filter(|(k, _)| **k != id && **k != target.0)
-                    .filter(|(_, p)| vec::len(vec::sub([p.0[0], p.0[1], p.0[2] + (p.1[2] - p.0[2]) * CHEST], tchest)) < blast)
+                    .filter(|(k, p)| {
+                        let now_pos = [p.0[0], p.0[1], p.0[2] + (p.1[2] - p.0[2]) * CHEST];
+                        let hit_now = vec::len(vec::sub(now_pos, tchest)) < blast;
+                        let hit_later = if smart_launcher {
+                            let avel = actor_vels.get(k).copied().unwrap_or([0.0, 0.0]);
+                            let later_pos = [now_pos[0] + avel[0] * lead, now_pos[1] + avel[1] * lead, now_pos[2]];
+                            vec::len(vec::sub(later_pos, impact)) < safe_radius || vec::len(vec::sub(now_pos, impact)) < safe_radius
+                        } else {
+                            false
+                        };
+                        hit_now || hit_later
+                    })
                     .map(|(k, _)| FormId(*k))
                     .find(|k| !g.would_attack(me, *k) && if g.comrades(me, *k) { !ignores_group } else { spares })
             } else {
@@ -3051,6 +3082,18 @@ pub(crate) fn fight(
                         }
                         if !trigger {
                             fighter.firing_for = 0.0;
+                        } else if smart_launcher {
+                            // Predictive Explosives (sofia-smart-launchers): lead moving targets
+                            // and aim near the ground at their feet (+12z FootLift) for reliable splash!
+                            let lead = (shot_distance / proj_speed).clamp(0.0, 1.35);
+                            let tvel = actor_vels.get(&target.0).copied().unwrap_or([0.0, 0.0]);
+                            let pred_feet = [tfeet[0] + tvel[0] * lead, tfeet[1] + tvel[1] * lead, tfeet[2] + 12.0];
+                            let pred_chest = [tchest[0] + tvel[0] * lead, tchest[1] + tvel[1] * lead, tchest[2]];
+                            if crate::detection::clear_sight(phys.as_deref_mut(), eyes, pred_feet) {
+                                aim_at = pred_feet;
+                            } else if crate::detection::clear_sight(phys.as_deref_mut(), eyes, pred_chest) {
+                                aim_at = pred_chest;
+                            }
                         }
                     }
                     fighter.pulled = trigger;

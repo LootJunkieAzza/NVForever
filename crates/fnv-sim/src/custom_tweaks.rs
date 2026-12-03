@@ -27,9 +27,10 @@ static SOFIA_SUPPRESSION: AtomicBool = AtomicBool::new(true);
 static SOFIA_SNIPER_SCATTER: AtomicBool = AtomicBool::new(true);
 static SOFIA_OCCLUDED_FLANK: AtomicBool = AtomicBool::new(true);
 static SOFIA_PLAYSTYLE_ADAPT: AtomicBool = AtomicBool::new(true);
-// Sofia AI Suite — Wave 2: Humanized Marksmanship & Gunfire Echo Reinforcements
+// Sofia AI Suite — Wave 2: Humanized Marksmanship, Gunfire Echo & Smart Launchers
 static SOFIA_HUMAN_AIM: AtomicBool = AtomicBool::new(true);
 static SOFIA_BATTLE_ECHO: AtomicBool = AtomicBool::new(true);
+static SOFIA_SMART_LAUNCHERS: AtomicBool = AtomicBool::new(true);
 static SOFIA_PLAYER_LIGHT: AtomicU32 = AtomicU32::new(0x42c8_0000); // 100.0f32
 static SOFIA_PIP_LIGHT_ON: AtomicBool = AtomicBool::new(false);
 static MULTIPLIED_CELLS: OnceLock<Mutex<HashSet<u32>>> = OnceLock::new();
@@ -510,4 +511,13 @@ pub fn sofia_battle_echo() -> bool {
 
 pub fn set_sofia_battle_echo(on: bool) {
     SOFIA_BATTLE_ECHO.store(on, Ordering::Relaxed);
+}
+
+/// Sofia AI Suite — Predictive Explosives & Future Ally Path Safety toggle.
+pub fn sofia_smart_launchers() -> bool {
+    SOFIA_SMART_LAUNCHERS.load(Ordering::Relaxed)
+}
+
+pub fn set_sofia_smart_launchers(on: bool) {
+    SOFIA_SMART_LAUNCHERS.store(on, Ordering::Relaxed);
 }

@@ -592,6 +592,20 @@ fn register_custom_gameplay_tweaks(app: &mut App) {
             slider: None,
         },
     );
+
+    add_setting(
+        app,
+        Setting {
+            key: "sofia-smart-launchers",
+            group: GROUP_WORLD,
+            label: "Sofia AI: Predictive launchers & ally safety",
+            note: "On: NPCs with missile/grenade launchers lead moving targets, aim near feet for splash damage, and hold fire if a charging melee ally would run into the blast.",
+            switches: "",
+            get: |_| fnv_sim::custom_tweaks::sofia_smart_launchers(),
+            set: |_, on| fnv_sim::custom_tweaks::set_sofia_smart_launchers(on),
+            slider: None,
+        },
+    );
 }
 
 /// List the renderer's switches: those whose module is part of this run.
