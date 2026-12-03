@@ -1019,6 +1019,8 @@ struct Resident {
     named: bool,
     /// Handed to the AI (once the game state is there).
     joined: bool,
+    /// A never-loaded persistent handover starts in low process when off screen.
+    handover: bool,
     spawned: bool,
     /// Created by a script and not drawn yet: drawn in the first frame it is in view,
     /// past the read-ahead and the frame's spawn budget (`nav::Who::at_once`).
@@ -1340,6 +1342,15 @@ struct Core {
     /// their furniture, or found on it already), and actors left where they were because
     /// they were in the loaded area before the trip.
     arrivals: [usize; 3],
+    /// Persistent actors (without No Low Level Processing) by non-home package target
+    /// cell, and the loaded cells and runtime links last considered for handover
+    /// ([`Core::take_persistent_targeting`], #3052, #3036).
+    persistent_by_target_cell: Option<PersistentTargetIndex>,
+    persistent_loaded_seen: BTreeSet<FormId>,
+    persistent_links_seen: HashMap<FormId, FormId>,
+    /// Persistent actors handed over because a package targets a loaded cell (eligible for
+    /// arrival placement when their active package targets the newly loaded area, #3052).
+    far_targets: HashSet<u32>,
 }
 
 /// A trip of the player behind a loading screen ([`Core::arrive`]).
@@ -1558,6 +1569,230 @@ fn is_actor(refs: &RefTable, id: FormId) -> bool {
     refs.get(id).is_some_and(|r| matches!(&r.sig, b"ACHR" | b"ACRE"))
 }
 
+fn is_persistent_actor(refs: &RefTable, id: FormId) -> bool {
+    refs.get(id).is_some_and(|r| {
+        matches!(&r.sig, b"ACHR" | b"ACRE")
+            && (r.in_persistent_group || r.flags & fnv_sim::refs::FLAG_PERSISTENT != 0)
+    })
+}
+
+/// Static cell key for [`Core::persistent_by_target_cell`]: interior cells by FormID,
+/// exterior places by `(worldspace, grid square)` so persistent exterior markers whose
+/// `PlacedRef::cell` is the worldspace's persistent cell still match the exterior grid
+/// square they stand in [design, #3052, #3036].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum TargetCell {
+    Interior(FormId),
+    Exterior(FormId, (i32, i32)),
+}
+
+/// Reverse lookup from exterior grid cell FormID -> `(worldspace, grid)` [design, #3052, #3036].
+type ExteriorGridMap = HashMap<FormId, (FormId, (i32, i32))>;
+
+/// Lazy once-per-run reverse index from [`TargetCell`] -> persistent actors placed
+/// elsewhere whose package list targets that cell, paired with a reverse lookup from
+/// exterior grid cell FormID -> `(worldspace, grid)` for O(1) scans of
+/// `Game::loaded_cells` [design, #3052, #3036].
+struct PersistentTargetIndex {
+    by_target: HashMap<TargetCell, Vec<FormId>>,
+    by_actor: HashMap<FormId, IndexedPackageTargets>,
+    by_reference: HashMap<FormId, BTreeSet<FormId>>,
+    actors: Vec<FormId>,
+    exterior_grid: ExteriorGridMap,
+}
+
+#[derive(Default)]
+struct IndexedPackageTargets {
+    cells: Vec<TargetCell>,
+    references: Vec<FormId>,
+}
+
+impl PersistentTargetIndex {
+    fn cell_key(&self, refs: &RefTable, cell: FormId) -> Option<TargetCell> {
+        if let Some(&(world, grid)) = self.exterior_grid.get(&cell) {
+            return Some(TargetCell::Exterior(world, grid));
+        }
+        refs.world_of(cell).is_none().then_some(TargetCell::Interior(cell))
+    }
+}
+
+fn target_cell_of_place(refs: &RefTable, cell: FormId, pos: [f32; 3]) -> TargetCell {
+    match refs.world_of(cell) {
+        Some(world) => TargetCell::Exterior(world, fnv_world::cell_of(pos[0], pos[1])),
+        None => TargetCell::Interior(cell),
+    }
+}
+
+fn ref_target_cell(game: &Game, r: FormId) -> Option<TargetCell> {
+    if r == FormId::PLAYER_REF {
+        return None;
+    }
+    let refs = game.world.placed;
+    let pr = refs.get(r)?;
+    if matches!(&pr.sig, b"ACHR" | b"ACRE") || game.data.actors.contains_key(&pr.base) {
+        return None;
+    }
+    let (cell, pos) = match game.world.peek(r) {
+        Some(s) if s.cell.is_some() => (s.cell?, s.pos),
+        _ => (pr.cell?, pr.pos),
+    };
+    Some(target_cell_of_place(refs, cell, pos))
+}
+
+/// The static location a package targets before resolving a marker's current cell
+/// [design, #3052, #3036].
+enum PackageTarget {
+    Reference(FormId),
+    Cell(FormId),
+}
+
+fn package_target(game: &Game, actor: FormId, pkg: FormId) -> Option<PackageTarget> {
+    use fnv_game::package::{LocationKind, PackageType};
+    let def = game.package_def(&pkg)?;
+    if matches!(
+        def.ty,
+        PackageType::Follow | PackageType::Accompany | PackageType::Escort | PackageType::FleeNotCombat
+    ) || (def.ty == PackageType::Guard && def.remain_near_reference())
+    {
+        return None;
+    }
+    match def.location?.kind {
+        LocationKind::NearReference(Some(r)) => Some(PackageTarget::Reference(r)),
+        LocationKind::InCell(Some(c)) => Some(PackageTarget::Cell(c)),
+        LocationKind::NearLinked => game.linked_ref(actor).map(PackageTarget::Reference),
+        _ => None,
+    }
+}
+
+fn package_target_cell(
+    game: &Game,
+    actor: FormId,
+    pkg: FormId,
+    exterior_grid: Option<&ExteriorGridMap>,
+) -> Option<TargetCell> {
+    package_target(game, actor, pkg)?.cell(game, exterior_grid)
+}
+
+impl PackageTarget {
+    fn cell(&self, game: &Game, exterior_grid: Option<&ExteriorGridMap>) -> Option<TargetCell> {
+        let refs = game.world.placed;
+        match *self {
+            Self::Reference(r) => ref_target_cell(game, r),
+            Self::Cell(c) => match refs.world_of(c) {
+                None => Some(TargetCell::Interior(c)),
+                Some(world) => exterior_grid
+                    .and_then(|g| g.get(&c).map(|&(w, grid)| TargetCell::Exterior(w, grid)))
+                    .or_else(|| {
+                        refs.world_grid
+                            .get(&world)?
+                            .iter()
+                            .find_map(|(&grid, &cid)| (cid == c).then_some(TargetCell::Exterior(world, grid)))
+                    }),
+            },
+        }
+    }
+}
+
+fn is_target_loaded(game: &Game, world: &WorldData, streamer: &Streamer, tc: TargetCell) -> bool {
+    match tc {
+        TargetCell::Interior(c) => streamer.interior == Some(c.0) || game.loaded_cells.contains(&c),
+        TargetCell::Exterior(w, g) => {
+            (streamer.interior.is_none() && w.0 == world.world && streamer.loaded.contains_key(&g))
+                || game
+                    .world
+                    .placed
+                    .world_grid
+                    .get(&w)
+                    .and_then(|grid| grid.get(&g))
+                    .is_some_and(|c| game.loaded_cells.contains(c))
+        }
+    }
+}
+
+/// Build the reverse index from the placed persistent actors once. Runtime package
+/// changes refresh only the affected entries, or revisit this shortlist for a shared
+/// definition or list edit [design, #3052, #3036].
+fn build_persistent_target_index(game: &Game) -> PersistentTargetIndex {
+    let refs = game.world.placed;
+    let mut exterior_grid: ExteriorGridMap = HashMap::new();
+    for (&world, grid) in &refs.world_grid {
+        for (&xy, &cell) in grid {
+            exterior_grid.insert(cell, (world, xy));
+        }
+    }
+    let actors = refs.refs.iter().filter_map(|(&actor, r)| {
+        (matches!(&r.sig, b"ACHR" | b"ACRE") && (r.in_persistent_group || r.flags & fnv_sim::refs::FLAG_PERSISTENT != 0)).then_some(actor)
+    }).collect();
+    let mut index = PersistentTargetIndex { by_target: HashMap::new(), by_actor: HashMap::new(), by_reference: HashMap::new(), actors, exterior_grid };
+    index.rebuild(game);
+    index
+}
+
+impl PersistentTargetIndex {
+    fn rebuild(&mut self, game: &Game) {
+        self.by_target.clear();
+        self.by_actor.clear();
+        self.by_reference.clear();
+        let actors = std::mem::take(&mut self.actors);
+        for &actor in &actors {
+            self.refresh_actor(game, actor);
+        }
+        self.actors = actors;
+    }
+
+    fn refresh_actor(&mut self, game: &Game, actor: FormId) {
+        if let Some(previous) = self.by_actor.remove(&actor) {
+            for reference in previous.references {
+                if let std::collections::hash_map::Entry::Occupied(mut entry) = self.by_reference.entry(reference) {
+                    entry.get_mut().remove(&actor);
+                    if entry.get().is_empty() {
+                        entry.remove();
+                    }
+                }
+            }
+            for cell in previous.cells {
+                if let std::collections::hash_map::Entry::Occupied(mut entry) = self.by_target.entry(cell) {
+                    entry.get_mut().retain(|&id| id != actor);
+                    if entry.get().is_empty() {
+                        entry.remove();
+                    }
+                }
+            }
+        }
+        let refs = game.world.placed;
+        if !is_persistent_actor(refs, actor) || game.world.peek(actor).is_some_and(|s| s.deleted()) || game.no_low_level_processing(actor) {
+            return;
+        }
+        let placed = &refs.refs[&actor];
+        let home = placed.cell.map(|cell| target_cell_of_place(refs, cell, placed.pos));
+        let scripted = game.extra.get(&actor).and_then(|e| e.script_package);
+        let mut targets = IndexedPackageTargets::default();
+        for package in game.package_list(actor).into_iter().chain(scripted) {
+            let Some(target) = package_target(game, actor, package) else { continue };
+            // Keep the dependency even if the marker currently shares the actor's home cell.
+            match target {
+                PackageTarget::Reference(reference)
+                    if reference != FormId::PLAYER_REF && !is_actor(refs, reference)
+                        && !targets.references.contains(&reference) =>
+                {
+                    self.by_reference.entry(reference).or_default().insert(actor);
+                    targets.references.push(reference);
+                }
+                _ => {}
+            }
+            if let Some(cell) = target.cell(game, Some(&self.exterior_grid))
+                .filter(|cell| Some(*cell) != home && !targets.cells.contains(cell))
+            {
+                self.by_target.entry(cell).or_default().push(actor);
+                targets.cells.push(cell);
+            }
+        }
+        if !targets.cells.is_empty() || !targets.references.is_empty() {
+            self.by_actor.insert(actor, targets);
+        }
+    }
+}
+
 impl Residents {
     /// The residents in the high process now (FormIDs), for the game digest test aid
     /// (game_digest.rs).
@@ -1690,6 +1925,10 @@ impl Residents {
             loaded_at: HashMap::new(),
             clock_hours: 0.0,
             arrivals: [0; 3],
+            persistent_by_target_cell: None,
+            persistent_loaded_seen: BTreeSet::new(),
+            persistent_links_seen: HashMap::new(),
+            far_targets: HashSet::new(),
         };
         for name in names.iter().flat_map(|n| n.split(',')).map(str::trim).filter(|n| !n.is_empty()) {
             if name.eq_ignore_ascii_case("all") {
@@ -1909,6 +2148,7 @@ impl Core {
             label,
             named,
             joined: false,
+            handover: false,
             spawned: false,
             at_once: false,
             root: None,
@@ -2007,11 +2247,32 @@ impl Core {
                 CellKey::Interior(id) => (world.index.cells.get(&id), None),
             };
             let mut behind_doors = Vec::new();
+            let mut behind_worlds = Vec::new();
             for r in cell.into_iter().flat_map(|c| c.refs.iter()).chain(persistent.into_iter().flatten()) {
                 if is_actor(refs, FormId(*r)) {
                     self.add(refs, FormId(*r), None);
                 } else if let Some(tp) = refs.get(FormId(*r)).and_then(|d| d.teleport.as_ref()) {
-                    behind_doors.extend(refs.teleport_cell(tp).filter(|c| refs.world_of(*c).is_none() && key != CellKey::Interior(c.0)));
+                    if let Some(c) = refs.teleport_cell(tp) {
+                        match refs.world_of(c) {
+                            None if key != CellKey::Interior(c.0) => behind_doors.push(c),
+                            // A load door into a child worldspace (one with a parent, e.g.
+                            // Oasis behind WastelandDoorToOasis, Freeside, the Strip): hand
+                            // over that child worldspace's persistent actors so e.g. TTW's
+                            // Birch in Oasis can walk out to the gate [design, #3052]. Root
+                            // worldspaces (`parent.is_none()`, e.g. WastelandNV / Wasteland)
+                            // are excluded for both interior and exterior doors so standing
+                            // near an exit gate never dumps the whole wasteland's persistent
+                            // cell into AI at once.
+                            Some(dest_world)
+                                if !behind_worlds.contains(&dest_world)
+                                    && (matches!(key, CellKey::Interior(_)) || dest_world.0 != world.world)
+                                    && world.index.worldspaces.get(&dest_world.0).is_some_and(|ws| ws.parent.is_some()) =>
+                            {
+                                behind_worlds.push(dest_world);
+                            }
+                            _ => {}
+                        }
+                    }
                 }
             }
             // The original's Mid-Low level: the actors of the interiors reached by doors
@@ -2030,6 +2291,22 @@ impl Core {
                     info!("ai: {} behind a door from the loaded cells, in {}: {}", names.len(), c.edid.as_deref().unwrap_or("an interior"), names.join(", "));
                 }
             }
+            for dest_world in behind_worlds {
+                let Some(pcell) = world.index.worldspaces.get(&dest_world.0).and_then(|ws| ws.persistent_cell) else { continue };
+                let Some(c) = world.index.cells.get(&pcell) else { continue };
+                let had = self.list.len();
+                for r in c.refs.iter().filter(|r| is_persistent_actor(refs, FormId(**r))) {
+                    self.add(refs, FormId(*r), None);
+                }
+                if self.list.len() > had {
+                    for resident in &mut self.list[had..] {
+                        resident.handover = true;
+                    }
+                    let names: Vec<&str> = self.list[had..].iter().map(|r| r.label.as_str()).collect();
+                    let wname = world.index.worldspaces.get(&dest_world.0).and_then(|ws| ws.edid.as_deref()).unwrap_or("a worldspace");
+                    info!("ai: {} persistent behind a door into {wname}: {}", names.len(), names.join(", "));
+                }
+            }
         }
         if self.list.len() > before {
             debug!("ai: {} more residents ({} in all)", self.list.len() - before, self.list.len());
@@ -2042,9 +2319,13 @@ impl Core {
     /// where it was put (an actor placed in a cell that is not loaded, moved into one
     /// that is or will be: Sunny Smiles to the gas station). [Until 2026-10-11 the AI
     /// kept such an actor where it had stood: owner playtest.]
-    fn take_moved(&mut self, game: &mut Game, all: bool, mut phys: Option<&mut PhysState>) {
+    fn take_moved(&mut self, game: &mut Game, all: bool, mut phys: Option<&mut PhysState>) -> BTreeSet<FormId> {
         let refs = game.world.placed;
+        let mut actors_with_moved_targets = BTreeSet::new();
         for (id, ours) in self.ai.moved_by_scripts(game) {
+            if let Some(actors) = self.persistent_by_target_cell.as_ref().and_then(|index| index.by_reference.get(&id)) {
+                actors_with_moved_targets.extend(actors);
+            }
             // An actor a script made (PlaceAtMe) is in no plugin's table of placed
             // references, yet the AI looks after it (`ours`): it is moved as any other.
             // Left out here, its character stayed where it was made, and the walker, which
@@ -2084,6 +2365,7 @@ impl Core {
                 info!("ai [{}] {label}: put at ({:.0}, {:.0}, {:.0}) in {cell} {why}: a resident from there", self.clock_text, pos[0], pos[1], pos[2]);
             }
         }
+        actors_with_moved_targets
     }
 
     /// With `all`: the placed actors that stand in a loaded cell other than the one they
@@ -2110,6 +2392,62 @@ impl Core {
             let label = self.list.last().map_or_else(|| id.to_string(), |r| r.label.clone());
             let cell = s.cell.map_or_else(|| "no cell".to_string(), |c| game.data.name(c));
             info!("ai [{}] {label}: at ({:.0}, {:.0}, {:.0}) in {cell}, away from the cell it was placed in: a resident from there", self.clock_text, s.pos[0], s.pos[1], s.pos[2]);
+        }
+    }
+
+    /// With `all`: hand over persistent actors placed in unloaded cells (including
+    /// never-loaded interiors not adjacent by a load door, e.g. TTW's Shorty in
+    /// `BigTownCommonHouse1` targeting `GermPoliceHQ02`, or Forty in `PFallsEulogysPad`
+    /// targeting persistent exterior marker `MQ07FortyStartMark` in `Wasteland`) when a
+    /// cell targeted by one of their packages loads [design, #3052, #3036]. Actors with
+    /// `No Low Level Processing` are excluded.
+    fn take_persistent_targeting(&mut self, game: &mut Game, moved_targets: BTreeSet<FormId>) {
+        let (definitions_changed, mut actors_changed) = game.take_package_target_changes();
+        actors_changed.extend(moved_targets);
+        if self.persistent_links_seen != game.jip2.links {
+            actors_changed.extend(self.persistent_links_seen.keys().chain(game.jip2.links.keys()).copied().filter(|actor| {
+                self.persistent_links_seen.get(actor) != game.jip2.links.get(actor)
+            }));
+            self.persistent_links_seen.clone_from(&game.jip2.links);
+        }
+        let refresh = definitions_changed || !actors_changed.is_empty();
+        if !refresh && self.persistent_loaded_seen == game.loaded_cells {
+            return;
+        }
+        let index = match &mut self.persistent_by_target_cell {
+            Some(index) => {
+                if definitions_changed {
+                    index.rebuild(game);
+                } else {
+                    for actor in actors_changed {
+                        index.refresh_actor(game, actor);
+                    }
+                }
+                index
+            }
+            slot @ None => slot.insert(build_persistent_target_index(game)),
+        };
+        let refs = game.world.placed;
+        let mut found = Vec::new();
+        for &cell in &game.loaded_cells {
+            if !refresh && self.persistent_loaded_seen.contains(&cell) {
+                continue;
+            }
+            let Some(target) = index.cell_key(refs, cell) else { continue };
+            if let Some(actors) = index.by_target.get(&target) {
+                found.extend(actors.iter().filter(|actor| !self.known.contains(&actor.0) && !game.world.peek(**actor).is_some_and(|s| s.deleted())).map(|&actor| (actor, cell)));
+            }
+        }
+        self.persistent_loaded_seen = game.loaded_cells.clone();
+        for (id, target_cell) in found {
+            if self.known.contains(&id.0) {
+                continue;
+            }
+            self.add(refs, id, None);
+            self.far_targets.insert(id.0);
+            let resident = self.list.last_mut().expect("actor just added");
+            resident.handover = true;
+            debug!("ai [{}] {}: persistent actor targeting loaded cell {}: handed to Low AI", self.clock_text, resident.label, game.data.name(target_cell));
         }
     }
 
@@ -2219,7 +2557,7 @@ impl Core {
     }
 
     /// The residents not handed to the AI yet are.
-    fn join(&mut self, game: &Game) {
+    fn join(&mut self, game: &Game, view: Option<(&WorldData, &Streamer)>) {
         for r in self.list.iter_mut().filter(|r| !r.joined) {
             r.joined = true;
             if let Err(e) = self.ai.add(game, r.actor) {
@@ -2238,6 +2576,13 @@ impl Core {
                     // House's chamber, Turning Speed 30, never turns either (#2431).
                     self.ai.fix_heading(r.actor);
                     info!("ai: {} never turns (a fixture: Immobile, Unaggressive, Helps Nobody, unarmed): it keeps its heading", r.label);
+                }
+            }
+            if r.handover {
+                if let (Some((world, streamer)), Some(agent)) = (view, self.ai.agents.get(&r.actor)) {
+                    let (space, feet) = (agent.walker.space, agent.walker.feet);
+                    let level = level_for(simulated(world, streamer, space, feet), false, streamer.buffer.holds(space, feet));
+                    self.ai.set_handover_level(game, r.actor, level);
                 }
             }
         }
@@ -2285,7 +2630,7 @@ impl Core {
         if self.trip.is_none() {
             return;
         }
-        self.join(game);
+        self.join(game, Some((world, streamer)));
         // Once the cells around the player are all in (the screen stays up for them):
         // before, a walk's end could be in a cell not loaded yet and the walk left to be
         // made in sight (Boone stopped in the gift shop, the dinosaur's cell not in).
@@ -2294,6 +2639,7 @@ impl Core {
         }
         let trip = self.trip.as_mut().expect("checked");
         let doors = trip.doors.get_or_insert_with(|| interiors_behind_doors(world, streamer, game.world.placed));
+        let exterior_grid = self.persistent_by_target_cell.as_ref().map(|i| &i.exterior_grid);
         let near = |p: fnv_nav::Place| drawn(world, streamer, p.space, p.pos) || streamer.buffer.holds(p.space, p.pos) || matches!(p.space, Space::Interior(c) if doors.contains(&c));
         for r in self.list.iter_mut().filter(|r| r.joined && !r.failed) {
             // Each resident once; those seen shortly before, and one a script has just
@@ -2302,10 +2648,25 @@ impl Core {
                 continue;
             }
             let Some(a) = self.ai.agents.get(&r.actor) else { continue };
-            if !near(fnv_nav::Place { space: a.walker.space, pos: a.walker.feet }) {
+            let from = fnv_nav::Place { space: a.walker.space, pos: a.walker.feet };
+            let arrival = if near(from) {
+                self.ai.arrive(game, &nav.graph, r.actor, &near)
+            } else if !r.been_loaded
+                && self.far_targets.contains(&r.actor.0)
+                && game
+                    .select_package(r.actor)
+                    .and_then(|p| package_target_cell(game, r.actor, p, exterior_grid))
+                    .is_some_and(|tc| is_target_loaded(game, world, streamer, tc))
+            {
+                // A never-loaded persistent actor whose active package sends it into the
+                // newly loaded cell (e.g. Shorty from BigTownCommonHouse1 to GermPoliceHQ02,
+                // or Forty from PFallsEulogysPad to MQ07FortyStartMark in Wasteland) arrives
+                // at its package's place when the player enters [design, #3052, #3036].
+                let allow = |p: fnv_nav::Place| near(p) || p == from;
+                self.ai.arrive(game, &nav.graph, r.actor, &allow)
+            } else {
                 continue;
-            }
-            let arrival = self.ai.arrive(game, &nav.graph, r.actor, &near);
+            };
             r.present = game.present(r.actor);
             let Some(arr) = arrival else {
                 // Already at its place and on its furniture (the low process had it
@@ -2386,7 +2747,7 @@ impl Core {
     /// console's `set GameHour to`).
     fn after_hour_jump(&mut self, game: &mut Game, nav: &NavState, world: &WorldData, streamer: &Streamer, mut phys: Option<&mut PhysState>) {
         let Some(jump) = game.take_hour_jump() else { return };
-        self.join(game);
+        self.join(game, Some((world, streamer)));
         let doors = interiors_behind_doors(world, streamer, game.world.placed);
         let unseen = |p: fnv_nav::Place| !drawn(world, streamer, p.space, p.pos) && (streamer.buffer.holds(p.space, p.pos) || matches!(p.space, Space::Interior(c) if doors.contains(&c)));
         let arrivals = self.ai.hour_jumped(game, &nav.graph, &unseen);
@@ -2434,13 +2795,18 @@ impl Core {
         }
     }
 
-    /// One frame of the package choice and the walks in `game`. `own`: the game state is
-    /// this module's (it is ticked here).
-    /// The scripts' navmesh switches (EnableNavMesh, DisableNavmesh) and the game's door
-    /// locks on the nav graph; actors whose way crossed a navmesh disabled or a door
-    /// locked now plan again, and those that set a package aside as out of reach choose
-    /// again when a door was unlocked (`fnv_ai::Ai::apply_navmesh_switches`,
-    /// `apply_door_locks`).
+    /// Place actors with the current graph before applying this frame's script switches.
+    fn process_arrivals(&mut self, game: &mut Game, nav: &mut NavState, world: &WorldData, streamer: &Streamer, mut phys: Option<&mut PhysState>) {
+        {
+            let _span = info_span!("ai::arrive").entered();
+            self.after_hour_jump(game, nav, world, streamer, phys.as_deref_mut());
+            self.arrive(game, nav, world, streamer, phys);
+        }
+        let _span = info_span!("ai::switch_navmeshes").entered();
+        self.switch_navmeshes(game, nav);
+    }
+
+    /// Apply script navmesh switches and door changes before ordinary AI plans its routes.
     fn switch_navmeshes(&mut self, game: &mut Game, nav: &mut NavState) {
         use crate::profile::{ai_count, AiCount};
         ai_count(AiCount::NavPolls, 1);
@@ -2639,7 +3005,7 @@ impl Core {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn think(&mut self, game: &mut Game, own: bool, restored: bool, nav: &NavState, world: &WorldData, doors: &mut nvf_play::doors::Doors, mut phys: Option<&mut PhysState>, mut blocks: Option<&mut ActorBlocks>, dt: f32, now: f32, waited: u32) {
+    fn think(&mut self, game: &mut Game, own: bool, restored: bool, nav: &NavState, world: &WorldData, streamer: &Streamer, doors: &mut nvf_play::doors::Doors, mut phys: Option<&mut PhysState>, mut blocks: Option<&mut ActorBlocks>, dt: f32, now: f32, waited: u32) {
         crate::profile::ai_count(crate::profile::AiCount::Think, 1);
         // Who a walker pushed since the last frame, and (below) who may be pushed in
         // the next: nobody while the game is held.
@@ -2700,7 +3066,7 @@ impl Core {
         }
         {
             let _span = info_span!("ai::join").entered();
-            self.join(game);
+            self.join(game, Some((world, streamer)));
         }
         if own {
             // The game being played advances its own calendar (`nvf_play::sim`) and
@@ -3116,7 +3482,7 @@ impl Core {
     /// FNV 1.4.0.525: with only the body moved, a guest heard the host's NPCs from where
     /// its own game last had them].
     fn follow(&mut self, game: &mut Game, remote: &HashMap<u32, RemotePose>, mut phys: Option<&mut PhysState>, blocks: Option<&mut ActorBlocks>, now: f32) {
-        self.join(game);
+        self.join(game, None);
         for (&id, pose) in remote {
             let Some(a) = self.ai.agents.get_mut(&FormId(id)) else { continue };
             if pose.space != 0 {
@@ -3676,17 +4042,16 @@ pub fn drive(
                 res.core.take_cells(&world, &streamer, game.world.placed);
             }
             res.core.check_rooted(&world, &models.data, actor_world.as_deref());
-            res.core.take_moved(game, all, None);
+            let moved_targets = res.core.take_moved(game, all, None);
             if all {
                 res.core.take_placed_elsewhere(game);
+                res.core.take_persistent_targeting(game, moved_targets);
                 res.core.take_created(game);
             }
             res.core.process_levels(game, &world, &streamer);
-            res.core.after_hour_jump(game, &nav, &world, &streamer, None);
-            res.core.arrive(game, &nav, &world, &streamer, None);
-            res.core.switch_navmeshes(game, &mut nav);
+            res.core.process_arrivals(game, &mut nav, &world, &streamer, None);
             let _span = info_span!("ai::think").entered();
-            res.core.think(game, true, false, &nav, &world, &mut doors, None, None, dt, now, 0);
+            res.core.think(game, true, false, &nav, &world, &streamer, &mut doors, None, None, dt, now, 0);
             // Without `--play` there is no start's screen.
             None
         }
@@ -3710,10 +4075,11 @@ pub fn drive(
             nvf_play::script::with_world(rt, sim, |rt| {
                 let mut phys = phys;
                 let span = info_span!("ai::take_moved").entered();
-                core.take_moved(&mut rt.game, all, phys.as_deref_mut());
+                let moved_targets = core.take_moved(&mut rt.game, all, phys.as_deref_mut());
                 drop(span);
                 if all {
                     core.take_placed_elsewhere(&rt.game);
+                    core.take_persistent_targeting(&mut rt.game, moved_targets);
                     if let Some(p) = phys.as_deref_mut() {
                         core.spread_created(&mut rt.game, p);
                     }
@@ -3722,20 +4088,14 @@ pub fn drive(
                 let span = info_span!("ai::process_levels").entered();
                 core.process_levels(&rt.game, world_ref, streamer_ref);
                 drop(span);
-                let span = info_span!("ai::arrive").entered();
-                core.after_hour_jump(&mut rt.game, &nav, world_ref, streamer_ref, phys.as_deref_mut());
-                core.arrive(&mut rt.game, &nav, world_ref, streamer_ref, phys.as_deref_mut());
-                drop(span);
-                let span = info_span!("ai::switch_navmeshes").entered();
-                core.switch_navmeshes(&mut rt.game, &mut nav);
-                drop(span);
+                core.process_arrivals(&mut rt.game, &mut nav, world_ref, streamer_ref, phys.as_deref_mut());
                 let span = info_span!("ai::think").entered();
                 let restored = rt.restored_from_save;
                 // A co-op guest: the host thinks for every actor (`Residents::remote`, None
                 // outside co-op).
                 match remote {
                     Some(remote) => core.follow(&mut rt.game, remote, phys, blocks, now),
-                    None => core.think(&mut rt.game, false, restored, &nav, &world, &mut doors, phys, blocks, dt, now, waited),
+                    None => core.think(&mut rt.game, false, restored, &nav, &world, &streamer, &mut doors, phys, blocks, dt, now, waited),
                 }
                 drop(span);
                 starting.then(|| core.start_bodies(&rt.game))
@@ -4902,5 +5262,598 @@ mod tests {
         assert_eq!(state, (true, Some(stray)));
         assert_eq!(app.world().get::<Transform>(stray).unwrap().translation, Vec3::from_array(feet));
         assert_eq!(bodies(&mut app, world_root), (vec![stray], vec![stray]));
+    }
+
+    fn placed_ref(id: FormId, sig: [u8; 4], base: FormId, cell: FormId, persistent: bool, teleport: Option<fnv_sim::refs::Teleport>) -> fnv_sim::refs::PlacedRef {
+        fnv_sim::refs::PlacedRef {
+            id,
+            sig,
+            edid: None,
+            base,
+            cell: Some(cell),
+            stored_in: Some(cell),
+            plugin: 0,
+            flags: if persistent { fnv_sim::refs::FLAG_PERSISTENT } else { 0 },
+            in_persistent_group: persistent,
+            pos: [100.0, 100.0, 0.0],
+            rot: [0.0; 3],
+            scale: None,
+            count: None,
+            ammo: None,
+            health: None,
+            owner: None,
+            lock: None,
+            teleport,
+            enable_parent: None,
+            linked: None,
+            patrol_idle: None,
+            patrol_topic: None,
+            merchant_container: None,
+            marker_reputation: None,
+            open_by_default: false,
+            primitive: None,
+            activate_parents: Vec::new(),
+            parent_activate_only: false,
+            prompt: None,
+            radiation: None,
+            radius: None,
+            encounter_zone: None,
+            level_modifier: None,
+            map_marker: None,
+            radio: None,
+        }
+    }
+
+    /// #3052: a load door from a loaded exterior cell into another worldspace (such as
+    /// WastelandDoorToOasis into Oasis) hands over that worldspace's persistent actors to
+    /// the AI, while leaving non-persistent references in that cell untouched.
+    #[test]
+    fn take_cells_hands_over_persistent_actors_behind_a_door_into_another_worldspace() {
+        use super::{Clock, Residents};
+        use crate::outfits::tests::{empty_world_data, OTHER};
+        use crate::world::Streamer;
+        use bevy::prelude::{default, Entity};
+        use fnv_sim::refs::Teleport;
+        use fnv_world::{Cell, WorldIndex, Worldspace};
+
+        let (w_main, w_oasis) = (0x10u32, 0x20u32);
+        let (c_main_ext, c_oasis_ext, c_oasis_pers) = (0x100u32, 0x200u32, 0x201u32);
+        let (d_gate, d_oasis, birch, temp_actor) = (FormId(0x1000), FormId(0x2000), FormId(0x3000), FormId(0x3001));
+
+        let mut ix = WorldIndex::default();
+        ix.worldspaces.insert(
+            w_main,
+            Worldspace { form_id: w_main, edid: Some("Wasteland".into()), grid: [((0, 0), c_main_ext)].into(), ..default() },
+        );
+        ix.worldspaces.insert(
+            w_oasis,
+            Worldspace {
+                form_id: w_oasis,
+                edid: Some("Oasis".into()),
+                parent: Some(w_main),
+                persistent_cell: Some(c_oasis_pers),
+                grid: [((0, 0), c_oasis_ext)].into(),
+                ..default()
+            },
+        );
+        ix.cells.insert(c_main_ext, Cell { form_id: c_main_ext, world: Some(w_main), grid: Some((0, 0)), refs: vec![d_gate.0], ..default() });
+        ix.cells.insert(c_oasis_ext, Cell { form_id: c_oasis_ext, world: Some(w_oasis), grid: Some((0, 0)), refs: vec![d_oasis.0], ..default() });
+        ix.cells.insert(c_oasis_pers, Cell { form_id: c_oasis_pers, world: Some(w_oasis), refs: vec![birch.0, temp_actor.0], ..default() });
+
+        let mut world = empty_world_data();
+        world.index = Box::leak(Box::new(ix));
+        world.world = w_main;
+
+        let mut refs = fnv_sim::RefTable::default();
+        refs.cell_world.insert(FormId(c_main_ext), FormId(w_main));
+        refs.cell_world.insert(FormId(c_oasis_ext), FormId(w_oasis));
+        refs.cell_world.insert(FormId(c_oasis_pers), FormId(w_oasis));
+        refs.world_grid.entry(FormId(w_main)).or_default().insert((0, 0), FormId(c_main_ext));
+        refs.world_grid.entry(FormId(w_oasis)).or_default().insert((0, 0), FormId(c_oasis_ext));
+        refs.world_persistent.insert(FormId(w_oasis), FormId(c_oasis_pers));
+        refs.refs.insert(d_gate, placed_ref(d_gate, *b"REFR", FormId(0x50), FormId(c_main_ext), true, Some(Teleport { door: d_oasis, pos: [100.0, 100.0, 0.0], rot: [0.0; 3], no_alarm: false })));
+        refs.refs.insert(d_oasis, placed_ref(d_oasis, *b"REFR", FormId(0x50), FormId(c_oasis_ext), true, Some(Teleport { door: d_gate, pos: [100.0, 100.0, 0.0], rot: [0.0; 3], no_alarm: false })));
+        refs.refs.insert(birch, placed_ref(birch, *b"ACHR", OTHER, FormId(c_oasis_ext), true, None));
+        refs.refs.insert(temp_actor, placed_ref(temp_actor, *b"ACHR", OTHER, FormId(c_oasis_ext), false, None));
+
+        let mut streamer = Streamer {
+            radius: 2, loaded: default(), fades: default(), fade_secs: 0.0,
+            settled: true, arrival: None, per_frame: 1, spawning: default(), dying: default(),
+            ahead: default(), hide: default(), interior: None, light_scale: 1.0, managed: default(),
+            manage_actors: false, stats: default(), buffer: default(), centre: None,
+            waiting: default(), model_overrides: default(), travels: 0, coop_areas: default(),
+        };
+        streamer.loaded.insert((0, 0), Entity::PLACEHOLDER);
+        let mut residents = Residents::build(&empty_world_data(), &[], Clock { hour: 12.0, days_passed: 1.0, rate: 0.0 }, 100.0, true).unwrap();
+        residents.core.take_cells(&world, &streamer, &refs);
+
+        assert!(residents.core.known.contains(&birch.0), "persistent actor in Oasis handed over");
+        assert!(!residents.core.known.contains(&temp_actor.0), "non-persistent actor not pulled from persistent cell");
+    }
+
+    /// #3052: an exterior load door from a child worldspace (e.g. Oasis) back to a root
+    /// worldspace (`parent: None`, e.g. Wasteland / WastelandNV) must neither dump distant
+    /// root-worldspace persistent actors into AI nor mark the whole root worldspace buffered
+    /// in `CellBuffer`.
+    #[test]
+    fn take_cells_does_not_dump_root_worldspace_persistent_actors_from_child_exit_door() {
+        use super::{Clock, Residents};
+        use crate::outfits::tests::{empty_world_data, OTHER};
+        use crate::world::Streamer;
+        use bevy::prelude::{default, Entity};
+        use fnv_nav::Space;
+        use fnv_sim::refs::Teleport;
+        use fnv_world::{Cell, WorldIndex, Worldspace};
+
+        let (w_main, w_oasis) = (0x10u32, 0x20u32);
+        let (c_main_ext, c_main_pers, c_oasis_ext) = (0x100u32, 0x101u32, 0x200u32);
+        let (d_gate, d_oasis, distant_wastelander) = (FormId(0x1000), FormId(0x2000), FormId(0x3000));
+
+        let mut ix = WorldIndex::default();
+        ix.worldspaces.insert(
+            w_main,
+            Worldspace {
+                form_id: w_main,
+                edid: Some("Wasteland".into()),
+                parent: None,
+                persistent_cell: Some(c_main_pers),
+                grid: [((0, 0), c_main_ext)].into(),
+                ..default()
+            },
+        );
+        ix.worldspaces.insert(
+            w_oasis,
+            Worldspace {
+                form_id: w_oasis,
+                edid: Some("Oasis".into()),
+                parent: Some(w_main),
+                grid: [((0, 0), c_oasis_ext)].into(),
+                ..default()
+            },
+        );
+        ix.cells.insert(c_main_ext, Cell { form_id: c_main_ext, world: Some(w_main), grid: Some((0, 0)), refs: vec![d_gate.0], ..default() });
+        ix.cells.insert(c_main_pers, Cell { form_id: c_main_pers, world: Some(w_main), refs: vec![distant_wastelander.0], ..default() });
+        ix.cells.insert(c_oasis_ext, Cell { form_id: c_oasis_ext, world: Some(w_oasis), grid: Some((0, 0)), refs: vec![d_oasis.0], ..default() });
+
+        let mut world = empty_world_data();
+        world.index = Box::leak(Box::new(ix));
+        world.world = w_oasis;
+
+        let mut refs = fnv_sim::RefTable::default();
+        refs.world_parents.insert(FormId(w_oasis), FormId(w_main));
+        refs.cell_world.insert(FormId(c_main_ext), FormId(w_main));
+        refs.cell_world.insert(FormId(c_main_pers), FormId(w_main));
+        refs.cell_world.insert(FormId(c_oasis_ext), FormId(w_oasis));
+        refs.world_grid.entry(FormId(w_main)).or_default().insert((0, 0), FormId(c_main_ext));
+        refs.world_grid.entry(FormId(w_oasis)).or_default().insert((0, 0), FormId(c_oasis_ext));
+        refs.world_persistent.insert(FormId(w_main), FormId(c_main_pers));
+        refs.refs.insert(d_gate, placed_ref(d_gate, *b"REFR", FormId(0x50), FormId(c_main_ext), true, Some(Teleport { door: d_oasis, pos: [100.0, 100.0, 0.0], rot: [0.0; 3], no_alarm: false })));
+        refs.refs.insert(d_oasis, placed_ref(d_oasis, *b"REFR", FormId(0x50), FormId(c_oasis_ext), true, Some(Teleport { door: d_gate, pos: [100.0, 100.0, 0.0], rot: [0.0; 3], no_alarm: false })));
+        refs.refs.insert(distant_wastelander, placed_ref(distant_wastelander, *b"ACHR", OTHER, FormId(c_main_ext), true, None));
+        refs.by_cell.entry(FormId(c_oasis_ext)).or_default().push(d_oasis);
+
+        let mut streamer = Streamer {
+            radius: 2, loaded: default(), fades: default(), fade_secs: 0.0,
+            settled: true, arrival: None, per_frame: 1, spawning: default(), dying: default(),
+            ahead: default(), hide: default(), interior: None, light_scale: 1.0, managed: default(),
+            manage_actors: false, stats: default(), buffer: default(), centre: None,
+            waiting: default(), model_overrides: default(), travels: 0, coop_areas: default(),
+        };
+        streamer.loaded.insert((0, 0), Entity::PLACEHOLDER);
+        streamer.buffer.note_doors(&refs, world.world, None, std::iter::once((0, 0)), &world.persistent_by_grid);
+
+        let mut residents = Residents::build(&empty_world_data(), &[], Clock { hour: 12.0, days_passed: 1.0, rate: 0.0 }, 100.0, true).unwrap();
+        residents.core.take_cells(&world, &streamer, &refs);
+
+        assert!(!residents.core.known.contains(&distant_wastelander.0), "exit door to root worldspace must not dump distant wasteland persistent actors");
+        assert!(!streamer.buffer.holds(Space::World(w_main), [100.0, 100.0, 0.0]), "exit door to root worldspace must not pin root worldspace buffered");
+        assert!(!streamer.buffer.holds(Space::World(w_main), [40960.0, 40960.0, 0.0]), "distant root worldspace cell must remain unbuffered");
+    }
+
+    /// #3052: a persistent actor placed in a never-loaded interior (such as TTW's Shorty in
+    /// BigTownCommonHouse1) whose Travel package targets a marker in a loaded cell
+    /// (GermPoliceHQ02) is handed to Low AI when that target cell loads; non-persistent
+    /// actors and actors with No Low Level Processing are skipped.
+    #[test]
+    fn persistent_targeting_reindexes_script_moved_markers_and_hands_over_actors() {
+        use super::{Clock, Residents};
+        use crate::outfits::tests::{actor_forms, empty_world_data, OTHER};
+        use bevy::prelude::default;
+        use fnv_game::data::ActorDef;
+        use fnv_game::package::{Location, LocationKind, PackageDef, PackageType};
+
+        let (c_bigtown, c_germantown, c_other) = (FormId(0x500), FormId(0x501), FormId(0x502));
+        let (marker, shorty, non_pers, no_low, elsewhere) = (FormId(0x600), FormId(0x700), FormId(0x701), FormId(0x702), FormId(0x703));
+        let (destination, return_marker, starts_at_marker) = (FormId(0x601), FormId(0x602), FormId(0x706));
+        let (base_no_low, base_elsewhere, pkg_to_germantown, pkg_to_other) = (FormId(0x801), FormId(0x802), FormId(0x900), FormId(0x901));
+
+        let scripted = FormId(0x704);
+        let edited = FormId(0x705);
+        let base_edited = FormId(0x803);
+        let pkg_edited = FormId(0x902);
+        let mut refs = fnv_sim::RefTable::default();
+        refs.refs.insert(marker, placed_ref(marker, *b"REFR", FormId(0x50), c_germantown, true, None));
+        refs.refs.insert(destination, placed_ref(destination, *b"REFR", FormId(0x50), FormId(0x599), true, None));
+        refs.refs.insert(return_marker, placed_ref(return_marker, *b"REFR", FormId(0x50), c_germantown, true, None));
+        refs.refs.insert(starts_at_marker, placed_ref(starts_at_marker, *b"ACHR", OTHER, c_germantown, true, None));
+        refs.refs.insert(shorty, placed_ref(shorty, *b"ACHR", OTHER, c_bigtown, true, None));
+        refs.refs.insert(non_pers, placed_ref(non_pers, *b"ACHR", OTHER, c_bigtown, false, None));
+        refs.refs.insert(no_low, placed_ref(no_low, *b"ACHR", base_no_low, c_bigtown, true, None));
+        refs.refs.insert(elsewhere, placed_ref(elsewhere, *b"ACHR", base_elsewhere, c_bigtown, true, None));
+        refs.refs.insert(scripted, placed_ref(scripted, *b"ACHR", base_elsewhere, c_bigtown, true, None));
+        refs.refs.insert(edited, placed_ref(edited, *b"ACHR", base_edited, c_bigtown, true, None));
+        let refs: &'static fnv_sim::RefTable = Box::leak(Box::new(refs));
+
+        let forms: &'static fnv_sim::FormStore = Box::leak(Box::new(actor_forms(vec![])));
+        let empty = empty_world_data();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/script/functions.json");
+        let json = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let table = fnv_script::FunctionTable::load(&path).unwrap();
+        let mut data = fnv_game::GameData::build(empty.lo, empty.schema, table, &json, refs);
+        data.actors.insert(OTHER, ActorDef { sig: *b"NPC_", packages: vec![pkg_to_germantown], ..default() });
+        data.actors.insert(base_no_low, ActorDef { sig: *b"NPC_", packages: vec![pkg_to_germantown], no_low_level: true, ..default() });
+        data.actors.insert(base_elsewhere, ActorDef { sig: *b"NPC_", packages: vec![pkg_to_other], ..default() });
+        data.package_defs.insert(
+            pkg_to_germantown,
+            PackageDef { ty: PackageType::Travel, location: Some(Location { kind: LocationKind::NearReference(Some(marker)), radius: 64 }), ..default() },
+        );
+        data.package_defs.insert(
+            pkg_to_other,
+            PackageDef { ty: PackageType::Travel, location: Some(Location { kind: LocationKind::InCell(Some(c_other)), radius: 0 }), ..default() },
+        );
+        data.actors.insert(base_edited, ActorDef { sig: *b"NPC_", packages: vec![pkg_edited], ..default() });
+        data.package_defs.insert(pkg_edited, PackageDef { ty: PackageType::Travel, ..default() });
+        let data: &'static fnv_game::GameData = Box::leak(Box::new(data));
+        let mut g = fnv_game::game::Game::new(data, fnv_sim::World::new(forms, refs, Default::default()), Default::default());
+
+        let mut residents = Residents::build(&empty_world_data(), &[], Clock { hour: 12.0, days_passed: 1.0, rate: 0.0 }, 100.0, true).unwrap();
+        // Before GermPoliceHQ02 loads: nobody handed over yet.
+        g.loaded_cells.insert(FormId(0x599));
+        residents.core.take_persistent_targeting(&mut g, default());
+        assert!(!residents.core.known.contains(&shorty.0));
+
+        let ctx = |opcode| fnv_game::functions::Ctx {
+            unit: "persistent handover".into(), opcode, on: Some(scripted), self_ref: None,
+            action_ref: None, quest: None, inst: None, in_condition: false,
+        };
+        let add = |g: &mut fnv_game::game::Game| {
+            use fnv_script::vm::{ArgValue, Value};
+            g.call_function(&ctx(0x1097), &[ArgValue::Value(Value::Ref(pkg_to_germantown.0))]);
+        };
+        let indexed = |core: &super::Core| core.persistent_by_target_cell.as_ref().unwrap().by_target
+            .get(&super::TargetCell::Interior(c_germantown)).unwrap().contains(&scripted);
+        add(&mut g);
+        residents.core.take_persistent_targeting(&mut g, default());
+        assert!(indexed(&residents.core), "the runtime package adds a target");
+        g.call_function(&ctx(0x1098), &[]);
+        residents.core.take_persistent_targeting(&mut g, default());
+        assert!(!indexed(&residents.core), "removal drops the extra target");
+
+        // MoveTo must pick up Shorty even though the set of loaded cells did not change.
+        let move_ctx = fnv_game::functions::Ctx { on: Some(marker), ..ctx(0x109E) };
+        use fnv_script::vm::{ArgValue, Value};
+        g.call_function(&move_ctx, &[ArgValue::Value(Value::Ref(destination.0))]);
+        let moved_targets = residents.core.take_moved(&mut g, true, None);
+        residents.core.take_persistent_targeting(&mut g, moved_targets);
+        let index = residents.core.persistent_by_target_cell.as_ref().unwrap();
+        assert!(!index.by_target.contains_key(&super::TargetCell::Interior(c_germantown)));
+        let moved = &index.by_target[&super::TargetCell::Interior(FormId(0x599))];
+        assert_eq!(moved.len(), 2);
+        assert!(moved.contains(&shorty) && moved.contains(&starts_at_marker));
+        assert!(residents.core.known.contains(&starts_at_marker.0), "a marker at an actor's home is tracked");
+        assert!(residents.core.known.contains(&shorty.0), "persistent Shorty handed over");
+
+        // A second MoveTo clears the previous index entry. Actors ineligible for handover
+        // stayed out, even when the marker was in a loaded cell.
+        g.call_function(&move_ctx, &[ArgValue::Value(Value::Ref(return_marker.0))]);
+        let moved_targets = residents.core.take_moved(&mut g, true, None);
+        residents.core.take_persistent_targeting(&mut g, moved_targets);
+        assert!(!residents.core.persistent_by_target_cell.as_ref().unwrap().by_target.contains_key(&super::TargetCell::Interior(FormId(0x599))));
+        g.loaded_cells.insert(c_germantown);
+        assert!(residents.core.far_targets.contains(&shorty.0));
+        assert!(!residents.core.known.contains(&non_pers.0), "non-persistent actor skipped");
+        assert!(!residents.core.known.contains(&no_low.0), "No Low Level Processing actor skipped");
+        assert!(!residents.core.known.contains(&elsewhere.0), "actor targeting unloaded c_other stays out");
+
+        // A runtime package hands off another actor even if the target is already loaded.
+        add(&mut g);
+        residents.core.take_persistent_targeting(&mut g, default());
+        assert!(residents.core.known.contains(&scripted.0));
+        assert!(residents.core.far_targets.contains(&scripted.0));
+
+        use fnv_script::vm::XVal;
+        fnv_game::nvse::call(&mut g, &Default::default(), "setpackagelocationreference", None, &[XVal::Ref(pkg_edited.0), XVal::Ref(marker.0)]).unwrap().unwrap();
+        residents.core.take_persistent_targeting(&mut g, default());
+        assert!(residents.core.known.contains(&edited.0), "a shared package edit refreshes the already loaded target");
+
+        g.loaded_cells.insert(c_other);
+        residents.core.take_persistent_targeting(&mut g, default());
+        assert!(residents.core.known.contains(&elsewhere.0), "the base list still targets its original cell");
+    }
+
+    /// #3052 / #3036: persistent exterior markers (whose `PlacedRef::cell` is the
+    /// worldspace's persistent cell rather than a grid cell) resolve to
+    /// `(worldspace, cell_of(pos))` in the single reverse index so a persistent actor in a
+    /// 2-hop interior (like TTW's Forty in `PFallsEulogysPad`) and a persistent actor in a
+    /// child worldspace (like Sammy in `ParadiseFalls`) both join and arrive cleanly on a
+    /// loading-screen `Trip` — including runtime `SetLinkedReference` overrides — while
+    /// disabled, dead, `No Low Level Processing`, schedule-false, and locked-door actors
+    /// stay put.
+    #[test]
+    fn persistent_arrival_uses_destination_navmesh_before_script_disables_it() {
+        use super::{clock, set_global, Clock, Residents};
+        use crate::nav::NavState;
+        use crate::outfits::tests::{actor_forms, empty_world_data, OTHER};
+        use crate::world::Streamer;
+        use bevy::prelude::{default, Entity};
+        use fnv_game::data::ActorDef;
+        use fnv_game::package::{Location, LocationKind, PackageDef, PackageType, Schedule};
+        use fnv_nav::record::{tri_flags, DoorLink, NavMeshRecord, Triangle};
+        use fnv_nav::{NavGraph, Space};
+        use fnv_sim::refs::{Lock, Teleport, FLAG_INITIALLY_DISABLED};
+        use fnv_world::{Cell, WorldIndex, Worldspace};
+
+        let (w_waste, w_pfalls) = (0x10u32, 0x20u32);
+        let (c_waste_grid, c_waste_pers) = (0x100u32, 0x101u32);
+        let (c_pfalls_grid, c_pfalls_pers) = (0x200u32, 0x201u32);
+        let (c_pad, c_locked_pad) = (0x300u32, 0x301u32);
+        let ext_grid = fnv_world::cell_of(-30486.5, 67220.2);
+        assert_eq!(ext_grid, (-8, 16));
+
+        let (d_waste_gate, d_pfalls_gate) = (FormId(0x1000), FormId(0x1001));
+        let (d_pfalls_to_pad, d_pad_out) = (FormId(0x1002), FormId(0x1003));
+        let (d_pfalls_locked, d_locked_out) = (FormId(0x1004), FormId(0x1005));
+        let (mark_forty, mark_sammy) = (FormId(0x2000), FormId(0x2001));
+
+        let (forty, sammy, linked_actor) = (FormId(0x3000), FormId(0x3001), FormId(0x3002));
+        let (disabled_actor, dead_actor, no_low_actor, cond_false_actor, locked_actor) =
+            (FormId(0x3003), FormId(0x3004), FormId(0x3005), FormId(0x3006), FormId(0x3007));
+
+        let (base_sammy, base_linked, base_no_low, base_cond_false) =
+            (FormId(0x4001), FormId(0x4002), FormId(0x4003), FormId(0x4004));
+        let (pkg_forty, pkg_sammy, pkg_linked, pkg_cond_false) =
+            (FormId(0x5000), FormId(0x5001), FormId(0x5002), FormId(0x5003));
+
+        let mut ix = WorldIndex::default();
+        ix.worldspaces.insert(
+            w_waste,
+            Worldspace {
+                form_id: w_waste,
+                edid: Some("Wasteland".into()),
+                parent: None,
+                persistent_cell: Some(c_waste_pers),
+                grid: [(ext_grid, c_waste_grid)].into(),
+                ..default()
+            },
+        );
+        ix.worldspaces.insert(
+            w_pfalls,
+            Worldspace {
+                form_id: w_pfalls,
+                edid: Some("ParadiseFalls".into()),
+                parent: Some(w_waste),
+                persistent_cell: Some(c_pfalls_pers),
+                grid: [((0, 0), c_pfalls_grid)].into(),
+                ..default()
+            },
+        );
+        ix.cells.insert(c_waste_grid, Cell { form_id: c_waste_grid, world: Some(w_waste), grid: Some(ext_grid), refs: vec![d_waste_gate.0], ..default() });
+        ix.cells.insert(c_waste_pers, Cell { form_id: c_waste_pers, world: Some(w_waste), refs: vec![mark_forty.0, mark_sammy.0], ..default() });
+        ix.cells.insert(c_pfalls_grid, Cell { form_id: c_pfalls_grid, world: Some(w_pfalls), grid: Some((0, 0)), refs: vec![d_pfalls_gate.0, d_pfalls_to_pad.0, d_pfalls_locked.0], ..default() });
+        ix.cells.insert(c_pfalls_pers, Cell { form_id: c_pfalls_pers, world: Some(w_pfalls), refs: vec![sammy.0], ..default() });
+        ix.cells.insert(c_pad, Cell { form_id: c_pad, edid: Some("PFallsEulogysPad".into()), refs: vec![d_pad_out.0, forty.0, linked_actor.0, disabled_actor.0, dead_actor.0, no_low_actor.0, cond_false_actor.0], ..default() });
+        ix.cells.insert(c_locked_pad, Cell { form_id: c_locked_pad, edid: Some("PFallsLockedPad".into()), refs: vec![d_locked_out.0, locked_actor.0], ..default() });
+
+        let mut world = empty_world_data();
+        world.index = Box::leak(Box::new(ix));
+        world.world = w_waste;
+
+        let mut refs = fnv_sim::RefTable::default();
+        refs.world_parents.insert(FormId(w_pfalls), FormId(w_waste));
+        refs.cell_world.insert(FormId(c_waste_grid), FormId(w_waste));
+        refs.cell_world.insert(FormId(c_waste_pers), FormId(w_waste));
+        refs.cell_world.insert(FormId(c_pfalls_grid), FormId(w_pfalls));
+        refs.cell_world.insert(FormId(c_pfalls_pers), FormId(w_pfalls));
+        refs.world_grid.entry(FormId(w_waste)).or_default().insert(ext_grid, FormId(c_waste_grid));
+        refs.world_grid.entry(FormId(w_pfalls)).or_default().insert((0, 0), FormId(c_pfalls_grid));
+        refs.world_persistent.insert(FormId(w_waste), FormId(c_waste_pers));
+        refs.world_persistent.insert(FormId(w_pfalls), FormId(c_pfalls_pers));
+
+        let waste_gate_pos = [-30500.0, 67000.0, 11650.0];
+        let mut r_waste_gate = placed_ref(d_waste_gate, *b"REFR", FormId(0x50), FormId(c_waste_grid), true, Some(Teleport { door: d_pfalls_gate, pos: [100.0, 100.0, 0.0], rot: [0.0; 3], no_alarm: false }));
+        r_waste_gate.pos = waste_gate_pos;
+        refs.refs.insert(d_waste_gate, r_waste_gate);
+        refs.by_cell.entry(FormId(c_waste_grid)).or_default().push(d_waste_gate);
+
+        refs.refs.insert(d_pfalls_gate, placed_ref(d_pfalls_gate, *b"REFR", FormId(0x50), FormId(c_pfalls_grid), true, Some(Teleport { door: d_waste_gate, pos: waste_gate_pos, rot: [0.0; 3], no_alarm: false })));
+        refs.refs.insert(d_pfalls_to_pad, placed_ref(d_pfalls_to_pad, *b"REFR", FormId(0x50), FormId(c_pfalls_grid), true, Some(Teleport { door: d_pad_out, pos: [100.0, 100.0, 0.0], rot: [0.0; 3], no_alarm: false })));
+        refs.refs.insert(d_pad_out, placed_ref(d_pad_out, *b"REFR", FormId(0x50), FormId(c_pad), true, Some(Teleport { door: d_pfalls_to_pad, pos: [100.0, 100.0, 0.0], rot: [0.0; 3], no_alarm: false })));
+        refs.refs.insert(d_pfalls_locked, placed_ref(d_pfalls_locked, *b"REFR", FormId(0x50), FormId(c_pfalls_grid), true, Some(Teleport { door: d_locked_out, pos: [100.0, 100.0, 0.0], rot: [0.0; 3], no_alarm: false })));
+        let mut r_locked_out = placed_ref(d_locked_out, *b"REFR", FormId(0x50), FormId(c_locked_pad), true, Some(Teleport { door: d_pfalls_locked, pos: [100.0, 100.0, 0.0], rot: [0.0; 3], no_alarm: false }));
+        r_locked_out.lock = Some(Lock { level: 100, key: None, leveled: false });
+        refs.refs.insert(d_locked_out, r_locked_out);
+
+        // Persistent exterior markers explicitly keyed by the worldspace's persistent cell.
+        let mut r_mark_forty = placed_ref(mark_forty, *b"REFR", FormId(0x51), FormId(c_waste_pers), true, None);
+        r_mark_forty.pos = [-30486.5, 67220.2, 11650.0];
+        refs.refs.insert(mark_forty, r_mark_forty);
+        let mut r_mark_sammy = placed_ref(mark_sammy, *b"REFR", FormId(0x51), FormId(c_waste_pers), true, None);
+        r_mark_sammy.pos = [-30552.6, 67082.9, 11650.0];
+        refs.refs.insert(mark_sammy, r_mark_sammy);
+
+        refs.refs.insert(forty, placed_ref(forty, *b"ACHR", OTHER, FormId(c_pad), true, None));
+        let mut r_sammy = placed_ref(sammy, *b"ACHR", base_sammy, FormId(c_pfalls_pers), true, None);
+        r_sammy.pos = [120.0, 120.0, 0.0];
+        refs.refs.insert(sammy, r_sammy);
+        refs.refs.insert(linked_actor, placed_ref(linked_actor, *b"ACHR", base_linked, FormId(c_pad), true, None));
+        let mut r_disabled = placed_ref(disabled_actor, *b"ACHR", OTHER, FormId(c_pad), true, None);
+        r_disabled.flags |= FLAG_INITIALLY_DISABLED;
+        refs.refs.insert(disabled_actor, r_disabled);
+        refs.refs.insert(dead_actor, placed_ref(dead_actor, *b"ACHR", OTHER, FormId(c_pad), true, None));
+        refs.refs.insert(no_low_actor, placed_ref(no_low_actor, *b"ACHR", base_no_low, FormId(c_pad), true, None));
+        refs.refs.insert(cond_false_actor, placed_ref(cond_false_actor, *b"ACHR", base_cond_false, FormId(c_pad), true, None));
+        refs.refs.insert(locked_actor, placed_ref(locked_actor, *b"ACHR", OTHER, FormId(c_locked_pad), true, None));
+        let refs: &'static fnv_sim::RefTable = Box::leak(Box::new(refs));
+
+        let mut forms = actor_forms(vec![]);
+        for (id, edid, val) in [
+            (0x210, clock::GAME_YEAR, 2281.0),
+            (0x211, clock::GAME_MONTH, 10.0),
+            (0x212, clock::GAME_DAY, 19.0),
+            (0x213, clock::GAME_HOUR, 12.0),
+            (0x214, clock::GAME_DAYS_PASSED, 1.0),
+        ] {
+            forms.edids.insert(edid.to_ascii_lowercase(), FormId(id));
+            forms.globals.insert(FormId(id), val);
+        }
+        let forms: &'static fnv_sim::FormStore = Box::leak(Box::new(forms));
+
+        let empty = empty_world_data();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/script/functions.json");
+        let json = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let table = fnv_script::FunctionTable::load(&path).unwrap();
+        let mut data = fnv_game::GameData::build(empty.lo, empty.schema, table, &json, refs);
+        data.actors.insert(OTHER, ActorDef { sig: *b"NPC_", packages: vec![pkg_forty], ..default() });
+        data.actors.insert(base_sammy, ActorDef { sig: *b"NPC_", packages: vec![pkg_sammy], ..default() });
+        data.actors.insert(base_linked, ActorDef { sig: *b"NPC_", packages: vec![pkg_linked], ..default() });
+        data.actors.insert(base_no_low, ActorDef { sig: *b"NPC_", packages: vec![pkg_forty], no_low_level: true, ..default() });
+        data.actors.insert(base_cond_false, ActorDef { sig: *b"NPC_", packages: vec![pkg_cond_false], ..default() });
+        data.package_defs.insert(
+            pkg_forty,
+            PackageDef { ty: PackageType::Travel, location: Some(Location { kind: LocationKind::NearReference(Some(mark_forty)), radius: 64 }), ..default() },
+        );
+        data.package_defs.insert(
+            pkg_sammy,
+            PackageDef { ty: PackageType::Travel, location: Some(Location { kind: LocationKind::NearReference(Some(mark_sammy)), radius: 64 }), ..default() },
+        );
+        data.package_defs.insert(
+            pkg_linked,
+            PackageDef { ty: PackageType::Travel, location: Some(Location { kind: LocationKind::NearLinked, radius: 64 }), ..default() },
+        );
+        data.package_defs.insert(
+            pkg_cond_false,
+            PackageDef {
+                ty: PackageType::Travel,
+                location: Some(Location { kind: LocationKind::NearReference(Some(mark_forty)), radius: 64 }),
+                schedule: Schedule { month: -1, day_of_week: -1, date: 0, hour: 2, duration: 1 },
+                ..default()
+            },
+        );
+        let data: &'static fnv_game::GameData = Box::leak(Box::new(data));
+        let mut g = fnv_game::game::Game::new(data, fnv_sim::World::new(forms, refs, Default::default()), Default::default());
+        set_global(&mut g, clock::GAME_HOUR, 12.0).unwrap();
+        g.extra.entry(dead_actor).or_default().dead = true;
+
+        // Build minimal 4-space NavGraph: c_pad / c_locked_pad -> ParadiseFalls -> Wasteland.
+        let tri = Triangle { v: [0, 1, 2], edges: [-1, -1, -1], flags: tri_flags::DOOR, cover: 0 };
+        let m_pad = NavMeshRecord {
+            form_id: 0x6001,
+            cell: Some(c_pad),
+            vertices: vec![[0.0, 0.0, 0.0], [400.0, 0.0, 0.0], [0.0, 400.0, 0.0]],
+            triangles: vec![tri],
+            door_links: vec![DoorLink { door: d_pad_out.0, triangle: 0 }],
+            ..default()
+        };
+        let m_locked = NavMeshRecord {
+            form_id: 0x6002,
+            cell: Some(c_locked_pad),
+            vertices: vec![[0.0, 0.0, 0.0], [400.0, 0.0, 0.0], [0.0, 400.0, 0.0]],
+            triangles: vec![tri],
+            door_links: vec![DoorLink { door: d_locked_out.0, triangle: 0 }],
+            ..default()
+        };
+        let m_pfalls = NavMeshRecord {
+            form_id: 0x6003,
+            cell: Some(c_pfalls_grid),
+            vertices: vec![[0.0, 0.0, 0.0], [400.0, 0.0, 0.0], [0.0, 400.0, 0.0]],
+            triangles: vec![tri],
+            door_links: vec![
+                DoorLink { door: d_pfalls_gate.0, triangle: 0 },
+                DoorLink { door: d_pfalls_to_pad.0, triangle: 0 },
+                DoorLink { door: d_pfalls_locked.0, triangle: 0 },
+            ],
+            ..default()
+        };
+        let m_waste = NavMeshRecord {
+            form_id: 0x6004,
+            cell: Some(c_waste_grid),
+            vertices: vec![[-31000.0, 66800.0, 11650.0], [-29500.0, 66800.0, 11650.0], [-31000.0, 68300.0, 11650.0]],
+            triangles: vec![tri],
+            door_links: vec![DoorLink { door: d_waste_gate.0, triangle: 0 }],
+            ..default()
+        };
+        let input = [
+            (&m_pad, Some(c_pad), Some(Space::Interior(c_pad))),
+            (&m_locked, Some(c_locked_pad), Some(Space::Interior(c_locked_pad))),
+            (&m_pfalls, Some(c_pfalls_grid), Some(Space::World(w_pfalls))),
+            (&m_waste, Some(c_waste_grid), Some(Space::World(w_waste))),
+        ];
+        let mut graph = NavGraph::assemble(&input);
+        graph.join_doors(&input, |door| {
+            let tp = refs.get(FormId(door))?.teleport?;
+            let dest_cell = refs.teleport_cell(&tp)?;
+            let space = match refs.world_of(dest_cell) {
+                Some(w) => Space::World(w.0),
+                None => Space::Interior(dest_cell.0),
+            };
+            Some((tp.door.0, tp.pos, tp.rot[2], space))
+        });
+        graph.place_doors(|door| refs.get(FormId(door)).map(|p| p.pos));
+        let mut nav = NavState::build(&empty_world_data(), &[], 100.0, false, false, false).unwrap();
+        nav.graph = graph;
+
+        let mut streamer = Streamer {
+            radius: 2, loaded: default(), fades: default(), fade_secs: 0.0,
+            settled: true, arrival: None, per_frame: 1, spawning: default(), dying: default(),
+            ahead: default(), hide: default(), interior: None, light_scale: 1.0, managed: default(),
+            manage_actors: false, stats: default(), buffer: default(), centre: None,
+            waiting: default(), model_overrides: default(), travels: 0, coop_areas: default(),
+        };
+        streamer.loaded.insert(ext_grid, Entity::PLACEHOLDER);
+        streamer.buffer.note_doors(refs, world.world, None, std::iter::once(ext_grid), &world.persistent_by_grid);
+
+        let mut residents = Residents::build(&empty_world_data(), &[], Clock { hour: 12.0, days_passed: 1.0, rate: 0.0 }, 100.0, true).unwrap();
+        g.loaded_cells.insert(FormId(c_waste_grid));
+        residents.core.take_cells(&world, &streamer, refs);
+        residents.core.take_persistent_targeting(&mut g, default());
+
+        assert!(residents.core.known.contains(&forty.0), "2-hop Forty targeting persistent exterior marker handed over");
+        assert!(residents.core.far_targets.contains(&forty.0));
+        assert!(residents.core.known.contains(&sammy.0), "child-worldspace Sammy handed over");
+        assert!(!residents.core.known.contains(&no_low_actor.0), "No Low Level Processing actor excluded");
+        assert!(!residents.core.known.contains(&linked_actor.0), "NearLinked actor without linked ref stays out");
+
+        // Runtime SetLinkedReference applied after the static reverse index was built.
+        g.jip2.links.insert(linked_actor, mark_forty);
+        residents.core.take_persistent_targeting(&mut g, default());
+        assert!(residents.core.known.contains(&linked_actor.0), "runtime SetLinkedReference picked up after index build");
+        assert!(residents.core.far_targets.contains(&linked_actor.0));
+        assert_eq!(
+            super::package_target_cell(&g, linked_actor, pkg_linked, None),
+            Some(super::TargetCell::Exterior(FormId(w_waste), ext_grid)),
+            "package_target_cell resolves runtime SetLinkedReference to exterior grid cell"
+        );
+
+        // Without an active loading-screen Trip, nobody is teleported.
+        residents.core.join(&g, Some((&world, &streamer)));
+        residents.core.switch_navmeshes(&mut g, &mut nav);
+        residents.core.arrive(&mut g, &nav, &world, &streamer, None);
+        assert_eq!(residents.core.ai.agents[&forty].walker.space, Space::Interior(c_pad));
+        assert_eq!(residents.core.ai.agents[&sammy].walker.space, Space::World(w_pfalls));
+
+        // The load-door arrival must use the old graph even if a script turns off the
+        // destination mesh this frame. The switch still reaches ordinary AI afterwards.
+        residents.core.begin_trip();
+        g.nav_switches.navmeshes.insert(FormId(m_waste.form_id), false);
+        assert!(nav.graph.nearest(Space::World(w_waste), waste_gate_pos, 512.0).is_some());
+        residents.core.process_arrivals(&mut g, &mut nav, &world, &streamer, None);
+        assert!(nav.graph.nearest(Space::World(w_waste), waste_gate_pos, 512.0).is_none());
+
+        assert_eq!(residents.core.ai.agents[&forty].walker.space, Space::World(w_waste), "2-hop Forty arrives at persistent exterior marker");
+        assert_eq!(residents.core.ai.agents[&sammy].walker.space, Space::World(w_waste), "child-worldspace Sammy arrives at persistent exterior marker");
+        assert_eq!(residents.core.ai.agents[&disabled_actor].walker.space, Space::Interior(c_pad), "initially disabled actor stays put");
+        assert_eq!(residents.core.ai.agents[&dead_actor].walker.space, Space::Interior(c_pad), "dead actor stays put");
+        assert_eq!(residents.core.ai.agents[&cond_false_actor].walker.space, Space::Interior(c_pad), "schedule-false package actor stays put");
+        assert_eq!(residents.core.ai.agents[&locked_actor].walker.space, Space::Interior(c_locked_pad), "actor behind locked door stays put");
     }
 }

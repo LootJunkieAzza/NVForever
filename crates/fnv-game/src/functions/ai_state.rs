@@ -33,8 +33,8 @@ use fnv_sim::FormId;
 /// wakes is not known (od_06 (c): he never lay down).
 pub fn reset_ai(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
+    g.set_script_package(r, None);
     let e = g.extra.entry(r).or_default();
-    e.script_package = None;
     e.package_goal_met = false;
     e.package_blocked.clear();
     e.ai_reset = true;

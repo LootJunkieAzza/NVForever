@@ -34867,6 +34867,21 @@ order = [[
 ]]
 
 [[scenario]]
+name = "persistent-actor-handover"
+source = "issue #3052, docs/design/actor-behaviour.md §5.9: persistent actors behind a child-worldspace door or with a package targeting a loaded cell join off-screen AI"
+note = "Vanilla counterparts to Birch and Shorty. Start outside the Strip gate in FreesideWorld and stay there. The gate FreesideGateToStripREF (00116425) leads into TheStripWorldNew, which holds VStreetBot02REF (0014B5DA) in its persistent group. While the gate cell is already loaded, point RingoTravelPackage (0010786B) at the gate and assign it to RingoRef (00104C7D), still in the never-loaded GSGasStation (00109038). Do not move Ringo or enter the Strip."
+areas = ["ai", "residents", "process-levels"]
+paths = ["engine/nvforever/src/residents.rs", "engine/nvforever/src/cell_buffer.rs", "crates/fnv-ai/src/process.rs", "crates/fnv-game/src/ai.rs"]
+env = { RUST_LOG = "info,nvforever::residents=debug", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_CONSOLE = "8:player.SetPackageLocationReference RingoTravelPackage FreesideGateToStripREF;8.5:close", NVF_PLAY_TEST_SCRIPT = "10:call:RingoRef:AddScriptPackage:RingoTravelPackage" }
+args = ["--play", "--world", "FreesideWorld", "--pos=-6850,-10120,1040", "--heading", "220", "--hour", "12", "--no-voice", "--no-messages", "--npc-packages", "all", "--size", "1280x720"]
+run_seconds = 32
+order = [[
+  { re = 'persistent behind a door into TheStripWorldNew: .*VStreetBot02REF', label = "a persistent Strip resident joins while the player is outside" },
+  { text = "test aid calls AddScriptPackage on RingoRef", label = "the script assigns the retargeted package" },
+  { re = 'RingoRef: persistent actor targeting loaded cell .*: handed to Low AI', label = "Ringo joins from a never-loaded cell after the runtime update" },
+]]
+
+[[scenario]]
 name = "freeside-fort-residents-door"
 source = "issue #2434 (engine/nvforever/src/residents.rs newly_loaded): the Old Mormon Fort (FreesideFortWorld) lies on the grid squares of Freeside's north side (FreesideNorthWorld) it is entered from; its residents join on the first entry, are drawn and see the player. With the squares remembered by grid alone (before #2239) none joined: 0 drawn, no Follower detected"
 note = "the player beside the fort's door (0x00133966) in FreesideNorthWorld at noon; the aid activates the door at 8 s"

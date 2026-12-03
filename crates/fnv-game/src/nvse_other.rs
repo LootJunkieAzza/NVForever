@@ -233,6 +233,8 @@ impl<'a> Game<'a> {
         if new == *def {
             return;
         }
+        self.package_target_defs_changed |= new.location.map(|l| l.kind) != def.location.map(|l| l.kind)
+            || new.ty != def.ty || new.remain_near_reference() != def.remain_near_reference();
         let leaked: &'a crate::package::PackageDef = Box::leak(Box::new(new));
         self.package_overrides.insert(p, leaked);
     }
@@ -801,7 +803,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
                     zero
                 }
             };
-            g.other.package_lists.insert(b, list);
+            g.set_package_list(b, list);
             out
         }
         // [documented: GetPackageLocation; GetPackageLocationRadius] the package's first

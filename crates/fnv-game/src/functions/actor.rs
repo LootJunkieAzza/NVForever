@@ -1391,7 +1391,7 @@ pub fn add_script_package(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, St
         e.package_goal_met = false;
         e.ai_reset = true;
     }
-    e.script_package = Some(p);
+    g.set_script_package(r, Some(p));
     if g.runs_packages() {
         g.set_package(r, Some(p));
     } else {
@@ -1405,8 +1405,8 @@ pub fn add_script_package(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, St
 /// [observed: od_08_script_packages, owner-decision-captures.md item 8].
 pub fn remove_script_package(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
-    if let Some(e) = g.extra.get_mut(&r) {
-        e.script_package = None;
+    if g.extra.contains_key(&r) {
+        g.set_script_package(r, None);
         if !g.runs_packages() {
             g.extra.entry(r).or_default().current_package = None;
         } else {

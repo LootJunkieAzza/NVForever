@@ -1014,8 +1014,45 @@ in `crates/fnv-ai/tests/carry.rs` ("process levels") and `cell_buffer.rs`.
   and the package is set aside (§5.2); Holmes's own package also needs the player in
   WastelandNV.
 
-Not done: actors of cells never loaded are not handed to the AI at all, as before (an
-actor a script moves with MoveTo is: `take_moved`, §5.2).
+- **Persistent actors behind worldspace doors and targeting loaded cells (#3052)**
+  [design, #3052]:
+  - Load doors from loaded cells into a child worldspace (one with a parent worldspace,
+    such as Oasis behind `WastelandDoorToOasis`, Freeside, or the Strip) hand over that
+    child worldspace's persistent actors to the AI (`Core::take_cells`), and the child
+    worldspace counts as buffered at Mid-Low while a door into it is in a currently
+    loaded cell (exterior or interior, `CellBuffer::note_doors`). The corresponding
+    original-game crossing and generalized handover rule are [hypothesis]. The
+    [Birch observer check](../handoff/observer-checks/3052-birch-oasis-gate.md)
+    [observed] on 2026-11-30 that Birch was on his greeting package in Low process
+    while the player was indoors, with gate-area coordinates and no reported cell.
+    He was in the loaded exterior cell at High process when the player reached the gate.
+    The probe measured player-to-marker distance. Birch's exact marker arrival is open.
+    Root worldspaces (`parent == None`, such as `WastelandNV` or
+    `Wasteland`) are excluded in both places so exit doors from child worldspaces never
+    dump the entire wasteland's persistent cell into AI or pin the whole wasteland
+    buffered against `EXTERIOR_CELLS`.
+  - Persistent actors placed anywhere in the load order (including never-loaded interiors
+    not adjacent by a door, such as TTW's Shorty in `BigTownCommonHouse1` targeting
+    `GermPoliceHQ02`) without `No Low Level Processing` are indexed by their packages'
+    static target cells (`Core::take_persistent_targeting`). Script packages, runtime
+    package edits and linked-reference changes update the index, including targets
+    already loaded. Moving a marker by script refreshes the entries of actors whose
+    `NearReference` or `NearLinked` packages target it. A newly handed-off actor outside the loaded area enters low
+    process before its first update. Its reference ID phases the first update
+    across 18 seconds, then the process level's usual interval applies [design].
+    This gives far actors an 18-second first interval before their ordinary 120-second
+    interval. TTW Strip-gate tail frame-time effects still need a matched rerun.
+    The first-update flag belongs to the agent and clears on update or promotion to High.
+    Both drive paths process hour jumps and load-door arrivals with the current navigation
+    graph before applying queued navmesh switches to ordinary AI.
+    On a load-door or fast-travel `Trip`,
+    such a never-loaded actor whose active package targets a newly loaded cell is also
+    eligible for `Core::arrive` (and Low-level `Ai::low_update` / `Ai::pass_time` evaluate
+    the initial package when `current_package` is still `None`). The corresponding
+    original-game behavior for Shorty's never-loaded interior is [hypothesis].
+  - Still not done: persistent actors in never-loaded cells whose packages do not target
+    any loaded cell (and are not behind a door from the loaded cells) are still left out
+    until their cell or a target cell loads (or a script moves them with `MoveTo`).
 
 ### 5.10 Escort, Find, Use Item At, Ambush, Flee Not Combat (2026-10-17)
 

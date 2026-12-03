@@ -439,6 +439,10 @@ fn placed_by_script(g: &mut Game, r: FormId, moved: bool) {
     } else if crate::ai::is_actor_base(g.world.forms, base_of(g, r).unwrap_or(FormId(0))) {
         g.teleported.insert(r);
     } else {
+        if moved {
+            // Package target indexing also needs to hear about moved objects.
+            g.teleported.insert(r);
+        }
         g.turned.insert(r);
     }
 }
