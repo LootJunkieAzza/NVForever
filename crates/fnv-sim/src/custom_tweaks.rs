@@ -33,6 +33,7 @@ static SOFIA_BATTLE_ECHO: AtomicBool = AtomicBool::new(true);
 static SOFIA_SMART_LAUNCHERS: AtomicBool = AtomicBool::new(true);
 static SOFIA_FLUSH_GRENADES: AtomicBool = AtomicBool::new(true);
 static SOFIA_COVER_PREFIRE: AtomicBool = AtomicBool::new(true);
+static SOFIA_SMART_RETREAT: AtomicBool = AtomicBool::new(true);
 static SOFIA_PLAYER_LIGHT: AtomicU32 = AtomicU32::new(0x42c8_0000); // 100.0f32
 static SOFIA_PIP_LIGHT_ON: AtomicBool = AtomicBool::new(false);
 static MULTIPLIED_CELLS: OnceLock<Mutex<HashSet<u32>>> = OnceLock::new();
@@ -45,6 +46,7 @@ static SOFIA_PLAYER_MOTION: OnceLock<Mutex<([f32; 3], [f32; 2], f32)>> = OnceLoc
 static SOFIA_CAMP_WATCH: OnceLock<Mutex<([f32; 3], f32)>> = OnceLock::new();
 static SOFIA_FLUSH_CD: OnceLock<Mutex<(f32, HashMap<u32, f32>)>> = OnceLock::new();
 static SOFIA_LAST_SEEN: OnceLock<Mutex<HashMap<u32, (u32, [f32; 3], f32)>>> = OnceLock::new();
+static SOFIA_FLEE_IMMUNE: OnceLock<Mutex<HashMap<u32, f32>>> = OnceLock::new();
 
 #[derive(Debug, Clone, Copy)]
 pub struct SofiaSniperAlert {
@@ -604,4 +606,36 @@ pub fn sofia_prefire_target(actor_id: u32, target_id: u32, clock: f32) -> Option
     let &(tid, pos, seen_at) = g.get(&actor_id)?;
     let elapsed = clock - seen_at;
     (tid == target_id && elapsed > 0.05 && elapsed <= 2.5).then_some(pos)
+}
+
+/// Sofia AI Suite — Squad-Cohesive Retreat & Cornered "Last Stand" toggle.
+pub fn sofia_smart_retreat() -> bool {
+    SOFIA_SMART_RETREAT.load(Ordering::Relaxed)
+}
+
+pub fn set_sofia_smart_retreat(on: bool) {
+    SOFIA_SMART_RETREAT.store(on, Ordering::Relaxed);
+}
+
+/// Grant `actor_id` temporary flee immunity ("Last Stand") until `until_clock`.
+pub fn sofia_set_flee_immune(actor_id: u32, until_clock: f32) {
+    let m = SOFIA_FLEE_IMMUNE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut g) = m.lock() {
+        if g.len() > 1024 {
+            g.retain(|_, &mut t| t > until_clock - 30.0);
+        }
+        g.insert(actor_id, until_clock);
+    }
+}
+
+/// Whether `actor_id` is currently in a cornered "Last Stand" (flee-immune).
+pub fn sofia_is_flee_immune(actor_id: u32, clock: f32) -> bool {
+    if !sofia_smart_retreat() {
+        return false;
+    }
+    SOFIA_FLEE_IMMUNE
+        .get()
+        .and_then(|m| m.lock().ok())
+        .and_then(|g| g.get(&actor_id).copied())
+        .is_some_and(|until| clock < until)
 }

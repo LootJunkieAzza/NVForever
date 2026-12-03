@@ -634,6 +634,20 @@ fn register_custom_gameplay_tweaks(app: &mut App) {
             slider: None,
         },
     );
+
+    add_setting(
+        app,
+        Setting {
+            key: "sofia-smart-retreat",
+            group: GROUP_WORLD,
+            label: "Sofia AI: Squad-cohesive retreat & last stand",
+            note: "On: wounded enemies fall back toward living squadmates (70% away / 30% toward allies) and snap into a cornered Last Stand instead of cowering endlessly.",
+            switches: "",
+            get: |_| fnv_sim::custom_tweaks::sofia_smart_retreat(),
+            set: |_, on| fnv_sim::custom_tweaks::set_sofia_smart_retreat(on),
+            slider: None,
+        },
+    );
 }
 
 /// List the renderer's switches: those whose module is part of this run.

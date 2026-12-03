@@ -2018,7 +2018,10 @@ pub(crate) fn fight(
                             fighter.tactic.fled_health = Some(health);
                             let check = g.flee_check(me, fighter.confidence_mod);
                             let why = if hurt { "hurt at its flee spot" } else if cornered { "cornered" } else { "waited at its flee spot" };
-                            if !check.flees {
+                            if !check.flees || (fnv_sim::custom_tweaks::sofia_smart_retreat() && (cornered || hurt) && !g.never_fights(me)) {
+                                if fnv_sim::custom_tweaks::sofia_smart_retreat() && (cornered || hurt) && !g.never_fights(me) {
+                                    fnv_sim::custom_tweaks::sofia_set_flee_immune(id, clock + 12.0);
+                                }
                                 g.end_flight(me);
                                 battle.back_to_fight += 1;
                                 info!("npc combat: {me_name} turns to fight {target_name} again ({why}; confidence rating now {})", check.rating);
@@ -2033,13 +2036,51 @@ pub(crate) fn fight(
                 }
                 // A coward or a child checks at once, hurt or not (`Game::always_flees`,
                 // `Game::never_fights`, #2438).
-                None if fighter.flee_check_in <= 0.0 || g.always_flees(me) || g.never_fights(me) => {
+                None if (fighter.flee_check_in <= 0.0 || g.always_flees(me) || g.never_fights(me))
+                    && (g.never_fights(me) || !fnv_sim::custom_tweaks::sofia_is_flee_immune(id, clock)) =>
+                {
                     fighter.flee_check_in = g.threat_ratio_update_time() as f32 * next_unit(&mut f.rng);
                     if health < full || g.always_flees(me) || g.never_fights(me) {
                         f.stats.flee_checks += 1;
                         let check = g.flee_check(me, fighter.confidence_mod);
                         if check.flees {
-                            g.start_flight(me, target, tfeet);
+                            // Sofia AI Suite (`sofia-smart-retreat`): blend 70% away from target +
+                            // 30% toward living squadmates' center of mass so wounded enemies
+                            // retreat back toward their squad instead of random empty corners!
+                            let retreat_from = if fnv_sim::custom_tweaks::sofia_smart_retreat() {
+                                let (mut sx, mut sy, mut n) = (0.0_f32, 0.0_f32, 0_u32);
+                                for (&other_id, &(ofeet, ..)) in &places {
+                                    if other_id != id
+                                        && other_id != target.0
+                                        && g.comrades(me, FormId(other_id))
+                                        && !g.awareness.tactics.flights.contains_key(&FormId(other_id))
+                                        && (ofeet[0] - feet[0]).hypot(ofeet[1] - feet[1]) < 2000.0
+                                    {
+                                        sx += ofeet[0];
+                                        sy += ofeet[1];
+                                        n += 1;
+                                    }
+                                }
+                                if n > 0 {
+                                    let cx = sx / n as f32;
+                                    let cy = sy / n as f32;
+                                    let ax = feet[0] - tfeet[0];
+                                    let ay = feet[1] - tfeet[1];
+                                    let alen = ax.hypot(ay).max(1.0);
+                                    let px = cx - feet[0];
+                                    let py = cy - feet[1];
+                                    let plen = px.hypot(py).max(1.0);
+                                    let dx = (ax / alen) * 0.7 + (px / plen) * 0.3;
+                                    let dy = (ay / alen) * 0.7 + (py / plen) * 0.3;
+                                    let dlen = dx.hypot(dy).max(0.01);
+                                    [feet[0] - (dx / dlen) * 600.0, feet[1] - (dy / dlen) * 600.0, tfeet[2]]
+                                } else {
+                                    tfeet
+                                }
+                            } else {
+                                tfeet
+                            };
+                            g.start_flight(me, target, retreat_from);
                             fighter.tactic.fled_health = None;
                             fighter.tactic.cover = None;
                             fighter.hide_moves = 0;
