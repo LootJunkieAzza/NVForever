@@ -269,6 +269,10 @@ The rules a new Graphics row is placed by:
 4. Inside Advanced the rows keep their topics' order: shadows, lighting, sky and air,
    terrain and materials, then the engine's own (distant objects, the full-detail ring,
    occlusion culling, the decal limit).
+5. A row that is neither experimental nor a tuning row goes under Advanced only where few
+   players change it: today the colour grade, `glow` and `neon-glow`, the terrain blends
+   and smoothing, `authored-reflections` and the engine's own rows. Otherwise it goes
+   under its topic's open heading.
 
 The layout crate's tests check the headings' order, that only Advanced starts closed on the
 tab, and that each of the 53 rows is placed once

@@ -2603,7 +2603,7 @@ past the lamps' room (a menu scene's), which costs the lamps their maps until th
 [design] An addition of NVForever's own. The original's placed lights cast no shadows, and
 no LIGH of the masters sets the Spot Shadow flag [observed:
 docs/handoff/esm-data-audit-2026-10-25.md, item 6], so lamps light the rooms behind their
-walls. The row ALC shadows (Graphics › Shadows; `--light-shadows[=performance|quality|off]`)
+walls. The row ALC shadows (Graphics › Advanced; `--light-shadows[=performance|quality|off]`)
 offers Off, Performance or Quality, as the Sun shadows row does
 (`engine/nvforever/src/light_shadows.rs`). It is built as the sun's shadows are ([design, #3074],
 2026-11-18: "look how sun shadows are calculated and do the same", "use the same
@@ -3100,8 +3100,8 @@ difference from the original's frames. With the weather's distance fog alone eve
 fades to the same flat fog colour, so the Mojave's ranges stack into one band. With this row
 far land takes on the sky's colours by distance instead: bluer and paler with distance under
 a blue noon sky, warmer under a dusk sky, brighter toward the sun, so successive ridgelines
-separate. The row is "Aerial perspective (experimental)" under Graphics > Lighting and
-Effects, after Desert haze, off by default and in every preset (the `enhanced` row the issue
+separate. The row is "Aerial perspective (experimental)" under Graphics > Advanced,
+after the Volumetric light rows, off by default and in every preset (the `enhanced` row the issue
 text would have used no longer exists since the settings menu overhaul). Code: `aerial.rs`,
 fog.rs `GAME_FOG`, a patch of the vendored bevy_pbr fog uniform.
 
@@ -5114,8 +5114,8 @@ Community Shaders code was read or used (the clean-room rule of #1503).
 **Carried over** from #3828's branch (its split, part 4, #4264, after §3.25's part 5).
 
 [design, #3827] An addition of NVForever's own, as §3.25: not a fact about the original,
-never a parity item. **Screen-space bounce light** (`ssgi`, Graphics > Lighting and
-Effects, after Subsurface scattering; a live switch; in a build with the developer aids
+never a parity item. **Screen-space bounce light** (`ssgi`, Graphics > Advanced,
+after Subsurface scattering; a live switch; in a build with the developer aids
 `NVF_SSGI=1` / `0` / `debug` overrides the row) adds one bounce of diffuse light from the
 lit picture onto nearby surfaces (`ssgi.rs`, `ssgi.wesl`), on the world camera after any
 temporal upscaler and before bloom and tonemapping:
@@ -5544,9 +5544,9 @@ GPU time is the `nvf_underwater_caustics` span in either placement.
 - Cloud shadows (#2670) and terrain shadows (#2671) on the sun: the shared plumbing, one
   visibility factor on the sun's direct light, is in [sun-visibility.md](sun-visibility.md).
   Cloud shadows is the settings row Cloud shadows (experimental) (`cloud-shadows`,
-  Graphics › Shadows),
+  Graphics › Advanced),
   off by default and in both presets until its strength is calibrated
   ([sun-visibility.md §7-§8](sun-visibility.md#7-the-switch-stage-c2)). Terrain shadows is
-  the row Terrain shadows (experimental) (`terrain-shadows`, Graphics › Shadows, after Cloud
+  the row Terrain shadows (experimental) (`terrain-shadows`, Graphics › Advanced, after Cloud
   shadows), off by default and in both presets until its softness and bias are tuned
   ([terrain-shadows.md](terrain-shadows.md)).

@@ -90,8 +90,8 @@ pub const MAX_DECALS_PER_FRAME: usize = 10;
 pub const DECAL_LIFETIME: f32 = 10.0;
 pub const DECAL_FADE: f32 = 1.0;
 
-/// Settings key, label and note for the World decal limit row (Graphics › Detail and
-/// Distance; note <= 200 chars, settings-page.md §0 rule 7) [design, #3776].
+/// Settings key, label and note for the World decal limit row (Graphics › Advanced;
+/// note <= 200 chars, settings-page.md §0 rule 7) [design, #3776].
 pub const KEY: &str = "decal-limit";
 pub const LABEL: &str = "World decal limit";
 pub const NOTE: &str = "Bullet holes, scorch marks and blood splatters kept on the world before the oldest fade out over 10 seconds. Higher limits cost GPU time.";

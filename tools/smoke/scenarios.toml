@@ -14870,7 +14870,7 @@ expect = [
   "settings layout: aim-assist -> Controls > Aim Assist",
   "settings layout: grass -> Graphics > View Distance",
   "settings layout: sky-clock -> Graphics > World and Animation",
-  { text = "settings layout: grade -> Graphics > Advanced", label = "a fine-tuning row under the Graphics tab's Advanced heading (#5521)" },
+  { text = "settings layout: grade -> Graphics > Advanced", label = "a row under the Graphics tab's Advanced heading (#5521)" },
   "settings layout: god-mode -> Debug",
   "settings layout: scope-3d -> Debug",
   { text = "pause menu: tab Tweaks; selected category", label = "the Tweaks tab opens on its Category row" },

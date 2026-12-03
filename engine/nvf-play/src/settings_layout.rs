@@ -805,7 +805,7 @@ mod shared_table_tests {
         assert_eq!(at("button-style"), "Controls > Input");
         assert_eq!(at("terrain-anti-tiling"), "Graphics > Advanced", "beside terrain height blending (#2551), under Advanced (#5521)");
         assert_eq!(at("authored-materials"), "Graphics > Textures and Terrain", "beside anisotropic filtering, the other texture row (#2981, #5521)");
-        assert_eq!(at("authored-reflections"), "Graphics > Advanced", "experimental, with the terrain and material rows (#2981 reflections, #5521)");
+        assert_eq!(at("authored-reflections"), "Graphics > Advanced", "with the terrain and material rows (#2981 reflections, #5521)");
         assert_eq!(at("mesh-terrain-blend"), "Graphics > Advanced", "beside the terrain rows (#2661, #5521)");
         assert_eq!(at("terrain-parallax"), "Graphics > Textures and Terrain", "after Authored materials, whose height maps it draws (#3322, #5521)");
         assert_eq!(nvf_settings_layout::needs("terrain-parallax").iter().map(|r| r.parent).collect::<Vec<_>>(), ["authored-materials", "terrain-anti-tiling"], "it draws the authored height maps, and never marches under anti-tiling (#5135)");

@@ -306,10 +306,11 @@ pub const SECTIONS: &[Section] = &[
         ],
     ),
     // The Graphics tab [design: #5521]: the rows most players change first, each heading's
-    // switch before its sliders; the fine-tuning rows (a row that tunes another) and every
-    // row labelled "(experimental)" under Advanced, last and closed until the player opens
-    // it, in their topics' order (shadows, lighting, sky and air, terrain and materials, the
-    // engine's own).
+    // switch before its sliders. Under Advanced, last and closed until the player opens it:
+    // the fine-tuning rows (a row that tunes another), every row labelled "(experimental)",
+    // and the rows the issue's table puts there as seldom changed (the colour grade and
+    // glow, the terrain blends, the engine's own), in their topics' order (shadows,
+    // lighting, sky and air, terrain and materials, the engine's own).
     section(GRAPHICS_TAB, Some("Quality"), &["quality"]),
     // Shadow resolution sizes the flashlight's maps too, so it needs no Sun shadows (no NEEDS
     // line) (#2843).
