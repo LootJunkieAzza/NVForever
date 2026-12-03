@@ -20,8 +20,12 @@ static HEADSHOT_DAMAGE_MULT: AtomicU32 = AtomicU32::new(0x3f80_0000); // 1.0f32
 static SOFIA_AI_LOD: AtomicU32 = AtomicU32::new(1); // 0 = Off, 1 = Balanced, 2 = Aggressive
 static SOFIA_AI_BUDGET: AtomicU32 = AtomicU32::new(16); // 0 = Unlimited, else max heavy searches/frame
 static SOFIA_SIGHT_BUDGET: AtomicU32 = AtomicU32::new(512); // 256 / 512 / 1024
+// Sofia AI Suite — Phase 2: Firefight Realism (Tactical Cover Reload & Bullet Suppression)
+static SOFIA_COVER_RELOAD: AtomicBool = AtomicBool::new(true);
+static SOFIA_SUPPRESSION: AtomicBool = AtomicBool::new(true);
 static MULTIPLIED_CELLS: OnceLock<Mutex<HashSet<u32>>> = OnceLock::new();
 static SOFIA_NEXT_TACTIC: OnceLock<Mutex<HashMap<u32, f32>>> = OnceLock::new();
+static SOFIA_SUPPRESSION_MAP: OnceLock<Mutex<HashMap<u32, f32>>> = OnceLock::new();
 
 pub fn cell_respawn_hours() -> Option<f32> {
     let v = f32::from_bits(CELL_RESPAWN_HOURS.load(Ordering::Relaxed));
@@ -171,4 +175,67 @@ pub fn sofia_allow_heavy_tactic(actor_id: u32, clock: f32, dist_to_player: f32, 
     }
     *used_this_frame += 1;
     true
+}
+
+/// Sofia AI Suite — Phase 2: Tactical Cover Reload toggle.
+pub fn sofia_cover_reload() -> bool {
+    SOFIA_COVER_RELOAD.load(Ordering::Relaxed)
+}
+
+pub fn set_sofia_cover_reload(on: bool) {
+    SOFIA_COVER_RELOAD.store(on, Ordering::Relaxed);
+}
+
+/// Sofia AI Suite — Phase 2: Bullet Suppression & Pinning toggle.
+pub fn sofia_suppression() -> bool {
+    SOFIA_SUPPRESSION.load(Ordering::Relaxed)
+}
+
+pub fn set_sofia_suppression(on: bool) {
+    SOFIA_SUPPRESSION.store(on, Ordering::Relaxed);
+}
+
+/// Add suppression (0..=100) to `actor_id` from hits or incoming fire.
+pub fn sofia_add_suppression(actor_id: u32, amount: f32) {
+    if !sofia_suppression() || amount <= 0.0 {
+        return;
+    }
+    let map = SOFIA_SUPPRESSION_MAP.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut guard) = map.lock() {
+        let entry = guard.entry(actor_id).or_insert(0.0);
+        *entry = (*entry + amount).min(100.0);
+    }
+}
+
+/// Decay `actor_id`'s suppression by `dt` seconds and return its current level (0..=100).
+pub fn sofia_tick_suppression(actor_id: u32, dt: f32) -> f32 {
+    if !sofia_suppression() {
+        return 0.0;
+    }
+    let Some(map) = SOFIA_SUPPRESSION_MAP.get() else {
+        return 0.0;
+    };
+    if let Ok(mut guard) = map.lock() {
+        if let Some(val) = guard.get_mut(&actor_id) {
+            *val = (*val - 15.0 * dt).max(0.0);
+            let cur = *val;
+            if cur <= 0.0 {
+                guard.remove(&actor_id);
+            }
+            return cur;
+        }
+    }
+    0.0
+}
+
+/// Read `actor_id`'s current suppression level (0..=100).
+pub fn sofia_suppression_of(actor_id: u32) -> f32 {
+    if !sofia_suppression() {
+        return 0.0;
+    }
+    SOFIA_SUPPRESSION_MAP
+        .get()
+        .and_then(|m| m.lock().ok())
+        .and_then(|g| g.get(&actor_id).copied())
+        .unwrap_or(0.0)
 }

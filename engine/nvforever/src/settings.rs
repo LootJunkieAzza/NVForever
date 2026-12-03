@@ -492,6 +492,35 @@ fn register_custom_gameplay_tweaks(app: &mut App) {
             ask_keep: false,
         },
     );
+
+    // Sofia AI Suite — Phase 2: Firefight Realism
+    add_setting(
+        app,
+        Setting {
+            key: "sofia-cover-reload",
+            group: GROUP_WORLD,
+            label: "Sofia AI: Tactical cover reload",
+            note: "On: NPCs reload early (< 35% mag) while safely tucked behind cover or out of sight instead of peeking empty.",
+            switches: "",
+            get: |_| fnv_sim::custom_tweaks::sofia_cover_reload(),
+            set: |_, on| fnv_sim::custom_tweaks::set_sofia_cover_reload(on),
+            slider: None,
+        },
+    );
+
+    add_setting(
+        app,
+        Setting {
+            key: "sofia-suppression",
+            group: GROUP_WORLD,
+            label: "Sofia AI: Bullet suppression & pinning",
+            note: "On: incoming fire and hits build suppression that pins enemies in cover longer and widens their aim spread.",
+            switches: "",
+            get: |_| fnv_sim::custom_tweaks::sofia_suppression(),
+            set: |_, on| fnv_sim::custom_tweaks::set_sofia_suppression(on),
+            slider: None,
+        },
+    );
 }
 
 /// List the renderer's switches: those whose module is part of this run.

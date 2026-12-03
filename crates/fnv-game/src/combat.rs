@@ -715,6 +715,9 @@ impl Game<'_> {
         if let Some(l) = info.limb.as_mut() {
             l.damage *= mult;
         }
+        if target != FormId::PLAYER_REF && damage > 0.0 {
+            fnv_sim::custom_tweaks::sofia_add_suppression(target.0, 35.0);
+        }
         let max_health = actor::actor_value_base(self, target, HEALTH);
         if self.is_dead(target) || self.is_immune(target) {
             let health = actor::actor_value(self, target, HEALTH).unwrap_or(0.0);

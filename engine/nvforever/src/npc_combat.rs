@@ -2293,7 +2293,11 @@ pub(crate) fn fight(
                         }
                         Phase::Hiding { until } => {
                             hold_fire = true;
-                            if clock >= until {
+                            if !shooters.is_empty() {
+                                fnv_sim::custom_tweaks::sofia_add_suppression(id, 25.0 * dt);
+                            }
+                            let supp = fnv_sim::custom_tweaks::sofia_tick_suppression(id, dt);
+                            if clock >= until && supp < 50.0 {
                                 cv.phase = Phase::WaitToFire { until: timer(&mut f.rng, wait_fire) };
                                 battle.peeks += 1;
                                 log_room(phys.as_deref_mut(), name, "hid", feet, cv.behind);
@@ -3012,10 +3016,20 @@ pub(crate) fn fight(
                         fighter.burst.let_go();
                     }
                     // An empty magazine is reloaded at once, whether it can fire or not;
-                    // it carries what it loads (module notes).
+                    // it carries what it loads (module notes). Under Sofia AI Suite's
+                    // tactical cover reload, also top off early (< 35% mag) while tucked
+                    // behind cover or out of sight.
                     let empty = cycle.magazine < cycle.ammo_use && cycle.regen.is_none();
+                    let in_cover_hiding = fighter.tactic.cover.is_some_and(|cv| matches!(cv.phase, tactics::Phase::Hiding { .. }));
+                    let cover_reload = fnv_sim::custom_tweaks::sofia_cover_reload()
+                        && !reloading
+                        && cycle.clip_size > 1
+                        && cycle.regen.is_none()
+                        && !cycle.no_ammo
+                        && (cycle.magazine as f32) < (cycle.clip_size as f32) * 0.35
+                        && (in_cover_hiding || !sees_now);
                     let rounds = cycle.timing.rounds;
-                    let events = cycle.step(&c.tuning, Input { trigger, reload: empty && !reloading, dt, carried: u32::MAX / 2 });
+                    let events = cycle.step(&c.tuning, Input { trigger, reload: (empty || cover_reload) && !reloading, dt, carried: u32::MAX / 2 });
                     let (magazine, reload_secs) = ((cycle.magazine, cycle.clip_size), cycle.timing.reload);
                     for e in events {
                         match e {
@@ -3073,7 +3087,8 @@ pub(crate) fn fight(
                                 let st = shot_stance(fighter.sights, crouched, gait, skill, strength, [left_arm_crippled, right_arm_crippled, head_crippled]);
                                 let actor_spread = shot_spread(&c.rules, &c.tuning, ws, &st, g.gun_wobble_off(me));
                                 g.other.jg9.spreads.insert(me, actor_spread);
-                                let cone = spread::cone_deg(actor_spread, 0.0, ws, &[]) + settling(fighter.firing_for);
+                                let supp_bloom = (fnv_sim::custom_tweaks::sofia_suppression_of(id) / 100.0) * 4.0;
+                                let cone = spread::cone_deg(actor_spread, 0.0, ws, &[]) + settling(fighter.firing_for) + supp_bloom;
                                 fire.write(ActorFire { shooter: me, weapon: *w, origin, aim, cone, muzzle, harmless: false, sure: None });
                                 anims.write(PlayAttack { actor: id, weapon: Some(*w), melee: false, sights: fighter.sights, kind: Move::Attack, power: None, swing: None });
                                 f.stats.shots += 1;
