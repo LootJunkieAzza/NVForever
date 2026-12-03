@@ -104,6 +104,10 @@ pub struct CoverRequest {
     pub to: Option<Destination>,
 }
 
+/// [design] Replace a handoff cover's generic artwork after reading its destination.
+#[derive(Message)]
+pub struct CoverDestination(pub Destination);
+
 /// Take down the screen a [`CoverRequest`] put up, and let the game go on.
 #[derive(Message, Clone, Copy, Debug, PartialEq)]
 pub struct Uncover;
@@ -140,6 +144,9 @@ struct StartHold {
 /// The loading screen's state.
 #[derive(Resource, Default)]
 pub struct Loading {
+    destination_frame: Option<u64>,
+    settled_frame: u64,
+    picture_frame: Option<u64>,
     /// The player's tweak: no tip text or band (`crate::tweaks`).
     pub hide_tips: bool,
     /// The player's Click to Exit Load Screens tweak: a finished screen stays up, saying
@@ -315,7 +322,57 @@ impl LoadPhases {
     }
 }
 
+/// [design] Opt-in load work uses the Windows runner's completed extraction frames.
+#[derive(Resource, Default)]
+pub struct ResponsiveLoading {
+    submitted: u64,
+    completed: u64,
+}
+
+impl ResponsiveLoading {
+    pub fn submitted_frame(&mut self) {
+        self.submitted += 1;
+    }
+
+    pub fn returned_frame(&mut self) {
+        self.completed = self.submitted;
+    }
+
+    /// The frame that will extract changes from the current main-world tick.
+    pub fn next_frame(&self) -> u64 {
+        self.submitted + 1
+    }
+
+    pub fn completed(&self, frame: u64) -> bool {
+        self.completed >= frame
+    }
+
+    /// Count a completed frame once per consumer, even if the main world runs again.
+    pub fn new_completion(&self, observed: &mut u64) -> bool {
+        if *observed >= self.completed {
+            return false;
+        }
+        *observed = self.completed;
+        true
+    }
+
+    /// Wait for a frame that contains the current state, even when the previous
+    /// renderer sample was already clear. Losing readiness invalidates the target.
+    pub fn acknowledges(&self, target: &mut Option<u64>, ready: bool) -> bool {
+        if !ready {
+            *target = None;
+            return false;
+        }
+        self.completed(*target.get_or_insert_with(|| self.next_frame()))
+    }
+}
+
 impl Loading {
+    /// Whether a handoff owns the cover currently on screen.
+    pub fn handoff_cover(&self) -> bool {
+        self.cover
+    }
+
     /// Whether a loading screen is up.
     pub fn active(&self) -> bool {
         self.trip.is_some() || self.cover || self.start.is_some()
@@ -356,6 +413,13 @@ impl Loading {
     ///
     /// By the wall clock: `Time<Real>` stands still for a whole frame, and the first frames
     /// are the long ones the cap is there to outlast.
+    pub fn release_picture_hold_for_frame(&mut self, frames: Option<&ResponsiveLoading>, drawn: bool, now: std::time::Instant) {
+        if self.picture_hold.is_some() {
+            let current = frames.is_none_or(|frames| frames.acknowledges(&mut self.picture_frame, true));
+            self.release_picture_hold(current && drawn, now);
+        }
+    }
+
     pub fn release_picture_hold(&mut self, drawn: bool, now: std::time::Instant) {
         let Some(since) = self.picture_hold else { return };
         let waited = now.duration_since(since).as_secs_f64();
@@ -416,13 +480,14 @@ impl Plugin for LoadingPlugin {
             .init_resource::<Look>()
             .add_message::<TravelRequest>()
             .add_message::<CoverRequest>()
+            .add_message::<CoverDestination>()
             .add_message::<Uncover>()
             .add_systems(Startup, read_screens)
             .add_systems(
                 PreUpdate,
                 hold_input.after(bevy::input::InputSystems).after(crate::pad::menu_keys).after(crate::test_aid::real_presses).before(bevy::ui::UiSystems::Focus),
             )
-            .add_systems(Update, (send.in_set(PlaySet::Input), (sync_location_load_screens, begin_start, begin, hold, look::fit_tip, look::turn_emblem).chain().in_set(PlaySet::Sync)))
+            .add_systems(Update, (send.in_set(PlaySet::Input), (sync_location_load_screens, begin_start, begin, hold, change_cover_art, look::fit_tip, look::turn_emblem).chain().in_set(PlaySet::Sync)))
             .add_systems(Last, finish);
         crate::settings::add_setting(
             app,
@@ -531,6 +596,8 @@ fn begin_start(
     next.set(PlayState::Loading);
     loading.start = Some(StartHold { started: real.elapsed_secs_f64(), ready: None });
     loading.picture_hold = Some(std::time::Instant::now());
+    loading.picture_frame = None;
+    loading.destination_frame = None;
 }
 
 /// A travel was asked for: bring the screen up and hold the game.
@@ -546,6 +613,7 @@ fn begin(
     mut art: Art,
 ) {
     let Some(TravelRequest(travel)) = requests.read().last().copied() else { return };
+    loading.destination_frame = None;
     if let Some(trip) = loading.trip.as_mut() {
         // Another travel under the screen that is up: it replaces the one waiting, or
         // goes out next frame.
@@ -618,12 +686,57 @@ fn picture_node() -> Node {
     Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }
 }
 
+/// [design] Keep the picture and tip beneath the emblem while the destination changes.
+#[derive(Component)]
+struct LoadingArt;
+
+fn change_cover_art(
+    mut commands: Commands,
+    mut updates: MessageReader<CoverDestination>,
+    loading: Res<Loading>,
+    mut art: Art,
+    roots: Query<Entity, With<LoadingArt>>,
+) {
+    let Some(CoverDestination(to)) = updates.read().last() else { return };
+    let Ok(root) = roots.single() else { return };
+    if loading.cover {
+        commands.entity(root).despawn_children();
+        spawn_art(&mut commands, root, &loading, &mut art, Some(to), false, "destination art");
+    }
+}
+
 /// The screen's nodes: a picture for `to` (for anywhere without it), its tip and the emblem.
 fn spawn_screen(commands: &mut Commands, loading: &mut Loading, art: &mut Art, to: Option<&Destination>) {
-    let anywhere = Destination { interior: None, exterior: None };
-    let to = to.unwrap_or(&anywhere);
     loading.shown += 1;
     let plain = std::mem::take(&mut loading.plain_once);
+    let root = commands
+        .spawn((
+            LoadingRoot,
+            Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), overflow: Overflow::clip(), ..default() },
+            BackgroundColor(Color::BLACK),
+            GlobalZIndex(200),
+            // The pointer stops here: nothing beneath is hovered or clicked.
+            bevy::ui::FocusPolicy::Block,
+        ))
+        .id();
+    let picture_root = commands.spawn((LoadingArt, picture_node(), ChildOf(root))).id();
+    spawn_art(commands, picture_root, loading, art, to, plain, "up");
+    if let (Some(data), Some(images)) = (art.data.as_deref(), art.images.as_mut()) {
+        look::spawn_emblem(commands, root, &mut art.look, data, images, bc_supported(art.formats.as_deref()));
+    }
+}
+
+fn spawn_art(
+    commands: &mut Commands,
+    root: Entity,
+    loading: &Loading,
+    art: &mut Art,
+    to: Option<&Destination>,
+    plain: bool,
+    action: &str,
+) {
+    let anywhere = Destination { interior: None, exterior: None };
+    let to = to.unwrap_or(&anywhere);
     let prefer_location = loading.prefer_location || art.prefer_location.as_deref().is_some_and(|s| s.0);
     let screen = art.screens.as_deref().filter(|_| !plain).and_then(|s| choose_with(&s.0, to, roll(loading.shown), prefer_location));
     if plain {
@@ -634,7 +747,7 @@ fn spawn_screen(commands: &mut Commands, loading: &mut Loading, art: &mut Art, t
         _ => None,
     };
     info!(
-        "loading screen up: {} ({}) for {}",
+        "loading screen {action}: {} ({}) for {}",
         screen.map_or("none".to_string(), |s| s.edid.clone().unwrap_or_else(|| format!("{:08X}", s.form_id))),
         match (screen.and_then(|s| s.texture.as_deref()), picture.is_some()) {
             (Some(p), true) => p.to_string(),
@@ -647,16 +760,6 @@ fn spawn_screen(commands: &mut Commands, loading: &mut Loading, art: &mut Art, t
             (None, None) => "anywhere".to_string(),
         },
     );
-    let root = commands
-        .spawn((
-            LoadingRoot,
-            Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), overflow: Overflow::clip(), ..default() },
-            BackgroundColor(Color::BLACK),
-            GlobalZIndex(200),
-            // The pointer stops here: nothing beneath is hovered or clicked.
-            bevy::ui::FocusPolicy::Block,
-        ))
-        .id();
     if let Some(image) = picture {
         commands.spawn((ImageNode { image_mode: NodeImageMode::Stretch, ..ImageNode::new(image) }, picture_node(), ChildOf(root)));
     }
@@ -665,9 +768,6 @@ fn spawn_screen(commands: &mut Commands, loading: &mut Loading, art: &mut Art, t
         let style = screen.and_then(|s| s.tip).unwrap_or(TipStyle::FALLBACK);
         let node = Node { position_type: PositionType::Absolute, left: Val::Px(0.0), top: Val::Px(0.0), width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() };
         commands.spawn((look::Tip { text: text.to_string(), style, drawn_for: None }, node, ChildOf(root)));
-    }
-    if let (Some(data), Some(images)) = (art.data.as_deref(), art.images.as_mut()) {
-        look::spawn_emblem(commands, root, &mut art.look, data, images, bc_supported(art.formats.as_deref()));
     }
 }
 
@@ -851,6 +951,7 @@ const PRESS_LINE: &str = "Press any key to continue";
 fn finish(
     mut commands: Commands,
     mut loading: ResMut<Loading>,
+    frames: Option<Res<ResponsiveLoading>>,
     phys: Option<Res<PhysState>>,
     mut scripts: Option<ResMut<crate::script::ScriptState>>,
     real: Res<Time<Real>>,
@@ -895,6 +996,26 @@ fn finish(
         loading.phases.note(&noted, now - origin, real.delta_secs_f64());
     }
     let wait = wait.unwrap_or_default();
+    if let Some(frames) = frames {
+        if !sent && (!starting || loading.trip.is_some()) {
+            loading.destination_frame = None;
+        } else {
+            let destination_ready = wait.iter().all(|reason| *reason == PIPELINES);
+            let origin = loading.trip.as_ref().map(|trip| trip.started).or(loading.start.map(|start| start.started));
+            let timed_out = origin.is_some_and(|origin| now - origin >= TIMEOUT_SECS);
+            if !frames.acknowledges(&mut loading.destination_frame, destination_ready || timed_out) {
+                if let Some(trip) = loading.trip.as_mut() {
+                    trip.ready = None;
+                } else if let Some(start) = loading.start.as_mut() {
+                    start.ready = None;
+                }
+                return;
+            }
+            if !frames.new_completion(&mut loading.settled_frame) {
+                return;
+            }
+        }
+    }
     let clouds = loading.clouds_busy;
     if sent {
         let trip = loading.trip.as_mut().expect("trip");
@@ -910,6 +1031,7 @@ fn finish(
             return;
         }
         loading.trip = None;
+        loading.destination_frame = None;
         if starting {
             // A travel under the start's screen: the start goes on waiting under it.
             return;
@@ -928,6 +1050,7 @@ fn finish(
             return;
         }
         loading.start = None;
+        loading.destination_frame = None;
         info!("loading screen down after {waited:.2} s (the start: cells, actors and scripts ready); the test aids and --run-seconds count from now");
         if let Some(a) = loading.start_actors.take() {
             info!("{}", start_actors_line(&a, loading.placing_capped));
@@ -973,6 +1096,55 @@ fn finish(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finish_waits_for_the_current_destination_even_with_clear_pipelines() {
+        use std::time::Duration;
+        let mut app = App::new();
+        let mut frames = ResponsiveLoading::default();
+        frames.submitted_frame();
+        frames.returned_frame();
+        // An old frame was returned. The next frame is still rendering when the
+        // destination becomes ready, so it cannot count for this destination either.
+        frames.submitted_frame();
+        app.insert_resource(frames)
+            .insert_resource(Loading {
+                start: Some(StartHold { started: 0.0, ready: None }),
+                ..default()
+            })
+            .init_resource::<Time<Real>>()
+            .init_resource::<Time<Virtual>>()
+            .init_resource::<NextState<PlayState>>()
+            .add_systems(Last, finish);
+        for _ in 0..8 {
+            app.world_mut().resource_mut::<Time<Real>>().advance_by(Duration::from_secs(1));
+            app.update();
+            assert!(app.world().resource::<Loading>().starting());
+            assert!(app.world().resource::<Loading>().start.unwrap().ready.is_none());
+        }
+        app.world_mut().resource_mut::<ResponsiveLoading>().returned_frame();
+        app.update();
+        assert!(app.world().resource::<Loading>().start.unwrap().ready.is_none(), "an older in-flight frame cannot clear the cover");
+        {
+            let mut frames = app.world_mut().resource_mut::<ResponsiveLoading>();
+            frames.submitted_frame();
+            frames.returned_frame();
+        }
+        app.update();
+        for _ in 0..8 {
+            app.world_mut().resource_mut::<Time<Real>>().advance_by(Duration::from_secs(1));
+            app.update();
+            assert!(app.world().resource::<Loading>().starting());
+        }
+        for _ in 1..SETTLE_FRAMES {
+            let mut frames = app.world_mut().resource_mut::<ResponsiveLoading>();
+            frames.submitted_frame();
+            frames.returned_frame();
+            app.world_mut().resource_mut::<Time<Real>>().advance_by(Duration::from_secs(1));
+            app.update();
+        }
+        assert!(!app.world().resource::<Loading>().starting());
+    }
 
     #[test]
     fn phases_keep_each_waits_last_frame_and_the_longest_frame() {

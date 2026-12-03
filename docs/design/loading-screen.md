@@ -9,6 +9,49 @@ Code: `engine/nvf-play/src/loading.rs` (state, screen), `crates/fnv-world/src/lo
 (records, choice), `engine/nvforever/src/world.rs` (`loading_gate`, faster streaming
 behind the screen).
 
+## Windows startup and load work
+
+[design] On Windows, opt into this path with `--responsive-loading`. The default
+keeps normal startup and load pacing. After the install is selected, the worker opens plugins and
+archives, reads and validates the startup save (or original-save position test aid),
+builds the world, physics reach and form indexes, and prepares the starting sky, actors,
+furniture and navigation. The worker uses the same ordered loader for the normal
+Data folder and for layered installs. It also resolves the font configuration.
+A centered dark native splash draws the project logo and an animated progress arc
+while it pumps messages every 16 ms. Closing it marks any run log clean and lets the
+process exit without joining outstanding reads.
+A successor in a save handoff uses the old run's existing cover while its worker runs.
+
+[design] Bevy creates the renderer, installs resources and draws the menu or loading
+screen on its regular thread. The audio output device already opens on its audio
+thread. Initial texture selection and asset handle creation, menu art and theme
+setup, character placement, resident arrival decisions and the engine's save hooks
+still run on the ECS thread. The actor read pool prepares the first player
+rigs' meshes, skeletons and skin textures. Script data is built on its existing
+worker. The menu worker reads XML, resolves UIO overlays and builds the initial
+tile tree from the same ordered assets and game settings [design]. The ECS thread
+installs the tree and writes the live window and cursor state before scripts run.
+Runtime publication waits for the restart Script Runner batch, which yields between
+files at a 20 ms target [design]. LoadGame and PostLoadGame run on the original
+entry tick. Their files and the new-game files wait for the player rig, as before.
+NewGame still runs on the first regular tick when the rig is late. On Windows there
+is a 20 ms target for servicing sent window messages between those files within the
+same script tick [design]. Winit handles queued input, close and redraw on the usual
+event-loop turn. An individual script or engine operation can exceed the target. The unplaced
+player uses prepared collision even on the first tick before the cover's Sync systems run.
+
+[design] During opted-in loading, the Windows runner defers the entire Bevy tick
+while the renderer holds its app, so extraction still sees every tick's removals and
+asset events. Winit handles native messages while it waits. The main-thread executor
+has a 4 ms polling target and individual tasks may exceed it. Loading and handoff
+settle only after a returned render frame includes the current cover or destination.
+Render waits also yield through the first uncovered frame. Usual pipelining then resumes.
+If covered cell preparation stalls, the destination shares a 1.5-second wall-clock
+wait before it falls back to time-sliced placement for interior and exterior cells.
+Closing a loading window lets ordered renderer shutdown run for up to two seconds
+after exit work and successor cleanup. If the driver still holds the process, Windows
+reclaims it without DLL detach [design].
+
 ## 1. What happens
 
 1. A door (activation) or a script moving the player sends `TravelRequest` instead of
@@ -16,12 +59,17 @@ behind the screen).
 2. The same frame the loading screen is spawned, `PlayState` goes to `Loading` and Bevy's
    virtual clock is paused.
 3. Two frames later (`SHOW_FRAMES`), when the screen has been drawn, the request goes on
-   as `Travel`. Physics rebuilds its cells and places the player; the renderer drops its
-   cells and streams the destination's. These are the long frames, and they now pass
-   behind the picture instead of in front of a frozen view of the old place.
-4. Behind the screen, streaming is faster than in play: the renderer loads cells for
-   200 ms each frame instead of one cell a frame, physics takes up to 8 prepared cells a
-   frame instead of 1.
+   as `Travel`. Physics resets the old cells and requests the destination's collision
+   from the existing physics loader. It places the player after the original support
+   search has the complete destination neighbourhood. The renderer retires the old
+   cells and streams the destination under the picture.
+4. [design] Both start and travel wait for prepared collision and render models. The
+   renderer spends a target of 20 ms per frame spawning cell contents and a separate
+   20 ms taking in prepared model assets. Physics takes up to eight prepared cells and
+   checks its own 20 ms target between cells. Terrain and each cell's references keep
+   their existing sequence. Exterior render cells sort nearest first with coordinate
+   ties broken by row and column. A cell stays hidden until its references are in.
+   A single asset, reference or collision insertion can exceed the target.
    Until then the renderer loads the cells around the arrival's grid square
    (`Streamer::arrival`), not around the camera: in the frame of the travel the camera
    still has its transform of the place left, and around it (an interior's coordinates,
@@ -115,13 +163,12 @@ A travel asked for under it goes out behind it and is waited for too.
   14 s comes 14 s after the world can be played, with the world and the scripts run for
   14 s; the world aids' late-start rule (`pause::WorldAidClock`, `SCRIPTS_START_SECONDS`)
   then never holds them back. A run lasts its seconds plus its start.
-- **The picture first.** The first render frame blocks on a blit pipeline [design:
-  bevy_core_pipeline 0.20.1 `prepare_view_upscaling_pipelines`], compiled on the pool that
-  also reads models and cells, so the world's reads delayed the screen: its picture showed
-  in at most one capture of three starts [observed]. So under the start's screen cells and
-  actors start loading only once the screen has had `PICTURE_FRAMES` render frames with the
-  pipelines it is drawn with ready, or after `PICTURE_CAP_SECS` (`Loading::world_held`). Log: `loading
-  screen: the world starts loading <s> s after the screen (drawn)`.
+- **The picture first.** The window can draw while its blit pipeline compiles [design].
+  The render graph already skips a blit whose pipeline is pending. World preparation
+  can start on the read pool while the screen is settling, and ECS placement waits
+  until the picture has had `PICTURE_FRAMES` with its pipelines ready or
+  `PICTURE_CAP_SECS` elapses. The log records the wait in the line beginning
+  `loading screen: the world starts loading`.
 - **The residents in view are drawn under it** (nvforever `residents.rs`, `StartPlacing`;
   `Loading::start_actors`). Before, nobody was drawn under the start's screen: the AI
   waited for the game to go on, and the first frames of play drew the residents in view
@@ -184,9 +231,8 @@ A travel asked for under it goes out behind it and is waited for too.
   ahead, as `stream`'s first frame would: their lists, landscape and models are prepared
   on that pool while the picture comes up, and `take_cell_work` takes the models in.
   Once the hold is let go, a cell whose models are not all in waits for that read-ahead
-  (`world::wait_over`), nearest cell first, for at most 1.5 s of real time from the first
-  cell asked for, after which the rest are drawn at once with their models prepared on
-  the main thread as before; the screen still waits until every cell is drawn. Before, the
+  nearest cell first. The screen waits for the pooled models and keeps
+  placing prepared cell contents across frames. Before, the
   read-ahead began only after the hold, and in the same frame every cell was drawn with
   each model prepared on the main thread, one after another: 0.48-0.59 s of main-thread
   time for the 25 cells and about 230 models of a Novac start (`streaming summary`) in
@@ -198,10 +244,10 @@ A travel asked for under it goes out behind it and is waited for too.
   read pool`, and once the cells are all in `world: the start's cells drawn: <n> with
   their models prepared on the read pool, <n> before (the rest prepared on the main
   thread); <n> cells read ahead under the picture hold, <s> s from the first cell to the
-  last`. Test aid `NVF_START_POOL_PREP=0`: as before (logged). A travel's screen is
-  unchanged: no hold comes before it, and its cells are drawn at once. So are those of a
-  travel asked for under the start's screen, and they are not counted in the start's line
-  (`world::start_pool_cells`).
+  last`. Test aid `NVF_START_POOL_PREP=0` disables this pooled preparation during a
+  loading screen (logged). A travel has no picture hold. It queues its own cell work,
+  including when the travel happens under the start's screen. Its cells do not count
+  in the start's read-ahead report (`world::start_pool_cells`).
 
 [design: `engine/nvforever/src/pipboy_arm.rs`, `player_body.rs`,
 `engine/nvf-play/src/pipboy.rs`, `loading.rs`; #1803] Once the start's picture hold is
@@ -257,8 +303,9 @@ cancellation and a cold New Game gift at 16:9 and 4:3 after this review revision
 
 - Everything that runs only in `PlayState::Playing`: the player's input, movement and
   physics steps, activation, combat, the game clock, opening menus and the pause menu.
-- Scripts: `run_scripts` returns while a loading screen is up, as it does under the
-  pause menu. Loading-screen time does not count for scripts in the original either
+- Scripts: regular `run_scripts` ticks pause while a loading screen is up, as they do
+  under the pause menu. The start batches documented above run with the gameplay clock
+  paused. Loading-screen time does not count for scripts in the original either
   [observed: layer5-captures.md §8.3 e]. The two frozen frames after a change of place
   that stood in for a loading screen remain (they now follow the real one).
 - Everything driven by `Time`: animations, doors, travelling NPCs, the sky's clock,

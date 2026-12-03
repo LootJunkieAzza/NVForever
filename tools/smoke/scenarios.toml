@@ -12031,6 +12031,23 @@ expect = [
 ]
 
 [[scenario]]
+name = "win32-startup-save-load"
+source = "issue #4979: keep the Windows window responding while the game starts and restores a saved world"
+note = "Run with save-write, which creates smoke-roundtrip. The runner samples both native windows using IsHungAppWindow and WM_NULL."
+areas = ["save", "loading"]
+paths = ["engine/nvforever/src/responsive_render.rs", "engine/nvforever/src/handoff.rs", "engine/nvf-play/src/load_task.rs"]
+platforms = ["windows"]
+env = { NVFOREVER_HOME = "save-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_SMOKE_WIN32_RESPONSIVE = "1" }
+args = ["--responsive-loading", "--play", "--load", "smoke-roundtrip"]
+run_seconds = 18
+expect = [
+  { re = 'load: restored .*smoke-roundtrip\.nvfsave: \d+ changed references', label = "the real save is restored" },
+  { re = 'Win32 responsiveness: startup_samples=[1-9]\d* game_samples=[1-9]\d+ ', label = "the startup and game windows were both sampled" },
+  { re = ' hung=0 ghost_titles=0 timeouts=\d+ max_no_reply_ms=\d+', label = "no hung or ghost window" },
+  { re = 'max_no_reply_ms=(?:\d{1,3}|[1-4]\d{3})$', label = "every measured reply gap stays below five seconds" },
+]
+
+[[scenario]]
 name = "fort-vulpes-write"
 note = "Caesar's tent is in TheFortWorld's cell 0,0 (0x0013C715); Vulpes stands at (1588, 2022, 2184), the player a little west of him"
 source = "issue #2560: in Caesar's tent at The Fort, Caesar, Lucius, the Praetorians and the mongrels went into combat with Vulpes Inculta half a second after a load and killed him. Vulpes is in VCaesarsLegionFaction and ArmorNCRFactionNVEnemy, which VCaesarsLegionFaction names an Enemy; the Legion faction names itself an Ally, and an ally is never attacked (docs/spec-notes/factions.md §4). The first half: a save in the tent; fort-vulpes-load loads it, so run them together"
@@ -12630,7 +12647,7 @@ expect = [
 order = [[
   { re = 'load: the new run is about to open its GPU device after [\d.]+ s; ending this one', label = "the old run ends" },
   { re = 'handoff: the old run \(process \d+\) ended [\d.]+ s after it was told', label = "the new run sees it gone, then opens its GPU device" },
-  { re = 'render: adapter ', label = "the new run's adapter (its device) comes after (never two devices at once)" },
+  { re = 'bevy_render::renderer: AdapterInfo \{', label = "the new run selects its adapter after the old process has exited" },
   { re = 'handoff: window shown after [\d.]+ s$', label = "the new window shows" },
   { re = 'load: restored .*handoff-test\.nvfsave', label = "the save is put back" },
   { text = "the new run took over and its world is in; ending it", label = "and the world comes in" },

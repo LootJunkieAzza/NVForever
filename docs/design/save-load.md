@@ -359,10 +359,30 @@ and Lonesome Road dropped, 36 more by the game layer; the base game's changes ba
   main menus) starts NVForever again with the same arguments and `--load` (those the save decides left out),
   so a save always lands in a world built fresh from the plugins and nothing of the run
   before carries over.
+- **Preparing the restore** [design]. With Windows `--responsive-loading`, the old run pauses and covers the game when
+  it accepts the load. A worker reads the save header and its result replaces the
+  cover picture and tip with location-specific art when available. The successor
+  decodes, remaps and validates the save in startup preparation. A menu worker
+  builds the start-menu XML and UIO tree before the initial script frames. A save
+  worker then rebuilds the game and simulation state. The ECS thread commits the
+  result, carries across the session, installs the rebuilt menu tree and applies the
+  engine hooks in their original order and keeps the cover until the runtime is
+  ready. Once the world is ready, it dispatches LoadGame and PostLoadGame in order.
+  The save's Script Runner files wait for the rig on the regular script ticks. On
+  Windows those files service sent window messages between files within the same
+  tick, preserving script-visible loading state [design]. The
+  usual refusal path handles a failed preparation. Closing the window
+  discards pending results without joining their workers. On Windows the successor
+  checks completed render frames and screen pipelines before reveal [design]. The
+  old cover stays up while graphics startup is busy. A close accepted under a
+  loading cover uses the existing handoff exit after save and log finalization
+  [design]. If this run owns a successor, it releases the handoff first. Ordered
+  renderer teardown has a two-second limit on that close path, after which Windows
+  reclaims the process without running DLL detach [design].
 - **The change of run is hidden** (`engine/nvforever/src/handoff.rs`) [design, owner
   2026-10-16: the window closing and another opening was jarring; owner 2026-11-01,
   #1357: the two runs no longer overlap for the whole load]: the old run puts a loading
-  screen up (its picture one for the save's place) and holds the game, then starts the
+  screen up and holds the game, applies available destination art, then starts the
   new run with `--handoff <file>` and its window's place and size (`--window-at`,
   `--size`, `--window-maximized`), and updates only 20 times a second while it waits. The
   new run opens its window hidden; as soon as its own loading screen (or the main menu)

@@ -55,6 +55,17 @@ impl RenderAppChannels {
         self.render_app_in_render_thread = true;
     }
 
+    /// A returned app is ready to extract again. A disconnected renderer cannot return one.
+    pub fn ready_to_receive(&self) -> Option<bool> {
+        if !self.render_to_app_receiver.is_empty() {
+            Some(true)
+        } else if self.render_to_app_receiver.is_closed() {
+            None
+        } else {
+            Some(false)
+        }
+    }
+
     /// Receive the `render_app` from the rendering thread.
     /// Return `None` if the render thread has panicked.
     pub async fn recv(&mut self) -> Option<SubApp> {

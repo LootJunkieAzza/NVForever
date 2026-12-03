@@ -6,6 +6,8 @@
 name = "Español"
 
 [words]
+"Loading NVForever..." = "Cargando NVForever..."
+
 # Load Game: original save import
 "Import original game save" = "Importar partida original"
 "Browse for save file..." = "Buscar archivo de guardado..."

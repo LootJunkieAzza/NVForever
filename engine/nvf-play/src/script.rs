@@ -513,11 +513,10 @@ pub fn engine_menu_closed(script: Option<&mut ScriptState>, mode: Mode) {
     }
 }
 
-/// JIP's Script Runner files of a moment (`fnv_game::script_runner`), in the played world;
-/// each file's outcome in the log.
-fn script_runner(rt: &mut Runtime, sim: &mut SimState, m: Moment) {
-    let runs = with_world(rt, sim, |rt| rt.game.run_script_runner(m));
-    log_script_runner(runs, m);
+#[cfg(test)]
+fn script_runner(rt: &mut Runtime, sim: &mut SimState, moment: Moment) {
+    let runs = with_world(rt, sim, |rt| rt.game.run_script_runner(moment));
+    log_script_runner(runs, moment);
 }
 
 /// Each Script Runner file's outcome in the log.
@@ -781,26 +780,39 @@ impl Runtime {
     /// simulation's world and the game's own state. The random numbers start from a
     /// fresh position unless `NVF_PLAY_TEST_SAVE_SAME_ROLLS=1` (docs/design/save-load.md
     /// §5 q3). Returns the references the save changed or a saved fade move moved (to redraw).
-    pub(crate) fn restore_save(&mut self, sim: &mut SimState, mut s: fnv_game::game::GameSnapshot) -> Result<Vec<FormId>, String> {
-        if std::env::var_os("NVF_PLAY_TEST_SAVE_SAME_ROLLS").is_none_or(|v| v == "0") {
-            let jump = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()) << 16;
+    pub(crate) fn restore_save(&mut self, sim: &mut SimState, s: fnv_game::game::GameSnapshot) -> Result<Vec<FormId>, String> {
+        let prepared = Self::prepare_restore(self.game.data, self.game.cfg, sim.forms, sim.refs, s, save_rng_jump())?;
+        Ok(self.apply_restore(sim, prepared))
+    }
+
+    fn prepare_restore(
+        data: &'static GameData,
+        cfg: fnv_game::game::GameConfig,
+        forms: &'static fnv_sim::FormStore,
+        refs: &'static RefTable,
+        mut s: fnv_game::game::GameSnapshot,
+        jump: Option<u128>,
+    ) -> Result<PreparedRestore, String> {
+        if let Some(jump) = jump {
             for pos in [&mut s.rng_word_pos, &mut s.sim.rng_word_pos] {
                 let p: u128 = pos.parse().map_err(|_| format!("bad rng_word_pos {pos:?}"))?;
                 *pos = p.wrapping_add(jump).to_string();
             }
         }
-        let world = World::restore(sim.forms, sim.refs, &s.sim)?;
+        let world = World::restore(forms, refs, &s.sim)?;
         // Moves the save caught during their fade are made as the game restores: those
         // references are redrawn too, changed by the save or not.
         let changed: Vec<FormId> = s.sim.refs.keys().chain(s.fade_moves.keys()).copied().collect::<BTreeSet<_>>().into_iter().collect();
-        let data = self.game.data;
-        let cfg = self.game.cfg;
-        // The game restores on the played world, so that what it does there stays (the
-        // moves above), and hands it back for `sim`; it keeps a stand-in between turns
-        // (`with_world`).
-        let stand_in = World::new(sim.forms, sim.refs, world.config());
-        // A refused snapshot must not drain the active game's session.
-        let mut restored = Game::restore(data, world, cfg, &s)?;
+        let game = Game::restore(data, world, cfg, &s)?;
+        Ok(PreparedRestore { game, changed })
+    }
+
+    /// [design] Only the ECS thread installs the restored world and carries across the
+    /// session built by the start menu. A failed preparation leaves both untouched.
+    fn apply_restore(&mut self, sim: &mut SimState, prepared: PreparedRestore) -> Vec<FormId> {
+        let PreparedRestore { game: mut restored, changed } = prepared;
+        let data = restored.data;
+        let stand_in = World::new(sim.forms, sim.refs, restored.world.config());
         let session = self.game.take_session();
         restored.put_session(session);
         // Preserve the live window surface size across save loads so load-time scripts
@@ -832,7 +844,56 @@ impl Runtime {
             rt.game.sync_player_level();
             rt.snapshot_inventory();
         });
-        Ok(changed)
+        changed
+    }
+
+    fn run_start_menu_and_load_events(&mut self, pump: Option<&EntryFilePump>) {
+        // The original's main menu is its start menu: its MenuMode 1013 blocks run there
+        // before the game, where MCM mods add themselves to MCM's list; NVForever comes
+        // straight into the game, so a second of them runs first (fnv_game, module notes).
+        if !self.came_through {
+            self.came_through = true;
+            // A run that begins in a save ran them before the save was read (`run_scripts`).
+            if !std::mem::take(&mut self.start_frames_before_load) {
+                start_menu_frames(self, pump);
+            }
+            if let Some(path) = self.loaded_pending.take() {
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let n = self.game.dispatch_event("LoadGame", vec![fnv_script::vm::XVal::Str(name)], None) + self.game.dispatch_event("PostLoadGame", vec![fnv_script::vm::XVal::Num(1.0)], None);
+                info!("scripts: LoadGame and PostLoadGame after the start menu's frames ({n} handlers ran)");
+                // Its Script Runner files wait for the player's models, as a new game's do.
+                self.load_files = true;
+                self.game.scene.watch(FormId::PLAYER_REF);
+            }
+        }
+    }
+
+    /// Keep the entry events, readiness counter and file execution in the same
+    /// logical script tick. The window may service sent messages between files.
+    fn run_play_entry_files(&mut self, pump: Option<&EntryFilePump>) {
+        if self.new_game_files || self.load_files {
+            let ready = !self.game.scene.uses_separate_player_models()
+                || self.game.scene.has_tree(FormId::PLAYER_REF, fnv_game::nif_blocks::ModelView::FirstPerson);
+            self.new_game_files_waited += 1;
+            if ready || self.new_game_files_waited > NEW_GAME_FILES_WAIT {
+                if !ready {
+                    info!("script runner: new game files run without the player's first-person model after {NEW_GAME_FILES_WAIT} frames");
+                }
+                self.new_game_files_waited = 0;
+                if std::mem::take(&mut self.load_files) {
+                    run_play_entry_batch(&mut self.game, Moment::Load, pump);
+                }
+                if std::mem::take(&mut self.new_game_files) {
+                    run_play_entry_batch(&mut self.game, Moment::NewGame, pump);
+                }
+            }
+        }
+        if std::mem::take(&mut self.opening_pending) {
+            // A --cell start is CenterOnCell from the main menu, which runs no NewGame.
+            let n = self.game.dispatch_event("NewGame", Vec::new(), None);
+            info!("scripts: NewGame ({n} handlers ran)");
+            self.start_opening();
+        }
     }
 
     /// The New Game menu starts the character-generation quest, VCG00 unless the INI's
@@ -2304,15 +2365,128 @@ fn runtime_waits(held: bool, menu_to_open: bool) -> bool {
 /// owner's run of 2026-11-12, the box after a settings change restarted the game into its
 /// save]. The frame's own sync drops the menu again. The caller puts the played world in
 /// the game (`with_world`).
-fn start_menu_frames(rt: &mut Runtime) {
+fn start_menu_frames(rt: &mut Runtime, pump: Option<&EntryFilePump>) {
     if rt.game.ui_files.is_some() {
         for line in fnv_game::ui_loading::sync(&mut rt.game, false, true).changes {
             info!("ui: {line} (for the start menu's frames before the game)");
         }
         rt.game.ui_tree.update();
     }
-    rt.game.came_through_start_menu(START_MENU_FRAMES, 1.0 / 60.0);
+    if let Some(pump) = pump {
+        let started = Instant::now();
+        let mut previous = started;
+        let mut longest = std::time::Duration::ZERO;
+        rt.game.came_through_start_menu_with(START_MENU_FRAMES, 1.0 / 60.0, || {
+            longest = longest.max(previous.elapsed());
+            (pump.service)();
+            previous = Instant::now();
+        });
+        info!("scripts: startup MenuMode work took {:.0} ms, longest synthetic tick {:.0} ms",
+            started.elapsed().as_secs_f64() * 1000.0, longest.as_secs_f64() * 1000.0);
+    } else {
+        rt.game.came_through_start_menu(START_MENU_FRAMES, 1.0 / 60.0);
+    }
     info!("scripts: the start menu's MenuMode 1013 blocks ran {START_MENU_FRAMES} frames before the game, as under the original's main menu");
+}
+
+fn save_rng_jump() -> Option<u128> {
+    std::env::var_os("NVF_PLAY_TEST_SAVE_SAME_ROLLS").is_none_or(|v| v == "0").then(|| {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()) << 16
+    })
+}
+
+struct PreparedRestore {
+    game: Game<'static>,
+    changed: Vec<FormId>,
+}
+
+pub(crate) struct PendingRestore {
+    rt: Runtime,
+    path: PathBuf,
+    secs: f64,
+    task: crate::load_task::LoadTask<Result<(PreparedRestore, u64), String>>,
+}
+
+impl PendingRestore {
+    fn start(rt: Runtime, sim: &SimState, snap: Box<fnv_game::game::GameSnapshot>, path: PathBuf, secs: f64) -> Result<Self, String> {
+        let (data, cfg, forms, refs) = (rt.game.data, rt.game.cfg, sim.forms, sim.refs);
+        let file = path.clone();
+        let task = crate::load_task::LoadTask::spawn("nvf-save-restore", move || {
+            // Test aid: read_for_load rejects the known invalid snapshots first.
+            if std::env::var_os("NVF_PLAY_TEST_LOAD_FAILS_LATE").is_some() {
+                return Err("test aid NVF_PLAY_TEST_LOAD_FAILS_LATE".into());
+            }
+            let restore = Runtime::prepare_restore(data, cfg, forms, refs, *snap, save_rng_jump())?;
+            let bytes = std::fs::metadata(file).map_or(0, |m| m.len());
+            Ok((restore, bytes))
+        })?;
+        Ok(Self { rt, path, secs, task })
+    }
+}
+
+pub(crate) struct PendingRestart {
+    runtime: Runtime,
+    seconds: f64,
+    restored_refs: Option<Vec<FormId>>,
+    files: fnv_game::script_runner::SrBatch,
+}
+
+enum AfterMenus {
+    New(Option<PendingGame>),
+    Restored(PathBuf, Vec<FormId>),
+}
+
+pub(crate) struct PendingMenus {
+    rt: Runtime,
+    secs: f64,
+    next: AfterMenus,
+    task: crate::load_task::LoadTask<fnv_game::ui_loading::PreparedMenus>,
+}
+
+/// [design] An optional window service between complete Script Runner files.
+#[derive(Resource)]
+pub struct EntryFilePump {
+    pub interval: std::time::Duration,
+    pub service: fn(),
+}
+
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct EntryFileIo<'w> {
+    pump: Option<Res<'w, EntryFilePump>>,
+    responsive: Option<Res<'w, crate::loading::ResponsiveLoading>>,
+    // On Windows the Bevy scripts may service the UI thread's sent messages.
+    #[cfg(windows)]
+    _thread: bevy::ecs::system::NonSendMarker,
+}
+
+fn run_play_entry_batch(game: &mut Game<'_>, moment: Moment, pump: Option<&EntryFilePump>) {
+    let Some(pump) = pump else {
+        log_script_runner(game.run_script_runner(moment), moment);
+        return;
+    };
+    let mut batch = fnv_game::script_runner::SrBatch::new(moment);
+    loop {
+        let deadline = Instant::now() + pump.interval;
+        if let Some(runs) = game.step_script_runner(&mut batch, || Instant::now() >= deadline) {
+            log_script_runner(runs, moment);
+            return;
+        }
+        (pump.service)();
+    }
+}
+
+type StartupRuntime<'w, 's> = (ResMut<'w, ScriptState>, Local<'s, Option<PendingRestore>>, Local<'s, Option<PendingMenus>>, Local<'s, Option<PendingRestart>>, EntryFileIo<'w>);
+
+fn refuse_restore(path: &std::path::Path, error: &str, refused: &mut MessageWriter<crate::save::LoadRefused>) {
+    let why = format!("{}: {error}", path.display());
+    warn!("load: {why}; starting again on the main menu");
+    refused.write(crate::save::LoadRefused(why));
+}
+
+fn note_restored_save(rt: &mut Runtime, path: &std::path::Path, bytes: u64, changed_refs: &[FormId]) {
+    info!("load: restored {}: {} changed references, {} quests, {} script instances", path.display(), changed_refs.len(), rt.game.quests.len(), rt.game.instances.len());
+    let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    rt.game.save_files.loaded = Some(fnv_game::nvse_sup4::SaveFile { name, bytes });
 }
 
 /// One frame of scripts, then their effects.
@@ -2323,7 +2497,7 @@ pub(crate) fn run_scripts(
     mut phys: ResMut<PhysState>,
     location: Res<Location>,
     mut sim: ResMut<SimState>,
-    mut script: ResMut<ScriptState>,
+    (mut script, mut pending_restore, mut pending_menus, mut pending_restart, files): StartupRuntime,
     mut hud: ResMut<ScriptHud>,
     mut corner: ResMut<crate::corner_messages::CornerMessages>,
     mut quest_lines: ResMut<crate::quest_messages::QuestMessages>,
@@ -2343,143 +2517,211 @@ pub(crate) fn run_scripts(
         if runtime_waits(st.held, menu_to_open.is_some()) {
             return;
         }
-        let Some(rx) = st.loader.as_ref() else { return };
-        let got = rx.lock().ok().and_then(|r| r.try_recv().ok());
-        match got {
-            None => return,
-            Some(Err(e)) => {
-                warn!("scripts are off: {e}");
-                st.off = Some(e);
-                st.loader = None;
-                return;
-            }
-            Some(Ok((data, secs))) => {
-                st.loader = None;
-                let tweaks = tweak_settings.as_deref().map(|settings| &settings.game);
-                let mut rt = Runtime::new(data, &mut sim, st.new_game, play.0.packages, tweaks);
-                // A save loaded later keeps the game's configuration (`Runtime::restore_save`).
-                rt.game.cfg.answer_ok_boxes = st.no_messages;
-                rt.start = st.start.clone();
-                // Before any script runs, so the restart's and the load's questions count.
-                if crate::mod_log::on() {
-                    crate::mod_log::keep_questions(&mut rt.game);
+        let tweaks = tweak_settings.as_deref().map(|settings| &settings.game);
+        let mut restart = if let Some(restart) = pending_restart.take() {
+            restart
+        } else {
+            let (mut rt, secs, next) = if let Some(pending) = pending_menus.as_mut() {
+                let result = match pending.task.poll() {
+                    Ok(None) => return,
+                    Ok(Some(menus)) => Ok(menus),
+                    Err(error) => Err(error),
+                };
+                let PendingMenus { mut rt, secs, next, .. } = pending_menus.take().expect("pending menus polled above");
+                match result {
+                    Ok(menus) => tiles.install(&mut rt.game, menus),
+                    Err(error) => {
+                        warn!("ui: {error}; using the built-in interface");
+                        tiles.sync_window_and_cursor(&mut rt.game);
+                    }
                 }
-                tiles.install_measure(&mut rt.game);
-                let mut restored = false;
-                if let Some(PendingGame(snap, path)) = st.pending_game.take() {
-                    // The original's main menu is its start menu, and a save is loaded
-                    // from it: its MenuMode 1013 blocks run before the save is read, with
-                    // the quests' variables at their start, where an MCM mod adds itself
-                    // to MCM's list (ListAddForm, kept through the load as the session's,
-                    // `Game::take_session`). Run after the restore, a mod whose timer the
-                    // save holds at its end (Just Assorted Mods' fTimerStart) skipped it
-                    // and MCM's list was empty after every load (issue #2944).
-                    tiles.load(&mut rt.game, &sim.world);
-                    with_world(&mut rt, &mut sim, start_menu_frames);
-                    rt.start_frames_before_load = true;
-                    // Test aid: `save::read_for_load` lets no save through that fails here.
-                    let restore = if std::env::var_os("NVF_PLAY_TEST_LOAD_FAILS_LATE").is_some() { Err("test aid NVF_PLAY_TEST_LOAD_FAILS_LATE".to_string()) } else { rt.restore_save(&mut sim, *snap) };
-                    match restore {
-                        Ok(changed_refs) => {
-                            info!("load: restored {}: {} changed references, {} quests, {} script instances", path.display(), changed_refs.len(), rt.game.quests.len(), rt.game.instances.len());
-                            restored = true;
-                            if let Some(tweaks) = tweaks {
-                                rt.game.bind_stewie_stat_settings(tweaks);
-                            }
-                            // SUP's GetSaveName and GetLoadedSaveSize read the last save
-                            // loaded (`fnv_game::nvse_sup4`).
-                            let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-                            let bytes = std::fs::metadata(&path).map_or(0, |m| m.len());
-                            rt.game.save_files.loaded = Some(fnv_game::nvse_sup4::SaveFile { name, bytes });
-                            if let Some(doors) = doors.as_deref_mut() {
-                                doors.rest_as_restored(&sim);
-                            }
-                            tiles.load(&mut rt.game, &sim.world);
-                            // The game's state the engine's part of the save holds goes
-                            // back before the load's handlers run, so theirs wins: the
-                            // custom map marker (`pipboy::data`, #1954).
-                            crate::pipboy::data::restore_custom_marker(&mut rt.game, pending_engine.as_deref());
-                            // The Script Runner's files after the save is in place (the
-                            // restore takes the game's state, lambdas included, from the
-                            // save): the game restart's, then the load's after LoadGame.
-                            script_runner(&mut rt, &mut sim, Moment::Restart);
-                            // LoadGame, PostLoadGame and the load's files after the start
-                            // menu's frames (`loaded_pending`), as the original loads a save
-                            // from its main menu once those frames have run: a mod that
-                            // registers its handlers there under GetGameRestarted
-                            // (SetEventHandler "PostLoadGame" …) gets the load's events
-                            // [documented: NVSE Event Handling, LoadGame "runs after the save
-                            // has been mostly loaded"; design: run before them, as they were, a
-                            // handler registered there could not get the first load, #2275].
-                            rt.loaded_pending = Some(path.clone());
-                            // The frames after a load are the loading screen's for the
-                            // scripts, as after travel: their `Begin MenuMode 1007`
-                            // blocks run (`game::menus::LOADING`) [hypothesis].
-                            rt.frozen_frames = 2;
-                            // The drawn world follows the restored simulation.
-                            for id in changed_refs {
-                                changed.write(RefChanged::restored(id.0));
-                            }
-                        }
-                        Err(e) => {
-                            // No game goes on: without a runtime no script runs, the engine
-                            // part is not put back, nothing can be saved and the loading
-                            // screen stays up until the next run has the main menu.
-                            let why = format!("{}: {e}", path.display());
-                            warn!("load: {why}; starting again on the main menu");
-                            refused.write(crate::save::LoadRefused(why));
+                (rt, secs, next)
+            } else {
+                let (mut rt, secs, next) = if let Some(pending) = pending_restore.as_mut() {
+                    let result = match pending.task.poll() {
+                        Ok(None) => return,
+                        Ok(Some(result)) => result,
+                        Err(error) => Err(error),
+                    };
+                    let PendingRestore { mut rt, path, secs, .. } = pending_restore.take().expect("pending restore polled above");
+                    let (restore, bytes) = match result {
+                        Ok(result) => result,
+                        Err(error) => {
+                            refuse_restore(&path, &error, &mut refused);
                             return;
                         }
+                    };
+                    let changed_refs = rt.apply_restore(&mut sim, restore);
+                    note_restored_save(&mut rt, &path, bytes, &changed_refs);
+                    if let Some(tweaks) = tweaks {
+                        rt.game.bind_stewie_stat_settings(tweaks);
+                    }
+                    if let Some(doors) = doors.as_deref_mut() {
+                        doors.rest_as_restored(&sim);
+                    }
+                    (rt, secs, AfterMenus::Restored(path, changed_refs))
+                } else {
+                    let Some(rx) = st.loader.as_ref() else { return };
+                    let got = match rx.lock().expect("script loader receiver").try_recv() {
+                        Err(mpsc::TryRecvError::Empty) => return,
+                        Err(mpsc::TryRecvError::Disconnected) => Err("script loader stopped before returning its result".into()),
+                        Ok(result) => result,
+                    };
+                    st.loader = None;
+                    let (data, secs) = match got {
+                        Ok(result) => result,
+                        Err(error) => {
+                            if let Some(PendingGame(_, path)) = st.pending_game.take() {
+                                refuse_restore(&path, &error, &mut refused);
+                            } else {
+                                warn!("scripts are off: {error}");
+                                st.off = Some(error);
+                            }
+                            return;
+                        }
+                    };
+                    let mut rt = Runtime::new(data, &mut sim, st.new_game, play.0.packages, tweaks);
+                    rt.game.cfg.answer_ok_boxes = st.no_messages;
+                    rt.start = st.start.clone();
+                    if crate::mod_log::on() {
+                        crate::mod_log::keep_questions(&mut rt.game);
+                    }
+                    tiles.install_measure(&mut rt.game);
+                    (rt, secs, AfterMenus::New(st.pending_game.take()))
+                };
+                // [design] XML and UIO can take seconds on a modded start. Prepare
+                // them off-thread before game scripts see either menu tree.
+                if rt.game.ui_files.is_none() || !matches!(&next, AfterMenus::New(None)) {
+                    if files.responsive.is_some() {
+                        match tiles.queue_load(&rt.game, &sim.world) {
+                            Ok(Some(task)) => {
+                                *pending_menus = Some(PendingMenus { rt, secs, next, task });
+                                return;
+                            }
+                            Ok(None) => {}
+                            Err(error) => warn!("ui: {error}; using the built-in interface"),
+                        }
+                        tiles.sync_window_and_cursor(&mut rt.game);
+                    } else {
+                        tiles.load(&mut rt.game, &sim.world);
                     }
                 }
-                if rt.game.ui_files.is_none() {
+                (rt, secs, next)
+            };
+            let next = match next {
+                AfterMenus::New(Some(PendingGame(snap, path))) => {
+                    // MenuMode 1013 runs before a save comes back, with the quests'
+                    // starting variables. Its MCM registrations are session edits.
+                    with_world(&mut rt, &mut sim, |rt| start_menu_frames(rt, files.pump.as_deref()));
+                    rt.start_frames_before_load = true;
+                    if files.responsive.is_some() {
+                        match PendingRestore::start(rt, &sim, snap, path.clone(), secs) {
+                            Ok(task) => *pending_restore = Some(task),
+                            Err(error) => refuse_restore(&path, &error, &mut refused),
+                        }
+                        return;
+                    }
+                    let result = if std::env::var_os("NVF_PLAY_TEST_LOAD_FAILS_LATE").is_some() {
+                        Err("test aid NVF_PLAY_TEST_LOAD_FAILS_LATE".into())
+                    } else {
+                        rt.restore_save(&mut sim, *snap)
+                    };
+                    let changed_refs = match result {
+                        Ok(refs) => refs,
+                        Err(error) => {
+                            refuse_restore(&path, &error, &mut refused);
+                            return;
+                        }
+                    };
+                    let bytes = std::fs::metadata(&path).map_or(0, |m| m.len());
+                    note_restored_save(&mut rt, &path, bytes, &changed_refs);
+                    if let Some(tweaks) = tweaks {
+                        rt.game.bind_stewie_stat_settings(tweaks);
+                    }
+                    if let Some(doors) = doors.as_deref_mut() {
+                        doors.rest_as_restored(&sim);
+                    }
                     tiles.load(&mut rt.game, &sim.world);
+                    AfterMenus::Restored(path, changed_refs)
                 }
-                if !restored {
-                    script_runner(&mut rt, &mut sim, Moment::Restart);
-                    // The new game's files wait for its first frame (`new_game_files`).
-                    rt.new_game_files = true;
-                    // The player's trees are told from the start, so a new-game file's
-                    // first question about the player's model finds them.
-                    rt.game.scene.watch(FormId::PLAYER_REF);
+                next => next,
+            };
+            let restored_refs = match next {
+                AfterMenus::New(_) => None,
+                AfterMenus::Restored(path, refs) => {
+                    // Restore the engine's custom marker before the load's handlers.
+                    crate::pipboy::data::restore_custom_marker(&mut rt.game, pending_engine.as_deref());
+                    // These events run after the start menu's frames. The two frozen
+                    // frames still give scripts their Begin MenuMode 1007 blocks.
+                    rt.loaded_pending = Some(path);
+                    rt.frozen_frames = 2;
+                    Some(refs)
                 }
-                let from_source = data.issues.count("script_compiled_from_source");
-                let failed = data.issues.count("script_source_does_not_compile");
-                if from_source + failed > 0 {
-                    info!("scripts: {from_source} units run from their source text, {failed} kept their bytes (the source does not compile)");
-                    let issues = data.issues.to_json();
-                    let samples = issues.as_array().into_iter().flatten().find(|x| x["kind"] == "script_source_does_not_compile").map(|x| x["samples"].clone());
-                    if let Some(s) = samples {
-                        info!("scripts: sources that do not compile, for example {s}");
-                    }
-                }
-                // The functions mods call that NVForever has no entry for: their calls
-                // do nothing and read 0, so a mod relying on one works in part only. Named
-                // so a player's log says which (`fnvtool ext report` lists them by plugin).
-                let unknown = fnv_game::source_compile::unknown_functions(&data.source_units);
-                if !unknown.is_empty() {
-                    const SHOWN: usize = 20;
-                    let names: Vec<String> = unknown.iter().take(SHOWN).map(|(n, units)| format!("{n} ({units})")).collect();
-                    warn!(
-                        "scripts: {} functions the plugins' scripts call are not in NVForever, their calls do nothing (scripts calling each in brackets): {}{}",
-                        unknown.len(),
-                        names.join(", "),
-                        if unknown.len() > SHOWN { ", ..." } else { "" }
-                    );
-                }
-                let running = rt.game.quests.values().filter(|q| q.running).count();
-                info!(
-                    "scripts ready in {secs:.2} s: {} units, {} scripts, {} quests ({running} start-game-enabled quests running)",
-                    data.units.len(),
-                    data.scripts.len(),
-                    data.quests.len()
-                );
-                if crate::mod_log::on() {
-                    st.mod_log = Some(crate::mod_log::start(&mut rt.game));
-                }
-                st.rt = Some(rt);
+            };
+            PendingRestart { runtime: rt, seconds: secs, restored_refs, files: fnv_game::script_runner::SrBatch::new(Moment::Restart) }
+        };
+        // [design] Run the restart's files after the save is in place, before publishing
+        // the runtime or running LoadGame. Resume only between complete script files.
+        let deadline = Instant::now() + std::time::Duration::from_millis(20);
+        if files.responsive.is_some() {
+            let runs = with_world(&mut restart.runtime, &mut sim, |rt| rt.game.step_script_runner(&mut restart.files, || Instant::now() >= deadline));
+            let Some(runs) = runs else {
+                *pending_restart = Some(restart);
+                return;
+            };
+            log_script_runner(runs, Moment::Restart);
+        } else {
+            with_world(&mut restart.runtime, &mut sim, |rt| log_script_runner(rt.game.run_script_runner(Moment::Restart), Moment::Restart));
+        }
+        let PendingRestart { runtime: mut rt, seconds: secs, restored_refs, .. } = restart;
+        let restored = restored_refs.is_some();
+        // The drawn world follows the restored simulation once restart scripts finish.
+        for id in restored_refs.into_iter().flatten() {
+            changed.write(RefChanged::restored(id.0));
+        }
+        let data = rt.game.data;
+        if !restored {
+            // The new game's files wait for its first frame (new_game_files).
+            rt.new_game_files = true;
+            // The player's trees are told from the start, so a new-game file's
+            // first question about the player's model finds them.
+            rt.game.scene.watch(FormId::PLAYER_REF);
+        }
+        let from_source = data.issues.count("script_compiled_from_source");
+        let failed = data.issues.count("script_source_does_not_compile");
+        if from_source + failed > 0 {
+            info!("scripts: {from_source} units run from their source text, {failed} kept their bytes (the source does not compile)");
+            let issues = data.issues.to_json();
+            let samples = issues.as_array().into_iter().flatten().find(|x| x["kind"] == "script_source_does_not_compile").map(|x| x["samples"].clone());
+            if let Some(s) = samples {
+                info!("scripts: sources that do not compile, for example {s}");
             }
         }
+        // The functions mods call that NVForever has no entry for: their calls
+        // do nothing and read 0, so a mod relying on one works in part only. Named
+        // so a player's log says which (`fnvtool ext report` lists them by plugin).
+        let unknown = fnv_game::source_compile::unknown_functions(&data.source_units);
+        if !unknown.is_empty() {
+            const SHOWN: usize = 20;
+            let names: Vec<String> = unknown.iter().take(SHOWN).map(|(n, units)| format!("{n} ({units})")).collect();
+            warn!(
+                "scripts: {} functions the plugins' scripts call are not in NVForever, their calls do nothing (scripts calling each in brackets): {}{}",
+                unknown.len(),
+                names.join(", "),
+                if unknown.len() > SHOWN { ", ..." } else { "" }
+            );
+        }
+        let running = rt.game.quests.values().filter(|q| q.running).count();
+        info!(
+            "scripts ready in {secs:.2} s: {} units, {} scripts, {} quests ({running} start-game-enabled quests running)",
+            data.units.len(),
+            data.scripts.len(),
+            data.quests.len()
+        );
+        if crate::mod_log::on() {
+            st.mod_log = Some(crate::mod_log::start(&mut rt.game));
+        }
+        st.rt = Some(rt);
     }
     // Activation, menu keys or a new runtime may have opened a menu since tiles' first
     // write. Build it before this tick's MenuMode blocks [design: ui-tile-tree.md §4.1].
@@ -2609,24 +2851,7 @@ pub(crate) fn run_scripts(
         rt.game.hud.sync_corner_queue(corner.total());
     }
     with_world(rt, &mut sim, |rt| {
-        // The original's main menu is its start menu: its MenuMode 1013 blocks run there
-        // before the game, where MCM mods add themselves to MCM's list; NVForever comes
-        // straight into the game, so a second of them runs first (fnv_game, module notes).
-        if !rt.came_through {
-            rt.came_through = true;
-            // A run that begins in a save ran them before the save was read (`run_scripts`).
-            if !std::mem::take(&mut rt.start_frames_before_load) {
-                start_menu_frames(rt);
-            }
-            if let Some(path) = rt.loaded_pending.take() {
-                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let n = rt.game.dispatch_event("LoadGame", vec![fnv_script::vm::XVal::Str(name)], None) + rt.game.dispatch_event("PostLoadGame", vec![fnv_script::vm::XVal::Num(1.0)], None);
-                info!("scripts: LoadGame and PostLoadGame after the start menu's frames ({n} handlers ran)");
-                // Its Script Runner files wait for the player's models, as a new game's do.
-                rt.load_files = true;
-                rt.game.scene.watch(FormId::PLAYER_REF);
-            }
-        }
+        rt.run_start_menu_and_load_events(files.pump.as_deref());
         rt.observe_inventory();
         let aid_from = rt.game.events.len();
         for &(item, limb) in &used {
@@ -2644,39 +2869,8 @@ pub(crate) fn run_scripts(
             info!("script: the player used {item}: {} effect(s) started", r.effects.len());
         }
         rt.follow_player();
-        // The new game's files run once the player's models are in place, as in the
-        // original, where a new game's scripts start with the player loaded [observed: B42
-        // Inertia's `ln_B42Inertia.txt` asks `Player.GetNifScale "NeckController" 2` one
-        // frame after it runs; on NVForever's first frame the first-person tree was not yet
-        // told, the answer was 0 and its "Install latest Compatibility Skeleton" box showed,
-        // log nvforever-20261125-152502-11852.log; from a save the same question reads 1,
-        // log nvforever-20261125-153358-7876.log]. At most NEW_GAME_FILES_WAIT frames.
-        if rt.new_game_files || rt.load_files {
-            let ready = !rt.game.scene.uses_separate_player_models()
-                || rt.game.scene.has_tree(FormId::PLAYER_REF, fnv_game::nif_blocks::ModelView::FirstPerson);
-            rt.new_game_files_waited += 1;
-            if ready || rt.new_game_files_waited > NEW_GAME_FILES_WAIT {
-                if !ready {
-                    info!("script runner: new game files run without the player's first-person model after {NEW_GAME_FILES_WAIT} frames");
-                }
-                rt.new_game_files_waited = 0;
-                if std::mem::take(&mut rt.load_files) {
-                    log_script_runner(rt.game.run_script_runner(Moment::Load), Moment::Load);
-                }
-                if std::mem::take(&mut rt.new_game_files) {
-                    log_script_runner(rt.game.run_script_runner(Moment::NewGame), Moment::NewGame);
-                }
-            }
-        }
-        if std::mem::take(&mut rt.opening_pending) {
-            // The extender's NewGame event as the new game begins; a `--cell` start is
-            // the console's CenterOnCell from the main menu, which runs none
-            // [documented: NVSE Event Handling, NewGame "Doesn't run for entering the
-            // game using CenterOnCell from the main menu"].
-            let n = rt.game.dispatch_event("NewGame", Vec::new(), None);
-            info!("scripts: NewGame ({n} handlers ran)");
-            rt.start_opening();
-        }
+        // Keep the model wait and NewGame event on their original script ticks.
+        rt.run_play_entry_files(files.pump.as_deref());
         for a in &due {
             let r = match a {
                 ScriptAid::Walk(target) => fnv_game::runner::resolve(&rt.game, target).and_then(|r| {
@@ -3314,6 +3508,32 @@ mod restore_tests {
         with_world(&mut rt, &mut sim, |rt| assert_eq!(rt.game.world.peek(ACTOR).unwrap().pos, there));
     }
 
+    #[test]
+    fn a_background_restore_matches_the_same_inline_restore() {
+        let (mut inline, mut inline_sim, snapshot) = in_fade();
+        let (mut worker, mut worker_sim, _) = in_fade();
+        let cfg = inline.game.cfg;
+        let data = inline.game.data;
+        let (forms, refs) = (inline_sim.forms, inline_sim.refs);
+        let save = snapshot.clone();
+        let mut task = crate::load_task::LoadTask::spawn("restore test", move || {
+            Runtime::prepare_restore(data, cfg, forms, refs, save, None)
+        }).unwrap();
+        let prepared = Runtime::prepare_restore(data, cfg, forms, refs, snapshot, None).unwrap();
+        let expected = inline.apply_restore(&mut inline_sim, prepared);
+        let until = Instant::now() + std::time::Duration::from_secs(5);
+        let prepared = loop {
+            if let Some(result) = task.poll().unwrap() {
+                break result.unwrap();
+            }
+            assert!(Instant::now() < until, "save worker timed out");
+            std::thread::yield_now();
+        };
+        assert_eq!(worker.apply_restore(&mut worker_sim, prepared), expected);
+        assert_eq!(worker_sim.world.snapshot(), inline_sim.world.snapshot());
+        assert_eq!(worker.game.player, inline.game.player);
+    }
+
     /// #1590: a refused restore touches neither world.
     #[test]
     fn a_refused_restore_leaves_the_played_world_as_it_was() {
@@ -3451,11 +3671,95 @@ mod runtime_start_tests {
 }
 
 #[cfg(test)]
+pub(crate) static MOD_FILE_ROOTS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
 mod exit_script_tests {
     use super::*;
     use fnv_game::mod_files::{set_roots, Roots};
 
-    static ROOTS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    #[test]
+    fn yielding_entry_files_keep_events_and_menu_mode_on_their_original_ticks() {
+        use fnv_game::nif_blocks::ModelView;
+        use fnv_game::trace::EventKind;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+
+        static YIELDS: AtomicUsize = AtomicUsize::new(0);
+
+        let _guard = MOD_FILE_ROOTS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("nvf-entry-files-{}-{stamp}", std::process::id()));
+        let scripts = root.join("NVSE/Plugins/Scripts");
+        std::fs::create_dir_all(&scripts).unwrap();
+        for file in ["ln_b", "gl_b", "ln_a", "gl_a"] {
+            std::fs::write(scripts.join(format!("{file}.txt")), format!(
+                "if MenuMode 1007\nPrintC \"{file}: loading\"\nelse\nPrintC \"{file}: playing\"\nendif\n"
+            )).unwrap();
+        }
+        set_roots(Roots { read: vec![root.clone()], ..Roots::default() });
+
+        fn trace(load: bool, should_yield: bool) -> Vec<(u64, String)> {
+            let mut app = fresh_app();
+            if should_yield {
+                app.insert_resource(EntryFilePump { interval: Duration::ZERO, service: || { YIELDS.fetch_add(1, Ordering::Relaxed); } });
+            }
+            {
+                let mut st = app.world_mut().resource_mut::<ScriptState>();
+                let rt = st.rt.as_mut().unwrap();
+                rt.came_through = !load;
+                rt.start_frames_before_load = load;
+                rt.loaded_pending = load.then(|| PathBuf::from("saved.nvfsave"));
+                rt.new_game_files = !load;
+                rt.opening_pending = !load;
+                rt.game.loading = true;
+                rt.game.scene.use_separate_player_models();
+                for (event, args) in [("NewGame", ""), ("LoadGame", "string_var name"), ("PostLoadGame", "int ok")] {
+                    rt.game.run_source(&format!(
+                        "SetEventHandler \"{event}\" (Begin Function {{{args}}}\n\
+                         if MenuMode 1007\nPrintC \"{event}: loading\"\nelse\nPrintC \"{event}: playing\"\nendif\nEnd)"
+                    ), Default::default()).unwrap();
+                }
+            }
+            app.add_systems(Update, |mut state: ResMut<ScriptState>, pump: Option<Res<EntryFilePump>>| {
+                let rt = state.rt.as_mut().unwrap();
+                if rt.game.frame == 2 {
+                    rt.game.scene.set_tree_for(FormId::PLAYER_REF, ModelView::FirstPerson, Vec::new());
+                }
+                rt.run_start_menu_and_load_events(pump.as_deref());
+                rt.run_play_entry_files(pump.as_deref());
+                rt.game.loading = false;
+                rt.game.tick();
+            });
+            for _ in 0..4 {
+                app.update();
+            }
+            app.world().resource::<ScriptState>().rt.as_ref().unwrap().game.events.iter()
+                .filter_map(|e| match &e.kind {
+                    EventKind::ScriptPrint { text, .. } => Some((e.frame, text.clone())),
+                    _ => None,
+                }).collect()
+        }
+
+        let new_game = trace(false, false);
+        let save = trace(true, false);
+        let yielded_new_game = trace(false, true);
+        let yielded_save = trace(true, true);
+        set_roots(Roots::default());
+        for file in ["ln_b", "gl_b", "ln_a", "gl_a"] {
+            std::fs::remove_file(scripts.join(format!("{file}.txt"))).unwrap();
+        }
+        for dir in [scripts, root.join("NVSE/Plugins"), root.join("NVSE"), root] {
+            std::fs::remove_dir(dir).unwrap();
+        }
+        assert_eq!(yielded_new_game, new_game);
+        assert_eq!(yielded_save, save);
+        assert_eq!(new_game.iter().map(|(frame, text)| (*frame, text.as_str())).collect::<Vec<_>>(),
+            [(0, "NewGame: loading"), (2, "ln_a: playing"), (2, "ln_b: playing")]);
+        assert_eq!(save.iter().map(|(frame, text)| (*frame, text.as_str())).collect::<Vec<_>>(),
+            [(0, "LoadGame: loading"), (0, "PostLoadGame: loading"), (2, "gl_a: playing"), (2, "gl_b: playing"), (2, "ln_a: playing"), (2, "ln_b: playing")]);
+        assert_eq!(YIELDS.load(Ordering::Relaxed), 6);
+    }
 
     fn fresh_app() -> App {
         let mut app = App::new();
@@ -3474,7 +3778,7 @@ mod exit_script_tests {
 
     #[test]
     fn app_exit_runs_gx_scripts_once_and_flushes_cached_ini_to_disk() {
-        let _guard = ROOTS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = MOD_FILE_ROOTS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         let base = std::env::temp_dir().join(format!("nvf-play-gx-exit-{}-{stamp}", std::process::id()));
         let data = base.join("game/Data");
@@ -3526,7 +3830,7 @@ mod exit_script_tests {
 
     #[test]
     fn app_exit_without_gx_scripts_is_a_vanilla_no_op() {
-        let _guard = ROOTS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = MOD_FILE_ROOTS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         let base = std::env::temp_dir().join(format!("nvf-play-gx-empty-{}-{stamp}", std::process::id()));
         std::fs::create_dir_all(&base).unwrap();

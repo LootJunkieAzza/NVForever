@@ -2241,6 +2241,7 @@ fn ensure_body(
     root: Query<Entity, With<WorldRoot>>,
     (death, knock): (Res<crate::death_cam::DeathCam>, Res<crate::player_knockdown::PlayerKnockdown>),
     (mut script, real, mut last_look): (Option<ResMut<nvf_play::script::ScriptState>>, Res<Time<Real>>, Local<f32>),
+    responsive: Option<Res<nvf_play::loading::ResponsiveLoading>>,
 ) {
     let (Some(world), Ok(world_root)) = (world, root.single()) else { return };
     let (update_3d, equip_mask) = match script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
@@ -2278,6 +2279,12 @@ fn ensure_body(
         } else if force_body {
             debug!("player body: rebuilt for ReloadEquippedModels ({equip_mask:#x})");
         }
+        let mut ctx = ActorCtx { cache: &mut parts, models: &mut models };
+        // [design] Queue both starting rigs' meshes and skeletons on the actor read
+        // pool. Wait only before the first body, leaving explicit rebuilds immediate.
+        if responsive.is_some() && state.body.is_none() && !force_body && !starting_rigs_ready(&world, &mut ctx, &worn, look.as_ref()) {
+            return;
+        }
         let old = state.body.take();
         if let Some(old) = &old {
             commands.entity(old.third.root).despawn();
@@ -2285,7 +2292,6 @@ fn ensure_body(
                 commands.entity(f.lens.map_or(f.root, |[outer, _]| outer)).despawn();
             }
         }
-        let mut ctx = ActorCtx { cache: &mut parts, models: &mut models };
         match build(&mut commands, world_root, &world, &mut ctx, &worn, look.as_ref()) {
             Ok(mut b) => {
                 // The new body goes on with the old one's clips and pose: no T-pose while
@@ -2503,6 +2509,28 @@ fn weapon_zero_shapes_warning(view: View, path: &str, shapes: usize) -> Option<S
 /// The least time between two body rebuilds for a changed look, seconds.
 const LOOK_REBUILD: f32 = 0.1;
 
+fn starting_rigs_ready(world: &ActorWorld, ctx: &mut ActorCtx, worn: &[FormId], look: Option<&fnv_actor::Look>) -> bool {
+    let Ok(third) = world.resolve_as(FormId::PLAYER_BASE.0, FormId::PLAYER_REF.0, Some(worn), look) else { return true };
+    let first_worn = first_person::first_person_worn(&world.actors, worn);
+    let Ok((first, _)) = first_appearance(world, ctx, &third, worn, &first_worn, look) else { return true };
+    let mut ready = true;
+    for rig in [&third, &first] {
+        ready &= ctx.parts_ready(rig.parts.iter().map(|p| p.model.as_str()), &rig.skeleton);
+        let textures = rig.body_texture.iter().chain(rig.hand_texture.iter()).map(|p| fnv_vfs::texture_path(p)).collect::<Vec<_>>();
+        ready &= ctx.textures_ready(textures.iter().map(String::as_str));
+    }
+    ready
+}
+
+fn first_appearance(world: &ActorWorld, ctx: &ActorCtx, third: &Appearance, worn: &[FormId], first_worn: &[FormId], look: Option<&fnv_actor::Look>) -> Result<(Appearance, Vec<Show>), String> {
+    let first = if first_worn.len() == worn.len() {
+        None
+    } else {
+        Some(world.resolve_as(FormId::PLAYER_BASE.0, FormId::PLAYER_REF.0, Some(first_worn), look)?)
+    };
+    Ok(first_person::appearance(&world.actors, first.as_ref().unwrap_or(third), |p| ctx.models.data.vfs.exists(p)))
+}
+
 fn build(commands: &mut Commands, parent: Entity, world: &ActorWorld, ctx: &mut ActorCtx, worn: &[FormId], look: Option<&fnv_actor::Look>) -> Result<Body, String> {
     let a = world.resolve_as(FormId::PLAYER_BASE.0, FormId::PLAYER_REF.0, Some(worn), look)?;
     // The armour pieces drawn (an addon in the Backpack slot is left out while a weapon
@@ -2517,15 +2545,13 @@ fn build(commands: &mut Commands, parent: Entity, world: &ActorWorld, ctx: &mut 
     info!("player body: armour drawn {drawn:?}");
     let scale = a.race_height as f32;
     let third = build_rig(commands, parent, world, ctx, &a, View::Third, None)?;
-    let vfs = ctx.models.data.vfs.clone();
     // A held weapon's own addons (WEAP BIPL, `equipped`) are worn by the first-person
     // arms only when the weapon has no model of its own for that view: the Bladed
     // Gauntlet's or the knuckles' hand model is all there is of them (#3226). The power
     // fist's metal hand stays the third-person body's: its rigid model is drawn over the
     // arms' bare hand (`first_person::wears_weapon_addons`).
     let first_worn = first_person::first_person_worn(&world.actors, worn);
-    let first_a = if first_worn.len() == worn.len() { None } else { Some(world.resolve_as(FormId::PLAYER_BASE.0, FormId::PLAYER_REF.0, Some(&first_worn), look)?) };
-    let (fa, shows) = first_person::appearance(&world.actors, first_a.as_ref().unwrap_or(&a), |p| vfs.exists(p));
+    let (fa, shows) = first_appearance(world, ctx, &a, worn, &first_worn, look)?;
     let first = match build_rig(commands, parent, world, ctx, &fa, View::First, Some(&shows)) {
         Ok(r) => Some(r),
         Err(e) => {
@@ -5802,12 +5828,22 @@ mod tests {
             .init_resource::<PlayerBody>()
             .init_resource::<crate::death_cam::DeathCam>()
             .init_resource::<crate::player_knockdown::PlayerKnockdown>()
+            .init_resource::<Time>()
             .init_resource::<Time<Real>>();
         app.world_mut().spawn(WorldRoot);
+        app.add_systems(PreUpdate, crate::actors::take_background_work);
         app.add_systems(Update, (ensure_body, apply_anim_overrides).chain());
-        // Initial frame builds the player body and weapon model.
-        app.update();
-        assert!(app.world().resource::<PlayerBody>().body.is_some(), "player body built");
+        app.init_resource::<nvf_play::loading::ResponsiveLoading>();
+        // Drive the read-ahead intake before exercising one-frame rebuilds.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            app.update();
+            if app.world().resource::<PlayerBody>().body.is_some() {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "player body built");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         assert!(
             app.world().resource::<PlayerBody>().body.as_ref().unwrap().third.weapon_model.is_some(),
             "player weapon model built"

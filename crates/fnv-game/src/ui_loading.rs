@@ -298,16 +298,37 @@ impl LoadReport {
 }
 
 pub fn load(game: &mut Game<'_>, files: Box<dyn Source + Send + Sync>, paths: impl IntoIterator<Item = String>) -> LoadReport {
+    let menus = prepare(MenuBuild::new(game), files, paths);
+    menus.install(game)
+}
+
+/// [design] Capture the menu options before handing XML and UIO preparation to a worker.
+pub struct MenuBuild {
+    plugins: Vec<String>,
+    menu_search: bool,
+    ysi_enabled: bool,
+}
+
+impl MenuBuild {
+    pub fn new(game: &Game<'_>) -> Self {
+        Self {
+            plugins: game.data.load_order.clone(),
+            menu_search: crate::ui_search_bar::menu_search_enabled(game),
+            ysi_enabled: game.ysi_xml_enabled(),
+        }
+    }
+}
+
+pub fn prepare(build: MenuBuild, files: Box<dyn Source + Send + Sync>, paths: impl IntoIterator<Item = String>) -> PreparedMenus {
     let mut ui = Ui::new();
-    ui.configure_uio(files.as_ref(), |name| game.data.load_order.iter().any(|p| p.eq_ignore_ascii_case(name)));
+    ui.configure_uio(files.as_ref(), |name| build.plugins.iter().any(|p| p.eq_ignore_ascii_case(name)));
     if !ui.load_globals(files.as_ref()) {
         ui.warnings.push("menus\\globals.xml: not found".into());
     }
     let index = MenuIndex::build(files.as_ref(), paths);
     ui.warnings.extend(index.warnings.iter().cloned());
     let mut report = LoadReport::default();
-    let menu_search = crate::ui_search_bar::menu_search_enabled(game);
-    let ysi_present = game.ysi_xml_enabled() && crate::ui_ysi::is_present(files.as_ref());
+    let ysi_present = build.ysi_enabled && crate::ui_ysi::is_present(files.as_ref());
     for name in ALWAYS_LOADED {
         let Some(path) = index.path(name) else {
             ui.warnings.push(format!("{name}: menu not found"));
@@ -322,7 +343,7 @@ pub fn load(game: &mut Game<'_>, files: Box<dyn Source + Send + Sync>, paths: im
                     let code = class_code(&ui, root);
                     crate::ui_ysi::publish_for_menu(&mut ui, files.as_ref(), root, code);
                 }
-                if menu_search {
+                if build.menu_search {
                     let code = class_code(&ui, root);
                     crate::ui_search_bar::publish_for_menu(&mut ui, files.as_ref(), root, code);
                 }
@@ -348,12 +369,25 @@ pub fn load(game: &mut Game<'_>, files: Box<dyn Source + Send + Sync>, paths: im
             messages.push(message.into());
         }
     }
-    game.ui_tree = ui;
-    crate::ui_more::tree_rebuilt(game);
-    // The old tree's tiles are gone with it [design].
-    game.ui_pointer = fnv_ui::input::Pointer::default();
-    game.ui_menus = index;
-    game.ui_files = Some(files);
-    game.ui_lifetime = MenuLifetime { unavailable: BTreeSet::new(), warnings: game.ui_tree.warnings.iter().map(|w| warning_key(w)).collect() };
-    report
+    PreparedMenus { ui, index, files, report }
+}
+
+pub struct PreparedMenus {
+    ui: Ui,
+    index: MenuIndex,
+    files: Box<dyn Source + Send + Sync>,
+    report: LoadReport,
+}
+
+impl PreparedMenus {
+    pub fn install(self, game: &mut Game<'_>) -> LoadReport {
+        game.ui_tree = self.ui;
+        crate::ui_more::tree_rebuilt(game);
+        // The old tree's tiles are gone with it [design].
+        game.ui_pointer = fnv_ui::input::Pointer::default();
+        game.ui_menus = self.index;
+        game.ui_files = Some(self.files);
+        game.ui_lifetime = MenuLifetime { unavailable: BTreeSet::new(), warnings: game.ui_tree.warnings.iter().map(|w| warning_key(w)).collect() };
+        self.report
+    }
 }

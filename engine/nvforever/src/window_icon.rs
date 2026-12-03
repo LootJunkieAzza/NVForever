@@ -33,6 +33,11 @@ fn set_icon(mut done: Local<bool>, primary: Query<Entity, With<PrimaryWindow>>, 
 }
 
 fn icon() -> Result<winit::window::Icon, String> {
+    let (rgba, w, h) = icon_pixels()?;
+    winit::window::Icon::from_rgba(rgba, w, h).map_err(|e| e.to_string())
+}
+
+pub(crate) fn icon_pixels() -> Result<(Vec<u8>, u32, u32), String> {
     let image = bevy::image::Image::from_buffer(
         ICON_PNG,
         bevy::image::ImageType::Extension("png"),
@@ -44,5 +49,5 @@ fn icon() -> Result<winit::window::Icon, String> {
     .map_err(|e| e.to_string())?;
     let (w, h) = (image.width(), image.height());
     let rgba = image.data.ok_or("no pixels")?;
-    winit::window::Icon::from_rgba(rgba, w, h).map_err(|e| e.to_string())
+    Ok((rgba, w, h))
 }

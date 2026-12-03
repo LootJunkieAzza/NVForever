@@ -36,6 +36,12 @@ PC's keyboard and mouse are player 1's, whichever window has the focus, while in
 app writes as messages itself (test aids) still arrives. Off by default; nothing else
 changes.
 
+[design] `src/winit_config.rs` exposes the optional `WinitUpdateGate`. In `src/state.rs`,
+the event loop defers the whole application update when the gate refuses it and retries
+on a 4 ms `WaitUntil` deadline while still dispatching native events. Windows
+`--responsive-loading` installs the gate so that simulation and render extraction remain
+paired while the render app is busy. With no gate, winit uses its ordinary update path.
+
 Source: crates.io `bevy_winit` 0.20.1, archive SHA-256
 `397c685e6ab6d4d87b89fb4ce11993c223d0e3c7b34c415cb4b9f69f213d85b6`.
 
@@ -139,6 +145,10 @@ HDR output (docs/design/hdr-output.md). Changes, marked `NVForever HDR output`:
   `NVF_HDR_GAMMA22` (set by nvforever's settings), and the upscaling pipeline's key takes
   them for a window camera whose target is `Rgba16Float` while the window's surface is
   HDR (`bevy_render`'s `NVF_HDR_SURFACE_ACTIVE`).
+- `src/upscaling/mod.rs` [design] supports deferring window blit specialization with the
+  Windows `--responsive-loading` option.
+  The node can skip drawing until the requested pipeline is available, which
+  keeps the next winit update from waiting for the shader compiler.
 
 Why: the window blit is the last pass that writes the swapchain, and the HUD is drawn
 into the picture before it, so the HUD's brightness in nits can only be set there.
@@ -1079,6 +1089,11 @@ hit the same limit in the 9×9 full-detail view. On macOS and iOS, `NifSurface`,
 [design] `src/view/window/screenshot.rs` clears the destination before the
 screenshot blit. Its fullscreen triangle replaces every pixel with all color
 channels enabled.
+
+[design] `src/pipelined_rendering.rs` exposes the nonblocking
+`RenderAppChannels::ready_to_receive` query. The Windows loading gate uses it to
+schedule an update once the render app returns. Channel receive and extraction
+stay in their existing schedule.
 
 [design, #3973] `src/camera.rs`, where an HDR view's main target format is chosen: the
 test aid `NVF_PLAY_TEST_HDR_FORMAT=rg11b10` takes `Rg11b10Ufloat` (32 bits a pixel) instead

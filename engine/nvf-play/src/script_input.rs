@@ -638,6 +638,7 @@ mod kill_cam_state_tests {
 
     #[test]
     fn mod_file_roots_reloads_knvse_ini_into_existing_script_runtime() {
+        let _lock = crate::script::MOD_FILE_ROOTS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut previous = None;
         fnv_game::mod_files::update_roots(|r| previous = Some(std::mem::take(r)));
         struct Guard {

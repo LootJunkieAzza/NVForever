@@ -93,9 +93,11 @@ enum AttachLayer {
     PlayerThird(RenderLayers),
 }
 
-/// Read the records once the world data is there.
+/// Finish startup with the prepared records, or read them if none were supplied.
 pub fn read(mut a: ResMut<AnimObjects>, world: Res<WorldData>) {
-    *a = AnimObjects::build(&world);
+    if a.startup.is_none() {
+        *a = AnimObjects::build(&world);
+    }
     if let Some(line) = a.startup.take() {
         info!("{line}");
     }
