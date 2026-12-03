@@ -3129,7 +3129,7 @@ impl<'a> World<'a> {
             // game, docs/spec-notes/simulation.md §1: `<mine>.Activate player` on two
             // placed frag mines in Nipton left them enabled and in place and gave no Frag
             // Mine (`bl_placed_mines`, `L4.sim.trace.nipton_placed_mines`)]
-            BaseData::Projectile { .. } if scripted => Outcome::NoDefault { sig: "PROJ".into() },
+            BaseData::Projectile { .. } if scripted && actor != FormId::PLAYER_REF => Outcome::NoDefault { sig: "PROJ".into() },
             // The player's own activation disarms it, even while its fuse burns: the mine
             // becomes the weapon that fires it, a loose item where it lay, taken with the
             // next activation [owner 2026-10-19: "one activate on a live mine will disarm

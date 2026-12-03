@@ -126,8 +126,10 @@ fn report_deeds(
             }
         }
         for t in taken {
-            // An actor's inventory (a corpse searched) is not owned through its cell.
-            let actor = g.world.placed.get(t.container).is_some_and(|p| matches!(&p.sig, b"ACHR" | b"ACRE"));
+            // An actor's inventory (a corpse searched) or a merchant's barter container
+            // is not theft when taken through barter/looting.
+            let actor = g.world.placed.get(t.container).is_some_and(|p| matches!(&p.sig, b"ACHR" | b"ACRE"))
+                || g.world.placed.is_merchant_container(t.container);
             if actor {
                 continue;
             }
