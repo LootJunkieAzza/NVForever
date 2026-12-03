@@ -2512,8 +2512,8 @@ impl<'a> World<'a> {
             return Ok(Vec::new());
         }
         // An encounter zone with "Never Resets" keeps its containers as they are
-        // (docs/spec-notes/encounter-zones.md §4).
-        if never_resets {
+        // (docs/spec-notes/encounter-zones.md §4), unless `all-cells-reset` is enabled.
+        if never_resets && !crate::custom_tweaks::all_cells_reset() {
             return Ok(Vec::new());
         }
         Ok(self.reset_containers(cell))
@@ -2521,8 +2521,10 @@ impl<'a> World<'a> {
 
     /// The containers of `cell` whose base has the Respawns flag go back to their
     /// authored state now, as [`World::attach_cell`] does after the respawn delay (a
-    /// script's ResetInterior). Returns the containers reset.
+    /// script's ResetInterior). When `all-loot-respawns` is enabled, all non-merchant
+    /// containers and picked-up loose world items in `cell` also respawn.
     pub fn reset_containers(&mut self, cell: FormId) -> Vec<FormId> {
+        let all_loot = crate::custom_tweaks::all_loot_respawns();
         let reset: Vec<FormId> = self
             .placed
             .by_cell
@@ -2530,7 +2532,17 @@ impl<'a> World<'a> {
             .into_iter()
             .flatten()
             .copied()
-            .filter(|id| self.refs.get(id).is_some_and(|s| self.container_respawns(s.base)))
+            .filter(|id| {
+                self.refs.get(id).is_some_and(|s| {
+                    self.container_respawns(s.base)
+                        || (all_loot
+                            && self.forms.sigs.get(&s.base).is_some_and(|sig| {
+                                (sig == b"CONT" && !self.placed.is_merchant_container(*id))
+                                    || (s.deleted()
+                                        && matches!(sig, b"WEAP" | b"ARMO" | b"AMMO" | b"ALCH" | b"MISC" | b"BOOK" | b"KEYM" | b"IMOD"))
+                            }))
+                })
+            })
             .collect();
         for id in &reset {
             if let Some(t) = self.touched.as_mut() {

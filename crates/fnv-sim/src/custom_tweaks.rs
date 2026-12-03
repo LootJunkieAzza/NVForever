@@ -5,11 +5,13 @@
 //! - `enemy-damage-mult`: scale damage dealt to the player (1.0 = vanilla)
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 static CELL_RESPAWN_HOURS: AtomicU32 = AtomicU32::new(0); // f32 bits; 0.0 = default
 static SHOP_RESTOCK_HOURS: AtomicU32 = AtomicU32::new(0); // f32 bits; 0.0 = default (Wed/Sun midnight)
+static ALL_CELLS_RESET: AtomicBool = AtomicBool::new(false);
+static ALL_LOOT_RESPAWNS: AtomicBool = AtomicBool::new(false);
 static ENEMY_SPAWN_MULT: AtomicU32 = AtomicU32::new(1);
 static ENEMY_HP_MULT: AtomicU32 = AtomicU32::new(0x3f80_0000); // 1.0f32
 static ENEMY_DAMAGE_MULT: AtomicU32 = AtomicU32::new(0x3f80_0000); // 1.0f32
@@ -34,6 +36,22 @@ pub fn shop_restock_hours() -> Option<f32> {
 pub fn set_shop_restock_hours(hours: Option<f32>) {
     let v = hours.filter(|&h| h > 0.0).unwrap_or(0.0);
     SHOP_RESTOCK_HOURS.store(v.to_bits(), Ordering::Relaxed);
+}
+
+pub fn all_cells_reset() -> bool {
+    ALL_CELLS_RESET.load(Ordering::Relaxed)
+}
+
+pub fn set_all_cells_reset(on: bool) {
+    ALL_CELLS_RESET.store(on, Ordering::Relaxed);
+}
+
+pub fn all_loot_respawns() -> bool {
+    ALL_LOOT_RESPAWNS.load(Ordering::Relaxed)
+}
+
+pub fn set_all_loot_respawns(on: bool) {
+    ALL_LOOT_RESPAWNS.store(on, Ordering::Relaxed);
 }
 
 pub fn enemy_spawn_mult() -> u32 {

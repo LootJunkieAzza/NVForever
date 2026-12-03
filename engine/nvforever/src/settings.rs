@@ -179,6 +179,34 @@ fn register_custom_gameplay_tweaks(app: &mut App) {
         },
     );
 
+    add_setting(
+        app,
+        Setting {
+            key: "all-cells-reset",
+            group: GROUP_WORLD,
+            label: "All cells reset",
+            note: "On: ignores Encounter Zone 'Never Resets' flags so every cell can reset after Cell respawn hours.",
+            switches: "",
+            get: |_| fnv_sim::custom_tweaks::all_cells_reset(),
+            set: |_, on| fnv_sim::custom_tweaks::set_all_cells_reset(on),
+            slider: None,
+        },
+    );
+
+    add_setting(
+        app,
+        Setting {
+            key: "all-loot-respawns",
+            group: GROUP_WORLD,
+            label: "All world loot respawns",
+            note: "On: when a cell resets, all non-merchant containers and picked-up loose world items respawn (warning: also resets non-respawning storage containers!).",
+            switches: "",
+            get: |_| fnv_sim::custom_tweaks::all_loot_respawns(),
+            set: |_, on| fnv_sim::custom_tweaks::set_all_loot_respawns(on),
+            slider: None,
+        },
+    );
+
     const SPAWN_CHOICES: &[(&str, u32)] = &[("1x", 1), ("2x", 2), ("3x", 3), ("4x", 4), ("5x", 5)];
     add_choice_list(
         app,

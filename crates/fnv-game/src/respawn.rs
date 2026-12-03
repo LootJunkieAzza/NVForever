@@ -70,6 +70,9 @@ impl Game<'_> {
     /// `SetCellEncounterZone` / `SetWorldspaceEncounterZone`, saved `SetZoneRespawns`,
     /// and session `SetZoneFlag` changes.
     pub fn cell_never_resets(&self, cell: FormId) -> bool {
+        if fnv_sim::custom_tweaks::all_cells_reset() {
+            return false;
+        }
         let Some(z) = crate::nvse_jg5::cell_zone(self, cell) else {
             return false;
         };
