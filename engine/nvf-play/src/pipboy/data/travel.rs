@@ -9,7 +9,8 @@
 //! - [`go`] puts the Pip-Boy away and keeps the trip; once the game runs again
 //!   ([`depart`]) the trip goes out as a door's does (`crate::loading::TravelRequest`),
 //!   the clock moves on by the travel time ([`travel_hours`], the straight distance to the spot;
-//!   a trip into an interior or another worldspace has no distance and moves it by none [design])
+//!   a trip into an interior or another worldspace has no distance and moves it by none [design];
+//!   none in a co-op game, [`trip_hours`], and so none for a trip to a player either)
 //!   and the player's teammates
 //!   come along (`fnv_game::Game::bring_teammates`).
 
@@ -181,6 +182,18 @@ pub fn travel_hours(distance: f32, walk: f32, time_scale: f64) -> f64 {
         return 0.0;
     }
     distance as f64 / walk as f64 * time_scale / 3600.0
+}
+
+/// The game hours a fast travel takes on the clock: [`travel_hours`], but none when the
+/// player's tweak says so, and none in a co-op game (host or guest) [design: one shared
+/// clock for every player, so one player's trip never moves the others' day on; waits and
+/// sleep still do].
+pub fn trip_hours(no_travel_time: bool, co_op: bool, distance: f32, walk: f32, time_scale: f64) -> f64 {
+    if no_travel_time || co_op {
+        0.0
+    } else {
+        travel_hours(distance, walk, time_scale)
+    }
 }
 
 /// The game's TimeScale when the plugins lack the global [documented: GECK wiki
@@ -411,7 +424,7 @@ pub fn go(
     location: Res<Location>,
     mut pending: ResMut<Pending>,
     mut menu: MessageWriter<MenuInput>,
-    tweaks: Option<Res<crate::tweaks::TweakSettings>>,
+    (tweaks, coop): (Option<Res<crate::tweaks::TweakSettings>>, Option<Res<crate::coop_progress::CoopProgress>>),
     mates: Option<Res<crate::coop_mates::SocialMates>>,
 ) {
     let Some(&FastTravelGo(marker)) = goes.read().last() else { return };
@@ -433,11 +446,13 @@ pub fn go(
             info!("fast travel: {} is busy now: no trip", x.name);
             return;
         }
-        // Into an interior or another worldspace there is no distance to walk: the clock does not move [design].
+        // Into an interior or another worldspace there is no distance to walk [design].
         let from = if same_world { phys.player.as_ref().map(|c| c.feet) } else { None };
         let distance = from.map_or(0.0, |f| (feet[0] - f[0]).hypot(feet[1] - f[1]));
         let scale = sim.world.time_scale().unwrap_or(OWN_TIME_SCALE);
-        let hours = if tweaks.as_ref().is_some_and(|t| t.no_travel_time) { 0.0 } else { travel_hours(distance, crate::player::MoveSpeeds::OBSERVED.walk, scale) };
+        // A trip to a player is a co-op trip: no time passes, as for any co-op fast travel (`trip_hours`).
+        let co_op = coop.as_ref().is_some_and(|c| c.role != crate::coop_progress::Role::Solo);
+        let hours = trip_hours(tweaks.as_ref().is_some_and(|t| t.no_travel_time), co_op, distance, crate::player::MoveSpeeds::OBSERVED.walk, scale);
         info!("fast travel: to player {} ({}): arrive beside it at {feet:?} ({}), {distance:.0} units away, {hours:.2} hours on the clock", x.name, FormId(marker), x.interior.map_or("outdoors", |_| "into its interior"));
         let travel = Travel { world, interior: x.interior, feet, heading_deg: x.yaw.to_degrees().rem_euclid(360.0), pitch_deg: None };
         pending.0 = Some(Trip { travel, distance, to: marker, cell, rot: [0.0, 0.0, x.yaw], hours });
@@ -465,7 +480,9 @@ pub fn go(
     let distance = from.map_or(0.0, |f| (dest.pos[0] - f[0]).hypot(dest.pos[1] - f[1]));
     let scale = sim.world.time_scale().unwrap_or(OWN_TIME_SCALE);
     // The player's tweak: no time passes on the trip (and so no needs) [design: docs/design/tweaks.md].
-    let hours = if tweaks.as_ref().is_some_and(|t| t.no_travel_time) { 0.0 } else { travel_hours(distance, crate::player::MoveSpeeds::OBSERVED.walk, scale) };
+    // In a co-op game no time passes either: the clock is every player's (host or guest).
+    let co_op = coop.as_ref().is_some_and(|c| c.role != crate::coop_progress::Role::Solo);
+    let hours = trip_hours(tweaks.as_ref().is_some_and(|t| t.no_travel_time), co_op, distance, crate::player::MoveSpeeds::OBSERVED.walk, scale);
     let travel = Travel { world, interior, feet: dest.pos, heading_deg: crate::activate::outcome::heading_deg(dest.rot), pitch_deg: None };
     info!(
         "fast travel: to {} ({}): arrive at {} {:?}, {:.0} units away, {hours:.2} hours on the clock",
@@ -623,6 +640,15 @@ mod tests {
         assert!((travel_hours(86.8 * 3600.0, 86.8, 1.0) - 1.0).abs() < 1e-5);
         assert!((travel_hours(86.8 * 120.0, 86.8, 30.0) - 1.0).abs() < 1e-5);
         assert_eq!(travel_hours(1000.0, 86.8, 30.0), 0.0);
+    }
+
+    #[test]
+    fn a_trip_to_a_player_moves_no_clock() {
+        // The same far trip: co-op (host or guest) passes none, single player as walked.
+        let far = 86.8 * 3600.0;
+        assert_eq!(trip_hours(false, true, far, 86.8, 1.0), 0.0);
+        assert_eq!(trip_hours(true, false, far, 86.8, 1.0), 0.0);
+        assert!((trip_hours(false, false, far, 86.8, 1.0) - 1.0).abs() < 1e-5);
     }
 
     #[test]
