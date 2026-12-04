@@ -1,6 +1,7 @@
 use super::path::{Scene, Waypoint};
 use super::report::{self, Conditions, Frame, GpuSample, Process, QualityTier, SceneReport, Stats};
 use super::Job;
+use crate::memory_budget::MemoryBudget;
 use crate::sky::SkyState;
 use crate::world::WorldData;
 use bevy::diagnostic::{DiagnosticsStore, SystemInfo};
@@ -337,7 +338,7 @@ pub(super) struct Inputs<'w, 's> {
     sky: Res<'w, crate::sky::SkyState>,
     drawn: Option<Res<'w, crate::upscaler::UpscaleDrawn>>,
     clock: Res<'w, crate::perf_overlay::split::SplitClock>,
-    budget: Option<Res<'w, crate::memory_budget::MemoryBudget>>,
+    budget: Option<Res<'w, MemoryBudget>>,
     diagnostics: Res<'w, DiagnosticsStore>,
     gpu_frame: Option<Res<'w, RenderDiagnosticsRecorded>>,
     entities: Query<'w, 's, Entity>,
@@ -483,7 +484,7 @@ pub(super) fn tick(
                 if run.frames.len() == MAX_FRAMES {
                     return Err("benchmark exceeded the frame capture limit".into());
                 }
-                let vram = inputs.budget.as_ref().and_then(|b| b.vram_use_mb);
+                let (vram_used_mib, vram_budget_mib) = frame_vram(inputs.budget.as_deref());
                 run.frames.push(Frame {
                     duration_ns: nanos(now - previous),
                     main_thread_ms: cpu.main,
@@ -491,8 +492,8 @@ pub(super) fn tick(
                     surface_wait_ms: cpu.wait,
                     loaded_cells: inputs.streamer.loaded.len(),
                     entities: inputs.entities.iter().len(),
-                    vram_used_mib: vram.map(|(use_mb, _)| use_mb),
-                    vram_budget_mib: vram.map(|(_, budget)| budget),
+                    vram_used_mib,
+                    vram_budget_mib,
                     physics_step_ms: inputs.simulation.as_ref().and_then(|sim| sim.step_ms),
                 });
                 run.gpu(&inputs, start, now);
@@ -735,6 +736,11 @@ pub(crate) fn exit_status(result: Result<(), String>) -> AppExit {
     }
 }
 
+/// Per-frame estimates are sampled together. Heap capacity is an overlay reading.
+fn frame_vram(budget: Option<&MemoryBudget>) -> (Option<u64>, Option<u64>) {
+    budget.and_then(|budget| budget.vram_use_mb).map_or((None, None), |(used, budget)| (Some(used), Some(budget)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -836,5 +842,15 @@ mod tests {
         assert!(!pipelines_ready(901, 900, 0));
         assert!(pipelines_ready(902, 900, 0));
         assert!(!pipelines_ready(902, 900, 3));
+    }
+
+    #[test]
+    fn benchmark_vram_fields_require_process_usage_and_live_budget() {
+        let mut budget = MemoryBudget::default();
+        budget.vram_capacity_mb = Some(4096);
+        assert_eq!(frame_vram(None), (None, None));
+        assert_eq!(frame_vram(Some(&budget)), (None, None));
+        budget.vram_use_mb = Some((512, 2048));
+        assert_eq!(frame_vram(Some(&budget)), (Some(512), Some(2048)));
     }
 }
