@@ -91,6 +91,13 @@ fn var(ty: u8, on: u16, index: u16) -> Option<XExpr> {
     Some(XExpr::Var { var: VarRef { on, var: VarSlot::Local { index, letter } }, form: ty == 4 })
 }
 
+/// Remember a string or array type of the script's own variable ([`Report::var_types`]).
+fn note_type(c: &mut Ctx<'_>, ty: u8, on: u16, index: u16) {
+    if on == 0 && matches!(ty, 2 | 3) {
+        c.report.var_types.entry(index).or_insert(ty);
+    }
+}
+
 fn unary(t: u8) -> Option<XUnary> {
     Some(match t {
         0x14 => XUnary::Neg,
@@ -153,7 +160,9 @@ fn stack(c: &mut Ctx<'_>, bytes: &[u8]) -> Option<Vec<XExpr>> {
             b'V' => {
                 let ty = r.u8()?;
                 let on = r.u16()?;
-                var(ty, on, r.u16()?)?
+                let index = r.u16()?;
+                note_type(c, ty, on, index);
+                var(ty, on, index)?
             }
             b'G' => XExpr::Var { var: VarRef { on: None, var: VarSlot::Global { global: RefIndex(r.u16()?) } }, form: false },
             b'B' => int(r.u8()?.into()),
@@ -451,7 +460,7 @@ fn lambda(c: &mut Ctx<'_>, bytes: &[u8]) -> Option<XExpr> {
 
 /// `Begin Function`'s parameters: `01`, u8 count, each u16 variable index and u8 type,
 /// then `00` [observed: probe UDFs, `{ }` is `01 00 00`].
-pub(super) fn function_params(blob: &[u8]) -> Option<Vec<Arg>> {
+pub(super) fn function_params(c: &mut Ctx<'_>, blob: &[u8]) -> Option<Vec<Arg>> {
     let mut r = Rd::new(blob);
     if r.u8()? != 1 {
         return None;
@@ -460,7 +469,9 @@ pub(super) fn function_params(blob: &[u8]) -> Option<Vec<Arg>> {
     let mut out = Vec::with_capacity(n as usize);
     for _ in 0..n {
         let index = r.u16()?;
-        let Some(XExpr::Var { var, .. }) = var(r.u8()?, 0, index) else { return None };
+        let ty = r.u8()?;
+        note_type(c, ty, 0, index);
+        let Some(XExpr::Var { var, .. }) = var(ty, 0, index) else { return None };
         out.push(Arg::Var(var));
     }
     (r.u8()? == 0 && r.left() == 0).then_some(out)

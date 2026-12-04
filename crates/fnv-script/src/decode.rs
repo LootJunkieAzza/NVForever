@@ -5,7 +5,7 @@
 use crate::ir::*;
 use crate::table::{FunctionTable, ParamEnc, TrailerEnc};
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 mod ext;
 
@@ -67,9 +67,33 @@ pub struct Report {
     /// `Stmt::Raw` statements.
     pub raw_statements: usize,
     pub issues: Vec<Issue>,
+    /// Route 1: the `V` type byte (2 string, 3 array) of each of the script's own
+    /// variables the extender's bytes use as one, by variable index.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub var_types: BTreeMap<u16, u8>,
 }
 
 impl Report {
+    /// Types as `string_var` / `array_var` the variables the record lists as numbers but
+    /// the extender's bytes use as strings or arrays ([`Report::var_types`]): the GECK
+    /// writes a `string_var` as an integer and an `array_var` as a float in the variable
+    /// list [observed: ext-bytecode.md §6], and a unit with no source has nothing else to
+    /// tell them apart.
+    pub fn type_variables(&self, vars: &mut [crate::unit::VarDecl]) {
+        use crate::unit::VarType;
+        for v in vars {
+            let Ok(index) = u16::try_from(v.index) else { continue };
+            let name = match self.var_types.get(&index) {
+                Some(2) => "string_var",
+                Some(3) => "array_var",
+                _ => continue,
+            };
+            if !matches!(v.ty, VarType::Other(_)) {
+                v.ty = VarType::Other(name.to_string());
+            }
+        }
+    }
+
     /// Undecoded pieces of any kind.
     pub fn raw_total(&self) -> usize {
         self.raw_args + self.raw_tokens + self.raw_statements
@@ -547,7 +571,7 @@ fn piece(c: &mut Ctx<'_>, f: &Flat<'_>) -> Piece {
             let (Some(event), Some(len)) = (r.u16(), r.u32()) else { return raw(c, "short Begin") };
             let rest = r.rest();
             if c.ext && event == ext::FUNCTION_EVENT {
-                if let Some(ps) = ext::function_params(rest) {
+                if let Some(ps) = ext::function_params(c, rest) {
                     return Piece::Begin { event: FUNCTION_BLOCK, len, params: Some(ps) };
                 }
             }

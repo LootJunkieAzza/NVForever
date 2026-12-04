@@ -14,7 +14,7 @@ far names [observed: the owner's install logs kNVSE only to 0x3928, and xNVSE lo
 core commands]:
 
 - kNVSE: 0x392B (17 calls), 0x3930 (10), 0x3932 (79), 0x3933 (25), 0x3934 (165), 0x3936
-  (21), 0x3937 (6), 0x393B (23), 0x3949 (7). Mostly in the clip and pose scripts
+  (21), 0x3937 (6), 0x393B (23), 0x3949 (7), 0x394E. Mostly in the clip and pose scripts
   (`RadicalCoastState`, `RadicalRestPose`, `RadicalOllie`, `RadicalAirEntryLoop`).
 - xNVSE: 0x1605 (12 calls), 0x1606 (11).
 - 0x7F00-0x7F0F (about 70 calls, e.g. 0x7F07 23, 0x7F04 18, 0x7F0B 10), past every range
@@ -34,7 +34,7 @@ In the original:
 
 1. Run `GetCommandOpcode` on candidate names (kNVSE's and xNVSE's pages list the commands
    added after kNVSE 37 and xNVSE 6.4.9's GetBit), or dump the command table by opcode
-   with the capture plugin, for 0x1605, 0x1606, 0x392B-0x393B, 0x3949 and 0x7F00-0x7F0F.
+   with the capture plugin, for 0x1605, 0x1606, 0x392B-0x393B, 0x3949, 0x394E and 0x7F00-0x7F0F.
    Report each
    opcode's name, alias and plugin, and the plugin versions.
 2. `GetPluginVersion "Radical"`: report the number, and the `nvse.log` line for

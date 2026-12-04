@@ -2160,11 +2160,12 @@ impl GameData {
         let unit_count = all_units.len();
         let compiled: Vec<Compiled> = all_units
             .into_par_iter()
-            .map(|unit| {
+            .map(|mut unit| {
                 // A unit with no source text runs from its bytes, the extender's own
                 // statements read too (route 1, #5922); one with source keeps the vanilla
                 // reading, and `source_compile` builds what it cannot run from the source.
                 let dec = if unit.source.is_none() { fnv_script::decode_ext(&unit.bytes, &d.table) } else { decode(&unit.bytes, &d.table) };
+                dec.report.type_variables(&mut unit.variables);
                 let raw = dec.report.raw_total();
                 Compiled::new(unit, dec.program, raw)
             })

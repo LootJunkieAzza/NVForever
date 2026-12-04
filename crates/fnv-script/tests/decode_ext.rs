@@ -4,6 +4,7 @@
 
 use fnv_script::ir::*;
 use fnv_script::table::FunctionTable;
+use fnv_script::unit::{VarDecl, VarType};
 use fnv_script::{decode, decode_ext, Decoded};
 
 fn table() -> FunctionTable {
@@ -199,7 +200,11 @@ fn extender_calls_read_either_argument_style_and_by_catalogue_name() {
         &[],
         &[st(LET, &args(&[[v(3, 1), ar, vec![ASSIGN]].concat()])), st(LET, &args(&[[v(4, 2), gf, vec![ASSIGN]].concat()]))],
     )]);
-    let (blk, _) = decode_one(&bytes);
+    let (blk, d) = decode_one(&bytes);
+    // The record lists `aL` as a float; the bytes say array.
+    let mut vars = vec![VarDecl { index: 1, name: "aL".into(), ty: VarType::FloatOrRef }, VarDecl { index: 2, name: "rF".into(), ty: VarType::FloatOrRef }];
+    d.report.type_variables(&mut vars);
+    assert_eq!((&vars[0].ty, &vars[1].ty), (&VarType::Other("array_var".into()), &VarType::FloatOrRef));
     let rf = XExpr::Var { var: VarRef { on: None, var: VarSlot::Local { index: 2, letter: VarLetter::Float } }, form: true };
     assert_eq!(
         blk.body,
