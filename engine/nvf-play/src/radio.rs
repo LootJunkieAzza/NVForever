@@ -973,7 +973,7 @@ fn play(
                 // Logged when the gain moves by a tenth, so a walk out and back reads in the log.
                 let step = (gain * 10.0).round() as i32;
                 if radio.mate_gain_logged.insert(mate.id, step) != Some(step) {
-                    info!("co-op radio: player {}'s Pip-Boy heard at {dist:.0} units, gain {gain:.2}", mate.id);
+                    info!("co-op radio: player {}'s Pip-Boy heard at {dist:.0} units, gain {gain:.2}", u16::from(mate.id) + 1);
                 }
                 if gain > 0.0 {
                     heard.push((MATE_PIPBOY - u32::from(mate.id), base, gain, false, Some(at)));
@@ -1253,7 +1253,7 @@ fn play(
             PIPBOY => "the Pip-Boy".to_string(),
             PIPBOY_STATIC => "the Pip-Boy's static".to_string(),
             TABLE => "the poker table".to_string(),
-            k if k <= MATE_PIPBOY && k > MATE_PIPBOY - 256 => format!("player {}'s Pip-Boy", MATE_PIPBOY - k),
+            k if k <= MATE_PIPBOY && k > MATE_PIPBOY - 256 => format!("player {}'s Pip-Boy", MATE_PIPBOY - k + 1),
             k => format!("{k:08X}"),
         };
         let what = match (&w.track, w.response) {

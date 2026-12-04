@@ -187,6 +187,17 @@ impl SharedAudio {
         self.offset.filter(|_| self.on).map(|o| local + o)
     }
 
+    /// Player `from`'s Pip-Boy station (None: off), under the id the session gave it (the
+    /// one `crate::coop_mates::Mate` carries); true when it changed.
+    pub fn set_pipboy(&mut self, from: u8, station: Option<u32>) -> bool {
+        let old = self.pipboys.get(&from).copied();
+        match station {
+            Some(s) => self.pipboys.insert(from, s),
+            None => self.pipboys.remove(&from),
+        };
+        old != station
+    }
+
     /// Whether this game takes its stations' lines from the host.
     pub fn follows_host(&self) -> bool {
         self.on && !self.host
@@ -349,14 +360,9 @@ fn exchange(time: Res<Time<Real>>, mut tables: Option<ResMut<Tables>>, mut share
                 }
             }
             Message::PipBoy(s) => {
-                let old = shared.pipboys.get(&from).copied();
-                if old != s {
+                if shared.set_pipboy(from, s) {
                     info!("co-op radio: {}'s Pip-Boy {}", tables.name(from), s.map_or("is off".to_string(), |s| format!("plays {s:08X}")));
                 }
-                match s {
-                    Some(s) => shared.pipboys.insert(from, s),
-                    None => shared.pipboys.remove(&from),
-                };
             }
             _ => {}
         }
@@ -408,6 +414,20 @@ mod tests {
         // A list that says more stations than the blob holds.
         assert_eq!(Message::decode(&[2, 0xFF, 0xFF, 1, 0, 0, 0]), None);
         assert!(!guest_may_send(&[2, 0xFF, 0xFF, 1, 0, 0, 0]));
+    }
+
+    #[test]
+    fn three_players_each_keep_their_own_pipboy() {
+        let mut a = SharedAudio { on: true, ..default() };
+        assert!(a.set_pipboy(0, Some(10)));
+        assert!(a.set_pipboy(1, Some(11)));
+        assert!(a.set_pipboy(2, Some(12)));
+        assert!(!a.set_pipboy(1, Some(11)), "the same station again is no change");
+        assert_eq!([0, 1, 2].map(|id| a.pipboys[&id]), [10, 11, 12], "each under its own id");
+        assert!(a.set_pipboy(1, None));
+        assert_eq!(a.pipboys.get(&1), None);
+        assert_eq!((a.pipboys[&0], a.pipboys[&2]), (10, 12), "the others are untouched");
+        assert!(!a.set_pipboy(1, None), "off again is no change");
     }
 
     #[test]
