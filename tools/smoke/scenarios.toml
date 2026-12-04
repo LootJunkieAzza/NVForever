@@ -39116,7 +39116,7 @@ expect = [
 forbid = [
   { text = "arm wrestling: the extra co-op games are off; the matches are dropped", label = "no match is dropped while the games are on" },
 ]
-note = "Written 2026-12-01 (port of the fork's armwrestle-solo onto the Extra co-op games gate); not yet run on this branch (no release build yet); the run result goes here. The guest side is covered by the host rule's unit tests (engine/nvforever/src/coop/arm.rs); NVF_COOP_TEST_GUEST has no window to sit at a chair."
+note = "Checks a solo match: with the Extra co-op games on, the table is made, the player sits, the Settler joins, the bout is played and its result shown. The guest side is covered by the host rule's unit tests (engine/nvforever/src/coop/arm.rs); NVF_COOP_TEST_GUEST has no window to sit at a chair."
 
 [[scenario]]
 name = "armwrestle-gate-off"
@@ -39135,7 +39135,7 @@ forbid = [
   { text = "arm wrestle: seated on chair", label = "no chair to sit on" },
   { text = "armwrestle: GSSettlerCM is called", label = "the settler is not called to a table" },
 ]
-note = "Written 2026-12-01; not yet run on this branch (no release build yet); the run result goes here."
+note = "Checks that with the Extra co-op games off (the default) the arm wrestling table is not made and sitting nowhere starts a match."
 
 [[scenario]]
 name = "drink-contest-solo"
@@ -39166,7 +39166,7 @@ forbid = [
   { text = "a contest is already on", label = "a second contest at once" },
 ]
 manual = "the whiskey bottle upright on the flat $100 NCR bill on the bar counter's end by the side wall, a hand's width in from the wall; the stake page over the world with W, S, Enter and Esc rows; the player in third person on its mark facing across the counter, then laid down backwards where it passed out"
-note = "Written 2026-12-01; not yet run on this branch (no release build yet); the run result goes here."
+note = "Checks a contest alone: the bottle and bill are made, E opens the stake page, Enter starts a contest against the nearest people and the player passes out."
 
 [[scenario]]
 name = "drink-contest-win"
@@ -39190,7 +39190,7 @@ order = [[
   { re = 'drink world: goodsprings: this player stands again', label = "the view is back" },
   { re = 'drink stage: the fill light is down', label = "the fill light fades down after the dance" },
 ]]
-note = "Written 2026-12-01; not yet run on this branch (no release build yet); the run result goes here. Ported from the fork's drink-table-win."
+note = "Checks a won contest: the player outlasts the others, takes the pot and dances in the win shot."
 
 [[scenario]]
 name = "drink-contest-gate-off"
@@ -39211,7 +39211,7 @@ forbid = [
   { re = 'drink contest: starts at', label = "no contest" },
   { text = "drink world: bottle", label = "the bottle used" },
 ]
-note = "Written 2026-12-01; not yet run on this branch (no release build yet); the run result goes here."
+note = "Checks that with the Extra co-op games off no bill or bottle is made and nothing starts a contest."
 
 [[scenario]]
 name = "drink-contest-coop-invite"
@@ -39230,4 +39230,4 @@ order = [[
   { text = "drink contest: closed", label = "the screen closes" },
 ]]
 forbid = [{ re = 'drink coop: contest [0-9A-F]{4} starts', label = "no contest of players starts without an answer" }]
-note = "Written 2026-12-01; not yet run on this branch (no release build yet); the run result goes here. The guest has no game, so only the host's half of an invitation is exercised here."
+note = "Checks the host's half of an invitation in a hosted session: the stake page, the invitation sent to a guest with no game of its own, and the contest against the NPCs when nobody answers."
