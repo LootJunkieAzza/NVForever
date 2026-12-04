@@ -851,7 +851,7 @@ fn follow_pointer(
     binds: Res<Assets<SkinnedMeshInverseBindposes>>,
     mouse: nvf_play::pad::ActionButtons<MouseButton>,
     mut aid: ResMut<PipBoyAid>,
-    (mut aid_over, mut settle): (Local<Option<Page>>, Local<FaceSettle>),
+    (mut aid_over, mut settle, mut posed): (Local<Option<Page>>, Local<FaceSettle>, Local<(f32, nvf_play::pipboy::glance::GlanceFace)>),
     mut out: MessageWriter<PipBoyInput>,
     (changed, pad_pointer, mut touch, overlay): TouchPointerInput<'_>,
     #[cfg(any(target_os = "android", test))] mut geometry: Option<ResMut<crate::touch::pipboy_model::Geometry>>,
@@ -948,13 +948,22 @@ fn follow_pointer(
         let screen = parts.iter().find(|(_, p, ..)| **p == PipBoyPart::Screen);
         let fresh = screen.is_some_and(|(_, _, _, gt, skin, ..)| gt.is_added() || skin.is_some_and(|s| s.joints.iter().any(|j| globals.get(*j).is_ok_and(|g| g.is_added()))));
         let admitted = settle.admit(screen.map(|(e, ..)| e), screen_shape.is_some() && !fresh);
+        if !turning {
+            *posed = default();
+        }
+        // The screen was posed a frame ago, by `player_body`, with only `glance_ease` of the turn then on the arm
+        // (`face_step_on_arm`): none while the arm is warming up.
+        let ease_now = glance.as_deref().filter(|_| pip.warming.is_none()).and_then(|g| nvf_play::pipboy::glance::arm_clip(&pip, g)).map_or(0.0, crate::player_body::glance_ease);
         match screen_shape.filter(|_| turning && admitted).and_then(|s| Some((s.middle()?, s.normal()))) {
             Some((centre, normal)) if normal.length_squared() > 1e-12 && centre.distance(at.translation()) < FACE_REACH => {
                 let to_eye = (at.translation() - centre).normalize_or_zero();
                 let normal = if normal.dot(to_eye) < 0.0 { -normal } else { normal };
                 let rot = at.rotation();
                 let view = |v: Vec3| [v.dot(rot * Vec3::X), v.dot(rot * Vec3::Y), v.dot(rot * Vec3::Z)];
-                let (mut next, angle) = if up { nvf_play::pipboy::glance::face_step(*face, view(normal), view(to_eye), 0.35) } else { nvf_play::pipboy::glance::face_step_within(*face, view(normal), view(to_eye), 1.0, 1.3) };
+                let on_arm = [posed.0 * posed.1.yaw, posed.0 * posed.1.pitch];
+                let (gain, most) = if up { (0.35, nvf_play::pipboy::glance::FACE_STEP) } else { (1.0, 1.3) };
+                let (mut next, angle) = nvf_play::pipboy::glance::face_step_on_arm(*face, view(normal), view(to_eye), gain, most, on_arm);
+                *posed = (ease_now, *face);
                 // The screen's middle in the arm's frame about the eye: x right, y ahead (the view's -z), z up.
                 let c = view(centre - at.translation());
                 next.centre = [c[0], -c[2], c[1]];
@@ -967,7 +976,7 @@ fn follow_pointer(
                 }
             }
             _ if !turning && *face != nvf_play::pipboy::glance::GlanceFace::default() => *face = default(),
-            _ => {}
+            _ => posed.0 = ease_now,
         }
     }
     #[cfg(any(target_os = "android", test))]

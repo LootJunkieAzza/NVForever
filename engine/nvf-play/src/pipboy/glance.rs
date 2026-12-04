@@ -161,14 +161,26 @@ pub fn face_step(face: GlanceFace, n: [f32; 3], to_eye: [f32; 3], gain: f32) -> 
 /// [`face_step`] with the most it may turn in a frame given: the arm coming up is turned all the way
 /// in each frame, so that it faces the eye when it is in view however slow the frames are.
 pub fn face_step_within(face: GlanceFace, n: [f32; 3], to_eye: [f32; 3], gain: f32, most: f32) -> (GlanceFace, f32) {
+    face_step_on_arm(face, n, to_eye, gain, most, [face.yaw, face.pitch])
+}
+
+/// [`face_step_within`] when the normal `n` was read from an arm with only `on_arm` (yaw, pitch) of the turn on it,
+/// as while it rises (`player_body` turns it by `slerp(identity, face, ease)`, and the screen is read a frame
+/// after it is posed). The turn that faces the eye is what the arm shows plus what is on it; stepping towards that
+/// brings the turn straight to its final value. Taking the whole turn as on the arm instead adds the missing angle
+/// again every frame, the turn winds up and overshoots as the ease reaches one, and the arm swings out and back
+/// [design, #5935: a recording of the raise jittering]. The angle returned is the screen's as seen now.
+pub fn face_step_on_arm(face: GlanceFace, n: [f32; 3], to_eye: [f32; 3], gain: f32, most: f32, on_arm: [f32; 2]) -> (GlanceFace, f32) {
     let heading = |v: [f32; 3]| v[0].atan2(v[2]);
     let elevation = |v: [f32; 3]| v[1].atan2(v[0].hypot(v[2]));
     let dot = (n[0] * to_eye[0] + n[1] * to_eye[1] + n[2] * to_eye[2]) / ((n[0].powi(2) + n[1].powi(2) + n[2].powi(2)).sqrt() * (to_eye[0].powi(2) + to_eye[1].powi(2) + to_eye[2].powi(2)).sqrt()).max(1e-9);
     let angle = dot.clamp(-1.0, 1.0).acos().to_degrees();
     // At most [`FACE_STEP`] a frame: one bad reading (a screen not yet posed) cannot throw the arm out of the view.
     let step = |d: f32| (gain * d).clamp(-most, most);
-    let yaw = (face.yaw + step(heading(to_eye) - heading(n))).clamp(-1.3, 1.3);
-    let pitch = (face.pitch + step(elevation(n) - elevation(to_eye))).clamp(-0.9, 0.9);
+    // A turn of the arm about the up axis adds to the normal's heading, one about the right axis takes from its elevation.
+    let (yaw_to, pitch_to) = (heading(to_eye) - heading(n) + on_arm[0], elevation(n) + on_arm[1] - elevation(to_eye));
+    let yaw = (face.yaw + step(yaw_to - face.yaw)).clamp(-1.3, 1.3);
+    let pitch = (face.pitch + step(pitch_to - face.pitch)).clamp(-0.9, 0.9);
     (GlanceFace { yaw, pitch, centre: face.centre }, angle)
 }
 
@@ -624,6 +636,47 @@ mod tests {
         let (same, angle) = face_step(GlanceFace::default(), [0.0, 0.0, 1.0], [0.0, 0.0, 1.0], 0.35);
         assert_eq!(same, GlanceFace::default());
         assert!(angle < 0.01);
+    }
+
+    /// The arm comes up over the glance's hold with only `ease` of the turn on it, and the screen is read a frame
+    /// after it was posed. The turn reaches its final value without passing it by more than a little; read as if
+    /// all of it were on the arm it ran out to the end of its range and back, the jitter of the raise [#5935].
+    #[test]
+    fn the_turn_rises_without_overshoot_while_the_arm_is_coming_up() {
+        use bevy::math::{Quat, Vec3};
+        let ease = |t: f32| {
+            let e = (t / GLANCE_HOLD).clamp(0.0, 1.0);
+            e * e * (3.0 - 2.0 * e)
+        };
+        let view = |v: Vec3| [v.x, v.z, -v.y];
+        let base = Quat::from_rotation_z(-0.6) * Quat::from_rotation_x(0.25) * Vec3::NEG_Y;
+        let run = |compensated: bool, frames_per_second: f32| {
+            let (mut face, mut t) = (GlanceFace::default(), 0.0f32);
+            // What was on the arm in the last frame, which is what the screen read now was posed with.
+            let mut posed = (0.0f32, GlanceFace::default());
+            let (mut peak_yaw, mut peak_pitch) = (0.0f32, 0.0f32);
+            while t < 1.0 {
+                let e = ease(t);
+                let n = view(Quat::IDENTITY.slerp(Quat::from_rotation_z(posed.1.yaw) * Quat::from_rotation_x(posed.1.pitch), posed.0) * base);
+                let (most, gain) = if t < GLANCE_HOLD { (1.3, 1.0) } else { (FACE_STEP, 0.35) };
+                let on_arm = if compensated { [posed.0 * posed.1.yaw, posed.0 * posed.1.pitch] } else { [posed.1.yaw, posed.1.pitch] };
+                posed = (e, face);
+                (face, _) = face_step_on_arm(face, n, view(Vec3::NEG_Y), gain, most, on_arm);
+                peak_yaw = peak_yaw.max(face.yaw.abs());
+                peak_pitch = peak_pitch.max(face.pitch.abs());
+                t += 1.0 / frames_per_second;
+            }
+            (face, peak_yaw, peak_pitch)
+        };
+        for fps in [30.0, 60.0, 144.0] {
+            let (end, peak_yaw, peak_pitch) = run(true, fps);
+            // The start yawed 0.6 left and pitched 0.25 up turns, once composed, to 0.58 and -0.30.
+            assert!((end.yaw - 0.58).abs() < 0.03 && (end.pitch + 0.30).abs() < 0.03, "{fps} fps: ends at {end:?}");
+            assert!(peak_yaw < end.yaw.abs() * 1.25, "{fps} fps: yaw swings out to {peak_yaw} for a final {}", end.yaw.abs());
+            assert!(peak_pitch < end.pitch.abs() * 1.25, "{fps} fps: pitch swings out to {peak_pitch} for a final {}", end.pitch.abs());
+        }
+        let (end, peak_yaw, _) = run(false, 60.0);
+        assert!(peak_yaw > end.yaw.abs() * 1.3, "the uncompensated loop should overshoot ({peak_yaw} for {})", end.yaw.abs());
     }
 
     /// One wild reading (a rebuilt arm's screen read before it is posed, its triangles about the world's origin)

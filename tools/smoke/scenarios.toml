@@ -39473,3 +39473,18 @@ expect = [
 ]
 forbid = ["Caught rendering error"]
 manual = "pitch_level.png, pitch_up60.png, pitch_down60.png, walk_up60.png, walk_down60.png: the raised Pip-Boy is in the same place in the view each time (lower left, small), its screen toward the eye, no floating arm or black blob"
+
+[[scenario]]
+name = "pipboy-glance-raise"
+source = "[design, #5935: the glance comes up steadily] engine/nvforever/src/pipboy_arm.rs `follow_pointer` and nvf-play `glance::face_step_on_arm`: the arm's turn to face the eye rises to its final value without overshoot while the arm comes up"
+note = "First person in NCR trooper armour on the Goodsprings road at noon, looking east and 25 degrees up from 5 s. The settings aid binds the glance to G (pause 2 to 4 s); G at 6 s, again at 8 s (down), at 10 s (up again, warm) and at 13 s (down); the raise at 10 s is shot every 0.05 s for 0.8 s"
+areas = ["pipboy"]
+paths = ["engine/nvforever/src/pipboy_arm.rs", "engine/nvf-play/src/pipboy/glance.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_EQUIP = "000EE692", NVF_PLAY_TEST_PAUSE = "2:4", NVF_PLAY_TEST_SETTINGS = "2.5:PipBoyGlance,3:bind:Pip-Boy Glance=G", NVF_PLAY_TEST_LOOK = "5:90:25", NVF_PLAY_TEST_KEYS = "6:g,8:g,10:g,13:g", NVF_PLAY_TEST_SHOTS = "10.05:raise_01.png,10.10:raise_02.png,10.15:raise_03.png,10.20:raise_04.png,10.25:raise_05.png,10.30:raise_06.png,10.35:raise_07.png,10.40:raise_08.png,10.45:raise_09.png,10.50:raise_10.png,10.55:raise_11.png,10.60:raise_12.png,10.65:raise_13.png,10.70:raise_14.png,10.75:raise_15.png,10.80:raise_16.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--pos=-67900,1400,8500", "--hour", "12"]
+run_seconds = 14
+expect = [
+  { re = 'pipboy glance: up', label = "the glance comes up" },
+]
+forbid = ["Caught rendering error"]
+manual = "raise_01.png, raise_02.png, raise_03.png, raise_04.png, raise_05.png, raise_06.png, raise_07.png, raise_08.png, raise_09.png, raise_10.png, raise_11.png, raise_12.png, raise_13.png, raise_14.png, raise_15.png, raise_16.png: in order, the Pip-Boy rises into the lower left and stops there; the screen's place moves one way, with no swing out past where it ends and no frame where it jumps back"
