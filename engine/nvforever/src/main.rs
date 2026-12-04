@@ -159,6 +159,7 @@ mod memory_budget;
 mod wine;
 mod gpu_poll;
 mod pilot;
+mod pilot_frame;
 mod pipeline_gate;
 mod pipeline_disk_cache;
 mod pipeline_prewarm;
@@ -335,7 +336,7 @@ const MASTERS: [&str; 10] = [
 /// another world argument without `--play`. Without the schema options the schemas are
 /// read from `schemas/` beside the program when it is there (the release archive).
 #[derive(Parser, Clone, Resource)]
-#[command(name = "nvforever", version)]
+#[command(name = "nvforever", version, group(clap::ArgGroup::new("pilot_mode").args(["pilot", "pilot_batch", "pilot_follow"])))]
 struct Args {
     /// On Windows, use the parent terminal or open a console for this game run.
     #[cfg(windows)]
@@ -847,6 +848,12 @@ struct Args {
     /// Given several times: the chains are played one after the other in the one game.
     #[arg(long, requires = "play")]
     pilot: Vec<PathBuf>,
+    /// Play independent chains from the same save in one process (JSON manifest).
+    #[arg(long, requires = "play", conflicts_with_all = [
+        "load", "new_game", "menu", "handoff", "run_seconds",
+        "pilot_expect", "pilot_campaign", "pilot_given", "pilot_minutes", "pilot_from", "pilot_out"
+    ])]
+    pilot_batch: Option<PathBuf>,
     /// The headless trace of the chain at the same place in the list (`fnvtool script
     /// run --actions`): the pilot's labelled reads are compared with it.
     #[arg(long, requires = "pilot")]
@@ -861,17 +868,17 @@ struct Args {
     pilot_given: bool,
     /// The pilot's player can be hurt and runs out of ammunition (god mode is on for
     /// the pilot otherwise).
-    #[arg(long)]
+    #[arg(long, requires = "pilot_mode")]
     pilot_no_god: bool,
     /// Differences from the headless runs known not to be bugs (a JSON list of
     /// `{chain, label, reason}`): reported apart, not as divergences.
-    #[arg(long, requires = "pilot")]
+    #[arg(long, requires = "pilot_mode")]
     pilot_known: Option<PathBuf>,
     /// The game's state goes through a save and a load before each milestone is read.
-    #[arg(long, requires = "pilot")]
+    #[arg(long, requires = "pilot_mode")]
     pilot_save_load: bool,
-    /// The run ends after this many minutes of real time, with the report written (a
-    /// game's own `--run-seconds` does not count time in menus and dialogue).
+    /// End the run and write the report after this many minutes on the pilot clock.
+    /// This is real time by default and fixed-step time with `--pilot-speed`.
     #[arg(long)]
     pilot_minutes: Option<f64>,
     /// The first chain begins at this step (0-based), from the game's state as loaded: a
@@ -881,6 +888,15 @@ struct Args {
     /// Where the pilot writes its report (`fnv.pilot.report/1`).
     #[arg(long)]
     pilot_out: Option<PathBuf>,
+    /// Shorten spoken responses to 50 ms under the silent quest pilot.
+    #[arg(long, requires_all = ["pilot_mode", "no_voice"])]
+    pilot_fast_voice: bool,
+    /// Draw at most 15 frames per second between loading covers. Simulation stays active.
+    #[arg(long, requires = "pilot_mode", conflicts_with_all = ["screenshot", "timelapse", "frame_json"])]
+    pilot_low_render: bool,
+    /// Run bounded 60 Hz simulation ticks at the requested pilot speed (1 to 12).
+    #[arg(long, requires = "pilot_mode", value_parser = pilot_frame::parse_speed)]
+    pilot_speed: Option<f64>,
     /// With --play and --join: the quest pilot follows the co-op host's player instead of
     /// playing a chain (pilot.rs, co-op follower): through doors, fighting what attacks it,
     /// and records where it falls behind. It ends when the host leaves. Both games log
@@ -1361,6 +1377,17 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     #[cfg(windows)]
     launch_console::init(parsed.as_ref().is_ok_and(|args| args.console));
     let mut args = parsed.unwrap_or_else(|error| error.exit());
+    let pilot_batch = match args.pilot_batch.as_deref().map(|path| pilot::batch::Manifest::read(path, args.pilot_known.as_deref())).transpose() {
+        Ok(manifest) => manifest,
+        Err(why) => {
+            eprintln!("pilot batch: {why}");
+            return AppExit::error();
+        }
+    };
+    let reuse_pilot = pilot_batch.is_some();
+    if let Some(manifest) = &pilot_batch {
+        args.load = Some(manifest.start_save.to_string_lossy().into_owned());
+    }
     if std::env::var_os("NVF_GAMECONTROLLERDB_FILE").is_none() {
         if let Some(db) = setup::user_controller_db() {
             // Before any thread starts; read by vendored gilrs (`MappingDb::add_env_mappings`).
@@ -1629,6 +1656,10 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             match res {
                 Ok(p) => Some(p),
                 Err(why) => {
+                    if reuse_pilot {
+                        eprintln!("pilot batch: {why}");
+                        return AppExit::error();
+                    }
                     eprintln!("load: {why}; opening the main menu");
                     load_failed = Some(why);
                     args.load = None;
@@ -1869,9 +1900,6 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             Err(_) => return fail(e),
         },
     };
-    if let Some(saved) = pending.as_ref().and_then(|p| p.body.engine.extra.get(sky::SAVE_HOOK.key)) {
-        sky_state.restore_saved(saved);
-    }
     sky_state.load_plugin_inis(&game.vfs);
     sky_state.shadows = shadow_rate::sun_shadows_start(args.sun_shadows.is_some(), args.play, args.no_sun_shadows) && args.shadow_distance > 0.0;
     let performance_shadows = args.sun_shadows == Some(shadow_rate::SunShadowMode::Performance);
@@ -2020,14 +2048,16 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     if let Some(p) = play.as_mut() {
         p.packages = !npc_packages.is_empty();
     }
+    let resident_clock = residents::Clock {
+        hour: sky_state.hour, days_passed: start_day,
+        rate: if sky_state.time_scale > 0.0 { sky_state.time_scale as f64 } else { args.npc_timescale.max(0.0) as f64 / 3600.0 },
+    };
     let mut residents = if npc_packages.is_empty() {
         None
     } else {
         let t0 = std::time::Instant::now();
         // Game hours per second: the sky's rate when it runs, else the NPCs' own.
-        let rate = if sky_state.time_scale > 0.0 { sky_state.time_scale as f64 } else { args.npc_timescale.max(0.0) as f64 / 3600.0 };
-        let clock = residents::Clock { hour: sky_state.hour, days_passed: start_day, rate };
-        let built = match residents::Residents::build(&world, &npc_packages, clock, args.npc_speed, args.play) {
+        let built = match residents::Residents::build(&world, &npc_packages, resident_clock, args.npc_speed, args.play) {
             Ok(mut r) => {
                 r.set_keep_apart(!args.actors_pass_through);
                 Some(r)
@@ -2109,7 +2139,23 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     if let Some(file) = args.handoff.as_deref() {
         handoff::before_gpu(file);
     }
+    let pilot_speed = args.pilot_speed.filter(|speed| *speed > 1.0);
+    let pace_pilot = pilot_speed.is_some() || args.pilot_low_render;
+    let frame_pace = frame_pace::FramePace {
+        sync: if args.log_frame_times.is_none() && !benchmarking && !pace_pilot {
+            frame_pace::DisplaySync::Vsync
+        } else {
+            frame_pace::DisplaySync::Off
+        },
+        cap: args.frame_cap.unwrap_or(if pace_pilot { pilot_frame::FRAME_CAP } else { 0 }),
+    };
     let mut app = App::new();
+    if reuse_pilot {
+        app.insert_resource(pilot::batch::StartSky::new(sky_state.clone()));
+    }
+    if let Some(saved) = pending.as_ref().and_then(|p| p.body.engine.extra.get(sky::SAVE_HOOK.key)) {
+        sky_state.restore_saved(saved);
+    }
     // A command for an entity that is gone is logged, not fatal (stray_commands.rs).
     app.set_error_handler(stray_commands::handler);
     #[cfg(target_os = "android")]
@@ -2341,7 +2387,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_plugins(perf_overlay::PerfOverlayPlugin(args.fps, play.is_some().then(|| settings::given_switches(&args, &command_line()))))
     // Vsync as Bevy's default, off while frame times are measured; no frame-rate cap unless
     // --frame-cap asks for one (a measuring run only: the page's row decides otherwise).
-    .add_plugins(frame_pace::FramePacePlugin(frame_pace::FramePace { sync: if args.log_frame_times.is_none() && !benchmarking { frame_pace::DisplaySync::Vsync } else { frame_pace::DisplaySync::Off }, cap: args.frame_cap.unwrap_or(0) }))
+    .add_plugins(frame_pace::FramePacePlugin(frame_pace))
     .add_plugins(anti_lag::AntiLagPlugin(args.latency_reduction))
     // Defaults snapshots this command-line/default choice before apply_stored reads the INI.
     .add_plugins(frame_gen::FrameGenPlugin(args.frame_generation.unwrap_or_default()))
@@ -2546,7 +2592,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     if args.no_messages {
         app.insert_resource(nvf_play::script::NoMessages);
     }
-    app.insert_resource(nvf_play::voice::VoiceSettings { play: !args.no_voice, volume: args.voice_volume, ..Default::default() });
+    app.insert_resource(nvf_play::voice::VoiceSettings { play: !args.no_voice, volume: args.voice_volume, fast_silent: args.pilot_fast_voice, ..Default::default() });
     app.insert_resource(nvf_play::sfx::SfxSettings { play: !args.no_sound, reverb: !args.no_reverb, ..Default::default() });
     app.insert_resource(nvf_play::combat::HitMarks { show: args.hit_markers });
     if args.god {
@@ -2558,6 +2604,14 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     app.insert_resource(nvf_play::dialogue_zoom::ZoomSettings { enabled: !args.no_dialogue_zoom });
     if let Some(hz) = args.physics_hz {
         app.insert_resource(nvf_play::phys_rate::ForcedRate(hz));
+    }
+    if let Some(manifest) = pilot_batch {
+        let Some(save) = pending.as_ref() else { return AppExit::error() };
+        let Some(start) = play else { return AppExit::error() };
+        if let Err(why) = pilot::batch::install(&mut app, manifest, save.clone(), start, &args, npc_packages, resident_clock) {
+            eprintln!("pilot batch: {why}");
+            return AppExit::error();
+        }
     }
     if let Some(p) = pending {
         app.insert_resource(p);
@@ -2790,6 +2844,14 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     if !args.pilot.is_empty() || args.pilot_follow {
         app.add_plugins(pilot::PilotPlugin { follow: args.pilot_follow, chains: args.pilot.clone(), expect: args.pilot_expect.clone(), out: args.pilot_out.clone(), campaign: args.pilot_campaign, set_given: args.pilot_given, god: !args.pilot_no_god, known: args.pilot_known.clone(), save_load: args.pilot_save_load, minutes: args.pilot_minutes, from: args.pilot_from });
     }
+    if reuse_pilot || !args.pilot.is_empty() || args.pilot_follow {
+        if args.pilot_low_render {
+            pilot_frame::install_low_render(&mut app);
+        }
+        if let Some(speed) = pilot_speed {
+            pilot_frame::install_speed(&mut app, speed);
+        }
+    }
     if let Some(n) = nav_state {
         let follow = n.follow;
         app.insert_resource(n).add_systems(Startup, nav::log_startup).add_systems(
@@ -2943,10 +3005,12 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         dlss_download::add(&mut app);
         quality_probe::register(&mut app);
         console_toggles::register(&mut app);
-        app.init_resource::<handoff::Handoff>().add_systems(Update, (handoff::leave, handoff::reveal.after(world::loading_gate), handoff::hold_restore.after(handoff::reveal)));
-        handoff::add_end_now(&mut app);
-        // A load's new run lowers the old window's cover (handoff/cover.rs).
-        app.add_systems(Last, handoff::lower_cover);
+        if !reuse_pilot {
+            app.init_resource::<handoff::Handoff>().add_systems(Update, (handoff::leave, handoff::reveal.after(world::loading_gate), handoff::hold_restore.after(handoff::reveal)));
+            handoff::add_end_now(&mut app);
+            // A load's new run lowers the old window's cover (handoff/cover.rs).
+            app.add_systems(Last, handoff::lower_cover);
+        }
         if let Some(why) = load_failed {
             app.insert_resource(handoff::LoadFailed(why)).add_systems(Update, handoff::tell_load_failed);
         }
@@ -3179,6 +3243,7 @@ fn restart_args(args: &[String]) -> Vec<String> {
         "--preview-weather",
         "--world", "--eye-height", "--size", "--window-at", "--handoff", "--host", "--join",
     ];
+    let follower = args.iter().any(|arg| arg == "--pilot-follow");
     let mut out = Vec::new();
     let mut i = 0;
     while i < args.len() {
@@ -3189,7 +3254,12 @@ fn restart_args(args: &[String]) -> Vec<String> {
             i += 1;
             continue;
         }
-        if VALUED.contains(&name) {
+        // These options require a pilot mode, which the successor no longer has.
+        if follower && matches!(name, "--pilot-fast-voice" | "--pilot-low-render" | "--pilot-no-god" | "--pilot-save-load") {
+            i += 1;
+            continue;
+        }
+        if VALUED.contains(&name) || (follower && matches!(name, "--pilot-speed" | "--pilot-known")) {
             i += if a.contains('=') { 1 } else { 2 };
             continue;
         }
@@ -3758,8 +3828,10 @@ mod tests {
 
     #[test]
     fn a_restart_drops_the_co_op_follower_with_its_lobby() {
-        let a: Vec<String> = ["--play", "--join", "127.0.0.1:47990", "--pilot-follow", "--pilot-minutes", "22"].map(String::from).to_vec();
-        assert_eq!(restart_args(&a), ["--play", "--pilot-minutes", "22"]);
+        let a: Vec<String> = ["--play", "--join", "127.0.0.1:47990", "--pilot-follow", "--pilot-minutes", "22",
+            "--pilot-speed", "2", "--pilot-low-render", "--pilot-fast-voice", "--no-voice", "--pilot-known=known.json",
+            "--pilot-no-god", "--pilot-save-load"].map(String::from).to_vec();
+        assert_eq!(restart_args(&a), ["--play", "--pilot-minutes", "22", "--no-voice"]);
     }
 
     #[test]
