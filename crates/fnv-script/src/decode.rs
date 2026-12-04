@@ -7,6 +7,8 @@ use crate::table::{FunctionTable, ParamEnc, TrailerEnc};
 use serde::Serialize;
 use std::collections::HashSet;
 
+mod ext;
+
 /// Statement opcodes below 0x1000 (docs/spec-notes/scripts.md §2.2).
 pub mod op {
     pub const BEGIN: u16 = 0x10;
@@ -197,6 +199,8 @@ enum Piece {
     ForEach(XForEach),
     Loop,
     Stmt(Stmt),
+    /// A statement that adds nothing to the tree.
+    Skip,
 }
 
 /// An open loop while nesting is rebuilt: its head, the `If` frames open outside it, and
@@ -221,6 +225,10 @@ struct Ctx<'t> {
     table: &'t FunctionTable,
     report: Report,
     stmt: usize,
+    /// Read the extender's own bytes too (route 1, [`decode_ext`]).
+    ext: bool,
+    /// Lambdas read so far (their [`crate::ir::XExpr::Lambda`] index).
+    lambdas: u32,
 }
 
 impl Ctx<'_> {
@@ -447,7 +455,10 @@ fn expr(c: &mut Ctx<'_>, bytes: &[u8]) -> Expr {
                     let opcode = r.u16()?;
                     let len = r.u16()?;
                     let blob = r.take(len as usize)?;
-                    Token::Call { call: call(c, on, opcode, blob) }
+                    match c.ext.then(|| ext::token(c, on, opcode, blob)).flatten() {
+                        Some(t) => t,
+                        None => Token::Call { call: call(c, on, opcode, blob) },
+                    }
                 }
                 _ if on.is_none() => {
                     let s = r.i;
@@ -516,6 +527,11 @@ fn piece(c: &mut Ctx<'_>, f: &Flat<'_>) -> Piece {
         Piece::Stmt(Stmt::Raw { opcode: f.opcode, body: f.body.to_vec() })
     };
     if f.opcode >= op::FIRST_FUNCTION && f.opcode != 0xFFFF {
+        if c.ext {
+            if let Some(p) = ext::statement(c, f) {
+                return p;
+            }
+        }
         return Piece::Stmt(Stmt::Call { call: call(c, f.on, f.opcode, f.body) });
     }
     // A set with a calling-reference prefix (`Ref.Set x to v` in the source, #2335) is a
@@ -530,6 +546,11 @@ fn piece(c: &mut Ctx<'_>, f: &Flat<'_>) -> Piece {
         op::BEGIN => {
             let (Some(event), Some(len)) = (r.u16(), r.u32()) else { return raw(c, "short Begin") };
             let rest = r.rest();
+            if c.ext && event == ext::FUNCTION_EVENT {
+                if let Some(ps) = ext::function_params(rest) {
+                    return Piece::Begin { event: FUNCTION_BLOCK, len, params: Some(ps) };
+                }
+            }
             let params = params(c, rest, None);
             Piece::Begin { event, len, params }
         }
@@ -609,8 +630,25 @@ impl Frame {
 
 /// Decode compiled script bytes.
 pub fn decode(bytes: &[u8], table: &FunctionTable) -> Decoded {
+    run(bytes, table, false)
+}
+
+/// Decode compiled script bytes, the extender's own statements, calls and lambdas too
+/// (route 1, docs/design/extender-compat.md §5.2): for units that ship no source text.
+pub fn decode_ext(bytes: &[u8], table: &FunctionTable) -> Decoded {
+    run(bytes, table, true)
+}
+
+fn run(bytes: &[u8], table: &FunctionTable, ext: bool) -> Decoded {
+    let mut c = Ctx { table, report: Report::default(), stmt: 0, ext, lambdas: 0 };
+    let (program, statements) = program(&mut c, bytes);
+    c.report.statements = statements;
+    Decoded { program, report: c.report }
+}
+
+/// The program of `bytes`, and how many statements they hold.
+fn program(c: &mut Ctx<'_>, bytes: &[u8]) -> (Program, usize) {
     let flats = split(bytes);
-    let mut c = Ctx { table, report: Report::default(), stmt: 0 };
     let mut prog = Program::default();
     let mut block: Option<(Block, usize, u32, usize)> = None; // block, start stmt, stored len, byte offset after Begin
     let mut stack: Vec<Frame> = Vec::new();
@@ -662,7 +700,7 @@ pub fn decode(bytes: &[u8], table: &FunctionTable) -> Decoded {
 
     for (i, f) in flats.iter().enumerate() {
         c.stmt = i;
-        let p = piece(&mut c, f);
+        let p = piece(c, f);
         match p {
             Piece::ScriptName => {
                 if i != 0 || prog.script_name {
@@ -719,7 +757,7 @@ pub fn decode(bytes: &[u8], table: &FunctionTable) -> Decoded {
                     let m = fr.marker;
                     fr.arms.push(Arm { cond, body: Vec::new() });
                     fr.marker = (i, skip);
-                    check_skip(&mut c, m, i);
+                    check_skip(c, m, i);
                 }
                 // After the chain's Else: the compiler still chains skip counts through
                 // it; it stays in the Else body as a continuation marker.
@@ -727,7 +765,7 @@ pub fn decode(bytes: &[u8], table: &FunctionTable) -> Decoded {
                     let m = fr.marker;
                     fr.marker = (i, skip);
                     fr.current().push(Stmt::Unmatched { marker: Marker::ElseIf, skip: Some(skip), cond: Some(cond) });
-                    check_skip(&mut c, m, i);
+                    check_skip(c, m, i);
                     c.issue("chain_after_else", "ElseIf".into());
                 }
                 None => {
@@ -741,13 +779,13 @@ pub fn decode(bytes: &[u8], table: &FunctionTable) -> Decoded {
                     let m = fr.marker;
                     fr.otherwise = Some(Vec::new());
                     fr.marker = (i, skip);
-                    check_skip(&mut c, m, i);
+                    check_skip(c, m, i);
                 }
                 Some(fr) => {
                     let m = fr.marker;
                     fr.marker = (i, skip);
                     fr.current().push(Stmt::Unmatched { marker: Marker::Else, skip: Some(skip), cond: None });
-                    check_skip(&mut c, m, i);
+                    check_skip(c, m, i);
                     c.issue("chain_after_else", "Else".into());
                 }
                 None => {
@@ -758,7 +796,7 @@ pub fn decode(bytes: &[u8], table: &FunctionTable) -> Decoded {
             },
             Piece::EndIf => match stack.pop() {
                 Some(fr) => {
-                    check_skip(&mut c, fr.marker, i);
+                    check_skip(c, fr.marker, i);
                     let s = fr.finish();
                     push(&mut stack, &mut loops, &mut block, &mut prog.top, s);
                 }
@@ -788,6 +826,7 @@ pub fn decode(bytes: &[u8], table: &FunctionTable) -> Decoded {
                 }
             },
             Piece::Stmt(s) => push(&mut stack, &mut loops, &mut block, &mut prog.top, s),
+            Piece::Skip => {}
         }
     }
     c.stmt = flats.len();
@@ -809,6 +848,5 @@ pub fn decode(bytes: &[u8], table: &FunctionTable) -> Decoded {
             close_ifs(&mut stack, &mut prog.top);
         }
     }
-    c.report.statements = flats.len();
-    Decoded { program: prog, report: c.report }
+    (prog, flats.len())
 }

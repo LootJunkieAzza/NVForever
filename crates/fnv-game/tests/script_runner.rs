@@ -49,36 +49,18 @@ fn fixture_named(plugin: &str) -> Fixture {
         fields.extend(unit(0, &script(&[(0, None, vec![])]), vars, &[]));
         record(b"SCPT", 0, fid, &fields)
     };
-    // radical!'s root function, found by its editor ID.
-    let radical_src = "scn RadicalInit
-Begin Function { }
-set SRRadical to SRRadical + 1
-End
-";
-    struct Env;
-    impl fnv_script::compile::Env for Env {
-        fn form(&self, e: &str) -> Option<fnv_script::compile::FormInfo> {
-            e.eq_ignore_ascii_case("SRRadical").then_some(fnv_script::compile::FormInfo { form: 0x809, sig: *b"GLOB" })
-        }
-        fn info(&self, _: u32) -> Option<fnv_script::compile::FormInfo> {
-            None
-        }
-        fn editor_id(&self, _: u32) -> Option<String> {
-            None
-        }
-        fn local_form(&self, _: u32) -> Option<u32> {
-            None
-        }
-        fn script_vars(&self, _: u32) -> Option<Vec<fnv_script::VarDecl>> {
-            None
-        }
-    }
-    let functions = FunctionTable::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/script/functions.json")).unwrap();
-    let c = fnv_script::compile::compile(radical_src, &functions, &Env, None);
-    assert!(c.errors().next().is_none(), "{:?}", c.diags);
+    // radical!'s root function, found by its editor ID: compiled extender bytes and no
+    // source text, as the mod ships it, run from the bytes (route 1):
+    //   Begin Function { }  let iStep := 1  set SRRadical to SRRadical + iStep  End
+    let st = |op: u16, body: &[u8]| [op.to_le_bytes().to_vec(), (body.len() as u16).to_le_bytes().to_vec(), body.to_vec()].concat();
+    let let_step = [vec![1u8], 11u16.to_le_bytes().to_vec(), vec![b'V', 1, 0, 0, 1, 0, b'B', 1, 0x00]].concat();
+    let sum = b" G\x01\x00 s\x01\x00 +".to_vec();
+    let set = [vec![b'G', 1, 0], (sum.len() as u16).to_le_bytes().to_vec(), sum].concat();
+    let body = [st(0x1539, &let_step), st(0x15, &set), st(0x11, &[])].concat();
+    let begin = st(0x10, &[0x000Du16.to_le_bytes().to_vec(), (body.len() as u32).to_le_bytes().to_vec(), vec![1, 0, 0]].concat());
+    let bytes = [st(0x1D, &[]), begin, body].concat();
     let mut radical = vec![sub(b"EDID", z("RadicalInit"))];
-    radical.extend(unit(0, &c.bytes, &[], &[0x809]));
-    radical.push(sub(b"SCTX", radical_src.as_bytes().to_vec()));
+    radical.extend(unit(0, &bytes, &[(1, "iStep", 1)], &[0x809]));
     let scripts = [
         record(b"SCPT", 0, 0x813, &radical),
         scpt(0x810, "SRDirectActorScript", &[(1, "ActorFlag", 1)]),
