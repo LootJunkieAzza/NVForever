@@ -42,6 +42,11 @@ pub const CLOCK_EVERY: f64 = 2.0;
 pub const LINE_EVERY: f64 = 5.0;
 /// Seconds between two sendings of the stations heard and the Pip-Boy station.
 pub const HEARD_EVERY: f64 = 3.0;
+/// A line's start moving by no more than this (s) is the same line.
+pub const LINE_SLACK: f64 = 0.1;
+/// A guest's copy of the clock is raised to the largest offset of this window (s), also
+/// downwards, so a guest whose clock runs fast is corrected.
+const WINDOW: f64 = 30.0;
 /// A guest moves its copy of the host's clock when a message puts it later by more than
 /// this (s); a message that arrived late puts it earlier, and is not taken.
 pub const CLOCK_SLACK: f64 = 0.05;
@@ -101,7 +106,8 @@ impl Message {
 
     fn decode(b: &[u8]) -> Option<Message> {
         fn f64_of(r: &mut R) -> Option<f64> {
-            Some(f64::from_le_bytes(r.bytes()?.try_into().ok()?))
+            // A clock that is not a number is refused, not kept for the session.
+            Some(f64::from_le_bytes(r.bytes()?.try_into().ok()?)).filter(|v| v.is_finite())
         }
         let mut r = R(b);
         Some(match r.u8()? {
@@ -167,6 +173,14 @@ pub struct SharedAudio {
     pub pipboy: Option<u32>,
 }
 
+impl HostLine {
+    /// The same line and part, started at the same point within [`LINE_SLACK`] (the
+    /// host rebuilds `started` from two clocks each frame, so it wobbles in its last bits).
+    pub fn same_as(&self, o: &HostLine) -> bool {
+        (self.topic, self.info, self.part) == (o.topic, o.info, o.part) && (self.started - o.started).abs() <= LINE_SLACK
+    }
+}
+
 impl SharedAudio {
     /// The shared clock at this game's real time `local`, in a session once known.
     pub fn now(&self, local: f64) -> Option<f64> {
@@ -215,6 +229,10 @@ impl Plugin for CoopAudioPlugin {
 struct Sent {
     clock: f64,
     heard: f64,
+    pipboy: f64,
+    /// The largest offset heard in the window now running, and when it began.
+    window_max: Option<f64>,
+    window_at: f64,
     lines: HashMap<u32, (HostLine, f64)>,
     last_heard: Option<BTreeSet<u32>>,
     last_pipboy: Option<Option<u32>>,
@@ -249,7 +267,7 @@ fn exchange(time: Res<Time<Real>>, mut tables: Option<ResMut<Tables>>, mut share
             tables.send(0, game::AUDIO, Message::Clock { seconds: local, seed }.encode());
         }
         for (station, line) in std::mem::take(&mut shared.lines_out) {
-            let again = sent.lines.get(&station).is_none_or(|(l, at)| *l != line || local - at >= LINE_EVERY);
+            let again = sent.lines.get(&station).is_none_or(|(l, at)| !l.same_as(&line) || local - at >= LINE_EVERY);
             if again {
                 sent.lines.insert(station, (line, local));
                 tables.send(0, game::AUDIO, Message::Line { station, line }.encode());
@@ -259,15 +277,16 @@ fn exchange(time: Res<Time<Real>>, mut tables: Option<ResMut<Tables>>, mut share
     } else {
         shared.lines_out.clear();
     }
-    let heard_changed = sent.last_heard.as_ref() != Some(&shared.heard);
-    let pip_changed = sent.last_pipboy != Some(shared.pipboy);
-    if heard_changed || pip_changed || local - sent.heard >= HEARD_EVERY {
+    // The two go on their own timers, so a flapping heard set cannot cost the Pip-Boy
+    // change its place in the host's rate limit.
+    if !shared.host && (sent.last_heard.as_ref() != Some(&shared.heard) || local - sent.heard >= HEARD_EVERY) {
         sent.heard = local;
-        if !shared.host {
-            tables.send(0, game::AUDIO, Message::Heard(shared.heard.iter().copied().collect()).encode());
-        }
-        tables.send(0, game::AUDIO, Message::PipBoy(shared.pipboy).encode());
+        tables.send(0, game::AUDIO, Message::Heard(shared.heard.iter().copied().collect()).encode());
         sent.last_heard = Some(shared.heard.clone());
+    }
+    if sent.last_pipboy != Some(shared.pipboy) || local - sent.pipboy >= HEARD_EVERY {
+        sent.pipboy = local;
+        tables.send(0, game::AUDIO, Message::PipBoy(shared.pipboy).encode());
         sent.last_pipboy = Some(shared.pipboy);
     }
     for (from, _, blob) in tables.take_actions(game::AUDIO) {
@@ -276,10 +295,10 @@ fn exchange(time: Res<Time<Real>>, mut tables: Option<ResMut<Tables>>, mut share
             continue;
         };
         match m {
-            Message::Clock { seconds, seed } if !shared.host => {
+            Message::Clock { seconds, seed } if !shared.host && from == 0 => {
                 // A message that came late makes the offset smaller: the largest one heard
                 // is the truest. One far smaller several times over is a new host clock.
-                let offset = seconds - local;
+                let mut offset = seconds - local;
                 let take = match shared.offset {
                     None => true,
                     Some(o) if offset > o + CLOCK_SLACK => true,
@@ -287,13 +306,29 @@ fn exchange(time: Res<Time<Real>>, mut tables: Option<ResMut<Tables>>, mut share
                         sent.lower += 1;
                         sent.lower >= 3
                     }
-                    _ => {
+                    Some(o) => {
                         sent.lower = 0;
-                        false
+                        // A guest whose clock runs fast sees the offset shrink slowly: the
+                        // largest of each window is taken when it is lower by more than the slack.
+                        if sent.window_max.is_none() {
+                            sent.window_at = local;
+                        }
+                        let w = sent.window_max.map_or(offset, |m| m.max(offset));
+                        sent.window_max = Some(w);
+                        if local - sent.window_at >= WINDOW {
+                            sent.window_max = None;
+                            w < o - CLOCK_SLACK && {
+                                offset = w;
+                                true
+                            }
+                        } else {
+                            false
+                        }
                     }
                 };
                 if take {
                     sent.lower = 0;
+                    sent.window_max = None;
                     if shared.offset.is_none_or(|o| (o - offset).abs() > RESYNC) {
                         shared.epoch += 1;
                     }
@@ -302,7 +337,7 @@ fn exchange(time: Res<Time<Real>>, mut tables: Option<ResMut<Tables>>, mut share
                 }
                 shared.seed = Some(seed);
             }
-            Message::Line { station, line } if !shared.host => {
+            Message::Line { station, line } if !shared.host && from == 0 => {
                 if shared.lines.get(&station) != Some(&line) {
                     debug!("co-op radio: {station:08X} from the host: {:08X} part {} from {:.1}", line.info, line.part, line.started);
                 }
@@ -361,6 +396,26 @@ mod tests {
         long.push(0);
         assert!(!guest_may_send(&long), "trailing bytes");
         assert!(!guest_may_send(&[]));
+    }
+
+    #[test]
+    fn a_clock_that_is_not_a_number_is_refused() {
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(Message::decode(&Message::Clock { seconds: bad, seed: 1 }.encode()), None);
+            let line = Message::Line { station: 1, line: HostLine { topic: 1, info: 2, part: 0, started: bad } };
+            assert_eq!(Message::decode(&line.encode()), None);
+        }
+        // A list that says more stations than the blob holds.
+        assert_eq!(Message::decode(&[2, 0xFF, 0xFF, 1, 0, 0, 0]), None);
+        assert!(!guest_may_send(&[2, 0xFF, 0xFF, 1, 0, 0, 0]));
+    }
+
+    #[test]
+    fn a_wobble_in_a_lines_start_is_the_same_line() {
+        let a = HostLine { topic: 1, info: 2, part: 0, started: 100.0 };
+        assert!(a.same_as(&HostLine { started: 100.0 + 1e-9, ..a }));
+        assert!(!a.same_as(&HostLine { started: 100.5, ..a }), "a real move");
+        assert!(!a.same_as(&HostLine { part: 1, ..a }), "another part");
     }
 
     #[test]

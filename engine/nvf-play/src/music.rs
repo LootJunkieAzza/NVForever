@@ -243,7 +243,7 @@ impl Decodable for LayeredMusic {
         // A file whose length is not known starts at its start [design].
         let length = stems.first().and_then(|(_, s)| s.as_ref()).and_then(Source::total_duration);
         let shared = match (self.shared, length) {
-            (Some((t, made)), Some(l)) if l.as_secs_f64() > 0.0 => Some(Duration::from_secs_f64((t + made.elapsed().as_secs_f64()).rem_euclid(l.as_secs_f64()))),
+            (Some((t, made)), Some(l)) if l.as_secs_f64() > 0.0 => Duration::try_from_secs_f64((t + made.elapsed().as_secs_f64()).rem_euclid(l.as_secs_f64())).ok(),
             (Some(_), None) => {
                 warn!("music: a file of unknown length starts at its start, not at the co-op clock");
                 None
@@ -481,7 +481,7 @@ struct Track {
     /// Started at the co-op clock's point, at this clock epoch (`crate::coop_audio`).
     synced: Option<u32>,
     /// The co-op clock's reading it was started at, until its files are in.
-    shared_clock: Option<f64>,
+    shared_clock: Option<(f64, std::time::Instant)>,
 }
 
 #[derive(Component)]
@@ -526,6 +526,9 @@ pub struct Music {
     /// The co-op clock (and its epoch) the next track [`Music::start`]s at
     /// (`crate::coop_audio`).
     next_shared: Option<(f64, u32)>,
+    /// The co-op seed the marker's set was last picked with (a marker already stood in when
+    /// the session's seed arrived picks again).
+    seed_seen: Option<u64>,
     /// The music a script asked for.
     script: Option<Track>,
     /// The marker the player is in, the faction's standing towards the player there and
@@ -573,6 +576,7 @@ impl Default for Music {
             current: None,
             leaving: Vec::new(),
             next_shared: None,
+            seed_seen: None,
             script: None,
             marker: None,
             battle: Battle::default(),
@@ -824,7 +828,7 @@ impl Music {
             layer_names: w.layers,
             place: slot == Slot::Place && !matches!(w.key, Key::Battle(_)),
             synced: shared.map(|(_, e)| e),
-            shared_clock: shared.map(|(t, _)| t),
+            shared_clock: shared.map(|(t, _)| (t, std::time::Instant::now())),
         };
         let layers: Vec<&str> = (0..3).filter(|&k| w.on[k] && w.files[k].is_some()).map(|k| w.layers[k]).collect();
         t.layer_names = w.layers;
@@ -870,7 +874,7 @@ impl Music {
             stems.push((k, bytes));
         }
         t.entity = format.map(|(channels, rate)| {
-            let music = assets.add(LayeredMusic { stems, levels: t.levels.clone(), channels, rate, looping, start: 0.0, shared: t.shared_clock.map(|c| (c, std::time::Instant::now())) });
+            let music = assets.add(LayeredMusic { stems, levels: t.levels.clone(), channels, rate, looping, start: 0.0, shared: t.shared_clock });
             commands.spawn((AudioPlayer::<LayeredMusic>(music), PlaybackSettings::DESPAWN, MusicSound, SoundCategory::Music)).id()
         });
         match t.entity {
@@ -1063,7 +1067,10 @@ fn play(
     let controller = at.and_then(|(m, _)| places.forms.controllers.get(&m.controller?));
     // A faction not yet measured counts as neutral.
     let relation = controller.and_then(|c| c.faction.map(|f| cues.relations.get(&f).copied().unwrap_or(0)));
-    if music.marker.map(|m| (m.0, m.1)) != at.map(|(m, _)| (m.ref_id, relation)) {
+    let seed_now = shared.as_deref().and_then(|s| s.seed.filter(|_| s.on));
+    let repick = seed_now.is_some() && music.seed_seen != seed_now && at.is_some();
+    if repick || music.marker.map(|m| (m.0, m.1)) != at.map(|(m, _)| (m.ref_id, relation)) {
+        music.seed_seen = seed_now.or(music.seed_seen);
         let same_marker = music.marker.map(|m| m.0) == at.map(|(m, _)| m.ref_id);
         music.marker = at.map(|(m, _)| {
             let sets = controller.map_or(&[][..], |c| c.sets_for(relation));
