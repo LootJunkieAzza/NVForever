@@ -1283,7 +1283,8 @@ pub fn strip_containers_of(data: &GameData) -> BTreeSet<FormId> {
 /// into a container (`player.RemoveAllTypedItems <container> .. <type> <exception list>`),
 /// as the Strip casinos' guards do. `parts` are its calls in source order: calls of one type
 /// are alternatives (the guard's `if Sneak >= 50` list first, the other list last), calls of
-/// different types all apply [observed: FalloutNV.esm INFO 0x0012793B; the Fort's gate].
+/// different types all apply [hypothesis: read from the load order's scripts by `weapon_checks_of`, not checked(
+/// in play; docs/spec-notes/coop-weapon-check.md)].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WeaponCheck {
     pub container: FormId,
@@ -1408,9 +1409,9 @@ mod tests {
     fn a_weapon_check_hands_over_the_list_its_sneak_picks_per_type() {
         use super::WeaponCheck;
         use fnv_sim::FormId;
-        let c = FormId(0x0012_795C);
-        let (a, b) = (Some(FormId(0x0012_9876)), Some(FormId(0x000F_0F05)));
-        // The guard: two alternatives of one type.
+        let c = FormId(1);
+        let (a, b) = (Some(FormId(2)), Some(FormId(3)));
+        // Made-up forms (the test needs no data): two alternatives of one type.
         let gate = WeaponCheck { container: c, parts: vec![(40, a), (40, b)] };
         assert_eq!(gate.plan(true), vec![(40, a)]);
         assert_eq!(gate.plan(false), vec![(40, b)]);
