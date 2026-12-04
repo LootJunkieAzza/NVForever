@@ -169,7 +169,7 @@ impl GameRule for Social {
             Msg::DuelOver { winner, .. } => winner == from || winner == to || winner == u8::MAX, // 255: nobody
             Msg::Thrown { velocity, .. } => velocity.iter().all(|v| v.abs() <= THROW_MAX),
             // A Caravan deck: card forms this load order has, at most what a deck holds.
-            Msg::CaravanDeck { cards, .. } => cards.len() <= nvf_play::coop_social::wire::DECK_PAGE && cards.iter().all(|&c| item_ok(c)),
+            Msg::CaravanDeck { cards, .. } => cards.len() <= nvf_play::coop_social::wire::DECK_PAGE && cards.iter().all(|&c| ctx.forms.is_none_or(|f| f.caravan_card(c))),
             // A move's side is one of the two, its track and cards within the board's.
             Msg::CaravanMove { mv, .. } => nvf_play::coop_social::wire::CaravanMove::in_bounds(&mv),
             // A stake offer is no more than the caps the sender says it holds, and only the
@@ -416,6 +416,9 @@ mod tests {
         fn item(&self, form: u32) -> bool {
             (0x100..0x200).contains(&form) || form == 0xF
         }
+        fn caravan_card(&self, form: u32) -> bool {
+            (0x300..0x400).contains(&form)
+        }
         fn actor(&self, reference: u32) -> bool {
             matches!(reference, 0x0010_C1DB | 0x0010_C1DC)
         }
@@ -524,6 +527,21 @@ mod tests {
     }
 
     #[test]
+    fn a_caravan_deck_is_checked_as_caravan_cards_not_as_inventory_items() {
+        let open = Open::default();
+        open.set_extra(true);
+        let acts = host_rules(open.clone());
+        let now = Instant::now();
+        let nonce = 1 << 12 | 6;
+        open.invited(nonce, 1, 2);
+        let deck = |cards: Vec<u32>| Msg::CaravanDeck { nonce, page: 0, pages: 1, cards }.encode();
+        // 0x300..0x400 are cards in the test's load order, and are not items.
+        assert_eq!(check_forms(&acts, 1, game::SOCIAL, 2, deck(vec![0x300, 0x301, 0x3FF]), now), Verdict::Accept, "cards the load order has");
+        assert_eq!(check_forms(&acts, 1, game::SOCIAL, 2, deck(vec![0x300, 0x100]), now + Duration::from_secs(5)), Verdict::Drop(Reason::Bounds), "an item is no card");
+        assert_eq!(check_forms(&acts, 1, game::SOCIAL, 2, deck(vec![0x300, 0x9999]), now + Duration::from_secs(10)), Verdict::Drop(Reason::Bounds), "a form it does not have");
+    }
+
+    #[test]
     fn a_caravan_move_may_go_deep_and_only_the_inviter_announces_the_stake() {
         use nvf_play::coop_social::wire::CaravanMove;
         let open = Open::default();
@@ -555,7 +573,7 @@ mod tests {
         let invite = |kind| Msg::Invite { kind, nonce }.encode();
         let off = Verdict::Drop(Reason::Rule("social: the extra co-op games are off"));
         assert_eq!(check(&acts, 1, game::SOCIAL, 2, invite(Kind::Caravan), now), off, "off by default");
-        assert_eq!(check(&acts, 1, game::SOCIAL, 2, invite(Kind::Duel), now + Duration::from_secs(2)), Verdict::Accept, "duels are the original's");
+        assert_eq!(check(&acts, 1, game::SOCIAL, 2, invite(Kind::Duel), now + Duration::from_secs(2)), Verdict::Accept, "duels are not gated: they are NVForever's own");
         assert_eq!(check(&acts, 1, game::SOCIAL, 2, invite(Kind::Trade), now + Duration::from_secs(4)), Verdict::Accept, "trades too");
         open.invited(nonce, 1, 2);
         let mv = Msg::CaravanMove { nonce, mv: CaravanMove::Play { card: 3, side: 1, track: 2, on: None } }.encode();
