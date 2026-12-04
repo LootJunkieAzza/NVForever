@@ -302,9 +302,8 @@ type SeatBodies = (Entity, &'static ActorRig, Option<&'static crate::furniture::
 /// The chairs stand 35 from the table's middle for the wrestlers' arms to meet, where the
 /// game stands them 57 to 60 from such a table [observed, `armwrestle_table::SEAT_OFFSET`];
 /// that close the chair's own sitting and getting-up clips, made for a table that far, put
-/// the forearms through the top (hands on the lap under it) [observed: the night pass's run
-/// of 2026-11-11 23:54, the player's Pip-Boy through the top waiting on the card and getting
-/// up]. Getting up, the hands stay on the top while the arms reach it and let go as the
+/// the forearms through the top (hands on the lap under it) [observed: in a run, the player's
+/// Pip-Boy through the top waiting on the card and getting up]. Getting up, the hands stay on the top while the arms reach it and let go as the
 /// body rises away.
 #[allow(clippy::too_many_arguments)]
 pub fn rest(

@@ -24,8 +24,8 @@
 //!   about 55 degrees down, the pinned hands on the table's near half between the heads. A
 //!   pin away from it: [`AWAY_REACH`] out and [`AWAY_RISE`] up, nearly straight down, since
 //!   the winner's head follows the pin and sits just short of it and over it (run21: 7 short,
-//!   8 up, 11 aside) [design: playtest, 2026-11-11 and 2026-11-12; test
-//!   frames, P1's win pinned north behind P1's head from the match view; run20, from over the
+//!   8 up, 11 aside) [design: test
+//!   frames, P1's win pinned north behind P1's head from the match view; from over the
 //!   far side the view turned upside down]. It holds there through the result.
 //! - **Walls.** Pulled in towards the hands in front of anything between the two
 //!   ([`WALL_MARGIN`]), as the third-person camera is (`nvf_play::control::place_camera`).
@@ -47,7 +47,7 @@
 //!   just behind the hands in it, rules the spot out; the bout and the win then try the
 //!   spot turned further ([`BOUT_TURNS`]), raised ([`BOUT_LIFTS`]) and pulled in
 //!   ([`BOUT_SCALES`]), so a spectator is either whole in the frame or out of it [observed:
-//!   two-player test run, play-48s: the head and shoulder cut by the right edge].
+//!   a two-player run: the head and shoulder cut by the right edge].
 //!   Getting up, both standing wrestlers must be whole in it, the aim on their middle
 //!   ([`up_aim`]).
 //! - **In and out.** It eases in from where the camera was over [`EASE_IN`]. As getting up
@@ -181,7 +181,7 @@ pub const RECHECK: f32 = 0.25;
 /// chair crossed the line and swung the view 75 degrees].
 pub const SETTLE: f32 = 0.75;
 /// The bout's and the win's spots tried, in order: the side-on spot turned up to this far
-/// round the hands (degrees) ... [design: two-player test run, play-48s:
+/// round the hands (degrees) ... [design: a two-player run:
 /// turned 25 degrees clear of the spectator's line, its head and shoulder were cut by the
 /// frame's right edge].
 pub const BOUT_TURNS: [f32; 7] = [0.0, 25.0, -25.0, 40.0, -40.0, 55.0, -55.0];
@@ -193,7 +193,7 @@ pub const BOUT_LIFTS: [f32; 3] = [1.0, 1.35, 1.7];
 pub const BOUT_SCALES: [f32; 3] = [1.0, 0.8, 0.65];
 /// Getting up: the aim on the two standing wrestlers ([`up_aim`]), not the table, and the
 /// spot's height scaled by these until both are in the frame whole (lower first, in case
-/// the ceiling pulls it in) [design: two-player test run, P2 play-38.5s, aimed at
+/// the ceiling pulls it in) [design: a two-player run, aimed at
 /// the table both heads were cut by the bottom edge as they stepped off].
 pub const UP_LIFTS: [f32; 4] = [1.0, 0.8, 1.25, 1.5];
 /// A body's half width seen in the frame, game units (the shoulders) [design].
@@ -279,8 +279,8 @@ pub fn faults(cam:[f32; 3], heading: f32, pitch: f32, lens: Lens, clasp: [f32; 3
         // The upper body, hips to crown, and its width either side and before and behind
         // (level, as the camera faces): a body just behind the camera may have a shoulder
         // in front of it. Any edge counts, the bottom too: a spectator's head and shoulder
-        // up from the bottom corner is as cut as from the side (b-win-view12 watch-close
-        // play-36s).
+        // up from the bottom corner is as cut as from the side (a watch-close frame
+        // of the win view).
         let (sh, ch) = heading.sin_cos();
         let (fl, rl) = ([sh * SHOULDERS, ch * SHOULDERS], [ch * SHOULDERS, -sh * SHOULDERS]);
         let offsets = [[0.0, 0.0], rl, [-rl[0], -rl[1]], [rl[0] / 2.0, rl[1] / 2.0], [-rl[0] / 2.0, -rl[1] / 2.0], fl, [-fl[0], -fl[1]]];
@@ -1008,7 +1008,7 @@ mod tests {
         };
         let close = with(350.0, 250.0);
         // The spot that run took (turned 25 degrees, line clear) cut its head and shoulder by
-        // the right edge (play-48s).
+        // the right edge.
         let p = Pick { right: true, turn: 25f32.to_radians(), scale: 1.0, lift: 1.0 };
         let (at, heading, pitch) = placed(Framing::Bout, p, clasp, [1.0, 0.0], |_| false);
         assert!((at[0] - 297.0).abs() < 1.0 && (at[1] - 243.0).abs() < 1.0, "{at:?}");

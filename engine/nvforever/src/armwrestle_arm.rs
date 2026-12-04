@@ -87,7 +87,7 @@ const ELBOW_SIDE: f32 = 0.75;
 /// the hand's lowest bone about 2 over the top, the skin on it; with the handshake grip
 /// the lowest bone is about 3.5 under its palm's middle at the pin (6.5 left it 5.8 over
 /// the top, run 2026-11-11 19:1x); before it, 2.2 put the loser's finger bones 1.7 under
-/// the top (playtest: the arm "clipped through the table")].
+/// the top, which showed the arm through the table].
 const HAND_CLEAR: f32 = 3.0;
 /// How far from the table's middle, across the line between the chairs, the knuckle bones
 /// may go at the pin, game units [design: the workbench top runs 20.9 either side (19 x the
@@ -108,7 +108,7 @@ const OPEN: Vec3 = Vec3::Z;
 /// How far the plant (elbows and clasp) sits off the line between the chairs, towards
 /// the open side, game units [design: planted on the line, a pin towards the wall lay at
 /// the top's edge, 19.6 out, and from the south the hands showed against the wall at face
-/// height, not on the table (playtest, play-59s and 62s); 5 left the
+/// height, not on the table; 5 left the
 /// clasp's top on the far edge's line from there].
 const PLANT_OFF: f32 = 9.0;
 /// Going down, the clasped hands lie over along the table, each tilting this much more
@@ -590,7 +590,7 @@ const HEAD_UP: f32 = 0.5;
 /// degrees) [design: arm wrestlers set the right shoulder in behind the arm and keep the
 /// head back over their own side; bending in alone to bring the shoulder over the elbow
 /// (about 40 degrees) put each face level with the clasp, the heads touching the hands
-/// (two-player test run, play-30s)].
+/// (a two-player run)].
 const TWIST: f32 = 0.6;
 /// The share of the twist the head turns back round, to look across the table [design].
 const HEAD_ROUND: f32 = 0.85;
@@ -756,8 +756,8 @@ fn lean_in(root: Entity, rig: &ActorRig, spot: Vec3, toward: Vec3, follow: f32, 
     let above = parents.get(neck).map_err(|_| "the neck hangs from nothing")?.parent();
     let gn = world_of(above, root, parents, transforms, globals).ok_or("the neck is not under the body")?;
     let rn = rot(&gn);
-    // The follow's roll is not taken back: the head goes over with the shoulders (playtest
-    // 2026-11-12).
+    // The follow's roll is not taken back: the head goes over with the shoulders [design:
+    // taking it back left the head upright while the shoulders went over].
     let back = Quat::from_axis_angle(axis, -bend * HEAD_UP) * twist.inverse().slerp(Quat::IDENTITY, 1.0 - HEAD_ROUND);
     if let Ok(mut t) = transforms.get_mut(neck) {
         t.rotation = (rn.inverse() * back * rn * t.rotation).normalize();

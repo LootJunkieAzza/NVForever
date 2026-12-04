@@ -108,7 +108,7 @@ pub const TIP_SPEED: f32 = 70.0;
 pub const TIP_RISE: f32 = 0.0;
 /// The winner's dance, by its emote key (`crate::emotes::CATALOG`): the tap dance
 /// [design: a tap dance or something silly, not the
-/// cheer; observed: FalloutNV.esm IDLE 0x0012CF9D `SpecialIdleNVTapDance`,
+/// cheer; observed: FalloutNV.esm IDLE `SpecialIdleNVTapDance`,
 /// `SpecialIdle_NVTapDance.kf`, danced in place]. Played as the emote, so the others
 /// see it on this player's puppet through the emotes' co-op channel.
 pub const WIN_DANCE: &str = "tap-dance";
@@ -574,11 +574,11 @@ mod tests {
     use super::*;
 
     /// The Prospector Saloon's bar end as `fnvtool phys cell` measured it, 2026-11-13
-    /// [observed]: the side wall `NVGSWallONLY` 0x00107D89, its face at x -19.8 from its
+    /// [observed]: the side wall `NVGSWallONLY`, its face at x -19.8 from its
     /// end at y -656 northwards (rays east at the waist and at 3564 hit it from y -650 to
     /// -470, none at y -660 and south); the counter's outline at the waist (3500) from the
-    /// wall round its curve to its long run; its top at 3528.1; the stools 0x00106195 at
-    /// (-134, -578) and 0x00107D6C at about (-277, -428), both under 50 high.
+    /// wall round its curve to its long run; its top at 3528.1; the two bar stools at
+    /// (-134, -578) and about (-277, -428), both under 50 high.
     const SIDE_WALL_X: f32 = -19.8;
     const SIDE_WALL_END_Y: f32 = -656.0;
     const COUNTER_OUTLINE: [[f32; 2]; 16] = [
@@ -634,7 +634,7 @@ mod tests {
         best
     }
 
-    /// The bar room's hanging light BasementLightKeyNeutral 0x00106C17 [observed: FalloutNV.esm,
+    /// The bar room's hanging light BasementLightKeyNeutral [observed: FalloutNV.esm,
     /// 2026-11-13].
     const LAMP: [f32; 3] = [-96.0, -530.0, 3614.0];
 
