@@ -82,11 +82,11 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// the players' actions for each other on the reliable stream (item kind
 /// [`crate::action::ACTION`], the social layer's duels and trades), which a 140 host refuses.
 /// 142: a player's state carries its flashlight's look ([`PlayerState::light`], while
-/// [`flag::LIGHT`] is set). 149: a casino's weapon check on the host reaches every guest in the
+/// [`flag::LIGHT`] is set). 154: a casino's weapon check on the host reaches every guest in the
 /// host's place (the reliable effect [`crate::repl::Effect::Checkpoint`] is sent to guests that
-/// did not receive it before), which a 142 guest ignores and stays armed; 143-148 are other
+/// did not receive it before), which a 142 guest ignores and stays armed; 143-153 are other
 /// co-op changes (#5348 143, #5393 144, #5296 145, #5346 146, #5347 147, #5356 148).
-pub const VERSION: u8 = 149;
+pub const VERSION: u8 = 154;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
 /// A peer that sends nothing for this long is lost (shown frozen, still in its slot).
