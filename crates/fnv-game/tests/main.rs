@@ -218,4 +218,4 @@ mod coop_story_gate;
 mod coop_uniques;
 mod story_guards;
 
-mod quickthrow_cast_order;
+mod quest_self_cast_order;

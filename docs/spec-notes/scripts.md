@@ -1131,11 +1131,13 @@ archetypes are Layer 6. In the intro walk-through the concussion spell (PlayerCo
 CastImmediateOnSelf) now starts its Concussion effect; its second effect's condition
 (PerceptionCondition ≤ 0) fails, so it does not start.
 
-[design, #5470] When the Quickthrow quest self-casts its own animation effect
-on the player from its GameMode event, apply the effect when the event
-wrapper returns. Its start block can then read the POV the quest wrote for
-the current throw. Direct MenuMode blocks and other self-casts apply inside
-the call. Original-game Quickthrow timing remains unmeasured.
+[hypothesis, #5470] When a quest's GameMode block calls
+`CastImmediateOnSelf` directly on the player, apply the cast after that
+block returns. A `ScriptEffectStart` can then read POV and quest state written
+later in the same block. Other callers, including MenuMode, apply the cast
+during the call. A planned original-game timing probe will read a marker from
+the effect start, after the cast inside the same block, and from the next
+block to distinguish the possible timings.
 
 **Objects.** PlaceAtMe creates references with fnv-sim's `World::place` at the caller's
 cell and position with its angles [documented: catalogue notes; the distance and

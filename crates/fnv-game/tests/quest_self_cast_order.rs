@@ -1,4 +1,3 @@
-
 use crate::common::*;
 use fnv_esm::{LoadOrder, Plugin, Schema, raw::Subrecord};
 use fnv_game::game::{Game, GameConfig, InstKey, RunCtx, event};
@@ -18,6 +17,7 @@ const EFFECT_POV: u32 = 0x807;
 const ORDINARY_SPELL: u32 = 0x808;
 const POISON: u32 = 0x809;
 const CHEM: u32 = 0x80A;
+const NEXT_BLOCK_POV: u32 = 0x80B;
 
 struct ScriptEnv;
 
@@ -25,9 +25,10 @@ impl Env for ScriptEnv {
     fn form(&self, name: &str) -> Option<FormInfo> {
         let (form, sig) = match name.to_ascii_lowercase().as_str() {
             "playerref" => (FormId::PLAYER_REF.0, *b"ACHR"),
-            "xlrqtactoreffect" => (SPELL, *b"SPEL"),
+            "fixtureselfspell" => (SPELL, *b"SPEL"),
             "questpov" => (QUEST_POV, *b"GLOB"),
             "effectpov" => (EFFECT_POV, *b"GLOB"),
+            "nextblockpov" => (NEXT_BLOCK_POV, *b"GLOB"),
             "testspell" => (ORDINARY_SPELL, *b"SPEL"),
             "testpoison" => (POISON, *b"SPEL"),
             "testchem" => (CHEM, *b"ALCH"),
@@ -37,7 +38,7 @@ impl Env for ScriptEnv {
     }
 
     fn info(&self, form: u32) -> Option<FormInfo> {
-        ["PlayerRef", "xlrQTActorEffect", "QuestPov", "EffectPov", "TestSpell", "TestPoison", "TestChem"].iter().filter_map(|name| self.form(name)).find(|info| info.form == form)
+        ["PlayerRef", "FixtureSelfSpell", "QuestPov", "EffectPov", "NextBlockPov", "TestSpell", "TestPoison", "TestChem"].iter().filter_map(|name| self.form(name)).find(|info| info.form == form)
     }
 
     fn editor_id(&self, _: u32) -> Option<String> { None }
@@ -63,7 +64,7 @@ fn scpt(table: &FunctionTable, id: u32, kind: u16, name: &str, source: &str) -> 
 fn plugin(table: &FunctionTable, item: &str) -> Vec<u8> {
     let cast = format!("PlayerRef.CastImmediateOnSelf {item}\nset QuestPov to IsPC1stPerson");
     let quest_script = scpt(table, QUEST_SCRIPT.0, 1, "QScript",
-        &format!("scn QScript\nBegin GameMode\n{cast}\nEnd\nBegin MenuMode 1013\n{cast}\nEnd"));
+        &format!("scn QScript\nBegin GameMode\n{cast}\nEnd\nBegin GameMode\nset NextBlockPov to EffectPov\nEnd\nBegin MenuMode 1013\n{cast}\nEnd"));
     let effect_script = scpt(table, EFFECT_SCRIPT, 0x100, "EffectScript",
         "scn EffectScript\nBegin ScriptEffectStart\nset EffectPov to QuestPov\nEnd");
     let mut magic_data = vec![0; 72];
@@ -81,32 +82,31 @@ fn plugin(table: &FunctionTable, item: &str) -> Vec<u8> {
     };
     [
         tes4(),
-        top(b"QUST", &named(b"QUST", QUEST.0, "xlrQTq", &[sub(b"SCRI", u32s(&[QUEST_SCRIPT.0]))])),
+        top(b"QUST", &named(b"QUST", QUEST.0, "FixturePovQuest", &[sub(b"SCRI", u32s(&[QUEST_SCRIPT.0]))])),
         top(b"SCPT", &[quest_script, effect_script].concat()),
         top(b"MGEF", &named(b"MGEF", MAGIC_EFFECT, "AnimationEffect", &[sub(b"DATA", magic_data)])),
         top(b"SPEL", &[
-            spell(SPELL, "xlrQTActorEffect", 0),
+            spell(SPELL, "FixtureSelfSpell", 0),
             spell(ORDINARY_SPELL, "TestSpell", 0),
             spell(POISON, "TestPoison", 5),
         ].concat()),
         top(b"ALCH", &named(b"ALCH", CHEM, "TestChem", &effects())),
-        top(b"GLOB", &[global(QUEST_POV, "QuestPov"), global(EFFECT_POV, "EffectPov")].concat()),
+        top(b"GLOB", &[global(QUEST_POV, "QuestPov"), global(EFFECT_POV, "EffectPov"), global(NEXT_BLOCK_POV, "NextBlockPov")].concat()),
     ].concat()
 }
 
 #[test]
-fn first_quickthrow_captures_current_pov_and_unrelated_casts_stay_synchronous() {
-    check_cast("Quickthrow.esp", "xlrQTActorEffect", true, false, 1.0);
-    check_cast("Quickthrow.esp", "xlrQTActorEffect", false, false, 0.0);
-    check_cast("Other.esp", "xlrQTActorEffect", true, false, 0.0);
+fn player_self_cast_effect_observes_quest_state_before_the_next_game_mode_block() {
+    check_cast("FixtureQuests.esp", "FixtureSelfSpell", true, false, 1.0);
+    check_cast("FixtureQuests.esp", "FixtureSelfSpell", false, false, 0.0);
     for item in ["TestSpell", "TestPoison", "TestChem"] {
-        check_cast("Quickthrow.esp", item, true, false, 0.0);
+        check_cast("MoreFixtureQuests.esp", item, true, false, 1.0);
     }
 }
 
 #[test]
-fn direct_menu_mode_does_not_strand_quickthrow_cast() {
-    check_cast("Quickthrow.esp", "xlrQTActorEffect", true, true, 0.0);
+fn menu_mode_player_self_cast_remains_synchronous() {
+    check_cast("FixtureQuests.esp", "FixtureSelfSpell", true, true, 0.0);
 }
 
 fn check_cast(name: &str, item: &str, first_person: bool, side_menu: bool, expected: f64) {
@@ -122,7 +122,7 @@ fn check_cast(name: &str, item: &str, first_person: bool, side_menu: bool, expec
     let data = GameData::build(&order, &schema, FunctionTable::load(&functions).unwrap(), &catalogue, &refs);
     let mut game = Game::new(&data, World::new(&forms, &refs, SimConfig::default()), GameConfig { strict: true, ..Default::default() });
     game.set_first_person(first_person);
-    game.run_query("Begin Function {}\nset QuestPov to 1 - IsPC1stPerson\nEnd", Default::default()).unwrap();
+    game.run_query("Begin Function {}\nset QuestPov to 1 - IsPC1stPerson\nset NextBlockPov to -1\nEnd", Default::default()).unwrap();
     if side_menu {
         game.quest(QUEST).running = true;
         game.page_tick(fnv_game::game::menus::START);
@@ -131,5 +131,9 @@ fn check_cast(name: &str, item: &str, first_person: bool, side_menu: bool, expec
             RunCtx { quest: Some(QUEST), ..Default::default() }));
     }
     assert_eq!(game.run_query("Begin Function {}\nSetFunctionValue EffectPov\nEnd", Default::default()).unwrap(), XVal::Num(expected), "{name} first-person={first_person}");
+    if !side_menu {
+        assert_eq!(game.run_query("Begin Function {}\nSetFunctionValue NextBlockPov\nEnd", Default::default()).unwrap(),
+            XVal::Num(expected), "the next GameMode block must see the completed effect");
+    }
     assert_eq!(game.effects.len(), 1, "{name} {item} side-menu={side_menu}");
 }
