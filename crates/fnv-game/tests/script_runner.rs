@@ -26,6 +26,11 @@ struct Fixture {
 }
 
 fn fixture() -> Fixture {
+    fixture_named("SR.esm")
+}
+
+/// [`fixture`] with the plugin under another file name (radical!'s, #5922).
+fn fixture_named(plugin: &str) -> Fixture {
     let globs = [
         glob(0x800, "SROrder"),
         glob(0x801, "SRLoads"),
@@ -36,6 +41,7 @@ fn fixture() -> Fixture {
         glob(0x806, "SRRefRead"),
         glob(0x807, "SRTplRead"),
         glob(0x808, "SRQuestRead"),
+        glob(0x809, "SRRadical"),
     ]
     .concat();
     let scpt = |fid, edid: &str, vars: &[(u32, &str, u8)]| {
@@ -43,7 +49,38 @@ fn fixture() -> Fixture {
         fields.extend(unit(0, &script(&[(0, None, vec![])]), vars, &[]));
         record(b"SCPT", 0, fid, &fields)
     };
+    // radical!'s root function, found by its editor ID.
+    let radical_src = "scn RadicalInit
+Begin Function { }
+set SRRadical to SRRadical + 1
+End
+";
+    struct Env;
+    impl fnv_script::compile::Env for Env {
+        fn form(&self, e: &str) -> Option<fnv_script::compile::FormInfo> {
+            e.eq_ignore_ascii_case("SRRadical").then_some(fnv_script::compile::FormInfo { form: 0x809, sig: *b"GLOB" })
+        }
+        fn info(&self, _: u32) -> Option<fnv_script::compile::FormInfo> {
+            None
+        }
+        fn editor_id(&self, _: u32) -> Option<String> {
+            None
+        }
+        fn local_form(&self, _: u32) -> Option<u32> {
+            None
+        }
+        fn script_vars(&self, _: u32) -> Option<Vec<fnv_script::VarDecl>> {
+            None
+        }
+    }
+    let functions = FunctionTable::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/script/functions.json")).unwrap();
+    let c = fnv_script::compile::compile(radical_src, &functions, &Env, None);
+    assert!(c.errors().next().is_none(), "{:?}", c.diags);
+    let mut radical = vec![sub(b"EDID", z("RadicalInit"))];
+    radical.extend(unit(0, &c.bytes, &[], &[0x809]));
+    radical.push(sub(b"SCTX", radical_src.as_bytes().to_vec()));
     let scripts = [
+        record(b"SCPT", 0, 0x813, &radical),
         scpt(0x810, "SRDirectActorScript", &[(1, "ActorFlag", 1)]),
         scpt(0x811, "SRTplActorScript", &[(1, "TplFlag", 1)]),
         scpt(0x812, "SRQuestScript", &[(1, "QuestFlag", 1)]),
@@ -87,7 +124,7 @@ fn fixture() -> Fixture {
         top(b"CELL", &cell),
     ]
     .concat();
-    let plugins = vec![Plugin::parse(&bytes, "SR.esm".into()).unwrap()];
+    let plugins = vec![Plugin::parse(&bytes, plugin.into()).unwrap()];
     let lo = LoadOrder::new(&plugins).unwrap();
     let schema = Schema::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../schemas/fnv")).unwrap();
     let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/script/functions.json");
@@ -518,4 +555,32 @@ fn udf_files_compile_without_running_and_name_what_is_unknown() {
     assert_eq!(row("sub\\unknown.txt").result, Ok(vec!["UdfScanNoSuchFn".to_string(), "UdfScanOtherMissing".to_string()]));
 
     std::fs::remove_dir_all(&base).ok();
+}
+
+/// radical! (#5922): with `Radical.esp` in the load order the plugin "Radical" is reported
+/// (its RadicalInit returns under version 20) and RadicalInit runs after a new game and
+/// each load, not at the restart; without the plugin, neither.
+#[test]
+fn radical_reports_its_plugin_and_runs_radical_init_after_a_new_game_and_each_load() {
+    let _guard = files();
+    let f = fixture_named("Radical.esp");
+    let mut g = game(&f);
+    assert!(value(&mut g, "GetPluginVersion \"Radical\"") >= 20.0);
+    assert_eq!(value(&mut g, "IsPluginInstalled \"radical\""), 1.0);
+    let row = "Radical.esp start: RadicalInit";
+    let runs = g.run_script_runner(Moment::Restart);
+    assert!(runs.iter().all(|r| r.path != row), "{runs:?}");
+    assert_eq!(value(&mut g, "SRRadical"), 0.0);
+    let runs = g.run_script_runner(Moment::NewGame);
+    assert_eq!(runs.first().map(|r| (r.path.as_str(), r.result.clone())), Some((row, Ok(()))), "first, before the folder's files");
+    assert_eq!(value(&mut g, "SRRadical"), 1.0);
+    g.run_script_runner(Moment::Load);
+    assert_eq!(value(&mut g, "SRRadical"), 2.0);
+
+    let f = fixture();
+    let mut g = game(&f);
+    assert_eq!(value(&mut g, "GetPluginVersion \"Radical\""), -1.0);
+    assert_eq!(value(&mut g, "IsPluginInstalled \"Radical\""), 0.0);
+    assert!(g.run_script_runner(Moment::NewGame).iter().all(|r| r.path != row));
+    assert_eq!(value(&mut g, "SRRadical"), 0.0);
 }

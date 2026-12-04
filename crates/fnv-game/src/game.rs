@@ -9197,6 +9197,10 @@ impl Host for Exec<'_, '_> {
         self.game.emit(EventKind::ScriptError { unit, error: text.to_string() });
     }
 
+    fn plugin_version(&mut self, name: &str) -> Option<f64> {
+        crate::radical::plugin_version(self.game, name)
+    }
+
     fn plugin_asked(&mut self, function: &str, name: &str, answer: f64) {
         if self.game.plugin_questions.is_none() {
             return;

@@ -16,7 +16,7 @@ mod anh;
 mod itr;
 mod jip;
 mod quat;
-pub use jip::{JIP_NAMES, JIP_VERSION};
+pub use jip::{JIP_NAMES, JIP_VERSION, UNOBSERVED_VERSION};
 
 /// A script value. Numbers are kept as `f64` [observed: float variables keep
 /// 16777217, 0.1 and 3000000000.5 exactly, so they are not single precision;
@@ -231,6 +231,11 @@ pub trait Host {
     /// GetModIndex, by the function's lower-case name) and read `answer`: for a host
     /// that keeps what the load order's scripts look for.
     fn plugin_asked(&mut self, _function: &str, _name: &str, _answer: f64) {}
+    /// The version of a plugin the host stands in for that [`jip::PLUGINS`] does not
+    /// list, by its registered name; `None` when the host has none by that name.
+    fn plugin_version(&mut self, _name: &str) -> Option<f64> {
+        None
+    }
     /// A script error worth the console's attention: a call that crashes the original
     /// game answers its default value here and says so [decision: the owner, 2026-10-26,
     /// "scripts should never crash the game; log it on the console as a script error"].
@@ -3356,7 +3361,7 @@ impl Vm<'_, '_> {
             // (`jip::PLUGINS`): reported installed at the version their functions follow.
             "isplugininstalled" | "getpluginversion" => {
                 let p = text(val(self, 0)?).unwrap_or_default();
-                let found = jip::PLUGINS.iter().find(|(name, _)| name.eq_ignore_ascii_case(&p)).map(|(_, v)| *v);
+                let found = jip::PLUGINS.iter().find(|(name, _)| name.eq_ignore_ascii_case(&p)).map(|(_, v)| *v).or_else(|| self.host.plugin_version(&p));
                 let answer = match (n, found) {
                     ("isplugininstalled", f) => f64::from(u8::from(f.is_some())),
                     (_, Some(v)) => v,
