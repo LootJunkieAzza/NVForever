@@ -441,6 +441,8 @@ pub struct Radio {
     topics: HashMap<u32, u32>,
     /// The host's line each station last took (co-op guests).
     adopted: HashMap<u32, crate::coop_audio::HostLine>,
+    /// The last gain step logged for each other player's Pip-Boy (hundredths), for the log.
+    mate_gain_logged: HashMap<u8, i32>,
     playing: HashMap<u32, Playing>,
     pub files: crate::file_bytes::FileBytes,
     lengths: HashMap<String, f64>,
@@ -966,7 +968,13 @@ fn play(
                     continue;
                 }
                 let at = [mate.feet[0], mate.feet[1], mate.feet[2] + crate::coop_audio::PIPBOY_HEIGHT];
-                let gain = crate::coop_audio::pipboy_gain(crate::combat::distance(at, eye));
+                let dist = crate::combat::distance(at, eye);
+                let gain = crate::coop_audio::pipboy_gain(dist);
+                // Logged when the gain moves by a tenth, so a walk out and back reads in the log.
+                let step = (gain * 10.0).round() as i32;
+                if radio.mate_gain_logged.insert(mate.id, step) != Some(step) {
+                    info!("co-op radio: player {}'s Pip-Boy heard at {dist:.0} units, gain {gain:.2}", mate.id);
+                }
                 if gain > 0.0 {
                     heard.push((MATE_PIPBOY - u32::from(mate.id), base, gain, false, Some(at)));
                 }
