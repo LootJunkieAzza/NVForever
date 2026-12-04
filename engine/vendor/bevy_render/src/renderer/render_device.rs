@@ -1,4 +1,6 @@
 use super::RenderQueue;
+use crate::combined_bind_group::{CombinedBindlessState, MaterialBindingBudget};
+use alloc::sync::Arc;
 use crate::render_resource::{
     BindGroup, BindGroupLayout, Buffer, ComputePipeline, RawMeshPipelineDescriptor,
     RawRenderPipelineDescriptor, RenderPipeline, Sampler, Texture,
@@ -19,6 +21,7 @@ wgpu_wrapper! {
 #[derive(Resource, Clone)]
 pub struct RenderDevice {
     device: WgpuDevice,
+    pub(crate) combined_bindless: Arc<CombinedBindlessState>,
 }
 
 impl From<wgpu::Device> for RenderDevice {
@@ -31,7 +34,14 @@ impl RenderDevice {
     pub fn new(device: wgpu::Device) -> Self {
         Self {
             device: WgpuDevice::new(device),
+            combined_bindless: Arc::default(),
         }
+    }
+
+    /// Installs the mesh renderer's non-material layout budget before material
+    /// allocation. A recovered device gets a new budget and decision cache.
+    pub fn set_material_binding_budget(&self, budget: MaterialBindingBudget) {
+        self.combined_bindless.budget.get_or_init(|| budget);
     }
 
     /// List all [`Features`](wgpu::Features) that may be used with this device.

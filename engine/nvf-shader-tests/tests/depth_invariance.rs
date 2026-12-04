@@ -96,6 +96,15 @@ fn production_mesh_and_prepass_positions_are_invariant() {
 
 #[test]
 fn production_grass_and_tree_positions_are_invariant_in_both_passes() {
+    check_foliage_positions(&[]);
+}
+
+#[test]
+fn production_grass_and_tree_positions_are_invariant_bindless() {
+    check_foliage_positions(&["BINDLESS"]);
+}
+
+fn check_foliage_positions(bindings: &[&'static str]) {
     let mut compiler = Compiler::new(&[]);
     for (shader, shape) in [
         ("nvforever/grass.wesl", None),
@@ -121,6 +130,7 @@ fn production_grass_and_tree_positions_are_invariant_in_both_passes() {
         ] {
             let mut features = extra.to_vec();
             features.extend(shape);
+            features.extend_from_slice(bindings);
             let compiled = compiler.compile(shader, &features);
             invariant_position(&compiled)
                 .expect("moving geometry must be invariant in both passes");

@@ -1,10 +1,15 @@
 //! Utilities for combining [`AsBindGroup`] implementations
 
 use alloc::borrow::Cow;
+use core::any::TypeId;
+use std::sync::{OnceLock, RwLock};
 
 use bevy_ecs::system::SystemParamItem;
-use bevy_platform::{collections::HashSet, hash::FixedHasher};
-use wgpu::BindGroupLayoutEntry;
+use bevy_platform::{
+    collections::{HashMap, HashSet},
+    hash::FixedHasher,
+};
+use wgpu::{BindGroupLayoutEntry, BindingType, BufferBindingType, Features, Limits, ShaderStages};
 
 use crate::{
     material_bind_groups::material_uses_bindless_resources,
@@ -14,6 +19,153 @@ use crate::{
     },
     renderer::RenderDevice,
 };
+
+const STAGES: [ShaderStages; 3] = [
+    ShaderStages::VERTEX,
+    ShaderStages::FRAGMENT,
+    ShaderStages::COMPUTE,
+];
+
+#[derive(Clone, Copy, Default)]
+struct StageBindings {
+    storage_buffers: u32,
+    sampled_textures: u32,
+    samplers: u32,
+    array_elements: u32,
+    array_sampler_elements: u32,
+}
+
+/// Per-stage counts for layouts bound alongside a combined material. Wgpu
+/// applies separate limits to regular bindings and to binding-array elements.
+#[derive(Clone, Copy, Default)]
+pub struct MaterialBindingBudget([StageBindings; 3]);
+
+impl MaterialBindingBudget {
+    /// Accounts for a layout bound at the same time as the layouts already counted.
+    pub fn add_layout(&mut self, entries: &[BindGroupLayoutEntry]) {
+        for entry in entries {
+            for (visibility, stage) in STAGES.into_iter().zip(self.0.iter_mut()) {
+                if !entry.visibility.contains(visibility) {
+                    continue;
+                }
+                if let Some(count) = entry.count {
+                    stage.array_elements += count.get();
+                    if matches!(entry.ty, BindingType::Sampler(_)) {
+                        stage.array_sampler_elements += count.get();
+                    }
+                } else {
+                    match entry.ty {
+                        BindingType::Buffer {
+                            ty: BufferBindingType::Storage { .. },
+                            ..
+                        } => stage.storage_buffers += 1,
+                        BindingType::Texture { .. } => stage.sampled_textures += 1,
+                        BindingType::Sampler(_) => stage.samplers += 1,
+                        BindingType::ExternalTexture => {
+                            stage.sampled_textures += 4;
+                            stage.samplers += 1;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    /// Keeps the peak requirement across alternative pipeline layouts.
+    pub fn include_alternative(&mut self, other: Self) {
+        for (peak, candidate) in self.0.iter_mut().zip(other.0) {
+            peak.storage_buffers = peak.storage_buffers.max(candidate.storage_buffers);
+            peak.sampled_textures = peak.sampled_textures.max(candidate.sampled_textures);
+            peak.samplers = peak.samplers.max(candidate.samplers);
+            peak.array_elements = peak.array_elements.max(candidate.array_elements);
+            peak.array_sampler_elements = peak
+                .array_sampler_elements
+                .max(candidate.array_sampler_elements);
+        }
+    }
+
+    fn allows(self, material: Self, limits: &Limits) -> bool {
+        // Only compare categories consumed by this material. For example its
+        // texture arrays do not spend the ordinary sampled-texture budget of
+        // the view, and choosing ordinary bindings would increase that usage.
+        let fits = |reserved: u32, required: u32, limit: u32| {
+            required == 0 || required <= limit.saturating_sub(reserved)
+        };
+        self.0
+            .into_iter()
+            .zip(material.0)
+            .all(|(reserved, material)| {
+                fits(
+                    reserved.storage_buffers,
+                    material.storage_buffers,
+                    limits.max_storage_buffers_per_shader_stage,
+                ) && fits(
+                    reserved.sampled_textures,
+                    material.sampled_textures,
+                    limits.max_sampled_textures_per_shader_stage,
+                ) && fits(
+                    reserved.samplers,
+                    material.samplers,
+                    limits.max_samplers_per_shader_stage,
+                ) && fits(
+                    reserved.array_elements,
+                    material.array_elements,
+                    limits.max_binding_array_elements_per_shader_stage,
+                ) && fits(
+                    reserved.array_sampler_elements,
+                    material.array_sampler_elements,
+                    limits.max_binding_array_sampler_elements_per_shader_stage,
+                )
+            })
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct CombinedBindlessState {
+    pub(crate) budget: OnceLock<MaterialBindingBudget>,
+    decisions: RwLock<HashMap<TypeId, bool>>,
+}
+
+/// Checks the actual merged bindless layout against the device and the
+/// non-material layout budget installed by the mesh renderer. Cache the result
+/// per material type and device so draw preparation does not build layouts.
+pub fn bindless_supported<B: AsBindGroup + 'static, E: AsBindGroup + 'static>(
+    render_device: &RenderDevice,
+) -> bool {
+    let state = &render_device.combined_bindless;
+    let Some(budget) = state.budget.get() else {
+        return false;
+    };
+    let key = TypeId::of::<(B, E)>();
+    if let Some(supported) = state
+        .decisions
+        .read()
+        .expect("bindless decisions")
+        .get(&key)
+    {
+        return *supported;
+    }
+    let supported = both_use_bindless::<B, E>(render_device)
+        && render_device
+            .features()
+            .contains(Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING)
+        && {
+            let entries = combine_bind_group_layout_entries(
+                B::bind_group_layout_entries(render_device, false),
+                E::bind_group_layout_entries(render_device, false),
+            );
+            let mut material = MaterialBindingBudget::default();
+            material.add_layout(&entries);
+            budget.allows(material, &render_device.limits())
+        };
+    state
+        .decisions
+        .write()
+        .expect("bindless decisions")
+        .insert(key, supported);
+    supported
+}
 
 /// Combines [`AsBindGroup::bindless_slot_count`] implementations from base `B` and extension `E` by choosing the smallest count
 pub fn bindless_slot_count<B: AsBindGroup, E: AsBindGroup>() -> Option<BindlessSlabResourceLimit> {
@@ -103,14 +255,10 @@ pub fn bind_group_layout_entries<B: AsBindGroup, E: AsBindGroup>(
 }
 
 fn both_use_bindless<B: AsBindGroup, E: AsBindGroup>(render_device: &RenderDevice) -> bool {
-    if cfg!(target_vendor = "apple") {
-        // If either side falls back, both must use ordinary bindings: wgpu rejects a
-        // uniform buffer alongside a binding array.
-        material_uses_bindless_resources::<B>(render_device)
-            && material_uses_bindless_resources::<E>(render_device)
-    } else {
-        bindless_slot_count::<B, E>().is_some()
-    }
+    // wgpu rejects a uniform buffer next to a binding array, so a failure
+    // of either component also forces ordinary bindings for the other.
+    material_uses_bindless_resources::<B>(render_device)
+        && material_uses_bindless_resources::<E>(render_device)
 }
 
 /// Combines two sets of [`BindGroupLayoutEntry`]s, deduplicating identical bindings

@@ -2858,10 +2858,29 @@ fn init_mesh_pipeline(
     let clustered_forward_buffer_binding_type =
         render_device.get_supported_read_only_binding_type(CLUSTERED_FORWARD_STORAGE_BUFFER_COUNT);
 
+    let mesh_layouts = MeshLayouts::new(&render_device, &render_adapter);
+    let view_budget = view_layouts.material_binding_budget();
+    let mut peak = view_budget;
+    for layout in [
+        &mesh_layouts.model_only,
+        &mesh_layouts.lightmapped,
+        &mesh_layouts.skinned,
+        &mesh_layouts.skinned_motion,
+        &mesh_layouts.morphed,
+        &mesh_layouts.morphed_motion,
+        &mesh_layouts.morphed_skinned,
+        &mesh_layouts.morphed_skinned_motion,
+    ] {
+        let mut candidate = view_budget;
+        candidate.add_layout(&layout.entries);
+        peak.include_alternative(candidate);
+    }
+    render_device.set_material_binding_budget(peak);
+
     let res = MeshPipeline {
         view_layouts: view_layouts.clone(),
         clustered_forward_buffer_binding_type,
-        mesh_layouts: MeshLayouts::new(&render_device, &render_adapter),
+        mesh_layouts,
         shader,
         per_object_buffer_batch_size: GpuArrayBuffer::<MeshUniform>::batch_size(
             &render_device.limits(),
