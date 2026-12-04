@@ -294,8 +294,10 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
 
 ### `autosave-travel`: Autosave after travel
 
-- On the page: On: the game saves to the autosave slot after each loading screen (doors,
-  coc, a script moving you); fast travel has its own row.
+- On the page: On: the game saves to the autosave slot after each loading screen or
+  seamless door (doors, coc, a script moving you); fast travel has its own row.
+- In full: a load door taken with the NVF Features row Seamless doors on counts as a
+  travel: the autosave waits until the door's fade has cleared.
 - Registered in `engine/nvf-play/src/save.rs`
 
 ### `autosave-fast-travel`: Save on fast travel
@@ -2004,6 +2006,20 @@ graphics preset leaves the switch off. Enhanced turns it on.
   they are. Off: the prompt and Ready Item are the original's. Not in the original
   (docs/design/campfires.md).
 - Registered in `engine/nvf-play/src/campfire.rs`
+
+### `seamless-doors`: Seamless doors
+
+- On the page: On: load doors open onto the live room beyond and you walk through with no
+  loading screen; ladders and hatches fade instead. Off: the original's doors.
+- In full: On: the far side of a load door between the outdoors and an interior, or
+  between two interiors, is loaded while you stand in front of the door; once it is in,
+  the door takes you through with no loading screen, for now behind a short fade to black
+  (the doors opening onto the live room come later). A door whose far side is not in yet,
+  a gate to another worldspace, a door a script sends you through and every door in a
+  co-op session keep the loading screen. Off: every load door shows its loading screen, as
+  in the original. Not in the original (docs/design/seamless-doors.md).
+- Off by default (the owner, 2026-12-04, #5771).
+- Registered in `engine/nvf-play/src/seamless.rs`
 
 ## NVF Features › Quick Loot
 

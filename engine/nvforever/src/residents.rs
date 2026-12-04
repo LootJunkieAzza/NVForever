@@ -60,7 +60,7 @@ use crate::actors::ActorWorld;
 use crate::furniture::{GetUp, LeaveNow, OnFurniture, SitOn, SitRefused};
 use crate::locomotion::Locomotion;
 use crate::nav::{self, Lead, NavState};
-use crate::world::{CellKey, Streamer, WorldData, WorldRoot};
+use crate::world::{CellKey, StagedRoot, StagedStreamer, Streamer, WorldData, WorldRoot};
 use bevy::prelude::*;
 use fnv_actor::furniture_retry as retry;
 use fnv_ai::{Activity, Ai, AiConfig, AiEvent, Doing, Mover};
@@ -1738,7 +1738,8 @@ impl Residents {
             .filter_map(|r| {
                 let a = self.core.ai.agents.get(&r.actor)?;
                 let w = &a.walker;
-                (!drawn(world, streamer, w.space, w.feet) && streamer.coop_areas.iter().any(|c| c.holds(w.space, w.feet))).then(|| {
+                // Co-op keeps classic doors: nothing is staged (#5771).
+                (drawn_in(world, streamer, None, w.space, w.feet).is_none() && streamer.coop_areas.iter().any(|c| c.holds(w.space, w.feet))).then(|| {
                     // Not under the land (`actor_feet::on_the_land`).
                     let land = match w.space {
                         Space::World(ws) => crate::actor_feet::land_height_in(world, ws, w.feet[0], w.feet[1]),
@@ -2269,12 +2270,19 @@ impl Core {
         }
     }
 
-    /// With `all`: hand over the actors of the cells that have loaded since last time.
-    fn take_cells(&mut self, world: &WorldData, streamer: &Streamer, refs: &RefTable) {
-        let mut now: HashSet<CellKey> = match streamer.interior {
-            Some(c) => [CellKey::Interior(c)].into(),
-            None => streamer.loaded.keys().map(|g| CellKey::Exterior(*g)).collect(),
-        };
+    /// With `all`: hand over the actors of the cells that have loaded since last time, the
+    /// staged place's (`staged`, the far side of a seamless door drawn ahead, #5771) with the
+    /// current place's.
+    fn take_cells(&mut self, world: &WorldData, streamer: &Streamer, staged: Option<&Streamer>, refs: &RefTable) {
+        let mut now: HashSet<CellKey> = HashSet::new();
+        for s in std::iter::once(streamer).chain(staged) {
+            match s.interior {
+                Some(c) => {
+                    now.insert(CellKey::Interior(c));
+                }
+                None => now.extend(s.loaded.keys().map(|g| CellKey::Exterior(*g))),
+            }
+        }
         // A co-op host: the cells around each guest away from it are simulated too
         // (`crate::coop::areas`), so their actors join as the host's own cells' do. With only
         // the host's cells and the interiors behind their doors taken, a guest away at Primm
@@ -2449,7 +2457,7 @@ impl Core {
     /// settled: put at their package's place, as the original's low process would have
     /// had them there long before, unless a walk of theirs starts in sight; that one is
     /// walked (`fnv_ai::Ai::arrive`) [design, #5452].
-    fn place_bound(&mut self, game: &mut Game, nav: &NavState, world: &WorldData, streamer: &Streamer, mut phys: Option<&mut PhysState>) {
+    fn place_bound(&mut self, game: &mut Game, nav: &NavState, world: &WorldData, streamer: &Streamer, staged: Option<&Streamer>, mut phys: Option<&mut PhysState>) {
         if self.bound_pending.is_empty() || !streamer.settled {
             return;
         }
@@ -2461,7 +2469,7 @@ impl Core {
                 wait.push(id);
                 continue;
             }
-            let out_of_sight = |p: fnv_nav::Place| !drawn(world, streamer, p.space, p.pos);
+            let out_of_sight = |p: fnv_nav::Place| drawn_in(world, streamer, staged, p.space, p.pos).is_none();
             let Some(arr) = self.ai.arrive(game, &nav.graph, id, &out_of_sight) else { continue };
             r.present = game.present(id);
             if let Some(p) = phys.as_deref_mut() {
@@ -2498,7 +2506,7 @@ impl Core {
     /// update now and then: no conversations, hellos, searches or sandboxes far away
     /// (owner's playtest 2026-10-11: Fiends talked near Camp McCarran, heard from
     /// Crimson Caravan).
-    fn process_levels(&mut self, game: &Game, world: &WorldData, streamer: &Streamer) {
+    fn process_levels(&mut self, game: &Game, world: &WorldData, streamer: &Streamer, staged: Option<&Streamer>) {
         // A far walk stops where it comes into the loaded area (`fnv_ai::process`).
         // Compare against `self.ai.loaded()` in place before allocating a new `LoadedArea`
         // (avoids per-frame `HashSet` allocation + hashing on steady frames) [design].
@@ -2528,7 +2536,7 @@ impl Core {
             let Some(a) = self.ai.agents.get(&r.actor) else { continue };
             classified += 1;
             let (space, feet) = (a.walker.space, a.walker.feet);
-            let high = simulated(world, streamer, space, feet);
+            let high = simulated(world, streamer, staged, space, feet);
             r.been_loaded |= high;
             if high {
                 self.loaded_at.insert(r.actor, self.clock_hours);
@@ -2560,7 +2568,7 @@ impl Core {
                     f.path.legs.iter().skip(f.leg).any(|l| {
                         l.points.iter().any(|p| {
                             points += 1;
-                            simulated(world, streamer, l.space, *p)
+                            simulated(world, streamer, staged, l.space, *p)
                         })
                     })
                 });
@@ -2661,7 +2669,7 @@ impl Core {
     /// looked at once; the others are not touched (the low process keeps them). A
     /// resident a script moved this frame (MoveTo) stays where it was put. The trip ends
     /// [`TRIP_SETTLE_FRAMES`] after that and the screen let the game go.
-    fn arrive(&mut self, game: &mut Game, nav: &NavState, world: &WorldData, streamer: &Streamer, mut phys: Option<&mut PhysState>) {
+    fn arrive(&mut self, game: &mut Game, nav: &NavState, world: &WorldData, streamer: &Streamer, staged: Option<&Streamer>, mut phys: Option<&mut PhysState>) {
         if self.trip.is_none() {
             return;
         }
@@ -2674,7 +2682,7 @@ impl Core {
         }
         let trip = self.trip.as_mut().expect("checked");
         let doors = trip.doors.get_or_insert_with(|| interiors_behind_doors(world, streamer, game.world.placed));
-        let near = |p: fnv_nav::Place| drawn(world, streamer, p.space, p.pos) || streamer.buffer.holds(p.space, p.pos) || matches!(p.space, Space::Interior(c) if doors.contains(&c));
+        let near = |p: fnv_nav::Place| drawn_in(world, streamer, staged, p.space, p.pos).is_some() || streamer.buffer.holds(p.space, p.pos) || matches!(p.space, Space::Interior(c) if doors.contains(&c));
         for r in self.list.iter_mut().filter(|r| r.joined && !r.failed) {
             // Each resident once; those seen shortly before, and one a script has just
             // moved (MoveTo), are left as they are.
@@ -2764,11 +2772,11 @@ impl Core {
     /// (`fnv_ai::Ai::hour_jumped`). Residents in view are not moved: they walk to their
     /// new packages in sight [design, #2353]. Runs while a menu holds the game too (the
     /// console's `set GameHour to`).
-    fn after_hour_jump(&mut self, game: &mut Game, nav: &NavState, world: &WorldData, streamer: &Streamer, mut phys: Option<&mut PhysState>) {
+    fn after_hour_jump(&mut self, game: &mut Game, nav: &NavState, world: &WorldData, streamer: &Streamer, staged: Option<&Streamer>, mut phys: Option<&mut PhysState>) {
         let Some(jump) = game.take_hour_jump() else { return };
         self.join(game);
         let doors = interiors_behind_doors(world, streamer, game.world.placed);
-        let unseen = |p: fnv_nav::Place| !drawn(world, streamer, p.space, p.pos) && (streamer.buffer.holds(p.space, p.pos) || matches!(p.space, Space::Interior(c) if doors.contains(&c)));
+        let unseen = |p: fnv_nav::Place| drawn_in(world, streamer, staged, p.space, p.pos).is_none() && (streamer.buffer.holds(p.space, p.pos) || matches!(p.space, Space::Interior(c) if doors.contains(&c)));
         let arrivals = self.ai.hour_jumped(game, &nav.graph, &unseen);
         self.clock_text = clock_text(game);
         info!(
@@ -4020,14 +4028,36 @@ fn describe(data: &GameData, world: &WorldData, e: &AiEvent) -> String {
     }
 }
 
-/// Whether a place is drawn here or in a co-op guest's surroundings the host simulates
-/// (`Streamer::coop_areas`, empty outside co-op): its residents are in the high process.
-fn simulated(world: &WorldData, streamer: &Streamer, space: Space, feet: [f32; 3]) -> bool {
-    drawn(world, streamer, space, feet) || streamer.coop_areas.iter().any(|a| a.holds(space, feet))
+/// Under whose root a resident's body hangs: the current place's, or the staged place's
+/// (the far side of a seamless door, drawn ahead under `world::StagedRoot`; #5771).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Root {
+    Current,
+    Staged,
 }
 
-/// Whether a place is in the cells drawn now.
-fn drawn(world: &WorldData, streamer: &Streamer, space: Space, feet: [f32; 3]) -> bool {
+/// Whether a place is drawn here or in a co-op guest's surroundings the host simulates
+/// (`Streamer::coop_areas`, empty outside co-op): its residents are in the high process.
+/// So are the staged place's (`staged`): on the navmesh, with no physics character, as the
+/// co-op areas' are [design, #5771].
+fn simulated(world: &WorldData, streamer: &Streamer, staged: Option<&Streamer>, space: Space, feet: [f32; 3]) -> bool {
+    drawn_in(world, streamer, staged, space, feet).is_some() || streamer.coop_areas.iter().any(|a| a.holds(space, feet))
+}
+
+/// Whether a place is in the cells drawn now, and under which root: the current place's
+/// cells, else the staged place's (`staged`: `None`, or empty, while nothing is staged).
+fn drawn_in(world: &WorldData, streamer: &Streamer, staged: Option<&Streamer>, space: Space, feet: [f32; 3]) -> Option<Root> {
+    if in_cells(world, streamer, space, feet) {
+        Some(Root::Current)
+    } else if staged.is_some_and(|s| in_cells(world, s, space, feet)) {
+        Some(Root::Staged)
+    } else {
+        None
+    }
+}
+
+/// Whether a place is in the cells `streamer` draws.
+fn in_cells(world: &WorldData, streamer: &Streamer, space: Space, feet: [f32; 3]) -> bool {
     match (space, streamer.interior) {
         (Space::Interior(c), Some(i)) => c == i,
         (Space::World(w), None) => w == world.world && streamer.loaded.contains_key(&fnv_world::cell_of(feet[0], feet[1])),
@@ -4087,6 +4117,9 @@ type DriveTime<'w> = (
     Option<Res<'w, nvf_play::dialogue_look::LookSettings>>,
 );
 
+/// The two world roots and the staged place's streamer (seamless doors, #5771).
+type Roots<'w, 's> = (Query<'w, 's, Entity, With<WorldRoot>>, Query<'w, 's, Entity, With<StagedRoot>>, Option<Res<'w, StagedStreamer>>);
+
 /// Run the package choice and the walks, log what happens, keep the visuals in step.
 #[allow(clippy::too_many_arguments)]
 pub fn drive(
@@ -4099,7 +4132,7 @@ pub fn drive(
     (actor_world, mut ahead, pace): (Option<Res<ActorWorld>>, ResMut<crate::readahead::ReadAhead>, Res<crate::stream_pace::StreamPace>),
     mut parts: ResMut<ActorParts>,
     mut models: ModelCtx,
-    root: Query<Entity, With<WorldRoot>>,
+    (root, staged_root, staged_streamer): Roots,
     roots: Query<(Entity, &RefVisual, &ChildOf)>,
     mut actors: Query<(&mut Transform, Option<&mut Locomotion>), Without<OnFurniture>>,
     mut doors: ResMut<nvf_play::doors::Doors>,
@@ -4111,6 +4144,10 @@ pub fn drive(
     // there is no menu and no such message).
     let waited = hours.map_or(0, |mut h| h.read().count() as u32);
     let Ok(root) = root.single() else { return };
+    // The place drawn ahead behind a seamless door (#5771), while there is one: its root
+    // and streamer. Its residents are drawn under its root.
+    let staged_place = staged_root.single().ok().zip(staged_streamer.as_deref().map(|s| &s.0).filter(|s| s.interior.is_some() || !s.loaded.is_empty()));
+    let staged = staged_place.map(|(_, s)| s);
     // The frame's time, at most a whole frame of the virtual clock (as physics,
     // `nvf_play::phys::play_params`). It was capped at 0.1 s: below 10 frames a second the
     // actors walked and turned slower than the game's clock passed (Goodsprings at 6
@@ -4197,7 +4234,7 @@ pub fn drive(
     let start_bodies = match (res.own.as_deref_mut(), script, sim.as_deref_mut()) {
         (Some(game), _, _) => {
             if all {
-                res.core.take_cells(&world, &streamer, game.world.placed);
+                res.core.take_cells(&world, &streamer, staged, game.world.placed);
             }
             res.core.check_rooted(&world, &models.data, actor_world.as_deref());
             res.core.take_moved(game, all, None);
@@ -4206,10 +4243,10 @@ pub fn drive(
                 res.core.take_bound_here(game);
                 res.core.take_created(game);
             }
-            res.core.process_levels(game, &world, &streamer);
-            res.core.after_hour_jump(game, &nav, &world, &streamer, None);
-            res.core.arrive(game, &nav, &world, &streamer, None);
-            res.core.place_bound(game, &nav, &world, &streamer, None);
+            res.core.process_levels(game, &world, &streamer, staged);
+            res.core.after_hour_jump(game, &nav, &world, &streamer, staged, None);
+            res.core.arrive(game, &nav, &world, &streamer, staged, None);
+            res.core.place_bound(game, &nav, &world, &streamer, staged, None);
             res.core.switch_navmeshes(game, &mut nav);
             let _span = info_span!("ai::think").entered();
             res.core.think(game, true, false, &nav, &world, &mut doors, None, None, dt, now, 0, picture);
@@ -4226,7 +4263,7 @@ pub fn drive(
                 return;
             };
             if all {
-                res.core.take_cells(&world, &streamer, sim.refs);
+                res.core.take_cells(&world, &streamer, staged, sim.refs);
             }
             res.core.check_rooted(&world, &models.data, actor_world.as_deref());
             let remote = res.remote.as_ref();
@@ -4247,12 +4284,12 @@ pub fn drive(
                     core.take_created(&rt.game);
                 }
                 let span = info_span!("ai::process_levels").entered();
-                core.process_levels(&rt.game, world_ref, streamer_ref);
+                core.process_levels(&rt.game, world_ref, streamer_ref, staged);
                 drop(span);
                 let span = info_span!("ai::arrive").entered();
-                core.after_hour_jump(&mut rt.game, &nav, world_ref, streamer_ref, phys.as_deref_mut());
-                core.arrive(&mut rt.game, &nav, world_ref, streamer_ref, phys.as_deref_mut());
-                core.place_bound(&mut rt.game, &nav, world_ref, streamer_ref, phys.as_deref_mut());
+                core.after_hour_jump(&mut rt.game, &nav, world_ref, streamer_ref, staged, phys.as_deref_mut());
+                core.arrive(&mut rt.game, &nav, world_ref, streamer_ref, staged, phys.as_deref_mut());
+                core.place_bound(&mut rt.game, &nav, world_ref, streamer_ref, staged, phys.as_deref_mut());
                 drop(span);
                 let span = info_span!("ai::switch_navmeshes").entered();
                 core.switch_navmeshes(&mut rt.game, &mut nav);
@@ -4283,7 +4320,8 @@ pub fn drive(
         let at = |d: u32| fnv_world::placed::placement(world.lo, world.schema, d).map(|p| p.position);
         for (space, d) in [(r.last_space, door), (now_space, to_door)] {
             if let (Some(space), Some(p)) = (space, at(d)) {
-                if drawn(&world, &streamer, space, p) {
+                // Where the listener is: the current place's doors, not the staged place's.
+                if drawn_in(&world, &streamer, None, space, p).is_some() {
                     door_sounds.write(nvf_play::world_sounds::DoorPassed { door: d, at: p });
                 }
             }
@@ -4383,7 +4421,13 @@ pub fn drive(
         }
         let Some(agent) = core.ai.agents.get(&r.actor) else { continue };
         let w = &agent.walker;
-        let visible = r.present && drawn(&world, &streamer, w.space, w.feet);
+        // Drawn in the current place, or in the staged one under its own root (#5771).
+        let drawn_at = if r.present { drawn_in(&world, &streamer, staged, w.space, w.feet) } else { None };
+        let visible = drawn_at.is_some();
+        let place_root = match (drawn_at, staged_place) {
+            (Some(Root::Staged), Some((e, _))) => e,
+            _ => root,
+        };
         if visible && !r.spawned && !r.at_once {
             if budget == 0 {
                 continue;
@@ -4408,6 +4452,10 @@ pub fn drive(
             } else {
                 w.feet
             }
+        } else if drawn_at == Some(Root::Staged) {
+            // [design, #5771] The staged place's collision is not the current physics
+            // world's: no character moves the resident, drawn at its walker's feet.
+            w.feet
         } else {
             phys.as_deref_mut().map_or(w.feet, |p| p.npc_drawn_feet(r.actor.0).unwrap_or_else(|| p.standing_drawn_feet(r.actor.0, w.feet, on_landscape)))
         };
@@ -4485,8 +4533,17 @@ pub fn drive(
                 }
             }
         }
+        // [design, #5771] Its body under the other place's root (a script moved it across a
+        // door both of whose places are drawn): that body goes, drawn anew under its own.
+        if let (Some((staged_e, _)), Some(body)) = (staged_place, r.root.filter(|_| r.spawned)) {
+            let other = if place_root == root { staged_e } else { root };
+            if roots.get(body).is_ok_and(|(_, _, p)| p.parent() == other) {
+                let who = nav::Who { reference: r.actor.0, base: r.base, creature: r.creature, scale: r.scale, strafe: false, air: false, jumped: false, at_once: r.at_once };
+                let _ = nav::show_actor(&mut commands, root, false, actor_world.as_deref(), equipment_world, &mut ahead, &mut spawn_stats, &mut parts, &mut models, &roots, &mut actors, who, (&mut r.spawned, &mut r.root), (feet, heading), false, dt);
+            }
+        }
         let stage = (&mut r.spawned, &mut r.root);
-        if let Err(e) = nav::show_actor(&mut commands, root, visible, actor_world.as_deref(), equipment_world, &mut ahead, &mut spawn_stats, &mut parts, &mut models, &roots, &mut actors, nav::Who { reference: r.actor.0, base: r.base, creature: r.creature, scale: r.scale, strafe, air: agent.walker.air.is_some(), jumped: moved, at_once: r.at_once }, stage, (feet, heading), moving, dt) {
+        if let Err(e) = nav::show_actor(&mut commands, place_root, visible, actor_world.as_deref(), equipment_world, &mut ahead, &mut spawn_stats, &mut parts, &mut models, &roots, &mut actors, nav::Who { reference: r.actor.0, base: r.base, creature: r.creature, scale: r.scale, strafe, air: agent.walker.air.is_some(), jumped: moved, at_once: r.at_once }, stage, (feet, heading), moving, dt) {
             if r.named {
                 warn!("ai: {} could not be drawn ({e})", r.label);
             }
@@ -4532,7 +4589,8 @@ pub fn drive(
         let mut want = Vec::new();
         for b in bodies {
             let r = &mut core.list[b.index];
-            let visible = b.present && drawn(&world, &streamer, b.space, b.feet);
+            // Nothing is staged under the start's screen: the current place's cells only.
+            let visible = b.present && drawn_in(&world, &streamer, None, b.space, b.feet).is_some();
             if visible && !r.spawned {
                 want.push(b);
             } else if !visible && r.spawned {

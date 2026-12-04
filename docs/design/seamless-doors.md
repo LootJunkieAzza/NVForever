@@ -111,6 +111,18 @@ stands 180 in front and 56 below), so that pair fades too. [observed]
   imposters, distant lights) never change layers. With the row off there is one place, in
   slot A, as today. [design, #5771]
 - `PORTAL_COMPOSITE_LAYER = 34` is seen only by the main camera. [design, #5771]
+- `SlotAware` is a marker: `follow` re-slots each camera's and light's own layers every
+  frame (`twin` maps every slot's place, water and decal layers to the current slot's), so
+  runtime writers such as the mirror camera's flat-cloud layer are not undone. An entity
+  keeps its `PlaceLayered` slot until a `Retag` marks it, so a released place's cells,
+  despawning over frames, never drop onto the current place's layers. [design, #5771]
+- Room culling resets (every hidden mesh restored, `Rooms` cleared) when
+  `PlaceSlots.current` changes, which every crossing does. [design, #5771]
+- An exterior in another worldspace than the one drawn is never staged: such a door keeps
+  its loading screen. [design, #5771]
+- Staged residents are drawn at their navmesh feet; particles and add-on sounds of
+  emitters under the staged root stay silent until the portal shows them (phase 4).
+  [design, #5771]
 
 ## 6. Physics
 
@@ -119,6 +131,10 @@ stands 180 in front and 56 below), so that pair fades too. [observed]
 - The player's character is handed from one world to the other at a crossing. [design]
 - The doorway passage lets the capsule pass the wall behind an open door: a per-character
   bypass of the references that block the opening, for horizontal sweeps only. [design]
+- The staged world streams its cells on the loader thread (`stream_ahead`), never on the
+  main thread, and counts as ready when the full 3×3 around the arrival is in
+  (`ready_around`). It steps only while it has awake dynamic bodies or characters.
+  [design, #5771]
 
 ## 7. Activation
 
@@ -128,6 +144,14 @@ stands 180 in front and 56 below), so that pair fades too. [observed]
 - A door whose own script calls `Activate` goes through `activate_scripted`, which is not
   deferred: it travels the classic way, with the loading screen. [design, #5771]
 - With nothing staged and ready, the door travels the classic way. [design, #5771]
+- While a crossing fades, a second Activate is ignored, and movement, looking, the
+  Pip-Boy and the prompt are locked; fighting, view mode and sneaking are not (locking
+  them would holster the weapon, switch the view or stand the player up). The fade hides
+  while a menu is up. [design, #5771]
+- Doors with no upright frame (hatches, missing bounds) are selected through an opening
+  at the door facing its arrival marker, so they can stage and fade. [design, #5771]
+- After a faded crossing the place left stays `Fading` until the fade-in ends, then is
+  `Ready` again. [design, #5771]
 
 ## 8. Constants
 

@@ -319,7 +319,9 @@ impl Plugin for HitVolumePlugin {
 
 fn volume_systems(compare: bool) -> bevy::ecs::schedule::ScheduleConfigs<bevy::ecs::system::ScheduleSystem> {
     let systems = if compare { sync_volumes.pipe(compare_walks).into_configs() } else { sync_volumes.into_configs() };
-    systems.after(PhysSystems).in_set(crate::PlaySet::Physics)
+    // Before a seamless crossing swaps the physics worlds (#5771): the bodies kept out
+    // (`seamless::StagedActors`) are the staged ones of the world written to.
+    systems.after(PhysSystems).before(crate::seamless::swap::apply_swap).in_set(crate::PlaySet::Physics)
 }
 
 fn aid_on(name: &str) -> bool {
@@ -404,6 +406,7 @@ fn sync_volumes(
     mut phys: ResMut<PhysState>,
     mut vols: ResMut<HitVolumes>,
     mut blocks: ResMut<ActorBlocks>,
+    staged: Option<Res<crate::seamless::StagedActors>>,
 ) {
     // No way out of here when nothing is found: no bounds is what clears the volumes,
     // blocks, living actors and heights below.
@@ -413,6 +416,11 @@ fn sync_volumes(
     }
     // A corpse with a ragdoll is hit on its ragdoll bodies (`fnv_phys::ragdoll`).
     bounds.retain(|&id, _| sim.present(id) && !phys.world.has_ragdoll(id));
+    // [design, #5771] A body drawn in the staged place (the far side of a seamless door) is
+    // in another place than this physics world's: no volume and no block here.
+    if let Some(staged) = staged.as_deref().filter(|s| !s.0.is_empty()) {
+        bounds.retain(|id, _| !staged.0.contains(id));
+    }
     let stale: Vec<u32> = phys.world.actor_volumes().filter(|id| !bounds.contains_key(id)).collect();
     for id in stale {
         phys.world.remove_actor_volume(id);

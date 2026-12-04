@@ -11599,7 +11599,7 @@ name = "door-behind-wall-face"
 source = "#1339 (docs/spec-notes/cells-refs.md §5): the Nipton town hall's collision mesh has a face 8.5 units in front of its door's slab, so the crosshair stopped on the building and the door could not be used; a door within 16 units behind a face that cannot be activated is the target"
 note = "the town hall's outside door (0x00130CFF, a teleport into NiptonTownHallInterior), the player put 100 units south of it facing it; E at 8 s takes the player inside"
 areas = ["activation"]
-paths = ["engine/nvf-play/src/activate.rs", "engine/nvf-play/src/activate/pick.rs"]
+paths = ["engine/nvf-play/src/activate.rs", "engine/nvf-play/src/activate/pick.rs", "engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**"]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_FACE = "5:00130CFF", NVF_PLAY_TEST_ACTIVATE = "8" }
 args = ["--play", "--pos=-33136,-91118,7000", "--hour", "12", "--no-voice", "--no-messages"]
 run_seconds = 16
@@ -11607,6 +11607,23 @@ expect = [
   { re = 'target 0x00130CFF Door \(Open: Town Hall First Floor\) by Collision', label = "the door behind the building's face is targeted" },
   { re = 'activate 0x00130CFF .*Teleported \{ to_door: 0x00130C7D', label = "E takes the player through it" },
 ]
+
+[[scenario]]
+name = "seamless-door-fade"
+source = "#5771 (docs/design/seamless-doors.md): with the Seamless doors row on, a load door whose far side is staged goes through behind a short fade, with no loading screen"
+note = "door-behind-wall-face's setup: the Nipton town hall's outside door 0x00130CFF (254 wide, an Instant pair with 0x00130C7D); the row switched on in the pause menu at 2.5 s, the far side staged while the player stands 100 units in front, E at 20 s"
+areas = ["activation"]
+paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/phys.rs", "engine/nvf-play/src/activate.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/place_layers.rs", "engine/nvforever/src/residents.rs", "crates/fnv-world/src/doorway.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_FACE = "5:00130CFF", NVF_PLAY_TEST_PAUSE = "2:3", NVF_PLAY_TEST_SETTINGS = "2.5:seamless-doors", NVF_PLAY_TEST_ACTIVATE = "20" }
+args = ["--play", "--pos=-33136,-91118,7000", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 40
+expect = [
+  { text = "settings: seamless-doors on", label = "the row is switched on" },
+  { re = 'seamless: staging .* for door 0x00130CFF', label = "the town hall's far side is staged" },
+  { re = 'seamless: staged .* ready in', label = "the staged place is ready" },
+  { re = 'seamless: crossed 0x00130CFF into .* \(Faded\)', label = "E takes the player through behind a fade" },
+]
+forbid = ['loading screen up: .* for interior']
 
 [[scenario]]
 name = "creature-names"
