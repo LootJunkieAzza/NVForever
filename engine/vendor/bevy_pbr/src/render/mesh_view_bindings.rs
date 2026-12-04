@@ -801,6 +801,21 @@ pub fn init_mesh_pipeline_view_layouts(
 }
 
 impl MeshPipelineViewLayouts {
+    pub(super) fn material_binding_budget(&self) -> bevy_render::combined_bind_group::MaterialBindingBudget {
+        use bevy_render::combined_bind_group::MaterialBindingBudget;
+        let mut peak = MaterialBindingBudget::default();
+        for key in [MeshPipelineViewLayoutKey::all(),
+            MeshPipelineViewLayoutKey::all() - MeshPipelineViewLayoutKey::MULTISAMPLED]
+        {
+            let [main, arrays] = layout_entries(key, &self.params);
+            let mut candidate = MaterialBindingBudget::default();
+            candidate.add_layout(&main);
+            candidate.add_layout(&arrays);
+            peak.include_alternative(candidate);
+        }
+        peak
+    }
+
     /// Get view bind group layout for the given key.
     pub fn get_view_layout(&self, layout_key: MeshPipelineViewLayoutKey) -> MeshPipelineViewLayout {
         let mut entries = layout_entries(layout_key, &self.params);

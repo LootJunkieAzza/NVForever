@@ -184,7 +184,7 @@ impl<B: Material, E: MaterialExtension> AsBindGroup for ExtendedMaterial<B, E> {
     }
 
     fn bindless_supported(render_device: &RenderDevice) -> bool {
-        B::bindless_supported(render_device) && E::bindless_supported(render_device)
+        cbg::bindless_supported::<B, E>(render_device)
     }
 
     fn label() -> &'static str {
@@ -209,7 +209,7 @@ impl<B: Material, E: MaterialExtension> AsBindGroup for ExtendedMaterial<B, E> {
             layout,
             render_device,
             param,
-            force_no_bindless,
+            force_no_bindless || !Self::bindless_supported(render_device),
             output,
         )
     }
@@ -221,7 +221,10 @@ impl<B: Material, E: MaterialExtension> AsBindGroup for ExtendedMaterial<B, E> {
     where
         Self: Sized,
     {
-        cbg::bind_group_layout_entries::<B, E>(render_device, force_no_bindless)
+        cbg::bind_group_layout_entries::<B, E>(
+            render_device,
+            force_no_bindless || !Self::bindless_supported(render_device),
+        )
     }
 
     fn bindless_descriptor() -> Option<BindlessDescriptor> {

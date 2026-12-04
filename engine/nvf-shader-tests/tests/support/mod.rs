@@ -27,7 +27,7 @@ pub struct Compiled {
 }
 
 pub struct Compiler {
-    cache: ShaderCache<Compiled, ()>,
+    cache: ShaderCache<Compiled, naga::valid::Capabilities>,
     shaders: HashMap<String, AssetId<Shader>>,
     assets: Assets<Shader>,
     /// `pbr_functions` also takes the ambient occlusion's hook (nvforever ssao_lighting.rs),
@@ -88,20 +88,25 @@ impl Compiler {
         sss: bool,
     ) -> Self {
         let mut compiler = Self {
-            cache: ShaderCache::new((), |_, source, _| {
-                let ShaderCacheSource::Wgsl(wgsl) = source else {
-                    panic!("WESL must compose to WGSL");
-                };
-                let module = naga::front::wgsl::parse_str(&wgsl)
+            cache: ShaderCache::new(
+                naga::valid::Capabilities::default()
+                    | naga::valid::Capabilities::TEXTURE_AND_SAMPLER_BINDING_ARRAY
+                    | naga::valid::Capabilities::TEXTURE_AND_SAMPLER_BINDING_ARRAY_NON_UNIFORM_INDEXING,
+                |caps, source, _| {
+                    let ShaderCacheSource::Wgsl(wgsl) = source else {
+                        panic!("WESL must compose to WGSL");
+                    };
+                    let module = naga::front::wgsl::parse_str(&wgsl)
+                        .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&wgsl)));
+                    let info = naga::valid::Validator::new(
+                        naga::valid::ValidationFlags::all(),
+                        *caps,
+                    )
+                    .validate(&module)
                     .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&wgsl)));
-                let info = naga::valid::Validator::new(
-                    naga::valid::ValidationFlags::all(),
-                    naga::valid::Capabilities::default(),
-                )
-                .validate(&module)
-                .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&wgsl)));
-                Ok(Compiled { module, info })
-            }),
+                    Ok(Compiled { module, info })
+                },
+            ),
             shaders: HashMap::new(),
             assets: Assets::default(),
             ambient_occlusion_hook,
