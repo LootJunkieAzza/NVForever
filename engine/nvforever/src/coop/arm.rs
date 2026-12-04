@@ -5,7 +5,8 @@
 //! What the host lets through [design]:
 //! - only while the host's Extra co-op games are on: with them off every message of the
 //!   game is dropped;
-//! - only for the table's own key (`TABLE_KEY`), in a blob that reads;
+//! - only for the table's own key (the saloon's cell, found by editor ID on the host:
+//!   [`Open::arm_table`]), in a blob that reads;
 //! - a seat is chair 0 or 1 (the blob's own reading takes anything else), and not one
 //!   another guest holds (a guest cannot take a chair another player holds);
 //! - taps, a leave and a call for the opponent only from a guest that sat down and has not
@@ -18,7 +19,7 @@
 use super::social::Open;
 use nvf_coop::action::GameRule;
 use nvf_coop::guard::{Ctx, Reason, Verdict};
-use nvf_play::armwrestle_coop::{ArmAction, MAX_TAP_RATE, TABLE_KEY};
+use nvf_play::armwrestle_coop::{ArmAction, MAX_TAP_RATE};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -49,7 +50,7 @@ impl GameRule for ArmWrestle {
             return Verdict::Drop(Reason::Rule("arm wrestling: the extra co-op games are off"));
         }
         let Some(a) = ArmAction::decode(blob) else { return Verdict::Drop(Reason::Rule("arm wrestling: unreadable")) };
-        if table != TABLE_KEY {
+        if self.open.arm_table() != Some(table) {
             return Verdict::Drop(Reason::Rule("arm wrestling: no such table"));
         }
         let mut seated = self.seated.lock().unwrap_or_else(|e| e.into_inner());
@@ -98,9 +99,13 @@ mod tests {
     use nvf_play::armwrestle_coop::{ArmPhase, ArmSide, ArmView, Wrestler};
     use nvf_play::coop_tables::game;
 
+    /// A table key for the tests (the game's is the saloon's cell, told by the game).
+    const TABLE_KEY: u32 = 0x0010_0001;
+
     fn rules(extra: bool) -> Actions {
         let open = Open::default();
         open.set_extra(extra);
+        open.set_arm_table(Some(TABLE_KEY));
         let mut a = Actions::default();
         a.register(game::ARMWRESTLE, Rate { burst: 20.0, per_sec: 14.0 }, Box::new(ArmWrestle::new(open)));
         a
@@ -147,6 +152,21 @@ mod tests {
         assert_eq!(check(&acts, 1, TABLE_KEY, vec![], now), unread);
         assert_eq!(check(&acts, 1, 0x1234, ArmAction::Leave.encode(), now), Verdict::Drop(Reason::Rule("arm wrestling: no such table")));
         assert_eq!(at(&acts, 1, ArmAction::Leave, now), Verdict::Accept);
+    }
+
+    #[test]
+    fn no_table_is_taken_before_the_host_is_at_one() {
+        let open = Open::default();
+        open.set_extra(true);
+        let mut acts = Actions::default();
+        acts.register(game::ARMWRESTLE, Rate { burst: 20.0, per_sec: 14.0 }, Box::new(ArmWrestle::new(open.clone())));
+        let now = Instant::now();
+        let none = Verdict::Drop(Reason::Rule("arm wrestling: no such table"));
+        assert_eq!(at(&acts, 1, sit(0), now), none, "the host has told no table");
+        open.set_arm_table(Some(TABLE_KEY));
+        assert_eq!(at(&acts, 1, sit(0), now), Verdict::Accept, "its key is taken");
+        open.set_arm_table(None);
+        assert_eq!(at(&acts, 1, ArmAction::Leave, now), none, "the host left the saloon");
     }
 
     #[test]

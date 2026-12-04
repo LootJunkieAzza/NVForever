@@ -23,7 +23,7 @@ use nvf_play::coop_social::duel::DELAY_MS;
 use nvf_play::coop_social::trade::{cost, PRICE_MAX};
 use nvf_play::coop_social::wire::Msg;
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use nvf_play::coop_tables::{game, Tables, R};
@@ -40,7 +40,7 @@ fn a_player(id: u32) -> bool {
 /// guard's rule ([`Social`]) and [`pump`] (the host's own invitations) [design: a guest
 /// cannot speak for a duel or a trade it is not in].
 #[derive(Clone, Default)]
-pub(super) struct Open(Arc<Mutex<OpenInner>>, Arc<AtomicBool>);
+pub(super) struct Open(Arc<Mutex<OpenInner>>, Arc<AtomicBool>, Arc<AtomicU32>);
 
 #[derive(Default)]
 struct OpenInner {
@@ -69,6 +69,18 @@ impl Open {
     /// rules, `arm.rs`).
     pub(super) fn extra_on(&self) -> bool {
         self.extra()
+    }
+
+    /// The key arm wrestling matches go under in the host's game (the saloon's cell, found
+    /// by editor ID: `nvf_play::armwrestle_coop::ArmBodies::table`), told each frame by
+    /// [`pump`]; `None` while the host is not at the table. A guest's message for any other
+    /// table is dropped (`arm.rs`).
+    pub(super) fn set_arm_table(&self, key: Option<u32>) {
+        self.2.store(key.unwrap_or(0), Ordering::Relaxed);
+    }
+
+    pub(super) fn arm_table(&self) -> Option<u32> {
+        Some(self.2.load(Ordering::Relaxed)).filter(|k| *k != 0)
     }
 
     fn lock(&self) -> MutexGuard<'_, OpenInner> {
@@ -279,9 +291,10 @@ pub(super) fn host_rules(open: Open) -> Actions {
 }
 
 /// The actions out and in (module notes), and the session [`Tables`] shows.
-pub(super) fn pump(mut coop: ResMut<Coop>, mut tables: ResMut<Tables>, mut heard: Local<Vec<u8>>) {
+pub(super) fn pump(mut coop: ResMut<Coop>, mut tables: ResMut<Tables>, mut heard: Local<Vec<u8>>, arm: Option<Res<nvf_play::armwrestle_coop::ArmBodies>>) {
     let coop = &mut *coop;
     coop.social_open.set_extra(coop.extra_games);
+    coop.social_open.set_arm_table(arm.and_then(|a| a.table));
     let inbox = std::mem::take(&mut coop.actions_in);
     let Some(link) = coop.link.as_ref() else {
         if tables.on {

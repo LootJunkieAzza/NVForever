@@ -14,7 +14,7 @@
 //! - **Sitting down** on either chair (the furniture's own activation) opens the bout's
 //!   card ([`Page::Offer`]). The other chair is the opponent's.
 //! - **The opponent** (one player alone): the Goodsprings Settler
-//!   (`armwrestle_table::OPPONENT`). The game calls him over when a player sits at the table
+//!   (`armwrestle_table::opponent`, found by editor ID). The game calls him over when a player sits at the table
 //!   with nobody across and he is about; he walks there and sits through his AI. The card
 //!   waits for him to sit ([`Foe`]); his Strength is his own. When he is not about (asleep,
 //!   gone, in a fight) the card says nobody is free, and the player gets up.
@@ -36,7 +36,7 @@
 //!
 //! Log lines start `arm wrestle:`.
 
-use crate::armwrestle_coop::{seed, ArmBodies, ArmSeat, Wrestler, TABLE_KEY};
+use crate::armwrestle_coop::{seed, ArmBodies, ArmSeat, Wrestler};
 use crate::bindings::{Bindings, Control, ControlInput};
 use crate::casino_hud::{row, CardText, CasinoFaces};
 use crate::coop_tables::Tables;
@@ -52,7 +52,7 @@ use fnv_game::armwrestle_table as at;
 use fnv_sim::FormId;
 use fnv_util::words::{tr, trf};
 
-/// The saloon (FalloutNV.esm 0x00106185) [observed].
+/// The saloon, FalloutNV.esm cell GSProspectorSaloonInterior [observed].
 pub const CELL: &str = at::SALOON_EDID;
 /// The tap key [design: one key for everyone, Jump's (Space, A on a controller); jumping is
 /// off while seated, `PlayerSeat::game`].
@@ -277,7 +277,8 @@ fn look(
         );
     }
     bodies.stools = t.stools.map(|s| s.map(|r| r.0));
-    bodies.table = t.table.map(|_| TABLE_KEY);
+    // The key matches go under in co-op: the saloon's cell, which this game found the table in.
+    bodies.table = t.table.map(|_| cell.0);
     *table = t;
 }
 
@@ -302,6 +303,7 @@ fn open(
     time: AidTime,
     mut arm: ResMut<ArmSeat>,
     mut player: ResMut<crate::player::Player>,
+    bodies: Res<ArmBodies>,
 ) {
     let on = seat.on.filter(|_| seat.hold.is_some());
     // Sitting down during a menu is taken once play resumes: the preorder packs' message
@@ -350,7 +352,7 @@ fn open(
         opened: time.elapsed_secs(),
     });
     if arm.coop {
-        arm.at = Some((TABLE_KEY, i as u8, player_strength.round().clamp(1.0, 10.0) as u8));
+        arm.at = bodies.table.map(|key| (key, i as u8, player_strength.round().clamp(1.0, 10.0) as u8));
         arm.asked_npc = false;
     }
 }
@@ -360,22 +362,24 @@ fn watch_foe(time: AidTime, mut screen: ResMut<ArmScreen>, mut script: Option<Re
     let Some(a) = screen.0.as_mut().filter(|a| a.page == Page::Offer && !a.leaving) else { return };
     let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) else { return };
     let other = a.other;
-    let (state, strength) = with_world(rt, &mut sim, |rt| {
+    let (state, strength, npc) = with_world(rt, &mut sim, |rt| {
         let g = &mut rt.game;
-        let state = foe(other, at::called_to(g, at::OPPONENT), at::opponent_seated(g, at::OPPONENT), at::opponent_available(g).is_some());
-        let strength = (state == Foe::Seated).then(|| at::opponent_strength(g, at::OPPONENT));
-        (state, strength)
+        // The Settler is found by editor ID (`at::opponent`); without him the card shows him away.
+        let Some(npc) = at::opponent(g) else { return (foe(other, None, false, false), None, None) };
+        let state = foe(other, at::called_to(g, npc), at::opponent_seated(g, npc), at::opponent_available(g).is_some());
+        let strength = (state == Foe::Seated).then(|| at::opponent_strength(g, npc));
+        (state, strength, Some(npc))
     });
     if a.foe_name.is_empty() {
-        a.foe_name = sim.ref_name(Some(&rt.game), at::OPPONENT.0).map(str::to_string).unwrap_or_else(|| tr("The Settler").into());
+        a.foe_name = npc.and_then(|n| sim.ref_name(Some(&rt.game), n.0)).map(str::to_string).unwrap_or_else(|| tr("The Settler").into());
     }
     if state == a.foe_state && (state != Foe::Seated || a.foe.is_some()) {
         return;
     }
-    info!("arm wrestle: opponent {} ({:08X}) {state:?}", a.foe_name, at::OPPONENT.0);
+    info!("arm wrestle: opponent {} {state:?}", a.foe_name);
     a.foe_state = state;
-    if let Some(s) = strength {
-        a.foe = Some(at::OPPONENT);
+    if let (Some(s), Some(npc)) = (strength, npc) {
+        a.foe = Some(npc);
         a.foe_strength = s;
         a.foe_seated_at = Some(time.elapsed_secs());
     } else {

@@ -8,7 +8,7 @@
 //!   `NVGrinderWorkbench` (STAT, a top 19 from its centre across and 40 along, on X legs
 //!   at its two ends), at scale 1.1, with a `Chair01TableR` and a `Chair01TableL` (FURN)
 //!   across its narrow side, 26 above the floor it stands on, each facing it [observed:
-//!   FalloutNV.esm, the game's own pairs of chairs at a table, e.g. in cell 0x00130B8C a
+//!   FalloutNV.esm, the game's own pairs of chairs at a table, e.g. a
 //!   Chair01TableR at (24, -57) of a dinertable01NV facing it and a Chair01TableL at
 //!   (23, 60) turned 175 degrees, both 27 higher than the table]. The table is the
 //!   narrowest vanilla table with room for the knees under it, so that the wrestlers'
@@ -20,8 +20,8 @@
 //!   centre, 49.5 high), are closed cabinets the knees would go into, and so are the
 //!   barrels (NVWoodBarrel, top 22.3, bulging to 28.4 at knee height) [observed:
 //!   Fallout - Meshes.bsa, 2026-11-11]. The
-//!   chairs are entered from the side, each enabling one side marker (MNAM 0x40000002
-//!   the right one, 0x40000001 the left [observed]); R on one side and L on the other, as
+//!   chairs are entered from the side, each enabling one side marker (the chair records' MNAM:
+//!   one marker for the right chair, another for the left [observed]); R on one side and L on the other, as
 //!   the game pairs them, are both entered from the same side of the table, here the open
 //!   hall to its south. The seated body lands on the chair's origin facing the table
 //!   (docs/spec-notes/furniture.md section 4). The chairs stand nearer the table than the
@@ -51,8 +51,8 @@
 //!   navmesh paths between the saloon's doors, its stools, bar, idle markers and the
 //!   settler keep at least 27 units from it, besides the 24 units the paths keep from
 //!   walls [observed: `fnvtool phys cell` and `fnvtool nav path`, 2026-11-11; the back
-//!   door 0x00108BD6 has no path]. The table does not cut the navmesh: the hall's east
-//!   end is four large triangles (149994, 149995, 150007, 150009), which a cut under its
+//!   door has no path]. The table does not cut the navmesh: the hall's east
+//!   end is four large triangles, which a cut under its
 //!   bounds takes whole, the floor at both seats with them, so the opponent could not
 //!   reach his seat [observed: a test run, "the goal cannot be reached (0
 //!   triangles searched)"]; no path crosses the spot.
@@ -60,8 +60,8 @@
 //!   writes [`Game::extra_games`] each frame). With them off it is not made, one a save kept
 //!   is disabled (so it is not drawn, not solid, not offered), and [`find`] does not see it;
 //!   turned on, it is enabled again, or made, where the saloon is loaded [design].
-//! - **The opponent** ([`OPPONENT`]): the Goodsprings Settler (GSSettlerCM), whose package
-//!   GoodspringsSettlerSaloonPackage (Travel, near the bar stool 0x00106192) keeps him on
+//! - **The opponent** ([`opponent`]): the Goodsprings Settler (GSSettlerCM), whose package
+//!   GoodspringsSettlerSaloonPackage (Travel, near a bar stool) keeps him on
 //!   a stool at the bar all day; he sleeps from 22:00 for 8 hours
 //!   (GSSettler04SleepPackage22x8) [observed: the NPC_ and PACK records]. He has no
 //!   quest of his own, so a minute at the table takes nothing from the game [design]. The
@@ -74,14 +74,14 @@
 use crate::game::Game;
 use fnv_sim::FormId;
 
-/// GSProspectorSaloonInterior [observed: FalloutNV.esm CELL 0x00106185].
+/// The saloon's cell [observed: FalloutNV.esm CELL GSProspectorSaloonInterior].
 pub const SALOON_EDID: &str = "GSProspectorSaloonInterior";
-/// The Fort's plank workbench [observed: STAT 0x00127B85 NVGrinderWorkbench,
+/// The Fort's plank workbench [observed: STAT NVGrinderWorkbench,
 /// architecture/TheFort/NV_Grinder-Workbench.NIF: a top 40 by 19 from its centre and 47
 /// above its origin on the floor; five references in FalloutNV.esm].
 pub const TABLE_EDID: &str = "NVGrinderWorkbench";
 /// The two chairs, seat 0 and seat 1: the game's pair of diner chairs [observed: FURN
-/// 0x0006F8C3 Chair01TableR, 0x0006F8C2 Chair01TableL], kept from the diner-table layout
+/// Chair01TableR and Chair01TableL], kept from the diner-table layout
 /// [design: the saloon's own kind of chair].
 pub const SEAT_EDIDS: [&str; 2] = ["Chair01TableR", "Chair01TableL"];
 
@@ -148,9 +148,10 @@ pub const REFS: [FormId; 3] = [FormId(0xFF7F_A000), FormId(0xFF7F_A001), FormId(
 /// How near its spot a created reference must be to be the table's (or a seat's) [design].
 const SAME_SPOT: f32 = 6.0;
 
-/// The Goodsprings Settler's reference [observed: ACHR 0x00104F08 of NPC_ GSSettlerCM,
-/// placed in the saloon, Strength 5].
-pub const OPPONENT: FormId = FormId(0x0010_4F08);
+/// The Goodsprings Settler's base [observed: NPC_ GSSettlerCM, placed once in the saloon,
+/// Strength 5]. His reference is found in the saloon's cell by this editor ID
+/// ([`opponent`]), not by number.
+pub const OPPONENT_EDID: &str = "GSSettlerCM";
 /// How far from the table the opponent may be to be called over (the saloon is about 1000
 /// across) [design].
 pub const OPPONENT_REACH: f32 = 1600.0;
@@ -182,8 +183,33 @@ fn wrap(a: f32) -> f32 {
     a.rem_euclid(std::f32::consts::TAU)
 }
 
-fn saloon(g: &Game) -> Option<FormId> {
+/// The saloon's cell, by its editor ID ([`SALOON_EDID`]); the key arm wrestling matches
+/// go under in co-op is its number, the same in every game (the table's own reference
+/// is not necessarily).
+pub fn saloon(g: &Game) -> Option<FormId> {
     g.data.by_edid(SALOON_EDID)
+}
+
+/// The Settler's reference: the one placed in the saloon whose base is [`OPPONENT_EDID`],
+/// found once in the load order and kept (`Game::arm_opponent`; a lookup that finds
+/// nothing is tried again). `None` without the saloon or him.
+pub fn opponent(g: &Game) -> Option<FormId> {
+    if let Some(r) = g.arm_opponent.get() {
+        return Some(*r);
+    }
+    let r = find_placed(g, saloon(g)?, g.data.by_edid(OPPONENT_EDID)?)?;
+    Some(*g.arm_opponent.get_or_init(|| r))
+}
+
+/// The first reference placed in `cell` whose base is `base`.
+fn find_placed(g: &Game, cell: FormId, base: FormId) -> Option<FormId> {
+    let placed = &g.world.placed;
+    first_of_base(placed.by_cell.get(&cell)?.iter().filter_map(|r| placed.get(*r).map(|p| (*r, p.base))), base)
+}
+
+/// The first of `refs` (reference, base) made from `base`.
+fn first_of_base(refs: impl Iterator<Item = (FormId, FormId)>, base: FormId) -> Option<FormId> {
+    refs.into_iter().find(|(_, b)| *b == base).map(|(r, _)| r)
 }
 
 /// The created reference of `base` in `cell` standing at `pos`, if there is one.
@@ -302,7 +328,7 @@ fn retire_first_layout(g: &mut Game, cell: FormId) {
 /// a seat elsewhere.
 pub fn opponent_available(g: &Game) -> Option<FormId> {
     let cell = saloon(g)?;
-    let a = OPPONENT;
+    let a = opponent(g)?;
     if !g.present(a) || g.cell_of(a) != Some(cell) {
         return None;
     }
@@ -355,11 +381,12 @@ pub fn opponent_seated(g: &Game, actor: FormId) -> bool {
 /// The seat of the table a player sits on (getting on or on it), when one does: the local
 /// player, or another the game made (a co-op player's body).
 fn player_seat(g: &Game, t: &ArmTable) -> Option<(FormId, u8)> {
+    let npc = opponent(g);
     g.extra.iter().find_map(|(who, e)| {
         let u = e.furniture?;
         let seat = t.stools.iter().position(|&s| s == u.reference)? as u8;
         // A co-op player's body is a created reference [design].
-        let player = *who == FormId::PLAYER_REF || (who.is_dynamic() && *who != OPPONENT);
+        let player = *who == FormId::PLAYER_REF || (who.is_dynamic() && Some(*who) != npc);
         (player && matches!(u.state, 2 | 3)).then_some((*who, seat))
     })
 }
@@ -383,10 +410,11 @@ pub fn tick(g: &mut Game) {
     if g.coop_guest {
         return;
     }
-    let called = called_to(g, OPPONENT);
+    let Some(npc) = opponent(g) else { return };
+    let called = called_to(g, npc);
     let Some(t) = find(g) else {
         if called.is_some() {
-            release_opponent(g, OPPONENT);
+            release_opponent(g, npc);
         }
         return;
     };
@@ -394,16 +422,16 @@ pub fn tick(g: &mut Game) {
         (Some((who, seat)), None) => {
             let other = t.stools[usize::from(1 - seat)];
             if !g.furniture_used_by_other(who, other) && opponent_available(g).is_some() {
-                call_opponent(g, OPPONENT, 1 - seat);
+                call_opponent(g, npc, 1 - seat);
             }
         }
-        (None, Some(_)) => release_opponent(g, OPPONENT),
+        (None, Some(_)) => release_opponent(g, npc),
         // Someone else took the other stool first (another player, or the stranger
         // nvf-play seats there): he goes back.
         (Some((who, seat)), Some(_)) => {
             let other = t.stools[usize::from(1 - seat)];
-            if g.extra.iter().any(|(a, e)| *a != who && *a != OPPONENT && e.furniture.is_some_and(|u| u.reference == other)) {
-                release_opponent(g, OPPONENT);
+            if g.extra.iter().any(|(a, e)| *a != who && *a != npc && e.furniture.is_some_and(|u| u.reference == other)) {
+                release_opponent(g, npc);
             }
         }
         _ => {}
@@ -441,5 +469,13 @@ mod gate_tests {
         assert!(needs_work(true, false, true));
         assert!(!needs_work(true, false, false));
         assert!(!needs_work(true, true, true));
+    }
+
+    #[test]
+    fn the_opponent_is_the_first_reference_of_his_base() {
+        let refs = [(FormId(0x10), FormId(0x1)), (FormId(0x11), FormId(0x2)), (FormId(0x12), FormId(0x2))];
+        assert_eq!(first_of_base(refs.into_iter(), FormId(0x2)), Some(FormId(0x11)));
+        assert_eq!(first_of_base(refs.into_iter(), FormId(0x3)), None);
+        assert_eq!(first_of_base(std::iter::empty(), FormId(0x2)), None);
     }
 }

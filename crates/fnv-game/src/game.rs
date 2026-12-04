@@ -2003,6 +2003,9 @@ pub struct Game<'a> {
     /// written by nvf-play each frame: the arm-wrestling table exists only while it is
     /// (`crate::armwrestle_table`). Not saved.
     pub extra_games: bool,
+    /// The Goodsprings Settler's reference in the saloon, found by editor ID when first
+    /// needed (`crate::armwrestle_table::opponent`). Not saved.
+    pub arm_opponent: std::sync::OnceLock<FormId>,
     /// A co-op replication guest's: the host's actors hostile to the players in the
     /// host's world (fighting one or ready to attack one), which this game's compass marks
     /// hostile as its own would be; this game runs none of the scripts that turned them.
@@ -3303,6 +3306,7 @@ impl<'a> Game<'a> {
             coop_actors: BTreeMap::new(),
             coop_guest: false,
             extra_games: false,
+            arm_opponent: std::sync::OnceLock::new(),
             coop_hostile: BTreeSet::new(),
             coop_deaths_taken_back: BTreeMap::new(),
             world_logic_off: false,

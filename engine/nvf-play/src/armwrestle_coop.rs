@@ -205,7 +205,7 @@ impl ArmView {
 /// gave the same round before: its start (on this game's clock) through the result, and
 /// the moment it was first seen won. Rebuilt afresh, a won bout began and ended now: the
 /// screen logged "won after -3.0s", and its result never held long enough to close
-/// (`armwrestle.rs`, `RESULT_HOLD` from the end) [observed: two-player test run, 2026-11-11].
+/// (`armwrestle.rs`, `RESULT_HOLD` from the end) [observed: a two-player run].
 pub fn keep_clock(b: &mut Bout, old: Option<&Bout>, now: f32) {
     let Some(old) = old else { return };
     if b.phase != BoutPhase::Done {
@@ -510,8 +510,10 @@ pub struct ArmBodies {
     /// This game's chairs, side 0 and 1 (filled where the table is found,
     /// `crate::armwrestle`).
     pub stools: [Option<u32>; 2],
-    /// The table's key the matches are under (see [`TABLE_KEY`]); `None` outside the
-    /// saloon or without the table.
+    /// The table's key the matches are under: the number of the saloon's cell (found by
+    /// its editor ID, `fnv_game::armwrestle_table::SALOON_EDID`), the same in every game
+    /// where the table's own reference is not necessarily; `None` outside the saloon or
+    /// without the table.
     pub table: Option<u32>,
     /// A player wrestling here: this game's chair for it, and whether its match is under
     /// way (not yet won).
@@ -556,10 +558,6 @@ impl ArmBodies {
         self.npcs = npcs;
     }
 }
-
-/// The key matches at the Prospector Saloon's table go under in co-op: the saloon's cell
-/// (the same in every game), where the table's own reference is not necessarily.
-pub const TABLE_KEY: u32 = 0x0010_6185;
 
 /// The host's co-op id ([`nvf_coop`]'s `Session::id`).
 pub const HOST: u8 = 0;
@@ -662,11 +660,11 @@ impl Plugin for ArmCoopPlugin {
 }
 
 /// What the match drawn here comes from this frame: the host's own, or the one it sent.
-fn current(host: bool, decider: &Decider, feed: &ArmFeed, me: u8, now: f32) -> Option<(u32, ArmView)> {
+fn current(host: bool, decider: &Decider, feed: &ArmFeed, key: Option<u32>, me: u8, now: f32) -> Option<(u32, ArmView)> {
     if host {
         decider.view(me, now)
     } else {
-        feed.fresh(now).map(|v| (TABLE_KEY, v))
+        feed.fresh(now).and_then(|v| key.map(|k| (k, v)))
     }
 }
 
@@ -784,11 +782,11 @@ fn arm_coop(
     if host {
         decider.step(now);
         // The match goes out: at once while it changes, and now and then while it stays.
-        match decider.view(me, now).map(|(_, v)| v) {
-            Some(v) => {
+        match decider.view(me, now) {
+            Some((table, v)) => {
                 let due = if sent.view.as_ref().is_some_and(|s| s.same_state(&v)) { now - sent.view_at >= VIEW_AGAIN } else { now - sent.view_at >= VIEW_EVERY };
                 if due {
-                    tables.send(TABLE_KEY, game::ARMWRESTLE, ArmAction::View(v).encode());
+                    tables.send(table, game::ARMWRESTLE, ArmAction::View(v).encode());
                     sent.view = Some(v);
                     sent.view_at = now;
                 }
@@ -798,7 +796,7 @@ fn arm_coop(
     }
 
     // The match to draw at this player's table.
-    let cur = current(host, &decider, &feed, me, now);
+    let cur = current(host, &decider, &feed, bodies.table, me, now);
     let shown = seat.at.and_then(|(t, _, _)| cur.filter(|(tt, _)| *tt == t)).map(|(_, v)| v);
     let was = seat.bout.as_ref().map(|b| (b.0, b.1.phase, b.1.winner));
     let old = seat.bout.take();
@@ -883,11 +881,12 @@ fn arm_npc(time: crate::pause::AidTime, tables: Option<Res<Tables>>, extra: Opti
         let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) else { return };
         let seated = crate::script::with_world(rt, &mut sim, |rt| {
             let g = &mut rt.game;
-            (at::called_to(g, at::OPPONENT) == Some(fnv_sim::FormId(stool)) && at::opponent_seated(g, at::OPPONENT)).then(|| at::opponent_strength(g, at::OPPONENT))
+            let npc = at::opponent(g)?;
+            (at::called_to(g, npc) == Some(fnv_sim::FormId(stool)) && at::opponent_seated(g, npc)).then(|| (npc, at::opponent_strength(g, npc)))
         });
-        if let Some(strength) = seated {
-            info!("arm wrestling: the opponent {:08X} (Strength {strength}) joins the match on side {side}", at::OPPONENT.0);
-            decider.sit(table, side, Wrestler::Npc(at::OPPONENT.0), strength.round().clamp(0.0, 255.0) as u8, now, seed(stool, now));
+        if let Some((npc, strength)) = seated {
+            info!("arm wrestling: the opponent {:08X} (Strength {strength}) joins the match on side {side}", npc.0);
+            decider.sit(table, side, Wrestler::Npc(npc.0), strength.round().clamp(0.0, 255.0) as u8, now, seed(stool, now));
         }
     }
     for (_, r) in decider.npcs_left_alone() {
@@ -956,7 +955,7 @@ fn watch_meter(mut commands: Commands, watch: Res<ArmWatch>, tables: Option<Res<
 }
 
 /// Test aid `NVF_PLAY_TEST_ARMWRESTLE_COOP`: comma-separated `key=value`, times in seconds of
-/// the run. `table=<key, hex>` the table, `side=0|1` the chair, `str=<n>` the Strength,
+/// the run. `table=<key, hex>` the table (without it, the saloon's cell where this game is), `side=0|1` the chair, `str=<n>` the Strength,
 /// `sit=<t>` sits at `t`, `rate=<n>` taps a second while a match of this player's pulls,
 /// `again=<t>` asks for another match at `t`, `up=<t>` gets up at `t`. Without `sit` the
 /// player only watches.
@@ -973,7 +972,7 @@ pub struct Aid {
 
 impl Aid {
     pub fn parse(s: &str) -> Option<Aid> {
-        let mut a = Aid { strength: 5, rate: 8.0, table: TABLE_KEY, ..Default::default() };
+        let mut a = Aid { strength: 5, rate: 8.0, ..Default::default() };
         for kv in s.split(',').map(str::trim).filter(|k| !k.is_empty()) {
             let (k, v) = kv.split_once('=')?;
             let t = || v.parse::<f32>().ok();
@@ -1001,14 +1000,17 @@ struct AidState {
 
 /// Plays [`Aid`]: sits, taps at its rate while this player's match pulls, asks again,
 /// gets up (what the table's screen does for a player at the keys).
-fn arm_aid(time: Res<Time<Real>>, mut seat: ResMut<ArmSeat>, tables: Option<Res<Tables>>, mut st: Local<AidState>) {
+fn arm_aid(time: Res<Time<Real>>, mut seat: ResMut<ArmSeat>, tables: Option<Res<Tables>>, bodies: Res<ArmBodies>, mut st: Local<AidState>) {
     let aid = st.aid.get_or_insert_with(|| std::env::var("NVF_PLAY_TEST_ARMWRESTLE_COOP").ok().and_then(|v| Aid::parse(&v))).clone();
     let Some(aid) = aid else { return };
     let now = time.elapsed_secs();
     if let Some(t) = aid.sit.filter(|t| now >= *t && !st.did[0]) {
-        st.did[0] = true;
-        seat.at = Some((aid.table, aid.side, aid.strength));
-        info!("arm wrestling aid: sit at 0x{:08X} side {} at {t:.0} s", aid.table, aid.side);
+        // Not before this game has found the table, when none was named.
+        if let Some(key) = Some(aid.table).filter(|k| *k != 0).or(bodies.table) {
+            st.did[0] = true;
+            seat.at = Some((key, aid.side, aid.strength));
+            info!("arm wrestling aid: sit at 0x{key:08X} side {} at {t:.0} s", aid.side);
+        }
     }
     if let Some(t) = aid.again.filter(|t| now >= *t && !st.did[1]) {
         st.did[1] = true;
@@ -1035,6 +1037,9 @@ fn arm_aid(time: Res<Time<Real>>, mut seat: ResMut<ArmSeat>, tables: Option<Res<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A table key for the tests (the game's is the saloon's cell, found by editor ID).
+    const TABLE_KEY: u32 = 0x0010_0001;
 
     /// A bout seen pulling and then won keeps its start, and its end from the frame it
     /// was first seen won: the time is the pull's, never negative, and the result's
@@ -1237,6 +1242,7 @@ mod tests {
         let a = Aid::parse("table=0x00ABC123,side=1,str=7,sit=20,rate=9.5,again=60,up=90").unwrap();
         assert_eq!(a, Aid { table: 0x00AB_C123, side: 1, strength: 7, sit: Some(20.0), rate: 9.5, again: Some(60.0), up: Some(90.0) });
         assert_eq!(Aid::parse("table=0x10").unwrap().sit, None);
+        assert_eq!(Aid::parse("sit=3").unwrap().table, 0, "unnamed: the table this game finds");
         assert!(Aid::parse("seat=1").is_none());
     }
 
@@ -1306,9 +1312,10 @@ mod tests {
         let mut d = Decider::default();
         d.sit(TABLE_KEY, 0, Wrestler::Player(0), 5, 0.0, 1);
         d.sit(TABLE_KEY, 1, Wrestler::Player(1), 5, 0.0, 1);
-        assert!(current(true, &d, &ArmFeed::default(), 0, 1.0).is_some());
-        assert!(current(false, &d, &ArmFeed::default(), 1, 1.0).is_none(), "a guest has only what it was sent");
-        assert_eq!(current(false, &Decider::default(), &feed, 1, 11.0).map(|c| c.0), Some(TABLE_KEY));
+        assert!(current(true, &d, &ArmFeed::default(), Some(TABLE_KEY), 0, 1.0).is_some());
+        assert!(current(false, &d, &ArmFeed::default(), Some(TABLE_KEY), 1, 1.0).is_none(), "a guest has only what it was sent");
+        assert_eq!(current(false, &Decider::default(), &feed, Some(TABLE_KEY), 1, 11.0).map(|c| c.0), Some(TABLE_KEY));
+        assert!(current(false, &Decider::default(), &feed, None, 1, 11.0).is_none(), "outside the saloon a guest draws no match");
     }
 
     #[test]
