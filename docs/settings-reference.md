@@ -1141,6 +1141,25 @@ below cover them all.
 
 ## Graphics › Quality
 
+### `look`: Look preset
+
+- On the page: Sets every effect row to the look Vanilla (the original's, NVForever's
+  additions off) or Enhanced (NVForever's enhanced effects). The Quality rows keep theirs.
+  Custom: neither matches.
+- In full: The in-game form of `--graphics vanilla|enhanced` [design: #5806]. Taking a look
+  sets every effect row whose value the look decides to that look's value, each as a change
+  on the page would: Vanilla turns every addition of NVForever off; Enhanced turns the
+  enhanced effects on (Ambient occlusion at Quality, the 7 x 7 full-detail ring) and keeps
+  the additions that are off in both looks off. It never sets a Quality row (Light glow and
+  Mirrored reflections stay the Quality preset's), Anti-aliasing, Shadow filtering, the
+  upscaler or frame generation, so Look and Quality are two picks. Rows that apply at the
+  next start (Physical lighting, Subsurface scattering, Authored materials) still do, as
+  their notes say; a row greyed out takes no change and is not asked. Custom: the effect
+  rows match neither look; it is offered only then. Kept as `look=` in NVForever.ini; the
+  stored name sets nothing at the start (the effect rows are kept on their own).
+- More: docs/spec-notes/quality-presets.md
+- Registered in `engine/nvforever/src/quality.rs`
+
 ### `quality`: Quality preset
 
 - On the page: Sets the rows the quality presets cover to the game folder's low.ini to
