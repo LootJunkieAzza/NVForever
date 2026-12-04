@@ -27,7 +27,7 @@ pub struct Compiled {
 }
 
 pub struct Compiler {
-    cache: ShaderCache<Compiled, ()>,
+    cache: ShaderCache<Compiled, naga::valid::Capabilities>,
     shaders: HashMap<String, AssetId<Shader>>,
     assets: Assets<Shader>,
     /// `pbr_functions` also takes the ambient occlusion's hook (nvforever ssao_lighting.rs),
@@ -47,37 +47,37 @@ impl Compiler {
     /// `remove_invariance` restores the unannotated producer in memory. This runs
     /// through WESL and Naga too; it is not a source-text assertion.
     pub fn new(remove_invariance: &[&str]) -> Self {
-        Self::build(remove_invariance, false, false, false, false)
+        Self::build(remove_invariance, false, false, false, false, naga::valid::Capabilities::default())
     }
 
     /// The production sources with the ambient occlusion's hook in `pbr_functions` as well,
     /// and nvf_assets' shaders (the NIF material) registered.
     pub fn with_ambient_occlusion_hook() -> Self {
-        Self::build(&[], true, false, false, false)
+        Self::build(&[], true, false, false, false, naga::valid::Capabilities::default())
     }
 
     /// As [`Self::with_ambient_occlusion_hook`], with the reflection gate after the hook.
     pub fn with_reflection_gate() -> Self {
-        Self::build(&[], true, true, false, false)
+        Self::build(&[], true, true, false, false, naga::valid::Capabilities::default())
     }
 
     /// The production sources with the physical PBR patches (`Fd_OrenNayar`, full
     /// Cook-Torrance Fresnel, linear diffuse/ambient) and the ambient occlusion's hook for
     /// them (#3828's split part 2).
     pub fn with_physical_pbr() -> Self {
-        Self::build(&[], true, false, true, false)
+        Self::build(&[], true, false, true, false, naga::valid::Capabilities::default())
     }
 
     /// The physical PBR patches with the reflection gate after them (Physical lighting in a
     /// run with authored reflections, nvforever lights.rs `gating`).
     pub fn with_physical_pbr_and_gate() -> Self {
-        Self::build(&[], true, true, true, false)
+        Self::build(&[], true, true, true, false, naga::valid::Capabilities::default())
     }
 
     /// The production sources with the subsurface scattering hook (nvforever sss.rs), on
     /// the display-value or the physical light loop.
     pub fn with_sss(physical_pbr: bool) -> Self {
-        Self::build(&[], true, false, physical_pbr, true)
+        Self::build(&[], true, false, physical_pbr, true, naga::valid::Capabilities::default())
     }
 
     fn build(
@@ -86,9 +86,10 @@ impl Compiler {
         reflection_gate: bool,
         physical_pbr: bool,
         sss: bool,
+        capabilities: naga::valid::Capabilities,
     ) -> Self {
         let mut compiler = Self {
-            cache: ShaderCache::new((), |_, source, _| {
+            cache: ShaderCache::new(capabilities, |&capabilities, source, _| {
                 let ShaderCacheSource::Wgsl(wgsl) = source else {
                     panic!("WESL must compose to WGSL");
                 };
@@ -96,7 +97,7 @@ impl Compiler {
                     .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&wgsl)));
                 let info = naga::valid::Validator::new(
                     naga::valid::ValidationFlags::all(),
-                    naga::valid::Capabilities::default(),
+                    capabilities,
                 )
                 .validate(&module)
                 .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&wgsl)));
@@ -201,6 +202,17 @@ impl Compiler {
         }
     }
 
+    /// Physical PBR with the capabilities needed by the bindless parallax variants.
+    pub fn with_parallax() -> Self {
+        use naga::valid::Capabilities;
+
+        let capabilities = Capabilities::default()
+            | Capabilities::TEXTURE_AND_SAMPLER_BINDING_ARRAY
+            | Capabilities::TEXTURE_AND_SAMPLER_BINDING_ARRAY_NON_UNIFORM_INDEXING
+            | Capabilities::IMMEDIATES;
+        Self::build(&[], true, false, true, false, capabilities)
+    }
+
     pub fn register(&mut self, name: &str, source: String) {
         let shader = Shader::from_wesl(source, format!("embedded://{name}"));
         let id = self.assets.add(shader.clone()).id();
@@ -220,8 +232,6 @@ impl Compiler {
             "VERTEX_POSITIONS",
             "VERTEX_UVS",
             "VERTEX_UVS_A",
-            "VERTEX_UVS_B",
-            "VERTEX_COLORS",
             "VERTEX_OUTPUT_INSTANCE_INDEX",
             "AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_3",
             "AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_6",
@@ -231,6 +241,9 @@ impl Compiler {
         .collect();
         if prepass && !extra.contains(&"PREPASS_PIPELINE") {
             definitions.push("PREPASS_PIPELINE".into());
+        }
+        if !extra.contains(&"MESHLET_MESH_MATERIAL_PASS") {
+            definitions.extend(["VERTEX_UVS_B".into(), "VERTEX_COLORS".into()]);
         }
         if normal_attributes {
             definitions.extend(
