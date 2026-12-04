@@ -1,6 +1,7 @@
 //! Seamless doors: the fade (#5771, docs/design/seamless-doors.md).
 //!
-//! A crossing ([`Phase::Fading`], begun by activation through [`Staged::begin_crossing`])
+//! A crossing ([`Phase::Fading`], begun by activation through [`Staged::begin_crossing`], or
+//! by a Walk pair standing open, [`Phase::Open`], until the player walks through in phase 5)
 //! fades the screen to black over [`FADE_OUT`], sends the [`PlaceSwap`] at full black (the
 //! player lands on the door's XTEL with its heading, standing still, the pitch kept), then
 //! fades back in over [`FADE_IN`] in the place entered; the staged place is then
@@ -79,6 +80,11 @@ pub fn run(
     mut swaps: MessageWriter<PlaceSwap>,
     mut black: Query<(Entity, &mut BackgroundColor, &mut Visibility), With<Black>>,
 ) {
+    // A Walk pair standing open goes through behind the fade, as an Instant pair does when
+    // activated, until the player walks through (phase 5) [design, #5771].
+    if staged.0.as_ref().is_some_and(|s| s.phase == Phase::Open) {
+        staged.begin_crossing(time.elapsed_secs());
+    }
     let Some((since, swapped)) = staged.0.as_ref().and_then(|s| match s.phase {
         Phase::Fading { since, swapped } => Some((since, swapped)),
         _ => None,

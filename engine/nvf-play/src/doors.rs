@@ -15,6 +15,13 @@
 //! which nvforever plays at the door (`anim_sounds.rs`). A sequence without sound keys
 //! asks for the DOOR record's open (SNAM) or close (ANAM) sound as it starts [design;
 //! docs/spec-notes/audio.md §10].
+//!
+//! Seamless doors (#5771, docs/design/seamless-doors.md): with the `seamless-doors` row on,
+//! nvforever also draws a seamless door's load doors with a rig and knows them here: one
+//! whose model has the two sequences by them, a single leaf without any by its generated
+//! swing ([`DoorTiming::leaf`]). Their moves stay the clock's own ([`Doors::register_load_door`]),
+//! and the staged pair's two doors move together ([`Doors::mirror_pair`], [`set_pair`])
+//! [design, #5771].
 
 use crate::sim::SimState;
 use bevy::prelude::*;
@@ -50,7 +57,17 @@ impl DoorTiming {
     pub fn from_sequences(open: &AnimSequence, close: &AnimSequence) -> DoorTiming {
         DoorTiming::new((open.start, open.stop, &open.text_keys), (close.start, close.stop, &close.text_keys))
     }
+
+    /// [design, #5771] A seamless door's generated leaf swing (a model with no sequences to
+    /// time it): [`LEAF_SWING_SECS`] each way and no sound keys, so its DOOR record's open
+    /// (SNAM) and close (ANAM) sounds play as it starts, as for a sequence that names none.
+    pub fn leaf() -> DoorTiming {
+        DoorTiming { open_end: LEAF_SWING_SECS, close_end: LEAF_SWING_SECS, open_sounds: Vec::new(), close_sounds: Vec::new() }
+    }
 }
+
+/// [design, #5771] Seconds a seamless door's generated leaf swing takes, opening and closing.
+pub const LEAF_SWING_SECS: f32 = 1.0;
 
 /// One door.
 #[derive(Debug, Clone, PartialEq)]
@@ -61,6 +78,9 @@ pub struct Door {
     sim_seen: Option<bool>,
     /// Opened or closed here (not by the simulation): to write to the simulation.
     to_sim: Option<bool>,
+    /// A seamless door's load door ([`Doors::register_load_door`]): its moves are never
+    /// written to the simulation.
+    load: bool,
 }
 
 /// Every door seen so far, by FormID. Doors are kept when their cells unload, so a door
@@ -79,6 +99,22 @@ impl Doors {
             timing,
             sim_seen: None,
             to_sim: None,
+            load: false,
+        });
+    }
+
+    /// [design, #5771] Know load door `id`, drawn with a rig while the `seamless-doors` row is
+    /// on, as [`Doors::register`] does, but with its moves kept out of the simulation:
+    /// activating a load door travels, it does not open it (fnv-sim), so its open flag stays
+    /// as placed (unless a script sets it, which the door follows), and a load puts the door
+    /// at rest as that flag has it ([`Doors::rest_as_restored`]): closed.
+    pub fn register_load_door(&mut self, id: u32, open: bool, timing: DoorTiming) {
+        self.map.entry(id).or_insert_with(|| Door {
+            motion: DoorMotion::new(open, timing.open_end, timing.close_end),
+            timing,
+            sim_seen: None,
+            to_sim: None,
+            load: true,
         });
     }
 
@@ -92,7 +128,9 @@ impl Doors {
         let Some(d) = self.map.get_mut(&id) else { return false };
         let started = d.motion.set_open(open);
         if started {
-            d.to_sim = Some(open);
+            if !d.load {
+                d.to_sim = Some(open);
+            }
             info!("door 0x{id:08X} {}", if open { "opening" } else { "closing" });
         }
         started
@@ -102,6 +140,21 @@ impl Doors {
     /// not known here.
     pub fn is_open(&self, id: u32) -> Option<bool> {
         self.map.get(&id).map(|d| d.motion.is_open())
+    }
+
+    /// [design, #5771] Keep doors `a` and `b`, a seamless pair, headed the same way (open or
+    /// closed): `was` is where both were headed when last seen agreeing (`None`: not seen
+    /// yet). One told to move since (activation, a script, an actor) and the other not: the
+    /// other is told too, turning back from where it is if it was swinging; a pair found
+    /// disagreeing with nothing seen before rests closed. Where both are headed now; `None`
+    /// while either is not known here (drawn without a rig).
+    pub fn mirror_pair(&mut self, a: u32, b: u32, was: Option<bool>) -> Option<bool> {
+        let (ta, tb) = (self.map.get(&a)?.motion.opens(), self.map.get(&b)?.motion.opens());
+        // Disagreeing, one of them is still where both were: the other moved.
+        let want = if ta == tb { ta } else { was.is_some_and(|w| !w) };
+        self.set_open(a, want);
+        self.set_open(b, want);
+        Some(want)
     }
 
     /// Every door known here (co-op shares the ones that move, nvforever `coop.rs`).
@@ -138,7 +191,8 @@ impl Doors {
     /// from the plugins' state while the world streams in under the loading screen) stands
     /// at rest as the save has it, and what it saw or meant to write of the world before is
     /// forgotten. Called before the load's own scripts run, so a door one of them changes
-    /// moves as any other change does.
+    /// moves as any other change does. A seamless door's load door, whose moves never reach
+    /// the simulation ([`Doors::register_load_door`]), stands as placed: closed.
     pub(crate) fn rest_as_restored(&mut self, sim: &SimState) {
         for (&id, d) in self.map.iter_mut() {
             let open = sim_open(sim, id);
@@ -178,6 +232,15 @@ impl Doors {
     }
 }
 
+/// [design, #5771] Open (`true`) or close both doors of a seamless pair, `a` and `b`, in one
+/// go (`crate::seamless`'s flow): they start in the same frame, and [`Doors::mirror_pair`]
+/// then finds them agreeing. A door not known here (drawn without a rig) is left out, as
+/// [`Doors::set_open`] leaves it.
+pub fn set_pair(doors: &mut Doors, a: u32, b: u32, open: bool) {
+    doors.set_open(a, open);
+    doors.set_open(b, open);
+}
+
 /// A sound a moving door asks for: at the door, by nvforever.
 #[derive(Message, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct DoorSound {
@@ -201,12 +264,26 @@ impl Plugin for DoorsPlugin {
         app.init_resource::<Doors>()
             .add_message::<DoorSound>()
             .configure_sets(Update, DoorSystems.before(crate::PlaySet::Physics))
-            .add_systems(Update, (sync_sim.run_if(resource_exists::<SimState>), advance, tell_scripts).chain().in_set(DoorSystems));
+            .add_systems(Update, (sync_sim.run_if(resource_exists::<SimState>), mirror_pair, advance, tell_scripts).chain().in_set(DoorSystems));
     }
 }
 
 fn sync_sim(mut doors: ResMut<Doors>, mut sim: ResMut<SimState>) {
     doors.follow_sim(&mut sim);
+}
+
+/// The staged pair (lower door first) and where it was last heading.
+type SeenPair = Option<((u32, u32), Option<bool>)>;
+
+/// [design, #5771] The staged seamless pair's two doors move together, whichever of them
+/// was told to ([`Doors::mirror_pair`]); before [`advance`], so both start in one frame.
+fn mirror_pair(staged: Option<Res<crate::seamless::Staged>>, mut doors: ResMut<Doors>, mut seen: Local<SeenPair>) {
+    let Some(pair) = staged.as_deref().and_then(|s| s.0.as_ref()).map(|s| (s.link.door.min(s.link.partner), s.link.door.max(s.link.partner))) else {
+        *seen = None;
+        return;
+    };
+    let was = (*seen).filter(|(p, _)| *p == pair).and_then(|(_, w)| w);
+    *seen = Some((pair, doors.mirror_pair(pair.0, pair.1, was)));
 }
 
 /// Tell the scripts the open state of every door and animated container known here
@@ -344,5 +421,54 @@ mod tests {
         doors.follow_sim(&mut sim);
         assert!(sim_open(&sim, 8));
         assert_eq!(doors.advance(0.5), vec![DoorSound { door: 8, opening: true, key: Some("DRSOpen".to_string()) }]);
+    }
+
+    /// #5771: a seamless door's load door moves on the clock alone: its opening is not
+    /// written to the simulation, the simulation's flag it left alone does not shut it
+    /// again, its leaf swing asks for the DOOR record's sound as it starts and ends after
+    /// [`LEAF_SWING_SECS`], and a load puts it at rest closed.
+    #[test]
+    fn a_load_doors_moves_stay_out_of_the_simulation() {
+        let mut sim = door_sim(&[(7, false)]);
+        let mut doors = Doors::default();
+        doors.register_load_door(7, false, DoorTiming::leaf());
+        doors.follow_sim(&mut sim);
+        assert!(doors.set_open(7, true));
+        doors.follow_sim(&mut sim);
+        assert!(!sim_open(&sim, 7), "not written");
+        assert_eq!(phase(&doors, 7), DoorPhase::Opening, "not shut by the flag left alone");
+        assert_eq!(doors.advance(0.1), vec![DoorSound { door: 7, opening: true, key: None }]);
+        doors.advance(LEAF_SWING_SECS);
+        assert_eq!(phase(&doors, 7), DoorPhase::Open);
+        doors.rest_as_restored(&sim);
+        assert_eq!(phase(&doors, 7), DoorPhase::Closed);
+    }
+
+    /// #5771: one door of the staged pair told to open, close or turn back takes its partner
+    /// along; `set_pair` moves both at once; a pair found disagreeing with nothing seen
+    /// before rests closed; a door not known here (drawn without a rig) leaves it alone.
+    #[test]
+    fn one_door_of_the_staged_pair_takes_its_partner_along() {
+        let mut doors = Doors::default();
+        doors.register_load_door(1, false, DoorTiming::leaf());
+        doors.register_load_door(2, false, timing());
+        assert_eq!(doors.mirror_pair(1, 2, None), Some(false));
+        assert_eq!(doors.mirror_pair(1, 3, Some(false)), None, "a door not known here");
+        assert!(doors.set_open(2, true));
+        assert_eq!(doors.mirror_pair(1, 2, Some(false)), Some(true));
+        assert_eq!((phase(&doors, 1), phase(&doors, 2)), (DoorPhase::Opening, DoorPhase::Opening));
+        // Halfway, the first is told to close: the second turns back with it.
+        doors.advance(0.5);
+        assert!(doors.set_open(1, false));
+        assert_eq!(doors.mirror_pair(1, 2, Some(true)), Some(false));
+        assert_eq!(phase(&doors, 2), DoorPhase::Closing);
+        doors.advance(2.0);
+        set_pair(&mut doors, 1, 2, true);
+        assert_eq!((phase(&doors, 1), phase(&doors, 2)), (DoorPhase::Opening, DoorPhase::Opening));
+        assert_eq!(doors.mirror_pair(1, 2, Some(false)), Some(true));
+        doors.advance(2.0);
+        assert!(doors.set_open(1, false));
+        assert_eq!(doors.mirror_pair(1, 2, None), Some(false), "nothing seen before");
+        assert_eq!(phase(&doors, 2), DoorPhase::Closing);
     }
 }

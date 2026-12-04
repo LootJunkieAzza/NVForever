@@ -9,6 +9,7 @@ use bevy::math::Affine3A;
 use bevy::prelude::*;
 use bevy::tasks::{futures::check_ready, Task};
 use fnv_esm::{LoadOrder, Plugin as EsmPlugin, Schema as EsmSchema};
+use fnv_world::doorway::{classify, door_frame, DoorFrame, DoorInputs, DoorKind};
 use fnv_world::imposter::ImposterRegions;
 use fnv_world::placed::{base_object, placement, BaseObject, Placement};
 use fnv_world::transform::ref_rotation;
@@ -18,7 +19,7 @@ use nvf_assets::actor::{ActorCtx, ActorParts};
 use nvf_assets::model::{ModelCtx, PreparedModel};
 use nvf_assets::{nif_material, NifMaterial};
 use nvf_play::{RefVisual, RenderCell};
-use nvf_play::seamless::{FarModel, PlaceSwap, StageEvent, StagedRender};
+use nvf_play::seamless::{FarModel, PlaceSwap, SeamlessSettings, StageEvent, StagedRender};
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::FRAC_PI_2;
 use std::path::{Path, PathBuf};
@@ -398,7 +399,9 @@ pub struct StreamStats {
     pub refs_animated: usize,
     /// Of those, references whose base has "Random Anim Start" (a spread start phase).
     pub refs_random_start: usize,
-    /// Doors that open in place, drawn with their node hierarchy (`crate::doors`).
+    /// Doors posed from their state (`crate::doors`): drawn with their node hierarchy (those
+    /// that open in place; a seamless door's load doors while the row is on, #5771), or a
+    /// seamless door's single leaf, swung whole.
     pub refs_doors: usize,
     /// Drawn references whose model has named sequences scripts can play (object_anims.rs).
     pub refs_group_rigs: usize,
@@ -458,9 +461,15 @@ pub fn setup_root(mut commands: Commands) {
     commands.spawn((Name::new("Staged world"), StagedRoot, PlaceRoot { slot: Slot::A }, game_to_bevy(), Visibility::default(), ChildOf(parent)));
 }
 
-/// [`stream`]'s actor resources and the frame's pace, as one parameter (a system takes at
-/// most 16).
-type StreamActors<'w> = (Option<Res<'w, crate::actors::ActorWorld>>, Option<Res<'w, nvf_play::sim::SimState>>, ResMut<'w, crate::readahead::ReadAhead>, Res<'w, crate::stream_pace::StreamPace>);
+/// [`stream`]'s actor resources, the frame's pace and the `seamless-doors` row (which load
+/// doors get a rig, [`LoadDoorRigs`]), as one parameter (a system takes at most 16).
+type StreamActors<'w> = (
+    Option<Res<'w, crate::actors::ActorWorld>>,
+    Option<Res<'w, nvf_play::sim::SimState>>,
+    ResMut<'w, crate::readahead::ReadAhead>,
+    Res<'w, crate::stream_pace::StreamPace>,
+    Option<Res<'w, SeamlessSettings>>,
+);
 
 #[allow(clippy::too_many_arguments)]
 pub fn stream(
@@ -476,7 +485,7 @@ pub fn stream(
     mut grass: crate::grass::GrassCtx,
     mut emittance: ResMut<crate::emittance::EmittanceState>,
     time: Res<Time>,
-    (actor_world, sim, mut ahead, pace): StreamActors,
+    (actor_world, sim, mut ahead, pace, seamless): StreamActors,
     mut actor_parts: ResMut<ActorParts>,
     loading: Option<Res<nvf_play::loading::Loading>>,
     children: Query<&Children>,
@@ -495,6 +504,7 @@ pub fn stream(
     let pool_start = loading.as_deref().is_some_and(|l| start_pool_cells(pool_prep, l.starting(), l.travelling()));
     let behind_screen = loading.is_some_and(|l| l.unseen_frames());
     let mut actors = actor_world.as_deref().map(|w| (w, &mut *actor_parts, sim.as_deref().map(|s| &s.world), &mut *ahead));
+    let rigs = LoadDoorRigs::new(seamless.as_deref(), sim.as_deref());
     // Before the start square is in, and behind a loading screen, the budgets are whole.
     let paced = streamer.settled && !behind_screen;
     despawn_dying_up_to(&mut commands, &mut streamer.dying, &children, if paced { pace.count(DESPAWN_PER_FRAME) } else { DESPAWN_PER_FRAME });
@@ -502,7 +512,7 @@ pub fn stream(
         if streamer.loaded.is_empty() {
             let t0 = std::time::Instant::now();
             let s = &mut *streamer;
-            let e = load_cell(&mut commands, &world, CellKey::Interior(id), &mut models, &mut terrain, &mut water, &mut trees, &mut grass, &mut emittance, &mut actors, s);
+            let e = load_cell(&mut commands, &world, CellKey::Interior(id), &mut models, &mut terrain, &mut water, &mut trees, &mut grass, &mut emittance, &mut actors, rigs, s);
             commands.entity(root).add_child(e);
             streamer.loaded.insert(INTERIOR_KEY, e);
             streamer.stats.cells_loaded += 1;
@@ -522,7 +532,7 @@ pub fn stream(
     let deadline = frame_start + if paced { pace.time(SPAWN_BUDGET) } else { LOADING_SCREEN_FRAME };
     let frame = CellFrame { start: frame_start, deadline, budgeted: paced, behind_screen, pool_start };
     let radius = streamer.radius;
-    stream_cells(&mut commands, &world, &mut streamer, root, (centre, radius), frame, &time, &mut models, &mut terrain, &mut water, &mut trees, &mut grass, &mut emittance, &mut actors);
+    stream_cells(&mut commands, &world, &mut streamer, root, (centre, radius), frame, &time, &mut models, &mut terrain, &mut water, &mut trees, &mut grass, &mut emittance, &mut actors, rigs);
     if paced {
         pace.spent(frame_start.elapsed());
     }
@@ -549,7 +559,7 @@ struct CellFrame {
 /// models are prepared (or after waiting [`MAX_WAIT_SECS`]), nearest first, as `frame`
 /// allows; settled once every cell wanted is in. [`stream`] runs it for the current place
 /// around the camera (or a travel's arrival), [`stream_staged`] for the staged place
-/// around the far door's arrival (#5771).
+/// around the far door's arrival (#5771). `rigs`: the load doors drawn with a rig.
 #[allow(clippy::too_many_arguments)]
 fn stream_cells(
     commands: &mut Commands,
@@ -566,6 +576,7 @@ fn stream_cells(
     grass: &mut crate::grass::GrassCtx,
     emittance: &mut crate::emittance::EmittanceState,
     actors: &mut Option<ActorDraw<'_, '_>>,
+    rigs: LoadDoorRigs,
 ) {
     let CellFrame { start: frame_start, deadline, budgeted, behind_screen, pool_start } = frame;
     streamer.centre = Some(centre);
@@ -635,7 +646,7 @@ fn stream_cells(
             let _span = info_span!("world::cell_refs").entered();
             let (e, origin) = (sp.entity, sp.origin);
             spawn_until(&sp.refs, &mut sp.next, budgeted.then_some(deadline), |r| {
-                spawn_ref(commands, world, e, origin, r, models, water, trees, emittance, actors, s)
+                spawn_ref(commands, world, e, origin, r, models, water, trees, emittance, actors, rigs, s)
             });
         }
         // All in but its grass, still on a read thread: the cell waits for it.
@@ -688,7 +699,7 @@ fn stream_cells(
         if started {
             let _span = info_span!("world::cell_refs").entered();
             spawn_until(&sp.refs, &mut sp.next, budgeted.then_some(deadline), |r| {
-                spawn_ref(commands, world, e, origin, r, models, water, trees, emittance, actors, s)
+                spawn_ref(commands, world, e, origin, r, models, water, trees, emittance, actors, rigs, s)
             });
         }
         let done = started && sp.next >= sp.refs.len() && sp.grown(commands, grass, models);
@@ -732,7 +743,7 @@ pub fn stream_staged(
     mut grass: crate::grass::GrassCtx,
     mut emittance: ResMut<crate::emittance::EmittanceState>,
     time: Res<Time>,
-    (actor_world, sim, mut ahead, pace): StreamActors,
+    (actor_world, sim, mut ahead, pace, seamless): StreamActors,
     mut actor_parts: ResMut<ActorParts>,
     loading: Option<Res<nvf_play::loading::Loading>>,
     children: Query<&Children>,
@@ -747,12 +758,13 @@ pub fn stream_staged(
     let deadline = frame_start + pace.time(SPAWN_BUDGET) / 2;
     let before = (s.stats.actors.equipment_spawns, s.stats.actors.record_spawns);
     let mut actors = actor_world.as_deref().map(|w| (w, &mut *actor_parts, sim.as_deref().map(|s| &s.world), &mut *ahead));
+    let rigs = LoadDoorRigs::new(seamless.as_deref(), sim.as_deref());
     match s.interior {
-        Some(id) => stream_staged_interior(&mut commands, &world, s, root, id, (deadline, time.elapsed_secs_f64()), &mut models, &mut terrain, &mut water, &mut trees, &mut emittance, &mut actors),
+        Some(id) => stream_staged_interior(&mut commands, &world, s, root, id, (deadline, time.elapsed_secs_f64()), &mut models, &mut terrain, &mut water, &mut trees, &mut emittance, &mut actors, rigs),
         None => {
             let [x, y, _] = p.link.arrival.0;
             let frame = CellFrame { start: frame_start, deadline, budgeted: true, behind_screen: false, pool_start: false };
-            stream_cells(&mut commands, &world, s, root, (cell_of(x, y), STAGED_RADIUS), frame, &time, &mut models, &mut terrain, &mut water, &mut trees, &mut grass, &mut emittance, &mut actors);
+            stream_cells(&mut commands, &world, s, root, (cell_of(x, y), STAGED_RADIUS), frame, &time, &mut models, &mut terrain, &mut water, &mut trees, &mut grass, &mut emittance, &mut actors, rigs);
         }
     }
     pace.spent(frame_start.elapsed());
@@ -778,6 +790,7 @@ fn stream_staged_interior(
     trees: &mut crate::tree::TreeCtx,
     emittance: &mut crate::emittance::EmittanceState,
     actors: &mut Option<ActorDraw<'_, '_>>,
+    rigs: LoadDoorRigs,
 ) {
     if s.settled {
         return;
@@ -804,7 +817,7 @@ fn stream_staged_interior(
         }
     };
     let (e, origin) = (sp.entity, sp.origin);
-    spawn_until(&sp.refs, &mut sp.next, Some(deadline), |r| spawn_ref(commands, world, e, origin, r, models, water, trees, emittance, actors, s));
+    spawn_until(&sp.refs, &mut sp.next, Some(deadline), |r| spawn_ref(commands, world, e, origin, r, models, water, trees, emittance, actors, rigs, s));
     sp.ms += t0.elapsed().as_secs_f64() * 1000.0;
     sp.frames += 1;
     if sp.next < sp.refs.len() {
@@ -2096,7 +2109,16 @@ pub fn staged_actors(
 /// [design, #5771] What the render side reports of the staged place (`StagedRender`, read
 /// by nvf-play's staging): settled once its cells are in, and the far door's model once it
 /// is prepared ([`far_model`]).
-pub fn staged_render(staged: Res<StagedStreamer>, place: Res<nvf_play::seamless::Staged>, mut render: ResMut<StagedRender>, world: Res<WorldData>, mut models: ModelCtx) {
+#[allow(clippy::too_many_arguments)]
+pub fn staged_render(
+    staged: Res<StagedStreamer>,
+    place: Res<nvf_play::seamless::Staged>,
+    mut render: ResMut<StagedRender>,
+    world: Res<WorldData>,
+    mut models: ModelCtx,
+    seamless: Option<Res<SeamlessSettings>>,
+    sim: Option<Res<nvf_play::sim::SimState>>,
+) {
     let Some(link) = place.0.as_ref().map(|p| p.link).filter(|l| render.dest == Some(l.dest)) else { return };
     let s = &staged.0;
     if render.settled != s.settled {
@@ -2106,7 +2128,7 @@ pub fn staged_render(staged: Res<StagedStreamer>, place: Res<nvf_play::seamless:
         }
     }
     if render.far_model.is_none() {
-        if let Some(far) = far_model(&world, link.partner, &mut models) {
+        if let Some(far) = far_model(&world, link.partner, LoadDoorRigs::new(seamless.as_deref(), sim.as_deref()), &mut models) {
             render.far_model = Some(far);
         }
     }
@@ -2115,10 +2137,11 @@ pub fn staged_render(staged: Res<StagedStreamer>, place: Res<nvf_play::seamless:
 /// [design, #5771] The far door's model as staging classifies it (`FarModel`): `None`
 /// until it is prepared (asked of the worker threads meanwhile); its Open and Close
 /// sequences and any other, as `fnvtool sim seamless-doors` reads them (here from the
-/// sequences that move something), and whether it is drawn with a rig
-/// ([`drawn_with_door_rig`]: a teleport door is drawn static). A door without a model has
+/// sequences that move something), and whether [`spawn_model`] draws it with a rig (`rigs`):
+/// the one that plays its sequences ([`drawn_with_door_rig`]) or a single leaf's
+/// ([`leaf_door`]); a load door drawn static counts as Instant. A door without a model has
 /// none of them.
-fn far_model(world: &WorldData, door: u32, models: &mut ModelCtx) -> Option<FarModel> {
+fn far_model(world: &WorldData, door: u32, rigs: LoadDoorRigs, models: &mut ModelCtx) -> Option<FarModel> {
     let p = world.index.placement(world.lo, world.schema, door);
     let base = p.as_ref().and_then(|p| p.base).and_then(|b| base_object(world.lo, world.schema, b));
     let (Some(p), Some(base)) = (p, base) else { return Some(FarModel::default()) };
@@ -2130,15 +2153,71 @@ fn far_model(world: &WorldData, door: u32, models: &mut ModelCtx) -> Option<FarM
     let rig = model.as_ref().and_then(|m| m.rig.as_ref());
     let open_close = rig.is_some_and(|r| r.door.is_some());
     let other_sequences = rig.is_some_and(|r| r.groups.iter().any(|c| !c.name.eq_ignore_ascii_case("open") && !c.name.eq_ignore_ascii_case("close")));
-    Some(FarModel { open_close, other_sequences, rig: open_close && drawn_with_door_rig(&base.sig, p.teleport) })
+    let load = seamless_rig(rigs, &p, door);
+    let rig = match (open_close, load, model.as_deref()) {
+        (true, ..) => drawn_with_door_rig(&base.sig, p.teleport, load.is_some()),
+        (false, Some(load), Some(model)) => leaf_door(world, &p, &base, model, load).is_some(),
+        _ => false,
+    };
+    Some(FarModel { open_close, other_sequences, rig })
 }
 
 /// Whether a reference of record type `sig` whose model has Open and Close sequences is
 /// drawn with its own node hierarchy and posed from its state: a door that opens in place
-/// (no XTEL, `crate::doors`; teleport doors stay static), a container
-/// (`nvf_play::container_anim`), a terminal (`nvf_play::terminal`, #1532).
-pub(crate) fn drawn_with_door_rig(sig: &[u8; 4], teleport: bool) -> bool {
-    (sig == b"DOOR" && !teleport) || sig == b"CONT" || sig == b"TERM"
+/// (no XTEL, `crate::doors`; a teleport door stays static, unless `seamless`: a seamless
+/// door's load door while the `seamless-doors` row is on, [`seamless_rig`], #5771), a
+/// container (`nvf_play::container_anim`), a terminal (`nvf_play::terminal`, #1532).
+pub(crate) fn drawn_with_door_rig(sig: &[u8; 4], teleport: bool, seamless: bool) -> bool {
+    (sig == b"DOOR" && (!teleport || seamless)) || sig == b"CONT" || sig == b"TERM"
+}
+
+/// [design, #5771] Which load doors are drawn with a rig ([`seamless_rig`]): with the game
+/// and the `seamless-doors` row on, the simulation's references (each door's link); `None`
+/// otherwise, when every load door is drawn static as ever. Read as each reference is
+/// drawn: a cell drawn before the row turned on keeps its static doors, which staging
+/// counts as Instant.
+#[derive(Clone, Copy)]
+struct LoadDoorRigs(Option<&'static fnv_sim::RefTable>);
+
+impl LoadDoorRigs {
+    fn new(settings: Option<&SeamlessSettings>, sim: Option<&nvf_play::sim::SimState>) -> LoadDoorRigs {
+        LoadDoorRigs(sim.filter(|_| settings.is_some_and(|s| s.on)).map(|s| s.refs))
+    }
+}
+
+/// [design, #5771] A seamless door's load door drawn with its rig ([`SpawnMode::LoadDoor`]):
+/// where its arrivals stand (its partner's XTEL), which a leaf's frame faces.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LoadDoor {
+    marker: Option<[f32; 3]>,
+}
+
+/// [design, #5771] Reference `r` (placed at `p`) as a load door drawn with its rig
+/// ([`LoadDoorRigs`]): one that leads elsewhere (XTEL) through a seamless link
+/// (`fnv_sim::refs::LinkKind::seamless`: an interior on a side).
+fn seamless_rig(rigs: LoadDoorRigs, p: &Placement, r: u32) -> Option<LoadDoor> {
+    let refs = rigs.0.filter(|_| p.teleport)?;
+    let link = refs.door_link(fnv_sim::FormId(r)).filter(|l| l.kind.seamless())?;
+    Some(LoadDoor { marker: refs.get(link.to_door).and_then(|q| q.teleport).map(|t| t.pos) })
+}
+
+/// Model-space bounds (min, max).
+type Bounds = ([f32; 3], [f32; 3]);
+
+/// [design, #5771] A load door drawn as a single leaf that swings (`crate::doors::LeafRig`):
+/// its model has no sequence at all, and its DOOR record and placement make it one leaf
+/// (`fnv_world::doorway::classify`, read as staging reads it: the record's bounds and flags,
+/// the frame facing its arrivals). Its frame and bounds; `None` for any other door.
+fn leaf_door(world: &WorldData, p: &Placement, base: &BaseObject, model: &PreparedModel, load: LoadDoor) -> Option<(DoorFrame, Bounds)> {
+    if model.rig.as_ref().is_some_and(|r| !r.groups.is_empty()) {
+        return None;
+    }
+    let rec = fnv_world::placed::door_record(world.lo, world.schema, base.form_id)?;
+    let (bounds, marker) = (rec.bounds?, load.marker?);
+    let frame = door_frame(p.position, p.rotation, p.scale, bounds, marker)?;
+    let (lo, hi) = bounds;
+    let inputs = DoorInputs { frame: Some(frame), flags: rec.flags, open_close: false, other_sequences: false, thickness: (hi[0] - lo[0]).min(hi[1] - lo[1]) * p.scale, marker: Some(marker) };
+    (classify(&inputs).0 == DoorKind::Leaf).then_some((frame, bounds))
 }
 
 pub fn ref_affine(p: &Placement) -> Affine3A {
@@ -2162,6 +2241,7 @@ fn load_cell(
     grass: &mut crate::grass::GrassCtx,
     emittance: &mut crate::emittance::EmittanceState,
     actors: &mut Option<ActorDraw<'_, '_>>,
+    rigs: LoadDoorRigs,
     streamer: &mut Streamer,
 ) -> Entity {
     let tile = terrain.settings.tile;
@@ -2169,7 +2249,7 @@ fn load_cell(
     let mut sp = CellSpawn { entity: cell_e, refs, next: 0, origin, ms: 0.0, frames: 1, start, grass: None };
     sp.start(commands, world, models, terrain, grass, false, || false);
     for r in sp.refs {
-        spawn_ref(commands, world, cell_e, origin, r, models, water, trees, emittance, actors, streamer);
+        spawn_ref(commands, world, cell_e, origin, r, models, water, trees, emittance, actors, rigs, streamer);
     }
     cell_e
 }
@@ -2334,6 +2414,7 @@ fn spawn_ref(
     trees: &mut crate::tree::TreeCtx,
     emittance: &mut crate::emittance::EmittanceState,
     actors: &mut Option<ActorDraw<'_, '_>>,
+    rigs: LoadDoorRigs,
     streamer: &mut Streamer,
 ) {
     // Once the start's cells are in, an actor whose parts are not read yet is drawn when
@@ -2440,8 +2521,10 @@ fn spawn_ref(
         Some(m) => base_object_with_model(base, &m),
         None => base,
     };
-    // The reference transform replaces the model root's own (world.md §4).
-    spawn_model(commands, cell_e, world, &p, r, &base, to_cell * ref_affine(&p), models, emittance, hide, stats, SpawnMode::Full);
+    // The reference transform replaces the model root's own (world.md §4). A seamless door's
+    // load door is drawn with its rig while the row is on ([`seamless_rig`], #5771).
+    let mode = seamless_rig(rigs, &p, r).map_or(SpawnMode::Full, SpawnMode::LoadDoor);
+    spawn_model(commands, cell_e, world, &p, r, &base, to_cell * ref_affine(&p), models, emittance, hide, stats, mode);
 }
 
 /// A placeable water reference (PWAT): the shapes of its model (a flat square, e.g.
@@ -2487,11 +2570,16 @@ fn spawn_placed_water(
 }
 
 /// How [`spawn_model`] draws a model.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum SpawnMode {
     /// As the loaded cells draw it: rigs for what moves, stored poses, emitters, the mesh
     /// terrain blend's census, the error marker for a model that did not load.
     Full,
+    /// [design, #5771] As `Full`, a seamless door's load door while the `seamless-doors` row
+    /// is on ([`seamless_rig`]): with the node hierarchy that plays its Open and Close
+    /// sequences (`crate::doors::DoorRig`), or, a single leaf with no sequence
+    /// ([`leaf_door`]), under an entity that swings it (`crate::doors::LeafRig`).
+    LoadDoor(LoadDoor),
     /// Drawn only, for the full-detail ring (full_detail.rs, #2701): the static model's
     /// shapes baked as the file stores them (billboard nodes still turn, damage stages
     /// still follow the game), a moveable static's idle sequence playing, every entity
@@ -2521,6 +2609,10 @@ pub fn spawn_model(
     mode: SpawnMode,
 ) -> bool {
     let scenery = mode == SpawnMode::Scenery;
+    let load = match mode {
+        SpawnMode::LoadDoor(d) => Some(d),
+        _ => None,
+    };
     // Armour only ever worn (Non-Playable, no world model): its biped model would hang in
     // the air at the reference (the Fort's slave backpacks, #2439; `fnv_world::placed::worn_only`).
     if base.worn_only {
@@ -2557,11 +2649,12 @@ pub fn spawn_model(
         return false;
     };
     // A door that opens in place (no XTEL) and has Open/Close sequences: posed from
-    // its state in `nvf_play::doors` (doors.rs). Teleport doors stay static. A container
+    // its state in `nvf_play::doors` (doors.rs). Teleport doors stay static, but for a
+    // seamless door's load door while the row is on (#5771). A container
     // whose model has them (a locker, a safe) is drawn and timed the same way
     // (`nvf_play::container_anim`), and so is a terminal whose keyboard and screen come
     // out (`nvf_play::terminal`, #1532).
-    let door = model.rig.as_ref().filter(|rig| rig.door.is_some() && drawn_with_door_rig(&base.sig, p.teleport));
+    let door = model.rig.as_ref().filter(|rig| rig.door.is_some() && drawn_with_door_rig(&base.sig, p.teleport, load.is_some()));
     // An activator with Open/Close or an idle (a radio, a jukebox): its on and off
     // looks follow its state (activators.rs).
     let activator = model.rig.as_ref().filter(|rig| (rig.door.is_some() || rig.idle.is_some()) && &base.sig == b"ACTI");
@@ -2625,7 +2718,7 @@ pub fn spawn_model(
             }
         }
         if door.is_some() {
-            commands.entity(root).insert(crate::doors::DoorRig::new(r, model.clone(), &path, nodes.clone(), p.open_by_default));
+            commands.entity(root).insert(crate::doors::DoorRig::new(r, model.clone(), &path, nodes.clone(), p.open_by_default, load.is_some()));
             stats.refs_doors += 1;
         } else if activator.is_some() {
             commands.entity(root).insert(crate::activators::ActivatorRig::new(r, base.form_id, model.clone(), &path, nodes.clone()));
@@ -2681,6 +2774,21 @@ pub fn spawn_model(
     // [design] Census of every STAT and SCOL shape while the blend is on, before any
     // selection (#2661).
     let census = if scenery { None } else { blend_census(world, p, r, base, &path, &model, posed.is_some()) };
+    // [design, #5771] A seamless door's single leaf: its shapes under an entity that swings
+    // them (`crate::doors::LeafRig`), below one at the reference's place, which is what
+    // `nvf_play::moved` moves (what hangs from the cell); `shapes_rt`: their place's
+    // transform in their parent.
+    let leaf = load.and_then(|d| leaf_door(world, p, base, &model, d));
+    let (parent, shapes_rt) = match leaf {
+        Some((frame, bounds)) => {
+            let holder = commands.spawn((Transform::IDENTITY, Visibility::Inherited, RefVisual(r), ChildOf(parent))).id();
+            let closed = Transform::from_matrix(Mat4::from(rt));
+            let leaf = commands.spawn((closed, Visibility::Inherited, RefVisual(r), crate::doors::LeafRig::new(r, closed, bounds, p.rotation, &frame), ChildOf(holder))).id();
+            stats.refs_doors += 1;
+            (leaf, Affine3A::IDENTITY)
+        }
+        None => (parent, rt),
+    };
     // Shapes below a billboard node go under an entity for it that turns to the camera
     // (#2549: a torch's glow card, else a flat sheet); a posed model stays as posed. Its
     // holder carries the reference's RefVisual, so moving and redrawing it take them along.
@@ -2689,12 +2797,12 @@ pub fn spawn_model(
         let shape = nvf_play::clutter_pose::shape_transform(posed.as_ref(), s);
         let board = match posed.is_none().then_some(scenery) {
             None => None,
-            Some(false) => boards.place(commands, parent, &model, rt, s, RefVisual(r)),
-            Some(true) => boards.place(commands, parent, &model, rt, s, (RefVisual(r), nvf_play::DrawOnly)),
+            Some(false) => boards.place(commands, parent, &model, shapes_rt, s, RefVisual(r)),
+            Some(true) => boards.place(commands, parent, &model, shapes_rt, s, (RefVisual(r), nvf_play::DrawOnly)),
         };
         let (parent, m, billboard) = match board {
             Some((board, below)) => (board, Mat4::from(below), true),
-            None => (parent, Mat4::from(rt * shape), false),
+            None => (parent, Mat4::from(shapes_rt * shape), false),
         };
         // External emittance: the reference's XEMI source drives the colour.
         let material = p
@@ -2753,7 +2861,7 @@ pub fn spawn_model(
     stats.billboards += boards.len();
     stats.refs_billboards += usize::from(!boards.is_empty());
     if !scenery {
-        spawn_emitters(commands, parent, r, &model, &path, rt);
+        spawn_emitters(commands, parent, r, &model, &path, shapes_rt);
     }
     // A model without shapes draws nothing (counted as drawn by the loaded cells, as
     // before; not by the full-detail ring).

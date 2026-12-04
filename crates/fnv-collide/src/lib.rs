@@ -9,6 +9,7 @@ pub mod anim;
 pub mod nif;
 pub mod ragdoll;
 pub mod shape;
+pub mod swing;
 
 pub use shape::{CollisionObject, Iso, Motion, Shape};
 

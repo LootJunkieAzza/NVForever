@@ -49,7 +49,7 @@
 //! At exit: `anim sounds summary: …`.
 
 use crate::actor_jumps::{ActorAir, AirChange};
-use crate::doors::DoorRig;
+use crate::doors::{DoorRig, LeafRig};
 use crate::limbs::ActorRig;
 use crate::player_body::PlayerBody;
 use crate::world::bevy_to_game;
@@ -911,12 +911,15 @@ fn actor_jumps(
     }
 }
 
-/// Doors' sounds, where the door is drawn.
+/// The drawn doors: rigged ones and seamless leaves (#5771).
+type DoorPoses<'w, 's> = (Query<'w, 's, (&'static DoorRig, &'static GlobalTransform)>, Query<'w, 's, (&'static LeafRig, &'static GlobalTransform)>);
+
+/// Doors' sounds, where the door is drawn (a seamless door's leaf too, `LeafRig`, #5771).
 fn door_sounds(
     mut s: ResMut<AnimSounds>,
     sfx: Option<Res<Sfx>>,
     mut doors: MessageReader<DoorSound>,
-    rigs: Query<(&DoorRig, &GlobalTransform)>,
+    (rigs, leaves): DoorPoses,
     sim: Option<Res<SimState>>,
     d: Res<PlayWorld>,
     mut out: MessageWriter<PlaySound>,
@@ -928,7 +931,8 @@ fn door_sounds(
     let s = &mut *s;
     build(s, &sfx);
     for m in doors.read() {
-        let at = rigs.iter().find(|(r, _)| r.form_id == m.door).map(|(_, g)| bevy_to_game(g.translation()).to_array());
+        let mut drawn = rigs.iter().map(|(r, g)| (r.form_id, g)).chain(leaves.iter().map(|(l, g)| (l.form_id, g)));
+        let at = drawn.find(|(id, _)| *id == m.door).map(|(_, g)| bevy_to_game(g.translation()).to_array());
         let sound = match &m.key {
             Some(edid) => {
                 let found = s.sound(edid);

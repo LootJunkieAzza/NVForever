@@ -11496,6 +11496,25 @@ expect = [
 forbid = ['loading screen up: .* for interior']
 
 [[scenario]]
+name = "seamless-door-open"
+source = "#5771 (docs/design/seamless-doors.md): with the Seamless doors row on, a Walk pair's doors open together when one is activated, and the crossing goes through once the activated door stands open"
+note = "the Prospector Saloon's outside door 0x0010636F (nv_prospectorsaloon_door.nif, Open 1 s and Close) and its inside door 0x0010618E (nvcraftsmanrmdooranimated.nif): a Walk pair of sequenced doors. The player starts four cells south of Goodsprings (actor-read-ahead's spot), so that the saloon is drawn after the row is switched on in the pause menu at 2.5 s (a load door drawn before stays static, and its pair fades at once); the face aid takes the player in front of the door at 6 s and again at 14 s once the town is in; E at 24 s"
+areas = ["activation"]
+paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/doors.rs", "engine/nvf-play/src/phys.rs", "engine/nvf-play/src/phys/prepare.rs", "engine/nvf-play/src/activate.rs", "engine/nvforever/src/doors.rs", "engine/nvforever/src/world.rs", "crates/fnv-collide/src/swing.rs", "crates/fnv-world/src/doorway.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_PAUSE = "2:3", NVF_PLAY_TEST_SETTINGS = "2.5:seamless-doors", NVF_PLAY_TEST_FACE = "6:0010636F,14:0010636F", NVF_PLAY_TEST_ACTIVATE = "24" }
+args = ["--play", "--pos=-67900,-14984,9000", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 45
+expect = [
+  { text = "settings: seamless-doors on", label = "the row is switched on" },
+  { re = 'seamless: staged .* ready in .* \(Walk\)', label = "the saloon's far side is staged as a Walk pair" },
+  { re = 'door 0x0010636F opening', label = "the saloon door opens" },
+  { re = 'seamless: door 0x0010636F opens with 0x0010618E', label = "its partner inside opens with it" },
+  { re = 'seamless: crossed 0x0010636F into .* \(Faded\)', label = "once open, the crossing goes through behind the fade" },
+  { gap = ["seamless: door 0x0010636F opens with 0x0010618E", "seamless: crossed 0x0010636F into"], range = [0.8, 15], label = "the crossing waits for the door to stand open (its Open sequence lasts 1 s)" },
+]
+forbid = ['loading screen up: .* for interior']
+
+[[scenario]]
 name = "creature-names"
 source = "playtest list 4 items 19-20 (docs/spec-notes/factions.md §7, engine/nvf-play/src/activate.rs): an actor placed from a nameless template actor is named by the actor its template leads to; a hostile creature is the target by its name with no prompt drawn (issue #2536), a dead one Search"
 note = "VERGSGecko2REF 0x00157B3D (base VSpawnTier2GeckoMed, no FULL; template list VEncTier2GeckoMed -> VCrTier2GeckoMed 'Gecko'), Very Aggressive (as its neighbour 0x00157B3E): name only while alive; both killed by the script aid at 16 s; the menu test aid opens the dead one's inventory at 24 s"

@@ -41,7 +41,9 @@
 //!   sound (DOOR `SNAM`), at the listener, as the player goes through. An actor going
 //!   through one ([`DoorPassed`], sent by nvforever) plays it at the door it went in by
 //!   and at the one it came out of, where the listener is [design: owner's playtest list
-//!   5 item 3, "like the player"].
+//!   5 item 3, "like the player"]. Opening a seamless Walk pair by activating its door plays
+//!   no such sound: its two doors play their own as they swing (`crate::doors`) [design,
+//!   #5771].
 //! - Not built: a knock between two loose objects told apart from one on the ground
 //!   (both play the moving body's sound). The casings' sounds are nvforever's
 //!   (`shot_fx.rs`).
@@ -53,12 +55,14 @@ use crate::menu::ActiveMenu;
 use crate::phys::PhysState;
 use crate::player::Player;
 use crate::sfx::{ActorSound, PlaySound, SecondListener, Sfx, SoundSource};
+use crate::seamless::{Phase, Staged};
 use crate::sim::SimState;
 use crate::{PlaySet, PlayState, PlayWorld, RefChanged};
 use bevy::prelude::*;
 use fnv_esm::{LoadOrder, Record};
 use fnv_game::sound::SoundRequest;
 use fnv_sim::FormId;
+use fnv_world::doorway::PairClass;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// A change of velocity (game units per second, gravity's share taken off) that knocks.
@@ -659,6 +663,13 @@ fn knocks(
     ws.tracked.retain(|id, _| seen.contains(id));
 }
 
+/// [design, #5771] Whether activating load door `door` took its seamless Walk pair open (or
+/// found it opening or open): the pair's doors play their own sounds as they swing
+/// (`crate::doors`), not the load door's open sound.
+fn opened_walk_pair(staged: Option<&Staged>, door: u32) -> bool {
+    staged.and_then(|s| s.0.as_ref()).is_some_and(|s| s.link.door == door && s.link.class == PairClass::Walk && matches!(s.phase, Phase::Opening | Phase::Open))
+}
+
 /// Pick-ups, drops, containers, activators and the sounds scripts ask for.
 #[allow(clippy::too_many_arguments)]
 fn objects(
@@ -677,6 +688,7 @@ fn objects(
     mut ui: MessageReader<crate::ui_sounds::UiSound>,
     (mut out, mut by_actors): (MessageWriter<PlaySound>, MessageWriter<ActorSound>),
     mut script_sounds: ResMut<crate::sfx::ScriptSounds>,
+    staged: Option<Res<Staged>>,
 ) {
     let ws = &mut *ws;
     let sfx = sfx.as_deref();
@@ -848,8 +860,9 @@ fn objects(
         by_actors.write(ActorSound { sound, at });
     }
     for &Activated { reference } in activated.read() {
-        // A load door: its open sound as the player goes through [hypothesis].
-        let leads_away = sim.refs.get(FormId(reference)).is_some_and(|p| p.teleport.is_some());
+        // A load door: its open sound as the player goes through [hypothesis]; not the
+        // door of a seamless Walk pair the player opened, whose doors sound for themselves.
+        let leads_away = sim.refs.get(FormId(reference)).is_some_and(|p| p.teleport.is_some()) && !opened_walk_pair(staged.as_deref(), reference);
         if let Some(&sound) = sim.base_of(reference).and_then(|b| ws.forms.door_open.get(&b)).filter(|_| leads_away) {
             ws.stats.load_doors += 1;
             info!("world sounds: load door {reference:08X} used, sound {}", sound_name(sfx, Some(sound)));

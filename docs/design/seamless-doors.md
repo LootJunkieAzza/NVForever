@@ -75,6 +75,13 @@ Then Open+Close sequences give `Sequenced`; else a thickness of at most 24 and a
 when both doors are `Sequenced` or `Leaf`, `Instant` when either is `Instant`; links that
 are not seamless, or whose partner does not lead back, stay classic. [design, #5771]
 
+The class is final once the staged place is ready, with the doors as drawn: the far door's
+sequences as its model has them, this side's as its collision read them (a door too thick
+for a leaf that has Open and Close sequences is `Sequenced`), and a door drawn without a
+rig counts as `Instant` on either side. A load door is drawn with a rig only while the row
+is on: one whose cell was drawn before stays static until its cell is drawn again, and its
+pair fades. [design, #5771]
+
 The plan's first ranges were marker height -12..60 and width 40..130. The survey of
 2026-12-04 found 40 markers 13-24 units below the opening, 9 at 60-72 above it, and
 single doors whose bounds take in their frame at 130-152 wide (double doors from 171), so
@@ -135,6 +142,13 @@ stands 180 in front and 56 below), so that pair fades too. [observed]
   main thread, and counts as ready when the full 3×3 around the arrival is in
   (`ready_around`). It steps only while it has awake dynamic bodies or characters.
   [design, #5771]
+- With the row on, load doors whose link is seamless are built as doors that open (cells
+  loaded before keep theirs static): one with Open and Close sequences poses its collision
+  from them as an in-place door does; a single leaf's collision bodies are keyframed and
+  turned as one piece about its hinge, as its drawing is (`fnv_collide::swing`). Both
+  follow the door's clock (`nvf_play::doors::Doors`), which only the renderer registers for
+  a load door, with its rig; their moving parts are not solid while they swing. Each place's
+  world poses its own doors. [design, #5771]
 
 ## 7. Activation
 
@@ -152,6 +166,25 @@ stands 180 in front and 56 below), so that pair fades too. [observed]
   at the door facing its arrival marker, so they can stage and fade. [design, #5771]
 - After a faded crossing the place left stays `Fading` until the fade-in ends, then is
   `Ready` again. [design, #5771]
+- A ready Walk pair opens both its doors on their clock when activated (a door with Open
+  and Close sequences plays them; a single leaf swings a quarter turn over
+  `LEAF_SWING_SECS`), and once the activated door stands open the crossing goes through
+  behind the fade, as an Instant pair's does at once, until the player walks through
+  (phase 5). Activating a pair that is opening or open does nothing. A door that stops
+  heading open while its pair opens (a script shut it) calls the crossing off.
+  [design, #5771]
+- A leaf's hinge and side are chosen when its pair is ready. It hinges on the end of its
+  opening whose open footprint (the leaf turned a quarter turn to the side it opens to,
+  kept 2 units inside the opening's sides and top and 16 above its bottom) overlaps nothing
+  fixed in its own place's world (the door itself, actors, moving bodies, the landscape and
+  what a character walks through left out); both ends free, or neither: the `+u` end. The
+  door in the current place opens to its back, behind the doorway; its partner to its
+  front, into the room beyond. A crossing keeps each leaf's swing (the sides trade places),
+  and a leaf takes a new swing only while it is shut. [design, #5771]
+- An open pair closes once the player has been more than 250 units from both openings
+  for 1.5 s with no actor's character in either doorway (the opening's width, a leaf's
+  sweep before and behind it, from 32 under its bottom to its top), and as soon as its
+  staged place is released or another door's takes its place. [design, #5771]
 
 ## 8. Constants
 
@@ -166,7 +199,9 @@ stands 180 in front and 56 below), so that pair fades too. [observed]
 | `DWELL` | 0.5 s, ≥ 25 % nearer | seamless::stage |
 | `FADE_OUT` / `FADE_IN` | 0.18 s / 0.25 s | seamless::fade |
 | `LEAF_SWING_SECS` | 1.0 s | doors.rs |
-| close behind | > 250 from both openings for 1.5 s | seamless |
+| close behind | > 250 from both openings for 1.5 s | seamless::pair |
+| open footprint inset / floor | 2 / 16 | seamless::pair |
+| doorway below an opening (actors) | 32 | seamless::pair |
 | `CLIP_MIN` | 2.0 | portal.rs |
 | shot `MAX_CROSSINGS` | 2 | fnv-combat |
 

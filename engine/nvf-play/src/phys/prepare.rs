@@ -211,6 +211,10 @@ pub struct Job {
     /// Destroyed references' destruction models (`PhysState::destruction_models`), by
     /// FormID: their collision is built from it.
     pub models: Vec<(u32, String)>,
+    /// Load doors built as doors that open (seamless doors, #5771: the `seamless-doors` row
+    /// on and the door's link seamless, `crate::seamless::seamless_link`), by FormID, sorted:
+    /// their collision follows their open/close clock as an in-place door's does.
+    pub seamless: Vec<u32>,
 }
 
 impl Job {
@@ -227,6 +231,11 @@ impl Job {
     /// The destruction model `r` collides as, when it has one.
     pub(crate) fn model_of(&self, r: u32) -> Option<&str> {
         self.models.binary_search_by_key(&r, |p| p.0).ok().map(|i| self.models[i].1.as_str())
+    }
+
+    /// Whether load door `r` is built as a door that opens ([`Job::seamless`]).
+    pub(crate) fn seamless_door(&self, r: u32) -> bool {
+        self.seamless.binary_search(&r).is_ok()
     }
 }
 
@@ -251,8 +260,9 @@ pub struct RefShapes {
     /// object and it is dynamic: physics can move the reference, and the body's pose
     /// gives the reference's (`crate::dropped::ref_pose_from_body`).
     pub dynamic_local: Option<fnv_collide::Iso>,
-    /// A door that opens in place: its keyframed bodies follow its animation.
-    pub door: Option<DoorBodies>,
+    /// A door that opens where it stands (no XTEL, or a seamless load door, #5771): what
+    /// moves its keyframed bodies.
+    pub door: Option<DoorDrive>,
     /// Any other reference whose model's sequences move its keyframed bodies (a gate, a
     /// lift, a drawbridge built as an activator): they follow the group its drawn model
     /// plays (`super::pose_groups`; issue #1396).
@@ -279,15 +289,47 @@ pub struct DoorBodies {
 /// Open and Close): the same shape as [`DoorBodies`], only the bodies a sequence moves.
 pub type AnimatedBodies = DoorBodies;
 
+/// The keyframed bodies of a load door built to open whose model has no sequences (seamless
+/// doors, #5771): one leaf, turned as a piece about a vertical edge of its bounds
+/// (`super::PosedDoor`, `fnv_collide::swing`).
+#[derive(Clone)]
+pub struct SwingBodies {
+    /// Its DOOR record's bounds (OBND, model space, min and max): where its hinges stand.
+    pub bounds: ([f32; 3], [f32; 3]),
+    /// (object index in the reference's collision objects, node transform, body transform)
+    /// of each body the swing turns: every one physics does not move itself, keyframed.
+    pub objects: Vec<(u16, fnv_collide::Iso, fnv_collide::Iso)>,
+}
+
+/// What moves a door's keyframed bodies (`super::PosedDoor`).
+#[derive(Clone)]
+pub enum DoorDrive {
+    /// Its model's "Open" and "Close" sequences.
+    Sequences(DoorBodies),
+    /// A seamless load door's single leaf, swung about its hinge (#5771).
+    Swing(SwingBodies),
+}
+
+impl DoorDrive {
+    /// It moves no body.
+    pub fn is_empty(&self) -> bool {
+        match self {
+            DoorDrive::Sequences(b) => b.objects.is_empty(),
+            DoorDrive::Swing(b) => b.objects.is_empty(),
+        }
+    }
+}
+
 /// Whether some sequence of `anim` moves the node of object `o`, which physics does not
 /// move itself (keyframed or fixed: a dynamic body falls and is pushed on its own).
 fn moved_by(anim: &ModelAnim, o: &CollisionObject) -> bool {
     o.motion != fnv_collide::Motion::Dynamic && anim.moves_block(o.node_block)
 }
 
-/// The model of a DOOR reference without XTEL (a door that opens in place).
-fn in_place_door_model(src: &Source, pl: &Placement) -> Option<String> {
-    if pl.teleport {
+/// The model of a DOOR reference that opens where it stands: one without XTEL, or a load
+/// door built to open (`seamless`: the `seamless-doors` row on and its link seamless, #5771).
+fn in_place_door_model(src: &Source, pl: &Placement, seamless: bool) -> Option<String> {
+    if pl.teleport && !seamless {
         return None;
     }
     let base = base_object(src.d.lo, src.d.schema, pl.base?)?;
@@ -344,7 +386,7 @@ pub fn cell(src: &Source, job: &Job) -> Prepared {
             });
         }
         times.records += ms_since(t);
-        let shapes = pl.as_ref().map(|pl| reference(src, pl, job.model_of(r), &mut times));
+        let shapes = pl.as_ref().map(|pl| reference(src, pl, job.model_of(r), job.seamless_door(r), &mut times));
         out.refs.push(Entry { form_id: r, placement: pl, shapes });
     }
     out.times = times;
@@ -432,23 +474,25 @@ pub(super) fn fix_static_base(base_sig: Option<[u8; 4]>, objects: &mut [fnv_coll
 /// Prepare one placed reference's collision (`fnv_phys::ref_collision`, the rule
 /// `fnvtool phys cell` uses), its dynamic bodies asleep, a static's fixed
 /// ([`fix_static_base`]), a posed one's put in its stored pose ([`pose_stored`]) and a
-/// jointed object's held ([`hold_jointed`]). A panic while preparing it (bad data met by
-/// a bug of ours, `nvf_assets::guard`) leaves that reference without collision, logged.
-pub fn reference(src: &Source, pl: &Placement, model: Option<&str>, times: &mut LoadTimes) -> RefShapes {
-    nvf_assets::guard::guarded(|| Ok(reference_unguarded(src, pl, model, times))).unwrap_or_else(|e| {
+/// jointed object's held ([`hold_jointed`]); `seamless`: a load door built to open
+/// ([`Job::seamless`]). A panic while preparing it (bad data met by a bug of ours,
+/// `nvf_assets::guard`) leaves that reference without collision, logged.
+pub fn reference(src: &Source, pl: &Placement, model: Option<&str>, seamless: bool, times: &mut LoadTimes) -> RefShapes {
+    nvf_assets::guard::guarded(|| Ok(reference_unguarded(src, pl, model, seamless, times))).unwrap_or_else(|e| {
         bevy::log::warn!("phys: 0x{:08X}: collision not prepared ({e}); the reference has none", pl.form_id);
         RefShapes { tallies: vec!["prepare_failed"], water: Vec::new(), prepared: None, dynamic_local: None, door: None, animated: None, drawn: None, model: None }
     })
 }
 
-fn reference_unguarded(src: &Source, pl: &Placement, model: Option<&str>, times: &mut LoadTimes) -> RefShapes {
+fn reference_unguarded(src: &Source, pl: &Placement, model: Option<&str>, seamless: bool, times: &mut LoadTimes) -> RefShapes {
     let t0 = Instant::now();
     let before = *times;
     let mut tallies = Vec::new();
     // A door with an animation keeps its moving parts even when it starts open: they are
     // posed from the animation (`fnv_phys::RefCollisionOptions::posed_doors`).
-    let anim = match (&src.data, in_place_door_model(src, pl)) {
-        (Some(data), Some(path)) => src.models.door_anim(data, &path, times),
+    let door_model = in_place_door_model(src, pl, seamless);
+    let anim = match (&src.data, &door_model) {
+        (Some(data), Some(path)) => src.models.door_anim(data, path, times),
         _ => None,
     };
     let in_place_door = anim.is_some();
@@ -510,6 +554,24 @@ fn reference_unguarded(src: &Source, pl: &Placement, model: Option<&str>, times:
         tallies.push("animated_collision");
         bevy::log::debug!("phys: 0x{:08X} {}: {} collision bodies follow its sequences", pl.form_id, model_path.as_deref().unwrap_or(""), a.objects.len());
     }
+    // A load door built to open whose model has no Open and Close sequences (seamless doors,
+    // #5771: a single leaf's generated swing, `super::PosedDoor`): every body physics does not
+    // move itself is keyframed and turned as one piece about the leaf's hinge, which its
+    // record's bounds place; with no bounds it has no swing.
+    let leaf = door_model.is_some() && pl.teleport && !in_place_door && animated.is_none() && !posed;
+    let swing = pl.base.filter(|_| leaf).and_then(|b| fnv_world::placed::door_record(src.d.lo, src.d.schema, b)).and_then(|r| r.bounds).map(|bounds| SwingBodies {
+        bounds,
+        objects: rc
+            .objects
+            .iter_mut()
+            .enumerate()
+            .filter(|(_, o)| o.motion != fnv_collide::Motion::Dynamic)
+            .map(|(i, o)| {
+                o.motion = fnv_collide::Motion::Keyframed;
+                (i as u16, o.node_transform, o.body_transform)
+            })
+            .collect(),
+    });
     // Clutter starts asleep (physics.md §4.3.1).
     let prepared = (!rc.objects.is_empty()).then(|| {
         let t = Instant::now();
@@ -521,16 +583,19 @@ fn reference_unguarded(src: &Source, pl: &Placement, model: Option<&str>, times:
         [o] if o.motion == fnv_collide::Motion::Dynamic => Some(o.node_transform.compose(&o.body_transform)),
         _ => None,
     };
-    let door = anim.map(|anim| DoorBodies {
-        anim,
-        objects: rc
-            .objects
-            .iter()
-            .enumerate()
-            .filter(|(_, o)| o.motion == fnv_collide::Motion::Keyframed)
-            .map(|(i, o)| (i as u16, o.node_block, o.body_transform))
-            .collect(),
-    });
+    let door = match (anim, swing) {
+        (Some(anim), _) => Some(DoorDrive::Sequences(DoorBodies {
+            anim,
+            objects: rc
+                .objects
+                .iter()
+                .enumerate()
+                .filter(|(_, o)| o.motion == fnv_collide::Motion::Keyframed)
+                .map(|(i, o)| (i as u16, o.node_block, o.body_transform))
+                .collect(),
+        })),
+        (None, swing) => swing.filter(|s| !s.objects.is_empty()).map(DoorDrive::Swing),
+    };
     // A posed object's drawn floors would be the file's unposed geometry; so would an
     // animated one's once it moves.
     let fixed = prepared.is_some() && dynamic_local.is_none() && door.is_none() && animated.is_none() && !posed;

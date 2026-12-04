@@ -16,8 +16,9 @@
 //! 5. [`SwapCount`] counts the crossing: a camera cut for every temporal history;
 //! 6. the place left is the staged place now, through the door arrived at back to the door
 //!    used ([`DoorLink::reversed`](super::DoorLink::reversed)), loaded already
-//!    ([`StageEvent::Restaged`]); a crossing behind the fade stays [`Phase::Fading`] until the
-//!    black has cleared (`fade::run`).
+//!    ([`StageEvent::Restaged`]), each leaf keeping its swing (the pair's sides trade
+//!    places); a crossing behind the fade stays [`Phase::Fading`] until the black has
+//!    cleared (`fade::run`).
 //!
 //! nvforever's readers of the same `PlaceSwap` swap the render side that frame. No `Travel`
 //! is sent, no loading screen shows, nothing is reset or despawned. The autosave after it is
@@ -25,7 +26,7 @@
 //!
 //! Every rule here is NVForever's own [design, #5771].
 
-use super::{release, Phase, PlaceSwap, StageEvent, Staged, StagedPlace, SwapCount, SwapMode};
+use super::{release, PairSwing, Phase, PlaceSwap, StageEvent, Staged, StagedPlace, SwapCount, SwapMode};
 use crate::activate::outcome::heading_deg;
 use crate::control::{Crosshair, PlayerControl};
 use crate::furniture::PlayerSeat;
@@ -54,14 +55,14 @@ type Swapping = (
     ResMut<'static, PhysState>,
     Option<ResMut<'static, StagedPhys>>,
     (ResMut<'static, Player>, ResMut<'static, PlayerControl>, ResMut<'static, PlayerSeat>, ResMut<'static, Location>),
-    (ResMut<'static, SimState>, Option<ResMut<'static, ScriptState>>),
+    (ResMut<'static, SimState>, Option<ResMut<'static, ScriptState>>, Option<ResMut<'static, crate::doors::Doors>>),
     Query<'static, 'static, &'static mut Transform, With<PlayerCamera>>,
 );
 
 /// The play side of a crossing (module notes).
 pub fn apply_swap(world: &mut World, mut seen: Local<MessageCursor<PlaceSwap>>, state: &mut SystemState<Swapping>) {
     let Some(swap) = world.get_resource::<Messages<PlaceSwap>>().and_then(|m| seen.read(m).last().copied()) else { return };
-    let Ok((mut events, time, mut staged, mut count, mut phys, mut staged_phys, (mut player, mut control, mut seat, mut location), (mut sim, mut script), mut cams)) = state.get_mut(world) else {
+    let Ok((mut events, time, mut staged, mut count, mut phys, mut staged_phys, (mut player, mut control, mut seat, mut location), (mut sim, mut script, mut clock), mut cams)) = state.get_mut(world) else {
         warn!("seamless: the crossing of door 0x{:08X} was not applied: the play resources are missing", swap.door);
         return;
     };
@@ -71,7 +72,7 @@ pub fn apply_swap(world: &mut World, mut seen: Local<MessageCursor<PlaceSwap>>, 
     };
     let Some(other) = staged_phys.as_mut().and_then(|p| p.0.as_deref_mut()) else {
         warn!("seamless: no staged physics for {:?}; the crossing of door 0x{:08X} is dropped", swap.to, swap.door);
-        release(&mut staged, &mut events, "no staged physics to cross into");
+        release(&mut staged, &mut events, clock.as_deref_mut(), "no staged physics to cross into");
         return;
     };
     let faded = swap.mode == SwapMode::Faded;
@@ -119,16 +120,19 @@ pub fn apply_swap(world: &mut World, mut seen: Local<MessageCursor<PlaceSwap>>, 
     // door used, in the cell `teleport_cell` gives it (a mutual link has it).
     let back = sim.refs.get(FormId(link.partner)).and_then(|q| q.teleport).and_then(|tq| Some((sim.refs.teleport_cell(&tq)?.0, (tq.pos, heading_deg(tq.rot)))));
     let Some((cell, arrival)) = back else {
-        release(&mut staged, &mut events, "the door arrived at leads nowhere back");
+        release(&mut staged, &mut events, clock.as_deref_mut(), "the door arrived at leads nowhere back");
         return;
     };
     let now = time.elapsed_secs();
-    let (phase, since) = match staged.0.as_ref() {
-        Some(StagedPlace { phase: Phase::Fading { since, .. }, since: began, .. }) if faded => (Phase::Fading { since: *since, swapped: true }, *began),
-        _ => (Phase::Ready, now),
+    let (phase, since, swing) = match staged.0.as_ref() {
+        Some(StagedPlace { phase: Phase::Fading { since, .. }, since: began, swing, .. }) if faded => (Phase::Fading { since: *since, swapped: true }, *began, *swing),
+        Some(s) => (Phase::Ready, now, s.swing),
+        None => (Phase::Ready, now, PairSwing::default()),
     };
+    // Each leaf keeps its swing: the door arrived at is the near one now.
+    let swing = PairSwing { near: swing.far, far: swing.near };
     let back = link.reversed(swap.from, cell, arrival);
-    staged.0 = Some(StagedPlace { link: back, phase, since, away_since: None });
+    staged.0 = Some(StagedPlace { link: back, phase, since, away_since: None, swing });
     events.write(StageEvent::Restaged(back));
 }
 

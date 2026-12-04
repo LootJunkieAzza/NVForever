@@ -250,7 +250,7 @@ fn a_destroyed_reference_collides_as_its_destruction_model_and_back() {
 
 #[test]
 fn a_job_knows_its_references_destruction_models() {
-    let job = Job { cell: PhysCell::Exterior(0, 0), refs: vec![1, 5, 9], land: None, lands: Default::default(), surface: fnv_world::land_surface::SurfaceSpec::Stored, poses: Vec::new(), scales: Vec::new(), models: vec![(5, "a.nif".into()), (9, "b.nif".into())] };
+    let job = Job { cell: PhysCell::Exterior(0, 0), refs: vec![1, 5, 9], land: None, lands: Default::default(), surface: fnv_world::land_surface::SurfaceSpec::Stored, poses: Vec::new(), scales: Vec::new(), models: vec![(5, "a.nif".into()), (9, "b.nif".into())], seamless: Vec::new() };
     assert_eq!(job.model_of(5), Some("a.nif"));
     assert_eq!(job.model_of(9), Some("b.nif"));
     assert_eq!(job.model_of(1), None);
@@ -634,7 +634,7 @@ fn placed_clutter_moved_by_physics_is_written_back_and_reloads_there() {
     assert!(!p.placed_dynamic.contains_key(&id));
     // (The made-up cells have no records, so the job names the crate itself.)
     let cell = PhysCell::Exterior(0, 0);
-    let job = with_poses(Job { cell, refs: vec![id], land: None, lands: Default::default(), surface: fnv_world::land_surface::SurfaceSpec::Stored, poses: Vec::new(), scales: Vec::new(), models: Vec::new() }, &sim);
+    let job = with_poses(Job { cell, refs: vec![id], land: None, lands: Default::default(), surface: fnv_world::land_surface::SurfaceSpec::Stored, poses: Vec::new(), scales: Vec::new(), models: Vec::new(), seamless: Vec::new() }, &sim);
     p.insert(&LoadCtx { d: &d, sim: &sim, data: None }, fake_cell(&job));
     let b = p.world.ref_bodies(id)[0];
     for i in 0..3 {
@@ -1469,4 +1469,79 @@ fn a_seamless_crossing_hands_the_player_over_and_the_place_left_stays_loaded() {
     let floor = here.terrain_z(start[0], start[1]).expect("terrain at the start");
     let c = here.player.as_ref().expect("the player's character");
     assert!(c.grounded && c.velocity == [0.0, 0.0] && back[2] > floor && back[2] < floor + 10.0, "put down on the ground by the arrival rule: {back:?}, terrain {floor}");
+}
+
+/// #5771: a seamless load door's single leaf turns its collision about the hinge its swing
+/// names, to the side it opens to, as far as its clock says, as the renderer turns its
+/// drawing (`fnv_collide::swing`); a new swing is taken only while the leaf is shut, so an
+/// open leaf never jumps to the other side.
+#[test]
+fn a_seamless_leaf_swings_its_collision_about_its_hinge() {
+    let params = PhysParams::default();
+    let mut world = PhysWorld::new(params);
+    // A leaf 90 wide (model y), 4 thick (model x) and 200 high, turned about +z.
+    let bounds = ([-2.0, -45.0, 0.0], [2.0, 45.0, 200.0]);
+    let pl = Placement {
+        form_id: 0x10,
+        sig: *b"REFR",
+        flags: 0,
+        base: None,
+        position: [1000.0, 2000.0, 50.0],
+        rotation: [0.0, 0.0, 0.6],
+        scale: 1.0,
+        enable_parent: None,
+        open_by_default: false,
+        teleport: true,
+        emittance: None,
+        imposter: false,
+        primitive: false,
+    };
+    let pose = RefPose::from_placement(&pl);
+    let leaf = CollisionObject { node_transform: Iso { translation: [0.0, 0.0, 100.0], rotation: Iso::IDENTITY.rotation }, shape: Shape::Box { half_extents: [2.0, 45.0, 100.0] }.into(), ..object(1.0, Motion::Keyframed) };
+    world.insert_ref(PreparedRef::new(&params, &pose, std::slice::from_ref(&leaf)));
+    let r = pose.rotation;
+    let front = [pl.position[0] + 100.0 * r[0], pl.position[1] + 100.0 * r[3], pl.position[2]];
+    let frame = fnv_world::doorway::door_frame(pl.position, pl.rotation, 1.0, bounds, front).expect("upright");
+    let mut door = PosedDoor {
+        pose,
+        drive: DoorDrive::Swing(prepare::SwingBodies { bounds, objects: vec![(0, leaf.node_transform, leaf.body_transform)] }),
+        open_by_default: false,
+        load: true,
+        shown: None,
+        solid: None,
+        leaf: None,
+        angle: 0.0,
+    };
+    let centre = |world: &PhysWorld| world.ref_bodies(0x10)[0].translation;
+    let near = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 0.05);
+    let swing = |hinge: f32, opens: f32| Some((&frame, LeafSwing { hinge, opens }));
+    let end = crate::doors::LEAF_SWING_SECS;
+    let (closed, open) = (DoorMotion::new(false, end, end), DoorMotion::new(true, end, end));
+    let shut = centre(&world);
+    door.pose(&mut world, &closed, swing(1.0, 1.0));
+    assert!(near(centre(&world), shut), "shut: where it was built");
+    // Open a quarter turn about the +u end to its front: its middle half its width out in
+    // front of the hinge.
+    door.pose(&mut world, &open, swing(1.0, 1.0));
+    let (n, hw) = (frame.n, frame.half_width);
+    let h = frame.world([hw, 0.0, 0.0]);
+    let out = [h[0] + hw * n[0], h[1] + hw * n[1], shut[2]];
+    assert!(near(centre(&world), out), "{:?} against {out:?}", centre(&world));
+    door.pose(&mut world, &open, swing(-1.0, -1.0));
+    assert!(near(centre(&world), out), "open, it keeps its swing");
+    // Half way back: an eighth of a turn from shut, still about the +u end.
+    let mut closing = open;
+    closing.set_open(false);
+    closing.update(end * 0.5);
+    door.pose(&mut world, &closing, swing(-1.0, -1.0));
+    let (u, c) = (frame.u(), std::f32::consts::FRAC_1_SQRT_2 * hw);
+    let half = [h[0] - c * u[0] + c * n[0], h[1] - c * u[1] + c * n[1], shut[2]];
+    assert!(near(centre(&world), half), "{:?} against {half:?}", centre(&world));
+    // Shut, it takes the new swing: about the -u end, to its back.
+    door.pose(&mut world, &closed, swing(-1.0, -1.0));
+    assert!(near(centre(&world), shut));
+    door.pose(&mut world, &open, swing(-1.0, -1.0));
+    let h = frame.world([-hw, 0.0, 0.0]);
+    let back = [h[0] - hw * n[0], h[1] - hw * n[1], shut[2]];
+    assert!(near(centre(&world), back), "{:?} against {back:?}", centre(&world));
 }
