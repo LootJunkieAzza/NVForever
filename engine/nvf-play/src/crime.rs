@@ -118,11 +118,14 @@ fn report_deeds(
             items.push((FormId(id), s.base, s.count.max(1)));
         }
     }
+    let in_menu = rt.game.menu.is_some();
     with_world(rt, &mut sim, |rt| {
         let g = &mut rt.game;
-        for (r, base, count) in items {
-            if g.player_stole(Some(r), None, base, count) {
-                info!("crime: the player took {} ({r}) x{count}, owned by someone else", g.data.name(base));
+        if !in_menu {
+            for (r, base, count) in items {
+                if g.player_stole(Some(r), None, base, count) {
+                    info!("crime: the player took {} ({r}) x{count}, owned by someone else", g.data.name(base));
+                }
             }
         }
         for t in taken {
