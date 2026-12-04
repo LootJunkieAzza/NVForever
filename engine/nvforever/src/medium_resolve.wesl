@@ -12,7 +12,7 @@
 // no temporal pass, so a settled fresh texel also keeps most of its own history (the fresh
 // share, 0.1). Fractional reprojection uses a bounded cubic filter and reduces the effective
 // sample count when the transported signal spans multiple history texels.
-// No depth rejection: this stage is sky only. Written from the talk's description; no code from any
+// Hi-Z-occluded casts are excluded from reconstruction. Written from the talk's description; no code from any
 // project. Entry `medium_resolve`. An engineering choice for the enhanced look, not the
 // original game's.
 
@@ -142,6 +142,22 @@ fn medium_clip(h: vec4<f32>, lo: vec4<f32>, hi: vec4<f32>, mean: vec4<f32>, sd: 
     return clamp(h, lo, hi);
 }
 
+// Kept distinct from -1.0, the empty distance of an unoccluded ray.
+const OCCLUDED_DISTANCE: f32 = -2.0;
+
+// Match the clamp-to-edge linear sampler. Conservatively check the four
+// corners even at texel centers, where some bilinear weights can be zero.
+fn medium_history_footprint_clear(uv: vec2<f32>, size: vec2<f32>) -> bool {
+    let first = vec2<i32>(floor(uv * size - 0.5));
+    let last = vec2<i32>(size) - 1;
+    let lo = clamp(first, vec2<i32>(0), last);
+    let hi = clamp(first + 1, vec2<i32>(0), last);
+    return textureLoad(history_aux, lo, 0).r != OCCLUDED_DISTANCE
+        && textureLoad(history_aux, vec2<i32>(hi.x, lo.y), 0).r != OCCLUDED_DISTANCE
+        && textureLoad(history_aux, vec2<i32>(lo.x, hi.y), 0).r != OCCLUDED_DISTANCE
+        && textureLoad(history_aux, hi, 0).r != OCCLUDED_DISTANCE;
+}
+
 // Recover the curvature a bilinear transport loses. In one dimension the three bilinear taps
 // expand exactly to the four Catmull-Rom weights. For a diagonal pan apply the two axis
 // corrections to the same centre (five taps total). A correction cannot extend the range of
@@ -153,10 +169,22 @@ fn medium_history_cubic(uv: vec2<f32>, size: vec2<f32>, f: vec2<f32>, centre: ve
     }
     let x = vec2<f32>(1.0 / size.x, 0.0);
     let y = vec2<f32>(0.0, 1.0 / size.y);
-    let left = textureSampleLevel(history_light, history_sampler, uv - x, 0.0);
-    let right = textureSampleLevel(history_light, history_sampler, uv + x, 0.0);
-    let up = textureSampleLevel(history_light, history_sampler, uv - y, 0.0);
-    let down = textureSampleLevel(history_light, history_sampler, uv + y, 0.0);
+    let left_uv = uv - x;
+    let right_uv = uv + x;
+    let up_uv = uv - y;
+    let down_uv = uv + y;
+    // The center has already passed its bilinear footprint check. If a
+    // correction would sample across the occlusion boundary, keep that center.
+    if !(medium_history_footprint_clear(left_uv, size)
+        && medium_history_footprint_clear(right_uv, size)
+        && medium_history_footprint_clear(up_uv, size)
+        && medium_history_footprint_clear(down_uv, size)) {
+        return centre;
+    }
+    let left = textureSampleLevel(history_light, history_sampler, left_uv, 0.0);
+    let right = textureSampleLevel(history_light, history_sampler, right_uv, 0.0);
+    let up = textureSampleLevel(history_light, history_sampler, up_uv, 0.0);
+    let down = textureSampleLevel(history_light, history_sampler, down_uv, 0.0);
     let cubic = centre + weight.x * (2.0 * centre - left - right) + weight.y * (2.0 * centre - up - down);
     return clamp(cubic, min(centre, lo), max(centre, hi));
 }
@@ -208,6 +236,11 @@ fn medium_resolve(in: FullscreenVertexOutput) -> ResolveOutput {
     let tile = texel / vec2<u32>(side);
     let phase = u32(resolve.grid.z);
     let fresh = all(texel == side * tile + medium_corner(tile, size, phase, side));
+    let own_d = textureLoad(trace_distance, vec2<i32>(tile), 0).r;
+    if own_d == OCCLUDED_DISTANCE {
+        let clear = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+        return ResolveOutput(clear, clear, vec2<f32>(OCCLUDED_DISTANCE, 0.0));
+    }
     let own = textureLoad(trace_light, vec2<i32>(tile), 0);
 
     // The box of the fresh rays of the 3x3 tiles around (the light and the transmittance), and
@@ -220,7 +253,7 @@ fn medium_resolve(in: FullscreenVertexOutput) -> ResolveOutput {
     var rays = array<vec4<f32>, 9>(vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0));
     var ray_w = array<f32, 9>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
     var ray_count = 0u;
-    var near_d = textureLoad(trace_distance, vec2<i32>(tile), 0).r;
+    var near_d = own_d;
     let own_cast = vec2<i32>(side * tile + medium_corner(tile, size, phase, side));
     var near_sq = dot(vec2<f32>(own_cast - vec2<i32>(texel)), vec2<f32>(own_cast - vec2<i32>(texel)));
     let last = vec2<i32>(tiles) - 1;
@@ -228,6 +261,10 @@ fn medium_resolve(in: FullscreenVertexOutput) -> ResolveOutput {
         for (var dx = -1; dx <= 1; dx++) {
             let at = vec2<i32>(tile) + vec2<i32>(dx, dy);
             let t = clamp(at, vec2<i32>(0), last);
+            let td = textureLoad(trace_distance, t, 0).r;
+            if td == OCCLUDED_DISTANCE {
+                continue;
+            }
             let s = textureLoad(trace_light, t, 0);
             lo = min(lo, s);
             hi = max(hi, s);
@@ -240,7 +277,7 @@ fn medium_resolve(in: FullscreenVertexOutput) -> ResolveOutput {
             ray_count += 1u;
             if sq < near_sq {
                 near_sq = sq;
-                near_d = textureLoad(trace_distance, t, 0).r;
+                near_d = td;
             }
         }
     }
@@ -276,6 +313,13 @@ fn medium_resolve(in: FullscreenVertexOutput) -> ResolveOutput {
         valid = all(prev_uv >= vec2<f32>(0.0)) && all(prev_uv <= vec2<f32>(1.0));
     }
 
+    let at = clamp(vec2<i32>(prev_uv * fsize), vec2<i32>(0), vec2<i32>(size) - 1);
+    var a = vec2<f32>(0.0);
+    if valid {
+        a = textureLoad(history_aux, at, 0).rg;
+        valid = a.x != OCCLUDED_DISTANCE && medium_history_footprint_clear(prev_uv, fsize);
+    }
+
     var hist = filled;
     var hist_d = near_d;
     var hist_age = 0.0;
@@ -284,8 +328,6 @@ fn medium_resolve(in: FullscreenVertexOutput) -> ResolveOutput {
     var motion = 0.0;
     if valid {
         var h = textureSampleLevel(history_light, history_sampler, prev_uv, 0.0);
-        let at = min(vec2<i32>(prev_uv * fsize), vec2<i32>(size) - 1);
-        let a = textureLoad(history_aux, at, 0).rg;
         motion = length((prev_uv - uv) * fsize);
         let fraction = fract(prev_uv * fsize - 0.5);
         if resolve.clamp_mode.z >= 1.0 && motion > 0.02 {

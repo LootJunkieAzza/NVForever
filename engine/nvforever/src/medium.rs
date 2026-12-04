@@ -1228,7 +1228,8 @@ pub struct MediumTraceUniform {
     pub grid: Vec4,
     /// The default mode's cast pattern: x the phase (the cycle of [`corner`], advanced on each
     /// whole reconstruction), y the start offsets ([`RayOffsets::code`]), z the tile side (1, 2 or
-    /// 3, [`TILE_SIDE`]); w is the height of the water plane above a mirror eye, zero for the main view.
+    /// 3, [`TILE_SIDE`]); w is the water plane's height above the mirror eye in reference
+    /// mode and the opaque sky's depth limit in the main view's compute trace.
     pub tiles: Vec4,
 }
 
@@ -1322,11 +1323,14 @@ fn medium_in_use(request: Res<MediumRequest>, active: Res<MediumActive>) -> bool
     request.wanted || active.0
 }
 
+mod compute;
+
 pub struct MediumPlugin;
 
 impl Plugin for MediumPlugin {
     fn build(&self, app: &mut App) {
         bevy::asset::embedded_asset!(app, "medium_trace.wesl");
+        bevy::asset::embedded_asset!(app, "medium_trace_compute.wesl");
         bevy::asset::embedded_asset!(app, "medium_resolve.wesl");
         bevy::asset::embedded_asset!(app, "volumetric_clouds_lightvol.wesl");
         bevy::asset::load_internal_asset!(app, UPSAMPLE_SHADER, "medium_upsample.wesl", |s, _| Shader::from_wesl(s, "embedded://nvforever/medium_upsample.wesl"));
@@ -1360,6 +1364,8 @@ impl Plugin for MediumPlugin {
             .init_resource::<MediumGpu>()
             .init_resource::<MediumPipelines>()
             .init_resource::<MediumHistory>()
+            .init_resource::<compute::ComputeTrace>()
+            .add_systems(Render, compute::prewarm.in_set(RenderSystems::PrepareResources).before(prepare_medium))
             .init_resource::<crate::volumetric_clouds_lightvol::gpu::LvGpu>()
             .add_systems(ExtractSchedule, extract_medium.run_if(move || a.is_open()))
             .add_systems(Render, prepare_medium.in_set(RenderSystems::PrepareResources).run_if(move || b.is_open()))
@@ -1651,6 +1657,7 @@ pub(crate) struct MediumHistory {
     /// reconstruction's by which history set it reads.
     trace_group: Option<(TraceGroupKey, BindGroup)>,
     resolve_groups: [Option<(ResolveGroupKey, BindGroup)>; 2],
+    compute: compute::Groups,
     /// The history's cuts, tallied for the log (#3032 B1b).
     cuts: CutTally,
     /// Whether this activation logged that the source's march caps a ray's work
@@ -2092,7 +2099,9 @@ fn prepare_medium(
     mut commands: Commands,
     frame: Res<MediumFrame>,
     link: Res<MediumLink>,
-    (cache, mut pipelines, assets, fullscreen): (Res<PipelineCache>, ResMut<MediumPipelines>, Res<AssetServer>, Res<FullscreenShader>),
+    (cache, mut pipelines, assets, fullscreen, compute): (
+        Res<PipelineCache>, ResMut<MediumPipelines>, Res<AssetServer>, Res<FullscreenShader>, Res<compute::ComputeTrace>,
+    ),
     (mut gpu, mut history, mut lv): (ResMut<MediumGpu>, ResMut<MediumHistory>, ResMut<crate::volumetric_clouds_lightvol::gpu::LvGpu>),
     (device, queue): (Res<RenderDevice>, Res<RenderQueue>),
     (images, materials, specialized): (Res<RenderAssets<GpuImage>>, Option<Res<ErasedRenderAssets<PreparedMaterial>>>, Option<Res<SpecializedMaterialPipelineCache>>),
@@ -2111,6 +2120,7 @@ fn prepare_medium(
             history.trace_group = None;
             history.resolve_groups = [None, None];
         }
+        history.compute = compute::Groups::default();
         lv.clear();
         // (The capped line is re-armed only when the row goes off, in `extract_medium`:
         // once per row activation, not once per trace gap.)
@@ -2167,20 +2177,22 @@ fn prepare_medium(
             history.told_capped = true;
             info!("volumetric clouds: the refined march is capped at {RAY_BUDGET} evaluations a ray (probes, fine samples and light taps): with these settings a ray found by sampling the elevations every 0.1 degree has fine cells wider than the detail bound asks");
         }
-        let target = |label: &'static str, format: TextureFormat, at: UVec2| TextureDescriptor {
+        let storage_trace = compute.0.is_some() && !views;
+        let target = |label: &'static str, format: TextureFormat, at: UVec2, storage: bool| TextureDescriptor {
             label: Some(label),
             size: Extent3d { width: at.x, height: at.y, depth_or_array_layers: 1 },
             mip_level_count: 1,
             sample_count: 1,
             dimension: TextureDimension::D2,
             format,
-            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING
+                | if storage { TextureUsages::STORAGE_BINDING } else { TextureUsages::empty() },
             view_formats: &[],
         };
         let (trace_light, distance, next) = match mode {
             MediumMode::Reference => {
                 history.set = None;
-                (None, textures.get(&device, target("medium_far_distance", DISTANCE_FORMAT, size)), None)
+                (None, textures.get(&device, target("medium_far_distance", DISTANCE_FORMAT, size, false)), None)
             }
             MediumMode::Default => {
                 let key = HistoryKey { view: owner, samples: msaa.samples(), jitter, render, size, epoch: trace.epoch };
@@ -2196,7 +2208,7 @@ fn prepare_medium(
                     info!("{line}");
                 }
                 let Some(set) = history.set.as_ref() else { continue };
-                uniform.tiles = Vec4::new(phase_upload(set.phase, *TILE), OFFSETS.code(), *TILE as f32, 0.0);
+                uniform.tiles = Vec4::new(phase_upload(set.phase, *TILE), OFFSETS.code(), *TILE as f32, compute::sky_depth_limit(view.clip_from_view));
                 let origin = view.world_from_view.translation();
                 let prev = set.prev.unwrap_or(PrevView { clip_from_rel: Mat4::IDENTITY, world_from_clip: Mat4::IDENTITY, origin });
                 let delta = origin - prev.origin;
@@ -2225,7 +2237,7 @@ fn prepare_medium(
                     sky_cuts: trace.sky_cuts,
                     reset,
                 };
-                (Some(textures.get(&device, target("medium_trace_light", FAR_FORMAT, at))), textures.get(&device, target("medium_trace_distance", DISTANCE_FORMAT, at)), Some(next))
+                (Some(textures.get(&device, target("medium_trace_light", FAR_FORMAT, at, storage_trace))), textures.get(&device, target("medium_trace_distance", DISTANCE_FORMAT, at, storage_trace)), Some(next))
             }
         };
         let gpu = &mut *gpu;
@@ -2463,8 +2475,9 @@ fn trace_draw<'a, P, G>(volume: Option<&'a (P, G)>, legacy: Option<&'a P>, group
 /// is too (the next whole frame finds the gap and starts it again). Then the report
 /// ([`Written`]): whole only when the passes completed.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn medium_trace_pass(
-    view: ViewQuery<&MediumPass>,
+fn medium_trace_pass(
+    view: ViewQuery<(&MediumPass, Option<&compute::ViewDepthPyramid>)>,
+    compute: Res<compute::ComputeTrace>,
     pipelines: Res<MediumPipelines>,
     gpu: Res<MediumGpu>,
     mut history: ResMut<MediumHistory>,
@@ -2473,7 +2486,7 @@ pub(crate) fn medium_trace_pass(
     device: Res<RenderDevice>,
     mut ctx: RenderContext,
 ) {
-    let p = view.into_inner();
+    let (p, pyramid) = view.into_inner();
     let Some(pl) = pipelines.0.as_ref() else { return };
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
@@ -2502,9 +2515,11 @@ pub(crate) fn medium_trace_pass(
     // The light volume's producer on this encoder before the trace (#3032 stage 2g): its trace
     // variant and group when it drew, else the legacy ones (a pipeline compiling, the volume off).
     // It sweeps whether or not the trace draws this frame.
-    let lv_draw = sweep_inputs.and_then(|(t, c, [nb, ne], ns)| crate::volumetric_clouds_lightvol::gpu::lv_encode(&mut lv, &mut ctx, (&cache, &device), (t, c, nb, ns, ne), diagnostics));
+    let lv_trace = sweep_inputs.and_then(|(t, c, [nb, ne], ns)| crate::volumetric_clouds_lightvol::gpu::lv_encode(&mut lv, &mut ctx, (&cache, &device), (t, c, nb, ns, ne), diagnostics));
+    let lv_draw = lv_trace.as_ref().and_then(|trace| trace.draw.as_ref());
+    let mut used_lv = lv_draw.is_some();
     let drawn = match (p.mode, trace_group) {
-        (MediumMode::Reference, Some(group)) => match trace_draw(lv_draw.as_ref(), pl.reference[usize::from(p.views)].and_then(|id| cache.get_render_pipeline(id)), &group) {
+        (MediumMode::Reference, Some(group)) => match trace_draw(lv_draw, pl.reference[usize::from(p.views)].and_then(|id| cache.get_render_pipeline(id)), &group) {
             Some(draw) => {
                 let span = diagnostics.time_span(ctx.command_encoder(), "nvf_medium_trace");
                 fullscreen_pass(&mut ctx, "medium_trace_pass", &[(&p.far, CLEAR_LIGHT), (&p.distance.default_view, CLEAR_DISTANCE)], Some(draw));
@@ -2515,14 +2530,14 @@ pub(crate) fn medium_trace_pass(
         },
         (MediumMode::Default, Some(group)) => {
             let ready = (
-                trace_draw(lv_draw.as_ref(), pl.tiles[usize::from(p.views)].and_then(|id| cache.get_render_pipeline(id)), &group),
+                trace_draw(lv_draw, pl.tiles[usize::from(p.views)].and_then(|id| cache.get_render_pipeline(id)), &group),
                 pl.resolve.and_then(|id| cache.get_render_pipeline(id)),
                 gpu.resolve.as_ref(),
                 p.trace_light.as_ref(),
                 history.set.as_ref(),
             );
             match ready {
-                (Some(draw), Some(resolve), Some(resolve_buffer), Some(trace_light), Some(set)) => {
+                (draw, Some(resolve), Some(resolve_buffer), Some(trace_light), Some(set)) => {
                     let (read, write) = (set.current, 1 - set.current);
                     let key = resolve_buffer.buffer().map(|b| (b.id(), trace_light.default_view.id(), p.distance.default_view.id(), set.light[read].id(), set.aux[read].id()));
                     let resolve_found = match (key, resolve_buffer.binding()) {
@@ -2540,10 +2555,26 @@ pub(crate) fn medium_trace_pass(
                         }
                         _ => None,
                     };
+                    let compute_draw = (!p.views).then_some(compute.0.as_ref()).flatten().and_then(|compute| {
+                        let fronts = lv_trace.as_ref().map(|trace| [&trace.views[0], &trace.views[1]]);
+                        compute.dispatch(
+                            &mut history.compute,
+                            (&cache, &device),
+                            inputs?,
+                            fronts,
+                            pyramid,
+                            [&trace_light.default_view, &p.distance.default_view],
+                        )
+                    });
                     match (resolve_found, history.set.as_ref()) {
-                        (Some(resolve_group), Some(set)) => {
+                        (Some(resolve_group), Some(set)) if compute_draw.is_some() || draw.is_some() => {
                             let span = diagnostics.time_span(ctx.command_encoder(), "nvf_medium_trace");
-                            fullscreen_pass(&mut ctx, "medium_trace_tiles_pass", &[(&trace_light.default_view, CLEAR_LIGHT), (&p.distance.default_view, CLEAR_DISTANCE)], Some(draw));
+                            if let Some((pipeline, [trace, out])) = compute_draw {
+                                used_lv = lv_trace.is_some();
+                                compute::encode(&mut ctx, pipeline, &trace, &out, trace_size(p.size, *TILE));
+                            } else {
+                                fullscreen_pass(&mut ctx, "medium_trace_tiles_pass", &[(&trace_light.default_view, CLEAR_LIGHT), (&p.distance.default_view, CLEAR_DISTANCE)], draw);
+                            }
                             span.end(ctx.command_encoder());
                             let span = diagnostics.time_span(ctx.command_encoder(), "nvf_medium_reconstruct");
                             let aux_clear = wgpu::Color { r: EMPTY_DISTANCE as f64, g: 0.0, b: 0.0, a: 0.0 };
@@ -2560,7 +2591,7 @@ pub(crate) fn medium_trace_pass(
         (_, None) => false,
     };
     history.drew = drawn;
-    if drawn && lv_draw.is_some() {
+    if drawn && used_lv {
         // The light volume's variant drew, so with a completed set of at least one level.
         for ((level, read), told) in ["near", "far"].into_iter().zip(lv.fronts()).zip(&LIGHT_READ) {
             if read && !told.swap(true, Ordering::Relaxed) {
@@ -3826,7 +3857,7 @@ mod tests {
         assert!(src.contains("let share = max(floor_share, 1.0 / (max(hist_count, 1.0) + 1.0));"));
         assert!(src.contains("out.aux = vec2<f32>(dist, count * AGE_SPAN + age);"));
         // The count is the nearest history texel's, read with the distance.
-        assert!(src.contains("let a = textureLoad(history_aux, at, 0).rg;"));
+        assert!(src.contains("a = textureLoad(history_aux, at, 0).rg;"));
         assert!(src.contains("hist_count = floor(packed / AGE_SPAN);"));
         assert!(!src.contains("medium_history_count"));
         assert!(src.contains("const AGE_SPAN: f32 = 16.0;") && src.contains("const COUNT_CAP: f32 = 255.0;"));
@@ -4440,7 +4471,8 @@ mod tests {
             }
         }
         let src = include_str!("medium_resolve.wesl").replace("\r\n", "\n");
-        assert!(src.contains("            if sq < near_sq {\n                near_sq = sq;\n                near_d = textureLoad(trace_distance, t, 0).r;"));
+        assert!(src.contains("let td = textureLoad(trace_distance, t, 0).r;"));
+        assert!(src.contains("            if sq < near_sq {\n                near_sq = sq;\n                near_d = td;"));
     }
 
     /// An empty texel is canonical where it is written, so a bilinear read
