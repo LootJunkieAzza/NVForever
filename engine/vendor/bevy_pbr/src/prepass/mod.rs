@@ -411,10 +411,13 @@ impl SpecializedMeshPipeline for PrepassPipelineSpecializer {
     }
 }
 
-fn is_depth_only_opaque_prepass(mesh_key: MeshPipelineKey) -> bool {
-    !mesh_key.intersects(MeshPipelineKey::MAY_DISCARD | MeshPipelineKey::PREPASS_READS_MATERIAL)
-        && mesh_key.intersection(MeshPipelineKey::ALL_PREPASS_BITS)
-            == MeshPipelineKey::DEPTH_PREPASS
+pub(crate) fn is_depth_only_opaque_prepass(mesh_key: MeshPipelineKey) -> bool {
+    !mesh_key.intersects(
+        MeshPipelineKey::MAY_DISCARD
+            | MeshPipelineKey::VISIBILITY_RANGE_DITHER
+            | MeshPipelineKey::PREPASS_READS_MATERIAL,
+    ) && mesh_key.intersection(MeshPipelineKey::ALL_PREPASS_BITS)
+        == MeshPipelineKey::DEPTH_PREPASS
 }
 
 impl PrepassPipeline {
@@ -449,10 +452,10 @@ impl PrepassPipeline {
         // or emulated by setting depth in the fragment shader for GPUs that don't support it natively.
         let emulate_unclipped_depth = mesh_key.contains(MeshPipelineKey::UNCLIPPED_DEPTH_ORTHO)
             && !self.depth_clip_control_supported;
-        if is_depth_only_opaque_prepass(mesh_key)
+        let depth_only_opaque = is_depth_only_opaque_prepass(mesh_key)
             && !emulate_unclipped_depth
-            && !material_properties.prepass_reads_material()
-        {
+            && !material_properties.prepass_reads_material();
+        if depth_only_opaque {
             // The shaders for depth only opaque prepass doesn't need material's bind group.
             // We set an empty layout and batch them by setting `material_bind_group_index` to `None` in batch set key.
             bind_group_layouts.push(self.empty_layout.clone());
@@ -512,29 +515,33 @@ impl PrepassPipeline {
         }
         let unclipped_depth = mesh_key.contains(MeshPipelineKey::UNCLIPPED_DEPTH_ORTHO)
             && self.depth_clip_control_supported;
-        if layout.0.contains(Mesh::ATTRIBUTE_UV_0) {
-            shader_defs.push("VERTEX_UVS".into());
-            shader_defs.push("VERTEX_UVS_A".into());
-            if layout
-                .0
-                .get_attribute_compression()
-                .contains(MeshAttributeCompressionFlags::COMPRESS_UV0)
-            {
-                shader_defs.push("VERTEX_UVS_A_COMPRESSED".into());
+        // For a built-in vertex-only depth pass, UV and colour only feed
+        // varyings. Keep position and the existing skinning and morph inputs.
+        if !depth_only_opaque {
+            if layout.0.contains(Mesh::ATTRIBUTE_UV_0) {
+                shader_defs.push("VERTEX_UVS".into());
+                shader_defs.push("VERTEX_UVS_A".into());
+                if layout
+                    .0
+                    .get_attribute_compression()
+                    .contains(MeshAttributeCompressionFlags::COMPRESS_UV0)
+                {
+                    shader_defs.push("VERTEX_UVS_A_COMPRESSED".into());
+                }
+                vertex_attributes.push(Mesh::ATTRIBUTE_UV_0.at_shader_location(1));
             }
-            vertex_attributes.push(Mesh::ATTRIBUTE_UV_0.at_shader_location(1));
-        }
-        if layout.0.contains(Mesh::ATTRIBUTE_UV_1) {
-            shader_defs.push("VERTEX_UVS".into());
-            shader_defs.push("VERTEX_UVS_B".into());
-            if layout
-                .0
-                .get_attribute_compression()
-                .contains(MeshAttributeCompressionFlags::COMPRESS_UV1)
-            {
-                shader_defs.push("VERTEX_UVS_B_COMPRESSED".into());
+            if layout.0.contains(Mesh::ATTRIBUTE_UV_1) {
+                shader_defs.push("VERTEX_UVS".into());
+                shader_defs.push("VERTEX_UVS_B".into());
+                if layout
+                    .0
+                    .get_attribute_compression()
+                    .contains(MeshAttributeCompressionFlags::COMPRESS_UV1)
+                {
+                    shader_defs.push("VERTEX_UVS_B_COMPRESSED".into());
+                }
+                vertex_attributes.push(Mesh::ATTRIBUTE_UV_1.at_shader_location(2));
             }
-            vertex_attributes.push(Mesh::ATTRIBUTE_UV_1.at_shader_location(2));
         }
         if mesh_key.contains(MeshPipelineKey::NORMAL_PREPASS) {
             shader_defs.push("NORMAL_PREPASS".into());
@@ -583,7 +590,7 @@ impl PrepassPipeline {
         if mesh_key.contains(MeshPipelineKey::LIGHTMAP_BICUBIC_SAMPLING) {
             shader_defs.push("LIGHTMAP_BICUBIC_SAMPLING".into());
         }
-        if layout.0.contains(Mesh::ATTRIBUTE_COLOR) {
+        if !depth_only_opaque && layout.0.contains(Mesh::ATTRIBUTE_COLOR) {
             shader_defs.push("VERTEX_COLORS".into());
             vertex_attributes.push(Mesh::ATTRIBUTE_COLOR.at_shader_location(7));
         }

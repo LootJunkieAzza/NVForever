@@ -209,6 +209,15 @@ impl Compiler {
     }
 
     pub fn compile(&mut self, name: &str, extra: &[&'static str]) -> Arc<Compiled> {
+        self.compile_with_uv_and_color(name, extra, true)
+    }
+
+    pub fn compile_with_uv_and_color(
+        &mut self,
+        name: &str,
+        extra: &[&'static str],
+        uv_and_color: bool,
+    ) -> Arc<Compiled> {
         // Representative storage-buffer mesh view; constants are the renderer's
         // specialization inputs, not substitute shader declarations.
         let prepass =
@@ -218,10 +227,6 @@ impl Compiler {
         let normal_attributes = !prepass || extra.contains(&"NORMAL_PREPASS_OR_DEFERRED_PREPASS");
         let mut definitions: Vec<ShaderDefVal> = [
             "VERTEX_POSITIONS",
-            "VERTEX_UVS",
-            "VERTEX_UVS_A",
-            "VERTEX_UVS_B",
-            "VERTEX_COLORS",
             "VERTEX_OUTPUT_INSTANCE_INDEX",
             "AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_3",
             "AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_6",
@@ -229,6 +234,13 @@ impl Compiler {
         .into_iter()
         .map(Into::into)
         .collect();
+        if uv_and_color {
+            definitions.extend(
+                ["VERTEX_UVS", "VERTEX_UVS_A", "VERTEX_UVS_B", "VERTEX_COLORS"]
+                    .into_iter()
+                    .map(ShaderDefVal::from),
+            );
+        }
         if prepass && !extra.contains(&"PREPASS_PIPELINE") {
             definitions.push("PREPASS_PIPELINE".into());
         }
