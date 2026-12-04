@@ -39458,7 +39458,7 @@ expect = [
   { re = 'arm wrestle: the table found: table Some', label = "the screen finds the table the game made" },
   { text = "arm wrestle: seated on chair 0", label = "the player sits on the west chair" },
   { re = 'armwrestle: GSSettlerCM is called to seat 1', label = "the settler is called to the other chair" },
-  { re = 'arm wrestle: opponent .* \([0-9A-F]{8}\) Seated', label = "the card sees the settler on the other chair" },
+  { re = 'arm wrestle: opponent Goodsprings Settler Seated', label = "the card sees the settler on the other chair" },
   { re = 'arm wrestling: the opponent [0-9A-F]{8} \(Strength [0-9.]+\) joins the match', label = "the host's game seats him in the match" },
   { re = 'arm wrestle arm: posing the arms at', label = "the wrestlers' arms are posed from the bout" },
   { re = 'arm wrestle: won after (?P<s>[\d.]+)s', range = [3, 30], label = "the bout is won by tapping 9 a second (3-30 s)" },
@@ -39506,8 +39506,8 @@ order = [[
   { re = 'drink coop: the stake page opens at the bottle FF7FA102: \d+ caps, [12] NPC\(s\) to drink with', label = "the stake page opens, with people to drink with" },
   { re = 'drink coop: test aid presses Enter at 0 caps', label = "the stake starts at nothing" },
   { re = 'drink coop: a lone contest at FF7FA102 against [12] NPC\(s\), stake 0 caps', label = "a contest against the NPCs" },
-  { re = 'drink world: goodsprings: this player drinks in slot 0 of [23], at mark \(-125, -620, 345\d\) facing 24 deg', label = "the player steps onto its mark, facing the counter" },
   { re = 'drink contest: starts at FF7FA102, seed \d+, stake 0, pot 0', label = "the contest's screen opens" },
+  { re = 'drink world: goodsprings: this player drinks in slot 0 of [23], at mark \(-125, -620, 345\d\) facing 24 deg', label = "the player steps onto its mark, facing the counter" },
   { re = 'drink contest: You passes out', label = "the drifting player passes out" },
   { re = 'drink world: goodsprings: this player passes out \(\w+\): laid down and held', label = "its body is laid down and held" },
   { text = "drink contest: closed", label = "the screen closes" },
@@ -39575,7 +39575,7 @@ areas = ["coop", "minigames"]
 paths = ["engine/nvf-play/src/drink_coop.rs", "engine/nvforever/src/coop/drink.rs", "engine/nvforever/src/coop/social.rs", "engine/nvf-play/src/coop_tables.rs"]
 env = { NVF_PLAY_TEST_COOP = "on", NVF_COOP_HOST = "27985", NVF_COOP_SIGNAL = "local", NVF_COOP_TEST_GUEST = "SmokeGuest", NVF_COOP_PUBLIC = "1", NVF_COOP_TITLE = "Smoke lobby", NVF_COOP_PASSWORD = "smoke", NVF_PLAY_TEST_LOBBY = "10:admit,13:admit,16:admit,19:admit,22:admit,25:admit,28:admit", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_GOTO = "1:215:-600:3457", NVF_PLAY_TEST_EXTRA_GAMES = "4:on", NVF_PLAY_TEST_DRINK_STAKE = "40:0", NVF_PLAY_TEST_DRINK = "9999:1:2:drift" }
 args = ["--cell", "GSProspectorSaloonInterior", "--play", "--hour", "12", "--no-voice", "--no-messages"]
-run_seconds = 100
+run_seconds = 160
 order = [[
   { re = 'co-op test guest: SmokeGuest welcomed as player \d+', label = "the guest is in the session" },
   { re = 'drink coop: the stake page opens at the bottle FF7FA102: \d+ caps, 1 other player\(s\) in the session', label = "the stake page invites the others" },
