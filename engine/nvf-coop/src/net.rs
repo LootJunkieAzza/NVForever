@@ -88,8 +88,8 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// and the stake), which an older host refuses or drops. 153 adds the game bytes 15 (arm
 /// wrestling) and 16 (the drinking contest) to the players' messages
 /// ([`crate::action::ACTION`] items; `nvf_play::coop_tables::game`), which an older host
-/// drops. Those numbers are the merge order: #5348 143, #5393 144, #5296 145, #5346 146,
-/// #5347 147, #5356 148, #5528 150, #5666 151, then this 153; whichever merges later
+/// drops. 150 is the explosion item (`repl::Blast`, item kind 0x13, both ways), on main. A game joins only a host of exactly its own version. Those numbers are the merge order: #5348 143, #5393 144, #5296 145, #5346 146,
+/// #5347 147, #5356 148, #5528 150 (on main), #5666 151, then this 153; whichever merges later
 /// takes the next free number.
 pub const VERSION: u8 = 153;
 pub const MAX_GUESTS: usize = 5;

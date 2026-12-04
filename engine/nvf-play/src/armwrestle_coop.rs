@@ -664,7 +664,7 @@ fn current(host: bool, decider: &Decider, feed: &ArmFeed, key: Option<u32>, me: 
     if host {
         decider.view(me, now)
     } else {
-        feed.fresh(now).and_then(|v| key.map(|k| (k, v)))
+        key.zip(feed.fresh(now))
     }
 }
 
