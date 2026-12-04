@@ -902,6 +902,17 @@ pub enum SimCmd {
         #[arg(long)]
         nif_schema: Option<PathBuf>,
     },
+    /// Every load door: its link (exterior/interior, worldspace gate, same worldspace),
+    /// its seamless-door kind and its pair's class (fnv.sim.seamless_doors/1, #5771).
+    SeamlessDoors {
+        #[command(flatten)]
+        lo: LoadOrderArgs,
+        #[arg(long)]
+        schema: PathBuf,
+        /// NIF schema directory (default: `<schema>/../nif`).
+        #[arg(long)]
+        nif_schema: Option<PathBuf>,
+    },
     /// Every activator and talking activator base (radio receivers apart): the controller
     /// sequences of its model and what their tracks drive (fnv.sim.activator_models/1).
     ActivatorModels {
