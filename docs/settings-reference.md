@@ -1143,9 +1143,8 @@ below cover them all.
 
 ### `look`: Look preset
 
-- On the page: Sets every effect row to the look Vanilla (the original's, NVForever's
-  additions off) or Enhanced (NVForever's enhanced effects). The Quality rows keep theirs.
-  Custom: neither matches.
+- On the page: NVForever's effects: Vanilla turns all off (the original's look), Enhanced
+  turns its set on. Quality settings don't change it. Custom: a mix.
 - In full: The in-game form of `--graphics vanilla|enhanced` [design: #5806]. Taking a look
   sets every effect row whose value the look decides to that look's value, each as a change
   on the page would: Vanilla turns every addition of NVForever off; Enhanced turns the
@@ -1162,9 +1161,8 @@ below cover them all.
 
 ### `quality`: Quality preset
 
-- On the page: Sets the rows the quality presets cover to the game folder's low.ini to
-  VeryHigh.ini, and Smooth terrain (Off at Low and Medium). Steam Deck: High, no sun shadows
-  or smoothing. Custom: none match.
+- On the page: The game's own presets, low.ini to VeryHigh.ini. Smooth terrain off at Low,
+  Medium, Steam Deck (High, no sun shadows). Effects don't change it.
 - In full: Sets the rows the original's quality presets cover to the values of the game
   folder's low.ini, medium.ini, high.ini or VeryHigh.ini: Sun shadows, Shadow filtering,
   Light glow, Mirrored reflections and the object, actor, item, shadow and grass
