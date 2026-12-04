@@ -178,8 +178,8 @@ fn remove_all_items_now(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, Stri
                 g.coop_checkpoints.push((from, -1, None, true));
             }
             // Dead Money's whole-gear strip (the bunker trap's script, `player.RemoveAllItems`
-            // into a container found by scanning the data) is not a weapon check: it makes no party and no guest hand-over
-            // (`fnv_game::coop::is_typed_weapon_check`); the guests' gear is their own story's.
+            // into a container found by scanning the data) is not a weapon check: it makes no party and no
+            // guest hand-over (`fnv_game::coop::is_typed_weapon_check`); the guests' gear is their own story's.
             let moved = g.world.transfer_all_owned(from, to, keep_owner).map_err(|e| e.to_string())?;
             for &(item, count) in &moved {
                 g.emit(EventKind::ItemAdded { to, item, count, silent });

@@ -266,9 +266,9 @@ pub(super) fn guest_casino(
 mod tests {
     use super::*;
 
-    const CASINO: Place = Place::Interior(0x0012_7931);
-    const STREET: Place = Place::Exterior(0x000D_A726);
-    const BOX: u32 = 0x0012_795C;
+    const CASINO: Place = Place::Interior(0x10);
+    const STREET: Place = Place::Exterior(0x20);
+    const BOX: u32 = 0x30;
 
     fn ids(v: &[(u8, Effect)]) -> Vec<u8> {
         v.iter().map(|(i, _)| *i).collect()
@@ -277,7 +277,7 @@ mod tests {
     #[test]
     fn the_guests_with_the_host_answer_with_it_and_a_guest_elsewhere_does_not() {
         let mut p = Parties::default();
-        let sent = p.check(100.0, CASINO, BOX, 40, 0x12_9876, &[(1, CASINO), (2, STREET), (3, CASINO)]);
+        let sent = p.check(100.0, CASINO, BOX, 40, 0x40, &[(1, CASINO), (2, STREET), (3, CASINO)]);
         assert_eq!(ids(&sent), vec![1, 3], "the two in the casino, the one outside not");
         assert!(sent.iter().all(|(_, e)| matches!(e, Effect::Checkpoint { container: BOX, code: 40, back: false, .. })));
     }
@@ -365,7 +365,7 @@ mod tests {
 
     #[test]
     fn the_guest_is_not_disarmed_for_entering_with_the_host_there() {
-        let cell = 0x0012_7931;
+        let cell = 0x10;
         assert!(entry_check_applies(Some(STREET), cell));
         assert!(!entry_check_applies(None, cell), "just joined: the host's place is not known yet");
         assert!(!entry_check_applies(Some(CASINO), cell));
