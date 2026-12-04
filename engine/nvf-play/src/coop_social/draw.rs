@@ -53,8 +53,8 @@ const ICON: f32 = 132.0;
 const DIM: f32 = 0.62;
 
 /// The slice's picture: the game's own Vault Boy art, white on clear like the Pip-Boy's
-/// pictures [observed: buckallobill, FNV 1.4.0.525, the `Fallout - Textures2.bsa`
-/// listing]. Nothing is drawn when the load order has none.
+/// pictures [observed: the `Fallout - Textures2.bsa` listing, FNV 1.4.0.525,
+/// 2026-12-03]. Nothing is drawn when the load order has none.
 fn icon_of(kind: Kind) -> &'static str {
     match kind {
         Kind::Duel => r"Interface\Icons\PipboyImages\Perks\perk_cowboy.dds",
