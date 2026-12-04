@@ -360,7 +360,8 @@ fn exchange(time: Res<Time<Real>>, mut tables: Option<ResMut<Tables>>, mut share
                 }
             }
             Message::PipBoy(s) => {
-                if shared.set_pipboy(from, s) {
+                let changed = shared.set_pipboy(from, s);
+                if changed {
                     info!("co-op radio: {}'s Pip-Boy {}", tables.name(from), s.map_or("is off".to_string(), |s| format!("plays {s:08X}")));
                 }
             }
