@@ -96,7 +96,7 @@ use fnv_game::trace::{Event, EventKind};
 use fnv_game::{Game, GameConfig, GameData, InstKey};
 use fnv_script::vm::{ArgValue, Value};
 use fnv_script::FunctionTable;
-use fnv_sim::world::{Activation, Outcome};
+use fnv_sim::world::{ActivateOpts, Activation, Outcome};
 use crate::game_start::GameStart;
 use fnv_sim::{FormId, RefTable, World};
 use fnv_world::WorldIndex;
@@ -956,13 +956,20 @@ impl Runtime {
     /// The player is in a new cell: the cells around it load (OnLoad).
     fn follow_player(&mut self) {
         let cell = self.game.world.peek(FormId::PLAYER_REF).and_then(|s| s.cell);
-        if cell.is_some() && cell != self.player_cell {
-            self.player_cell = cell;
+        if let Some(c) = cell.filter(|&c| self.player_cell != Some(c)) {
             self.game.player_entered(cell);
-            self.triggers.prune_unloaded_projectile_zones(&self.game);
             debug!("script: player in cell {:?}; {} cells loaded for scripts", cell, self.game.loaded_cells.len());
-            self.log_level_news();
+            self.crossed_into(c);
         }
+    }
+
+    /// The player is in `cell` and `Game::player_entered` ran for it ([`Runtime::follow_player`],
+    /// or a seamless door crossing's `Game::complete_door_crossing`, #5771): it is not
+    /// entered again, and what the cell load changed is tidied and logged.
+    pub(crate) fn crossed_into(&mut self, cell: FormId) {
+        self.player_cell = Some(cell);
+        self.triggers.prune_unloaded_projectile_zones(&self.game);
+        self.log_level_news();
     }
 
     /// Encounter zones entered and leveled actors fixed by the cell load
@@ -1092,6 +1099,13 @@ impl Runtime {
     }
 
     fn by_hand(&mut self, target: FormId) -> Result<ByHand, String> {
+        self.by_hand_with(target, false)
+    }
+
+    /// [`Runtime::by_hand`]; `defer_door`: a load door's default action leaves the player
+    /// where they are for a seamless crossing (`Game::default_activation_by_hand_with`,
+    /// #5771). An OnActivate block runs as without it.
+    fn by_hand_with(&mut self, target: FormId, defer_door: bool) -> Result<ByHand, String> {
         // A destroyed door or activator cannot be activated (`Game::activation_refused`).
         if self.game.activation_refused(target) {
             return Ok(ByHand::Refused);
@@ -1122,7 +1136,7 @@ impl Runtime {
         } else {
             // The shared default action; what is this path's own is that `activate.rs`
             // applies the outcome, so these events do not become effects as well.
-            match g.default_activation_by_hand(target) {
+            match g.default_activation_by_hand_with(target, defer_door) {
                 Ok(Some(done)) => {
                     self.skip.insert(done.activated_event);
                     self.skip.extend(done.item_added_event);
@@ -1628,9 +1642,28 @@ pub fn script_activate_by_hand(script: Option<&mut ScriptState>, sim: &mut SimSt
 
 /// The player activates `target` by hand (E): through the scripts when they run.
 pub fn activate_by_hand(script: Option<&mut ScriptState>, sim: &mut SimState, target: u32) -> Result<ByHand, String> {
+    hand(script, sim, target, false)
+}
+
+/// [`activate_by_hand`] on a load door whose far side is staged and ready (seamless doors,
+/// `crate::seamless`) [design, #5771]: its default action reports the teleport but
+/// leaves the player where they are, and nothing of the arrival happens; the crossing
+/// moves them and completes it (`Game::complete_door_crossing`). Its Activated event still
+/// goes into `Runtime::skip`, so no `DoorTravel` comes of it (`script_events`). A door
+/// whose OnActivate block runs instead is not deferred: an `Activate` in it travels the
+/// classic way.
+pub fn activate_by_hand_deferred(script: Option<&mut ScriptState>, sim: &mut SimState, target: u32) -> Result<ByHand, String> {
+    hand(script, sim, target, true)
+}
+
+/// [`activate_by_hand`]; `defer_door` as in [`activate_by_hand_deferred`].
+fn hand(script: Option<&mut ScriptState>, sim: &mut SimState, target: u32, defer_door: bool) -> Result<ByHand, String> {
     match script.and_then(|s| s.rt.as_mut()) {
-        Some(rt) => with_world(rt, sim, |rt| rt.by_hand(FormId(target))),
-        None => sim.world.activate(FormId::PLAYER_REF, FormId(target)).map(ByHand::Default).map_err(|e| e.to_string()),
+        Some(rt) => with_world(rt, sim, |rt| rt.by_hand_with(FormId(target), defer_door)),
+        None => {
+            let opts = ActivateOpts { scripted: false, defer_teleport: defer_door };
+            sim.world.activate_with(FormId::PLAYER_REF, FormId(target), opts).map(ByHand::Default).map_err(|e| e.to_string())
+        }
     }
 }
 

@@ -1511,8 +1511,10 @@ pub fn see_through_shadow_system() -> bevy::ecs::schedule::ScheduleConfigs<bevy:
 #[derive(Component)]
 pub struct TransmissionAnchor;
 
-/// Render layers the anchor is in: every layer a view of the game uses.
-const ANCHOR_LAYERS: usize = 32;
+/// Render layers the anchor is in: every layer a view of the game uses, up to the seamless
+/// doors places' slot C layers (32, 33) and the portal's composite (34; nvforever
+/// `place_layers.rs`) [design, #5771].
+const ANCHOR_LAYERS: usize = 35;
 
 fn spawn_transmission_anchor(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<NifMaterial>>) {
     use bevy::asset::RenderAssetUsages;

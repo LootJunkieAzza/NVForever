@@ -1994,6 +1994,7 @@ fn extract_medium(
     (frame_count, time): (Extract<Res<FrameCount>>, Extract<Res<Time<Real>>>),
     loading: Extract<Option<Res<nvf_play::loading::Loading>>>,
     play_state: Extract<Option<Res<State<nvf_play::PlayState>>>>,
+    swaps: Extract<Option<Res<nvf_play::seamless::SwapCount>>>,
     marked: Query<Entity, Or<(With<MediumView>, With<MediumPass>)>>,
     (mut frame, mut history): (ResMut<MediumFrame>, ResMut<MediumHistory>),
 ) {
@@ -2015,6 +2016,7 @@ fn extract_medium(
             frame: frame_count.0,
             delta_ms: (time.delta_secs() * 1000.0).max(1.0),
             loading_generation: loading.as_ref().map_or(0, |l| l.shown),
+            swap_generation: swaps.as_ref().map_or(0, |s| s.0),
             play_state: play_state.as_ref().map(|s| view_state(*s.get())),
             screen_mark: false,
         })
@@ -2801,6 +2803,7 @@ mod tests {
             frame,
             delta_ms: 16.0,
             loading_generation: generation,
+            swap_generation: 0,
             play_state: Some(view_state(state)),
             screen_mark: false,
         };
@@ -4110,6 +4113,7 @@ mod tests {
             frame,
             delta_ms: 16.0,
             loading_generation: 0,
+            swap_generation: 0,
             play_state: None,
             screen_mark: false,
         }

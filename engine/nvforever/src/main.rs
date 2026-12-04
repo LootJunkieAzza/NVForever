@@ -270,6 +270,7 @@ mod stream_pace;
 mod stress_sample;
 mod profile;
 mod perf_overlay;
+mod place_layers;
 mod occlusion;
 #[cfg(any(test, debug_assertions, feature = "dev-aids"))]
 mod room_beam_census;
@@ -2378,6 +2379,9 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_plugins(shadow_anchor::ShadowAnchorPlugin)
     // Interiors draw the rooms seen through portals only (rooms.rs).
     .add_plugins(rooms::RoomsPlugin { off: args.no_room_culling, planes_off: args.no_occlusion_planes, planes_outdoors: args.occlusion_planes_outdoors })
+    // Seamless doors' places on their layer slots, and the cameras and lights that go with the
+    // player on the current one's (place_layers.rs; nothing to do with the row off).
+    .add_plugins(place_layers::PlaceLayersPlugin)
     .insert_resource(ClearColor(Color::srgb(0.62, 0.72, 0.85)))
     .insert_resource(GlobalAmbientLight { brightness: 600.0, ..default() })
     .insert_resource(sky_state)
@@ -2577,6 +2581,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         // home folder, never into MO2's (maintainer decision 2026-11-18; #1526 phase 2b).
         app.add_plugins(nvf_play::PlayPlugin(data))
             .add_systems(Update, (worldspace::switch, world::travel, world::cell_image_space, world::cell_lighting).chain().after(nvf_play::PlaySet::Input).before(world::stream).before(sky::weather_region))
+            // Seamless doors' render side: the staged place, its swap (#5771).
+            .add_plugins(world::SeamlessWorldPlugin)
             .add_plugins(pipeline_gate::PipelineGatePlugin)
             // Meshes drawn unculled under the loading screen (pipeline_prewarm.rs).
             .add_plugins(pipeline_prewarm::PipelinePrewarmPlugin)
@@ -3144,6 +3150,8 @@ fn setup(mut commands: Commands, start: Res<StartPose>) {
         // camera's prepass), JohnnyGuitar PreIS 3D camera overlays, and the volumetric clouds
         // (this camera alone marches them, #2991).
         bevy::camera::visibility::RenderLayers::from_layers(&[0, reflection::WATER_LAYER, sky::ARMS_LAYER, sky::BODY_LAYER, decals::DECAL_LAYER, camera_overlay::OVERLAY_PRE_IS_LAYER, volumetric_clouds::VOLUME_LAYER]),
+        // On the current seamless doors place's slot (place_layers.rs).
+        place_layers::SlotAware,
     )).id();
     if start.play {
         commands.entity(cam).insert(nvf_play::PlayerCamera);

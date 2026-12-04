@@ -161,6 +161,7 @@ pub mod reticle;
 pub mod rumble;
 pub mod safe_zone;
 pub mod save;
+pub mod seamless;
 pub mod screen_splatter;
 pub mod script;
 pub mod script_input;
@@ -511,7 +512,7 @@ impl Plugin for PlayPlugin {
             .add_plugins(script_texture_filter::ScriptTextureFilterPlugin)
             .add_plugins((chargen::ChargenPlugin, creator::CreatorPlugin, fade::FadePlugin))
             .add_plugins((levelup::LevelUpPlugin, sneak_gauges::SneakGaugesPlugin, sound_cover::SoundCoverPlugin))
-            .add_plugins(campfire::CampfirePlugin)
+            .add_plugins((campfire::CampfirePlugin, seamless::SeamlessPlugin))
             .add_plugins(perk_marks::PerkMarksPlugin)
             .add_plugins(softlock::SoftlockPlugin)
             .add_plugins(sup_screen::SupScreenPlugin)
