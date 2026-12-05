@@ -162,6 +162,15 @@ fn script_input(
             mask | (u32::from(keyboard || pad) << c)
         })
     });
+    // The keys pressed below for scripts last frame are still down in the engine's input;
+    // they are the scripts' presses, not the player's (`ScriptInput::script_held`), so
+    // a HoldControl does not read back as a pressed key. The player's own press of the
+    // same key still counts (radical!'s kickflip is W, which it holds as Forward).
+    let scripts = input.script_held.clone();
+    input.held.retain(|&c| {
+        !scripts.contains(&c)
+            || c.checked_sub(MOUSE_BASE).is_none() && switching.as_ref().zip(dik_key(c as u8)).is_some_and(|(s, k)| s.physical_key_pressed(k))
+    });
     // DisableKey and DisableControl stop the player's own presses [documented: DisableKey,
     // "prevents a player from using a key"]; a script's HoldKey, HoldControl or TapKey
     // still gets through [hypothesis: radical! disables W/A/S/D, then rides with

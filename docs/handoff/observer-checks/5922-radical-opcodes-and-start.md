@@ -69,6 +69,13 @@ In the original:
    report it, and the value at 100. NVForever's follows the new Speed Mult at once
    [hypothesis: radical! sets SpeedMult from GetRunSpeed every frame, which settles only
    if it does].
+8. With nothing held on the keyboard, run `HoldControl 0` (Forward, bound to W) from a
+   script, then read `IsKeyPressed 17`, `IsKeyPressed 17 2` and `IsControlPressed 0`
+   while it is held; then `HoldKey 17` instead and read the same three. NVForever's
+   IsKeyPressed does not see a key that only HoldControl holds, while IsControlPressed
+   does; HoldKey's key is seen by both [hypothesis: radical! picks the trick from W/S
+   read with IsKeyPressed at the ollie's release, and rides with HoldControl 0, so a
+   kickflip on every ollie followed if IsKeyPressed saw it].
 
 ## Answer, part 1 (2026-12-05): the kNVSE and xNVSE names
 
@@ -128,5 +135,6 @@ the query result were read.
   descriptions say they change no actor or physics state.
 - Question 3 (when `RadicalInit` runs): still open.
 - Question 4 (which model a lookup without a view reads): open.
-- Questions 5-7 (text key times before playing, a script's held control through
-  DisableKey, GetRunSpeed after SetAV SpeedMult): open.
+- Questions 5-8 (text key times before playing, a script's held control through
+  DisableKey, GetRunSpeed after SetAV SpeedMult, IsKeyPressed on a HoldControl key):
+  open.
