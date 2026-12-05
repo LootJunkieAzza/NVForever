@@ -12,7 +12,8 @@ use fnv_game::script_runner::Moment;
 use fnv_game::GameData;
 use fnv_script::vm::XVal;
 use fnv_script::FunctionTable;
-use fnv_sim::{FormStore, RefTable, SimConfig, World};
+use fnv_sim::{FormId, FormStore, RefTable, SimConfig, World};
+use fnv_game::radical_cmds;
 use serde_json::Value as Json;
 
 fn glob(fid: u32, edid: &str) -> Vec<u8> {
@@ -565,4 +566,54 @@ fn radical_reports_its_plugin_and_runs_radical_init_after_a_new_game_and_each_lo
     assert_eq!(value(&mut g, "IsPluginInstalled \"Radical\""), 0.0);
     assert!(g.run_script_runner(Moment::NewGame).iter().all(|r| r.path != row));
     assert_eq!(value(&mut g, "SRRadical"), 0.0);
+}
+
+/// radical!'s own commands (#5922, `fnv_game::radical_cmds`) and xNVSE's foot IK pair
+/// (`fnv_game::nvse_fik`): on the player the switches take effect and the queries answer;
+/// on no reference they give 0.
+#[test]
+fn radical_commands_switch_foot_ik_and_the_travel_heading_and_answer_their_queries() {
+    let _guard = files();
+    let f = fixture_named("Radical.esp");
+    let mut g = game(&f);
+    let p = FormId::PLAYER_REF;
+
+    // xNVSE: on by default, off and on again per actor.
+    assert_eq!(value(&mut g, "player.GetActorFIKstatus"), 1.0);
+    assert_eq!(value(&mut g, "player.SetActorFIKstatus 0"), 1.0);
+    assert_eq!(value(&mut g, "player.GetFIK"), 0.0);
+    assert!(!g.foot_ik_allowed(p));
+    assert_eq!(value(&mut g, "player.SetFIK 1"), 1.0);
+    assert!(g.foot_ik_allowed(p));
+
+    // radical!'s suppression of the player's foot IK, its gate for skating.
+    assert_eq!(value(&mut g, "player.SkateTestGetFootIK"), 1.0);
+    assert_eq!(value(&mut g, "player.SkateTestSetFootIKDisabled 1"), 1.0);
+    assert_eq!(value(&mut g, "player.SkateTestGetFootIK"), 0.0);
+    assert!(!g.foot_ik_allowed(p));
+    assert_eq!(value(&mut g, "player.SkateTestSetFootIKDisabled 0"), 1.0);
+    assert!(g.foot_ik_allowed(p));
+
+    // The travel heading: set, then cleared.
+    assert_eq!(value(&mut g, "player.SkateTestSetTravelHeading 1 90"), 1.0);
+    assert_eq!(g.radical_cmds.travel_heading, Some(90.0));
+    assert_eq!(value(&mut g, "player.SkateTestSetTravelHeading 0 0"), 1.0);
+    assert_eq!(g.radical_cmds.travel_heading, None);
+
+    // Camera steering: state set; the gamepad and follow queries give 0.
+    assert_eq!(value(&mut g, "player.SkateTestCameraSteering 1 45 10 0"), 1.0);
+    assert_eq!((g.radical_cmds.steering.mode, g.radical_cmds.steering.look_limit), (1, 45.0));
+    assert_eq!(value(&mut g, "player.SkateTestCameraSteering 21 2 0 0"), 0.0);
+    assert_eq!(value(&mut g, "player.SkateTestCameraSteering 7 0 0 0"), 0.0);
+
+    // Without the board attached: no contact points, and the contact is not ready.
+    assert_eq!(value(&mut g, "player.SkateTestContactPoint 1 2"), radical_cmds::NO_POINT);
+    assert_eq!(value(&mut g, "player.SkateTestResolveBoardContact 0 0 8"), 0.0);
+    // The presentation commands keep their arguments and report ready.
+    assert_eq!(value(&mut g, "player.SkateTestOllieBoard 0.5 1"), 1.0);
+    assert_eq!(g.radical_cmds.last.get("skatetestollieboard"), Some(&vec![0.5, 1.0]));
+
+    // Player-only: on no reference they give 0 and change nothing.
+    assert_eq!(value(&mut g, "SkateTestSetFootIKDisabled 1"), 0.0);
+    assert!(g.foot_ik_allowed(p));
 }

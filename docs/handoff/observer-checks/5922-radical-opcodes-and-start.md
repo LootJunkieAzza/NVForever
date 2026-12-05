@@ -44,6 +44,14 @@ In the original:
    `*_SkateTestCoastPhaseValid` read by `AuxVarGetFlt` on the player each frame), report
    whether it runs at the main menu, after a new game, after each load, or only when the
    toggle key (G) is pressed.
+4. In first person, with the player's third-person skeleton playing a sequence started by
+   `player.ActivateAnim "<path>" 0` (radical!'s
+   `Radical\Skate_Enter_Idle_Runtime.kf`, or any KF), report `player.IsAnimSequencePlaying
+   "<path>"` and `player.GetAnimCurrentTime "<path>"` for two seconds: do the lookups
+   without a view read the third-person skeleton, the current view's, or nothing?
+   NVForever reads the current model, else the other one when only it played the path
+   [hypothesis: radical! asks right after starting its entry clip this way and stops
+   when the answer is 0, so the mod would not start in first person otherwise].
 
 ## Answer, part 1 (2026-12-05): the kNVSE and xNVSE names
 
@@ -102,3 +110,4 @@ the query result were read.
   Most of them only move what is drawn (the board, the rider's bones, the camera); the
   descriptions say they change no actor or physics state.
 - Question 3 (when `RadicalInit` runs): still open.
+- Question 4 (which model a lookup without a view reads): open.
