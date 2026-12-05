@@ -106,6 +106,11 @@ pub struct RenderVisibleEntitiesClass {
     /// A sorted list of all entities that were visible last frame and became
     /// invisible this frame, including those that were despawned this frame.
     pub removed_entities: Vec<(Entity, MainEntity)>,
+
+    /// Reusable double-buffer for `entities_cpu_culling` so steady-state frames
+    /// diff visible entities without allocating or freeing a `Vec` per view.
+    #[reflect(ignore)]
+    scratch_cpu_culling: Vec<(Entity, MainEntity)>,
 }
 
 /// The entities that the CPU has determined are visible from a single view or
@@ -199,12 +204,15 @@ impl RenderVisibleEntitiesClass {
         #[cfg(feature = "trace")]
         let _update_from = info_span!("update_from", name = "update_from").entered();
 
-        let old_entities_cpu_culling = mem::take(&mut self.entities_cpu_culling);
+        mem::swap(&mut self.entities_cpu_culling, &mut self.scratch_cpu_culling);
+        self.entities_cpu_culling.clear();
+        self.entities_cpu_culling
+            .reserve(visible_mesh_entities_cpu_culling.len());
 
         // March over the old and new visible CPU culling entity lists in
         // lockstep, diffing as we go to determine the added and removed
         // entities. The lists must be sorted.
-        let mut old_entity_cpu_culling_iter = old_entities_cpu_culling.iter().peekable();
+        let mut old_entity_cpu_culling_iter = self.scratch_cpu_culling.iter().peekable();
         {
             #[cfg(feature = "trace")]
             let _old_entity_cpu_culling_span =
@@ -249,6 +257,7 @@ impl RenderVisibleEntitiesClass {
             self.removed_entities
                 .extend(old_entity_cpu_culling_iter.copied());
         }
+        self.scratch_cpu_culling.clear();
     }
 
     /// Returns the list of newly-added entities.
@@ -414,9 +423,14 @@ fn collect_visible_cpu_culled_entities_for_subview(
 
         // Make sure the entity list is sorted, as this is a requirement for
         // [`RenderVisibleEntitiesClass::update_from_cpu`].
-        render_view_entities
+        if !render_view_entities
             .entities
-            .sort_unstable_by_key(|(_, main_entity)| *main_entity);
+            .is_sorted_by_key(|(_, main_entity)| *main_entity)
+        {
+            render_view_entities
+                .entities
+                .sort_unstable_by_key(|(_, main_entity)| *main_entity);
+        }
 
         entities.update_cpu_culled_entities(&render_view_entities.entities);
     }
@@ -425,6 +439,45 @@ fn collect_visible_cpu_culled_entities_for_subview(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_cpu_culled_entities_diffs_and_reuses_double_buffer() {
+        let mut class = RenderVisibleEntitiesClass::default();
+        let e1 = (Entity::PLACEHOLDER, MainEntity::from(Entity::from_bits(1)));
+        let e2 = (Entity::PLACEHOLDER, MainEntity::from(Entity::from_bits(2)));
+        let e3 = (Entity::PLACEHOLDER, MainEntity::from(Entity::from_bits(3)));
+
+        class.prepare_for_new_frame();
+        class.update_cpu_culled_entities(&[e1, e2]);
+        assert_eq!(class.added_entities, vec![e1, e2]);
+        assert!(class.removed_entities.is_empty());
+        let ptr_a = class.entities_cpu_culling.as_ptr();
+
+        class.prepare_for_new_frame();
+        class.update_cpu_culled_entities(&[e2, e3]);
+        assert_eq!(class.entities_cpu_culling, [e2, e3]);
+        assert_eq!(class.added_entities, vec![e3]);
+        assert_eq!(class.removed_entities, vec![e1]);
+        let ptr_b = class.entities_cpu_culling.as_ptr();
+        assert_ne!(ptr_a, ptr_b);
+
+        class.prepare_for_new_frame();
+        class.update_cpu_culled_entities(&[e2, e3]);
+        assert!(class.added_entities.is_empty());
+        assert!(class.removed_entities.is_empty());
+        assert_eq!(class.entities_cpu_culling.as_ptr(), ptr_a);
+
+        class.prepare_for_new_frame();
+        class.update_cpu_culled_entities(&[]);
+        assert!(class.entities_cpu_culling.is_empty());
+        assert_eq!(class.removed_entities, [e2, e3]);
+
+        class.prepare_for_new_frame();
+        class.update_cpu_culled_entities(&[e1]);
+        assert_eq!(class.entities_cpu_culling, [e1]);
+        assert_eq!(class.added_entities, [e1]);
+        assert!(class.removed_entities.is_empty());
+    }
 
     #[test]
     fn cpu_visible_entity_pair_lookup_uses_main_entity_sort_order() {
