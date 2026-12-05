@@ -5664,10 +5664,6 @@ fn take_mine_mark(marks: &mut Vec<(FormId, V3)>, id: FormId, at: V3) -> bool {
     marks.iter().position(|(m, p)| *m == id && *p == at).map(|i| marks.swap_remove(i)).is_some()
 }
 
-/// Whether a blast goes to the other games: one with a cause or a placed mine's, not a
-/// destructible's emitter blast. A mine goes off in the host's world alone (a guest's game
-/// only shows its fuse, `crate::mines`), whoever put it down and with or without an owner,
-/// so its blast is the one the others see [design].
 /// Whether a hit on the host's player is dropped: another player's (a stand-in's) with
 /// Friendly Fire off. The player's own hits on themselves, and anything an NPC deals, are not
 /// (the original game's rules stand).
@@ -5675,9 +5671,14 @@ pub(crate) fn friendly_fire_spares(friendly_fire_off: bool, attacker_is_other_pl
     friendly_fire_off && attacker_is_other_player
 }
 
+/// Whether a blast goes to the other games: one with a cause or a placed mine's, not a
+/// destructible's emitter blast. A mine goes off in the host's world alone (a guest's game
+/// only shows its fuse, `crate::mines`), whoever put it down and with or without an owner,
+/// so its blast is the one the others see [design].
 fn blast_is_shared(has_cause: bool, has_emitter: bool, mine: bool) -> bool {
     (has_cause || mine) && !has_emitter
 }
+
 /// How far above and below an explosion the ground is looked for to show the impact of
 /// its data set there, game units [design].
 const EXPLOSION_GROUND_UP: f32 = 32.0;

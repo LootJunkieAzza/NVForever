@@ -112,8 +112,13 @@ pub struct DisarmAsk {
 /// What came of a guest's ask to disarm (`nvf_coop::repl::verdict`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Answer {
-    /// Disarmed: the item is the guest's.
+    /// Disarmed and picked up (the Pick Up Disarmed tweak): the item is the guest's.
     Disarmed { item: FormId },
+    /// Disarmed, and the item lies where the mine was, as the host's own disarm leaves it;
+    /// the guest takes it by hand like any loose item.
+    Left { item: FormId },
+    /// A mine the guest threw was refused: the item is the guest's again.
+    Returned { item: FormId },
     /// Not disarmed; the mine is still armed.
     Failed,
     /// Not disarmed, and the try set it off.
@@ -141,6 +146,32 @@ pub fn judge(live: bool, item: Option<FormId>, chances: Option<(f64, f64)>, roll
         Some((disarm, _)) if rolls.0 < disarm => Answer::Disarmed { item },
         Some((_, explode)) if rolls.1 < explode => Answer::SetOff,
         Some(_) => Answer::Failed,
+    }
+}
+
+/// A guest's disarm in the host's world, by the world's own disarm
+/// ([`fnv_sim::World::activate`], the host player's): the mine is gone and its item lies
+/// where it was, owned by the mine's owner, unless that owner is a player (`is_player`),
+/// who owns nothing. With `take` (the Pick Up Disarmed tweak) the item is not left: it is
+/// the guest's, as the host's own would go to its inventory. Gives the item and the
+/// reference left lying (`None` when taken), or `None` when the world did not disarm.
+pub fn disarm_for_guest(world: &mut fnv_sim::World, by: FormId, mine: FormId, take: bool, is_player: impl Fn(FormId) -> bool) -> Option<(FormId, Option<FormId>)> {
+    let fnv_sim::world::Outcome::Disarmed { item, placed: Some(placed) } = world.activate(by, mine).ok()?.outcome else { return None };
+    if let Ok(r) = world.get(placed) {
+        r.extra.owner = r.extra.owner.filter(|&o| !is_player(o));
+    }
+    if take {
+        world.set_deleted(placed, true).ok()?;
+        return Some((item, None));
+    }
+    Some((item, Some(placed)))
+}
+
+/// The item a mine projectile gives when disarmed (and a thrown one is made of).
+pub fn mine_item(sim: &SimState, proj: FormId) -> Option<FormId> {
+    match sim.forms.get(proj)?.data {
+        BaseData::Projectile { item, .. } => item,
+        _ => None,
     }
 }
 
@@ -229,6 +260,12 @@ impl Mines {
     /// How many live mines `owner` has put down.
     pub fn owned_by(&self, sim: &SimState, owner: FormId) -> usize {
         self.live.keys().filter(|&&id| sim.world.peek(id).and_then(|r| r.extra.owner) == Some(owner)).count()
+    }
+
+    /// The mines `owner`'s guest threw that are accepted and queued to be made, not yet in
+    /// the world: they count toward its cap with those lying about.
+    pub fn queued_by(&self, owner: FormId) -> usize {
+        self.lay_in.iter().filter(|(_, o)| *o == owner).count()
     }
 }
 
@@ -454,20 +491,30 @@ pub(crate) fn tick(
     // A guest: the host's answers to what its player's hand was on.
     for (mine, answer) in std::mem::take(&mut m.answers_in) {
         match answer {
-            Answer::Disarmed { item } => {
+            Answer::Disarmed { item } | Answer::Left { item } | Answer::Returned { item } => {
                 let name = sim.name(item).map_or_else(|| item.to_string(), str::to_string);
+                // A disarm gives the experience in the guest's own game; a refused lay gives
+                // the mine back and nothing else.
+                let disarm = !matches!(answer, Answer::Returned { .. });
+                let give = matches!(answer, Answer::Disarmed { .. } | Answer::Returned { .. });
                 if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
                     with_world(rt, &mut sim, |rt| {
-                        if let Err(e) = rt.game.world.add_item(FormId::PLAYER_REF, item, 1) {
-                            warn!("mines: the disarmed {item} could not be added: {e}");
+                        if give {
+                            if let Err(e) = rt.game.world.add_item(FormId::PLAYER_REF, item, 1) {
+                                warn!("mines: the {item} could not be added: {e}");
+                            }
                         }
-                        rt.game.mine_disarmed();
+                        if disarm {
+                            rt.game.mine_disarmed();
+                        }
                     });
-                } else if let Err(e) = sim.world.add_item(FormId::PLAYER_REF, item, 1) {
-                    warn!("mines: the disarmed {item} could not be added: {e}");
+                } else if give {
+                    if let Err(e) = sim.world.add_item(FormId::PLAYER_REF, item, 1) {
+                        warn!("mines: the {item} could not be added: {e}");
+                    }
                 }
-                info!("mines: the host's answer: mine {mine} disarmed, {name} is the player's");
-                if let Some(h) = hud.as_deref_mut() {
+                info!("mines: the host's answer: mine {mine}: {name} {}", if give { "is the player's" } else { "lies where the mine was" });
+                if let Some(h) = hud.as_deref_mut().filter(|_| disarm) {
                     h.show(format!("{name} disarmed"));
                 }
             }
@@ -521,13 +568,12 @@ pub(crate) fn tick(
     m.burning.retain(|id, _| live.contains_key(id));
 
     // The host: what the guests asked of its mines. Rolled on the guest's own skill, as
-    // the player's is (`disarm_chances`); a disarmed mine is gone from every game, its
-    // item the guest's.
+    // the player's is (`disarm_chances`); a disarmed mine is gone from every game; its item
+    // lies where it was, owned as the mine was, or is the guest's with the Pick Up Disarmed tweak.
+    let pick_up = script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.tweaks.pick_up_disarmed);
+    let players: HashSet<FormId> = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| rt.game.coop_actors.keys().copied().collect()).unwrap_or_default();
     for ask in std::mem::take(&mut m.disarm_in) {
-        let item = sim.base_of(ask.mine.0).and_then(|b| sim.forms.get(b)).and_then(|b| match b.data {
-            BaseData::Projectile { item, .. } => item,
-            _ => None,
-        });
+        let item = sim.base_of(ask.mine.0).and_then(|b| mine_item(&sim, b));
         let chances = item.zip(script.as_deref_mut().and_then(|s| s.rt.as_mut())).and_then(|(item, rt)| {
             let skills = m.coop_skills.get(&ask.by).copied();
             with_world(rt, &mut sim, |rt| {
@@ -551,13 +597,22 @@ pub(crate) fn tick(
             ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64 * 100.0
         };
         let rolls = (roll(), roll());
-        let answer = judge(live.contains_key(&ask.mine), item, chances, rolls);
+        let mut answer = judge(live.contains_key(&ask.mine), item, chances, rolls);
         match answer {
             Answer::Disarmed { .. } => {
-                if let Err(e) = sim.world.set_deleted(ask.mine, true) {
-                    warn!("mines: mine {} could not be disarmed: {e}", ask.mine);
+                match disarm_for_guest(&mut sim.world, ask.by, ask.mine, pick_up, |o| players.contains(&o)) {
+                    Some((item, left)) => {
+                        changed.write(RefChanged::new(ask.mine.0));
+                        if let Some(l) = left {
+                            changed.write(RefChanged::new(l.0));
+                            answer = Answer::Left { item };
+                        }
+                    }
+                    None => {
+                        warn!("mines: mine {} could not be disarmed", ask.mine);
+                        answer = Answer::Refused;
+                    }
                 }
-                changed.write(RefChanged::new(ask.mine.0));
                 live.remove(&ask.mine);
                 m.burning.remove(&ask.mine);
                 info!("mines: {} ({}) disarmed mine {}", ask.by, ask.peer, ask.mine);
@@ -569,6 +624,8 @@ pub(crate) fn tick(
             }
             Answer::Failed => info!("mines: {} ({}) failed to disarm mine {}", ask.by, ask.peer, ask.mine),
             Answer::Refused => info!("mines: {} ({}) asked to disarm mine {}: nothing to disarm", ask.by, ask.peer, ask.mine),
+            // Made from a disarm just above; `judge` gives neither.
+            Answer::Left { .. } | Answer::Returned { .. } => {}
         }
         m.answers_out.push((ask.peer, ask.mine, answer));
     }
@@ -815,6 +872,82 @@ mod tests {
         assert_eq!(judge(true, item, Some((60.0, 30.0)), (60.0, 30.0)), Answer::Failed);
         assert_eq!(judge(true, item, Some((0.0, 0.0)), (0.0, 0.0)), Answer::Failed, "no chance at all");
         assert_eq!(judge(true, item, Some((100.0, 100.0)), (99.99, 0.0)), got, "a sure disarm");
+    }
+
+    /// A world with a mine projectile (`PROJ`) of one item, and one actor to stand in.
+    fn world_with_a_mine() -> SimState {
+        use crate::activate::tests::{base, item, placed};
+        use fnv_sim::forms::{ActorBase, ItemKind};
+        let mut forms = fnv_sim::FormStore::default();
+        for b in [
+            base(0x433C, Some("Frag Mine"), item(ItemKind::Weapon)),
+            base(0x4300, None, BaseData::Projectile { item: Some(FormId(0x433C)), can_be_disabled: true }),
+            base(0x171, Some("Stand-in"), BaseData::Actor(ActorBase { entries: Vec::new(), attributes: None })),
+        ] {
+            forms.sigs.insert(b.id, b.sig);
+            forms.bases.insert(b.id, b);
+        }
+        let mut refs = fnv_sim::RefTable::default();
+        refs.refs.insert(FormId(0x30C), placed(0x30C, 0x171, 0x200));
+        let forms: &'static fnv_sim::FormStore = Box::leak(Box::new(forms));
+        let refs: &'static fnv_sim::RefTable = Box::leak(Box::new(refs));
+        SimState { forms, refs, world: fnv_sim::World::new(forms, refs, fnv_sim::SimConfig::default()) }
+    }
+
+    fn lay_a_mine(w: &mut fnv_sim::World<'static>, owner: FormId) -> FormId {
+        let id = w.place(FormId(0x4300), Some(FormId(0x200)), [10.0, 20.0, 30.0], [0.0; 3], 1).unwrap();
+        w.get(id).unwrap().extra.owner = Some(owner);
+        id
+    }
+
+    #[test]
+    fn a_guests_disarm_leaves_the_item_where_the_mine_was_with_the_mines_owner() {
+        let mut sim = world_with_a_mine();
+        let w = &mut sim.world;
+        let (stand_in, npc) = (FormId(0x30C), FormId(0x777));
+        // An NPC's mine: its item lies there, the NPC's, so taking it is theft as usual.
+        let mine = lay_a_mine(w, npc);
+        let (item, left) = disarm_for_guest(w, stand_in, mine, false, |o| o == stand_in).unwrap();
+        let left = left.expect("left lying");
+        assert_eq!(item, FormId(0x433C));
+        assert!(w.peek(mine).unwrap().deleted());
+        let r = w.peek(left).unwrap();
+        assert_eq!((r.base, r.pos, r.cell, r.extra.owner, r.deleted()), (FormId(0x433C), [10.0, 20.0, 30.0], Some(FormId(0x200)), Some(npc), false));
+        // A mine a player laid has no owner once disarmed, as the host's own.
+        let mine = lay_a_mine(w, stand_in);
+        let (_, left) = disarm_for_guest(w, stand_in, mine, false, |o| o == stand_in).unwrap();
+        assert_eq!(w.peek(left.unwrap()).unwrap().extra.owner, None);
+        // Gone already: nothing to disarm.
+        assert_eq!(disarm_for_guest(w, stand_in, mine, false, |_| false), None);
+    }
+
+    #[test]
+    fn the_pick_up_disarmed_tweak_takes_a_guests_disarmed_mine_away_from_the_world() {
+        let mut sim = world_with_a_mine();
+        let w = &mut sim.world;
+        let mine = lay_a_mine(w, FormId(0x30C));
+        let (item, left) = disarm_for_guest(w, FormId(0x30C), mine, true, |_| true).unwrap();
+        assert_eq!((item, left), (FormId(0x433C), None));
+        assert!(w.peek(mine).unwrap().deleted());
+        // Nothing lies there for anyone else to take: the only item reference is deleted.
+        assert!(w.non_actor_created().all(|(_, r)| r.deleted()));
+    }
+
+    #[test]
+    fn a_guests_queued_lays_count_toward_its_cap_with_the_ones_lying_about() {
+        let mut m = Mines::default();
+        let lay = MineLay { proj: FormId(0x4300), cell: None, pos: [0.0; 3], heading: 0.0 };
+        let (a, b) = (FormId(0x30C), FormId(0x30D));
+        assert_eq!(m.queued_by(a), 0);
+        m.lay_in.extend([(lay, a), (lay, a), (lay, b)]);
+        assert_eq!((m.queued_by(a), m.queued_by(b)), (2, 1));
+    }
+
+    #[test]
+    fn a_mine_projectiles_item_is_what_a_thrown_mine_gives_back() {
+        let sim = world_with_a_mine();
+        assert_eq!(mine_item(&sim, FormId(0x4300)), Some(FormId(0x433C)));
+        assert_eq!(mine_item(&sim, FormId(0x433C)), None, "not a projectile");
     }
 
     #[test]

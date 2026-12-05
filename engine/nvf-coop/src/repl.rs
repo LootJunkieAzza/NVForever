@@ -537,7 +537,7 @@ pub enum Trap {
     Lay { proj: u32, cell: u32, pos: [f32; 3], heading: f32 },
     /// Guest to host: the guest's hand is on the mine `reference`.
     Disarm { reference: u32 },
-    /// Host to guest: what came of a [`Trap::Disarm`]: `result` is one of [`verdict`];
+    /// Host to guest: what came of a [`Trap::Disarm`] (or a refused [`Trap::Lay`]): `result` is one of [`verdict`];
     /// `item` the mine's own item, which a disarm puts in the guest's inventory.
     Verdict { reference: u32, item: u32, result: u8 },
     /// Host to guest: the mine `reference` was set off and burns for `millis` ms, so the
@@ -555,6 +555,11 @@ pub mod verdict {
     pub const SET_OFF: u8 = 2;
     /// Nothing to disarm: gone already, out of reach or no mine.
     pub const REFUSED: u8 = 3;
+    /// Disarmed, and the item lies where the mine was, as the host's own disarm leaves it
+    /// (the guest's game gives the experience; taking the item is a pick-up).
+    pub const LEFT: u8 = 4;
+    /// A thrown mine (`Trap::Lay`) was refused: `item` is the mine's item, the guest's again.
+    pub const RETURNED: u8 = 5;
 }
 
 pub fn pack_trap(t: &Trap) -> Vec<u8> {
@@ -616,7 +621,7 @@ pub fn unpack_trap(item: &[u8]) -> Option<Trap> {
         2 => Trap::Disarm { reference: r.u32()? },
         3 => {
             let (reference, item, result) = (r.u32()?, r.u32()?, r.u32()?);
-            if result > u32::from(verdict::REFUSED) {
+            if result > u32::from(verdict::RETURNED) {
                 return None;
             }
             Trap::Verdict { reference, item, result: result as u8 }
@@ -988,6 +993,8 @@ mod tests {
             Trap::Lay { proj: 0x0000_43FA, cell: 0x0010_4C00, pos: [-12000.5, 300.0, 64.25], heading: 1.5 },
             Trap::Disarm { reference: 0x0017_2DB5 },
             Trap::Verdict { reference: 0xFF00_0042, item: 0x433C, result: verdict::SET_OFF },
+            Trap::Verdict { reference: 0xFF00_0042, item: 0x433C, result: verdict::LEFT },
+            Trap::Verdict { reference: 0, item: 0x433C, result: verdict::RETURNED },
             Trap::Fuse { reference: 0x0017_2DDA, millis: 2030 },
         ];
         for t in all {
@@ -1003,7 +1010,7 @@ mod tests {
         }
         assert_eq!(unpack_trap(&[kind::LOOSE, 2, 0, 0, 0, 1, 0, 0, 0]), None, "another kind");
         assert_eq!(unpack_trap(&[kind::TRAP, 9, 0, 0, 0]), None, "a tag there is not");
-        assert_eq!(unpack_trap(&pack_trap(&Trap::Verdict { reference: 1, item: 2, result: 4 })), None, "a verdict there is not");
+        assert_eq!(unpack_trap(&pack_trap(&Trap::Verdict { reference: 1, item: 2, result: 6 })), None, "a verdict there is not");
         assert_eq!(unpack_trap(&[kind::TRAP, 0, 0, 0, 0, 0, 0, 0, 2]), None, "a flag that is neither 0 nor 1");
         assert_eq!(unpack_trap(&[kind::TRAP, 4, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0]), None, "a fuse past 65 seconds");
         assert_eq!(unpack_trap(&[kind::TRAP]), None, "empty");

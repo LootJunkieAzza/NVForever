@@ -7,15 +7,16 @@
 //!   the roll of a disarm and whether the stand-in sets one off); `Lay` (a mine the guest
 //!   threw, at rest: the host makes it, owned by the guest's stand-in, and it reaches every
 //!   player as any made reference does); `Disarm` (the guest's hand on a mine).
-//! - **Host to guest.** `Verdict` (what came of a `Disarm`: the mine's item is the guest's, or
-//!   the try failed, or set it off, or there was nothing to disarm) and `Fuse` (a mine was set
+//! - **Host to guest.** `Verdict` (what came of a `Disarm`: the mine's item is the guest's or
+//!   lies where the mine was, or the try failed, or set it off, or there was nothing to
+//!   disarm; or a refused `Lay`: the mine's item is the guest's again) and `Fuse` (a mine was set
 //!   off: the guest's copy blinks and ticks while it burns).
 //!
 //! The host checks every ask against its world before acting (`super::checks::disarm`,
 //! `super::checks::lay`): a mine loaded, armed and within reach of the guest, in its space,
 //! thrown by a guest with an actor here, at most [`super::checks::MINES_KEPT`] lying. A
-//! refusal is counted and logged as any other (`co-op check:`); a refused disarm is answered
-//! so the guest is not left waiting. A mine's blast is shown to the guests as any shot's is
+//! refusal is counted and logged as any other (`co-op check:`); a refused disarm or lay is answered
+//! so the guest is not left waiting, or without its mine. A mine's blast is shown to the guests as any shot's is
 //! (`nvf_play::combat::blast_is_shared`), and its damage on a guest's stand-in goes to that
 //! guest as a hit.
 //!
@@ -37,6 +38,8 @@ type Told = (u8, u8, u8, bool);
 fn result_of(a: Answer) -> (u8, u32) {
     match a {
         Answer::Disarmed { item } => (verdict::DISARMED, item.0),
+        Answer::Left { item } => (verdict::LEFT, item.0),
+        Answer::Returned { item } => (verdict::RETURNED, item.0),
         Answer::Failed => (verdict::FAILED, 0),
         Answer::SetOff => (verdict::SET_OFF, 0),
         Answer::Refused => (verdict::REFUSED, 0),
@@ -47,6 +50,8 @@ fn result_of(a: Answer) -> (u8, u32) {
 fn answer_of(result: u8, item: u32) -> Answer {
     match result {
         verdict::DISARMED => Answer::Disarmed { item: FormId(item) },
+        verdict::LEFT => Answer::Left { item: FormId(item) },
+        verdict::RETURNED => Answer::Returned { item: FormId(item) },
         verdict::FAILED => Answer::Failed,
         verdict::SET_OFF => Answer::SetOff,
         _ => Answer::Refused,
@@ -122,9 +127,16 @@ pub(super) fn traps(
                 }
                 Trap::Lay { proj, cell, pos, heading } => {
                     let space = sim.world.placed.world_of(FormId(cell)).map_or(cell, |w| w.0);
-                    let lying = actor.map_or(0, |a| m.owned_by(sim, a));
+                    // Those lying about and those accepted already, not yet made.
+                    let lying = actor.map_or(0, |a| m.owned_by(sim, a) + m.queued_by(a));
                     match checks::lay(guest.map(|g| g.space), space, m.is_mine_projectile(FormId(proj)), actor.is_some(), lying) {
-                        Err(why) => refused_by(&mut coop.checks, id, why, now),
+                        Err(why) => {
+                            refused_by(&mut coop.checks, id, why, now);
+                            // The mine left the guest's inventory when it was thrown: back it goes.
+                            if let Some(item) = nvf_play::mines::mine_item(sim, FormId(proj)) {
+                                let _ = link.send_reliable(Some(id), repl::pack_trap(&Trap::Verdict { reference: 0, item: item.0, result: verdict::RETURNED }));
+                            }
+                        }
                         Ok(()) => {
                             if let Some(a) = actor {
                                 m.lay_in.push((MineLay { proj: FormId(proj), cell: (cell != 0).then_some(FormId(cell)), pos, heading }, a));
@@ -202,7 +214,7 @@ mod tests {
 
     #[test]
     fn an_answer_goes_over_the_wire_and_back() {
-        for a in [Answer::Disarmed { item: FormId(0x433C) }, Answer::Failed, Answer::SetOff, Answer::Refused] {
+        for a in [Answer::Disarmed { item: FormId(0x433C) }, Answer::Left { item: FormId(0x433C) }, Answer::Returned { item: FormId(0x433C) }, Answer::Failed, Answer::SetOff, Answer::Refused] {
             let (result, item) = result_of(a);
             assert_eq!(answer_of(result, item), a);
         }
