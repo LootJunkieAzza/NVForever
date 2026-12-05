@@ -14,8 +14,9 @@
 //!    go on, turned with the player, `MovementInertia::walked_through`); the camera, the
 //!    body's eye and view and the crosshair's line move with the player, so this frame is
 //!    drawn from the place entered: walked through, as the doorway's map takes them (the
-//!    drawn lift eases the body and the view onto a floor the feet were set on); walked
-//!    through, the third-person camera keeps in front of the door arrived at for a while
+//!    feet set on the floor there move nothing drawn: the doorway's blend,
+//!    `crossing::blend`, eases the drawn height between the two floors); walked through,
+//!    the third-person camera keeps in front of the door arrived at for a while
 //!    ([`WalkedIn`]);
 //! 3. `Location` is the place entered;
 //! 4. the simulation's player stands there, in the cell entered; the game completes the
@@ -96,7 +97,8 @@ pub fn apply_swap(world: &mut World, mut seen: Local<MessageCursor<PlaceSwap>>, 
     // 2. The player, and what follows the player's move.
     let heading = swap.heading_deg.to_radians();
     // Walked through, the view goes where the doorway's map takes it, not onto the floor the
-    // feet may have been set on: the drawn lift eases it there (`PhysState::swap_place`).
+    // feet may have been set on: the doorway's blend eases it between the two floors
+    // (`crossing::blend`, `PhysState::swap_place`).
     let cut = PairTransform { from: player.feet, to: if faded { feet } else { swap.feet }, yaw: player.heading - heading };
     if let Some(p) = swap.pitch_deg {
         player.pitch = p.to_radians().clamp(-MAX_PITCH, MAX_PITCH);
@@ -112,9 +114,15 @@ pub fn apply_swap(world: &mut World, mut seen: Local<MessageCursor<PlaceSwap>>, 
     player.body_eye = player.body_eye.map(|e| cut.point(e));
     player.body_view = player.body_view.map(|q| Quat::from_rotation_z(cut.yaw) * q);
     control.crosshair = control.crosshair.map(|c| carried(&cut, c));
+    let mut camera = None;
     for mut t in &mut cams {
         carry_camera(&cut, &mut t);
+        camera = Some(t.translation);
     }
+    debug!(
+        "seamless: the swap of door 0x{:08X} carries the player and the camera from ({:.1}, {:.1}, {:.1}) to ({:.1}, {:.1}, {:.1}) (game), turned {:.1}°; the camera now at {camera:?} (Bevy)",
+        swap.door, cut.from[0], cut.from[1], cut.from[2], cut.to[0], cut.to[1], cut.to[2], cut.yaw.to_degrees()
+    );
     // 3. The place.
     *location = swap.to;
     // 4. The simulation's player, then the door's activation completed.

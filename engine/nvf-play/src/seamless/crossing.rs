@@ -22,9 +22,31 @@
 //! [`TOWARDS_MIN`]); without, it is refused and the point still counts as in front, so keys
 //! asking for it later cross at once. Nothing moves the player off the plane on arrival.
 //!
+//! The two places' floors need not meet at the opening (the pair's map lines the openings'
+//! bottoms up, and a door may stand on a sill or high over the ground), so a walked crossing
+//! sets the feet on the floor of the place entered (`PhysState::swap_place`). Drawn, that
+//! height is changed on the walk up to the opening instead ([`blend`]): through an open Walk
+//! pair, walking towards the plane, the player's drawn height aims from the floor under the
+//! feet to the floor just past the plane on the far side, as the opening draws it
+//! ([`beyond_probe`]), all of the way within [`BLEND_NEAR`] of the plane and less further
+//! out, nothing [`BLEND_REACH`] (or [`BLEND_PER_UNIT`] a unit of the floors' height apart,
+//! if longer) beyond that or beside the opening ([`blend_aim`]); walking away from the plane
+//! it aims at the floor here, and standing or walking along it, it holds ([`blend_target`]).
+//! The aim's change is drawn as walked over a ramp; what comes faster is eased as a step
+//! (`step_lift::StepLift::aim_doorway`). So the change is over before the plane, the feet
+//! set on the floor there move nothing drawn, and walking on away from the door arrived at
+//! nothing changes: the view climbs or comes down the floors' difference as over a gentle
+//! ramp up to the threshold, never past either floor's height. With the settle eased as a
+//! step after the crossing, the view was still the porch's height when the room was entered
+//! and rose the 9.2 units in half a second (35 at the side door, which stands that high over
+//! the street and has no steps; walking out of it the player fell the 35): the owner felt it
+//! as "a small dip in the ground, like we sink a little bit right after walking in",
+//! 2026-12-05.
+//!
 //! Log: `seamless: crossing refused: …` (at most one line every [`REFUSED_LOG_SECS`]); at debug
 //! level, every frame the player's character stands in the doorway's passage, the tested
-//! point's depth and what it decided (`seamless: doorway 0x…: …`).
+//! point's depth, how far the body is drawn over the feet and what it decided
+//! (`seamless: doorway 0x…: …`).
 //!
 //! Every rule and constant here is NVForever's own [design, #5771].
 
@@ -32,11 +54,13 @@ use super::doorway::{pair_openness, OPEN_ENOUGH};
 use super::{Phase, PlaceSwap, Staged, SwapMode};
 use crate::control::PlayerControl;
 use crate::doors::Doors;
-use crate::phys::PhysState;
+use crate::ease::smoothstep;
+use crate::phys::step_lift::footing;
+use crate::phys::{PhysState, StagedPhys};
 use crate::player::{MoveIntent, Player};
 use crate::{Location, PlaySet, PlayState};
 use bevy::prelude::*;
-use fnv_world::doorway::PairClass;
+use fnv_world::doorway::{DoorFrame, PairClass, PairTransform};
 
 /// The tested point counts as in front of the door's plane from this far in front of it on
 /// (game units) [design, #5771].
@@ -59,8 +83,129 @@ pub const TOWARDS_MIN: f32 = 0.2;
 /// ones left out [design, #5771].
 pub const REFUSED_LOG_SECS: f32 = 2.0;
 
+/// Within this far of a doorway's plane (frame-local depth of the feet, game units) the
+/// player's drawn height, walking towards the plane, is on the floor beyond ([`blend_aim`]):
+/// a crossing comes with the feet a few units either side of the plane (the eye is off the
+/// body's axis), so the change is over before it [design, #5771].
+pub const BLEND_NEAR: f32 = 16.0;
+
+/// The blend reaches at least this far beyond [`BLEND_NEAR`] (game units) [design, #5771].
+pub const BLEND_REACH: f32 = 96.0;
+
+/// ... and this far for each unit of height between the two floors, if longer: a taller
+/// difference is spread over a longer walk (the saloon's side door's 35 units over 210, about
+/// 14° at the steepest; its front door's 9.9 over 96, about 9°) [design, #5771].
+pub const BLEND_PER_UNIT: f32 = 6.0;
+
+/// The floor beyond is looked for this far past the opening's plane (game units), about
+/// where a walked crossing sets the feet down [design, #5771].
+pub const BLEND_PROBE: f32 = 8.0;
+
+/// The feet walk towards a doorway's plane from this speed across it on (units/s); slower,
+/// or along the plane, the blend's aim holds ([`blend_target`]) [design, #5771].
+pub const BLEND_TOWARDS: f32 = 10.0;
+
+/// The most of a change of the blend's aim drawn at once, per unit the feet move over the
+/// ground: the blend's own ramps (0.25 at the steepest) are drawn as walked; what comes
+/// faster (the pair opening or shutting, the feet turning back, a step in the floor beyond)
+/// is eased as a step [design, #5771].
+pub const BLEND_GRADE: f32 = 0.5;
+
 pub(super) fn build(app: &mut App) {
-    app.add_systems(Update, crossing.in_set(PlaySet::Physics).after(crate::player::BodySet).before(crate::control::place_camera));
+    app.add_systems(Update, (blend, crossing).chain().in_set(PlaySet::Physics).after(crate::player::BodySet).before(crate::control::place_camera));
+}
+
+/// How much of a doorway's blend the feet at `feet` (game space) take, the blend reaching
+/// `reach` beyond [`BLEND_NEAR`]: 1 within [`BLEND_NEAR`] of the opening's plane, easing to
+/// 0 over `reach` beyond that, and to the side from the opening's half width to `radius`
+/// beyond it; 0 with the feet over the opening's top or more than half its height under
+/// its bottom.
+pub fn blend_weight(frame: &DoorFrame, feet: [f32; 3], radius: f32, reach: f32) -> f32 {
+    let [u, n, z] = frame.local(feet);
+    if z > frame.height || z < -0.5 * frame.height {
+        return 0.0;
+    }
+    (1.0 - smoothstep(BLEND_NEAR, BLEND_NEAR + reach, n.abs())) * (1.0 - smoothstep(frame.half_width, frame.half_width + radius, u.abs()))
+}
+
+/// How far the drawn height aims above the feet at `feet` in the doorway of `frame`, `rise`
+/// the height of the floor beyond ([`beyond_probe`]) over them: all of it by
+/// [`blend_weight`], over a reach of [`BLEND_REACH`] or [`BLEND_PER_UNIT`] for each unit of
+/// `rise`, whichever is longer.
+pub fn blend_aim(frame: &DoorFrame, feet: [f32; 3], radius: f32, rise: f32) -> f32 {
+    rise * blend_weight(frame, feet, radius, BLEND_REACH.max(rise.abs() * BLEND_PER_UNIT))
+}
+
+/// The blend's aim this frame for feet at `feet` moving at `velocity` (game space) in the
+/// doorway of `frame`, the pair `open` (0-1), the aim held so far `held`: walking towards the
+/// plane faster than [`BLEND_TOWARDS`], [`blend_aim`] of `rise` (the floor beyond over the
+/// feet; none, nothing), as much as the pair is open; walking away from it, nothing (the
+/// floor here: just through the door the view stays on the floor entered); slower, or along
+/// the plane, `held`.
+pub fn blend_target(frame: &DoorFrame, feet: [f32; 3], velocity: [f32; 2], radius: f32, open: f32, held: f32, rise: impl FnOnce() -> Option<f32>) -> f32 {
+    let towards = -(velocity[0] * frame.n[0] + velocity[1] * frame.n[1]);
+    if towards < -BLEND_TOWARDS {
+        0.0
+    } else if towards <= BLEND_TOWARDS {
+        held
+    } else {
+        rise().map_or(0.0, |r| open * blend_aim(frame, feet, radius, r))
+    }
+}
+
+/// Where the floor beyond the opening of door `near` is looked for, in the place beyond
+/// (`map` the pair's from here to there), for feet at `feet` here: their point of the
+/// opening (across it within its width less `radius`, at their height over its bottom)
+/// carried [`BLEND_PROBE`] past the plane, where the feet come down walking through. Not the
+/// feet themselves carried by the map: that takes them as far behind the door beyond as they
+/// stand in front of the door here, and walking away from the door after a crossing in, the
+/// floor looked up was the ground in the hollow of the saloon's walls outside, which the
+/// view sank towards (a seamless-door-walk run, 2026-12-05).
+pub fn beyond_probe(near: &DoorFrame, map: &PairTransform, feet: [f32; 3], radius: f32) -> [f32; 3] {
+    let [u, _, z] = near.local(feet);
+    let side = (near.half_width - radius).max(0.0);
+    map.point(near.world([u.clamp(-side, side), -BLEND_PROBE, z]))
+}
+
+/// The doorway's blend of the two floors, each frame before the crossing is looked for
+/// (module notes): through an open Walk pair, with the player's character on its footing,
+/// [`blend_target`] from the drawn feet and the staged place's floor just past the plane
+/// ([`beyond_probe`]; `PhysWorld::walked_arrival`, the floor a crossing sets the feet on);
+/// off it, the aim held; 0 with no open Walk pair. The aim's change is drawn as walked
+/// ([`BLEND_GRADE`]), the rest eased.
+#[allow(clippy::type_complexity)] // a Bevy system: its parameters
+pub fn blend(
+    (state, staged, doors, player, time): (Res<State<PlayState>>, Res<Staged>, Option<Res<Doors>>, Option<Res<Player>>, Res<Time>),
+    mut phys: ResMut<PhysState>,
+    mut beyond: Option<ResMut<StagedPhys>>,
+) {
+    if *state.get() != PlayState::Playing {
+        return;
+    }
+    let Some(c) = phys.player.as_ref() else { return };
+    let direct = BLEND_GRADE * c.velocity[0].hypot(c.velocity[1]) * time.delta_secs();
+    let held = phys.player_lift.doorway;
+    let aim = (|| {
+        let s = staged.0.as_ref().filter(|s| s.link.class == PairClass::Walk && matches!(s.phase, Phase::Opening | Phase::Open))?;
+        let c = phys.player.as_ref()?;
+        if !footing(c) {
+            // In the air (a jump, a fall) or swimming: the aim holds till the feet are down.
+            return Some(held);
+        }
+        let feet = player.as_deref()?.feet;
+        let (near, radius) = (&s.link.near, c.params.radius);
+        let open = (pair_openness(doors.as_deref(), &s.link) / OPEN_ENOUGH).min(1.0);
+        Some(blend_target(near, feet, c.velocity, radius, open, held, || {
+            // Out of the widest reach a floor beyond could ask for: nothing to look up.
+            if blend_weight(near, feet, radius, BLEND_REACH.max(c.params.height * 0.5 * BLEND_PER_UNIT)) <= 0.0 {
+                return None;
+            }
+            let at = beyond_probe(near, &s.link.map, feet, radius);
+            Some(beyond.as_deref_mut()?.0.as_deref_mut()?.world.walked_arrival(c, at)? - at[2])
+        }))
+    })()
+    .unwrap_or(0.0);
+    phys.player_lift.aim_doorway(aim, direct);
 }
 
 /// The last walked crossing into the place here through the staged pair, as [`side_step`]
@@ -178,12 +323,13 @@ pub fn crossing(
     let what = if third { "body's centre" } else { "eye" };
     if c.doorway.is_some() {
         debug!(
-            "seamless: doorway 0x{:08X}: the {what} at depth {:.2} (across {:.1}, up {:.1}), the feet at depth {:.2}; {}; keys towards the plane {towards:.2}{}; {}",
+            "seamless: doorway 0x{:08X}: the {what} at depth {:.2} (across {:.1}, up {:.1}), the feet at depth {:.2}, drawn {:+.2} over them; {}; keys towards the plane {towards:.2}{}; {}",
             link.door,
             l[1],
             l[0],
             l[2],
             link.near.local(c.feet)[1],
+            phys.drawn_lift_of(fnv_sim::FormId::PLAYER_REF.0),
             match was {
                 None => "first look",
                 Some(true) => "was in front",
@@ -327,5 +473,119 @@ mod tests {
         assert!(near(towards_plane(1.0, 1.0, PI, n), std::f32::consts::FRAC_1_SQRT_2), "a diagonal");
         assert!(near(towards_plane(0.5, 0.0, PI, n), 0.5), "half a stick");
         assert_eq!(towards_plane(0.0, 0.0, 1.0, n), 0.0, "no keys");
+    }
+
+    /// #5771: the doorway's blend takes the whole of the floors' difference within
+    /// [`BLEND_NEAR`] of the plane, on either side of it, half of it halfway out, none beyond
+    /// its reach, beside the opening or far under or over it; a taller difference reaches
+    /// further. Its aim counts walking towards the plane; walking away the floor here is the
+    /// aim, and standing or walking along the plane the aim holds.
+    #[test]
+    fn the_blend_takes_the_whole_difference_at_the_plane_and_holds_still() {
+        let frame = DoorFrame { origin: [0.0, 0.0, 9.7], n: [0.0, 1.0], half_width: 52.5, height: 144.0 };
+        let r = 18.0;
+        let at = |u: f32, n: f32, z: f32| frame.world([u, n, z]);
+        let w = |p: [f32; 3]| blend_weight(&frame, p, r, BLEND_REACH);
+        assert_eq!(w(at(0.0, 0.0, -9.7)), 1.0);
+        assert_eq!(w(at(30.0, -BLEND_NEAR, -9.7)), 1.0, "behind the plane as in front");
+        assert!((w(at(0.0, BLEND_NEAR + BLEND_REACH * 0.5, -9.7)) - 0.5).abs() < 1e-5);
+        assert_eq!(w(at(0.0, BLEND_NEAR + BLEND_REACH, -9.7)), 0.0);
+        assert_eq!(w(at(52.5 + r, 0.0, -9.7)), 0.0, "beside the opening");
+        assert_eq!(w(at(0.0, 0.0, -80.0)), 0.0, "far under it");
+        assert_eq!(w(at(0.0, 0.0, 150.0)), 0.0, "over it");
+        assert!((blend_aim(&frame, at(0.0, 2.0, -9.7), r, 9.9) - 9.9).abs() < 1e-5);
+        assert!((blend_aim(&frame, at(0.0, -2.0, -9.7), r, -9.9) + 9.9).abs() < 1e-5);
+        assert_eq!(blend_aim(&frame, at(0.0, BLEND_NEAR + BLEND_REACH + 8.0, -9.7), r, 9.9), 0.0);
+        assert!(blend_aim(&frame, at(0.0, BLEND_NEAR + BLEND_REACH + 8.0, -9.7), r, 35.0) > 0.0, "35 reaches further");
+        // In front of the door (its front faces +y), 30 units out: towards it, away, still, along.
+        let feet = at(0.0, 30.0, -9.7);
+        let target = |v: [f32; 2]| blend_target(&frame, feet, v, r, 1.0, 2.5, || Some(9.9));
+        assert_eq!(target([0.0, -86.8]), blend_aim(&frame, feet, r, 9.9), "walking towards the plane");
+        assert_eq!(target([0.0, 86.8]), 0.0, "walking away from it");
+        assert_eq!((target([0.0, 0.0]), target([86.8, -5.0])), (2.5, 2.5), "standing, and along it");
+        assert_eq!(blend_target(&frame, feet, [0.0, -86.8], r, 1.0, 2.5, || None), 0.0, "no floor beyond");
+    }
+
+    /// #5771: walking through the saloon's doors at a walk, sixty frames a second, each place
+    /// with floors of its own: the porch in front of the outside door 9.7 under its frame and
+    /// the ground 32 lower in the hollow of the walls behind it; the street in front of the
+    /// side door 35 under its frame, and under the walls behind it; the room level with the
+    /// inside door's frame and nothing behind that door. The drawn height (the feet's plus
+    /// the drawn lift with the blend's aim; as drawn, through the pair's map) moves only
+    /// towards the floor entered, never below or above both where it started and where it
+    /// ends (looked up where the map carried the feet, the floor beyond was the ground in the
+    /// walls once the room was entered, and the view sank: a seamless-door-walk run,
+    /// 2026-12-05), never faster than the blend's steepest ramp (9.7 at most 13.2 units a
+    /// second, 35 at most 21.7; eased as a step after the crossing they rose at up to 25 and
+    /// 95), and is on the floor entered by the crossing, which moves nothing, as walking on
+    /// does not (the owner, the room entered with the settle eased after the crossing: "a
+    /// small dip in the ground, like we sink a little bit right after walking in"). In and
+    /// out.
+    #[test]
+    fn walking_through_is_on_the_floor_entered_by_the_crossing() {
+        use crate::phys::step_lift::StepLift;
+        type Floor<'a> = &'a dyn Fn([f32; 3]) -> Option<f32>;
+        let (dt, walk, r) = (1.0 / 60.0, 86.8f32, 18.0);
+        // Door B inside, its frame on the room's floor (top 500), the pair turned.
+        let room = 500.0f32;
+        let b = DoorFrame { origin: [-3000.0, 1500.0, room], n: [0.6, 0.8], half_width: 64.0, height: 175.0 };
+        // As `walked_arrival` finds a floor: within half the character's height of `at`.
+        let found = |floor: Option<f32>, at: [f32; 3]| floor.filter(|f| (f - at[2]).abs() <= 64.0);
+        // The outside door's frame over the floor in front of it, and how much lower the
+        // ground lies in the walls behind it.
+        for (sill, hollow) in [(9.7f32, 32.0f32), (35.0, 0.0)] {
+            let a = DoorFrame { origin: [100.0, 200.0, sill], n: [0.0, -1.0], half_width: 52.5, height: 144.0 };
+            let map = PairTransform::between(&a, &b);
+            let outside = move |p: [f32; 3]| Some(if a.local(p)[1] >= 0.0 { 0.0 } else { -hollow });
+            let inside = move |p: [f32; 3]| (b.local(p)[1] >= 0.0).then_some(room);
+            for into in [true, false] {
+                let (mut here, mut there, mut m) = if into { (a, b, map) } else { (b, a, map.inverse()) };
+                let (mut floor_here, mut floor_there): (Floor, Floor) = if into { (&outside, &inside) } else { (&inside, &outside) };
+                let mut in_room = !into;
+                // As drawn: heights in the outside place's (the room's through the map).
+                let as_drawn = |in_room: bool, z: f32| if in_room { z - (b.origin[2] - a.origin[2]) } else { z };
+                let mut lift = StepLift::default();
+                let start = here.world([0.0, 300.0, 0.0]);
+                let mut feet = [start[0], start[1], floor_here(start).expect("a floor to start on")];
+                let (mut drawn, mut crossed) = (Vec::new(), None);
+                for _ in 0..(600.0 / (walk * dt)) as usize {
+                    // Straight at the door here, then on away from the door arrived at.
+                    let way = if crossed.is_none() { -walk } else { walk };
+                    let velocity = [way * here.n[0], way * here.n[1]];
+                    feet = [feet[0] + velocity[0] * dt, feet[1] + velocity[1] * dt, feet[2]];
+                    lift.step(0.0, walk * dt, true, dt);
+                    if crossed.is_none() && here.local(feet)[1] < -5.0 {
+                        // The crossing: the feet carried by the map, set on the floor entered.
+                        let arrived = m.point(feet);
+                        let z = found(floor_there(arrived), arrived).expect("a floor to arrive on");
+                        lift.feet_set(z - arrived[2]);
+                        feet = [arrived[0], arrived[1], z];
+                        (here, there, m, floor_here, floor_there, in_room) = (there, here, m.inverse(), floor_there, floor_here, !in_room);
+                        crossed = Some(drawn.len());
+                    }
+                    let velocity = if crossed.is_some() { [walk * here.n[0], walk * here.n[1]] } else { velocity };
+                    let aim = blend_target(&here, feet, velocity, r, 1.0, lift.doorway, || {
+                        let at = beyond_probe(&here, &m, feet, r);
+                        found(floor_there(at), at).map(|f| f - at[2])
+                    });
+                    if crossed == Some(drawn.len()) {
+                        assert!((lift.doorway - aim).abs() < 1e-3, "the aim carried through meets the aim beyond: {} against {aim}", lift.doorway);
+                    }
+                    lift.aim_doorway(aim, BLEND_GRADE * walk * dt);
+                    drawn.push(as_drawn(in_room, feet[2] + lift.at(1.0)));
+                }
+                let what = format!("{} the door {sill} over the floor outside", if into { "into" } else { "out of" });
+                let (k, first, last) = (crossed.expect("crossed"), drawn[0], drawn[drawn.len() - 1]);
+                let (from, to) = if into { (0.0, sill) } else { (sill, 0.0) };
+                assert!((first - from).abs() < 1e-3 && (last - to).abs() < 1e-3, "{what}: from {first} to {last}");
+                let (lo, hi) = (from.min(to), from.max(to));
+                assert!(drawn.iter().all(|d| (lo - 1e-3..=hi + 1e-3).contains(d)), "{what}: past a floor: {:?}", drawn.iter().fold((f32::MAX, f32::MIN), |(l, h), d| (l.min(*d), h.max(*d))));
+                assert!(drawn.windows(2).all(|w| (w[1] - w[0]) * (to - from).signum() >= -1e-4), "{what}: moved back");
+                assert!(drawn[k - 1..].iter().all(|d| (d - to).abs() < 1e-3), "{what}: not on the floor entered by the crossing, or moved after it: {:?}", &drawn[k - 1..k + 3]);
+                let ramp = 1.5 * sill / BLEND_REACH.max(sill * BLEND_PER_UNIT) * walk;
+                let steepest = drawn.windows(2).map(|w| ((w[1] - w[0]) / dt).abs()).fold(0.0f32, f32::max);
+                assert!(steepest <= ramp * 1.01, "{what}: {steepest} units a second, the blend's steepest {ramp}");
+            }
+        }
     }
 }

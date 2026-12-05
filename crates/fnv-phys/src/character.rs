@@ -622,19 +622,24 @@ impl PhysWorld {
     /// Where `c` rests after walking through a seamless door's opening into this world
     /// (#5771): `at` is its feet as the pair's map puts them, their height over the
     /// opening's bottom kept (the drawn openings meet there), but the two places' floors need
-    /// not sit alike under their doors. The height its feet rest at on the walkable support
-    /// under `at` nearest its height (never an actor or a dynamic body), from half its height
-    /// above (feet sunk into the floor, which the controller lifts by about a unit a step
-    /// while the doorway's passage lets its sweeps through that floor) to its step height
-    /// below (a step down at the threshold; further down it walks off); `None` with none.
+    /// not sit alike under their doors (a door may stand on a sill or high over the ground:
+    /// the saloon's side door 35 units over the street, which it has no steps up to
+    /// [observed: `fnvtool phys cell` rays at door 0x00106372, 2026-12-05]). The height its
+    /// feet rest at on the walkable support under `at` nearest its height (never an actor or a
+    /// dynamic body), from half its height above (feet sunk into the floor, which the
+    /// controller lifts by about a unit a step while the doorway's passage lets its sweeps
+    /// through that floor) to half its height below (left over the ground, it fell);
+    /// `None` with none. Cheap enough to ask every frame (`nvf_play::seamless::crossing`'s
+    /// blend does): no actor is looked at, so actors' hit volumes moving force no rebuild of
+    /// the queries.
     pub fn walked_arrival(&mut self, c: &Character, at: [f32; 3]) -> Option<f32> {
         if !at.iter().all(|v| v.is_finite()) {
             return None;
         }
         let p = &c.params;
         let filter = crate::world::Filter { exclude_layers: c.ignore_layers, no_dynamic: true, no_actors: true, ..Default::default() };
-        let q = self.queries();
-        supports_under(&q, p, at, (p.height * 0.5, p.step_height), &filter).into_iter().min_by(|a, b| a.1.total_cmp(&b.1)).map(|(z, ..)| z)
+        let q = self.queries_no_hitvol();
+        supports_under(&q, p, at, (p.height * 0.5, p.height * 0.5), &filter).into_iter().min_by(|a, b| a.1.total_cmp(&b.1)).map(|(z, ..)| z)
     }
 
     /// One fixed step of character movement (call once per [`PhysWorld::step`], before
@@ -1782,8 +1787,9 @@ mod tests {
     /// in the doorway's passage the game gives the character on arrival, the feet stay on the
     /// floor from the first step, walking on or standing, never held back or moved sideways
     /// (left at the map's height they rose out of the room's floor a unit a step, for ten
-    /// steps, and dropped onto the porch after a step off the ground). With no floor within
-    /// a step under the arrival there is none to set it on.
+    /// steps, and dropped onto the porch after a step off the ground). The ground 35 under a
+    /// door's frame (the saloon's side door) is found too; with no floor within half the
+    /// character's height under the arrival there is none to set it on.
     #[test]
     fn a_walked_arrival_is_set_on_the_floor_of_the_place_entered() {
         use crate::world::{PhysParams, PhysWorld, RefPose};
@@ -1872,12 +1878,14 @@ mod tests {
                 }
             }
         }
-        // A floor further down than a step (a drop past the threshold): none, it walks off.
+        // The ground 35 under the arrival (out through the saloon's side door, which stands
+        // that high over the street): found. A floor further down than half the height (a
+        // drop past the threshold): none, it walks off.
         let (mut w, mut other) = (PhysWorld::new(PhysParams::default()), PhysWorld::new(PhysParams::default()));
-        floor(&mut w, 3, [0.0; 3], -params.step_height - 1.0);
         let ch = other.add_character(8, params, [0.0, 0.0, 0.5]);
+        floor(&mut w, 3, [0.0; 3], -params.height * 0.5 - 1.0);
         assert_eq!(w.walked_arrival(&ch, [0.0, 0.0, 0.5]), None);
-        floor(&mut w, 4, [0.0; 3], -params.step_height + 1.0);
-        assert!(w.walked_arrival(&ch, [0.0, 0.0, 0.5]).is_some_and(|z| (z - rest(-params.step_height + 1.0)).abs() < 0.01), "a step down is found");
+        floor(&mut w, 4, [0.0; 3], -35.0);
+        assert!(w.walked_arrival(&ch, [0.0, 0.0, 0.5]).is_some_and(|z| (z - rest(-35.0)).abs() < 0.01), "the street under the side door is found");
     }
 }

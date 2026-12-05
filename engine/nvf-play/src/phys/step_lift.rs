@@ -42,6 +42,12 @@
 //!   road at 300 units/s the drawn height's vertical acceleration fell from 741 to 284
 //!   units/s² RMS (the old slope rule let every road ripple through), walking from 239 to
 //!   85, running over rocks and rough ground from 2621 to 504 (the old rule 1072).
+//! - **Through an open seamless doorway** (#5771): the player's drawn height also aims
+//!   above or below the feet ([`StepLift::doorway`], `seamless::crossing::blend`), so the
+//!   two places' floors, which need not meet at the opening, are blended over the walk up to
+//!   it; the aim's change is drawn as walked over a ramp, and what comes faster than that is
+//!   taken up and eased like a step's ([`StepLift::aim_doorway`]); the feet set on the floor
+//!   entered at the crossing move nothing drawn ([`StepLift::feet_set`]).
 
 /// Time constant of the predicted vertical speed, seconds [design].
 pub const SPEED_SECONDS: f32 = 0.2;
@@ -103,6 +109,9 @@ pub struct StepLift {
     /// ground, the eye counts from the feet, so the view leaves this share out
     /// ([`StepLift::ground_at`]).
     ground: GroundShare,
+    /// How far the drawn height aims above the feet's in an open seamless doorway
+    /// ([`StepLift::aim_doorway`]); [`StepLift::at`] counts it. 0 elsewhere.
+    pub doorway: f32,
     /// The predicted vertical speed on the ground, units/s.
     speed: f32,
     /// Steps and drawn-ground changes taken up by more than half a unit, and the largest
@@ -228,6 +237,27 @@ impl StepLift {
         }
     }
 
+    /// The drawn height aims `to` above the feet's drawn height (an open seamless doorway's
+    /// blend of its two floors): up to `direct` of the change is drawn at once (a ramp's,
+    /// walked over), the rest taken up, so the drawn height eases after it from where it was,
+    /// as after a step.
+    pub fn aim_doorway(&mut self, to: f32, direct: f32) {
+        let dz = to - self.doorway;
+        let eased = dz - dz.clamp(-direct, direct);
+        if eased != 0.0 {
+            self.take_up(eased);
+            self.prev = (self.prev - eased).clamp(-MAX_LIFT, MAX_LIFT);
+        }
+        self.doorway = to;
+    }
+
+    /// The feet were set `dz` higher between two steps without the drawn height moving (a
+    /// walked seamless crossing sets them on the floor of the place entered): the doorway's
+    /// aim counts from them now.
+    pub fn feet_set(&mut self, dz: f32) {
+        self.doorway -= dz;
+    }
+
     /// The share of [`StepLift::at`] that changes of the drawn ground put there, `alpha`
     /// of the way between the last two physics steps. The view subtracts it: it counts
     /// from the feet, not from the drawn ground, and with it a crack in a broken road's
@@ -245,9 +275,10 @@ impl StepLift {
         }
     }
 
-    /// The lift between the last two physics steps, `alpha` of the way to the last.
+    /// The lift between the last two physics steps, `alpha` of the way to the last, and the
+    /// doorway's aim.
     pub fn at(&self, alpha: f32) -> f32 {
-        self.prev + (self.lift - self.prev) * alpha
+        self.prev + (self.lift - self.prev) * alpha + self.doorway
     }
 }
 
@@ -524,5 +555,30 @@ mod tests {
         assert_eq!((lift.prev, lift.lift, lift.taken_up), (-3.0, -3.0, 1));
         lift.step(0.0, 0.0, true, DT);
         assert!(lift.at(0.0) < lift.at(1.0) && lift.at(1.0) < 0.0);
+    }
+
+    /// #5771: a sudden change of the doorway's aim moves nothing drawn at once and is eased
+    /// as a step is, without overshooting; a change walked over (within `direct`) is drawn at
+    /// once; feet set higher under it (a seamless crossing sets them on the floor entered)
+    /// move nothing drawn.
+    #[test]
+    fn the_doorway_aim_is_eased_and_feet_set_under_it_move_nothing() {
+        let mut lift = StepLift::default();
+        lift.aim_doorway(5.0, 0.0);
+        assert_eq!((lift.at(0.0), lift.at(1.0)), (0.0, 0.0));
+        let drawn: Vec<f32> = (0..60)
+            .map(|_| {
+                lift.step(0.0, 0.0, true, DT);
+                lift.at(1.0)
+            })
+            .collect();
+        assert!(drawn.windows(2).all(|w| w[1] >= w[0] && w[1] - w[0] < 0.5), "eased up: {drawn:?}");
+        assert!((drawn[59] - 5.0).abs() < 0.05, "at the aim a second later: {}", drawn[59]);
+        let before = [lift.at(0.0), lift.at(1.0)];
+        lift.aim_doorway(7.0, 0.5);
+        assert!((lift.at(0.0) - before[0] - 0.5).abs() < 1e-5 && (lift.at(1.0) - before[1] - 0.5).abs() < 1e-5, "half a unit drawn at once, the rest eased");
+        let before = lift.at(1.0);
+        lift.feet_set(9.9);
+        assert!((9.9 + lift.at(1.0) - before).abs() < 1e-5 && (lift.doorway + 2.9).abs() < 1e-5, "{}", lift.doorway);
     }
 }
