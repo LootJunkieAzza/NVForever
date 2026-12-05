@@ -95,6 +95,28 @@ pub fn mixed_arms_shape(name: &str, parts: impl IntoIterator<Item = u16>) -> boo
     arm && body
 }
 
+/// Whether a shape of a model that has `Arms…` shapes is a sleeve by its partitions alone:
+/// its name is no `Arms…` or forearm-sleeve name, and every partition it draws (`parts`,
+/// caps left out) is of an arm ([`is_arm_body_part`]). Such a shape is drawn whole in
+/// first person. Leather Armor, Reinforced (`mark2leather.nif`) names its left sleeve
+/// `body:0` (partitions 3000 and 3, skinned from the left upper arm to the hand) beside
+/// `Arms01:0`, where Leather Armor's `outfitm.nif` names the same sleeve `Arms02`
+/// [observed: both models' partitions and bones, #5442]; drawn by name only, the
+/// reinforced armour had no left forearm in first person.
+pub fn arm_only_shape(name: &str, parts: impl IntoIterator<Item = u16>) -> bool {
+    if is_first_person_shape(name) {
+        return false;
+    }
+    let mut any = false;
+    for bp in parts {
+        if !is_arm_body_part(bp) {
+            return false;
+        }
+        any = true;
+    }
+    any
+}
+
 /// Whether an upper-body model whose shapes are named `names` is drawn in first person
 /// by its arm partitions rather than by its shapes' names: it has no `Arms…` shape.
 pub fn arms_by_partition<'a>(mut names: impl Iterator<Item = &'a str>) -> bool {
@@ -156,9 +178,36 @@ pub fn shape_shows(show: Option<Show>, name: Option<&str>) -> bool {
 /// them]. [hypothesis: the original draws the addon on the first-person arms, as it does
 /// on the third-person body.] A weapon with a model of its
 /// own (the power fist's `PowerFistRigid.NIF`, the boxing gloves, the Shishkebab) keeps
-/// the bare hand under that model in first person, as before [hypothesis].
+/// the bare hand under that model in first person, as before [hypothesis], unless that
+/// model is one of its own addons ([`model_is_own_addon`], [`wears_weapon_addons_of`]).
 pub fn wears_weapon_addons(w: &Weapon) -> bool {
     !w.addons.is_empty() && w.model_for(true, 0).is_none()
+}
+
+/// Whether held weapon `w`'s first-person model ([`Weapon::model_for`], no mods) is the
+/// biped model of one of its own addons (WEAP BIPL members, male or female model): the
+/// boxing gloves' MODL `boxingglovelt.NIF` is their Left Hand addon `ARMABoxingGloves`'s
+/// model, the right glove `ARMABoxingGlovesRT` the other [documented: record decode,
+/// #5859]. Paths are compared without case, slashes or a leading `meshes\`.
+pub fn model_is_own_addon(actors: &ActorForms, w: &Weapon) -> bool {
+    let Some(model) = w.model_for(true, 0) else { return false };
+    let norm = |s: &str| {
+        let s = s.replace('/', "\\").to_ascii_lowercase();
+        s.strip_prefix("meshes\\").map(str::to_owned).unwrap_or(s)
+    };
+    let model = norm(model);
+    w.addons.iter().filter_map(|a| actors.armors.get(a)).flat_map(|a| a.worn.iter().flatten()).any(|p| norm(p) == model)
+}
+
+/// Whether the first-person arms wear held weapon `w`'s own addons: as
+/// [`wears_weapon_addons`], and also when its first-person model is one of those addons
+/// ([`model_is_own_addon`]). A player saw the boxing gloves on the third-person body
+/// and not in first person, where the arms had bare hands and the left glove's model hung
+/// from the right forearm (#5859, [observed: a player's report and log]); the original
+/// shows the gloves in first person [observed: the same report]. The weapon model is then
+/// not drawn in first person over the worn gloves (nvforever `player_body`).
+pub fn wears_weapon_addons_of(actors: &ActorForms, w: &Weapon) -> bool {
+    wears_weapon_addons(w) || (!w.addons.is_empty() && model_is_own_addon(actors, w))
 }
 
 /// The items the first-person rig is dressed in, of those `worn` (armour and the held
@@ -167,7 +216,7 @@ pub fn wears_weapon_addons(w: &Weapon) -> bool {
 /// the third-person body: the race's hand and a worn addon on the same slot (an outfit's
 /// glove) give way to them, one hand model per hand.
 pub fn first_person_worn(actors: &ActorForms, worn: &[FormId]) -> Vec<FormId> {
-    worn.iter().copied().filter(|id| actors.weapons.get(id).is_none_or(|w| w.addons.is_empty() || wears_weapon_addons(w))).collect()
+    worn.iter().copied().filter(|id| actors.weapons.get(id).is_none_or(|w| w.addons.is_empty() || wears_weapon_addons_of(actors, w))).collect()
 }
 
 /// The addons (members of an ARMO's or a WEAP's BIPL) of the items `worn` that
@@ -309,5 +358,18 @@ mod tests {
         ];
         let shows: Vec<_> = parts.iter().map(|p| show(&actors, p)).collect();
         assert_eq!(shows, [Some(Show::Arms), Some(Show::Whole), None, None, Some(Show::Arms), Some(Show::Whole), None, Some(Show::Whole)]);
+    }
+
+    #[test]
+    fn a_sleeve_named_for_something_else_counts_by_its_arm_partitions() {
+        // Leather Armor, Reinforced's left sleeve (#5442).
+        assert!(arm_only_shape("body:0", [3000, 3]));
+        // Its torso and the mixed armour shape do not.
+        assert!(!arm_only_shape("upperbody:0", [0, 7, 10, 10000, 7000]));
+        assert!(!arm_only_shape("Armor:0", [0, 5, 5000, 3000]));
+        // Named sleeves go by their names; a shape with no partitions is no sleeve.
+        assert!(!arm_only_shape("Arms02", [3, 3000]));
+        assert!(!arm_only_shape("PipBoyOff:0", [3]));
+        assert!(!arm_only_shape("body:0", []));
     }
 }
