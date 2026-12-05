@@ -48,6 +48,7 @@ mod dialogue_data;
 mod dialogue;
 mod coop_encounters;
 mod coop_kills;
+mod coop_perk_triggers;
 mod difficulty;
 mod effect_updates;
 mod experience;

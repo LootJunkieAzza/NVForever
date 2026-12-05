@@ -1,0 +1,44 @@
+# Co-op: triggers that ask the player's perks (Wild Wasteland)
+
+What a guest sees when it walks into a trigger whose script asks `player.HasPerk`, such as
+the Wild Wasteland events. Single player is unchanged: every path below needs a co-op game
+(a lobby hosted or joined, with or without another player in it yet; `Game::coop_game`) or
+another player's stand-in actor in the world.
+
+## What the plugin does [observed in the plugin's own records]
+
+- The Wild Wasteland perk (`WildWasteland`, 0x000ED568) is a trait. A quest script enables
+  `WildWastelandEnabler`; the props (refrigerator, skeleton, Vegas set pieces, hats) follow
+  it through their enable parents (XESP).
+- The trigger scripts (`GenericWildWastelandTriggerSCRIPT`, the rat cave, Holy Frag,
+  Owen-Beru and Big Empty sound scripts) run on `OnTriggerEnter player` or `OnTrigger
+  player`, ask `player.HasPerk`, show a corner message and play a sound. The generic one
+  ends with `disable`; the others keep a `doonce` variable.
+
+## What NVForever does [design]
+
+- The host tests every guest's stand-in actor against such triggers (those whose block asks
+  `HasPerk` and names no story, picked from the load order's scripts, `find_coop_perk_triggers`).
+  The script runs on the host for that player (`Game::coop_acting`): `player` is that player,
+  `HasPerk` answers with the perks its game told the host (item `repl::kind::PERKS` 0x15,
+  guest to host: on a change, on a stream start and every 15 s; forms that are PERK records,
+  at most 256), and the message and sound go to that player alone (`repl::Effect::Shown`,
+  `Effect::Heard`). The same run applies to random encounters: their messages and sounds a
+  guest sets off reach that guest only.
+- What the script does to the world (enabling props) is the world's, seen by all. The host
+  also sends a guest the enable parents of what it is shown, at any distance, so the enabler
+  far from the props reaches it.
+- Each player gets such a trigger once, as each would in its own game: a guest's run has
+  variables of its own (its `doonce`), and the trigger's own `Disable` or `MarkForDelete` is
+  recorded as spent for the player it ran for instead of being done. A spent trigger does not
+  run again for that player; the others still get it.
+- The host's own player is treated the same in a co-op game, also before anyone has joined,
+  so a guest who comes later still gets what the host got. The host's spent set is saved
+  (`GameSnapshot::perk_triggers_spent`). A guest's spent set and variables are kept for the
+  session and dropped when it leaves.
+- A trigger really disabled before (single player, or a save made before this) stays
+  disabled: a guest does not get those.
+- Wire: `VERSION` 175 (the perks item and the two effects).
+
+Not covered: scripts that need a guest's scripted activation (`VFSRobotShopDoorSCRIPT`,
+`TheBigOneSCRIPT`).

@@ -2501,6 +2501,9 @@ fn stand_ins(
         if !kept.contains(&r) {
             let _ = sim.world.set_deleted(r, true);
             rt.game.coop_actors.remove(&r);
+            rt.game.coop_player_perks.remove(&r);
+            rt.game.coop_player_vars.retain(|(_, p), _| *p != r);
+            rt.game.coop_trigger_spent.retain(|(_, p)| *p != r);
             rt.game.extra.remove(&r);
             info!("co-op: {r}, a player's actor, is gone");
         }
@@ -3493,6 +3496,49 @@ fn presence_of(world: &fnv_sim::World, flag: Flag) -> Vec<(u32, bool)> {
 /// The parents' children are read once from the game's table (it is the same all run);
 /// a test's own table is read each time.
 fn with_enable_children(placed: &fnv_sim::refs::RefTable, refs: Vec<FormId>) -> Vec<FormId> {
+    enable_children_of(placed, |children| {
+        let mut seen: HashSet<FormId> = refs.iter().copied().collect();
+        let mut out = refs.clone();
+        let mut todo = refs;
+        while let Some(p) = todo.pop() {
+            for &c in children.get(&p).map_or(&[][..], |v| v.as_slice()) {
+                if seen.insert(c) {
+                    out.push(c);
+                    todo.push(c);
+                }
+            }
+        }
+        out
+    })
+}
+
+/// Whether a reference that follows `r` as its enable parent, or follows one of those in
+/// turn, satisfies `is_it`: `r`'s enable state is part of what that reference shows
+/// (a guest takes its parent's state with it, `replication`).
+fn any_enable_follower(placed: &fnv_sim::refs::RefTable, r: FormId, mut is_it: impl FnMut(FormId) -> bool) -> bool {
+    enable_children_of(placed, |children| {
+        if !children.contains_key(&r) {
+            return false;
+        }
+        let mut seen: HashSet<FormId> = HashSet::from([r]);
+        let mut todo = vec![r];
+        while let Some(p) = todo.pop() {
+            for &c in children.get(&p).map_or(&[][..], |v| v.as_slice()) {
+                if seen.insert(c) {
+                    if is_it(c) {
+                        return true;
+                    }
+                    todo.push(c);
+                }
+            }
+        }
+        false
+    })
+}
+
+/// `f` on the table of each parent's children (reference by enable parent): read once from
+/// the game's table, which is the same all run; a test's own table is read each time.
+fn enable_children_of<R>(placed: &fnv_sim::refs::RefTable, f: impl FnOnce(&HashMap<FormId, Vec<FormId>>) -> R) -> R {
     fn children_of(placed: &fnv_sim::refs::RefTable) -> HashMap<FormId, Vec<FormId>> {
         let mut children: HashMap<FormId, Vec<FormId>> = HashMap::new();
         for (id, p) in &placed.refs {
@@ -3512,18 +3558,7 @@ fn with_enable_children(placed: &fnv_sim::refs::RefTable, refs: Vec<FormId>) -> 
             &mine
         }
     };
-    let mut seen: HashSet<FormId> = refs.iter().copied().collect();
-    let mut out = refs.clone();
-    let mut todo = refs;
-    while let Some(p) = todo.pop() {
-        for &c in children.get(&p).map_or(&[][..], |v| v.as_slice()) {
-            if seen.insert(c) {
-                out.push(c);
-                todo.push(c);
-            }
-        }
-    }
-    out
+    f(children)
 }
 
 /// A guest takes the host's flags (`refs`), except for what `skip` holds; what it changes
