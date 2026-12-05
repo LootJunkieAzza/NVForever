@@ -18,7 +18,7 @@
 //! at the height a character would rest at, with a hit volume there, and any character it
 //! has grounded [design].
 
-use super::{in_loaded_space, is_actor, Core, Residents};
+use super::{in_space, is_actor, Core, Residents};
 use bevy::prelude::*;
 use fnv_game::functions::Ctx;
 use fnv_game::game::Game;
@@ -187,7 +187,7 @@ fn standing_ready(core: &Core, game: &Game, phys: &mut PhysState, target: FormId
     if phys.npcs.get(&id).is_some_and(|b| !b.ch.grounded || b.velocity != [0.0, 0.0]) {
         return Err("the target's character to settle");
     }
-    if !in_loaded_space(&a.walker, phys) || !phys.ready_around(feet) {
+    if !in_space(a.walker.space, phys) || !phys.ready_around(feet) {
         return Err("collision around the target");
     }
     if !phys.ground_below(feet, 48.0, SUPPORT_NEAR).is_some_and(|g| supported(feet[2], g.point[2] + g.shell.max(0.0))) {
@@ -238,7 +238,7 @@ fn keep_ai_off(core: &Core, game: &mut Game, phys: &PhysState, target: FormId, o
         .list
         .iter()
         .filter(|r| r.joined && r.actor != target)
-        .filter(|r| core.ai.agents.get(&r.actor).is_some_and(|a| in_loaded_space(&a.walker, phys)))
+        .filter(|r| core.ai.agents.get(&r.actor).is_some_and(|a| in_space(a.walker.space, phys)))
         .filter(|r| !game.ai_off(r.actor) && !game.is_dead(r.actor))
         .map(|r| r.actor)
         .collect();

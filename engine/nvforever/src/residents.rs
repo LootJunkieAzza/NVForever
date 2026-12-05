@@ -81,6 +81,7 @@ mod guard_wander;
 mod knock_run;
 pub(crate) mod melee_knockback;
 mod sandbox_interrupt;
+mod seamless_walk;
 
 /// Where the function catalogue is when `NVF_PLAY_SCRIPT_FUNCTIONS` is not set (as
 /// `nvf_play::script`).
@@ -487,6 +488,14 @@ struct PhysMover<'a> {
     /// to the end of their walks too, and the walker's last stretch given before the fight
     /// no longer holds them ([`Skip`], #3341).
     creatures_fighting: &'a HashSet<u32>,
+    /// The staged place's collision world (seamless doors, #5771): an actor walking there
+    /// has its character in it, moved at its steps by `nvf_play::phys` (`step_staged`).
+    staged: Option<&'a mut PhysState>,
+    /// The staged Walk pair the actors walk through ([`seamless_walk`]), each actor's walk
+    /// through it, and those walked through in this update (for [`drive`]).
+    pair: Option<seamless_walk::WalkPair>,
+    passages: &'a mut HashMap<u32, seamless_walk::Passage>,
+    walked: &'a mut Vec<seamless_walk::Walked>,
 }
 
 /// An actor walking on with its AI off (SetActorsAI 0): where it was when the AI went
@@ -498,12 +507,40 @@ struct Coasting {
     now: bool,
 }
 
-/// Whether `walker` is in the space whose collision `phys` has loaded.
-fn in_loaded_space(walker: &Walker, phys: &PhysState) -> bool {
-    match (walker.space, phys.space) {
+/// Whether a walker in `space` is in the space whose collision `phys` has loaded.
+fn in_space(space: Space, phys: &PhysState) -> bool {
+    match (space, phys.space) {
         (Space::Interior(c), nvf_play::phys::cells::Space::Interior(i)) => c == i,
         (Space::World(w), nvf_play::phys::cells::Space::Exterior) => w == phys.worldspace,
         _ => false,
+    }
+}
+
+/// The collision world of the place a walker in `space` is in: the current place's
+/// (`phys`), else, behind a seamless door (#5771), the staged place's (`staged`, `None`
+/// while nothing is staged: always with the `seamless-doors` row off); `None` where neither
+/// is loaded.
+fn phys_for<'a>(phys: Option<&'a mut PhysState>, staged: Option<&'a mut PhysState>, space: Space) -> Option<&'a mut PhysState> {
+    places_for(phys, staged, space).map(|(_, p, _)| p)
+}
+
+/// [`phys_for`] with the place (0 the current one, 1 the staged one) and the other place's
+/// world.
+fn places_for<'a>(phys: Option<&'a mut PhysState>, staged: Option<&'a mut PhysState>, space: Space) -> Option<(u8, &'a mut PhysState, Option<&'a mut PhysState>)> {
+    match (phys, staged) {
+        (Some(p), s) if in_space(space, p) => Some((0, p, s)),
+        (p, Some(s)) if in_space(space, s) => Some((1, s, p)),
+        _ => None,
+    }
+}
+
+/// The world holding actor `id`'s character: the current place's (`phys`), else the staged
+/// place's (`beyond`, seamless doors, #5771).
+fn body_world<'a>(phys: &'a mut PhysState, beyond: Option<&'a mut PhysState>, id: u32) -> Option<&'a mut PhysState> {
+    if phys.npcs.contains_key(&id) {
+        Some(phys)
+    } else {
+        beyond.filter(|b| b.npcs.contains_key(&id))
     }
 }
 
@@ -536,23 +573,36 @@ impl Mover for PhysMover<'_> {
             // Its body stops too: the character keeps the last velocity it was given, and
             // an actor staggering mid-walk slid on at its walking speed [observed: Cook-Cook
             // in a smoke run, 2026-10-25].
-            let was = stop_body(self.phys.as_deref_mut(), id);
+            let was = stop_body(phys_for(self.phys.as_deref_mut(), self.staged.as_deref_mut(), walker.space), id);
             if was > 0.0 {
                 info!("actor {id:08X} held (staggering, seated or talking): its character stops (was walking at {was:.0} units/s)");
             }
             walker.moving = false;
             return Some(WalkEvent::Moved);
         }
-        let phys = self.phys.as_deref_mut()?;
-        let here = in_loaded_space(walker, phys);
+        // Its character is in the world of the place it walks in: the current place's, or
+        // behind a seamless door the staged place's (#5771). Neither loaded: the walker's,
+        // and a character it had goes.
+        let Some((place, phys, mut there)) = places_for(self.phys.as_deref_mut(), self.staged.as_deref_mut(), walker.space) else {
+            for p in [self.phys.as_deref_mut(), self.staged.as_deref_mut()].into_iter().flatten() {
+                p.remove_npc(id);
+            }
+            self.passages.remove(&id);
+            return None;
+        };
+        // One left in the other place's world (it went through a door the old way) goes.
+        if let Some(t) = there.as_deref_mut() {
+            t.remove_npc(id);
+        }
         let fighting = self.fighting.contains_key(&actor) || self.creatures_fighting.contains(&id);
         if let Some(s) = self.skip_until.get(&id).copied().filter(|s| self.now < s.until && fighting && s.last_stretch) {
             info!("actor {id:08X} fights: back to the character controller from the walker's last stretch ({:.1} s of it left)", s.until - self.now);
             self.skip_until.remove(&id);
         }
         let skipped = self.skip_until.get(&id).is_some_and(|s| s.holds(self.now, fighting));
-        if !here || skipped || walker.follower.is_none() || !phys.ready_at(walker.feet) {
+        if skipped || walker.follower.is_none() || !phys.ready_at(walker.feet) {
             phys.remove_npc(id);
+            self.passages.remove(&id);
             return None;
         }
         if !ensure_body(phys, self.unstuck, self.refusals, id, walker.feet) {
@@ -578,7 +628,10 @@ impl Mover for PhysMover<'_> {
             give_up(phys, walker, f);
             return None;
         }
+        // Just through a seamless door: it walks out of the doorway first (#5771).
+        let out = seamless_walk::walk_out(self.passages, phys, id, walker, feet, dt, self.now);
         let (event, velocity) = match f.steer(feet) {
+            _ if let Some(v) = out => (WalkEvent::Moved, v),
             // Not at the goal's height: a new path from here, if it has one left.
             Steer::OffPath if let Some(new) = judged.then(|| walker.off_path(nav, feet, &f)).flatten() => {
                 f = new;
@@ -598,6 +651,28 @@ impl Mover for PhysMover<'_> {
                     (WalkEvent::Moved, [0.0, 0.0])
                 } else {
                     (WalkEvent::WaitingForDoor(door), [0.0, 0.0])
+                }
+            }
+            // At a door of the staged Walk pair (seamless doors, #5771): it turns to the door,
+            // opens the pair and walks through, its character handed to the other place's
+            // world as it crosses the opening ([`seamless_walk`]).
+            Steer::Door(d) if let Some(side) = seamless_walk::side_for(self.pair.as_ref(), self.passages, id, place, &d, there.as_deref()) => {
+                let link = self.pair.expect("a side has its pair").link;
+                match seamless_walk::at_door(self.passages, self.doors, &link, &side, &d, id, walker, phys, feet, dt, self.now) {
+                    seamless_walk::AtDoor::Turn | seamless_walk::AtDoor::GaveUp => (WalkEvent::Turned, [0.0, 0.0]),
+                    seamless_walk::AtDoor::Wait => (WalkEvent::WaitingForDoor(d.door), [0.0, 0.0]),
+                    seamless_walk::AtDoor::Walk(v) => (WalkEvent::Moved, v),
+                    seamless_walk::AtDoor::Cross => {
+                        let there = there.expect("a side has the world beyond");
+                        if seamless_walk::cross(self.passages, self.walked, id, phys, there, walker, &side, self.now) {
+                            f.door_used();
+                            walker.space = f.space().unwrap_or(walker.space);
+                            walker.tri = d.to;
+                            walker.follower = Some(f);
+                            return Some(WalkEvent::UsedDoor(d));
+                        }
+                        (WalkEvent::Turned, [0.0, 0.0])
+                    }
                 }
             }
             // At a door into another space: it stops and turns to the door first.
@@ -620,6 +695,7 @@ impl Mover for PhysMover<'_> {
                 walker.tri = d.to;
                 walker.follower = Some(f);
                 phys.remove_npc(id);
+                self.passages.remove(&id);
                 return Some(WalkEvent::UsedDoor(d));
             }
             // At a speed of 0 (a Speed Mult of 0, issue #2118) it stands where it is, its
@@ -795,11 +871,17 @@ impl Mover for PhysMover<'_> {
     fn coast(&mut self, actor: FormId, walker: &mut Walker, _dt: f32) -> bool {
         let id = actor.0;
         if self.held.contains(&id) {
-            let _ = stop_body(self.phys.as_deref_mut(), id);
+            let _ = stop_body(phys_for(self.phys.as_deref_mut(), self.staged.as_deref_mut(), walker.space), id);
             return false;
         }
-        let Some(phys) = self.phys.as_deref_mut() else { return false };
-        if !in_loaded_space(walker, phys) || !phys.ready_at(walker.feet) {
+        // In the world of the place it walks in (the staged place's too, #5771).
+        let Some(phys) = phys_for(self.phys.as_deref_mut(), self.staged.as_deref_mut(), walker.space) else {
+            for p in [self.phys.as_deref_mut(), self.staged.as_deref_mut()].into_iter().flatten() {
+                p.remove_npc(id);
+            }
+            return false;
+        };
+        if !phys.ready_at(walker.feet) {
             phys.remove_npc(id);
             return false;
         }
@@ -1319,6 +1401,12 @@ struct Core {
     knocked: (usize, f32),
     /// Load doors used since the last frame: actor, door, the door it leads to.
     door_uses: Vec<(FormId, u32, u32)>,
+    /// Seamless doors (#5771, [`seamless_walk`]): each actor's walk through the staged Walk
+    /// pair, those that walked through since the last frame (their bodies go on under the
+    /// other place's root), and the followers walking after the player.
+    passages: HashMap<u32, seamless_walk::Passage>,
+    walked: Vec<seamless_walk::Walked>,
+    behind: seamless_walk::Behind,
     /// People in Combat (standing, closing in, going to a flank or a step back, in and
     /// out of their cover, and on their way to new cover; not fleeing): where their target is. They are drawn facing it
     /// and step sideways or back as they go, so they can fire on the move (owner's
@@ -1685,6 +1773,9 @@ impl Residents {
             on_furniture: HashSet::new(),
             knocked: (0, 0.0),
             door_uses: Vec::new(),
+            passages: HashMap::new(),
+            walked: Vec::new(),
+            behind: seamless_walk::Behind::default(),
             aims: HashMap::new(),
             use_aims: HashMap::new(),
             trip: None,
@@ -2050,7 +2141,7 @@ impl Core {
     /// where it was put (an actor placed in a cell that is not loaded, moved into one
     /// that is or will be: Sunny Smiles to the gas station). [Until 2026-10-11 the AI
     /// kept such an actor where it had stood: owner playtest.]
-    fn take_moved(&mut self, game: &mut Game, all: bool, mut phys: Option<&mut PhysState>) {
+    fn take_moved(&mut self, game: &mut Game, all: bool, mut phys: Option<&mut PhysState>, mut beyond: Option<&mut PhysState>) {
         let refs = game.world.placed;
         for (id, ours) in self.ai.moved_by_scripts(game) {
             // An actor a script made (PlaceAtMe) is in no plugin's table of placed
@@ -2076,9 +2167,11 @@ impl Core {
                 false => "by a script (MoveTo)",
             };
             if ours {
-                if let Some(p) = phys.as_deref_mut() {
+                // Its character goes, in either place's world (`beyond`: the staged place's, #5771).
+                for p in [phys.as_deref_mut(), beyond.as_deref_mut()].into_iter().flatten() {
                     p.remove_npc(id.0);
                 }
+                self.passages.remove(&id.0);
                 self.unstuck.remove(&id.0);
                 self.skip_until.remove(&id.0);
                 self.skip_refusals.forget(id.0);
@@ -2289,7 +2382,8 @@ impl Core {
     /// looked at once; the others are not touched (the low process keeps them). A
     /// resident a script moved this frame (MoveTo) stays where it was put. The trip ends
     /// [`TRIP_SETTLE_FRAMES`] after that and the screen let the game go.
-    fn arrive(&mut self, game: &mut Game, nav: &NavState, world: &WorldData, streamer: &Streamer, staged: Option<&Streamer>, mut phys: Option<&mut PhysState>) {
+    #[allow(clippy::too_many_arguments)]
+    fn arrive(&mut self, game: &mut Game, nav: &NavState, world: &WorldData, streamer: &Streamer, staged: Option<&Streamer>, mut phys: Option<&mut PhysState>, mut beyond: Option<&mut PhysState>) {
         if self.trip.is_none() {
             return;
         }
@@ -2340,9 +2434,10 @@ impl Core {
             trip.put[0] += 1;
             // Its character, if it had one, is made again where it is now (as after a
             // MoveTo, [`Core::take_moved`]).
-            if let Some(p) = phys.as_deref_mut() {
+            for p in [phys.as_deref_mut(), beyond.as_deref_mut()].into_iter().flatten() {
                 p.remove_npc(r.actor.0);
             }
+            self.passages.remove(&r.actor.0);
             self.unstuck.remove(&r.actor.0);
             self.skip_until.remove(&r.actor.0);
             self.skip_refusals.forget(r.actor.0);
@@ -2392,7 +2487,8 @@ impl Core {
     /// (`fnv_ai::Ai::hour_jumped`). Residents in view are not moved: they walk to their
     /// new packages in sight [design, #2353]. Runs while a menu holds the game too (the
     /// console's `set GameHour to`).
-    fn after_hour_jump(&mut self, game: &mut Game, nav: &NavState, world: &WorldData, streamer: &Streamer, staged: Option<&Streamer>, mut phys: Option<&mut PhysState>) {
+    #[allow(clippy::too_many_arguments)]
+    fn after_hour_jump(&mut self, game: &mut Game, nav: &NavState, world: &WorldData, streamer: &Streamer, staged: Option<&Streamer>, mut phys: Option<&mut PhysState>, mut beyond: Option<&mut PhysState>) {
         let Some(jump) = game.take_hour_jump() else { return };
         self.join(game);
         let doors = interiors_behind_doors(world, streamer, game.world.placed);
@@ -2412,9 +2508,10 @@ impl Core {
             r.present = game.present(actor);
             r.jumped = true;
             // Its character, if it had one, is made again where it is now (as on arrival).
-            if let Some(p) = phys.as_deref_mut() {
+            for p in [phys.as_deref_mut(), beyond.as_deref_mut()].into_iter().flatten() {
                 p.remove_npc(actor.0);
             }
+            self.passages.remove(&actor.0);
             self.unstuck.remove(&actor.0);
             self.skip_until.remove(&actor.0);
             self.skip_refusals.forget(actor.0);
@@ -2564,7 +2661,7 @@ impl Core {
     /// got to is where its walker stands (one walking reads it there itself), so it stays
     /// where the clip ended, or was stopped. Its character goes once the clip is over and
     /// it is not on its way.
-    fn carry(&mut self, game: &mut Game, phys: Option<&mut PhysState>, dt: f32) {
+    fn carry(&mut self, game: &mut Game, phys: Option<&mut PhysState>, mut beyond: Option<&mut PhysState>, dt: f32) {
         let mut travel = std::mem::take(&mut self.travel);
         let pushes = std::mem::take(&mut self.knock_travel);
         let Some(phys) = phys else {
@@ -2573,7 +2670,7 @@ impl Core {
         };
         let last = std::mem::take(&mut self.carried);
         for (&id, &(from, asked)) in &last {
-            let Some(feet) = phys.npcs.get(&id).map(|b| b.ch.feet) else { continue };
+            let Some(feet) = body_world(phys, beyond.as_deref_mut(), id).map(|p| p.npcs[&id].ch.feet) else { continue };
             if let Some(a) = self.ai.agents.get_mut(&FormId(id)).filter(|a| a.activity != Activity::Travelling) {
                 a.walker.feet = feet;
                 a.walker.tri = fnv_nav::graph::NONE;
@@ -2582,7 +2679,7 @@ impl Core {
                 let _ = game.set_actor_place(FormId(id), cell, feet, a.walker.heading);
             }
             if !travel.contains_key(&id) {
-                let _ = stop_body(Some(&mut *phys), id);
+                let _ = stop_body(body_world(phys, beyond.as_deref_mut(), id), id);
                 info!(
                     "ai [{}] {} {id:08X}: its attack clip carried it {:.0} units of {asked:.0}, from ({:.0}, {:.0}, {:.0}) to ({:.0}, {:.0}, {:.0})",
                     self.clock_text,
@@ -2606,7 +2703,7 @@ impl Core {
             travel.remove(&id);
             if self.carry_broken.insert(id) {
                 if !pushes.contains_key(&id) {
-                    let _ = stop_body(Some(&mut *phys), id);
+                    let _ = stop_body(body_world(phys, beyond.as_deref_mut(), id), id);
                 }
                 info!("ai [{}] {} {id:08X}: a hit reaction ends its attack clip's carry", self.clock_text, game.data.name(FormId(id)));
             }
@@ -2623,7 +2720,7 @@ impl Core {
                 continue;
             }
             let walking = !clips.contains(&id) && self.ai.agents.get(&FormId(id)).is_some_and(|a| a.walker.moving);
-            if let Some(b) = phys.npcs.get_mut(&id).filter(|_| walking && dt > 0.0) {
+            if let Some(b) = body_world(phys, beyond.as_deref_mut(), id).and_then(|w| w.npcs.get_mut(&id)).filter(|_| walking && dt > 0.0) {
                 b.velocity = [b.velocity[0] + p[0] / dt, b.velocity[1] + p[1] / dt];
                 continue;
             }
@@ -2632,10 +2729,11 @@ impl Core {
             t[1] += p[1];
         }
         for (id, by) in travel {
+            // In the world of the place it is in (the staged place's too, #5771).
             let carried = self.ai.agents.get(&FormId(id)).filter(|_| !game.extra.get(&FormId(id)).is_some_and(|e| e.dead || e.restrained || e.out_cold())).is_some_and(|a| {
-                in_loaded_space(&a.walker, phys) && phys.ready_at(a.walker.feet) && ensure_body(phys, &mut self.unstuck, &mut self.skip_refusals, id, a.walker.feet)
+                phys_for(Some(&mut *phys), beyond.as_deref_mut(), a.walker.space).is_some_and(|p| p.ready_at(a.walker.feet) && ensure_body(p, &mut self.unstuck, &mut self.skip_refusals, id, a.walker.feet))
             });
-            let Some(b) = phys.npcs.get_mut(&id).filter(|_| carried && dt > 0.0) else {
+            let Some(b) = body_world(phys, beyond.as_deref_mut(), id).and_then(|w| w.npcs.get_mut(&id)).filter(|_| carried && dt > 0.0) else {
                 self.carries[1] += 1;
                 continue;
             };
@@ -2647,7 +2745,7 @@ impl Core {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn think(&mut self, game: &mut Game, own: bool, restored: bool, nav: &NavState, world: &WorldData, doors: &mut nvf_play::doors::Doors, mut phys: Option<&mut PhysState>, mut blocks: Option<&mut ActorBlocks>, dt: f32, now: f32, waited: u32) {
+    fn think(&mut self, game: &mut Game, own: bool, restored: bool, nav: &NavState, world: &WorldData, doors: &mut nvf_play::doors::Doors, mut phys: Option<&mut PhysState>, (mut beyond, pair): (Option<&mut PhysState>, Option<seamless_walk::WalkPair>), mut blocks: Option<&mut ActorBlocks>, dt: f32, now: f32, waited: u32) {
         crate::profile::ai_count(crate::profile::AiCount::Think, 1);
         // Who a walker pushed since the last frame, and (below) who may be pushed in
         // the next: nobody while the game is held.
@@ -2691,12 +2789,19 @@ impl Core {
         // A menu, a conversation or a loading screen holds the game: nobody moves.
         self.held_now = game.menu.is_some() || game.loading || game.dialogue.is_some();
         if self.held_now {
-            for b in phys.iter_mut().flat_map(|p| p.npcs.values_mut()) {
+            for b in phys.as_deref_mut().into_iter().chain(beyond.as_deref_mut()).flat_map(|p| p.npcs.values_mut()) {
                 b.velocity = [0.0, 0.0];
             }
             // Hours passed in the Wait menu: the residents go on with their days.
             if waited > 0 && game.menu == Some(nvf_play::script::MENU_SLEEP_WAIT) && !self.ai.agents.is_empty() {
                 self.pass_hours(game, nav, world, waited, phys.as_deref_mut(), &held, now);
+                // Nor in the staged place's world (seamless doors, #5771).
+                if let Some(b) = beyond.as_deref_mut() {
+                    for id in b.npcs.keys().copied().collect::<Vec<_>>() {
+                        b.remove_npc(id);
+                    }
+                }
+                self.passages.clear();
             }
             // Who started the conversation with its Dialogue package goes on turning
             // to the player.
@@ -2759,7 +2864,29 @@ impl Core {
         let mut moved = [0usize; 6];
         let searching: HashSet<u32> = self.ai.agents.iter().filter(|(_, a)| a.search.is_some()).map(|(f, _)| f.0).collect();
         let creatures_fighting: HashSet<u32> = self.list.iter().filter(|r| r.creature && game.awareness.get(r.actor).is_some_and(|x| x.state == fnv_game::awareness::State::Combat)).map(|r| r.actor.0).collect();
-        let mut mover = PhysMover { doors, phys: phys.as_deref_mut(), unstuck: &mut self.unstuck, skip_until: &mut self.skip_until, hopped: &mut self.hopped, barred: &mut self.barred, now, stats: &mut moved, held: &held, refusals: &mut self.skip_refusals, coasting: &mut self.coasting, fighting: &self.aims, searching: &searching, creatures_fighting: &creatures_fighting };
+        // The staged Walk pair stands open: fighters across it face their targets through it
+        // (below).
+        let pair_open = pair.filter(|p| nvf_play::seamless::doorway::pair_openness(Some(&*doors), &p.link) > 0.0);
+        let mut mover = PhysMover {
+            doors,
+            phys: phys.as_deref_mut(),
+            unstuck: &mut self.unstuck,
+            skip_until: &mut self.skip_until,
+            hopped: &mut self.hopped,
+            barred: &mut self.barred,
+            now,
+            stats: &mut moved,
+            held: &held,
+            refusals: &mut self.skip_refusals,
+            coasting: &mut self.coasting,
+            fighting: &self.aims,
+            searching: &searching,
+            creatures_fighting: &creatures_fighting,
+            staged: beyond.as_deref_mut(),
+            pair,
+            passages: &mut self.passages,
+            walked: &mut self.walked,
+        };
         {
             // Every high-process actor's update and the low-process ones due (package,
             // goal and walk; path searches are `nav::find_path` inside).
@@ -2779,7 +2906,7 @@ impl Core {
         {
             let _span = info_span!("ai::knock_carry").entered();
             self.knock(game, phys.as_deref(), dt);
-            self.carry(game, phys.as_deref_mut(), dt);
+            self.carry(game, phys.as_deref_mut(), beyond.as_deref_mut(), dt);
         }
         if let Some(b) = blocks.as_deref_mut().filter(|b| b.carried.len() != self.carried.len() || !b.carried.iter().all(|id| self.carried.contains_key(id))) {
             b.carried = self.carried.keys().copied().collect();
@@ -2818,7 +2945,7 @@ impl Core {
         // Nobody stands inside anybody else (fnv_ai::apart): those the character
         // controller walks, and those on furniture, are kept clear of but not moved.
         let mut fixed = held.clone();
-        fixed.extend(phys.as_deref().into_iter().flat_map(|p| p.npcs.keys().copied()));
+        fixed.extend(phys.as_deref().into_iter().chain(beyond.as_deref()).flat_map(|p| p.npcs.keys().copied()));
         {
             let _span = info_span!("ai::keep_apart").entered();
             self.ai.keep_apart(game, &nav.graph, dt, &fixed);
@@ -2832,7 +2959,8 @@ impl Core {
         // dead, restrained or out cold: the AI no longer walks it (`fnv_ai`), so its
         // character would go on at the velocity of its last step, the body drawn gliding
         // along with it and its block pushing the player (playtest list 7 item 14).
-        if let Some(p) = phys {
+        // In the staged place's world too (seamless doors, #5771).
+        for p in phys.into_iter().chain(beyond) {
             let held = |id: FormId| game.extra.get(&id).is_some_and(|e| e.dead || e.restrained || e.out_cold());
             for (&id, b) in p.npcs.iter().filter(|(id, _)| held(FormId(**id))) {
                 let f = b.ch.feet;
@@ -2915,7 +3043,12 @@ impl Core {
             let at = if use_target.is_some() {
                 fnv_ai::goal::weapon_target_place(game, target, a.walker.space)
             } else {
-                fnv_ai::goal::place_of_ref(game, target).filter(|p| p.space == a.walker.space)
+                // A target across the open seamless pair (#5771) is faced through it: where it
+                // stands, carried into this actor's place.
+                fnv_ai::goal::place_of_ref(game, target).and_then(|p| match pair_open {
+                    Some(pair) => pair.carry(p.space, a.walker.space, p.pos).map(|pos| fnv_nav::Place { space: a.walker.space, pos }),
+                    None => (p.space == a.walker.space).then_some(p),
+                })
             };
             if let Some(p) = at {
                 self.aims.insert(r.actor, p.pos);
@@ -2928,6 +3061,8 @@ impl Core {
             }
         }
         self.no_room.retain(|_, until| now < *until);
+        // Walks through the pair long over (the actor's way changed on the way) are forgotten.
+        self.passages.retain(|_, p| now - p.since < 3.0 * seamless_walk::GIVE_UP_SECONDS);
         self.note(game, blocks, &held, now);
     }
 
@@ -3540,8 +3675,8 @@ enum Root {
 
 /// Whether a place is drawn here or in a co-op guest's surroundings the host simulates
 /// (`Streamer::coop_areas`, empty outside co-op): its residents are in the high process.
-/// So are the staged place's (`staged`): on the navmesh, with no physics character, as the
-/// co-op areas' are [design, #5771].
+/// So are the staged place's (`staged`), their characters in the staged place's collision
+/// world where it is loaded (`nvf_play::phys::StagedPhys`, [`phys_for`]) [design, #5771].
 fn simulated(world: &WorldData, streamer: &Streamer, staged: Option<&Streamer>, space: Space, feet: [f32; 3]) -> bool {
     drawn_in(world, streamer, staged, space, feet).is_some() || streamer.coop_areas.iter().any(|a| a.holds(space, feet))
 }
@@ -3568,12 +3703,13 @@ fn in_cells(world: &WorldData, streamer: &Streamer, space: Space, feet: [f32; 3]
 }
 
 /// The game being played, when there is one: its scripts' state, its simulation and
-/// its collision world.
+/// its collision world, and the staged place's behind a seamless door (#5771).
 type PlayState<'w> = (
     Option<ResMut<'w, nvf_play::script::ScriptState>>,
     Option<ResMut<'w, nvf_play::sim::SimState>>,
     Option<ResMut<'w, PhysState>>,
     Option<ResMut<'w, ActorBlocks>>,
+    Option<ResMut<'w, nvf_play::phys::StagedPhys>>,
 );
 
 /// Who is on furniture, the hours passed in the Wait menu, who plays a hit reaction, and
@@ -3599,8 +3735,25 @@ type Held<'w, 's> = (
     Query<'w, 's, (&'static RefVisual, &'static crate::creature_stance::CreatureStance), Without<crate::locomotion::Dying>>,
 );
 
-/// The two world roots and the staged place's streamer (seamless doors, #5771).
-type Roots<'w, 's> = (Query<'w, 's, Entity, With<WorldRoot>>, Query<'w, 's, Entity, With<StagedRoot>>, Option<Res<'w, StagedStreamer>>);
+/// The two world roots and the staged place's streamer, the staged place, the row and the
+/// crossings, and what a body carried under the other root has below it to be re-slotted
+/// (seamless doors, #5771).
+type Roots<'w, 's> = (
+    Query<'w, 's, Entity, With<WorldRoot>>,
+    Query<'w, 's, Entity, With<StagedRoot>>,
+    Option<Res<'w, StagedStreamer>>,
+    (Option<Res<'w, nvf_play::seamless::Staged>>, Option<Res<'w, nvf_play::seamless::SeamlessSettings>>, Option<MessageReader<'w, 's, nvf_play::seamless::PlaceSwap>>),
+    (Query<'w, 's, &'static Children>, Query<'w, 's, (), crate::place_layers::Layered>),
+);
+
+/// [design, #5771] Carry `body`, an actor's walked through a seamless door, under root `to`,
+/// its shapes and lights marked to take the slot of the place entered: `place_layers::tag`
+/// looks only at new and marked ones, and on its old slot's layers no camera of the place
+/// entered would draw it.
+fn carry_body(commands: &mut Commands, body: Entity, to: Entity, children: &Query<&Children>, layered: &Query<(), crate::place_layers::Layered>) {
+    commands.entity(body).insert(ChildOf(to));
+    crate::place_layers::mark_retag(commands, body, children, layered);
+}
 
 /// Run the package choice and the walks, log what happens, keep the visuals in step.
 #[allow(clippy::too_many_arguments)]
@@ -3614,17 +3767,20 @@ pub fn drive(
     (actor_world, mut ahead, pace): (Option<Res<ActorWorld>>, ResMut<crate::readahead::ReadAhead>, Res<crate::stream_pace::StreamPace>),
     mut parts: ResMut<ActorParts>,
     mut models: ModelCtx,
-    (root, staged_root, staged_streamer): Roots,
+    (root, staged_root, staged_streamer, (staged_link, seamless, swaps), (children, layered)): Roots,
     roots: Query<(Entity, &RefVisual, &ChildOf)>,
     mut actors: Query<(&mut Transform, Option<&mut Locomotion>), Without<OnFurniture>>,
     mut doors: ResMut<nvf_play::doors::Doors>,
-    (script, mut sim, mut phys, mut blocks): PlayState,
+    (script, mut sim, mut phys, mut blocks, mut staged_phys): PlayState,
     (seated, hours, flinches, fighters, idle_holds, mut refusals, stances): Held,
     (mut door_fades, mut door_sounds, mut travel, mut knocks, trips, mut screen, asked): Moves,
 ) {
     // Hours passed in the Wait menu since the last frame (`--play` only: without it
     // there is no menu and no such message).
     let waited = hours.map_or(0, |mut h| h.read().count() as u32);
+    // The player's walk through a seamless door since the last frame (#5771): the followers
+    // left behind walk after the player ([`seamless_walk::Behind`]).
+    let walked_swap = swaps.and_then(|mut s| s.read().filter(|s| s.mode == nvf_play::seamless::SwapMode::Walked).last().copied());
     let Ok(root) = root.single() else { return };
     // The place drawn ahead behind a seamless door (#5771), while there is one: its root
     // and streamer. Its residents are drawn under its root.
@@ -3713,17 +3869,17 @@ pub fn drive(
                 res.core.take_cells(&world, &streamer, staged, game.world.placed);
             }
             res.core.check_rooted(&world, &models.data, actor_world.as_deref());
-            res.core.take_moved(game, all, None);
+            res.core.take_moved(game, all, None, None);
             if all {
                 res.core.take_placed_elsewhere(game);
                 res.core.take_created(game);
             }
             res.core.process_levels(game, &world, &streamer, staged);
-            res.core.after_hour_jump(game, &nav, &world, &streamer, staged, None);
-            res.core.arrive(game, &nav, &world, &streamer, staged, None);
+            res.core.after_hour_jump(game, &nav, &world, &streamer, staged, None, None);
+            res.core.arrive(game, &nav, &world, &streamer, staged, None, None);
             res.core.switch_navmeshes(game, &mut nav);
             let _span = info_span!("ai::think").entered();
-            res.core.think(game, true, false, &nav, &world, &mut doors, None, None, dt, now, 0);
+            res.core.think(game, true, false, &nav, &world, &mut doors, None, (None, None), None, dt, now, 0);
             // Without `--play` there is no start's screen.
             None
         }
@@ -3742,12 +3898,16 @@ pub fn drive(
             res.core.check_rooted(&world, &models.data, actor_world.as_deref());
             let remote = res.remote.as_ref();
             let core = &mut res.core;
+            // Behind a seamless door (#5771): the staged place's collision world, and the Walk
+            // pair the actors walk through.
+            let beyond = staged_phys.as_deref_mut().and_then(|s| s.0.as_deref_mut());
+            let pair = seamless_walk::walk_pair(seamless.as_deref().is_some_and(|s| s.on), staged_link.as_deref(), phys.as_deref(), beyond.as_deref(), &doors);
             let (phys, blocks) = (phys.as_deref_mut(), blocks.as_deref_mut());
             let (world_ref, streamer_ref) = (&*world, &*streamer);
             nvf_play::script::with_world(rt, sim, |rt| {
-                let mut phys = phys;
+                let (mut phys, mut beyond) = (phys, beyond);
                 let span = info_span!("ai::take_moved").entered();
-                core.take_moved(&mut rt.game, all, phys.as_deref_mut());
+                core.take_moved(&mut rt.game, all, phys.as_deref_mut(), beyond.as_deref_mut());
                 drop(span);
                 if all {
                     core.take_placed_elsewhere(&rt.game);
@@ -3760,8 +3920,8 @@ pub fn drive(
                 core.process_levels(&rt.game, world_ref, streamer_ref, staged);
                 drop(span);
                 let span = info_span!("ai::arrive").entered();
-                core.after_hour_jump(&mut rt.game, &nav, world_ref, streamer_ref, staged, phys.as_deref_mut());
-                core.arrive(&mut rt.game, &nav, world_ref, streamer_ref, staged, phys.as_deref_mut());
+                core.after_hour_jump(&mut rt.game, &nav, world_ref, streamer_ref, staged, phys.as_deref_mut(), beyond.as_deref_mut());
+                core.arrive(&mut rt.game, &nav, world_ref, streamer_ref, staged, phys.as_deref_mut(), beyond.as_deref_mut());
                 drop(span);
                 let span = info_span!("ai::switch_navmeshes").entered();
                 core.switch_navmeshes(&mut rt.game, &mut nav);
@@ -3772,8 +3932,13 @@ pub fn drive(
                 // outside co-op).
                 match remote {
                     Some(remote) => core.follow(&mut rt.game, remote, phys, blocks, now),
-                    None => core.think(&mut rt.game, false, restored, &nav, &world, &mut doors, phys, blocks, dt, now, waited),
+                    None => core.think(&mut rt.game, false, restored, &nav, &world, &mut doors, phys, (beyond, pair), blocks, dt, now, waited),
                 }
+                // The followers left behind by the player's walk through a seamless door.
+                if let Some(s) = walked_swap {
+                    core.behind.crossed(&mut rt.game, &s, now);
+                }
+                core.behind.update(&mut rt.game, &doors, now);
                 drop(span);
                 starting.then(|| core.start_bodies(&rt.game))
             })
@@ -3786,8 +3951,36 @@ pub fn drive(
     let core = &mut res.core;
     // Load doors used: the doors' sounds where the listener is, the body left at the door
     // fades out, the one drawn at the other side fades in (`door_fade.rs`).
+    // Bodies carried under the other place's root this frame (seamless doors, #5771).
+    let mut reparented: HashSet<u32> = HashSet::new();
     for (actor, door, to_door) in std::mem::take(&mut core.door_uses) {
         let Some(r) = core.list.iter_mut().find(|r| r.actor == actor) else { continue };
+        // [design, #5771] Walked through a seamless door (`seamless_walk`): the body goes on,
+        // under the root of the place entered, carried through the doorway as its character
+        // was; no fade, and no load door's sound: the pair's doors play their own as they
+        // swing, and none when they already stood open (`world_sounds`' rule for the player).
+        if let Some(i) = core.walked.iter().position(|w| w.actor == actor.0 && w.door == door) {
+            let w = core.walked.swap_remove(i);
+            let to = core.ai.agents.get(&actor).and_then(|a| drawn_in(&world, &streamer, staged, a.walker.space, a.walker.feet)).map(|at| match (at, staged_place) {
+                (Root::Staged, Some((e, _))) => e,
+                _ => root,
+            });
+            if let (Some(body), Some(to)) = (r.root.filter(|_| r.spawned), to) {
+                if let Ok((mut t, _)) = actors.get_mut(body) {
+                    t.translation = Vec3::from_array(w.map.point(t.translation.to_array()));
+                    t.rotation = Quat::from_rotation_z(w.map.yaw) * t.rotation;
+                }
+                carry_body(&mut commands, body, to, &children, &layered);
+                reparented.insert(actor.0);
+                info!("seamless: the body of 0x{:08X} goes on under the {} place's root, with no fade, its shapes re-slotted", actor.0, if to == root { "current" } else { "staged" });
+            }
+            let turned = |h: f32| seamless_walk::carried(&w.map, [0.0; 3], h).1;
+            (r.drawn_feet, r.last_feet) = (w.map.point(r.drawn_feet), w.map.point(r.last_feet));
+            r.aim_heading = r.aim_heading.map(turned);
+            r.posed_heading = r.posed_heading.map(turned);
+            r.last_drawn = None;
+            continue;
+        }
         let now_space = core.ai.agents.get(&actor).map(|a| a.walker.space);
         let at = |d: u32| fnv_world::placed::placement(world.lo, world.schema, d).map(|p| p.position);
         for (space, d) in [(r.last_space, door), (now_space, to_door)] {
@@ -3925,9 +4118,10 @@ pub fn drive(
                 w.feet
             }
         } else if drawn_at == Some(Root::Staged) {
-            // [design, #5771] The staged place's collision is not the current physics
-            // world's: no character moves the resident, drawn at its walker's feet.
-            w.feet
+            // [design, #5771] In the staged place: where its character there is (the staged
+            // place's collision world, `nvf_play::phys::StagedPhys`), else standing on that
+            // world's ground; with none loaded, at its walker's feet.
+            staged_phys.as_deref_mut().and_then(|s| s.0.as_deref_mut()).filter(|p| in_space(w.space, p)).map_or(w.feet, |p| p.npc_drawn_feet(r.actor.0).unwrap_or_else(|| p.standing_drawn_feet(r.actor.0, w.feet, on_landscape)))
         } else {
             phys.as_deref_mut().map_or(w.feet, |p| p.npc_drawn_feet(r.actor.0).unwrap_or_else(|| p.standing_drawn_feet(r.actor.0, w.feet, on_landscape)))
         };
@@ -4052,8 +4246,9 @@ pub fn drive(
             }
         }
         // [design, #5771] Its body under the other place's root (a script moved it across a
-        // door both of whose places are drawn): that body goes, drawn anew under its own.
-        if let (Some((staged_e, _)), Some(body)) = (staged_place, r.root.filter(|_| r.spawned)) {
+        // door both of whose places are drawn): that body goes, drawn anew under its own. Not
+        // one carried under its new root this frame (walked through the door, above).
+        if let (Some((staged_e, _)), Some(body)) = (staged_place.filter(|_| !reparented.contains(&r.actor.0)), r.root.filter(|_| r.spawned)) {
             let other = if place_root == root { staged_e } else { root };
             if roots.get(body).is_ok_and(|(_, _, p)| p.parent() == other) {
                 let who = nav::Who { reference: r.actor.0, base: r.base, creature: r.creature, scale: r.scale, strafe: false, air: false, jumped: false, at_once: r.at_once };
@@ -4847,6 +5042,39 @@ mod tests {
         assert!(!carries_cell(false, false, true, true, ProcessLevel::Low));
         assert!(!carries_cell(false, true, true, true, ProcessLevel::High));
         assert!(!carries_cell(true, false, true, true, ProcessLevel::High));
+    }
+
+    /// #5771 (owner's playtest 2026-12-04: an NPC walking out of the saloon through the open
+    /// pair vanished): a body carried under the other place's root takes that place's
+    /// layers, out to the exterior's plain ones the main camera draws, and back in to the
+    /// staged interior's.
+    #[test]
+    fn a_body_walked_through_a_seamless_door_is_drawn_in_the_place_it_enters() {
+        use crate::place_layers::{tag, Layered, PlaceLayered, PlaceRoot, Slot};
+        use bevy::camera::visibility::RenderLayers;
+        use bevy::ecs::system::RunSystemOnce;
+        use bevy::prelude::*;
+        let mut world = World::new();
+        let mut draw = Schedule::default();
+        draw.add_systems(tag);
+        let outside = world.spawn(PlaceRoot { slot: Slot::A }).id();
+        let saloon = world.spawn(PlaceRoot { slot: Slot::B }).id();
+        let body = world.spawn((Transform::default(), ChildOf(saloon))).id();
+        let bone = world.spawn((Transform::default(), ChildOf(body))).id();
+        let limb = world.spawn((Mesh3d::default(), ChildOf(bone))).id();
+        draw.run(&mut world);
+        let drawn = |w: &World| (w.get::<RenderLayers>(limb).cloned(), w.get::<PlaceLayered>(limb).copied());
+        let inside = (Some(RenderLayers::layer(5)), Some(PlaceLayered(Slot::B)));
+        assert_eq!(drawn(&world), inside, "drawn in the staged saloon's slot");
+        let mut carry = |world: &mut World, to: Entity| {
+            world.run_system_once(move |mut commands: Commands, children: Query<&Children>, layered: Query<(), Layered>| super::carry_body(&mut commands, body, to, &children, &layered)).unwrap();
+            draw.run(world);
+            assert_eq!(world.get::<ChildOf>(body).map(ChildOf::parent), Some(to));
+        };
+        carry(&mut world, outside);
+        assert_eq!(drawn(&world), (None, None), "out in the current exterior: the plain layer the main camera draws");
+        carry(&mut world, saloon);
+        assert_eq!(drawn(&world), inside, "and back in");
     }
 
     /// A resident's body drawn by `nav::show_actor`, one frame (a system run): the

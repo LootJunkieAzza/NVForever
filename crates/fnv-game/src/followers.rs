@@ -147,6 +147,13 @@ impl Game<'_> {
     /// foot through the door seconds later]. They go to [`Game::teleported`] like a MoveTo
     /// and to [`Game::brought_along`] for the log. Returns them.
     pub fn bring_teammates(&mut self, from: Option<(Option<FormId>, [f32; 3])>) -> Vec<FormId> {
+        let who = self.teammates_to_bring(from);
+        self.place_beside_player(who)
+    }
+
+    /// Who [`Game::bring_teammates`] would bring along from `from`, nobody moved yet: the
+    /// teammates not told to wait and the actors following the player from near where it was.
+    pub fn teammates_to_bring(&mut self, from: Option<(Option<FormId>, [f32; 3])>) -> Vec<FormId> {
         if self.world.peek(FormId::PLAYER_REF).and_then(|p| p.cell).is_none() {
             return Vec::new();
         }
@@ -164,7 +171,29 @@ impl Game<'_> {
                 }
             }
         }
-        self.place_beside_player(who)
+        who
+    }
+
+    /// [design, #5771] `who` put beside the player as [`Game::bring_teammates`] puts them,
+    /// leaving out those already in the player's space: after a seamless door's walk-through
+    /// the ones that walked after the player stay where they are. Returns those put.
+    pub fn bring_left_behind(&mut self, who: &[FormId]) -> Vec<FormId> {
+        let behind: Vec<FormId> = who.iter().copied().filter(|&t| self.present(t) && !self.in_player_space(t)).collect();
+        self.place_beside_player(behind)
+    }
+
+    /// [design, #5771] Whether `r` is in the player's space: the same worldspace outdoors,
+    /// the same cell indoors.
+    pub fn in_player_space(&self, r: FormId) -> bool {
+        self.space_of(r).is_some_and(|s| self.space_of(FormId::PLAYER_REF) == Some(s))
+    }
+
+    /// [design, #5771] Whether `r` stands in the space of cell `cell` within `reach` of `pos`
+    /// (horizontally).
+    pub fn near_in_space(&self, r: FormId, cell: FormId, pos: [f32; 3], reach: f32) -> bool {
+        let here = self.world.placed.world_of(cell).unwrap_or(cell);
+        let Some(at) = self.world.peek(r).map(|s| s.pos).or_else(|| self.world.placed.get(r).map(|p| p.pos)) else { return false };
+        self.space_of(r) == Some(here) && (at[0] - pos[0]).hypot(at[1] - pos[1]) <= reach
     }
 
     /// A teammate brought along into another cell or worldspace forgets the foes and the

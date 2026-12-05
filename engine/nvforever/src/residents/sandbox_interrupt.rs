@@ -4,7 +4,7 @@
 //! public StartCombat/StopCombat operations.
 //! In particular it never repairs pending choices, reservations, movement or packages.
 
-use super::{in_loaded_space, Core};
+use super::{in_space, Core};
 use bevy::prelude::*;
 use fnv_ai::{alert::Search, Activity, AiEvent, Doing};
 use fnv_game::{ai::SandboxPhase, awareness::State, game::Game};
@@ -158,7 +158,7 @@ impl Probe {
                 }
                 let Some(a) = core.ai.agents.get(&self.actor) else { return };
                 let Some(sandbox) = &a.sandbox else { return };
-                if !phys.is_some_and(|p| in_loaded_space(&a.walker, p) && p.ready_at(a.walker.feet)) {
+                if !phys.is_some_and(|p| in_space(a.walker.space, p) && p.ready_at(a.walker.feet)) {
                     return;
                 }
                 if game.awareness.state(self.actor) != State::Normal || a.search.is_some() {
