@@ -228,6 +228,21 @@ fn select(m: &mut MenuModel, side: Side, row: i64) {
     m.scroll[i] = model::keep_in_view(m.scroll[i], m.selected[i], n, m.page());
 }
 
+trait Floor {
+    /// The least the prompt goes to: a count down to 0 (nothing moves), a price to 1.
+    fn min(&self) -> i32;
+}
+
+impl Floor for model::Quantity {
+    fn min(&self) -> i32 {
+        if self.label.is_some() {
+            1
+        } else {
+            0
+        }
+    }
+}
+
 /// A command of the barter screen (keys, clicks, the wheel) on the trade. `my_caps` is
 /// what this player carries.
 pub fn command(m: &mut MenuModel, book: &mut Trade, cmd: Command, my_caps: u32) -> Vec<Effect> {
@@ -235,8 +250,8 @@ pub fn command(m: &mut MenuModel, book: &mut Trade, cmd: Command, my_caps: u32) 
     // The prompt open: only its own commands (Close cancels it).
     if let Some(mut q) = m.quantity {
         match cmd {
-            Command::AmountStep(by) => q.amount = (q.amount + by).clamp(1, q.max),
-            Command::Amount(n) => q.amount = n.clamp(1, q.max),
+            Command::AmountStep(by) => q.amount = (q.amount + by).clamp(q.min(), q.max),
+            Command::Amount(n) => q.amount = n.clamp(q.min(), q.max),
             Command::AmountOk => {
                 m.quantity = None;
                 let row = m.lists[q.side as usize].rows.get(q.row).map(|r| (r.item.0, units_of(r)));
@@ -247,6 +262,9 @@ pub fn command(m: &mut MenuModel, book: &mut Trade, cmd: Command, my_caps: u32) 
                             fx.extend(book.price(i).map(Effect::Send));
                         }
                     }
+                    // A count of 0 moves nothing and costs nothing: the row's ask (if it is not
+                    // being bought) is dropped here, and nothing is sent.
+                    (Some((item, units)), false) if q.amount == 0 => book.asks.retain(|a| !(a.item == item && a.units == units && !matches!(a.state, AskState::Buying(_)))),
                     (Some((item, units)), false) => ask(book, item, units, q.amount.clamp(1, u16::MAX as i32) as u16, &mut fx),
                     (None, _) => {}
                 }
@@ -435,8 +453,41 @@ mod tests {
         assert!(bm.trade.as_ref().unwrap().affordable());
         let fx = command(&mut bm, &mut buyer, Command::Accept, 100);
         assert_eq!(fx[0], Effect::TakeCaps(90));
-        assert_eq!(sent(&fx), vec![Msg::TradeBuy { nonce: 7, item: STIM, units: P, count: 3, each: 30 }]);
+        assert_eq!(sent(&fx), vec![Msg::TradeBuy { nonce: 7, deal: 1, item: STIM, units: P, count: 3, each: 30 }]);
         assert_eq!(buyer.held(), 90);
+    }
+
+    #[test]
+    fn the_count_goes_down_to_zero_and_zero_moves_and_costs_nothing() {
+        let ((mut buyer, mut bm), (mut owner, mut om)) = pair();
+        let row = bm.lists[0].rows.iter().position(|r| r.item.0 == STIM).unwrap();
+        command(&mut bm, &mut buyer, Command::Hover(Side::Container, row), 100);
+        command(&mut bm, &mut buyer, Command::One, 100);
+        command(&mut bm, &mut buyer, Command::AmountStep(-100), 100);
+        assert_eq!(bm.quantity.unwrap().amount, 0, "not stopped at 1");
+        command(&mut bm, &mut buyer, Command::Amount(-3), 100);
+        assert_eq!(bm.quantity.unwrap().amount, 0);
+        let fx = command(&mut bm, &mut buyer, Command::AmountOk, 100);
+        assert!(fx.is_empty(), "nothing is sent, nothing is taken");
+        assert!(bm.quantity.is_none() && buyer.asks.is_empty() && buyer.held() == 0);
+        // A row asked for already: 0 drops that ask (nothing was bought).
+        command(&mut bm, &mut buyer, Command::Hover(Side::Container, row), 100);
+        command(&mut bm, &mut buyer, Command::One, 100);
+        command(&mut bm, &mut buyer, Command::Amount(2), 100);
+        assert_eq!(sent(&command(&mut bm, &mut buyer, Command::AmountOk, 100)).len(), 1);
+        assert_eq!(buyer.asks.len(), 1);
+        command(&mut bm, &mut buyer, Command::One, 100);
+        command(&mut bm, &mut buyer, Command::Amount(0), 100);
+        assert!(command(&mut bm, &mut buyer, Command::AmountOk, 100).is_empty());
+        assert!(buyer.asks.is_empty(), "the row is not asked for any more");
+        // The price prompt still starts at 1 (a price of 0 is a refusal, its own command).
+        owner.request_heard(STIM, P, 3, 5, 75);
+        let f = forms();
+        fill(&mut om, &owner, "Buyer", &[(STIM, P, 5)], &f, None, 0.0);
+        command(&mut om, &mut owner, Command::Hover(Side::Player, 0), 0);
+        command(&mut om, &mut owner, Command::One, 0);
+        command(&mut om, &mut owner, Command::AmountStep(-1000), 0);
+        assert_eq!(om.quantity.unwrap().amount, 1);
     }
 
     #[test]

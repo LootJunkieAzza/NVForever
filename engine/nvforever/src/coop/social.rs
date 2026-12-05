@@ -23,7 +23,7 @@ use nvf_play::coop_social::duel::DELAY_MS;
 use nvf_play::coop_social::trade::{cost, PRICE_MAX};
 use nvf_coop::repl::ItemData;
 use nvf_play::coop_social::wire::{Data, Msg, Units};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use nvf_play::coop_tables::{game, Tables, R};
@@ -46,7 +46,14 @@ pub(super) struct Open(Arc<Mutex<OpenInner>>);
 struct OpenInner {
     sessions: VecDeque<(u16, u8, u8)>,
     invited_at: BTreeMap<u8, Instant>,
+    /// The trade buys let through, (session nonce, buyer, deal), the newest
+    /// [`DEALS_KEPT`]: a deal passes once.
+    deals: BTreeSet<(u16, u8, u32)>,
 }
+
+/// How many trade deals the host remembers [design: as many as the owner does, per
+/// session of one inviter's two at a time, with room].
+const DEALS_KEPT: usize = 1024;
 
 /// How many duels and trades the host remembers for each inviter [design: a duel and a
 /// trade at once; the players are few ([`MAX_GUESTS`]), so the whole is bounded too].
@@ -81,6 +88,19 @@ impl Open {
     /// `a` is one of the session's players.
     fn with(&self, nonce: u16, a: u8) -> bool {
         self.lock().sessions.iter().any(|&(n, x, y)| n == nonce && (x == a || y == a))
+    }
+
+    /// The buy `deal` of session `nonce` by `from` passes: once (a resent or replayed buy
+    /// is the host's to drop, before it reaches the owner).
+    fn deal_once(&self, nonce: u16, from: u8, deal: u32) -> bool {
+        let mut o = self.lock();
+        if !o.deals.insert((nonce, from, deal)) {
+            return false;
+        }
+        while o.deals.len() > DEALS_KEPT {
+            o.deals.pop_first();
+        }
+        true
     }
 
     /// `by` may invite now (and is counted as having invited): at most one a [`INVITE_GAP`].
@@ -132,6 +152,12 @@ impl GameRule for Social {
         };
         if !known {
             return Verdict::Drop(Reason::Rule("social: no such duel or trade"));
+        }
+        // A buy passes once: its deal is the buyer's number for it (0 is none).
+        if let Msg::TradeBuy { deal, .. } = m {
+            if deal == 0 || !self.0.deal_once(nonce, from, deal) {
+                return Verdict::Drop(Reason::Rule("social: a trade deal that was heard before"));
+            }
         }
         let item_ok = |item: u32| ctx.forms.is_none_or(|f| f.item(item));
         // What a line or a sale names of an item's units and data: in bounds, and what that
@@ -369,6 +395,30 @@ mod tests {
     }
 
     #[test]
+    fn a_trade_buy_passes_the_host_once() {
+        let open = Open::default();
+        let acts = host_rules(open.clone());
+        let now = Instant::now();
+        let nonce = 1 << 12 | 3;
+        open.invited(nonce, 1, 2);
+        let n = std::cell::Cell::new(0u64);
+        let ok = |from: u8, to: u32, m: Msg| {
+            n.set(n.get() + 1);
+            check_forms(&acts, from, game::SOCIAL, to, m.encode(), now + Duration::from_secs(n.get()))
+        };
+        let buy = |deal| Msg::TradeBuy { nonce, deal, item: 0x100, units: Units::default(), count: 2, each: 10 };
+        let replay = Verdict::Drop(Reason::Rule("social: a trade deal that was heard before"));
+        assert_eq!(ok(1, 2, buy(7)), Verdict::Accept);
+        assert_eq!(ok(1, 2, buy(7)), replay, "the same buy again is not passed on");
+        assert_eq!(ok(1, 2, buy(7)), replay, "nor a third time");
+        assert_eq!(ok(1, 2, buy(8)), Verdict::Accept, "the next deal is its own");
+        assert_eq!(ok(1, 2, buy(0)), replay, "no deal number: no buy");
+        // Another buyer's deal 7 of another session is another deal.
+        open.invited(2 << 12 | 1, 2, 1);
+        assert_eq!(ok(2, 1, Msg::TradeBuy { nonce: 2 << 12 | 1, deal: 7, item: 0x100, units: Units::default(), count: 2, each: 10 }), Verdict::Accept);
+    }
+
+    #[test]
     fn a_trades_units_and_what_a_sale_hands_over_are_bounded() {
         let open = Open::default();
         let acts = host_rules(open.clone());
@@ -385,19 +435,19 @@ mod tests {
         // A damaged weapon with a mod it has: listed, asked for, priced, bought.
         assert_eq!(ok(Msg::TradeStock { nonce, page: 0, pages: 1, items: vec![(0x101, worn, 1), (0x101, Units { at: Some(1.0), mods: 0 }, 2)] }), Verdict::Accept);
         assert_eq!(ok(Msg::TradeRequest { nonce, item: 0x101, units: worn, count: 1 }), Verdict::Accept);
-        assert_eq!(ok(Msg::TradeBuy { nonce, item: 0x101, units: worn, count: 1, each: 40 }), Verdict::Accept);
+        assert_eq!(ok(Msg::TradeBuy { nonce, deal: 1, item: 0x101, units: worn, count: 1, each: 40 }), Verdict::Accept);
         // A condition past full or below none, a mod slot that does not exist, a mod the
         // weapon does not have: refused, in a line, an ask, a price and a buy.
-        for bad in [Units { at: Some(1.5), mods: 0 }, Units { at: Some(-0.2), mods: 0 }, Units { at: None, mods: 4 }] {
+        for (i, bad) in [Units { at: Some(1.5), mods: 0 }, Units { at: Some(-0.2), mods: 0 }, Units { at: None, mods: 4 }].into_iter().enumerate() {
             assert_eq!(ok(Msg::TradeStock { nonce, page: 0, pages: 1, items: vec![(0x101, bad, 1)] }), refused, "{bad:?}");
             assert_eq!(ok(Msg::TradeRequest { nonce, item: 0x101, units: bad, count: 1 }), refused, "{bad:?}");
             assert_eq!(ok(Msg::TradePrice { nonce, item: 0x101, units: bad, each: 5 }), refused, "{bad:?}");
-            assert_eq!(ok(Msg::TradeBuy { nonce, item: 0x101, units: bad, count: 1, each: 5 }), refused, "{bad:?}");
+            assert_eq!(ok(Msg::TradeBuy { nonce, deal: 2 + i as u32, item: 0x101, units: bad, count: 1, each: 5 }), refused, "{bad:?}");
         }
         assert_eq!(ok(Msg::TradeRequest { nonce, item: 0x100, units: Units { at: None, mods: 1 }, count: 1 }), refused, "an item with no mod slot");
         // What a sale hands over: groups that add up to the count, each in bounds and
         // fitting the item.
-        let sold = |count: u16, groups: Vec<(Data, u16)>| Msg::TradeSold { nonce, item: 0x101, units: worn, count, each: 40, groups };
+        let sold = |count: u16, groups: Vec<(Data, u16)>| Msg::TradeSold { nonce, deal: 1, item: 0x101, units: worn, count, each: 40, groups };
         let data = Data { condition: Some(0.37), mods: 1, magazine: Some(6), owner: Some(0x14) };
         assert_eq!(ok(sold(3, vec![(data, 1), (Data { magazine: Some(0), ..data }, 2)])), Verdict::Accept);
         assert_eq!(ok(sold(3, vec![(data, 1), (data, 1)])), refused, "fewer than bought");
@@ -472,19 +522,25 @@ mod tests {
         assert_eq!(ok(Msg::TradePrice { nonce, item: 0x100, units: P, each: PRICE_MAX + 1 }), refused);
         assert_eq!(ok(Msg::TradePrice { nonce, item: 0x9999, units: P, each: 5 }), refused);
         // A buy, a sale and a refusal: count, price, total and item.
+        // (each buy under a deal of its own: a deal passes once)
+        let deals = std::cell::Cell::new(100u32);
+        let deal = || {
+            deals.set(deals.get() + 1);
+            deals.get()
+        };
         for make in [
-            (|nonce, item, count, each| Msg::TradeBuy { nonce, item, units: P, count, each }) as fn(u16, u32, u16, u32) -> Msg,
-            |nonce, item, count, each| Msg::TradeSold { nonce, item, units: P, count, each, groups: vec![(Data::default(), count)] },
-            |nonce, item, count, each| Msg::TradeRefused { nonce, item, units: P, count, each },
+            (|nonce, item, count, each, deal| Msg::TradeBuy { nonce, deal, item, units: P, count, each }) as fn(u16, u32, u16, u32, u32) -> Msg,
+            |nonce, item, count, each, deal| Msg::TradeSold { nonce, deal, item, units: P, count, each, groups: vec![(Data::default(), count)] },
+            |nonce, item, count, each, deal| Msg::TradeRefused { nonce, deal, item, units: P, count, each },
         ] {
-            assert_eq!(ok(make(nonce, 0x100, 3, 40)), Verdict::Accept);
-            assert_eq!(ok(make(nonce, 0x100, 0, 40)), refused, "no count");
-            assert_eq!(ok(make(nonce, 0x100, 3, 0)), refused, "no price");
-            assert_eq!(ok(make(nonce, 0x100, 3, PRICE_MAX + 1)), refused, "over the price cap");
-            assert_eq!(ok(make(nonce, 0x100, u16::MAX, PRICE_MAX)), refused, "a total past i32::MAX");
-            assert_eq!(ok(make(nonce, 0x100, 21_475, PRICE_MAX)), Verdict::Accept, "just under it");
-            assert_eq!(ok(make(nonce, 0x100, 21_476, PRICE_MAX)), refused, "just over it");
-            assert_eq!(ok(make(nonce, 0x9999, 3, 40)), refused, "not an item");
+            assert_eq!(ok(make(nonce, 0x100, 3, 40, deal())), Verdict::Accept);
+            assert_eq!(ok(make(nonce, 0x100, 0, 40, deal())), refused, "no count");
+            assert_eq!(ok(make(nonce, 0x100, 3, 0, deal())), refused, "no price");
+            assert_eq!(ok(make(nonce, 0x100, 3, PRICE_MAX + 1, deal())), refused, "over the price cap");
+            assert_eq!(ok(make(nonce, 0x100, u16::MAX, PRICE_MAX, deal())), refused, "a total past i32::MAX");
+            assert_eq!(ok(make(nonce, 0x100, 21_475, PRICE_MAX, deal())), Verdict::Accept, "just under it");
+            assert_eq!(ok(make(nonce, 0x100, 21_476, PRICE_MAX, deal())), refused, "just over it");
+            assert_eq!(ok(make(nonce, 0x9999, 3, 40, deal())), refused, "not an item");
         }
     }
 

@@ -72,7 +72,18 @@ A refused action is dropped and counted (`Session::guard_stats`). A guest's stat
     the owner hands over leaves its inventory as it is kept there (condition, mods, the
     magazine a weapon was put away with, the owner) and arrives the same, as a single-player
     transfer between inventories does; the buyer holds what arrives to bounds (a condition 0
-    to 1, the weapon's own mod slots).
+    to 1, the weapon's own mod slots). An empty magazine (0 rounds) is a magazine, not no
+    data, in the trade's messages and in a drop alike.
+  - Each buy carries a deal number the buyer makes once; the owner settles a deal once (a
+    resent or replayed buy is ignored, not answered), the buyer takes a sale or a refusal
+    only for the deal it names, and the host passes a buy's deal once. A double press is not
+    a second buy.
+  - The count asked for can go down to 0: nothing moves, nothing is paid, nothing is sent.
+  - A player's pickup of another's dropped item is the host's to decide: the game's own
+    pickup puts it in the guest's inventory, the guest takes it out again and holds it, and
+    the host's answer (`Loose::Granted` to the one that was first, `Loose::Refused` to any
+    other) puts it back or drops it, so two players grabbing one item leave it with exactly
+    one. Net `VERSION` 179.
 
 ## One conversation per NPC (`nvf_play::coop_talk`)
 

@@ -43,6 +43,9 @@ pub struct Ask {
     pub units: Units,
     pub count: u16,
     pub state: AskState,
+    /// The deal a buy of this ask went out under (0: not bought): the owner's sale and
+    /// refusal name it, and only that one settles this ask.
+    pub deal: u32,
     /// What the owner handed over, once it did (`state` is [`AskState::Bought`]): the
     /// groups of units with their own extra data, to go to the inventory.
     pub got: Vec<(Data, u16)>,
@@ -65,6 +68,9 @@ pub enum Sale {
     /// checked by [`cost`]), and tell the buyer ([`Trade::sold_msg`]).
     Sell { item: u32, units: Units, count: u16, each: u32, caps: u32 },
     Refuse,
+    /// A deal already settled or refused (a resent or replayed message, a double press):
+    /// nothing is taken, paid or answered again.
+    Replay,
 }
 
 /// What `count` of something at `each` caps cost: None if that is not one the purse can
@@ -86,7 +92,16 @@ pub struct Trade {
     pub offers: Vec<Offer>,
     /// The last stock sent, so it is sent again only when it changes.
     sent_stock: Option<Vec<Line>>,
+    /// The buyer's: the last deal number made (a buy takes the next).
+    last_deal: u32,
+    /// The owner's: the deals it has settled or refused, once each (the newest
+    /// [`DEALS_KEPT`]).
+    settled: std::collections::BTreeSet<u32>,
 }
+
+/// How many settled deals an owner remembers [design: a trade is a few buys; the
+/// buyer's numbers only rise, so the oldest are the ones no resend still names].
+pub const DEALS_KEPT: usize = 256;
 
 impl Trade {
     pub fn new(with: u8, nonce: u16) -> Trade {
@@ -136,8 +151,8 @@ impl Trade {
         }
         match self.asks.iter_mut().find(|a| a.item == item && a.units == units) {
             Some(a) if matches!(a.state, AskState::Buying(_)) => return Err(tr("already being bought")),
-            Some(a) => *a = Ask { item, units, count, state: AskState::Waiting, got: Vec::new() },
-            None => self.asks.push(Ask { item, units, count, state: AskState::Waiting, got: Vec::new() }),
+            Some(a) => *a = Ask { item, units, count, state: AskState::Waiting, deal: 0, got: Vec::new() },
+            None => self.asks.push(Ask { item, units, count, state: AskState::Waiting, deal: 0, got: Vec::new() }),
         }
         Ok(Msg::TradeRequest { nonce: self.nonce, item, units, count })
     }
@@ -216,13 +231,23 @@ impl Trade {
         let a = &mut self.asks[i];
         let AskState::Priced(each) = a.state else { unreachable!() };
         a.state = AskState::Buying(each);
-        Ok((total, Msg::TradeBuy { nonce: self.nonce, item: a.item, units: a.units, count: a.count, each }))
+        self.last_deal = self.last_deal.wrapping_add(1).max(1);
+        a.deal = self.last_deal;
+        Ok((total, Msg::TradeBuy { nonce: self.nonce, deal: a.deal, item: a.item, units: a.units, count: a.count, each }))
     }
 
     /// The other buys: sold if this player sent that price for at least that many and
     /// still has them (`have`). A refusal is the reply to send; a sale is for `super` to
     /// carry out (the units out of the inventory, then [`Trade::sold_msg`]).
-    pub fn buy_heard(&mut self, item: u32, units: Units, count: u16, each: u32, have: u16) -> (Sale, Option<Msg>) {
+    pub fn buy_heard(&mut self, deal: u32, item: u32, units: Units, count: u16, each: u32, have: u16) -> (Sale, Option<Msg>) {
+        // A deal is settled once: a second message of it (resent, replayed, pressed twice)
+        // changes nothing and is not answered, so the buyer is not told two things.
+        if deal == 0 || !self.settled.insert(deal) {
+            return (Sale::Replay, None);
+        }
+        while self.settled.len() > DEALS_KEPT {
+            self.settled.pop_first();
+        }
         let caps = cost(each, count);
         let ok = self.offers.iter().position(|o| o.item == item && o.units == units && o.sent == Some(each) && count <= o.count && count <= have && count > 0);
         match ok.zip(caps) {
@@ -230,27 +255,27 @@ impl Trade {
                 self.offers.remove(i);
                 (Sale::Sell { item, units, count, each, caps }, None)
             }
-            None => (Sale::Refuse, Some(Self::refused_msg(self.nonce, item, units, count, each))),
+            None => (Sale::Refuse, Some(Self::refused_msg(self.nonce, deal, item, units, count, each))),
         }
     }
 
     /// The reply that the owner could not sell.
-    pub fn refused_msg(nonce: u16, item: u32, units: Units, count: u16, each: u32) -> Msg {
-        Msg::TradeRefused { nonce, item, units, count, each }
+    pub fn refused_msg(nonce: u16, deal: u32, item: u32, units: Units, count: u16, each: u32) -> Msg {
+        Msg::TradeRefused { nonce, deal, item, units, count, each }
     }
 
     /// The reply that the owner sold, with the groups of units it took out of its
     /// inventory (more than [`GROUPS_MAX`] of them are joined: the extra ones keep only
     /// the condition and mods, which is what the rows tell apart).
-    pub fn sold_msg(nonce: u16, item: u32, units: Units, count: u16, each: u32, groups: Vec<(Data, u16)>) -> Msg {
-        Msg::TradeSold { nonce, item, units, count, each, groups: fit_groups(groups) }
+    pub fn sold_msg(nonce: u16, deal: u32, item: u32, units: Units, count: u16, each: u32, groups: Vec<(Data, u16)>) -> Msg {
+        Msg::TradeSold { nonce, deal, item, units, count, each, groups: fit_groups(groups) }
     }
 
     /// The owner sold: `count` of `item`'s `units` are this player's now (once), as
     /// `groups` (what the owner took, in bounds and as many as were asked for: see
     /// [`groups_for`]).
-    pub fn sold(&mut self, item: u32, units: Units, count: u16, each: u32, groups: Vec<(Data, u16)>) -> bool {
-        match self.asks.iter_mut().find(|a| a.item == item && a.units == units && a.count == count && a.state == AskState::Buying(each)) {
+    pub fn sold(&mut self, deal: u32, item: u32, units: Units, count: u16, each: u32, groups: Vec<(Data, u16)>) -> bool {
+        match self.asks.iter_mut().find(|a| a.deal == deal && a.item == item && a.units == units && a.count == count && a.state == AskState::Buying(each)) {
             Some(a) => {
                 a.state = AskState::Bought;
                 a.got = groups_for(units, count, groups);
@@ -261,8 +286,8 @@ impl Trade {
     }
 
     /// The owner refused: the caps to give back (once).
-    pub fn refused(&mut self, item: u32, units: Units, count: u16, each: u32) -> Option<u32> {
-        let a = self.asks.iter_mut().find(|a| a.item == item && a.units == units && a.count == count && a.state == AskState::Buying(each))?;
+    pub fn refused(&mut self, deal: u32, item: u32, units: Units, count: u16, each: u32) -> Option<u32> {
+        let a = self.asks.iter_mut().find(|a| a.deal == deal && a.item == item && a.units == units && a.count == count && a.state == AskState::Buying(each))?;
         a.state = AskState::Declined;
         Some(cost(each, count).unwrap_or(0))
     }
@@ -422,14 +447,14 @@ mod tests {
         let (take, msg) = buyer.buy(0, 500).unwrap();
         assert_eq!(take, 120);
         assert_eq!(buyer.held(), 120);
-        let Msg::TradeBuy { item, units, count, each, .. } = msg else { panic!() };
-        let (sale, reply) = owner.buy_heard(item, units, count, each, 5);
+        let Msg::TradeBuy { deal, item, units, count, each, .. } = msg else { panic!() };
+        let (sale, reply) = owner.buy_heard(deal, item, units, count, each, 5);
         assert_eq!(sale, Sale::Sell { item: STIM, units: P, count: 3, each: 40, caps: 120 });
         assert_eq!(reply, None, "the sale is told once the units are out of the inventory");
         assert!(owner.offers.is_empty());
-        let Msg::TradeSold { item, units, count, each, groups, .. } = Trade::sold_msg(owner.nonce, item, units, count, each, vec![(Data::default(), 3)]) else { panic!() };
-        assert!(buyer.sold(item, units, count, each, groups));
-        assert!(!buyer.sold(item, units, count, each, vec![]), "the items come once");
+        let Msg::TradeSold { deal, item, units, count, each, groups, .. } = Trade::sold_msg(owner.nonce, deal, item, units, count, each, vec![(Data::default(), 3)]) else { panic!() };
+        assert!(buyer.sold(deal, item, units, count, each, groups));
+        assert!(!buyer.sold(deal, item, units, count, each, vec![]), "the items come once");
         assert_eq!(buyer.asks[0].state, AskState::Bought);
         assert_eq!(buyer.asks[0].got, vec![(Data::default(), 3)]);
         assert_eq!(buyer.held(), 0);
@@ -448,15 +473,15 @@ mod tests {
         assert_eq!(owner.offers[0].units, WORN);
         owner.price(0);
         buyer.price_heard(GUN, WORN, 200);
-        let (_, Msg::TradeBuy { item, units, count, each, .. }) = buyer.buy(0, 500).unwrap() else { panic!() };
+        let (_, Msg::TradeBuy { deal, item, units, count, each, .. }) = buyer.buy(0, 500).unwrap() else { panic!() };
         assert_eq!(units, WORN, "the buy names the row it means");
         // The owner has none at those units now (it fixed or sold it): refused.
-        let (sale, reply) = owner.buy_heard(item, units, count, each, 0);
+        let (sale, reply) = owner.buy_heard(deal, item, units, count, each, 0);
         assert_eq!((sale, reply.is_some()), (Sale::Refuse, true));
         // Taken out of the inventory, the unit goes whole: its data, a magazine and an owner too.
         let data = Data { condition: Some(0.37), mods: 1, magazine: Some(4), owner: Some(0x14) };
-        let Msg::TradeSold { groups, .. } = Trade::sold_msg(owner.nonce, item, units, count, each, vec![(data, 1)]) else { panic!() };
-        assert!(buyer.sold(item, units, count, each, groups));
+        let Msg::TradeSold { groups, .. } = Trade::sold_msg(owner.nonce, deal, item, units, count, each, vec![(data, 1)]) else { panic!() };
+        assert!(buyer.sold(deal, item, units, count, each, groups));
         assert_eq!(buyer.asks[0].got, vec![(data, 1)], "kept exactly");
     }
 
@@ -477,7 +502,7 @@ mod tests {
     fn a_sale_of_many_groups_stays_whole() {
         let groups: Vec<(Data, u16)> = (0..GROUPS_MAX as u16 + 6).map(|i| (Data { condition: Some(0.5), magazine: Some(i), ..Default::default() }, 1)).collect();
         let (_, owner) = pair();
-        let Msg::TradeSold { groups: sent, .. } = Trade::sold_msg(owner.nonce, GUN, SOUND, GROUPS_MAX as u16 + 6, 1, groups) else { panic!() };
+        let Msg::TradeSold { groups: sent, .. } = Trade::sold_msg(owner.nonce, 1, GUN, SOUND, GROUPS_MAX as u16 + 6, 1, groups) else { panic!() };
         assert_eq!(sent.len(), GROUPS_MAX);
         assert_eq!(sent.iter().map(|g| g.1).sum::<u16>(), GROUPS_MAX as u16 + 6, "every unit still there");
         assert_eq!(sent.last().map(|g| g.0.condition), Some(Some(0.5)), "the joined keep their condition");
@@ -494,12 +519,12 @@ mod tests {
         owner.request_heard(STIM, P, u16::MAX, u16::MAX, 10);
         owner.offers[0].each = PRICE_MAX;
         owner.price(0);
-        let (sale, back) = owner.buy_heard(STIM, P, u16::MAX, PRICE_MAX, u16::MAX);
+        let (sale, back) = owner.buy_heard(1, STIM, P, u16::MAX, PRICE_MAX, u16::MAX);
         assert_eq!(sale, Sale::Refuse);
         assert!(matches!(back, Some(Msg::TradeRefused { .. })));
         assert_eq!(owner.offers.len(), 1, "still for sale");
         // The buyer cannot start one either: no total, no buy, nothing held.
-        buyer.asks.push(Ask { item: STIM, units: P, count: u16::MAX, state: AskState::Priced(PRICE_MAX), got: vec![] });
+        buyer.asks.push(Ask { item: STIM, units: P, count: u16::MAX, state: AskState::Priced(PRICE_MAX), deal: 0, got: vec![] });
         assert_eq!(buyer.total(buyer.asks.len() - 1), None);
         assert!(buyer.buy(buyer.asks.len() - 1, u32::MAX).is_err());
         assert_eq!(buyer.held(), 0);
@@ -513,14 +538,92 @@ mod tests {
         owner.price(0);
         buyer.price_heard(STIM, P, 10);
         let (_, msg) = buyer.buy(0, 100).unwrap();
-        let Msg::TradeBuy { item, units, count, each, .. } = msg else { panic!() };
+        let Msg::TradeBuy { deal, item, units, count, each, .. } = msg else { panic!() };
         // The owner sold or used them meanwhile.
-        let (sale, back) = owner.buy_heard(item, units, count, each, 1);
+        let (sale, back) = owner.buy_heard(deal, item, units, count, each, 1);
         assert_eq!(sale, Sale::Refuse);
-        let Some(Msg::TradeRefused { item, units, count, each, .. }) = back else { panic!() };
-        assert_eq!(buyer.refused(item, units, count, each), Some(20));
-        assert_eq!(buyer.refused(item, units, count, each), None, "given back once");
+        let Some(Msg::TradeRefused { deal, item, units, count, each, .. }) = back else { panic!() };
+        assert_eq!(buyer.refused(deal, item, units, count, each), Some(20));
+        assert_eq!(buyer.refused(deal, item, units, count, each), None, "given back once");
         assert_eq!(buyer.held(), 0);
+    }
+
+    /// An owner and a buyer with a priced ask of `count` stimpaks at 10 each.
+    fn priced(count: u16) -> (Trade, Trade) {
+        let (mut buyer, mut owner) = pair();
+        let _ = buyer.request(STIM, P, count);
+        owner.request_heard(STIM, P, count, 5, 10);
+        owner.price(0);
+        buyer.price_heard(STIM, P, 10);
+        (buyer, owner)
+    }
+
+    #[test]
+    fn a_deal_is_settled_once_however_often_its_buy_is_heard() {
+        let (mut buyer, mut owner) = priced(2);
+        let (_, Msg::TradeBuy { deal, item, units, count, each, .. }) = buyer.buy(0, 100).unwrap() else { panic!() };
+        assert_eq!(buyer.buy(0, 100), Err("it has no price yet"), "a double press is not a second buy");
+        assert_eq!(buyer.held(), 20, "held once");
+        let (sale, _) = owner.buy_heard(deal, item, units, count, each, 5);
+        assert!(matches!(sale, Sale::Sell { caps: 20, .. }));
+        // The same message again (resent, replayed by a guest): nothing to sell, no answer.
+        assert_eq!(owner.buy_heard(deal, item, units, count, each, 5), (Sale::Replay, None));
+        // Even once the owner offers the same row at the same price again.
+        owner.request_heard(STIM, P, 2, 5, 10);
+        owner.price(0);
+        assert_eq!(owner.buy_heard(deal, item, units, count, each, 5), (Sale::Replay, None), "not sold twice");
+        assert_eq!(owner.offers.len(), 1, "the new offer is untouched");
+        assert_eq!(owner.buy_heard(0, item, units, count, each, 5), (Sale::Replay, None), "deal 0 is no deal");
+        // A refusal is settled once too: the caps come back once, not twice.
+        let (mut buyer, mut owner) = priced(2);
+        let (_, Msg::TradeBuy { deal, item, units, count, each, .. }) = buyer.buy(0, 100).unwrap() else { panic!() };
+        let (sale, Some(Msg::TradeRefused { deal: said, .. })) = owner.buy_heard(deal, item, units, count, each, 0) else { panic!() };
+        assert_eq!((sale, said), (Sale::Refuse, deal));
+        assert_eq!(owner.buy_heard(deal, item, units, count, each, 0), (Sale::Replay, None), "refused once, not twice");
+        assert_eq!(buyer.refused(deal, item, units, count, each), Some(20));
+        assert_eq!(buyer.refused(deal, item, units, count, each), None);
+    }
+
+    #[test]
+    fn a_sale_or_refusal_settles_only_the_deal_it_names() {
+        let (mut buyer, _) = priced(2);
+        let (_, Msg::TradeBuy { deal, item, units, count, each, .. }) = buyer.buy(0, 100).unwrap() else { panic!() };
+        assert!(!buyer.sold(deal + 1, item, units, count, each, vec![]), "another deal's sale gives nothing");
+        assert_eq!(buyer.refused(deal + 1, item, units, count, each), None, "another deal's refusal gives no caps back");
+        assert_eq!(buyer.held(), 20);
+        assert!(buyer.sold(deal, item, units, count, each, vec![(Data::default(), 2)]));
+        assert!(!buyer.sold(deal, item, units, count, each, vec![(Data::default(), 2)]), "a replayed sale gives nothing more");
+        assert_eq!(buyer.refused(deal, item, units, count, each), None, "and a refusal after a sale takes nothing back");
+        // The next buy has its own deal.
+        let _ = buyer.request(STIM, P, 1);
+        buyer.price_heard(STIM, P, 10);
+        let (_, Msg::TradeBuy { deal: next, .. }) = buyer.buy(0, 100).unwrap() else { panic!() };
+        assert!(next > deal);
+    }
+
+    #[test]
+    fn the_deals_an_owner_remembers_are_bounded() {
+        let (_, mut owner) = priced(1);
+        for d in 1..=(DEALS_KEPT as u32 + 50) {
+            let _ = owner.buy_heard(d, STIM, P, 1, 10, 0);
+        }
+        assert_eq!(owner.settled.len(), DEALS_KEPT);
+        assert_eq!(owner.settled.first(), Some(&51), "the oldest are forgotten");
+    }
+
+    #[test]
+    fn a_partial_stack_buy_moves_exactly_the_count_asked() {
+        let (mut buyer, mut owner) = priced(2);
+        let (take, Msg::TradeBuy { deal, item, units, count, each, .. }) = buyer.buy(0, 100).unwrap() else { panic!() };
+        assert_eq!((take, count), (20, 2), "2 of the 5, at 10 each");
+        let (Sale::Sell { count: n, caps, .. }, _) = owner.buy_heard(deal, item, units, count, each, 5) else { panic!() };
+        assert_eq!((n, caps), (2, 20));
+        // The owner hands over two units of two conditions in the one row's groups; the
+        // buyer gets exactly 2, each group as it was.
+        let a = Data { condition: Some(0.5), magazine: Some(0), ..Default::default() };
+        let b = Data { condition: Some(0.5), owner: Some(0x14), ..Default::default() };
+        assert!(buyer.sold(deal, item, units, count, each, vec![(a, 1), (b, 1), (Data::default(), 3)]));
+        assert_eq!(buyer.asks[0].got, vec![(a, 1), (b, 1)], "no more than asked, per-unit data not merged");
     }
 
     #[test]
@@ -532,7 +635,7 @@ mod tests {
         // The buyer pays 10 each but the owner has since asked 12.
         owner.nudge(0, 2);
         owner.price(0);
-        let (sale, _) = owner.buy_heard(STIM, P, 2, 10, 5);
+        let (sale, _) = owner.buy_heard(1, STIM, P, 2, 10, 5);
         assert_eq!(sale, Sale::Refuse);
         // Declined: the buyer cannot buy it.
         owner.decline(0);
@@ -560,7 +663,7 @@ mod tests {
         // The owner's side: a buy at the sound one's price does not sell the damaged one.
         owner.request_heard(GUN, WORN, 1, 1, 50);
         owner.price(0);
-        let (sale, _) = owner.buy_heard(GUN, SOUND, 1, 50, 1);
+        let (sale, _) = owner.buy_heard(1, GUN, SOUND, 1, 50, 1);
         assert_eq!(sale, Sale::Refuse);
     }
 }

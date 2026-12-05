@@ -188,15 +188,17 @@ pub enum Msg {
     TradeRequest { nonce: u16, item: u32, units: Units, count: u16 },
     /// Trade: the owner's price for each of `item`'s `units` asked for (0: it will not sell).
     TradePrice { nonce: u16, item: u32, units: Units, each: u32 },
-    /// Trade: the requester pays `each` × `count` caps for `item`'s `units` (its caps are
+    /// Trade: deal `deal` (a number the buyer makes once for each buy: the owner settles
+    /// a deal once, so a resent or replayed message pays and takes nothing twice) --
+    /// the requester pays `each` × `count` caps for `item`'s `units` (its caps are
     /// held).
-    TradeBuy { nonce: u16, item: u32, units: Units, count: u16, each: u32 },
+    TradeBuy { nonce: u16, deal: u32, item: u32, units: Units, count: u16, each: u32 },
     /// Trade: the owner gave the items and took the caps. `groups` are the units handed
     /// over, each group with its own extra data (condition, mods, magazine, owner) and
     /// count, together `count`: the buyer's inventory gets them as they were.
-    TradeSold { nonce: u16, item: u32, units: Units, count: u16, each: u32, groups: Vec<(Data, u16)> },
+    TradeSold { nonce: u16, deal: u32, item: u32, units: Units, count: u16, each: u32, groups: Vec<(Data, u16)> },
     /// Trade: the owner could not sell (it no longer has them, the price changed).
-    TradeRefused { nonce: u16, item: u32, units: Units, count: u16, each: u32 },
+    TradeRefused { nonce: u16, deal: u32, item: u32, units: Units, count: u16, each: u32 },
 }
 
 impl Msg {
@@ -251,13 +253,13 @@ impl Msg {
                 units.write(&mut w);
                 w.u32(*each)
             }
-            Msg::TradeBuy { nonce, item, units, count, each } => {
-                w.u8(24).u16(*nonce).u32(*item);
+            Msg::TradeBuy { nonce, deal, item, units, count, each } => {
+                w.u8(24).u16(*nonce).u32(*deal).u32(*item);
                 units.write(&mut w);
                 w.u16(*count).u32(*each)
             }
-            Msg::TradeSold { nonce, item, units, count, each, groups } => {
-                w.u8(25).u16(*nonce).u32(*item);
+            Msg::TradeSold { nonce, deal, item, units, count, each, groups } => {
+                w.u8(25).u16(*nonce).u32(*deal).u32(*item);
                 units.write(&mut w);
                 w.u16(*count).u32(*each).u8(groups.len().min(GROUPS_MAX) as u8);
                 for (d, n) in groups.iter().take(GROUPS_MAX) {
@@ -266,8 +268,8 @@ impl Msg {
                 }
                 &mut w
             }
-            Msg::TradeRefused { nonce, item, units, count, each } => {
-                w.u8(26).u16(*nonce).u32(*item);
+            Msg::TradeRefused { nonce, deal, item, units, count, each } => {
+                w.u8(26).u16(*nonce).u32(*deal).u32(*item);
                 units.write(&mut w);
                 w.u16(*count).u32(*each)
             }
@@ -302,9 +304,9 @@ impl Msg {
             }
             22 => Msg::TradeRequest { nonce, item: r.u32()?, units: Units::read(&mut r)?, count: r.u16()? },
             23 => Msg::TradePrice { nonce, item: r.u32()?, units: Units::read(&mut r)?, each: r.u32()? },
-            24 => Msg::TradeBuy { nonce, item: r.u32()?, units: Units::read(&mut r)?, count: r.u16()?, each: r.u32()? },
+            24 => Msg::TradeBuy { nonce, deal: r.u32()?, item: r.u32()?, units: Units::read(&mut r)?, count: r.u16()?, each: r.u32()? },
             25 => {
-                let (item, units, count, each) = (r.u32()?, Units::read(&mut r)?, r.u16()?, r.u32()?);
+                let (deal, item, units, count, each) = (r.u32()?, r.u32()?, Units::read(&mut r)?, r.u16()?, r.u32()?);
                 let n = r.u8()? as usize;
                 if n > GROUPS_MAX {
                     return None;
@@ -313,9 +315,9 @@ impl Msg {
                 for _ in 0..n {
                     groups.push((Data::read(&mut r)?, r.u16()?));
                 }
-                Msg::TradeSold { nonce, item, units, count, each, groups }
+                Msg::TradeSold { nonce, deal, item, units, count, each, groups }
             }
-            26 => Msg::TradeRefused { nonce, item: r.u32()?, units: Units::read(&mut r)?, count: r.u16()?, each: r.u32()? },
+            26 => Msg::TradeRefused { nonce, deal: r.u32()?, item: r.u32()?, units: Units::read(&mut r)?, count: r.u16()?, each: r.u32()? },
             _ => return None,
         };
         r.done().then_some(m)
@@ -361,16 +363,16 @@ mod tests {
             Msg::TradeStock { nonce: 2, page: 0, pages: 2, items: vec![(0x0001_5169, Units::default(), 3), (0xF, Units::default(), 1)] },
             Msg::TradeRequest { nonce: 2, item: 0x0001_5169, units: Units::default(), count: 2 },
             Msg::TradePrice { nonce: 2, item: 0x0001_5169, units: Units::default(), each: 45 },
-            Msg::TradeBuy { nonce: 2, item: 0x0001_5169, units: Units::default(), count: 2, each: 45 },
-            Msg::TradeSold { nonce: 2, item: 0x0001_5169, units: Units::default(), count: 2, each: 45, groups: vec![(Data::default(), 2)] },
-            Msg::TradeRefused { nonce: 2, item: 0x0001_5169, units: Units::default(), count: 2, each: 45 },
+            Msg::TradeBuy { nonce: 2, deal: 9, item: 0x0001_5169, units: Units::default(), count: 2, each: 45 },
+            Msg::TradeSold { nonce: 2, deal: 9, item: 0x0001_5169, units: Units::default(), count: 2, each: 45, groups: vec![(Data::default(), 2)] },
+            Msg::TradeRefused { nonce: 2, deal: 9, item: 0x0001_5169, units: Units::default(), count: 2, each: 45 },
             // A damaged, modded weapon: its units and its data go whole, in every message.
             Msg::TradeStock { nonce: 2, page: 0, pages: 1, items: vec![(0x0001_5169, DAMAGED, 1), (0x0001_5169, Units { at: Some(1.0), mods: 0 }, 2)] },
             Msg::TradeRequest { nonce: 2, item: 0x0001_5169, units: DAMAGED, count: 1 },
             Msg::TradePrice { nonce: 2, item: 0x0001_5169, units: DAMAGED, each: 45 },
-            Msg::TradeBuy { nonce: 2, item: 0x0001_5169, units: DAMAGED, count: 1, each: 45 },
-            Msg::TradeSold { nonce: 2, item: 0x0001_5169, units: DAMAGED, count: 3, each: 45, groups: vec![(DATA, 1), (Data { magazine: Some(0), ..DATA }, 2)] },
-            Msg::TradeRefused { nonce: 2, item: 0x0001_5169, units: DAMAGED, count: 1, each: 45 },
+            Msg::TradeBuy { nonce: 2, deal: 9, item: 0x0001_5169, units: DAMAGED, count: 1, each: 45 },
+            Msg::TradeSold { nonce: 2, deal: 9, item: 0x0001_5169, units: DAMAGED, count: 3, each: 45, groups: vec![(DATA, 1), (Data { magazine: Some(0), ..DATA }, 2)] },
+            Msg::TradeRefused { nonce: 2, deal: 9, item: 0x0001_5169, units: DAMAGED, count: 1, each: 45 },
         ];
         for m in all {
             let b = m.encode();
@@ -401,13 +403,13 @@ mod tests {
             let units = Units { at: Some(bad), mods: 0 };
             assert_eq!(Msg::decode(&Msg::TradeRequest { nonce: 1, item: 1, units, count: 1 }.encode()), None);
             let data = Data { condition: Some(bad), ..Default::default() };
-            assert_eq!(Msg::decode(&Msg::TradeSold { nonce: 1, item: 1, units: Units::default(), count: 1, each: 1, groups: vec![(data, 1)] }.encode()), None);
+            assert_eq!(Msg::decode(&Msg::TradeSold { nonce: 1, deal: 9, item: 1, units: Units::default(), count: 1, each: 1, groups: vec![(data, 1)] }.encode()), None);
         }
         // An unknown flag does not parse; nor do more groups than a sale hands over.
         let mut b = Msg::TradeRequest { nonce: 1, item: 1, units: Units::default(), count: 1 }.encode();
         b[7] = 0x10;
         assert_eq!(Msg::decode(&b), None);
-        let mut b = Msg::TradeSold { nonce: 1, item: 1, units: Units::default(), count: 1, each: 1, groups: vec![(Data::default(), 1)] }.encode();
+        let mut b = Msg::TradeSold { nonce: 1, deal: 9, item: 1, units: Units::default(), count: 1, each: 1, groups: vec![(Data::default(), 1)] }.encode();
         let at = b.len() - 4; // the groups' count: before the one group's flag byte and count
         b[at] = (GROUPS_MAX + 1) as u8;
         assert_eq!(Msg::decode(&b), None);
@@ -423,7 +425,7 @@ mod tests {
         // The longest line: a condition and mods; the longest sale: every group with all four.
         let stock = Msg::TradeStock { nonce: 1, page: 0, pages: 1, items: vec![(1, DAMAGED, 1); STOCK_PAGE] };
         assert!(stock.encode().len() <= nvf_coop_blob_limit());
-        let sold = Msg::TradeSold { nonce: 1, item: 1, units: DAMAGED, count: GROUPS_MAX as u16, each: 1, groups: vec![(DATA, 1); GROUPS_MAX] };
+        let sold = Msg::TradeSold { nonce: 1, deal: 9, item: 1, units: DAMAGED, count: GROUPS_MAX as u16, each: 1, groups: vec![(DATA, 1); GROUPS_MAX] };
         assert!(sold.encode().len() <= nvf_coop_blob_limit());
     }
 

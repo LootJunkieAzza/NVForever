@@ -110,6 +110,7 @@ pub struct TradeUi {
 struct Selling {
     with: u8,
     nonce: u16,
+    deal: u32,
     item: u32,
     units: Units,
     count: u16,
@@ -969,27 +970,29 @@ fn trade_heard(s: &mut Social, m: Msg, sim: &SimState, now: f32, out: &mut Vec<(
         }
         // The other buys from this player: the units go, the caps come, and the buyer is
         // told with what went (`trade_step`).
-        Msg::TradeBuy { item, units, count, each, .. } => {
-            let (sale, reply) = t.book.buy_heard(item, units, count, each, have(item, units));
+        Msg::TradeBuy { deal, item, units, count, each, .. } => {
+            let (sale, reply) = t.book.buy_heard(deal, item, units, count, each, have(item, units));
             out.extend(reply.map(|m| (with, m)));
             if let Sale::Sell { item, units, count, each, caps } = sale {
                 info!("co-op social: trade: sold {count} × {} to player {} for {caps} caps", FormId(item), with + 1);
                 say = Some(trf("Sold {count} x {item} for {caps} caps", &[("count", &count), ("item", &item_name(sim, item)), ("caps", &caps)]));
                 s.stats.sold += 1;
-                s.sales.push(Selling { with, nonce: t.book.nonce, item, units, count, each, caps });
+                s.sales.push(Selling { with, nonce: t.book.nonce, deal, item, units, count, each, caps });
+            } else if sale == Sale::Replay {
+                info!("co-op social: trade: player {}'s deal {deal} was settled already: ignored", with + 1);
             } else {
                 info!("co-op social: trade: refused player {}'s buy of {count} × {} at {each}", with + 1, FormId(item));
             }
         }
-        Msg::TradeSold { item, units, count, each, groups, .. } => {
-            if let (true, Some(caps)) = (t.book.sold(item, units, count, each, groups), trade::cost(each, count)) {
+        Msg::TradeSold { deal, item, units, count, each, groups, .. } => {
+            if let (true, Some(caps)) = (t.book.sold(deal, item, units, count, each, groups), trade::cost(each, count)) {
                 info!("co-op social: trade: bought {count} × {} from player {}", FormId(item), with + 1);
                 say = Some(trf("Bought {count} x {item} for {caps} caps", &[("count", &count), ("item", &item_name(sim, item)), ("caps", &caps)]));
                 s.stats.bought += 1;
             }
         }
-        Msg::TradeRefused { item, units, count, each, .. } => {
-            if let Some(back) = t.book.refused(item, units, count, each) {
+        Msg::TradeRefused { deal, item, units, count, each, .. } => {
+            if let Some(back) = t.book.refused(deal, item, units, count, each) {
                 info!("co-op social: trade: player {} could not sell {}: {back} caps back", with + 1, FormId(item));
                 say = Some(trf("{name} could not sell that: {back} caps given back", &[("name", &t.name), ("back", &back)]));
                 s.refund = s.refund.saturating_add(back);
@@ -1043,11 +1046,11 @@ fn trade_step(real: Res<Time<Real>>, mut social: ResMut<Social>, mut tables: Res
             Some(taken) => {
                 let _ = sim.world.add_item(FormId::PLAYER_REF, fnv_game::caravan::CAPS, sale.caps.min(i32::MAX as u32) as i32);
                 let groups = taken.iter().map(|(e, n)| (Data::of(e), u16::try_from(*n).unwrap_or(u16::MAX))).collect();
-                out.push((sale.with, Trade::sold_msg(sale.nonce, sale.item, sale.units, sale.count, sale.each, groups)));
+                out.push((sale.with, Trade::sold_msg(sale.nonce, sale.deal, sale.item, sale.units, sale.count, sale.each, groups)));
             }
             None => {
                 info!("co-op social: trade: {} × {} are gone from the inventory: the buy is refused", sale.count, FormId(sale.item));
-                out.push((sale.with, Trade::refused_msg(sale.nonce, sale.item, sale.units, sale.count, sale.each)));
+                out.push((sale.with, Trade::refused_msg(sale.nonce, sale.deal, sale.item, sale.units, sale.count, sale.each)));
             }
         }
     }
@@ -1200,6 +1203,101 @@ mod tests {
     }
 
     use super::*;
+
+    const GUN: u32 = 0x0001_4EA9;
+    const GUN_MOD: u32 = 0x0001_4EAA;
+
+    /// A world that knows one weapon, with a first mod slot, and the two players' inventories
+    /// are made by the tests.
+    fn gun_sim() -> SimState {
+        use fnv_sim::forms::{ActorBase, BaseData, BaseForm, Item, ItemKind, WeaponTraits};
+        let item = |kind, traits| {
+            BaseData::Item(Item { kind, value: Some(100), money: None, weight: Some(3.0), slots: None, projectile: None, health: None, non_playable: false, cant_drop: false, armor_class: Default::default(), power_armor: false, armor_dr: None, armor_dt: None, weapon_damage: None, weight_mods: [0.0; 3], drawable: false, not_for_npcs: false, thrown: false, quest_item: false, icon: None, placed_count: None, teaches: None, cant_be_taken: false, modulates_voice: false, weapon_traits: traits })
+        };
+        let mut forms = fnv_sim::forms::FormStore::default();
+        let traits = WeaponTraits { mods: [Some(FormId(GUN_MOD)), None, None], ..Default::default() };
+        for (id, sig, data) in [(GUN, *b"WEAP", item(ItemKind::Weapon, Some(traits))), (GUN_MOD, *b"IMOD", item(ItemKind::Misc, None)), (7, *b"NPC_", BaseData::Actor(ActorBase { entries: Vec::new(), attributes: None }))] {
+            let id = FormId(id);
+            forms.bases.insert(id, BaseForm { id, sig, edid: None, name: None, script: None, prompt: None, voice_filter: false, data });
+            forms.sigs.insert(id, sig);
+        }
+        let forms = Box::leak(Box::new(forms));
+        let refs = Box::leak(Box::new(fnv_sim::RefTable::default()));
+        SimState { forms, refs, world: fnv_sim::World::new(forms, refs, fnv_sim::SimConfig::default()) }
+    }
+
+    fn gun_groups(sim: &SimState) -> Vec<(fnv_sim::inventory::Extra, i32)> {
+        sim.world.peek(FormId::PLAYER_REF).and_then(|s| s.inventory.as_ref()).map_or_else(Vec::new, |i| i.groups().filter(|g| g.0 == FormId(GUN)).map(|g| (g.1, g.2)).collect())
+    }
+
+    /// A paid trade end to end on the two inventories: the seller's units out with their
+    /// whole data, over the wire, into the buyer's inventory.
+    fn sell(seller: &mut SimState, buyer: &mut SimState, units: Units, count: u16) -> Vec<(Data, u16)> {
+        let taken = take_units(seller, FormId(GUN), units, count).expect("the seller has them");
+        let groups: Vec<(Data, u16)> = taken.iter().map(|(e, n)| (Data::of(e), u16::try_from(*n).unwrap())).collect();
+        let Msg::TradeSold { groups, units, count, .. } = Msg::decode(&Trade::sold_msg(1, 1, GUN, units, count, 10, groups).encode()).unwrap() else { panic!() };
+        let slots = mod_slots(buyer.forms, FormId(GUN));
+        for (data, n) in trade::groups_for(units, count, groups.clone()) {
+            buyer.world.add_item_extra(FormId::PLAYER_REF, FormId(GUN), i32::from(n), data.extra(slots)).unwrap();
+        }
+        groups
+    }
+
+    #[test]
+    fn a_paid_trade_hands_over_condition_mods_owner_and_an_empty_magazine() {
+        use fnv_sim::inventory::Extra;
+        let row = Units { at: Some(0.4), mods: 1 };
+        let plain = Extra { condition: Some(0.4), mods: 1, ..Default::default() };
+        let empty = Extra { magazine: Some(0), ..plain };
+        let owned = Extra { owner: Some(FormId(0x13BA3)), ..plain };
+        let sound = Extra::default();
+        for unit in [plain, empty, owned, Extra { magazine: Some(6), owner: Some(FormId(0x13BA3)), ..plain }] {
+            // The seller sells; the buyer's inventory has the unit exactly as it was.
+            let (mut seller, mut buyer) = (gun_sim(), gun_sim());
+            seller.world.add_item_extra(FormId::PLAYER_REF, FormId(GUN), 1, unit).unwrap();
+            seller.world.add_item_extra(FormId::PLAYER_REF, FormId(GUN), 3, sound).unwrap();
+            assert_eq!(my_stock(&seller).iter().filter(|l| l.0 == GUN).count(), 2, "the damaged and the sound are two rows");
+            sell(&mut seller, &mut buyer, row, 1);
+            assert_eq!(gun_groups(&buyer), vec![(unit, 1)], "{unit:?}");
+            assert_eq!(gun_groups(&seller), vec![(sound, 3)], "the sound ones are untouched");
+        }
+        // Selling the other way is the same: the buyer sells it back.
+        let (mut a, mut b) = (gun_sim(), gun_sim());
+        a.world.add_item_extra(FormId::PLAYER_REF, FormId(GUN), 1, empty).unwrap();
+        sell(&mut a, &mut b, row, 1);
+        sell(&mut b, &mut a, row, 1);
+        assert_eq!(gun_groups(&a), vec![(empty, 1)], "back as it was, an empty magazine still empty");
+    }
+
+    #[test]
+    fn a_partial_stack_sale_moves_exactly_the_count_and_keeps_each_units_data() {
+        use fnv_sim::inventory::Extra;
+        let row = Units { at: Some(0.4), mods: 0 };
+        let (one, two) = (Extra { condition: Some(0.4), magazine: Some(0), ..Default::default() }, Extra { condition: Some(0.4), owner: Some(FormId(0x13BA3)), ..Default::default() });
+        let sound = Extra::default();
+        let (mut seller, mut buyer) = (gun_sim(), gun_sim());
+        seller.world.add_item_extra(FormId::PLAYER_REF, FormId(GUN), 1, one).unwrap();
+        seller.world.add_item_extra(FormId::PLAYER_REF, FormId(GUN), 2, two).unwrap();
+        seller.world.add_item_extra(FormId::PLAYER_REF, FormId(GUN), 4, sound).unwrap();
+        buyer.world.add_item_extra(FormId::PLAYER_REF, FormId(GUN), 1, sound).unwrap();
+        let groups = sell(&mut seller, &mut buyer, row, 2);
+        assert_eq!(groups.iter().map(|g| g.1).sum::<u16>(), 2, "exactly the 2 bought");
+        let got: i32 = gun_groups(&buyer).iter().filter(|g| g.0 != sound).map(|g| g.1).sum();
+        assert_eq!(got, 2, "the buyer gained 2 damaged units");
+        assert!(gun_groups(&buyer).contains(&(sound, 1)), "its own sound unit is unchanged");
+        let left: i32 = gun_groups(&seller).iter().filter(|g| g.0 != sound).map(|g| g.1).sum();
+        assert_eq!(left, 1, "of 3 damaged, 1 left");
+        assert!(gun_groups(&seller).contains(&(sound, 4)), "the sound stack is untouched");
+        // What the buyer has plus what the seller kept is what the seller had, unit by unit.
+        let mut all: Vec<(Extra, i32)> = gun_groups(&buyer).into_iter().filter(|g| g.0 != sound).collect();
+        all.extend(gun_groups(&seller).into_iter().filter(|g| g.0 != sound));
+        let n = |e: Extra| all.iter().filter(|g| g.0 == e).map(|g| g.1).sum::<i32>();
+        assert_eq!((n(one), n(two)), (1, 2), "no unit's data smeared onto another");
+        // More than the seller has: nothing moves.
+        let before = gun_groups(&seller);
+        assert!(take_units(&mut seller, FormId(GUN), row, 9).is_none());
+        assert_eq!(gun_groups(&seller), before);
+    }
 
     #[test]
     fn the_footer_names_the_device_in_use() {

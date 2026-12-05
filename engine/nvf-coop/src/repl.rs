@@ -502,6 +502,10 @@ pub enum Loose {
     /// Host to guest: someone took `reference` first: the guest gives back the `count` of
     /// `base` (the units with `data`) its own game put in its inventory.
     Refused { reference: u32, base: u32, count: i32, data: ItemData },
+    /// Host to guest: the guest's `Took` of `reference` was first and in reach: the pickup
+    /// is the guest's, and only now does the item go into its inventory (the guest holds
+    /// the units its game picked up until this or a [`Loose::Refused`] comes).
+    Granted { reference: u32 },
 }
 
 pub fn pack_loose(l: &Loose) -> Vec<u8> {
@@ -536,6 +540,10 @@ pub fn pack_loose(l: &Loose) -> Vec<u8> {
             u(count as u32);
             data.write(&mut b);
         }
+        Loose::Granted { reference } => {
+            u(4);
+            u(reference);
+        }
     }
     b
 }
@@ -557,6 +565,7 @@ pub fn unpack_loose(item: &[u8]) -> Option<Loose> {
         1 => Loose::Made { local: r.u32()?, host: r.u32()? },
         2 => Loose::Took { reference: r.u32()? },
         3 => Loose::Refused { reference: r.u32()?, base: r.u32()?, count: r.i32()?, data: ItemData::read(&mut r)? },
+        4 => Loose::Granted { reference: r.u32()? },
         _ => return None,
     };
     r.0.is_empty().then_some(l)
@@ -1118,6 +1127,23 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_magazine_is_not_no_magazine() {
+        let none = ItemData { condition: Some(0.5), ..Default::default() };
+        let empty = ItemData { magazine: Some(0), ..none };
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        none.write(&mut a);
+        empty.write(&mut b);
+        assert_ne!(a, b);
+        assert_eq!(b.len(), a.len() + 2);
+        assert_eq!(ItemData::read(&mut Reader(&a)), Some(none));
+        assert_eq!(ItemData::read(&mut Reader(&b)), Some(empty));
+        assert!(!empty.is_plain() && empty.in_bounds());
+        assert!(!ItemData { magazine: Some(0), ..Default::default() }.is_plain(), "a plain item has no data; an empty magazine is data");
+        let (x, y) = (Value::Item { base: 1, count: 1, cell: 0, pos: [0.0; 3], rot: [0.0; 3], data: none }, Value::Item { base: 1, count: 1, cell: 0, pos: [0.0; 3], rot: [0.0; 3], data: empty });
+        assert_ne!(x.hash(), y.hash(), "a copy with a refilled magazine is not the host's");
+    }
+
+    #[test]
     fn every_loose_message_round_trips() {
         let all = [
             Loose::Dropped { local: 0xFF80_0001, base: 0x15169, count: 3, cell: 0x33, pos: [1.5, -2.0, 300.0], rot: [0.0, 0.1, 3.0], data: ItemData::default() },
@@ -1127,6 +1153,9 @@ mod tests {
             Loose::Refused { reference: 0xFF00_0042, base: 0x15169, count: 3, data: ItemData::default() },
             Loose::Dropped { local: 3, base: 0x15169, count: 1, cell: 0x33, pos: [1.0; 3], rot: [0.0; 3], data: DAMAGED },
             Loose::Refused { reference: 0xFF00_0042, base: 0x15169, count: 1, data: DAMAGED },
+            Loose::Granted { reference: 0xFF00_0042 },
+            // An empty magazine is a magazine of 0, not no magazine.
+            Loose::Dropped { local: 4, base: 0x15169, count: 1, cell: 0, pos: [1.0; 3], rot: [0.0; 3], data: ItemData { magazine: Some(0), ..DAMAGED } },
         ];
         for l in all {
             let b = pack_loose(&l);

@@ -26,7 +26,7 @@
 //!   the host knows its forms, fitting that item ([`crate::guard::FormCheck::item_data`]).
 //!   The cell is the game side's.
 //! - **Take** (`Loose::Took`): nothing here; the game side checks the reference.
-//! - **Made, Refused** (`Loose`), and any change ([`crate::repl::kind::CHANGES`]): the
+//! - **Made, Refused, Granted** (`Loose`), and any change ([`crate::repl::kind::CHANGES`]): the
 //!   host's only; dropped from a guest.
 //! - **Blast** ([`check_blast`]): `explosion` not 0, the position finite and within
 //!   [`BLAST_REACH`] of the guest's feet by its last accepted state, and, when the host
@@ -189,7 +189,7 @@ pub fn check_loose(ctx: &Ctx, l: &Loose) -> Verdict {
         }
         // The game side checks the reference.
         Loose::Took { .. } => Verdict::Accept,
-        Loose::Made { .. } | Loose::Refused { .. } => Verdict::Drop(Reason::HostOnly),
+        Loose::Made { .. } | Loose::Refused { .. } | Loose::Granted { .. } => Verdict::Drop(Reason::HostOnly),
     }
 }
 
@@ -490,6 +490,7 @@ mod tests {
         assert_eq!(check_loose(&c, &Loose::Took { reference: 0xFF00_0042 }), Verdict::Accept);
         assert_eq!(check_loose(&c, &Loose::Made { local: 1, host: 2 }), Verdict::Drop(Reason::HostOnly));
         assert_eq!(check_loose(&c, &Loose::Refused { reference: 1, base: 2, count: 3, data: ItemData::default() }), Verdict::Drop(Reason::HostOnly));
+        assert_eq!(check_loose(&c, &Loose::Granted { reference: 1 }), Verdict::Drop(Reason::HostOnly), "a guest cannot grant itself a pickup");
     }
 
     #[test]

@@ -87,9 +87,12 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// 174: a player's dropped item carries what its inventory entry does (`repl::ItemData`:
 /// condition, mods, saved magazine, owner) in `Loose::Dropped`, `Loose::Refused` and
 /// `Value::Item`, and the trade's messages name the units they mean (condition, mods).
+/// 179: a guest's pickup of a player's dropped item is held until the host confirms it
+/// (`Loose::Granted`), and a trade's buy, sale and refusal name their deal (a number the
+/// buyer makes once per buy), so a resent message settles nothing twice.
 /// A game joins only a host of exactly its own version, so a build with the item and one
 /// without it never meet.
-pub const VERSION: u8 = 174;
+pub const VERSION: u8 = 179;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
 /// A peer that sends nothing for this long is lost (shown frozen, still in its slot).

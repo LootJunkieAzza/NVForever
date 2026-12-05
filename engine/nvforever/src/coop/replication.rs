@@ -28,9 +28,13 @@
 //!   for everyone. A guest's drop goes to the host once it comes to rest
 //!   ([`Loose::Dropped`]); the host makes it and tells the guest its number
 //!   ([`Loose::Made`]), and the guest's own copy takes that number. A guest's pickup is
-//!   its own game's at once and a request to the host ([`Loose::Took`]); the host's world
-//!   decides who was first, and a guest that was not gives the item back
-//!   ([`Loose::Refused`]), so nothing is doubled. The host's save keeps them.
+//!   a request to the host ([`Loose::Took`]); the host's world decides who was first
+//!   ([`decide_take`]) and answers every request: [`Loose::Granted`] to the one that was,
+//!   [`Loose::Refused`] to any other. The guest's own game puts the item in its inventory
+//!   at once, so it is taken out again ([`hold_pickup`]) and held until the host answers:
+//!   only a grant puts it back in ([`settle_pickup`]), a refusal drops it, so two players
+//!   grabbing one item leave it with exactly one and nothing is doubled. The host's save
+//!   keeps them.
 //! - **The host checks the guests [design].** A guest's carry, drop and pickup and its
 //!   digest's resends are checked against the host's world first (`super::checks`): a
 //!   carry of a loaded loose object in the guest's space, a step at a time; a drop in
@@ -228,6 +232,9 @@ pub(super) struct Repl {
     /// and those the host's world took away (its own pickup or another player's).
     shared: HashMap<u32, (u32, i32)>,
     host_took: BTreeSet<u32>,
+    /// A guest's pickups the host has not answered: what this game's pickup put in the
+    /// inventory, taken out until the host says whose it is (`Loose::Granted`/`Refused`).
+    held: HashMap<u32, Held>,
     /// Players' drops made, taken and refused (both sides).
     loose: u64,
     /// The object this guest's physics moves (held, or falling after it let go), the
@@ -1339,16 +1346,14 @@ fn host_loose(link: &Link, r: &mut Repl, (host_checks, guest, phys): (&mut check
                 super::refused_by(host_checks, id, why, now);
                 return;
             }
-            match sim.world.place(FormId(base), (cell != 0).then_some(FormId(cell)), pos, rot, count) {
+            // A drop with no cell of its own (the guest stood where its game has no grid cell)
+            // is in the grid cell under it in the guest's worldspace: a created item with no
+            // cell is not drawn, has no collision and cannot be targeted.
+            let cell_of = (cell != 0).then_some(FormId(cell)).or_else(|| sim.world.placed.world_grid.get(&FormId(space)).and_then(|g| g.get(&fnv_world::cell_of(pos[0], pos[1]))).copied());
+            match host_make_drop(sim, base, cell_of, pos, rot, count, &data) {
                 Ok(made) => {
-                    // The item as the guest dropped it: its condition and mods (the rules
-                    // checked them; held to bounds again here).
-                    if let Ok(s) = sim.world.get(made) {
-                        s.player_drop = true;
-                        s.extra = extra_of(&data);
-                    }
                     r.loose += 1;
-                    info!("replication: player {} dropped {} x{count}{}: made here as {made}, every player sees it", id + 1, sim.name(FormId(base)).unwrap_or("?"), if data.is_plain() { String::new() } else { format!(" ({data:?})") });
+                    info!("replication: player {} dropped {} x{count}{} at {pos:?} in cell {:#010X}: made here as {made}, every player sees it", id + 1, sim.name(FormId(base)).unwrap_or("?"), if data.is_plain() { String::new() } else { format!(" ({data:?})") }, cell_of.map_or(0, |c| c.0));
                     // A full stream refuses it; the stream starts again and resends the whole state.
                     let _ = link.send_reliable(Some(id), repl::pack_loose(&Loose::Made { local, host: made.0 }));
                     // A guest's drops lying here are bounded: its oldest goes.
@@ -1361,35 +1366,122 @@ fn host_loose(link: &Link, r: &mut Repl, (host_checks, guest, phys): (&mut check
             }
         }
         Loose::Took { reference } => {
-            let rf = FormId(reference);
-            let lying = sim.world.peek(rf).filter(|s| s.player_drop).map(|s| (s.base.0, s.count, !s.deleted() && s.enabled(), data_of(&s.extra)));
             r.loose += 1;
             // Lying, but not where this guest can take it: given back as a late one is.
-            let verdict = match guest {
+            let reach = match guest {
                 Some(g) => checks::took(&checks::SimWorld { sim, combat: None, phys }, g, reference),
                 None => Err(checks::why::TAKE_TARGET),
             };
-            match lying {
-                Some((base, count, true, data)) if verdict.is_err() => {
-                    super::refused_by(host_checks, id, verdict.err().unwrap_or(checks::why::TAKE_TARGET), now);
+            let name = sim.ref_name(None, reference).unwrap_or("?").to_string();
+            match decide_take(sim, host_checks, reference, reach) {
+                Take::Grant { count } => {
+                    info!("replication: player {} took {name} x{count} {reference:#010X}: gone for every player", id + 1);
+                    let _ = link.send_reliable(Some(id), repl::pack_loose(&Loose::Granted { reference }));
+                }
+                Take::Refuse { base, count, data, why } => {
+                    match why {
+                        Some(why) => super::refused_by(host_checks, id, why, now),
+                        None => info!("replication: player {} took {name} {reference:#010X}, but it was already taken: it does not get it", id + 1),
+                    }
                     // A full stream refuses it; the stream starts again and resends the whole state.
                     let _ = link.send_reliable(Some(id), repl::pack_loose(&Loose::Refused { reference, base, count, data }));
                 }
-                Some((_, count, true, _)) => {
-                    let _ = sim.world.set_deleted(rf, true);
-                    host_checks.taken(reference);
-                    info!("replication: player {} took {} x{count} {rf}: gone for every player", id + 1, sim.ref_name(None, reference).unwrap_or("?"));
+                Take::Unknown => {
+                    warn!("replication: player {} took {reference:#010X}, which is no player's dropped item here: refused", id + 1);
+                    let _ = link.send_reliable(Some(id), repl::pack_loose(&Loose::Refused { reference, base: 0, count: 0, data: ItemData::default() }));
                 }
-                Some((base, count, false, data)) => {
-                    info!("replication: player {} took {} {rf}, but it was already taken: it gives it back", id + 1, sim.ref_name(None, reference).unwrap_or("?"));
-                    // A full stream refuses it; the stream starts again and resends the whole state.
-                    let _ = link.send_reliable(Some(id), repl::pack_loose(&Loose::Refused { reference, base, count, data }));
-                }
-                None => warn!("replication: player {} took {rf}, which is no player's dropped item here", id + 1),
             }
         }
-        Loose::Made { .. } | Loose::Refused { .. } => {}
+        Loose::Made { .. } | Loose::Refused { .. } | Loose::Granted { .. } => {}
     }
+}
+
+/// The host makes what a guest dropped: `count` of `base` lying at `pos`, a player's drop,
+/// as the guest's inventory entry was (its condition, mods, magazine and owner, held to
+/// bounds again here even though the rules checked them).
+fn host_make_drop(sim: &mut nvf_play::sim::SimState, base: u32, cell: Option<FormId>, pos: [f32; 3], rot: [f32; 3], count: i32, data: &ItemData) -> Result<FormId, fnv_sim::SimError> {
+    let made = sim.world.place(FormId(base), cell, pos, rot, count)?;
+    if let Ok(s) = sim.world.get(made) {
+        s.player_drop = true;
+        s.extra = extra_of(data);
+    }
+    Ok(made)
+}
+
+/// What the host's world says of a guest's pickup.
+#[derive(Debug, Clone, PartialEq)]
+enum Take {
+    /// First and in reach: the item is the guest's and gone for every player.
+    Grant { count: i32 },
+    /// Not the guest's (taken first, out of reach): the units it asked for, with `why` the
+    /// reach check's reason (none: another player was first).
+    Refuse { base: u32, count: i32, data: ItemData, why: Option<&'static str> },
+    /// No player's dropped item is that reference here.
+    Unknown,
+}
+
+/// The host's world decides a guest's pickup of `reference`, once: the item is deleted by
+/// the first to take it, so a second player's pickup of the same item (the host's own
+/// included) finds it gone and is refused. `reach` is [`checks::took`]'s verdict.
+fn decide_take(sim: &mut nvf_play::sim::SimState, host_checks: &mut checks::HostChecks, reference: u32, reach: checks::Verdict) -> Take {
+    let rf = FormId(reference);
+    let Some((base, count, lying, data)) = sim.world.peek(rf).filter(|s| s.player_drop).map(|s| (s.base.0, s.count, !s.deleted() && s.enabled(), data_of(&s.extra))) else { return Take::Unknown };
+    match (lying, reach) {
+        (true, Ok(())) => {
+            let _ = sim.world.set_deleted(rf, true);
+            host_checks.taken(reference);
+            Take::Grant { count }
+        }
+        (true, Err(why)) => Take::Refuse { base, count, data, why: Some(why) },
+        (false, _) => Take::Refuse { base, count, data, why: None },
+    }
+}
+
+/// What a guest's pickup put in its inventory, taken out until the host answers.
+#[derive(Debug, Clone, PartialEq)]
+struct Held {
+    base: FormId,
+    extra: fnv_sim::inventory::Extra,
+    count: i32,
+    /// Real seconds it was taken out.
+    at: f32,
+}
+
+/// How long a pickup waits for the host's answer before its units go back [design: the
+/// host answers every request on the reliable stream, so this is a host that is gone].
+const HELD_SECONDS: f32 = 30.0;
+
+/// A guest's pickup of `count` of `base` as `extra` (the dropped item's own state, which
+/// the game's pickup put in the inventory as it was): exactly those units come out of the
+/// inventory again, not others of the same row (a unit at the same condition with another
+/// owner or magazine, or the worn one stays). What came out is returned; if the inventory
+/// no longer has them (used, dropped again) less or nothing is.
+fn hold_pickup(sim: &mut nvf_play::sim::SimState, base: FormId, extra: &fnv_sim::inventory::Extra, count: i32, now: f32) -> Option<Held> {
+    let want = fnv_sim::inventory::Extra { equipped: false, ..*extra };
+    let units = fnv_sim::inventory::Pick::row(Some(want.condition_or_whole()), want.mods);
+    let inv = sim.world.inventory_mut(FormId::PLAYER_REF).ok()?;
+    // Every unit of the row comes out, the exact ones are kept out (up to `count`), the
+    // rest go back as they were.
+    let mut need = count;
+    let mut got = 0;
+    for (e, n) in inv.take_at(base, i32::MAX, units) {
+        let mine = if e == want { n.min(need) } else { 0 };
+        need -= mine;
+        got += mine;
+        if n > mine {
+            inv.add_extra(base, n - mine, e);
+        }
+    }
+    (got > 0).then_some(Held { base, extra: want, count: got, at: now })
+}
+
+/// The host answered a held pickup: a grant puts the units in the inventory, anything else
+/// drops them (the other player has the item). Returns how many went in.
+fn settle_pickup(sim: &mut nvf_play::sim::SimState, held: Held, granted: bool) -> i32 {
+    if !granted {
+        return 0;
+    }
+    sim.world.add_item_extra(FormId::PLAYER_REF, held.base, held.count, held.extra).map_or(0, |_| held.count)
 }
 
 /// A guest: the host's answer about its drop or pickup.
@@ -1423,10 +1515,28 @@ fn guest_loose(link: &Link, r: &mut Repl, sim: &mut nvf_play::sim::SimState, l: 
                 }
             }
         }
+        Loose::Granted { reference } => {
+            r.loose += 1;
+            match r.held.remove(&reference) {
+                Some(held) => {
+                    let n = settle_pickup(sim, held, true);
+                    info!("replication: the host gave this player {reference:#010X}: {n} in the inventory now");
+                }
+                // A pickup this game did not hold (its own drop taken back before the host
+                // made it): its inventory has the item already.
+                None => info!("replication: the host confirmed {reference:#010X}"),
+            }
+        }
         Loose::Refused { reference, base, count, data } => {
             r.loose += 1;
-            let back = give_back(sim, FormId(base), count, &data);
-            info!("replication: another player took {} {reference:#010X} first: {back} of {count} given back", sim.name(FormId(base)).unwrap_or("?"));
+            if let Some(held) = r.held.remove(&reference) {
+                // Held out of the inventory: nothing to give back, and nothing doubled.
+                let _ = settle_pickup(sim, held, false);
+                info!("replication: another player took {reference:#010X} first: this player does not get it");
+            } else {
+                let back = give_back(sim, FormId(base), count, &data);
+                info!("replication: another player took {} {reference:#010X} first: {back} of {count} given back", sim.name(FormId(base)).unwrap_or("?"));
+            }
         }
         Loose::Dropped { .. } | Loose::Took { .. } => {}
     }
@@ -1443,7 +1553,7 @@ fn give_back(sim: &mut nvf_play::sim::SimState, base: FormId, count: i32, data: 
 
 /// A guest: its own drops that came to rest go to the host, and its pickups of the
 /// players' dropped items are asked of it (module notes).
-fn guest_drops(link: &Link, r: &mut Repl, sim: &nvf_play::sim::SimState, phys: Option<&nvf_play::phys::PhysState>, now: f32) {
+fn guest_drops(link: &Link, r: &mut Repl, sim: &mut nvf_play::sim::SimState, phys: Option<&nvf_play::phys::PhysState>, now: f32) {
     type Mine = (FormId, u32, i32, u32, [f32; 3], [f32; 3], ItemData);
     let mine: Vec<Mine> = sim
         .world
@@ -1469,6 +1579,14 @@ fn guest_drops(link: &Link, r: &mut Repl, sim: &nvf_play::sim::SimState, phys: O
         r.loose += 1;
         info!("replication: this player dropped {} x{count} {k}, at rest at {pos:?}: it goes to the host", sim.name(FormId(base)).unwrap_or("?"));
     }
+    // A host that never answered (it is gone): the units go back.
+    let stale: Vec<u32> = r.held.iter().filter(|(_, h)| now - h.at > HELD_SECONDS).map(|(k, _)| *k).collect();
+    for k in stale {
+        if let Some(held) = r.held.remove(&k) {
+            warn!("replication: the host did not answer this player's pickup of {k:#010X} in {HELD_SECONDS} s: the item goes back in the inventory");
+            let _ = settle_pickup(sim, held, true);
+        }
+    }
     let gone: Vec<u32> = r.shared.keys().copied().filter(|&k| sim.world.peek(FormId(k)).is_none_or(|s| s.deleted() || !s.enabled())).collect();
     for k in gone {
         r.shared.remove(&k);
@@ -1476,6 +1594,11 @@ fn guest_drops(link: &Link, r: &mut Repl, sim: &nvf_play::sim::SimState, phys: O
             continue;
         }
         r.loose += 1;
+        // The game's pickup put it in the inventory: out again until the host says it is
+        // this player's (module notes).
+        if let Some(held) = sim.world.peek(FormId(k)).map(|s| (s.base, s.extra, s.count)).and_then(|(b, e, n)| hold_pickup(sim, b, &e, n, now)) {
+            r.held.insert(k, held);
+        }
         info!("replication: this player took the dropped {} {k:#010X}: asked of the host", sim.ref_name(None, k).unwrap_or("?"));
         // A full stream refuses it; the stream starts again and resends the whole state.
         let _ = link.send_reliable(None, repl::pack_loose(&Loose::Took { reference: k }));
@@ -1984,6 +2107,308 @@ mod tests {
         host.world.get(made).unwrap().extra = extra_of(&data_of(&worn_gun()));
         let worn = world_values(&host.world, made).unwrap();
         assert_ne!(repl::digest_of(&whole), repl::digest_of(&worn));
+    }
+
+    // ---- Items between players: the paths a drop and a pickup take, end to end ----
+
+    type Extra = fnv_sim::inventory::Extra;
+
+    /// A world whose player carries `stacks` of the gun.
+    fn carrying(stacks: &[(Extra, i32)]) -> nvf_play::sim::SimState {
+        let mut w = gun_world();
+        for (e, n) in stacks {
+            w.world.add_item_extra(FormId::PLAYER_REF, FormId(GUN), *n, *e).unwrap();
+        }
+        w
+    }
+
+    /// What the player carries of the gun: (extra, count), the groups in order.
+    fn gun_groups(w: &nvf_play::sim::SimState) -> Vec<(Extra, i32)> {
+        w.world.peek(FormId::PLAYER_REF).and_then(|s| s.inventory.as_ref()).map_or_else(Vec::new, |i| i.groups().filter(|g| g.0 == FormId(GUN)).map(|g| (g.1, g.2)).collect())
+    }
+
+    /// The player drops `n` of the gun's row `row` by hand (the inventory menu's drop, as
+    /// in single player); the dropped reference.
+    fn drop_by_hand(w: &mut nvf_play::sim::SimState, n: i32, row: &Extra) -> FormId {
+        let at = fnv_sim::inventory::Pick::row(Some(row.condition_or_whole()), row.mods);
+        let made = w.world.player_drop_item_at(FormId(GUN), n, at).expect("dropped");
+        assert_eq!(made.len(), 1, "one entry of the stack");
+        made[0]
+    }
+
+    /// A guest's drop reaches the host: over the wire as `Loose::Dropped`, made by the host
+    /// as `host_loose` does ([`host_make_drop`]).
+    fn guest_drop_to_host(guest: &nvf_play::sim::SimState, host: &mut nvf_play::sim::SimState, dropped: FormId) -> FormId {
+        let s = guest.world.peek(dropped).unwrap().clone();
+        assert!(s.player_drop);
+        let sent = Loose::Dropped { local: dropped.0, base: s.base.0, count: s.count, cell: s.cell.map_or(0, |c| c.0), pos: s.pos, rot: s.rot, data: data_of(&s.extra) };
+        let Some(Loose::Dropped { base, cell, pos, rot, count, data, .. }) = repl::unpack_loose(&repl::pack_loose(&sent)) else { panic!("parses") };
+        host_make_drop(host, base, (cell != 0).then_some(FormId(cell)), pos, rot, count, &data).unwrap()
+    }
+
+    /// What the host tells another player about the player's drop `made` (the host's
+    /// change), as that player's game makes its copy.
+    fn host_shows_to(host: &nvf_play::sim::SimState, made: FormId, other: &mut nvf_play::sim::SimState) {
+        use bevy::ecs::world::CommandQueue;
+        let values = world_values(&host.world, made).unwrap();
+        let item = values.into_iter().find(|v| matches!(v, Value::Item { .. })).expect("a player's drop is shared");
+        let wire = repl::pack_changes(&[Change { reference: made.0, value: item }], 1100).remove(0);
+        let heard = repl::unpack_changes(&wire).unwrap();
+        let (mut slow, bevy_world, mut queue) = (HashMap::new(), bevy::ecs::world::World::new(), CommandQueue::default());
+        let mut commands = Commands::new(&mut queue, &bevy_world);
+        assert!(super::apply(other, &mut slow, &heard[0], None, &mut commands));
+    }
+
+    /// The player picks `made` up, as in single player.
+    fn pick_up(w: &mut nvf_play::sim::SimState, made: FormId) {
+        w.world.activate(FormId::PLAYER_REF, made).expect("picked up");
+    }
+
+    fn damaged(c: f32) -> Extra {
+        Extra { condition: Some(c), ..Default::default() }
+    }
+
+    /// What single player does with the same drop: the unit dropped and picked up again in
+    /// one game. The oracle for what co-op must hand over.
+    fn single_player_unit(e: Extra) -> Extra {
+        let mut w = carrying(&[(e, 1)]);
+        let d = drop_by_hand(&mut w, 1, &e);
+        pick_up(&mut w, d);
+        let g = gun_groups(&w);
+        assert_eq!(g.len(), 1);
+        g[0].0
+    }
+
+    /// The drop goes by each route (host to guest, guest to host, guest to guest through
+    /// the host); the unit that ends up picked up is single player's own.
+    fn each_route_hands_over_the_unit(e: Extra) {
+        let sp = single_player_unit(e);
+        // Host drops; a guest picks it up.
+        let (mut host, mut guest) = (carrying(&[(e, 1)]), carrying(&[]));
+        let d = drop_by_hand(&mut host, 1, &e);
+        host_shows_to(&host, d, &mut guest);
+        pick_up(&mut guest, d);
+        assert_eq!(gun_groups(&guest), vec![(sp, 1)], "host to guest: {e:?}");
+        // A guest drops; the host picks it up.
+        let (mut host, mut guest) = (carrying(&[]), carrying(&[(e, 1)]));
+        let d = drop_by_hand(&mut guest, 1, &e);
+        let made = guest_drop_to_host(&guest, &mut host, d);
+        pick_up(&mut host, made);
+        assert_eq!(gun_groups(&host), vec![(sp, 1)], "guest to host: {e:?}");
+        // A guest drops; another guest picks it up, from the host's copy.
+        let (mut host, mut a, mut b) = (carrying(&[]), carrying(&[(e, 1)]), carrying(&[]));
+        let d = drop_by_hand(&mut a, 1, &e);
+        let made = guest_drop_to_host(&a, &mut host, d);
+        host_shows_to(&host, made, &mut b);
+        pick_up(&mut b, made);
+        assert_eq!(gun_groups(&b), vec![(sp, 1)], "guest to guest: {e:?}");
+        assert!(gun_groups(&a).is_empty(), "the dropper no longer has it");
+    }
+
+    #[test]
+    fn condition_survives_a_drop_and_pickup_between_any_two_players() {
+        each_route_hands_over_the_unit(damaged(0.41));
+        each_route_hands_over_the_unit(damaged(0.0));
+    }
+
+    #[test]
+    fn ownership_survives_and_an_owned_item_is_taken_as_in_single_player() {
+        // Owned by someone else (a stolen or shop item), and owned and damaged.
+        let owned = Extra { owner: Some(FormId(0x13BA3)), ..Default::default() };
+        each_route_hands_over_the_unit(owned);
+        each_route_hands_over_the_unit(Extra { condition: Some(0.5), ..owned });
+        assert_eq!(single_player_unit(owned).owner, Some(FormId(0x13BA3)), "single player keeps the owner on the unit");
+    }
+
+    #[test]
+    fn weapon_mods_survive_a_drop_and_pickup() {
+        each_route_hands_over_the_unit(Extra { mods: 1, ..Default::default() });
+        each_route_hands_over_the_unit(Extra { mods: 1, condition: Some(0.37), ..Default::default() });
+    }
+
+    #[test]
+    fn a_magazine_survives_and_an_empty_one_stays_empty() {
+        let loaded = Extra { magazine: Some(7), ..Default::default() };
+        let empty = Extra { magazine: Some(0), ..Default::default() };
+        each_route_hands_over_the_unit(loaded);
+        each_route_hands_over_the_unit(empty);
+        for e in [empty, Extra { magazine: Some(0), condition: Some(0.3), mods: 1, ..Default::default() }] {
+            let d = data_of(&e);
+            assert_eq!(d.magazine, Some(0), "0 is a magazine, not no data");
+            assert_eq!(extra_of(&d).magazine, Some(0));
+            // On the wire it is a byte pair more than no magazine, and it is not read as none.
+            let mut with = Vec::new();
+            d.write(&mut with);
+            let mut without = Vec::new();
+            ItemData { magazine: None, ..d }.write(&mut without);
+            assert_eq!(with.len(), without.len() + 2);
+            assert_eq!(ItemData::read(&mut repl::Reader(&with)), Some(d));
+            assert_eq!(ItemData::read(&mut repl::Reader(&without)).map(|x| x.magazine), Some(None));
+        }
+        assert_ne!(data_of(&empty), data_of(&Extra::default()), "an empty magazine is not a plain item");
+        // A drop at the host keeps it: as the host's copy, and again to another player.
+        let (mut host, mut a, mut b) = (carrying(&[]), carrying(&[(empty, 1)]), carrying(&[]));
+        let d = drop_by_hand(&mut a, 1, &empty);
+        let made = guest_drop_to_host(&a, &mut host, d);
+        assert_eq!(host.world.peek(made).map(|s| s.extra.magazine), Some(Some(0)));
+        host_shows_to(&host, made, &mut b);
+        assert_eq!(b.world.peek(made).map(|s| s.extra.magazine), Some(Some(0)));
+        // And a guest's pickup held out of the inventory and given back keeps it.
+        pick_up(&mut b, made);
+        let held = hold_pickup(&mut b, FormId(GUN), &empty, 1, 0.0).expect("held");
+        assert!(gun_groups(&b).is_empty());
+        assert_eq!(settle_pickup(&mut b, held, true), 1);
+        assert_eq!(gun_groups(&b), vec![(empty, 1)]);
+    }
+
+    #[test]
+    fn a_partial_stack_moves_exactly_its_count_and_units_are_not_smeared() {
+        // 5 sound, 3 at 40 %, 2 at 40 % with a mod: the player drops 2 of the 40 % ones.
+        let (sound, worn, modded) = (Extra::default(), damaged(0.4), Extra { mods: 1, ..damaged(0.4) });
+        let (mut host, mut a, mut b) = (carrying(&[]), carrying(&[(sound, 5), (worn, 3), (modded, 2)]), carrying(&[(sound, 1)]));
+        let d = drop_by_hand(&mut a, 2, &worn);
+        assert_eq!(a.world.peek(d).map(|s| s.count), Some(2));
+        let made = guest_drop_to_host(&a, &mut host, d);
+        assert_eq!(host.world.peek(made).map(|s| (s.count, s.extra)), Some((2, worn)), "two, at their condition");
+        host_shows_to(&host, made, &mut b);
+        pick_up(&mut b, made);
+        // The other player: its sound one apart from the two it picked up.
+        assert_eq!(gun_groups(&b), vec![(sound, 1), (worn, 2)], "exactly 2 at 40 %, the sound unit unchanged");
+        // The dropper: 1 of its 40 % left, the others untouched.
+        assert_eq!(gun_groups(&a), vec![(sound, 5), (worn, 1), (modded, 2)]);
+        // A stack dropped in two parts is two drops of the right sizes.
+        let d2 = drop_by_hand(&mut a, 1, &worn);
+        assert_eq!(a.world.peek(d2).map(|s| s.count), Some(1));
+        assert_eq!(gun_groups(&a), vec![(sound, 5), (modded, 2)]);
+    }
+
+    /// A guest's pickup of the player's drop `made`, seen from the guest: its game puts the
+    /// unit in the inventory, and it is held out until the host answers.
+    fn guest_grabs(guest: &mut nvf_play::sim::SimState, made: FormId) -> Held {
+        let (base, extra, count) = guest.world.peek(made).map(|s| (s.base, s.extra, s.count)).unwrap();
+        pick_up(guest, made);
+        assert_eq!(guest.world.peek(FormId::PLAYER_REF).and_then(|s| s.inventory.as_ref()).map_or(0, |i| i.count(base)), count, "the game's pickup put it in");
+        let held = hold_pickup(guest, base, &extra, count, 0.0).expect("held");
+        assert!(gun_groups(guest).is_empty(), "out of the inventory until the host says so");
+        held
+    }
+
+    fn answer(host: &mut nvf_play::sim::SimState, hc: &mut checks::HostChecks, reference: FormId, reach: checks::Verdict) -> Take {
+        decide_take(host, hc, reference.0, reach)
+    }
+
+    #[test]
+    fn a_guests_pickup_goes_in_only_when_the_host_confirms() {
+        let e = Extra { condition: Some(0.41), mods: 1, magazine: Some(0), owner: Some(FormId(0x13BA3)), ..Default::default() };
+        let (mut host, mut a, mut guest) = (carrying(&[]), carrying(&[(e, 1)]), carrying(&[]));
+        let mut hc = checks::HostChecks::default();
+        let d = drop_by_hand(&mut a, 1, &e);
+        let made = guest_drop_to_host(&a, &mut host, d);
+        host_shows_to(&host, made, &mut guest);
+        let held = guest_grabs(&mut guest, made);
+        assert_eq!(held.count, 1);
+        // The host answers the request: granted, once, and the item is gone from its world.
+        assert_eq!(answer(&mut host, &mut hc, made, Ok(())), Take::Grant { count: 1 });
+        assert!(host.world.peek(made).is_some_and(|s| s.deleted()));
+        assert_eq!(settle_pickup(&mut guest, held, true), 1);
+        assert_eq!(gun_groups(&guest), vec![(e, 1)], "now it is in the inventory, as it was dropped");
+    }
+
+    #[test]
+    fn a_refused_pickup_gives_the_guest_nothing_and_nothing_doubles() {
+        let e = damaged(0.41);
+        let (mut host, mut a, mut guest) = (carrying(&[]), carrying(&[(e, 1)]), carrying(&[(damaged(0.41), 1)]));
+        let mut hc = checks::HostChecks::default();
+        let d = drop_by_hand(&mut a, 1, &e);
+        let made = guest_drop_to_host(&a, &mut host, d);
+        host_shows_to(&host, made, &mut guest);
+        // The guest already carries a unit of the same row: only the picked-up one is held.
+        let held = {
+            let (base, extra, count) = guest.world.peek(made).map(|s| (s.base, s.extra, s.count)).unwrap();
+            pick_up(&mut guest, made);
+            assert_eq!(gun_groups(&guest), vec![(e, 2)]);
+            hold_pickup(&mut guest, base, &extra, count, 0.0).unwrap()
+        };
+        assert_eq!(gun_groups(&guest), vec![(e, 1)], "its own unit stays");
+        // Out of reach, or taken first: refused; the guest's held unit is dropped.
+        let far = answer(&mut host, &mut hc, made, Err(checks::why::TAKE_REACH));
+        assert!(matches!(far, Take::Refuse { why: Some(_), count: 1, .. }), "{far:?}");
+        assert!(host.world.peek(made).is_some_and(|s| !s.deleted()), "a refusal takes nothing from the world");
+        assert_eq!(settle_pickup(&mut guest, held, false), 0);
+        assert_eq!(gun_groups(&guest), vec![(e, 1)], "the guest has only what it had");
+        // No such drop: unknown, nothing granted.
+        assert_eq!(answer(&mut host, &mut hc, FormId(0xFF00_7777), Ok(())), Take::Unknown);
+    }
+
+    #[test]
+    fn two_players_grabbing_one_item_at_once_leave_it_with_exactly_one() {
+        let e = damaged(0.41);
+        let mut hc = checks::HostChecks::default();
+        for first_is_a in [true, false] {
+            let (mut host, mut dropper) = (carrying(&[]), carrying(&[(e, 1)]));
+            let d = drop_by_hand(&mut dropper, 1, &e);
+            let made = guest_drop_to_host(&dropper, &mut host, d);
+            let (mut a, mut b) = (carrying(&[]), carrying(&[]));
+            host_shows_to(&host, made, &mut a);
+            host_shows_to(&host, made, &mut b);
+            // Both games pick it up before either hears from the host.
+            let (held_a, held_b) = (guest_grabs(&mut a, made), guest_grabs(&mut b, made));
+            // The host decides in the order the requests came.
+            let order = if first_is_a { [0, 1] } else { [1, 0] };
+            let mut got = [0, 0];
+            let (mut held, mut held_for) = ([Some(held_a), Some(held_b)], [0, 0]);
+            for who in order {
+                let verdict = answer(&mut host, &mut hc, made, Ok(()));
+                held_for[who] = i32::from(matches!(verdict, Take::Grant { .. }));
+                let h = held[who].take().unwrap();
+                got[who] = settle_pickup(if who == 0 { &mut a } else { &mut b }, h, held_for[who] == 1);
+            }
+            assert_eq!(got.iter().sum::<i32>(), 1, "exactly one got it");
+            assert_eq!(got[usize::from(!first_is_a)], 0);
+            assert_eq!(gun_groups(&a).len() + gun_groups(&b).len(), 1);
+        }
+    }
+
+    #[test]
+    fn the_hosts_own_pickup_first_refuses_a_guest_and_a_resent_request_is_refused_not_granted_again() {
+        let e = damaged(0.41);
+        let (mut host, mut dropper, mut guest) = (carrying(&[]), carrying(&[(e, 1)]), carrying(&[]));
+        let mut hc = checks::HostChecks::default();
+        let d = drop_by_hand(&mut dropper, 1, &e);
+        let made = guest_drop_to_host(&dropper, &mut host, d);
+        host_shows_to(&host, made, &mut guest);
+        let held = guest_grabs(&mut guest, made);
+        // The host's player picked it up a moment before the guest's request arrived.
+        pick_up(&mut host, made);
+        let Take::Refuse { why: None, base, count, data } = answer(&mut host, &mut hc, made, Ok(())) else { panic!("refused as taken") };
+        assert_eq!((base, count, data), (GUN, 1, data_of(&e)));
+        assert_eq!(settle_pickup(&mut guest, held, false), 0);
+        assert_eq!((gun_groups(&host), gun_groups(&guest)), (vec![(e, 1)], vec![]), "one copy, the host's");
+        // The same request again (resent, replayed): still refused; the unit is not granted twice.
+        assert!(matches!(answer(&mut host, &mut hc, made, Ok(())), Take::Refuse { why: None, .. }));
+        // Granted once: a second request for the same item by the winner is refused too.
+        let (mut host, mut dropper) = (carrying(&[]), carrying(&[(e, 1)]));
+        let d = drop_by_hand(&mut dropper, 1, &e);
+        let made = guest_drop_to_host(&dropper, &mut host, d);
+        assert_eq!(answer(&mut host, &mut hc, made, Ok(())), Take::Grant { count: 1 });
+        assert!(matches!(answer(&mut host, &mut hc, made, Ok(())), Take::Refuse { why: None, .. }), "a replayed pickup grants nothing");
+    }
+
+    #[test]
+    fn what_is_held_is_the_picked_up_unit_and_no_other_of_the_row() {
+        // The guest carries a sound gun it wears, a sound owned one and a sound plain one;
+        // it picks up a sound owned one: exactly such a unit is held.
+        let owned = Extra { owner: Some(FormId(0x13BA3)), ..Default::default() };
+        let worn = Extra { equipped: true, ..Default::default() };
+        let mut g = carrying(&[(worn, 1), (Extra::default(), 1), (owned, 2)]);
+        let held = hold_pickup(&mut g, FormId(GUN), &owned, 1, 5.0).expect("held");
+        assert_eq!((held.extra, held.count, held.at), (owned, 1, 5.0));
+        let left = gun_groups(&g);
+        assert!(left.contains(&(worn, 1)) && left.contains(&(Extra::default(), 1)) && left.contains(&(owned, 1)), "{left:?}");
+        // More asked than the inventory has: what there is.
+        let mut g = carrying(&[(owned, 1)]);
+        assert_eq!(hold_pickup(&mut g, FormId(GUN), &owned, 3, 0.0).map(|h| h.count), Some(1));
+        assert_eq!(hold_pickup(&mut g, FormId(GUN), &owned, 3, 0.0), None, "nothing left to hold");
     }
 
     /// A host's object moving (#5002, the tumbleweeds) is followed, not corrected: a new
