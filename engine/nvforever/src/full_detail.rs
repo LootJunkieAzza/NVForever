@@ -57,8 +57,10 @@
 //!   build ([`TREE_WAIT_SECS`]), fade walks or retirements (all measured in the summary;
 //!   the design doc lists them). No model or landscape is prepared on the main thread for
 //!   the ring: a reference whose model (a destruction stage's too) is not prepared waits
-//!   for the worker threads. A door's travel (`Streamer::travels`), a change of worldspace
-//!   or going indoors drops the ring and its readings at once and never waits for it.
+//!   for the worker threads. A door's travel behind a loading screen (`Streamer::travels`),
+//!   a change of worldspace or going indoors drops the ring and its readings at once and
+//!   never waits for it; a seamless door's crossing (#5771) does not: the ring stays with the
+//!   exterior, current or staged behind the door (`crate::exterior_view`).
 //! - **Shadows**: ring meshes cast no sun shadow while the sun's cascades end inside the
 //!   ring's inner edge ([`ring_casts_shadows`]: the default 8,000 units against the
 //!   8,192 a ring cell is at least from the camera); with longer reach they cast.
@@ -71,7 +73,8 @@ use crate::emittance::EmittanceState;
 use crate::fade::{self, Fading};
 use crate::graphics::Graphics;
 use crate::terrain::TerrainMaterials;
-use crate::world::{self, classify_ref, AheadArea, DrawnAs, ReadAhead, RefKind, SpawnMode, StreamStats, Streamer, WorldData, WorldRoot};
+use crate::exterior_view::Exterior;
+use crate::world::{self, classify_ref, AheadArea, DrawnAs, ReadAhead, RefKind, SpawnMode, StreamStats, Streamer, WorldData};
 use bevy::camera::visibility::VisibilityRange;
 use bevy::ecs::system::SystemParam;
 use bevy::light::NotShadowCaster;
@@ -560,15 +563,18 @@ pub fn ring_casts_shadows(shadows: bool, reach: f32, loaded: i32) -> bool {
 
 /// The ring's streaming each frame (module notes); after `world::stream`, before
 /// [`fade_ring`]. Its whole main-thread time once the ring has been on is added to the
-/// summary's milliseconds (the commands it queues are applied later, outside it).
+/// summary's milliseconds (the commands it queues are applied later, outside it). Around the
+/// exterior's cells under its root: the current place's, or indoors with the exterior staged
+/// (seamless doors, #5771) the staged place's (`crate::exterior_view`), which a crossing
+/// leaves as they are.
 #[allow(clippy::too_many_arguments)]
 pub fn stream(
     mut commands: Commands,
     world: Res<WorldData>,
     graphics: Res<Graphics>,
-    streamer: Res<Streamer>,
+    current: Res<Streamer>,
     mut ring: ResMut<FullDetailRing>,
-    root: Query<Entity, With<WorldRoot>>,
+    exterior: Exterior,
     time: Res<Time>,
     mut models: ModelCtx,
     mut terrain: TerrainMaterials,
@@ -585,12 +591,13 @@ pub fn stream(
     let started = Instant::now();
     let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
     world::despawn_dying(&mut commands, &mut ring.dying, &children);
+    let (streamer, travels) = (exterior.streamer(&current), exterior.travels(&current));
     // Gone at once with the loaded cells: a travel, another worldspace, an interior.
     let centre = streamer.centre.filter(|_| streamer.interior.is_none());
-    if ring.world != world.world || ring.travels != streamer.travels || centre.is_none() {
+    if ring.world != world.world || ring.travels != travels || centre.is_none() {
         ring.clear(&mut commands);
         ring.world = world.world;
-        ring.travels = streamer.travels;
+        ring.travels = travels;
     }
     // The row changed: cells out of the new reach fade out (below), as cells leaving do.
     let shrank = choice.radius() < ring.radius;
@@ -603,7 +610,7 @@ pub fn stream(
             ring.ahead = ReadAhead::default();
         }
     }
-    let (Some(centre), Ok(root)) = (centre, root.single()) else {
+    let (Some(centre), Some(root)) = (centre, exterior.root()) else {
         ring.stats.ms += ms(started);
         return;
     };
@@ -654,7 +661,8 @@ pub fn stream(
         return;
     }
     let sim = sim.as_deref();
-    let ctx = RefCtx { world: &world, streamer: &streamer, centre, sim, now: time.elapsed_secs_f64(), tree_builds: std::cell::Cell::new(0) };
+    // The current streamer's settings and destroyed references' models (kept there).
+    let ctx = RefCtx { world: &world, streamer: &current, centre, sim, now: time.elapsed_secs_f64(), tree_builds: std::cell::Cell::new(0) };
     let mut under_way: Vec<Grid> = ring.spawning.keys().copied().collect();
     under_way.sort_by_key(|&c| order_key(c, centre));
     for c in under_way {
@@ -994,7 +1002,8 @@ pub struct RingDormant;
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn fade_ring(
     mut commands: Commands,
-    streamer: Res<Streamer>,
+    current: Res<Streamer>,
+    exterior: Exterior,
     mut ring: ResMut<FullDetailRing>,
     sky: Res<crate::sky::SkyState>,
     children: Query<&Children>,
@@ -1007,6 +1016,7 @@ pub fn fade_ring(
     }
     let started = Instant::now();
     let ring = &mut *ring;
+    let streamer = exterior.streamer(&current);
     // Cells retired this frame: their idle rigs stand still while they despawn.
     for e in std::mem::take(&mut ring.retired_now) {
         for r in children.iter_descendants(e).filter(|&r| rigs.contains(r)) {
@@ -1083,14 +1093,23 @@ pub fn swap_outcome(ready: bool, drawn: Option<bool>) -> SwapOutcome {
     }
 }
 
-/// The cells drawn in full detail, loaded or ring, for the distant LOD (lod.rs).
+/// The cells drawn in full detail, loaded or ring, for the distant LOD (lod.rs): the
+/// exterior's (`crate::exterior_view`; indoors with the exterior staged, seamless doors,
+/// #5771, the staged place's).
 #[derive(SystemParam)]
-pub struct DrawnCells<'w> {
-    pub streamer: Res<'w, Streamer>,
+pub struct DrawnCells<'w, 's> {
+    current: Res<'w, Streamer>,
     ring: Option<Res<'w, FullDetailRing>>,
+    /// The exterior these cells are of: its streamer, root and eye.
+    pub exterior: Exterior<'w, 's>,
 }
 
-impl DrawnCells<'_> {
+impl DrawnCells<'_, '_> {
+    /// The exterior's streamer.
+    pub fn streamer(&self) -> &Streamer {
+        self.exterior.streamer(&self.current)
+    }
+
     fn ring(&self) -> Option<&HashMap<Grid, RingCellState>> {
         self.ring.as_deref().map(|r| &r.cells)
     }
@@ -1099,7 +1118,8 @@ impl DrawnCells<'_> {
     /// fading), then the ring's; for `blocks` (object LOD segments) without the ring cells
     /// that keep their segment.
     pub fn cells(&self, blocks: bool) -> Vec<(Grid, bool)> {
-        drawn_cells(self.streamer.loaded.keys().map(|c| (*c, !self.streamer.fades.contains_key(c))), self.ring(), blocks)
+        let s = self.streamer();
+        drawn_cells(s.loaded.keys().map(|c| (*c, !s.fades.contains_key(c))), self.ring(), blocks)
     }
 
     /// The cells fully drawn: the LOD terrain is cut out there.
@@ -1110,14 +1130,14 @@ impl DrawnCells<'_> {
     /// How much of cell `c` is drawn for its LOD segment's crossfade: the loaded cell's
     /// level or the ring cell's, whichever is more.
     pub fn block_level(&self, c: Grid) -> f32 {
-        block_level(self.streamer.cell_level(c), self.ring(), c)
+        block_level(self.streamer().cell_level(c), self.ring(), c)
     }
 
     /// How much of cell `c`'s trees are drawn in full (loaded or ring), for the distant
     /// tree billboards' crossfade (treelod.rs): a kept LOD segment does not matter here; a
     /// ring cell where a tree drew nothing keeps its billboards.
     pub fn tree_level(&self, c: Grid) -> f32 {
-        tree_level(self.streamer.cell_level(c), self.ring(), c)
+        tree_level(self.streamer().cell_level(c), self.ring(), c)
     }
 }
 

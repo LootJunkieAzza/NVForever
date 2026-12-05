@@ -29,7 +29,7 @@ use crate::draw_distance::DrawDistances;
 use crate::fade;
 use crate::lod::{square_distance, LodState};
 use crate::tree::{BillboardMaterial, TreeBillboards};
-use crate::world::{bevy_to_game, WorldData, WorldRoot};
+use crate::world::{bevy_to_game, WorldData};
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::NoAutoAabb;
@@ -268,8 +268,6 @@ pub fn update_distant_trees(
     drawn: crate::full_detail::DrawnCells,
     world: Res<WorldData>,
     mut lod: ResMut<LodState>,
-    root: Query<Entity, With<WorldRoot>>,
-    camera: Query<&GlobalTransform, crate::fly::WorldCamera>,
     mut models: ModelCtx,
     mut materials: ResMut<Assets<BillboardMaterial>>,
     pace: Res<crate::stream_pace::StreamPace>,
@@ -279,14 +277,16 @@ pub fn update_distant_trees(
     let dist = reach(flag, far, distances.map_or_else(|| start_part(flag, far), |d| d.trees));
     let lod = &mut *lod;
     let trees = &mut lod.trees;
-    if !lod.enabled || dist <= 0.0 || drawn.streamer.interior.is_some() {
+    if !lod.enabled || dist <= 0.0 || drawn.streamer().interior.is_some() {
         if !trees.drawn.is_empty() {
             trees.clear(&mut commands);
         }
         return;
     }
-    let (Ok(root), Ok(cam)) = (root.single(), camera.single()) else { return };
-    let g = bevy_to_game(cam.translation());
+    // Under the exterior's root around its eye (`crate::exterior_view`: indoors with the
+    // exterior staged, seamless doors, #5771, the staged place's seen through the doorway).
+    let (Some(root), Some(eye)) = (drawn.exterior.root(), drawn.exterior.eye()) else { return };
+    let g = bevy_to_game(eye);
     let c = cell_of(g.x, g.y);
     if let Some(was) = trees.follow_reach(dist).filter(|was| *was > 0.0) {
         info!("distant trees: reach {was:.0} -> {dist:.0} units");

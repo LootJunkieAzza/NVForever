@@ -91,7 +91,7 @@
 
 use crate::fade;
 use crate::lodgen::{self, Baker, GenJob};
-use crate::world::{bevy_to_game, WorldData, WorldRoot};
+use crate::world::{bevy_to_game, WorldData};
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::VisibilityRange;
 use bevy::image::{CompressedImageFormats, ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
@@ -919,14 +919,14 @@ pub(crate) fn block_masks(cells: &[(Grid, bool)], o: Grid) -> HashMap<Grid, (u16
 
 /// Distant LOD each frame. The cells it gives way to are the loaded ones and, with the
 /// full-detail ring on, the ring's (`crate::full_detail::DrawnCells`): both cut the LOD
-/// terrain out and hide their object-block segments alike.
-#[allow(clippy::too_many_arguments)]
+/// terrain out and hide their object-block segments alike. Drawn under the exterior's root
+/// around its eye: the current place's and the main camera's, or indoors with the exterior
+/// staged (seamless doors, #5771) the staged place's, seen through the open doorway
+/// (`crate::exterior_view`).
 pub fn update_lod(
     mut commands: Commands,
     drawn: crate::full_detail::DrawnCells,
     mut lod: ResMut<LodState>,
-    root: Query<Entity, With<WorldRoot>>,
-    camera: Query<&GlobalTransform, crate::fly::WorldCamera>,
     mut models: ModelCtx,
     pace: Res<crate::stream_pace::StreamPace>,
     mut contents: ResMut<BlockContents>,
@@ -935,9 +935,9 @@ pub fn update_lod(
         return;
     }
     contents.follow(&lod.world_name, lod.origin);
-    let (Ok(root), Ok(cam)) = (root.single(), camera.single()) else { return };
+    let (Some(root), Some(eye)) = (drawn.exterior.root(), drawn.exterior.eye()) else { return };
     let update_started = std::time::Instant::now();
-    let g = bevy_to_game(cam.translation());
+    let g = bevy_to_game(eye);
     let c = cell_of(g.x, g.y);
     // Square indices on the world's LOD grid (`origin`).
     let o = lod.origin;

@@ -726,6 +726,11 @@ pub struct SkyState {
     /// The direct and ambient light in display values, as [`update_sky`] last wrote the lights
     /// (both lighting modes; [`DisplayLights`]).
     pub display_lights: DisplayLights,
+    /// How many times [`update_sky`] worked the exterior's look out again (its colours,
+    /// ambient and fog changed, or it came into view through an open doorway): the staged
+    /// exterior's light on the portal camera is worked out again when it moves
+    /// ([`staged_lighting`], seamless doors, #5771).
+    pub(crate) outdoor_count: u64,
 }
 
 /// An overriding weather region of the worldspace and its weathers.
@@ -950,6 +955,7 @@ impl SkyState {
             moonlight: None,
             cloud_upgrade: None,
             display_lights: DisplayLights::default(),
+            outdoor_count: 0,
         })
     }
 
@@ -1351,6 +1357,14 @@ impl SkyState {
         game_to_bevy().rotation * Vec3::from_array(sun_direction(&self.climate, self.sun_light_hour(), SUN_SOUTH))
     }
 
+    /// The outdoor sun (or moon) light now, as [`aim_sun`] takes it ([`OutdoorSun`]):
+    /// whatever the current place, so a staged exterior seen from indoors through an open
+    /// doorway is lit as outdoors (seamless doors, #5771). `sun_mod`: the screen's image
+    /// space modifiers' share of the Sunlight Dimmer.
+    pub(crate) fn outdoor_sun(&self, unit: f32, sun_mod: f32) -> OutdoorSun {
+        OutdoorSun { dir: self.sun_light_dir(), axis: game_to_bevy().rotation * Vec3::Y, full: PI * unit * self.sun_scale() * sun_mod, moon_mult: self.outdoor_moon_multiplier() }
+    }
+
     /// Physical lighting's gain on the directional light as `update_sky` sets it now
     /// ([`physical_directional_gain`]): the interior's, else the sun's or the moon's by
     /// whether [`Self::sun_light_dir`] is above the horizon, the test [`aim_sun`] makes.
@@ -1433,11 +1447,17 @@ impl SkyState {
     /// The image-space grade now: the base image space with the weather's adapters for
     /// the time of day, blended across a weather fade; none indoors yet [interim].
     pub fn cinematic(&self) -> Cinematic {
+        if self.grade && self.interior.is_some() {
+            return self.interior_grade.unwrap_or_default();
+        }
+        self.outdoor_cinematic()
+    }
+
+    /// [`Self::cinematic`] outdoors, whatever the current place: what a staged exterior is
+    /// seen under through an open doorway (seamless doors, #5771).
+    fn outdoor_cinematic(&self) -> Cinematic {
         if !self.grade {
             return Cinematic::default();
-        }
-        if self.interior.is_some() {
-            return self.interior_grade.unwrap_or_default();
         }
         let Some(base) = self.image_space else { return Cinematic::default() };
         let at = |w: &Weather| {
@@ -1509,20 +1529,19 @@ impl SkyState {
         }
     }
 
-    /// How much brighter emitted light is drawn under the image space now: its adapted
-    /// Emissive Mult ("multiplier applied to the emittance of an object" [documented:
+    /// How much brighter emitted light is drawn under the worldspace's image space now: its
+    /// adapted Emissive Mult ("multiplier applied to the emittance of an object" [documented:
     /// GECK wiki ImageSpace, HDR tab]) over the worldspace base image space's own
     /// [hypothesis: the renderer's emissive light was judged under the Mojave's base
     /// value, 1.5, which its adapters leave alone; Dead Money's Villa adapter multiplies
     /// it by 3.5 and Puesta del Sol's by 2, and there the lanterns' glass burns near
-    /// white in the original. world.md §6 "Emissive mult"]. 1 indoors and without a base.
+    /// white in the original. world.md §6 "Emissive mult"]. 1 without a base. The outdoor
+    /// fog's ([`exterior_fog`]), whatever the current place: a staged exterior seen from
+    /// indoors through an open doorway takes it too (seamless doors, #5771).
     pub fn emissive_scale(&self) -> f32 {
         use fnv_world::imagespace::HDR_EMISSIVE_MULT;
-        if self.interior.is_some() {
-            return 1.0;
-        }
         let Some(base) = self.image_space.as_ref().map(|c| c.hdr.v[HDR_EMISSIVE_MULT]).filter(|&v| v > 0.0) else { return 1.0 };
-        let now = self.cinematic().hdr.v[HDR_EMISSIVE_MULT];
+        let now = self.outdoor_cinematic().hdr.v[HDR_EMISSIVE_MULT];
         if now > 0.0 { now / base } else { 1.0 }
     }
 
@@ -1678,11 +1697,13 @@ impl SkyState {
         col.to_array()
     }
 
-    /// How daylight changes the sky's display colours now (see [`SkyLight`]).
+    /// How daylight changes the sky's display colours now (see [`SkyLight`]): the outdoor
+    /// sky's, which [`update_sky`] works out only while a camera sees the exterior (also from
+    /// indoors through an open doorway, seamless doors, #5771).
     fn light(&self, fair_sun: f32, fair_disc: f32) -> SkyLight {
         // The disc and glare fade out as the sun sets [hypothesis: the game shows no glare
         // once the sun is down].
-        let fade = if self.interior.is_some() { 0.0 } else { smoothstep(-2.0, 3.0, self.sun_elevation()) };
+        let fade = smoothstep(-2.0, 3.0, self.sun_elevation());
         let sun_col = Vec3::from_array(self.color(ColorType::Sun)) * fade;
         let south = SUN_SOUTH;
         let dir = game_to_bevy().rotation * Vec3::from_array(sun_direction(&self.climate, self.hour, south));
@@ -1698,7 +1719,7 @@ impl SkyState {
             0.0
         };
         SkyLight {
-            params: Vec4::new(self.sky_scale(), 0.0, 1.0, 0.0),
+            params: Vec4::new(self.outdoor_sky_scale(), 0.0, 1.0, 0.0),
             // w: the main view's tonemapper curve (lights.rs `ToneCurve::code`, 1 display
             // values clipped), which the sky maps its display values for (tone_input.wesl).
             glow: Vec3::ZERO.extend(crate::lights::tone_curve().code()),
@@ -1723,7 +1744,13 @@ impl SkyState {
         if self.interior.is_some() {
             return 1.0;
         }
-        let v = self.cinematic().hdr.v[fnv_world::imagespace::HDR_LUM_RAMP_NO_TEX];
+        self.outdoor_sky_scale()
+    }
+
+    /// [`Self::sky_scale`] outdoors, whatever the current place (the sky seen through an open
+    /// doorway, seamless doors, #5771).
+    fn outdoor_sky_scale(&self) -> f32 {
+        let v = self.outdoor_cinematic().hdr.v[fnv_world::imagespace::HDR_LUM_RAMP_NO_TEX];
         if v > 0.0 && v.is_finite() { v } else { 1.0 }
     }
 
@@ -1777,7 +1804,16 @@ impl SkyState {
     /// returns `1.0` when the INI is absent, disabled (`bMoonPhaseBrightness=0`), indoors,
     /// or when the active climate has no moon [design].
     pub fn moon_brightness_multiplier(&self) -> f32 {
-        if self.interior.is_some() || !self.climate.has_moon() {
+        if self.interior.is_some() {
+            return 1.0;
+        }
+        self.outdoor_moon_multiplier()
+    }
+
+    /// [`Self::moon_brightness_multiplier`] outdoors, whatever the current place (a staged
+    /// exterior's moonlight, seamless doors, #5771).
+    fn outdoor_moon_multiplier(&self) -> f32 {
+        if !self.climate.has_moon() {
             return 1.0;
         }
         match self.moonlight {
@@ -2014,6 +2050,14 @@ impl CloudLayer {
 
 #[derive(Component)]
 pub struct Sun;
+
+/// [design, #5771] The staged place's directional light (seamless doors): the outdoor sun or
+/// moon, or the staged interior's own light, as the [`Sun`] has it for that kind of place, on
+/// the staged place's layer alone, so it lights what the portal camera (portal.rs) draws
+/// through the open doorway and nothing of the current place. [`staged_lighting`] spawns it
+/// with the portal camera and despawns it with it.
+#[derive(Component, Debug, Clone, Copy, Default)]
+pub struct StagedSun;
 
 /// Render layer of what casts a sun shadow without being seen: the sun casts from it and
 /// from the world's layer 0, and no camera draws it (the player's body in first person,
@@ -2654,9 +2698,11 @@ pub fn set_shadows(world: &mut World, on: bool) {
     }
 }
 
-/// Cloud layers follow the camera and drift with their ONAM speeds; the current set shows
-/// the current weather's textures and colours at the fade's alpha, the other set the
-/// previous weather's at the remaining alpha.
+/// Cloud layers follow the sky's anchor (the main camera, or seamless doors' portal camera
+/// while it shows the staged exterior: exterior_view.rs) and drift with their ONAM speeds;
+/// the current set shows the current weather's textures and colours at the fade's alpha, the
+/// other set the previous weather's at the remaining alpha. Hidden while no camera sees the
+/// exterior.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_clouds(
     sky: Res<SkyState>,
@@ -2668,16 +2714,18 @@ pub fn update_clouds(
     cam: Query<&Transform, (With<FlyCam>, Without<CloudLayer>)>,
     mut clouds: Query<(&mut CloudLayer, &MeshMaterial3d<SkyMaterial>, &mut Transform, &mut Visibility), Without<FlyCam>>,
     mut logged: Local<Option<u32>>,
+    anchor: Option<Res<crate::exterior_view::SkyAnchor>>,
 ) {
     let Ok(cam_t) = cam.single() else { return };
+    let (at, outdoors) = anchored(anchor.as_deref(), cam_t.translation, &sky);
     // Elapsed seconds, or the frozen phase of NVF_PLAY_DEBUG_CLOUD_PHASE (cloud_shadows.rs).
     let secs = crate::cloud_shadows::cloud_seconds(&time);
     // Set 0 shows the current weather while no fade runs; during a fade the set whose
     // texture already shows the new weather keeps it.
     for (mut cl, m, mut t, mut vis) in &mut clouds {
-        t.translation = cam_t.translation;
+        t.translation = at;
         let (w, alpha) = match (&sky.prev, cl.set) {
-            _ if sky.interior.is_some() => (None, 0.0),
+            _ if !outdoors => (None, 0.0),
             (None, 0) => (Some(&sky.weather), 1.0),
             (None, _) => (None, 0.0),
             (Some(_), 0) => (Some(&sky.weather), sky.fade),
@@ -2739,8 +2787,9 @@ pub fn update_clouds(
     }
 }
 
-/// Stars and moon follow the camera; their visibility, colour and the moon's phase and
-/// position follow the hour.
+/// Stars and moon follow the sky's anchor (as the clouds, [`update_clouds`]); their
+/// visibility, colour and the moon's phase and position follow the hour. Hidden while no
+/// camera sees the exterior.
 #[allow(clippy::type_complexity)]
 pub fn update_night_sky(
     sky: Res<SkyState>,
@@ -2749,10 +2798,11 @@ pub fn update_night_sky(
     mut moon: Query<(&mut Transform, &MeshMaterial3d<SkyMaterial>, &mut MoonDisc), (Without<FlyCam>, Without<Stars>)>,
     mut materials: ResMut<Assets<SkyMaterial>>,
     mut last: Local<Option<(f32, f32)>>,
+    anchor: Option<Res<crate::exterior_view::SkyAnchor>>,
 ) {
     let Ok(cam_t) = cam.single() else { return };
-    let cam_pos = cam_t.translation;
-    let indoors = sky.interior.is_some();
+    let (cam_pos, outdoors) = anchored(anchor.as_deref(), cam_t.translation, &sky);
+    let indoors = !outdoors;
     let sun_dir = game_to_bevy().rotation * Vec3::from_array(sun_direction(&sky.climate, sky.hour, SUN_SOUTH));
     let (star_vis, moon_vis) = if indoors { (0.0, 0.0) } else { sky.night_visibility() };
     let refresh = *last != Some((sky.hour, sky.days_passed));
@@ -2842,13 +2892,20 @@ pub fn sky_keys(input: nvf_play::pad::ActionButtons<KeyCode>, mut sky: ResMut<Sk
 /// The camera's far plane outdoors (and indoors without a clip distance), game units.
 pub const OUTDOOR_FAR: f32 = 400_000.0;
 
-/// Indoors the camera sees no farther than the cell's Fog Clip Distance (CELL XCLL, or
-/// its lighting template's) [documented: GECK wiki SetClipDist, "overriding far clip
-/// distance in interior cells"; GetInteriorLightingTraitNumeric "Fog clip distance";
-/// docs/spec-notes/world.md §6 "Interior clip distance"]; 0 is no clip [hypothesis: 43
-/// interiors store 0]. Outdoors, [`OUTDOOR_FAR`].
+/// The far plane of a camera drawing a place with cell lighting `interior` (`None`: outdoors,
+/// or a cell without lighting of its own): indoors no farther than the cell's Fog Clip
+/// Distance (CELL XCLL, or its lighting template's) [documented: GECK wiki SetClipDist,
+/// "overriding far clip distance in interior cells"; GetInteriorLightingTraitNumeric "Fog
+/// clip distance"; docs/spec-notes/world.md §6 "Interior clip distance"]; 0 is no clip
+/// [hypothesis: 43 interiors store 0]. Otherwise [`OUTDOOR_FAR`]. The main camera's
+/// ([`interior_clip`]) and the portal camera's ([`staged_lighting`]).
+pub(crate) fn clip_far(interior: Option<&fnv_world::lighting::CellLighting>) -> f32 {
+    interior.map(|l| l.fog_clip_dist).filter(|&c| c > 0.0).unwrap_or(OUTDOOR_FAR)
+}
+
+/// The main camera's far plane for the current place ([`clip_far`]).
 pub fn interior_clip(sky: Res<SkyState>, mut cam: Query<&mut Projection, With<FlyCam>>, mut last: Local<Option<f32>>) {
-    let far = sky.interior.as_ref().map(|l| l.fog_clip_dist).filter(|&c| c > 0.0).unwrap_or(OUTDOOR_FAR);
+    let far = clip_far(sky.interior.as_ref());
     if *last == Some(far) {
         return;
     }
@@ -2883,34 +2940,157 @@ pub(crate) fn interior_fog_active(l: fnv_world::lighting::CellLighting) -> bool 
     l.fog_near.is_finite() && l.fog_far.is_finite() && l.fog_far > l.fog_near.max(0.0)
 }
 
-/// Compose the current cell/weather fog for the main camera. Underwater fog uses
-/// the same composition on exit, without waiting for the next weather refresh.
+/// Compose the current cell/weather fog for the main camera (its colour and falloff, as
+/// [`interior_light`] and [`exterior_light`] give it). Underwater fog uses the same
+/// composition on exit, without waiting for the next weather refresh.
 pub(crate) fn apply_cell_fog(sky: &SkyState, fog: &mut DistanceFog, emissive_mod: f32, no_interior_fog: bool) {
-    if let Some(l) = sky.interior {
-        let color = to_color(l.fog_color.map(fnv_world::sky::srgb_to_linear));
-        if interior_fog_active(l) {
-            fog.color = color;
-            let far = if no_interior_fog { NO_FOG_FAR } else { l.fog_far };
-            fog.falloff = crate::fog::falloff(l.fog_near.max(0.0), far, l.fog_power, false, 1.0);
-        } else {
-            // Unset interior fog range (e.g. 0..0): disable fog via alpha 0, matching
-            // exterior weathers (`Weather::fog_at`), instead of clamping far to near + 1.
-            fog.color = color.with_alpha(0.0);
-            fog.falloff = crate::fog::falloff(0.0, NO_FOG_FAR, l.fog_power, false, 1.0);
-        }
-    } else {
-        let range = sky.fog_override.map(|(n, f)| (n, f, 1.0)).or_else(|| sky.fog());
-        let (near, far, strength) = range.unwrap_or((0.0, 0.0, 0.0));
-        // Under Physical lighting the game's fog fades far land into the physical dome's
-        // horizon colour, the sky behind it (graphics-enhanced.md §3.25).
-        let fog_rgb = if nvf_assets::authored::physical_pbr() {
-            sky.physical_horizon_color()
-        } else {
-            sky.color(ColorType::Fog)
-        };
-        fog.color = to_color(fog_rgb).with_alpha(strength);
-        fog.falloff = crate::fog::falloff(near.max(0.0), far, sky.fog_power(), true, sky.emissive_scale() * emissive_mod);
+    match &sky.interior {
+        Some(l) => interior_fog(l, fog, no_interior_fog),
+        None => exterior_fog(sky, fog, emissive_mod),
     }
+}
+
+/// An interior's fog from its cell lighting `l`: its colour and falloff onto `fog`.
+fn interior_fog(l: &fnv_world::lighting::CellLighting, fog: &mut DistanceFog, no_interior_fog: bool) {
+    let color = to_color(l.fog_color.map(fnv_world::sky::srgb_to_linear));
+    if interior_fog_active(*l) {
+        fog.color = color;
+        let far = if no_interior_fog { NO_FOG_FAR } else { l.fog_far };
+        fog.falloff = crate::fog::falloff(l.fog_near.max(0.0), far, l.fog_power, false, 1.0);
+    } else {
+        // Unset interior fog range (e.g. 0..0): disable fog via alpha 0, matching
+        // exterior weathers (`Weather::fog_at`), instead of clamping far to near + 1.
+        fog.color = color.with_alpha(0.0);
+        fog.falloff = crate::fog::falloff(0.0, NO_FOG_FAR, l.fog_power, false, 1.0);
+    }
+}
+
+/// The weather's fog outdoors now, whatever the current place (a staged exterior's too,
+/// seamless doors, #5771): its colour and falloff onto `fog`.
+fn exterior_fog(sky: &SkyState, fog: &mut DistanceFog, emissive_mod: f32) {
+    let range = sky.fog_override.map(|(n, f)| (n, f, 1.0)).or_else(|| sky.fog());
+    let (near, far, strength) = range.unwrap_or((0.0, 0.0, 0.0));
+    // Under Physical lighting the game's fog fades far land into the physical dome's
+    // horizon colour, the sky behind it (graphics-enhanced.md §3.25).
+    let fog_rgb = if nvf_assets::authored::physical_pbr() {
+        sky.physical_horizon_color()
+    } else {
+        sky.color(ColorType::Fog)
+    };
+    fog.color = to_color(fog_rgb).with_alpha(strength);
+    fog.falloff = crate::fog::falloff(near.max(0.0), far, sky.fog_power(), true, sky.emissive_scale() * emissive_mod);
+}
+
+/// The light of one place as the camera that draws it takes it (seamless doors, #5771): the
+/// current place's on the main view ([`update_sky`]), the staged place's on the portal camera
+/// ([`staged_lighting`]). Built by [`interior_light`] and [`exterior_light`].
+#[derive(Clone, Debug)]
+pub(crate) struct PlaceLight {
+    /// The ambient light: its colour in display values (`lights::display_ambient`) and
+    /// brightness.
+    pub ambient: bevy::light::AmbientLight,
+    /// Towards the directional light (the sun or moon outdoors, the cell's directional light
+    /// indoors), Bevy axes, and the up its transform is aimed with.
+    pub light_dir: Vec3,
+    pub light_up: Vec3,
+    pub light_color: Color,
+    pub illuminance: f32,
+    /// The colour behind everything (the camera's clear colour).
+    pub clear: Color,
+    /// The fog's colour and falloff (the rest of a camera's fog is other systems').
+    pub fog: DistanceFog,
+    /// The same light in display values ([`DisplayLights`]).
+    pub display: DisplayLights,
+}
+
+impl PlaceLight {
+    /// The directional light's transform: shining away from [`Self::light_dir`].
+    pub(crate) fn light_transform(&self) -> Transform {
+        Transform::IDENTITY.looking_to(-self.light_dir, self.light_up)
+    }
+
+    /// The fog's colour and falloff onto a camera's fog.
+    pub(crate) fn fog_onto(&self, fog: &mut DistanceFog) {
+        fog.color = self.fog.color;
+        fog.falloff = self.fog.falloff.clone();
+    }
+}
+
+/// An interior's light from its cell lighting `l` (CELL XCLL or its lighting template):
+/// XCLL's ambient and directional colours as stored, the directional light from its rotation
+/// at its fade, the fog colour behind everything and the cell's fog (`no_interior_fog`: the
+/// No Interior Fog tweak). `unit`: [`light_unit`].
+pub(crate) fn interior_light(l: &fnv_world::lighting::CellLighting, unit: f32, no_interior_fog: bool) -> PlaceLight {
+    let linear = |v: [u8; 3]| to_color(v.map(fnv_world::sky::srgb_to_linear));
+    let shown = |v: [u8; 3]| v.map(|b| b as f32 / 255.0);
+    let ambient = bevy::light::AmbientLight { color: crate::lights::display_ambient(shown(l.ambient)), brightness: unit * INTERIOR_AMBIENT_SHARE, ..default() };
+    let physical = nvf_assets::authored::physical_pbr();
+    let display_color = crate::lights::display_color(shown(l.directional));
+    let gain = if physical { physical_directional_gain(true, false) } else { 1.0 };
+    let display = PI * unit * l.directional_fade.clamp(0.0, 1.0) * INTERIOR_DIRECTIONAL_SHARE;
+    let mut fog = DistanceFog::default();
+    interior_fog(l, &mut fog, no_interior_fog);
+    PlaceLight {
+        display: DisplayLights { sun_color: display_color, sun_illuminance: display, ambient_color: ambient.color, ambient_brightness: ambient.brightness },
+        ambient,
+        light_dir: game_to_bevy().rotation * interior_light_from(l.directional_rotation_xy, l.directional_rotation_z),
+        light_up: Vec3::Y,
+        light_color: if physical { linear(l.directional) } else { display_color },
+        illuminance: display * gain,
+        clear: linear(l.fog_color),
+        fog,
+    }
+}
+
+/// The outdoor sun (or moon) light as [`aim_sun`] takes it ([`SkyState::outdoor_sun`]): the
+/// direction towards the sun, the line its path turns about, its strength before the sun or
+/// moon share and the moon's factor.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct OutdoorSun {
+    pub dir: Vec3,
+    pub axis: Vec3,
+    pub full: f32,
+    pub moon_mult: f32,
+}
+
+/// The worldspace's light outdoors now, whatever the current place (a staged exterior seen
+/// from indoors takes the same): the sun or moon ([`SkyState::outdoor_sun`]), the weather's
+/// ambient with a lightning flash, the clear colour behind the dome and the weather's fog.
+/// `sun_mod` and `emissive_mod`: the screen's image space modifiers' shares of the Sunlight
+/// Dimmer and the Emissive Mult. `unit`: [`light_unit`].
+pub(crate) fn exterior_light(sky: &SkyState, unit: f32, sun_mod: f32, emissive_mod: f32) -> PlaceLight {
+    let physical = nvf_assets::authored::physical_pbr();
+    let sun = sky.outdoor_sun(unit, sun_mod);
+    let display_color = crate::lights::display_color(sky.color(ColorType::Sunlight).map(crate::lights::linear_to_display));
+    let (amb, flash) = (sky.color(ColorType::Ambient), sky.flash);
+    let ambient = bevy::light::AmbientLight {
+        color: crate::lights::display_ambient([amb[0] + flash[0], amb[1] + flash[1], amb[2] + flash[2]].map(crate::lights::linear_to_display)),
+        brightness: unit * AMBIENT_SHARE,
+        ..default()
+    };
+    let mut fog = DistanceFog::default();
+    exterior_fog(sky, &mut fog, emissive_mod);
+    PlaceLight {
+        display: DisplayLights { sun_color: display_color, sun_illuminance: sun_illuminance(sun.dir.y, sun.full, sun.moon_mult, false), ambient_color: ambient.color, ambient_brightness: ambient.brightness },
+        ambient,
+        // Below the horizon the light comes from the opposite side, as [`aim_sun`] turns it.
+        light_dir: if sun.dir.y >= 0.0 { sun.dir } else { -sun.dir },
+        light_up: sun.axis,
+        light_color: if physical { to_color(sky.physical_sun_color()) } else { display_color },
+        illuminance: sun_illuminance(sun.dir.y, sun.full, sun.moon_mult, physical),
+        clear: to_color(if physical { sky.physical_horizon_color() } else { sky.color(ColorType::SkyLower) }),
+        fog,
+    }
+}
+
+/// Where the sky is centred and whether a camera sees the exterior: the [`SkyAnchor`]
+/// (exterior_view.rs; seamless doors' portal camera while it shows the staged exterior), or
+/// without it (the sky's tests) the main camera's place `cam` and whether the current place is
+/// lit as outdoors.
+///
+/// [`SkyAnchor`]: crate::exterior_view::SkyAnchor
+fn anchored(anchor: Option<&crate::exterior_view::SkyAnchor>, cam: Vec3, sky: &SkyState) -> (Vec3, bool) {
+    anchor.map_or((cam, sky.interior.is_none()), |a| (a.pos, a.outdoors))
 }
 
 /// Before the sky follows the game's clock (main.rs): a weather fade moves between the sky's
@@ -2923,6 +3103,18 @@ pub fn fade_cadence(mut sky: ResMut<SkyState>, graphics: Option<Res<crate::graph
     }
 }
 
+/// What [`update_sky`] keeps between frames: a lightning flash was on, the dome last
+/// coloured, the interior fog last logged, the fair volume sky's weights last written, and
+/// whether the exterior was seen from indoors through an open doorway (seamless doors, #5771).
+type SkyKept<'s> = (Local<'s, bool>, Local<'s, Option<DomeShown>>, Local<'s, Option<(f32, f32, f32)>>, Local<'s, [f32; 2]>, Local<'s, bool>);
+
+/// The current place's sky, sun, ambient light and fog each frame ([`interior_light`],
+/// [`exterior_light`]), and the sky's look whenever a camera sees the exterior: outdoors, or
+/// from indoors the staged exterior through an open doorway (seamless doors, #5771: the
+/// [`SkyAnchor`] from exterior_view.rs; the staged place's own light is
+/// [`staged_lighting`]'s).
+///
+/// [`SkyAnchor`]: crate::exterior_view::SkyAnchor
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_sky(
     mut sky: ResMut<SkyState>,
@@ -2934,13 +3126,11 @@ pub fn update_sky(
     mut dome: Query<(&Mesh3d, &SkyDome, &mut Transform), (Without<FlyCam>, Without<Sun>, Without<CloudLayer>)>,
     mut sun: Query<(&mut DirectionalLight, &mut Transform), (With<Sun>, Without<FlyCam>, Without<SkyDome>, Without<CloudLayer>)>,
     mut materials: ResMut<Assets<SkyMaterial>>,
-    mut flashed: Local<bool>,
-    mut dome_shown: Local<Option<DomeShown>>,
-    mut last_interior_fog: Local<Option<(f32, f32, f32)>>,
+    (mut flashed, mut dome_shown, mut last_interior_fog, mut last_fair_sun, mut was_through): SkyKept,
     screen: Option<Res<crate::imagespace::ScreenModifiers>>,
     tweaks: Option<Res<nvf_play::tweaks::TweakSettings>>,
     volume: (Option<Res<crate::volumetric_clouds::CloudVolumeShown>>, Option<Res<crate::cloud_shadows::CloudCoverPublished>>),
-    mut last_fair_sun: Local<[f32; 2]>,
+    anchor: Option<Res<crate::exterior_view::SkyAnchor>>,
 ) {
     let mut cam = cam;
     // What the image space modifiers on the screen do to the Sunlight Dimmer and the
@@ -2948,8 +3138,6 @@ pub fn update_sky(
     let ratio = |i: usize| screen.as_deref().map_or(1.0, |s| s.hdr_ratio(i));
     let (sun_mod, emissive_mod) = (ratio(fnv_world::imagespace::HDR_SUNLIGHT_DIMMER), ratio(fnv_world::imagespace::HDR_EMISSIVE_MULT));
     let Ok((cam_t, mut fog)) = cam.single_mut() else { return };
-    let cam_pos = cam_t.translation;
-    let to_bevy = game_to_bevy();
     let unit = light_unit();
     if sky.time_scale > 0.0 && sky.clock_running && sky.interior.is_none() {
         sky.clock_seen = true;
@@ -2962,64 +3150,75 @@ pub fn update_sky(
         sky.set_hour(h, false);
     }
     let changed = std::mem::take(&mut sky.changed);
+    // Where the sky is centred and whether a camera sees the exterior; whether it is seen
+    // from indoors (through an open doorway) this frame and the last.
+    let (at, outdoors) = anchored(anchor.as_deref(), cam_t.translation, &sky);
+    let through = outdoors && sky.interior.is_some();
+    let was = std::mem::replace(&mut *was_through, through);
     if let Some(l) = sky.interior {
-        if !changed {
-            return;
-        }
-        let c = |v: [u8; 3]| to_color(v.map(fnv_world::sky::srgb_to_linear));
-        if let Ok((_, _, mut t)) = dome.single_mut() {
-            t.scale = Vec3::ZERO;
-        }
-        clear.0 = c(l.fog_color);
-        let shown = |v: [u8; 3]| v.map(|b| b as f32 / 255.0);
-        ambient.color = crate::lights::display_ambient(shown(l.ambient));
-        ambient.brightness = unit * INTERIOR_AMBIENT_SHARE;
-        (sky.display_lights.ambient_color, sky.display_lights.ambient_brightness) = (ambient.color, ambient.brightness);
-        if let Ok((mut light, mut t)) = sun.single_mut() {
-            let from = game_to_bevy().rotation * interior_light_from(l.directional_rotation_xy, l.directional_rotation_z);
-            *t = Transform::IDENTITY.looking_to(-from, Vec3::Y);
-            let physical = nvf_assets::authored::physical_pbr();
-            let display_color = crate::lights::display_color(shown(l.directional));
-            light.color = if physical { to_color(l.directional.map(fnv_world::sky::srgb_to_linear)) } else { display_color };
-            let gain = if physical { physical_directional_gain(true, false) } else { 1.0 };
-            let display = PI * unit * l.directional_fade.clamp(0.0, 1.0) * INTERIOR_DIRECTIONAL_SHARE;
-            light.illuminance = display * gain;
-            (sky.display_lights.sun_color, sky.display_lights.sun_illuminance) = (display_color, display);
-        }
-        apply_cell_fog(&sky, &mut fog, emissive_mod, tweaks.as_ref().is_some_and(|t| t.no_interior_fog));
-        let fog_key = (l.fog_near, l.fog_far, l.fog_power);
-        if *last_interior_fog != Some(fog_key) {
-            *last_interior_fog = Some(fog_key);
-            if interior_fog_active(l) {
-                info!("interior lighting: fog {:.0}..{:.0} power {:.2}", l.fog_near, l.fog_far, l.fog_power);
-            } else {
-                info!("interior lighting: fog none (stored {:.0}..{:.0} power {:.2})", l.fog_near, l.fog_far, l.fog_power);
+        // The current place's own light, the cell's, on the main view.
+        if changed {
+            let lit = interior_light(&l, unit, tweaks.as_ref().is_some_and(|t| t.no_interior_fog));
+            clear.0 = lit.clear;
+            ambient.color = lit.ambient.color;
+            ambient.brightness = lit.ambient.brightness;
+            (sky.display_lights.ambient_color, sky.display_lights.ambient_brightness) = (ambient.color, ambient.brightness);
+            if let Ok((mut light, mut t)) = sun.single_mut() {
+                *t = lit.light_transform();
+                light.color = lit.light_color;
+                light.illuminance = lit.illuminance;
+                (sky.display_lights.sun_color, sky.display_lights.sun_illuminance) = (lit.display.sun_color, lit.display.sun_illuminance);
+            }
+            lit.fog_onto(&mut fog);
+            let fog_key = (l.fog_near, l.fog_far, l.fog_power);
+            if *last_interior_fog != Some(fog_key) {
+                *last_interior_fog = Some(fog_key);
+                if interior_fog_active(l) {
+                    info!("interior lighting: fog {:.0}..{:.0} power {:.2}", l.fog_near, l.fog_far, l.fog_power);
+                } else {
+                    info!("interior lighting: fog none (stored {:.0}..{:.0} power {:.2})", l.fog_near, l.fog_far, l.fog_power);
+                }
             }
         }
-        return;
-    }
-    *last_interior_fog = None;
-
-    // Follow the camera every frame; clouds drift with their ONAM speeds. The dome is
-    // shrunk to nothing in interiors: give it its size back (the sun disc and glare are
-    // drawn on it, so after the first interior, e.g. a new game's Doc Mitchell's house,
-    // neither showed again).
-    if let Ok((_, _, mut t)) = dome.single_mut() {
-        t.translation = cam_pos;
-        if t.scale == Vec3::ZERO {
-            info!("sky: outdoors again, the sky dome (with the sun disc and glare) shown");
+        // The sky is shrunk to nothing while no camera sees the exterior, also as soon as the
+        // doorway stops showing it.
+        if !through {
+            if changed || was {
+                if let Ok((_, _, mut t)) = dome.single_mut() {
+                    t.scale = Vec3::ZERO;
+                }
+            }
+            return;
         }
-        t.scale = sky_transform(cam_pos).scale;
+    } else {
+        *last_interior_fog = None;
     }
-    // The sun light turns with the game clock every frame, not with the sky's half-minute
-    // steps (`SkyState::sun_light_hour`); its colour still changes with the sky below.
-    let light_dir = sky.sun_light_dir();
-    let moon_mult = sky.moon_brightness_multiplier();
-    if let Ok((mut light, mut t)) = sun.single_mut() {
-        let full = PI * unit * sky.sun_scale() * sun_mod;
-        aim_sun(&mut light, &mut t, light_dir, to_bevy.rotation * Vec3::Y, full, moon_mult);
-        // The display lighting's illuminance, whatever the mode (DisplayLights).
-        sky.display_lights.sun_illuminance = sun_illuminance(light_dir.y, full, moon_mult, false);
+
+    // Follow the anchor every frame; clouds drift with their ONAM speeds. The dome is
+    // shrunk to nothing while no camera sees the exterior: give it its size back (the sun
+    // disc and glare are drawn on it, so after the first interior, e.g. a new game's Doc
+    // Mitchell's house, neither showed again).
+    if let Ok((_, _, mut t)) = dome.single_mut() {
+        t.translation = at;
+        if t.scale == Vec3::ZERO {
+            if through {
+                info!("sky: the sky dome (with the sun disc and glare) shown through the open doorway");
+            } else {
+                info!("sky: outdoors again, the sky dome (with the sun disc and glare) shown");
+            }
+        }
+        t.scale = sky_transform(at).scale;
+    }
+    // Outdoors the sun light turns with the game clock every frame, not with the sky's
+    // half-minute steps (`SkyState::sun_light_hour`); its colour still changes with the sky
+    // below. Indoors it stays the cell's (a staged exterior's is the [`StagedSun`]).
+    if sky.interior.is_none() {
+        if let Ok((mut light, mut t)) = sun.single_mut() {
+            let s = sky.outdoor_sun(unit, sun_mod);
+            aim_sun(&mut light, &mut t, s.dir, s.axis, s.full, s.moon_mult);
+            // The display lighting's illuminance, whatever the mode (DisplayLights).
+            sky.display_lights.sun_illuminance = sun_illuminance(s.dir.y, s.full, s.moon_mult, false);
+        }
     }
     // Use the same authored cover and weather bias as the fair cumulus, before the
     // renderer splits low and high layers. A volume handover can occur at a frozen hour.
@@ -3037,10 +3236,14 @@ pub fn update_sky(
     // A weight that reached 0 is written whatever it was: without the fair volume sky the sun is
     // exactly the plain sky's.
     let ended = [(fair_sun, last_fair_sun[0]), (fair_disc, last_fair_sun[1])].iter().any(|&(now, was)| now == 0.0 && was != 0.0);
-    if !changed && !ended && (fair_sun - last_fair_sun[0]).abs() < 1e-4 && (fair_disc - last_fair_sun[1]).abs() < 1e-4 {
+    // The exterior just came into view through the doorway: its look is worked out again (it
+    // was not while only the interior was seen).
+    let fresh = through && !was;
+    if !changed && !fresh && !ended && (fair_sun - last_fair_sun[0]).abs() < 1e-4 && (fair_disc - last_fair_sun[1]).abs() < 1e-4 {
         return;
     }
     *last_fair_sun = [fair_sun, fair_disc];
+    sky.outdoor_count = sky.outdoor_count.wrapping_add(1);
 
     // Daylight on every sky part that takes it (see SkyLight).
     let mut light = sky.light(fair_sun, fair_disc);
@@ -3087,25 +3290,25 @@ pub fn update_sky(
             mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, cols);
         }
     }
-    let physical = nvf_assets::authored::physical_pbr();
-    clear.0 = to_color(if physical { sky.physical_horizon_color() } else { lower });
-
-    let sunlight = sky.color(ColorType::Sunlight);
-    if let Ok((mut light, _)) = sun.single_mut() {
-        let display_color = crate::lights::display_color(sunlight.map(crate::lights::linear_to_display));
-        light.color = if physical { to_color(sky.physical_sun_color()) } else { display_color };
-        sky.display_lights.sun_color = display_color;
+    // The current place's light outdoors; indoors the cell's stays on the main view.
+    if sky.interior.is_some() {
+        return;
     }
-    let amb = sky.color(ColorType::Ambient);
-    ambient.color = crate::lights::display_ambient([amb[0] + flash.x, amb[1] + flash.y, amb[2] + flash.z].map(crate::lights::linear_to_display));
-    ambient.brightness = unit * AMBIENT_SHARE;
+    let lit = exterior_light(&sky, unit, sun_mod, emissive_mod);
+    clear.0 = lit.clear;
+    if let Ok((mut light, _)) = sun.single_mut() {
+        light.color = lit.light_color;
+        sky.display_lights.sun_color = lit.display.sun_color;
+    }
+    ambient.color = lit.ambient.color;
+    ambient.brightness = lit.ambient.brightness;
     (sky.display_lights.ambient_color, sky.display_lights.ambient_brightness) = (ambient.color, ambient.brightness);
 
     // No fog: the fog colour's alpha scales the whole effect, so zero turns it off.
+    lit.fog_onto(&mut fog);
     let range = sky.fog_override.map(|(n, f)| (n, f, 1.0)).or_else(|| sky.fog());
     let (near, far, strength) = range.unwrap_or((0.0, 0.0, 0.0));
     let power = sky.fog_power();
-    apply_cell_fog(&sky, &mut fog, emissive_mod, false);
     // A lightning flash changes the light each frame it lasts: not worth a line each.
     let flashing = std::mem::replace(&mut *flashed, flash != Vec3::ZERO);
     if sky.time_scale <= 0.0 && flash == Vec3::ZERO && !flashing {
@@ -3128,6 +3331,151 @@ pub fn update_sky(
             g.tint[2],
             g.tint_amount
         );
+    }
+}
+
+/// The staged interior's cell and its lighting edits (`Game::lighting_token`).
+type StagedCell = (u32, Option<(u64, u64)>);
+
+/// Whose light the portal camera was given: the exterior's as [`update_sky`] last worked its
+/// look out ([`SkyState::outdoor_count`]), or a staged interior's (with the No Interior Fog
+/// tweak).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum StagedKey {
+    Outdoors(u64),
+    Interior(StagedCell, bool),
+}
+
+/// What [`staged_lighting`] gave the portal camera and read for the staged place.
+#[derive(Default)]
+pub struct StagedShown {
+    /// The portal camera given a light, and whose light.
+    given: Option<(Entity, StagedKey)>,
+    /// The staged interior's cell lighting, read once per cell and lighting edit.
+    cell: Option<(StagedCell, Option<fnv_world::lighting::CellLighting>)>,
+    /// The light given.
+    light: Option<PlaceLight>,
+}
+
+/// The [`Sun`]'s shadow settings as the [`StagedSun`] takes them: shadow maps, contact
+/// shadows and the biases, the Sun's own while it casts and lights a staged exterior (`sun`),
+/// none otherwise.
+fn staged_shadows(sun: Option<&DirectionalLight>) -> (bool, bool, f32, f32) {
+    match sun {
+        Some(s) => (true, s.contact_shadows_enabled, s.shadow_depth_bias, s.shadow_normal_bias),
+        None => (false, false, DirectionalLight::DEFAULT_SHADOW_DEPTH_BIAS, DirectionalLight::DEFAULT_SHADOW_NORMAL_BIAS),
+    }
+}
+
+/// Whether two cascade layouts are the same (Bevy's has no equality).
+fn same_cascades(a: &CascadeShadowConfig, b: &CascadeShadowConfig) -> bool {
+    a.bounds == b.bounds && a.overlap_proportion == b.overlap_proportion && a.minimum_distance == b.minimum_distance
+}
+
+/// [design, #5771] The staged place's light where the portal camera (portal.rs) draws it
+/// through the open doorway (seamless doors), as the main view has a place of that kind: its
+/// ambient light, fog, clear colour and far plane ([`clip_far`]) on the camera, and its
+/// directional light as the [`StagedSun`], on the staged place's layer, spawned with the
+/// camera and despawned with it. A staged exterior takes the outdoor light
+/// ([`exterior_light`], worked out again whenever [`update_sky`] works the exterior's look out
+/// again), the sun aimed every frame and the [`Sun`]'s shadows and cascades; a staged
+/// interior its cell lighting ([`interior_light`], read through world.rs
+/// `effective_cell_lighting` once per cell and lighting edit), no shadows. The camera's
+/// lights are written only when they change. Nothing to do without a portal camera, so
+/// nothing with the row off.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn staged_lighting(
+    mut commands: Commands,
+    sky: Res<SkyState>,
+    (staged, slots): (Option<Res<nvf_play::seamless::Staged>>, Option<Res<crate::place_layers::PlaceSlots>>),
+    (world, script): (Option<Res<WorldData>>, Option<Res<nvf_play::script::ScriptState>>),
+    (screen, tweaks): (Option<Res<crate::imagespace::ScreenModifiers>>, Option<Res<nvf_play::tweaks::TweakSettings>>),
+    mut portal: Query<(Entity, &mut Camera, &mut Projection, Option<&mut bevy::light::AmbientLight>, Option<&mut DistanceFog>), With<crate::portal::PortalCamera>>,
+    main_sun: Query<(&DirectionalLight, Option<&CascadeShadowConfig>), (With<Sun>, Without<StagedSun>)>,
+    mut suns: Query<(Entity, &mut DirectionalLight, &mut Transform, Option<&RenderLayers>, Option<&CascadeShadowConfig>), (With<StagedSun>, Without<Sun>)>,
+    mut shown: Local<StagedShown>,
+) {
+    let dest = staged.as_deref().and_then(|s| s.0.as_ref()).map(|s| s.link.dest);
+    let slot = slots.as_deref().and_then(|s| s.staged);
+    let (Some((cam, mut camera, mut projection, ambient, fog)), Some(dest), Some(slot)) = (portal.iter_mut().next(), dest, slot) else {
+        for (sun, ..) in &suns {
+            commands.entity(sun).despawn();
+        }
+        shown.given = None;
+        return;
+    };
+    let unit = light_unit();
+    let ratio = |i: usize| screen.as_deref().map_or(1.0, |s| s.hdr_ratio(i));
+    let (sun_mod, emissive_mod) = (ratio(fnv_world::imagespace::HDR_SUNLIGHT_DIMMER), ratio(fnv_world::imagespace::HDR_EMISSIVE_MULT));
+    let no_fog = tweaks.as_ref().is_some_and(|t| t.no_interior_fog);
+    // The staged interior's cell lighting; without any, it is lit as outdoors, as the current
+    // place is (`SkyState::interior`).
+    let game = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
+    let cell = dest.interior.map(|id| (id, game.map(fnv_game::Game::lighting_token)));
+    if let Some(c) = cell.filter(|c| shown.cell.as_ref().is_none_or(|(was, _)| was != c)) {
+        shown.cell = Some((c, world.as_deref().and_then(|w| crate::world::effective_cell_lighting(w, game, c.0))));
+    }
+    let lighting = cell.and(shown.cell.as_ref().and_then(|(_, l)| *l));
+    let key = match (cell, lighting) {
+        (Some(c), Some(_)) => StagedKey::Interior(c, no_fog),
+        _ => StagedKey::Outdoors(sky.outdoor_count),
+    };
+    let fresh = shown.given != Some((cam, key));
+    if fresh {
+        let light = match &lighting {
+            Some(l) => interior_light(l, unit, no_fog),
+            None => exterior_light(&sky, unit, sun_mod, emissive_mod),
+        };
+        camera.clear_color = ClearColorConfig::Custom(light.clear);
+        if let Projection::Perspective(p) = &mut *projection {
+            p.far = clip_far(lighting.as_ref());
+        }
+        match ambient {
+            Some(mut a) => (a.color, a.brightness) = (light.ambient.color, light.ambient.brightness),
+            None => {
+                commands.entity(cam).insert(light.ambient.clone());
+            }
+        }
+        match fog {
+            Some(mut f) => light.fog_onto(&mut f),
+            None => {
+                let mut f = initial_fog();
+                light.fog_onto(&mut f);
+                commands.entity(cam).insert(f);
+            }
+        }
+        shown.given = Some((cam, key));
+        shown.light = Some(light);
+    }
+    let Some(light) = shown.light.as_ref() else { return };
+    // Its directional light, on the staged place's layer alone.
+    let layer = RenderLayers::layer(slot.place());
+    let outdoors = lighting.is_none();
+    let Some((sun, mut staged_light, mut t, layers, config)) = suns.iter_mut().next() else {
+        commands.spawn((Name::new("StagedSun"), StagedSun, DirectionalLight { color: light.light_color, illuminance: light.illuminance, ..default() }, light.light_transform(), layer));
+        return;
+    };
+    if layers != Some(&layer) {
+        commands.entity(sun).insert(layer);
+    }
+    if outdoors {
+        let s = sky.outdoor_sun(unit, sun_mod);
+        aim_sun(&mut staged_light, &mut t, s.dir, s.axis, s.full, s.moon_mult);
+    } else if fresh {
+        t.set_if_neq(light.light_transform());
+        staged_light.illuminance = light.illuminance;
+    }
+    if fresh {
+        staged_light.color = light.light_color;
+    }
+    // Outdoors the Sun's shadows as it casts them, with its cascades; none indoors.
+    let cast = main_sun.single().ok().filter(|(l, _)| outdoors && l.shadow_maps_enabled);
+    let want = staged_shadows(cast.map(|(l, _)| l));
+    if (staged_light.shadow_maps_enabled, staged_light.contact_shadows_enabled, staged_light.shadow_depth_bias, staged_light.shadow_normal_bias) != want {
+        (staged_light.shadow_maps_enabled, staged_light.contact_shadows_enabled, staged_light.shadow_depth_bias, staged_light.shadow_normal_bias) = want;
+    }
+    if let Some(cascades) = cast.and_then(|(_, c)| c).filter(|c| config.is_none_or(|have| !same_cascades(have, c))) {
+        commands.entity(sun).insert(cascades.clone());
     }
 }
 
@@ -3390,6 +3738,7 @@ mod tests {
             moonlight: None,
             cloud_upgrade: None,
             display_lights: DisplayLights::default(),
+            outdoor_count: 0,
         };
         sky.place(Some(None), false);
         assert_eq!((sky.rolls, sky.pick), (0, SAVED), "the first look keeps the saved weather");
@@ -3467,6 +3816,7 @@ mod tests {
             moonlight: None,
             cloud_upgrade: None,
             display_lights: DisplayLights::default(),
+            outdoor_count: 0,
         }
     }
 
@@ -4472,5 +4822,173 @@ mod tests {
         apply_cell_fog(&sky, &mut fog, 1.0, true);
         assert_eq!(fog.color.alpha(), 1.0);
         assert_fog_falloff(&fog.falloff, &crate::fog::falloff(27.0, NO_FOG_FAR, 1.7, false, 1.0));
+    }
+
+    /// A clear weather at `hour` in a climate with a moon (its colours as records' bytes).
+    fn weather_sky(hour: f32) -> SkyState {
+        let mut sky = authored_session_sky();
+        sky.climate.sunrise = (6.0, 7.0);
+        sky.climate.sunset = (18.0, 19.0);
+        sky.climate.moons = 0x83;
+        sky.hour = hour;
+        let mut cols = vec![vec![[0u8; 3]; 4]; 10];
+        cols[ColorType::SkyLower as usize] = vec![[120, 150, 240]; 4];
+        cols[ColorType::Fog as usize] = vec![[180, 190, 200]; 4];
+        cols[ColorType::Sunlight as usize] = vec![[255, 240, 220]; 4];
+        cols[ColorType::Ambient as usize] = vec![[120, 110, 100]; 4];
+        sky.weather = Weather { classification: 1, colors: cols, ..Default::default() };
+        sky
+    }
+
+    /// #5771: an interior's light, now one [`PlaceLight`] for the main view and the portal
+    /// camera, is what the main view always took of its cell lighting: XCLL's ambient and
+    /// directional colours in display values, the directional light at its fade from its
+    /// rotation (270: straight down), the fog colour behind everything, the cell's fog and its
+    /// fog clip distance as the far plane (0: none).
+    #[test]
+    fn interior_light_is_the_cell_lighting_the_main_view_took() {
+        assert!(!nvf_assets::authored::physical_pbr(), "tests run under display lighting");
+        let unit = light_unit();
+        let l = fnv_world::lighting::CellLighting {
+            ambient: [60, 50, 40],
+            directional: [200, 180, 150],
+            directional_fade: 0.7,
+            directional_rotation_z: 270,
+            fog_color: [20, 30, 40],
+            fog_near: 100.0,
+            fog_far: 2000.0,
+            fog_power: 1.0,
+            fog_clip_dist: 3000.0,
+            ..Default::default()
+        };
+        let lit = interior_light(&l, unit, false);
+        let shown = |v: [u8; 3]| v.map(|b| b as f32 / 255.0);
+        assert_eq!((lit.ambient.color, lit.ambient.brightness), (crate::lights::display_ambient(shown(l.ambient)), unit * INTERIOR_AMBIENT_SHARE));
+        assert_eq!((lit.light_color, lit.illuminance), (crate::lights::display_color(shown(l.directional)), PI * unit * 0.7 * INTERIOR_DIRECTIONAL_SHARE));
+        assert!(lit.light_dir.abs_diff_eq(Vec3::Y, 1e-5), "from straight above: {:?}", lit.light_dir);
+        assert!(lit.light_transform().forward().as_vec3().abs_diff_eq(Vec3::NEG_Y, 1e-5), "shining down");
+        let linear_fog = to_color(l.fog_color.map(fnv_world::sky::srgb_to_linear));
+        assert_eq!((lit.clear, lit.fog.color), (linear_fog, linear_fog));
+        assert_fog_falloff(&lit.fog.falloff, &crate::fog::falloff(100.0, 2000.0, 1.0, false, 1.0));
+        assert_eq!(lit.display, DisplayLights { sun_color: lit.light_color, sun_illuminance: lit.illuminance, ambient_color: lit.ambient.color, ambient_brightness: lit.ambient.brightness });
+        assert_eq!(clip_far(Some(&l)), 3000.0);
+        assert_eq!(clip_far(Some(&fnv_world::lighting::CellLighting { fog_clip_dist: 0.0, ..l })), OUTDOOR_FAR);
+        assert_eq!(clip_far(None), OUTDOOR_FAR);
+    }
+
+    /// #5771: the exterior's light is the outdoor one whatever the current place, so a staged
+    /// exterior seen from indoors is lit as outdoors (here MoonlightNVSE.ini's moonlight,
+    /// which the current place's light leaves out indoors), and it is what `update_sky` gives
+    /// the main view outdoors.
+    #[test]
+    fn exterior_light_is_the_outdoor_light_from_indoors_too() {
+        let unit = light_unit();
+        let night = |interior| {
+            let mut s = weather_sky(1.0);
+            s.moonlight = Some(MoonlightConfig { phase_brightness: true, phase_mults: [0.5; 5] });
+            s.interior = interior;
+            s
+        };
+        let (outdoors, indoors) = (night(None), night(Some(fnv_world::lighting::CellLighting { ambient: [60, 50, 40], ..Default::default() })));
+        assert_ne!(indoors.moon_brightness_multiplier(), outdoors.moon_brightness_multiplier(), "the current place's moonlight is the cell's");
+        let (a, b) = (exterior_light(&outdoors, unit, 1.0, 1.0), exterior_light(&indoors, unit, 1.0, 1.0));
+        assert!(a.illuminance > 0.0);
+        assert_eq!((a.illuminance, a.light_dir, a.light_color, a.clear, a.ambient.color, a.fog.color), (b.illuminance, b.light_dir, b.light_color, b.clear, b.ambient.color, b.fog.color));
+        assert_fog_falloff(&a.fog.falloff, &b.fog.falloff);
+        // update_sky outdoors gives the main view this light.
+        let mut app = App::new();
+        app.insert_resource(Time::<()>::default())
+            .insert_resource(Assets::<Mesh>::default())
+            .insert_resource(Assets::<SkyMaterial>::default())
+            .insert_resource(ClearColor::default())
+            .insert_resource(GlobalAmbientLight::default())
+            .insert_resource(night(None))
+            .add_systems(Update, update_sky);
+        let cam = app.world_mut().spawn((Transform::default(), DistanceFog::default(), FlyCam { yaw: 0.0, pitch: 0.0, speed: 0.0 })).id();
+        let sun = app.world_mut().spawn((Sun, DirectionalLight::default(), Transform::IDENTITY)).id();
+        app.update();
+        let w = app.world();
+        let (light, t) = (w.get::<DirectionalLight>(sun).unwrap(), w.get::<Transform>(sun).unwrap());
+        assert_eq!((light.color, light.illuminance), (a.light_color, a.illuminance));
+        assert!(t.forward().as_vec3().abs_diff_eq(-a.light_dir, 1e-5));
+        assert_eq!((w.resource::<GlobalAmbientLight>().color, w.resource::<ClearColor>().0), (a.ambient.color, a.clear));
+        assert_eq!(w.get::<DistanceFog>(cam).unwrap().color, a.fog.color);
+    }
+
+    /// #5771: indoors, the sky is shown around its anchor while an open doorway shows the
+    /// exterior, the main view keeping the cell's light, and shrunk to nothing as soon as the
+    /// doorway stops showing it.
+    #[test]
+    fn update_sky_shows_the_sky_through_the_doorway_only_while_it_shows_the_exterior() {
+        use crate::exterior_view::SkyAnchor;
+        let cell = fnv_world::lighting::CellLighting { ambient: [60, 50, 40], directional: [200, 180, 150], directional_fade: 0.7, ..Default::default() };
+        let mut sky = weather_sky(12.0);
+        sky.set_interior(Some(cell));
+        let at = Vec3::new(4000.0, 300.0, -9000.0);
+        let mut app = App::new();
+        app.insert_resource(Time::<()>::default())
+            .insert_resource(Assets::<Mesh>::default())
+            .insert_resource(Assets::<SkyMaterial>::default())
+            .insert_resource(ClearColor::default())
+            .insert_resource(GlobalAmbientLight::default())
+            .insert_resource(sky)
+            .insert_resource(SkyAnchor { pos: at, outdoors: true })
+            .add_systems(Update, update_sky);
+        app.world_mut().spawn((Transform::default(), DistanceFog::default(), FlyCam { yaw: 0.0, pitch: 0.0, speed: 0.0 }));
+        let sun = app.world_mut().spawn((Sun, DirectionalLight::default(), Transform::IDENTITY)).id();
+        let mesh = app.world_mut().resource_mut::<Assets<Mesh>>().add(Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default()));
+        let dome = app.world_mut().spawn((Mesh3d(mesh), SkyDome::for_test(), sky_transform(Vec3::ZERO).with_scale(Vec3::ZERO))).id();
+        app.update();
+        let lit = interior_light(&cell, light_unit(), false);
+        let t = *app.world().get::<Transform>(dome).unwrap();
+        assert_eq!((t.translation, t.scale), (at, sky_transform(at).scale), "shown around the anchor");
+        let light = app.world().get::<DirectionalLight>(sun).unwrap();
+        assert_eq!((light.color, light.illuminance), (lit.light_color, lit.illuminance), "the main view keeps the cell's light");
+        assert_eq!(app.world().resource::<GlobalAmbientLight>().color, lit.ambient.color);
+        assert!(app.world().resource::<SkyState>().outdoor_count > 0, "the exterior's look worked out as it came into view");
+        app.world_mut().resource_mut::<SkyAnchor>().outdoors = false;
+        app.update();
+        assert_eq!(app.world().get::<Transform>(dome).unwrap().scale, Vec3::ZERO, "hidden once the doorway stops showing it");
+    }
+
+    /// #5771: with the portal camera up, the staged exterior's light goes onto it (ambient,
+    /// fog, clear colour, the outdoor far plane) and a StagedSun on the staged place's layer
+    /// takes the outdoor sun and the Sun's shadows and cascades; it goes with the camera.
+    #[test]
+    fn staged_lighting_lights_the_portal_camera_and_a_staged_sun_that_goes_with_it() {
+        use crate::place_layers::{PlaceSlots, Slot};
+        use fnv_world::doorway::{DoorFrame, PairClass, PairTransform};
+        use nvf_play::seamless::{DoorLink, PairSwing, Phase, Staged, StagedPlace};
+        let sky = weather_sky(12.0);
+        let want = exterior_light(&sky, light_unit(), 1.0, 1.0);
+        let frame = DoorFrame { origin: [0.0; 3], n: [0.0, 1.0], half_width: 45.0, height: 140.0 };
+        let outside = nvf_play::Location { world: 0xA, interior: None };
+        let link = DoorLink { door: 1, partner: 2, kind: fnv_sim::refs::LinkKind::InteriorExterior, class: PairClass::Walk, near: frame, far: frame, map: PairTransform::between(&frame, &frame), dest: outside, cell: 3, arrival: ([0.0, 60.0, 0.0], 0.0) };
+        let mut app = App::new();
+        app.insert_resource(sky)
+            .insert_resource(Staged(Some(StagedPlace { link, phase: Phase::Open, since: 0.0, away_since: None, swing: PairSwing::default() })))
+            .insert_resource(PlaceSlots { current: Slot::B, staged: Some(Slot::A) })
+            .add_systems(Update, staged_lighting);
+        let cascades = shadow_cascades(DEFAULT_SHADOW_DISTANCE, 1.0, CascadeLayout::Quality, 2048);
+        app.world_mut().spawn((Sun, DirectionalLight { shadow_maps_enabled: true, ..default() }, cascades.clone()));
+        let cam = app.world_mut().spawn((crate::portal::PortalCamera, Camera::default(), Projection::Perspective(PerspectiveProjection::default()), initial_fog())).id();
+        app.update();
+        let w = app.world();
+        let ambient = w.get::<bevy::light::AmbientLight>(cam).expect("the staged place's ambient");
+        assert_eq!((ambient.color, ambient.brightness), (want.ambient.color, want.ambient.brightness));
+        assert!(matches!(w.get::<Camera>(cam).unwrap().clear_color, ClearColorConfig::Custom(c) if c == want.clear));
+        assert!(matches!(w.get::<Projection>(cam), Some(Projection::Perspective(p)) if p.far == OUTDOOR_FAR));
+        assert_eq!(w.get::<DistanceFog>(cam).unwrap().color, want.fog.color);
+        // The StagedSun spawned last frame takes the Sun's shadows.
+        app.update();
+        let mut suns = app.world_mut().query_filtered::<(&DirectionalLight, &RenderLayers, &CascadeShadowConfig, &Transform), With<StagedSun>>();
+        let (light, layers, config, t) = suns.single(app.world()).expect("one StagedSun");
+        assert_eq!(*layers, RenderLayers::layer(Slot::A.place()));
+        assert_eq!((light.color, light.illuminance), (want.light_color, want.illuminance));
+        assert!(t.forward().as_vec3().abs_diff_eq(-want.light_dir, 1e-5));
+        assert!(light.shadow_maps_enabled && same_cascades(config, &cascades));
+        app.world_mut().entity_mut(cam).despawn();
+        app.update();
+        assert_eq!(app.world_mut().query_filtered::<(), With<StagedSun>>().iter(app.world()).count(), 0, "gone with the portal camera");
     }
 }

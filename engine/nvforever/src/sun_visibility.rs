@@ -650,9 +650,9 @@ pub(crate) fn marking_needed(vis: Res<SunVisibility>, air: Option<Res<crate::med
     vis.active() || air.is_some_and(|a| a.0) || !marked.is_empty()
 }
 
-type ViewCandidate = (Entity, Has<SunVisibilityView>, Has<FlyCam>, Has<ReflectionCamera>, Has<LensCamera>);
+type ViewCandidate = (Entity, Has<SunVisibilityView>, Has<FlyCam>, Has<ReflectionCamera>, Has<LensCamera>, Has<crate::portal::PortalCamera>);
 /// The world cameras and the views still marked.
-type ViewFilter = Or<(With<FlyCam>, With<ReflectionCamera>, With<LensCamera>, With<SunVisibilityView>)>;
+type ViewFilter = Or<(With<FlyCam>, With<ReflectionCamera>, With<LensCamera>, With<crate::portal::PortalCamera>, With<SunVisibilityView>)>;
 /// The sun light and the lights still marked.
 type LightCandidate = (Entity, Has<Sun>, Has<OutdoorSunLight>);
 type LightFilter = Or<(With<Sun>, With<OutdoorSunLight>)>;
@@ -679,8 +679,8 @@ pub(crate) fn mark_targets(
             commands.entity(e).try_remove::<OutdoorSunLight>();
         }
     }
-    for (e, marked, fly, reflection, lens) in &views {
-        let want = active && (fly || reflection || lens);
+    for (e, marked, fly, reflection, lens, portal) in &views {
+        let want = active && (fly || reflection || lens || portal);
         if want && !marked {
             commands.entity(e).try_insert(SunVisibilityView);
         } else if !want && marked {

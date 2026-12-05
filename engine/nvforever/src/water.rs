@@ -61,7 +61,7 @@ use crate::reflection::{Reflection, WATER_LAYER};
 use crate::river_flow::{surface_flow, FlowDirection};
 use crate::ripples::Ripples;
 use crate::sky::SkyState;
-use crate::world::{Streamer, WorldData, WorldRoot};
+use crate::world::{Streamer, WorldData};
 use bevy::asset::{embedded_asset, load_internal_asset, uuid_handle};
 use bevy::camera::visibility::RenderLayers;
 use bevy::ecs::system::SystemParam;
@@ -787,15 +787,18 @@ fn spawn_distant_plane(
 pub fn distant_water(
     mut commands: Commands,
     world: Res<WorldData>,
-    streamer: Res<Streamer>,
+    current: Res<Streamer>,
     lod: Res<LodState>,
-    root: Query<Entity, With<WorldRoot>>,
+    exterior: crate::exterior_view::Exterior,
     mut dw: ResMut<DistantWater>,
     mut models: ModelCtx,
     mut water: WaterCtx,
     pace: Res<crate::stream_pace::StreamPace>,
 ) {
-    let Ok(root) = root.single() else { return };
+    // Under the exterior's root, beside its cells (`crate::exterior_view`: indoors with the
+    // exterior staged, seamless doors, #5771, the staged place's seen through the doorway).
+    let Some(root) = exterior.root() else { return };
+    let streamer = exterior.streamer(&current);
     let on = lod.enabled && streamer.interior.is_none();
     let want_key = (world.world, lod.choice(), on);
     let dwm = &mut *dw;

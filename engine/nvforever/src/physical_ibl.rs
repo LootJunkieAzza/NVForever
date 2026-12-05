@@ -649,7 +649,7 @@ fn update_physical_ibl(
     mut state: ResMut<PhysicalIblState>,
     mut cameras: Query<
         (Entity, Option<&mut EnvironmentMapLight>),
-        (With<Camera3d>, Or<(With<FlyCam>, With<ReflectionCamera>, With<LensCamera>)>),
+        (With<Camera3d>, Or<(With<FlyCam>, With<ReflectionCamera>, With<LensCamera>, With<crate::portal::PortalCamera>)>),
     >,
 ) {
     // When this run's world camera gets the reflection cube (under Physical lighting only where

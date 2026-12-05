@@ -307,15 +307,16 @@ fn grow_owed(
 
 /// Hide the grass meshes that lie wholly beyond the grass distance (the shader has
 /// lowered all their plants into the ground), or all of them while grass is switched
-/// off, and count the plants.
+/// off, and count the plants. The distance is the exterior's eye's (`crate::exterior_view`:
+/// indoors with the exterior staged, seamless doors, #5771, its view through the doorway).
 fn cull(
     config: Res<GrassConfig>,
     mut cache: ResMut<GrassCache>,
-    camera: Query<&GlobalTransform, crate::fly::WorldCamera>,
+    exterior: crate::exterior_view::Exterior,
     mut chunks: Query<(&GrassChunk, &mut Visibility)>,
 ) {
-    let Ok(cam) = camera.single() else { return };
-    let eye = bevy_to_game(cam.translation());
+    let Some(eye) = exterior.eye() else { return };
+    let eye = bevy_to_game(eye);
     let reach = config.fade_start + config.fade_range;
     let (mut plants, mut near) = (0, 0);
     for (c, mut v) in &mut chunks {

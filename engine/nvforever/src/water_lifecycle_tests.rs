@@ -2,7 +2,7 @@
 use super::*;
 use crate::authored_test_records::{record, sub, tes4, top, z};
 use crate::fly::FlyCam;
-use crate::world::{game_to_bevy, ReadAhead, StreamStats};
+use crate::world::{game_to_bevy, ReadAhead, StreamStats, WorldRoot};
 use bevy::ecs::system::RunSystemOnce;
 use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
 use bevy::pbr::DistanceFog;

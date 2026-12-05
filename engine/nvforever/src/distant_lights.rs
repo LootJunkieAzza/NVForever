@@ -61,7 +61,7 @@
 
 use crate::graphics::Graphics;
 use crate::sky::SkyState;
-use crate::world::{bevy_to_game, Streamer, WorldData, WorldRoot};
+use crate::world::{bevy_to_game, Streamer, WorldData};
 use bevy::asset::{embedded_asset, RenderAssetUsages};
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
@@ -1364,8 +1364,7 @@ fn update(
     data: Option<Res<nvf_assets::GameData>>,
     time: Res<Time>,
     mut state: ResMut<DistantLights>,
-    root: Query<Entity, With<WorldRoot>>,
-    camera: Query<&GlobalTransform, crate::fly::WorldCamera>,
+    exterior: crate::exterior_view::Exterior,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<GlowMaterial>>,
 ) {
@@ -1385,7 +1384,10 @@ fn update(
     if !wanted {
         return;
     }
-    let (Some(world), Some(streamer)) = (world, streamer) else { return };
+    // The exterior's cells, root and eye (`crate::exterior_view`: indoors with the exterior
+    // staged, seamless doors, #5771, the staged place's seen through the doorway).
+    let (Some(world), Some(current)) = (world, streamer) else { return };
+    let streamer = exterior.streamer(&current);
     if streamer.interior.is_some() {
         if st.entity.is_some() || st.centre.is_some() || st.job.is_some() {
             st.clear(&mut commands);
@@ -1420,8 +1422,8 @@ fn update(
         }
         return;
     }
-    let (Ok(root), Ok(cam)) = (root.single(), camera.single()) else { return };
-    let eye = bevy_to_game(cam.translation());
+    let (Some(root), Some(eye)) = (exterior.root(), exterior.eye()) else { return };
+    let eye = bevy_to_game(eye);
     let c = cell_of(eye.x, eye.y);
     if st.centre != Some(c) {
         st.centre = Some(c);

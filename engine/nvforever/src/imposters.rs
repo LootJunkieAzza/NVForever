@@ -10,10 +10,12 @@
 //! buildings in the loaded cells show [observed].
 //!
 //! The camera's position stands for the player's [engineering choice: in play mode the
-//! camera is the player's eye; the free-fly camera has no player].
+//! camera is the player's eye; the free-fly camera has no player]; indoors with the exterior
+//! staged behind a door (seamless doors, #5771), the exterior's view through the doorway
+//! (`crate::exterior_view`), and the imposters hang under the exterior's root.
 
 use crate::emittance::EmittanceState;
-use crate::world::{bevy_to_game, ref_affine, spawn_model, Streamer, WorldData, WorldRoot};
+use crate::world::{bevy_to_game, ref_affine, spawn_model, Streamer, WorldData};
 use bevy::prelude::*;
 use fnv_world::placed::base_object;
 use nvf_assets::model::ModelCtx;
@@ -35,14 +37,13 @@ pub fn update(
     world: Res<WorldData>,
     mut streamer: ResMut<Streamer>,
     mut state: ResMut<Imposters>,
-    root: Query<Entity, With<WorldRoot>>,
-    camera: Query<&GlobalTransform, crate::fly::WorldCamera>,
+    exterior: crate::exterior_view::Exterior,
     mut models: ModelCtx,
     mut emittance: ResMut<EmittanceState>,
 ) {
-    let (Ok(root), Ok(cam)) = (root.single(), camera.single()) else { return };
-    let g = bevy_to_game(cam.translation());
-    let regions: Vec<usize> = if streamer.interior.is_some() {
+    let (Some(root), Some(eye)) = (exterior.root(), exterior.eye()) else { return };
+    let g = bevy_to_game(eye);
+    let regions: Vec<usize> = if exterior.streamer(&streamer).interior.is_some() {
         Vec::new()
     } else {
         let rs = &world.imposters.regions;

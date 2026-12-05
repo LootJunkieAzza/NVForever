@@ -108,7 +108,7 @@ use crate::fade::{self, Fading};
 use crate::full_detail::{self, covered, fades_out, hand_off, steps, FullDetailRing, Grid};
 use crate::graphics::Graphics;
 use crate::lod::{BlockContents, LodState};
-use crate::world::{self, SpawnMode, StreamStats, Streamer, WorldData, WorldRoot};
+use crate::world::{self, SpawnMode, StreamStats, Streamer, WorldData};
 use bevy::camera::visibility::VisibilityRange;
 use bevy::light::NotShadowCaster;
 use bevy::math::Affine3A;
@@ -1005,16 +1005,19 @@ fn predecessor_goes(level: f32, covered: bool, leaving: bool, crossfade: bool) -
 
 /// The distant cells' streaming each frame (module notes); after the ring, before
 /// [`fade_distant`]. A settled frame (nothing under way, the inputs unchanged) returns
-/// after comparing them.
+/// after comparing them. Around the exterior's cells under its root: the current place's, or
+/// indoors with the exterior staged (seamless doors, #5771) the staged place's
+/// (`crate::exterior_view`), which a crossing leaves as they are; destroyed references'
+/// models and the hidden models are the current streamer's (kept there).
 #[allow(clippy::too_many_arguments)]
 pub fn stream(
     mut commands: Commands,
     world: Res<WorldData>,
     graphics: Res<Graphics>,
-    streamer: Res<Streamer>,
+    current: Res<Streamer>,
     (ring, lod, blocks): (Res<FullDetailRing>, Res<LodState>, Res<BlockContents>),
     mut state: ResMut<DistantState>,
-    root: Query<Entity, With<WorldRoot>>,
+    exterior: crate::exterior_view::Exterior,
     time: Res<Time>,
     mut models: ModelCtx,
     mut emittance: ResMut<EmittanceState>,
@@ -1027,10 +1030,11 @@ pub fn stream(
         return;
     }
     let started = Instant::now();
+    let (streamer, travels) = (exterior.streamer(&current), exterior.travels(&current));
     let centre = streamer.centre.filter(|_| streamer.interior.is_none());
     // Indoors (or the distant LOD off) with everything already gone: nothing to clean up.
     let empty = st.cells.is_empty() && st.spawning.is_empty() && st.dying.is_empty() && st.listing.is_empty() && st.listed.is_empty() && st.fitting.is_none();
-    if (centre.is_none() || !lod.enabled) && empty && st.world == world.world && st.travels == streamer.travels {
+    if (centre.is_none() || !lod.enabled) && empty && st.world == world.world && st.travels == travels {
         return;
     }
     let inner = streamer.radius.max(graphics.full_detail.radius());
@@ -1040,17 +1044,17 @@ pub fn stream(
         reach,
         lod: lod.enabled,
         world: world.world,
-        travels: streamer.travels,
+        travels,
         loaded: streamer.loaded.len(),
         loaded_fading: !streamer.fades.is_empty(),
         streaming: !streamer.settled || !streamer.spawning.is_empty(),
         ring_cells: ring.cells.len(),
         ring_moving: ring.cells.values().any(|s| !s.full()),
-        overrides: streamer.model_overrides.len(),
+        overrides: current.model_overrides.len(),
         blocks: blocks.rev(),
     };
     // Model overrides that came or went (one pass over the overrides, every frame).
-    let changed = override_changes(&st.overrides_seen, &streamer.model_overrides);
+    let changed = override_changes(&st.overrides_seen, &current.model_overrides);
     if st.quiet && st.settled == settle && changed.is_empty() {
         st.stats.ms += started.elapsed().as_secs_f64() * 1000.0;
         return;
@@ -1059,11 +1063,11 @@ pub fn stream(
     st.quiet = false;
     st.fade_dirty = true;
     world::despawn_dying(&mut commands, &mut st.dying, &children);
-    let travelled = st.world != world.world || st.travels != streamer.travels;
+    let travelled = st.world != world.world || st.travels != travels;
     if travelled || centre.is_none() || !lod.enabled {
         st.clear(&mut commands, travelled);
         st.world = world.world;
-        st.travels = streamer.travels;
+        st.travels = travels;
     }
     let shrank = reach < st.reach;
     if reach != st.reach {
@@ -1080,7 +1084,7 @@ pub fn stream(
         st.judged = None;
     }
     let Some(centre) = centre else { return };
-    let Ok(root) = root.single() else { return };
+    let Some(root) = exterior.root() else { return };
     let fading = streamer.fade_secs > 0.0;
     let cover = |c: &Grid| (streamer.loaded.contains_key(c) || ring.cells.contains_key(c)).then(|| scenery_level(streamer.cell_level(*c), &ring.cells, *c));
     let cover_full = |c: &Grid| (streamer.loaded.contains_key(c) && !streamer.fades.contains_key(c)) || ring.cells.get(c).is_some_and(|s| s.full());
@@ -1088,8 +1092,8 @@ pub fn stream(
     // The shapes of a reference whose override came go at once from every distant cell
     // holding it; the cells holding a changed one are judged again.
     if !changed.is_empty() {
-        st.overrides_seen = streamer.model_overrides.keys().copied().collect();
-        let came: HashSet<u32> = changed.iter().copied().filter(|r| streamer.model_overrides.contains_key(r)).collect();
+        st.overrides_seen = current.model_overrides.keys().copied().collect();
+        let came: HashSet<u32> = changed.iter().copied().filter(|r| current.model_overrides.contains_key(r)).collect();
         hide_overridden(&mut commands, st, &came, &children, &refs);
         mark_overridden(st, &changed);
     }
@@ -1124,7 +1128,7 @@ pub fn stream(
     let loaded = streamer.radius;
     let complete = (-loaded..=loaded).all(|dx| (-loaded..=loaded).all(|dy| streamer.loaded.contains_key(&(centre.0 + dx, centre.1 + dy))));
     let idle = streamer.settled && complete && streamer.spawning.is_empty() && !behind_screen && ring.idle(centre, loaded);
-    list_cells(&world, st, &want, centre, inner, idle && !streamer.ahead.busy(), &streamer.hide, &models.data.vfs, deadline);
+    list_cells(&world, st, &want, centre, inner, idle && !streamer.ahead.busy(), &current.hide, &models.data.vfs, deadline);
     if !idle {
         st.want = want;
         st.stats.ms += started.elapsed().as_secs_f64() * 1000.0;
@@ -1169,7 +1173,7 @@ pub fn stream(
     // given its share back before a spawn checks capacity.
     let mut budget = st.budget();
 
-    let ctx = SpawnCtx { world: &world, streamer: &streamer, simulated: sim.is_some() };
+    let ctx = SpawnCtx { world: &world, streamer: &current, simulated: sim.is_some() };
     let mut under_way: Vec<Grid> = st.spawning.keys().copied().collect();
     under_way.sort_by_key(|&c| order_key(c, centre));
     for c in under_way {
@@ -1193,7 +1197,7 @@ pub fn stream(
     again.sort_by_key(|&c| order_key(c, centre));
     todo.extend(again.into_iter().map(|c| (c, true)));
     let simulated = sim.is_some();
-    let skip = |e: &Entry| streamer.model_overrides.contains_key(&e.p.form_id) || !full_detail::drawn_for_enable_state(e.enabled, e.p.deleted(), simulated);
+    let skip = |e: &Entry| current.model_overrides.contains_key(&e.p.form_id) || !full_detail::drawn_for_enable_state(e.enabled, e.p.deleted(), simulated);
     let mut waiting = 0usize;
     let mut stopped = false;
     for (c, replaces) in todo {
@@ -1848,17 +1852,18 @@ fn game_position(e: Entity, cell: Entity, origin: Vec3, transforms: &Query<&Tran
 /// keep the last reach's fade. Runs after [`stream`], before `fade::fade_cells`. A frame
 /// with nothing to give returns at once: the stream quiet, nothing given last pass, and
 /// the eye where it was (or no range depending on it); a pass walks only the cells
-/// [`regive`] names.
+/// [`regive`] names. The exterior's cells and eye (`crate::exterior_view`: indoors with the
+/// exterior staged, seamless doors, #5771, its view through the doorway).
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn fade_distant(
     mut commands: Commands,
-    streamer: Res<Streamer>,
+    current: Res<Streamer>,
+    exterior: crate::exterior_view::Exterior,
     ring: Res<FullDetailRing>,
     mut state: ResMut<DistantState>,
     (children, parents, transforms): (Query<&Children>, Query<&ChildOf>, Query<&Transform>),
     meshes: Query<(), Fading>,
     casters: Query<Has<NotShadowCaster>, With<Mesh3d>>,
-    camera: Query<&GlobalTransform, crate::fly::WorldCamera>,
     moved: Query<&ChildOf, (Changed<Transform>, With<nvf_play::RefVisual>)>,
 ) {
     if state.cells.is_empty() {
@@ -1874,7 +1879,8 @@ pub fn fade_distant(
             st.fade_dirty = true;
         }
     }
-    let eye = camera.single().map(|g| crate::world::bevy_to_game(g.translation())).ok();
+    let eye = exterior.eye().map(crate::world::bevy_to_game);
+    let streamer = exterior.streamer(&current);
     if !state.fade_dirty && !(state.watch && state.eye_at != eye) {
         return;
     }
