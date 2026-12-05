@@ -319,7 +319,7 @@ fn each_player_gets_a_once_trigger_once() {
 }
 
 /// A trigger that disables itself (the generic one): spent for the player that set it
-/// off, standing for the rest; alone it is disabled as ever.
+/// off, standing for the rest; alone the host never sees it again, as when it was disabled.
 #[test]
 fn a_trigger_that_disables_itself_is_spent_for_one_player_only() {
     let f = fixture();
@@ -327,7 +327,10 @@ fn a_trigger_that_disables_itself_is_spent_for_one_player_only() {
     let mut alone = game(&f);
     alone.player.perks.insert(FormId(PERK), 1);
     enters(&mut alone, R_SPENT, FormId::PLAYER_REF.0);
-    assert!(!alone.world.is_enabled(FormId(R_SPENT)).unwrap());
+    assert_eq!(messages(&alone), 1);
+    // The host's player never sees it again, as when it was disabled.
+    enters(&mut alone, R_SPENT, FormId::PLAYER_REF.0);
+    assert_eq!(messages(&alone), 1);
 
     let mut g = game(&f);
     g.coop_actors.insert(FormId(R_GUEST), "B".into());
@@ -343,4 +346,24 @@ fn a_trigger_that_disables_itself_is_spent_for_one_player_only() {
     enters(&mut g, R_SPENT, R_GUEST);
     assert_eq!(told(&mut g), 0, "spent for the guest");
     assert!(g.world.is_enabled(FormId(R_SPENT)).unwrap());
+}
+
+/// The host played alone first: its spent trigger is in the save, so a guest that joins
+/// the loaded game still gets it and the host does not get it again.
+#[test]
+fn a_trigger_the_host_spent_alone_is_kept_in_the_save_for_a_guest_who_joins() {
+    let f = fixture();
+    let mut host = game(&f);
+    host.player.perks.insert(FormId(PERK), 1);
+    enters(&mut host, R_SPENT, FormId::PLAYER_REF.0);
+    assert_eq!(messages(&host), 1);
+    let snap = host.snapshot();
+    let world = World::new(&f.forms, &f.refs, SimConfig::default());
+    let mut g = Game::restore(&f.data, world, GameConfig::default(), &snap).unwrap();
+    g.coop_actors.insert(FormId(R_GUEST), "B".into());
+    g.set_coop_perks(FormId(R_GUEST), &[PERK]);
+    enters(&mut g, R_SPENT, FormId::PLAYER_REF.0);
+    assert_eq!(messages(&g), 0, "the host does not get it again");
+    enters(&mut g, R_SPENT, R_GUEST);
+    assert_eq!(told(&mut g), 2, "the guest does");
 }

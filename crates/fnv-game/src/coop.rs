@@ -116,9 +116,12 @@ fn guest_lines(data: &GameData) -> BTreeSet<FormId> {
 // Each player gets such a trigger once, as each would in its own game [design]: a guest's
 // run has variables of its own (its `doonce`), and the trigger's own `disable` or
 // `MarkForDelete` spends it for the player it ran for ([`Game::coop_trigger_spent`]) and
-// leaves it standing for the others. Both are kept for the session, not in the save: a
-// loaded game gives each player its message once more. A trigger the host's player
-// disabled before anyone else was in the game stays disabled.
+// leaves it standing for the others. The host's own player is kept the same way, also
+// alone, so a trigger it set off before anyone joined is still there for a guest who comes
+// later; the host never sees it again, as when it was disabled. The host's spent set is in
+// the save ([`GameSnapshot::perk_triggers_spent`]); a guest's, and the guests' variables,
+// are kept for the session. A save made before this keeps its triggers already disabled
+// disabled: a guest does not get those.
 //
 // Which scripts are encounters is read from the load order's scripts themselves
 // ([`find_coop_encounters`]), so a mod's encounters built the same way count too:
@@ -911,6 +914,14 @@ impl Game<'_> {
     /// [`find_coop_encounters`]), found once.
     pub fn coop_perk_triggers(&self) -> &BTreeSet<FormId> {
         self.coop_perk_triggers.get_or_init(|| find_coop_perk_triggers(self))
+    }
+
+    /// `r`'s script is a trigger any player sets off that asks the player's perks
+    /// ([`Game::coop_perk_triggers`]), with or without other players in the game: each
+    /// player has it once, the host's own too (its own `disable` is kept as "spent" so a
+    /// player who joins later still gets it; [`Game::spend_perk_trigger`]).
+    pub fn perk_trigger_script(&self, r: FormId) -> bool {
+        self.ref_script(r).is_some_and(|s| self.coop_perk_triggers().contains(&s))
     }
 
     /// `r`'s script is a trigger any player sets off that asks the player's perks
