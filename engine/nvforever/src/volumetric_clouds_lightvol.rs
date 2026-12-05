@@ -1510,6 +1510,11 @@ pub(crate) mod gpu {
         trace
     }
 
+    pub(crate) struct LvTrace {
+        pub(crate) draw: Option<(RenderPipeline, BindGroup)>,
+        pub(crate) views: [TextureView; 2],
+    }
+
     /// The trace's inputs the light volume binds too: its uniform, the march's uniform, the base
     /// noise, its sampler, the erosion noise.
     pub(crate) type LvInputs<'a> = (&'a UniformBuffer<MediumTraceUniform>, &'a UniformBuffer<CloudVolumeUniform>, &'a TextureView, &'a Sampler, &'a TextureView);
@@ -1570,12 +1575,12 @@ pub(crate) mod gpu {
     /// Before the trace, on its encoder [design, B2]: this frame's planned
     /// layers of each level's back set (the far level first, top down, then the near level), each
     /// level under its GPU span (`nvf_cloud_light_far`, `nvf_cloud_light_near`); returns the
-    /// trace's light-volume pipeline and the bind group of the fronts, or `None` while a pipeline
-    /// compiles, the volume is off or no level has a finished set yet, so the trace draws its
-    /// legacy variant meanwhile (a plan that could not be encoded resets the sets next frame).
+    /// completed light-volume fronts and the fragment draw if its pipeline is ready.
+    /// A disabled volume or missing fronts uses the legacy variant. A plan that
+    /// could not be encoded resets the sets next frame.
     /// The layers need the producer and the bind groups alone, not the trace's own pipeline
     /// (#5078): a light-volume variant of the trace still compiling does not undo the plan.
-    pub(crate) fn lv_encode(gpu: &mut LvGpu, ctx: &mut RenderContext, (cache, device): (&PipelineCache, &RenderDevice), inputs: LvInputs, diagnostics: Option<&DiagnosticsRecorder>) -> Option<(RenderPipeline, BindGroup)> {
+    pub(crate) fn lv_encode(gpu: &mut LvGpu, ctx: &mut RenderContext, (cache, device): (&PipelineCache, &RenderDevice), inputs: LvInputs, diagnostics: Option<&DiagnosticsRecorder>) -> Option<LvTrace> {
         let LvGpu(state, _, pipelines) = gpu;
         let state = state.as_mut()?;
         // The producer for each level with layers this frame (`lv_prepare` planned only with it
@@ -1613,12 +1618,16 @@ pub(crate) mod gpu {
             state.schedule.encoded();
         }
         let [near, far] = state.schedule.fronts();
-        if near.is_none() && far.is_none() {
-            return None;
-        }
-        // The trace by this frame's uniform.
-        let trace = cache.get_render_pipeline(pipelines.trace(state.key.entry, state.views)?)?.clone();
-        Some((trace, groups.trace[near.unwrap_or(0) & 1][far.unwrap_or(0) & 1].clone()))
+        let near_view = near.and_then(|set| Some(&state.levels[0].as_ref()?[set & 1].whole));
+        let far_view = far.and_then(|set| Some(&state.levels[1].as_ref()?[set & 1].whole));
+        // Missing levels have their enable bit cleared. Alias the other texture in
+        // that binding and use these fronts even if the fragment pipeline is pending.
+        let views = [near_view.or(far_view)?.clone(), far_view.or(near_view)?.clone()];
+        let draw = pipelines.trace(state.key.entry, state.views).and_then(|id| {
+            let trace = cache.get_render_pipeline(id)?.clone();
+            Some((trace, groups.trace[near.unwrap_or(0) & 1][far.unwrap_or(0) & 1].clone()))
+        });
+        Some(LvTrace { draw, views })
     }
 }
 
