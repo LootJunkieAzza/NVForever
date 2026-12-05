@@ -872,7 +872,7 @@ impl Online {
             let Some(a) = asking.remove(&peer) else { return };
             if yes {
                 c.accept(peer);
-                self.remember(a.key);
+                Self::remember(&mut self.admitted, a.key);
                 let remotes = hosted_pair(&mut self.events, self.my_key, Some(a.key), hosted::Side::Host, a.candidates);
                 peers.insert(peer, Peer { key: a.key, remotes, agent: None });
                 self.events.push(OnlineEvent::Note(format!("{} (guest {peer}): let in", a.name)));
@@ -1026,13 +1026,13 @@ impl Online {
 
     /// Remember a game the host chose to let in: only an explicit Let In counts, never a
     /// join taken because approval was off, and the list is capped.
-    fn remember(&mut self, key: [u8; 32]) {
+    fn remember(admitted: &mut Vec<[u8; 32]>, key: [u8; 32]) {
         const KEPT: usize = 64;
-        if !self.admitted.contains(&key) {
-            if self.admitted.len() >= KEPT {
-                self.admitted.remove(0);
+        if !admitted.contains(&key) {
+            if admitted.len() >= KEPT {
+                admitted.remove(0);
             }
-            self.admitted.push(key);
+            admitted.push(key);
         }
     }
 
@@ -1700,7 +1700,7 @@ mod tests {
     fn only_so_many_games_are_remembered() {
         let mut o = Online::new("http://127.0.0.1:1", None, Side::Host { client: None, peers: HashMap::new(), asking: HashMap::new(), secret: None, code: None }, vec![]);
         for i in 0..100u8 {
-            o.remember([i; 32]);
+            Online::remember(&mut o.admitted, [i; 32]);
         }
         assert_eq!(o.admitted.len(), 64);
         assert!(!o.admitted.contains(&[0; 32]) && o.admitted.contains(&[99; 32]));
