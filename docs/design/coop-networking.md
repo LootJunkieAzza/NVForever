@@ -447,7 +447,11 @@ Each phase is its own pull request with an issue first (CLAUDE.md), once this le
    A game the host let in once is not asked about again while the lobby lasts (`Online::admitted`,
    by key): a guest's load restarts its game and it joins the same lobby as a new peer of the
    service, and asking the host again looked like being dropped from the lobby (owner, 2026-12-04).
-   A Kick or a Ban forgets the key. Wire format unchanged.
+   A Kick or a Ban forgets the key. Wire format unchanged. The key in a join request is only
+   claimed, so the handshake must prove it: a session from an address another key was let in on
+   is ignored, and for 30 s after a claim is taken a key nobody let in is ignored (`Online::session_is_theirs`).
+   Limit: the host's Noise layer admits any key that handshakes, so a thief who learns the host's
+   address by another route is not stopped by this; it only stops the claim from being a cheaper way in.
 3. ~~Where the Worker lives~~ **Decided 2026-11-24:** a repository of its own, like the other
    Cloudflare applications.
 4. ~~Peer relay default~~ **Decided 2026-11-24: on** (the Relay for other players row).
