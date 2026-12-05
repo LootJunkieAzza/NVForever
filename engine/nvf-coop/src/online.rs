@@ -601,9 +601,6 @@ impl Online {
                                 } else {
                                     self.events.push(OnlineEvent::Note(format!("{name} (guest {peer}) asks to join: let in")));
                                 }
-                                if !self.admitted.contains(&key) {
-                                    self.admitted.push(key);
-                                }
                                 let remotes = hosted_pair(&mut self.events, self.my_key, Some(key), hosted::Side::Host, candidates);
                                 peers.insert(peer, Peer { key, remotes, agent: None });
                             } else {
@@ -875,9 +872,7 @@ impl Online {
             let Some(a) = asking.remove(&peer) else { return };
             if yes {
                 c.accept(peer);
-                if !self.admitted.contains(&a.key) {
-                    self.admitted.push(a.key);
-                }
+                self.remember(a.key);
                 let remotes = hosted_pair(&mut self.events, self.my_key, Some(a.key), hosted::Side::Host, a.candidates);
                 peers.insert(peer, Peer { key: a.key, remotes, agent: None });
                 self.events.push(OnlineEvent::Note(format!("{} (guest {peer}): let in", a.name)));
@@ -1027,6 +1022,29 @@ impl Online {
         if !self.banned.contains(&key) {
             self.banned.push(key);
         }
+    }
+
+    /// Remember a game the host chose to let in: only an explicit Let In counts, never a
+    /// join taken because approval was off, and the list is capped.
+    fn remember(&mut self, key: [u8; 32]) {
+        const KEPT: usize = 64;
+        if !self.admitted.contains(&key) {
+            if self.admitted.len() >= KEPT {
+                self.admitted.remove(0);
+            }
+            self.admitted.push(key);
+        }
+    }
+
+    /// A handshake from `at` proved `key`. The key in a join request is only claimed, so a
+    /// returning game that skipped the ask must also be the game that holds that key: a
+    /// session from an address another key was let in on, and none of `key`'s own, is not
+    /// let in.
+    pub fn session_is_theirs(&self, at: SocketAddr, key: &[u8; 32]) -> bool {
+        let Side::Host { peers, .. } = &self.side else { return true };
+        let at = nvf_nat::candidate::canonical(at);
+        let claims = |p: &Peer| p.remotes.iter().any(|c| c.addr == at || (c.kind != Kind::Relayed && c.addr.ip() == at.ip()));
+        peers.values().any(|p| p.key == *key && claims(p)) || !peers.values().any(|p| p.key != *key && claims(p))
     }
 
     /// The host kicked the player with `key`: it is asked about again if it comes back.
@@ -1660,5 +1678,31 @@ mod tests {
         let mut fresh = host();
         fresh.on_text(&join(1, "G", &key), now);
         assert!(asked(&mut fresh), "a new lobby asks again");
+    }
+    #[test]
+    fn a_claimed_key_must_be_the_one_that_shakes_hands() {
+        let mut o = Online::new("http://127.0.0.1:1", None, Side::Host { client: Some(HostClient::new("s")), peers: HashMap::new(), asking: HashMap::new(), secret: Some("s".into()), code: None }, vec!["192.168.1.2:47960".parse().unwrap()]);
+        let (real, thief) = ([0xefu8; 32], [0x12u8; 32]);
+        let direct: SocketAddr = "203.0.113.7:50000".parse().unwrap();
+        let stand_in: SocketAddr = "10.255.1.1:9".parse().unwrap();
+        if let Side::Host { peers, .. } = &mut o.side {
+            peers.insert(1, Peer { key: real, remotes: vec![Candidate::new(Kind::ServerReflexive, direct), Candidate::new(Kind::Relayed, stand_in)], agent: None });
+        }
+        assert!(o.session_is_theirs(direct, &real));
+        assert!(o.session_is_theirs("203.0.113.7:61000".parse().unwrap(), &real), "a NAT may change the port");
+        assert!(o.session_is_theirs(stand_in, &real));
+        assert!(!o.session_is_theirs(direct, &thief), "another key from the address the real one was let in on");
+        assert!(!o.session_is_theirs(stand_in, &thief), "another key through the real one's relay pairing");
+        assert!(o.session_is_theirs("198.51.100.1:5".parse().unwrap(), &thief), "an address nobody was let in on is not this check's business");
+    }
+
+    #[test]
+    fn only_so_many_games_are_remembered() {
+        let mut o = Online::new("http://127.0.0.1:1", None, Side::Host { client: None, peers: HashMap::new(), asking: HashMap::new(), secret: None, code: None }, vec![]);
+        for i in 0..100u8 {
+            o.remember([i; 32]);
+        }
+        assert_eq!(o.admitted.len(), 64);
+        assert!(!o.admitted.contains(&[0; 32]) && o.admitted.contains(&[99; 32]));
     }
 }

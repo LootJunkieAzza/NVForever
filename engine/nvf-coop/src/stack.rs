@@ -541,6 +541,11 @@ impl Inner {
                 }
                 let Some(at) = made else { return };
                 let Some(key) = self.secure.remote_key(at) else { return };
+                if self.host && self.online.as_ref().is_some_and(|o| !o.session_is_theirs(at, &key)) {
+                    self.secure.forget(at);
+                    self.event(OnlineEvent::Note(format!("{at} proved key {}, not the one let in on that address: ignored", crate::noise::fingerprint(&key))));
+                    return;
+                }
                 if !self.host {
                     // With an online code, the host is the key the service gave: no other.
                     let pinned = self.online.as_ref().and_then(Online::host_key);
