@@ -787,6 +787,8 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                 info!("replication: player {} holds {n} perks and traits the host knows", id + 1);
             }
         }
+        // A guest that left before its actor was made takes its perks with it.
+        r.perks_in.retain(|id, _| coop.peers.contains_key(id));
         for (summon, to) in summons {
             r.effects_sent += 1;
             for &id in &to {
@@ -1004,7 +1006,7 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
 }
 
 /// How often a guest tells the host its perks when they have not changed (seconds): the
-/// host may have missed it (a stream that started again, a guest that came back).
+/// host may have missed it (a stream that started again, a guest that came back) [design].
 const PERKS_EVERY: f32 = 15.0;
 
 /// The item that tells the host the guest's perks, when they changed since `sent` or it

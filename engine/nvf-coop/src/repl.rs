@@ -34,7 +34,7 @@ pub mod kind {
     /// Guest to host: the perks and traits the guest's character holds ([`super::pack_perks`]),
     /// for the scripts the host runs on its behalf (a trigger it walked into that asks
     /// `player.HasPerk`).
-    pub const PERKS: u8 = 0x14;
+    pub const PERKS: u8 = 0x15;
 }
 
 /// The components of a reference.

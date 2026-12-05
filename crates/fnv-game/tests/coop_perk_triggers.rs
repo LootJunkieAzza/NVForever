@@ -318,19 +318,21 @@ fn each_player_gets_a_once_trigger_once() {
     assert_eq!((g.sound_requests.len(), messages(&g)), (1, 1));
 }
 
-/// A trigger that disables itself (the generic one): spent for the player that set it
-/// off, standing for the rest; alone the host never sees it again, as when it was disabled.
+/// A trigger that disables itself (the generic one): in a co-op game spent for the player
+/// that set it off, standing for the rest.
 #[test]
 fn a_trigger_that_disables_itself_is_spent_for_one_player_only() {
     let f = fixture();
-    // Alone: single player, the trigger is disabled.
+    // The host alone in a co-op game (a lobby is open, nobody has joined): the host never
+    // sees it again, as when it was disabled, but it stands for a player who joins.
     let mut alone = game(&f);
+    alone.coop_game = true;
     alone.player.perks.insert(FormId(PERK), 1);
     enters(&mut alone, R_SPENT, FormId::PLAYER_REF.0);
     assert_eq!(messages(&alone), 1);
-    // The host's player never sees it again, as when it was disabled.
     enters(&mut alone, R_SPENT, FormId::PLAYER_REF.0);
     assert_eq!(messages(&alone), 1);
+    assert!(alone.world.is_enabled(FormId(R_SPENT)).unwrap());
 
     let mut g = game(&f);
     g.coop_actors.insert(FormId(R_GUEST), "B".into());
@@ -354,6 +356,7 @@ fn a_trigger_that_disables_itself_is_spent_for_one_player_only() {
 fn a_trigger_the_host_spent_alone_is_kept_in_the_save_for_a_guest_who_joins() {
     let f = fixture();
     let mut host = game(&f);
+    host.coop_game = true;
     host.player.perks.insert(FormId(PERK), 1);
     enters(&mut host, R_SPENT, FormId::PLAYER_REF.0);
     assert_eq!(messages(&host), 1);
@@ -366,4 +369,22 @@ fn a_trigger_the_host_spent_alone_is_kept_in_the_save_for_a_guest_who_joins() {
     assert_eq!(messages(&g), 0, "the host does not get it again");
     enters(&mut g, R_SPENT, R_GUEST);
     assert_eq!(told(&mut g), 2, "the guest does");
+}
+
+/// Single player is as it was: the trigger's own `disable` is done, nothing is spent and
+/// the save gains nothing; a save with a spent set (made in a co-op game) keeps it.
+#[test]
+fn single_player_still_disables_the_trigger_and_saves_nothing_new() {
+    let f = fixture();
+    let mut g = game(&f);
+    g.player.perks.insert(FormId(PERK), 1);
+    enters(&mut g, R_SPENT, FormId::PLAYER_REF.0);
+    assert_eq!(messages(&g), 1);
+    assert!(!g.world.is_enabled(FormId(R_SPENT)).unwrap(), "disabled, as ever");
+    assert!(g.coop_trigger_spent.is_empty());
+    assert!(g.snapshot().perk_triggers_spent.is_empty());
+    // The doonce trigger runs its block once through its own variable.
+    enters(&mut g, R_ONCE, FormId::PLAYER_REF.0);
+    enters(&mut g, R_ONCE, FormId::PLAYER_REF.0);
+    assert_eq!(g.sound_requests.len(), 1 + 1, "one sound for each trigger, once each");
 }

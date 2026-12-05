@@ -84,7 +84,7 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// 142: a player's state carries its flashlight's look ([`PlayerState::light`], while
 /// [`flag::LIGHT`] is set).
 /// 150: the explosion item (`repl::Blast`, item kind 0x13, both ways).
-/// 175: a guest's perks and traits for the host (`repl::pack_perks`, item kind 0x14), and the
+/// 175: a guest's perks and traits for the host (`repl::pack_perks`, item kind 0x15), and the
 /// messages and sounds the host's scripts show or play for one player alone
 /// (`repl::Effect::Shown`, `repl::Effect::Heard`).
 /// A game joins only a host of exactly its own version, so a build with the item and one

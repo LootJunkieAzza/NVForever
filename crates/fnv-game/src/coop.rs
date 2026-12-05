@@ -108,7 +108,7 @@ fn guest_lines(data: &GameData) -> BTreeSet<FormId> {
 // set off by any player who walks into it, run on the host for that player
 // ([`Game::coop_acting`]):
 // - `player.HasPerk` is that player's character's, as its own game told the host
-//   ([`Game::coop_perks`]);
+//   ([`Game::coop_player_perks`]);
 // - what the script shows and plays for "the player" (`ShowMessage`, `PlaySound`) goes to
 //   that player alone ([`CoopNotice`]), as in the original it reaches only the one
 //   player there is;
@@ -116,12 +116,12 @@ fn guest_lines(data: &GameData) -> BTreeSet<FormId> {
 // Each player gets such a trigger once, as each would in its own game [design]: a guest's
 // run has variables of its own (its `doonce`), and the trigger's own `disable` or
 // `MarkForDelete` spends it for the player it ran for ([`Game::coop_trigger_spent`]) and
-// leaves it standing for the others. The host's own player is kept the same way, also
-// alone, so a trigger it set off before anyone joined is still there for a guest who comes
+// leaves it standing for the others. In a co-op game the host's own player is kept the
+// same way, also alone, so a trigger it set off before anyone joined is still there for a guest who comes
 // later; the host never sees it again, as when it was disabled. The host's spent set is in
 // the save ([`GameSnapshot::perk_triggers_spent`]); a guest's, and the guests' variables,
 // are kept for the session. A save made before this keeps its triggers already disabled
-// disabled: a guest does not get those.
+// disabled: a guest does not get those. Single player is as it was.
 //
 // Which scripts are encounters is read from the load order's scripts themselves
 // ([`find_coop_encounters`]), so a mod's encounters built the same way count too:
@@ -917,11 +917,13 @@ impl Game<'_> {
     }
 
     /// `r`'s script is a trigger any player sets off that asks the player's perks
-    /// ([`Game::coop_perk_triggers`]), with or without other players in the game: each
+    /// ([`Game::coop_perk_triggers`]) in a co-op game (a lobby hosted or joined, with or
+    /// without another player in it yet; single player is as it was): each
     /// player has it once, the host's own too (its own `disable` is kept as "spent" so a
     /// player who joins later still gets it; [`Game::spend_perk_trigger`]).
     pub fn perk_trigger_script(&self, r: FormId) -> bool {
-        self.ref_script(r).is_some_and(|s| self.coop_perk_triggers().contains(&s))
+        (self.coop_game || !self.coop_actors.is_empty())
+            && self.ref_script(r).is_some_and(|s| self.coop_perk_triggers().contains(&s))
     }
 
     /// `r`'s script is a trigger any player sets off that asks the player's perks
@@ -961,10 +963,10 @@ impl Game<'_> {
         }
     }
 
-    /// Whether another player's character holds `perk` ([`Game::coop_perks`]; a player
+    /// Whether another player's character holds `perk` ([`Game::coop_player_perks`]; a player
     /// whose game has not told the host yet holds none).
     pub fn coop_has_perk(&self, player: FormId, perk: FormId) -> bool {
-        self.coop_perks.get(&player).is_some_and(|p| p.contains(&perk))
+        self.coop_player_perks.get(&player).is_some_and(|p| p.contains(&perk))
     }
 
     /// Take a guest's perks (the forms it names that are perks of the load order) for its
@@ -976,7 +978,7 @@ impl Game<'_> {
         }
         let kept: BTreeSet<FormId> = perks.iter().map(|&p| FormId(p)).filter(|p| self.data.perks.contains_key(p)).collect();
         let n = kept.len();
-        self.coop_perks.insert(player, kept);
+        self.coop_player_perks.insert(player, kept);
         n
     }
 
