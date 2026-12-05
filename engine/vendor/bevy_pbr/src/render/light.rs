@@ -3500,9 +3500,7 @@ pub(crate) fn specialize_shadows(
             .mesh_key
             .contains(MeshPipelineKey::UNCLIPPED_DEPTH_ORTHO)
             && !depth_clip_control_supported;
-        let is_depth_only_opaque = !item
-            .mesh_key
-            .intersects(MeshPipelineKey::MAY_DISCARD | MeshPipelineKey::PREPASS_READS_MATERIAL)
+        let is_depth_only_opaque = is_depth_only_opaque_prepass(item.mesh_key)
             && !emulate_unclipped_depth;
         let draw_function = if is_depth_only_opaque {
             item.properties
@@ -4649,7 +4647,12 @@ pub fn nvf_host_shadow_views(
     mut commands: Commands,
     hold: Option<Res<HoldLightShadowMaps>>,
     sorted_cameras: Res<SortedCameras>,
-    cameras: Query<(&ExtractedCamera, Has<ViewLightEntities>, Has<SkipGpuPreprocess>)>,
+    cameras: Query<(
+        &ExtractedCamera,
+        Has<ViewLightEntities>,
+        Has<SkipGpuPreprocess>,
+        Option<&ExtractedClusterConfig>,
+    )>,
     windows: Query<(MainEntity, &bevy_render::view::ExtractedWindow)>,
     views: Query<(Entity, &LightEntity, Has<NvfHostedView>), With<RootNonCameraView>>,
     stale: Query<Entity, (With<NvfHostedView>, Without<RootNonCameraView>)>,
@@ -4664,7 +4667,7 @@ pub fn nvf_host_shadow_views(
         .map(|camera| camera.entity)
         .filter(|_| on)
         .find(|entity| {
-            cameras.get(*entity).is_ok_and(|(camera, lights, skip)| {
+            cameras.get(*entity).is_ok_and(|(camera, lights, skip, clusters)| {
                 // A camera whose window has no size (minimized) is not drawn: the driver
                 // skips its schedule, and with it what it hosts.
                 let drawn = match &camera.target {
@@ -4674,7 +4677,8 @@ pub fn nvf_host_shadow_views(
                         .is_some_and(|(_, w)| w.physical_width > 0 && w.physical_height > 0),
                     _ => true,
                 };
-                lights && !skip && drawn && camera.schedule == core_3d
+                let clustered = clusters.is_some_and(|config| config.dimensions != bevy_math::UVec3::ZERO);
+                lights && clustered && !skip && drawn && camera.schedule == core_3d
             })
         });
     for (entity, light, hosted) in &views {
