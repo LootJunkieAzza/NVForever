@@ -183,7 +183,7 @@ pub(super) fn host_places(coop: &mut Coop, g: &mut fnv_game::Game, sim: Option<&
         .collect();
     let ok = |p: Place| {
         sim.is_some_and(|s| match p {
-            Place::Interior(c) => s.forms.sig(FormId(c)) == Some(*b"CELL"),
+            Place::Interior(c) => s.forms.sig(FormId(c)) == Some(*b"CELL") && s.refs.world_of(FormId(c)).is_none(),
             Place::Exterior(w) => s.forms.sig(FormId(w)) == Some(*b"WRLD"),
         })
     };

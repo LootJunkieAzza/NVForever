@@ -148,9 +148,9 @@ cell, the feet and the heading, by the character's ID (§3.2).
 - **Who writes it.** The host, from the place it sees on that guest's own connection
   (`nvforever` `coop/places.rs`). A guest sends no place. The only thing it names is its
   character, in the join choice, which the host already holds to one character per
-  connection. A character that another heard connection holds is neither answered nor
-  followed.
-- **What is kept.** A place whose cell or worldspace is a record of the host's load order
+  connection. A character that another heard connection holds is answered with
+  "no place" and not followed.
+- **What is kept.** A place whose cell (an interior cell, for an interior place) or worldspace is a record of the host's load order
   and whose numbers are finite and within `SavedPlace::LIMIT`; nothing else. Recording starts
   once the guest has arrived where the host sent it (within 1500 units of its saved place, or
   of the host when it had none), or 30 s after the join choice, so the place a guest's own

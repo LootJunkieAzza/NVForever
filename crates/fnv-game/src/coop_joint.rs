@@ -122,9 +122,23 @@ impl SessionPresence {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct SavedPlace {
     pub interior: bool,
+    /// Saved as a `"0x%08X"` string so the save remapper moves it with the load order.
+    #[serde(with = "hex_form")]
     pub cell: u32,
     pub feet: [f32; 3],
     pub yaw: f32,
+}
+
+/// `u32` FormID <-> `"0x%08X"` text, the shape the save remapper rewrites.
+mod hex_form {
+    pub fn serialize<S: serde::Serializer>(v: &u32, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_str(&format_args!("0x{v:08X}"))
+    }
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+        let t = <String as serde::Deserialize>::deserialize(d)?;
+        let hex = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")).unwrap_or(&t);
+        u32::from_str_radix(hex, 16).map_err(serde::de::Error::custom)
+    }
 }
 
 impl SavedPlace {
