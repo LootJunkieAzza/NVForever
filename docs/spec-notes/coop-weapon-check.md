@@ -17,5 +17,5 @@ player's items of a form type into a container (`RemoveAllTypedItems`).
 - A guest that stops being a guest (it leaves the host, or the link is gone) inside Dead Money's
   checkpoint gets its items back with the rest: the strip's own give-back is the host's story, which
   a game that is no guest never plays. The items are missing only while the guest is in the add-on
-  with the host [design].
+  with the host: the add-on's gear the host's story handed it (the collar, the jumpsuit) goes first [design].
 - Single player is unchanged: this runs only with the co-op effects set (the host in a session).

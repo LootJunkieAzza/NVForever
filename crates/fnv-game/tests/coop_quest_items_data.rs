@@ -534,7 +534,9 @@ fn dead_moneys_gear_stays_in_the_sierra_madre() {
     // no guest any more, everything every checkpoint holds, the strip's too, is given back.
     let mut leaver = Game::restore(&l.data, World::restore(&l.forms, &l.refs, &back.sim).unwrap(), saver.cfg, &back).unwrap();
     assert_eq!(held(&mut leaver, pistol), 0, "left: the pistol is in the checkpoint");
+    assert!(held(&mut leaver, collar) > 0, "left: the collar is still on before");
     assert!(leaver.coop_check_out_all() > 0, "left: the checkpoints give the guest's items back");
+    assert_eq!(held(&mut leaver, collar), 0, "left: the add-on's collar stays in the add-on");
     assert_eq!(held(&mut leaver, pistol), 1, "left: the guest's own pistol is back");
     assert!(leaver.coop_checked.is_empty(), "left: nothing is held any more");
 }

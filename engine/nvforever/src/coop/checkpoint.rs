@@ -181,6 +181,10 @@ pub(super) fn skip_host_part(held: bool, from_host: bool) -> bool {
 pub(super) fn guest_checkout(mut coop: ResMut<Coop>, loc: Option<Res<Location>>, mut script: Option<ResMut<ScriptState>>, sim: Option<ResMut<nvf_play::sim::SimState>>) {
     let (Some(loc), Some(rt), Some(mut sim)) = (loc, script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim) else { return };
     if !coop.is_guest() {
+        // A load that hands the lobby to the new run (or rejoins it) is no leaving.
+        if coop.handed_off {
+            return;
+        }
         if !rt.game.coop_checked.is_empty() {
             let n = nvf_play::script::with_world(rt, &mut sim, |rt| rt.game.coop_check_out_all());
             info!("co-op: this player is not a guest any more: every checkpoint gives its own back: {n} item(s)");
