@@ -80,7 +80,7 @@ import bevy_pbr::{
     render::pbr_functions::alpha_discard,
 };
 @if(VISIBILITY_RANGE_DITHER) import bevy_pbr::render::pbr_functions::visibility_range_dither;
-@if(NVF_PLACES) import bevy_pbr::render::nvf_places::{nvf_drawn, nvf_place_code};
+@if(NVF_PLACES) import bevy_pbr::render::nvf_places::{nvf_drawn, nvf_lighting_place, nvf_place_code};
 // The fragment's own place's ambient light, fog and suns in a placed view (NVF_PLACES):
 // `env_scene_light`, `view_emissive_scale`, `apply_shade_light`, the ambient highlight taken
 // out again and the fog on a multiplied shape.
@@ -517,7 +517,7 @@ const BODY_CLEARANCE: f32 = 24.0;
     if (in.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) == 0u {
         return in;
     }
-    @if(NVF_PLACES) let staged = nvf_is_staged(nvf_place_of(in.flags));
+    @if(NVF_PLACES) let staged = nvf_is_staged(nvf_lighting_place(nvf_place_of(in.flags), in.world_position.xyz));
     let none = lights.n_directional_lights;
     var sun = none;
     var sun_amount = 0.0;
@@ -1350,8 +1350,10 @@ fn nif_fragment(
     // display values, blew out white (nif.md §6 "Additive blend", 2026-10-25).
     // Unlit shapes without External Emittance and authored cut-out signs also bypass the scale [hypothesis, fitted
     // to the 2026-11-06 frames; nif.md §6 "Unlit shapes that are pictures, and cut-out signs"].
-    // The fragment's place (NVF_PLACES; 0 otherwise): whose ambient light, fog and suns it takes.
-    @if(NVF_PLACES) let place = nvf_place_code(in.instance_index);
+    // The fragment's place for its light (NVF_PLACES; 0 otherwise): whose ambient light, fog and
+    // suns it takes; a shape with no place of its own (the player's body and arms, what is drawn
+    // whole across the doorway) the place it is seen in (bevy_pbr nvf_places.wesl).
+    @if(NVF_PLACES) let place = nvf_lighting_place(nvf_place_code(in.instance_index), in.world_position.xyz);
     @if(!NVF_PLACES) let place = 0u;
     let emissive_scale = select(view_emissive_scale(place), 1.0, surface.emissive_rule.x > 0.5 || (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS) == STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ADD);
     let e = vec4(pbr_input.material.emissive.rgb * emissive_scale, pbr_input.material.emissive.a);

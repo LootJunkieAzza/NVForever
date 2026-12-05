@@ -1454,8 +1454,8 @@ impl SkyState {
     }
 
     /// [`Self::cinematic`] outdoors, whatever the current place: what a staged exterior is
-    /// seen under through an open doorway (seamless doors, #5771).
-    fn outdoor_cinematic(&self) -> Cinematic {
+    /// seen under through an open doorway (seamless doors, #5771; imagespace.rs place_grade.rs).
+    pub(crate) fn outdoor_cinematic(&self) -> Cinematic {
         if !self.grade {
             return Cinematic::default();
         }
@@ -2373,8 +2373,9 @@ pub fn reach_toward_light(cascade: &mut bevy::light::cascade::Cascade, extra: f3
 /// Stretch the sun's shadow cascades [`SUN_REACH_BACK`] toward the sun (PostUpdate, after
 /// Bevy builds them each frame and before their frusta and shadow views are made; after
 /// they are anchored and before the held ones are given back: shadow_anchor.rs
-/// `cascade_edits` says why).
-pub fn reach_toward_sun(mut suns: Query<&mut bevy::light::Cascades, With<Sun>>) {
+/// `cascade_edits` says why), and the staged place's light's as the sun's (#5771).
+#[allow(clippy::type_complexity)]
+pub fn reach_toward_sun(mut suns: Query<&mut bevy::light::Cascades, Or<(With<Sun>, With<StagedSun>)>>) {
     for mut cascades in &mut suns {
         for view in cascades.cascades.values_mut() {
             for cascade in view.iter_mut() {
@@ -2384,7 +2385,8 @@ pub fn reach_toward_sun(mut suns: Query<&mut bevy::light::Cascades, With<Sun>>) 
     }
 }
 
-/// Drop the sun's casters that cannot shade anything a cascade covers. Seen from the sun,
+/// Drop the sun's casters that cannot shade anything a cascade covers (and the staged place's
+/// light's, as the sun's, #5771). Seen from the sun,
 /// a caster shades a receiver only if it covers it, and a cascade's receivers all lie in
 /// the slice of the camera's view it was fitted to; Bevy draws everything in the square
 /// around that slice's outline (`bevy_light` `calculate_cascade`), so the square's corners
@@ -2392,7 +2394,7 @@ pub fn reach_toward_sun(mut suns: Query<&mut bevy::light::Cascades, With<Sun>>) 
 /// outline, for the shadow filter's reach.
 #[allow(clippy::type_complexity)]
 pub fn sun_casters_over_slice(
-    mut suns: Query<(&mut bevy::camera::visibility::CascadesVisibleEntities, &bevy::light::Cascades, &CascadeShadowConfig, &GlobalTransform), With<Sun>>,
+    mut suns: Query<(&mut bevy::camera::visibility::CascadesVisibleEntities, &bevy::light::Cascades, &CascadeShadowConfig, &GlobalTransform), Or<(With<Sun>, With<StagedSun>)>>,
     views: Query<(&GlobalTransform, &Projection)>,
     casters: Query<(&bevy::camera::primitives::Aabb, &GlobalTransform)>,
     share: Option<Res<crate::shadow_rate::MirrorShadowShare>>,
@@ -3425,6 +3427,10 @@ pub struct StagedShown {
     cell: Option<(StagedCell, Option<fnv_world::lighting::CellLighting>)>,
     /// The light worked out.
     light: Option<PlaceLight>,
+    /// The staged interior's content box ([`staged_room_reach`]) and the frames counted for
+    /// making it again.
+    room: Option<RoomBox>,
+    frame: u32,
 }
 
 /// The staged interior's cell lighting as world.rs `effective_cell_lighting` reads it (XCLL
@@ -3436,8 +3442,7 @@ pub struct StagedShown {
 pub(crate) struct StagedCellLighting(pub Option<fnv_world::lighting::CellLighting>);
 
 /// The [`Sun`]'s shadow settings as the [`StagedSun`] takes them: shadow maps, contact
-/// shadows and the biases, the Sun's own while it casts and lights a staged exterior (`sun`),
-/// none otherwise.
+/// shadows and the biases, the Sun's own while it casts (`sun`), none otherwise.
 fn staged_shadows(sun: Option<&DirectionalLight>) -> (bool, bool, f32, f32) {
     match sun {
         Some(s) => (true, s.contact_shadows_enabled, s.shadow_depth_bias, s.shadow_normal_bias),
@@ -3448,6 +3453,101 @@ fn staged_shadows(sun: Option<&DirectionalLight>) -> (bool, bool, f32, f32) {
 /// Whether two cascade layouts are the same (Bevy's has no equality).
 fn same_cascades(a: &CascadeShadowConfig, b: &CascadeShadowConfig) -> bool {
     a.bounds == b.bounds && a.overlap_proportion == b.overlap_proportion && a.minimum_distance == b.minimum_distance
+}
+
+/// How often (frames) [`staged_room_reach`] makes a staged interior's content box again: the
+/// room streams in over frames and its actors move [engineering choice].
+const ROOM_BOX_FRAMES: u32 = 30;
+
+/// How far past its content box a staged interior's surfaces may lie for [`staged_cascades`]
+/// (game units): a mesh box leaves out what is drawn without one, such as particles
+/// [engineering choice].
+const ROOM_REACH_MARGIN: f32 = 64.0;
+
+/// A staged interior's content box in its root's own space, so the placement and a crossing,
+/// which move the root, keep it: the box of its shown meshes, made in frame `made` for root
+/// `root` and interior `cell`.
+#[derive(Clone, Copy)]
+struct RoomBox {
+    root: Entity,
+    cell: u32,
+    made: u32,
+    min: Vec3,
+    max: Vec3,
+}
+
+/// The staged root, the hierarchy below it and its meshes' boxes ([`room_box`]).
+type StagedRoom<'w, 's> = (
+    Query<'w, 's, (Entity, &'static GlobalTransform), With<crate::world::StagedRoot>>,
+    Query<'w, 's, &'static Children>,
+    Query<'w, 's, (&'static bevy::camera::primitives::Aabb, &'static GlobalTransform, &'static InheritedVisibility)>,
+);
+
+/// The box of what `root` (at `at`) draws, in its own space: its shown meshes' boxes. `None`
+/// while nothing under it is shown.
+fn room_box(root: Entity, at: &GlobalTransform, children: &Query<&Children>, shapes: &Query<(&bevy::camera::primitives::Aabb, &GlobalTransform, &InheritedVisibility)>) -> Option<(Vec3, Vec3)> {
+    let to_root = at.affine().inverse();
+    let (mut min, mut max) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+    let mut stack = vec![root];
+    while let Some(e) = stack.pop() {
+        if let Ok((aabb, place, shown)) = shapes.get(e) {
+            if shown.get() {
+                let m = to_root * place.affine();
+                let centre = Vec3::from(m.transform_point3a(aabb.center));
+                let h = aabb.half_extents;
+                let half = Vec3::from(m.matrix3.x_axis.abs() * h.x + m.matrix3.y_axis.abs() * h.y + m.matrix3.z_axis.abs() * h.z);
+                min = min.min(centre - half);
+                max = max.max(centre + half);
+            }
+        }
+        if let Ok(c) = children.get(e) {
+            stack.extend(c.iter());
+        }
+    }
+    (min.x <= max.x).then_some((min, max))
+}
+
+/// How far from the farthest of `eyes` (draw space) the farthest corner of the box `min`..`max`
+/// lies, the box in the space `at` draws; `None` without eyes.
+fn room_reach(min: Vec3, max: Vec3, at: &GlobalTransform, eyes: impl IntoIterator<Item = Vec3>) -> Option<f32> {
+    let corners: [Vec3; 8] = std::array::from_fn(|i| {
+        at.transform_point(Vec3::new(if i & 1 == 0 { min.x } else { max.x }, if i & 2 == 0 { min.y } else { max.y }, if i & 4 == 0 { min.z } else { max.z }))
+    });
+    eyes.into_iter().map(|e| corners.iter().map(|c| c.distance(e)).fold(0.0, f32::max)).reduce(f32::max)
+}
+
+/// How far the staged interior `cell` (under the [`StagedRoot`](crate::world::StagedRoot))
+/// reaches from the farthest of `eyes` (draw space), [`ROOM_REACH_MARGIN`] included; its box
+/// ([`RoomBox`]) made again every [`ROOM_BOX_FRAMES`] frames, and for another root or
+/// interior. `None` while nothing of it is shown, or no eye looks.
+fn staged_room_reach(kept: &mut Option<RoomBox>, frame: &mut u32, cell: u32, (root, children, shapes): &StagedRoom, eyes: impl IntoIterator<Item = Vec3>) -> Option<f32> {
+    *frame = frame.wrapping_add(1);
+    let (root, at) = root.single().ok()?;
+    let now = *frame;
+    if !(*kept).is_some_and(|b| b.root == root && b.cell == cell && now.wrapping_sub(b.made) < ROOM_BOX_FRAMES) {
+        *kept = room_box(root, at, children, shapes).map(|(min, max)| RoomBox { root, cell, made: now, min, max });
+    }
+    let b = (*kept)?;
+    room_reach(b.min, b.max, at, eyes).map(|r| r + ROOM_REACH_MARGIN)
+}
+
+/// [design, #5771] The cascades the [`StagedSun`] casts for a staged interior whose surfaces lie
+/// within `reach` of every eye that sees it: the [`Sun`]'s own (`sun`), up to the first whose
+/// blend into the next ((1 − overlap) × its far bound, bevy_pbr `shadows.wesl`) starts past
+/// `reach`. Bevy fits each cascade to its own slice of the view, so the cascades kept are the
+/// Sun's (the room's shadows are the ones the Sun casts on it once it is the current place),
+/// no surface of the room reads one dropped, and the dropped ones would only have drawn the
+/// room's casters again. Without a reach (a staged exterior, or a room not shown yet), or past
+/// the last blend, all of them.
+fn staged_cascades(sun: &CascadeShadowConfig, reach: Option<f32>) -> CascadeShadowConfig {
+    let mut config = sun.clone();
+    if let Some(reach) = reach {
+        let blend_from = 1.0 - sun.overlap_proportion;
+        if let Some(last) = sun.bounds.iter().position(|b| b * blend_from >= reach) {
+            config.bounds.truncate(last + 1);
+        }
+    }
+    config
 }
 
 /// [design, #5771] The staged place's light where the main view draws it, placed behind door
@@ -3463,10 +3563,15 @@ fn same_cascades(a: &CascadeShadowConfig, b: &CascadeShadowConfig) -> bool {
 ///   exterior's).
 /// - Its directional light is the [`StagedSun`], while a camera's mask holds the staged place
 ///   (warming or shown): on the staged place's layer (its place code: it lights the staged
-///   place, and the other only through the doorway's lit gap and only as the exterior's),
-///   turned by the placement as everything of the staged place is
-///   (`exterior_view::placement_turn`); a staged exterior's sun or moon aimed every frame with
-///   the [`Sun`]'s shadows and cascades, a staged interior's own light without shadows. It
+///   place, and the other only through the doorway's lit gap and only as the exterior's) and
+///   the player's body's, as the [`Sun`] is on the current place's, turned by the placement
+///   as everything of the staged place is (`exterior_view::placement_turn`); a staged
+///   exterior's sun or moon aimed every frame, a staged interior's own light, each with the
+///   Sun's shadows and cascades as the Sun casts them for a current place of that kind, so a
+///   place's shadows do not change as it becomes the current one at a crossing (before,
+///   a staged interior's light cast none and the room's shadows came on as the player walked
+///   in) [design, #5771]; a staged interior's light only those of the Sun's cascades that can
+///   hold the room as the views see it ([`staged_cascades`]). It
 ///   carries no `VolumetricLight` and is never marked the outdoor sun (sun_visibility.rs marks
 ///   the [`Sun`] alone): no light shafts, no light in the air, no cloud or terrain shadows,
 ///   which are the current exterior's.
@@ -3479,9 +3584,10 @@ pub fn staged_sun(
     (staged, slots): (Option<Res<nvf_play::seamless::Staged>>, Option<Res<crate::place_layers::PlaceSlots>>),
     (world, script): (Option<Res<WorldData>>, Option<Res<nvf_play::script::ScriptState>>),
     (screen, tweaks): (Option<Res<crate::imagespace::ScreenModifiers>>, Option<Res<nvf_play::tweaks::TweakSettings>>),
-    mut views: Query<(Entity, Option<&bevy::render::view::NvfPlaceMask>, Option<&mut bevy::pbr::NvfStagedLight>), Or<(With<bevy::render::view::NvfPlaceMask>, With<bevy::pbr::NvfStagedLight>)>>,
+    mut views: Query<(Entity, Option<&bevy::render::view::NvfPlaceMask>, Option<&mut bevy::pbr::NvfStagedLight>, Option<&GlobalTransform>), Or<(With<bevy::render::view::NvfPlaceMask>, With<bevy::pbr::NvfStagedLight>)>>,
     main_sun: Query<(&DirectionalLight, Option<&CascadeShadowConfig>), (With<Sun>, Without<StagedSun>)>,
     mut suns: Query<(Entity, &mut DirectionalLight, &mut Transform, Option<&RenderLayers>, Option<&CascadeShadowConfig>), (With<StagedSun>, Without<Sun>)>,
+    room: StagedRoom,
     mut published: ResMut<StagedCellLighting>,
     mut shown: Local<StagedShown>,
 ) {
@@ -3490,7 +3596,7 @@ pub fn staged_sun(
         for (sun, ..) in &suns {
             commands.entity(sun).despawn();
         }
-        for (view, _, light) in &views {
+        for (view, _, light, _) in &views {
             if light.is_some() {
                 commands.entity(view).remove::<bevy::pbr::NvfStagedLight>();
             }
@@ -3528,7 +3634,7 @@ pub fn staged_sun(
     // Its ambient light and fog on the cameras with the mask (taken off any other), and whether
     // a mask holds the staged place: row 3's phase 1 warming or 2 shown (nvf_places.wesl).
     let mut held = false;
-    for (view, mask, staged_light) in &mut views {
+    for (view, mask, staged_light, _) in &mut views {
         let Some(mask) = mask else {
             commands.entity(view).remove::<bevy::pbr::NvfStagedLight>();
             continue;
@@ -3550,7 +3656,9 @@ pub fn staged_sun(
         }
         return;
     }
-    let layer = RenderLayers::layer(slot.place());
+    // The Sun's layers (sky.rs `setup_sky`) on the staged slot: the place's casters and the
+    // player's body.
+    let layer = RenderLayers::from_layers(&[slot.place(), SHADOW_LAYER, BODY_LAYER]);
     let turn = crate::exterior_view::placement_turn(&place.link.map);
     let outdoors = lighting.is_none();
     let Some((sun, mut staged_light, mut t, layers, config)) = suns.iter_mut().next() else {
@@ -3573,14 +3681,19 @@ pub fn staged_sun(
     if fresh {
         staged_light.color = light.light_color;
     }
-    // Outdoors the Sun's shadows as it casts them, with its cascades; none indoors.
-    let cast = main_sun.single().ok().filter(|(l, _)| outdoors && l.shadow_maps_enabled);
+    // The Sun's shadows as it casts them, with its cascades: a staged interior's those that can
+    // hold the room as the views holding it see it.
+    let cast = main_sun.single().ok().filter(|(l, _)| l.shadow_maps_enabled);
     let want = staged_shadows(cast.map(|(l, _)| l));
     if (staged_light.shadow_maps_enabled, staged_light.contact_shadows_enabled, staged_light.shadow_depth_bias, staged_light.shadow_normal_bias) != want {
         (staged_light.shadow_maps_enabled, staged_light.contact_shadows_enabled, staged_light.shadow_depth_bias, staged_light.shadow_normal_bias) = want;
     }
-    if let Some(cascades) = cast.and_then(|(_, c)| c).filter(|c| config.is_none_or(|have| !same_cascades(have, c))) {
-        commands.entity(sun).insert(cascades.clone());
+    let Some(sun_cascades) = cast.and_then(|(_, c)| c) else { return };
+    let eyes = views.iter().filter(|(_, mask, ..)| mask.is_some_and(|m| m.rows[3].z >= 0.5)).filter_map(|(.., at)| at.map(GlobalTransform::translation));
+    let reach = cell.filter(|_| !outdoors).and_then(|(id, _)| staged_room_reach(&mut shown.room, &mut shown.frame, id, &room, eyes));
+    let cascades = staged_cascades(sun_cascades, reach);
+    if config.is_none_or(|have| !same_cascades(have, &cascades)) {
+        commands.entity(sun).insert(cascades);
     }
 }
 
@@ -5115,8 +5228,9 @@ mod tests {
 
     /// #5771 (rules 4 and 5): every camera with the placed view's mask takes the staged
     /// exterior's ambient light and fog; while a mask holds the staged place (warming or shown)
-    /// a StagedSun on the staged place's layer takes the outdoor sun turned by the placement, so
-    /// it meets door A's opening as the sun meets door B's, with the Sun's shadows and cascades.
+    /// a StagedSun on the Sun's layers on the staged slot (the place's and the player's body's)
+    /// takes the outdoor sun turned by the placement, so it meets door A's opening as the sun
+    /// meets door B's, with the Sun's shadows and cascades.
     /// It goes once no mask holds the staged place, the staged light once nothing is staged.
     #[test]
     fn staged_sun_turns_with_the_placement_while_a_mask_holds_the_staged_place() {
@@ -5160,7 +5274,7 @@ mod tests {
         app.update();
         let mut query = app.world_mut().query_filtered::<(&DirectionalLight, &RenderLayers, &CascadeShadowConfig, &Transform), With<StagedSun>>();
         let (light, layers, config, t) = query.single(app.world()).expect("one StagedSun");
-        assert_eq!(*layers, RenderLayers::layer(Slot::A.place()));
+        assert_eq!(*layers, RenderLayers::from_layers(&[Slot::A.place(), SHADOW_LAYER, BODY_LAYER]));
         assert_eq!((light.color, light.illuminance), (want.light_color, want.illuminance));
         assert!(light.shadow_maps_enabled && same_cascades(config, &cascades));
         // Each door's front and across axis (Bevy): the staged sun stands to door A's back and
@@ -5181,5 +5295,30 @@ mod tests {
         app.world_mut().resource_mut::<Staged>().0 = None;
         app.update();
         assert!(app.world().get::<NvfStagedLight>(main).is_none() && app.world().get::<NvfStagedLight>(lens).is_none());
+    }
+
+    /// #5771: a staged interior's light keeps the Sun's own cascades out to the first whose
+    /// blend into the next starts past the room's reach (so no surface of the room reads a
+    /// cascade dropped, and those kept are fitted as the Sun's are), and drops the rest; a
+    /// staged exterior (no reach) and a room past the last blend keep them all. The reach is
+    /// the room box's farthest corner, placed by its root, from the farthest eye.
+    #[test]
+    fn a_staged_interiors_light_keeps_only_the_suns_cascades_the_room_reaches() {
+        let sun = shadow_cascades(DEFAULT_SHADOW_DISTANCE, 1.0, CascadeLayout::Quality, 2048);
+        assert_eq!(sun.bounds, vec![700.0, 2000.0, 5000.0, 8000.0]);
+        let kept = |reach| staged_cascades(&sun, reach).bounds;
+        assert_eq!(kept(None), sun.bounds, "a staged exterior");
+        assert_eq!(kept(Some(500.0)), vec![700.0], "within the first cascade, short of its blend");
+        assert_eq!(kept(Some(1500.0)), vec![700.0, 2000.0]);
+        assert_eq!(kept(Some(1700.0)), vec![700.0, 2000.0, 5000.0], "in the second's blend into the third");
+        assert_eq!(kept(Some(7000.0)), sun.bounds, "past the last blend");
+        let trimmed = staged_cascades(&sun, Some(1500.0));
+        assert!(trimmed.overlap_proportion == sun.overlap_proportion && trimmed.minimum_distance == sun.minimum_distance, "the Sun's own slices");
+        // A room 1,000 by 300 by 400 placed a quarter turn round and 5,000 along: its corner
+        // farthest from the farther of two eyes, (5,400, 300, -1,000) from (5,000, 0, 100).
+        let at = GlobalTransform::from(Transform::from_xyz(5000.0, 0.0, 0.0).with_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2)));
+        let reach = room_reach(Vec3::ZERO, Vec3::new(1000.0, 300.0, 400.0), &at, [Vec3::new(5000.0, 0.0, 100.0), Vec3::new(5000.0, 0.0, 0.0)]).expect("two eyes");
+        assert!((reach - 1_460_000f32.sqrt()).abs() < 1e-2, "{reach}");
+        assert_eq!(room_reach(Vec3::ZERO, Vec3::ONE, &at, [Vec3::ZERO; 0]), None, "no eye");
     }
 }

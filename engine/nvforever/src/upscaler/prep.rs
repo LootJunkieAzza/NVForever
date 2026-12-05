@@ -28,6 +28,7 @@ use std::{borrow::Cow, sync::atomic::AtomicBool};
 
 use bevy::camera::{CameraMainTextureUsages, MainPassResolutionOverride};
 use bevy::diagnostic::FrameCount;
+use bevy::math::Affine3A;
 use bevy::prelude::*;
 use bevy::render::{
     camera::{MipBias, TemporalJitter},
@@ -105,8 +106,15 @@ pub(crate) struct UpscaleCamera {
     pub(crate) loading_generation: u32,
     /// Seamless door crossings so far (`nvf_play::seamless::SwapCount`): each is a cut, the
     /// two places keeping coordinates of their own, so the camera's world position jumps
-    /// [design, #5771].
+    /// [design, #5771]; but for a walked one ([`Self::carried`]).
     pub(crate) swap_generation: u32,
+    /// A seamless door walked through since the last frame (`taa::CrossingRebase`): this frame's
+    /// coordinates from the last frame's. Both places and the camera moved by it together, so
+    /// the picture and Bevy's motion vectors carry on and the history is kept, the last
+    /// frame's pose carried into this frame's coordinates ([`Self::cut_from`]); before, every
+    /// crossing reset it, and the frames after a walk out of a building showed the unsmoothed
+    /// jitter [design, #5771].
+    pub(crate) carried: Option<Affine3A>,
     pub(crate) play_state: Option<nvf_play::PlayState>,
     /// The Pip-Boy's screen is on its model: the one shape that marks its pixels in the
     /// picture's alpha (`imagespace.wesl` `SCREEN_MARK`), which the upscaler's output has to
@@ -127,18 +135,24 @@ const LENS_CUT_RATIO: f32 = 2.0;
 
 impl UpscaleCamera {
     /// A camera cut: the history is reset. A change of upscaler or of its quality is one too
-    /// (for FSR, its quality was always one).
+    /// (for FSR, its quality was always one). A seamless door walked through is none, the last
+    /// frame's pose carried into this frame's coordinates ([`Self::carried`]).
     pub(crate) fn cut_from(&self, previous: &Self) -> bool {
+        let carried = self.carried.filter(|_| self.swap_generation == previous.swap_generation.wrapping_add(1));
+        let (translation, rotation) = match carried {
+            Some(m) => (m.transform_point3(previous.translation), Quat::from_mat3a(&m.matrix3) * previous.rotation),
+            None => (previous.translation, previous.rotation),
+        };
         let zoom = (self.fov * 0.5).tan() / (previous.fov * 0.5).tan();
         self.frame != previous.frame.wrapping_add(1)
-            || self.translation.distance_squared(previous.translation) >= 400.0 * 400.0
-            || self.rotation.angle_between(previous.rotation).abs() > std::f32::consts::FRAC_PI_4
+            || self.translation.distance_squared(translation) >= 400.0 * 400.0
+            || self.rotation.angle_between(rotation).abs() > std::f32::consts::FRAC_PI_4
             || !(1.0 / LENS_CUT_RATIO..=LENS_CUT_RATIO).contains(&zoom)
             || self.near != previous.near
             || self.settings.choice() != previous.settings.choice()
             || self.delta_ms > 250.0
             || self.loading_generation != previous.loading_generation
-            || self.swap_generation != previous.swap_generation
+            || (self.swap_generation != previous.swap_generation && carried.is_none())
             || play_state_cut(previous.play_state, self.play_state)
     }
 }
@@ -210,8 +224,11 @@ pub(crate) fn extract(
     play_state: Extract<Option<Res<State<nvf_play::PlayState>>>>,
     pipboy_screen: Extract<Option<Res<nvf_play::pipboy::PipBoyScreen>>>,
     swaps: Extract<Option<Res<nvf_play::seamless::SwapCount>>>,
+    rebase: Extract<Res<crate::taa::CrossingRebase>>,
 ) {
     let mut active = Vec::new();
+    let swap_generation = swaps.as_ref().map_or(0, |swaps| swaps.0);
+    let carried = rebase.now(swap_generation).map(|old_from_new| old_from_new.inverse());
     for (entity, camera, projection, transform, fsr, dlss, sgsr2) in &cameras {
         let (Some(settings), Projection::Perspective(projection)) = (camera_settings(fsr, dlss, sgsr2, support.0), projection) else { continue };
         if !camera.is_active || camera.physical_viewport_size().is_none_or(|s| s.x < 32 || s.y < 32) {
@@ -227,7 +244,8 @@ pub(crate) fn extract(
             frame: frame.0,
             delta_ms: (time.delta_secs() * 1000.0).max(1.0),
             loading_generation: loading.as_ref().map_or(0, |loading| loading.shown),
-            swap_generation: swaps.as_ref().map_or(0, |swaps| swaps.0),
+            swap_generation,
+            carried,
             play_state: play_state.as_ref().map(|state| *state.get()),
             screen_mark: pipboy_screen.as_ref().is_some_and(|screen| screen.on_model),
         });
@@ -602,7 +620,7 @@ mod tests {
     use UpscaleQuality::*;
 
     fn camera(settings: UpscaleSettings, frame: u32) -> UpscaleCamera {
-        UpscaleCamera { settings, translation: Vec3::ZERO, rotation: Quat::IDENTITY, near: 5.0, fov: 1.0, frame, delta_ms: 16.0, loading_generation: 0, swap_generation: 0, play_state: None, screen_mark: false }
+        UpscaleCamera { settings, translation: Vec3::ZERO, rotation: Quat::IDENTITY, near: 5.0, fov: 1.0, frame, delta_ms: 16.0, loading_generation: 0, swap_generation: 0, carried: None, play_state: None, screen_mark: false }
     }
 
     fn fsr(quality: UpscaleQuality) -> UpscaleSettings {
@@ -671,6 +689,30 @@ mod tests {
         assert_eq!(transition(Some((&balanced, render, output)), &camera(fsr(Quality), 14), render, output), Transition::Recreate);
         // FSR is taken when both components are there (the settings never put both).
         assert_eq!(camera_settings(Some(&FsrUpscaling::default()), Some(&DlssUpscaling { quality: Performance }), None, true).unwrap().upscaler(), Upscaler::Fsr);
+    }
+
+    /// #5771: a seamless door walked through moves the world and the camera together, 68,000
+    /// units and a quarter turn at the Prospector Saloon's door: carried into this frame's
+    /// coordinates the last frame's camera is where this one stands, so the history is kept; a
+    /// crossing without the map (behind a fade) still resets it, and the map counts only in the
+    /// frame of its crossing.
+    #[test]
+    fn a_walked_crossing_keeps_the_upscalers_history() {
+        let before = UpscaleCamera { translation: Vec3::new(-67766.0, 8502.0, -3616.0), rotation: Quat::from_rotation_y(0.3), ..camera(UpscaleSettings::Dlss(Quality), 10) };
+        let new_from_old = Affine3A::from_rotation_translation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2), Vec3::new(65000.0, -4900.0, 5000.0));
+        // The camera carried, and a step on as the player walks.
+        let moved = UpscaleCamera {
+            translation: new_from_old.transform_point3(before.translation) + Vec3::new(0.0, 0.0, -1.5),
+            rotation: Quat::from_mat3a(&new_from_old.matrix3) * before.rotation,
+            frame: 11,
+            swap_generation: 1,
+            carried: Some(new_from_old),
+            ..before
+        };
+        assert!(!moved.cut_from(&before), "walked through: kept");
+        assert!(UpscaleCamera { carried: None, ..moved }.cut_from(&before), "behind a fade: a cut");
+        assert!(UpscaleCamera { frame: 12, swap_generation: 2, carried: None, ..moved }.cut_from(&moved), "the next crossing, behind a fade: a cut");
+        assert!(!UpscaleCamera { frame: 12, translation: moved.translation + Vec3::X, ..moved }.cut_from(&moved), "the next frame, no crossing: the map no longer applies, kept");
     }
 
     #[test]

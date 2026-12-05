@@ -988,8 +988,11 @@ the shaders it masks, with bevy_light's `NvfPlaceLayers` and bevy_render's `NvfP
   current place's). One of the other place lights a fragment only when it lies on its place's
   side of P, the fragment on the other, and the segment from the light to the fragment (a
   directional light: the ray from the fragment towards it, and only row 4 z's) meets P inside
-  the lit gap; any other is skipped (`continue`), its shadow map not read. The fragment's code
-  is `PbrInput::flags`', kept in `nvf_fragment_place` at the top of `apply_pbr_lighting`.
+  the lit gap; any other is skipped (`continue`), its shadow map not read. The fragment's place
+  for its light is `nvf_lighting_place` of `PbrInput::flags`' code, kept in
+  `nvf_fragment_place` at the top of `apply_pbr_lighting`: its own code, or for code 0 (no
+  place layer: the player's body, what nvforever draws whole across the doorway) while the
+  doorway shows, the place it is seen in (X's where it is through the doorway, else E's).
 - The staged place's ambient light and fog for its fragments: `pbr_ambient.wesl`
   `ambient_light` takes `nvf_ambient_of(nvf_fragment_place)` (its callers pass no place, and
   one of the calls is text nvforever's display patch looks for); `main_pass_post_lighting_processing`

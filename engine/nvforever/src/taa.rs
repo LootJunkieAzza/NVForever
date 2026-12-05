@@ -27,6 +27,13 @@
 //! takes only [`TemporalAa`] off it; the pass's own state on that entity is dropped the
 //! same frame ([`drop_stale`], #2955), and the pass runs only on a view that still carries
 //! [`TemporalAa`]. Turned on again, its history starts over on its first pass that runs.
+//!
+//! A seamless door walked through (#5771) moves both places and the camera by the same rigid
+//! map, so the picture does not change: the history is kept, the last frame carried into this
+//! frame's coordinates ([`CrossingRebase`]). Before, every crossing started it over, and the
+//! frames after showed the jitter unsmoothed: a flicker as the player walked out of a building
+//! (the upscalers' history the same, upscaler/prep.rs). A crossing behind a fade still starts
+//! it over.
 
 use crate::fly::FlyCam;
 use bevy::core_pipeline::prepass::ViewPrepassTextures;
@@ -34,7 +41,7 @@ use bevy::core_pipeline::tonemapping::tonemapping;
 use bevy::core_pipeline::{Core3d, Core3dSystems, FullscreenShader};
 use bevy::ecs::schedule::ScheduleConfigs;
 use bevy::ecs::system::ScheduleSystem;
-use bevy::math::{DMat4, DVec3};
+use bevy::math::{Affine3A, DMat4, DVec3};
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bevy::render::diagnostic::RecordDiagnostics;
@@ -51,6 +58,7 @@ use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery
 use bevy::render::texture::{CachedTexture, TextureCache};
 use bevy::render::view::{ExtractedView, ViewTarget};
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
+use nvf_play::seamless::{PlaceFrames, PlaceSwap, SwapCount, SwapMode};
 
 /// Share of this frame in the blend where the camera stands still [engineering choice:
 /// about ten frames of history, the usual figure].
@@ -96,8 +104,12 @@ pub struct TaaPlugin;
 impl Plugin for TaaPlugin {
     fn build(&self, app: &mut App) {
         bevy::asset::embedded_asset!(app, "taa.wesl");
-        app.add_plugins(ExtractComponentPlugin::<TemporalAa>::default())
-            .add_systems(PostUpdate, follow_camera.after(bevy::camera::CameraUpdateSystems).after(bevy::transform::TransformSystems::Propagate));
+        app.add_plugins(ExtractComponentPlugin::<TemporalAa>::default()).init_resource::<CrossingRebase>().add_systems(
+            PostUpdate,
+            (follow_crossings.after(crate::world::publish_place_frames), follow_camera.after(bevy::camera::CameraUpdateSystems))
+                .chain()
+                .after(bevy::transform::TransformSystems::Propagate),
+        );
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
             .init_resource::<Histories>()
@@ -108,6 +120,51 @@ impl Plugin for TaaPlugin {
                 taa_pass.in_set(Core3dSystems::PostProcess).after(tonemapping).after(crate::ssao::ao_pass).before(crate::imagespace::blur_pass),
             );
     }
+}
+
+/// A seamless door walked through this frame (#5771, docs/design/seamless-doors.md): both
+/// places and the camera moved by the same rigid map, so the picture stays the same and the
+/// temporal histories keep it, the last frame carried into this frame's coordinates (TAA here,
+/// the upscalers in upscaler/prep.rs). `old_from_new` takes a drawn point in this frame's
+/// coordinates to where it was drawn the frame before; `None` for a crossing behind a fade, where
+/// the camera is put down at the arrival (a cut). For the crossings counted `swaps` (nvf-play
+/// `SwapCount`), so it holds in the frame the count changes to it ([`Self::now`]).
+#[derive(Resource, Default, Clone, Copy, Debug, PartialEq)]
+pub struct CrossingRebase {
+    pub swaps: u32,
+    pub old_from_new: Option<Affine3A>,
+}
+
+impl CrossingRebase {
+    /// The map of the crossing that brought the count to `swaps`, if it was walked.
+    pub fn now(&self, swaps: u32) -> Option<Affine3A> {
+        self.old_from_new.filter(|_| self.swaps == swaps)
+    }
+}
+
+/// What [`follow_crossings`] reads: the crossings counted, the places' frames and the swaps.
+type CrossingInputs<'w> = (Option<Res<'w, SwapCount>>, Option<Res<'w, PlaceFrames>>, Option<Res<'w, Messages<PlaceSwap>>>);
+
+/// [`CrossingRebase`], once the transforms are propagated and the places' frames published
+/// (world.rs `publish_place_frames`): the place entered was the staged one the frame before,
+/// so a point of it drawn now, in its own game space, was drawn then where the staged place's
+/// frame put it (nvf-play `PlaceFrames`: each place's draw-to-game map).
+fn follow_crossings(
+    (swaps, frames, messages): CrossingInputs,
+    mut rebase: ResMut<CrossingRebase>,
+    (mut seen, mut last): (Local<bevy::ecs::message::MessageCursor<PlaceSwap>>, Local<Option<PlaceFrames>>),
+) {
+    let walked = messages.as_deref().and_then(|m| seen.read(m).last().map(|s| s.mode == SwapMode::Walked));
+    let count = swaps.map_or(0, |s| s.0);
+    let now = frames.as_deref().copied();
+    if count != rebase.swaps {
+        let old_from_new = match (walked, *last, now) {
+            (Some(true), Some(was), Some(now)) => Some(was.0[1].inverse() * now.0[0]),
+            _ => None,
+        };
+        *rebase = CrossingRebase { swaps: count, old_from_new };
+    }
+    *last = now;
 }
 
 /// The render world's preparation, as [`TaaPlugin`] adds it to `Render`: the state of views
@@ -138,12 +195,13 @@ fn clip_from_world(gt: &GlobalTransform, proj: &Projection) -> DMat4 {
 
 /// Per frame: the next jitter step, the reprojection from this frame to the last, and
 /// whether the history starts over (first frame, camera cut, window resized, a seamless door
-/// crossing: `nvf_play::seamless::SwapCount`, each place keeping coordinates of its own
-/// [design, #5771]).
+/// crossing behind a fade: `nvf_play::seamless::SwapCount`, each place keeping coordinates of
+/// its own). A walked crossing keeps the history: the last frame's camera carried into this
+/// frame's coordinates ([`CrossingRebase`]) [design, #5771].
 #[allow(clippy::type_complexity)]
 fn follow_camera(
     mut cams: Query<(&GlobalTransform, &Projection, &Camera, Mut<TemporalAa>, Option<&mut TemporalJitter>), With<FlyCam>>,
-    swaps: Option<Res<nvf_play::seamless::SwapCount>>,
+    (swaps, rebase): (Option<Res<SwapCount>>, Res<CrossingRebase>),
     mut last: Local<Option<(DMat4, DVec3, UVec2)>>,
     mut step: Local<u32>,
     mut swaps_seen: Local<u32>,
@@ -163,8 +221,22 @@ fn follow_camera(
     let pos = gt.translation().as_dvec3();
     let size = camera.physical_viewport_size().unwrap_or(UVec2::ONE);
     let (reproject, reset) = match *last {
-        Some((prev, prev_pos, prev_size)) if !crossed && !taa.is_added() && prev_size == size && prev_pos.distance(pos) < CUT_DISTANCE => ((prev * now.inverse()).as_mat4(), 0.0),
-        _ => (Mat4::IDENTITY, 1.0),
+        Some((prev, prev_pos, prev_size)) => {
+            // A walked crossing: the last frame in this frame's coordinates; behind a fade, a cut.
+            let (prev, prev_pos, cut) = match rebase.now(swaps).filter(|_| crossed) {
+                Some(m) => {
+                    let old_from_new = Mat4::from(m).as_dmat4();
+                    (prev * old_from_new, old_from_new.inverse().transform_point3(prev_pos), false)
+                }
+                None => (prev, prev_pos, crossed),
+            };
+            if !cut && !taa.is_added() && prev_size == size && prev_pos.distance(pos) < CUT_DISTANCE {
+                ((prev * now.inverse()).as_mat4(), 0.0)
+            } else {
+                (Mat4::IDENTITY, 1.0)
+            }
+        }
+        None => (Mat4::IDENTITY, 1.0),
     };
     *last = Some((now, pos, size));
     taa.reproject = reproject;
@@ -501,5 +573,62 @@ mod tests {
         assert!(history_step(&mut state, true, false, bigger).0, "resized");
         assert!(!history_step(&mut state, false, false, bigger).0);
         assert!(history_step(&mut state, true, false, bigger).0, "a frame without the pass leaves nothing written");
+    }
+
+    /// #5771: walking through a seamless door moves both places and the camera by one rigid
+    /// map (the staged root comes to the current root's place, the place left goes behind the
+    /// door arrived at), so the history is kept and every point reprojects to where the last
+    /// frame drew it; a crossing behind a fade (the camera put down at the arrival) is a cut.
+    #[test]
+    fn a_walked_crossing_keeps_the_history_and_a_faded_one_starts_it_over() {
+        use fnv_world::doorway::{DoorFrame, PairTransform};
+        let mut world = World::new();
+        world.init_resource::<CrossingRebase>();
+        world.init_resource::<SwapCount>();
+        world.init_resource::<Messages<PlaceSwap>>();
+        let mut schedule = Schedule::default();
+        schedule.add_systems((follow_crossings, follow_camera).chain());
+        // The street's door and the saloon's, turned a quarter and far apart: the saloon drawn
+        // behind the street's door (world.rs `staged_placement`).
+        let near = DoorFrame { origin: [-67766.0, 3618.0, 8384.0], n: [0.0, -1.0], half_width: 45.0, height: 210.0 };
+        let far = DoorFrame { origin: [128.0, -881.0, 3447.0], n: [1.0, 0.0], half_width: 45.0, height: 210.0 };
+        let map = PairTransform::between(&near, &far);
+        let (g, s) = (crate::world::game_to_bevy().compute_affine(), crate::world::staged_placement(&map).compute_affine());
+        let frames = |current: Affine3A, staged: Affine3A| PlaceFrames([current.inverse(), staged.inverse()]);
+        world.insert_resource(frames(g, s));
+        let at = |p: Vec3| GlobalTransform::from(Transform::from_translation(p).looking_to(Vec3::NEG_Z, Vec3::Y));
+        let eye = g.transform_point3(Vec3::new(-67766.0, 3700.0, 8450.0));
+        let proj = Projection::Perspective(PerspectiveProjection { near: 5.0, ..default() });
+        let cam = world.spawn((FlyCam { yaw: 0.0, pitch: 0.0, speed: 0.0 }, at(eye), proj.clone(), Camera::default(), TemporalAa::default())).id();
+        let mut run = |world: &mut World| {
+            schedule.run(world);
+            *world.get::<TemporalAa>(cam).unwrap()
+        };
+        assert_eq!(run(&mut world).params.z, 1.0, "the first frame starts the history");
+        assert_eq!(run(&mut world).params.z, 0.0);
+        // A point of the saloon seen through the doorway, and where the last frame drew it.
+        let point = s.transform_point3(Vec3::new(160.0, -950.0, 3500.0));
+        let screen = |gt: &GlobalTransform, p: Vec3| {
+            let c = clip_from_world(gt, &proj) * p.as_dvec3().extend(1.0);
+            c.truncate() / c.w
+        };
+        let before = screen(&at(eye), point);
+        // Walked through: the saloon's root comes to the current root's place, the street goes
+        // behind the saloon's door, the camera carried with them.
+        let t = g * s.inverse();
+        world.insert_resource(frames(g, t * g));
+        *world.get_mut::<GlobalTransform>(cam).unwrap() = at(t.transform_point3(eye));
+        world.resource_mut::<SwapCount>().0 = 1;
+        let swap = PlaceSwap { from: nvf_play::Location { world: 1, interior: None }, to: nvf_play::Location { world: 1, interior: Some(2) }, door: 1, partner: 2, cell: 2, feet: [0.0; 3], heading_deg: 0.0, pitch_deg: None, velocity: [0.0; 3], mode: SwapMode::Walked, map };
+        world.write_message(swap);
+        let taa = run(&mut world);
+        assert_eq!(taa.params.z, 0.0, "a walked crossing keeps the history");
+        let now = screen(&at(t.transform_point3(eye)), t.transform_point3(point));
+        let back = taa.reproject.as_dmat4() * now.extend(1.0);
+        assert!((back.truncate() / back.w - before).abs().max_element() < 1e-4, "{:?} reprojects to {:?}, drawn at {before:?}", now, back.truncate() / back.w);
+        // Behind a fade: a cut.
+        world.resource_mut::<SwapCount>().0 = 2;
+        world.write_message(PlaceSwap { mode: SwapMode::Faded, ..swap });
+        assert_eq!(run(&mut world).params.z, 1.0, "a crossing behind a fade starts it over");
     }
 }

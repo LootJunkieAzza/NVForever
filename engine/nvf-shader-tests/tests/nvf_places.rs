@@ -94,6 +94,7 @@ fn lights_ambient_and_fog_take_the_fragments_place_only_with_the_def() {
                 let compiled = compiler.compile("bevy_pbr/render/pbr.wesl", &with_places(defs, on));
                 let case = format!("{what}, fog {fog}, places {on}");
                 assert_eq!(has_fn(&compiled, "nvf_lit_through"), on, "{case}: the lights");
+                assert_eq!(has_fn(&compiled, "nvf_lighting_place"), on, "{case}: the lighting place of what has none of its own");
                 assert_eq!(has_fn(&compiled, "nvf_ambient_of"), on, "{case}: the ambient light");
                 assert_eq!(has_fn(&compiled, "nvf_fog_of"), on && fog, "{case}: the fog");
             }

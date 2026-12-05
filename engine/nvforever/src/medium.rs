@@ -2017,6 +2017,8 @@ fn extract_medium(
             delta_ms: (time.delta_secs() * 1000.0).max(1.0),
             loading_generation: loading.as_ref().map_or(0, |l| l.shown),
             swap_generation: swaps.as_ref().map_or(0, |s| s.0),
+            // The reconstruction reprojects with the camera's own poses: every crossing a cut.
+            carried: None,
             play_state: play_state.as_ref().map(|s| view_state(*s.get())),
             screen_mark: false,
         })
@@ -2804,6 +2806,7 @@ mod tests {
             delta_ms: 16.0,
             loading_generation: generation,
             swap_generation: 0,
+            carried: None,
             play_state: Some(view_state(state)),
             screen_mark: false,
         };
@@ -4114,6 +4117,7 @@ mod tests {
             delta_ms: 16.0,
             loading_generation: 0,
             swap_generation: 0,
+            carried: None,
             play_state: None,
             screen_mark: false,
         }

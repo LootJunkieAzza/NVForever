@@ -55,6 +55,11 @@ use fnv_world::image_modifier::{combine, graded, image_modifier, Dof, ImageModif
 use fnv_world::imagespace::Hdr;
 use nvf_play::tiles::menus::TileMenuBlur;
 
+/// The placed view's look (seamless doors, #5771): each place graded with its own image space
+/// while a seamless door shows the other, the view-wide parts blended across the doorway.
+#[path = "place_grade.rs"]
+pub(crate) mod place_grade;
+
 /// Grade parameters on the main camera.
 #[derive(Component, ExtractComponent, Clone, Copy, ShaderType)]
 #[extract_app(bevy::render::RenderApp)]
@@ -204,6 +209,9 @@ pub struct ScreenModifiers {
     /// The modifiers whose intro sound was played and that are still on the screen
     /// ([`modifier_sounds`]).
     sounded: Vec<u32>,
+    /// What [`update_grade`] put on the screen this frame besides the image space's own grade,
+    /// which each place's grade takes too ([`grade_params`]; the placed view, place_grade.rs).
+    pub(crate) inputs: GradeInputs,
 }
 
 impl ScreenModifiers {
@@ -246,6 +254,12 @@ impl ScreenModifiers {
     /// the first frame is graded).
     pub fn graded_hdr(&self) -> Option<Hdr> {
         self.hdr.map(|(_, g)| g)
+    }
+
+    /// `base` with the screen's modifiers on it, as this frame's grade puts them on the image
+    /// space's (the staged place's, seamless doors).
+    pub(crate) fn graded(&self, base: &fnv_world::imagespace::Cinematic) -> fnv_world::imagespace::Cinematic {
+        graded(base, &self.inputs.effect)
     }
 
     #[cfg(test)]
@@ -331,6 +345,7 @@ impl Plugin for ImageSpacePlugin {
             .add_systems(Update, update_grade.after(crate::sky::update_sky).before(nvf_play::sfx::SfxSet))
             .add_systems(PostUpdate, update_motion.after(bevy::transform::TransformSystems::Propagate).after(bevy::camera::CameraUpdateSystems))
             .add_systems(PostUpdate, tile_menu_blur);
+        place_grade::build(app);
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
             .add_systems(RenderStartup, init_blur)
@@ -642,6 +657,40 @@ fn effective_grade_base(base: fnv_world::imagespace::Cinematic, physical: bool, 
     }
 }
 
+/// What a frame's grade takes besides the image space's own ([`update_grade`]): the screen's
+/// modifiers, and photo mode's sliders (factors on brightness, saturation and contrast).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct GradeInputs {
+    pub effect: ScreenEffect,
+    pub photo: (f32, f32, f32),
+}
+
+impl Default for GradeInputs {
+    /// Nothing on the screen.
+    fn default() -> Self {
+        GradeInputs { effect: ScreenEffect::default(), photo: (1.0, 1.0, 1.0) }
+    }
+}
+
+/// A place's grade as the passes take it: saturation, contrast, the luminance contrast turns
+/// round and brightness; the tint's colour and amount.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct GradeParams {
+    pub grade: Vec4,
+    pub tint: Vec4,
+}
+
+/// The grade of a place whose image space is `base` (`indoors`: lit by its cell, for Physical
+/// lighting's [`effective_grade_base`]) with the frame's `inputs`.
+pub(crate) fn grade_params(base: fnv_world::imagespace::Cinematic, indoors: bool, inputs: &GradeInputs) -> GradeParams {
+    let c = graded(&effective_grade_base(base, nvf_assets::authored::physical_pbr(), indoors), &inputs.effect);
+    let (brightness, saturation, contrast) = inputs.photo;
+    GradeParams {
+        grade: Vec4::new(c.saturation * saturation, c.contrast * contrast, c.contrast_avg_lum, c.brightness * brightness),
+        tint: Vec4::new(c.tint[0], c.tint[1], c.tint[2], c.tint_amount),
+    }
+}
+
 /// Copy the sky's grade, with the modifiers on the screen, onto every graded camera.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn update_grade(
@@ -749,25 +798,24 @@ pub(crate) fn update_grade(
     let base = sky.cinematic();
     let c_hdr = graded(&base, &effect);
     mods.hdr = Some((base.hdr, c_hdr.hdr));
-    let grade_base = effective_grade_base(base, nvf_assets::authored::physical_pbr(), sky.interior.is_some());
-    let c = graded(&grade_base, &effect);
     if let Some(w) = &world {
         modifier_sounds(&mut mods, w, &forms, sounds);
     }
     let r = &effect.radial;
     // Photo mode's sliders on top of the grade (`nvf_play::photo_mode`), and no motion blur
     // while its camera moves for the shot [design].
-    let (photo_b, photo_s, photo_c) = photo.as_deref().and_then(|p| p.look()).unwrap_or((1.0, 1.0, 1.0));
+    mods.inputs = GradeInputs { effect, photo: photo.as_deref().and_then(|p| p.look()).unwrap_or((1.0, 1.0, 1.0)) };
+    let p = grade_params(base, sky.interior.is_some(), &mods.inputs);
     let motion = if photo.as_deref().is_some_and(|p| p.on) { 0.0 } else { motion };
     let g = ImageSpaceGrade {
-        tint: Vec4::new(c.tint[0], c.tint[1], c.tint[2], c.tint_amount),
+        tint: p.tint,
         fade: Vec4::from_array(effect.fade),
         radial: Vec4::new(r.strength, r.ramp_up, r.start, r.ramp_down),
         radial2: Vec4::new(r.down_start, r.center[0], r.center[1], effect.double_vision),
-        saturation: c.saturation * photo_s,
-        contrast: c.contrast * photo_c,
-        contrast_avg_lum: c.contrast_avg_lum,
-        brightness: c.brightness * photo_b,
+        saturation: p.grade.x,
+        contrast: p.grade.y,
+        contrast_avg_lum: p.grade.z,
+        brightness: p.grade.w,
         // The world behind the wait menu is blurred (docs/spec-notes/wait-menu.md §2).
         // The dying player's view blurs (`death_cam.rs`), and the world behind the weapon
         // wheel (docs/design/weapon-wheel.md §5).

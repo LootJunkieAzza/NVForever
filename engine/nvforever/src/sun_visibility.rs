@@ -2348,7 +2348,7 @@ pub(crate) mod tests {
                     assert!(maps < lighting.find(loop_head).expect("the directional loop"), "{case}: before the loop");
                     assert_eq!(lighting.contains("let nvf_sun_maps = !nvf_is_staged(nvf_fragment_place);"), places, "{case}");
                     if places {
-                        assert!(lighting.find("nvf_fragment_place = nvf_place_of(in.flags);").expect("the fragment's place") < maps, "{case}: the place set first");
+                        assert!(lighting.find("nvf_fragment_place = nvf_lighting_place(nvf_place_of(in.flags), in.world_position.xyz);").expect("the fragment's place") < maps, "{case}: the place set first");
                     }
                     assert_eq!(directional.matches(" != 0u && nvf_sun_maps {").count(), 2, "{case}: both hooks test it");
                     if fog != Some(false) {

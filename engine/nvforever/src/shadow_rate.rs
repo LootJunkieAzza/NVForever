@@ -39,6 +39,13 @@
 //! made the shadows shimmer, strongest on the frames a held cascade is drawn again
 //! (docs/design/frame-rate-audit.md §11).
 //!
+//! A frame in which a seamless door's world root moves draws every cascade, holding none
+//! ([`hold_cascades`]): a crossing moves both places and the camera together, and staging a
+//! place puts its root behind the door, so a map drawn before shows the places where they
+//! were. Before this, the frames after a walk out of a building gave back for up to three
+//! frames the far cascades the sun had drawn indoors, as the room's light, and the
+//! exterior's shadows flickered [design, #5771].
+//!
 //! While multiple active 3D views consume directional shadows, all cascades draw
 //! every frame: the renderer reuses view-local shadow array layers between cameras.
 //! Holding the last camera's maps would pair them with another camera's matrices.
@@ -317,6 +324,7 @@ pub(crate) fn hold_cascades(
     mut share: Option<ResMut<MirrorShadowShare>>,
     mut all_lights: Query<(Entity, &DirectionalLight, &mut Cascades, Option<&CascadeShadowConfig>, Option<&RenderLayers>)>,
     views: Query<(Entity, &Camera, Option<&RenderLayers>, Has<FlyCam>, Has<crate::reflection::ReflectionCamera>), With<Camera3d>>,
+    moved: Query<(), (With<crate::place_layers::PlaceRoot>, Changed<GlobalTransform>)>,
     mut kept: Local<EntityHashMap<Kept>>,
     mut frame: Local<u64>,
     mut said: Local<Option<bool>>,
@@ -371,7 +379,8 @@ pub(crate) fn hold_cascades(
     // A new map size makes new maps: nothing to keep.
     let same_maps = !map.is_some_and(|m| m.is_changed());
     let mut mask = held_mask(schedule, *frame, count);
-    if mask != 0 && !(same_maps && same_layout(&kept, &lights)) {
+    // A world root moved (module notes): every cascade drawn.
+    if mask != 0 && (!moved.is_empty() || !(same_maps && same_layout(&kept, &lights))) {
         mask = 0;
     }
     if mask == 0 {
@@ -607,6 +616,32 @@ mod tests {
         assert_eq!(run(&mut world, 7, true), (0, vec![7.0, 7.0]));
         assert_eq!(run(&mut world, 8, true), (0, vec![8.0, 8.0]));
         assert_eq!(run(&mut world, 9, true), (0b11, vec![8.0, 8.0]));
+    }
+
+    /// #5771: in the frame a seamless door's world root moves (a crossing moves both places
+    /// and the camera; a staging places the staged root), no cascade is held: a held map shows
+    /// the casters where they were drawn. The frames after hold as usual.
+    #[test]
+    fn a_frame_a_world_root_moves_draws_every_cascade() {
+        let mut world = World::new();
+        world.insert_resource(PerformanceShadows(true));
+        world.init_resource::<HoldDirectionalShadowMaps>();
+        let mut schedule = Schedule::default();
+        schedule.add_systems(hold_cascades);
+        let view = world.spawn_empty().id();
+        world.spawn((DirectionalLight { shadow_maps_enabled: true, ..default() }, cascades(view, 2)));
+        let root = world.spawn((crate::place_layers::PlaceRoot { slot: crate::place_layers::Slot::B }, GlobalTransform::IDENTITY)).id();
+        let mut run = |world: &mut World, moved: bool| {
+            if moved {
+                *world.get_mut::<GlobalTransform>(root).unwrap() = GlobalTransform::from_translation(Vec3::new(5000.0, 0.0, -2000.0));
+            }
+            schedule.run(world);
+            world.resource::<HoldDirectionalShadowMaps>().0
+        };
+        // Performance with 2 cascades: frames 1 and 2 draw, 3 holds both, 4 draws.
+        assert_eq!([run(&mut world, false), run(&mut world, false), run(&mut world, false), run(&mut world, false)], [0, 0, 0b11, 0]);
+        assert_eq!(run(&mut world, true), 0, "frame 5 would hold: the root moved");
+        assert_eq!([run(&mut world, false), run(&mut world, false)], [0, 0b11], "then held as usual");
     }
 
     #[test]

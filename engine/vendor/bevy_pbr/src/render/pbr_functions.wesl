@@ -36,7 +36,7 @@ import bevy_render::maths::{E, powsafe};
 @if(TONEMAP_IN_SHADER) import bevy_core_pipeline::tonemapping::{tone_mapping, screen_space_dither};
 
 // NVForever places (nvf_places.wesl, engine/vendor/README.md "NVForever places").
-@if(NVF_PLACES) import package::render::nvf_places::{nvf_place_of, nvf_light_place, nvf_lit_through, nvf_is_staged, nvf_ambient_of, nvf_fragment_place};
+@if(NVF_PLACES) import package::render::nvf_places::{nvf_place_of, nvf_lighting_place, nvf_light_place, nvf_lit_through, nvf_is_staged, nvf_ambient_of, nvf_fragment_place};
 @if(NVF_PLACES && DISTANCE_FOG) import package::render::nvf_places::nvf_fog_of;
 
 
@@ -337,10 +337,10 @@ fn apply_pbr_lighting(
     in: pbr_types::PbrInput,
 ) -> vec4<f32> {
     var output_color: vec4<f32> = in.material.base_color;
-    // NVForever places (nvf_places.wesl): the fragment's place, which decides the lights that
-    // reach it below and its ambient light (pbr_ambient.wesl).
+    // NVForever places (nvf_places.wesl): the fragment's place for its light, which decides the
+    // lights that reach it below and its ambient light (pbr_ambient.wesl).
     @if(NVF_PLACES)
-    nvf_fragment_place = nvf_place_of(in.flags);
+    nvf_fragment_place = nvf_lighting_place(nvf_place_of(in.flags), in.world_position.xyz);
 
     let emissive = in.material.emissive;
 
@@ -1122,10 +1122,12 @@ fn main_pass_post_lighting_processing(
     @if(NVF_PLACES)
     var pbr_input = nvf_pbr_input;
     @if(NVF_PLACES && DISTANCE_FOG)
-    if nvf_is_staged(nvf_place_of(pbr_input.flags)) {
+    let nvf_place = nvf_lighting_place(nvf_place_of(pbr_input.flags), pbr_input.world_position.xyz);
+    @if(NVF_PLACES && DISTANCE_FOG)
+    if nvf_is_staged(nvf_place) {
         if (pbr_input.material.flags & pbr_types::STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT) != 0u {
             output_color = apply_fog(
-                nvf_fog_of(nvf_place_of(pbr_input.flags)),
+                nvf_fog_of(nvf_place),
                 output_color,
                 pbr_input.world_position.xyz,
                 view_bindings::view.world_position.xyz,

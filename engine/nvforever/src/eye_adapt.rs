@@ -131,7 +131,9 @@ pub struct EyeAdaptPlugin;
 impl Plugin for EyeAdaptPlugin {
     fn build(&self, app: &mut App) {
         bevy::asset::embedded_asset!(app, "eye_mask.wesl");
-        app.add_plugins(AutoExposurePlugin).init_resource::<EyeCurve>().add_systems(PostUpdate, follow_target_lum);
+        app.add_plugins(AutoExposurePlugin)
+            .init_resource::<EyeCurve>()
+            .add_systems(PostUpdate, follow_target_lum.after(crate::imagespace::place_grade::place_looks));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         // Before the post-processing, where Bevy's auto exposure reads the mask.
         render_app.add_systems(RenderStartup, init_mask_pipelines).add_systems(
@@ -254,39 +256,21 @@ pub fn auto_exposure(eye: &EyeCurve) -> AutoExposure {
     }
 }
 
-/// Keep the curve on the image space's Target LUM and the modifiers' change to it, and
-/// the cameras' speed on its Eye Adapt Speed (modifiers included). The cameras get the
-/// adaptation with the HDR view (graphics.rs `apply`), in the same command, so no frame
-/// has one without the other.
-fn follow_target_lum(
-    sky: Option<Res<crate::sky::SkyState>>,
-    screen: Option<Res<crate::imagespace::ScreenModifiers>>,
-    mut eye: ResMut<EyeCurve>,
-    mut curves: ResMut<Assets<AutoExposureCompensationCurve>>,
-    mut cameras: Query<&mut AutoExposure>,
-    mut told: Local<(bool, f32, f32)>,
-) {
-    let hdr = screen.as_deref().and_then(|s| s.graded_hdr()).or_else(|| sky.as_deref().map(|s| s.cinematic().hdr));
-    let physical = nvf_assets::authored::physical_pbr();
-    let mut target = sky.as_deref().map_or(BASE_TARGET_LUM, |s| s.cinematic().hdr.v[HDR_TARGET_LUM]);
-    if physical && sky.as_deref().is_some_and(|s| s.interior.is_some()) && target > 0.0 {
-        target = target.min(BASE_TARGET_LUM);
+/// Target LUM as the curve takes it: a missing or non-positive one is the base one, and under
+/// Physical lighting an interior's (`indoors`) is held to the base one.
+fn place_target(target_lum: f32, physical: bool, indoors: bool) -> f32 {
+    let t = if target_lum > 0.0 { target_lum } else { BASE_TARGET_LUM };
+    if physical && indoors {
+        t.min(BASE_TARGET_LUM)
+    } else {
+        t
     }
-    let extra = modifier_ev(screen.as_deref().map_or(1.0, |s| s.hdr_ratio(HDR_TARGET_LUM)));
-    if (eye.target - target).abs() > 1e-3 || (eye.extra - extra).abs() > 1e-3 || eye.physical != physical || !told.0 {
-        // A modifier's change is logged in quarter-EV steps, not every frame.
-        let step = (extra * 4.0).round() / 4.0;
-        if (eye.target - target).abs() > 1e-3 || !told.0 || step != told.1 {
-            info!("eye adaptation: Target LUM {target:.2}, brightens pictures averaging under {:.1} EV, modifiers {step:+.2} EV", reference_ev(target));
-        }
-        told.0 = true;
-        told.1 = step;
-        eye.target = target;
-        eye.extra = extra;
-        eye.physical = physical;
-        let _ = curves.insert(&eye.handle, curve_for(target, extra, physical));
-    }
-    let eye_speed = match (sky.as_deref().map(|s| s.grade), hdr) {
+}
+
+/// An image space's Eye Adapt Speed for its HDR values `hdr`, with the colour grade on
+/// (`grade`) or off.
+fn eye_adapt_value(hdr: Option<&fnv_world::imagespace::Hdr>, grade: Option<bool>) -> f32 {
+    match (grade, hdr) {
         // With Colour grade off (`SkyState::grade == false`), `sky.cinematic()` returns
         // `Cinematic::default()` whose `HDR_EYE_ADAPT_SPEED` is 0; keep the base speed
         // rather than treating disabled grading as an IMGS requesting instant adaptation
@@ -294,12 +278,80 @@ fn follow_target_lum(
         (Some(false), _) => BASE_EYE_ADAPT_SPEED,
         (_, Some(h)) => h.v[HDR_EYE_ADAPT_SPEED],
         (_, None) => BASE_EYE_ADAPT_SPEED,
-    };
-    let speed = adapt_speed(eye_speed);
-    if (told.2 - speed).abs() > 1e-3 {
-        info!("eye adaptation: speed {speed:.2} EV/s (Eye Adapt Speed {eye_speed:.2})");
-        told.2 = speed;
     }
+}
+
+/// What [`follow_target_lum`] logged last, and last frame's values.
+#[derive(Default)]
+struct Told {
+    logged: bool,
+    /// The modifiers' change, in quarter EV.
+    step: f32,
+    target: f32,
+    speed: f32,
+    last_target: f32,
+    last_speed: f32,
+}
+
+/// Whether a value `now` (last frame `before`, logged as `logged`) is worth a line: one that
+/// moves through a doorway's blend (seamless doors) is logged once it settles or after a jump,
+/// not every frame it moves.
+fn worth_logging(now: f32, before: f32, logged: f32) -> bool {
+    let off = (now - logged).abs();
+    off > 1e-3 && ((now - before).abs() <= 1e-4 || off > 0.25)
+}
+
+/// Keep the curve on the image space's Target LUM and the modifiers' change to it, and
+/// the cameras' speed on its Eye Adapt Speed (modifiers included). The cameras get the
+/// adaptation with the HDR view (graphics.rs `apply`), in the same command, so no frame
+/// has one without the other. Through an open seamless door both go over from the current
+/// place's to the staged place's by where the eye stands in the doorway (place_grade.rs
+/// [`PlaceBlend`](crate::imagespace::place_grade::PlaceBlend): Target LUM in EV), so they never
+/// change at the crossing (#5771).
+fn follow_target_lum(
+    sky: Option<Res<crate::sky::SkyState>>,
+    screen: Option<Res<crate::imagespace::ScreenModifiers>>,
+    place: Option<Res<crate::imagespace::place_grade::PlaceBlend>>,
+    mut eye: ResMut<EyeCurve>,
+    mut curves: ResMut<Assets<AutoExposureCompensationCurve>>,
+    mut cameras: Query<&mut AutoExposure>,
+    mut told: Local<Told>,
+) {
+    let hdr = screen.as_deref().and_then(|s| s.graded_hdr()).or_else(|| sky.as_deref().map(|s| s.cinematic().hdr));
+    let physical = nvf_assets::authored::physical_pbr();
+    let indoors = sky.as_deref().is_some_and(|s| s.interior.is_some());
+    let grade = sky.as_deref().map(|s| s.grade);
+    let mut target = place_target(sky.as_deref().map_or(BASE_TARGET_LUM, |s| s.cinematic().hdr.v[HDR_TARGET_LUM]), physical, indoors);
+    let eye_speed = eye_adapt_value(hdr.as_ref(), grade);
+    let mut speed = adapt_speed(eye_speed);
+    if let Some(p) = place.as_deref() {
+        target = p.mix(target.log2(), |c, indoors| place_target(c.hdr.v[HDR_TARGET_LUM], physical, indoors).log2()).exp2();
+        speed = p.mix(speed, |c, _| adapt_speed(eye_adapt_value(Some(&screen.as_deref().map_or(c.hdr, |s| s.graded(c).hdr)), grade)));
+    }
+    let extra = modifier_ev(screen.as_deref().map_or(1.0, |s| s.hdr_ratio(HDR_TARGET_LUM)));
+    if (eye.target - target).abs() > 1e-3 || (eye.extra - extra).abs() > 1e-3 || eye.physical != physical || !told.logged {
+        // A modifier's change is logged in quarter-EV steps, not every frame.
+        let step = (extra * 4.0).round() / 4.0;
+        if !told.logged || step != told.step || worth_logging(target, told.last_target, told.target) {
+            info!("eye adaptation: Target LUM {target:.2}, brightens pictures averaging under {:.1} EV, modifiers {step:+.2} EV", reference_ev(target));
+            told.target = target;
+        }
+        told.logged = true;
+        told.step = step;
+        eye.target = target;
+        eye.extra = extra;
+        eye.physical = physical;
+        let _ = curves.insert(&eye.handle, curve_for(target, extra, physical));
+    } else if worth_logging(target, told.last_target, told.target) {
+        info!("eye adaptation: Target LUM {target:.2}, brightens pictures averaging under {:.1} EV, modifiers {:+.2} EV", reference_ev(target), told.step);
+        told.target = target;
+    }
+    told.last_target = target;
+    if worth_logging(speed, told.last_speed, told.speed) {
+        info!("eye adaptation: speed {speed:.2} EV/s (Eye Adapt Speed {eye_speed:.2})");
+        told.speed = speed;
+    }
+    told.last_speed = speed;
     for mut a in &mut cameras {
         if a.speed_brighten != speed || a.speed_darken != speed {
             a.speed_brighten = speed;

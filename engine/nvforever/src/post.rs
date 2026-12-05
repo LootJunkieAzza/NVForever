@@ -208,28 +208,42 @@ pub fn modified_bright_pass(scale: f32, scale_ratio: f32, clamp_ratio: f32) -> P
 }
 
 /// Set the light glow's strength on [`ImageSpaceGlow`] cameras from the image space now,
-/// and the bright pass ([`bright_pass`]) that goes with a high "Bright Scale".
+/// and the bright pass ([`bright_pass`]) that goes with a high "Bright Scale". Through an open
+/// seamless door both go over from the current place's to the staged place's by where the eye
+/// stands in the doorway (imagespace.rs place_grade.rs `PlaceBlend`), so they never change at
+/// the crossing (#5771).
 fn image_space_glow(
     sky: Option<Res<crate::sky::SkyState>>,
     screen: Option<Res<crate::imagespace::ScreenModifiers>>,
+    place: Option<Res<crate::imagespace::place_grade::PlaceBlend>>,
     mut cams: Query<(&mut bevy::post_process::bloom::Bloom, Option<&mut BrightPass>), With<ImageSpaceGlow>>,
-    mut told: Local<f32>,
+    mut told: Local<(f32, f32)>,
 ) {
     let Some(sky) = sky else { return };
     let ratio = |i: usize| screen.as_deref().map_or(1.0, |s| s.hdr_ratio(i));
-    let hdr = &sky.cinematic().hdr;
     let physical = nvf_assets::authored::physical_pbr();
-    let interior = sky.interior.is_some();
-    let intensity = effective_glow_intensity(
-        modified_glow(glow_intensity(hdr), ratio(fnv_world::imagespace::HDR_BRIGHT_SCALE)),
-        physical,
-        interior,
-    );
-    let pass = modified_bright_pass(hdr.v[fnv_world::imagespace::HDR_BRIGHT_SCALE], ratio(fnv_world::imagespace::HDR_BRIGHT_SCALE), ratio(fnv_world::imagespace::HDR_BRIGHT_CLAMP));
-    if (pass.strength - *told).abs() > 0.05 {
-        info!("light glow: bright pass {:.2} (Bright Scale {:.1})", pass.strength, hdr.v[fnv_world::imagespace::HDR_BRIGHT_SCALE]);
-        *told = pass.strength;
+    let glow_of = |hdr: &fnv_world::imagespace::Hdr, interior: bool| {
+        effective_glow_intensity(modified_glow(glow_intensity(hdr), ratio(fnv_world::imagespace::HDR_BRIGHT_SCALE)), physical, interior)
+    };
+    let pass_of = |hdr: &fnv_world::imagespace::Hdr| {
+        modified_bright_pass(hdr.v[fnv_world::imagespace::HDR_BRIGHT_SCALE], ratio(fnv_world::imagespace::HDR_BRIGHT_SCALE), ratio(fnv_world::imagespace::HDR_BRIGHT_CLAMP))
+    };
+    let hdr = &sky.cinematic().hdr;
+    let mut intensity = glow_of(hdr, sky.interior.is_some());
+    let mut pass = pass_of(hdr);
+    if let Some(p) = place.as_deref() {
+        intensity = p.mix(intensity, |c, indoors| glow_of(&c.hdr, indoors));
+        // The threshold and step are the modifiers' (the whole screen's), the same for both.
+        pass.strength = p.mix(pass.strength, |c, _| pass_of(&c.hdr).strength);
     }
+    // Logged once it settles or after a jump, not every frame it moves through a doorway.
+    let (logged, last) = *told;
+    let off = (pass.strength - logged).abs();
+    if off > 0.05 && ((pass.strength - last).abs() <= 1e-4 || off > 0.5) {
+        info!("light glow: bright pass {:.2} (Bright Scale {:.1})", pass.strength, hdr.v[fnv_world::imagespace::HDR_BRIGHT_SCALE]);
+        told.0 = pass.strength;
+    }
+    told.1 = pass.strength;
     for (mut b, effects) in &mut cams {
         if b.intensity != intensity {
             b.intensity = intensity;
@@ -254,7 +268,7 @@ impl Plugin for PostPlugin {
             ExtractComponentPlugin::<BrightPass>::default(),
             UniformComponentPlugin::<BrightPass>::default(),
         ))
-        .add_systems(PostUpdate, image_space_glow);
+        .add_systems(PostUpdate, image_space_glow.after(crate::imagespace::place_grade::place_looks));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
             .add_systems(RenderStartup, init_pipelines)

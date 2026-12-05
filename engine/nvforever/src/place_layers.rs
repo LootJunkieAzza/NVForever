@@ -110,10 +110,15 @@ fn twin_layer(slot: Slot, layer: usize) -> usize {
 /// `layers` as an entity of a place in `slot` has them: the world's layer 0 becomes the
 /// slot's place layer, the water's 1 its water layer, the decals' 12 its decal layer, and
 /// the other slots' twins of those too, so an entity of a re-slotted place ([`Retag`]) goes
-/// through it as well and slot A gives the plain layers back; other layers are kept
-/// [design, #5771].
+/// through it as well and slot A gives the plain layers back; other layers are kept. What is
+/// drawn whole across a seamless doorway ([`NO_MASK_LAYER`]; places.rs `drawn_whole`, rule 10)
+/// stands in both places and keeps every slot's place layer, so the lights of both cast it
+/// and a hand-over to the other place's root changes none of them; `drawn_whole` gives it its
+/// own slot's when it lets it go (a whole mesh re-slotted at a staging keeps the old slot's
+/// until then, later that frame) [design, #5771].
 pub fn twin(slot: Slot, layers: &RenderLayers) -> RenderLayers {
-    layers.iter().map(|l| twin_layer(slot, l)).collect()
+    let whole = layers.intersects(&RenderLayers::layer(NO_MASK_LAYER));
+    layers.iter().map(|l| if whole && Slot::ALL.iter().any(|s| s.place() == l) { l } else { twin_layer(slot, l) }).collect()
 }
 
 /// On an entity under a slot-B or slot-C root whose layers [`tag`] made its place's twins.
@@ -329,6 +334,8 @@ mod tests {
         }
         assert_eq!(twin(Slot::B, &layers(&[SHADOW_LAYER])), layers(&[SHADOW_LAYER]), "the unseen body's layer is no place's");
         assert_eq!(twin(Slot::C, &RenderLayers::none()), RenderLayers::none());
+        let whole = layers(&[0, 5, NO_MASK_LAYER]);
+        assert_eq!(twin(Slot::B, &whole), whole, "drawn whole across the doorway: both places' place layers kept");
     }
 
     #[test]

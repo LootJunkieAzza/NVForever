@@ -5,7 +5,7 @@
 //! between the leaves; an interior's own directional light (its XCLL light) never leaves its
 //! room. Each light keeps lighting its own place as before.
 
-use crate::places::{lit_gap, lit_through, Mask, MaskPhase, Opening};
+use crate::places::{lighting_place, lit_gap, lit_through, Leaves, Mask, MaskPhase, Opening};
 use bevy::math::{Vec3, Vec4};
 use fnv_world::doorway::DoorFrame;
 
@@ -38,7 +38,7 @@ fn shining_from(side: f32, degrees: f32) -> Vec3 {
 /// quarter turn; the street's directional lights are the ones that cross.
 fn rows(current: u32, staged: u32, open: f32) -> [Vec4; 5] {
     let o = opening();
-    Mask { opening: o, current, staged, phase: MaskPhase::Shown, e_staged: false, gap: lit_gap(&o, 1.0, open), sun: STREET }.rows()
+    Mask { opening: o, current, staged, phase: MaskPhase::Shown, e_staged: false, gap: lit_gap(&o, Leaves::Hinged(1.0), open), sun: STREET }.rows()
 }
 
 /// A lamp in the room lights the porch only along lines through the open doorway: the floor
@@ -145,5 +145,45 @@ fn an_interior_s_xcll_light_never_crosses() {
         }
         let sun = shining_from(street, 30.0);
         assert_eq!(lit_through(&r, STREET, sun, true, at(0.0, 0.0, -street * 100.0), ROOM), 1.0, "{case}: the street's sun through the doorway");
+    }
+}
+
+/// What has no place of its own (code 0: the player's body and arms, what is drawn whole across
+/// the doorway) is lit as the place it is seen in while the doorway shows: an arm reaching
+/// through the doorway takes the room's light past the doorway's plane and the street's short of
+/// it; a body beside the building, behind the plane's line but seen past the wall, keeps the
+/// street's; a door leaf swung in behind the plane is lit by the room before the crossing as
+/// after it (the crossing turns the plane and the roles round); with the eye past the plane
+/// before the crossing the arm by the eye is the room's and the street seen back through the
+/// doorway the street's. With the doorway not showing (off, warming) it stays code 0, the
+/// current place's.
+#[test]
+fn what_has_no_place_is_lit_as_the_place_it_is_seen_in() {
+    let o = opening();
+    let mask = |current, staged, phase, e_staged| Mask { opening: o, current, staged, phase, e_staged, gap: lit_gap(&o, Leaves::Hinged(1.0), 1.0), sun: STREET }.rows();
+    let street = mask(STREET, ROOM, MaskPhase::Shown, false);
+    let eye = at(0.0, 160.0, 40.0);
+    let hand = at(10.0, 120.0, -20.0);
+    assert_eq!(lighting_place(&street, eye, hand, 0), ROOM, "the hand past the plane");
+    assert_eq!(lighting_place(&street, eye, at(10.0, 125.0, 15.0), 0), STREET, "the forearm short of it");
+    // So the room's lamp lights the hand as it lights the room, and the street's sun only along
+    // its ray through the gap.
+    assert_eq!(lit_through(&street, ROOM, at(0.0, 150.0, -200.0), false, hand, ROOM), 1.0, "the room's lamp");
+    assert_eq!(lit_through(&street, STREET, shining_from(1.0, 30.0), true, hand, ROOM), 1.0, "the street's sun through the gap");
+    assert_eq!(lighting_place(&street, at(300.0, 160.0, 200.0), at(300.0, 100.0, -30.0), 0), STREET, "a body beside the building");
+    // The leaf swung in behind the plane: before the crossing (the street current, the eye
+    // outside) and after it (the room current, in front of the plane turned round, the eye in).
+    let leaf = |street_side: f32| at(40.0, 100.0, -60.0 * street_side);
+    assert_eq!(lighting_place(&street, at(0.0, 160.0, 150.0), leaf(1.0), 0), ROOM, "the leaf before the crossing");
+    assert_eq!(lighting_place(&mask(ROOM, STREET, MaskPhase::Shown, false), at(0.0, 160.0, 30.0), leaf(-1.0), 0), ROOM, "the leaf after it");
+    // The eye past the plane before the crossing (E the staged room).
+    let inside = mask(STREET, ROOM, MaskPhase::Shown, true);
+    let eye_in = at(0.0, 160.0, -30.0);
+    assert_eq!(lighting_place(&inside, eye_in, at(5.0, 130.0, -45.0), 0), ROOM, "the arm by the eye");
+    assert_eq!(lighting_place(&inside, eye_in, at(0.0, 100.0, 120.0), 0), STREET, "a body outside seen back through the doorway");
+    // A place's own code is its own; with the doorway not showing code 0 stays the current place's.
+    assert_eq!(lighting_place(&street, eye, hand, STREET), STREET);
+    for phase in [MaskPhase::Off, MaskPhase::Warming] {
+        assert_eq!(lighting_place(&mask(STREET, ROOM, phase, false), eye, hand, 0), 0, "{phase:?}");
     }
 }

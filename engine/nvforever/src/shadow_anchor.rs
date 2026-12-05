@@ -179,13 +179,15 @@ pub fn snap_to_anchor(c: &Cascade, anchor: DVec3) -> Cascade {
     Cascade { world_from_cascade, clip_from_cascade: c.clip_from_cascade, clip_from_world: c.clip_from_cascade * cascade_from_world, texel_size: c.texel_size }
 }
 
-/// Every cascade of every view of the sun and the arms' shade light snapped to its anchor
-/// (module notes). A light casting no shadows is left alone: Bevy leaves its cascades as
-/// they last were, and its anchors go, so it starts afresh when it casts again. Logs once:
-/// the first frame it anchors a cascade, or, with the test aid, that it does not.
+/// Every cascade of every view of the sun, of the staged place's light (sky.rs `StagedSun`:
+/// the sun of a staged exterior seen through a seamless door, a staged room's own light; #5771)
+/// and of the arms' shade light snapped to its anchor (module notes). A light casting no
+/// shadows is left alone: Bevy leaves its cascades as they last were, and its anchors go, so
+/// it starts afresh when it casts again. Logs once: the first frame it anchors a cascade, or,
+/// with the test aid, that it does not.
 #[allow(clippy::type_complexity)]
 pub(crate) fn anchor_cascades(
-    mut lights: Query<(Entity, &DirectionalLight, &mut Cascades), Or<(With<Sun>, With<ArmsShade>)>>,
+    mut lights: Query<(Entity, &DirectionalLight, &mut Cascades), Or<(With<Sun>, With<crate::sky::StagedSun>, With<ArmsShade>)>>,
     mut anchors: ResMut<CascadeAnchors>,
     mut said: Local<bool>,
 ) {

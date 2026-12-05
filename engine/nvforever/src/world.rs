@@ -9,14 +9,14 @@ use bevy::math::Affine3A;
 use bevy::prelude::*;
 use bevy::tasks::{futures::check_ready, Task};
 use fnv_esm::{LoadOrder, Plugin as EsmPlugin, Schema as EsmSchema};
-use fnv_world::doorway::{classify, door_frame, DoorFrame, DoorInputs, DoorKind, PairTransform};
+use fnv_world::doorway::{classify, door_frame, may_be_double, DoorFrame, DoorInputs, DoorKind, PairTransform};
 use fnv_world::imposter::ImposterRegions;
 use fnv_world::placed::{base_object, placement, BaseObject, Placement};
 use fnv_world::transform::ref_rotation;
 use fnv_world::alt_textures::AltTexture;
 use fnv_world::{cell_of, WorldIndex, CELL_SIZE};
 use nvf_assets::actor::{ActorCtx, ActorParts};
-use nvf_assets::model::{ModelCtx, PreparedModel};
+use nvf_assets::model::{DoorHalves, ModelCtx, PreparedModel, ShapeHalf};
 use nvf_assets::{nif_material, NifMaterial};
 use nvf_play::{RefVisual, RenderCell};
 use nvf_play::seamless::{FarModel, PartsSwing, PlaceFrames, PlaceSwap, SeamlessSettings, StageEvent, StagedRender};
@@ -514,7 +514,7 @@ pub fn stream(
     world: Res<WorldData>,
     mut streamer: ResMut<Streamer>,
     root: Query<Entity, With<WorldRoot>>,
-    camera: Query<&GlobalTransform, crate::fly::WorldCamera>,
+    exterior: crate::exterior_view::Exterior,
     mut models: ModelCtx,
     mut terrain: TerrainMaterials,
     mut water: WaterCtx,
@@ -531,7 +531,7 @@ pub fn stream(
     if !crate::handoff::old_run_gone() {
         return;
     }
-    let (Ok(root), Ok(cam)) = (root.single(), camera.single()) else { return };
+    let (Ok(root), Some(centre)) = (root.single(), stream_centre(&streamer, &exterior)) else { return };
     streamer.stats.frames += 1;
     let before = (streamer.stats.actors.equipment_spawns, streamer.stats.actors.record_spawns);
     let frame_start = std::time::Instant::now();
@@ -561,8 +561,6 @@ pub fn stream(
         crate::profile::actor_spawns(streamer.stats.actors.equipment_spawns - before.0, streamer.stats.actors.record_spawns - before.1);
         return;
     }
-    let g = bevy_to_game(cam.translation());
-    let centre = streamer.arrival.unwrap_or_else(|| cell_of(g.x, g.y));
     // Before the start square is in (or behind a loading screen) cells are drawn whole in
     // the frame they load, as before; after it, over frames within a time budget, hidden
     // until all their references are in, then faded in (module docs of `CellSpawn`).
@@ -574,6 +572,17 @@ pub fn stream(
         pace.spent(frame_start.elapsed());
     }
     crate::profile::actor_spawns(streamer.stats.actors.equipment_spawns - before.0, streamer.stats.actors.record_spawns - before.1);
+}
+
+/// Where [`stream`] centres the current place's cells: a travel's arrival, else the cell under
+/// the exterior's eye (`exterior_view::Exterior::eye`, the eye the distant LOD and the grass
+/// take). In the frame a seamless crossing carries the main camera that is the camera's
+/// `Transform`, in the place entered: its `GlobalTransform` is still the place left's until
+/// propagation, and centred there every cell of the place entered began fading out for a
+/// frame, the distant LOD showing over the ground (#5771). `None` without a camera.
+fn stream_centre(streamer: &Streamer, exterior: &crate::exterior_view::Exterior) -> Option<(i32, i32)> {
+    let g = bevy_to_game(exterior.eye()?);
+    Some(streamer.arrival.unwrap_or_else(|| cell_of(g.x, g.y)))
 }
 
 /// What [`stream_cells`] may spend of the frame: from `start`, until `deadline` when
@@ -2317,9 +2326,9 @@ fn drawn_base(world: &WorldData, r: u32, overrides: &HashMap<u32, String>) -> Op
 
 /// [design, #5771] Whether load door `r` (placed at `p`, drawn with `base`) takes a rig as
 /// [`spawn_model`] draws it now: a seamless one ([`seamless_rig`], `rigs`) whose model has
-/// the Open and Close sequences ([`drawn_with_door_rig`]) or is a single leaf
-/// ([`leaf_door`]); `None` while its model is being prepared (asked of the worker threads
-/// meanwhile).
+/// the Open and Close sequences ([`drawn_with_door_rig`]) or is a single leaf or a double
+/// door's two ([`leaf_door`]); `None` while its model is being prepared (asked of the worker
+/// threads meanwhile).
 fn takes_rig(world: &WorldData, r: u32, p: &Placement, base: &BaseObject, rigs: LoadDoorRigs, models: &mut ModelCtx) -> Option<bool> {
     let Some(load) = seamless_rig(rigs, p, r) else { return Some(false) };
     let Some(path) = base.world_model_path() else { return Some(false) };
@@ -2330,7 +2339,7 @@ fn takes_rig(world: &WorldData, r: u32, p: &Placement, base: &BaseObject, rigs: 
     Some(if model.rig.as_ref().is_some_and(|r| r.door.is_some()) {
         drawn_with_door_rig(&base.sig, p.teleport, true)
     } else {
-        leaf_door(world, p, base, &model, load).is_some()
+        leaf_door(world, p, base, &path, &model, load, models).is_some()
     })
 }
 
@@ -2367,10 +2376,15 @@ fn redraw_load_door(
 /// `None` until it is prepared (asked of the worker threads meanwhile); its Open and Close
 /// sequences and any other, as `fnvtool sim seamless-doors` reads them (here from the
 /// sequences that move something), `rig`: whether it is drawn with a rig on the door
-/// clock ([`staged_render`]; a load door drawn static counts as Instant), and with Open and
+/// clock ([`staged_render`]; a load door drawn static counts as Instant), with Open and
 /// Close how it swings (`nvf_play::seamless::PartsSwing`: what Open moves turned about the
 /// hinge end of its bounds, or, its moving part not told from the rest, Open played to its
-/// quarter turn, else to its end). A door without a model has none of them.
+/// quarter turn, else to its end), whether it stands as a double door's two leaves (what
+/// Open moves on both sides of its middle, nvf-assets `DoorLeaf::two_leaves`; with no
+/// sequence, its drawing split, [`static_halves`]), whether its Open sequence slides,
+/// lifts, rolls or tips a piece (`DoorLeaf::plays`: it plays its own Open and Close), and the
+/// bounds of its drawn shapes (the model's hidden shapes left out). A door without a model
+/// has none of them.
 fn door_model(world: &WorldData, door: u32, rig: bool, models: &mut ModelCtx) -> Option<FarModel> {
     let p = world.index.placement(world.lo, world.schema, door);
     let base = p.as_ref().and_then(|p| p.base).and_then(|b| base_object(world.lo, world.schema, b));
@@ -2387,7 +2401,18 @@ fn door_model(world: &WorldData, door: u32, rig: bool, models: &mut ModelCtx) ->
         Some(nvf_assets::model::DoorLeaf { bounds: Some((lo, hi)), .. }) => PartsSwing::Turned((lo.to_array(), hi.to_array())),
         leaf => PartsSwing::Played(leaf.as_ref().and_then(|l| l.quarter).unwrap_or((d.open.stop - d.open.start).max(0.0))),
     });
-    Some(FarModel { open_close, other_sequences, rig, parts })
+    let record = fnv_world::placed::door_record(world.lo, world.schema, base.form_id);
+    let moved = sequences.and_then(|r| r.door.as_ref()).and_then(|d| d.leaf.as_ref());
+    let two_leaves = match (record.as_ref().and_then(|r| r.bounds), moved) {
+        (None, _) => false,
+        (Some(b), Some(leaf)) => leaf.two_leaves(b).is_ok(),
+        (Some(_), None) => {
+            let still = sequences.is_none_or(|r| r.groups.is_empty());
+            still && record.as_ref().zip(p.as_ref()).is_some_and(|(rec, p)| static_halves(rec, p.scale, &path, models).is_some())
+        }
+    };
+    let bounds = model.as_ref().and_then(|m| m.shape_bounds.iter().flatten().copied().reduce(|(a, b), (c, d)| (a.min(c), b.max(d))));
+    Some(FarModel { open_close, other_sequences, rig, parts, two_leaves, plays: moved.is_some_and(|l| l.plays), bounds: bounds.map(|(lo, hi)| (lo.to_array(), hi.to_array())) })
 }
 
 /// Whether a reference of record type `sig` whose model has Open and Close sequences is
@@ -2432,11 +2457,13 @@ fn seamless_rig(rigs: LoadDoorRigs, p: &Placement, r: u32) -> Option<LoadDoor> {
 /// Model-space bounds (min, max).
 type Bounds = ([f32; 3], [f32; 3]);
 
-/// [design, #5771] A load door drawn as a single leaf that swings (`crate::doors::LeafRig`):
-/// its model has no sequence at all, and its DOOR record and placement make it one leaf
+/// [design, #5771] A load door drawn as leaves that swing (`crate::doors::LeafRig`): its
+/// model has no sequence at all, and its DOOR record and placement make it one leaf, or a
+/// double door whose drawing splits into its two ([`static_halves`])
 /// (`fnv_world::doorway::classify`, read as staging reads it: the record's bounds and flags,
-/// the frame facing its arrivals). Its frame and bounds; `None` for any other door.
-fn leaf_door(world: &WorldData, p: &Placement, base: &BaseObject, model: &PreparedModel, load: LoadDoor) -> Option<(DoorFrame, Bounds)> {
+/// the frame facing its arrivals). Its frame and bounds, and a double door's split; `None`
+/// for any other door.
+fn leaf_door(world: &WorldData, p: &Placement, base: &BaseObject, path: &str, model: &PreparedModel, load: LoadDoor, models: &mut ModelCtx) -> Option<(DoorFrame, Bounds, Option<std::sync::Arc<DoorHalves>>)> {
     if model.rig.as_ref().is_some_and(|r| !r.groups.is_empty()) {
         return None;
     }
@@ -2444,8 +2471,21 @@ fn leaf_door(world: &WorldData, p: &Placement, base: &BaseObject, model: &Prepar
     let (bounds, marker) = (rec.bounds?, load.marker?);
     let frame = door_frame(p.position, p.rotation, p.scale, bounds, marker)?;
     let (lo, hi) = bounds;
-    let inputs = DoorInputs { frame: Some(frame), flags: rec.flags, open_close: false, other_sequences: false, thickness: (hi[0] - lo[0]).min(hi[1] - lo[1]) * p.scale, marker: Some(marker) };
-    (classify(&inputs).0 == DoorKind::Leaf).then_some((frame, bounds))
+    let inputs = DoorInputs { frame: Some(frame), flags: rec.flags, open_close: false, other_sequences: false, thickness: (hi[0] - lo[0]).min(hi[1] - lo[1]) * p.scale, marker: Some(marker), two_leaves: false };
+    if classify(&inputs).0 == DoorKind::Leaf {
+        return Some((frame, bounds, None));
+    }
+    let halves = static_halves(&rec, p.scale, path, models)?;
+    (classify(&DoorInputs { two_leaves: true, ..inputs }).0 == DoorKind::Double).then_some((frame, bounds, Some(halves)))
+}
+
+/// [design, #5771] The drawing of a door with no sequence (record `rec`, placed at `scale`,
+/// model `path`) split into a double door's two leaves when it may be one
+/// (`fnv_world::doorway::may_be_double`: a sliding or automatic door never is) and its model
+/// splits cleanly (nvf-assets `ModelCtx::door_halves`, which logs the split or why not).
+fn static_halves(rec: &fnv_world::placed::DoorRecord, scale: f32, path: &str, models: &mut ModelCtx) -> Option<std::sync::Arc<DoorHalves>> {
+    let bounds = rec.bounds.filter(|&b| may_be_double(rec.flags, b, scale))?;
+    models.door_halves(path, bounds).ok()
 }
 
 pub fn ref_affine(p: &Placement) -> Affine3A {
@@ -3005,15 +3045,28 @@ pub fn spawn_model(
     // [design, #5771] A seamless door's single leaf: its shapes under an entity that swings
     // them (`crate::doors::LeafRig`), below one at the reference's place, which is what
     // `nvf_play::moved` moves (what hangs from the cell); `shapes_rt`: their place's
-    // transform in their parent.
-    let leaf = load.and_then(|d| leaf_door(world, p, base, &model, d));
+    // transform in their parent. A double door's: an entity for each leaf, the shapes of each
+    // (a shape holding both drawn as its two halves, `ShapeHalf::Cut`) under it, its frame
+    // under one that stands.
+    let leaf = load.and_then(|d| leaf_door(world, p, base, &path, &model, d, models));
+    let mut halves = None;
     let (parent, shapes_rt) = match leaf {
-        Some((frame, bounds)) => {
+        Some((frame, bounds, split)) => {
             let holder = commands.spawn((Transform::IDENTITY, Visibility::Inherited, RefVisual(r), ChildOf(parent))).id();
             let closed = Transform::from_matrix(Mat4::from(rt));
-            let leaf = commands.spawn((closed, Visibility::Inherited, RefVisual(r), crate::doors::LeafRig::new(r, closed, bounds, p.rotation, &frame), ChildOf(holder))).id();
+            let rig = crate::doors::LeafRig::new(r, closed, bounds, p.rotation, &frame);
             stats.refs_doors += 1;
-            (leaf, Affine3A::IDENTITY)
+            match split {
+                None => (commands.spawn((closed, Visibility::Inherited, RefVisual(r), rig, ChildOf(holder))).id(), Affine3A::IDENTITY),
+                Some(split) => {
+                    // Each leaf hinged on the ends of the two together, as its collision is.
+                    let (lo, hi) = split.plan.bounds;
+                    let rig = crate::doors::LeafRig::new(r, closed, (lo.to_array(), hi.to_array()), p.rotation, &frame);
+                    let leaves = [-1.0, 1.0].map(|side| commands.spawn((closed, Visibility::Inherited, RefVisual(r), rig.clone().half(side), ChildOf(holder))).id());
+                    halves = Some((leaves, split));
+                    (commands.spawn((closed, Visibility::Inherited, RefVisual(r), ChildOf(holder))).id(), Affine3A::IDENTITY)
+                }
+            }
         }
         None => (parent, rt),
     };
@@ -3022,6 +3075,16 @@ pub fn spawn_model(
     // holder carries the reference's RefVisual, so moving and redrawing it take them along.
     let mut boards = nvf_assets::model::BakedBillboards::default();
     for (index, s) in model.shapes.iter().enumerate() {
+        // A double door's shape: under the leaf it swings with, or cut in two, the half
+        // below the middle here and the one above beside it under its own leaf.
+        let (parent, mesh, above) = match halves.as_ref().map(|(leaves, h)| (leaves, h, h.plan.shapes.get(index))) {
+            Some((leaves, _, Some(ShapeHalf::Leaf(k)))) => (leaves[*k], s.mesh.clone(), None),
+            Some((leaves, h, Some(ShapeHalf::Cut(_)))) => match h.cut.get(&index) {
+                Some([below, above]) => (leaves[0], below.clone(), Some((leaves[1], above.clone()))),
+                None => (parent, s.mesh.clone(), None),
+            },
+            _ => (parent, s.mesh.clone(), None),
+        };
         let shape = nvf_play::clutter_pose::shape_transform(posed.as_ref(), s);
         let board = match posed.is_none().then_some(scenery) {
             None => None,
@@ -3056,9 +3119,14 @@ pub fn spawn_model(
                 if scenery {
                     commands.entity(holder).insert(nvf_play::DrawOnly);
                 }
-                commands.spawn((Mesh3d(s.mesh.clone()), MeshMaterial3d(material), Transform::from_matrix(m), Visibility::Hidden, crate::destroyed::StagedShape::new(r, st), ChildOf(holder))).id()
+                commands.spawn((Mesh3d(mesh), MeshMaterial3d(material), Transform::from_matrix(m), Visibility::Hidden, crate::destroyed::StagedShape::new(r, st), ChildOf(holder))).id()
             }
-            None => commands.spawn((Mesh3d(s.mesh.clone()), MeshMaterial3d(material), Transform::from_matrix(m), RefVisual(r), ChildOf(parent))).id(),
+            None => {
+                if let Some((leaf, above)) = above {
+                    commands.spawn((Mesh3d(above), MeshMaterial3d(material.clone()), Transform::from_matrix(m), RefVisual(r), ChildOf(leaf)));
+                }
+                commands.spawn((Mesh3d(mesh), MeshMaterial3d(material), Transform::from_matrix(m), RefVisual(r), ChildOf(parent))).id()
+            }
         };
         // In the same command as the spawn: no system sees the entity without its mark.
         if scenery {
@@ -4152,6 +4220,45 @@ pub(crate) mod tests {
         assert_eq!((app.world().get::<RefVisual>(holder).map(|v| v.0), app.world().get::<ChildOf>(holder).map(|c| c.parent())), (Some(DOOR), Some(cell)), "the reference's, under its cell");
         let shapes = app.world_mut().query::<(&Mesh3d, &RefVisual, &ChildOf)>().iter(app.world()).filter(|(_, v, c)| v.0 == DOOR && c.parent() == *leaf).count();
         assert_eq!(shapes, 1, "its model's one shape swings with the leaf");
+    }
+
+    /// #5771: in the frame a crossing carries the main camera into the place entered (the swap
+    /// count moved on, its `Transform` moved, its `GlobalTransform` still the place left's), the
+    /// current place's cells centre on the camera as carried, so none of them begin fading out
+    /// for that frame; the frame after, as propagated; a travel's arrival before either.
+    #[test]
+    fn a_crossings_frame_centres_the_streamer_on_the_carried_eye() {
+        #[derive(Resource, Default)]
+        struct Centre(Option<(i32, i32)>);
+        fn look(exterior: crate::exterior_view::Exterior, streamer: Res<Streamer>, mut seen: ResMut<Centre>) {
+            seen.0 = stream_centre(&streamer, &exterior);
+        }
+        let mut app = App::new();
+        app.init_resource::<crate::sky::SkyState>()
+            .insert_resource(crate::sky::cartographer_live_tests::test_streamer(None))
+            .insert_resource(nvf_play::seamless::SwapCount(0))
+            .init_resource::<crate::exterior_view::ExteriorView>()
+            .init_resource::<crate::exterior_view::SkyAnchor>()
+            .init_resource::<Centre>()
+            .add_systems(Update, (crate::exterior_view::update, look).chain());
+        // The eye inside the Prospector Saloon (cell 0,-1 of its own space) and outside its door
+        // on the street (cell -17,0), game space.
+        let (left, entered) = (game_to_bevy().transform_point(Vec3::new(128.0, -880.0, 3570.0)), game_to_bevy().transform_point(Vec3::new(-67766.0, 3618.0, 8580.0)));
+        let fly = crate::fly::FlyCam { yaw: 0.0, pitch: 0.0, speed: 0.0 };
+        let cam = app.world_mut().spawn((Camera3d::default(), fly, Transform::from_translation(left), GlobalTransform::from_translation(left))).id();
+        let centre = |app: &App| app.world().resource::<Centre>().0;
+        app.update();
+        assert_eq!(centre(&app), Some((0, -1)), "no crossing: the camera");
+        app.world_mut().resource_mut::<nvf_play::seamless::SwapCount>().0 = 1;
+        app.world_mut().get_mut::<Transform>(cam).expect("the camera").translation = entered;
+        app.update();
+        assert_eq!(centre(&app), Some((-17, 0)), "the crossing's frame: the camera as carried");
+        *app.world_mut().get_mut::<GlobalTransform>(cam).expect("the camera") = GlobalTransform::from_translation(entered);
+        app.update();
+        assert_eq!(centre(&app), Some((-17, 0)), "the frame after: as propagated");
+        app.world_mut().resource_mut::<Streamer>().arrival = Some((5, 5));
+        app.update();
+        assert_eq!(centre(&app), Some((5, 5)), "a travel's arrival");
     }
 }
 

@@ -3,9 +3,9 @@
 //! own camera at its place behind door A's opening, and each fragment is kept or cut by the
 //! place it belongs to (its code) and where it lies against the opening.
 //!
-//! Codes: 0 no place (always drawn, lit as the current place), 1/2/3 the place slot A/B/C,
-//! carried by the mesh's flags (`MESH_FLAGS_PLACE_MASK`) and the light's
-//! (`POINT_LIGHT_FLAGS_NVF_PLACE_MASK`, `DIRECTIONAL_LIGHT_FLAGS_NVF_PLACE_MASK`).
+//! Codes: 0 no place (always drawn; lit as the place it is seen in, `nvf_lighting_place`),
+//! 1/2/3 the place slot A/B/C, carried by the mesh's flags (`MESH_FLAGS_PLACE_MASK`) and the
+//! light's (`POINT_LIGHT_FLAGS_NVF_PLACE_MASK`, `DIRECTIONAL_LIGHT_FLAGS_NVF_PLACE_MASK`).
 //!
 //! `View::nvf_place` (bevy_render view/mod.rs `NvfPlaceMask`; zero, off, for a view without
 //! it), in draw space (Bevy world space):
@@ -105,14 +105,30 @@ fn nvf_drawn(world_pos: vec3<f32>, code: u32) -> bool {
     return select(code == e_code, code == x_code, nvf_through(world_pos));
 }
 
+/// The place whose lights, ambient light and fog a fragment of place `code` at `world_pos`
+/// takes: its own; for code 0 (no place layer: the player's body and arms, and what is drawn
+/// whole across the doorway, nvforever places.rs rule 10) while the doorway shows, the place it
+/// is seen in: X's where it is through the doorway (`nvf_through`), else E's. So an arm
+/// reaching through the doorway takes the room's light past P, a body beside the building
+/// keeps the street's, and a door leaf swung in behind P is lit by the room both before and
+/// after the crossing (which turns the plane and the roles round together). Code 0 otherwise
+/// (lit as the current place).
+fn nvf_lighting_place(code: u32, world_pos: vec3<f32>) -> u32 {
+    let state = view_bindings::view.nvf_place[3];
+    if code != 0u || state.z < 1.5 {
+        return code;
+    }
+    return u32(select(state.x, state.y, (state.w > 0.5) != nvf_through(world_pos)));
+}
+
 /// Rule 4: how much of a light of place `light_code` reaches a fragment of place `frag_code`
-/// at `frag_pos`, 1 or 0. Code 0 counts as the current place's. A light lights its own
-/// place's fragments as upstream (1, as everything while the mask is off). It lights the other
-/// place's only when it is on its own place's side of `P` (current: in front; staged:
-/// behind), the fragment is on the other side, and the segment from the light to the
-/// fragment meets `P` inside the lit gap. `light_pos_or_dir` is a point light's position, or
-/// with `directional` a directional light's direction towards the light: then the ray from
-/// the fragment towards it, and only the lights of row 4's z code cross.
+/// (its `nvf_lighting_place`) at `frag_pos`, 1 or 0. Code 0 counts as the current place's. A
+/// light lights its own place's fragments as upstream (1, as everything while the mask is
+/// off). It lights the other place's only when it is on its own place's side of `P` (current:
+/// in front; staged: behind), the fragment is on the other side, and the segment from the
+/// light to the fragment meets `P` inside the lit gap. `light_pos_or_dir` is a point light's
+/// position, or with `directional` a directional light's direction towards the light: then the
+/// ray from the fragment towards it, and only the lights of row 4's z code cross.
 fn nvf_lit_through(
     light_code: u32,
     light_pos_or_dir: vec3<f32>,
