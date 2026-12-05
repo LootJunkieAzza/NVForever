@@ -20,9 +20,18 @@ look wanted.
 - Seamless links: exterior to interior, interior to exterior, interior to interior.
   Worldspace gates and same-worldspace teleports keep the loading screen. [owner]
 - Doors with their own Open and Close sequences play them. Single-leaf doors without
-  sequences get a generated swing about the leaf's vertical edge. Every other eligible
-  door (double doors, gates, ladders, hatches, elevators, force fields) goes through at
-  once behind a short fade, with no loading screen, using the pre-loaded far side. [owner]
+  sequences get a generated swing about the leaf's vertical edge. A double door (two leaves
+  meeting in its middle, 120-300 wide) swings both leaves, each on its outer end, when its
+  model shows two leaves: its Open sequence moves a part on each side of the middle, or,
+  without sequences, its shapes split cleanly there (a shape holding both leaves is cut by
+  the side each triangle lies on; a triangle across the middle keeps it whole) and so does
+  its collision (one body across the middle keeps it whole, as each static double door
+  model of FalloutNV.esm's wide pairs has [observed: `fnvtool sim door-models`, 2026-12-05]: logged `seamless: door 0x… is drawn as two leaves but its collision
+  is one piece …`); a sliding or automatic door never does. Every other eligible door
+  (gates, ladders, hatches,
+  elevators, force fields, a wide door that does not split) goes through at once behind a
+  short fade, with no loading screen, using the pre-loaded far side. [owner; doubles
+  2026-12-05]
 - Settings row `seamless-doors`, NVF Features › World Interaction, off by default. Off is
   today's behaviour exactly. [owner]
 - Co-op sessions keep classic doors. [owner]
@@ -81,6 +90,11 @@ for a leaf that has Open and Close sequences is `Sequenced`), and a door drawn w
 rig counts as `Instant` on either side. A load door is drawn with a rig only while the row
 is on: one whose cell was drawn before stays static until its cell is drawn again, and its
 pair fades. [design, #5771]
+
+A door whose model's Open sequence slides, lifts, rolls or tips a piece (a vault's sliding
+door, a utility door) is classified by `classify_played` instead: rules 1, 3 and 4, rule 2
+without the Sliding flag, and a gate's size (40..=1280 by 100..=640) give `Played`, which
+walks with any other kind that walks (§12). [design, #5771]
 
 The plan's first ranges were marker height -12..60 and width 40..130. The survey of
 2026-12-04 found 40 markers 13-24 units below the opening, 9 at 60-72 above it, and
@@ -142,7 +156,11 @@ stands 180 in front and 56 below), so that pair walks. The saloon's second outsi
   keeps its `PlaceLayered` slot until a `Retag` marks it, so a released place's cells,
   despawning over frames, never drop onto the current place's layers. [design, #5771]
 - Room culling resets (every hidden mesh restored, `Rooms` cleared) when
-  `PlaceSlots.current` changes, which every crossing does. [design, #5771]
+  `PlaceSlots.current` changes, which every crossing does. The meshes and the eye are
+  measured in the current place's own game space by its world root's transform
+  (`rooms.rs` `current_root`), which on the crossing's frame still holds the placement the
+  entered place was drawn by, as its meshes and the camera do: its rooms are right from the
+  first frame drawn inside, with no frame of fog. [design, #5771]
 - An exterior in another worldspace than the one drawn is never staged: such a door keeps
   its loading screen. [design, #5771]
 - Staged residents are drawn at their navmesh feet; emitters under the staged root give
@@ -207,11 +225,13 @@ stands 180 in front and 56 below), so that pair walks. The saloon's second outsi
   swings exactly a quarter turn over `LEAF_SWING_SECS`, a door with Open and Close sequences
   too (it does not play them: what its Open sequence moves turns, its frame standing; only
   when that part cannot be told from the rest does the sequence play, up to the time its
-  part has turned a quarter turn, there and back), and the DOOR records' own sounds play.
-  The pair stands open: the player stays where they stand and sees the place beyond through
-  the doorway. Activating a pair that is opening or open closes both doors, unless the
-  player or an actor stands in either doorway itself (within the opening's width, its
-  capsule within 8 units of where a leaf stands shut); the log says why it stays open.
+  part has turned a quarter turn, there and back), and the DOOR records' own sounds play; a
+  door whose Open sequence slides, lifts, rolls or tips a piece (`Played`, §12) plays its own
+  Open and Close on their own timing and sound keys. The pair stands open: the player stays
+  where they stand and sees the place beyond through the doorway. Activating a pair that is
+  opening or open closes both doors, unless the player or an actor stands in either doorway
+  itself (within the opening's width, its capsule within 8 units of where a leaf stands
+  shut); the log says why it stays open.
   A door that stops heading open while its pair opens or stands open (a script shut it)
   makes the pair ready again. [design, #5771]
 - The player crosses by walking through: when the eye (first person; the stepped capsule's
@@ -219,8 +239,9 @@ stands 180 in front and 56 below), so that pair walks. The saloon's second outsi
   behind it, within the opening, with the pair open to at least half its swing. The swap has
   no fade: the player goes on from where the pair's map takes their feet, a grounded player
   set on the floor there (the map keeps the height above the frame's bottom, and the two
-  floors need not sit alike under their frames: 9.2 units at the saloon; the view eases onto
-  it, log `seamless: arrival settled <dz> units onto the floor`), at their speed
+  floors need not sit alike under their frames: 9.2 units at the saloon's front door, 35 at
+  its side door; the drawn height has already moved there on the walk up, below; log
+  `seamless: arrival settled <dz> units onto the floor`), at their speed
   (the movement's springs turned with them), the heading turned, the pitch kept, and the
   arrival bookkeeping runs without bringing the followers (phase 7 makes them walk). The
   side counts as in front only from 1 unit in front of the plane. The pair's map takes a depth
@@ -237,6 +258,31 @@ stands 180 in front and 56 below), so that pair walks. The saloon's second outsi
   player, seen from the place entered, so walking back crosses the same way. While the player
   stands in an open doorway's passage, the row turned off, a co-op session or a door disabled
   waits, as a fade does. [design, #5771]
+- **The doorway's height blend** (`nvf_play::seamless::crossing` `blend`, `phys::step_lift`
+  `StepLift::aim_doorway` and `feet_set`): through an open Walk pair, the player's drawn
+  height changes from the floor here to the floor just past the plane on the walk up to the
+  opening, not after the crossing. The floor beyond is looked for in the staged place's
+  physics (`PhysWorld::walked_arrival`, the floor a crossing sets the feet on: the walkable
+  support nearest the feet's height from half the character's height above to half its
+  height below, never an actor or a moving body) at the feet's point of the opening (within
+  its width less the capsule's radius, at their height over its bottom) carried by the
+  pair's map `BLEND_PROBE` = 8 units past the plane. Walking towards the plane faster than
+  `BLEND_TOWARDS` = 10 units/s, the drawn height aims at that floor in full within
+  `BLEND_NEAR` = 16 units of the plane, fading to nothing over `max(BLEND_REACH,
+  BLEND_PER_UNIT × the floors' height difference)` = max(96, 6 × difference) units beyond
+  that and over the capsule's radius beside the opening (none above the opening's top or more
+  than half its height below its bottom), times how far the pair is open (its openness over
+  `OPEN_ENOUGH`, at most 1); walking away from the plane it aims at the floor here; slower,
+  along the plane, or with the feet off the ground, the aim holds. A change of the aim up to
+  `BLEND_GRADE` = 0.5 of the ground the feet covered that frame is drawn at once (a ramp
+  walked over: about 9° at the saloon's front door, 14° at its steepest at the side door);
+  the rest (the pair opening or shutting, the feet turning back, a step in the floor beyond)
+  is eased as a step is. So the change is over before the plane: at the crossing the feet set
+  on the floor entered move nothing drawn (`feet_set` takes the setting off the aim), and
+  walking on from the door arrived at, nothing changes. With the settle eased after the
+  crossing instead, the view sank on entering and rose the 9.2 units in half a second (the
+  owner: "a small dip in the ground, like we sink a little bit right after walking in",
+  2026-12-05). [design, #5771]
 - After a walked crossing, while the player's feet are within 200 units in front of the
   door arrived at, the third-person camera slides along its boom to stay 8 units in front
   of that door's plane (at most 8 ahead of the boom's start), never behind the wall the
@@ -244,20 +290,41 @@ stands 180 in front and 56 below), so that pair walks. The saloon's second outsi
 - A pair's swings are chosen when it is ready, with one hinge for the pair: the near
   door's leaf hinges on one end of its opening and its partner's on the end the pair's map
   takes that end to (the near door's `+u` end with the far door's `-u` end), so the far leaf
-  seen through the doorway stands where the near one would. The near door hinges on its
-  right edge seen from its front (`+u`), as a door does in life [owner 2026-12-04], when
-  both leaves' open footprints there (a leaf turned a quarter turn to the side it opens to,
-  kept 2 units inside the opening's sides and top and 16 above its bottom) overlap nothing
-  fixed in their own places' worlds (the door itself, actors, moving bodies, the landscape
-  and what a character walks through left out); else on its left when that side is free
-  (the log names what blocks the right); else no leaf swings and the pair goes through
-  behind the fade, never swinging a leaf through a wall. A door with sequences hinges on
-  that end of the bounds of what its Open sequence moves (its frame left out), a single leaf
-  on that end of its DOOR record's bounds, on the face away from the side it opens to, so
-  that open it stands wholly beside the opening, none of it in the way [owner 2026-12-04].
-  The door in the current place opens to its back, behind the doorway; its partner to its
-  front, into the room beyond. A crossing keeps each leaf's swing (the sides trade places),
-  and a leaf takes a new swing only while it is shut. [design, #5771]
+  seen through the doorway stands where the near one would. A leaf's open footprint is the
+  leaf turned a quarter turn to the side it opens to, kept 2 units inside the opening's
+  sides and top, 16 above its bottom and 16 out from its plane (its first part sweeps
+  through its own frame: jambs and trim lapping into the opening, the wall the door is set
+  in, often a reference of its own such as a room's corner piece with the doorframe); it is
+  blocked when it overlaps something fixed in its own place's world (the door itself,
+  actors, moving bodies, the landscape and what a character walks through left out).
+  - A building's door (a pair between an exterior and an interior) swings as a house's door
+    does: always into the building, whichever side it is opened from (entering, the leaf is
+    pushed away; leaving, it is pulled towards the player), hinged on the right seen by
+    someone walking in from outside: the outside door on its `+u` end, opening to its back;
+    the inside door, the same door seen from inside, on its `-u` end (its left seen from
+    inside), opening to its front, into the room [owner 2026-12-04]. Only the inside leaf's
+    footprint in the room is looked at: behind the outside door, in the exterior's own world,
+    stands the building's shell (at the Prospector Saloon, the right swing was "blocked" by
+    the saloon's own model 0x001055E0, behind its door in the exterior [observed: a run of
+    2026-12-04, `fnvtool world refs`]). When it is blocked the door hinges on the left seen
+    from outside, still swinging in (logged `seamless: door 0x… hinged on the left (seen from
+    outside), swinging into the building: the right swing is blocked by …`).
+  - Any other pair (two interiors) hinges on the near door's right edge seen from its front
+    (`+u`), the near door opening to its back, behind the doorway, its partner to its front,
+    into the room beyond, when both leaves' footprints are free; else on its left when that
+    side is free (the log names what blocks the right).
+  - When neither side is free no leaf swings and the pair goes through behind the fade,
+    never swinging a leaf through a wall. A door with sequences hinges on that end of the
+    bounds of what its Open sequence moves (its frame left out), a single leaf on that end of
+    its DOOR record's bounds, on the face towards the side it opens to, so that open it
+    stands wholly beside the opening, none of it in its jamb or proud of the wall on the
+    other side [owner 2026-12-04; face corrected 2026-12-05]. A double door has no hinge to
+    choose: both its leaves open to the same side, each on the outer end of the two leaves'
+    bounds on its side of the middle (logged `seamless: door 0x… swings both leaves to its
+    front|back, each on its outer end: …`); the drawing's split is logged by the model
+    (`<model>: double door drawn as two leaves: …`, or `… not split into its leaves (why)`),
+    the collision's by `phys:`. A crossing keeps each leaf's swing (the sides trade places),
+    and a leaf takes a new swing only while it is shut. [design, #5771]
 - An open pair closes once the player has been more than 250 units from both openings
   for 1.5 s with no actor's character in either doorway (the opening's width, a leaf's
   sweep before and behind it, from 32 under its bottom to its top), and is then ready again;
@@ -283,6 +350,7 @@ stands 180 in front and 56 below), so that pair walks. The saloon's second outsi
 | `OPEN_ENOUGH` (walk through, cross) | 0.5 of the swing | seamless::doorway |
 | passage front / back reach / side slack / below | radius + 8 / 64 / 2 / 24 | fnv-phys doorway.rs |
 | crossing `SIDE_MARGIN` / back `BACK_SECS`, `BACK_UNITS` / `TOWARDS_MIN` | 1 / 0.5 s, 16 / 0.2 of a key's way | seamless::crossing |
+| height blend `BLEND_NEAR` / `BLEND_REACH` / `BLEND_PER_UNIT` / `BLEND_PROBE` / `BLEND_TOWARDS` / `BLEND_GRADE` | 16 / 96 / 6 a unit of difference / 8 / 10 units/s / 0.5 | seamless::crossing |
 | walked-in camera front / reach | 8 / 200 | control.rs / seamless.rs |
 | shot `MAX_CROSSINGS` | 2 | fnv-combat |
 
@@ -320,7 +388,8 @@ physics keep each cell's own coordinates; only drawing is placed. [design, #5771
    is *through* when it lies on the side of P away from E's and the segment from the eye to it
    meets P inside `O`. **A fragment is drawn iff it is E's and not through, or X's and
    through.** Place code 0 (no place layer: the player's arms and body, the overlays; or
-   `NO_MASK_LAYER`, rule 10) is always drawn; while warming (rule 9) only E's place is drawn.
+   `NO_MASK_LAYER`, rule 10) is always drawn, and lit as the place it is seen in (rule 10);
+   while warming (rule 9) only E's place is drawn.
    Seen from the front, the room shows only through the doorway; door A's leaf and trim behind
    P are cut there and door B's, lined up and mirrored (§7), show instead; parts of the room
    that poke out of the building's shell, and its walls on door B's far side, never show.
@@ -393,10 +462,20 @@ physics keep each cell's own coordinates; only drawing is placed. [design, #5771
    [design, #5771]
 10. **Straddlers.** While the doorway shows, the meshes of an actor's body (the box of all
     its shown drawn parts, never a draw-only copy) or of a `Straddler` (a shot's visual in
-    flight) whose box crosses P inside `O` hold `NO_MASK_LAYER` besides their own layers:
-    code 0, drawn whole and lit as the current place, while their place layers still decide
-    their shadows. It goes once they no longer straddle or the doorway no longer shows. What
-    has no place code to lose (the player's body and arms) is left alone. [design, #5771]
+    flight) whose box crosses P inside `O`, and the door of E's place (door A while E is the
+    current place, door B while it is the staged; the other door, lined up with it, leaves the
+    views' visible lists), hold `NO_MASK_LAYER` besides their own layers: code 0, drawn whole.
+    A body or a shot also holds both places' place layers meanwhile, so both places' lights
+    cast it, and stays whole until its box is clear of P, or of `O`, by `STRADDLE_RELEASE`.
+    What has code 0 (these, and the player's body and arms, which have no place layer) is lit
+    as the place it is seen in (bevy_pbr `nvf_lighting_place`, places.rs `lighting_place`):
+    the other place's lights, ambient light and fog where it is through the doorway, else E's.
+    So an arm reaching through the doorway takes the room's light past P, a body beside the
+    building keeps the street's, and the leaf swung in behind P is lit by the room before the
+    crossing as after it (the crossing turns the plane and the roles round together; until
+    2026-12-05 code 0 was lit as the current place, and walking in at noon the leaf went from
+    sunlit to the room's light in the crossing's frame). While the doorway does not show,
+    code 0 is lit as the current place. [design, #5771]
 
 | Constant | Value | Where |
 |---|---|---|
@@ -421,7 +500,71 @@ Logs:
   (place_backdrop.rs);
 - `sky: the sky dome (with the sun disc and glare) shown through the open doorway` and `sky:
   the camera's far plane at <far> units (through the open doorway: the place beyond it drawn
-  to its own clip distance)` (sky.rs; its later changes while the doorway shows at debug).
+  to its own clip distance)` (sky.rs; its later changes while the doorway shows at debug);
+- `seamless: placed view through door 0x… open: the staged place's lamps light the floor past
+  it up to <p> % (0x<lamp>, to <u> units past the sill); the current place's up to <q> % (…)`,
+  `light no floor past it` for a place whose lamps reach none of it (place_trace.rs, once each
+  time the doorway starts showing a pair; §10 "How far it reaches").
+
+### Tracing a crossing frame by frame
+
+With the places' debug log on, the placed view logs one line a frame
+(`engine/nvforever/src/place_trace.rs`) from 10 frames before to 10 after each crossing, each
+change of the view's phase or hold, of the place the main camera's eye is in, of the
+directional lights that cast shadows, and of what is drawn whole across the doorway. Run with
+
+```
+RUST_LOG=info,nvforever::places=debug,nvf_play::seamless::swap=debug
+```
+
+(`nvf_play::seamless::swap=debug` adds the swap's own line: where the player and the camera
+were carried from and to, and the turn). A line reads `seamless trace f<frame> (<what changed>):`
+and then: the two places' slots; each world root as drawn (`current`/`staged`, slot, position
+and turn); the main camera (position, heading, pitch, how far it moved since the last frame);
+E and its place code; the mask's row 3 (current/staged codes, phase, E staged) and row 4 (the
+lit gap's centre and half width, the code whose sun crosses), and `held` while the far side is
+held behind the backdrop; the place-aware grade and the view-wide share; whether temporal
+anti-aliasing kept or reset its history; each directional light (`Sun`, `StagedSun`, the arms'
+light) with its place code, layers, aim and strength, and while it casts its cascades (count,
+the nearest one's centre and texel size); which sun cascades were held from an earlier frame;
+the lamps casting shadows; the staged place's lamps (how many, how many the views see, and the
+one reaching furthest past the doorway's plane); how many meshes the doorway culling took out
+of each view; the backdrop; the sky's turn; and what is drawn whole (by reference, with its
+layers). With the level off its systems do not run.
+
+`NVF_SEAMLESS_TRACE_SHOTS=<folder>` (with the trace on) also saves the traced frames, and every
+frame while the eye is within 48 units of the doorway or something straddles it, as
+`<folder>/f<frame>.png`, numbered as the trace lines. A measuring aid: a screenshot every frame
+slows the frames down.
+
+What the frames around a crossing showed, and what keeps them alike since (2026-12-05):
+
+- **The sun's held cascades.** Sun shadows draw their farther cascades every second or fourth
+  frame and give back the others (shadow_rate.rs). In the frame of a crossing every place moves
+  with the camera, and a held cascade showed the casters where they were: walking out of the
+  saloon at noon the street's far shadows were the frame before's for a frame (a strip of the
+  street 6 % brighter for one frame). A frame in which a world root moves holds no cascade.
+- **The staged place's light casts the Sun's shadows.** The staged room's own light cast
+  none, so its shadows came on as the player walked in; the staged exterior's sun cast without
+  the Sun's anchoring, reach and caster trim. The `StagedSun` now casts as the Sun casts for a
+  current place of its kind, on the staged slot's place layer and the player's body's. A
+  staged room's light keeps only the Sun's cascades out to the first whose blend into the next
+  starts past the room's farthest point from the eye (`sky.rs` `staged_cascades`, the room's
+  box made again every 30 frames): the cascades kept are the Sun's own, so the room's shadows
+  are the same, and the ones dropped would only have drawn the room's casters again (from the
+  saloon's porch it keeps 3 of 4).
+- **Temporal histories.** Every crossing started the temporal anti-aliasing's and the
+  upscalers' histories over, and the frames after it showed the unsmoothed jitter: with DLSS
+  the picture changed 2 to 6 times as much as between other frames for six frames after a walk
+  out. A walked crossing keeps them, the last frame carried by the crossing's map (`taa.rs`
+  `CrossingRebase`); a crossing behind a fade still starts them over.
+- **Bodies in the doorway.** An actor walking through was released from being drawn whole a
+  frame at a time as its box touched the doorway's plane again (a flash of the other place's
+  light over it), and lost its shadow from the place it left the frame it was handed over. It
+  now stays whole until its box is clear of the doorway by a margin, and while whole keeps both
+  places' place layers, so it casts in both places' lights.
+
+[design, #5771]
 
 ### Exterior streaming, shots and actors
 
@@ -458,12 +601,13 @@ Logs:
 - Sunlight through the doorway is shadowed by the exterior's own geometry along its path;
   the building's shell is hollow in the data, so this matches the room [hypothesis, to be
   checked on seamless-door-from-inside's noon frame].
-- A body or a shot straddling the doorway is lit as the current place while it straddles
-  (§8a rule 10). [design, #5771]
-- Ragdolls are not built for bodies in the staged place: a body killed there falls
-  animated (its ragdoll waits for its place to be current, `ragdoll.rs`). Staged actors get
-  no dismemberment gore; radiation zones, gas and debris act in the current place only.
-  [design, #5771]
+- A body or a shot straddling the doorway is lit fragment by fragment as the place it is seen
+  in (§8a rule 10): each fragment takes one place's ambient light and fog, never a blend of
+  the two across the doorway. [design, #5771]
+- A body killed in the staged place falls as a ragdoll in that place's own physics, its bones
+  drawn through the placement (`ragdoll.rs`); the kill camera finds and frames it there
+  (`kill_cam.rs`). Staged actors get no dismemberment gore; radiation zones, gas and debris
+  act in the current place only. [design, #5771]
 - A staged object's animation sound key plays at full volume where the object is drawn,
   not at the doorway's share (`object_anims.rs`; §11). [design, #5771]
 - Casings in flight at a crossing keep the current place's physics. [design, #5771]
@@ -474,6 +618,20 @@ Logs:
   Instant pair passes none. [design, #5771]
 - A doorway's passage never passes the landscape: where the landscape itself stands in a
   Walk door's opening, the player stops at it. [design, #5771]
+- Additive and other blended unlit shapes in front of an open doorway are drawn over what it
+  shows, as over a shut door: at the Prospector Saloon at night the porch lamp's beam
+  (0x0016B5EB) veils the room seen through the doorway (its area 110.8 grey levels with the
+  beam, 31.4 without, at 220 units out, 15° down; over the shut door 109.7 against 51.3).
+  Kept as the data asks; how bright the original draws the beam is observer check
+  5771-porch-beam. [owner 2026-12-05; observed: NVForever frames of 2026-12-05]
+- The leaf drawn in the doorway is the door of the place the eye is in (§8a rule 10), so at a
+  walked crossing it changes from one door's model to the other's in the crossing's frame,
+  lit alike on both sides. Where the two doors differ, it shows: walking into the Prospector
+  Saloon at noon, door A (105 wide, 144 high) gives way to door B (128 by 175, darker wood),
+  the right quarter of the picture 5 to 14 grey levels darker from that frame on (21 before
+  rule 10's lighting place, 2026-12-05). Showing door B's leaf from outside instead would move
+  the change to when the door starts to open, in full view. [design, #5771; observed:
+  NVForever frames of 2026-12-05]
 - Not handled: two exteriors at once (worldspace gates), more than one staged place,
   co-op. [owner 2026-12-04]
 
@@ -486,7 +644,8 @@ stand-in light carries it. The rule is the shaders' (bevy_pbr `nvf_places.wesl`
 `lit_through` is its Rust twin. [design, #5771]
 
 - **Its own place**: a light lights its own place's fragments as before; code 0 (what holds
-  no place layer) counts as the current place's. A light's place is the code of its layers
+  no place layer) counts as the place it is seen in while the doorway shows (§8a rule 10),
+  else as the current place's. A light's place is the code of its layers
   (bits 8-9 of its flags in the render world, bevy_pbr `light.rs`). [design, #5771]
 - **The other place**: a light lights a fragment of the other place only when the light is
   on its own place's side of P (the current place's in front, the staged place's behind),
@@ -494,12 +653,15 @@ stand-in light carries it. The rule is the shaders' (bevy_pbr `nvf_places.wesl`
   directional light: the ray from the fragment towards it) meets P inside the lit gap.
   Otherwise that light is skipped for the fragment and its shadow map is not read: a staged
   lamp beyond door B's wall, or on its far side, lights nothing here. [design, #5771]
-- **The lit gap** (`places::lit_gap`, row 4 x and y of the mask): `O` narrowed from the
-  hinge side by a leaf as wide as `O` times the cosine of its turn. The turn is the pair's
-  openness (`pair_openness`: the less open of its two doors' leaves by their clocks, as
-  drawn and colliding; a door with no clock counts as shut), the hinge the pair's (door A's
-  leaf's, else door B's mirrored, §7). Both doors shut: no gap, nothing crosses. Instant
-  pairs never open, so they pass none. [design, #5771]
+- **The lit gap** (`places::lit_gap`, row 4 x and y of the mask): each door's opening
+  narrowed by its leaves, each from its hinge by its width times the cosine of its turn (a
+  single leaf as wide as the opening from its hinge end; a double door's two leaves, half as
+  wide each, from both ends, leaving the middle), and of the two doors' gaps the part both
+  leave. The turn is the pair's openness (`pair_openness`: the less open of its two doors'
+  leaves by their clocks, as drawn and colliding; a door with no clock counts as shut), the
+  hinge each door's own (door B's mirrored, §7; a door with no swing of its own takes its
+  partner's leaves). Both doors shut: no gap, nothing crosses. Instant pairs never open, so
+  they pass none. [design, #5771]
 - **Which lights cross**: point and spot lights of either place (its placed lamps; in the
   current place also the player's flashlight and photo lights, which follow the current
   place's slot). Of the directional lights only the exterior's: row 4 z holds slot A's code
@@ -512,13 +674,25 @@ stand-in light carries it. The rule is the shaders' (bevy_pbr `nvf_places.wesl`
   building's shell, hollow inside, so the floor inside is lit where the sun's ray passes the
   gap. Shadow views are never masked (§8a rule 3). [design, #5771]
 - **The staged place's sun** (`sky.rs` `staged_sun`, `StagedSun`): while a mask holds the
-  staged place (warming or shown), a directional light on the staged place's layer, turned
-  by the placement as everything of the staged place is (`exterior_view::placement_turn`): a
-  staged exterior's sun or moon, aimed every frame, with the `Sun`'s shadow maps and
-  cascades; a staged interior's own directional light, without shadows. It carries no
+  staged place (warming or shown), a directional light on the staged place's layer and the
+  player's body's, turned by the placement as everything of the staged place is
+  (`exterior_view::placement_turn`): a staged exterior's sun or moon, aimed every frame, or a
+  staged interior's own directional light, each casting as the `Sun` casts for a current
+  place of its kind (its shadow maps, cascades, anchoring, reach and caster trim), so a
+  place's shadows do not change as it becomes the current one at a crossing. It carries no
   volumetric light and is never taken for the outdoor sun (light shafts, light in the air,
   cloud and terrain shadows are the current exterior's). It goes once no mask holds the
   staged place. [design, #5771]
+- **How far it reaches**: a lamp lights the other place only as far as its own radius
+  reaches past the gap. Each time the doorway starts showing a pair, place_trace.rs logs how
+  much of one lamp's light each place sends onto the other place's floor past the sill, with
+  the doors open (`floor_light`; §8a "Tracing a crossing frame by frame"). The Prospector
+  Saloon's lamps barely reach its porch: the one lamp whose light reaches the opening,
+  0x00107C94 (radius 256 + XRDS 46.1), lights the floor past the sill at most 5 % of its
+  light, within 11 units of it, and the other 23 fall short of the opening; the porch lamp
+  0x00171C96 lights the saloon's floor up to 24 % of its light at the sill, to 39 units in
+  [observed: FalloutNV.esm records; computed]. Whether the original's lamps reach farther
+  than their radii by our attenuation is observer check 5771-porch-light.
 - Tests: places.rs and `place_light_tests.rs` (a lamp inside lights the porch through the
   gap and not through the wall; a staged lamp on door B's far side lights nothing; the sun
   outside lights the floor inside only where its ray passes the gap; shut doors pass
@@ -581,5 +755,152 @@ in, and a line said inside was out of hearing, "in another cell" [observed: smok
 | `OPENING_MARGIN` | 2 | seamless::hearing |
 | `IN_OPENING` | 32 | seamless::hearing |
 | `STAGED_SOURCE` | 1 << 56 | seamless::hearing |
+
+All [design, #5771].
+
+## 12. Gates
+
+The owner (2026-12-05): "what about gates, they are a little different than doors but we
+should support them too". What the masters' gates are, what support means for each kind, and
+what the placed view does where no wall stands round the opening. [owner 2026-12-05]
+
+### Survey
+
+`fnvtool sim gates` lists the load doors that stand at a gate model, whose Open sequence
+slides, lifts, rolls or tips a piece or swings several leaves, whose opening is wider than a
+double door's, or whose base or model is named a gate; `fnv_world::gate::piece_motion` tells
+each moving piece's motion from its pose at the start and the end of its model's Open sequence
+(a turn of 15° or more about an axis within 0.9 of upright: a swing; about a level axis: a
+roll when the piece also moves along the ground, else a tip; less turn and a move of 8 or
+more: a lift when 0.7 of it is upward, else a slide). Of the DOOR flags, none of these gates
+is Automatic or Hidden; 173 load doors carry Sliding, all of them doors whose Open sequence
+slides, lifts or folds their panels. [observed: `fnvtool sim gates`, `sim seamless-doors`,
+`world refs`, the ten masters, 2026-12-05]
+
+| Gate | Load doors | What its Open sequence moves | Width × height (thickness) | classify today | Link |
+|---|---|---|---|---|---|
+| Freeside's north and east gates, Freeside's gate to the Strip | invisible markers (`forcefieldrightimpact01.nif`, sequences Forward, Backward, Left, Right): 0x00116420 / 0x00116424, 0x0011641F / 0x00116423, 0x00116425 / 0x0013BB0D | nothing; each stands 196-202 in front of a static `NVFreesideStripDoor` (`nvfreesidestripdoor.nif`, 1648 × 835 with its wall) whose own Open swings two leaves (NVFreeGateLFT01, NVFreeGateRGT01) and a latch, with the sound keys `DRSGateChainLink01Open`/`Close` | 437-483 × 290-321 | Instant: other sequences (0x0013BB0D: no frame) | WorldGate: WastelandNV ↔ FreesideNorthWorld; FreesideWorld ↔ TheStripWorldNew |
+| The Strip's inner gates | invisible VStripDoorNorth, Middle1, Middle2, South | the same static gate, 142-154 behind them (1236 wide) | 460 × 306 | Instant: other sequences | SameWorld (TheStripWorldNew) |
+| The Old Mormon Fort's gate | invisible 0x00133965 / 0x00133966 | nothing stands at them | 574 × 382 | Instant | WorldGate: FreesideFortWorld ↔ FreesideNorthWorld |
+| The Fort's gates, the Legate's camp's | invisible FortMainCampGate / FortMainCampExteriorGate, NVCCInvisibleFortGate, VHDLegateCampGate | nothing; a moat wall's gate (`nv_moat-wall-gatedoor01.nif`, a scripted activator or static, no Open and Close) stands 320-360 away | 460-1149 × 306-764 | Instant: other sequences | SameWorld (WastelandNV) |
+| Lonesome Road's road gate | 0x0400B45B (`clfencegateroad01.nif`) / invisible NVDLC04NukedNCRGateREF, 50 in front of an in-cell copy of the same gate (0x00176559) | two chain-link leaves, 294 and 273 wide, turned 100° in 3.5 s | 1033 × 354 (54) | Instant: marker / other sequences | WorldGate: NVDLC04NukeNCR ↔ WastelandNV |
+| Sierra Madre's town square gate | NVDLC01TSKitGate01 0x0100B13B / 0x01004922, at one position in both worldspaces | two leaves, 90 wide, a quarter turn in 0.9 s | 191 × 207 (102) | Instant: size | WorldGate: NVDLC01EastTownN ↔ NVDLC01EastTownS |
+| The junk walls' doors (the Westside's, Boulder City's) | JunkWallDoor (`junkdoor.nif`), 12 | one leaf swings | 137-267 × 203-358 (33-58) | Instant: size (11), sequenced (1) | WorldGate: WastelandNV ↔ WastelandNVmini (5 pairs), ↔ BoulderCityWorld (1) |
+| Camp McCarran's sign gate | NVMcCarranSignGate, 2 | no sequences | 1202 × 499 (264) | Instant: size | WorldGate: WastelandNV ↔ WastelandNVmini |
+| Freeside's bus doors | `ramshacklebusdoor02.nif` (2), `busdoor02.nif` (1) | no sequences | 176 × 154 (5) | Instant: size | WorldGate: FreesideWorld ↔ FreesideNorthWorld |
+| Sierra Madre's gate | SierraMadreEntryDoor, NVDLC01MojaveGateRef (`nvdlc01_tskit-gate02.nif`) | no sequences | 448 × 222 (26) | Instant: size | ExteriorInterior |
+| Big MT's tunnel gates | `metroexttunnelexitgate.nif`, 3 | no sequences | 457-503 × 391-430 | Instant: size | ExteriorInterior, InteriorExterior |
+| Vault 22's gear door | `vault22geardoor.nif` / `vgeardoorr106cracked.nif` | no sequences | 301 / 493 | Instant: marker | ExteriorInterior |
+| Vault 3's gear door | `vgeardoorr03b.nif` (no sequences) / `vgeardoorr108.nif` | inside: the gear door rolls 100° about its level axis while it moves 270 aside, a drill and a charge slide, 25 s | 306 / 896 | Instant: size | ExteriorInterior |
+| Sliding doors: the vaults' (`vdoorsliding*.nif`, `vdoorslidingrr*.nif`), the utility doors (`utldoor01.nif`, `utldoorbg01.nif`), the Enclave's (`nvecvdoor*.nif`) | 173, flag Sliding | the vaults': the top lifts 146 and the bottom drops 25 in 1.33 s; the utility doors: track panels slide 74-114 aside while their panels fold, 1.67-3.33 s; the Enclave's: four panels slide 64 aside and the hub lifts 166, 1.67 s | 222-291 × 176-220 | Instant: flag | InteriorInterior 112, ExteriorInterior 30, InteriorExterior 28, WorldGate 3 |
+
+The fence gates (`clfencegate01.nif`, `nv_fencepickburntgate01.nif`, ...), the slave pens'
+and the Fort's arena gates and the Pitt gates are in-cell doors (no teleport): they open in
+place as any door does, and seamless doors never touch them. [observed: `fnvtool sim
+door-models`]
+
+### What sets a gate apart from a door [design, #5771]
+
+1. The gate drawn is often not the load door: the town gates' load doors are invisible
+   markers in front of a static whose model holds the gate's Open and Close.
+2. Two leaves and a latch, or panels that slide, lift, fold or roll: the generated quarter
+   turn about one hinge (§7) fits none of them; their own Open sequence does.
+3. Size: 430-1650 wide with their walls, where doors are 40-300.
+4. No frame or wall round some of them: over a fence or round its posts the place beyond
+   could be seen, not only through the opening.
+5. Both sides outdoors: every gate in the masters that moves joins two exteriors (WorldGate,
+   or SameWorld) but Vault 3's, whose outside door does not move: two suns, two skies, two
+   landscapes.
+
+### Support per kind [design, #5771]
+
+1. **Played doors** (`DoorKind::Played`, `fnv_world::doorway::classify_played`): a door
+   whose model's Open sequence slides, lifts, rolls or tips a piece (`gate::plays`), the
+   Sliding flag then counting for nothing. Its pair's motion is its own Open and Close on
+   their own timing and sound keys, there and back, as an in-cell door's: no hinge is chosen
+   and no room to swing looked for (`pair::choose_swing`), as what moves stays within the
+   model's own bounds. Its opening is its frame, `PLAYED_WIDTH_RANGE` 40-1280 wide and
+   `PLAYED_HEIGHT_RANGE` 100-640 high; once drawn, the frame of its drawn shapes' bounds, not
+   its record's (`stage::drawn_frame`), and the pair's map from those frames: a record's
+   bounds can take in shapes the model hides, UtlDoor01's two past its right side
+   (`door_temp10`, `Object281`), 249 wide with its middle 55 off where it is drawn 138 wide,
+   which by the records' frames would put the player 111 beside the far door's hole and out
+   of the world [observed: `utldoor01.nif`; a HELIOS One smoke run, 2026-12-05]. Its flags
+   (but Sliding), other sequences and arrival marker count as a door's. A pair is Walk when
+   both its doors walk (played, sequenced, leaf or double). Light crosses the lit gap as a
+   leaf's (rule 4: the pair's openness, from the frame's `+u` end), sound by the pair's
+   openness (§11). Played are 176 load doors of the masters: their sliding doors (the
+   vaults', the utility doors', the Enclave's) and Big MT's dome doors
+   (`nvdlc03_domedoorplain.nif`, two leaves sliding 84 apart, no flag). 162 of them are in
+   Walk pairs (111 between two interiors, 51 between an exterior and an interior), 156 of
+   those Instant before (the dome doors walked already, as sequenced doors); with the 6
+   leaves and sequenced doors played doors open with, the doors of walk class go from 512 to
+   674; 12 others are in pairs one of whose doors fails a rule (its marker, no frame, a flag)
+   [observed: `fnvtool sim seamless-doors`, by the records' frames, 2026-12-05]. A
+   gate whose leaves only swing is no played door: a double door when it is one's width
+   (Sierra Madre's town square gate, 191), else wider than any (Lonesome Road's, 1033).
+2. **A gate an invisible load door stands at** (`gate::stands_at`: the gate's frame, from
+   its own bounds and facing the door's arrivals, at least as wide as the door's, within 15°
+   of its facing, its bottom within the door's width, 400 before or behind its plane and 96
+   above or below its bottom): the town gates. Planned with exterior to exterior pairs, not
+   built: the gate reference would stand in for the door, its frame the pair's opening (P,
+   `O`, the passage, the pair's map), its Open sequence played on the door's clock (keyed by
+   the door) and drawn with a rig, while the player still activates the door; a pair whose two
+   doors do not both stand at one would be Instant. Every such gate in the masters joins two
+   exteriors.
+3. **A gate that cannot move** (no Open sequence: Camp McCarran's sign gate, Sierra Madre's
+   gate, Big MT's tunnel gates, Vault 22's gear doors, Vault 3's outside door, Freeside's bus
+   doors): Instant, as today; a generated swing would turn the whole model with its frame and
+   wall.
+
+### The placed view where no wall stands round the opening [design, #5771]
+
+- The opening `O` is the gate's frame (its full bounds, grown by `OPENING_MARGIN`), as a
+  door's, and §8a rule 3 is unchanged: the far place shows through `O` only. Over and beside
+  the gate (a fence round it, the air above a low gate) the near place's own landscape and
+  objects are drawn, never the far place's: the near place is where the player stands, and
+  two places' ground cannot share one space. Where both places lay out the same ground round
+  the gate (sibling worldspaces on the same squares: Freeside's three, Sierra Madre's town
+  halves, whose pair map is all but the identity), the near place's own continuation is what
+  the far place would show; elsewhere a seam can show at `O`'s edges (§9).
+- Door B's gate, lined up and mirrored through the pair's map, shows inside `O` and door A's
+  is cut there; both play the same Open sequence on their clocks, so what shows through `O`
+  moves as door A's would.
+- A town gate's pair is measured on the gates, not on the invisible doors: with the doors'
+  frames the space between door and gate (196-202 deep) would map to the far side of the
+  far door, and the gate itself would never show.
+
+### Exterior to exterior pairs: planned, not built
+
+Two exteriors live at once is today's §9 limit; the owner (2026-12-05): later, as a pull
+request of its own after this one. Every moving gate but the sliding doors needs it (the town
+gates, Lonesome Road's road gate, Sierra Madre's town square gate, the junk walls' doors).
+The form proposed [design, planned]: the far exterior is staged as a place of its own in slot
+B or C, its loaded cells round the arrival only (its landscape, objects, water and actors),
+lit by its own sun turned by the placement (`staged_sun`) and with its own ambient and fog;
+no distant land, distant objects, grass or sky of its own. The current exterior's sky is drawn
+unmasked while such a pair shows its far side (both share the game's clock; Freeside's gates'
+pair maps turn by 0°, the Strip's by 6°). At a crossing the two exteriors trade slots (the
+entered one's entities retagged to A), the sky takes the entered worldspace's climate and the
+distant content its worldspace's, built after the crossing (the distant view fills in over the
+following seconds). The smoke scenario `seamless-gate-freeside` waits for it (known failing).
+
+### Not supported, and why
+
+- Exterior to exterior pairs (the town gates, Lonesome Road's road gate, Sierra Madre's
+  town square gate, the junk walls' doors): planned, a later pull request (owner
+  2026-12-05).
+- SameWorld gates (the Strip's inner gates, the Fort's, the Legate's camp's): the far side is
+  the same worldspace 85-150 behind the gate, and same-worldspace teleports keep the loading
+  screen (owner 2026-12-04).
+- The Old Mormon Fort's gate: nothing stands at its invisible doors to open.
+- Gates without an Open sequence (kind 3), and Vault 3's gear door, whose outside door has
+  none.
+
+| Constant | Value | Where |
+|---|---|---|
+| `TURN_MIN_DEG` / `TRAVEL_MIN` / `UPRIGHT_AXIS` / `LIFT_SHARE` | 15° / 8 / 0.9 / 0.7 | fnv-world gate.rs |
+| `PLAYED_WIDTH_RANGE` / `PLAYED_HEIGHT_RANGE` | 40-1280 / 100-640 | fnv-world doorway.rs |
+| `GATE_REACH` / `GATE_SIDE` / `GATE_LEVEL` / `GATE_FACING_DEG` | 400 / 64 / 96 / 15° | fnv-world gate.rs |
 
 All [design, #5771].
