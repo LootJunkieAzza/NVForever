@@ -24,9 +24,8 @@ pub struct SmpSettings {
     /// over in its rest pose, as a teleport does.
     pub reset_angle: f32,
     /// `bWind`, `fWindStrength` (the windiest weather's wind against 9.8 for gravity),
-    /// `bWindInInteriors`. With no `fWindStrength` the wind is 1, a design choice
-    /// over the plugin's shipped 0.08, which barely moves cloth in a windy
-    /// weather [design; docs/spec-notes/smp-physics.md §5]; an INI's value still wins.
+    /// `bWindInInteriors`. With no `fWindStrength` the wind is the plugin's shipped
+    /// 0.08 [documented: the shipped INI, docs/spec-notes/smp-physics.md §5]; an INI's value still wins.
     pub wind: bool,
     pub wind_strength: f32,
     pub wind_in_interiors: bool,

@@ -76,6 +76,7 @@ Not FSMP's Bullet rigid bodies: a position-based solver of our own on the same d
   damping, its public API docs], gravity 9.81 m/s² at 70 units per metre times
   `fGravityScale`, wind; springs; then `iSolverIterations` passes of the constraints and
   collisions.
+- A constraint's `bodyA`/`bodyB` name a skin slot, or a skeleton bone that is only an `SMP Bones` parent of a made bone; a constraint naming any other bone is dropped [design].
 - A constraint with no linear freedom (warp, link: lower = upper = 0) holds `bodyA` at
   its rest distance from `bodyB`, its direction within the widest x/y angular limit of
   its rest direction in `bodyB`'s frame, and pulls it back with the mean angular

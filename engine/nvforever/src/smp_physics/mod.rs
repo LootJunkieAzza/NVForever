@@ -294,6 +294,14 @@ fn rig_candidates(
     }
 }
 
+/// The rig bone a constraint's body name means: a skin slot, else a skeleton bone the
+/// rig took in as an `SMP Bones` parent (`extra_nodes`: skeleton node to rig slot).
+/// `name` is lower case; `index` maps rig slots to rig bones.
+fn rig_bone_of(name: &str, slot_of: &HashMap<String, usize>, by: &HashMap<String, usize>, extra_nodes: &HashMap<usize, usize>, index: &[usize]) -> Option<usize> {
+    let slot = slot_of.get(name).copied().or_else(|| by.get(name).and_then(|node| extra_nodes.get(node)).copied())?;
+    index.get(slot).copied()
+}
+
 /// The rig of a shape with SMP data: its skin's joints (skeleton nodes, or bones made
 /// for it at their bind pose on their `SMP Bones` parent) and its XML's system.
 fn rig_from_xml(commands: &mut Commands, e: Entity, cand: &SmpCandidate, shape: &PartShape, sys: &xml::SystemDef, skinned: Option<&SkinnedMesh>, label: String) -> Option<SmpRig> {
@@ -409,7 +417,7 @@ fn rig_from_xml(commands: &mut Commands, e: Entity, cand: &SmpCandidate, shape: 
             }
         }
     }
-    let rig_index = |name: &str| slot_of.get(name).map(|&s| index[s]);
+    let rig_index = |name: &str| rig_bone_of(name, &slot_of, &by, &extra_nodes, &index);
     let mut links = Vec::new();
     for c in &sys.constraints {
         let (Some(a), Some(b)) = (rig_index(&c.a), rig_index(&c.b)) else { continue };
@@ -635,8 +643,8 @@ mod tests {
         assert_eq!(bones[1].radius, MAX_WIDEN);
     }
 
-    /// Photo mode, the pause menu, menus and loading screens hold the cloth; play and
-    /// dialogue run it.
+    /// Cloth runs only within range and when its sphere reaches the camera's view:
+    /// not behind the camera, not past the range; with no camera, everywhere.
     #[test]
     fn cloth_runs_only_near_and_in_view() {
         // A camera at the origin looking down -z (Bevy's default), 60 degrees wide.
@@ -655,6 +663,38 @@ mod tests {
         assert!(in_view(Vec3::new(0.0, -100.0, 10.0), 1.0, eye, Some(&view), 1500.0));
         // No camera: everything runs.
         assert!(in_view(Vec3::new(0.0, 0.0, 9000.0), 1.0, None, None, 1500.0));
+    }
+
+    /// A constraint naming a skeleton bone the rig took in only as an `SMP Bones` parent
+    /// is kept, and the bone it holds stays near rest instead of free-falling.
+    #[test]
+    fn a_constraint_on_an_extra_node_bone_is_kept_and_holds() {
+        let slot_of: HashMap<String, usize> = HashMap::from([("skirt".to_string(), 1)]);
+        let by: HashMap<String, usize> = HashMap::from([("bip01 spine".to_string(), 7), ("skirt".to_string(), 3)]);
+        let extra_nodes: HashMap<usize, usize> = HashMap::from([(7, 0)]);
+        let index = [0, 1];
+        assert_eq!(rig_bone_of("skirt", &slot_of, &by, &extra_nodes, &index), Some(1));
+        assert_eq!(rig_bone_of("bip01 spine", &slot_of, &by, &extra_nodes, &index), Some(0));
+        assert_eq!(rig_bone_of("bip01 head", &slot_of, &by, &extra_nodes, &index), None);
+        let a = rig_bone_of("skirt", &slot_of, &by, &extra_nodes, &index).unwrap();
+        let b = rig_bone_of("bip01 spine", &slot_of, &by, &extra_nodes, &index).unwrap();
+        let local = Affine3A::from_translation(Vec3::X * 5.0);
+        let bones = vec![Bone::driven(), Bone { parent: Some(0), rest_local: local, driven: false, dynamic: true, inv_mass: 10.0, damping: 0.5, wind: 0.0, radius: 0.5, collide_body: true, collide_ground: true }];
+        let rests = [Affine3A::IDENTITY, local];
+        let held = [Link { a, b, kind: LinkKind::Joint { off: Vec3::X * 5.0, swing: 0.02, k: 200.0 } }];
+        let env = Env { gravity: Vec3::new(0.0, -686.7, 0.0), wind: Vec3::ZERO, capsules: &[], bone_r: &[], ground: None, scale: 1.0, iterations: 10, min_fps: 100.0, max_substeps: 4 };
+        let fall = |links: Vec<Link>| {
+            let rig = Rig::new(bones.clone(), links, &rests);
+            let driven = vec![Affine3A::IDENTITY; 2];
+            let mut s = State::default();
+            for _ in 0..600 {
+                s.step(&rig, &driven, &env, 1.0 / 60.0);
+            }
+            (s.pos[1] - Vec3::X * 5.0).length()
+        };
+        let (loose, kept) = (fall(Vec::new()), fall(held.to_vec()));
+        assert!(kept < 1.0, "with the constraint the bone stays near rest: {kept}");
+        assert!(loose > kept, "without it the bone drifts further: {loose} against {kept}");
     }
 
     #[test]
