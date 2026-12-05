@@ -55,10 +55,6 @@ impl Slot {
     }
 }
 
-/// The layer of the portal's composite quad (portal.rs), which no camera holds since the
-/// placed view took the portal's place (places.rs); it is [`NO_MASK_LAYER`]'s now.
-pub const PORTAL_COMPOSITE_LAYER: usize = 34;
-
 /// Layer 34: what holds it reads place code 0 whatever else it holds (bevy_light
 /// `NvfPlaceLayers::no_mask`), so the place-aware views draw it whole and light it as the
 /// current place, while its place layers still decide its shadows: an actor's body or a

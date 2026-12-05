@@ -27,7 +27,7 @@
 //!
 //! A ready Walk pair opens both its doors on their clock when activated
 //! ([`Staged::begin_opening`], `crate::doors`) and stands open: the player stays where they
-//! are, sees the place beyond through the doorway (nvforever's portal), and crosses only by
+//! are, sees the place beyond through the doorway (nvforever's placed view), and crosses only by
 //! walking through the opening ([`crossing`]; the doorway's passage lets them walk into the
 //! wall behind the door up to its plane: [`doorway`]); the pair closes behind the player
 //! ([`pair`]). An Instant pair goes through behind the fade at once ([`fade`]).
@@ -155,7 +155,7 @@ pub struct LeafSwing {
     /// Towards which side it opens: +1 its front (`+n`), -1 its back (`-n`).
     pub opens: f32,
     /// Its leaf's thickness as placed (game units): how far the leaf stands out of its
-    /// opening's plane (nvforever's portal clips that far beyond the far door's).
+    /// opening's plane (the doorway's opening reaches that far: [`pair::in_opening`]).
     pub thickness: f32,
     /// What turns of a door with Open and Close sequences; `None`: a single leaf with none,
     /// turned whole about the ends of its DOOR record's bounds.
@@ -178,7 +178,7 @@ pub enum PartsSwing {
 /// The swings of a staged pair: `None` for a door that does not swing (not of a Walk pair).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct PairSwing {
-    /// The door in the current place (it opens to its back, hidden behind the portal).
+    /// The door in the current place (it opens to its back, where the staged place shows).
     pub near: Option<LeafSwing>,
     /// Its partner in the staged place (it opens to its front, into the room beyond).
     pub far: Option<LeafSwing>,

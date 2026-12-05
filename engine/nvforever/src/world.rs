@@ -1666,14 +1666,9 @@ impl OtherCameras {
     }
 }
 
-/// The 3D cameras beside the main view's (a menu's, a scope's), the water reflection's and
-/// the seamless doors' portal's left out, with their names.
-type OtherCameraQuery<'w, 's> = Query<
-    'w,
-    's,
-    (&'static Camera, Option<&'static Name>),
-    (With<Camera3d>, Without<crate::fly::FlyCam>, Without<crate::reflection::ReflectionCamera>, Without<crate::portal::PortalCamera>),
->;
+/// The 3D cameras beside the main view's (a menu's, a scope's), the water reflection's left
+/// out, with their names.
+type OtherCameraQuery<'w, 's> = Query<'w, 's, (&'static Camera, Option<&'static Name>), (With<Camera3d>, Without<crate::fly::FlyCam>, Without<crate::reflection::ReflectionCamera>)>;
 
 /// Log that streaming keeps running while a menu's or a scope's own 3D camera is active
 /// beside the main view's: once when it first runs beside one, and for how many frames

@@ -3416,13 +3416,11 @@ enum StagedKey {
     Interior(StagedCell, bool),
 }
 
-/// What [`staged_sun`] worked out for the staged place and gave the cameras.
+/// What [`staged_sun`] worked out for the staged place.
 #[derive(Default)]
 pub struct StagedShown {
     /// Whose light was worked out.
     given: Option<StagedKey>,
-    /// The portal camera (portal.rs) given that light.
-    portal: Option<Entity>,
     /// The staged interior's cell lighting, read once per cell and lighting edit.
     cell: Option<(StagedCell, Option<fnv_world::lighting::CellLighting>)>,
     /// The light worked out.
@@ -3462,18 +3460,16 @@ fn same_cascades(a: &CascadeShadowConfig, b: &CascadeShadowConfig) -> bool {
 ///   the main camera, the scope's lens) as `NvfStagedLight`, which the staged place's fragments
 ///   take (bevy_pbr `nvf_places.wesl`), written only when they change. The fog's colour and
 ///   falloff only: no haze and no aerial perspective (haze.rs, aerial.rs, the current
-///   exterior's), as the portal's picture had none.
+///   exterior's).
 /// - Its directional light is the [`StagedSun`], while a camera's mask holds the staged place
-///   (warming or shown) or the portal camera draws it: on the staged place's layer (its place
-///   code: it lights the staged place, and the other only through the doorway's lit gap and
-///   only as the exterior's), turned by the placement as everything of the staged place is
+///   (warming or shown): on the staged place's layer (its place code: it lights the staged
+///   place, and the other only through the doorway's lit gap and only as the exterior's),
+///   turned by the placement as everything of the staged place is
 ///   (`exterior_view::placement_turn`); a staged exterior's sun or moon aimed every frame with
 ///   the [`Sun`]'s shadows and cascades, a staged interior's own light without shadows. It
 ///   carries no `VolumetricLight` and is never marked the outdoor sun (sun_visibility.rs marks
 ///   the [`Sun`] alone): no light shafts, no light in the air, no cloud or terrain shadows,
 ///   which are the current exterior's.
-/// - The portal camera (portal.rs, until the placed view replaces it) takes the same ambient
-///   light and fog, the clear colour and the far plane ([`clip_far`]).
 ///
 /// Nothing while nothing is staged, so nothing with the row off.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -3484,7 +3480,6 @@ pub fn staged_sun(
     (world, script): (Option<Res<WorldData>>, Option<Res<nvf_play::script::ScriptState>>),
     (screen, tweaks): (Option<Res<crate::imagespace::ScreenModifiers>>, Option<Res<nvf_play::tweaks::TweakSettings>>),
     mut views: Query<(Entity, Option<&bevy::render::view::NvfPlaceMask>, Option<&mut bevy::pbr::NvfStagedLight>), Or<(With<bevy::render::view::NvfPlaceMask>, With<bevy::pbr::NvfStagedLight>)>>,
-    mut portal: Query<(Entity, &mut Camera, &mut Projection, Option<&mut bevy::light::AmbientLight>, Option<&mut DistanceFog>), With<crate::portal::PortalCamera>>,
     main_sun: Query<(&DirectionalLight, Option<&CascadeShadowConfig>), (With<Sun>, Without<StagedSun>)>,
     mut suns: Query<(Entity, &mut DirectionalLight, &mut Transform, Option<&RenderLayers>, Option<&CascadeShadowConfig>), (With<StagedSun>, Without<Sun>)>,
     mut published: ResMut<StagedCellLighting>,
@@ -3546,30 +3541,6 @@ pub fn staged_sun(
                 commands.entity(view).insert(bevy::pbr::NvfStagedLight { ambient: light.ambient.clone(), fog: Some(light.fog.clone()) });
             }
         }
-    }
-    // The portal camera draws the staged place alone: its clear colour and far plane too.
-    let portal = portal.iter_mut().next();
-    held |= portal.is_some();
-    if let Some((cam, mut camera, mut projection, ambient, fog)) = portal.filter(|(cam, ..)| fresh || shown.portal != Some(*cam)) {
-        camera.clear_color = ClearColorConfig::Custom(light.clear);
-        if let Projection::Perspective(p) = &mut *projection {
-            p.far = clip_far(lighting.as_ref());
-        }
-        match ambient {
-            Some(mut a) => (a.color, a.brightness) = (light.ambient.color, light.ambient.brightness),
-            None => {
-                commands.entity(cam).insert(light.ambient.clone());
-            }
-        }
-        match fog {
-            Some(mut f) => light.fog_onto(&mut f),
-            None => {
-                let mut f = initial_fog();
-                light.fog_onto(&mut f);
-                commands.entity(cam).insert(f);
-            }
-        }
-        shown.portal = Some(cam);
     }
     // Its directional light while the staged place is held, on its layer alone, turned by the
     // placement.
@@ -4974,8 +4945,8 @@ mod tests {
         sky
     }
 
-    /// #5771: an interior's light, now one [`PlaceLight`] for the main view and the portal
-    /// camera, is what the main view always took of its cell lighting: XCLL's ambient and
+    /// #5771: an interior's light, now one [`PlaceLight`] for the main view and the staged
+    /// place, is what the main view always took of its cell lighting: XCLL's ambient and
     /// directional colours in display values, the directional light at its fade from its
     /// rotation (270: straight down), the fog colour behind everything, the cell's fog and its
     /// fog clip distance as the far plane (0: none).
@@ -5140,49 +5111,6 @@ mod tests {
         app.world_mut().resource_mut::<SeamlessSettings>().on = false;
         app.update();
         assert_eq!(far(&app), 3000.0, "the row off");
-    }
-
-    /// #5771: with the portal camera up, the staged exterior's light goes onto it (ambient,
-    /// fog, clear colour, the outdoor far plane) and a StagedSun on the staged place's layer
-    /// takes the outdoor sun and the Sun's shadows and cascades; it goes with the camera.
-    #[test]
-    fn staged_sun_lights_the_portal_camera_and_a_staged_sun_that_goes_with_it() {
-        use crate::place_layers::{PlaceSlots, Slot};
-        use fnv_world::doorway::{DoorFrame, PairClass, PairTransform};
-        use nvf_play::seamless::{DoorLink, PairSwing, Phase, Staged, StagedPlace};
-        let sky = weather_sky(12.0);
-        let want = exterior_light(&sky, light_unit(), 1.0, 1.0);
-        let frame = DoorFrame { origin: [0.0; 3], n: [0.0, 1.0], half_width: 45.0, height: 140.0 };
-        let outside = nvf_play::Location { world: 0xA, interior: None };
-        let link = DoorLink { door: 1, partner: 2, kind: fnv_sim::refs::LinkKind::InteriorExterior, class: PairClass::Walk, near: frame, far: frame, map: PairTransform::between(&frame, &frame), dest: outside, cell: 3, arrival: ([0.0, 60.0, 0.0], 0.0) };
-        let turn = crate::exterior_view::placement_turn(&link.map);
-        let mut app = App::new();
-        app.insert_resource(sky)
-            .insert_resource(Staged(Some(StagedPlace { link, phase: Phase::Open, since: 0.0, away_since: None, swing: PairSwing::default() })))
-            .insert_resource(PlaceSlots { current: Slot::B, staged: Some(Slot::A) })
-            .init_resource::<StagedCellLighting>()
-            .add_systems(Update, staged_sun);
-        let cascades = shadow_cascades(DEFAULT_SHADOW_DISTANCE, 1.0, CascadeLayout::Quality, 2048);
-        app.world_mut().spawn((Sun, DirectionalLight { shadow_maps_enabled: true, ..default() }, cascades.clone()));
-        let cam = app.world_mut().spawn((crate::portal::PortalCamera, Camera::default(), Projection::Perspective(PerspectiveProjection::default()), initial_fog())).id();
-        app.update();
-        let w = app.world();
-        let ambient = w.get::<bevy::light::AmbientLight>(cam).expect("the staged place's ambient");
-        assert_eq!((ambient.color, ambient.brightness), (want.ambient.color, want.ambient.brightness));
-        assert!(matches!(w.get::<Camera>(cam).unwrap().clear_color, ClearColorConfig::Custom(c) if c == want.clear));
-        assert!(matches!(w.get::<Projection>(cam), Some(Projection::Perspective(p)) if p.far == OUTDOOR_FAR));
-        assert_eq!(w.get::<DistanceFog>(cam).unwrap().color, want.fog.color);
-        // The StagedSun spawned last frame takes the Sun's shadows.
-        app.update();
-        let mut suns = app.world_mut().query_filtered::<(&DirectionalLight, &RenderLayers, &CascadeShadowConfig, &Transform), With<StagedSun>>();
-        let (light, layers, config, t) = suns.single(app.world()).expect("one StagedSun");
-        assert_eq!(*layers, RenderLayers::layer(Slot::A.place()));
-        assert_eq!((light.color, light.illuminance), (want.light_color, want.illuminance));
-        assert!(t.forward().as_vec3().abs_diff_eq(-(turn * want.light_dir), 1e-5));
-        assert!(light.shadow_maps_enabled && same_cascades(config, &cascades));
-        app.world_mut().entity_mut(cam).despawn();
-        app.update();
-        assert_eq!(app.world_mut().query_filtered::<(), With<StagedSun>>().iter(app.world()).count(), 0, "gone with the portal camera");
     }
 
     /// #5771 (rules 4 and 5): every camera with the placed view's mask takes the staged

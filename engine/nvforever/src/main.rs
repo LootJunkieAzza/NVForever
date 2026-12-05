@@ -148,7 +148,6 @@ mod idles;
 mod light_shadow_casters;
 mod light_shadow_detail;
 mod light_shadows;
-mod light_spill;
 mod lights;
 mod photo_lights;
 mod physical_ibl;
@@ -273,7 +272,6 @@ mod profile;
 mod perf_overlay;
 mod place_layers;
 mod exterior_view;
-mod portal;
 mod place_backdrop;
 mod places;
 #[cfg(test)]
@@ -2389,8 +2387,9 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // Seamless doors' places on their layer slots, and the cameras and lights that go with the
     // player on the current one's (place_layers.rs; nothing to do with the row off).
     .add_plugins(place_layers::PlaceLayersPlugin)
-    // Where the exterior is seen from (seamless doors' portal) for its streaming and the sky,
-    // and the staged place's light (exterior_view.rs; the main camera's with the row off).
+    // Where the exterior is seen from (indoors with the exterior staged behind a seamless door)
+    // for its streaming and the sky, and the staged place's light (exterior_view.rs; the main
+    // camera's with the row off).
     .add_plugins(exterior_view::ExteriorViewPlugin)
     .insert_resource(ClearColor(Color::srgb(0.62, 0.72, 0.85)))
     .insert_resource(GlobalAmbientLight { brightness: 600.0, ..default() })
@@ -2591,8 +2590,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         // home folder, never into MO2's (maintainer decision 2026-11-18; #1526 phase 2b).
         app.add_plugins(nvf_play::PlayPlugin(data))
             .add_systems(Update, (worldspace::switch, world::travel, world::cell_image_space, world::cell_lighting).chain().after(nvf_play::PlaySet::Input).before(world::stream).before(sky::weather_region))
-            // Seamless doors' render side: the staged place, its swap, the light out of an open doorway (#5771).
-            .add_plugins((world::SeamlessWorldPlugin, light_spill::LightSpillPlugin))
+            // Seamless doors' render side: the staged place and its swap (#5771).
+            .add_plugins(world::SeamlessWorldPlugin)
             // The placed view: the staged place drawn by the view's own camera through the open
             // doorway, its mask, culling and straddlers (places.rs).
             .add_plugins(places::PlacesPlugin)
@@ -2764,8 +2763,6 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             app.add_plugins(nif_mirror::NifMirrorPlugin);
             // JIP's extra render-to-texture cameras (AttachExtraCamera / ProjectExtraCamera).
             app.add_plugins(extra_camera::ExtraCameraPlugin);
-            // Seamless doors' portal: the staged place drawn through an open doorway (portal.rs).
-            app.add_plugins(portal::PortalPlugin);
             // The staged interior's fog colour behind its doorway (place_backdrop.rs).
             app.add_plugins(place_backdrop::PlaceBackdropPlugin);
             // kNVSE's replacement animations on the drawn actors (anim_paths.rs).
