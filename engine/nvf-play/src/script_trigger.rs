@@ -307,7 +307,35 @@ fn actors(rt: &mut Runtime, phys: &PhysState, player: Capsule) -> Vec<(FormId, C
         let k = (fnv_game::functions::scale_of(g, r) as f32).max(0.0);
         out.push((r, Capsule { feet, radius: npc.radius * k, height: npc.height * k }));
     }
+    out.extend(coop_players(rt));
     out
+}
+
+/// The other players' actors of a co-op host's world with their capsules: present, living
+/// and in the loaded cells. They set off only the triggers that run for any player
+/// ([`for_this_actor`]).
+fn coop_players(rt: &Runtime) -> Vec<(FormId, Capsule)> {
+    let g = &rt.game;
+    let npc = CharacterParams::default();
+    g.coop_actors
+        .keys()
+        .copied()
+        .filter(|&r| g.present(r) && g.cell_of(r).is_some_and(|c| g.loaded_cells.contains(&c)))
+        .filter_map(|r| {
+            let feet = g.world.peek(r)?.pos;
+            Some((r, Capsule { feet, radius: npc.radius, height: npc.height }))
+        })
+        .collect()
+}
+
+/// Whether actor `a` setting off trigger `t` is a thing that happens: every actor but
+/// another player's does; another player's actor sets off the triggers whose scripts run
+/// for any player (a random encounter, a trigger that asks the player's perks:
+/// `fnv_game::Game::coop_player_script`) and none else, so a trap or a story trigger
+/// (which the game of the player who walked in runs itself, or the host's alone) does
+/// not fire twice or for the wrong player.
+fn for_this_actor(g: &fnv_game::Game, t: FormId, a: FormId) -> bool {
+    !g.is_coop_actor(a) || g.coop_player_script(t)
 }
 
 /// Decode a reference's Projectile Zone primitive (`XPRM` with `XTRI == PROJECTILE_ZONE`
@@ -504,7 +532,7 @@ pub fn update(rt: &mut Runtime, play: &PlayWorld, phys: &PhysState, player: Opti
         let who = if guest { vec![(FormId::PLAYER_REF, player)] } else { actors(rt, phys, player) };
         for (a, cap) in who {
             for (t, s) in &shapes {
-                if s.touches(&cap) {
+                if s.touches(&cap) && for_this_actor(&rt.game, *t, a) {
                     now.insert((*t, a));
                 }
             }

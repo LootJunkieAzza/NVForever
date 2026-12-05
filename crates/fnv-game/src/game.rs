@@ -2024,6 +2024,18 @@ pub struct Game<'a> {
     /// treat as they treat the player (`crate::coop`, [`Game::as_player`]), with the
     /// player's name. Not part of the saved state: a save leaves them out.
     pub coop_actors: BTreeMap<FormId, String>,
+    /// A co-op host's: the perks and traits each other player's character holds, by its
+    /// actor ([`Game::coop_actors`]), as that player's game told it (`crate::coop`, the
+    /// trigger notes). Only forms that are perks of the load order. Not saved.
+    pub coop_perks: BTreeMap<FormId, BTreeSet<FormId>>,
+    /// A co-op host's: the player a script run is on behalf of, while it runs (another
+    /// player's actor that set off a trigger): the script's `player` is that player for
+    /// `HasPerk`, and what it shows or plays for "the player" goes to that player alone
+    /// ([`Game::coop_notices`]).
+    pub coop_acting: Option<FormId>,
+    /// A co-op host's: messages and sounds scripts showed or played for one other player,
+    /// for the network side to send to that player (`crate::coop::CoopNotice`).
+    pub coop_notices: Vec<crate::coop::CoopNotice>,
     /// This game is a co-op guest's (`crate::coop`): the host runs the world and its
     /// quests, so this player talks only to trade, to play and to change chips at a casino's
     /// cashier ([`Game::guest_lines`]) and no script starts a conversation with it.
@@ -2084,6 +2096,8 @@ pub struct Game<'a> {
     pub(crate) guest_lines: std::sync::OnceLock<BTreeSet<FormId>>,
     /// The load order's random-encounter scripts, found once ([`Game::coop_encounters`]).
     pub(crate) coop_encounters: std::sync::OnceLock<BTreeSet<FormId>>,
+    /// The load order's perk-gated player triggers, found once ([`Game::coop_perk_triggers`]).
+    pub(crate) coop_perk_triggers: std::sync::OnceLock<BTreeSet<FormId>>,
     /// A co-op host's connected guests with their characters and join choice
     /// (`crate::coop_joint`), by actor. Not saved: the link refills it.
     pub coop_joint_guests: BTreeMap<FormId, crate::coop_joint::JointGuest>,
@@ -3356,6 +3370,9 @@ impl<'a> Game<'a> {
             player: PlayerState::default(),
             coop: Vec::new(),
             coop_actors: BTreeMap::new(),
+            coop_perks: BTreeMap::new(),
+            coop_acting: None,
+            coop_notices: Vec::new(),
             coop_guest: false,
             coop_hostile: BTreeSet::new(),
             coop_deaths_taken_back: BTreeMap::new(),
@@ -3371,6 +3388,7 @@ impl<'a> Game<'a> {
             script_image_modifiers: BTreeSet::new(),
             guest_lines: std::sync::OnceLock::new(),
             coop_encounters: std::sync::OnceLock::new(),
+            coop_perk_triggers: std::sync::OnceLock::new(),
             coop_story_wait: None,
             script_talks: Vec::new(),
             story_speakers: None,
@@ -5428,13 +5446,19 @@ impl<'a> Game<'a> {
         // Another player's hit, kill or step into a co-op random encounter is the
         // player's (`crate::coop`, the encounter notes): `OnHit player`, `OnDeath player`
         // and `OnTriggerEnter player` take it.
-        if self.coop_encounter(r) {
+        // The same for a trigger that asks the player's perks (`Game::coop_perk_trigger`).
+        // The run is on that player's behalf: its `HasPerk` and what it shows or plays
+        // for the player are that player's ([`Game::coop_acting`]).
+        let mut acting = None;
+        if self.coop_player_script(r) {
             if let Some(Value::Ref(a)) = subject {
                 if self.is_coop_actor(FormId(a)) {
+                    acting = Some(FormId(a));
                     subject = Some(Value::Ref(FormId::PLAYER_REF.0));
                 }
             }
-            if action_ref.is_some_and(|a| self.is_coop_actor(a)) {
+            if let Some(a) = action_ref.filter(|a| self.is_coop_actor(*a)) {
+                acting = acting.or(Some(a));
                 action_ref = Some(FormId::PLAYER_REF);
             }
         }
@@ -5449,6 +5473,7 @@ impl<'a> Game<'a> {
         if !has || self.host_runs_script_of(r, event) {
             return false;
         }
+        let before = acting.map(|a| self.coop_acting.replace(a));
         let ran = self.run_event(
             InstKey::Ref { reference: r },
             script,
@@ -5456,6 +5481,9 @@ impl<'a> Game<'a> {
             subject,
             RunCtx { self_ref: Some(r), action_ref, quest: None },
         );
+        if let Some(b) = before {
+            self.coop_acting = b;
+        }
         if ran {
             let block = self.data.table.block_name(event).unwrap_or("?").to_string();
             let unit = self.data.script(script).map(|u| u.key()).unwrap_or_default();
