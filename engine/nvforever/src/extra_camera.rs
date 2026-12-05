@@ -13,7 +13,7 @@ use bevy::camera::visibility::{RenderLayers, VisibilitySystems};
 use bevy::camera::{CameraUpdateSystems, Hdr, ImageRenderTarget, RenderTarget};
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::light::SimulationLightSystems;
-use bevy::pbr::DistanceFog;
+use bevy::pbr::{DistanceFog, FogFalloff};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
 use fnv_game::nif_blocks::ModelView;
@@ -130,6 +130,9 @@ type NodesRead<'w, 's> = Query<
         Option<&'static Children>,
         Option<&'static ShapeName>,
         Has<RenamedNifNode>,
+        Option<&'static Visibility>,
+        Option<&'static ChildOf>,
+        Option<&'static InheritedVisibility>,
     ),
 >;
 
@@ -194,12 +197,12 @@ fn walk_read(root: Entity, nodes: &NodesRead, rig: &RigNames) -> Vec<Entity> {
     if rig.is_root(root) {
         out.push(root);
     }
-    if let Ok((_, Some(ch), _, _)) = nodes.get(root) {
+    if let Ok((_, Some(ch), ..)) = nodes.get(root) {
         stack.extend(ch.iter().rev());
     }
     while let Some(e) = stack.pop() {
         out.push(e);
-        if let Ok((_, Some(ch), _, _)) = nodes.get(e) {
+        if let Ok((_, Some(ch), ..)) = nodes.get(e) {
             stack.extend(ch.iter().rev());
         }
     }
@@ -263,6 +266,53 @@ fn resolve_node(
         }
     }
     None
+}
+
+/// Checks whether the projected lens target (or any of its ancestors) is currently hidden.
+/// Evaluates `Visibility` up the `ChildOf` chain directly because `extra_camera::sync` runs
+/// after `MirrorSystems` (which applies `SetNifBlockFlag` visibility edits) and before
+/// `VisibilityPropagate`, ensuring zero-frame ADS reveal lag while gating hipfire off [design].
+fn is_target_hidden(target: Entity, nodes: &NodesRead) -> bool {
+    let mut cur = target;
+    for _ in 0..32 {
+        let Ok((_, _, _, _, vis, parent, inherited)) = nodes.get(cur) else {
+            return false;
+        };
+        match vis {
+            Some(Visibility::Hidden) => return true,
+            Some(Visibility::Visible) => return false,
+            Some(Visibility::Inherited) => {
+                if let Some(p) = parent {
+                    cur = p.parent();
+                    continue;
+                }
+                return false;
+            }
+            None => {
+                return inherited.is_some_and(|iv| !iv.get());
+            }
+        }
+    }
+    false
+}
+
+fn same_fog(a: &DistanceFog, b: &DistanceFog) -> bool {
+    a.color == b.color
+        && a.directional_light_color == b.directional_light_color
+        && a.directional_light_exponent == b.directional_light_exponent
+        && a.nvf_params == b.nvf_params
+        && match (&a.falloff, &b.falloff) {
+            (FogFalloff::Linear { start: s0, end: e0 }, FogFalloff::Linear { start: s1, end: e1 }) => {
+                s0 == s1 && e0 == e1
+            }
+            (FogFalloff::Exponential { density: d0 }, FogFalloff::Exponential { density: d1 }) => d0 == d1,
+            (FogFalloff::ExponentialSquared { density: d0 }, FogFalloff::ExponentialSquared { density: d1 }) => d0 == d1,
+            (
+                FogFalloff::Atmospheric { extinction: x0, inscattering: i0 },
+                FogFalloff::Atmospheric { extinction: x1, inscattering: i1 },
+            ) => x0 == x1 && i0 == i1,
+            _ => false,
+        }
 }
 
 /// Put `material` on the screen in place of what it wears (`worn`, beneath a cloak): beneath
@@ -448,7 +498,10 @@ fn sync_game_with_cache(
     mut materials: ResMut<Assets<NifMaterial>>,
 ) {
     // Fast path: zero work when no extra cameras are registered and none are live.
-    if game.extra_cameras().is_empty() && state.active.is_empty() && state.bound_targets.is_empty() {
+    if game.extra_cameras().is_empty()
+        && state.active.is_empty()
+        && state.bound_targets.is_empty()
+    {
         return;
     }
     #[cfg(test)]
@@ -507,13 +560,33 @@ fn sync_game_with_cache(
         let cam_tf = anchor_entity.and_then(|e| globals.get(e).ok()).and_then(safe_camera_transform);
 
         let (Some(cam_tf), Some(target_entity)) = (cam_tf, target_entity) else {
-            if let Some(live) = state.active.get_mut(key) {
-                if let Ok((mut camera, ..)) = live_cams.get_mut(live.camera_entity) {
-                    camera.is_active = false;
+            if let Some(live) = state.active.get(key) {
+                match live_cams.get_mut(live.camera_entity) {
+                    Ok((mut camera, ..)) if camera.is_active => camera.is_active = false,
+                    _ => (),
                 }
             }
             continue;
         };
+
+        // Gate dormant PiP cameras off when the target lens mesh is hidden (e.g. B42 Optics
+        // during hipfire or holstering), preserving any already-bound material so first-frame
+        // ADS reveal has zero material-clone churn [design].
+        if is_target_hidden(target_entity, nodes) {
+            if let Some(live) = state.active.get(key) {
+                match live_cams.get_mut(live.camera_entity) {
+                    Ok((mut camera, ..)) if camera.is_active => camera.is_active = false,
+                    _ => (),
+                }
+                let replace = target_winners
+                    .get(&target_entity)
+                    .is_none_or(|(seq, prev_key, _)| proj.sequence > *seq || (proj.sequence == *seq && key.as_str() > prev_key.as_str()));
+                if replace {
+                    target_winners.insert(target_entity, (proj.sequence, key.clone(), live.image.clone()));
+                }
+            }
+            continue;
+        }
 
         let cam_global = GlobalTransform::from(cam_tf);
         let fov_rad = proj.fov_deg.to_radians();
@@ -528,16 +601,31 @@ fn sync_game_with_cache(
                 }
             }
             if let Ok((mut camera, _, mut projection, mut fog, mut tf, mut gtf)) = live_cams.get_mut(live.camera_entity) {
-                camera.is_active = true;
-                camera.order = order;
-                if let Projection::Perspective(p) = &mut *projection {
-                    p.fov = fov_rad;
-                    p.far = main_far;
-                    p.aspect_ratio = 1.0;
+                if !camera.is_active {
+                    camera.is_active = true;
                 }
-                *fog = main_fog.clone();
-                *tf = cam_tf;
-                *gtf = cam_global;
+                if camera.order != order {
+                    camera.order = order;
+                }
+                if let Projection::Perspective(p) = &*projection {
+                    if (p.fov, p.far, p.aspect_ratio) != (fov_rad, main_far, 1.0) {
+                        *projection = Projection::Perspective(PerspectiveProjection {
+                            fov: fov_rad,
+                            far: main_far,
+                            aspect_ratio: 1.0,
+                            ..p.clone()
+                        });
+                    }
+                }
+                if !same_fog(&fog, &main_fog) {
+                    *fog = main_fog.clone();
+                }
+                if *tf != cam_tf {
+                    *tf = cam_tf;
+                }
+                if *gtf != cam_global {
+                    *gtf = cam_global;
+                }
             }
             live.image.clone()
         } else {
@@ -1140,5 +1228,39 @@ mod tests {
         assert_eq!(run_script(&mut game, "OpticRef.AttachExtraCamera \"CamB\" 0"), 1.0);
         run_sync(&mut app, &game);
         assert_eq!(app.world().get::<MeshMaterial3d<NifMaterial>>(lens).unwrap().0.id(), external_mat.id());
+    }
+
+    #[test]
+    fn hidden_target_lens_deactivates_camera_and_reactivates_immediately_on_reveal() {
+        let tw = TestWorld::build();
+        let mut game = tw.game();
+        let (mut app, _, lens, orig_mat) = base_app();
+
+        let parent = app.world().get::<ChildOf>(lens).unwrap().parent();
+        app.world_mut().entity_mut(lens).insert(Visibility::Inherited);
+        app.world_mut().entity_mut(parent).insert(Visibility::Hidden);
+        assert_eq!(run_script(&mut game, "OpticRef.AttachExtraCamera \"Optic\" 1 \"ScopeAnchor\""), 1.0);
+        assert_eq!(run_script(&mut game, "OpticRef.ProjectExtraCamera \"Optic\" \"ScopeLens\" 12 256"), 1.0);
+        run_sync(&mut app, &game);
+
+        let mut cam_q = app.world_mut().query_filtered::<Entity, With<ExtraCameraTag>>();
+        assert_eq!(cam_q.iter(app.world()).count(), 0);
+        *app.world_mut().get_mut::<Visibility>(parent).unwrap() = Visibility::Inherited;
+        run_sync(&mut app, &game);
+        let cam_e = cam_q.single(app.world()).expect("spawned camera on first reveal");
+        assert!(app.world().get::<Camera>(cam_e).unwrap().is_active);
+        let bound_mat = app.world().get::<MeshMaterial3d<NifMaterial>>(lens).unwrap().0.clone();
+        assert_ne!(bound_mat.id(), orig_mat.id());
+
+        // Hide the lens (hipfire): camera switches off while keeping the projected material ready.
+        *app.world_mut().get_mut::<Visibility>(lens).unwrap() = Visibility::Hidden;
+        run_sync(&mut app, &game);
+        assert!(!app.world().get::<Camera>(cam_e).unwrap().is_active);
+        assert_eq!(app.world().get::<MeshMaterial3d<NifMaterial>>(lens).unwrap().0.id(), bound_mat.id());
+
+        // Reveal the lens (ADS first frame): camera activates immediately on the same sync.
+        *app.world_mut().get_mut::<Visibility>(lens).unwrap() = Visibility::Inherited;
+        run_sync(&mut app, &game);
+        assert!(app.world().get::<Camera>(cam_e).unwrap().is_active);
     }
 }
