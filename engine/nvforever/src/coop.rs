@@ -1064,6 +1064,12 @@ impl FormCheck for HostForms {
     fn item(&self, form: u32) -> bool {
         self.sig(form).is_some_and(|s| ITEM_SIGS.contains(&s))
     }
+    fn item_data(&self, form: u32, data: &nvf_coop::repl::ItemData) -> bool {
+        // A mod only in a slot the weapon has (WMI1 to WMI3, bits 1, 2, 4); an owner the
+        // host's data has [design].
+        let slots = nvf_play::coop_social::mod_slots(self.forms, FormId(form));
+        data.mods & !slots == 0 && data.owner.is_none_or(|o| self.sig(o).is_some())
+    }
     fn explosion(&self, form: u32) -> bool {
         self.sig(form) == Some(*b"EXPL")
     }

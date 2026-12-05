@@ -60,7 +60,7 @@ use invite::{Invites, Settled};
 use rand_core::{RngCore, SeedableRng};
 use trade::{Sale, Trade};
 use wheel::Wheel;
-use wire::{Kind, Msg};
+use wire::{Data, Kind, Line, Msg, Units};
 
 /// How close another player must be for the Interact prompt, game units (an NPC's
 /// activation reach is `activate::pick::REACH`; a little more, as the other player moves).
@@ -103,6 +103,20 @@ pub struct TradeUi {
     last_stock: f32,
 }
 
+/// A sale this player agreed to: `count` of `item`'s `units` go to player `with` (the
+/// trade `nonce`) for `caps` (the price for them all, checked: `trade::cost`); `trade_step`
+/// takes the units out of the inventory, with all their extra data, and tells the buyer.
+#[derive(Debug, Clone, Copy)]
+struct Selling {
+    with: u8,
+    nonce: u16,
+    item: u32,
+    units: Units,
+    count: u16,
+    each: u32,
+    caps: u32,
+}
+
 /// The interaction wheel's state: invitations, the wheel, the session going on.
 #[derive(Resource, Default, Debug)]
 pub struct Social {
@@ -122,10 +136,9 @@ pub struct Social {
     pub thrown: Option<[f32; 3]>,
     /// Attacks begun by this player as last seen (`combat::WeaponAnim::attacks`).
     attacks: Option<u32>,
-    /// Caps to give back (buys the other could not honour), and sales to carry out
-    /// (item, count, the caps for them all, checked: `trade::cost`).
+    /// Caps to give back (buys the other could not honour), and sales to carry out.
     refund: u32,
-    sales: Vec<(u32, u16, u32)>,
+    sales: Vec<Selling>,
     /// A guest: since when its link to the host has been lost (real seconds).
     host_lost_since: Option<f32>,
     rng: Option<rand_chacha::ChaCha8Rng>,
@@ -543,13 +556,31 @@ fn caps_of(sim: &SimState) -> u32 {
 
 /// This player's tradeable stock: its inventory but caps, equipped items and quest items;
 /// then its caps (the other's screen shows them as this player's caps figure).
-fn my_stock(sim: &SimState) -> Vec<(u32, u16)> {
+fn my_stock(sim: &SimState) -> Vec<Line> {
     let Some(inv) = sim.world.peek(FormId::PLAYER_REF).and_then(|s| s.inventory.as_ref()) else { return Vec::new() };
-    let equipped = inv.equipped();
-    let items = inv.iter().filter(|(f, _)| !sim.forms.item(*f).is_some_and(|i| i.quest_item)).map(|(f, n)| (f.0, n, equipped.iter().filter(|e| **e == f).count() as i32)).collect::<Vec<_>>();
+    // One line per row of the barter menu (an item's units at one condition and mods,
+    // `menu::model::listing`), a worn group and a planted charge left out.
+    let items = inv
+        .groups()
+        .filter(|(f, e, _)| !e.equipped && !e.live && !sim.forms.item(*f).is_some_and(|i| i.quest_item))
+        .map(|(f, e, n)| (f.0, units_of(sim, f, &e), n))
+        .collect::<Vec<_>>();
     let mut out = trade::tradeable(items, fnv_game::caravan::CAPS.0);
-    out.push((fnv_game::caravan::CAPS.0, caps_of(sim).min(u16::MAX as u32) as u16));
+    out.push((fnv_game::caravan::CAPS.0, Units::default(), caps_of(sim).min(u16::MAX as u32) as u16));
     out
+}
+
+/// The units of the barter menu's row an inventory group is in: a weapon's or armour's
+/// condition (whole when it has none) and its mods (`menu::model::listing`).
+fn units_of(sim: &SimState, item: FormId, extra: &fnv_sim::inventory::Extra) -> Units {
+    let at = sim.forms.item(item).is_some_and(|i| matches!(i.kind, fnv_sim::forms::ItemKind::Weapon | fnv_sim::forms::ItemKind::Armor)).then(|| extra.condition_or_whole());
+    Units { at, mods: extra.mods & Units::MODS_MASK }
+}
+
+/// The mod slots a weapon has, as the flag bits of `Extra::mods` (WMI1 to WMI3, bits 1, 2,
+/// 4; none for anything that is not a weapon with mods).
+pub fn mod_slots(forms: &fnv_sim::forms::FormStore, item: FormId) -> u8 {
+    forms.item(item).and_then(|i| i.weapon_traits.as_ref()).map_or(0, |t| t.mods.iter().enumerate().map(|(n, m)| u8::from(m.is_some()) << n).sum::<u8>())
 }
 
 fn close_trade(s: &mut Social, now: f32) {
@@ -914,7 +945,7 @@ fn trade_heard(s: &mut Social, m: Msg, sim: &SimState, now: f32, out: &mut Vec<(
     let with = t.book.with;
     // What this player has up for trade (not what is worn, nor quest items: `my_stock`).
     let stock = my_stock(sim);
-    let have = |item: u32| stock.iter().find(|(f, _)| *f == item).map_or(0, |&(_, n)| n);
+    let have = |item: u32, units: Units| stock.iter().filter(|(f, u, _)| *f == item && *u == units).map(|&(_, _, n)| n).fold(0u16, u16::saturating_add);
     let mut say: Option<String> = None;
     match m {
         Msg::TradeBrowse { .. } => {
@@ -923,42 +954,42 @@ fn trade_heard(s: &mut Social, m: Msg, sim: &SimState, now: f32, out: &mut Vec<(
             t.last_stock = now;
         }
         Msg::TradeStock { page, pages, items, .. } => t.book.stock_heard(page, pages, items),
-        Msg::TradeRequest { item, count, .. } => {
+        Msg::TradeRequest { item, units, count, .. } => {
             let value = sim.forms.item(FormId(item)).and_then(|i| i.value).unwrap_or(1).max(1) as u32;
-            t.book.request_heard(item, count, have(item), value);
+            t.book.request_heard(item, units, count, have(item, units), value);
             say = Some(trf("{name} asks for {count} x {item}: set your price", &[("name", &t.name), ("count", &count), ("item", &item_name(sim, item))]));
         }
-        Msg::TradePrice { item, each, .. } => {
-            t.book.price_heard(item, each);
+        Msg::TradePrice { item, units, each, .. } => {
+            t.book.price_heard(item, units, each);
             say = Some(if each == 0 {
                 trf("{name} will not sell {item}", &[("name", &t.name), ("item", &item_name(sim, item))])
             } else {
                 trf("{name} asks {each} caps each for {item}", &[("name", &t.name), ("each", &each), ("item", &item_name(sim, item))])
             });
         }
-        // The other buys from this player: the items go, the caps come (`trade_step`; the
-        // buyer gets the items when told).
-        Msg::TradeBuy { item, count, each, .. } => {
-            let (sale, reply) = t.book.buy_heard(item, count, each, have(item));
-            out.push((with, reply));
-            if let Sale::Sell { item, count, caps, .. } = sale {
+        // The other buys from this player: the units go, the caps come, and the buyer is
+        // told with what went (`trade_step`).
+        Msg::TradeBuy { item, units, count, each, .. } => {
+            let (sale, reply) = t.book.buy_heard(item, units, count, each, have(item, units));
+            out.extend(reply.map(|m| (with, m)));
+            if let Sale::Sell { item, units, count, each, caps } = sale {
                 info!("co-op social: trade: sold {count} × {} to player {} for {caps} caps", FormId(item), with + 1);
                 say = Some(trf("Sold {count} x {item} for {caps} caps", &[("count", &count), ("item", &item_name(sim, item)), ("caps", &caps)]));
                 s.stats.sold += 1;
-                s.sales.push((item, count, caps));
+                s.sales.push(Selling { with, nonce: t.book.nonce, item, units, count, each, caps });
             } else {
                 info!("co-op social: trade: refused player {}'s buy of {count} × {} at {each}", with + 1, FormId(item));
             }
         }
-        Msg::TradeSold { item, count, each, .. } => {
-            if let (true, Some(caps)) = (t.book.sold(item, count, each), trade::cost(each, count)) {
+        Msg::TradeSold { item, units, count, each, groups, .. } => {
+            if let (true, Some(caps)) = (t.book.sold(item, units, count, each, groups), trade::cost(each, count)) {
                 info!("co-op social: trade: bought {count} × {} from player {}", FormId(item), with + 1);
                 say = Some(trf("Bought {count} x {item} for {caps} caps", &[("count", &count), ("item", &item_name(sim, item)), ("caps", &caps)]));
                 s.stats.bought += 1;
             }
         }
-        Msg::TradeRefused { item, count, each, .. } => {
-            if let Some(back) = t.book.refused(item, count, each) {
+        Msg::TradeRefused { item, units, count, each, .. } => {
+            if let Some(back) = t.book.refused(item, units, count, each) {
                 info!("co-op social: trade: player {} could not sell {}: {back} caps back", with + 1, FormId(item));
                 say = Some(trf("{name} could not sell that: {back} caps given back", &[("name", &t.name), ("back", &back)]));
                 s.refund = s.refund.saturating_add(back);
@@ -978,6 +1009,21 @@ fn item_name(sim: &SimState, item: u32) -> String {
     sim.name(FormId(item)).map_or_else(|| FormId(item).to_string(), str::to_string)
 }
 
+/// Take a sale's units out of the seller's inventory: `count` of `item`'s `units` with their
+/// extra data (the groups, each as the inventory keeps it), or nothing when the inventory
+/// no longer has that many (it is as it was).
+fn take_units(sim: &mut SimState, item: FormId, units: Units, count: u16) -> Option<Vec<(fnv_sim::inventory::Extra, i32)>> {
+    let inv = sim.world.inventory_mut(FormId::PLAYER_REF).ok()?;
+    let taken = fnv_sim::inventory::unequipped(inv.take_at(item, i32::from(count), units.pick()));
+    if taken.iter().map(|g| g.1).sum::<i32>() == i32::from(count) {
+        return Some(taken);
+    }
+    for (e, n) in taken {
+        let _ = sim.world.add_item_extra(FormId::PLAYER_REF, item, n, e);
+    }
+    None
+}
+
 /// The trade's inventory moves (what the messages decided), its stock sent again when it
 /// changes, and its end once the buys in flight are answered.
 fn trade_step(real: Res<Time<Real>>, mut social: ResMut<Social>, mut tables: ResMut<Tables>, mut sim: ResMut<SimState>) {
@@ -989,17 +1035,36 @@ fn trade_step(real: Res<Time<Real>>, mut social: ResMut<Social>, mut tables: Res
         let _ = sim.world.add_item(FormId::PLAYER_REF, fnv_game::caravan::CAPS, s.refund.min(i32::MAX as u32) as i32);
         s.refund = 0;
     }
-    // Sold: the items go and the caps come.
-    for (item, count, caps) in std::mem::take(&mut s.sales) {
-        let _ = sim.world.remove_item(FormId::PLAYER_REF, FormId(item), count as i32);
-        let _ = sim.world.add_item(FormId::PLAYER_REF, fnv_game::caravan::CAPS, caps.min(i32::MAX as u32) as i32);
+    // Sold: the units go with all their extra data (condition, mods, magazine, owner) and
+    // the caps come; the buyer is told what went. Units the inventory no longer has: the
+    // buy is refused and nothing moves.
+    for sale in std::mem::take(&mut s.sales) {
+        match take_units(&mut sim, FormId(sale.item), sale.units, sale.count) {
+            Some(taken) => {
+                let _ = sim.world.add_item(FormId::PLAYER_REF, fnv_game::caravan::CAPS, sale.caps.min(i32::MAX as u32) as i32);
+                let groups = taken.iter().map(|(e, n)| (Data::of(e), u16::try_from(*n).unwrap_or(u16::MAX))).collect();
+                out.push((sale.with, Trade::sold_msg(sale.nonce, sale.item, sale.units, sale.count, sale.each, groups)));
+            }
+            None => {
+                info!("co-op social: trade: {} × {} are gone from the inventory: the buy is refused", sale.count, FormId(sale.item));
+                out.push((sale.with, Trade::refused_msg(sale.nonce, sale.item, sale.units, sale.count, sale.each)));
+            }
+        }
     }
-    let Some(t) = s.trade.as_mut() else { return };
-    // Bought: the items come, once (the ask is done with).
+    let Some(t) = s.trade.as_mut() else {
+        for (to, m) in out {
+            tables.send(to as u32, game::SOCIAL, m.encode());
+        }
+        return;
+    };
+    // Bought: the items come as they were, once (the ask is done with).
     for a in t.book.asks.iter_mut().filter(|a| a.state == trade::AskState::Bought) {
         // Only an item this game knows (`sim.forms.item`): a made-up one is not added.
         if sim.forms.item(FormId(a.item)).is_some() {
-            let _ = sim.world.add_item(FormId::PLAYER_REF, FormId(a.item), a.count as i32);
+            let slots = mod_slots(sim.forms, FormId(a.item));
+            for (data, n) in std::mem::take(&mut a.got) {
+                let _ = sim.world.add_item_extra(FormId::PLAYER_REF, FormId(a.item), i32::from(n), data.extra(slots));
+            }
         }
         a.count = 0;
     }
