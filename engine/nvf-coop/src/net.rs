@@ -82,11 +82,15 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// the players' actions for each other on the reliable stream (item kind
 /// [`crate::action::ACTION`], the social layer's duels and trades), which a 140 host refuses.
 /// 142: a player's state carries its flashlight's look ([`PlayerState::light`], while
-/// [`flag::LIGHT`] is set).
+/// [`flag::LIGHT`] is set). 143 adds the host's extra-games choice to the reliable effects
+/// ([`crate::repl::Effect::Games`], tag 9), which an older guest cannot unpack.
 /// 150: the explosion item (`repl::Blast`, item kind 0x13, both ways).
+/// 157 adds the Caravan's social messages (social kind 3 and message tags 30-32: the deck pages,
+/// the moves and the stake), which an older host refuses or drops; 151-156 are other co-op
+/// changes that merge before it.
 /// A game joins only a host of exactly its own version, so a build with the item and one
 /// without it never meet.
-pub const VERSION: u8 = 150;
+pub const VERSION: u8 = 157;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
 /// A peer that sends nothing for this long is lost (shown frozen, still in its slot).
