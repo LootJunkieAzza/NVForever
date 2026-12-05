@@ -170,6 +170,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 mod browse;
+mod checkpoint;
 mod connect;
 pub(crate) mod net_settings;
 mod test_service;
@@ -588,7 +589,7 @@ impl Plugin for CoopPlugin {
                     replication::replicate,
                     follow_looks,
                     follow_npcs,
-                    (leash, rejoin::rejoin_host, syncing::syncing).chain(),
+                    (leash, rejoin::rejoin_host, syncing::syncing, checkpoint::guest_checkout, checkpoint::guest_casino).chain(),
                     scene::share_scene,
                     downed,
                     revive::bodies,
