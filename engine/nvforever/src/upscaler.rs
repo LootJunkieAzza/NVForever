@@ -626,7 +626,14 @@ pub fn session_now(fsr_supported: bool, sgsr2_supported: bool) -> Session {
 /// (after the INI is applied at `PostStartup`).
 pub fn follow_request(mut commands: Commands, graphics: Res<crate::graphics::Graphics>, fsr: Option<Res<crate::fsr::FsrSupport>>, sgsr2: Option<Res<sgsr2::Support>>, status: Option<ResMut<UpscalerStatus>>, thermal: Option<Res<crate::mobile_performance::ThermalRuntime>>) {
     let session = session_now(fsr.as_deref().is_some_and(|s| s.0), sgsr2.is_some_and(|s| s.0));
-    let requested = thermal.as_deref().map_or(graphics.upscaler, |t| t.render_request(graphics.upscaler, fsr.as_deref().is_some_and(|s| s.0)));
+    let supported = match graphics.upscaler {
+        UpscalerChoice::Fsr(_) => session.fsr.is_none(),
+        UpscalerChoice::Sgsr2(_) => session.sgsr2.is_none(),
+        _ => false,
+    };
+    let requested = thermal.as_deref().map_or(graphics.upscaler, |t| {
+        t.render_request(graphics.upscaler, supported)
+    });
     match status {
         None => {
             let mut made = UpscalerStatus::new(session);
