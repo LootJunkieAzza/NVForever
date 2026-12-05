@@ -256,7 +256,8 @@ fn item_prompt_scene() -> App {
         sigs: sim.forms.sigs.clone(),
         ..Default::default()
     };
-    let mut refs = RefTable { refs: sim.refs.refs.clone(), ..Default::default() };
+    let mut refs = RefTable::default();
+    refs.refs = sim.refs.refs.clone();
     for (id, name, value) in [(COLA, "Nuka-Cola", 20), (MUG, "Coffee Mug", 1)] {
         let mut data = item(ItemKind::Misc);
         if let BaseData::Item(item) = &mut data {
