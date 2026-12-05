@@ -2140,6 +2140,104 @@ mod tests {
     include!("player/main_input_union_tests.rs");
     use std::f32::consts::{FRAC_PI_2, PI};
 
+    #[test]
+    fn npc_plan_results_match_an_ordered_serial_snapshot() {
+        use bevy::ecs::message::Messages;
+
+        fn fixture(n: usize) -> crate::phys::PhysState {
+            let mut phys = crate::phys::PhysState::default();
+            phys.world = fnv_phys::PhysWorld::new(fnv_phys::PhysParams { dt: 1.0 / 60.0, ..Default::default() });
+            let side = fnv_world::land::SIDE;
+            phys.world.add_terrain((0, 0), &vec![0.0; side * side]);
+            for i in (0..n as u32).rev() {
+                let id = 0x8000 + i;
+                let mut ch = phys.world.add_character(
+                    id, fnv_phys::CharacterParams::default(),
+                    [256.0 + i as f32 * 96.0, 256.0, 220.0 + i as f32 * 5.0],
+                );
+                ch.hold_when_idle_static = i % 2 == 0;
+                phys.npcs.insert(id, crate::phys::NpcBody {
+                    prev_feet: ch.feet, standing_height: ch.params.height, ch,
+                    velocity: [0.0; 2], jump: false, sink: 0.0, lift: Default::default(), sneak_crouch: false,
+                });
+            }
+            phys.world.step();
+            phys
+        }
+
+        fn velocity(i: usize, frame: usize) -> [f32; 2] {
+            if (48..75).contains(&frame) || i.is_multiple_of(2) {
+                [0.0; 2]
+            } else {
+                [i as f32 * 15.0, -20.0 - i as f32 * 10.0]
+            }
+        }
+
+        ComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new);
+        for n in [0, 1, 2, 6] {
+            let mut oracle = fixture(n);
+            let dt = oracle.world.params.dt;
+            let mut oracle_falls = crate::falls::Falls::default();
+            let mut app = App::new();
+            app.insert_resource(fixture(n)).init_resource::<crate::falls::Falls>().add_message::<crate::falls::Fell>();
+            let movement = app.world_mut().register_system(move |
+                mut phys: ResMut<crate::phys::PhysState>, mut falls: ResMut<crate::falls::Falls>,
+                mut fell: MessageWriter<crate::falls::Fell>, mut frame: Local<usize>,
+            | {
+                let crate::phys::PhysState { world, npcs, .. } = &mut *phys;
+                for (i, body) in npcs.values_mut().enumerate() {
+                    body.jump = *frame == 75 && i.is_multiple_of(2);
+                }
+                move_npcs(world, npcs, (0..n).map(|i| velocity(i, *frame)).collect(), Some(&mut falls), &mut fell, dt);
+                world.step();
+                *frame += 1;
+            });
+
+            let mut fall_count = 0;
+            for frame in 0..120 {
+                oracle.world.update_queries_for(fnv_phys::QueryConsumer::Npc);
+                let expected: Vec<_> = oracle.npcs.values_mut().enumerate().map(|(i, body)| {
+                    body.prev_feet = body.ch.feet;
+                    let footing = crate::phys::step_lift::footing(&body.ch);
+                    let (step, push) = oracle.world.plan_move(&mut body.ch, CharacterInput {
+                        velocity: velocity(i, frame), jump: frame == 75 && i.is_multiple_of(2), ..Default::default()
+                    });
+                    (footing, step, push)
+                }).collect();
+                let mut expected_falls = Vec::new();
+                for ((&id, body), (footing, step, push)) in oracle.npcs.iter_mut().zip(expected) {
+                    oracle.world.apply_move(&body.ch, push);
+                    let (to, from) = (body.ch.feet, body.prev_feet);
+                    body.lift.step(to[2] - from[2], (to[0] - from[0]).hypot(to[1] - from[1]),
+                        footing && crate::phys::step_lift::footing(&body.ch), dt);
+                    if let Some(height) = oracle_falls.step(id, from[2], &step) {
+                        expected_falls.push((FormId(id), height, step.feet));
+                    }
+                }
+                oracle.world.step();
+
+                app.world_mut().run_system(movement).unwrap();
+                let actual_falls: Vec<_> = app.world_mut().resource_mut::<Messages<crate::falls::Fell>>()
+                    .drain().map(|e| (e.actor, e.height, e.feet)).collect();
+                assert_eq!(actual_falls, expected_falls);
+                fall_count += actual_falls.len();
+                let actual = app.world().resource::<crate::phys::PhysState>();
+                for (&id, body) in &oracle.npcs {
+                    let result = &actual.npcs[&id];
+                    assert_eq!(result.ch.feet, body.ch.feet, "{id:#x}, frame {frame}");
+                    assert_eq!(result.ch.grounded, body.ch.grounded);
+                    assert_eq!(result.ch.velocity, body.ch.velocity);
+                    assert_eq!(result.ch.vertical_speed, body.ch.vertical_speed);
+                    assert_eq!(result.ch.held_steps, body.ch.held_steps);
+                    assert_eq!(result.prev_feet, body.prev_feet);
+                    assert_eq!(result.jump, body.jump);
+                    assert_eq!(result.lift, body.lift);
+                }
+            }
+            assert!(n == 0 || fall_count >= n);
+        }
+    }
+
     fn gyro_look_app() -> App {
         let mut app = App::new();
         app.insert_resource(State::new(PlayState::Playing))
