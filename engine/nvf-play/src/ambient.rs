@@ -37,6 +37,12 @@
 //!   or once), Random Location, walla
 //!   and region sounds (REGN `RDSD`). Placed loops and random markers play through the
 //!   acoustic space's reverb ([`crate::reverb`]); the background loop does not.
+//! - **The staged place** (seamless doors, `crate::seamless::hearing`) [design, #5771]:
+//!   while its pair stands open, its markers in earshot of the listener's eye carried there
+//!   are heard carried back through the doorway, and so are the sources sent from it (keys
+//!   with `STAGED_SOURCE`), each at the doorway's share. A crossing trades the two places:
+//!   every loop playing keeps on with that flag of its key flipped, so what is still heard
+//!   is not started again, and only what is no longer heard stops.
 //!
 //! - **Stopped loops fade out** (#2217) [design]: a placed loop or a source no longer
 //!   heard, and every loop of a place left (another worldspace or interior), fade out over
@@ -51,6 +57,8 @@
 use crate::music::{cell_at, game_hour, AudioPlaces, LayeredMusic, Space};
 use crate::pause::Paused;
 use crate::player::Player;
+use crate::seamless::hearing::{Hearing, HeardLog, Through, STAGED_SOURCE};
+use crate::seamless::PlaceSwap;
 use crate::sfx::{distance_gain, folder_unlisted, heard_distance, heard_gain, heard_pan, one_shot_heard, resolve, static_gain, OneShotNow, Out, Pan, Panned, PcmSound, Resolved, SecondListener, Sfx, SfxSettings, SoundSource};
 use crate::sim::SimState;
 use crate::sound_cover::SoundCover;
@@ -159,6 +167,22 @@ struct Heard {
     looping: bool,
 }
 
+/// The share of a marker's or a source's sound the listener hears: whole in the current
+/// place, through the staged pair's doorway for one of the staged place ([`STAGED_SOURCE`],
+/// carried already; nothing while the pair is shut) [design, #5771].
+fn share_of(key: u64, at: [f32; 3], through: Option<&Through>) -> f32 {
+    if key & STAGED_SOURCE == 0 {
+        1.0
+    } else {
+        through.map_or(0.0, |t| t.gain(at))
+    }
+}
+
+/// A crossing traded the two live places: each key with [`STAGED_SOURCE`] flipped.
+fn traded<V>(map: &mut HashMap<u64, V>) {
+    *map = map.drain().map(|(k, v)| (k ^ STAGED_SOURCE, v)).collect();
+}
+
 fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
 }
@@ -265,9 +289,11 @@ fn play(
     mut sources: MessageReader<SoundSource>,
     // Not the loops fading out after a stop: they play their fade out (audio_out).
     sinks: Query<&AudioSink, (With<AmbientSound>, Without<Retiring>)>,
-    mut cover: Option<ResMut<SoundCover>>,
+    (mut cover, hearing, mut swaps, mut log): (Option<ResMut<SoundCover>>, Hearing, MessageReader<PlaceSwap>, Local<HeardLog>),
 ) {
     let cover_now = std::time::Instant::now();
+    // A seamless crossing this frame into the place played now (#5771).
+    let crossed_to = swaps.read().last().map(|s| Space::of(&s.to));
     let (Some(places), Some(mut sfx), Some(player), Some(data)) = (places, sfx, player, data) else {
         sources.clear();
         return;
@@ -306,12 +332,21 @@ fn play(
     let volume = settings.volume.max(0.0);
     let space = Space::of(&loc);
     if amb.space != Some(space) {
-        // Another worldspace or interior: nothing of the last one is heard here.
-        for (_, p) in amb.loops.drain() {
-            stop_sound(&mut commands, p.entity, StopReason::Ambient);
+        if amb.space.is_some() && crossed_to == Some(space) {
+            // [design, #5771] A seamless crossing: the place left is the staged one now and
+            // the staged one current, so each loop plays on as the other place's.
+            traded(&mut amb.loops);
+            traded(&mut amb.busy_until);
+            traded(&mut amb.picks);
+            info!("ambient: a seamless door: {} loops kept, as the places traded", amb.loops.len());
+        } else {
+            // Another worldspace or interior: nothing of the last one is heard here.
+            for (_, p) in amb.loops.drain() {
+                stop_sound(&mut commands, p.entity, StopReason::Ambient);
+            }
+            amb.busy_until.clear();
+            amb.picks.clear();
         }
-        amb.busy_until.clear();
-        amb.picks.clear();
         amb.space = Some(space);
     }
     let roll = !held && now >= amb.next_roll;
@@ -346,9 +381,41 @@ fn play(
         .filter(|m| sim.world.is_enabled(FormId(m.ref_id)).unwrap_or(!m.initially_disabled))
         .map(|m| Heard { key: u64::from(m.ref_id), sound: m.sound, at: m.position, source: false, looping: false })
         .collect();
+    // [design, #5771] The staged place's markers, through its open pair's doorway: those in
+    // earshot of the listener's eye carried there, carried back.
+    log.tick();
+    let through = hearing.through();
+    if let Some(t) = through.as_ref().filter(|_| settings.play) {
+        let there = t.space();
+        let staged = places.sounds.get(&there).map_or(&[][..], Vec::as_slice);
+        if !staged.is_empty() {
+            let eye_there = t.eye_there();
+            let grid = amb.marker_grids.entry(there).or_insert_with(|| marker_grid(staged, |s| sfx.forms.sounds.get(&FormId(s)).map(|r| r.max_distance)));
+            grid.near(eye_there, |c, r| distance(c, eye_there) >= r, &mut amb.near);
+            heard.extend(
+                amb.near
+                    .iter()
+                    .map(|&i| &staged[i as usize])
+                    .filter(|m| sim.world.is_enabled(FormId(m.ref_id)).unwrap_or(!m.initially_disabled))
+                    .map(|m| Heard { key: u64::from(m.ref_id) | STAGED_SOURCE, sound: m.sound, at: t.back.point(m.position), source: false, looping: false }),
+            );
+        }
+    }
     let mut sent: HashMap<u64, Heard> = HashMap::new();
     for s in sources.read() {
         sent.insert(s.key, Heard { key: s.key, sound: s.sound.0, at: s.at, source: true, looping: s.looping });
+    }
+    // [design, #5771] A source that went through the open doorway (a shot, an actor walking
+    // through) comes under the other place's key: its loop plays on under it.
+    if through.is_some() {
+        for &key in sent.keys() {
+            let twin = key ^ STAGED_SOURCE;
+            if !amb.loops.contains_key(&key) && !sent.contains_key(&twin) {
+                if let Some(p) = amb.loops.remove(&twin) {
+                    amb.loops.insert(key, p);
+                }
+            }
+        }
     }
     if settings.play {
         let mut sent: Vec<Heard> = sent.into_values().collect();
@@ -358,6 +425,11 @@ fn play(
     let mut sounding: Vec<u64> = Vec::new();
     for m in heard {
         let Some(s) = sfx.forms.sounds.get(&FormId(m.sound)) else { continue };
+        // The staged place's through the doorway (`share_of`): not heard while it is shut.
+        let share = share_of(m.key, m.at, through.as_ref());
+        if share <= 0.0 {
+            continue;
+        }
         let dist = distance(m.at, eye);
         let playing = amb.loops.contains_key(&m.key);
         // In reach of either listener (split screen's player 2 too).
@@ -371,13 +443,18 @@ fn play(
         if m.source && amb.sources_heard.insert(m.key) {
             debug!("ambient: source {:X} sounds {} at {:?}", m.key, s.edid.as_deref().unwrap_or("?"), m.at);
         }
+        // A marker of the staged place, said once (the sources' senders say theirs).
+        let through_marker = through.as_ref().filter(|_| !m.source && m.key & STAGED_SOURCE != 0);
         if s.has("Loop") || m.looping {
             // Under water a sound so flagged is held silent (audio.md §15.2).
             let muted = sfx.submerged && s.has("Mute When Submerged");
-            let gain = if muted { 0.0 } else { static_gain(s) * heard_gain(s, eye, second.as_deref(), m.at) * volume };
+            let gain = if muted { 0.0 } else { static_gain(s) * heard_gain(s, eye, second.as_deref(), m.at) * volume * share };
             // Heard at the listener while it sounds (`crate::sound_cover`), held loops not.
             if let (false, false, Some(cover)) = (muted, held, cover.as_deref_mut()) {
-                cover.note(Some(SoundCover::key(crate::sound_cover::AMBIENT_KIND, m.key)), static_gain(s) * distance_gain(s, dist), dist, crate::sound_cover::LOOP_HOLD, cover_now);
+                cover.note(Some(SoundCover::key(crate::sound_cover::AMBIENT_KIND, m.key)), static_gain(s) * distance_gain(s, dist) * share, dist, crate::sound_cover::LOOP_HOLD, cover_now);
+            }
+            if let Some(t) = through_marker {
+                log.note(m.key, m.key as u32, t, share, "placed loop");
             }
             sounding.push(m.key);
             if let Some(p) = amb.loops.get(&m.key) {
@@ -405,13 +482,16 @@ fn play(
             if sfx.rng.next_f32() < chance {
                 let mut out = Out { commands: &mut commands, assets: &mut pcm, settings: &settings, player: Some(&*player), second: second.as_deref() };
                 let mut pick = amb.picks.remove(&m.key);
-                let now_heard = one_shot_heard(&mut out, sfx, &data.vfs, FormId(m.sound), Some(m.at), &mut pick);
+                let now_heard = one_shot_heard(&mut out, sfx, &data.vfs, FormId(m.sound), Some(m.at), share, &mut pick);
                 if let Some(p) = pick {
                     amb.picks.insert(m.key, p);
                 }
                 match now_heard {
                     OneShotNow::Played(seconds) => {
                         amb.busy_until.insert(m.key, now + seconds as f64);
+                        if let Some(t) = through_marker {
+                            log.note(m.key, m.key as u32, t, share, "placed sound");
+                        }
                         if m.source {
                             amb.source_random_played += 1;
                         } else {

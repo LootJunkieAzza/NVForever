@@ -8,11 +8,16 @@
 //!   actor while the effect lasts.
 //! - The effects already running when the game is first seen are taken as started
 //!   before: their hit sounds are not played [design].
+//! - On an actor drawn in the staged place (seamless doors, `crate::seamless::hearing`):
+//!   heard through the staged pair's open doorway, carried into the current place at the
+//!   doorway's share, and not at all while it is shut [design, #5771].
 //!
 //! An `effect sounds summary` line at the end.
 
 use crate::player::Player;
 use crate::script::ScriptState;
+use crate::seamless::hearing::{source_key, Hearing, HeardLog};
+use crate::seamless::StagedActors;
 use crate::sfx::{ActorSound, PlaySound, Sfx, SoundSource};
 use crate::sim::SimState;
 use crate::PlaySet;
@@ -40,10 +45,13 @@ fn play(
     player: Option<Res<Player>>,
     sfx: Option<Res<Sfx>>,
     (mut sounds, mut on_actors, mut loops): (MessageWriter<PlaySound>, MessageWriter<ActorSound>, MessageWriter<SoundSource>),
+    (hearing, staged, mut log): (Hearing, Option<Res<StagedActors>>, Local<HeardLog>),
 ) {
     let (Some(rt), Some(sfx)) = (script.as_deref().and_then(|s| s.rt.as_ref()), sfx) else { return };
     let game = &rt.game;
     let st = &mut *st;
+    log.tick();
+    let through = hearing.through();
     let first = st.seen.is_none();
     let seen = st.seen.get_or_insert_with(HashSet::new);
     let mut now: HashSet<u32> = HashSet::new();
@@ -57,23 +65,32 @@ fn play(
         };
         let Some(at) = at else { continue };
         let started = seen.insert(e.id) && !first;
+        // On an actor drawn in the staged place: through the open doorway, or not at all.
+        let beyond = e.target != FormId::PLAYER_REF && staged.as_deref().is_some_and(|a| a.0.contains(&e.target.0));
+        let (at, gain) = if beyond {
+            let Some((t, heard)) = through.as_ref().and_then(|t| Some((t, t.hear(at)?))) else { continue };
+            log.note(u64::from(e.id), e.target.0, t, heard.1, "magic effect");
+            heard
+        } else {
+            (at, 1.0)
+        };
         if let Some(hit) = m.hit_sound {
             if sfx.forms.sounds.get(&hit).is_some_and(|s| s.has("Loop")) {
                 st.hit_loops.insert(e.id);
-                loops.write(SoundSource { key: SoundSource::key(HIT_LOOP_KIND, e.id), sound: hit, at, looping: false });
+                loops.write(SoundSource { key: source_key(SoundSource::key(HIT_LOOP_KIND, e.id), beyond), sound: hit, at, looping: false });
             } else if started {
                 st.hits += 1;
                 debug!("effect sounds: {} on {}: hit sound {hit}", e.effect, e.target);
                 if e.target == FormId::PLAYER_REF {
                     sounds.write(PlaySound { sound: hit, at: None });
                 } else {
-                    on_actors.write(ActorSound { sound: hit, at });
+                    on_actors.write(ActorSound { sound: hit, at, gain });
                 }
             }
         }
         if let Some(sound) = m.effect_sound {
             st.effect_loops.insert(e.id);
-            loops.write(SoundSource { key: SoundSource::key(EFFECT_LOOP_KIND, e.id), sound, at, looping: true });
+            loops.write(SoundSource { key: source_key(SoundSource::key(EFFECT_LOOP_KIND, e.id), beyond), sound, at, looping: true });
         }
     }
     seen.retain(|id| now.contains(id));

@@ -36,7 +36,9 @@
 //!   container and door whose base names one is a [`SoundSource`] where it stands, while
 //!   it is enabled; `crate::ambient` plays it as a sound marker of that sound (a Loop
 //!   sound goes round, a Play At Random one sounds now and then) [design: the records'
-//!   sounds carry either flag, audio.md §14].
+//!   sounds carry either flag, audio.md §14]. Those of the staged place (seamless doors)
+//!   are heard through its open pair's doorway ([`staged_object_sources`],
+//!   `crate::seamless::hearing`) [design, #5771].
 //! - **Load doors** [hypothesis]: activating a door that leads elsewhere plays its open
 //!   sound (DOOR `SNAM`), at the listener, as the player goes through. An actor going
 //!   through one ([`DoorPassed`], sent by nvforever) plays it at the door it went in by
@@ -55,6 +57,7 @@ use crate::menu::ActiveMenu;
 use crate::phys::PhysState;
 use crate::player::Player;
 use crate::sfx::{ActorSound, PlaySound, SecondListener, Sfx, SoundSource};
+use crate::seamless::hearing::{Hearing, HeardLog, STAGED_SOURCE};
 use crate::seamless::{Phase, Staged};
 use crate::sim::SimState;
 use crate::{PlaySet, PlayState, PlayWorld, RefChanged};
@@ -857,7 +860,7 @@ fn objects(
         let Some(&sound) = sim.base_of(door).and_then(|b| ws.forms.door_open.get(&b)) else { continue };
         ws.stats.actor_doors += 1;
         info!("world sounds: an actor passed load door {door:08X}, sound {}", sound_name(sfx, Some(sound)));
-        by_actors.write(ActorSound { sound, at });
+        by_actors.write(ActorSound { sound, at, gain: 1.0 });
     }
     for &Activated { reference } in activated.read() {
         // A load door: its open sound as the player goes through [hypothesis]; not the
@@ -987,6 +990,35 @@ fn object_sources(
             ws.stats.object_sources_by_kind[kind] += 1;
         }
         out.write(SoundSource { key: SoundSource::key(1, id), sound, at, looping: false });
+    }
+}
+
+/// [design, #5771] The staged place's objects' own sounds (seamless doors), while its pair
+/// stands open (`crate::seamless::hearing`): those in reach of the listener's eye carried
+/// into the staged place, sent carried back into the current one, keyed as the staged
+/// place's ([`STAGED_SOURCE`]); the ambient plays them at the doorway's share. Nothing with
+/// the row off.
+fn staged_object_sources(mut ws: ResMut<WorldSounds>, sim: Res<SimState>, sfx: Option<Res<Sfx>>, hearing: Hearing, mut log: Local<HeardLog>, mut out: MessageWriter<SoundSource>) {
+    log.tick();
+    let (Some(sfx), Some(t)) = (sfx, hearing.through()) else { return };
+    let ws = &mut *ws;
+    let there = t.space();
+    let Some(list) = ws.sources.as_ref().and_then(|s| s.get(&there)) else { return };
+    let sounds = sfx.forms.sounds.len();
+    if ws.index.get(&there).is_none_or(|x| x.sounds != sounds) {
+        ws.index.insert(there, SourceIndex::build(list, &sim, |s| reach_of(&sfx, s), sounds));
+    }
+    let index = ws.index.get_mut(&there).expect("made above");
+    index.heard(list, &sim, t.eye_there(), &mut ws.near, &mut ws.heard);
+    for &(i, at) in &ws.heard {
+        let (id, sound, kind, _) = list[i as usize];
+        let Some((at, gain)) = t.hear(at) else { continue };
+        if ws.stats.object_sources_sent.insert(id) {
+            ws.stats.object_sources_by_kind[kind] += 1;
+        }
+        let key = SoundSource::key(1, id) | STAGED_SOURCE;
+        log.note(key, id, &t, gain, "object's own sound");
+        out.write(SoundSource { key, sound, at, looping: false });
     }
 }
 
@@ -1504,7 +1536,7 @@ impl Plugin for WorldSoundsPlugin {
             // UI sounds, world pickup/drop, and NPC weapon idles see same-frame script edits.
             .add_systems(Update, script_weapon_sounds.before(PlaySet::Activation))
             .add_systems(Update, script_weapon_sounds.after(PlaySet::Scripts).before(PlaySet::Ui))
-            .add_systems(Update, (knocks, objects, object_sources, water_sources, script_sound_files).in_set(PlaySet::Sync))
+            .add_systems(Update, (knocks, objects, object_sources, staged_object_sources.after(object_sources), water_sources, script_sound_files).in_set(PlaySet::Sync))
             .add_systems(Last, report);
     }
 }

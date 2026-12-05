@@ -23,6 +23,11 @@
 //! - **Idle** (WEAP `UNAM`): an actor with its weapon out sounds the weapon's idle sound
 //!   at the actor, going round whatever its flags [hypothesis: 12 of the 16 have neither
 //!   flag, their files are loops by name]. The player's is `nvf_play::combat`'s.
+//! - **The staged place** (seamless doors, `nvf_play::seamless::hearing`) [design, #5771]:
+//!   an add-on node under the staged place's root, a projectile flying there
+//!   (`ShotVisual::place` 1) and an actor drawn there with its weapon out are heard through
+//!   the staged pair's open doorway, carried into the current place at the doorway's share,
+//!   and not at all while it is shut.
 //!
 //! An `own sounds summary` line at the end.
 
@@ -33,8 +38,11 @@ use bevy::prelude::*;
 use nvf_play::combat::ShotVisuals;
 use nvf_play::player::Player;
 use nvf_play::script::ScriptState;
-use nvf_play::sfx::{PlaySound, Sfx, SoundSource};
+use nvf_play::seamless::hearing::{source_key, Hearing, HeardLog, STAGED_SOURCE};
+use nvf_play::seamless::StagedActors;
+use nvf_play::sfx::{PlaySound, ScaledSound, Sfx, SoundSource};
 use nvf_play::sim::SimState;
+use nvf_play::RefVisual;
 use fnv_sim::FormId;
 use std::collections::{HashMap, HashSet};
 
@@ -78,7 +86,23 @@ fn distance2(a: [f32; 3], b: [f32; 3]) -> f32 {
     (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)
 }
 
-/// Add-on nodes' sounds (see the module notes).
+/// The placed reference whose model `e` is part of (the nearest [`RefVisual`] above it), 0
+/// for none: what the log names an add-on node by.
+fn reference_of(e: Entity, visuals: &Query<&RefVisual>, parents: &Query<&ChildOf>) -> u32 {
+    let mut at = Some(e);
+    for _ in 0..256 {
+        let Some(x) = at else { break };
+        if let Ok(r) = visuals.get(x) {
+            return r.0;
+        }
+        at = parents.get(x).ok().map(ChildOf::parent);
+    }
+    0
+}
+
+/// Add-on nodes' sounds (see the module notes): one under the staged place's root (the far
+/// side of a seamless door) heard through its open pair's doorway, carried into this place,
+/// and not at all while it is shut [design, #5771].
 #[allow(clippy::too_many_arguments)]
 fn addons(
     mut st: ResMut<OwnSounds>,
@@ -89,23 +113,37 @@ fn addons(
     parents: Query<&ChildOf>,
     staged_root: Query<Entity, (With<crate::world::StagedRoot>, With<Children>)>,
     mut out: MessageWriter<SoundSource>,
+    (hearing, visuals, mut log): (Hearing, Query<&RefVisual>, Local<HeardLog>),
 ) {
     let (Some(sfx), Ok(root)) = (sfx, root.single()) else { return };
-    // [design, #5771] The staged place (under the other world root, the far side of a
-    // seamless door) is silent until it is the current place.
+    log.tick();
     let staged_root = staged_root.single().ok();
+    let through = staged_root.and_then(|_| hearing.through());
     for (e, em, v) in &emitters {
-        if v.is_some_and(|v| !v.get()) || staged_root.is_some_and(|s| crate::particles::under(e, &parents, s)) {
+        if v.is_some_and(|v| !v.get()) {
             continue;
         }
         let Some(sound) = sfx.forms.addons.get(&em.index).and_then(|a| a.sound) else { continue };
-        let at = crate::particles::game_affine(e, &transforms, &parents, root).translation;
+        let key = SoundSource::key(ADDON_KIND, e.to_bits() as u32);
+        let (key, at) = match staged_root.filter(|&s| crate::particles::under(e, &parents, s)) {
+            None => (key, crate::particles::game_affine(e, &transforms, &parents, root).translation.to_array()),
+            Some(s) => {
+                let Some(t) = through.as_ref() else { continue };
+                let Some((at, gain)) = t.hear(crate::particles::game_affine(e, &transforms, &parents, s).translation.to_array()) else { continue };
+                let key = key | STAGED_SOURCE;
+                log.note(key, reference_of(e, &visuals, &parents), t, gain, "add-on node");
+                (key, at)
+            }
+        };
         st.addons.insert(e);
-        out.write(SoundSource { key: SoundSource::key(ADDON_KIND, e.to_bits() as u32), sound, at: at.to_array(), looping: false });
+        out.write(SoundSource { key, sound, at, looping: false });
     }
 }
 
-/// Projectiles' sounds in flight (see the module notes).
+/// Projectiles' sounds in flight (see the module notes): one flying in the staged place
+/// (`ShotVisual::place` 1) heard through its open pair's doorway, carried into this place at
+/// the doorway's share, and not at all while it is shut [design, #5771].
+#[allow(clippy::too_many_arguments)]
 fn projectiles(
     mut st: ResMut<OwnSounds>,
     sfx: Option<Res<Sfx>>,
@@ -113,10 +151,13 @@ fn projectiles(
     player: Option<Res<Player>>,
     bullet_snap: Option<Res<nvf_play::bullet_snap::BulletSnap>>,
     mut out: MessageWriter<SoundSource>,
-    mut sounds: MessageWriter<PlaySound>,
+    (mut sounds, mut scaled): (MessageWriter<PlaySound>, MessageWriter<ScaledSound>),
+    (hearing, mut log): (Hearing, Local<HeardLog>),
 ) {
     let (Some(sfx), Some(player)) = (sfx, player) else { return };
     let st = &mut *st;
+    log.tick();
+    let through = hearing.through();
     let eye = player.eye();
     let snap_replaces_whiz = bullet_snap.as_deref().is_some_and(nvf_play::bullet_snap::BulletSnap::active);
     let mut now: HashSet<u64> = HashSet::new();
@@ -124,10 +165,23 @@ fn projectiles(
         now.insert(v.id);
         let Some(sound) = sfx.forms.projectiles.get(&v.projectile).and_then(|p| p.sound) else { continue };
         let Some(s) = sfx.forms.sounds.get(&sound) else { continue };
+        let staged = v.place != 0;
+        let (pos, gain) = if staged {
+            match through.as_ref().and_then(|t| t.hear(v.pos)) {
+                Some(heard) => heard,
+                None => continue,
+            }
+        } else {
+            (v.pos, 1.0)
+        };
         let supersonic = sfx.forms.projectiles.get(&v.projectile).is_some_and(|p| p.supersonic);
         if !supersonic {
             st.projectile_loops.insert(v.id);
-            out.write(SoundSource { key: SoundSource::key(PROJECTILE_KIND, v.id as u32), sound, at: v.pos, looping: true });
+            let key = source_key(SoundSource::key(PROJECTILE_KIND, v.id as u32), staged);
+            if let (true, Some(t)) = (staged, through.as_ref()) {
+                log.note(key, v.owner.0, t, gain, "projectile");
+            }
+            out.write(SoundSource { key, sound, at: pos, looping: true });
             continue;
         }
         // When `BulletSnap.ini` is present and active, `nvf_play::bullet_snap` plays
@@ -135,31 +189,50 @@ fn projectiles(
         if snap_replaces_whiz {
             continue;
         }
-        let d = distance2(v.pos, eye).sqrt();
-        let Some(seen) = st.shots.entry(v.id).or_insert(Some(Passing { last: d, closer: false, at: v.pos, before: v.pos })) else { continue };
+        let d = distance2(pos, eye).sqrt();
+        let Some(seen) = st.shots.entry(v.id).or_insert(Some(Passing { last: d, closer: false, at: pos, before: pos })) else { continue };
         let p = *seen;
         if d < p.last {
-            *seen = Passing { last: d, closer: true, before: p.at, at: v.pos };
+            *seen = Passing { last: d, closer: true, before: p.at, at: pos };
         } else if p.closer && d > p.last {
             // The nearest point lies between where it was two frames ago and now.
-            let at = nearest_on(p.before, v.pos, eye);
+            let at = nearest_on(p.before, pos, eye);
             let nearest = distance2(at, eye).sqrt();
             st.shots.insert(v.id, None);
             if nearest < s.max_distance {
                 st.whizzes += 1;
                 debug!("own sounds: projectile {} whizzes by, {nearest:.0} units from the listener: {}", v.id, s.edid.as_deref().unwrap_or("?"));
-                sounds.write(PlaySound { sound, at: Some(at) });
+                match through.as_ref().filter(|_| staged) {
+                    None => {
+                        sounds.write(PlaySound { sound, at: Some(at) });
+                    }
+                    Some(t) => {
+                        log.note(v.id | STAGED_SOURCE, v.owner.0, t, gain, "projectile whizzing by");
+                        scaled.write(ScaledSound { sound, at: Some(at), gain });
+                    }
+                }
             }
         } else {
-            *seen = Passing { last: d, closer: p.closer, before: p.at, at: v.pos };
+            *seen = Passing { last: d, closer: p.closer, before: p.at, at: pos };
         }
     }
     st.shots.retain(|id, _| now.contains(id));
 }
 
-/// Actors' weapons' idle sounds (see the module notes).
-fn idles(mut st: ResMut<OwnSounds>, sfx: Option<Res<Sfx>>, script: Option<Res<ScriptState>>, sim: Res<SimState>, held: Query<&HeldWeapon>, mut out: MessageWriter<SoundSource>) {
+/// Actors' weapons' idle sounds (see the module notes): an actor drawn in the staged place
+/// heard through its open pair's doorway, or not at all while it is shut [design, #5771].
+fn idles(
+    mut st: ResMut<OwnSounds>,
+    sfx: Option<Res<Sfx>>,
+    script: Option<Res<ScriptState>>,
+    sim: Res<SimState>,
+    held: Query<&HeldWeapon>,
+    mut out: MessageWriter<SoundSource>,
+    (hearing, staged, mut log): (Hearing, Option<Res<StagedActors>>, Local<HeardLog>),
+) {
     let (Some(sfx), Some(rt)) = (sfx, script.as_deref().and_then(|s| s.rt.as_ref())) else { return };
+    log.tick();
+    let through = hearing.through();
     let mut done: HashSet<u32> = HashSet::new();
     for h in &held {
         if h.reference == FormId::PLAYER_REF.0 || !done.insert(h.reference) {
@@ -171,8 +244,16 @@ fn idles(mut st: ResMut<OwnSounds>, sfx: Option<Res<Sfx>>, script: Option<Res<Sc
             continue;
         }
         let Some(at) = sim.world.peek(me).map(|s| s.pos) else { continue };
+        let key = SoundSource::key(IDLE_KIND, h.reference);
+        let (key, at) = if staged.as_deref().is_some_and(|a| a.0.contains(&h.reference)) {
+            let Some((t, (at, gain))) = through.as_ref().and_then(|t| Some((t, t.hear(at)?))) else { continue };
+            log.note(key | STAGED_SOURCE, h.reference, t, gain, "weapon's idle");
+            (key | STAGED_SOURCE, at)
+        } else {
+            (key, at)
+        };
         st.idles.insert(h.reference);
-        out.write(SoundSource { key: SoundSource::key(IDLE_KIND, h.reference), sound, at, looping: true });
+        out.write(SoundSource { key, sound, at, looping: true });
     }
 }
 
@@ -411,6 +492,7 @@ mod tests {
             .insert_resource(snap)
             .add_message::<SoundSource>()
             .add_message::<PlaySound>()
+            .add_message::<ScaledSound>()
             .add_systems(Update, projectiles);
         (app, proj_sup, proj_loop, snd_whiz, snd_loop)
     }
@@ -422,7 +504,7 @@ mod tests {
         let eye_z = app.world().resource::<Player>().eye()[2];
         for x in [-300.0f32, -100.0, 200.0] {
             app.world_mut().resource_mut::<ShotVisuals>().flying = vec![
-                ShotVisual { id: 1, projectile: proj_sup, owner: FormId(0x100), pos: [x, 100.0, eye_z], dir: [1.0, 0.0, 0.0], beam: None, travelled: x + 300.0, strength: 1.0 },
+                ShotVisual { id: 1, projectile: proj_sup, owner: FormId(0x100), pos: [x, 100.0, eye_z], dir: [1.0, 0.0, 0.0], beam: None, travelled: x + 300.0, strength: 1.0, place: 0 },
             ];
             app.update();
         }
@@ -447,8 +529,8 @@ mod tests {
         let eye_z = app.world().resource::<Player>().eye()[2];
         for x in [-300.0f32, -100.0, 200.0] {
             app.world_mut().resource_mut::<ShotVisuals>().flying = vec![
-                ShotVisual { id: 1, projectile: proj_sup, owner: FormId(0x100), pos: [x, 100.0, eye_z], dir: [1.0, 0.0, 0.0], beam: None, travelled: x + 300.0, strength: 1.0 },
-                ShotVisual { id: 2, projectile: proj_loop, owner: FormId(0x100), pos: [x, 100.0, eye_z], dir: [1.0, 0.0, 0.0], beam: None, travelled: x + 300.0, strength: 1.0 },
+                ShotVisual { id: 1, projectile: proj_sup, owner: FormId(0x100), pos: [x, 100.0, eye_z], dir: [1.0, 0.0, 0.0], beam: None, travelled: x + 300.0, strength: 1.0, place: 0 },
+                ShotVisual { id: 2, projectile: proj_loop, owner: FormId(0x100), pos: [x, 100.0, eye_z], dir: [1.0, 0.0, 0.0], beam: None, travelled: x + 300.0, strength: 1.0, place: 0 },
             ];
             app.update();
         }

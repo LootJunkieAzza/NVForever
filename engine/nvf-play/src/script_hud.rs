@@ -42,6 +42,7 @@ use crate::interface::{amber, bc_supported, face, plain_font, set_line, u, Face}
 use crate::message_menu::{MessagePanel, PanelView};
 use crate::script::{ScriptState, MENU_MESSAGE};
 use crate::script_events::BoxMessage;
+use crate::seamless::hearing::{Hearing, Through};
 use crate::sim::SimState;
 use bevy::image::CompressedImageFormatSupport;
 use bevy::prelude::*;
@@ -263,8 +264,9 @@ pub fn activate_panel(g: &fnv_game::Game, sim: &SimState, m: &fnv_game::activate
 }
 
 /// What the overlay shows this frame: the panel (a message box or a menu placeholder),
-/// the box on screen, and the subtitles.
-fn view(hud: &ScriptHud, script: &ScriptState, sim: &SimState, player: Option<&crate::player::Player>, creator: bool) -> (Option<PanelView>, Option<BoxMessage>, Subtitles) {
+/// the box on screen, and the subtitles (`doorway`: the staged place heard through an open
+/// seamless door, `crate::seamless::hearing`).
+fn view(hud: &ScriptHud, script: &ScriptState, sim: &SimState, player: Option<&crate::player::Player>, creator: bool, doorway: Option<&Through>) -> (Option<PanelView>, Option<BoxMessage>, Subtitles) {
     let Some(rt) = script.rt.as_ref() else { return (None, None, Subtitles::default()) };
     let g = &rt.game;
     let front = match g.menu {
@@ -291,21 +293,21 @@ fn view(hud: &ScriptHud, script: &ScriptState, sim: &SimState, player: Option<&c
         }
         _ => None,
     };
-    (panel, front, subtitles(hud, g, sim, player))
+    (panel, front, subtitles(hud, g, sim, player, doorway))
 }
 
 /// The adapter reads the drawing's subtitle selection before scripts [design].
-pub(crate) fn hud_subtitles_shown(hud: &ScriptHud, game: &fnv_game::Game<'_>, sim: &SimState, player: Option<&crate::player::Player>) -> bool {
-    !hud_subtitle_texts(hud, game, sim, player).is_empty()
+pub(crate) fn hud_subtitles_shown(hud: &ScriptHud, game: &fnv_game::Game<'_>, sim: &SimState, player: Option<&crate::player::Player>, doorway: Option<&Through>) -> bool {
+    !hud_subtitle_texts(hud, game, sim, player, doorway).is_empty()
 }
 
 /// The subtitles drawn, one text each, for the tile-drawn HUD (`crate::tiles::notices`)
 /// [design: the drawing's own selection].
-pub(crate) fn hud_subtitle_texts(hud: &ScriptHud, game: &fnv_game::Game<'_>, sim: &SimState, player: Option<&crate::player::Player>) -> Vec<String> {
-    subtitles(hud, game, sim, player).on_screen
+pub(crate) fn hud_subtitle_texts(hud: &ScriptHud, game: &fnv_game::Game<'_>, sim: &SimState, player: Option<&crate::player::Player>, doorway: Option<&Through>) -> Vec<String> {
+    subtitles(hud, game, sim, player, doorway).on_screen
 }
 
-fn subtitles(hud: &ScriptHud, g: &fnv_game::Game<'_>, sim: &SimState, player: Option<&crate::player::Player>) -> Subtitles {
+fn subtitles(hud: &ScriptHud, g: &fnv_game::Game<'_>, sim: &SimState, player: Option<&crate::player::Player>, doorway: Option<&Through>) -> Subtitles {
     let mut subs = Vec::new();
     let mut on_screen = Vec::new();
     // In a conversation with the player only the dialogue menu's own line is on screen.
@@ -319,8 +321,9 @@ fn subtitles(hud: &ScriptHud, g: &fnv_game::Game<'_>, sim: &SimState, player: Op
         // The player's tweak sets its own distance [design: docs/design/tweaks.md].
         let reach = g.tweaks.subtitle_distance;
         // Heard where it is said: through a talking activator, at the activator, with no
-        // distance attenuation (`crate::voice::subtitle_in_reach`).
-        let heard = crate::voice::audible_line(sim, player, s.place(), s.through.is_some(), (reach > 0.0).then_some(reach));
+        // distance attenuation (`crate::voice::subtitle_in_reach`); a speaker beyond an open
+        // seamless door through its doorway (`doorway`, #5771).
+        let heard = crate::voice::audible_line(sim, player, s.place(), s.through.is_some(), (reach > 0.0).then_some(reach), doorway);
         if !heard && !g.always_subtitles(s.speaker) && !s.force_subtitles && !s.two_d {
             continue;
         }
@@ -383,6 +386,7 @@ fn draw(
     (data, mut images, formats, mut font): (Option<Res<GameData>>, ResMut<Assets<Image>>, Option<Res<CompressedImageFormatSupport>>, Local<Option<Face>>),
     (creator, creator_menu): (Option<Res<crate::creator::CreatorData>>, Option<Res<crate::creator::CreatorMenu>>),
     (frames, mut rebuild): (Query<Entity, With<SubtitleFrame>>, crate::interface::HudRebuild),
+    hearing: Hearing,
 ) {
     // The HUD's scale changed (split screen): the frame made again at it, the lines on
     // screen drawn into it from the next frame.
@@ -393,7 +397,7 @@ fn draw(
         }
         spawn_frame(&mut commands);
     }
-    let (p, front, mut subs) = view(&hud, &script, &sim, player.as_deref(), creator.is_some());
+    let (p, front, mut subs) = view(&hud, &script, &sim, player.as_deref(), creator.is_some(), hearing.through().as_ref());
     // No subtitles over the character creator; they are still logged [owner 2026-10-17].
     if creator_menu.is_some_and(|c| c.is_open()) {
         subs.on_screen.clear();

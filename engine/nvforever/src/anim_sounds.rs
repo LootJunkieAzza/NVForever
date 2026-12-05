@@ -43,6 +43,11 @@
 //!   creature with sounds plays none: no creature lists a Jump sound (CSDT type 20)
 //!   [observed: audio.md §14] [design].
 //! - **Wading**: feet under the surface of water step as `FSTWater…` [design].
+//! - **The staged place** (seamless doors, `nvf_play::seamless::hearing`) [design, #5771]:
+//!   an actor drawn there (its steps, keys, rustles, jumps, creature loops, hits and death)
+//!   and a door drawn there are heard through the staged pair's open doorway, carried into
+//!   the current place at the doorway's share ([`Beyond`]; their ground found in the staged
+//!   place's physics), and not at all while it is shut.
 //!
 //! The player's own sounds play at the listener, the others where the actor or door
 //! is. Actors more than [`ACTOR_RANGE`] from the player are not heard [design].
@@ -65,11 +70,14 @@ use fnv_world::land::{load_land, LandParts};
 use nvf_assets::anim_blend::Mode;
 use nvf_assets::anim_play::{BlendPlayer, Clip};
 use nvf_play::doors::DoorSound;
-use nvf_play::phys::PhysState;
+use nvf_play::phys::{PhysState, StagedPhys};
 use nvf_play::player::{Player, BodySet};
 use nvf_play::combat::{is_dead, ActorHit};
 use nvf_play::script::ScriptState;
-use nvf_play::sfx::{ActorSound, KeyedSound, PlaySound, SecondListener, Sfx, SoundSource};
+use nvf_play::seamless::hearing::{source_key, Hearing, HeardLog};
+use nvf_play::seamless::StagedActors;
+use nvf_play::sfx::{ActorSound, KeyedSound, PlaySound, ScaledSound, SecondListener, Sfx, SoundSource};
+use bevy::ecs::system::SystemParam;
 use fnv_actor::anim_sounds::{creature_key_type, creature_sound, creature_sound_type_name, creature_sounds, pick_creature_sound, CreatureSound};
 use nvf_play::sim::SimState;
 use nvf_play::{Location, PlayWorld};
@@ -119,6 +127,29 @@ const RUSTLE: u32 = 101;
 /// [`SoundSource::key`] kinds: a creature's conscious and movement loops.
 const CONSCIOUS: u8 = 2;
 const MOVEMENT: u8 = 3;
+
+/// The staged place of seamless doors as an actor's sounds hear it (#5771): the doorway
+/// heard through (`nvf_play::seamless::hearing`), the actors drawn there and its physics
+/// (their ground); told once per actor. Nothing staged with the row off.
+#[derive(SystemParam)]
+struct Beyond<'w, 's> {
+    hearing: Hearing<'w>,
+    actors: Option<Res<'w, StagedActors>>,
+    phys: Option<ResMut<'w, StagedPhys>>,
+    log: Local<'s, HeardLog>,
+}
+
+impl Beyond<'_, '_> {
+    /// Whether actor `reference`'s body is drawn in the staged place.
+    fn staged(&self, reference: u32) -> bool {
+        self.actors.as_deref().is_some_and(|a| a.0.contains(&reference))
+    }
+
+    /// The staged place's physics.
+    fn phys(&mut self) -> Option<&mut PhysState> {
+        self.phys.as_deref_mut()?.0.as_deref_mut()
+    }
+}
 
 /// Whose clips: the player's rig (true: the first-person one) or an actor's.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -347,11 +378,13 @@ fn foley_of(lo: &fnv_esm::LoadOrder, schema: &fnv_esm::Schema, worn: &[FormId]) 
 const TOLD_SECONDS: f64 = 0.5;
 
 /// A sound an actor makes (a clip's key, a step, a rustle, a jump): the player's own, or
-/// another actor's (`actor`: by the record's distances whatever its flags, [`ActorSound`]).
-fn play_key(out: &mut MessageWriter<PlaySound>, actor: Option<&mut MessageWriter<ActorSound>>, sound: FormId, at: Option<[f32; 3]>) {
+/// another actor's (`actor`: by the record's distances whatever its flags, [`ActorSound`],
+/// its loudness times `gain`: 1, or the share of an open seamless doorway it is heard
+/// through).
+fn play_key(out: &mut MessageWriter<PlaySound>, actor: Option<&mut MessageWriter<ActorSound>>, sound: FormId, at: Option<[f32; 3]>, gain: f32) {
     match (actor, at) {
         (Some(actor), Some(at)) => {
-            actor.write(ActorSound { sound, at });
+            actor.write(ActorSound { sound, at, gain });
         }
         _ => {
             out.write(PlaySound { sound, at });
@@ -359,16 +392,18 @@ fn play_key(out: &mut MessageWriter<PlaySound>, actor: Option<&mut MessageWriter
     }
 }
 
+/// A key heard: played where it is heard (`at`, `None`: at the listener) at `gain`; the
+/// ground under `feet` looked up in `phys`, its place's world.
 #[allow(clippy::too_many_arguments)]
 fn sound_heard(
     s: &mut AnimSounds,
     out: &mut MessageWriter<PlaySound>,
     mut actor: Option<&mut MessageWriter<ActorSound>>,
-    phys: &mut Option<ResMut<PhysState>>,
+    phys: Option<&mut PhysState>,
     d: &PlayWorld,
     world: u32,
     h: Heard,
-    at: Option<[f32; 3]>,
+    (at, gain): (Option<[f32; 3]>, f32),
     feet: [f32; 3],
     exclude: Vec<Key>,
     worn: &(Vec<FoleySound>, Option<ArmourStep>),
@@ -384,7 +419,7 @@ fn sound_heard(
                 s.counts.other_keys += 1;
             }
             if let Some(sound) = s.sound(edid) {
-                play_key(out, actor, sound, at);
+                play_key(out, actor, sound, at, gain);
             }
         }
         KeySound::Foot(side) => {
@@ -392,7 +427,7 @@ fn sound_heard(
                 return;
             }
             let gait = clip_gait(&h.clip.text_keys, &h.clip.name);
-            let (family, stairs) = match (swimming, phys.as_deref_mut()) {
+            let (family, stairs) = match (swimming, phys) {
                 (true, _) => ("Water", false),
                 (false, Some(p)) => ground(s, p, d, world, feet, exclude),
                 (false, None) => ("Dirt", false),
@@ -407,13 +442,13 @@ fn sound_heard(
             }
             *s.counts.grounds.entry(family).or_default() += 1;
             debug!("anim sounds: {:?} footstep {family}{} {:?} {side:?}", h.who, if stairs { " stairs" } else { "" }, gait);
-            play_key(out, actor.as_deref_mut(), sound, at);
+            play_key(out, actor.as_deref_mut(), sound, at, gain);
             s.told.push((sound, source));
             // Armour's footfall, beside the ground's step (#2541).
             if let Some(step) = armour.filter(|_| !swimming) {
                 if let Some(sound) = s.sound(step.record(side)) {
                     s.counts.armour_steps += 1;
-                    play_key(out, actor, sound, at);
+                    play_key(out, actor, sound, at, gain);
                     s.told.push((sound, source));
                 }
             }
@@ -432,7 +467,7 @@ fn sound_heard(
             // body, not at the ear (docs/design/tweaks.md).
             let body = h.who == Who::Player(false) && nvf_play::tweaks::ARMOR_3D.load(std::sync::atomic::Ordering::Relaxed);
             let at = if body { at.or(Some(feet)) } else { at };
-            play_key(out, actor, FormId(f.sound), at);
+            play_key(out, actor, FormId(f.sound), at, gain);
         }
     }
 }
@@ -489,7 +524,7 @@ fn player_keys(
                 continue;
             }
         }
-        sound_heard(s, &mut out, None, &mut phys, &d, location.world, Heard { who, clip, key }, None, player.feet, exclude.clone(), &foley, swimming, FormId::PLAYER_REF);
+        sound_heard(s, &mut out, None, phys.as_deref_mut(), &d, location.world, Heard { who, clip, key }, (None, 1.0), player.feet, exclude.clone(), &foley, swimming, FormId::PLAYER_REF);
     }
 }
 
@@ -646,7 +681,9 @@ fn actor_sound_sources<'a>(bp: &'a BlendPlayer, lo: Option<&'a crate::locomotion
 /// What `actor_keys` reads per animated actor.
 type ActorKeysItem<'a> = (Entity, &'a BlendPlayer, &'a GlobalTransform, Option<&'a ActorRig>, Option<&'a crate::locomotion::Locomotion>);
 
-/// [design: actor_sound_sources] Consume the actors' regular clips and real idle owner.
+/// [design: actor_sound_sources] Consume the actors' regular clips and real idle owner. An
+/// actor drawn in the staged place (seamless doors, #5771) is heard through the open doorway,
+/// carried into the current place at its share ([`Beyond`]), and not at all while it is shut.
 #[allow(clippy::too_many_arguments)]
 fn actor_keys(
     time: Res<Time>,
@@ -663,6 +700,7 @@ fn actor_keys(
     (mut out, mut by_actors): (MessageWriter<PlaySound>, MessageWriter<ActorSound>),
     mut loops: MessageWriter<SoundSource>,
     mut seen: Local<Vec<(Playing, f32)>>,
+    mut beyond: Beyond,
 ) {
     let (Some(sfx), Some(player)) = (sfx, player) else { return };
     let s = &mut *s;
@@ -670,11 +708,23 @@ fn actor_keys(
     s.now = time.elapsed_secs();
     let dt = time.delta_secs();
     seen.clear();
+    beyond.log.tick();
+    let through = beyond.hearing.through();
     let listener = Vec3::from_array(player.feet);
     let mut moved: HashMap<Entity, Vec3> = HashMap::new();
     for (e, bp, gt, rig, lo) in &actors {
         let feet = bevy_to_game(gt.translation());
-        if out_of_range(feet, listener, second.as_deref()) {
+        // Drawn in the staged place: heard through the open doorway, or not at all.
+        let staged = rig.is_some_and(|r| beyond.staged(r.reference));
+        let (heard_at, gain) = if staged {
+            match through.as_ref().and_then(|t| t.hear(feet.to_array())) {
+                Some((at, gain)) => (Vec3::from_array(at), gain),
+                None => continue,
+            }
+        } else {
+            (feet, 1.0)
+        };
+        if out_of_range(heard_at, listener, second.as_deref()) {
             continue;
         }
         let who = Who::Actor(e);
@@ -689,11 +739,15 @@ fn actor_keys(
                     pick_creature_sound(list, creature_sound::CONSCIOUS_LOOP, pick, roll).map(FormId)
                 });
                 if let Some(sound) = conscious {
-                    loops.write(SoundSource { key: SoundSource::key(CONSCIOUS, r.reference), sound, at: feet.to_array(), looping: false });
+                    let key = source_key(SoundSource::key(CONSCIOUS, r.reference), staged);
+                    if let (true, Some(t)) = (staged, through.as_ref()) {
+                        beyond.log.note(key, r.reference, t, gain, "creature's loop");
+                    }
+                    loops.write(SoundSource { key, sound, at: heard_at.to_array(), looping: false });
                 }
                 let speed = before.map_or(0.0, |b| b.distance(feet) / dt.max(1e-3));
                 if let (true, Some(m)) = (speed > MOVING, list.iter().find(|c| c.kind == creature_sound::MOVEMENT_LOOP)) {
-                    loops.write(SoundSource { key: SoundSource::key(MOVEMENT, r.reference), sound: FormId(m.sound), at: feet.to_array(), looping: false });
+                    loops.write(SoundSource { key: source_key(SoundSource::key(MOVEMENT, r.reference), staged), sound: FormId(m.sound), at: heard_at.to_array(), looping: false });
                 }
             }
         }
@@ -703,7 +757,7 @@ fn actor_keys(
             for k in keys_of(&s.last, &mut seen, (who, Arc::as_ptr(clip) as usize, 0), clip, now, false) {
                 // A creature with sounds hears its `Enum:` keys as its sound types.
                 if let (Some(list), Some(kind)) = (&creature, creature_key_type(k)) {
-                    creature_heard(s, &mut by_actors, who, kind, list, feet.to_array());
+                    creature_heard(s, &mut by_actors, who, kind, list, heard_at.to_array(), gain);
                     continue;
                 }
                 if let Some(k) = parse(k) {
@@ -727,7 +781,12 @@ fn actor_keys(
             _ => Arc::new((Vec::new(), None)),
         };
         let exclude: Vec<Key> = reference.map(|r| vec![Key::Actor(r), Key::Character(r)]).unwrap_or_default();
-        let swimming = reference.and_then(|r| phys.as_deref().and_then(|p| p.npcs.get(&r))).is_some_and(|n| n.ch.swimming);
+        if let (true, Some(t), Some(r)) = (staged, through.as_ref(), reference) {
+            beyond.log.note(u64::from(r), r, t, gain, "steps and keys");
+        }
+        // Its ground in its own place's world: the staged place's for one drawn there.
+        let (mut place_phys, world) = if staged { (beyond.phys(), through.map_or(location.world, |t| t.place.world)) } else { (phys.as_deref_mut(), location.world) };
+        let swimming = reference.and_then(|r| place_phys.as_deref().and_then(|p| p.npcs.get(&r))).is_some_and(|n| n.ch.swimming);
         let quiet_team = reference.is_some_and(|r| script.as_ref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.tweaks.quiet_teammate_steps && rt.game.is_teammate(fnv_sim::FormId(r))));
         let mut stepped = HashSet::new();
         for (clip, key) in heard {
@@ -740,9 +799,8 @@ fn actor_keys(
                     continue;
                 }
             }
-            let at = feet.to_array();
             let source = FormId(reference.unwrap_or(0));
-            sound_heard(s, &mut out, Some(&mut by_actors), &mut phys, &d, location.world, Heard { who, clip, key }, Some(at), at, exclude.clone(), &foley, swimming, source);
+            sound_heard(s, &mut out, Some(&mut by_actors), place_phys.as_deref_mut(), &d, world, Heard { who, clip, key }, (Some(heard_at.to_array()), gain), feet.to_array(), exclude.clone(), &foley, swimming, source);
         }
     }
     s.last.retain(|(w, _, _), _| matches!(w, Who::Player(_)));
@@ -778,8 +836,9 @@ fn creature_list(s: &mut AnimSounds, d: &PlayWorld, w: Option<&crate::actors::Ac
         .clone()
 }
 
-/// A creature's key of sound type `kind`: one of its sounds of that type, at its chance.
-fn creature_heard(s: &mut AnimSounds, out: &mut MessageWriter<ActorSound>, who: Who, kind: u32, list: &[CreatureSound], at: [f32; 3]) {
+/// A creature's key of sound type `kind`: one of its sounds of that type, at its chance,
+/// heard at `at` at `gain` (the share of an open seamless doorway for one beyond it).
+fn creature_heard(s: &mut AnimSounds, out: &mut MessageWriter<ActorSound>, who: Who, kind: u32, list: &[CreatureSound], at: [f32; 3], gain: f32) {
     // Hits sound when the hit lands (`creature_hits`).
     if kind == creature_sound::HIT || !s.step_due(who, kind) {
         return;
@@ -792,10 +851,11 @@ fn creature_heard(s: &mut AnimSounds, out: &mut MessageWriter<ActorSound>, who: 
     let Some(sound) = pick_creature_sound(list, kind, pick, roll) else { return };
     *s.counts.creature.entry(creature_sound_type_name(kind)).or_default() += 1;
     debug!("anim sounds: {who:?} creature {}", creature_sound_type_name(kind));
-    out.write(ActorSound { sound: FormId(sound), at });
+    out.write(ActorSound { sound: FormId(sound), at, gain });
 }
 
-/// Creatures hit or killed: their Hit or Death sound.
+/// Creatures hit or killed: their Hit or Death sound; one drawn in the staged place heard
+/// through the open doorway, or not at all (seamless doors, #5771).
 #[allow(clippy::too_many_arguments)]
 fn creature_hits(
     mut s: ResMut<AnimSounds>,
@@ -804,10 +864,20 @@ fn creature_hits(
     actor_world: Option<Res<crate::actors::ActorWorld>>,
     actors: Query<(&ActorRig, &GlobalTransform)>,
     mut out: MessageWriter<ActorSound>,
+    (hearing, staged, mut log): (Hearing, Option<Res<StagedActors>>, Local<HeardLog>),
 ) {
     let s = &mut *s;
+    log.tick();
+    let through = hearing.through();
     for h in hits.read() {
         let Some((rig, gt)) = actors.iter().find(|(r, _)| r.reference == h.form_id) else { continue };
+        let feet = bevy_to_game(gt.translation()).to_array();
+        let beyond = staged.as_deref().is_some_and(|a| a.0.contains(&rig.reference)).then(|| through.as_ref().and_then(|t| Some((t, t.hear(feet)?))));
+        let (at, gain) = match beyond {
+            Some(None) => continue,
+            Some(Some((_, heard))) => heard,
+            None => (feet, 1.0),
+        };
         let Some(list) = creature_list(s, &d, actor_world.as_deref(), rig).filter(|l| !l.is_empty()) else { continue };
         let kind = if h.died { creature_sound::DEATH } else { creature_sound::HIT };
         let (pick, roll) = (s.rng.next_f32(), s.rng.next_f32());
@@ -818,7 +888,10 @@ fn creature_hits(
             s.counts.creature_hits += 1;
         }
         debug!("anim sounds: creature {:08X} {}", h.form_id, creature_sound_type_name(kind));
-        out.write(ActorSound { sound: FormId(sound), at: bevy_to_game(gt.translation()).to_array() });
+        if let Some(Some((t, _))) = beyond {
+            log.note(u64::from(rig.reference), rig.reference, t, gain, if h.died { "creature's death" } else { "creature's hit" });
+        }
+        out.write(ActorSound { sound: FormId(sound), at, gain });
     }
 }
 
@@ -839,7 +912,7 @@ fn jumps_and_landings(s: &mut AnimSounds, out: &mut MessageWriter<PlaySound>, ph
     if swimming {
         return;
     }
-    let Some(family) = jump_sound(s, out, None, p, d, world, player.feet, vec![key], landing, None) else { return };
+    let Some(family) = jump_sound(s, out, None, p, d, world, player.feet, vec![key], landing, None, 1.0) else { return };
     if landing {
         s.counts.landings += 1;
     } else {
@@ -849,19 +922,22 @@ fn jumps_and_landings(s: &mut AnimSounds, out: &mut MessageWriter<PlaySound>, ph
 }
 
 /// The ground's `FST…Jump` (`landing` false) or `FST…Land` sound under `feet`, played
-/// `at` (`None`: at the listener); the ground's family, `None` when no record is found.
+/// `at` (`None`: at the listener) at `gain`; the ground's family, `None` when no record is
+/// found.
 #[allow(clippy::too_many_arguments)]
-fn jump_sound(s: &mut AnimSounds, out: &mut MessageWriter<PlaySound>, actor: Option<&mut MessageWriter<ActorSound>>, p: &mut PhysState, d: &PlayWorld, world: u32, feet: [f32; 3], exclude: Vec<Key>, landing: bool, at: Option<[f32; 3]>) -> Option<&'static str> {
+fn jump_sound(s: &mut AnimSounds, out: &mut MessageWriter<PlaySound>, actor: Option<&mut MessageWriter<ActorSound>>, p: &mut PhysState, d: &PlayWorld, world: u32, feet: [f32; 3], exclude: Vec<Key>, landing: bool, at: Option<[f32; 3]>, gain: f32) -> Option<&'static str> {
     let what = if landing { "Land" } else { "Jump" };
     let (family, _) = ground(s, p, d, world, feet, exclude);
     let sound = s.first_of(&[format!("FST{family}{what}"), format!("FSTDirt{what}")])?;
-    play_key(out, actor, sound, at);
+    play_key(out, actor, sound, at, gain);
     Some(family)
 }
 
 /// Actors leaving the ground going up or coming down after a while in the air
 /// (`actor_jumps.rs`), by the player's rules: their ground's jump or landing sound,
-/// where they are. Only actors that step like a person (see the module notes).
+/// where they are. Only actors that step like a person (see the module notes). One drawn
+/// in the staged place is heard through the open doorway (seamless doors, #5771), its
+/// ground in that place's world.
 #[allow(clippy::too_many_arguments)]
 fn actor_jumps(
     mut s: ResMut<AnimSounds>,
@@ -875,13 +951,16 @@ fn actor_jumps(
     actor_world: Option<Res<crate::actors::ActorWorld>>,
     rigs: Query<&ActorRig>,
     (mut out, mut by_actors): (MessageWriter<PlaySound>, MessageWriter<ActorSound>),
+    mut beyond: Beyond,
 ) {
-    let (Some(sfx), Some(player), Some(p)) = (sfx, player, phys.as_deref_mut()) else {
+    let (Some(sfx), Some(player), Some(here)) = (sfx, player, phys.as_deref_mut()) else {
         air.clear();
         return;
     };
     let s = &mut *s;
     build(s, &sfx);
+    beyond.log.tick();
+    let through = beyond.hearing.through();
     let listener = Vec3::from_array(player.feet);
     for m in air.read() {
         let landing = match m.change {
@@ -889,9 +968,26 @@ fn actor_jumps(
             AirChange::Landed { air } if air >= LAND_AIR => true,
             _ => continue,
         };
-        if out_of_range(Vec3::from_array(m.feet), listener, second.as_deref()) {
+        let staged = beyond.staged(m.reference);
+        let (at, gain) = if staged {
+            match through.as_ref().and_then(|t| t.hear(m.feet)) {
+                Some(heard) => heard,
+                None => continue,
+            }
+        } else {
+            (m.feet, 1.0)
+        };
+        if out_of_range(Vec3::from_array(at), listener, second.as_deref()) {
             continue;
         }
+        let (p, world) = if staged {
+            match beyond.phys() {
+                Some(p) => (p, through.map_or(location.world, |t| t.place.world)),
+                None => continue,
+            }
+        } else {
+            (&mut *here, location.world)
+        };
         // Coming up out of water or falling into it is no jump on the ground.
         if p.npcs.get(&m.reference).is_some_and(|n| n.ch.swimming) {
             continue;
@@ -901,7 +997,10 @@ fn actor_jumps(
             continue;
         }
         let exclude = vec![Key::Actor(m.reference), Key::Character(m.reference)];
-        let Some(family) = jump_sound(s, &mut out, Some(&mut by_actors), p, &d, location.world, m.feet, exclude, landing, Some(m.feet)) else { continue };
+        let Some(family) = jump_sound(s, &mut out, Some(&mut by_actors), p, &d, world, m.feet, exclude, landing, Some(at), gain) else { continue };
+        if let (true, Some(t)) = (staged, through.as_ref()) {
+            beyond.log.note(u64::from(m.reference), m.reference, t, gain, if landing { "landing" } else { "jump" });
+        }
         if landing {
             s.counts.actor_landings += 1;
         } else {
@@ -912,9 +1011,16 @@ fn actor_jumps(
 }
 
 /// The drawn doors: rigged ones and seamless leaves (#5771).
-type DoorPoses<'w, 's> = (Query<'w, 's, (&'static DoorRig, &'static GlobalTransform)>, Query<'w, 's, (&'static LeafRig, &'static GlobalTransform)>);
+type DoorPoses<'w, 's> = (Query<'w, 's, (Entity, &'static DoorRig, &'static GlobalTransform)>, Query<'w, 's, (Entity, &'static LeafRig, &'static GlobalTransform)>);
 
-/// Doors' sounds, where the door is drawn (a seamless door's leaf too, `LeafRig`, #5771).
+/// The staged place for doors' sounds (seamless doors, #5771): its world root while
+/// something is drawn under it, what lies under it, the doorway heard through.
+type DoorsBeyond<'w, 's> = (Query<'w, 's, Entity, (With<crate::world::StagedRoot>, With<Children>)>, Query<'w, 's, &'static ChildOf>, Hearing<'w>, Local<'s, HeardLog>);
+
+/// Doors' sounds, where the door is drawn (a seamless door's leaf too, `LeafRig`, #5771);
+/// a door drawn in the staged place (a seamless pair's far door, a door in the room beyond)
+/// heard through the open doorway at its share, or not at all while it is shut.
+#[allow(clippy::too_many_arguments)]
 fn door_sounds(
     mut s: ResMut<AnimSounds>,
     sfx: Option<Res<Sfx>>,
@@ -922,7 +1028,8 @@ fn door_sounds(
     (rigs, leaves): DoorPoses,
     sim: Option<Res<SimState>>,
     d: Res<PlayWorld>,
-    mut out: MessageWriter<PlaySound>,
+    (mut out, mut scaled): (MessageWriter<PlaySound>, MessageWriter<ScaledSound>),
+    (staged_root, parents, hearing, mut log): DoorsBeyond,
 ) {
     let Some(sfx) = sfx else {
         doors.clear();
@@ -930,9 +1037,14 @@ fn door_sounds(
     };
     let s = &mut *s;
     build(s, &sfx);
+    log.tick();
+    let staged_root = staged_root.single().ok();
+    let through = staged_root.and_then(|_| hearing.through());
     for m in doors.read() {
-        let mut drawn = rigs.iter().map(|(r, g)| (r.form_id, g)).chain(leaves.iter().map(|(l, g)| (l.form_id, g)));
-        let at = drawn.find(|(id, _)| *id == m.door).map(|(_, g)| bevy_to_game(g.translation()).to_array());
+        let mut drawn = rigs.iter().map(|(e, r, g)| (e, r.form_id, g)).chain(leaves.iter().map(|(e, l, g)| (e, l.form_id, g)));
+        let found = drawn.find(|(_, id, _)| *id == m.door);
+        let at = found.map(|(_, _, g)| bevy_to_game(g.translation()).to_array());
+        let staged = found.zip(staged_root).is_some_and(|((e, _, _), root)| crate::particles::under(e, &parents, root));
         let sound = match &m.key {
             Some(edid) => {
                 let found = s.sound(edid);
@@ -948,7 +1060,12 @@ fn door_sounds(
         };
         if let Some(sound) = sound {
             debug!("anim sounds: door 0x{:08X} {} {:?}", m.door, if m.opening { "opens" } else { "closes" }, m.key);
-            out.write(PlaySound { sound, at });
+            if !staged {
+                out.write(PlaySound { sound, at });
+            } else if let Some((t, (here, gain))) = through.as_ref().and_then(|t| Some((t, t.hear(at?)?))) {
+                log.note(u64::from(m.door), m.door, t, gain, "door");
+                scaled.write(ScaledSound { sound, at: Some(here), gain });
+            }
         }
     }
 }
@@ -1096,7 +1213,7 @@ mod tests {
                 let worn = (vec![FoleySound { sound: 4, chance: 100, armor: true, gait: Some(Gait::Walk) }], Some(ArmourStep::Heavy));
                 for key in [KeySound::Sound("TestKey"), KeySound::Foot(Side::Left), KeySound::Foley { armor: true, gait: Gait::Walk }] {
                     let (who, actor, at) = if player { (Who::Player(false), None, None) } else { (Who::Actor(Entity::PLACEHOLDER), Some(&mut actors), Some(AT)) };
-                    sound_heard(&mut s, &mut out, actor, &mut None, &d, 1, Heard { who, clip: &clip, key }, at, AT, Vec::new(), &worn, false, FormId(0));
+                    sound_heard(&mut s, &mut out, actor, None, &d, 1, Heard { who, clip: &clip, key }, (at, 1.0), AT, Vec::new(), &worn, false, FormId(0));
                 }
             }
         };

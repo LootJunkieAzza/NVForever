@@ -43,7 +43,11 @@
 //!   [`DIALOG_MAX_DISTANCE`] ([`voice_gain`]),
 //!   and panned to the side it is on (`crate::sfx::pan_gains`), following the speaker and
 //!   the player while it plays (its gains eased, `crate::sfx::PAN_EASE`). A speaker in another cell (an interior other than the
-//!   player's, or inside while the player is outside) is not heard. While a line is not
+//!   player's, or inside while the player is outside) is not heard, unless it is in the
+//!   place staged behind a seamless door whose pair stands open: then it is heard through
+//!   the doorway, carried into the player's place, at the doorway's share, and its subtitle
+//!   shows while what comes through is loud enough (`crate::seamless::hearing`) [design,
+//!   #5771]. While a line is not
 //!   heard it is silent and shows no subtitle (`crate::script_hud`; [`audible`]); its
 //!   subtitle goes sooner, once the voice is fainter than [`SUBTITLE_MIN_GAIN`] (about
 //!   1,620 units, issue #5335): both follow the distance while the line lasts; the log says `voice: … out of hearing`
@@ -78,6 +82,7 @@
 
 use crate::player::Player;
 use crate::script::ScriptState;
+use crate::seamless::hearing::{Hearing, HeardLog, Through};
 use crate::sfx::{heard_by, heard_distance, heard_pan, ActorSound, Pan, Panned, PcmSound, PlaySound, SecondListener};
 use crate::sim::SimState;
 use crate::{PlaySet, PlayWorld};
@@ -173,26 +178,58 @@ pub const SUBTITLE_MIN_GAIN: f32 = 0.1;
 /// activator), or nearer than `reach`, the player's subtitle distance, when given (the
 /// tweak's own distance wins either way).
 pub fn subtitle_in_reach(distance: f32, through: bool, reach: Option<f32>) -> bool {
+    subtitle_heard(distance, 1.0, through, reach)
+}
+
+/// [`subtitle_in_reach`] for a line of which `share` reaches the listener (through an open
+/// seamless doorway, [`HeardAt::share`]): its gain times that share is what must be loud
+/// enough [design, #5771].
+pub fn subtitle_heard(distance: f32, share: f32, through: bool, reach: Option<f32>) -> bool {
     match reach {
         Some(r) => through || distance < r,
-        None => line_gain(distance, through) >= SUBTITLE_MIN_GAIN,
+        None => line_gain(distance, through) * share >= SUBTITLE_MIN_GAIN,
     }
+}
+
+/// Where the listener hears a speaker ([`hearing`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HeardAt {
+    /// The speaker's mouth (game space, the player's place: carried through the doorway for a
+    /// speaker beyond an open seamless door).
+    pub at: [f32; 3],
+    /// Its distance from the player's eye.
+    pub distance: f32,
+    /// The share of the line that reaches the listener: 1 in the player's cell space; the
+    /// doorway's through an open seamless door (`crate::seamless::hearing`, #5771).
+    pub share: f32,
+    /// Heard through an open seamless door.
+    pub doorway: bool,
 }
 
 /// Where the listener hears a speaker: the speaker's mouth (game space) and its distance
 /// from the player's eye; `None` when the speaker is not in the player's cell space (an
-/// interior other than the player's, or inside while the player is outside) or nowhere.
-pub fn hearing(sim: &SimState, player: &Player, speaker: FormId) -> Option<([f32; 3], f32)> {
+/// interior other than the player's, or inside while the player is outside) or nowhere,
+/// unless it is in the staged place heard through its open pair's doorway (`doorway`,
+/// `crate::seamless::hearing`): then carried through it, at its share [design, #5771].
+pub fn hearing(sim: &SimState, player: &Player, speaker: FormId, doorway: Option<&Through>) -> Option<HeardAt> {
     let me = sim.world.peek(FormId::PLAYER_REF)?;
     let (cell, pos) = speaker_place(sim, speaker)?;
     let space = |cell: Option<FormId>| cell.map(|c| sim.refs.world_of(c).map_or((false, c.0), |w| (true, w.0)));
-    if space(me.cell)? != space(cell)? {
-        return None;
-    }
-    let at = [pos[0], pos[1], pos[2] + MOUTH_HEIGHT];
+    let mouth = [pos[0], pos[1], pos[2] + MOUTH_HEIGHT];
+    let (at, share, through_door) = if space(me.cell)? == space(cell)? {
+        (mouth, 1.0, false)
+    } else {
+        let t = doorway?;
+        let staged = t.place.interior.map_or((true, t.place.world), |c| (false, c));
+        if space(cell)? != staged {
+            return None;
+        }
+        let (at, share) = t.hear(mouth)?;
+        (at, share, true)
+    };
     let eye = player.eye();
     let d = ((at[0] - eye[0]).powi(2) + (at[1] - eye[1]).powi(2) + (at[2] - eye[2]).powi(2)).sqrt();
-    Some((at, d))
+    Some(HeardAt { at, distance: d, share, doorway: through_door })
 }
 
 /// A speaker's cell and position: its simulation state, or where it is placed while the
@@ -208,18 +245,19 @@ pub fn speaker_place(sim: &SimState, speaker: FormId) -> Option<(Option<FormId>,
 }
 
 /// Whether the player hears a line `speaker` says outside the conversation with the
-/// player well enough for its subtitle to show: in the player's cell space and loud
-/// enough ([`subtitle_in_reach`]). Without a player (no world yet) everything is heard.
-pub fn audible(sim: &SimState, player: Option<&Player>, speaker: FormId) -> bool {
-    audible_line(sim, player, speaker, false, None)
+/// player well enough for its subtitle to show: in the player's cell space (or through an
+/// open seamless doorway, `doorway`) and loud enough ([`subtitle_heard`]). Without a player
+/// (no world yet) everything is heard.
+pub fn audible(sim: &SimState, player: Option<&Player>, speaker: FormId, doorway: Option<&Through>) -> bool {
+    audible_line(sim, player, speaker, false, None, doorway)
 }
 
 /// [`audible`] for a line heard from `place`, said through a talking activator or not
 /// (`through`, [`subtitle_in_reach`]), with the player's subtitle distance `reach` if set.
-pub fn audible_line(sim: &SimState, player: Option<&Player>, place: FormId, through: bool, reach: Option<f32>) -> bool {
+pub fn audible_line(sim: &SimState, player: Option<&Player>, place: FormId, through: bool, reach: Option<f32>, doorway: Option<&Through>) -> bool {
     match player {
         None => true,
-        Some(p) => hearing(sim, p, place).is_some_and(|(_, d)| subtitle_in_reach(d, through, reach)),
+        Some(p) => hearing(sim, p, place, doorway).is_some_and(|h| subtitle_heard(h.distance, h.share, through, reach)),
     }
 }
 
@@ -524,13 +562,13 @@ fn hook(state: Res<VoiceState>, settings: Res<VoiceSettings>, mut script: ResMut
 
 /// The left and right gains of a line heard from where its speaker is now (0 out of
 /// hearing), for the nearer listener (split screen's player 2 too:
-/// `crate::sfx::SecondListener`).
-fn placed_gains(sim: &SimState, player: Option<&Player>, second: Option<&SecondListener>, speaker: FormId, through: bool) -> [f32; 2] {
+/// `crate::sfx::SecondListener`); through an open seamless doorway at its share.
+fn placed_gains(sim: &SimState, player: Option<&Player>, second: Option<&SecondListener>, speaker: FormId, through: bool, doorway: Option<&Through>) -> [f32; 2] {
     let Some(p) = player else { return [1.0, 1.0] };
-    match hearing(sim, p, speaker) {
-        Some((at, _)) => {
-            let g = heard_by(p.eye(), second, at, |d| line_gain(d, through));
-            let [l, r] = heard_pan(p.eye(), p.heading, second, at);
+    match hearing(sim, p, speaker, doorway) {
+        Some(h) => {
+            let g = heard_by(p.eye(), second, h.at, |d| line_gain(d, through)) * h.share;
+            let [l, r] = heard_pan(p.eye(), p.heading, second, h.at);
             [l * g, r * g]
         }
         None => [0.0, 0.0],
@@ -553,8 +591,12 @@ fn play(
     (sfx, sfx_settings): (Option<Res<crate::sfx::Sfx>>, Option<Res<crate::sfx::SfxSettings>>),
     mut cut_sounds: Option<ResMut<Assets<Panned<PcmSound>>>>,
     (mut cover, second): (Option<ResMut<crate::sound_cover::SoundCover>>, Option<Res<SecondListener>>),
+    (beyond, mut log): (Hearing, Local<HeardLog>),
 ) {
     let (player, second) = (player.as_deref(), second.as_deref());
+    // The staged place heard through its open pair's doorway (seamless doors, #5771).
+    log.tick();
+    let doorway = beyond.through();
     let st = &mut *state;
     let (Some(bank), Some(rt)) = (st.bank.clone(), script.rt.as_ref()) else { return };
     let g = &rt.game;
@@ -579,12 +621,15 @@ fn play(
     let cover_now = std::time::Instant::now();
     for (speaker, p) in st.playing.iter() {
         if let Some(pan) = &p.pan {
-            pan.set(placed_gains(&sim, player, second, p.place, p.through));
+            pan.set(placed_gains(&sim, player, second, p.place, p.through, doorway.as_ref()));
             // Heard at the listener while it plays, by the voice's fall-off
             // (`crate::sound_cover`); a held line makes no sound.
-            let heard = player.filter(|_| p.entity.is_some() && !p.held && now < p.ends_at && *speaker != FormId::PLAYER_REF).and_then(|pl| hearing(&sim, pl, p.place));
-            if let (Some((_, d)), Some(cover)) = (heard, cover.as_deref_mut()) {
-                cover.note(Some(crate::sound_cover::SoundCover::key(crate::sound_cover::VOICE_KIND, u64::from(speaker.0))), line_gain(d, p.through), d, crate::sound_cover::LOOP_HOLD, cover_now);
+            let heard = player.filter(|_| p.entity.is_some() && !p.held && now < p.ends_at && *speaker != FormId::PLAYER_REF).and_then(|pl| hearing(&sim, pl, p.place, doorway.as_ref()));
+            if let (Some(h), Some(cover)) = (heard, cover.as_deref_mut()) {
+                cover.note(Some(crate::sound_cover::SoundCover::key(crate::sound_cover::VOICE_KIND, u64::from(speaker.0))), line_gain(h.distance, p.through) * h.share, h.distance, crate::sound_cover::LOOP_HOLD, cover_now);
+            }
+            if let (Some(h), Some(t)) = (heard.filter(|h| h.doorway), doorway.as_ref()) {
+                log.note(u64::from(speaker.0), speaker.0, t, h.share, "voice");
             }
         }
     }
@@ -650,30 +695,38 @@ fn play(
         // A line outside the conversation is heard from where it is said, or not at all;
         // a 2D one (Say's is2D) as the conversation's.
         // How far: from the nearer listener (`crate::sfx::heard_distance`).
-        let heard = if s.conversation || s.two_d { None } else { Some(player.and_then(|p| hearing(&sim, p, s.place).map(|(at, _)| (at, heard_distance(p.eye(), second, at))))) };
+        let heard = if s.conversation || s.two_d { None } else { Some(player.and_then(|p| hearing(&sim, p, s.place, doorway.as_ref()).map(|h| HeardAt { distance: heard_distance(p.eye(), second, h.at), ..h }))) };
         let out_of_hearing = match heard {
-            Some(Some((_, d))) if !in_reach(d, s.through, None) => Some(format!("{d:.0} units away")),
+            Some(Some(h)) if !in_reach(h.distance, s.through, None) => Some(format!("{:.0} units away", h.distance)),
             Some(None) if player.is_some() => {
                 let cell = |r: FormId| speaker_place(&sim, r).and_then(|(c, _)| c).map_or("none".to_string(), |c| g.data.name(c));
                 Some(format!("in another cell: {} vs the player's {}", cell(s.place), cell(FormId::PLAYER_REF)))
             }
             _ => None,
         };
-        let pan = heard.map(|_| Pan::new(placed_gains(&sim, player, second, s.place, s.through)));
+        // Heard through an open seamless doorway (#5771).
+        let through_door = match (heard, doorway.as_ref()) {
+            (Some(Some(h)), Some(t)) if h.doorway && out_of_hearing.is_none() => {
+                log.note(u64::from(s.speaker.0), s.speaker.0, t, h.share, "voice");
+                format!(" through door 0x{:08X}", t.door)
+            }
+            _ => String::new(),
+        };
+        let pan = heard.map(|_| Pan::new(placed_gains(&sim, player, second, s.place, s.through, doorway.as_ref())));
         // A response with a sound of its own plays it instead of the voice (creatures'
         // and robots' combat lines; docs/spec-notes/combat-dialogue.md §3).
         let own_sound = g.data.infos.get(&s.info).and_then(|d| d.responses.get(k)).and_then(|r| r.sound);
         if let Some(sound) = own_sound {
             let at = match heard {
-                Some(Some((at, _))) => Some(at),
+                Some(Some(h)) => Some((h.at, h.share)),
                 _ => None,
             };
             if settings.play && out_of_hearing.is_none() {
                 // Where it is said it goes by its distances, as another actor's sounds do
                 // (audio.md §15.6): 105 lines name a 2D song.
                 match at {
-                    Some(at) => {
-                        by_actors.write(ActorSound { sound, at });
+                    Some((at, gain)) => {
+                        by_actors.write(ActorSound { sound, at, gain });
                     }
                     None => {
                         effects.write(PlaySound { sound, at: None });
@@ -758,7 +811,7 @@ fn play(
                 let reverb = reverb.filter(|_| entity.is_some());
                 st.reverbed += u64::from(reverb.is_some());
                 let place = match heard {
-                    Some(Some((_, d))) => format!(" at {d:.0} units, gain {:.2}", voice_gain(d)),
+                    Some(Some(h)) => format!(" at {:.0} units, gain {:.2}{through_door}", h.distance, voice_gain(h.distance) * h.share),
                     _ => String::new(),
                 };
                 let silent = match (&out_of_hearing, entity) {

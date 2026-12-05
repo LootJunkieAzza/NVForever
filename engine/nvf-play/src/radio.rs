@@ -68,6 +68,10 @@
 //!   (`crate::sfx::Panned`, `SoundAt`, its gains eased over `crate::sfx::PAN_EASE`); the
 //!   Pip-Boy plays flat, at the listener. A
 //!   receiver is heard only within that maximum distance.
+//! - **The staged place** (seamless doors, `crate::seamless::hearing`) [design, #5771]:
+//!   while its pair stands open, its receivers and actors made radios are heard carried back
+//!   through the doorway, at the doorway's share. A crossing trades the two places and the
+//!   radios keep playing (each keyed by its reference): only those no longer heard stop.
 //! - **No subtitles**: a station's talk lines are heard, never subtitled (owner, list 5
 //!   item 27).
 //! - The Esc pause menu and a loading screen hold the radios and the programmes, as for
@@ -90,6 +94,8 @@ use crate::music::Space;
 use crate::pause::Paused;
 use crate::player::Player;
 use crate::script::{with_world, ScriptState};
+use crate::seamless::hearing::{Hearing, HeardLog};
+use crate::seamless::PlaceSwap;
 use crate::sfx::{heard_distance, heard_gain, static_gain, Panned, SecondListener, Sfx, SfxSettings, SoundAt};
 use crate::sim::SimState;
 use crate::voice::VoiceState;
@@ -784,8 +790,10 @@ fn play(
     (mut assets, mut panned): (ResMut<Assets<RadioSound>>, ResMut<Assets<Panned<RadioSound>>>),
     // The sinks held with the radios: not those fading out after a stop (audio_out).
     (sinks, mut placed): (Query<&AudioSink, (With<RadioEntity>, Without<Retiring>)>, Query<&mut SoundAt, With<RadioEntity>>),
-    (tweaks, second): (Option<Res<crate::tweaks::TweakSettings>>, Option<Res<SecondListener>>),
+    (tweaks, second, hearing, mut swaps, mut log): (Option<Res<crate::tweaks::TweakSettings>>, Option<Res<SecondListener>>, Hearing, MessageReader<PlaceSwap>, Local<HeardLog>),
 ) {
+    // A seamless crossing this frame into the place played now (#5771).
+    let crossed_to = swaps.read().last().map(|s| Space::of(&s.to));
     let second = second.as_deref();
     // The player's tweak turns the radio down in a conversation [design: docs/design/tweaks.md].
     let talk = if *state.get() == PlayState::Dialogue { tweaks.as_ref().map_or(1.0, |t| t.dialogue_radio_volume) } else { 1.0 };
@@ -803,8 +811,12 @@ fn play(
     let eye = player.eye();
     let space = Space::of(&loc);
     if radio.space != Some(space) {
-        for (_, p) in radio.playing.drain() {
-            stop_sound(&mut commands, p.entity, StopReason::Radio);
+        // [design, #5771] A seamless crossing traded the two live places: every radio keeps
+        // playing (by its reference), those no longer heard stop below.
+        if !(radio.space.is_some() && crossed_to == Some(space)) {
+            for (_, p) in radio.playing.drain() {
+                stop_sound(&mut commands, p.entity, StopReason::Radio);
+            }
         }
         radio.space = Some(space);
     }
@@ -893,10 +905,25 @@ fn play(
         }
     }
     let receivers = if settings.play && table.is_none() { places.receivers.get(&space).map_or(&[][..], Vec::as_slice) } else { &[] };
-    for r in receivers {
+    // [design, #5771] And the staged place's, through its open pair's doorway: carried back
+    // into this place, at the doorway's share (`crate::seamless::hearing`).
+    log.tick();
+    let through = hearing.through();
+    let staged_receivers = match through.as_ref() {
+        Some(door) if settings.play && table.is_none() => places.receivers.get(&door.space()).map_or(&[][..], Vec::as_slice),
+        _ => &[],
+    };
+    for (r, door) in receivers.iter().map(|r| (r, None)).chain(staged_receivers.iter().map(|r| (r, through.as_ref()))) {
+        let (at, share) = match door {
+            None => (r.position, 1.0),
+            Some(door) => match door.hear(r.position) {
+                Some(heard) => heard,
+                None => continue,
+            },
+        };
         let t = template(&places, &sfx, r.station, Some(r.base));
         // The nearer listener's distance (split screen's player 2 too).
-        let d = heard_distance(eye, second, r.position);
+        let d = heard_distance(eye, second, at);
         let playing = radio.playing.contains_key(&r.ref_id);
         if d >= t.max_distance * if playing { LEAVE } else { 1.0 } {
             continue;
@@ -913,26 +940,41 @@ fn play(
         if !on || !sim.world.is_enabled(id).unwrap_or(!r.initially_disabled) || !places.station_ref.contains_key(&r.station) {
             continue;
         }
-        heard.push((r.ref_id, r.station, heard_gain(&t, eye, second, r.position), false, Some(r.position)));
+        if let Some(door) = door {
+            log.note(u64::from(r.ref_id), r.ref_id, door, share, "radio");
+        }
+        heard.push((r.ref_id, r.station, heard_gain(&t, eye, second, at) * share, false, Some(at)));
     }
     if settings.play && table.is_none() {
         for (&actor, &station_ref) in &rt.game.radio.npc_radios {
             let Some(base) = places.base_of(station_ref.0) else { continue };
             let Some(s) = sim.world.peek(actor) else { continue };
-            let here = match (space, s.cell) {
+            let in_space = |space: Space| match (space, s.cell) {
                 (Space::Interior(c), Some(cell)) => c == cell.0,
                 (Space::World(w), Some(cell)) => pw.index.cells.get(&cell.0).and_then(|c| c.world) == Some(w),
                 _ => false,
             };
+            // [design, #5771] One in the staged place, through its open pair's doorway.
+            let (at, share, door) = if in_space(space) {
+                (s.pos, 1.0, None)
+            } else {
+                match through.as_ref().filter(|door| in_space(door.space())).and_then(|door| Some((door.hear(s.pos)?, door))) {
+                    Some(((at, share), door)) => (at, share, Some(door)),
+                    None => continue,
+                }
+            };
             let t = template(&places, &sfx, base, None);
-            let d = heard_distance(eye, second, s.pos);
-            if !here || !s.enabled() || d >= t.max_distance {
+            let d = heard_distance(eye, second, at);
+            if !s.enabled() || d >= t.max_distance {
                 continue;
             }
             if radio.npc_heard.insert(actor.0) {
                 info!("radio: {actor} plays {} (SetNPCRadio)", name(&places, base));
             }
-            heard.push((actor.0, base, heard_gain(&t, eye, second, s.pos), false, Some(s.pos)));
+            if let Some(door) = door {
+                log.note(u64::from(actor.0), actor.0, door, share, "actor made a radio");
+            }
+            heard.push((actor.0, base, heard_gain(&t, eye, second, at) * share, false, Some(at)));
         }
         if let (Some((_, base)), Some(share)) = (pip_station, pip_share) {
             heard.push((PIPBOY, base, 1.0 - share, true, None));

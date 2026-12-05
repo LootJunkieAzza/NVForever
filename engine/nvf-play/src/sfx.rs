@@ -145,7 +145,8 @@ pub struct PlaySound {
 
 /// Play a SOUN once as [`PlaySound`] does, its loudness times `gain` (1 = as the record
 /// has it): the shot sounds under the player's Weapon Volume Scaling tweak
-/// [design: docs/design/tweaks.md].
+/// [design: docs/design/tweaks.md], and a sound of the staged place heard through an open
+/// seamless doorway at its share (`crate::seamless::hearing`, #5771).
 #[derive(Message, Clone, Copy, Debug)]
 pub struct ScaledSound {
     pub sound: FormId,
@@ -166,10 +167,13 @@ pub struct KeyedSound {
 /// sound keys, a load door it passes, an effect hitting it): by the record's distances
 /// whatever its flags, so a 2D one is not heard from anywhere ([`no_radii`]) [design, #3444:
 /// the generic chair's clip keys a 2D SOUN, so every actor rising near or far would be heard].
+/// Its loudness times `gain`: 1, or the share of an open seamless doorway an actor beyond it
+/// is heard through (`crate::seamless::hearing`, #5771).
 #[derive(Message, Clone, Copy, Debug)]
 pub struct ActorSound {
     pub sound: FormId,
     pub at: [f32; 3],
+    pub gain: f32,
 }
 
 /// Start (`on`) or stop a SOUN that goes round until it is stopped, at the listener.
@@ -1083,8 +1087,9 @@ enum Wanted {
     Scaled(Option<[f32; 3]>, f32),
     /// [`KeyedSound`]: once, at a place, logged.
     Keyed([f32; 3]),
-    /// [`ActorSound`]: once, at a place, by the record's distances.
-    Actor([f32; 3]),
+    /// [`ActorSound`]: once, at a place, by the record's distances, its loudness times the
+    /// gain.
+    Actor([f32; 3], f32),
     /// A sound a script played: its id (for [`ScriptSounds::heard`]), its place, and
     /// whether it goes round until StopSound (the Loop flag).
     Script { id: u32, at: Option<[f32; 3]>, looping: bool },
@@ -1113,7 +1118,7 @@ pub const MAX_ONE_SHOT_WAIT: Duration = Duration::from_millis(150);
 
 /// Whether a request is a one-shot that [`MAX_ONE_SHOT_WAIT`] holds to.
 fn wait_limited(wanted: Wanted) -> bool {
-    matches!(wanted, Wanted::Once(_) | Wanted::Scaled(..) | Wanted::Keyed(_) | Wanted::Actor(_))
+    matches!(wanted, Wanted::Once(_) | Wanted::Scaled(..) | Wanted::Keyed(_) | Wanted::Actor(..))
 }
 
 /// Log a [`KeyedSound`] dropped because its file or its voice slot came too late.
@@ -1638,7 +1643,7 @@ fn begin(out: &mut Out, sfx: &mut Sfx, heard: &mut Vec<(u32, Option<f32>)>, r: &
             fade_in(out, sfx, wanted, begun);
             begun
         }
-        Wanted::Script { looping: false, .. } | Wanted::Once(_) | Wanted::Scaled(..) | Wanted::Keyed(_) | Wanted::Actor(_) => {
+        Wanted::Script { looping: false, .. } | Wanted::Once(_) | Wanted::Scaled(..) | Wanted::Keyed(_) | Wanted::Actor(..) => {
             let (seconds, begun) = one_shot_ready(out, sfx, r, handle, sound, wanted, asked, asked_frame, None);
             one_shot_decided(out, sfx, heard, sound, wanted, seconds, begun);
             begun
@@ -1850,7 +1855,7 @@ fn play(
         request(&mut out, sfx, vfs, &mut ss.heard, r.sound, Wanted::Keyed(r.at));
     }
     for r in actors.read() {
-        request(&mut out, sfx, vfs, &mut ss.heard, r.sound, Wanted::Actor(r.at));
+        request(&mut out, sfx, vfs, &mut ss.heard, r.sound, Wanted::Actor(r.at, r.gain.max(0.0)));
     }
     for (id, sound, at) in std::mem::take(&mut ss.plays) {
         if stopped_before(&stops, sound, id) {
@@ -2021,11 +2026,11 @@ pub(crate) enum OneShotNow {
 }
 
 /// Play a SOUN once now for the player, at a place (panned for them) or at the listener,
-/// if its file is ready; nothing is queued (see [`OneShotNow`]). `pick`: the file an
-/// earlier try picked and found still being read, played this time instead of a new
-/// random pick of a folder (so that decode is not wasted); set when this try finds its
-/// file being read, emptied otherwise.
-pub(crate) fn one_shot_heard(out: &mut Out, sfx: &mut Sfx, vfs: &Arc<fnv_vfs::Vfs>, sound: FormId, at: Option<[f32; 3]>, pick: &mut Option<String>) -> OneShotNow {
+/// its loudness times `gain` (1: as the record has it), if its file is ready; nothing is
+/// queued (see [`OneShotNow`]). `pick`: the file an earlier try picked and found still being
+/// read, played this time instead of a new random pick of a folder (so that decode is not
+/// wasted); set when this try finds its file being read, emptied otherwise.
+pub(crate) fn one_shot_heard(out: &mut Out, sfx: &mut Sfx, vfs: &Arc<fnv_vfs::Vfs>, sound: FormId, at: Option<[f32; 3]>, gain: f32, pick: &mut Option<String>) -> OneShotNow {
     if folder_unlisted(sfx, sound) {
         return OneShotNow::Waiting;
     }
@@ -2048,7 +2053,8 @@ pub(crate) fn one_shot_heard(out: &mut Out, sfx: &mut Sfx, vfs: &Arc<fnv_vfs::Vf
         FileNow::Ready(h) => {
             sfx.waits.file_ready(0);
             let frame = sfx.frame;
-            let (seconds, begun) = one_shot_ready(out, sfx, &r, h, sound, Wanted::Once(at), Instant::now(), frame, None);
+            let wanted = if gain == 1.0 { Wanted::Once(at) } else { Wanted::Scaled(at, gain.max(0.0)) };
+            let (seconds, begun) = one_shot_ready(out, sfx, &r, h, sound, wanted, Instant::now(), frame, None);
             sfx.waits.decided_unless_waiting(0, begun);
             OneShotNow::Played(seconds)
         }
@@ -2181,9 +2187,12 @@ fn one_shot_ready(out: &mut Out, sfx: &mut Sfx, r: &Resolved, handle: Handle<Pcm
     let slot = kept.map(|k| k.0);
     let (at, scale) = match wanted {
         Wanted::Once(at) | Wanted::Script { at, .. } => (at, 1.0),
-        // The player's Weapon Volume tweak's shots (`ScaledSound`).
+        // The player's Weapon Volume tweak's shots, and sounds heard through an open seamless
+        // doorway (`ScaledSound`).
         Wanted::Scaled(at, gain) => (at, gain),
-        Wanted::Keyed(at) | Wanted::Actor(at) => (Some(at), 1.0),
+        Wanted::Keyed(at) => (Some(at), 1.0),
+        // Another actor's, heard through an open seamless doorway at its share (#5771).
+        Wanted::Actor(at, gain) => (Some(at), gain),
         Wanted::Loop => (None, 1.0),
     };
     let (s, name, path) = (&r.s, &r.name, &r.path);
@@ -2191,7 +2200,7 @@ fn one_shot_ready(out: &mut Out, sfx: &mut Sfx, r: &Resolved, handle: Handle<Pcm
     let placed = at.zip(out.player).map(|(at, p)| SoundAt::new(at, Some(p), out.second));
     let distance = at.zip(eye).map(|(at, e)| ((at[0] - e[0]).powi(2) + (at[1] - e[1]).powi(2) + (at[2] - e[2]).powi(2)).sqrt());
     // Another actor's sound goes by its distances also when it is 2D ([`ActorSound`]).
-    let at_distance = |d: f32| if matches!(wanted, Wanted::Actor(_)) { distance_gain(s, d) } else { placed_gain(s, d) };
+    let at_distance = |d: f32| if matches!(wanted, Wanted::Actor(..)) { distance_gain(s, d) } else { placed_gain(s, d) };
     // As loud as the nearer listener hears it ([`heard_by`]; the sound cover keeps the player's own distance),
     // but at full gain where the sound is 2D at its own place.
     let own_place = sfx.placed_2d.contains(&sound);
@@ -2740,7 +2749,7 @@ mod tests {
         };
         let actor = |sound: FormId, at: [f32; 3]| {
             decided(&move |w: &mut World| {
-                w.write_message(ActorSound { sound, at });
+                w.write_message(ActorSound { sound, at, gain: 1.0 });
             })
         };
         assert_eq!(actor(CHAIR, far), (0, None), "an actor far away");
@@ -3744,7 +3753,7 @@ mod tests {
                 .run_system_once(|mut commands: Commands, mut sfx: ResMut<Sfx>, mut assets: ResMut<Assets<PcmSound>>, data: Res<nvf_assets::GameData>, settings: Res<SfxSettings>| {
                     collect_files(&mut sfx, &mut assets);
                     let mut out = Out { commands: &mut commands, assets: &mut assets, settings: &settings, player: None, second: None };
-                    one_shot_heard(&mut out, &mut sfx, &data.vfs, BEEP, None, &mut None)
+                    one_shot_heard(&mut out, &mut sfx, &data.vfs, BEEP, None, 1.0, &mut None)
                 })
                 .unwrap()
         };
@@ -3775,7 +3784,7 @@ mod tests {
                 collect_files(&mut sfx, &mut assets);
                 let mut out = Out { commands: &mut commands, assets: &mut assets, settings: &settings, player: None, second: None };
                 let mut pick = given.clone();
-                (one_shot_heard(&mut out, &mut sfx, &data.vfs, takes, None, &mut pick), pick)
+                (one_shot_heard(&mut out, &mut sfx, &data.vfs, takes, None, 1.0, &mut pick), pick)
             });
             let (now, after) = now.unwrap();
             if now != OneShotNow::Waiting {

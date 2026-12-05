@@ -309,6 +309,9 @@ struct HudTiles<'w> {
     bars: Option<Res<'w, crate::hud::HudView>>,
     compass: Option<Res<'w, crate::compass::CompassView>>,
     glance: Option<Res<'w, crate::pipboy::glance::Glance>>,
+    /// The staged place heard through an open seamless door: its speakers' subtitles
+    /// (`crate::seamless::hearing`, #5771).
+    hearing: crate::seamless::hearing::Hearing<'w>,
 }
 
 impl HudTiles<'_> {
@@ -369,7 +372,7 @@ impl HudTiles<'_> {
             messages: notices && self.corner.as_ref().is_some_and(|c| c.showing().is_some()),
             subtitles: {
                 let _span = info_span!("tiles::write::subtitles").entered();
-                !creating && self.hud.as_ref().is_some_and(|h| crate::script_hud::hud_subtitles_shown(h, game, &self.sim, self.player.as_deref()))
+                !creating && self.hud.as_ref().is_some_and(|h| crate::script_hud::hud_subtitles_shown(h, game, &self.sim, self.player.as_deref(), self.hearing.through().as_ref()))
             },
             info,
             location: notices && location,
@@ -437,7 +440,7 @@ impl HudTiles<'_> {
             })
         });
         let subtitles = match &self.hud {
-            Some(h) if shown.subtitles => crate::script_hud::hud_subtitle_texts(h, game, &self.sim, self.player.as_deref()),
+            Some(h) if shown.subtitles => crate::script_hud::hud_subtitle_texts(h, game, &self.sim, self.player.as_deref(), self.hearing.through().as_ref()),
             _ => Vec::new(),
         };
         notices::Notices { message, quest, subtitles }
