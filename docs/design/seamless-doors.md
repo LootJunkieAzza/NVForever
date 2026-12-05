@@ -419,8 +419,22 @@ physics keep each cell's own coordinates; only drawing is placed. [design, #5771
    shadow is the current place's sun's, none for a staged fragment. A fragment of the staged
    place takes none of the current place's own effects: physical lighting's environment map
    (it takes its own place's flat ambient instead), the RTGI volume, the sun-visibility maps
-   (cloud and terrain shadows). Exposure, eye adaptation and grading are the view's.
-   [design, #5771]
+   (cloud and terrain shadows). The image-space grade is each place's own
+   (`place_grade.rs`): a pass after the blur grades each pixel by the mask's rule on the
+   surface the depth prepass holds there, the room seen through the doorway in the room's
+   grade and the rest in the grade of the place the eye is in; the view-wide parts (eye
+   adaptation's Target LUM and speed, the light glow) go over from one place's to the other's
+   by the eye's distance to the doorway's plane. Over a staged interior, the light the
+   transparent shapes add over the doorway (a lamp's light beam in front of the door, glows,
+   smoke) takes the grade of the place the eye is in and only the room's surfaces the room's:
+   a pass right after the transparent pass keeps the share of each pixel's light they added
+   over the opaque frame, copied just before the transparent pass (`place_grade_share.wesl`).
+   Until 2026-12-05 the Prospector's porch lamp beam lay over the open doorway at night in the
+   room's orange grade, an orange-brown haze over the room (owner's screenshot); the same beam
+   over the shut door takes the porch's grade. The room's own transparent shapes seen through
+   the doorway take the eye's place's grade too, and over a staged exterior the split is not
+   made (its terrain's texture layers and the sky's clouds and stars are drawn in the
+   transparent pass). [design, #5771]
 6. **Background and sky.** A staged interior's void (the doorway pixels its meshes leave
    empty) shows its fog colour, as its own view would clear to it: `place_backdrop.rs`'s
    backdrop, a quad under the main camera drawn at the far end (no prepass, no shadows, never

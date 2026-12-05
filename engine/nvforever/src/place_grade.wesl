@@ -4,9 +4,11 @@
 // holds there: through the doorway, the other place's (X's), else that of the place the eye is
 // in (E's). A pixel with no surface (the sky, the staged interior's backdrop) belongs to the
 // place its ray reaches through or past the opening. Under multisampling, an edge pixel mixes
-// both grades by its samples. The grade is imagespace.wesl's; the pixels come out marked as the
-// Pip-Boy's screen is (its SCREEN_MARK), so the grade pass after this one lays only the screen's
-// effects over them, and the Pip-Boy's own screen keeps out of both.
+// both grades by its samples. Over a staged interior seen through the doorway, the light the
+// transparent shapes added (place_grade_share.wesl: a lamp's light beam in front of the door)
+// takes E's grade and only the room's surfaces X's. The grade is imagespace.wesl's; the pixels
+// come out marked as the Pip-Boy's screen is (its SCREEN_MARK), so the grade pass after this
+// one lays only the screen's effects over them, and the Pip-Boy's own screen keeps out of both.
 
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 
@@ -27,6 +29,8 @@ struct PlaceGrade {
     e_tint: vec4<f32>,
     x_grade: vec4<f32>,
     x_tint: vec4<f32>,
+    // x 1 while the transparent shapes' light over the doorway is graded apart (`share`).
+    apart: vec4<f32>,
 }
 
 @group(0) @binding(0) var screen: texture_2d<f32>;
@@ -34,6 +38,12 @@ struct PlaceGrade {
 @group(0) @binding(2) var<uniform> place: PlaceGrade;
 @if(MULTISAMPLED) @group(0) @binding(3) var depth: texture_depth_multisampled_2d;
 @if(!MULTISAMPLED) @group(0) @binding(3) var depth: texture_depth_2d;
+// The share of each pixel's light the transparent shapes added (place_grade_share.wesl), per
+// channel, at the main pass's resolution (an upscaler's render size: read by the picture's
+// coordinates, stretched as the upscaler stretched the picture); Bevy's black stand-in while
+// nothing is graded apart. The depth here is the display's: an upscaler expands its render-size
+// depth before this pass (upscaler/prep.rs `expand_depth`).
+@group(0) @binding(4) var share: texture_2d<f32>;
 
 // imagespace.wesl's mark of the Pip-Boy's screen, and the luminance weights of its grade.
 const SCREEN_MARK: f32 = 0.25;
@@ -94,14 +104,26 @@ fn through_share(uv: vec2<f32>) -> f32 {
     return count / f32(samples);
 }
 
-// imagespace.wesl's grade on display values: saturation, tint, brightness, contrast.
-fn graded(c: vec3<f32>, grade: vec4<f32>, tint: vec4<f32>) -> vec3<f32> {
+// imagespace.wesl's grade on display values: saturation, tint, brightness, contrast, unclamped.
+fn graded_raw(c: vec3<f32>, grade: vec4<f32>, tint: vec4<f32>) -> vec3<f32> {
     let lum = dot(c, LUMA);
     var o = mix(vec3<f32>(lum), c, grade.x);
     o = mix(o, lum * tint.rgb, tint.a);
     o = o * grade.w;
-    o = mix(vec3<f32>(grade.z), o, grade.y);
-    return clamp(o, vec3<f32>(0.0), vec3<f32>(1.0));
+    return mix(vec3<f32>(grade.z), o, grade.y);
+}
+
+fn graded(c: vec3<f32>, grade: vec4<f32>, tint: vec4<f32>) -> vec3<f32> {
+    return clamp(graded_raw(c, grade, tint), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+// What the grade makes of light `d` added to a display value: its part that scales, without the
+// contrast's turning point (the grade of c + d is the grade of c plus this, before the clamp).
+fn graded_addition(d: vec3<f32>, grade: vec4<f32>, tint: vec4<f32>) -> vec3<f32> {
+    let lum = dot(d, LUMA);
+    var o = mix(vec3<f32>(lum), d, grade.x);
+    o = mix(o, lum * tint.rgb, tint.a);
+    return o * (grade.w * grade.y);
 }
 
 // The same on the light above 1 of an HDR output (imagespace.wesl's `excess`): no contrast.
@@ -120,9 +142,18 @@ fn place_grade(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         return src;
     }
     let k = through_share(in.uv);
-    let c = to_srgb(clamp(src.rgb, vec3<f32>(0.0), vec3<f32>(1.0)));
+    let lin = clamp(src.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    let c = to_srgb(lin);
+    // Through the doorway: the room's surfaces (the light less what the transparent shapes
+    // added) graded as X, the added light as E.
+    var added = vec3<f32>(0.0);
+    if place.apart.x > 0.5 && k > 0.0 {
+        added = textureSampleLevel(share, screen_sampler, in.uv, 0.0).rgb;
+    }
+    let o = to_srgb(lin * (vec3<f32>(1.0) - added));
+    let x_shown = clamp(graded_raw(o, place.x_grade, place.x_tint) + graded_addition(c - o, place.e_grade, place.e_tint), vec3<f32>(0.0), vec3<f32>(1.0));
     let excess = max(src.rgb - vec3<f32>(1.0), vec3<f32>(0.0));
-    let shown = mix(graded(c, place.e_grade, place.e_tint), graded(c, place.x_grade, place.x_tint), k);
+    let shown = mix(graded(c, place.e_grade, place.e_tint), x_shown, k);
     let above = mix(graded_excess(excess, place.e_grade, place.e_tint), graded_excess(excess, place.x_grade, place.x_tint), k);
     return vec4<f32>(to_linear(shown) + above, SCREEN_MARK);
 }

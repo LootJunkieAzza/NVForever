@@ -16,6 +16,24 @@
 //!   adaptation off): seen from the porch the room took the street's grade, 8-15 % brighter
 //!   and redder by day and about half as bright and blue at night, and switched to its own at
 //!   the crossing; its light itself was the same from both sides.
+//! - **Light in front of the doorway.** Over a staged interior seen through the doorway, the
+//!   light the transparent shapes added (light beams, glows, smoke, particles: the transparent
+//!   pass over the opaque frame, which [`place_grade_behind_pass`] copies before it) takes the
+//!   grade of the place the eye is in, and only the room's surfaces the room's: a pass right
+//!   after the transparent pass, at the main pass's resolution ([`place_grade_share_pass`],
+//!   place_grade_share.wesl), keeps the share of each pixel's light they added, and the grade
+//!   pass grades the pixel less that share as the room and the light it adds as E (its CPU
+//!   twin: `apart_shown` in the tests). Before this (owner's screenshot,
+//!   2026-12-05) the Prospector's porch lamp beam (`FXLightBeamBrtW02`, 0x0016B5EB, 150 units in
+//!   front of the door) lay over the open doorway at night in the room's orange grade, an
+//!   orange-brown haze over the room (the doorway (133, 107, 73) in the owner's frame, b/r 0.55,
+//!   where the same beam over the shut door takes the porch's grey); graded as the porch it is
+//!   (100, 87, 79), b/r 0.79, the wall's hue, with TAA and under FSR alike [observed, NVForever
+//!   frames before and after, 2026-12-05]. The room's own
+//!   transparent shapes seen through the doorway take E's grade too (each pixel holds one sum
+//!   of them), and over a staged exterior the split is not made: its terrain's texture layers
+//!   and the sky's clouds and stars are drawn in the transparent pass (fsr.rs
+//!   `reference_sky_and_terrain_layers`) and are the exterior's own surfaces [design, #5771].
 //! - **The view-wide parts** (eye adaptation's Target LUM and speed, the light glow's strength
 //!   and bright pass: one value for the whole picture) go over from one place's to the other's
 //!   by the eye's signed distance to the doorway's plane ([`staged_share`]): [`PlaceBlend`],
@@ -33,6 +51,11 @@
 //! (`gpu time: placed view grade ... ms`).
 
 use super::{grade_params, GradeParams, ImageSpaceGrade, LensGrade, ScreenModifiers};
+use bevy::camera::MainPassResolutionOverride;
+use bevy::core_pipeline::core_3d::main_transparent_pass_3d;
+use bevy::pbr::{end_deferred_resolve, main_transmissive_pass_3d};
+use bevy::render::texture::{CachedTexture, FallbackImageZero, TextureCache};
+use bevy::render::view::{ViewUniform, ViewUniformOffset, ViewUniforms};
 use crate::fly::FlyCam;
 use crate::places::{pair_openness, MaskPhase, Opening, PlacedView};
 use crate::sky::{SkyState, StagedCellLighting};
@@ -48,9 +71,9 @@ use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_component::{ComponentUniforms, DynamicUniformIndex, ExtractComponent, ExtractComponentPlugin, UniformComponentPlugin};
 use bevy::render::render_resource::binding_types::{sampler, texture_2d, texture_depth_2d, texture_depth_2d_multisampled, uniform_buffer};
 use bevy::render::render_resource::{
-    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, CachedRenderPipelineId, ColorTargetState, ColorWrites, FragmentState, Operations,
-    PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages,
-    ShaderType, TextureFormat, TextureSampleType,
+    AddressMode, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, CachedRenderPipelineId, ColorTargetState, ColorWrites, Extent3d, FilterMode, FragmentState,
+    Operations, Origin3d, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor, Sampler, SamplerBindingType,
+    SamplerDescriptor, ShaderStages, ShaderType, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType, TextureUsages,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
 use bevy::render::view::{ExtractedView, NvfPlaceMask, ViewTarget};
@@ -128,6 +151,9 @@ pub struct PlaceGrade {
     pub e_tint: Vec4,
     pub x_grade: Vec4,
     pub x_tint: Vec4,
+    /// x 1 while the light the transparent shapes add over the doorway is graded as E's (X a
+    /// staged interior, module notes): the share pass runs and the grade pass reads its share.
+    pub apart: Vec4,
 }
 
 /// The staged interior's image space, read once per staging: a cell's image space is bound at
@@ -210,6 +236,8 @@ pub(crate) fn place_looks(
         // The grade pass's own grade is that of the place the eye is in.
         (grade.saturation, grade.contrast, grade.contrast_avg_lum, grade.brightness, grade.tint) = (e.grade.x, e.grade.y, e.grade.z, e.grade.w, e.tint);
         let shown = rows[3].z > 1.5 && e != x;
+        // X an interior: its pixels hold no surfaces of its own drawn in the transparent pass.
+        let x_interior = if e_staged { view.current_interior } else { view.staged_interior };
         let value = PlaceGrade {
             rows,
             world_from_clip: at.to_matrix() * camera.clip_from_view().inverse(),
@@ -218,6 +246,7 @@ pub(crate) fn place_looks(
             e_tint: e.tint,
             x_grade: x.grade,
             x_tint: x.tint,
+            apart: Vec4::new(if x_interior { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0),
         };
         match place_grade {
             Some(mut p) => *p = value,
@@ -229,7 +258,8 @@ pub(crate) fn place_looks(
             told.0 = shown;
             if shown {
                 let line = |p: &GradeParams| format!("saturation {:.2} contrast {:.2} brightness {:.2} tint x{:.2}", p.grade.x, p.grade.y, p.grade.w, p.tint.w);
-                info!("seamless: placed view grades each place with its own image space through door 0x{:08X}: here {}, beyond {}", place.link.door, line(&here), line(&beyond));
+                let apart = if x_interior { "; the light shapes over the doorway graded as here" } else { "" };
+                info!("seamless: placed view grades each place with its own image space through door 0x{:08X}: here {}, beyond {}{apart}", place.link.door, line(&here), line(&beyond));
             } else {
                 info!("seamless: placed view grade off");
             }
@@ -249,31 +279,60 @@ fn log_gpu_time(store: Res<DiagnosticsStore>, time: Res<Time<Real>>, grades: Que
     info!("gpu time: placed view grade {ms:.3} ms");
 }
 
-/// The pass's layouts (single-sampled and multisampled depth), sampler and pipelines.
+/// The passes' layouts (the grade's with single-sampled and multisampled depth, the share's),
+/// sampler and pipelines.
 #[derive(Resource)]
 pub(crate) struct PlaceGradePipelines {
     layouts: [BindGroupLayoutDescriptor; 2],
+    share_layout: BindGroupLayoutDescriptor,
     sampler: Sampler,
     base: RenderPipelineDescriptor,
+    share_base: RenderPipelineDescriptor,
     /// By the picture's format and whether the depth is multisampled.
     ids: HashMap<(TextureFormat, bool), CachedRenderPipelineId>,
+    share_id: Option<CachedRenderPipelineId>,
 }
 
-/// A view's pipeline, whether its depth is multisampled, and the format it was built for.
+/// The share of each pixel's light the transparent shapes added (place_grade_share.wesl).
+const SHARE_FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
+
+/// A view's pipeline, whether its depth is multisampled, and the format it was built for; while
+/// the light over the doorway is graded apart and the doorway shows, the share's parts.
 #[derive(Component)]
 pub(crate) struct PlaceGradeView {
     pipeline: CachedRenderPipelineId,
     multi: bool,
     format: TextureFormat,
+    share: Option<Share>,
+}
+
+/// The share pass's pipeline; the opaque frame (`behind`, laid out as the main texture, whose
+/// samples may be resolved into it); the share (at the main pass's resolution); the main pass's
+/// rectangle of the main texture.
+struct Share {
+    pipeline: CachedRenderPipelineId,
+    behind: CachedTexture,
+    texture: CachedTexture,
+    region: UVec4,
+}
+
+impl PlaceGradeView {
+    /// The share's parts when its passes draw this frame (its pipeline made). The copy, the
+    /// share and the grade pass ask the same.
+    fn share_drawn<'a>(&'a self, cache: &'a PipelineCache) -> Option<(&'a RenderPipeline, &'a Share)> {
+        let share = self.share.as_ref()?;
+        Some((cache.get_render_pipeline(share.pipeline)?, share))
+    }
 }
 
 fn init_pipelines(mut commands: Commands, device: Res<RenderDevice>, assets: Res<AssetServer>, fullscreen: Res<FullscreenShader>) {
-    // place_grade.wesl's bindings 0-3, in order: picture, sampler, uniform, depth.
+    // place_grade.wesl's bindings 0-4, in order: picture, sampler, uniform, depth, share.
     let layout = |multi: bool| {
         let depth = if multi { texture_depth_2d_multisampled() } else { texture_depth_2d() };
+        let picture = texture_2d(TextureSampleType::Float { filterable: true });
         BindGroupLayoutDescriptor::new(
             "place_grade_layout",
-            &BindGroupLayoutEntries::sequential(ShaderStages::FRAGMENT, (texture_2d(TextureSampleType::Float { filterable: true }), sampler(SamplerBindingType::Filtering), uniform_buffer::<PlaceGrade>(true), depth)),
+            &BindGroupLayoutEntries::sequential(ShaderStages::FRAGMENT, (picture, sampler(SamplerBindingType::Filtering), uniform_buffer::<PlaceGrade>(true), depth, picture)),
         )
     };
     let layouts = [layout(false), layout(true)];
@@ -284,11 +343,41 @@ fn init_pipelines(mut commands: Commands, device: Res<RenderDevice>, assets: Res
         fragment: Some(FragmentState { shader: assets.load("embedded://nvforever/place_grade.wesl"), entry_point: Some("place_grade".into()), ..default() }),
         ..default()
     };
-    commands.insert_resource(PlaceGradePipelines { layouts, sampler: device.create_sampler(&SamplerDescriptor::default()), base, ids: HashMap::default() });
+    // place_grade_share.wesl's: the picture, the opaque frame, the view.
+    let read = texture_2d(TextureSampleType::Float { filterable: false });
+    let share_layout = BindGroupLayoutDescriptor::new("place_grade_share_layout", &BindGroupLayoutEntries::sequential(ShaderStages::FRAGMENT, (read, read, uniform_buffer::<ViewUniform>(true))));
+    let share_base = RenderPipelineDescriptor {
+        label: Some("place_grade_share_pipeline".into()),
+        layout: vec![share_layout.clone()],
+        vertex: fullscreen.to_vertex_state(),
+        fragment: Some(FragmentState {
+            shader: assets.load("embedded://nvforever/place_grade_share.wesl"),
+            entry_point: Some("added_share".into()),
+            targets: vec![Some(ColorTargetState { format: SHARE_FORMAT, blend: None, write_mask: ColorWrites::ALL })],
+            ..default()
+        }),
+        ..default()
+    };
+    // Linear: the share is read at the output's resolution, which an upscaler makes larger.
+    let sampler = device.create_sampler(&SamplerDescriptor {
+        mag_filter: FilterMode::Linear,
+        min_filter: FilterMode::Linear,
+        address_mode_u: AddressMode::ClampToEdge,
+        address_mode_v: AddressMode::ClampToEdge,
+        ..default()
+    });
+    commands.insert_resource(PlaceGradePipelines { layouts, share_layout, sampler, base, share_base, ids: HashMap::default(), share_id: None });
 }
 
-fn prepare(mut commands: Commands, cache: Res<PipelineCache>, mut pipelines: ResMut<PlaceGradePipelines>, views: Query<(Entity, &ExtractedView, &Msaa), With<PlaceGrade>>) {
-    for (entity, view, msaa) in &views {
+#[allow(clippy::type_complexity)]
+fn prepare(
+    mut commands: Commands,
+    (cache, device): (Res<PipelineCache>, Res<RenderDevice>),
+    mut pipelines: ResMut<PlaceGradePipelines>,
+    mut textures: ResMut<TextureCache>,
+    views: Query<(Entity, &ExtractedView, &ViewTarget, &Msaa, &PlaceGrade, Option<&MainPassResolutionOverride>)>,
+) {
+    for (entity, view, target, msaa, grade, resolution) in &views {
         let multi = msaa.samples() > 1;
         let format = view.target_format;
         let pipeline = match pipelines.ids.get(&(format, multi)) {
@@ -307,18 +396,87 @@ fn prepare(mut commands: Commands, cache: Res<PipelineCache>, mut pipelines: Res
                 id
             }
         };
-        commands.entity(entity).insert(PlaceGradeView { pipeline, multi, format });
+        // The share's pipeline while the view warms too, its textures only while the pass grades.
+        let p = &mut *pipelines;
+        let share = (grade.apart.x > 0.5).then(|| *p.share_id.get_or_insert_with(|| cache.queue_render_pipeline(p.share_base.clone()))).filter(|_| grade.eye.w > 0.5).map(|pipeline| {
+            let region = view.main_pass_viewport(resolution);
+            let mut cached = |label: &'static str, size: Extent3d, format: TextureFormat, usage: TextureUsages| {
+                textures.get(&device, TextureDescriptor { label: Some(label), size, mip_level_count: 1, sample_count: 1, dimension: TextureDimension::D2, format, usage, view_formats: &[] })
+            };
+            let usage = TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING;
+            let behind = cached("place_grade_behind", target.main_texture().size(), target.main_texture_format(), usage | TextureUsages::COPY_DST);
+            let size = Extent3d { width: region.z.max(1), height: region.w.max(1), depth_or_array_layers: 1 };
+            Share { pipeline, behind, texture: cached("place_grade_share", size, SHARE_FORMAT, usage), region }
+        });
+        commands.entity(entity).insert(PlaceGradeView { pipeline, multi, format, share });
     }
 }
 
+/// Between the transmissive and the transparent pass, while the light over the doorway is
+/// graded apart: the opaque frame into the share's `behind`, the main pass's rectangle copied,
+/// or, while the view's samples wait to be resolved (bevy_pbr's one resolve, until
+/// `end_deferred_resolve`), resolved into it by a pass that draws nothing.
+pub(crate) fn place_grade_behind_pass(view: ViewQuery<(&ViewTarget, &PlaceGradeView)>, cache: Res<PipelineCache>, mut ctx: RenderContext) {
+    let (target, pv) = view.into_inner();
+    let Some((_, share)) = pv.share_drawn(&cache) else { return };
+    if target.resolve_deferred() {
+        let mut attachment = target.get_color_attachment();
+        attachment.resolve_target = Some(&share.behind.default_view);
+        drop(ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
+            label: Some("place_grade_behind_resolve"),
+            color_attachments: &[Some(attachment)],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        }));
+    } else {
+        let corner = Origin3d { x: share.region.x, y: share.region.y, z: 0 };
+        let (mut from, mut to) = (target.main_texture().as_image_copy(), share.behind.texture.as_image_copy());
+        (from.origin, to.origin) = (corner, corner);
+        ctx.command_encoder().copy_texture_to_texture(from, to, Extent3d { width: share.region.z, height: share.region.w, depth_or_array_layers: 1 });
+    }
+}
+
+/// Right after the transparent pass, while the light over the doorway is graded apart: the
+/// share of each pixel's light the transparent shapes added over the opaque frame
+/// ([`place_grade_behind_pass`], place_grade_share.wesl), at the main pass's resolution, before
+/// the light glow, an upscaler or the temporal anti-aliasing change the picture.
+pub(crate) fn place_grade_share_pass(
+    view: ViewQuery<(&ViewTarget, &PlaceGradeView, &ViewUniformOffset)>,
+    pipelines: Res<PlaceGradePipelines>,
+    cache: Res<PipelineCache>,
+    view_uniforms: Res<ViewUniforms>,
+    device: Res<RenderDevice>,
+    mut ctx: RenderContext,
+) {
+    let (target, pv, offset) = view.into_inner();
+    let Some((pipeline, share)) = pv.share_drawn(&cache) else { return };
+    let Some(binding) = view_uniforms.uniforms.binding() else { return };
+    let layout = cache.get_bind_group_layout(&pipelines.share_layout);
+    let bind_group = device.create_bind_group("place_grade_share_bind_group", &layout, &BindGroupEntries::sequential((target.main_texture_view(), &share.behind.default_view, binding)));
+    let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
+        label: Some("place_grade_share_pass"),
+        color_attachments: &[Some(RenderPassColorAttachment { view: &share.texture.default_view, depth_slice: None, resolve_target: None, ops: Operations::default() })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    pass.set_pipeline(pipeline);
+    pass.set_bind_group(0, &bind_group, &[offset.offset]);
+    pass.draw(0..3, 0..1);
+}
+
 /// Grade each pixel with its place's grade while the doorway shows the staged place.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(crate) fn place_grade_pass(
     view: ViewQuery<(&ViewTarget, &DynamicUniformIndex<PlaceGrade>, &PlaceGrade, &PlaceGradeView, &ViewPrepassTextures)>,
     pipelines: Res<PlaceGradePipelines>,
     cache: Res<PipelineCache>,
     uniforms: Res<ComponentUniforms<PlaceGrade>>,
     device: Res<RenderDevice>,
+    zero: Res<FallbackImageZero>,
     mut ctx: RenderContext,
 ) {
     let (target, index, grade, pv, prepass) = view.into_inner();
@@ -328,12 +486,14 @@ pub(crate) fn place_grade_pass(
     let Some(depth) = prepass.depth_only_view() else { return };
     let Some(pipeline) = cache.get_render_pipeline(pv.pipeline) else { return };
     let Some(binding) = uniforms.uniforms().binding() else { return };
+    // The share the share pass drew this frame; else black: nothing added, graded as before.
+    let share = pv.share_drawn(&cache).map_or(&zero.texture_view, |(_, s)| &s.texture.default_view);
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let span = diagnostics.time_span(ctx.command_encoder(), SPAN);
     let post = target.post_process_write();
     let layout = cache.get_bind_group_layout(&pipelines.layouts[pv.multi as usize]);
-    let bind_group = device.create_bind_group("place_grade_bind_group", &layout, &BindGroupEntries::sequential((post.source, &pipelines.sampler, binding, depth)));
+    let bind_group = device.create_bind_group("place_grade_bind_group", &layout, &BindGroupEntries::sequential((post.source, &pipelines.sampler, binding, depth, share)));
     let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
         label: Some("place_grade_pass"),
         color_attachments: &[Some(RenderPassColorAttachment { view: post.destination, depth_slice: None, resolve_target: None, ops: Operations::default() })],
@@ -353,6 +513,7 @@ pub(crate) fn place_grade_pass(
 /// before the grade.
 pub(super) fn build(app: &mut App) {
     bevy::asset::embedded_asset!(app, "place_grade.wesl");
+    bevy::asset::embedded_asset!(app, "place_grade_share.wesl");
     app.init_resource::<PlaceBlend>()
         .add_plugins((ExtractComponentPlugin::<PlaceGrade>::default(), UniformComponentPlugin::<PlaceGrade>::default()))
         .add_systems(PostUpdate, place_looks.after(VisibilitySystems::CheckVisibility).after(bevy::camera::CameraUpdateSystems).after(bevy::transform::TransformSystems::Propagate))
@@ -361,6 +522,11 @@ pub(super) fn build(app: &mut App) {
     render_app
         .add_systems(RenderStartup, init_pipelines)
         .add_systems(Render, prepare.in_set(RenderSystems::PrepareResources))
+        .add_systems(
+            Core3d,
+            place_grade_behind_pass.in_set(Core3dSystems::MainPass).after(main_transmissive_pass_3d).before(end_deferred_resolve).before(main_transparent_pass_3d),
+        )
+        .add_systems(Core3d, place_grade_share_pass.in_set(Core3dSystems::MainPass).after(main_transparent_pass_3d))
         .add_systems(Core3d, place_grade_pass.in_set(Core3dSystems::PostProcess).after(super::blur_pass).before(fullscreen_material_system::<ImageSpaceGrade>));
 }
 
@@ -371,6 +537,45 @@ mod tests {
     use fnv_world::doorway::{DoorFrame, PairClass, PairTransform};
     use nvf_play::doors::DoorTiming;
     use nvf_play::seamless::{DoorLink, PairSwing, Phase, StagedPlace};
+
+    /// What the grade pass makes of a display colour `c` seen through the doorway
+    /// (place_grade.wesl `x_shown`, its CPU twin): `added` the share of its linear light the
+    /// transparent shapes added (per channel); the rest, the room's surfaces, graded as X (`x`),
+    /// the light added graded as E (`e`) without its contrast's turning point, held to 0..1.
+    /// With nothing added it is X's grade.
+    fn apart_shown(c: Vec3, added: Vec3, e: &GradeParams, x: &GradeParams) -> Vec3 {
+        let lin = Vec3::new(to_linear(c.x), to_linear(c.y), to_linear(c.z));
+        let o = lin * (Vec3::ONE - added);
+        let o = Vec3::new(to_srgb(o.x), to_srgb(o.y), to_srgb(o.z));
+        (graded_raw(o, x) + graded_addition(c - o, e)).clamp(Vec3::ZERO, Vec3::ONE)
+    }
+
+    /// imagespace.wesl's grade on display values, unclamped (place_grade.wesl `graded_raw`).
+    fn graded_raw(c: Vec3, p: &GradeParams) -> Vec3 {
+        let lum = c.dot(GRADE_LUMA);
+        let o = Vec3::splat(lum).lerp(c, p.grade.x);
+        let o = o.lerp(lum * p.tint.truncate(), p.tint.w) * p.grade.w;
+        Vec3::splat(p.grade.z).lerp(o, p.grade.y)
+    }
+
+    /// The part of the grade that scales light added to a display value (place_grade.wesl
+    /// `graded_addition`).
+    fn graded_addition(d: Vec3, p: &GradeParams) -> Vec3 {
+        let lum = d.dot(GRADE_LUMA);
+        let o = Vec3::splat(lum).lerp(d, p.grade.x);
+        o.lerp(lum * p.tint.truncate(), p.tint.w) * (p.grade.w * p.grade.y)
+    }
+
+    /// The grade's luminance weights (place_grade.wesl `LUMA`).
+    const GRADE_LUMA: Vec3 = Vec3::new(0.2125, 0.7154, 0.0721);
+
+    fn to_srgb(c: f32) -> f32 {
+        if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
+    }
+
+    fn to_linear(c: f32) -> f32 {
+        if c <= 0.040_45 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    }
 
     /// The street (slot A) and the room (slot B).
     const STREET: u32 = 1;
@@ -593,6 +798,7 @@ mod tests {
         let before = *app.world().get::<PlaceGrade>(cam).expect("the place-aware grade while the doorway shows the room");
         let blend_before = *app.world().resource::<PlaceBlend>();
         assert_eq!(before.eye.w, 1.0, "it draws");
+        assert_eq!(before.apart.x, 1.0, "the room beyond, an interior: the light shapes over the doorway graded apart");
         let street = grade_params(street_grade(), false, &crate::imagespace::GradeInputs::default());
         let neutral = grade_params(Cinematic::default(), true, &crate::imagespace::GradeInputs::default());
         assert_eq!((before.e_grade, before.e_tint, before.x_grade, before.x_tint), (street.grade, street.tint, neutral.grade, neutral.tint), "the street's grade here, the room's beyond");
@@ -614,11 +820,16 @@ mod tests {
         app.update();
         let after = *app.world().get::<PlaceGrade>(cam).unwrap();
         assert_eq!((after.e_grade, after.e_tint, after.x_grade, after.x_tint), (before.e_grade, before.e_tint, before.x_grade, before.x_tint), "each place keeps its grade");
+        assert_eq!(after.apart.x, 1.0, "the same pixels split alike across the crossing");
         assert_eq!(app.world().get::<ImageSpaceGrade>(cam).unwrap().brightness, street.grade.w, "the eye still in the street");
         let blend_after = *app.world().resource::<PlaceBlend>();
         assert!((blend_before.share + blend_after.share - 1.0).abs() < 1e-6, "{blend_before:?} then {blend_after:?}");
         let value = |b: &PlaceBlend, current: f32| b.mix(current, |c, _| c.brightness);
         assert!((value(&blend_before, street_grade().brightness) - value(&blend_after, 1.0)).abs() < 1e-6, "a view-wide value the same in both frames");
+        // The eye in the room looking out: the street beyond is no interior, nothing graded apart.
+        *app.world_mut().get_mut::<NvfPlaceMask>(cam).unwrap() = mask(Mask { opening: b, current: ROOM, staged: STREET, phase: MaskPhase::Shown, e_staged: false, gap: lit_gap(&b, Leaves::Hinged(1.0), 1.0), sun: STREET }.rows());
+        app.update();
+        assert_eq!(app.world().get::<PlaceGrade>(cam).map(|g| (g.eye.w, g.apart.x)), Some((1.0, 0.0)));
         // Warming: the pipelines' component, no drawing.
         app.insert_resource(PlacedView { phase: MaskPhase::Warming, ..turned });
         *app.world_mut().get_mut::<NvfPlaceMask>(cam).unwrap() = mask(Mask { opening: b, current: ROOM, staged: STREET, phase: MaskPhase::Warming, e_staged: false, gap: lit_gap(&b, Leaves::Hinged(1.0), 0.0), sun: STREET }.rows());
@@ -645,5 +856,53 @@ mod tests {
             assert_eq!(composed.contains("textureNumSamples"), multi);
             assert!(composed.contains("fn place_grade("));
         }
+    }
+
+    /// The porch at night (the log's `sky:` line at 23:00) and the Prospector Saloon's image
+    /// space (`ShackInteriorWaste01`, IMGS 0x00064ECE [observed: fnvtool esm decode]).
+    fn porch() -> GradeParams {
+        GradeParams { grade: Vec4::new(1.1, 1.1, 0.24, 1.0), tint: Vec4::new(0.48, 0.50, 0.61, 0.63) }
+    }
+
+    fn saloon() -> GradeParams {
+        GradeParams { grade: Vec4::new(0.82, 1.05, 0.07, 1.1), tint: Vec4::new(1.0, 0.71, 0.275, 0.4) }
+    }
+
+    /// #5771 (owner's screenshot, 2026-12-05: an orange-brown haze over the open saloon door at
+    /// night): a lamp's light beam in front of the doorway adds over the room, as graded, what it
+    /// adds over the porch's own wall, the porch's grade, where graded as the room it was far
+    /// redder; the room's surfaces keep the room's grade, and with nothing added a pixel takes
+    /// the room's grade as before.
+    #[test]
+    fn the_light_a_beam_adds_over_the_doorway_takes_the_grade_of_the_place_the_eye_is_in() {
+        let (e, x) = (porch(), saloon());
+        let lin = |c: Vec3| Vec3::new(to_linear(c.x), to_linear(c.y), to_linear(c.z));
+        // The beam adds display light (the game's sum, nvf_assets nif_material `add_display`).
+        let beam = Vec3::new(0.35, 0.29, 0.17);
+        let (room, wall) = (Vec3::new(0.14, 0.11, 0.11), Vec3::new(0.3, 0.26, 0.22));
+        let c = room + beam;
+        // The share pass's share of the linear light the beam added.
+        let added = Vec3::ONE - lin(room) / lin(c);
+        let over_doorway = apart_shown(c, added, &e, &x) - apart_shown(room, Vec3::ZERO, &e, &x);
+        let over_wall = graded_raw(wall + beam, &e) - graded_raw(wall, &e);
+        assert!((over_doorway - over_wall).abs().max_element() < 1e-4, "over the doorway {over_doorway}, over the wall {over_wall}");
+        let blue_red = |v: Vec3| v.z / v.x;
+        let as_room = graded_raw(c, &x) - graded_raw(room, &x);
+        assert!(blue_red(as_room) < blue_red(over_wall) - 0.3, "graded as the room it was redder: {as_room} against {over_wall}");
+        let unclipped = |v: Vec3| v.clamp(Vec3::ZERO, Vec3::ONE);
+        assert!((apart_shown(room, Vec3::ZERO, &e, &x) - unclipped(graded_raw(room, &x))).abs().max_element() < 1e-6, "the room's surfaces: the room's grade");
+        assert!((apart_shown(c, Vec3::ZERO, &e, &x) - unclipped(graded_raw(c, &x))).abs().max_element() < 1e-6, "nothing added: as before");
+    }
+
+    /// place_grade_share.wesl composes with Bevy's view module and validates.
+    #[test]
+    fn the_share_shader_composes() {
+        let modules = vec![
+            ("embedded://bevy_core_pipeline/fullscreen_vertex_shader.wesl".to_string(), "struct FullscreenVertexOutput { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32> }".to_string()),
+            ("embedded://bevy_render/view.wesl".to_string(), include_str!("../../vendor/bevy_render/src/view.wesl").to_string()),
+            ("embedded://nvforever/place_grade_share.wesl".to_string(), include_str!("place_grade_share.wesl").to_string()),
+        ];
+        let composed = crate::mesh_blend_shader_tests::compose(&modules, "embedded://nvforever/place_grade_share.wesl", &[]);
+        assert!(composed.contains("fn added_share(") && composed.contains("main_pass_viewport"));
     }
 }
