@@ -127,19 +127,27 @@ stands 180 in front and 56 below), so that pair walks. The saloon's second outsi
   place does not hold, so the exterior-only families (sky, LOD, distant water, grass,
   imposters, distant lights) never change layers. With the row off there is one place, in
   slot A, as today. [design, #5771]
-- `PORTAL_COMPOSITE_LAYER = 34` is seen only by the main camera. [design, #5771]
+- `NO_MASK_LAYER = 34` (`place_layers.rs`): what holds it reads place code 0 whatever else
+  it holds, so the place-aware views draw it whole and light it as the current place, while
+  its place layers still decide its shadows (an actor's body or a shot's visual across the
+  doorway, §8a rule 10). No camera or light holds it. The place codes
+  (`place_layers::place_codes`, bevy_light `NvfPlaceLayers`): each slot's place, water and
+  decal layers read its slot's code (A 1, B 2, C 3), slot A's also the layers drawn only
+  outdoors (the flat clouds' and the cloud volume's); anything else reads 0. [design, #5771]
 - `SlotAware` is a marker: `follow` re-slots each camera's and light's own layers every
   frame (`twin` maps every slot's place, water and decal layers to the current slot's), so
-  runtime writers such as the mirror camera's flat-cloud layer are not undone. An entity
+  runtime writers such as the mirror camera's flat-cloud layer are not undone; the
+  place-aware views (the main camera, the scope's lens) also get the staged slot's place,
+  water and decal layers while the placed view warms or shows (§8a rules 8-9). An entity
   keeps its `PlaceLayered` slot until a `Retag` marks it, so a released place's cells,
   despawning over frames, never drop onto the current place's layers. [design, #5771]
 - Room culling resets (every hidden mesh restored, `Rooms` cleared) when
   `PlaceSlots.current` changes, which every crossing does. [design, #5771]
 - An exterior in another worldspace than the one drawn is never staged: such a door keeps
   its loading screen. [design, #5771]
-- Staged residents are drawn at their navmesh feet; particles of emitters under the staged
-  root wait for the portal to show them (phase 4); their add-on sounds are heard through the
-  open doorway only (§11). [design, #5771]
+- Staged residents are drawn at their navmesh feet; emitters under the staged root give
+  birth to nothing until their place is current (`particles.rs`); their add-on sounds are
+  heard through the open doorway only (§11). [design, #5771]
 
 ## 6. Physics
 
@@ -276,24 +284,150 @@ stands 180 in front and 56 below), so that pair walks. The saloon's second outsi
 | passage front / back reach / side slack / below | radius + 8 / 64 / 2 / 24 | fnv-phys doorway.rs |
 | crossing `SIDE_MARGIN` / back `BACK_SECS`, `BACK_UNITS` / `TOWARDS_MIN` | 1 / 0.5 s, 16 / 0.2 of a key's way | seamless::crossing |
 | walked-in camera front / reach | 8 / 200 | control.rs / seamless.rs |
-| `CLIP_MIN` | 2.0 | portal.rs |
 | shot `MAX_CROSSINGS` | 2 | fnv-combat |
 
 All [design, #5771].
 
-## 8a. Portal, shots and actors
+## 8a. Placed view (`engine/nvforever/src/places.rs`)
 
-- **Portal** (`engine/nvforever/src/portal.rs`, `portal.wesl`): drawn while the pair is
-  opening or open, and while door A's clock is not back at rest closed (so the closing
-  swing never shows what lies behind door A). The composite is drawn first among the main
-  view's blended things and writes the depth where the pixel's ray meets door A's plane,
-  so blended things before the doorway (glass) draw over it and those behind A's plane (a
-  stain decal over the door) do not show in it. Its depth test against the prepass is
-  relative (1e-4 of the distance). The portal camera has a depth prepass for the staged
-  place's decals. [design, #5771]
+The staged place is drawn by the view's own camera at its real place behind door A's
+opening (door A: the current place's door of the staged pair; door B: its partner), and each
+fragment a place-aware view draws is kept or cut by the place it belongs to and where it lies
+against the opening. There is no second camera, no composite and no stand-in light.
+`places.rs` holds the rules in Rust, line for line with the shaders' (bevy_pbr
+`nvf_places.wesl`), and works out the rows they read (bevy_render `NvfPlaceMask`); the
+vendored parts are listed in `engine/vendor/README.md` ("NVForever places"). Simulation and
+physics keep each cell's own coordinates; only drawing is placed. [design, #5771]
+
+1. **Placement** (`world.rs` `place_roots`, `staged_placement`). The current place's world
+   root draws at `game_to_bevy()`; the staged place's at `bevy_map(map⁻¹) ∘ game_to_bevy()`,
+   `map` the staged link's `PairTransform` (current place → staged place), so door B's
+   opening lies on door A's. Written after the frame's crossing and staging
+   (`apply_place_swap`, `stage_events`) and before transform propagation, only when it
+   changes; with nothing staged both roots are `game_to_bevy()`. Readers of a drawn entity's
+   own game position take it through its root (`place_to_game`, `game_to_place`;
+   `nvf_play::seamless::PlaceFrames`, published after propagation). [design, #5771]
+2. **Re-anchor at a crossing.** The same system in the swap's frame: the place entered
+   becomes current (`game_to_bevy()`), the place left is placed by the link turned round. The
+   camera (`nvf_play::seamless::swap`) and both roots jump by the same rigid transform that
+   frame, so every drawn point keeps its place in the view; the screen-space histories still
+   cut on `SwapCount`. Log: `seamless: <to> drawn as the current place (slot <slot>), <from>
+   kept as the staged place (slot <slot>)`. [design, #5771]
+3. **The mask.** Door A's opening `O` is its frame grown by `OPENING_MARGIN` at its sides,
+   its top and below its sill, in the plane P whose front normal points into the current
+   place; the staged place lies behind P. Each place-aware view (the main camera and the
+   scope's lens: `PlaceEye`) tracks `E`, the place its eye is in; `X` is the other. A fragment
+   is *through* when it lies on the side of P away from E's and the segment from the eye to it
+   meets P inside `O`. **A fragment is drawn iff it is E's and not through, or X's and
+   through.** Place code 0 (no place layer: the player's arms and body, the overlays; or
+   `NO_MASK_LAYER`, rule 10) is always drawn; while warming (rule 9) only E's place is drawn.
+   Seen from the front, the room shows only through the doorway; door A's leaf and trim behind
+   P are cut there and door B's, lined up and mirrored (§7), show instead; parts of the room
+   that poke out of the building's shell, and its walls on door B's far side, never show.
+   Shadow views carry no mask (their rows are zero): casters are per place already, and a cut
+   inside a filtered shadow tap would bleed light round the doorway's edge. [design, #5771]
+   - **E** is the current place while nothing shows. While the doorway shows, E changes only
+     when the eye's way crosses P inside `O` (the eye on P counts as on E's side), and is
+     relabelled at a crossing (the same place, now in the other role). When the doorway
+     starts to show, and after a camera jump (the eye moved more than `JUMP` in a frame
+     outside a crossing's frame: kill and VATS cameras), E is the staged place iff the eye is
+     behind P, within the staged place's bounds (an interior: the box of its shown meshes in
+     draw space; an exterior: unbounded) and not within the current interior's box. So the
+     picture is continuous as the eye passes P inside `O`, whichever place the physics calls
+     current: a crossing, chatter included, changes nothing on screen, and a third-person
+     camera still outside after the player walked in sees the street around it and the room
+     through the doorway. [design, #5771]
+4. **Light** crosses the doorway only through its lit gap, each light keeping its own
+   place's shadows: §10. [design, #5771]
+5. **Ambient, fog and the rest per place.** Each fragment takes its own place's ambient
+   light and fog: the current place's from the view's (`GlobalAmbientLight`, the camera's
+   `DistanceFog`), the staged place's from the camera's `NvfStagedLight`, which `sky.rs`
+   `staged_sun` fills on every camera with the mask from the staged place's light
+   (`interior_light` from `StagedCellLighting`, or `exterior_light`), written only when it
+   changes: of its fog the colour and falloff only, no haze and no aerial perspective. The
+   haze and the aerial perspective look towards the first sun of the fragment's own place
+   (haze.rs `nvf_fog_sun`: two places' suns are in the view); the ambient occlusion's contact
+   shadow is the current place's sun's, none for a staged fragment. A fragment of the staged
+   place takes none of the current place's own effects: physical lighting's environment map
+   (it takes its own place's flat ambient instead), the RTGI volume, the sun-visibility maps
+   (cloud and terrain shadows). Exposure, eye adaptation and grading are the view's.
+   [design, #5771]
+6. **Background and sky.** A staged interior's void (the doorway pixels its meshes leave
+   empty) shows its fog colour, as its own view would clear to it: `place_backdrop.rs`'s
+   backdrop, a quad under the main camera drawn at the far end (no prepass, no shadows, never
+   frustum culled) on the staged slot's place layer, so the mask draws it only where the
+   staged place shows. Its colour is the staged interior's clear colour (the outdoor one for
+   an interior lit as outdoors); it is there from when a staged interior's Walk pair is ready
+   to its release, a crossing that stages an exterior, or the row turned off. None for a
+   staged exterior, whose sky stands behind the doorway: the sky's parts (dome, clouds, stars,
+   moon) are centred on the main camera and turned by the exterior's placement
+   (`exterior_view.rs` `SkyAnchor`; no turn while the exterior is current), and the staged
+   sun turns with it (§10). They, the flat clouds and the cloud volume read slot A's code, so
+   from indoors the mask draws them only through the doorway; the dome is shrunk to nothing
+   while no camera sees the exterior. [design, #5771]
+7. **Far plane** (`sky.rs` `interior_clip`, `placed_far`): while the doorway shows the
+   staged place, the main camera's far plane is the larger of the current place's clip
+   distance and the eye's distance to the opening, rounded up to `THROUGH_FAR_STEP`, plus the
+   staged place's. [design, #5771]
+8. **Cost.** A place-aware view holds the staged slot's place, water and decal layers
+   (`place_layers::follow`) only while warming or while the doorway shows: with the doors
+   shut nothing staged is drawn or clustered. While it shows, X's meshes whose box lies wholly
+   outside the doorway's frustum (beyond P and within the pyramid from the eye through `O`'s
+   edges, its sides only while the eye stands more than `CULL_SLACK` from P) leave the view's
+   visible list after `CheckVisibility`; never `ViewVisibility`, so shadow views keep their
+   casters, and never what has no box or is drawn unculled (the backdrop). So a staged
+   exterior seen from inside costs what the doorway shows. With the row on, a place-aware view
+   carries `NvfPlaceMask` all the time, so its pipelines take the `NVF_PLACES` key once and
+   never change while playing (a key changed in play would specialise every mesh again, and a
+   mesh whose pipeline is still compiling is not drawn); with the row off no view carries it
+   and the pipelines are as before. [design, #5771]
+9. **Warming** (`places::warms`). From when the staged pair is a ready Walk pair (its class
+   final, not loading) until `pipeline_gate.rs` reports nothing compiling, after at least
+   `WARM_MIN_FRAMES` frames and at most `WARM_CAP_SECS` real seconds (frames are not counted
+   while the main menu holds the view), the views hold the staged slot and draw only E's
+   place, so every staged mesh in view gets its pipelines before the door opens; nothing is
+   through and nothing culled. Once per staged pair: a crossing turns it round and keeps it.
+   The doorway then **shows** the staged place (`places::shows`) while the pair is opening or
+   open, or while door A's clock is not back at rest closed (swinging shut, or left open
+   behind a crossing), so the closing swing never shows what lies behind door A.
+   [design, #5771]
+10. **Straddlers.** While the doorway shows, the meshes of an actor's body (the box of all
+    its shown drawn parts, never a draw-only copy) or of a `Straddler` (a shot's visual in
+    flight) whose box crosses P inside `O` hold `NO_MASK_LAYER` besides their own layers:
+    code 0, drawn whole and lit as the current place, while their place layers still decide
+    their shadows. It goes once they no longer straddle or the doorway no longer shows. What
+    has no place code to lose (the player's body and arms) is left alone. [design, #5771]
+
+| Constant | Value | Where |
+|---|---|---|
+| `OPENING_MARGIN` | 2 | places.rs |
+| `WARM_MIN_FRAMES` / `WARM_CAP_SECS` | 4 frames / 3 s | places.rs |
+| `JUMP` | 64 | places.rs |
+| `CULL_SLACK` | 0.5 | places.rs |
+| `THROUGH_FAR_STEP` | 256 | sky.rs |
+| `NO_MASK_LAYER` | 34 | place_layers.rs |
+
+All [design, #5771].
+
+Logs:
+
+- `seamless: placed view warming for door 0x…`, `seamless: placed view warmed for door 0x…
+  in <n> frames (<m> pipelines asked meanwhile)`, `seamless: placed view shows door 0x…
+  (<dest>)` (door A; `<dest>` the staged place) and `seamless: placed view off` (places.rs);
+- `seamless: eye in <place> (<why>)` when the main camera's E changes, `<why>` one of `the
+  doorway shows it`, `through the doorway`, `the camera jumped`, `the doorway no longer
+  shows`;
+- `seamless: backdrop for door 0x… (slot …)` and `seamless: backdrop off`
+  (place_backdrop.rs);
+- `sky: the sky dome (with the sun disc and glare) shown through the open doorway` and `sky:
+  the camera's far plane at <far> units (through the open doorway: the place beyond it drawn
+  to its own clip distance)` (sky.rs; its later changes while the doorway shows at debug).
+
+### Exterior streaming, shots and actors
+
 - **Exterior streaming** (`engine/nvforever/src/exterior_view.rs`): the exterior's distant
   content streams around the exterior's eye (the main camera outdoors; carried through the
-  pair while the portal shows the exterior; else the arrival at eye height), into the
+  pair while the doorway shows the exterior; else the arrival at eye height), into the
   exterior's own root and streamer. Distant LOD stays on while an exterior is current or
   staged. [design, #5771]
 - **Shots** (`crates/fnv-combat/src/projectile.rs`, `engine/nvf-play/src/combat.rs`): a shot
@@ -313,90 +447,83 @@ All [design, #5771].
 
 ## 9. Known limits
 
-- Water seen through the portal uses the current place's reflection. [design, #5771]
-- The portal image is unjittered inside the jittered main view; effects after the main pass
-  read the depth behind door A for the doorway's pixels; the first opening may draw a few
-  blank frames while its shader variants compile. [design, #5771]
-- A body killed in the staged place ragdolls only once it is the current place; staged
-  actors get no dismemberment gore; radiation zones, gas and debris act in the current
-  place only. [design, #5771]
-- The portal view has no haze or aerial fog extras, no volumetric clouds and no room
-  culling. [design, #5771]
-- TAA, DLSS and SGSR2 may ghost the doorway when moving fast; FSR gets the reactive mask.
+- Water seen through the doorway shows the current place's reflection; the water's mirror,
+  JIP's extra cameras and the minimap draw the current place only. Volumetric clouds,
+  physical lighting's environment map, the RTGI volume and the sun-visibility maps (cloud
+  and terrain shadows) are the current place's only (§8a rule 5). [design, #5771]
+- Nothing beyond an open doorway can be activated or picked from the other side:
+  activation and the console's pick look in the current place only. [design, #5771]
+- The staged place has no room culling; the doorway culling (§8a rule 8) stands in for it.
   [design, #5771]
-- Light passes between the places only through an open Walk pair (§10); an Instant pair
-  passes none. [design, #5771]
-- In third person, before the swap, the part of the body past A's plane is replaced by the
-  portal image. [design, #5771]
+- Sunlight through the doorway is shadowed by the exterior's own geometry along its path;
+  the building's shell is hollow in the data, so this matches the room [hypothesis, to be
+  checked on seamless-door-from-inside's noon frame].
+- A body or a shot straddling the doorway is lit as the current place while it straddles
+  (§8a rule 10). [design, #5771]
+- Ragdolls are not built for bodies in the staged place: a body killed there falls
+  animated (its ragdoll waits for its place to be current, `ragdoll.rs`). Staged actors get
+  no dismemberment gore; radiation zones, gas and debris act in the current place only.
+  [design, #5771]
+- A staged object's animation sound key plays at full volume where the object is drawn,
+  not at the doorway's share (`object_anims.rs`; §11). [design, #5771]
+- Casings in flight at a crossing keep the current place's physics. [design, #5771]
+- Bevy's own fog in-scattering from directional lights, rect lights, the deferred path and
+  meshlets are not place-aware (`engine/vendor/README.md`, "NVForever places"); NVForever's
+  fogs have no directional colour and it places no rect lights. [design, #5771]
+- Light passes between the places only through an open Walk pair's lit gap (§10); an
+  Instant pair passes none. [design, #5771]
 - A doorway's passage never passes the landscape: where the landscape itself stands in a
   Walk door's opening, the player stops at it. [design, #5771]
 - Not handled: two exteriors at once (worldspace gates), more than one staged place,
   co-op. [owner 2026-12-04]
 
-## 10. Light spill (`engine/nvforever/src/light_spill.rs`)
+## 10. Light through the doorway (rule 4; `engine/nvforever/src/places.rs`)
 
-Each place keeps its own lights, so the lamps of a lit building lit nothing outside its open
-door. While the staged pair's doors are open, the light that reaches the far opening comes
-out of the near one. For open Walk pairs this lifts §9's "Light does not pass from one place
-into the other". [design, #5771]
+Each place keeps its own lights, and light crosses an open doorway for real: the room's
+lamps light the porch through it, and the exterior's sun lights the floor just inside. No
+stand-in light carries it. The rule is the shaders' (bevy_pbr `nvf_places.wesl`
+`nvf_lit_through`, in `apply_pbr_lighting`'s point, spot and directional loops); places.rs
+`lit_through` is its Rust twin. [design, #5771]
 
-- **When**: while the staged pair is open by its doors' clock (opening, open, or left open
-  after a crossing until it closes behind the player), scaled by the pair's openness: the
-  less open of its two doors, a door with no clock counting as shut. Instant pairs never
-  open, so nothing spills from them. [design, #5771]
-- **The light**: one point light in the current place, hung under the current world root so
-  that `place_layers::tag` puts it on the current place's layer slot. It stands
-  `SPILL_BACK = 24` units behind the near opening's plane and `SPILL_HEIGHT = 40` above its
-  bottom: low, so the ground by the threshold is lit far brighter than the road, and behind
-  the facade, so the wall around the door faces away from it and stays dark. A spot light
-  there, its cone through the opening's corners, lit nothing in the game (the run of
-  2026-12-04 at the Prospector Saloon; a point light at the same place lit the porch). It
-  casts lamp shadows when the ALC shadows row picks it (`ShadowSource`, ranked with the
-  placed lights). [design, #5771]
-- **What it carries**: every point and spot light shown under the staged root whose range
-  reaches the far opening's centre from in front of it, plus the far place's own light at
-  the opening. Each lamp adds its colour × intensity × the lights' attenuation at that
-  distance (the game's `1 − (d/R)²`, or the Physical lighting row's curve) × the cosine to
-  the opening's normal × a spot light's cone. An interior's own light is its XCLL ambient
-  plus half its directional light at its fade; an exterior's is the daylight below. The
-  strongest channel of the sum is the spill's intensity. Its colour is the lamps' when any
-  lamp reaches: a room's XCLL light is often a cool blue that stands for the lamps' bounce,
-  and the light seen coming out of a lit building is the lamps'. Otherwise the colour is the
-  far place's own light's. The sum is multiplied by `SPILL_GAIN = 12` and capped at a
-  brightness of 5 (display units, like a placed light's fade): carried faithfully, the
-  saloon's one lamp at the door gave its porch about 0.03, which showed nothing; a gain of
-  4 washed the porch evenly and 8 lit it half again as bright without a pool reading
-  against the night's ambient. The range is what each source still reaches past the opening
-  (`R − d`; the far place's own light 512), weighted by what it adds, plus 24, held to
-  160..384 — at 256 the game's flat falloff still lit the whole porch and road evenly. It
-  follows the lamps' flicker. [design, #5771]
-- **Outdoors** (the current place is the exterior) the spill is scaled by how dark it is:
-  full with the sun 6° or more under the horizon, 0.2 with it 10° or more up, smooth in
-  between. By day the room's light is lost in the daylight. [design, #5771]
-- **Indoors with the exterior staged**, the doorway also lets the daylight in. That is the
-  sky's ambient colour at its share (0.9) over the half of the sky an opening sees, plus
-  the sun's colour (at night the moon's, from where `aim_sun` puts it) at its display
-  strength, times how squarely it faces the far opening. It is weak at night, as the
-  sky's colours are, and reaches 512. [design, #5771]
-- **Goes** when the doors close, the staged place is released or another door's is staged.
-  It also goes when the player crosses; the arrived door's pair, still open, then gets its
-  own spill. [design, #5771]
-- **Not done**: the current place's light does not reach the staged place as the portal
-  shows it (the portal camera sees the staged place's own lights only). [design, #5771]
-- Log: `seamless: light spill 0x…: <n> lights, intensity <x> (brightness <b>)` once per
-  spill (`, with daylight` or `, with the room's light` when the far place's own light is in
-  it; `<x>` in Bevy lumens, `<b>` in display units, both at full openness), and
-  `seamless: light spill 0x… off: <why>`.
-
-| Constant | Value | Where |
-|---|---|---|
-| `SPILL_BACK` / `SPILL_HEIGHT` | 24 / 40 | light_spill.rs |
-| `SPILL_GAIN` / `SPILL_MAX_BRIGHTNESS` | 12.0 / 5.0 | light_spill.rs |
-| `RANGE_MIN` / `RANGE_MAX` / `GLOW_REACH` | 160 / 384 / 512 | light_spill.rs |
-| `SKY_VIEW` / `ROOM_DIRECTIONAL` | 0.5 / 0.5 | light_spill.rs |
-| `NIGHT_BELOW` / `DAY_ABOVE` / `DAY_SHARE` | -6° / 10° / 0.2 | light_spill.rs |
-
-All [design, #5771].
+- **Its own place**: a light lights its own place's fragments as before; code 0 (what holds
+  no place layer) counts as the current place's. A light's place is the code of its layers
+  (bits 8-9 of its flags in the render world, bevy_pbr `light.rs`). [design, #5771]
+- **The other place**: a light lights a fragment of the other place only when the light is
+  on its own place's side of P (the current place's in front, the staged place's behind),
+  the fragment is on the other side, and the segment from the light to the fragment (a
+  directional light: the ray from the fragment towards it) meets P inside the lit gap.
+  Otherwise that light is skipped for the fragment and its shadow map is not read: a staged
+  lamp beyond door B's wall, or on its far side, lights nothing here. [design, #5771]
+- **The lit gap** (`places::lit_gap`, row 4 x and y of the mask): `O` narrowed from the
+  hinge side by a leaf as wide as `O` times the cosine of its turn. The turn is the pair's
+  openness (`pair_openness`: the less open of its two doors' leaves by their clocks, as
+  drawn and colliding; a door with no clock counts as shut), the hinge the pair's (door A's
+  leaf's, else door B's mirrored, §7). Both doors shut: no gap, nothing crosses. Instant
+  pairs never open, so they pass none. [design, #5771]
+- **Which lights cross**: point and spot lights of either place (its placed lamps; in the
+  current place also the player's flashlight and photo lights, which follow the current
+  place's slot). Of the directional lights only the exterior's: row 4 z holds slot A's code
+  while the pair joins an exterior, else 0. An interior's XCLL directional light, its
+  stand-in for the room's general light, lights its own place only. [design, #5771]
+- **Strength**: the light's own colour, intensity and falloff; no gain. [design, #5771]
+- **Shadows** stay per place: each light keeps its own shadow maps with its own place's
+  casters. A lamp's cube map in the room sees the room's walls and the open doorway, so the
+  porch is lit through the opening and nowhere else; the exterior sun's cascades see the
+  building's shell, hollow inside, so the floor inside is lit where the sun's ray passes the
+  gap. Shadow views are never masked (§8a rule 3). [design, #5771]
+- **The staged place's sun** (`sky.rs` `staged_sun`, `StagedSun`): while a mask holds the
+  staged place (warming or shown), a directional light on the staged place's layer, turned
+  by the placement as everything of the staged place is (`exterior_view::placement_turn`): a
+  staged exterior's sun or moon, aimed every frame, with the `Sun`'s shadow maps and
+  cascades; a staged interior's own directional light, without shadows. It carries no
+  volumetric light and is never taken for the outdoor sun (light shafts, light in the air,
+  cloud and terrain shadows are the current exterior's). It goes once no mask holds the
+  staged place. [design, #5771]
+- Tests: places.rs and `place_light_tests.rs` (a lamp inside lights the porch through the
+  gap and not through the wall; a staged lamp on door B's far side lights nothing; the sun
+  outside lights the floor inside only where its ray passes the gap; shut doors pass
+  nothing; an interior's XCLL light never crosses); nvf-shader-tests' `tests/nvf_places.rs`
+  composes the shaders with `NVF_PLACES` on and off and validates them. [design, #5771]
 
 ## 11. Sound through the open doorway (`engine/nvf-play/src/seamless/hearing.rs`)
 
@@ -408,8 +535,8 @@ in, and a line said inside was out of hearing, "in another cell" [observed: smok
 
 - **Where**: a sound of the staged place is heard in the current place where the pair's map
   turned back carries it (`map.inverse().point(at)`): what is in the room beyond the far door
-  is heard behind the door here, as the portal shows it. The map keeps distances, so each
-  sound falls off as it would in its own place. [design, #5771]
+  is heard behind the door here, where the placed view draws it. The map keeps distances, so
+  each sound falls off as it would in its own place. [design, #5771]
 - **How loud**: its own loudness at that carried place (its record's curve, the voice's
   fall-off, the radio template's) times the doorway's share, `portal_gain`: the pair's
   openness (the less open of its two doors on their clock) × 1 when the straight line from the

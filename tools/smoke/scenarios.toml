@@ -11483,7 +11483,7 @@ name = "seamless-door-fade"
 source = "#5771 (docs/design/seamless-doors.md): with the Seamless doors row on, a load door whose far side is staged goes through behind a short fade, with no loading screen"
 note = "door-behind-wall-face's setup: the Nipton town hall's outside door 0x00130CFF (254 wide, an Instant pair with 0x00130C7D); the row switched on in the pause menu at 2.5 s, the far side staged while the player stands 100 units in front, E at 20 s"
 areas = ["activation"]
-paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/phys.rs", "engine/nvf-play/src/activate.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/place_layers.rs", "engine/nvforever/src/residents.rs", "crates/fnv-world/src/doorway.rs"]
+paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/phys.rs", "engine/nvf-play/src/activate.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/place_layers.rs", "engine/nvforever/src/places.rs", "engine/nvforever/src/residents.rs", "crates/fnv-world/src/doorway.rs"]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_FACE = "5:00130CFF", NVF_PLAY_TEST_PAUSE = "2:3", NVF_PLAY_TEST_SETTINGS = "2.5:seamless-doors", NVF_PLAY_TEST_ACTIVATE = "20" }
 args = ["--play", "--pos=-33136,-91118,7000", "--hour", "12", "--no-voice", "--no-messages"]
 run_seconds = 40
@@ -11497,19 +11497,24 @@ forbid = [{ re = 'loading screen up: .* for interior', label = "no loading scree
 
 [[scenario]]
 name = "seamless-door-open"
-source = "#5771 (docs/design/seamless-doors.md §7): with the Seamless doors row on, a Walk pair's doors open together when one is activated and stand open; the player stays outside, where they stand, and sees in"
-note = "the Prospector Saloon's outside door 0x0010636F (nv_prospectorsaloon_door.nif, Open 1 s and Close) and its inside door 0x0010618E (nvcraftsmanrmdooranimated.nif): a Walk pair of sequenced doors. The player starts four cells south of Goodsprings (actor-read-ahead's spot), so that the saloon is drawn after the row is switched on in the pause menu at 2.5 s (a load door drawn before stays static, and its pair fades at once); the face aid takes the player in front of the door at 6 s and again at 14 s once the town is in; E at 24 s"
-areas = ["activation"]
-paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/doors.rs", "engine/nvf-play/src/phys.rs", "engine/nvf-play/src/phys/prepare.rs", "engine/nvf-play/src/activate.rs", "engine/nvforever/src/doors.rs", "engine/nvforever/src/world.rs", "crates/fnv-collide/src/swing.rs", "crates/fnv-world/src/doorway.rs"]
-env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_PAUSE = "2:3", NVF_PLAY_TEST_SETTINGS = "2.5:seamless-doors", NVF_PLAY_TEST_FACE = "6:0010636F", NVF_PLAY_TEST_GOTO = "14:-67766:3498:8400", NVF_PLAY_TEST_LOOK = "15:0:0", NVF_PLAY_TEST_ACTIVATE = "24", NVF_PLAY_TEST_SHOTS = "23:seamless_open_shut.png,27:seamless_open_open.png" }
+source = "#5771 (docs/design/seamless-doors.md §7, §8a): with the Seamless doors row on, a Walk pair's doors open together when one is activated and stand open; the player stays outside, where they stand, and sees the room beyond drawn through the doorway (the placed view), straight on and at a slant"
+note = "the Prospector Saloon's outside door 0x0010636F (nv_prospectorsaloon_door.nif, Open 1 s and Close) and its inside door 0x0010618E (nvcraftsmanrmdooranimated.nif): a Walk pair of sequenced doors. The player starts four cells south of Goodsprings (actor-read-ahead's spot), so that the saloon is drawn after the row is switched on in the pause menu at 2.5 s (a load door drawn before stays static, and its pair fades at once); the face aid takes the player in front of the door at 6 s and again at 14 s once the town is in (120 units in front of the opening's centre, facing it); E at 24 s. Frames: shut at 23 s, open straight on at 27 s, then at 28 s the player is put 80 units west and 120 south of the opening's centre and turned to it (heading 34°) for the slant frame at 30 s"
+areas = ["activation", "renderer"]
+paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/doors.rs", "engine/nvf-play/src/phys.rs", "engine/nvf-play/src/phys/prepare.rs", "engine/nvf-play/src/activate.rs", "engine/nvforever/src/doors.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/places.rs", "engine/nvforever/src/place_layers.rs", "engine/nvforever/src/place_backdrop.rs", "engine/vendor/bevy_pbr/src/render/nvf_places.wesl", "crates/fnv-collide/src/swing.rs", "crates/fnv-world/src/doorway.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_PAUSE = "2:3", NVF_PLAY_TEST_SETTINGS = "2.5:seamless-doors", NVF_PLAY_TEST_FACE = "6:0010636F", NVF_PLAY_TEST_GOTO = "14:-67766:3498:8400,28:-67846:3498:8400", NVF_PLAY_TEST_LOOK = "15:0:0,28.5:34:0", NVF_PLAY_TEST_ACTIVATE = "24", NVF_PLAY_TEST_SHOTS = "23:seamless_open_shut.png,27:seamless_open_open.png,30:seamless_open_slant.png" }
 args = ["--play", "--pos=-67900,-14984,9000", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
 run_seconds = 45
+manual = "seamless_open_open.png (straight on) and seamless_open_slant.png (about 34° off the door's axis): the saloon's room drawn through the doorway in its own light, the inside door's leaf standing where the outside door's would, nothing of the room outside the doorway's edges; seamless_open_shut.png: the shut door"
 expect = [
   { text = "settings: seamless-doors on", label = "the row is switched on" },
   { re = 'seamless: the doorway of 0x0010636F passes (\d+) references', range = [1, 100], label = "the outside door's passage is found once the pair is ready (the door itself at least)" },
   { re = 'door 0x0010636F opening', label = "the saloon door opens" },
   { re = 'seamless: door 0x0010636F opens with 0x0010618E', label = "its partner inside opens with it" },
   { re = 'seamless: door 0x0010636F stands open', label = "the pair stands open" },
+  { text = "seamless: placed view shows door 0x0010636F", label = "the saloon is drawn through the open doorway (the placed view)" },
+  "Screenshot saved to seamless_open_shut.png",
+  "Screenshot saved to seamless_open_open.png",
+  "Screenshot saved to seamless_open_slant.png",
 ]
 forbid = [
   { re = 'seamless: crossed ', label = "opening the pair moves the player: they stay outside until they walk through" },
@@ -11521,7 +11526,7 @@ name = "seamless-door-walk"
 source = "#5771 (docs/design/seamless-doors.md §6-7): with the Seamless doors row on, the player stands outside while a Walk pair opens, then walks through the open doorway into the place beyond, with no fade and no loading screen"
 note = "seamless-door-open's setup (the Prospector Saloon's outside door 0x0010636F and inside door 0x0010618E, a Walk pair of sequenced doors; E at 24 s, the door open 1 s later). The face aid leaves the player 100 units out on the line from the arrival marker to the door's reference (its hinge), so the walk from 27 s goes in at a slant: the doorway's passage keeps the player within the opening's width and lets them through the saloon's wall up to the door's plane, where the crossing goes through"
 areas = ["activation", "physics"]
-paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/phys.rs", "engine/nvf-play/src/control.rs", "engine/nvf-play/src/inertia.rs", "engine/nvf-play/src/doors.rs", "engine/nvf-play/src/activate.rs", "crates/fnv-phys/src/doorway.rs", "crates/fnv-phys/src/character.rs", "crates/fnv-world/src/doorway.rs", "engine/nvforever/src/world.rs"]
+paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/phys.rs", "engine/nvf-play/src/control.rs", "engine/nvf-play/src/inertia.rs", "engine/nvf-play/src/doors.rs", "engine/nvf-play/src/activate.rs", "crates/fnv-phys/src/doorway.rs", "crates/fnv-phys/src/character.rs", "crates/fnv-world/src/doorway.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/places.rs"]
 env = { RUST_LOG = "info,nvf_play::seamless::crossing=debug", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_PAUSE = "2:3", NVF_PLAY_TEST_SETTINGS = "2.5:seamless-doors", NVF_PLAY_TEST_FACE = "6:0010636F", NVF_PLAY_TEST_GOTO = "14:-67766:3498:8400", NVF_PLAY_TEST_LOOK = "15:0:0", NVF_PLAY_TEST_ACTIVATE = "24", NVF_PLAY_TEST_MOVE = "27:1:0:walk,33:0:0", NVF_PLAY_TEST_SHOTS = "26.5:seamless_walk_before.png,34:seamless_walk_inside.png" }
 args = ["--play", "--pos=-67900,-14984,9000", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
 run_seconds = 45
@@ -11544,7 +11549,7 @@ name = "seamless-door-shot"
 source = "#5771 (docs/design/seamless-doors.md, plan Phase 6; owner 2026-12-04: kill people inside from outside, and the reverse): with the Seamless doors row on, a shot fired through a Walk pair's open doorway goes on into the place beyond, hits and kills an actor there, and that actor's shots come back out through the doorway"
 note = "seamless-door-open's setup (the Prospector Saloon's outside door 0x0010636F and inside door 0x0010618E, a Walk pair; the player put 120 units in front of the opening's centre at 14 s, E at 24 s). Sunny Smiles (0x00104E85) stands by the pool table in line with the doorway: the console sets her health to 6 at 18 s so the run ends in a kill, the player turns 12° right and 6° down at 25.5 s (on her, seen in a run of 2026-12-04) and fires the 9mm four times from 26 s. She fights back from inside, her shots crossing the inside door 0x0010618E into the current place. God mode keeps the player alive"
 areas = ["activation", "combat"]
-paths = ["crates/fnv-combat/src/projectile.rs", "engine/nvf-play/src/combat.rs", "engine/nvf-play/src/hitvol.rs", "engine/nvf-play/src/vats_mode.rs", "engine/nvforever/src/shot_fx.rs", "engine/nvforever/src/decals.rs", "engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**"]
+paths = ["crates/fnv-combat/src/projectile.rs", "engine/nvf-play/src/combat.rs", "engine/nvf-play/src/hitvol.rs", "engine/nvf-play/src/vats_mode.rs", "engine/nvforever/src/shot_fx.rs", "engine/nvforever/src/decals.rs", "engine/nvforever/src/places.rs", "engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**"]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_PAUSE = "2:3", NVF_PLAY_TEST_SETTINGS = "2.5:seamless-doors", NVF_PLAY_TEST_FACE = "6:0010636F", NVF_PLAY_TEST_GOTO = "14:-67766:3498:8400", NVF_PLAY_TEST_LOOK = "15:0:0,25.5:12:-6", NVF_PLAY_TEST_EQUIP = "000E3778", NVF_PLAY_TEST_GIVE = "0008ED03:80", NVF_PLAY_TEST_CONSOLE = "18:00104E85.SetActorValue Health 6;18.3:close", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_CONTROL = "16:weapon,26:fire,27.2:fire,28.4:fire,29.6:fire", NVF_PLAY_TEST_ACTIVATE = "24", NVF_PLAY_TEST_SHOTS = "31:seamless_shot.png" }
 args = ["--play", "--pos=-67900,-14984,9000", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
 run_seconds = 40
@@ -11563,22 +11568,26 @@ forbid = [
 
 [[scenario]]
 name = "seamless-door-light"
-source = "#5771 (docs/design/seamless-doors.md §10): at night, with the Seamless doors row on, the light of a lit building's lamps spills out through its open door onto the ground in front"
-note = "seamless-door-open's setup at 23:00: the Prospector Saloon's outside door 0x0010636F and inside door 0x0010618E (a Walk pair of sequenced doors), E at 24 s opens both; the saloon's lamps that reach the inside door's opening light the porch through one spot light behind the outside door. Frames: seamless_light_shut.png at 23 s (before E) and seamless_light_open.png at 24.9 s (the door nearly open, before the crossing's fade)"
+source = "#5771 (docs/design/seamless-doors.md §8a rule 4, §10): at night, with the Seamless doors row on, the lamps of a lit building light the ground in front of its open door through the doorway itself (the placed view: each light lights the other place only through the doorway's lit gap, with its own place's shadows)"
+note = "the Prospector Saloon's outside door 0x0010636F and inside door 0x0010618E (a Walk pair of sequenced doors) at 23:00: the player is put 220 units in front of the opening's centre at 4 s, looking 15° down, faced to the door at 10 s (which stages the saloon) and put back at 16 s; E at 13 s opens both. The saloon's lamps, drawn at their place behind the doorway, light the porch through the open doorway only. Frames: seamless_light_shut.png at 9 s (before the pair is staged and opened) and seamless_light_open.png at 19 s (the pair open)"
 areas = ["activation", "renderer"]
-paths = ["engine/nvforever/src/light_spill.rs", "engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/doors.rs", "engine/nvforever/src/place_layers.rs", "engine/nvforever/src/lights.rs", "engine/nvforever/src/world.rs"]
+paths = ["engine/nvforever/src/places.rs", "engine/nvforever/src/place_light_tests.rs", "engine/nvforever/src/sky.rs", "engine/nvforever/src/lights.rs", "engine/nvforever/src/lights/**", "engine/nvforever/src/light_shadows.rs", "engine/nvforever/src/terrain.wesl", "engine/nvf-assets/src/nif_material.wesl", "engine/vendor/bevy_pbr/src/render/nvf_places.wesl", "engine/vendor/bevy_pbr/src/render/pbr_functions.wesl", "engine/vendor/bevy_pbr/src/render/light.rs", "engine/vendor/bevy_light/src/nvf_places.rs", "engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/doors.rs", "engine/nvforever/src/place_layers.rs", "engine/nvforever/src/world.rs"]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_PAUSE = "2:3", NVF_PLAY_TEST_SETTINGS = "2.5:seamless-doors", NVF_PLAY_TEST_GOTO = "4:-67766:3398:8400,16:-67766:3398:8400", NVF_PLAY_TEST_LOOK = "4.5:0:-15,16.5:0:-15", NVF_PLAY_TEST_FACE = "10:0010636F", NVF_PLAY_TEST_ACTIVATE = "13", NVF_PLAY_TEST_SHOTS = "9:seamless_light_shut.png,19:seamless_light_open.png" }
 args = ["--play", "--pos=-67900,-14984,9000", "--hour", "23", "--no-voice", "--no-messages", "--no-npc-packages"]
 run_seconds = 45
-manual = "seamless_light_open.png against seamless_light_shut.png: a warm pool of light on the porch in front of the opening door that the shut frame does not have; the wall around the door not lit"
+manual = "seamless_light_open.png against seamless_light_shut.png: the porch in front of the doorway lit by the saloon's lamps through the doorway (a pool the opening's shape cuts), which the shut frame does not have; the wall around the door not lit"
 expect = [
   { text = "settings: seamless-doors on", label = "the row is switched on" },
   { re = 'seamless: door 0x0010636F opens with 0x0010618E', label = "the saloon's pair opens" },
-  { re = 'seamless: light spill 0x0010636F: (\d+) lights, intensity', range = [1, 1000], label = "the saloon's lamps by the inside door spill out of the outside door" },
-  { gap = ["seamless: door 0x0010636F opens with 0x0010618E", "seamless: light spill 0x0010636F: "], range = [0, 2], label = "the spill comes as the door opens" },
+  { text = "seamless: placed view shows door 0x0010636F", label = "the saloon is drawn behind the doorway, its lamps with it, so they light the porch through it" },
+  { gap = ["seamless: door 0x0010636F opens with 0x0010618E", "seamless: placed view shows door 0x0010636F"], range = [0, 2], label = "the doorway shows the saloon as the door opens" },
   "Screenshot saved to seamless_light_shut.png",
   "Screenshot saved to seamless_light_open.png",
 ]
+order = [[
+  { text = "seamless: placed view warming for door 0x0010636F", label = "the views warm for the staged saloon once the pair is ready" },
+  { text = "seamless: placed view shows door 0x0010636F", label = "then show it through the open doorway" },
+]]
 forbid = [{ re = 'loading screen up: .* for interior', label = "no loading screen into the interior" }]
 
 [[scenario]]
@@ -11586,7 +11595,7 @@ name = "seamless-door-npc"
 source = "#5771 (docs/design/seamless-doors.md, plan Phase 7): with the Seamless doors row on, an NPC whose walk takes it through a staged Walk pair opens both doors and walks through the open doorway into the place beyond, its body carried under the other place's root; no fade at the door (npc-door-fade's path) and no hand-over"
 note = "the Prospector Saloon's Walk pair (outside door 0x0010636F, inside door 0x0010618E) and Easy Pete (EasyPeteRef 0x00104C80), who walks into the saloon a little after noon for EasyPeteEat12x2 (seen in seamless-door-open's runs, about 4 s after the saloon is staged). The player starts four cells south so the saloon is drawn after the row is switched on at 2.5 s; the face aid at 6 s takes the player in front of the door, which stages the saloon. npc-door-fade's gas station pair is an Instant pair (its outside door 0x00109040 has no bounds), so it is not used"
 areas = ["ai", "doors", "activation"]
-paths = ["engine/nvforever/src/residents.rs", "engine/nvforever/src/residents/**", "engine/nvforever/src/door_fade.rs", "engine/nvforever/src/nav.rs", "engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "crates/fnv-phys/src/doorway.rs"]
+paths = ["engine/nvforever/src/residents.rs", "engine/nvforever/src/residents/**", "engine/nvforever/src/door_fade.rs", "engine/nvforever/src/nav.rs", "engine/nvforever/src/places.rs", "engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "crates/fnv-phys/src/doorway.rs"]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_PAUSE = "2:3", NVF_PLAY_TEST_SETTINGS = "2.5:seamless-doors", NVF_PLAY_TEST_FACE = "6:0010636F", NVF_PLAY_TEST_GOD = "1" }
 args = ["--play", "--pos=-67900,-14984,9000", "--hour", "12", "--no-voice", "--no-messages"]
 run_seconds = 40
@@ -11605,7 +11614,7 @@ name = "seamless-door-npc-open"
 source = "#5771 (owner's playtest 2026-12-04: an NPC using the saloon door while the pair stood open played a door sound again and vanished): an NPC whose walk reaches a staged Walk pair the player already opened walks through as it stands, starting no door and no sound, and stays drawn as its body goes under the other place's root (its shapes re-slotted)"
 note = "seamless-door-npc's run (Easy Pete 0x00104C80 into the Prospector Saloon by its outside door 0x0010636F, inside door 0x0010618E, a Walk pair), the player opening the pair with E at 8 s (open at 9 s), before he reaches it (he walked through at 11.3 s and 12.0 s in the first runs); frames as he walks up, just after he is through (seen through the doorway, under the saloon's root) and as he walks on inside"
 areas = ["ai", "doors", "activation"]
-paths = ["engine/nvforever/src/residents.rs", "engine/nvforever/src/residents/**", "engine/nvforever/src/place_layers.rs", "engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**"]
+paths = ["engine/nvforever/src/residents.rs", "engine/nvforever/src/residents/**", "engine/nvforever/src/place_layers.rs", "engine/nvforever/src/places.rs", "engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**"]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_PAUSE = "2:3", NVF_PLAY_TEST_SETTINGS = "2.5:seamless-doors", NVF_PLAY_TEST_FACE = "6:0010636F", NVF_PLAY_TEST_ACTIVATE = "8", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SHOTS = "10.6:seamless_npc_open_a.png,11.6:seamless_npc_open_b.png,12.4:seamless_npc_open_c.png" }
 args = ["--play", "--pos=-67900,-14984,9000", "--hour", "12", "--no-voice", "--no-messages"]
 run_seconds = 20
@@ -11634,7 +11643,7 @@ name = "seamless-door-sound"
 source = "#5771 (docs/design/seamless-doors.md §11, plan Phase 8): with the Seamless doors row on, the place beyond a Walk pair is heard through its open doorway: its sounds carried into the place the player stands in, as loud as the doorway lets them; silent while the pair is shut"
 note = "seamless-door-open's setup: the Prospector Saloon's outside door 0x0010636F and inside door 0x0010618E (a Walk pair of sequenced doors), E at 24 s, the pair open about a second later; the player stays outside. The saloon has its radio (0x00107D73 playing vCountryRadio, heard in seamless-door-walk's runs once the player was inside), its placed sounds and Sunny Smiles (0x00104E85) inside; whichever of them is in reach is heard through the doorway once the pair opens, not before"
 areas = ["activation", "audio"]
-paths = ["engine/nvf-play/src/seamless/**", "engine/nvf-play/src/ambient.rs", "engine/nvf-play/src/radio.rs", "engine/nvf-play/src/voice.rs", "engine/nvf-play/src/world_sounds.rs", "engine/nvf-play/src/effect_sounds.rs", "engine/nvf-play/src/sfx.rs", "engine/nvforever/src/anim_sounds.rs", "engine/nvforever/src/own_sounds.rs"]
+paths = ["engine/nvf-play/src/seamless/**", "engine/nvf-play/src/ambient.rs", "engine/nvf-play/src/radio.rs", "engine/nvf-play/src/voice.rs", "engine/nvf-play/src/world_sounds.rs", "engine/nvf-play/src/effect_sounds.rs", "engine/nvf-play/src/sfx.rs", "engine/nvforever/src/anim_sounds.rs", "engine/nvforever/src/own_sounds.rs", "engine/nvforever/src/places.rs"]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_PAUSE = "2:3", NVF_PLAY_TEST_SETTINGS = "2.5:seamless-doors", NVF_PLAY_TEST_FACE = "6:0010636F", NVF_PLAY_TEST_GOTO = "14:-67766:3498:8400", NVF_PLAY_TEST_LOOK = "15:0:0", NVF_PLAY_TEST_ACTIVATE = "24" }
 args = ["--play", "--pos=-67900,-14984,9000", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
 run_seconds = 40
@@ -11649,6 +11658,107 @@ order = [[
 forbid = [
   { re = 'seamless: crossed ', label = "the player stays outside" },
   { re = 'loading screen up: .* for interior', label = "a loading screen into the saloon" },
+]
+
+[[scenario]]
+name = "seamless-door-third-person"
+source = "#5771 (docs/design/seamless-doors.md §8a rule 3, placed-interior plan Phase 6): with the Seamless doors row on, in third person, the frames around a walk through the open saloon door show the room through the doorway and never the street: the camera, still outside after the player's capsule crossed, keeps seeing the street around it and the room through the doorway, and the place its eye is in changes only as it passes the doorway"
+note = "seamless-door-walk's setup (the Prospector Saloon's outside door 0x0010636F and inside door 0x0010618E, a Walk pair of sequenced doors; E at 24 s, the door open 1 s later, the walk in from 27 s) with the view switched to third person (F) at 16 s. In third person the crossing goes by the capsule's centre, so the camera crosses after it, when its boom follows the player in (the place-aware view's E is relabelled at the crossing and changes back to the saloon as the eye passes the doorway, or by the places' bounds if the boom jumps). Frames every second around the crossing"
+areas = ["activation", "renderer", "camera"]
+paths = ["engine/nvforever/src/places.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/place_layers.rs", "engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/control.rs", "engine/nvf-play/src/doors.rs", "crates/fnv-phys/src/doorway.rs", "crates/fnv-world/src/doorway.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_PAUSE = "2:3", NVF_PLAY_TEST_SETTINGS = "2.5:seamless-doors", NVF_PLAY_TEST_FACE = "6:0010636F", NVF_PLAY_TEST_GOTO = "14:-67766:3498:8400", NVF_PLAY_TEST_LOOK = "15:0:0", NVF_PLAY_TEST_CONTROL = "16:view", NVF_PLAY_TEST_ACTIVATE = "24", NVF_PLAY_TEST_MOVE = "27:1:0:walk,33:0:0", NVF_PLAY_TEST_SHOTS = "27.5:seamless_third_a.png,28.5:seamless_third_b.png,29.5:seamless_third_c.png,30.5:seamless_third_d.png,31.5:seamless_third_e.png,33:seamless_third_f.png" }
+args = ["--play", "--pos=-67900,-14984,9000", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
+run_seconds = 45
+manual = "seamless_third_*.png: the player's body and the saloon's room through the doorway in every frame; the street never drawn where the room should be (inside the doorway, or around the camera once it is inside)"
+expect = [
+  { text = "settings: seamless-doors on", label = "the row is switched on" },
+  { re = 'test aid: control View: .* view Third', label = "the view is in third person" },
+  { text = "seamless: placed view shows door 0x0010636F", label = "the saloon is drawn through the open doorway" },
+  { re = 'seamless: crossed 0x0010636F into .* \(Walked\)', label = "walking through the open doorway crosses into the saloon" },
+  "Screenshot saved to seamless_third_f.png",
+]
+order = [[
+  { re = 'seamless: crossed 0x0010636F into .* \(Walked\)', label = "the player crosses" },
+  { re = 'seamless: eye in Location \{ world: \d+, interior: Some\(\d+\) \} \((through the doorway|the camera jumped)\)', label = "then the third-person camera's eye is taken for in the saloon once it is inside" },
+]]
+forbid = [
+  { re = '\(Faded\)', label = "a crossing behind the fade (third person)" },
+  { re = 'loading screen up: .* for interior', label = "a loading screen into the saloon (third person)" },
+  { re = 'seamless: crossed 0x0010618E into', label = "a crossing back out of the saloon (third person)" },
+]
+
+[[scenario]]
+name = "seamless-door-from-inside"
+source = "#5771 (docs/design/seamless-doors.md §8a rules 3, 6 and §10, placed-interior plan Phase 6): with the Seamless doors row on, the saloon's door opened from inside at noon shows the exterior through the doorway: the street, the sky and the distant land, and the sun on the floor inside where its ray passes the doorway"
+note = "seamless-door-walk's run (the Prospector Saloon's outside door 0x0010636F and inside door 0x0010618E, a Walk pair; E at 24 s, the walk in from 27 s); inside, the face aid puts the player 100 units in front of the inside door at 35 s, facing it (the pair still open behind the walk), E at 37 s shuts the pair from inside and E at 40 s opens it again from inside. A load door cannot be started in: a door drawn before the row is switched on stays static and its pair fades, so the run walks in first. Frames: open after the walk at 36 s, shut at 39 s, opened from inside at 42 s"
+areas = ["activation", "renderer", "sky"]
+paths = ["engine/nvforever/src/places.rs", "engine/nvforever/src/exterior_view.rs", "engine/nvforever/src/sky.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/place_layers.rs", "engine/nvforever/src/lights.rs", "engine/vendor/bevy_pbr/src/render/nvf_places.wesl", "engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/doors.rs", "engine/nvf-play/src/activate.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_PAUSE = "2:3", NVF_PLAY_TEST_SETTINGS = "2.5:seamless-doors", NVF_PLAY_TEST_FACE = "6:0010636F,35:0010618E", NVF_PLAY_TEST_GOTO = "14:-67766:3498:8400", NVF_PLAY_TEST_LOOK = "15:0:0", NVF_PLAY_TEST_ACTIVATE = "24,37,40", NVF_PLAY_TEST_MOVE = "27:1:0:walk,33:0:0", NVF_PLAY_TEST_SHOTS = "36:seamless_inside_walked.png,39:seamless_inside_shut.png,42:seamless_inside_open.png" }
+args = ["--play", "--pos=-67900,-14984,9000", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
+run_seconds = 50
+manual = "seamless_inside_open.png (and seamless_inside_walked.png): through the doorway the street, the sky and the distant land at noon, the sky turned as the street is; the sun on the floor inside where its ray passes the doorway (when the sun stands on the doorway's side); seamless_inside_shut.png: the shut door, nothing of the street"
+expect = [
+  { text = "settings: seamless-doors on", label = "the row is switched on" },
+  { re = 'seamless: crossed 0x0010636F into .* \(Walked\)', label = "the player walks into the saloon" },
+  { re = 'seamless: doors 0x0010618E and 0x0010636F close: the player shut them', label = "E from inside shuts the pair" },
+  { re = 'seamless: door 0x0010618E opens with 0x0010636F', label = "E from inside opens it again" },
+  { re = 'seamless: placed view shows door 0x0010618E \(Location \{ world: \d+, interior: None \}\)', label = "the street is drawn through the doorway opened from inside" },
+  "Screenshot saved to seamless_inside_open.png",
+]
+order = [[
+  { re = 'seamless: doors 0x0010618E and 0x0010636F close: the player shut them', label = "the pair is shut from inside" },
+  { text = "seamless: placed view off", label = "the doorway stops showing the street once the door is shut" },
+  { re = 'seamless: door 0x0010618E opens with 0x0010636F', label = "the pair is opened from inside" },
+  { re = 'seamless: placed view shows door 0x0010618E', label = "the doorway shows the street again" },
+  { text = "sky: the sky dome (with the sun disc and glare) shown through the open doorway", label = "with the sky behind it" },
+]]
+forbid = [
+  { re = 'loading screen up: ', label = "a loading screen" },
+  { re = 'seamless: crossed 0x0010618E into', label = "a crossing back out of the saloon" },
+]
+
+[[scenario]]
+name = "seamless-door-vats"
+source = "#5771 (docs/design/seamless-doors.md §8a rule 3, placed-interior plan Phase 6): with the Seamless doors row on, a VATS kill of Sunny Smiles through the saloon's open doorway plays the kill camera inside the room, and the placed view takes the camera's jump into the room for a move into the saloon (by the places' bounds), so the kill camera shows the room, not the street"
+note = "seamless-door-shot's setup (the Prospector Saloon's outside door 0x0010636F and inside door 0x0010618E, a Walk pair; the player 120 units in front of the opening's centre at 14 s, E at 24 s, turned 12° right and 6° down at 25.5 s onto Sunny Smiles 0x00104E85 by the pool table) with her health set to 1 at 18 s and every VATS roll forced to hit; V at 27 s, a mark (left click) and E as in vats-kill-cam, which also gives the frame times: its shot came 3 s after V, and the world aids' clock is slowed under the kill camera. God mode keeps the player alive and the AP unlimited"
+areas = ["activation", "vats", "combat", "renderer"]
+paths = ["engine/nvforever/src/places.rs", "engine/nvf-play/src/vats_mode.rs", "engine/nvf-play/src/kill_cam.rs", "engine/nvf-play/src/combat.rs", "engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_PAUSE = "2:3", NVF_PLAY_TEST_SETTINGS = "2.5:seamless-doors", NVF_PLAY_TEST_FACE = "6:0010636F", NVF_PLAY_TEST_GOTO = "14:-67766:3498:8400", NVF_PLAY_TEST_LOOK = "15:0:0,25.5:12:-6", NVF_PLAY_TEST_EQUIP = "000E3778", NVF_PLAY_TEST_GIVE = "0008ED03:80", NVF_PLAY_TEST_CONSOLE = "18:00104E85.SetActorValue Health 1;18.3:close", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_CONTROL = "16:weapon", NVF_PLAY_TEST_ACTIVATE = "24", NVF_PLAY_TEST_VATS_ROLL = "hit", NVF_PLAY_TEST_VATS_STYLE = "dead-eye", NVF_PLAY_TEST_KEYS = "27:v,27.32:mouse-left,27.36:e", NVF_PLAY_TEST_SHOTS = "30.4:seamless_vats_a.png,30.5:seamless_vats_b.png" }
+args = ["--play", "--pos=-67900,-14984,9000", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
+run_seconds = 45
+manual = "seamless_vats_*.png: the kill camera inside the saloon, the room around Sunny Smiles drawn, not the street"
+expect = [
+  { text = "settings: seamless-doors on", label = "the row is switched on (VATS)" },
+  { re = 'seamless: door 0x0010636F stands open', label = "the pair opens and stands open (VATS)" },
+  { text = "seamless: placed view shows door 0x0010636F", label = "the saloon is drawn through the open doorway" },
+  { re = 'vats mode: marked .*00104E85 \(', label = "VATS marks Sunny Smiles inside, through the open doorway" },
+  { re = 'combat: Sunny Smiles 0x00104E85 killed', label = "the mark's shot kills her" },
+]
+order = [[
+  { re = 'kill camera: Sunny Smiles \S+ killed by the last mark: path ', label = "the kill camera plays for her" },
+  { re = 'seamless: eye in Location \{ world: \d+, interior: Some\(\d+\) \} \(the camera jumped\)', label = "its jump into the room puts the view's eye in the saloon" },
+]]
+forbid = [
+  { re = 'seamless: crossed ', label = "the player stays outside (VATS)" },
+  { re = 'loading screen up: .* for interior', label = "a loading screen into the saloon (VATS)" },
+]
+
+[[scenario]]
+name = "seamless-door-row-off"
+source = "#5771 (docs/design/seamless-doors.md §1, §8a rule 8): with the Seamless doors row off (its default), the saloon's door is a classic load door: nothing is staged, no view carries the placed view's mask and the door travels behind the loading screen"
+note = "seamless-door-open's setup without the row switched on: the Prospector Saloon's outside door 0x0010636F, the face aid in front of it at 6 s and 14 s, E at 24 s"
+areas = ["activation", "renderer"]
+paths = ["engine/nvforever/src/places.rs", "engine/nvforever/src/place_layers.rs", "engine/nvforever/src/place_backdrop.rs", "engine/nvforever/src/world.rs", "engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/vendor/bevy_pbr/src/render/nvf_places.wesl", "engine/vendor/bevy_render/src/view/mod.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_FACE = "6:0010636F", NVF_PLAY_TEST_GOTO = "14:-67766:3498:8400", NVF_PLAY_TEST_LOOK = "15:0:0", NVF_PLAY_TEST_ACTIVATE = "24" }
+args = ["--play", "--pos=-67900,-14984,9000", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
+run_seconds = 40
+expect = [
+  { re = 'loading screen up: .* for interior', label = "the saloon's door travels the classic way, behind the loading screen" },
+]
+forbid = [
+  { text = "placed view", label = "the placed view with the row off" },
+  { text = "settings: seamless-doors on", label = "the row switched on" },
+  { re = 'seamless: (staging|crossed) ', label = "anything staged or crossed with the row off" },
 ]
 
 [[scenario]]
