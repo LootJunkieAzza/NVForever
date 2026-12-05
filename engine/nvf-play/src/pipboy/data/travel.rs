@@ -638,6 +638,10 @@ mod tests {
     fn travel_time_is_the_walk_at_timescale() {
         // 86.8 units a second for 3600 real seconds is one game hour at TimeScale 1.
         assert!((travel_hours(86.8 * 3600.0, 86.8, 1.0) - 1.0).abs() < 1e-5);
+        // Co-op (host or guest) and the player's tweak: none; single player: as walked.
+        assert_eq!(trip_hours(false, true, 86.8 * 3600.0, 86.8, 1.0), 0.0);
+        assert_eq!(trip_hours(true, false, 86.8 * 3600.0, 86.8, 1.0), 0.0);
+        assert!((trip_hours(false, false, 86.8 * 3600.0, 86.8, 1.0) - 1.0).abs() < 1e-5);
         assert!((travel_hours(86.8 * 120.0, 86.8, 30.0) - 1.0).abs() < 1e-5);
         assert_eq!(travel_hours(1000.0, 86.8, 30.0), 0.0);
     }

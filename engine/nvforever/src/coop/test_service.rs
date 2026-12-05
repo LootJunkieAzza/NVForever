@@ -145,6 +145,11 @@ pub(super) fn join_as_test_guest(code: &str, password: &str, load_order: &str) {
         let start = Instant::now();
         let mut welcomed: Option<Instant> = None;
         let at = std::env::var(AT_ENV).ok().and_then(|v| guest_state(&v));
+        let menu_window = std::env::var("NVF_COOP_TEST_GUEST_MENU").ok().and_then(|v| {
+            let (from, to) = v.split_once(':')?;
+            Some((from.trim().parse::<f32>().ok()?, to.trim().parse::<f32>().ok()?))
+        });
+        let mut sent: Option<bool> = None;
         loop {
             let now = Instant::now();
             if let Some(state) = at {
@@ -160,6 +165,21 @@ pub(super) fn join_as_test_guest(code: &str, password: &str, load_order: &str) {
                         None => warn!("co-op test guest: {name} failed to join: {why}"),
                     }
                     return;
+                }
+            }
+            // `NVF_COOP_TEST_GUEST_MENU=<from>:<to>`: from `from` to `to` seconds after it is let
+            // in, the guest says it is in a menu; before and after, in play.
+            if let Some(at) = welcomed {
+                let secs = (now - at).as_secs_f32();
+                let in_menu = menu_window.is_some_and(|(from, to)| secs >= from && secs < to);
+                if sent != Some(in_menu) {
+                    let mut state = nvf_coop::net::PlayerState::at(nvf_coop::net::Place::Exterior(0x000D_A726), [0.0, 0.0, 100.0], 0.0);
+                    if in_menu {
+                        state.more |= nvf_coop::net::more_flag::IN_MENU;
+                    }
+                    guest.set_state(state);
+                    info!("co-op test guest: {name} is {} a menu", if in_menu { "in" } else { "not in" });
+                    sent = Some(in_menu);
                 }
             }
             match (welcomed, guest.id()) {
