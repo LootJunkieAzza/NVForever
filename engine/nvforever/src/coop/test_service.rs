@@ -70,7 +70,7 @@ pub(super) fn test_pickup(real: Res<Time<Real>>, sim: Res<nvf_play::sim::SimStat
     if *done {
         return;
     }
-    if queue_pickup(&sim, &mut *next, reference, after, real.elapsed_secs()) {
+    if queue_pickup(&sim, &mut next, reference, after, real.elapsed_secs()) {
         *done = true;
     }
 }

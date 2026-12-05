@@ -1399,7 +1399,7 @@ fn host_loose(link: &Link, r: &mut Repl, (host_checks, guest, phys): (&mut check
 /// The host makes what a guest dropped: `count` of `base` lying at `pos`, a player's drop,
 /// as the guest's inventory entry was (its condition, mods, magazine and owner, held to
 /// bounds again here even though the rules checked them).
-fn host_make_drop(sim: &mut nvf_play::sim::SimState, base: u32, cell: Option<FormId>, pos: [f32; 3], rot: [f32; 3], count: i32, data: &ItemData) -> Result<FormId, fnv_sim::SimError> {
+fn host_make_drop(sim: &mut nvf_play::sim::SimState, base: u32, cell: Option<FormId>, pos: [f32; 3], rot: [f32; 3], count: i32, data: &ItemData) -> Result<FormId, fnv_sim::world::SimError> {
     let made = sim.world.place(FormId(base), cell, pos, rot, count)?;
     if let Ok(s) = sim.world.get(made) {
         s.player_drop = true;
@@ -2364,7 +2364,7 @@ mod tests {
                 got[who] = settle_pickup(if who == 0 { &mut a } else { &mut b }, h, held_for[who] == 1);
             }
             assert_eq!(got.iter().sum::<i32>(), 1, "exactly one got it");
-            assert_eq!(got[usize::from(!first_is_a)], 0);
+            assert_eq!(got[usize::from(first_is_a)], 0, "the one asked second got nothing");
             assert_eq!(gun_groups(&a).len() + gun_groups(&b).len(), 1);
         }
     }

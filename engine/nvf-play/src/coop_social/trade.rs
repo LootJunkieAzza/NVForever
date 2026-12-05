@@ -644,7 +644,7 @@ mod tests {
         assert!(buyer.buy(0, 1_000).is_err());
         // Asked again for more: a fresh wait for a price.
         let _ = buyer.request(STIM, P, 4);
-        assert_eq!(buyer.asks, vec![Ask { item: STIM, units: P, count: 4, state: AskState::Waiting, got: vec![] }]);
+        assert_eq!(buyer.asks, vec![Ask { item: STIM, units: P, count: 4, state: AskState::Waiting, deal: 0, got: vec![] }]);
         owner.request_heard(STIM, P, 9, 5, 10);
         assert_eq!(owner.offers[0].count, 5, "no more than the owner has");
         owner.request_heard(STIM, P, 1, 0, 10);
