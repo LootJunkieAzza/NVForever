@@ -2796,17 +2796,12 @@ mod tests {
     /// 4-pixel floor, and the sky visibility was always 1 (#5373).
     #[test]
     fn horizon_marches_cap_their_reach_in_pixels() {
-        let source = include_str!("ssao.wesl").replace("
-", "
-");
+        let source = include_str!("ssao.wesl").replace("\r\n", "\n");
         let body = |name: &str| {
             let at = source.find(&format!("fn {name}(")).unwrap_or_else(|| panic!("{name}"));
-            source[at..at + source[at..].find("
-}
-").expect("its end")].to_string()
+            source[at..at + source[at..].find("\n}\n").expect("its end")].to_string()
         };
-        let code = |b: String| b.lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("
-");
+        let code = |b: String| b.lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
         let gtao = code(body("occlusion"));
         assert!(gtao.contains("ao.proj.z * size.y);"), "the main estimate's cap (occlusion)");
         let macro_sky = code(body("macro_sky_visibility"));
