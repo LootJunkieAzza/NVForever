@@ -728,6 +728,13 @@ impl<'a> Game<'a> {
         self.open_dialogue(actor, topic, true)
     }
 
+    /// A successful interaction with the woken actor fulfils its pending wake-and-talk.
+    pub(crate) fn consume_wake_talk(&mut self, actor: FormId) {
+        if self.wake_talk.is_some_and(|(woken, _)| woken == actor) {
+            self.wake_talk = None;
+        }
+    }
+
     fn open_dialogue(&mut self, actor: FormId, topic: Option<FormId>, forced: bool) -> Result<FormId, String> {
         let data = self.data;
         let dv = self.dialogue_view();
@@ -768,14 +775,43 @@ impl<'a> Game<'a> {
             }
             let first = choices[0].info;
             self.dialogue = Some(Conversation { actor, through, line: None, choices, topic_list: true, lines: 0, then: None, ending: false });
+            self.consume_wake_talk(actor);
             self.emit(EventKind::DialogueStarted { actor, topic });
             return Ok(first);
         }
         let listener = Some(FormId::PLAYER_REF);
         // IsActorTalkingThroughActivator holds while its lines are chosen.
         self.talking_through = through.map(|t| (actor, t));
-        let info = self.select_line(actor, listener, topic);
+        let mut info = self.select_line(actor, listener, topic);
         self.talking_through = None;
+        // A talking activator whose talking actor is dead speaks for itself, and has no
+        // line of its own where every line is the actor's (the dam's control panel:
+        // Yes Man's, set by VHDIndependentBattle stage 10): the conversation never
+        // opened, and the quest stayed at stage 10 (a 0.9.0 report, 2026-12-03, a game in
+        // which Yes Man's body was dead). The dead actor's lines are said through the
+        // activator then, so a story step that waits for them is never closed for good
+        // [design; whether the original opens it is not known: observer check 5689-dead-talking-actor].
+        let mut actor = actor;
+        self.dead_through = None;
+        // Only a script's force greet (StartConversation), and then the player's own talk to
+        // that activator (`RefExtra::dead_voice`: its plain talk opens the dead actor's
+        // greeting, which for Yes Man (a Goodbye line) ends with that line and offers no
+        // topics; his topics come from the box's force greet), and only an actor a script gave the activator: the
+        // player's own use of an intercom whose owner died, that no script has made speak,
+        // still gets nothing, as before.
+        if info.is_none() && (forced || through.is_some_and(|t| self.extra.get(&t).is_some_and(|e| e.dead_voice))) {
+            if let Some((dead, t)) = through.and_then(|t| self.dead_talking_actor(t).map(|d| (d, t))) {
+                self.talking_through = Some((dead, t));
+                info = self.select_line(dead, listener, topic);
+                self.talking_through = None;
+                if info.is_some() {
+                    tracing::info!("dialogue: {} is dead: its lines are said through {}", data.name(dead), data.name(t));
+                    actor = dead;
+                    self.dead_through = Some(dead);
+                    self.extra.entry(t).or_default().dead_voice = true;
+                }
+            }
+        }
         let Some(info) = info else {
             self.emit(EventKind::NoLine { speaker: actor, topic });
             return Err(format!("{} has no line of {} to say", data.name(actor), data.name(topic)));
@@ -783,6 +819,7 @@ impl<'a> Game<'a> {
         // Through a talking activator a Goodbye greeting opens a conversation too, which
         // the line ends (`crate::talking_activators`).
         if !forced && through.is_none() && Some(topic) == data.greeting && dv.info(&info).is_some_and(|d| d.goodbye) {
+            self.consume_wake_talk(actor);
             self.extra.entry(actor).or_default().talked_to_pc = true;
             self.say_line(actor, listener, topic, info, LineKind::Greeting);
             return Ok(info);
@@ -792,6 +829,7 @@ impl<'a> Game<'a> {
         // [design, #2724] Opening by any route fulfils this actor's pending walk-up;
         // consume it before the first line's scripts can run (`Game::speak`).
         self.walk_up_greets.remove(&actor);
+        self.consume_wake_talk(actor);
         self.extra.entry(actor).or_default().talked_to_pc = true;
         self.emit(EventKind::DialogueStarted { actor, topic });
         self.speak(actor, topic, info);
@@ -816,6 +854,14 @@ impl<'a> Game<'a> {
     /// asked for, that moment is when the line is picked; the masters set the flag only
     /// on Radio and Conversation lines].
     fn speak(&mut self, actor: FormId, topic: FormId, info: FormId) {
+        self.speak_from(actor, topic, info, 0);
+    }
+
+    /// [`Game::speak`], starting at response `skip` (in response order): the responses
+    /// before it are passed over ([`repeated_responses`]). With every response passed
+    /// over the line is still said, silently: its scripts run, it counts as said, and it
+    /// ends on the next frame with its follow-ups or choices.
+    fn speak_from(&mut self, actor: FormId, topic: FormId, info: FormId, skip: usize) {
         let dv = self.dialogue_view();
         let Some(def) = dv.info(&info) else { return };
         // A SayTo line the actor was saying stops [hypothesis, as for a second SayTo].
@@ -823,17 +869,21 @@ impl<'a> Game<'a> {
         self.mark_said(actor, info, true);
         let order = def.response_order();
         let seconds = self.line_seconds(actor, info);
-        let first = order.first().map_or(seconds, |&r| self.response_seconds(actor, info, r));
+        let first = if skip == 0 {
+            order.first().map_or(seconds, |&r| self.response_seconds(actor, info, r))
+        } else {
+            order.get(skip).map_or(0.0, |&r| self.response_seconds(actor, info, r))
+        };
         self.emit(EventKind::LineStarted { speaker: actor, target: Some(FormId::PLAYER_REF), topic, info, seconds });
         self.cover_info(info);
         if let Some(c) = self.dialogue.as_mut() {
-            c.line = Some(Line { topic, info, response: 0, remaining: first });
+            c.line = Some(Line { topic, info, response: skip, remaining: first });
             c.choices.clear();
             c.lines += 1;
         }
         // The line is up, whether or not a script of it runs: whoever started it reads it next.
         self.dialogue_transition();
-        self.emit_response(actor, def, info, 0);
+        self.emit_response(actor, def, info, skip);
         self.run_line_result(actor, def, info, false);
         if def.has(info_flag::RUN_IMMEDIATELY) {
             self.run_line_result(actor, def, info, true);
@@ -882,7 +932,10 @@ impl<'a> Game<'a> {
         const HELD_RESPONSE: f64 = 1e-6;
         let Some(c) = self.dialogue.as_ref() else { return };
         let actor = c.actor;
-        if !self.present(c.through.unwrap_or(actor)) || self.extra.get(&actor).is_some_and(|e| e.dead) {
+        // A conversation opened with the talking actor already dead (`Game::open_dialogue`)
+        // goes on through the activator, which is what is there; one whose actor dies while
+        // it runs ends, as it always did.
+        if !self.present(c.through.unwrap_or(actor)) || (self.dead_through != Some(actor) && self.extra.get(&actor).is_some_and(|e| e.dead)) {
             self.end_dialogue_as(ended::ACTOR_GONE);
             return;
         }
@@ -893,7 +946,8 @@ impl<'a> Game<'a> {
         line.remaining -= dt;
         // The player's tweak: a response that has run out waits for the player's click
         // (`Game::skip_response`, which calls with no time passing) [design: docs/design/tweaks.md].
-        if self.tweaks.no_auto_continue_dialogue && dt > 0.0 && line.remaining <= 1e-9 {
+        // A line whose responses were all passed over (`Game::speak_from`) has none to hold.
+        if self.tweaks.no_auto_continue_dialogue && dt > 0.0 && line.remaining <= 1e-9 && line.response < order.len() {
             line.remaining = HELD_RESPONSE;
             if let Some(c) = self.dialogue.as_mut() {
                 c.line = Some(line);
@@ -948,7 +1002,9 @@ impl<'a> Game<'a> {
     /// 4. otherwise, if the line has follow-up lines (TCFU), the first one the actor can
     ///    say is said next, with no choice by the player [owner statement 2026-10-10:
     ///    follow-ups have no player response, as in Doc Mitchell's farewell; not yet
-    ///    captured; hypothesis: the first sayable of several, dialogue.md §3.4];
+    ///    captured; hypothesis: the first sayable of several, dialogue.md §3.4]; its
+    ///    first responses that only repeat one this line said are passed over
+    ///    ([`repeated_responses`]);
     /// 5. otherwise the player is offered choices ([`Game::build_choices`]); with
     ///    nothing to offer the conversation ends [hypothesis].
     ///
@@ -972,6 +1028,7 @@ impl<'a> Game<'a> {
         if !def.has(info_flag::RUN_IMMEDIATELY) {
             self.run_line_result(actor, def, info, true);
         }
+        self.softlock_seen.complete_line(info);
         for t in self.player.topics.learn(&def.add_topics) {
             self.emit(EventKind::TopicAdded { topic: t, by: Some(info) });
         }
@@ -988,7 +1045,8 @@ impl<'a> Game<'a> {
         }
         if let Some(f) = self.next_follow_up(actor, def) {
             self.drop_held_greet();
-            self.speak(actor, dv.info(&f).and_then(|d| d.topic).unwrap_or(FormId(0)), f);
+            let skip = dv.info(&f).map_or(0, |fd| repeated_responses(def, fd));
+            self.speak_from(actor, dv.info(&f).and_then(|d| d.topic).unwrap_or(FormId(0)), f, skip);
             return;
         }
         let choices = self.build_choices(actor, topic, def);
@@ -1684,6 +1742,7 @@ impl<'a> Game<'a> {
 
     fn end_dialogue_as(&mut self, reason: &'static str) -> bool {
         let Some(c) = self.dialogue.take() else { return false };
+        self.dead_through = None;
         if let Some(l) = c.line {
             self.emit(EventKind::LineEnded { speaker: c.actor, info: l.info, cut: true });
         }
@@ -1998,6 +2057,26 @@ impl<'a> Game<'a> {
             })
             .unwrap_or(0)
     }
+}
+
+/// How many of a follow-up line's first responses (in response order) only repeat, word
+/// for word, a response the line before it has just said: they are passed over, so a
+/// sentence is not said twice in a row. In FalloutNV.esm two follow-ups do this: Ranger
+/// Ghost's first greeting (INFO 0015E605) says "You a Courier? …" as its second response
+/// and its follow-up 0015E608, which carries her choices and end script, has that one
+/// response again (with its own voice file); Joana's Goodbye "Follow me, hon." (INFO
+/// 0012589A) leads to a Goodbye line of the same words (001263FA) [observed: `fnvtool
+/// dialogue lines --all`, 2026-11-30: of 2,477 follow-up links these are the only two
+/// whose target repeats a response's text]. The other greeting leading to 0015E608
+/// (0015E606, for a sneaking player) does not say the sentence, so 0015E608 keeps it.
+/// [design, issue #5120: the owner heard Ghost say it twice; what the original does
+/// here is not checked.]
+fn repeated_responses(said: &InfoDef, next: &InfoDef) -> usize {
+    let same = |text: &str| {
+        let t = text.trim();
+        !t.is_empty() && said.responses.iter().any(|r| r.text.trim() == t)
+    };
+    next.response_order().iter().take_while(|&&r| same(&next.responses[r].text)).count()
 }
 
 /// Where a topic goes in the topic list ([`Game::build_choices`]): topic priority,
