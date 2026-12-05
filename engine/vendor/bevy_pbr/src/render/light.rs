@@ -445,7 +445,7 @@ pub fn extract_lights(
             )>,
         >,
     >,
-    visibility_extraction_system_param: VisibilityExtractionSystemParam,
+    mut visibility_extraction_system_param: VisibilityExtractionSystemParam,
     mut existing_render_shadow_map_visible_entities: Query<(
         Entity,
         &mut RenderExtractedShadowMapVisibleEntities,
@@ -459,6 +459,7 @@ pub fn extract_lights(
 ) {
     // NVForever light view counts: the system's time.
     let nvf_start = nvf_counting().then(std::time::Instant::now);
+    visibility_extraction_system_param.prepare_lookup();
     let mapper = &visibility_extraction_system_param.mapper;
 
     // NOTE: These shadow map resources are extracted here as they are used here too so this avoids
@@ -559,10 +560,7 @@ pub fn extract_lights(
                 let visible_mesh_entities = cubemap_visible_entities.get(face_index as usize);
                 extracted_entities.extend(visible_mesh_entities.entities.iter().map(
                     |main_entity| {
-                        let render_entity = match mapper.get(*main_entity) {
-                            Ok(render_entity) => **render_entity,
-                            Err(_) => Entity::PLACEHOLDER,
-                        };
+                        let render_entity = visibility_extraction_system_param.resolve(*main_entity);
                         (render_entity, MainEntity::from(*main_entity))
                     },
                 ));
@@ -694,10 +692,7 @@ pub fn extract_lights(
                 .entities;
             entities_cpu_culling.clear();
             entities_cpu_culling.extend(visible_entities.entities.iter().map(|main_entity| {
-                let render_entity = match mapper.get(*main_entity) {
-                    Ok(render_entity) => **render_entity,
-                    Err(_) => Entity::PLACEHOLDER,
-                };
+                let render_entity = visibility_extraction_system_param.resolve(*main_entity);
                 (render_entity, MainEntity::from(*main_entity))
             }));
 
@@ -870,10 +865,8 @@ pub fn extract_lights(
                     };
                     extracted_entities.extend(visible_mesh_entities.entities.iter().map(
                         |main_entity| {
-                            let render_entity = match mapper.get(*main_entity) {
-                                Ok(render_entity) => **render_entity,
-                                Err(_) => Entity::PLACEHOLDER,
-                            };
+                            let render_entity =
+                                visibility_extraction_system_param.resolve(*main_entity);
                             (render_entity, MainEntity::from(*main_entity))
                         },
                     ));
