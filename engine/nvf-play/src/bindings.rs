@@ -171,6 +171,10 @@ pub enum Control {
     /// Open the emote wheel (`crate::emotes`), NVForever's own, unbound until the player
     /// binds it [design].
     Emote,
+    /// Co-op voice chat: talk while held, in Push to Talk mode (`crate::coop_voice`), NVForever's
+    /// own, bound to B by default: V, the natural key, is the original's VATS key and a binding
+    /// never shares its key, and B is free in the original's key layout [design].
+    VoicePushToTalk,
     /// Open and close the console (the original's ` key; Stewie's Tweaks iConsoleKey), a
     /// binding like any other [design: owner 2026-11-16: "make the console hotkey and
     /// screenshot hotkey a normal rebindable key"].
@@ -189,8 +193,7 @@ pub enum Control {
 /// maintainer's decision on #3002]; Photo Mode unbound, no key and no controller button,
 /// until the player binds it under Controls, Actions (the pause menu's Photo Mode entry
 /// opens it meanwhile) [design, #3634: the maintainer's decision].
-pub const GAME_CONTROLS: [(Control, &str, u32); 67] = [
-
+pub const GAME_CONTROLS: [(Control, &str, u32); 68] = [
     (Control::Forward, "Forward", 0x0011FF13),
     (Control::Back, "Back", 0x001FFF14),
     (Control::SlideLeft, "Slide Left", 0x001EFF17),
@@ -258,6 +261,7 @@ pub const GAME_CONTROLS: [(Control, &str, u32); 67] = [
     (Control::ActivateGrab, "Activate Grab", 0xFFFFFFFF),
     (Control::Ping, "Ping", 0xFFFFFFFF),
     (Control::Emote, "Emote", 0xFFFFFFFF),
+    (Control::VoicePushToTalk, "Voice: Push to Talk", 0x0030FFFF),
     // Bound by default, as before they were bindings (the keys as the INI codes them).
     (Control::Console, "Console", 0x0029FFFF),
     (Control::Screenshot, "Screenshot", 0x0058FFFF),
@@ -838,6 +842,7 @@ pub fn label(c: Control) -> &'static str {
         ActivateGrab => "Grab (Hold)",
         Ping => "Ping",
         Emote => "Emote",
+        VoicePushToTalk => "Voice: Push to Talk",
         Console => "Console",
         Screenshot => "Screenshot",
     }
@@ -2320,9 +2325,11 @@ mod tests {
             assert!(x.key.is_some() || x.mouse.is_some(), "{c:?}");
         }
         let extra = GAME_CONTROLS.len() - BOUND_EXTRA_CONTROLS;
-        for (c, _, _) in &GAME_CONTROLS[TWEAK_CONTROLS..extra] {
+        // Push to Talk, the voice chat's, starts on B (a key no other default binding uses).
+        for (c, _, _) in GAME_CONTROLS[TWEAK_CONTROLS..extra].iter().filter(|(c, _, _)| *c != Control::VoicePushToTalk) {
             assert_eq!(b.get(*c), Binding { key: None, mouse: None }, "{c:?}");
         }
+        assert_eq!(b.get(Control::VoicePushToTalk), Binding { key: Some(KeyCode::KeyB), mouse: None });
         assert_eq!(b.get(Control::Console), Binding { key: Some(KeyCode::Backquote), mouse: None });
         assert_eq!(b.get(Control::Screenshot), Binding { key: Some(KeyCode::F12), mouse: None });
     }

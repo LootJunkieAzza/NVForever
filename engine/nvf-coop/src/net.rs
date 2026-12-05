@@ -67,6 +67,7 @@ use std::time::{Duration, Instant};
 use crate::guard::{FormCheck, Guard, Kind, Rate, Reason, Rule, Stats, Verdict};
 use crate::rel::{Frame, Reliable, ITEM_MAX, PACKET_BUDGET};
 use crate::seam::{Admission, Admit, Transport};
+use crate::voice::{self, Receiver as VoiceReceiver, Sender as VoiceSender, VoiceFrame};
 
 pub use crate::repl::ActorPose;
 use crate::repl::{ACTORS_PER_PACKET, ACTOR_BYTES};
@@ -82,11 +83,12 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// the players' actions for each other on the reliable stream (item kind
 /// [`crate::action::ACTION`], the social layer's duels and trades), which a 140 host refuses.
 /// 142: a player's state carries its flashlight's look ([`PlayerState::light`], while
-/// [`flag::LIGHT`] is set).
-/// 150: the explosion item (`repl::Blast`, item kind 0x13, both ways).
-/// A game joins only a host of exactly its own version, so a build with the item and one
-/// without it never meet.
-pub const VERSION: u8 = 150;
+/// [`flag::LIGHT`] is set). 150 adds the explosion item (`repl::Blast`, item kind 0x13, both
+/// ways), on main. 159 adds the host's extra-games choice to the reliable effects
+/// ([`crate::repl::Effect::Games`], tag 9), which an older guest cannot unpack. 178 adds the
+/// voice lane ([`Msg::Voice`], kind 32). A game joins only a host of exactly its own version,
+/// so a build with the item and one without it never meet.
+pub const VERSION: u8 = 178;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
 /// A peer that sends nothing for this long is lost (shown frozen, still in its slot).
@@ -127,6 +129,11 @@ pub const TRAFFIC_ADDRS: usize = MAX_GUESTS + 4;
 /// frames are not taken (nor acknowledged) until the game takes its events, so the
 /// sender keeps them.
 pub const EVENTS_MAX: usize = 4096;
+
+/// Voice frames waiting for the game at most; the oldest are dropped first [design: 256, about
+/// a second of five talkers at 50 frames a second, so a stalled game never fills
+/// [`EVENTS_MAX`] with voice].
+pub const VOICE_EVENTS_MAX: usize = 256;
 
 /// Where a player is: an interior cell, or a worldspace (exterior), by FormID in the
 /// game's load order. Both games must run the same load order for the IDs to agree.
@@ -623,6 +630,9 @@ pub enum Msg {
     /// packets of one round share `seq`. `ms`: the host's clock when the round went (its
     /// session's milliseconds), so a guest can tell how late each round is.
     Actors { seq: u32, ms: u32, poses: Vec<ActorPose> },
+    /// One frame of proximity voice ([`crate::voice`]), unreliable: a guest's to the host,
+    /// and from it to the other players. Sent once, never resent.
+    Voice(VoiceFrame),
 }
 
 impl Msg {
@@ -651,6 +661,7 @@ impl Msg {
             Msg::Door { .. } => Kind::Door,
             Msg::Revive { .. } => Kind::Revive,
             Msg::Actors { .. } => Kind::Actors,
+            Msg::Voice(_) => Kind::Voice,
         }
     }
 }
@@ -724,6 +735,10 @@ pub enum Event {
     /// Some of the host's moving actors (guests only), with the host's clock when they
     /// went (milliseconds) and this game's when they came.
     Actors { ms: u32, here_ms: u32, poses: Vec<ActorPose> },
+    /// A voice frame from player `frame.player`, taken once and in order (late and repeated
+    /// ones dropped). On the host, a guest's reaches the other players only through
+    /// [`Session::relay_voice`].
+    Voice(VoiceFrame),
 }
 
 impl Event {
@@ -734,7 +749,7 @@ impl Event {
             Event::Welcomed(id) | Event::Lost(id) | Event::Back(id) | Event::Left(id) => Some(*id),
             Event::Joined { id, .. } | Event::State { id, .. } | Event::Look { id, .. } | Event::Named { id, .. } | Event::Reliable { id, .. } | Event::RelReset { id } => Some(*id),
             Event::Refused | Event::HostLost | Event::HostBack | Event::HostGone | Event::Kicked { .. } => Some(0),
-            Event::Npcs(_) | Event::Hit { .. } | Event::Unlocked { .. } | Event::Clock(_) | Event::Scene(_) | Event::Lines(_) | Event::Presence { .. } | Event::Wear(_) | Event::Door { .. } | Event::Revived { .. } | Event::ReviveAsked { .. } | Event::Actors { .. } => None,
+            Event::Npcs(_) | Event::Hit { .. } | Event::Unlocked { .. } | Event::Clock(_) | Event::Scene(_) | Event::Lines(_) | Event::Presence { .. } | Event::Wear(_) | Event::Door { .. } | Event::Revived { .. } | Event::ReviveAsked { .. } | Event::Actors { .. } | Event::Voice(_) => None,
         }
     }
 
@@ -893,6 +908,9 @@ pub struct Session {
     world: WorldWire,
     /// When this session began (the clock of [`Msg::Actors`]).
     started: Instant,
+    /// The voice lane: the local frames' numbers and the order check on those heard.
+    voice_out: VoiceSender,
+    voice_in: VoiceReceiver,
 }
 
 impl Session {
@@ -945,6 +963,8 @@ impl Session {
             guard: Guard::default(),
             world: WorldWire { hit_seq: new_token() as u16, ..WorldWire::default() },
             started: Instant::now(),
+            voice_out: VoiceSender::default(),
+            voice_in: VoiceReceiver::default(),
         }
     }
 
@@ -1170,6 +1190,28 @@ impl Session {
             for _ in 0..COPIES {
                 self.sock_send(&msg, addr);
             }
+        }
+    }
+
+    /// This player's own voice frame (`data`, at most [`voice::VOICE_FRAME_MAX`]): to the
+    /// host, or from the host to every guest. Sent once, never resent. False when it is
+    /// over the size or this player has no id yet.
+    pub fn send_voice(&mut self, data: Vec<u8>) -> bool {
+        let Some(id) = self.id() else { return false };
+        let Some(frame) = self.voice_out.frame(id, data) else { return false };
+        self.to_all(&Msg::Voice(frame));
+        true
+    }
+
+    /// Guest `except`'s frame [`Event::Voice`], once taken: to every other guest, once
+    /// (host only). The sender's id is the guard's, so the frame goes as it came.
+    pub fn relay_voice(&self, except: u8, frame: VoiceFrame) {
+        if !self.is_host() {
+            return;
+        }
+        let msg = Msg::Voice(frame);
+        for addr in self.peers.iter().filter(|o| o.id != except).filter_map(|o| o.addr) {
+            self.sock_send(&msg, addr);
         }
     }
 
@@ -1471,6 +1513,16 @@ impl Session {
                 }
             }
         }
+        // Voice never crowds the others out: a talker's backlog drops its own oldest first.
+        if matches!(e, Event::Voice(_)) {
+            let held = self.events.iter().filter(|o| matches!(o, Event::Voice(_))).count();
+            if held >= VOICE_EVENTS_MAX {
+                if let Some(i) = self.events.iter().position(|o| matches!(o, Event::Voice(_))) {
+                    self.events.remove(i);
+                    self.events_dropped += 1;
+                }
+            }
+        }
         if e.newest_only() {
             let kind = std::mem::discriminant(&e);
             if let Some(old) = self.events.iter_mut().find(|o| std::mem::discriminant(&**o) == kind) {
@@ -1681,6 +1733,13 @@ impl Session {
             // Dropped by the guard: only the host sends these.
             Msg::Welcome { .. } | Msg::Full { .. } | Msg::Who | Msg::Kicked { .. } | Msg::Names { .. } => {}
             Msg::Npcs { .. } | Msg::Lines { .. } | Msg::Presence { .. } | Msg::Wear { .. } | Msg::Clock(_) | Msg::Scene(_) | Msg::Actors { .. } => {}
+            // Checked by the guard (size, the sender's own id, rate); late and repeated
+            // frames end here, the rest wait for [`Session::relay_voice`].
+            Msg::Voice(f) => {
+                if peer.is_some() && self.voice_in.take(f.player, f.seq, now) {
+                    self.push_event(Event::Voice(f));
+                }
+            }
         }
     }
 
@@ -1936,6 +1995,12 @@ impl Session {
             Msg::Revive { target, by, perks } => {
                 if Some(target) == me && self.world.heard_copies.first(revive_key(target, by, perks), now) {
                     self.push_event(Event::Revived { by, perks });
+                }
+            }
+            // From the host: the speaker is another player (never this one).
+            Msg::Voice(f) => {
+                if Some(f.player) != me && self.voice_in.take(f.player, f.seq, now) {
+                    self.push_event(Event::Voice(f));
                 }
             }
             // A guest's messages, for the host only.
@@ -2199,6 +2264,16 @@ impl Link {
     /// [`Session::send_revive`].
     pub fn send_revive(&self, target: u8, perks: u8) {
         self.with(|s| s.send_revive(target, perks));
+    }
+
+    /// [`Session::send_voice`].
+    pub fn send_voice(&self, data: Vec<u8>) -> bool {
+        self.with(|s| s.send_voice(data))
+    }
+
+    /// [`Session::relay_voice`].
+    pub fn relay_voice(&self, except: u8, frame: VoiceFrame) {
+        self.with(|s| s.relay_voice(except, frame));
     }
 
     /// [`Session::relay_door`].
@@ -2478,6 +2553,12 @@ pub(crate) fn encode(msg: &Msg) -> Vec<u8> {
                 }
             }
         }
+        Msg::Voice(f) => {
+            if let Some(body) = voice::encode(f) {
+                b.push(32);
+                b.extend_from_slice(&body);
+            }
+        }
         Msg::Actors { seq, ms, poses } => {
             b.push(31);
             b.extend_from_slice(&seq.to_le_bytes());
@@ -2702,6 +2783,11 @@ pub(crate) fn decode(b: &[u8]) -> Option<Msg> {
             let poses = (0..n).map(|_| ActorPose::read(&mut pr)).collect::<Option<Vec<_>>>()?;
             Msg::Actors { seq, ms, poses }
         }
+        32 => {
+            let f = voice::decode(r.0)?;
+            r.0 = &[];
+            Msg::Voice(f)
+        }
         _ => return None,
     };
     r.0.is_empty().then_some(msg)
@@ -2898,6 +2984,8 @@ mod tests {
             Msg::Door { reference: 0x0010_C0DE, open: true },
             Msg::Revive { target: 2, by: 0, perks: revive_perk::CURE_RADS },
             Msg::Actors { seq: 4, ms: 123_456, poses: Vec::new() },
+            Msg::Voice(VoiceFrame { player: 2, seq: 65_535, data: vec![9; 120] }),
+            Msg::Voice(VoiceFrame { player: 0, seq: 0, data: Vec::new() }),
             Msg::Actors { seq: 5, ms: 0, poses: (0..ACTORS_PER_PACKET as u32).map(pose).collect() },
         ] {
             let bytes = encode(&msg);
@@ -3191,6 +3279,158 @@ mod tests {
         assert_eq!(hits, vec![&Event::Hit { id: 1, by: 0, hit: hit(0x00AB_C104) }, &Event::Hit { id: 1, by: 0, hit: hit(0x00AB_C105) }]);
         let hurt: Vec<&Event> = seen[1].iter().filter(|e| matches!(e, Event::Hit { .. })).collect();
         assert_eq!(hurt, vec![&Event::Hit { id: 0, by: 0x0010_AAAA, hit: hit(0x7) }]);
+    }
+
+    /// The host's checks on a guest's voice frames: the player is the sender's own id, an
+    /// oversize frame never parses, and the rate is a burst of 10 then 60 a second.
+    #[test]
+    fn the_host_checks_a_guests_voice_frames() {
+        let (hub, mut host, _a, mut clock) = host_with_raw_guest();
+        let raw = hub.endpoint(addr(2));
+        let frame = |player: u8, seq: u16| encode(&Msg::Voice(VoiceFrame { player, seq, data: vec![1; 80] }));
+        // Naming another player: dropped and counted against the guest.
+        let bad = host.bad_messages(1);
+        raw.send_to(&frame(4, 0), addr(1)).unwrap();
+        raw.send_to(&frame(0, 1), addr(1)).unwrap();
+        // Over the size: it does not parse.
+        let mut big = encode(&Msg::Voice(VoiceFrame { player: 1, seq: 2, data: Vec::new() }));
+        big.extend_from_slice(&[0; voice::VOICE_FRAME_MAX + 1]);
+        raw.send_to(&big, addr(1)).unwrap();
+        clock += Duration::from_millis(10);
+        host.tick(clock);
+        // The forged ids and the oversize frame each count as a bad message.
+        assert!(!host.take_events().iter().any(|e| matches!(e, Event::Voice(_))));
+        assert_eq!(host.bad_messages(1), bad + 3);
+        // The right id, the largest size: taken.
+        let mut max = encode(&Msg::Voice(VoiceFrame { player: 1, seq: 3, data: Vec::new() }));
+        max.extend_from_slice(&[5; voice::VOICE_FRAME_MAX]);
+        raw.send_to(&max, addr(1)).unwrap();
+        clock += Duration::from_millis(10);
+        host.tick(clock);
+        let got: Vec<_> = host.take_events().into_iter().filter(|e| matches!(e, Event::Voice(_))).collect();
+        assert_eq!(got.len(), 1, "{got:?}");
+        // A second of quiet refills the bucket.
+        clock += Duration::from_secs(1);
+        // A burst: 30 frames at once; only the bucket's burst (10, plus what the tick
+        // refilled) is taken.
+        for seq in 10..40 {
+            raw.send_to(&frame(1, seq), addr(1)).unwrap();
+        }
+        clock += Duration::from_millis(10);
+        host.tick(clock);
+        let n = host.take_events().iter().filter(|e| matches!(e, Event::Voice(_))).count();
+        assert!((10..=11).contains(&n), "{n}");
+        assert!(host.guard_stats().dropped.iter().any(|(k, r, c)| *k == Kind::Voice && *r == Reason::Rate && *c >= 19));
+        // Sustained 50 a second (20 ms frames) is within the rate.
+        let mut taken = 0;
+        for seq in 100..200 {
+            raw.send_to(&frame(1, seq), addr(1)).unwrap();
+            clock += Duration::from_millis(20);
+            host.tick(clock);
+            taken += host.take_events().iter().filter(|e| matches!(e, Event::Voice(_))).count();
+        }
+        assert_eq!(taken, 100);
+    }
+
+    /// A transport that loses every fifth voice packet it hears (the third of each five)
+    /// and holds back the first of each five behind the next, as the internet does.
+    struct Lossy {
+        inner: crate::seam::memory::Memory,
+        heard: u32,
+        held: Option<(Vec<u8>, SocketAddr)>,
+        ready: VecDeque<(Vec<u8>, SocketAddr)>,
+    }
+
+    impl Lossy {
+        fn new(inner: crate::seam::memory::Memory) -> Self {
+            Self { inner, heard: 0, held: None, ready: VecDeque::new() }
+        }
+    }
+
+    impl Transport for Lossy {
+        fn send_to(&self, bytes: &[u8], to: SocketAddr) -> std::io::Result<usize> {
+            self.inner.send_to(bytes, to)
+        }
+
+        fn recv_from(&mut self, buf: &mut [u8]) -> std::io::Result<Option<(usize, SocketAddr)>> {
+            if let Some((bytes, from)) = self.ready.pop_front() {
+                buf[..bytes.len()].copy_from_slice(&bytes);
+                return Ok(Some((bytes.len(), from)));
+            }
+            loop {
+                let Some((n, from)) = self.inner.recv_from(buf)? else { return Ok(None) };
+                // A voice packet: the magic, the version, then kind 32.
+                if n > 5 && buf[5] == 32 {
+                    self.heard += 1;
+                    match self.heard % 5 {
+                        3 => continue,
+                        1 => {
+                            self.held = Some((buf[..n].to_vec(), from));
+                            continue;
+                        }
+                        2 => {
+                            if let Some(h) = self.held.take() {
+                                self.ready.push_back(h);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                return Ok(Some((n, from)));
+            }
+        }
+
+        fn local_addr(&self) -> std::io::Result<SocketAddr> {
+            self.inner.local_addr()
+        }
+    }
+
+    /// Two guests and a host talk through the relay over a transport that loses and
+    /// reorders: each hears the others' frames in order and without repeats, some lost;
+    /// a frame arriving behind a newer one is dropped, not passed on.
+    #[test]
+    fn voice_frames_cross_the_relay_with_loss_and_reorder() {
+        let hub = Hub::new();
+        let mut host = Session::host_on(Box::new(Lossy::new(hub.endpoint(addr(1)))), Box::new(secret()));
+        let mut a = Session::join_on(Box::new(Lossy::new(hub.endpoint(addr(2)))), Box::new(secret()), &[addr(1)], 0, "A", 1);
+        let mut b = Session::join_on(Box::new(Lossy::new(hub.endpoint(addr(3)))), Box::new(secret()), &[addr(1)], 0, "B", 2);
+        let mut clock = Instant::now();
+        let step = Duration::from_millis(10);
+        run(&mut [&mut host, &mut a, &mut b], &mut clock, step, |seen| welcomed(&seen[1]) && welcomed(&seen[2]));
+        let ida = a.id().unwrap();
+        let sent = 60u16;
+        let mut seen: Vec<Vec<VoiceFrame>> = vec![Vec::new(); 3];
+        for i in 0..sent + 6 {
+            if i < sent {
+                assert!(a.send_voice(vec![i as u8; 100]));
+                assert!(host.send_voice(vec![i as u8; 100]));
+            }
+            for _ in 0..2 {
+                clock += step;
+                for (k, s) in [&mut host, &mut a, &mut b].into_iter().enumerate() {
+                    s.tick(clock);
+                    for e in s.take_events() {
+                        if let Event::Voice(f) = e {
+                            // The host's game passes a guest's frame on, once taken.
+                            if k == 0 {
+                                s.relay_voice(f.player, f.clone());
+                            }
+                            seen[k].push(f);
+                        }
+                    }
+                }
+            }
+        }
+        let from = |k: usize, player: u8| seen[k].iter().filter(|f| f.player == player).map(|f| f.seq).collect::<Vec<_>>();
+        for (k, player) in [(0usize, ida), (1, 0), (2, 0), (2, ida)] {
+            let seqs = from(k, player);
+            assert!(seqs.windows(2).all(|w| w[0] < w[1]), "{k} {player}: {seqs:?}");
+            assert!(!seqs.is_empty() && seqs.len() < sent as usize, "{k} {player}: {}", seqs.len());
+            assert!(seqs.iter().all(|&q| q < sent));
+        }
+        // The sender never hears itself back.
+        assert!(from(1, ida).is_empty());
+        assert!(seen[2].iter().all(|f| f.data.len() == 100 && f.data.iter().all(|&x| x == f.data[0])));
     }
 
     /// A revive's reviver is its sender, whatever the message names, and its perks keep
@@ -3571,6 +3811,27 @@ mod tests {
         assert!(host.heard.len() <= TRAFFIC_ADDRS && host.sent.borrow().len() <= TRAFFIC_ADDRS);
         assert!(host.heard.contains_key(&addr(2)));
         assert!(host.traffic().iter().any(|t| t.id == 1 && t.heard > 0 && t.sent > 0));
+    }
+
+    /// A game that takes no events keeps a bounded backlog of voice, the oldest dropped first,
+    /// and other events are not crowded out by it.
+    #[test]
+    fn waiting_voice_is_bounded_and_does_not_crowd_out_other_events() {
+        let (h, _) = pair(addr(1), addr(2));
+        let mut s = Session::host_on(Box::new(h), Box::new(secret()));
+        s.push_event(Event::Joined { id: 1, name: String::new() });
+        for i in 0..(VOICE_EVENTS_MAX * 3) as u16 {
+            s.push_event(Event::Voice(crate::voice::VoiceFrame { player: 1, seq: i, data: vec![1, 2, 3] }));
+        }
+        let voice = s.events.iter().filter(|e| matches!(e, Event::Voice(_))).count();
+        assert_eq!(voice, VOICE_EVENTS_MAX);
+        assert!(matches!(s.events[0], Event::Joined { .. }));
+        for _ in 0..16 {
+            s.push_event(Event::Left(1));
+        }
+        assert_eq!(s.events.iter().filter(|e| matches!(e, Event::Left(_))).count(), 16, "other events still fit");
+        let oldest = s.events.iter().find_map(|e| if let Event::Voice(f) = e { Some(f.seq) } else { None });
+        assert_eq!(oldest, Some((VOICE_EVENTS_MAX * 2) as u16), "the oldest were the ones dropped");
     }
 
     /// Waiting events stay bounded when the game takes none: a player's state replaces
