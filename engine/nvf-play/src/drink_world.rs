@@ -382,18 +382,24 @@ fn events(
     time: Res<Time>,
 ) {
     let w = &mut *world;
-    for e in events.read() {
+    let batch: Vec<DrinkEvent> = events.read().copied().collect();
+    for e in &batch {
         let Some(at) = w.at.as_mut().filter(|a| a.bottle == e.bottle && !a.over) else { continue };
+        // A drinker that passes out in the same tick as its last shrink does not sip: its
+        // body is laid down, not lifting a glass.
+        let passes_out = |slot: usize| batch.iter().any(|x| x.bottle == e.bottle && matches!(x.event, Event::PassedOut { slot: s, .. } if s == slot));
         match e.event {
             Event::Shrink { slot, step, .. } if slot == at.slot && !at.held => {
+                if !passes_out(slot) {
+                    sip.write(Sip { who: SipTarget::Me });
+                }
                 let Some(item) = sim.forms.by_edid(dt::BOTTLE_EDID) else { continue };
                 drinks.write(ContestDrink { item: item.0 });
-                sip.write(Sip { who: SipTarget::Me });
                 w.drinks += 1;
                 info!("drink world: {}: drink {step}: this player drinks", at.bar.key);
             }
             // Another drinker's sip, shown on its body by every game at the table.
-            Event::Shrink { slot, .. } if slot != at.slot => {
+            Event::Shrink { slot, .. } if slot != at.slot && !passes_out(slot) => {
                 match at.whos.get(slot).copied().flatten() {
                     Some(Who::Npc(r)) => {
                         sip.write(Sip { who: SipTarget::Npc(r) });
