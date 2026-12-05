@@ -692,6 +692,8 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                 fnv_game::sound::CoopEffect::Music(m) => Some(Effect::Music { music: m.0 }),
                 fnv_game::sound::CoopEffect::Anim { on, group, flag } => Some(Effect::Anim { on: on.0, group, flag: flag.clamp(0, 2) as u8, settled: false }),
                 fnv_game::sound::CoopEffect::AnimReset(on) => Some(Effect::AnimReset { on: on.0 }),
+                fnv_game::sound::CoopEffect::Shader { on, shader, millis } => Some(Effect::Shader { on: on.0, shader: shader.0, millis }),
+                fnv_game::sound::CoopEffect::ShaderStop { on, shader } => Some(Effect::ShaderStop { on: on.0, shader: shader.0 }),
                 fnv_game::sound::CoopEffect::PlayerMoved => {
                     // Where the script put the host's player.
                     let s = sim.world.peek(FormId::PLAYER_REF)?;
@@ -961,7 +963,14 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
             if !in_area(&sim.world, *rf, place, feet) {
                 continue;
             }
-            let vals = [stage.map(|stage| Value::Critical { stage }), source.map(|s| Value::Pile { source: s.0 })];
+            // A culled actor the host's scripts made (a dynamic reference) that this guest
+            // never drew alive (it came late) is made first, so its pile has a body to
+            // search; one it has is left as it is (`Value::Exists` on a made reference).
+            let body = stage.filter(|s| fnv_game::functions::critical_stage_culls(*s)).filter(|_| rf.is_dynamic()).and_then(|_| {
+                let st = sim.world.peek(*rf)?;
+                matches!(sim.world.forms.get(st.base).map(|b| &b.data), Some(fnv_sim::forms::BaseData::Actor(_))).then_some(Value::Exists { base: st.base.0, cell: st.cell.map_or(0, |c| c.0), pos: st.pos, rot: st.rot })
+            });
+            let vals = [body, stage.map(|stage| Value::Critical { stage }), source.map(|s| Value::Pile { source: s.0 })];
             for v in vals.into_iter().flatten() {
                 if shadow.take(rf.0, &v) {
                     changes.push(Change { reference: rf.0, value: v });
@@ -1222,6 +1231,15 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                                     }
                                 }
                                 Effect::AnimReset { on } => g.anims.reset(FormId(on)),
+                                // The disintegration and goo shaders, from the host's stage
+                                // change on: drawn here by the same effect-shader system,
+                                // timed by the host's own call.
+                                Effect::Shader { on, shader, millis } => {
+                                    let data = g.data;
+                                    let duration = (millis != 0).then(|| f64::from(millis) / 1000.0);
+                                    g.script_looks.play(FormId(on), FormId(shader), duration, |s| fnv_game::functions::misc::hologram_colour(&data.load_order, data.edid_of.get(&s).map(String::as_str), s));
+                                }
+                                Effect::ShaderStop { on, shader } => g.script_looks.stop(FormId(on), FormId(shader)),
                                 // A checkpoint's hand-over is the progress side's (piece 3):
                                 // the host sends none.
                                 Effect::Checkpoint { .. } => {}

@@ -101,7 +101,12 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// tables' views), which an older build would ignore without saying so.
 /// 198 adds the host's lobby settings, every row by key ([`crate::repl::Effect::Lobby`],
 /// tag 11), which an older guest cannot unpack.
-pub const VERSION: u8 = 198;
+/// 202 adds two components on the change stream, an actor's critical stage
+/// ([`crate::repl::Value::Critical`]: the stage that culls a disintegrated body) and an
+/// ash or goo pile's source actor ([`crate::repl::Value::Pile`]), and the disintegration and
+/// goo shaders on the effects item ([`crate::repl::Effect::Shader`], tag 9, and `ShaderStop`,
+/// tag 10); an older host or guest cannot unpack them.
+pub const VERSION: u8 = 202;
 
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;

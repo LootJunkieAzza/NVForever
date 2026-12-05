@@ -299,3 +299,37 @@ fn a_pile_link_across_id_spaces_names_only_its_own_body() {
     assert_eq!(guest.follow_ash_pile(later, FormId(0xFF00_0999)), PileLink::Wait);
     assert_eq!(guest.ash_pile_source(later), None);
 }
+
+const PLAY_MAGIC_SHADER_VISUALS: u16 = 0x1123;
+const STOP_MAGIC_SHADER_VISUALS: u16 = 0x1125;
+
+fn form(id: u32) -> ArgValue {
+    ArgValue::Value(Value::Ref(id))
+}
+
+/// Co-op: the disintegration shaders a host's script plays on an actor in a critical stage
+/// go to the guests (play with its time, and stop); a shader on an actor in no stage does
+/// not (it is the host's own, as before).
+#[test]
+fn shaders_on_an_actor_in_a_critical_stage_go_to_the_guests() {
+    use fnv_game::sound::CoopEffect;
+    const SHADER: u32 = 0x0BDA_31;
+    let f = fixture();
+    let mut g = game(&f);
+    g.coop_effects = Some(Vec::new());
+    call(&mut g, RAIDER_REF, PLAY_MAGIC_SHADER_VISUALS, &[form(SHADER)]);
+    assert!(g.coop_effects.as_ref().unwrap().is_empty(), "no stage, nothing sent");
+    assert!(g.kill(RAIDER_REF, Some(P)));
+    call(&mut g, RAIDER_REF, SET_CRITICAL_STAGE, &[num(3.0)]);
+    call(&mut g, RAIDER_REF, PLAY_MAGIC_SHADER_VISUALS, &[form(SHADER), num(1.8)]);
+    call(&mut g, RAIDER_REF, PLAY_MAGIC_SHADER_VISUALS, &[form(SHADER)]);
+    call(&mut g, RAIDER_REF, STOP_MAGIC_SHADER_VISUALS, &[form(SHADER)]);
+    assert_eq!(
+        g.coop_effects.take().unwrap(),
+        vec![
+            CoopEffect::Shader { on: RAIDER_REF, shader: FormId(SHADER), millis: 1800 },
+            CoopEffect::Shader { on: RAIDER_REF, shader: FormId(SHADER), millis: 0 },
+            CoopEffect::ShaderStop { on: RAIDER_REF, shader: FormId(SHADER) },
+        ]
+    );
+}

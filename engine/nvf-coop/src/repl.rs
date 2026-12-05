@@ -569,6 +569,11 @@ pub enum Effect {
     /// body part data `data`, GetHitLocation's `location`, hit at `point` going `dir`;
     /// each guest takes it off and throws the same gore.
     Dismember { actor: u32, data: u32, part: u16, location: i32, exploded: bool, point: [f32; 3], dir: [f32; 3] },
+    /// An effect shader a script played on `on` (the disintegration and goo shaders of an
+    /// actor in a critical stage) for `millis` ms (0: until stopped); every guest plays it.
+    Shader { on: u32, shader: u32, millis: u32 },
+    /// The script stopped it.
+    ShaderStop { on: u32, shader: u32 },
     /// The syncing screen's hand-shake: a guest that has just joined or come back after
     /// going down asks (`done` false) once it stands in its place; the host sends that
     /// guest its whole area again and then answers (`done` true) with the same
@@ -642,6 +647,17 @@ pub fn pack_effects(effects: &[Effect], max: usize) -> Vec<Vec<u8>> {
                     rec.extend_from_slice(&v.to_le_bytes());
                 }
             }
+            Effect::Shader { on, shader, millis } => {
+                rec.push(9);
+                rec.extend_from_slice(&on.to_le_bytes());
+                rec.extend_from_slice(&shader.to_le_bytes());
+                rec.extend_from_slice(&millis.to_le_bytes());
+            }
+            Effect::ShaderStop { on, shader } => {
+                rec.push(10);
+                rec.extend_from_slice(&on.to_le_bytes());
+                rec.extend_from_slice(&shader.to_le_bytes());
+            }
             Effect::Sync { serial, done } => {
                 rec.push(8);
                 rec.extend_from_slice(&serial.to_le_bytes());
@@ -707,6 +723,8 @@ pub fn unpack_effects(item: &[u8]) -> Option<Vec<Effect>> {
                 }
                 Effect::Lobby { rows }
             }
+            9 => Effect::Shader { on: r.u32()?, shader: r.u32()?, millis: r.u32()? },
+            10 => Effect::ShaderStop { on: r.u32()?, shader: r.u32()? },
             _ => return None,
         });
     }
@@ -1118,6 +1136,9 @@ mod tests {
             Effect::Checkpoint { container: 0x0012_795C, code: 40, except: 0x0012_9876, back: false },
             Effect::Checkpoint { container: 0x0012_795C, code: -1, except: 0, back: true },
             Effect::Dismember { actor: 0x0008_D74C, data: 0x0001_3F0B, part: 1, location: 1, exploded: true, point: [26574.0, -33489.0, 7043.0], dir: [0.0, -1.0, 0.0] },
+            Effect::Shader { on: 0x0010_4C16, shader: 0x000B_DA31, millis: 1800 },
+            Effect::Shader { on: 0xFF00_0010, shader: 0x0009_2C49, millis: 0 },
+            Effect::ShaderStop { on: 0x0010_4C16, shader: 0x000B_DA31 },
             Effect::Sync { serial: 7, done: false },
             Effect::Sync { serial: 7, done: true },
             Effect::Games { extra: true },
