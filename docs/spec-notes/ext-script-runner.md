@@ -166,3 +166,11 @@ each file with whether it compiled, the first error, and the functions the load 
 entry for ("unknown function" warnings from expression-level calls; an unknown function used as
 a classic statement is a hard error and shows as a failure). Every extension is read
 (`CompileScript` takes `.gek` files too [observed: compilescript-relative-paths.md, mcm.md]); files kept under `NVSE\CompileScript\` are not scanned.
+
+### Lambda handles across a save
+
+[design] Restart and load scripts register their session callbacks again. Save
+a Script Runner closure when saved script state holds its handle, including a
+handle held by another saved closure. Keep its explicit ID and captured locals.
+Read old positional IDs before omitting unreferenced definitions. A saved
+handle can bind to the installed runner unit when its lambda still matches.

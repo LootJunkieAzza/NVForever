@@ -46,7 +46,7 @@ fn fixture() -> Fixture {
     let scripts = [
         scpt(0x810, "SRDirectActorScript", &[(1, "ActorFlag", 1)]),
         scpt(0x811, "SRTplActorScript", &[(1, "TplFlag", 1)]),
-        scpt(0x812, "SRQuestScript", &[(1, "QuestFlag", 1)]),
+        scpt(0x812, "SRQuestScript", &[(1, "QuestFlag", 1), (2, "SavedCallback", 0)]),
     ]
     .concat();
     let mut tpl_acbs = vec![0u8; 24];
@@ -518,4 +518,96 @@ fn udf_files_compile_without_running_and_name_what_is_unknown() {
     assert_eq!(row("sub\\unknown.txt").result, Ok(vec!["UdfScanNoSuchFn".to_string(), "UdfScanOtherMissing".to_string()]));
 
     std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn runner_lambda_save_load_reclaims_orphans_and_preserves_a_held_callback() {
+    use fnv_game::game::{GameSnapshot, LAMBDA_BASE};
+    use fnv_game::mod_files::{set_roots, Roots};
+    let _guard = ROOTS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = fresh_temp_dir("lambda-save");
+    let scripts = dir.join("NVSE/Plugins/Scripts");
+    std::fs::create_dir_all(&scripts).unwrap();
+    std::fs::write(scripts.join("gr_register.txt"),
+        "SetEventHandler \"sr_restart\" (Begin Function {}\nset SROrder to SROrder + 1\nEnd)").unwrap();
+    std::fs::write(scripts.join("ln_register.txt"),
+        "SetEventHandler \"sr_load\" (Begin Function {}\nset SRLoads to SRLoads + 1\nEnd)\n\
+         if SRControlQuest.SavedCallback == 0\nlet SRControlQuest.SavedCallback := ({} => 42)\nendif").unwrap();
+    set_roots(Roots { read: vec![dir.clone()], ..Roots::default() });
+
+    let f = fixture();
+    let mut g = game(&f);
+    let run_files = |g: &mut Game| {
+        for moment in [Moment::Restart, Moment::Load] {
+            let runs = g.run_script_runner(moment);
+            assert!(runs.len() == 1 && runs[0].result.is_ok(), "{runs:?}");
+        }
+    };
+    run_files(&mut g);
+    let mut snapshot = g.checked_snapshot().unwrap();
+    assert_eq!(snapshot.lambdas.len(), 1);
+    let kept = snapshot.lambdas[0].handle.unwrap();
+    assert_eq!(kept, LAMBDA_BASE + 2);
+
+    // Rebuild an old positional table with two unused entries before the held handle
+    // and an orphaned tail. Old saves had no explicit handles or captured locals.
+    let mut legacy = snapshot.lambdas[0].clone();
+    legacy.handle = None;
+    legacy.captured.clear();
+    snapshot.format = "fnv.game.state/1".into();
+    snapshot.lambdas = vec![legacy; 2048];
+    for round in 1..=5 {
+        let bytes = serde_json::to_vec(&snapshot).unwrap();
+        let disk: GameSnapshot = serde_json::from_slice(&bytes).unwrap();
+        let world = World::restore(&f.forms, &f.refs, &disk.sim).unwrap();
+        g = Game::restore(&f.data, world, Default::default(), &disk).unwrap();
+        let held = g.run_query("Begin Function {}\nSetFunctionValue SRControlQuest.SavedCallback\nEnd", Default::default()).unwrap();
+        assert_eq!(held.num().unwrap(), f64::from(kept));
+        assert_eq!(g.run_function(&held, None, vec![], None, Default::default()).unwrap(), XVal::Num(42.0));
+        assert_eq!(g.dispatch_event("sr_load", vec![], None), 0);
+        run_files(&mut g);
+        snapshot = g.checked_snapshot().unwrap();
+        assert_eq!(snapshot.lambdas.len(), 1, "round {round}");
+        assert_eq!(snapshot.lambdas[0].handle, Some(kept));
+        // Taking a snapshot must leave both runtime-only registrations callable.
+        assert_eq!(g.dispatch_event("sr_restart", vec![], None), 1);
+        assert_eq!(g.dispatch_event("sr_load", vec![], None), 1);
+        assert_eq!(value(&mut g, "SRLoads"), 1.0);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn runner_lambda_in_a_saved_array_keeps_its_captured_callback() {
+    use fnv_game::game::GameSnapshot;
+    use fnv_game::mod_files::{set_roots, Roots};
+    use fnv_script::vm::{ArrayKind, XKey};
+
+    let _guard = ROOTS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = fresh_temp_dir("lambda-captures");
+    let scripts = dir.join("NVSE/Plugins/Scripts");
+    std::fs::create_dir_all(&scripts).unwrap();
+    std::fs::write(scripts.join("ln_nested.txt"),
+        "int n = 40\nref inner\nlet inner := ({} => n + 2)\n\
+         let SRControlQuest.SavedCallback := ({} => Call inner)").unwrap();
+    set_roots(Roots { read: vec![dir.clone()], ..Roots::default() });
+
+    let f = fixture();
+    let mut g = game(&f);
+    assert!(g.run_script_runner(Moment::Load)[0].result.is_ok());
+    let callback = g.run_query("Begin Function {}\nSetFunctionValue SRControlQuest.SavedCallback\nEnd", Default::default()).unwrap();
+    let array = g.ext.new_array(ArrayKind::List, vec![(XKey::Num(0.0), callback.clone())]);
+    g.ext.retain(&XVal::Array(array));
+    g.run_source("let SRControlQuest.SavedCallback := 0", Default::default()).unwrap();
+    let snapshot = g.checked_snapshot().unwrap();
+    assert_eq!(snapshot.lambdas.len(), 2);
+    let disk: GameSnapshot = serde_json::from_slice(&serde_json::to_vec(&snapshot).unwrap()).unwrap();
+    let world = World::restore(&f.forms, &f.refs, &disk.sim).unwrap();
+    let mut restored = Game::restore(&f.data, world, Default::default(), &disk).unwrap();
+    let held = restored.ext.arrays[&array].entries[0].1.clone();
+    assert_eq!(held, callback);
+    assert_eq!(restored.run_function(&held, None, vec![], None, Default::default()).unwrap(), XVal::Num(42.0));
+    restored.ext.release(&XVal::Array(array));
+    assert!(restored.checked_snapshot().unwrap().lambdas.is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
 }
