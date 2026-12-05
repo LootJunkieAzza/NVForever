@@ -177,6 +177,7 @@ mod areas;
 pub(crate) mod checks;
 mod far_combat;
 pub(crate) mod leave;
+mod places;
 mod progress;
 mod rejoin;
 mod replication;
