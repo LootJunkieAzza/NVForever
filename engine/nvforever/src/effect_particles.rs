@@ -30,6 +30,11 @@
 //!   (`particles::ParticleDrawSet`) only for a burst whose live particles' box
 //!   ([`burst_bounds`]) some active camera drawing its layers may see this frame, and
 //!   hides the others' render entities meanwhile.
+//! - **The two places** (seamless doors, #5771): a play's burst hangs under the world root
+//!   its reference is drawn under (the staged place's beyond a seamless doorway, placed
+//!   behind its door), its particles in that root's game space, its squares facing the
+//!   camera by that root's basis; a reference that goes through the doorway takes its burst
+//!   along, the particles carried so each keeps its place on screen.
 //!
 //! Log: `effect particles: <EDID> on <who> (<texture>, …)` when a play starts drawing,
 //! and at exit `effect particles summary: …`.
@@ -37,6 +42,7 @@
 use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::light::NotShadowCaster;
+use bevy::math::Affine3A;
 use bevy::mesh::skinning::SkinnedMesh;
 use bevy::mesh::Indices;
 use bevy::prelude::*;
@@ -49,8 +55,9 @@ use nvf_assets::particles::particle_mesh;
 use nvf_play::script::ScriptState;
 use std::collections::HashMap;
 
-use crate::effect_shaders::{Shaders, Source};
-use crate::world::WorldRoot;
+use crate::effect_shaders::{Active, Shaders, Source};
+use crate::place_layers::Retag;
+use crate::world::{StagedRoot, WorldRoot};
 
 /// Particles a second per unit of birth ratio [design: fitted by eye between
 /// `Flames01`'s flames (persistent 15, living 0.35 s) covering a burning human and
@@ -82,9 +89,22 @@ struct Burst {
     particles: Vec<Particle>,
     mesh: Handle<Mesh>,
     entity: Entity,
+    /// The world root `entity` hangs under: the particles are in its game space.
+    root: Entity,
     owed: f32,
     /// The play still goes on (births); once it ends the burst goes when empty.
     playing: bool,
+}
+
+impl Burst {
+    /// Its particles carried by `m`, from one world root's game space to another's.
+    fn carry(&mut self, m: &Affine3A) {
+        for q in &mut self.particles {
+            q.pos = m.transform_point3(q.pos);
+            q.vel = m.transform_vector3(q.vel);
+            q.normal = m.transform_vector3(q.normal);
+        }
+    }
 }
 
 #[derive(Resource)]
@@ -96,14 +116,15 @@ pub struct EffectParticles {
     born: u64,
     plays: u32,
     most_alive: usize,
-    /// The main camera's right, up and backward in game space taken this frame by
-    /// [`draw`] for [`build`]; `None`: nothing is drawn.
-    basis: Option<[Vec3; 3]>,
+    /// The main camera's right, up and backward in the game space of each world root (the
+    /// current place's, then the staged place's) taken this frame by [`draw`] for [`build`];
+    /// none: nothing is drawn.
+    bases: [Option<(Entity, [Vec3; 3])>; 2],
 }
 
 impl Default for EffectParticles {
     fn default() -> Self {
-        EffectParticles { bursts: HashMap::new(), missing: Vec::new(), rng: SplitMix(0x5eed_f1a3), born: 0, plays: 0, most_alive: 0, basis: None }
+        EffectParticles { bursts: HashMap::new(), missing: Vec::new(), rng: SplitMix(0x5eed_f1a3), born: 0, plays: 0, most_alive: 0, bases: [None; 2] }
     }
 }
 
@@ -142,8 +163,8 @@ fn display_colour(c: [f32; 4]) -> [f32; 4] {
     [l.red, l.green, l.blue, c[3]]
 }
 
-/// Births and motion of every play's particles, then the camera basis [`build`] draws
-/// them with this frame.
+/// Births and motion of every play's particles, then the camera bases [`build`] draws them
+/// with this frame.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn draw(
     mut commands: Commands,
@@ -152,7 +173,8 @@ pub fn draw(
     script: Option<Res<ScriptState>>,
     mut st: ResMut<EffectParticles>,
     mut models: ModelCtx,
-    root: Query<(Entity, &GlobalTransform), With<WorldRoot>>,
+    roots: Query<(Entity, &Transform, &GlobalTransform, Has<StagedRoot>), Or<(With<WorldRoot>, With<StagedRoot>)>>,
+    parents: Query<&ChildOf>,
     skins: Query<&SkinnedMesh>,
     globals: Query<&GlobalTransform>,
     bounds: Query<&Aabb>,
@@ -160,11 +182,16 @@ pub fn draw(
     layers: Query<&bevy::camera::visibility::RenderLayers>,
     camera: Query<&Transform, crate::particles::WorldCamera>,
 ) {
-    st.basis = None;
-    let Ok((root, root_at)) = root.single() else { return };
+    st.bases = [None; 2];
+    let Some(current) = roots.iter().find(|r| !r.3).map(|r| r.0) else { return };
+    let staged_root = roots.iter().find(|r| r.3).map(|r| r.0);
     let st = &mut *st;
     let (now, dt) = (time.elapsed_secs(), time.delta_secs());
-    let to_game = root_at.affine().inverse();
+    // [design, #5771] The root a play's meshes are drawn under, its burst's: the staged
+    // place's for a reference drawn there, else the current place's; and where a root draws
+    // its game space, as last propagated with the meshes' places.
+    let root_of = |a: &Active| a.covered.keys().next().and_then(|&e| staged_root.filter(|&s| crate::particles::under(e, &parents, s))).unwrap_or(current);
+    let drawn = |root: Entity| roots.get(root).map_or(Affine3A::IDENTITY, |r| r.2.affine());
 
     // New plays with a particle shader get a burst; ended ones stop being born into.
     for b in st.bursts.values_mut() {
@@ -203,6 +230,7 @@ pub fn draw(
             ..default()
         }));
         let mesh = models.meshes.add(particle_mesh());
+        let root = root_of(a);
         let entity = commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material), Transform::IDENTITY, Visibility::Hidden, NotShadowCaster, NoFrustumCulling, ChildOf(root))).id();
         st.plays += 1;
         let who = if a.on == FormId::PLAYER_REF.0 { "the player".to_string() } else { script.as_deref().and_then(|s| s.rt.as_ref()).map_or_else(|| format!("{:08X}", a.on), |rt| rt.game.data.name(FormId(a.on)).to_string()) };
@@ -216,7 +244,7 @@ pub fn draw(
             def.frames[0],
             def.frames[1]
         );
-        st.bursts.insert(*key, Burst { def: def.clone(), edid: a.shader.edid.clone(), particles: Vec::new(), mesh, entity, owed: 0.0, playing: true });
+        st.bursts.insert(*key, Burst { def: def.clone(), edid: a.shader.edid.clone(), particles: Vec::new(), mesh, entity, root, owed: 0.0, playing: true });
     }
 
     // Births on the covered meshes.
@@ -224,6 +252,15 @@ pub fn draw(
     let mut born = 0;
     for (key, b) in st.bursts.iter_mut().filter(|(_, b)| b.playing) {
         let Some(a) = shaders.active.get(key) else { continue };
+        // Its reference went through the doorway (seamless doors, #5771): the burst follows it
+        // to the other root, its particles carried so each keeps its place on screen.
+        let root = root_of(a);
+        if b.root != root {
+            b.carry(&(drawn(root).inverse() * drawn(b.root)));
+            commands.entity(b.entity).insert((ChildOf(root), Retag));
+            b.root = root;
+        }
+        let to_game = drawn(root).inverse();
         let d = &b.def;
         b.owed += d.birth_ratio(now - a.since, a.persist) * BIRTHS_PER_RATIO * dt;
         // Births past the free slots are dropped (as the loop below would skip them);
@@ -315,10 +352,13 @@ pub fn draw(
         }
     }
 
-    // The basis the squares face this frame, taken where the draw took it before it
-    // moved to `build`.
+    // The basis the squares face this frame in each world root's game space, taken where
+    // the draw took it before it moved to `build`: from the roots as placed this frame
+    // (`world::place_roots`), as the bursts are drawn.
     let Ok(cam) = camera.single() else { return };
-    st.basis = Some(crate::particles::camera_basis(cam.rotation, &to_game));
+    for (e, t, _, staged) in &roots {
+        st.bases[usize::from(staged)] = Some((e, crate::particles::camera_basis(cam.rotation, &t.compute_affine().inverse())));
+    }
 }
 
 /// Drawing: a square facing the camera per particle, built only for a burst some camera
@@ -330,10 +370,12 @@ pub fn build(
     views: crate::particles::ParticleViews,
     mut counts: Option<ResMut<crate::profile::ParticleCull>>,
 ) {
-    // Taken: a frame whose `draw` did not get this far draws nothing, as before.
-    let Some(basis) = st.basis.take() else { return };
+    // Taken: a frame whose `draw` did not get this far draws nothing, as before; a burst its
+    // root's basis.
+    let bases = std::mem::take(&mut st.bases);
     let frame = views.frame();
     for b in st.bursts.values() {
+        let Some(basis) = bases.iter().flatten().find(|(e, _)| *e == b.root).map(|(_, basis)| *basis) else { continue };
         let alive = !b.particles.is_empty();
         let seen = alive && frame.may_see(burst_bounds(b), b.entity, &views);
         // The burst's entity may have gone with the world root (a load); nothing to show then.
@@ -432,7 +474,7 @@ mod tests {
     }
 
     /// A burst of `n` particles ahead of a camera with no turn (game +y is Bevy -z), growing
-    /// to 40 units, turned and framed differently.
+    /// to 40 units, turned and framed differently; under no root in particular.
     fn test_burst(n: usize, mesh: Handle<Mesh>, entity: Entity) -> Burst {
         let def = ParticleShader { scale_keys: [(1.0, 0.0), (40.0, 1.0)], lifetime: 2.0, frames: [2, 2], ..default() };
         let particles = (0..n)
@@ -447,7 +489,7 @@ mod tests {
                 frame: i as u32,
             })
             .collect();
-        Burst { def, edid: "TestShader".into(), particles, mesh, entity, owed: 0.0, playing: true }
+        Burst { def, edid: "TestShader".into(), particles, mesh, entity, root: Entity::PLACEHOLDER, owed: 0.0, playing: true }
     }
 
     /// The burst's box holds every corner of its squares whatever way the camera faces.
@@ -502,7 +544,7 @@ mod tests {
                     q.pos.z += 1.0;
                 }
             }
-            st.basis = Some(crate::particles::camera_basis(rotation, &to_game));
+            st.bases = [Some((Entity::PLACEHOLDER, crate::particles::camera_basis(rotation, &to_game))), None];
             w.run_system_once(build).unwrap();
         };
         let expected = |w: &World, rotation: Quat| squares(w.resource::<EffectParticles>().bursts.values().next().unwrap(), crate::particles::camera_basis(rotation, &to_game)).positions;
@@ -592,7 +634,7 @@ mod tests {
             world.insert_resource(shaders);
             let mut st = EffectParticles::default();
             // The burst made already (its texture is not looked up again).
-            st.bursts.insert(key, Burst { def, edid: "TestShader".into(), particles: Vec::new(), mesh, entity, owed: 0.0, playing: true });
+            st.bursts.insert(key, Burst { def, edid: "TestShader".into(), particles: Vec::new(), mesh, entity, root, owed: 0.0, playing: true });
             world.insert_resource(st);
             let mut most = 0;
             for k in 0..150 {

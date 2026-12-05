@@ -239,6 +239,7 @@ fn compute_node_bounds(
     globals: &Query<&GlobalTransform>,
     boxes: &Query<&Aabb>,
     buckets: &mut Vec<Vec<(Vec3, f32)>>,
+    (frames, place): (&nvf_play::seamless::PlaceFrames, u8),
 ) -> Vec<Option<[f32; 4]>> {
     if buckets.len() < tree.len() {
         buckets.resize_with(tree.len(), Vec::new);
@@ -272,17 +273,25 @@ fn compute_node_bounds(
                 let mid = (lo + hi) / 2.0;
                 (mid, spheres.iter().map(|(c, r)| c.distance(mid) + r).fold(0.0, f32::max))
             };
-            let g = nvf_play::space::to_game(centre);
+            let g = frames.to_game(place, centre);
             Some([g[0], g[1], g[2], radius])
         })
         .collect()
 }
 
 /// What the mirror reads beside the nodes: their places in the world and boxes (bounds),
-/// and the particle systems.
+/// and the particle systems; how each place is drawn and the staged place's root (a node
+/// beyond a seamless doorway is told in its own place's game space, #5771).
 /// With the simulation: the played world, where the references stand (outside a game turn
 /// the game's own world is a stand-in, `nvf_play::script::with_world`).
-type Extra<'w, 's> = (Query<'w, 's, &'static GlobalTransform>, Query<'w, 's, &'static Aabb>, Option<ResMut<'w, crate::particles::Particles>>, Option<Res<'w, crate::world::WorldData>>, Option<Res<'w, nvf_play::sim::SimState>>);
+type Extra<'w, 's> = (
+    Query<'w, 's, &'static GlobalTransform>,
+    Query<'w, 's, &'static Aabb>,
+    Option<ResMut<'w, crate::particles::Particles>>,
+    Option<Res<'w, crate::world::WorldData>>,
+    Option<Res<'w, nvf_play::sim::SimState>>,
+    (Option<Res<'w, nvf_play::seamless::PlaceFrames>>, Query<'w, 's, Entity, With<crate::world::StagedRoot>>),
+);
 
 /// Each named shape's NiMaterialProperty values in a model file (under meshes), in
 /// GetMaterialPropertyValue's order: specular R G B, emissive R G B, glossiness, alpha,
@@ -1054,7 +1063,7 @@ fn mirror_game_impl(
     mem: &mut Memory,
     (data, drawn, mut assets): Materials,
     (shapes, meshes): Shapes,
-    (globals, boxes, mut particles, world, sim): Extra,
+    (globals, boxes, mut particles, world, sim, (frames, staged_root)): Extra,
     dropped: Dropped,
     visual_cache: Option<&VisualRootCache>,
 ) {
@@ -1547,7 +1556,8 @@ fn mirror_game_impl(
                 .as_deref_mut()
                 .map(|p| crate::particles::placed_systems(p, r.0).into_iter().map(|d| (d.name.clone(), d.emitter.object.clone(), crate::particles::script_values(d))).collect())
                 .unwrap_or_default() };
-            let bounds = compute_node_bounds(&walked, &globals, &boxes, bounds_scratch);
+            let place = u8::from(staged_root.single().ok().is_some_and(|s| crate::particles::under(root, &parents, s)));
+            let bounds = compute_node_bounds(&walked, &globals, &boxes, bounds_scratch, (&frames.as_deref().copied().unwrap_or_default(), place));
             let mut attached_emitters: HashMap<Entity, Vec<EmitterSummary>> = HashMap::new();
             if let Some(p) = particles.as_deref_mut() {
                 for &(e, _) in &walked {

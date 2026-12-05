@@ -116,7 +116,7 @@ use crate::limbs::ActorRig;
 use crate::locomotion::Dying;
 use crate::ragdoll::Corpse;
 use crate::sky::SkyState;
-use crate::world::{bevy_to_game, WorldData};
+use crate::world::{bevy_to_game, StagedRoot, WorldData};
 use bevy::prelude::*;
 use bevy::tasks::{ComputeTaskPool, ParallelSlice};
 use fnv_combat::data::WeaponStats;
@@ -904,13 +904,15 @@ type BandChange = (usize, usize, f64, Option<Band>, fnv_game::detection::Detecti
 
 type Watched = (&'static ActorRig, &'static GlobalTransform, &'static InheritedVisibility, Has<Dying>, Has<Corpse>, Option<&'static Name>);
 
-/// The light sources, the camera and the worldspace's records.
+/// The light sources, the camera and the worldspace's records; the staged place's root and
+/// the parents, for which place each light is in (#5771).
 type Scene<'w, 's> = (
-    Query<'w, 's, (&'static PointLight, &'static GlobalTransform, &'static InheritedVisibility), NotFlashlight>,
-    Query<'w, 's, (&'static SpotLight, &'static GlobalTransform, &'static InheritedVisibility), NotFlashlight>,
+    Query<'w, 's, (Entity, &'static PointLight, &'static GlobalTransform, &'static InheritedVisibility), NotFlashlight>,
+    Query<'w, 's, (Entity, &'static SpotLight, &'static GlobalTransform, &'static InheritedVisibility), NotFlashlight>,
     Query<'w, 's, &'static GlobalTransform, With<PlayerCamera>>,
     Option<Res<'w, WorldData>>,
     Option<Res<'w, crate::coop::LitPuppets>>,
+    (Query<'w, 's, Entity, With<StagedRoot>>, Query<'w, 's, &'static ChildOf>),
 );
 
 /// Lights that are no flashlight: this player's or another co-op player's.
@@ -928,8 +930,9 @@ type Inputs<'w> = (
 );
 
 /// The staged place behind a seamless door (#5771): its collision world, its link, the
-/// actors drawn in it, and the doors' clocks (whether its pair stands open).
-pub(crate) type Beyond<'w> = (Option<ResMut<'w, StagedPhys>>, Option<Res<'w, nvf_play::seamless::Staged>>, Option<Res<'w, nvf_play::seamless::StagedActors>>, Option<Res<'w, nvf_play::doors::Doors>>);
+/// actors drawn in it, the doors' clocks (whether its pair stands open) and how each place is
+/// drawn (the staged one placed behind its door: a body's own game position).
+pub(crate) type Beyond<'w> = (Option<ResMut<'w, StagedPhys>>, Option<Res<'w, nvf_play::seamless::Staged>>, Option<Res<'w, nvf_play::seamless::StagedActors>>, Option<Res<'w, nvf_play::doors::Doors>>, Option<Res<'w, nvf_play::seamless::PlaceFrames>>);
 
 /// A shot, heard at the next measurement: its loudness is the sound level of the weapon
 /// as it was fired, the mods on the message on (`WeaponStats::modded`: a Silence mod
@@ -974,10 +977,10 @@ fn measure(
     // Co-op puppets (coop.rs) are other players: on the host, targets as the player is
     // (their actors' AI is off, so they watch nobody); elsewhere, not measured at all.
     actors: Query<(Watched, Has<crate::coop::Puppet>)>,
-    (point_lights, spot_lights, camera, world, lit_puppets): Scene,
+    (point_lights, spot_lights, camera, world, lit_puppets, (staged_root, parents)): Scene,
     mut gauges: Option<ResMut<nvf_play::sneak_gauges::SneakGauges>>,
     mut cover: Option<ResMut<nvf_play::sound_cover::SoundCover>>,
-    (mut staged_phys, staged_link, staged_actors, doors): Beyond,
+    (mut staged_phys, staged_link, staged_actors, doors, frames): Beyond,
 ) {
     let state = &mut *state;
     // Behind a seamless door (#5771): the open pair, through which the two places see and
@@ -1118,25 +1121,27 @@ fn measure(
     // shut (`here`). All of them are measured for `lose_unmeasured`.
     let mut bodies: Vec<(u32, [f32; 3])> = Vec::new();
     let mut body_ids: Vec<u32> = Vec::new();
-    // The place each actor's body is in (#5771), and that place's collision world.
+    // The place each actor's body is in (#5771), and that place's collision world; its body
+    // read in that place's own game space (the staged place is drawn placed behind its door).
     let staged_world = staged_phys.as_deref().and_then(|s| s.0.as_deref());
     let place_of = |id: u32| u8::from(staged_actors.as_deref().is_some_and(|s| s.0.contains(&id)));
     let world_of = |place: u8| if place == 0 { phys.as_deref() } else { staged_world };
+    let frames = frames.as_deref().copied().unwrap_or_default();
     for ((rig, g, vis, dying, corpse, name), puppet) in &actors {
         if !vis.get() || (puppet && !rt.game.is_coop_actor(FormId(rig.reference))) {
             continue;
         }
         let place = place_of(rig.reference);
         if dying || corpse || rt.game.is_dead(FormId(rig.reference)) {
-            let feet = bevy_to_game(g.translation()).to_array();
+            let feet = frames.to_game(place, g.translation());
             body_ids.push(rig.reference);
             if let Some(at) = here(place, body_point(world_of(place), rig.reference, feet)) {
                 bodies.push((rig.reference, at));
             }
             continue;
         }
-        let feet = bevy_to_game(g.translation()).to_array();
-        let ahead = bevy_to_game(g.affine().transform_vector3(Vec3::Y));
+        let feet = frames.to_game(place, g.translation());
+        let ahead = Vec3::from(frames.dir_to_game(place, g.affine().transform_vector3(Vec3::Y)));
         let flat = Vec2::new(ahead.x, ahead.y).normalize_or_zero();
         let scale = g.affine().transform_vector3(Vec3::Z).length().max(0.1);
         let speed = motion(rig.reference, feet, &mut state.last);
@@ -1165,16 +1170,22 @@ fn measure(
     state.last.retain(|_, (_, t)| now - *t < 5.0);
     state.headings.retain(|_, (_, t)| now - *t < 5.0);
 
-    // The light sources that are on: game-space centre, radius, strength.
-    let mut lights = Vec::new();
-    for (l, g, v) in &point_lights {
+    // The light sources that are on, by the place each is in (each lights its own place's
+    // people, #5771): game-space centre (its place's own), radius, strength.
+    let staged_root = staged_root.single().ok();
+    let mut lights: [Vec<([f32; 3], f32, f32)>; 2] = Default::default();
+    let mut add = |e: Entity, g: &GlobalTransform, range: f32, color: Color| {
+        let place = u8::from(staged_root.is_some_and(|s| crate::particles::under(e, &parents, s)));
+        lights[usize::from(place)].push((frames.to_game(place, g.translation()), range, strength(color.to_srgba().to_f32_array_no_alpha())));
+    };
+    for (e, l, g, v) in &point_lights {
         if v.get() {
-            lights.push((bevy_to_game(g.translation()).to_array(), l.range, strength(l.color.to_srgba().to_f32_array_no_alpha())));
+            add(e, g, l.range, l.color);
         }
     }
-    for (l, g, v) in &spot_lights {
+    for (e, l, g, v) in &spot_lights {
         if v.get() {
-            lights.push((bevy_to_game(g.translation()).to_array(), l.range, strength(l.color.to_srgba().to_f32_array_no_alpha())));
+            add(e, g, l.range, l.color);
         }
     }
     // The Pip-Boy light, on the player while it is on (the module notes).
@@ -1190,7 +1201,7 @@ fn measure(
         None
     };
     if let (true, Some((radius, lum)), Some(p)) = (pip_on, pip, people.first()) {
-        lights.push((p.chest(), radius, lum));
+        lights[0].push((p.chest(), radius, lum));
     }
     // Another player's Pip-Boy light, on their puppet's chest, for that puppet alone.
     let own_light = |p: &Person| puppet_light(pip, lit_puppets, p.id, p.chest());
@@ -1216,9 +1227,12 @@ fn measure(
     let light: Vec<f64> = people
         .iter()
         .zip(&sunlit)
-        .map(|(p, &lit)| match own_light(p) {
-            Some(own) => light_at(sky.as_deref(), &[lights.as_slice(), &[own]].concat(), p.chest(), lit),
-            None => light_at(sky.as_deref(), &lights, p.chest(), lit),
+        .map(|(p, &lit)| {
+            let place = &lights[usize::from(p.place)];
+            match own_light(p) {
+                Some(own) => light_at(sky.as_deref(), &[place.as_slice(), &[own]].concat(), p.chest(), lit),
+                None => light_at(sky.as_deref(), place, p.chest(), lit),
+            }
         })
         .collect();
     if let Some(g) = gauges.as_deref_mut() {
@@ -1244,7 +1258,7 @@ fn measure(
             (if sun.is_some() { bytes(s.color_bytes(ColorType::Sunlight)) } else { shade }, shade)
         });
         let interior = s.and_then(|s| s.interior.as_ref()).map_or(0.5, |c| bytes(c.ambient.map(f32::from)));
-        rt.game.set_light_field(fnv_game::nvse_jip12::LightField { outdoors, interior, lights: lights.clone() });
+        rt.game.set_light_field(fnv_game::nvse_jip12::LightField { outdoors, interior, lights: lights[0].clone() });
     }
 
     // Every detector against every target within reach.

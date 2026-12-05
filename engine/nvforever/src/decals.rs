@@ -419,7 +419,8 @@ fn place(
                 let near = rigs.iter().filter(|r| r.reference == actor).flat_map(|r| {
                     r.nodes.iter().enumerate().filter(|(i, _)| r.skel.names.get(*i).and_then(|n| n.as_deref()).is_some_and(|n| n.to_ascii_lowercase().starts_with("bip01"))).map(|(_, &e)| e)
                 });
-                let at = root_place.transform_point(point);
+                // Where the hit is drawn: its place's game space through that place's root.
+                let at = crate::world::game_to_place(point, root_place);
                 let nearest = near.filter_map(|e| Some((e, nodes.get(e).ok()?))).min_by(|a, b| a.1.translation().distance_squared(at).total_cmp(&b.1.translation().distance_squared(at)));
                 match nearest {
                     Some((e, g)) => Some((e, *g)),

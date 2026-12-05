@@ -339,6 +339,7 @@ fn place(
     mut transforms: Query<&mut Transform>,
     mut stats: ResMut<FootIkStats>,
     mut land: Local<LandCache>,
+    staged: Option<Res<nvf_play::seamless::StagedActors>>,
 ) {
     let t0 = std::time::Instant::now();
     let ease = 1.0 - (-EASE_RATE * time.delta_secs()).exp();
@@ -359,7 +360,10 @@ fn place(
         let ch = phys.as_deref().and_then(|p| p.npcs.get(&rig.reference)).map(|b| &b.ch);
         let alive = vis.get() && !dying && !corpse && !is_dead(script.as_deref(), rig.reference);
         let grounded = ch.is_none_or(|c| c.grounded && !c.swimming);
-        let stands = alive && !seated && grounded;
+        // A body drawn in the staged place (placed behind a seamless doorway, #5771) keeps its
+        // animated feet: its ground is that place's physics, not the one probed here.
+        let beyond = staged.as_deref().is_some_and(|s| s.0.contains(&rig.reference));
+        let stands = alive && !seated && grounded && !beyond;
         if let Some(k) = [!alive, seated, !grounded].iter().position(|&b| b) {
             stats.out[k] += 1;
         }

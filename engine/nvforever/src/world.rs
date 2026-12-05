@@ -9,7 +9,7 @@ use bevy::math::Affine3A;
 use bevy::prelude::*;
 use bevy::tasks::{futures::check_ready, Task};
 use fnv_esm::{LoadOrder, Plugin as EsmPlugin, Schema as EsmSchema};
-use fnv_world::doorway::{classify, door_frame, DoorFrame, DoorInputs, DoorKind};
+use fnv_world::doorway::{classify, door_frame, DoorFrame, DoorInputs, DoorKind, PairTransform};
 use fnv_world::imposter::ImposterRegions;
 use fnv_world::placed::{base_object, placement, BaseObject, Placement};
 use fnv_world::transform::ref_rotation;
@@ -19,7 +19,7 @@ use nvf_assets::actor::{ActorCtx, ActorParts};
 use nvf_assets::model::{ModelCtx, PreparedModel};
 use nvf_assets::{nif_material, NifMaterial};
 use nvf_play::{RefVisual, RenderCell};
-use nvf_play::seamless::{FarModel, PartsSwing, PlaceSwap, SeamlessSettings, StageEvent, StagedRender};
+use nvf_play::seamless::{FarModel, PartsSwing, PlaceFrames, PlaceSwap, SeamlessSettings, StageEvent, StagedRender};
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::FRAC_PI_2;
 use std::path::{Path, PathBuf};
@@ -217,6 +217,9 @@ pub struct WorldRoot;
 /// place's entities stay where they are.
 #[derive(Component)]
 pub struct StagedRoot;
+
+/// Either world root, the current place's or the staged place's, as a query filter.
+pub type EitherRoot = Or<(With<WorldRoot>, With<StagedRoot>)>;
 
 /// The key of an interior's one cell in [`Streamer::loaded`].
 pub(crate) const INTERIOR_KEY: (i32, i32) = (i32::MIN, i32::MIN);
@@ -441,6 +444,38 @@ pub fn bevy_to_game(p: Vec3) -> Vec3 {
     Vec3::new(p.x, -p.z, p.y)
 }
 
+/// The pair's map in Bevy space, `game_to_bevy ∘ map ∘ game_to_bevy⁻¹`: the game's turn about
+/// +z is a turn about Bevy's +y [design, #5771].
+pub fn bevy_map(map: &PairTransform) -> Affine3A {
+    let shift = game_to_bevy().transform_point(Vec3::from(map.point([0.0; 3])));
+    Affine3A::from_rotation_translation(Quat::from_rotation_y(map.yaw), shift)
+}
+
+/// [design, #5771] The staged place's root's transform (the placed view, rule 1): the place
+/// drawn at its real place behind its door, `bevy_map(map⁻¹) ∘ game_to_bevy()` with `map` the
+/// staged link's (current place → staged place). The far door's opening then lies on the near
+/// one's, and a point `p` of the staged place is drawn where the current place's coordinates
+/// put `map⁻¹(p)`. The current place's root stays [`game_to_bevy`] ([`place_roots`]).
+pub fn staged_placement(map: &PairTransform) -> Transform {
+    let back = map.inverse();
+    Transform { translation: bevy_map(&back).translation.into(), rotation: Quat::from_rotation_y(back.yaw) * game_to_bevy().rotation, scale: Vec3::ONE }
+}
+
+/// [design, #5771] A drawn point (Bevy space) of the place under the world root `root` (its
+/// `GlobalTransform`: [`WorldRoot`]'s or [`StagedRoot`]'s) in that place's own game space: for
+/// the current place what [`bevy_to_game`] gives, for the staged place the point before its
+/// placement. Readers of drawn entities take it through `nvf_play::seamless::PlaceFrames`,
+/// which holds it for both roots ([`publish_place_frames`]).
+pub fn place_to_game(p: Vec3, root: &GlobalTransform) -> Vec3 {
+    root.affine().inverse().transform_point3(p)
+}
+
+/// A point of the place under the world root `root`, in that place's own game space, where it
+/// is drawn (Bevy space): [`place_to_game`] the other way.
+pub fn game_to_place(p: Vec3, root: &GlobalTransform) -> Vec3 {
+    root.transform_point(p)
+}
+
 /// `World`, with a parent above it (issue #1387). Bevy assigns the `GlobalTransform` of a root
 /// whose tree is dirty, which marks it changed even with the same value, and then has to
 /// recompute every direct child; a child's goes through `set_if_neq`, so with this parent
@@ -452,8 +487,10 @@ pub fn bevy_to_game(p: Vec3) -> Vec3 {
 /// so (nav.rs `show_actor` finds a driven body by its parent being `World`).
 ///
 /// `Staged world` under `Staged world parent` is the second root, the same way
-/// ([`StagedRoot`], seamless doors, #5771). Each root carries the layer slot of the place
-/// under it ([`PlaceRoot`]): A for both until a place is staged.
+/// ([`StagedRoot`], seamless doors, #5771), its local matrix the staged place's placement
+/// ([`place_roots`]): what is drawn under it is the staged place's own game space. Each root
+/// carries the layer slot of the place under it ([`PlaceRoot`]): A for both until a place is
+/// staged.
 pub fn setup_root(mut commands: Commands) {
     let parent = commands.spawn((Name::new("World parent"), Transform::IDENTITY, Visibility::default())).id();
     commands.spawn((Name::new("World"), WorldRoot, PlaceRoot { slot: Slot::A }, game_to_bevy(), Visibility::default(), ChildOf(parent)));
@@ -1514,16 +1551,24 @@ pub fn loading_gate(
 
 /// Turn every tree billboard about its vertical (game Z) axis so that its face (local
 /// +X) points at the camera. Billboards are children of cells, which only translate, and
-/// the cells of the world root, so a yaw about game Z in the billboard's own transform
-/// is a yaw about the world's up axis.
+/// the cells of a world root, so a yaw about game Z in the billboard's own transform is a
+/// yaw about the world's up axis; the way to the camera is taken in its cell's axes, its
+/// place's game axes, whichever root it hangs under (the staged place's is placed behind its
+/// door and turned by the pair's map, seamless doors #5771); without a cell, the world
+/// root's.
 pub fn face_billboards(
     camera: Query<&GlobalTransform, crate::fly::WorldCamera>,
-    mut trees: Query<(&mut Transform, &GlobalTransform), With<TreeBillboard>>,
+    mut trees: Query<(&mut Transform, &GlobalTransform, Option<&ChildOf>), With<TreeBillboard>>,
+    cells: Query<&GlobalTransform, Without<TreeBillboard>>,
 ) {
     let Ok(cam) = camera.single() else { return };
-    let eye = bevy_to_game(cam.translation());
-    for (t, g) in &mut trees {
-        let d = eye - bevy_to_game(g.translation());
+    for (t, g, cell) in &mut trees {
+        let towards = cam.translation() - g.translation();
+        // A cell's and its root's turn is a rotation: its transpose undoes it.
+        let d = match cell.and_then(|c| cells.get(c.parent()).ok()) {
+            Some(c) => Vec3::from(c.affine().matrix3.transpose() * bevy::math::Vec3A::from(towards)),
+            None => bevy_to_game(towards),
+        };
         if d.x * d.x + d.y * d.y > 1e-6 {
             // Written only when it differs: a write marks the transform changed, which
             // dirties the billboard's cell for propagation and sends it over the cell's
@@ -1909,16 +1954,19 @@ pub fn cell_image_space(
 /// [design, #5771] The render side of seamless doors (`--play` only: the messages are
 /// nvf-play's): the staged place drawn under [`StagedRoot`] ([`stream_staged`]), its life
 /// followed ([`stage_events`], [`release_on_travel`]), what it reports
-/// ([`staged_render`]) and a crossing's swap ([`apply_place_swap`]).
+/// ([`staged_render`]), a crossing's swap ([`apply_place_swap`]), the two roots placed
+/// ([`place_roots`]) and how each place is drawn published ([`publish_place_frames`]).
 pub struct SeamlessWorldPlugin;
 
 impl Plugin for SeamlessWorldPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<PlaceSlots>()
+            .init_resource::<PlaceFrames>()
             .add_systems(Startup, init_staged_streamer)
             // The same frame as nvf-play's swap (`seamless::swap`, at the end of
-            // PlaySet::Physics) and its staging, before this frame's streaming.
-            .add_systems(Update, (apply_place_swap, stage_events).chain().after(nvf_play::PlaySet::Physics).before(stream))
+            // PlaySet::Physics) and its staging, before this frame's streaming; the roots
+            // placed for both before transform propagation.
+            .add_systems(Update, (apply_place_swap, stage_events, place_roots).chain().after(nvf_play::PlaySet::Physics).before(stream))
             // The frame `nvf_play::loading` sends the travel (PlaySet::Input), before `travel`.
             .add_systems(Update, release_on_travel.after(nvf_play::PlaySet::Input).before(travel))
             // After the doors drawn last frame are on the door clock (`doors::register`): a load
@@ -1926,7 +1974,8 @@ impl Plugin for SeamlessWorldPlugin {
             .add_systems(Update, (stream_staged.run_if(world_not_held), staged_render.after(crate::doors::register)).chain().after(stream).after(stage_events))
             // Once every body of the frame is in and the roots are traded, for the next
             // frame's hit volumes (nvf-play `hitvol`).
-            .add_systems(PostUpdate, staged_actors);
+            .add_systems(PostUpdate, staged_actors)
+            .add_systems(PostUpdate, publish_place_frames.after(bevy::transform::TransformSystems::Propagate));
     }
 }
 
@@ -1967,6 +2016,35 @@ pub fn apply_place_swap(
     sky.set_interior(interior.and_then(|id| effective_cell_lighting(&world, game, id)));
     sky.interior_grade = interior.and_then(|id| crate::sky::SkyState::cell_grade(world.lo, world.schema, id));
     info!("seamless: {:?} drawn as the current place (slot {:?}), {:?} kept as the staged place (slot {:?})", swap.to, slots.current, swap.from, slots.staged);
+}
+
+/// [design, #5771] Place the two world roots (the placed view, rules 1 and 2), after this
+/// frame's crossing and staging ([`apply_place_swap`], [`stage_events`]) and before transform
+/// propagation: the current place's at [`game_to_bevy`]; the staged place's at
+/// [`staged_placement`] of the staged link (`nvf_play::seamless::Staged`), or at
+/// [`game_to_bevy`] with nothing staged (always with the row off). Staging, staging the place
+/// again through another of its doors, a crossing and a release all move it here. In a
+/// crossing's frame the place entered becomes the current one and the place left is placed by
+/// the link turned round, so both jump by the pair's map as the camera does
+/// (`nvf_play::seamless::swap`): every drawn point keeps its place in the view. Written only
+/// when it changes.
+pub fn place_roots(staged: Res<nvf_play::seamless::Staged>, mut roots: Query<(&mut Transform, Has<StagedRoot>), EitherRoot>) {
+    let placed = staged.0.as_ref().map_or_else(game_to_bevy, |s| staged_placement(&s.link.map));
+    for (mut t, is_staged) in &mut roots {
+        t.set_if_neq(if is_staged { placed } else { game_to_bevy() });
+    }
+}
+
+/// [design, #5771] How each place is drawn, once this frame's transforms are propagated
+/// (`nvf_play::seamless::PlaceFrames`: [`place_to_game`] by each world root): readers of a
+/// drawn entity's own game position take it from the same propagation as its
+/// `GlobalTransform`, later this frame and in the next one's `Update`.
+pub fn publish_place_frames(roots: Query<(&GlobalTransform, Has<StagedRoot>), EitherRoot>, mut frames: ResMut<PlaceFrames>) {
+    let mut now = PlaceFrames::default();
+    for (g, staged) in &roots {
+        now.0[usize::from(staged)] = g.affine().inverse();
+    }
+    frames.set_if_neq(now);
 }
 
 /// [design, #5771] Follow the staged place's life on the render side
@@ -3468,6 +3546,139 @@ pub(crate) mod tests {
         assert!((bevy_to_game(b) - g).length() < 1e-5);
         // Game up (z) is Bevy up (y).
         assert!((t.transform_point(Vec3::Z) - Vec3::Y).length() < 1e-5);
+    }
+
+    /// A door pair turned and shifted between its two places: A in the current place, B in
+    /// the staged one (each in its own game space), the same size.
+    fn turned_pair() -> (DoorFrame, DoorFrame, PairTransform) {
+        let a = DoorFrame { origin: [1000.0, 2000.0, 50.0], n: [0.0, 1.0], half_width: 45.0, height: 210.0 };
+        let b = DoorFrame { origin: [-300.0, 400.0, -1000.0], n: [0.6, -0.8], half_width: 45.0, height: 210.0 };
+        (a, b, PairTransform::between(&a, &b))
+    }
+
+    /// The pair from door `near` (0x10) to door `far` (0x20) staged and standing open.
+    fn open_pair(near: DoorFrame, far: DoorFrame) -> nvf_play::seamless::StagedPlace {
+        use nvf_play::seamless::{DoorLink, PairSwing, Phase, StagedPlace};
+        let link = DoorLink {
+            door: 0x10,
+            partner: 0x20,
+            kind: fnv_sim::refs::LinkKind::InteriorInterior,
+            class: fnv_world::doorway::PairClass::Walk,
+            near,
+            far,
+            map: PairTransform::between(&near, &far),
+            dest: nvf_play::Location { world: 0xA, interior: Some(0x21) },
+            cell: 0x21,
+            arrival: (far.world([0.0, 40.0, 0.0]), 0.0),
+        };
+        StagedPlace { link, phase: Phase::Open, since: 0.0, away_since: None, swing: PairSwing::default() }
+    }
+
+    /// The world roots and [`place_roots`] (and the place frames published after transform
+    /// propagation), with `staged` staged.
+    fn placed_roots(staged: Option<nvf_play::seamless::StagedPlace>) -> (App, Entity, Entity) {
+        let mut app = App::new();
+        app.add_plugins(bevy::transform::TransformPlugin)
+            .insert_resource(nvf_play::seamless::Staged(staged))
+            .init_resource::<PlaceFrames>()
+            .add_systems(Startup, setup_root)
+            .add_systems(Update, place_roots)
+            .add_systems(PostUpdate, publish_place_frames.after(bevy::transform::TransformSystems::Propagate));
+        app.update();
+        let w = app.world_mut();
+        let here = w.query_filtered::<Entity, With<WorldRoot>>().single(w).unwrap();
+        let there = w.query_filtered::<Entity, With<StagedRoot>>().single(w).unwrap();
+        (app, here, there)
+    }
+
+    /// #5771, the placed view's rule 1: the staged root placed by a turned and shifted pair
+    /// draws door B's frame (staged place) on door A's (current place): the same origin, the
+    /// same corners with the width's ends traded, the front normal reversed.
+    #[test]
+    fn a_placed_pair_draws_door_b_on_door_a() {
+        let (a, b, map) = turned_pair();
+        let (current, staged) = (GlobalTransform::from(game_to_bevy()), GlobalTransform::from(staged_placement(&map)));
+        let drawn = |root: &GlobalTransform, p: [f32; 3]| game_to_place(Vec3::from_array(p), root);
+        assert!(drawn(&staged, b.origin).abs_diff_eq(drawn(&current, a.origin), 1e-2));
+        for (x, z) in [(1.0, 0.0), (-1.0, 0.0), (1.0, 1.0), (-1.0, 1.0)] {
+            let corner = |f: &DoorFrame, x: f32| f.world([x * f.half_width, 0.0, z * f.height]);
+            assert!(drawn(&staged, corner(&b, x)).abs_diff_eq(drawn(&current, corner(&a, -x)), 1e-2), "corner ({x}, {z})");
+        }
+        let normal = |root: &GlobalTransform, n: [f32; 2]| root.affine().transform_vector3(Vec3::new(n[0], n[1], 0.0));
+        assert!(normal(&staged, b.n).abs_diff_eq(-normal(&current, a.n), 1e-5));
+    }
+
+    /// #5771, rules 1-2 through [`place_roots`]: staged, the current root is `game_to_bevy()`
+    /// and the staged one placed; a crossing (the markers traded as [`apply_place_swap`]
+    /// trades them, the place left staged back through door B as `seamless::swap` stages it,
+    /// the camera carried by the pair's map as the swap carries it) makes the entered root
+    /// `game_to_bevy()`, and a point of either place stays where it was in the view; released,
+    /// both roots are `game_to_bevy()` again.
+    #[test]
+    fn a_crossing_reanchors_the_roots_and_keeps_every_point_in_view() {
+        let (a, b, map) = turned_pair();
+        let place = open_pair(a, b);
+        let (mut app, here, there) = placed_roots(Some(place));
+        // A point of each place in its own coordinates: before door A, in door B's room.
+        let (in_a, in_b) = (Vec3::from_array(a.world([20.0, 150.0, 90.0])), Vec3::from_array(b.world([-30.0, -200.0, 60.0])));
+        let pa = app.world_mut().spawn((Transform::from_translation(in_a), ChildOf(here))).id();
+        let pb = app.world_mut().spawn((Transform::from_translation(in_b), ChildOf(there))).id();
+        app.update();
+        let local = |app: &App, e: Entity| *app.world().get::<Transform>(e).unwrap();
+        assert_eq!((local(&app, here), local(&app, there)), (game_to_bevy(), staged_placement(&map)));
+        // The eye 300 before door A, looking at its middle.
+        let to_bevy = |p: [f32; 3]| game_to_bevy().transform_point(Vec3::from_array(p));
+        let eye = Transform::from_translation(to_bevy(a.world([0.0, 300.0, 150.0]))).looking_at(to_bevy(a.centre()), Vec3::Y).compute_affine();
+        let seen = |app: &App, eye: &Affine3A, e: Entity| eye.inverse().transform_point3(app.world().get::<GlobalTransform>(e).unwrap().translation());
+        let before = [seen(&app, &eye, pa), seen(&app, &eye, pb)];
+        let w = app.world_mut();
+        w.entity_mut(here).remove::<WorldRoot>().insert(StagedRoot);
+        w.entity_mut(there).remove::<StagedRoot>().insert(WorldRoot);
+        let back = place.link.reversed(nvf_play::Location { world: 0xA, interior: Some(0x11) }, 0x11, (a.world([0.0, 40.0, 0.0]), 180.0));
+        w.resource_mut::<nvf_play::seamless::Staged>().0 = Some(nvf_play::seamless::StagedPlace { link: back, ..place });
+        let eye = bevy_map(&map) * eye;
+        app.update();
+        assert_eq!(local(&app, there), game_to_bevy(), "the place entered is drawn as the current place");
+        assert_eq!(local(&app, here), staged_placement(&map.inverse()), "the place left is placed by the link turned round");
+        let after = [seen(&app, &eye, pa), seen(&app, &eye, pb)];
+        for (b, a) in before.iter().zip(&after) {
+            assert!(a.abs_diff_eq(*b, 1e-2), "{before:?} → {after:?}");
+        }
+        app.world_mut().resource_mut::<nvf_play::seamless::Staged>().0 = None;
+        app.update();
+        assert_eq!((local(&app, here), local(&app, there)), (game_to_bevy(), game_to_bevy()), "released");
+    }
+
+    /// #5771: [`place_to_game`] undoes [`game_to_place`] for a placed root.
+    #[test]
+    fn place_to_game_undoes_game_to_place_for_a_placed_root() {
+        let (_, _, map) = turned_pair();
+        let root = GlobalTransform::from(staged_placement(&map));
+        for p in [[0.0, 0.0, 0.0], [1050.0, 2100.0, 120.0], [-4000.0, 300.0, -77.0]] {
+            let p = Vec3::from_array(p);
+            assert!(place_to_game(game_to_place(p, &root), &root).abs_diff_eq(p, 1e-2), "{p}");
+        }
+    }
+
+    /// #5771: an actor's body drawn in the staged place, read through its placed root
+    /// ([`place_to_game`], and the place frames published for the readers of drawn bodies),
+    /// comes back where it stands in the staged place's own coordinates, facing its own way;
+    /// read as the current place's ([`bevy_to_game`]) it is the point carried through the pair.
+    #[test]
+    fn a_staged_actor_read_through_its_placed_root_is_in_its_own_coordinates() {
+        let (a, b, map) = turned_pair();
+        let (mut app, _, there) = placed_roots(Some(open_pair(a, b)));
+        let feet = Vec3::from_array(b.world([10.0, -200.0, 0.0]));
+        let body = app.world_mut().spawn((Transform::from_translation(feet).with_rotation(Quat::from_rotation_z(0.7)), ChildOf(there))).id();
+        app.update();
+        let w = app.world();
+        let (drawn, root) = (w.get::<GlobalTransform>(body).unwrap(), w.get::<GlobalTransform>(there).unwrap());
+        assert!(place_to_game(drawn.translation(), root).abs_diff_eq(feet, 1e-2));
+        let frames = w.resource::<PlaceFrames>();
+        assert!(Vec3::from(frames.to_game(1, drawn.translation())).abs_diff_eq(feet, 1e-2), "the staged place's own coordinates");
+        let ahead = Vec3::from(frames.dir_to_game(1, drawn.affine().transform_vector3(Vec3::Y)));
+        assert!(ahead.abs_diff_eq(Quat::from_rotation_z(0.7) * Vec3::Y, 1e-5), "its own heading: {ahead}");
+        assert!(bevy_to_game(drawn.translation()).abs_diff_eq(Vec3::from(map.inverse().point(feet.to_array())), 1e-2), "taken as the current place's: carried through the pair");
     }
 
     /// A cell not ready: in play it waits `MAX_WAIT_SECS`; before the start square is in it

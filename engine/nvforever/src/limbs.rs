@@ -37,6 +37,7 @@ use fnv_sim::FormId;
 use nvf_assets::actor::PreparedSkeleton;
 use nvf_play::combat::Combat;
 use nvf_play::hitvol::{ActorParts, PartSegment, PosedParts, WEAPON_PART};
+use nvf_play::seamless::{PlaceFrames, StagedActors};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -94,7 +95,9 @@ impl Plugin for LimbsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<BoneRadii>().add_systems(Update, (rig_limbs, crate::weapons::drop_broken).run_if(resource_exists::<Combat>)).add_systems(
             PostUpdate,
-            publish_limbs.after(bevy::transform::TransformSystems::Propagate).run_if(resource_exists::<ActorParts>),
+            // With this frame's places (seamless doors, #5771): the roots as propagated and
+            // the actors drawn in the staged place.
+            publish_limbs.after(bevy::transform::TransformSystems::Propagate).after(crate::world::publish_place_frames).after(crate::world::staged_actors).run_if(resource_exists::<ActorParts>),
         );
     }
 }
@@ -382,14 +385,18 @@ fn shape_width(s: &fnv_collide::shape::Shape) -> Option<f32> {
     }
 }
 
-/// Publish every rigged actor's posed parts (game space) for the hit volumes.
+/// Publish every rigged actor's posed parts for the hit volumes, in the game space of the
+/// place it is drawn in (the staged place is drawn placed behind its door, its actors' hit
+/// volumes are in its own coordinates: seamless doors, #5771).
 fn publish_limbs(
     mut out: ResMut<ActorParts>,
     rigs: Query<(&ActorRig, &LimbRig, &InheritedVisibility, Option<&WeaponHold>)>,
     nodes: Query<&GlobalTransform>,
     held: Query<(&HeldWeapon, &GlobalTransform, &Aabb), Without<OnBack>>,
+    (staged, frames): (Option<Res<StagedActors>>, Option<Res<PlaceFrames>>),
 ) {
     out.by_ref.clear();
+    let frames = frames.as_deref().copied().unwrap_or_default();
     // The shapes of the weapons in hand, by actor.
     let mut weapons: HashMap<u32, (FormId, Vec<ShapeBox>)> = HashMap::new();
     for (h, g, aabb) in &held {
@@ -400,15 +407,16 @@ fn publish_limbs(
             continue;
         }
         let mut posed = PosedParts { data: limb.data, segments: Vec::new(), weapon: None };
+        let place = u8::from(staged.as_deref().is_some_and(|s| s.0.contains(&rig.reference)));
         for (n, (part, kind, chain, tip)) in limb.chains.iter().enumerate() {
             // The ragdoll shape's width at the actor's scale (its bone's).
             let scale = chain.first().and_then(|&e| nodes.get(e).ok()).map_or(1.0, |g| g.affine().matrix3.x_axis.length());
             let radius = limb.radii.get(n).copied().flatten().map(|r| r * scale);
-            let mut pts: Vec<[f32; 3]> = chain.iter().filter_map(|&e| nodes.get(e).ok()).map(|g| nvf_play::space::to_game(g.translation())).collect();
+            let mut pts: Vec<[f32; 3]> = chain.iter().filter_map(|&e| nodes.get(e).ok()).map(|g| frames.to_game(place, g.translation())).collect();
             // A head that stops at the base of the skull ends at its crown instead.
             if let (Some(tip), Some(end)) = (tip, chain.last().and_then(|&e| nodes.get(e).ok())) {
                 if pts.len() == chain.len() && pts.len() >= 2 {
-                    *pts.last_mut().expect("two points") = nvf_play::space::to_game(end.transform_point(*tip));
+                    *pts.last_mut().expect("two points") = frames.to_game(place, end.transform_point(*tip));
                 }
             }
             match pts.len() {
@@ -419,7 +427,7 @@ fn publish_limbs(
         }
         if let Some((weapon, shapes)) = weapons.get(&rig.reference).filter(|_| hold.is_some_and(|h| h.drawn)) {
             if let Some((a, b)) = weapon_segment(shapes) {
-                posed.segments.push(PartSegment { part: WEAPON_PART, limb: Limb::Other, radius: None, a: nvf_play::space::to_game(a), b: nvf_play::space::to_game(b) });
+                posed.segments.push(PartSegment { part: WEAPON_PART, limb: Limb::Other, radius: None, a: frames.to_game(place, a), b: frames.to_game(place, b) });
                 posed.weapon = Some(*weapon);
             }
         }

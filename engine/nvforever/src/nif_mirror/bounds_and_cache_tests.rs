@@ -2,6 +2,7 @@ use super::*;
 use bevy::ecs::system::RunSystemOnce;
 use fnv_game::game::Game;
 use nvf_assets::particles::{Emitter, ParticleSystemDef};
+use nvf_play::seamless::PlaceFrames;
 
 #[derive(Resource)]
 struct CacheTestGame(Game<'static>);
@@ -74,7 +75,7 @@ fn compute_node_bounds_accumulates_descendants_and_reuses_scratch() {
     world
         .run_system_once(move |globals: Query<&GlobalTransform>, boxes: Query<&Aabb>| {
             let mut scratch = Vec::new();
-            let bounds = compute_node_bounds(&tree, &globals, &boxes, &mut scratch);
+            let bounds = compute_node_bounds(&tree, &globals, &boxes, &mut scratch, (&PlaceFrames::default(), 0));
             assert_eq!(bounds.len(), 5);
             // Empty sibling has radius 0 at its own position.
             assert_eq!(bounds[4].unwrap()[3], 0.0);
@@ -86,7 +87,7 @@ fn compute_node_bounds_accumulates_descendants_and_reuses_scratch() {
             assert!(bounds[0].unwrap()[3] > expected_a_r);
 
             // Reusing `scratch` on a shorter tree must clear buckets so stale spheres do not leak.
-            let second = compute_node_bounds(&smaller_tree, &globals, &boxes, &mut scratch);
+            let second = compute_node_bounds(&smaller_tree, &globals, &boxes, &mut scratch, (&PlaceFrames::default(), 0));
             assert_eq!(second.len(), 1);
             assert_eq!(second[0].unwrap()[3], 0.0);
             assert!(scratch.len() >= 5, "scratch capacity should be reused");

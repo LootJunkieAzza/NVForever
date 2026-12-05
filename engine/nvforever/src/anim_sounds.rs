@@ -57,7 +57,6 @@ use crate::actor_jumps::{ActorAir, AirChange};
 use crate::doors::{DoorRig, LeafRig};
 use crate::limbs::ActorRig;
 use crate::player_body::PlayerBody;
-use crate::world::bevy_to_game;
 use bevy::prelude::*;
 use fnv_actor::anim_sounds::{
     Side, armour_foley, armour_step, clip_gait, footstep_candidates, footstep_family, foley_for, land_texture_material, parse, parse_script_line, passed, worn_foley, ArmourStep, FoleySound, KeySound,
@@ -75,7 +74,7 @@ use nvf_play::player::{Player, BodySet};
 use nvf_play::combat::{is_dead, ActorHit};
 use nvf_play::script::ScriptState;
 use nvf_play::seamless::hearing::{source_key, Hearing, HeardLog};
-use nvf_play::seamless::StagedActors;
+use nvf_play::seamless::{PlaceFrames, StagedActors};
 use nvf_play::sfx::{ActorSound, KeyedSound, PlaySound, ScaledSound, SecondListener, Sfx, SoundSource};
 use bevy::ecs::system::SystemParam;
 use fnv_actor::anim_sounds::{creature_key_type, creature_sound, creature_sound_type_name, creature_sounds, pick_creature_sound, CreatureSound};
@@ -129,12 +128,14 @@ const CONSCIOUS: u8 = 2;
 const MOVEMENT: u8 = 3;
 
 /// The staged place of seamless doors as an actor's sounds hear it (#5771): the doorway
-/// heard through (`nvf_play::seamless::hearing`), the actors drawn there and its physics
+/// heard through (`nvf_play::seamless::hearing`), the actors drawn there, how each place is
+/// drawn (the staged one placed behind its door: a body's own game position) and its physics
 /// (their ground); told once per actor. Nothing staged with the row off.
 #[derive(SystemParam)]
 struct Beyond<'w, 's> {
     hearing: Hearing<'w>,
     actors: Option<Res<'w, StagedActors>>,
+    frames: Option<Res<'w, PlaceFrames>>,
     phys: Option<ResMut<'w, StagedPhys>>,
     log: Local<'s, HeardLog>,
 }
@@ -143,6 +144,11 @@ impl Beyond<'_, '_> {
     /// Whether actor `reference`'s body is drawn in the staged place.
     fn staged(&self, reference: u32) -> bool {
         self.actors.as_deref().is_some_and(|a| a.0.contains(&reference))
+    }
+
+    /// How each place is drawn.
+    fn frames(&self) -> PlaceFrames {
+        self.frames.as_deref().copied().unwrap_or_default()
     }
 
     /// The staged place's physics.
@@ -712,10 +718,12 @@ fn actor_keys(
     let through = beyond.hearing.through();
     let listener = Vec3::from_array(player.feet);
     let mut moved: HashMap<Entity, Vec3> = HashMap::new();
+    let frames = beyond.frames();
     for (e, bp, gt, rig, lo) in &actors {
-        let feet = bevy_to_game(gt.translation());
-        // Drawn in the staged place: heard through the open doorway, or not at all.
+        // Drawn in the staged place: heard through the open doorway, or not at all; its feet
+        // in its own place's game space.
         let staged = rig.is_some_and(|r| beyond.staged(r.reference));
+        let feet = Vec3::from(frames.to_game(u8::from(staged), gt.translation()));
         let (heard_at, gain) = if staged {
             match through.as_ref().and_then(|t| t.hear(feet.to_array())) {
                 Some((at, gain)) => (Vec3::from_array(at), gain),
@@ -854,6 +862,10 @@ fn creature_heard(s: &mut AnimSounds, out: &mut MessageWriter<ActorSound>, who: 
     out.write(ActorSound { sound: FormId(sound), at, gain });
 }
 
+/// The staged place for creatures' hits (seamless doors, #5771): the doorway heard through,
+/// the actors drawn there and how each place is drawn.
+type HitsBeyond<'w, 's> = (Hearing<'w>, Option<Res<'w, StagedActors>>, Option<Res<'w, PlaceFrames>>, Local<'s, HeardLog>);
+
 /// Creatures hit or killed: their Hit or Death sound; one drawn in the staged place heard
 /// through the open doorway, or not at all (seamless doors, #5771).
 #[allow(clippy::too_many_arguments)]
@@ -864,15 +876,17 @@ fn creature_hits(
     actor_world: Option<Res<crate::actors::ActorWorld>>,
     actors: Query<(&ActorRig, &GlobalTransform)>,
     mut out: MessageWriter<ActorSound>,
-    (hearing, staged, mut log): (Hearing, Option<Res<StagedActors>>, Local<HeardLog>),
+    (hearing, staged, frames, mut log): HitsBeyond,
 ) {
     let s = &mut *s;
     log.tick();
     let through = hearing.through();
     for h in hits.read() {
         let Some((rig, gt)) = actors.iter().find(|(r, _)| r.reference == h.form_id) else { continue };
-        let feet = bevy_to_game(gt.translation()).to_array();
-        let beyond = staged.as_deref().is_some_and(|a| a.0.contains(&rig.reference)).then(|| through.as_ref().and_then(|t| Some((t, t.hear(feet)?))));
+        // In its own place's game space (the staged place is drawn placed behind its door).
+        let here = staged.as_deref().is_some_and(|a| a.0.contains(&rig.reference));
+        let feet = frames.as_deref().copied().unwrap_or_default().to_game(u8::from(here), gt.translation());
+        let beyond = here.then(|| through.as_ref().and_then(|t| Some((t, t.hear(feet)?))));
         let (at, gain) = match beyond {
             Some(None) => continue,
             Some(Some((_, heard))) => heard,
@@ -1014,8 +1028,9 @@ fn actor_jumps(
 type DoorPoses<'w, 's> = (Query<'w, 's, (Entity, &'static DoorRig, &'static GlobalTransform)>, Query<'w, 's, (Entity, &'static LeafRig, &'static GlobalTransform)>);
 
 /// The staged place for doors' sounds (seamless doors, #5771): its world root while
-/// something is drawn under it, what lies under it, the doorway heard through.
-type DoorsBeyond<'w, 's> = (Query<'w, 's, Entity, (With<crate::world::StagedRoot>, With<Children>)>, Query<'w, 's, &'static ChildOf>, Hearing<'w>, Local<'s, HeardLog>);
+/// something is drawn under it, what lies under it, how each place is drawn, the doorway
+/// heard through.
+type DoorsBeyond<'w, 's> = (Query<'w, 's, Entity, (With<crate::world::StagedRoot>, With<Children>)>, Query<'w, 's, &'static ChildOf>, Option<Res<'w, PlaceFrames>>, Hearing<'w>, Local<'s, HeardLog>);
 
 /// Doors' sounds, where the door is drawn (a seamless door's leaf too, `LeafRig`, #5771);
 /// a door drawn in the staged place (a seamless pair's far door, a door in the room beyond)
@@ -1029,7 +1044,7 @@ fn door_sounds(
     sim: Option<Res<SimState>>,
     d: Res<PlayWorld>,
     (mut out, mut scaled): (MessageWriter<PlaySound>, MessageWriter<ScaledSound>),
-    (staged_root, parents, hearing, mut log): DoorsBeyond,
+    (staged_root, parents, frames, hearing, mut log): DoorsBeyond,
 ) {
     let Some(sfx) = sfx else {
         doors.clear();
@@ -1040,11 +1055,13 @@ fn door_sounds(
     log.tick();
     let staged_root = staged_root.single().ok();
     let through = staged_root.and_then(|_| hearing.through());
+    let frames = frames.as_deref().copied().unwrap_or_default();
     for m in doors.read() {
         let mut drawn = rigs.iter().map(|(e, r, g)| (e, r.form_id, g)).chain(leaves.iter().map(|(e, l, g)| (e, l.form_id, g)));
         let found = drawn.find(|(_, id, _)| *id == m.door);
-        let at = found.map(|(_, _, g)| bevy_to_game(g.translation()).to_array());
         let staged = found.zip(staged_root).is_some_and(|((e, _, _), root)| crate::particles::under(e, &parents, root));
+        // Where the door is in its own place's game space.
+        let at = found.map(|(_, _, g)| frames.to_game(u8::from(staged), g.translation()));
         let sound = match &m.key {
             Some(edid) => {
                 let found = s.sound(edid);

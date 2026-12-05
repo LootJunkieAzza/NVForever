@@ -200,7 +200,7 @@ use crate::locomotion::{Dying, Flinch, Locomotion};
 use crate::ragdoll::Corpse;
 use crate::body_weapons::{BodyMelee, BodyWeapon};
 use crate::weapons::{HeldWeapon, Muzzle, WeaponHold};
-use crate::world::bevy_to_game;
+use nvf_play::seamless::PlaceFrames;
 use bevy::prelude::*;
 use fnv_actor::weapon::Stage;
 use fnv_combat::attack::{ClipTiming, Cycle, Event, Input, Phase as GunPhase, Timing};
@@ -374,22 +374,22 @@ pub fn fire_facing(aim_arc: f32) -> f32 {
     }
 }
 
-/// How far (radians, 0 to π) the target at `to` lies off the heading of the actor whose
-/// root is at `global`, standing at `feet` (game space).
-pub(crate) fn facing_off(global: &GlobalTransform, feet: V3, to: V3) -> f32 {
-    let ahead = bevy_to_game(global.transform_point(Vec3::Y)) - bevy_to_game(global.translation());
+/// How far (radians, 0 to π) the target at `to` lies off the heading `ahead` ([`heading`]) of
+/// an actor standing at `feet` (game space).
+pub(crate) fn facing_off(ahead: [f32; 2], feet: V3, to: V3) -> f32 {
     let want = Vec2::new(to[0] - feet[0], to[1] - feet[1]);
-    let have = ahead.truncate();
+    let have = Vec2::from(ahead);
     if want.length() < 1.0 || have.length() < 1e-6 {
         return 0.0;
     }
     have.angle_to(want).abs()
 }
 
-/// The way an actor whose root is `global` faces, horizontal, game space.
-fn heading(global: &GlobalTransform) -> [f32; 2] {
-    let ahead = bevy_to_game(global.transform_point(Vec3::Y)) - bevy_to_game(global.translation());
-    [ahead.x, ahead.y]
+/// The way an actor whose root is `global` faces, horizontal, in the game space of its place
+/// `place` (`frames`: the staged place is drawn placed behind its door, seamless doors #5771).
+pub(crate) fn heading(global: &GlobalTransform, frames: &PlaceFrames, place: u8) -> [f32; 2] {
+    let ahead = frames.dir_to_game(place, global.affine().transform_vector3(Vec3::Y));
+    [ahead[0], ahead[1]]
 }
 
 fn flat(a: V3, b: V3) -> f32 {
@@ -1601,7 +1601,7 @@ pub(crate) fn fight(
     mut script: Option<ResMut<ScriptState>>,
     mut sim: ResMut<SimState>,
     player: Option<Res<Player>>,
-    (blocks, mut phys, (mut staged_phys, staged_link, staged_actors, doors)): (Option<Res<ActorBlocks>>, Option<ResMut<PhysState>>, crate::detection::Beyond),
+    (blocks, mut phys, (mut staged_phys, staged_link, staged_actors, doors, frames)): (Option<Res<ActorBlocks>>, Option<ResMut<PhysState>>, crate::detection::Beyond),
     (nav, location, mut battle, residents): Where,
     actors: Query<Fought>,
     (held, body, body_melee): (Query<&HeldWeapon>, Query<&BodyWeapon>, Query<&ActorRig, With<BodyMelee>>),
@@ -1627,7 +1627,11 @@ pub(crate) fn fight(
     // Creatures with a melee body arm: they strike a target too near rather than step
     // back from it (`body_weapons.rs`).
     let strikes_near: std::collections::HashSet<u32> = body_melee.iter().map(|r| r.reference).collect();
-    let muzzle_at: HashMap<u32, V3> = muzzles.iter().map(|(m, g)| (m.reference, bevy_to_game(g.translation()).to_array())).collect();
+    // Where each actor's body is drawn, read in its own place's game space (the staged
+    // place is drawn placed behind its door, seamless doors #5771).
+    let frames = frames.as_deref().copied().unwrap_or_default();
+    let staged_place = |id: u32| u8::from(staged_actors.as_deref().is_some_and(|s| s.0.contains(&id)));
+    let muzzle_at: HashMap<u32, V3> = muzzles.iter().map(|(m, g)| (m.reference, frames.to_game(staged_place(m.reference), g.translation()))).collect();
     // A creature's embedded weapon shoots from the node its WEAP names (NNAM), where its
     // skeleton has it (module notes).
     let rigs: HashMap<u32, &ActorRig> = actors.iter().map(|(rig, ..)| (rig.reference, rig)).collect();
@@ -1635,7 +1639,7 @@ pub(crate) fn fight(
         let node = ws.embedded_node.as_deref().filter(|_| ws.embedded)?;
         let rig = rigs.get(&id)?;
         let i = embedded_node_index(&rig.skel.names, node)?;
-        nodes.get(*rig.nodes.get(i)?).ok().map(|g| bevy_to_game(g.translation()).to_array())
+        nodes.get(*rig.nodes.get(i)?).ok().map(|g| frames.to_game(staged_place(id), g.translation()))
     };
     // Where everyone is: feet and chest (game space), and size, as each place sees it
     // (seamless doors, #5771): an actor drawn in the staged place is there, its eyes from
@@ -1647,8 +1651,8 @@ pub(crate) fn fight(
     let mut seen: HashMap<u32, (Seen, f32)> = HashMap::new();
     for (rig, g, vis, _, dying, corpse, ..) in &actors {
         if vis.get() && !dying && !corpse {
-            let place = u8::from(staged_actors.as_deref().is_some_and(|s| s.0.contains(&rig.reference)));
-            let feet = bevy_to_game(g.translation()).to_array();
+            let place = staged_place(rig.reference);
+            let feet = frames.to_game(place, g.translation());
             let scale = g.affine().transform_vector3(Vec3::Z).length().max(0.1);
             let eye = EYE_HEIGHT * scale * if crouched_now.contains(&rig.reference) { stance::CROUCH_EYE } else { 1.0 };
             let w = if place == 0 { phys.as_deref() } else { staged_world };
@@ -1733,10 +1737,12 @@ pub(crate) fn fight(
         for (rig, global, _, hold, _, _, flinch, idle, loco) in &actors {
             let id = rig.reference;
             let me = FormId(id);
-            // It fights in its own place, seeing the other through the open pair (#5771).
+            // It fights in its own place, seeing the other through the open pair (#5771),
+            // facing as its body is drawn there.
             let place = place_of(id);
             let (places, space) = (&places_in[usize::from(place)], spaces[usize::from(place)]);
             let Some(&(feet, eyes, scale)) = places.get(&id) else { continue };
+            let ahead = heading(global, &frames, place);
             // ToggleActorsAI or SetActorsAI 0: it does not fight.
             if g.ai_off(me) {
                 continue;
@@ -1815,7 +1821,7 @@ pub(crate) fn fight(
             let style = style_view.as_deref();
             // Its Max Targeting FOV (§17.5): a new target outside it is not taken up.
             let new_target = f.fighters.get(&id).is_none_or(|x| x.target != target);
-            if new_target && style.is_some_and(|s| fnv_game::combat_style::outside_targeting_fov(s, facing_off(global, feet, tfeet))) {
+            if new_target && style.is_some_and(|s| fnv_game::combat_style::outside_targeting_fov(s, facing_off(ahead, feet, tfeet))) {
                 if f.fov_waits.insert((id, target.0)) {
                     f.stats.fov_waits += 1;
                     info!("npc combat: {} does not take up {}: outside its targeting field of view ({:.0}°)", tactics::who(g, me), tactics::who(g, target), style.map_or(0.0, |s| s.max_targeting_fov));
@@ -2611,7 +2617,7 @@ pub(crate) fn fight(
             }
             // It attacks only facing its target (owner's playtest list 5 item 33: NPCs fired
             // while looking 90° away); the AI turns it (`fnv_ai::alert`).
-            let off = facing_off(global, feet, tfeet);
+            let off = facing_off(ahead, feet, tfeet);
             // Who the AI does not turn (no `--npc-packages`) fires as it stands; blows and
             // bites at close quarters are not held back (the item is about shooting).
             let arc = match &arm {
@@ -2646,7 +2652,7 @@ pub(crate) fn fight(
                 // read 13° off for a 5-unit step) though the body is drawn facing it exactly.
                 // A new target is measured against its own place: the turn to it counts.
                 let off = match f.drawn_locks.get(&id) {
-                    Some((t, at)) if *t == target.0 => facing_off(global, feet, *at),
+                    Some((t, at)) if *t == target.0 => facing_off(ahead, feet, *at),
                     _ => off,
                 };
                 if settled {
@@ -2795,7 +2801,7 @@ pub(crate) fn fight(
                 }
             }
             if fighter.block.is_some() {
-                guarding.insert(me, heading(global));
+                guarding.insert(me, ahead);
             }
             // It holds its fire while it uses a stimpak (`npc_stimpaks.rs`), and a creature
             // flagged No Combat in Water while it swims ("will not perform attacks in
@@ -3261,7 +3267,7 @@ pub(crate) fn fight(
                             blocks = true;
                             f.stats.blocks += 1;
                             info!("npc combat: {me_name} blocks {target_name}'s blow (decided, {held:.1} s; {chance:.0} %)");
-                            guarding.insert(me, heading(global));
+                            guarding.insert(me, ahead);
                         }
                     }
                     let opponent = Opponent { attacking: under_attack, recoiling: opp_recoiling, blocking: opp_blocking, unconscious: g.is_out_cold(target) };
@@ -3359,7 +3365,7 @@ pub(crate) fn fight(
                         let people = match (&arm, times.people_powers.get(&id)) {
                             (Arm::Melee(w), Some((had, have))) if had == w => {
                                 let rolls = [next_unit(&mut f.people_power_rng), next_unit(&mut f.people_power_rng)];
-                                let moving = local_motion(fighter.velocity, heading(global));
+                                let moving = local_motion(fighter.velocity, ahead);
                                 let both_lame = g.is_crippled(me, fnv_game::combat::LEFT_MOBILITY) && g.is_crippled(me, fnv_game::combat::RIGHT_MOBILITY);
                                 let pick = pick_people_power(style, opponent, fatigue, have, moving, both_lame, rolls);
                                 if let Some(p) = pick.played {

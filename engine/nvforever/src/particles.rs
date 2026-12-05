@@ -83,6 +83,13 @@
 //!   culled and shown again, while a scope is up [design: an intended change, issue
 //!   #1417 review]. Without the world camera (none spawned) nothing is built, shown or
 //!   hidden.
+//! - **The two places** (seamless doors, #5771): a system lives in the game space of the
+//!   world root its entity hangs under, the current place's or the staged place's (drawn
+//!   placed behind its door). The staged place's emitters give birth to nothing; a system
+//!   whose source draws under another root than its own (a shared one made in the place a
+//!   crossing left, an attached model's after its actor went through the doorway) moves to
+//!   that root, its particles carried so each keeps its place on screen ([`rehome`]), and
+//!   each root's systems face the camera by that root's basis ([`take_basis`]).
 //! - Not built: turbulence, spawn-on-death; a mesh emitter's meshes stay where the file
 //!   puts them; gravity strength keys from the first sequence only.
 
@@ -104,7 +111,8 @@ use nvf_play::sfx::Sfx;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::world::WorldRoot;
+use crate::place_layers::Retag;
+use crate::world::{StagedRoot, WorldRoot};
 
 /// The steps a second a drag modifier's percentage is taken per [hypothesis: fitted so
 /// the flamer's flame, thrown at 2,700 units a second, ends near its projectile's range
@@ -337,6 +345,9 @@ struct Live {
     geometry: ParticleGeometry,
     mesh: Handle<Mesh>,
     entity: Entity,
+    /// The world root (or camera-overlay holder) its entity hangs under: its particles are
+    /// in that root's game space ([`rehome`]).
+    root: Entity,
     /// Emitters served this frame.
     served: usize,
     /// The part of a particle owed from earlier frames. Kept by the system, not by the
@@ -351,6 +362,24 @@ struct Live {
     /// the point its blended draw is sorted by ([`sort_bounds`]). `None` for shared
     /// systems, sorted by their particles' box.
     sort_at: Option<Vec3>,
+}
+
+impl Live {
+    /// Its particles (and where it is sorted by) carried by `m`, from one world root's game
+    /// space to another's.
+    fn carry(&mut self, m: &Affine3A) {
+        for q in &mut self.particles {
+            q.frame = *m * q.frame;
+            q.pos = m.transform_point3(q.pos);
+            q.vel = m.transform_vector3(q.vel);
+            for t in &mut q.trail {
+                *t = m.transform_point3(*t);
+            }
+        }
+        if let Some(c) = self.sort_at.as_mut() {
+            *c = m.transform_point3(*c);
+        }
+    }
 }
 
 /// The bounds a system's mesh gives the renderer's sort. Bevy orders blended meshes by the
@@ -540,9 +569,10 @@ pub struct Particles {
     rng: SplitMix,
     pub born: u64,
     pub most_alive: usize,
-    /// The main camera's right, up and backward in game space taken this frame by
-    /// [`take_basis`] for [`draw`] (module notes, "When"); `None`: nothing is drawn.
-    basis: Option<[Vec3; 3]>,
+    /// The main camera's right, up and backward in the game space of each world root (the
+    /// current place's, then the staged place's), taken this frame by [`take_basis`] for
+    /// [`draw`] (module notes, "When"); none: nothing is drawn.
+    bases: [Option<(Entity, [Vec3; 3])>; 2],
 }
 
 impl Particles {
@@ -584,7 +614,7 @@ impl Default for Particles {
             rng: SplitMix(0x2545_f491),
             born: 0,
             most_alive: 0,
-            basis: None,
+            bases: [None; 2],
         }
     }
 }
@@ -654,6 +684,7 @@ pub(crate) fn seed_test_system(
             geometry: ParticleGeometry::default(),
             mesh,
             entity,
+            root: Entity::PLACEHOLDER,
             served: 0,
             owed: 0.0,
             camera_local: false,
@@ -738,7 +769,9 @@ impl Plugin for ParticlesPlugin {
     fn build(&self, app: &mut App) {
         configure_draw_set(app);
         app.init_resource::<Particles>()
-            .add_systems(Update, (script_drawn, script_drawn_rig, dropped_addons, staged_addons, emit.after(crate::effect_shaders::sync_player_effects), simulate, take_basis).chain().after(crate::shot_fx::ShotFxSet))
+            // After the frame's roots are placed (seamless doors, #5771): the bases and the
+            // carried particles take this frame's placements.
+            .add_systems(Update, (script_drawn, script_drawn_rig, dropped_addons, staged_addons, emit.after(crate::effect_shaders::sync_player_effects), simulate, take_basis).chain().after(crate::shot_fx::ShotFxSet).after(crate::world::place_roots))
             .add_systems(PostUpdate, draw.in_set(ParticleDrawSet))
             .add_systems(Last, report);
     }
@@ -888,7 +921,7 @@ fn systems_of<'a>(
                     if let Some(idle) = idle {
                         def.bind_idle(&idle.clip);
                     }
-                    Live { def, particles: Vec::new(), geometry: ParticleGeometry::default(), mesh, entity, served: 0, owed: 0.0, camera_local, sort_at: None }
+                    Live { def, particles: Vec::new(), geometry: ParticleGeometry::default(), mesh, entity, root, served: 0, owed: 0.0, camera_local, sort_at: None }
                 })
                 .collect()
         });
@@ -899,6 +932,22 @@ fn systems_of<'a>(
         p.systems.insert(key.clone(), live);
     }
     p.systems.get_mut(key).and_then(Option::as_mut)
+}
+
+/// [design, #5771] Move `systems` to the root `root` their source draws under when they hang
+/// under another one (a shared system made in the place a crossing left, an attached model's
+/// after its actor went through the doorway): their entities go under it, to take its place's
+/// layers ([`Retag`]), and their particles, in the old root's game space, are carried into
+/// the new one's so each keeps its place on screen (the roots' local transforms are their
+/// draw transforms).
+fn rehome(systems: &mut [Live], root: Entity, transforms: &Query<&Transform>, commands: &mut Commands) {
+    for live in systems.iter_mut().filter(|l| l.root != root) {
+        if let (Ok(from), Ok(to)) = (transforms.get(live.root), transforms.get(root)) {
+            live.carry(&(to.compute_affine().inverse() * from.compute_affine()));
+        }
+        commands.entity(live.entity).insert((ChildOf(root), Retag));
+        live.root = root;
+    }
 }
 
 /// A number in −1..1.
@@ -1059,6 +1108,7 @@ fn emit(
         let rig = drive.as_ref().and_then(|d| rigs.get(d.rig).ok());
         let mut rng = SplitMix(p.rng.0);
         let Some(systems) = systems_of(p, key, sfx.as_deref(), &mut models, &mut commands, sr, key.instance.and_then(|e| idle_rigs.get(e).ok()), layer.as_ref(), space_root.is_some()) else { continue };
+        rehome(systems, sr, &transforms, &mut commands);
         let node = places[i];
         if key.instance.is_some() {
             for live in systems.iter_mut() {
@@ -1310,19 +1360,20 @@ pub fn camera_basis(rotation: Quat, to_game: &Affine3A) -> [Vec3; 3] {
     ]
 }
 
-/// The basis [`draw`] builds with this frame, taken where the draw took it before it moved
+/// The bases [`draw`] builds with this frame, taken where the draw took it before it moved
 /// to `PostUpdate` (module notes, "When"): from the world camera's (`FlyCam`, main.rs
-/// `setup`) and the world root's local transforms after `simulate`; none without exactly
-/// one of each.
+/// `setup`) and each world root's local transform after `simulate` (the current place's and
+/// the staged place's, placed behind its door: #5771); none without the camera.
 fn take_basis(
     mut p: ResMut<Particles>,
     camera: Query<&Transform, WorldCamera>,
-    root: Query<&Transform, With<WorldRoot>>,
+    roots: Query<(Entity, &Transform, Has<StagedRoot>), crate::world::EitherRoot>,
 ) {
-    p.basis = match (camera.single(), root.single()) {
-        (Ok(cam), Ok(root)) => Some(camera_basis(cam.rotation, &root.compute_affine().inverse())),
-        _ => None,
-    };
+    p.bases = [None; 2];
+    let Ok(cam) = camera.single() else { return };
+    for (e, root, staged) in &roots {
+        p.bases[usize::from(staged)] = Some((e, camera_basis(cam.rotation, &root.compute_affine().inverse())));
+    }
 }
 
 /// One mesh per system: a square facing the camera for each particle, built only for a
@@ -1336,11 +1387,13 @@ fn draw(
     mut counts: Option<ResMut<crate::profile::ParticleCull>>,
 ) {
     // Taken: a frame whose `take_basis` did not run draws no world systems, as before;
-    // camera-local overlay systems use the camera's local game-space basis directly.
-    let world_basis = p.basis.take();
+    // camera-local overlay systems use the camera's local game-space basis directly, the
+    // others their root's.
+    let world_bases = std::mem::take(&mut p.bases);
     let frame = views.frame();
     for live in p.systems.values_mut().flatten().flatten() {
-        let Some([right, up, back]) = (if live.camera_local { Some([Vec3::X, Vec3::Z, -Vec3::Y]) } else { world_basis }) else { continue };
+        let basis = if live.camera_local { Some([Vec3::X, Vec3::Z, -Vec3::Y]) } else { world_bases.iter().flatten().find(|(e, _)| *e == live.root).map(|(_, b)| *b) };
+        let Some([right, up, back]) = basis else { continue };
         let alive = !live.particles.is_empty();
         let seen = alive && frame.may_see(particle_bounds(&live.def, &live.particles), live.entity, &views);
         if let Ok(mut v) = visibility.get_mut(live.entity) {
@@ -2033,12 +2086,12 @@ mod tests {
             world.init_resource::<Assets<Mesh>>();
             world.insert_resource(Time::<()>::default());
             let root_t = crate::world::game_to_bevy();
-            world.spawn((WorldRoot, root_t, GlobalTransform::from(root_t)));
+            let root = world.spawn((WorldRoot, root_t, GlobalTransform::from(root_t))).id();
             let main = Scene::camera(&mut world, main, true, None, Role::World);
             let mesh = world.resource_mut::<Assets<Mesh>>().add(particle_mesh());
             let system = world.spawn((Visibility::Hidden, Transform::IDENTITY, GlobalTransform::from(root_t))).id();
             let mut p = Particles::default();
-            let live = Live { def: test_def(strip), particles, geometry: ParticleGeometry::default(), mesh: mesh.clone(), entity: system, served: 0, owed: 0.0, camera_local: false, sort_at: None };
+            let live = Live { def: test_def(strip), particles, geometry: ParticleGeometry::default(), mesh: mesh.clone(), entity: system, root, served: 0, owed: 0.0, camera_local: false, sort_at: None };
             p.systems.insert(Key { source: Source::Model("test.nif".into()), instance: None }, Some(vec![live]));
             world.insert_resource(p);
             Scene { world, system, mesh, main, emits: false }
@@ -2390,7 +2443,7 @@ mod tests {
             let mesh = world.resource_mut::<Assets<Mesh>>().add(particle_mesh());
             let system = world.spawn((Mesh3d(mesh.clone()), Transform::IDENTITY, Visibility::Hidden, NotShadowCaster, NoFrustumCulling, ChildOf(root))).id();
             let mut p = Particles::default();
-            let live = Live { def: test_def(None), particles: moving_particles(), geometry: ParticleGeometry::default(), mesh: mesh.clone(), entity: system, served: 0, owed: 0.0, camera_local: false, sort_at: None };
+            let live = Live { def: test_def(None), particles: moving_particles(), geometry: ParticleGeometry::default(), mesh: mesh.clone(), entity: system, root, served: 0, owed: 0.0, camera_local: false, sort_at: None };
             p.systems.insert(Key { source: Source::Model("test.nif".into()), instance: None }, Some(vec![live]));
             world.insert_resource(p);
             let mut s = Sched { app, system, mesh, main, reflection };
@@ -2475,5 +2528,42 @@ mod tests {
         let main = s.main;
         s.set(main, Transform::IDENTITY);
         s.entered("turned to with the scope up");
+    }
+
+    /// #5771: a system under another root than its source draws under (a shared one made in
+    /// the place a crossing left, its root now placed behind the doorway) moves to its
+    /// source's root, its particles carried so each is drawn where it was and moving the way
+    /// it was, marked for its new place's layers.
+    #[test]
+    fn a_system_moved_to_another_root_keeps_its_particles_where_they_are_drawn() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        let current = world.spawn(crate::world::game_to_bevy()).id();
+        let placed = Transform::from_translation(Vec3::new(-2500.0, 30.0, 900.0)).with_rotation(Quat::from_rotation_y(1.1) * crate::world::game_to_bevy().rotation);
+        let staged = world.spawn(placed).id();
+        let entity = world.spawn((Transform::IDENTITY, ChildOf(staged))).id();
+        let mut q = test_particle(Vec3::new(100.0, 200.0, 30.0), vec![Vec3::new(90.0, 195.0, 28.0)]);
+        q.vel = Vec3::new(5.0, -3.0, 8.0);
+        let live = Live { def: test_def(None), particles: vec![q], geometry: ParticleGeometry::default(), mesh: Handle::default(), entity, root: staged, served: 0, owed: 0.0, camera_local: false, sort_at: Some(Vec3::new(95.0, 190.0, 0.0)) };
+        let drawn = |root: &Transform, l: &Live| {
+            let (m, q) = (root.compute_affine(), &l.particles[0]);
+            [m.transform_point3(q.pos), m.transform_point3(q.trail[0]), m.transform_vector3(q.vel), m.transform_point3(l.sort_at.unwrap())]
+        };
+        let before = drawn(&placed, &live);
+        let live = world
+            .run_system_once_with(
+                move |In(mut live): In<Live>, mut commands: Commands, transforms: Query<&Transform>| {
+                    rehome(std::slice::from_mut(&mut live), current, &transforms, &mut commands);
+                    live
+                },
+                live,
+            )
+            .unwrap();
+        assert_eq!(live.root, current);
+        for (b, a) in before.iter().zip(drawn(&crate::world::game_to_bevy(), &live)) {
+            assert!(a.abs_diff_eq(*b, 1e-2), "{before:?} → {a}");
+        }
+        assert_eq!(world.get::<ChildOf>(entity).map(ChildOf::parent), Some(current), "under the source's root");
+        assert!(world.get::<Retag>(entity).is_some(), "its place's layers given again");
     }
 }

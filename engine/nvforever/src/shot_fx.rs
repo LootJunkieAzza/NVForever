@@ -510,6 +510,7 @@ fn flash(
     muzzles: Query<(Entity, &Muzzle, &GlobalTransform)>,
     mut told: Local<HashSet<fnv_sim::FormId>>,
     script: Option<Res<nvf_play::script::ScriptState>>,
+    frames: Option<Res<nvf_play::seamless::PlaceFrames>>,
 ) {
     let dt = time.delta_secs();
     for (e, mut f) in &mut flashes {
@@ -565,11 +566,13 @@ fn flash(
             (false, None) => fx.actor_flashes_at_shot += 1,
         }
         // Once an actor: how near the flash is to where the shot left and how far its
-        // length (the marker's +y, game space as the world root's turn alone) is turned
-        // from the shot (the marker as last frame left it).
+        // length (the marker's +y) is turned from the shot (the marker as last frame left it,
+        // read in its place's own game space: the staged place is drawn placed behind its
+        // door, seamless doors #5771).
         if let (Some((_, _, g)), Some(at), Some(dir), true) = (marker, shot.at, shot.dir, told.insert(shot.shooter)) {
-            let off = crate::world::bevy_to_game(g.translation()).distance(Vec3::from_array(at));
-            let angle = crate::world::bevy_to_game(g.affine().matrix3.y_axis.into()).normalize_or_zero().angle_between(Vec3::from_array(dir).normalize_or(Vec3::Y)).to_degrees();
+            let frames = frames.as_deref().copied().unwrap_or_default();
+            let off = Vec3::from(frames.to_game(shot.place, g.translation())).distance(Vec3::from_array(at));
+            let angle = Vec3::from(frames.dir_to_game(shot.place, g.affine().matrix3.y_axis.into())).normalize_or_zero().angle_between(Vec3::from_array(dir).normalize_or(Vec3::Y)).to_degrees();
             info!("shot fx: {} muzzle flash at its weapon's muzzle, {off:.1} units from where the shot left, its length {angle:.0} degrees off the shot", shot.shooter);
         }
         // The flash's light: the LIGH's colour, brightness and radius; none while a
@@ -681,8 +684,9 @@ fn draw_flying(
                     }
                     let (e, _) = spawn_effect(&mut commands, fx, root, &pm, placed, model.unwrap_or_default(), v.beam.is_some());
                     // Its own particle systems too (the flamer's flame strips, the laser's
-                    // sparks; particles.md §6.2).
-                    commands.entity(e).insert((out(tail), crate::particles::ModelEmitter::new(fnv_actor::resolve::mesh_path(model.unwrap_or_default()))));
+                    // sparks; particles.md §6.2); drawn whole while it crosses a seamless
+                    // doorway (`places::Straddler`, #5771), a beam or tracer too.
+                    commands.entity(e).insert((out(tail), crate::particles::ModelEmitter::new(fnv_actor::resolve::mesh_path(model.unwrap_or_default())), crate::places::Straddler));
                     (e, end, tail, v.place)
                 });
                 match spawned {
@@ -855,7 +859,7 @@ fn explosions(
     world: Option<Res<WorldData>>,
     mut models: ModelCtx,
     mut fx: ResMut<ShotFx>,
-    (roots, root): (PlaceRoots, Query<&Transform, With<WorldRoot>>),
+    (roots, root): (PlaceRoots, Query<&GlobalTransform, With<WorldRoot>>),
     (staged, doors): (Option<Res<nvf_play::seamless::Staged>>, Option<Res<nvf_play::doors::Doors>>),
     camera: Query<&GlobalTransform, With<nvf_play::PlayerCamera>>,
     mut lights: Query<(Entity, &mut FadingLight, &mut PointLight)>,
@@ -874,8 +878,9 @@ fn explosions(
         boom.clear();
         return;
     };
-    // The eye in game space.
-    let eye = camera.single().ok().map(|c| root_place.compute_affine().inverse().transform_point3(c.translation()));
+    // The eye in the current place's game space, the camera and the root from the same
+    // propagation (a crossing's frame moves both).
+    let eye = camera.single().ok().map(|c| crate::world::place_to_game(c.translation(), root_place));
     let pair = staged.as_deref().zip(doors.as_deref()).and_then(|(s, d)| nvf_play::combat::open_pair(s, d));
     for b in boom.read() {
         let Some(x) = sfx.forms.explosions.get(&b.explosion) else { continue };

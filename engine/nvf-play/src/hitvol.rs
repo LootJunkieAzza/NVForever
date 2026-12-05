@@ -56,6 +56,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::blocking::{self, ActorBlocks};
 use crate::phys::{PhysState, PhysSystems};
+use crate::seamless::{PlaceFrames, StagedActors};
 use crate::sim::SimState;
 use crate::{space, RefVisual};
 
@@ -329,15 +330,16 @@ fn aid_on(name: &str) -> bool {
 }
 
 /// The game-space box of a part: the eight corners of its local bounds through its
-/// transform, then into game space.
-fn game_box(aabb: &Aabb, gt: &GlobalTransform) -> ([f32; 3], [f32; 3]) {
+/// transform, then into the game space of its place `place` (`frames`: the staged place is
+/// drawn placed behind its door, seamless doors #5771).
+fn game_box(aabb: &Aabb, gt: &GlobalTransform, frames: &PlaceFrames, place: u8) -> ([f32; 3], [f32; 3]) {
     let t = gt.affine();
     let (c, h) = (Vec3::from(aabb.center), Vec3::from(aabb.half_extents));
     let mut lo = [f32::INFINITY; 3];
     let mut hi = [f32::NEG_INFINITY; 3];
     for i in 0..8 {
         let s = Vec3::new(if i & 1 == 0 { -1.0 } else { 1.0 }, if i & 2 == 0 { -1.0 } else { 1.0 }, if i & 4 == 0 { -1.0 } else { 1.0 });
-        let p = space::to_game(t.transform_point3(c + h * s));
+        let p = frames.to_game(place, t.transform_point3(c + h * s));
         for k in 0..3 {
             lo[k] = lo[k].min(p[k]);
             hi[k] = hi[k].max(p[k]);
@@ -365,8 +367,9 @@ type BoundsPart = (&'static RefVisual, &'static Aabb, &'static GlobalTransform, 
 /// Each actor's game-space bounds: the union of the boxes of its shown meshes.
 type Bounds = BTreeMap<u32, ([f32; 3], [f32; 3])>;
 
-/// Walk meshes for the actors' bounds, whichever way the meshes were found.
-fn gather<'a>(parts: impl Iterator<Item = (&'a RefVisual, &'a Aabb, &'a GlobalTransform, &'a InheritedVisibility)>, sim: &SimState) -> (Bounds, ScanCounts) {
+/// Walk meshes for the actors' bounds, whichever way the meshes were found, each actor's in
+/// its own place's game space (`staged`: the actors drawn in the staged place).
+fn gather<'a>(parts: impl Iterator<Item = (&'a RefVisual, &'a Aabb, &'a GlobalTransform, &'a InheritedVisibility)>, sim: &SimState, frames: &PlaceFrames, staged: Option<&StagedActors>) -> (Bounds, ScanCounts) {
     let mut bounds = Bounds::new();
     let mut scan = ScanCounts::default();
     for (r, aabb, gt, vis) in parts {
@@ -380,7 +383,8 @@ fn gather<'a>(parts: impl Iterator<Item = (&'a RefVisual, &'a Aabb, &'a GlobalTr
             continue;
         }
         scan.accepted += 1;
-        let (lo, hi) = game_box(aabb, gt);
+        let place = u8::from(staged.is_some_and(|s| s.0.contains(&r.0)));
+        let (lo, hi) = game_box(aabb, gt, frames, place);
         let e = bounds.entry(r.0).or_insert((lo, hi));
         for k in 0..3 {
             e.0[k] = e.0[k].min(lo[k]);
@@ -406,12 +410,13 @@ fn sync_volumes(
     mut phys: ResMut<PhysState>,
     mut vols: ResMut<HitVolumes>,
     mut blocks: ResMut<ActorBlocks>,
-    staged: Option<Res<crate::seamless::StagedActors>>,
+    staged: Option<Res<StagedActors>>,
     mut staged_phys: Option<ResMut<crate::phys::StagedPhys>>,
+    frames: Option<Res<PlaceFrames>>,
 ) {
     // No way out of here when nothing is found: no bounds is what clears the volumes,
     // blocks, living actors and heights below.
-    let (mut bounds, mut scan) = gather(parts.iter(), &sim);
+    let (mut bounds, mut scan) = gather(parts.iter(), &sim, &frames.as_deref().copied().unwrap_or_default(), staged.as_deref());
     if let Some(c) = compare.as_deref_mut() {
         c.used.clone_from(&bounds);
     }
@@ -544,8 +549,8 @@ fn sync_staged(phys: &mut PhysState, mut bounds: Bounds, sim: &SimState, script:
 
 /// `NVF_PLAY_TEST_HITVOL_COMPARE`: piped onto [`sync_volumes`], which changes no mesh, so
 /// it sees the meshes that walk saw.
-fn compare_walks(mut compare: ResMut<ScanCompare>, every_mesh: EveryMeshes, sim: Res<SimState>, phys: Res<PhysState>) {
-    compare.check_bounds(&every_mesh, &sim);
+fn compare_walks(mut compare: ResMut<ScanCompare>, every_mesh: EveryMeshes, sim: Res<SimState>, phys: Res<PhysState>, (staged, frames): (Option<Res<StagedActors>>, Option<Res<PlaceFrames>>)) {
+    compare.check_bounds(&every_mesh, &sim, &frames.as_deref().copied().unwrap_or_default(), staged.as_deref());
     compare.check_volumes(phys.world.actor_volumes());
 }
 
@@ -644,8 +649,8 @@ impl ScanCompare {
     }
 
     /// [`Self::used`] against the walk over every mesh.
-    fn check_bounds(&mut self, every_mesh: &EveryMeshes, sim: &SimState) {
-        let (full, full_scan) = gather(every_mesh.iter().map(|(_, part, _)| part), sim);
+    fn check_bounds(&mut self, every_mesh: &EveryMeshes, sim: &SimState, frames: &PlaceFrames, staged: Option<&StagedActors>) {
+        let (full, full_scan) = gather(every_mesh.iter().map(|(_, part, _)| part), sim, frames, staged);
         let marked = every_mesh.iter().filter(|(_, _, has)| *has).count();
         self.meshes.clear();
         let mut walked = HashMap::with_capacity(self.walked.len());
@@ -1284,7 +1289,7 @@ mod tests {
         let c = app.world().resource::<ScanCompare>();
         assert_eq!((c.full_matched, c.marked_matched, c.left_out, c.accepted), (15, 14, 1, 12));
         // The bounds are the union of the two shown boxes, the hidden one not in them.
-        let (lo, hi) = (game_box(&the_box(), &placement([0.0; 3])), game_box(&the_box(), &placement([0.0, 0.0, 100.0])));
+        let (lo, hi) = (game_box(&the_box(), &placement([0.0; 3]), &PlaceFrames::default(), 0), game_box(&the_box(), &placement([0.0, 0.0, 100.0]), &PlaceFrames::default(), 0));
         let height = app.world().resource::<PhysState>().actor_heights[&ACHR_REF];
         assert_eq!(height, hi.1[2] - lo.0[2]);
         // A ray at the actor hits it.

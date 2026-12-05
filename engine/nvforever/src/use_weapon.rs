@@ -56,10 +56,10 @@ use crate::attack_anims::{AttackTimes, Move, PlayAttack, SwingClip, SwingPick, D
 use crate::combat_tactics as tactics;
 use crate::limbs::ActorRig;
 use crate::locomotion::Dying;
-use crate::npc_combat::{creature_reach, creature_spacing, engage, facing_off, is_gun, melee_spacing, next_unit, CombatBodies, CHEST, CREATURE_REACH, MUZZLE_AHEAD, STRIKE_SECONDS};
+use crate::npc_combat::{creature_reach, creature_spacing, engage, facing_off, heading, is_gun, melee_spacing, next_unit, CombatBodies, CHEST, CREATURE_REACH, MUZZLE_AHEAD, STRIKE_SECONDS};
 use crate::ragdoll::Corpse;
 use crate::weapons::{HeldWeapon, Muzzle, WeaponHold};
-use crate::world::bevy_to_game;
+use nvf_play::seamless::{PlaceFrames, StagedActors};
 use bevy::prelude::*;
 use fnv_actor::weapon::Stage;
 use fnv_combat::attack::{ClipTiming, Cycle, Event, Input, Phase, Timing};
@@ -443,6 +443,7 @@ pub(crate) fn shoot(
     mut times: ResMut<AttackTimes>,
     (blocks, phys): (Option<Res<ActorBlocks>>, Option<Res<PhysState>>),
     bones: Query<&GlobalTransform>,
+    (staged, frames): (Option<Res<StagedActors>>, Option<Res<PlaceFrames>>),
 ) {
     let dt = time.delta_secs();
     let clock = time.elapsed_secs();
@@ -452,19 +453,24 @@ pub(crate) fn shoot(
     }
     let c = &*combat;
     let weapons: HashMap<u32, FormId> = held.iter().map(|h| (h.reference, h.weapon)).collect();
-    let muzzle_at: HashMap<u32, V3> = muzzles.iter().map(|(m, g)| (m.reference, bevy_to_game(g.translation()).to_array())).collect();
+    // Where each actor's body is drawn, read in its own place's game space (the staged place
+    // is drawn placed behind its door, seamless doors #5771).
+    let frames = frames.as_deref().copied().unwrap_or_default();
+    let place_of = |id: u32| u8::from(staged.as_deref().is_some_and(|s| s.0.contains(&id)));
+    let muzzle_at: HashMap<u32, V3> = muzzles.iter().map(|(m, g)| (m.reference, frames.to_game(place_of(m.reference), g.translation()))).collect();
     // Feet and eyes (game space) of everyone standing, and where each one's chest is as
     // posed now ([`CHEST_BONES`]).
     let mut places: HashMap<u32, (V3, V3)> = HashMap::new();
     let mut chests: HashMap<u32, V3> = HashMap::new();
     for (rig, g, vis, _, dying, corpse) in &actors {
         if vis.get() && !dying && !corpse {
-            let feet = bevy_to_game(g.translation()).to_array();
+            let place = place_of(rig.reference);
+            let feet = frames.to_game(place, g.translation());
             let scale = g.affine().transform_vector3(Vec3::Z).length().max(0.1);
             places.insert(rig.reference, (feet, [feet[0], feet[1], feet[2] + EYE_HEIGHT * scale]));
             let bone = CHEST_BONES.iter().find_map(|n| rig.skel.by_name.get(*n)).and_then(|&i| rig.nodes.get(i)).and_then(|&e| bones.get(e).ok());
             if let Some(b) = bone {
-                chests.insert(rig.reference, bevy_to_game(b.translation()).to_array());
+                chests.insert(rig.reference, frames.to_game(place, b.translation()));
             }
         }
     }
@@ -515,7 +521,7 @@ pub(crate) fn shoot(
                 Arm::Gun(gun) => gun,
                 melee => {
                     still.push(id);
-                    let x = MeleeCtx { c, me, name: &name, target_name: &target_name, global, hold, feet, eyes, tfeet, teyes, places: &places, dt, scale };
+                    let x = MeleeCtx { c, me, name: &name, target_name: &target_name, ahead: heading(global, &frames, place_of(id)), hold, feet, eyes, tfeet, teyes, places: &places, dt, scale };
                     swing(g, s, &mut times, &x, &w, melee, &bodies, (&mut strike, &mut anims));
                     continue;
                 }
@@ -616,7 +622,7 @@ pub(crate) fn shoot(
                 shooter.held = why;
             }
             let drawn = hold.is_none_or(|h| h.anim.stage == Stage::Drawn);
-            let off = facing_off(global, feet, tfeet);
+            let off = facing_off(heading(global, &frames, place_of(id)), feet, tfeet);
             let arc = shot_facing(ws.aim_arc);
             let facing = off <= arc;
             let ready = why.is_none() && drawn && facing;
@@ -718,7 +724,8 @@ struct MeleeCtx<'a> {
     me: FormId,
     name: &'a str,
     target_name: &'a str,
-    global: &'a GlobalTransform,
+    /// Its heading in its place's game space (`npc_combat::heading`).
+    ahead: [f32; 2],
     hold: Option<&'a WeaponHold>,
     feet: V3,
     eyes: V3,
@@ -856,7 +863,7 @@ fn swing(
         sw.held = why;
     }
     let drawn = x.hold.is_none_or(|h| h.anim.stage == Stage::Drawn);
-    let facing = facing_off(x.global, x.feet, x.tfeet) <= USE_FACING;
+    let facing = facing_off(x.ahead, x.feet, x.tfeet) <= USE_FACING;
     if why.is_some() || !drawn || !facing || !near || !sw.ready() || (x.feet[2] - x.tfeet[2]).abs() >= 128.0 {
         return;
     }

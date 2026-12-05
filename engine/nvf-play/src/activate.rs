@@ -246,9 +246,10 @@ pub(crate) fn reticle_target_limb(
 /// [design, #5771] The current place picks keep to while a seamless door holds a second
 /// place live (`crate::seamless::Staged`): the crosshair's ([`find_target`]) and the
 /// console's and editor's clicks (`crate::console::pick_under`). The staged place is drawn
-/// too, under its own root in its own coordinates (an interior about the origin), so its
-/// references' render bounds can lie across a pick's ray though nothing of it is there.
-/// Only with the row on and a place staged: with the row off every pick is as before.
+/// too, at its real place behind its door (nvforever's placed view: its root placed by the
+/// pair's map), so a pick's ray may pass the open doorway to its references: nothing beyond
+/// an open doorway is activated or picked from the other side. Only with the row on and a
+/// place staged: with the row off every pick is as before.
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct PickPlace<'w> {
     seamless: Option<Res<'w, crate::seamless::SeamlessSettings>>,
@@ -445,7 +446,8 @@ impl TargetPicker<'_,'_,'_>{
     // Render bounds are in Bevy space; distances are game units in both.
     let (o, d) = (space::to_bevy(eye), space::to_bevy(dir));
     // [design, #5771] While a seamless door holds a second place live only the current
-    // place's boxes count ([`PickPlace`]); the collision rays above meet only its world.
+    // place's boxes count ([`PickPlace`]: nothing seen through the open doorway is picked);
+    // the collision rays above meet only its world.
     let place = here.map(|here| InPlace { here, sim: &*sim });
     let bounds = visuals.iter().filter(|(r, _, _, v)| v.get() && place.is_none_or(|p| p.holds(r.0))).filter_map(|(r, aabb, gt, _)| {
         let t = gt.affine();

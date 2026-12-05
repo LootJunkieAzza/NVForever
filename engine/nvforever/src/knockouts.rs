@@ -118,11 +118,15 @@ fn show_knockouts(
     mut residents: Option<ResMut<crate::residents::Residents>>,
     mut pushes: MessageWriter<nvf_play::combat::ActorPush>,
     actor_world: Option<Res<crate::actors::ActorWorld>>,
+    staged: Option<Res<nvf_play::seamless::StagedActors>>,
 ) {
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
     let now = time.elapsed_secs();
     for (e, r, rig, lo, mut t, gt, ko, dying, corpse, dressed) in &mut actors {
         let id = fnv_sim::FormId(r.0);
+        // Ragdolls are the current place's physics': a body drawn in the staged place (placed
+        // behind a seamless doorway, #5771) falls without one.
+        let here = !staged.as_deref().is_some_and(|s| s.0.contains(&r.0));
         // Lying knocked out; a knockout already getting up waits for its clip here.
         let down = rt.game.knockout(id).is_some_and(|k| k.lying());
         let Some(mut ko) = ko else {
@@ -138,7 +142,7 @@ fn show_knockouts(
                 }
                 info!("knockout: {:08X} thrown at ({:.0}, {:.0}, {:.0}) units/s", r.0, v[0], v[1], v[2]);
             }
-            let falls = body.is_some() && phys.as_deref().is_some_and(|p| p.ready_at(nvf_play::space::to_game(gt.translation())));
+            let falls = body.is_some() && here && phys.as_deref().is_some_and(|p| p.ready_at(nvf_play::space::to_game(gt.translation())));
             let clip = lo.filter(|lo| !falls && !lo.set.death.is_empty()).map(|lo| lo.set.death[(r.0 as usize) % lo.set.death.len()].clone());
             let stood = *t;
             if clip.is_none() && !falls {
@@ -167,7 +171,7 @@ fn show_knockouts(
                 // falls again from where it is, as a fresh death in `deaths.rs` does.
                 let templates = crate::ragdoll::worn_templates(actor_world.as_deref(), dressed.map_or(&[][..], |d| &d.worn));
                 let body = data.as_deref().and_then(|d| ragdolls.corpse(d, rig, &templates));
-                let falls = body.is_some() && phys.as_deref().is_some_and(|p| p.ready_at(nvf_play::space::to_game(gt.translation())));
+                let falls = body.is_some() && here && phys.as_deref().is_some_and(|p| p.ready_at(nvf_play::space::to_game(gt.translation())));
                 let clip = lo.filter(|lo| !falls && !lo.set.death.is_empty()).map(|lo| lo.set.death[(r.0 as usize) % lo.set.death.len()].clone());
                 if clip.is_none() && !falls {
                     t.rotate_local_x(-std::f32::consts::FRAC_PI_2);

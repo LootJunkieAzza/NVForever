@@ -587,19 +587,21 @@ type Waiting = (
 );
 
 /// Put waiting corpses' ragdolls in the world where the ground is loaded, and pass on
-/// the frame's shoves.
+/// the frame's shoves. A corpse drawn in the staged place (placed behind a seamless doorway,
+/// #5771) waits: ragdolls are the current place's physics', and its ground is not there.
 fn start(
     mut phys: ResMut<PhysState>,
     mut ragdolls: ResMut<Ragdolls>,
     mut pushes: MessageReader<ActorPush>,
     mut corpses: Query<Waiting>,
     globals: Query<&GlobalTransform>,
+    staged: Option<Res<nvf_play::seamless::StagedActors>>,
 ) {
     for (any, mut c, mut dying, limbs, vis, lo, mut t) in &mut corpses {
         // Placed actors only: the player's body (`death_cam.rs`) has no death pose here.
         let actor = any.0.is_some();
         let rig = rig_of(any);
-        if c.live || !vis.get() {
+        if c.live || !vis.get() || staged.as_deref().is_some_and(|s| s.0.contains(&rig.reference)) {
             continue;
         }
         if c.lifts > MAX_LIFTS {

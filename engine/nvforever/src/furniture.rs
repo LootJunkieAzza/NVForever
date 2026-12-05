@@ -409,11 +409,6 @@ fn rotation(heading: f32) -> Quat {
     Quat::from_rotation_z(-heading)
 }
 
-/// Bevy space (the world root's rotation, `nav.rs`) back to game space.
-fn to_game(p: Vec3) -> Vec3 {
-    Vec3::new(p.x, -p.z, p.y)
-}
-
 /// The compass heading a root transform faces.
 fn heading_of(t: &Transform) -> f32 {
     let f = t.rotation * Vec3::Y;
@@ -602,6 +597,7 @@ pub fn drive_actors(
     mut using: Query<Seated>,
     mut script: Option<ResMut<ScriptState>>,
     mut nav: Option<ResMut<NavState>>,
+    (staged, frames): (Option<Res<nvf_play::seamless::StagedActors>>, Option<Res<nvf_play::seamless::PlaceFrames>>),
 ) {
     let dt = time.delta_secs().min(0.1);
     // Actors no longer drawn leave their furniture free: drawn again, they are put back
@@ -613,8 +609,12 @@ pub fn drive_actors(
         tell_scripts(&mut script, user, None);
     }
     let mut ctx = ActorCtx { cache: &mut parts, models: &mut models };
+    // Where an actor stands, in its own place's game space, as its furniture is (the staged
+    // place is drawn placed behind its door, seamless doors #5771).
+    let frames = frames.as_deref().copied().unwrap_or_default();
     for (e, rig, mut t, global, sit, before) in &mut starting {
-        let at = to_game(global.translation());
+        let place = u8::from(staged.as_deref().is_some_and(|s| s.0.contains(&rig.reference)));
+        let at = Vec3::from(frames.to_game(place, global.translation()));
         let female = actor_world.as_deref().and_then(|w| w.actors.npcs.get(&FormId(rig.base))).is_some_and(|n| n.female);
         let who = Who { reference: rig.reference, base: rig.base, female };
         let plan = f.plan(&world, &mut ctx, sit.furniture, at.to_array(), who, &|func, p| game_value(&script, func, p)).and_then(|p| {
@@ -1165,7 +1165,5 @@ mod tests {
             let t = Transform::from_rotation(rotation(h));
             assert!((heading_of(&t) - h).abs() < 1e-4, "{h}");
         }
-        // Game space and the world root's space.
-        assert_eq!(to_game(Vec3::new(1.0, 3.0, -2.0)), Vec3::new(1.0, 2.0, 3.0));
     }
 }
