@@ -95,6 +95,7 @@ use nvf_play::control::{BodyView, PlayerControl};
 use nvf_play::phys::PhysState;
 use nvf_play::player::{MoveIntent, Player, MAX_PITCH};
 use nvf_play::script::ScriptState;
+use nvf_play::seamless::{PlaceSwap, SwapMode};
 use nvf_play::sim::SimState;
 use nvf_play::PlayWorld;
 use std::collections::HashMap;
@@ -1481,6 +1482,45 @@ impl Motion {
         let v: &'static str = Box::leak(s.clone().into_boxed_str());
         self.names.insert(s, v);
         v
+    }
+
+    /// The ground speed, the velocity in the view's frame and the turn rate, measured from
+    /// the feet and the heading of the last frame (`dt` seconds ago); these are then the last.
+    fn measure(&mut self, feet: [f32; 3], heading: f32, dt: f32) {
+        use std::f32::consts::{PI, TAU};
+        if dt > 0.0 {
+            let step = self.last_feet.map_or(Vec2::ZERO, |l| Vec2::new(feet[0] - l[0], feet[1] - l[1]) / dt);
+            let moved = step.length();
+            self.speed += (moved - self.speed) * (dt / 0.15).min(1.0);
+            // In the view's frame: the heading is clockwise from +y.
+            let (sin, cos) = heading.sin_cos();
+            let local = Vec2::new(step.x * cos - step.y * sin, step.x * sin + step.y * cos);
+            self.velocity += (local - self.velocity) * (dt / 0.1).min(1.0);
+            if let Some(h) = self.last_heading {
+                let dh = (heading - h + PI).rem_euclid(TAU) - PI;
+                self.turn_rate += (dh / dt - self.turn_rate) * (dt / 0.1).min(1.0);
+            }
+        }
+        self.last_feet = Some(feet);
+        self.last_heading = Some(heading);
+    }
+
+    /// A seamless door crossed (#5771): the two places keep coordinates of their own, and the
+    /// jump between them is no step and no turn. Walked through, the feet and the heading last
+    /// measured go along by the pair's map, as the player did, so the speed and the turn rate
+    /// go on as they were (else the frame after a crossing read the ~68,000 units between the
+    /// saloon's two sides as one frame's walk: the movement clips ran at their fastest and a
+    /// turned pair read as a turn for a second). Behind a fade the player was put down at the
+    /// door's arrival, and the next measure starts there.
+    fn crossed(&mut self, swap: &PlaceSwap) {
+        match swap.mode {
+            SwapMode::Walked => {
+                self.last_feet = self.last_feet.map(|f| swap.map.point(f));
+                // A counter-clockwise turn lowers a compass heading.
+                self.last_heading = self.last_heading.map(|h| (h - swap.map.yaw).rem_euclid(std::f32::consts::TAU));
+            }
+            SwapMode::Faded => (self.last_feet, self.last_heading) = (None, None),
+        }
     }
 }
 
@@ -4154,9 +4194,16 @@ fn drive_body(
         (Option<Res<nvf_play::aim_zoom::AimZoom>>, Option<Res<nvf_play::combat::Combat>>, Option<ResMut<nvf_play::aim_zoom::TrueSights>>, Option<Res<nvf_play::aim_zoom::Scope>>, Option<ResMut<nvf_play::aim_zoom::Scope3d>>, Option<Res<nvf_play::aim_zoom::LensSway>>),
         (Res<crate::weapon_lower::Ahead>, ResMut<nvf_play::player::Lunge>, Option<Res<nvf_play::console::ShowFirstPerson>>, Option<Res<nvf_play::vats_mode::VatsMode>>, Option<Res<nvf_play::inertia::MovementInertia>>, Option<ResMut<PlayerBlows>>, Option<Res<nvf_play::photo_mode::PhotoMode>>),
     ),
-    (mut driven, parents, mut toddler): (ResMut<nvf_play::player::ViewDriven>, Query<&ChildOf>, Option<ResMut<nvf_play::player::PlayerToddler>>),
+    (mut driven, parents, mut toddler, mut swaps): (ResMut<nvf_play::player::ViewDriven>, Query<&ChildOf>, Option<ResMut<nvf_play::player::PlayerToddler>>, Option<MessageReader<PlaceSwap>>),
 ) {
     let state = &mut *state;
+    // A seamless door crossed since last frame: what the body's motion is measured from goes
+    // along into the place entered (`Motion::crossed`), whatever is drawn this frame.
+    if let Some(swaps) = swaps.as_mut() {
+        for swap in swaps.read() {
+            state.motion.crossed(swap);
+        }
+    }
     // Photo mode's Hide Player: no rig is drawn (the shadow stays).
     let hidden = photo.as_deref().is_some_and(|p| p.hides_player());
     player.body_view = None;
@@ -4232,21 +4279,7 @@ fn drive_body(
         (f, r, !walk || sprint_runs)
     };
     let feet = player.feet;
-    if dt > 0.0 {
-        let step = m.last_feet.map_or(Vec2::ZERO, |l| Vec2::new(feet[0] - l[0], feet[1] - l[1]) / dt);
-        let moved = step.length();
-        m.speed += (moved - m.speed) * (dt / 0.15).min(1.0);
-        // In the view's frame: the heading is clockwise from +y.
-        let (sin, cos) = player.heading.sin_cos();
-        let local = Vec2::new(step.x * cos - step.y * sin, step.x * sin + step.y * cos);
-        m.velocity += (local - m.velocity) * (dt / 0.1).min(1.0);
-        if let Some(h) = m.last_heading {
-            let dh = (player.heading - h + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
-            m.turn_rate += (dh / dt - m.turn_rate) * (dt / 0.1).min(1.0);
-        }
-    }
-    m.last_feet = Some(feet);
-    m.last_heading = Some(player.heading);
+    m.measure(feet, player.heading, dt);
     // The body and the view are drawn lifted over a step or a bump climbed in one physics
     // step, so they climb it smoothly; the feet stay where the character is
     // (`nvf_play::phys::step_lift`, owner's playtest list 7 item 9).
@@ -5098,6 +5131,56 @@ mod tests {
         let (secs, steps, _) = s.gait[0];
         assert!((steps / secs - 2.5).abs() < 0.03, "{}", steps / secs);
         assert!(s.summary().contains("running none"), "{}", s.summary());
+    }
+
+    /// #5771: walking through a seamless door, the body's measured ground speed and turn rate
+    /// go on as they were: the two places' coordinates lie thousands of units apart and turned
+    /// against each other, and the jump between them is no step and no turn. Behind a fade
+    /// the player is put down, and the measure starts there (no jump either).
+    #[test]
+    fn a_walked_crossing_neither_spikes_the_speed_nor_reads_as_a_turn() {
+        use fnv_world::doorway::PairTransform;
+        use nvf_play::Location;
+        let (dt, walk) = (1.0 / 120.0, 86.8);
+        // The saloon's outside door onto its inside one, turned as a pair can be.
+        let map = PairTransform { from: [-67766.0, 3618.0, 8394.0], to: [128.0, -881.0, 3456.5], yaw: 2.3 };
+        let swap = |mode| PlaceSwap {
+            from: Location { world: 1, interior: None },
+            to: Location { world: 1, interior: Some(2) },
+            door: 3,
+            partner: 4,
+            cell: 2,
+            feet: [0.0; 3],
+            heading_deg: 0.0,
+            pitch_deg: None,
+            velocity: [0.0; 3],
+            mode,
+            map,
+        };
+        let mut m = Motion::default();
+        // Walking north up to the door for a second: the measure settles on the walk.
+        let (mut feet, mut heading, mut way) = ([-67766.0f32, 3530.0, 8384.3], 0.0f32, [0.0f32, 1.0]);
+        for _ in 0..120 {
+            feet = [feet[0] + way[0] * walk * dt, feet[1] + way[1] * walk * dt, feet[2]];
+            m.measure(feet, heading, dt);
+        }
+        assert!((m.speed - walk).abs() < 0.5 && m.turn_rate.abs() < 1e-3, "{} {}", m.speed, m.turn_rate);
+        // Through the door: the feet, the heading and the way carried by the pair's map.
+        m.crossed(&swap(SwapMode::Walked));
+        (feet, heading) = (map.point(feet), (heading - map.yaw).rem_euclid(std::f32::consts::TAU));
+        let d = map.dir([way[0], way[1], 0.0]);
+        way = [d[0], d[1]];
+        for _ in 0..60 {
+            feet = [feet[0] + way[0] * walk * dt, feet[1] + way[1] * walk * dt, feet[2]];
+            m.measure(feet, heading, dt);
+            assert!((m.speed - walk).abs() < 1.0, "the speed jumped to {}", m.speed);
+            assert!(m.turn_rate.abs() < 0.05, "the crossing read as a turn of {} rad/s", m.turn_rate);
+            assert!((m.velocity - Vec2::new(0.0, walk)).length() < 1.0, "not straight ahead: {}", m.velocity);
+        }
+        // Behind a fade the player is put down at the far door's arrival, facing anywhere.
+        m.crossed(&swap(SwapMode::Faded));
+        m.measure([5000.0, -300.0, 20.0], 1.0, dt);
+        assert!(m.speed <= walk && m.turn_rate.abs() < 0.05, "{} {}", m.speed, m.turn_rate);
     }
 
     fn check_npc_dialogue_rig_visibility(drawn: bool) {
