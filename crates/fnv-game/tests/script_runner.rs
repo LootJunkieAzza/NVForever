@@ -624,3 +624,25 @@ fn radical_commands_switch_foot_ik_and_the_travel_heading_and_answer_their_queri
     assert_eq!(value(&mut g, "SkateTestSetFootIKDisabled 1"), 0.0);
     assert!(g.foot_ik_allowed(p));
 }
+
+#[test]
+fn the_grind_probe_node_casts_straight_down_from_the_probes_point() {
+    use fnv_game::ray::{with_caster, CastKind, Hit};
+    let _guard = files();
+    let f = fixture_named("Radical.esp");
+    let mut g = game(&f);
+    let casts: std::cell::RefCell<Vec<([f32; 3], [f32; 3])>> = Default::default();
+    let rail = |from: [f32; 3], to: [f32; 3], _: CastKind| -> Option<Hit> {
+        casts.borrow_mut().push((from, to));
+        Some(Hit { distance: 40.0, point: [from[0], from[1], from[2] - 40.0], form: Some(0x0010_1CA6), material: None })
+    };
+    let ref_of = |g: &mut Game| g.run_query("Begin Function { }\nref r\nlet r := player.GetRayCastRef 6 \"SkateTestGrindProbeNode\"\nSetFunctionValue r\nEnd\n", Default::default()).unwrap();
+    with_caster(&rail, || {
+        assert_eq!(value(&mut g, "player.SkateTestGrindProbe 100 200 300"), 1.0);
+        assert_eq!(ref_of(&mut g), XVal::Ref(0x0010_1CA6));
+    });
+    let (from, to) = casts.borrow()[0];
+    assert_eq!(from, [100.0, 200.0, 300.0]);
+    assert_eq!((to[0], to[1]), (100.0, 200.0), "straight down");
+    assert!(to[2] < from[2]);
+}

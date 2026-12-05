@@ -388,8 +388,13 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
             zero
         }
         // SetActorGravityMult's multiplier; 0 for an actor no script set [observed: the
-        // jip11 probe, Doc Mitchell 0, though the page says 1.0 by default].
-        "getactorgravitymult" => XVal::Num(subject.and_then(|r| g.gaps.gravity.get(&r).copied()).unwrap_or(0.0)),
+        // jip11 probe, Doc Mitchell 0, though the page says 1.0 by default], but 1 for the
+        // player [hypothesis: the page's default where the actor's movement is simulated;
+        // radical!'s grind times its gravity by the player's and finds rails in the
+        // original; observer check 5922 question 9].
+        "getactorgravitymult" => XVal::Num(
+            subject.and_then(|r| g.gaps.gravity.get(&r).copied()).unwrap_or(if subject == Some(FormId::PLAYER_REF) { 1.0 } else { 0.0 }),
+        ),
         // The leveled list the actor was placed from: its reference's base is the list
         // [documented; observed: NVForever keeps the LVLN/LVLC as the base].
         "getactorleveledlist" => {

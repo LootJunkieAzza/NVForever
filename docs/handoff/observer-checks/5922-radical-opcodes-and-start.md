@@ -76,6 +76,12 @@ In the original:
    does; HoldKey's key is seen by both [hypothesis: radical! picks the trick from W/S
    read with IsKeyPressed at the ollie's release, and rides with HoldControl 0, so a
    kickflip on every ollie followed if IsKeyPressed saw it].
+9. With no script having called SetActorGravityMult on them, read
+   `player.GetActorGravityMult` and, from the same spot, the value for an NPC standing
+   near the player. NVForever answers 1 for the player and 0 for other actors
+   [observed for Doc Mitchell: 0; hypothesis for the player: radical! predicts its
+   landing on a rail with `GetLocalGravity Z` times the player's multiplier, and would
+   find no rail with 0].
 
 ## Answer, part 1 (2026-12-05): the kNVSE and xNVSE names
 
@@ -135,6 +141,6 @@ the query result were read.
   descriptions say they change no actor or physics state.
 - Question 3 (when `RadicalInit` runs): still open.
 - Question 4 (which model a lookup without a view reads): open.
-- Questions 5-8 (text key times before playing, a script's held control through
-  DisableKey, GetRunSpeed after SetAV SpeedMult, IsKeyPressed on a HoldControl key):
-  open.
+- Questions 5-9 (text key times before playing, a script's held control through
+  DisableKey, GetRunSpeed after SetAV SpeedMult, IsKeyPressed on a HoldControl key, the
+  player's gravity multiplier): open.

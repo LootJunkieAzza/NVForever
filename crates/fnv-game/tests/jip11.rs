@@ -158,6 +158,7 @@ fn actor_traits_and_detection() {
     assert_eq!(n(&mut g, "MarkRef.GetActorGravityMult"), 0.0, "none set [observed]");
     q(&mut g, "MarkRef.SetActorGravityMult 2");
     assert_eq!(n(&mut g, "MarkRef.GetActorGravityMult"), 2.0);
+    assert_eq!(n(&mut g, "player.GetActorGravityMult"), 1.0, "the player's, none set [hypothesis]");
     assert_eq!(n(&mut g, "MarkRef.GetActorLeveledList"), 0.0, "placed from an NPC, not a list");
     // Not measured: -100; not in combat: no array.
     assert_eq!(n(&mut g, "MarkRef.GetDetectionValue player"), -100.0);

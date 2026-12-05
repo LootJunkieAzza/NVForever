@@ -70,6 +70,10 @@ pub struct RadicalCmds {
     pub orbit: bool,
     /// The presentation commands' last arguments, by command (lower case).
     pub last: BTreeMap<&'static str, Vec<f64>>,
+    /// SkateTestGrindProbe's world point: GetRayCastRef on `SkateTestGrindProbeNode`
+    /// casts straight down from it [documented: radical!'s DumpDocs line, "a hidden
+    /// downward ray from a world point"; hypothesis: the ref call reads this point].
+    pub grind_probe: Option<[f32; 3]>,
 }
 
 /// SkateTestEntryBoard's answer: 1 before the clip lets the board go, 2 until it is on
@@ -206,7 +210,7 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
                 entry_board_state(arg(args, 0), arg(args, 1), arg(args, 2), arg(args, 3))
             }
         }
-        "skatetestexitboard" | "skatetestairentryboard" | "skatetestgrindboard" | "skatetestboardtrick" | "skatetestollieboard" | "skatetestbalancerider" | "skatetestslopefootcontact" | "skatetestgrindprobe" => {
+        "skatetestexitboard" | "skatetestairentryboard" | "skatetestgrindboard" | "skatetestboardtrick" | "skatetestollieboard" | "skatetestbalancerider" | "skatetestslopefootcontact" => {
             if !player {
                 0.0
             } else {
@@ -217,10 +221,20 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
                     "skatetestboardtrick" => "skatetestboardtrick",
                     "skatetestollieboard" => "skatetestollieboard",
                     "skatetestbalancerider" => "skatetestbalancerider",
-                    "skatetestslopefootcontact" => "skatetestslopefootcontact",
-                    _ => "skatetestgrindprobe",
+                    _ => "skatetestslopefootcontact",
                 };
                 g.radical_cmds.last.insert(key, nums(args));
+                1.0
+            }
+        }
+        // `x y z`: puts the probe node at a world point, its ray pointing down; radical!
+        // then asks GetRayCastRef on that node which object is under the point.
+        "skatetestgrindprobe" => {
+            if !player {
+                0.0
+            } else {
+                g.radical_cmds.last.insert("skatetestgrindprobe", nums(args));
+                g.radical_cmds.grind_probe = Some([arg(args, 0) as f32, arg(args, 1) as f32, arg(args, 2) as f32]);
                 1.0
             }
         }
