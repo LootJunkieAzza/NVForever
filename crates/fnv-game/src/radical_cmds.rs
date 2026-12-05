@@ -72,6 +72,18 @@ pub struct RadicalCmds {
     pub last: BTreeMap<&'static str, Vec<f64>>,
 }
 
+/// SkateTestEntryBoard's answer: 1 before the clip lets the board go, 2 until it is on
+/// the ground, 3 after; mode 0 (a reset) is 1.
+pub(crate) fn entry_board_state(mode: f64, clip: f64, release: f64, ground: f64) -> f64 {
+    if mode == 0.0 || clip < release {
+        1.0
+    } else if clip < ground {
+        2.0
+    } else {
+        3.0
+    }
+}
+
 fn nums(args: &[XVal]) -> Vec<f64> {
     args.iter().map(|a| if let XVal::Num(x) = a { *x } else { 0.0 }).collect()
 }
@@ -182,12 +194,23 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
                 1.0
             }
         }
-        "skatetestentryboard" | "skatetestexitboard" | "skatetestairentryboard" | "skatetestgrindboard" | "skatetestboardtrick" | "skatetestollieboard" | "skatetestbalancerider" | "skatetestslopefootcontact" | "skatetestgrindprobe" => {
+        // `mode clip release ground front x y z grade crossGrade heading vx vy`: where the
+        // board is in the entry clip, 1 in the hand, 2 let go, 3 on the ground [observed:
+        // Radical.esp's entry scripts label the answers HAND, RELEASED and GROUND, take
+        // the held board away from 2 and turn the deck from 3]; mode 0 resets.
+        "skatetestentryboard" => {
+            if !player {
+                0.0
+            } else {
+                g.radical_cmds.last.insert("skatetestentryboard", nums(args));
+                entry_board_state(arg(args, 0), arg(args, 1), arg(args, 2), arg(args, 3))
+            }
+        }
+        "skatetestexitboard" | "skatetestairentryboard" | "skatetestgrindboard" | "skatetestboardtrick" | "skatetestollieboard" | "skatetestbalancerider" | "skatetestslopefootcontact" | "skatetestgrindprobe" => {
             if !player {
                 0.0
             } else {
                 let key: &'static str = match name {
-                    "skatetestentryboard" => "skatetestentryboard",
                     "skatetestexitboard" => "skatetestexitboard",
                     "skatetestairentryboard" => "skatetestairentryboard",
                     "skatetestgrindboard" => "skatetestgrindboard",

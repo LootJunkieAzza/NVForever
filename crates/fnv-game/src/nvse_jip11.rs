@@ -470,7 +470,8 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
                 [x * c - y * s, x * s + y * c, f64::from(v[2])]
             } else {
                 v.map(f64::from)
-            };
+            }
+            .map(|x| x / crate::nvse_jip2::VELOCITY_UNIT);
             let entries = [1.0, out[0], out[1], out[2]].into_iter().enumerate().map(|(i, x)| (XKey::Num(i as f64), XVal::Num(x))).collect();
             XVal::Array(g.ext.new_array(ArrayKind::List, entries))
         }

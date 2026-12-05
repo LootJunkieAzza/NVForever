@@ -372,6 +372,7 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
         "playanimationpath" | "activateanim" => {
             let path = text(args, 0);
             if file_exists(&path) {
+                g.knvse_touch(&path);
                 let first = a == FormId::PLAYER_REF && num(args, 1, f64::from(u8::from(g.senses.first_person))) != 0.0;
                 let key = (a, first, path.replace('/', "\\").to_ascii_lowercase());
                 // ActivateAnim requires an inactive sequence. Time synchronization

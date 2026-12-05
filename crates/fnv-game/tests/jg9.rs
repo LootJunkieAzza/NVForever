@@ -209,6 +209,10 @@ fn markers_moves_and_told_values() {
     sky[4] = [255.0, 204.0, 51.0];
     g.other.jg9.sky_colors = Some(sky);
     assert_eq!(n(&mut g, "player.GetRunSpeed"), 344.0);
+    // A Speed Mult set after the engine told the speed reads back at once.
+    g.other.jg9.run_speed_mults.insert(FormId::PLAYER_REF, 1.0);
+    n(&mut g, "player.SetActorValue SpeedMult 150");
+    assert!((n(&mut g, "player.GetRunSpeed") - 516.0).abs() < 1e-6, "344 x 150%");
     assert_eq!(n(&mut g, "player.GetCalculatedSpread"), 1.25);
     assert_eq!(n(&mut g, "GetGrenadeHoldTime"), 0.75);
     assert_eq!(n(&mut g, "GetNearestCompassHostileDirection"), 2.0);

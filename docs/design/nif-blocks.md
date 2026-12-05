@@ -87,6 +87,18 @@ are known by name only; no memory layout of the original is used (extender-compa
   asked of the engine twice [observed: radical!'s RadicalIdleEnter and
   RadicalLiveHeading read both and stop when they are missing; design: the original has
   them drawn by then].
+- SetNifBlockTranslation's sixth argument, JIP PP LN's mode: 0 sets the local
+  translation, 1 adds to it, 2 places the node at a world position (turned into its
+  parent's frame); any other changes nothing and returns 0 [documented: GECK wiki,
+  SetNifBlockTranslation; observed: radical! keeps its rider's lift with
+  `... 0 0 0 1 1`, which as a set dropped the lift to the board]. SetNifBlockRotation's
+  method argument is not read yet; radical! passes 0.
+- An attached model's shapes the file hides (the root's hidden flag, as
+  `placeholder_board.nif`'s) are drawn hidden, not dropped, so a script's
+  SetNifBlockFlag can show them (`nvf_assets::model`); editor markers are still dropped
+  [observed: `placeholder_board.nif`'s root carries the hidden flag, and radical! clears
+  it with `SetNifBlockFlag "SkateTestBoard_SKT" 0 0 1` once the board is down; dropped,
+  the deck never drew].
 
 ## Not built yet
 

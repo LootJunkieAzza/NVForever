@@ -155,7 +155,8 @@ fn bodies_through_the_view() {
     let local = s(&mut g, "BoxRef.GetLinearVelocityAlt \"Box\" fX fY fZ 1\nSetFunctionValue (sv_Construct \"%g %g %g\" fX fY fZ)");
     assert_eq!(local, "0 -10 -2");
     assert_eq!(n(&mut g, "BoxRef.GetLinearVelocityAlt \"NoNode\" fX fY fZ"), 0.0);
-    assert!(close(n(&mut g, "BoxRef.GetObjectVelocity X"), 70.0));
+    // In the same 7 units a second as the body's linear velocity [documented: Template:Velocity Measurement].
+    assert!(close(n(&mut g, "BoxRef.GetObjectVelocity X"), 10.0));
     // Contacts, by reference, list and type.
     assert_eq!(n(&mut g, "BoxRef.GetHasContact OtherRef"), 1.0);
     assert_eq!(n(&mut g, "BoxRef.GetHasContact NpcRef"), 0.0);

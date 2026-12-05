@@ -99,6 +99,10 @@ pub struct Jg9State {
     /// tells: the original answered the first person's FOV in the probe's save
     /// [observed 2026-11-10]).
     pub run_speeds: HashMap<FormId, f32>,
+    /// The Speed Mult share (`Game::move_speed_mult`) a told run speed already carries;
+    /// GetRunSpeed scales it by the share now, so a script's SetAV SpeedMult reads back
+    /// in the same frame.
+    pub run_speed_mults: HashMap<FormId, f64>,
     pub spreads: HashMap<FormId, f32>,
     pub grenade_hold: f32,
     pub compass_hostile: [Option<u8>; 2],
@@ -457,7 +461,19 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
         // actor.GetRunSpeed: its run speed [documented], units per second, as the
         // engine's pace gives it (people's and creatures' paces; the player's run with
         // its Speed Mult and perks); 0 for one not drawn (see docs/spec-notes/ext-jg9.md §5).
-        "getrunspeed" => XVal::Num(f64::from(g.other.jg9.run_speeds.get(&subject.unwrap_or(FormId::PLAYER_REF)).copied().unwrap_or(0.0))),
+        // A Speed Mult set since the engine told the speed counts at once [hypothesis:
+        // radical! sets SpeedMult from base + current x (wanted / GetRunSpeed - 1) each
+        // frame, which only settles when GetRunSpeed follows the current Speed Mult; observer
+        // check 5922-radical-opcodes-and-start question 7].
+        "getrunspeed" => {
+            let a = subject.unwrap_or(FormId::PLAYER_REF);
+            let told = f64::from(g.other.jg9.run_speeds.get(&a).copied().unwrap_or(0.0));
+            let v = match g.other.jg9.run_speed_mults.get(&a).copied() {
+                Some(then) if then > 0.0 && told > 0.0 => told * g.move_speed_mult(a) / then,
+                _ => told,
+            };
+            XVal::Num(v)
+        }
         // GetPlayerKarmaTitle 0/1: the title (by level and karma) or the tier
         // [documented], as the Pip-Boy's stats show them (`crate::karma_titles`).
         "getplayerkarmatitle" => {

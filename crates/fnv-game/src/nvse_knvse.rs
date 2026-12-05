@@ -151,6 +151,10 @@ pub struct KnvseState {
     /// SetAnimCurrentTime calls waiting for the next frame: (actor, path, time).
     pub pending_times: Vec<(FormId, String, f64)>,
     pub pending_sequence_times: Vec<(FormId, bool, String, f64)>,
+    /// Sequence files a kNVSE path command named this session (SetAnimCycleType,
+    /// SetAnimDestFrame, PlayAnimationPath, ActivateAnim and the blends), by [`key`]:
+    /// the ones GetAnimTextKeyTime answers for ([`Game::anim_text_key_time`]).
+    pub touched: std::collections::HashSet<String>,
 }
 
 impl Game<'_> {
@@ -178,6 +182,44 @@ impl Game<'_> {
     /// GetAnimationAttributes.
     pub fn set_sequence_info(&mut self, path: &str, info: SequenceInfo) {
         self.knvse.sequences.insert(key(path), info);
+    }
+
+    /// A kNVSE path command named this sequence file.
+    pub(crate) fn knvse_touch(&mut self, path: &str) {
+        if !path.is_empty() {
+            self.knvse.touched.insert(key(path));
+        }
+    }
+
+    /// The sequence files whose text keys the engine should read ahead
+    /// ([`Game::set_sequence_info`]): the `.kf` literals of the scripts that ask
+    /// GetAnimTextKeyTime ([`GameData::text_key_clips`](crate::data::GameData::text_key_clips))
+    /// and the files kNVSE commands named, less the ones already read.
+    pub fn wanted_sequence_infos(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.data.text_key_clips().iter().filter(|p| !self.knvse.sequences.contains_key(&key(p))).cloned().collect();
+        out.extend(self.knvse.touched.iter().filter(|k| !self.knvse.sequences.contains_key(*k)).cloned());
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// GetAnimTextKeyTime `path key`: the time of the sequence's first text key of that
+    /// text (case ignored), from the file as the engine read it, after a script's own
+    /// keys (AddAnimTextKey, SetAnimTextKeys); -1 when there is none.
+    ///
+    /// Only for a file a kNVSE path command named first [hypothesis: kNVSE reads text
+    /// keys from the sequences it loaded itself. Observed: -1 for a vanilla idle's path
+    /// kNVSE had not loaded (ext-unlisted-rest.md §7); radical! calls SetAnimCycleType on
+    /// a clip and then reads its PUSH_* keys, and pushes in the original (#5922);
+    /// observer check 5922-radical-opcodes-and-start question 5].
+    pub(crate) fn anim_text_key_time(&self, actor: Option<FormId>, path: &str, text: &str) -> f64 {
+        let k = key(path);
+        if !self.knvse.touched.contains(&k) {
+            return -1.0;
+        }
+        let find = |keys: &[(f64, String)]| keys.iter().find(|(_, t)| t.eq_ignore_ascii_case(text)).map(|(t, _)| *t);
+        let script = actor.and_then(|a| self.knvse.text_keys.get(&(Some(a), k.clone()))).or_else(|| self.knvse.text_keys.get(&(None, k.clone())));
+        script.and_then(|keys| find(keys)).or_else(|| self.knvse.sequences.get(&k).and_then(|i| find(&i.text_keys))).unwrap_or(-1.0)
     }
 
     /// The engine takes the actors AllowAttack let attack again.
@@ -696,4 +738,22 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         _ => return None,
     };
     Some(Ok(v))
+}
+
+/// The `.kf` file names a program gives as text, when it asks GetAnimTextKeyTime: the
+/// clips whose text keys the engine reads ahead ([`Game::wanted_sequence_infos`]).
+pub fn text_key_clip_literals(table: &fnv_script::FunctionTable, p: &fnv_script::Program, out: &mut Vec<String>) {
+    let mut asks = false;
+    let mut found = Vec::new();
+    crate::nif_blocks::visit_exprs(table, p, &mut |name, e| {
+        asks |= name.is_some_and(|n| n.eq_ignore_ascii_case("getanimtextkeytime"));
+        if let fnv_script::ir::XExpr::Str { s } = e {
+            if s.to_ascii_lowercase().ends_with(".kf") {
+                found.push(s.clone());
+            }
+        }
+    });
+    if asks {
+        out.extend(found);
+    }
 }

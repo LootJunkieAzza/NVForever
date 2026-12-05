@@ -94,3 +94,27 @@ fn toggle_pov_hold_orbits_at_the_threshold_and_preserves_vanity_release() {
         assert_eq!(control(&app).orbit, orbit.released());
     }
 }
+
+#[test]
+fn skating_shows_the_body_from_behind_and_gives_the_view_back_after() {
+    let mut control = PlayerControl::default();
+    let mut before = None;
+    assert_eq!(control.pov, Pov::First);
+    skate_view(&mut control, &mut before, true);
+    assert_eq!(control.pov, Pov::Third);
+    assert!(control.distance >= SKATE_DISTANCE);
+    // The player may switch view while skating: later frames leave it alone.
+    control.pov = Pov::First;
+    skate_view(&mut control, &mut before, true);
+    assert_eq!(control.pov, Pov::First);
+    skate_view(&mut control, &mut before, false);
+    assert_eq!(control.pov, Pov::First);
+    assert_eq!(control.distance, DEFAULT_DISTANCE);
+    // A farther camera the player chose stays as far.
+    control.pov = Pov::Third;
+    control.distance = MAX_DISTANCE;
+    skate_view(&mut control, &mut before, true);
+    assert_eq!(control.distance, MAX_DISTANCE);
+    skate_view(&mut control, &mut before, false);
+    assert_eq!((control.pov, control.distance), (Pov::Third, MAX_DISTANCE));
+}

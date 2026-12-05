@@ -516,3 +516,31 @@ fn inserted_node_survives_a_tree_told_before_the_engine_drew_it() {
     assert_eq!(n(&mut g, read), 3.0);
     assert_eq!(inserts(&g.scene.take_edits()), 0, "not asked again");
 }
+
+/// SetNifBlockTranslation's sixth argument (JIP PP LN): 0 sets, 1 adds, 2 places in the
+/// world. radical! lifts its rider with a set, then adds (0, 0, 0) with mode 1 in the same
+/// frame (#5922); read as a set, that second call dropped the lift.
+#[test]
+fn set_nif_block_translation_modes_set_add_and_place_in_the_world() {
+    let f = fixture();
+    let mut g = game(&f);
+    two_player_trees(&mut g);
+    let z = "let aR := PlayerREF.GetNifBlockTranslation \"Bip01 L Hand\" 0 1\nSetFunctionValue aR[2]";
+    n(&mut g, "PlayerREF.SetNifBlockTranslation \"Bip01 L Hand\" 0 0 6.5 1");
+    assert_eq!(n(&mut g, z), 6.5, "set");
+    n(&mut g, "PlayerREF.SetNifBlockTranslation \"Bip01 L Hand\" 0 0 0 1 1");
+    assert_eq!(n(&mut g, z), 6.5);
+    n(&mut g, "PlayerREF.SetNifBlockTranslation \"Bip01 L Hand\" 0 0 1 1 1");
+    assert_eq!(n(&mut g, z), 7.5);
+    n(&mut g, "PlayerREF.SetNifBlockTranslation \"Bip01 L Hand\" 0 0 2 1 0");
+    assert_eq!(n(&mut g, z), 2.0);
+    // Mode 2: the node's world place is the point given.
+    n(&mut g, "PlayerREF.SetNifBlockTranslation \"Bip01 L Hand\" 100 -40 250 1 2");
+    for (axis, want) in [(0, 100.0), (1, -40.0), (2, 250.0)] {
+        let read = format!("let aR := PlayerREF.GetNifBlockTranslation \"Bip01 L Hand\" 1 1\nSetFunctionValue aR[{axis}]");
+        assert!((n(&mut g, &read) - want).abs() < 1e-3, "axis {axis}");
+    }
+    // The first-person model was not touched.
+    let first = "let aR := PlayerREF.GetNifBlockTranslation \"Bip01 L Hand\" 0 2\nSetFunctionValue aR[0] * 100 + aR[2]";
+    assert_eq!(n(&mut g, first), 100.0);
+}

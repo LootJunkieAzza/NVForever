@@ -1044,13 +1044,15 @@ type Meters<'w> = (Option<Res<'w, crate::script::PlayerTimeScale>>, Option<ResMu
 /// `stat_speed`; actors.md §8.10, issue #1364).
 /// The second number is the player's Agility Scales Jump Height tweak, a factor on the
 /// jump height (1 with the tweak off); the third the Armor Causes Sinking tweak's sinking
-/// speed in water, units a second (0 off) [design: docs/design/tweaks.md].
+/// speed in water, units a second (0 off) [design: docs/design/tweaks.md]. The fourth is
+/// the Speed Mult share in the first (`Game::move_speed_mult`, without the scale), which
+/// GetRunSpeed's told speed carries (`fnv_game::nvse_jg9`).
 #[derive(Resource, Debug, Clone, Copy, PartialEq)]
-pub struct StatSpeed(pub f32, pub f32, pub f32);
+pub struct StatSpeed(pub f32, pub f32, pub f32, pub f32);
 
 impl Default for StatSpeed {
     fn default() -> Self {
-        StatSpeed(1.0, 1.0, 0.0)
+        StatSpeed(1.0, 1.0, 0.0, 1.0)
     }
 }
 

@@ -7,6 +7,11 @@ use fnv_script::vm::{ArrayKind, XKey, XVal};
 use fnv_sim::FormId;
 use std::collections::{HashMap, HashSet};
 
+/// Game units a second in one unit of JIP's velocity functions (GetActorVelocity,
+/// GetActorVelocityAlt, GetObjectVelocity, SetActorVelocity): 0.1 m/s [documented: GECK
+/// wiki, Template:Velocity Measurement, "0.1 Meter/sec, or 7 Units/sec"].
+pub const VELOCITY_UNIT: f64 = 7.0;
+
 /// The gamepad as the engine tells it each frame, and what scripts changed of it
 /// [documented: the Controller Functions pages; observed: player-state, buttons are a
 /// bit mask and Enable/DisableButton take several at once]. Button bits: 4 is DPad Left
@@ -287,8 +292,10 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             let a = subject.unwrap_or(FormId::PLAYER_REF);
             yes(g.senses.motion.get(&a).is_some_and(|m| m.in_air))
         }
-        // Units per second on the axis (none given: the speed), measured frame to frame
-        // from the first call on [hypothesis: the first call gives 0].
+        // On the axis (none given: the speed), measured frame to frame from the first call
+        // on [hypothesis: the first call gives 0], in 0.1 m/s, 7 game units a second
+        // [documented: GECK wiki, Template:Velocity Measurement; radical! multiplies it
+        // by 7 to compare with its own units-a-second speed].
         "getactorvelocity" => {
             let a = subject.unwrap_or(FormId::PLAYER_REF);
             let here = g.ref_pos_rot(a).map(|p| p.0).unwrap_or([0.0; 3]);
@@ -303,7 +310,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
                 "Y" => v[1],
                 "Z" => v[2],
                 _ => (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt(),
-            }))
+            }) / VELOCITY_UNIT)
         }
         "isidleplayingex" => {
             let a = subject.unwrap_or(FormId(0));

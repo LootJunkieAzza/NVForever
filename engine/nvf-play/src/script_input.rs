@@ -162,7 +162,14 @@ fn script_input(
             mask | (u32::from(keyboard || pad) << c)
         })
     });
-    let codes = input.blocked();
+    // DisableKey and DisableControl stop the player's own presses [documented: DisableKey,
+    // "prevents a player from using a key"]; a script's HoldKey, HoldControl or TapKey
+    // still gets through [hypothesis: radical! disables W/A/S/D, then rides with
+    // HoldControl 0; observer check 5922 question 6].
+    let mut codes = input.blocked();
+    for c in input.taps.iter().chain(input.script_held.iter()) {
+        codes.remove(c);
+    }
     blocked.keys = codes.iter().filter(|&&c| c < MOUSE_BASE).filter_map(|&c| dik_key(c as u8)).collect();
     blocked.mouse = codes.iter().filter_map(|&c| mouse_of(c)).collect();
     for c in std::mem::take(&mut input.taps).into_iter().chain(input.script_held.iter().copied()) {
@@ -242,8 +249,12 @@ fn script_moves(
     }
     let (moves, stat, perk) = speeds;
     if let Some(m) = moves {
-        let factor = stat.map_or(1.0, |s| s.0) * perk.map_or(1.0, |p| p.0);
+        let factor = stat.as_ref().map_or(1.0, |s| s.0) * perk.map_or(1.0, |p| p.0);
         st.run_speeds.insert(FormId::PLAYER_REF, m.run * factor);
+        // The Speed Mult share that speed carries, from the same StatSpeed.
+        if let Some(s) = stat {
+            st.run_speed_mults.insert(FormId::PLAYER_REF, f64::from(s.3));
+        }
     }
     if let Some(c) = combat {
         if let Some(s) = c.player_spread {
@@ -882,5 +893,40 @@ mod pad_trigger_event_tests {
         page_app.world_mut().resource_mut::<ScriptState>().rt.as_mut().unwrap().game.tick();
         assert_eq!((count(&page_app, "_rtDown"), count(&page_app, "_pageRt")), (1.0, 1.0));
         assert!(!page_app.world().resource::<ScriptState>().rt.as_ref().unwrap().game.menu_open(menus::START));
+    }
+}
+
+#[cfg(test)]
+mod script_held_through_disable_tests {
+    use super::*;
+    use crate::bindings::Bindings;
+    use crate::script::ScriptState;
+    use fnv_game::game::RunCtx;
+
+    /// radical! disables W (DisableKey) so the player's own key does nothing, then rides
+    /// with HoldControl 0 (#5922): the held key is pressed and not blocked, while another
+    /// disabled key stays blocked.
+    #[test]
+    fn a_scripts_held_control_gets_through_its_own_disable_key() {
+        let mut app = App::new();
+        app.init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<Bindings>()
+            .init_resource::<ScriptBlocked>()
+            .init_resource::<crate::pad::StickButtons>()
+            .add_message::<MouseWheel>()
+            .insert_resource(ScriptState::over_no_plugins())
+            .add_systems(PreUpdate, script_input);
+        {
+            let mut state = app.world_mut().resource_mut::<ScriptState>();
+            let game = &mut state.rt.as_mut().unwrap().game;
+            game.run_query("Begin Function {}\nDisableKey 17\nDisableKey 30\nHoldControl 0\nEnd\n", RunCtx::default()).unwrap();
+            game.input.next_frame();
+        }
+        app.update();
+        assert!(app.world().resource::<ButtonInput<KeyCode>>().pressed(KeyCode::KeyW), "the script holds W");
+        let blocked = app.world().resource::<ScriptBlocked>();
+        assert!(!blocked.keys.contains(&KeyCode::KeyW), "a script's held key is not blocked");
+        assert!(blocked.keys.contains(&KeyCode::KeyA), "the player's disabled A stays blocked");
     }
 }

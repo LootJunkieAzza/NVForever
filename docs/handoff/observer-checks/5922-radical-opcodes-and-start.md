@@ -52,6 +52,23 @@ In the original:
    NVForever reads the current model, else the other one when only it played the path
    [hypothesis: radical! asks right after starting its entry clip this way and stops
    when the answer is 0, so the mod would not start in first person otherwise].
+5. Before any of these play, call `player.GetAnimTextKeyTime "<path>" "<key>"` for a
+   KF with text keys (one of radical!'s `Radical\*.kf`, or any KF and a key its
+   SequenceInfo lists): once before anything named the path, once after
+   `player.SetAnimCurrentTime "<path>" 0` (or any kNVSE command naming it) but before it
+   plays. Report both. NVForever answers -1 until a kNVSE command names the file, then
+   the key's time from the file [hypothesis: radical! reads its clips' key times right
+   after naming them and before playing them].
+6. With `DisableKey 17` (W) in force, run `HoldControl 0` (Forward) from a script and
+   watch the player for two seconds in the open: does the player walk forward, and what
+   do `IsControlPressed 0`, `IsKeyPressed 17` and `IsKeyPressed 17 2` read? NVForever
+   lets a script's own HoldKey, HoldControl and TapKey through DisableKey and
+   DisableControl, and blocks the player's own presses only [hypothesis: radical!
+   disables W/A/S/D and then rides with HoldControl 0, so it moves only if this holds].
+7. `player.SetActorValue SpeedMult 50`, then in the same script `player.GetRunSpeed`;
+   report it, and the value at 100. NVForever's follows the new Speed Mult at once
+   [hypothesis: radical! sets SpeedMult from GetRunSpeed every frame, which settles only
+   if it does].
 
 ## Answer, part 1 (2026-12-05): the kNVSE and xNVSE names
 
@@ -111,3 +128,5 @@ the query result were read.
   descriptions say they change no actor or physics state.
 - Question 3 (when `RadicalInit` runs): still open.
 - Question 4 (which model a lookup without a view reads): open.
+- Questions 5-7 (text key times before playing, a script's held control through
+  DisableKey, GetRunSpeed after SetAV SpeedMult): open.

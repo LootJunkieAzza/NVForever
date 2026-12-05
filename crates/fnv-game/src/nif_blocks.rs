@@ -754,67 +754,82 @@ fn attach_spec(what: &str) -> Option<(String, String)> {
 /// `"node|[*suffix*]model"`), for the engine to read before the first call
 /// ([`SceneMirror::want_model`]).
 pub fn attach_model_literals(table: &fnv_script::FunctionTable, p: &fnv_script::Program, out: &mut Vec<String>) {
+    visit_exprs(table, p, &mut |name, e| {
+        if let fnv_script::ir::XExpr::Call { call } = e {
+            if name.is_some_and(|n| n.eq_ignore_ascii_case("attachmodel")) {
+                if let Some(fnv_script::ir::XExpr::Str { s }) = call.args.get(2) {
+                    if let Some((_, model)) = s.split_once('|') {
+                        out.push(model.to_string());
+                    }
+                }
+            }
+        }
+    });
+}
+
+/// Calls `f` on every expression of a program, with the function's name for a call.
+pub(crate) fn visit_exprs(table: &fnv_script::FunctionTable, p: &fnv_script::Program, f: &mut dyn FnMut(Option<&str>, &fnv_script::ir::XExpr)) {
     use fnv_script::ir::{FuncId, XExpr};
-    fn x(table: &fnv_script::FunctionTable, e: &XExpr, out: &mut Vec<String>) {
+    fn x(table: &fnv_script::FunctionTable, e: &XExpr, f: &mut dyn FnMut(Option<&str>, &XExpr)) {
         match e {
             XExpr::Call { call } => {
                 let name = match &call.func {
                     FuncId::Opcode(op) => table.ext_name(*op).map(str::to_string).or_else(|| table.get(*op).map(|f| f.name.clone())),
                     FuncId::Name(n) => Some(n.clone()),
                 };
-                if name.is_some_and(|n| n.eq_ignore_ascii_case("attachmodel")) {
-                    if let Some(XExpr::Str { s }) = call.args.get(2) {
-                        if let Some((_, model)) = s.split_once('|') {
-                            out.push(model.to_string());
-                        }
-                    }
-                }
+                f(name.as_deref(), e);
                 if let Some(o) = call.on.as_deref() {
-                    x(table, o, out);
+                    x(table, o, f);
                 }
                 for a in &call.args {
-                    x(table, a, out);
+                    x(table, a, f);
                 }
             }
-            XExpr::Unary { e, .. } | XExpr::Member { l: e, .. } => x(table, e, out),
+            XExpr::Unary { e: inner, .. } | XExpr::Member { l: inner, .. } => {
+                f(None, e);
+                x(table, inner, f);
+            }
             XExpr::Binary { l, r, .. } => {
-                x(table, l, out);
-                x(table, r, out);
+                f(None, e);
+                x(table, l, f);
+                x(table, r, f);
             }
             XExpr::Assign { target, value, .. } => {
-                x(table, target, out);
-                x(table, value, out);
+                f(None, e);
+                x(table, target, f);
+                x(table, value, f);
             }
             XExpr::Lambda { body, value, .. } => {
-                stmts(table, body, out);
+                f(None, e);
+                stmts(table, body, f);
                 if let Some(v) = value.as_deref() {
-                    x(table, v, out);
+                    x(table, v, f);
                 }
             }
-            _ => {}
+            _ => f(None, e),
         }
     }
-    fn stmts(table: &fnv_script::FunctionTable, body: &[fnv_script::Stmt], out: &mut Vec<String>) {
+    fn stmts(table: &fnv_script::FunctionTable, body: &[fnv_script::Stmt], f: &mut dyn FnMut(Option<&str>, &XExpr)) {
         use fnv_script::Stmt;
         for s in body {
             match s {
-                Stmt::Let { expr } | Stmt::Eval { expr } => x(table, expr, out),
+                Stmt::Let { expr } | Stmt::Eval { expr } => x(table, expr, f),
                 Stmt::While { cond, body } => {
-                    x(table, cond, out);
-                    stmts(table, body, out);
+                    x(table, cond, f);
+                    stmts(table, body, f);
                 }
-                Stmt::ForEach { body, .. } => stmts(table, body, out),
+                Stmt::ForEach { body, .. } => stmts(table, body, f),
                 Stmt::If { arms, otherwise } => {
                     for a in arms {
                         for t in &a.cond.0 {
                             if let fnv_script::Token::X { e } = t {
-                                x(table, e, out);
+                                x(table, e, f);
                             }
                         }
-                        stmts(table, &a.body, out);
+                        stmts(table, &a.body, f);
                     }
                     if let Some(o) = otherwise.as_deref() {
-                        stmts(table, o, out);
+                        stmts(table, o, f);
                     }
                 }
                 _ => {}
@@ -822,9 +837,9 @@ pub fn attach_model_literals(table: &fnv_script::FunctionTable, p: &fnv_script::
         }
     }
     for b in &p.blocks {
-        stmts(table, &b.body, out);
+        stmts(table, &b.body, f);
     }
-    stmts(table, &p.top, out);
+    stmts(table, &p.top, f);
 }
 
 fn find(t: &[SceneNode], name: &str) -> Option<usize> {
@@ -957,6 +972,54 @@ fn node_place_for(g: &mut Game, r: FormId, node: &str, world: bool, view: ModelV
     let rr = rotation(ra);
     let p = apply(&rr, pos);
     Some(([p[0] + rp[0], p[1] + rp[1], p[2] + rp[2]], mul(&rr, &rot)))
+}
+
+/// SetNifBlockTranslation's sixth argument, JIP PP LN 57.45 and later: "0 relative to
+/// local (default), 1 additive translation, 2 world position" [documented: GECK wiki,
+/// SetNifBlockTranslation, "JIP PP LN"]. radical! (#5922) sets a node and then adds
+/// (0, 0, 0) to it with mode 1 each frame, so reading mode 1 as a set dropped its lift.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TranslationMode {
+    Set,
+    Add,
+    World,
+    Unknown,
+}
+
+pub(crate) fn translation_mode(v: f64) -> TranslationMode {
+    match v {
+        0.0 => TranslationMode::Set,
+        1.0 => TranslationMode::Add,
+        2.0 => TranslationMode::World,
+        // [hypothesis: another mode leaves the node as it was].
+        _ => TranslationMode::Unknown,
+    }
+}
+
+/// The local translation that puts node `i` of tree `t` (the reference `r`'s) at world
+/// point `w`: the inverse of its parents' places, scales and the reference's own place.
+fn world_to_parent_local(g: &mut Game, r: FormId, t: &[SceneNode], i: usize, w: [f32; 3]) -> Option<[f32; 3]> {
+    let (rp, ra) = g.ref_pos_rot(r)?;
+    // The parents' frame in the world: p + R·s·x.
+    let (mut pos, mut rot, mut scale) = (rp, rotation(ra), 1.0f32);
+    let mut chain = Vec::new();
+    let mut at = t[i].parent;
+    while let Some(p) = at {
+        chain.push(p);
+        at = t[p].parent;
+    }
+    for &p in chain.iter().rev() {
+        let n = &t[p];
+        let d = apply(&rot, n.translation.map(|x| x * scale));
+        pos = [pos[0] + d[0], pos[1] + d[1], pos[2] + d[2]];
+        rot = mul(&rot, &drawn(n.rotation.map(f32::to_radians)));
+        scale *= n.scale;
+    }
+    if scale.abs() < 1e-6 {
+        return None;
+    }
+    let back = apply(&transpose(&rot), [w[0] - pos[0], w[1] - pos[1], w[2] - pos[2]]);
+    Some(back.map(|x| x / scale))
 }
 
 /// A node's place in the world (the reference's own place, and the nodes above it), for
@@ -1256,7 +1319,25 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
         }
         "setnifblocktranslation" | "setnifblockrotation" => {
             let node = text(args, 0);
-            let v = [num(args, 1, 0.0) as f32, num(args, 2, 0.0) as f32, num(args, 3, 0.0) as f32];
+            let mut v = [num(args, 1, 0.0) as f32, num(args, 2, 0.0) as f32, num(args, 3, 0.0) as f32];
+            if name == "setnifblocktranslation" {
+                match translation_mode(num(args, 5, 0.0)) {
+                    TranslationMode::Set => {}
+                    // Unknown modes change nothing.
+                    TranslationMode::Unknown => return Some(Ok(zero)),
+                    mode => {
+                        let Some(t) = g.scene.tree_for(r, view).cloned() else { return Some(Ok(zero)) };
+                        let Some(i) = find(&t, &node) else { return Some(Ok(zero)) };
+                        v = if mode == TranslationMode::Add {
+                            let at = t[i].translation;
+                            [at[0] + v[0], at[1] + v[1], at[2] + v[2]]
+                        } else {
+                            let Some(local) = world_to_parent_local(g, r, &t, i, v) else { return Some(Ok(zero)) };
+                            local
+                        };
+                    }
+                }
+            }
             if let Some(t) = g.scene.tree_for(r, view) {
                 if let Some(i) = find(t, &node) {
                     if name == "setnifblocktranslation" { t[i].translation = v } else { t[i].rotation = v }

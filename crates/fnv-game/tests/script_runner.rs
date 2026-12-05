@@ -612,6 +612,13 @@ fn radical_commands_switch_foot_ik_and_the_travel_heading_and_answer_their_queri
     // The presentation commands keep their arguments and report ready.
     assert_eq!(value(&mut g, "player.SkateTestOllieBoard 0.5 1"), 1.0);
     assert_eq!(g.radical_cmds.last.get("skatetestollieboard"), Some(&vec![0.5, 1.0]));
+    // The entry board: in the hand before the clip lets it go (1), let go (2), on the
+    // ground (3); the scripts take the held board away from 2.
+    let entry = |t: f64| format!("player.SkateTestEntryBoard 2 {t} 0.4 0.6 0.7 0 0 0 0 0 0 0 0");
+    assert_eq!(value(&mut g, &entry(0.1)), 1.0);
+    assert_eq!(value(&mut g, &entry(0.5)), 2.0);
+    assert_eq!(value(&mut g, &entry(0.9)), 3.0);
+    assert_eq!(value(&mut g, "player.SkateTestEntryBoard 0 0 0 0 0 0 0 0 0 0 0 0 0"), 1.0, "a reset");
 
     // Player-only: on no reference they give 0 and change nothing.
     assert_eq!(value(&mut g, "SkateTestSetFootIKDisabled 1"), 0.0);

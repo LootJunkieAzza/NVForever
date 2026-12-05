@@ -219,7 +219,14 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             XVal::Num(f64::from(u8::from(on)))
         }
         "isanimqueued" => XVal::Num(0.0),
-        "getanimhandtype" | "getaniminterppriority" | "getanimtextkeytime" => XVal::Num(-1.0),
+        "getanimhandtype" | "getaniminterppriority" => XVal::Num(-1.0),
+        "getanimtextkeytime" => {
+            let s = |k: usize| match args.get(k) {
+                Some(XVal::Str(s)) => s.clone(),
+                _ => String::new(),
+            };
+            XVal::Num(g.anim_text_key_time(subject, &s(0), &s(1)))
+        }
         // Setters that answered 0 and changed nothing a getter showed [observed: knv2.setprio
         // then prio.after -1, copyprio, removetextkey, queue then queued.after 0].
         "setaniminterppriority" | "copyanimpriorities" | "removeanimtextkey" | "queuenextanim" | "setanimadditiveinterpsweightmult"
@@ -233,6 +240,9 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
                 Some(XVal::Str(s)) => s.clone(),
                 _ => String::new(),
             };
+            if crate::nvse_anim::file_exists(&p) {
+                g.knvse_touch(&p);
+            }
             XVal::Num(f64::from(u8::from(crate::nvse_anim::file_exists(&p))))
         }
         // [observed: knv2r2 erase.player 1]
