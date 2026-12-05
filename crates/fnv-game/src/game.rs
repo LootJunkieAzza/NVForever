@@ -2465,6 +2465,10 @@ pub struct Game<'a> {
     /// Magic effects active on actors, in the order they started.
     pub effects: Vec<ActiveEffect>,
     pub next_effect: u32,
+    /// Player self-casts queued until the calling quest GameMode block returns.
+    pub(crate) quest_self_casts: Vec<FormId>,
+    /// VM depth of the active quest GameMode block whose casts are deferred.
+    pub(crate) quest_self_cast_depth: Option<u32>,
     /// Bringing an actor's abilities and worn enchantments up to date
     /// (`crate::abilities`): not again inside. Not saved.
     pub(crate) syncing_effects: bool,
@@ -3487,6 +3491,8 @@ impl<'a> Game<'a> {
             forms: FormChanges::default(),
             effects: Vec::new(),
             next_effect: 1,
+            quest_self_casts: Vec::new(),
+            quest_self_cast_depth: None,
             syncing_effects: false,
             condition_check_due: 0.0,
             image_modifiers: Vec::new(),
@@ -5339,6 +5345,7 @@ impl<'a> Game<'a> {
             return false;
         }
         let mut ran = false;
+        let defer_self_cast = event == event::GAME_MODE && matches!(key, InstKey::Quest { .. });
         let coded = |b: &&Block| !coded_only || b.params.as_ref().is_some_and(|p| !p.is_empty());
         for (i, b) in unit.program.blocks.iter().enumerate().filter(|(_, b)| b.event == event && coded(b)) {
             if !self.block_accepts(unit, key, b, subject) {
@@ -5364,11 +5371,20 @@ impl<'a> Game<'a> {
                 self.onload_runs += 1;
             }
             let outer = self.jip.wait_depth.replace(self.depth + 1);
+            let queued_casts = self.quest_self_casts.len();
+            let cast_depth = defer_self_cast.then_some(self.depth + 1);
+            let outer_cast_depth = std::mem::replace(&mut self.quest_self_cast_depth, cast_depth);
             let (returned, wait) = self.exec_at(unit, &b.body, Locals::Instance(key), ctx, resume.as_deref());
             self.jip.wait_depth = outer;
+            self.quest_self_cast_depth = outer_cast_depth;
             // One waiting block per script: a new wait ends the old one [documented].
             if let Some((n, at)) = wait {
                 self.jip.waits.insert(key, crate::jip_events::Waiting { script, block: i, left: n.max(1), at });
+            }
+            if self.quest_self_casts.len() > queued_casts {
+                for spell in self.quest_self_casts.split_off(queued_casts) {
+                    self.cast_on_self(FormId::PLAYER_REF, spell);
+                }
             }
             // Return ends the script for this run, not just its block: a later block
             // of the same event does not run [documented: GECK wiki Adding an Options
@@ -7750,6 +7766,11 @@ impl<'a> Game<'a> {
     // AI package choice: crate::ai.
 
     // ---- magic effects (docs/spec-notes/scripts.md §7.6) --------------------------
+
+    pub(crate) fn cast_on_self(&mut self, actor: FormId, spell: FormId) {
+        self.apply_magic_item(actor, spell, Some(actor), false);
+        self.spread_area(actor, spell, Some(actor), false);
+    }
 
     /// Apply the effects of a magic item (an ingestible the actor consumes, a spell
     /// cast on it, an ability added to it) to `target`. Each effect whose conditions

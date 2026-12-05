@@ -220,3 +220,5 @@ mod coop_quest_items_data;
 mod coop_story_gate;
 mod coop_uniques;
 mod story_guards;
+
+mod quest_self_cast_order;
