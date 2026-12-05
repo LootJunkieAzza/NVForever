@@ -64,5 +64,41 @@ plugin load lines), on `nvfstrip`, by the capture runner with the console line
   (alias SetFIK), one int, needs a calling reference, "Set an actor Foot IK status".
   The function catalogue had neither; it gains entries for both with no wiki page.
 - 0x7F00-0x7F0F: nothing in this install registers them (the listing has no entry
-  there). Naming them needs radical! installed in the original (the Needs line); still
-  open, with questions 2 and 3.
+  there); see part 2.
+
+## Answer, part 2 (2026-12-05): radical!'s own commands and its version
+
+Run in the original through the owner's MO2 profile (radical! 2.2 enabled; MO2 maps the
+mods onto the Steam game folder, so the loader there was started through MO2's `run`),
+on the profile's `autosave`, with `DumpDocs 0 32512` and a query. Only `nvse.log` and
+the query result were read.
+
+- Question 2 [observed]: `GetPluginVersion "Radical"` gives 33; `nvse.log`'s plugin
+  line registers the name `Radical`, version 33. The log has no RegisterCommand lines
+  for it; its commands are in the DumpDocs listing, origin `Radical`.
+- Question 1, 0x7F00-0x7F0F [observed: the listing]: radical! registers all 16. Each
+  needs a calling reference and returns a number; the roles are the listing's
+  descriptions in short, in our words:
+
+| Opcode | Name | Parameters | Role |
+|---|---|---|---|
+| 0x7F00 | SkateTestSetFootIKDisabled | int | player: turn foot IK off (1) or give it back (0) |
+| 0x7F01 | SkateTestGetFootIK | none | player foot IK state: 0 off, 1 on, -1 no controller |
+| 0x7F02 | SkateTestEntryBoard | int, 12 floats | places the drawn board when stepping on; moves no actor, no physics |
+| 0x7F03 | SkateTestResolveBoardContact | int, 2 floats | ties the drawn board to its front contact or lifts it |
+| 0x7F04 | SkateTestContactPoint | int, int | world position of a contact (reference 0/1, wheel 2-5), one axis 0-2 |
+| 0x7F05 | SkateTestSetTravelHeading | int, float | overrides the player's movement heading for a while; camera and actor turn untouched |
+| 0x7F06 | SkateTestBalanceRider | 4 floats | tilts the upper body against the balance value, over the animation |
+| 0x7F07 | SkateTestCameraSteering | int, 3 floats | soft turn window for the camera and keyboard follow, degrees |
+| 0x7F08 | SkateTestOllieBoard | 2 floats, 5 optional floats | board pitch from the kick: time, weight, then pop time, kick, frequency, damping, largest pitch |
+| 0x7F09 | SkateTestSlopeFootContact | int | feet on a slope: 0 reset, 1 bind, 2 solve, 3 status |
+| 0x7F0A | SkateTestExitBoard | int, int, 3 floats | the board while stepping off: mode 0 reset/1 capture/2 update, kind, clip time, grab key, settle time |
+| 0x7F0B | SkateTestGrindBoard | int, float, int, 4 floats | drawn board on a rail: 0 reset, 1 rail entry, 2 follow the feet, 3 air/grab, 4 neutral |
+| 0x7F0C | SkateTestGrindProbe | 3 floats | a hidden downward ray from a world point; no actor or physics changes |
+| 0x7F0D | SkateTestCameraOrbit | int | old camera command kept for compiled scripts |
+| 0x7F0E | SkateTestBoardTrick | int, 7 floats | moves the drawn deck through a trick and its catch; no actor or physics changes |
+| 0x7F0F | SkateTestAirEntryBoard | int, 5 floats | the board when getting on in the air: mode 0 reset/1 update, clip time, four phase times |
+
+  Most of them only move what is drawn (the board, the rider's bones, the camera); the
+  descriptions say they change no actor or physics state.
+- Question 3 (when `RadicalInit` runs): still open.

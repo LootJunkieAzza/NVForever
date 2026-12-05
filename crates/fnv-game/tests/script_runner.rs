@@ -547,7 +547,7 @@ fn radical_reports_its_plugin_and_runs_radical_init_after_a_new_game_and_each_lo
     let _guard = files();
     let f = fixture_named("Radical.esp");
     let mut g = game(&f);
-    assert!(value(&mut g, "GetPluginVersion \"Radical\"") >= 20.0);
+    assert_eq!(value(&mut g, "GetPluginVersion \"Radical\""), 33.0);
     assert_eq!(value(&mut g, "IsPluginInstalled \"radical\""), 1.0);
     let row = "Radical.esp start: RadicalInit";
     let runs = g.run_script_runner(Moment::Restart);
