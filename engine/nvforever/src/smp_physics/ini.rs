@@ -98,7 +98,7 @@ mod tests {
     fn the_shipped_ini_reads_as_the_defaults_and_values_override() {
         let shipped = "[Main]\n; comment\nbEnabled=1\nfCollisionDistance=1500\niMaxActors=10\niMinFps=100\niMaxSubSteps=4\niSolverIterations=10\nfGravityScale=1\nfResetAngle=120\nbWind=1\nfWindStrength=0.08\nbWindInInteriors=0\n";
         assert_eq!(SmpSettings::parse(shipped), SmpSettings::default());
-        assert_eq!(SmpSettings::parse("[Main]\nbWind=1\n").wind_strength, 1.0);
+        assert_eq!(SmpSettings::parse("[Main]\nbWind=1\n").wind_strength, 0.08);
         let s = SmpSettings::parse("ISOLVERITERATIONS = 4 ; fewer\nfGravityScale=0.5\nbGround=0\niMinFps=junk\n");
         assert_eq!((s.iterations, s.gravity_scale, s.ground, s.min_fps), (4, 0.5, false, 100.0));
     }
