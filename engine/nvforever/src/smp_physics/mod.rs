@@ -6,8 +6,6 @@
 //!   list: the Vanilla NV SMP pack) get the bones the skeleton lacks, made at their bind
 //!   pose on their parents [documented: NV SMP Physics README], and the system their XML
 //!   describes ([`xml`]).
-//! - Hair models and Qwib's poncho, which come with none, are rigged by the generator
-//!   ([`gen`]).
 //! - Every frame, after the animation and the transform propagation and before the
 //!   skinned bounds and the draw [documented: README, "right after New Vegas has
 //!   animated every actor and before it draws"], each system steps ([`solver`]) on its
@@ -15,9 +13,8 @@
 //! - The settings are `NVSMPPhysics.ini`'s ([`ini`]); the F7 menu is not built yet.
 //!
 //! Co-op: every machine simulates the actors it draws, a guest its host's player and
-//! NPCs as replicated; nothing of the physics is sent (docs/spec-notes/smp-physics.md §7).
+//! NPCs as replicated; nothing of the physics is sent (docs/spec-notes/smp-physics.md §6).
 
-pub mod gen;
 pub mod ini;
 pub mod solver;
 pub mod xml;
@@ -25,9 +22,8 @@ pub mod xml;
 use bevy::camera::primitives::{Frustum, Sphere};
 use bevy::camera::visibility::{DynamicSkinnedMeshBounds, VisibilitySystems};
 use bevy::ecs::batching::BatchingStrategy;
-use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
+use bevy::mesh::skinning::SkinnedMesh;
 use bevy::math::Affine3A;
-use bevy::mesh::VertexAttributeValues;
 use bevy::prelude::*;
 use bevy::transform::TransformSystems;
 use nvf_assets::actor::{PartShape, PreparedSkeleton, SmpCandidate};
@@ -43,12 +39,6 @@ const GRAVITY: f32 = 9.81 * 70.0;
 /// A frame where the actor's root moves farther than this has teleported: its systems
 /// start over at rest [design].
 const TELEPORT: f32 = 150.0;
-/// Hair below this height over `Bip01 Head`'s bind place swings (game units) [tuned by
-/// eye on CKR's styles: about the ears; the crown and fringe keep their shape].
-const HAIR_TOP: f32 = 5.0;
-/// The share of a poncho's height, from its top, that stays on the body's weights
-/// [tuned by eye on Qwib's poncho: the shoulders hold, the lower half swings].
-const DRAPE_HELD: f32 = 0.45;
 /// The lightest mass a spring's stiffness is divided by [design: keeps a near-massless
 /// bone's spring from becoming rigid].
 const MIN_MASS: f32 = 0.01;
@@ -100,18 +90,11 @@ impl Plugin for SmpPhysicsPlugin {
     }
 }
 
-/// A generated rig's mesh, its bind poses and its chains, shared by shapes of one mesh.
-type GeneratedMesh = (Handle<Mesh>, Handle<SkinnedMeshInverseBindposes>, Arc<gen::Generated>);
-
 /// The settings, the physics XMLs read and the meshes rigged.
 #[derive(Resource, Default)]
 pub struct SmpCache {
     settings: Option<SmpSettings>,
     systems: HashMap<String, Option<Arc<xml::SystemDef>>>,
-    /// Rigged meshes by the mesh they were made from and the skeleton they were bound to, so a
-    /// hair model's two layers share, and a second actor with another skeleton does not reuse
-    /// the first one's bind poses.
-    meshes: HashMap<(AssetId<Mesh>, usize), GeneratedMesh>,
     /// Shapes whose rigging was logged (once each).
     logged: std::collections::HashSet<String>,
     time: f32,
@@ -157,9 +140,6 @@ pub struct SmpRig {
     last_root: Option<(Vec3, Vec3)>,
     /// The actor's root when the cloth was last held still ([`cloth_held`]), until it runs.
     held_at: Option<Affine3A>,
-    /// Made by the generator ([`gen`]): an outer layer (a poncho) that keeps outside the
-    /// actor's other simulated garments.
-    generated: bool,
     pub label: String,
     /// How often the system blew up and was started over.
     pub blowups: u32,
@@ -172,8 +152,6 @@ pub struct SmpRig {
 struct Job {
     driven: Vec<Affine3A>,
     capsules: Vec<Capsule>,
-    /// A generated layer that keeps outside the actor's other garments.
-    under: bool,
     ground: Option<f32>,
     scale: f32,
 }
@@ -205,26 +183,6 @@ fn lower_index(skel: &PreparedSkeleton) -> HashMap<String, usize> {
         }
     }
     m
-}
-
-/// A mesh's vertex attribute, or none when it has none or its data has gone to the
-/// render world (where `Mesh::attribute` panics).
-fn attribute(mesh: &Mesh, id: impl Into<bevy::mesh::MeshVertexAttributeId>) -> Option<&VertexAttributeValues> {
-    mesh.try_attribute_option(id).ok().flatten()
-}
-
-fn mesh_positions(mesh: &Mesh) -> Option<Vec<Vec3>> {
-    match attribute(mesh, Mesh::ATTRIBUTE_POSITION)? {
-        VertexAttributeValues::Float32x3(v) => Some(v.iter().map(|p| Vec3::from_array(*p)).collect()),
-        _ => None,
-    }
-}
-
-fn mesh_weights(mesh: &Mesh) -> Option<Vec<Vec<(u16, f32)>>> {
-    let (VertexAttributeValues::Uint16x4(j), VertexAttributeValues::Float32x4(w)) = (attribute(mesh, Mesh::ATTRIBUTE_JOINT_INDEX)?, attribute(mesh, Mesh::ATTRIBUTE_JOINT_WEIGHT)?) else {
-        return None;
-    };
-    Some(j.iter().zip(w).map(|(j, w)| (0..4).filter(|&k| w[k] > 0.0).map(|k| (j[k], w[k])).collect()).collect())
 }
 
 /// The body capsules of a skeleton in its rig space at their full size (`legs` scales
@@ -266,10 +224,6 @@ fn fit_capsules(skel: &PreparedSkeleton, rest: &[Option<(Vec3, f32)>], legs: f32
 
 /// The most a bone's collision radius grows to its neighbours, rig units [design].
 const MAX_WIDEN: f32 = 3.0;
-/// How far a generated layer keeps from the bones of a garment under it, beyond their
-/// radius, rig units [design: about half the gap between a skirt's columns].
-const UNDER_PAD: f32 = 2.5;
-
 /// Widens each simulated bone's collision radius to half its rest distance to the
 /// bones it is tied to across (the weft springs between neighbouring chains), at most
 /// [`MAX_WIDEN`], so a leg cannot pass between two hanging chains with neither bone
@@ -294,9 +248,7 @@ fn rig_candidates(
     mut commands: Commands,
     data: Option<Res<GameData>>,
     mut cache: ResMut<SmpCache>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut binds: ResMut<Assets<SkinnedMeshInverseBindposes>>,
-    new: Query<(Entity, &SmpCandidate, &Mesh3d, Option<&SkinnedMesh>), (Without<SmpRig>, Without<SmpNone>)>,
+    new: Query<(Entity, &SmpCandidate, Option<&SkinnedMesh>), (Without<SmpRig>, Without<SmpNone>)>,
 ) {
     if new.is_empty() {
         return;
@@ -307,10 +259,10 @@ fn rig_candidates(
         info!("smp: settings {} ({s:?})", if text.is_some() { ini::INI_PATH } else { "default (no NVSMPPhysics.ini in the load order)" });
         cache.settings = Some(s);
     }
-    for (e, cand, mesh3d, skinned) in &new {
+    for (e, cand, skinned) in &new {
         let shape = &cand.part.shapes[cand.shape];
         let label = format!("{} shape {:?}", cand.part.path, shape.name.as_deref().unwrap_or(""));
-        let made = if let Some(smp) = &shape.smp {
+        let made = shape.smp.as_ref().and_then(|smp| {
             let sys = smp.xml.as_ref().and_then(|x| {
                 let path = fnv_vfs::normalize(x);
                 cache
@@ -327,13 +279,7 @@ fn rig_candidates(
                     .clone()
             });
             sys.and_then(|sys| rig_from_xml(&mut commands, e, cand, shape, &sys, skinned, label.clone()))
-        } else {
-            // The drawn mesh's CPU copy (the actor's FaceGen-morphed hair, or the
-            // prepared part's), never the drawn asset: actor meshes are render-world
-            // only, and reading an extracted one's attributes panics (a later actor
-            // sharing the mesh).
-            rig_generated(&mut commands, &mut cache, &mut meshes, &mut binds, e, cand, shape, &mesh3d.0, &cand.cpu, label.clone())
-        };
+        });
         match made {
             Some(rig) => {
                 if cache.logged.insert(label.clone()) {
@@ -496,141 +442,7 @@ fn rig_from_xml(commands: &mut Commands, e: Entity, cand: &SmpCandidate, shape: 
     // The skin now binds to every slot.
     let joints: Vec<Entity> = (0..names.len()).map(|s| entities[index[s]]).collect();
     commands.entity(e).insert((Transform::IDENTITY, SkinnedMesh { inverse_bindposes: bind_handle.clone(), joints }, DynamicSkinnedMeshBounds));
-    Some(SmpRig { root: cand.nodes[0], entities, made, rig, state: State::default(), nodes: cand.nodes.clone(), capsules, bone_r, last_root: None, held_at: None, generated: false, label, blowups: 0, job: None })
-}
-
-/// The rig the generator makes for a shape with no SMP data (hair models, Qwib's
-/// poncho), or `None` when it has nothing long enough to swing.
-#[allow(clippy::too_many_arguments)]
-fn rig_generated(
-    commands: &mut Commands,
-    cache: &mut SmpCache,
-    meshes: &mut Assets<Mesh>,
-    binds: &mut Assets<SkinnedMeshInverseBindposes>,
-    e: Entity,
-    cand: &SmpCandidate,
-    shape: &PartShape,
-    mesh_handle: &Handle<Mesh>,
-    mesh: &Mesh,
-    label: String,
-) -> Option<SmpRig> {
-    let by = lower_index(&cand.skel);
-    let points_local = mesh_positions(mesh)?;
-    // (shape's own joints as skeleton nodes, anchor slot, points in root space, own
-    // weights, looseness, top, center, anchor bind, params)
-    let (own_nodes, anchor_slot, points, own, loose, top, center, anchor_bind, params, own_ibp) = if let Some((b, local)) = cand.rigid {
-        // A hair model on its bone: one joint, the bone.
-        if !shape.is_hair() {
-            return None;
-        }
-        let bind = cand.skel.bind_world[b];
-        let to_root = bind * local;
-        let pts: Vec<Vec3> = points_local.iter().map(|p| to_root.transform_point3(*p)).collect();
-        let top = bind.translation.z + HAIR_TOP;
-        let cap: Vec<Vec3> = pts.iter().copied().filter(|p| p.z > top).collect();
-        let center = if cap.is_empty() { Vec2::new(bind.translation.x, bind.translation.y) } else { cap.iter().map(|p| Vec2::new(p.x, p.y)).sum::<Vec2>() / cap.len() as f32 };
-        let own = vec![vec![(0u16, 1.0)]; pts.len()];
-        let loose = vec![1.0; pts.len()];
-        (vec![b], 0usize, pts, own, loose, top, center, bind, gen::HAIR, vec![Mat4::from(local)])
-    } else {
-        // A skinned accessory: only the poncho [design: the bandana, bags and hats
-        // keep their shape].
-        if !cand.part.path.starts_with("meshes\\qwib\\poncho\\") {
-            return None;
-        }
-        let (_, names) = shape.skin.as_ref()?;
-        let ibp = shape.inverse_binds.as_ref()?;
-        let nodes: Option<Vec<usize>> = names.iter().map(|n| by.get(&n.to_ascii_lowercase()).copied()).collect();
-        let mut nodes = nodes?;
-        let mut own_ibp: Vec<Mat4> = ibp.to_vec();
-        let spine = *by.get("bip01 spine2")?;
-        let anchor_slot = match nodes.iter().position(|&n| n == spine) {
-            Some(s) => s,
-            None => {
-                nodes.push(spine);
-                own_ibp.push(Mat4::from(cand.skel.bind_world[spine].inverse()));
-                nodes.len() - 1
-            }
-        };
-        let own = mesh_weights(mesh)?;
-        let arms: Vec<bool> = names.iter().map(|n| {
-            let n = n.to_ascii_lowercase();
-            ["arm", "clavicle", "hand", "finger", "neck", "head"].iter().any(|k| n.contains(k))
-        }).collect();
-        let loose: Vec<f32> = own.iter().map(|w| 1.0 - (w.iter().filter(|(j, _)| arms.get(*j as usize).copied().unwrap_or(false)).map(|(_, w)| w).sum::<f32>() * 2.5).clamp(0.0, 1.0)).collect();
-        let pts = points_local;
-        let (lo, hi) = pts.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| (lo.min(p.z), hi.max(p.z)));
-        let top = hi - DRAPE_HELD * (hi - lo);
-        let bind = cand.skel.bind_world[spine];
-        (nodes, anchor_slot, pts, own, loose, top, Vec2::new(bind.translation.x, bind.translation.y), bind, gen::DRAPE, own_ibp)
-    };
-    let own_joints = own_nodes.len();
-    let mesh_key = mesh_cache_key(mesh_handle.id(), &cand.skel);
-    let generated = match cache.meshes.get(&mesh_key) {
-        Some((_, _, g)) => g.clone(),
-        None => {
-            let g = Arc::new(gen::generate(gen::Shape { points: &points, own: &own, own_joints, looseness: &loose, center, top, anchor: anchor_bind }, params)?);
-            let mut m = mesh.clone();
-            m.insert_attribute(Mesh::ATTRIBUTE_JOINT_INDEX, VertexAttributeValues::Uint16x4(g.weights.iter().map(|w| [w[0].0, w[1].0, w[2].0, w[3].0]).collect()));
-            m.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, VertexAttributeValues::Float32x4(g.weights.iter().map(|w| [w[0].1, w[1].1, w[2].1, w[3].1]).collect()));
-            let m = m.with_generated_skinned_mesh_bounds().ok()?;
-            // Generated bone i: the vertex in root space (the rigid shape's bone bind
-            // times its place there, or the skinned mesh as it is) into the bone.
-            let to_root = match cand.rigid {
-                Some((b, local)) => Mat4::from(cand.skel.bind_world[b] * local),
-                None => Mat4::IDENTITY,
-            };
-            let mut ibps = own_ibp.clone();
-            ibps.extend(g.bones.iter().map(|b| Mat4::from(b.rest.inverse()) * to_root));
-            let entry = (meshes.add(m), binds.add(SkinnedMeshInverseBindposes::from(ibps)), g.clone());
-            // Entries whose drawn mesh is gone (the actor left) are dropped with it.
-            cache.meshes.retain(|(id, _), _| meshes.contains(*id));
-            cache.meshes.insert(mesh_key, entry);
-            g
-        }
-    };
-    let (new_mesh, new_binds, _) = cache.meshes.get(&mesh_key)?.clone();
-    // Rig bones: the shape's own joints (driven), then the generated ones.
-    let mut bones: Vec<Bone> = own_nodes.iter().map(|_| Bone::driven()).collect();
-    let mut rests: Vec<Affine3A> = own_nodes.iter().map(|&j| cand.skel.bind_world[j]).collect();
-    let mut entities: Vec<Entity> = own_nodes.iter().map(|&j| cand.nodes[j]).collect();
-    let mut made = Vec::new();
-    for gb in &generated.bones {
-        let p = gb.parent.map_or(anchor_slot, |q| own_joints + q);
-        let rest_local = rests[p].inverse() * gb.rest;
-        bones.push(Bone {
-            parent: Some(p),
-            rest_local,
-            driven: false,
-            dynamic: gb.dynamic,
-            inv_mass: if gb.dynamic { 1.0 / params.mass } else { 0.0 },
-            damping: params.damping,
-            wind: wind_per_mass(params.wind, params.mass),
-            radius: params.radius,
-            collide_body: true,
-            collide_ground: true,
-        });
-        rests.push(gb.rest);
-        let be = commands.spawn((Transform::from_matrix(Mat4::from(gb.rest)), Visibility::Inherited, Name::new("SMP generated"))).id();
-        commands.entity(e).add_child(be);
-        made.push(entities.len());
-        entities.push(be);
-    }
-    let mut links: Vec<Link> = generated
-        .joints
-        .iter()
-        .map(|&(c, p)| {
-            let (a, b) = (own_joints + c, own_joints + p);
-            Link { a, b, kind: LinkKind::Joint { off: (rests[b].inverse() * rests[a]).translation.into(), swing: params.swing, k: params.stiffness / params.mass.max(MIN_MASS) } }
-        })
-        .collect();
-    links.extend(generated.ties.iter().map(|&(a, b)| Link { a: own_joints + a, b: own_joints + b, kind: LinkKind::Spring { rest: 0.0, slack: params.tie_slack, k: params.tie_stiffness / params.mass.max(MIN_MASS) } }));
-    let rig = Rig::new(bones, links, &rests);
-    let rest_pts: Vec<Option<(Vec3, f32)>> = rig.bones.iter().zip(&rests).map(|(b, r)| b.dynamic.then(|| (Vec3::from(r.translation), b.radius))).collect();
-    let (capsules, bone_r) = fit_capsules(&cand.skel, &rest_pts, 1.0);
-    commands.entity(cand.nodes[0]).add_child(e);
-    commands.entity(e).insert((Mesh3d(new_mesh), Transform::IDENTITY, SkinnedMesh { inverse_bindposes: new_binds, joints: entities.clone() }, DynamicSkinnedMeshBounds));
-    Some(SmpRig { root: cand.nodes[0], entities, made, rig, state: State::default(), nodes: cand.nodes.clone(), capsules, bone_r, last_root: None, held_at: None, generated: true, label, blowups: 0, job: None })
+    Some(SmpRig { root: cand.nodes[0], entities, made, rig, state: State::default(), nodes: cand.nodes.clone(), capsules, bone_r, last_root: None, held_at: None, label, blowups: 0, job: None })
 }
 
 /// The bones' and the actors' transforms; not the cameras, which `simulate` reads too.
@@ -688,24 +500,6 @@ fn simulate(
         _ => Vec3::ZERO,
     };
     let gravity = Vec3::NEG_Y * GRAVITY * settings.gravity_scale;
-    // The simulated bones of each actor's garments with SMP data, as they were after the
-    // last step: a generated layer (a poncho) stays outside them [design: NV SMP has no
-    // cloth against cloth (the pack's shapes are `no-collide-with-tag cloth`), but there a
-    // poncho has no physics and hangs where it is drawn; ours swings, and fell into a
-    // dress's skirt without it].
-    let mut under: HashMap<Entity, Vec<Capsule>> = HashMap::new();
-    for rig in &rigs {
-        if rig.generated || !rig.state.live {
-            continue;
-        }
-        let scale = transforms.get(rig.root).map(|(_, g)| g.affine().matrix3.x_axis.length()).unwrap_or(1.0);
-        let spheres = under.entry(rig.root).or_default();
-        for (b, p) in rig.rig.bones.iter().zip(&rig.state.pos) {
-            if b.dynamic {
-                spheres.push(Capsule { a: *p, b: *p, r: (b.radius + UNDER_PAD) * scale });
-            }
-        }
-    }
     // Gather: what each step reads from the world.
     let (mut steps, mut away) = (0usize, 0usize);
     for mut rig in &mut rigs {
@@ -759,16 +553,14 @@ fn simulate(
         } else {
             Vec::new()
         };
-        rig.job = Some(Job { driven, capsules, under: rig.generated && collide, ground: (collide && settings.ground).then_some(root.translation.y), scale });
+        rig.job = Some(Job { driven, capsules, ground: (collide && settings.ground).then_some(root.translation.y), scale });
         steps += 1;
     }
     // Step, one system a task: they differ in size, so one each balances best.
-    let none = Vec::new();
     rigs.par_iter_mut().batching_strategy(BatchingStrategy::fixed(1)).for_each(|mut rig| {
         let rig = &mut *rig;
         let Some(job) = rig.job.take() else { return };
-        let under = if job.under { under.get(&rig.root).unwrap_or(&none) } else { &none };
-        let env = Env { gravity, wind, capsules: &job.capsules, bone_r: &rig.bone_r, under, ground: job.ground, scale: job.scale, iterations: settings.iterations, min_fps: settings.min_fps, max_substeps: settings.max_substeps };
+        let env = Env { gravity, wind, capsules: &job.capsules, bone_r: &rig.bone_r, ground: job.ground, scale: job.scale, iterations: settings.iterations, min_fps: settings.min_fps, max_substeps: settings.max_substeps };
         if rig.state.step(&rig.rig, &job.driven, &env, dt) {
             rig.blowups += 1;
             // The first and then every hundredth: a mesh that keeps blowing up is a bug.
@@ -798,41 +590,9 @@ fn simulate(
     }
 }
 
-/// The generated-mesh cache key: the source mesh and the skeleton the rig was bound to.
-fn mesh_cache_key(id: AssetId<Mesh>, skel: &Arc<nvf_assets::actor::PreparedSkeleton>) -> (AssetId<Mesh>, usize) {
-    (id, Arc::as_ptr(skel) as usize)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// One mesh bound to two skeletons gets two cache entries, and the same skeleton the same one.
-    #[test]
-    fn the_mesh_cache_key_tells_two_skeletons_apart() {
-        let id = AssetId::<Mesh>::default();
-        let (a, b) = (Arc::new(nvf_assets::actor::PreparedSkeleton::default()), Arc::new(nvf_assets::actor::PreparedSkeleton::default()));
-        assert_eq!(mesh_cache_key(id, &a), mesh_cache_key(id, &a.clone()));
-        assert_ne!(mesh_cache_key(id, &a), mesh_cache_key(id, &b));
-    }
-
-    /// A mesh whose data went to the render world reads as having no vertices, not a
-    /// panic (the generator once read an extracted actor mesh); the
-    /// generator reads the part's CPU copy, which keeps them.
-    #[test]
-    fn an_extracted_mesh_reads_as_empty_and_the_cpu_copy_keeps_its_vertices() {
-        let mut m = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::RENDER_WORLD);
-        m.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]);
-        m.insert_attribute(Mesh::ATTRIBUTE_JOINT_INDEX, VertexAttributeValues::Uint16x4(vec![[0, 1, 0, 0]; 3]));
-        m.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, vec![[0.5f32, 0.5, 0.0, 0.0]; 3]);
-        let cpu = m.clone();
-        let mut drawn = m;
-        let _gpu = drawn.take_gpu_data().expect("extract");
-        assert!(mesh_positions(&drawn).is_none());
-        assert!(mesh_weights(&drawn).is_none());
-        assert_eq!(mesh_positions(&cpu).map(|p| p.len()), Some(3));
-        assert_eq!(mesh_weights(&cpu).map(|w| w[0].len()), Some(2));
-    }
 
     /// One coat bone resting close to the thigh gets the thigh capsule at its own rest
     /// distance; the others keep the whole capsule (a coat's front panel went
@@ -916,8 +676,6 @@ mod tests {
         let mut world = World::new();
         world.init_resource::<Time>();
         world.init_resource::<SmpCache>();
-        world.init_resource::<Assets<Mesh>>();
-        world.init_resource::<Assets<SkinnedMeshInverseBindposes>>();
         world.spawn((Camera3d::default(), Camera::default(), Transform::IDENTITY, GlobalTransform::IDENTITY));
         let mut schedule = Schedule::default();
         schedule.add_systems((rig_candidates, simulate).chain());

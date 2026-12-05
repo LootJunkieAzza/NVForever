@@ -2620,8 +2620,8 @@ fn arm_partition_mesh(cpu: &Mesh, partitions: &[Partition], arms: bool) -> Mesh 
     dismember_mesh(cpu, partitions, |p| !p.cap && first_person::is_arm_body_part(p.body_part) == arms)
 }
 
-fn part_mesh(u: &PartUse, index: usize) -> &Mesh {
-    u.meshes.get(index).and_then(|m| m.as_ref()).map_or(&*u.part.shapes[index].cpu, |(_, cpu)| &**cpu)
+fn part_mesh<'a>(u: &'a PartUse, index: usize, meshes: &'a Assets<Mesh>) -> &'a Mesh {
+    u.meshes.get(index).and_then(|h| h.as_ref()).and_then(|h| meshes.get(h)).unwrap_or(&u.part.shapes[index].cpu)
 }
 
 /// Split mixed arm shapes of worn armour into two draws on the body skeleton.
@@ -2641,7 +2641,7 @@ fn body_arm_shapes(u: &mut PartUse, meshes: &mut Assets<Mesh>, show: Option<Show
         if s.cap || !s.name.as_deref().is_some_and(|n| mixed_arm_shape(n, &s.partitions)) {
             continue;
         }
-        let cpu = part_mesh(u, si);
+        let cpu = part_mesh(u, si, meshes);
         let arm_mesh = arm_partition_mesh(cpu, &s.partitions, true);
         let body_mesh = arm_partition_mesh(cpu, &s.partitions, false);
         let (arm_parts, body_parts) = s.partitions.iter().cloned().partition(|p| !p.cap && first_person::is_arm_body_part(p.body_part));
@@ -2786,8 +2786,8 @@ fn build_rig(commands: &mut Commands, parent: Entity, world: &ActorWorld, ctx: &
                     if s.cap || !use_partitions {
                         continue;
                     }
-                    let mesh = arm_partition_mesh(part_mesh(u, si), &s.partitions, true);
-                    u.meshes[si] = Some((ctx.models.meshes.add(mesh.clone()), std::sync::Arc::new(mesh)));
+                    let mesh = arm_partition_mesh(part_mesh(u, si, &ctx.models.meshes), &s.partitions, true);
+                    u.meshes[si] = Some(ctx.models.meshes.add(mesh));
                     cut.push(name.to_string());
                 }
                 if by_partition {

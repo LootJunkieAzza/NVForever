@@ -248,8 +248,7 @@ pub struct PreparedPart {
     /// draws such a part as a model playing them on its bone, not as still shapes
     /// (nvforever `actors::spawn_creature`).
     pub plays_itself: bool,
-    /// The archive path it was read from (normalized), for rules that pick parts by file
-    /// (the SMP generator's, `smp_physics`).
+    /// The archive path it was read from (normalized), for the SMP physics log.
     pub path: String,
 }
 
@@ -557,9 +556,8 @@ pub struct PartUse {
     /// own beside the first (the blended layer of a hair model over its solid core,
     /// `nif_spawn::hair_model_layer`); empty or `None`: drawn once.
     pub layers: Vec<Option<Handle<NifMaterial>>>,
-    /// Per shape, a replacement mesh (e.g. FaceGen-morphed) and its CPU copy, or `None`
-    /// for the prepared one.
-    pub meshes: Vec<Option<(Handle<Mesh>, Arc<Mesh>)>>,
+    /// Per shape, a replacement mesh (e.g. FaceGen-morphed), or `None` for the prepared one.
+    pub meshes: Vec<Option<Handle<Mesh>>>,
     /// Shape names not to draw (e.g. the hair's `Hat` shape when no headgear is worn).
     pub hidden_shapes: Vec<String>,
     /// Attach unskinned shapes by their ancestors' names (creatures) instead of the
@@ -1470,7 +1468,7 @@ pub struct ShapeName(pub String);
 
 /// On a drawn shape that NV SMP physics may move (`smp_physics.rs` in nvforever): what
 /// it needs to give the shape its own bones and simulate them. Put on shapes with SMP
-/// data ([`SmpExtra`]) and on the shapes the generator rigs ([`smp_candidate`]).
+/// data ([`SmpExtra`], [`smp_candidate`]).
 #[derive(Component, Clone)]
 pub struct SmpCandidate {
     pub part: Arc<PreparedPart>,
@@ -1479,24 +1477,13 @@ pub struct SmpCandidate {
     pub skel: Arc<PreparedSkeleton>,
     /// The actor's skeleton node entities, in `skel` order (`nodes[0]` the root).
     pub nodes: Arc<Vec<Entity>>,
-    /// A rigid shape: the skeleton node it hangs from and its transform there.
-    pub rigid: Option<(usize, Affine3A)>,
-    /// The CPU copy of the mesh the shape is drawn with: the actor's own (FaceGen-morphed
-    /// hair) where [`PartUse::meshes`] replaced it, else the prepared shape's. The
-    /// generator rigs this one, so a morphed hair keeps the actor's head shape [design:
-    /// rigged from the prepared mesh, a Character Kit Remake hair took the race's shape
-    /// back and the morphed scalp showed through it].
-    pub cpu: Arc<Mesh>,
 }
 
-/// Whether a shape is one NV SMP physics may move: it has SMP data, or the generator rigs
-/// it: a rigid hair-shader shape of Character Kit Remake's hair (`meshes\bale\hair\`) or
-/// a skinned shape of Qwib's accessories (`meshes\qwib\`) [design, for NV SMP physics, docs/spec-notes/smp-physics.md §6]. The vanilla hair has no
-/// SMP data and stays rigid, as it does in the original with the plugin.
-pub fn smp_candidate(part: &PreparedPart, s: &PartShape) -> bool {
+/// Whether a shape is one NV SMP physics may move: it has SMP data (the physics XML and
+/// the `SMP Bones` list) [documented: NV SMP Physics README; docs/spec-notes/smp-physics.md §1].
+/// Items with none keep their shape.
+pub fn smp_candidate(s: &PartShape) -> bool {
     s.smp.is_some()
-        || (s.skin.is_none() && s.is_hair() && part.path.starts_with("meshes\\bale\\hair\\"))
-        || (s.skin.is_some() && part.path.starts_with("meshes\\qwib\\"))
 }
 
 /// Spawn every part's shapes on the skeleton nodes of `out` (an actor spawned already:
@@ -1636,7 +1623,7 @@ pub fn spawn_parts(commands: &mut Commands, skel: &PreparedSkeleton, parts: &[Pa
                 None => vec![u.part.attach_bone().to_string()],
             };
             let limb = LimbShape { cap: s.cap, partitions: s.partitions.clone(), cpu: s.cpu.clone(), bones, binds: s.skin.as_ref().map(|(b, _)| b.clone()) };
-            let (mesh, cpu) = u.meshes.get(i).cloned().flatten().unwrap_or_else(|| (s.mesh.clone(), s.cpu.clone()));
+            let mesh = u.meshes.get(i).cloned().flatten().unwrap_or_else(|| s.mesh.clone());
             let material = u.materials.get(i).cloned().unwrap_or_else(|| s.material.clone());
             let joints: Option<Vec<Entity>> =
                 s.skin.as_ref().and_then(|(_, names)| names.iter().map(|n| skel.by_name.get(n).map(|&j| nodes[j])).collect());
@@ -1700,13 +1687,9 @@ pub fn spawn_parts(commands: &mut Commands, skel: &PreparedSkeleton, parts: &[Pa
                 if let Some(n) = &s.name {
                     commands.entity(e).insert((ShapeName(n.to_ascii_lowercase()), Name::new(n.clone()), s.stored_look()));
                 }
-                if smp_candidate(&u.part, s) {
+                if smp_candidate(s) {
                     let (sk, ns) = shared.get_or_insert_with(|| (Arc::new(skel.clone()), Arc::new(nodes.clone()))).clone();
-                    let rigid = match (&s.skin, bone) {
-                        (None, Some(b)) if !u.by_ancestor => Some((b, rigid_local(skel, b, &u.part.root, &s.transform))),
-                        _ => None,
-                    };
-                    commands.entity(e).insert(SmpCandidate { part: u.part.clone(), shape: i, skel: sk, nodes: ns, rigid, cpu: cpu.clone() });
+                    commands.entity(e).insert(SmpCandidate { part: u.part.clone(), shape: i, skel: sk, nodes: ns });
                 }
                 commands.entity(e).insert(limb.clone());
                 if u.no_shadow {
@@ -2270,60 +2253,6 @@ mod tests {
         assert_eq!(local, shape);
         let p = (bone * local).transform_point3(Vec3::new(2.0, 0.0, 0.0));
         assert!((p - Vec3::new(-39.0, -3.7, 94.4)).length() < 1e-4, "{p}");
-    }
-
-    /// A Character Kit Remake hair the actor's FaceGen morphed: its SMP candidate carries
-    /// the morphed mesh's CPU copy, which the generator rigs, not the prepared one
-    /// (seen in game 2026-11-15: the race's hair shape back on a morphed head, the
-    /// scalp through it).
-    #[test]
-    fn a_morphed_hair_gives_the_smp_generator_its_own_mesh() {
-        let tri = |z: f32| {
-            let mut m = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
-            m.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32, 0.0, z], [1.0, 0.0, z], [0.0, 1.0, z]]);
-            m
-        };
-        let mut props = Props::default();
-        props.hair = true;
-        let shape = PartShape {
-            name: Some("NoHat".into()),
-            mesh: Handle::default(),
-            material: Handle::default(),
-            props,
-            cpu: Arc::new(tri(0.0)),
-            skin: None,
-            transform: Affine3A::IDENTITY,
-            cap: false,
-            partitions: Arc::default(),
-            ancestors: Vec::new(),
-            own: Affine3A::IDENTITY,
-            geometry_index: 0,
-            inverse_binds: None,
-            smp: None,
-        };
-        let part = Arc::new(PreparedPart { shapes: vec![shape], path: r"meshes\bale\hair\female\adult\x\x.nif".into(), ..Default::default() });
-        let skel = PreparedSkeleton {
-            names: vec![None, Some(DEFAULT_RIGID_BONE.to_string())],
-            parents: vec![None, Some(0)],
-            locals: vec![Transform::IDENTITY; 2],
-            bind_world: vec![Affine3A::IDENTITY; 2],
-            by_name: [(DEFAULT_RIGID_BONE.to_string(), 1)].into_iter().collect(),
-            bbx_half_width: None,
-        };
-        let uses = |meshes| PartUse { part: part.clone(), materials: vec![Handle::default()], layers: Vec::new(), meshes, hidden_shapes: Vec::new(), by_ancestor: false, no_shadow: false };
-        let candidate_z = |uses: PartUse| {
-            let mut world = World::new();
-            let mut queue = bevy::ecs::world::CommandQueue::default();
-            let mut commands = Commands::new(&mut queue, &world);
-            let parent = commands.spawn_empty().id();
-            let out = spawn_actor(&mut commands, parent, Transform::IDENTITY, &skel, &[uses]);
-            queue.apply(&mut world);
-            let cand = world.get::<SmpCandidate>(out.drawn[0]).expect("a hair candidate").clone();
-            let Some(VertexAttributeValues::Float32x3(p)) = cand.cpu.attribute(Mesh::ATTRIBUTE_POSITION) else { panic!("positions") };
-            p[0][2]
-        };
-        assert_eq!(candidate_z(uses(vec![Some((Handle::default(), Arc::new(tri(5.0))))])), 5.0);
-        assert_eq!(candidate_z(uses(vec![None])), 0.0);
     }
 
     #[test]

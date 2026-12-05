@@ -10,6 +10,10 @@ NIFs, 79 XMLs) [observed]. The DLL and its .pdb were not opened. The code:
 `engine/nvforever/src/smp_physics/`, `engine/nvf-assets/src/actor.rs` (`SmpExtra`,
 `SmpCandidate`).
 
+Scope: support for the mod's data format and libraries, so that items made for NV SMP
+Physics, and for any mod using the same format, get their cloth and hair physics. Items
+with no SMP data keep their shape: NVForever invents no physics for them [design].
+
 ## Sources, with their quoted text
 
 Every `[documented]` tag below cites one of these (the README's section titles are the
@@ -95,8 +99,8 @@ Not FSMP's Bullet rigid bodies: a position-based solver of our own on the same d
   `fCollisionDistance` is also this range, so 0 holds all cloth; `iMaxActors` 0 leaves
   no actor colliding, the player included, which the INI's "The player always collides"
   does not say [design]].
-- The systems step in parallel, one task each; what a step reads (the driven pose, the
-  body capsules, the garments under a poncho) is gathered first and the bones are
+- The systems step in parallel, one task each; what a step reads (the driven pose and the
+  body capsules) is gathered first and the bones are
   written back after, so the result is the same as stepping them one by one.
 
 ## 4. Collision
@@ -132,34 +136,14 @@ Read from the load order's `nvse\plugins\NVSMPPhysics.ini`, else the shipped val
   wind barely moves cloth (a clear windy weather, wind speed 50 of 255 [hypothesis: remembered from the weather record, not rechecked]; a 0.25-mass
   duster bone gets about 1/150 of gravity there); a stronger wind is the INI's (or the
   plugin's F7 menu's) to set. With no `fWindStrength` in the load order NVForever uses
-  1, a design choice over the plugin's documented 0.08 [design]; an INI
-  that sets it still wins.
+  the plugin's documented 0.08 [documented: the INI]; an INI that sets it wins.
   `bWindInInteriors` is not built (indoors is calm).
 - Resets: an actor whose root moves more than 150 units in a frame (a teleport) or
   turns faster than `fResetAngle` degrees a second starts over in its rest pose
   [documented: INI comment; the distance is design].
 - Not built: the F7 menu, the collision threads.
 
-## 6. The generator (items with no SMP data)
-
-Design decision: CKR's hair and Qwib's accessories come with no
-physics bones [observed: the CKR hair NIFs are rigid NiTriShapes with no skin; Qwib's
-poncho is skinned to the body's bones only], so their chains are generated at load time
-from the player's own meshes; nothing derived is kept or shipped. No SMP tool's code is
-used.
-
-- CKR's hair (rigid hair-shader shapes under `meshes\bale\hair\` [observed: `fnvtool
-  bsa list` of CharacterKitRemake-Hair.bsa]; the vanilla hair has no SMP data and stays
-  rigid, as with the plugin): vertices more than 5 units below the
-  head bone's bind height swing; the crown keeps its shape. 10 sectors around the
-  hair's vertical axis; each reaching at least 6 units down gets a chain (links every
-  ~4 units, at most 6), the shape is skinned to it with a 4-unit fade, and the links of
-  neighbouring sectors are tied by springs [tuned by eye].
-- Qwib's poncho (`meshes\qwib\poncho\`): the lower 55% of its height swings from
-  `Bip01 Spine2`, apart from what is weighted to the arms, neck and head; 12 sectors,
-  links every ~5 units. The bandana, bags and hats keep their shape [design].
-
-## 7. Co-op
+## 6. Co-op
 
 Every machine simulates the actors it draws; nothing of the physics is sent. A guest's
 copy of the host's player and of NPCs moves by the replicated animation and its cloth
