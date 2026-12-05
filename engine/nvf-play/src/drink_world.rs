@@ -23,7 +23,7 @@
 //! - **A drink at each shrink**: this player's `Shrink` sends [`ContestDrink`] (the whiskey,
 //!   on the body only: nothing used up and no effect), and the same shrink of any slot sends
 //!   [`Sip`], which plays the standing drink idle (`DRINK_IDLE_EDID`: observed FalloutNV.esm
-//!   IDLE `DrinkingStandingA`; its animated objects `aoDrinkingStandingA`/`B` put the glass or
+//!   IDLE `BeerDrinkingStanding`; its animated objects `aoDrinkingStandingA`/`B` put the glass or
 //!   bottle in the hand while it plays, `fnv_actor::idle::AnimObject`) on that drinker's
 //!   body: an NPC drinker, this player, or another player's puppet (nvforever's
 //!   `coop::drink::player_sips`). Every game runs the same contest, so each shows every
@@ -114,13 +114,30 @@ pub enum SipTarget {
 }
 
 /// The idle a drinker at the counter plays at each sip [observed: FalloutNV.esm IDLE
-/// `DrinkingStandingA`; the animated objects `aoDrinkingStandingA` and `B` name it].
-pub const DRINK_IDLE_EDID: &str = "DrinkingStandingA";
+/// `BeerDrinkingStanding`, in the `EatIdles` group beside `SodaDrinkingStanding`; both play
+/// `DrinkingStandingA.kf` in the male idle animations. The beer one is the one whose
+/// condition (the item used is in the `AlchoholicDrinks` list) the contest's whiskey meets,
+/// `Whiskey` being on that list; the soda one has no condition and is the group's fallback
+/// for every other drink]. `DrinkingStandingA` alone is no IDLE: it is the animated
+/// object `aoDrinkingStandingA` and the animation file's name.
+pub const DRINK_IDLE_EDID: &str = "BeerDrinkingStanding";
+
+/// The sip idle's form through `lookup` (an editor id to a form), or `None` when the load
+/// order has no IDLE of [`DRINK_IDLE_EDID`].
+fn sip_idle(lookup: impl Fn(&str) -> Option<FormId>) -> Option<FormId> {
+    lookup(DRINK_IDLE_EDID)
+}
+
+/// Set once the missing sip idle has been logged, so a load order without it says so once.
+static MISSING_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Ask `actor` to play the sip idle. False when the load order has no such idle or the
 /// game will not play it (the sip is then not shown, the contest goes on).
 pub fn ask_sip(game: &mut fnv_game::Game, actor: FormId) -> bool {
-    let Some(idle) = game.data.by_edid(DRINK_IDLE_EDID) else {
+    let Some(idle) = sip_idle(|e| game.data.by_edid(e)) else {
+        if !MISSING_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            warn!("drink world: no IDLE record `{DRINK_IDLE_EDID}` in the load order: no sip will be shown");
+        }
         return false;
     };
     game.ask_idle(actor, idle, fnv_game::idles::IdleSource::Script)
@@ -650,6 +667,27 @@ fn report(mut exit: MessageReader<AppExit>, world: Res<DrinkWorld>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The sip idle is looked up by an editor id that is an IDLE record of FalloutNV.esm
+    /// [observed: `BeerDrinkingStanding` and `SodaDrinkingStanding` are the standing drink
+    /// IDLEs; `DrinkingStandingA` is an ANIO and the animation's file name, no IDLE].
+    #[test]
+    fn sip_idle_is_an_observed_idle_edid() {
+        assert!(matches!(DRINK_IDLE_EDID, "BeerDrinkingStanding" | "SodaDrinkingStanding"));
+        assert_ne!(DRINK_IDLE_EDID, "DrinkingStandingA");
+    }
+
+    #[test]
+    fn sip_idle_resolves_through_the_lookup() {
+        let seen = std::cell::RefCell::new(Vec::new());
+        let found = sip_idle(|e| {
+            seen.borrow_mut().push(e.to_string());
+            (e == "BeerDrinkingStanding").then_some(FormId(0x3bea))
+        });
+        assert_eq!(found, Some(FormId(0x3bea)));
+        assert_eq!(*seen.borrow(), vec![DRINK_IDLE_EDID.to_string()]);
+        assert_eq!(sip_idle(|_| None), None);
+    }
 
     /// The Prospector Saloon's bar end as `fnvtool phys cell` measured it, 2026-11-13
     /// [observed]: the side wall `NVGSWallONLY`, its face at x -19.8 from its
