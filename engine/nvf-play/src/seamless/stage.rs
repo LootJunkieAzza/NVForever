@@ -12,7 +12,8 @@
 //!   ray from the eye to its centre (`PhysState::ray`; the door itself, actors and dynamic
 //!   bodies left out);
 //! - the nearest candidate is staged; one that is [`NEARER`] of the staged door's distance or
-//!   less for [`DWELL`] seconds takes its place ([`choose`]);
+//!   less for [`DWELL`] seconds takes its place ([`choose`]), and one into the place staged
+//!   already (a building's second door) at once: nothing new loads;
 //! - the staged place is released when the eye has been past [`STAGE_FAR`] of its door for
 //!   [`RELEASE_AFTER`] seconds ([`away`]).
 //!
@@ -21,18 +22,21 @@
 //! door's XTEL. A door with no upright frame (a hatch, no bounds) is weighed by an opening at
 //! its position facing its arrival marker ([`marker_frame`]); it goes through behind the fade.
 //! The pair's class is provisional at staging (the DOOR records alone, no sequences known)
-//! and final once the staged place is ready: the far door by its model as nvforever read it
-//! ([`far_kind`]), this side's by its model's sequences as its collision read them
-//! (`PhysState::door_sequences`) ([`near_kind`]); a door drawn without a rig (no clock in
-//! `crate::doors::Doors`: a load door drawn while the row was off) counts as Instant. A Walk
-//! pair's single leaves get their swings then (`super::pair::choose_swing`).
+//! and final once the staged place is ready: each door by its model as nvforever drew it
+//! ([`drawn_kind`], `StagedRender::near_model`/`far_model`: a load door its cell drew static
+//! before the row was on is drawn again with its rig first); a door drawn without a rig on
+//! the door clock (`crate::doors::Doors`) counts as Instant. Then both doors' collision is
+//! built to open (one whose cell loaded before the row was on is built again,
+//! `PhysState::rebuild_door_to_open`), and a Walk pair's leaves get their swings
+//! (`super::pair::choose_swing`).
 //!
 //! The staged place is ready ([`Phase::Ready`]) once nvforever reports it settled for this
-//! destination with the far door's model read ([`StagedRender`]) and its physics world has
+//! destination with both doors' models read ([`StagedRender`]) and its physics world has
 //! streamed around the arrival (`phys::staged_ready`).
 //!
-//! Released at once, but not while a crossing is under way (it finishes first): the row
-//! turned off, a co-op session, either door disabled or deleted (`RefChanged`). Released
+//! Released at once, but not while a crossing is under way (it finishes first: a fade, or the
+//! player standing in an open doorway's passage): the row turned off, a co-op session, either
+//! door disabled or deleted (`RefChanged`). Released
 //! whatever: any travel behind a loading screen ([`travel_releases`], before physics and the
 //! renderer take it). A released pair's doors shut (`super::release`).
 //!
@@ -43,11 +47,12 @@ use crate::activate::outcome::heading_deg;
 use crate::doors::Doors;
 use crate::loading::Loading;
 use crate::lobby::{Hosting, Joining, LobbyState};
-use crate::phys::{PhysState, StagedPhys};
+use crate::phys::{LoadCtx, PhysState, StagedPhys};
 use crate::player::Player;
 use crate::script::ScriptState;
 use crate::sim::SimState;
 use crate::{Location, PlayData, PlaySet, PlayState, PlayWorld, RefChanged, Travel};
+use nvf_assets::GameData;
 use bevy::prelude::*;
 use fnv_phys::{Filter, Key};
 use fnv_sim::refs::PlacedRef;
@@ -109,10 +114,11 @@ pub fn blocked(hit: Option<f32>, to_opening: f32) -> bool {
 }
 
 /// What a selection does: stage the best candidate (`best`: door, distance) when nothing is
-/// staged; replace the staged door (`staged`: door, distance) with it once it has been
-/// [`NEARER`] or less for [`DWELL`] seconds (`dwell`: such a door and since when). The door to
-/// stage, if any.
-fn choose(staged: Option<(u32, f32)>, best: Option<(u32, f32)>, dwell: &mut Option<(u32, f32)>, now: f32) -> Option<u32> {
+/// staged; replace the staged door (`staged`: door, distance) with it at once when it leads
+/// into the place staged (`same_place`: nothing new loads), else once it has been [`NEARER`]
+/// or less for [`DWELL`] seconds (`dwell`: such a door and since when). The door to stage,
+/// if any.
+fn choose(staged: Option<(u32, f32)>, best: Option<(u32, f32)>, same_place: bool, dwell: &mut Option<(u32, f32)>, now: f32) -> Option<u32> {
     let Some((door, d)) = best else {
         *dwell = None;
         return None;
@@ -121,9 +127,13 @@ fn choose(staged: Option<(u32, f32)>, best: Option<(u32, f32)>, dwell: &mut Opti
         *dwell = None;
         return Some(door);
     };
-    if door == have || !replaces(d_have, d) {
+    if door == have || !(same_place || replaces(d_have, d)) {
         *dwell = None;
         return None;
+    }
+    if same_place {
+        *dwell = None;
+        return Some(door);
     }
     match *dwell {
         Some((w, since)) if w == door => (now - since >= DWELL).then(|| {
@@ -147,27 +157,15 @@ fn away(distance: f32, away_since: &mut Option<f32>, now: f32) -> bool {
     now - *away_since.get_or_insert(now) >= RELEASE_AFTER
 }
 
-/// The far door's kind once its model is read: its sequences as the model has them (`far`
-/// held the DOOR record's part), and Instant without the rig that would play them or swing
-/// it (a load door drawn static).
-pub fn far_kind(far: DoorInputs, model: FarModel) -> DoorKind {
+/// A door's kind once the renderer has drawn it (`StagedRender`): by its DOOR record
+/// (`record`) and its model's sequences as nvforever read them (`model`); Instant without a
+/// rig on the door clock (a load door drawn static, its redraw taking none).
+pub fn drawn_kind(record: DoorInputs, model: FarModel) -> DoorKind {
     if model.rig {
-        classify(&DoorInputs { open_close: model.open_close, other_sequences: model.other_sequences, ..far }).0
+        classify(&DoorInputs { open_close: model.open_close, other_sequences: model.other_sequences, ..record }).0
     } else {
         DoorKind::Instant
     }
-}
-
-/// This side's door's kind as the current place drew and built it: Instant when it was not
-/// drawn with a rig (`drawn`: its clock is in `Doors`), else by its DOOR record (`near`) and
-/// its model's sequences (Open and Close, any other) as its collision read them
-/// (`sequences`; `None`, not built to open: the record alone).
-pub fn near_kind(near: DoorInputs, drawn: bool, sequences: Option<(bool, bool)>) -> DoorKind {
-    if !drawn {
-        return DoorKind::Instant;
-    }
-    let near = sequences.map_or(near, |(open_close, other_sequences)| DoorInputs { open_close, other_sequences, ..near });
-    classify(&near).0
 }
 
 /// A co-op session, which keeps classic doors [owner 2026-12-04]: a co-op game
@@ -207,7 +205,7 @@ fn door_inputs(d: &PlayData, r: &PlacedRef, marker: [f32; 3]) -> DoorInputs {
 struct Candidate {
     /// Its link, with the provisional class.
     link: DoorLink,
-    /// Both doors' classify inputs from their records, for [`near_kind`] and [`far_kind`].
+    /// Both doors' classify inputs from their records, for [`drawn_kind`].
     near: DoorInputs,
     far: DoorInputs,
 }
@@ -262,6 +260,11 @@ fn sees_opening(phys: &mut PhysState, eye: [f32; 3], f: &DoorFrame, door: u32) -
 /// Start staging `link`'s far side.
 fn begin(staged: &mut Staged, events: &mut MessageWriter<StageEvent>, link: DoorLink, now: f32) {
     info!("seamless: staging {:?} for door 0x{:08X} ({:?})", link.dest, link.door, link.class);
+    let frame = |f: &fnv_world::doorway::DoorFrame| {
+        let c = f.centre();
+        format!("centre ({:.0}, {:.0}, {:.0}) facing {:.1}, {:.0} wide, {:.0} high", c[0], c[1], c[2], f.n[0].atan2(f.n[1]).to_degrees().rem_euclid(360.0), 2.0 * f.half_width, f.height)
+    };
+    info!("seamless: door 0x{:08X} opening {}; partner 0x{:08X} opening {}", link.door, frame(&link.near), link.partner, frame(&link.far));
     staged.0 = Some(StagedPlace { link, phase: Phase::Loading, since: now, away_since: None, swing: PairSwing::default() });
     events.write(StageEvent::Stage(link));
 }
@@ -305,7 +308,7 @@ pub fn travel_releases(mut travels: MessageReader<Travel>, mut staged: ResMut<St
 pub fn stage(
     time: Res<Time>,
     (settings, state, loading, d): (Res<SeamlessSettings>, Res<State<PlayState>>, Option<Res<Loading>>, Res<PlayWorld>),
-    (player, location, sim, mut phys): (Option<Res<Player>>, Option<Res<Location>>, Res<SimState>, ResMut<PhysState>),
+    (player, location, sim, mut phys, data): (Option<Res<Player>>, Option<Res<Location>>, Res<SimState>, ResMut<PhysState>, Option<Res<GameData>>),
     (mut staged_phys, render, script, lobby, mut clock): (Option<ResMut<StagedPhys>>, Res<StagedRender>, Option<Res<ScriptState>>, Option<Res<LobbyState>>, Option<ResMut<Doors>>),
     mut changed: MessageReader<RefChanged>,
     (mut staged, mut events): (ResMut<Staged>, MessageWriter<StageEvent>),
@@ -320,7 +323,9 @@ pub fn stage(
             st.recheck = false;
         }
     }
-    let crossing = staged.crossing();
+    // A fade, or the player in an open doorway's passage (`super::doorway`): a crossing under
+    // way, which finishes first.
+    let crossing = staged.crossing() || phys.player.as_ref().is_some_and(|c| c.doorway.is_some());
     let coop = coop_session(script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.coop_game), lobby.as_deref());
     if let (Some((door, partner)), false) = (pair, crossing) {
         let why = if !settings.on {
@@ -337,25 +342,31 @@ pub fn stage(
             (st.pending, st.dwell, st.recheck) = (None, None, false);
         }
     }
-    // Ready: rendered and settled for this destination, the far door's model read, and the
-    // staged physics world streamed around the arrival. The class is final now, and a Walk
-    // pair's single leaves get their swings.
+    // Ready: rendered and settled for this destination, both doors' models read, and the
+    // staged physics world streamed around the arrival. Both doors' collision is built to
+    // open first; the class is final now, and a Walk pair's leaves get their swings.
     if let Some(s) = staged.0.as_ref().filter(|s| s.phase == Phase::Loading) {
         let link = s.link;
         let streamed = staged_phys.as_deref().is_some_and(|p| crate::phys::staged_ready(p, link.arrival.0));
-        if let (true, Some(model)) = (render.settled && render.dest == Some(link.dest) && streamed, render.far_model) {
+        if let (true, Some(near_model), Some(far_model)) = (render.settled && render.dest == Some(link.dest) && streamed, render.near_model, render.far_model) {
+            let ctx = LoadCtx { d: &d, sim: &sim, data: data.as_deref() };
+            phys.rebuild_door_to_open(&ctx, link.door);
+            if let Some(p) = staged_phys.as_deref_mut().and_then(|p| p.0.as_deref_mut()) {
+                p.rebuild_door_to_open(&ctx, link.partner);
+            }
             let (class, swing) = match st.pending.filter(|c| c.link.door == link.door) {
                 Some(c) => {
-                    let near = near_kind(c.near, clock.as_deref().is_some_and(|d| d.get(link.door).is_some()), phys.door_sequences(link.door));
-                    let far = far_kind(c.far, model);
-                    let class = pair_class(near, far);
-                    let swing = if class == PairClass::Walk {
-                        let there = staged_phys.as_deref_mut().and_then(|p| p.0.as_deref_mut()).map(|p| &mut p.world);
-                        super::pair::choose_swing(&link, (near, c.near.thickness), (far, c.far.thickness), &mut phys.world, there)
-                    } else {
-                        PairSwing::default()
-                    };
-                    (class, swing)
+                    let (near, far) = (drawn_kind(c.near, near_model), drawn_kind(c.far, far_model));
+                    match pair_class(near, far) {
+                        // A Walk pair whose leaves swing free on neither side goes through
+                        // behind the fade (`super::pair::choose_swing`).
+                        PairClass::Walk => {
+                            let there = staged_phys.as_deref_mut().and_then(|p| p.0.as_deref_mut()).map(|p| &mut p.world);
+                            super::pair::choose_swing(&link, (near, c.near.thickness, near_model.parts), (far, c.far.thickness, far_model.parts), &mut phys.world, there)
+                                .map_or((PairClass::Instant, PairSwing::default()), |swing| (PairClass::Walk, swing))
+                        }
+                        class => (class, PairSwing::default()),
+                    }
                 }
                 None => (link.class, PairSwing::default()),
             };
@@ -365,7 +376,12 @@ pub fn stage(
             info!("seamless: staged {:?} ready in {ms} ms ({class:?})", link.dest);
             for (door, leaf) in [(link.door, swing.near), (link.partner, swing.far)] {
                 if let Some(l) = leaf {
-                    info!("seamless: door 0x{door:08X} swings to its {} on its {} end", if l.opens > 0.0 { "front" } else { "back" }, if l.hinge > 0.0 { "+u" } else { "-u" });
+                    let what = match l.parts {
+                        None => "its leaf",
+                        Some(super::PartsSwing::Turned(_)) => "what its Open sequence moves",
+                        Some(super::PartsSwing::Played(_)) => "its Open sequence played to a quarter turn",
+                    };
+                    info!("seamless: door 0x{door:08X} swings to its {} on its {} end: {what}", if l.opens > 0.0 { "front" } else { "back" }, if l.hinge > 0.0 { "+u" } else { "-u" });
                 }
             }
         }
@@ -419,9 +435,13 @@ pub fn stage(
     }
     scored.sort_by(|a, b| a.0.total_cmp(&b.0));
     let best = scored.iter().copied().find(|&(_, door)| built[&door].as_ref().is_some_and(|c| sees_opening(&mut phys, eye, &c.link.near, door)));
-    let Some(door) = choose(have, best.map(|(dist, door)| (door, dist)), dwell, now) else { return };
+    let same_place = best.and_then(|(_, door)| built[&door].as_ref()).is_some_and(|c| staged.0.as_ref().is_some_and(|s| s.link.dest == c.link.dest));
+    let Some(door) = choose(have, best.map(|(dist, door)| (door, dist)), same_place, dwell, now) else { return };
     let Some(c) = built.get(&door).copied().flatten() else { return };
-    if staged.0.is_some() {
+    if same_place {
+        // What is drawn and built of the place stays (`StageEvent::Stage` of the place staged).
+        info!("seamless: door 0x{door:08X} leads into the place staged: it takes the staging over");
+    } else if staged.0.is_some() {
         release(&mut staged, &mut events, clock.as_deref_mut(), "a nearer door");
     }
     begin(&mut staged, &mut events, c.link, now);
@@ -464,16 +484,19 @@ mod tests {
     #[test]
     fn a_nearer_door_replaces_the_staged_one_after_the_dwell() {
         let mut dwell = None;
-        assert_eq!(choose(None, Some((7, 500.0)), &mut dwell, 0.0), Some(7), "nothing staged");
-        assert_eq!(choose(Some((7, 400.0)), None, &mut dwell, 0.0), None);
-        assert_eq!(choose(Some((7, 400.0)), Some((7, 100.0)), &mut dwell, 0.0), None, "the staged door itself");
-        assert_eq!(choose(Some((7, 400.0)), Some((8, 301.0)), &mut dwell, 0.0), None, "not a quarter nearer");
+        assert_eq!(choose(None, Some((7, 500.0)), false, &mut dwell, 0.0), Some(7), "nothing staged");
+        assert_eq!(choose(Some((7, 400.0)), None, false, &mut dwell, 0.0), None);
+        assert_eq!(choose(Some((7, 400.0)), Some((7, 100.0)), false, &mut dwell, 0.0), None, "the staged door itself");
+        assert_eq!(choose(Some((7, 400.0)), Some((8, 301.0)), false, &mut dwell, 0.0), None, "not a quarter nearer");
         assert_eq!(dwell, None);
-        assert_eq!(choose(Some((7, 400.0)), Some((8, 300.0)), &mut dwell, 1.0), None, "the dwell starts");
-        assert_eq!(choose(Some((7, 400.0)), Some((8, 280.0)), &mut dwell, 1.25), None);
-        assert_eq!(choose(Some((7, 400.0)), Some((9, 200.0)), &mut dwell, 1.5), None, "another door starts it again");
-        assert_eq!(choose(Some((7, 400.0)), Some((9, 200.0)), &mut dwell, 1.75), None);
-        assert_eq!(choose(Some((7, 400.0)), Some((9, 200.0)), &mut dwell, 1.5 + DWELL), Some(9));
+        assert_eq!(choose(Some((7, 400.0)), Some((8, 300.0)), false, &mut dwell, 1.0), None, "the dwell starts");
+        assert_eq!(choose(Some((7, 400.0)), Some((8, 280.0)), false, &mut dwell, 1.25), None);
+        assert_eq!(choose(Some((7, 400.0)), Some((9, 200.0)), false, &mut dwell, 1.5), None, "another door starts it again");
+        assert_eq!(choose(Some((7, 400.0)), Some((9, 200.0)), false, &mut dwell, 1.75), None);
+        assert_eq!(choose(Some((7, 400.0)), Some((9, 200.0)), false, &mut dwell, 1.5 + DWELL), Some(9));
+        assert_eq!(dwell, None);
+        // A second door into the place staged takes over at once, nearer or not.
+        assert_eq!(choose(Some((7, 400.0)), Some((8, 390.0)), true, &mut dwell, 2.0), Some(8), "the place staged already");
         assert_eq!(dwell, None);
         let mut away_since = None;
         assert!(!away(STAGE_FAR + 1.0, &mut away_since, 10.0));
@@ -484,29 +507,24 @@ mod tests {
         assert!(away(STAGE_FAR + 1.0, &mut away_since, 12.0 + RELEASE_AFTER));
     }
 
-    /// #5771: the doors as drawn and built settle the class: a far door with Open and Close
-    /// sequences, or none on a single leaf, walks; other sequences, or a far door drawn
-    /// without a rig, go through behind the fade, as does a pair with an Instant door on this
-    /// side. This side's door is Instant when drawn without a rig, and the sequences its
-    /// collision read make a door too thick for a leaf a sequenced one.
+    /// #5771: the doors as drawn settle the class: a door with Open and Close sequences, or
+    /// none on a single leaf, walks; other sequences, a door drawn without a rig on the clock,
+    /// or a leaf too thick, go through behind the fade; Open and Close make a door too thick
+    /// for a leaf a sequenced one.
     #[test]
     fn the_doors_as_drawn_settle_the_class() {
         let f = frame([0.0; 3], 0.0);
-        let far = DoorInputs { frame: Some(f), flags: 0, open_close: false, other_sequences: false, thickness: 10.0, marker: Some(f.world([0.0, 80.0, 0.0])) };
-        let model = |open_close, other_sequences, rig| FarModel { open_close, other_sequences, rig };
-        let class = |near: DoorKind, m: FarModel| pair_class(near, far_kind(far, m));
-        assert_eq!(class(DoorKind::Leaf, model(true, false, true)), PairClass::Walk);
-        assert_eq!(class(DoorKind::Sequenced, model(false, false, true)), PairClass::Walk, "a leaf swings");
-        assert_eq!(class(DoorKind::Leaf, model(true, true, true)), PairClass::Instant, "other sequences");
-        assert_eq!(class(DoorKind::Leaf, model(true, false, false)), PairClass::Instant, "drawn without a rig");
-        assert_eq!(class(DoorKind::Instant, model(true, false, true)), PairClass::Instant);
-        let thick = DoorInputs { thickness: 30.0, ..far };
-        assert_eq!(near_kind(far, true, None), DoorKind::Leaf, "the record alone: a thin leaf");
-        assert_eq!(near_kind(far, false, Some((true, false))), DoorKind::Instant, "drawn static");
-        assert_eq!(near_kind(far, true, Some((true, false))), DoorKind::Sequenced);
-        assert_eq!(near_kind(far, true, Some((true, true))), DoorKind::Instant, "other sequences");
-        assert_eq!(near_kind(thick, true, None), DoorKind::Instant, "too thick for a leaf, its sequences unknown");
-        assert_eq!(near_kind(thick, true, Some((true, false))), DoorKind::Sequenced, "its Open and Close");
+        let thin = DoorInputs { frame: Some(f), flags: 0, open_close: false, other_sequences: false, thickness: 10.0, marker: Some(f.world([0.0, 80.0, 0.0])) };
+        let thick = DoorInputs { thickness: 30.0, ..thin };
+        let model = |open_close, other_sequences, rig| FarModel { open_close, other_sequences, rig, parts: None };
+        assert_eq!(drawn_kind(thin, model(false, false, true)), DoorKind::Leaf, "a single leaf swings");
+        assert_eq!(drawn_kind(thin, model(true, false, true)), DoorKind::Sequenced);
+        assert_eq!(drawn_kind(thick, model(true, false, true)), DoorKind::Sequenced, "its Open and Close");
+        assert_eq!(drawn_kind(thick, model(false, false, true)), DoorKind::Instant, "too thick for a leaf");
+        assert_eq!(drawn_kind(thin, model(true, true, true)), DoorKind::Instant, "other sequences");
+        assert_eq!(drawn_kind(thin, model(true, false, false)), DoorKind::Instant, "drawn without a rig");
+        assert_eq!(pair_class(drawn_kind(thin, model(true, false, true)), drawn_kind(thin, model(false, false, true))), PairClass::Walk);
+        assert_eq!(pair_class(drawn_kind(thin, model(false, false, false)), DoorKind::Leaf), PairClass::Instant);
     }
 
     /// #5771: co-op keeps classic doors: a co-op game, a lobby hosted, joined or being

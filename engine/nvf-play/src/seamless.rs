@@ -10,39 +10,56 @@
 //!   by [`stage`] (selection, readiness), activation (`activate.rs`), [`pair`] and [`swap`].
 //! - [`StagedRender`]: what nvforever's render staging reports back (settled, the far
 //!   door's model). Written by nvforever only.
+//! - [`PlaceFrames`]: how nvforever draws each place (the staged one placed behind its
+//!   door), for readers of a drawn entity's own game position. Written by nvforever only.
 //! - [`StageEvent`]: staging began or the staged place was released; nvforever and
 //!   physics follow it.
 //! - [`PlaceSwap`]: a crossing; [`swap::apply_swap`] applies the play side, nvforever's
 //!   readers the render side, the same frame.
 //! - [`SwapCount`]: crossings so far, for temporal history cuts (upscalers, TAA).
+//! - [`WalkedIn`]: the door the player last walked in through, while they are near it in
+//!   front (the third-person camera keeps in front of it: `control::place_camera`).
 //!
 //! The row `seamless-doors` gates every system here: off (the default), nothing is staged,
 //! nothing opens, fades or swaps, and every load door shows its loading screen as on main.
-//! Turned off, it releases the staged place (a crossing under way finishes first).
+//! Turned off, it releases the staged place (a crossing under way, or the player standing in
+//! an open doorway, finishes first).
 //!
-//! A ready Walk pair (phase 3) opens both its doors on their clock when activated
-//! ([`Staged::begin_opening`], `crate::doors`), and once the activated door stands open the
-//! crossing goes through behind the fade, as an Instant pair's does at once; the pair closes
-//! behind the player ([`pair`]).
+//! A ready Walk pair opens both its doors on their clock when activated
+//! ([`Staged::begin_opening`], `crate::doors`) and stands open: the player stays where they
+//! are, sees the place beyond through the doorway (nvforever's portal), and crosses only by
+//! walking through the opening ([`crossing`]; the doorway's passage lets them walk into the
+//! wall behind the door up to its plane: [`doorway`]); the pair closes behind the player
+//! ([`pair`]). An Instant pair goes through behind the fade at once ([`fade`]).
+//!
+//! While the staged pair stands open, the staged place is heard through it ([`hearing`]): its
+//! sounds carried into the current place by the pair's map, as loud as the doorway lets them.
 //!
 //! Order within `PlaySet::Physics`: [`stage::travel_releases`] before the physics streaming
-//! (`phys::PhysSystems`); after the camera is placed (`control::place_camera`),
-//! [`stage::stage`] (release rules, readiness and swings, selection), [`pair::run`] (the
-//! pair's doors opening and closing), [`fade::run`] (the black, the [`PlaceSwap`]) and
-//! [`swap::apply_swap`].
+//! (`phys::PhysSystems`), [`doorway::update`] within it (before the player's steps);
+//! [`crossing::crossing`] after the player's body is posed (`player::BodySet`) and before the
+//! camera is placed (`control::place_camera`); after it, [`stage::stage`] (release rules,
+//! readiness and swings, selection), [`pair::run`] (the pair's doors opening and closing),
+//! [`fade::run`] (the black, the faded [`PlaceSwap`]) and [`swap::apply_swap`].
 //!
 //! Log: `seamless: staging <dest> for door 0x… (<class>)`, `seamless: staged <dest> ready in
 //! <ms> ms (<class>)`, `seamless: door 0x… swings to its <side> on its <end> end`,
-//! `seamless: door 0x… opens with 0x…`, `seamless: door 0x… stands open`, `seamless: doors
-//! 0x… and 0x… close …`, `seamless: released <dest>: <why>`, `seamless: crossed 0x… into
-//! <dest> (<mode>)`.
+//! `seamless: the doorway of 0x… passes <n> references, …`, `seamless: door 0x… opens with
+//! 0x…`, `seamless: door 0x… stands open`, `seamless: doors 0x… and 0x… close …`,
+//! `seamless: released <dest>: <why>`, `seamless: crossed 0x… into <dest> (<mode>)`,
+//! `seamless: crossing refused: <why>` ([`crossing`]), `seamless: heard 0x… through door 0x…
+//! at gain … (<what>)` ([`hearing`]).
 
+pub mod crossing;
+pub mod doorway;
 pub mod fade;
+pub mod hearing;
 pub mod pair;
 pub mod stage;
 pub mod swap;
 
 use crate::doors::Doors;
+use bevy::math::Affine3A;
 use bevy::prelude::*;
 use fnv_sim::refs::{LinkKind, RefTable};
 use fnv_sim::FormId;
@@ -105,9 +122,10 @@ pub enum Phase {
     Loading,
     /// Everything is in: the door can be crossed without a loading screen.
     Ready,
-    /// A Walk pair is opening (phase 3).
+    /// A Walk pair is opening (activated).
     Opening,
-    /// A Walk pair is open (phase 3).
+    /// A Walk pair stands open: the player may walk through ([`crossing`]). A walked
+    /// crossing leaves the pair turned round in this phase, open behind the player.
     Open,
     /// Fading out to swap, then in. `swapped` once the [`PlaceSwap`] went out.
     Fading { since: f32, swapped: bool },
@@ -126,17 +144,38 @@ pub struct StagedPlace {
     pub swing: PairSwing,
 }
 
-/// The generated swing of one Leaf door (no sequences) [design, #5771].
+/// The generated swing of one leaf of a Walk pair, a door with Open and Close sequences
+/// included: each turns exactly a quarter turn on [`crate::doors::LEAF_SWING_SECS`], the
+/// pair's leaves on mirrored ends so that each lies where the other would through the pair's
+/// map (`pair::choose_swing`) [design, #5771].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct LeafSwing {
     /// Which end of the frame's width axis is the hinge: +1 the `+u` end, -1 the `-u` end.
     pub hinge: f32,
     /// Towards which side it opens: +1 its front (`+n`), -1 its back (`-n`).
     pub opens: f32,
+    /// Its leaf's thickness as placed (game units): how far the leaf stands out of its
+    /// opening's plane (nvforever's portal clips that far beyond the far door's).
+    pub thickness: f32,
+    /// What turns of a door with Open and Close sequences; `None`: a single leaf with none,
+    /// turned whole about the ends of its DOOR record's bounds.
+    pub parts: Option<PartsSwing>,
 }
 
-/// The swings of a staged pair: `None` for a door that plays its own sequences (or is not
-/// a Leaf).
+/// How a door with Open and Close sequences swings ([`LeafSwing::parts`]), as nvforever
+/// read its model (nvf-assets `DoorLeaf`) [design, #5771].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PartsSwing {
+    /// The nodes its Open sequence moves turn as one leaf about the hinge end of their
+    /// shapes' bounds (model space at rest, min and max), the frame standing.
+    Turned(([f32; 3], [f32; 3])),
+    /// What moves could not be told from the rest: its Open sequence plays only up to the
+    /// time (seconds after its start) its moving node has turned a quarter turn, there and
+    /// back on the swing's clock.
+    Played(f32),
+}
+
+/// The swings of a staged pair: `None` for a door that does not swing (not of a Walk pair).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct PairSwing {
     /// The door in the current place (it opens to its back, hidden behind the portal).
@@ -156,8 +195,8 @@ impl Staged {
         self.0.as_ref().filter(|s| s.link.door == door && s.phase == Phase::Ready)
     }
 
-    /// A crossing of the staged door begins behind the fade (an Instant pair activated, or
-    /// a Walk pair standing open until the player walks through, phase 5): fade, then swap.
+    /// A crossing of the staged door begins behind the fade (an Instant pair activated, or a
+    /// Walk pair whose door has no clock): fade, then swap.
     pub fn begin_crossing(&mut self, now: f32) {
         if let Some(s) = self.0.as_mut() {
             s.phase = Phase::Fading { since: now, swapped: false };
@@ -165,11 +204,11 @@ impl Staged {
         }
     }
 
-    /// A ready Walk pair was activated (phase 3): both doors open on their clock
-    /// (`doors`), and the crossing waits for the activated one to stand open
-    /// ([`Phase::Opening`], [`pair::run`]). False, with nothing changed, for an Instant pair
-    /// or a door with no clock (not drawn with a rig): such a pair crosses behind the fade
-    /// at once ([`Staged::begin_crossing`]) [design, #5771].
+    /// A ready Walk pair was activated: both doors open on their clock (`doors`), and the
+    /// player crosses by walking through once they stand open enough ([`Phase::Opening`],
+    /// [`Phase::Open`], [`pair::run`], [`crossing`]). False, with nothing changed, for an
+    /// Instant pair or a door with no clock (not drawn with a rig): such a pair crosses behind
+    /// the fade at once ([`Staged::begin_crossing`]) [design, #5771].
     pub fn begin_opening(&mut self, doors: Option<&mut Doors>, now: f32) -> bool {
         let (Some(s), Some(doors)) = (self.0.as_mut(), doors) else { return false };
         let link = s.link;
@@ -184,7 +223,7 @@ impl Staged {
 
     /// Whether `door`'s pair is opening or open (phase 3): it is the staged door and the
     /// pair is opening or open, or its clock heads open (left open by a crossing).
-    /// Activating it again does nothing [design, #5771].
+    /// Activating it again closes the pair (`pair::close_by_hand`) [design, #5771].
     pub fn pair_open(&self, door: u32, doors: Option<&Doors>) -> bool {
         self.0.as_ref().is_some_and(|s| s.link.door == door && (matches!(s.phase, Phase::Opening | Phase::Open) || doors.and_then(|d| d.get(door)).is_some_and(|d| d.motion.opens())))
     }
@@ -202,15 +241,18 @@ pub fn seamless_link(refs: &RefTable, door: u32) -> bool {
     refs.door_link(FormId(door)).is_some_and(|l| l.kind.seamless())
 }
 
-/// The far door's model as the renderer read it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// A door of the staged pair as the renderer drew it ([`StagedRender`]).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct FarModel {
     /// It has Open and Close sequences.
     pub open_close: bool,
     /// It has other sequences.
     pub other_sequences: bool,
-    /// It was drawn with an animation rig (phase 3; static doors count as Instant).
+    /// It is drawn with a rig on the door clock (`crate::doors::Doors`); a load door drawn
+    /// static counts as Instant.
     pub rig: bool,
+    /// How it swings when it has Open and Close sequences ([`LeafSwing::parts`]).
+    pub parts: Option<PartsSwing>,
 }
 
 /// What nvforever's render staging reports for the staged place. Written by nvforever
@@ -221,7 +263,11 @@ pub struct StagedRender {
     pub dest: Option<Location>,
     /// The staged streamer is settled around the arrival.
     pub settled: bool,
-    /// The far door's model, once loaded.
+    /// The near door's model (the current place's), once loaded and the door drawn as the
+    /// row draws it (a load door its cell drew static before the row was on drawn again
+    /// with its rig); reported with `far_model`.
+    pub near_model: Option<FarModel>,
+    /// The far door's model, likewise.
     pub far_model: Option<FarModel>,
 }
 
@@ -230,6 +276,39 @@ pub struct StagedRender {
 /// otherwise go into the current physics world (`crate::hitvol`'s volumes and blocks).
 #[derive(Resource, Default, Debug)]
 pub struct StagedActors(pub std::collections::HashSet<u32>);
+
+/// How each place is drawn: draw space (Bevy) → the current place's (0) and the staged
+/// place's (1) own game space, the inverse of the world root its entities hang under.
+/// nvforever draws the staged place at its real place behind its door (its root placed by the
+/// pair's map turned round), so a drawn point of it taken as the current place's
+/// ([`crate::space::to_game`]) is the point carried through the doorway: a reader of a drawn
+/// entity's own game position (a body's or a bone's `GlobalTransform`) takes it through the
+/// frame of the place the entity is in ([`StagedActors`] for actors). Written by nvforever
+/// only, after each frame's transform propagation, so it matches the `GlobalTransform`s read
+/// until the next one; the default draws both places as the current one (nothing staged)
+/// [design, #5771].
+#[derive(Resource, Debug, Clone, Copy, PartialEq)]
+pub struct PlaceFrames(pub [Affine3A; 2]);
+
+impl Default for PlaceFrames {
+    fn default() -> Self {
+        // `space::to_game`: (x, y, z) → (x, -z, y).
+        PlaceFrames([Affine3A::from_mat3(Mat3::from_cols(Vec3::X, Vec3::Z, Vec3::NEG_Y)); 2])
+    }
+}
+
+impl PlaceFrames {
+    /// A drawn point of place `place` (0 the current place, else the staged one) in that
+    /// place's own game space.
+    pub fn to_game(&self, place: u8, p: Vec3) -> [f32; 3] {
+        self.0[usize::from(place != 0)].transform_point3(p).to_array()
+    }
+
+    /// A drawn direction of place `place`, in that place's own game axes.
+    pub fn dir_to_game(&self, place: u8, v: Vec3) -> [f32; 3] {
+        self.0[usize::from(place != 0)].transform_vector3(v).to_array()
+    }
+}
 
 /// Staging began or the staged place was released. Sent by [`stage`] (and by
 /// [`swap::apply_swap`] when the place left becomes the staged one, as `Restaged`).
@@ -278,6 +357,25 @@ pub struct PlaceSwap {
 #[derive(Resource, Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SwapCount(pub u32);
 
+/// The opening the player last walked in through (a walked crossing's door arrived at, in
+/// the current place), while the player's feet are no more than [`WALKED_CAMERA_REACH`] in
+/// front of its plane and its pair is the staged one; `control::place_camera` keeps the
+/// third-person camera in front of that plane, so it never stands behind the wall the player
+/// came through. Set by [`swap::apply_swap`], let go by [`doorway::update`] [design, #5771].
+#[derive(Resource, Default, Debug, Clone, Copy, PartialEq)]
+pub struct WalkedIn(pub Option<WalkedDoor>);
+
+/// The door of [`WalkedIn`] and its opening.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WalkedDoor {
+    pub door: u32,
+    pub frame: DoorFrame,
+}
+
+/// [`WalkedIn`] holds while the player's feet are within this in front of the door walked in
+/// through (game units) [design, #5771].
+pub const WALKED_CAMERA_REACH: f32 = 200.0;
+
 pub struct SeamlessPlugin;
 
 impl Plugin for SeamlessPlugin {
@@ -287,9 +385,12 @@ impl Plugin for SeamlessPlugin {
             .init_resource::<StagedRender>()
             .init_resource::<SwapCount>()
             .init_resource::<StagedActors>()
+            .init_resource::<WalkedIn>()
             .add_message::<StageEvent>()
             .add_message::<PlaceSwap>();
         stage::build(app);
+        doorway::build(app);
+        crossing::build(app);
         pair::build(app);
         fade::build(app);
         swap::build(app);
@@ -353,11 +454,12 @@ mod tests {
         assert_eq!(rooms.reversed(outside, 0xE1, link.arrival).kind, LinkKind::InteriorInterior);
     }
 
-    /// #5771: activating a ready Walk pair opens both its doors and waits for them, and E on
-    /// the pair again does nothing while it opens or stands open; an Instant pair, or one
-    /// whose door was drawn without a rig (no clock), goes through behind the fade at once.
+    /// #5771: activating a ready Walk pair opens both its doors and waits for them; E on the
+    /// pair again while it opens or stands open (left open by a crossing too) finds it open
+    /// and shuts both doors (`pair::close_by_hand`); an Instant pair, or one whose door was
+    /// drawn without a rig (no clock), goes through behind the fade at once.
     #[test]
-    fn a_ready_walk_pair_opens_both_doors_and_an_open_one_is_left_alone() {
+    fn a_ready_walk_pair_opens_both_doors_and_e_on_an_open_one_shuts_it() {
         use crate::doors::DoorTiming;
         let (near, far) = (frame([0.0; 3], 0.0), frame([5000.0, 0.0, 0.0], 1.0));
         let inside = Location { world: 0xA, interior: Some(0x11) };
@@ -384,7 +486,9 @@ mod tests {
         // Left open by a crossing, the place ready again: still open.
         walk.0.as_mut().expect("staged").phase = Phase::Ready;
         assert!(walk.pair_open(0x10, Some(&doors)));
-        crate::doors::set_pair(&mut doors, 0x10, 0x20, false);
+        // E on it again, no one in either doorway (no physics here): both doors close.
+        pair::close_by_hand(walk.0.as_mut().expect("staged"), &mut doors, None, None, 2.0);
+        assert!(!heads_open(&doors, 0x10) && !heads_open(&doors, 0x20), "both doors close");
         assert!(!walk.pair_open(0x10, Some(&doors)), "closing: it opens again");
     }
 }

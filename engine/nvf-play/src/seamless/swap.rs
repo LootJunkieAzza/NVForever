@@ -3,11 +3,17 @@
 //! [`apply_swap`] applies a [`PlaceSwap`] on the play side, an exclusive system at the end of
 //! `PlaySet::Physics`, in this order:
 //! 1. physics: the current and staged worlds trade places and the player's character goes
-//!    with the player (`PhysState::swap_place`); furniture holding the player lets go, as on
+//!    with the player (`PhysState::swap_place`): behind a fade put down on the door's XTEL,
+//!    walked through kept where the doorway's map takes it, moving on at its speed (out of
+//!    the doorway's passage of the world left: `seamless::doorway` gives it the one of the
+//!    door arrived at before its next step); furniture holding the player lets go, as on
 //!    travel;
-//! 2. the player: feet, `placed` and heading (the pitch kept unless the swap gives one); the
-//!    camera, the body's eye and view and the crosshair's line move with the player, so this
-//!    frame is drawn from the place entered;
+//! 2. the player: feet, heading (the pitch kept unless the swap gives one), and `placed`
+//!    behind a fade (walked through, nothing put the player there: the movement's springs
+//!    go on, turned with the player, `MovementInertia::walked_through`); the camera, the
+//!    body's eye and view and the crosshair's line move with the player, so this frame is
+//!    drawn from the place entered; walked through, the third-person camera keeps in front of
+//!    the door arrived at for a while ([`WalkedIn`]);
 //! 3. `Location` is the place entered;
 //! 4. the simulation's player stands there, in the cell entered; the game completes the
 //!    door's deferred activation (`Game::complete_door_crossing`: the door's arrival, the cell
@@ -18,7 +24,8 @@
 //!    used ([`DoorLink::reversed`](super::DoorLink::reversed)), loaded already
 //!    ([`StageEvent::Restaged`]), each leaf keeping its swing (the pair's sides trade
 //!    places); a crossing behind the fade stays [`Phase::Fading`] until the black has
-//!    cleared (`fade::run`).
+//!    cleared (`fade::run`), a walked one keeps the pair's phase (open behind the player,
+//!    `pair::run` closes it).
 //!
 //! nvforever's readers of the same `PlaceSwap` swap the render side that frame. No `Travel`
 //! is sent, no loading screen shows, nothing is reset or despawned. The autosave after it is
@@ -26,7 +33,7 @@
 //!
 //! Every rule here is NVForever's own [design, #5771].
 
-use super::{release, PairSwing, Phase, PlaceSwap, StageEvent, Staged, StagedPlace, SwapCount, SwapMode};
+use super::{release, PairSwing, Phase, PlaceSwap, StageEvent, Staged, StagedPlace, SwapCount, SwapMode, WalkedDoor, WalkedIn};
 use crate::activate::outcome::heading_deg;
 use crate::control::{Crosshair, PlayerControl};
 use crate::furniture::PlayerSeat;
@@ -56,13 +63,14 @@ type Swapping = (
     Option<ResMut<'static, StagedPhys>>,
     (ResMut<'static, Player>, ResMut<'static, PlayerControl>, ResMut<'static, PlayerSeat>, ResMut<'static, Location>),
     (ResMut<'static, SimState>, Option<ResMut<'static, ScriptState>>, Option<ResMut<'static, crate::doors::Doors>>),
+    (ResMut<'static, WalkedIn>, Option<ResMut<'static, crate::inertia::MovementInertia>>),
     Query<'static, 'static, &'static mut Transform, With<PlayerCamera>>,
 );
 
 /// The play side of a crossing (module notes).
 pub fn apply_swap(world: &mut World, mut seen: Local<MessageCursor<PlaceSwap>>, state: &mut SystemState<Swapping>) {
     let Some(swap) = world.get_resource::<Messages<PlaceSwap>>().and_then(|m| seen.read(m).last().copied()) else { return };
-    let Ok((mut events, time, mut staged, mut count, mut phys, mut staged_phys, (mut player, mut control, mut seat, mut location), (mut sim, mut script, mut clock), mut cams)) = state.get_mut(world) else {
+    let Ok((mut events, time, mut staged, mut count, mut phys, mut staged_phys, (mut player, mut control, mut seat, mut location), (mut sim, mut script, mut clock), (mut walked, mut inertia), mut cams)) = state.get_mut(world) else {
         warn!("seamless: the crossing of door 0x{:08X} was not applied: the play resources are missing", swap.door);
         return;
     };
@@ -89,7 +97,13 @@ pub fn apply_swap(world: &mut World, mut seen: Local<MessageCursor<PlaceSwap>>, 
         player.pitch = p.to_radians().clamp(-MAX_PITCH, MAX_PITCH);
     }
     let pitch = player.pitch;
-    (player.feet, player.placed, player.heading) = (feet, Some(feet), heading);
+    (player.feet, player.placed, player.heading) = (feet, faded.then_some(feet), heading);
+    if !faded {
+        if let Some(i) = inertia.as_deref_mut() {
+            i.walked_through(cut.yaw, feet);
+        }
+    }
+    walked.0 = (!faded).then_some(WalkedDoor { door: link.partner, frame: link.far });
     player.body_eye = player.body_eye.map(|e| cut.point(e));
     player.body_view = player.body_view.map(|q| Quat::from_rotation_z(cut.yaw) * q);
     control.crosshair = control.crosshair.map(|c| carried(&cut, c));
@@ -126,6 +140,7 @@ pub fn apply_swap(world: &mut World, mut seen: Local<MessageCursor<PlaceSwap>>, 
     let now = time.elapsed_secs();
     let (phase, since, swing) = match staged.0.as_ref() {
         Some(StagedPlace { phase: Phase::Fading { since, .. }, since: began, swing, .. }) if faded => (Phase::Fading { since: *since, swapped: true }, *began, *swing),
+        Some(s) if !faded => (s.phase, s.since, s.swing),
         Some(s) => (Phase::Ready, now, s.swing),
         None => (Phase::Ready, now, PairSwing::default()),
     };
