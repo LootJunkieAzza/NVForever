@@ -1401,13 +1401,16 @@ impl PhysWorld {
         Queries { world: self, skip_hit_volumes: true }
     }
 
+    /// Scene queries that skip hit-volume-only refreshes when the caller's filter
+    /// excludes every actor hit volume [design]. Use the same filter on the query.
+    pub fn queries_for_filter(&mut self, filter: &Filter) -> Queries<'_> {
+        if filter.ignores_actor_hit_volumes() { self.queries_no_hitvol() } else { self.queries() }
+    }
+
     /// Scene queries for a ray that needs actor capsules only when they could be hit [design].
     /// Ragdolls and character controllers remain visible in either case.
     pub fn queries_for_ray(&mut self, origin: [f32; 3], direction: [f32; 3], reach: f32, filter: &Filter) -> Queries<'_> {
-        if filter.no_actors
-            || (filter.exclude_layers.contains(crate::layers::BIPED)
-                && filter.exclude_layers.contains(crate::layers::DEAD_BIP))
-        {
+        if filter.ignores_actor_hit_volumes() {
             return self.queries_no_hitvol();
         }
         if self.dirty_by & (1 << DirtyBy::HitVolume as u8) == 0 {
@@ -1692,6 +1695,12 @@ pub struct Filter {
 impl Filter {
     pub fn excluding(key: Key) -> Filter {
         Filter { exclude: vec![key], ..Default::default() }
+    }
+
+    fn ignores_actor_hit_volumes(&self) -> bool {
+        self.no_actors
+            || (self.exclude_layers.contains(crate::layers::BIPED)
+                && self.exclude_layers.contains(crate::layers::DEAD_BIP))
     }
 
     fn accepts(&self, c: &Collider, bodies: &RigidBodySet) -> bool {

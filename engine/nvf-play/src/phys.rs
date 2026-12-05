@@ -1044,8 +1044,7 @@ impl PhysState {
         if let Some(c) = &self.player {
             filter.exclude.push(c.key());
         }
-        self.world.update_queries();
-        self.world.queries().ray(origin, dir, max_distance, &filter)
+        self.world.queries_for_ray(origin, dir, max_distance, &filter).ray(origin, dir, max_distance, &filter)
     }
 
     /// Every hit of a ray (game space), nearest first, never the player's own capsule.
@@ -1053,8 +1052,7 @@ impl PhysState {
         if let Some(c) = &self.player {
             filter.exclude.push(c.key());
         }
-        self.world.update_queries();
-        self.world.queries().ray_all(origin, dir, max_distance, &filter)
+        self.world.queries_for_ray(origin, dir, max_distance, &filter).ray_all(origin, dir, max_distance, &filter)
     }
 
     /// What stands under `at`, from `up` above it to `down` below, ignoring the layers
@@ -2576,4 +2574,82 @@ pub fn one_dynamic_body(objects: &[fnv_collide::CollisionObject]) -> Option<fnv_
         shape: Arc::new(fnv_collide::Shape::Compound { children }),
         ..first.clone()
     })
+}
+
+#[cfg(test)]
+mod ray_query_tests {
+    use super::*;
+    use fnv_phys::{HitVolume, Key};
+
+    fn actor_volume(feet: [f32; 3]) -> HitVolume {
+        HitVolume { feet, radius: 20.0, height: 100.0, dead: false }
+    }
+
+    #[test]
+    fn rays_refresh_moved_actor_hitvol_only_on_possible_hit() {
+        let mut phys = PhysState::default();
+        phys.world.add_terrain((0, 0), &[0.0; 33 * 33]);
+        phys.world.set_actor_volume(1, actor_volume([240.0, 500.0, 0.0]));
+        phys.world.update_queries();
+        let before = phys.world.refresh_stats().refreshes;
+        phys.world.set_actor_volume(1, actor_volume([240.0, 100.0, 0.0]));
+
+        let origin = [100.0, 100.0, 50.0];
+        let dir = [1.0, 0.0, 0.0];
+        let reach = 320.0;
+        for filter in [
+            Filter { no_actors: true, ..Default::default() },
+            Filter { exclude_layers: fnv_phys::layers::actor_volumes(), ..Default::default() },
+        ] {
+            assert!(phys.ray(origin, dir, reach, filter.clone()).is_none());
+            assert!(phys.ray_all(origin, dir, reach, filter).is_empty());
+            assert_eq!(phys.world.refresh_stats().refreshes, before);
+        }
+        let ground = phys.ground_below([240.0, 100.0, 50.0], 100.0, 100.0).unwrap();
+        assert_eq!(ground.owner.key(), Key::Terrain(0, 0));
+        assert_eq!(phys.world.refresh_stats().refreshes, before);
+
+        // The old actor position intersects this ray, but the new one misses.
+        let miss = [100.0, 500.0, 50.0];
+        assert!(phys.ray(miss, dir, reach, Filter::default()).is_none());
+        assert!(phys.ray_all(miss, dir, reach, Filter::default()).is_empty());
+        assert_eq!(phys.world.refresh_stats().refreshes, before);
+
+        let hit = phys.ray(origin, dir, reach, Filter::default()).unwrap();
+        assert!(matches!(hit.owner, Owner::Actor { form_id: 1, .. }));
+        assert_eq!(phys.world.refresh_stats().refreshes, before + 1);
+    }
+
+    #[test]
+    fn ray_all_sees_pending_body_controller_and_moved_actor_hitvol() {
+        let mut phys = PhysState::default();
+        phys.world.set_actor_volume(3, actor_volume([300.0, 500.0, 0.0]));
+        phys.world.update_queries();
+        let before = phys.world.refresh_stats().refreshes;
+        phys.world.add_ref(
+            &RefPose { form_id: 1, position: [100.0, 0.0, 50.0], rotation: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], scale: 1.0 },
+            &[fnv_collide::CollisionObject {
+                node: None,
+                node_block: 0,
+                node_transform: Iso::IDENTITY,
+                body_transform: Iso::IDENTITY,
+                motion: Motion::Static,
+                layer: fnv_phys::layers::STATIC,
+                mass: 0.0,
+                friction: 0.5,
+                restitution: 0.0,
+                shape: fnv_collide::Shape::Box { half_extents: [10.0; 3] }.into(),
+                shell: 0.0,
+                material: None,
+                wind: false,
+            }],
+        );
+        phys.world.add_character(2, CharacterParams::default(), [200.0, 0.0, 0.0]);
+        phys.world.set_actor_volume(3, actor_volume([300.0, 0.0, 0.0]));
+
+        let hits = phys.ray_all([0.0, 0.0, 50.0], [1.0, 0.0, 0.0], 400.0, Filter::default());
+        let keys: Vec<_> = hits.iter().map(|hit| hit.owner.key()).collect();
+        assert_eq!(keys, [Key::Ref(1), Key::Character(2), Key::Actor(3)]);
+        assert_eq!(phys.world.refresh_stats().refreshes, before + 1);
+    }
 }
