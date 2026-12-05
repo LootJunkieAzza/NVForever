@@ -5047,7 +5047,14 @@ fn remote_hits(
             let (dt, dr) = target_armor(c, script.as_deref_mut(), &mut sim, FormId::PLAYER_REF);
             dealt = (dealt - dt).max(dealt * c.tuning.dt_floor) * (1.0 - dr.clamp(0.0, c.rules.max_armor_rating) / 100.0);
         }
-        apply_hit(script.as_deref_mut(), &mut sim, hit.target, dealt, info, &mut stats, &mut feedback, None, &mut messages, &[], false, None);
+        // A critical hit gives the guest's weapon's critical effect, decided here, in the one
+        // world, as for this game's own player (a laser's disintegration on a guest's kill):
+        // the weapon is one this world has (`crit_effect`), the damage already checked
+        // against it (`checks::hit`), and an On Death effect still needs this world's own
+        // kill. Every game then holds the body's critical stage and the pile
+        // (`nvf_coop::repl::Value::Critical`, `Value::Pile`).
+        let crit = combat.as_deref().and_then(|c| crit_effect(c, hit.weapon)).filter(|_| hit.critical && hit.target != FormId::PLAYER_REF);
+        apply_hit(script.as_deref_mut(), &mut sim, hit.target, dealt, info, &mut stats, &mut feedback, None, &mut messages, &[], false, crit);
     }
 }
 

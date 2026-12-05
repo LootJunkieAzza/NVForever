@@ -45,7 +45,9 @@ pub mod comp {
     pub const ANIM: u8 = 7;
     pub const ITEM: u8 = 8;
     pub const POSE: u8 = 9;
-    pub const COUNT: usize = 10;
+    pub const CRITICAL: u8 = 10;
+    pub const PILE: u8 = 11;
+    pub const COUNT: usize = 12;
 }
 
 /// A component's value.
@@ -82,7 +84,19 @@ pub enum Value {
     /// bodies knelt upright, or fell from the sky one by one, on a guest that came by
     /// after the deaths].
     Pose { bones: Vec<Option<PoseBone>> },
+    /// The critical stage the host's scripts put an actor in (SetCriticalStage: 0 none,
+    /// 1 goo start, 2 goo end, 3 disintegrate start, 4 disintegrate end). The ends cull
+    /// the body (`fnv_game::Game::culled`), so every game must hold it, not only the
+    /// host's: a body the host turned to ash stood on a guest's screen otherwise.
+    Critical { stage: u16 },
+    /// On an ash or goo pile: the actor it came from, by the host's number (a placed
+    /// actor's own, or a dynamic one made under the host's number on a guest). Searching
+    /// the pile searches that body.
+    Pile { source: u32 },
 }
+
+/// The highest critical stage a [`Value::Critical`] carries (DisintegrateEnd).
+pub const MAX_CRITICAL_STAGE: u16 = 4;
 
 /// One ragdoll body of a [`Value::Pose`]: its bone's place (game units, game space) and
 /// turn (a unit quaternion x, y, z, w, each times [`PoseBone::Q`]).
@@ -128,6 +142,8 @@ impl Value {
             Value::Anim { .. } => comp::ANIM,
             Value::Item { .. } => comp::ITEM,
             Value::Pose { .. } => comp::POSE,
+            Value::Critical { .. } => comp::CRITICAL,
+            Value::Pile { .. } => comp::PILE,
         }
     }
 
@@ -178,6 +194,8 @@ impl Value {
                     b.extend_from_slice(&v.to_le_bytes());
                 }
             }
+            Value::Critical { stage } => b.extend_from_slice(&stage.to_le_bytes()),
+            Value::Pile { source } => b.extend_from_slice(&source.to_le_bytes()),
             Value::Pose { bones } => {
                 let n = bones.len().min(MAX_POSE_BONES);
                 b.push(n as u8);
@@ -263,6 +281,8 @@ impl Value {
                 }
                 Value::Pose { bones }
             }
+            comp::CRITICAL => Value::Critical { stage: Some(r.u16()?).filter(|s| *s <= MAX_CRITICAL_STAGE)? },
+            comp::PILE => Value::Pile { source: r.u32()? },
             _ => return None,
         })
     }
@@ -933,6 +953,8 @@ mod tests {
             Change { reference: 0xFF00_0001, value: Value::Exists { base: 0x22, cell: 0x33, pos: [1.0; 3], rot: [0.5; 3] } },
             Change { reference: 0xA, value: Value::Anim { furniture: 0x44, weapon: 0x55, hostile: true, space: 0x0010_4C00 } },
             Change { reference: 0xFF00_0002, value: Value::Item { base: 0x15169, count: 3, cell: 0x33, pos: [1.0, 2.0, 3.0], rot: [0.0, 0.0, 1.5] } },
+            Change { reference: 0x0010_4C3A, value: Value::Critical { stage: 4 } },
+            Change { reference: 0xFF00_0004, value: Value::Pile { source: 0x0010_4C3A } },
             Change { reference: 0xFF00_0003, value: Value::Pose { bones: vec![Some(PoseBone::new([10.0, -20.5, 300.0], [0.0, 0.0, 0.70710677, 0.70710677])), None, Some(PoseBone { at: [1.0, 2.0, 3.0], turn: [-32767, 0, 0, 1] })] } },
         ]
     }
@@ -986,6 +1008,29 @@ mod tests {
         let mut item = pack_changes(&[Change { reference: 1, value: Value::Open(true) }], 1100).remove(0);
         item[5] = comp::COUNT as u8;
         assert!(unpack_changes(&item).is_none());
+    }
+
+    /// A critical stage past DisintegrateEnd is not one: the item does not parse, so a
+    /// guest's body is never put in a stage the game has no name for.
+    #[test]
+    fn a_critical_stage_past_the_last_does_not_parse() {
+        for stage in 0..=MAX_CRITICAL_STAGE {
+            let item = pack_changes(&[Change { reference: 1, value: Value::Critical { stage } }], 1100).remove(0);
+            assert_eq!(unpack_changes(&item).unwrap()[0].value, Value::Critical { stage });
+        }
+        let item = pack_changes(&[Change { reference: 1, value: Value::Critical { stage: MAX_CRITICAL_STAGE + 1 } }], 1100).remove(0);
+        assert!(unpack_changes(&item).is_none());
+        // A cut pile does not parse either, and the two are their own components.
+        let item = pack_changes(&[Change { reference: 1, value: Value::Pile { source: 7 } }], 1100).remove(0);
+        assert!(unpack_changes(&item[..item.len() - 1]).is_none());
+        assert_ne!(Value::Critical { stage: 4 }.comp(), Value::Pile { source: 4 }.comp());
+        // Each goes once until it differs.
+        let mut s = Shadow::default();
+        assert!(s.take(1, &Value::Critical { stage: 4 }));
+        assert!(!s.take(1, &Value::Critical { stage: 4 }));
+        assert!(s.take(1, &Value::Critical { stage: 0 }), "a stage back to none (a resurrection) goes too");
+        assert!(s.take(1, &Value::Pile { source: 7 }));
+        assert!(s.take(1, &Value::Pile { source: 8 }));
     }
 
     /// The world components' lists keep to their bounds, and their floats are finite.

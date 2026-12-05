@@ -101,3 +101,23 @@ FalloutNV.esm, read with `fnvtool esm decode`]:
 - The piles' looping sound (SNAM) on created activators.
 - The holes of the effect shaders (PR #540).
 - Critical effects on the player (§1).
+
+## 5. Co-op
+
+The host's world decides; every game holds the same result [design]:
+
+- A guest's critical hit goes to the host with the hit (`RelayedHit::critical`, its
+  weapon); the host gives that weapon's critical effect (§1) as it does for its own
+  player (`nvf_play::combat::remote_hits`), after the damage checks of `checks::hit`. An
+  On Death effect still needs the host's own kill.
+- The body's critical stage (§2) goes to every guest as a change of the actor
+  (`nvf_coop::repl::Value::Critical`, net `VERSION` 166), so GooEnd and DisintegrateEnd cull
+  the body on every screen (`Game::culled`), for a guest who is there and one who arrives
+  later. The stage going back to none (ResurrectActor) goes too.
+- The pile goes as any created reference (`Value::Exists`) with its source actor
+  (`Value::Pile`), and the guest links both ways under the host's numbers
+  (`Game::follow_ash_pile`), so activating it opens the body it came from (§3) there too.
+  A link is held back until both references exist in the guest's game, and refused for a
+  reference that is not a created ash or goo pile, or numbered in the guest's own range.
+- Loot is as for any body: what the pile opens is the guest's own copy of the body's
+  inventory.
