@@ -47,6 +47,11 @@
 // ordered shares of opacity, or with height blending its weights worked out at the plain
 // coordinate. Faded out with distance (the material's values), none
 // on a surface seen head-on. Only the main pass; without it every path above is as it was.
+//
+// NVF_PLACES (a view that shows another place through a seamless door; nvf_assets
+// nif_material.wesl's notes): the doorway's mask (bevy_pbr nvf_places.wesl) with the mesh's
+// own place, after the derivatives taken while every fragment of the quad runs; the depth
+// prepass (fade_prepass.wesl, Bevy's) makes the same test, so the depth-Equal main pass holds.
 
 import bevy_pbr::{
     render::forward_io::{VertexOutput, FragmentOutput},
@@ -60,6 +65,9 @@ import bevy_pbr::{
 };
 @if(SURFACE_BAKE) import nvforever::terrain_surface::surface_bake;
 @if(VISIBILITY_RANGE_DITHER) import bevy_pbr::render::pbr_functions::visibility_range_dither;
+@if(NVF_PLACES) import bevy_pbr::render::nvf_places::{nvf_drawn, nvf_place_code};
+// The ambient light of the landscape's own place in a placed view (the highlight taken out).
+@if(NVF_PLACES) import bevy_pbr::render::nvf_places::nvf_ambient_of;
 @if(BINDLESS) import bevy_render::bindless::{bindless_textures_2d, bindless_samplers_filtering};
 @if(BINDLESS) import bevy_pbr::render::pbr_bindings::{material_indices, material_array};
 @if(!BINDLESS) import bevy_pbr::render::pbr_bindings;
@@ -649,6 +657,10 @@ fn fragment(
             height_dy = dpdy(height_uv);
         }
     }
+    // The placed view's mask (NVF_PLACES, notes at the top), after the derivatives above.
+    @if(NVF_PLACES) if !nvf_drawn(in.world_position.xyz, nvf_place_code(in.instance_index)) {
+        discard;
+    }
     @if(VISIBILITY_RANGE_DITHER) visibility_range_dither(in.position, in.visibility_range_dither);
     // The layers' opacities, taken out of the attributes that carried them, which then
     // hold what the standard material expects: an opaque vertex colour and a tangent of
@@ -954,16 +966,20 @@ fn fragment(
     var out: FragmentOutput;
     out.color = apply_pbr_lighting(pbr_input);
     // Bevy's ambient specular out again in display-value mode, as in nif_material.wesl
-    // (the game's ambient light is a flat colour; highlights come from lights).
+    // (the game's ambient light is a flat colour; highlights come from lights). Its ambient
+    // light is the landscape's own place's in a placed view (bevy_pbr nvf_places.wesl
+    // `nvf_ambient_of`, as bevy_pbr's ambient light).
     @if(!NVF_PHYSICAL_PBR) {
         let m = pbr_input.material;
         let F0 = calculate_F0(m.base_color.rgb, m.metallic, m.reflectance);
         let NdotV = max(dot(pbr_input.N, pbr_input.V), 0.0001);
         let spec = EnvBRDFApprox(F0, F_AB(m.perceptual_roughness, NdotV));
         let spec_occlusion = saturate(dot(F0, vec3(50.0 * 0.33)));
-        var ambient_spec = spec * spec_occlusion * lights.ambient_color.rgb * pbr_input.diffuse_occlusion;
+        @if(!NVF_PLACES) let place_ambient = lights.ambient_color.rgb;
+        @if(NVF_PLACES) let place_ambient = nvf_ambient_of(nvf_place_code(in.instance_index)).rgb;
+        var ambient_spec = spec * spec_occlusion * place_ambient * pbr_input.diffuse_occlusion;
         if lights.ambient_color.a < 0.0 {
-            ambient_spec *= pow(max(lights.ambient_color.rgb * view.exposure, vec3(1e-6)), vec3(1.2));
+            ambient_spec *= pow(max(place_ambient * view.exposure, vec3(1e-6)), vec3(1.2));
         }
         out.color = vec4(max(out.color.rgb - view.exposure * ambient_spec, vec3(0.0)), out.color.a);
     }

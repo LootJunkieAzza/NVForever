@@ -213,9 +213,29 @@ const BEVY_FOG_CALL: &str = "        return package::render::fog::atmospheric_fo
 /// `view_world_position` are `apply_fog`'s own).
 pub(crate) const HAZE_FOG_CALL: &str = "        return package::render::fog::atmospheric_fog(fog_params, input_color, distance, nvf_haze(fog_params, view_to_world, view_world_position, distance, scattering));";
 
-/// `nvf_haze`, put before `apply_fog`. The `NVF_HAZE_*` words are the Rust constants above,
+/// `nvf_haze`, put before `apply_fog`, and `nvf_fog_sun`, the sun it (and the aerial
+/// perspective, aerial.rs) looks towards. The `NVF_HAZE_*` words are the Rust constants above,
 /// written in by [`haze_function`].
-const HAZE_FUNCTION: &str = "// NVForever (nvforever haze.rs HAZE_FUNCTION): the desert haze, an enhanced-look switch.
+const HAZE_FUNCTION: &str = "// NVForever (nvforever haze.rs HAZE_FUNCTION): the sun of the fog's place, which the haze
+// and the aerial perspective look towards: directional light 0; in a placed view (NVF_PLACES,
+// seamless doors) two places' suns are in the view, and it is the first of the fragment's own
+// place (bevy_pbr nvf_places.wesl `nvf_fragment_place`), whose fog this is. The lights' count
+// when there is none.
+@if(DISTANCE_FOG)
+fn nvf_fog_sun() -> u32 {
+    let n = view_bindings::lights.n_directional_lights;
+    var sun = select(n, 0u, n > 0u);
+    @if(NVF_PLACES) {
+        let staged = nvf_is_staged(nvf_fragment_place);
+        sun = 0u;
+        while sun < n && nvf_is_staged(nvf_light_place(view_bindings::lights.directional_lights[sun].flags)) != staged {
+            sun += 1u;
+        }
+    }
+    return sun;
+}
+
+// NVForever (nvforever haze.rs HAZE_FUNCTION): the desert haze, an enhanced-look switch.
 // Exponential height fog integrated in closed form along the view ray (its mean density from
 // the camera to the fragment, its length held to a reach), and the
 // sun's glow as a power of the cosine to the sun (Quilez, \"Fog\"). Returns vec3(share, sun
@@ -247,8 +267,9 @@ fn nvf_haze(
     }
     let haze_share = 1.0 - exp(-density * reach * mean_density);
     var sun_weight: f32 = 0.0;
-    if view_bindings::lights.n_directional_lights > 0u {
-        let toward = dot(view_to_world / distance, view_bindings::lights.directional_lights[0].direction_to_light);
+    let sun = nvf_fog_sun();
+    if sun < view_bindings::lights.n_directional_lights {
+        let toward = dot(view_to_world / distance, view_bindings::lights.directional_lights[sun].direction_to_light);
         sun_weight = pow(max(toward, 0.0), NVF_HAZE_SUN_POWER);
     }
     return vec3<f32>(haze_share, sun_weight, 0.0);
@@ -540,6 +561,14 @@ fn update_haze(
         }
     }
 }
+
+/// What `nvf_fog_sun` reads of bevy_pbr nvf_places.wesl under `NVF_PLACES`, by its
+/// signatures: the stand-ins of the shader checks here and in aerial.rs.
+#[cfg(test)]
+pub(crate) const PLACES_STAND_INS: &str = "var<private> nvf_fragment_place: u32;
+fn nvf_is_staged(code: u32) -> bool { return code == 2u; }
+fn nvf_light_place(light_flags: u32) -> u32 { return (light_flags >> 8u) & 3u; }
+";
 
 #[cfg(test)]
 mod tests {
@@ -850,15 +879,22 @@ struct Lights {
         let start = fog.find("import package::render::{").expect("fog.wesl's imports");
         let end = start + fog[start..].find("};\n").expect("their end") + 3;
         let fog_functions = format!("{}{}", &fog[..start], &fog[end..]);
-        // nvf_haze as written into pbr_functions, and the edited call in a function with
-        // apply_fog's names.
-        let haze = haze_function().replace("@if(DISTANCE_FOG)\n", "").replace("mesh_view_types::Fog", "Fog").replace("view_bindings::lights", "lights");
         let call = HAZE_FOG_CALL.replace("package::render::fog::", "");
-        let source = format!(
-            "{STAND_INS}\n{fog_functions}\n{haze}\nfn apply_fog_call(fog_params: Fog, input_color: vec4<f32>, view_to_world: vec3<f32>, view_world_position: vec3<f32>, distance: f32, scattering: vec3<f32>) -> vec4<f32> {{\n{call}\n}}\n"
-        );
-        let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
-        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty()).validate(&module).unwrap_or_else(|e| panic!("{e:?}"));
+        // nvf_haze and nvf_fog_sun as written into pbr_functions, with the placed view's def and
+        // without, and the edited call in a function with apply_fog's names.
+        for places in [false, true] {
+            // The placed view's block in nvf_fog_sun before the functions' own condition:
+            // `resolve_known` keeps a statement whose condition holds whole, nested ones and all.
+            let resolve = crate::sun_visibility::tests::resolve_known;
+            let haze = resolve(&resolve(&haze_function(), &[("NVF_PLACES", places)]), &[("DISTANCE_FOG", true)]).replace("mesh_view_types::Fog", "Fog").replace("view_bindings::lights", "lights");
+            assert!(!haze.contains("@if("), "places {places}: every condition resolved");
+            let source = format!(
+                "{STAND_INS}\n{}\n{fog_functions}\n{haze}\nfn apply_fog_call(fog_params: Fog, input_color: vec4<f32>, view_to_world: vec3<f32>, view_world_position: vec3<f32>, distance: f32, scattering: vec3<f32>) -> vec4<f32> {{\n{call}\n}}\n",
+                if places { PLACES_STAND_INS } else { "" }
+            );
+            let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("places {places}: {}", e.emit_to_string(&source)));
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty()).validate(&module).unwrap_or_else(|e| panic!("places {places}: {e:?}"));
+        }
     }
 
     #[test]

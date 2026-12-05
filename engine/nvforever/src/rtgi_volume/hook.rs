@@ -22,7 +22,10 @@ pub const DIFFUSE_LINE: &str = "        direct_light += nvf_display_to_linear(mi
 /// channel where its hook runs (ssao_lighting/hook.rs `AMBIENT_LINE_HOOKED`; its one read of
 /// the texels is used again). The bounce is linear light, so it takes the plain fit on the
 /// factor as it is (ssao_lighting.wesl `nvf_ao_multibounce_linear`, the values it took
-/// before #5169), not the display sum's decoded and re-encoded one [design].
+/// before #5169), not the display sum's decoded and re-encoded one [design]. The volume is
+/// the current place's (probed around its positions): in a placed view (`NVF_PLACES`, seamless
+/// doors) a fragment of the staged place reads none of it and takes S^2.2 itself, the sum
+/// without a bounce.
 pub const DIFFUSE_LINE_HOOKED: &str = "        @if(!NVF_RTGI_VOLUME)
         direct_light += nvf_display_to_linear(min(nvf_linear_to_display(diffuse_color) * nvf_sum, vec3(1.0))) / view_bindings::view.exposure;
         // NVForever RTGI volume (nvforever rtgi_volume.rs): the light with the volume's bounce.
@@ -30,8 +33,17 @@ pub const DIFFUSE_LINE_HOOKED: &str = "        @if(!NVF_RTGI_VOLUME)
         let nvf_rtgi_occlusion = diffuse_occlusion;
         @if(NVF_RTGI_VOLUME && NVF_AMBIENT_OCCLUSION)
         let nvf_rtgi_occlusion = diffuse_occlusion * nvf_ao_multibounce_linear(nvf_ao_ambient, diffuse_color);
+        @if(NVF_RTGI_VOLUME && !NVF_PLACES)
+        let nvf_rtgi_bounced = nvf_rtgi_light(nvf_weights.x * nvf_ambient, nvf_sum, nvf_rtgi_occlusion, in.world_position.xyz, in.N, in.V);
+        // The current place's volume, none on the staged place (bevy_pbr nvf_places.wesl).
+        @if(NVF_RTGI_VOLUME && NVF_PLACES)
+        var nvf_rtgi_bounced = pow(nvf_sum, vec3(2.2));
+        @if(NVF_RTGI_VOLUME && NVF_PLACES)
+        if !nvf_is_staged(nvf_fragment_place) {
+            nvf_rtgi_bounced = nvf_rtgi_light(nvf_weights.x * nvf_ambient, nvf_sum, nvf_rtgi_occlusion, in.world_position.xyz, in.N, in.V);
+        }
         @if(NVF_RTGI_VOLUME)
-        direct_light += nvf_display_to_linear(min(nvf_linear_to_display(diffuse_color) * pow(max(nvf_rtgi_light(nvf_weights.x * nvf_ambient, nvf_sum, nvf_rtgi_occlusion, in.world_position.xyz, in.N, in.V), vec3(0.0)), vec3(1.0 / 2.2)), vec3(1.0))) / view_bindings::view.exposure;
+        direct_light += nvf_display_to_linear(min(nvf_linear_to_display(diffuse_color) * pow(max(nvf_rtgi_bounced, vec3(0.0)), vec3(1.0 / 2.2)), vec3(1.0))) / view_bindings::view.exposure;
 ";
 
 /// What must be in the source already: the ambient occlusion's hook, whose names the hooked

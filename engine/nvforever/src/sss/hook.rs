@@ -193,6 +193,9 @@ fn clustered_outfit_text(kind: &str, ao_var: &str) -> String {
     )
 }
 
+/// The scattering lobes of directional light `i`. The outdoor sun takes the clouds' and the
+/// terrain's maps as the other lobes do (sun_visibility.rs's hook, whose `nvf_sun_maps` keeps
+/// them off a staged place's fragment in a placed view).
 fn directional_sss_text(physical: bool) -> String {
     let p = if physical { "true" } else { "false" };
     let hair = if physical {
@@ -219,7 +222,7 @@ fn directional_sss_text(physical: bool) -> String {
         @if(NVF_SKIN_SSS && !NVF_SUN_VISIBILITY)
         let nvf_skin_macro_vis = 1.0;
         @if(NVF_SKIN_SSS && NVF_SUN_VISIBILITY)
-        let nvf_skin_macro_vis = select(1.0, nvf_sun_visibility(in.world_position.xyz, (*light).direction_to_light, 1.0, view_z), ((*light).flags & mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_NVF_OUTDOOR_SUN_BIT) != 0u);
+        let nvf_skin_macro_vis = select(1.0, nvf_sun_visibility(in.world_position.xyz, (*light).direction_to_light, 1.0, view_z), ((*light).flags & mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_NVF_OUTDOOR_SUN_BIT) != 0u && nvf_sun_maps);
         @if(NVF_SKIN_SSS)
         if enable_diffuse {{
             direct_light += nvf_sss_directional_skin(i, in.world_position.xyz, in.N, in.world_normal, in.V, diffuse_color, lighting_input.F0_dielectric, perceptual_roughness, thickness, shadow, view_z, nvf_skin_has_shadow, nvf_skin_macro_vis, nvf_display, {p}, in.material.attenuation_distance);
@@ -236,7 +239,7 @@ fn directional_sss_text(physical: bool) -> String {
             let nvf_sun_n = select(in.world_normal, -in.world_normal, dot(in.N, (*light).direction_to_light.xyz) < 0.0);
             var nvf_back_sh = shadows::fetch_directional_shadow(i, nvf_sun_pos, nvf_sun_n, view_z, in.frag_coord.xy) * in.directional_shadow_factor;
             @if(NVF_SUN_VISIBILITY)
-            if ((*light).flags & mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_NVF_OUTDOOR_SUN_BIT) != 0u {{
+            if ((*light).flags & mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_NVF_OUTDOOR_SUN_BIT) != 0u && nvf_sun_maps {{
                 nvf_back_sh = nvf_sun_visibility(nvf_sun_pos.xyz, (*light).direction_to_light, nvf_back_sh, view_z);
             }}
             nvf_fol_shadow = max(nvf_fol_shadow, nvf_back_sh);

@@ -1310,7 +1310,10 @@ fn prepare_sun_visibility(
 /// occurrence of its anchor after the last edit: (anchor, text, where the text goes).
 /// Every statement it adds is under `@if(NVF_SUN_VISIBILITY)`, and the fog block is kept
 /// word for word under `@if(DISTANCE_FOG && !NVF_SUN_VISIBILITY)`, so without the shader
-/// def the text a pipeline compiles is the display-value patch's.
+/// def the text a pipeline compiles is the display-value patch's. The maps are the current
+/// exterior's (keyed by its positions): in a placed view (`NVF_PLACES`, seamless doors) a
+/// fragment of the staged place takes none (`nvf_sun_maps`), its sun's shadow as the cascades
+/// give it.
 pub const HOOK_EDITS: [(&str, &str, Place); 6] = [
     (
         "import bevy_render::maths::{E, powsafe};\n",
@@ -1324,6 +1327,12 @@ pub const HOOK_EDITS: [(&str, &str, Place); 6] = [
         "    // NVForever sun visibility: what the debug view shows (nvforever sun_visibility.rs).
     @if(NVF_SUN_VISIBILITY)
     var nvf_sun_debug = 1.0;
+    // The clouds' and the terrain's maps are the current exterior's: none on a fragment of the
+    // staged place in a placed view (NVF_PLACES; bevy_pbr nvf_places.wesl).
+    @if(NVF_SUN_VISIBILITY && !NVF_PLACES)
+    let nvf_sun_maps = true;
+    @if(NVF_SUN_VISIBILITY && NVF_PLACES)
+    let nvf_sun_maps = !nvf_is_staged(nvf_fragment_place);
 
 ",
         Place::Before,
@@ -1334,7 +1343,7 @@ pub const HOOK_EDITS: [(&str, &str, Place); 6] = [
         // becomes V = K * Vsolid, outside the shadow-receiver condition, so that receivers
         // and non-receivers (leaves, tree cards, water) alike take the clouds and terrain.
         @if(NVF_SUN_VISIBILITY)
-        if ((*light).flags & mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_NVF_OUTDOOR_SUN_BIT) != 0u {
+        if ((*light).flags & mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_NVF_OUTDOOR_SUN_BIT) != 0u && nvf_sun_maps {
             let nvf_parts = nvf_sun_visibility_parts(in.world_position.xyz, (*light).direction_to_light, shadow, view_z);
             nvf_sun_debug = nvf_sun_debug_value(nvf_parts);
             shadow = nvf_parts.w;
@@ -1346,7 +1355,7 @@ pub const HOOK_EDITS: [(&str, &str, Place); 6] = [
         "        let transmitted_light_contrib =\n            lighting::directional_light(i, &transmissive_lighting_input, enable_diffuse);\n",
         "        // NVForever sun visibility: the transmitted lobe takes it too.
         @if(NVF_SUN_VISIBILITY)
-        if ((*light).flags & mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_NVF_OUTDOOR_SUN_BIT) != 0u {
+        if ((*light).flags & mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_NVF_OUTDOOR_SUN_BIT) != 0u && nvf_sun_maps {
             transmitted_shadow = nvf_sun_visibility(diffuse_transmissive_lobe_world_position.xyz, (*light).direction_to_light, transmitted_shadow, view_z);
         }
 ",
@@ -2271,13 +2280,12 @@ pub(crate) mod tests {
 
     /// The whole patched `apply_pbr_lighting` (lights.rs `DISPLAY_EDITS`, then
     /// [`HOOK_EDITS`]) in each combination of the shader defs it is written against
-    /// (`NVF_SUN_VISIBILITY` on and off, with `DISTANCE_FOG` on, off or left to the
-    /// pipeline): every anchor is found, every condition this module wrote resolves,
-    /// brackets close in the file, in the function and in the directional light loop, and
-    /// what the hook uses is declared before it. Without the def the code lines are the
-    /// display-value patch's exactly. What this cannot show (that naga accepts the module
-    /// with bevy_pbr's imports resolved, for every other def of a real pipeline) only a
-    /// run does: no unit test here resolves bevy_pbr's WESL imports.
+    /// (`NVF_SUN_VISIBILITY` and the placed view's `NVF_PLACES` on and off, with `DISTANCE_FOG`
+    /// on, off or left to the pipeline): every anchor is found, every condition this module
+    /// wrote resolves, brackets close in the file, in the function and in the directional
+    /// light loop, and what the hook uses is declared before it. Without the def the code
+    /// lines are the display-value patch's exactly. That naga accepts the module with
+    /// bevy_pbr's imports resolved is `receivers_compose_with_the_reader_as_the_pipeline_does`'s.
     #[test]
     fn patched_lighting_resolves_in_every_variant() {
         let (display, hooked) = hooked();
@@ -2287,49 +2295,65 @@ pub(crate) mod tests {
         }
         for fog in [None, Some(false), Some(true)] {
             for on in [false, true] {
-                let mut known = vec![("NVF_SUN_VISIBILITY", on)];
-                if let Some(f) = fog {
-                    known.push(("DISTANCE_FOG", f));
-                }
-                let r = resolve_known(&hooked, &known);
-                let case = format!("NVF_SUN_VISIBILITY {on}, DISTANCE_FOG {fog:?}");
-                assert!(!code(&r).contains("NVF_SUN_VISIBILITY"), "{case}: every condition resolved");
-                assert!(balanced(&r), "{case}: brackets close");
-                let lighting = block_after(&r, "fn nvf_apply_pbr_lighting(");
-                assert!(!lighting.contains("\nfn "), "{case}: the lighting function ends where it should");
-                let post = block_after(&r, "fn main_pass_post_lighting_processing(");
-                assert!(!post.contains("\nfn "), "{case}");
-                let fogs = post.matches("apply_fog(").count();
-                assert_eq!(fogs, usize::from(fog != Some(false)), "{case}: the fog once, or not at all without DISTANCE_FOG");
-                if !on {
-                    // Exactly the display-value patch, line for line (comments aside).
-                    let want = resolve_known(&display, &known[1..]);
-                    assert_eq!(code_lines(&r), code_lines(&want), "{case}");
-                    assert!(!code(&r).contains("nvf_sun_"), "{case}");
-                    continue;
-                }
-                let at = |s: &str| r.find(s).unwrap_or_else(|| panic!("{case}: {s} missing"));
-                assert!(at("import nvforever::sun_visibility::{nvf_sun_visibility, nvf_sun_visibility_parts, nvf_sun_debug_value, nvf_sun_debug_mode};") < at("fn nvf_apply_pbr_lighting("));
-                let wesl = include_str!("sun_visibility.wesl");
-                for f in ["fn nvf_sun_visibility(", "fn nvf_sun_visibility_parts(", "fn nvf_sun_debug_value(", "fn nvf_sun_debug_mode("] {
-                    assert!(wesl.contains(f), "sun_visibility.wesl has {f}");
-                }
-                // Declared before use, in the function.
-                let (decl, set, shown) = (lighting.find("var nvf_sun_debug = 1.0;"), lighting.find("nvf_sun_debug = nvf_sun_debug_value("), lighting.find("vec3<f32>(nvf_sun_debug)"));
-                assert!(decl.is_some() && decl < set && set < shown, "{case}: nvf_sun_debug declared, set, shown");
-                let view_z = lighting.find("let view_z").expect("view_z");
-                assert!(view_z < lighting.find("nvf_sun_visibility_parts(").expect("the hook"), "{case}: view_z before the hook");
-                // The two hooks inside the directional light loop, each after its shadow's
-                // declaration; the loop still closes before the function's end.
-                let directional = block_after(lighting, "for (var i: u32 = 0u; i < n_directional_lights; i = i + 1u) {");
-                let d = |s: &str| directional.find(s).unwrap_or_else(|| panic!("{case}: {s} not in the directional loop"));
-                assert!(d("var shadow: f32 = 1.0;") < d("shadow = nvf_parts.w;"));
-                assert!(d("shadow = nvf_parts.w;") < d("var light_contrib = lighting::directional_light("));
-                assert!(d("var transmitted_shadow: f32 = 1.0;") < d("transmitted_shadow = nvf_sun_visibility("));
-                assert_eq!(directional.matches("DIRECTIONAL_LIGHT_FLAGS_NVF_OUTDOOR_SUN_BIT").count(), 2, "{case}: both hooks test the sun's flag");
-                assert_eq!(lighting.matches("nvf_sun_visibility_parts(").count(), 1);
-                if fog != Some(false) {
-                    assert!(post.contains("nvf_sun_debug_mode() == 0u"), "{case}: no fog over the debug view");
+                for places in [false, true] {
+                    let mut known = vec![("NVF_SUN_VISIBILITY", on), ("NVF_PLACES", places)];
+                    if let Some(f) = fog {
+                        known.push(("DISTANCE_FOG", f));
+                    }
+                    let r = resolve_known(&hooked, &known);
+                    let case = format!("NVF_SUN_VISIBILITY {on}, NVF_PLACES {places}, DISTANCE_FOG {fog:?}");
+                    assert!(!code(&r).contains("NVF_SUN_VISIBILITY"), "{case}: every condition resolved");
+                    assert!(balanced(&r), "{case}: brackets close");
+                    let lighting = block_after(&r, "fn nvf_apply_pbr_lighting(");
+                    assert!(!lighting.contains("\nfn "), "{case}: the lighting function ends where it should");
+                    let post = block_after(&r, "fn main_pass_post_lighting_processing(");
+                    assert!(!post.contains("\nfn "), "{case}");
+                    // The view's fog once (in a placed view after the staged place's own, bevy_pbr
+                    // nvf_places.wesl), or none at all without DISTANCE_FOG.
+                    let fogs = post.matches("apply_fog(").count();
+                    assert_eq!(fogs, usize::from(fog != Some(false)) * if places { 2 } else { 1 }, "{case}: the fog once, or not at all without DISTANCE_FOG");
+                    if !on {
+                        // Exactly the display-value patch, line for line (comments aside).
+                        let want = resolve_known(&display, &known[1..]);
+                        assert_eq!(code_lines(&r), code_lines(&want), "{case}");
+                        assert!(!code(&r).contains("nvf_sun_"), "{case}");
+                        continue;
+                    }
+                    let at = |s: &str| r.find(s).unwrap_or_else(|| panic!("{case}: {s} missing"));
+                    assert!(at("import nvforever::sun_visibility::{nvf_sun_visibility, nvf_sun_visibility_parts, nvf_sun_debug_value, nvf_sun_debug_mode};") < at("fn nvf_apply_pbr_lighting("));
+                    let wesl = include_str!("sun_visibility.wesl");
+                    for f in ["fn nvf_sun_visibility(", "fn nvf_sun_visibility_parts(", "fn nvf_sun_debug_value(", "fn nvf_sun_debug_mode("] {
+                        assert!(wesl.contains(f), "sun_visibility.wesl has {f}");
+                    }
+                    // Declared before use, in the function.
+                    let (decl, set, shown) = (lighting.find("var nvf_sun_debug = 1.0;"), lighting.find("nvf_sun_debug = nvf_sun_debug_value("), lighting.find("vec3<f32>(nvf_sun_debug)"));
+                    assert!(decl.is_some() && decl < set && set < shown, "{case}: nvf_sun_debug declared, set, shown");
+                    let view_z = lighting.find("let view_z").expect("view_z");
+                    assert!(view_z < lighting.find("nvf_sun_visibility_parts(").expect("the hook"), "{case}: view_z before the hook");
+                    // The two hooks inside the directional light loop, each after its shadow's
+                    // declaration; the loop still closes before the function's end.
+                    let loop_head = "for (var i: u32 = 0u; i < n_directional_lights; i = i + 1u) {";
+                    let directional = block_after(lighting, loop_head);
+                    let d = |s: &str| directional.find(s).unwrap_or_else(|| panic!("{case}: {s} not in the directional loop"));
+                    assert!(d("var shadow: f32 = 1.0;") < d("shadow = nvf_parts.w;"));
+                    assert!(d("shadow = nvf_parts.w;") < d("var light_contrib = lighting::directional_light("));
+                    assert!(d("var transmitted_shadow: f32 = 1.0;") < d("transmitted_shadow = nvf_sun_visibility("));
+                    assert_eq!(directional.matches("DIRECTIONAL_LIGHT_FLAGS_NVF_OUTDOOR_SUN_BIT").count(), 2, "{case}: both hooks test the sun's flag");
+                    assert_eq!(lighting.matches("nvf_sun_visibility_parts(").count(), 1);
+                    // The maps' switch: declared once before the loop (in a placed view after the
+                    // fragment's place is set), the staged place's test only there, and both
+                    // hooks keep the maps off where it is false.
+                    let maps = lighting.find("let nvf_sun_maps = ").expect("nvf_sun_maps");
+                    assert_eq!(lighting.matches("let nvf_sun_maps = ").count(), 1, "{case}: declared once");
+                    assert!(maps < lighting.find(loop_head).expect("the directional loop"), "{case}: before the loop");
+                    assert_eq!(lighting.contains("let nvf_sun_maps = !nvf_is_staged(nvf_fragment_place);"), places, "{case}");
+                    if places {
+                        assert!(lighting.find("nvf_fragment_place = nvf_place_of(in.flags);").expect("the fragment's place") < maps, "{case}: the place set first");
+                    }
+                    assert_eq!(directional.matches(" != 0u && nvf_sun_maps {").count(), 2, "{case}: both hooks test it");
+                    if fog != Some(false) {
+                        assert!(post.contains("nvf_sun_debug_mode() == 0u"), "{case}: no fog over the debug view");
+                    }
                 }
             }
         }
@@ -2363,8 +2387,10 @@ pub(crate) mod tests {
             assert_eq!(w_code.contains("nvf_sun_visibility("), on, "water.wesl {on}");
             assert_eq!(w_code.contains("DIRECTIONAL_LIGHT_FLAGS_NVF_OUTDOOR_SUN_BIT"), on, "water.wesl {on}");
             // Water: the highlight is light 0 times 1 without the def; with it, the flagged
-            // light's, times its visibility once, the reflection image untouched.
-            let highlight = block_after(&w, "if lights.n_directional_lights > 0u {");
+            // light's, times its visibility once, the reflection image untouched (in a placed
+            // view the first light of the water's own place, the flagged one only for the
+            // current place's water).
+            let highlight = block_after(&w, "if sun_here {");
             assert!(highlight.contains("let sun = lights.directional_lights[sun_index];"));
             assert!(highlight.contains("reflected += spec * sun_light * sun_visibility;"));
             assert_eq!(highlight.contains("sun_visibility = nvf_sun_visibility(pos, sun.direction_to_light, 1.0, view_z);"), on);
@@ -2449,11 +2475,17 @@ pub(crate) mod tests {
             ("nvf_assets/nif_material.wesl", &["FIRST_PERSON_DEPTH", "SHADE_LIGHT"][..]),
             ("nvforever/terrain.wesl", &[][..]),
         ] {
-            for volume in [false, true] {
+            // With the placed view's def (seamless doors) and the fog as well: the maps skip the
+            // staged place's fragments (`nvf_sun_maps`), the NIF and landscape shapes take their
+            // own place's ambient light, fog and suns.
+            for (volume, places) in [(false, false), (true, false), (false, true), (true, true)] {
                 let mut defs: Vec<ShaderDefVal> = base.iter().chain(extra).copied().map(ShaderDefVal::from).collect();
                 defs.extend(["NVF_SUN_VISIBILITY", "NVF_CLOUD_VISIBILITY", "NVF_TERRAIN_VISIBILITY"].map(ShaderDefVal::from));
                 if volume {
                     defs.push("NVF_CLOUD_VOLUME".into());
+                }
+                if places {
+                    defs.extend(["NVF_PLACES", "DISTANCE_FOG"].map(ShaderDefVal::from));
                 }
                 defs.extend([
                     ShaderDefVal::UInt("MATERIAL_BIND_GROUP".into(), 3),
@@ -2463,14 +2495,16 @@ pub(crate) mod tests {
                 ]);
                 pipeline += 1;
                 let id = *ids.get(shader).unwrap_or_else(|| panic!("{shader} registered"));
-                let compiled = cache.get(pipeline, id, &defs).unwrap_or_else(|e| panic!("{shader} {extra:?} volume {volume}: {e}"));
+                let compiled = cache.get(pipeline, id, &defs).unwrap_or_else(|e| panic!("{shader} {extra:?} volume {volume} places {places}: {e}"));
                 let m = &compiled.0;
-                let case = format!("{shader} {extra:?} volume {volume}");
+                let case = format!("{shader} {extra:?} volume {volume} places {places}");
                 assert!(binds(m, 39), "{case}: the sun visibility's uniform");
                 assert!(binds(m, 40) && binds(m, 41), "{case}: the cloud and terrain maps");
                 assert_eq!(binds(m, 45), volume, "{case}: binding 45");
                 assert_eq!(binds(m, 46), volume, "{case}: binding 46");
                 assert!(m.entry_points.iter().any(|e| e.stage == naga::ShaderStage::Fragment), "{case}: a fragment entry point");
+                let has_fn = |needle: &str| m.functions.iter().any(|(_, f)| f.name.as_deref().is_some_and(|n| n.contains(needle)));
+                assert_eq!(has_fn("nvf_is_staged"), places, "{case}: the places' test of the staged place only with the def");
             }
         }
         // The light in the air's grid (a compute pipeline of its own): the flat variant has its

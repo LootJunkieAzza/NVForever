@@ -6,6 +6,12 @@
 // tonemapper input (nvf_assets tone_input.wesl `to_tonemap_input`), the curve's code in
 // sky.glow.w (lights.rs `ToneCurve`). Under Physical lighting the dome's own physical sky
 // is linear light already and skips it.
+//
+// Placed view (NVF_PLACES, a view that shows another place through a seamless door): the
+// fragment starts with the doorway's mask (bevy_pbr nvf_places.wesl) at the part's own
+// place: every sky part is a mesh drawn only outdoors, on the exterior's slot (slot A's
+// code, from its render layers), so seen from inside the sky shows only through the open
+// doorway and seen from outside it does not show through it.
 
 import bevy_pbr::{
     render::pbr_fragment::pbr_input_from_standard_material,
@@ -16,6 +22,7 @@ import bevy_pbr::{
     render::mesh_functions::get_world_from_local,
 };
 import nvf_assets::tone_input::to_tonemap_input;
+@if(NVF_PLACES) import bevy_pbr::render::nvf_places::{nvf_drawn, nvf_place_code};
 
 // sky.rs SkyLight: daylight on the sky's colours, and the sun.
 struct SkyLight {
@@ -279,6 +286,9 @@ fn night_moon(base: vec3<f32>, dir: vec3<f32>, to_moon: vec3<f32>) -> vec3<f32> 
 
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
+    @if(NVF_PLACES) if !nvf_drawn(in.world_position.xyz, nvf_place_code(in.instance_index)) {
+        discard;
+    }
     var pbr_input = pbr_input_from_standard_material(in, is_front);
     pbr_input.material.base_color = alpha_discard(pbr_input.material.flags, pbr_input.material.alpha_cutoff, pbr_input.material.base_color);
     var c = pbr_input.material.base_color;

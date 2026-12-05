@@ -7,10 +7,17 @@
 // colours, as sky.wesl's are, mapped through the shared tonemapper input (nvf_assets tone_input.wesl) as the sky's
 // are, once, here. An engineering choice, not the original
 // game's.
+//
+// Placed view (NVF_PLACES, a view that shows another place through a seamless door): the
+// trace is a pass of its own over the screen (medium.rs), not a mesh, and is seen only through
+// this proxy, a mesh drawn only outdoors (VOLUME_LAYER, slot A's code, as the sky's parts):
+// the fragment starts with the doorway's mask (bevy_pbr nvf_places.wesl) at the proxy's own
+// place, as sky.wesl's, so the clouds show where the dome they lie on shows.
 
 import bevy_pbr::render::{forward_io::VertexOutput, mesh_view_bindings::view};
 import nvforever::medium_upsample::{medium_screen_uv, medium_far};
 import nvf_assets::tone_input::to_tonemap_input_each;
+@if(NVF_PLACES) import bevy_pbr::render::nvf_places::{nvf_drawn, nvf_place_code};
 
 // volumetric_clouds.rs CloudComposeUniform: x the view's tonemapper curve (lights.rs
 // `ToneCurve::code`: 1 the colour goes in as it is, for display values clipped or, under
@@ -30,6 +37,9 @@ fn cloud_radiance(colour: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
+    @if(NVF_PLACES) if !nvf_drawn(in.world_position.xyz, nvf_place_code(in.instance_index)) {
+        discard;
+    }
     if compose.flags.y > 0.5 {
         return vec4<f32>(0.0);
     }

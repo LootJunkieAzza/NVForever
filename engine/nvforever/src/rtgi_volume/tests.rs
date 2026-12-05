@@ -381,24 +381,33 @@ fn the_hook_undone_is_the_input_and_each_variant_resolves() {
     for ao in [false, true] {
         for sun in [false, true] {
             let known = [("NVF_AMBIENT_OCCLUSION", ao), ("NVF_SUN_VISIBILITY", sun)];
-            let with = |rtgi: bool| {
+            let with = |rtgi: bool, places: bool| {
                 let mut all = known.to_vec();
                 all.push((RTGI_VOLUME_DEF, rtgi));
+                all.push(("NVF_PLACES", places));
                 resolve_known(&hooked, &all)
             };
-            let off = with(false);
-            assert_eq!(code_lines(&off), code_lines(&resolve_known(&input, &known)), "ao {ao} sun {sun}");
-            assert!(!code(&off).contains("nvf_rtgi"));
-            let on = with(true);
-            assert!(balanced(&on));
-            let lighting = block_after(&on, "fn nvf_apply_pbr_lighting(");
-            assert_eq!(lighting.matches("direct_light += nvf_display_to_linear(min(nvf_linear_to_display(diffuse_color) * ").count(), 1, "ao {ao} sun {sun}: one diffuse line");
-            assert_eq!(lighting.matches("nvf_rtgi_light(nvf_weights.x * nvf_ambient, nvf_sum, nvf_rtgi_occlusion, in.world_position.xyz, in.N, in.V)").count(), 1);
-            assert_eq!(lighting.matches("let nvf_rtgi_occlusion = diffuse_occlusion;").count(), usize::from(!ao));
-            assert_eq!(lighting.matches("let nvf_rtgi_occlusion = diffuse_occlusion * nvf_ao_multibounce_linear(nvf_ao_ambient, diffuse_color);").count(), usize::from(ao));
-            assert_eq!(lighting.matches("nvf_ambient_visibility(").count(), usize::from(ao), "the texels are still read once");
-            let at = |s: &str| lighting.find(s).unwrap_or_else(|| panic!("{s}"));
-            assert!(at("let nvf_sum = ") < at("let nvf_rtgi_occlusion = ") && at("let nvf_rtgi_occlusion = ") < at("nvf_rtgi_light("));
+            for places in [false, true] {
+                let case = format!("ao {ao} sun {sun} places {places}");
+                let mut known_places = known.to_vec();
+                known_places.push(("NVF_PLACES", places));
+                let off = with(false, places);
+                assert_eq!(code_lines(&off), code_lines(&resolve_known(&input, &known_places)), "{case}");
+                assert!(!code(&off).contains("nvf_rtgi"));
+                let on = with(true, places);
+                assert!(balanced(&on));
+                let lighting = block_after(&on, "fn nvf_apply_pbr_lighting(");
+                assert_eq!(lighting.matches("direct_light += nvf_display_to_linear(min(nvf_linear_to_display(diffuse_color) * ").count(), 1, "{case}: one diffuse line");
+                assert_eq!(lighting.matches("nvf_rtgi_light(nvf_weights.x * nvf_ambient, nvf_sum, nvf_rtgi_occlusion, in.world_position.xyz, in.N, in.V)").count(), 1, "{case}");
+                assert_eq!(lighting.matches("let nvf_rtgi_occlusion = diffuse_occlusion;").count(), usize::from(!ao));
+                assert_eq!(lighting.matches("let nvf_rtgi_occlusion = diffuse_occlusion * nvf_ao_multibounce_linear(nvf_ao_ambient, diffuse_color);").count(), usize::from(ao));
+                assert_eq!(lighting.matches("nvf_ambient_visibility(").count(), usize::from(ao), "the texels are still read once");
+                // The placed view's staged place reads none of the current place's volume: the
+                // volume's light only where the fragment is not the staged place's.
+                assert_eq!(lighting.contains("if !nvf_is_staged(nvf_fragment_place) {\n            nvf_rtgi_bounced = nvf_rtgi_light("), places, "{case}");
+                let at = |s: &str| lighting.find(s).unwrap_or_else(|| panic!("{s}"));
+                assert!(at("let nvf_sum = ") < at("let nvf_rtgi_occlusion = ") && at("let nvf_rtgi_occlusion = ") < at("nvf_rtgi_light("));
+            }
         }
     }
 }

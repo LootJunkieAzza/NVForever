@@ -977,7 +977,7 @@ mod tests {
         // The ambient occlusion's physical hook (#4287) after the sun's; not the display one.
         assert!(crate::ssao_lighting::hook_patched(&sun_patched).is_none(), "the display-value hook finds no display sum");
         let ao = crate::ssao_lighting::physical_hook_patched(&sun_patched).expect("the physical ambient occlusion hook applies");
-        for name in ["nvf_physical_occlusion(", "if (i == 0u && nvf_display) { shadow *= nvf_sun_contact; }", "nvf_specular_ao(NdotV, nvf_ao_ambient * nvf_ibl_sky_factor, roughness)", "nvf_ao_shadowed"] {
+        for name in ["nvf_physical_occlusion(", "if (i == nvf_ao_sun && nvf_display) { shadow *= nvf_sun_contact; }", "nvf_specular_ao(NdotV, nvf_ao_ambient * nvf_ibl_sky_factor, roughness)", "nvf_ao_shadowed"] {
             assert!(ao.contains(name), "{name}");
         }
         // Linear light: the lamps, the sky's light and the fallback ambient take the plain

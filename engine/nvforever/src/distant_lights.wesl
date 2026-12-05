@@ -38,6 +38,10 @@
 // added to the opaque frame behind it in display values (`add_display`, the view
 // transmission texture the anchor of nif_material.rs keeps in every view). Returned as the
 // linear difference with alpha 0 (Bevy's premultiplied blend for AlphaMode::Add adds it).
+//
+// Placed view (NVF_PLACES, a view that shows another place through a seamless door): the
+// vertex hands its instance on (`GlowOut::instance_index`, flat) and the fragment starts with
+// the doorway's mask (bevy_pbr nvf_places.wesl) at the glow mesh's own place.
 
 import bevy_pbr::{
     render::mesh_functions,
@@ -48,6 +52,8 @@ import bevy_pbr::render::mesh_view_bindings::{view_transmission_texture, view_tr
 @if(DISTANCE_FOG) import bevy_pbr::render::mesh_view_bindings::fog;
 @if(DISTANCE_FOG) import bevy_pbr::render::pbr_functions::apply_fog;
 @if(TONEMAP_IN_SHADER) import bevy_core_pipeline::tonemapping::tone_mapping;
+@if(NVF_PLACES) import bevy_pbr::render::nvf_places::{nvf_drawn, nvf_place_code};
+@if(NVF_PLACES && DISTANCE_FOG) import bevy_pbr::render::nvf_places::nvf_fog_of;
 
 struct GlowParams {
     // x: night share times the peak; y, z: distance where the reach fade starts and ends;
@@ -81,6 +87,8 @@ struct GlowOut {
     @location(3) @interpolate(flat) kind: f32,
     // A shaft's drawn half widths at `a` and `b` (the same at all four corners).
     @location(4) @interpolate(flat) widths: vec2<f32>,
+    // The mesh's instance, for the placed view's mask (NVF_PLACES).
+    @if(NVF_PLACES) @location(5) @interpolate(flat) instance_index: u32,
 }
 
 // One output pixel's and one render pixel's size (world units) at distance `d` (the main
@@ -161,6 +169,7 @@ fn vertex(vertex: GlowVertex) -> GlowOut {
     out.corner = corner;
     out.kind = kind;
     out.widths = widths;
+    @if(NVF_PLACES) out.instance_index = vertex.instance_index;
     out.color = vec4<f32>(vertex.color.rgb * (glow.shape.x * share * reach * shimmer), 1.0);
     return out;
 }
@@ -198,11 +207,16 @@ fn profile(corner: vec2<f32>, kind: f32) -> f32 {
 }
 
 // What ordinary materials' post-lighting step does to a colour (bevy_pbr
-// `main_pass_post_lighting_processing`): the view's fog, then, without HDR, the tonemapping.
-fn post(c: vec3<f32>, world_position: vec3<f32>, frag: vec2<f32>) -> vec3<f32> {
+// `main_pass_post_lighting_processing`): the fog, then, without HDR, the tonemapping. The fog
+// is the view's, in a placed view (NVF_PLACES) that of the glow mesh's own place `place`
+// (bevy_pbr nvf_places.wesl `nvf_fog_of`: the staged exterior's seen from indoors).
+fn post(c: vec3<f32>, world_position: vec3<f32>, frag: vec2<f32>, place: u32) -> vec3<f32> {
     var o = vec4<f32>(c, 1.0);
-    @if(DISTANCE_FOG) {
+    @if(DISTANCE_FOG && !NVF_PLACES) {
         o = apply_fog(fog, o, world_position, view.world_position.xyz, frag);
+    }
+    @if(DISTANCE_FOG && NVF_PLACES) {
+        o = apply_fog(nvf_fog_of(place), o, world_position, view.world_position.xyz, frag);
     }
     @if(TONEMAP_IN_SHADER) {
         o = tone_mapping(o, view.color_grading);
@@ -233,6 +247,9 @@ fn add_display(colour: vec3<f32>, under: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn fragment(in: GlowOut) -> @location(0) vec4<f32> {
+    @if(NVF_PLACES) if !nvf_drawn(in.world_position, nvf_place_code(in.instance_index)) {
+        discard;
+    }
     var corner = in.corner;
     if in.kind > 0.5 && in.kind < 2.5 {
         corner.x = shaft_x(corner.x, corner.y, in.widths);
@@ -244,6 +261,8 @@ fn fragment(in: GlowOut) -> @location(0) vec4<f32> {
     // The card's profile, in display values.
     let display = in.color.rgb * shape;
     let linear = pow(max(display, vec3<f32>(0.0)), vec3<f32>(2.2));
-    let added = max(post(linear, in.world_position, in.position.xy) - post(vec3<f32>(0.0), in.world_position, in.position.xy), vec3<f32>(0.0));
+    @if(NVF_PLACES) let place = nvf_place_code(in.instance_index);
+    @if(!NVF_PLACES) let place = 0u;
+    let added = max(post(linear, in.world_position, in.position.xy, place) - post(vec3<f32>(0.0), in.world_position, in.position.xy, place), vec3<f32>(0.0));
     return vec4<f32>(add_display(added, behind(in.position.xy)), 0.0);
 }

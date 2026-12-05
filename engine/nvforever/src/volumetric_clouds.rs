@@ -4602,35 +4602,40 @@ pub(crate) mod tests {
         assert_eq!(crate::medium::EMPTY_DISTANCE, -1.0, "the march's empty distance is the medium's");
     }
 
-    /// volumetric_clouds.wesl with its imports replaced by stand-ins (the fields it reads of
-    /// Bevy's types) and the medium's upsample and nvf_assets' tone input modules pasted in, as
-    /// plain WGSL. Only a run of
-    /// the game proves the composed shader (the WESL imports, the material bind group).
+    /// volumetric_clouds.wesl composed as its pipeline composes it (Bevy's WESL compiler over
+    /// the vendored Bevy modules, the medium's upsample and nvf_assets' tone input) and
+    /// validated by naga, with the placed view's mask (`NVF_PLACES`) and without, the mask only
+    /// in the first. Only a run of the game proves the material bind group.
     #[test]
     fn the_material_shader_is_valid_wgsl() {
+        use crate::mesh_blend_shader_tests::{compose, vendored_modules};
+        use bevy::shader::ShaderDefVal;
         use wgpu::naga;
         let shader = include_str!("volumetric_clouds.wesl").replace("\r\n", "\n");
         assert!(shader.contains("import nvforever::medium_upsample::"), "the upsample module is imported by its path");
-        let mut body = String::new();
-        let mut in_import = false;
-        for line in shader.lines() {
-            if in_import || line.starts_with("import ") {
-                in_import = !line.trim_end().ends_with(';');
-                continue;
-            }
-            body.push_str(line);
-            body.push('\n');
+        let mut modules = vendored_modules();
+        for (name, source) in [
+            ("nvforever/volumetric_clouds", include_str!("volumetric_clouds.wesl")),
+            ("nvforever/medium_upsample", include_str!("medium_upsample.wesl")),
+            ("nvf_assets/tone_input", include_str!("../../nvf-assets/src/tone_input.wesl")),
+        ] {
+            modules.push((format!("embedded://{name}.wesl"), source.into()));
         }
-        let body = body.replace("constants::MATERIAL_BIND_GROUP", "2");
-        let stand_ins = "struct VertexOutput {\n    @builtin(position) position: vec4<f32>,\n    @location(0) world_position: vec4<f32>,\n};\nstruct View { unjittered_clip_from_world: mat4x4<f32>, world_position: vec3<f32>, };\n@group(0) @binding(0) var<uniform> view: View;\n";
-        let source = format!(
-            "{stand_ins}{}\n{}\n{body}",
-            include_str!("medium_upsample.wesl").replace("\r\n", "\n"),
-            include_str!("../../nvf-assets/src/tone_input.wesl").replace("\r\n", "\n")
-        );
-        let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
-        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty()).validate(&module).unwrap_or_else(|e| panic!("{e:?}"));
-        assert!(module.entry_points.iter().any(|e| e.name == "fragment"));
+        for places in [false, true] {
+            let defs = vec![
+                ShaderDefVal::Bool("NVF_PLACES".into(), places),
+                "VERTEX_POSITIONS".into(),
+                "VERTEX_NORMALS".into(),
+                "VERTEX_OUTPUT_INSTANCE_INDEX".into(),
+                "AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_3".into(),
+                "AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_6".into(),
+                ShaderDefVal::UInt("MATERIAL_BIND_GROUP".into(), 3),
+            ];
+            let source = compose(&modules, "embedded://nvforever/volumetric_clouds.wesl", &defs);
+            let module = naga::front::wgsl::parse_str(&source).unwrap();
+            assert!(module.entry_points.iter().any(|e| e.name == "fragment"), "places={places}");
+            assert_eq!(source.contains("nvf_drawn"), places, "the placed view's mask only with its def");
+        }
         for binding in [
             "@group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> compose: CloudCompose;",
             "@group(constants::MATERIAL_BIND_GROUP) @binding(1) var far_light: texture_2d<f32>;",

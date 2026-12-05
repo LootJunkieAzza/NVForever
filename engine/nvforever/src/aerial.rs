@@ -411,8 +411,9 @@ const BEVY_APPLY_FOG: &str = "@if(DISTANCE_FOG)\nfn apply_fog(";
 /// The haze's fog call (haze.rs `HAZE_FOG_CALL`) wrapped by `nvf_aerial`.
 const AERIAL_FOG_CALL: &str = "        return nvf_aerial(fog_params, input_color, view_to_world, distance, nvf_haze(fog_params, view_to_world, view_world_position, distance, scattering));";
 
-/// `nvf_aerial`, put before `apply_fog`. The `NVF_AERIAL_*` words are the Rust constants above,
-/// written in by [`aerial_function`].
+/// `nvf_aerial`, put before `apply_fog`; its sun is the haze's (haze.rs `nvf_fog_sun`: the
+/// fragment's own place's in a placed view). The `NVF_AERIAL_*` words are the Rust constants
+/// above, written in by [`aerial_function`].
 const AERIAL_FUNCTION: &str = "// NVForever (nvforever aerial.rs AERIAL_FUNCTION): aerial perspective, an enhanced-look switch.
 // After Hoffman and Preetham, \"Rendering Outdoor Light Scattering in Real Time\" (GDC 2002): the
 // in-scattered colour follows the view ray's direction (the sky toward it, a Henyey-Greenstein
@@ -442,9 +443,10 @@ fn nvf_aerial(
     let air = mix(fog_params.nvf_params[1].rgb, fog_params.nvf_params[2].rgb, smoothstep(0.0, NVF_AERIAL_LOWER_SIN, ray.y));
     var lobe_weight: f32 = 0.0;
     let lobe_strength = fog_params.nvf_params[0].w;
-    if lobe_strength != 0.0 && view_bindings::lights.n_directional_lights > 0u {
+    let sun = nvf_fog_sun();
+    if lobe_strength != 0.0 && sun < view_bindings::lights.n_directional_lights {
         let g: f32 = NVF_AERIAL_HG_G;
-        let toward = sign(lobe_strength) * dot(ray, view_bindings::lights.directional_lights[0].direction_to_light);
+        let toward = sign(lobe_strength) * dot(ray, view_bindings::lights.directional_lights[sun].direction_to_light);
         let q = (1.0 - g) * (1.0 - g) / max(1.0 + g * g - 2.0 * g * toward, 1e-6);
         lobe_weight = clamp(abs(lobe_strength) * q * sqrt(q), 0.0, 1.0);
     }
@@ -1212,11 +1214,12 @@ mod tests {
         assert_eq!(fog.matches("nvf_params").count(), 5, "the marker, the weights, the colour, the sun colour, the lobe's weight");
     }
 
-    /// The fog uniform grew by three vec4s at its end, in Rust and in the shader.
+    /// The fog uniform grew by three vec4s at its end, in Rust and in the shader; the staged
+    /// place's fog (bevy_pbr fog.rs `GpuFog::staged`, NVForever places) follows, as large.
     #[test]
     fn the_fog_uniform_carries_three_more_vectors() {
         use bevy::render::render_resource::ShaderType;
-        assert_eq!(<bevy::pbr::GpuFog as ShaderType>::min_size().get(), 64 + 3 * 16);
+        assert_eq!(<bevy::pbr::GpuFog as ShaderType>::min_size().get(), 2 * (64 + 3 * 16));
         assert_eq!(bevy::pbr::DistanceFog::default().nvf_params, [Vec4::ZERO; 3]);
         assert_eq!(crate::sky::initial_fog().nvf_params, [Vec4::ZERO; 3]);
         let types = vendored("mesh_view_types.wesl");
@@ -1227,15 +1230,17 @@ mod tests {
 
     /// The composed fog path (fog.rs GAME_FOG in the vendored fog.wesl, the haze's and this
     /// module's functions as written into the vendored pbr_functions.wesl, the edited call) is
-    /// valid WGSL with the vendored `Fog` struct, and its layout is the Rust one. Only a run of
-    /// the game proves the composed shader (the imports, the defs).
+    /// valid WGSL with the vendored `Fog` struct, with the placed view's def (the fog's sun of
+    /// the fragment's place, haze.rs `nvf_fog_sun`) and without, and its layout is the Rust one.
+    /// Only a run of the game proves the composed shader (the imports, the defs).
     #[test]
     fn the_patched_fog_path_is_valid_wgsl() {
         use wgpu::naga;
         let types = vendored("mesh_view_types.wesl");
         let fog_struct = {
-            let s = &types[types.find("struct Fog {").unwrap()..];
-            s[..s.find("\n}\n").unwrap() + 3].to_string()
+            let s = &types[types.find("struct FogCore {").unwrap()..];
+            let fog = s.find("struct Fog {").unwrap();
+            s[..fog + s[fog..].find("\n}\n").unwrap() + 3].to_string()
         };
         let stand_ins = "struct DirectionalLight {
     color: vec4<f32>,
@@ -1258,18 +1263,23 @@ struct Lights {
             let s = &patched[patched.find(&format!("fn {name}(")).unwrap()..];
             s[..s.find("\n}\n").unwrap() + 3].to_string()
         };
-        let ours = format!("{}\n{}", function("nvf_haze"), function("nvf_aerial")).replace("mesh_view_types::Fog", "Fog").replace("view_bindings::lights", "lights").replace("package::render::fog::", "");
+        let ours = format!("{}\n{}\n{}", function("nvf_fog_sun"), function("nvf_haze"), function("nvf_aerial")).replace("mesh_view_types::Fog", "Fog").replace("view_bindings::lights", "lights").replace("package::render::fog::", "");
         let call = AERIAL_FOG_CALL.to_string();
-        let source = format!(
-            "{fog_struct}\n{stand_ins}\n{fog_functions}\n{ours}\nfn apply_fog_call(fog_params: Fog, input_color: vec4<f32>, view_to_world: vec3<f32>, view_world_position: vec3<f32>, distance: f32, scattering: vec3<f32>) -> vec4<f32> {{\n{call}\n}}\nfn use_uniform() -> vec4<f32> {{\n    return apply_fog_call(fog_uniform, vec4<f32>(0.5), vec3<f32>(1000.0, 10.0, 0.0), vec3<f32>(0.0), 1000.05, vec3<f32>(0.0));\n}}\n"
-        );
-        let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
-        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty()).validate(&module).unwrap_or_else(|e| panic!("{e:?}"));
-        let (_, fog_type) = module.types.iter().find(|(_, t)| t.name.as_deref() == Some("Fog")).expect("Fog");
-        let naga::TypeInner::Struct { members, span } = &fog_type.inner else { panic!("Fog is a struct") };
-        assert_eq!(*span, 112);
-        let last = members.last().unwrap();
-        assert_eq!((last.name.as_deref(), last.offset), (Some("nvf_params"), 64));
+        for places in [false, true] {
+            let ours = crate::sun_visibility::tests::resolve_known(&ours, &[("NVF_PLACES", places)]);
+            assert!(!ours.contains("@if("), "places {places}: every condition resolved");
+            let source = format!(
+                "{fog_struct}\n{stand_ins}\n{}\n{fog_functions}\n{ours}\nfn apply_fog_call(fog_params: Fog, input_color: vec4<f32>, view_to_world: vec3<f32>, view_world_position: vec3<f32>, distance: f32, scattering: vec3<f32>) -> vec4<f32> {{\n{call}\n}}\nfn use_uniform() -> vec4<f32> {{\n    return apply_fog_call(fog_uniform, vec4<f32>(0.5), vec3<f32>(1000.0, 10.0, 0.0), vec3<f32>(0.0), 1000.05, vec3<f32>(0.0));\n}}\n",
+                if places { crate::haze::PLACES_STAND_INS } else { "" }
+            );
+            let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("places {places}: {}", e.emit_to_string(&source)));
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty()).validate(&module).unwrap_or_else(|e| panic!("places {places}: {e:?}"));
+            let (_, fog_type) = module.types.iter().find(|(_, t)| t.name.as_deref() == Some("Fog")).expect("Fog");
+            let naga::TypeInner::Struct { members, span } = &fog_type.inner else { panic!("Fog is a struct") };
+            assert_eq!(*span, 224);
+            let offset = |name: &str| members.iter().find(|m| m.name.as_deref() == Some(name)).map(|m| m.offset);
+            assert_eq!((offset("nvf_params"), offset("staged")), (Some(64), Some(112)));
+        }
     }
 
     #[test]

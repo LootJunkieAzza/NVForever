@@ -5,6 +5,10 @@
 // alpha falls below its cutoff then held depth where the main pass drew nothing, and
 // the clear colour showed through whatever lay behind it (docs/spec-notes/nif.md §6
 // "Alpha", "Vertex alpha and the test").
+//
+// NVF_PLACES (a view that shows another place through a seamless door): the doorway's mask
+// first (bevy_pbr nvf_places.wesl), the very test nif_material.wesl makes at the same world
+// position, so the depth-Equal main pass keeps exactly what this pass wrote.
 
 import bevy_pbr::{
     prepass::io::VertexOutput,
@@ -19,6 +23,7 @@ import bevy_pbr::{
 };
 @if(MAY_DISCARD) import nvf_assets::nif_surface_bindings::{nif_surface, standard_material, holes_alpha, base_color_texel};
 @if(COVERAGE_MASK) import nvf_assets::coverage::{edge_share, sample_mask};
+@if(NVF_PLACES) import bevy_pbr::render::nvf_places::{nvf_drawn, nvf_place_code};
 
 // Bevy's cutoff for blended shapes in a depth-only pass (its PREMULTIPLIED_ALPHA_CUTOFF).
 @if(MAY_DISCARD) const BLENDED_CUTOFF: f32 = 0.05;
@@ -62,10 +67,14 @@ fn fragment(in: VertexOutput) -> MotionOutput {
     return out;
 }
 
-// The dither and the alpha test, which discard the fragment. Returns the samples the
-// fragment covers: all of them, but for an alpha-tested shape's soft edge (COVERAGE_MASK).
+// The placed view's mask, the dither and the alpha test, which discard the fragment. Returns
+// the samples the fragment covers: all of them, but for an alpha-tested shape's soft edge
+// (COVERAGE_MASK).
 fn test_fragment(in: VertexOutput) -> u32 {
     var mask = 0xffffffffu;
+    @if(NVF_PLACES) if !nvf_drawn(in.world_position.xyz, nvf_place_code(in.instance_index)) {
+        discard;
+    }
     @if(VISIBILITY_RANGE_DITHER) visibility_range_dither(in.position, in.visibility_range_dither);
     @if(MAY_DISCARD) let standard = standard_material(in.instance_index);
     @if(MAY_DISCARD) let surface = nif_surface(in.instance_index);

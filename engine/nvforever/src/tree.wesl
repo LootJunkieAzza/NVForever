@@ -21,6 +21,11 @@
 // the sun's shadow taken outside the crown on leaf cards (NVF_CROWN_SHADOW) and
 // soft cut-out edges where the view is multisampled (SOFT_EDGES; nvf_assets
 // nif_material.rs `soft_edges`).
+//
+// Placed view (NVF_PLACES, a view that shows another place through a seamless door): the
+// fragment starts with the doorway's mask (bevy_pbr nvf_places.wesl) at the mesh's own
+// place; the depth prepass (fade_prepass.wesl, Bevy's) makes the same test with this vertex
+// shader's position.
 
 import bevy_pbr::{
     render::mesh_functions,
@@ -34,6 +39,7 @@ import bevy_render::globals::Globals;
 @if(!PREPASS_PIPELINE) import bevy_pbr::render::pbr_fragment::pbr_input_from_standard_material;
 @if(!PREPASS_PIPELINE) import bevy_pbr::render::pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing};
 @if(!PREPASS_PIPELINE && VISIBILITY_RANGE_DITHER) import bevy_pbr::render::pbr_functions::visibility_range_dither;
+@if(!PREPASS_PIPELINE && NVF_PLACES) import bevy_pbr::render::nvf_places::{nvf_drawn, nvf_place_code};
 @if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS) import bevy_pbr::prepass::bindings::previous_view_uniforms;
 // The prepass view bind group holds the globals at binding 1 (the main pass at 11).
 @if(PREPASS_PIPELINE) @group(0) @binding(1) var<uniform> globals: Globals;
@@ -176,6 +182,9 @@ fn fragment(
     in: VertexOutput,
     @builtin(front_facing) is_front: bool,
 ) -> FragmentOutput {
+    @if(!PREPASS_PIPELINE && NVF_PLACES) if !nvf_drawn(in.world_position.xyz, nvf_place_code(in.instance_index)) {
+        discard;
+    }
     @if(!PREPASS_PIPELINE && VISIBILITY_RANGE_DITHER) visibility_range_dither(in.position, in.visibility_range_dither);
     var pbr_input = pbr_input_from_standard_material(in, is_front);
     // The share of the pixel's samples the leaf covers: 1 at the cutoff and above, falling

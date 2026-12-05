@@ -500,27 +500,80 @@ fn complete_nif_forward_and_prepass_compose_with_both_interfaces() {
     // The detail's height blending functions (#2550) live in this crate.
     modules.push(("embedded://nvforever/terrain_weights.wesl".into(), include_str!("terrain_weights.wesl").into()));
     // #2149/#2661: the blend's forward pass at the stored layout and at the 4 x 4 surface's.
+    // Each with the placed view's mask (NVF_PLACES, seamless doors) and without: the main pass
+    // and its depth prepass both test it, and a pipeline without the def has none of it.
     use nvf_assets::nif_surface_blend::HeightLayout;
-    for bindless in [false, true] { for blend in [false, true] { for prepass in [false, true] {
+    for bindless in [false, true] { for blend in [false, true] { for prepass in [false, true] { for places in [false, true] {
         let entry = if prepass { "embedded://nvf_assets/nif_prepass.wesl" } else { "embedded://nvf_assets/nif_material.wesl" };
         // SOFT_EDGES is a main-pass variant; the unlit diagnostics write its coverage.
         let soft: &[bool] = if prepass { &[false] } else { &[false, true] };
         let layouts: &[HeightLayout] = if blend && !prepass { &[HeightLayout::STORED, HeightLayout::new(4)] } else { &[HeightLayout::STORED] };
         for (&soft_edges, &layout) in soft.iter().flat_map(|s| layouts.iter().map(move |l| (s, l))) {
-            let blended = compose(&modules, entry, &nif_defs(bindless, blend, prepass, soft_edges, layout));
+            let defs = |blend: bool| {
+                let mut defs = nif_defs(bindless, blend, prepass, soft_edges, layout);
+                defs.push(ShaderDefVal::Bool("NVF_PLACES".into(), places));
+                defs
+            };
+            let blended = compose(&modules, entry, &defs(blend));
+            assert_eq!(blended.contains("nvf_drawn"), places, "{entry} bindless={bindless} blend={blend} soft_edges={soft_edges}: the mask with NVF_PLACES only");
             if blend && !bindless {
                 // [design] Every texture the blend pipeline's shader uses is a binding of the
                 // ordinary NIF pipeline's layout for the same key: the same view and mesh
                 // bindings, and in the material group only StandardMaterial's and the
                 // ordinary extension's slots 51 and 53 (which the ordinary shader may leave
                 // unused, its layout still has them: nif_material.rs NifSurface).
-                let mut ordinary = texture_bindings(&compose(&modules, entry, &nif_defs(bindless, false, prepass, soft_edges, layout)));
+                let mut ordinary = texture_bindings(&compose(&modules, entry, &defs(false)));
                 ordinary.extend([(3, 51), (3, 53)]);
                 let blended = texture_bindings(&blended);
-                assert!(blended.is_subset(&ordinary), "prepass={prepass} soft_edges={soft_edges}: {:?}", blended.difference(&ordinary).collect::<Vec<_>>());
+                assert!(blended.is_subset(&ordinary), "prepass={prepass} soft_edges={soft_edges} places={places}: {:?}", blended.difference(&ordinary).collect::<Vec<_>>());
             }
         }
-    }}}
+    }}}}
+}
+
+/// The placed view's mask (seamless doors: bevy_pbr nvf_places.wesl under `NVF_PLACES`) in
+/// NVForever's other fragment entries of place geometry: the first-person NIF main pass, the
+/// NIF depth prepass's other entries and fade_prepass.wesl's (both pair with depth-Equal main
+/// passes), the plants', the water's, the distant glows', the sky parts' and the cloud
+/// proxy's. Each composes and validates with the def and holds the mask, and holds none of it
+/// without: the pipeline there always was. The NIF and landscape main passes are composed so
+/// in `complete_nif_forward_and_prepass_compose_with_both_interfaces` and
+/// `terrain_surface_bake_composes_for_the_folded_base`.
+#[test]
+fn the_placed_view_mask_is_in_every_place_fragment_with_its_def_only() {
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut modules = vendored_modules();
+    // grass.wesl lights with the display-value sum lights.rs patches into pbr_functions.
+    let functions = &mut modules.iter_mut().find(|(p, _)| p == "embedded://bevy_pbr/render/pbr_functions.wesl").expect("pbr_functions").1;
+    *functions = crate::lights::display_patched(&functions.replace("\r\n", "\n")).expect("the display patch applies");
+    for (package, root) in [("nvf_assets", manifest.join("../nvf-assets/src")), ("nvforever", manifest.join("src"))] {
+        sources(&root, package, &root, &mut modules);
+    }
+    use nvf_assets::nif_surface_blend::HeightLayout;
+    // (module, a prepass pipeline, the variant's defs)
+    let cases: [(&str, bool, &[&str]); 12] = [
+        ("nvf_assets/nif_material", false, &["FIRST_PERSON_DEPTH"]),
+        ("nvf_assets/nif_prepass", true, &["FIRST_PERSON_DEPTH"]),
+        ("nvf_assets/nif_prepass", true, &["COVERAGE_MASK", "COVERAGE_SAMPLES_4"]),
+        ("nvf_assets/nif_prepass", true, &["MOTION_VECTOR_PREPASS", "MOTION_VECTOR_PREPASS_OR_DEFERRED_PREPASS", "PREPASS_FRAGMENT", "VISIBILITY_RANGE_DITHER"]),
+        ("nvf_assets/fade_prepass", true, &["VISIBILITY_RANGE_DITHER"]),
+        ("nvf_assets/fade_prepass", true, &["COVERAGE_MASK", "COVERAGE_SAMPLES_8", "GRASS_SHARE"]),
+        ("nvforever/grass", false, &["VERTEX_UVS_B"]),
+        ("nvforever/tree", false, &["VERTEX_UVS_B", "TREE_LEAVES"]),
+        ("nvforever/water", false, &["VIEW_TRANSMISSION_TEXTURE", "DEPTH_PREPASS"]),
+        ("nvforever/distant_lights", false, &["DISTANCE_FOG", "VIEW_TRANSMISSION_TEXTURE"]),
+        ("nvforever/sky", false, &[]),
+        ("nvforever/volumetric_clouds", false, &[]),
+    ];
+    for (module, prepass, extra) in cases {
+        for places in [false, true] {
+            let mut defs = nif_defs(false, false, prepass, false, HeightLayout::STORED);
+            defs.extend(extra.iter().map(|d| ShaderDefVal::from(*d)));
+            defs.push(ShaderDefVal::Bool("NVF_PLACES".into(), places));
+            let composed = compose(&modules, &format!("embedded://{module}.wesl"), &defs);
+            assert_eq!(composed.contains("nvf_drawn"), places, "{module} {extra:?} places={places}");
+        }
+    }
 }
 
 /// `nif_material.wesl` without the authored materials' debug code (#2981, nvf-assets
@@ -707,9 +760,14 @@ fn terrain_surface_bake_composes_for_the_folded_base() {
     // TerrainLayersKey), through the same CPU ShaderCache and naga validation.
     // #2550/#2551: the bake copy of a folded base keeps the near draw's height blending and
     // anti-tiling (terrain.rs `TerrainLayersKey`), so terrain.wesl composes with them too.
+    // The near draw also with the placed view's mask (NVF_PLACES, seamless doors), which only
+    // that def brings; a bake is drawn by no placed view.
     let modules = terrain_modules();
-    for bindless in [false, true] { for bake in [false, true] { for (height, anti) in [(false, false), (true, false), (false, true), (true, true)] {
-        compose(&modules, "embedded://nvforever/terrain.wesl", &terrain_defs(bindless, bake, height, anti, false));
+    for bindless in [false, true] { for (bake, places) in [(false, false), (true, false), (false, true)] { for (height, anti) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut defs = terrain_defs(bindless, bake, height, anti, false);
+        defs.push(ShaderDefVal::Bool("NVF_PLACES".into(), places));
+        let composed = compose(&modules, "embedded://nvforever/terrain.wesl", &defs);
+        assert_eq!(composed.contains("nvf_drawn"), places, "bindless={bindless} bake={bake} height={height} anti={anti}");
     }}}
     assert!(!include_str!("terrain.wesl").contains("SURFACE_BAKE_LAYER"), "layer copies use the single-texture capture");
     // The bake's return comes after every composition path, so it stores what they compose.

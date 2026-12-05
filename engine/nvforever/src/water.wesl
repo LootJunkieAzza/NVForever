@@ -2,6 +2,10 @@
 // which parts are documented and which are hypotheses.
 //
 // Bevy world space: y up. Game space (x, y, z) = Bevy (x, -z, y).
+//
+// Placed view (NVF_PLACES, a view that shows another place through a seamless door): the
+// fragment starts with the doorway's mask (bevy_pbr nvf_places.wesl) at the water mesh's own
+// place, and the body's lighting takes that place (its place bits in the PBR input's flags).
 
 import bevy_pbr::{
     render::forward_io::VertexOutput,
@@ -19,6 +23,11 @@ import bevy_pbr::{
 @if(NVF_SUN_VISIBILITY) import nvforever::sun_visibility::nvf_sun_visibility;
 import nvforever::caustics::nvf_caustics_filtered;
 import nvf_assets::first_person_depth::FIRST_PERSON_DEPTH_SHARE;
+@if(NVF_PLACES) import bevy_pbr::render::nvf_places::{nvf_drawn, nvf_place_code};
+@if(NVF_PLACES) import bevy_pbr::render::{mesh_functions::get_flags, mesh_types::MESH_FLAGS_PLACE_MASK};
+// The water's own place's sun and fog in a placed view (its highlight, a traced hit's fog).
+@if(NVF_PLACES) import bevy_pbr::render::nvf_places::{nvf_is_staged, nvf_light_place};
+@if(NVF_PLACES && DISTANCE_FOG) import bevy_pbr::render::nvf_places::nvf_fog_of;
 
 // During temporal upscaling, the main pass occupies only the render-sized region
 // of full-sized attachments. Geometry UVs and texture UVs are distinct.
@@ -412,6 +421,10 @@ fn shoreline_foam(g: vec2<f32>, depth: f32, t: f32) -> f32 {
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let pos = in.world_position.xyz;
+    // The placed view's mask (NVF_PLACES, notes at the top), before anything is counted.
+    @if(NVF_PLACES) if !nvf_drawn(pos, nvf_place_code(in.instance_index)) {
+        discard;
+    }
     // The counter's writes turn off the GPU's early depth test, so water behind the
     // scene is thrown away here, before the costly part, as the depth test would. What
     // is left counts, at the reflected height, one pixel in 16 (#1060).
@@ -581,6 +594,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
 
     // The water body is lit like a diffuse surface facing up (from either side).
     var pbr = pbr_types::pbr_input_new();
+    // The water's own place for the lighting's test of each light (NVF_PLACES): the place
+    // bits alone, so it still receives no shadows (pbr_input_new's flags are 0).
+    @if(NVF_PLACES) pbr.flags = get_flags(in.instance_index) & MESH_FLAGS_PLACE_MASK;
     // The body and its surface flecks have the same diffuse, zero-reflectance lighting.
     // At covered pixels evaluate white once and apply each albedo before post-processing.
     let has_foam = shore_foam > 0.0;
@@ -646,14 +662,27 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
             @if(!TONEMAP_IN_SHADER) sky = mix(sky, traced.rgb, traced.w);
         }
         reflected = select(water.reflection.rgb, sky, water.reflection.a > 0.5);
-        if lights.n_directional_lights > 0u {
-            // The sun's highlight: directional light 0, or with the sun visibility's
-            // plumbing the light flagged as the outdoor sun (none flagged indoors: 0, as
-            // without it).
-            var sun_index = 0u;
+        // The sun's highlight: directional light 0, or with the sun visibility's plumbing the
+        // light flagged as the outdoor sun (none flagged indoors: 0, as without it). In a
+        // placed view (NVF_PLACES) the first light of the water's own place (the other place's
+        // sun reaches it through the doorway at most, bevy_pbr nvf_places.wesl), the flagged
+        // one only for the current place's water (the outdoor sun is the current exterior's),
+        // and none when its place has no directional light.
+        var sun_index = 0u;
+        var sun_here = lights.n_directional_lights > 0u;
+        var flagged_here = true;
+        @if(NVF_PLACES) {
+            let staged = nvf_is_staged(nvf_place_code(in.instance_index));
+            flagged_here = !staged;
+            while sun_index < lights.n_directional_lights && nvf_is_staged(nvf_light_place(lights.directional_lights[sun_index].flags)) != staged {
+                sun_index += 1u;
+            }
+            sun_here = sun_index < lights.n_directional_lights;
+        }
+        if sun_here {
             @if(NVF_SUN_VISIBILITY)
             for (var i = 0u; i < lights.n_directional_lights; i += 1u) {
-                if (lights.directional_lights[i].flags & DIRECTIONAL_LIGHT_FLAGS_NVF_OUTDOOR_SUN_BIT) != 0u {
+                if flagged_here && (lights.directional_lights[i].flags & DIRECTIONAL_LIGHT_FLAGS_NVF_OUTDOOR_SUN_BIT) != 0u {
                     sun_index = i;
                     break;
                 }
@@ -701,7 +730,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     @if(TONEMAP_IN_SHADER) if traced.w > 0.0 {
         let sky_shown = pbr_functions::main_pass_post_lighting_processing(pbr, vec4(sky, 1.0)).rgb;
         var hit_shown = traced.rgb;
-        @if(DISTANCE_FOG) hit_shown = pbr_functions::apply_fog(distance_fog, vec4(hit_shown, 1.0), pos, view.world_position.xyz, in.position.xy).rgb;
+        @if(DISTANCE_FOG && !NVF_PLACES) hit_shown = pbr_functions::apply_fog(distance_fog, vec4(hit_shown, 1.0), pos, view.world_position.xyz, in.position.xy).rgb;
+        // The fog of the water's own place in a placed view (bevy_pbr nvf_places.wesl).
+        @if(DISTANCE_FOG && NVF_PLACES) hit_shown = pbr_functions::apply_fog(nvf_fog_of(nvf_place_code(in.instance_index)), vec4(hit_shown, 1.0), pos, view.world_position.xyz, in.position.xy).rgb;
         result = max(result + fr * edge * traced.w * (hit_shown - sky_shown), vec3(0.0));
     }
     if above && shot.z != 0.0 {

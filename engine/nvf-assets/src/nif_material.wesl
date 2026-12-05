@@ -66,12 +66,26 @@
 // pipboy_screen): the texel is the menus' picture as `pipboy_picture` makes it (rolled,
 // softened, washed, with noise; NifSurface::pipboy_a, pipboy_b), red stops at a ceiling and
 // the pixels are marked for the image-space grade.
+//
+// NVF_PLACES (every pipeline of a view that shows another place through a seamless door;
+// bevy_pbr nvf_places.wesl, docs/design/seamless-doors.md "Placed view"): a fragment the
+// doorway's mask leaves out is discarded, after the derivatives taken while every fragment
+// of the quad runs. Its place is its own instance's (`nvf_place_code`). The depth prepass
+// (nif_prepass.wesl, fade_prepass.wesl, Bevy's) leaves out the same fragments by the same
+// test at the same world position, so a depth-Equal main pass (nif_material.rs
+// `depth_equal`) still finds exactly the depth its prepass wrote.
 
 import bevy_pbr::{
     render::pbr_fragment::pbr_input_from_standard_material,
     render::pbr_functions::alpha_discard,
 };
 @if(VISIBILITY_RANGE_DITHER) import bevy_pbr::render::pbr_functions::visibility_range_dither;
+@if(NVF_PLACES) import bevy_pbr::render::nvf_places::{nvf_drawn, nvf_place_code};
+// The fragment's own place's ambient light, fog and suns in a placed view (NVF_PLACES):
+// `env_scene_light`, `view_emissive_scale`, `apply_shade_light`, the ambient highlight taken
+// out again and the fog on a multiplied shape.
+@if(NVF_PLACES && !PREPASS_PIPELINE) import bevy_pbr::render::nvf_places::{nvf_ambient_of, nvf_is_staged, nvf_light_place, nvf_place_of};
+@if(NVF_PLACES && !PREPASS_PIPELINE && DISTANCE_FOG) import bevy_pbr::render::nvf_places::nvf_fog_of;
 @if(TERRAIN_ANTI_TILING) import nvf_assets::terrain_pbr::{terrain_footprint, terrain_pbr_standard};
 
 @if(PREPASS_PIPELINE) import bevy_pbr::{
@@ -162,13 +176,19 @@ import nvf_assets::nif_surface_bindings::{NifSurface, nif_surface, standard_mate
 // alpha, nvforever lights.rs DISPLAY_HELPERS) the uniforms hold display values x the
 // light unit (x pi for a directional light), which view.exposure and 1/pi undo, as the
 // display-value sum does. Point lights are left out. Other views: 1 [hypothesis, from the
-// captures of the original; nif.md section 6 "Environment maps on other shapes"].
-@if(!PREPASS_PIPELINE && !NIF_SURFACE_BLEND) fn env_scene_light() -> vec3<f32> {
+// captures of the original; nif.md section 6 "Environment maps on other shapes"]. In a
+// placed view (NVF_PLACES) the light of the fragment's own place `place` alone: its ambient
+// light and its directional lights (bevy_pbr nvf_places.wesl), not the other place's sun.
+@if(!PREPASS_PIPELINE && !NIF_SURFACE_BLEND) fn env_scene_light(place: u32) -> vec3<f32> {
     if lights.ambient_color.a >= 0.0 {
         return vec3(1.0);
     }
-    var sum = lights.ambient_color.rgb * view.exposure;
+    @if(!NVF_PLACES) var sum = lights.ambient_color.rgb * view.exposure;
+    @if(NVF_PLACES) var sum = nvf_ambient_of(place).rgb * view.exposure;
     for (var i = 0u; i < lights.n_directional_lights; i += 1u) {
+        @if(NVF_PLACES) if nvf_is_staged(nvf_light_place(lights.directional_lights[i].flags)) != nvf_is_staged(place) {
+            continue;
+        }
         sum += lights.directional_lights[i].color.rgb * (view.exposure / 3.14159265);
     }
     return clamp(sum, vec3(0.0), vec3(1.0));
@@ -404,11 +424,14 @@ fn blend_colour_scale(a: f32) -> f32 {
 
 
 // The image space's Emissive Mult over the worldspace base image space's (nvforever
-// fog.rs and sky.rs `emissive_scale`), which the view's game fog carries in `bi.y`; 1
-// with any other fog, and in a view without fog (the scope's picture, which has no `fog`
-// binding).
-@if(!PREPASS_PIPELINE) fn view_emissive_scale() -> f32 {
-    @if(!PREPASS_PIPELINE && DISTANCE_FOG) return select(1.0, fog.bi.y, fog.mode == FOG_MODE_ATMOSPHERIC && fog.bi.y > 0.0);
+// fog.rs and sky.rs `emissive_scale`), which the game fog carries in `bi.y`: the view's, in a
+// placed view (NVF_PLACES) that of the fragment's own place `place` (bevy_pbr nvf_places.wesl
+// `nvf_fog_of`: a staged interior's is 1); 1 with any other fog, and in a view without fog
+// (the scope's picture, which has no `fog` binding).
+@if(!PREPASS_PIPELINE) fn view_emissive_scale(place: u32) -> f32 {
+    @if(!PREPASS_PIPELINE && DISTANCE_FOG && !NVF_PLACES) let place_fog = fog;
+    @if(!PREPASS_PIPELINE && DISTANCE_FOG && NVF_PLACES) let place_fog = nvf_fog_of(place);
+    @if(!PREPASS_PIPELINE && DISTANCE_FOG) return select(1.0, place_fog.bi.y, place_fog.mode == FOG_MODE_ATMOSPHERIC && place_fog.bi.y > 0.0);
     @if(!PREPASS_PIPELINE && !DISTANCE_FOG) return 1.0;
 }
 
@@ -477,7 +500,9 @@ const BODY_CLEARANCE: f32 = 24.0;
 // shadow map and the sun's own shadow map beyond the unseen body (nif_material.rs,
 // "Shade light"). Of the directional lights with shadows, the brightest is the sun and
 // the next is the auxiliary shade light (`ArmsShade`), which carries a tiny share of the
-// sun's strength only so Bevy keeps its shadow map active.
+// sun's strength only so Bevy keeps its shadow map active. In a placed view (NVF_PLACES)
+// only the lights of the fragment's own place count: the staged place's sun is in the view's
+// lights too, and may be the brighter (bevy_pbr nvf_places.wesl).
 //
 // Vendored `bevy_pbr::render::pbr_functions::apply_pbr_lighting` reads `nvf_shade_shadow`,
 // `nvf_shade_sun`, and `nvf_shade_aux` under `@if(SHADE_LIGHT)`, substituting `wanted`
@@ -492,6 +517,7 @@ const BODY_CLEARANCE: f32 = 24.0;
     if (in.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) == 0u {
         return in;
     }
+    @if(NVF_PLACES) let staged = nvf_is_staged(nvf_place_of(in.flags));
     let none = lights.n_directional_lights;
     var sun = none;
     var sun_amount = 0.0;
@@ -499,6 +525,9 @@ const BODY_CLEARANCE: f32 = 24.0;
     var shade_amount = 0.0;
     for (var i = 0u; i < none; i += 1u) {
         if (lights.directional_lights[i].flags & DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) == 0u {
+            continue;
+        }
+        @if(NVF_PLACES) if nvf_is_staged(nvf_light_place(lights.directional_lights[i].flags)) != staged {
             continue;
         }
         let colour = lights.directional_lights[i].color.rgb;
@@ -860,6 +889,10 @@ fn nif_fragment(
     @if(PIPBOY_SCREEN && VERTEX_UVS_A) let screen_uv = (standard_material(in.instance_index).uv_transform * vec3(in.uv, 1.0)).xy;
     @if(PIPBOY_SCREEN && VERTEX_UVS_A) let screen_dx = dpdx(screen_uv);
     @if(PIPBOY_SCREEN && VERTEX_UVS_A) let screen_dy = dpdy(screen_uv);
+    // The placed view's mask (NVF_PLACES, notes at the top), after the derivatives above.
+    @if(NVF_PLACES) if !nvf_drawn(in.world_position.xyz, nvf_place_code(in.instance_index)) {
+        discard;
+    }
     // Holes (nif_material.rs "Holes"): 1 in the edge band, 0 elsewhere.
     var holes_band = 0.0;
     @if(VERTEX_UVS_A) if surface.holes.x >= 0.0 && surface.holes.x < 255.0 {
@@ -1317,7 +1350,10 @@ fn nif_fragment(
     // display values, blew out white (nif.md §6 "Additive blend", 2026-10-25).
     // Unlit shapes without External Emittance and authored cut-out signs also bypass the scale [hypothesis, fitted
     // to the 2026-11-06 frames; nif.md §6 "Unlit shapes that are pictures, and cut-out signs"].
-    let emissive_scale = select(view_emissive_scale(), 1.0, surface.emissive_rule.x > 0.5 || (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS) == STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ADD);
+    // The fragment's place (NVF_PLACES; 0 otherwise): whose ambient light, fog and suns it takes.
+    @if(NVF_PLACES) let place = nvf_place_code(in.instance_index);
+    @if(!NVF_PLACES) let place = 0u;
+    let emissive_scale = select(view_emissive_scale(place), 1.0, surface.emissive_rule.x > 0.5 || (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS) == STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ADD);
     let e = vec4(pbr_input.material.emissive.rgb * emissive_scale, pbr_input.material.emissive.a);
     pbr_input.material.emissive = vec4(e.rgb * pbr_input.material.base_color.rgb, e.a);
     // [design] Metal base colour (#2981; docs/spec-notes/pbr-materials.md "Metal base colour"):
@@ -1350,11 +1386,15 @@ fn nif_fragment(
             let NdotV = max(dot(pbr_input.N, pbr_input.V), 0.0001);
             let spec = EnvBRDFApprox(F0, F_AB(m.perceptual_roughness, NdotV));
             let spec_occlusion = saturate(dot(F0, vec3(50.0 * 0.33)));
-            var ambient_spec = spec * spec_occlusion * lights.ambient_color.rgb * pbr_input.diffuse_occlusion;
+            // The ambient light Bevy's highlight took: the fragment's own place's in a placed
+            // view (bevy_pbr nvf_places.wesl `nvf_ambient_of`, as bevy_pbr's ambient light).
+            @if(!NVF_PLACES) let place_ambient = lights.ambient_color.rgb;
+            @if(NVF_PLACES) let place_ambient = nvf_ambient_of(place).rgb;
+            var ambient_spec = spec * spec_occlusion * place_ambient * pbr_input.diffuse_occlusion;
             if lights.ambient_color.a < 0.0 {
                 // A world view (nvforever lights.rs DISPLAY_HELPERS): the highlight Bevy added
                 // took the ambient colour as linear light (`nvf_ambient_ratio`).
-                ambient_spec *= pow(max(lights.ambient_color.rgb * view.exposure, vec3(1e-6)), vec3(1.2));
+                ambient_spec *= pow(max(place_ambient * view.exposure, vec3(1e-6)), vec3(1.2));
             }
             // Removed in full, also from a metal (metallic 1 with reflections on): the reflection
             // cube's light, where the view has one, takes the highlight's place (#2981 reflections).
@@ -1422,7 +1462,7 @@ fn nif_fragment(
             // × the scene light (env_how.y 2, the default for shapes without the window
             // flag; env_scene_light above).
             if surface.env_how.y > 1.5 {
-                reflection *= env_scene_light();
+                reflection *= env_scene_light(place);
             }
             // Debug switch NVF_PLAY_DEBUG_ENV_LIGHT=all|fade-flag (env_map.rs; env_how.y 1):
             // × the light the fragment receives, its lit colour's luminance over its base
@@ -1487,8 +1527,11 @@ fn nif_fragment(
     // recede behind fog instead of showing through it.
     @if(!PREPASS_PIPELINE && BLEND_MULTIPLY) var factor = multiply_factor(out.color.rgb, multiply_emissive);
     @if(!PREPASS_PIPELINE && BLEND_MULTIPLY && DISTANCE_FOG && NVF_PHYSICAL_PBR) if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT) != 0u {
-        let fog_black = apply_fog(fog, vec4(0.0, 0.0, 0.0, 1.0), pbr_input.world_position.xyz, view.world_position.xyz, pbr_input.frag_coord.xy).rgb;
-        let fog_white = apply_fog(fog, vec4(1.0, 1.0, 1.0, 1.0), pbr_input.world_position.xyz, view.world_position.xyz, pbr_input.frag_coord.xy).rgb;
+        // The fog of the fragment's own place in a placed view (bevy_pbr nvf_places.wesl).
+        @if(!NVF_PLACES) let place_fog = fog;
+        @if(NVF_PLACES) let place_fog = nvf_fog_of(place);
+        let fog_black = apply_fog(place_fog, vec4(0.0, 0.0, 0.0, 1.0), pbr_input.world_position.xyz, view.world_position.xyz, pbr_input.frag_coord.xy).rgb;
+        let fog_white = apply_fog(place_fog, vec4(1.0, 1.0, 1.0, 1.0), pbr_input.world_position.xyz, view.world_position.xyz, pbr_input.frag_coord.xy).rgb;
         let transmittance = saturate(fog_white - fog_black);
         factor = mix(vec3(1.0), factor, transmittance);
     }

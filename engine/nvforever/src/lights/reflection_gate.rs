@@ -120,8 +120,8 @@ pub const PHYSICAL_GATE_EDITS: [(&str, &str); 6] = [
     (
         "        @if(ENVIRONMENT_MAP) {
             indirect_light *= nvf_w.x;
-            if (view_bindings::light_probes.view_cubemap_index < 0) {
-                let nvf_env_fallback_lin = lighting::nvf_srgb_to_linear_hdr(view_bindings::lights.ambient_color.rgb * view_bindings::view.exposure) * diffuse_occlusion;
+            if (view_bindings::light_probes.view_cubemap_index < 0 || nvf_staged) {
+                let nvf_env_fallback_lin = lighting::nvf_srgb_to_linear_hdr(nvf_ambient_color().rgb * view_bindings::view.exposure) * diffuse_occlusion;
                 indirect_light += diffuse_color * nvf_env_fallback_lin * nvf_w.x / max(view_bindings::view.exposure, 1e-6);
             }
         }

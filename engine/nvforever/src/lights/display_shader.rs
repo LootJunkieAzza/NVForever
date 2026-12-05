@@ -372,11 +372,21 @@ fn nvf_spot_display(light_id: u32, P: vec3<f32>, N: vec3<f32>) -> vec3<f32> {
     return nvf_point_display(light_id, P, N) * (cone * cone);
 }
 
+// The ambient light of the fragment being lit, as Bevy's `ambient_color` holds it: in a placed
+// view (NVF_PLACES, seamless doors) its own place's, the staged place's for a fragment of it
+// (bevy_pbr nvf_places.wesl `nvf_ambient_of`, by the place `apply_pbr_lighting` takes at its
+// start); the view's otherwise.
+@if(!PREPASS_FRAGMENT)
+fn nvf_ambient_color() -> vec4<f32> {
+    @if(NVF_PLACES) return nvf_ambient_of(nvf_fragment_place);
+    @if(!NVF_PLACES) return view_bindings::lights.ambient_color;
+}
+
 // What is left of Bevy's ambient light in a world view, its highlight, takes the ambient
 // colour as linear light: the factor from the display value to it (a^2.2 / a).
 @if(!PREPASS_FRAGMENT)
 fn nvf_ambient_ratio() -> vec3<f32> {
-    return pow(max(view_bindings::lights.ambient_color.rgb * view_bindings::view.exposure, vec3(1e-6)), vec3(1.2));
+    return pow(max(nvf_ambient_color().rgb * view_bindings::view.exposure, vec3(1e-6)), vec3(1.2));
 }
 
 // A directional light's diffuse light on a surface facing N, as display values.
@@ -440,7 +450,7 @@ const DISPLAY_EDITS: [(&str, &str); 7] = [
     (
         "    // Total light\n",
         "    if nvf_display {
-        let nvf_ambient = view_bindings::lights.ambient_color.rgb * view_bindings::view.exposure * diffuse_occlusion;
+        let nvf_ambient = nvf_ambient_color().rgb * view_bindings::view.exposure * diffuse_occlusion;
         let nvf_sum = max(nvf_weights.x * nvf_ambient + nvf_weights.y * nvf_direct, vec3(0.0));
         // Held to 1 per channel, as the original's lit colour is (lights.rs GAME_CLIP).
         direct_light += nvf_display_to_linear(min(nvf_linear_to_display(diffuse_color) * nvf_sum, vec3(1.0))) / view_bindings::view.exposure;
@@ -456,11 +466,18 @@ fn nvf_display_lighting() -> bool {
     return view_bindings::lights.ambient_color.a < 0.0;
 }
 
+// The ambient light of the fragment being lit (as DISPLAY_HELPERS' `nvf_ambient_color`).
+@if(!PREPASS_FRAGMENT)
+fn nvf_ambient_color() -> vec4<f32> {
+    @if(NVF_PLACES) return nvf_ambient_of(nvf_fragment_place);
+    @if(!NVF_PLACES) return view_bindings::lights.ambient_color;
+}
+
 // What is left of Bevy's ambient light in a fallback view without an environment cubemap,
 // taking the ambient colour as exact IEC sRGB linear light.
 @if(!PREPASS_FRAGMENT)
 fn nvf_ambient_ratio() -> vec3<f32> {
-    let scaled = max(view_bindings::lights.ambient_color.rgb * view_bindings::view.exposure, vec3(1e-6));
+    let scaled = max(nvf_ambient_color().rgb * view_bindings::view.exposure, vec3(1e-6));
     return lighting::nvf_srgb_to_linear_hdr(scaled) / scaled;
 }
 
@@ -487,12 +504,19 @@ fn nvf_apply_pbr_lighting(
 /// Replacements in `apply_pbr_lighting` for Physical lighting: keeps Bevy's linear direct
 /// diffuse and specular loops active, routes world indirect lighting through procedural sky
 /// `ENVIRONMENT_MAP` IBL (without double-counting flat `ambient::ambient_light`), and keeps a
-/// fallback linear ambient path when `ENVIRONMENT_MAP` is absent.
+/// fallback linear ambient path when `ENVIRONMENT_MAP` is absent. In a placed view
+/// (`NVF_PLACES`, seamless doors) the environment map is the current place's: a fragment of the
+/// staged place reads none of it and takes the fallback's flat ambient of its own place.
 const PHYSICAL_EDITS: [(&str, &str); 8] = [
     ("@if(!PREPASS_FRAGMENT)\nfn apply_pbr_lighting(\n    in: pbr_types::PbrInput,\n) -> vec4<f32> {", PHYSICAL_HELPERS),
     (
         "    lighting_input.diffuse_color = diffuse_color;",
         "    let nvf_display = nvf_display_lighting();
+    // NVForever places (bevy_pbr nvf_places.wesl): whether the fragment is the staged place's.
+    @if(NVF_PLACES)
+    let nvf_staged = nvf_is_staged(nvf_fragment_place);
+    @if(!NVF_PLACES)
+    let nvf_staged = false;
     lighting_input.diffuse_color = diffuse_color;",
     ),
     (
@@ -531,8 +555,8 @@ const PHYSICAL_EDITS: [(&str, &str); 8] = [
     if (!use_ssr) {
         indirect_light += environment_light.specular * specular_occlusion;
     }",
-        "    let nvf_ibl_diff_ao = diffuse_occlusion; // nvf_physical_ibl_diff_ao
-    let nvf_ibl_spec_ao = specular_occlusion; // nvf_physical_ibl_spec_ao
+        "    let nvf_ibl_diff_ao = select(diffuse_occlusion, vec3(0.0), nvf_staged); // nvf_physical_ibl_diff_ao
+    let nvf_ibl_spec_ao = select(specular_occlusion, 0.0, nvf_staged); // nvf_physical_ibl_spec_ao
     indirect_light += environment_light.diffuse * nvf_ibl_diff_ao;
     if (!use_ssr) {
         indirect_light += environment_light.specular * nvf_ibl_spec_ao;
@@ -558,13 +582,13 @@ const PHYSICAL_EDITS: [(&str, &str); 8] = [
         direct_light *= nvf_w.y;
         @if(ENVIRONMENT_MAP) {
             indirect_light *= nvf_w.x;
-            if (view_bindings::light_probes.view_cubemap_index < 0) {
-                let nvf_env_fallback_lin = lighting::nvf_srgb_to_linear_hdr(view_bindings::lights.ambient_color.rgb * view_bindings::view.exposure) * diffuse_occlusion;
+            if (view_bindings::light_probes.view_cubemap_index < 0 || nvf_staged) {
+                let nvf_env_fallback_lin = lighting::nvf_srgb_to_linear_hdr(nvf_ambient_color().rgb * view_bindings::view.exposure) * diffuse_occlusion;
                 indirect_light += diffuse_color * nvf_env_fallback_lin * nvf_w.x / max(view_bindings::view.exposure, 1e-6);
             }
         }
         @if(!ENVIRONMENT_MAP) {
-            let nvf_ambient_lin = lighting::nvf_srgb_to_linear_hdr(view_bindings::lights.ambient_color.rgb * view_bindings::view.exposure) * diffuse_occlusion; // nvf_physical_fallback_ambient
+            let nvf_ambient_lin = lighting::nvf_srgb_to_linear_hdr(nvf_ambient_color().rgb * view_bindings::view.exposure) * diffuse_occlusion; // nvf_physical_fallback_ambient
             indirect_light = indirect_light * nvf_w.x + diffuse_color * nvf_ambient_lin * nvf_w.x / max(view_bindings::view.exposure, 1e-6);
         }
     }

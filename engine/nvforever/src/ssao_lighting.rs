@@ -492,7 +492,7 @@ mod tests {
         assert_eq!(calls(&PHYSICAL_HOOK_EDITS, "nvf_ao_multibounce_display"), 0, "no display fit on linear light");
         assert!(!PHYSICAL_HOOK_EDITS[0].1.contains("nvf_ao_multibounce_display"), "the physical import");
         assert!(PHYSICAL_LAMP_TEXT.contains("let nvf_ao_lamps = nvf_ao_multibounce_linear(nvf_lamp_visibility(nvf_ao_ambient), diffuse_color);"));
-        assert!(PHYSICAL_IBL_AO_HOOKED.contains("let nvf_ibl_diff_ao = diffuse_occlusion * nvf_ao_multibounce_linear(nvf_ao_ambient * nvf_ibl_sky_factor, diffuse_color);"));
+        assert!(PHYSICAL_IBL_AO_HOOKED.contains("let nvf_ibl_diff_ao = select(diffuse_occlusion * nvf_ao_multibounce_linear(nvf_ao_ambient * nvf_ibl_sky_factor, diffuse_color), vec3(0.0), nvf_staged);"));
         assert!(PHYSICAL_AMBIENT_LINE_HOOKED.contains("* diffuse_occlusion * nvf_ao_multibounce_linear(nvf_ao_ambient * mix(0.28, 1.0, clamp(nvf_sky_vis, 0.0, 1.0)), diffuse_color);"));
         // The RTGI bounce (display-value lighting, but linear light): the plain fit, which the
         // display hook's import brings in for it.
