@@ -82,11 +82,16 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// the players' actions for each other on the reliable stream (item kind
 /// [`crate::action::ACTION`], the social layer's duels and trades), which a 140 host refuses.
 /// 142: a player's state carries its flashlight's look ([`PlayerState::light`], while
-/// [`flag::LIGHT`] is set).
-/// 150: the explosion item (`repl::Blast`, item kind 0x13, both ways).
-/// A game joins only a host of exactly its own version, so a build with the item and one
-/// without it never meet.
-pub const VERSION: u8 = 150;
+/// [`flag::LIGHT`] is set). 143 adds the host's extra-games choice to the reliable effects
+/// ([`crate::repl::Effect::Games`], tag 9), which an older guest cannot unpack. 146 adds the
+/// Caravan's social messages (social kind 3 and message tags 30-32: the deck pages, the moves
+/// and the stake), which an older host refuses or drops. 153 adds the game bytes 15 (arm
+/// wrestling) and 16 (the drinking contest) to the players' messages
+/// ([`crate::action::ACTION`] items; `nvf_play::coop_tables::game`), which an older host
+/// drops. 150 is the explosion item (`repl::Blast`, item kind 0x13, both ways), on main. A game joins only a host of exactly its own version. Those numbers are the merge order: #5348 143, #5393 144, #5296 145, #5346 146,
+/// #5347 147, #5356 148, #5528 150 (on main), #5666 151, then this 153; whichever merges later
+/// takes the next free number.
+pub const VERSION: u8 = 153;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
 /// A peer that sends nothing for this long is lost (shown frozen, still in its slot).
