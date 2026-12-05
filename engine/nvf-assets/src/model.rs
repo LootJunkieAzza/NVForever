@@ -1281,7 +1281,12 @@ impl ModelCtx<'_> {
             let (Some(name), Some(Ok(node))) = (&o.name, dec.blocks.get(o.block)) else { continue };
             for &e in node.refs("extra_data").unwrap_or_default() {
                 if let Some(x) = dec.get(e).filter(|x| x.text("name").is_some_and(|n| n.eq_ignore_ascii_case(key))) {
-                    out.extend(x.text("string_data").map(|s| (name.clone(), s.to_string())));
+                    // Every `UPB` string of a node is kept (`actor::add_node_string`,
+                    // #5327); of another key the last, as before.
+                    match x.text("string_data") {
+                        Some(s) if key.eq_ignore_ascii_case("UPB") => crate::actor::add_node_string(&mut out, name, s),
+                        s => out.extend(s.map(|s| (name.clone(), s.to_string()))),
+                    }
                 }
             }
         }
@@ -1873,7 +1878,8 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, keep_cpu: bool, firs
         // Object LOD (the landscape's LOD chunks and blocks, nvforever lod.rs) takes no
         // authored set (#2981): its atlases are not the textures a pack's sets name.
         props.no_authored = is_lod_model(path);
-        props.animated_emissive = emissive_shapes.contains(&shape_name);
+        props.animated_emissive = emissive_shapes.contains(&shape_name)
+            || crate::nif_spawn::material_emissive_controlled(&file, &dec, o.block);
         props.animated_alpha = alpha_shapes.contains(&shape_name);
         if props.is_helper(shaded) {
             if props.is_bare() {

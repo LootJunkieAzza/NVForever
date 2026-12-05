@@ -77,6 +77,8 @@ pub const CELLS_BEHIND_LOADING_SCREEN: usize = 8;
 /// keeps the player's capsule out (or `world.queries()` after `world.update_queries()`).
 #[derive(Resource)]
 pub struct PhysState {
+    /// Increments after physics applies a player travel, including within one space.
+    pub travel_serial: u64,
     pub world: PhysWorld,
     pub stepper: Stepper,
     /// The player's character, once placed.
@@ -232,6 +234,7 @@ fn play_world() -> PhysWorld {
 impl Default for PhysState {
     fn default() -> Self {
         PhysState {
+            travel_serial: 0,
             world: play_world(),
             stepper: Stepper::default(),
             player: None,
@@ -1368,7 +1371,15 @@ impl PhysState {
                 debug!("collision of {form_id:08X} built at scale {}", ctx.sim.ref_scale(form_id));
             }
         } else if self.ref_cell.contains_key(&form_id) && !self.has_collision(form_id) && self.add_ref(ctx, form_id) {
-            debug!("collision of {form_id:08X} restored");
+            // A cell's clutter is added asleep, staying where it was placed; a reference
+            // enabled while the game runs starts awake and falls or settles from there
+            // [hypothesis from the data, #5331: Calvert Mansion's four planks
+            // (DLC04WoodPlank02MSTT, dynamic bodies of mass 10) are placed in mid-air
+            // under the ceiling's hole with the falling-rocks effect and are enabled, by
+            // their enable parent, in the frame the collision marker over the hole is
+            // taken away: asleep they hung there and held up the tribal who drops in].
+            let woken = self.world.wake_ref(form_id);
+            debug!("collision of {form_id:08X} restored{}", if woken > 0 { format!(": {woken} dynamic bodies awake") } else { String::new() });
         }
     }
 
@@ -1830,8 +1841,9 @@ impl PhysState {
     /// Unload everything and switch to `space`.
     /// Give actor `id` a character standing on what is under `feet` (a ray from a little
     /// above them, as actors are placed under furniture and roofs). False when the
-    /// collision around `feet` is not loaded or nothing is under them. The character
-    /// passes through actor hit volumes (its own included).
+    /// collision around `feet` is not loaded, nothing is under them, or what is under
+    /// them lies far below ([`NPC_SNAP_DOWN`]): what the actor stands on is not in the
+    /// world yet. The character passes through actor hit volumes (its own included).
     pub fn add_npc(&mut self, id: u32, feet: [f32; 3]) -> bool {
         if self.npcs.contains_key(&id) {
             return true;
@@ -1840,6 +1852,10 @@ impl PhysState {
             return false;
         }
         let Some(hit) = self.ground_below(feet, 48.0, 400.0) else { return false };
+        if npc_snap_refused(feet[2], hit.point[2]) {
+            debug!("actor {id:08X}: no character at ({:.0}, {:.0}, {:.0}): the ground under it is {:.0} units down, what it stands on is not in the world", feet[0], feet[1], feet[2], feet[2] - hit.point[2]);
+            return false;
+        }
         let params = npc_params(self.actor_heights.get(&id).copied());
         let start = [feet[0], feet[1], hit.point[2] + params.rest_gap(hit.shell)];
         let mut ch = self.world.add_character(id, params, start);
@@ -1902,6 +1918,23 @@ impl PhysState {
         b.jump = false;
         b.lift = Default::default();
         b.sink = drawn_sink(&b.ch, self.drawn_ground(&b.ch));
+        self.npcs.insert(id, b);
+        true
+    }
+
+    /// Give actor `id` a character at `feet` itself, in the air: nothing is looked for
+    /// under it, and the physics steps drop it (an actor whose floor has gone,
+    /// nvforever `residents`: `Core::fall`). False when it has one already or the
+    /// collision around `feet` is not loaded.
+    pub fn add_npc_in_air(&mut self, id: u32, feet: [f32; 3]) -> bool {
+        if self.npcs.contains_key(&id) || !self.ready_at(feet) {
+            return false;
+        }
+        let params = npc_params(self.actor_heights.get(&id).copied());
+        let mut ch = self.world.add_character(id, params, feet);
+        ch.ignore_layers = fnv_phys::layers::character_ignores().union(fnv_phys::layers::actor_volumes());
+        let standing_height = ch.params.height;
+        let b = NpcBody { prev_feet: ch.feet, ch, velocity: [0.0, 0.0], jump: false, sink: 0.0, lift: Default::default(), standing_height, sneak_crouch: false };
         self.npcs.insert(id, b);
         true
     }
@@ -2246,6 +2279,7 @@ fn travel(
     let feet = phys.player.as_ref().map_or(t.feet, |c| c.feet);
     player.feet = feet;
     player.placed = Some(feet);
+    phys.travel_serial = phys.travel_serial.wrapping_add(1);
     player.heading = t.heading_deg.to_radians();
     if let Some(p) = t.pitch_deg {
         player.pitch = p.to_radians().clamp(-crate::player::MAX_PITCH, crate::player::MAX_PITCH);
@@ -2259,6 +2293,40 @@ fn travel(
         hit.map_or("not found".to_string(), |h| format!("z {:.2} (shell {:.2})", h.point[2], h.shell)),
         phys.terrain_z(feet[0], feet[1]).map_or("-".to_string(), |z| format!("z {z:.2}"))
     );
+}
+
+/// How far under an actor's feet the ground may lie for its character to be made on it,
+/// game units. An actor's feet are where the navmesh or its placement has it standing; a
+/// floor further down than this is another floor, and what the actor stands on is not in
+/// the physics world (not loaded yet, or disabled): no character is made, the actor goes
+/// on by the navmesh, and the next try may find its floor [observed, #5332: Point
+/// Lookout's arrival enables the Duchess Gambit and puts Tobar on her deck in one frame;
+/// the boat's collision was back some frames later, and the ray, which reaches 400 units
+/// down, put him on the sea bed 300 units below, from where his way to the player was
+/// 11,800 units through the water]. [engineering choice: 96, over any step, kerb or
+/// marker left floating above a floor, under a storey.]
+pub const NPC_SNAP_DOWN: f32 = 96.0;
+
+/// Whether ground at height `ground` is too far under feet at height `feet` for a
+/// character to be made on it ([`NPC_SNAP_DOWN`]).
+fn npc_snap_refused(feet: f32, ground: f32) -> bool {
+    feet - ground > NPC_SNAP_DOWN
+}
+
+#[cfg(test)]
+mod npc_snap_tests {
+    use super::npc_snap_refused;
+
+    #[test]
+    fn a_floor_far_below_is_not_the_actors_floor() {
+        // On its floor, a little above it, and under it (a ray from above the feet).
+        assert!(!npc_snap_refused(-1631.0, -1631.0));
+        assert!(!npc_snap_refused(-1631.0, -1646.0));
+        assert!(!npc_snap_refused(-1631.0, -1600.0));
+        assert!(!npc_snap_refused(100.0, 10.0));
+        // Tobar on the deck with the boat's collision away: the sea bed.
+        assert!(npc_snap_refused(-1631.0, -1931.0));
+    }
 }
 
 /// A worldspace's Editor ID for logs.

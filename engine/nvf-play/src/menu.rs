@@ -88,12 +88,21 @@ use nvf_assets::GameData;
 #[derive(Resource, Default)]
 pub struct ActiveMenu(pub Option<MenuModel>);
 
+/// The open inventory is the Pip-Boy glance's live one (`crate::pipboy::glance`): the full
+/// Pip-Boy's pages and rules, but the game goes on under them. The state stays
+/// `PlayState::Playing` ([`keep_menu_state`] leaves it), the scripts see no menu open
+/// (`engine_menu_opened` is not called), and any menu opened by the normal ways
+/// ([`open_menus`]) is not live. Cleared once the arm is down again.
+#[derive(Resource, Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LiveMenu(pub bool);
+
 /// Open the barter menu with this merchant (an actor reference); `discount` as
 /// `ShowBarterMenu`'s.
 #[derive(Message, Clone, Copy, Debug)]
 pub struct OpenBarter {
     pub merchant: u32,
     pub discount: i32,
+    pub opened_in_game: bool,
 }
 
 /// The teammates' inventories scripts asked for (OpenTeammateContainer,
@@ -213,6 +222,7 @@ impl Plugin for MenuPlugin {
             .init_resource::<QuantitySelectShortKeys>()
             .insert_resource(DevKeys::from_env())
             .init_resource::<FreshMenu>()
+            .init_resource::<LiveMenu>()
             .init_resource::<PromptKeys>()
             .init_resource::<WheelHold>()
             .add_message::<MenuInput>()
@@ -332,7 +342,7 @@ fn scripts_open_barter(script: Option<ResMut<crate::script::ScriptState>>, mut o
     let Some(rt) = script.and_then(|s| s.into_inner().rt.as_mut()) else { return };
     for r in std::mem::take(&mut rt.game.barter_requests) {
         info!("menu: a script opens the barter menu with {} (discount {})", r.merchant, r.discount);
-        out.write(OpenBarter { merchant: r.merchant.0, discount: r.discount });
+        out.write(OpenBarter { merchant: r.merchant.0, discount: r.discount, opened_in_game: r.opened_in_game });
     }
 }
 
@@ -415,6 +425,7 @@ pub(crate) fn open_menus(
     mut fresh: ResMut<FreshMenu>,
     animated: (Option<ResMut<crate::doors::Doors>>, Option<ResMut<crate::container_anim::ContainerOpening>>),
     (after, tweaks, mut corner): CombatGate,
+    mut live: Option<ResMut<LiveMenu>>,
 ) {
     let mut script = script.map(|s| s.into_inner());
     let steal = steals.read().last().copied();
@@ -438,6 +449,12 @@ pub(crate) fn open_menus(
     }
     if container.is_none() && !inv && barter.is_none() {
         return;
+    }
+    // The live Pip-Boy (the glance) gives way to a container or a barter a script or the world asks
+    // for: it goes down and the request opens (`pipboy::glance`, #5198).
+    if (container.is_some() || barter.is_some()) && live.as_deref().is_some_and(|l| l.0) && active.0.is_some() {
+        info!("menu: the live Pip-Boy goes down for the requested menu");
+        active.0 = None;
     }
     let talking = *state.get() == PlayState::Dialogue;
     let allowed = *state.get() == PlayState::Playing || (barter.is_some() && talking);
@@ -532,12 +549,20 @@ pub(crate) fn open_menus(
                 sync_ysi_model(&mut m, &mut rt.game);
             }
             // Scripts run MenuMode 1008 / 1002 / 1053 from now on (layer5-play.md).
-            crate::script::engine_menu_opened(script, m.mode);
+            // ShowBarterMenu already dispatched its open callback, which can open
+            // a tutorial over Barter before this request reaches the engine.
+            if !barter.is_some_and(|request| request.opened_in_game) {
+                crate::script::engine_menu_opened(script, m.mode);
+            }
             // The player's tweak: the world (and the player) runs on while the Pip-Boy comes
             // up; `keep_menu_state` stops it once the arm is up [design: docs/design/tweaks.md].
             let walk_on = matches!(m.mode, Mode::Inventory) && tweaks.as_ref().is_some_and(|t| t.move_during_pipboy_raise);
             active.0 = Some(m);
             fresh.0 = true;
+            // A menu opened this way is not the glance's live one.
+            if let Some(l) = live.as_deref_mut().filter(|l| l.0) {
+                l.0 = false;
+            }
             if walk_on {
                 info!("menu: the player moves on while the Pip-Boy comes up (tweak)");
             } else if !talking {
@@ -564,9 +589,10 @@ fn keep_menu_state(
     state: Res<State<PlayState>>,
     mut next: ResMut<NextState<PlayState>>,
     (pip, tweaks): (Option<Res<crate::pipboy::PipBoy>>, Option<Res<crate::tweaks::TweakSettings>>),
+    live: Option<Res<LiveMenu>>,
     mut waited: Local<u8>,
 ) {
-    if active.0.is_none() || *state.get() != PlayState::Playing {
+    if active.0.is_none() || *state.get() != PlayState::Playing || live.is_some_and(|l| l.0) {
         *waited = 0;
         return;
     }
@@ -619,12 +645,13 @@ fn menu_keys(
     active: Res<ActiveMenu>,
     mut fresh: ResMut<FreshMenu>,
     tweaks: Option<Res<crate::tweaks::TweakSettings>>,
+    tutorial: Option<Res<crate::tutorial_menu::TutorialView>>,
     mut out: MessageWriter<MenuInput>,
 ) {
     let keys = keys.snapshot();
     use KeyCode::*;
     // The press that opened the menu is not one of its keys (see [`FreshMenu`]).
-    if std::mem::take(&mut fresh.0) {
+    if std::mem::take(&mut fresh.0) || tutorial.is_some_and(|view| view.owns_input) {
         return;
     }
     let Some(m) = active.0.as_ref().filter(|m| m.mode != Mode::Inventory && m.quantity.is_none()) else { return };
@@ -694,11 +721,22 @@ impl WheelHold {
     }
 }
 
+fn tutorial_on_top(script: Option<&crate::script::ScriptState>) -> bool {
+    script.and_then(|st| st.rt.as_ref()).is_some_and(|rt| rt.game.top_menu() == Some(fnv_game::game::menus::TUTORIAL))
+}
+
 /// Keep [`WheelHold`]: a wheel step holds (moves in the same frame do not count), the
 /// pointer's travel lets go.
-fn wheel_hold(mut wheel: MessageReader<MouseWheel>, mut moved: MessageReader<CursorMoved>, mut hold: ResMut<WheelHold>) {
+fn wheel_hold(
+    mut wheel: MessageReader<MouseWheel>,
+    mut moved: MessageReader<CursorMoved>,
+    mut hold: ResMut<WheelHold>,
+    script: Option<Res<crate::script::ScriptState>>,
+) {
+    // Tile input reads the hold before Tutorial handles Close in the scripts set.
+    let tutorial_open = tutorial_on_top(script.as_deref());
     let travel: f32 = moved.read().map(|m| m.delta.map_or(0.0, |d| d.length())).sum();
-    if wheel.read().count() > 0 {
+    if wheel.read().count() > 0 && !tutorial_open {
         *hold = WheelHold { held: true, travel: 0.0 };
     } else if hold.held {
         hold.travel += travel;
@@ -730,7 +768,13 @@ fn menu_mouse(
     (tile_menu, barter_tiles, tile_title): MouseTiles,
     tweaks: Option<Res<crate::tweaks::TweakSettings>>,
     mouse: Res<ButtonInput<MouseButton>>,
+    (tutorial, script): (Option<Res<crate::tutorial_menu::TutorialView>>, Option<Res<crate::script::ScriptState>>),
 ) {
+    if tutorial.is_some_and(|view| view.owns_input) || tutorial_on_top(script.as_deref()) {
+        wheel.clear();
+        moved.clear();
+        return;
+    }
     let keys = keys.snapshot();
     let right_steps_back = tweaks.as_ref().is_some_and(|t| t.right_click_previous_category);
     // The player's tweak turns the wheel over a category title the other way [design: docs/design/tweaks.md].
@@ -800,15 +844,16 @@ fn menu_mouse(
 
 /// The "How many?" prompt's keys, while it is open (see the module's notes).
 fn quantity_keys(
-    keys: crate::pad::ActionButtons<KeyCode>,
+    keys: crate::pad::PageKeys,
     active: Res<ActiveMenu>,
     tweaks: Option<Res<crate::tweaks::TweakSettings>>,
     mut held: ResMut<PromptKeys>,
+    tutorial: Option<Res<crate::tutorial_menu::TutorialView>>,
     mut out: MessageWriter<MenuInput>,
 ) {
     let keys = keys.snapshot();
     use KeyCode::*;
-    held.0 = active.0.as_ref().is_some_and(|m| m.quantity.is_some());
+    held.0 = !tutorial.is_some_and(|view| view.owns_input) && active.0.as_ref().is_some_and(|m| m.quantity.is_some());
     if !held.0 {
         return;
     }
@@ -925,8 +970,12 @@ fn quantity_mouse(
     mut wheel: MessageReader<MouseWheel>,
     mut lines: Local<f32>,
     mut out: MessageWriter<MenuInput>,
-    (environment,script):(PhysicalMeterEnvironment,Option<Res<crate::script::ScriptState>>),
+    (environment, script, tutorial): (PhysicalMeterEnvironment, Option<Res<crate::script::ScriptState>>, Option<Res<crate::tutorial_menu::TutorialView>>),
 ) {
+    if tutorial.is_some_and(|view| view.owns_input) || tutorial_on_top(script.as_deref()) {
+        wheel.clear();
+        return;
+    }
     let Some(q) = active.0.as_ref().and_then(|m| m.quantity) else {
         *lines = 0.0;
         return;
@@ -1160,8 +1209,24 @@ fn apply_input(
     combat: Option<Res<crate::combat::Combat>>,
     (mut mobile_barter, mut normal_barter): (barter_touch::Commits, normal_touch::Commits),
     mut physical_meter:Query<&mut PhysicalMeterPaint>,
+    tutorial: Option<Res<crate::tutorial_menu::TutorialView>>,
 ) {
     let mut script = script.map(|s| s.into_inner());
+    let tutorial_open = tutorial_on_top(script.as_deref());
+    if tutorial_open || tutorial.is_some_and(|view| view.owns_input) {
+        for &MenuInput(cmd) in input.read() {
+            match cmd {
+                Command::CommitBarter(token) => mobile_barter.discard(token),
+                Command::CommitNormalBarter(token) => normal_barter.discard(token),
+                _ => {}
+            }
+        }
+        for mut paint in &mut physical_meter {
+            paint.accepted = None;
+            paint.requested = None;
+        }
+        return;
+    }
     let fighting = after.is_some_and(|a| a.fighting);
     // The commands left of a guard that failed ([`Command::Expect`]).
     let mut dropping = 0;
