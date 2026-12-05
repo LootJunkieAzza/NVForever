@@ -51,7 +51,7 @@
 //! Solo: every system returns at once without a lobby (R1).
 
 use super::*;
-use nvf_coop::repl::{self, comp, ActorPose, Blast, Change, Digest, Effect, Loose, PoseBone, Shadow, Value};
+use nvf_coop::repl::{self, comp, ActorPose, Blast, Change, Digest, Effect, ItemData, Loose, PoseBone, Shadow, Value};
 use std::collections::BTreeSet;
 use std::time::Instant;
 use bevy::text::FontSize;
@@ -299,6 +299,21 @@ fn average(v: &[f32]) -> f32 {
     }
 }
 
+/// What a dropped item's inventory entry carries, for the wire ([`ItemData`]): everything
+/// the single-player drop and pickup keep on it (`fnv_sim::inventory::Extra`) but the
+/// states of being worn or a planted charge, which a drop never carries.
+fn data_of(e: &fnv_sim::inventory::Extra) -> ItemData {
+    ItemData { condition: e.condition, mods: e.mods, magazine: e.magazine.map(|m| m.min(u32::from(u16::MAX)) as u16), owner: e.owner.map(|o| o.0) }
+}
+
+/// The entry's extra data for a dropped item heard from the wire: what was sent, held to
+/// bounds (a condition 0 to 1, the three mod slots) however it got here.
+fn extra_of(d: &ItemData) -> fnv_sim::inventory::Extra {
+    let d = d.clamped();
+    // A condition of 1 or more is whole and kept as none, as the inventory keeps it.
+    fnv_sim::inventory::Extra { condition: d.condition.filter(|c| *c < 1.0), owner: d.owner.map(FormId), mods: d.mods, magazine: d.magazine.map(u32::from), ..Default::default() }
+}
+
 /// The values of reference `r` that every game must agree on (no actor's Look, Life or
 /// Anim: those come from the drawn actors): from its state, or its placement when it has
 /// none. `None` for a reference neither has.
@@ -319,7 +334,7 @@ fn world_values(world: &fnv_sim::World, r: FormId) -> Option<Vec<Value>> {
     // A player's dropped item is made first on a guest that has not got it (module notes).
     let shared = item && r.is_dynamic() && st.is_some_and(|s| s.player_drop);
     if let (true, Some(s)) = (shared, st) {
-        out.push(Value::Item { base: base.0, count: s.count, cell: s.cell.map_or(0, |c| c.0), pos: s.pos, rot: s.rot });
+        out.push(Value::Item { base: base.0, count: s.count, cell: s.cell.map_or(0, |c| c.0), pos: s.pos, rot: s.rot, data: data_of(&s.extra) });
     }
     // A loose item one player took is still there for the others (per-player loot), but
     // not one a player dropped.
@@ -1245,17 +1260,22 @@ fn apply(sim: &mut nvf_play::sim::SimState, slow: &mut HashMap<u32, Slow>, c: &C
                 }
             }
         }
-        Value::Item { base, count, cell, pos, rot } => {
-            if let Some(had) = w.peek(rf).map(|s| s.count) {
+        Value::Item { base, count, cell, pos, rot, data } => {
+            // What it carries is the dropped unit's, so a pickup here gets the item as it
+            // was dropped (its condition and mods), not a new one.
+            let extra = extra_of(data);
+            if let Some((had, had_extra)) = w.peek(rf).map(|s| (s.count, s.extra)) {
                 let Ok(st) = w.get(rf) else { return false };
                 st.count = *count;
+                st.extra = extra;
                 st.player_drop = true;
-                return had != *count;
+                return had != *count || had_extra != extra;
             }
             match w.place_as(rf, FormId(*base), (*cell != 0).then_some(FormId(*cell)), *pos, *rot) {
                 Ok(_) => {
                     if let Ok(st) = w.get(rf) {
                         st.count = *count;
+                        st.extra = extra;
                         st.player_drop = true;
                     }
                     info!("replication: a player's dropped {} x{count} {rf} lies here too", w.forms.get(FormId(*base)).and_then(|b| b.edid.clone()).unwrap_or_default());
@@ -1310,7 +1330,7 @@ const DROP_STILL: f32 = 1.0;
 #[allow(clippy::type_complexity)]
 fn host_loose(link: &Link, r: &mut Repl, (host_checks, guest, phys): (&mut checks::HostChecks, Option<&checks::Guest>, Option<&nvf_play::phys::PhysState>), sim: &mut nvf_play::sim::SimState, id: u8, l: Loose, now: f32) {
     match l {
-        Loose::Dropped { local, base, count, cell, pos, rot } => {
+        Loose::Dropped { local, base, count, cell, pos, rot, data } => {
             // In the guest's space: the cell indoors, its worldspace outdoors. A refused
             // drop gets no answer: the guest's copy stays its own (`Loose::Refused` would
             // take items from it).
@@ -1321,11 +1341,14 @@ fn host_loose(link: &Link, r: &mut Repl, (host_checks, guest, phys): (&mut check
             }
             match sim.world.place(FormId(base), (cell != 0).then_some(FormId(cell)), pos, rot, count) {
                 Ok(made) => {
+                    // The item as the guest dropped it: its condition and mods (the rules
+                    // checked them; held to bounds again here).
                     if let Ok(s) = sim.world.get(made) {
                         s.player_drop = true;
+                        s.extra = extra_of(&data);
                     }
                     r.loose += 1;
-                    info!("replication: player {} dropped {} x{count}: made here as {made}, every player sees it", id + 1, sim.name(FormId(base)).unwrap_or("?"));
+                    info!("replication: player {} dropped {} x{count}{}: made here as {made}, every player sees it", id + 1, sim.name(FormId(base)).unwrap_or("?"), if data.is_plain() { String::new() } else { format!(" ({data:?})") });
                     // A full stream refuses it; the stream starts again and resends the whole state.
                     let _ = link.send_reliable(Some(id), repl::pack_loose(&Loose::Made { local, host: made.0 }));
                     // A guest's drops lying here are bounded: its oldest goes.
@@ -1339,7 +1362,7 @@ fn host_loose(link: &Link, r: &mut Repl, (host_checks, guest, phys): (&mut check
         }
         Loose::Took { reference } => {
             let rf = FormId(reference);
-            let lying = sim.world.peek(rf).filter(|s| s.player_drop).map(|s| (s.base.0, s.count, !s.deleted() && s.enabled()));
+            let lying = sim.world.peek(rf).filter(|s| s.player_drop).map(|s| (s.base.0, s.count, !s.deleted() && s.enabled(), data_of(&s.extra)));
             r.loose += 1;
             // Lying, but not where this guest can take it: given back as a late one is.
             let verdict = match guest {
@@ -1347,20 +1370,20 @@ fn host_loose(link: &Link, r: &mut Repl, (host_checks, guest, phys): (&mut check
                 None => Err(checks::why::TAKE_TARGET),
             };
             match lying {
-                Some((base, count, true)) if verdict.is_err() => {
+                Some((base, count, true, data)) if verdict.is_err() => {
                     super::refused_by(host_checks, id, verdict.err().unwrap_or(checks::why::TAKE_TARGET), now);
                     // A full stream refuses it; the stream starts again and resends the whole state.
-                    let _ = link.send_reliable(Some(id), repl::pack_loose(&Loose::Refused { reference, base, count }));
+                    let _ = link.send_reliable(Some(id), repl::pack_loose(&Loose::Refused { reference, base, count, data }));
                 }
-                Some((_, count, true)) => {
+                Some((_, count, true, _)) => {
                     let _ = sim.world.set_deleted(rf, true);
                     host_checks.taken(reference);
                     info!("replication: player {} took {} x{count} {rf}: gone for every player", id + 1, sim.ref_name(None, reference).unwrap_or("?"));
                 }
-                Some((base, count, false)) => {
+                Some((base, count, false, data)) => {
                     info!("replication: player {} took {} {rf}, but it was already taken: it gives it back", id + 1, sim.ref_name(None, reference).unwrap_or("?"));
                     // A full stream refuses it; the stream starts again and resends the whole state.
-                    let _ = link.send_reliable(Some(id), repl::pack_loose(&Loose::Refused { reference, base, count }));
+                    let _ = link.send_reliable(Some(id), repl::pack_loose(&Loose::Refused { reference, base, count, data }));
                 }
                 None => warn!("replication: player {} took {rf}, which is no player's dropped item here", id + 1),
             }
@@ -1400,27 +1423,36 @@ fn guest_loose(link: &Link, r: &mut Repl, sim: &mut nvf_play::sim::SimState, l: 
                 }
             }
         }
-        Loose::Refused { reference, base, count } => {
+        Loose::Refused { reference, base, count, data } => {
             r.loose += 1;
-            let back = sim.world.remove_item(FormId::PLAYER_REF, FormId(base), count).unwrap_or(0);
+            let back = give_back(sim, FormId(base), count, &data);
             info!("replication: another player took {} {reference:#010X} first: {back} of {count} given back", sim.name(FormId(base)).unwrap_or("?"));
         }
         Loose::Dropped { .. } | Loose::Took { .. } => {}
     }
 }
 
+/// Give back what this game's pickup put in the inventory of an item another player took
+/// first: `count` of `base` with `data`'s condition and mods, those units and not whichever
+/// of the same item come first (a damaged weapon's refusal must not take a sound one).
+/// Returns how many went.
+fn give_back(sim: &mut nvf_play::sim::SimState, base: FormId, count: i32, data: &ItemData) -> i32 {
+    let units = fnv_sim::inventory::Pick::row(Some(data.condition.unwrap_or(1.0)), data.mods);
+    sim.world.inventory_mut(FormId::PLAYER_REF).map_or(0, |inv| inv.take_at(base, count, units).iter().map(|g| g.1).sum())
+}
+
 /// A guest: its own drops that came to rest go to the host, and its pickups of the
 /// players' dropped items are asked of it (module notes).
 fn guest_drops(link: &Link, r: &mut Repl, sim: &nvf_play::sim::SimState, phys: Option<&nvf_play::phys::PhysState>, now: f32) {
-    type Mine = (FormId, u32, i32, u32, [f32; 3], [f32; 3]);
+    type Mine = (FormId, u32, i32, u32, [f32; 3], [f32; 3], ItemData);
     let mine: Vec<Mine> = sim
         .world
         .created()
         .filter(|(k, s)| k.0 >= GUEST_CREATED && s.player_drop && !s.deleted() && s.enabled() && !r.drops_sent.contains(&k.0))
-        .map(|(k, s)| (k, s.base.0, s.count, s.cell.map_or(0, |c| c.0), s.pos, s.rot))
+        .map(|(k, s)| (k, s.base.0, s.count, s.cell.map_or(0, |c| c.0), s.pos, s.rot, data_of(&s.extra)))
         .collect();
     r.drops_waiting.retain(|k, _| mine.iter().any(|m| m.0 .0 == *k));
-    for (k, base, count, cell, pos, rot) in mine {
+    for (k, base, count, cell, pos, rot, data) in mine {
         let (pos, rot, sleeping) = phys.and_then(|p| p.ref_pose_now(k.0)).unwrap_or((pos, rot, false));
         let w = r.drops_waiting.entry(k.0).or_insert((now, pos, now));
         if (w.1[0] - pos[0]).hypot(w.1[1] - pos[1]).hypot(w.1[2] - pos[2]) > DROP_STILL {
@@ -1431,7 +1463,7 @@ fn guest_drops(link: &Link, r: &mut Repl, sim: &nvf_play::sim::SimState, phys: O
             continue;
         }
         // A full stream refuses it; the stream starts again and resends the whole state.
-        let _ = link.send_reliable(None, repl::pack_loose(&Loose::Dropped { local: k.0, base, count, cell, pos, rot }));
+        let _ = link.send_reliable(None, repl::pack_loose(&Loose::Dropped { local: k.0, base, count, cell, pos, rot, data }));
         r.drops_sent.insert(k.0);
         r.drops_waiting.remove(&k.0);
         r.loose += 1;
@@ -1846,6 +1878,112 @@ mod tests {
         assert_eq!(wire_look(ExplosionLook::WaterSurface), Blast::SURFACE);
         assert_eq!(wire_look(ExplosionLook::Hidden), Blast::HIDDEN);
         assert_eq!(wire_look(ExplosionLook::Own), Blast::OWN);
+    }
+
+    const GUN: u32 = 0x0001_4EA9;
+    const GUN_MOD: u32 = 0x0001_4EAA;
+    const PLAYER_BASE: u32 = 0x7;
+
+    /// A world that knows one weapon, with a first mod slot (and no other), and the player.
+    fn gun_world() -> nvf_play::sim::SimState {
+        use fnv_sim::forms::{ActorBase, BaseData, BaseForm, Item, ItemKind, WeaponTraits};
+        let item = |kind, traits| {
+            BaseData::Item(Item { kind, value: Some(100), money: None, weight: Some(3.0), slots: None, projectile: None, health: None, non_playable: false, cant_drop: false, armor_class: Default::default(), power_armor: false, armor_dr: None, armor_dt: None, weapon_damage: None, weight_mods: [0.0; 3], drawable: false, not_for_npcs: false, thrown: false, quest_item: false, icon: None, placed_count: None, teaches: None, cant_be_taken: false, modulates_voice: false, weapon_traits: traits })
+        };
+        let mut forms = fnv_sim::forms::FormStore::default();
+        let traits = WeaponTraits { mods: [Some(FormId(GUN_MOD)), None, None], ..Default::default() };
+        for (id, sig, data) in [(GUN, *b"WEAP", item(ItemKind::Weapon, Some(traits))), (GUN_MOD, *b"IMOD", item(ItemKind::Misc, None)), (PLAYER_BASE, *b"NPC_", BaseData::Actor(ActorBase { entries: Vec::new(), attributes: None }))] {
+            let id = FormId(id);
+            forms.bases.insert(id, BaseForm { id, sig, edid: None, name: None, script: None, prompt: None, voice_filter: false, data });
+            forms.sigs.insert(id, sig);
+        }
+        let forms = Box::leak(Box::new(forms));
+        let refs = Box::leak(Box::new(fnv_sim::RefTable::default()));
+        nvf_play::sim::SimState { forms, refs, world: fnv_sim::World::new(forms, refs, fnv_sim::SimConfig::default()) }
+    }
+
+    /// A weapon at 41 % with its mod, put away with 7 rounds, owned.
+    fn worn_gun() -> fnv_sim::inventory::Extra {
+        fnv_sim::inventory::Extra { condition: Some(0.41), mods: 1, magazine: Some(7), owner: Some(FormId(0x13BA3)), ..Default::default() }
+    }
+
+    #[test]
+    fn what_a_drop_carries_goes_over_the_wire_and_back_whole() {
+        for e in [worn_gun(), fnv_sim::inventory::Extra::default(), fnv_sim::inventory::Extra { condition: Some(0.0), ..Default::default() }, fnv_sim::inventory::Extra { mods: 5, ..Default::default() }] {
+            assert_eq!(extra_of(&data_of(&e)), e, "{e:?}");
+        }
+        // A worn or planted state is not a drop's.
+        let e = fnv_sim::inventory::Extra { equipped: true, live: true, ..worn_gun() };
+        assert_eq!(extra_of(&data_of(&e)), worn_gun());
+        // A condition of 1 is whole, kept as none as the inventory keeps it; a wild one
+        // from the wire is held to 0 and 1.
+        assert_eq!(extra_of(&ItemData { condition: Some(1.0), ..Default::default() }).condition, None);
+        assert_eq!(extra_of(&ItemData { condition: Some(9.0), mods: 0xFF, magazine: Some(u16::MAX), owner: None }), fnv_sim::inventory::Extra { mods: 7, magazine: Some(u32::from(ItemData::MAGAZINE_MAX)), ..Default::default() });
+    }
+
+    /// A guest drops a damaged, modded weapon; the host makes it; another player's game
+    /// has it from the host's change and picks it up: the item arrives as it was dropped.
+    #[test]
+    fn a_damaged_weapon_one_player_drops_is_picked_up_damaged_by_another() {
+        use bevy::ecs::world::CommandQueue;
+        let mut host = gun_world();
+        // The host makes what the guest dropped (as `host_loose` does).
+        let made = host.world.place(FormId(GUN), None, [10.0, 0.0, 0.0], [0.0; 3], 1).unwrap();
+        {
+            let s = host.world.get(made).unwrap();
+            s.player_drop = true;
+            s.extra = extra_of(&data_of(&worn_gun()));
+        }
+        // What the host tells the other players, over the wire.
+        let values = world_values(&host.world, made).unwrap();
+        let item = values.iter().find(|v| matches!(v, Value::Item { .. })).expect("a player's drop is shared");
+        let Value::Item { data, .. } = item else { unreachable!() };
+        assert_eq!(*data, data_of(&worn_gun()), "the host's copy carries its data");
+        let wire = repl::pack_changes(&[Change { reference: made.0, value: item.clone() }], 1100).remove(0);
+        let heard = repl::unpack_changes(&wire).expect("it parses");
+        // The other player's game makes its copy from it.
+        let mut guest = gun_world();
+        let mut slow = HashMap::new();
+        let mut bevy_world = bevy::ecs::world::World::new();
+        let mut queue = CommandQueue::default();
+        let mut commands = Commands::new(&mut queue, &bevy_world);
+        assert!(super::apply(&mut guest, &mut slow, &heard[0], None, &mut commands), "the copy is made");
+        assert_eq!(guest.world.peek(made).map(|s| s.extra), Some(extra_of(&data_of(&worn_gun()))), "its copy has the drop's condition and mods");
+        // It picks it up, as in single player (`World::activate`): the unit is as dropped.
+        guest.world.activate(FormId::PLAYER_REF, made).expect("picked up");
+        let got: Vec<_> = guest.world.peek(FormId::PLAYER_REF).and_then(|s| s.inventory.as_ref()).unwrap().groups().collect();
+        assert_eq!(got, vec![(FormId(GUN), worn_gun(), 1)], "a damaged weapon with its mod, not a new one");
+        let _ = &mut bevy_world;
+    }
+
+    /// The drop another player took first is given back from the inventory: the unit its
+    /// pickup put in, not a sound one of the same weapon.
+    #[test]
+    fn a_refused_pickup_gives_back_the_damaged_weapon_not_a_sound_one() {
+        let mut g = gun_world();
+        let sound = fnv_sim::inventory::Extra::default();
+        g.world.add_item_extra(FormId::PLAYER_REF, FormId(GUN), 1, sound).unwrap();
+        g.world.add_item_extra(FormId::PLAYER_REF, FormId(GUN), 1, worn_gun()).unwrap();
+        let back = give_back(&mut g, FormId(GUN), 1, &data_of(&worn_gun()));
+        assert_eq!(back, 1);
+        let left: Vec<_> = g.world.peek(FormId::PLAYER_REF).and_then(|s| s.inventory.as_ref()).unwrap().groups().collect();
+        assert_eq!(left, vec![(FormId(GUN), sound, 1)], "the sound one stays");
+        // Nothing of those units left: nothing taken.
+        assert_eq!(give_back(&mut g, FormId(GUN), 1, &data_of(&worn_gun())), 0);
+        assert_eq!(g.world.peek(FormId::PLAYER_REF).and_then(|s| s.inventory.as_ref()).unwrap().count(FormId(GUN)), 1);
+    }
+
+    /// A value that differs only in what the drop carries is another value: a digest finds
+    /// a copy at the wrong condition.
+    #[test]
+    fn a_copy_at_the_wrong_condition_is_not_the_hosts() {
+        let mut host = gun_world();
+        let made = host.world.place(FormId(GUN), None, [0.0; 3], [0.0; 3], 1).unwrap();
+        host.world.get(made).unwrap().player_drop = true;
+        let whole = world_values(&host.world, made).unwrap();
+        host.world.get(made).unwrap().extra = extra_of(&data_of(&worn_gun()));
+        let worn = world_values(&host.world, made).unwrap();
+        assert_ne!(repl::digest_of(&whole), repl::digest_of(&worn));
     }
 
     /// A host's object moving (#5002, the tumbleweeds) is followed, not corrected: a new
