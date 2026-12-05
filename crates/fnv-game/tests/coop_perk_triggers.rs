@@ -31,16 +31,22 @@ const MESSAGE: u32 = 0x331;
 const S_WILD: u32 = 0x900;
 const S_STORY: u32 = 0x901;
 const S_PLAIN: u32 = 0x902;
+const S_ONCE: u32 = 0x903;
+const S_SPENT: u32 = 0x904;
 const B_WILD: u32 = 0xA00;
 const B_STORY: u32 = 0xA01;
 const B_PLAIN: u32 = 0xA02;
 const B_ACTOR: u32 = 0xA03;
+const B_ONCE: u32 = 0xA04;
+const B_SPENT: u32 = 0xA05;
 const R_WILD: u32 = 0xB00;
 const R_STORY: u32 = 0xB01;
 const R_PLAIN: u32 = 0xB02;
 const R_BROUGHT: u32 = 0xB03;
 const R_GUEST: u32 = 0xB04;
 const R_OTHER_GUEST: u32 = 0xB05;
+const R_ONCE: u32 = 0xB06;
+const R_SPENT: u32 = 0xB07;
 
 /// A placed reference's "initially disabled" record flag.
 const INITIALLY_DISABLED: u32 = 0x800;
@@ -79,11 +85,30 @@ fn plugin_bytes() -> Vec<u8> {
     let scripts = [
         source_script(S_WILD, "TestWildTriggerScript", body),
         source_script(S_STORY, "TestStoryTriggerScript", "begin OnTriggerEnter player\nif player.HasPerk TestTrait\nSetStage TestQuest 10\nendif\nend\n"),
+        // The Rat cave's and the Big Empty's kind: once, by a variable of its own.
+        source_script(S_ONCE, "TestOnceTriggerScript", "short doonce
+begin OnTriggerEnter player
+if player.HasPerk TestTrait && doonce == 0
+PlaySound TestSound
+ShowMessage TestMessage
+set doonce to 1
+endif
+end
+"),
+        // The generic one's kind: once, by disabling itself.
+        source_script(S_SPENT, "TestSpentTriggerScript", "begin OnTriggerEnter player
+if player.HasPerk TestTrait
+PlaySound TestSound
+ShowMessage TestMessage
+endif
+disable
+end
+"),
         source_script(S_PLAIN, "TestPlainTriggerScript", "begin OnTriggerEnter player\nTestBroughtRef.Enable\nend\n"),
     ]
     .concat();
     let npcs = [npc(0x7, "Player"), npc(B_ACTOR, "TestActor")].concat();
-    let actis = [acti(B_WILD, "TestWildTrigger", S_WILD), acti(B_STORY, "TestStoryTrigger", S_STORY), acti(B_PLAIN, "TestPlainTrigger", S_PLAIN)].concat();
+    let actis = [acti(B_WILD, "TestWildTrigger", S_WILD), acti(B_STORY, "TestStoryTrigger", S_STORY), acti(B_PLAIN, "TestPlainTrigger", S_PLAIN), acti(B_ONCE, "TestOnceTrigger", S_ONCE), acti(B_SPENT, "TestSpentTrigger", S_SPENT)].concat();
     let quest = record(b"QUST", 0, QUEST, &[sub(b"EDID", z("TestQuest")), sub(b"DATA", [vec![0, 50, 0, 0], f32b(0.0)].concat())]);
     let perks = [
         record(b"PERK", 0, PERK, &[sub(b"EDID", z("TestTrait")), sub(b"DATA", vec![1, 1, 1, 1, 0])]),
@@ -97,6 +122,8 @@ fn plugin_bytes() -> Vec<u8> {
         placed(b"REFR", 0, R_STORY, "TestStoryRef", B_STORY, 100.0),
         placed(b"REFR", 0, R_PLAIN, "TestPlainRef", B_PLAIN, 200.0),
         placed(b"REFR", INITIALLY_DISABLED, R_BROUGHT, "TestBroughtRef", B_PLAIN, 300.0),
+        placed(b"REFR", 0, R_ONCE, "TestOnceRef", B_ONCE, 600.0),
+        placed(b"REFR", 0, R_SPENT, "TestSpentRef", B_SPENT, 700.0),
         placed(b"ACHR", 0, R_GUEST, "TestGuestRef", B_ACTOR, 400.0),
         placed(b"ACHR", 0, R_OTHER_GUEST, "TestOtherGuestRef", B_ACTOR, 500.0),
     ]
@@ -254,4 +281,66 @@ fn a_trigger_that_is_not_a_perk_trigger_takes_no_other_player_for_the_player() {
     // The plain trigger and the story's are held for the player; a guest's actor is not it.
     g.ref_event(FormId(R_PLAIN), event::ON_TRIGGER_ENTER, Some(Value::Ref(R_GUEST)), Some(FormId(R_GUEST)));
     assert!(!g.world.is_enabled(FormId(R_BROUGHT)).unwrap());
+}
+
+fn enters(g: &mut Game, trigger: u32, who: u32) {
+    g.ref_event(FormId(trigger), event::ON_TRIGGER_ENTER, Some(Value::Ref(who)), Some(FormId(who)));
+}
+
+fn told(g: &mut Game) -> usize {
+    g.take_coop_notices().len()
+}
+
+/// A once-by-variable trigger (the rat cave's): each player has its message and sound
+/// once, whoever came first; the host's own as it was.
+#[test]
+fn each_player_gets_a_once_trigger_once() {
+    let f = fixture();
+    let mut g = game(&f);
+    g.coop_actors.insert(FormId(R_GUEST), "B".into());
+    g.coop_actors.insert(FormId(R_OTHER_GUEST), "C".into());
+    g.player.perks.insert(FormId(PERK), 1);
+    g.set_coop_perks(FormId(R_GUEST), &[PERK]);
+    g.set_coop_perks(FormId(R_OTHER_GUEST), &[PERK]);
+    // The host first: its own message and sound, on its side.
+    enters(&mut g, R_ONCE, FormId::PLAYER_REF.0);
+    assert_eq!((g.sound_requests.len(), messages(&g), told(&mut g)), (1, 1, 0));
+    enters(&mut g, R_ONCE, FormId::PLAYER_REF.0);
+    assert_eq!((g.sound_requests.len(), messages(&g)), (1, 1), "the host's once");
+    // The guest after the host: still gets its own.
+    enters(&mut g, R_ONCE, R_GUEST);
+    assert_eq!(told(&mut g), 2, "its message and its sound");
+    enters(&mut g, R_ONCE, R_GUEST);
+    assert_eq!(told(&mut g), 0, "once");
+    // A third player has its own too, and the host's side is as it was.
+    enters(&mut g, R_ONCE, R_OTHER_GUEST);
+    assert_eq!(told(&mut g), 2);
+    assert_eq!((g.sound_requests.len(), messages(&g)), (1, 1));
+}
+
+/// A trigger that disables itself (the generic one): spent for the player that set it
+/// off, standing for the rest; alone it is disabled as ever.
+#[test]
+fn a_trigger_that_disables_itself_is_spent_for_one_player_only() {
+    let f = fixture();
+    // Alone: single player, the trigger is disabled.
+    let mut alone = game(&f);
+    alone.player.perks.insert(FormId(PERK), 1);
+    enters(&mut alone, R_SPENT, FormId::PLAYER_REF.0);
+    assert!(!alone.world.is_enabled(FormId(R_SPENT)).unwrap());
+
+    let mut g = game(&f);
+    g.coop_actors.insert(FormId(R_GUEST), "B".into());
+    g.set_coop_perks(FormId(R_GUEST), &[PERK]);
+    g.player.perks.insert(FormId(PERK), 1);
+    enters(&mut g, R_SPENT, FormId::PLAYER_REF.0);
+    assert_eq!(messages(&g), 1);
+    assert!(g.world.is_enabled(FormId(R_SPENT)).unwrap(), "it stands for the others");
+    enters(&mut g, R_SPENT, FormId::PLAYER_REF.0);
+    assert_eq!(messages(&g), 1, "spent for the host");
+    enters(&mut g, R_SPENT, R_GUEST);
+    assert_eq!(told(&mut g), 2, "the guest after the host still gets it");
+    enters(&mut g, R_SPENT, R_GUEST);
+    assert_eq!(told(&mut g), 0, "spent for the guest");
+    assert!(g.world.is_enabled(FormId(R_SPENT)).unwrap());
 }

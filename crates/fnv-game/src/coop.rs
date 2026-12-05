@@ -112,9 +112,13 @@ fn guest_lines(data: &GameData) -> BTreeSet<FormId> {
 // - what the script shows and plays for "the player" (`ShowMessage`, `PlaySound`) goes to
 //   that player alone ([`CoopNotice`]), as in the original it reaches only the one
 //   player there is;
-// - what it does to the world (enabling things, `disable`) is the world's, seen by all.
-// It fires once per world like an encounter: a one-shot trigger the host's player set off
-// first is spent for a guest who comes later [design].
+// - what it does to the world (enabling things) is the world's, seen by all.
+// Each player gets such a trigger once, as each would in its own game [design]: a guest's
+// run has variables of its own (its `doonce`), and the trigger's own `disable` or
+// `MarkForDelete` spends it for the player it ran for ([`Game::coop_trigger_spent`]) and
+// leaves it standing for the others. Both are kept for the session, not in the save: a
+// loaded game gives each player its message once more. A trigger the host's player
+// disabled before anyone else was in the game stays disabled.
 //
 // Which scripts are encounters is read from the load order's scripts themselves
 // ([`find_coop_encounters`]), so a mod's encounters built the same way count too:
@@ -931,6 +935,19 @@ impl Game<'_> {
         }
         let s = self_ref.filter(|s| self.coop_encounter(*s))?;
         self.nearest_player(s).map(|(p, _)| p).filter(|p| self.is_coop_actor(*p))
+    }
+
+    /// A perk trigger's script (`Game::coop_trigger_run`) disables or deletes the trigger
+    /// itself: it spends the trigger for the player it runs for, and the trigger stays for
+    /// the others. Whether `r` was that trigger (and so is left as it is).
+    pub fn spend_perk_trigger(&mut self, r: FormId) -> bool {
+        match self.coop_trigger_run {
+            Some((t, player)) if t == r => {
+                self.coop_trigger_spent.insert((t, player));
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Whether another player's character holds `perk` ([`Game::coop_perks`]; a player
