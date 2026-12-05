@@ -274,6 +274,10 @@ mod perf_overlay;
 mod place_layers;
 mod exterior_view;
 mod portal;
+mod place_backdrop;
+mod places;
+#[cfg(test)]
+mod place_light_tests;
 mod occlusion;
 #[cfg(any(test, debug_assertions, feature = "dev-aids"))]
 mod room_beam_census;
@@ -2452,7 +2456,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .insert_resource(args.clone())
     .add_systems(Startup, (world::setup_root, setup, sky::setup_sky))
     .add_systems(Update, sky::tell_sky_colors.after(sky::update_sky))
-    .add_systems(Update, (fly::fly.run_if(move || play.is_none() && !benchmarking), sky::sky_keys.run_if(move || play.is_none() && !benchmarking), sky::weather_region.after(nvf_play::PlaySet::Physics), sky::update_sky, sky::interior_clip, sky::update_clouds, sky::update_night_sky, world::stream.run_if(world::world_not_held).run_if(move || !synthetic_benchmark), imposters::update, fade::fade_cells, world::face_billboards, lod::update_lod, treelod::update_distant_trees, overlay, keys.run_if(move || !benchmarking)).chain())
+    .add_systems(Update, (fly::fly.run_if(move || play.is_none() && !benchmarking), sky::sky_keys.run_if(move || play.is_none() && !benchmarking), sky::weather_region.after(nvf_play::PlaySet::Physics), sky::update_sky, sky::interior_clip.after(sky::staged_sun), sky::update_clouds, sky::update_night_sky, world::stream.run_if(world::world_not_held).run_if(move || !synthetic_benchmark), imposters::update, fade::fade_cells, world::face_billboards, lod::update_lod, treelod::update_distant_trees, overlay, keys.run_if(move || !benchmarking)).chain())
     .add_systems(Update, world::note_other_cameras.after(world::stream))
     // 4 x 4 near's redraws by distance (#2676): after streaming spawned this frame's cells.
     .add_plugins(terrain_lod::TerrainLodPlugin)
@@ -2589,6 +2593,9 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             .add_systems(Update, (worldspace::switch, world::travel, world::cell_image_space, world::cell_lighting).chain().after(nvf_play::PlaySet::Input).before(world::stream).before(sky::weather_region))
             // Seamless doors' render side: the staged place, its swap, the light out of an open doorway (#5771).
             .add_plugins((world::SeamlessWorldPlugin, light_spill::LightSpillPlugin))
+            // The placed view: the staged place drawn by the view's own camera through the open
+            // doorway, its mask, culling and straddlers (places.rs).
+            .add_plugins(places::PlacesPlugin)
             .add_plugins(pipeline_gate::PipelineGatePlugin)
             // Meshes drawn unculled under the loading screen (pipeline_prewarm.rs).
             .add_plugins(pipeline_prewarm::PipelinePrewarmPlugin)
@@ -2759,6 +2766,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             app.add_plugins(extra_camera::ExtraCameraPlugin);
             // Seamless doors' portal: the staged place drawn through an open doorway (portal.rs).
             app.add_plugins(portal::PortalPlugin);
+            // The staged interior's fog colour behind its doorway (place_backdrop.rs).
+            app.add_plugins(place_backdrop::PlaceBackdropPlugin);
             // kNVSE's replacement animations on the drawn actors (anim_paths.rs).
             app.add_plugins(anim_paths::AnimPathsPlugin);
         }

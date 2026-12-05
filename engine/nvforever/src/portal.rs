@@ -53,7 +53,9 @@ use crate::fly::WorldCamera;
 use crate::menu_view::holds_view;
 use crate::pipeline_gate::PipelineGate;
 use crate::place_layers::{PlaceSlots, Slot, PORTAL_COMPOSITE_LAYER};
-use crate::world::{bevy_to_game, game_to_bevy};
+pub use crate::places::{shows, warms};
+use crate::places::{OPENING_MARGIN, WARM_CAP_SECS, WARM_MIN_FRAMES};
+use crate::world::{bevy_map, bevy_to_game, game_to_bevy};
 use crate::upscaler::{DrawnUpscale, UpscaleDrawn};
 use crate::volumetric_clouds::FLAT_CLOUD_LAYER;
 use bevy::asset::{embedded_asset, RenderAssetUsages};
@@ -64,7 +66,7 @@ use bevy::core_pipeline::prepass::DepthPrepass;
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::image::ImageSampler;
 use bevy::light::SimulationLightSystems;
-use bevy::math::{Affine3A, URect};
+use bevy::math::URect;
 use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::pbr::{MaterialPipeline, MaterialPipelineKey};
 use bevy::prelude::*;
@@ -73,10 +75,10 @@ use bevy::render::render_resource::{
 };
 use bevy::shader::ShaderRef;
 use bevy::transform::TransformSystems;
-use fnv_world::doorway::{DoorFrame, PairClass, PairTransform};
+use fnv_world::doorway::{DoorFrame, PairTransform};
 use nvf_play::doors::Doors;
 use nvf_play::main_menu::MainMenu;
-use nvf_play::seamless::{Phase, SeamlessSettings, Staged, StagedPlace};
+use nvf_play::seamless::{SeamlessSettings, Staged, StagedPlace};
 
 /// The camera that draws the staged place seen through the open doorway. Never a
 /// `FlyCam`, `PlayerCamera` or `ReflectionCamera`.
@@ -89,10 +91,6 @@ struct PortalComposite;
 
 /// The portal camera draws first: before the water's mirror (-1) and the main camera (0).
 const ORDER: isize = -7;
-/// The opening is grown by this much (game units) at its sides, top and bottom for the
-/// composite and for the rectangle the portal camera draws, so its edge never shows a seam
-/// [design, #5771].
-pub const OPENING_MARGIN: f32 = 2.0;
 /// Pixels added round the doorway's rectangle on screen [design, #5771].
 pub const RECT_PAD: f32 = 2.0;
 /// Less than this far in front of door A's plane (game units) and within its width, the eye
@@ -113,10 +111,6 @@ const QUAD_COVER: f32 = 1.1;
 /// their view-space z plus the bias (farther first), so with this it is drawn before every
 /// one of them, whatever the view distance (module notes) [design, #5771].
 pub const DRAWN_FIRST: f32 = -1.0e9;
-/// Warming (module notes) lasts at least this many frames (the render world's answers reach
-/// the main world a frame or two late) and at most this long (real seconds) [design, #5771].
-pub const WARM_MIN_FRAMES: u32 = 4;
-pub const WARM_CAP_SECS: f32 = 3.0;
 /// The composite's half size while warming (game units, before the eye): under a pixel
 /// [design, #5771].
 const WARM_SPECK: f32 = 1e-3;
@@ -217,27 +211,6 @@ type MainCamera = (WorldCamera, Without<PortalCamera>);
 /// What the portal camera writes on itself each frame. `Projection::far`, `Camera::clear_color`,
 /// `AmbientLight` and `DistanceFog` are the staged place's lighting's (sky.rs).
 type PortalView<'a> = (&'a mut Camera, &'a mut Transform, &'a mut GlobalTransform, &'a mut Projection, &'a mut RenderLayers);
-
-/// Whether the staged pair is a ready Walk pair: its class final (not while loading), so the
-/// portal can show it and is warmed for it [design, #5771].
-pub fn warms(s: &StagedPlace) -> bool {
-    s.link.class == PairClass::Walk && s.phase != Phase::Loading
-}
-
-/// Whether the staged pair shows its far side through door A: a ready Walk pair ([`warms`])
-/// opening or open, or with door A not back at rest closed (swinging shut behind the player,
-/// or left open by a crossing; else the doorway would show what lies behind A until it shuts)
-/// [design, #5771].
-pub fn shows(s: &StagedPlace, doors: Option<&Doors>) -> bool {
-    warms(s) && (matches!(s.phase, Phase::Opening | Phase::Open) || doors.and_then(|d| d.get(s.link.door)).is_some_and(|d| !d.motion.closed()))
-}
-
-/// The pair's map in Bevy space, `game_to_bevy ∘ map ∘ game_to_bevy⁻¹`: the game's turn about
-/// +z is a turn about Bevy's +y [design, #5771].
-pub fn bevy_map(map: &PairTransform) -> Affine3A {
-    let shift = game_to_bevy().transform_point(Vec3::from(map.point([0.0; 3])));
-    Affine3A::from_rotation_translation(Quat::from_rotation_y(map.yaw), shift)
-}
 
 /// The portal camera's pose: the main camera's, carried from door A's place to door B's.
 pub fn portal_pose(main: &GlobalTransform, map: &PairTransform) -> Transform {
@@ -634,7 +607,8 @@ impl Plugin for PortalPlugin {
 mod tests {
     use super::*;
     use fnv_sim::refs::LinkKind;
-    use nvf_play::seamless::{DoorLink, PairSwing};
+    use fnv_world::doorway::PairClass;
+    use nvf_play::seamless::{DoorLink, PairSwing, Phase};
     use nvf_play::Location;
 
 

@@ -14,17 +14,20 @@
 //! - [`tag`] gives what is drawn under a slot-B or slot-C root its place's twin layers
 //!   ([`twin`], [`PlaceLayered`]); slot-A entities keep theirs and get no component.
 //! - [`follow`] keeps the cameras and lights that go with the player ([`SlotAware`]) on the
-//!   current place's slot, and the player's camera on [`PORTAL_COMPOSITE_LAYER`] while the
-//!   row is on.
+//!   current place's slot, and the place-aware views (`places::PlaceEye`: the main camera,
+//!   the scope's lens) on the staged place's too while the placed view warms or shows it.
+//! - [`place_codes`]: which layers mark which place for the placed view's mask (bevy_light
+//!   `NvfPlaceLayers`); what holds [`NO_MASK_LAYER`] is drawn whole across the doorway.
 //! - The systems that set layers on what is drawn keep a twin entity on its slot: the lamps'
 //!   shadows (light_shadows.rs `set_casting`) and the rooms' culling ([`plain`],
 //!   [`restored`], [`in_current`]).
 
+use crate::places::{PlaceEye, PlacedView};
+use crate::volumetric_clouds::{FLAT_CLOUD_LAYER, VOLUME_LAYER};
 use bevy::camera::visibility::{RenderLayers, VisibilitySystems};
 use bevy::ecs::entity::EntityHashMap;
+use bevy::light::NvfPlaceLayers;
 use bevy::prelude::*;
-use nvf_play::seamless::SeamlessSettings;
-use nvf_play::PlayerCamera;
 
 /// A place's layer slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -52,8 +55,31 @@ impl Slot {
     }
 }
 
-/// Seen only by the main camera: the quad that composites the portal (phase 4).
+/// The layer of the portal's composite quad (portal.rs), which no camera holds since the
+/// placed view took the portal's place (places.rs); it is [`NO_MASK_LAYER`]'s now.
 pub const PORTAL_COMPOSITE_LAYER: usize = 34;
+
+/// Layer 34: what holds it reads place code 0 whatever else it holds (bevy_light
+/// `NvfPlaceLayers::no_mask`), so the place-aware views draw it whole and light it as the
+/// current place, while its place layers still decide its shadows: an actor's body or a
+/// shot's visual across the doorway (places.rs, rule 10). No camera or light holds it
+/// [design, #5771].
+pub const NO_MASK_LAYER: usize = 34;
+
+/// A slot's place, water and decal layers.
+fn slot_layers(slot: Slot) -> RenderLayers {
+    let (place, water, decal) = slot.layers();
+    RenderLayers::from_layers(&[place, water, decal])
+}
+
+/// The place codes' table (bevy_light `NvfPlaceLayers`, by which bevy_pbr gives each mesh and
+/// light its place code, 1 to 3 for the slots A to C): each slot's place, water and decal
+/// layers, and slot A's (the exterior is always A) also the layers drawn only outdoors, the
+/// weather's flat clouds beside the cloud volume and the volume; [`NO_MASK_LAYER`] reads 0
+/// [design, #5771].
+pub fn place_codes() -> NvfPlaceLayers {
+    NvfPlaceLayers { no_mask: RenderLayers::layer(NO_MASK_LAYER), slots: [slot_layers(Slot::A).with(FLAT_CLOUD_LAYER).with(VOLUME_LAYER), slot_layers(Slot::B), slot_layers(Slot::C)] }
+}
 
 /// On the two world roots: the slot of the place under it.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
@@ -236,26 +262,24 @@ pub fn tag(
     }
 }
 
-/// A [`SlotAware`] entity: its layers and whether it is the player's camera.
-type Aware<'a> = (Entity, Option<&'a mut RenderLayers>, Has<PlayerCamera>);
+/// A [`SlotAware`] entity: its layers and whether it is a place-aware view (`places::PlaceEye`).
+type Aware<'a> = (Entity, Option<&'a mut RenderLayers>, Has<PlaceEye>);
 
 /// Keep the [`SlotAware`] cameras and lights on the current place's slot ([`twin`] of their
-/// own layers), and the player's camera on [`PORTAL_COMPOSITE_LAYER`] while the row is on and
-/// it draws the place (not in the creator's studio). Written only when that changes: with the
-/// row off every place is slot A and nothing is [design, #5771].
-pub fn follow(
-    mut commands: Commands,
-    slots: Res<PlaceSlots>,
-    settings: Option<Res<SeamlessSettings>>,
-    mut aware: Query<Aware, With<SlotAware>>,
-) {
-    let portal = settings.is_some_and(|s| s.on);
+/// own layers), and the place-aware views that draw the place (not in the creator's studio)
+/// on the staged slot's place, water and decal layers too while the placed view warms or
+/// shows it (`places::PlacedView`; with the doors shut nothing staged is drawn or clustered).
+/// Written only when that changes; a crossing changes nothing, the staged slot's layers being
+/// twinned to the current one's and added again. With the row off every place is slot A and
+/// nothing is [design, #5771].
+pub fn follow(mut commands: Commands, slots: Res<PlaceSlots>, view: Option<Res<PlacedView>>, mut aware: Query<Aware, With<SlotAware>>) {
     let place = RenderLayers::layer(slots.current.place());
-    for (e, layers, player) in &mut aware {
+    let staged = slots.staged.filter(|_| view.is_some_and(|v| v.holds_staged())).map(slot_layers);
+    for (e, layers, placed) in &mut aware {
         let have = layers.as_deref().unwrap_or_default();
         let mut want = twin(slots.current, have);
-        if player {
-            want = if portal && want.intersects(&place) { want.with(PORTAL_COMPOSITE_LAYER) } else { want.without(PORTAL_COMPOSITE_LAYER) };
+        if let Some(staged) = staged.as_ref().filter(|_| placed && want.intersects(&place)) {
+            want = want.union(staged);
         }
         if want == *have {
             continue;
@@ -381,34 +405,102 @@ mod tests {
         schedule.add_systems(follow);
         world.insert_resource(PlaceSlots::default());
         let main = main_camera();
-        let camera = world.spawn((main.clone(), SlotAware, PlayerCamera)).id();
+        let camera = world.spawn((main.clone(), SlotAware, PlaceEye::default())).id();
         let flashlight = world.spawn(SlotAware).id();
         // Row off, one place in slot A: nothing written, nothing added.
         schedule.run(&mut world);
         assert_eq!(world.get::<RenderLayers>(camera), Some(&main));
         assert_eq!(world.get::<RenderLayers>(flashlight), None);
-        // The current place in slot B with the row on; the mirror's flat clouds were taken
-        // off by reflection/clouds.rs.
+        // The current place in slot B; the mirror's flat clouds were taken off by
+        // reflection/clouds.rs.
         world.insert_resource(PlaceSlots { current: Slot::B, staged: Some(Slot::A) });
-        world.insert_resource(SeamlessSettings { on: true });
         let mirror = world.spawn((layers(&[0, ARMS_LAYER, BODY_LAYER, MIRROR_CLOUD_LAYER]), SlotAware)).id();
         schedule.run(&mut world);
-        assert_eq!(world.get::<RenderLayers>(camera), Some(&twin(Slot::B, &main).with(PORTAL_COMPOSITE_LAYER)));
+        assert_eq!(world.get::<RenderLayers>(camera), Some(&twin(Slot::B, &main)), "nothing staged shows");
         assert_eq!(world.get::<RenderLayers>(mirror), Some(&layers(&[5, ARMS_LAYER, BODY_LAYER, MIRROR_CLOUD_LAYER])), "what another system took off stays off");
         assert_eq!(world.get::<RenderLayers>(flashlight), Some(&RenderLayers::layer(5)));
-        // The creator's studio: the place not drawn, so not the portal either.
+        // The creator's studio: the place not drawn.
         let studio = layers(&[BODY_LAYER, crate::creator_view::STUDIO_LAYER]);
         world.entity_mut(camera).insert(studio.clone());
         schedule.run(&mut world);
         assert_eq!(world.get::<RenderLayers>(camera), Some(&studio));
-        // The studio closes after a crossing into slot A with the row turned off meanwhile:
-        // the layers it put back follow the current slot.
+        // The studio closes after a crossing into slot A: the layers it put back follow the
+        // current slot.
         world.insert_resource(PlaceSlots { current: Slot::A, staged: None });
-        world.insert_resource(SeamlessSettings { on: false });
-        world.entity_mut(camera).insert(twin(Slot::B, &main).with(PORTAL_COMPOSITE_LAYER));
+        world.entity_mut(camera).insert(twin(Slot::B, &main));
         schedule.run(&mut world);
         assert_eq!(world.get::<RenderLayers>(camera), Some(&main));
         assert_eq!(world.get::<RenderLayers>(flashlight), Some(&RenderLayers::default()));
+    }
+
+    /// The place-aware views hold the staged slot's place, water and decal layers while the
+    /// placed view warms or shows it, written once: not again while it stays, nor at a
+    /// crossing; the other cameras keep to the current place.
+    #[test]
+    fn the_place_aware_views_hold_the_staged_slot_while_it_warms_or_shows() {
+        use crate::places::{MaskPhase, PlacedView};
+        #[derive(Resource, Default)]
+        struct Writes(u32);
+        fn count(mut writes: ResMut<Writes>, views: Query<Ref<RenderLayers>, With<PlaceEye>>) {
+            writes.0 += views.iter().filter(|l| l.is_changed()).count() as u32;
+        }
+        let placed = |phase| PlacedView { row: true, phase, ..default() };
+        let mut world = World::new();
+        let mut schedule = Schedule::default();
+        schedule.add_systems((follow, count).chain());
+        world.init_resource::<Writes>();
+        world.insert_resource(PlaceSlots { current: Slot::A, staged: Some(Slot::B) });
+        world.insert_resource(placed(MaskPhase::Off));
+        let main = main_camera();
+        let lens = layers(&[0, WATER_LAYER, DECAL_LAYER, FLAT_CLOUD_LAYER]);
+        let camera = world.spawn((main.clone(), SlotAware, PlaceEye::default())).id();
+        let scope = world.spawn((lens.clone(), SlotAware, PlaceEye::default())).id();
+        let mirror = world.spawn((layers(&[0, ARMS_LAYER, BODY_LAYER]), SlotAware)).id();
+        schedule.run(&mut world);
+        assert_eq!(world.get::<RenderLayers>(camera), Some(&main), "with the doors shut, nothing staged");
+        let spawned = world.resource::<Writes>().0;
+        let staged = layers(&[5, 6, 24]);
+        for phase in [MaskPhase::Warming, MaskPhase::Shown] {
+            world.insert_resource(placed(phase));
+            schedule.run(&mut world);
+            assert_eq!(world.get::<RenderLayers>(camera), Some(&main.union(&staged)), "{phase:?}");
+            assert_eq!(world.get::<RenderLayers>(scope), Some(&lens.union(&staged)), "{phase:?}");
+            assert_eq!(world.get::<RenderLayers>(mirror), Some(&layers(&[0, ARMS_LAYER, BODY_LAYER])), "the mirror: the current place only");
+        }
+        assert_eq!(world.resource::<Writes>().0, spawned + 2, "written as it warmed, not again as it showed");
+        // The player crosses: the slots trade, the views hold the same layers.
+        world.insert_resource(PlaceSlots { current: Slot::B, staged: Some(Slot::A) });
+        schedule.run(&mut world);
+        assert_eq!(world.get::<RenderLayers>(camera), Some(&main.union(&staged)));
+        assert_eq!(world.resource::<Writes>().0, spawned + 2, "not written at the crossing");
+        assert_eq!(world.get::<RenderLayers>(mirror), Some(&layers(&[5, ARMS_LAYER, BODY_LAYER])));
+        // In the creator's studio the place is not drawn, nor the staged one.
+        let studio = layers(&[BODY_LAYER, crate::creator_view::STUDIO_LAYER]);
+        world.entity_mut(camera).insert(studio.clone());
+        schedule.run(&mut world);
+        assert_eq!(world.get::<RenderLayers>(camera), Some(&studio));
+        // The doors shut and the view warmed: the current place's slot alone.
+        world.entity_mut(camera).insert(main.union(&staged));
+        world.insert_resource(placed(MaskPhase::Off));
+        schedule.run(&mut world);
+        assert_eq!(world.get::<RenderLayers>(camera), Some(&twin(Slot::B, &main)));
+        assert_eq!(world.get::<RenderLayers>(scope), Some(&twin(Slot::B, &lens)));
+    }
+
+    /// The codes the mask reads: each slot's own layers, the outdoor-only layers the
+    /// exterior's (slot A), no place for the player and the overlays, and none across the
+    /// doorway.
+    #[test]
+    fn place_codes_follow_the_slots() {
+        let codes = place_codes();
+        let code = |l: &[usize]| codes.code(Some(&layers(l)));
+        for (slot, want) in [(Slot::A, 1), (Slot::B, 2), (Slot::C, 3)] {
+            let (place, water, decal) = slot.layers();
+            assert_eq!([code(&[place]), code(&[water]), code(&[decal])], [want; 3], "{slot:?}");
+            assert_eq!(code(&[place, NO_MASK_LAYER]), 0, "{slot:?} across the doorway");
+        }
+        assert_eq!([codes.code(None), code(&[FLAT_CLOUD_LAYER]), code(&[VOLUME_LAYER])], [1; 3], "outdoors");
+        assert_eq!([code(&[ARMS_LAYER]), code(&[BODY_LAYER]), code(&[crate::camera_overlay::OVERLAY_PRE_IS_LAYER])], [0; 3]);
     }
 
     #[test]

@@ -1,33 +1,38 @@
 //! Where the exterior is seen from (seamless doors, #5771, docs/design/seamless-doors.md,
-//! plan phase 4 steps 4 and 5): indoors, with the exterior staged behind a door, the
-//! exterior is drawn ahead under the staged root and seen through the open doorway by the
-//! portal camera (portal.rs), so what streams the exterior's distant content and what
-//! centres the sky follows that view instead of the main camera's. Every rule here is
+//! placed-interior plan phase 4): indoors, with the exterior staged behind a door, the
+//! exterior is drawn by the main camera at its place behind the doorway (its root placed by
+//! the door pair's map, world.rs) and seen through the open doorway (places.rs, the mask), so
+//! what streams the exterior's distant content follows the main camera carried into the
+//! exterior's own coordinates, and the sky turns with the placement. Every rule here is
 //! NVForever's own [design, #5771].
 //!
 //! - [`ExteriorView`]: the eye the exterior's distant content streams around: the main
-//!   camera while the current place is outdoors; indoors with the exterior staged, the
-//!   portal camera while the portal shows it, else where the door's arrivals stand, at eye
-//!   height. The systems that stream exterior content (the distant LOD, its trees and water,
-//!   the full-detail ring, the distant objects and lights, imposters, grass) take the
-//!   exterior's streamer, root and eye through [`Exterior`]; render effects keep the main
-//!   camera. So the doorway shows the distant land, and stepping out pops nothing in: the
-//!   portal camera stands where the main camera arrives.
-//! - [`SkyAnchor`]: where the dome, clouds, stars and moon are centred, and whether a camera
-//!   sees the exterior at all (the sky is hidden indoors only while none does): the main
-//!   camera, or the portal camera while it shows the staged exterior.
+//!   camera while the current place is outdoors; indoors with the exterior staged, the main
+//!   camera carried through the pair into the exterior's coordinates while the doorway shows
+//!   it, else where the door's arrivals stand, at eye height. The systems that stream
+//!   exterior content (the distant LOD, its trees and water, the full-detail ring, the
+//!   distant objects and lights, imposters, grass) take the exterior's streamer, root and eye
+//!   through [`Exterior`]; render effects keep the main camera. So the doorway shows the
+//!   distant land, and stepping out pops nothing in: the carried eye is where the main camera
+//!   arrives.
+//! - [`SkyAnchor`]: where the dome, clouds, stars and moon are centred (always the main
+//!   camera: the sky is around the eye whichever place it lies in), how they are turned (the
+//!   exterior's placement: none while it is the current place, the staged root's turn while it
+//!   is staged), and whether a camera sees the exterior at all (the sky is hidden indoors only
+//!   while the doorway does not show it). The sky parts are on slot A's place layer, the
+//!   exterior's, so the mask draws them only through the doorway from indoors.
 //! - [`keep_lod`]: the distant LOD is on while an exterior is current or staged (unless the
 //!   distant-land row is off), and off again when the staged exterior goes while indoors. A
 //!   crossing leaves it alone: the current and staged places are the same two either side.
 //!
 //! With the `seamless-doors` row off nothing is staged: [`ExteriorView`] and [`SkyAnchor`]
-//! are the main camera's, [`Exterior`] gives the current streamer, the world root and the
-//! main camera as each system read them before, and [`keep_lod`] does nothing.
+//! are the main camera's (the sky unturned), [`Exterior`] gives the current streamer, the
+//! world root and the main camera as each system read them before, and [`keep_lod`] does
+//! nothing.
 
 use crate::fly::{FlyCam, WorldCamera};
 use crate::lod::LodState;
 use crate::place_layers::{PlaceSlots, Slot};
-use crate::portal::PortalCamera;
 use crate::sky::SkyState;
 use crate::world::{bevy_to_game, game_to_bevy, StagedRoot, StagedStreamer, Streamer, WorldRoot};
 use bevy::ecs::system::SystemParam;
@@ -49,13 +54,18 @@ pub struct ExteriorView {
     pub carried: bool,
 }
 
-/// Where the sky's dome, clouds, stars and moon are centred (Bevy space), and whether a
-/// camera sees the exterior (the current place lit as outdoors, or the staged exterior
-/// through the open doorway). Written by [`update`] every frame; read by the sky
-/// (`sky::update_sky`, `update_clouds`, `update_night_sky`).
+/// Where the sky's dome, clouds, stars and moon are centred (Bevy space: the main camera),
+/// how they are turned, and whether a camera sees the exterior (the current place lit as
+/// outdoors, or the staged exterior through the open doorway). `turn` is the exterior's
+/// placement's rotation (rule 6): identity while the exterior is the current place, the
+/// staged root's turn ([`crate::world::bevy_map`] of the link turned round) while it is
+/// staged, so the sun, the moon and the clouds' drift keep their places in the exterior's
+/// own axes. Written by [`update`] every frame; read by the sky (`sky::update_sky`,
+/// `update_clouds`, `update_night_sky`).
 #[derive(Resource, Debug, Clone, Copy, PartialEq, Default)]
 pub struct SkyAnchor {
     pub pos: Vec3,
+    pub turn: Quat,
     pub outdoors: bool,
 }
 
@@ -66,25 +76,24 @@ fn staged_exterior(staged: Option<&StagedPlace>, current_interior: bool, staged_
     staged.filter(|s| current_interior && s.link.dest.interior.is_none() && staged_slot == Some(Slot::A))
 }
 
-/// Whether the portal camera shows the staged place now: the row on, the camera spawned
-/// (portal.rs keeps it from the opening to the release) and the portal drawing by its own
-/// rule ([`crate::portal::shows`]: a Walk pair opening or open, or door A not yet back at
+/// Whether the doorway shows the staged place now: the row on and the pair showing its far
+/// side ([`crate::places::shows`]: a Walk pair opening or open, or door A not yet back at
 /// rest closed).
-fn portal_shows(place: &StagedPlace, row_on: bool, camera: bool, doors: Option<&Doors>) -> bool {
-    row_on && camera && crate::portal::shows(place, doors)
+fn through_doorway(place: &StagedPlace, row_on: bool, doors: Option<&Doors>) -> bool {
+    row_on && crate::places::shows(place, doors)
 }
 
-/// `p` (Bevy space) carried into the staged place by the pair's map (game space): where
-/// the portal camera stands for a main camera at `p`, as portal.rs poses it.
+/// `p` (Bevy space) carried into the staged place by the pair's map (game space): where a
+/// main camera at `p` stands in the staged place's own coordinates.
 fn carried(map: &PairTransform, p: Vec3) -> Vec3 {
     game_to_bevy().transform_point(Vec3::from_array(map.point(bevy_to_game(p).to_array())))
 }
 
-/// The staged exterior's eye: the portal camera's place while the portal shows it (the main
-/// camera's `eye` carried through the pair), else where the door's arrivals stand, at the
-/// player's eye height.
-fn staged_eye(link: &DoorLink, portal: bool, eye: Option<Vec3>) -> Vec3 {
-    match eye.filter(|_| portal) {
+/// The staged exterior's eye: while the doorway shows it, the main camera's `eye` carried
+/// through the pair into the exterior's coordinates, else where the door's arrivals stand, at
+/// the player's eye height.
+fn staged_eye(link: &DoorLink, through: bool, eye: Option<Vec3>) -> Vec3 {
+    match eye.filter(|_| through) {
         Some(e) => carried(&link.map, e),
         None => {
             let [x, y, z] = link.arrival.0;
@@ -93,19 +102,28 @@ fn staged_eye(link: &DoorLink, portal: bool, eye: Option<Vec3>) -> Vec3 {
     }
 }
 
-/// The sky's anchor for a main camera at `cam`: carried through the pair while the portal
-/// shows the staged exterior (`through`); outdoors when the current place is lit as
-/// outdoors (`lit_outdoors`) or the portal shows the exterior.
-fn anchor_of(cam: Vec3, lit_outdoors: bool, through: Option<&PairTransform>) -> SkyAnchor {
-    SkyAnchor { pos: through.map_or(cam, |map| carried(map, cam)), outdoors: lit_outdoors || through.is_some() }
+/// The turn of the staged root's placement for the staged link's `map` (current place →
+/// staged place): `bevy_map(map⁻¹)`'s rotation, a turn about Bevy's up (world.rs
+/// `place_roots`, plan rule 1).
+pub(crate) fn placement_turn(map: &PairTransform) -> Quat {
+    Quat::from_mat3a(&crate::world::bevy_map(&map.inverse()).matrix3)
+}
+
+/// The sky's anchor for a main camera at `cam`: centred on it, turned by the staged
+/// exterior's placement (`staged`: its link's map, while the exterior is staged), outdoors
+/// when the current place is lit as outdoors (`lit_outdoors`) or the doorway shows the
+/// staged exterior (`through`).
+fn anchor_of(cam: Vec3, lit_outdoors: bool, staged: Option<&PairTransform>, through: bool) -> SkyAnchor {
+    SkyAnchor { pos: cam, turn: staged.map_or(Quat::IDENTITY, placement_turn), outdoors: lit_outdoors || through }
 }
 
 /// This frame's [`ExteriorView`] and [`SkyAnchor`] (module notes): after the frame's
-/// crossing and staging (world.rs) and the camera's placing, before the sky and the
+/// crossing, staging and placing (world.rs) and the camera's placing, before the sky and the
 /// exterior's streaming read them. The main camera as the streaming systems read it (its
 /// `GlobalTransform`, or its `Transform` in the frame a crossing carried it: a jump back to
 /// the place left for one frame would make the distant content around it go and come back)
-/// and as the sky reads it (the `FlyCam`'s `Transform`).
+/// and as the sky reads it (the `FlyCam`'s `Transform`). The anchor's turn is worked out
+/// from the staged link of this frame, as `place_roots` places the staged root.
 #[allow(clippy::type_complexity)]
 pub fn update(
     (mut view, mut anchor): (ResMut<ExteriorView>, ResMut<SkyAnchor>),
@@ -113,21 +131,20 @@ pub fn update(
     (staged, settings, slots, swaps, doors): (Option<Res<Staged>>, Option<Res<SeamlessSettings>>, Option<Res<PlaceSlots>>, Option<Res<SwapCount>>, Option<Res<Doors>>),
     eye: Query<(&Transform, &GlobalTransform), WorldCamera>,
     fly: Query<&Transform, With<FlyCam>>,
-    portal: Query<(), With<PortalCamera>>,
     mut swaps_seen: Local<u32>,
 ) {
     let exterior = staged_exterior(staged.as_deref().and_then(|s| s.0.as_ref()), streamer.interior.is_some(), slots.as_deref().and_then(|s| s.staged));
-    let shows = exterior.is_some_and(|s| portal_shows(s, settings.is_some_and(|r| r.on), !portal.is_empty(), doors.as_deref()));
+    let through = exterior.is_some_and(|s| through_doorway(s, settings.is_some_and(|r| r.on), doors.as_deref()));
     let count = swaps.map_or(0, |s| s.0);
     let carried = std::mem::replace(&mut *swaps_seen, count) != count;
     let eye = eye.single().ok().map(|(t, g)| if carried { t.translation } else { g.translation() });
     let now = match exterior {
-        Some(s) => ExteriorView { pos: staged_eye(&s.link, shows, eye), staged: true, carried },
+        Some(s) => ExteriorView { pos: staged_eye(&s.link, through, eye), staged: true, carried },
         None => ExteriorView { pos: eye.unwrap_or(view.pos), staged: false, carried },
     };
     view.set_if_neq(now);
     if let Ok(t) = fly.single() {
-        anchor.set_if_neq(anchor_of(t.translation, sky.interior.is_none(), exterior.filter(|_| shows).map(|s| &s.link.map)));
+        anchor.set_if_neq(anchor_of(t.translation, sky.interior.is_none(), exterior.map(|s| &s.link.map), through));
     }
 }
 
@@ -203,16 +220,18 @@ impl Exterior<'_, '_> {
 }
 
 /// [`ExteriorView`], [`SkyAnchor`] and the LOD's keeper, after the frame's crossing and
-/// staging and before the sky and the exterior's streaming; the staged place's light on the
-/// portal camera (`sky::staged_lighting`) once the sky worked out this frame's.
+/// staging and before the sky and the exterior's streaming; the staged place's light
+/// (`sky::staged_sun`, with the staged interior's [`crate::sky::StagedCellLighting`]) once
+/// the sky worked out this frame's.
 pub struct ExteriorViewPlugin;
 
 impl Plugin for ExteriorViewPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ExteriorView>()
             .init_resource::<SkyAnchor>()
+            .init_resource::<crate::sky::StagedCellLighting>()
             .add_systems(Update, (update, keep_lod).chain().after(crate::sky::weather_region).after(crate::world::stage_events).before(crate::sky::update_sky))
-            .add_systems(Update, crate::sky::staged_lighting.after(crate::sky::update_sky));
+            .add_systems(Update, crate::sky::staged_sun.after(crate::sky::update_sky));
     }
 }
 
@@ -256,50 +275,55 @@ mod tests {
         assert!(staged_exterior(Some(&out), true, Some(Slot::A)).is_some());
     }
 
-    /// #5771: the portal shows the staged place while a Walk pair opens or stands open, and
-    /// after that while door A is not back at rest closed (swinging shut behind the player),
-    /// as portal.rs draws it; never with the row off, without the portal camera or for an
-    /// Instant pair.
+    /// #5771: the doorway shows the staged place while a Walk pair opens or stands open, and
+    /// after that while door A is not back at rest closed (swinging shut behind the player);
+    /// never with the row off or for an Instant pair.
     #[test]
-    fn exterior_view_portal_shows_what_the_portal_camera_draws() {
+    fn exterior_view_through_doorway_follows_what_the_pair_shows() {
         for (phase, shows) in [(Phase::Loading, false), (Phase::Ready, false), (Phase::Opening, true), (Phase::Open, true), (Phase::Fading { since: 0.0, swapped: false }, false)] {
-            assert_eq!(portal_shows(&place(OUTSIDE, phase), true, true, None), shows, "{phase:?}");
+            assert_eq!(through_doorway(&place(OUTSIDE, phase), true, None), shows, "{phase:?}");
         }
         let mut doors = Doors::default();
         doors.register(0x10, true, DoorTiming { open_end: 1.0, close_end: 1.0, open_sounds: Vec::new(), close_sounds: Vec::new() });
-        assert!(portal_shows(&place(OUTSIDE, Phase::Ready), true, true, Some(&doors)), "door A still open: the closing swing");
+        assert!(through_doorway(&place(OUTSIDE, Phase::Ready), true, Some(&doors)), "door A still open: the closing swing");
         let open = place(OUTSIDE, Phase::Open);
-        assert!(!portal_shows(&open, false, true, Some(&doors)), "the row off");
-        assert!(!portal_shows(&open, true, false, Some(&doors)), "no portal camera");
+        assert!(!through_doorway(&open, false, Some(&doors)), "the row off");
         let instant = StagedPlace { link: DoorLink { class: PairClass::Instant, ..open.link }, ..open };
-        assert!(!portal_shows(&instant, true, true, Some(&doors)), "an Instant pair has no portal");
+        assert!(!through_doorway(&instant, true, Some(&doors)), "an Instant pair shows nothing");
     }
 
-    /// #5771: while the portal shows the staged exterior its eye is the portal camera's, the
-    /// main camera carried through the pair (50 units in front of the near door at eye height
-    /// lands 50 units behind the far one, turned a quarter, looking out through it); with the
-    /// portal shut, the door's arrival (in front of the far door) at eye height. Both in Bevy
-    /// space.
+    /// #5771: while the doorway shows the staged exterior its eye is the main camera carried
+    /// through the pair into the exterior's coordinates (50 units in front of the near door at
+    /// eye height lands 50 units behind the far one, turned a quarter, looking out through it);
+    /// with the doors shut, the door's arrival (in front of the far door) at eye height. Both
+    /// in Bevy space.
     #[test]
-    fn exterior_view_is_the_portal_camera_or_the_arrival_at_eye_height() {
+    fn exterior_view_is_the_carried_camera_or_the_arrival_at_eye_height() {
         let link = place(OUTSIDE, Phase::Open).link;
         let eye = game_to_bevy().transform_point(Vec3::new(0.0, 50.0, 112.0));
         assert!(close(bevy_to_game(staged_eye(&link, true, Some(eye))), Vec3::new(4950.0, -2000.0, 412.0)));
         let arrival = Vec3::new(5040.0, -2000.0, 300.0 + nvf_play::player::EYE_HEIGHT);
-        assert!(close(bevy_to_game(staged_eye(&link, false, Some(eye))), arrival), "portal shut");
+        assert!(close(bevy_to_game(staged_eye(&link, false, Some(eye))), arrival), "doors shut");
         assert!(close(bevy_to_game(staged_eye(&link, true, None)), arrival), "no main camera");
     }
 
-    /// #5771: the sky is centred on the main camera and hidden indoors, unless the portal
-    /// shows the staged exterior: then on the portal camera, and shown.
+    /// #5771 (rule 6): the sky stays centred on the main camera; it is shown indoors only while
+    /// the doorway shows the staged exterior; while the exterior is staged it turns by the staged
+    /// root's placement (its rotation is the placement's, so door B's front, the exterior's own
+    /// axes, turns onto door A's back), unturned while the exterior is current.
     #[test]
-    fn sky_anchor_follows_the_portal_only_while_it_shows_the_exterior() {
+    fn sky_anchor_is_the_main_camera_turned_by_the_exterior_placement() {
         let cam = Vec3::new(10.0, 120.0, -30.0);
-        assert_eq!(anchor_of(cam, true, None), SkyAnchor { pos: cam, outdoors: true });
-        assert_eq!(anchor_of(cam, false, None), SkyAnchor { pos: cam, outdoors: false });
-        let map = place(OUTSIDE, Phase::Open).link.map;
-        let through = anchor_of(cam, false, Some(&map));
-        assert!(through.outdoors && close(through.pos, carried(&map, cam)) && !close(through.pos, cam));
+        assert_eq!(anchor_of(cam, true, None, false), SkyAnchor { pos: cam, turn: Quat::IDENTITY, outdoors: true });
+        assert_eq!(anchor_of(cam, false, None, false), SkyAnchor { pos: cam, turn: Quat::IDENTITY, outdoors: false });
+        let link = place(OUTSIDE, Phase::Open).link;
+        let through = anchor_of(cam, false, Some(&link.map), true);
+        assert!(through.outdoors && through.pos == cam);
+        let placed = crate::world::staged_placement(&link.map).rotation * game_to_bevy().rotation.inverse();
+        assert!(through.turn.abs_diff_eq(placed, 1e-5), "{:?} vs the placement's {placed:?}", through.turn);
+        let front = |f: &DoorFrame| game_to_bevy().rotation * Vec3::new(f.n[0], f.n[1], 0.0);
+        assert!(close(through.turn * front(&link.far), -front(&link.near)), "door B's front onto door A's back");
+        assert!(!anchor_of(cam, false, Some(&link.map), false).outdoors, "staged, doors shut: hidden");
     }
 
     /// #5771: what streams the exterior takes the staged place's streamer, root and eye while

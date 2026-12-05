@@ -10,7 +10,7 @@
 //! brings to the far opening and of that place's own light there (the room's ambient and
 //! directional light, [`room_light`]; outdoors the daylight, [`daylight`]); its colour the
 //! lamps' when any reaches ([`spill`]); times [`SPILL_GAIN`] and the pair's openness
-//! ([`openness`]). Outdoors it is scaled by how dark it is ([`night_share`]).
+//! ([`pair_openness`]). Outdoors it is scaled by how dark it is ([`night_share`]).
 //!
 //! The light hangs under the current world root, so `place_layers::tag` gives it the current
 //! place's layer slot; it casts lamp shadows when the ALC shadows row chooses it
@@ -27,9 +27,9 @@
 //! in it) and `seamless: light spill 0x… off: <why>`.
 
 use crate::light_shadows::{ShadowSource, SourceKind};
+use crate::places::pair_openness;
 use crate::world::{bevy_to_game, StagedRoot, WorldRoot};
 use bevy::prelude::*;
-use fnv_collide::anim::{DoorMotion, DoorPhase};
 use fnv_sim::refs::LinkKind;
 use fnv_world::doorway::DoorFrame;
 use fnv_world::sky::{smoothstep, ColorType};
@@ -77,25 +77,6 @@ pub const ROOM_DIRECTIONAL: f32 = 0.5;
 pub const NIGHT_BELOW: f32 = -6.0;
 pub const DAY_ABOVE: f32 = 10.0;
 pub const DAY_SHARE: f32 = 0.2;
-
-/// How far a door is open by its clock: 0 shut, 1 standing open, the share of its sequence
-/// between.
-pub fn openness(m: &DoorMotion) -> f32 {
-    let share = |t: f32, end: f32| if end > 0.0 { (t / end).clamp(0.0, 1.0) } else { 1.0 };
-    match m.phase {
-        DoorPhase::Closed => 0.0,
-        DoorPhase::Open => 1.0,
-        DoorPhase::Opening => share(m.time, m.open_end),
-        DoorPhase::Closing => 1.0 - share(m.time, m.close_end),
-    }
-}
-
-/// How far a pair is open: the less open of its two doors (light passes both); a door with
-/// no clock (drawn without a rig) counts as shut.
-pub fn pair_openness(doors: &Doors, a: u32, b: u32) -> f32 {
-    let of = |id: u32| doors.get(id).map_or(0.0, |d| openness(&d.motion));
-    of(a).min(of(b))
-}
 
 /// A spot light's cone: its direction and the cosines of its half angles.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -499,27 +480,12 @@ mod tests {
     }
 
     #[test]
-    fn the_spill_follows_the_doors_openness() {
-        let mut m = DoorMotion::new(false, 2.0, 1.0);
-        assert_eq!(openness(&m), 0.0);
-        m.set_open(true);
-        m.update(0.5);
-        assert_eq!(openness(&m), 0.25, "a quarter into its 2-s Open");
-        m.update(2.0);
-        assert_eq!(openness(&m), 1.0);
-        m.set_open(false);
-        m.update(0.25);
-        assert_eq!(openness(&m), 0.75, "a quarter into its 1-s Close");
+    fn the_spill_is_the_gain_times_the_openness_held_to_the_cap() {
         // The light shown is the full light times the gain and the openness, held to the cap
         // first.
         let full = full_intensity(1000.0, 1.0, 1.0e9);
         assert_eq!((full * 0.25, full), (250.0 * SPILL_GAIN, 1000.0 * SPILL_GAIN));
         assert_eq!(full_intensity(9000.0, 1.0, 5000.0), 5000.0, "a room full of lamps is held to the cap");
-        // The less open door of a pair: the light passes both; a door without a clock is shut.
-        let mut doors = Doors::default();
-        doors.register(1, true, nvf_play::doors::DoorTiming::leaf());
-        doors.register(2, false, nvf_play::doors::DoorTiming::leaf());
-        assert_eq!((pair_openness(&doors, 1, 1), pair_openness(&doors, 1, 2), pair_openness(&doors, 1, 3)), (1.0, 0.0, 0.0));
     }
 
     #[test]

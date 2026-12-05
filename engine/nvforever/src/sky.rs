@@ -728,8 +728,8 @@ pub struct SkyState {
     pub display_lights: DisplayLights,
     /// How many times [`update_sky`] worked the exterior's look out again (its colours,
     /// ambient and fog changed, or it came into view through an open doorway): the staged
-    /// exterior's light on the portal camera is worked out again when it moves
-    /// ([`staged_lighting`], seamless doors, #5771).
+    /// exterior's light is worked out again when it moves ([`staged_sun`], seamless doors,
+    /// #5771).
     pub(crate) outdoor_count: u64,
 }
 
@@ -2053,9 +2053,9 @@ pub struct Sun;
 
 /// [design, #5771] The staged place's directional light (seamless doors): the outdoor sun or
 /// moon, or the staged interior's own light, as the [`Sun`] has it for that kind of place, on
-/// the staged place's layer alone, so it lights what the portal camera (portal.rs) draws
-/// through the open doorway and nothing of the current place. [`staged_lighting`] spawns it
-/// with the portal camera and despawns it with it.
+/// the staged place's layer alone, so it lights the staged place drawn behind the open doorway
+/// and the current place only through the doorway's lit gap. [`staged_sun`] spawns it while a
+/// camera holds the staged place and despawns it after.
 #[derive(Component, Debug, Clone, Copy, Default)]
 pub struct StagedSun;
 
@@ -2698,8 +2698,8 @@ pub fn set_shadows(world: &mut World, on: bool) {
     }
 }
 
-/// Cloud layers follow the sky's anchor (the main camera, or seamless doors' portal camera
-/// while it shows the staged exterior: exterior_view.rs) and drift with their ONAM speeds;
+/// Cloud layers follow the sky's anchor (the main camera, turned by the staged exterior's
+/// placement while it is staged behind a seamless door: exterior_view.rs) and drift with their ONAM speeds;
 /// the current set shows the current weather's textures and colours at the fade's alpha, the
 /// other set the previous weather's at the remaining alpha. Hidden while no camera sees the
 /// exterior.
@@ -2717,13 +2717,16 @@ pub fn update_clouds(
     anchor: Option<Res<crate::exterior_view::SkyAnchor>>,
 ) {
     let Ok(cam_t) = cam.single() else { return };
-    let (at, outdoors) = anchored(anchor.as_deref(), cam_t.translation, &sky);
+    let (at, turn, outdoors) = anchored(anchor.as_deref(), cam_t.translation, &sky);
     // Elapsed seconds, or the frozen phase of NVF_PLAY_DEBUG_CLOUD_PHASE (cloud_shadows.rs).
     let secs = crate::cloud_shadows::cloud_seconds(&time);
     // Set 0 shows the current weather while no fade runs; during a fade the set whose
     // texture already shows the new weather keeps it.
     for (mut cl, m, mut t, mut vis) in &mut clouds {
         t.translation = at;
+        // Turned with the exterior's placement: the drift (along the mesh's own texture axis)
+        // keeps its heading in the exterior's axes.
+        t.rotation = turn * game_to_bevy().rotation;
         let (w, alpha) = match (&sky.prev, cl.set) {
             _ if !outdoors => (None, 0.0),
             (None, 0) => (Some(&sky.weather), 1.0),
@@ -2801,14 +2804,17 @@ pub fn update_night_sky(
     anchor: Option<Res<crate::exterior_view::SkyAnchor>>,
 ) {
     let Ok(cam_t) = cam.single() else { return };
-    let (cam_pos, outdoors) = anchored(anchor.as_deref(), cam_t.translation, &sky);
+    let (cam_pos, turn, outdoors) = anchored(anchor.as_deref(), cam_t.translation, &sky);
     let indoors = !outdoors;
-    let sun_dir = game_to_bevy().rotation * Vec3::from_array(sun_direction(&sky.climate, sky.hour, SUN_SOUTH));
+    // In the exterior's own axes, turned with its placement (a turn about the up axis: the
+    // heights the rules below test are unchanged).
+    let sun_dir = turn * game_to_bevy().rotation * Vec3::from_array(sun_direction(&sky.climate, sky.hour, SUN_SOUTH));
     let (star_vis, moon_vis) = if indoors { (0.0, 0.0) } else { sky.night_visibility() };
     let refresh = *last != Some((sky.hour, sky.days_passed));
     *last = Some((sky.hour, sky.days_passed));
     for (mut t, m, mut vis) in &mut stars {
         t.translation = cam_pos;
+        t.rotation = turn * game_to_bevy().rotation;
         *vis = if star_vis > 0.0 { Visibility::Inherited } else { Visibility::Hidden };
         if refresh {
             let c = sky.color(ColorType::Stars);
@@ -2898,22 +2904,76 @@ pub const OUTDOOR_FAR: f32 = 400_000.0;
 /// "overriding far clip distance in interior cells"; GetInteriorLightingTraitNumeric "Fog
 /// clip distance"; docs/spec-notes/world.md §6 "Interior clip distance"]; 0 is no clip
 /// [hypothesis: 43 interiors store 0]. Otherwise [`OUTDOOR_FAR`]. The main camera's
-/// ([`interior_clip`]) and the portal camera's ([`staged_lighting`]).
+/// ([`interior_clip`], for the current place and the staged place behind an open seamless door).
 pub(crate) fn clip_far(interior: Option<&fnv_world::lighting::CellLighting>) -> f32 {
     interior.map(|l| l.fog_clip_dist).filter(|&c| c > 0.0).unwrap_or(OUTDOOR_FAR)
 }
 
-/// The main camera's far plane for the current place ([`clip_far`]).
-pub fn interior_clip(sky: Res<SkyState>, mut cam: Query<&mut Projection, With<FlyCam>>, mut last: Local<Option<f32>>) {
-    let far = clip_far(sky.interior.as_ref());
-    if *last == Some(far) {
-        return;
-    }
-    for mut p in &mut cam {
+/// While the doorway shows the staged place, the eye's distance to door A's opening is rounded
+/// up to a multiple of this (game units) for the far plane, so walking moves it only now and
+/// then (a farther plane is never wrong) [design, #5771].
+const THROUGH_FAR_STEP: f32 = 256.0;
+
+/// The eye's (game space, the current place's) distance to door A's opening `frame` (its
+/// rectangle in its plane, from the sill to its height).
+fn opening_distance(frame: &fnv_world::doorway::DoorFrame, eye: Vec3) -> f32 {
+    let origin = Vec3::from_array(frame.origin);
+    // Seen from the front, across points right: cross(up, n) (places.rs's axes).
+    let across = Vec3::new(-frame.n[1], frame.n[0], 0.0).normalize_or_zero();
+    let q = eye - origin;
+    let nearest = origin + across * q.dot(across).clamp(-frame.half_width, frame.half_width) + Vec3::Z * q.z.clamp(0.0, frame.height);
+    eye.distance(nearest)
+}
+
+/// The main camera's far plane (rule 7 of seamless doors' placed view, #5771): the current
+/// place's [`clip_far`] (`current`); while the doorway shows the staged place, the larger of
+/// that and the eye's distance to the opening (`through`, rounded up to
+/// [`THROUGH_FAR_STEP`]) plus the staged place's `staged` clip, so the staged place is drawn as
+/// far beyond the doorway as its own camera would draw it.
+fn placed_far(current: f32, through: Option<f32>, staged: f32) -> f32 {
+    through.map_or(current, |d| current.max(((d / THROUGH_FAR_STEP).floor() + 1.0) * THROUGH_FAR_STEP + staged))
+}
+
+/// The main camera's far plane: the current place's ([`clip_far`]), or while a seamless door
+/// shows the staged place, as far as the place beyond the doorway needs ([`placed_far`]; the
+/// staged interior's lighting is [`StagedCellLighting`], none for a staged exterior).
+#[allow(clippy::type_complexity)]
+pub fn interior_clip(
+    sky: Res<SkyState>,
+    (staged, settings, doors, staged_light): (
+        Option<Res<nvf_play::seamless::Staged>>,
+        Option<Res<nvf_play::seamless::SeamlessSettings>>,
+        Option<Res<nvf_play::doors::Doors>>,
+        Option<Res<StagedCellLighting>>,
+    ),
+    mut cam: Query<(&mut Projection, Option<&Transform>), With<FlyCam>>,
+    mut last: Local<Option<(f32, bool)>>,
+) {
+    let current = clip_far(sky.interior.as_ref());
+    let shown = staged.as_deref().and_then(|s| s.0.as_ref()).filter(|s| settings.as_deref().is_some_and(|r| r.on) && crate::places::shows(s, doors.as_deref()));
+    let staged_far = clip_far(staged_light.as_deref().and_then(|l| l.0.as_ref()));
+    for (mut p, t) in &mut cam {
+        let through = shown.zip(t).map(|(s, t)| opening_distance(&s.link.near, crate::world::bevy_to_game(t.translation)));
+        let far = placed_far(current, through, staged_far);
+        let now = (far, through.is_some());
+        if *last == Some(now) {
+            continue;
+        }
         if let Projection::Perspective(pp) = &mut *p {
             pp.far = far;
-            *last = Some(far);
-            info!("sky: the camera's far plane at {far:.0} units{}", if sky.interior.is_some() && far < OUTDOOR_FAR { " (the cell's fog clip distance)" } else { "" });
+            let said = last.replace(now);
+            if said.is_none_or(|(_, was)| was != now.1) || !now.1 {
+                let why = if now.1 && far > current {
+                    " (through the open doorway: the place beyond it drawn to its own clip distance)"
+                } else if sky.interior.is_some() && far < OUTDOOR_FAR {
+                    " (the cell's fog clip distance)"
+                } else {
+                    ""
+                };
+                info!("sky: the camera's far plane at {far:.0} units{why}");
+            } else {
+                debug!("sky: the camera's far plane at {far:.0} units (through the open doorway)");
+            }
         }
     }
 }
@@ -2982,8 +3042,8 @@ fn exterior_fog(sky: &SkyState, fog: &mut DistanceFog, emissive_mod: f32) {
 }
 
 /// The light of one place as the camera that draws it takes it (seamless doors, #5771): the
-/// current place's on the main view ([`update_sky`]), the staged place's on the portal camera
-/// ([`staged_lighting`]). Built by [`interior_light`] and [`exterior_light`].
+/// current place's on the main view ([`update_sky`]), the staged place's for its fragments and
+/// its sun ([`staged_sun`]). Built by [`interior_light`] and [`exterior_light`].
 #[derive(Clone, Debug)]
 pub(crate) struct PlaceLight {
     /// The ambient light: its colour in display values (`lights::display_ambient`) and
@@ -3083,14 +3143,14 @@ pub(crate) fn exterior_light(sky: &SkyState, unit: f32, sun_mod: f32, emissive_m
     }
 }
 
-/// Where the sky is centred and whether a camera sees the exterior: the [`SkyAnchor`]
-/// (exterior_view.rs; seamless doors' portal camera while it shows the staged exterior), or
-/// without it (the sky's tests) the main camera's place `cam` and whether the current place is
-/// lit as outdoors.
+/// Where the sky is centred, how it is turned and whether a camera sees the exterior: the
+/// [`SkyAnchor`] (exterior_view.rs: the main camera, turned by the staged exterior's placement
+/// while the exterior is staged, seamless doors), or without it (the sky's tests) the main
+/// camera's place `cam` unturned and whether the current place is lit as outdoors.
 ///
 /// [`SkyAnchor`]: crate::exterior_view::SkyAnchor
-fn anchored(anchor: Option<&crate::exterior_view::SkyAnchor>, cam: Vec3, sky: &SkyState) -> (Vec3, bool) {
-    anchor.map_or((cam, sky.interior.is_none()), |a| (a.pos, a.outdoors))
+fn anchored(anchor: Option<&crate::exterior_view::SkyAnchor>, cam: Vec3, sky: &SkyState) -> (Vec3, Quat, bool) {
+    anchor.map_or((cam, Quat::IDENTITY, sky.interior.is_none()), |a| (a.pos, a.turn, a.outdoors))
 }
 
 /// Before the sky follows the game's clock (main.rs): a weather fade moves between the sky's
@@ -3104,15 +3164,19 @@ pub fn fade_cadence(mut sky: ResMut<SkyState>, graphics: Option<Res<crate::graph
 }
 
 /// What [`update_sky`] keeps between frames: a lightning flash was on, the dome last
-/// coloured, the interior fog last logged, the fair volume sky's weights last written, and
-/// whether the exterior was seen from indoors through an open doorway (seamless doors, #5771).
-type SkyKept<'s> = (Local<'s, bool>, Local<'s, Option<DomeShown>>, Local<'s, Option<(f32, f32, f32)>>, Local<'s, [f32; 2]>, Local<'s, bool>);
+/// coloured, the interior fog last logged, the fair volume sky's weights last written,
+/// whether the exterior was seen from indoors through an open doorway (seamless doors, #5771)
+/// and the sky's turn last written (the [`SkyAnchor`]'s).
+///
+/// [`SkyAnchor`]: crate::exterior_view::SkyAnchor
+type SkyKept<'s> = (Local<'s, bool>, Local<'s, Option<DomeShown>>, Local<'s, Option<(f32, f32, f32)>>, Local<'s, [f32; 2]>, Local<'s, bool>, Local<'s, Quat>);
 
 /// The current place's sky, sun, ambient light and fog each frame ([`interior_light`],
 /// [`exterior_light`]), and the sky's look whenever a camera sees the exterior: outdoors, or
 /// from indoors the staged exterior through an open doorway (seamless doors, #5771: the
-/// [`SkyAnchor`] from exterior_view.rs; the staged place's own light is
-/// [`staged_lighting`]'s).
+/// [`SkyAnchor`] from exterior_view.rs, centred on the main camera and turned by the staged
+/// exterior's placement, the sun's direction on the sky turned with it; the staged place's own
+/// light is [`staged_sun`]'s).
 ///
 /// [`SkyAnchor`]: crate::exterior_view::SkyAnchor
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -3126,7 +3190,7 @@ pub fn update_sky(
     mut dome: Query<(&Mesh3d, &SkyDome, &mut Transform), (Without<FlyCam>, Without<Sun>, Without<CloudLayer>)>,
     mut sun: Query<(&mut DirectionalLight, &mut Transform), (With<Sun>, Without<FlyCam>, Without<SkyDome>, Without<CloudLayer>)>,
     mut materials: ResMut<Assets<SkyMaterial>>,
-    (mut flashed, mut dome_shown, mut last_interior_fog, mut last_fair_sun, mut was_through): SkyKept,
+    (mut flashed, mut dome_shown, mut last_interior_fog, mut last_fair_sun, mut was_through, mut last_turn): SkyKept,
     screen: Option<Res<crate::imagespace::ScreenModifiers>>,
     tweaks: Option<Res<nvf_play::tweaks::TweakSettings>>,
     volume: (Option<Res<crate::volumetric_clouds::CloudVolumeShown>>, Option<Res<crate::cloud_shadows::CloudCoverPublished>>),
@@ -3150,9 +3214,9 @@ pub fn update_sky(
         sky.set_hour(h, false);
     }
     let changed = std::mem::take(&mut sky.changed);
-    // Where the sky is centred and whether a camera sees the exterior; whether it is seen
-    // from indoors (through an open doorway) this frame and the last.
-    let (at, outdoors) = anchored(anchor.as_deref(), cam_t.translation, &sky);
+    // Where the sky is centred, how it is turned and whether a camera sees the exterior;
+    // whether it is seen from indoors (through an open doorway) this frame and the last.
+    let (at, turn, outdoors) = anchored(anchor.as_deref(), cam_t.translation, &sky);
     let through = outdoors && sky.interior.is_some();
     let was = std::mem::replace(&mut *was_through, through);
     if let Some(l) = sky.interior {
@@ -3200,6 +3264,7 @@ pub fn update_sky(
     // Mitchell's house, neither showed again).
     if let Ok((_, _, mut t)) = dome.single_mut() {
         t.translation = at;
+        t.rotation = turn * game_to_bevy().rotation;
         if t.scale == Vec3::ZERO {
             if through {
                 info!("sky: the sky dome (with the sun disc and glare) shown through the open doorway");
@@ -3237,9 +3302,11 @@ pub fn update_sky(
     // exactly the plain sky's.
     let ended = [(fair_sun, last_fair_sun[0]), (fair_disc, last_fair_sun[1])].iter().any(|&(now, was)| now == 0.0 && was != 0.0);
     // The exterior just came into view through the doorway: its look is worked out again (it
-    // was not while only the interior was seen).
+    // was not while only the interior was seen). The sky turned (a staging or a crossing): the
+    // sun's direction on it with it.
     let fresh = through && !was;
-    if !changed && !fresh && !ended && (fair_sun - last_fair_sun[0]).abs() < 1e-4 && (fair_disc - last_fair_sun[1]).abs() < 1e-4 {
+    let turned = std::mem::replace(&mut *last_turn, turn) != turn;
+    if !changed && !fresh && !turned && !ended && (fair_sun - last_fair_sun[0]).abs() < 1e-4 && (fair_disc - last_fair_sun[1]).abs() < 1e-4 {
         return;
     }
     *last_fair_sun = [fair_sun, fair_disc];
@@ -3249,6 +3316,9 @@ pub fn update_sky(
     let mut light = sky.light(fair_sun, fair_disc);
     let flash = Vec3::from_array(sky.flash);
     light.glow += flash.extend(0.0);
+    // The sun's direction in the exterior's own axes, turned with its placement (sky.wesl
+    // compares it with the view ray in draw space).
+    light.sun_dir = (turn * light.sun_dir.truncate()).extend(light.sun_dir.w);
     // Written only when the light moved noticeably: each write remakes the material's
     // uniform buffer on the GPU, and writing every frame (the sun creeps a little each
     // frame) made and freed GPU memory every frame, part of the night stalls (#897). A
@@ -3337,7 +3407,7 @@ pub fn update_sky(
 /// The staged interior's cell and its lighting edits (`Game::lighting_token`).
 type StagedCell = (u32, Option<(u64, u64)>);
 
-/// Whose light the portal camera was given: the exterior's as [`update_sky`] last worked its
+/// Whose light the staged place was given: the exterior's as [`update_sky`] last worked its
 /// look out ([`SkyState::outdoor_count`]), or a staged interior's (with the No Interior Fog
 /// tweak).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -3346,16 +3416,26 @@ enum StagedKey {
     Interior(StagedCell, bool),
 }
 
-/// What [`staged_lighting`] gave the portal camera and read for the staged place.
+/// What [`staged_sun`] worked out for the staged place and gave the cameras.
 #[derive(Default)]
 pub struct StagedShown {
-    /// The portal camera given a light, and whose light.
-    given: Option<(Entity, StagedKey)>,
+    /// Whose light was worked out.
+    given: Option<StagedKey>,
+    /// The portal camera (portal.rs) given that light.
+    portal: Option<Entity>,
     /// The staged interior's cell lighting, read once per cell and lighting edit.
     cell: Option<(StagedCell, Option<fnv_world::lighting::CellLighting>)>,
-    /// The light given.
+    /// The light worked out.
     light: Option<PlaceLight>,
 }
+
+/// The staged interior's cell lighting as world.rs `effective_cell_lighting` reads it (XCLL
+/// or its lighting template; the No Interior Fog tweak not applied), for the main camera's far
+/// plane ([`interior_clip`]) and what is drawn behind the staged room (seamless doors, #5771):
+/// `Some` while the staged place is an interior with cell lighting, `None` otherwise. Written
+/// by [`staged_sun`] when it changes.
+#[derive(Resource, Default, Debug, Clone, Copy, PartialEq)]
+pub(crate) struct StagedCellLighting(pub Option<fnv_world::lighting::CellLighting>);
 
 /// The [`Sun`]'s shadow settings as the [`StagedSun`] takes them: shadow maps, contact
 /// shadows and the biases, the Sun's own while it casts and lights a staged exterior (`sun`),
@@ -3372,35 +3452,55 @@ fn same_cascades(a: &CascadeShadowConfig, b: &CascadeShadowConfig) -> bool {
     a.bounds == b.bounds && a.overlap_proportion == b.overlap_proportion && a.minimum_distance == b.minimum_distance
 }
 
-/// [design, #5771] The staged place's light where the portal camera (portal.rs) draws it
-/// through the open doorway (seamless doors), as the main view has a place of that kind: its
-/// ambient light, fog, clear colour and far plane ([`clip_far`]) on the camera, and its
-/// directional light as the [`StagedSun`], on the staged place's layer, spawned with the
-/// camera and despawned with it. A staged exterior takes the outdoor light
-/// ([`exterior_light`], worked out again whenever [`update_sky`] works the exterior's look out
-/// again), the sun aimed every frame and the [`Sun`]'s shadows and cascades; a staged
-/// interior its cell lighting ([`interior_light`], read through world.rs
-/// `effective_cell_lighting` once per cell and lighting edit), no shadows. The camera's
-/// lights are written only when they change. Nothing to do without a portal camera, so
-/// nothing with the row off.
+/// [design, #5771] The staged place's light where the main view draws it, placed behind door
+/// A's opening (seamless doors, docs/design/seamless-doors.md "Placed view", rules 4 and 5), as
+/// the main view has a place of that kind: a staged interior's cell lighting ([`interior_light`],
+/// read through world.rs `effective_cell_lighting` once per cell and lighting edit and published
+/// as [`StagedCellLighting`]), a staged exterior's the outdoor light ([`exterior_light`], worked
+/// out again whenever [`update_sky`] works the exterior's look out again).
+/// - Its ambient light and fog go on every camera with the placed view's mask (`NvfPlaceMask`:
+///   the main camera, the scope's lens) as `NvfStagedLight`, which the staged place's fragments
+///   take (bevy_pbr `nvf_places.wesl`), written only when they change. The fog's colour and
+///   falloff only: no haze and no aerial perspective (haze.rs, aerial.rs, the current
+///   exterior's), as the portal's picture had none.
+/// - Its directional light is the [`StagedSun`], while a camera's mask holds the staged place
+///   (warming or shown) or the portal camera draws it: on the staged place's layer (its place
+///   code: it lights the staged place, and the other only through the doorway's lit gap and
+///   only as the exterior's), turned by the placement as everything of the staged place is
+///   (`exterior_view::placement_turn`); a staged exterior's sun or moon aimed every frame with
+///   the [`Sun`]'s shadows and cascades, a staged interior's own light without shadows. It
+///   carries no `VolumetricLight` and is never marked the outdoor sun (sun_visibility.rs marks
+///   the [`Sun`] alone): no light shafts, no light in the air, no cloud or terrain shadows,
+///   which are the current exterior's.
+/// - The portal camera (portal.rs, until the placed view replaces it) takes the same ambient
+///   light and fog, the clear colour and the far plane ([`clip_far`]).
+///
+/// Nothing while nothing is staged, so nothing with the row off.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-pub fn staged_lighting(
+pub fn staged_sun(
     mut commands: Commands,
     sky: Res<SkyState>,
     (staged, slots): (Option<Res<nvf_play::seamless::Staged>>, Option<Res<crate::place_layers::PlaceSlots>>),
     (world, script): (Option<Res<WorldData>>, Option<Res<nvf_play::script::ScriptState>>),
     (screen, tweaks): (Option<Res<crate::imagespace::ScreenModifiers>>, Option<Res<nvf_play::tweaks::TweakSettings>>),
+    mut views: Query<(Entity, Option<&bevy::render::view::NvfPlaceMask>, Option<&mut bevy::pbr::NvfStagedLight>), Or<(With<bevy::render::view::NvfPlaceMask>, With<bevy::pbr::NvfStagedLight>)>>,
     mut portal: Query<(Entity, &mut Camera, &mut Projection, Option<&mut bevy::light::AmbientLight>, Option<&mut DistanceFog>), With<crate::portal::PortalCamera>>,
     main_sun: Query<(&DirectionalLight, Option<&CascadeShadowConfig>), (With<Sun>, Without<StagedSun>)>,
     mut suns: Query<(Entity, &mut DirectionalLight, &mut Transform, Option<&RenderLayers>, Option<&CascadeShadowConfig>), (With<StagedSun>, Without<Sun>)>,
+    mut published: ResMut<StagedCellLighting>,
     mut shown: Local<StagedShown>,
 ) {
-    let dest = staged.as_deref().and_then(|s| s.0.as_ref()).map(|s| s.link.dest);
-    let slot = slots.as_deref().and_then(|s| s.staged);
-    let (Some((cam, mut camera, mut projection, ambient, fog)), Some(dest), Some(slot)) = (portal.iter_mut().next(), dest, slot) else {
+    let shown = &mut *shown;
+    let Some((place, slot)) = staged.as_deref().and_then(|s| s.0.as_ref()).zip(slots.as_deref().and_then(|s| s.staged)) else {
         for (sun, ..) in &suns {
             commands.entity(sun).despawn();
         }
+        for (view, _, light) in &views {
+            if light.is_some() {
+                commands.entity(view).remove::<bevy::pbr::NvfStagedLight>();
+            }
+        }
+        published.set_if_neq(StagedCellLighting(None));
         shown.given = None;
         return;
     };
@@ -3411,21 +3511,46 @@ pub fn staged_lighting(
     // The staged interior's cell lighting; without any, it is lit as outdoors, as the current
     // place is (`SkyState::interior`).
     let game = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
-    let cell = dest.interior.map(|id| (id, game.map(fnv_game::Game::lighting_token)));
+    let cell = place.link.dest.interior.map(|id| (id, game.map(fnv_game::Game::lighting_token)));
     if let Some(c) = cell.filter(|c| shown.cell.as_ref().is_none_or(|(was, _)| was != c)) {
         shown.cell = Some((c, world.as_deref().and_then(|w| crate::world::effective_cell_lighting(w, game, c.0))));
     }
     let lighting = cell.and(shown.cell.as_ref().and_then(|(_, l)| *l));
+    published.set_if_neq(StagedCellLighting(lighting));
     let key = match (cell, lighting) {
         (Some(c), Some(_)) => StagedKey::Interior(c, no_fog),
         _ => StagedKey::Outdoors(sky.outdoor_count),
     };
-    let fresh = shown.given != Some((cam, key));
+    let fresh = shown.given != Some(key);
     if fresh {
-        let light = match &lighting {
+        shown.given = Some(key);
+        shown.light = Some(match &lighting {
             Some(l) => interior_light(l, unit, no_fog),
             None => exterior_light(&sky, unit, sun_mod, emissive_mod),
+        });
+    }
+    let Some(light) = shown.light.as_ref() else { return };
+    // Its ambient light and fog on the cameras with the mask (taken off any other), and whether
+    // a mask holds the staged place: row 3's phase 1 warming or 2 shown (nvf_places.wesl).
+    let mut held = false;
+    for (view, mask, staged_light) in &mut views {
+        let Some(mask) = mask else {
+            commands.entity(view).remove::<bevy::pbr::NvfStagedLight>();
+            continue;
         };
+        held |= mask.rows[3].z >= 0.5;
+        match staged_light {
+            Some(mut l) if fresh => (l.ambient, l.fog) = (light.ambient.clone(), Some(light.fog.clone())),
+            Some(_) => {}
+            None => {
+                commands.entity(view).insert(bevy::pbr::NvfStagedLight { ambient: light.ambient.clone(), fog: Some(light.fog.clone()) });
+            }
+        }
+    }
+    // The portal camera draws the staged place alone: its clear colour and far plane too.
+    let portal = portal.iter_mut().next();
+    held |= portal.is_some();
+    if let Some((cam, mut camera, mut projection, ambient, fog)) = portal.filter(|(cam, ..)| fresh || shown.portal != Some(*cam)) {
         camera.clear_color = ClearColorConfig::Custom(light.clear);
         if let Projection::Perspective(p) = &mut *projection {
             p.far = clip_far(lighting.as_ref());
@@ -3444,15 +3569,21 @@ pub fn staged_lighting(
                 commands.entity(cam).insert(f);
             }
         }
-        shown.given = Some((cam, key));
-        shown.light = Some(light);
+        shown.portal = Some(cam);
     }
-    let Some(light) = shown.light.as_ref() else { return };
-    // Its directional light, on the staged place's layer alone.
+    // Its directional light while the staged place is held, on its layer alone, turned by the
+    // placement.
+    if !held {
+        for (sun, ..) in &suns {
+            commands.entity(sun).despawn();
+        }
+        return;
+    }
     let layer = RenderLayers::layer(slot.place());
+    let turn = crate::exterior_view::placement_turn(&place.link.map);
     let outdoors = lighting.is_none();
     let Some((sun, mut staged_light, mut t, layers, config)) = suns.iter_mut().next() else {
-        commands.spawn((Name::new("StagedSun"), StagedSun, DirectionalLight { color: light.light_color, illuminance: light.illuminance, ..default() }, light.light_transform(), layer));
+        commands.spawn((Name::new("StagedSun"), StagedSun, DirectionalLight { color: light.light_color, illuminance: light.illuminance, ..default() }, Transform::from_rotation(turn * light.light_transform().rotation), layer));
         return;
     };
     if layers != Some(&layer) {
@@ -3460,10 +3591,13 @@ pub fn staged_lighting(
     }
     if outdoors {
         let s = sky.outdoor_sun(unit, sun_mod);
-        aim_sun(&mut staged_light, &mut t, s.dir, s.axis, s.full, s.moon_mult);
-    } else if fresh {
-        t.set_if_neq(light.light_transform());
-        staged_light.illuminance = light.illuminance;
+        aim_sun(&mut staged_light, &mut t, turn * s.dir, turn * s.axis, s.full, s.moon_mult);
+    } else {
+        // Every frame: another pair into the same room turns it without changing its light.
+        t.set_if_neq(Transform::from_rotation(turn * light.light_transform().rotation));
+        if fresh {
+            staged_light.illuminance = light.illuminance;
+        }
     }
     if fresh {
         staged_light.color = light.light_color;
@@ -4915,16 +5049,19 @@ mod tests {
         assert_eq!(w.get::<DistanceFog>(cam).unwrap().color, a.fog.color);
     }
 
-    /// #5771: indoors, the sky is shown around its anchor while an open doorway shows the
-    /// exterior, the main view keeping the cell's light, and shrunk to nothing as soon as the
-    /// doorway stops showing it.
+    /// #5771 (rule 6): indoors, while an open doorway shows the staged exterior, the sky is
+    /// shown around the anchor (the main camera) turned by the exterior's placement, the sun on
+    /// it turned with it, the main view keeping the cell's light; turned again when the
+    /// placement turns; shrunk to nothing as soon as the doorway stops showing it.
     #[test]
     fn update_sky_shows_the_sky_through_the_doorway_only_while_it_shows_the_exterior() {
         use crate::exterior_view::SkyAnchor;
         let cell = fnv_world::lighting::CellLighting { ambient: [60, 50, 40], directional: [200, 180, 150], directional_fade: 0.7, ..Default::default() };
         let mut sky = weather_sky(12.0);
         sky.set_interior(Some(cell));
+        let sun_dir = sky.sun_dir();
         let at = Vec3::new(4000.0, 300.0, -9000.0);
+        let turn = Quat::from_rotation_y(0.7);
         let mut app = App::new();
         app.insert_resource(Time::<()>::default())
             .insert_resource(Assets::<Mesh>::default())
@@ -4932,30 +5069,84 @@ mod tests {
             .insert_resource(ClearColor::default())
             .insert_resource(GlobalAmbientLight::default())
             .insert_resource(sky)
-            .insert_resource(SkyAnchor { pos: at, outdoors: true })
+            .insert_resource(SkyAnchor { pos: at, turn, outdoors: true })
             .add_systems(Update, update_sky);
-        app.world_mut().spawn((Transform::default(), DistanceFog::default(), FlyCam { yaw: 0.0, pitch: 0.0, speed: 0.0 }));
+        app.world_mut().spawn((Transform::from_translation(at), DistanceFog::default(), FlyCam { yaw: 0.0, pitch: 0.0, speed: 0.0 }));
         let sun = app.world_mut().spawn((Sun, DirectionalLight::default(), Transform::IDENTITY)).id();
         let mesh = app.world_mut().resource_mut::<Assets<Mesh>>().add(Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default()));
+        let material = app.world_mut().resource_mut::<Assets<SkyMaterial>>().add(sky_material(StandardMaterial::default(), 2.0));
         let dome = app.world_mut().spawn((Mesh3d(mesh), SkyDome::for_test(), sky_transform(Vec3::ZERO).with_scale(Vec3::ZERO))).id();
+        let drawn_sun = |app: &App| app.world().resource::<Assets<SkyMaterial>>().get(&material).unwrap().extension.light.sun_dir.truncate();
         app.update();
         let lit = interior_light(&cell, light_unit(), false);
         let t = *app.world().get::<Transform>(dome).unwrap();
-        assert_eq!((t.translation, t.scale), (at, sky_transform(at).scale), "shown around the anchor");
+        assert_eq!((t.translation, t.scale), (at, sky_transform(at).scale), "shown around the main camera");
+        assert!(t.rotation.abs_diff_eq(turn * game_to_bevy().rotation, 1e-6), "turned by the placement");
+        assert!(drawn_sun(&app).abs_diff_eq(turn * sun_dir, 1e-4), "the sun on the sky in the exterior's axes");
         let light = app.world().get::<DirectionalLight>(sun).unwrap();
         assert_eq!((light.color, light.illuminance), (lit.light_color, lit.illuminance), "the main view keeps the cell's light");
         assert_eq!(app.world().resource::<GlobalAmbientLight>().color, lit.ambient.color);
         assert!(app.world().resource::<SkyState>().outdoor_count > 0, "the exterior's look worked out as it came into view");
+        let turned = Quat::from_rotation_y(-1.2);
+        app.world_mut().resource_mut::<SkyAnchor>().turn = turned;
+        app.update();
+        assert!(app.world().get::<Transform>(dome).unwrap().rotation.abs_diff_eq(turned * game_to_bevy().rotation, 1e-6));
+        assert!(drawn_sun(&app).abs_diff_eq(turned * sun_dir, 1e-4), "the sun turned again with the placement");
         app.world_mut().resource_mut::<SkyAnchor>().outdoors = false;
         app.update();
         assert_eq!(app.world().get::<Transform>(dome).unwrap().scale, Vec3::ZERO, "hidden once the doorway stops showing it");
+    }
+
+    /// #5771 (rule 7): the main camera's far plane is the current place's clip distance, and
+    /// while the doorway shows the staged place the eye's distance to door A's opening (rounded
+    /// up to the step) plus the staged place's clip distance when that is farther; back to the
+    /// current place's once the doors shut.
+    #[test]
+    fn interior_clip_reaches_through_the_doorway_while_it_shows_the_staged_place() {
+        use fnv_world::doorway::{DoorFrame, PairClass, PairTransform};
+        use fnv_world::lighting::CellLighting;
+        use nvf_play::seamless::{DoorLink, PairSwing, Phase, SeamlessSettings, Staged, StagedPlace};
+        let frame = DoorFrame { origin: [0.0; 3], n: [0.0, 1.0], half_width: 45.0, height: 140.0 };
+        // 500 units in front of the opening, inside its height.
+        let eye = Vec3::new(30.0, 500.0, 100.0);
+        assert!((opening_distance(&frame, eye) - 500.0).abs() < 1e-3);
+        assert!((opening_distance(&frame, Vec3::new(100.0, 0.0, 200.0)) - Vec3::new(55.0, 0.0, 60.0).length()).abs() < 1e-3, "off the corner");
+        assert_eq!(placed_far(3000.0, None, 4000.0), 3000.0);
+        // 500 rounded up to the 256-unit step: 512.
+        assert_eq!(placed_far(3000.0, Some(500.0), 4000.0), 512.0 + 4000.0);
+        assert_eq!(placed_far(9000.0, Some(500.0), 4000.0), 9000.0, "the current place's when farther");
+
+        let room = nvf_play::Location { world: 0xA, interior: Some(0x11) };
+        let link = DoorLink { door: 1, partner: 2, kind: fnv_sim::refs::LinkKind::InteriorInterior, class: PairClass::Walk, near: frame, far: frame, map: PairTransform::between(&frame, &frame), dest: room, cell: 0x11, arrival: ([0.0, -60.0, 0.0], 0.0) };
+        let mut sky = weather_sky(12.0);
+        sky.set_interior(Some(CellLighting { fog_clip_dist: 3000.0, ..Default::default() }));
+        let mut app = App::new();
+        app.insert_resource(sky)
+            .insert_resource(SeamlessSettings { on: true })
+            .insert_resource(Staged(Some(StagedPlace { link, phase: Phase::Open, since: 0.0, away_since: None, swing: PairSwing::default() })))
+            .insert_resource(StagedCellLighting(Some(CellLighting { fog_clip_dist: 4000.0, ..Default::default() })))
+            .add_systems(Update, interior_clip);
+        let cam = app.world_mut().spawn((Projection::Perspective(PerspectiveProjection::default()), Transform::from_translation(game_to_bevy().transform_point(eye)), FlyCam { yaw: 0.0, pitch: 0.0, speed: 0.0 })).id();
+        let far = |app: &App| match app.world().get::<Projection>(cam) {
+            Some(Projection::Perspective(p)) => p.far,
+            _ => unreachable!(),
+        };
+        app.update();
+        assert_eq!(far(&app), 512.0 + 4000.0, "shown: through the doorway to the staged room's clip");
+        app.world_mut().resource_mut::<Staged>().0.as_mut().unwrap().phase = Phase::Ready;
+        app.update();
+        assert_eq!(far(&app), 3000.0, "doors shut: the current room's");
+        app.world_mut().resource_mut::<Staged>().0.as_mut().unwrap().phase = Phase::Open;
+        app.world_mut().resource_mut::<SeamlessSettings>().on = false;
+        app.update();
+        assert_eq!(far(&app), 3000.0, "the row off");
     }
 
     /// #5771: with the portal camera up, the staged exterior's light goes onto it (ambient,
     /// fog, clear colour, the outdoor far plane) and a StagedSun on the staged place's layer
     /// takes the outdoor sun and the Sun's shadows and cascades; it goes with the camera.
     #[test]
-    fn staged_lighting_lights_the_portal_camera_and_a_staged_sun_that_goes_with_it() {
+    fn staged_sun_lights_the_portal_camera_and_a_staged_sun_that_goes_with_it() {
         use crate::place_layers::{PlaceSlots, Slot};
         use fnv_world::doorway::{DoorFrame, PairClass, PairTransform};
         use nvf_play::seamless::{DoorLink, PairSwing, Phase, Staged, StagedPlace};
@@ -4964,11 +5155,13 @@ mod tests {
         let frame = DoorFrame { origin: [0.0; 3], n: [0.0, 1.0], half_width: 45.0, height: 140.0 };
         let outside = nvf_play::Location { world: 0xA, interior: None };
         let link = DoorLink { door: 1, partner: 2, kind: fnv_sim::refs::LinkKind::InteriorExterior, class: PairClass::Walk, near: frame, far: frame, map: PairTransform::between(&frame, &frame), dest: outside, cell: 3, arrival: ([0.0, 60.0, 0.0], 0.0) };
+        let turn = crate::exterior_view::placement_turn(&link.map);
         let mut app = App::new();
         app.insert_resource(sky)
             .insert_resource(Staged(Some(StagedPlace { link, phase: Phase::Open, since: 0.0, away_since: None, swing: PairSwing::default() })))
             .insert_resource(PlaceSlots { current: Slot::B, staged: Some(Slot::A) })
-            .add_systems(Update, staged_lighting);
+            .init_resource::<StagedCellLighting>()
+            .add_systems(Update, staged_sun);
         let cascades = shadow_cascades(DEFAULT_SHADOW_DISTANCE, 1.0, CascadeLayout::Quality, 2048);
         app.world_mut().spawn((Sun, DirectionalLight { shadow_maps_enabled: true, ..default() }, cascades.clone()));
         let cam = app.world_mut().spawn((crate::portal::PortalCamera, Camera::default(), Projection::Perspective(PerspectiveProjection::default()), initial_fog())).id();
@@ -4985,10 +5178,80 @@ mod tests {
         let (light, layers, config, t) = suns.single(app.world()).expect("one StagedSun");
         assert_eq!(*layers, RenderLayers::layer(Slot::A.place()));
         assert_eq!((light.color, light.illuminance), (want.light_color, want.illuminance));
-        assert!(t.forward().as_vec3().abs_diff_eq(-want.light_dir, 1e-5));
+        assert!(t.forward().as_vec3().abs_diff_eq(-(turn * want.light_dir), 1e-5));
         assert!(light.shadow_maps_enabled && same_cascades(config, &cascades));
         app.world_mut().entity_mut(cam).despawn();
         app.update();
         assert_eq!(app.world_mut().query_filtered::<(), With<StagedSun>>().iter(app.world()).count(), 0, "gone with the portal camera");
+    }
+
+    /// #5771 (rules 4 and 5): every camera with the placed view's mask takes the staged
+    /// exterior's ambient light and fog; while a mask holds the staged place (warming or shown)
+    /// a StagedSun on the staged place's layer takes the outdoor sun turned by the placement, so
+    /// it meets door A's opening as the sun meets door B's, with the Sun's shadows and cascades.
+    /// It goes once no mask holds the staged place, the staged light once nothing is staged.
+    #[test]
+    fn staged_sun_turns_with_the_placement_while_a_mask_holds_the_staged_place() {
+        use crate::place_layers::{PlaceSlots, Slot};
+        use bevy::pbr::NvfStagedLight;
+        use bevy::render::view::NvfPlaceMask;
+        use fnv_world::doorway::{DoorFrame, PairClass, PairTransform};
+        use nvf_play::seamless::{DoorLink, PairSwing, Phase, Staged, StagedPlace};
+        // A morning sun, well off the vertical, so a turn about the up axis moves it.
+        let sky = weather_sky(9.0);
+        let want = exterior_light(&sky, light_unit(), 1.0, 1.0);
+        // A room's door (front towards game +y) and the house's door outside, a quarter turned
+        // (front towards game +x).
+        let near = DoorFrame { origin: [0.0; 3], n: [0.0, 1.0], half_width: 45.0, height: 140.0 };
+        let far = DoorFrame { origin: [5000.0, -2000.0, 300.0], n: [1.0, 0.0], half_width: 45.0, height: 140.0 };
+        let outside = nvf_play::Location { world: 0xA, interior: None };
+        let link = DoorLink { door: 1, partner: 2, kind: fnv_sim::refs::LinkKind::InteriorExterior, class: PairClass::Walk, near, far, map: PairTransform::between(&near, &far), dest: outside, cell: 3, arrival: ([5060.0, -2000.0, 300.0], 90.0) };
+        let mut app = App::new();
+        app.insert_resource(sky)
+            .insert_resource(Staged(Some(StagedPlace { link, phase: Phase::Open, since: 0.0, away_since: None, swing: PairSwing::default() })))
+            .insert_resource(PlaceSlots { current: Slot::B, staged: Some(Slot::A) })
+            .init_resource::<StagedCellLighting>()
+            .add_systems(Update, staged_sun);
+        let cascades = shadow_cascades(DEFAULT_SHADOW_DISTANCE, 1.0, CascadeLayout::Quality, 2048);
+        app.world_mut().spawn((Sun, DirectionalLight { shadow_maps_enabled: true, ..default() }, cascades.clone()));
+        // Row 3: current slot B (code 2), staged slot A (code 1), the phase `z`.
+        let mask = |z: f32| NvfPlaceMask { rows: [Vec4::ZERO, Vec4::ZERO, Vec4::ZERO, Vec4::new(2.0, 1.0, z, 0.0), Vec4::ZERO] };
+        let (main, lens) = (app.world_mut().spawn(mask(0.0)).id(), app.world_mut().spawn(mask(0.0)).id());
+        let suns = |app: &mut App| app.world_mut().query_filtered::<(), With<StagedSun>>().iter(app.world()).count();
+        app.update();
+        for cam in [main, lens] {
+            let l = app.world().get::<NvfStagedLight>(cam).expect("the staged light on every masked camera");
+            assert_eq!((l.ambient.color, l.ambient.brightness), (want.ambient.color, want.ambient.brightness));
+            assert_eq!(l.fog.as_ref().map(|f| f.color), Some(want.fog.color));
+        }
+        assert_eq!(*app.world().resource::<StagedCellLighting>(), StagedCellLighting(None), "an exterior has no cell lighting");
+        assert_eq!(suns(&mut app), 0, "doors shut: no mask holds the staged place");
+        // The main camera's mask warms: the StagedSun comes, then takes the Sun's shadows.
+        *app.world_mut().get_mut::<NvfPlaceMask>(main).unwrap() = mask(1.0);
+        app.update();
+        app.update();
+        let mut query = app.world_mut().query_filtered::<(&DirectionalLight, &RenderLayers, &CascadeShadowConfig, &Transform), With<StagedSun>>();
+        let (light, layers, config, t) = query.single(app.world()).expect("one StagedSun");
+        assert_eq!(*layers, RenderLayers::layer(Slot::A.place()));
+        assert_eq!((light.color, light.illuminance), (want.light_color, want.illuminance));
+        assert!(light.shadow_maps_enabled && same_cascades(config, &cascades));
+        // Each door's front and across axis (Bevy): the staged sun stands to door A's back and
+        // side as the exterior's sun stands to door B's front and side, at its own height.
+        let toward = t.back().as_vec3();
+        let front = |f: &DoorFrame| game_to_bevy().rotation * Vec3::new(f.n[0], f.n[1], 0.0);
+        let across = |f: &DoorFrame| Vec3::Y.cross(front(f));
+        assert!((toward.dot(-front(&near)) - want.light_dir.dot(front(&far))).abs() < 1e-5, "{toward:?} vs {:?}", want.light_dir);
+        assert!((toward.dot(-across(&near)) - want.light_dir.dot(across(&far))).abs() < 1e-5, "{toward:?} vs {:?}", want.light_dir);
+        assert!((toward.y - want.light_dir.y).abs() < 1e-5);
+        assert!(toward.distance(want.light_dir) > 0.1, "turned, not the sun's own direction");
+        // No mask holds it: the StagedSun goes, the staged light stays while it is staged.
+        *app.world_mut().get_mut::<NvfPlaceMask>(main).unwrap() = mask(0.0);
+        app.update();
+        assert_eq!(suns(&mut app), 0);
+        assert!(app.world().get::<NvfStagedLight>(main).is_some());
+        // Nothing staged: the staged light goes too.
+        app.world_mut().resource_mut::<Staged>().0 = None;
+        app.update();
+        assert!(app.world().get::<NvfStagedLight>(main).is_none() && app.world().get::<NvfStagedLight>(lens).is_none());
     }
 }
