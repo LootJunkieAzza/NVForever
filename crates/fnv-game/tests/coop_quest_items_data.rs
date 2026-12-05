@@ -529,6 +529,16 @@ fn dead_moneys_gear_stays_in_the_sierra_madre() {
     assert!(loaded.coop_check_out(DM_CHECKPOINT) > 0, "loaded: the checkpoint gives its items back");
     assert_eq!(held(&mut loaded, pistol), 1, "loaded: the guest's own pistol is back");
     assert!(held(&mut loaded, jumpsuit) > 0, "loaded: the jumpsuit is the guest's now");
+
+    // A guest that leaves the host inside the Sierra Madre (no way out played): once it is
+    // no guest any more, everything every checkpoint holds, the strip's too, is given back.
+    let mut leaver = Game::restore(&l.data, World::restore(&l.forms, &l.refs, &back.sim).unwrap(), saver.cfg, &back).unwrap();
+    assert_eq!(held(&mut leaver, pistol), 0, "left: the pistol is in the checkpoint");
+    assert!(held(&mut leaver, collar) > 0, "left: the collar is still on before");
+    assert!(leaver.coop_check_out_all() > 0, "left: the checkpoints give the guest's items back");
+    assert_eq!(held(&mut leaver, collar), 0, "left: the add-on's collar stays in the add-on");
+    assert_eq!(held(&mut leaver, pistol), 1, "left: the guest's own pistol is back");
+    assert!(leaver.coop_checked.is_empty(), "left: nothing is held any more");
 }
 
 /// A quest the host fails (a Fail Quest stage) is kept for its guests, as a completion

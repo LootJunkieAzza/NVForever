@@ -83,10 +83,14 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// [`crate::action::ACTION`], the social layer's duels and trades), which a 140 host refuses.
 /// 142: a player's state carries its flashlight's look ([`PlayerState::light`], while
 /// [`flag::LIGHT`] is set).
-/// 150: the explosion item (`repl::Blast`, item kind 0x13, both ways).
+/// 150: the explosion item (`repl::Blast`, item kind 0x13, both ways), on main.
+/// 154: a casino's weapon check on the host reaches every guest in the host's place (the
+/// reliable effect [`crate::repl::Effect::Checkpoint`] is sent to guests that did not
+/// receive it before), which a 150 guest ignores and stays armed; 151-153 and 155-161 are
+/// other co-op changes (#5666 151, #5366 153, #5296 156, #5348 159, #5393 161).
 /// A game joins only a host of exactly its own version, so a build with the item and one
 /// without it never meet.
-pub const VERSION: u8 = 150;
+pub const VERSION: u8 = 154;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
 /// A peer that sends nothing for this long is lost (shown frozen, still in its slot).
