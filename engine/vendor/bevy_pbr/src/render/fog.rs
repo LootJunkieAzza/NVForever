@@ -11,11 +11,12 @@ use bevy_render::{
 };
 use bevy_shader::load_shader_library;
 
-use crate::{DistanceFog, FogFalloff};
+use crate::{DistanceFog, FogFalloff, NvfStagedLight};
 
-/// The GPU-side representation of the fog configuration that's sent as a uniform to the shader
+/// The GPU-side representation of one fog configuration (NVForever places: the fields of
+/// `mesh_view_types.wesl` `Fog` before `staged`, its `FogCore`).
 #[derive(Copy, Clone, ShaderType, Default, Debug)]
-pub struct GpuFog {
+pub struct GpuFogCore {
     /// Fog color
     base_color: Vec4,
     /// The color used for the fog where the view direction aligns with directional lights
@@ -35,6 +36,17 @@ pub struct GpuFog {
     nvf_params: [Vec4; 3],
 }
 
+/// The GPU-side representation of the fog configuration that's sent as a uniform to the shader
+/// (`mesh_view_types.wesl` `Fog`: the view's fog's fields, then `staged`; the same bytes).
+#[derive(Copy, Clone, ShaderType, Default, Debug)]
+pub struct GpuFog {
+    /// The view's fog.
+    current: GpuFogCore,
+    /// NVForever places: the staged place's fog ([`NvfStagedLight`]; zero, its mode off,
+    /// without one).
+    staged: GpuFogCore,
+}
+
 // Important: These must be kept in sync with `mesh_view_types.wesl`
 #[expect(unused, reason = "Kept in sync with `mesh_view_types.wesl`")]
 const GPU_FOG_MODE_OFF: u32 = 0;
@@ -49,13 +61,43 @@ pub struct FogMeta {
     pub gpu_fogs: DynamicUniformBuffer<GpuFog>,
 }
 
+/// The GPU form of one fog (NVForever places: shared by the view's fog and the staged
+/// place's).
+pub fn gpu_fog(fog: &DistanceFog) -> GpuFogCore {
+    let (mode, be, bi) = match &fog.falloff {
+        FogFalloff::Linear { start, end } => {
+            (GPU_FOG_MODE_LINEAR, Vec3::new(*start, *end, 0.0), Vec3::ZERO)
+        }
+        FogFalloff::Exponential { density } => {
+            (GPU_FOG_MODE_EXPONENTIAL, Vec3::new(*density, 0.0, 0.0), Vec3::ZERO)
+        }
+        FogFalloff::ExponentialSquared { density } => {
+            (GPU_FOG_MODE_EXPONENTIAL_SQUARED, Vec3::new(*density, 0.0, 0.0), Vec3::ZERO)
+        }
+        FogFalloff::Atmospheric {
+            extinction,
+            inscattering,
+        } => (GPU_FOG_MODE_ATMOSPHERIC, *extinction, *inscattering),
+    };
+    GpuFogCore {
+        base_color: LinearRgba::from(fog.color).to_vec4(),
+        directional_light_color: LinearRgba::from(fog.directional_light_color).to_vec4(),
+        be,
+        directional_light_exponent: fog.directional_light_exponent,
+        bi,
+        mode,
+        // NVForever fog parameters: copied for every mode.
+        nvf_params: fog.nvf_params,
+    }
+}
+
 /// Prepares fog metadata and writes the fog-related uniform buffers to the GPU
 pub fn prepare_fog(
     mut commands: Commands,
     render_device: Res<RenderDevice>,
     render_queue: Res<RenderQueue>,
     mut fog_meta: ResMut<FogMeta>,
-    views: Query<(Entity, &DistanceFog), With<ExtractedView>>,
+    views: Query<(Entity, &DistanceFog, Option<&NvfStagedLight>), With<ExtractedView>>,
 ) {
     let views_iter = views.iter();
     let view_count = views_iter.len();
@@ -65,57 +107,19 @@ pub fn prepare_fog(
     else {
         return;
     };
-    for (entity, fog) in views_iter {
-        let mut gpu_fog = {
-            match &fog.falloff {
-                FogFalloff::Linear { start, end } => GpuFog {
-                    mode: GPU_FOG_MODE_LINEAR,
-                    base_color: LinearRgba::from(fog.color).to_vec4(),
-                    directional_light_color: LinearRgba::from(fog.directional_light_color)
-                        .to_vec4(),
-                    directional_light_exponent: fog.directional_light_exponent,
-                    be: Vec3::new(*start, *end, 0.0),
-                    ..Default::default()
-                },
-                FogFalloff::Exponential { density } => GpuFog {
-                    mode: GPU_FOG_MODE_EXPONENTIAL,
-                    base_color: LinearRgba::from(fog.color).to_vec4(),
-                    directional_light_color: LinearRgba::from(fog.directional_light_color)
-                        .to_vec4(),
-                    directional_light_exponent: fog.directional_light_exponent,
-                    be: Vec3::new(*density, 0.0, 0.0),
-                    ..Default::default()
-                },
-                FogFalloff::ExponentialSquared { density } => GpuFog {
-                    mode: GPU_FOG_MODE_EXPONENTIAL_SQUARED,
-                    base_color: LinearRgba::from(fog.color).to_vec4(),
-                    directional_light_color: LinearRgba::from(fog.directional_light_color)
-                        .to_vec4(),
-                    directional_light_exponent: fog.directional_light_exponent,
-                    be: Vec3::new(*density, 0.0, 0.0),
-                    ..Default::default()
-                },
-                FogFalloff::Atmospheric {
-                    extinction,
-                    inscattering,
-                } => GpuFog {
-                    mode: GPU_FOG_MODE_ATMOSPHERIC,
-                    base_color: LinearRgba::from(fog.color).to_vec4(),
-                    directional_light_color: LinearRgba::from(fog.directional_light_color)
-                        .to_vec4(),
-                    directional_light_exponent: fog.directional_light_exponent,
-                    be: *extinction,
-                    bi: *inscattering,
-                    ..Default::default()
-                },
-            }
+    for (entity, fog, staged) in views_iter {
+        let uniform = GpuFog {
+            current: gpu_fog(fog),
+            // NVForever places.
+            staged: staged
+                .and_then(|staged| staged.fog.as_ref())
+                .map(gpu_fog)
+                .unwrap_or_default(),
         };
-        // NVForever fog parameters: copied for every mode.
-        gpu_fog.nvf_params = fog.nvf_params;
 
         // This is later read by `SetMeshViewBindGroup<I>`
         commands.entity(entity).insert(ViewFogUniformOffset {
-            offset: writer.write(&gpu_fog),
+            offset: writer.write(&uniform),
         });
     }
 }

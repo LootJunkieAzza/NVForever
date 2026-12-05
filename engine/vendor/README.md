@@ -919,6 +919,97 @@ view-dependent factor once per fragment and reuses it across its direct lights.
 Skin, hair and transmissive shading use their own parameters through the
 shared diffuse BRDF and compute their dielectric transmission locally.
 
+Another change (NVForever places, #5771: the seamless doors' placed view, the staged place
+drawn by the view's own camera at its place behind door A's opening; docs/design/seamless-doors.md),
+each part marked `NVForever places`, for nvforever's `places.rs` (the same rules in Rust) and
+the shaders it masks, with bevy_light's `NvfPlaceLayers` and bevy_render's `NvfPlaceMask`
+(their sections below):
+
+- Place codes, 0 none and 1, 2, 3 the place slots A, B, C, from an entity's render layers
+  (`NvfPlaceLayers::code`). `src/render/mesh.rs`: a mesh's in `MeshFlags::NVF_PLACE_MASK`
+  (bits 16-17, `NVF_PLACE_SHIFT`; `mesh_types.wesl` `MESH_FLAGS_PLACE_MASK`/`_SHIFT`), set by
+  `MeshFlags::from_components` (its last parameter, the table and the layers) in both the CPU
+  and the GPU mesh extraction, which already extract a mesh again when its layers change;
+  `mesh_functions.wesl` `get_flags(instance_index)` reads them, as `get_tag` the tag.
+  `MeshRenderPlugin` inserts the empty table (every code 0) into the render app when it is
+  built, for the application to replace while its own plugins are built: not an extracted
+  resource, as a mesh keeps the code it was extracted with. `src/render/light.rs`: a light's
+  in bits 8-9 (`NVF_LIGHT_PLACE_SHIFT`; `mesh_view_types.wesl`
+  `POINT_LIGHT_FLAGS_NVF_PLACE_MASK`/`_SHIFT`, `DIRECTIONAL_LIGHT_FLAGS_NVF_PLACE_MASK`/`_SHIFT`)
+  of a point or spot light's clustered flags and of a directional light's, from the layers
+  `extract_lights` gave it; `prepare_lights` reads the table as an `Option` (a render world
+  built without it, as the minimap's test builds one, reads 0). Rect lights (nvforever has
+  none) carry no code and light every place as upstream.
+- `src/render/light.rs`: the camera component `NvfStagedLight` (`ambient: AmbientLight`,
+  `fog: Option<DistanceFog>`), extracted with the camera (`ExtractComponentPlugin`, added by
+  `PbrPlugin`). `prepare_lights` writes its ambient light into `GpuLights::nvf_staged_ambient`
+  (encoded as `ambient_color`; WGSL `Lights::nvf_staged_ambient`, the last member) and
+  `src/render/fog.rs` `prepare_fog` its fog into `GpuFog::staged`: `gpu_fog(&DistanceFog) ->
+  GpuFogCore`, `prepare_fog`'s old body, makes both the view's fog and the staged place's
+  (none: zero, its mode off). WGSL `Fog` keeps its fields and gains `staged: FogCore` after
+  `nvf_params` (offset 112, the struct 224 bytes: the same bytes as Rust's
+  `GpuFog { current, staged }`; nvforever's `aerial.rs` tests both layouts).
+- `src/render/mesh.rs`: `MeshPipelineKey::NVF_PLACES` (bit 53, above the packed fields, which
+  keep their bits; a `const_assert_eq!` checks it is clear of them and of the base key's bits
+  from 58), set by `check_views_need_specialization` for a view with `NvfPlaceMask`, and the
+  shader def `NVF_PLACES` in the pipeline's one list of defs (vertex and fragment).
+  `src/prepass/mod.rs`: the same bit from `check_prepass_views_need_specialization` and the
+  def; with the bit a prepass always has a fragment stage (`fragment_required`, with no
+  targets for a depth-only prepass; never `PREPASS_FRAGMENT` for it, which nvf-assets' NIF
+  material reads to choose its prepass shader), and `is_depth_only_opaque_prepass` is false,
+  so the material's bind group is bound for a material's own prepass fragment.
+- `src/render/nvf_places.wesl`, the new module `bevy_pbr::render::nvf_places` (registered by
+  `MeshRenderPlugin`): `nvf_place_of(mesh_flags)`, `nvf_place_code(instance_index)`,
+  `nvf_light_place(light_flags)`, `nvf_drawn(world_pos, code)` (the mask),
+  `nvf_lit_through(light_code, light_pos_or_dir, directional, frag_pos, frag_code)` (1 or 0),
+  `nvf_is_staged(code)`, `nvf_ambient_of(code)`, `nvf_fog_of(code)` (with `DISTANCE_FOG`) and
+  `var<private> nvf_fragment_place`. Its header says what each row of `View::nvf_place` holds.
+  The conventions, in draw space (Bevy world axes): a point p is *in front* of the opening's
+  plane P when `dot(p - O0, n) > 0` (O0 = row 0 xyz, the bottom centre of the opening on its
+  sill; n = row 1 xyz), *behind* when it is below 0; the current place lies in front, the
+  staged place behind. The opening's up axis is `cross(n, across)` (across = row 2 xyz);
+  nvforever sends `across = normalize(cross(up, n))`, so seen from the front it points right.
+  A point q of P is in the opening O when `|dot(q - O0, across)| <= row0.w` and
+  `-row2.w <= dot(q - O0, up) <= row1.w`, in the lit gap when
+  `|dot(q - O0, across) - row4.x| <= row4.y` at the same heights (`row4.y <= 0`: no gap).
+  Row 3: x the current place's code, y the staged place's, z the phase (0 off, 1 warming,
+  2 shown), w 1 when E (the place the eye is in) is the staged place. Row 4 z: the code of
+  the place whose directional lights cross the doorway (the exterior's; 0: none).
+- The mask: a fragment is *through* when it lies on the side of P away from E's and the
+  segment from the eye (`View::world_position`) to it meets P inside O; it is drawn when the
+  phase is 0 or its code 0, while warming when its code is E's, while shown when it is E's and
+  not through or the other place's and through. Called at the top of `pbr.wesl`'s fragment
+  (StandardMaterial and the extensions keeping it; after a forward decal's position, so a
+  decal masks at the surface under it), of both `pbr_prepass.wesl` forms and of
+  `prepass/prepass.wesl`'s fragment, which also gains a mask-only form for a depth-only
+  prepass under the def.
+- The lights, in `apply_pbr_lighting`'s point, spot and directional loops right after the
+  light's id: a light lights its own place's fragments as upstream (code 0 counts as the
+  current place's). One of the other place lights a fragment only when it lies on its place's
+  side of P, the fragment on the other, and the segment from the light to the fragment (a
+  directional light: the ray from the fragment towards it, and only row 4 z's) meets P inside
+  the lit gap; any other is skipped (`continue`), its shadow map not read. The fragment's code
+  is `PbrInput::flags`', kept in `nvf_fragment_place` at the top of `apply_pbr_lighting`.
+- The staged place's ambient light and fog for its fragments: `pbr_ambient.wesl`
+  `ambient_light` takes `nvf_ambient_of(nvf_fragment_place)` (its callers pass no place, and
+  one of the calls is text nvforever's display patch looks for); `main_pass_post_lighting_processing`
+  (its parameter renamed under the def and copied to a `var`) applies `nvf_fog_of` to them
+  and clears their fog bit, so the fog block after it, which nvforever's sun visibility hook
+  replaces word for word, is unchanged and skipped for them.
+
+Every addition is under `@if(NVF_PLACES)` (with `MESHLET_MESH_MATERIAL_PASS` off), so a
+pipeline without the def compiles the shader it did; the additions are lines of their own,
+and the text nvforever's run-time patches of `pbr_functions.wesl` look for is unchanged.
+Not place-aware: Bevy's own directional in-scattering in `apply_fog` (every directional light
+in view; nvforever's fogs have no directional colour), rect lights, the deferred path, and
+meshlets (whose view key never has the bit: a meshlet view must not get the component).
+nvf-shader-tests' `tests/nvf_places.rs` composes Bevy's fragment entries and
+`apply_pbr_lighting` on every patch chain with the def on and off and validates them with
+Naga. Bevy inserts neither component and an empty table; without them every view is
+upstream's (its rows zero), only the uniforms larger. Upstream has no way to tell meshes and
+lights apart by place in a shader or to add data to the view uniform; drop this if it gains
+both.
+
 ## bevy_light 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
 Vendored 2026-11-18. The first (shadow caster candidates, for
@@ -1056,6 +1147,13 @@ directional/spot shadow texture, each camera contributes the sum of the configur
 cascade counts for its layer-matched shadowed directional lights, even if it opts out.
 The largest per-view sum, capped by the texture limits, sets the starting layer for
 spot shadows.
+
+Another change (NVForever places, with bevy_pbr's above), in `src/nvf_places.rs`: the
+resource `NvfPlaceLayers` (`no_mask`: layers that read 0 whatever else is held, an actor or a
+shot straddling the doorway; `slots`: the layers of the place slots A, B and C) and its
+`code(layers)`: 0 when the layers meet `no_mask`, else the first slot they meet (1-3), else 0;
+no layers is Bevy's layer 0. The default table is empty (every code 0). bevy_pbr inserts it
+into the render app and reads it there; Bevy has no such table.
 
 ## bevy_render 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
@@ -1433,6 +1531,16 @@ top-level, and sum matching GPU measurements per frame. The recorder reserves
 1024 timestamp queries, emits `zz:frame_gpu_wall`, and collects pipeline statistics
 only with `NVF_PLAY_TEST_PROFILE_STATS=1`. `src/gpu_readback.rs` completes failed
 maps and range reads so their staging buffers can be retired.
+
+Another change (NVForever places, with bevy_pbr's above), each part marked `NVForever
+places`, in `src/view/mod.rs` and `src/view.wesl`: the camera component
+`NvfPlaceMask { rows: [Vec4; 5] }`, extracted onto the view's render entity every frame and
+removed with it (`ExtractComponentPlugin`, added by `ViewPlugin`), and
+`ViewUniform::nvf_place: [Vec4; 5]` / WGSL `View::nvf_place: array<vec4<f32>, 5>` after
+`frame_count`, which `prepare_view_uniforms` fills from it (zero without it: every shadow view
+and every view the application does not mark). The view uniform is bound at group 0 binding 0
+in the main pass and both prepass layouts, whose entries take `ViewUniform::min_size`, so no
+layout changes. Upstream has no way to add data to the view uniform.
 
 ## bevy_shader 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 

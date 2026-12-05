@@ -156,6 +156,13 @@ fn get_tag(instance_index: u32) -> u32 {
     return mesh[instance_index].tag;
 }
 
+// NVForever places: the mesh's flags (`MeshFlags`), as `get_tag` gives its tag; the place
+// code is `(get_flags(i) & MESH_FLAGS_PLACE_MASK) >> MESH_FLAGS_PLACE_SHIFT`.
+@if(!MESHLET_MESH_MATERIAL_PASS)
+fn get_flags(instance_index: u32) -> u32 {
+    return mesh[instance_index].flags;
+}
+
 @if(!MESHLET_MESH_MATERIAL_PASS)
 fn get_metadata(instance_index: u32) -> MeshMetadata {
 @if(METADATA_USE_UNIFORM_BUFFERS)

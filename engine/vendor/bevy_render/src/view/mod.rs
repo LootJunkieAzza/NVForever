@@ -176,6 +176,8 @@ impl Plugin for ViewPlugin {
             .add_plugins((
                 ExtractComponentPlugin::<Msaa>::default(),
                 ExtractComponentPlugin::<OcclusionCulling>::default(),
+                // NVForever places.
+                ExtractComponentPlugin::<NvfPlaceMask>::default(),
                 RenderVisibilityRangePlugin,
             ));
 
@@ -711,6 +713,21 @@ impl ColorGrading {
 #[derive(Default, Resource, Debug)]
 pub struct RenderShadowLodOrigin(pub Vec3);
 
+/// NVForever places (#5771, engine/vendor/README.md "NVForever places"). On a camera: the
+/// five rows of its placed view, which [`prepare_view_uniforms`] writes into the view
+/// uniform's `nvf_place` (`bevy_pbr`'s `nvf_places.wesl` says what each row holds). The
+/// application keeps it on the main world's camera; it is extracted onto the view's render
+/// entity every frame and removed with it, and `bevy_pbr` gives the view's mesh pipelines its
+/// `NVF_PLACES` key bit while it is there. Without it the rows are zero (the mask off), as
+/// for every shadow view. Upstream has no way to add data to the view uniform.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, ExtractComponent)]
+#[extract_component_filter(With<Camera>)]
+#[extract_app(RenderApp)]
+pub struct NvfPlaceMask {
+    /// `View::nvf_place`: the opening, the codes and phase, the lit gap.
+    pub rows: [Vec4; 5],
+}
+
 #[derive(Clone, ShaderType)]
 pub struct ViewUniform {
     pub clip_from_world: Mat4,
@@ -770,6 +787,8 @@ pub struct ViewUniform {
     pub color_grading: ColorGradingUniform,
     pub mip_bias: f32,
     pub frame_count: u32,
+    /// NVForever places: [`NvfPlaceMask::rows`], zero without it.
+    pub nvf_place: [Vec4; 5],
 }
 
 #[derive(Resource)]
@@ -1226,6 +1245,8 @@ pub fn prepare_view_uniforms(
         Option<&TemporalJitter>,
         Option<&MipBias>,
         Option<&MainPassResolutionOverride>,
+        // NVForever places.
+        Option<&NvfPlaceMask>,
     )>,
     frame_count: Res<FrameCount>,
     shadow_lod_origin: Option<Res<RenderShadowLodOrigin>>,
@@ -1247,6 +1268,7 @@ pub fn prepare_view_uniforms(
         temporal_jitter,
         mip_bias,
         resolution_override,
+        nvf_place_mask,
     ) in &views
     {
         let viewport = extracted_view.viewport.as_vec4();
@@ -1308,7 +1330,7 @@ pub fn prepare_view_uniforms(
                     .auxiliary_entity
                     .and_then(|entity| views.get(*entity).ok())
                 {
-                    Some((_, _, camera_view, _, _, _, _)) => {
+                    Some((_, _, camera_view, _, _, _, _, _)) => {
                         camera_view.world_from_view.translation()
                     }
                     None => shadow_lod_origin.0,
@@ -1336,6 +1358,8 @@ pub fn prepare_view_uniforms(
                 color_grading: extracted_view.color_grading.clone().into(),
                 mip_bias: mip_bias.unwrap_or(&MipBias(0.0)).0,
                 frame_count: frame_count.0,
+                // NVForever places.
+                nvf_place: nvf_place_mask.map_or([Vec4::ZERO; 5], |mask| mask.rows),
             }),
         };
 

@@ -24,8 +24,9 @@ use bevy_light::cluster::assign::{calculate_cluster_factors, ClusterableObjectTy
 use bevy_light::SunDisk;
 use bevy_light::{
     spot_light_clip_from_view, spot_light_world_from_view, AmbientLight, CascadeShadowConfig,
-    Cascades, DirectionalLight, DirectionalLightShadowMap, GlobalAmbientLight, PointLight,
-    PointLightShadowMap, RectLight, ShadowFilteringMethod, SpotLight, VolumetricLight,
+    Cascades, DirectionalLight, DirectionalLightShadowMap, GlobalAmbientLight, NvfPlaceLayers,
+    PointLight, PointLightShadowMap, RectLight, ShadowFilteringMethod, SpotLight,
+    VolumetricLight,
 };
 use bevy_log::warn_once;
 use bevy_material::{
@@ -51,6 +52,8 @@ use bevy_render::view::{
     RenderExtractedShadowMapVisibleEntities, RenderShadowLodOrigin, RenderShadowMapVisibleEntities,
     RenderVisibleEntities, RenderVisibleEntitiesClass, VisibilityExtractionSystemParam,
 };
+// NVForever places: `NvfStagedLight`'s extraction.
+use bevy_render::{extract_component::ExtractComponent, RenderApp};
 use bevy_render::{
     batching::gpu_preprocessing::{GpuPreprocessingMode, GpuPreprocessingSupport},
     camera::{ExtractedCamera, SortedCameras},
@@ -194,6 +197,35 @@ bitflags::bitflags! {
 #[derive(Component, Clone, Copy, Default, Debug)]
 pub struct NvfOutdoorSun;
 
+/// NVForever places (#5771, engine/vendor/README.md "NVForever places"). On a camera that
+/// carries `bevy_render`'s `NvfPlaceMask`: the staged place's ambient light and fog, which the
+/// staged place's fragments take (`nvf_places.wesl` `nvf_ambient_of`, `nvf_fog_of`).
+/// Extracted to the view's render entity with the camera (`ExtractComponentPlugin`, added by
+/// `PbrPlugin`); [`prepare_lights`] writes the ambient light into the view's
+/// `GpuLights::nvf_staged_ambient`, encoded as the view's own ambient colour is, and
+/// [`prepare_fog`] the fog into `GpuFog::staged` (`None`: no fog, its mode off). Bevy inserts
+/// none; without it both are zero.
+#[derive(Component, Clone, Debug, Default, ExtractComponent)]
+#[extract_component_filter(With<Camera>)]
+#[extract_app(RenderApp)]
+pub struct NvfStagedLight {
+    /// The staged place's ambient light.
+    pub ambient: AmbientLight,
+    /// The staged place's fog.
+    pub fog: Option<DistanceFog>,
+}
+
+/// NVForever places: the first bit of a light's place code ([`NvfPlaceLayers`], from the
+/// light's render layers) in its GPU flags, bits 8-9 of a clustered and of a directional
+/// light's (`mesh_view_types.wesl` `POINT_LIGHT_FLAGS_NVF_PLACE_SHIFT`).
+pub const NVF_LIGHT_PLACE_SHIFT: u32 = 8;
+
+/// NVForever places: a light's place code from its render layers, shifted to its GPU flags'
+/// bits ([`NVF_LIGHT_PLACE_SHIFT`]); 0 without the table.
+fn nvf_light_place_bits(places: Option<&NvfPlaceLayers>, layers: &RenderLayers) -> u32 {
+    places.map_or(0, |places| places.code(Some(layers)) << NVF_LIGHT_PLACE_SHIFT)
+}
+
 #[derive(Copy, Clone, ShaderType, Default, Debug)]
 pub struct GpuRectLight {
     color: Vec4,
@@ -232,6 +264,9 @@ pub struct GpuLights {
     // this is unused if we have access to storage buffers, in which case rect lights are clustered
     n_rect_lights: u32,
     rect_lights: [GpuRectLight; MAX_RECT_LIGHTS],
+    /// NVForever places: the staged place's ambient light ([`NvfStagedLight`]), encoded as
+    /// `ambient_color` is; zero without it.
+    nvf_staged_ambient: Vec4,
 }
 
 // NOTE: When running bevy on Adreno GPU chipsets in WebGL, any value above 1 will result in a crash
@@ -1103,6 +1138,8 @@ pub fn prepare_lights(
             Option<&RenderLayers>,
             Has<NoIndirectDrawing>,
             Option<&AmbientLight>,
+            // NVForever places: the staged place's ambient light.
+            Option<&NvfStagedLight>,
         ),
         With<Camera3d>,
     >,
@@ -1155,9 +1192,11 @@ pub fn prepare_lights(
         Query<&mut DirectionalLightViewEntities>,
     ),
     sorted_cameras: Res<SortedCameras>,
-    (gpu_preprocessing_support, decals): (
+    (gpu_preprocessing_support, decals, nvf_places): (
         Res<GpuPreprocessingSupport>,
         Option<Res<RenderClusteredDecals>>,
+        // NVForever places: the place codes' table (none: every code 0).
+        Option<Res<NvfPlaceLayers>>,
     ),
     (existing_shadow_views, mut light_key_cache, mut specialized_shadow_material_pipeline_cache): (
         Query<&ShadowView>,
@@ -1513,6 +1552,7 @@ pub fn prepare_lights(
         maybe_layers,
         _no_indirect_drawing,
         _maybe_ambient_override,
+        _nvf_staged,
     ) in sorted_cameras
         .0
         .iter()
@@ -1795,6 +1835,9 @@ pub fn prepare_lights(
             }
         };
 
+        // NVForever places: the light's place code, in bits 8-9 of its flags.
+        let nvf_place = nvf_light_place_bits(nvf_places.as_deref(), point_lights.get(*entity).unwrap().4);
+
         global_clusterable_object_meta
             .gpu_clustered_lights
             .add(GpuClusteredLight {
@@ -1811,7 +1854,7 @@ pub fn prepare_lights(
                 // one the game holds without views casts once its layer holds its map. The
                 // game's fade in bits 24..31 ([`nvf_fade_bits`]). A light whose slot or layer
                 // does not fit in the bits casts nothing.
-                flags: {
+                flags: nvf_place | {
                     let nvf_main = *point_lights.get(*entity).unwrap().1;
                     let nvf_fade = hold_lights
                         .as_deref()
@@ -2457,6 +2500,7 @@ pub fn prepare_lights(
         maybe_layers,
         no_indirect_drawing,
         maybe_ambient_override,
+        nvf_staged,
     ) in sorted_cameras
         .0
         .iter()
@@ -2558,7 +2602,12 @@ pub fn prepare_lights(
                 color: Vec4::from_slice(&light.color.to_f32_array()) * light.illuminance,
                 // direction is negated to be ready for N.L
                 dir_to_light: light.transform.back().into(),
-                flags: flags.bits(),
+                // NVForever places: the light's place code, as a point light's.
+                flags: flags.bits()
+                    | nvf_light_place_bits(
+                        nvf_places.as_deref(),
+                        directional_lights.get(*light_entity).unwrap().3,
+                    ),
                 soft_shadow_size: light.soft_shadow_size.unwrap_or_default(),
                 shadow_depth_bias: light.shadow_depth_bias,
                 shadow_normal_bias: light.shadow_normal_bias,
@@ -2602,6 +2651,11 @@ pub fn prepare_lights(
             ambient_light_flags: ambient_light_flags.bits(),
             n_rect_lights: 0,
             rect_lights: [GpuRectLight::default(); MAX_RECT_LIGHTS],
+            // NVForever places: encoded as `ambient_color`.
+            nvf_staged_ambient: nvf_staged.map_or(Vec4::ZERO, |staged| {
+                Vec4::from_slice(&LinearRgba::from(staged.ambient.color).to_f32_array())
+                    * staged.ambient.brightness
+            }),
         };
 
         // directional lights

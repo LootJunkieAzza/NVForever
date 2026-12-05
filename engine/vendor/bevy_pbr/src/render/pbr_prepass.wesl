@@ -20,6 +20,9 @@ import package::meshlet::visibility_buffer_resolve::resolve_vertex_output;
 @if(BINDLESS)
 import package::render::pbr_bindings::material_indices;
 
+@if(NVF_PLACES && !MESHLET_MESH_MATERIAL_PASS)
+import package::render::nvf_places::{nvf_drawn, nvf_place_code};
+
 @if(PREPASS_FRAGMENT)
 @fragment
 fn fragment(
@@ -34,6 +37,12 @@ fn fragment(
     let in = resolve_vertex_output(frag_coord);
 @if(MESHLET_MESH_MATERIAL_PASS)
     let is_front = true;
+
+    // NVForever places (nvf_places.wesl): the placed view's mask.
+@if(NVF_PLACES && !MESHLET_MESH_MATERIAL_PASS)
+    if !nvf_drawn(in.world_position.xyz, nvf_place_code(in.instance_index)) {
+        discard;
+    }
 
 @if(!MESHLET_MESH_MATERIAL_PASS && BINDLESS)
     let slot = mesh[in.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
@@ -152,5 +161,10 @@ fn fragment(
 @else
 @fragment
 fn fragment(in: prepass_io::VertexOutput) {
+    // NVForever places (nvf_places.wesl): the placed view's mask.
+@if(NVF_PLACES && !MESHLET_MESH_MATERIAL_PASS)
+    if !nvf_drawn(in.world_position.xyz, nvf_place_code(in.instance_index)) {
+        discard;
+    }
     pbr_prepass_functions::prepass_sample_color_and_alpha_discard(in);
 }

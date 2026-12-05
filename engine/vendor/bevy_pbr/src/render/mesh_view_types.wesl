@@ -22,6 +22,11 @@ const POINT_LIGHT_FLAGS_AFFECTS_LIGHTMAPPED_MESH_DIFFUSE_BIT: u32   = 1u << 3u;
 const POINT_LIGHT_FLAGS_CONTACT_SHADOWS_ENABLED_BIT: u32            = 1u << 4u;
 const POINT_LIGHT_FLAGS_SPOT_LIGHT_BIT: u32                         = 1u << 5u;
 const POINT_LIGHT_FLAGS_RECT_LIGHT_BIT: u32                         = 1u << 6u;
+// NVForever places (light.rs `NVF_LIGHT_PLACE_SHIFT`, engine/vendor/README.md "NVForever
+// places"): the light's place code, 0 none, 1/2/3 the place slot A/B/C, in bits 8-9 of a
+// clustered light's and of a directional light's flags.
+const POINT_LIGHT_FLAGS_NVF_PLACE_MASK: u32                         = 3u << 8u;
+const POINT_LIGHT_FLAGS_NVF_PLACE_SHIFT: u32                        = 8u;
 
 struct DirectionalCascade {
     clip_from_world: mat4x4<f32>,
@@ -52,6 +57,9 @@ const DIRECTIONAL_LIGHT_FLAGS_AFFECTS_LIGHTMAPPED_MESH_DIFFUSE_BIT: u32 = 1u << 
 const DIRECTIONAL_LIGHT_FLAGS_CONTACT_SHADOWS_ENABLED_BIT: u32           = 1u << 3u;
 // NVForever sun visibility (light.rs `NvfOutdoorSun`): the light is the outdoor sun.
 const DIRECTIONAL_LIGHT_FLAGS_NVF_OUTDOOR_SUN_BIT: u32                  = 1u << 4u;
+// NVForever places: as `POINT_LIGHT_FLAGS_NVF_PLACE_MASK`.
+const DIRECTIONAL_LIGHT_FLAGS_NVF_PLACE_MASK: u32                   = 3u << 8u;
+const DIRECTIONAL_LIGHT_FLAGS_NVF_PLACE_SHIFT: u32                  = 8u;
 
 struct RectLight {
     color: vec4<f32>,
@@ -85,9 +93,24 @@ struct Lights {
     ambient_light_flags: u32,
     n_rect_lights: u32,
     rect_lights: array<RectLight, u32(constants::MAX_RECT_LIGHTS)>,
+    /// NVForever places (light.rs `NvfStagedLight`): the staged place's ambient light,
+    /// encoded as `ambient_color` is; read for its fragments by `nvf_places::nvf_ambient_of`.
+    nvf_staged_ambient: vec4<f32>,
 };
 
 const AMBIENT_LIGHT_FLAGS_AFFECTS_LIGHTMAPPED_MESHES_BIT: u32           = 1u << 0u;
+
+/// NVForever places (fog.rs `GpuFogCore`): one place's fog, the fields of `Fog` before
+/// `staged`. `nvf_places::nvf_fog_of` makes a `Fog` of the staged place's.
+struct FogCore {
+    base_color: vec4<f32>,
+    directional_light_color: vec4<f32>,
+    be: vec3<f32>,
+    directional_light_exponent: f32,
+    bi: vec3<f32>,
+    mode: u32,
+    nvf_params: array<vec4<f32>, 3>,
+}
 
 struct Fog {
     base_color: vec4<f32>,
@@ -108,6 +131,9 @@ struct Fog {
     /// NVForever fog parameters (`fog.rs` `GpuFog::nvf_params`; nvforever `aerial.rs`): zero
     /// unless the application sets them; Bevy's fog functions do not read them.
     nvf_params: array<vec4<f32>, 3>,
+    /// NVForever places (fog.rs `GpuFog::staged`): the staged place's fog (zero, off, without
+    /// `NvfStagedLight`'s); Bevy's fog functions do not read it.
+    staged: FogCore,
 }
 
 // Important: These must be kept in sync with `fog.rs`

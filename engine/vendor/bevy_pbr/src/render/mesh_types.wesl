@@ -72,6 +72,10 @@ struct MorphAttributes {
 
 // [2^0, 2^16)
 const MESH_FLAGS_VISIBILITY_RANGE_INDEX_BITS: u32     = (1u << 16u) - 1u;
+// NVForever places (mesh.rs `MeshFlags::NVF_PLACE_MASK`, engine/vendor/README.md "NVForever
+// places"): the mesh's place code, 0 none, 1/2/3 the place slot A/B/C (`NvfPlaceLayers`).
+const MESH_FLAGS_PLACE_MASK: u32                      = 3u << 16u;
+const MESH_FLAGS_PLACE_SHIFT: u32                     = 16u;
 const MESH_FLAGS_AABB_BASED_VISIBILITY_RANGE_BIT: u32 = 1u << 27u;
 const MESH_FLAGS_NO_FRUSTUM_CULLING_BIT: u32          = 1u << 28u;
 const MESH_FLAGS_SHADOW_RECEIVER_BIT: u32             = 1u << 29u;

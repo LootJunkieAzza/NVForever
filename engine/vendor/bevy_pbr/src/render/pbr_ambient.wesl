@@ -2,6 +2,8 @@ import package::render::{
     pbr_lighting::{EnvBRDFApprox, F_AB},
     mesh_view_bindings::lights,
 };
+// NVForever places (nvf_places.wesl): the ambient light of the fragment being lit.
+@if(NVF_PLACES) import package::render::nvf_places::{nvf_ambient_of, nvf_fragment_place};
 
 /// A precomputed `NdotV` is provided because it is computed regardless,
 /// but `world_normal` and the view vector `V` are provided separately for more advanced uses.
@@ -23,5 +25,8 @@ fn ambient_light(
     // See: https://google.github.io/filament/Filament.md.html#specularocclusion
     let specular_occlusion = saturate(dot(specular_color, vec3(50.0 * 0.33)));
 
+@if(!NVF_PLACES)
     return (diffuse_ambient + specular_ambient * specular_occlusion) * lights.ambient_color.rgb * occlusion;
+@if(NVF_PLACES)
+    return (diffuse_ambient + specular_ambient * specular_occlusion) * nvf_ambient_of(nvf_fragment_place).rgb * occlusion;
 }

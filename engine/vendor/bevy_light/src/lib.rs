@@ -63,6 +63,9 @@ pub use directional_light::{
 };
 mod rect_light;
 pub use rect_light::RectLight;
+// NVForever places (engine/vendor/README.md "NVForever places").
+mod nvf_places;
+pub use nvf_places::NvfPlaceLayers;
 /// Provides gizmo drawing for visualizing light positions.
 #[cfg(feature = "bevy_gizmos")]
 pub mod gizmos;

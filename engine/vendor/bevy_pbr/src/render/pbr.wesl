@@ -31,6 +31,9 @@ import bevy_core_pipeline::oit::draw::oit_draw;
 @if(FORWARD_DECAL)
 import package::decal::forward::get_forward_decal_info;
 
+@if(NVF_PLACES && !MESHLET_MESH_MATERIAL_PASS)
+import package::render::nvf_places::{nvf_drawn, nvf_place_code};
+
 @fragment
 fn fragment(
 @if(MESHLET_MESH_MATERIAL_PASS)
@@ -58,6 +61,13 @@ fn fragment(
     in.world_position = forward_decal_info.world_position;
 @if(FORWARD_DECAL)
     in.uv = forward_decal_info.uv;
+
+    // NVForever places (nvf_places.wesl): the placed view's mask, at the point drawn (a
+    // forward decal's: the surface under it).
+@if(NVF_PLACES && !MESHLET_MESH_MATERIAL_PASS)
+    if !nvf_drawn(in.world_position.xyz, nvf_place_code(in.instance_index)) {
+        discard;
+    }
 
     // generate a PbrInput struct from the StandardMaterial bindings
     var pbr_input = pbr_input_from_standard_material(in, is_front);

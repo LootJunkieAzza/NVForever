@@ -27,7 +27,7 @@ use bevy_ecs::{
 };
 use bevy_image::TextureFormatPixelInfo;
 use bevy_light::{
-    EnvironmentMapLight, IrradianceVolume, NotShadowCaster, NotShadowReceiver,
+    EnvironmentMapLight, IrradianceVolume, NotShadowCaster, NotShadowReceiver, NvfPlaceLayers,
     ShadowFilteringMethod, TransmittedShadowReceiver,
 };
 use bevy_math::{Affine3, Affine3Ext, Rect, UVec2, Vec3, Vec4};
@@ -103,7 +103,7 @@ use bevy_render::camera::{DirtySpecializations, ExtractedCamera, TemporalJitter}
 use bevy_render::prelude::Msaa;
 use bevy_render::sync_world::{MainEntity, MainEntityHashMap};
 use bevy_render::view::{
-    texture_format_from_code, texture_format_to_code, ExtractedView,
+    texture_format_from_code, texture_format_to_code, ExtractedView, NvfPlaceMask,
     RenderShadowMapVisibleEntities, RenderVisibleEntities,
 };
 use bevy_render::RenderSystems::PrepareAssets;
@@ -167,6 +167,8 @@ impl Plugin for MeshRenderPlugin {
         load_shader_library!(app, "mesh_view_bindings.wesl");
         load_shader_library!(app, "mesh_types.wesl");
         load_shader_library!(app, "mesh_functions.wesl");
+        // NVForever places (engine/vendor/README.md "NVForever places").
+        load_shader_library!(app, "nvf_places.wesl");
         load_shader_library!(app, "skinning.wesl");
         load_shader_library!(app, "morph.wesl");
         load_shader_library!(app, "occlusion_culling.wesl");
@@ -195,6 +197,8 @@ impl Plugin for MeshRenderPlugin {
             render_app
                 .init_gpu_resource::<MeshCullingDataBuffer>()
                 .init_resource::<RenderMaterialInstances>()
+                // NVForever places: the empty table, before the application's.
+                .init_resource::<NvfPlaceLayers>()
                 .configure_sets(
                     ExtractSchedule,
                     MeshExtractionSystems.after_weak(view::extract_visibility_ranges),
@@ -395,6 +399,8 @@ pub fn check_views_need_specialization(
             Has<NvfRtgiVolumeBindings>,
             // NVForever skin colour.
             Has<NvfSkinAlbedoBindings>,
+            // NVForever places.
+            Has<NvfPlaceMask>,
         ),
     )>,
     mut seen_views: Local<HashSet<RetainedViewEntity>>,
@@ -423,6 +429,7 @@ pub fn check_views_need_specialization(
             nvf_ambient_occlusion,
             nvf_rtgi_volume,
             nvf_skin_albedo,
+            nvf_places,
         ),
     ) in views.iter_mut()
     {
@@ -503,6 +510,10 @@ pub fn check_views_need_specialization(
         // NVForever skin colour: likewise.
         if nvf_skin_albedo {
             view_key |= MeshPipelineKey::NVF_SKIN_ALBEDO;
+        }
+        // NVForever places: the view carries the placed view's rows.
+        if nvf_places {
+            view_key |= MeshPipelineKey::NVF_PLACES;
         }
 
         if view.invert_culling {
@@ -788,6 +799,9 @@ bitflags::bitflags! {
         ///
         /// This will be `u16::MAX` if this mesh has no LOD.
         const LOD_INDEX_MASK              = (1 << 16) - 1;
+        /// NVForever places: the mesh's place code (0 none, 1/2/3 slot A/B/C) from its
+        /// render layers ([`NvfPlaceLayers`]); `mesh_types.wesl` `MESH_FLAGS_PLACE_MASK`.
+        const NVF_PLACE_MASK              = 3 << 16;
         /// Whether visibility ranges use the center of the AABB to compute
         /// distance from the camera.
         ///
@@ -817,6 +831,8 @@ impl MeshFlags {
         no_frustum_culling: bool,
         not_shadow_receiver: bool,
         transmitted_receiver: bool,
+        // NVForever places: the table and the mesh's render layers.
+        (places, render_layers): (&NvfPlaceLayers, Option<&RenderLayers>),
     ) -> MeshFlags {
         let mut mesh_flags = if not_shadow_receiver {
             MeshFlags::empty()
@@ -842,12 +858,17 @@ impl MeshFlags {
         };
         mesh_flags |=
             MeshFlags::from_bits_retain((lod_index_bits as u32) << MeshFlags::LOD_INDEX_SHIFT);
+        // NVForever places.
+        mesh_flags |=
+            MeshFlags::from_bits_retain(places.code(render_layers) << MeshFlags::NVF_PLACE_SHIFT);
 
         mesh_flags
     }
 
     /// The first bit of the LOD index.
     pub const LOD_INDEX_SHIFT: u32 = 0;
+    /// NVForever places: the first bit of the place code ([`MeshFlags::NVF_PLACE_MASK`]).
+    pub const NVF_PLACE_SHIFT: u32 = 16;
 }
 
 bitflags::bitflags! {
@@ -1868,6 +1889,8 @@ pub fn extract_meshes_for_cpu_building(
     mesh_material_ids: Res<RenderMaterialInstances>,
     render_material_bindings: Res<RenderMaterialBindings>,
     render_visibility_ranges: Res<RenderVisibilityRanges>,
+    // NVForever places.
+    places: Res<NvfPlaceLayers>,
     mut render_mesh_instance_queues: Local<Parallel<Vec<(Entity, RenderMeshInstanceCpu)>>>,
     meshes_query: Extract<
         Query<(
@@ -1921,6 +1944,7 @@ pub fn extract_meshes_for_cpu_building(
                 no_frustum_culling,
                 not_shadow_receiver,
                 transmitted_receiver,
+                (&places, render_layers),
             );
 
             let mesh_material = mesh_material_ids.mesh_material(MainEntity::from(entity));
@@ -2008,6 +2032,8 @@ type GpuMeshExtractionQuery = (
 pub fn extract_meshes_for_gpu_building(
     mut render_mesh_instances: ResMut<RenderMeshInstances>,
     render_visibility_ranges: Res<RenderVisibilityRanges>,
+    // NVForever places.
+    places: Res<NvfPlaceLayers>,
     mut render_mesh_instance_queues: ResMut<RenderMeshInstanceGpuQueues>,
     changed_meshes_query: Extract<
         Query<
@@ -2134,6 +2160,7 @@ pub fn extract_meshes_for_gpu_building(
             extract_mesh_for_gpu_building(
                 query_row,
                 &render_visibility_ranges,
+                &places,
                 render_mesh_instances,
                 queue,
                 any_gpu_culling,
@@ -2169,6 +2196,7 @@ pub fn extract_meshes_for_gpu_building(
             extract_mesh_for_gpu_building(
                 query_row,
                 &render_visibility_ranges,
+                &places,
                 render_mesh_instances,
                 &mut queue,
                 any_gpu_culling,
@@ -2214,6 +2242,8 @@ fn extract_mesh_for_gpu_building(
         render_layers,
     ): <GpuMeshExtractionQuery as QueryData>::Item<'_, '_>,
     render_visibility_ranges: &RenderVisibilityRanges,
+    // NVForever places.
+    places: &NvfPlaceLayers,
     render_mesh_instances: &RenderMeshInstancesGpu,
     queue: &mut RenderMeshInstanceGpuQueue,
     any_gpu_culling: bool,
@@ -2238,6 +2268,7 @@ fn extract_mesh_for_gpu_building(
         no_frustum_culling,
         not_shadow_receiver,
         transmitted_receiver,
+        (places, render_layers),
     );
 
     // Calculate shared mesh data.
@@ -3203,6 +3234,10 @@ bitflags::bitflags! {
         // `NvfSkinAlbedoBindings` (binding 51).
         const NVF_SKIN_ALBEDO                   = 1 << 31;
         const LAST_FLAG                         = Self::NVF_SKIN_ALBEDO.bits();
+        // NVForever places (engine/vendor/README.md): the view has `NvfPlaceMask`. Above the
+        // packed fields (which end at bit 52), so they keep their bits; shader def
+        // `NVF_PLACES`.
+        const NVF_PLACES                        = 1 << 53;
 
         const ALL_PREPASS_BITS                  = Self::DEPTH_PREPASS.bits()
                                                 | Self::NORMAL_PREPASS.bits()
@@ -3384,6 +3419,15 @@ impl From<MeshPipelineKey> for u64 {
 const_assert_eq!(
     (((MeshPipelineKey::LAST_FLAG.bits() << 1) - 1) | MeshPipelineKey::ALL_RESERVED_BITS.bits())
         & BaseMeshPipelineKey::all().bits(),
+    0
+);
+
+// NVForever places: `NVF_PLACES` is clear of the flags, the packed fields and the base key.
+const_assert_eq!(
+    MeshPipelineKey::NVF_PLACES.bits()
+        & (((MeshPipelineKey::LAST_FLAG.bits() << 1) - 1)
+            | MeshPipelineKey::ALL_RESERVED_BITS.bits()
+            | BaseMeshPipelineKey::all().bits()),
     0
 );
 
@@ -3824,6 +3868,11 @@ impl SpecializedMeshPipeline for MeshPipeline {
         // NVForever skin colour (engine/vendor/README.md): bindings 51-52 are in the layout.
         if key.contains(MeshPipelineKey::NVF_SKIN_ALBEDO) {
             shader_defs.push("NVF_SKIN_ALBEDO".into());
+        }
+
+        // NVForever places (engine/vendor/README.md "NVForever places").
+        if key.contains(MeshPipelineKey::NVF_PLACES) {
+            shader_defs.push("NVF_PLACES".into());
         }
 
         if self.binding_arrays_are_usable {

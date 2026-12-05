@@ -17,6 +17,9 @@ import package::{
 @if(DEFERRED_PREPASS)
 import package::render::rgb9e5;
 
+@if(NVF_PLACES)
+import package::render::nvf_places::{nvf_drawn, nvf_place_code};
+
 @if(MORPH_TARGETS)
 // The instance_index parameter must match vertex_in.instance_index. This is a work around for a wgpu dx12 bug.
 // See https://github.com/gfx-rs/naga/issues/2416
@@ -175,6 +178,12 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
 @if(PREPASS_FRAGMENT)
 @fragment
 fn fragment(in: VertexOutput) -> FragmentOutput {
+    // NVForever places (nvf_places.wesl): the placed view's mask.
+@if(NVF_PLACES)
+    if !nvf_drawn(in.world_position.xyz, nvf_place_code(in.instance_index)) {
+        discard;
+    }
+
     var out: FragmentOutput;
 
 @if(NORMAL_PREPASS)
@@ -207,4 +216,14 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
 }
 
     return out;
+}
+
+// NVForever places (nvf_places.wesl): a depth-only prepass of a placed view has a fragment
+// stage with no targets (prepass/mod.rs `fragment_required`), which only masks.
+@if(NVF_PLACES && !PREPASS_FRAGMENT)
+@fragment
+fn fragment(in: VertexOutput) {
+    if !nvf_drawn(in.world_position.xyz, nvf_place_code(in.instance_index)) {
+        discard;
+    }
 }

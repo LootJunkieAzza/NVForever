@@ -94,6 +94,10 @@ struct View {
     color_grading: ColorGrading,
     mip_bias: f32,
     frame_count: u32,
+    /// NVForever places (view/mod.rs `NvfPlaceMask`, engine/vendor/README.md "NVForever
+    /// places"): the placed view's opening, codes and lit gap; all zero (off) for a view
+    /// without the component. Read by bevy_pbr's `nvf_places.wesl`, which says the rows.
+    nvf_place: array<vec4<f32>, 5>,
 };
 
 // -----------------

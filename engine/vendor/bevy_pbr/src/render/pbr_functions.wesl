@@ -35,6 +35,10 @@ import bevy_render::maths::{E, powsafe};
 
 @if(TONEMAP_IN_SHADER) import bevy_core_pipeline::tonemapping::{tone_mapping, screen_space_dither};
 
+// NVForever places (nvf_places.wesl, engine/vendor/README.md "NVForever places").
+@if(NVF_PLACES) import package::render::nvf_places::{nvf_place_of, nvf_light_place, nvf_lit_through, nvf_is_staged, nvf_ambient_of, nvf_fragment_place};
+@if(NVF_PLACES && DISTANCE_FOG) import package::render::nvf_places::nvf_fog_of;
+
 
 /// Biasing info needed to sample from a texture. How this is done depends on
 /// whether we're rendering meshlets or regular meshes.
@@ -333,6 +337,10 @@ fn apply_pbr_lighting(
     in: pbr_types::PbrInput,
 ) -> vec4<f32> {
     var output_color: vec4<f32> = in.material.base_color;
+    // NVForever places (nvf_places.wesl): the fragment's place, which decides the lights that
+    // reach it below and its ambient light (pbr_ambient.wesl).
+    @if(NVF_PLACES)
+    nvf_fragment_place = nvf_place_of(in.flags);
 
     let emissive = in.material.emissive;
 
@@ -471,6 +479,13 @@ fn apply_pbr_lighting(
             i = i + 1u) {
         let light_id = clustering::get_clusterable_object_id(i);
 
+        // NVForever places (nvf_places.wesl): a light of the other place reaches the fragment
+        // only through the doorway's lit gap (1 or 0); else it is skipped, no map read.
+        @if(NVF_PLACES)
+        if nvf_lit_through(nvf_light_place(view_bindings::clustered_lights.data[light_id].flags), view_bindings::clustered_lights.data[light_id].position_radius.xyz, false, in.world_position.xyz, nvf_fragment_place) == 0.0 {
+            continue;
+        }
+
         // If we're lightmapped, disable diffuse contribution from the light if
         // requested, to avoid double-counting light.
         @if(LIGHTMAP)
@@ -552,6 +567,12 @@ fn apply_pbr_lighting(
             i < clusterable_object_index_ranges.first_rect_light_index_offset;
             i = i + 1u) {
         let light_id = clustering::get_clusterable_object_id(i);
+
+        // NVForever places: as the point lights'.
+        @if(NVF_PLACES)
+        if nvf_lit_through(nvf_light_place(view_bindings::clustered_lights.data[light_id].flags), view_bindings::clustered_lights.data[light_id].position_radius.xyz, false, in.world_position.xyz, nvf_fragment_place) == 0.0 {
+            continue;
+        }
 
         // If we're lightmapped, disable diffuse contribution from the light if
         // requested, to avoid double-counting light.
@@ -647,6 +668,12 @@ fn apply_pbr_lighting(
         // check if this light should be skipped, which occurs if this light does not intersect with the view
         // note point and spot lights aren't skippable, as the relevant lights are filtered in `assign_lights_to_clusters`
         let light = &view_bindings::lights.directional_lights[i];
+
+        // NVForever places: as the point lights', through the gap towards the light.
+        @if(NVF_PLACES)
+        if nvf_lit_through(nvf_light_place((*light).flags), (*light).direction_to_light, true, in.world_position.xyz, nvf_fragment_place) == 0.0 {
+            continue;
+        }
 
         // If we're lightmapped, disable diffuse contribution from the light if
         // requested, to avoid double-counting light.
@@ -1082,10 +1109,31 @@ fn premultiply_alpha(standard_material_flags: u32, color: vec4<f32>) -> vec4<f32
 /// fog, alpha premultiply
 /// for non-hdr cameras, tonemapping and debanding
 fn main_pass_post_lighting_processing(
+    @if(!NVF_PLACES)
     pbr_input: pbr_types::PbrInput,
+    // NVForever places: copied below, as a fragment of the staged place may clear its fog bit.
+    @if(NVF_PLACES)
+    nvf_pbr_input: pbr_types::PbrInput,
     input_color: vec4<f32>,
 ) -> vec4<f32> {
     var output_color = input_color;
+    // NVForever places (nvf_places.wesl): a fragment of the staged place takes its place's
+    // fog here, and the view's fog below is skipped for it.
+    @if(NVF_PLACES)
+    var pbr_input = nvf_pbr_input;
+    @if(NVF_PLACES && DISTANCE_FOG)
+    if nvf_is_staged(nvf_place_of(pbr_input.flags)) {
+        if (pbr_input.material.flags & pbr_types::STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT) != 0u {
+            output_color = apply_fog(
+                nvf_fog_of(nvf_place_of(pbr_input.flags)),
+                output_color,
+                pbr_input.world_position.xyz,
+                view_bindings::view.world_position.xyz,
+                pbr_input.frag_coord.xy,
+            );
+        }
+        pbr_input.material.flags &= ~pbr_types::STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT;
+    }
 
     @if(DISTANCE_FOG)
     // fog

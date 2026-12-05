@@ -39,8 +39,9 @@ use bevy_render::{
     renderer::{RenderAdapter, RenderDevice, RenderQueue},
     sync_world::{MainEntityHashSet, RenderEntity},
     view::{
-        ExtractedView, Msaa, RenderVisibilityRanges, RenderVisibleEntities, RetainedViewEntity,
-        ViewUniform, ViewUniformOffset, ViewUniforms, VISIBILITY_RANGES_STORAGE_BUFFER_COUNT,
+        ExtractedView, Msaa, NvfPlaceMask, RenderVisibilityRanges, RenderVisibleEntities,
+        RetainedViewEntity, ViewUniform, ViewUniformOffset, ViewUniforms,
+        VISIBILITY_RANGES_STORAGE_BUFFER_COUNT,
     },
     Extract, ExtractSchedule, GpuResourceAppExt, Render, RenderApp, RenderDebugFlags,
     RenderStartup, RenderSystems,
@@ -412,9 +413,14 @@ impl SpecializedMeshPipeline for PrepassPipelineSpecializer {
 }
 
 fn is_depth_only_opaque_prepass(mesh_key: MeshPipelineKey) -> bool {
-    !mesh_key.intersects(MeshPipelineKey::MAY_DISCARD | MeshPipelineKey::PREPASS_READS_MATERIAL)
-        && mesh_key.intersection(MeshPipelineKey::ALL_PREPASS_BITS)
-            == MeshPipelineKey::DEPTH_PREPASS
+    !mesh_key.intersects(
+        MeshPipelineKey::MAY_DISCARD
+            | MeshPipelineKey::PREPASS_READS_MATERIAL
+            // NVForever places: the mask runs in the fragment stage, which may be the
+            // material's own (its bind group then bound, as for an alpha mask).
+            | MeshPipelineKey::NVF_PLACES,
+    ) && mesh_key.intersection(MeshPipelineKey::ALL_PREPASS_BITS)
+        == MeshPipelineKey::DEPTH_PREPASS
 }
 
 impl PrepassPipeline {
@@ -609,6 +615,11 @@ impl PrepassPipeline {
         ) {
             shader_defs.push("PREPASS_FRAGMENT".into());
         }
+        // NVForever places (engine/vendor/README.md "NVForever places"): the mask, in a
+        // fragment stage even with no targets (below); never `PREPASS_FRAGMENT` for it.
+        if mesh_key.contains(MeshPipelineKey::NVF_PLACES) {
+            shader_defs.push("NVF_PLACES".into());
+        }
         if self.metadata_use_uniform_buffers {
             shader_defs.push("METADATA_USE_UNIFORM_BUFFERS".into());
         }
@@ -644,7 +655,9 @@ impl PrepassPipeline {
             || (mesh_key.contains(MeshPipelineKey::MAY_DISCARD)
                 && material_properties
                     .get_shader(PrepassFragmentShader)
-                    .is_some());
+                    .is_some())
+            // NVForever places: the mask cuts depth too.
+            || mesh_key.contains(MeshPipelineKey::NVF_PLACES);
 
         let fragment = fragment_required.then(|| {
             // Use the fragment shader from the material
@@ -943,9 +956,13 @@ pub fn check_prepass_views_need_specialization(
         Option<&DepthPrepass>,
         Option<&NormalPrepass>,
         Option<&MotionVectorPrepass>,
+        // NVForever places.
+        Has<NvfPlaceMask>,
     )>,
 ) {
-    for (view, msaa, depth_prepass, normal_prepass, motion_vector_prepass) in views.iter_mut() {
+    for (view, msaa, depth_prepass, normal_prepass, motion_vector_prepass, nvf_places) in
+        views.iter_mut()
+    {
         let mut view_key = MeshPipelineKey::from_msaa_samples(msaa.samples());
         if depth_prepass.is_some() {
             view_key |= MeshPipelineKey::DEPTH_PREPASS;
@@ -955,6 +972,10 @@ pub fn check_prepass_views_need_specialization(
         }
         if motion_vector_prepass.is_some() {
             view_key |= MeshPipelineKey::MOTION_VECTOR_PREPASS;
+        }
+        // NVForever places: as the main pass's key (mesh.rs `check_views_need_specialization`).
+        if nvf_places {
+            view_key |= MeshPipelineKey::NVF_PLACES;
         }
 
         if let Some(current_key) = view_key_cache.get_mut(&view.retained_view_entity) {
