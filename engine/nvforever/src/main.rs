@@ -130,6 +130,7 @@ mod upright;
 mod anti_lag;
 mod dlss;
 mod dlss_download;
+mod anr_download;
 mod nv_low_latency;
 mod frame_pace;
 mod frame_telemetry;
@@ -339,6 +340,9 @@ const MASTERS: [&str; 10] = [
 // What --benchmark-out goes with: a benchmark or a settings sweep.
 #[command(group(clap::ArgGroup::new("benchmark_runs").args(["benchmark", "benchmark_sweep"]).multiple(true)))]
 struct Args {
+    /// Disable the optional ANR release download.
+    #[arg(long)]
+    no_default_network: bool,
     /// On Windows, use the parent terminal or open a console for this game run.
     #[cfg(windows)]
     #[arg(long)]
@@ -3007,6 +3011,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     if play_settings {
         settings::register(&mut app);
         dlss_download::add(&mut app);
+        app.insert_resource(anr_download::Policy { network_allowed: !args.no_default_network });
         quality_probe::register(&mut app);
         app.init_resource::<handoff::Handoff>().add_systems(Update, (handoff::leave, handoff::reveal.after(world::loading_gate), handoff::hold_restore.after(handoff::reveal)));
         handoff::add_end_now(&mut app);
