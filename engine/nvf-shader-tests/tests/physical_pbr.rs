@@ -25,6 +25,94 @@ fn has_fn(compiled: &Compiled, needle: &str) -> bool {
 }
 
 #[test]
+fn parallax_validates_with_occlusion_and_relief_refinement() {
+    let mut compiler = Compiler::with_parallax();
+    for meshlet in [false, true] {
+        for bindless in [false, true] {
+            for relief in [false, true] {
+                let mut defs = vec!["NVF_PHYSICAL_PBR"];
+                defs.extend(meshlet.then_some("MESHLET_MESH_MATERIAL_PASS"));
+                defs.extend(bindless.then_some("BINDLESS"));
+                defs.extend(relief.then_some("RELIEF_MAPPING"));
+                let compiled = compiler.compile("bevy_pbr/render/pbr.wesl", &defs);
+                assert!(has_fn(&compiled, "depth_map_lod"), "{defs:?}");
+                assert!(has_fn(&compiled, "parallaxed_uv"), "{defs:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn parallax_early_out_requires_a_conditioned_subpixel_shift() {
+    // Scalar mirror of the production WESL solve.
+    fn early_out(dx: [f32; 2], dy: [f32; 2], shift: [f32; 2]) -> bool {
+        let scale = dx[0].abs().max(dx[1].abs()).max(dy[0].abs().max(dy[1].abs()));
+        if scale <= 0.0 {
+            return false;
+        }
+        let [a, b] = dx.map(|value| value / scale);
+        let [c, d] = dy.map(|value| value / scale);
+        let det = a * d - b * c;
+        if det.abs() <= ((a * a + b * b) + (c * c + d * d)) / 128.0 {
+            return false;
+        }
+        let [u, v] = shift.map(|value| value / scale);
+        let px = (d * u - c * v) / det;
+        let py = (a * v - b * u) / det;
+        px * px + py * py < 0.0625
+    }
+
+    for scale in [1e-8, 1.0, 1e8] {
+        let dx = [scale, 0.0];
+        let dy = [0.0, 2.0 * scale];
+        assert!(early_out(dx, dy, [0.249 * scale, 0.0]));
+        assert!(!early_out(dx, dy, [0.25 * scale, 0.0]));
+        assert!(!early_out(dx, dy, [0.251 * scale, 0.0]));
+        let dy = [scale, scale * (1.0 + 1e-6)];
+        assert!(!early_out([scale, scale], dy, [0.0, -scale * 1e-6]));
+    }
+    // A rounded determinant and numerator understated this displacement.
+    let [a, b, c, d, u, v] = [0x3ec8ea02, 0x400d477a, 0x3f19f083, 0x40587eba, 0x3dbfb903, 0x3f06d0e5].map(f32::from_bits);
+    let det = a * d - b * c;
+    let old_px = ((d * u - c * v) / det).hypot((a * v - b * u) / det);
+    let [a64, b64, c64, d64, u64, v64] = [a, b, c, d, u, v].map(f64::from);
+    let det64 = a64 * d64 - b64 * c64;
+    let exact_px = ((d64 * u64 - c64 * v64) / det64).hypot((a64 * v64 - b64 * u64) / det64);
+    assert!(old_px < 0.25 && exact_px > 0.25);
+    assert!(!early_out([a, b], [c, d], [u, v]));
+
+    // Independently normalized columns pass the old angle check here and
+    // understate the shift (~0.188 px versus ~0.409 px in f64).
+    let [a, b, c, d, u, v] = [4.5e-7, 5e-7, 1.15, 1.33, 0.216_165_408_5_f64 as f32, 0.25];
+    let [x, y, z, w] = [a / b, 1.0, c / d, 1.0];
+    let old_det = x * w - y * z;
+    let old_px = (((w * u - z * v) / b) / old_det).hypot(((x * v - y * u) / d) / old_det);
+    assert!(old_det * old_det > ((x * x + y * y) * (z * z + w * w)) / 4096.0);
+    assert!(old_px < 0.25);
+    let [a64, b64, c64, d64, u64, v64] = [a, b, c, d, u, v].map(f64::from);
+    let det64 = a64 * d64 - b64 * c64;
+    let exact_px = ((d64 * u64 - c64 * v64) / det64).hypot((a64 * v64 - b64 * u64) / det64);
+    assert!(exact_px > 0.25);
+    assert!(!early_out([a, b], [c, d], [u, v]));
+    assert!(!early_out([1.0, 1.0], [2.0, 2.0], [0.0, 0.0]));
+    assert!(!early_out([0.0, 0.0], [0.0, 1.0], [0.0, 0.0]));
+}
+
+#[test]
+fn parallax_mip_uses_the_longest_texel_footprint_and_clamps() {
+    let lod = |dx: [f32; 2], dy: [f32; 2], dimensions: [f32; 2], levels: u32| {
+        let squared_texels = |d: [f32; 2]| (d[0] * dimensions[0]).powi(2) + (d[1] * dimensions[1]).powi(2);
+        (0.5 * squared_texels(dx).max(squared_texels(dy)).max(1.0).log2())
+            .clamp(0.0, levels.saturating_sub(1) as f32)
+    };
+    let size = [256.0, 64.0];
+    assert_eq!(lod([0.0, 0.0], [0.0, 0.0], size, 8), 0.0);
+    assert_eq!(lod([1.0 / 64.0, 0.0], [0.0, 1.0 / 8.0], size, 8), 3.0);
+    assert_eq!(lod([1.0 / 64.0, 0.0], [0.0, 1.0 / 8.0], size, 3), 2.0);
+    assert_eq!(lod([1.0, 0.0], [0.0, 1.0], size, 1), 0.0);
+}
+
+#[test]
 fn every_world_material_compiles_with_physical_pbr() {
     let mut compiler = Compiler::with_physical_pbr();
     for (shader, extra) in [

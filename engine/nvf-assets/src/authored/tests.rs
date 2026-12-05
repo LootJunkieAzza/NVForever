@@ -817,7 +817,7 @@ fn the_grazing_clamp_bounds_the_parallax_shift() {
 #[test]
 fn the_vendored_march_returns_at_once_at_full_height() {
     let shader = include_str!("../../../vendor/bevy_pbr/src/render/parallax_mapping.wesl");
-    let first_tap = shader.find("var texture_depth = sample_depth_map(uv, material_bind_group_slot);").expect("the first tap");
+    let first_tap = shader.find("var texture_depth = sample_depth_map(uv, lod, material_bind_group_slot);").expect("the first tap");
     let guard = shader.find("if texture_depth <= 0.0 {").expect("the top guard");
     assert!(shader[guard..].trim_start_matches("if texture_depth <= 0.0 {").trim_start().starts_with("return original_uv;"));
     let steep = shader.find("for (var i: i32 = 0; texture_depth > current_layer_depth").expect("the steep march");

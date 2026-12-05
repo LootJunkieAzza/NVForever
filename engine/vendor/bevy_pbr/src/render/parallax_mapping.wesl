@@ -8,7 +8,36 @@ import package::render::{
 @if(BINDLESS)
 import package::render::pbr_bindings::material_indices;
 
-fn sample_depth_map(uv: vec2<f32>, material_bind_group_slot: u32) -> f32 {
+// NVForever analytical parallax LOD [design]: the longest pixel footprint in
+// texel space selects a mip shared by the march and its refinement.
+fn depth_map_lod(
+    uv_dx: vec2<f32>,
+    uv_dy: vec2<f32>,
+    material_bind_group_slot: u32,
+) -> f32 {
+    @if(BINDLESS)
+    let tex_dims = vec2<f32>(textureDimensions(
+        bindless_textures_2d[material_indices[material_bind_group_slot].depth_map_texture],
+        0
+    ));
+    @else
+    let tex_dims = vec2<f32>(textureDimensions(depth_map_texture, 0));
+
+    @if(BINDLESS)
+    let levels = textureNumLevels(
+        bindless_textures_2d[material_indices[material_bind_group_slot].depth_map_texture]
+    );
+    @else
+    let levels = textureNumLevels(depth_map_texture);
+
+    let d_tex_x = uv_dx * tex_dims;
+    let d_tex_y = uv_dy * tex_dims;
+    let rho_sq = max(dot(d_tex_x, d_tex_x), dot(d_tex_y, d_tex_y));
+    let max_lod = f32(max(levels, 1u) - 1u);
+    return clamp(0.5 * log2(max(rho_sq, 1.0)), 0.0, max_lod);
+}
+
+fn sample_depth_map(uv: vec2<f32>, lod: f32, material_bind_group_slot: u32) -> f32 {
     // We use `textureSampleLevel` over `textureSample` because the wgpu DX12
     // backend (Fxc) panics when using "gradient instructions" inside a loop.
     // It results in the whole loop being unrolled by the shader compiler,
@@ -24,14 +53,14 @@ fn sample_depth_map(uv: vec2<f32>, material_bind_group_slot: u32) -> f32 {
         bindless_textures_2d[material_indices[material_bind_group_slot].depth_map_texture],
         bindless_samplers_filtering[material_indices[material_bind_group_slot].depth_map_sampler],
         uv,
-        0.0
+        lod
     ).r;
     @else
     let height = textureSampleLevel(
         depth_map_texture,
         depth_map_sampler,
         uv,
-        0.0
+        lod
     ).r;
     // NVForever height maps: the texture stores height (white = high, the authored `_p` of
     // docs/spec-notes/pbr-materials.md), the march reads depth (white = deepest); one shared
@@ -50,6 +79,8 @@ fn parallaxed_uv(
     max_steps: u32,
     /// The original interpolated uv
     original_uv: vec2<f32>,
+    uv_dx: vec2<f32>,
+    uv_dy: vec2<f32>,
     /// The vector from the camera to the fragment at the surface in tangent space
     Vt: vec3<f32>,
     material_bind_group_slot: u32,
@@ -85,8 +116,34 @@ fn parallaxed_uv(
     // whose test reads this line.
     var delta_uv = depth_scale * layer_depth * Vt.xy * vec2(1.0, -1.0) / max(view_steepness, 0.15);
 
+    // NVForever sub-pixel early-out [design]: when the maximum possible parallax shift
+    // including the march's inclusive final step projects to < 0.25 screen pixels,
+    // skip the march and refinement.
+    let total_uv = delta_uv * (floor(layer_count) + 1.0);
+    // Use one scale for the full Jacobian to preserve the column-length ratio.
+    let scale = max(max(abs(uv_dx.x), abs(uv_dx.y)), max(abs(uv_dy.x), abs(uv_dy.y)));
+    if scale > 0.0 {
+        let x = uv_dx / scale;
+        let y = uv_dy / scale;
+        let det = x.x * y.y - x.y * y.x;
+        // [design] Require |det(J)| / ||J||_F^2 > 1/128. The inverse
+        // Frobenius condition number accounts for both angle and column lengths.
+        if abs(det) > (dot(x, x) + dot(y, y)) / 128.0 {
+            let shift = total_uv / scale;
+            let px_shift = vec2<f32>(
+                y.y * shift.x - y.x * shift.y,
+                x.x * shift.y - x.y * shift.x,
+            ) / det;
+            if dot(px_shift, px_shift) < 0.0625 {
+                return original_uv;
+            }
+        }
+    }
+
+    let lod = depth_map_lod(uv_dx, uv_dy, material_bind_group_slot);
+
     var current_layer_depth = 0.0;
-    var texture_depth = sample_depth_map(uv, material_bind_group_slot);
+    var texture_depth = sample_depth_map(uv, lod, material_bind_group_slot);
     // NVForever top guard (#5134): a texel at full height (depth 0) is hit at the first tap.
     // Upstream's relief refinement then still steps back half a layer and binary-searches
     // forward, ending a sub-texel shift behind the surface and spending its steps; the
@@ -101,7 +158,7 @@ fn parallaxed_uv(
     for (var i: i32 = 0; texture_depth > current_layer_depth && i <= i32(layer_count); i++) {
         current_layer_depth += layer_depth;
         uv += delta_uv;
-        texture_depth = sample_depth_map(uv, material_bind_group_slot);
+        texture_depth = sample_depth_map(uv, lod, material_bind_group_slot);
     }
 
     @if(RELIEF_MAPPING) {
@@ -119,7 +176,7 @@ fn parallaxed_uv(
     current_layer_depth -= delta_depth;
 
     for (var i: u32 = 0u; i < max_steps; i++) {
-        texture_depth = sample_depth_map(uv, material_bind_group_slot);
+        texture_depth = sample_depth_map(uv, lod, material_bind_group_slot);
 
         // Halve the deltas for the next step
         delta_uv *= 0.5;
@@ -143,7 +200,7 @@ fn parallaxed_uv(
     // may skip small details and result in writhing material artifacts.
     let previous_uv = uv - delta_uv;
     let next_depth = texture_depth - current_layer_depth;
-    let previous_depth = sample_depth_map(previous_uv, material_bind_group_slot) -
+    let previous_depth = sample_depth_map(previous_uv, lod, material_bind_group_slot) -
         current_layer_depth + layer_depth;
 
     // NVForever occlusion guard (#2979): upstream divides by `next_depth - previous_depth`
