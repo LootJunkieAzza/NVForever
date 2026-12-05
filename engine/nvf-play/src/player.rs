@@ -1833,6 +1833,10 @@ fn step(
         // swimming or not, so it never waits to push later (review of #1219).
         let kb = lunge.knock_step(dt, c.feet);
         let (vx, vy) = (vx + kb[0], vy + kb[1]);
+        // A script's velocity on an axis holds for this step in place of the movement's
+        // (`crate::console::set_vel`).
+        let sv = std::mem::take(&mut c.script_velocity);
+        let (vx, vy) = (sv[0].unwrap_or(vx), sv[1].unwrap_or(vy));
         // Turbo slows the world's clock, not the player: its own movement goes faster by
         // the clock's inverse; falling and jumping stay on the clock (magic-archetypes.md
         // §2) [design].

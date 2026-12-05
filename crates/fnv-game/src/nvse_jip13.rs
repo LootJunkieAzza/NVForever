@@ -408,7 +408,7 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         // value in 7 game units a second [documented: Template:Velocity Measurement].
         "setactorvelocity" => {
             let (Some(r), Some(a), Some(v)) = (subject, axis(args, 0), num(args, 1)) else { return Some(Ok(zero)) };
-            g.console_requests.push(crate::functions::console::ConsoleRequest::SetVel { on: r, axis: ['X', 'Y', 'Z'][a], speed: (v * crate::nvse_jip2::VELOCITY_UNIT) as f32 });
+            g.console_requests.push(crate::functions::console::ConsoleRequest::SetVel { on: r, axis: ['X', 'Y', 'Z'][a], speed: (v * crate::nvse_jip2::VELOCITY_UNIT) as f32, frame: true });
             zero
         }
         // 0 for an actor [documented]; a moving body's mass up to 100, and 0 for static
