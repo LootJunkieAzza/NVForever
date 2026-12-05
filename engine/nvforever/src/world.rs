@@ -17,7 +17,8 @@ use nvf_assets::actor::{ActorCtx, ActorParts};
 use nvf_assets::model::{ModelCtx, PreparedModel};
 use nvf_assets::{nif_material, NifMaterial};
 use nvf_play::{RefVisual, RenderCell};
-use std::collections::{HashMap, HashSet};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::f32::consts::FRAC_PI_2;
 use std::path::{Path, PathBuf};
 
@@ -28,6 +29,72 @@ const DRAWN: [&[u8; 4]; 25] = [
     b"STAT", b"SCOL", b"MSTT", b"TREE", b"FURN", b"DOOR", b"CONT", b"ACTI", b"TACT", b"TERM", b"LIGH", b"MISC",
     b"WEAP", b"AMMO", b"ARMO", b"ALCH", b"BOOK", b"NOTE", b"KEYM", b"PWAT", b"IMOD", b"CHIP", b"CCRD", b"CMNY", b"PROJ",
 ];
+
+/// Dense cell references for the active region of a worldspace. Sparse outliers still
+/// use the source index. Keep one grid per thread, keyed by the immutable index and world.
+struct DenseWorldGrid {
+    index: &'static WorldIndex,
+    world: u32,
+    sparse: Option<&'static BTreeMap<(i32, i32), u32>>,
+    origin: (i32, i32),
+    width: usize,
+    height: usize,
+    cells: Vec<Option<&'static fnv_world::Cell>>,
+}
+
+thread_local! {
+    static ACTIVE_GRID: RefCell<Option<DenseWorldGrid>> = const { RefCell::new(None) };
+}
+
+impl DenseWorldGrid {
+    fn new(index: &'static WorldIndex, world: u32) -> Self {
+        let sparse = index.worldspaces.get(&world).map(|w| &w.grid);
+        let mut grid = Self { index, world, sparse, origin: (0, 0), width: 0, height: 0, cells: Vec::new() };
+        let Some(sparse) = sparse else { return grid };
+        let mut keys = sparse.keys().copied();
+        let Some(first) = keys.next() else { return grid };
+        let (lo, hi) = keys.fold((first, first), |(lo, hi), (x, y)| {
+            ((lo.0.min(x), lo.1.min(y)), (hi.0.max(x), hi.1.max(y)))
+        });
+        let width = i64::from(hi.0) - i64::from(lo.0) + 1;
+        let height = i64::from(hi.1) - i64::from(lo.1) + 1;
+        // Cap allocation for widely spaced plugin cells [design].
+        const SIDE: i64 = 128;
+        if width <= SIDE * SIDE / height {
+            grid.origin = lo;
+            grid.width = width as usize;
+            grid.height = height as usize;
+        } else {
+            grid.origin = (-(SIDE as i32) / 2, -(SIDE as i32) / 2);
+            grid.width = SIDE as usize;
+            grid.height = SIDE as usize;
+        }
+        grid.cells.resize(grid.width * grid.height, None);
+        for (&xy, id) in sparse {
+            if let Some(at) = grid.offset(xy) {
+                grid.cells[at] = index.cells.get(id);
+            }
+        }
+        grid
+    }
+
+    fn offset(&self, (x, y): (i32, i32)) -> Option<usize> {
+        let x = usize::try_from(i64::from(x) - i64::from(self.origin.0)).ok()?;
+        let y = usize::try_from(i64::from(y) - i64::from(self.origin.1)).ok()?;
+        if x < self.width && y < self.height {
+            Some(y * self.width + x)
+        } else {
+            None
+        }
+    }
+
+    fn get(&self, xy: (i32, i32)) -> Option<&'static fnv_world::Cell> {
+        match self.offset(xy) {
+            Some(at) => self.cells[at],
+            None => self.index.cells.get(self.sparse?.get(&xy)?),
+        }
+    }
+}
 
 #[derive(Resource)]
 pub struct WorldData {
@@ -161,8 +228,12 @@ impl WorldData {
     }
 
     pub fn grid_cell(&self, g: (i32, i32)) -> Option<&fnv_world::Cell> {
-        let w = self.index.worldspaces.get(&self.world)?;
-        self.index.cells.get(w.grid.get(&g)?)
+        ACTIVE_GRID.with_borrow_mut(|active| {
+            if active.as_ref().is_none_or(|grid| !std::ptr::eq(grid.index, self.index) || grid.world != self.world) {
+                *active = Some(DenseWorldGrid::new(self.index, self.world));
+            }
+            active.as_ref().and_then(|grid| grid.get(g))
+        })
     }
 
     /// The LAND of grid square `g` and of the eight around it
@@ -2632,6 +2703,39 @@ fn is_marker(path: &str) -> bool {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    #[test]
+    fn dense_world_grid_matches_sparse_cells_across_worlds_and_outliers() {
+        let mut index = fnv_world::WorldIndex::default();
+        for id in 1..=4 {
+            index.cells.insert(id, fnv_world::Cell { form_id: id, ..Default::default() });
+        }
+        index.worldspaces.insert(10, fnv_world::Worldspace {
+            grid: [((-2, -3), 1), ((-1, -3), 2), ((0, 0), 99)].into(),
+            ..Default::default()
+        });
+        index.worldspaces.insert(20, fnv_world::Worldspace {
+            grid: [((-2, -3), 3), ((i32::MIN, i32::MAX), 4)].into(),
+            ..Default::default()
+        });
+        let index = Box::leak(Box::new(index));
+        let mut world = super::WorldData { index, world: 10, ..crate::outfits::tests::empty_world_data() };
+        for id in [10, 20, 30, 10] {
+            world.world = id;
+            for xy in [(-2, -3), (-1, -3), (0, 0), (-3, 0), (i32::MIN, i32::MAX)] {
+                let sparse = index.worldspaces.get(&id).and_then(|w| w.grid.get(&xy)).and_then(|id| index.cells.get(id));
+                assert_eq!(world.grid_cell(xy).map(|cell| cell.form_id), sparse.map(|cell| cell.form_id), "{id} {xy:?}");
+            }
+        }
+        let mut replacement = fnv_world::WorldIndex::default();
+        replacement.cells.insert(7, fnv_world::Cell { form_id: 7, ..Default::default() });
+        replacement.worldspaces.insert(10, fnv_world::Worldspace {
+            grid: [((-2, -3), 7)].into(), ..Default::default()
+        });
+        world.index = Box::leak(Box::new(replacement));
+        assert_eq!(world.grid_cell((-2, -3)).map(|cell| cell.form_id), Some(7));
+        assert!(world.grid_cell((-1, -3)).is_none());
+    }
+
     use super::*;
 
     /// A synthetic placed reference with the two drawing flags; no game data.
