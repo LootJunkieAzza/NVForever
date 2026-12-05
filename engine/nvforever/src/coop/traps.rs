@@ -128,18 +128,24 @@ pub(super) fn traps(
                 Trap::Lay { proj, cell, pos, heading } => {
                     let space = sim.world.placed.world_of(FormId(cell)).map_or(cell, |w| w.0);
                     // Those lying about and those accepted already, not yet made.
-                    let lying = actor.map_or(0, |a| m.owned_by(sim, a) + m.queued_by(a));
-                    match checks::lay(guest.map(|g| g.space), space, m.is_mine_projectile(FormId(proj)), actor.is_some(), lying) {
+                    let lying = actor.map_or(0, |a| m.laid_by(sim, a) + m.queued_by(a));
+                    // Which projectiles are mines is not known before the mines' first frame:
+                    // nothing is accepted on a guess.
+                    let known = m.is_mine_projectile(FormId(proj));
+                    let judged = if known.is_none() { Err(checks::why::LAY_FORM) } else { checks::lay(guest.map(|g| g.space), space, known, actor.is_some(), lying) };
+                    match judged {
                         Err(why) => {
                             refused_by(&mut coop.checks, id, why, now);
                             // The mine left the guest's inventory when it was thrown: back it goes.
-                            if let Some(item) = nvf_play::mines::mine_item(sim, FormId(proj)) {
-                                let _ = link.send_reliable(Some(id), repl::pack_trap(&Trap::Verdict { reference: 0, item: item.0, result: verdict::RETURNED }));
+                            if known != Some(false) {
+                                if let Some(item) = nvf_play::mines::mine_item(sim, FormId(proj)) {
+                                    let _ = link.send_reliable(Some(id), repl::pack_trap(&Trap::Verdict { reference: 0, item: item.0, result: verdict::RETURNED }));
+                                }
                             }
                         }
                         Ok(()) => {
                             if let Some(a) = actor {
-                                m.lay_in.push((MineLay { proj: FormId(proj), cell: (cell != 0).then_some(FormId(cell)), pos, heading }, a));
+                                m.lay_in.push((MineLay { proj: FormId(proj), cell: (cell != 0).then_some(FormId(cell)), pos, heading }, a, id));
                             }
                         }
                     }
@@ -155,6 +161,15 @@ pub(super) fn traps(
                             // Answered, so the guest is not left waiting on it.
                             refused_by(&mut coop.checks, id, v.err().unwrap_or(checks::why::DISARM_TARGET), now);
                             let _ = link.send_reliable(Some(id), repl::pack_trap(&Trap::Verdict { reference, item: 0, result: verdict::REFUSED }));
+                        }
+                    }
+                }
+                // A guest's lay the guard dropped on the way in (`nvf_coop::net`, the only
+                // way a verdict comes from a guest: its own are dropped): the mine goes back.
+                Trap::Verdict { reference: 0, item: proj, result: verdict::RETURNED } => {
+                    if m.is_mine_projectile(FormId(proj)) == Some(true) {
+                        if let Some(item) = nvf_play::mines::mine_item(sim, FormId(proj)) {
+                            let _ = link.send_reliable(Some(id), repl::pack_trap(&Trap::Verdict { reference: 0, item: item.0, result: verdict::RETURNED }));
                         }
                     }
                 }

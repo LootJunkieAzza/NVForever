@@ -44,7 +44,9 @@
 //!   and its damage reach the guest as a blast and a hit), and its activation on a mine
 //!   is an ask to the host ([`Mines::disarm_out`]): the host checks it, rolls the
 //!   disarm on the guest's own skill, and the mine goes from every game or, on a failure,
-//!   off for everyone. A disarmed mine's item goes into the disarmer's own inventory.
+//!   off for everyone. A disarmed mine's item lies where the
+//!   mine was, owned as the mine was, one copy every player sees and takes like any dropped item
+//!   (with the Pick Up Disarmed tweak it goes into the disarmer's own inventory).
 //! - Not built: NPCs putting mines down, NPCs seeing and avoiding mines, the HUD's mine
 //!   marker, mines owned by an actor base (XOWN naming an NPC_).
 
@@ -167,6 +169,13 @@ pub fn disarm_for_guest(world: &mut fnv_sim::World, by: FormId, mine: FormId, ta
     Some((item, Some(placed)))
 }
 
+/// A guest's mine that could not be made: its item goes back to it.
+fn give_back(m: &mut Mines, sim: &SimState, peer: u8, proj: FormId) {
+    if let Some(item) = mine_item(sim, proj) {
+        m.answers_out.push((peer, FormId(0), Answer::Returned { item }));
+    }
+}
+
 /// The item a mine projectile gives when disarmed (and a thrown one is made of).
 pub fn mine_item(sim: &SimState, proj: FormId) -> Option<FormId> {
     match sim.forms.get(proj)?.data {
@@ -204,8 +213,9 @@ pub struct Mines {
     pub friendly_fire_off: bool,
     /// A guest's: thrown mines at rest, for the host to make.
     pub lay_out: Vec<MineLay>,
-    /// The host's: mines the guests threw (checked), with the stand-in that owns each.
-    pub lay_in: Vec<(MineLay, FormId)>,
+    /// The host's: mines the guests threw (checked), with the stand-in that owns each and
+    /// the guest (peer) that threw it, who is answered if the mine cannot be made.
+    pub lay_in: Vec<(MineLay, FormId, u8)>,
     /// A guest's: mines its player's hand is on, to ask the host to disarm.
     pub disarm_out: Vec<FormId>,
     /// The host's: guests' asks to disarm (checked: in reach, in their space).
@@ -265,7 +275,14 @@ impl Mines {
     /// The mines `owner`'s guest threw that are accepted and queued to be made, not yet in
     /// the world: they count toward its cap with those lying about.
     pub fn queued_by(&self, owner: FormId) -> usize {
-        self.lay_in.iter().filter(|(_, o)| *o == owner).count()
+        self.lay_in.iter().filter(|(_, o, _)| *o == owner).count()
+    }
+
+    /// How many mines `owner` has put down that are in the world, loaded or not (a mine
+    /// of a cell nobody is in lies there all the same, and is saved).
+    pub fn laid_by(&self, sim: &SimState, owner: FormId) -> usize {
+        let Some(kinds) = self.kinds.as_ref() else { return 0 };
+        sim.world.non_actor_created().filter(|(_, r)| !r.deleted() && r.enabled() && kinds.contains(&r.base) && r.extra.owner == Some(owner)).count()
     }
 }
 
@@ -441,9 +458,13 @@ pub(crate) fn tick(
     }
 
     // Mines the guests threw, made in the host's world, owned by their stand-ins.
-    for (lay, owner) in std::mem::take(&mut m.lay_in) {
+    for (lay, owner, peer) in std::mem::take(&mut m.lay_in) {
+        // The guest has lost its mine unless it is answered: it gets it back.
         if guest || !m.kinds.as_ref().is_some_and(|k| k.contains(&lay.proj)) {
             warn!("mines: a mine of {} from {owner} is none here", lay.proj);
+            if !guest {
+                give_back(m, &sim, peer, lay.proj);
+            }
             continue;
         }
         let cell = lay.cell.or_else(|| sim.world.peek(owner).and_then(|a| a.cell));
@@ -455,7 +476,10 @@ pub(crate) fn tick(
                 changed.write(RefChanged::new(id.0));
                 info!("mines: {owner}, a guest's actor, put down mine {id} ({}) at ({:.0}, {:.0}, {:.0}), armed", lay.proj, lay.pos[0], lay.pos[1], lay.pos[2]);
             }
-            Err(e) => warn!("mines: a guest's thrown mine could not be placed: {e}"),
+            Err(e) => {
+                warn!("mines: a guest's thrown mine could not be placed: {e}");
+                give_back(m, &sim, peer, lay.proj);
+            }
         }
     }
 
@@ -913,6 +937,7 @@ mod tests {
         assert!(w.peek(mine).unwrap().deleted());
         let r = w.peek(left).unwrap();
         assert_eq!((r.base, r.pos, r.cell, r.extra.owner, r.deleted()), (FormId(0x433C), [10.0, 20.0, 30.0], Some(FormId(0x200)), Some(npc), false));
+        assert!(r.player_drop, "one copy every player sees and takes, as a dropped item is");
         // A mine a player laid has no owner once disarmed, as the host's own.
         let mine = lay_a_mine(w, stand_in);
         let (_, left) = disarm_for_guest(w, stand_in, mine, false, |o| o == stand_in).unwrap();
@@ -939,8 +964,36 @@ mod tests {
         let lay = MineLay { proj: FormId(0x4300), cell: None, pos: [0.0; 3], heading: 0.0 };
         let (a, b) = (FormId(0x30C), FormId(0x30D));
         assert_eq!(m.queued_by(a), 0);
-        m.lay_in.extend([(lay, a), (lay, a), (lay, b)]);
+        m.lay_in.extend([(lay, a, 1), (lay, a, 1), (lay, b, 2)]);
         assert_eq!((m.queued_by(a), m.queued_by(b)), (2, 1));
+    }
+
+    #[test]
+    fn every_mine_a_guest_laid_counts_toward_its_cap_loaded_or_not() {
+        let mut sim = world_with_a_mine();
+        let mut m = Mines::default();
+        let (a, b) = (FormId(0x30C), FormId(0x30D));
+        assert_eq!(m.laid_by(&sim, a), 0, "mine kinds not known yet");
+        m.kinds = Some([FormId(0x4300)].into_iter().collect());
+        let w = &mut sim.world;
+        // Two of a's lie in a cell nobody is in (none of them live), one of b's; a's third
+        // is taken away and a fourth is disabled.
+        let (mine1, mine2, _b_mine, gone, off) = (lay_a_mine(w, a), lay_a_mine(w, a), lay_a_mine(w, b), lay_a_mine(w, a), lay_a_mine(w, a));
+        w.set_deleted(gone, true).unwrap();
+        w.set_enabled(off, false).unwrap();
+        assert!(m.live.is_empty());
+        assert_eq!((m.laid_by(&sim, a), m.laid_by(&sim, b)), (2, 1));
+        let _ = (mine1, mine2);
+    }
+
+    #[test]
+    fn a_mine_a_guest_threw_that_cannot_be_made_goes_back_to_it() {
+        let sim = world_with_a_mine();
+        let mut m = Mines::default();
+        give_back(&mut m, &sim, 3, FormId(0x4300));
+        assert_eq!(m.answers_out, vec![(3, FormId(0), Answer::Returned { item: FormId(0x433C) })]);
+        give_back(&mut m, &sim, 3, FormId(0x433C));
+        assert_eq!(m.answers_out.len(), 1, "not a mine projectile: nothing to give");
     }
 
     #[test]

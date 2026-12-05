@@ -1311,7 +1311,7 @@ the player puts down. Code: `fnv_combat::mine` (rules), `nvf_play::mines` (in pl
 The host's world holds every mine; a guest's game draws them and sends asks.
 
 - A disarm or a thrown mine is a `repl::Trap` the host checks (reach, kind, room, at most 32 mines thrown by one guest lying about) and answers. The disarm roll uses the disarmer's own Explosives, Perception and Luck, which the guest tells the host.
-- A disarmed mine's item goes to the disarmer; a failed try sets the mine off for everyone when the Disarm Requires Skill tweak says so. The host's answer is the only one that counts.
+- A disarmed mine's item lies where the mine was, owned as the mine was, and is one copy every player sees and takes like a dropped item (with the Pick Up Disarmed tweak it goes to the disarmer's inventory, as the host's own does); a failed try sets the mine off for everyone when the Disarm Requires Skill tweak says so. The host's answer is the only one that counts.
 - Stand-ins and NPCs trigger mines. A player's mine spares its placer and teammates; other players only with the lobby's Friendly Fire off, and then a player's blast or hit does not hurt another player either. With it on, the original rules apply.
 - The blast is dealt once, by the host, and shown on each guest without damage.
 - Scripted traps are not part of this; they wait on the guest scripted-activation relay.

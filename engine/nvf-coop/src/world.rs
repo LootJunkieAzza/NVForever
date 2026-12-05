@@ -710,4 +710,45 @@ mod tests {
         assert!(stats.dropped.contains(&(Kind::Item(kind::EFFECTS), Reason::Rate, 1)), "{stats:?}");
         assert_eq!(host.bad_messages(1), 1);
     }
+
+    #[test]
+    fn a_guests_lay_the_guard_drops_comes_back_for_the_game_to_give_the_mine_again() {
+        use crate::net::{Event, Session};
+        use crate::seam::memory::pair;
+        use crate::seam::SharedSecret;
+        let (h, g) = pair(SocketAddr::from(([10, 0, 0, 1], 1)), SocketAddr::from(([10, 0, 0, 2], 2)));
+        let secret = || SharedSecret::new(0x5EC2_E7AB_CDEF_0123).unwrap();
+        let mut host = Session::host_on(Box::new(h), Box::new(secret()));
+        add_world_rules(&mut |k, r| host.add_rule(k, r));
+        let mut a = Session::join_on(Box::new(g), Box::new(secret()), &[SocketAddr::from(([10, 0, 0, 1], 1))], 0, "A", 1);
+        a.set_state(PlayerState::at(Place::Exterior(0xDA726), [0.0, 0.0, 100.0], 0.0));
+        let mut clock = Instant::now();
+        let mut seen: Vec<Event> = Vec::new();
+        let mut tick = |host: &mut Session, a: &mut Session, seen: &mut Vec<Event>| {
+            clock += Duration::from_millis(10);
+            host.tick(clock);
+            a.tick(clock);
+            seen.extend(host.take_events());
+            a.take_events();
+        };
+        for _ in 0..50 {
+            tick(&mut host, &mut a, &mut seen);
+        }
+        assert!(host.send_reliable(Some(1), vec![kind::CHANGES]));
+        for _ in 0..20 {
+            tick(&mut host, &mut a, &mut seen);
+        }
+        let lay = |proj: u32, x: f32| repl::pack_trap(&Trap::Lay { proj, cell: 0, pos: [x, 0.0, 100.0], heading: 0.0 });
+        let (near, far) = (lay(0x4300, 10.0), lay(0x4301, 10_000.0));
+        for item in [near.clone(), far] {
+            assert!(a.send_reliable(None, item));
+        }
+        seen.clear();
+        for _ in 0..50 {
+            tick(&mut host, &mut a, &mut seen);
+        }
+        let items: Vec<Vec<u8>> = seen.iter().filter_map(|e| if let Event::Reliable { id: 1, item } = e { Some(item.clone()) } else { None }).collect();
+        let back = repl::pack_trap(&Trap::Verdict { reference: 0, item: 0x4301, result: repl::verdict::RETURNED });
+        assert_eq!(items, vec![near, back], "the lay in reach goes on; the one from too far off is told as dropped");
+    }
 }

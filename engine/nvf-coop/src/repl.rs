@@ -538,7 +538,8 @@ pub enum Trap {
     /// Guest to host: the guest's hand is on the mine `reference`.
     Disarm { reference: u32 },
     /// Host to guest: what came of a [`Trap::Disarm`] (or a refused [`Trap::Lay`]): `result` is one of [`verdict`];
-    /// `item` the mine's own item, which a disarm puts in the guest's inventory.
+    /// `item` the mine's own item: a disarm that picked it up (or a refused lay) gives it to the guest's
+    /// inventory; one that left it lying only names it.
     Verdict { reference: u32, item: u32, result: u8 },
     /// Host to guest: the mine `reference` was set off and burns for `millis` ms, so the
     /// guest's copy blinks and ticks as the host's does.

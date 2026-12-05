@@ -325,6 +325,18 @@ fn world_values(world: &fnv_sim::World, r: FormId) -> Option<Vec<Value>> {
     if let (true, Some(s)) = (shared, st) {
         out.push(Value::Item { base: base.0, count: s.count, cell: s.cell.map_or(0, |c| c.0), pos: s.pos, rot: s.rot });
     }
+    // A made reference is made first: a late guest has none of it, and a state set on a
+    // reference it does not have yet (a mine gone, disabled) would be lost, leaving the
+    // made one live after it (`apply`).
+    if let (true, Some(s)) = (!actor && r.is_dynamic() && !item, st) {
+        let mine = matches!(data, Some(fnv_sim::forms::BaseData::Projectile { item: Some(_), can_be_disabled: true }));
+        // A made reference reaches the guests, a mine (or a charge) at rest among them: the
+        // host's world holds the one set (`nvf_play::mines`). A projectile in flight is
+        // none (it has no reference).
+        if mine || !matches!(data, Some(fnv_sim::forms::BaseData::Projectile { .. })) {
+            out.push(Value::Exists { base: base.0, cell: s.cell.map_or(0, |c| c.0), pos: s.pos, rot: s.rot });
+        }
+    }
     // A loose item one player took is still there for the others (per-player loot), but
     // not one a player dropped.
     out.push(Value::Enabled { enabled, deleted: deleted && (!item || shared) });
@@ -337,13 +349,6 @@ fn world_values(world: &fnv_sim::World, r: FormId) -> Option<Vec<Value>> {
             }
         };
         out.push(Value::Place { cell: cell.map_or(0, |c| c.0), pos, rot, scale: scale.unwrap_or(0.0) });
-        // A made reference reaches the guests, a mine (or a charge) at rest among them: the
-        // host's world holds the one set (`nvf_play::mines`). A projectile in flight is
-        // none (it has no reference).
-        let mine = matches!(data, Some(fnv_sim::forms::BaseData::Projectile { item: Some(_), can_be_disabled: true }));
-        if r.is_dynamic() && !item && (mine || !matches!(data, Some(fnv_sim::forms::BaseData::Projectile { .. }))) {
-            out.push(Value::Exists { base: base.0, cell: cell.map_or(0, |c| c.0), pos, rot });
-        }
     }
     if placed.is_some_and(|p| p.teleport.is_none()) && matches!(data, Some(fnv_sim::forms::BaseData::Door(_))) {
         out.push(Value::Open(st.map_or(placed.is_some_and(|p| p.open_by_default), |s| s.open)));
@@ -1830,6 +1835,69 @@ fn no_way(graph: &fnv_nav::NavGraph, world: &fnv_sim::World, from: fnv_nav::Plac
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The host's and a guest's worlds over one small set of forms: a mine projectile
+    /// (`0x4300`) of an item (`0x433C`).
+    fn two_worlds() -> (nvf_play::sim::SimState, nvf_play::sim::SimState) {
+        use fnv_sim::forms::{BaseData, BaseForm, Item, ItemKind};
+        let base = |id: u32, data: BaseData| BaseForm { id: FormId(id), sig: *b"MISC", edid: Some(format!("Edid{id:X}")), name: Some(format!("Name{id:X}")), script: None, prompt: None, voice_filter: false, data };
+        let item = BaseData::Item(Item { kind: ItemKind::Weapon, value: Some(1), money: None, weight: Some(0.5), slots: None, projectile: None, health: None, non_playable: false, cant_drop: false, armor_class: Default::default(), power_armor: false, armor_dr: None, armor_dt: None, weapon_damage: None, weight_mods: [0.0; 3], drawable: false, not_for_npcs: false, thrown: false, quest_item: false, icon: None, placed_count: None, teaches: None, cant_be_taken: false, modulates_voice: false, weapon_traits: None });
+        let mut forms = fnv_sim::FormStore::default();
+        for b in [base(0x433C, item), base(0x4300, BaseData::Projectile { item: Some(FormId(0x433C)), can_be_disabled: true })] {
+            forms.sigs.insert(b.id, b.sig);
+            forms.bases.insert(b.id, b);
+        }
+        let refs: &'static fnv_sim::RefTable = Box::leak(Box::new(fnv_sim::RefTable::default()));
+        let forms: &'static fnv_sim::FormStore = Box::leak(Box::new(forms));
+        let make = || nvf_play::sim::SimState { forms, refs, world: fnv_sim::World::new(forms, refs, fnv_sim::SimConfig::default()) };
+        (make(), make())
+    }
+
+    /// What the host's changes to `refs` do to a guest's world, in the order they are sent.
+    fn send_to_guest(host: &nvf_play::sim::SimState, guest: &mut nvf_play::sim::SimState, refs: &[FormId]) {
+        let mut queue = bevy::ecs::world::CommandQueue::default();
+        let bevy_world = bevy::ecs::world::World::new();
+        let mut commands = Commands::new(&mut queue, &bevy_world);
+        let mut slow = HashMap::new();
+        for &r in refs {
+            for value in world_values(&host.world, r).unwrap() {
+                super::apply(guest, &mut slow, &Change { reference: r.0, value }, None, &mut commands);
+            }
+        }
+    }
+
+    #[test]
+    fn a_disarmed_mines_item_reaches_a_guest_which_can_take_it_and_the_mine_is_gone_there() {
+        let (mut host, mut guest) = two_worlds();
+        let (me, npc) = (FormId::PLAYER_REF, FormId(0x777));
+        let mine = host.world.place(FormId(0x4300), Some(FormId(0x200)), [10.0, 20.0, 30.0], [0.0; 3], 1).unwrap();
+        host.world.get(mine).unwrap().extra.owner = Some(npc);
+        // The guest has the mine; then the host's world disarms it.
+        send_to_guest(&host, &mut guest, &[mine]);
+        assert!(guest.world.peek(mine).is_some_and(|s| !s.deleted()));
+        let (_, left) = nvf_play::mines::disarm_for_guest(&mut host.world, me, mine, false, |o| o == me).unwrap();
+        let left = left.unwrap();
+        send_to_guest(&host, &mut guest, &[mine, left]);
+        assert!(guest.world.peek(mine).unwrap().deleted(), "the mine is gone from the guest's world");
+        let lying = guest.world.peek(left).expect("the item lies in the guest's world too");
+        assert_eq!((lying.base, lying.pos, lying.count, lying.deleted(), lying.player_drop), (FormId(0x433C), [10.0, 20.0, 30.0], 1, false, true));
+        // The host's world keeps the owner; what the guest takes is the host's to check.
+        assert_eq!(host.world.peek(left).unwrap().extra.owner, Some(npc));
+        assert!(host.world.peek(left).unwrap().player_drop);
+    }
+
+    #[test]
+    fn a_late_guest_is_told_a_mine_exists_before_it_is_told_the_mine_is_gone() {
+        let (mut host, mut guest) = two_worlds();
+        let mine = host.world.place(FormId(0x4300), Some(FormId(0x200)), [1.0, 2.0, 3.0], [0.0; 3], 1).unwrap();
+        host.world.set_deleted(mine, true).unwrap();
+        let values = world_values(&host.world, mine).unwrap();
+        let (made, gone) = (values.iter().position(|v| matches!(v, Value::Exists { .. })), values.iter().position(|v| matches!(v, Value::Enabled { deleted: true, .. })));
+        assert!(made.is_some() && made < gone, "{values:?}");
+        // A guest that never had it ends with it made and gone, not made and live.
+        send_to_guest(&host, &mut guest, &[mine]);
+        assert!(guest.world.peek(mine).unwrap().deleted());
+    }
 
     #[test]
     fn a_blast_goes_to_the_guests_in_its_place_and_in_sight_not_back_to_its_sender() {
