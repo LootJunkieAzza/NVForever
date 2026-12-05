@@ -1202,9 +1202,14 @@ impl Game<'_> {
     }
 
     /// Give this player back everything every checkpoint holds of its (it left co-op, or the
-    /// link is gone: nobody else will); how many.
+    /// link is gone: nobody else will); how many. Dead Money's whole-gear strip container
+    /// is one of them: its own return is the host's story (SCPT 0x01013FB4), which a player
+    /// that is no guest any more never plays, so what it holds comes back with the rest
+    /// [design: a guest keeps its items when it leaves a host; they are missing only while
+    /// it is in the add-on].
     pub fn coop_check_out_all(&mut self) -> i32 {
-        self.coop_weapon_holds().into_iter().map(|c| self.coop_check_out(c)).sum()
+        let all: Vec<FormId> = self.coop_checked.keys().copied().collect();
+        all.into_iter().map(|c| self.coop_check_out(c)).sum()
     }
 
     /// The checkpoints that hold this player's weapons: not Dead Money's whole-gear strip
