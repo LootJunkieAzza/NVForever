@@ -284,7 +284,7 @@ pub mod weather;
 pub mod zones;
 
 pub use data::GameData;
-pub use game::{Game, GameConfig, InstKey};
+pub use game::{CoopVitals, Game, GameConfig, InstKey};
 
 mod texture_filter;
 #[cfg(test)]
