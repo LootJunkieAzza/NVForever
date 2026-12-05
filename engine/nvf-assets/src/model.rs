@@ -361,6 +361,96 @@ impl RigShape {
 pub struct DoorClips {
     pub open: Clip,
     pub close: Clip,
+    /// What "Open" moves, for a seamless door's generated swing ([`door_leaf`], #5771).
+    pub leaf: Option<DoorLeaf>,
+}
+
+/// [design, #5771] What a door model's "Open" sequence moves, for a seamless door's
+/// generated swing (nvforever `doors`, nvf-play `seamless`): the highest rig nodes it
+/// moves (none of their ancestors moves; the root, whose transform a placement replaces,
+/// left out), the bounds of the shapes under them in the model's space at rest (min, max;
+/// `None` when no shape hangs there), and when the first of them has turned a quarter turn
+/// from rest (seconds after the sequence's start; `None` when it never does).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DoorLeaf {
+    pub nodes: Vec<usize>,
+    pub bounds: Option<(Vec3, Vec3)>,
+    pub quarter: Option<f32>,
+}
+
+/// [`DoorLeaf`] of rig `nodes` (parents before children) under the "Open" sequence's
+/// `tracks` from `start` to `stop`, with the bounds of the rig's shapes in their own nodes'
+/// space (`shapes`: node, min, max).
+pub fn door_leaf(nodes: &[RigNode], tracks: &[(String, Arc<TransformTrack>)], start: f32, stop: f32, shapes: &[(usize, Vec3, Vec3)]) -> DoorLeaf {
+    let named = |name: &str| nodes.iter().position(|n| n.name.as_deref() == Some(name));
+    let mut moved = vec![false; nodes.len()];
+    for (name, track) in tracks {
+        if let Some(k) = named(name).filter(|&k| k > 0 && track_moves(track, &nodes[k].local, start, stop)) {
+            moved[k] = true;
+        }
+    }
+    // The highest moved nodes, every node under one, and each node's place in the model at rest.
+    let (mut top, mut under, mut model) = (Vec::new(), vec![false; nodes.len()], vec![Affine3A::IDENTITY; nodes.len()]);
+    for (k, n) in nodes.iter().enumerate().skip(1) {
+        let parent = n.parent.filter(|&p| p < k);
+        let above = parent.is_some_and(|p| under[p]);
+        if moved[k] && !above {
+            top.push(k);
+        }
+        under[k] = above || moved[k];
+        model[k] = parent.map_or(Affine3A::IDENTITY, |p| model[p]) * n.local.compute_affine();
+    }
+    let mut bounds: Option<(Vec3, Vec3)> = None;
+    for &(k, lo, hi) in shapes.iter().filter(|s| under.get(s.0).copied().unwrap_or(false)) {
+        for i in 0..8 {
+            let corner = Vec3::new(if i & 1 == 0 { lo.x } else { hi.x }, if i & 2 == 0 { lo.y } else { hi.y }, if i & 4 == 0 { lo.z } else { hi.z });
+            let q = model[k].transform_point3(corner);
+            bounds = Some(bounds.map_or((q, q), |(a, b)| (a.min(q), b.max(q))));
+        }
+    }
+    let quarter = top.iter().find_map(|&k| {
+        let (_, track) = tracks.iter().find(|(n, _)| nodes[k].name.as_deref() == Some(n.as_str()))?;
+        quarter_turn(track, nodes[k].local.rotation, start, stop)
+    });
+    DoorLeaf { nodes: top, bounds, quarter }
+}
+
+/// Even steps a door's "Open" track is sampled at ([`door_leaf`]) [design, #5771].
+const LEAF_STEPS: usize = 64;
+
+/// Whether `track` takes its node away from its stored transform `rest` at some step of
+/// `start..=stop`: by more than a hundredth of a unit, a thousandth of a radian or a
+/// thousandth of its scale [design, #5771].
+fn track_moves(track: &TransformTrack, rest: &Transform, start: f32, stop: f32) -> bool {
+    (0..=LEAF_STEPS).any(|i| {
+        let t = start + (stop - start) * i as f32 / LEAF_STEPS as f32;
+        let moved = track.translation.sample(t).is_some_and(|v| (Vec3::from_array(v) - rest.translation).abs().max_element() > 0.01);
+        let turned = track.rotation_at(t).is_some_and(|[w, x, y, z]| rest.rotation.angle_between(Quat::from_xyzw(x, y, z, w).normalize()) > 1e-3);
+        let scaled = track.scale.sample(t).is_some_and(|[s]| (s - rest.scale.x).abs() > 1e-3);
+        moved || turned || scaled
+    })
+}
+
+/// Seconds after `start` at which `track` has turned its node a quarter turn from its stored
+/// rotation `rest` (sampled at even steps of `start..=stop`, between two of them in
+/// proportion); `None` when it never does.
+fn quarter_turn(track: &TransformTrack, rest: Quat, start: f32, stop: f32) -> Option<f32> {
+    use std::f32::consts::FRAC_PI_2;
+    let angle = |t: f32| track.rotation_at(t).map_or(0.0, |[w, x, y, z]| rest.angle_between(Quat::from_xyzw(x, y, z, w).normalize()));
+    let mut last = (start, angle(start));
+    if last.1 >= FRAC_PI_2 {
+        return Some(0.0);
+    }
+    for i in 1..=LEAF_STEPS {
+        let t = start + (stop - start) * i as f32 / LEAF_STEPS as f32;
+        let a = angle(t);
+        if a >= FRAC_PI_2 {
+            let share = ((FRAC_PI_2 - last.1) / (a - last.1)).clamp(0.0, 1.0);
+            return Some(last.0 + (t - last.0) * share - start);
+        }
+        last = (t, a);
+    }
+    None
 }
 
 /// An animated model's scene graph, spawned per reference.
@@ -1703,7 +1793,7 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, keep_cpu: bool, firs
         Some((target, Arc::new(morph)))
     }).collect();
     // A door's Open and Close, when both move nodes of this file.
-    let mut door = named("open").zip(named("close")).and_then(|(open, close)| Some(DoorClips { open: playable(path, open)?, close: playable(path, close)? }));
+    let mut door = named("open").zip(named("close")).and_then(|(open, close)| Some(DoorClips { open: playable(path, open)?, close: playable(path, close)?, leaf: None }));
     // Every named sequence that animates this file (scripts' PlayGroup).
     let mut groups: Vec<Clip> = seqs.iter().filter(|s| s.name.is_some()).map(Clip::from_sequence).filter(&moves).filter_map(|c| playable(path, c)).collect();
     // [design, #2685] Prepare external idle targets before choosing material features
@@ -1842,6 +1932,8 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, keep_cpu: bool, firs
     // Shapes without the window flag drawn with an environment map, each with how
     // (nif.md §6 "Environment maps on other shapes").
     let mut other_env: Vec<String> = Vec::new();
+    // The rig's shapes' bounds in their own nodes' space (node, min, max), for a door's leaf.
+    let mut rig_bounds: Vec<(usize, Vec3, Vec3)> = Vec::new();
     for o in objects.iter().filter(|o| !o.is_node) {
         // Walk to the root: accumulate the transform below the root's own and look
         // for hidden ancestors.
@@ -1933,9 +2025,12 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, keep_cpu: bool, firs
         } else if material.extension.env.x > 0.0 {
             other_env.push(format!("{shape_name} ({})", crate::env_map::describe(props.textures.get(4).map_or("-", String::as_str), &material)));
         }
+        let mut own: Option<(Vec3, Vec3)> = None;
         if let Some(VertexAttributeValues::Float32x3(p)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) {
             for v in p {
-                let q = (out.root * t).transform_point3(Vec3::from_array(*v));
+                let v = Vec3::from_array(*v);
+                own = Some(own.map_or((v, v), |(lo, hi)| (lo.min(v), hi.max(v))));
+                let q = (out.root * t).transform_point3(v);
                 out.bounds = Some(match out.bounds {
                     None => (q, q),
                     Some((lo, hi)) => (lo.min(q), hi.max(q)),
@@ -1983,6 +2078,7 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, keep_cpu: bool, firs
                 let (e, m) = props.emissive_parts();
                 let look = (shape_name.clone(), e, m, props.alpha_part());
                 r.shapes.push(RigShape { node, mesh, material: material.clone(), skin, look, refraction: props.refraction_part(), animated, morph: managed_morph, block: o.block as u32 });
+                rig_bounds.extend(own.map(|(lo, hi)| (node, lo, hi)));
             }
         }
         // A shape only a visibility track shows is the rig's alone.
@@ -2027,6 +2123,9 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, keep_cpu: bool, firs
     }
     if attachments { out.objects = attachment::objects(&objects, &dec, &shape_objects, rig.as_ref().map(|(_, index)| index)); }
     rejected.report(path);
+    if let Some((Rig { nodes, door: Some(d), .. }, _)) = rig.as_mut() {
+        d.leaf = Some(door_leaf(nodes, &d.open.tracks, d.open.start, d.open.stop, &rig_bounds));
+    }
     out.rig = rig.map(|(r, _)| r);
     Ok(out)
 }
@@ -2051,6 +2150,46 @@ mod tests {
         assert!(clip.materials[2..].iter().all(|t| t.target == MaterialTarget::SelfIllum));
         // Again: nothing more (each already driven).
         assert!(share_material_tracks(&mut clip, &sharers, &HashMap::new(), &names).is_empty());
+    }
+
+    /// #5771: a seamless door swings what its Open sequence moves: the highest node it turns
+    /// (not the frame beside it, whose track only holds its stored pose, nor the root), with
+    /// the bounds of the shapes under that node in the model's space, and the time the node has
+    /// turned a quarter turn (a sequence that turns it half a turn: half way through).
+    #[test]
+    fn a_doors_leaf_is_what_its_open_sequence_moves() {
+        use fnv_nif::anim::{Key, KeyKind, Keys};
+        let node = |name: &str, parent: Option<usize>, at: Vec3| RigNode { name: Some(name.into()), parent, local: Transform::from_translation(at), hidden: false, billboard: None };
+        // root → NonAccum → leaf node at the hinge (y 60) → leaf shape; NonAccum → frame.
+        let nodes = vec![
+            node("Door", None, Vec3::ZERO),
+            node("Door NonAccum", Some(0), Vec3::ZERO),
+            node("Leaf", Some(1), Vec3::new(3.0, 60.0, 0.0)),
+            node("Leaf:0", Some(2), Vec3::new(1.0, 0.0, 0.0)),
+            node("Frame", Some(1), Vec3::ZERO),
+            node("Frame:0", Some(4), Vec3::ZERO),
+        ];
+        let rot_z = |a: f32| [(a / 2.0).cos(), 0.0, 0.0, (a / 2.0).sin()];
+        let key = |time: f32, value: [f32; 4]| Key { time, value, forward: [0.0; 4], backward: [0.0; 4], tbc: [0.0; 3] };
+        let turn = TransformTrack {
+            translation: Channel::Static(Some([3.0, 60.0, 0.0])),
+            rotation: Channel::Keys(Keys { kind: KeyKind::Linear, keys: vec![key(0.0, rot_z(0.0)), key(2.0, rot_z(std::f32::consts::PI))] }),
+            euler: None,
+            scale: Channel::Static(None),
+            per_cycle: None,
+        };
+        let held = TransformTrack { translation: Channel::Static(Some([0.0; 3])), rotation: Channel::Static(Some(rot_z(0.0))), ..turn.clone() };
+        let tracks = vec![("Door".to_string(), Arc::new(turn.clone())), ("Leaf".to_string(), Arc::new(turn)), ("Frame".to_string(), Arc::new(held))];
+        let shapes = [(3, Vec3::new(-2.0, -50.0, 0.0), Vec3::new(2.0, 0.0, 200.0)), (5, Vec3::new(-8.0, -60.0, 0.0), Vec3::new(8.0, 60.0, 210.0))];
+        let leaf = door_leaf(&nodes, &tracks, 0.0, 2.0, &shapes);
+        assert_eq!(leaf.nodes, [2], "the leaf's node, not the root nor the frame");
+        let (lo, hi) = leaf.bounds.expect("a shape under the leaf");
+        assert!(lo.abs_diff_eq(Vec3::new(2.0, 10.0, 0.0), 1e-4) && hi.abs_diff_eq(Vec3::new(6.0, 60.0, 200.0), 1e-4), "{lo} {hi}");
+        let quarter = leaf.quarter.expect("it turns half a turn");
+        assert!((quarter - 1.0).abs() < 0.02, "{quarter}");
+        // A sequence that moves nothing has no leaf.
+        let still = door_leaf(&nodes, &tracks[2..], 0.0, 2.0, &shapes);
+        assert_eq!(still, DoorLeaf { nodes: Vec::new(), bounds: None, quarter: None });
     }
 
     #[test]

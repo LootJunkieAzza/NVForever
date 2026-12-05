@@ -549,6 +549,10 @@ pub const DEFAULT_SHOULDER: [f32; 2] = [40.0, -10.0];
 /// How close the third-person camera may come to what is behind it, game units
 /// [engineering choice].
 const WALL_MARGIN: f32 = 8.0;
+/// After a seamless door walked through (`crate::seamless::WalkedIn`), the third-person camera
+/// keeps at least this far in front of the plane of the door arrived at, game units [design,
+/// #5771].
+pub const WALKED_CAMERA_FRONT: f32 = 8.0;
 
 /// Speed while sneaking as a fraction of walking or running: `fMoveSneakMult`, 0.57 in
 /// FalloutNV.esm (used when the plugins lack it) [observed: the player sneaking forward
@@ -862,13 +866,22 @@ pub fn zoom(distance: f32, wheel: f32) -> f32 {
 }
 
 /// Where the third-person camera wants to be: from the pivot, offset right and up, then
-/// back along the view by `distance` (game space).
-pub fn third_person_spot(pivot: [f32; 3], heading: f32, pitch: f32, shoulder: [f32; 2], distance: f32) -> ([f32; 3], [f32; 3]) {
+/// back along the view by `distance` (game space). With `wall`, the opening of a seamless door
+/// just walked in through (`crate::seamless::WalkedIn`), the camera slides along its boom to
+/// stay [`WALKED_CAMERA_FRONT`] in front of the opening's plane, at most that far ahead of the
+/// boom's start: behind that plane is the wall the player came through, not the room [design,
+/// #5771].
+pub fn third_person_spot(pivot: [f32; 3], heading: f32, pitch: f32, shoulder: [f32; 2], distance: f32, wall: Option<&fnv_world::doorway::DoorFrame>) -> ([f32; 3], [f32; 3]) {
     let (s, c) = heading.sin_cos();
     let right = [c, -s, 0.0];
     let base = [pivot[0] + right[0] * shoulder[0], pivot[1] + right[1] * shoulder[0], pivot[2] + shoulder[1]];
     let d = space::look_dir(heading, pitch);
-    (base, [base[0] - d[0] * distance, base[1] - d[1] * distance, base[2] - d[2] * distance])
+    // Back along the boom the camera's depth in front of the plane falls by `ahead` a unit.
+    let back = match wall.map(|f| (f.local(base)[1], d[0] * f.n[0] + d[1] * f.n[1])) {
+        Some((depth, ahead)) if ahead > 0.0 => distance.min((depth - WALKED_CAMERA_FRONT) / ahead).max(-WALKED_CAMERA_FRONT),
+        _ => distance,
+    };
+    (base, [base[0] - d[0] * back, base[1] - d[1] * back, base[2] - d[2] * back])
 }
 
 /// The shoulder offset while circling: it fades to the centre as the camera turns away
@@ -974,7 +987,7 @@ pub fn detach_camera(
 
 /// The camera: at the eye in first person; behind the shoulder in third person (turned by
 /// the orbit while circling), in front of whatever collision lies between the pivot and
-/// that spot.
+/// that spot, and in front of a seamless door just walked in through (`walked`).
 #[allow(clippy::too_many_arguments)]
 pub fn place_camera(
     time: Res<Time>,
@@ -986,6 +999,7 @@ pub fn place_camera(
     mut cams: Query<&mut Transform, With<PlayerCamera>>,
     mut told: Local<Option<bool>>,
     switches: Option<Res<crate::script_switches::ScriptSwitches>>,
+    walked: Option<Res<crate::seamless::WalkedIn>>,
 ) {
     // Say which line the crosshair follows when it changes (smoke tests read it).
     let third = control.crosshair.is_some();
@@ -1033,7 +1047,8 @@ pub fn place_camera(
     // Detached, the camera keeps its shoulder wherever it looks.
     let shoulder = if o.free { shoulder } else { orbit_shoulder(shoulder, o.yaw) };
     let pivot = body.pivot.unwrap_or(eye);
-    let (base, want) = third_person_spot(pivot, heading, pitch, shoulder, control.distance);
+    let wall = walked.as_deref().and_then(|w| w.0.as_ref()).map(|w| &w.frame);
+    let (base, want) = third_person_spot(pivot, heading, pitch, shoulder, control.distance, wall);
     // The camera is not pushed in by actors' hit volumes (combat C3).
     let filter = Filter { exclude_layers: fnv_phys::layers::character_ignores().union(fnv_phys::layers::actor_volumes()), ..Default::default() };
     // From the pivot sideways to the shoulder, then back along the view.
@@ -1117,7 +1132,7 @@ mod tests {
     #[test]
     fn the_crosshair_ray_is_the_cameras_line_level_with_the_eye() {
         let (pivot, shoulder) = ([0.0, 0.0, 100.0], [40.0, -10.0]);
-        let (_, cam) = third_person_spot(pivot, 0.0, 0.0, shoulder, 170.0);
+        let (_, cam) = third_person_spot(pivot, 0.0, 0.0, shoulder, 170.0, None);
         let cross = Crosshair { camera: cam, dir: space::look_dir(0.0, 0.0), pivot, shoulder };
         let eye = [0.0, 5.0, 100.0];
         let (start, dir) = Crosshair::ray(Some(&cross), eye, [0.0, 1.0, 0.0]);
@@ -1147,7 +1162,7 @@ mod tests {
     fn a_placed_camera_gives_its_lines_shoulder_offset() {
         let pivot = [10.0, -20.0, 120.0];
         for (h, p, sh) in [(0.3, -0.2, [40.0, -10.0]), (2.0, 0.5, [12.0, -10.0])] {
-            let (_, cam) = third_person_spot(pivot, h, p, sh, 150.0);
+            let (_, cam) = third_person_spot(pivot, h, p, sh, 150.0, None);
             let c = Crosshair::placed(cam, h, p, pivot);
             assert!((c.shoulder[0] - sh[0]).abs() < 1e-3 && (c.shoulder[1] - sh[1]).abs() < 1e-3, "{:?}", c.shoulder);
         }
@@ -1159,7 +1174,7 @@ mod tests {
         for point in [[300.0, 400.0, 80.0], [-200.0, 150.0, 200.0], [60.0, -20.0, 120.0]] {
             let probe = Crosshair { camera: pivot, dir: [0.0, 1.0, 0.0], pivot, shoulder };
             let (h, p) = Crosshair::aim_at(Some(&probe), pivot, point);
-            let (base, _) = third_person_spot(pivot, h, p, shoulder, 170.0);
+            let (base, _) = third_person_spot(pivot, h, p, shoulder, 170.0, None);
             assert!(off_line(point, base, space::look_dir(h, p)) < 1e-2, "{point:?}");
         }
         // First person: straight at it from the eye.
@@ -1220,15 +1235,32 @@ mod tests {
     #[test]
     fn third_person_sits_behind_and_right() {
         // Facing north, level: right is east, behind is south.
-        let (base, cam) = third_person_spot([0.0, 0.0, 100.0], 0.0, 0.0, [40.0, -10.0], 170.0);
+        let (base, cam) = third_person_spot([0.0, 0.0, 100.0], 0.0, 0.0, [40.0, -10.0], 170.0, None);
         assert!((base[0] - 40.0).abs() < 1e-4 && base[1].abs() < 1e-4 && (base[2] - 90.0).abs() < 1e-4);
         assert!((cam[0] - 40.0).abs() < 1e-4 && (cam[1] + 170.0).abs() < 1e-4 && (cam[2] - 90.0).abs() < 1e-4);
         // Facing east and looking down: behind is west and up.
-        let (_, cam) = third_person_spot([0.0, 0.0, 0.0], FRAC_PI_2, -0.5, [0.0, 0.0], 100.0);
+        let (_, cam) = third_person_spot([0.0, 0.0, 0.0], FRAC_PI_2, -0.5, [0.0, 0.0], 100.0, None);
         assert!(cam[0] < -50.0 && cam[2] > 40.0, "{cam:?}");
         // Circling half way round: in front of the player, centred.
         assert_eq!(orbit_shoulder([40.0, -10.0], std::f32::consts::PI), [0.0, -10.0]);
         assert_eq!(orbit_shoulder([40.0, -10.0], 0.0), [40.0, -10.0]);
+    }
+
+    /// #5771: just through a seamless door, facing on into the room, the camera slides along
+    /// its boom to stay in front of the door's plane (never in the wall behind it), back to its
+    /// distance once the player is far enough in; facing the door, it is not held.
+    #[test]
+    fn after_walking_in_the_camera_stays_in_front_of_the_door() {
+        // The door arrived at faces north from y = 0; the player walks north.
+        let door = fnv_world::doorway::DoorFrame { origin: [0.0, 0.0, 0.0], n: [0.0, 1.0], half_width: 50.0, height: 200.0 };
+        let spot = |y: f32, heading: f32| third_person_spot([0.0, y, 100.0], heading, 0.0, [40.0, -10.0], 170.0, Some(&door)).1;
+        for y in [5.0, 60.0, 150.0] {
+            let cam = spot(y, 0.0);
+            assert!((door.local(cam)[1] - WALKED_CAMERA_FRONT).abs() < 1e-3 && (cam[0] - 40.0).abs() < 1e-3, "{y}: {cam:?}");
+        }
+        assert!((spot(300.0, 0.0)[1] - 130.0).abs() < 1e-3, "far enough in: the whole distance");
+        assert!((spot(-2.0, 0.0)[1] - 6.0).abs() < 1e-3, "at most its own margin ahead of the boom's start");
+        assert!((spot(5.0, std::f32::consts::PI)[1] - 175.0).abs() < 1e-3, "facing the door: behind is the room");
     }
 
     #[test]

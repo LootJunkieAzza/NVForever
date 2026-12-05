@@ -190,10 +190,15 @@ pub struct DoorInputs {
 /// docs/design/seamless-doors.md].
 pub const MARKER_SIDE: f32 = 64.0;
 pub const MARKER_FRONT_MAX: f32 = 256.0;
-/// Widened from the plan's -12..60 after the survey of 2026-12-04: 40 arrival markers
-/// of the masters' interior links stand 13-24 units below the opening's bottom and 9
-/// stand 60-72 above it (docs/design/seamless-doors.md) [design, #5771].
-pub const MARKER_BELOW: f32 = -24.0;
+/// Arrival marker height in the frame (`z`, from the opening's bottom). Walking maps
+/// opening bottom onto opening bottom, so the marker only has to show which side is the
+/// front; a door at the top of porch steps has its marker at their foot (the saloon's
+/// second outside door 0x00106372: 38.8 below). The plan's -12..60 became -24..72 after
+/// the first survey of 2026-12-04 (40 markers 13-24 below, 9 at 60-72 above), then the
+/// floor went to -96: 25 markers of the masters' seamless links stand 24-83 below (the
+/// next lower one is 371 below), and the doors of walk class went from 494 to 512
+/// (docs/design/seamless-doors.md §4) [design, #5771].
+pub const MARKER_BELOW: f32 = -96.0;
 pub const MARKER_ABOVE: f32 = 72.0;
 /// Widened from the plan's 40..130 after the survey: single doors whose bounds take in
 /// their frame measure 130-152 wide (the Nipton town hall's inside door, 0x00130C7D, is
@@ -344,6 +349,8 @@ mod tests {
         assert!(hatch.frame.is_none());
         let below = inputs(HOME, [0.0; 3], [80.0, 0.0, -371.6]);
         assert_eq!(classify(&below), (DoorKind::Instant, "marker"));
+        // A marker at the foot of porch steps, 38.8 below the opening (the saloon's 0x00106372).
+        assert_eq!(classify(&inputs(HOME, [0.0; 3], [80.0, 0.0, -71.6 - 38.8])), (DoorKind::Leaf, ""));
         assert_eq!(classify(&DoorInputs { flags: door_flags::SLIDING, ..home }), (DoorKind::Instant, "flag"));
         assert_eq!(classify(&DoorInputs { other_sequences: true, ..home }), (DoorKind::Instant, "other sequences"));
         assert_eq!(classify(&DoorInputs { open_close: true, ..home }), (DoorKind::Sequenced, ""));

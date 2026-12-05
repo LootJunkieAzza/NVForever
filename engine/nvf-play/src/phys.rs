@@ -48,13 +48,13 @@ mod trace;
 
 use crate::dropped;
 use crate::player::Player;
-use crate::seamless::{LeafSwing, SeamlessSettings, StageEvent, Staged};
+use crate::seamless::{LeafSwing, PartsSwing, SeamlessSettings, StageEvent, Staged};
 use crate::sim::SimState;
 use crate::{Location, PlayData, PlayWorld, RefChanged, Travel};
 use bevy::prelude::*;
 use cells::{PhysCell, Space};
 use fnv_collide::anim::DoorMotion;
-use fnv_collide::swing::{leaf_hinges, leaf_turn, swing_angle};
+use fnv_collide::swing::{flush_hinge, leaf_turn, swing_angle};
 use fnv_collide::{Iso, Motion};
 use drawn::DrawnFloors;
 use fnv_phys::{Arrival, Character, CharacterInput, CharacterParams, Filter, Owner, PhysParams, PhysWorld, RayHit, RefPose, Stepper, WaterArea};
@@ -528,25 +528,107 @@ pub struct PosedDoor {
     pub shown: Option<(bool, f32)>,
     /// Whether its moving parts were last made solid (not while it swings).
     pub solid: Option<bool>,
-    /// A swing's hinge in the model's space and which way it turns
-    /// (`fnv_collide::swing::{leaf_hinges, leaf_turn}`), from the `seamless::LeafSwing` last
-    /// taken: a leaf takes a new one only while it is shut, as the renderer's does, so an
-    /// open leaf never jumps to the other side; kept after its pair is released, so a
-    /// closing leaf finishes its swing.
-    pub leaf: Option<([f32; 3], f32)>,
-    /// The angle a swing's bodies were last turned to, radians (0: as built).
+    /// A seamless load door's generated swing as last taken from its `seamless::LeafSwing`:
+    /// a door takes a new one only while it is shut, as the renderer's does, so an open
+    /// door never jumps to the other side; kept after its pair is released, so a closing
+    /// door finishes its swing.
+    pub leaf: Option<TakenSwing>,
+    /// What a swing last posed its bodies at: the angle turned, radians (0: as built), or
+    /// the time into the Open sequence played.
     pub angle: f32,
 }
 
+/// A seamless load door's generated swing in its model's space (#5771): the renderer's,
+/// `crate::seamless::LeafSwing` taken against the door's opening and placement.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TakenSwing {
+    /// Its moving bodies turn about the vertical line through `hinge` (model space), `turn`
+    /// (±1) the way (`fnv_collide::swing::{flush_hinge, leaf_turn}`): a leaf's whole, or the
+    /// bodies on what a door's Open sequence moves.
+    Turned { hinge: [f32; 3], turn: f32 },
+    /// Its Open sequence plays up to `quarter` seconds in (`seamless::PartsSwing::Played`).
+    Played { quarter: f32 },
+}
+
+impl TakenSwing {
+    /// `swing` of a door posed by `pose`, opening in `frame`; `bounds` where a leaf's hinges
+    /// stand (its DOOR record's) when the swing names no parts. `None` for a door with
+    /// sequences whose swing names none.
+    fn of(swing: LeafSwing, frame: &DoorFrame, pose: &RefPose, bounds: Option<([f32; 3], [f32; 3])>) -> Option<TakenSwing> {
+        let (u, n, r) = (frame.u(), frame.n, &pose.rotation);
+        // The frame's width axis and front normal in the model's space (Rᵀ·u, Rᵀ·n).
+        let to_model = |v: [f32; 2]| [r[0] * v[0] + r[3] * v[1], r[1] * v[0] + r[4] * v[1], r[2] * v[0] + r[5] * v[1]];
+        let (u_model, n_model) = (to_model(u), to_model(n));
+        // Open, the leaf stands beside its opening (`fnv_collide::swing::flush_hinge`).
+        let turned = |bounds| TakenSwing::Turned { hinge: flush_hinge(bounds, u_model, n_model, swing.hinge, swing.opens), turn: leaf_turn(swing.hinge, swing.opens) };
+        match swing.parts {
+            Some(PartsSwing::Turned(parts)) => Some(turned(parts)),
+            Some(PartsSwing::Played(quarter)) => Some(TakenSwing::Played { quarter }),
+            None => bounds.map(turned),
+        }
+    }
+}
+
 impl PosedDoor {
-    /// Pose the door's keyframed bodies as its clock `motion` stands: in its sequence's pose,
-    /// or its model's stored pose while it is shut (`DoorMotion::closed`); a swing turned as
-    /// far as `swing_angle` says about its hinge, taken from `leaf` (the opening it swings
-    /// in, as staged, and the end and side, `crate::seamless::PairSwing`) while it is shut.
-    /// The turn is the renderer's, in the model's space: `T(hinge)·Rz(angle)·T(-hinge)`.
+    /// Pose the door's keyframed bodies as its clock `motion` stands. A seamless load door
+    /// takes its swing from `leaf` (the opening it swings in, as staged, and its
+    /// `crate::seamless::LeafSwing`) while it is shut, and turns as far as `swing_angle` says
+    /// (a leaf whole, a door with sequences the bodies on what its Open sequence moves, from
+    /// their stored pose), the renderer's turn in the model's space `T(hinge)·Rz(angle)·T(-hinge)`,
+    /// or plays its Open sequence that far towards its quarter turn. Any other door (and one
+    /// with sequences but no swing) takes its sequence's pose, or its model's stored pose while
+    /// it is shut (`DoorMotion::closed`).
     fn pose(&mut self, world: &mut PhysWorld, motion: &DoorMotion, leaf: Option<(&DoorFrame, LeafSwing)>) {
-        match &self.drive {
-            DoorDrive::Sequences(b) => {
+        if let (Some((frame, swing)), true) = (leaf, motion.closed()) {
+            let bounds = match &self.drive {
+                DoorDrive::Swing(b) => Some(b.bounds),
+                DoorDrive::Sequences(_) => None,
+            };
+            let taken = TakenSwing::of(swing, frame, &self.pose, bounds);
+            if taken.is_some() && taken != self.leaf {
+                self.leaf = taken;
+                self.angle = f32::NAN;
+            }
+        }
+        let open = swing_angle(motion, crate::doors::LEAF_SWING_SECS);
+        match (&self.drive, self.leaf) {
+            (drive, Some(TakenSwing::Turned { hinge: h, turn })) => {
+                let angle = turn * open;
+                if angle == self.angle {
+                    return;
+                }
+                let (s, c) = angle.sin_cos();
+                let turned = Iso { translation: [h[0] - (c * h[0] - s * h[1]), h[1] - (s * h[0] + c * h[1]), 0.0], rotation: [c, -s, 0.0, s, c, 0.0, 0.0, 0.0, 1.0] };
+                match drive {
+                    DoorDrive::Swing(b) => {
+                        for (object, node, body) in &b.objects {
+                            world.pose_ref_object(&self.pose, *object, &turned.compose(node), body);
+                        }
+                    }
+                    DoorDrive::Sequences(b) => {
+                        for (object, block, body) in &b.objects {
+                            if let Some(node) = b.anim.node_to_root(None, 0.0, *block) {
+                                world.pose_ref_object(&self.pose, *object, &turned.compose(&node.iso), body);
+                            }
+                        }
+                    }
+                }
+                self.angle = angle;
+            }
+            (DoorDrive::Sequences(b), Some(TakenSwing::Played { quarter })) => {
+                let time = quarter * open / std::f32::consts::FRAC_PI_2;
+                if time == self.angle {
+                    return;
+                }
+                let Some((o, _)) = b.anim.door() else { return };
+                for (object, block, body) in &b.objects {
+                    if let Some(node) = b.anim.node_to_root(Some(o), time, *block) {
+                        world.pose_ref_object(&self.pose, *object, &node.iso, body);
+                    }
+                }
+                self.angle = time;
+            }
+            (DoorDrive::Sequences(b), None) => {
                 let (open, time) = motion.pose();
                 if self.shown == Some((open, time)) {
                     return;
@@ -561,29 +643,7 @@ impl PosedDoor {
                 }
                 self.shown = Some((open, time));
             }
-            DoorDrive::Swing(b) => {
-                if let (Some((frame, swing)), true) = (leaf, motion.closed()) {
-                    let (u, r) = (frame.u(), &self.pose.rotation);
-                    // The frame's width axis in the model's space (Rᵀ·u).
-                    let u_model = [r[0] * u[0] + r[3] * u[1], r[1] * u[0] + r[4] * u[1], r[2] * u[0] + r[5] * u[1]];
-                    let taken = Some((leaf_hinges(b.bounds, u_model)[usize::from(swing.hinge > 0.0)], leaf_turn(swing.hinge, swing.opens)));
-                    if taken != self.leaf {
-                        self.leaf = taken;
-                        self.angle = f32::NAN;
-                    }
-                }
-                let Some((h, turn)) = self.leaf else { return };
-                let angle = turn * swing_angle(motion, crate::doors::LEAF_SWING_SECS);
-                if angle == self.angle {
-                    return;
-                }
-                let (s, c) = angle.sin_cos();
-                let turned = Iso { translation: [h[0] - (c * h[0] - s * h[1]), h[1] - (s * h[0] + c * h[1]), 0.0], rotation: [c, -s, 0.0, s, c, 0.0, 0.0, 0.0, 1.0] };
-                for (object, node, body) in &b.objects {
-                    world.pose_ref_object(&self.pose, *object, &turned.compose(node), body);
-                }
-                self.angle = angle;
-            }
+            (DoorDrive::Swing(_), _) => {}
         }
     }
 
@@ -1370,10 +1430,11 @@ impl PhysState {
     /// Add a reference's collision if it is in the world and has any. Returns whether it
     /// now has collision.
     fn add_ref(&mut self, ctx: &LoadCtx, r: u32) -> bool {
-        // Test aid: the reference as its made-up cell has it.
+        // Test aid: the reference as its made-up cell has it, built to open as `work` builds
+        // its cell's (`Self::with_seamless_doors`).
         #[cfg(test)]
         if let (Some(fake), Some(&cell)) = (self.fake, self.ref_cell.get(&r)) {
-            let job = with_poses(Job { refs: vec![r], models: self.fake_models(), ..self.job(ctx.d, cell) }, ctx.sim);
+            let job = self.with_seamless_doors(with_poses(Job { refs: vec![r], models: self.fake_models(), ..self.job(ctx.d, cell) }, ctx.sim), ctx.sim);
             let Some(e) = fake(&job).refs.into_iter().find(|e| e.form_id == r) else { return false };
             let shapes = e.shapes;
             return self.apply(ctx, e.placement, |_| shapes.expect("made up with its placement"));
@@ -1588,11 +1649,7 @@ impl PhysState {
             }
             self.add_created(ctx, id)
         } else {
-            self.placed_dynamic.remove(&id);
-            self.doors.remove(&id);
-            self.animated.remove(&id);
-            self.drawn.remove(&id);
-            self.built_at.remove(&id);
+            self.forget_built(id);
             self.add_ref(ctx, id)
         };
         if built && off {
@@ -1602,6 +1659,36 @@ impl PhysState {
         // At info: the smoke scenario `script-move-dynamic-clutter` reads this line, and
         // rebuilds are few now (a held-back move waits for the reference to rest).
         info!("collision of 0x{id:08X} built again where a script moved it ({dist:.1} from its body){}", if built { "" } else { ": none now" });
+    }
+
+    /// What was built of placed reference `id` besides its bodies (taken out of the world
+    /// with `remove_ref`), forgotten for it to be built again ([`Self::add_ref`]).
+    fn forget_built(&mut self, id: u32) {
+        self.placed_dynamic.remove(&id);
+        self.doors.remove(&id);
+        self.animated.remove(&id);
+        self.drawn.remove(&id);
+        self.built_at.remove(&id);
+    }
+
+    /// [design, #5771] Build load door `id`'s collision again as a door that opens (its
+    /// keyframed bodies on its clock, [`PosedDoor`]) when it stands in this world built
+    /// static: its cell loaded before the `seamless-doors` row was on. Nothing when the row
+    /// is off, the door has no collision in this world, was built to open already, or its
+    /// link is not seamless (`crate::seamless::seamless_link`). Logged.
+    pub fn rebuild_door_to_open(&mut self, ctx: &LoadCtx, id: u32) {
+        if !self.seamless_doors || !self.built_at.contains_key(&id) || self.doors.get(&id).is_some_and(|d| d.load) || !crate::seamless::seamless_link(ctx.sim.refs, id) {
+            return;
+        }
+        self.world.remove_ref(id);
+        self.forget_built(id);
+        let built = self.add_ref(ctx, id);
+        let swings = self.doors.get(&id).is_some_and(|d| d.load);
+        info!("seamless: door 0x{id:08X} collision rebuilt to swing{}", match (built, swings) {
+            (true, true) => "",
+            (true, false) => ": nothing of it moves",
+            (false, _) => ": it has none now",
+        });
     }
 
     /// Test aid: every destruction model, by FormID (made-up cells have no index for
@@ -2269,6 +2356,18 @@ pub struct SwapArrival {
 /// [design, #5771]. False with nothing staged.
 pub fn staged_ready(staged: &StagedPhys, arrival: [f32; 3]) -> bool {
     staged.0.as_deref().is_some_and(|s| s.staged_at.is_none_or(|at| at == arrival) && s.ready_around(arrival))
+}
+
+/// The passage through opening `frame` of door `door` in `phys`'s world (a place's own, the
+/// current or the staged one) for a character `radius` wide (seamless doors, #5771): the
+/// references that block the opening, which a character carrying it in
+/// `fnv_phys::Character::doorway` walks through there, and its reach before and behind the
+/// opening ([`PhysWorld::passage`]; the layers characters pass through left out). `None` when
+/// the opening is too narrow for the character. Give a pair's two doors the narrower
+/// opening's half width, so a character within one passage is within the other after the
+/// crossing [design, #5771].
+pub fn doorway_for(phys: &mut PhysState, door: u32, frame: &DoorFrame, radius: f32) -> Option<fnv_phys::doorway::Doorway> {
+    phys.world.passage(door, frame, radius, fnv_phys::layers::character_ignores())
 }
 
 /// A place for logs.
@@ -2992,16 +3091,6 @@ impl PhysState {
                 d.solid = Some(solid);
             }
         }
-    }
-
-    /// The sequences of load door `id`'s model as its collision was built to open (seamless
-    /// doors, #5771): (Open and Close, any other); `None` when it was not built so (not
-    /// loaded, or loaded before the `seamless-doors` row was on).
-    pub fn door_sequences(&self, id: u32) -> Option<(bool, bool)> {
-        self.doors.get(&id).filter(|d| d.load).map(|d| match &d.drive {
-            DoorDrive::Sequences(b) => (true, b.anim.sequences.iter().any(|s| !s.name.eq_ignore_ascii_case("open") && !s.name.eq_ignore_ascii_case("close"))),
-            DoorDrive::Swing(_) => (false, false),
-        })
     }
 }
 

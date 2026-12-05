@@ -33,6 +33,9 @@ size: it replaces a scenario's `--size X` / `--size=X`, or is added. `--extra-ar
 arguments to every nvforever launch, e.g. "--graphics enhanced"; fnvtool runs get neither.
 Both go on the summary line and into every game scenario's summary.json row
 (`size`, `extra_args`); <launch>.cmd.txt has the full command line.
+`run --hands-on` lets whoever watches a game look around and aim with the mouse while its
+test aids drive it (NVF_PLAY_HANDS_ON=1; engine/nvf-play/src/test_aid.rs); the run's
+results are then the watcher's as much as the scenario's.
 """
 from __future__ import annotations
 
@@ -114,6 +117,10 @@ def parser() -> argparse.ArgumentParser:
             q.add_argument("--context", type=int, default=3, help="log lines shown per failed expectation")
             q.add_argument("--fail-fast", action="store_true",
                            help="start no launch after the first FAIL (the rest are reported as SKIP)")
+            q.add_argument("--hands-on", action="store_true",
+                           help="the games grab the mouse while their window has the focus, so you can look "
+                                "around and aim while the test aids drive them (NVF_PLAY_HANDS_ON=1); "
+                                "best with --slots 1")
     return p
 
 
@@ -342,6 +349,10 @@ def cmd_run(a, suite: Suite, say) -> int:
     env = resolve(a, suite, say)
     opts = window_options(a)
     launches = planned(suite, chosen, a, opts)
+    if a.hands_on:
+        # Inherited by every game launch (`runner.aid_free_environ` keeps it: not a test aid).
+        os.environ["NVF_PLAY_HANDS_ON"] = "1"
+        say("hands on: each game grabs the mouse while its window has the focus, to look around and aim")
     games = [x for x in launches if x.kind == GAME]
     if games:
         if not env.data:

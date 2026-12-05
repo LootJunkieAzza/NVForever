@@ -19,7 +19,7 @@ use nvf_assets::actor::{ActorCtx, ActorParts};
 use nvf_assets::model::{ModelCtx, PreparedModel};
 use nvf_assets::{nif_material, NifMaterial};
 use nvf_play::{RefVisual, RenderCell};
-use nvf_play::seamless::{FarModel, PlaceSwap, SeamlessSettings, StageEvent, StagedRender};
+use nvf_play::seamless::{FarModel, PartsSwing, PlaceSwap, SeamlessSettings, StageEvent, StagedRender};
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::FRAC_PI_2;
 use std::path::{Path, PathBuf};
@@ -1621,10 +1621,14 @@ impl OtherCameras {
     }
 }
 
-/// The 3D cameras beside the main view's (a menu's, a scope's), the water reflection's
-/// left out, with their names.
-type OtherCameraQuery<'w, 's> =
-    Query<'w, 's, (&'static Camera, Option<&'static Name>), (With<Camera3d>, Without<crate::fly::FlyCam>, Without<crate::reflection::ReflectionCamera>)>;
+/// The 3D cameras beside the main view's (a menu's, a scope's), the water reflection's and
+/// the seamless doors' portal's left out, with their names.
+type OtherCameraQuery<'w, 's> = Query<
+    'w,
+    's,
+    (&'static Camera, Option<&'static Name>),
+    (With<Camera3d>, Without<crate::fly::FlyCam>, Without<crate::reflection::ReflectionCamera>, Without<crate::portal::PortalCamera>),
+>;
 
 /// Log that streaming keeps running while a menu's or a scope's own 3D camera is active
 /// beside the main view's: once when it first runs beside one, and for how many frames
@@ -1917,7 +1921,9 @@ impl Plugin for SeamlessWorldPlugin {
             .add_systems(Update, (apply_place_swap, stage_events).chain().after(nvf_play::PlaySet::Physics).before(stream))
             // The frame `nvf_play::loading` sends the travel (PlaySet::Input), before `travel`.
             .add_systems(Update, release_on_travel.after(nvf_play::PlaySet::Input).before(travel))
-            .add_systems(Update, (stream_staged.run_if(world_not_held), staged_render).chain().after(stream).after(stage_events))
+            // After the doors drawn last frame are on the door clock (`doors::register`): a load
+            // door drawn again with its rig is ready a frame after its redraw.
+            .add_systems(Update, (stream_staged.run_if(world_not_held), staged_render.after(crate::doors::register)).chain().after(stream).after(stage_events))
             // Once every body of the frame is in and the roots are traded, for the next
             // frame's hit volumes (nvf-play `hitvol`).
             .add_systems(PostUpdate, staged_actors);
@@ -1931,11 +1937,12 @@ fn init_staged_streamer(mut commands: Commands, streamer: Res<Streamer>) {
 
 /// [design, #5771] A seamless crossing (`nvf_play::seamless::PlaceSwap`) on the render
 /// side, the frame nvf-play applies it: the streamers trade places
-/// ([`Streamer::swap_place`]), the travel count moves on (what drew the place left goes:
-/// the full-detail ring, the distant objects), the two roots trade [`WorldRoot`] and
-/// [`StagedRoot`] (each keeping its place's entities and slot) and [`PlaceSlots`] follows
-/// them, and the sky's interior lighting and grade and the distant LOD follow the new
-/// current place as [`travel`] sets them. Nothing is despawned, nothing loads.
+/// ([`Streamer::swap_place`]), the travel count moves on, the two roots trade [`WorldRoot`]
+/// and [`StagedRoot`] (each keeping its place's entities and slot) and [`PlaceSlots`] follows
+/// them, and the sky's interior lighting and grade follow the new current place as
+/// [`travel`] sets them. The distant LOD and the exterior's other distant content stay as
+/// they are: they follow the exterior, current or staged on both sides
+/// (`crate::exterior_view`). Nothing is despawned, nothing loads.
 #[allow(clippy::too_many_arguments)]
 pub fn apply_place_swap(
     mut commands: Commands,
@@ -1943,8 +1950,6 @@ pub fn apply_place_swap(
     world: Res<WorldData>,
     (mut streamer, mut staged): (ResMut<Streamer>, ResMut<StagedStreamer>),
     mut sky: ResMut<crate::sky::SkyState>,
-    mut lod: ResMut<crate::lod::LodState>,
-    args: Res<crate::Args>,
     script: Option<Res<nvf_play::script::ScriptState>>,
     mut slots: ResMut<PlaceSlots>,
     current: Query<(Entity, &PlaceRoot), With<WorldRoot>>,
@@ -1961,7 +1966,6 @@ pub fn apply_place_swap(
     let interior = streamer.interior;
     sky.set_interior(interior.and_then(|id| effective_cell_lighting(&world, game, id)));
     sky.interior_grade = interior.and_then(|id| crate::sky::SkyState::cell_grade(world.lo, world.schema, id));
-    lod.set_enabled(&mut commands, interior.is_none() && !args.no_lod);
     info!("seamless: {:?} drawn as the current place (slot {:?}), {:?} kept as the staged place (slot {:?})", swap.to, slots.current, swap.from, slots.staged);
 }
 
@@ -1999,7 +2003,7 @@ pub fn stage_events(
                     staged.0.settled = false;
                     render.settled = false;
                 }
-                render.far_model = None;
+                (render.near_model, render.far_model) = (None, None);
             }
             StageEvent::Stage(link) => {
                 release_staged(&mut commands, &mut staged.0, &streamer);
@@ -2017,9 +2021,9 @@ pub fn stage_events(
                 commands.entity(staged_root).insert(PlaceRoot { slot });
                 slots.staged = Some(slot);
                 staged.0.interior = link.dest.interior;
-                *render = StagedRender { dest: Some(link.dest), settled: false, far_model: None };
+                *render = StagedRender { dest: Some(link.dest), settled: false, near_model: None, far_model: None };
             }
-            StageEvent::Restaged(link) => *render = StagedRender { dest: Some(link.dest), settled: staged.0.settled, far_model: None },
+            StageEvent::Restaged(link) => *render = StagedRender { dest: Some(link.dest), settled: staged.0.settled, near_model: None, far_model: None },
             StageEvent::Release { .. } => {
                 release_staged(&mut commands, &mut staged.0, &streamer);
                 unstage(&mut commands, staged_root, &mut slots, &mut render);
@@ -2107,59 +2111,210 @@ pub fn staged_actors(
 }
 
 /// [design, #5771] What the render side reports of the staged place (`StagedRender`, read
-/// by nvf-play's staging): settled once its cells are in, and the far door's model once it
-/// is prepared ([`far_model`]).
+/// by nvf-play's staging): settled once its cells are in, and both doors' models once they
+/// are prepared and the doors drawn as the row draws them ([`door_model`]).
+/// A load door its cell drew static before the row was on that takes a rig now (the near
+/// door of a place drawn then, the far door of a place staged again) is drawn again with
+/// it ([`redraw_load_door`], once per pair) and waited for on the door clock, so staging
+/// does not call the pair ready, nor either door Instant, before a press can open it: a
+/// frame after its redraw.
 #[allow(clippy::too_many_arguments)]
 pub fn staged_render(
-    staged: Res<StagedStreamer>,
-    place: Res<nvf_play::seamless::Staged>,
-    mut render: ResMut<StagedRender>,
+    mut commands: Commands,
+    (mut streamer, mut staged): (ResMut<Streamer>, ResMut<StagedStreamer>),
+    (place, mut render): (Res<nvf_play::seamless::Staged>, ResMut<StagedRender>),
     world: Res<WorldData>,
     mut models: ModelCtx,
-    seamless: Option<Res<SeamlessSettings>>,
-    sim: Option<Res<nvf_play::sim::SimState>>,
+    (seamless, sim, doors): RigInputs,
+    mut emittance: ResMut<crate::emittance::EmittanceState>,
+    drawings: CellDrawings,
+    (door_rigs, leaf_rigs): (Query<&crate::doors::DoorRig>, Query<&crate::doors::LeafRig>),
+    mut redrawn: Local<Redrawn>,
 ) {
     let Some(link) = place.0.as_ref().map(|p| p.link).filter(|l| render.dest == Some(l.dest)) else { return };
-    let s = &staged.0;
-    if render.settled != s.settled {
-        render.settled = s.settled;
-        if s.settled {
+    let settled = staged.0.settled;
+    if render.settled != settled {
+        render.settled = settled;
+        if settled {
+            let s = &staged.0;
             info!("seamless: {:?} drawn ahead behind door 0x{:08X}: {} cells in {:.0} ms of the main thread over {} frames", link.dest, link.door, s.stats.cells_loaded, s.stats.load_ms, s.stats.spawn_frames);
         }
     }
-    if render.far_model.is_none() {
-        if let Some(far) = far_model(&world, link.partner, LoadDoorRigs::new(seamless.as_deref(), sim.as_deref()), &mut models) {
-            render.far_model = Some(far);
+    if render.far_model.is_some() {
+        return;
+    }
+    let pair = (link.door, link.partner);
+    if redrawn.pair != Some(pair) {
+        *redrawn = Redrawn { pair: Some(pair), doors: Vec::new() };
+    }
+    let rigs = LoadDoorRigs::new(seamless.as_deref(), sim.as_deref());
+    let rigged = |door: u32| door_rigs.iter().any(|r| r.form_id == door) || leaf_rigs.iter().any(|l| l.form_id == door);
+    let on_clock = |door: u32| doors.as_deref().is_some_and(|d| d.get(door).is_some());
+    let mut ready = true;
+    // The near door stands drawn in the current place; the far one in the staged place, once
+    // it has settled.
+    for (door, place_drawn, s) in [(link.door, true, &mut *streamer), (link.partner, settled, &mut staged.0)] {
+        let takes = || drawn_base(&world, door, &s.model_overrides).map_or(Some(false), |(p, base)| takes_rig(&world, door, &p, &base, rigs, &mut models));
+        match door_state(place_drawn, rigged(door), on_clock(door), redrawn.doors.contains(&door), takes) {
+            DoorState::Ready => {}
+            DoorState::Waiting => ready = false,
+            DoorState::Redraw => {
+                redrawn.doors.push(door);
+                ready = false;
+                let redraw = drawn_base(&world, door, &s.model_overrides).and_then(|(p, base)| Some((seamless_rig(rigs, &p, door)?, p, base)));
+                if let Some((load, p, base)) = redraw {
+                    redraw_load_door(&mut commands, &world, s, door, (p, base), load, &drawings, &mut models, &mut emittance);
+                }
+            }
         }
+    }
+    if !ready {
+        return;
+    }
+    let model = |door: u32, models: &mut ModelCtx| door_model(&world, door, rigged(door) && on_clock(door), models);
+    if let (Some(near), Some(far)) = (model(link.door, &mut models), model(link.partner, &mut models)) {
+        (render.near_model, render.far_model) = (Some(near), Some(far));
+        *redrawn = Redrawn::default();
     }
 }
 
-/// [design, #5771] The far door's model as staging classifies it (`FarModel`): `None`
-/// until it is prepared (asked of the worker threads meanwhile); its Open and Close
+/// [design, #5771] The `seamless-doors` row, the simulation and the door clock, as
+/// [`staged_render`] reads them (each absent in tests that build without them).
+type RigInputs<'w> = (Option<Res<'w, SeamlessSettings>>, Option<Res<'w, nvf_play::sim::SimState>>, Option<Res<'w, nvf_play::doors::Doors>>);
+
+/// [design, #5771] The references the cells draw (light sources left out) and the cells'
+/// transforms: where [`redraw_load_door`] finds a door's static drawing.
+type CellDrawings<'w, 's> = (Query<'w, 's, (Entity, &'static RefVisual, &'static ChildOf), crate::lights::NotLightSource>, Query<'w, 's, &'static Transform, With<CellEntity>>);
+
+/// [design, #5771] The doors of which staged pair [`staged_render`] drew again with their
+/// rig: each at most once a pair, so a door whose redraw took no rig does not hold staging
+/// back.
+#[derive(Default)]
+pub struct Redrawn {
+    pair: Option<(u32, u32)>,
+    doors: Vec<u32>,
+}
+
+/// [design, #5771] A door of the staged pair as staging needs it before the pair is ready
+/// ([`staged_render`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DoorState {
+    /// As it should be: drawn with its rig and on the door clock, or a door that takes no
+    /// rig (or whose redraw took none: it counts as drawn static).
+    Ready,
+    /// Not yet: its place or its model is still being prepared, or its rig is not on the
+    /// door clock yet.
+    Waiting,
+    /// Drawn static though it takes a rig now (its cell was drawn before the row was on):
+    /// to draw again.
+    Redraw,
+}
+
+/// [design, #5771] A door's [`DoorState`]: `place_drawn` its place is drawn (the far door's
+/// once the staged place has settled), `rigged` it is drawn with a rig, `on_clock` the door
+/// clock knows it, `redrawn` it was drawn again once already for this pair; `takes_rig`,
+/// asked only of a drawn door without a rig: whether the row gives it one now (`None` while
+/// its model is being prepared).
+fn door_state(place_drawn: bool, rigged: bool, on_clock: bool, redrawn: bool, takes_rig: impl FnOnce() -> Option<bool>) -> DoorState {
+    if !place_drawn {
+        return DoorState::Waiting;
+    }
+    if rigged {
+        return if on_clock { DoorState::Ready } else { DoorState::Waiting };
+    }
+    match takes_rig() {
+        None => DoorState::Waiting,
+        Some(true) if !redrawn => DoorState::Redraw,
+        Some(_) => DoorState::Ready,
+    }
+}
+
+/// [design, #5771] Reference `r`'s placement and the base drawn for it: its destruction
+/// model in place of its own when its streamer's `overrides` has one, as [`spawn_ref`]
+/// draws it.
+fn drawn_base(world: &WorldData, r: u32, overrides: &HashMap<u32, String>) -> Option<(Placement, BaseObject)> {
+    let p = world.index.placement(world.lo, world.schema, r)?;
+    let base = p.base.and_then(|b| base_object(world.lo, world.schema, b))?;
+    let base = match overrides.get(&r) {
+        Some(m) => base_object_with_model(base, m),
+        None => base,
+    };
+    Some((p, base))
+}
+
+/// [design, #5771] Whether load door `r` (placed at `p`, drawn with `base`) takes a rig as
+/// [`spawn_model`] draws it now: a seamless one ([`seamless_rig`], `rigs`) whose model has
+/// the Open and Close sequences ([`drawn_with_door_rig`]) or is a single leaf
+/// ([`leaf_door`]); `None` while its model is being prepared (asked of the worker threads
+/// meanwhile).
+fn takes_rig(world: &WorldData, r: u32, p: &Placement, base: &BaseObject, rigs: LoadDoorRigs, models: &mut ModelCtx) -> Option<bool> {
+    let Some(load) = seamless_rig(rigs, p, r) else { return Some(false) };
+    let Some(path) = base.world_model_path() else { return Some(false) };
+    if !models.models_ready([(path.as_str(), base.world_alt_textures.as_slice())]) {
+        return None;
+    }
+    let Some(model) = models.model_swapped(&path, false, &base.world_alt_textures) else { return Some(false) };
+    Some(if model.rig.as_ref().is_some_and(|r| r.door.is_some()) {
+        drawn_with_door_rig(&base.sig, p.teleport, true)
+    } else {
+        leaf_door(world, p, base, &model, load).is_some()
+    })
+}
+
+/// [design, #5771] Draw load door `r` (placed at `p`, drawn with `base`) of `streamer`'s place
+/// again with its rig (`load`), in place of the static model its cell drew before the row
+/// was on: its entities directly under the cell despawned (its light sources kept, as
+/// destroyed.rs swaps a model), its model spawned as the cell spawns it ([`spawn_model`]); a
+/// moved door's pose follows the new entities as any cell's (`nvf_play::moved`). Logged.
+/// Nothing when no cell draws it.
+#[allow(clippy::too_many_arguments)]
+fn redraw_load_door(
+    commands: &mut Commands,
+    world: &WorldData,
+    streamer: &mut Streamer,
+    r: u32,
+    (p, base): (Placement, BaseObject),
+    load: LoadDoor,
+    (drawn, cells): &CellDrawings,
+    models: &mut ModelCtx,
+    emittance: &mut crate::emittance::EmittanceState,
+) {
+    let mine: Vec<(Entity, Entity)> = drawn.iter().filter(|(_, v, c)| v.0 == r && cells.contains(c.parent())).map(|(e, _, c)| (e, c.parent())).collect();
+    let Some(cell) = mine.first().and_then(|&(_, c)| cells.get(c).ok().map(|t| (c, t.translation))) else { return };
+    for (e, _) in &mine {
+        commands.entity(*e).try_despawn();
+    }
+    let rt = Affine3A::from_translation(-cell.1) * ref_affine(&p);
+    let Streamer { hide, stats, .. } = streamer;
+    spawn_model(commands, cell.0, world, &p, r, &base, rt, models, emittance, hide, stats, SpawnMode::LoadDoor(load));
+    info!("seamless: door 0x{r:08X} redrawn with its rig");
+}
+
+/// [design, #5771] A door of the staged pair's model as staging classifies it (`FarModel`):
+/// `None` until it is prepared (asked of the worker threads meanwhile); its Open and Close
 /// sequences and any other, as `fnvtool sim seamless-doors` reads them (here from the
-/// sequences that move something), and whether [`spawn_model`] draws it with a rig (`rigs`):
-/// the one that plays its sequences ([`drawn_with_door_rig`]) or a single leaf's
-/// ([`leaf_door`]); a load door drawn static counts as Instant. A door without a model has
-/// none of them.
-fn far_model(world: &WorldData, door: u32, rigs: LoadDoorRigs, models: &mut ModelCtx) -> Option<FarModel> {
+/// sequences that move something), `rig`: whether it is drawn with a rig on the door
+/// clock ([`staged_render`]; a load door drawn static counts as Instant), and with Open and
+/// Close how it swings (`nvf_play::seamless::PartsSwing`: what Open moves turned about the
+/// hinge end of its bounds, or, its moving part not told from the rest, Open played to its
+/// quarter turn, else to its end). A door without a model has none of them.
+fn door_model(world: &WorldData, door: u32, rig: bool, models: &mut ModelCtx) -> Option<FarModel> {
     let p = world.index.placement(world.lo, world.schema, door);
     let base = p.as_ref().and_then(|p| p.base).and_then(|b| base_object(world.lo, world.schema, b));
-    let (Some(p), Some(base)) = (p, base) else { return Some(FarModel::default()) };
+    let Some(base) = base else { return Some(FarModel::default()) };
     let Some(path) = base.world_model_path() else { return Some(FarModel::default()) };
     if !models.models_ready([(path.as_str(), base.world_alt_textures.as_slice())]) {
         return None;
     }
     let model = models.model_swapped(&path, false, &base.world_alt_textures);
-    let rig = model.as_ref().and_then(|m| m.rig.as_ref());
-    let open_close = rig.is_some_and(|r| r.door.is_some());
-    let other_sequences = rig.is_some_and(|r| r.groups.iter().any(|c| !c.name.eq_ignore_ascii_case("open") && !c.name.eq_ignore_ascii_case("close")));
-    let load = seamless_rig(rigs, &p, door);
-    let rig = match (open_close, load, model.as_deref()) {
-        (true, ..) => drawn_with_door_rig(&base.sig, p.teleport, load.is_some()),
-        (false, Some(load), Some(model)) => leaf_door(world, &p, &base, model, load).is_some(),
-        _ => false,
-    };
-    Some(FarModel { open_close, other_sequences, rig })
+    let sequences = model.as_ref().and_then(|m| m.rig.as_ref());
+    let open_close = sequences.is_some_and(|r| r.door.is_some());
+    let other_sequences = sequences.is_some_and(|r| r.groups.iter().any(|c| !c.name.eq_ignore_ascii_case("open") && !c.name.eq_ignore_ascii_case("close")));
+    let parts = sequences.and_then(|r| r.door.as_ref()).map(|d| match &d.leaf {
+        Some(nvf_assets::model::DoorLeaf { bounds: Some((lo, hi)), .. }) => PartsSwing::Turned((lo.to_array(), hi.to_array())),
+        leaf => PartsSwing::Played(leaf.as_ref().and_then(|l| l.quarter).unwrap_or((d.open.stop - d.open.start).max(0.0))),
+    });
+    Some(FarModel { open_close, other_sequences, rig, parts })
 }
 
 /// Whether a reference of record type `sig` whose model has Open and Close sequences is
@@ -2174,8 +2329,8 @@ pub(crate) fn drawn_with_door_rig(sig: &[u8; 4], teleport: bool, seamless: bool)
 /// [design, #5771] Which load doors are drawn with a rig ([`seamless_rig`]): with the game
 /// and the `seamless-doors` row on, the simulation's references (each door's link); `None`
 /// otherwise, when every load door is drawn static as ever. Read as each reference is
-/// drawn: a cell drawn before the row turned on keeps its static doors, which staging
-/// counts as Instant.
+/// drawn: a cell drawn before the row turned on keeps its static doors until a pair of them
+/// is staged ([`staged_render`] draws them again).
 #[derive(Clone, Copy)]
 struct LoadDoorRigs(Option<&'static fnv_sim::RefTable>);
 
@@ -2718,7 +2873,7 @@ pub fn spawn_model(
             }
         }
         if door.is_some() {
-            commands.entity(root).insert(crate::doors::DoorRig::new(r, model.clone(), &path, nodes.clone(), p.open_by_default, load.is_some()));
+            commands.entity(root).insert(crate::doors::DoorRig::new(r, model.clone(), &path, nodes.clone(), p.open_by_default, load.map(|_| p.rotation)));
             stats.refs_doors += 1;
         } else if activator.is_some() {
             commands.entity(root).insert(crate::activators::ActivatorRig::new(r, base.form_id, model.clone(), &path, nodes.clone()));
@@ -3693,6 +3848,104 @@ pub(crate) mod tests {
         assert_eq!((staged.interior, staged.loaded.get(&(1, 2)), staged.centre, staged.arrival, staged.dying.as_slice(), staged.fades.len()), (None, Some(&e(1)), Some((1, 2)), Some((1, 2)), &[e(2)][..], 1));
         assert!(staged.settled, "the place left stays settled");
         assert_eq!((here.radius, here.travels, here.stats.cells_loaded, staged.radius, staged.stats.cells_loaded), (3, 4, 9, 1, 0), "settings and counts stay");
+    }
+
+    /// #5771: a door of the staged pair holds staging back until it is as the row draws it:
+    /// its place and its model in, a door drawn static (its cell drawn before the row was on)
+    /// that takes a rig now drawn again, and the rig on the door clock; a door that takes no
+    /// rig, or whose one redraw took none, does not hold it back.
+    #[test]
+    fn a_staged_door_drawn_static_is_drawn_again_once_and_waited_for_on_the_clock() {
+        let unasked = || -> Option<bool> { panic!("only a drawn door without a rig is asked") };
+        assert_eq!(door_state(false, false, false, false, unasked), DoorState::Waiting, "its place still loading");
+        assert_eq!(door_state(true, true, true, false, unasked), DoorState::Ready);
+        assert_eq!(door_state(true, true, false, true, unasked), DoorState::Waiting, "redrawn, its rig not on the clock yet");
+        assert_eq!(door_state(true, false, false, false, || None), DoorState::Waiting, "its model being prepared");
+        assert_eq!(door_state(true, false, false, false, || Some(true)), DoorState::Redraw, "drawn before the row was on");
+        assert_eq!(door_state(true, false, false, true, || Some(true)), DoorState::Ready, "a redraw that took no rig: static");
+        assert_eq!(door_state(true, false, false, false, || Some(false)), DoorState::Ready, "a door that takes no rig");
+    }
+
+    /// #5771: a load door its cell drew static before the `seamless-doors` row was on is drawn
+    /// again with its rig ([`redraw_load_door`]): its static drawing under the cell goes, its
+    /// light and every other reference's drawing stay, and a single leaf that swings stands in
+    /// its place, closed where the reference stands in its cell, its shapes under it; a door no
+    /// cell draws is left alone. Synthetic DOOR record and model; no game data.
+    #[test]
+    fn a_load_door_drawn_static_is_drawn_again_with_its_rig() {
+        use crate::authored_test_records::{record, sub, tes4, top, z};
+        const DOOR: u32 = 0x10;
+        const BASE: u32 = 0x900;
+        // The fixture's `meshes\armour.nif`: one shape under a root node, no sequence.
+        let (mut app, _files) = crate::outfits::tests::asset_fixture();
+        // A leaf 100 wide (model y), 8 thick (model x) and 200 high. `WorldData` holds the load
+        // order by `'static` reference: one built once for the test binary.
+        static PLUGINS: std::sync::LazyLock<Vec<EsmPlugin>> = std::sync::LazyLock::new(|| {
+            let obnd = [-4i16, -50, 0, 4, 50, 200].into_iter().flat_map(i16::to_le_bytes).collect();
+            let raw = [tes4(), top(b"DOOR", &record(b"DOOR", 0, BASE, &[sub(b"EDID", z("TestLeafDoor")), sub(b"OBND", obnd), sub(b"MODL", z("armour.nif"))]))].concat();
+            vec![EsmPlugin::parse(&raw, "Door.esm".into()).unwrap()]
+        });
+        static LO: std::sync::LazyLock<LoadOrder<'static>> = std::sync::LazyLock::new(|| LoadOrder::new(&PLUGINS).unwrap());
+        let mut world = crate::outfits::tests::empty_world_data();
+        world.lo = &LO;
+        let base = base_object(world.lo, world.schema, BASE).expect("the DOOR record");
+        // Turned, in exterior cell (1, 0); its arrivals stand 100 in front of it.
+        let p = Placement { form_id: DOOR, base: Some(BASE), position: [CELL_SIZE + 1000.0, 2000.0, 50.0], rotation: [0.0, 0.0, 0.6], teleport: true, ..flagged_placement(false, false) };
+        let r = ref_rotation(p.rotation);
+        let load = LoadDoor { marker: Some([p.position[0] + 100.0 * r[0], p.position[1] + 100.0 * r[3], p.position[2]]) };
+        let streamer = Streamer {
+            radius: 1,
+            loaded: HashMap::new(),
+            fades: HashMap::new(),
+            fade_secs: 0.0,
+            settled: true,
+            arrival: None,
+            per_frame: 1,
+            spawning: HashMap::new(),
+            dying: Vec::new(),
+            ahead: ReadAhead::default(),
+            hide: Vec::new(),
+            interior: None,
+            light_scale: 1.0,
+            managed: HashSet::new(),
+            manage_actors: false,
+            stats: StreamStats::default(),
+            buffer: Default::default(),
+            centre: None,
+            waiting: Vec::new(),
+            model_overrides: HashMap::new(),
+            coop_areas: Vec::new(),
+            travels: 0,
+        };
+        app.insert_resource(world).insert_resource(streamer).init_resource::<crate::emittance::EmittanceState>();
+        let w = app.world_mut();
+        let cell = w.spawn((CellEntity, Transform::from_translation(Vec3::new(CELL_SIZE, 0.0, 0.0)))).id();
+        let drawn = w.spawn((RefVisual(DOOR), Transform::IDENTITY, ChildOf(cell))).id();
+        let shape = w.spawn((Transform::IDENTITY, ChildOf(drawn))).id();
+        let light = w.spawn((RefVisual(DOOR), PointLight::default(), ChildOf(cell))).id();
+        let other = w.spawn((RefVisual(0x11), Transform::IDENTITY, ChildOf(cell))).id();
+
+        fn redraw(In((r, p, base, load)): In<(u32, Placement, BaseObject, LoadDoor)>, mut commands: Commands, world: Res<WorldData>, mut streamer: ResMut<Streamer>, drawings: CellDrawings, mut models: ModelCtx, mut emittance: ResMut<crate::emittance::EmittanceState>) {
+            redraw_load_door(&mut commands, &world, &mut streamer, r, (p, base), load, &drawings, &mut models, &mut emittance);
+        }
+        let leaves = |app: &mut App| app.world_mut().query::<(Entity, &crate::doors::LeafRig)>().iter(app.world()).map(|(e, l)| (e, l.clone())).collect::<Vec<_>>();
+        app.world_mut().run_system_cached_with(redraw, (0x12, p.clone(), base.clone(), load)).unwrap();
+        assert!(leaves(&mut app).is_empty(), "a door no cell draws: nothing drawn");
+        assert!(app.world().get_entity(drawn).is_ok(), "nor anything else taken away");
+
+        app.world_mut().run_system_cached_with(redraw, (DOOR, p, base, load)).unwrap();
+        assert!(app.world().get_entity(drawn).is_err() && app.world().get_entity(shape).is_err(), "its static drawing gone");
+        assert!(app.world().get_entity(light).is_ok() && app.world().get_entity(other).is_ok(), "its light and the others' drawings kept");
+        let leaves = leaves(&mut app);
+        let [(leaf, rig)] = leaves.as_slice() else { panic!("one leaf: {leaves:?}") };
+        assert_eq!(rig.form_id, DOOR);
+        // Closed where the reference stands, in its cell's space.
+        assert!((rig.base.translation - Vec3::new(1000.0, 2000.0, 50.0)).length() < 1e-3, "{:?}", rig.base);
+        assert_eq!(app.world().get::<Transform>(*leaf), Some(&rig.base), "drawn closed");
+        let holder = app.world().get::<ChildOf>(*leaf).expect("held").parent();
+        assert_eq!((app.world().get::<RefVisual>(holder).map(|v| v.0), app.world().get::<ChildOf>(holder).map(|c| c.parent())), (Some(DOOR), Some(cell)), "the reference's, under its cell");
+        let shapes = app.world_mut().query::<(&Mesh3d, &RefVisual, &ChildOf)>().iter(app.world()).filter(|(_, v, c)| v.0 == DOOR && c.parent() == *leaf).count();
+        assert_eq!(shapes, 1, "its model's one shape swings with the leaf");
     }
 }
 

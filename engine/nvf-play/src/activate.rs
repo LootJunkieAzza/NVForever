@@ -866,9 +866,14 @@ pub(crate) type AidClocks<'w> = (Option<Res<'w, Time>>, Option<Res<'w, crate::pa
 /// the keys, the grab.
 type ActivateFrom<'w> = (Res<'w, Target>, Option<ResMut<'w, ActivateNext>>, (Option<Res<'w, crate::vats_mode::VatsMode>>, Option<Res<'w, crate::weapon_wheel::WeaponWheel>>), Option<ResMut<'w, crate::grab::GrabState>>, Option<ResMut<'w, touch::TouchActivation>>);
 
-/// The seamless doors' settings row, staged place and the doors' clock (`crate::seamless`,
-/// `crate::doors`; absent in tests that build without them).
-type SeamlessDoor<'w> = (Option<Res<'w, crate::seamless::SeamlessSettings>>, Option<ResMut<'w, crate::seamless::Staged>>, Option<ResMut<'w, crate::doors::Doors>>);
+/// The seamless doors' settings row, staged place, the doors' clock and both places' physics
+/// (`crate::seamless`, `crate::doors`, `crate::phys`; absent in tests that build without them).
+type SeamlessDoor<'w> = (
+    Option<Res<'w, crate::seamless::SeamlessSettings>>,
+    Option<ResMut<'w, crate::seamless::Staged>>,
+    Option<ResMut<'w, crate::doors::Doors>>,
+    (Option<Res<'w, PhysState>>, Option<Res<'w, crate::phys::StagedPhys>>),
+);
 
 /// Activate (E) activates the target; the outcome's effects go out as messages.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -893,7 +898,7 @@ pub(crate) fn activate(
     script: Option<ResMut<crate::script::ScriptState>>,
     locks: Option<Res<crate::control::ControlLocks>>,
     stats: Option<ResMut<crate::control::LockStats>>,
-    (mut mines, mut disarm_rolls, mut hold, mut used, (seamless, mut staged, mut doors)): (Option<ResMut<crate::mines::Mines>>, Local<u64>, Local<Option<(u32, f32, bool)>>, Option<ResMut<Messages<crate::ItemUsed>>>, SeamlessDoor),
+    (mut mines, mut disarm_rolls, mut hold, mut used, (seamless, mut staged, mut doors, (phys, staged_phys))): (Option<ResMut<crate::mines::Mines>>, Local<u64>, Local<Option<(u32, f32, bool)>>, Option<ResMut<Messages<crate::ItemUsed>>>, SeamlessDoor),
 ) {
     // A reference queued by a lock just opened, or by the perks' choice list answered
     // with the default action: activated as if E were pressed on it.
@@ -1139,9 +1144,13 @@ pub(crate) fn activate(
     // A load door whose far side is staged and ready goes through with no travel: the
     // staged place takes the player (`crate::seamless`) [design, #5771].
     let seamless_on = seamless.is_some_and(|s| s.on);
-    // Its pair opening or standing open (a Walk pair, phase 3): E on it again does nothing.
+    // Its pair opening or standing open (a Walk pair): E on it again closes both doors,
+    // unless someone stands where a leaf swings shut (`crate::seamless::pair::close_by_hand`).
     if seamless_on && staged.as_deref().is_some_and(|s| s.pair_open(t.form_id, doors.as_deref())) {
-        info!("seamless: door 0x{:08X} is open already", t.form_id);
+        if let (Some(s), Some(d)) = (staged.as_deref_mut().and_then(|s| s.0.as_mut()), doors.as_deref_mut()) {
+            let now = time.as_ref().map_or(0.0, |time| time.elapsed_secs());
+            crate::seamless::pair::close_by_hand(s, d, phys.as_deref(), staged_phys.as_deref().and_then(|p| p.0.as_deref()), now);
+        }
         return;
     }
     let deferred = seamless_on && staged.as_deref().is_some_and(|s| s.ready_door(t.form_id).is_some());
@@ -1257,9 +1266,9 @@ pub(crate) fn activate(
         }
     }
     if crossing {
-        // A Walk pair opens both its doors and crosses once the activated one stands open
-        // (`crate::seamless::pair`); an Instant pair, or a door not drawn with a rig, goes
-        // through behind the fade at once.
+        // A Walk pair opens both its doors and stands open; the player crosses by walking
+        // through it (`crate::seamless::pair`, `crate::seamless::crossing`). An Instant pair,
+        // or a door not drawn with a rig, goes through behind the fade at once.
         if let Some(s) = staged.as_deref_mut() {
             let now = time.as_ref().map_or(0.0, |time| time.elapsed_secs());
             if !s.begin_opening(doors.as_deref_mut(), now) {

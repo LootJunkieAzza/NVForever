@@ -474,6 +474,23 @@ impl MovementInertia {
         }
     }
 
+    /// After a seamless door walked through (#5771): the body goes on at its speed in the place
+    /// entered, its velocity, the velocity's rate of change and the keys' last velocity turned
+    /// as the doorway turned the player (`yaw`, radians counter-clockwise about +z), and `feet`
+    /// its feet there, so the next frame's placement check does not take the crossing for a
+    /// placement (the two places keep coordinates of their own) [design, #5771].
+    pub fn walked_through(&mut self, yaw: f32, feet: [f32; 3]) {
+        let (s, c) = yaw.sin_cos();
+        let turn = |v: [f32; 2]| [c * v[0] - s * v[1], s * v[0] + c * v[1]];
+        let value = turn([self.axes[0].value, self.axes[1].value]);
+        let rate = turn([self.axes[0].rate, self.axes[1].rate]);
+        self.axes = [Spring { value: value[0], rate: rate[0] }, Spring { value: value[1], rate: rate[1] }];
+        self.last_key = turn(self.last_key);
+        if self.last_feet.is_some() {
+            self.last_feet = Some(feet);
+        }
+    }
+
     /// Times starts from standing and measures glides to a stop, after a step from the
     /// speed `before` to `v`.
     fn time(&mut self, key: [f32; 2], before: f32, v: [f32; 2], dt: f32) {

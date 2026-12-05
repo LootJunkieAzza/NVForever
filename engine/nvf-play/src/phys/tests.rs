@@ -1514,18 +1514,22 @@ fn a_seamless_leaf_swings_its_collision_about_its_hinge() {
     };
     let centre = |world: &PhysWorld| world.ref_bodies(0x10)[0].translation;
     let near = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 0.05);
-    let swing = |hinge: f32, opens: f32| Some((&frame, LeafSwing { hinge, opens }));
+    let swing = |hinge: f32, opens: f32| Some((&frame, LeafSwing { hinge, opens, ..LeafSwing::default() }));
     let end = crate::doors::LEAF_SWING_SECS;
     let (closed, open) = (DoorMotion::new(false, end, end), DoorMotion::new(true, end, end));
     let shut = centre(&world);
     door.pose(&mut world, &closed, swing(1.0, 1.0));
     assert!(near(centre(&world), shut), "shut: where it was built");
-    // Open a quarter turn about the +u end to its front: its middle half its width out in
-    // front of the hinge.
+    // Open a quarter turn about the +u end to its front, hinged on its back face (2, half
+    // its thickness, behind the opening's plane): it stands beside the opening, its middle
+    // half its width out in front, half its thickness out beyond the opening's side.
     door.pose(&mut world, &open, swing(1.0, 1.0));
-    let (n, hw) = (frame.n, frame.half_width);
-    let h = frame.world([hw, 0.0, 0.0]);
-    let out = [h[0] + hw * n[0], h[1] + hw * n[1], shut[2]];
+    let hw = frame.half_width;
+    let at = |u: f32, n: f32| {
+        let p = frame.world([u, n, 0.0]);
+        [p[0], p[1], shut[2]]
+    };
+    let out = at(hw + 2.0, hw - 2.0);
     assert!(near(centre(&world), out), "{:?} against {out:?}", centre(&world));
     door.pose(&mut world, &open, swing(-1.0, -1.0));
     assert!(near(centre(&world), out), "open, it keeps its swing");
@@ -1534,14 +1538,183 @@ fn a_seamless_leaf_swings_its_collision_about_its_hinge() {
     closing.set_open(false);
     closing.update(end * 0.5);
     door.pose(&mut world, &closing, swing(-1.0, -1.0));
-    let (u, c) = (frame.u(), std::f32::consts::FRAC_1_SQRT_2 * hw);
-    let half = [h[0] - c * u[0] + c * n[0], h[1] - c * u[1] + c * n[1], shut[2]];
+    let k = std::f32::consts::FRAC_1_SQRT_2;
+    let half = at(hw + k * (2.0 - hw), -2.0 + k * (hw + 2.0));
     assert!(near(centre(&world), half), "{:?} against {half:?}", centre(&world));
-    // Shut, it takes the new swing: about the -u end, to its back.
+    // Shut, it takes the new swing: about the -u end, to its back, hinged on its front face.
     door.pose(&mut world, &closed, swing(-1.0, -1.0));
     assert!(near(centre(&world), shut));
     door.pose(&mut world, &open, swing(-1.0, -1.0));
-    let h = frame.world([-hw, 0.0, 0.0]);
-    let back = [h[0] - hw * n[0], h[1] - hw * n[1], shut[2]];
+    let back = at(-hw - 2.0, 2.0 - hw);
     assert!(near(centre(&world), back), "{:?} against {back:?}", centre(&world));
+}
+
+/// #5771: a seamless load door with Open and Close sequences swings by its pair's generated
+/// swing, not by them: the bodies on what its Open sequence moves turn a quarter turn about
+/// the hinge end of that part's bounds, from their stored pose (as the renderer turns its
+/// nodes), and go back to it shut; one whose moving part could not be told from the rest plays
+/// its Open sequence only as far as the time its part has turned a quarter turn.
+#[test]
+fn a_seamless_door_with_sequences_turns_what_its_open_sequence_moves() {
+    use crate::seamless::PartsSwing;
+    use fnv_collide::nif::Similarity;
+    use fnv_nif::anim::{Channel, Key, KeyKind, Keys, TransformTrack};
+    let params = PhysParams::default();
+    let mut world = PhysWorld::new(params);
+    // Root → leaf node at the model's origin; the leaf 90 wide along model y (0..90), 4 thick
+    // (model x), 200 high. Open turns the leaf node half a turn about z over 2 s.
+    let mut anim = fnv_collide::anim::ModelAnim::from_nodes([(0, Some("Door".to_string()), None, Similarity::IDENTITY), (1, Some("Door NonAccum".to_string()), Some(0), Similarity::IDENTITY)]);
+    let rot_z = |a: f32| [(a / 2.0).cos(), 0.0, 0.0, (a / 2.0).sin()];
+    let key = |time: f32, value: [f32; 4]| Key { time, value, forward: [0.0; 4], backward: [0.0; 4], tbc: [0.0; 3] };
+    let turn = |from: f32, to: f32| TransformTrack {
+        translation: Channel::Static(None),
+        rotation: Channel::Keys(Keys { kind: KeyKind::Linear, keys: vec![key(0.0, rot_z(from)), key(2.0, rot_z(to))] }),
+        euler: None,
+        scale: Channel::Static(None),
+        per_cycle: None,
+    };
+    anim.add_sequence("Open", 2.0, 0, vec![(1, turn(0.0, std::f32::consts::PI))]);
+    anim.add_sequence("Close", 2.0, 0, vec![(1, turn(std::f32::consts::PI, 0.0))]);
+    let pl = Placement { form_id: 0x10, sig: *b"REFR", flags: 0, base: None, position: [1000.0, 2000.0, 50.0], rotation: [0.0, 0.0, 0.6], scale: 1.0, enable_parent: None, open_by_default: false, teleport: true, emittance: None, imposter: false, primitive: false };
+    let pose = RefPose::from_placement(&pl);
+    let leaf = CollisionObject { node_block: 1, body_transform: Iso { translation: [0.0, 45.0, 100.0], rotation: Iso::IDENTITY.rotation }, shape: Shape::Box { half_extents: [2.0, 45.0, 100.0] }.into(), ..object(1.0, Motion::Keyframed) };
+    world.insert_ref(PreparedRef::new(&params, &pose, std::slice::from_ref(&leaf)));
+    let bounds = ([-2.0, 0.0, 0.0], [2.0, 90.0, 200.0]);
+    let r = pose.rotation;
+    let front = [pl.position[0] + 100.0 * r[0], pl.position[1] + 100.0 * r[3], pl.position[2]];
+    let frame = fnv_world::doorway::door_frame(pl.position, pl.rotation, 1.0, bounds, front).expect("upright");
+    let mut door = PosedDoor {
+        pose,
+        drive: DoorDrive::Sequences(prepare::DoorBodies { anim: Arc::new(anim), objects: vec![(0, 1, leaf.body_transform)] }),
+        open_by_default: false,
+        load: true,
+        shown: None,
+        solid: None,
+        leaf: None,
+        angle: 0.0,
+    };
+    let centre = |world: &PhysWorld| world.ref_bodies(0x10)[0].translation;
+    let near = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 0.05);
+    let end = crate::doors::LEAF_SWING_SECS;
+    let (closed, open) = (DoorMotion::new(false, end, end), DoorMotion::new(true, end, end));
+    let shut = centre(&world);
+    let parts = |p: PartsSwing| Some((&frame, LeafSwing { hinge: 1.0, opens: 1.0, thickness: 4.0, parts: Some(p) }));
+    door.pose(&mut world, &closed, parts(PartsSwing::Turned(bounds)));
+    assert!(near(centre(&world), shut), "shut: its stored pose");
+    // A quarter turn about the +u end to its front, hinged on its back face: the leaf stands
+    // beside the opening, its middle half its width out in front, not the half turn its
+    // sequence makes.
+    door.pose(&mut world, &open, parts(PartsSwing::Turned(bounds)));
+    let hw = frame.half_width;
+    let p = frame.world([hw + 2.0, hw - 2.0, 0.0]);
+    let out = [p[0], p[1], shut[2]];
+    assert!(near(centre(&world), out), "{:?} against {out:?}", centre(&world));
+    door.pose(&mut world, &closed, parts(PartsSwing::Turned(bounds)));
+    assert!(near(centre(&world), shut), "shut again");
+    // Played to a quarter turn instead (taken shut): open, its sequence stops a second in,
+    // the leaf turned a quarter turn about the leaf node's own pivot (the model's origin).
+    door.pose(&mut world, &closed, parts(PartsSwing::Played(1.0)));
+    door.pose(&mut world, &open, parts(PartsSwing::Played(1.0)));
+    let c = centre(&world);
+    let from_pivot = [c[0] - pl.position[0], c[1] - pl.position[1]];
+    assert!(((from_pivot[0].powi(2) + from_pivot[1].powi(2)).sqrt() - 45.0).abs() < 0.05 && (c[2] - shut[2]).abs() < 0.05, "{c:?}");
+    let (sx, sy) = (shut[0] - pl.position[0], shut[1] - pl.position[1]);
+    assert!((sx * from_pivot[0] + sy * from_pivot[1]).abs() < 0.05, "a quarter turn from shut about the pivot: {from_pivot:?} against {:?}", [sx, sy]);
+}
+
+/// The bounds of [`door_cell`]'s load door: a leaf 90 wide (model y), 4 thick (model x) and
+/// 200 high.
+const LOAD_DOOR_BOUNDS: ([f32; 3], [f32; 3]) = ([-2.0, -45.0, 0.0], [2.0, 45.0, 200.0]);
+
+/// [`fake_cell`] with its first reference a load door (XTEL) whose leaf is one box: built
+/// static, or as a door that opens when its job says so (`Job::seamless_door`, as
+/// `prepare::reference` builds it: keyframed, swung about a hinge of its bounds).
+fn door_cell(job: &Job) -> Prepared {
+    let mut c = fake_cell(job);
+    let e = &mut c.refs[0];
+    let pl = e.placement.as_mut().expect("placed");
+    pl.teleport = true;
+    let opens = job.seamless_door(pl.form_id);
+    let leaf = CollisionObject {
+        node_transform: Iso { translation: [0.0, 0.0, 100.0], rotation: Iso::IDENTITY.rotation },
+        shape: Shape::Box { half_extents: [2.0, 45.0, 100.0] }.into(),
+        ..object(1.0, if opens { Motion::Keyframed } else { Motion::Static })
+    };
+    let shapes = e.shapes.as_mut().expect("shapes");
+    shapes.prepared = Some(PreparedRef::new(&PhysParams::default(), &RefPose::from_placement(pl), std::slice::from_ref(&leaf)));
+    shapes.door = opens.then(|| DoorDrive::Swing(prepare::SwingBodies { bounds: LOAD_DOOR_BOUNDS, objects: vec![(0, leaf.node_transform, leaf.body_transform)] }));
+    c
+}
+
+/// A simulation in which `door` leads to another interior's door and back: a seamless link
+/// (`crate::seamless::seamless_link`).
+fn door_sim(door: u32) -> SimState {
+    use fnv_sim::refs::{PlacedRef, Teleport};
+    const PARTNER: u32 = 0x0300_0001;
+    let to = |d: u32| Some(Teleport { door: FormId(d), pos: [0.0; 3], rot: [0.0; 3], no_alarm: false });
+    SimState::over_placed([
+        PlacedRef { cell: Some(FormId(0x11)), teleport: to(PARTNER), ..crate::sim::placed_ref(door) },
+        PlacedRef { cell: Some(FormId(0x12)), teleport: to(door), ..crate::sim::placed_ref(PARTNER) },
+    ])
+}
+
+/// #5771: a load door its cell built static before the `seamless-doors` row was on is built
+/// again as a door that opens once the row is on (`PhysState::rebuild_door_to_open`): one
+/// body where the static one stood, which its clock then swings out of the doorway, as the
+/// rigged drawing does. Nothing is built again with the row off, for a reference that is no
+/// seamless load door, or for a door already built to open.
+#[test]
+fn a_load_door_built_static_is_built_again_to_open() {
+    let d = play_data();
+    let door = fake_ref(0, 0, 0);
+    let sim = door_sim(door);
+    let ctx = LoadCtx { d: &d, sim: &sim, data: None };
+    let mut p = PhysState { fake: Some(door_cell), ..state(true) };
+    p.load(&ctx, PhysCell::Exterior(0, 0));
+    assert!(p.has_collision(door) && !p.doors.contains_key(&door), "built static: the row was off");
+    let centre = |p: &PhysState| {
+        let bodies = p.world.ref_bodies(door);
+        assert_eq!(bodies.len(), 1, "one body, no static copy left beside it");
+        bodies[0].translation
+    };
+    let near = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 0.05);
+    let shut = centre(&p);
+    // The door's clock, as the renderer registers a rigged load door, shut and open; its leaf
+    // hinged on its +u end, opening to its front (a swing is taken while the door is shut).
+    let clock = |open: bool| {
+        let mut doors = crate::doors::Doors::default();
+        doors.register_load_door(door, open, crate::doors::DoorTiming::leaf());
+        doors
+    };
+    let (mut shut_clock, mut open_clock) = (clock(false), clock(true));
+    // Where `fake_cell` places it, unturned (its front, where arrivals stand, towards +x).
+    let (at, rot) = ([300.0, 1500.0, 60.0], [0.0; 3]);
+    let frame = fnv_world::doorway::door_frame(at, rot, 1.0, LOAD_DOOR_BOUNDS, [at[0] + 100.0, at[1], at[2]]).expect("upright");
+    let leaf = Some((door, frame, LeafSwing { hinge: 1.0, opens: 1.0, ..LeafSwing::default() }));
+    p.pose_doors(&sim, &mut shut_clock, leaf);
+    p.pose_doors(&sim, &mut open_clock, leaf);
+    assert!(near(centre(&p), shut), "static: its clock moves nothing");
+
+    let built = p.refs_built;
+    p.rebuild_door_to_open(&ctx, door);
+    assert_eq!(p.refs_built, built, "the row off: nothing built");
+    p.seamless_doors = true;
+    p.rebuild_door_to_open(&ctx, fake_ref(0, 0, 1));
+    assert_eq!(p.refs_built, built, "no load door: nothing built");
+    p.rebuild_door_to_open(&ctx, door);
+    assert_eq!(p.refs_built, built + 1, "built again");
+    assert!(p.doors.get(&door).is_some_and(|d| d.load), "a load door on its clock");
+    assert!(near(centre(&p), shut), "where the static one stood, shut");
+    p.pose_doors(&sim, &mut shut_clock, leaf);
+    assert!(near(centre(&p), shut), "its clock shut");
+    // Its clock open: a quarter turn about the +u end to its front, hinged on its back face.
+    p.pose_doors(&sim, &mut open_clock, leaf);
+    let hw = frame.half_width;
+    let beside = frame.world([hw + 2.0, hw - 2.0, 0.0]);
+    let out = [beside[0], beside[1], shut[2]];
+    assert!(near(centre(&p), out), "{:?} against {out:?}", centre(&p));
+    // Built to open already: left as it is.
+    p.rebuild_door_to_open(&ctx, door);
+    assert_eq!(p.refs_built, built + 1, "already built to open");
+    assert!(near(centre(&p), out), "still open");
 }

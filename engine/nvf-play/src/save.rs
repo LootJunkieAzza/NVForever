@@ -6,13 +6,14 @@
 //!   script frame's effects have reached the world, so nothing a script asked for is
 //!   still queued (design §5 q1). It is allowed in the world, from the pause menu and from
 //!   the console; not in a conversation, another menu, a script's message box, under a
-//!   loading screen or while a seamless door's fade moves the player (#5771). Requests:
-//!   [`SaveRequest`] (the console's `save <name>`), the QuickSave key (F5, slot
-//!   `quicksave`) and autosaves (slot `autosave`): after each travel behind a loading
-//!   screen or through a seamless door (`crate::seamless::PlaceSwap`; a fast travel has its
-//!   own switch), after a wait and after a sleep that passed at least an hour
-//!   (`crate::wait::RestEnded`), and when a script calls `Autosave` [documented: GECK wiki
-//!   Autosave], each behind a switch on the settings page. A script's `SystemSave`
+//!   loading screen, while a seamless door's fade moves the player or while the player
+//!   stands in a seamless doorway (#5771). Requests: [`SaveRequest`] (the console's
+//!   `save <name>`), the QuickSave key (F5, slot `quicksave`) and autosaves (slot
+//!   `autosave`): after each travel behind a loading screen (a fast travel has its own
+//!   switch; a seamless door is not a loading screen and saves nothing), after a wait and
+//!   after a sleep that passed at least an hour (`crate::wait::RestEnded`), and when a
+//!   script calls `Autosave` [documented: GECK wiki Autosave], each behind a switch on the
+//!   settings page. A script's `SystemSave`
 //!   writes the one system slot (`systemsave`), overwritten by each later call; it waits
 //!   for a moment saving is allowed, as autosaves do [documented: GECK wiki SystemSave;
 //!   the waiting is a hypothesis]. A script's `ForceSave` is a save by hand under a new
@@ -479,7 +480,6 @@ impl Plugin for SavePlugin {
             .init_resource::<death_recovery::RecoveryPolicy>()
             .init_resource::<death_recovery::DeathRecovery>()
             .add_message::<crate::wait::RestEnded>()
-            .add_message::<crate::seamless::PlaceSwap>()
             .add_message::<SaveRequest>()
             .add_message::<SaveDone>()
             .add_message::<LoadRequest>()
@@ -503,7 +503,7 @@ impl Plugin for SavePlugin {
         let setting = |key, label, note, get: fn(&World) -> bool, set: fn(&mut World, bool)| crate::settings::Setting { key, group: GROUP, label, note, switches: "", get, set, slider: None };
         crate::settings::add_setting(
             app,
-            setting("autosave-travel", "Autosave after travel", "On: the game saves to the autosave slot after each loading screen or seamless door (doors, coc, a script moving you); fast travel has its own row.", |w| w.resource::<SaveConfig>().autosave_travel, |w, on| w.resource_mut::<SaveConfig>().autosave_travel = on),
+            setting("autosave-travel", "Autosave after travel", "On: the game saves to the autosave slot after each loading screen (doors, coc, a script moving you); fast travel has its own row.", |w| w.resource::<SaveConfig>().autosave_travel, |w, on| w.resource_mut::<SaveConfig>().autosave_travel = on),
         );
         crate::settings::add_setting(
             app,
@@ -551,15 +551,16 @@ fn requests(input: crate::bindings::ControlInput, state: Res<State<PlayState>>, 
     }
 }
 
-/// Autosaves: after a loading screen comes down or a seamless door moved the player, after
-/// a wait or a sleep, and on a script's `Autosave`; a script's `SystemSave` and `ForceSave`.
+/// Autosaves: after a loading screen comes down, after a wait or a sleep, and on a
+/// script's `Autosave`; a script's `SystemSave` and `ForceSave`. A seamless door (#5771)
+/// saves nothing: it is not a loading screen, and a save on the main thread there was a
+/// hitch at every crossing.
 #[allow(clippy::too_many_arguments)]
 fn autosaves(
     loading: Res<crate::loading::Loading>,
     mut was: Local<bool>,
     mut fast: ResMut<FastTravelLanding>,
     mut rested: MessageReader<crate::wait::RestEnded>,
-    mut seamless: MessageReader<crate::seamless::PlaceSwap>,
     script: Option<ResMut<ScriptState>>,
     cfg: Res<SaveConfig>,
     mut queue: ResMut<SaveQueue>,
@@ -580,12 +581,6 @@ fn autosaves(
         }
     }
     *was = active;
-    // A seamless door is travel with no loading screen: the same switch; the save waits
-    // for the fade to clear (`not_now`) [design, #5771].
-    if seamless.read().count() > 0 && cfg.autosave_travel {
-        info!("save: autosave after a seamless door");
-        queue.0.push(auto());
-    }
     for r in rested.read() {
         if (r.sleep && cfg.autosave_sleep) || (!r.sleep && cfg.autosave_wait) {
             info!("save: autosave after {} ({} hour(s))", if r.sleep { "sleep" } else { "wait" }, r.hours);
@@ -630,7 +625,9 @@ pub fn not_now(world: &World) -> Option<String> {
     if world.resource::<crate::loading::Loading>().active() {
         return Some("a loading screen is up".into());
     }
-    if world.get_resource::<crate::seamless::Staged>().is_some_and(|s| s.crossing()) {
+    if world.get_resource::<crate::seamless::Staged>().is_some_and(|s| s.crossing())
+        || world.get_resource::<crate::phys::PhysState>().and_then(|p| p.player.as_ref()).is_some_and(|c| c.doorway.is_some())
+    {
         return Some("a seamless door is moving you".into());
     }
     if player_dead(world) {

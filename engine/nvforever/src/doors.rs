@@ -10,18 +10,24 @@
 //! a seamless door's load door is drawn so too when its model has the two sequences
 //! (world.rs `drawn_with_door_rig`), and a single leaf with no sequence under a [`LeafRig`]
 //! that turns it about one of its vertical edges ([`pose_leaves`]). Both go by the same
-//! clock, as load doors (`Doors::register_load_door`) [design, #5771].
+//! clock, as load doors (`Doors::register_load_door`), on the generated swing's timing: a
+//! load door with sequences does not play them but turns what its Open sequence moves a
+//! quarter turn about the hinge its pair's swing names, its frame standing ([`pose`];
+//! nvf-assets `DoorLeaf`) [design, #5771].
 
+use bevy::math::Affine3A;
 use bevy::prelude::*;
-use fnv_collide::swing::{leaf_hinges, leaf_turn, swing_angle};
+use fnv_collide::anim::DoorMotion;
+use fnv_collide::swing::{flush_hinge, leaf_turn, swing_angle};
 use fnv_world::doorway::DoorFrame;
 use fnv_world::transform::ref_rotation;
 use nvf_assets::anim_play::Playing;
-use nvf_assets::model::PreparedModel;
+use nvf_assets::model::{PreparedModel, RigNode};
 use nvf_play::doors::{initial_open, DoorTiming, Doors, LEAF_SWING_SECS};
-use nvf_play::seamless::{LeafSwing, Staged};
+use nvf_play::seamless::{LeafSwing, PartsSwing, Staged};
 use nvf_play::sim::SimState;
 use std::collections::HashMap;
+use std::f32::consts::FRAC_PI_2;
 use std::sync::Arc;
 
 /// On the root of a drawn door that opens in place.
@@ -34,28 +40,100 @@ pub struct DoorRig {
     nodes: HashMap<String, Entity>,
     /// ONAM "Open by Default" of the placement.
     open_by_default: bool,
-    /// A seamless door's load door, drawn with its rig while the row is on (#5771).
-    load: bool,
+    /// A seamless door's load door, drawn with its rig while the row is on (#5771): its
+    /// placement's rotation, which takes its opening's width axis into its model's space for
+    /// its generated swing.
+    load: Option<[f32; 3]>,
     /// The sequence (true: "Open") and time last shown.
     shown: Option<(bool, f32)>,
+    /// A load door's generated swing as last taken (from its pair's, while it stood shut)
+    /// and how it is drawn.
+    swing: Option<(LeafSwing, RigSwing)>,
+    /// What the swing last drew: the angle turned, or the time into "Open" played.
+    swung: f32,
 }
 
 impl DoorRig {
-    pub fn new(form_id: u32, model: Arc<PreparedModel>, source: &str, nodes: HashMap<String, Entity>, open_by_default: bool, load: bool) -> DoorRig {
-        DoorRig { form_id, model, source: source.to_string(), nodes, open_by_default, load, shown: None }
+    pub fn new(form_id: u32, model: Arc<PreparedModel>, source: &str, nodes: HashMap<String, Entity>, open_by_default: bool, load: Option<[f32; 3]>) -> DoorRig {
+        DoorRig { form_id, model, source: source.to_string(), nodes, open_by_default, load, shown: None, swing: None, swung: f32::NAN }
     }
 
     fn timing(&self) -> Option<DoorTiming> {
         let d = self.model.rig.as_ref()?.door.as_ref()?;
         Some(DoorTiming::new((d.open.start, d.open.stop, &d.open.text_keys), (d.close.start, d.close.stop, &d.close.text_keys)))
     }
+
+    /// How the rig draws a load door's `swing` in its opening `frame`; `None` for a door
+    /// that is not a load door, or a swing that names no parts.
+    fn swing_of(&self, swing: LeafSwing, frame: &DoorFrame) -> Option<RigSwing> {
+        let rot = self.load?;
+        let rig = self.model.rig.as_ref()?;
+        match swing.parts? {
+            PartsSwing::Played(quarter) => Some(RigSwing::Played { quarter }),
+            PartsSwing::Turned(bounds) => {
+                let (u_model, n_model) = frame_in_model(frame, rot);
+                let hinge = Vec3::from_array(flush_hinge(bounds, u_model, n_model, swing.hinge, swing.opens));
+                let leaf = rig.door.as_ref()?.leaf.as_ref()?;
+                let nodes = node_turns(&rig.nodes, &leaf.nodes, hinge)
+                    .into_iter()
+                    .filter_map(|(k, before, after)| Some((*self.nodes.get(rig.nodes[k].name.as_deref()?)?, before, after)))
+                    .collect();
+                Some(RigSwing::Turned { nodes, turn: leaf_turn(swing.hinge, swing.opens) })
+            }
+        }
+    }
+}
+
+/// [design, #5771] How a seamless load door's rig draws its generated swing.
+#[derive(Debug, Clone, PartialEq)]
+enum RigSwing {
+    /// The nodes its "Open" sequence moves turn about the hinge, `turn` (±1) the way: each
+    /// node's entity and the affines its local transform is made of, `before · Rz(angle) ·
+    /// after` ([`node_turns`]).
+    Turned { nodes: Vec<(Entity, Affine3A, Affine3A)>, turn: f32 },
+    /// Its "Open" clip plays up to `quarter` seconds in, there and back on the swing's clock.
+    Played { quarter: f32 },
+}
+
+/// [design, #5771] For each rig node of `leaf` (nodes no ancestor of which moves), the
+/// affines its local transform turned `angle` about the vertical line through `hinge`
+/// (model space) is made of, `before · Rz(angle) · after`: its stored local transform at 0,
+/// and in the model's space `T(hinge) · Rz(angle) · T(-hinge)` of where it stood.
+fn node_turns(nodes: &[RigNode], leaf: &[usize], hinge: Vec3) -> Vec<(usize, Affine3A, Affine3A)> {
+    leaf.iter()
+        .filter_map(|&k| {
+            let node = nodes.get(k)?;
+            let parent = rest_in_model(nodes, node.parent);
+            Some((k, parent.inverse() * Affine3A::from_translation(hinge), Affine3A::from_translation(-hinge) * parent * node.local.compute_affine()))
+        })
+        .collect()
+}
+
+/// The width axis `u` and front normal `n` of a door's `frame` in the model's space of a
+/// placement turned `rot`: the row-major rotation read as columns is its inverse.
+fn frame_in_model(frame: &DoorFrame, rot: [f32; 3]) -> ([f32; 3], [f32; 3]) {
+    let to_model = Mat3::from_cols_array(&ref_rotation(rot));
+    let (u, n) = (frame.u(), frame.n);
+    ((to_model * Vec3::new(u[0], u[1], 0.0)).to_array(), (to_model * Vec3::new(n[0], n[1], 0.0)).to_array())
+}
+
+/// Rig node `k`'s transform in the model's space as stored (the identity for `None`, the
+/// root, whose transform a placement replaces).
+fn rest_in_model(nodes: &[RigNode], mut k: Option<usize>) -> Affine3A {
+    let mut m = Affine3A::IDENTITY;
+    for _ in 0..nodes.len() {
+        let Some(n) = k.and_then(|i| nodes.get(i)) else { break };
+        m = n.local.compute_affine() * m;
+        k = n.parent;
+    }
+    m
 }
 
 /// [design, #5771] A seamless door's single leaf (a load door whose model has no sequence,
 /// `fnv_world::doorway::DoorKind::Leaf`), drawn while the `seamless-doors` row is on: on the
 /// entity its shapes hang from (world.rs), which [`pose_leaves`] turns about the hinge of
-/// the swing staging chose for it, `base · T(hinge) · Rz(angle · sign) · T(-hinge)` in the
-/// model's space.
+/// the swing staging chose for it (`fnv_collide::swing::flush_hinge`: open, it stands beside
+/// its opening), `base · T(hinge) · Rz(angle · sign) · T(-hinge)` in the model's space.
 #[derive(Component, Debug, Clone, PartialEq)]
 pub struct LeafRig {
     pub form_id: u32,
@@ -66,9 +144,10 @@ pub struct LeafRig {
     /// Which way it turns about the model's up axis (`fnv_collide::swing::leaf_turn`); 0
     /// while no swing is known, when it stays closed.
     pub sign: f32,
-    /// The hinges a swing picks from: the frame's `-u` end and its `+u` end
-    /// (`fnv_collide::swing::leaf_hinges`).
-    ends: [Vec3; 2],
+    /// Its model's bounds (OBND), and its frame's width axis and front normal in the model's
+    /// space: where a swing's hinge stands.
+    bounds: ([f32; 3], [f32; 3]),
+    axes: ([f32; 3], [f32; 3]),
     /// The turn last shown (radians, signed).
     shown: f32,
 }
@@ -78,17 +157,12 @@ impl LeafRig {
     /// space), its placement's rotation and its frame (`fnv_world::doorway::door_frame`):
     /// closed, with no swing yet.
     pub fn new(form_id: u32, base: Transform, bounds: ([f32; 3], [f32; 3]), rot: [f32; 3], frame: &DoorFrame) -> LeafRig {
-        // The frame's width axis in the model's space: the row-major rotation read as
-        // columns is its inverse.
-        let u = frame.u();
-        let u_model = Mat3::from_cols_array(&ref_rotation(rot)) * Vec3::new(u[0], u[1], 0.0);
-        let ends = leaf_hinges(bounds, u_model.to_array()).map(Vec3::from_array);
-        LeafRig { form_id, base, hinge: Vec3::ZERO, sign: 0.0, ends, shown: 0.0 }
+        LeafRig { form_id, base, hinge: Vec3::ZERO, sign: 0.0, bounds, axes: frame_in_model(frame, rot), shown: 0.0 }
     }
 
     /// The hinge and turn of `swing`.
     fn hinged(&self, swing: LeafSwing) -> (Vec3, f32) {
-        (self.ends[usize::from(swing.hinge > 0.0)], leaf_turn(swing.hinge, swing.opens))
+        (Vec3::from_array(flush_hinge(self.bounds, self.axes.0, self.axes.1, swing.hinge, swing.opens)), leaf_turn(swing.hinge, swing.opens))
     }
 
     /// Its transform turned `angle` radians open (`fnv_collide::swing::swing_angle`).
@@ -102,20 +176,21 @@ impl LeafRig {
 pub fn script_drawn(mut commands: Commands, mut models: nvf_assets::model::ModelCtx, added: Query<(Entity, &nvf_play::script_draw::ScriptDrawnDoor), Added<nvf_play::script_draw::ScriptDrawnDoor>>) {
     for (e, d) in &added {
         let Some(model) = models.model(&d.path) else { continue };
-        commands.entity(e).insert(DoorRig::new(d.reference, model, &d.path, d.nodes.clone(), d.open_by_default, false));
+        commands.entity(e).insert(DoorRig::new(d.reference, model, &d.path, d.nodes.clone(), d.open_by_default, None));
         info!("door: 0x{:08X} drawn at run time, posed as a door", d.reference);
     }
 }
 
 /// Know newly drawn doors in [`Doors`] (as the simulation has them, else as placed): a
-/// seamless door's load door as one (`Doors::register_load_door`), a leaf with its
-/// generated swing's timing (`DoorTiming::leaf`; a leaf is drawn only with the game).
+/// seamless door's load door as one (`Doors::register_load_door`) on the generated swing's
+/// timing (`DoorTiming::leaf`: it does not play its sequences, and its DOOR record's sounds
+/// play), as a leaf is (a leaf is drawn only with the game).
 pub fn register(rigs: Query<&DoorRig, Added<DoorRig>>, leaves: Query<&LeafRig, Added<LeafRig>>, mut doors: ResMut<Doors>, sim: Option<Res<SimState>>) {
     for rig in &rigs {
         if let Some(t) = rig.timing() {
             let open = initial_open(sim.as_deref(), rig.form_id, rig.open_by_default);
-            if rig.load {
-                doors.register_load_door(rig.form_id, open, t);
+            if rig.load.is_some() {
+                doors.register_load_door(rig.form_id, open, DoorTiming::leaf());
             } else {
                 doors.register(rig.form_id, open, t);
             }
@@ -129,20 +204,41 @@ pub fn register(rigs: Query<&DoorRig, Added<DoorRig>>, leaves: Query<&LeafRig, A
 /// Test aid `--open-doors`: open each door that opens in place once, when it is first
 /// drawn (a seamless door's load doors open with their staged place, #5771).
 pub fn open_all(rigs: Query<&DoorRig, Added<DoorRig>>, mut doors: ResMut<Doors>) {
-    for rig in rigs.iter().filter(|r| !r.load) {
+    for rig in rigs.iter().filter(|r| r.load.is_none()) {
         doors.set_open(rig.form_id, true);
     }
 }
 
-/// Pose each drawn door whose state changed since it was last shown.
-pub fn pose(doors: Res<Doors>, mut rigs: Query<&mut DoorRig>, mut transforms: Query<&mut Transform>) {
+/// Pose each drawn door whose state changed since it was last shown. A seamless door's load
+/// door takes its swing from its staged pair's (`nvf_play::seamless::StagedPlace::swing`:
+/// the near one for the staged link's door, the far one for its partner) while it stands
+/// shut, and from then on is drawn by it ([`swing_rig`]), as a [`LeafRig`] is.
+pub fn pose(doors: Res<Doors>, staged: Option<Res<Staged>>, mut rigs: Query<&mut DoorRig>, mut transforms: Query<&mut Transform>) {
+    let pair = staged.as_deref().and_then(|s| s.0.as_ref()).map(|s| (s.link, s.swing));
     for mut rig in &mut rigs {
-        let Some(want) = doors.get(rig.form_id).map(|d| d.motion.pose()) else { continue };
+        let Some(motion) = doors.get(rig.form_id).map(|d| d.motion) else { continue };
+        if rig.load.is_some() {
+            if motion.closed() {
+                let swing = pair.and_then(|(link, swing)| match rig.form_id {
+                    id if id == link.door => swing.near.map(|s| (s, link.near)),
+                    id if id == link.partner => swing.far.map(|s| (s, link.far)),
+                    _ => None,
+                });
+                if let Some((s, drawn)) = swing.filter(|(s, _)| rig.swing.as_ref().is_none_or(|(had, _)| had != s)).and_then(|(s, frame)| Some((s, rig.swing_of(s, &frame)?))) {
+                    (rig.swing, rig.swung) = (Some((s, drawn)), f32::NAN);
+                }
+            }
+            if rig.swing.is_some() {
+                swing_rig(&mut rig, &motion, &mut transforms);
+                continue;
+            }
+        }
+        let want = motion.pose();
         if rig.shown == Some(want) {
             continue;
         }
         let Some(clips) = rig.model.rig.as_ref().and_then(|r| r.door.as_ref()) else { continue };
-        if doors.get(rig.form_id).is_some_and(|d| d.motion.closed()) {
+        if motion.closed() {
             // Closed: the nodes the sequences move go back to their stored pose.
             let stored = rig.model.rig.as_ref().map(|r| r.nodes.as_slice()).unwrap_or_default();
             for (name, &e) in &rig.nodes {
@@ -160,6 +256,40 @@ pub fn pose(doors: Res<Doors>, mut rigs: Query<&mut DoorRig>, mut transforms: Qu
         p.time = clip.start + want.1;
         p.step(0.0, true, &mut transforms);
         rig.shown = Some(want);
+    }
+}
+
+/// [design, #5771] Draw a seamless load door's generated swing as its clock `motion` stands
+/// (`fnv_collide::swing::swing_angle`): its moving nodes turned that far, or its "Open" clip
+/// played that far towards its quarter turn.
+fn swing_rig(rig: &mut DoorRig, motion: &DoorMotion, transforms: &mut Query<&mut Transform>) {
+    let open = swing_angle(motion, LEAF_SWING_SECS);
+    let Some((_, drawn)) = &rig.swing else { return };
+    match drawn {
+        RigSwing::Turned { nodes, turn } => {
+            let angle = open * turn;
+            if angle == rig.swung {
+                return;
+            }
+            let r = Affine3A::from_rotation_z(angle);
+            for &(e, before, after) in nodes {
+                if let Ok(mut t) = transforms.get_mut(e) {
+                    *t = Transform::from_matrix(Mat4::from(before * r * after));
+                }
+            }
+            rig.swung = angle;
+        }
+        RigSwing::Played { quarter } => {
+            let time = quarter * open / FRAC_PI_2;
+            if time == rig.swung {
+                return;
+            }
+            let Some(clips) = rig.model.rig.as_ref().and_then(|r| r.door.as_ref()) else { return };
+            let mut p = Playing::new(&rig.source, &clips.open, |n| rig.nodes.get(n).copied());
+            p.time = clips.open.start + time;
+            p.step(0.0, true, transforms);
+            rig.swung = time;
+        }
     }
 }
 
@@ -199,38 +329,68 @@ mod tests {
     use std::f32::consts::FRAC_PI_2;
 
     /// #5771: a leaf at rest is drawn where its reference stands, whatever its swing; turned
-    /// a quarter turn, its hinge stays at the end of the opening the swing names and its free
-    /// edge stands a leaf's width out on the side it opens to (moved from across the
-    /// opening), for every hinge and side, with the door turned on its placement.
+    /// a quarter turn, its hinge stays at the end of the opening the swing names, on the face
+    /// away from the side it opens to, and the whole leaf stands beside the opening (none of
+    /// it within the opening's width), from the opening's plane out a leaf's width on the side
+    /// it opens to, for every hinge and side, with the door turned on its placement.
     #[test]
-    fn a_leaf_turns_about_its_hinge_to_the_side_it_opens_to() {
-        // nvgoodspringshomeextdoor.nif-like bounds (thin along x), turned 30 degrees.
-        let bounds = ([-7.1, -45.3, -71.6], [2.8, 45.3, 71.6]);
+    fn a_leaf_turns_about_its_hinge_to_stand_beside_its_opening() {
+        // nvgoodspringshomeextdoor.nif-like bounds (thin along x, 9.9 thick), turned 30 degrees.
+        let bounds: ([f32; 3], [f32; 3]) = ([-7.1, -45.3, -71.6], [2.8, 45.3, 71.6]);
+        let thick = bounds.1[0] - bounds.0[0];
         let (pos, rot) = ([1000.0, -2000.0, 50.0], [0.0, 0.0, 30f32.to_radians()]);
         let place = nvf_play::moved::ref_affine(pos, rot, 1.0);
         let base = Transform::from_matrix(Mat4::from(place));
         let front = place.transform_point3(Vec3::new(100.0, 0.0, 0.0)).to_array();
         let frame = fnv_world::doorway::door_frame(pos, rot, 1.0, bounds, front).expect("upright");
-        let (n, u) = (Vec3::new(frame.n[0], frame.n[1], 0.0), Vec3::new(frame.u()[0], frame.u()[1], 0.0));
-        let width = 2.0 * frame.half_width;
+        let (hw, width) = (frame.half_width, 2.0 * frame.half_width);
+        let corners: Vec<Vec3> = (0..8).map(|i| Vec3::new([bounds.0[0], bounds.1[0]][i & 1], [bounds.0[1], bounds.1[1]][(i >> 1) & 1], [bounds.0[2], bounds.1[2]][i >> 2])).collect();
         for hinge in [1.0f32, -1.0] {
             for opens in [1.0f32, -1.0] {
                 let mut rig = LeafRig::new(7, base, bounds, rot, &frame);
                 assert!(rig.posed(FRAC_PI_2).to_matrix().abs_diff_eq(base.to_matrix(), 1e-4), "no swing yet: closed");
-                (rig.hinge, rig.sign) = rig.hinged(LeafSwing { hinge, opens });
+                (rig.hinge, rig.sign) = rig.hinged(LeafSwing { hinge, opens, ..LeafSwing::default() });
                 assert!(rig.posed(0.0).to_matrix().abs_diff_eq(base.to_matrix(), 1e-4), "at rest: the reference's place");
-                let free = rig.ends[usize::from(hinge < 0.0)];
                 let at = |t: Transform, p: Vec3| t.transform_point(p);
                 let pivot = at(base, rig.hinge);
                 let local = frame.local(pivot.to_array());
-                assert!((local[0] - hinge * frame.half_width).abs() < 1e-2 && local[1].abs() < 1e-2, "hinge {hinge}: {local:?}");
+                assert!((local[0] - hinge * hw).abs() < 1e-2 && (local[1] + opens * thick * 0.5).abs() < 1e-2, "hinge {hinge} opens {opens}: {local:?}");
                 let open = rig.posed(FRAC_PI_2);
                 assert!(at(open, rig.hinge).abs_diff_eq(pivot, 1e-2), "the hinge stays");
-                let (closed_edge, open_edge) = (at(base, free) - pivot, at(open, free) - pivot);
-                assert!((closed_edge.dot(u) + hinge * width).abs() < 1e-2, "closed: across the opening, {closed_edge:?}");
-                let d = open_edge;
-                assert!((d.dot(n) - opens * width).abs() < 1e-2 && d.dot(u).abs() < 1e-2 && d.z.abs() < 1e-2, "hinge {hinge} opens {opens}: {d:?}");
+                for &c in &corners {
+                    let [u, n, _] = frame.local(at(open, c).to_array());
+                    assert!(u * hinge >= hw - 1e-2 && u * hinge <= hw + thick + 1e-2, "hinge {hinge} opens {opens}: {c} at u {u}, within the opening");
+                    assert!(n * opens >= -thick * 0.5 - 1e-2 && n * opens <= width - thick * 0.5 + 1e-2, "hinge {hinge} opens {opens}: {c} at n {n}");
+                }
             }
+        }
+    }
+
+    /// #5771: a seamless door with sequences turns only the node its Open sequence moves:
+    /// at rest the node keeps its stored local transform; turned, every point under it stands
+    /// where `T(hinge) · Rz(angle) · T(-hinge)` takes it in the model's space (the hinge
+    /// itself stays), whatever the transforms of the nodes above it.
+    #[test]
+    fn a_door_with_sequences_turns_the_node_its_open_sequence_moves() {
+        let node = |parent: Option<usize>, local: Transform| RigNode { name: None, parent, local, hidden: false, billboard: None };
+        // Root → NonAccum (turned and moved) → leaf node at its hinge corner → leaf shape.
+        let nodes = vec![
+            node(None, Transform::IDENTITY),
+            node(Some(0), Transform::from_xyz(5.0, -3.0, 2.0).with_rotation(Quat::from_rotation_z(0.4))),
+            node(Some(1), Transform::from_xyz(3.0, 60.0, 0.0)),
+            node(Some(2), Transform::from_xyz(1.0, 0.0, 0.0)),
+        ];
+        let hinge = Vec3::new(4.0, 70.0, 0.0);
+        let turns = node_turns(&nodes, &[2], hinge);
+        let &[(2, before, after)] = turns.as_slice() else { panic!("{turns:?}") };
+        assert!((before * after).abs_diff_eq(nodes[2].local.compute_affine(), 1e-4), "at rest: its stored transform");
+        let angle = 1.2;
+        let parent = rest_in_model(&nodes, Some(1));
+        let shape = rest_in_model(&nodes, Some(3));
+        let turned = parent * before * Affine3A::from_rotation_z(angle) * after * nodes[3].local.compute_affine();
+        for p in [Vec3::ZERO, Vec3::new(-2.0, 30.0, 150.0)] {
+            let want = hinge + Quat::from_rotation_z(angle) * (shape.transform_point3(p) - hinge);
+            assert!(turned.transform_point3(p).abs_diff_eq(want, 1e-3), "{p}: {} against {want}", turned.transform_point3(p));
         }
     }
 }

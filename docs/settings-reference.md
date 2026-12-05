@@ -294,10 +294,8 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
 
 ### `autosave-travel`: Autosave after travel
 
-- On the page: On: the game saves to the autosave slot after each loading screen or
-  seamless door (doors, coc, a script moving you); fast travel has its own row.
-- In full: a load door taken with the NVF Features row Seamless doors on counts as a
-  travel: the autosave waits until the door's fade has cleared.
+- On the page: On: the game saves to the autosave slot after each loading screen (doors,
+  coc, a script moving you); fast travel has its own row.
 - Registered in `engine/nvf-play/src/save.rs`
 
 ### `autosave-fast-travel`: Save on fast travel

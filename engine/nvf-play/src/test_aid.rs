@@ -146,6 +146,11 @@
 //! hand as usual and only logs its frame times, and a load's new run keeps them
 //! (nvforever handoff.rs) [owner 2026-10-27: hitch logging for a session played from MO2].
 //!
+//! `NVF_PLAY_HANDS_ON=1` (not a test aid; the smoke runner's `--hands-on`): an unattended run
+//! still has the mouse grabbed while its window has the focus, so whoever watches it can look
+//! around and aim as in play while the aids drive it ([`HandsOn`]) [owner 2026-12-04: "make
+//! it so i can control the smoke test"]. Everything else stays unattended.
+//!
 //! Debug switches for a session played by hand (off unless set; development tools, not
 //! part of a release; the run stays attended):
 //!
@@ -527,6 +532,17 @@ impl Unattended {
     }
 }
 
+/// `NVF_PLAY_HANDS_ON` set: the mouse is grabbed and turns the view in an unattended run too
+/// (module notes).
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HandsOn(pub bool);
+
+impl HandsOn {
+    pub fn from_env() -> HandsOn {
+        HandsOn(std::env::var("NVF_PLAY_HANDS_ON").is_ok_and(|v| !v.is_empty() && v != "0"))
+    }
+}
+
 /// Scheduled actions.
 #[derive(Resource, Default)]
 struct Aids {
@@ -546,7 +562,10 @@ struct Aids {
 }
 
 pub(crate) fn setup(app: &mut App) {
-    app.insert_resource(Unattended::from_env());
+    app.insert_resource(Unattended::from_env()).insert_resource(HandsOn::from_env());
+    if HandsOn::from_env().0 {
+        app.add_systems(Startup, || info!("test aid: NVF_PLAY_HANDS_ON: the mouse is grabbed and turns the view while the aids drive the run"));
+    }
     activation_sweep::setup(app);
     // The test aid and the debug switch of the same name do the same; only the test aid
     // makes the run unattended.

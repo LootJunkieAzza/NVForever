@@ -644,7 +644,7 @@ fn init_player(mut commands: Commands, d: Res<PlayWorld>, sim: Res<SimState>, mu
 fn grab_cursor(
     state: Res<State<PlayState>>,
     d: Res<PlayWorld>,
-    unattended: Option<Res<crate::test_aid::Unattended>>,
+    (unattended, hands_on): (Option<Res<crate::test_aid::Unattended>>, Option<Res<crate::test_aid::HandsOn>>),
     hud: Option<Res<crate::script_hud::ScriptHud>>,
     look: Option<Res<crate::dialogue::FreeLook>>,
     over_lock: Option<Res<crate::lockpick::PointerOverLock>>,
@@ -672,7 +672,9 @@ fn grab_cursor(
     // A script's HUD cursor (ToggleHUDCursor, `crate::script_switches`): the pointer shows
     // over the world, free.
     let hud_cursor = switches.is_some_and(|s| s.hud_cursor) && *state.get() == PlayState::Playing;
-    let driven = d.auto_walk > 0.0 || unattended.is_some_and(|u| u.0);
+    // An unattended run leaves the mouse to the desktop, unless whoever watches it takes it
+    // (`NVF_PLAY_HANDS_ON`, `crate::test_aid::HandsOn`).
+    let driven = d.auto_walk > 0.0 || (unattended.is_some_and(|u| u.0) && !hands_on.is_some_and(|h| h.0));
     let boxed = hud.is_some_and(|h| h.front().is_some());
     // Also while an actor speaks in a conversation (free look, `crate::dialogue`), and
     // kept through a loading screen: the player is back in the world after it.

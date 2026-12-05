@@ -7,6 +7,8 @@
 //! - [`terrain`]: one heightfield per exterior cell
 //! - [`world`]: the world, bodies, stepping, queries
 //! - [`character`]: the character controller
+//! - [`doorway`]: the passage through an open seamless door (the references a character
+//!   walks through there)
 //! - [`air`]: horizontal motion in the air and after landings
 //! - [`arrival`]: where an actor comes to rest after a teleport (shared by the tools and
 //!   the game)
@@ -38,6 +40,7 @@ pub mod character;
 pub mod convert;
 #[cfg(feature = "debug-lines")]
 pub mod debug_lines;
+pub mod doorway;
 pub mod drawn;
 pub mod gore;
 pub mod grab;

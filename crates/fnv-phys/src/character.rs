@@ -16,6 +16,7 @@ use rapier3d::control::{CharacterAutostep, CharacterCollision, CharacterLength, 
 use rapier3d::math::{Pose, Vector};
 use rapier3d::parry::query::{DefaultQueryDispatcher, PersistentQueryDispatcher, ShapeCastOptions};
 use rapier3d::prelude::*;
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
 pub struct CharacterParams {
@@ -239,6 +240,13 @@ pub struct Character {
     /// included, as with a moving platform [observed: an actor walking past the standing
     /// player took it along at its own speed from 3.5 units away, rapier 0.36.0].)
     pub passes_characters: bool,
+    /// The passage of an open seamless door this character may walk through
+    /// ([`crate::doorway`], #5771): at each step that starts with its feet inside it
+    /// ([`crate::doorway::Doorway::inside`]), the references that block the opening do not
+    /// stop its horizontal moves, which are made apart from its vertical one, and its centre
+    /// keeps within the opening's width. Set by the game while a door pair stands open; `None`
+    /// otherwise, after a placement and after a hand-over to another world.
+    pub doorway: Option<crate::doorway::Doorway>,
     /// Steps climbed by [`step_up_move`] (a count for reports).
     pub stepped: u32,
     /// The height a run of [`step_up_move`]'s steps started from ([`crest_base`]), kept
@@ -437,6 +445,7 @@ impl PhysWorld {
             air_top_z: None,
             ground_gap: None,
             passes_characters: false,
+            doorway: None,
             stepped: 0,
             perch_base: None,
             hold_when_stuck: false,
@@ -465,8 +474,8 @@ impl PhysWorld {
     /// with it as it was: on the ground or in the air (the air rules', the landing
     /// profile's and swimming's state), its switches and counts; the heights it keeps (where
     /// it walked off, its highest point in the air, a step-up run's base) move with the
-    /// feet. It is no longer held where it got stuck ([`Held`]): it was moved [design,
-    /// #5771].
+    /// feet. It is no longer held where it got stuck ([`Held`]), nor in a doorway's passage
+    /// (one of the world left): it was moved [design, #5771].
     pub fn move_character_to(&mut self, from: &mut PhysWorld, c: Character, feet: [f32; 3], velocity: [f32; 3]) -> Character {
         from.remove_body(c.body);
         let rise = feet[2] - c.feet[2];
@@ -482,6 +491,7 @@ impl PhysWorld {
             air_top_z: moved(c.air_top_z),
             perch_base: moved(c.perch_base),
             held: None,
+            doorway: None,
             ..c
         }
     }
@@ -523,7 +533,8 @@ impl PhysWorld {
         true
     }
 
-    /// Move a character teleport-style (no sweep), e.g. on a door transition.
+    /// Move a character teleport-style (no sweep), e.g. on a door transition. It is out of any
+    /// doorway's passage ([`Character::doorway`]) until the game gives it one again.
     pub fn place_character(&mut self, c: &mut Character, feet: [f32; 3]) {
         c.feet = feet;
         c.vertical_speed = 0.0;
@@ -533,6 +544,7 @@ impl PhysWorld {
         c.walked_off_z = None;
         c.air_top_z = None;
         c.held = None;
+        c.doorway = None;
         c.perch_base = None;
         let center = c.center(self.k);
         self.w.bodies[c.body].set_translation(center, true);
@@ -668,8 +680,14 @@ impl PhysWorld {
         let k = self.k;
         let ignore = c.ignore_layers;
         let passes = c.passes_characters;
-        let solid = solid_for(ignore, passes);
+        let solid = solid_for(ignore, passes, &[]);
         let filter = QueryFilter::default().exclude_sensors().exclude_rigid_body(c.body).predicate(&solid);
+        // In an open seamless door's passage (`crate::doorway`, #5771) the references that
+        // block the opening do not stop the horizontal sweeps (`filter_h`); the support, the
+        // vertical moves, the settling and a step's lift and set-down keep to everything.
+        let passage = c.doorway.as_ref().filter(|d| d.inside(c.feet, c.params.radius)).cloned();
+        let solid_h = solid_for(ignore, passes, passage.as_ref().map_or(&[][..], |d| &d.bypass[..]));
+        let filter_h = QueryFilter::default().exclude_sensors().exclude_rigid_body(c.body).predicate(&solid_h);
         let walkable = c.params.max_slope_deg.to_radians().cos();
 
         // The support and the gap to keep from it.
@@ -754,13 +772,14 @@ impl PhysWorld {
         // the B11 tree drops and `mv_diag_fence_edge` kept their x and y within 0-5 units,
         // physics.md §6.4.1], where rapier's controller slides it off contacts steeper than
         // the slope limit. The horizontal motion is made first, sliding along walls.
-        let two_phase = !c.swimming && !on_walkable;
+        let two_phase = (!c.swimming && !on_walkable) || passage.is_some();
         // Hits of the controller's first move (one a sweep), for `Held`.
         let sweeps;
         let mut moved = if two_phase {
             let q = self.w.query_pipeline_with_filter(filter);
             let air = KinematicCharacterController { snap_to_ground: None, ..kcc };
-            let h = air.move_shape(dt, &q, c.shape.as_ref(), &pos, Vector::new(desired.x, desired.y, 0.0) * k, |hit| collisions.push(hit));
+            // In a passage, what blocks the opening is passed by the horizontal sweep only.
+            let h = air.move_shape(dt, &self.w.query_pipeline_with_filter(filter_h), c.shape.as_ref(), &pos, Vector::new(desired.x, desired.y, 0.0) * k, |hit| collisions.push(hit));
             sweeps = collisions.len();
             let fall = KinematicCharacterController { slide: false, autostep: None, ..air };
             let from = Pose::from_translation(pos.translation + h.translation);
@@ -775,7 +794,7 @@ impl PhysWorld {
                 is_sliding_down_slope: false,
             }
         } else {
-            let q = self.w.query_pipeline_with_filter(filter);
+            let q = self.w.query_pipeline_with_filter(filter_h);
             let m = kcc.move_shape(dt, &q, c.shape.as_ref(), &pos, desired * k, |hit| collisions.push(hit));
             sweeps = collisions.len();
             m
@@ -795,7 +814,7 @@ impl PhysWorld {
         // issue #1086].
         let may_wedge = !two_phase && !walls.is_empty() && horizontal[0].hypot(horizontal[1]) >= WEDGE_MIN_SPEED;
         if may_wedge {
-            let q = self.w.query_pipeline_with_filter(filter);
+            let q = self.w.query_pipeline_with_filter(filter_h);
             let reach = (c.gap.max(c.params.skin) + WALL_MARGIN) * k;
             let aabb = c.shape.compute_aabb(&pos).loosened(reach);
             let mut manifolds: Vec<ContactManifold> = Vec::new();
@@ -836,7 +855,7 @@ impl PhysWorld {
             }
             collisions.clear();
             let from = Pose::from_translation(pos.translation + moved.translation);
-            let q = self.w.query_pipeline_with_filter(filter);
+            let q = self.w.query_pipeline_with_filter(filter_h);
             let more = kcc.move_shape(dt, &q, c.shape.as_ref(), &from, missing, |hit| collisions.push(hit));
             touched_handles.extend(collisions.iter().map(|h| h.handle));
             moved.translation += more.translation;
@@ -859,6 +878,7 @@ impl PhysWorld {
         let may_step = !c.swimming && !jumping && c.vertical_speed <= 0.0 && (c.grounded || on_walkable) && c.params.step_height > 0.0;
         if may_step && blocked && (wedged_from.is_some() || collisions.iter().any(|h| h.hit.normal1.z < walkable && h.hit.normal1.z > -walkable)) {
             let q = self.w.query_pipeline_with_filter(filter);
+            let q_h = self.w.query_pipeline_with_filter(filter_h);
             // Lifted by the headroom above the head, at most `step_height`: a doorway's
             // lintel or a roof's edge leaves less.
             let offset = c.gap.min(WALL_GAP).max(c.params.skin);
@@ -873,7 +893,7 @@ impl PhysWorld {
                 .map_or(c.params.step_height, |(_, hit)| (hit.time_of_impact / k - STEP_UP_MARGIN).clamp(0.0, c.params.step_height));
             let want = Vector::new(desired.x, desired.y, 0.0) * k;
             let base = crest_base(&q, c, walkable, k);
-            if let Some((t, hits)) = (lift >= MIN_STEP_UP).then(|| step_up_move(&q, &kcc, c, &pos, want, lift, walkable, base, k, dt)).flatten() {
+            if let Some((t, hits)) = (lift >= MIN_STEP_UP).then(|| step_up_move(&q, &q_h, &kcc, c, &pos, want, lift, walkable, base, k, dt)).flatten() {
                 if t.x * want.x + t.y * want.y > moved.translation.x * want.x + moved.translation.y * want.y + 1e-3 * k {
                     collisions = hits;
                     touched_handles.extend(collisions.iter().map(|h| h.handle));
@@ -939,6 +959,14 @@ impl PhysWorld {
                 }
             }
         }
+        // Within the opening's width while in a passage: the walls beside the opening are
+        // passed by the sweeps there, never walked into.
+        if let Some(d) = &passage {
+            let to = arr3(vec3(c.feet) + moved.translation / k);
+            let kept = d.clamp_lateral(to, c.params.radius);
+            moved.translation.x += (kept[0] - to[0]) * k;
+            moved.translation.y += (kept[1] - to[1]) * k;
+        }
         // Bodies heavier than `PUSH_MAX_MASS` do not give way to a character (the
         // cars, physics.md §6.10).
         {
@@ -948,7 +976,8 @@ impl PhysWorld {
                 body.is_none_or(|b| !b.is_dynamic() || b.mass() <= PUSH_MAX_MASS)
             });
         }
-        let push = Push { kcc, dt, ignore, passes, collisions: if c.params.push_mass > 0.0 { collisions } else { Vec::new() } };
+        let bypass = passage.as_ref().map(|d| d.bypass.clone());
+        let push = Push { kcc, dt, ignore, passes, bypass, collisions: if c.params.push_mass > 0.0 { collisions } else { Vec::new() } };
         // Downward speed where the feet met the ground, for a landing. The speed at the
         // step's end comes up to a step's gravity (g·dt) after the touchdown, and where a
         // step's end falls in rapier's grounded band depends on the step, so both differed
@@ -1155,7 +1184,7 @@ impl PhysWorld {
         if !held.idle_static {
             c.held_steps += 1;
         }
-        let push = Push { kcc: c.controller(self.k), dt, ignore: c.ignore_layers, passes: c.passes_characters, collisions: Vec::new() };
+        let push = Push { kcc: c.controller(self.k), dt, ignore: c.ignore_layers, passes: c.passes_characters, bypass: None, collisions: Vec::new() };
         let step = CharacterStep { feet: c.feet, grounded: true, sliding: false, landed_speed: None, gap: c.gap, swimming: false, touched };
         Some((step, push))
     }
@@ -1165,7 +1194,7 @@ impl PhysWorld {
     /// impulses, and the character goes to its new place at the next step.
     pub fn apply_move(&mut self, c: &Character, push: Push) {
         if !push.collisions.is_empty() {
-            let solid = solid_for(push.ignore, push.passes);
+            let solid = solid_for(push.ignore, push.passes, push.bypass.as_deref().unwrap_or(&[]));
             let filter = QueryFilter::default().exclude_sensors().exclude_rigid_body(c.body).predicate(&solid);
             let w = &mut self.w;
             let mut q = w.broad_phase.as_query_pipeline_mut(
@@ -1193,15 +1222,17 @@ pub struct Push {
     dt: f32,
     ignore: crate::layers::LayerSet,
     passes: bool,
+    /// The references a seamless door's passage let the move through ([`Character::doorway`]).
+    bypass: Option<Arc<[u32]>>,
     collisions: Vec<CharacterCollision>,
 }
 
-/// What a character collides with: placed objects not on the layers it ignores, other
-/// characters unless it passes through them; never actor hit volumes (shots only,
-/// combat.md §5.2).
-fn solid_for(ignore: crate::layers::LayerSet, passes: bool) -> impl Fn(ColliderHandle, &Collider) -> bool {
+/// What a character collides with: placed objects not on the layers it ignores nor among
+/// the references a seamless door's passage lets it through (`bypass`), other characters
+/// unless it passes through them; never actor hit volumes (shots only, combat.md §5.2).
+fn solid_for(ignore: crate::layers::LayerSet, passes: bool, bypass: &[u32]) -> impl Fn(ColliderHandle, &Collider) -> bool + '_ {
     move |_: ColliderHandle, co: &Collider| match Owner::decode(co.user_data) {
-        Some(Owner::Ref { layer, .. }) => !ignore.contains(layer),
+        Some(Owner::Ref { form_id, layer, .. }) => !ignore.contains(layer) && !bypass.contains(&form_id),
         Some(Owner::Actor { .. }) => false,
         Some(Owner::Character { .. }) => !passes,
         _ => true,
@@ -1300,7 +1331,8 @@ const STEP_PROBE: f32 = 19.0;
 /// 17) needed a jump.
 ///
 /// Here: lift the shape by `lift` (the headroom, at most `step_height`), move it by the
-/// horizontal `want` (sliding along walls), and put it down again onto what is below. It
+/// horizontal `want` (sliding along walls; through `q_h`, which passes a seamless door's
+/// passage, `q` for the rest), and put it down again onto what is below. It
 /// climbs only onto a walkable top: straight down from the axis, or from `STEP_PROBE`
 /// ahead of it (the cone resting on the edge, the tip short of the top), a walkable
 /// surface within a few units of where the feet came down; or onto a crest no higher
@@ -1317,6 +1349,7 @@ const STEP_PROBE: f32 = 19.0;
 #[allow(clippy::too_many_arguments)]
 fn step_up_move(
     q: &rapier3d::pipeline::QueryPipeline,
+    q_h: &rapier3d::pipeline::QueryPipeline,
     kcc: &KinematicCharacterController,
     c: &Character,
     pos: &Pose,
@@ -1331,7 +1364,7 @@ fn step_up_move(
     let up = Vector::Z * lift * k;
     let lifted = Pose::from_translation(pos.translation + up);
     let mut hits = Vec::new();
-    let h = flat.move_shape(dt, q, c.shape.as_ref(), &lifted, want, |hit| hits.push(hit));
+    let h = flat.move_shape(dt, q_h, c.shape.as_ref(), &lifted, want, |hit| hits.push(hit));
     let across = Vector::new(h.translation.x, h.translation.y, 0.0);
     if across.length() < 1e-3 * k {
         return None;

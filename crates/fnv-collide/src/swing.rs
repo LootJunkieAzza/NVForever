@@ -50,6 +50,20 @@ pub fn leaf_hinges(bounds: ([f32; 3], [f32; 3]), u_model: [f32; 3]) -> [[f32; 3]
     [minus, plus]
 }
 
+/// The vertical line a leaf turns about so that, open, it stands wholly beside its opening,
+/// none of its thickness in the way (a door hung in its jamb): the `hinge` end of its bounds'
+/// width axis ([`leaf_hinges`]: +1 the `+u` end) on the face away from the side it opens to
+/// (`opens`: +1 its front), `u_model` and `n_model` being the door frame's width axis and
+/// front normal turned into the model's space [design, #5771].
+pub fn flush_hinge(bounds: ([f32; 3], [f32; 3]), u_model: [f32; 3], n_model: [f32; 3], hinge: f32, opens: f32) -> [f32; 3] {
+    let (min, max) = bounds;
+    let mut p = leaf_hinges(bounds, u_model)[usize::from(hinge > 0.0)];
+    // The thin axis: x unless y is the thinner one (as `leaf_hinges` reads the bounds).
+    let thin = usize::from(max[0] - min[0] > max[1] - min[1]);
+    p[thin] -= opens * (max[thin] - min[thin]) * 0.5 * if n_model[thin] < 0.0 { -1.0 } else { 1.0 };
+    p
+}
+
 /// Which way a leaf turns about its model's up axis (+1 counter-clockwise seen from above,
 /// -1 clockwise) when it hinges on the `hinge` end of its frame's width axis (+1 the `+u`
 /// end, -1 the `-u` end) and opens to the `opens` side (+1 its front `+n`, -1 its back `-n`):
@@ -129,6 +143,31 @@ mod tests {
                 // A width out along the side it opens to, nothing along the opening.
                 let (along_n, along_u) = (to[0] * n[0] + to[1] * n[1], to[0] * u[0] + to[1] * u[1]);
                 assert!((along_n - 90.0 * opens).abs() < 1e-3 && along_u.abs() < 1e-3, "hinge {hinge} opens {opens}: {to:?}");
+            }
+        }
+    }
+
+    /// #5771: a leaf turned a quarter turn about its flush hinge stands wholly beside its
+    /// opening, on the side it opens to: none of it within the opening's width, from the
+    /// opening's plane (less half its thickness) out a width on that side.
+    #[test]
+    fn a_leaf_turned_on_its_flush_hinge_stands_beside_its_opening() {
+        // 90 wide along y, 10 thin along x; the frame: n = +x, u = +y (or both turned round).
+        let bounds = ([-5.0, -45.0, 0.0], [5.0, 45.0, 200.0]);
+        for flip in [1.0f32, -1.0] {
+            let (n, u) = ([flip, 0.0], [0.0, flip]);
+            for hinge in [1.0f32, -1.0] {
+                for opens in [1.0f32, -1.0] {
+                    let p = flush_hinge(bounds, [u[0], u[1], 0.0], [n[0], n[1], 0.0], hinge, opens);
+                    let (s, c) = (FRAC_PI_2 * leaf_turn(hinge, opens)).sin_cos();
+                    for corner in [[-5.0, -45.0], [-5.0, 45.0], [5.0, -45.0], [5.0, 45.0]] {
+                        let d = [corner[0] - p[0], corner[1] - p[1]];
+                        let to = [p[0] + c * d[0] - s * d[1], p[1] + s * d[0] + c * d[1]];
+                        let (along_n, along_u) = (to[0] * n[0] + to[1] * n[1], to[0] * u[0] + to[1] * u[1]);
+                        assert!(along_u * hinge >= 45.0 - 1e-3 && along_u * hinge <= 55.0 + 1e-3, "flip {flip} hinge {hinge} opens {opens}: {to:?} within the opening");
+                        assert!(along_n * opens >= -5.0 - 1e-3 && along_n * opens <= 85.0 + 1e-3, "flip {flip} hinge {hinge} opens {opens}: {to:?} out on its side");
+                    }
+                }
             }
         }
     }
