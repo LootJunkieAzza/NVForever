@@ -524,8 +524,8 @@ fn apply_skins(
 }
 
 /// Cut each severed part's ragdoll bodies from the rest (idempotent; again after the
-/// ragdoll is built anew).
-fn cut_ragdolls(script: Option<Res<ScriptState>>, combat: Res<Combat>, corpses: Query<(&ActorRig, &Corpse, Option<&LimbRig>)>, mut phys: ResMut<PhysState>, mut gore: ResMut<Gore>) {
+/// ragdoll is built anew), in the world the ragdoll is in (its place's, #5771).
+fn cut_ragdolls(script: Option<Res<ScriptState>>, combat: Res<Combat>, corpses: Query<(&ActorRig, &Corpse, Option<&LimbRig>)>, (mut phys, mut staged_phys): (ResMut<PhysState>, Option<ResMut<nvf_play::phys::StagedPhys>>), mut gore: ResMut<Gore>) {
     let Some(game) = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game) else { return };
     for (rig, corpse, limb) in &corpses {
         if !corpse.live {
@@ -542,7 +542,8 @@ fn cut_ragdolls(script: Option<Res<ScriptState>>, combat: Res<Combat>, corpses: 
             if bodies.is_empty() {
                 continue;
             }
-            let n = phys.world.cut_ragdoll(rig.reference, &bodies);
+            let Some((_, p)) = crate::ragdoll::holding(rig.reference, &mut phys, staged_phys.as_deref_mut()) else { continue };
+            let n = p.world.cut_ragdoll(rig.reference, &bodies);
             if n > 0 {
                 gore.joints_cut += n as u32;
                 info!("dismember: {:08X} part at location {location} cut from its ragdoll ({n} joint(s))", rig.reference);

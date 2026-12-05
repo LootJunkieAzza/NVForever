@@ -25,13 +25,17 @@
 //!   came to rest is not kept]. A change of drawn model (a later stage with another
 //!   DMDL) draws the reference anew (destroyed.rs despawns its entities), so its rig is
 //!   a new one: the old ragdoll goes with the old rig and the new model's parts fall.
+//! - **Seamless doors** (#5771): a wreck's parts fall in the physics of the place it is
+//!   drawn in (the world that built its collision from the destruction model), in that
+//!   place's own coordinates, its nodes read and written through that place's placement
+//!   (`ragdoll::placement_of`); a crossing trades the two worlds, its parts with them.
 //!
 //! Log: `wrecks: <ref> <model>: <n> parts fall (<m> moving)`, `wrecks: <ref> falling:
 //! fastest part <v> units/s, <w> rad/s` (once a second), `wrecks: <ref> came to rest
 //! after <s> s; farthest part <node> <d> units from its start (<dz> in height)` (or
 //! `held at rest still moving after`).
 
-use crate::ragdoll::game_iso;
+use crate::ragdoll::{holding, own_iso, placement_of};
 use bevy::prelude::*;
 use fnv_collide::ragdoll::Ragdoll;
 use fnv_collide::{Iso, Motion};
@@ -41,7 +45,7 @@ use fnv_phys::RagdollStart;
 use fnv_sim::FormId;
 use nvf_assets::data::GameData;
 use nvf_assets::guard::guarded;
-use nvf_play::phys::PhysState;
+use nvf_play::phys::{PhysState, StagedPhys};
 use nvf_play::script::ScriptState;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -90,8 +94,11 @@ struct Wrecks {
     /// The models' bodies, by model path (read once; `None`: not read).
     cache: HashMap<String, Option<Arc<Ragdoll>>>,
     count: u32,
-    /// The world's stepped game seconds when [`follow`] last ran (`PhysWorld::stepped_secs`).
-    stepped: Option<f64>,
+    /// Each place's world's stepped game seconds (the current place's, the staged place's)
+    /// when [`follow`] last ran (`PhysWorld::stepped_secs`); a crossing trades the two worlds,
+    /// and these with them (`SwapCount`, the crossings counted in `swaps_seen`).
+    stepped: [Option<f64>; 2],
+    swaps_seen: u32,
 }
 
 pub struct WrecksPlugin;
@@ -128,15 +135,17 @@ impl Wrecks {
 }
 
 /// Let the parts of the wrecks drawn with their destruction model fall, once their
-/// collision is built from it.
+/// collision is built from it: in the physics of the place that built it, in that place's
+/// own coordinates (seamless doors, #5771).
 #[allow(clippy::too_many_arguments)]
 fn fall(
     mut wrecks: ResMut<Wrecks>,
     script: Option<Res<ScriptState>>,
     data: Option<Res<GameData>>,
-    phys: Option<ResMut<PhysState>>,
+    (phys, mut staged_phys): (Option<ResMut<PhysState>>, Option<ResMut<StagedPhys>>),
     rigs: Query<(Entity, &WreckRig)>,
     globals: Query<&GlobalTransform>,
+    (parents, roots): (Query<&ChildOf>, Query<&GlobalTransform, crate::world::EitherRoot>),
 ) {
     let (Some(script), Some(data), Some(mut phys)) = (script, data, phys) else { return };
     let Some(rt) = script.rt.as_ref() else { return };
@@ -144,7 +153,9 @@ fn fall(
     let gone: Vec<u32> = wrecks.fallen.iter().filter(|(_, f)| rigs.get(f.root).is_err()).map(|(id, _)| *id).collect();
     for id in gone {
         info!("wrecks: {id:08X} is no longer drawn: its ragdoll goes");
-        phys.world.remove_ragdoll(id);
+        if let Some((_, p)) = holding(id, &mut phys, staged_phys.as_deref_mut()) {
+            p.world.remove_ragdoll(id);
+        }
         wrecks.fallen.remove(&id);
     }
     for (root, rig) in &rigs {
@@ -152,25 +163,30 @@ fn fall(
         if let Some(f) = wrecks.fallen.get_mut(&r) {
             if f.root == root {
                 // Collision built again (a cell loaded under it) is held solid: set aside
-                // again, looked at only after physics built some.
-                if f.built != phys.refs_built {
-                    phys.world.set_ref_keyframed_solid(r, false);
-                    f.built = phys.refs_built;
+                // again, looked at only after physics built some (in the world its parts
+                // are in).
+                if let Some((_, p)) = holding(r, &mut phys, staged_phys.as_deref_mut()).filter(|(_, p)| f.built != p.refs_built) {
+                    p.world.set_ref_keyframed_solid(r, false);
+                    f.built = p.refs_built;
                 }
                 continue;
             }
         }
-        // The model the game has it destroyed to, and physics built its collision from.
+        // The model the game has it destroyed to, and physics built its collision from (the
+        // physics of its place, #5771).
         let model = |m: Option<&str>| m.and_then(fnv_world::placed::archive_path).map(|p| fnv_vfs::normalize(&p));
         let drawn = Some(fnv_vfs::normalize(&rig.path));
-        if model(rt.game.destruction_model(FormId(r))) != drawn || model(phys.built_model(r)) != drawn {
+        if model(rt.game.destruction_model(FormId(r))) != drawn {
             continue;
         }
+        let beyond = model(phys.built_model(r)) != drawn;
+        let Some(phys) = crate::ragdoll::phys_of(u8::from(beyond), &mut phys, staged_phys.as_deref_mut()).filter(|p| model(p.built_model(r)) == drawn) else { continue };
         let Some(rag) = wrecks.data(&data, &rig.path) else { continue };
         let Ok(root_g) = globals.get(root) else { continue };
         let scale = root_g.affine().matrix3.x_axis.length();
+        let to_own = placement_of(root, &parents, &roots).map(|a| a.inverse());
         let node = |b: &fnv_collide::ragdoll::RagdollBody| b.object.node.as_ref().and_then(|n| rig.nodes.get(n)).copied();
-        let poses: Option<Vec<Iso>> = rag.bodies.iter().map(|b| node(b).and_then(|e| globals.get(e).ok()).map(|g| game_iso(&g.affine()))).collect();
+        let poses: Option<Vec<Iso>> = rag.bodies.iter().map(|b| node(b).and_then(|e| globals.get(e).ok()).map(|g| own_iso(&g.affine(), to_own.as_ref()))).collect();
         let Some(poses) = poses else {
             warn!("wrecks: {r:08X} {}: a body's node is not drawn; its parts stay", rig.path);
             wrecks.cache.insert(fnv_vfs::normalize(&rig.path), None);
@@ -201,27 +217,41 @@ fn fall(
     }
 }
 
-/// The fallen wrecks' bodies move their nodes.
+/// The fallen wrecks' bodies move their nodes: each in the physics of the place it is in,
+/// drawn through that place's placement (#5771).
+#[allow(clippy::too_many_arguments)]
 fn follow(
     mut wrecks: ResMut<Wrecks>,
-    phys: Option<ResMut<PhysState>>,
+    ((phys, mut staged_phys), swaps): (crate::ragdoll::Worlds, Option<Res<nvf_play::seamless::SwapCount>>),
     parents: Query<&ChildOf>,
+    roots: Query<&GlobalTransform, crate::world::EitherRoot>,
     globals: Query<&GlobalTransform>,
     mut transforms: Query<&mut Transform>,
 ) {
     let Some(mut phys) = phys else { return };
-    // The game time physics stepped since the last frame (as for corpses, `ragdoll::pose`):
-    // none while a menu holds the world, and under a slowed clock the steps' own length.
-    // Counting the frame's time, a part judged calm or held could be set at rest while no
-    // step had moved it.
-    let now = phys.world.stepped_secs();
-    let dt = wrecks.stepped.replace(now).map_or(0.0, |was| (now - was).max(0.0) as f32);
+    // The game time each place's physics stepped since the last frame (as for corpses,
+    // `ragdoll::pose`): none while a menu holds the world, and under a slowed clock the
+    // steps' own length. Counting the frame's time, a part judged calm or held could be set
+    // at rest while no step had moved it.
+    let swaps = swaps.map_or(0, |s| s.0);
+    if swaps.wrapping_sub(wrecks.swaps_seen) % 2 == 1 {
+        wrecks.stepped.swap(0, 1);
+    }
+    wrecks.swaps_seen = swaps;
+    let secs = [Some(phys.world.stepped_secs()), staged_phys.as_deref().and_then(|s| s.0.as_deref()).map(|s| s.world.stepped_secs())];
+    let dts: [f32; 2] = std::array::from_fn(|i| match (std::mem::replace(&mut wrecks.stepped[i], secs[i]), secs[i]) {
+        (Some(was), Some(now)) => (now - was).max(0.0) as f32,
+        _ => 0.0,
+    });
     for (&id, f) in wrecks.fallen.iter_mut() {
+        let Some((place, phys)) = holding(id, &mut phys, staged_phys.as_deref_mut()) else { continue };
+        let dt = dts[usize::from(place)];
         let Some(bodies) = phys.world.ragdoll_nodes(id) else { continue };
         // Drawn between the last two physics steps (`fnv_phys::drawn`); judged where the
         // steps put them.
         let drawn = phys.world.drawn_ragdoll_nodes(id, phys.draw_alpha());
-        crate::swing_traps::follow_bodies(drawn.as_deref().unwrap_or(&bodies), &f.nodes, f.scale, f.root, &parents, &globals, &mut transforms);
+        let placed = placement_of(f.root, &parents, &roots);
+        crate::swing_traps::follow_bodies(drawn.as_deref().unwrap_or(&bodies), &f.nodes, f.scale, placed.as_ref(), f.root, &parents, &globals, &mut transforms);
         if f.falling.is_none() && !phys.world.ragdoll_asleep(id) {
             // Roused by a blast or a push: it falls again.
             (f.falling, f.calm, f.window) = (Some(0.0), 0.0, 0.0);

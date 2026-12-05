@@ -92,6 +92,12 @@
 //!   frame. The side of the line from the attacker to the target the camera stands on is
 //!   the one with more room. A path with no Shoot shot gets NVForever's own
 //!   ([`own_shot`]). The kill camera keeps the masters' shots and their models.
+//! - **Through a seamless doorway** (#5771): a target in the staged place (beyond an open
+//!   seamless doorway) is found in that place's physics, its middle carried into the
+//!   current place's coordinates, where the player and the camera are; the room about it
+//!   is measured there, and a ray that passes the open doorway's opening goes on into the
+//!   other place ([`Places`]). Before, such a target was lost: no middle, the room measured
+//!   as none, the camera held about the attacker.
 //!
 //! Log lines: `kill camera: <name> <ref> killed by the last mark: path <EDID> (<FormID>),
 //! shots <EDID>, …` when it starts (or `kill camera: <ref> killed by the last mark: no
@@ -100,17 +106,20 @@
 //! <EDID>: …` for each shot, and `kill camera: done (…), input held <n> frames` when it
 //! ends; at exit `kill camera summary: <n> shown, <n> skipped, <n> off`.
 
+use crate::combat::OpenPair;
 use crate::control::PlayerControl;
+use crate::phys::{PhysState, StagedPhys};
 use crate::player::MoveIntent;
-use crate::phys::PhysState;
 use crate::player::Player;
 use crate::script::ScriptState;
+use crate::seamless::Staged;
 use crate::vats_mode::{CamStage, Phase, VatsMode};
 use crate::{space, PlayState, PlayerCamera};
 use bevy::prelude::*;
 use fnv_game::camera_paths::{self, CameraShotDef, ShotAction, ShotActor, FIRST_PERSON_CAMERA, POSITION_FOLLOWS_LOCATION, ROTATION_FOLLOWS_TARGET};
 use fnv_game::vats::{CameraRoom, VatsShot};
 use fnv_sim::FormId;
+use fnv_world::doorway::PairTransform;
 use nvf_assets::camera_shot::CameraModel;
 use nvf_assets::model::ModelCtx;
 use std::sync::Arc;
@@ -243,10 +252,14 @@ pub fn angle_spot(angle: Angle, side: f32, attacker: Vec3, chest: Vec3, target: 
 }
 
 /// The side with more room for `angle`'s camera: the left only where the right is cut
-/// shorter by what stands in the way.
-fn roomier_side(phys: &mut PhysState, angle: Angle, attacker: Vec3, chest: Vec3, target: Vec3) -> f32 {
+/// shorter by what stands in the way, seen from the look point in the place it is in
+/// (`target_place`: the target's, #5771).
+fn roomier_side(places: &mut Places, angle: Angle, attacker: Vec3, chest: Vec3, target: Vec3, target_place: u8) -> f32 {
     let mut kept = |side: f32| match angle_spot(angle, side, attacker, chest, target) {
-        Some((want, look)) => (clear(phys, look, want) - look).length() / (want - look).length().max(1e-3),
+        Some((want, look)) => {
+            let from = places.place_reached(target_place, target, look);
+            (clear(places, from, look, want) - look).length() / (want - look).length().max(1e-3)
+        }
         None => 1.0,
     };
     let (right, left) = (kept(1.0), kept(-1.0));
@@ -593,26 +606,142 @@ fn ray_filter() -> fnv_phys::Filter {
     }
 }
 
-/// How far the way is free from `from` along `dir`, up to [`ROOM_REACH`].
-fn free(phys: &mut PhysState, from: Vec3, dir: Vec3) -> f32 {
-    phys.ray(from.to_array(), dir.to_array(), ROOM_REACH, ray_filter()).map_or(ROOM_REACH, |h| h.distance)
+/// What the kill camera reads of the places (seamless doors, #5771): the current place's
+/// physics, the staged place's, the staging (its map) and the doors (whether its pair
+/// stands open).
+type PlacesIn<'w> = (ResMut<'w, PhysState>, Option<ResMut<'w, StagedPhys>>, Option<Res<'w, Staged>>, Option<Res<'w, crate::doors::Doors>>);
+
+/// The places a kill camera frames its actors in (seamless doors, #5771): the current
+/// place's physics, where the player is and in whose coordinates the camera stands, and
+/// while a place is staged the staged place's, with the map from the current place's
+/// coordinates onto its own and the open pair whose doorway joins the two. With nothing
+/// staged, the current place's physics alone, as before the row.
+struct Places<'a> {
+    here: &'a mut PhysState,
+    beyond: Option<(&'a mut PhysState, PairTransform)>,
+    pair: Option<OpenPair>,
 }
 
-/// The room about the attacker and the target for the VATS area functions.
-fn measure_room(phys: &mut PhysState, attacker: Vec3, target: Vec3) -> CameraRoom {
+impl<'a> Places<'a> {
+    fn new(here: &'a mut PhysState, staged: Option<&'a mut StagedPhys>, link: Option<&Staged>, doors: Option<&crate::doors::Doors>) -> Self {
+        let map = link.and_then(|l| l.0.as_ref()).map(|p| p.link.map);
+        let beyond = staged.and_then(|s| s.0.as_deref_mut()).zip(map);
+        let pair = link.zip(doors).and_then(|(l, d)| crate::combat::open_pair(l, d));
+        Places { here, beyond, pair }
+    }
+
+    /// The physics of place `place` (the current place's for a place not held).
+    fn phys(&self, place: u8) -> &PhysState {
+        match (place, &self.beyond) {
+            (1, Some((p, _))) => p,
+            _ => &*self.here,
+        }
+    }
+
+    fn phys_mut(&mut self, place: u8) -> &mut PhysState {
+        match (place, self.beyond.as_mut()) {
+            (1, Some((p, _))) => p,
+            _ => &mut *self.here,
+        }
+    }
+
+    /// The place actor `actor`'s body is in: the staged one (1) when its physics holds the
+    /// body's hit volume or its ragdoll and the current place's neither.
+    fn place_of(&self, actor: u32) -> u8 {
+        let holds = |p: &PhysState| p.world.actor_volume(actor).is_some() || p.world.has_ragdoll(actor);
+        u8::from(self.beyond.as_ref().is_some_and(|(p, _)| holds(p)) && !holds(&*self.here))
+    }
+
+    /// A point of place `place` in the current place's coordinates.
+    fn to_current(&self, place: u8, p: Vec3) -> Vec3 {
+        match (place, &self.beyond) {
+            (1, Some((_, map))) => Vec3::from_array(map.inverse().point(p.to_array())),
+            _ => p,
+        }
+    }
+
+    /// A point of the current place's coordinates in place `place`'s own.
+    fn to_place(&self, place: u8, p: Vec3) -> [f32; 3] {
+        match (place, &self.beyond) {
+            (1, Some((_, map))) => map.point(p.to_array()),
+            _ => p.to_array(),
+        }
+    }
+
+    /// A direction of the current place's coordinates in place `place`'s own.
+    fn dir_to_place(&self, place: u8, v: Vec3) -> [f32; 3] {
+        match (place, &self.beyond) {
+            (1, Some((_, map))) => map.dir(v.to_array()),
+            _ => v.to_array(),
+        }
+    }
+
+    /// The middle of the body of actor `actor` (not the player) in the current place's
+    /// coordinates, where it is drawn: its hit volume's aim point, else its ragdoll's
+    /// centre, in the physics of the place it is in ([`middle`]).
+    fn body_middle(&self, actor: u32) -> Option<Vec3> {
+        let place = self.place_of(actor);
+        let p = self.phys(place);
+        // The corpse as drawn between the last two physics steps (`fnv_phys::drawn`): under
+        // the slowed clock a step comes every few frames, and the view would follow the
+        // stepped centre in jumps [hypothesis: not compared in play].
+        let at = p.world.actor_aim_point(actor).or_else(|| p.world.drawn_ragdoll_center(actor, p.draw_alpha()))?;
+        Some(self.to_current(place, Vec3::from_array(at)))
+    }
+
+    /// The place a straight line from `from` in place `place` to `to` (both in the current
+    /// place's coordinates) ends in: the other place where it passes the open doorway's
+    /// opening.
+    fn place_reached(&self, place: u8, from: Vec3, to: Vec3) -> u8 {
+        let passes = self.beyond.is_some() && self.pair.as_ref().is_some_and(|pair| pair.crossing(place, self.to_place(place, from), self.to_place(place, to)).is_some());
+        if passes {
+            place ^ 1
+        } else {
+            place
+        }
+    }
+
+    /// How far a ray from `from` (the current place's coordinates, in place `place`) along
+    /// `dir` goes, up to `reach`, before the world stops it ([`ray_filter`]): in that place's
+    /// physics, in its own coordinates, and on in the other place's past the open doorway's
+    /// opening where it passes it.
+    fn ray(&mut self, place: u8, from: Vec3, dir: Vec3, reach: f32) -> Option<f32> {
+        let (from, dir) = (self.to_place(place, from), self.dir_to_place(place, dir));
+        let to: [f32; 3] = std::array::from_fn(|i| from[i] + dir[i] * reach);
+        let crossing = self.pair.as_ref().filter(|_| self.beyond.is_some()).and_then(|pair| pair.crossing(place, from, to));
+        let near = crossing.map_or(reach, |c| c.t * reach);
+        if let Some(h) = self.phys_mut(place).ray(from, dir, near, ray_filter()) {
+            return Some(h.distance);
+        }
+        let c = crossing?;
+        let h = self.phys_mut(place ^ 1).ray(c.map.point(c.point), c.map.dir(dir), reach - near, ray_filter())?;
+        Some(near + h.distance)
+    }
+}
+
+/// How far the way is free from `from` (in place `place`) along `dir`, up to [`ROOM_REACH`].
+fn free(places: &mut Places, place: u8, from: Vec3, dir: Vec3) -> f32 {
+    places.ray(place, from, dir, ROOM_REACH).unwrap_or(ROOM_REACH)
+}
+
+/// The room about the attacker and the target for the VATS area functions, each measured
+/// in the place it is in (the player in the current place; the target in `target_place`,
+/// perhaps beyond a seamless doorway, #5771).
+fn measure_room(places: &mut Places, attacker: Vec3, target: Vec3, target_place: u8) -> CameraRoom {
     let s = sides(level_forward(attacker, target));
-    CameraRoom { area_free: s.map(|d| free(phys, attacker, d)), target_visible: s.map(|d| free(phys, target, d)) }
+    CameraRoom { area_free: s.map(|d| free(places, 0, attacker, d)), target_visible: s.map(|d| free(places, target_place, target, d)) }
 }
 
-/// `want`, or short of it in front of what lies between `from` and it (game space).
-fn clear(phys: &mut PhysState, from: Vec3, want: Vec3) -> Vec3 {
+/// `want`, or short of it in front of what lies between `from` (in place `place`) and it
+/// (game space, the current place's coordinates).
+fn clear(places: &mut Places, place: u8, from: Vec3, want: Vec3) -> Vec3 {
     let d = want - from;
     let len = d.length();
     if len < 1e-3 {
         return want;
     }
-    match phys.ray(from.to_array(), (d / len).to_array(), len + WALL_MARGIN, ray_filter()) {
-        Some(h) => from + d / len * (h.distance - WALL_MARGIN).clamp(0.0, len),
+    match places.ray(place, from, d / len, len + WALL_MARGIN) {
+        Some(h) => from + d / len * (h - WALL_MARGIN).clamp(0.0, len),
         None => want,
     }
 }
@@ -634,21 +763,20 @@ fn player_look(p: &Player) -> Vec3 {
     feet + (eye - feet) * PLAYER_LOOK_HEIGHT
 }
 
-/// An actor's middle (game space), the player's for the player: its hit volume's aim
-/// point, and for a corpse, which has none once its ragdoll is in the world
-/// (`crate::hitvol`), its ragdoll's centre. Without the second a kill camera lost its
+/// An actor's middle (game space, the current place's coordinates), the player's for the
+/// player: its hit volume's aim point, and for a corpse, which has none once its ragdoll is
+/// in the world (`crate::hitvol`), its ragdoll's centre; for a body in the staged place
+/// (beyond a seamless doorway, #5771) from that place's physics, carried to where it is
+/// drawn ([`Places::body_middle`]). Without the ragdoll's centre a kill camera lost its
 /// target a frame after the kill and stood about the attacker instead, the room about
 /// the two measured as none [observed: the fork owner's playtest 2026-11-10, "the kill
 /// camera still shows/rotates around the player character and not the target/killed
 /// NPC"; the run's log, `room right/left/back/front 0/0/0/0`].
-fn middle(phys: &PhysState, player: &Player, actor: FormId) -> Option<Vec3> {
+fn middle(places: &Places, player: &Player, actor: FormId) -> Option<Vec3> {
     if actor == FormId::PLAYER_REF {
         return Some(player_middle(player));
     }
-    // The corpse as drawn between the last two physics steps (`fnv_phys::drawn`): under
-    // the slowed clock a step comes every few frames, and the view would follow the
-    // stepped centre in jumps [hypothesis: not compared in play].
-    phys.world.actor_aim_point(actor.0).or_else(|| phys.world.drawn_ragdoll_center(actor.0, phys.draw_alpha())).map(Vec3::from_array)
+    places.body_middle(actor.0)
 }
 
 /// Watch the last mark, start and run the kill camera.
@@ -659,7 +787,7 @@ fn update(
     vats: Res<VatsMode>,
     mut cam: ResMut<KillCam>,
     mut script: Option<ResMut<ScriptState>>,
-    mut phys: ResMut<PhysState>,
+    (mut phys, mut staged_phys, staged, doors): PlacesIn,
     player: Res<Player>,
     mut control: ResMut<PlayerControl>,
     mut models: ModelCtx,
@@ -672,13 +800,14 @@ fn update(
     // the plugin also uses Tab, which opens the Pip-Boy here].
     let skip_key = tweaks.as_ref().is_some_and(|t| t.kill_cam_exit_key) && mouse.is_some_and(|m| m.just_pressed(MouseButton::Right));
     let cam = &mut *cam;
+    let mut places = Places::new(&mut phys, staged_phys.as_deref_mut(), staged.as_deref(), doors.as_deref());
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
     let playing = *state.get() == PlayState::Playing;
     let player_dead = rt.game.is_dead(FormId::PLAYER_REF);
     // The frame after a kill camera: how far its target's drawn place moved as the clock
     // came back (`TargetMoved`; a jump would show here).
     if let Some((target, was)) = cam.after.take() {
-        if let Some(at) = middle(&phys, &player, target) {
+        if let Some(at) = middle(&places, &player, target) {
             info!("kill camera: in the frame after it the target's drawn place moved {:.1} units (the clock at {:.2})", was.distance(at), virt.relative_speed());
         }
     }
@@ -714,7 +843,7 @@ fn update(
             return None;
         }
         let &(target, weapon, condition) = outside.last()?;
-        let at = middle(&phys, &player, target)?;
+        let at = middle(&places, &player, target)?;
         let eye = player_middle(&player);
         Some(VatsShot { weapon, target, distance: f64::from(eye.distance(at)), condition, success: true, height: f64::from(at.z - player.feet[2]) })
     });
@@ -755,8 +884,11 @@ fn update(
     if let Some(shot) = killed {
         let name = rt.game.data.name(shot.target);
         let attacker = player_middle(&player);
-        let room = match middle(&phys, &player, shot.target) {
-            Some(t) => measure_room(&mut phys, attacker, t),
+        let room = match middle(&places, &player, shot.target) {
+            Some(t) => {
+                let place = places.place_of(shot.target.0);
+                measure_room(&mut places, attacker, t, place)
+            }
             None => CameraRoom::default(),
         };
         let outcome = rt.game.kill_outcome(shot.target);
@@ -798,8 +930,11 @@ fn update(
         cam.asked = serial;
         if cam.show.is_none() && playing && !player_dead {
             let attacker = player_middle(&player);
-            let room = match middle(&phys, &player, ask.shot.target) {
-                Some(t) => measure_room(&mut phys, attacker, t),
+            let room = match middle(&places, &player, ask.shot.target) {
+                Some(t) => {
+                    let place = places.place_of(ask.shot.target.0);
+                    measure_room(&mut places, attacker, t, place)
+                }
                 None => CameraRoom::default(),
             };
             let action = match ask.stage {
@@ -816,12 +951,13 @@ fn update(
             } else {
                 // The angle (the module's notes): the next one for a stay's first attack
                 // and once this one has had its time.
-                let target = middle(&phys, &player, ask.shot.target).unwrap_or(attacker);
+                let target = middle(&places, &player, ask.shot.target).unwrap_or(attacker);
+                let target_place = places.place_of(ask.shot.target.0);
                 let first = ask.mark == 0 && ask.stage == CamStage::Shoot;
                 if first || cam.angle.is_none() || (ask.stage == CamStage::Shoot && cam.angle_for >= ANGLE_DWELL) {
                     let at = cam.angle.map_or(0, |i| (i + 1) % Angle::CYCLE.len());
                     (cam.angle, cam.angle_for) = (Some(at), 0.0);
-                    cam.angle_side = roomier_side(&mut phys, Angle::CYCLE[at], attacker, player_look(&player), target);
+                    cam.angle_side = roomier_side(&mut places, Angle::CYCLE[at], attacker, player_look(&player), target, target_place);
                 }
                 let (angle, side) = (Angle::CYCLE[cam.angle.unwrap_or(0)], cam.angle_side);
                 let names: Vec<String> = shots.iter().map(|s| rt.game.data.name(*s)).collect();
@@ -870,11 +1006,13 @@ fn update(
         && tweaks.as_ref().is_some_and(|t| t.vats_stop_following_dead)
         && rt.game.is_dead(show.target);
     let focus = show.focus;
-    if let Some(at) = middle(&phys, &player, show.target).filter(|_| !frozen) {
+    if let Some(at) = middle(&places, &player, show.target).filter(|_| !frozen) {
         if show.kind == Kind::Kill {
+            // Its ragdoll in the physics of the place it is in (#5771).
             let id = show.target.0;
-            let moving = !phys.world.ragdoll_asleep(id) && phys.world.ragdoll_center_speed(id).is_some_and(|v| v >= STILL_SPEED);
-            show.moved.frame(at, moving, phys.world.steps());
+            let p = places.phys(places.place_of(id));
+            let moving = !p.world.ragdoll_asleep(id) && p.world.ragdoll_center_speed(id).is_some_and(|v| v >= STILL_SPEED);
+            show.moved.frame(at, moving, p.world.steps());
         }
         let at = at + Vec3::new(0.0, 0.0, focus);
         show.seen = Some(match show.seen {
@@ -988,7 +1126,7 @@ fn update(
                         "kill camera: the target's drawn place moved {:.0} units over {} frames and {} physics steps, at most {:.1} units in a frame; {} frames it stood still while its body went at {STILL_SPEED:.0} units/s or more",
                         m.path,
                         m.frames,
-                        phys.world.steps().saturating_sub(m.steps_at),
+                        places.phys(places.place_of(show.target.0)).world.steps().saturating_sub(m.steps_at),
                         m.most,
                         m.still
                     );
@@ -1024,10 +1162,11 @@ pub fn look_point(def: &CameraShotDef, attacker: Vec3, target: Vec3) -> Vec3 {
 fn place(
     cam: Res<KillCam>,
     player: Res<Player>,
-    mut phys: ResMut<PhysState>,
+    (mut phys, mut staged_phys, staged, doors): PlacesIn,
     mut cams: Query<&mut Transform, With<PlayerCamera>>,
 ) {
     let Ok(mut t) = cams.single_mut() else { return };
+    let mut places = Places::new(&mut phys, staged_phys.as_deref_mut(), staged.as_deref(), doors.as_deref());
     let attacker = player_middle(&player);
     // An attack's camera at its angle, and the angle that holds between two of them.
     let angled = match cam.show.as_ref() {
@@ -1035,9 +1174,10 @@ fn place(
         None => cam.linger.map(|l| (l.angle, l.side, l.target, None)),
     };
     if let Some((angle, side, who, seen)) = angled {
-        let target = seen.or_else(|| middle(&phys, &player, who)).unwrap_or(attacker);
+        let target = seen.or_else(|| middle(&places, &player, who)).unwrap_or(attacker);
         let Some((want, look)) = angle_spot(angle, side, attacker, player_look(&player), target) else { return };
-        let eye = clear(&mut phys, look, want);
+        let look_place = places.place_reached(places.place_of(who.0), target, look);
+        let eye = clear(&mut places, look_place, look, want);
         let (from, to) = (space::to_bevy(eye.to_array()), space::to_bevy(look.to_array()));
         if (to - from).length_squared() > 1e-4 && from.is_finite() && to.is_finite() {
             *t = Transform::from_translation(from).looking_at(to, Vec3::Y);
@@ -1047,7 +1187,7 @@ fn place(
     let Some(show) = cam.show.as_ref() else { return };
     let Some(p) = show.playing.as_ref() else { return };
     let Some(model) = p.model.as_ref() else { return };
-    let target = show.seen.or_else(|| middle(&phys, &player, show.target)).unwrap_or(attacker);
+    let target = show.seen.or_else(|| middle(&places, &player, show.target)).unwrap_or(attacker);
     let (origin, forward) = if p.def.has(POSITION_FOLLOWS_LOCATION) {
         let o = match p.def.location {
             ShotActor::Target => target,
@@ -1060,7 +1200,8 @@ fn place(
     let look = if p.def.has(ROTATION_FOLLOWS_TARGET) { look_point(&p.def, player_look(&player), target) } else { p.look };
     let (at, turn) = model.root_at(p.real);
     let want = in_frame(origin, forward, at);
-    let eye = clear(&mut phys, look, want);
+    let look_place = places.place_reached(places.place_of(show.target.0), target, look);
+    let eye = clear(&mut places, look_place, look, want);
     // The model's sway: its turn since its first key, about the frame's axes.
     let sway = turn * p.first_turn.inverse();
     let (axis, angle) = sway.to_axis_angle();
@@ -1277,5 +1418,72 @@ mod tests {
         assert_eq!(shot_length(&d), SHOT_LEAST);
         d.max_time = 60.0;
         assert_eq!(shot_length(&d), SHOT_MOST);
+    }
+}
+
+#[cfg(test)]
+mod place_tests {
+    use super::*;
+    use fnv_world::doorway::DoorFrame;
+
+    /// A wall box of half size `half` at `at` (game space).
+    fn wall(world: &mut fnv_phys::PhysWorld, id: u32, at: [f32; 3], half: f32) {
+        use fnv_collide::{CollisionObject, Iso, Motion, Shape};
+        let wall = CollisionObject {
+            node: None,
+            node_block: 0,
+            node_transform: Iso::IDENTITY,
+            body_transform: Iso::IDENTITY,
+            motion: Motion::Static,
+            layer: fnv_phys::layers::STATIC,
+            mass: 0.0,
+            friction: 0.5,
+            restitution: 0.0,
+            shape: Shape::Box { half_extents: [half; 3] }.into(),
+            shell: 0.0,
+            material: None,
+            wind: false,
+        };
+        world.add_ref(&fnv_phys::RefPose { form_id: id, position: at, rotation: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], scale: 1.0 }, &[wall]);
+    }
+
+    const SUNNY: u32 = 0x0010_4E85;
+
+    /// #5771: Sunny Smiles killed by the pool table, seen from the saloon's porch through its
+    /// open seamless pair: the kill camera finds her in the saloon's physics and frames her
+    /// where she is drawn, behind the porch's doorway; the room about her is measured in the
+    /// saloon, and the attacker's way to her goes on through the doorway. Before, the current
+    /// place's physics alone: no middle, room 0/0/0/0, the camera held at the attacker.
+    #[test]
+    fn a_target_beyond_a_seamless_doorway_is_framed_and_measured_in_its_own_place() {
+        // The porch's door at the origin, its front (+y) outside; the saloon's at (1000, 2000)
+        // in the saloon's own coordinates, its front (+x) the room.
+        let near = DoorFrame { origin: [0.0, 0.0, 0.0], n: [0.0, 1.0], half_width: 40.0, height: 200.0 };
+        let far = DoorFrame { origin: [1000.0, 2000.0, 3456.0], n: [1.0, 0.0], half_width: 40.0, height: 200.0 };
+        let map = PairTransform::between(&near, &far);
+        let (mut here, mut there) = (PhysState::default(), PhysState::default());
+        // She stands 300 into the room; a wall 50 to her right (the porch's -x is the
+        // saloon's -y) and one 40 ahead of her, away from the door.
+        there.world.set_actor_volume(SUNNY, fnv_phys::HitVolume { feet: [1300.0, 2000.0, 3456.0], radius: 15.0, height: 120.0, dead: false });
+        wall(&mut there.world, 1, [1300.0, 1940.0, 3516.0], 10.0);
+        wall(&mut there.world, 2, [1360.0, 2000.0, 3516.0], 20.0);
+        let mut places = Places { here: &mut here, beyond: Some((&mut there, map)), pair: Some(OpenPair { door: 1, partner: 2, near, far, map }) };
+        assert_eq!(places.place_of(SUNNY), 1);
+        let target = places.body_middle(SUNNY).expect("found in her own place");
+        assert!(target.abs_diff_eq(Vec3::new(0.0, -300.0, 60.0), 1e-2), "where she is drawn, behind the porch's doorway: {target}");
+        let attacker = Vec3::new(0.0, 120.0, 60.0);
+        // Right, left, back, front.
+        let room = measure_room(&mut places, attacker, target, 1);
+        assert!((room.area_free[3] - 460.0).abs() < 0.5, "the attacker's way to her goes on through the doorway to the wall behind her: {:?}", room.area_free);
+        assert_eq!(room.area_free[0], ROOM_REACH);
+        assert!((room.target_visible[0] - 50.0).abs() < 0.5 && (room.target_visible[3] - 40.0).abs() < 0.5, "measured about her in the room: {:?}", room.target_visible);
+        assert_eq!(room.target_visible[2], ROOM_REACH, "back out through the doorway: the porch is open");
+        // A camera wanted 100 to her right stops in front of the wall.
+        let right = sides(level_forward(attacker, target))[0];
+        let eye = clear(&mut places, 1, target, target + right * 100.0);
+        assert!((eye.distance(target) - (50.0 - WALL_MARGIN)).abs() < 0.5, "{eye}");
+        // A fifth of the way back to the attacker is still the room; the attacker is outside.
+        assert_eq!(places.place_reached(1, target, target + (attacker - target) * 0.2), 1);
+        assert_eq!(places.place_reached(1, target, attacker), 0);
     }
 }

@@ -51,7 +51,7 @@ fn show_resurrections(
     mut commands: Commands,
     script: Option<ResMut<ScriptState>>,
     mut ragdolls: ResMut<Ragdolls>,
-    mut phys: Option<ResMut<PhysState>>,
+    (mut phys, mut staged_phys): (Option<ResMut<PhysState>>, Option<ResMut<nvf_play::phys::StagedPhys>>),
     actor_world: Option<Res<ActorWorld>>,
     sim: Option<Res<nvf_play::sim::SimState>>,
     mut residents: Option<ResMut<crate::residents::Residents>>,
@@ -94,15 +94,18 @@ fn show_resurrections(
             rolls.insert(id, res.rolls);
         }
         // Where the body lies: its ragdoll's first body (the pelvis), in the world or at
-        // rest (capture rs1: the reference follows the ragdoll and stands up there).
+        // rest (capture rs1: the reference follows the ragdoll and stands up there). The
+        // ragdoll is in the physics of the place the body lies in, in that place's own
+        // coordinates, as the reference's are (seamless doors, #5771).
         let pelvis = ragdoll_bodies.iter().find(|(r, _)| r.reference == id).map_or(0, |(_, c)| pelvis_body(c));
-        let live = phys.as_deref().and_then(|p| p.world.ragdoll_nodes(id)).and_then(|n| n.get(pelvis).copied().flatten().map(|b| b.translation));
+        let holding = phys.as_deref_mut().and_then(|p| crate::ragdoll::holding(id, p, staged_phys.as_deref_mut()));
+        let live = holding.as_ref().and_then(|(_, p)| p.world.ragdoll_nodes(id)).and_then(|n| n.get(pelvis).copied().flatten().map(|b| b.translation));
         let body = live.or_else(|| ragdolls.rest.get(&id).and_then(|r| r.get(pelvis).copied().flatten().map(|i| i.translation)));
         if let Some(at) = body {
             rt.game.stand_where_the_body_lies(res.actor, at);
         }
         ragdolls.rest.remove(&id);
-        if let Some(p) = phys.as_deref_mut() {
+        if let Some((_, p)) = holding {
             p.world.remove_ragdoll(id);
         }
         let flag = if res.animate { "1, the get-up not played" } else { "0" };

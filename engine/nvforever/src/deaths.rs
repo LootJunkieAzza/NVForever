@@ -77,7 +77,7 @@ fn show_hits_and_deaths(
     (mut hits, mut forced): (MessageReader<ActorHit>, MessageReader<ForcedHitReaction>),
     mut script: Option<ResMut<ScriptState>>,
     data: Option<Res<GameData>>,
-    (phys, staged): (Option<Res<PhysState>>, Option<Res<nvf_play::seamless::StagedActors>>),
+    (phys, (staged_phys, staged, frames)): (Option<Res<PhysState>>, crate::ragdoll::PlacesSeen),
     mut ragdolls: ResMut<Ragdolls>,
     mut actors: Query<Living, Without<Dying>>,
     world: Option<Res<WorldData>>,
@@ -104,11 +104,11 @@ fn show_hits_and_deaths(
             // knocked down, so `knockouts.rs` did not take the push's shove. The body
             // falls as a ragdoll thrown with it, though no hit killed it (#2749).
             let shove = script.as_deref_mut().and_then(|s| s.rt.as_mut()).and_then(|rt| rt.game.take_shove(fnv_sim::FormId(r.0)));
-            // Killed in sight on loaded ground: the ragdoll takes the pose as it is. Not a body
-            // drawn in the staged place (seamless doors, #5771): ragdolls are the current
-            // place's physics', and it is drawn placed behind the doorway, not there.
-            let here = !staged.as_deref().is_some_and(|s| s.0.contains(&r.0));
-            let falls = (died_now || shove.is_some()) && corpse.is_some() && here && phys.as_deref().is_some_and(|p| p.ready_at(nvf_play::space::to_game(gt.translation())));
+            // Killed in sight on loaded ground: the ragdoll takes the pose as it is, in the
+            // physics of the place its body is drawn in (the staged place's own, behind a
+            // seamless doorway, #5771).
+            let place = crate::ragdoll::place_of(staged.as_deref(), r.0);
+            let falls = (died_now || shove.is_some()) && corpse.is_some() && crate::ragdoll::ground_ready(place, phys.as_deref(), staged_phys.as_deref(), frames.as_deref(), gt.translation());
             let mut corpse = corpse;
             if let Some(v) = shove {
                 if let Some(c) = corpse.as_mut().filter(|_| falls) {

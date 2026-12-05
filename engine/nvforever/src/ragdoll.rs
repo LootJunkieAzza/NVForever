@@ -28,6 +28,11 @@
 //! - The player's own body drops the same way when the player dies (`death_cam.rs`): its
 //!   third-person rig carries a [`PlayerRig`] in place of an [`ActorRig`], so that the
 //!   systems of placed actors (head tracking, hit volumes, outfits) leave it alone.
+//! - **Seamless doors** (#5771): a ragdoll is in the physics world of the place its body is
+//!   drawn in, in that place's own coordinates. A corpse drawn in the staged place (behind
+//!   an open seamless doorway) falls in `nvf_play::phys::StagedPhys`, its bones read and
+//!   written through the staged root's placement (`nvf_play::seamless::PlaceFrames`), and a
+//!   hit's shove reaches it there; a crossing trades the two worlds, its ragdoll with them.
 
 use crate::actors::ActorWorld;
 use crate::limbs::{ActorRig, LimbRig};
@@ -44,7 +49,8 @@ use fnv_sim::FormId;
 use nvf_assets::data::GameData;
 use nvf_assets::guard::guarded;
 use nvf_play::combat::ActorPush;
-use nvf_play::phys::PhysState;
+use nvf_play::phys::{PhysState, StagedPhys};
+use nvf_play::seamless::{PlaceFrames, StagedActors, SwapCount};
 use nvf_play::space;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -180,9 +186,12 @@ pub struct Ragdolls {
     /// Corpses whose sinking under the terrain was logged ([`note_sinking`], #2753), until
     /// they are lifted.
     sank: HashSet<u32>,
-    /// `PhysWorld::steps` when [`pose`] last ran: the calm and awake timers count the
-    /// physics time stepped since, not the frame's time (#1049).
-    last_steps: Option<u64>,
+    /// `PhysWorld::steps` of each place's world (the current place's, the staged place's)
+    /// when [`pose`] last ran: the calm and awake timers count the physics time stepped
+    /// since, not the frame's time (#1049). A crossing trades the two worlds, and these
+    /// with them (`SwapCount`, the crossings counted in `swaps_seen`).
+    last_steps: [Option<u64>; 2],
+    swaps_seen: u32,
     /// Per live ragdoll: its fastest bone's speed and spin over the last calm window, and the
     /// longest it has been calm ([`CALM_TIME`] sets it at rest), for the exit report of
     /// ragdolls that never came to rest.
@@ -463,7 +472,9 @@ impl Plugin for RagdollPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Ragdolls>()
             .add_systems(Update, pose.after(nvf_play::PlaySet::Physics).run_if(resource_exists::<PhysState>))
-            .add_systems(PostUpdate, start.after(bevy::transform::TransformSystems::Propagate).run_if(resource_exists::<PhysState>))
+            // After this frame's places are known (the bodies drawn in the staged place, how
+            // each place is drawn), as the poses it reads are (#5771).
+            .add_systems(PostUpdate, start.after(bevy::transform::TransformSystems::Propagate).after(crate::world::staged_actors).after(crate::world::publish_place_frames).run_if(resource_exists::<PhysState>))
             .add_systems(Last, report);
         app.world_mut().resource_mut::<Ragdolls>().fail = forced_failures(std::env::var("NVF_PLAY_TEST_RAGDOLL_FAIL").ok().as_deref());
         app.world_mut().resource_mut::<Ragdolls>().probe_on = std::env::var("NVF_PLAY_TEST_RAGDOLL_PROBE").is_ok_and(|v| v == "1");
@@ -549,6 +560,91 @@ pub(crate) fn bevy_affine(translation: [f32; 3], r: &[f32; 9], scale: f32) -> Af
     Affine3A::from_cols(col(0).into(), col(1).into(), col(2).into(), space::to_bevy(translation).into())
 }
 
+/// A bone's drawn transform (Bevy space) as a pose in the game space of its place: the
+/// current place's ([`game_iso`]), or through `to_own` (the staged place's map from where
+/// it is drawn to its own coordinates, `PlaceFrames`) the staged place's (#5771).
+pub(crate) fn own_iso(a: &Affine3A, to_own: Option<&Affine3A>) -> Iso {
+    let Some(f) = to_own else { return game_iso(a) };
+    let g = *f * *a;
+    let col = |c: bevy::math::Vec3A| Vec3::from(c).normalize_or_zero();
+    let (x, y, z) = (col(g.matrix3.x_axis), col(g.matrix3.y_axis), col(g.matrix3.z_axis));
+    Iso { translation: g.translation.to_array(), rotation: [x.x, y.x, z.x, x.y, y.y, z.y, x.z, y.z, z.z] }
+}
+
+/// A pose in the game space of its place, with a uniform scale, as a world transform (Bevy
+/// space): the current place's ([`bevy_affine`]), or through `to_drawn` (the staged place's
+/// map from its own coordinates to where it is drawn) the staged place's (#5771).
+pub(crate) fn drawn_affine(translation: [f32; 3], r: &[f32; 9], scale: f32, to_drawn: Option<&Affine3A>) -> Affine3A {
+    let Some(f) = to_drawn else { return bevy_affine(translation, r, scale) };
+    let col = |j: usize| Vec3::new(r[j], r[3 + j], r[6 + j]) * scale;
+    *f * Affine3A::from_cols(col(0).into(), col(1).into(), col(2).into(), Vec3::from(translation).into())
+}
+
+/// What the corpses' systems read of the places (seamless doors, #5771): the staged place's
+/// physics, the actors whose bodies are drawn there, and how each place is drawn.
+pub(crate) type Places<'w> = (Option<ResMut<'w, StagedPhys>>, Option<Res<'w, StagedActors>>, Option<Res<'w, PlaceFrames>>);
+
+/// [`Places`] read only.
+pub(crate) type PlacesSeen<'w> = (Option<Res<'w, StagedPhys>>, Option<Res<'w, StagedActors>>, Option<Res<'w, PlaceFrames>>);
+
+/// Both places' physics (the current place's, the staged place's), for the systems that
+/// work in the world holding a ragdoll ([`holding`]).
+pub(crate) type Worlds<'w> = (Option<ResMut<'w, PhysState>>, Option<ResMut<'w, StagedPhys>>);
+
+/// The place actor `id`'s body is drawn in (seamless doors, #5771): 1 the staged place (its
+/// body under the staged root, `StagedActors`), 0 the current place.
+pub(crate) fn place_of(staged: Option<&StagedActors>, id: u32) -> u8 {
+    u8::from(staged.is_some_and(|s| s.0.contains(&id)))
+}
+
+/// The physics of place `place` (0 the current place's, 1 the staged place's; none while
+/// nothing is staged).
+pub(crate) fn phys_of<'a>(place: u8, current: &'a mut PhysState, staged: Option<&'a mut StagedPhys>) -> Option<&'a mut PhysState> {
+    if place == 0 {
+        Some(current)
+    } else {
+        staged.and_then(|s| s.0.as_deref_mut())
+    }
+}
+
+/// The place whose physics holds actor `id`'s ragdoll, and that physics (#5771): a ragdoll
+/// is in the world of the place its body lies in, and goes with that world at a crossing.
+pub(crate) fn holding<'a>(id: u32, current: &'a mut PhysState, staged: Option<&'a mut StagedPhys>) -> Option<(u8, &'a mut PhysState)> {
+    if current.world.has_ragdoll(id) {
+        return Some((0, current));
+    }
+    staged.and_then(|s| s.0.as_deref_mut()).filter(|s| s.world.has_ragdoll(id)).map(|s| (1, s))
+}
+
+/// [`holding`] for reading: the place whose physics holds the ragdoll of `id`, and that
+/// physics.
+pub(crate) fn holding_ref<'a>(id: u32, current: &'a PhysState, staged: Option<&'a StagedPhys>) -> Option<(u8, &'a PhysState)> {
+    if current.world.has_ragdoll(id) {
+        return Some((0, current));
+    }
+    staged.and_then(|s| s.0.as_deref()).filter(|s| s.world.has_ragdoll(id)).map(|s| (1, s))
+}
+
+/// How the place drawn entity `e` is in is placed (seamless doors, #5771): its world root's
+/// transform (Bevy space, as last propagated, as the `GlobalTransform`s read with it) when
+/// that place is drawn placed behind a seamless doorway (the staged place); `None` for the
+/// place drawn as the current one (`world::game_to_bevy`), as everything is with nothing
+/// staged. For placed objects, which `StagedActors` does not list (the swinging traps, the
+/// wrecks' parts); read from the roots' transforms, not their markers, which a crossing
+/// trades during the frame.
+pub(crate) fn placement_of(e: Entity, parents: &Query<&ChildOf>, roots: &Query<&GlobalTransform, crate::world::EitherRoot>) -> Option<Affine3A> {
+    let root = parents.iter_ancestors(e).find_map(|a| roots.get(a).ok())?.affine();
+    (!root.abs_diff_eq(crate::world::game_to_bevy().compute_affine(), 1e-3)).then_some(root)
+}
+
+/// Whether the ground under a body drawn at `drawn` (Bevy space) in place `place` is loaded
+/// in that place's physics, at the body's own coordinates there (`frames`): its ragdoll can
+/// take its pose as it is (`deaths.rs`, `knockouts.rs`) [design, #5771].
+pub(crate) fn ground_ready(place: u8, current: Option<&PhysState>, staged: Option<&StagedPhys>, frames: Option<&PlaceFrames>, drawn: Vec3) -> bool {
+    let phys = if place == 0 { current } else { staged.and_then(|s| s.0.as_deref()) };
+    phys.is_some_and(|p| p.ready_at(frames.copied().unwrap_or_default().to_game(place, drawn)))
+}
+
 fn iso_of(b: &BodyState) -> Iso {
     Iso { translation: b.translation, rotation: b.rotation }
 }
@@ -587,21 +683,25 @@ type Waiting = (
 );
 
 /// Put waiting corpses' ragdolls in the world where the ground is loaded, and pass on
-/// the frame's shoves. A corpse drawn in the staged place (placed behind a seamless doorway,
-/// #5771) waits: ragdolls are the current place's physics', and its ground is not there.
+/// the frame's shoves. A corpse's ragdoll goes in the physics of the place its body is
+/// drawn in, in that place's own coordinates (seamless doors, #5771): one drawn in the
+/// staged place (placed behind a seamless doorway) in the staged place's world, its bones
+/// read through the staged root's placement; it waits while that place has no physics.
 fn start(
     mut phys: ResMut<PhysState>,
     mut ragdolls: ResMut<Ragdolls>,
     mut pushes: MessageReader<ActorPush>,
     mut corpses: Query<Waiting>,
     globals: Query<&GlobalTransform>,
-    staged: Option<Res<nvf_play::seamless::StagedActors>>,
+    (mut staged_phys, staged, frames): Places,
 ) {
+    // The staged place's map from where it is drawn to its own coordinates.
+    let staged_to_own = frames.as_deref().copied().unwrap_or_default().0[1];
     for (any, mut c, mut dying, limbs, vis, lo, mut t) in &mut corpses {
         // Placed actors only: the player's body (`death_cam.rs`) has no death pose here.
         let actor = any.0.is_some();
         let rig = rig_of(any);
-        if c.live || !vis.get() || staged.as_deref().is_some_and(|s| s.0.contains(&rig.reference)) {
+        if c.live || !vis.get() {
             continue;
         }
         if c.lifts > MAX_LIFTS {
@@ -612,12 +712,15 @@ fn start(
             }
             continue;
         }
+        let place = place_of(staged.as_deref(), rig.reference);
+        let Some(phys) = phys_of(place, &mut phys, staged_phys.as_deref_mut()) else { continue };
+        let to_own = (place != 0).then_some(&staged_to_own);
         let Ok(root) = globals.get(rig.nodes[0]) else { continue };
         let scale = root.affine().matrix3.x_axis.length();
         let stored = ragdolls.rest.get(&rig.reference).filter(|s| s.len() == c.bones.len());
         let nodes: Option<Vec<Iso>> = match stored {
             Some(s) => s.iter().copied().collect(),
-            None => c.bones.iter().map(|&b| globals.get(rig.nodes[b]).ok().map(|g| game_iso(&g.affine()))).collect(),
+            None => c.bones.iter().map(|&b| globals.get(rig.nodes[b]).ok().map(|g| own_iso(&g.affine(), to_own))).collect(),
         };
         // A body is drawn its rest gap below its character's feet (`drawn_sink`), in the
         // ground's contact shell: its ragdoll starts at the character's height, clear of
@@ -628,7 +731,7 @@ fn start(
         if !phys.ready_at(nodes[0].translation) {
             continue;
         }
-        let (nodes, lifted) = out_of_terrain(&mut phys, rig.reference, &c, nodes, stored.is_some());
+        let (nodes, lifted) = out_of_terrain(phys, rig.reference, &c, nodes, stored.is_some());
         let parts = body_parts(rig, &c, limbs);
         // A saved pose lifted out of the ground starts awake, to come down onto it: held at
         // rest it would hover where it was lifted to. So does a designer's pose on a
@@ -671,6 +774,9 @@ fn start(
             }
             continue;
         }
+        if place != 0 {
+            info!("seamless: {:08X}'s ragdoll starts in the staged place ({} bodies, {} joints{})", rig.reference, r.bodies, r.joints, if asleep { ", put back at rest" } else { "" });
+        }
         c.live = true;
         // Its sinking is logged again for this start (`note_sinking`).
         ragdolls.sank.remove(&rig.reference);
@@ -700,8 +806,11 @@ fn start(
         }
     }
     for p in pushes.read() {
-        let at_rest = phys.world.ragdoll_asleep(p.form_id);
-        if phys.world.push_ragdoll(p.form_id, p.point, p.dv) {
+        // A hit's shove, on the ragdoll in the place the hit struck it (its point that
+        // place's own coordinates, as the hit's).
+        let Some((_, w)) = holding(p.form_id, &mut phys, staged_phys.as_deref_mut()) else { continue };
+        let at_rest = w.world.ragdoll_asleep(p.form_id);
+        if w.world.push_ragdoll(p.form_id, p.point, p.dv) {
             ragdolls.pushes += 1;
             ragdolls.shoved.insert(p.form_id);
             if at_rest {
@@ -795,7 +904,11 @@ pub(crate) fn net_motion(a: &[Option<Iso>], b: &[Option<Iso>], seconds: f32) -> 
 }
 
 /// Write the ragdolls' bodies to their bones, and take out of the world the ragdolls
-/// whose ground or whose actor is gone.
+/// whose ground or whose actor is gone. A ragdoll is read in the world it is in, the one of
+/// the place its body is drawn in (#5771); one drawn in the staged place is drawn through
+/// that place's placement as it was drawn last frame (`StagedActors`, `PlaceFrames`), as
+/// the bone transforms it is written under are.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn pose(
     time: Res<Time>,
     virt: Res<Time<Virtual>>,
@@ -804,14 +917,26 @@ pub(crate) fn pose(
     mut corpses: Query<(AnyRig, &mut Corpse, &InheritedVisibility)>,
     globals: Query<&GlobalTransform>,
     mut transforms: Query<&mut Transform>,
+    ((mut staged_phys, staged, frames), swaps): (Places, Option<Res<SwapCount>>),
 ) {
-    // The physics time stepped since the last frame: none while a menu or a message box
-    // holds the world. Counting the frame's time instead, a body killed just before a
-    // box opened stood still under it, read as calm and was set at rest standing (#1049).
-    let steps = phys.world.steps();
-    let last = ragdolls.last_steps.replace(steps);
-    let stepped = last.map_or(0, |last| steps.saturating_sub(last));
-    let dt = last.map_or(time.delta_secs(), |_| stepped as f32 * phys.world.params.dt);
+    // The physics time each place's world stepped since the last frame (the current
+    // place's, then the staged place's): none while a menu or a message box holds the
+    // world. Counting the frame's time instead, a body killed just before a box opened
+    // stood still under it, read as calm and was set at rest standing (#1049). A crossing
+    // trades the two worlds (`PhysState::swap_place`), and their step counts with them.
+    let swaps = swaps.map_or(0, |s| s.0);
+    if swaps.wrapping_sub(ragdolls.swaps_seen) % 2 == 1 {
+        ragdolls.last_steps.swap(0, 1);
+    }
+    ragdolls.swaps_seen = swaps;
+    let worlds = [Some(&phys.world), staged_phys.as_deref().and_then(|s| s.0.as_deref()).map(|s| &s.world)];
+    let dts: [f32; 2] = std::array::from_fn(|i| {
+        let now = worlds[i].map(|w| w.steps());
+        match (std::mem::replace(&mut ragdolls.last_steps[i], now), now, worlds[i]) {
+            (Some(last), Some(now), Some(w)) => now.saturating_sub(last) as f32 * w.params.dt,
+            _ => time.delta_secs(),
+        }
+    });
     // The awake guard counts full-speed time only: under a slowed clock (VATS, a kill
     // camera) a corpse moves on, slowed, until the clock is back, and is not held at rest
     // in the middle of the slow motion [design: the owner, 2026-11-11, make sure it works
@@ -822,7 +947,8 @@ pub(crate) fn pose(
     // on freely; it settles again once the clock is back.
     let slowed = !virt.is_paused() && virt.relative_speed() < 1.0;
     let probe_on = ragdolls.probe_on;
-    let awake_dt = if slowed { 0.0 } else { dt };
+    // The staged place's map from its own coordinates to where it is drawn.
+    let staged_to_drawn = frames.as_deref().copied().unwrap_or_default().0[1].inverse();
     // The fresh ragdolls moving now, youngest first: the first [`FULL_TIME`] of them get
     // [`MAX_AWAKE`], the rest [`MAX_AWAKE_CROWDED`]. By their reference among equals, so
     // the same corpses are picked whatever order the query gives.
@@ -838,15 +964,24 @@ pub(crate) fn pose(
         let id = rig.reference;
         if !vis.get() {
             // Disabled or deleted by a script (a raven cleans itself up): no body is left.
-            phys.world.remove_ragdoll(id);
+            if let Some((_, p)) = holding(id, &mut phys, staged_phys.as_deref_mut()) {
+                p.world.remove_ragdoll(id);
+            }
             ragdolls.rest.remove(&id);
             c.live = false;
             continue;
         }
+        let Some((w, phys)) = holding(id, &mut phys, staged_phys.as_deref_mut()) else {
+            c.live = false;
+            continue;
+        };
         let Some(nodes) = phys.world.ragdoll_nodes(id) else {
             c.live = false;
             continue;
         };
+        let to_drawn = (place_of(staged.as_deref(), id) != 0).then_some(&staged_to_drawn);
+        let dt = dts[usize::from(w)];
+        let awake_dt = if slowed { 0.0 } else { dt };
         let Some(first) = nodes.iter().flatten().next().map(|b| b.translation) else { continue };
         let rest = || nodes.iter().map(|b| b.as_ref().map(iso_of)).collect::<Vec<_>>();
         if !phys.ready_at(first) {
@@ -861,7 +996,7 @@ pub(crate) fn pose(
         }
         let lowest = nodes.iter().flatten().map(|b| b.translation[2]).fold(f32::INFINITY, f32::min);
         if !ragdolls.sank.contains(&id) && !phys.world.ragdoll_asleep(id) {
-            note_sinking(&mut phys, &mut ragdolls, id, &c, &nodes, first);
+            note_sinking(phys, &mut ragdolls, id, &c, &nodes, first);
         }
         if let Some(t) = phys.terrain_z(first[0], first[1]).filter(|t| lowest < t - FELL_THROUGH) {
             warn!("ragdoll: actor {id:08X} fell through at ({:.0}, {:.0}, {lowest:.0}), terrain z {t:.0}: back above the ground", first[0], first[1]);
@@ -882,7 +1017,7 @@ pub(crate) fn pose(
             // last lift it stays in that pose, above the ground, unless `start` gives it its
             // death pose ([`unbuilt`], #2347).
             let states: Vec<Option<BodyState>> = nodes.iter().zip(&lifted).map(|(b, l)| b.zip(*l).map(|(b, l)| BodyState { translation: l.translation, rotation: l.rotation, ..b })).collect();
-            write_bones(rig, &c, &states, &globals, &mut transforms);
+            write_bones(rig, &c, &states, to_drawn, &globals, &mut transforms);
             continue;
         }
         seen.insert(id);
@@ -898,8 +1033,8 @@ pub(crate) fn pose(
             (c.calm, c.awake, c.window, c.settled, c.woken) = (0.0, 0.0, 0.0, false, Woken::Fresh);
             c.since.clear();
             // Drawn between its steps, as the camera carrying it is.
-            let drawn = drawn_bones(&phys, id).unwrap_or_else(|| nodes.clone());
-            write_bones(rig, &c, &drawn, &globals, &mut transforms);
+            let drawn = drawn_bones(phys, id).unwrap_or_else(|| nodes.clone());
+            write_bones(rig, &c, &drawn, to_drawn, &globals, &mut transforms);
             continue;
         }
         let roused = c.settled && !phys.world.ragdoll_asleep(id);
@@ -1053,7 +1188,7 @@ pub(crate) fn pose(
                         Woken::Fresh => "fresh",
                     }
                 };
-                probe(&phys, &mut ragdolls, &c, id, how, wake, limit);
+                probe(phys, &mut ragdolls, &c, id, how, wake, limit);
             }
             phys.world.set_ragdoll_at_rest(id);
             c.settle_contacts = None;
@@ -1063,8 +1198,8 @@ pub(crate) fn pose(
             continue;
         }
         // Moving: drawn between its last two steps. At rest: where it lies.
-        let drawn = if asleep { None } else { drawn_bones(&phys, id) };
-        write_bones(rig, &c, drawn.as_deref().unwrap_or(&nodes), &globals, &mut transforms);
+        let drawn = if asleep { None } else { drawn_bones(phys, id) };
+        write_bones(rig, &c, drawn.as_deref().unwrap_or(&nodes), to_drawn, &globals, &mut transforms);
         if asleep {
             ragdolls.rested += 1;
             ragdolls.rest.insert(id, rest());
@@ -1082,18 +1217,21 @@ pub(crate) fn pose(
         }
         c.settled = asleep;
     }
-    // Ragdolls whose actor is no longer drawn: remember where they lie.
-    let gone: Vec<u32> = phys.world.ragdolls().filter(|&id| !seen.contains(&id) && !phys.world.is_object_ragdoll(id)).collect();
-    for id in gone {
-        if let Some(nodes) = phys.world.ragdoll_nodes(id) {
-            ragdolls.rest.insert(id, nodes.iter().map(|b| b.as_ref().map(iso_of)).collect());
-            if phys.world.ragdoll_asleep(id) {
-                ragdolls.falling.remove(&id);
-            } else {
-                ragdolls.falling.insert(id);
+    // Ragdolls whose actor is no longer drawn: remember where they lie (in either place's
+    // world, #5771).
+    for phys in std::iter::once(&mut *phys).chain(staged_phys.as_deref_mut().and_then(|s| s.0.as_deref_mut())) {
+        let gone: Vec<u32> = phys.world.ragdolls().filter(|&id| !seen.contains(&id) && !phys.world.is_object_ragdoll(id)).collect();
+        for id in gone {
+            if let Some(nodes) = phys.world.ragdoll_nodes(id) {
+                ragdolls.rest.insert(id, nodes.iter().map(|b| b.as_ref().map(iso_of)).collect());
+                if phys.world.ragdoll_asleep(id) {
+                    ragdolls.falling.remove(&id);
+                } else {
+                    ragdolls.falling.insert(id);
+                }
             }
+            phys.world.remove_ragdoll(id);
         }
-        phys.world.remove_ragdoll(id);
     }
     ragdolls.shoved_at_rest.clear();
     ragdolls.shoved.clear();
@@ -1162,9 +1300,10 @@ fn probe(phys: &PhysState, ragdolls: &mut Ragdolls, c: &Corpse, id: u32, how: &'
 }
 
 /// Set the local transforms of the bones that have a body so that they stand where their
-/// bodies are. Nodes are in parent-first order; a node without a body keeps its local
-/// transform under its parent.
-fn write_bones(rig: &ActorRig, c: &Corpse, bodies: &[Option<BodyState>], globals: &Query<&GlobalTransform>, transforms: &mut Query<&mut Transform>) {
+/// bodies are, the bodies' poses taken into Bevy space as their place is drawn (`to_drawn`:
+/// the staged place's placement, for a corpse drawn there, #5771). Nodes are in
+/// parent-first order; a node without a body keeps its local transform under its parent.
+fn write_bones(rig: &ActorRig, c: &Corpse, bodies: &[Option<BodyState>], to_drawn: Option<&Affine3A>, globals: &Query<&GlobalTransform>, transforms: &mut Query<&mut Transform>) {
     let Ok(root) = globals.get(rig.nodes[0]).map(|g| g.affine()) else { return };
     let scale = root.matrix3.x_axis.length();
     let n = rig.nodes.len().min(rig.skel.parents.len());
@@ -1177,7 +1316,7 @@ fn write_bones(rig: &ActorRig, c: &Corpse, bodies: &[Option<BodyState>], globals
             Some(b) => {
                 // The bone's own scale in the bind pose stays on it.
                 let own = rig.skel.bind_world.get(i).map_or(1.0, |w| w.matrix3.x_axis.length());
-                let g = bevy_affine(b.translation, &b.rotation, scale * own);
+                let g = drawn_affine(b.translation, &b.rotation, scale * own, to_drawn);
                 if let Ok(mut t) = transforms.get_mut(rig.nodes[i]) {
                     let (_, rotation, translation) = (parent.inverse() * g).to_scale_rotation_translation();
                     if rotation.is_finite() && translation.is_finite() {
@@ -1193,14 +1332,16 @@ fn write_bones(rig: &ActorRig, c: &Corpse, bodies: &[Option<BodyState>], globals
     }
 }
 
-fn report(mut exit: MessageReader<AppExit>, ragdolls: Res<Ragdolls>, phys: Option<Res<PhysState>>) {
+fn report(mut exit: MessageReader<AppExit>, ragdolls: Res<Ragdolls>, phys: Option<Res<PhysState>>, staged: Option<Res<StagedPhys>>) {
     if exit.read().last().is_none() || ragdolls.started + ragdolls.restored + ragdolls.unbuilt == 0 {
         return;
     }
     if ragdolls.unbuilt > 0 {
         info!("ragdolls: {} corpse(s) shown dead without their ragdoll (not built, or fallen through the ground too often)", ragdolls.unbuilt);
     }
-    let (live, asleep) = phys.as_deref().map_or((0, 0), |p| (p.world.ragdolls().count(), p.world.ragdolls().filter(|&id| p.world.ragdoll_asleep(id)).count()));
+    // Both places' worlds (seamless doors, #5771).
+    let worlds: Vec<&PhysState> = phys.as_deref().into_iter().chain(staged.as_deref().and_then(|s| s.0.as_deref())).collect();
+    let (live, asleep) = worlds.iter().fold((0, 0), |(l, a), p| (l + p.world.ragdolls().count(), a + p.world.ragdolls().filter(|&id| p.world.ragdoll_asleep(id)).count()));
     info!(
         "ragdolls: {} started, {} put back at rest, {} came to rest ({} held at their time limit after settling: {} still moving, {} of them crowded to {MAX_AWAKE_CROWDED} s, and {} calm by then; {} floating in water), {} shoved by hits ({} roused from rest), {} lifted back above the terrain; {live} in the world at exit ({asleep} at rest); {} laid in the pose their reference stores ({} stored poses did not fit)",
         ragdolls.started,
@@ -1227,7 +1368,7 @@ fn report(mut exit: MessageReader<AppExit>, ragdolls: Res<Ragdolls>, phys: Optio
         info!("ragdoll probe summary: {}", rows.join("; "));
     }
     // Those still moving: how fast, and how near they came to resting.
-    if let Some(p) = phys.as_deref() {
+    for p in &worlds {
         for id in p.world.ragdolls().filter(|&id| !p.world.ragdoll_asleep(id)) {
             let c = ragdolls.calm.get(&id).cloned().unwrap_or_default();
             let at = p.world.ragdoll_center(id).map_or_else(|| "unknown".to_string(), |a| format!("({:.0}, {:.0}, {:.0})", a[0], a[1], a[2]));
@@ -1446,5 +1587,83 @@ mod tests {
         run_start(&mut world);
         assert!((up(&world, e) - Vec3::Z).length() < 1e-6);
         assert!(world.get::<Corpse>(e).unwrap().laid_out && world.get::<Dying>(e).unwrap().clip.is_none());
+    }
+
+    /// #5771: a corpse drawn in the staged place (its place drawn turned and moved behind a
+    /// seamless doorway) gets its ragdoll in the staged place's physics, at its own
+    /// coordinates there, where the current place's physics has no ground under it; its
+    /// bones are written back where its bodies are through the placement, and a hit's shove
+    /// reaches it there. Before, it never had one: it played its death pose standing.
+    #[test]
+    fn a_corpse_drawn_in_the_staged_place_falls_in_its_own_physics() {
+        use bevy::ecs::system::RunSystemOnce;
+        let (mut world, e) = killed(false, false, false);
+        let map = fnv_world::doorway::PairTransform { from: [-67766.0, 3498.0, 8400.0], to: [64.0, -884.0, 3456.0], yaw: 2.1 };
+        let placed = crate::world::staged_placement(&map).compute_affine();
+        // Its origin and pelvis in the staged place's own coordinates, drawn through it.
+        let origin = Vec3::new(300.0, -500.0, 3456.0);
+        let pelvis = origin + Vec3::new(0.0, 0.0, 90.0);
+        let drawn = placed * Affine3A::from_translation(pelvis);
+        let nodes = world.get::<ActorRig>(e).unwrap().nodes.clone();
+        world.entity_mut(nodes[0]).insert(GlobalTransform::from(placed * Affine3A::from_translation(origin)));
+        world.entity_mut(nodes[1]).insert((GlobalTransform::from(drawn), Transform::IDENTITY));
+        let mut there = PhysState::default();
+        let cell = there.cell_at(pelvis.to_array());
+        there.cells.insert(cell, nvf_play::phys::LoadedCell::default());
+        world.insert_resource(StagedPhys(Some(Box::new(there))));
+        world.insert_resource(StagedActors(HashSet::from([KILLED])));
+        world.insert_resource(PlaceFrames([PlaceFrames::default().0[0], placed.inverse()]));
+        let ready = |place: u8, w: &World| ground_ready(place, Some(w.resource::<PhysState>()), Some(w.resource::<StagedPhys>()), Some(w.resource::<PlaceFrames>()), drawn.translation.into());
+        assert!(ready(1, &world) && !ready(0, &world), "its ground is its own place's, not the current place's where it is drawn");
+
+        run_start(&mut world);
+        let there = world.resource::<StagedPhys>().0.as_deref().unwrap();
+        assert!(there.world.has_ragdoll(KILLED) && !world.resource::<PhysState>().world.has_ragdoll(KILLED), "built in the staged place's physics");
+        let body = there.world.ragdoll_nodes(KILLED).unwrap()[0].unwrap();
+        assert!(Vec3::from(body.translation).abs_diff_eq(pelvis, 1e-2), "at its own coordinates there: {:?}", body.translation);
+        assert!(world.get::<Corpse>(e).unwrap().live && world.resource::<Ragdolls>().started == 1);
+
+        world.init_resource::<Time>();
+        world.init_resource::<Time<Virtual>>();
+        world.run_system_once(pose).expect("pose runs");
+        let local = *world.get::<Transform>(nodes[1]).unwrap();
+        assert!(local.translation.abs_diff_eq(Vec3::new(0.0, 0.0, 90.0), 1e-2) && local.rotation.abs_diff_eq(Quat::IDENTITY, 1e-4), "its pelvis where its body is, under its placed root: {local:?}");
+        assert!(world.get::<Corpse>(e).unwrap().live, "its ground there is loaded: it stays");
+
+        world.write_message(ActorPush { form_id: KILLED, point: pelvis.to_array(), dv: [0.0, 300.0, 0.0] });
+        run_start(&mut world);
+        assert_eq!(world.resource::<Ragdolls>().pushes, 1, "a hit's shove reaches it in its place");
+    }
+
+    /// #5771: a placed object's rig (a swinging trap's, a wreck's) under the staged place's
+    /// root, drawn turned and moved behind a seamless doorway, is read and written through
+    /// that root's placement, there and back; one under the current place's root (drawn as
+    /// `game_to_bevy`, as everything is with nothing staged) has none.
+    #[test]
+    fn a_rig_under_the_placed_root_is_drawn_through_its_placement() {
+        use bevy::ecs::system::RunSystemOnce;
+        let map = fnv_world::doorway::PairTransform { from: [-67766.0, 3498.0, 8400.0], to: [64.0, -884.0, 3456.0], yaw: 2.1 };
+        let placed = crate::world::staged_placement(&map);
+        let mut world = World::new();
+        let current = world.spawn((crate::world::WorldRoot, GlobalTransform::from(crate::world::game_to_bevy()))).id();
+        let staged = world.spawn((crate::world::StagedRoot, GlobalTransform::from(placed))).id();
+        let here = world.spawn(ChildOf(current)).id();
+        let cell = world.spawn(ChildOf(staged)).id();
+        let there = world.spawn(ChildOf(cell)).id();
+        let (near, far) = world
+            .run_system_once(move |parents: Query<&ChildOf>, roots: Query<&GlobalTransform, crate::world::EitherRoot>| (placement_of(here, &parents, &roots), placement_of(there, &parents, &roots)))
+            .expect("runs");
+        assert!(near.is_none(), "the current place's: drawn as it always was");
+        let far = far.expect("the staged place's placement");
+        assert!(far.abs_diff_eq(placed.compute_affine(), 1e-3));
+        // A body's pose in the staged place's own coordinates, drawn and read back.
+        let (s, c) = 0.4f32.sin_cos();
+        let (t, r) = ([150.0, -620.0, 3480.0], [c, -s, 0.0, s, c, 0.0, 0.0, 0.0, 1.0]);
+        let drawn = drawn_affine(t, &r, 1.0, Some(&far));
+        let porch = crate::world::game_to_bevy().transform_point(Vec3::from(map.inverse().point(t)));
+        assert!(Vec3::from(drawn.translation).abs_diff_eq(porch, 0.05), "drawn where the current place's coordinates put it behind the doorway: {:?} {porch}", drawn.translation);
+        let back = own_iso(&drawn, Some(&far.inverse()));
+        assert!(Vec3::from(back.translation).abs_diff_eq(Vec3::from(t), 0.05), "{:?}", back.translation);
+        assert!(back.rotation.iter().zip(&r).all(|(a, b)| (a - b).abs() < 1e-4), "{:?}", back.rotation);
     }
 }

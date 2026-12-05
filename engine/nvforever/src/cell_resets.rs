@@ -30,7 +30,7 @@ fn show_resets(
     mut commands: Commands,
     script: Option<ResMut<ScriptState>>,
     mut ragdolls: ResMut<Ragdolls>,
-    mut phys: Option<ResMut<PhysState>>,
+    (mut phys, mut staged_phys): (Option<ResMut<PhysState>>, Option<ResMut<nvf_play::phys::StagedPhys>>),
     mut residents: Option<ResMut<crate::residents::Residents>>,
     corpses: Query<Shown, ShownDead>,
 ) {
@@ -63,7 +63,8 @@ fn show_resets(
     let mut redrawn = HashSet::new();
     for id in &back {
         ragdolls.rest.remove(id);
-        if let Some(p) = phys.as_deref_mut() {
+        // In the physics of the place the body lies in (seamless doors, #5771).
+        if let Some((_, p)) = phys.as_deref_mut().and_then(|p| crate::ragdoll::holding(*id, p, staged_phys.as_deref_mut())) {
             p.world.remove_ragdoll(*id);
         }
         if residents.as_deref_mut().is_some_and(|r| r.redraw(&mut commands, *id)) {

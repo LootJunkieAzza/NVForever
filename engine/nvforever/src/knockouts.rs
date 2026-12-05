@@ -118,15 +118,15 @@ fn show_knockouts(
     mut residents: Option<ResMut<crate::residents::Residents>>,
     mut pushes: MessageWriter<nvf_play::combat::ActorPush>,
     actor_world: Option<Res<crate::actors::ActorWorld>>,
-    staged: Option<Res<nvf_play::seamless::StagedActors>>,
+    (mut staged_phys, staged, frames): crate::ragdoll::Places,
 ) {
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
     let now = time.elapsed_secs();
     for (e, r, rig, lo, mut t, gt, ko, dying, corpse, dressed) in &mut actors {
         let id = fnv_sim::FormId(r.0);
-        // Ragdolls are the current place's physics': a body drawn in the staged place (placed
-        // behind a seamless doorway, #5771) falls without one.
-        let here = !staged.as_deref().is_some_and(|s| s.0.contains(&r.0));
+        // It falls, lies and is shoved in the physics of the place its body is drawn in, in
+        // that place's own coordinates (the staged place's, behind a seamless doorway, #5771).
+        let place = crate::ragdoll::place_of(staged.as_deref(), r.0);
         // Lying knocked out; a knockout already getting up waits for its clip here.
         let down = rt.game.knockout(id).is_some_and(|k| k.lying());
         let Some(mut ko) = ko else {
@@ -142,7 +142,7 @@ fn show_knockouts(
                 }
                 info!("knockout: {:08X} thrown at ({:.0}, {:.0}, {:.0}) units/s", r.0, v[0], v[1], v[2]);
             }
-            let falls = body.is_some() && here && phys.as_deref().is_some_and(|p| p.ready_at(nvf_play::space::to_game(gt.translation())));
+            let falls = body.is_some() && crate::ragdoll::ground_ready(place, phys.as_deref(), staged_phys.as_deref(), frames.as_deref(), gt.translation());
             let clip = lo.filter(|lo| !falls && !lo.set.death.is_empty()).map(|lo| lo.set.death[(r.0 as usize) % lo.set.death.len()].clone());
             let stood = *t;
             if clip.is_none() && !falls {
@@ -171,7 +171,7 @@ fn show_knockouts(
                 // falls again from where it is, as a fresh death in `deaths.rs` does.
                 let templates = crate::ragdoll::worn_templates(actor_world.as_deref(), dressed.map_or(&[][..], |d| &d.worn));
                 let body = data.as_deref().and_then(|d| ragdolls.corpse(d, rig, &templates));
-                let falls = body.is_some() && here && phys.as_deref().is_some_and(|p| p.ready_at(nvf_play::space::to_game(gt.translation())));
+                let falls = body.is_some() && crate::ragdoll::ground_ready(place, phys.as_deref(), staged_phys.as_deref(), frames.as_deref(), gt.translation());
                 let clip = lo.filter(|lo| !falls && !lo.set.death.is_empty()).map(|lo| lo.set.death[(r.0 as usize) % lo.set.death.len()].clone());
                 if clip.is_none() && !falls {
                     t.rotate_local_x(-std::f32::consts::FRAC_PI_2);
@@ -190,7 +190,7 @@ fn show_knockouts(
                 // Pushed again while it lies: shove the body.
                 if let Some(dv) = rt.game.take_shove(id) {
                     if let Some((pelvis, _)) = pelvis_head(rig, &globals) {
-                        pushes.write(nvf_play::combat::ActorPush { form_id: r.0, point: nvf_play::space::to_game(pelvis), dv });
+                        pushes.write(nvf_play::combat::ActorPush { form_id: r.0, point: frames.as_deref().copied().unwrap_or_default().to_game(place, pelvis), dv });
                     }
                 }
                 // The side it lies on, for IsFacingUp.
@@ -204,7 +204,7 @@ fn show_knockouts(
             Phase::Down => {
                 let lying = pelvis_head(rig, &globals);
                 if corpse {
-                    if let Some(p) = phys.as_deref_mut() {
+                    if let Some((_, p)) = phys.as_deref_mut().and_then(|p| crate::ragdoll::holding(r.0, p, staged_phys.as_deref_mut())) {
                         p.world.remove_ragdoll(r.0);
                     }
                     ragdolls.rest.remove(&r.0);
@@ -255,7 +255,7 @@ fn show_knockouts(
                         if let Some(res) = residents.as_deref_mut() {
                             res.put_walker(id, t.translation.to_array(), crate::nav::tr_heading(&t));
                         }
-                        if let Some(p) = phys.as_deref_mut() {
+                        if let Some(p) = phys.as_deref_mut().and_then(|p| crate::ragdoll::phys_of(place, p, staged_phys.as_deref_mut())) {
                             p.remove_npc(r.0);
                         }
                     }

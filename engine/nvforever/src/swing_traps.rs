@@ -18,10 +18,14 @@
 //!   test stands in for Havok's contact; the ragdoll does not push characters].
 //! - A trap whose rig leaves the world (its cell unloads) loses its ragdoll; drawn again,
 //!   it hangs where the file draws it [design].
+//! - **Seamless doors** (#5771): a trap's ragdoll is in the physics of the place it is drawn
+//!   in (the world whose cells hold its reference), in that place's own coordinates, its
+//!   nodes read and written through that place's placement (`ragdoll::placement_of`); a
+//!   staged trap meets the actors of its own place only.
 //!
 //! Log: `swing traps: <ref> let go: <n> bodies (<m> moving), <j> joints`.
 
-use crate::ragdoll::{bevy_affine, game_iso};
+use crate::ragdoll::{drawn_affine, holding, holding_ref, own_iso, placement_of};
 use bevy::math::Affine3A;
 use bevy::prelude::*;
 use fnv_collide::ragdoll::Ragdoll;
@@ -32,7 +36,7 @@ use fnv_phys::RagdollStart;
 use fnv_sim::FormId;
 use nvf_assets::data::GameData;
 use nvf_assets::guard::guarded;
-use nvf_play::phys::PhysState;
+use nvf_play::phys::{PhysState, StagedPhys};
 use nvf_play::player::Player;
 use nvf_play::script::ScriptState;
 use nvf_play::swing_traps::TrapHit;
@@ -133,15 +137,17 @@ fn sphere(b: &fnv_collide::ragdoll::RagdollBody) -> ([f32; 3], f32) {
     (c, r)
 }
 
-/// Let go the traps the game has live.
+/// Let go the traps the game has live, each in the physics of the place it is drawn in, in
+/// that place's own coordinates (seamless doors, #5771).
 #[allow(clippy::too_many_arguments)]
 fn let_go(
     mut traps: ResMut<SwingTraps>,
     script: Option<Res<ScriptState>>,
     data: Option<Res<GameData>>,
-    phys: Option<ResMut<PhysState>>,
+    (phys, mut staged_phys): (Option<ResMut<PhysState>>, Option<ResMut<StagedPhys>>),
     rigs: Query<(Entity, &TrapRig)>,
     globals: Query<&GlobalTransform>,
+    (parents, roots): (Query<&ChildOf>, Query<&GlobalTransform, crate::world::EitherRoot>),
 ) {
     let (Some(script), Some(data), Some(mut phys)) = (script, data, phys) else { return };
     let Some(rt) = script.rt.as_ref() else { return };
@@ -150,7 +156,9 @@ fn let_go(
     let gone: Vec<u32> = traps.swinging.iter().filter(|(_, s)| rigs.get(s.root).is_err()).map(|(id, _)| *id).collect();
     for id in gone {
         info!("swing traps: {id:08X} is no longer drawn: its ragdoll goes");
-        phys.world.remove_ragdoll(id);
+        if let Some((_, p)) = holding(id, &mut phys, staged_phys.as_deref_mut()) {
+            p.world.remove_ragdoll(id);
+        }
         traps.swinging.remove(&id);
     }
     for t in live {
@@ -160,9 +168,14 @@ fn let_go(
         let Some((root, rig)) = rigs.iter().find(|(_, r)| r.form_id == t.0) else { continue };
         let Some(rag) = traps.data(&data, &rig.path) else { continue };
         let Ok(root_g) = globals.get(root) else { continue };
+        // The physics of the place whose cells hold it, and its nodes in that place's own
+        // coordinates (#5771).
+        let beyond = !phys.ref_cell.contains_key(&t.0) && staged_phys.as_deref().and_then(|s| s.0.as_deref()).is_some_and(|s| s.ref_cell.contains_key(&t.0));
+        let Some(phys) = crate::ragdoll::phys_of(u8::from(beyond), &mut phys, staged_phys.as_deref_mut()) else { continue };
+        let to_own = placement_of(root, &parents, &roots).map(|a| a.inverse());
         let scale = root_g.affine().matrix3.x_axis.length();
         let node = |b: &fnv_collide::ragdoll::RagdollBody| b.object.node.as_ref().and_then(|n| rig.nodes.get(n)).copied();
-        let poses: Option<Vec<Iso>> = rag.bodies.iter().map(|b| node(b).and_then(|e| globals.get(e).ok()).map(|g| game_iso(&g.affine()))).collect();
+        let poses: Option<Vec<Iso>> = rag.bodies.iter().map(|b| node(b).and_then(|e| globals.get(e).ok()).map(|g| own_iso(&g.affine(), to_own.as_ref()))).collect();
         let Some(poses) = poses else {
             warn!("swing traps: {:08X} {}: a body's node is not drawn; not let go", t.0, rig.path);
             traps.cache.insert(fnv_vfs::normalize(&rig.path), None);
@@ -195,29 +208,32 @@ fn let_go(
     }
 }
 
-/// The let-go traps' bodies move their nodes, and meet actors.
+/// The let-go traps' bodies move their nodes, and meet actors: each in the physics of the
+/// place it is in, drawn through that place's placement; the player only in the current
+/// place's (#5771).
 #[allow(clippy::too_many_arguments)]
 fn swing(
     time: Res<Time>,
     mut traps: ResMut<SwingTraps>,
-    phys: Option<Res<PhysState>>,
+    (phys, staged_phys): (Option<Res<PhysState>>, Option<Res<StagedPhys>>),
     player: Option<Res<Player>>,
-    parents: Query<&ChildOf>,
+    (parents, roots): (Query<&ChildOf>, Query<&GlobalTransform, crate::world::EitherRoot>),
     globals: Query<&GlobalTransform>,
     mut transforms: Query<&mut Transform>,
     mut hits: MessageWriter<TrapHit>,
 ) {
-    let Some(phys) = phys else { return };
+    let Some(current) = phys else { return };
     let mut found = 0;
     let dt = time.delta_secs();
     for (&id, s) in traps.swinging.iter_mut() {
-        let Some(bodies) = phys.world.ragdoll_nodes(id) else {
+        let Some((place, phys)) = holding_ref(id, &current, staged_phys.as_deref()) else {
             if s.logs > 0 {
                 info!("swing traps: {id:08X}: no ragdoll in the physics world");
                 s.logs = 0;
             }
             continue;
         };
+        let Some(bodies) = phys.world.ragdoll_nodes(id) else { continue };
         // Its swing in the log: the heaviest body's place and speed, once a second.
         s.log_in -= dt;
         if s.logs > 0 && s.log_in <= 0.0 {
@@ -237,7 +253,8 @@ fn swing(
         // Drawn between the last two physics steps (`fnv_phys::drawn`); the hits below go
         // by where the steps put the bodies.
         let drawn = phys.world.drawn_ragdoll_nodes(id, phys.draw_alpha());
-        follow_bodies(drawn.as_deref().unwrap_or(&bodies), &s.nodes, s.scale, s.root, &parents, &globals, &mut transforms);
+        let placed = placement_of(s.root, &parents, &roots);
+        follow_bodies(drawn.as_deref().unwrap_or(&bodies), &s.nodes, s.scale, placed.as_ref(), s.root, &parents, &globals, &mut transforms);
         for (i, b) in bodies.iter().enumerate() {
             let Some(b) = b else { continue };
             // A moving body meets actors.
@@ -263,7 +280,7 @@ fn swing(
                     found += 1;
                 }
             }
-            if let Some(p) = player.as_deref() {
+            if let Some(p) = player.as_deref().filter(|_| place == 0) {
                 if capsule_gap(centre, p.feet, PLAYER_RADIUS, p.eye_height + PLAYER_RADIUS) <= reach {
                     hits.write(TrapHit { trap: FormId(id), actor: FormId::PLAYER_REF, speed });
                     found += 1;
@@ -275,14 +292,17 @@ fn swing(
 }
 
 /// Put the nodes the bodies move (`nodes`, per body; `None` for a body that moves none)
-/// where their bodies are drawn (`bodies`, `PhysWorld::drawn_ragdoll_nodes`), the rig drawn at
-/// `scale` under `root`. A chain's links can be nodes inside each other: each one's place
-/// under its parent is taken from where the parent is put this frame, not from its drawn
-/// place of the last frame (which lags a frame, and the lags add up down the chain).
+/// where their bodies are drawn (`bodies`, `PhysWorld::drawn_ragdoll_nodes`, in the own
+/// coordinates of their place, drawn through `placed`, its placement: `ragdoll::placement_of`),
+/// the rig drawn at `scale` under `root`. A chain's links can be nodes inside each other: each
+/// one's place under its parent is taken from where the parent is put this frame, not from
+/// its drawn place of the last frame (which lags a frame, and the lags add up down the chain).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn follow_bodies(
     bodies: &[Option<fnv_phys::BodyState>],
     nodes: &[Option<Entity>],
     scale: f32,
+    placement: Option<&Affine3A>,
     root: Entity,
     parents: &Query<&ChildOf>,
     globals: &Query<&GlobalTransform>,
@@ -291,7 +311,7 @@ pub(crate) fn follow_bodies(
     let wanted: HashMap<Entity, Affine3A> = bodies
         .iter()
         .enumerate()
-        .filter_map(|(i, b)| Some((nodes.get(i).copied().flatten()?, bevy_affine(b.as_ref()?.translation, &b.as_ref()?.rotation, scale))))
+        .filter_map(|(i, b)| Some((nodes.get(i).copied().flatten()?, drawn_affine(b.as_ref()?.translation, &b.as_ref()?.rotation, scale, placement))))
         .collect();
     let mut placed: HashMap<Entity, Affine3A> = HashMap::new();
     for (&e, &g) in &wanted {

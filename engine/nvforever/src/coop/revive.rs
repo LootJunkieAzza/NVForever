@@ -72,7 +72,7 @@ pub(super) fn bodies(
     mut commands: Commands,
     time: Res<Time>,
     mut coop: ResMut<Coop>,
-    mut phys: Option<ResMut<nvf_play::phys::PhysState>>,
+    (mut phys, mut staged_phys): (Option<ResMut<nvf_play::phys::PhysState>>, Option<ResMut<nvf_play::phys::StagedPhys>>),
     mut ragdolls: ResMut<Ragdolls>,
     mut puppets: Query<Body, With<Puppet>>,
     globals: Query<&GlobalTransform>,
@@ -112,7 +112,8 @@ pub(super) fn bodies(
                     }
                     continue;
                 };
-                if let Some(ph) = phys.as_deref_mut() {
+                // In the physics of the place the body lies in (seamless doors, #5771).
+                if let Some((_, ph)) = phys.as_deref_mut().and_then(|p| crate::ragdoll::holding(v.0, p, staged_phys.as_deref_mut())) {
                     ph.world.remove_ragdoll(v.0);
                 }
                 ragdolls.rest.remove(&v.0);

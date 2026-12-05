@@ -1545,7 +1545,7 @@ pub(super) fn corpses_out(mut coop: ResMut<Coop>, ragdolls: Res<crate::ragdoll::
 pub(super) fn corpses_in(
     mut coop: ResMut<Coop>,
     mut ragdolls: ResMut<crate::ragdoll::Ragdolls>,
-    phys: Option<ResMut<nvf_play::phys::PhysState>>,
+    (phys, mut staged_phys): (Option<ResMut<nvf_play::phys::PhysState>>, Option<ResMut<nvf_play::phys::StagedPhys>>),
     mut corpses: Query<(&crate::limbs::ActorRig, &mut crate::ragdoll::Corpse)>,
 ) {
     if coop.repl.poses_in.is_empty() {
@@ -1564,7 +1564,8 @@ pub(super) fn corpses_in(
                 continue;
             }
             if c.live {
-                if let Some(p) = phys.as_deref_mut() {
+                // In the physics of the place the body lies in (seamless doors, #5771).
+                if let Some((_, p)) = phys.as_deref_mut().and_then(|p| crate::ragdoll::holding(id, p, staged_phys.as_deref_mut())) {
                     p.world.remove_ragdoll(id);
                 }
                 c.live = false;
