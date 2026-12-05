@@ -1947,7 +1947,7 @@ mod tests {
         let mut bevy_world = bevy::ecs::world::World::new();
         let mut queue = CommandQueue::default();
         let mut commands = Commands::new(&mut queue, &bevy_world);
-        assert!(apply(&mut guest, &mut slow, &heard[0], None, &mut commands), "the copy is made");
+        assert!(super::apply(&mut guest, &mut slow, &heard[0], None, &mut commands), "the copy is made");
         assert_eq!(guest.world.peek(made).map(|s| s.extra), Some(extra_of(&data_of(&worn_gun()))), "its copy has the drop's condition and mods");
         // It picks it up, as in single player (`World::activate`): the unit is as dropped.
         guest.world.activate(FormId::PLAYER_REF, made).expect("picked up");
