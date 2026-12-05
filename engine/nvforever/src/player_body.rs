@@ -2050,7 +2050,7 @@ impl Plugin for PlayerBodyPlugin {
             .init_resource::<PlayerBlows>()
             .add_systems(Update, collect_blows.in_set(nvf_play::player::BodySet).before(drive_body))
             .init_resource::<crate::script_sequences::PlayerSequences>()
-            .add_systems(Update, (restore_warm_pose, crate::furniture::drive_player, ensure_body, crate::weapon_lower::sense, apply_anim_overrides, sync_runtime_extra, crate::script_sequences::prepare, drive_body, sync_third_layers, drive_weapon_emitters, shade_light, draw_warm_pose).chain().in_set(nvf_play::player::BodySet))
+            .add_systems(Update, (restore_warm_pose, crate::furniture::drive_player, ensure_body, crate::weapon_lower::sense, apply_anim_overrides, sync_runtime_extra, crate::script_sequences::read_ahead, crate::script_sequences::prepare, drive_body, sync_third_layers, drive_weapon_emitters, shade_light, draw_warm_pose).chain().in_set(nvf_play::player::BodySet))
             .add_systems(Update, toggle_iron_sights)
             .add_systems(PostUpdate, sync_dialogue_rig_visibility.before(VisibilitySystems::VisibilityPropagate))
             .add_systems(PostUpdate, sync_hidden_biped_slots.after(crate::nif_mirror::MirrorSystems).before(VisibilitySystems::VisibilityPropagate))

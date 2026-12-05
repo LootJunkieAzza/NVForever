@@ -9,9 +9,10 @@
 //! docs/design/extender-compat.md):
 //!
 //! - `GetPluginVersion "Radical"`: `RadicalInit` returns at once while it is under 20
-//!   [observed: the condition compiled in `RadicalInit`, 2026-12-04]. No number was read
-//!   in the original, so it is reported at [`UNOBSERVED_VERSION`], as the other plugins
-//!   NVForever stands in for without an observed number are (ext-version.md §4).
+//!   [observed: the condition compiled in `RadicalInit`, 2026-12-04]. It is reported at
+//!   [`VERSION`], the number the original gives with radical! 2.2 installed [observed:
+//!   `GetPluginVersion "Radical"` and `nvse.log`'s plugin line, 2026-12-05, observer
+//!   check 5922-radical-opcodes-and-start].
 //! - The call of `RadicalInit` itself: no script of the plugin calls it [observed: none of
 //!   the 82 names its FormID]. It is called after a new game starts and after each load
 //!   [hypothesis: `RadicalInit` registers its loop with SetGameMainLoopCallback flag 8,
@@ -22,7 +23,6 @@
 
 use crate::game::{Game, RunCtx};
 use fnv_script::vm::XVal;
-use fnv_script::vm::UNOBSERVED_VERSION;
 
 /// The registered name `RadicalInit` asks GetPluginVersion for [observed].
 pub const PLUGIN: &str = "Radical";
@@ -30,6 +30,8 @@ pub const PLUGIN: &str = "Radical";
 pub const ESP: &str = "Radical.esp";
 /// The script that starts the mod [observed: the plugin's editor IDs].
 pub const INIT: &str = "RadicalInit";
+/// `GetPluginVersion "Radical"` in the original with radical! 2.2 [observed, 2026-12-05].
+pub const VERSION: f64 = 33.0;
 
 impl Game<'_> {
     /// Whether radical!'s plugin is in the load order.
@@ -48,8 +50,8 @@ impl Game<'_> {
     }
 }
 
-/// `GetPluginVersion` / `IsPluginInstalled` for [`PLUGIN`]: [`UNOBSERVED_VERSION`] while
+/// `GetPluginVersion` / `IsPluginInstalled` for [`PLUGIN`]: [`VERSION`] while
 /// radical!'s plugin is loaded.
 pub(crate) fn plugin_version(g: &mut Game, name: &str) -> Option<f64> {
-    (name.eq_ignore_ascii_case(PLUGIN) && g.radical_loaded()).then_some(UNOBSERVED_VERSION)
+    (name.eq_ignore_ascii_case(PLUGIN) && g.radical_loaded()).then_some(VERSION)
 }

@@ -55,6 +55,13 @@ pub struct ScriptInput {
     /// HoldControl's frame and 1 two frames on, and 1 in ReleaseControl's frame and 0
     /// ten frames on].
     pub control_holds: Vec<(u16, bool)>,
+    /// The keys in `script_held` that only HoldControl holds: the control reads them as
+    /// pressed, IsKeyPressed and GetKeyPress do not [hypothesis: radical!'s exit-forward
+    /// script holds control 0, then stops when `IsKeyPressed <its key> 2` reads 1, and it
+    /// picks a kickflip when the same key is down at the ollie's release; both only work
+    /// if a held control is not a pressed key; observer check 5922-radical-opcodes-and-start
+    /// question 8].
+    pub control_held: BTreeSet<u16>,
     /// SetControl's changes for the engine to take: (control, mouse, the new code).
     pub rebinds: Vec<(usize, bool, Option<u16>)>,
 }
@@ -75,8 +82,11 @@ impl ScriptInput {
     pub fn next_frame(&mut self) {
         for (code, hold) in std::mem::take(&mut self.control_holds) {
             if hold {
+                if !self.script_held.contains(&code) || self.control_held.contains(&code) {
+                    self.control_held.insert(code);
+                }
                 self.script_held.insert(code);
-            } else {
+            } else if self.control_held.remove(&code) {
                 self.script_held.remove(&code);
             }
         }
@@ -135,22 +145,27 @@ impl ScriptInput {
         out
     }
 
-    /// Held, by the player or a script; with `ignore` 2 a disabled key counts too
+    /// Held, by the player or a script's HoldKey; with `ignore` 2 a disabled key counts too
     /// [documented: IsKeyPressed].
     fn pressed(&self, code: u16, ignore: bool) -> bool {
-        (self.held.contains(&code) || self.script_held.contains(&code)) && (ignore || !self.key_disabled(code))
+        (self.held.contains(&code) || self.key_held_by_script(code)) && (ignore || !self.key_disabled(code))
+    }
+
+    /// Held by a script as a key (HoldKey), not only as a control (HoldControl).
+    fn key_held_by_script(&self, code: u16) -> bool {
+        self.script_held.contains(&code) && !self.control_held.contains(&code)
     }
 
     pub fn control_pressed(&self, control: usize, ignore: bool) -> bool {
         if control >= CONTROLS { return false; }
         let (k,m)=self.binding(control as i64);
-        let raw=[k,m].into_iter().flatten().any(|c| self.pressed(c,ignore));
+        let raw=[k,m].into_iter().flatten().any(|c| (self.held.contains(&c) || self.script_held.contains(&c)) && (ignore || !self.key_disabled(c)));
         let permitted=ignore || k.or(m).is_some_and(|code| !self.key_disabled(code));
         raw || (permitted && self.virtual_controls.contains(&(control as u8)))
     }
 
     fn pressed_list(&self, mouse: bool, ignore: bool) -> Vec<u16> {
-        let mut all: BTreeSet<u16> = self.held.union(&self.script_held).copied().collect();
+        let mut all: BTreeSet<u16> = self.held.iter().copied().chain(self.script_held.iter().copied().filter(|&c| self.key_held_by_script(c))).collect();
         all.retain(|&c| (c >= MOUSE_BASE) == mouse && (ignore || !self.key_disabled(c)));
         all.into_iter().collect()
     }
@@ -258,12 +273,16 @@ pub(crate) fn call(input: &mut ScriptInput, name: &str, args: &[XVal]) -> Option
             XVal::Num(0.0)
         }
         "holdkey" => {
+            if let Some(c) = code {
+                input.control_held.remove(&c);
+            }
             input.script_held.extend(code);
             XVal::Num(0.0)
         }
         "releasekey" => {
             if let Some(c) = code {
                 input.script_held.remove(&c);
+                input.control_held.remove(&c);
             }
             XVal::Num(0.0)
         }
@@ -295,6 +314,25 @@ mod tests {
         assert!(pressed(&mut input, 0.0), "still held in ReleaseControl's frame");
         input.next_frame();
         assert!(!pressed(&mut input, 0.0));
+    }
+
+    /// A held control is pressed as a control, not as a key; HoldKey's is a key (#5922).
+    #[test]
+    fn a_held_control_is_not_a_pressed_key() {
+        let mut input = ScriptInput::default();
+        let key = |input: &mut ScriptInput| call(input, "iskeypressed", &[XVal::Num(17.0), XVal::Num(2.0)]) == Some(XVal::Num(1.0));
+        call(&mut input, "holdcontrol", &[XVal::Num(0.0)]);
+        input.next_frame();
+        assert!(pressed(&mut input, 0.0));
+        assert!(!key(&mut input), "W is held as Forward, not as a key");
+        assert_eq!(call(&mut input, "getkeypress", &[XVal::Num(0.0)]), Some(XVal::Num(-1.0)));
+        call(&mut input, "holdkey", &[XVal::Num(17.0)]);
+        assert!(key(&mut input), "HoldKey presses the key");
+        call(&mut input, "releasecontrol", &[XVal::Num(0.0)]);
+        input.next_frame();
+        assert!(key(&mut input), "ReleaseControl leaves HoldKey's key down");
+        call(&mut input, "releasekey", &[XVal::Num(17.0)]);
+        assert!(!key(&mut input) && !pressed(&mut input, 0.0));
     }
 
     #[test]

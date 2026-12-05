@@ -1849,7 +1849,12 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, keep_cpu: bool, firs
         // Hidden in the file, and hidden for good: no visibility track of the rig
         // shows the hidden node.
         let shown_by_track = |b: usize| rig.is_some() && by_block.get(&b).and_then(|x| x.name.as_deref()).is_some_and(|n| vis_nodes.contains(n));
-        let mut hidden = hidden_self(o.block);
+        // An attached model keeps the shapes its file hides: the attaching scripts show
+        // them with SetNifBlockFlag, and each node starts hidden as its file says
+        // (`nvforever` `nif_attachments::spawn_model`). radical!'s boards are hidden at
+        // their root until shown (#5922). Editor markers stay out.
+        let hides = |b: usize| if attachments { is_editor_marker(by_block.get(&b).and_then(|x| x.name.as_deref())) } else { hidden_self(b) };
+        let mut hidden = hides(o.block);
         let mut for_good = hidden && !shown_by_track(o.block);
         let mut ancestors = Vec::new();
         let mut cur = o.parent;
@@ -1860,8 +1865,8 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, keep_cpu: bool, firs
                 t = affine(&po.transform) * t;
                 ancestors.extend(po.name.clone());
             }
-            hidden |= hidden_self(p);
-            for_good |= hidden_self(p) && !shown_by_track(p);
+            hidden |= hides(p);
+            for_good |= hides(p) && !shown_by_track(p);
             cur = po.parent;
             depth += 1;
             if depth > 512 {

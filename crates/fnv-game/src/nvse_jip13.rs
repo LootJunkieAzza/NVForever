@@ -390,8 +390,8 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
             g.other.jip13.requests.push(PhysRequest::Velocity { r, body: i, linvel, angvel });
             yes(true)
         }
-        // The reference's velocity, game units a second, on an axis or in all (the
-        // length) [documented; hypothesis: the units are GetActorVelocity's]: its moving
+        // The reference's velocity, on an axis or in all (the length), in 7 game units a
+        // second [documented: Template:Velocity Measurement]: its moving
         // body's, else how fast it moved since the last frame (GetActorVelocity's measure).
         "getobjectvelocity" => {
             let Some(r) = subject else { return Some(Ok(zero)) };
@@ -400,14 +400,15 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
                 None => g.jip2.velocity.get(&r).map_or([0.0; 3], |(_, v)| *v),
             };
             match axis(args, 0) {
-                Some(a) => XVal::Num(f64::from(v[a])),
-                None => XVal::Num(f64::from((v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt())),
+                Some(a) => XVal::Num(f64::from(v[a]) / crate::nvse_jip2::VELOCITY_UNIT),
+                None => XVal::Num(f64::from((v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()) / crate::nvse_jip2::VELOCITY_UNIT),
             }
         }
-        // For a frame [documented]: the console's SetVel path (`nvf_play::console`).
+        // For a frame [documented]: the console's SetVel path (`nvf_play::console`), the
+        // value in 7 game units a second [documented: Template:Velocity Measurement].
         "setactorvelocity" => {
             let (Some(r), Some(a), Some(v)) = (subject, axis(args, 0), num(args, 1)) else { return Some(Ok(zero)) };
-            g.console_requests.push(crate::functions::console::ConsoleRequest::SetVel { on: r, axis: ['X', 'Y', 'Z'][a], speed: v as f32 });
+            g.console_requests.push(crate::functions::console::ConsoleRequest::SetVel { on: r, axis: ['X', 'Y', 'Z'][a], speed: (v * crate::nvse_jip2::VELOCITY_UNIT) as f32 });
             zero
         }
         // 0 for an actor [documented]; a moving body's mass up to 100, and 0 for static
