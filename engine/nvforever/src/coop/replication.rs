@@ -117,6 +117,32 @@ impl Repl {
     }
 }
 
+/// One hurt NPC's Health in the host's world, as `share_npcs` reads it: what each guest's
+/// enemy health bar takes (`Value::Health`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Vitals {
+    pub cur: f32,
+    pub full: f32,
+    pub dt: f32,
+    pub dr: f32,
+    /// Whom it is in combat with, if anyone (its combat target).
+    pub target: Option<u32>,
+}
+
+/// The `Value::Health` of an NPC for the guest whose stand-in actor is `stand_in`, if
+/// there is one to send: its Health while it is hurt, and once, with a full value of 0,
+/// when it no longer is (`was`: what that guest was last sent of it), so the guest forgets
+/// it. Nothing for one never hurt: a full-health actor costs no bytes.
+pub(super) fn health_value(vitals: Option<&Vitals>, stand_in: Option<FormId>, was: Option<&Value>) -> Option<Value> {
+    match vitals {
+        Some(v) => Some(Value::Health { cur: v.cur, full: v.full, dt: v.dt, dr: v.dr, fighting: stand_in.is_some_and(|s| v.target == Some(s.0)) }),
+        None => match was {
+            Some(Value::Health { full, .. }) if *full > 0.0 => Some(Value::Health { cur: 0.0, full: 0.0, dt: 0.0, dr: 0.0, fighting: false }),
+            _ => None,
+        },
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Repl {
     /// A guest's: where the host's script moved the host's player (interior cell or 0,
@@ -177,6 +203,10 @@ pub(super) struct Repl {
     last_sweep: f32,
     /// The NPCs `share_npcs` found this frame, for the actor stream.
     pub host_npcs: Vec<NpcState>,
+    /// The host's: its hurt NPCs' Health as `share_npcs` last read it ([`Vitals`]), by
+    /// reference, and when (seconds of `Time`).
+    pub host_vitals: HashMap<u32, Vitals>,
+    pub vitals_at: f32,
     /// Each guest's poses as last sent: when, and the pose.
     poses: HashMap<u8, HashMap<u32, (f32, ActorPose)>>,
     /// What each guest's area held at the last sweep.
@@ -890,6 +920,11 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
         for n in &r.host_npcs {
             let rf = FormId(n.reference);
             let mut vals = vec![Value::Life { dead: n.has(npc_flag::DEAD) || dead(rf) }, Value::Anim { furniture: n.furniture, weapon: n.weapon, hostile: n.hostile, space: n.space }];
+            // Its Health, while it is hurt, with whether it fights this guest's player.
+            let stand_in = coop.peers.get(&id).and_then(|p| p.actor);
+            if let Some(h) = health_value(r.host_vitals.get(&n.reference), stand_in, shadow.of(n.reference).find(|s| s.comp() == comp::HEALTH)) {
+                vals.push(h);
+            }
             if sweep || shadow.of(n.reference).all(|s| s.comp() != comp::LOOK) {
                 let worn = sim.world.equipment(rf).unwrap_or_default().into_iter().map(|w| w.0).collect();
                 let level = aw.map_or(fnv_sim::zones::LevelAt::plain(0), |w| w.level(n.reference));
@@ -977,6 +1012,10 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
         match e {
             Event::RelReset { .. } => {
                 info!("replication: the host's stream starts again");
+                // What it said of its hurt actors is said again.
+                if let Some(g) = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game) {
+                    g.coop_vitals.clear();
+                }
                 // A host started again counts its clock from zero: the lag is measured over
                 // the new run's lowest (124204 ms read after a load's handoff, 2-6 ms
                 // before, otherwise [observed: buckallobill, in game, FNV 1.4.0.525]). Only the perf line reads it.
@@ -1033,6 +1072,11 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                             } else {
                                 g.coop_hostile.remove(&rf);
                             }
+                        }
+                        // The host's word on a hurt actor's Health, for this game's enemy
+                        // health bar and the rest that reads it (`Game::coop_vitals`).
+                        if let (Value::Health { cur, full, dt, dr, fighting }, Some(g)) = (&c.value, script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game)) {
+                            set_vitals(g, FormId(c.reference), (*cur, *full, *dt, *dr, *fighting));
                         }
                         match c.value {
                             // Not one this player has already taken (a digest sends it again).
@@ -1283,6 +1327,8 @@ fn apply(sim: &mut nvf_play::sim::SimState, slow: &mut HashMap<u32, Slow>, c: &C
         }
         // Laid down by [`corpses_in`].
         Value::Pose { .. } => false,
+        // Kept by `guest_side` in `Game::coop_vitals`, not in the world.
+        Value::Health { .. } => false,
         Value::Look { base, level, all_levels, rolls, worn } => {
             let s = slow.entry(c.reference).or_default();
             (s.base, s.level, s.all_levels, s.rolls) = (*base, *level, *all_levels, *rolls);
@@ -1751,6 +1797,7 @@ fn comp_name(c: u8) -> &'static str {
         comp::EXISTS => "exists",
         comp::ANIM => "anim",
         comp::ITEM => "item",
+        comp::HEALTH => "health",
         _ => "?",
     }
 }
@@ -1811,9 +1858,44 @@ fn no_way(graph: &fnv_nav::NavGraph, world: &fnv_sim::World, from: fnv_nav::Plac
     matches!(graph.find_path(from, to, &params), Err(fnv_nav::PathError::Unreachable { .. }))
 }
 
+/// A guest's game takes the host's word on `actor`'s Health (`Value::Health`: now, full, DT,
+/// DR, whether it fights this guest's player); a full value of 0 is the host's "no longer
+/// hurt": the guest's own reading stands again.
+fn set_vitals(g: &mut fnv_game::Game, actor: FormId, (health, full, dt, dr, fighting): (f32, f32, f32, f32, bool)) {
+    if full > 0.0 {
+        g.coop_vitals.insert(actor, fnv_game::CoopVitals { health, full, dt, dr, fighting });
+    } else {
+        g.coop_vitals.remove(&actor);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn hurt(target: Option<u32>) -> Vitals {
+        Vitals { cur: 40.0, full: 100.0, dt: 12.0, dr: 0.0, target }
+    }
+
+    /// A hurt NPC goes with its Health and whether it fights THIS guest's stand-in; one
+    /// never hurt goes with nothing; one healed goes once as "forget it".
+    #[test]
+    fn a_hurt_npcs_health_goes_with_whom_it_fights_and_a_healed_one_is_forgotten() {
+        let (one, two) = (Some(FormId(0xA1)), Some(FormId(0xA2)));
+        let v = hurt(Some(0xA1));
+        assert_eq!(health_value(Some(&v), one, None), Some(Value::Health { cur: 40.0, full: 100.0, dt: 12.0, dr: 0.0, fighting: true }), "fights guest one's stand-in");
+        assert_eq!(health_value(Some(&v), two, None), Some(Value::Health { cur: 40.0, full: 100.0, dt: 12.0, dr: 0.0, fighting: false }), "...not guest two's");
+        assert!(matches!(health_value(Some(&hurt(None)), one, None), Some(Value::Health { fighting: false, .. })), "out of combat");
+        assert!(matches!(health_value(Some(&v), None, None), Some(Value::Health { fighting: false, .. })), "a guest with no stand-in yet");
+        assert_eq!(health_value(None, one, None), None, "never hurt: nothing is sent");
+        let sent = health_value(Some(&v), one, None).unwrap();
+        let forget = health_value(None, one, Some(&sent)).unwrap();
+        assert!(matches!(forget, Value::Health { full, .. } if full == 0.0), "healed: forget it");
+        assert_eq!(health_value(None, one, Some(&forget)), None, "...once");
+        // Through the shadow: sent when it changes, not again while it holds.
+        let mut shadow = Shadow::default();
+        assert!(shadow.take(7, &sent) && !shadow.take(7, &sent));
+    }
 
     #[test]
     fn a_blast_goes_to_the_guests_in_its_place_and_in_sight_not_back_to_its_sender() {
