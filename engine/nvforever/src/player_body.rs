@@ -4319,11 +4319,11 @@ fn drive_body(
     mut transforms: Query<&mut Transform>,
     mut visibility: Query<&mut Visibility>,
     mut anim: ResMut<WeaponAnim>,
-    (furniture, mut idles, mut seat, (pip, glance, mut check, glance_face), cams, first_fov, limbs, (death, knock), (zoom, combat, script, mut true_sights, scope, mut lens3d, lens_sway), (ahead, mut lunge, s1st, vats, inertia, mut blows, photo)): (
+    (furniture, mut idles, mut seat, (pip, glance, mut check, mut glance_face), cams, first_fov, limbs, (death, knock), (zoom, combat, script, mut true_sights, scope, mut lens3d, lens_sway), (ahead, mut lunge, s1st, vats, inertia, mut blows, photo)): (
         Res<crate::furniture::BodyOverride>,
         ResMut<PlayerIdles>,
         ResMut<nvf_play::furniture::PlayerSeat>,
-        (Res<nvf_play::pipboy::PipBoy>, Res<nvf_play::pipboy::glance::Glance>, ResMut<crate::pipboy_check::PlayerCheck>, Res<nvf_play::pipboy::glance::GlanceFace>),
+        (Res<nvf_play::pipboy::PipBoy>, Res<nvf_play::pipboy::glance::Glance>, ResMut<crate::pipboy_check::PlayerCheck>, ResMut<nvf_play::pipboy::glance::GlanceFace>),
         Query<&Projection, With<nvf_play::PlayerCamera>>,
         (Option<Res<nvf_play::free_cam::FirstPersonFov>>, Option<Res<crate::Args>>, Option<Res<nvf_play::pipboy::touch_presentation::PipBoySize>>, Option<Res<crate::split::view::HalfAspect>>),
         Option<Res<nvf_play::combat::PlayerLimbs>>,
@@ -5026,6 +5026,8 @@ fn drive_body(
                 shift = at * ease;
                 if !full {
                     turn = Quat::IDENTITY.slerp(Quat::from_rotation_z(glance_face.yaw) * Quat::from_rotation_x(glance_face.pitch), ease);
+                    // What of the turn the pose lacks, for the screen's measure (`GlanceFace::lag`, #5935).
+                    glance_face.bypass_change_detection().lag = 1.0 - ease;
                     // Turned about the screen's middle: the shift moves with it, the middle stays.
                     let (c, base) = (Vec3::from(glance_face.centre), Vec3::new(shift.x, 0.0, shift.y));
                     let moved = turn * (base - c) + c;
