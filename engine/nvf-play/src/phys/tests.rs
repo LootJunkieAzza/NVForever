@@ -1471,6 +1471,62 @@ fn a_seamless_crossing_hands_the_player_over_and_the_place_left_stays_loaded() {
     assert!(c.grounded && c.velocity == [0.0, 0.0] && back[2] > floor && back[2] < floor + 10.0, "put down on the ground by the arrival rule: {back:?}, terrain {floor}");
 }
 
+/// #5771: a seamless pair whose two floors sit at different heights under their door frames
+/// (the saloon's porch 9.2 under its outside door's frame, the room's floor level with its
+/// inside door's [observed: the swaps' logged feet, 2026-12-04]). The pair's map keeps the
+/// feet's height over the openings' bottoms: walked through on the ground, they are set on
+/// the floor of the place entered, 9.2 up out of the room's floor coming in and 9.2 down onto
+/// the porch going out, and drawn where the map put them, the drawn lift easing them onto the
+/// floor as up or down a step. A jump through the doorway stays where the map put it.
+#[test]
+fn a_walked_crossing_sets_the_feet_on_the_floor_of_the_place_entered() {
+    use fnv_world::doorway::{DoorFrame, PairTransform};
+    let floor = |p: &mut PhysState, form_id: u32, at: [f32; 3], top: f32| {
+        box_at(p, form_id, [at[0], at[1], top - 10.0], LEVEL, CollisionObject { shape: Shape::Box { half_extents: [1000.0, 1000.0, 10.0] }.into(), ..object(1.0, Motion::Static) });
+    };
+    // Door A's frame 9.2 over its porch (top 0), door B's level with its room's floor (top
+    // 500), the pair turned.
+    let (porch, room) = (0.0f32, 500.0f32);
+    let a = DoorFrame { origin: [100.0, 200.0, porch + 9.2], n: [0.0, -1.0], half_width: 52.5, height: 144.0 };
+    let b = DoorFrame { origin: [-3000.0, 1500.0, room], n: [0.6, 0.8], half_width: 64.0, height: 175.0 };
+    let map = PairTransform::between(&a, &b);
+    let rest = |top: f32| top + CharacterParams::default().rest_gap(0.0);
+    // The player put on the floor (top `from`) at frame point `at` (across, depth) of door
+    // `here`, on the ground or not, walks through into the place of floor top `to` by the map
+    // `m`: the feet there, where the map put them, and the drawn lift at the last step and
+    // before it.
+    let cross = |from: f32, here: &DoorFrame, at: [f32; 2], to: f32, there: &DoorFrame, m: PairTransform, grounded: bool| {
+        let (mut p, mut staged) = (PhysState::default(), PhysState::default());
+        floor(&mut p, 1, here.origin, from);
+        floor(&mut staged, 2, there.origin, to);
+        p.place_player(here.world([at[0], at[1], rest(from) - here.origin[2] + 1.0]), 10.0, 50.0).expect("the floor");
+        let c = p.player.as_mut().expect("the player's character");
+        c.grounded = grounded;
+        let mapped = m.point(c.feet);
+        let feet = p.swap_place(&mut staged, SwapArrival { feet: mapped, heading_deg: 0.0, velocity: [0.0; 3], faded: false });
+        assert_eq!(p.player.as_ref().expect("handed over").feet, feet);
+        (feet, mapped, [p.player_lift.at(1.0), p.player_lift.at(0.0)])
+    };
+    for (feet, mapped, lift, top, off) in [
+        // In, the feet 5 past door A's plane: 9.2 into the room's floor.
+        {
+            let (feet, mapped, lift) = cross(porch, &a, [0.0, -5.0], room, &b, map, true);
+            (feet, mapped, lift, room, -9.2)
+        },
+        // Out, the feet 2 in front of door B's plane: 9.2 over the porch.
+        {
+            let (feet, mapped, lift) = cross(room, &b, [0.0, 2.0], porch, &a, map.inverse(), true);
+            (feet, mapped, lift, porch, 9.2)
+        },
+    ] {
+        assert!((mapped[2] - (rest(top) + off)).abs() < 0.01, "where the map puts it: {mapped:?}");
+        assert!((feet[2] - rest(top)).abs() < 0.01 && feet[..2] == mapped[..2], "set on the floor at {}: {feet:?}", rest(top));
+        assert!(lift.iter().all(|l| (l - off).abs() < 0.01), "drawn where the map put it, {off} from the floor: {lift:?}");
+    }
+    let (feet, mapped, lift) = cross(porch, &a, [0.0, -5.0], room, &b, map, false);
+    assert_eq!((feet, lift), (mapped, [0.0; 2]), "in the air: where the map put it");
+}
+
 /// #5771: a seamless load door's single leaf turns its collision about the hinge its swing
 /// names, to the side it opens to, as far as its clock says, as the renderer turns its
 /// drawing (`fnv_collide::swing`); a new swing is taken only while the leaf is shut, so an

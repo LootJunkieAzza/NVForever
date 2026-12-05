@@ -4,16 +4,19 @@
 //! `PlaySet::Physics`, in this order:
 //! 1. physics: the current and staged worlds trade places and the player's character goes
 //!    with the player (`PhysState::swap_place`): behind a fade put down on the door's XTEL,
-//!    walked through kept where the doorway's map takes it, moving on at its speed (out of
-//!    the doorway's passage of the world left: `seamless::doorway` gives it the one of the
-//!    door arrived at before its next step); furniture holding the player lets go, as on
-//!    travel;
+//!    walked through kept where the doorway's map takes it, on the ground set on the floor
+//!    there (the two places' floors need not sit alike under their doors), moving on at its
+//!    speed (out of the doorway's passage of the world left: `seamless::doorway` gives it the
+//!    one of the door arrived at before its next step); furniture holding the player lets
+//!    go, as on travel;
 //! 2. the player: feet, heading (the pitch kept unless the swap gives one), and `placed`
 //!    behind a fade (walked through, nothing put the player there: the movement's springs
 //!    go on, turned with the player, `MovementInertia::walked_through`); the camera, the
 //!    body's eye and view and the crosshair's line move with the player, so this frame is
-//!    drawn from the place entered; walked through, the third-person camera keeps in front of
-//!    the door arrived at for a while ([`WalkedIn`]);
+//!    drawn from the place entered: walked through, as the doorway's map takes them (the
+//!    drawn lift eases the body and the view onto a floor the feet were set on); walked
+//!    through, the third-person camera keeps in front of the door arrived at for a while
+//!    ([`WalkedIn`]);
 //! 3. `Location` is the place entered;
 //! 4. the simulation's player stands there, in the cell entered; the game completes the
 //!    door's deferred activation (`Game::complete_door_crossing`: the door's arrival, the cell
@@ -92,7 +95,9 @@ pub fn apply_swap(world: &mut World, mut seen: Local<MessageCursor<PlaceSwap>>, 
     let feet = phys.swap_place(other, SwapArrival { feet: swap.feet, heading_deg: swap.heading_deg, velocity: swap.velocity, faded });
     // 2. The player, and what follows the player's move.
     let heading = swap.heading_deg.to_radians();
-    let cut = PairTransform { from: player.feet, to: feet, yaw: player.heading - heading };
+    // Walked through, the view goes where the doorway's map takes it, not onto the floor the
+    // feet may have been set on: the drawn lift eases it there (`PhysState::swap_place`).
+    let cut = PairTransform { from: player.feet, to: if faded { feet } else { swap.feet }, yaw: player.heading - heading };
     if let Some(p) = swap.pitch_deg {
         player.pitch = p.to_radians().clamp(-MAX_PITCH, MAX_PITCH);
     }

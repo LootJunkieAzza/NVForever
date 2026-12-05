@@ -397,6 +397,27 @@ pub enum SpotRefused {
     NoRoom,
 }
 
+/// The walkable surfaces under `at` for a character with `p` that `filter` lets stand on, from
+/// `up` above `at` to `down` below it ([`SPOT_RAYS`] rays down at most, each from just under
+/// the nearest surface the last one met): the height its feet rest at on each
+/// ([`CharacterParams::rest_gap`]), the surface's distance from `at`'s height, and the hit.
+fn supports_under(q: &crate::world::Queries<'_>, p: &CharacterParams, at: [f32; 3], (up, down): (f32, f32), filter: &crate::world::Filter) -> Vec<(f32, f32, crate::world::RayHit)> {
+    let (mut top, bottom) = (at[2] + up, at[2] - down);
+    let mut supports = Vec::new();
+    for _ in 0..SPOT_RAYS {
+        let hits = q.ray_all([at[0], at[1], top], [0.0, 0.0, -1.0], top - bottom, filter);
+        for hit in hits.iter().filter(|h| h.normal[2] >= p.max_slope_deg.to_radians().cos()) {
+            supports.push((hit.point[2] + p.rest_gap(hit.shell), (hit.point[2] - at[2]).abs(), *hit));
+        }
+        let Some(nearest) = hits.first() else { break };
+        top = nearest.point[2] - 0.5;
+        if top <= bottom {
+            break;
+        }
+    }
+    supports
+}
+
 /// The character's shape around its centre (half the height above the feet): a vertical
 /// capsule, or with `bottom_slope` a cylinder with a cone at each end (convex hull of
 /// rings of [`RING_POINTS`] points circumscribing the radius). The top mirrors the bottom
@@ -570,20 +591,8 @@ impl PhysWorld {
         let p = &c.params;
         let filter = crate::world::Filter { exclude_layers: c.ignore_layers, no_dynamic: true, no_actors: true, ..Default::default() };
         let q = self.queries();
-        let (mut top, bottom) = (at[2] + SPOT_UP, at[2] - SPOT_DOWN);
         // Walkable surfaces met: (rest height, distance from `at`, the hit).
-        let mut supports: Vec<(f32, f32, crate::world::RayHit)> = Vec::new();
-        for _ in 0..SPOT_RAYS {
-            let hits = q.ray_all([at[0], at[1], top], [0.0, 0.0, -1.0], top - bottom, &filter);
-            for hit in hits.iter().filter(|h| h.normal[2] >= p.max_slope_deg.to_radians().cos()) {
-                supports.push((hit.point[2] + p.rest_gap(hit.shell), (hit.point[2] - at[2]).abs(), *hit));
-            }
-            let Some(nearest) = hits.first() else { break };
-            top = nearest.point[2] - 0.5;
-            if top <= bottom {
-                break;
-            }
-        }
+        let supports = supports_under(&q, p, at, (SPOT_UP, SPOT_DOWN), &filter);
         let Some(&(z, _, low)) = supports.iter().min_by(|a, b| a.1.total_cmp(&b.1)) else { return Err(SpotRefused::NoSupport) };
         let fits = |z: f32| SPOT_LIFTS.iter().map(|share| [at[0], at[1], z + share * p.step_height]).find(|&feet| q.character_overlap(c, feet).is_empty());
         if let Some(feet) = fits(z) {
@@ -608,6 +617,24 @@ impl PhysWorld {
             }
         }
         Err(SpotRefused::NoRoom)
+    }
+
+    /// Where `c` rests after walking through a seamless door's opening into this world
+    /// (#5771): `at` is its feet as the pair's map puts them, their height over the
+    /// opening's bottom kept (the drawn openings meet there), but the two places' floors need
+    /// not sit alike under their doors. The height its feet rest at on the walkable support
+    /// under `at` nearest its height (never an actor or a dynamic body), from half its height
+    /// above (feet sunk into the floor, which the controller lifts by about a unit a step
+    /// while the doorway's passage lets its sweeps through that floor) to its step height
+    /// below (a step down at the threshold; further down it walks off); `None` with none.
+    pub fn walked_arrival(&mut self, c: &Character, at: [f32; 3]) -> Option<f32> {
+        if !at.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        let p = &c.params;
+        let filter = crate::world::Filter { exclude_layers: c.ignore_layers, no_dynamic: true, no_actors: true, ..Default::default() };
+        let q = self.queries();
+        supports_under(&q, p, at, (p.height * 0.5, p.step_height), &filter).into_iter().min_by(|a, b| a.1.total_cmp(&b.1)).map(|(z, ..)| z)
     }
 
     /// One fixed step of character movement (call once per [`PhysWorld::step`], before
@@ -1744,5 +1771,113 @@ mod tests {
         there.move_character(&mut ch, CharacterInput { velocity: [0.0, -150.0], ..Default::default() });
         there.step();
         assert!(ch.feet[1] < feet[1] - 1.0 && (ch.feet[2] - feet[2]).abs() < 5.0, "{:?}", ch.feet);
+    }
+
+    /// #5771: a seamless pair whose two floors sit at different heights under their door
+    /// frames (the saloon's porch 9.2 under its outside door's frame, the room's floor level
+    /// with its inside door's [observed: the swaps' logged feet, 2026-12-04]). The pair's map
+    /// keeps the feet's height over the openings' bottoms (the drawn openings meet there), so
+    /// walking in they come 9.2 into the room's floor and walking out 9.2 over the porch.
+    /// [`PhysWorld::walked_arrival`] finds the floor under the arrival either way. Set on it,
+    /// in the doorway's passage the game gives the character on arrival, the feet stay on the
+    /// floor from the first step, walking on or standing, never held back or moved sideways
+    /// (left at the map's height they rose out of the room's floor a unit a step, for ten
+    /// steps, and dropped onto the porch after a step off the ground). With no floor within
+    /// a step under the arrival there is none to set it on.
+    #[test]
+    fn a_walked_arrival_is_set_on_the_floor_of_the_place_entered() {
+        use crate::world::{PhysParams, PhysWorld, RefPose};
+        use fnv_collide::{CollisionObject, Iso, Motion, Shape};
+        use fnv_world::doorway::{DoorFrame, PairTransform};
+        // A wide static floor round `centre`, its top at `top`.
+        let floor = |w: &mut PhysWorld, id: u32, centre: [f32; 3], top: f32| {
+            let object = CollisionObject {
+                node: None,
+                node_block: 0,
+                node_transform: Iso::IDENTITY,
+                body_transform: Iso::IDENTITY,
+                motion: Motion::Static,
+                layer: 1,
+                mass: 0.0,
+                friction: 0.5,
+                restitution: 0.0,
+                shape: Shape::Box { half_extents: [1000.0, 1000.0, 10.0] }.into(),
+                shell: 0.0,
+                material: None,
+                wind: false,
+            };
+            let pose = RefPose { form_id: id, position: [centre[0], centre[1], top - 10.0], rotation: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], scale: 1.0 };
+            w.add_ref(&pose, &[object]);
+            w.step();
+        };
+        // Door A's frame 9.2 over its porch (top 0), door B's level with its room's floor (top
+        // 500), the pair turned.
+        let (porch, room) = (0.0f32, 500.0f32);
+        let a = DoorFrame { origin: [100.0, 200.0, porch + 9.2], n: [0.0, -1.0], half_width: 52.5, height: 144.0 };
+        let b = DoorFrame { origin: [-3000.0, 1500.0, room], n: [0.6, 0.8], half_width: 64.0, height: 175.0 };
+        let map = PairTransform::between(&a, &b);
+        let params = CharacterParams::default();
+        let rest = |top: f32| top + params.rest_gap(0.0);
+        let walk = 86.8f32;
+        // A character resting on the floor (top `from`) at frame point `at` (across, depth) of
+        // door `here` walks through it: carried by the map `m` into the world of door `there`
+        // (floor top `to`), set on the floor `walked_arrival` finds there, given that door's
+        // passage and stepped three times walking on (away from the plane) or standing. Where
+        // the map put it, the height found, the way it walks, its feet after each step.
+        let cross = |from: f32, here: &DoorFrame, at: [f32; 2], to: f32, there: &DoorFrame, m: PairTransform, walking: bool| {
+            let (mut w0, mut w1) = (PhysWorld::new(PhysParams::default()), PhysWorld::new(PhysParams::default()));
+            floor(&mut w0, 1, here.origin, from);
+            floor(&mut w1, 2, there.origin, to);
+            let mut ch = w0.add_character(7, params, here.world([at[0], at[1], rest(from) - here.origin[2]]));
+            for _ in 0..10 {
+                w0.move_character(&mut ch, CharacterInput::default());
+                w0.step();
+            }
+            assert!(ch.grounded && (ch.feet[2] - rest(from)).abs() < 0.05, "resting before: {:?}", ch.feet);
+            let way = m.dir([-here.n[0], -here.n[1], 0.0]);
+            let arrived = m.point(ch.feet);
+            let z = w1.walked_arrival(&ch, arrived);
+            let v = if walking { [way[0] * walk, way[1] * walk] } else { [0.0; 2] };
+            let mut ch = w1.move_character_to(&mut w0, ch, [arrived[0], arrived[1], z.unwrap_or(arrived[2])], [v[0], v[1], 0.0]);
+            ch.doorway = w1.passage(0x0B, there, params.radius, crate::layers::character_ignores()).filter(|d| d.inside(ch.feet, params.radius));
+            assert!(ch.doorway.is_some(), "in the passage on arrival");
+            let feet: Vec<[f32; 3]> = (0..3)
+                .map(|_| {
+                    w1.move_character(&mut ch, CharacterInput { velocity: v, ..Default::default() });
+                    w1.step();
+                    ch.feet
+                })
+                .collect();
+            (arrived, z, [way[0], way[1]], feet)
+        };
+        // How far `p` went from `from` along `way` and across it.
+        let went = |from: [f32; 3], p: [f32; 3], way: [f32; 2]| {
+            let d = [p[0] - from[0], p[1] - from[1]];
+            (d[0] * way[0] + d[1] * way[1], (d[1] * way[0] - d[0] * way[1]).abs())
+        };
+        let dt = PhysParams::default().dt;
+        for walking in [true, false] {
+            let ahead = if walking { walk * dt } else { 0.0 };
+            // In, the feet 5 past door A's plane: 9.2 into the room's floor. Out, the feet 2 in
+            // front of door B's plane: 9.2 over the porch.
+            let into = cross(porch, &a, [0.0, -5.0], room, &b, map, walking);
+            let out = cross(room, &b, [0.0, 2.0], porch, &a, map.inverse(), walking);
+            for ((arrived, z, way, feet), top, off) in [(into, room, -9.2), (out, porch, 9.2)] {
+                assert!((arrived[2] - (rest(top) + off)).abs() < 0.01, "where the map puts it: {arrived:?}");
+                assert!(z.is_some_and(|z| (z - rest(top)).abs() < 0.01), "the floor found: {z:?} for {}", rest(top));
+                for (i, f) in feet.iter().enumerate() {
+                    assert!((f[2] - rest(top)).abs() < 0.05, "walking {walking}, step {}: {f:?} off the floor at {}", i + 1, rest(top));
+                    let (along, across) = went(arrived, *f, way);
+                    assert!((along - ahead * (i + 1) as f32).abs() < 0.05 * walk * dt + 0.01 && across < 0.01, "walking {walking}, step {}: {along} along, {across} across", i + 1);
+                }
+            }
+        }
+        // A floor further down than a step (a drop past the threshold): none, it walks off.
+        let (mut w, mut other) = (PhysWorld::new(PhysParams::default()), PhysWorld::new(PhysParams::default()));
+        floor(&mut w, 3, [0.0; 3], -params.step_height - 1.0);
+        let ch = other.add_character(8, params, [0.0, 0.0, 0.5]);
+        assert_eq!(w.walked_arrival(&ch, [0.0, 0.0, 0.5]), None);
+        floor(&mut w, 4, [0.0; 3], -params.step_height + 1.0);
+        assert!(w.walked_arrival(&ch, [0.0, 0.0, 0.5]).is_some_and(|z| (z - rest(-params.step_height + 1.0)).abs() < 0.01), "a step down is found");
     }
 }

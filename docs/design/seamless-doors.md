@@ -209,7 +209,10 @@ stands 180 in front and 56 below), so that pair walks. The saloon's second outsi
 - The player crosses by walking through: when the eye (first person; the stepped capsule's
   centre in third person) goes from in front of the plane of the door here to the plane or
   behind it, within the opening, with the pair open to at least half its swing. The swap has
-  no fade: the player goes on from where the pair's map takes their feet, at their speed
+  no fade: the player goes on from where the pair's map takes their feet, a grounded player
+  set on the floor there (the map keeps the height above the frame's bottom, and the two
+  floors need not sit alike under their frames: 9.2 units at the saloon; the view eases onto
+  it, log `seamless: arrival settled <dz> units onto the floor`), at their speed
   (the movement's springs turned with them), the heading turned, the pitch kept, and the
   arrival bookkeeping runs without bringing the followers (phase 7 makes them walk). The
   side counts as in front only from 1 unit in front of the plane. The pair's map takes a depth

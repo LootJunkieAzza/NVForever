@@ -2343,8 +2343,8 @@ pub struct SwapArrival {
     /// the caller.
     pub velocity: [f32; 3],
     /// Behind a fade (`crate::seamless::SwapMode::Faded`): put down at `feet` by door
-    /// travel's arrival rule. Otherwise walked through: kept at `feet`, moving at
-    /// `velocity`.
+    /// travel's arrival rule. Otherwise walked through: at `feet`, on the ground set on the
+    /// floor under them ([`PhysState::swap_place`]), moving at `velocity`.
     pub faded: bool,
 }
 
@@ -2451,14 +2451,18 @@ impl PhysState {
     /// this one holds the place the player arrives in and `staged` the place left, which
     /// stays loaded as the staged place (walking back loads nothing). The player's
     /// character is handed over ([`PhysWorld::move_character_to`]): behind a fade put down
-    /// at `a.feet` by door travel's arrival rule ([`PhysState::arrive_player`]), walking
-    /// kept at `a.feet` moving at `a.velocity`. The place left loses its actors' characters,
-    /// as [`PhysState::reset`] takes them away but without unloading its cells, and their
-    /// hit volumes, which `crate::hitvol` keeps for the current place only: its actors go on
-    /// by the navmesh. A body the player's grab held stays there, let go (`crate::grab`
-    /// finds its grip gone). What goes with the player and the session stays with this
-    /// state: the step clock (nothing drawn between steps jumps), the body's drawn lift and
-    /// sink, the actors' measured sizes, the sneak setting and the running totals (the
+    /// at `a.feet` by door travel's arrival rule ([`PhysState::arrive_player`]), walking at
+    /// `a.feet` moving at `a.velocity`, on the ground with its feet set on the floor under
+    /// them ([`PhysWorld::walked_arrival`]: the pair's map keeps their height over the
+    /// openings' bottoms, and the two places' floors need not sit alike there; left sunk into
+    /// a floor, the controller lifts them about a unit a step), drawn easing onto it from
+    /// where the map put them as up or down a step (`step_lift`). The place left loses its
+    /// actors' characters, as [`PhysState::reset`] takes them away but without unloading its
+    /// cells, and their hit volumes, which `crate::hitvol` keeps for the current place only:
+    /// its actors go on by the navmesh. A body the player's grab held stays there, let go
+    /// (`crate::grab` finds its grip gone). What goes with the player and the session stays
+    /// with this state: the step clock (nothing drawn between steps jumps), the body's drawn
+    /// lift and sink, the actors' measured sizes, the sneak setting and the running totals (the
     /// arrival place's added). Returns where the player's feet rest. Furniture holding the
     /// player is the caller's to let go (`crate::furniture::PlayerSeat::travelled`)
     /// [design, #5771].
@@ -2476,8 +2480,15 @@ impl PhysState {
         // (`crate::mines`, nvforever's `wrecks.rs`, the local map) must see a change.
         self.ref_cell_or_created_rev = self.ref_cell_or_created_rev.max(staged.ref_cell_or_created_rev).wrapping_add(1);
         self.refs_built = self.refs_built.max(staged.refs_built) + 1;
+        let mut settled = None;
         if let Some(c) = staged.player.take() {
-            self.player = Some(self.world.move_character_to(&mut staged.world, c, a.feet, a.velocity));
+            let mut feet = a.feet;
+            if !a.faded && c.grounded {
+                if let Some(z) = self.world.walked_arrival(&c, a.feet).filter(|z| (z - a.feet[2]).abs() > c.params.skin) {
+                    (settled, feet[2]) = (Some(z - a.feet[2]), z);
+                }
+            }
+            self.player = Some(self.world.move_character_to(&mut staged.world, c, feet, a.velocity));
         }
         let how = if a.faded || self.player.is_none() {
             match self.arrive_player(a.feet).support {
@@ -2485,7 +2496,14 @@ impl PhysState {
                 None => "put down by the arrival rule, no floor found".to_string(),
             }
         } else {
-            self.prev_feet = a.feet;
+            self.prev_feet = self.player.as_ref().map_or(a.feet, |c| c.feet);
+            if let Some(dz) = settled {
+                // Drawn where the map put it, easing onto the floor as onto a step: the
+                // difference taken up at once, the same before the next step and after it.
+                self.player_lift.step(dz, 0.0, true, 0.0);
+                self.player_lift.prev = self.player_lift.lift;
+                info!("seamless: arrival settled {dz:+.2} units onto the floor");
+            }
             "walked through".to_string()
         };
         for id in staged.npcs.keys().copied().collect::<Vec<_>>() {
