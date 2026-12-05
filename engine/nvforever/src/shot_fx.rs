@@ -89,7 +89,9 @@ use std::sync::Arc;
 use crate::light_shadows::{ShadowSource, SourceKind};
 use crate::player_body::PlayerBody;
 use crate::weapons::{HeldWeapon, Muzzle};
-use crate::world::{WorldData, WorldRoot};
+use crate::place_layers::{mark_retag, Layered};
+use crate::world::{StagedRoot, WorldData, WorldRoot};
+use nvf_play::seamless::PlaceSwap;
 
 
 /// A shell casing in the air or on the ground: its velocity and spin (game space) and
@@ -193,12 +195,17 @@ struct FadingLight {
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ShotFxSet;
 
+/// A projectile's model in flight: the entity, the y its `BeamEnd` node is at, how far it
+/// reaches behind its origin, and the place it is drawn in.
+type Flight = (Entity, Option<f32>, f32, u8);
+
 #[derive(Resource, Default)]
 struct ShotFx {
     /// The model drawn for each projectile in flight (`ShotVisual::id`); `None`: it has
-    /// none to draw. With the y its model's `BeamEnd` node is at, if it has one, and how
-    /// far the model reaches behind its origin.
-    flying: HashMap<u64, Option<(Entity, Option<f32>, f32)>>,
+    /// none to draw. With the y its model's `BeamEnd` node is at, if it has one, how far
+    /// the model reaches behind its origin, and the place it is drawn in (seamless doors,
+    /// #5771: 0 under the current place's root, 1 under the staged place's).
+    flying: HashMap<u64, Option<Flight>>,
     /// Model paths that were reported.
     reported: HashSet<String>,
     /// PROJs whose flying model's heading was reported ([`draw_flying`]).
@@ -245,9 +252,21 @@ impl Plugin for ShotFxPlugin {
         app.init_resource::<ShotFx>()
             // The casings' knocks are sounds: before sfx plays them.
             .configure_sets(Update, ShotFxSet.before(nvf_play::sfx::SfxSet))
-            .add_systems(Update, (preload, flash, draw_flying, casings, impacts, explosions).chain().in_set(ShotFxSet).after(nvf_play::PlaySet::Activation).run_if(resource_exists::<Combat>))
+            // After a seamless crossing has traded the two world roots (#5771).
+            .add_systems(Update, (preload, flash, draw_flying, casings, impacts, explosions).chain().in_set(ShotFxSet).after(nvf_play::PlaySet::Activation).after(crate::world::apply_place_swap).run_if(resource_exists::<Combat>))
             .add_systems(Last, report);
     }
+}
+
+/// The two world roots (seamless doors, #5771): the current place's [`WorldRoot`] and the
+/// staged place's [`StagedRoot`], which a crossing trades.
+pub(crate) type PlaceRoots<'w, 's> = Query<'w, 's, (Entity, Has<StagedRoot>), Or<(With<WorldRoot>, With<StagedRoot>)>>;
+
+/// The root what is drawn in place `place` goes under: the current place's for 0, the staged
+/// place's for 1 (seamless doors, #5771). Its slot's layers follow from there
+/// (`crate::place_layers`), so the camera that sees that place draws it.
+pub(crate) fn place_root(roots: &PlaceRoots, place: u8) -> Option<Entity> {
+    roots.iter().find(|&(_, staged)| staged == (place == 1)).map(|(e, _)| e)
 }
 
 fn local(a: &Affine3A) -> Transform {
@@ -487,7 +506,7 @@ fn flash(
     mut fx: ResMut<ShotFx>,
     mut flashes: Query<(Entity, &mut Flash)>,
     mut flash_lights: Query<(&mut FlashLight, &mut PointLight)>,
-    root: Query<Entity, With<WorldRoot>>,
+    roots: PlaceRoots,
     muzzles: Query<(Entity, &Muzzle, &GlobalTransform)>,
     mut told: Local<HashSet<fnv_sim::FormId>>,
     script: Option<Res<nvf_play::script::ScriptState>>,
@@ -508,7 +527,8 @@ fn flash(
         let (true, Some(model)) = (p.has("Muzzle Flash"), p.muzzle_flash_model.as_deref()) else { continue };
         // The player's at the held weapon's muzzle (no body, no `ProjectileNode`: no
         // flash); another actor's at its weapon's muzzle marker, else where its shot left
-        // (game space, under the world root), +y along the shot (module notes).
+        // (game space, under its place's world root: an actor in the staged place fires
+        // there, seamless doors #5771), +y along the shot (module notes).
         let player = shot.shooter == fnv_sim::FormId::PLAYER_REF;
         let marker = (!player).then(|| muzzles.iter().find(|(_, m, _)| m.reference == shot.shooter.0)).flatten();
         let place = if player {
@@ -517,7 +537,7 @@ fn flash(
             Some((m, Transform::IDENTITY))
         } else {
             let along = |d: [f32; 3]| Quat::from_rotation_arc(Vec3::Y, Vec3::from_array(d).normalize_or(Vec3::Y));
-            shot.at.zip(root.single().ok()).map(|(at, r)| (r, Transform::from_translation(Vec3::from_array(at)).with_rotation(shot.dir.map_or(Quat::IDENTITY, along))))
+            shot.at.zip(place_root(&roots, shot.place)).map(|(at, r)| (r, Transform::from_translation(Vec3::from_array(at)).with_rotation(shot.dir.map_or(Quat::IDENTITY, along))))
         };
         let Some((parent, place)) = place else { continue };
         let Some(mut pm) = load(&mut models, &mut fx, "muzzle flash", model) else { continue };
@@ -572,7 +592,11 @@ fn flash(
     }
 }
 
-/// The projectiles in flight: each one's PROJ model where combat says it is drawn.
+/// The projectiles in flight: each one's PROJ model where combat says it is drawn, under the
+/// root of the place it is in ([`place_root`]). One that passes a seamless doorway moves to
+/// the other root and takes that place's layers ([`mark_retag`]); a crossing that swaps the
+/// places leaves every model where it is, its root being the other place's now as its place
+/// number is [design, #5771].
 #[allow(clippy::too_many_arguments)]
 fn draw_flying(
     mut commands: Commands,
@@ -580,14 +604,20 @@ fn draw_flying(
     combat: Res<Combat>,
     mut fx: ResMut<ShotFx>,
     mut models: ModelCtx,
-    root: Query<Entity, With<WorldRoot>>,
+    roots: PlaceRoots,
     mut transforms: Query<&mut Transform>,
     fading: Query<&Fade>,
     mut materials: Query<&mut RigMaterials>,
+    (mut swaps, children, layered): (MessageReader<PlaceSwap>, Query<&Children>, Query<(), Layered>),
 ) {
-    let Ok(world_root) = root.single() else { return };
     let fx = &mut *fx;
+    if swaps.read().count() > 0 {
+        for (_, _, _, place) in fx.flying.values_mut().flatten() {
+            *place ^= 1;
+        }
+    }
     for v in &visuals.flying {
+        let Some(root) = place_root(&roots, v.place) else { continue };
         let dir = Vec3::from_array(v.dir);
         let known = fx.flying.get(&v.id).copied();
         let beam_end = known.flatten().and_then(|k| k.1);
@@ -604,7 +634,15 @@ fn draw_flying(
             },
         };
         match known {
-            Some(Some((e, _, tail))) => {
+            Some(Some((e, _, tail, drawn_in))) => {
+                if drawn_in != v.place {
+                    commands.entity(e).insert(ChildOf(root));
+                    mark_retag(&mut commands, e, &children, &layered);
+                    if let Some(Some(k)) = fx.flying.get_mut(&v.id) {
+                        k.3 = v.place;
+                    }
+                    debug!("seamless: projectile {} drawn in the {} place", v.id, if v.place == 0 { "current" } else { "staged" });
+                }
                 if let Ok(mut t) = transforms.get_mut(e) {
                     *t = place(beam_end);
                 }
@@ -641,11 +679,11 @@ fn draw_flying(
                             long_axis(pm.bounds)
                         );
                     }
-                    let (e, _) = spawn_effect(&mut commands, fx, world_root, &pm, placed, model.unwrap_or_default(), v.beam.is_some());
+                    let (e, _) = spawn_effect(&mut commands, fx, root, &pm, placed, model.unwrap_or_default(), v.beam.is_some());
                     // Its own particle systems too (the flamer's flame strips, the laser's
                     // sparks; particles.md §6.2).
                     commands.entity(e).insert((out(tail), crate::particles::ModelEmitter::new(fnv_actor::resolve::mesh_path(model.unwrap_or_default()))));
-                    (e, end, tail)
+                    (e, end, tail, v.place)
                 });
                 match spawned {
                     Some(_) => fx.projectiles += 1,
@@ -657,7 +695,7 @@ fn draw_flying(
     }
     fx.flying.retain(|id, drawn| {
         let keep = visuals.flying.iter().any(|v| v.id == *id);
-        if let (false, Some((e, _, _))) = (keep, drawn) {
+        if let (false, Some((e, _, _, _))) = (keep, drawn) {
             commands.entity(*e).try_despawn();
         }
         keep
@@ -762,16 +800,17 @@ fn casings(
     }
 }
 
-/// Impact effects: the IPCT's model where a shot landed, for the IPCT's duration.
+/// Impact effects: the IPCT's model where a shot landed, for the IPCT's duration, under the
+/// root of the place it landed in ([`place_root`], seamless doors #5771).
 fn impacts(
     mut commands: Commands,
     mut landed: MessageReader<ImpactFx>,
     sfx: Option<Res<Sfx>>,
     mut models: ModelCtx,
     mut fx: ResMut<ShotFx>,
-    root: Query<Entity, With<WorldRoot>>,
+    roots: PlaceRoots,
 ) {
-    let (Some(sfx), Ok(world_root)) = (sfx, root.single()) else {
+    let Some(sfx) = sfx else {
         landed.clear();
         return;
     };
@@ -794,7 +833,8 @@ fn impacts(
             _ => normal,
         };
         let place = Transform { translation: Vec3::from_array(hit.point), rotation: Quat::from_rotation_arc(Vec3::Z, along), scale: Vec3::ONE };
-        let (holder, _) = spawn_effect(&mut commands, &mut fx, world_root, &pm, place, model, false);
+        let Some(root) = place_root(&roots, hit.place) else { continue };
+        let (holder, _) = spawn_effect(&mut commands, &mut fx, root, &pm, place, model, false);
         // Its own particle systems, if any (the debris of an explosion's dirt impact).
         commands.entity(holder).insert((Flash { left: i.effect_duration }, crate::particles::ModelEmitter::new(fnv_actor::resolve::mesh_path(model))));
         fx.impacts += 1;
@@ -802,7 +842,9 @@ fn impacts(
 }
 
 /// Explosions: the EXPL's model playing its sequence and emitting its particle systems,
-/// its light fading, and its image space modifier for an eye within its radius.
+/// its light fading, and its image space modifier for an eye within its radius; under the
+/// root of the place it went off in ([`place_root`]), one in the staged place seen from the
+/// eye through the open doorway (seamless doors, #5771).
 #[allow(clippy::too_many_arguments)]
 fn explosions(
     mut commands: Commands,
@@ -813,7 +855,8 @@ fn explosions(
     world: Option<Res<WorldData>>,
     mut models: ModelCtx,
     mut fx: ResMut<ShotFx>,
-    root: Query<(Entity, &Transform), With<WorldRoot>>,
+    (roots, root): (PlaceRoots, Query<&Transform, With<WorldRoot>>),
+    (staged, doors): (Option<Res<nvf_play::seamless::Staged>>, Option<Res<nvf_play::doors::Doors>>),
     camera: Query<&GlobalTransform, With<nvf_play::PlayerCamera>>,
     mut lights: Query<(Entity, &mut FadingLight, &mut PointLight)>,
 ) {
@@ -827,14 +870,19 @@ fn explosions(
             l.intensity = f.full * k;
         }
     }
-    let (Some(sfx), Ok((world_root, root_place))) = (sfx, root.single()) else {
+    let (Some(sfx), Ok(root_place)) = (sfx, root.single()) else {
         boom.clear();
         return;
     };
     // The eye in game space.
     let eye = camera.single().ok().map(|c| root_place.compute_affine().inverse().transform_point3(c.translation()));
+    let pair = staged.as_deref().zip(doors.as_deref()).and_then(|(s, d)| nvf_play::combat::open_pair(s, d));
     for b in boom.read() {
         let Some(x) = sfx.forms.explosions.get(&b.explosion) else { continue };
+        let Some(world_root) = place_root(&roots, b.place) else { continue };
+        // Where the eye sees it: through the open doorway from the staged place, not at all
+        // while the pair is shut.
+        let seen_at = if b.place == 0 { Some(b.point) } else { pair.map(|p| p.map_from(1).point(b.point)) };
         // One that went off in or by water shows only the water thrown up (its own
         // model and light are not drawn; its screen effect still plays).
         let model = match b.look {
@@ -869,10 +917,10 @@ fn explosions(
         // Explosion]), at full strength [hypothesis: the IMAD's keys have no distance in
         // them; nothing says the effect weakens towards the edge].
         let stats = combat.forms.explosions.get(&b.explosion);
-        if let (Some(s), Some(eye), Some(screen)) = (stats, eye, screen.as_deref_mut()) {
+        if let (Some(s), Some(eye), Some(screen), Some(seen_at)) = (stats, eye, screen.as_deref_mut(), seen_at) {
             // The player's tweak leaves out the blur of a blast in the face [design: docs/design/tweaks.md].
         let blur_off = tweaks.as_ref().is_some_and(|t| t.no_explosion_blur);
-        if let Some(imod) = s.image_space_modifier.filter(|_| !blur_off && eye.distance(Vec3::from_array(b.point)) <= s.is_radius) {
+        if let Some(imod) = s.image_space_modifier.filter(|_| !blur_off && eye.distance(Vec3::from_array(seen_at)) <= s.is_radius) {
                 screen.play(imod.0, time.elapsed_secs());
                 fx.screen_effects += 1;
             }

@@ -53,6 +53,7 @@ use fnv_game::game::Game;
 use fnv_nav::{CoverEdge, NavGraph, Space};
 use fnv_sim::FormId;
 use nvf_play::combat::ActorHit;
+use crate::detection::{clear_sight, Sight};
 use nvf_play::phys::PhysState;
 use nvf_play::script::ScriptState;
 use std::collections::BTreeSet;
@@ -156,9 +157,11 @@ pub struct Wall {
 }
 
 /// Whether a shot from `eyes` (and from `muzzle`, where the weapon has one) reaches the
-/// target's `chest`, else its `head`: the point it can go at (module notes).
-pub fn shot_clear(mut phys: Option<&mut PhysState>, eyes: [f32; 3], muzzle: Option<[f32; 3]>, chest: [f32; 3], head: [f32; 3]) -> Option<[f32; 3]> {
-    [chest, head].into_iter().find(|to| crate::detection::clear_sight(phys.as_deref_mut(), eyes, *to) && muzzle.is_none_or(|m| crate::detection::clear_sight(phys.as_deref_mut(), m, *to)))
+/// target's `chest`, else its `head`: the point it can go at (module notes). The lines are
+/// cast in `sight`'s worlds: through the open seamless pair where they pass its opening, the
+/// target then being in the other place, seen through it (#5771).
+pub fn shot_clear(sight: &mut Sight, eyes: [f32; 3], muzzle: Option<[f32; 3]>, chest: [f32; 3], head: [f32; 3]) -> Option<[f32; 3]> {
+    [chest, head].into_iter().find(|to| clear_sight(sight, eyes, *to) && muzzle.is_none_or(|m| clear_sight(sight, m, *to)))
 }
 
 /// The two steps of `step` across the line from `feet` to `target`: `first` side first.
@@ -172,8 +175,8 @@ pub fn side_steps(feet: [f32; 3], target: [f32; 3], step: f32, first: bool) -> [
 
 /// Where a fighter whose shot a wall stops steps aside to: the first of its
 /// [`side_steps`] from which its eyes (`eye` above the feet) see the target's `chest`.
-pub fn wall_step(mut phys: Option<&mut PhysState>, feet: [f32; 3], eye: f32, target: [f32; 3], chest: [f32; 3], first: bool) -> Option<[f32; 3]> {
-    side_steps(feet, target, SIDESTEP, first).into_iter().find(|p| crate::detection::clear_sight(phys.as_deref_mut(), [p[0], p[1], p[2] + eye], chest))
+pub fn wall_step(sight: &mut Sight, feet: [f32; 3], eye: f32, target: [f32; 3], chest: [f32; 3], first: bool) -> Option<[f32; 3]> {
+    side_steps(feet, target, SIDESTEP, first).into_iter().find(|p| clear_sight(sight, [p[0], p[1], p[2] + eye], chest))
 }
 
 /// Where a fighter is in its use of cover.
@@ -486,10 +489,10 @@ fn flat(a: [f32; 3], b: [f32; 3]) -> f32 {
 /// that hides only its crouched eyes is low cover it hides behind crouched and stands up
 /// from to fire (docs/design/combat-ai.md §14.2).
 #[allow(clippy::too_many_arguments)]
-pub fn find_cover(nav: &NavGraph, mut phys: Option<&mut PhysState>, space: Space, feet: [f32; 3], from: Threat, chest: [f32; 3], eye: f32, radius: f32, max_range: f32, taken: &[[f32; 3]], crouch: bool) -> Option<Cover> {
+pub fn find_cover(nav: &NavGraph, sight: &mut Sight, space: Space, feet: [f32; 3], from: Threat, chest: [f32; 3], eye: f32, radius: f32, max_range: f32, taken: &[[f32; 3]], crouch: bool) -> Option<Cover> {
     let hidden = from.chest;
-    let sees_from = |phys: &mut Option<&mut PhysState>, at: [f32; 3], eye: f32, to: [f32; 3]| crate::detection::clear_sight(phys.as_deref_mut(), [at[0], at[1], at[2] + eye], to);
-    let sees = |phys: &mut Option<&mut PhysState>, at: [f32; 3], to: [f32; 3]| sees_from(phys, at, eye, to);
+    let sees_from = |sight: &mut Sight, at: [f32; 3], eye: f32, to: [f32; 3]| clear_sight(sight, [at[0], at[1], at[2] + eye], to);
+    let sees = |sight: &mut Sight, at: [f32; 3], to: [f32; 3]| sees_from(sight, at, eye, to);
     let mut low: Option<Cover> = None;
     let tally = |i: usize| SEARCH_TALLY[i].fetch_add(1, Ordering::Relaxed);
     tally(0);
@@ -508,7 +511,7 @@ pub fn find_cover(nav: &NavGraph, mut phys: Option<&mut PhysState>, space: Space
     };
     for e in nav.cover_edges_near(space, feet, radius).into_iter().filter(|e| e.faces(hidden)).filter(in_range).take(COVER_CANDIDATES) {
         let inward = [-e.out[0], -e.out[1]];
-        let Some((behind, behind_room)) = spot_with_room(nav, phys.as_deref_mut(), space, e.behind(COVER_STANDOFF), inward) else { continue };
+        let Some((behind, behind_room)) = spot_with_room(nav, sight.here.as_deref_mut(), space, e.behind(COVER_STANDOFF), inward) else { continue };
         if taken.iter().any(|t| flat(*t, behind) < TAKEN_RADIUS) {
             tally(3);
             continue;
@@ -516,8 +519,8 @@ pub fn find_cover(nav: &NavGraph, mut phys: Option<&mut PhysState>, space: Space
         // Covered: the one it hides from cannot be seen from its eyes there. Seen
         // standing but not crouched: low cover, kept in case no full cover is found; it
         // stands up there to fire, so it must see its target standing.
-        if sees(&mut phys, behind, hidden) {
-            if crouch && low.is_none() && !sees_from(&mut phys, behind, eye * crate::combat_stance::CROUCH_EYE, hidden) && (from.chest == chest || sees(&mut phys, behind, chest)) {
+        if sees(sight, behind, hidden) {
+            if crouch && low.is_none() && !sees_from(sight, behind, eye * crate::combat_stance::CROUCH_EYE, hidden) && (from.chest == chest || sees(sight, behind, chest)) {
                 low = Some(Cover { behind, peek: behind, edge: e, phase: Phase::Going, low: true, from: from.actor, room: [behind_room; 2] });
             }
             tally(4);
@@ -525,8 +528,8 @@ pub fn find_cover(nav: &NavGraph, mut phys: Option<&mut PhysState>, space: Space
         }
         let mut peek = None;
         for p in peek_points(&e) {
-            if let Some((p, r)) = spot_with_room(nav, phys.as_deref_mut(), space, p, inward) {
-                if sees(&mut phys, p, chest) {
+            if let Some((p, r)) = spot_with_room(nav, sight.here.as_deref_mut(), space, p, inward) {
+                if sees(sight, p, chest) {
                     peek = Some((p, r));
                     break;
                 }
@@ -548,16 +551,16 @@ pub fn find_cover(nav: &NavGraph, mut phys: Option<&mut PhysState>, space: Space
 /// `chest` height above it, not taken. Of those, one of the two that gain the most, by
 /// `pick` (0 or 1). Returns the point and its gain.
 #[allow(clippy::too_many_arguments)]
-pub fn find_bound(nav: &NavGraph, mut phys: Option<&mut PhysState>, space: Space, feet: [f32; 3], target: [f32; 3], eyes: [f32; 3], chest: f32, taken: &[[f32; 3]], pick: usize) -> Option<([f32; 3], f32)> {
+pub fn find_bound(nav: &NavGraph, sight: &mut Sight, space: Space, feet: [f32; 3], target: [f32; 3], eyes: [f32; 3], chest: f32, taken: &[[f32; 3]], pick: usize) -> Option<([f32; 3], f32)> {
     use crate::combat_stance::{bound_gain, BOUND_RADIUS};
     let mut found: Vec<([f32; 3], f32)> = Vec::new();
     for e in nav.cover_edges_near(space, feet, BOUND_RADIUS).into_iter().filter(|e| e.faces(eyes)).take(COVER_CANDIDATES * 2) {
-        let Some((behind, _)) = spot_with_room(nav, phys.as_deref_mut(), space, e.behind(COVER_STANDOFF), [-e.out[0], -e.out[1]]) else { continue };
+        let Some((behind, _)) = spot_with_room(nav, sight.here.as_deref_mut(), space, e.behind(COVER_STANDOFF), [-e.out[0], -e.out[1]]) else { continue };
         let Some(gain) = bound_gain(feet, target, behind) else { continue };
         if taken.iter().any(|t| flat(*t, behind) < TAKEN_RADIUS) {
             continue;
         }
-        if crate::detection::clear_sight(phys.as_deref_mut(), eyes, [behind[0], behind[1], behind[2] + chest]) {
+        if clear_sight(sight, eyes, [behind[0], behind[1], behind[2] + chest]) {
             continue;
         }
         found.push((behind, gain));
@@ -904,8 +907,8 @@ mod tests {
         assert_eq!(side_steps([0.0; 3], [1000.0, 0.0, 0.0], SIDESTEP, false), [b, a].map(|p| [p[0], p[1], 0.0]));
         // Without a collision world every line is clear: the chest is the point.
         let (chest, head) = ([500.0, 0.0, 50.0], [500.0, 0.0, 70.0]);
-        assert_eq!(shot_clear(None, [0.0, 0.0, 60.0], Some([10.0, -5.0, 50.0]), chest, head), Some(chest));
-        assert_eq!(wall_step(None, [0.0; 3], 60.0, chest, chest, true).map(|p| p[1]), Some(SIDESTEP));
+        assert_eq!(shot_clear(&mut Sight::of(None), [0.0, 0.0, 60.0], Some([10.0, -5.0, 50.0]), chest, head), Some(chest));
+        assert_eq!(wall_step(&mut Sight::of(None), [0.0; 3], 60.0, chest, chest, true).map(|p| p[1]), Some(SIDESTEP));
     }
 
     #[test]

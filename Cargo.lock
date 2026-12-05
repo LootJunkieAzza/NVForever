@@ -1187,6 +1187,7 @@ dependencies = [
  "fnv-esm",
  "fnv-sim",
  "fnv-util",
+ "fnv-world",
  "rayon",
  "serde",
  "serde_json",

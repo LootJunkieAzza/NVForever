@@ -407,6 +407,7 @@ fn sync_volumes(
     mut vols: ResMut<HitVolumes>,
     mut blocks: ResMut<ActorBlocks>,
     staged: Option<Res<crate::seamless::StagedActors>>,
+    mut staged_phys: Option<ResMut<crate::phys::StagedPhys>>,
 ) {
     // No way out of here when nothing is found: no bounds is what clears the volumes,
     // blocks, living actors and heights below.
@@ -417,9 +418,19 @@ fn sync_volumes(
     // A corpse with a ragdoll is hit on its ragdoll bodies (`fnv_phys::ragdoll`).
     bounds.retain(|&id, _| sim.present(id) && !phys.world.has_ragdoll(id));
     // [design, #5771] A body drawn in the staged place (the far side of a seamless door) is
-    // in another place than this physics world's: no volume and no block here.
-    if let Some(staged) = staged.as_deref().filter(|s| !s.0.is_empty()) {
-        bounds.retain(|id, _| !staged.0.contains(id));
+    // in another place than this physics world's: no volume and no block here. Its volume is
+    // in the staged place's world ([`sync_staged`]), where a shot through the open doorway
+    // strikes it.
+    let staged_bounds = match staged.as_deref().filter(|s| !s.0.is_empty()) {
+        Some(staged) => {
+            let (there, here): (Bounds, Bounds) = std::mem::take(&mut bounds).into_iter().partition(|(id, _)| staged.0.contains(id));
+            bounds = here;
+            there
+        }
+        None => Bounds::new(),
+    };
+    if let Some(sp) = staged_phys.as_deref_mut().and_then(|s| s.0.as_deref_mut()) {
+        sync_staged(sp, staged_bounds, &sim, script.as_deref(), &posed, &creatures);
     }
     let stale: Vec<u32> = phys.world.actor_volumes().filter(|id| !bounds.contains_key(id)).collect();
     for id in stale {
@@ -487,6 +498,47 @@ fn sync_volumes(
     vols.scan = scan;
     if let Some(c) = compare.as_deref_mut() {
         c.kept = bounds;
+    }
+}
+
+/// [design, #5771] The hit volumes of the bodies drawn in the staged place
+/// (`seamless::StagedActors`, `bounds`), in the staged place's physics world: a shot through
+/// the open doorway strikes them there (`crate::combat`'s places), its damage and death the
+/// same as anywhere, and VATS mode sees them through the doorway. Their heights and creature
+/// circles are kept there too for the walking that place does; no block and no living list,
+/// which are the current place's.
+fn sync_staged(phys: &mut PhysState, mut bounds: Bounds, sim: &SimState, script: Option<&crate::script::ScriptState>, posed: &ActorParts, creatures: &Query<(&CreatureBbx, &GlobalTransform, &InheritedVisibility)>) {
+    let had = phys.world.actor_volumes().count();
+    bounds.retain(|&id, _| sim.present(id) && !phys.world.has_ragdoll(id));
+    let stale: Vec<u32> = phys.world.actor_volumes().filter(|id| !bounds.contains_key(id)).collect();
+    for id in stale {
+        phys.world.remove_actor_volume(id);
+    }
+    phys.actor_heights.clear();
+    phys.actor_block_radii.clear();
+    for (bbx, root, vis) in creatures {
+        if vis.get() && bounds.contains_key(&bbx.reference) && !crate::combat::is_dead(script, bbx.reference) {
+            if let Some(radius) = bbx.radius(root) {
+                phys.actor_block_radii.insert(bbx.reference, radius);
+            }
+        }
+    }
+    for (&id, &(lo, hi)) in &bounds {
+        let dead = crate::combat::is_dead(script, id);
+        let v = volume_for(lo, hi, dead);
+        if !dead {
+            phys.actor_heights.insert(id, hi[2] - lo[2]);
+        }
+        match posed.by_ref.get(&id).filter(|p| !p.segments.is_empty()) {
+            Some(p) => {
+                let size = (0..3).map(|k| hi[k] - lo[k]).fold(0.0f32, f32::max);
+                phys.world.set_actor_parts(id, v, &part_capsules(&p.segments, size));
+            }
+            None => phys.world.set_actor_volume(id, v),
+        }
+    }
+    if bounds.len() != had {
+        info!("seamless: {} actor hit volume(s) in the staged place", bounds.len());
     }
 }
 

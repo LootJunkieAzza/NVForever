@@ -18,6 +18,13 @@
 //! Water does not stop a projectile (the game's does; NVForever's shots strike actors
 //! under the surface, owner 2026-10-25): it flies on, and where it first goes down
 //! through a surface it gives a [`ProjEvent::Splash`] ([`water_entry`]) [design].
+//!
+//! Seamless doors (#5771, docs/design/seamless-doors.md): a world may hold two places, the
+//! current one and the staged one beyond an open door pair. A projectile flies in one of
+//! them ([`Projectile::place`]); where its way passes the open doorway before anything it
+//! would hit ([`CombatWorld::portal`]), it goes on in the other place, its position and
+//! velocity carried over by the pair's map ([`ProjEvent::Crossed`]). Two doorways at most
+//! ([`MAX_CROSSINGS`]) [design, #5771].
 
 use serde::Serialize;
 
@@ -26,6 +33,7 @@ use crate::damage::explosion_damage;
 use crate::tuning::CombatTuning;
 use crate::vec::{self, V3};
 use fnv_sim::FormId;
+use fnv_world::doorway::PairTransform;
 
 /// An actor's handle in the caller's world.
 pub type ActorId = u64;
@@ -47,6 +55,22 @@ pub struct WorldHit {
     pub small_transparent: bool,
     /// Havok material code, for impact effects.
     pub material: Option<u32>,
+}
+
+/// An open doorway a segment passes into another place (seamless doors, #5771):
+/// [`CombatWorld::portal`]'s answer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Crossing {
+    /// How far along the segment it passes the doorway's plane: 0 at its start, 1 at its end.
+    pub t: f32,
+    /// Where, in the place the segment is in.
+    pub point: V3,
+    /// The place it goes into: 0 the current place, 1 the staged one.
+    pub into: u8,
+    /// The place the segment is in onto the place it goes into.
+    pub map: PairTransform,
+    /// The door passed (its reference), for the logs.
+    pub door: u64,
 }
 
 /// What combat asks of the world.
@@ -92,6 +116,18 @@ pub trait CombatWorld {
         }
         None
     }
+    /// The open doorway into another place, if any, that the segment `from` → `to` passes
+    /// from its front to its back, in the place the queries are asked in
+    /// ([`CombatWorld::set_place`]; seamless doors, #5771). What lies on the segment before
+    /// the doorway is the caller's to find: a projectile traces up to the crossing first
+    /// ([`Projectile::step`]). None by default: a world of one place.
+    fn portal(&self, _from: V3, _to: V3) -> Option<Crossing> {
+        None
+    }
+    /// Ask the queries that follow in place `place` (0 the current place, 1 the staged one;
+    /// seamless doors, #5771): a projectile says where it flies as each step begins and as
+    /// it passes a doorway. Nothing by default: a world of one place.
+    fn set_place(&self, _place: u8) {}
 }
 
 /// Where the segment `from` → `to` first goes down through a water surface, if it does:
@@ -134,6 +170,17 @@ pub enum ProjEvent {
     Settled { point: V3, normal: V3 },
     /// It went down through a water surface here, flying this way (once per projectile).
     Splash { point: V3, dir: V3 },
+    /// It passed the open doorway of `door` from place `from` into place `to` (seamless
+    /// doors, #5771), at `at` in `from`'s coordinates; `map` carries `from`'s coordinates
+    /// into `to`'s. The events before it are in `from`, those after it in `to`.
+    Crossed {
+        door: u64,
+        from: u8,
+        to: u8,
+        at: V3,
+        #[serde(skip)]
+        map: PairTransform,
+    },
 }
 
 /// A projectile in flight.
@@ -178,6 +225,12 @@ pub struct Projectile {
     restitution: f32,
     roll_keep: f32,
     roll_friction: f32,
+    /// The place it flies in, 0 the current place and 1 the staged one (seamless doors,
+    /// #5771): its position and velocity are in that place's coordinates. 0 as it leaves;
+    /// the caller sets it for a shot fired in the staged place.
+    pub place: u8,
+    /// Doorways passed so far ([`MAX_CROSSINGS`]).
+    crossings: u8,
 }
 
 /// Lobbers stop bouncing below this speed, units/s [design].
@@ -191,6 +244,10 @@ const MAX_AGE: f32 = 60.0;
 const GROUND_NORMAL_Z: f32 = 0.7;
 /// Surfaces a rolling grenade slides along in one step at most [design].
 const MAX_SLIDES: u32 = 4;
+/// Doorways a projectile passes at most; at the next it stops as on a wall: two take a
+/// shot into the place beyond and back out, and nothing goes round and round [design,
+/// #5771].
+pub const MAX_CROSSINGS: u8 = 2;
 
 impl Projectile {
     /// Its speed times `mult` (a mod's "Increase Projectile Speed"); a hitscan projectile is
@@ -249,6 +306,8 @@ impl Projectile {
             restitution: t.grenade_restitution,
             roll_keep: t.grenade_roll_keep,
             roll_friction: t.grenade_roll_friction,
+            place: 0,
+            crossings: 0,
         }
     }
 
@@ -288,6 +347,51 @@ impl Projectile {
         }
     }
 
+    /// [`Projectile::trace`] through open doorways (seamless doors, #5771): a doorway the
+    /// segment passes before anything it would hit ([`CombatWorld::portal`]) takes the
+    /// projectile into the other place, its place, position and velocity carried by the
+    /// doorway's map and `from`, `to` and `carry` with them ([`ProjEvent::Crossed`]), and
+    /// the trace goes on there. A hit's distance is counted along the whole way. A doorway
+    /// past [`MAX_CROSSINGS`] is struck as a wall standing in it. With `splash`, each piece
+    /// of the way gives its [`ProjEvent::Splash`] before it is left. Without a doorway it is
+    /// [`Projectile::trace`] (and the splash over the segment up to the hit).
+    fn trace_through(&mut self, world: &dyn CombatWorld, from: &mut V3, to: &mut V3, mut carry: Option<&mut V3>, out: &mut Vec<ProjEvent>, splash: bool) -> Option<WorldHit> {
+        let mut done = 0.0;
+        loop {
+            let crossing = world.portal(*from, *to);
+            let end = crossing.as_ref().map_or(*to, |c| c.point);
+            let hit = self.trace(world, *from, end);
+            if splash {
+                self.splash(world, *from, hit.as_ref().map_or(end, |h| h.point), out);
+            }
+            if let Some(mut h) = hit {
+                h.distance += done;
+                return Some(h);
+            }
+            let c = crossing?;
+            let along = vec::len(vec::sub(c.point, *from));
+            if self.crossings >= MAX_CROSSINGS {
+                // A wall standing upright in the doorway, facing the way it came.
+                let back = vec::sub(*from, *to);
+                let flat = [back[0], back[1], 0.0];
+                let normal = vec::normalize(if vec::len(flat) > 1e-6 { flat } else { back });
+                return Some(WorldHit { point: c.point, normal, distance: done + along, actor: None, part: None, object: None, small_transparent: false, material: None });
+            }
+            self.crossings += 1;
+            out.push(ProjEvent::Crossed { door: c.door, from: self.place, to: c.into, at: c.point, map: c.map });
+            self.place = c.into;
+            world.set_place(c.into);
+            self.pos = c.map.point(self.pos);
+            self.vel = c.map.dir(self.vel);
+            if let Some(p) = carry.as_deref_mut() {
+                *p = c.map.point(*p);
+            }
+            *to = c.map.point(*to);
+            *from = c.map.point(c.point);
+            done += along;
+        }
+    }
+
     /// The explosion if it goes off on impact: not with Alt. Trigger (timer, proximity)
     /// nor Detonates (it waits for `detonate`) [documented: GECK wiki Projectile].
     fn impact_explosion(&self) -> Option<FormId> {
@@ -300,6 +404,7 @@ impl Projectile {
         if !self.alive {
             return out;
         }
+        world.set_place(self.place);
         let first = self.age == 0.0;
         if first {
             self.launch = Some((self.pos, self.vel));
@@ -309,11 +414,11 @@ impl Projectile {
         if first && (self.hitscan || self.motion == Motion::Beam) && self.motion != Motion::Lobber {
             let dir = vec::normalize(self.vel);
             let reach = if self.range.is_finite() { self.range } else { 100_000.0 };
-            let end = vec::add(self.pos, vec::scale(dir, reach));
+            let (mut from, mut end) = (self.pos, vec::add(self.pos, vec::scale(dir, reach)));
             self.alive = false;
-            let h = self.trace(world, self.pos, end);
-            // The first hit lies past any water the trace went down through.
-            self.splash(world, self.pos, h.as_ref().map_or(end, |h| h.point), &mut out);
+            // The first hit lies past any water the trace went down through, in each place
+            // it passed (seamless doors); `end` is where it ends in the place it ends in.
+            let h = self.trace_through(world, &mut from, &mut end, None, &mut out, true);
             match h {
                 Some(h) => {
                     let delay = if self.motion == Motion::Beam || self.speed <= 0.0 { 0.0 } else { h.distance / self.speed };
@@ -368,27 +473,30 @@ impl Projectile {
             len = left;
             ends = true;
         }
-        let start = self.pos;
+        let mut start = self.pos;
         let mut to = vec::add(self.pos, step);
         self.vel = vel;
         let mut from = self.pos;
-        // Water this step goes down through, when nothing solid comes first (a flame
-        // passes actors, but on the way down they stop it too: no splash behind one).
+        // Water this step goes down through, before any doorway it passes (seamless doors,
+        // #5771) and when nothing solid comes first (a flame passes actors, but on the way
+        // down they stop it too: no splash behind one).
         if !self.splashed {
-            if let Some(p) = water_entry(world, from, to).filter(|&p| self.trace(world, from, p).is_none()) {
+            let near = world.portal(from, to).map_or(to, |c| c.point);
+            if let Some(p) = water_entry(world, from, near).filter(|&p| self.trace(world, from, p).is_none()) {
                 self.splashed = true;
                 out.push(ProjEvent::Splash { point: p, dir: vec::normalize(step) });
             }
         }
-        // Where and when (its age) it first touched something, along this step.
-        let touched = |me: &mut Projectile, point: V3| {
+        // Where and when (its age) it first touched something, along this step (`start`
+        // carried through any doorway passed, as the way is).
+        let touched = |me: &mut Projectile, point: V3, start: V3| {
             if me.first_contact.is_none() {
                 let share = (vec::len(vec::sub(point, start)) / len.max(1e-6)).min(1.0);
                 me.first_contact = Some((point, me.age - dt * (1.0 - share)));
             }
         };
         let mut slides = 0;
-        while let Some(h) = self.trace(world, from, to) {
+        while let Some(h) = self.trace_through(world, &mut from, &mut to, Some(&mut start), &mut out, false) {
             match (self.motion, h.actor) {
                 // A flame goes on through actors, hitting each once.
                 (Motion::Flame, Some(a)) => {
@@ -402,7 +510,7 @@ impl Projectile {
                 // it goes on along the surface for the rest of the step, rolling once it is
                 // on the ground (combat-rules.md §5).
                 (Motion::Lobber, _) if self.rolls => {
-                    touched(self, h.point);
+                    touched(self, h.point, start);
                     let n = h.normal;
                     let v = self.vel;
                     let into = vec::dot(v, n);
@@ -429,7 +537,7 @@ impl Projectile {
                     }
                 }
                 (Motion::Lobber, _) if self.alt_trigger || self.detonates => {
-                    touched(self, h.point);
+                    touched(self, h.point, start);
                     // Bounce off whatever it met; settle when slow.
                     let n = h.normal;
                     let v = self.vel;
@@ -451,7 +559,7 @@ impl Projectile {
                     return out;
                 }
                 _ => {
-                    touched(self, h.point);
+                    touched(self, h.point, start);
                     self.alive = false;
                     self.travelled += h.distance;
                     self.pos = h.point;
@@ -623,4 +731,131 @@ pub fn blast(world: &dyn CombatWorld, t: &CombatTuning, e: &ExplosionStats, cent
         out.push(BlastHit { actor: a, distance: d, damage, push, force: e.force });
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fnv_world::doorway::DoorFrame;
+    use std::cell::Cell;
+
+    /// Two places joined by open doorways (seamless doors): each doorway with the place it
+    /// is in and the place it leads into, and per place a wall plane (a point and the
+    /// normal facing the way shots come from) every ray stops on.
+    struct Places {
+        here: Cell<u8>,
+        doors: Vec<(u8, DoorFrame, u8, PairTransform)>,
+        walls: [Option<(V3, V3)>; 2],
+    }
+
+    impl CombatWorld for Places {
+        fn ray(&self, from: V3, to: V3, _ignore: &[ActorId]) -> Option<WorldHit> {
+            let (p, n) = self.walls[usize::from(self.here.get())]?;
+            let (a, b) = (vec::dot(vec::sub(from, p), n), vec::dot(vec::sub(to, p), n));
+            if !(a > 0.0 && b <= 0.0) {
+                return None;
+            }
+            let point = vec::add(from, vec::scale(vec::sub(to, from), a / (a - b)));
+            Some(WorldHit { point, normal: n, distance: vec::len(vec::sub(point, from)), actor: None, part: None, object: None, small_transparent: false, material: None })
+        }
+
+        fn actors_near(&self, _point: V3, _radius: f32) -> Vec<(ActorId, V3)> {
+            Vec::new()
+        }
+
+        fn portal(&self, from: V3, to: V3) -> Option<Crossing> {
+            let here = self.here.get();
+            self.doors
+                .iter()
+                .filter(|d| d.0 == here)
+                .filter_map(|&(_, f, into, map)| f.crossing(from, to, 2.0).map(|(t, point)| Crossing { t, point, into, map, door: 7 }))
+                .min_by(|a, b| a.t.total_cmp(&b.t))
+        }
+
+        fn set_place(&self, place: u8) {
+            self.here.set(place);
+        }
+    }
+
+    fn frame(origin: V3, n: [f32; 2]) -> DoorFrame {
+        DoorFrame { origin, n, half_width: 50.0, height: 200.0 }
+    }
+
+    fn close(a: V3, b: V3) -> bool {
+        vec::len(vec::sub(a, b)) < 1e-2
+    }
+
+    /// A street door A (place 0, facing +x) onto a room door B (place 1, facing +y), with
+    /// the building's shell just behind A and the walls of the room as given.
+    fn street_and_room(room_wall: Option<(V3, V3)>, street_wall: (V3, V3)) -> Places {
+        let (a, b) = (frame([0.0, 0.0, 0.0], [1.0, 0.0]), frame([1000.0, 500.0, 100.0], [0.0, 1.0]));
+        Places { here: Cell::new(0), doors: vec![(0, a, 1, PairTransform::between(&a, &b))], walls: [Some(street_wall), room_wall] }
+    }
+
+    fn shot(flags: &[&str], speed: f32, origin: V3) -> Projectile {
+        let p = ProjectileStats { kind: Some("Missile".into()), flags: flags.iter().map(|s| s.to_string()).collect(), speed, range: 10_000.0, ..ProjectileStats::default() };
+        Projectile::spawn(&p, None, origin, [-1.0, 0.0, 0.0], Some(1), 0.0, &CombatTuning::default())
+    }
+
+    #[test]
+    fn a_crossing_carries_position_and_velocity_into_the_place_beyond() {
+        let world = street_and_room(None, ([-5.0, 0.0, 0.0], [1.0, 0.0, 0.0]));
+        let mut p = shot(&[], 3000.0, [100.0, 0.0, 100.0]);
+        let ev = p.step(&world, 0.05);
+        // 100 units to the doorway, 50 past it: 50 in front of B, its floor 100 higher.
+        match &ev[..] {
+            [ProjEvent::Crossed { door: 7, from: 0, to: 1, at, .. }] => assert!(close(*at, [0.0, 0.0, 100.0]), "{at:?}"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!((p.place, p.crossings, p.alive), (1, 1, true));
+        assert!(close(p.pos, [1000.0, 550.0, 200.0]), "{:?}", p.pos);
+        assert!(close(p.vel, [0.0, 3000.0, 0.0]), "{:?}", p.vel);
+        assert!((p.travelled - 150.0).abs() < 1e-2);
+        // The next step flies on in the room (the shell behind A is never met).
+        assert!(p.step(&world, 0.05).is_empty());
+        assert!(close(p.pos, [1000.0, 700.0, 200.0]), "{:?}", p.pos);
+    }
+
+    #[test]
+    fn a_hitscan_shot_strikes_beyond_the_doorway_and_what_stands_before_it_first() {
+        let room_wall = Some(([0.0, 800.0, 0.0], [0.0, -1.0, 0.0]));
+        let world = street_and_room(room_wall, ([-5.0, 0.0, 0.0], [1.0, 0.0, 0.0]));
+        let mut p = shot(&["Hitscan"], 10_000.0, [300.0, 0.0, 100.0]);
+        match &p.step(&world, 1.0 / 60.0)[..] {
+            [ProjEvent::Crossed { from: 0, to: 1, .. }, ProjEvent::Hit { actor: None, point, delay, .. }] => {
+                assert!(close(*point, [1000.0, 800.0, 200.0]), "{point:?}");
+                // 300 units to the doorway and 300 beyond it.
+                assert!((delay - 600.0 / 10_000.0).abs() < 1e-5, "{delay}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(p.place, 1);
+        // Something in front of the doorway is struck there: no crossing.
+        let world = street_and_room(room_wall, ([50.0, 0.0, 0.0], [1.0, 0.0, 0.0]));
+        let mut p = shot(&["Hitscan"], 10_000.0, [300.0, 0.0, 100.0]);
+        match &p.step(&world, 1.0 / 60.0)[..] {
+            [ProjEvent::Hit { point, .. }] => assert!(close(*point, [50.0, 0.0, 100.0]), "{point:?}"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(p.place, 0);
+    }
+
+    #[test]
+    fn a_third_doorway_is_struck_as_a_wall() {
+        // A leads into place 1 at B; C in place 1 leads back into place 0 at D, whose way
+        // runs on into A again.
+        let (a, b) = (frame([0.0, 0.0, 0.0], [1.0, 0.0]), frame([1000.0, 0.0, 0.0], [-1.0, 0.0]));
+        let (c, d) = (frame([900.0, 0.0, 0.0], [1.0, 0.0]), frame([2000.0, 0.0, 0.0], [-1.0, 0.0]));
+        let world = Places { here: Cell::new(0), doors: vec![(0, a, 1, PairTransform::between(&a, &b)), (1, c, 0, PairTransform::between(&c, &d))], walls: [None, None] };
+        let mut p = shot(&["Hitscan"], 10_000.0, [100.0, 0.0, 100.0]);
+        match &p.step(&world, 1.0 / 60.0)[..] {
+            [ProjEvent::Crossed { from: 0, to: 1, .. }, ProjEvent::Crossed { from: 1, to: 0, .. }, ProjEvent::Hit { actor: None, object: None, point, normal, delay, .. }] => {
+                assert!(close(*point, [0.0, 0.0, 100.0]), "{point:?}");
+                assert!(close(*normal, [1.0, 0.0, 0.0]), "{normal:?}");
+                assert!((delay - 2200.0 / 10_000.0).abs() < 1e-5, "{delay}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!((p.place, p.crossings), (0, MAX_CROSSINGS));
+    }
 }

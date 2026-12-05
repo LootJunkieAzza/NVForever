@@ -246,7 +246,7 @@ fn stage_explosion_does_not_self_nuke_emitting_car_but_damages_neighbor_and_burn
     a.world_mut().resource_scope(|world, mut combat: Mut<Combat>| {
         world.resource_scope(|world, mut sim: Mut<SimState>| {
             let mut script = world.resource_mut::<ScriptState>();
-            damage_destructible(&mut combat, &mut sim, Some(&mut script), CAR_A, 60.0, None);
+            damage_destructible(&mut combat, &mut sim, Some(&mut script), CAR_A, 60.0, None, 0);
         });
     });
     assert_eq!(stage_of(&mut a, CAR_A), (3, false, Some(10.0)));

@@ -586,11 +586,19 @@ fn throw_gore(
     (mut explosions, mut impacts, mut sounds): (MessageWriter<ExplosionFx>, MessageWriter<ImpactFx>, MessageWriter<PlaySound>),
     mut gore: ResMut<Gore>,
     script: Option<Res<ScriptState>>,
+    staged: Option<Res<nvf_play::seamless::StagedActors>>,
 ) {
     let mut due: Vec<(Dismembered, u8)> = std::mem::take(&mut gore.waiting);
     due.extend(events.read().map(|e| (*e, 0)));
     let Ok(world_root) = root.single() else { return };
     for (e, tries) in due {
+        // [design, #5771] An actor drawn in the staged place (beyond a seamless doorway) loses
+        // its part on its body, but its gore (blood, pieces, blast) is not thrown: the pieces
+        // are bodies of the current place's world. Its place, when entered, has none.
+        if staged.as_deref().is_some_and(|s| s.0.contains(&e.form_id)) {
+            info!("seamless: {:08X} is dismembered in the staged place: no gore thrown", e.form_id);
+            continue;
+        }
         let Some(data) = combat.forms.body_parts.get(&e.data) else { continue };
         let Some(part) = data.parts.get(e.part) else { continue };
         let rig = rigs.iter().find(|r| r.reference == e.form_id);
@@ -649,7 +657,7 @@ fn throw_gore(
         }
         // The explosion (visual and sound) and the blood.
         if let Some(x) = explosion {
-            explosions.write(ExplosionFx { explosion: x, point: at_a, cause: None, normal: None, look: ExplosionLook::Own, gore: true });
+            explosions.write(ExplosionFx { explosion: x, point: at_a, cause: None, normal: None, look: ExplosionLook::Own, gore: true, place: 0 });
             if let Some(ex) = sfx.as_deref().and_then(|s| s.forms.explosions.get(&x)) {
                 for sound in ex.sound_1.into_iter().chain(ex.sound_2) {
                     sounds.write(PlaySound { sound, at: Some(at_a) });
@@ -665,7 +673,7 @@ fn throw_gore(
             if let Some(impact) = s.forms.impact_id(set, material) {
                 for k in 0..decals.min(MAX_BLOOD) {
                     let d = (random_dir(&mut gore.rng) + Vec3::from(e.dir) * 0.5).normalize_or_zero();
-                    impacts.write(ImpactFx { impact, shooter: FormId(e.form_id), point: (at + d * 4.0).to_array(), normal: (-d).to_array(), dir: d.to_array(), actor: None, no_spray: false, no_decal: false, splatter: false });
+                    impacts.write(ImpactFx { impact, shooter: FormId(e.form_id), point: (at + d * 4.0).to_array(), normal: (-d).to_array(), dir: d.to_array(), actor: None, no_spray: false, no_decal: false, splatter: false, place: 0 });
                     if k == 0 {
                         if let Some(i) = s.forms.impacts.get(&impact) {
                             for sound in i.sound_1.into_iter().chain(i.sound_2) {

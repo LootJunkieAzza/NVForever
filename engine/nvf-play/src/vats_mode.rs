@@ -80,7 +80,8 @@ use crate::hitvol::{ActorParts, WEAPON_PART};
 use crate::interface::{bc_supported, face as font_face, plain_font, set_line, Face};
 use bevy::image::CompressedImageFormatSupport;
 use nvf_assets::GameData;
-use crate::phys::PhysState;
+use crate::phys::{PhysState, StagedPhys};
+use crate::seamless::Staged;
 use crate::player::{MoveIntent, Player};
 use crate::script::{with_world, ScriptState};
 use crate::sfx::{LoopSound, PlaySound, Sfx};
@@ -1075,7 +1076,7 @@ fn throw_sees(v: &VatsMode, combat: &Combat, script: Option<&ScriptState>) -> bo
 
 /// How much of a part at `point` the eye sees: the share of seven points about it (the
 /// middle and [`SEEN_SPREAD`] units off it each way) a line reaches [design].
-fn part_seen(phys: &mut PhysState, eye: [f32; 3], point: [f32; 3]) -> f32 {
+fn part_seen(phys: &mut Sight, eye: [f32; 3], point: [f32; 3]) -> f32 {
     let filter = shot_filter(phys);
     let s = SEEN_SPREAD;
     let offsets = [[0.0, 0.0, 0.0], [s, 0.0, 0.0], [-s, 0.0, 0.0], [0.0, s, 0.0], [0.0, -s, 0.0], [0.0, 0.0, s], [0.0, 0.0, -s]];
@@ -1427,6 +1428,10 @@ struct ClassicIn<'w> {
 /// actors' parts and the mines.
 type CombatIn<'w> = (Option<Res<'w, Combat>>, Res<'w, WeaponAnim>, Res<'w, ActorParts>, Option<Res<'w, crate::mines::Mines>>);
 
+/// Both places' physics, the staged pair and the doors' clock, for rays through an open
+/// seamless doorway (#5771).
+type PlacesIn<'w> = (ResMut<'w, PhysState>, Option<ResMut<'w, StagedPhys>>, Option<Res<'w, Staged>>, Option<Res<'w, crate::doors::Doors>>);
+
 /// The mode's work for the frame; before `crate::combat::fire`, which fires the shot asked
 /// for ([`VatsMode::take_shot`]).
 #[allow(clippy::too_many_arguments)]
@@ -1437,7 +1442,7 @@ fn update(
     (combat, anim, parts, mines): CombatIn,
     mut sim: ResMut<SimState>,
     mut script: Option<ResMut<ScriptState>>,
-    mut phys: ResMut<PhysState>,
+    (mut phys_res, mut staged_phys, staged, doors): PlacesIn,
     mut player: ResMut<Player>,
     (control, stance): (Res<PlayerControl>, Option<Res<crate::stance::StanceMotion>>),
     locks: Res<ControlLocks>,
@@ -1447,6 +1452,10 @@ fn update(
 ) {
     let ClassicIn { style, slowdown, kill_cam } = settings;
     let v = &mut *vats;
+    // What the mode sees through: the current place, and beyond the open seamless doorway
+    // (#5771).
+    let pair = staged.as_deref().zip(doors.as_deref()).and_then(|(s, d)| crate::combat::open_pair(s, d));
+    let mut phys = Sight { here: &mut phys_res, beyond: staged_phys.as_deref_mut().and_then(|s| s.0.as_deref_mut()).zip(pair) };
     v.now = real.elapsed_secs_f64();
     v.player_rate = kill_cam.as_deref().and_then(|k| k.player_scale()).unwrap_or(1.0);
     v.shot = None;
@@ -1997,12 +2006,12 @@ fn drop_dead_marks(v: &mut VatsMode, script: Option<&ScriptState>, parts: &Actor
 /// [design: the fork owner's tester, 2026-11-10, V did nothing in a fight until one
 /// enemy was down; hypothesis: that enemy's aim point was hidden, the one rule here that
 /// a fight changes].
-fn classic_targets(v: &VatsMode, combat: &Combat, mut script: Option<&mut ScriptState>, sim: &mut SimState, phys: &mut PhysState, eye: [f32; 3]) -> (Vec<Candidate>, Option<usize>, classic::Missed) {
+fn classic_targets(v: &VatsMode, combat: &Combat, mut script: Option<&mut ScriptState>, sim: &mut SimState, phys: &mut Sight, eye: [f32; 3]) -> (Vec<Candidate>, Option<usize>, classic::Missed) {
     let reach = v.weapon.as_ref().map_or(REACH, |w| w.reach).min(combat.rules.vats_classic.max_engage.max(1.0));
     let dir = v.classic.entry_dir;
     let front = CLASSIC_FRONT.to_radians();
     let filter = shot_filter(phys);
-    let actors: Vec<u32> = phys.world.actor_volumes().filter(|&a| a != FormId::PLAYER_REF.0).collect();
+    let actors: Vec<u32> = phys.actors().into_iter().filter(|&a| a != FormId::PLAYER_REF.0).collect();
     let mut out = Vec::new();
     let mut missed = classic::Missed { reach, ..Default::default() };
     // A melee or unarmed weapon reaches from body to body, as its swing does
@@ -2010,13 +2019,13 @@ fn classic_targets(v: &VatsMode, combat: &Combat, mut script: Option<&mut Script
     // player's is in the reach (`VatsWeapon::classic_reach`, #2656).
     let to_body = v.weapon.as_ref().is_some_and(|w| w.style == AttackStyle::Melee);
     for actor in actors {
-        let Some(p) = phys.world.actor_aim_point(actor) else { continue };
+        let Some(p) = phys.aim_point(actor) else { continue };
         let to = [p[0] - eye[0], p[1] - eye[1], p[2] - eye[2]];
         let centre = (to[0] * to[0] + to[1] * to[1] + to[2] * to[2]).sqrt();
         if centre < 1.0 {
             continue;
         }
-        let body = if to_body { phys.world.actor_volume(actor).map_or(0.0, |b| b.radius) } else { 0.0 };
+        let body = if to_body { phys.actor_radius(actor).unwrap_or(0.0) } else { 0.0 };
         let len = (centre - body).max(0.0);
         if len > reach {
             missed.nearest_far = if missed.far == 0 { len } else { missed.nearest_far.min(len) };
@@ -2040,15 +2049,15 @@ fn classic_targets(v: &VatsMode, combat: &Combat, mut script: Option<&mut Script
 
 /// Whether any of `actor` shows from `eye`: its aim point (`aim`), else the middle of one
 /// of its body part capsules, the weapon in its hand among them.
-fn actor_in_sight(phys: &mut PhysState, eye: [f32; 3], actor: u32, aim: [f32; 3], filter: &Filter) -> bool {
-    in_sight(phys, eye, aim, filter) || phys.world.actor_part_centers(actor).into_iter().any(|p| in_sight(phys, eye, p, filter))
+fn actor_in_sight(phys: &mut Sight, eye: [f32; 3], actor: u32, aim: [f32; 3], filter: &Filter) -> bool {
+    in_sight(phys, eye, aim, filter) || phys.part_centers(actor).into_iter().any(|p| in_sight(phys, eye, p, filter))
 }
 
 /// After [`try_enter`] let the mode start in the classic style: its targets are looked
 /// for, the nearest the crosshair selected; with none the mode does not start
 /// (vats-classic.md §3) [design: owner 2026-11-09, V with nothing to target only plays
 /// the refusal sound].
-fn classic_enter(v: &mut VatsMode, combat: &Combat, script: Option<&mut ScriptState>, sim: &mut SimState, phys: &mut PhysState, player: &Player, sounds: &mut Sounds) {
+fn classic_enter(v: &mut VatsMode, combat: &Combat, script: Option<&mut ScriptState>, sim: &mut SimState, phys: &mut Sight, player: &Player, sounds: &mut Sounds) {
     if v.phase != Phase::Marking || v.style != VatsStyle::Classic {
         return;
     }
@@ -2092,7 +2101,7 @@ fn classic_frame(
     combat: &Combat,
     script: Option<&mut ScriptState>,
     sim: &mut SimState,
-    phys: &mut PhysState,
+    phys: &mut Sight,
     player: &mut Player,
     control: &PlayerControl,
     real_dt: f32,
@@ -2182,7 +2191,7 @@ fn classic_frame(
     }
     // Keep a validated body contact under its finger until the terminal edge.
     // Ordinary selection resumes target follow (vats-classic.md §5).
-    if let Some(p) = phys.world.actor_aim_point(actor).filter(|_| follow_target) {
+    if let Some(p) = phys.aim_point(actor).filter(|_| follow_target) {
         let (heading, pitch) = Crosshair::aim_at(control.crosshair.as_ref(), eye, p);
         player.heading = classic::ease_angle(player.heading, heading, classic::TURN_RATE, real_dt);
         player.pitch = classic::ease_angle(player.pitch, pitch, classic::TURN_RATE, real_dt);
@@ -2192,15 +2201,15 @@ fn classic_frame(
 
 /// The point to aim at on an actor: its part's capsule centre, the whole capsule's aim
 /// point without parts.
-fn point_of(phys: &PhysState, actor: u32, part: Option<u8>) -> Option<[f32; 3]> {
+fn point_of(phys: &Sight, actor: u32, part: Option<u8>) -> Option<[f32; 3]> {
     match part {
-        Some(p) => phys.world.actor_part_center(actor, p).or_else(|| phys.world.actor_aim_point(actor)),
-        None => phys.world.actor_aim_point(actor),
+        Some(p) => phys.part_center(actor, p).or_else(|| phys.aim_point(actor)),
+        None => phys.aim_point(actor),
     }
 }
 
 /// The marks follow their actors, and their projectiles while they fly.
-fn follow(v: &mut VatsMode, phys: &PhysState, combat: &Combat) {
+fn follow(v: &mut VatsMode, phys: &Sight, combat: &Combat) {
     let marks: Vec<_> = v.queue.marks().to_vec();
     for (m, s) in marks.iter().zip(v.spots.iter_mut()) {
         if let Some(id) = s.projectile {
@@ -2390,10 +2399,102 @@ fn shot_filter(phys: &PhysState) -> Filter {
     filter
 }
 
+/// What VATS mode looks through (seamless doors, #5771): the current place's physics and,
+/// while the staged pair stands open, the staged place's beyond the doorway
+/// ([`crate::combat::OpenPair`]). The actors drawn beyond are listed, previewed, marked and
+/// aimed at carried into the current place's coordinates, where the marks, the labels and
+/// the view are; a line to a point behind the doorway is cast here up to the opening and on
+/// from there beyond. The shot crosses on its own (`crate::combat`). It derefs to the current
+/// place's physics, so all else is as before; with the row off nothing is beyond [design,
+/// #5771].
+struct Sight<'a> {
+    here: &'a mut PhysState,
+    beyond: Option<(&'a mut PhysState, crate::combat::OpenPair)>,
+}
+
+impl std::ops::Deref for Sight<'_> {
+    type Target = PhysState;
+
+    fn deref(&self) -> &PhysState {
+        self.here
+    }
+}
+
+impl std::ops::DerefMut for Sight<'_> {
+    fn deref_mut(&mut self) -> &mut PhysState {
+        self.here
+    }
+}
+
+impl Sight<'_> {
+    /// The staged world and its map back into the current place, for an actor whose body is
+    /// drawn beyond the doorway (its hit volume is there, not here).
+    fn beyond_of(&self, actor: u32) -> Option<(&PhysState, fnv_world::doorway::PairTransform)> {
+        let (p, pair) = self.beyond.as_ref()?;
+        (self.here.world.actor_volume(actor).is_none() && p.world.actor_volume(actor).is_some()).then(|| (&**p, pair.map_from(1)))
+    }
+
+    /// The actors with a hit volume, here and beyond the doorway.
+    fn actors(&self) -> Vec<u32> {
+        let mut out: Vec<u32> = self.here.world.actor_volumes().collect();
+        if let Some((p, _)) = &self.beyond {
+            out.extend(p.world.actor_volumes().filter(|&a| self.here.world.actor_volume(a).is_none()));
+        }
+        out
+    }
+
+    fn aim_point(&self, actor: u32) -> Option<[f32; 3]> {
+        match self.beyond_of(actor) {
+            Some((p, back)) => p.world.actor_aim_point(actor).map(|q| back.point(q)),
+            None => self.here.world.actor_aim_point(actor),
+        }
+    }
+
+    fn part_center(&self, actor: u32, part: u8) -> Option<[f32; 3]> {
+        match self.beyond_of(actor) {
+            Some((p, back)) => p.world.actor_part_center(actor, part).map(|q| back.point(q)),
+            None => self.here.world.actor_part_center(actor, part),
+        }
+    }
+
+    fn part_centers(&self, actor: u32) -> Vec<[f32; 3]> {
+        match self.beyond_of(actor) {
+            Some((p, back)) => p.world.actor_part_centers(actor).into_iter().map(|q| back.point(q)).collect(),
+            None => self.here.world.actor_part_centers(actor),
+        }
+    }
+
+    fn part_count(&self, actor: u32) -> usize {
+        self.beyond_of(actor).map_or_else(|| self.here.world.actor_part_count(actor), |(p, _)| p.world.actor_part_count(actor))
+    }
+
+    fn actor_radius(&self, actor: u32) -> Option<f32> {
+        self.beyond_of(actor).map_or_else(|| self.here.world.actor_volume(actor), |(p, _)| p.world.actor_volume(actor)).map(|b| b.radius)
+    }
+
+    /// The first hit of a ray (`PhysState::ray`), through the open doorway: here up to the
+    /// opening, then on beyond (its walking capsules passed as `filter` passes this place's),
+    /// the hit carried back into the current place and its distance counted along the way.
+    fn ray(&mut self, from: [f32; 3], dir: [f32; 3], reach: f32, filter: Filter) -> Option<fnv_phys::RayHit> {
+        let to = [from[0] + dir[0] * reach, from[1] + dir[1] * reach, from[2] + dir[2] * reach];
+        let crossing = self.beyond.as_ref().and_then(|(_, pair)| pair.crossing(0, from, to));
+        let near = crossing.map_or(reach, |c| c.t * reach);
+        if let Some(h) = self.here.ray(from, dir, near, filter.clone()) {
+            return Some(h);
+        }
+        let c = crossing?;
+        let (p, _) = self.beyond.as_mut()?;
+        let f = Filter { exclude: p.npcs.values().map(|b| b.ch.key()).collect(), ..filter };
+        let h = p.ray(c.map.point(c.point), c.map.dir(dir), reach - near, f)?;
+        let back = c.map.inverse();
+        Some(fnv_phys::RayHit { point: back.point(h.point), normal: back.dir(h.normal), distance: near + h.distance, ..h })
+    }
+}
+
 /// The actor to preview (§17.5) and, when the crosshair is on it, the part it is on: the
 /// one under the crosshair, else the nearest living actor with a hit volume within
 /// [`PREVIEW_CONE`] of the crosshair's line, in reach and in sight.
-fn preview_target(phys: &mut PhysState, script: Option<&ScriptState>, from: [f32; 3], dir: [f32; 3], reach: f32, filter: &Filter) -> Option<(u32, Option<Option<u8>>)> {
+fn preview_target(phys: &mut Sight, script: Option<&ScriptState>, from: [f32; 3], dir: [f32; 3], reach: f32, filter: &Filter) -> Option<(u32, Option<Option<u8>>)> {
     if let Some(h) = phys.ray(from, dir, reach, filter.clone()) {
         if let Owner::Actor { form_id, part, .. } = h.owner {
             if !crate::combat::is_dead(script, form_id) {
@@ -2403,11 +2504,11 @@ fn preview_target(phys: &mut PhysState, script: Option<&ScriptState>, from: [f32
     }
     let cos_cone = PREVIEW_CONE.to_radians().cos();
     let mut best: Option<(f32, u32, [f32; 3])> = None;
-    for actor in phys.world.actor_volumes() {
+    for actor in phys.actors() {
         if actor == FormId::PLAYER_REF.0 {
             continue;
         }
-        let Some(p) = phys.world.actor_aim_point(actor) else { continue };
+        let Some(p) = phys.aim_point(actor) else { continue };
         let d = [p[0] - from[0], p[1] - from[1], p[2] - from[2]];
         let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
         if !(1.0..=reach).contains(&len) {
@@ -2425,7 +2526,7 @@ fn preview_target(phys: &mut PhysState, script: Option<&ScriptState>, from: [f32
 
 /// Whether the line from `from` to `to` meets no world before it: an actor's volume in
 /// the way does not hide it [design].
-fn in_sight(phys: &mut PhysState, from: [f32; 3], to: [f32; 3], filter: &Filter) -> bool {
+fn in_sight(phys: &mut Sight, from: [f32; 3], to: [f32; 3], filter: &Filter) -> bool {
     let d = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
     let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
     if len < 1.0 {
@@ -2441,12 +2542,12 @@ fn in_sight(phys: &mut PhysState, from: [f32; 3], to: [f32; 3], filter: &Filter)
 /// The parts an actor's preview shows: each body part its hit volume has a capsule for
 /// (the weapon it holds too), in the body part data's order; the whole actor with one
 /// capsule.
-fn parts_of(phys: &PhysState, parts: &ActorParts, actor: u32, out: &mut Vec<Option<u8>>) {
+fn parts_of(phys: &Sight, parts: &ActorParts, actor: u32, out: &mut Vec<Option<u8>>) {
     out.clear();
-    if phys.world.actor_part_count(actor) > 0 {
+    if phys.part_count(actor) > 0 {
         if let Some(posed) = parts.by_ref.get(&actor) {
             for s in &posed.segments {
-                if !out.contains(&Some(s.part)) && phys.world.actor_part_center(actor, s.part).is_some() {
+                if !out.contains(&Some(s.part)) && phys.part_center(actor, s.part).is_some() {
                     out.push(Some(s.part));
                 }
             }
@@ -2461,7 +2562,7 @@ fn parts_of(phys: &PhysState, parts: &ActorParts, actor: u32, out: &mut Vec<Opti
 /// its parts' spots are worked out again when the actor changes and every
 /// [`PREVIEW_REBUILD`]; their points, chances and sight every frame.
 #[allow(clippy::too_many_arguments)]
-fn preview(v: &mut VatsMode, combat: &Combat, parts: &ActorParts, mut script: Option<&mut ScriptState>, sim: &mut SimState, phys: &mut PhysState, player: &Player, control: &PlayerControl, chosen: Option<(u32, usize)>) {
+fn preview(v: &mut VatsMode, combat: &Combat, parts: &ActorParts, mut script: Option<&mut ScriptState>, sim: &mut SimState, phys: &mut Sight, player: &Player, control: &PlayerControl, chosen: Option<(u32, usize)>) {
     let (from, dir) = Crosshair::ray(control.crosshair.as_ref(), player.eye(), player.look_dir());
     let reach = v.weapon.as_ref().map_or(REACH, |w| w.reach);
     let filter = shot_filter(phys);
@@ -2560,7 +2661,7 @@ fn mark(
     mines: Option<&crate::mines::Mines>,
     mut script: Option<&mut ScriptState>,
     sim: &mut SimState,
-    phys: &mut PhysState,
+    phys: &mut Sight,
     player: &Player,
     control: &PlayerControl,
     hud: &mut HudMessage,
@@ -2620,7 +2721,7 @@ fn mark_actor(
     parts: &ActorParts,
     mut script: Option<&mut ScriptState>,
     sim: &mut SimState,
-    phys: &mut PhysState,
+    phys: &mut Sight,
     player: &Player,
     hud: &mut HudMessage,
     sounds: &mut Sounds,
@@ -2839,7 +2940,7 @@ const MISS_DRAWS: usize = 8;
 /// `crate::combat` fires at it this frame (a throw on its arc); the mark's first round
 /// spends its AP.
 #[allow(clippy::too_many_arguments)]
-fn shoot(v: &mut VatsMode, i: usize, round: u32, mut script: Option<&mut ScriptState>, sim: &mut SimState, phys: &mut PhysState, player: &mut Player, control: &PlayerControl, sounds: &mut Sounds) {
+fn shoot(v: &mut VatsMode, i: usize, round: u32, mut script: Option<&mut ScriptState>, sim: &mut SimState, phys: &mut Sight, player: &mut Player, control: &PlayerControl, sounds: &mut Sounds) {
     let Some((point, chance)) = v.spots.get(i).map(|s| (s.point, s.chance)) else { return };
     face(player, control, point);
     // Every round is rolled on the mark's chance now (§17.4); a miss goes wide of it.
@@ -3110,7 +3211,7 @@ fn call_helper(v: &mut VatsMode, i: usize, script: Option<&mut ScriptState>, sim
 
 /// The helper's frame (§18.2): their shot at the mark after [`HELPER_DRAW`], their leaving
 /// after [`HELPER_STAY`]. Runs whether the mode is on or not.
-fn tick_helper(v: &mut VatsMode, dt: f32, script: Option<&mut ScriptState>, sim: &mut SimState, phys: &PhysState, sounds: &mut Sounds) {
+fn tick_helper(v: &mut VatsMode, dt: f32, script: Option<&mut ScriptState>, sim: &mut SimState, phys: &Sight, sounds: &mut Sounds) {
     let Some(h) = v.helper.as_mut() else { return };
     h.age += dt.max(0.0);
     if !h.fired && h.age >= HELPER_DRAW {

@@ -108,7 +108,7 @@ fn wanted(view: &HudView, combat: Option<&Combat>, sim: Option<&SimState>, scrip
     let mut out: Vec<[f32; 3]> = c
         .live_grenades()
         .into_iter()
-        .filter(|g| !(g.thrower == FormId::PLAYER_REF && g.age < OWN_GRACE))
+        .filter(|g| g.place == 0 && !(g.thrower == FormId::PLAYER_REF && g.age < OWN_GRACE))
         .filter(|g| !harmless(g.explosion) && reaches(g.at, g.radius, player))
         .map(|g| g.at)
         .collect();

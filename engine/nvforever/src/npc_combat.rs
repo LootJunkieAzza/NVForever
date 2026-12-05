@@ -213,9 +213,10 @@ use fnv_game::combat_style::{melee_attack_chance, melee_block_chance, Opponent};
 use fnv_game::detection::Band;
 use fnv_sim::FormId;
 use nvf_play::blocking::{ActorBlocks, Block};
-use nvf_play::combat::{ActorFire, ActorStrike, BlockedBlow, Combat, CombatStats};
+use crate::detection::{Seen, Sight};
+use nvf_play::combat::{ActorFire, ActorStrike, BlockedBlow, Combat, CombatStats, OpenPair};
 use nvf_play::control::PlayerControl;
-use nvf_play::phys::PhysState;
+use nvf_play::phys::{PhysState, StagedPhys};
 use nvf_play::player::{Player, EYE_HEIGHT};
 use nvf_play::script::{with_world, ScriptState};
 use nvf_play::sim::SimState;
@@ -1600,7 +1601,7 @@ pub(crate) fn fight(
     mut script: Option<ResMut<ScriptState>>,
     mut sim: ResMut<SimState>,
     player: Option<Res<Player>>,
-    (blocks, mut phys): (Option<Res<ActorBlocks>>, Option<ResMut<PhysState>>),
+    (blocks, mut phys, (mut staged_phys, staged_link, staged_actors, doors)): (Option<Res<ActorBlocks>>, Option<ResMut<PhysState>>, crate::detection::Beyond),
     (nav, location, mut battle, residents): Where,
     actors: Query<Fought>,
     (held, body, body_melee): (Query<&HeldWeapon>, Query<&BodyWeapon>, Query<&ActorRig, With<BodyMelee>>),
@@ -1636,24 +1637,36 @@ pub(crate) fn fight(
         let i = embedded_node_index(&rig.skel.names, node)?;
         nodes.get(*rig.nodes.get(i)?).ok().map(|g| bevy_to_game(g.translation()).to_array())
     };
-    // Where everyone is: feet and chest (game space), and size.
-    let mut places: HashMap<u32, (V3, V3, f32)> = HashMap::new();
+    // Where everyone is: feet and chest (game space), and size, as each place sees it
+    // (seamless doors, #5771): an actor drawn in the staged place is there, its eyes from
+    // that place's world; from the other place it is seen through the open pair
+    // (`Seen::in_frame`), and not at all while the pair is shut. A fighter reads its own
+    // place's (`places_in`).
+    let pair = staged_link.as_deref().zip(doors.as_deref()).and_then(|(s, d)| nvf_play::combat::open_pair(s, d));
+    let staged_world = staged_phys.as_deref().and_then(|s| s.0.as_deref());
+    let mut seen: HashMap<u32, (Seen, f32)> = HashMap::new();
     for (rig, g, vis, _, dying, corpse, ..) in &actors {
         if vis.get() && !dying && !corpse {
+            let place = u8::from(staged_actors.as_deref().is_some_and(|s| s.0.contains(&rig.reference)));
             let feet = bevy_to_game(g.translation()).to_array();
             let scale = g.affine().transform_vector3(Vec3::Z).length().max(0.1);
             let eye = EYE_HEIGHT * scale * if crouched_now.contains(&rig.reference) { stance::CROUCH_EYE } else { 1.0 };
-            places.insert(rig.reference, (feet, crate::detection::eyes_of(phys.as_deref(), rig.reference, feet, eye), scale));
+            let w = if place == 0 { phys.as_deref() } else { staged_world };
+            seen.insert(rig.reference, (Seen { place, feet, eyes: crate::detection::eyes_of(w, rig.reference, feet, eye) }, scale));
         }
     }
     if let Some(p) = player.as_deref() {
-        places.insert(FormId::PLAYER_REF.0, (p.feet, p.eye(), 1.0));
+        seen.insert(FormId::PLAYER_REF.0, (Seen { place: 0, feet: p.feet, eyes: p.eye() }, 1.0));
     }
-    // The gap between an actor's body and its target's, when both are known.
-    let bodies = CombatBodies::new(phys.as_deref(), blocks.as_deref());
-    let gap = |me: u32, target: u32, feet: V3, tfeet: V3| bodies.gap_at(me, target, feet, tfeet);
+    let places_in: [HashMap<u32, (V3, V3, f32)>; 2] = [0u8, 1].map(|viewer| seen.iter().filter_map(|(&id, &(s, scale))| s.in_frame(viewer, pair.as_ref()).map(|(feet, eyes)| (id, (feet, eyes, scale)))).collect());
+    let place_of = |id: u32| seen.get(&id).map_or(0, |s| s.0.place);
+    // The gap between an actor's body and its target's, when both are known: in one place
+    // only (no blow reaches through a doorway into the other place, #5771).
+    let bodies = [CombatBodies::new(phys.as_deref(), blocks.as_deref()), CombatBodies::new(staged_world, None)];
+    let same_place = |me: u32, target: u32| (place_of(me) == place_of(target)).then(|| &bodies[usize::from(place_of(me))]);
+    let gap = |me: u32, target: u32, feet: V3, tfeet: V3| same_place(me, target).and_then(|b| b.gap_at(me, target, feet, tfeet));
     // The two bodies' radii summed, which a melee reach is counted beyond (`melee_spacing`).
-    let radii = |me: u32, target: u32| bodies.radii(me, target);
+    let radii = |me: u32, target: u32| same_place(me, target).and_then(|b| b.radii(me, target));
     let f = &mut *fighters;
     f.poses.clear();
     f.drawn_locks = std::mem::take(&mut f.locks);
@@ -1682,7 +1695,8 @@ pub(crate) fn fight(
     // Live grenades, to get away from (§17.7).
     let grenades = c.live_grenades();
     let clock = time.elapsed_secs();
-    let space = location.as_deref().map(|l| l.interior.map_or(Space::World(l.world), Space::Interior));
+    // The space of each place (#5771: the staged place's for its fighters' cover and bounds).
+    let spaces = [location.as_deref().map(|l| l.interior.map_or(Space::World(l.world), Space::Interior)), staged_link.as_deref().and_then(|s| s.0.as_ref()).map(|s| s.link.dest.interior.map_or(Space::World(s.link.dest.world), Space::Interior))];
     let nav = nav.as_deref().map(|n| &n.graph);
     let mut still: Vec<u32> = Vec::new();
     // The player's swings (its blows, for those fighting it in close combat).
@@ -1719,6 +1733,9 @@ pub(crate) fn fight(
         for (rig, global, _, hold, _, _, flinch, idle, loco) in &actors {
             let id = rig.reference;
             let me = FormId(id);
+            // It fights in its own place, seeing the other through the open pair (#5771).
+            let place = place_of(id);
+            let (places, space) = (&places_in[usize::from(place)], spaces[usize::from(place)]);
             let Some(&(feet, eyes, scale)) = places.get(&id) else { continue };
             // ToggleActorsAI or SetActorsAI 0: it does not fight.
             if g.ai_off(me) {
@@ -2254,7 +2271,7 @@ pub(crate) fn fight(
                             // From the gunmen firing at it, nearest first, then from its target.
                             let found = tactics::threats(&shooters, tactics::Threat { actor: target.0, chest: tchest }, feet)
                                 .into_iter()
-                                .find_map(|from| tactics::find_cover(nav, phys.as_deref_mut(), space, feet, from, tchest, eye, radius, farthest, &taken, person));
+                                .find_map(|from| tactics::find_cover(nav, &mut sight_of(place, phys.as_deref_mut(), staged_phys.as_deref_mut(), pair.as_ref()), space, feet, from, tchest, eye, radius, farthest, &taken, person));
                             if let Some(cv) = found {
                                 battle.cover_taken += 1;
                                 if cv.from != target.0 {
@@ -2283,7 +2300,7 @@ pub(crate) fn fight(
                         Phase::Going => {
                             if near(cv.behind) {
                                 cv.phase = Phase::Hiding { until: timer(&mut f.rng, wait) };
-                                log_room(phys.as_deref_mut(), name, "reaches", feet, cv.behind);
+                                log_room(sight_of(place, phys.as_deref_mut(), staged_phys.as_deref_mut(), None).here, name, "reaches", feet, cv.behind);
                             }
                         }
                         Phase::Hiding { until } => {
@@ -2291,7 +2308,7 @@ pub(crate) fn fight(
                             if clock >= until {
                                 cv.phase = Phase::WaitToFire { until: timer(&mut f.rng, wait_fire) };
                                 battle.peeks += 1;
-                                log_room(phys.as_deref_mut(), name, "hid", feet, cv.behind);
+                                log_room(sight_of(place, phys.as_deref_mut(), staged_phys.as_deref_mut(), None).here, name, "hid", feet, cv.behind);
                             }
                         }
                         Phase::WaitToFire { until } => {
@@ -2482,12 +2499,12 @@ pub(crate) fn fight(
                         if ap.bound_in <= 0.0 {
                             ap.bound_in = stance::BOUND_RETRY;
                             let chest = (eyes[2] - feet[2]) * CHEST;
-                            let exposed = crate::detection::clear_sight(phys.as_deref_mut(), teyes, [feet[0], feet[1], feet[2] + chest]);
+                            let exposed = crate::detection::clear_sight(&mut sight_of(place, phys.as_deref_mut(), staged_phys.as_deref_mut(), pair.as_ref()), teyes, [feet[0], feet[1], feet[2] + chest]);
                             if exposed {
                                 let taken: Vec<V3> = g.awareness.tactics.posts.iter().filter(|(k, _)| **k != me).map(|(_, p)| p.at).collect();
                                 let pick = usize::from(next_unit(&mut f.stance_rng) < 0.5);
                                 let found = match (nav, space) {
-                                    (Some(nav), Some(space)) => tactics::find_bound(nav, phys.as_deref_mut(), space, feet, tfeet, teyes, chest, &taken, pick),
+                                    (Some(nav), Some(space)) => tactics::find_bound(nav, &mut sight_of(place, phys.as_deref_mut(), staged_phys.as_deref_mut(), pair.as_ref()), space, feet, tfeet, teyes, chest, &taken, pick),
                                     _ => None,
                                 };
                                 match found {
@@ -2532,15 +2549,17 @@ pub(crate) fn fight(
                     grenades
                         .iter()
                         .filter(|gr| !(gr.thrower == me && gr.age < OWN_GRENADE_GRACE))
-                        .map(|gr| (gr, vec::len(vec::sub(gr.at, feet))))
-                        .filter(|(gr, d)| *d < gr.radius + EVADE_MARGIN || fighter.evading.is_some_and(|e| e.0 == gr.id))
-                        .min_by(|a, b| a.1.total_cmp(&b.1))
+                        // One in the other place counts through the open pair, where it is
+                        // as seen from here (#5771); none while the pair is shut.
+                        .filter_map(|gr| (Seen { place: gr.place, feet: gr.at, eyes: gr.at }).in_frame(place, pair.as_ref()).map(|(at, _)| (gr, at, vec::len(vec::sub(at, feet)))))
+                        .filter(|(gr, _, d)| *d < gr.radius + EVADE_MARGIN || fighter.evading.is_some_and(|e| e.0 == gr.id))
+                        .min_by(|a, b| a.2.total_cmp(&b.2))
                 })
                 .flatten();
             match grenade {
-                Some((gr, _)) if fighter.evading.is_some_and(|e| e.0 == gr.id) => {}
-                Some((gr, d)) => {
-                    let at = evade_point(feet, gr.at, gr.radius);
+                Some((gr, _, _)) if fighter.evading.is_some_and(|e| e.0 == gr.id) => {}
+                Some((gr, gat, d)) => {
+                    let at = evade_point(feet, gat, gr.radius);
                     fighter.evading = Some((gr.id, Some(Post { at, kind: PostKind::Evade, run: true })));
                     f.stats.evades += 1;
                     let said = g.combat_line(me, None, "AvoidThreat").is_some();
@@ -2954,7 +2973,7 @@ pub(crate) fn fight(
                         } else if t.wall.is_some_and(|w| clock < w.recheck_at) {
                             trigger = false;
                         } else {
-                            match tactics::shot_clear(phys.as_deref_mut(), eyes, muzzle_at.get(&id).copied().or_else(|| embedded_at(id, ws)), tchest, teyes) {
+                            match tactics::shot_clear(&mut sight_of(place, phys.as_deref_mut(), staged_phys.as_deref_mut(), pair.as_ref()), eyes, muzzle_at.get(&id).copied().or_else(|| embedded_at(id, ws)), tchest, teyes) {
                                 Some(p) => {
                                     aim_at = p;
                                     t.shot_line = Some((target.0, clock + tactics::LINE_CLEAR_FOR, p));
@@ -2971,7 +2990,7 @@ pub(crate) fn fight(
                                         None => {
                                             // Standing eyes: a crouched fighter steps aside standing.
                                             let eye = (eyes[2] - feet[2]) / if crouched { stance::CROUCH_EYE } else { 1.0 };
-                                            let step = tactics::wall_step(phys.as_deref_mut(), feet, eye, tfeet, tchest, id % 2 == 0);
+                                            let step = tactics::wall_step(&mut sight_of(place, phys.as_deref_mut(), staged_phys.as_deref_mut(), pair.as_ref()), feet, eye, tfeet, tchest, id % 2 == 0);
                                             battle.wall_holds += 1;
                                             if step.is_some() {
                                                 battle.wall_steps += 1;
@@ -3129,7 +3148,8 @@ pub(crate) fn fight(
                     }
                     f.stats.melee_closest = Some(f.stats.melee_closest.map_or(away, |c| c.min(away)));
                     fighter.strike_in = (fighter.strike_in - dt).max(0.0);
-                    let near = in_melee_reach(&arm, away, gap, radii, reach);
+                    // Never across a doorway into the other place (#5771): the gap is infinite.
+                    let near = place == place_of(target.0) && in_melee_reach(&arm, away, gap, radii, reach);
                     // The last blow's clip, once started: its blow lands at its own `Hit`
                     // key, and the next decision comes at its `a:` key (module notes).
                     if let Some(sw) = fighter.swing.as_mut() {
@@ -3555,6 +3575,13 @@ fn report(mut exit: MessageReader<AppExit>, fighters: Res<Fighters>, stats: Opti
             s.powers_unplayable
         );
     }
+}
+
+/// The collision worlds a fighter in place `place` (0 the current place, 1 the staged one)
+/// sees through (seamless doors, #5771): its own place's (`phys`, or the staged place's in
+/// `staged`) and, behind the open `pair`, the other's.
+fn sight_of<'a>(place: u8, phys: Option<&'a mut PhysState>, staged: Option<&'a mut StagedPhys>, pair: Option<&'a OpenPair>) -> Sight<'a> {
+    Sight::place(place, phys, staged.and_then(|s| s.0.as_deref_mut()), pair)
 }
 
 /// Where a fighter in cover stands, `what` it did there (reaches its cover, hid behind

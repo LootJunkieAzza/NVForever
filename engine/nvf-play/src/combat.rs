@@ -111,13 +111,14 @@
 //!   along each hitscan shot.
 
 use fnv_util::words::tr;
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use fnv_combat::attack::{ClipTiming, Cycle, Event, Input, Phase, Timing};
 use fnv_combat::condition::{self, Wear, Zone};
 use fnv_combat::damage::{self, Attacker, AttackKind, HitInput, HitPart, NoPerks, Target};
 use fnv_combat::melee::{Melee, MeleeEvent, MeleeInput, SwingTiming};
 use fnv_combat::data::AmmoEffect;
-use fnv_combat::projectile::{blast, ActorId, CombatWorld, Motion, ProjEvent, Projectile, WorldHit};
+use fnv_combat::projectile::{blast, ActorId, CombatWorld, Crossing, Motion, ProjEvent, Projectile, WorldHit};
 use fnv_combat::rng::SplitMix;
 use fnv_combat::shot::Seen;
 use fnv_combat::spread::{self, Kick, Stance};
@@ -125,6 +126,7 @@ use fnv_combat::vec::{self, V3};
 use fnv_combat::{shot, CombatForms, CombatTuning, Rules};
 use fnv_phys::{layers, Filter, Key, Owner, Queries};
 use fnv_sim::FormId;
+use fnv_world::doorway::{DoorFrame, PairClass, PairTransform};
 use std::collections::{HashMap, HashSet};
 
 use crate::activate::HudMessage;
@@ -135,10 +137,13 @@ use fnv_game::combat::LimbHit;
 use crate::control::PlayerControl;
 use crate::script::{with_world, ScriptState};
 use fnv_game::combat::{CombatRequest, DestructionChange, HitInfo, HitResult};
-use crate::phys::PhysState;
+use crate::doors::Doors;
+use crate::phys::{PhysState, StagedPhys};
+use crate::seamless::hearing::{Hearing, HeardLog};
+use crate::seamless::{PlaceSwap, StageEvent, Staged, StagedActors};
 use crate::player::{MoveIntent, Player, MAX_PITCH};
 use crate::sim::SimState;
-use crate::{space, PlaySet, PlayState, PlayWorld};
+use crate::{space, Location, PlaySet, PlayState, PlayWorld};
 
 pub(crate) mod hit_effects;
 pub mod held_grenade_probe;
@@ -254,6 +259,9 @@ pub struct ShotFired {
     /// The way it left (unit, game space), with `at`: an actor's flash without a muzzle
     /// marker is turned along it (nvforever `shot_fx`).
     pub dir: Option<V3>,
+    /// The place it was fired in, 0 the current place and 1 the staged one (seamless doors,
+    /// #5771): `at` and `dir` are in that place's coordinates.
+    pub place: u8,
 }
 
 /// An actor other than the player fires its weapon once (combat AI, nvforever
@@ -455,6 +463,9 @@ pub struct ShotVisual {
     /// How strongly it is drawn, 1 to 0: a beam fades out over its PROJ's Fade Duration
     /// (docs/spec-notes/combat-rules.md §15); everything else is 1.
     pub strength: f32,
+    /// The place it is drawn in, 0 the current place and 1 the staged one (seamless doors,
+    /// #5771): `pos` and `dir` are in that place's coordinates.
+    pub place: u8,
 }
 
 /// The player's projectiles to draw this frame (nvforever `shot_fx` draws their models).
@@ -538,6 +549,9 @@ pub struct ImpactFx {
     /// below it ([`world_blood`], docs/spec-notes/impact-decals.md §4a). It shows no
     /// model, plays no sound and is heard by no one (its `shooter` is no one).
     pub splatter: bool,
+    /// The place it landed in, 0 the current place and 1 the staged one (seamless doors,
+    /// #5771): `point`, `normal` and `dir` are in that place's coordinates.
+    pub place: u8,
 }
 
 /// An explosion went off: its EXPL and where.
@@ -557,6 +571,9 @@ pub struct ExplosionFx {
     /// severable explosion, nvforever `dismember`), not a weapon's or a mine's: it shakes
     /// the view only with the Gore Shake setting on (`crate::shake`).
     pub gore: bool,
+    /// The place it went off in, 0 the current place and 1 the staged one (seamless doors,
+    /// #5771): `point` and `normal` are in that place's coordinates.
+    pub place: u8,
 }
 
 /// How an explosion is drawn (`nvforever::shot_fx`).
@@ -1112,6 +1129,9 @@ pub struct LiveGrenade {
     pub thrower: FormId,
     /// Seconds since it left.
     pub age: f32,
+    /// The place it is in, 0 the current place and 1 the staged one (seamless doors,
+    /// #5771): `at` is in that place's coordinates.
+    pub place: u8,
 }
 
 /// VATS mode's explosive projectiles this frame (`crate::vats_mode` holds its slow time
@@ -1190,6 +1210,8 @@ struct Pending {
     rref: Option<FormId>,
     since: f32,
     speed_mult: f32,
+    /// The place it lands in (seamless doors, #5771).
+    place: u8,
 }
 
 /// What is drawn of a projectile whose hit was found at once: a bullet flying from the
@@ -1218,6 +1240,10 @@ struct Ghost {
     damage: f32,
     snap_eligible: bool,
     hit_player: bool,
+    /// The place it is drawn in (seamless doors, #5771); a shot across a doorway is drawn as
+    /// one piece in each place it passed ([`CROSS_BIT`]), each waiting while `travelled` is
+    /// below zero for the pieces before it.
+    place: u8,
 }
 
 /// How strongly a shot is drawn with `left` of its `fade` seconds to go: a beam fades
@@ -1561,25 +1587,27 @@ impl Combat {
             .filter_map(|f| {
                 let explosion = f.p.explosion?;
                 let radius = self.forms.explosions.get(&explosion)?.radius;
-                (radius > 0.0).then_some(LiveGrenade { id: f.id, at: f.p.pos, explosion, radius, thrower: f.by.actor, age: f.p.age })
+                (radius > 0.0).then_some(LiveGrenade { id: f.id, at: f.p.pos, explosion, radius, thrower: f.by.actor, age: f.p.age, place: f.p.place })
             })
             .collect()
     }
 
     /// The projectiles in flight VATS mode may mark under the player's Target Projectiles
     /// in V.A.T.S. tweak (`crate::vats_mode`): missiles and lobbed ones, not hitscan
-    /// shots, beams or flames [design: docs/design/tweaks.md].
+    /// shots, beams or flames [design: docs/design/tweaks.md]; those in the current place
+    /// (seamless doors, #5771).
     pub fn vats_projectiles(&self) -> Vec<VatsProjectile> {
         self.flying
             .iter()
-            .filter(|f| f.p.alive && !f.p.hitscan && matches!(f.p.motion, Motion::Missile | Motion::Lobber))
+            .filter(|f| f.p.alive && f.p.place == 0 && !f.p.hitscan && matches!(f.p.motion, Motion::Missile | Motion::Lobber))
             .map(|f| VatsProjectile { id: f.id, at: f.p.pos, by_player: f.by.actor == FormId::PLAYER_REF, explosive: f.p.explosion.is_some(), mine: f.p.mine })
             .collect()
     }
 
-    /// Where the projectile `id` is now, while it flies.
+    /// Where the projectile `id` is now, while it flies in the current place (one gone
+    /// through a seamless doorway is lost to VATS mode's mark, #5771).
     pub fn projectile_at(&self, id: u64) -> Option<V3> {
-        self.flying.iter().find(|f| f.id == id && f.p.alive).map(|f| f.p.pos)
+        self.flying.iter().find(|f| f.id == id && f.p.alive && f.p.place == 0).map(|f| f.p.pos)
     }
 
     /// A marked VATS shot by `by` (actor, weapon) landed on the projectile `id`: it ends
@@ -1589,9 +1617,9 @@ impl Combat {
     pub fn shoot_down(&mut self, id: u64, by: (FormId, FormId)) -> Option<bool> {
         let f = self.flying.iter_mut().find(|f| f.id == id && f.p.alive)?;
         f.p.alive = false;
-        let (explosion, at) = (f.p.explosion, f.p.pos);
+        let (explosion, at, place) = (f.p.explosion, f.p.pos, f.p.place);
         if let Some(x) = explosion {
-            self.boom.push(QueuedBlast { id: x, at, cause: Some(Cause { actor: by.0, weapon: by.1 }), normal: None, source: None, emitter: None });
+            self.boom.push(QueuedBlast { id: x, at, cause: Some(Cause { actor: by.0, weapon: by.1 }), normal: None, source: None, emitter: None, place });
         }
         Some(explosion.is_some())
     }
@@ -1615,7 +1643,7 @@ impl Combat {
     /// A mine goes off (`crate::mines`): its explosion at `at`, its blast the hits of
     /// `by` (the actor who put it down and that weapon), when someone did.
     pub(crate) fn mine_explodes(&mut self, explosion: FormId, at: V3, by: Option<(FormId, FormId)>) {
-        self.boom.push(QueuedBlast { id: explosion, at, cause: by.map(|(actor, weapon)| Cause { actor, weapon }), normal: None, source: None, emitter: None });
+        self.boom.push(QueuedBlast { id: explosion, at, cause: by.map(|(actor, weapon)| Cause { actor, weapon }), normal: None, source: None, emitter: None, place: 0 });
     }
 }
 
@@ -1630,6 +1658,8 @@ struct QueuedBlast {
     /// The destructible reference whose stage change emitted this explosion, excluded
     /// from its own blast damage [hypothesis, #4798].
     emitter: Option<FormId>,
+    /// The place it goes off in (seamless doors, #5771).
+    place: u8,
 }
 
 /// A thrown weapon whose projectile ended (`crate::thrown`): the weapon it was, its PROJ,
@@ -1644,6 +1674,8 @@ pub(crate) struct LandedThrow {
     pub dir: V3,
     pub struck: Option<FormId>,
     pub by: FormId,
+    /// The place it ended in (seamless doors, #5771): `crate::thrown` puts it down there.
+    pub place: u8,
 }
 
 /// A shot went down into water ([`ProjEvent::Splash`]): the water impact of its weapon's
@@ -1657,6 +1689,8 @@ struct Splash {
     weapon: FormId,
     shooter: FormId,
     water_impact: Option<WaterImpact>,
+    /// The place it went into the water in (seamless doors, #5771).
+    place: u8,
 }
 
 /// A thrown mine that came to rest ([`ProjEvent::Settled`]): its PROJ, where, the way it
@@ -1667,6 +1701,9 @@ pub(crate) struct SettledMine {
     pub point: V3,
     pub dir: V3,
     pub actor: FormId,
+    /// The place it came to rest in (seamless doors, #5771): `crate::mines` puts it down
+    /// there.
+    pub place: u8,
 }
 
 impl Combat {
@@ -2168,6 +2205,13 @@ impl Plugin for CombatPlugin {
             // [`RemoteHit`] is ever written, so this does nothing [design].
             .add_systems(Update, remote_hits.in_set(PlaySet::Activation).after(fly).before(crate::dismember::resolve).run_if(remote_hits_land).run_if(resource_exists::<Combat>))
             .add_systems(Update, (draw_marks, watch_hit_effects, leave_space_shots).run_if(resource_exists::<Combat>))
+            // Seamless doors (#5771): what is in flight follows a crossing and the staged
+            // place's life, after the swap (`PlaySet::Physics`) and before it flies, whatever
+            // the state, so no crossing is missed (registered here too, for apps without the
+            // seamless plugin).
+            .add_message::<PlaceSwap>()
+            .add_message::<StageEvent>()
+            .add_systems(Update, follow_places.in_set(PlaySet::Activation).before(fly).run_if(resource_exists::<Combat>))
             .add_systems(Last, report);
     }
 }
@@ -2244,14 +2288,15 @@ pub fn set_weapon_volume(player: f32, others: f32) {
 }
 
 /// A shot's sound, the player's (`player`) or another's: as recorded, or under the
-/// Weapon Volume Scaling tweak scaled.
-fn shot_sound(sounds: &mut MessageWriter<PlaySound>, scaled: &mut MessageWriter<ScaledSound>, sound: FormId, at: Option<[f32; 3]>, player: bool) {
+/// Weapon Volume Scaling tweak scaled; `share` of it from beyond an open seamless doorway
+/// ([`SeamlessIn::heard`]), 1 otherwise (#5771).
+fn shot_sound(sounds: &mut MessageWriter<PlaySound>, scaled: &mut MessageWriter<ScaledSound>, sound: FormId, at: Option<[f32; 3]>, player: bool, share: f32) {
     match shot_gain(player) {
-        None => {
+        None if share == 1.0 => {
             sounds.write(PlaySound { sound, at });
         }
-        Some(gain) => {
-            scaled.write(ScaledSound { sound, at, gain });
+        gain => {
+            scaled.write(ScaledSound { sound, at, gain: gain.unwrap_or(1.0) * share });
         }
     }
 }
@@ -3131,16 +3176,18 @@ fn impact_for(s: &Sfx, script: Option<&ScriptState>, sim: &SimState, weapon: For
     (set.and_then(|set| s.forms.impact_id(set, material)), material)
 }
 
-/// Show an impact (the renderer's model and debris, `ImpactFx`) and play its sounds there.
-fn show_impact(s: &Sfx, script: Option<&ScriptState>, sim: &SimState, mut fx: ImpactFx, sounds: &mut MessageWriter<PlaySound>, impacts: &mut MessageWriter<ImpactFx>) {
+/// Show an impact (the renderer's model and debris, `ImpactFx`) and play its sounds where
+/// they are heard (`heard`, [`SeamlessIn::heard`]: from the staged place carried through the
+/// open doorway at its share, not at all while it is shut; seamless doors #5771).
+fn show_impact(s: &Sfx, script: Option<&ScriptState>, sim: &SimState, mut fx: ImpactFx, heard: Option<(V3, f32)>, sounds: (&mut MessageWriter<PlaySound>, &mut MessageWriter<ScaledSound>), impacts: &mut MessageWriter<ImpactFx>) {
     if let Some(a) = fx.actor {
         let (spray, decal) = blood_flags(script, sim, a);
         (fx.no_spray, fx.no_decal) = (fx.no_spray || spray, fx.no_decal || decal);
     }
     impacts.write(fx);
-    if let Some(i) = s.forms.impacts.get(&fx.impact) {
+    if let (Some(i), Some(heard)) = (s.forms.impacts.get(&fx.impact), heard) {
         for sound in i.sound_1.into_iter().chain(i.sound_2) {
-            sounds.write(PlaySound { sound, at: Some(fx.point) });
+            play_heard(sounds.0, sounds.1, sound, fx.place, heard);
         }
     }
 }
@@ -3214,7 +3261,7 @@ pub fn world_blood(hit: &ImpactFx, blood: FormId, roll: f32, chance: f32, mut su
     let along = vec::normalize(hit.dir);
     let lines = [along, [0.0, 0.0, -1.0]];
     let (point, normal, dir) = lines.into_iter().filter(|d| vec::len(*d) > 0.5).find_map(|d| surface(hit.point, d, WORLD_BLOOD_REACH).map(|(p, n)| (p, n, d)))?;
-    Some(ImpactFx { impact: blood, shooter: FormId(0), point, normal, dir, actor: None, no_spray: true, no_decal: false, splatter: true })
+    Some(ImpactFx { impact: blood, shooter: FormId(0), point, normal, dir, actor: None, no_spray: true, no_decal: false, splatter: true, place: hit.place })
 }
 
 /// Whether a projectile of `damage` (the weapon's per projectile, before armour) does not
@@ -3485,6 +3532,398 @@ fn view<'p>(phys: &'p mut PhysState, script: Option<&ScriptState>, sim: Option<&
     aims.extend(corpses.iter().map(|&(id, ..)| (id, phys.world.ragdoll_body_centers(id as u32))).filter(|(_, v)| !v.is_empty()));
     phys.world.update_queries();
     PhysView { q: phys.world.queries(), player, npcs, actors, actor_block_radii: &phys.actor_block_radii, corpses, aims, ghosts, passes: layers::shot_ignores(), only: std::cell::Cell::new(None) }
+}
+
+/// How far a doorway's opening is grown for what passes it (seamless doors): a shot grazing
+/// the frame still goes through, game units [design, #5771].
+pub const PORTAL_MARGIN: f32 = 2.0;
+
+/// The pieces of a shot found at once that passed doorways (seamless doors): the piece beyond
+/// `k` doorways is drawn as `id | CROSS_BIT * k` ([`ShotVisual::id`]) [design, #5771].
+pub const CROSS_BIT: u64 = 1 << 62;
+
+/// The staged pair's doorway while it stands open (seamless doors, #5771;
+/// docs/design/seamless-doors.md): what passes it goes from one live place into the other.
+/// Place 0 is the current place, 1 the staged one. Shots ([`PlacesView`]), VATS mode's lines
+/// (`crate::vats_mode`) and the NPCs' sight across it (nvforever) go by it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OpenPair {
+    /// The door in the current place and its partner in the staged place.
+    pub door: u32,
+    pub partner: u32,
+    /// Their frames: the door's (current place) and the partner's (staged place).
+    pub near: DoorFrame,
+    pub far: DoorFrame,
+    /// Current place → staged place.
+    pub map: PairTransform,
+}
+
+impl OpenPair {
+    /// The doorway's frame in place `place`.
+    pub fn frame(&self, place: u8) -> &DoorFrame {
+        if place == 0 {
+            &self.near
+        } else {
+            &self.far
+        }
+    }
+
+    /// Place `place`'s coordinates onto the other place's.
+    pub fn map_from(&self, place: u8) -> PairTransform {
+        if place == 0 {
+            self.map
+        } else {
+            self.map.inverse()
+        }
+    }
+
+    /// The door of the pair standing in place `place`.
+    pub fn door_in(&self, place: u8) -> u32 {
+        if place == 0 {
+            self.door
+        } else {
+            self.partner
+        }
+    }
+
+    /// Where the segment `from` → `to` in place `place` passes the doorway from its front to
+    /// its back, within the opening grown by [`PORTAL_MARGIN`]: the crossing into the other
+    /// place. Whether anything stands on the segment before it is the caller's to find.
+    pub fn crossing(&self, place: u8, from: V3, to: V3) -> Option<Crossing> {
+        let (t, point) = self.frame(place).crossing(from, to, PORTAL_MARGIN)?;
+        Some(Crossing { t, point, into: place ^ 1, map: self.map_from(place), door: u64::from(self.door_in(place)) })
+    }
+
+    /// Whether a blast at `at` in place `place` reaches into the doorway within `radius`: it
+    /// went off in front of it, nearer the opening than that.
+    pub fn reaches(&self, place: u8, at: V3, radius: f32) -> bool {
+        let f = self.frame(place);
+        let [u, n, z] = f.local(at);
+        let side = (u.abs() - f.half_width).max(0.0);
+        let up = (-z).max(z - f.height).max(0.0);
+        n > 0.0 && (side * side + up * up + n * n).sqrt() < radius
+    }
+}
+
+/// The staged pair's doorway while it stands open ([`OpenPair`]): a staged Walk pair whose two
+/// doors the door clock knows (drawn with a rig) and neither of which has shut. The clock
+/// says, not the staged phase: after a crossing the pair is staged again as Ready while its
+/// doors still stand open, until they shut behind the player. A swinging leaf is not solid
+/// (`DoorMotion::swinging`), so the doorway lets through from the moment the pair starts to
+/// open until it has shut [design, #5771]. None with the row off: nothing is staged.
+pub fn open_pair(staged: &Staged, doors: &Doors) -> Option<OpenPair> {
+    let l = staged.0.as_ref()?.link;
+    let open = |id: u32| doors.get(id).is_some_and(|d| !d.motion.closed());
+    (l.class == PairClass::Walk && open(l.door) && open(l.partner)).then_some(OpenPair { door: l.door, partner: l.partner, near: l.near, far: l.far, map: l.map })
+}
+
+/// Combat's world over the two live places (seamless doors, #5771): a [`PhysView`] for each,
+/// the place queries are asked in (`here`: a projectile sets it as it steps and as it passes
+/// the doorway, [`CombatWorld::set_place`]) and the open doorway between them ([`OpenPair`],
+/// [`CombatWorld::portal`]). With nothing staged it is the current place's view alone, every
+/// query asked there as before the row.
+struct PlacesView<'v, 'p> {
+    current: &'v PhysView<'p>,
+    staged: Option<&'v PhysView<'p>>,
+    here: std::cell::Cell<u8>,
+    pair: Option<OpenPair>,
+}
+
+impl<'v, 'p> PlacesView<'v, 'p> {
+    fn new(current: &'v PhysView<'p>, staged: Option<&'v PhysView<'p>>, pair: Option<OpenPair>) -> Self {
+        PlacesView { current, staged, here: std::cell::Cell::new(0), pair }
+    }
+
+    /// Place `place`'s view (the current place's for a place not held).
+    fn of(&self, place: u8) -> &'v PhysView<'p> {
+        match (place, self.staged) {
+            (1, Some(v)) => v,
+            _ => self.current,
+        }
+    }
+
+    fn view(&self) -> &'v PhysView<'p> {
+        self.of(self.here.get())
+    }
+
+    /// The only actor a sure shot may strike ([`PhysView::only`]), in both places.
+    fn only(&self, actor: Option<ActorId>) {
+        self.current.only.set(actor);
+        if let Some(s) = self.staged {
+            s.only.set(actor);
+        }
+    }
+}
+
+impl CombatWorld for PlacesView<'_, '_> {
+    fn ray(&self, from: V3, to: V3, ignore: &[ActorId]) -> Option<WorldHit> {
+        self.view().ray(from, to, ignore)
+    }
+
+    fn actors_near(&self, point: V3, radius: f32) -> Vec<(ActorId, V3)> {
+        self.view().actors_near(point, radius)
+    }
+
+    fn melee_targets_near(&self, point: V3, radius: f32) -> Vec<(ActorId, V3, f32)> {
+        self.view().melee_targets_near(point, radius)
+    }
+
+    fn blast_targets_near(&self, point: V3, radius: f32) -> Vec<(ActorId, V3)> {
+        self.view().blast_targets_near(point, radius)
+    }
+
+    fn aim_points(&self, actor: ActorId) -> Vec<V3> {
+        self.view().aim_points(actor)
+    }
+
+    fn water_surface(&self, point: V3) -> Option<f32> {
+        self.view().water_surface(point)
+    }
+
+    fn cover_ray(&self, from: V3, to: V3) -> Option<WorldHit> {
+        self.view().cover_ray(from, to)
+    }
+
+    fn portal(&self, from: V3, to: V3) -> Option<Crossing> {
+        // Only into a place held: with nothing staged there is no doorway.
+        self.staged?;
+        self.pair?.crossing(self.here.get(), from, to)
+    }
+
+    fn set_place(&self, place: u8) {
+        self.here.set(place);
+    }
+}
+
+/// A place's world as a blast in the other place sees it through the open doorway (seamless
+/// doors, #5771): only the bodies whose centre the line to the blast's carried centre (behind
+/// `frame`) meets through the opening ([`PORTAL_MARGIN`]), walls the place's own. The map keeps
+/// distances, so the blast falls off over the way through the doorway as through any
+/// opening [design, #5771].
+struct ThroughDoorway<'v, 'p> {
+    inner: &'v PhysView<'p>,
+    frame: DoorFrame,
+}
+
+impl CombatWorld for ThroughDoorway<'_, '_> {
+    fn ray(&self, from: V3, to: V3, ignore: &[ActorId]) -> Option<WorldHit> {
+        self.inner.ray(from, to, ignore)
+    }
+
+    fn actors_near(&self, point: V3, radius: f32) -> Vec<(ActorId, V3)> {
+        self.inner.actors_near(point, radius)
+    }
+
+    fn blast_targets_near(&self, point: V3, radius: f32) -> Vec<(ActorId, V3)> {
+        let mut near = self.inner.blast_targets_near(point, radius);
+        near.retain(|&(_, c)| self.frame.crossing(c, point, PORTAL_MARGIN).is_some());
+        near
+    }
+
+    fn aim_points(&self, actor: ActorId) -> Vec<V3> {
+        self.inner.aim_points(actor)
+    }
+
+    fn water_surface(&self, point: V3) -> Option<f32> {
+        self.inner.water_surface(point)
+    }
+
+    fn cover_ray(&self, from: V3, to: V3) -> Option<WorldHit> {
+        self.inner.cover_ray(from, to)
+    }
+}
+
+/// What combat reads of seamless doors (#5771): the staged place, its physics, the door clock
+/// and which bodies are drawn there, and how the listener hears it through the open doorway
+/// (`crate::seamless::hearing`, told once per source). All absent or empty with the row off.
+#[derive(SystemParam)]
+pub(crate) struct SeamlessIn<'w, 's> {
+    staged: Option<Res<'w, Staged>>,
+    phys: Option<ResMut<'w, StagedPhys>>,
+    doors: Option<Res<'w, Doors>>,
+    actors: Option<Res<'w, StagedActors>>,
+    hearing: Hearing<'w>,
+    log: Local<'s, HeardLog>,
+}
+
+impl SeamlessIn<'_, '_> {
+    /// The staged pair's doorway, while it stands open.
+    fn pair(&self) -> Option<OpenPair> {
+        open_pair(self.staged.as_deref()?, self.doors.as_deref()?)
+    }
+
+    /// The staged place's physics, while a place is staged.
+    fn staged_phys(&mut self) -> Option<&mut PhysState> {
+        self.phys.as_deref_mut()?.0.as_deref_mut()
+    }
+
+    /// A place is staged (its physics is there).
+    fn held(&self) -> bool {
+        self.phys.as_deref().is_some_and(|s| s.0.is_some())
+    }
+
+    /// The place `actor`'s body is drawn in: 1 the staged place, else 0.
+    fn place_of(&self, actor: FormId) -> u8 {
+        u8::from(self.actors.as_deref().is_some_and(|a| a.0.contains(&actor.0)))
+    }
+
+    /// A new run of the system (once per run, before [`SeamlessIn::heard`]).
+    fn tick(&mut self) {
+        self.log.tick();
+    }
+
+    /// Where a sound at `at` in place `place` is heard, and its share: as it is in the current
+    /// place (0); from the staged place carried into the current one through the open doorway
+    /// at the doorway's share (`crate::seamless::hearing::Through::hear`), told once per
+    /// source (`by`, `what`), and not at all while the pair is shut [design, #5771].
+    fn heard(&mut self, place: u8, at: V3, by: FormId, what: &str) -> Option<(V3, f32)> {
+        if place == 0 {
+            return Some((at, 1.0));
+        }
+        let t = self.hearing.through()?;
+        let (here, gain) = t.hear(at)?;
+        self.log.note(u64::from(by.0), by.0, &t, gain, what);
+        Some((here, gain))
+    }
+}
+
+/// The physics of place `place` (seamless doors, #5771): the current place's for 0, the staged
+/// place's for 1 (`None` while nothing is staged).
+fn phys_of<'a>(phys: &'a mut PhysState, staged: Option<&'a mut PhysState>, place: u8) -> Option<&'a mut PhysState> {
+    if place == 0 {
+        Some(phys)
+    } else {
+        staged
+    }
+}
+
+/// The physics of place `place` (seamless doors, #5771), for what is known to be there: the
+/// staged place's for 1 while it is held. What was in a staged place no longer held is
+/// dropped before it is looked at ([`drop_staged`]), so the current place's stands in only
+/// for a place 1 that cannot come up.
+fn place_phys<'a>(phys: &'a mut PhysState, seam: &'a mut SeamlessIn, place: u8) -> &'a mut PhysState {
+    match seam.staged_phys() {
+        Some(staged) if place == 1 => staged,
+        _ => phys,
+    }
+}
+
+/// The cell a thing left at `at` in the staged place lies in (seamless doors, #5771): a mine
+/// that came to rest there, a thrown weapon that landed there. The staged interior, else the
+/// staged worldspace's cell at `at`; `None` with nothing staged.
+pub(crate) fn staged_cell(staged: Option<&Staged>, sim: &SimState, at: V3) -> Option<FormId> {
+    let dest = staged?.0.as_ref()?.link.dest;
+    match dest.interior {
+        Some(i) => Some(FormId(i)),
+        None => sim.refs.world_cell_at(FormId(dest.world), at),
+    }
+}
+
+/// Play `sound` where it is heard ([`SeamlessIn::heard`]): as recorded from the current place
+/// (`place` 0), at the doorway's share from the staged one [design, #5771].
+fn play_heard(sounds: &mut MessageWriter<PlaySound>, scaled: &mut MessageWriter<ScaledSound>, sound: FormId, place: u8, (at, gain): (V3, f32)) {
+    if place == 0 {
+        sounds.write(PlaySound { sound, at: Some(at) });
+    } else {
+        scaled.write(ScaledSound { sound, at: Some(at), gain });
+    }
+}
+
+/// "current" or "staged", for the logs.
+fn place_word(place: u8) -> &'static str {
+    if place == 0 {
+        "current"
+    } else {
+        "staged"
+    }
+}
+
+/// What combat holds in the staged place goes with it (seamless doors, #5771): the shots flying
+/// there, the hits and blasts due there and what is drawn of them; their script references
+/// too. How many shots and blasts went.
+fn drop_staged(c: &mut Combat, sim: &mut SimState, script: Option<&mut ScriptState>) -> usize {
+    let gone: Vec<FormId> = c.flying.iter().filter(|f| f.p.place == 1).filter_map(|f| f.rref).chain(c.pending.iter().filter(|p| p.place == 1).filter_map(|p| p.rref)).collect();
+    let n = c.flying.iter().filter(|f| f.p.place == 1).count() + c.pending.iter().filter(|p| p.place == 1).count() + c.boom.iter().filter(|b| b.place == 1).count();
+    c.flying.retain(|f| f.p.place == 0);
+    c.pending.retain(|p| p.place == 0);
+    c.boom.retain(|b| b.place == 0);
+    c.ghosts.retain(|g| g.place == 0);
+    c.splashes.retain(|w| w.place == 0);
+    if let Some(rt) = script.and_then(|s| s.rt.as_mut()).filter(|_| !gone.is_empty()) {
+        with_world(rt, sim, |rt| {
+            for r in gone {
+                rt.game.projectile_gone(r);
+            }
+        });
+    }
+    n
+}
+
+/// [design, #5771] Seamless crossings and the staged place's life (`crate::seamless`), for what
+/// combat holds in flight, due or drawn: a crossing swaps the two places, each keeping its
+/// coordinates, so all of it goes on in its place under the other number (0 ↔ 1) instead of
+/// being dropped as a travel behind a loading screen drops it ([`leave_space_shots`]); a
+/// staged place released, or another place staged in its stead, takes along what was in it.
+/// After the swap (`PlaySet::Physics`), before [`fly`].
+fn follow_places(
+    (mut swaps, mut stage): (MessageReader<PlaceSwap>, MessageReader<StageEvent>),
+    mut c: ResMut<Combat>,
+    mut sim: ResMut<SimState>,
+    mut script: Option<ResMut<ScriptState>>,
+    mut staged_at: Local<Option<Location>>,
+) {
+    let c = &mut *c;
+    for s in swaps.read() {
+        let n = c.flying.len() + c.pending.len() + c.boom.len();
+        c.flying.iter_mut().for_each(|f| f.p.place ^= 1);
+        c.pending.iter_mut().for_each(|p| p.place ^= 1);
+        c.boom.iter_mut().for_each(|b| b.place ^= 1);
+        c.ghosts.iter_mut().for_each(|g| g.place ^= 1);
+        c.splashes.iter_mut().for_each(|w| w.place ^= 1);
+        if n > 0 {
+            info!("seamless: {n} shot(s) and blast(s) go on in their places across the crossing of door 0x{:08X}", s.door);
+        }
+    }
+    let same = |a: Location, b: Location| a.interior == b.interior && (a.interior.is_some() || a.world == b.world);
+    for e in stage.read() {
+        let (gone, now) = match *e {
+            StageEvent::Stage(l) => (staged_at.is_none_or(|at| !same(at, l.dest)), Some(l.dest)),
+            StageEvent::Restaged(l) => (false, Some(l.dest)),
+            StageEvent::Release { .. } => (true, None),
+        };
+        *staged_at = now;
+        if gone {
+            let n = drop_staged(c, &mut sim, script.as_deref_mut());
+            if n > 0 {
+                info!("seamless: the staged place goes, with {n} shot(s) and blast(s) in it");
+            }
+        }
+    }
+}
+
+/// A step's way through each place it passed (seamless doors, #5771): up to three pieces
+/// (place, from, to), split at each [`ProjEvent::Crossed`], from `from` in `place` to the
+/// first point it stopped at (a hit, its blast, its end), else `end`. Without a crossing, the
+/// one way it flew this step.
+fn step_ways(mut place: u8, mut from: V3, events: &[ProjEvent], end: V3) -> ([(u8, V3, V3); 3], usize) {
+    let mut ways = [(0, [0.0; 3], [0.0; 3]); 3];
+    let mut n = 0;
+    for e in events {
+        match *e {
+            ProjEvent::Crossed { to, at, map, .. } if n < 2 => {
+                ways[n] = (place, from, at);
+                n += 1;
+                (place, from) = (to, map.point(at));
+            }
+            ProjEvent::Hit { point, .. } | ProjEvent::Explode { point, .. } | ProjEvent::Expired { point } => {
+                ways[n] = (place, from, point);
+                return (ways, n + 1);
+            }
+            _ => {}
+        }
+    }
+    ways[n] = (place, from, end);
+    (ways, n + 1)
 }
 
 /// An actor's current value as the formulas read it (within its range: S.P.E.C.I.A.L.
@@ -4195,7 +4634,7 @@ pub(crate) fn fire(
                 // The equipped unit's mods; none for a weapon that is not the equipped
                 // one (the Fists) [design].
                 let mods = if c.equipped.flatten() == Some(id) { c.mods } else { 0 };
-                fired.write(ShotFired { projectile: proj, weapon: id, mods, shooter: FormId::PLAYER_REF, at: None, dir: None });
+                fired.write(ShotFired { projectile: proj, weapon: id, mods, shooter: FormId::PLAYER_REF, at: None, dir: None, place: 0 });
                 // A casing for each shot of a weapon with a casing model, from its
                 // `ShellCasingNode` at the game's eject speed (`fGunShellEjectSpeed`):
                 // at the shot, unless the attack clip has an `Eject` key (a bolt, lever
@@ -4224,7 +4663,7 @@ pub(crate) fn fire(
                         info!("combat: {} shoots its silenced sound {}", w.edid.as_deref().unwrap_or("?"), sound_edid(sfx.as_deref(), sound));
                     }
                     c.silenced_logged = shoot.silenced.then_some((id, sound));
-                    shot_sound(&mut sounds, &mut scaled, sound, None, true);
+                    shot_sound(&mut sounds, &mut scaled, sound, None, true, 1.0);
                 }
                 let effects: Vec<&AmmoEffect> = chain.ammo_effects.iter().filter_map(|e| c.forms.ammo_effects.get(e)).collect();
                 let shooter = attacker(script.as_deref_mut(), &mut sim, &c.rules, FormId::PLAYER_REF, &w, false);
@@ -4871,7 +5310,7 @@ fn remote_hits(
             let r = hit.target;
             let ran = script.as_deref_mut().and_then(|s| s.rt.as_mut()).is_some_and(|rt| with_world(rt, &mut sim, |rt| rt.game.hit_object(r, info)));
             if let Some(c) = combat.as_deref_mut() {
-                damage_destructible(c, &mut sim, script.as_deref_mut(), r, hit.dealt, None);
+                damage_destructible(c, &mut sim, script.as_deref_mut(), r, hit.dealt, None, 0);
             }
             // Knocked here too: the other players' copies of a loose object follow this
             // world's (a guest's physics does not write back what the host moves), so
@@ -5205,7 +5644,7 @@ fn melee(
     mut hud: Option<ResMut<HudMessage>>,
     (mut messages, mut pushes, mut broken, mut forced): (MessageWriter<ActorHit>, MessageWriter<ActorPush>, MessageWriter<WeaponBroken>, MessageWriter<ForcedHitReaction>),
     (parts, limbs): (Res<ActorParts>, Res<PlayerLimbs>),
-    (sfx, mut sounds, mut impacts): (Option<Res<Sfx>>, MessageWriter<PlaySound>, MessageWriter<ImpactFx>),
+    (sfx, mut sounds, mut scaled, mut impacts): (Option<Res<Sfx>>, MessageWriter<PlaySound>, MessageWriter<ScaledSound>, MessageWriter<ImpactFx>),
     (mut vats, mut dm, mut knocks): (Option<ResMut<crate::vats_mode::VatsMode>>, ResMut<crate::dismember::Dismemberment>, MessageWriter<Knockback>),
     tweaks: Option<Res<crate::tweaks::TweakSettings>>,
 ) {
@@ -5404,7 +5843,7 @@ fn melee(
                     Some(impact) => {
                         stats.melee_impacts += 1;
                         debug!("combat: melee impact {impact} ({material}) at ({:.0}, {:.0}, {:.0})", h.point[0], h.point[1], h.point[2]);
-                        show_impact(s, script.as_deref(), &sim, ImpactFx { impact, shooter: FormId::PLAYER_REF, point: h.point, normal: h.normal, dir, actor: actor.map(|a| a as u32), no_spray: false, no_decal: false, splatter: false }, &mut sounds, &mut impacts);
+                        show_impact(s, script.as_deref(), &sim, ImpactFx { impact, shooter: FormId::PLAYER_REF, point: h.point, normal: h.normal, dir, actor: actor.map(|a| a as u32), no_spray: false, no_decal: false, splatter: false, place: 0 }, Some((h.point, 1.0)), (&mut sounds, &mut scaled), &mut impacts);
                     }
                     None => debug!("combat: {} has no impact for {material}", w.edid.as_deref().unwrap_or("?")),
                 }
@@ -5585,8 +6024,10 @@ fn ref_pos(sim: &SimState, r: FormId) -> Option<V3> {
     sim.world.peek(r).map(|s| s.pos).or_else(|| sim.refs.get(r).map(|p| p.pos))
 }
 
-/// Queue what a destruction change sets off and report the rest (step C7).
-fn queue_destruction(c: &mut Combat, sim: &SimState, r: FormId, ch: &DestructionChange, cause: Option<Cause>) {
+/// Queue what a destruction change sets off and report the rest (step C7). `place` is the
+/// place the reference stands in (seamless doors, #5771): its blasts go off there; debris is
+/// thrown in the current place only.
+fn queue_destruction(c: &mut Combat, sim: &SimState, r: FormId, ch: &DestructionChange, cause: Option<Cause>, place: u8) {
     if ch.after == ch.before {
         return;
     }
@@ -5600,19 +6041,21 @@ fn queue_destruction(c: &mut Combat, sim: &SimState, r: FormId, ch: &Destruction
         if ch.explosions.is_empty() { String::new() } else { format!(", {} explosion(s)", ch.explosions.len()) }
     );
     if let Some(at) = at {
-        c.boom.extend(ch.explosions.iter().map(|&id| QueuedBlast { id, at, cause, normal: None, source: None, emitter: Some(r) }));
+        c.boom.extend(ch.explosions.iter().map(|&id| QueuedBlast { id, at, cause, normal: None, source: None, emitter: Some(r), place }));
         // Its stages' debris, thrown by the engine (nvforever `dismember.rs`).
-        c.debris.extend(ch.debris.iter().map(|&(d, n)| ObjectDebris { reference: r, at, debris: d, count: n }));
+        if place == 0 {
+            c.debris.extend(ch.debris.iter().map(|&(d, n)| ObjectDebris { reference: r, at, debris: d, count: n }));
+        }
     }
 }
 
 /// Object damage to a destructible reference through the script runtime; `cause` set off
-/// the stages' explosions.
-fn damage_destructible(c: &mut Combat, sim: &mut SimState, script: Option<&mut ScriptState>, r: FormId, amount: f32, cause: Option<Cause>) {
+/// the stages' explosions, in `place` (seamless doors, #5771).
+fn damage_destructible(c: &mut Combat, sim: &mut SimState, script: Option<&mut ScriptState>, r: FormId, amount: f32, cause: Option<Cause>, place: u8) {
     let Some(rt) = script.and_then(|s| s.rt.as_mut()) else { return };
     let ch = with_world(rt, sim, |rt| rt.game.damage_object(r, amount as f64));
     if let Some(ch) = ch {
-        queue_destruction(c, sim, r, &ch, cause);
+        queue_destruction(c, sim, r, &ch, cause, place);
     }
 }
 
@@ -5710,7 +6153,7 @@ fn actor_attacks(
     (sfx, second): (Option<Res<Sfx>>, Option<Res<crate::sfx::SecondListener>>),
     (mut impacts, mut broken, mut knocks): (MessageWriter<ImpactFx>, MessageWriter<WeaponBroken>, MessageWriter<Knockback>),
     (control, anim, player): Guard,
-    mut dm: ResMut<crate::dismember::Dismemberment>,
+    (mut dm, mut seam): (ResMut<crate::dismember::Dismemberment>, SeamlessIn),
     mut grenade_probe: ResMut<held_grenade_probe::Probe>,
     mut launch_probe: Option<ResMut<projectile_launch_probe::Probe>>,
     time: Res<Time>,
@@ -5718,6 +6161,7 @@ fn actor_attacks(
     sync_condition_penalty(&mut c, script.as_deref());
     let c = &mut *c;
     let gravity = phys.world.params.gravity;
+    seam.tick();
     // The player blocks with Block held and fists or a melee weapon drawn (combat.md §5.4);
     // NPC blows from its front are then blocked as an NPC's are (combat-ai.md §14.3).
     let player_guard = (c.melee && control.as_deref().is_some_and(|k| k.aiming) && anim.as_deref().is_some_and(|a| a.ready)).then(|| player.as_deref().map(|p| p.look_dir())).flatten().map(|d| [d[0], d[1]]);
@@ -5738,15 +6182,27 @@ fn actor_attacks(
         stats.actor_shots += 1;
         let range = projectile.map_or(0.0, |p| p.range);
         let reach = if range > 0.0 { range } else { AIM_REACH };
+        // [design, #5771] An actor whose body is drawn in the staged place fires there: `origin`
+        // and `aim` are in its own place's coordinates (nvforever's combat AI aims across the
+        // open doorway), and the shot crosses into the current place on its own.
+        let place = seam.place_of(s.shooter);
+        let Some(shooter_phys) = phys_of(&mut phys, seam.staged_phys(), place) else {
+            info!("seamless: {} fires in the staged place, which is gone: no shot", s.shooter);
+            grenade_probe.finish_request(probe_request, 0);
+            continue;
+        };
         let leaving = {
-            let world = view(&mut phys, script.as_deref(), Some(&sim));
+            let world = view(shooter_phys, script.as_deref(), Some(&sim));
             shot::leaving(&world, s.origin, s.aim, s.muzzle, reach, Some(own), false)
         };
         let seen_from = leaving.seen.at(leaving.origin, 0.0);
+        if place == 1 {
+            debug!("seamless: {} fires {} in the staged place from ({:.0}, {:.0}, {:.0})", s.shooter, proj, seen_from[0], seen_from[1], seen_from[2]);
+        }
         // The mods of the unit in use (the equipped one, else the next to equip), as
         // they are at the shot: its sound and its loudness for detection.
         let mods = sim.world.peek(s.shooter).and_then(|st| st.inventory.as_ref()).map_or(0, |i| i.mods_in_use(s.weapon));
-        fired.write(ShotFired { projectile: proj, weapon: s.weapon, mods, shooter: s.shooter, at: Some(seen_from), dir: Some(leaving.aim) });
+        fired.write(ShotFired { projectile: proj, weapon: s.weapon, mods, shooter: s.shooter, at: Some(seen_from), dir: Some(leaving.aim), place });
         // The player's tweak: an NPC's spent round leaves it its case, as the player's does
         // (no perks) [design: docs/design/tweaks.md].
         let npc_casings = s.shooter != FormId::PLAYER_REF && !scripted && script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.tweaks.npcs_earn_casings);
@@ -5757,17 +6213,18 @@ fn actor_attacks(
         }
         // Heard where it is fired: the weapon's 3D shoot sound, its distant one beyond
         // the 3D sound's reach, the mod set's with a Silence or Suppressor mod on the
-        // unit in use (weapon-mods.md §7).
-        if let Some(fx) = sfx.as_deref().and_then(|x| x.forms.weapons.get(&s.weapon)) {
+        // unit in use (weapon-mods.md §7). From the staged place, through the open doorway
+        // only, at its share ([`SeamlessIn::heard`], seamless doors #5771).
+        if let (Some(fx), Some((heard, share))) = (sfx.as_deref().and_then(|x| x.forms.weapons.get(&s.weapon)), seam.heard(place, seen_from, s.shooter, "shot")) {
             let silenced = mods != 0 && c.forms.weapons.get(&s.weapon).is_some_and(|w| w.sound_mod_on(mods));
             let shoot = fx.shoot_sounds(silenced);
             let near_max = shoot.near.and_then(|n| sfx.as_deref().and_then(|x| x.forms.sounds.get(&n))).map_or(0.0, |n| n.max_distance);
             // From the nearer listener (split screen's player 2 too, `crate::sfx::heard_distance`).
-            let distance = player.as_deref().map_or(0.0, |p| crate::sfx::heard_distance(p.eye(), second.as_deref(), seen_from));
+            let distance = player.as_deref().map_or(0.0, |p| crate::sfx::heard_distance(p.eye(), second.as_deref(), heard));
             let (sound, far) = shoot.heard_at(distance, near_max);
             if let Some(sound) = sound {
                 debug!("combat: npc {} shot sound {} ({}, {})", s.shooter, sound_edid(sfx.as_deref(), sound), if shoot.silenced { "silenced" } else { "plain" }, if far { "distant" } else { "3D" });
-                shot_sound(&mut sounds, &mut scaled, sound, Some(seen_from), false);
+                shot_sound(&mut sounds, &mut scaled, sound, Some(heard), false, share);
             }
         }
         let (tracer_chance, force) = projectile.map_or((0.0, 0.0), |p| (p.tracer_chance, p.impact_force));
@@ -5787,7 +6244,8 @@ fn actor_attacks(
         }
         let probe_created = ps.len();
         let (tracer_over, draw_hitscan) = shot_switches(script.as_deref());
-        for p in ps {
+        for mut p in ps {
+            p.place = place;
             let roll = c.rng.next_f32() < tracer_chance;
             let rolled = tracer_over.map_or(roll, |o| o && tracer_chance > 0.0) || c.tracer_hold.is_some();
             let shown = rolled || DRAW_EVERY_PROJECTILE || (draw_hitscan && p.hitscan);
@@ -5906,8 +6364,12 @@ fn actor_attacks(
         if b.target != FormId::PLAYER_REF {
             pushes.write(ActorPush { form_id: b.target.0, point: b.point, dv: vec::scale(b.dir, MELEE_PUSH) });
         }
-        if let Some(sound) = sfx.as_deref().and_then(|x| b.weapon.and_then(|w| x.forms.weapons.get(&w))).and_then(|f| f.shoot_3d.or(f.shoot_2d)) {
-            sounds.write(PlaySound { sound, at: Some(b.point) });
+        // A blow in the staged place is seen and heard there (seamless doors, #5771): melee
+        // across the doorway does not happen, so the attacker's place is the blow's.
+        let place = seam.place_of(b.attacker);
+        let heard = seam.heard(place, b.point, b.attacker, "blow");
+        if let Some((sound, heard)) = sfx.as_deref().and_then(|x| b.weapon.and_then(|w| x.forms.weapons.get(&w))).and_then(|f| f.shoot_3d.or(f.shoot_2d)).zip(heard) {
+            play_heard(&mut sounds, &mut scaled, sound, place, heard);
         }
         // Its impact on the one struck, as the player's blows (item 24); a creature's own
         // attack by its CREA CNAM impact data set (docs/spec-notes/actor-fields.md §2).
@@ -5924,7 +6386,7 @@ fn actor_attacks(
             };
             if let (Some(impact), _) = picked {
                 stats.melee_impacts += 1;
-                show_impact(s, script.as_deref(), &sim, ImpactFx { impact, shooter: b.attacker, point: b.point, normal: vec::scale(b.dir, -1.0), dir: b.dir, actor: Some(b.target.0), no_spray: false, no_decal: false, splatter: false }, &mut sounds, &mut impacts);
+                show_impact(s, script.as_deref(), &sim, ImpactFx { impact, shooter: b.attacker, point: b.point, normal: vec::scale(b.dir, -1.0), dir: b.dir, actor: Some(b.target.0), no_spray: false, no_decal: false, splatter: false, place }, heard, (&mut sounds, &mut scaled), &mut impacts);
             }
         }
         // A blow that lands wears the weapon once, as the player's (§17); the Fists and
@@ -6110,7 +6572,7 @@ fn fly(
     anim: Res<WeaponAnim>,
     sfx: Option<Res<Sfx>>,
     mut effects: ShotEffects,
-    (mut dm, mut snap): (ResMut<crate::dismember::Dismemberment>, Option<ResMut<crate::bullet_snap::BulletSnap>>),
+    (mut dm, mut snap, mut seam, mut scaled): (ResMut<crate::dismember::Dismemberment>, Option<ResMut<crate::bullet_snap::BulletSnap>>, SeamlessIn, MessageWriter<ScaledSound>),
 ) {
     sync_condition_penalty(&mut c, script.as_deref());
     let dt = time.delta_secs();
@@ -6121,6 +6583,16 @@ fn fly(
             sync_live_projectile_edits(c, &mut rt.game);
         });
     }
+    // [design, #5771] What is in the staged place goes with it: with no place staged (released
+    // between `follow_places` and here, or the row turned off) nothing is left there to fly in.
+    if !seam.held() {
+        let n = drop_staged(c, &mut sim, script.as_deref_mut());
+        if n > 0 {
+            info!("seamless: the staged place is gone, with {n} shot(s) and blast(s) in it");
+        }
+    }
+    let pair = seam.pair();
+    seam.tick();
     // What scripts asked (DetonatePlacedExplosives, a placed explosion, DamageObject's
     // stage changes) and what burns down (self-damage).
     if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
@@ -6140,7 +6612,7 @@ fn fly(
                     continue;
                 }
                 CombatRequest::Explode { explosion, at, source } => {
-                    c.boom.push(QueuedBlast { id: explosion, at, cause: None, normal: None, source, emitter: None });
+                    c.boom.push(QueuedBlast { id: explosion, at, cause: None, normal: None, source, emitter: None, place: 0 });
                     continue;
                 }
                 CombatRequest::Dismember { actor, location, by, explode } => {
@@ -6155,25 +6627,30 @@ fn fly(
             let mut n = 0;
             for f in c.flying.iter_mut().filter(|f| f.p.shooter == shooter) {
                 if let Some(ProjEvent::Explode { explosion, point, normal }) = f.p.detonate() {
-                    c.boom.push(QueuedBlast { id: explosion, at: point, cause: Some(Cause::of(&f.by)), normal, source: None, emitter: None });
+                    c.boom.push(QueuedBlast { id: explosion, at: point, cause: Some(Cause::of(&f.by)), normal, source: None, emitter: None, place: f.p.place });
                     n += 1;
                 }
             }
             c.flying.retain(|f| f.p.alive);
-            // Charges at rest are references ([`placed_charges`], #1986).
-            for (id, pos, explosion, weapon) in placed_charges(&c.forms, &sim, &phys, actor) {
+            // Charges at rest are references ([`placed_charges`], #1986), in either place
+            // (seamless doors, #5771).
+            let mut charges: Vec<(u8, (FormId, V3, FormId, FormId))> = placed_charges(&c.forms, &sim, &phys, actor).into_iter().map(|x| (0, x)).collect();
+            if let Some(staged) = seam.staged_phys() {
+                charges.extend(placed_charges(&c.forms, &sim, staged, actor).into_iter().map(|x| (1, x)));
+            }
+            for (place, (id, pos, explosion, weapon)) in charges {
                 if let Err(e) = sim.world.set_deleted(id, true) {
                     warn!("combat: charge {id} could not be removed: {e}");
                     continue;
                 }
                 effects.5.write(crate::RefChanged::new(id.0));
-                c.boom.push(QueuedBlast { id: explosion, at: pos, cause: Some(Cause { actor, weapon }), normal: None, source: None, emitter: None });
+                c.boom.push(QueuedBlast { id: explosion, at: pos, cause: Some(Cause { actor, weapon }), normal: None, source: None, emitter: None, place });
                 n += 1;
             }
             info!("combat: {actor} detonates placed explosives: {n}");
         }
         for (r, ch) in burning {
-            queue_destruction(c, &sim, r, &ch, None);
+            queue_destruction(c, &sim, r, &ch, None, 0);
         }
     }
     // Each shot is a temporary reference of its PROJ for scripts (`fnv_game::nvse_proj`):
@@ -6249,10 +6726,16 @@ fn fly(
     let mut gas_hits: Vec<(FormId, By, bool)> = Vec::new();
     let mut proj_zone_hits: Vec<(FormId, By, Option<FormId>)> = Vec::new();
     {
-        let world = view(&mut phys, script.as_deref(), Some(&sim));
+        // [design, #5771] Each shot flies in its place's world, through the open doorway into
+        // the other (`PlacesView`); with nothing staged, the current place's alone, as before.
+        let here_view = view(&mut phys, script.as_deref(), Some(&sim));
+        let staged_view = seam.staged_phys().map(|s| view(s, script.as_deref(), Some(&sim)));
+        let world = PlacesView::new(&here_view, staged_view.as_ref(), pair);
         let hold = c.tracer_hold;
         for f in &mut c.flying {
             let before = f.p.pos;
+            // The place it flies in as the step begins (seamless doors, #5771).
+            let start_place = f.p.place;
             // Where it is drawn: from the muzzle, closing on its path (`Seen`).
             let seen_before = f.seen.at(before, f.p.travelled);
             // Found at once: what is drawn flies (or, a beam, stands) from there to
@@ -6281,66 +6764,83 @@ fn fly(
             let snap_damage = c.forms.weapons.get(&f.by.weapon).map_or(0.0, |w| w.base_damage as f32);
             let snap_supersonic = c.forms.projectiles.get(&f.proj).is_some_and(|p| p.has("Supersonic"));
             let snap_eligible = f.p.motion == Motion::Missile && !f.p.mine && !f.p.detonates && (f.p.explosion.is_none() || snap_supersonic);
-            let ghost = move |to: V3, hit_player: bool| Ghost { id, proj, rref, owner, from: seen_before, to, speed, travelled: 0.0, beam, left: fade, fade, fresh: true, follow: follow && beam, damage: snap_damage, snap_eligible, hit_player };
-            let line = move |to: V3, life: f32| Mark { follow, ..Mark::tracer(seen_before, to, life) };
+            // What is drawn of a shot found at once, from `from` to `to` in `place`: the piece
+            // beyond `piece` doorways ([`CROSS_BIT`]) waits while the pieces before it (`wait`
+            // units of its way) are drawn, a beam's shows with them [design, #5771].
+            let ghost = move |from: V3, to: V3, hit_player: bool, piece: u64, wait: f32, place: u8| Ghost {
+                id: id | (CROSS_BIT * piece),
+                proj,
+                rref,
+                owner,
+                from,
+                to,
+                speed,
+                travelled: if beam || wait <= 0.0 { 0.0 } else { -wait },
+                beam,
+                left: fade,
+                fade,
+                fresh: true,
+                follow: follow && beam && piece == 0,
+                damage: snap_damage,
+                snap_eligible,
+                hit_player,
+                place,
+            };
+            let line = move |from: V3, to: V3, life: f32, piece: u64| Mark { follow: follow && piece == 0, ..Mark::tracer(from, to, life) };
             let touched_before = f.p.first_contact.is_some();
             let first = f.p.age == 0.0;
-            world.only.set(f.by.sure.map(|t| if t == FormId::PLAYER_REF { PLAYER } else { t.0 as ActorId }));
+            world.only(f.by.sure.map(|t| if t == FormId::PLAYER_REF { PLAYER } else { t.0 as ActorId }));
             let events = f.p.step(&world, dt);
-            world.only.set(None);
+            world.only(None);
+            // Its way this frame through each place it passed, from the muzzle on the first,
+            // to where it stopped.
+            let (ways, n_ways) = step_ways(start_place, if first { f.origin } else { before }, &events, f.p.pos);
+            let ways = &ways[..n_ways];
+            // VATS mode's mark, carried through the doorways it passed.
+            for e in &events {
+                if let ProjEvent::Crossed { map, .. } = e {
+                    f.vats_aim = f.vats_aim.map(|a| map.point(a));
+                }
+            }
             if snap_active && !at_once {
                 if let Some(s) = snap.as_deref_mut() {
-                    let to = events
-                        .iter()
-                        .find_map(|e| match e {
-                            ProjEvent::Hit { point, .. } | ProjEvent::Explode { point, .. } | ProjEvent::Expired { point } => Some(*point),
-                            _ => None,
-                        })
-                        .unwrap_or(f.p.pos);
                     let hit_player = events.iter().any(|e| matches!(e, ProjEvent::Hit { actor: Some(a), .. } if *a == PLAYER));
                     let is_player_owned = f.by.actor == FormId::PLAYER_REF;
                     if hit_player {
                         s.push(crate::bullet_snap::SnapInput::PlayerImpact {
                             id: f.id,
-                            at: to,
+                            at: ways[n_ways - 1].2,
                             speed: f.p.speed,
                             damage: snap_damage,
                             is_player_owned,
                             eligible: snap_eligible,
                         });
                     } else {
-                        s.push(crate::bullet_snap::SnapInput::Segment {
-                            id: f.id,
-                            from: before,
-                            to,
-                            dir: f.dir,
-                            speed: f.p.speed,
-                            damage: snap_damage,
-                            is_player_owned,
-                            eligible: snap_eligible,
-                        });
+                        // Heard passing in the current place, where the player is.
+                        for &(_, from, to) in ways.iter().filter(|w| w.0 == 0) {
+                            s.push(crate::bullet_snap::SnapInput::Segment {
+                                id: f.id,
+                                from,
+                                to,
+                                dir: f.dir,
+                                speed: f.p.speed,
+                                damage: snap_damage,
+                                is_player_owned,
+                                eligible: snap_eligible,
+                            });
+                        }
                     }
                 }
             }
-            // Its way this frame, from the muzzle on the first, to where it stopped.
-            let shot_segment = || {
-                let to = events
-                    .iter()
-                    .find_map(|e| match e {
-                        ProjEvent::Hit { point, .. } | ProjEvent::Explode { point, .. } | ProjEvent::Expired { point } => Some(*point),
-                        _ => None,
-                    })
-                    .unwrap_or(f.p.pos);
-                let from = if first { f.origin } else { before };
-                (from, to)
-            };
+            // The gas clouds and scripted zones are the current place's.
             if !gas.is_empty() && !f.by.harmless {
-                let (from, to) = shot_segment();
-                let inside = if first { crate::gas_traps::around(&gas, f.origin) } else { Vec::new() };
-                for r in crate::gas_traps::crossed(&gas, from, to) {
-                    if !f.gassed.contains(&r) {
-                        f.gassed.push(r);
-                        gas_hits.push((r, f.by, inside.contains(&r)));
+                let inside = if first && start_place == 0 { crate::gas_traps::around(&gas, f.origin) } else { Vec::new() };
+                for &(_, from, to) in ways.iter().filter(|w| w.0 == 0) {
+                    for r in crate::gas_traps::crossed(&gas, from, to) {
+                        if !f.gassed.contains(&r) {
+                            f.gassed.push(r);
+                            gas_hits.push((r, f.by, inside.contains(&r)));
+                        }
                     }
                 }
             }
@@ -6348,11 +6848,12 @@ fn fly(
             // (#3662): each projectile triggers each volume at most once without stopping
             // the shot.
             if !proj_zones.is_empty() {
-                let (from, to) = shot_segment();
-                for r in crate::script_trigger::crossed_projectile_zones(&proj_zones, from, to) {
-                    if !f.proj_zones_hit.contains(&r) {
-                        f.proj_zones_hit.push(r);
-                        proj_zone_hits.push((r, f.by, f.rref));
+                for &(_, from, to) in ways.iter().filter(|w| w.0 == 0) {
+                    for r in crate::script_trigger::crossed_projectile_zones(&proj_zones, from, to) {
+                        if !f.proj_zones_hit.contains(&r) {
+                            f.proj_zones_hit.push(r);
+                            proj_zone_hits.push((r, f.by, f.rref));
+                        }
                     }
                 }
             }
@@ -6406,11 +6907,34 @@ fn fly(
                 );
             }
             let detonated_now = at_once && f.p.explosion.is_some() && !f.by.harmless && events.iter().any(|event| matches!(event, ProjEvent::Explode { .. }));
+            // The place each event is in, and where what is drawn of this step starts there:
+            // the muzzle's side at first, the doorway's far side after a crossing; `before`
+            // and the shot's frame carried through each doorway (seamless doors, #5771).
+            let mut place = start_place;
+            let (mut drawn_from, mut piece, mut wait) = (seen_before, 0u64, 0.0f32);
+            let mut seg_before = before;
             for e in events {
                 match e {
+                    ProjEvent::Crossed { door, to, at, map, .. } => {
+                        info!("seamless: shot crossed door 0x{:08X} into the {} place at ({:.0}, {:.0}, {:.0}), fired by {}", door as u32, place_word(to), at[0], at[1], at[2], f.by.actor);
+                        if f.tracer && place == 0 {
+                            c.marks.push(line(drawn_from, at, hold.unwrap_or(0.08), piece));
+                        }
+                        if at_once && f.shown {
+                            c.ghosts.push(ghost(drawn_from, at, false, piece, wait, place));
+                            wait += vec::len(vec::sub(at, drawn_from));
+                            piece += 1;
+                        }
+                        place = to;
+                        drawn_from = map.point(at);
+                        seg_before = map.point(seg_before);
+                        f.origin = map.point(f.origin);
+                        f.dir = map.dir(f.dir);
+                        f.seen.offset = map.dir(f.seen.offset);
+                    }
                     ProjEvent::Hit { mut actor, mut part, mut object, mut point, mut delay, mut normal, mut material } => {
                         if actor.is_none() {
-                            if let Some((aid, center)) = sure_gravity_actor(&world, script.as_deref(), f.by.sure, f.p.gravity) {
+                            if let Some((aid, center)) = sure_gravity_actor(world.of(place), script.as_deref(), f.by.sure, f.p.gravity) {
                                 let d = vec::sub(center, f.origin);
                                 let rev = if vec::len(d) > 1e-3 { vec::scale(d, -1.0 / vec::len(d)) } else { [0.0, 0.0, 1.0] };
                                 actor = Some(aid);
@@ -6422,71 +6946,73 @@ fn fly(
                                 material = None;
                             }
                         }
-                        let from = if f.p.hitscan { f.origin } else { before };
+                        let from = if f.p.hitscan { f.origin } else { seg_before };
                         let d = vec::sub(point, from);
                         let dir = if vec::len(d) > 1e-3 { vec::scale(d, 1.0 / vec::len(d)) } else { [0.0; 3] };
                         let since = c.time - f.p.age;
-                        c.pending.push(Pending { due: c.time + delay, actor, part, object, point, dir, normal, material, projectiles: f.projectiles_per_shot, force: f.force, by: f.by, rref: f.rref.take(), since, speed_mult: f.speed_mult });
+                        c.pending.push(Pending { due: c.time + delay, actor, part, object, point, dir, normal, material, projectiles: f.projectiles_per_shot, force: f.force, by: f.by, rref: f.rref.take(), since, speed_mult: f.speed_mult, place });
                         if let Some(weapon) = lands {
                             let struck = actor.map(|a| if a == PLAYER { FormId::PLAYER_REF } else { FormId(a as u32) });
-                            c.landed.push(LandedThrow { weapon, proj: f.proj, point, normal: Some(normal), dir: f.dir, struck, by: f.by.actor });
+                            c.landed.push(LandedThrow { weapon, proj: f.proj, point, normal: Some(normal), dir: f.dir, struck, by: f.by.actor, place });
                         }
                         if f.tracer {
                             debug!(
                                 "combat: tracer from ({:.1}, {:.1}, {:.1}) to the hit at ({:.1}, {:.1}, {:.1})",
-                                seen_before[0], seen_before[1], seen_before[2], point[0], point[1], point[2]
+                                drawn_from[0], drawn_from[1], drawn_from[2], point[0], point[1], point[2]
                             );
-                            c.marks.push(line(point, hold.unwrap_or(0.08)));
+                            if place == 0 {
+                                c.marks.push(line(drawn_from, point, hold.unwrap_or(0.08), piece));
+                            }
                         }
                         if at_once && f.shown {
-                            c.ghosts.push(ghost(point, actor == Some(PLAYER)));
+                            c.ghosts.push(ghost(drawn_from, point, actor == Some(PLAYER), piece, wait, place));
                         }
                     }
                     // A harmless shot sets nothing off [design].
                     ProjEvent::Explode { explosion, point, normal } if !f.by.harmless => {
-                        c.boom.push(QueuedBlast { id: explosion, at: point, cause: Some(Cause::of(&f.by)), normal, source: None, emitter: None });
+                        c.boom.push(QueuedBlast { id: explosion, at: point, cause: Some(Cause::of(&f.by)), normal, source: None, emitter: None, place });
                     }
                     ProjEvent::Explode { .. } => {}
-                    ProjEvent::Settled { point, .. } => c.settled.push(SettledMine { proj: f.proj, point, dir: f.dir, actor: f.by.actor }),
+                    ProjEvent::Settled { point, .. } => c.settled.push(SettledMine { proj: f.proj, point, dir: f.dir, actor: f.by.actor, place }),
                     ProjEvent::Splash { point, dir } => {
                         let delay = if at_once && !beam && speed > 0.0 { vec::len(vec::sub(point, f.origin)) / speed } else { 0.0 };
                         let water_impact = timed_water_impact(water_entry_kind(f.p.motion, f.p.explosion.is_some()), delay, detonated_now);
-                        c.splashes.push(Splash { due: c.time + delay, point, dir, weapon: f.by.weapon, shooter: f.by.actor, water_impact });
+                        c.splashes.push(Splash { due: c.time + delay, point, dir, weapon: f.by.weapon, shooter: f.by.actor, water_impact, place });
                     }
                     // A tracer that meets nothing is drawn to where it ends.
                     ProjEvent::Expired { point } => {
-                        if let Some((aid, center)) = sure_gravity_actor(&world, script.as_deref(), f.by.sure, f.p.gravity) {
+                        if let Some((aid, center)) = sure_gravity_actor(world.of(place), script.as_deref(), f.by.sure, f.p.gravity) {
                             let d = vec::sub(center, f.origin);
                             let dir = if vec::len(d) > 1e-3 { vec::scale(d, 1.0 / vec::len(d)) } else { f.dir };
                             let normal = vec::scale(dir, -1.0);
                             let since = c.time - f.p.age;
-                            c.pending.push(Pending { due: c.time, actor: Some(aid), part: None, object: None, point: center, dir, normal, material: None, projectiles: f.projectiles_per_shot, force: f.force, by: f.by, rref: f.rref.take(), since, speed_mult: f.speed_mult });
+                            c.pending.push(Pending { due: c.time, actor: Some(aid), part: None, object: None, point: center, dir, normal, material: None, projectiles: f.projectiles_per_shot, force: f.force, by: f.by, rref: f.rref.take(), since, speed_mult: f.speed_mult, place });
                             if let Some(weapon) = lands {
-                                c.landed.push(LandedThrow { weapon, proj: f.proj, point: center, normal: Some(normal), dir: f.dir, struck: f.by.sure, by: f.by.actor });
+                                c.landed.push(LandedThrow { weapon, proj: f.proj, point: center, normal: Some(normal), dir: f.dir, struck: f.by.sure, by: f.by.actor, place });
                             }
-                            if f.tracer {
-                                c.marks.push(line(center, hold.unwrap_or(0.08)));
+                            if f.tracer && place == 0 {
+                                c.marks.push(line(drawn_from, center, hold.unwrap_or(0.08), piece));
                             }
                             if at_once && f.shown {
-                                c.ghosts.push(ghost(center, aid == PLAYER));
+                                c.ghosts.push(ghost(drawn_from, center, aid == PLAYER, piece, wait, place));
                             }
                         } else {
                             f.ended_at = Some(point);
                             if let Some(weapon) = lands {
-                                c.landed.push(LandedThrow { weapon, proj: f.proj, point, normal: None, dir: f.dir, struck: None, by: f.by.actor });
+                                c.landed.push(LandedThrow { weapon, proj: f.proj, point, normal: None, dir: f.dir, struck: None, by: f.by.actor, place });
                             }
-                            if f.tracer {
-                                c.marks.push(line(point, hold.unwrap_or(0.08)));
+                            if f.tracer && place == 0 {
+                                c.marks.push(line(drawn_from, point, hold.unwrap_or(0.08), piece));
                             }
                             if at_once && f.shown {
-                                c.ghosts.push(ghost(point, false));
+                                c.ghosts.push(ghost(drawn_from, point, false, piece, wait, place));
                             }
                         }
                     }
                 }
             }
-            if f.tracer && f.p.alive {
-                c.marks.push(Mark::tracer(seen_before, f.seen.at(f.p.pos, f.p.travelled), hold.unwrap_or(0.05)));
+            if f.tracer && f.p.alive && place == 0 {
+                c.marks.push(Mark::tracer(drawn_from, f.seen.at(f.p.pos, f.p.travelled), hold.unwrap_or(0.05)));
             }
             if vec::len(f.p.vel) > 1.0 {
                 f.dir = vec::normalize(f.p.vel);
@@ -6541,7 +7067,9 @@ fn fly(
             let len = vec::len(vec::sub(g.to, g.from));
             g.travelled += g.speed.max(1.0) * dt;
             let finished = g.travelled >= len;
-            if snap_active {
+            // Heard passing in the current place only, once its piece is on show (seamless
+            // doors, #5771).
+            if snap_active && g.place == 0 && g.travelled >= 0.0 {
                 if let Some(s) = snap.as_deref_mut() {
                     let d = vec::sub(g.to, g.from);
                     let dir = if len > 1e-3 { vec::scale(d, 1.0 / len) } else { [0.0, 1.0, 0.0] };
@@ -6558,7 +7086,7 @@ fn fly(
                             });
                         }
                     } else {
-                        let seg_from = vec::add(g.from, vec::scale(dir, prev));
+                        let seg_from = vec::add(g.from, vec::scale(dir, prev.max(0.0)));
                         let seg_to = vec::add(g.from, vec::scale(dir, g.travelled.min(len)));
                         s.push(crate::bullet_snap::SnapInput::Segment {
                             id: g.id,
@@ -6580,12 +7108,13 @@ fn fly(
         s.retain_active(|id| c.flying.iter().any(|f| f.id == id) || c.ghosts.iter().any(|g| g.id == id));
     }
     visuals.flying.clear();
-    visuals.flying.extend(c.flying.iter().filter(|f| f.shown).map(|f| ShotVisual { id: f.id, projectile: f.proj, owner: f.by.actor, pos: f.seen.at(f.p.pos, f.p.travelled), dir: f.dir, beam: None, travelled: f.p.travelled, strength: 1.0 }));
-    visuals.flying.extend(c.ghosts.iter().map(|g| {
+    visuals.flying.extend(c.flying.iter().filter(|f| f.shown).map(|f| ShotVisual { id: f.id, projectile: f.proj, owner: f.by.actor, pos: f.seen.at(f.p.pos, f.p.travelled), dir: f.dir, beam: None, travelled: f.p.travelled, strength: 1.0, place: f.p.place }));
+    // A piece beyond a doorway shows once the pieces before it have been drawn.
+    visuals.flying.extend(c.ghosts.iter().filter(|g| g.travelled >= 0.0).map(|g| {
         let d = vec::sub(g.to, g.from);
         let len = vec::len(d);
         let dir = if len > 1e-3 { vec::scale(d, 1.0 / len) } else { [0.0, 1.0, 0.0] };
-        ShotVisual { id: g.id, projectile: g.proj, owner: g.owner, pos: vec::add(g.from, vec::scale(dir, g.travelled)), dir, beam: g.beam.then_some(len), travelled: g.travelled, strength: beam_strength(g.beam, g.left, g.fade) }
+        ShotVisual { id: g.id, projectile: g.proj, owner: g.owner, pos: vec::add(g.from, vec::scale(dir, g.travelled)), dir, beam: g.beam.then_some(len), travelled: g.travelled, strength: beam_strength(g.beam, g.left, g.fade), place: g.place }
     }));
     // Record due crossings before this frame's detonations: a lobber can cross
     // the surface and strike the bed on one step. Keep the authored IPCT and its
@@ -6593,7 +7122,8 @@ fn fly(
     let (splashes, keep): (Vec<Splash>, Vec<Splash>) = std::mem::take(&mut c.splashes).into_iter().partition(|w| w.due <= c.time);
     c.splashes = keep;
     for w in &splashes {
-        let Some(kind) = w.water_impact else { continue };
+        // The water's rings show in the current place only (seamless doors, #5771).
+        let Some(kind) = w.water_impact.filter(|_| w.place == 0) else { continue };
         // A hitscan crossing can be due after the water it was aimed at streamed out.
         if let Some((surface, receiver)) = phys.world.water_surface_with_receiver(w.point)
             .filter(|&(surface, _)| (surface - w.point[2]).abs() < 1.0)
@@ -6605,7 +7135,7 @@ fn fly(
     // Explosions, with those they set off, a bounded number per frame.
     let mut n = 0;
     while let Some(blast_req) = c.boom.pop() {
-        let QueuedBlast { id, at, cause, normal, source, emitter } = blast_req;
+        let QueuedBlast { id, at, cause, normal, source, emitter, place } = blast_req;
         n += 1;
         if n > MAX_EXPLOSIONS_PER_FRAME {
             warn!("combat: more than {MAX_EXPLOSIONS_PER_FRAME} explosions in one frame; {} left for the next", c.boom.len() + 1);
@@ -6614,7 +7144,8 @@ fn fly(
         }
         stats.explosions += 1;
         let Some(mut x) = c.forms.explosions.get(&id).cloned() else { continue };
-        let ground = phys.ground_below(at, EXPLOSION_GROUND_UP, EXPLOSION_GROUND_REACH);
+        // It goes off in its place's world (seamless doors, #5771).
+        let ground = place_phys(&mut phys, &mut seam, place).ground_below(at, EXPLOSION_GROUND_UP, EXPLOSION_GROUND_REACH);
         // Splash Damage's Adjust Explosion Radius, for the cause's blasts (the player's
         // and its teammates'; perk-entry-points.md §8).
         if let Some(cause) = cause {
@@ -6628,33 +7159,38 @@ fn fly(
         // the water shows instead of the blast's own model (no fireball in the
         // original, `WATER_SURFACE_EXPLOSION`); its damage and push are as on land.
         let reach = c.forms.setting("fExplosionSplashRadius").filter(|r| *r > 0.0).unwrap_or(WATER_BLAST_REACH);
-        let water = phys.world.water_surface_with_receiver(at).filter(|&(surface, _)| {
+        let water = place_phys(&mut phys, &mut seam, place).world.water_surface_with_receiver(at).filter(|&(surface, _)| {
             water_thrown_up(at, Some(surface), ground.as_ref().map(|g| g.point[2]), reach).is_some()
         });
         let look = if water.is_some() { ExplosionLook::Hidden } else { ExplosionLook::Own };
-        effects.2.write(ExplosionFx { explosion: id, point: at, cause: cause.map(|c| c.actor), normal: ground.as_ref().map(|g| g.normal), look, gore: false });
+        effects.2.write(ExplosionFx { explosion: id, point: at, cause: cause.map(|c| c.actor), normal: ground.as_ref().map(|g| g.normal), look, gore: false, place });
         if let Some((surface, receiver)) = water {
             let point = [at[0], at[1], surface];
-            let blast = SurfaceBlast { radius: x.radius, depth: surface - at[2], reach };
-            visuals.water_entries.push(ShotWaterEntry { point, direction: [0.0; 3], receiver, kind: WaterImpact::Blast(blast) });
+            // The water's rings show in the current place only.
+            if place == 0 {
+                let blast = SurfaceBlast { radius: x.radius, depth: surface - at[2], reach };
+                visuals.water_entries.push(ShotWaterEntry { point, direction: [0.0; 3], receiver, kind: WaterImpact::Blast(blast) });
+            }
             stats.water_blasts += 1;
             info!("combat: explosion {} throws up water at ({:.0}, {:.0}, {:.0}), {:.0} units from the surface", x.edid.as_deref().unwrap_or("?"), point[0], point[1], point[2], (at[2] - surface).abs());
             // No one's: it is not heard as a second blast (detection hears the blast's).
-            effects.2.write(ExplosionFx { explosion: WATER_EXPLOSION, point, cause: None, normal: None, look: ExplosionLook::WaterSurface, gore: false });
-            if let Some(splash) = sfx.as_deref().and_then(|s| s.forms.explosions.get(&WATER_EXPLOSION)) {
+            effects.2.write(ExplosionFx { explosion: WATER_EXPLOSION, point, cause: None, normal: None, look: ExplosionLook::WaterSurface, gore: false, place });
+            if let (Some(splash), Some(heard)) = (sfx.as_deref().and_then(|s| s.forms.explosions.get(&WATER_EXPLOSION)), seam.heard(place, point, cause.map_or(FormId(0), |k| k.actor), "blast")) {
                 for sound in splash.sound_1.into_iter().chain(splash.sound_2) {
-                    effects.0.write(PlaySound { sound, at: Some(point) });
+                    play_heard(&mut effects.0, &mut scaled, sound, place, heard);
                 }
             }
         }
         // A blast whose object effect burns sets the grass under it alight
-        // (`crate::grass_fire`); not one that threw up water.
-        if let (Some(item), Some(g), None) = (x.enchantment, ground.as_ref(), water) {
+        // (`crate::grass_fire`, the current place's); not one that threw up water.
+        if let (Some(item), Some(g), None, 0) = (x.enchantment, ground.as_ref(), water, place) {
             c.fire_landed.push(crate::grass_fire::Landed { point: g.point, item, by: cause.map(|k| k.actor) });
         }
         if let Some(e) = sfx.as_deref().and_then(|s| s.forms.explosions.get(&id)) {
-            for sound in e.sound_1.into_iter().chain(e.sound_2) {
-                effects.0.write(PlaySound { sound, at: Some(at) });
+            if let Some(heard) = seam.heard(place, at, cause.map_or(FormId(0), |k| k.actor), "blast") {
+                for sound in e.sound_1.into_iter().chain(e.sound_2) {
+                    play_heard(&mut effects.0, &mut scaled, sound, place, heard);
+                }
             }
             // The impact of the EXPL's data set for the ground under it, when the ground
             // is near: the dirt it throws up (`ImpactExplosionDirt.nif`) [hypothesis:
@@ -6664,10 +7200,10 @@ fn fly(
             let impact = e.impact_dataset.zip(ground.as_ref().filter(|_| water.is_none())).and_then(|(set, g)| sfx.as_deref()?.forms.impact_id(set, fnv_combat::fx::impact_material(g.material)));
             if let (Some(impact), Some(g)) = (impact, ground.filter(|_| water.is_none())) {
                 // The dirt is the cause's (no one's without one): detection hears it as theirs.
-                effects.1.write(ImpactFx { impact, shooter: cause.map_or(FormId(0), |c| c.actor), point: g.point, normal: g.normal, dir: [0.0, 0.0, -1.0], actor: None, no_spray: false, no_decal: false, splatter: false });
-                if let Some(i) = sfx.as_deref().and_then(|s| s.forms.impacts.get(&impact)) {
+                effects.1.write(ImpactFx { impact, shooter: cause.map_or(FormId(0), |c| c.actor), point: g.point, normal: g.normal, dir: [0.0, 0.0, -1.0], actor: None, no_spray: false, no_decal: false, splatter: false, place });
+                if let (Some(i), Some(heard)) = (sfx.as_deref().and_then(|s| s.forms.impacts.get(&impact)), seam.heard(place, g.point, cause.map_or(FormId(0), |k| k.actor), "blast")) {
                     for sound in i.sound_1.into_iter().chain(i.sound_2) {
-                        effects.0.write(PlaySound { sound, at: Some(g.point) });
+                        play_heard(&mut effects.0, &mut scaled, sound, place, heard);
                     }
                 }
             }
@@ -6680,14 +7216,26 @@ fn fly(
             .as_deref_mut()
             .and_then(|s| s.rt.as_mut())
             .and_then(|rt| crate::script::with_world(rt, &mut sim, |rt| rt.game.explosion_placed(id, source_actor, at, x.radius)));
-        let hits = {
-            let world = view(&mut phys, script.as_deref(), Some(&sim));
-            blast(&world, &c.tuning, &x, at, normal)
+        // Whom it reaches, each with the place and centre it was reached from: in its own
+        // place, and through the open doorway when it went off within its radius of it, the
+        // other place's bodies seen through the opening from its centre carried over
+        // ([`ThroughDoorway`], seamless doors #5771).
+        let mut hits: Vec<(u8, V3, fnv_combat::projectile::BlastHit)> = {
+            let world = view(place_phys(&mut phys, &mut seam, place), script.as_deref(), Some(&sim));
+            blast(&world, &c.tuning, &x, at, normal).into_iter().map(|b| (place, at, b)).collect()
         };
+        if let Some(p) = pair.filter(|p| seam.held() && p.reaches(place, at, x.radius)) {
+            let (other, map) = (place ^ 1, p.map_from(place));
+            let centre = map.point(at);
+            let world = view(place_phys(&mut phys, &mut seam, other), script.as_deref(), Some(&sim));
+            let beyond = blast(&ThroughDoorway { inner: &world, frame: *p.frame(other) }, &c.tuning, &x, centre, normal.map(|n| map.dir(n)));
+            info!("seamless: blast {} by door 0x{:08X} reaches {} actor(s) in the {} place through the doorway", x.edid.as_deref().unwrap_or("?"), p.door_in(place), beyond.len(), place_word(other));
+            hits.extend(beyond.into_iter().map(|b| (other, centre, b)));
+        }
         let always = x.flags.iter().any(|f| f == "Knock Down - Always");
         let by_formula = x.flags.iter().any(|f| f == "Knock Down - By Formula");
         let player_blast = cause.is_some_and(|c| c.actor == FormId::PLAYER_REF);
-        for b in hits {
+        for (hit_place, hit_at, b) in hits {
             let target = if b.actor == PLAYER { FormId::PLAYER_REF } else { FormId(b.actor as u32) };
             // The player's tweak: the player's own blast spares the player (and optionally non-hostiles) [design: docs/design/tweaks.md].
             if player_blast && script.as_deref_mut().and_then(|s| s.rt.as_mut()).is_some_and(|rt| crate::script::with_world(rt, &mut sim, |rt| rt.game.own_explosion_spares(target))) {
@@ -6730,7 +7278,7 @@ fn fly(
                     Some(w)
                 });
                 let (facing, check) = match w.as_ref() {
-                    Some(_) => blast_gore(&view(&mut phys, script.as_deref(), Some(&sim)), target, b.actor, at, x.radius, w.as_ref(), rr, info.attacker, b.push),
+                    Some(_) => blast_gore(&view(place_phys(&mut phys, &mut seam, hit_place), script.as_deref(), Some(&sim)), target, b.actor, hit_at, x.radius, w.as_ref(), rr, info.attacker, b.push),
                     None => (None, None),
                 };
                 // A corpse caught by a blast says whether it reached the roll (#2346).
@@ -6809,39 +7357,44 @@ fn fly(
         // before its explosion, so its blast does not set off its destruction stage too.
         // [hypothesis, #4798] An emitting destructible takes no damage from its
         // own stage blast. Nearby destructibles still take that blast's damage.
-        for (r, d) in destructibles_near(&mut phys, &sim, script.as_deref(), at, x.radius)
+        for (r, d) in destructibles_near(place_phys(&mut phys, &mut seam, place), &sim, script.as_deref(), at, x.radius)
             .into_iter()
             .filter(|(r, _)| Some(*r) != emitter && sim.present(r.0))
             .collect::<Vec<_>>()
         {
             let dmg = damage::explosion_damage(&c.tuning, x.damage, x.radius, d);
-            damage_destructible(c, &mut sim, script.as_deref_mut(), r, dmg, cause);
+            damage_destructible(c, &mut sim, script.as_deref_mut(), r, dmg, cause, place);
         }
         // The gas clouds it reaches go off (`crate::gas_traps`, #2687): a gas cloud's own
-        // explosion sets off the clouds beside it this way.
-        let gas = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| with_world(rt, &mut sim, |rt| crate::gas_traps::in_blast(&crate::gas_traps::volumes(rt), at, x.radius))).unwrap_or_default();
+        // explosion sets off the clouds beside it this way. They are the current place's.
+        let gas = script.as_deref_mut().and_then(|s| s.rt.as_mut()).filter(|_| place == 0).map(|rt| with_world(rt, &mut sim, |rt| crate::gas_traps::in_blast(&crate::gas_traps::volumes(rt), at, x.radius))).unwrap_or_default();
         for r in gas {
             gas_hit(c, &mut sim, script.as_deref_mut(), r, cause.map(|c| c.actor), cause.map(|c| c.weapon), true, "a blast");
         }
         // The player's tweak: things that can be taken stay where they lie [design: docs/design/tweaks.md].
         let keep_items = script.as_ref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.tweaks.blasts_spare_items);
+        let blast_phys = place_phys(&mut phys, &mut seam, place);
         let pushed = if keep_items {
             let takeable = |form: u32| sim.base_of(form).is_some_and(|b| sim.forms.item(b).is_some());
-            phys.world.push_dynamic_but(at, x.radius, x.force, &takeable)
+            blast_phys.world.push_dynamic_but(at, x.radius, x.force, &takeable)
         } else {
-            phys.world.push_dynamic(at, x.radius, x.force)
+            blast_phys.world.push_dynamic(at, x.radius, x.force)
         };
-        c.marks.push(Mark::at(at, 0.6, MarkKind::Impact));
+        if place == 0 {
+            c.marks.push(Mark::at(at, 0.6, MarkKind::Impact));
+        }
         info!(
-            "combat: explosion {} at ({:.0}, {:.0}, {:.0}), {pushed} loose object(s) pushed{}",
+            "combat: explosion {} at ({:.0}, {:.0}, {:.0}){}, {pushed} loose object(s) pushed{}",
             x.edid.as_deref().unwrap_or("?"),
             at[0],
             at[1],
             at[2],
+            if place == 0 { "" } else { " in the staged place" },
             if x.placed_object.is_some() { " (placed object not built yet)" } else { "" }
         );
-        // The radiation it leaves (docs/spec-notes/radiation.md §2.1).
-        if x.radiation_level > 0.0 {
+        // The radiation it leaves (docs/spec-notes/radiation.md §2.1): the zones are the
+        // current place's (one in the staged place is left out, seamless doors #5771).
+        if x.radiation_level > 0.0 && place == 0 {
             let zone = script.as_deref_mut().and_then(|s| s.rt.as_mut()).and_then(|rt| with_world(rt, &mut sim, |rt| rt.game.add_radiation_zone(id, at, x.radiation_level, x.radiation_radius, x.radius, x.radiation_dissipation_time)));
             if let Some(z) = zone {
                 info!(
@@ -6863,7 +7416,7 @@ fn fly(
             if let Some(impact) = impact {
                 stats.water_splashes += 1;
                 debug!("combat: splash {impact} at ({:.0}, {:.0}, {:.0})", w.point[0], w.point[1], w.point[2]);
-                show_impact(s, script.as_deref(), &sim, ImpactFx { impact, shooter: w.shooter, point: w.point, normal: [0.0, 0.0, 1.0], dir: w.dir, actor: None, no_spray: false, no_decal: true, splatter: false }, &mut effects.0, &mut effects.1);
+                show_impact(s, script.as_deref(), &sim, ImpactFx { impact, shooter: w.shooter, point: w.point, normal: [0.0, 0.0, 1.0], dir: w.dir, actor: None, no_spray: false, no_decal: true, splatter: false, place: w.place }, seam.heard(w.place, w.point, w.shooter, "splash"), (&mut effects.0, &mut scaled), &mut effects.1);
             }
         }
     }
@@ -6907,10 +7460,12 @@ fn fly(
         let chain = c.forms.chain(id, p.by.ammo);
         let effect_ids = chain.map(|ch| ch.ammo_effects).unwrap_or_default();
         let shooter = p.by.actor;
-        c.marks.push(Mark::at(p.point, 0.3, MarkKind::Impact));
+        if p.place == 0 {
+            c.marks.push(Mark::at(p.point, 0.3, MarkKind::Impact));
+        }
         // A shot that lands on the ground (not on an actor) with a weapon whose object
-        // effect burns sets the grass there alight (`crate::grass_fire`).
-        if let Some(item) = w.enchantment.filter(|_| p.actor.is_none() && !p.by.harmless) {
+        // effect burns sets the grass there alight (`crate::grass_fire`, the current place's).
+        if let Some(item) = w.enchantment.filter(|_| p.actor.is_none() && !p.by.harmless && p.place == 0) {
             c.fire_landed.push(crate::grass_fire::Landed { point: p.point, item, by: (shooter != FormId(0)).then_some(shooter) });
         }
         let bp = p.actor.and_then(|a| body_part(c, &parts, a, p.part)).or_else(|| {
@@ -6936,7 +7491,7 @@ fn fly(
                 impact_for(s, script.as_deref(), &sim, id, p.actor, p.material)
             };
             if let Some(impact) = impact {
-                show_impact(s, script.as_deref(), &sim, ImpactFx { impact, shooter, point: p.point, normal: p.normal, dir: p.dir, actor: struck, no_spray: on_weapon, no_decal: stopped || on_weapon, splatter: false }, &mut effects.0, &mut effects.1);
+                show_impact(s, script.as_deref(), &sim, ImpactFx { impact, shooter, point: p.point, normal: p.normal, dir: p.dir, actor: struck, no_spray: on_weapon, no_decal: stopped || on_weapon, splatter: false, place: p.place }, seam.heard(p.place, p.point, shooter, "impact"), (&mut effects.0, &mut scaled), &mut effects.1);
             }
             // Blood on the wall or floor behind or below an organic actor ([`world_blood`]),
             // whatever the weapon's own impact: the struck part's blood impact (a hit on
@@ -6956,8 +7511,8 @@ fn fly(
                 stats.blood_rolls += 1;
                 stats.blood_won += u32::from(roll < chance);
 
-                let hit = ImpactFx { impact: blood, shooter, point: p.point, normal: p.normal, dir: p.dir, actor: struck, no_spray: false, no_decal, splatter: false };
-                let fx = world_blood(&hit, blood, roll, chance, |from, d, reach| world_surface(&mut phys, from, d, reach));
+                let hit = ImpactFx { impact: blood, shooter, point: p.point, normal: p.normal, dir: p.dir, actor: struck, no_spray: false, no_decal, splatter: false, place: p.place };
+                let fx = world_blood(&hit, blood, roll, chance, |from, d, reach| world_surface(place_phys(&mut phys, &mut seam, p.place), from, d, reach));
                 let by = stats.blood_by.entry(struck.unwrap_or(0)).or_default();
                 *by = (by.0 + 1, by.1 + u32::from(fx.is_some()));
                 if let Some(fx) = fx {
@@ -7035,10 +7590,11 @@ fn fly(
                 // A destructible object takes the hit's damage (no armour) (step C7).
                 let (ap, _) = hit_perks(script.as_deref_mut(), &mut sim, shooter, id, None);
                 let d = damage::hit(&c.rules, &c.tuning, &h, &a, &Target::default(), &ap, &NoPerks, roll);
-                damage_destructible(c, &mut sim, script.as_deref_mut(), r, d.dealt, Some(Cause::of(&p.by)));
-                // A loose object is knocked away.
-                let impulse = vec::scale(p.dir, p.force * OBJECT_PUSH * phys.world.params.units_per_metre);
-                let pushed = phys.world.push_ref(obj as u32, p.point, impulse, OBJECT_PUSH_MAX_SPEED);
+                damage_destructible(c, &mut sim, script.as_deref_mut(), r, d.dealt, Some(Cause::of(&p.by)), p.place);
+                // A loose object is knocked away, in the place it lies in (seamless doors).
+                let hit_phys = place_phys(&mut phys, &mut seam, p.place);
+                let impulse = vec::scale(p.dir, p.force * OBJECT_PUSH * hit_phys.world.params.units_per_metre);
+                let pushed = hit_phys.world.push_ref(obj as u32, p.point, impulse, OBJECT_PUSH_MAX_SPEED);
                 stats.object_scripts += ran as u32;
                 if ran && shooter == FormId::PLAYER_REF {
                     *stats.player_object_hits.entry(r.0).or_default() += 1;
@@ -7057,6 +7613,9 @@ fn fly(
         };
         stats.actor_hits += 1;
         let target = if actor == PLAYER { FormId::PLAYER_REF } else { FormId(actor as u32) };
+        if p.place == 1 {
+            info!("seamless: {shooter}'s shot lands on {target} in the staged place (part {:?})", p.part);
+        }
         // A shot on the weapon the actor holds wears the weapon, not the actor (§17).
         let (ap, tp) = hit_perks(script.as_deref_mut(), &mut sim, shooter, id, Some(target));
         if p.part == Some(WEAPON_PART) {
@@ -7397,7 +7956,7 @@ mod tests {
     fn a_shot_actor_bleeds_onto_the_wall_behind_or_the_floor_below() {
         use super::{blood_chance, world_blood, ImpactFx, WORLD_BLOOD_CHANCE};
         use fnv_sim::FormId;
-        let hit = ImpactFx { impact: FormId(0x77), shooter: FormId(0x14), point: [0.0, 0.0, 50.0], normal: [-1.0, 0.0, 0.0], dir: [2.0, 0.0, 0.0], actor: Some(0x1234), no_spray: false, no_decal: false, splatter: false };
+        let hit = ImpactFx { impact: FormId(0x77), shooter: FormId(0x14), point: [0.0, 0.0, 50.0], normal: [-1.0, 0.0, 0.0], dir: [2.0, 0.0, 0.0], actor: Some(0x1234), no_spray: false, no_decal: false, splatter: false, place: 0 };
         let floor = ([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
         let wall = |x: f32| ([x, 0.0, 0.0], [-1.0, 0.0, 0.0]);
         // A wall within reach along the shot: the splatter goes there, facing back.
@@ -7605,7 +8164,7 @@ mod tests {
             .init_resource::<CombatStats>().init_resource::<HitFeedback>().init_resource::<ActorParts>()
             .init_resource::<PlayerLimbs>().init_resource::<crate::dismember::Dismemberment>()
             .add_message::<ActorHit>().add_message::<ActorPush>().add_message::<WeaponBroken>().add_message::<ForcedHitReaction>()
-            .add_message::<PlaySound>().add_message::<ImpactFx>().add_message::<Knockback>()
+            .add_message::<PlaySound>().add_message::<ScaledSound>().add_message::<ImpactFx>().add_message::<Knockback>()
             .add_systems(Startup, init_combat).add_systems(Update, melee.after(crate::control::read_controls));
         app.update();
         let weapon = FormId(1);
@@ -9399,6 +9958,7 @@ mod tests {
                 .add_message::<WeaponBroken>()
                 .add_message::<ForcedHitReaction>()
                 .add_message::<PlaySound>()
+                .add_message::<ScaledSound>()
                 .add_message::<ImpactFx>()
                 .add_message::<Knockback>()
                 .add_systems(Update, (read_controls, melee).chain());

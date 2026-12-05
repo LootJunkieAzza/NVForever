@@ -72,7 +72,7 @@ pub fn landing_point(point: V3, normal: Option<V3>) -> V3 {
 }
 
 /// Put down (or give to the actor struck) the thrown weapons that landed (module notes).
-pub(crate) fn land(mut c: ResMut<Combat>, mut sim: ResMut<SimState>, mut stats: ResMut<ThrownStats>, mut changed: MessageWriter<RefChanged>) {
+pub(crate) fn land(mut c: ResMut<Combat>, mut sim: ResMut<SimState>, mut stats: ResMut<ThrownStats>, mut changed: MessageWriter<RefChanged>, staged: Option<Res<crate::seamless::Staged>>) {
     for l in c.take_landed() {
         let name = sim.forms.get(l.weapon).and_then(|b| b.edid.clone()).unwrap_or_else(|| l.weapon.to_string());
         if let Some(actor) = l.struck {
@@ -85,7 +85,12 @@ pub(crate) fn land(mut c: ResMut<Combat>, mut sim: ResMut<SimState>, mut stats: 
                 Err(e) => warn!("thrown: {name} could not go to {actor} ({e}); it is put down instead"),
             }
         }
-        let cell = sim.world.peek(l.by).and_then(|a| a.cell).or_else(|| sim.world.peek(FormId::PLAYER_REF).and_then(|a| a.cell));
+        // One that landed beyond a seamless doorway lies in the staged place's cell (#5771).
+        let cell = if l.place == 1 {
+            crate::combat::staged_cell(staged.as_deref(), &sim, l.point)
+        } else {
+            sim.world.peek(l.by).and_then(|a| a.cell).or_else(|| sim.world.peek(FormId::PLAYER_REF).and_then(|a| a.cell))
+        };
         let at = landing_point(l.point, l.normal);
         match sim.world.place(l.weapon, cell, at, [0.0, 0.0, heading(l.dir)], 1) {
             Ok(id) => {

@@ -126,10 +126,10 @@ use fnv_game::sight::in_view;
 use fnv_phys::{layers, Filter, Owner, Queries};
 use fnv_game::functions::senses::Motion;
 use fnv_sim::FormId;
-use nvf_play::combat::{ActorHit, Combat, ExplosionFx, ImpactFx, ShotFired, ShotVisuals};
+use nvf_play::combat::{ActorHit, Combat, ExplosionFx, ImpactFx, OpenPair, ShotFired, ShotVisuals};
 use nvf_play::sfx::Sfx;
 use nvf_play::control::PlayerControl;
-use nvf_play::phys::PhysState;
+use nvf_play::phys::{PhysState, StagedPhys};
 use nvf_play::player::{MoveIntent, Player, EYE_HEIGHT};
 use nvf_play::script::{with_world, ScriptState};
 use nvf_play::sim::SimState;
@@ -281,6 +281,9 @@ impl LandCache {
 struct Person {
     id: u32,
     label: String,
+    /// The place its body is in: 0 the current place, 1 the staged place behind a seamless
+    /// door (#5771); its feet, eyes, facing and view are in that place's coordinates.
+    place: u8,
     feet: [f32; 3],
     eyes: [f32; 3],
     /// Where it looks, horizontal unit vector (game space): the body's facing.
@@ -313,9 +316,74 @@ fn puppet_light(
 
 impl Person {
     fn chest(&self) -> [f32; 3] {
-        let h = self.eyes[2] - self.feet[2];
-        [self.feet[0], self.feet[1], self.feet[2] + h * CHEST]
+        chest_at(self.feet, self.eyes)
     }
+
+    fn seen(&self) -> Seen {
+        Seen { place: self.place, feet: self.feet, eyes: self.eyes }
+    }
+
+    /// Its feet and eyes as `viewer` sees them: in `viewer`'s place's coordinates (carried
+    /// through the open `pair` from the other place; the pairs across places are formed only
+    /// while it stands open, [`pairs_by_place`]).
+    fn seen_by(&self, viewer: &Person, pair: Option<&OpenPair>) -> ([f32; 3], [f32; 3]) {
+        self.seen().in_frame(viewer.place, pair).unwrap_or((self.feet, self.eyes))
+    }
+}
+
+/// The chest of a body with its feet and eyes at `feet` and `eyes`.
+fn chest_at(feet: [f32; 3], eyes: [f32; 3]) -> [f32; 3] {
+    let h = eyes[2] - feet[2];
+    [feet[0], feet[1], feet[2] + h * CHEST]
+}
+
+/// Where an actor is (seamless doors, #5771): the place its body is in (0 the current place,
+/// 1 the staged one) and its feet and eyes there.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Seen {
+    pub place: u8,
+    pub feet: [f32; 3],
+    pub eyes: [f32; 3],
+}
+
+impl Seen {
+    /// Its feet and eyes in place `viewer`'s coordinates: as they are from its own place,
+    /// carried through the open `pair` from the other one; `None` from the other place while
+    /// no pair stands open (it is out of sight behind a shut door) [design, #5771].
+    pub(crate) fn in_frame(&self, viewer: u8, pair: Option<&OpenPair>) -> Option<([f32; 3], [f32; 3])> {
+        if self.place == viewer {
+            return Some((self.feet, self.eyes));
+        }
+        let m = pair?.map_from(self.place);
+        Some((m.point(self.feet), m.point(self.eyes)))
+    }
+}
+
+/// Every two of `people` (place, feet, eyes) within `reach` of each other (index pairs, each
+/// once): those of one place as `fnv_game::sight::pairs_within` finds them, and across the
+/// open `pair` those whose eyes see each other through its opening (the segment from one's
+/// eyes to the other's, carried into its place, passes the opening), measured through it;
+/// with no pair open the places do not meet, so a shut door costs nothing [design, #5771].
+fn pairs_by_place(people: &[(u8, [f32; 3], [f32; 3])], pair: Option<&OpenPair>, reach: f32) -> Vec<(usize, usize)> {
+    if people.iter().all(|p| p.0 == 0) {
+        return fnv_game::sight::pairs_within(&people.iter().map(|p| p.1).collect::<Vec<_>>(), reach);
+    }
+    let mut out = Vec::new();
+    let by: [Vec<usize>; 2] = [0u8, 1].map(|place| (0..people.len()).filter(|&i| people[i].0 == place).collect());
+    for idx in &by {
+        let feet: Vec<[f32; 3]> = idx.iter().map(|&i| people[i].1).collect();
+        out.extend(fnv_game::sight::pairs_within(&feet, reach).into_iter().map(|(a, b)| (idx[a], idx[b])));
+    }
+    let Some(pair) = pair else { return out };
+    for &i in &by[0] {
+        for &j in &by[1] {
+            let Some((feet, eyes)) = (Seen { place: 1, feet: people[j].1, eyes: people[j].2 }).in_frame(0, Some(pair)) else { continue };
+            if distance(people[i].1, feet) <= reach && pair.crossing(0, people[i].2, eyes).is_some() {
+                out.push((i, j));
+            }
+        }
+    }
+    out
 }
 
 fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
@@ -423,12 +491,108 @@ fn bodies_seen(camera: Option<([f32; 3], [f32; 2])>, bodies: &[(u32, [f32; 3])],
     asked.iter().zip(clear(&asks)).filter(|(_, c)| *c).map(|(&(id, _), _)| FormId(id)).collect()
 }
 
-/// Whether the collision world lets `from` see `to` (also the combat AI's cover test,
-/// `combat_tactics`).
-pub(crate) fn clear_sight(phys: Option<&mut PhysState>, from: [f32; 3], to: [f32; 3]) -> bool {
-    let Some(phys) = phys else { return true };
+/// The collision worlds a line of sight is cast in ([`clear_sight`]): the place it is seen
+/// from (`here`; `None`: no collision, every line clear) and, while a seamless pair stands
+/// open (#5771), the pair, that place (0 the current one, 1 the staged one) and the other
+/// place's world: a line that passes the opening from `here`'s side goes on there
+/// ([`clear_across`]).
+pub(crate) struct Sight<'a> {
+    pub here: Option<&'a mut PhysState>,
+    pub across: Option<(&'a OpenPair, u8, &'a mut PhysState)>,
+}
+
+impl<'a> Sight<'a> {
+    /// One world and no other place (always with the `seamless-doors` row off).
+    pub(crate) fn of(here: Option<&'a mut PhysState>) -> Sight<'a> {
+        Sight { here, across: None }
+    }
+
+    /// The worlds seen from place `place`: its own (`current` or `staged`) and, behind the
+    /// open `pair`, the other place's.
+    pub(crate) fn place(place: u8, current: Option<&'a mut PhysState>, staged: Option<&'a mut PhysState>, pair: Option<&'a OpenPair>) -> Sight<'a> {
+        let (here, there) = if place == 0 { (current, staged) } else { (staged, current) };
+        Sight { here, across: pair.zip(there).map(|(p, t)| (p, place, t)) }
+    }
+}
+
+/// Whether the collision world lets `from` see `to` (also the combat AI's cover test and line
+/// of fire, `combat_tactics`): through the open seamless pair where the line passes its
+/// opening ([`Sight`], [`clear_across`]).
+pub(crate) fn clear_sight(sight: &mut Sight, from: [f32; 3], to: [f32; 3]) -> bool {
+    let Some(here) = sight.here.as_deref_mut() else { return true };
+    if let Some((pair, place, there)) = sight.across.as_mut() {
+        if pair.crossing(*place, from, to).is_some() {
+            return clear_across(here, there, pair, *place, from, to, &mut 0);
+        }
+    }
+    clear_in(here, from, to, &mut 0)
+}
+
+/// [`clear_sight_in`] on `phys`'s queries.
+fn clear_in(phys: &mut PhysState, from: [f32; 3], to: [f32; 3], rays: &mut usize) -> bool {
     let filters = SightFilters::of(phys);
-    clear_sight_in(&phys.world.queries(), &filters, from, to, &mut 0)
+    clear_sight_in(&phys.world.queries(), &filters, from, to, rays)
+}
+
+/// A line of sight through the open seamless pair (#5771) is cast in the place it is seen
+/// from up to this far short of the opening's plane: a door set in a wall has the wall's
+/// face a few units in front of its leaf's mid-plane, which the line passes through the
+/// opening, game units [design, #5771].
+const SIGHT_PLANE_GAP: f32 = 12.0;
+
+/// A line of sight from `from` in place `place` (whose world is `here`) to `to` (in that
+/// place's coordinates) through the open `pair`'s opening: clear in `here` up to
+/// [`SIGHT_PLANE_GAP`] short of the opening's plane, and in the other place's world
+/// (`there`) from the opening on, carried by the pair; blocked when it does not pass the
+/// opening (the wall between the places) [design, #5771].
+pub(crate) fn clear_across(here: &mut PhysState, there: &mut PhysState, pair: &OpenPair, place: u8, from: [f32; 3], to: [f32; 3], rays: &mut usize) -> bool {
+    let Some(c) = pair.crossing(place, from, to) else { return false };
+    let len = distance(from, c.point);
+    let k = ((len - SIGHT_PLANE_GAP) / len.max(1e-3)).max(0.0);
+    let short = std::array::from_fn(|i| from[i] + (c.point[i] - from[i]) * k);
+    clear_in(here, from, short, rays) && clear_in(there, c.map.point(c.point), c.map.point(to), rays)
+}
+
+/// An ask: the place it is from (0 the current, 1 the staged) and its segment's from and
+/// [first, second] points.
+type Ask = (u8, [f32; 3], [[f32; 3]; 2]);
+
+/// [`sights`] for asks seen from either place (seamless doors, #5771): each ask (`place`,
+/// from, [first, second]) seen from place `place` (0 the current one, `here`; 1 the staged
+/// one, `beyond`). Asks of one place whose lines do not pass the open `pair`'s opening go to
+/// [`sights`] in that place's world (`exterior`: whether each place is outdoors, for the
+/// landscape's sight); one that does is cast through it ([`clear_sight`]). With no pair and
+/// every ask from the current place, [`sights`] as always.
+#[allow(clippy::too_many_arguments)]
+fn sights_by_place(mut here: Option<&mut PhysState>, mut beyond: Option<&mut PhysState>, land: &mut LandCache, world: Option<&WorldData>, exterior: [bool; 2], pair: Option<&OpenPair>, asks: &[Ask], counts: &mut SightCounts) -> Vec<bool> {
+    if pair.is_none() && asks.iter().all(|a| a.0 == 0) {
+        let plain: Vec<_> = asks.iter().map(|a| (a.1, a.2)).collect();
+        return sights(here, land, world, exterior[0], &plain, counts);
+    }
+    let mut out = vec![false; asks.len()];
+    let mut batch: [Vec<usize>; 2] = Default::default();
+    let mut through = Vec::new();
+    for (i, &(place, from, to)) in asks.iter().enumerate() {
+        if pair.is_some_and(|p| to.iter().any(|&t| p.crossing(place, from, t).is_some())) {
+            through.push(i);
+        } else {
+            batch[usize::from(place.min(1))].push(i);
+        }
+    }
+    for (place, idx) in batch.iter().enumerate().filter(|(_, idx)| !idx.is_empty()) {
+        let w = if place == 0 { here.as_deref_mut() } else { beyond.as_deref_mut() };
+        let list: Vec<_> = idx.iter().map(|&i| (asks[i].1, asks[i].2)).collect();
+        for (&i, clear) in idx.iter().zip(sights(w, land, world, exterior[place], &list, counts)) {
+            out[i] = clear;
+        }
+    }
+    for i in through {
+        let (place, from, to) = asks[i];
+        let mut sight = Sight::place(place, here.as_deref_mut(), beyond.as_deref_mut(), pair);
+        counts.asked += 1;
+        out[i] = to.iter().any(|&t| clear_sight(&mut sight, from, t));
+    }
+    out
 }
 
 /// What sight rays hit: not the layers sight passes through, actors' hit volumes or the
@@ -763,6 +927,10 @@ type Inputs<'w> = (
     Option<Res<'w, Flashlight>>,
 );
 
+/// The staged place behind a seamless door (#5771): its collision world, its link, the
+/// actors drawn in it, and the doors' clocks (whether its pair stands open).
+pub(crate) type Beyond<'w> = (Option<ResMut<'w, StagedPhys>>, Option<Res<'w, nvf_play::seamless::Staged>>, Option<Res<'w, nvf_play::seamless::StagedActors>>, Option<Res<'w, nvf_play::doors::Doors>>);
+
 /// A shot, heard at the next measurement: its loudness is the sound level of the weapon
 /// as it was fired, the mods on the message on (`WeaponStats::modded`: a Silence mod
 /// makes it Silent), not of whatever is equipped when the shot is measured; no weapon
@@ -809,8 +977,15 @@ fn measure(
     (point_lights, spot_lights, camera, world, lit_puppets): Scene,
     mut gauges: Option<ResMut<nvf_play::sneak_gauges::SneakGauges>>,
     mut cover: Option<ResMut<nvf_play::sound_cover::SoundCover>>,
+    (mut staged_phys, staged_link, staged_actors, doors): Beyond,
 ) {
     let state = &mut *state;
+    // Behind a seamless door (#5771): the open pair, through which the two places see and
+    // hear each other. None with the row off (nothing is staged).
+    let pair = staged_link.as_deref().zip(doors.as_deref()).and_then(|(s, d)| nvf_play::combat::open_pair(s, d));
+    // A point in place `place`, in the current place's coordinates: the staged place's
+    // carried through the open pair, none while it is shut (the other place is not heard).
+    let here = |place: u8, at: [f32; 3]| if place == 0 { Some(at) } else { pair.as_ref().map(|p| p.map_from(1).point(at)) };
     // Shots, heard at the next measurement.
     for s in shots.read() {
         hear_shot(state, combat.as_deref().and_then(|c| c.forms.weapons.get(&s.weapon)), s);
@@ -826,18 +1001,20 @@ fn measure(
     let settings_now = state.settings.unwrap_or_default();
     let level = |l: Option<&str>| l.map(|l| settings_now.firing_sound(l));
     for i in impacts.read().filter(|i| i.shooter.0 != 0) {
+        let Some(at) = here(i.place, i.point) else { continue };
         let own = level(sfx.as_deref().and_then(|s| s.forms.impacts.get(&i.impact)).and_then(|x| x.sound_level.as_deref()));
-        state.impacts.push((i.point, i.shooter.0, own));
+        state.impacts.push((at, i.shooter.0, own));
     }
     for b in booms.read() {
-        let (Some(by), Some(c)) = (b.cause, combat.as_deref()) else { continue };
+        let (Some(by), Some(c), Some(at)) = (b.cause, combat.as_deref(), here(b.place, b.point)) else { continue };
         let loud = level(c.forms.explosions.get(&b.explosion).and_then(|x| x.sound_level.as_deref())).unwrap_or(0.0);
-        state.explosions.push((b.point, by.0, loud));
+        state.explosions.push((at, by.0, loud));
     }
     if let (Some(v), Some(c)) = (visuals.as_deref(), combat.as_deref()) {
         for f in v.flying.iter().filter(|f| f.owner.0 != 0) {
+            let Some(at) = here(f.place, f.pos) else { continue };
             let loud = level(c.forms.projectiles.get(&f.projectile).and_then(|p| p.sound_level.as_deref())).unwrap_or(0.0);
-            state.flying.insert(f.id, (f.pos, f.owner.0, loud, f.beam.is_some()));
+            state.flying.insert(f.id, (at, f.owner.0, loud, f.beam.is_some()));
         }
     }
     for h in hits.read() {
@@ -922,6 +1099,7 @@ fn measure(
     people.push(Person {
         id: FormId::PLAYER_REF.0,
         label: "the player".into(),
+        place: 0,
         feet: player.feet,
         eyes: player.eye(),
         forward: [player.heading.sin(), player.heading.cos()],
@@ -935,15 +1113,26 @@ fn measure(
         in_air: phys.as_deref().and_then(|p| p.player.as_ref()).is_some_and(|c| !c.grounded && !c.swimming),
     });
     // The drawn bodies (dying or dead), measured from the player's camera alone for
-    // GetLineOfSight ([`bodies_seen`]), at the point the camera looks for.
+    // GetLineOfSight ([`bodies_seen`]), at the point the camera looks for; a body in the
+    // staged place (#5771) where the camera sees it through the open pair, none while it is
+    // shut (`here`). All of them are measured for `lose_unmeasured`.
     let mut bodies: Vec<(u32, [f32; 3])> = Vec::new();
+    let mut body_ids: Vec<u32> = Vec::new();
+    // The place each actor's body is in (#5771), and that place's collision world.
+    let staged_world = staged_phys.as_deref().and_then(|s| s.0.as_deref());
+    let place_of = |id: u32| u8::from(staged_actors.as_deref().is_some_and(|s| s.0.contains(&id)));
+    let world_of = |place: u8| if place == 0 { phys.as_deref() } else { staged_world };
     for ((rig, g, vis, dying, corpse, name), puppet) in &actors {
         if !vis.get() || (puppet && !rt.game.is_coop_actor(FormId(rig.reference))) {
             continue;
         }
+        let place = place_of(rig.reference);
         if dying || corpse || rt.game.is_dead(FormId(rig.reference)) {
             let feet = bevy_to_game(g.translation()).to_array();
-            bodies.push((rig.reference, body_point(phys.as_deref(), rig.reference, feet)));
+            body_ids.push(rig.reference);
+            if let Some(at) = here(place, body_point(world_of(place), rig.reference, feet)) {
+                bodies.push((rig.reference, at));
+            }
             continue;
         }
         let feet = bevy_to_game(g.translation()).to_array();
@@ -954,10 +1143,12 @@ fn measure(
         // "Actor 0010634A EasyPete" → "EasyPete 0010634A".
         let edid = name.and_then(|n| n.as_str().split_whitespace().nth(2)).unwrap_or("");
         let label = format!("{edid} {:08X}", rig.reference).trim().to_string();
-        let eyes = eyes_of(phys.as_deref(), rig.reference, feet, EYE_HEIGHT * scale);
+        let w = world_of(place);
+        let eyes = eyes_of(w, rig.reference, feet, EYE_HEIGHT * scale);
         people.push(Person {
             id: rig.reference,
             label,
+            place,
             feet,
             eyes,
             forward: [flat.x, flat.y],
@@ -967,8 +1158,8 @@ fn measure(
             running: speed > RUNNING_SPEED,
             sneaking: rt.game.sneaks(FormId(rig.reference)),
             turning: turning(rig.reference, flat.x.atan2(flat.y), &mut state.headings),
-            swimming: phys.as_deref().and_then(|p| p.npcs.get(&rig.reference)).is_some_and(|n| n.ch.swimming),
-            in_air: phys.as_deref().and_then(|p| p.npcs.get(&rig.reference)).is_some_and(|n| !n.ch.grounded && !n.ch.swimming),
+            swimming: w.and_then(|p| p.npcs.get(&rig.reference)).is_some_and(|n| n.ch.swimming),
+            in_air: w.and_then(|p| p.npcs.get(&rig.reference)).is_some_and(|n| !n.ch.grounded && !n.ch.swimming),
         });
     }
     state.last.retain(|_, (_, t)| now - *t < 5.0);
@@ -1008,8 +1199,8 @@ fn measure(
     let mut sunlit = vec![true; people.len()];
     if let Some(d) = sun {
         // Who stands in the loaded collision is lit when nothing is between it and the
-        // sun; the rest count as lit.
-        let loaded: Vec<usize> = (0..people.len()).filter(|&i| phys.as_deref().is_some_and(|ph| ph.ready_at(people[i].feet))).collect();
+        // sun; the rest count as lit (the staged place's too, #5771: its sky is not this one).
+        let loaded: Vec<usize> = (0..people.len()).filter(|&i| people[i].place == 0 && phys.as_deref().is_some_and(|ph| ph.ready_at(people[i].feet))).collect();
         let rays: Vec<_> = loaded.iter().map(|&i| {
             let chest = people[i].chest();
             (chest, std::array::from_fn(|k| chest[k] + d[k] * SUN_REACH))
@@ -1062,6 +1253,10 @@ fn measure(
         state.stats.shots_heard += 1;
     }
     let mut phys = phys.as_deref_mut();
+    // The staged place's collision world (seamless doors, #5771), and whether each place is
+    // outdoors (the landscape's sight where the collision ends).
+    let mut staged_w = staged_phys.as_deref_mut().and_then(|s| s.0.as_deref_mut());
+    let exteriors = [exterior, staged_w.as_deref().is_some_and(|s| s.location().interior.is_none())];
     let mut changes: Vec<BandChange> = Vec::new();
     let mut player_bands: Vec<(usize, fnv_game::detection::Detection)> = Vec::new();
     let (mut pairs, mut far_pairs, mut far_detected) = (0, 0, 0);
@@ -1105,14 +1300,21 @@ fn measure(
             let run_mode = if p.id == FormId::PLAYER_REF.0 { player_run_mode } else { p.running };
             g.set_motion(FormId(p.id), Motion { moving: p.moving, running: p.running, sneaking: p.sneaking, turning: p.turning, run_mode, swimming: p.swimming, in_air: p.in_air });
         }
-        // Every two within reach of each other, both ways; the player detects too.
-        let feet: Vec<[f32; 3]> = people.iter().map(|p| p.feet).collect();
-        let near_player: Vec<bool> = feet.iter().map(|f| distance(*f, player.feet) <= reach).collect();
-        let within = fnv_game::sight::pairs_within(&feet, reach);
+        // Every two within reach of each other, both ways; the player detects too. Across
+        // the open seamless pair (#5771) only those whose eyes meet through its opening, at
+        // their distance through it ([`pairs_by_place`]).
+        let placed: Vec<(u8, [f32; 3], [f32; 3])> = people.iter().map(|p| (p.place, p.feet, p.eyes)).collect();
+        // Where each one is as the player sees it: the staged place's through the open pair,
+        // none while it is shut.
+        let from_player: Vec<Option<([f32; 3], [f32; 3])>> = people.iter().map(|p| p.seen().in_frame(0, pair.as_ref())).collect();
+        let near_player: Vec<bool> = from_player.iter().map(|s| s.is_some_and(|(f, _)| distance(f, player.feet) <= reach)).collect();
+        let within = pairs_by_place(&placed, pair.as_ref(), reach);
         // The player sees every drawn actor, whatever the distance (out of reach it is
         // hidden): player.GetLineOfSight Ringo read 1 at 6,682 units [observed: capture
-        // detection-1 det2, 2026-10-17].
-        let beyond: Vec<(usize, usize)> = (1..people.len()).filter(|&j| !near_player[j]).map(|j| (0, j)).collect();
+        // detection-1 det2, 2026-10-17]. One in the staged place only where its eyes are seen
+        // through the open pair's opening [design, #5771].
+        let through = |j: usize| pair.as_ref().zip(from_player[j]).is_some_and(|(p, (_, eyes))| p.crossing(0, people[0].eyes, eyes).is_some());
+        let beyond: Vec<(usize, usize)> = (1..people.len()).filter(|&j| !near_player[j] && (people[j].place == 0 || through(j))).map(|j| (0, j)).collect();
         let ordered = within.into_iter().flat_map(|(a, b)| [(a, b), (b, a)]).chain(beyond);
         // SetAllVisible this frame: NPCs skip the line-of-sight rays and see what they
         // look at [documented: GECK wiki SetAllVisible]; the player's sight is the
@@ -1157,7 +1359,10 @@ fn measure(
             for (k, from, camera) in asked {
                 let (d, t) = (&people[ordered[k].0], &people[ordered[k].1]);
                 let key = (d.id, t.id, camera);
-                let (chest, eyes) = (t.chest(), t.eyes);
+                // The target as the detector sees it: through the open pair from the other
+                // place (#5771).
+                let (tf, eyes) = t.seen_by(d, pair.as_ref());
+                let chest = chest_at(tf, eyes);
                 match kept_before.get(&key).filter(|s| s.still(from, chest, eyes)) {
                     Some(s) if !check => {
                         answers[k] = s.clear;
@@ -1195,8 +1400,8 @@ fn measure(
                 }
             }
             budget = budget.saturating_sub(cast.len());
-            let asks: Vec<_> = cast.iter().map(|&(_, from, _, chest, eyes)| (from, [chest, eyes])).collect();
-            for (&(k, from, key, chest, eyes), clear) in cast.iter().zip(sights(phys.as_deref_mut(), land, world, exterior, &asks, &mut counts)) {
+            let asks: Vec<_> = cast.iter().map(|&(k, from, _, chest, eyes)| (people[ordered[k].0].place, from, [chest, eyes])).collect();
+            for (&(k, from, key, chest, eyes), clear) in cast.iter().zip(sights_by_place(phys.as_deref_mut(), staged_w.as_deref_mut(), land, world, exteriors, pair.as_ref(), &asks, &mut counts)) {
                 answers[k] = clear;
                 kept_now.insert(key, KeptSight { from, chest, eyes, clear, cast: true, age: 0 });
             }
@@ -1209,13 +1414,18 @@ fn measure(
         let camera_asks: Vec<_> = (0..ordered.len())
             .filter_map(|k| {
                 let (d, t) = (&people[ordered[k].0], &people[ordered[k].1]);
-                d.camera.filter(|&(at, ahead)| in_view(at, ahead, t.chest())).map(|(at, _)| (k, at, true))
+                let (tf, te) = t.seen_by(d, pair.as_ref());
+                d.camera.filter(|&(at, ahead)| in_view(at, ahead, chest_at(tf, te))).map(|(at, _)| (k, at, true))
             })
             .collect();
         let mut camera_sight = vec![false; ordered.len()];
         look(camera_asks, &mut camera_sight);
-        // The bodies the camera sees: player.GetLineOfSight on a dead actor (#3232).
-        let seen = bodies_seen(people[0].camera, &bodies, |asks| sights(phys.as_deref_mut(), land, world, exterior, asks, &mut counts));
+        // The bodies the camera sees: player.GetLineOfSight on a dead actor (#3232); the
+        // staged place's through the open pair (#5771).
+        let seen = bodies_seen(people[0].camera, &bodies, |asks| {
+            let placed: Vec<_> = asks.iter().map(|&(from, to)| (0u8, from, to)).collect();
+            sights_by_place(phys.as_deref_mut(), staged_w.as_deref_mut(), land, world, exteriors, pair.as_ref(), &placed, &mut counts)
+        });
         g.set_camera_sights(seen);
         for (k, &(i, j)) in ordered.iter().enumerate() {
             let (d, t) = (&people[i], &people[j]);
@@ -1223,11 +1433,14 @@ fn measure(
             let aware = g.awareness.get(FormId(d.id));
             let alert = aware.is_some_and(|a| a.state.in_combat());
             let in_combat_with_someone_else = in_combat_with_someone_else(aware, FormId(t.id));
-            let dist = distance(d.feet, t.feet);
-            let target = t.chest();
+            // The target where the detector sees it: through the open pair from the other
+            // place (#5771).
+            let (tf, te) = t.seen_by(d, pair.as_ref());
+            let dist = distance(d.feet, tf);
+            let target = chest_at(tf, te);
             let sit = Situation {
                 distance: dist as f64,
-                exterior,
+                exterior: exteriors[usize::from(d.place.min(1))],
                 line_of_sight: eye_sight[k],
                 in_view: in_view(d.view, d.forward, target),
                 light: light[j],
@@ -1244,7 +1457,7 @@ fn measure(
             let (det, before) = g.detect(&settings, FormId(d.id), FormId(t.id), &sit);
             // The player's own detection feeds the script functions only.
             if !by_player {
-                g.observe_threat(FormId(d.id), FormId(t.id), &det, t.feet);
+                g.observe_threat(FormId(d.id), FormId(t.id), &det, tf);
             }
             pairs += 1;
             if !near_player[i] && !near_player[j] {
@@ -1267,7 +1480,7 @@ fn measure(
         // Knocked-out actors can be rendered as bodies and left out of the pair
         // measurements. They are still loaded and can resume a script's order.
         let loaded: BTreeSet<FormId> = people.iter().map(|p| FormId(p.id))
-            .chain(bodies.iter().map(|&(id, _)| FormId(id)).filter(|&id| !g.is_dead(id)))
+            .chain(body_ids.iter().map(|&id| FormId(id)).filter(|&id| !g.is_dead(id)))
             .collect();
         g.lose_unmeasured(&loaded);
 
@@ -1287,25 +1500,28 @@ fn measure(
             raised[2] += 1;
         }
         let evs: Vec<DetectionEvent> = g.take_detection_events().into_iter().filter(|ev| !((unseen() || g.toggles.detection_off) && ev.owner == FormId::PLAYER_REF)).collect();
-        // Actors hear events; the player (first) does not take part.
-        let mut hearers: Vec<(usize, usize, f32)> = Vec::new();
+        // Actors hear events; the player (first) does not take part. An event (in the current
+        // place's coordinates) is heard in the staged place through the open pair (#5771), at
+        // its distance through it; not while the pair is shut.
+        let mut hearers: Vec<(usize, usize, f32, [f32; 3])> = Vec::new();
         for (e, ev) in evs.iter().enumerate() {
             for (i, d) in people.iter().enumerate().skip(1) {
-                let dist = distance(d.feet, ev.at);
+                let Some((at, _)) = (Seen { place: 0, feet: ev.at, eyes: ev.at }).in_frame(d.place, pair.as_ref()) else { continue };
+                let dist = distance(d.feet, at);
                 if FormId(d.id) != ev.owner && dist <= reach {
-                    hearers.push((e, i, dist));
+                    hearers.push((e, i, dist, at));
                 }
             }
         }
-        let asks: Vec<_> = hearers.iter().map(|&(e, i, _)| (people[i].eyes, [evs[e].at, evs[e].at])).collect();
-        let heard_sight = sights(phys.take(), land, world, exterior, &asks, &mut counts);
+        let asks: Vec<_> = hearers.iter().map(|&(_, i, _, at)| (people[i].place, people[i].eyes, [at, at])).collect();
+        let heard_sight = sights_by_place(phys.take(), staged_w.take(), land, world, exteriors, pair.as_ref(), &asks, &mut counts);
         events += evs.len();
-        for (&(e, i, dist), clear) in hearers.iter().zip(heard_sight) {
+        for (&(e, i, dist, _), clear) in hearers.iter().zip(heard_sight) {
             let (ev, d) = (evs[e], &people[i]);
             {
                 let sit = Situation {
                     distance: dist as f64,
-                    exterior,
+                    exterior: exteriors[usize::from(d.place.min(1))],
                     line_of_sight: clear,
                     // An event is heard, not seen [hypothesis].
                     in_view: false,
@@ -1328,7 +1544,10 @@ fn measure(
             // Hit by someone it would leave alone: it may turn on them (assault,
             // friendly fire; `fnv_game::provocation`).
             g.attacked_by(FormId(id), FormId(by));
-            let Some(at) = people.iter().find(|p| p.id == by).map(|p| p.feet) else { continue };
+            // Where the one who hit it stood, as it sees that place (#5771: through the open
+            // pair from the other place).
+            let Some(a) = people.iter().find(|p| p.id == by) else { continue };
+            let at = people.iter().find(|p| p.id == id).map_or(a.feet, |v| a.seen_by(v, pair.as_ref()).0);
             if g.hurt_by(FormId(id), FormId(by), at) {
                 hurt += 1;
             }
@@ -1338,7 +1557,9 @@ fn measure(
         g.settle_awareness();
         // Who started fighting or noticed a hostile alarms its comrades near it
         // (`fnv_game::combat_group`); only those measured here: drawn (the loaded area).
-        let near: std::collections::BTreeMap<FormId, [f32; 3]> = people.iter().map(|p| (FormId(p.id), p.feet)).collect();
+        // The staged place's through the open pair, in the current place's coordinates; not
+        // while it is shut (#5771).
+        let near: std::collections::BTreeMap<FormId, [f32; 3]> = people.iter().filter_map(|p| p.seen().in_frame(0, pair.as_ref()).map(|(f, _)| (FormId(p.id), f))).collect();
         g.raise_alarms(&near);
         g.end_detection_round();
         let held = std::mem::take(&mut g.awareness.held_back);
@@ -1565,6 +1786,56 @@ fn report(mut exit: MessageReader<AppExit>, state: Res<DetectionState>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fnv_world::doorway::{DoorFrame, PairTransform};
+
+    /// An exterior door facing +y (the current place) and the interior door it leads to,
+    /// facing +x (the staged place), standing open.
+    fn open() -> OpenPair {
+        let near = DoorFrame { origin: [1000.0, 2000.0, 100.0], n: [0.0, 1.0], half_width: 50.0, height: 200.0 };
+        let far = DoorFrame { origin: [-40.0, 300.0, 0.0], n: [1.0, 0.0], half_width: 50.0, height: 200.0 };
+        OpenPair { door: 1, partner: 2, near, far, map: PairTransform::between(&near, &far) }
+    }
+
+    /// #5771: an actor in the other place is seen through the open pair, where the pair's map
+    /// puts it (as far behind the door here as it stands in front of the door there), and not
+    /// at all while no pair stands open; from its own place, as it is.
+    #[test]
+    fn an_actor_in_the_other_place_is_seen_through_the_open_pair_only() {
+        let pair = open();
+        let s = Seen { place: 1, feet: pair.far.world([0.0, 100.0, 0.0]), eyes: pair.far.world([0.0, 100.0, 112.0]) };
+        assert_eq!(s.in_frame(1, Some(&pair)), Some((s.feet, s.eyes)));
+        let (feet, eyes) = s.in_frame(0, Some(&pair)).unwrap();
+        let l = pair.near.local(feet);
+        assert!(l[0].abs() < 1e-3 && (l[1] + 100.0).abs() < 1e-3 && l[2].abs() < 1e-3, "{l:?}");
+        assert!((eyes[2] - feet[2] - 112.0).abs() < 1e-3);
+        assert_eq!(s.in_frame(0, None), None);
+        // And back: the current place's player as seen from the staged place.
+        let me = Seen { place: 0, feet, eyes };
+        let (back, _) = me.in_frame(1, Some(&pair)).unwrap();
+        assert!((back[0] - s.feet[0]).abs() < 1e-2 && (back[1] - s.feet[1]).abs() < 1e-2);
+    }
+
+    /// #5771: two actors in two places are a detection pair only while the pair stands open,
+    /// within reach through it, and where the line from one's eyes to the other's passes the
+    /// opening; actors of one place pair as ever.
+    #[test]
+    fn pairs_across_places_form_only_where_eyes_meet_through_the_opening() {
+        let pair = open();
+        let at = |f: &DoorFrame, u: f32, n: f32| (f.world([u, n, 0.0]), f.world([u, n, 112.0]));
+        let (a, b, c) = (at(&pair.near, 0.0, 200.0), at(&pair.far, 0.0, 150.0), at(&pair.far, 600.0, 50.0));
+        // In front of the door here; in front of the door there, in line; off to the side
+        // in the room beyond, where the line to it meets the wall beside the opening.
+        let people = [(0, a.0, a.1), (1, b.0, b.1), (1, c.0, c.1)];
+        let across = |got: &[(usize, usize)]| got.iter().filter(|&&(i, j)| people[i].0 != people[j].0).copied().collect::<Vec<_>>();
+        let got = pairs_by_place(&people, Some(&pair), 2000.0);
+        assert_eq!(across(&got), vec![(0, 1)]);
+        assert!(got.contains(&(1, 2)) || got.contains(&(2, 1)), "{got:?}");
+        assert!(across(&pairs_by_place(&people, None, 2000.0)).is_empty(), "a shut door joins no pair");
+        assert!(across(&pairs_by_place(&people, Some(&pair), 300.0)).is_empty(), "350 units through the doorway is out of reach");
+        // With everyone in the current place: as `pairs_within` has it.
+        let here = [(0, a.0, a.1), (0, [a.0[0] + 100.0, a.0[1], a.0[2]], a.1)];
+        assert_eq!(pairs_by_place(&here, Some(&pair), 2000.0), fnv_game::sight::pairs_within(&[here[0].1, here[1].1], 2000.0));
+    }
 
     #[test]
     fn a_lit_puppet_alone_gets_the_chest_light() {
@@ -1699,7 +1970,7 @@ mod tests {
         let d = Settings::default();
         let (normal, silent) = (d.firing_sound("Normal"), d.firing_sound("Silent"));
         assert!(silent < normal);
-        let shot = |shooter: u32, mods: u8| ShotFired { projectile: FormId(1), weapon: FormId(2), mods, shooter: FormId(shooter), at: None, dir: None };
+        let shot = |shooter: u32, mods: u8| ShotFired { projectile: FormId(1), weapon: FormId(2), mods, shooter: FormId(shooter), at: None, dir: None, place: 0 };
         let heard = |w: &WeaponStats, mods: u8| {
             let mut state = DetectionState::default();
             hear_shot(&mut state, Some(w), &shot(7, mods));

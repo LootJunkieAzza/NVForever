@@ -57,7 +57,7 @@ use fnv_combat::rng::SplitMix;
 use fnv_sim::FormId;
 use nvf_assets::model::ModelCtx;
 use nvf_play::combat::{Combat, ImpactFx};
-use nvf_play::phys::PhysState;
+use nvf_play::phys::{PhysState, StagedPhys};
 use nvf_play::sfx::Sfx;
 use bevy::mesh::skinning::SkinnedMesh;
 use nvf_assets::actor::{skin_weights, LimbShape};
@@ -65,7 +65,7 @@ use nvf_play::RefVisual;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::limbs::ActorRig;
-use crate::world::{CellEntity, Streamer, WorldRoot};
+use crate::world::{CellEntity, StagedRoot, StagedStreamer, Streamer, WorldRoot};
 
 /// The render layer of decals: drawn by the main camera only, the one with a depth
 /// prepass (main.rs `setup`).
@@ -287,6 +287,12 @@ pub fn quarter(k: u32) -> Affine2 {
     Affine2::from_scale_angle_translation(Vec2::splat(0.5), 0.0, Vec2::new((k % 2) as f32 * 0.5, (k / 2 % 2) as f32 * 0.5))
 }
 
+/// The current and staged world roots.
+type PlaceRoots<'w, 's> = Query<'w, 's, (Entity, &'static GlobalTransform, Has<StagedRoot>), Or<(With<WorldRoot>, With<StagedRoot>)>>;
+
+/// The current and staged streamers, and the cells' transforms.
+type PlaceStreamers<'w, 's> = (Option<Res<'w, Streamer>>, Option<Res<'w, StagedStreamer>>, Query<'w, 's, &'static Transform, With<CellEntity>>);
+
 /// An actor's drawn shape, for the line cast onto the body.
 type DrawnShape = (&'static RefVisual, &'static LimbShape, &'static Mesh3d, Option<&'static SkinnedMesh>, &'static GlobalTransform, &'static InheritedVisibility);
 
@@ -294,18 +300,18 @@ type DrawnShape = (&'static RefVisual, &'static LimbShape, &'static Mesh3d, Opti
 fn place(
     mut commands: Commands,
     mut landed: MessageReader<ImpactFx>,
-    phys: Option<Res<PhysState>>,
+    (phys, staged_phys): (Option<Res<PhysState>>, Option<Res<StagedPhys>>),
     sfx: Option<Res<Sfx>>,
     cfg: Option<Res<DecalConfig>>,
     mut models: ModelCtx,
     mut materials: ResMut<Assets<ForwardDecalMaterial<StandardMaterial>>>,
     mut st: ResMut<Decals>,
-    root: Query<(Entity, &GlobalTransform), With<WorldRoot>>,
+    roots: PlaceRoots,
     (rigs, nodes): (Query<&ActorRig>, Query<&GlobalTransform>),
-    (streamer, cells): (Option<Res<Streamer>>, Query<&Transform, With<CellEntity>>),
+    (streamer, staged_streamer, cells): PlaceStreamers,
     shapes: Query<DrawnShape>,
 ) {
-    let (Some(sfx), Ok((world_root, root_place))) = (sfx, root.single()) else {
+    let Some(sfx) = sfx else {
         landed.clear();
         return;
     };
@@ -319,6 +325,15 @@ fn place(
             continue;
         }
         st.splatters += u32::from(hit.splatter);
+        // [design, #5771] A decal goes on in the place its impact is in: under that place's
+        // root (the staged place's beyond a seamless doorway), in its drawn cells, over its
+        // water.
+        let Some((world_root, root_place, _)) = roots.iter().find(|r| r.2 == (hit.place == 1)) else { continue };
+        let (place_streamer, place_phys) = if hit.place == 0 {
+            (streamer.as_deref(), phys.as_deref())
+        } else {
+            (staged_streamer.as_deref().map(|s| &s.0), staged_phys.as_deref().and_then(|s| s.0.as_deref()))
+        };
         let Some(impact) = sfx.forms.impacts.get(&hit.impact) else { continue };
         let Some((set, data)) = sfx.forms.decal(impact) else { continue };
         let Some(set_id) = impact.texture_set else { continue };
@@ -417,7 +432,7 @@ fn place(
         };
         // Elsewhere: the drawn cell it lies in (exterior by its grid square), which takes
         // it away when it unloads.
-        let cell = match (&bone, streamer.as_deref()) {
+        let cell = match (&bone, place_streamer) {
             (Some(_), _) => None,
             (None, Some(s)) => {
                 let key = if s.interior.is_some() { (i32::MIN, i32::MIN) } else { fnv_world::cell_of(point.x, point.y) };
@@ -469,7 +484,7 @@ fn place(
                 // A placed pool can have a thin physics volume above its bed. Its
                 // visible surface still refracts marks deeper than the volume [design].
                 before_transmission: hit.actor.is_none()
-                    && phys.as_ref().and_then(|p| p.world.water_surface_at(point.x, point.y)).is_some_and(|height| point.z < height),
+                    && place_phys.and_then(|p| p.world.water_surface_at(point.x, point.y)).is_some_and(|height| point.z < height),
             },
         });
         let side = data.side(st.rng.next_f32());
@@ -786,7 +801,7 @@ mod tests {
         let before = world.resource::<Decals>().placed;
         let mut hits = world.resource_mut::<Messages<ImpactFx>>();
         hits.clear();
-        hits.write(ImpactFx { impact, shooter: FormId(0), point: [5.0, 6.0, 7.0], normal: [0.0, 0.0, 1.0], dir: [0.0, 0.0, -1.0], actor: None, no_spray: splatter, no_decal: false, splatter });
+        hits.write(ImpactFx { impact, shooter: FormId(0), point: [5.0, 6.0, 7.0], normal: [0.0, 0.0, 1.0], dir: [0.0, 0.0, -1.0], actor: None, no_spray: splatter, no_decal: false, splatter, place: 0 });
         world.run_system_once(place).unwrap();
         assert_eq!(world.resource::<Decals>().placed, before + 1, "actual impact producer must create the recipient");
         let entity = world.resource::<Decals>().live.back().unwrap().entity;
@@ -981,11 +996,11 @@ mod tests {
     }
 
     fn hit_world(x: f32) -> ImpactFx {
-        ImpactFx { impact: FormId(0x202), shooter: FormId(0), point: [x, 0.0, 0.0], normal: [0.0, 0.0, 1.0], dir: [0.0, 0.0, -1.0], actor: None, no_spray: false, no_decal: false, splatter: false }
+        ImpactFx { impact: FormId(0x202), shooter: FormId(0), point: [x, 0.0, 0.0], normal: [0.0, 0.0, 1.0], dir: [0.0, 0.0, -1.0], actor: None, no_spray: false, no_decal: false, splatter: false, place: 0 }
     }
 
     fn hit_actor(actor: u32) -> ImpactFx {
-        ImpactFx { impact: FormId(0x202), shooter: FormId(0), point: [0.0, 0.0, 0.0], normal: [0.0, 0.0, 1.0], dir: [0.0, 0.0, -1.0], actor: Some(actor), no_spray: false, no_decal: false, splatter: false }
+        ImpactFx { impact: FormId(0x202), shooter: FormId(0), point: [0.0, 0.0, 0.0], normal: [0.0, 0.0, 1.0], dir: [0.0, 0.0, -1.0], actor: Some(actor), no_spray: false, no_decal: false, splatter: false, place: 0 }
     }
 
     /// #3776: A world decal under the limit stays indefinitely (well past `DECAL_LIFETIME`),

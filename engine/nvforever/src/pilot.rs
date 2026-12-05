@@ -2827,7 +2827,7 @@ fn engage(p: &mut Pilot, h: &mut Hands, name: &str, f: &mut Fight, w: &mut Walk)
     let in_range = |h: &mut Hands, reach: f32, rise: f32| {
         h.phys.world.actor_aim_point(target.0).is_some_and(|at| {
             let eye = h.player.eye();
-            hdist(eye, at) <= reach && (eye[2] - at[2]).abs() < rise && crate::combat_tactics::shot_clear(Some(&mut *h.phys), eye, None, at, [at[0], at[1], at[2] + 40.0]).is_some()
+            hdist(eye, at) <= reach && (eye[2] - at[2]).abs() < rise && crate::combat_tactics::shot_clear(&mut crate::detection::Sight::of(Some(&mut *h.phys)), eye, None, at, [at[0], at[1], at[2] + 40.0]).is_some()
         })
     };
     let walked = if in_range(h, reach, rise) { Walked::There } else { walk(p, w, h) };
@@ -2857,7 +2857,7 @@ fn engage(p: &mut Pilot, h: &mut Hands, name: &str, f: &mut Fight, w: &mut Walk)
             let at = h.phys.world.actor_aim_point(target.0).or_else(|| h.game(|g| where_is(g, target)).flatten().map(|(_, pos)| [pos[0], pos[1], pos[2] + 80.0]));
             // The line of fire, as the NPCs judge it: to the trunk, else the head.
             let eye = h.player.eye();
-            let clear = at.and_then(|at| crate::combat_tactics::shot_clear(Some(&mut *h.phys), eye, None, at, [at[0], at[1], at[2] + 40.0]));
+            let clear = at.and_then(|at| crate::combat_tactics::shot_clear(&mut crate::detection::Sight::of(Some(&mut *h.phys)), eye, None, at, [at[0], at[1], at[2] + 40.0]));
             if let Some(at) = clear.or(at) {
                 let cross: Option<Crosshair> = h.control.crosshair;
                 (h.player.heading, h.player.pitch) = Crosshair::aim_at(cross.as_ref(), eye, at);

@@ -233,6 +233,7 @@ pub(crate) fn tick(
     mut sounds: MessageWriter<PlaySound>,
     mut changed: MessageWriter<RefChanged>,
     mut idle_key: Local<Option<MinesIdleKey>>,
+    staged: Option<Res<crate::seamless::Staged>>,
 ) {
     let dt = time.delta_secs();
     let m = &mut *mines;
@@ -253,7 +254,15 @@ pub(crate) fn tick(
     let settled = c.take_settled();
     let had_settled = !settled.is_empty();
     for s in settled {
-        let cell = sim.world.peek(s.actor).and_then(|a| a.cell).or_else(|| sim.world.peek(FormId::PLAYER_REF).and_then(|a| a.cell));
+        // One that came to rest beyond a seamless doorway lies in the staged place's cell
+        // (#5771).
+        let cell = if s.place == 1 {
+            let cell = crate::combat::staged_cell(staged.as_deref(), &sim, s.point);
+            info!("seamless: {} rests in the staged place, cell {cell:?}", s.proj);
+            cell
+        } else {
+            sim.world.peek(s.actor).and_then(|a| a.cell).or_else(|| sim.world.peek(FormId::PLAYER_REF).and_then(|a| a.cell))
+        };
         match sim.world.place(s.proj, cell, s.point, [0.0, 0.0, heading(s.dir)], 1) {
             Ok(id) => {
                 if let Ok(r) = sim.world.get(id) {
