@@ -865,10 +865,20 @@ fn follow(net: Res<RouletteNet>, mut screen: ResMut<RouletteScreen>, mut sim: Re
             }
             sounds.write(PlaySound { sound: sounds::SPIN, at: None });
         }
-        shared::Phase::Betting => c.seen = Some(v.round),
+        shared::Phase::Betting => betting_again(c, v.round),
         // A spin told while the last one is still being paid waits for the wheel.
         shared::Phase::Spinning => {}
     }
+}
+
+/// The host's wheel is back to betting at `round` without this player's spin having been
+/// thrown: the Finish Bet asked just before (the wheel was still paying the last spin, where
+/// the host drops it) is not waiting for anything any more, so the player can ask again
+/// (a spin that was thrown clears it where it begins).
+fn betting_again(c: &mut Coop, round: u32) {
+    c.seen = Some(round);
+    c.asked = None;
+    c.wait_line = None;
 }
 
 /// The bets as the host takes them (a bet point's index, its stake): at most
@@ -1021,6 +1031,14 @@ pub fn report_progress_fixture(step: usize) -> RouletteScreen {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_finish_bet_the_host_dropped_while_spinning_can_be_asked_again() {
+        let mut c = Coop { id: 1, seen: Some(3), asked: Some(10.0), synced: None, others: Vec::new(), wait_line: Some("Waiting for other bets...".into()) };
+        // The host's wheel comes back to betting at round 4 and never threw this player's ball.
+        betting_again(&mut c, 4);
+        assert_eq!((c.seen, c.asked, c.wait_line.clone()), (Some(4), None, None));
+    }
     use fnv_game::casino::Closed;
 
     #[test]
