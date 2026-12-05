@@ -6,6 +6,7 @@
 //! - [`bos`]: clean-room `Data/BaseObjectSwapper/*.ini` placement swap rules
 //! - [`doorway`]: door openings and the map between a door pair's places (seamless doors)
 //! - [`fields`]: schema-decoded access to one record's subrecords
+//! - [`gate`]: how a gate model's Open sequence moves its pieces, and the gate a load door stands at (seamless doors)
 //! - [`image_modifier`]: image space modifiers as animated screen effects
 //! - [`imagespace`]: image spaces and the weather's adapters (the colour grade)
 //! - [`imposter`]: references drawn at any distance while the player is in a region listing them
@@ -27,6 +28,7 @@ pub mod bos;
 pub mod doorway;
 pub mod effect_shader;
 pub mod fields;
+pub mod gate;
 pub mod grass;
 pub mod image_modifier;
 pub mod imagespace;

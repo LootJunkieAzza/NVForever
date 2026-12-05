@@ -87,6 +87,18 @@ pub fn run(cmd: SimCmd) -> anyhow::Result<Value> {
             let refs = RefTable::build(&lo, &schema);
             Ok(seamless_doors(&lo, &schema, &forms, &refs, &vfs, &nif))
         }
+        SimCmd::Gates { lo: lo_args, schema: schema_dir, nif_schema } => {
+            let plugins = open_load_order(&lo_args)?;
+            let lo = LoadOrder::new(&plugins)?;
+            let schema = Schema::load_dir(&schema_dir)?;
+            let nif_dir = nif_schema.unwrap_or_else(|| schema_dir.parent().map(|p| p.join("nif")).unwrap_or_default());
+            let nif = fnv_nif::Schema::load_dir(&nif_dir).with_context(|| nif_dir.display().to_string())?;
+            let vfs = fnv_vfs::Vfs::open_default(&lo_args.data_dir).with_context(|| lo_args.data_dir.display().to_string())?;
+            let forms = FormStore::build(&lo, &schema);
+            let ix = fnv_world::WorldIndex::build(&lo, &schema);
+            let refs = RefTable::from_index(&lo, &schema, &ix);
+            Ok(crate::gates::gates(&lo, &schema, &forms, &refs, &ix, &vfs, &nif))
+        }
         SimCmd::ActivatorModels { lo: lo_args, schema: schema_dir, nif_schema } => {
             let plugins = open_load_order(&lo_args)?;
             let lo = LoadOrder::new(&plugins)?;
@@ -265,28 +277,32 @@ fn door_models(lo: &LoadOrder, schema: &Schema, forms: &FormStore, refs: &RefTab
 /// (docs/design/seamless-doors.md, #5771). Observational: it checks the class rules
 /// against the data.
 fn seamless_doors(lo: &LoadOrder, schema: &Schema, forms: &FormStore, refs: &RefTable, vfs: &fnv_vfs::Vfs, nif: &fnv_nif::Schema) -> Value {
-    use fnv_world::doorway::{classify, door_frame, pair_class, DoorInputs, DoorKind, PairClass};
-    // Sequence names per model: (Open and Close, any other).
-    let mut models: BTreeMap<String, (bool, bool)> = BTreeMap::new();
+    use fnv_world::doorway::{classify, classify_played, door_frame, pair_class, DoorInputs, DoorKind, PairClass};
+    // Sequence names per model: (Open and Close, any other), and whether its Open sequence
+    // slides, lifts, rolls or tips a piece (`fnv_world::gate::plays`).
+    let mut models: BTreeMap<String, (bool, bool, bool)> = BTreeMap::new();
     type Kind = (DoorKind, &'static str, Option<String>, Value);
     let mut kind_of = |door: FormId| -> Option<Kind> {
         let p = refs.get(door)?;
         let d = fnv_world::placed::door_record(lo, schema, p.base.0)?;
-        let (open_close, other_sequences) = match d.model.as_deref() {
-            None => (false, false),
+        let (open_close, other_sequences, plays) = match d.model.as_deref() {
+            None => (false, false, false),
             Some(m) => *models.entry(m.to_string()).or_insert_with(|| {
                 let names: Vec<String> = door_model(vfs, nif, m)
                     .map(|(s, _)| s.iter().filter_map(|s| s["name"].as_str().map(str::to_string)).collect())
                     .unwrap_or_default();
                 let has = |n: &str| names.iter().any(|x| x.eq_ignore_ascii_case(n));
-                (has("Open") && has("Close"), names.iter().any(|x| !x.eq_ignore_ascii_case("Open") && !x.eq_ignore_ascii_case("Close")))
+                (has("Open") && has("Close"), names.iter().any(|x| !x.eq_ignore_ascii_case("Open") && !x.eq_ignore_ascii_case("Close")), crate::gates::model_plays(vfs, nif, m))
             }),
         };
         let marker = p.teleport.and_then(|tp| refs.get(tp.door)).and_then(|q| q.teleport).filter(|t| t.door == door).map(|t| t.pos);
         let scale = p.scale.unwrap_or(1.0);
         let frame = d.bounds.and_then(|b| door_frame(p.pos, p.rot, scale, b, marker.unwrap_or(p.pos)));
         let thickness = d.bounds.map_or(0.0, |(lo, hi)| (hi[0] - lo[0]).min(hi[1] - lo[1]) * scale);
-        let (k, why) = classify(&DoorInputs { frame, flags: d.flags, open_close, other_sequences, thickness, marker });
+        // Whether the model splits into two leaves is nvforever's to read from its shapes
+        // (`ModelCtx::door_halves`): a double door is listed by its records here, as Instant.
+        let inputs = DoorInputs { frame, flags: d.flags, open_close, other_sequences, thickness, marker, two_leaves: false };
+        let (k, why) = if plays { classify_played(&inputs) } else { classify(&inputs) };
         // The frame's width, height and thickness, and the arrival marker in the frame.
         let shape = frame.map_or(Value::Null, |f| {
             json!({"width": 2.0 * f.half_width, "height": f.height, "thickness": thickness, "marker": marker.map(|m| f.local(m))})
@@ -296,6 +312,8 @@ fn seamless_doors(lo: &LoadOrder, schema: &Schema, forms: &FormStore, refs: &Ref
     let kind_name = |k: DoorKind| match k {
         DoorKind::Sequenced => "sequenced",
         DoorKind::Leaf => "leaf",
+        DoorKind::Double => "double",
+        DoorKind::Played => "played",
         DoorKind::Instant => "instant",
     };
     let mut by_link: BTreeMap<String, u64> = BTreeMap::new();

@@ -56,6 +56,12 @@ const CROSS_MARGIN: f32 = 8.0;
 /// An actor walks this many of its radii behind the plane of the door it walks through, and
 /// as far in front of the one it comes out of [design, #5771].
 const RADII_THROUGH: f32 = 2.0;
+/// An actor off to the side of the opening lines up this far inside the width its centre may
+/// pass, game units: more than the unit within which it stops walking to a target
+/// ([`steer_to`]), so that it ends lined up and goes on through. Lined up exactly on that
+/// edge it stopped short of it for good: Easy Pete stood 0.5 outside it in front of the
+/// saloon's open door [observed: seamless-door-npc-open, 2026-12-05] [design, #5771].
+const LINE_UP_INSET: f32 = 4.0;
 /// Teammates and followers this near the door the player walked through, in the place
 /// left, walk after the player instead of being brought along, game units [design, #5771].
 pub(super) const FOLLOW_WALK: f32 = 1500.0;
@@ -205,13 +211,15 @@ pub(super) fn carried(map: &PairTransform, feet: [f32; 3], heading: f32) -> ([f3
 }
 
 /// Where an actor at frame-local `l` of opening `f`, `radius` wide, heads to walk through
-/// it: in front of the opening's width first, while it stands off to its side and in front
-/// of the passage, then on to `depth` behind the plane at its middle.
+/// it: in front of the opening's width first ([`LINE_UP_INSET`] inside it), while it stands
+/// off to its side and in front of the passage, then on to `depth` behind the plane at its
+/// middle.
 pub(super) fn through_target(f: &DoorFrame, l: [f32; 3], radius: f32, depth: f32) -> [f32; 3] {
     let side = (f.half_width - radius).max(0.0);
     let line_up = radius + fnv_phys::doorway::FRONT_MARGIN;
     if l[0].abs() > side && l[1] > 0.0 {
-        f.world([l[0].clamp(-side, side), l[1].min(line_up), 0.0])
+        let lined = (side - LINE_UP_INSET).max(0.0);
+        f.world([l[0].clamp(-lined, lined), l[1].min(line_up), 0.0])
     } else {
         f.world([0.0, -depth, 0.0])
     }
@@ -538,11 +546,38 @@ mod tests {
         let r = 20.0;
         // Off to the side, well in front: in front of the opening's width, at the passage.
         let t = f.local(through_target(&f, [80.0, 120.0, 0.0], r, 40.0));
-        assert!((t[0] - 30.0).abs() < 1e-4 && (t[1] - (r + fnv_phys::doorway::FRONT_MARGIN)).abs() < 1e-4, "{t:?}");
+        assert!((t[0] - (30.0 - LINE_UP_INSET)).abs() < 1e-4 && (t[1] - (r + fnv_phys::doorway::FRONT_MARGIN)).abs() < 1e-4, "{t:?}");
         // Lined up: on through the middle, two radii behind the plane.
         let l = f.local(through_target(&f, [10.0, 60.0, 0.0], r, 40.0));
         assert!(l[0].abs() < 1e-4 && (l[1] + 40.0).abs() < 1e-4, "{l:?}");
         // Past the plane already: on behind it.
         assert!(f.local(through_target(&f, [70.0, -5.0, 0.0], r, 40.0))[1] < 0.0);
+    }
+
+    /// #5771: an actor heading for its line-up spot gets through, wherever it stands off the
+    /// opening's side: Easy Pete (radius 23) stood 30 to the side, 31 in front of the saloon's
+    /// door (105 wide) and stopped there for good, his line-up spot within the unit
+    /// `steer_to` stops at, the spot still outside the width he may pass.
+    #[test]
+    fn an_actor_off_the_side_is_never_left_short_of_its_line_up() {
+        let f = DoorFrame { half_width: 52.5, ..frame([0.0; 3], [0.0, -1.0]) };
+        let r = 23.0;
+        for start in [[30.0, 31.0], [29.6, 31.0], [-30.5, 40.0], [60.0, 90.0], [-80.0, 31.0]] {
+            let mut at = f.world([start[0], start[1], 0.0]);
+            let mut through = false;
+            for _ in 0..400 {
+                let target = through_target(&f, f.local(at), r, 2.0 * r);
+                let d = [target[0] - at[0], target[1] - at[1]];
+                let len = d[0].hypot(d[1]);
+                // As `steer_to`: no step within a unit of the target.
+                if len < 1.0 {
+                    break;
+                }
+                let step = len.min(2.0);
+                at = [at[0] + d[0] / len * step, at[1] + d[1] / len * step, at[2]];
+                through |= f.local(at)[1] < 0.0;
+            }
+            assert!(through, "{start:?}: stopped at {:?}", f.local(at));
+        }
     }
 }

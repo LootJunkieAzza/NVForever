@@ -50,17 +50,22 @@ pub fn leaf_hinges(bounds: ([f32; 3], [f32; 3]), u_model: [f32; 3]) -> [[f32; 3]
     [minus, plus]
 }
 
-/// The vertical line a leaf turns about so that, open, it stands wholly beside its opening,
-/// none of its thickness in the way (a door hung in its jamb): the `hinge` end of its bounds'
-/// width axis ([`leaf_hinges`]: +1 the `+u` end) on the face away from the side it opens to
-/// (`opens`: +1 its front), `u_model` and `n_model` being the door frame's width axis and
-/// front normal turned into the model's space [design, #5771].
+/// The vertical line a leaf turns about, as a door hung in its jamb does: the `hinge` end of
+/// its bounds' width axis ([`leaf_hinges`]: +1 the `+u` end) on the face towards the side it
+/// opens to (`opens`: +1 its front), `u_model` and `n_model` being the door frame's width axis
+/// and front normal turned into the model's space. Open, the leaf stands wholly on that side,
+/// beyond the face it turned about, its back along the opening's edge: none of it reaches into
+/// the jamb or the wall beside the opening, nor back across the opening's plane (it narrows
+/// the opening by its thickness on the hinge side, as a real door does). Turned about the
+/// other face, it stood in the jamb and through the frame's trim, half its thickness proud of
+/// the wall on the side it came from (#5771, the owner's "it sticks out of the wall")
+/// [design, #5771].
 pub fn flush_hinge(bounds: ([f32; 3], [f32; 3]), u_model: [f32; 3], n_model: [f32; 3], hinge: f32, opens: f32) -> [f32; 3] {
     let (min, max) = bounds;
     let mut p = leaf_hinges(bounds, u_model)[usize::from(hinge > 0.0)];
     // The thin axis: x unless y is the thinner one (as `leaf_hinges` reads the bounds).
     let thin = usize::from(max[0] - min[0] > max[1] - min[1]);
-    p[thin] -= opens * (max[thin] - min[thin]) * 0.5 * if n_model[thin] < 0.0 { -1.0 } else { 1.0 };
+    p[thin] += opens * (max[thin] - min[thin]) * 0.5 * if n_model[thin] < 0.0 { -1.0 } else { 1.0 };
     p
 }
 
@@ -72,6 +77,26 @@ pub fn flush_hinge(bounds: ([f32; 3], [f32; 3]), u_model: [f32; 3], n_model: [f3
 /// quarter turn takes `-u` to `+n`.)
 pub fn leaf_turn(hinge: f32, opens: f32) -> f32 {
     hinge * opens
+}
+
+/// [design, #5771] The pivot and turn of one leaf of a double door (`fnv_world::doorway::
+/// DoorKind::Double`) whose two leaves together span `bounds` (model space, min and max): the
+/// leaf on the `side` (-1 / +1) of their middle along their width axis (the longer horizontal
+/// one, `fnv_world::doorway::side_of`) hinges on its outer end, the end of `bounds` on that
+/// side, and opens to `opens` as a single leaf does ([`flush_hinge`], [`leaf_turn`]): the two
+/// turn opposite ways and stand open on either side of the opening.
+pub fn half_swing(bounds: ([f32; 3], [f32; 3]), u_model: [f32; 3], n_model: [f32; 3], side: f32, opens: f32) -> ([f32; 3], f32) {
+    let (mut lo, mut hi) = bounds;
+    let w = usize::from(hi[0] - lo[0] <= hi[1] - lo[1]);
+    let mid = (lo[w] + hi[w]) * 0.5;
+    if side < 0.0 {
+        hi[w] = mid;
+    } else {
+        lo[w] = mid;
+    }
+    // The outer end in the frame's terms: +1 when it lies towards `+u`.
+    let hinge = if (side < 0.0) == (u_model[w] < 0.0) { 1.0 } else { -1.0 };
+    (flush_hinge((lo, hi), u_model, n_model, hinge, opens), leaf_turn(hinge, opens))
 }
 
 #[cfg(test)]
@@ -147,11 +172,12 @@ mod tests {
         }
     }
 
-    /// #5771: a leaf turned a quarter turn about its flush hinge stands wholly beside its
-    /// opening, on the side it opens to: none of it within the opening's width, from the
-    /// opening's plane (less half its thickness) out a width on that side.
+    /// #5771: a leaf turned a quarter turn about its flush hinge stands on the side it opens
+    /// to, wholly beyond its closed face, its back along the opening's edge on the hinge side:
+    /// none of it beyond the opening's side (in the jamb, through the frame's trim) nor back
+    /// across the opening's plane, for every hinge and side.
     #[test]
-    fn a_leaf_turned_on_its_flush_hinge_stands_beside_its_opening() {
+    fn a_leaf_turned_on_its_flush_hinge_stays_out_of_its_jamb_and_wall() {
         // 90 wide along y, 10 thin along x; the frame: n = +x, u = +y (or both turned round).
         let bounds = ([-5.0, -45.0, 0.0], [5.0, 45.0, 200.0]);
         for flip in [1.0f32, -1.0] {
@@ -164,10 +190,44 @@ mod tests {
                         let d = [corner[0] - p[0], corner[1] - p[1]];
                         let to = [p[0] + c * d[0] - s * d[1], p[1] + s * d[0] + c * d[1]];
                         let (along_n, along_u) = (to[0] * n[0] + to[1] * n[1], to[0] * u[0] + to[1] * u[1]);
-                        assert!(along_u * hinge >= 45.0 - 1e-3 && along_u * hinge <= 55.0 + 1e-3, "flip {flip} hinge {hinge} opens {opens}: {to:?} within the opening");
-                        assert!(along_n * opens >= -5.0 - 1e-3 && along_n * opens <= 85.0 + 1e-3, "flip {flip} hinge {hinge} opens {opens}: {to:?} out on its side");
+                        let at = format!("flip {flip} hinge {hinge} opens {opens}: {to:?}");
+                        assert!(along_u * hinge >= 35.0 - 1e-3 && along_u * hinge <= 45.0 + 1e-3, "{at}: in its jamb, or across the opening");
+                        assert!(along_n * opens >= 5.0 - 1e-3 && along_n * opens <= 95.0 + 1e-3, "{at}: back across its closed face");
                     }
                 }
+            }
+        }
+    }
+
+    /// #5771: a double door's two leaves hinge on mirrored outer ends and turn opposite ways:
+    /// each, a quarter turn open, stands on the side it opens to at its own end of the
+    /// opening, clear of its jamb and of the opening's plane, the opening between them free,
+    /// for either way the frame's width axis points and either side it opens to.
+    #[test]
+    fn a_double_doors_leaves_open_each_about_its_outer_end() {
+        // Two leaves 108 wide each along y, 6 thin along x, meeting at y 0.
+        let bounds = ([-3.0, -108.0, 0.0], [3.0, 108.0, 175.0]);
+        for flip in [1.0f32, -1.0] {
+            let (n, u) = ([flip, 0.0], [0.0, flip]);
+            for opens in [1.0f32, -1.0] {
+                let mut turns = Vec::new();
+                for side in [-1.0f32, 1.0] {
+                    let (p, turn) = half_swing(bounds, [u[0], u[1], 0.0], [n[0], n[1], 0.0], side, opens);
+                    turns.push(turn);
+                    assert!((p[1] - side * 108.0).abs() < 1e-3, "flip {flip} side {side}: pivot {p:?} not at its outer end");
+                    // That end in the frame's width axis.
+                    let end = (side * flip).signum();
+                    let (s, c) = (FRAC_PI_2 * turn).sin_cos();
+                    for corner in [[-3.0, 0.0], [3.0, 0.0], [-3.0, side * 108.0], [3.0, side * 108.0]] {
+                        let d = [corner[0] - p[0], corner[1] - p[1]];
+                        let to = [p[0] + c * d[0] - s * d[1], p[1] + s * d[0] + c * d[1]];
+                        let (along_n, along_u) = (to[0] * n[0] + to[1] * n[1], to[0] * u[0] + to[1] * u[1]);
+                        let at = format!("flip {flip} side {side} opens {opens}: {to:?}");
+                        assert!(along_u * end >= 108.0 - 6.0 - 1e-3 && along_u * end <= 108.0 + 1e-3, "{at}: in its jamb, or across the opening");
+                        assert!(along_n * opens >= 3.0 - 1e-3 && along_n * opens <= 111.0 + 1e-3, "{at}: back across its closed face");
+                    }
+                }
+                assert_eq!(turns[0], -turns[1], "flip {flip} opens {opens}: the leaves turn opposite ways");
             }
         }
     }

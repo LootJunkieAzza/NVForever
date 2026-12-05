@@ -706,10 +706,27 @@ and whether the end of Open moves them) and `error`; `summary` aggregates them
 (`fnv.sim.seamless_doors/1`, #5771): every placed load door. `by_link` counts them by
 link (`ExteriorInterior`, `InteriorExterior`, `InteriorInterior`, `WorldGate`,
 `SameWorld`, `unresolved`), `by_class` by pair class (`walk`, `instant`, `classic`: not
-seamless or not mutual), `by_kind` by the door's own kind (`sequenced`, `leaf`,
-`instant`); `doors` lists `door`, `edid`, `model`, `link`, `mutual`, `kind`, `reason`
-(why a door is `instant`), `partner`, `partner_kind` and `class`. The rules:
-`fnv_world::doorway::classify`, docs/design/seamless-doors.md.
+seamless or not mutual), `by_kind` by the door's own kind (`sequenced`, `leaf`, `double`,
+`played`, `instant`); `doors` lists `door`, `edid`, `model`, `link`, `mutual`, `kind`,
+`reason` (why a door is `instant`), `partner`, `partner_kind` and `class`. The rules:
+`fnv_world::doorway::classify`, and `classify_played` for a door whose model's Open
+sequence slides, lifts, rolls or tips a piece (`fnv_world::gate::plays`);
+docs/design/seamless-doors.md.
+
+`fnvtool sim gates <data_dir> <plugin>... --schema <dir> [--nif-schema <dir>]`
+(`fnv.sim.gates/1`, #5771): the load doors that are gates: those standing at a gate model
+(`fnv_world::gate::stands_at`), whose own Open sequence slides, lifts, rolls or tips a
+piece or swings several leaves, wider than a double door, or whose base or model is named a
+gate. `summary` counts them (`gates`, `by_reason`, `by_link`, `by_motion`); `gates` lists
+`door`, `edid`, `base`, `model`, `space`, `reasons`, `flags` (DOOR FNAM by name), `kind`
+and `reason` (as `sim seamless-doors`), `frame` (`width`, `height`, `thickness`), `link`,
+`mutual`, `partner`, `partner_base`, `partner_space`, `own_model` and `gate_model` (the
+reference stood at: `ref`, `base`, `type`, `model`, `distance`, `bottom_in_door_frame`,
+`frame`, `model_info`). A model's info: `sequences`, `open_close`, `open_secs`, `motion`
+(its moving pieces' motions joined by `+`, or `none`), `error` and `pieces` (`node`,
+`motion`: swing, slide, lift, roll, tip or still by `fnv_world::gate::piece_motion`,
+`turn_deg`, `axis`, `travel` and `extent` in model space). docs/design/seamless-doors.md
+§12.
 
 # Layer 5 (compiled scripts)
 

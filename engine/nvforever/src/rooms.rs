@@ -45,7 +45,9 @@
 //! them back when their room is in view again: none for a placed object's mesh (it has no
 //! layers of its own), its place's twin layers in a seamless doors place of slot B or C
 //! (`place_layers.rs`). Only the current place is culled: a staged place's meshes get no
-//! rooms, and a crossing gives every hidden mesh back and reads the new place's rooms
+//! rooms, and a crossing gives every hidden mesh back and reads the new place's rooms; the
+//! meshes and the eye are measured in the current place's own game space by its world root
+//! (`current_root`), so the place entered is culled by its rooms from the crossing's own frame
 //! [design, #5771]. `--no-room-culling` turns rooms and portals off, `--no-occlusion-planes`
 //! the planes; the test aids
 //! `NVF_PLAY_TEST_ROOM_CULLING_CYCLE=<seconds>` turns it off and on again every that many
@@ -65,7 +67,7 @@
 use crate::draw_distance::DrawClass;
 use crate::occlusion::{Plane, Shadow};
 use crate::place_layers::{self, PlaceLayered, PlaceRoot, PlaceSlots, Slot};
-use crate::world::{bevy_to_game, Streamer, WorldData};
+use crate::world::{game_to_bevy, place_to_game, Streamer, WorldData, WorldRoot};
 use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::RenderLayers;
 use bevy::prelude::*;
@@ -395,19 +397,21 @@ fn load(mut rooms: ResMut<Rooms>, streamer: Option<Res<Streamer>>, world: Option
 }
 
 /// Give new meshes of placed objects and items in the current place their rooms (a seamless
-/// door's staged place is not culled; `place_layers::in_current`).
+/// door's staged place is not culled; `place_layers::in_current`), from their bounds in the
+/// current place's own game space ([`current_root`]).
 #[allow(clippy::type_complexity)]
 fn assign(
     mut commands: Commands,
     rooms: Res<Rooms>,
     slots: Option<Res<PlaceSlots>>,
-    (parents, roots): (Query<&ChildOf>, Query<&PlaceRoot>),
+    (parents, roots, frames): (Query<&ChildOf>, Query<&PlaceRoot>, RootFrames),
     new: Query<(Entity, &DrawClass, &GlobalTransform, &Aabb, Option<&PlaceLayered>), (With<RefVisual>, Without<InRooms>, Without<Unroomed>)>,
 ) {
     if rooms.rooms.is_empty() && rooms.planes.is_empty() {
         return;
     }
     let slots = slots.as_deref().copied().unwrap_or_default();
+    let root = current_root(&slots, &frames);
     for (e, class, gt, aabb, placed) in &new {
         if !matches!(class, DrawClass::Object | DrawClass::Item) {
             commands.entity(e).insert(Unroomed);
@@ -416,9 +420,25 @@ fn assign(
         if !place_layers::in_current(e, placed, &slots, &parents, &roots) {
             continue;
         }
-        let (min, max) = game_bounds(gt, aabb);
+        let (min, max) = game_bounds(gt, aabb, &root);
         commands.entity(e).insert((InRooms::of(&rooms.rooms, min, max), GameBounds(min, max)));
     }
+}
+
+/// The world roots with their slots, for [`current_root`].
+type RootFrames<'w, 's> = Query<'w, 's, (&'static PlaceRoot, &'static GlobalTransform, Has<WorldRoot>)>;
+
+/// [design, #5771] The transform the current place is drawn by: its world root's (the root of
+/// the current slot, [`PlaceSlots`]; the [`WorldRoot`] one when both roots hold it, as with
+/// nothing staged), so a drawn point measured against it ([`place_to_game`]) is in the
+/// current place's own game space. The `GlobalTransform` is taken, as the meshes' and the
+/// camera's are: on a seamless crossing's frame all three still hold the last propagation
+/// (the place entered drawn where it stood behind its door, the camera with it), so the
+/// rooms of the place entered are right on the first frame drawn after the crossing.
+/// Without a root of that slot (none spawned, or a slot handed over this frame): the fixed
+/// map ([`game_to_bevy`]), the current root's while nothing is staged.
+fn current_root(slots: &PlaceSlots, roots: &RootFrames) -> GlobalTransform {
+    roots.iter().filter(|(r, _, _)| r.slot == slots.current).max_by_key(|(_, _, world)| *world).map_or_else(|| GlobalTransform::from(game_to_bevy()), |(_, g, _)| *g)
 }
 
 /// After a seamless door crossing (`nvf_play::seamless::PlaceSwap`) the current place is
@@ -462,8 +482,9 @@ fn unhide(commands: &mut Commands, e: Entity, hidden: &RoomHidden, placed: Optio
     };
 }
 
-/// A mesh's bounds in game space (axis-aligned).
-fn game_bounds(gt: &GlobalTransform, aabb: &Aabb) -> (Vec3, Vec3) {
+/// A mesh's bounds in game space (axis-aligned) of the place under the world root `root`
+/// ([`current_root`]).
+fn game_bounds(gt: &GlobalTransform, aabb: &Aabb, root: &GlobalTransform) -> (Vec3, Vec3) {
     let c = Vec3::from(aabb.center);
     let h = Vec3::from(aabb.half_extents);
     let m = gt.affine();
@@ -471,7 +492,7 @@ fn game_bounds(gt: &GlobalTransform, aabb: &Aabb) -> (Vec3, Vec3) {
     let mut max = Vec3::splat(f32::NEG_INFINITY);
     for i in 0..8 {
         let s = Vec3::new(if i & 1 == 0 { -1.0 } else { 1.0 }, if i & 2 == 0 { -1.0 } else { 1.0 }, if i & 4 == 0 { -1.0 } else { 1.0 });
-        let p = bevy_to_game(m.transform_point3(c + h * s));
+        let p = place_to_game(m.transform_point3(c + h * s), root);
         min = min.min(p);
         max = max.max(p);
     }
@@ -577,6 +598,7 @@ fn cull(
     mut commands: Commands,
     time: Res<Time<Real>>,
     mut rooms: ResMut<Rooms>,
+    (slots, frames): (Option<Res<PlaceSlots>>, RootFrames),
     camera: Query<(&Camera, &GlobalTransform), With<nvf_play::PlayerCamera>>,
     mut meshes: Query<(Entity, &InRooms, &mut GameBounds, Ref<GlobalTransform>, &Aabb, Option<&RoomHidden>, Option<&RenderLayers>, Option<&PlaceLayered>)>,
 ) {
@@ -599,8 +621,10 @@ fn cull(
             info!("occlusion: planes {} (test aid)", if off { "off" } else { "on" });
         }
     }
+    // The eye and the meshes in the current place's own game space, as its rooms are.
+    let root = current_root(&slots.as_deref().copied().unwrap_or_default(), &frames);
     let cam = camera.iter().find(|(c, _)| c.is_active);
-    let eye = cam.map(|(_, gt)| bevy_to_game(gt.translation()));
+    let eye = cam.map(|(_, gt)| place_to_game(gt.translation(), &root));
     // The volumes the planes hide from the eye.
     let shadows: Vec<Shadow> = match eye {
         Some(eye) if !rooms.planes_off && !rooms.planes_cycled_off => rooms.planes.iter().filter_map(|p| p.shadow_from(eye)).collect(),
@@ -610,10 +634,9 @@ fn cull(
     let mut blocked = 0;
     let visible = match (rooms.off || rooms.cycled_off, cam, start) {
         (false, Some((c, gt)), Some(start)) => {
-            // Game space → Bevy world space is the world root's rotation (world.rs
-            // `game_to_bevy`; an interior's cell entity sits at the origin).
-            let bevy_from_game = crate::world::game_to_bevy().to_matrix();
-            let clip_from_game = c.clip_from_view() * gt.to_matrix().inverse() * bevy_from_game;
+            // The current place's game space → Bevy world space: its root's transform
+            // (`current_root`; an interior's cell entity sits at the root's origin).
+            let clip_from_game = c.clip_from_view() * gt.to_matrix().inverse() * root.to_matrix();
             Some(visible_spaces(&rooms.portals, &rooms.links, Some(start), &clip_from_game, &shadows, &mut blocked))
         }
         _ => None,
@@ -624,7 +647,7 @@ fn cull(
     for (e, in_rooms, mut bounds, gt, aabb, was_hidden, layers, placed) in &mut meshes {
         total += 1;
         if gt.is_changed() {
-            let (min, max) = game_bounds(&gt, aabb);
+            let (min, max) = game_bounds(&gt, aabb, &root);
             *bounds = GameBounds(min, max);
         }
         let in_view = visible.as_ref().is_none_or(|v| in_rooms.seen_in(v));
@@ -844,5 +867,49 @@ mod tests {
         }
         let rooms = world.resource::<Rooms>();
         assert!(rooms.cell.is_none() && rooms.rooms.is_empty() && rooms.hidden_now == 0);
+    }
+
+    /// #5771: on a seamless crossing's frame the place entered, its meshes and the camera still
+    /// hold the last propagation (the place drawn where it stood behind its door, the markers
+    /// of the two roots perhaps not yet traded): measured in the place's own game space by its
+    /// root, the camera's room is found and only the rooms seen from it are drawn on the first
+    /// frame after the crossing, and stay so once the new transforms are propagated. Taken by
+    /// the fixed map instead, every mesh lay in no room and the room it was seen from was fog.
+    #[test]
+    fn the_place_entered_is_culled_by_its_own_rooms_from_the_crossings_frame() {
+        use crate::world::{staged_placement, StagedRoot};
+        use bevy::math::Affine3A;
+        use fnv_world::doorway::PairTransform;
+        let mut world = World::new();
+        world.insert_resource(Rooms { cell: Some(0x42), rooms: vec![room(1, [0.0, 0.0, 100.0], [200.0, 200.0, 100.0]), room(2, [1000.0, 0.0, 100.0], [200.0, 200.0, 100.0])], ..default() });
+        world.init_resource::<Time<Real>>();
+        // Just walked from the street (slot A) into the room (slot B).
+        world.insert_resource(PlaceSlots { current: Slot::B, staged: Some(Slot::A) });
+        let placed = staged_placement(&PairTransform { from: [1000.0, 2000.0, 0.0], to: [-5000.0, 300.0, 64.0], yaw: 1.2 });
+        let at = |root: Transform, p: Vec3| GlobalTransform::from(root.compute_affine() * Affine3A::from_translation(p));
+        world.spawn((PlaceRoot { slot: Slot::A }, WorldRoot, GlobalTransform::from(game_to_bevy())));
+        let entered = world.spawn((PlaceRoot { slot: Slot::B }, StagedRoot, GlobalTransform::from(placed))).id();
+        let (near, far, eye) = (Vec3::new(50.0, 50.0, 100.0), Vec3::new(1000.0, 50.0, 100.0), Vec3::new(0.0, 0.0, 120.0));
+        let mesh = |world: &mut World, p: Vec3| world.spawn((RefVisual(7), DrawClass::Object, PlaceLayered(Slot::B), Aabb::from_min_max(Vec3::splat(-10.0), Vec3::splat(10.0)), at(placed, p), ChildOf(entered))).id();
+        let (in_room, next_room) = (mesh(&mut world, near), mesh(&mut world, far));
+        let camera = world.spawn((Camera::default(), nvf_play::PlayerCamera, at(placed, eye))).id();
+        let mut schedule = Schedule::default();
+        schedule.add_systems((assign, cull).chain());
+        let check = |world: &World, when: &str| {
+            assert_eq!(world.resource::<Rooms>().camera_room, Some(0), "{when}: the camera's room");
+            assert!(world.get::<RoomHidden>(in_room).is_none(), "{when}: the mesh in the camera's room is drawn");
+            assert!(world.get::<RoomHidden>(next_room).is_some() && world.get::<RenderLayers>(next_room) == Some(&RenderLayers::layer(CULL_LAYER)), "{when}: the mesh in a room out of view is hidden");
+        };
+        schedule.run(&mut world);
+        check(&world, "the crossing's frame");
+        assert_eq!(world.get::<InRooms>(in_room).map(|r| (r.0.clone(), r.1)), Some((vec![0], false)), "in its own room only");
+        // The next frame: the room's root at the fixed map, everything propagated.
+        let fixed = game_to_bevy();
+        world.entity_mut(entered).insert(GlobalTransform::from(fixed));
+        for (e, p) in [(in_room, near), (next_room, far), (camera, eye)] {
+            world.entity_mut(e).insert(at(fixed, p));
+        }
+        schedule.run(&mut world);
+        check(&world, "after the propagation");
     }
 }

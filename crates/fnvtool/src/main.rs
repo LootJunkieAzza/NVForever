@@ -38,6 +38,7 @@ mod spt_cmd;
 mod esm_cmd;
 mod esm_fields;
 mod ext_cmd;
+mod gates;
 mod install_cmd;
 mod nav_cmd;
 mod nav_path;
@@ -905,6 +906,18 @@ pub enum SimCmd {
     /// Every load door: its link (exterior/interior, worldspace gate, same worldspace),
     /// its seamless-door kind and its pair's class (fnv.sim.seamless_doors/1, #5771).
     SeamlessDoors {
+        #[command(flatten)]
+        lo: LoadOrderArgs,
+        #[arg(long)]
+        schema: PathBuf,
+        /// NIF schema directory (default: `<schema>/../nif`).
+        #[arg(long)]
+        nif_schema: Option<PathBuf>,
+    },
+    /// The load doors that are gates: their DOOR flags, what their models' Open sequences
+    /// move (swing, slide, lift, roll, tip), their openings and links, and the gate model an
+    /// invisible door stands at (fnv.sim.gates/1, #5771).
+    Gates {
         #[command(flatten)]
         lo: LoadOrderArgs,
         #[arg(long)]

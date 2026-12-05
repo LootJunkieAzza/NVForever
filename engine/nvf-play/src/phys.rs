@@ -54,7 +54,7 @@ use crate::{Location, PlayData, PlayWorld, RefChanged, Travel};
 use bevy::prelude::*;
 use cells::{PhysCell, Space};
 use fnv_collide::anim::DoorMotion;
-use fnv_collide::swing::{flush_hinge, leaf_turn, swing_angle};
+use fnv_collide::swing::{flush_hinge, half_swing, leaf_turn, swing_angle};
 use fnv_collide::{Iso, Motion};
 use drawn::DrawnFloors;
 use fnv_phys::{Arrival, Character, CharacterInput, CharacterParams, Filter, Owner, PhysParams, PhysWorld, RayHit, RefPose, Stepper, WaterArea};
@@ -546,21 +546,34 @@ pub enum TakenSwing {
     /// (±1) the way (`fnv_collide::swing::{flush_hinge, leaf_turn}`): a leaf's whole, or the
     /// bodies on what a door's Open sequence moves.
     Turned { hinge: [f32; 3], turn: f32 },
+    /// A double door's two leaves (`seamless::LeafSwing::two_leaves`): the (pivot, turn) of the
+    /// leaf below and of the one above `mid` along model axis `w`
+    /// (`fnv_collide::swing::half_swing`); each body turns with the leaf its side names.
+    Halves { halves: [([f32; 3], f32); 2], w: usize, mid: f32 },
     /// Its Open sequence plays up to `quarter` seconds in (`seamless::PartsSwing::Played`).
     Played { quarter: f32 },
 }
 
 impl TakenSwing {
     /// `swing` of a door posed by `pose`, opening in `frame`; `bounds` where a leaf's hinges
-    /// stand (its DOOR record's) when the swing names no parts. `None` for a door with
-    /// sequences whose swing names none.
+    /// stand (its DOOR record's, a double door's two leaves together) when the swing names no
+    /// parts. `None` for a door with sequences whose swing names none.
     fn of(swing: LeafSwing, frame: &DoorFrame, pose: &RefPose, bounds: Option<([f32; 3], [f32; 3])>) -> Option<TakenSwing> {
         let (u, n, r) = (frame.u(), frame.n, &pose.rotation);
         // The frame's width axis and front normal in the model's space (Rᵀ·u, Rᵀ·n).
         let to_model = |v: [f32; 2]| [r[0] * v[0] + r[3] * v[1], r[1] * v[0] + r[4] * v[1], r[2] * v[0] + r[5] * v[1]];
         let (u_model, n_model) = (to_model(u), to_model(n));
         // Open, the leaf stands beside its opening (`fnv_collide::swing::flush_hinge`).
-        let turned = |bounds| TakenSwing::Turned { hinge: flush_hinge(bounds, u_model, n_model, swing.hinge, swing.opens), turn: leaf_turn(swing.hinge, swing.opens) };
+        let turned = |bounds: ([f32; 3], [f32; 3])| {
+            if swing.two_leaves {
+                let (lo, hi) = bounds;
+                let w = usize::from(hi[0] - lo[0] <= hi[1] - lo[1]);
+                let half = |side| half_swing(bounds, u_model, n_model, side, swing.opens);
+                TakenSwing::Halves { halves: [half(-1.0), half(1.0)], w, mid: (lo[w] + hi[w]) * 0.5 }
+            } else {
+                TakenSwing::Turned { hinge: flush_hinge(bounds, u_model, n_model, swing.hinge, swing.opens), turn: leaf_turn(swing.hinge, swing.opens) }
+            }
+        };
         match swing.parts {
             Some(PartsSwing::Turned(parts)) => Some(turned(parts)),
             Some(PartsSwing::Played(quarter)) => Some(TakenSwing::Played { quarter }),
@@ -569,15 +582,21 @@ impl TakenSwing {
     }
 }
 
+/// The model-space turn `T(h)·Rz(angle)·T(-h)` about the vertical line through `h`.
+fn turned_about(h: [f32; 3], angle: f32) -> Iso {
+    let (s, c) = angle.sin_cos();
+    Iso { translation: [h[0] - (c * h[0] - s * h[1]), h[1] - (s * h[0] + c * h[1]), 0.0], rotation: [c, -s, 0.0, s, c, 0.0, 0.0, 0.0, 1.0] }
+}
+
 impl PosedDoor {
     /// Pose the door's keyframed bodies as its clock `motion` stands. A seamless load door
     /// takes its swing from `leaf` (the opening it swings in, as staged, and its
     /// `crate::seamless::LeafSwing`) while it is shut, and turns as far as `swing_angle` says
     /// (a leaf whole, a door with sequences the bodies on what its Open sequence moves, from
-    /// their stored pose), the renderer's turn in the model's space `T(hinge)·Rz(angle)·T(-hinge)`,
-    /// or plays its Open sequence that far towards its quarter turn. Any other door (and one
-    /// with sequences but no swing) takes its sequence's pose, or its model's stored pose while
-    /// it is shut (`DoorMotion::closed`).
+    /// their stored pose, a double door's each with its own leaf), the renderer's turn in the
+    /// model's space `T(hinge)·Rz(angle)·T(-hinge)`, or plays its Open sequence that far
+    /// towards its quarter turn. Any other door (and one with sequences but no swing) takes
+    /// its sequence's pose, or its model's stored pose while it is shut (`DoorMotion::closed`).
     fn pose(&mut self, world: &mut PhysWorld, motion: &DoorMotion, leaf: Option<(&DoorFrame, LeafSwing)>) {
         if let (Some((frame, swing)), true) = (leaf, motion.closed()) {
             let bounds = match &self.drive {
@@ -597,8 +616,7 @@ impl PosedDoor {
                 if angle == self.angle {
                     return;
                 }
-                let (s, c) = angle.sin_cos();
-                let turned = Iso { translation: [h[0] - (c * h[0] - s * h[1]), h[1] - (s * h[0] + c * h[1]), 0.0], rotation: [c, -s, 0.0, s, c, 0.0, 0.0, 0.0, 1.0] };
+                let turned = turned_about(h, angle);
                 match drive {
                     DoorDrive::Swing(b) => {
                         for (object, node, body) in &b.objects {
@@ -614,6 +632,34 @@ impl PosedDoor {
                     }
                 }
                 self.angle = angle;
+            }
+            (drive, Some(TakenSwing::Halves { halves, w, mid })) => {
+                if open == self.angle {
+                    return;
+                }
+                // Each body with the leaf on its side of the middle: the side split gave it,
+                // else (a door with sequences) where its node stands at rest.
+                let turn = |side: f32| {
+                    let (h, turn) = halves[usize::from(side > 0.0)];
+                    turned_about(h, turn * open)
+                };
+                match drive {
+                    DoorDrive::Swing(b) => {
+                        for (k, (object, node, body)) in b.objects.iter().enumerate() {
+                            let side = b.sides.get(k).copied().unwrap_or_else(|| if node.translation[w] < mid { -1.0 } else { 1.0 });
+                            world.pose_ref_object(&self.pose, *object, &turn(side).compose(node), body);
+                        }
+                    }
+                    DoorDrive::Sequences(b) => {
+                        for (object, block, body) in &b.objects {
+                            if let Some(node) = b.anim.node_to_root(None, 0.0, *block) {
+                                let side = if node.iso.translation[w] < mid { -1.0 } else { 1.0 };
+                                world.pose_ref_object(&self.pose, *object, &turn(side).compose(&node.iso), body);
+                            }
+                        }
+                    }
+                }
+                self.angle = open;
             }
             (DoorDrive::Sequences(b), Some(TakenSwing::Played { quarter })) => {
                 let time = quarter * open / std::f32::consts::FRAC_PI_2;
@@ -1671,6 +1717,14 @@ impl PhysState {
         self.built_at.remove(&id);
     }
 
+    /// [design, #5771] Whether load door `id`'s collision in this world swings as a double
+    /// door's two leaves: its bodies split at its middle (`prepare::split_double`). A door
+    /// whose bodies did not split (one body across the middle: a static double door's slab,
+    /// an elevator's box) has none.
+    pub fn door_leaves_split(&self, id: u32) -> bool {
+        matches!(self.doors.get(&id).map(|d| &d.drive), Some(DoorDrive::Swing(b)) if !b.sides.is_empty())
+    }
+
     /// [design, #5771] Build load door `id`'s collision again as a door that opens (its
     /// keyframed bodies on its clock, [`PosedDoor`]) when it stands in this world built
     /// static: its cell loaded before the `seamless-doors` row was on. Nothing when the row
@@ -2455,10 +2509,12 @@ impl PhysState {
     /// `a.feet` moving at `a.velocity`, on the ground with its feet set on the floor under
     /// them ([`PhysWorld::walked_arrival`]: the pair's map keeps their height over the
     /// openings' bottoms, and the two places' floors need not sit alike there; left sunk into
-    /// a floor, the controller lifts them about a unit a step), drawn easing onto it from
-    /// where the map put them as up or down a step (`step_lift`). The place left loses its
-    /// actors' characters, as [`PhysState::reset`] takes them away but without unloading its
-    /// cells, and their hit volumes, which `crate::hitvol` keeps for the current place only:
+    /// a floor, the controller lifts them about a unit a step), drawn where they were
+    /// (`step_lift::StepLift::feet_set`: the doorway's blend of the two floors,
+    /// `crate::seamless::crossing::blend`, eases the drawn height between them). The place
+    /// left loses its actors' characters, as [`PhysState::reset`] takes them away but without
+    /// unloading its cells, and their hit volumes, which `crate::hitvol` keeps for the current
+    /// place only:
     /// its actors go on by the navmesh. A body the player's grab held stays there, let go
     /// (`crate::grab` finds its grip gone). What goes with the player and the session stays
     /// with this state: the step clock (nothing drawn between steps jumps), the body's drawn
@@ -2498,10 +2554,9 @@ impl PhysState {
         } else {
             self.prev_feet = self.player.as_ref().map_or(a.feet, |c| c.feet);
             if let Some(dz) = settled {
-                // Drawn where the map put it, easing onto the floor as onto a step: the
-                // difference taken up at once, the same before the next step and after it.
-                self.player_lift.step(dz, 0.0, true, 0.0);
-                self.player_lift.prev = self.player_lift.lift;
+                // Drawn where the map put it: the doorway's aim counts from the feet set on
+                // the floor now, and goes on easing the drawn height between the two floors.
+                self.player_lift.feet_set(dz);
                 info!("seamless: arrival settled {dz:+.2} units onto the floor");
             }
             "walked through".to_string()

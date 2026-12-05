@@ -1476,8 +1476,12 @@ fn a_seamless_crossing_hands_the_player_over_and_the_place_left_stays_loaded() {
 /// inside door's [observed: the swaps' logged feet, 2026-12-04]). The pair's map keeps the
 /// feet's height over the openings' bottoms: walked through on the ground, they are set on
 /// the floor of the place entered, 9.2 up out of the room's floor coming in and 9.2 down onto
-/// the porch going out, and drawn where the map put them, the drawn lift easing them onto the
-/// floor as up or down a step. A jump through the doorway stays where the map put it.
+/// the porch going out, and drawn where the map put them (the doorway's blend,
+/// `seamless::crossing::blend`, eases the drawn height between the two floors). Out through
+/// the saloon's side door, whose frame stands 35 over the street with no steps up to it
+/// [observed: `fnvtool phys cell` rays at door 0x00106372, 2026-12-05], they are set 35 down
+/// on the street, not left over it to fall. A jump through the doorway stays where the map
+/// put it.
 #[test]
 fn a_walked_crossing_sets_the_feet_on_the_floor_of_the_place_entered() {
     use fnv_world::doorway::{DoorFrame, PairTransform};
@@ -1507,6 +1511,8 @@ fn a_walked_crossing_sets_the_feet_on_the_floor_of_the_place_entered() {
         assert_eq!(p.player.as_ref().expect("handed over").feet, feet);
         (feet, mapped, [p.player_lift.at(1.0), p.player_lift.at(0.0)])
     };
+    // The saloon's side door: its frame 35 over the street (top 0).
+    let side = DoorFrame { origin: [100.0, 200.0, porch + 35.0], n: [0.0, -1.0], half_width: 52.5, height: 144.0 };
     for (feet, mapped, lift, top, off) in [
         // In, the feet 5 past door A's plane: 9.2 into the room's floor.
         {
@@ -1517,6 +1523,11 @@ fn a_walked_crossing_sets_the_feet_on_the_floor_of_the_place_entered() {
         {
             let (feet, mapped, lift) = cross(room, &b, [0.0, 2.0], porch, &a, map.inverse(), true);
             (feet, mapped, lift, porch, 9.2)
+        },
+        // Out through the side door: 35 over the street.
+        {
+            let (feet, mapped, lift) = cross(room, &b, [0.0, 2.0], porch, &side, PairTransform::between(&side, &b).inverse(), true);
+            (feet, mapped, lift, porch, 35.0)
         },
     ] {
         assert!((mapped[2] - (rest(top) + off)).abs() < 0.01, "where the map puts it: {mapped:?}");
@@ -1560,7 +1571,7 @@ fn a_seamless_leaf_swings_its_collision_about_its_hinge() {
     let frame = fnv_world::doorway::door_frame(pl.position, pl.rotation, 1.0, bounds, front).expect("upright");
     let mut door = PosedDoor {
         pose,
-        drive: DoorDrive::Swing(prepare::SwingBodies { bounds, objects: vec![(0, leaf.node_transform, leaf.body_transform)] }),
+        drive: DoorDrive::Swing(prepare::SwingBodies { bounds, objects: vec![(0, leaf.node_transform, leaf.body_transform)], sides: Vec::new() }),
         open_by_default: false,
         load: true,
         shown: None,
@@ -1576,16 +1587,16 @@ fn a_seamless_leaf_swings_its_collision_about_its_hinge() {
     let shut = centre(&world);
     door.pose(&mut world, &closed, swing(1.0, 1.0));
     assert!(near(centre(&world), shut), "shut: where it was built");
-    // Open a quarter turn about the +u end to its front, hinged on its back face (2, half
-    // its thickness, behind the opening's plane): it stands beside the opening, its middle
-    // half its width out in front, half its thickness out beyond the opening's side.
+    // Open a quarter turn about the +u end to its front, hinged on its front face (2, half
+    // its thickness, in front of the opening's plane): it stands on its side, its middle half
+    // its width out in front, half its thickness inside the opening's side, out of the jamb.
     door.pose(&mut world, &open, swing(1.0, 1.0));
     let hw = frame.half_width;
     let at = |u: f32, n: f32| {
         let p = frame.world([u, n, 0.0]);
         [p[0], p[1], shut[2]]
     };
-    let out = at(hw + 2.0, hw - 2.0);
+    let out = at(hw - 2.0, hw + 2.0);
     assert!(near(centre(&world), out), "{:?} against {out:?}", centre(&world));
     door.pose(&mut world, &open, swing(-1.0, -1.0));
     assert!(near(centre(&world), out), "open, it keeps its swing");
@@ -1595,13 +1606,13 @@ fn a_seamless_leaf_swings_its_collision_about_its_hinge() {
     closing.update(end * 0.5);
     door.pose(&mut world, &closing, swing(-1.0, -1.0));
     let k = std::f32::consts::FRAC_1_SQRT_2;
-    let half = at(hw + k * (2.0 - hw), -2.0 + k * (hw + 2.0));
+    let half = at(hw - k * (hw + 2.0), 2.0 + k * (hw - 2.0));
     assert!(near(centre(&world), half), "{:?} against {half:?}", centre(&world));
-    // Shut, it takes the new swing: about the -u end, to its back, hinged on its front face.
+    // Shut, it takes the new swing: about the -u end, to its back, hinged on its back face.
     door.pose(&mut world, &closed, swing(-1.0, -1.0));
     assert!(near(centre(&world), shut));
     door.pose(&mut world, &open, swing(-1.0, -1.0));
-    let back = at(-hw - 2.0, 2.0 - hw);
+    let back = at(2.0 - hw, -2.0 - hw);
     assert!(near(centre(&world), back), "{:?} against {back:?}", centre(&world));
 }
 
@@ -1654,15 +1665,15 @@ fn a_seamless_door_with_sequences_turns_what_its_open_sequence_moves() {
     let end = crate::doors::LEAF_SWING_SECS;
     let (closed, open) = (DoorMotion::new(false, end, end), DoorMotion::new(true, end, end));
     let shut = centre(&world);
-    let parts = |p: PartsSwing| Some((&frame, LeafSwing { hinge: 1.0, opens: 1.0, thickness: 4.0, parts: Some(p) }));
+    let parts = |p: PartsSwing| Some((&frame, LeafSwing { hinge: 1.0, opens: 1.0, thickness: 4.0, parts: Some(p), ..LeafSwing::default() }));
     door.pose(&mut world, &closed, parts(PartsSwing::Turned(bounds)));
     assert!(near(centre(&world), shut), "shut: its stored pose");
-    // A quarter turn about the +u end to its front, hinged on its back face: the leaf stands
-    // beside the opening, its middle half its width out in front, not the half turn its
-    // sequence makes.
+    // A quarter turn about the +u end to its front, hinged on its front face: the leaf stands
+    // on its side of the opening, its middle half its width out in front, not the half turn
+    // its sequence makes.
     door.pose(&mut world, &open, parts(PartsSwing::Turned(bounds)));
     let hw = frame.half_width;
-    let p = frame.world([hw + 2.0, hw - 2.0, 0.0]);
+    let p = frame.world([hw - 2.0, hw + 2.0, 0.0]);
     let out = [p[0], p[1], shut[2]];
     assert!(near(centre(&world), out), "{:?} against {out:?}", centre(&world));
     door.pose(&mut world, &closed, parts(PartsSwing::Turned(bounds)));
@@ -1698,7 +1709,7 @@ fn door_cell(job: &Job) -> Prepared {
     };
     let shapes = e.shapes.as_mut().expect("shapes");
     shapes.prepared = Some(PreparedRef::new(&PhysParams::default(), &RefPose::from_placement(pl), std::slice::from_ref(&leaf)));
-    shapes.door = opens.then(|| DoorDrive::Swing(prepare::SwingBodies { bounds: LOAD_DOOR_BOUNDS, objects: vec![(0, leaf.node_transform, leaf.body_transform)] }));
+    shapes.door = opens.then(|| DoorDrive::Swing(prepare::SwingBodies { bounds: LOAD_DOOR_BOUNDS, objects: vec![(0, leaf.node_transform, leaf.body_transform)], sides: Vec::new() }));
     c
 }
 
@@ -1763,14 +1774,99 @@ fn a_load_door_built_static_is_built_again_to_open() {
     assert!(near(centre(&p), shut), "where the static one stood, shut");
     p.pose_doors(&sim, &mut shut_clock, leaf);
     assert!(near(centre(&p), shut), "its clock shut");
-    // Its clock open: a quarter turn about the +u end to its front, hinged on its back face.
+    // Its clock open: a quarter turn about the +u end to its front, hinged on its front face.
     p.pose_doors(&sim, &mut open_clock, leaf);
     let hw = frame.half_width;
-    let beside = frame.world([hw + 2.0, hw - 2.0, 0.0]);
+    let beside = frame.world([hw - 2.0, hw + 2.0, 0.0]);
     let out = [beside[0], beside[1], shut[2]];
     assert!(near(centre(&p), out), "{:?} against {out:?}", centre(&p));
     // Built to open already: left as it is.
     p.rebuild_door_to_open(&ctx, door);
     assert_eq!(p.refs_built, built + 1, "already built to open");
     assert!(near(centre(&p), out), "still open");
+}
+
+/// A triangle mesh body of the rectangles `quads` (x from -3 to 3, y from each quad's first
+/// to its second value, z 0 to 175), keyframed.
+fn quads(quads: &[[f32; 2]]) -> CollisionObject {
+    let mut vertices = Vec::new();
+    let mut triangles = Vec::new();
+    for &[y0, y1] in quads {
+        let b = vertices.len() as u32;
+        vertices.extend([[-3.0, y0, 0.0], [3.0, y0, 0.0], [3.0, y1, 0.0], [-3.0, y1, 175.0], [3.0, y1, 175.0], [-3.0, y0, 175.0]]);
+        triangles.extend([[b, b + 1, b + 2], [b + 3, b + 4, b + 5]]);
+    }
+    let materials = vec![0; triangles.len()];
+    CollisionObject { shape: Shape::TriMesh { vertices, triangles, materials }.into(), ..object(1.0, Motion::Static) }
+}
+
+/// The bounds of the made-up double doors: 224 wide along y, 32 deep with the frame.
+const DOUBLE_BOUNDS: ([f32; 3], [f32; 3]) = ([-16.0, -112.0, 0.0], [16.0, 112.0, 176.0]);
+
+/// #5771: a double door's collision splits at its middle: one triangle mesh holding both
+/// leaves (`offdoorwooddoublestatic.nif`'s one body) is cut into a body for each, its frame
+/// (thicker than a leaf) stays; a triangle across the middle, a body that is no mesh across it,
+/// or nothing on a side leaves the door whole, its bodies untouched.
+#[test]
+fn a_double_doors_collision_splits_into_its_two_leaves() {
+    let frame = CollisionObject { shape: Shape::Box { half_extents: [15.0, 112.0, 88.0] }.into(), ..object(1.0, Motion::Static) };
+    let mut objects = vec![frame.clone(), quads(&[[-108.0, -1.0], [1.0, 108.0]])];
+    let (leaves, sides) = prepare::split_double(&mut objects, DOUBLE_BOUNDS).expect("it splits");
+    assert_eq!(sides, vec![(1, -1.0), (2, 1.0)], "the mesh cut in two, the frame left out");
+    assert_eq!(objects.len(), 3);
+    let tris = |o: &CollisionObject| match o.shape.as_ref() {
+        Shape::TriMesh { triangles, .. } => triangles.len(),
+        _ => 0,
+    };
+    assert_eq!((tris(&objects[1]), tris(&objects[2])), (2, 2));
+    assert!((leaves.0[1] + 108.0).abs() < 1e-3 && (leaves.1[1] - 108.0).abs() < 1e-3 && (leaves.1[0] - 3.0).abs() < 1e-3, "{leaves:?}");
+    for (bodies, why) in [
+        (vec![quads(&[[-50.0, 50.0]])], "a triangle across the middle"),
+        (vec![CollisionObject { shape: Shape::Box { half_extents: [3.0, 108.0, 88.0] }.into(), ..object(1.0, Motion::Static) }], "a box across it"),
+        (vec![quads(&[[-108.0, -1.0]])], "nothing above it"),
+    ] {
+        let mut kept = bodies.clone();
+        assert!(prepare::split_double(&mut kept, DOUBLE_BOUNDS).is_err(), "{why}");
+        assert_eq!(kept, bodies, "{why}: untouched");
+    }
+}
+
+/// #5771: a double door's two leaves swing their collision each about its own outer end, the
+/// lower one clockwise and the upper one counter-clockwise, to the side they open to.
+#[test]
+fn a_double_doors_leaves_swing_their_collision_apart() {
+    let params = PhysParams::default();
+    let mut world = PhysWorld::new(params);
+    let mut objects = vec![quads(&[[-108.0, -1.0], [1.0, 108.0]])];
+    let (leaves, sides) = prepare::split_double(&mut objects, DOUBLE_BOUNDS).expect("it splits");
+    for (i, _) in &sides {
+        objects[*i].motion = Motion::Keyframed;
+    }
+    let pl = Placement { form_id: 0x10, sig: *b"REFR", flags: 0, base: None, position: [1000.0, 2000.0, 50.0], rotation: [0.0; 3], scale: 1.0, enable_parent: None, open_by_default: false, teleport: true, emittance: None, imposter: false, primitive: false };
+    let pose = RefPose::from_placement(&pl);
+    world.insert_ref(PreparedRef::new(&params, &pose, &objects));
+    // Its front, where arrivals stand, towards +x: `u` is +y.
+    let frame = fnv_world::doorway::door_frame(pl.position, pl.rotation, 1.0, DOUBLE_BOUNDS, [1100.0, 2000.0, 50.0]).expect("upright");
+    let swing = LeafSwing { opens: 1.0, two_leaves: true, ..LeafSwing::default() };
+    let bodies = sides.iter().map(|&(i, _)| (i as u16, objects[i].node_transform, objects[i].body_transform)).collect();
+    let mut door = PosedDoor {
+        pose,
+        drive: DoorDrive::Swing(prepare::SwingBodies { bounds: leaves, objects: bodies, sides: sides.iter().map(|s| s.1).collect() }),
+        open_by_default: false,
+        load: true,
+        shown: None,
+        solid: None,
+        leaf: None,
+        angle: 0.0,
+    };
+    let end = crate::doors::LEAF_SWING_SECS;
+    door.pose(&mut world, &DoorMotion::new(false, end, end), Some((&frame, swing)));
+    door.pose(&mut world, &DoorMotion::new(true, end, end), Some((&frame, swing)));
+    let at = |k: usize| world.ref_bodies(0x10)[k].translation;
+    let near = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 0.05);
+    // The lower leaf turns clockwise about (3, -108), its front face at its outer end, the
+    // upper one counter-clockwise about (3, 108): each body's origin goes a leaf's width out
+    // in front, beside its own end of the opening.
+    assert!(near(at(0), [1000.0 + 111.0, 2000.0 - 105.0, 50.0]), "lower leaf: {:?}", at(0));
+    assert!(near(at(1), [1000.0 + 111.0, 2000.0 + 105.0, 50.0]), "upper leaf: {:?}", at(1));
 }

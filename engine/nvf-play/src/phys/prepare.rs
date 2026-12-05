@@ -290,15 +290,20 @@ pub struct DoorBodies {
 pub type AnimatedBodies = DoorBodies;
 
 /// The keyframed bodies of a load door built to open whose model has no sequences (seamless
-/// doors, #5771): one leaf, turned as a piece about a vertical edge of its bounds
-/// (`super::PosedDoor`, `fnv_collide::swing`).
+/// doors, #5771): one leaf, turned as a piece about a vertical edge of its bounds, or a double
+/// door's two (`fnv_world::doorway::DoorKind::Double`, [`split_double`]), each about its own
+/// outer edge (`super::PosedDoor`, `fnv_collide::swing`).
 #[derive(Clone)]
 pub struct SwingBodies {
-    /// Its DOOR record's bounds (OBND, model space, min and max): where its hinges stand.
+    /// Where its hinges stand (model space, min and max): its DOOR record's bounds (OBND), or
+    /// a double door's two leaves together.
     pub bounds: ([f32; 3], [f32; 3]),
     /// (object index in the reference's collision objects, node transform, body transform)
     /// of each body the swing turns: every one physics does not move itself, keyframed.
     pub objects: Vec<(u16, fnv_collide::Iso, fnv_collide::Iso)>,
+    /// A double door's: the side of its middle (-1 / +1) each of `objects` swings with, in
+    /// their order; empty for one leaf.
+    pub sides: Vec<f32>,
 }
 
 /// What moves a door's keyframed bodies (`super::PosedDoor`).
@@ -334,6 +339,89 @@ fn in_place_door_model(src: &Source, pl: &Placement, seamless: bool) -> Option<S
     }
     let base = base_object(src.d.lo, src.d.schema, pl.base?)?;
     (&base.sig == b"DOOR").then(|| base.model_path()).flatten()
+}
+
+/// Model-space bounds (min, max).
+type Bounds = ([f32; 3], [f32; 3]);
+
+/// Bounds `b` grown to take in `p`.
+fn grow(b: Option<Bounds>, p: [f32; 3]) -> Option<Bounds> {
+    Some(match b {
+        None => (p, p),
+        Some((lo, hi)) => (std::array::from_fn(|k| lo[k].min(p[k])), std::array::from_fn(|k| hi[k].max(p[k]))),
+    })
+}
+
+/// [design, #5771] A double door's collision split into its two leaves at the middle of its
+/// DOOR record's `bounds` (`fnv_world::doorway::{width_axis, side_of}`), as nvforever splits
+/// its drawing (nvf-assets `ModelCtx::door_halves`): a body thicker than a leaf can be (its
+/// frame) stays where it is; a body wholly on one side swings with that leaf; a triangle mesh
+/// across the middle (one body holding both leaves) is cut into two by the side each triangle
+/// lies on. The two leaves' bounds together and the (object index, side) of every body that
+/// swings, `objects` then holding the cut halves; `Err` why not (a triangle or another shape
+/// across the middle, a side with nothing, a leaf too wide: `halves_fit`), `objects` left as
+/// they were.
+pub fn split_double(objects: &mut Vec<CollisionObject>, bounds: Bounds) -> Result<(Bounds, Vec<(usize, f32)>), String> {
+    use fnv_collide::Shape;
+    use fnv_world::doorway::{halves_fit, side_of, width_axis, LEAF_THICKNESS_MAX};
+    let (w, mid) = width_axis(bounds);
+    let thin = 1 - w;
+    let mut sides = Vec::new();
+    let mut cuts = Vec::new();
+    let (mut along, mut leaves): ([Option<(f32, f32)>; 2], Option<Bounds>) = ([None; 2], None);
+    let mut take = |side: f32, lo: [f32; 3], hi: [f32; 3], leaves: &mut Option<Bounds>| {
+        let a = &mut along[usize::from(side > 0.0)];
+        *a = Some(a.map_or((lo[w], hi[w]), |(l, h)| (l.min(lo[w]), h.max(hi[w]))));
+        *leaves = grow(grow(*leaves, lo), hi);
+    };
+    for (i, o) in objects.iter().enumerate().filter(|(_, o)| o.motion != fnv_collide::Motion::Dynamic) {
+        let iso = o.node_transform.compose(&o.body_transform);
+        let mut b = None;
+        o.shape.bound_points(&iso, &mut |p| b = grow(b, p));
+        let Some((lo, hi)) = b else { continue };
+        if hi[thin] - lo[thin] > LEAF_THICKNESS_MAX {
+            continue;
+        }
+        if let Some(side) = side_of(lo[w], hi[w], mid) {
+            take(side, lo, hi, &mut leaves);
+            sides.push((i, side));
+            continue;
+        }
+        let Shape::TriMesh { vertices, triangles, materials } = o.shape.as_ref() else {
+            return Err(format!("body {i} ({}) crosses the middle and is no triangle mesh", o.node.as_deref().unwrap_or("?")));
+        };
+        let at: Vec<[f32; 3]> = vertices.iter().map(|&v| iso.apply(v)).collect();
+        let mut halves: [(Vec<[u32; 3]>, Vec<u32>); 2] = Default::default();
+        for (t, &m) in triangles.iter().zip(materials) {
+            let ws = t.map(|k| at.get(k as usize).map_or(mid, |p| p[w]));
+            let (a, z) = (ws.iter().copied().fold(f32::INFINITY, f32::min), ws.iter().copied().fold(f32::NEG_INFINITY, f32::max));
+            let side = side_of(a, z, mid).ok_or_else(|| format!("a triangle of body {i} crosses the middle ({a:.1} to {z:.1})"))?;
+            for &k in t {
+                if let Some(&p) = at.get(k as usize) {
+                    take(side, p, p, &mut leaves);
+                }
+            }
+            let h = &mut halves[usize::from(side > 0.0)];
+            h.0.push(*t);
+            h.1.push(m);
+        }
+        match (halves[0].0.is_empty(), halves[1].0.is_empty()) {
+            (false, false) => cuts.push((i, halves.map(|(triangles, materials)| Shape::TriMesh { vertices: vertices.clone(), triangles, materials }))),
+            // Every triangle on one side after all: the body swings whole with that leaf.
+            (below_empty, _) => sides.push((i, if below_empty { 1.0 } else { -1.0 })),
+        }
+    }
+    halves_fit(bounds, along[0], along[1])?;
+    let leaves = leaves.ok_or("no leaf")?;
+    for (i, [below, above]) in cuts {
+        let mut upper = objects[i].clone();
+        upper.shape = above.into();
+        objects[i].shape = below.into();
+        sides.push((i, -1.0));
+        sides.push((objects.len(), 1.0));
+        objects.push(upper);
+    }
+    Ok((leaves, sides))
 }
 
 /// A reference of a prepared cell.
@@ -557,21 +645,39 @@ fn reference_unguarded(src: &Source, pl: &Placement, model: Option<&str>, seamle
     // A load door built to open whose model has no Open and Close sequences (seamless doors,
     // #5771: a single leaf's generated swing, `super::PosedDoor`): every body physics does not
     // move itself is keyframed and turned as one piece about the leaf's hinge, which its
-    // record's bounds place; with no bounds it has no swing.
+    // record's bounds place; with no bounds it has no swing. A door too wide for one leaf
+    // whose bodies split at its middle swings them as two ([`split_double`]).
     let leaf = door_model.is_some() && pl.teleport && !in_place_door && animated.is_none() && !posed;
-    let swing = pl.base.filter(|_| leaf).and_then(|b| fnv_world::placed::door_record(src.d.lo, src.d.schema, b)).and_then(|r| r.bounds).map(|bounds| SwingBodies {
-        bounds,
-        objects: rc
-            .objects
-            .iter_mut()
-            .enumerate()
-            .filter(|(_, o)| o.motion != fnv_collide::Motion::Dynamic)
-            .map(|(i, o)| {
+    let record = pl.base.filter(|_| leaf).and_then(|b| fnv_world::placed::door_record(src.d.lo, src.d.schema, b));
+    let double = record.as_ref().and_then(|r| r.bounds.filter(|&b| fnv_world::doorway::may_be_double(r.flags, b, pl.scale)).map(|b| (b, split_double(&mut rc.objects, b))));
+    if let Some((_, Err(why))) = &double {
+        bevy::log::info!("phys: 0x{:08X} {}: a wide load door, its collision not split in two leaves: {why}", pl.form_id, model_path.as_deref().unwrap_or(""));
+    }
+    let swing = match double {
+        Some((_, Ok((leaves, sides)))) => {
+            bevy::log::info!("phys: 0x{:08X} {}: a double door's collision, {} bodies on its lower leaf and {} on its upper", pl.form_id, model_path.as_deref().unwrap_or(""), sides.iter().filter(|s| s.1 < 0.0).count(), sides.iter().filter(|s| s.1 > 0.0).count());
+            let objects = sides.iter().map(|&(i, _)| {
+                let o = &mut rc.objects[i];
                 o.motion = fnv_collide::Motion::Keyframed;
                 (i as u16, o.node_transform, o.body_transform)
-            })
-            .collect(),
-    });
+            });
+            Some(SwingBodies { bounds: leaves, objects: objects.collect(), sides: sides.iter().map(|s| s.1).collect() })
+        }
+        _ => record.and_then(|r| r.bounds).map(|bounds| SwingBodies {
+            bounds,
+            objects: rc
+                .objects
+                .iter_mut()
+                .enumerate()
+                .filter(|(_, o)| o.motion != fnv_collide::Motion::Dynamic)
+                .map(|(i, o)| {
+                    o.motion = fnv_collide::Motion::Keyframed;
+                    (i as u16, o.node_transform, o.body_transform)
+                })
+                .collect(),
+            sides: Vec::new(),
+        }),
+    };
     // Clutter starts asleep (physics.md §4.3.1).
     let prepared = (!rc.objects.is_empty()).then(|| {
         let t = Instant::now();

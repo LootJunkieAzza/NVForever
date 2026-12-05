@@ -57,7 +57,7 @@ use bevy::prelude::*;
 use fnv_phys::{Filter, Key};
 use fnv_sim::refs::PlacedRef;
 use fnv_sim::FormId;
-use fnv_world::doorway::{classify, door_frame, pair_class, DoorFrame, DoorInputs, DoorKind, PairClass, PairTransform};
+use fnv_world::doorway::{classify, classify_played, door_frame, pair_class, DoorFrame, DoorInputs, DoorKind, PairClass, PairTransform};
 use std::collections::HashMap;
 
 /// Seconds between selections (5 Hz) [design, #5771].
@@ -158,14 +158,39 @@ fn away(distance: f32, away_since: &mut Option<f32>, now: f32) -> bool {
 }
 
 /// A door's kind once the renderer has drawn it (`StagedRender`): by its DOOR record
-/// (`record`) and its model's sequences as nvforever read them (`model`); Instant without a
-/// rig on the door clock (a load door drawn static, its redraw taking none).
+/// (`record`) and its model's sequences and leaves as nvforever read them (`model`), a door
+/// whose Open sequence slides, lifts, rolls or tips a piece by `classify_played` (it plays its
+/// own Open and Close: `DoorKind::Played`); Instant without a rig on the door clock (a load
+/// door drawn static, its redraw taking none).
 pub fn drawn_kind(record: DoorInputs, model: FarModel) -> DoorKind {
-    if model.rig {
-        classify(&DoorInputs { open_close: model.open_close, other_sequences: model.other_sequences, ..record }).0
-    } else {
-        DoorKind::Instant
+    if !model.rig {
+        return DoorKind::Instant;
     }
+    let inputs = DoorInputs { open_close: model.open_close, other_sequences: model.other_sequences, two_leaves: model.two_leaves, ..record };
+    if model.plays {
+        classify_played(&inputs).0
+    } else {
+        classify(&inputs).0
+    }
+}
+
+/// [design, #5771] `record` with the frame of a door that plays its own Open and Close
+/// (`FarModel::plays`, drawn with a rig) taken from its drawn shapes' bounds
+/// (`FarModel::bounds`) and its placement (`placed`: position, rotation, scale) instead of its
+/// DOOR record's bounds, which can take in shapes its model hides: UtlDoor01's reach two
+/// hidden shapes past its right side, 249 wide with its middle 55 off where it is drawn 138
+/// wide [observed: `utldoor01.nif`, `door_temp10` and `Object281` flagged hidden]. The pair's
+/// map lines the two frames up, so a frame off its opening puts the far one beside its
+/// hole. Any other door, or one with no drawn shapes, keeps `record`'s frame.
+pub fn drawn_frame(door: u32, record: DoorInputs, model: FarModel, placed: Option<([f32; 3], [f32; 3], f32)>) -> DoorInputs {
+    let frame = match (model.plays && model.rig, model.bounds, placed, record.marker) {
+        (true, Some(bounds), Some((pos, rot, scale)), Some(marker)) => door_frame(pos, rot, scale, bounds, marker),
+        _ => None,
+    };
+    let Some(f) = frame.filter(|f| record.frame != Some(*f)) else { return record };
+    let was = record.frame.map_or_else(|| "none".to_string(), |r| format!("{:.0} wide, {:.0} high", 2.0 * r.half_width, r.height));
+    info!("seamless: door 0x{door:08X} is framed by its drawn shapes: {:.0} wide, {:.0} high (by its record's bounds: {was})", 2.0 * f.half_width, f.height);
+    DoorInputs { frame: Some(f), ..record }
 }
 
 /// A co-op session, which keeps classic doors [owner 2026-12-04]: a co-op game
@@ -197,6 +222,7 @@ fn door_inputs(d: &PlayData, r: &PlacedRef, marker: [f32; 3]) -> DoorInputs {
         other_sequences: false,
         thickness: bounds.map_or(0.0, |(lo, hi)| (hi[0] - lo[0]).min(hi[1] - lo[1]) * scale),
         marker: Some(marker),
+        two_leaves: false,
     }
 }
 
@@ -293,6 +319,17 @@ pub struct Selector {
     recheck: bool,
     /// The candidates of a selection, nearest first (kept for its allocation).
     scored: Vec<(f32, u32)>,
+    /// Why each door within reach was last passed over (or "weighed"), logged at debug level
+    /// when it changes: `seamless: selection: door 0x… <verdict>`.
+    verdicts: HashMap<u32, &'static str>,
+}
+
+/// Log at debug level why `door` within reach was passed over, when that changed since the
+/// last selection (`verdicts`).
+fn tell(verdicts: &mut HashMap<u32, &'static str>, door: u32, verdict: &'static str) {
+    if verdicts.insert(door, verdict) != Some(verdict) {
+        debug!("seamless: selection: door 0x{door:08X} {verdict}");
+    }
 }
 
 /// Any travel behind a loading screen leaves the staged place behind: released before physics
@@ -346,7 +383,7 @@ pub fn stage(
     // staged physics world streamed around the arrival. Both doors' collision is built to
     // open first; the class is final now, and a Walk pair's leaves get their swings.
     if let Some(s) = staged.0.as_ref().filter(|s| s.phase == Phase::Loading) {
-        let link = s.link;
+        let mut link = s.link;
         let streamed = staged_phys.as_deref().is_some_and(|p| crate::phys::staged_ready(p, link.arrival.0));
         if let (true, Some(near_model), Some(far_model)) = (render.settled && render.dest == Some(link.dest) && streamed, render.near_model, render.far_model) {
             let ctx = LoadCtx { d: &d, sim: &sim, data: data.as_deref() };
@@ -356,7 +393,24 @@ pub fn stage(
             }
             let (class, swing) = match st.pending.filter(|c| c.link.door == link.door) {
                 Some(c) => {
-                    let (near, far) = (drawn_kind(c.near, near_model), drawn_kind(c.far, far_model));
+                    // A door that plays its own sequences is framed as drawn, and the pair's
+                    // map with it (`drawn_frame`).
+                    let placed = |door: u32| sim.refs.get(FormId(door)).map(|p| (p.pos, p.rot, p.scale.unwrap_or(1.0)));
+                    let (near_in, far_in) = (drawn_frame(link.door, c.near, near_model, placed(link.door)), drawn_frame(link.partner, c.far, far_model, placed(link.partner)));
+                    if let (Some(n), Some(f), true) = (near_in.frame, far_in.frame, (near_in.frame, far_in.frame) != (c.near.frame, c.far.frame)) {
+                        (link.near, link.far, link.map) = (n, f, PairTransform::between(&n, &f));
+                    }
+                    let (mut near, mut far) = (drawn_kind(near_in, near_model), drawn_kind(far_in, far_model));
+                    // A double door with no sequence swings its two leaves only when its
+                    // collision split there too (`PhysState::door_leaves_split`): a drawing in
+                    // two leaves over one slab of collision stays a door that fades.
+                    let staged_world = staged_phys.as_deref().and_then(|p| p.0.as_deref());
+                    for (kind, model, door, world) in [(&mut near, near_model, link.door, Some(&*phys)), (&mut far, far_model, link.partner, staged_world)] {
+                        if *kind == DoorKind::Double && model.parts.is_none() && !world.is_some_and(|w| w.door_leaves_split(door)) {
+                            info!("seamless: door 0x{door:08X} is drawn as two leaves but its collision is one piece across its middle: it stays a door that fades");
+                            *kind = DoorKind::Instant;
+                        }
+                    }
                     match pair_class(near, far) {
                         // A Walk pair whose leaves swing free on neither side goes through
                         // behind the fade (`super::pair::choose_swing`).
@@ -372,16 +426,23 @@ pub fn stage(
             };
             let ms = ((now - s.since) * 1000.0).round() as u32;
             let s = staged.0.as_mut().expect("staged");
-            (s.link.class, s.phase, s.since, s.swing) = (class, Phase::Ready, now, swing);
+            (s.link, s.phase, s.since, s.swing) = (DoorLink { class, ..link }, Phase::Ready, now, swing);
             info!("seamless: staged {:?} ready in {ms} ms ({class:?})", link.dest);
             for (door, leaf) in [(link.door, swing.near), (link.partner, swing.far)] {
                 if let Some(l) = leaf {
                     let what = match l.parts {
+                        None if l.two_leaves => "its two leaves, split at its middle",
                         None => "its leaf",
+                        Some(super::PartsSwing::Turned(_)) if l.two_leaves => "the two leaves its Open sequence moves",
                         Some(super::PartsSwing::Turned(_)) => "what its Open sequence moves",
                         Some(super::PartsSwing::Played(_)) => "its Open sequence played to a quarter turn",
                     };
-                    info!("seamless: door 0x{door:08X} swings to its {} on its {} end: {what}", if l.opens > 0.0 { "front" } else { "back" }, if l.hinge > 0.0 { "+u" } else { "-u" });
+                    let side = if l.opens > 0.0 { "front" } else { "back" };
+                    if l.two_leaves {
+                        info!("seamless: door 0x{door:08X} swings both leaves to its {side}, each on its outer end: {what}");
+                    } else {
+                        info!("seamless: door 0x{door:08X} swings to its {side} on its {} end: {what}", if l.hinge > 0.0 { "+u" } else { "-u" });
+                    }
                 }
             }
         }
@@ -420,21 +481,39 @@ pub fn stage(
         st.at = Some(here);
         st.built.clear();
         st.dwell = None;
+        st.verdicts.clear();
+        debug!("seamless: selection: weighing the load doors of {here:?}");
     }
-    let Selector { doors, built, dwell, pending, scored, .. } = &mut *st;
+    let Selector { doors, built, dwell, pending, scored, verdicts, .. } = &mut *st;
     let doors = doors.entry((here.world, here.interior)).or_insert_with(|| crate::compass::doors_of(sim.refs, &here));
     scored.clear();
     for &(door, pos) in doors.iter() {
         if (pos[0] - eye[0]).powi(2) + (pos[1] - eye[1]).powi(2) + (pos[2] - eye[2]).powi(2) > REACH * REACH {
             continue;
         }
-        let Some(c) = built.entry(door).or_insert_with(|| candidate(&sim, &d, here, door)) else { continue };
-        if sim.present(door) && sim.present(c.link.partner) {
-            scored.extend(score(&c.link.near, eye).map(|s| (s, door)));
+        let Some(c) = built.entry(door).or_insert_with(|| candidate(&sim, &d, here, door)) else {
+            tell(verdicts, door, "is no candidate: its link is not seamless and mutual, a door of the pair is not placed, or it leads into another worldspace");
+            continue;
+        };
+        if !(sim.present(door) && sim.present(c.link.partner)) {
+            tell(verdicts, door, "is passed over: a door of the pair is disabled or deleted");
+            continue;
+        }
+        match score(&c.link.near, eye) {
+            Some(s) => scored.push((s, door)),
+            None => tell(verdicts, door, "is passed over: the eye is not in front of its opening, within reach"),
         }
     }
     scored.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let best = scored.iter().copied().find(|&(_, door)| built[&door].as_ref().is_some_and(|c| sees_opening(&mut phys, eye, &c.link.near, door)));
+    let mut best = None;
+    for &(dist, door) in scored.iter() {
+        if built[&door].as_ref().is_some_and(|c| sees_opening(&mut phys, eye, &c.link.near, door)) {
+            tell(verdicts, door, "is weighed");
+            best = Some((dist, door));
+            break;
+        }
+        tell(verdicts, door, "is passed over: something stands between the eye and its opening");
+    }
     let same_place = best.and_then(|(_, door)| built[&door].as_ref()).is_some_and(|c| staged.0.as_ref().is_some_and(|s| s.link.dest == c.link.dest));
     let Some(door) = choose(have, best.map(|(dist, door)| (door, dist)), same_place, dwell, now) else { return };
     let Some(c) = built.get(&door).copied().flatten() else { return };
@@ -508,23 +587,77 @@ mod tests {
     }
 
     /// #5771: the doors as drawn settle the class: a door with Open and Close sequences, or
-    /// none on a single leaf, walks; other sequences, a door drawn without a rig on the clock,
-    /// or a leaf too thick, go through behind the fade; Open and Close make a door too thick
-    /// for a leaf a sequenced one.
+    /// none on a single leaf, walks, and so does a wide one whose model splits into two
+    /// leaves, and one whose Open sequence slides or lifts its panels (it plays its own,
+    /// flagged Sliding or not, two leaves or not); other sequences, a door drawn without a
+    /// rig on the clock, a leaf too thick, or a wide door that does not split go through
+    /// behind the fade; Open and Close make a door too thick for a leaf a sequenced one.
     #[test]
     fn the_doors_as_drawn_settle_the_class() {
         let f = frame([0.0; 3], 0.0);
-        let thin = DoorInputs { frame: Some(f), flags: 0, open_close: false, other_sequences: false, thickness: 10.0, marker: Some(f.world([0.0, 80.0, 0.0])) };
+        let thin = DoorInputs { frame: Some(f), flags: 0, open_close: false, other_sequences: false, thickness: 10.0, marker: Some(f.world([0.0, 80.0, 0.0])), two_leaves: false };
         let thick = DoorInputs { thickness: 30.0, ..thin };
-        let model = |open_close, other_sequences, rig| FarModel { open_close, other_sequences, rig, parts: None };
+        let wide = DoorInputs { frame: Some(DoorFrame { half_width: 108.0, ..f }), ..thin };
+        let model = |open_close, other_sequences, rig| FarModel { open_close, other_sequences, rig, ..FarModel::default() };
+        let split = |open_close| FarModel { two_leaves: true, ..model(open_close, false, true) };
         assert_eq!(drawn_kind(thin, model(false, false, true)), DoorKind::Leaf, "a single leaf swings");
         assert_eq!(drawn_kind(thin, model(true, false, true)), DoorKind::Sequenced);
         assert_eq!(drawn_kind(thick, model(true, false, true)), DoorKind::Sequenced, "its Open and Close");
         assert_eq!(drawn_kind(thick, model(false, false, true)), DoorKind::Instant, "too thick for a leaf");
         assert_eq!(drawn_kind(thin, model(true, true, true)), DoorKind::Instant, "other sequences");
         assert_eq!(drawn_kind(thin, model(true, false, false)), DoorKind::Instant, "drawn without a rig");
+        assert_eq!(drawn_kind(wide, model(false, false, true)), DoorKind::Instant, "wide, not split");
+        assert_eq!(drawn_kind(wide, split(false)), DoorKind::Double, "wide, its shapes split");
+        assert_eq!(drawn_kind(wide, split(true)), DoorKind::Double, "wide, two leaves on its sequences");
+        assert_eq!(drawn_kind(wide, FarModel { rig: false, ..split(true) }), DoorKind::Instant, "split but drawn without a rig");
+        // A vault's sliding door: 226 wide, 40 thick, flagged Sliding; its panels lift apart.
+        let vault = DoorInputs { flags: fnv_world::placed::door_flags::SLIDING, thickness: 40.0, frame: Some(DoorFrame { half_width: 113.0, height: 192.0, ..f }), ..thin };
+        let played = FarModel { plays: true, ..model(true, false, true) };
+        assert_eq!(drawn_kind(vault, model(true, false, true)), DoorKind::Instant, "read as a door that swings: its flag");
+        assert_eq!(drawn_kind(vault, played), DoorKind::Played, "its own sequence");
+        assert_eq!(drawn_kind(vault, FarModel { two_leaves: true, ..played }), DoorKind::Played, "two panels sliding apart: still its own sequence");
+        assert_eq!(drawn_kind(vault, FarModel { rig: false, ..played }), DoorKind::Instant, "drawn without a rig");
         assert_eq!(pair_class(drawn_kind(thin, model(true, false, true)), drawn_kind(thin, model(false, false, true))), PairClass::Walk);
+        assert_eq!(pair_class(drawn_kind(wide, split(false)), drawn_kind(wide, split(true))), PairClass::Walk);
+        assert_eq!(pair_class(drawn_kind(vault, played), drawn_kind(vault, played)), PairClass::Walk);
         assert_eq!(pair_class(drawn_kind(thin, model(false, false, false)), DoorKind::Leaf), PairClass::Instant);
+    }
+
+    /// #5771: a door that plays its own sequences is framed by its drawn shapes, not by its
+    /// record's bounds, which take in shapes its model hides (UtlDoor01's: -69..180 wide by
+    /// its record, -69..69 drawn): its opening is the drawn one, its middle on the door's own,
+    /// and the pair's map then takes the one door's middle onto the other's (by the records'
+    /// bounds, 111 beside it). A door that swings, or one drawn with no shapes, keeps its
+    /// record's frame.
+    #[test]
+    fn a_door_that_plays_its_sequences_is_framed_as_drawn() {
+        let (by_record, drawn) = (([-69.0, -7.0, -5.0], [180.0, 7.0, 183.0]), ([-69.0, -7.2, -5.0], [69.0, 7.2, 183.8]));
+        // Door A at the origin with its arrivals at +y, door B half a turn round 1000 along x
+        // with its arrivals at -y.
+        let (a, b) = (([0.0; 3], [0.0; 3], 1.0), ([1000.0, 0.0, 0.0], [0.0, 0.0, std::f32::consts::PI], 1.0));
+        let record = |(pos, rot, scale): ([f32; 3], [f32; 3], f32), marker: [f32; 3]| DoorInputs {
+            frame: door_frame(pos, rot, scale, by_record, marker),
+            flags: fnv_world::placed::door_flags::SLIDING,
+            open_close: true,
+            other_sequences: false,
+            thickness: 14.0,
+            marker: Some(marker),
+            two_leaves: false,
+        };
+        let (rec_a, rec_b) = (record(a, [0.0, 100.0, 0.0]), record(b, [1000.0, -100.0, 0.0]));
+        let played = FarModel { open_close: true, rig: true, plays: true, bounds: Some(drawn), ..FarModel::default() };
+        let (near, far) = (drawn_frame(1, rec_a, played, Some(a)), drawn_frame(2, rec_b, played, Some(b)));
+        let (n, f) = (near.frame.expect("framed"), far.frame.expect("framed"));
+        assert!((n.half_width - 69.0).abs() < 1e-3 && n.origin[0].abs() < 1e-3, "the drawn opening, its middle on the door's: {n:?}");
+        assert!((f.origin[0] - 1000.0).abs() < 1e-3, "{f:?}");
+        assert_eq!((drawn_kind(near, played), drawn_kind(far, played)), (DoorKind::Played, DoorKind::Played));
+        let middle = PairTransform::between(&n, &f).point([0.0, 0.0, -5.0]);
+        assert!((middle[0] - 1000.0).abs() < 1e-2 && middle[1].abs() < 1e-2, "one door's middle onto the other's: {middle:?}");
+        let off = PairTransform::between(&rec_a.frame.unwrap(), &rec_b.frame.unwrap()).point([0.0, 0.0, -5.0]);
+        assert!((off[0] - 889.0).abs() < 1e-2, "by the records' bounds, 111 beside it: {off:?}");
+        assert_eq!(drawn_frame(1, rec_a, FarModel { plays: false, ..played }, Some(a)), rec_a, "a door that swings");
+        assert_eq!(drawn_frame(1, rec_a, FarModel { bounds: None, ..played }, Some(a)), rec_a, "no drawn shapes");
+        assert_eq!(drawn_frame(1, rec_a, FarModel { rig: false, ..played }, Some(a)), rec_a, "drawn without a rig");
     }
 
     /// #5771: co-op keeps classic doors: a co-op game, a lobby hosted, joined or being

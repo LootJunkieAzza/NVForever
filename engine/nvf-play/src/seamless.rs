@@ -10,6 +10,8 @@
 //!   by [`stage`] (selection, readiness), activation (`activate.rs`), [`pair`] and [`swap`].
 //! - [`StagedRender`]: what nvforever's render staging reports back (settled, the far
 //!   door's model). Written by nvforever only.
+//! - [`StagedReady`]: whether the main view can draw the staged place (its meshes'
+//!   pipelines made, materials bound, meshes on the GPU). Written by nvforever only.
 //! - [`PlaceFrames`]: how nvforever draws each place (the staged one placed behind its
 //!   door), for readers of a drawn entity's own game position. Written by nvforever only.
 //! - [`StageEvent`]: staging began or the staged place was released; nvforever and
@@ -42,8 +44,10 @@
 //! readiness and swings, selection), [`pair::run`] (the pair's doors opening and closing),
 //! [`fade::run`] (the black, the faded [`PlaceSwap`]) and [`swap::apply_swap`].
 //!
-//! Log: `seamless: staging <dest> for door 0x… (<class>)`, `seamless: staged <dest> ready in
-//! <ms> ms (<class>)`, `seamless: door 0x… swings to its <side> on its <end> end`,
+//! Log: `seamless: staging <dest> for door 0x… (<class>)`, `seamless: door 0x… is framed by
+//! its drawn shapes: …` ([`stage::drawn_frame`]), `seamless: staged <dest> ready in <ms> ms
+//! (<class>)`, `seamless: door 0x… swings to its <side> on its <end> end`,
+//! `seamless: doors 0x… and 0x… play their own Open and Close sequences` ([`pair`]),
 //! `seamless: the doorway of 0x… passes <n> references, …`, `seamless: door 0x… opens with
 //! 0x…`, `seamless: door 0x… stands open`, `seamless: doors 0x… and 0x… close …`,
 //! `seamless: released <dest>: <why>`, `seamless: crossed 0x… into <dest> (<mode>)`,
@@ -160,6 +164,10 @@ pub struct LeafSwing {
     /// What turns of a door with Open and Close sequences; `None`: a single leaf with none,
     /// turned whole about the ends of its DOOR record's bounds.
     pub parts: Option<PartsSwing>,
+    /// A double door (`fnv_world::doorway::DoorKind::Double`): its two leaves, one each side
+    /// of its middle, open to `opens`, each hinged on its own outer end
+    /// (`fnv_collide::swing::half_swing`); `hinge` does not apply to it.
+    pub two_leaves: bool,
 }
 
 /// How a door with Open and Close sequences swings ([`LeafSwing::parts`]), as nvforever
@@ -253,6 +261,18 @@ pub struct FarModel {
     pub rig: bool,
     /// How it swings when it has Open and Close sequences ([`LeafSwing::parts`]).
     pub parts: Option<PartsSwing>,
+    /// Its model splits into two leaves at its middle (`fnv_world::doorway::DoorInputs::
+    /// two_leaves`: what its Open sequence moves stands on both sides, or its shapes split
+    /// there, nvf-assets `ModelCtx::door_halves`), and it is drawn so.
+    pub two_leaves: bool,
+    /// Its Open sequence slides, lifts, rolls or tips a piece (nvf-assets `DoorLeaf::plays`):
+    /// it plays its own Open and Close as the pair's motion, on their timing
+    /// (`fnv_world::doorway::DoorKind::Played`, `fnv_world::doorway::classify_played`).
+    pub plays: bool,
+    /// The bounds of its drawn shapes (model space, as its record's OBND; shapes its model
+    /// hides left out); `None` without any. A door that plays its own Open and Close is
+    /// framed by them ([`stage::drawn_frame`]).
+    pub bounds: Option<([f32; 3], [f32; 3])>,
 }
 
 /// What nvforever's render staging reports for the staged place. Written by nvforever
@@ -269,6 +289,24 @@ pub struct StagedRender {
     pub near_model: Option<FarModel>,
     /// The far door's model, likewise.
     pub far_model: Option<FarModel>,
+}
+
+/// Whether the main view can draw the staged place [design, #5771]: what nvforever's placed
+/// view (`places.rs`, its warming watch) counts of the staged place's meshes that asked the
+/// main view for pipelines. Written by nvforever only, when it changes; reset (`dest` the new
+/// pair's place, nothing ready) when the staged pair changes; the default while nothing is
+/// staged. Read by the test aids' readiness gate (`crate::test_aid`, `NVF_PLAY_TEST_WAIT_READY`).
+#[derive(Resource, Default, Debug, Clone, Copy, PartialEq)]
+pub struct StagedReady {
+    /// The place these fields are for.
+    pub dest: Option<Location>,
+    /// Every staged mesh the main view asked a pipeline for has its main and depth pipelines
+    /// made (a clean warm, or one under the cap once it has caught up).
+    pub warmed: bool,
+    /// `None` before any staged mesh asked; `Some(true)` once each of them also has its
+    /// material prepared and bound and its mesh on the GPU and in a slab; `Some(false)`
+    /// otherwise.
+    pub drawable: Option<bool>,
 }
 
 /// The actors whose bodies are drawn in the staged place (under nvforever's staged world
@@ -383,6 +421,7 @@ impl Plugin for SeamlessPlugin {
         app.init_resource::<SeamlessSettings>()
             .init_resource::<Staged>()
             .init_resource::<StagedRender>()
+            .init_resource::<StagedReady>()
             .init_resource::<SwapCount>()
             .init_resource::<StagedActors>()
             .init_resource::<WalkedIn>()
