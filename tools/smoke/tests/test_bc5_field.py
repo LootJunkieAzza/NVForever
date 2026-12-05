@@ -39,7 +39,7 @@ class Bc5FieldSetupTests(unittest.TestCase):
                 exe.chmod(0o755)
             code, error, _ = run_launch(launch, Env(repo=HERE.parent.parent, out=out, exe=exe, data="unused-authored-bootstrap-placeholder", fnvtool=None), None)
             self.assertEqual((code, error), (0, ""))
-            actual = json.loads((out / f"{launch.name}.log").read_text(encoding="utf-8"))
+            actual = json.loads((out / f"{launch.name}.log").read_text(encoding="utf-8").splitlines()[-1])
             self.assertEqual(actual["aid"], "1")
             self.assertEqual(Path(actual["home"]), out / "bc5-field-home")
             self.assertEqual(Path(actual["cwd"]), out)

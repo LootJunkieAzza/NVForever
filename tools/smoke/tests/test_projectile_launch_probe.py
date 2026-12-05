@@ -47,7 +47,7 @@ class ProjectileLaunchProbeTests(unittest.TestCase):
                               data="unused-by-authored-recorder", fnvtool=None)
             code, error, _ = run_launch(launch, environment, None)
             self.assertEqual((code, error), (0, ""))
-            actual = json.loads((out / f"{launch.name}.log").read_text(encoding="utf-8"))
+            actual = json.loads((out / f"{launch.name}.log").read_text(encoding="utf-8").splitlines()[-1])
             self.assertEqual(actual["aid"], "Weap10mmPistol")
             self.assertEqual(Path(actual["home"]), home.resolve())
             self.assertEqual(Path(actual["cwd"]), out.resolve())
@@ -60,7 +60,7 @@ class ProjectileLaunchProbeTests(unittest.TestCase):
             with patch.dict(os.environ, {"NVF_PLAY_TEST_PROJECTILE_LAUNCH": "InheritedWrongWeapon"}):
                 code, error, _ = run_launch(ordinary, environment, None)
             self.assertEqual((code, error), (0, ""))
-            actual = json.loads((out / f"{ordinary.name}.log").read_text(encoding="utf-8"))
+            actual = json.loads((out / f"{ordinary.name}.log").read_text(encoding="utf-8").splitlines()[-1])
             self.assertIsNone(actual["aid"])
             self.assertEqual((home / "owned-input.txt").read_text(encoding="utf-8"),
                              "authored launch boundary")

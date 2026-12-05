@@ -31,7 +31,7 @@ from pathlib import Path
 home = os.environ.get("NVFOREVER_HOME")
 resolved = Path(home).resolve() if home else None
 if resolved:
-    assert resolved.parent == Path.cwd(), "only an owned home is admitted by this recorder"
+    assert resolved.parent in (Path.cwd(), Path.cwd() / "home"), "only an owned home is admitted by this recorder"
     (resolved / "saves").mkdir(parents=True)
     (resolved / "profile.marker").write_text("authored owned profile", encoding="utf8")
 print("DEATH_BOUNDARY " + json.dumps({"argv":sys.argv[1:], "cwd":str(Path.cwd()),
@@ -61,7 +61,9 @@ print("DEATH_BOUNDARY " + json.dumps({"argv":sys.argv[1:], "cwd":str(Path.cwd())
             self.assertEqual(receipt["console"], launch.env.get("NVF_PLAY_TEST_CONSOLE"))
             self.assertEqual(receipt["hit"], launch.env.get("NVF_PLAY_TEST_HIT"))
             if receipt["home"]:
-                self.assertEqual(Path(receipt["resolved_home"]).parent, root)
+                # The scenario's own home directly under the run's folder, or the runner's
+                # private one under its home/ folder.
+                self.assertIn(Path(receipt["resolved_home"]).parent, (root, root / "home"))
                 self.assertEqual(receipt["marker"], "authored owned profile")
             return receipt, launch
 

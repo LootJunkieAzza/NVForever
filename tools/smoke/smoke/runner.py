@@ -1,4 +1,18 @@
-"""Running launches: the game locks, the processes, the logs and the verdicts."""
+"""Running launches: the game locks, the processes, the logs and the verdicts.
+
+Homes: every game launch runs in an NVForever home of its own, never the player's
+(`Documents\\My Games\\NVForever`, where a run's autosaves, settings and logs used to land).
+A scenario's own `NVFOREVER_HOME` is kept; a relative one is under the launch's working
+directory (the output folder, `target/smoke/<name>`), where the game and its test aids
+resolve it (death recovery and the projectile probe want their home directly there).
+Every other launch gets `<out>/home/<launch>`, emptied and made before it starts
+(`launch_home`). Nothing is copied into it: a run with `--data` takes the game folder
+from it and loads the fixed masters, never the home's plugins.txt, mod order or INI
+(engine/nvforever/src/main.rs, setup.rs). Opt-out: `NVFOREVER_HOME = ""` in a scenario's
+env launches it without any home (the variable is removed, an inherited one too), for
+the scenarios that check what a run without a home does (it reads and writes no INI);
+such a run's logs and saves go to the player's home, as every run's did before.
+The home is the first line of the launch's log."""
 from __future__ import annotations
 
 import glob
@@ -28,6 +42,8 @@ AID_PREFIXES = ("NVF_PLAY_TEST_", "NVF_PLAY_DEBUG_", "NVF_PLAY_AIDS_")
 # every `--play` launch; a scenario can set it to "0" for the old clock.
 FROM_SCRIPTS = "NVF_PLAY_AIDS_FROM_SCRIPTS"
 OWNER = "smoke-owner.txt"
+HOME_ENV = "NVFOREVER_HOME"
+HOMES = "home"  # <out>/home/<launch>: the launches' private homes
 
 
 # ---------------------------------------------------------------- locks
@@ -548,6 +564,43 @@ def aid_free_environ(extra: dict[str, str]) -> dict[str, str]:
     return env
 
 
+def launch_home(launch: Launch, env: Env, aids: dict[str, str]) -> Path | None:
+    """The NVForever home a game launch runs in (module notes), set in `aids`: the
+    scenario's own, else `<out>/home/<launch>`, emptied and made here. None for the
+    opt-out (`NVFOREVER_HOME = ""`), whose key is taken out of `aids`. OSError when the
+    private home cannot be emptied (a game still holding its files)."""
+    own = aids.get(HOME_ENV)
+    if own == "":
+        del aids[HOME_ENV]
+        return None
+    if own:
+        return Path(own) if Path(own).is_absolute() else env.out.resolve() / own
+    home = env.out.resolve() / HOMES / launch.name
+    if home.exists():
+        shutil.rmtree(home)
+    home.mkdir(parents=True)
+    aids[HOME_ENV] = str(home)
+    return home
+
+
+def launch_environ(aids: dict[str, str], home: Path | None) -> dict[str, str]:
+    """The game process's environment: the runner's without its test aids, then the
+    launch's aids; without `NVFOREVER_HOME` at all for a launch with no home."""
+    child = aid_free_environ(aids)
+    if home is None:
+        for k in [k for k in child if k.upper() == HOME_ENV]:
+            del child[k]
+    return child
+
+
+def home_line(home: Path | None, private: bool) -> str:
+    """The first line of a game launch's log: the home it runs in."""
+    if home is None:
+        return "smoke: no NVForever home (the scenario's NVFOREVER_HOME is empty): the player's home is used"
+    whose = "this launch's own, made empty" if private else "the scenario's NVFOREVER_HOME"
+    return f"smoke: NVForever home {home} ({whose})"
+
+
 def game_env(launch: Launch) -> dict[str, str]:
     """The test aids a game launch runs with: its own, and FROM_SCRIPTS on for `--play`."""
     env = dict(launch.env)
@@ -663,6 +716,11 @@ def run_launch(launch: Launch, env: Env, locks: Locks | None) -> tuple[int | Non
             if expanded is None:
                 return None, f"{key}: needs {value}", 0.0
             aids[key] = expanded.replace("{repo}", str(env.repo))
+        private = HOME_ENV not in aids
+        try:
+            home = launch_home(launch, env, aids)
+        except OSError as e:
+            return None, f"cannot empty its home: {e}", 0.0
         with serving(launch_serve(launch)) as served:
             # `{repo}` in an argument: the repository (a fixture's path).
             args = [a.replace("{repo}", str(env.repo)) for a in launch.args]
@@ -682,8 +740,10 @@ def run_launch(launch: Launch, env: Env, locks: Locks | None) -> tuple[int | Non
             locked = session_locked()
             try:
                 with open(log, "w", encoding="utf-8", errors="replace") as f:
+                    f.write(home_line(home, private) + "\n")
+                    f.flush()  # before the game's own lines, which share the handle's position
                     p = subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, cwd=env.out,
-                                         env=aid_free_environ(aids), **launch_popen_kw())
+                                         env=launch_environ(aids, home), **launch_popen_kw())
                     exe = Path(env.exe).name
                     # `front = true`: the launch's own window held in front until it ends.
                     front = Front(p.pid, log=env.out / f"{launch.name}.front.txt").start() if launch.front else None
@@ -710,6 +770,11 @@ def run_launch(launch: Launch, env: Env, locks: Locks | None) -> tuple[int | Non
             finally:
                 if locks:
                     locks.release(held)
+                if private:
+                    # The pipeline caches it wrote are read by no later run (the next one
+                    # starts empty) and would add up over a full run; its saves, INI and
+                    # logs stay for a look at a FAIL.
+                    shutil.rmtree(home / "cache", ignore_errors=True)
             locked = bool(locked) or bool(session_locked())
             if locked:
                 env.say(f"warning: {launch.name}: {LOCKED_NOTE}")

@@ -56,7 +56,8 @@ print(json.dumps(values))
         return plan(suite, suite.scenarios)[0], env
 
     def delivered(self, out):
-        return json.loads((out / "environment.log").read_text(encoding="utf-8"))
+        # The child's one line, after the runner's home line.
+        return json.loads((out / "environment.log").read_text(encoding="utf-8").splitlines()[-1])
 
     def test_texture_filename_reaches_the_child_inside_console_source(self):
         variable = "NVF_GLOBAL_IMAGE_METRICS_TEXTURE"

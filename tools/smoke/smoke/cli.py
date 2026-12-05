@@ -23,7 +23,9 @@ Up to NVF_SMOKE_SLOTS (default 3) games run on the machine at once, across every
 runner (smoke/slots.py), dealt first come, first served; --slots N / --jobs N let this
 run use at most N of them. Launches sharing an NVFOREVER_HOME run in order, and a
 selection (not --all) takes the scenarios before a chosen one in its home's chain too,
-the ones that write what it reads (`with_home_writers`); the
+the ones that write what it reads (`with_home_writers`). A launch without one runs in
+a fresh home of its own, <out>/home/<launch> (smoke/runner.py's notes; an empty
+NVFOREVER_HOME runs it with no home at all); the
 longest start first, so a long launch does not start last and hold up the end of the
 run (the report stays in plan order). --fail-fast starts no launch after the first FAIL.
 --exclusive takes both game locks per launch, one game on the machine at a time.
@@ -414,12 +416,13 @@ def game_groups(launches: list[Launch]) -> int:
 def chains(launches: list[Launch]) -> list[list[int]]:
     """The launches (by index) in groups that run in order on one worker: game launches
     with the same NVFOREVER_HOME (one writes the save or the settings the next reads,
-    e.g. save-write then save-load); every other launch is a group of its own."""
+    e.g. save-write then save-load); every other launch is a group of its own (one in a
+    private home, or with none: an empty NVFOREVER_HOME)."""
     out: list[list[int]] = []
     home_at: dict[str, int] = {}
     for i, x in enumerate(launches):
         home = x.env.get("NVFOREVER_HOME") if x.kind == GAME else None
-        if home is None:
+        if not home:
             out.append([i])
         elif home in home_at:
             out[home_at[home]].append(i)
