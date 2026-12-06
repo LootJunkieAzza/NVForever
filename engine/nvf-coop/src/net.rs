@@ -2802,6 +2802,18 @@ mod tests {
     use crate::seam::memory::{pair, Hub};
     use crate::seam::SharedSecret;
 
+    /// Every `more_flag` bit is its own single bit; two features sharing one would read as each other.
+    #[test]
+    fn more_flag_bits_are_pairwise_distinct() {
+        let bits = [more_flag::SWIMMING, more_flag::COMBAT, more_flag::NO_TRAVEL, more_flag::IN_MENU, more_flag::LOADING, more_flag::MELTDOWN];
+        let mut seen = 0u8;
+        for b in bits {
+            assert_eq!(b.count_ones(), 1, "{b:#x} is not a single bit");
+            assert_eq!(seen & b, 0, "{b:#x} is used twice");
+            seen |= b;
+        }
+    }
+
     /// The three copies of one door, unlock or revive are taken once; the other way, or
     /// the same again after the window, is new.
     #[test]
