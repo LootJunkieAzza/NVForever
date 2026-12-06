@@ -2149,6 +2149,25 @@ mod tests {
         assert_eq!(g.world.peek(FormId::PLAYER_REF).and_then(|s| s.inventory.as_ref()).unwrap().count(FormId(GUN)), 1);
     }
 
+    /// A pistol fired twice and dropped from the menu carries its loaded rounds (they live in
+    /// the combat cycle while it is in hand): through the drop, the wire and the host's copy.
+    #[test]
+    fn a_dropped_weapon_in_hand_keeps_its_loaded_rounds_to_the_other_player() {
+        let e = Extra { equipped: true, ..worn_gun() };
+        let (mut host, mut a) = (carrying(&[]), carrying(&[(e, 1)]));
+        assert!(nvf_play::combat::stash_magazine(&mut a.world, FormId(GUN), 10), "on the equipped unit");
+        let at = fnv_sim::inventory::Pick::row(Some(e.condition_or_whole()), e.mods);
+        let made = a.world.player_drop_item_at(FormId(GUN), 1, at).expect("dropped")[0];
+        assert_eq!(a.world.peek(made).and_then(|s| s.extra.magazine), Some(10), "the dropped item has the rounds");
+        let on_host = guest_drop_to_host(&a, &mut host, made);
+        assert_eq!(host.world.peek(on_host).and_then(|s| s.extra.magazine), Some(10), "and so does the host's copy");
+        // Not dropped: the stash comes off the unit still in hand.
+        let (mut b, _) = (carrying(&[(e, 1)]), ());
+        assert!(nvf_play::combat::stash_magazine(&mut b.world, FormId(GUN), 10));
+        nvf_play::combat::unstash_magazine(&mut b.world, FormId(GUN));
+        assert_eq!(b.world.peek(FormId::PLAYER_REF).and_then(|s| s.inventory.as_ref()).unwrap().equipped_magazine(FormId(GUN)), None);
+    }
+
     /// The link goes with a pickup held: its units go back in the inventory.
     #[test]
     fn pickups_held_when_the_link_goes_go_back_in_the_inventory() {

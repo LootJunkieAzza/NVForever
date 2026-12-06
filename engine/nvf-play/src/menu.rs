@@ -1357,7 +1357,14 @@ fn apply_input(
             let asking = m.quantity.is_some();
             let quantity_before=m.quantity;
             let folder_before = m.folder;
+            // A drop of the weapon in hand takes its loaded rounds along (they are in the
+            // combat cycle, not on the inventory's unit).
+            let dropping = matches!(cmd, Command::Drop | Command::DropSingle | Command::DropStack);
+            let stashed = combat.as_deref().filter(|_| dropping).and_then(|c| c.stash_loaded(&mut sim.world));
             let a = m.apply(&mut sim.world, cmd);
+            if let Some(w) = stashed {
+                crate::combat::unstash_magazine(&mut sim.world, w);
+            }
             let refreshed_rows = a.changed
                 || m.folder != folder_before
                 || matches!(
