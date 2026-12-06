@@ -1,5 +1,5 @@
 //! Render isolation of the two live places of seamless doors (#5771,
-//! docs/design/seamless-doors.md §5): each place owns a fixed layer slot for its
+//! docs/design/seamless-doors.md §4): each place owns a fixed layer slot for its
 //! lifetime; entities under a slot-B or slot-C root get twin layers.
 //!
 //! | Slot | Place layer | Water layer | Decal layer |
@@ -14,8 +14,7 @@
 //! - [`tag`] gives what is drawn under a slot-B or slot-C root its place's twin layers
 //!   ([`twin`], [`PlaceLayered`]); slot-A entities keep theirs and get no component.
 //! - [`follow`] keeps the cameras and lights that go with the player ([`SlotAware`]) on the
-//!   current place's slot, and the player's camera on [`PORTAL_COMPOSITE_LAYER`] while the
-//!   row is on.
+//!   current place's slot.
 //! - The systems that set layers on what is drawn keep a twin entity on its slot: the lamps'
 //!   shadows (light_shadows.rs `set_casting`) and the rooms' culling ([`plain`],
 //!   [`restored`], [`in_current`]).
@@ -23,8 +22,6 @@
 use bevy::camera::visibility::{RenderLayers, VisibilitySystems};
 use bevy::ecs::entity::EntityHashMap;
 use bevy::prelude::*;
-use nvf_play::seamless::SeamlessSettings;
-use nvf_play::PlayerCamera;
 
 /// A place's layer slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -51,9 +48,6 @@ impl Slot {
         self.layers().0
     }
 }
-
-/// Seen only by the main camera: the quad that composites the portal (phase 4).
-pub const PORTAL_COMPOSITE_LAYER: usize = 34;
 
 /// On the two world roots: the slot of the place under it.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
@@ -236,27 +230,13 @@ pub fn tag(
     }
 }
 
-/// A [`SlotAware`] entity: its layers and whether it is the player's camera.
-type Aware<'a> = (Entity, Option<&'a mut RenderLayers>, Has<PlayerCamera>);
-
 /// Keep the [`SlotAware`] cameras and lights on the current place's slot ([`twin`] of their
-/// own layers), and the player's camera on [`PORTAL_COMPOSITE_LAYER`] while the row is on and
-/// it draws the place (not in the creator's studio). Written only when that changes: with the
-/// row off every place is slot A and nothing is [design, #5771].
-pub fn follow(
-    mut commands: Commands,
-    slots: Res<PlaceSlots>,
-    settings: Option<Res<SeamlessSettings>>,
-    mut aware: Query<Aware, With<SlotAware>>,
-) {
-    let portal = settings.is_some_and(|s| s.on);
-    let place = RenderLayers::layer(slots.current.place());
-    for (e, layers, player) in &mut aware {
+/// own layers). Written only when that changes: with the row off every place is slot A and
+/// nothing is [design, #5771].
+pub fn follow(mut commands: Commands, slots: Res<PlaceSlots>, mut aware: Query<(Entity, Option<&mut RenderLayers>), With<SlotAware>>) {
+    for (e, layers) in &mut aware {
         let have = layers.as_deref().unwrap_or_default();
-        let mut want = twin(slots.current, have);
-        if player {
-            want = if portal && want.intersects(&place) { want.with(PORTAL_COMPOSITE_LAYER) } else { want.without(PORTAL_COMPOSITE_LAYER) };
-        }
+        let want = twin(slots.current, have);
         if want == *have {
             continue;
         }
@@ -381,31 +361,29 @@ mod tests {
         schedule.add_systems(follow);
         world.insert_resource(PlaceSlots::default());
         let main = main_camera();
-        let camera = world.spawn((main.clone(), SlotAware, PlayerCamera)).id();
+        let camera = world.spawn((main.clone(), SlotAware)).id();
         let flashlight = world.spawn(SlotAware).id();
         // Row off, one place in slot A: nothing written, nothing added.
         schedule.run(&mut world);
         assert_eq!(world.get::<RenderLayers>(camera), Some(&main));
         assert_eq!(world.get::<RenderLayers>(flashlight), None);
-        // The current place in slot B with the row on; the mirror's flat clouds were taken
-        // off by reflection/clouds.rs.
+        // The current place in slot B; the mirror's flat clouds were taken off by
+        // reflection/clouds.rs.
         world.insert_resource(PlaceSlots { current: Slot::B, staged: Some(Slot::A) });
-        world.insert_resource(SeamlessSettings { on: true });
         let mirror = world.spawn((layers(&[0, ARMS_LAYER, BODY_LAYER, MIRROR_CLOUD_LAYER]), SlotAware)).id();
         schedule.run(&mut world);
-        assert_eq!(world.get::<RenderLayers>(camera), Some(&twin(Slot::B, &main).with(PORTAL_COMPOSITE_LAYER)));
+        assert_eq!(world.get::<RenderLayers>(camera), Some(&twin(Slot::B, &main)));
         assert_eq!(world.get::<RenderLayers>(mirror), Some(&layers(&[5, ARMS_LAYER, BODY_LAYER, MIRROR_CLOUD_LAYER])), "what another system took off stays off");
         assert_eq!(world.get::<RenderLayers>(flashlight), Some(&RenderLayers::layer(5)));
-        // The creator's studio: the place not drawn, so not the portal either.
+        // The creator's studio, which draws no place: left as it is.
         let studio = layers(&[BODY_LAYER, crate::creator_view::STUDIO_LAYER]);
         world.entity_mut(camera).insert(studio.clone());
         schedule.run(&mut world);
         assert_eq!(world.get::<RenderLayers>(camera), Some(&studio));
-        // The studio closes after a crossing into slot A with the row turned off meanwhile:
-        // the layers it put back follow the current slot.
+        // The studio closes after a crossing into slot A: the layers it put back follow the
+        // current slot.
         world.insert_resource(PlaceSlots { current: Slot::A, staged: None });
-        world.insert_resource(SeamlessSettings { on: false });
-        world.entity_mut(camera).insert(twin(Slot::B, &main).with(PORTAL_COMPOSITE_LAYER));
+        world.entity_mut(camera).insert(twin(Slot::B, &main));
         schedule.run(&mut world);
         assert_eq!(world.get::<RenderLayers>(camera), Some(&main));
         assert_eq!(world.get::<RenderLayers>(flashlight), Some(&RenderLayers::default()));

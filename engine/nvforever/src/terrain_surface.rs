@@ -2264,10 +2264,9 @@ pub(crate) mod tests {
             ("volumetric clouds", crate::volumetric_clouds::VOLUME_LAYER),
             ("flat clouds beside the volume", crate::volumetric_clouds::FLAT_CLOUD_LAYER),
             // A seamless doors place of slot B or C draws on its own place, water and decal
-            // layers, and the main camera alone sees the portal's composite (#5771).
+            // layers (#5771).
             ("slot B place", Slot::B.layers().0), ("slot B water", Slot::B.layers().1), ("slot B decal", Slot::B.layers().2),
             ("slot C place", Slot::C.layers().0), ("slot C water", Slot::C.layers().1), ("slot C decal", Slot::C.layers().2),
-            ("portal composite", crate::place_layers::PORTAL_COMPOSITE_LAYER),
         ];
         for (i, a) in layers.iter().enumerate() {
             for b in &layers[i + 1..] { assert_ne!(a.1, b.1, "{} and {}", a.0, b.0); }
