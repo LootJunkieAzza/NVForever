@@ -1295,14 +1295,17 @@ impl Game<'_> {
         // (what the way out's NVDLC01MQ03 stage 100 and the story gear do for a guest that
         // stays) [design].
         let me = FormId::PLAYER_REF;
+        let mut taken_off: Vec<String> = Vec::new();
         for (_, gear) in std::mem::take(&mut self.coop_checkpoint_gear) {
             for (item, n) in gear {
                 self.coop_story_gear.remove(&item);
                 let _ = self.world.lock_equip(me, item, None);
                 let _ = self.world.unequip(me, item);
                 let _ = self.world.remove_item(me, item, n.max(1));
+                taken_off.push(format!("{} x{}", self.data.name(item), n.max(1)));
             }
         }
+        tracing::info!("co-op: the add-on's gear taken off this player as it leaves: {} item(s): {}", taken_off.len(), taken_off.join(", "));
         let all: Vec<FormId> = self.coop_checked.keys().copied().collect();
         all.into_iter().map(|c| self.coop_check_out(c)).sum()
     }
