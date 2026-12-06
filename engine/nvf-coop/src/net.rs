@@ -91,9 +91,9 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// without it never meet.
 /// 164: the story page gains a death count ([`crate::progress::StoryEntry::Dead`], tag 3),
 /// which a 162 guest cannot read and would drop the whole page for, quest states included.
-/// 198: the host's scene carries the story NPC it waits to talk to and the players not near it
+/// 203: the host's scene carries the story NPC it waits to talk to and the players not near it
 /// ([`SceneView::waiting`]), which a 164 guest cannot read and would drop the scene for.
-pub const VERSION: u8 = 198;
+pub const VERSION: u8 = 203;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
 /// A peer that sends nothing for this long is lost (shown frozen, still in its slot).

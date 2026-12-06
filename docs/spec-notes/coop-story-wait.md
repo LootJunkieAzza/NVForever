@@ -6,7 +6,7 @@ what a guest sees.
 
 - The host sends the hold in its scene (`SceneView::waiting`): the NPC and the ids of the
   players not near it, measured again each send (`Game::story_wait_live`), so a guest that
-  came near drops out at once. `net::VERSION` 198.
+  came near drops out at once. `net::VERSION` 203.
 - A guest named in it, while playing (no menu, no loading screen), sees a banner in the
   invitation's style: "<HOST> IS WAITING FOR YOU" with "[Y] Teleport to the host" (the
   invitation's accept key, the controller's North button). An invitation on screen goes
