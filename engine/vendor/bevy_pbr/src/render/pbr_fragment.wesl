@@ -136,6 +136,21 @@ pbr_input.material.uv_transform = uv_transform;
 @elif(VERTEX_UVS)
     var uv_b = uv;
 
+    // Form gradients outside the per-fragment depth-map branch. For a meshlet,
+    // use its analytic gradients and apply the linear part of the UV transform.
+@if(VERTEX_UVS && VERTEX_UVS_A && VERTEX_TANGENTS && MESHLET_MESH_MATERIAL_PASS) {
+    let parallax_dx = (uv_transform * vec3(in.ddx_uv, 0.0)).xy;
+    let parallax_dy = (uv_transform * vec3(in.ddy_uv, 0.0)).xy;
+}
+@elif(VERTEX_UVS && VERTEX_UVS_A && VERTEX_TANGENTS) {
+    let parallax_dx = dpdx(uv);
+    let parallax_dy = dpdy(uv);
+}
+@if(VERTEX_UVS && VERTEX_UVS_B && VERTEX_TANGENTS) {
+    let parallax_b_dx = dpdx(uv_b);
+    let parallax_b_dy = dpdy(uv_b);
+}
+
 @if(VERTEX_UVS && VERTEX_TANGENTS)
     if ((flags & pbr_types::STANDARD_MATERIAL_FLAGS_DEPTH_MAP_BIT) != 0u) {
         let V = pbr_input.V;
@@ -158,12 +173,13 @@ pbr_input.material.uv_transform = uv_transform;
         @else
         let max_relief_mapping_search_steps = pbr_bindings::material.max_relief_mapping_search_steps;
 @if(VERTEX_UVS_A) {
-        // TODO: Transforming UVs mean we need to apply derivative chain rule for meshlet mesh material pass
         uv = parallaxed_uv(
             parallax_depth_scale,
             max_parallax_layer_count,
             max_relief_mapping_search_steps,
             uv,
+            parallax_dx,
+            parallax_dy,
             // Flip the direction of Vt to go toward the surface to make the
             // parallax mapping algorithm easier to understand and reason
             // about.
@@ -173,12 +189,13 @@ pbr_input.material.uv_transform = uv_transform;
 }
 
 @if(VERTEX_UVS_B) {
-        // TODO: Transforming UVs mean we need to apply derivative chain rule for meshlet mesh material pass
         uv_b = parallaxed_uv(
             parallax_depth_scale,
             max_parallax_layer_count,
             max_relief_mapping_search_steps,
             uv_b,
+            parallax_b_dx,
+            parallax_b_dy,
             // Flip the direction of Vt to go toward the surface to make the
             // parallax mapping algorithm easier to understand and reason
             // about.
