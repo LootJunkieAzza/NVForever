@@ -1857,7 +1857,7 @@ fn shadow_lights(
     skinned: Query<Skinned, Without<NotShadowCaster>>,
     names: Query<&Name>,
     joints: Query<Ref<GlobalTransform>>,
-    (mut removed, every, twins): (RemovedComponents<Mesh3d>, Query<EveryCaster, EveryCasterFilter>, Query<&PlaceLayered>),
+    (mut removed, every, twins, staged): (RemovedComponents<Mesh3d>, Query<EveryCaster, EveryCasterFilter>, Query<&PlaceLayered>, crate::world::StagedHold),
     mut logged: Local<Option<Logged>>,
 ) {
     let _timed = Timed::start(0);
@@ -1882,14 +1882,16 @@ fn shadow_lights(
 
     // 1. Which lights cast: the placed ones (with grass fires and attached lights) up to
     // their cap; apart from them, the transients the camera sees, up to theirs within a
-    // shorter reach.
+    // shorter reach. Not the lights of the place staged behind a seamless door: nobody sees
+    // it, and at its own coordinates its lamps can be nearer the camera than the current
+    // place's, which would lose their shadows to them [design, #5771].
     // Sets: every light in the world is looked up in them a few times a frame.
     let (chosen, transients): (EntityHashSet, EntityHashSet) = match (tune, at) {
         (Some(t), Some(at)) if reach > 0.0 => {
             let mut placed: Vec<(Entity, (f32, f32))> = Vec::new();
             let mut quick: Vec<(Entity, (f32, f32))> = Vec::new();
             for (e, place, vis, _, point, spot, moving, _, _, casting, source) in &lights {
-                if !vis.get() {
+                if !vis.get() || crate::world::in_staged_place(&staged, e) {
                     continue;
                 }
                 let (range, intensity) = match (&point, &spot) {
@@ -3916,5 +3918,33 @@ mod tests {
         let wall = Aabb::from_min_max(Vec3::new(-128.0, -8.0, -128.0), Vec3::new(128.0, 8.0, 128.0));
         assert_eq!(fixture_gap(Vec3::new(0.0, 12.0, 0.0), &Affine3A::IDENTITY, &wall), None);
         assert!(!is_fixture(Vec3::new(0.0, 12.0, 0.0), &Affine3A::IDENTITY, &wall));
+    }
+
+    /// #5771: the lights of the place staged behind a seamless door take none of the lamp
+    /// shadows' budget: nobody sees that place, and at its own coordinates its lamps can
+    /// stand nearer the camera than the current place's (the Bison Steve hotel's two floors
+    /// share theirs), which lost their shadows to them.
+    #[test]
+    fn the_staged_places_lights_take_none_of_the_shadow_budget() {
+        use crate::world::{StagedRoot, WorldRoot};
+        let mut sky = crate::sky::SkyState::default();
+        (sky.shadow_distance, sky.shadow_reach) = (4000.0, 1.0);
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<PointLightShadowMap>()
+            .insert_resource(sky)
+            .add_plugins(LightShadowsPlugin(LightShadowMode::Quality));
+        let world = app.world_mut();
+        world.spawn((Camera3d::default(), crate::fly::FlyCam { yaw: 0.0, pitch: 0.0, speed: 0.0 }, GlobalTransform::default()));
+        let (current, staged) = (world.spawn(WorldRoot).id(), world.spawn(StagedRoot).id());
+        let mut lamp = |at: f32, root: Entity| {
+            let light = PointLight { range: 600.0, intensity: 1000.0, ..default() };
+            world.spawn((light, ShadowSource(SourceKind::Attached), GlobalTransform::from_translation(Vec3::new(0.0, 0.0, -at)), InheritedVisibility::VISIBLE, ChildOf(root))).id()
+        };
+        let (here, there) = (lamp(300.0, current), lamp(100.0, staged));
+        app.update();
+        let lamps = &app.world().resource::<LampShadowState>().lamps;
+        assert!(lamps.contains_key(&here), "the current place's lamp casts");
+        assert!(!lamps.contains_key(&there), "the staged place's, nearer, does not");
     }
 }

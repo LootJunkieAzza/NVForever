@@ -936,12 +936,15 @@ fn actor_jumps(
     }
 }
 
-/// Doors' sounds, where the door is drawn.
+/// Doors' sounds, where the door is drawn; not a door of the place staged behind a seamless
+/// door, whose coordinates the listener's place can share (`world::in_staged_place`): an
+/// unloaded place's doors are heard by nobody [design, #5771].
+#[allow(clippy::too_many_arguments)]
 fn door_sounds(
     mut s: ResMut<AnimSounds>,
     sfx: Option<Res<Sfx>>,
     mut doors: MessageReader<DoorSound>,
-    rigs: Query<(&DoorRig, &GlobalTransform)>,
+    (rigs, staged): (Query<(Entity, &DoorRig, &GlobalTransform)>, crate::world::StagedHold),
     sim: Option<Res<SimState>>,
     d: Res<PlayWorld>,
     mut out: MessageWriter<PlaySound>,
@@ -953,7 +956,11 @@ fn door_sounds(
     let s = &mut *s;
     build(s, &sfx);
     for m in doors.read() {
-        let at = rigs.iter().find(|(r, _)| r.form_id == m.door).map(|(_, g)| bevy_to_game(g.translation()).to_array());
+        let rig = rigs.iter().find(|(_, r, _)| r.form_id == m.door);
+        if rig.is_some_and(|(e, ..)| crate::world::in_staged_place(&staged, e)) {
+            continue;
+        }
+        let at = rig.map(|(_, _, g)| bevy_to_game(g.translation()).to_array());
         let sound = match &m.key {
             Some(edid) => {
                 let found = s.sound(edid);
