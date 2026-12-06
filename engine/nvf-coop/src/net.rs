@@ -91,7 +91,8 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// without it never meet.
 /// 164: the story page gains a death count ([`crate::progress::StoryEntry::Dead`], tag 3),
 /// which a 162 guest cannot read and would drop the whole page for, quest states included.
-pub const VERSION: u8 = 164;
+/// 167: the mine and trap item (`repl::Trap`, item kind 0x14, both ways).
+pub const VERSION: u8 = 167;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
 /// A peer that sends nothing for this long is lost (shown frozen, still in its slot).
@@ -1637,8 +1638,16 @@ impl Session {
                 let id = p.id;
                 for item in p.rel.receive_at(frame, now) {
                     // Each item passes the host's rules for its kind before the game has it.
-                    if self.guard.admit_item(id, &item, now) == Verdict::Accept {
-                        self.push_event(Event::Reliable { id, item });
+                    match self.guard.admit_item(id, &item, now) {
+                        Verdict::Accept => self.push_event(Event::Reliable { id, item }),
+                        // A thrown mine dropped here (no state yet, too far, too fast) is the
+                        // guest's mine lost: the game side is told which, to give it back.
+                        Verdict::Drop(reason) if reason != Reason::Bounds => {
+                            if let Some(crate::repl::Trap::Lay { proj, .. }) = crate::repl::unpack_trap(&item) {
+                                self.push_event(Event::Reliable { id, item: crate::repl::pack_trap(&crate::repl::Trap::Verdict { reference: 0, item: proj, result: crate::repl::verdict::RETURNED }) });
+                            }
+                        }
+                        Verdict::Drop(_) => {}
                     }
                 }
             }
