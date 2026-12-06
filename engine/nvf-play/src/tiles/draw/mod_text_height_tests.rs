@@ -138,6 +138,47 @@ fn same_value_writes_relinquish_both_injected_dimensions() {
 }
 
 #[test]
+fn injected_panel_caption_straddles_border_clear_of_readout_and_rows() {
+    let (mut ui, source) = hud();
+    assert!(ui.inject_text(&source, HUD_MENU, r#"
+        <rect name="Panel"><locus>&true;</locus><clips>&true;</clips>
+            <x>30</x><y>50</y><width>180</width><height>100</height>
+            <rect name="Rail"><text name="Caption"><font>1</font><string>A long caption</string>
+                <y><copy src="me()" trait="height"/><div>-2</div></y>
+            </text></rect>
+            <text name="Readout"><font>1</font><string>Total</string><x>100</x><y>12</y></text>
+            <rect name="List"><visible>1</visible><clips>&true;</clips><width>180</width><height>24</height>
+                <y><copy src="sibling(Readout)" trait="y"/><add src="sibling(Readout)" trait="height"/></y>
+                <text name="Entry"><font>1</font><string>Entry</string></text>
+            </rect>
+        </rect>
+    "#));
+    let menu = ui.menu(HUD_MENU).unwrap();
+    with_fonts(|kit| {
+        ui.update();
+        kit.write_widths(&mut ui);
+        for visible in [1.0, 0.0] {
+            assert!(ui.set_float("HUDMainMenu/Panel/List/visible", visible));
+            kit.settle_after_scripts(&mut ui);
+            let (drawn, _) = pieces(&ui, menu, &|_, _, _| (50.0, 20.0), Select::Mods { vanilla: None, by_locus: false }, false);
+            let find = |name: &str| drawn.iter().find(|piece| ui.tile(piece.tile).name == name);
+            let caption = find("Caption").unwrap();
+            let readout = find("Readout").unwrap();
+            assert_eq!((caption.rect.top, caption.rect.height), (40.0, 20.0));
+            assert!(caption.clip.is_none(), "the top half of the caption must be painted");
+            assert!(caption.rect.left + caption.rect.width > readout.rect.left);
+            assert!(caption.rect.top + caption.rect.height <= readout.rect.top);
+            assert_eq!(find("Entry").is_some(), visible != 0.0);
+            if let Some(entry) = find("Entry") {
+                assert_eq!(entry.rect.top, readout.rect.top + readout.rect.height);
+                assert_eq!(entry.clip, Some(TileRect { left: 30.0, top: entry.rect.top, width: 180.0, height: 24.0 }));
+            }
+            assert_eq!(dimension(&ui, "Vanilla", "height"), None);
+        }
+    });
+}
+
+#[test]
 fn injected_heading_inherits_clipping_through_a_wrapper() {
     let (mut ui, source) = hud();
     assert!(ui.inject_text(&source, HUD_MENU, r#"

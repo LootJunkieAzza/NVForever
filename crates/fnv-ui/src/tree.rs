@@ -444,6 +444,14 @@ mod perf_index_tests;
 static DEAD: Tile = Tile::dead();
 
 impl Tile {
+    pub(crate) fn is_injected_hud_panel(&self) -> bool {
+        self.origin == Origin::Injected
+            && self.kind == "rect"
+            && self.parent == Some(self.root)
+            && self.path_lower.starts_with("hudmainmenu/")
+            && self.get("locus").is_some_and(Value::truthy)
+    }
+
     const fn dead() -> Tile {
         Tile {
             origin: Origin::Code,

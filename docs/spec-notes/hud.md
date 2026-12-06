@@ -1418,6 +1418,17 @@ the hand-built HUD (the default) keeps:
   the_default_font_stands_higher_and_font_9_takes_font_7s_line,
   every_font_has_its_own_line_and_pitch, a_texts_height_is_its_tallest_glyph_and_a_pitch_a_line,
   a_text_tiles_font_trait_sets_the_line_it_is_drawn_on}`.
+- [hypothesis, #6229] An injected HUD panel can place a caption *across* its
+  top border. Treating the panel's `clips` as its own clipping window cuts off
+  that caption; withholding the caption's height instead shifts it down into
+  the next line. The latter is visible in #6229 and in the refrigerator comparison
+  in [PR #5836](https://github.com/LootJunkieAzza/NVForever/pull/5836).
+  [design] For a directly injected HUD rect establishing its own locus, `clips`
+  alone does not establish a descendant window. Keep any outer crop on both axes;
+  retain the existing rules for explicit windows, nested clips, and template rows.
+  The measurement pass and the painter must agree about which ancestors actually
+  crop: a border caption can then position itself by its intrinsic height and the
+  next row can reserve the height of a visible readout.
 - [design, #5471 and #5803] Publish measured height for auto-sized text in a clipped
   runtime template row and for injected text when no ancestor clips.
   The row can size its own clip, and injected overlays can lay out dependent text

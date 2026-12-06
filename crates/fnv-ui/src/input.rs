@@ -137,7 +137,9 @@ pub const OUTSIDE_CLIP: &str = "_NVFOutsideClip";
 /// `clipwindow` hotrect; no page says what it means (menu-xml.md §3.1.1, the observer check).
 pub fn clips_children(tile: &Tile) -> bool {
     let on = |name: &str| tile.get(name).is_some_and(Value::truthy);
-    on("clips") || (on("clipwindow") && on(CLIP_WINDOW_ON))
+    // A HUD overlay's outer panel can draw a caption across its border. Its
+    // `clips` alone is not a new window for descendants (hud.md, #6229).
+    (on("clips") && (!tile.is_injected_hud_panel() || on("clipwindow"))) || (on("clipwindow") && on(CLIP_WINDOW_ON))
 }
 
 /// Turn `clipwindow` on for every tile under `root` that has it true, `root` included
@@ -865,6 +867,35 @@ mod tests {
         assert_eq!(under(&ui, (150.0, 150.0)), Some(long));
         assert_eq!(under(&ui, (150.0, 300.0)), None, "below the window");
         assert_eq!(under(&ui, (150.0, 75.0)), None, "above the window");
+    }
+
+    #[test]
+    fn injected_hud_panel_keeps_outer_and_explicit_windows_on_both_axes() {
+        let src = MemSource::default().with("hud.xml", r#"
+            <menu name="HUDMainMenu"><clips>1</clips><width>100</width><height>100</height></menu>
+        "#);
+        let mut ui = Ui::new();
+        let menu = ui.load_menu(&src, "hud.xml").unwrap();
+        assert!(ui.inject_text(&src, "HUDMainMenu", r#"
+            <rect name="Panel"><clips>1</clips><locus>1</locus><clipwindow>0</clipwindow>
+                <x>40</x><y>40</y><width>20</width><height>20</height>
+                <hotrect name="Target"><target>1</target><x>-50</x><y>-50</y><width>120</width><height>120</height></hotrect>
+            </rect>
+        "#));
+        ui.update();
+        let target = id(&ui, "HUDMainMenu/Panel/Target");
+        let under = |ui: &Ui, point| hit(ui, &[menu], point, &no_measure).map(|h| h.tile);
+        for point in [(20.0, 50.0), (50.0, 20.0)] {
+            assert_eq!(under(&ui, point), Some(target));
+        }
+        for point in [(101.0, 50.0), (50.0, 101.0)] {
+            assert_eq!(under(&ui, point), None);
+        }
+        assert!(ui.set_float("HUDMainMenu/Panel/clipwindow", 1.0));
+        ui.update();
+        assert_eq!(under(&ui, (50.0, 50.0)), Some(target));
+        assert_eq!(under(&ui, (20.0, 50.0)), None);
+        assert_eq!(under(&ui, (50.0, 20.0)), None);
     }
 
     #[test]
