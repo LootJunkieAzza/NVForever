@@ -34326,6 +34326,24 @@ expect = [
 ]
 
 [[scenario]]
+name = "gecko-pack-cannot-reach"
+source = "#5096 (player report R-Y2P2MU9X, 0.8.1: 1-2 fps fighting fire geckos): the fire-gecko pack of cell 000DE9B6 notices a player it has no way up to; their searches for a way stay short and the frames with them (crates/fnv-ai/src/alert.rs ALERT_MAX_EXPANDED, retry_spread; crates/fnv-nav/src/path.rs the unreachable proof of #5122)"
+note = "The report's place and hour (71116,-68012,2734 at 05:00). Before #5122 and #5106 each gecko's search for a way ran to the 400,000-triangle limit (230-380 ms), the pack in the same frame at every retry: frames of 2.0-2.7 s every few seconds after the pack noticed the player [observed: 2026-12-02, profile build]. Now each ends after 512 triangles, proven out of reach (#5122), and with #5106 no fight search looks at more than 8,192 [observed: smoke runs 2026-12-05]. nav's debug line names every search of 16 ms or more; none may reach 100 ms. The first three or four 5 s frame-time windows are the loading (3.5-5.9 s slowest frames); the old bug filled most of the 18 windows with 2 s frames"
+areas = ["combat", "ai", "creatures", "performance"]
+paths = ["crates/fnv-ai/src/alert.rs", "crates/fnv-nav/src/path.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", RUST_LOG = "info,fnv_nav=debug" }
+args = ["--play", "--pos=71116,-68012,2734", "--hour", "5", "--no-voice", "--no-messages", "--log-frame-times", "5"]
+run_seconds = 90
+expect = [
+  { re = 'ai \[.*\] 0x0017\w+: stops and faces the player', label = "a gecko of the pack fights the player and finds no way to it" },
+  { re = '\bframe time: \d', min = 10, label = "frame times are logged through the fight" },
+  { re = 'frame time: [\d.]+ ms mean, \d{4,}(\.\d+)? ms slowest', max = 5, label = "no frame of a second or more after loading (the old searches gave 2-2.7 s frames every few seconds)" },
+]
+forbid = [
+  { re = 'nav: a path search .* took \d{3,}(\.\d+)? ms', label = "no path search takes 100 ms or more (230-380 ms each before #5122 and #5106)" },
+]
+
+[[scenario]]
 name = "dam-panel-prompt"
 source = "#2160 (docs/spec-notes/cells-refs.md §3): Hoover Dam's control panel, a talking activator with no name and the Activation Prompt 'Activate', is offered under the crosshair by its prompt alone, and E runs its script (where the override chip is installed)"
 note = "VHDMainControlPanel1REF 0x00153FCE in HooverDamIntPowerPlant01b; its trigger's OnLoad marks it destroyed until the ending quests run, so the aid clears that at 8 s; E at 12 s"

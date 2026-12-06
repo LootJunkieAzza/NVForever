@@ -7612,7 +7612,8 @@ fn reachable_alert_search_restarts_when_noticed_alarm_stays_active() {
 
 /// #5096: a pack that found no way to its target at the same moment waits different
 /// lengths before it searches again (each actor its own, every time), and a search for a
-/// fight or a search for a hostile looks at no more than `ALERT_MAX_EXPANDED` triangles.
+/// fight or a search for a hostile looks at no more than `ALERT_MAX_EXPANDED` triangles
+/// near (the next test searches).
 #[test]
 fn no_way_waits_are_spread_between_actors() {
     use fnv_ai::alert::{retry_spread, ALERT_MAX_EXPANDED, NO_WAY_RETRY_SPREAD};
@@ -7624,4 +7625,74 @@ fn no_way_waits_are_spread_between_actors() {
     at.sort_by(f64::total_cmp);
     assert!(at.windows(3).all(|w| w[2] - w[0] > 0.02), "{at:?}");
     assert!(ALERT_MAX_EXPANDED < fnv_nav::PathParams::default().max_expanded / 10);
+}
+
+/// Two fighters of cell C on a walkable area of 20,000 triangles, in combat with the
+/// player at `target`, on a walkable area of 7,200 from `apart` that no way leads to
+/// (too many triangles for the backwards proof that it is out of reach, so a search with
+/// its safe drops, the fire geckos' case, runs on until its limit): after one update,
+/// for each its wait's end, the triangles its search looked at and its distance.
+fn a_pack_with_no_way(target: [f32; 3], apart: [f32; 2]) -> (f64, Vec<(f64, usize, f32)>) {
+    let f = fixture();
+    let mut s = sim(&f, &[R_SB_NOTHING, R_SB_OBJECTS]);
+    s.run(1.0);
+    let main = grid_of(1, [8000.0, 8000.0], 100, 50.0, 0.0);
+    let apart = grid_of(2, apart, 60, 50.0, 0.0);
+    s.nav = NavGraph::assemble(&[(&main, Some(CELL_C), Some(C)), (&apart, Some(CELL_C), Some(C))]);
+    {
+        let p = s.game.world.get(FormId::PLAYER_REF).unwrap();
+        (p.cell, p.pos) = (Some(FormId(CELL_C)), target);
+    }
+    let pack = [R_SB_NOTHING, R_SB_OBJECTS];
+    for who in pack {
+        let feet = s.feet(who);
+        assert!((8000.0..13000.0).contains(&feet[0]) && (8000.0..13000.0).contains(&feet[1]), "{feet:?}");
+        fighting(&mut s, who, target);
+        s.game.awareness.engage.insert(FormId(who), (100.0, 150.0));
+    }
+    let now = s.game.time;
+    s.ai.update_moved(&mut s.game, &s.nav, 0.05, &mut OnFoot);
+    let waits = pack
+        .iter()
+        .map(|&who| {
+            let (t, until, searched) = s.ai.agents[&FormId(who)].no_way().unwrap_or_else(|| panic!("{:?}", s.events(who)));
+            assert_eq!(t, FormId::PLAYER_REF);
+            assert_eq!(search_of(&s, who), Some(fnv_ai::alert::Search::Holding { target: FormId::PLAYER_REF }));
+            (until, searched, dist(s.feet(who), target))
+        })
+        .collect();
+    (now, waits)
+}
+
+/// #5096 (review): a pack whose target stands where no way leads. Near (3,000 to 4,000
+/// units off) each search looks at no more than `ALERT_MAX_EXPANDED` triangles (all
+/// 20,000 of its walkable area without the cap), and the two wait different lengths
+/// before they search again (`retry_spread`). Far off (about 15,000), the cap grows with
+/// the distance, and the search looks at its whole walkable area as before.
+#[test]
+fn a_pack_with_no_way_to_its_target_searches_within_the_cap_and_waits_apart() {
+    use fnv_ai::alert::{alert_max_expanded, retry_spread, ALERT_MAX_EXPANDED, NO_WAY_RETRY_SECONDS, NO_WAY_RETRY_SPREAD};
+    assert_eq!(alert_max_expanded(0.0), ALERT_MAX_EXPANDED);
+    assert_eq!(alert_max_expanded(1500.0), ALERT_MAX_EXPANDED);
+    // The longest search for a way found in the smoke scenarios: 3,401 triangles for a
+    // search point 9,222 units off (alert.rs, ALERT_MAX_EXPANDED).
+    assert!(alert_max_expanded(9222.0) >= 5 * 3401);
+    let (now, near) = a_pack_with_no_way([14000.0, 10400.0, 0.0], [13500.0, 9000.0]);
+    for (i, &(until, searched, away)) in near.iter().enumerate() {
+        assert!(away < 4096.0, "{away}");
+        assert!(searched > ALERT_MAX_EXPANDED / 2 && searched <= ALERT_MAX_EXPANDED + 1, "{searched}");
+        let who = FormId([R_SB_NOTHING, R_SB_OBJECTS][i]);
+        assert!((until - now - NO_WAY_RETRY_SECONDS * retry_spread(who)).abs() < 0.1, "{until} {now}");
+        assert!(until >= now + NO_WAY_RETRY_SECONDS && until <= now + 0.1 + NO_WAY_RETRY_SECONDS * (1.0 + NO_WAY_RETRY_SPREAD));
+    }
+    assert!((near[0].0 - near[1].0).abs() > 0.02, "{near:?}");
+    let (_, far) = a_pack_with_no_way([21500.0, 21500.0, 0.0], [20000.0, 20000.0]);
+    for (_, searched, away) in far {
+        assert!(alert_max_expanded(away) > 20_000, "{away}");
+        assert_eq!(searched, 20_000, "the whole walkable area, {away} units off");
+    }
+}
+
+fn search_of(s: &Sim, who: u32) -> Option<fnv_ai::alert::Search> {
+    s.ai.agents[&FormId(who)].search
 }

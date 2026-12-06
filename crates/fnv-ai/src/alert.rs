@@ -73,7 +73,7 @@ use crate::Ai;
 use fnv_game::awareness::{Cause, State};
 use fnv_game::combat_group::{FleeBy, Flight, Post, PostKind, POST_ARRIVAL};
 use fnv_game::game::Game;
-use fnv_nav::{NavGraph, Place, Space};
+use fnv_nav::{NavGraph, PathError, Place, Space};
 use fnv_sim::FormId;
 use serde::Serialize;
 
@@ -161,16 +161,31 @@ pub const NO_WAY_RETRY_MAX: f64 = 16.0;
 /// on a rock they could not climb, searched together every 2, 4, 8 and 16 s, a frame of
 /// 2 to 2.7 s each time].
 pub const NO_WAY_RETRY_SPREAD: f64 = 0.5;
-/// The most triangles a search for a way looks at in a fight or a search for a hostile:
-/// to a combat target ([`Ai::close_in`]), a combat post (cover, a flank …) and a search
-/// point near the alarm, in place of the 400,000 of [`fnv_nav::PathParams::max_expanded`].
-/// Each place is near the alarm or within fighting distance, and a way to it is found in
-/// far fewer; one that is not found in these is no way for a fight or a search. Fleeing
-/// keeps the whole limit (its spot may be far) [design, #5096: a fire gecko's search for
-/// the player on a rock it could not climb ran to the 400,000 (its safe drops opened the
-/// whole Mojave's navmesh to the search), 230 to 380 ms each, one per gecko of the pack,
-/// chasing it and, out of sight, searching at it].
+/// The fewest triangles a search for a way in a fight or a search for a hostile may look
+/// at before it gives up ([`alert_max_expanded`]): to a combat target ([`Ai::close_in`]),
+/// a combat post (cover, a flank …; always this many) and a search point
+/// ([`Ai::search_at`]), in place of the 400,000 of [`fnv_nav::PathParams::max_expanded`].
+/// Fleeing keeps the whole limit (its spot may be far) [design, #5096: a fire gecko's
+/// search for the player on a rock it could not climb ran to the 400,000 (its safe drops
+/// opened the whole Mojave's navmesh to the search), 230 to 380 ms each, one per gecko of
+/// the pack, chasing it and, out of sight, searching at it]. The ways found in the combat,
+/// alert and follower smoke scenarios with no cap [observed: 2026-12-05, 39 scenarios and
+/// runs at the gecko pack and in Vault 3 and Vault 22, 2,046 chases, 1,435 posts, 199
+/// search points]: a chase looked at 78 triangles at most, a post 56, a search point
+/// 3,401 (Boone, 9,222 units off by a way of 16,477) and the next 660.
 pub const ALERT_MAX_EXPANDED: usize = 8192;
+/// Triangles a chase or a search point further off may look at, per unit of its straight
+/// distance, past [`ALERT_MAX_EXPANDED`]: a far target or alarm whose way is long still
+/// has room for it (the search point above at 18,444, over five times the 3,401 it took),
+/// and the search stays about as costly as the way is long [design, #5106 review].
+pub const ALERT_EXPANDED_PER_UNIT: f32 = 2.0;
+
+/// The most triangles a search for a way to a combat target or a search point `away`
+/// units off looks at: [`ALERT_MAX_EXPANDED`], or [`ALERT_EXPANDED_PER_UNIT`] per unit of
+/// the distance when that is more.
+pub fn alert_max_expanded(away: f32) -> usize {
+    ALERT_MAX_EXPANDED.max((away.max(0.0) * ALERT_EXPANDED_PER_UNIT) as usize)
+}
 
 /// The factor, 1 to 1 + [`NO_WAY_RETRY_SPREAD`], that `actor`'s waits after no way was
 /// found are drawn out by: the same for an actor every time, different between actors.
@@ -711,7 +726,6 @@ impl Ai {
     #[allow(clippy::too_many_arguments)]
     fn search_at(&mut self, game: &mut Game, nav: &NavGraph, actor: FormId, to: [f32; 3], centre: [f32; 3], alarm: [f32; 3], points: u32, walked: bool, about: FormId) {
         let mut params = self.path_params(game, actor);
-        params.max_expanded = params.max_expanded.min(ALERT_MAX_EXPANDED);
         let speed = self.alert_speeds(actor).walk;
         let now = game.time;
         let a = self.agents.get_mut(&actor).expect("listed");
@@ -720,7 +734,12 @@ impl Ai {
         let from = a.walker.feet;
         let point = nav.nearest(space, to, 512.0).map(|(_, p)| p);
         (a.walker.speed, a.walk_pace) = (speed, None);
-        let path = point.and_then(|p| a.walker.go_to(nav, Place { space, pos: p }, &params).ok()).map(|path| path.length);
+        let path = point
+            .and_then(|p| {
+                params.max_expanded = params.max_expanded.min(alert_max_expanded(goal::dist(from, p)));
+                a.walker.go_to(nav, Place { space, pos: p }, &params).ok()
+            })
+            .map(|path| path.length);
         match (point, path) {
             (Some(p), Some(length)) => {
                 a.activity = Activity::Travelling;
@@ -746,7 +765,7 @@ impl Ai {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn close_in(&mut self, game: &mut Game, nav: &NavGraph, actor: FormId, target: FormId, at: [f32; 3], away: f32, stop: f32) {
         let mut params = self.path_params(game, actor);
-        params.max_expanded = params.max_expanded.min(ALERT_MAX_EXPANDED);
+        params.max_expanded = params.max_expanded.min(alert_max_expanded(away));
         let aiming = game.awareness.aiming.contains(&actor);
         let own = self.alert_speeds(actor);
         let speed = if aiming { own.walk } else { own.run * game.awareness.pace_of(actor) };
@@ -765,18 +784,24 @@ impl Ai {
         let short = (stop * STOP_SHORT).min(len);
         let goal = [ahead[0] + back[0] / len * short, ahead[1] + back[1] / len * short, at[2]];
         // No way found to this target a moment ago: hold, without searching again.
-        let retry_later = a.no_way_to.is_some_and(|(t, until, _)| t == target && now < until);
+        let retry_later = a.no_way_to.is_some_and(|(t, until, ..)| t == target && now < until);
         let point = if retry_later { None } else { nav.nearest(space, goal, 512.0).map(|(_, p)| p) };
         (a.walker.speed, a.walk_pace) = (speed, None);
-        let path = point.and_then(|p| a.walker.go_to(nav, Place { space, pos: p }, &params).ok()).map(|path| path.length);
+        let found = point.map(|p| a.walker.go_to(nav, Place { space, pos: p }, &params).map(|path| path.length));
+        let path = found.as_ref().and_then(|r| r.as_ref().ok().copied());
+        // How many triangles a search that found no way looked at (none without a point).
+        let searched = match found {
+            Some(Err(PathError::TooFar { expanded } | PathError::Unreachable { expanded })) => expanded,
+            _ => 0,
+        };
         if !retry_later {
             let wait = match (path, a.no_way_to) {
                 (Some(_), _) => None,
                 // Failed again for the same target: wait twice as long.
-                (None, Some((t, _, wait))) if t == target => Some((wait * 2.0).min(NO_WAY_RETRY_MAX)),
+                (None, Some((t, _, wait, _))) if t == target => Some((wait * 2.0).min(NO_WAY_RETRY_MAX)),
                 (None, _) => Some(NO_WAY_RETRY_SECONDS),
             };
-            a.no_way_to = wait.map(|w| (target, now + w * retry_spread(actor), w));
+            a.no_way_to = wait.map(|w| (target, now + w * retry_spread(actor), w, searched));
         }
         let first = !matches!(a.search, Some(Search::Closing { target: t, .. }) if t == target);
         match (point, path) {

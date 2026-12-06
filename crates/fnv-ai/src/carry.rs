@@ -689,10 +689,10 @@ pub struct Agent {
     /// What it does in a combat state (`crate::alert`): its package's own doings wait
     /// meanwhile.
     pub search: Option<crate::alert::Search>,
-    /// A target it found no way to (`Ai::close_in`), when it may look for one again and
-    /// how long it waited this time: until then it holds its ground without a new search
-    /// (#3785).
-    pub(crate) no_way_to: Option<(FormId, f64, f64)>,
+    /// A target it found no way to (`Ai::close_in`), when it may look for one again, how
+    /// long it waited this time and how many triangles the search that found none looked
+    /// at: until then it holds its ground without a new search (#3785, #5096).
+    pub(crate) no_way_to: Option<(FormId, f64, f64, usize)>,
     /// It cannot walk (a creature without movement animations, a raven): it stays where
     /// it is, whatever its packages say ([`Ai::root`]).
     pub rooted: bool,
@@ -737,6 +737,14 @@ pub struct Agent {
     /// Its package's Continue During Combat flag held it at its last update in a combat
     /// state (`crate::alert`): a change is logged.
     pub(crate) held: bool,
+}
+
+impl Agent {
+    /// The target it last found no way to, the time it may look for one again, and how
+    /// many triangles the search that found none looked at (`Ai::close_in`; #3785, #5096).
+    pub fn no_way(&self) -> Option<(FormId, f64, usize)> {
+        self.no_way_to.map(|(target, until, _, searched)| (target, until, searched))
+    }
 }
 
 #[derive(Default)]
