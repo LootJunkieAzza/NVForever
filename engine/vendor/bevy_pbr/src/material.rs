@@ -575,7 +575,10 @@ where
                     let shaders = initialize_material_shaders::<M>(render_app.world());
                     render_app
                         .insert_resource(MaterialShaders::<M>::with_shader_cache(shaders))
-                        .add_systems(RenderStartup, add_material_bind_group_allocator::<M>);
+                        .add_systems(
+                            RenderStartup,
+                            add_material_bind_group_allocator::<M>.after(MeshPipelineSystems),
+                        );
                 }
                 Some(gate) => {
                     render_app
@@ -590,6 +593,7 @@ where
                         .add_systems(
                             RenderStartup,
                             add_material_bind_group_allocator::<M>
+                                .after(MeshPipelineSystems)
                                 .run_if(gated_material_ready::<M>),
                         )
                         .add_systems(

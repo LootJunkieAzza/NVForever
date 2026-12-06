@@ -53,25 +53,46 @@ pub struct WindParams {
 /// Leaf cards: camera-facing, rocking and rustling (vertex shaders of the main pass and
 /// the prepass, so depth and shadows match).
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
+#[data(50, WindParams, binding_array(101))]
+#[bindless(index_table(range(50..51), binding(100)))]
 pub struct LeafCards {
-    #[uniform(100)]
     pub wind: WindParams,
+}
+
+impl From<&LeafCards> for WindParams {
+    fn from(m: &LeafCards) -> Self {
+        m.wind
+    }
 }
 
 /// Bark: rocking with the leaves.
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
+#[data(50, WindParams, binding_array(101))]
+#[bindless(index_table(range(50..51), binding(100)))]
 pub struct BarkWind {
-    #[uniform(100)]
     pub wind: WindParams,
+}
+
+impl From<&BarkWind> for WindParams {
+    fn from(m: &BarkWind) -> Self {
+        m.wind
+    }
 }
 
 /// Distant tree billboards (treelod.rs): upright cards turned about the vertical towards
 /// the camera by the vertex shader (tree.wesl `TREE_BILLBOARD`). They stand still: the
 /// wind uniform stays zero.
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
+#[data(50, WindParams, binding_array(101))]
+#[bindless(index_table(range(50..51), binding(100)))]
 pub struct TreeBillboards {
-    #[uniform(100)]
     pub wind: WindParams,
+}
+
+impl From<&TreeBillboards> for WindParams {
+    fn from(m: &TreeBillboards) -> Self {
+        m.wind
+    }
 }
 
 impl MaterialExtension for TreeBillboards {
@@ -655,6 +676,85 @@ pub fn spawn(commands: &mut Commands, parent: Entity, v: &TreeVisual, rt: Mat4, 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn foliage_bindless_layout_respects_storage_and_binding_array_budgets() {
+        use super::{AsBindGroup, LeafMaterial};
+        use crate::grass::GrassMaterial;
+        use bevy::render::combined_bind_group::MaterialBindingBudget;
+        use bevy::render::material_bind_groups::material_uses_bindless_resources;
+        use bevy::render::render_resource::{BindGroupLayoutEntry, BindingType, BufferBindingType, ShaderStages};
+        use bevy::render::renderer::RenderDevice;
+        use std::num::NonZeroU32;
+
+        fn device(storage: u32, arrays: u32, samplers: u32) -> RenderDevice {
+            let (device, _) = wgpu::Device::noop(&wgpu::DeviceDescriptor {
+                required_features: wgpu::Features::TEXTURE_BINDING_ARRAY
+                    | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING,
+                required_limits: wgpu::Limits {
+                    max_storage_buffers_per_shader_stage: storage,
+                    max_binding_array_elements_per_shader_stage: arrays,
+                    max_binding_array_sampler_elements_per_shader_stage: samplers,
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+            let device = RenderDevice::from(device);
+            let mut budget = MaterialBindingBudget::default();
+            // Three clustered forward buffers and a small view texture array.
+            let buffers = [0, 1, 2].map(|binding| BindGroupLayoutEntry {
+                binding,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Buffer {
+                    ty: BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            });
+            budget.add_layout(&buffers);
+            budget.add_layout(&[BindGroupLayoutEntry {
+                binding: 0,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: NonZeroU32::new(3),
+            }]);
+            device.set_material_binding_budget(budget);
+            device
+        }
+
+        fn check<M: AsBindGroup>(device: &RenderDevice, expected: bool) {
+            assert_eq!(material_uses_bindless_resources::<M>(device), expected);
+            let entries = M::bind_group_layout_entries(device, false);
+            assert_eq!(entries.iter().any(|entry| entry.count.is_some()), expected);
+            if expected {
+                let storage = entries.iter().filter(|entry| matches!(entry.ty,
+                    BindingType::Buffer { ty: BufferBindingType::Storage { .. }, .. }));
+                assert_eq!(storage.count(), 4);
+            } else {
+                assert_eq!(entries, M::bind_group_layout_entries(device, true));
+            }
+        }
+
+        let slab = GrassMaterial::bindless_slot_count().unwrap().resolve();
+        let abundant_samplers = 50_000;
+        let enough_arrays = 2 * slab + 3;
+        let constrained = device(4, enough_arrays, abundant_samplers);
+        let short_of_storage = device(6, enough_arrays, abundant_samplers);
+        let short_of_arrays = device(7, enough_arrays - 1, abundant_samplers);
+        let short_of_samplers = device(7, enough_arrays, 1);
+        let sufficient = device(7, enough_arrays, abundant_samplers);
+        for device in [&constrained, &short_of_storage, &short_of_arrays, &short_of_samplers] {
+            check::<LeafMaterial>(device, false);
+            check::<GrassMaterial>(device, false);
+        }
+        check::<LeafMaterial>(&sufficient, true);
+        check::<GrassMaterial>(&sufficient, true);
+    }
+
     #[test]
     fn wind_speeds() {
         let (rock, rustle) = super::angular_speeds(0.07, 0.35);

@@ -409,3 +409,40 @@ fn count_calls_to(compiled: &Compiled, caller_part: &str, callee_part: &str) -> 
         .map(|(_, f)| walk(&f.body, &callees))
         .sum()
 }
+
+#[test]
+fn foliage_material_bindings_match_shader_variants() {
+    let mut compiler = Compiler::with_physical_pbr();
+    for (shader, shape, grass) in [
+        ("nvforever/grass.wesl", None, true),
+        ("nvforever/tree.wesl", None, false),
+        ("nvforever/tree.wesl", Some("TREE_LEAVES"), false),
+        ("nvforever/tree.wesl", Some("TREE_BILLBOARD"), false),
+    ] {
+        for bindless in [false, true] {
+            let mut defs = vec!["NVF_PHYSICAL_PBR", "NVF_CANOPY"];
+            defs.extend(shape);
+            if bindless {
+                defs.push("BINDLESS");
+            }
+            let compiled = compiler.compile(shader, &defs);
+            let binding = |index| {
+                compiled.module.global_variables.iter().find_map(|(_, variable)| {
+                    let rb = variable.binding.as_ref()?;
+                    (rb.group == 3 && rb.binding == index).then_some(variable.space)
+                })
+            };
+            assert!(has_fn(&compiled, "Fd_OrenNayar"), "{shader}");
+            let storage = naga::AddressSpace::Storage { access: naga::StorageAccess::LOAD };
+            if bindless {
+                assert_eq!(binding(100), Some(storage), "{shader}");
+                assert_eq!(binding(101), Some(storage), "{shader}");
+                assert_eq!(binding(50), None, "{shader}");
+            } else {
+                assert_eq!(binding(50), Some(naga::AddressSpace::Uniform), "{shader}");
+                assert_eq!(binding(51), grass.then_some(naga::AddressSpace::Handle), "{shader}");
+                assert_eq!(binding(100), None, "{shader}");
+            }
+        }
+    }
+}

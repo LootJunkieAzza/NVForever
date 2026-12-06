@@ -65,12 +65,19 @@ pub struct GrassParams {
 /// prepass (so the depth matches), and the main pass's fragment shader, which softens
 /// the strands' cut-out edges where the view is multisampled (grass.wesl, "Edges").
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
+#[data(50, GrassParams, binding_array(101))]
+#[bindless(index_table(range(50..52), binding(100)))]
 pub struct GrassSway {
-    #[uniform(100)]
     pub params: GrassParams,
     /// The grass fires' burn map ([`GrassBurn`]), read by the vertex and fragment shaders.
-    #[texture(101)]
+    #[texture(51)]
     pub burn: Handle<Image>,
+}
+
+impl From<&GrassSway> for GrassParams {
+    fn from(g: &GrassSway) -> Self {
+        g.params
+    }
 }
 
 /// The grass fires' burn map as a texture: one texel per patch, wrapping
