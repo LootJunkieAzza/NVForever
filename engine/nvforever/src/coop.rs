@@ -194,7 +194,7 @@ const DELAY: f32 = 0.1;
 /// After a leash trip, the next waits this long (the trip's loading screen comes first).
 const LEASH_EVERY: f32 = 5.0;
 /// The puppets' references: plugin index FE, which no FNV load order uses.
-const PUPPET_REF: u32 = 0xFE00_C000;
+const PUPPET_REF: u32 = nvf_play::coop_downed::PUPPET_BASE;
 /// The record a player is drawn from: the player's own, as this game draws its own body
 /// (`player_body.rs`).
 const PLAYER_BASE: u32 = FormId::PLAYER_BASE.0;
@@ -2530,10 +2530,18 @@ fn stand_ins(
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
     (mut stats, main_menu, mut peer_actors, mut meltdown): (ResMut<CombatStats>, Option<Res<nvf_play::main_menu::MainMenu>>, Option<ResMut<nvf_play::coop_downed::CoopPeerActors>>, Option<ResMut<nvf_play::coop_downed::CoopMeltdown>>),
+    mut seat: Option<ResMut<nvf_play::coop_downed::CoopSeat>>,
 ) {
-    let (Some(sim), Some(rt)) = (sim.as_deref_mut(), script.as_deref_mut().and_then(|s| s.rt.as_mut())) else { return };
     let coop = &mut *coop;
     let host = coop.link.as_ref().is_some_and(|l| l.is_host());
+    // This game's seat, for what only the host's world makes (`nvf_play::combat`'s death drops).
+    if let Some(seat) = seat.as_deref_mut() {
+        let want = nvf_play::coop_downed::CoopSeat { host, guest: coop.link.as_ref().is_some_and(|l| !l.is_host()) };
+        if *seat != want {
+            *seat = want;
+        }
+    }
+    let (Some(sim), Some(rt)) = (sim.as_deref_mut(), script.as_deref_mut().and_then(|s| s.rt.as_mut())) else { return };
     let kept: HashSet<FormId> = if host { coop.peers.values().filter_map(|p| p.actor).collect() } else { HashSet::new() };
     for r in rt.game.coop_actors.keys().copied().collect::<Vec<_>>() {
         if !kept.contains(&r) {

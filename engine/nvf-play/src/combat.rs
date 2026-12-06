@@ -2762,6 +2762,12 @@ struct DeathDrops {
     rng: Option<SplitMix>,
 }
 
+/// Whether this game makes the NPCs' death drops: the host's world and a single-player
+/// one do; a co-op guest's game does not, it is shown the host's ([`death_drops`]).
+pub(crate) fn makes_death_drops(seat: crate::coop_downed::CoopSeat) -> bool {
+    !seat.guest
+}
+
 /// An actor other than the player that dies with a weapon in its hand drops it, with the
 /// chance `iDeathDropWeaponChance` (percent; 100 in the masters) [hypothesis: the
 /// setting's meaning, from its name; the original's corpses lie with their gun beside
@@ -2773,9 +2779,13 @@ struct DeathDrops {
 /// picks the one reference up (`RefState::dropped_by`; #1032) [hypothesis: the
 /// original's corpses list the weapon lying beside them; owner's report]. Only deaths seen in play count: an actor dead when it
 /// is drawn was never seen holding a weapon, so a corpse laid out by the game keeps its
-/// own (`Game::starts_dead`). Another co-op player's actor drops nothing: its weapon is
-/// that player's, in its own game, and it lies only while it is down (a dropped copy
-/// could be picked up here) [design].
+/// own (`Game::starts_dead`). No player's actor drops anything, in any game
+/// ([`crate::coop_downed::is_player_actor`]): a player's weapon is that player's, in its
+/// own game, and it lies only while it is down (a dropped copy could be picked up here).
+/// The original does not drop the player's weapon on death either [hypothesis: its
+/// corpses carry the player's own items, none lies beside them] [design]. In co-op the
+/// host's world makes each NPC's drop once, shared with every player
+/// (`World::drop_death_weapon`); a guest's game runs none of this [design].
 ///
 /// Under the player's NPCs Drop Live Grenades tweak, one that dies holding a grenade (a
 /// thrown weapon that explodes, as `npc_grenades` throws) lets it fall live at its feet
@@ -2790,10 +2800,18 @@ fn death_drops(
     script: Option<Res<ScriptState>>,
     (mut c, mut fire): (ResMut<Combat>, MessageWriter<ActorFire>),
     mut broken: MessageWriter<WeaponBroken>,
+    seat: Option<Res<crate::coop_downed::CoopSeat>>,
 ) {
     let Some(rt) = script.as_deref().and_then(|s| s.rt.as_ref()) else { return };
+    let seat = seat.as_deref().copied().unwrap_or_default();
+    // A guest's game makes no death drop: the host's is replicated to it [design].
+    if !makes_death_drops(seat) {
+        st.armed.clear();
+        return;
+    }
+    let player_actor = |id: u32| crate::coop_downed::is_player_actor(id, rt.game.coop_actors.contains_key(&FormId(id)));
     for (&id, p) in &parts.by_ref {
-        if id == FormId::PLAYER_REF.0 || rt.game.is_dead(FormId(id)) || rt.game.coop_actors.contains_key(&FormId(id)) {
+        if player_actor(id) || rt.game.is_dead(FormId(id)) {
             continue;
         }
         // The player's tweak: a weapon put away is dropped too [design: docs/design/tweaks.md].
@@ -2807,7 +2825,7 @@ fn death_drops(
             None => st.armed.remove(&id),
         };
     }
-    let died: Vec<(FormId, FormId)> = st.armed.iter().filter(|(id, _)| rt.game.is_dead(FormId(**id))).map(|(id, item)| (FormId(*id), *item)).collect();
+    let died: Vec<(FormId, FormId)> = st.armed.iter().filter(|(id, _)| rt.game.is_dead(FormId(**id)) && !player_actor(**id)).map(|(id, item)| (FormId(*id), *item)).collect();
     for (actor, _) in &died {
         st.armed.remove(&actor.0);
     }
@@ -2838,20 +2856,13 @@ fn death_drops(
         if sim.world.inventory_mut(actor).is_ok_and(|i| i.count(item) == 0) {
             continue;
         }
-        let dropped = match sim.world.drop_equipped(actor, item) {
-            Ok(refs) if !refs.is_empty() => Ok(refs),
-            _ => sim.world.drop_item(actor, item, 1),
-        };
-        match dropped {
+        // The corpse's loot menu lists it, and taking it there picks this reference up
+        // (`World::dropped_beside`, #1032). A co-op host's is every player's to see and
+        // take (`RefState::player_drop`): replication sends it to the guests, whose games
+        // make none of their own.
+        match sim.world.drop_death_weapon(actor, item, seat.host) {
             Ok(refs) => {
                 stats.death_drops += 1;
-                // The corpse's loot menu lists it, and taking it there picks this
-                // reference up (`World::dropped_beside`, #1032).
-                for r in &refs {
-                    if let Ok(s) = sim.world.get(*r) {
-                        s.dropped_by = Some(actor);
-                    }
-                }
                 let dropped = refs.first().copied();
                 info!("combat: {actor} died: it drops its {} ({item}){} (iDeathDropWeaponChance {chance:.0})", item_name(&sim, item), dropped.map_or(String::new(), |r| format!(": reference {r}")));
                 broken.write(WeaponBroken { form_id: actor.0, weapon: item, dropped });

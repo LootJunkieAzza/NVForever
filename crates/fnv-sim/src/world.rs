@@ -226,7 +226,8 @@ pub struct RefState {
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub dropped_by: Option<FormId>,
     /// A created item reference the player dropped (by hand, a script's drop, a weapon
-    /// lost from the player's hand): in co-op every player sees it and any one can take
+    /// lost from the player's hand), or a co-op host's NPC dropped as it died
+    /// ([`World::drop_death_weapon`]): in co-op every player sees it and any one can take
     /// it [design]. Saved with the reference.
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
     pub player_drop: bool,
@@ -1876,6 +1877,27 @@ impl<'a> World<'a> {
     pub fn drop_equipped(&mut self, from: FormId, item: FormId) -> Result<Vec<FormId>, SimError> {
         let groups = unequipped(self.inventory(from)?.take_equipped(item));
         self.drop_groups(from, item, groups, Placing::Ahead)
+    }
+
+    /// The weapon an actor drops as it dies: its equipped unit as [`World::drop_equipped`],
+    /// or one carried unit as [`World::drop_item`] when none is equipped. Each new
+    /// reference is listed beside the body ([`RefState::dropped_by`]). With `shared` (a
+    /// co-op host's world: the one world every player sees) it is also marked
+    /// [`RefState::player_drop`], so replication sends it to the guests and a pickup by
+    /// any player takes it for all [design: the host makes the drop, the guests' games
+    /// make none].
+    pub fn drop_death_weapon(&mut self, actor: FormId, item: FormId, shared: bool) -> Result<Vec<FormId>, SimError> {
+        let refs = match self.drop_equipped(actor, item) {
+            Ok(refs) if !refs.is_empty() => refs,
+            _ => self.drop_item(actor, item, 1)?,
+        };
+        for r in &refs {
+            if let Ok(s) = self.get(*r) {
+                s.dropped_by = Some(actor);
+                s.player_drop |= shared;
+            }
+        }
+        Ok(refs)
     }
 
     fn drop_groups(&mut self, from: FormId, item: FormId, groups: Vec<(Extra, i32)>, placing: Placing) -> Result<Vec<FormId>, SimError> {
