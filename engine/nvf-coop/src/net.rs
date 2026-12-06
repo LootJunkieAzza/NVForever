@@ -87,11 +87,11 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// each other.
 /// 162: [`more_flag::MELTDOWN`], a state bit that says the player holds Meltdown.
 /// 150: the explosion item (`repl::Blast`, item kind 0x13, both ways).
-/// 167: the mine and trap item (`repl::Trap`, item kind 0x14, both ways).
 /// A game joins only a host of exactly its own version, so a build with the item and one
 /// without it never meet.
 /// 164: the story page gains a death count ([`crate::progress::StoryEntry::Dead`], tag 3),
 /// which a 162 guest cannot read and would drop the whole page for, quest states included.
+/// 167: the mine and trap item (`repl::Trap`, item kind 0x14, both ways).
 pub const VERSION: u8 = 167;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
