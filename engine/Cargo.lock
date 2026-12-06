@@ -5294,6 +5294,7 @@ dependencies = [
  "serde",
  "serde_json",
  "texpresso",
+ "tracing",
  "wgpu",
 ]
 
@@ -5382,6 +5383,7 @@ dependencies = [
  "nvf-dlss-files",
  "nvf-play",
  "nvf-rtgi",
+ "nvf-rtgi-live",
  "nvf-signal",
  "nvf-signal-server",
  "png",
