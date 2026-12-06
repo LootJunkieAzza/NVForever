@@ -165,10 +165,7 @@ fn a_guest_talking_to_a_masters_doctor_is_offered_only_services_and_goodbye() {
     let Some(dir) = data_dir() else { return };
     let l = load(&dir);
     let mut g = guest(&l);
-    let (doctors, services) = {
-        let s = g.coop_services();
-        (s.doctors.clone(), s.lines.clone())
-    };
+    let doctors = g.coop_services().doctors.clone();
     let lines = g.guest_lines().clone();
     // Every line that opens the repair or crafting menu is a guest's.
     let opens = |d: &fnv_game::data::InfoDef, op: u16| {
@@ -182,11 +179,21 @@ fn a_guest_talking_to_a_masters_doctor_is_offered_only_services_and_goodbye() {
         l.data.infos.iter().filter(|(_, d)| opens(d, 0x117A)).map(|(i, _)| *i).collect(),
         l.data.infos.iter().filter(|(_, d)| opens(d, 0x1250)).map(|(i, _)| *i).collect(),
     );
-    eprintln!("{} repair lines, {} crafting lines, {} service lines, {} guest lines", repair.len(), recipe.len(), services.len(), lines.len());
+    eprintln!("{} repair lines, {} crafting lines, {} service lines, {} guest lines", repair.len(), recipe.len(), g.coop_services().lines.len(), lines.len());
     assert!(!repair.is_empty(), "the masters have repair lines");
     assert!(repair.iter().chain(&recipe).all(|i| lines.contains(i)), "a guest is offered every repair and crafting line");
+    // A shop's keeper reaches the barter only through topics its lines add: Cliff
+    // Briscoe's "what do you sell" (0x0008D08E) adds "guns" (0x00090A73), which adds the
+    // line whose begin script opens the barter (0x0008D08B) [observed: FalloutNV.esm].
+    for i in [0x0008D08E, 0x00090A73, 0x0008D08B] {
+        assert!(lines.contains(&FormId(i)), "0x{i:08X} leads to Cliff Briscoe's barter");
+    }
     // The doctors placed in the world: those that talk offer only services and Goodbye.
     let goodbye = l.data.goodbye;
+    // Hurt, irradiated and with caps: a doctor's lines ask for it.
+    console(&mut g, "AddItem", &["Caps001", "500"]);
+    console(&mut g, "DamageAV", &["Health", "40"]);
+    console(&mut g, "DamageAV", &["RadiationRads", "300"]);
     let (mut talked, mut with_service) = (0, 0);
     for (r, p) in l.refs.refs.iter().filter(|(_, p)| doctors.contains(&p.base)) {
         g.world.set_enabled(*r, true).ok();
@@ -203,9 +210,9 @@ fn a_guest_talking_to_a_masters_doctor_is_offered_only_services_and_goodbye() {
         let choices: Vec<Choice> = g.dialogue_choices().to_vec();
         if !choices.is_empty() {
             talked += 1;
-            with_service += usize::from(choices.iter().any(|c| services.contains(&c.info)));
+            with_service += usize::from(choices.iter().any(|c| !c.goodbye && Some(c.topic) != goodbye && lines.contains(&c.info)));
             for c in &choices {
-                assert!(lines.contains(&c.info) || Some(c.topic) == goodbye || g.guest_lines().contains(&c.info), "{} offers a guest {c:?}", l.data.name(p.base));
+                assert!(lines.contains(&c.info) || Some(c.topic) == goodbye || c.goodbye, "{} offers a guest {c:?}", l.data.name(p.base));
             }
         }
         g.end_dialogue();

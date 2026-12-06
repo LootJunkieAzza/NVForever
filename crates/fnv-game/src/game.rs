@@ -5989,12 +5989,14 @@ impl<'a> Game<'a> {
                 continue;
             }
             let Some(script) = self.ref_script(r) else { continue };
-            if self.data.script(script).is_some_and(|u| u.has_block(ev)) && !self.host_runs_script_of(r, ev) {
+            // A guest's own doctor runs here though its world scripts are the host's
+            // (`Game::host_runs_script_of`): it sees to the guest.
+            let own_ref = own.contains(&r);
+            if self.data.script(script).is_some_and(|u| u.has_block(ev)) && (own_ref || !self.host_runs_script_of(r, ev)) {
                 let key = InstKey::Ref { reference: r };
                 if !in_menu {
                     self.mark_run(key, Some(script));
                 }
-                let own_ref = own.contains(&r);
                 self.guest_service += u32::from(own_ref);
                 self.run_event(key, script, ev, subject, RunCtx { self_ref: Some(r), ..Default::default() });
                 self.guest_service -= u32::from(own_ref);

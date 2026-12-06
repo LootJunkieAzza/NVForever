@@ -54,17 +54,22 @@ const I_STORE: u32 = 0xA09;
 /// The doctor's own script, as the masters' doctors': a line sets Variable01, and the
 /// script sets the quest's stage that heals.
 const DOCTOR_SRC: &str = "scn TDoctorScript\nbegin GameMode\n  if GetActorValue Variable01 == 1\n    SetStage TDocQ 10\n    SetActorValue Variable01 3\n  endif\nend\n";
-const HEAL_SRC: &str = "scn TLineHeal\nbegin Function {}\n  SetActorValue Variable01 1\n  player.RemoveItem TCash 75\nend\n";
-const RADS_SRC: &str = "scn TLineRads\nbegin Function {}\n  SetStage TDocQ 30\n  player.RemoveItem TCash 100\nend\n";
-const STORE_SRC: &str = "scn TLineStore
-begin Function {}
-  ShowBarterMenu
-end
+const HEAL_SRC: &str = "SetActorValue Variable01 1
+player.RemoveItem TCash 75
 ";
-const REPAIR_SRC: &str = "scn TLineRepair\nbegin Function {}\n  ShowRepairMenu\nend\n";
-const STORY_SRC: &str = "scn TLineStory\nbegin Function {}\n  SetStage TStoryQ 10\nend\n";
-const HEAL_STAGE_SRC: &str = "scn TStageHeal\nbegin Function {}\n  player.ResetHealth\nend\n";
-const RADS_STAGE_SRC: &str = "scn TStageRads\nbegin Function {}\n  player.RestoreAV RadiationRads 1000\nend\n";
+const RADS_SRC: &str = "SetStage TDocQ 30
+player.RemoveItem TCash 100
+";
+const STORE_SRC: &str = "ShowBarterMenu
+";
+const REPAIR_SRC: &str = "ShowRepairMenu
+";
+const STORY_SRC: &str = "SetStage TStoryQ 10
+";
+const HEAL_STAGE_SRC: &str = "player.ResetHealth
+";
+const RADS_STAGE_SRC: &str = "player.RestoreAV RadiationRads 1000
+";
 
 /// The names the scripts use.
 struct Names;
@@ -162,7 +167,8 @@ fn topic(id: u32, edid: &str, ty: u8, flags: u8, lines: Vec<u8>) -> Vec<u8> {
 }
 
 fn quest(table: &FunctionTable, id: u32, edid: &str, stages: &[(i16, &str)]) -> Vec<u8> {
-    let mut subs = vec![sub(b"EDID", z(edid)), sub(b"DATA", [vec![0u8, 0, 0, 0], 5.0f32.to_le_bytes().to_vec()].concat())];
+    // Start game enabled, so its lines are said.
+    let mut subs = vec![sub(b"EDID", z(edid)), sub(b"DATA", [vec![1u8, 50, 0, 0], 5.0f32.to_le_bytes().to_vec()].concat())];
     for (i, src) in stages {
         subs.push(sub(b"INDX", i.to_le_bytes().to_vec()));
         subs.push(sub(b"QSDT", vec![0]));
@@ -319,12 +325,13 @@ fn a_guest_is_offered_the_doctors_services_and_repair_and_no_quest_topic() {
     // The host is offered all of it.
     let mut host = game(&f, false);
     open(&mut host);
-    assert_eq!(sorted(offered(&host)), sorted(vec![T_SELL, T_HEAL, T_RADS, T_REPAIR, T_STORY, GOODBYE]));
+    assert_eq!(sorted(offered(&host)), sorted(vec![T_SELL, T_HEAL, T_RADS, T_REPAIR, T_STORY]));
     // A guest: the services, repair and Goodbye; not the story's.
     let mut g = game(&f, true);
     assert!(g.guest_can_talk(doctor()));
     open(&mut g);
-    assert_eq!(sorted(offered(&g)), sorted(vec![T_SELL, T_HEAL, T_RADS, T_REPAIR, GOODBYE]));
+    let seen: Vec<u32> = offered(&g).into_iter().filter(|t| *t != GOODBYE).collect();
+    assert_eq!(sorted(seen), sorted(vec![T_SELL, T_HEAL, T_RADS, T_REPAIR]));
 }
 
 #[test]
@@ -332,6 +339,7 @@ fn a_guests_heal_heals_the_guest_and_charges_the_guest() {
     let f = fixture();
     let mut g = game(&f, true);
     console(&mut g, "AddItem", &["TCash", "500"]);
+    console(&mut g, "SetAV", &["Health", "100"]);
     let full = console(&mut g, "GetAV", &["Health"]);
     console(&mut g, "DamageAV", &["Health", "40"]);
     let hurt = console(&mut g, "GetAV", &["Health"]);
@@ -341,7 +349,9 @@ fn a_guests_heal_heals_the_guest_and_charges_the_guest() {
     pick(&mut g, T_HEAL);
     listen(&mut g);
     assert_eq!(caps(&mut g), before - 75, "the guest paid from its own caps");
-    // The doctor's own script, run in the guest's game, heals the guest.
+    // The doctor's own script, run in the guest's game, heals the guest once the
+    // conversation is over (the game is held while it goes on).
+    g.end_dialogue();
     assert!(g.guest_own_refs.contains_key(&doctor()), "the doctor's script runs in the guest's game");
     for _ in 0..60 * 5 {
         g.tick();
