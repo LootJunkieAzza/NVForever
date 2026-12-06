@@ -72,7 +72,8 @@ fn only_takes_leave(data: &GameData, d: &InfoDef) -> bool {
 /// [`Game::guest_lines`]: the lines that trade, deal Caravan, open the repair or crafting
 /// menu or exchange a casino's chips, and `services` (a doctor's heal, cure and rad
 /// removal, `crate::coop_services`), then, until nothing more is added, the lines whose
-/// choices (TCLT) offer a topic with such a line.
+/// choices (TCLT) offer a topic with such a line or whose topic links (NAME, "add topics")
+/// add one: a shop's "what do you sell" reaches its barter only by adding topics.
 fn guest_lines(data: &GameData, services: &BTreeSet<FormId>) -> BTreeSet<FormId> {
     let calls = |u: crate::data::UnitId| {
         let mut n = BTreeMap::new();
@@ -83,7 +84,7 @@ fn guest_lines(data: &GameData, services: &BTreeSet<FormId>) -> BTreeSet<FormId>
     out.extend(services.iter().copied());
     loop {
         let topics: BTreeSet<FormId> = out.iter().filter_map(|i| data.infos.get(i)?.topic).collect();
-        let more: Vec<FormId> = data.infos.iter().filter(|(i, d)| !out.contains(i) && d.choices.iter().any(|t| topics.contains(t))).map(|(i, _)| *i).collect();
+        let more: Vec<FormId> = data.infos.iter().filter(|(i, d)| !out.contains(i) && d.choices.iter().chain(&d.add_topics).any(|t| topics.contains(t))).map(|(i, _)| *i).collect();
         if more.is_empty() {
             return out;
         }

@@ -41,12 +41,26 @@ const I_HEAL: u32 = 0xA03;
 const I_RADS: u32 = 0xA04;
 const I_REPAIR: u32 = 0xA05;
 const I_STORY: u32 = 0xA06;
+/// A shop's chain, as a gift shop's keeper has it: a top-level \"what do you sell\" topic
+/// that adds the \"guns\" topic, whose line adds the \"let me see\" topic that opens the
+/// barter.
+const T_SELL: u32 = 0x936;
+const T_GUNS: u32 = 0x937;
+const T_STORE: u32 = 0x938;
+const I_SELL: u32 = 0xA07;
+const I_GUNS: u32 = 0xA08;
+const I_STORE: u32 = 0xA09;
 
 /// The doctor's own script, as the masters' doctors': a line sets Variable01, and the
 /// script sets the quest's stage that heals.
 const DOCTOR_SRC: &str = "scn TDoctorScript\nbegin GameMode\n  if GetActorValue Variable01 == 1\n    SetStage TDocQ 10\n    SetActorValue Variable01 3\n  endif\nend\n";
 const HEAL_SRC: &str = "scn TLineHeal\nbegin Function {}\n  SetActorValue Variable01 1\n  player.RemoveItem TCash 75\nend\n";
 const RADS_SRC: &str = "scn TLineRads\nbegin Function {}\n  SetStage TDocQ 30\n  player.RemoveItem TCash 100\nend\n";
+const STORE_SRC: &str = "scn TLineStore
+begin Function {}
+  ShowBarterMenu
+end
+";
 const REPAIR_SRC: &str = "scn TLineRepair\nbegin Function {}\n  ShowRepairMenu\nend\n";
 const STORY_SRC: &str = "scn TLineStory\nbegin Function {}\n  SetStage TStoryQ 10\nend\n";
 const HEAL_STAGE_SRC: &str = "scn TStageHeal\nbegin Function {}\n  player.ResetHealth\nend\n";
@@ -122,10 +136,16 @@ fn u32b(v: u32) -> Vec<u8> {
 
 /// A line of the doctor: its end script compiled from `end`, offering `choices`.
 fn info(table: &FunctionTable, id: u32, flags: u16, text: &str, choices: &[u32], end: Option<&str>) -> Vec<u8> {
+    info_adding(table, id, flags, text, choices, &[], end)
+}
+
+/// As [`info`], and saying it adds the topics `adds` to those the player knows.
+fn info_adding(table: &FunctionTable, id: u32, flags: u16, text: &str, choices: &[u32], adds: &[u32], end: Option<&str>) -> Vec<u8> {
     let trdt = [u32b(0), u32b(50), vec![0; 4], vec![1, 0, 0, 0], u32b(0), vec![0; 4]].concat();
     let mut s = vec![sub(b"DATA", vec![0, 0, flags as u8, (flags >> 8) as u8]), sub(b"QSTI", u32b(TALK_QUEST))];
     s.extend([sub(b"TRDT", trdt), sub(b"NAM1", z(text)), sub(b"NAM2", z("")), sub(b"NAM3", z(""))]);
     s.extend(choices.iter().map(|t| sub(b"TCLT", u32b(*t))));
+    s.extend(adds.iter().map(|t| sub(b"NAME", u32b(*t))));
     s.extend(unit(table, 0, "scn TEmpty\nbegin Function {}\nend\n"));
     s.push(sub(b"NEXT", vec![]));
     match end {
@@ -170,11 +190,15 @@ fn plugin(table: &FunctionTable) -> Vec<u8> {
     ]
     .concat();
     let dial = [
-        topic(GREETING, "GREETING", topic_type::TOPIC, 0, info(table, I_HELLO, 0, "Welcome", &[T_HEAL, T_RADS, T_REPAIR, T_STORY], None)),
+        topic(GREETING, "GREETING", topic_type::TOPIC, 0, info(table, I_HELLO, 0, "Welcome", &[T_SELL, T_HEAL, T_RADS, T_REPAIR, T_STORY], None)),
         topic(GOODBYE, "GOODBYE", topic_type::CONVERSATION, 0, info(table, I_BYE, info_flag::GOODBYE, "Take care", &[], None)),
         topic(T_HEAL, "TestHeal", topic_type::TOPIC, 0, info(table, I_HEAL, 0, "Hold still", &[], Some(HEAL_SRC))),
         topic(T_RADS, "TestRads", topic_type::TOPIC, 0, info(table, I_RADS, 0, "Drink this", &[], Some(RADS_SRC))),
         topic(T_REPAIR, "TestRepair", topic_type::TOPIC, 0, info(table, I_REPAIR, 0, "Let me see it", &[], Some(REPAIR_SRC))),
+        // The barter chain: reached through topics each line adds.
+        topic(T_SELL, "TestSell", topic_type::TOPIC, 2, info_adding(table, I_SELL, 0, "Guns, mostly", &[], &[T_GUNS], None)),
+        topic(T_GUNS, "TestGuns", topic_type::TOPIC, 0, info_adding(table, I_GUNS, 0, "Maybe a few", &[], &[T_STORE], None)),
+        topic(T_STORE, "TestStore", topic_type::TOPIC, 0, info(table, I_STORE, 0, "Have a look", &[], Some(STORE_SRC))),
         // A line of the story, said by the same doctor.
         topic(T_STORY, "TestStory", topic_type::TOPIC, 0, info(table, I_STORY, 0, "About the boss", &[], Some(STORY_SRC))),
     ]
@@ -244,6 +268,11 @@ fn offered(g: &Game) -> Vec<u32> {
     g.dialogue_choices().iter().map(|c| c.topic.0).collect()
 }
 
+fn sorted(mut v: Vec<u32>) -> Vec<u32> {
+    v.sort();
+    v
+}
+
 fn pick(g: &mut Game, topic: u32) {
     let i = g.dialogue_choices().iter().position(|c| c.topic.0 == topic).unwrap_or_else(|| panic!("0x{topic:X} is not offered: {:X?}", offered(g)));
     g.choose(i).unwrap();
@@ -290,12 +319,12 @@ fn a_guest_is_offered_the_doctors_services_and_repair_and_no_quest_topic() {
     // The host is offered all of it.
     let mut host = game(&f, false);
     open(&mut host);
-    assert_eq!(offered(&host), vec![T_HEAL, T_RADS, T_REPAIR, T_STORY, GOODBYE]);
+    assert_eq!(sorted(offered(&host)), sorted(vec![T_SELL, T_HEAL, T_RADS, T_REPAIR, T_STORY, GOODBYE]));
     // A guest: the services, repair and Goodbye; not the story's.
     let mut g = game(&f, true);
     assert!(g.guest_can_talk(doctor()));
     open(&mut g);
-    assert_eq!(offered(&g), vec![T_HEAL, T_RADS, T_REPAIR, GOODBYE]);
+    assert_eq!(sorted(offered(&g)), sorted(vec![T_SELL, T_HEAL, T_RADS, T_REPAIR, GOODBYE]));
 }
 
 #[test]
@@ -357,4 +386,23 @@ fn a_guests_repair_line_opens_the_repair_menu_in_the_guests_game() {
     // (`nvf_play::repair`, on the player of the game that opened it).
     assert_eq!(g.menu, Some(REPAIR_SERVICES_MENU));
     assert_eq!(g.repair_requests, vec![RepairRequest { vendor: doctor() }]);
+}
+
+#[test]
+fn a_guest_reaches_a_shops_barter_through_the_topics_its_lines_add() {
+    let f = fixture();
+    let g = game(&f, true);
+    for i in [I_SELL, I_GUNS, I_STORE] {
+        assert!(g.guest_lines().contains(&FormId(i)), "0x{i:X} leads to the barter, so a guest may choose it");
+    }
+    let mut g = game(&f, true);
+    open(&mut g);
+    assert!(offered(&g).contains(&T_SELL), "{:X?}", offered(&g));
+    pick(&mut g, T_SELL);
+    listen(&mut g);
+    assert!(offered(&g).contains(&T_GUNS), "the topic the line added: {:X?}", offered(&g));
+    pick(&mut g, T_GUNS);
+    listen(&mut g);
+    assert!(offered(&g).contains(&T_STORE), "{:X?}", offered(&g));
+    assert!(!offered(&g).contains(&T_STORY));
 }
