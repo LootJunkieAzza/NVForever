@@ -657,7 +657,9 @@ fn actor_sound_sources<'a>(bp: &'a BlendPlayer, lo: Option<&'a crate::locomotion
 /// What `actor_keys` reads per animated actor.
 type ActorKeysItem<'a> = (Entity, &'a BlendPlayer, &'a GlobalTransform, Option<&'a ActorRig>, Option<&'a crate::locomotion::Locomotion>);
 
-/// [design: actor_sound_sources] Consume the actors' regular clips and real idle owner.
+/// [design: actor_sound_sources] Consume the actors' regular clips and real idle owner. The
+/// staged place's actors (behind a seamless door, `world::in_staged_place`) are not heard,
+/// as an unloaded place's are not: their own coordinates can lie near the listener's.
 #[allow(clippy::too_many_arguments)]
 fn actor_keys(
     time: Res<Time>,
@@ -670,6 +672,7 @@ fn actor_keys(
     location: Res<Location>,
     actor_world: Option<Res<crate::actors::ActorWorld>>,
     actors: Query<ActorKeysItem>,
+    staged: crate::world::StagedHold,
     script: Option<Res<ScriptState>>,
     (mut out, mut by_actors): (MessageWriter<PlaySound>, MessageWriter<ActorSound>),
     mut loops: MessageWriter<SoundSource>,
@@ -684,6 +687,9 @@ fn actor_keys(
     let listener = Vec3::from_array(player.feet);
     let mut moved: HashMap<Entity, Vec3> = HashMap::new();
     for (e, bp, gt, rig, lo) in &actors {
+        if crate::world::in_staged_place(&staged, e) {
+            continue;
+        }
         let feet = bevy_to_game(gt.translation());
         if out_of_range(feet, listener, second.as_deref()) {
             continue;

@@ -106,6 +106,18 @@ teleport leads to a third door: REPCONMainDoor 0x00087A6B and 0x000CAEB5. [obser
   culling resets at every crossing. The staged place is never on screen: its residents are
   drawn at their navmesh feet under its root, its particles and add-on sounds stay silent.
   [design, #5771]
+- Nothing of the staged place takes part in the current place's play, as nothing of an
+  unloaded place does: detection, NPC fights and weapon uses, the alarms allies pass on and
+  actors' footsteps and creature sounds leave its actors and lights out
+  (`world::in_staged_place`). Its coordinates can be the current place's: the Bison Steve
+  hotel's two floors share theirs, and before this its Powder Gangers were measured against
+  the player on the other floor and called by a fight there [observed 2026-12-06, smoke
+  `seamless-door-interior`]. [design, #5771]
+- Its residents are in the AI's high process (packages, walks, sandboxes) on its navmesh,
+  with no physics character, so a cut finds them where they went; conversations and hellos
+  want the player in their place (fnv-ai `social.rs`), so none starts there. An NPC whose
+  walk takes it through a door between the two places, or that a crossing brings along, is
+  drawn anew under the other root (`residents.rs`). [design, #5771]
 - Physics: the staged place has its own `PhysState` (own world, loader, cells, doors,
   NPCs); it streams on the loader thread only and steps only while something in it moves.
   [design, #5771]
@@ -216,6 +228,11 @@ All [design, #5771].
   all the same (a view setting changed since it was drawn) shows a frame or two of it before
   the black. [design, #5771]
 - The world goes on under a held black (§5). [design, #5771]
+- The staged place's residents go on in the high process while it is staged, where an
+  unloaded place's would be in the low process (§4), and a crossing does not put the place
+  entered's residents at their package's places as a loading screen's arrival does
+  (`residents::Core::arrive`): one still walking there when the place is entered walks on.
+  [design, #5771]
 - Two exteriors are never live at once, and only one place is staged at a time. [owner
   2026-12-04]
 - Co-op sessions keep the loading screens. [owner 2026-12-04]

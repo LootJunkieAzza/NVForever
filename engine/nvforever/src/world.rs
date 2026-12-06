@@ -217,6 +217,20 @@ pub struct WorldRoot;
 #[derive(Component)]
 pub struct StagedRoot;
 
+/// [design, #5771] What tells the staged place's entities from the current place's: the
+/// staged root while it holds anything, and the links up to it ([`in_staged_place`]).
+pub(crate) type StagedHold<'w, 's> = (Query<'w, 's, Entity, (With<StagedRoot>, With<Children>)>, Query<'w, 's, &'static ChildOf>);
+
+/// [design, #5771] Whether `e` hangs under the staged root: the far side of a seamless door,
+/// drawn ahead, where the player is not. Unloaded, as without seamless doors, its actors
+/// would be measured, fought and heard by nobody here and its lights would light nobody
+/// here; drawn ahead, they stand at their own place's coordinates, which another place's
+/// can share (the Bison Steve hotel's two floors), so what measures who is here leaves
+/// them out (`detection.rs`, `npc_combat.rs`, `use_weapon.rs`, `anim_sounds.rs`).
+pub(crate) fn in_staged_place((root, parents): &StagedHold, e: Entity) -> bool {
+    root.single().is_ok_and(|s| crate::particles::under(e, parents, s))
+}
+
 /// The key of an interior's one cell in [`Streamer::loaded`].
 pub(crate) const INTERIOR_KEY: (i32, i32) = (i32::MIN, i32::MIN);
 
@@ -3581,6 +3595,24 @@ pub(crate) mod tests {
         assert_eq!((staged.interior, staged.loaded.get(&(1, 2)), staged.centre, staged.arrival, staged.dying.as_slice(), staged.fades.len()), (None, Some(&e(1)), Some((1, 2)), Some((1, 2)), &[e(2)][..], 1));
         assert!(staged.settled, "the place left stays settled");
         assert_eq!((here.radius, here.travels, here.stats.cells_loaded, staged.radius, staged.stats.cells_loaded), (3, 4, 9, 1, 0), "settings and counts stay");
+    }
+
+    /// #5771: an actor under the staged root, its body directly or a part of it (a light on
+    /// its lamp) further down, is the staged place's; one under the world root is not.
+    #[test]
+    fn what_hangs_under_the_staged_root_is_the_staged_places() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        let current = world.spawn(WorldRoot).id();
+        let staged = world.spawn(StagedRoot).id();
+        let body = world.spawn(ChildOf(staged)).id();
+        let lamp = world.spawn(ChildOf(staged)).id();
+        let light = world.spawn(ChildOf(lamp)).id();
+        let here = world.spawn(ChildOf(current)).id();
+        let lit_here = world.spawn(ChildOf(here)).id();
+        let check = |world: &mut World, e: Entity| world.run_system_once(move |hold: StagedHold| in_staged_place(&hold, e)).unwrap();
+        assert!(check(&mut world, body) && check(&mut world, light), "the staged place's body and light");
+        assert!(!check(&mut world, here) && !check(&mut world, lit_here), "the current place's");
     }
 }
 
