@@ -258,6 +258,13 @@ fn knvse_clock_weights_text_keys_and_attributes() {
     q(&mut g, "PlayerREF.SetAnimWeight \"test\\a.kf\" 0.25");
     assert_eq!(q(&mut g, "array_var a\nlet a := PlayerREF.GetAnimationAttributes \"test\\a.kf\"\nSetFunctionValue (ar_Size a)"), n(22.0));
     assert_eq!(q(&mut g, "array_var a\nlet a := PlayerREF.GetAnimationAttributes \"test\\a.kf\"\nSetFunctionValue a[\"seqWeight\"]"), n(0.25));
+    // The additive interpolators' weight on the root: the sequence's weight, answering 0,
+    // called in an expression as radical!'s rail balance does; another node leaves it.
+    let weight = |g: &mut Game| q(g, "array_var a\nlet a := PlayerREF.GetAnimationAttributes \"test\\a.kf\"\nSetFunctionValue a[\"seqWeight\"]");
+    assert_eq!(q(&mut g, "int r\nlet r := PlayerREF.SetAnimAdditiveInterpsWeightMult \"test\\a.kf\" \"Bip01\" 0.5 1 0\nSetFunctionValue r"), n(0.0));
+    assert_eq!(weight(&mut g), n(0.5));
+    q(&mut g, "eval PlayerREF.SetAnimAdditiveInterpsWeightMult \"test\\a.kf\" \"Bip01 Head\" 0.75 1 0");
+    assert_eq!(weight(&mut g), n(0.5));
     // SetAnimTextKeys does nothing while the actor plays the sequence.
     q(&mut g, "PlayerREF.SetAnimTextKeys \"test\\a.kf\" (ar_List 0, 1) (ar_List \"S\", \"E\")");
     assert_eq!(q(&mut g, "array_var a\nlet a := PlayerREF.GetAnimationAttributes \"test\\a.kf\"\nlet a := a[\"textKeyValues\"]\nSetFunctionValue (ar_Size a)"), n(1.0));
