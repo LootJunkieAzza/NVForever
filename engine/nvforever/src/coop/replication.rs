@@ -1352,10 +1352,7 @@ fn host_loose(link: &Link, r: &mut Repl, (host_checks, guest, phys): (&mut check
                 super::refused_by(host_checks, id, why, now);
                 return;
             }
-            // A drop with no cell of its own (the guest stood where its game has no grid cell)
-            // is in the grid cell under it in the guest's worldspace: a created item with no
-            // cell is not drawn, has no collision and cannot be targeted.
-            let cell_of = (cell != 0).then_some(FormId(cell)).or_else(|| sim.world.placed.world_grid.get(&FormId(space)).and_then(|g| g.get(&fnv_world::cell_of(pos[0], pos[1]))).copied());
+            let cell_of = (cell != 0).then_some(FormId(cell));
             match host_make_drop(sim, base, cell_of, pos, rot, count, &data) {
                 Ok(made) => {
                     r.loose += 1;

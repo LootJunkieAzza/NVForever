@@ -124,7 +124,7 @@ impl Data {
 pub type Line = (u32, Units, u16);
 
 /// The most groups of units one sale hands over (each its own condition, mods, magazine or
-/// owner).
+/// owner) [design: a stack's units seldom differ in more than a few ways; more groups are joined, `trade::fit_groups`].
 pub const GROUPS_MAX: usize = 24;
 
 /// What an invitation asks for.

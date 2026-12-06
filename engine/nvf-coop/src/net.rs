@@ -87,10 +87,10 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// each other.
 /// 162: [`more_flag::MELTDOWN`], a state bit that says the player holds Meltdown.
 /// 150: the explosion item (`repl::Blast`, item kind 0x13, both ways).
-/// 174: a player's dropped item carries what its inventory entry does (`repl::ItemData`:
+/// 179: a player's dropped item carries what its inventory entry does (`repl::ItemData`:
 /// condition, mods, saved magazine, owner) in `Loose::Dropped`, `Loose::Refused` and
-/// `Value::Item`, and the trade's messages name the units they mean (condition, mods).
-/// 179: a guest's pickup of a player's dropped item is held until the host confirms it
+/// `Value::Item`, and the trade's messages name the units they mean (condition, mods); a
+/// guest's pickup of a player's dropped item is held until the host confirms it
 /// (`Loose::Granted`), and a trade's buy, sale and refusal name their deal (a number the
 /// buyer makes once per buy), so a resent message settles nothing twice.
 /// A game joins only a host of exactly its own version, so a build with the item and one

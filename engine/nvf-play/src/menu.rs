@@ -1226,6 +1226,13 @@ fn publish_jip_menus(mut active: ResMut<ActiveMenu>, script: Option<ResMut<crate
     }
 }
 
+/// Whether this command drops items and the loaded rounds of the weapon in hand go with it:
+/// a drop (or the "How many?" prompt's Ok for one) in a co-op game (`coop`).
+fn drop_takes_rounds(cmd: Command, asked: Option<Command>, coop: bool) -> bool {
+    let drop = |c: Command| matches!(c, Command::Drop | Command::DropSingle | Command::DropStack);
+    coop && (drop(cmd) || (cmd == Command::AmountOk && asked.is_some_and(drop)))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn apply_input(
     mut input: MessageReader<MenuInput>,
@@ -1240,7 +1247,7 @@ fn apply_input(
     (mut taken, mut stolen): (MessageWriter<crate::crime::ItemsTaken>, MessageWriter<crate::pickpocket::Pickpocketed>),
     mut held: ResMut<PromptKeys>,
     after: Option<Res<crate::after_combat::AfterCombat>>,
-    combat: Option<Res<crate::combat::Combat>>,
+    (combat, coop): (Option<Res<crate::combat::Combat>>, Option<Res<crate::lobby::CoopSwitch>>),
     (mut mobile_barter, mut normal_barter): (barter_touch::Commits, normal_touch::Commits),
     mut physical_meter:Query<&mut PhysicalMeterPaint>,
     tutorial: Option<Res<crate::tutorial_menu::TutorialView>>,
@@ -1357,9 +1364,10 @@ fn apply_input(
             let asking = m.quantity.is_some();
             let quantity_before=m.quantity;
             let folder_before = m.folder;
-            // A drop of the weapon in hand takes its loaded rounds along (they are in the
-            // combat cycle, not on the inventory's unit).
-            let dropping = matches!(cmd, Command::Drop | Command::DropSingle | Command::DropStack);
+            // In co-op, a drop of the weapon in hand takes its loaded rounds along (they are in
+            // the combat cycle, not on the inventory's unit; the other player gets them).
+            // Single player is as it was: the dropped weapon reloads from the carried rounds.
+            let dropping = drop_takes_rounds(cmd, quantity_before.map(|q| q.cmd), coop.as_deref().is_some_and(|c| c.on));
             let stashed = combat.as_deref().filter(|_| dropping).and_then(|c| c.stash_loaded(&mut sim.world));
             let a = m.apply(&mut sim.world, cmd);
             if let Some(w) = stashed {
@@ -1659,6 +1667,25 @@ fn draw(
             });
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod drop_rounds_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_co_op_drop_takes_the_loaded_rounds() {
+        for cmd in [Command::Drop, Command::DropSingle, Command::DropStack] {
+            assert!(drop_takes_rounds(cmd, None, true), "{cmd:?} in co-op");
+            assert!(!drop_takes_rounds(cmd, None, false), "{cmd:?} in single player is as it was");
+        }
+        // The "How many?" prompt's Ok for a drop (6 or more alike open it), in co-op only.
+        assert!(drop_takes_rounds(Command::AmountOk, Some(Command::Drop), true));
+        assert!(!drop_takes_rounds(Command::AmountOk, Some(Command::Drop), false), "single player");
+        assert!(!drop_takes_rounds(Command::AmountOk, Some(Command::One), true), "a take is no drop");
+        assert!(!drop_takes_rounds(Command::AmountOk, None, true));
+        assert!(!drop_takes_rounds(Command::Accept, None, true));
     }
 }
 
