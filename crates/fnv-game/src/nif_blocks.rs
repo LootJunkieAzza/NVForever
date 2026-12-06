@@ -1303,13 +1303,25 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
                 None => list(g,v.into_iter().map(|x|XVal::Num(f64::from(x))).collect()),
             }
         }
-        // `block [axis]`: an axis gives that number; otherwise the three as an array
-        // [observed: JIP 57.3 gives [5.59, 0, 0] for Bip01 Head].
+        // `block [which] [pcModel]`, or an axis in place of `which` (then `which` follows):
+        // an axis gives that number; otherwise the three as an array [observed: JIP 57.3
+        // gives [5.59, 0, 0] for Bip01 Head]. `which` as GetNifBlockRotationAlt's: 0
+        // extrinsic to the parent, 1 extrinsic in the world, 2/3 intrinsic [documented:
+        // GECK wiki, GetNifBlockRotation, "whichRotation"]. radical! (#5922) reads its
+        // lift node's heading as world minus local; answering local for both turned the
+        // rider round, and the slope tilt with him.
         "getnifblockrotation" => {
-            let Some(t) = g.scene.tree_for(r, view) else { return Some(Ok(XVal::Array(0))) };
-            let Some(i) = find(t, &text(args, 0)) else { return Some(Ok(XVal::Array(0))) };
-            let v = t[i].rotation;
-            match axis(args.get(1)) {
+            let component = axis(args.get(1));
+            let which = num(args, if component.is_some() { 2 } else { 1 }, 0.0) as i64;
+            let v = if which == 0 {
+                let Some(t) = g.scene.tree_for(r, view) else { return Some(Ok(XVal::Array(0))) };
+                let Some(i) = find(t, &text(args, 0)) else { return Some(Ok(XVal::Array(0))) };
+                t[i].rotation
+            } else {
+                let Some((_, m)) = node_place_for(g, r, &text(args, 0), which == 1 || which == 3, view) else { return Some(Ok(XVal::Array(0))) };
+                if which >= 2 { extrinsic_angles(&m) } else { extrinsic_angles(&transpose(&m)) }
+            };
+            match component {
                 Some(a) => XVal::Num(f64::from(v[a])),
                 None => {
                     let items = v.iter().map(|x| XVal::Num(f64::from(*x))).collect();
