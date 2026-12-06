@@ -92,9 +92,18 @@ const CHIP_LOOSE_REF: u32 = 0x302; // CHIP lying loose, persistent, owned by CAN
 const BOOK_LOOSE_REF: u32 = 0x303; // PLAIN_BOOK lying loose, not persistent, owned by CAN
 const BOOK_LOOSE_REF2: u32 = 0x304; // another PLAIN_BOOK, owned by CAN
 const CAN_LOOSE_REF: u32 = 0x305; // CAN lying loose, owned by no one
+const OWNED_BOX_REF: u32 = 0x306; // a second Cash Box, owned by CAN (#6167)
+const FACTION_BOX_REF: u32 = 0x307; // a third, owned by SELL_FACTION
+const SELL_FACTION: u32 = 0x190; // stands in for a faction with Allow Sell (never loaded)
 
 fn owned_refr(fid: u32, base: u32, owner: u32) -> Vec<u8> {
     let data: Vec<u8> = [0f32; 6].iter().flat_map(|f| f.to_le_bytes()).collect();
+    record(b"REFR", 0, fid, &[sub(b"NAME", base.to_le_bytes().to_vec()), sub(b"XOWN", owner.to_le_bytes().to_vec()), sub(b"DATA", data)])
+}
+
+/// [`owned_refr`] placed at x = `x` (away from the other references at the origin).
+fn owned_refr_at(fid: u32, base: u32, owner: u32, x: f32) -> Vec<u8> {
+    let data: Vec<u8> = [x, 0.0, 0.0, 0.0, 0.0, 0.0].iter().flat_map(|f| f.to_le_bytes()).collect();
     record(b"REFR", 0, fid, &[sub(b"NAME", base.to_le_bytes().to_vec()), sub(b"XOWN", owner.to_le_bytes().to_vec()), sub(b"DATA", data)])
 }
 
@@ -160,7 +169,7 @@ fn plugin_bytes() -> Vec<u8> {
     let cell = record(b"CELL", 0, CELL, &[sub(b"EDID", z("TestCell"))]);
     let label = CELL.to_le_bytes();
     let persistent = group(label, 8, &owned_refr(CHIP_LOOSE_REF, CHIP, CAN));
-    let temporary = group(label, 9, &cat(&[&refr(BOX_REF, BOX), &refr(CAN_REF, CAN), &owned_refr(BOOK_LOOSE_REF, PLAIN_BOOK, CAN), &owned_refr(BOOK_LOOSE_REF2, PLAIN_BOOK, CAN), &refr(CAN_LOOSE_REF, CAN)]));
+    let temporary = group(label, 9, &cat(&[&refr(BOX_REF, BOX), &refr(CAN_REF, CAN), &owned_refr(BOOK_LOOSE_REF, PLAIN_BOOK, CAN), &owned_refr(BOOK_LOOSE_REF2, PLAIN_BOOK, CAN), &refr(CAN_LOOSE_REF, CAN), &owned_refr_at(OWNED_BOX_REF, BOX, CAN, 1000.0), &owned_refr_at(FACTION_BOX_REF, BOX, SELL_FACTION, 1000.0)]));
     let children = group(label, 6, &cat(&[&persistent, &temporary]));
     let cells = top(b"CELL", &group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &cat(&[&cell, &children]))));
     cat(&[
@@ -505,6 +514,12 @@ fn nearest_container_in_an_interior() {
     let near = nearest_container(&w, &f.refs, Some(FormId(CELL)), FormId(0), [3.0, 4.0, 0.0]);
     assert_eq!(near, Some((FormId(BOX_REF), 5.0)));
     w.set_enabled(FormId(BOX_REF), false).unwrap();
+    // The cell's other boxes (#6167's owned containers) are far off, but nearest_container
+    // has no reach: they go too, leaving the cell without one.
+    assert_eq!(nearest_container(&w, &f.refs, Some(FormId(CELL)), FormId(0), [0.0; 3]).map(|n| n.0), Some(FormId(OWNED_BOX_REF)));
+    for r in [OWNED_BOX_REF, FACTION_BOX_REF] {
+        w.set_enabled(FormId(r), false).unwrap();
+    }
     assert_eq!(nearest_container(&w, &f.refs, Some(FormId(CELL)), FormId(0), [0.0; 3]), None);
     assert_eq!(nearest_container(&w, &f.refs, None, FormId(0x400), [0.0; 3]), None);
 }
@@ -679,6 +694,42 @@ fn barter_offers_the_merchants_owned_loose_items() {
     let m = merchant(&mut w);
     let rows = names(m.list(Side::Container));
     assert!(!rows.iter().any(|(n, _)| *n == "Platinum Chip" || *n == "Paradise Lost"), "{rows:?}");
+}
+
+/// A merchant also sells the goods of the containers in its cell that it owns, or that a
+/// faction of it with Allow Sell owns (#6167: Gun Runners' Arsenal's vendor chests);
+/// bought from its stock first, then from them; what it buys goes into its stock.
+#[test]
+fn barter_sells_from_the_merchants_owned_containers() {
+    let f = fixture();
+    let mut w = World::new(&f.forms, &f.refs, SimConfig::default());
+    w.add_item(PLAYER, FormId(CAPS), 100).unwrap();
+    let (can, stock) = (FormId(CAN_REF), FormId(BOX_REF));
+    assert_eq!(owned_stock(&w, can, stock, &[]), vec![FormId(OWNED_BOX_REF)]);
+    assert_eq!(owned_stock(&w, can, stock, &[FormId(SELL_FACTION)]), vec![FormId(OWNED_BOX_REF), FormId(FACTION_BOX_REF)]);
+    // The stock itself is never counted twice; a merchant owning nothing sells from nothing more.
+    assert_eq!(owned_stock(&w, can, FormId(OWNED_BOX_REF), &[]), Vec::<FormId>::new());
+    assert!(owned_stock(&w, stock, stock, &[]).is_empty());
+    let mut m = MenuModel::open_barter(&mut w, can, stock, FormId(CAPS), 100.0, 0).unwrap();
+    assert!(names(m.list(Side::Container)).contains(&("tin can", 2)));
+    let also = owned_stock(&w, can, stock, &[]);
+    m.set_also_from(&mut w, also).unwrap();
+    let rows = names(m.list(Side::Container));
+    assert!(rows.contains(&("tin can", 4)) && rows.contains(&("Varmint Rifle", 2)), "the two boxes' rows as one: {rows:?}");
+    assert!(!rows.iter().any(|(n, _)| *n == "Bottle Cap"), "caps are not for sale: {rows:?}");
+    // Buy three cans (the stock's two, then one from the owned box) and sell the pistol.
+    select(&mut m, Side::Container, "tin can");
+    for _ in 0..3 {
+        m.apply(&mut w, Command::One);
+    }
+    select(&mut m, Side::Player, "Pistol");
+    m.apply(&mut w, Command::One);
+    m.apply(&mut w, Command::Accept);
+    assert!(m.status.as_deref().is_some_and(|s| s.starts_with("Traded")), "{:?}", m.status);
+    assert_eq!((count(&mut w, 0x14, CAN), count(&mut w, BOX_REF, CAN), count(&mut w, OWNED_BOX_REF, CAN)), (3, 0, 1));
+    assert_eq!((count(&mut w, BOX_REF, PISTOL), count(&mut w, OWNED_BOX_REF, PISTOL)), (1, 0));
+    assert_eq!(count(&mut w, FACTION_BOX_REF, CAN), 2, "not the merchant's: untouched");
+    assert!(names(m.list(Side::Container)).contains(&("tin can", 1)));
 }
 
 #[test]

@@ -275,6 +275,32 @@ menus from their files: §8.
   Blake has 23, the merchant reference 0x000E6822 has 21 and Genaro (Freeside) 18;
   the other eight have one to four each.
 
+### 5.2 Containers the merchant or its Allow Sell factions own (#6167)
+
+- A FACT record's Allow Sell flag (DATA bit 0x200) means "vendors of the faction may
+  sell items the faction owns" [documented: GECK Category:Factions;
+  docs/spec-notes/actor-behaviour.md §3].
+- Gun Runners' Arsenal (GunRunnersArsenal.esm) stocks its vendors only through containers
+  of its own [observed: `fnvtool esm` and `script decompile`, #6167]:
+  - 22 CONT records (`NVDLC05VendorContainerGunrunners` 0x01000981 and others), one
+    persistent reference each. Some are owned by the vendor NPC (`…MickAndRalphREF`
+    by `VFSMick`). Some are owned by a new faction with Allow Sell and no merchant
+    container (`…GunRunnersREF` by `NVDLC05VendortronFaction` 0x0100095E).
+  - Its setup quest adds the Vendortron to that faction and moves each container beside
+    its vendor (MoveTo, SetPos). No vanilla merchant container or vendor leveled list is
+    changed, and the Vendortron's XMRC stays the vanilla chest.
+  - So for its goods to be sold at all, the original's barter must read such containers.
+- NVForever adds to the merchant's column the goods of each container reference now in
+  the merchant's cell that is owned by the merchant (its base or its reference) or by
+  one of its factions with Allow Sell, apart from its stock
+  (`menu::model::owned_stock`, `fnv_game::Game::allow_sell_factions`) [hypothesis].
+  - Rows of the same units are one row, with the stock's.
+  - Buying takes the stock's units first, then these containers', then owned loose items.
+  - What the player sells goes into the stock, and the caps are the stock's.
+- [hypothesis] The reach is the merchant's cell, as for owned loose items (§5.1).
+  Whether a vanilla shop's other owned containers count, and whether one in another cell
+  does, is observer check `docs/handoff/observer-checks/6167-allow-sell-containers.md`.
+
 ## 6. Looking at one
 
 - `NVF_PLAY_TEST_BARTER=<merchant reference>[:discount]` opens the barter menu with that
