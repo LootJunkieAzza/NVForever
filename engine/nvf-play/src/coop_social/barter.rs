@@ -488,7 +488,7 @@ mod tests {
         owner.request_heard(STIM, P, 0, 5, 75);
         assert!(owner.offers.is_empty(), "the withdrawal clears the owner's offer row");
         // A row bought is not withdrawn: its ask stays (the items are coming) and nothing is sent.
-        buyer.asks.push(Ask { item: STIM, units: P, count: 2, state: AskState::Bought, deal: 1, got: vec![] });
+        buyer.asks.push(super::trade::Ask { item: STIM, units: P, count: 2, state: AskState::Bought, deal: 1, got: vec![] });
         assert_eq!(buyer.withdraw(STIM, P), None);
         assert_eq!(buyer.asks.len(), 1);
         buyer.asks.clear();
