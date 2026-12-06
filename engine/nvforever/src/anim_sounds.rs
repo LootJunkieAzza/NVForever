@@ -1448,7 +1448,7 @@ mod tests {
             let i = a.want(seq, 0x4000_0001, weight, Mode::Loop, 0.0);
             let l = &mut a.layers[i];
             (l.ease, l.weight, l.sequence_priority) = (1.0, weight, 80);
-            l.additive = additive.then(|| nvf_assets::anim_blend::AdditivePose { reference: None, ref_time: 0.0 });
+            l.additive = additive.then_some(nvf_assets::anim_blend::AdditivePose { reference: None, ref_time: 0.0 });
             a
         };
         assert_eq!(feet_taken_by(&rig(&skate, 1.0, false).layers), Some(80));
