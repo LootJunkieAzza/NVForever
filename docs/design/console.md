@@ -196,8 +196,9 @@ GetIsObjectType, GetVampire); 33/76 since #3787 registered SameSexAsPC; 33/75 si
 `ModScale` was wired through `functions::objects::handles_source` and `console::registry`.
 The four console controls at 33/75 passed in hosted checkout `098f6d07` (parents `72b385a5`,
 `c7aa2c76`; [run](https://github.com/LootJunkieAzza/NVForever/actions/runs/44168232041)).
-The independent registrations from #5258 (`GetWindSpeed`, `GetIsPlayableRace`) and #5605
-(`ChallengeLocked`) each lower the other-functions count by one.
+The two independent #5258 registrations, GetWindSpeed and GetIsPlayableRace, each
+lower the other-functions count by one, as do GetArmorRatingUpperBody (#5444) and
+ChallengeLocked (#5605).
 Earlier partial results remain recorded in PR #2772. Native
 encoding remains unmeasured: [player source commands](../spec-notes/player-source-commands.md). Thirteen that Fallout 3's scripts call came
 off the list on 2026-11-03 (`functions::fo3`, Tale of Two Wastelands), and fourteen more
