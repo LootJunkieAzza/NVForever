@@ -218,7 +218,11 @@ crashed ran alone]. Code: `crates/fnv-game/src/nvse_unlisted2.rs`.
   NVForever has none of].
 - **SetAnimInterpPriority, CopyAnimPriorities, RemoveAnimTextKey, QueueNextAnim,
   SetAnimAdditiveInterpsWeightMult**: 0, and no getter showed a change (`knv2.setprio` then
-  `prio.after` -1; `queue` then `queued.after` 0). NVForever answers 0.
+  `prio.after` -1; `queue` then `queued.after` 0). NVForever answers 0. SetAnimAdditiveInterpsWeightMult
+  `path node weight …` on the root node `Bip01` also sets the sequence's weight, as
+  SetAnimWeight does [hypothesis: a multiplier on that node's interpolators, and every
+  track of a body clip hangs under Bip01]. radical! (#5922) starts its rail balance leans
+  at weight 1 and sets this to how far the rider leans; ignored, a lean showed whole.
 - **SetAnimCycleType, SetAnimDestFrame** `path n [n]`: 1 for an existing `.kf` file of the
   game and 0 for a missing `.kf` file [observed: knv2.cycletype, destframe; Fallout: New
   Vegas 1.4.0.525 + xNVSE 6.4.9 + kNVSE 37, 2026-11-23, `GSDocMitchellHouse`

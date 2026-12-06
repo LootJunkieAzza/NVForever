@@ -190,6 +190,17 @@ pub struct SceneMirror {
     /// one a script took out of it; a model drawn anew gets the node again, told by its
     /// new identity or, without one, by a tree that showed the node and then lacked it.
     inserted: HashMap<(FormId, ModelView, String), (Option<u64>, RuntimeNodeState)>,
+    /// The nodes of model files AttachModel attaches, as the engine read them from the
+    /// files (by [`model_key`]): roots without a parent, the rest by index in the list.
+    /// With them AttachModel shows the model's nodes in the mirror at once, as the
+    /// original has them for the script's next statement [observed: radical!'s
+    /// RadicalIdleEnter reads `SkateTestBoardHand_SKH` right after attaching it and stops
+    /// when it is missing, #5922].
+    model_nodes: HashMap<String, Vec<SceneNode>>,
+    /// Model files AttachModel needs and the engine has not read yet: the load order's
+    /// literal ones ([`attach_model_literals`]) from the start, others from their first
+    /// attachment on.
+    wanted_models: HashSet<String>,
 }
 
 /// A runtime node in one drawn model ([`SceneMirror::inserted`]).
@@ -246,6 +257,53 @@ impl SceneMirror {
     /// function ([`SceneMirror::tells_created_trees`]).
     pub fn for_load_order(nif_scripts: bool) -> Self {
         SceneMirror { nif_scripts, ..Default::default() }
+    }
+
+    /// A model file AttachModel will attach (under meshes; a `*suffix*` in front is
+    /// dropped): read by the engine ([`SceneMirror::wanted_models`]) unless known.
+    pub fn want_model(&mut self, model: &str) {
+        if let Some((_, path)) = attach_spec(model) {
+            if !self.model_nodes.contains_key(&path) {
+                self.wanted_models.insert(path);
+            }
+        }
+    }
+
+    /// The model files to read for AttachModel (lower case, under meshes, backslashes).
+    pub fn wanted_models(&self) -> Vec<String> {
+        self.wanted_models.iter().cloned().collect()
+    }
+
+    /// The nodes the engine read from a model file ([`SceneMirror::wanted_models`]); an
+    /// empty list for a file it could not read.
+    pub fn set_model_nodes(&mut self, model: &str, nodes: Vec<SceneNode>) {
+        let key = model_key(model);
+        self.wanted_models.remove(&key);
+        self.model_nodes.insert(key, nodes);
+    }
+
+    /// AttachModel's model shown in `r`'s `view` tree at once under `target`: its nodes
+    /// named with the suffix as the engine names them (`name` + suffix), unless a node of
+    /// its root's name is there already. False when the model's nodes are not known yet
+    /// (asked for then) or the tree or the target is not.
+    pub(crate) fn attach_nodes_now(&mut self, r: FormId, view: ModelView, target: &str, what: &str) -> bool {
+        let Some((suffix, path)) = attach_spec(what) else { return false };
+        let Some(nodes) = self.model_nodes.get(&path).cloned() else {
+            self.wanted_models.insert(path);
+            return false;
+        };
+        let view = self.resolve_view(r, view);
+        let Some(t) = self.trees.get_mut(&(r, view)) else { return false };
+        let Some(at) = find(t, target) else { return false };
+        let root = nodes.iter().find(|n| n.parent.is_none()).map(|n| format!("{}{suffix}", n.name));
+        if root.as_deref().is_none_or(|n| find(t, n).is_some()) {
+            return root.is_some();
+        }
+        let base = t.len();
+        for n in nodes {
+            t.push(SceneNode { name: format!("{}{suffix}", n.name), parent: Some(n.parent.map_or(at, |p| base + p)), ..n });
+        }
+        true
     }
 
     /// Whether the engine should tell the player's tree and those of the references
@@ -446,7 +504,8 @@ impl SceneMirror {
             let Some(t) = self.trees.get_mut(&(r, view)) else { continue };
             let Some(i) = find(t, target) else { continue };
             any = true;
-            if find(t, name).is_some() || self.inserted.get(&key).is_some_and(|&(m, state)| m == model && state != RuntimeNodeState::Shown) {
+            let state = self.inserted.get(&key).filter(|&&(m, _)| m == model).map(|&(_, state)| state);
+            if find(t, name).is_some() || state == Some(RuntimeNodeState::Taken) {
                 continue;
             }
             let node = SceneNode { name: name.to_string(), parent: if as_parent { t[i].parent } else { Some(i) }, translation: [0.0; 3], rotation: [0.0; 3], scale: 1.0, flags: 0, material: None, info: None };
@@ -454,6 +513,14 @@ impl SceneMirror {
             if as_parent {
                 let new = t.len() - 1;
                 t[i].parent = Some(new);
+            }
+            // Still on its way to the engine (a tree it told before drawing the node
+            // replaced the mirror's): shown again here at once, not asked for twice, so
+            // the node reads in every frame after InsertNode [observed: radical!'s
+            // RadicalLiveHeading reads `SkateTestLift` the frame after inserting it and
+            // stops when it is missing, #5922].
+            if state == Some(RuntimeNodeState::Waiting) {
+                continue;
             }
             self.inserted.insert(key, (model, RuntimeNodeState::Waiting));
             self.queue_for(view, SceneEdit::Insert { r, target: target.to_string(), name: name.to_string(), as_parent });
@@ -667,6 +734,114 @@ fn lay_prop(n: &mut SceneNode, alpha: bool, item: usize, v: f32) -> bool {
 
 /// The node of that name: exactly, else without regard to case [observed:
 /// "bip01 head|…" still inserted; ModelHasBlock is exact].
+/// A model file's key: lower case, backslashes, under meshes (`meshes\` dropped).
+fn model_key(model: &str) -> String {
+    let p = model.replace('/', "\\").to_ascii_lowercase();
+    p.strip_prefix("meshes\\").map(str::to_string).unwrap_or(p)
+}
+
+/// AttachModel's `[*suffix*]path`: the suffix and the [`model_key`] of a `.nif` path.
+fn attach_spec(what: &str) -> Option<(String, String)> {
+    let (suffix, path) = match what.strip_prefix('*') {
+        Some(rest) => rest.split_once('*')?,
+        None => ("", what),
+    };
+    let path = model_key(path);
+    path.ends_with(".nif").then(|| (suffix.to_string(), path))
+}
+
+/// The model files a program attaches by a literal argument (AttachModel's
+/// `"node|[*suffix*]model"`), for the engine to read before the first call
+/// ([`SceneMirror::want_model`]).
+pub fn attach_model_literals(table: &fnv_script::FunctionTable, p: &fnv_script::Program, out: &mut Vec<String>) {
+    visit_exprs(table, p, &mut |name, e| {
+        if let fnv_script::ir::XExpr::Call { call } = e {
+            if name.is_some_and(|n| n.eq_ignore_ascii_case("attachmodel")) {
+                if let Some(fnv_script::ir::XExpr::Str { s }) = call.args.get(2) {
+                    if let Some((_, model)) = s.split_once('|') {
+                        out.push(model.to_string());
+                    }
+                }
+            }
+        }
+    });
+}
+
+/// Calls `f` on every expression of a program, with the function's name for a call.
+pub(crate) fn visit_exprs(table: &fnv_script::FunctionTable, p: &fnv_script::Program, f: &mut dyn FnMut(Option<&str>, &fnv_script::ir::XExpr)) {
+    use fnv_script::ir::{FuncId, XExpr};
+    fn x(table: &fnv_script::FunctionTable, e: &XExpr, f: &mut dyn FnMut(Option<&str>, &XExpr)) {
+        match e {
+            XExpr::Call { call } => {
+                let name = match &call.func {
+                    FuncId::Opcode(op) => table.ext_name(*op).map(str::to_string).or_else(|| table.get(*op).map(|f| f.name.clone())),
+                    FuncId::Name(n) => Some(n.clone()),
+                };
+                f(name.as_deref(), e);
+                if let Some(o) = call.on.as_deref() {
+                    x(table, o, f);
+                }
+                for a in &call.args {
+                    x(table, a, f);
+                }
+            }
+            XExpr::Unary { e: inner, .. } | XExpr::Member { l: inner, .. } => {
+                f(None, e);
+                x(table, inner, f);
+            }
+            XExpr::Binary { l, r, .. } => {
+                f(None, e);
+                x(table, l, f);
+                x(table, r, f);
+            }
+            XExpr::Assign { target, value, .. } => {
+                f(None, e);
+                x(table, target, f);
+                x(table, value, f);
+            }
+            XExpr::Lambda { body, value, .. } => {
+                f(None, e);
+                stmts(table, body, f);
+                if let Some(v) = value.as_deref() {
+                    x(table, v, f);
+                }
+            }
+            _ => f(None, e),
+        }
+    }
+    fn stmts(table: &fnv_script::FunctionTable, body: &[fnv_script::Stmt], f: &mut dyn FnMut(Option<&str>, &XExpr)) {
+        use fnv_script::Stmt;
+        for s in body {
+            match s {
+                Stmt::Let { expr } | Stmt::Eval { expr } => x(table, expr, f),
+                Stmt::While { cond, body } => {
+                    x(table, cond, f);
+                    stmts(table, body, f);
+                }
+                Stmt::ForEach { body, .. } => stmts(table, body, f),
+                Stmt::If { arms, otherwise } => {
+                    for a in arms {
+                        for t in &a.cond.0 {
+                            if let fnv_script::Token::X { e } = t {
+                                x(table, e, f);
+                            }
+                        }
+                        stmts(table, &a.body, f);
+                    }
+                    if let Some(o) = otherwise.as_deref() {
+                        stmts(table, o, f);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    for b in &p.blocks {
+        stmts(table, &b.body, f);
+    }
+    stmts(table, &p.top, f);
+}
+
 fn find(t: &[SceneNode], name: &str) -> Option<usize> {
     t.iter().position(|n| n.name == name).or_else(|| t.iter().position(|n| n.name.eq_ignore_ascii_case(name)))
 }
@@ -799,6 +974,54 @@ fn node_place_for(g: &mut Game, r: FormId, node: &str, world: bool, view: ModelV
     Some(([p[0] + rp[0], p[1] + rp[1], p[2] + rp[2]], mul(&rr, &rot)))
 }
 
+/// SetNifBlockTranslation's sixth argument, JIP PP LN 57.45 and later: "0 relative to
+/// local (default), 1 additive translation, 2 world position" [documented: GECK wiki,
+/// SetNifBlockTranslation, "JIP PP LN"]. radical! (#5922) sets a node and then adds
+/// (0, 0, 0) to it with mode 1 each frame, so reading mode 1 as a set dropped its lift.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TranslationMode {
+    Set,
+    Add,
+    World,
+    Unknown,
+}
+
+pub(crate) fn translation_mode(v: f64) -> TranslationMode {
+    match v {
+        0.0 => TranslationMode::Set,
+        1.0 => TranslationMode::Add,
+        2.0 => TranslationMode::World,
+        // [hypothesis: another mode leaves the node as it was].
+        _ => TranslationMode::Unknown,
+    }
+}
+
+/// The local translation that puts node `i` of tree `t` (the reference `r`'s) at world
+/// point `w`: the inverse of its parents' places, scales and the reference's own place.
+fn world_to_parent_local(g: &mut Game, r: FormId, t: &[SceneNode], i: usize, w: [f32; 3]) -> Option<[f32; 3]> {
+    let (rp, ra) = g.ref_pos_rot(r)?;
+    // The parents' frame in the world: p + R·s·x.
+    let (mut pos, mut rot, mut scale) = (rp, rotation(ra), 1.0f32);
+    let mut chain = Vec::new();
+    let mut at = t[i].parent;
+    while let Some(p) = at {
+        chain.push(p);
+        at = t[p].parent;
+    }
+    for &p in chain.iter().rev() {
+        let n = &t[p];
+        let d = apply(&rot, n.translation.map(|x| x * scale));
+        pos = [pos[0] + d[0], pos[1] + d[1], pos[2] + d[2]];
+        rot = mul(&rot, &drawn(n.rotation.map(f32::to_radians)));
+        scale *= n.scale;
+    }
+    if scale.abs() < 1e-6 {
+        return None;
+    }
+    let back = apply(&transpose(&rot), [w[0] - pos[0], w[1] - pos[1], w[2] - pos[2]]);
+    Some(back.map(|x| x / scale))
+}
+
 /// A node's place in the world (the reference's own place, and the nodes above it), for
 /// JohnnyGuitar's distances (`crate::nvse_jg_nif`); `None` without the tree or the node.
 pub(crate) fn node_world(g: &mut Game, r: FormId, node: &str) -> Option<[f32; 3]> {
@@ -906,6 +1129,9 @@ pub const NIF_BLOCK_FUNCTIONS: &[&str] = &[
     "getstencilpropertyvalue",
     "setstencilpropertyvalue",
     "setswitchnodeindex",
+    // radical!'s own commands that read the board's nodes (`crate::radical_cmds`).
+    "skatetestcontactpoint",
+    "skatetestresolveboardcontact",
 ];
 
 /// Whether `name` (any case) is one of [`NIF_BLOCK_FUNCTIONS`].
@@ -933,7 +1159,9 @@ impl<'t> NifCallFinder<'t> {
     }
 
     fn opcode(&self, op: u16) -> bool {
-        self.opcodes.contains(&op)
+        // An extender opcode, as units read from their compiled bytes call them
+        // (`fnv_script::decode_ext`), by the name the opcode table gives it.
+        self.opcodes.contains(&op) || self.table.ext_name(op).is_some_and(is_nif_block_function)
     }
 
     fn name(&self, name: &str) -> bool {
@@ -1075,13 +1303,25 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
                 None => list(g,v.into_iter().map(|x|XVal::Num(f64::from(x))).collect()),
             }
         }
-        // `block [axis]`: an axis gives that number; otherwise the three as an array
-        // [observed: JIP 57.3 gives [5.59, 0, 0] for Bip01 Head].
+        // `block [which] [pcModel]`, or an axis in place of `which` (then `which` follows):
+        // an axis gives that number; otherwise the three as an array [observed: JIP 57.3
+        // gives [5.59, 0, 0] for Bip01 Head]. `which` as GetNifBlockRotationAlt's: 0
+        // extrinsic to the parent, 1 extrinsic in the world, 2/3 intrinsic [documented:
+        // GECK wiki, GetNifBlockRotation, "whichRotation"]. radical! (#5922) reads its
+        // lift node's heading as world minus local; answering local for both turned the
+        // rider round, and the slope tilt with him.
         "getnifblockrotation" => {
-            let Some(t) = g.scene.tree_for(r, view) else { return Some(Ok(XVal::Array(0))) };
-            let Some(i) = find(t, &text(args, 0)) else { return Some(Ok(XVal::Array(0))) };
-            let v = t[i].rotation;
-            match axis(args.get(1)) {
+            let component = axis(args.get(1));
+            let which = num(args, if component.is_some() { 2 } else { 1 }, 0.0) as i64;
+            let v = if which == 0 {
+                let Some(t) = g.scene.tree_for(r, view) else { return Some(Ok(XVal::Array(0))) };
+                let Some(i) = find(t, &text(args, 0)) else { return Some(Ok(XVal::Array(0))) };
+                t[i].rotation
+            } else {
+                let Some((_, m)) = node_place_for(g, r, &text(args, 0), which == 1 || which == 3, view) else { return Some(Ok(XVal::Array(0))) };
+                if which >= 2 { extrinsic_angles(&m) } else { extrinsic_angles(&transpose(&m)) }
+            };
+            match component {
                 Some(a) => XVal::Num(f64::from(v[a])),
                 None => {
                     let items = v.iter().map(|x| XVal::Num(f64::from(*x))).collect();
@@ -1091,7 +1331,25 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
         }
         "setnifblocktranslation" | "setnifblockrotation" => {
             let node = text(args, 0);
-            let v = [num(args, 1, 0.0) as f32, num(args, 2, 0.0) as f32, num(args, 3, 0.0) as f32];
+            let mut v = [num(args, 1, 0.0) as f32, num(args, 2, 0.0) as f32, num(args, 3, 0.0) as f32];
+            if name == "setnifblocktranslation" {
+                match translation_mode(num(args, 5, 0.0)) {
+                    TranslationMode::Set => {}
+                    // Unknown modes change nothing.
+                    TranslationMode::Unknown => return Some(Ok(zero)),
+                    mode => {
+                        let Some(t) = g.scene.tree_for(r, view).cloned() else { return Some(Ok(zero)) };
+                        let Some(i) = find(&t, &node) else { return Some(Ok(zero)) };
+                        v = if mode == TranslationMode::Add {
+                            let at = t[i].translation;
+                            [at[0] + v[0], at[1] + v[1], at[2] + v[2]]
+                        } else {
+                            let Some(local) = world_to_parent_local(g, r, &t, i, v) else { return Some(Ok(zero)) };
+                            local
+                        };
+                    }
+                }
+            }
             if let Some(t) = g.scene.tree_for(r, view) {
                 if let Some(i) = find(t, &node) {
                     if name == "setnifblocktranslation" { t[i].translation = v } else { t[i].rotation = v }
@@ -1227,6 +1485,7 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
                 for player_view in [ModelView::ThirdPerson, ModelView::FirstPerson] {
                     if g.scene.tree_for(target_ref, player_view).is_some_and(|t| find(t, target).is_some()) {
                         g.scene.queue_for(player_view, SceneEdit::Attach { r: target_ref, target: target.to_string(), model: what.to_string() });
+                        g.scene.attach_nodes_now(target_ref, player_view, target, what);
                         any = true;
                     }
                 }
@@ -1237,6 +1496,7 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
                 return Some(Ok(zero));
             }
             g.scene.queue_for(view, SceneEdit::Attach { r: target_ref, target: target.to_string(), model: what.to_string() });
+            g.scene.attach_nodes_now(target_ref, view, target, what);
             XVal::Num(1.0)
         }
         // ---- JIP batch 9 (docs/spec-notes/jip-ui-9.md §3)

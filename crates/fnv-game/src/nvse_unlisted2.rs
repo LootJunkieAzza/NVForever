@@ -219,11 +219,35 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             XVal::Num(f64::from(u8::from(on)))
         }
         "isanimqueued" => XVal::Num(0.0),
-        "getanimhandtype" | "getaniminterppriority" | "getanimtextkeytime" => XVal::Num(-1.0),
+        "getanimhandtype" | "getaniminterppriority" => XVal::Num(-1.0),
+        "getanimtextkeytime" => {
+            let s = |k: usize| match args.get(k) {
+                Some(XVal::Str(s)) => s.clone(),
+                _ => String::new(),
+            };
+            XVal::Num(g.anim_text_key_time(subject, &s(0), &s(1)))
+        }
         // Setters that answered 0 and changed nothing a getter showed [observed: knv2.setprio
         // then prio.after -1, copyprio, removetextkey, queue then queued.after 0].
-        "setaniminterppriority" | "copyanimpriorities" | "removeanimtextkey" | "queuenextanim" | "setanimadditiveinterpsweightmult"
+        "setaniminterppriority" | "copyanimpriorities" | "removeanimtextkey" | "queuenextanim"
         | "registercustomanimgroup" | "ejectweapon" => XVal::Num(0.0),
+        // `path node weight …`: 0 as observed (`knv2`), and for the root node the
+        // sequence's weight, as SetAnimWeight sets it [hypothesis: a multiplier on the
+        // node's interpolators, and every track of a body clip hangs under Bip01].
+        // radical! (#5922) starts its rail balance leans at weight 1 and sets this to how
+        // far the rider leans; ignored, a lean showed whole from its first frame.
+        "setanimadditiveinterpsweightmult" => {
+            let node = match args.get(1) {
+                Some(XVal::Str(s)) => s.clone(),
+                _ => String::new(),
+            };
+            if node.eq_ignore_ascii_case("bip01") {
+                if let (Some(path @ XVal::Str(_)), Some(weight @ XVal::Num(_))) = (args.first(), args.get(2)) {
+                    let _ = crate::nvse_knvse::call(g, ctx, "setanimweight", subject, &[path.clone(), weight.clone()]);
+                }
+            }
+            XVal::Num(0.0)
+        }
         // 1 for an existing animation file of the game and 0 for a missing file
         // [observed: knv2.cycletype, destframe; `b3_knv_02_anim_cycle_dest_frame`
         // (`wave4b_extenders.json`) and `knv_02_set_anim_cycle_dest_missing_file`
@@ -233,6 +257,9 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
                 Some(XVal::Str(s)) => s.clone(),
                 _ => String::new(),
             };
+            if crate::nvse_anim::file_exists(&p) {
+                g.knvse_touch(&p);
+            }
             XVal::Num(f64::from(u8::from(crate::nvse_anim::file_exists(&p))))
         }
         // [observed: knv2r2 erase.player 1]

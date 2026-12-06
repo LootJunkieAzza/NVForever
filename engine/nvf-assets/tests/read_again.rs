@@ -401,9 +401,20 @@ fn every_variant_names_the_same_blocks() {
         ]
     });
     let all: Vec<_> = models.iter().map(|m| meshes(m.as_ref().expect("the model loads"))).collect();
-    assert!(all.iter().all(|m| m.iter().map(|(_, block, name)| (block, name)).eq(all[0].iter().map(|(_, block, name)| (block, name)))), "the same shapes in the same order");
+    let others: Vec<_> = all.iter().enumerate().filter(|(i, _)| *i != 5).map(|(_, m)| m).collect();
+    assert!(others.iter().all(|m| m.iter().map(|(_, block, name)| (block, name)).eq(all[0].iter().map(|(_, block, name)| (block, name)))), "the same shapes in the same order");
+    // An attachment keeps the shapes the file hides, for a script to show (#5922), in the
+    // same order among the rest; editor markers stay out.
+    let attached = &all[5];
+    let kept = ["Hidden:0", "Gone:0", "Blink:0"];
+    let rest = |m: &Vec<(AssetId<Mesh>, u32, String)>| m.iter().filter(|(.., name)| !kept.contains(&name.as_str())).map(|(_, block, name)| (*block, name.clone())).collect::<Vec<_>>();
+    assert_eq!(rest(attached), rest(&all[0]), "the shapes drawn elsewhere, in the same order");
+    for name in kept {
+        assert_eq!(attached.iter().filter(|(.., n)| n == name).count(), 2, "{name} kept in both lists, the rig's and the plain one");
+    }
+    assert!(!attached.iter().any(|(.., name)| name.starts_with("EditorMarker")), "not the editor marker");
     let expected: HashMap<_, _> = all.iter().flatten().map(|(id, block, name)| (*id, Some(MeshSource { path: PATH.into(), block: *block, name: name.clone() }))).collect();
-    assert_eq!(expected.len(), 7 * 8, "each variant has meshes of its own: seven shapes, one of them twice");
+    assert_eq!(expected.len(), 6 * 8 + attached.iter().map(|(id, ..)| *id).collect::<HashSet<_>>().len(), "each variant has meshes of its own: seven shapes, one of them twice");
     assert_eq!(game.sources(&expected.keys().copied().collect()), expected);
     assert!(game.sources(&HashSet::new()).is_empty());
 }

@@ -2554,6 +2554,7 @@ fn stat_speed(mut script: Option<ResMut<ScriptState>>, mut sim: ResMut<SimState>
     }
     if (speed.0 - want).abs() > 1e-4 {
         speed.0 = want;
+        speed.3 = mult;
         let size = if scale == 1.0 { String::new() } else { format!(", scale {scale:.2}") };
         info!("movement: Speed Mult and body armour make the player move at {:.0}% (armour {:.0}%{size})", want * 100.0, armor * 100.0);
     }

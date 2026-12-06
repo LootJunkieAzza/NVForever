@@ -381,6 +381,27 @@ fn nif_block_materials_and_places() {
 }
 
 #[test]
+fn the_rotation_getter_takes_which_rotation_as_the_alt_getter_does() {
+    let f = fixture();
+    let mut g = game(&f);
+    let r = FormId(DOOR_REF);
+    q(&mut g, "DoorRef.GetMaterialPropertyValue \"Panel:1\" 7");
+    g.scene.set_tree(r, vec![node("Scene Root", None, [0.0; 3], [0.0; 3], None), node("Arm", Some(0), [0.0, 0.0, 10.0], [0.0, 0.0, 90.0], None), node("Panel:1", Some(1), [5.0, 0.0, 0.0], [10.0, 0.0, 30.0], None)]);
+    let alt = |g: &mut Game, which: u8| s(g, &format!("let fR := DoorRef.GetNifBlockRotationAlt \"Panel:1\" fX fY fZ {which}\nlet sOut := sv_Construct \"%.2f %.2f %.2f\" fX fY fZ\nSetFunctionValue sOut"));
+    let axes = |g: &mut Game, which: u8| ["X", "Y", "Z"].map(|a| n(g, &format!("DoorRef.GetNifBlockRotation \"Panel:1\" \"{a}\" {which}")));
+    for which in 0..4u8 {
+        let want: Vec<f64> = alt(&mut g, which).split(' ').map(|v| v.parse().unwrap()).collect();
+        let got = axes(&mut g, which);
+        assert!(got.iter().zip(&want).all(|(a, b)| (a - b).abs() < 0.01), "whichRotation {which}: {got:?} against {want:?}");
+        assert_eq!(n(&mut g, &format!("ar_Size (DoorRef.GetNifBlockRotation \"Panel:1\" {which})")), 3.0);
+    }
+    // radical! (#5922) takes its node's parent heading as world Z minus local Z: the arm's 90.
+    let z = |g: &mut Game, which: u8| n(g, &format!("DoorRef.GetNifBlockRotation \"Panel:1\" \"Z\" {which}"));
+    assert!((z(&mut g, 1) - z(&mut g, 0) - 90.0).abs() < 1e-3);
+    assert!((z(&mut g, 0) - 30.0).abs() < 1e-3);
+}
+
+#[test]
 fn get_angles_between_points_and_get_angle_ex_match_observed_jip() {
     let f = fixture();
     let mut g = game(&f);

@@ -1241,6 +1241,10 @@ pub struct GameData {
     pub source_units: Vec<crate::source_compile::SourceUnit>,
     /// [`GameData::scripts_use_nif_blocks`], found the first time it is asked.
     nif_block_scripts: OnceLock<bool>,
+    /// [`GameData::attached_models`], found the first time it is asked.
+    attached_models: OnceLock<Vec<String>>,
+    /// [`GameData::text_key_clips`], found the first time it is asked.
+    text_key_clips: OnceLock<Vec<String>>,
 }
 
 /// An idle animation (IDLE) as far as playing it goes: the file it names and how often
@@ -2151,6 +2155,8 @@ impl GameData {
             read_issues: ReadIssues::default(),
             source_units: Vec::new(),
             nif_block_scripts: OnceLock::new(),
+            attached_models: OnceLock::new(),
+            text_key_clips: OnceLock::new(),
         };
         // Decode every unit once.
         let mut all_units: Vec<ScriptUnit> = Vec::new();
@@ -2571,6 +2577,40 @@ impl GameData {
         *self.nif_block_scripts.get_or_init(|| {
             let finder = crate::nif_blocks::NifCallFinder::new(&self.table);
             self.units.par_iter().any(|c| finder.program(&c.program))
+        })
+    }
+
+    /// The model files the load order's scripts attach with AttachModel by a literal
+    /// argument (`crate::nif_blocks::attach_model_literals`), for the engine to read
+    /// before the first attachment, so a script reads the model's nodes in the
+    /// statement after it (#5922). Searched once, when the load order uses NIF block
+    /// functions at all.
+    pub fn attached_models(&self) -> &[String] {
+        self.attached_models.get_or_init(|| {
+            if !self.scripts_use_nif_blocks() {
+                return Vec::new();
+            }
+            let mut out = Vec::new();
+            for c in &self.units {
+                crate::nif_blocks::attach_model_literals(&self.table, &c.program, &mut out);
+            }
+            out.sort();
+            out.dedup();
+            out
+        })
+    }
+
+    /// The `.kf` files named as text by scripts that ask GetAnimTextKeyTime
+    /// (`crate::nvse_knvse::text_key_clip_literals`), for the engine to read ahead.
+    pub fn text_key_clips(&self) -> &[String] {
+        self.text_key_clips.get_or_init(|| {
+            let mut out = Vec::new();
+            for c in &self.units {
+                crate::nvse_knvse::text_key_clip_literals(&self.table, &c.program, &mut out);
+            }
+            out.sort_by_key(|p| p.to_ascii_lowercase());
+            out.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+            out
         })
     }
 

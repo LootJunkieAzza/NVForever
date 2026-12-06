@@ -493,9 +493,10 @@ pub fn enforce_locks(
 /// (IsSneaking) every frame; movement is told by detection (`nvforever` `detection.rs`).
 /// First JIP's ToggleFirstPerson and TogglePlayerSneaking take effect
 /// (`fnv_game::nvse_gaps`), and the scripted draws and holsters (`fnv_game::nvse_hud`).
-pub fn tell_scripts(mut control: ResMut<PlayerControl>, mut script: Option<ResMut<crate::script::ScriptState>>, mut held_sneak: Option<ResMut<HeldSneakInput>>) {
+pub fn tell_scripts(mut control: ResMut<PlayerControl>, mut script: Option<ResMut<crate::script::ScriptState>>, mut held_sneak: Option<ResMut<HeldSneakInput>>, mut skating: Local<Option<(Pov, f32)>>) {
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
     let g = &mut rt.game;
+    skate_view(&mut control, &mut skating, g.radical_cmds.orbit);
     if let Some(first) = g.gaps.view_request.take() {
         control.pov = if first { Pov::First } else { Pov::Third };
     }
@@ -520,6 +521,32 @@ pub fn tell_scripts(mut control: ResMut<PlayerControl>, mut script: Option<ResMu
     if m.sneaking != control.sneak {
         m.sneaking = control.sneak;
         g.set_motion(fnv_sim::FormId::PLAYER_REF, m);
+    }
+}
+
+/// How far back the camera sits while radical! skates, game units [design: far enough to
+/// show the board under the feet at the default shoulder offset].
+pub const SKATE_DISTANCE: f32 = 260.0;
+
+/// radical!'s board and rider are drawn on the third-person body, and its scripts call
+/// SkateTestCameraOrbit with whether skating is on every frame (`fnv_game::radical_cmds`,
+/// #5922). While it is on, the view goes to third person, at least [`SKATE_DISTANCE`]
+/// back; when it ends, the view and distance the player had come back [design: the
+/// original's command is listed as an old one kept for compiled scripts, so what it shows
+/// there is not known]. The player may still switch view while skating.
+pub(crate) fn skate_view(control: &mut PlayerControl, before: &mut Option<(Pov, f32)>, on: bool) {
+    match (on, before.is_some()) {
+        (true, false) => {
+            *before = Some((control.pov, control.distance));
+            control.pov = Pov::Third;
+            control.distance = control.distance.max(SKATE_DISTANCE);
+        }
+        (false, true) => {
+            let (pov, distance) = before.take().unwrap_or((control.pov, control.distance));
+            control.pov = pov;
+            control.distance = distance;
+        }
+        _ => {}
     }
 }
 
