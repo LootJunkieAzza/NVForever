@@ -138,8 +138,8 @@ pub struct Crossing {
     pub began: f32,
     /// Frames [`fade::run`] has counted since E.
     pub frames: u32,
-    /// `Time::elapsed_secs` when a held crossing's [`PlaceSwap`] went out: its black clears
-    /// from then.
+    /// `Time::elapsed_secs` when the crossing's [`PlaceSwap`] went out: a cut ends then, a
+    /// held black clears from then. From then on the staged place is the place left.
     pub swapped: Option<f32>,
     /// Seconds after E the watchdog last said what the black waits for (0: not yet).
     pub told: f32,
@@ -174,6 +174,14 @@ impl Staged {
         let mode = if self.ready_door(link.door) { SwapMode::Cut } else { SwapMode::Held };
         self.crossing = Some(Crossing { link, mode, began: now, frames: 0, swapped: None, told: 0.0 });
         mode
+    }
+
+    /// The door a crossing has taken whose far side is not the staged place, before its swap
+    /// ([`stage::stage`] stages it at once). After the swap the staged place is the place
+    /// left, staged behind the door arrived at: it stays.
+    pub fn crossing_unstaged(&self) -> Option<DoorLink> {
+        let link = self.crossing.filter(|c| c.swapped.is_none())?.link;
+        (!self.place.as_ref().is_some_and(|p| p.link.door == link.door)).then_some(link)
     }
 
     /// Why `door`'s far side is not ready, for the log of a held crossing.
@@ -350,6 +358,25 @@ mod tests {
         assert_eq!((s.why_not_ready(0x30), s.cross(shack, 3.0)), ("another door staged", SwapMode::Held));
         let mut s = Staged { on: true, ..default() };
         assert_eq!((s.why_not_ready(0x10), s.cross(saloon, 3.0)), ("nothing staged", SwapMode::Held));
+    }
+
+    /// #5771: a crossing's door is staged at once only while it waits for its swap; once the
+    /// swap went out the staged place is the place left, behind the door arrived at, and it
+    /// stays (it was released and the place entered staged again, in the frame after every
+    /// crossing).
+    #[test]
+    fn only_a_crossing_waiting_for_its_swap_asks_for_its_door_staged() {
+        let (saloon, shack) = (link(0x10, SALOON), link(0x30, SHACK));
+        let mut s = staged(saloon, Phase::Ready);
+        s.cross(saloon, 3.0);
+        assert_eq!(s.crossing_unstaged(), None, "its far side is the staged place");
+        s.cross(shack, 3.0);
+        assert_eq!(s.crossing_unstaged(), Some(shack), "another door's far side is staged");
+        let mut s = staged(saloon, Phase::Ready);
+        s.cross(saloon, 3.0);
+        s.crossing.as_mut().expect("crossing").swapped = Some(3.01);
+        s.place = Some(StagedPlace { link: saloon.reversed(OUTSIDE, 0xE1, ([140.0, 230.0, 0.0], 200.0)), phase: Phase::Ready, since: 3.01, away_since: None });
+        assert!(s.crossing() && s.crossing_unstaged().is_none(), "swapped: the place left stays staged");
     }
 
     /// #5771: staging the door staged already sends nothing; another door into the place

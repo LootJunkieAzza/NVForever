@@ -312,7 +312,7 @@ pub fn stage(
         }
     }
     // E on a door whose far side is not staged: staged at once, the black held meanwhile.
-    if let Some(link) = crossing.filter(|l| !staged.place.as_ref().is_some_and(|p| p.link.door == l.door)) {
+    if let Some(link) = staged.crossing_unstaged() {
         staged.stage(link, now, "another door taken", &mut send);
         st.dwell = None;
     }
