@@ -37,7 +37,9 @@
 //!   a row on already stays on.
 //!
 //! - `NVF_PLAY_TEST_SHOT_FLATNESS=1`: each of those shots also logs how much of the view is
-//!   one colour ([`one_colour_percent`]), for a scenario to check without reading the file.
+//!   one colour and that colour's brightest channel ([`one_colour`]: `<n> % of the view is one
+//!   colour (level <l> of 255)`), for a scenario to check without reading the file: a view the
+//!   world is not drawn into is one bright colour, a black one one dark colour.
 //! - `NVF_PLAY_TEST_SHOT_DIFF=1`: each of those shots also logs how far it is from the one before
 //!   and from the one before that ([`picture_difference`]), with the tolerance that gives another
 //!   pair as far apart in time ([`difference_tolerance`]), for a scenario that switches something
@@ -1092,7 +1094,8 @@ fn take_shots(time: crate::pause::AidTime, mut aids: ResMut<Aids>, mut commands:
             shot.observe(move |ev: On<ScreenshotCaptured>| {
                 let size = ev.image.texture_descriptor.size;
                 if let Some(data) = ev.image.data.as_deref() {
-                    info!("test aid: {name}: {} % of the view is one colour", one_colour_percent(data, size.width as usize, size.height as usize));
+                    let (percent, level) = one_colour(data, size.width as usize, size.height as usize);
+                    info!("test aid: {name}: {percent} % of the view is one colour (level {level} of 255)");
                 }
             });
         }
@@ -1134,9 +1137,11 @@ fn picture_difference(a: &[u8], b: &[u8], width: usize, height: usize) -> (f64, 
 }
 
 /// Test aid `NVF_PLAY_TEST_SHOT_FLATNESS`: the share of the view, its lower fifth left out
-/// (the HUD), taken by its commonest colour at 32 levels a channel. A view the world has not
-/// been drawn into is one colour (#1520). `pixels`: four bytes each, row by row.
-fn one_colour_percent(pixels: &[u8], width: usize, height: usize) -> u32 {
+/// (the HUD), taken by its commonest colour at 32 levels a channel, and that colour's
+/// brightest channel (the lower end of its level, 0-248). A view the world has not been drawn
+/// into is one colour (#1520): the clear colour, bright; a black one is one dark colour.
+/// `pixels`: four bytes each, row by row.
+fn one_colour(pixels: &[u8], width: usize, height: usize) -> (u32, u8) {
     let mut counts = std::collections::HashMap::<[u8; 3], u32>::new();
     let mut seen = 0u32;
     for y in (0..height * 4 / 5).step_by(4) {
@@ -1147,7 +1152,7 @@ fn one_colour_percent(pixels: &[u8], width: usize, height: usize) -> u32 {
             }
         }
     }
-    counts.values().max().map_or(0, |n| n * 100 / seen.max(1))
+    counts.into_iter().max_by_key(|&(c, n)| (n, c)).map_or((0, 0), |(c, n)| (n * 100 / seen.max(1), c.into_iter().max().unwrap_or(0) << 3))
 }
 
 fn face_reference(time: crate::pause::AidTime, mut aids: ResMut<Aids>, sim: Res<SimState>, mut phys: ResMut<PhysState>, mut player: ResMut<Player>) {
@@ -1247,13 +1252,14 @@ mod tests {
     fn a_flat_view_is_one_colour_and_a_varied_one_is_not() {
         let (w, h) = (64, 40);
         let flat = [92u8, 116, 148, 255].repeat(w * h);
-        assert_eq!(one_colour_percent(&flat, w, h), 100);
+        assert_eq!(one_colour(&flat, w, h), (100, 144), "one colour, its brightest channel's level");
         let varied: Vec<u8> = (0..w * h).flat_map(|i| [(i % 251) as u8, (i % 127) as u8 * 2, (i % 61) as u8 * 4, 255]).collect();
-        assert!(one_colour_percent(&varied, w, h) < 10);
+        assert!(one_colour(&varied, w, h).0 < 10);
         // The lower fifth is the HUD's: not counted.
         let mut hud = flat.clone();
         hud[(h * 4 / 5) * w * 4..].fill(0);
-        assert_eq!(one_colour_percent(&hud, w, h), 100);
+        assert_eq!(one_colour(&hud, w, h), (100, 144));
+        assert_eq!(one_colour(&[0u8, 0, 0, 255].repeat(w * h), w, h), (100, 0), "a black view: one dark colour");
     }
 
     use super::*;

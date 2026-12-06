@@ -1,7 +1,9 @@
 //! Seamless doors: which door's far side is staged (#5771, docs/design/seamless-doors.md).
 //!
 //! Every frame [`stage`] writes [`Staged::on`]: the `seamless-doors` row on and no co-op
-//! session ([`coop_session`]). With it on:
+//! session ([`coop_session`]); and while the game is played with no loading screen up and no
+//! crossing under way, it notes the current place as drawn in this run ([`Staged::seen`],
+//! row on or off). With it on:
 //! - a crossing's door whose far side is not the staged place is staged at once (E on a door
 //!   nothing is staged for, or another door's place staged: [`Staged::stage`]);
 //! - the staged place is ready ([`Phase::Ready`]) once nvforever reports it settled for this
@@ -310,6 +312,11 @@ pub fn stage(
             staged.release(why, &mut send);
             (st.dwell, st.recheck) = (None, false);
         }
+    }
+    // The place drawn now, its pipelines made: a cut into it later shows it whole.
+    let drawn = *state.get() == PlayState::Playing && crossing.is_none() && !loading.as_deref().is_some_and(Loading::active);
+    if let Some(here) = location.as_deref().copied().filter(|h| drawn && !staged.seen.contains(h)) {
+        staged.seen.insert(here);
     }
     // E on a door whose far side is not staged: staged at once, the black held meanwhile.
     if let Some(link) = staged.crossing_unstaged() {

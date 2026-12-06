@@ -320,6 +320,21 @@ impl Streamer {
         }
     }
 
+    /// Cells around the camera, or a door's arrival outdoors, still to draw: 0 once settled;
+    /// an interior not loaded yet is 1.
+    pub fn cells_to_draw(&self) -> u32 {
+        if self.settled {
+            return 0;
+        }
+        if self.interior.is_some() {
+            return u32::from(self.loaded.is_empty());
+        }
+        let Some(c) = self.arrival.or(self.centre) else { return 1 };
+        let r = self.radius;
+        let missing = (-r..=r).flat_map(|dx| (-r..=r).map(move |dy| (c.0 + dx, c.1 + dy))).filter(|k| !self.loaded.contains_key(k)).count();
+        u32::try_from(missing).unwrap_or(u32::MAX)
+    }
+
     /// [design, #5771] A streamer for the staged place: this one's settings (radius, fade
     /// time, cells per frame, hidden models, light scale, the references other systems
     /// draw, destroyed references' models, the travel count) and no place: nothing loaded,
@@ -1472,12 +1487,19 @@ pub fn read_ahead_under_hold(
 }
 
 /// Tell the loading screen whether cells around the camera are still to be drawn (runs
-/// after [`stream`]; `travel` has run before it, so a travel sent this frame counts).
+/// after [`stream`]; `travel` has run before it, so a travel sent this frame counts), and a
+/// seamless crossing's black what the place entered still waits for
+/// (`nvf_play::seamless::RenderWait`: the same counts).
 pub fn loading_gate(
     streamer: Res<Streamer>,
     mut loading: ResMut<nvf_play::loading::Loading>,
     gate: Res<crate::pipeline_gate::PipelineGate>,
+    mut wait: ResMut<nvf_play::seamless::RenderWait>,
 ) {
+    let now = nvf_play::seamless::RenderWait { frames: gate.frames(), pipelines: gate.busy_for_travel(), cells: streamer.cells_to_draw() };
+    if *wait != now {
+        *wait = now;
+    }
     let busy = !streamer.settled;
     if loading.render_busy != busy {
         loading.render_busy = busy;
@@ -1901,6 +1923,7 @@ pub struct SeamlessWorldPlugin;
 impl Plugin for SeamlessWorldPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<PlaceSlots>()
+            .init_resource::<nvf_play::seamless::RenderWait>()
             .add_systems(Startup, init_staged_streamer)
             // The same frame as nvf-play's swap (`seamless::swap`, at the end of
             // PlaySet::Physics) and its staging, before this frame's streaming.
@@ -1944,6 +1967,12 @@ pub fn apply_place_swap(
     let (Ok((left, left_place)), Ok((entered, entered_place))) = (current.single(), staged_root.single()) else { return };
     streamer.swap_place(&mut staged.0);
     streamer.travels += 1;
+    // Behind a held crossing's black (nvf-play `seamless::fade`, which waits for these cells)
+    // the exterior's cells around the arrival that were not drawn ahead load whole, as behind
+    // a loading screen; after a cut they come in as the player walks, fading in.
+    if swap.mode == nvf_play::seamless::SwapMode::Held && streamer.interior.is_none() {
+        (streamer.settled, streamer.arrival) = (false, Some(cell_of(swap.feet[0], swap.feet[1])));
+    }
     commands.entity(left).remove::<WorldRoot>().insert(StagedRoot);
     commands.entity(entered).remove::<StagedRoot>().insert(WorldRoot);
     *slots = PlaceSlots { current: entered_place.slot, staged: Some(left_place.slot) };

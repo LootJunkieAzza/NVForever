@@ -115,25 +115,47 @@ teleport leads to a third door: REPCONMainDoor 0x00087A6B and 0x000CAEB5. [obser
 E on a load door, with the row on and no co-op session, goes one of three ways [design,
 #5771]:
 
-- **Cut**: the door's far side is staged and ready. Its teleport is deferred (the
-  simulation does not move the player); the swap goes out in the next frame's physics
-  pass, before that frame is drawn: the first frame drawn after the press shows the place
-  entered, with no fade. The camera moves with the player, and every temporal history (TAA,
-  upscalers, motion) is cut (`SwapCount`). The player stands at the door's XTEL with its
-  heading, the pitch kept; the game then completes the arrival (`Game::complete_door_crossing`:
-  the door's arrival, the cell entered, teammates and followers brought along).
+- **Cut**: the door's far side is staged and ready, and it is a place drawn as the current
+  place before in this run (`Staged::seen`), so its meshes' pipelines are made. Its teleport
+  is deferred (the simulation does not move the player); the swap goes out in the next
+  frame's physics pass, before that frame is drawn: the first frame drawn after the press
+  shows the place entered, with no fade. The camera moves with the player, and every
+  temporal history (TAA, upscalers, motion) is cut (`SwapCount`). The player stands at the
+  door's XTEL with its heading, the pitch kept; the game then completes the arrival
+  (`Game::complete_door_crossing`: the door's arrival, the cell entered, teammates and
+  followers brought along).
 - **Held**: the door loads ahead (§3) but its far side is not ready (nothing staged,
-  another door staged, or still loading). Its teleport is deferred too; its far side is
-  staged at once, replacing anything else staged. The screen goes black over `FADE_OUT`
-  and stays black until it is ready, however long that takes; the swap goes out at full
-  black and the black clears over `FADE_IN`. While it waits, the staged place streams with
-  the frame's whole spawn budget. The game clock does not stop: the player cannot move,
-  look, activate or open the Pip-Boy, but the world goes on.
+  another door staged, or still loading), or it is a place never drawn in this run. Its
+  teleport is deferred too; its far side is staged at once, replacing anything else staged.
+  The screen goes black over `FADE_OUT` and stays black until the far side is ready,
+  however long that takes; the swap goes out at full black. While it waits, the staged place
+  streams with the frame's whole spawn budget. The game clock does not stop: the player
+  cannot move, look, activate or open the Pip-Boy, but the world goes on.
 - **Behind black**: the door does not load ahead (§3). The activation goes as without the
   row (the simulation moves the player) and its travel goes through the loading screen's
   machinery with plain black instead of the screen (`Loading::black_next`): no picture,
   tip or emblem; the black comes up over `FADE_OUT` before the travel goes out, the game
   is held while the destination loads, and the black clears over `FADE_IN`.
+
+After the swap the place entered must be drawn before it is seen [design, #5771; the owner,
+2026-12-05: "sometimes when loading inside a building or walking out, everything is still
+grey"]. A place never drawn in this run has its meshes' pipelines made as it first shows,
+and until then the view keeps the clear colour [observed 2026-12-05: 47 pipelines asked as
+the Prospector Saloon first showed after a cut, the view a flat grey for over a second; 86
+out of the General Store, the ground missing for 2.5 s]. Drawn means what a loading screen
+waits for (`seamless::RenderWait`, from nvforever's `world::loading_gate`): no pipeline
+compiling (`pipeline_gate::PipelineGate`) and no cell around the arrival left to draw
+(`world::Streamer::settled`), counted by the render world at least `COUNT_LAG` frames after
+the swap, its counts being a few frames old. A held black stays full until then, however
+long, and clears over `FADE_IN`; outdoors the cells around the arrival not drawn ahead load
+whole under it, and every mesh is drawn unculled meanwhile, as under a loading screen
+(`pipeline_prewarm.rs`), so turning round later asks for nothing. A cut whose place turns
+out not drawn after all (`LATE_BLACK_FROM` pipelines or more compiling, or cells to draw)
+puts the black up at once, full, and clears it the same way. Fewer pipelines are a few
+meshes' variants and the cut ends with them [observed 2026-12-05: a cut back into Primm,
+drawn before, asked for 2 blended variants while its frames were drawn whole]. A cut drawn
+at once ends there; its cells beyond those drawn ahead come in as the player walks, fading
+in.
 
 A door a script activates (its own OnActivate block's `Activate`, a script's `Activate`
 on a door with the player as the actor) has already moved the player in the simulation:
@@ -156,6 +178,8 @@ waits until it is over. [design, #5771]
 | `RAY_SLACK` | 64 | seamless::stage |
 | `FADE_OUT` / `FADE_IN` | 0.18 s / 0.25 s | seamless::fade |
 | `WATCH_SECS` | 15 s | seamless::fade |
+| `COUNT_LAG` | 3 render frames | seamless::fade |
+| `LATE_BLACK_FROM` | 8 pipelines | seamless::fade |
 | `FADE_Z` | 199 (under the loading screen's 200) | seamless::fade |
 
 All [design, #5771].
@@ -165,9 +189,18 @@ All [design, #5771].
 - `seamless: staging <dest> for door 0x…` (`, loaded already behind door 0x…` for another
   door into the place staged); `seamless: staged <dest> ready in <ms> ms`;
   `seamless: released <dest>: <why>`.
-- `seamless: door 0x… cuts to <dest>`; `seamless: door 0x… holds black until <dest> is
-  ready (<why>)`; `seamless: still black for door 0x… after <s> s, waiting for <what>`;
-  `seamless: crossed 0x… into <dest> (<Cut|Held>, <n> frames and <s> s from E)`.
+- `seamless: door 0x… cuts to <dest>`; `seamless: door 0x… holds black into <dest>
+  (<why>)`, why one of `nothing staged`, `another door staged`, `its far side still
+  loading`, `not drawn before this run: its pipelines to make`; `seamless: still black for
+  door 0x… after <s> s, waiting for <what>`; `seamless: crossed 0x… into <dest> (<Cut|Held>,
+  <n> frames and <s> s from E)`; `seamless: the cut through 0x… shows <dest> not drawn yet:
+  black until it is (…)`.
+- One line as each crossing's place is drawn: `seamless: 0x… into <dest>: cut, drawn at
+  once (<n> frames after E)` (`… drawn at once but for pipelines <p> compiling …` with a few
+  left), `…: cut, then black <ms> ms for pipelines <p> compiling, cells
+  <c> streaming`, or `…: faded (<why>), black <ms> ms: <ms> ms to the swap, then <ms> ms for
+  pipelines <p> compiling, cells <c> streaming` (the most of each waited for; `with nothing
+  to wait for` when none).
 - `seamless: door 0x… travels behind black (<why>)`; `seamless: door 0x…, activated by a
   script, travels behind black`; `seamless: behind black for <destination>`;
   `seamless: behind black: still waiting for <what> after <s> s`; `seamless: behind black
@@ -178,6 +211,10 @@ All [design, #5771].
 - A door a script activates goes behind black even when its far side is staged and
   ready (§5). Gomorrah's inner door, Freeside's gates and the Strip's gates have such
   scripts. [design, #5771]
+- The first time in a run a place is entered through a door it is behind a black while its
+  pipelines are made (§5); later crossings into it cut. A cut whose place needs pipelines
+  all the same (a view setting changed since it was drawn) shows a frame or two of it before
+  the black. [design, #5771]
 - The world goes on under a held black (§5). [design, #5771]
 - Two exteriors are never live at once, and only one place is staged at a time. [owner
   2026-12-04]

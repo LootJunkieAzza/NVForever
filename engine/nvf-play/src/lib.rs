@@ -374,7 +374,7 @@ pub enum RenderCell {
 /// Where the player is now: the worldspace, and the interior cell when inside one. Set
 /// from [`PlayData`] at the start; physics changes it when it applies a [`Travel`]
 /// (PlaySet::Physics), so later sets of the same frame see the destination.
-#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Location {
     /// The worldspace (FormID): the one being played, or, inside an interior, the one
     /// the player last walked in.

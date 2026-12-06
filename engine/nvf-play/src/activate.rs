@@ -1322,13 +1322,10 @@ pub(crate) fn activate(
         }
     }
     match (way, staged.as_deref_mut()) {
-        (Some(Ok(link)), Some(s)) if crossing => {
-            let why = s.why_not_ready(t.form_id);
-            match s.cross(link, time.as_ref().map_or(0.0, |clock| clock.elapsed_secs())) {
-                crate::seamless::SwapMode::Cut => info!("seamless: door 0x{:08X} cuts to {:?}", t.form_id, link.dest),
-                crate::seamless::SwapMode::Held => info!("seamless: door 0x{:08X} holds black until {:?} is ready ({why})", t.form_id, link.dest),
-            }
-        }
+        (Some(Ok(link)), Some(s)) if crossing => match s.cross(link, time.as_ref().map_or(0.0, |clock| clock.elapsed_secs())) {
+            crate::seamless::SwapMode::Cut => info!("seamless: door 0x{:08X} cuts to {:?}", t.form_id, link.dest),
+            crate::seamless::SwapMode::Held => info!("seamless: door 0x{:08X} holds black into {:?} ({})", t.form_id, link.dest, s.why_held(t.form_id, link.dest)),
+        },
         (Some(Err(why)), _) if travels => {
             if let Some(s) = screen.as_deref_mut() {
                 s.black_next = true;
