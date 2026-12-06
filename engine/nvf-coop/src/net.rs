@@ -85,6 +85,7 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// [`flag::LIGHT`] is set). 156: a player's state carries whether it is in a menu
 /// ([`more_flag::IN_MENU`]); an older host drops it as an unknown bit, so 155 and 156 refuse
 /// each other.
+/// 162: [`more_flag::MELTDOWN`], a state bit that says the player holds Meltdown.
 /// 150: the explosion item (`repl::Blast`, item kind 0x13, both ways).
 /// 175: a guest's perks and traits for the host (`repl::pack_perks`, item kind 0x15), and the
 /// messages and sounds the host's scripts show or play for one player alone
@@ -551,6 +552,9 @@ pub mod more_flag {
     /// In a menu, the pause menu or a conversation: the shared world stops only while every
     /// player has this set.
     pub const IN_MENU: u8 = 8;
+    /// The player has the Meltdown perk: the host gives off the Meltdown explosion for this
+    /// player's Energy Weapons kills (its stand-in actor holds no perks of its own).
+    pub const MELTDOWN: u8 = 0x10;
 }
 
 impl PlayerState {
