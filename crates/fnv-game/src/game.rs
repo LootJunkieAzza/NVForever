@@ -2114,6 +2114,8 @@ pub struct Game<'a> {
     pub coop_replay_depth: u8,
     /// Which characters were there for each stage the host set (`crate::coop_joint`).
     pub coop_presence: crate::coop_joint::SessionPresence,
+    /// Where each guest character last was in this host's world (`crate::coop_joint::SavedPlaces`).
+    pub coop_places: crate::coop_joint::SavedPlaces,
     /// This load order's unique quest rewards, computed on first use
     /// (`Game::coop_uniques`). Not part of the saved state.
     pub coop_uniques_cache: std::sync::OnceLock<crate::coop_uniques::Uniques>,
@@ -2785,6 +2787,10 @@ pub struct GameSnapshot {
     /// a solo save and older saves.
     #[serde(default, skip_serializing_if = "crate::coop_joint::SessionPresence::is_empty")]
     pub coop_presence: crate::coop_joint::SessionPresence,
+    /// A co-op host's record of where each guest character last was
+    /// (`crate::coop_joint::SavedPlaces`); absent in a solo save and older saves.
+    #[serde(default, skip_serializing_if = "crate::coop_joint::SavedPlaces::is_empty")]
+    pub coop_places: crate::coop_joint::SavedPlaces,
     /// The checkpoints' gear the guest was handed ([`Game::coop_checkpoint_gear`]), saved
     /// with the above so it still leaves at the way out after a load.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -3415,6 +3421,7 @@ impl<'a> Game<'a> {
             coop_replaying: false,
             coop_replay_depth: 0,
             coop_presence: Default::default(),
+            coop_places: Default::default(),
             coop_uniques_cache: std::sync::OnceLock::new(),
             coop_joint_on: false,
             coop_prereqs_cache: std::sync::OnceLock::new(),
@@ -8728,6 +8735,7 @@ impl<'a> Game<'a> {
             script_worn: self.script_worn.clone(),
             coop_checked: self.coop_checked.clone(),
             coop_presence: self.coop_presence.clone(),
+            coop_places: self.coop_places.clone(),
             coop_checkpoint_gear: self.coop_checkpoint_gear.clone(),
         }
     }
@@ -8807,6 +8815,7 @@ impl<'a> Game<'a> {
         g.script_worn = s.script_worn.clone();
         g.coop_checked = s.coop_checked.clone();
         g.coop_presence = s.coop_presence.clone();
+        g.coop_places = s.coop_places.clone();
         g.coop_checkpoint_gear = s.coop_checkpoint_gear.clone();
         if s.said_day_days_clock {
             g.said_day = s.said_day.clone();
