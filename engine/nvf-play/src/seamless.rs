@@ -440,7 +440,8 @@ impl Plugin for SeamlessPlugin {
         stage::build(app);
         fade::build(app);
         swap::build(app);
-        // NVF Features › World Interaction, off by default [owner 2026-12-04, #5771].
+        // NVF Features › World Interaction, off by default [owner 2026-12-04, #5771; confirmed
+        // owner 2026-12-06, #6118].
         add_setting(
             app,
             Setting {

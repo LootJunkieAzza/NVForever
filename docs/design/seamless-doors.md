@@ -16,7 +16,8 @@ NVForever's own design and is tagged `[design, #5771]`; counts from the masters'
 
 - NVForever only, no stock-game plugin. Settings row `seamless-doors`, NVF Features ›
   World Interaction, off by default; off, every load door shows its loading screen as
-  before the row. Co-op sessions keep the loading screens. [owner 2026-12-04]
+  before the row. Co-op sessions keep the loading screens. [owner 2026-12-04; the row and
+  its tab confirmed, owner 2026-12-06, #6118]
 - The doors that opened onto the live room beyond (the door swinging, the room drawn
   through the doorway, walking, shooting and seeing through it) are dropped: too many
   bugs. Using a door takes the player to the other side with no loading screen instead:

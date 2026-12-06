@@ -2051,7 +2051,7 @@ graphics preset leaves the switch off. Enhanced turns it on.
   Fast travel, a script moving you and loading a save keep their loading screens, and so
   does every door in a co-op session. Off: every load door shows its loading screen, as in
   the original. Not in the original (docs/design/seamless-doors.md).
-- Off by default (the owner, 2026-12-04, #5771).
+- On NVF Features, off by default (the owner, 2026-12-04, #5771; confirmed [owner 2026-12-06, #6118]).
 - Registered in `engine/nvf-play/src/seamless.rs`
 
 ## NVF Features › Quick Loot

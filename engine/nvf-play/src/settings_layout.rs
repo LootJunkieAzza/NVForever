@@ -803,7 +803,7 @@ mod shared_table_tests {
         assert_eq!(at("sky-clock"), "Graphics > World and Animation");
         assert_eq!(at("grass-fire"), "NVF Features > World Interaction");
         assert_eq!(at("light-campfires"), "NVF Features > World Interaction", "the owner's word, 2026-11-28 (#4885)");
-        assert_eq!(at("seamless-doors"), "NVF Features > World Interaction", "the owner's word, 2026-12-04 (#5771)");
+        assert_eq!(at("seamless-doors"), "NVF Features > World Interaction", "the owner's word, 2026-12-04 (#5771), confirmed [owner 2026-12-06, #6118]");
         assert_eq!(at("quick-loot"), "NVF Features > Quick Loot");
         assert_eq!(at("button-style"), "Controls > Input");
         assert_eq!(at("terrain-anti-tiling"), "Graphics > Detail and Distance", "beside terrain height blending (#2551)");
@@ -1188,7 +1188,7 @@ mod android_profile_tests {
         assert_eq!(at("sky-clock"), "Graphics > World and Animation");
         assert_eq!(at("grass-fire"), "NVF Features > World Interaction");
         assert_eq!(at("light-campfires"), "NVF Features > World Interaction", "the owner's word, 2026-11-28 (#4885)");
-        assert_eq!(at("seamless-doors"), "NVF Features > World Interaction", "the owner's word, 2026-12-04 (#5771)");
+        assert_eq!(at("seamless-doors"), "NVF Features > World Interaction", "the owner's word, 2026-12-04 (#5771), confirmed [owner 2026-12-06, #6118]");
         assert_eq!(at("quick-loot"), "NVF Features > Quick Loot");
         assert_eq!(at("button-style"), "Controls > Input");
         assert_eq!(at("terrain-anti-tiling"), "Graphics > Detail and Distance", "beside terrain height blending (#2551)");

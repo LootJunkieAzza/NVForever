@@ -145,7 +145,7 @@ pub const NVF_FEATURES_KEYS: [&str; 20] = [
     "grass-fire",
     // Lighting cold campfires (#4884) [owner 2026-11-28, #4885].
     "light-campfires",
-    // Seamless doors (#5771) [owner 2026-12-04].
+    // Seamless doors (#5771) [owner 2026-12-04; confirmed on its tab, owner 2026-12-06, #6118].
     "seamless-doors",
     // The Quick Loot menu and its columns [design, #2933].
     "quick-loot",
