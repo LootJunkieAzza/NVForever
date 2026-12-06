@@ -2194,6 +2194,8 @@ pub struct Game<'a> {
     pub(crate) guest_lines: std::sync::OnceLock<BTreeSet<FormId>>,
     /// The load order's random-encounter scripts, found once ([`Game::coop_encounters`]).
     pub(crate) coop_encounters: std::sync::OnceLock<BTreeSet<FormId>>,
+    /// The load order's setup-trigger scripts, found once ([`Game::coop_setup_triggers`]).
+    pub(crate) coop_setup_triggers: std::sync::OnceLock<BTreeSet<FormId>>,
     /// A co-op host's connected guests with their characters and join choice
     /// (`crate::coop_joint`), by actor. Not saved: the link refills it.
     pub coop_joint_guests: BTreeMap<FormId, crate::coop_joint::JointGuest>,
@@ -3582,6 +3584,7 @@ impl<'a> Game<'a> {
             script_image_modifiers: BTreeSet::new(),
             guest_lines: std::sync::OnceLock::new(),
             coop_encounters: std::sync::OnceLock::new(),
+            coop_setup_triggers: std::sync::OnceLock::new(),
             coop_story_wait: None,
             script_talks: Vec::new(),
             story_speakers: None,
@@ -5803,7 +5806,7 @@ impl<'a> Game<'a> {
         // Another player's hit, kill or step into a co-op random encounter is the
         // player's (`crate::coop`, the encounter notes): `OnHit player`, `OnDeath player`
         // and `OnTriggerEnter player` take it.
-        if self.coop_encounter(r) {
+        if self.players_are_the_player_for(r) {
             if let Some(Value::Ref(a)) = subject {
                 if self.is_coop_actor(FormId(a)) {
                     subject = Some(Value::Ref(FormId::PLAYER_REF.0));

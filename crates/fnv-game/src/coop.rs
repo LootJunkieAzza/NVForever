@@ -149,6 +149,9 @@ struct EncounterFacts {
     controls: BTreeSet<FormId>,
     /// One of its blocks makes it a core.
     core: bool,
+    /// It calls something on the player (`player.AddItem`, `player.MoveTo`): what it does
+    /// to a player is the host's own, whoever steps in.
+    on_player: bool,
 }
 
 /// One block's calls and its use of GameDaysPassed.
@@ -227,6 +230,7 @@ fn encounter_facts(g: &Game, unit: &Compiled, days: Option<FormId>) -> Encounter
         let enabled: BTreeSet<FormId> = on_of(ENABLE).filter(|r| actor(r)).collect();
         let dead: BTreeSet<FormId> = on_of(GET_DEAD).filter(|r| actor(r)).collect();
         f.story |= b.calls.iter().any(|c| STORY_CALLS.contains(&c.0));
+        f.on_player |= b.calls.iter().any(|c| c.1 == player);
         f.sets_on.extend(b.sets_on.iter().copied());
         f.starts.extend(b.calls.iter().filter(|c| c.0 == START_QUEST).filter_map(|c| c.2));
         for op in [ENABLE, ADD_SCRIPT_PACKAGE, START_COMBAT, GET_DEAD] {
@@ -310,6 +314,37 @@ fn find_coop_encounters(g: &Game) -> BTreeSet<FormId> {
         let controls_it = holders.get(s).is_some_and(|h| h.iter().any(|r| controlled.contains(r)));
         if !f.sets_on.is_disjoint(&core_holders) || !f.starts.is_disjoint(&core_holders) || controls_it {
             out.insert(*s);
+        }
+    }
+    out
+}
+
+/// The scripts of the world's setup triggers: a trigger volume's script that only sets the
+/// world up, and so runs for any player's step into it (the notes at
+/// [`Game::coop_setup_trigger`]). Of the placed references' scripts with a trigger block:
+/// it names no quest, calls none of [`STORY_CALLS`], starts no quest, calls nothing on the
+/// player, and none of the references it enables, gives a package, sets fighting or asks
+/// dead, or whose variables it sets, is named by the story (a quest's script or stage
+/// result, or a dialogue line's result script).
+fn find_coop_setup_triggers(g: &Game) -> BTreeSet<FormId> {
+    use crate::game::event::{ON_TRIGGER, ON_TRIGGER_ENTER, ON_TRIGGER_LEAVE};
+    let data = g.data;
+    let days = data.by_edid("GameDaysPassed");
+    let named = story_named(g, &BTreeSet::new());
+    let mut seen: BTreeSet<FormId> = BTreeSet::new();
+    let mut out = BTreeSet::new();
+    for &r in data.scripted_by_cell.values().flatten() {
+        let Some(s) = g.ref_script(r) else { continue };
+        if !seen.insert(s) {
+            continue;
+        }
+        let Some(unit) = data.script(s) else { continue };
+        if ![ON_TRIGGER_ENTER, ON_TRIGGER, ON_TRIGGER_LEAVE].iter().any(|&b| unit.has_block(b)) {
+            continue;
+        }
+        let f = encounter_facts(g, unit, days);
+        if !f.story && !f.on_player && f.quests.is_empty() && f.starts.is_empty() && f.controls.is_disjoint(&named) && f.sets_on.is_disjoint(&named) {
+            out.insert(s);
         }
     }
     out
@@ -956,6 +991,46 @@ impl Game<'_> {
     /// ([`Game::coop_encounters`]), with other players in the game.
     pub fn coop_encounter(&self, r: FormId) -> bool {
         !self.coop_actors.is_empty() && self.ref_script(r).is_some_and(|s| self.coop_encounters().contains(&s))
+    }
+
+    /// The load order's setup-trigger scripts ([`Game::coop_setup_trigger`]), found once.
+    pub fn coop_setup_triggers(&self) -> &BTreeSet<FormId> {
+        self.coop_setup_triggers.get_or_init(|| find_coop_setup_triggers(self))
+    }
+
+    /// Whether the trigger volume `r` only sets the world up, with other players in the
+    /// game. Every player's step into one runs it, as the host's own would, so what it
+    /// places, enables or sends at the players is there when only a guest has come
+    /// (the Bison Steve hotel's cell was set up for the host's arrival only) [design:
+    /// docs/spec-notes/coop-guest-first-setup.md]. Not one that moves a quest's story
+    /// (a stage, an objective, a quest variable, a reference the story names), or that
+    /// calls something on the player: those stay with the host's own player, the story's
+    /// owner, as the story gate holds a talk [`Game::story_gate`].
+    pub fn coop_setup_trigger(&self, r: FormId) -> bool {
+        !self.coop_actors.is_empty() && self.ref_script(r).is_some_and(|s| self.coop_setup_triggers().contains(&s))
+    }
+
+    /// Whether the other players' actors stand for the player in `r`'s script: a random
+    /// encounter ([`Game::coop_encounter`]) or a setup trigger ([`Game::coop_setup_trigger`]).
+    pub fn players_are_the_player_for(&self, r: FormId) -> bool {
+        self.coop_encounter(r) || self.coop_setup_trigger(r)
+    }
+
+    /// Whether `actor` may set off the trigger volume `t` at all. Any actor may, but
+    /// another player's actor only sets off a setup trigger ([`Game::coop_setup_trigger`])
+    /// placed as a volume (`from_model`: a trap's model trigger is the player's own game's
+    /// to spring, where it hits the player).
+    pub fn trigger_admits(&self, t: FormId, actor: FormId, from_model: bool) -> bool {
+        !self.is_coop_actor(actor) || (!from_model && self.coop_setup_trigger(t))
+    }
+
+    /// Whether a setup trigger `t` already holds another player than `actor` in `inside`
+    /// (pairs of trigger and actor): the players are one side in a setup trigger, which
+    /// runs on the first player's step in and the last one's step out, so a host who
+    /// arrives where a guest already set it off does not set it off again [design: run
+    /// each setup once, as if the host had come first].
+    pub fn another_player_in(&self, t: FormId, actor: FormId, inside: &BTreeSet<(FormId, FormId)>) -> bool {
+        self.coop_setup_trigger(t) && (actor == FormId::PLAYER_REF || self.is_coop_actor(actor)) && inside.iter().any(|&(x, b)| x == t && b != actor && (b == FormId::PLAYER_REF || self.is_coop_actor(b)))
     }
 
     /// Where `r` is: its cell's space (worldspace or interior) and position.
