@@ -1227,7 +1227,7 @@ fn publish_jip_menus(mut active: ResMut<ActiveMenu>, script: Option<ResMut<crate
 }
 
 /// Whether this command drops items and the loaded rounds of the weapon in hand go with it:
-/// a drop (or the "How many?" prompt's Ok for one) in a co-op game (`coop`).
+/// a drop (or the "How many?" prompt's Ok for one) with another player in the game (`coop`).
 fn drop_takes_rounds(cmd: Command, asked: Option<Command>, coop: bool) -> bool {
     let drop = |c: Command| matches!(c, Command::Drop | Command::DropSingle | Command::DropStack);
     coop && (drop(cmd) || (cmd == Command::AmountOk && asked.is_some_and(drop)))
@@ -1247,7 +1247,7 @@ fn apply_input(
     (mut taken, mut stolen): (MessageWriter<crate::crime::ItemsTaken>, MessageWriter<crate::pickpocket::Pickpocketed>),
     mut held: ResMut<PromptKeys>,
     after: Option<Res<crate::after_combat::AfterCombat>>,
-    (combat, coop): (Option<Res<crate::combat::Combat>>, Option<Res<crate::lobby::CoopSwitch>>),
+    (combat, coop): (Option<Res<crate::combat::Combat>>, Option<Res<crate::lobby::LobbyState>>),
     (mut mobile_barter, mut normal_barter): (barter_touch::Commits, normal_touch::Commits),
     mut physical_meter:Query<&mut PhysicalMeterPaint>,
     tutorial: Option<Res<crate::tutorial_menu::TutorialView>>,
@@ -1364,10 +1364,13 @@ fn apply_input(
             let asking = m.quantity.is_some();
             let quantity_before=m.quantity;
             let folder_before = m.folder;
-            // In co-op, a drop of the weapon in hand takes its loaded rounds along (they are in
-            // the combat cycle, not on the inventory's unit; the other player gets them).
-            // Single player is as it was: the dropped weapon reloads from the carried rounds.
-            let dropping = drop_takes_rounds(cmd, quantity_before.map(|q| q.cmd), coop.as_deref().is_some_and(|c| c.on));
+            // With another player in the game, a drop of the weapon in hand records its loaded
+            // rounds on the dropped unit (they are in the combat cycle, not on the inventory's
+            // unit), so the pickup is the same weapon with the same load. The rounds are
+            // already among the carried ammo and the receiver's load is capped by its own
+            // ammo: they do not move. Alone (the switch on or not) it is as it was: the
+            // dropped weapon reloads from the carried rounds.
+            let dropping = drop_takes_rounds(cmd, quantity_before.map(|q| q.cmd), coop.as_deref().is_some_and(|c| c.players.len() > 1));
             let stashed = combat.as_deref().filter(|_| dropping).and_then(|c| c.stash_loaded(&mut sim.world));
             let a = m.apply(&mut sim.world, cmd);
             if let Some(w) = stashed {

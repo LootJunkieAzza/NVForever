@@ -1028,6 +1028,11 @@ impl Coop {
     }
 }
 
+/// A player left or joined: the host forgets its duels, trades and deals (`social::Open`).
+fn forget_player(open: &social::Open, id: u8) {
+    open.forget(id);
+}
+
 /// The host's own load order, for the checks of what guests send (`nvf_coop::guard`): a
 /// weapon must be a weapon, a worn item armour, furniture a placed furniture reference,
 /// a place a cell or worldspace the host has, and an item one a player can carry.
@@ -1952,6 +1957,7 @@ fn take_events(
                 refused_full = true;
             }
             Event::Joined { id, name } => {
+                forget_player(&coop.social_open, id);
                 let p = coop.peers.entry(id).or_default();
                 if !name.is_empty() && p.character.is_none() {
                     p.name = name;
@@ -2038,6 +2044,7 @@ fn take_events(
                 }
             }
             Event::Left(id) => {
+                forget_player(&coop.social_open, id);
                 let reference = coop.peers.get(&id).map_or(PUPPET_REF + id as u32, |p| p.reference(id));
                 fighters.set_puppet(reference, None);
                 if let Some(w) = actor_world.as_deref() {

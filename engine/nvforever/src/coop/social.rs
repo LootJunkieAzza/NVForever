@@ -69,12 +69,6 @@ impl Open {
     /// `by` invited `to` to the session `nonce`.
     pub(super) fn invited(&self, nonce: u16, by: u8, to: u8) {
         let mut o = self.lock();
-        // A session new to the host starts with no deals: a guest that left co-op and
-        // came back counts its nonces and deals from the start again, and its first buys
-        // are not the old session's. (A repeated invitation of an open session keeps them.)
-        if !o.sessions.iter().any(|e| e.0 == nonce && e.1 == by) {
-            o.deals.retain(|d| d.0 != nonce);
-        }
         o.sessions.retain(|e| !(e.0 == nonce && e.1 == by));
         o.sessions.push_back((nonce, by, to));
         // Only this inviter's own oldest go: one player's invitations never end another
@@ -84,6 +78,16 @@ impl Open {
                 o.sessions.remove(i);
             }
         }
+    }
+
+    /// Player `id` left or joined: its duels and trades are over, and its deals with them
+    /// (a guest that comes back counts its nonces and deals from the start again, so its
+    /// first buys are not the old ones'), and its invitation clock starts again.
+    pub(super) fn forget(&self, id: u8) {
+        let mut o = self.lock();
+        o.sessions.retain(|e| e.1 != id && e.2 != id);
+        o.deals.retain(|d| d.1 != id);
+        o.invited_at.remove(&id);
     }
 
     /// `a` and `b` are the two players of the session `nonce`.
@@ -445,9 +449,10 @@ mod tests {
         // The same session invited again (a repeated invitation): its deals stay.
         open.invited(nonce, 1, 2);
         assert_eq!(ok(buy(1)), replay, "a repeated invitation does not forget the deal");
-        // The guest left co-op and came back: its session is new to the host (the old one
-        // ended), and its counters start again at the same nonce and deal 1.
-        open.0.lock().unwrap().sessions.clear();
+        // The guest left co-op and came back: the host's leave handling forgets it (the
+        // same call `Event::Left` and `Event::Joined` make), and its counters start again
+        // at the same nonce and deal 1.
+        super::forget_player(&open, 1);
         open.invited(nonce, 1, 2);
         assert_eq!(ok(buy(1)), Verdict::Accept, "the first buy of the new session passes");
         assert_eq!(ok(buy(1)), replay, "and still only once");
