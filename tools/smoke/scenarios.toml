@@ -39707,6 +39707,9 @@ forbid = [
   { text = "panicked", label = "no panic" },
   { text = "co-op test guest: PlaceGuest failed to join", label = "the guest is not refused" },
   { re = 'was saved where this load order has no such place', label = "the saved place exists in the load order" },
+]
+
+[[scenario]]
 name = "sandbox-camper-no-room"
 source = "issue #5858 (player report R-XHRU43FE): Barton Thorn (VESGSGeckomanNPC 0x00157C8F, DefaultSandboxEditorLocation4000) sandboxing north of Goodsprings walks up the ramp into the camper Camper01 (0x000EA2A9), whose navmesh runs under its sloping roof, and is stuck where his body has no room (his head on the roof, every place on ahead too low). He was then left to the navmesh walker, which knows no collision, and stood inside the camper with his head through its roof. Now the walk goes round the places with no room, or ends where his body stands (engine/nvforever/src/residents.rs way_around)"
 note = "20:00, his first sandbox choice (wanders, 1477 units away; the sandbox's seeded numbers, the same every run) takes him into the camper about 22 s after the loading screen; the fix's line comes about 4 s later (five refused rounds). Pictures by hand: none"
