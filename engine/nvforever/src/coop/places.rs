@@ -33,7 +33,8 @@ use nvf_coop::progress::Progress;
 pub(super) const ARM_NEAR: f32 = 1500.0;
 /// Recording starts after this long (seconds) whether it arrived or not.
 pub(super) const ARM_MAX: f32 = 30.0;
-/// The most a joining guest waits for the host's answer (seconds).
+/// The most a joining guest waits for the host's answer (seconds) [design]: long enough for one
+/// round trip on a poor link, short enough not to hold a loading screen.
 pub(super) const SPAWN_WAIT: f32 = 5.0;
 
 /// The host's answers and followed guests, and the guest's answer.
@@ -143,7 +144,8 @@ pub(super) fn host_step(
             places.follow.insert(id, Follow { character, target, since: now, armed: false });
         }
     }
-    // Guests that left are not followed; a place already kept stays in the save.
+    // Guests that left are not followed; a place already kept stays in the save. A guest that is
+    // connected but has sent no state yet stays followed (it is listed with `heard` false).
     places.follow.retain(|id, _| guests.iter().any(|g| g.id == *id));
     for (id, f) in &mut places.follow {
         let Some(g) = guests.iter().find(|g| g.id == *id && g.heard) else { continue };
@@ -179,7 +181,11 @@ pub(super) fn host_places(coop: &mut Coop, g: &mut fnv_game::Game, sim: Option<&
     let guests: Vec<Seen> = coop
         .peers
         .iter()
-        .filter_map(|(&id, q)| q.samples.back().map(|(_, s)| Seen { id, heard: !q.lost, place: s.place, feet: s.feet, yaw: s.yaw }))
+        .map(|(&id, q)| match q.samples.back() {
+            Some((_, s)) => Seen { id, heard: !q.lost, place: s.place, feet: s.feet, yaw: s.yaw },
+            // Connected, nothing heard yet: kept as followed, never recorded from.
+            None => Seen { id, heard: false, place: Place::Exterior(0), feet: [0.0; 3], yaw: 0.0 },
+        })
         .collect();
     let ok = |p: Place| {
         sim.is_some_and(|s| match p {
@@ -270,6 +276,24 @@ mod tests {
         // A place that is not a real record is never kept, whatever the guest reports.
         host_step(&mut pl, &mut saved, &[seen(1, Place::Interior(0xDEAD), 0.0)], None, &ok, 2.0);
         assert_eq!(saved.get(9).map(|s| s.cell), Some(0x0013_B308));
+    }
+
+    #[test]
+    fn a_join_choice_before_the_first_player_state_keeps_the_follow() {
+        let (mut pl, mut saved) = (Places::default(), SavedPlaces::default());
+        pl.asks.push((1, 4, true));
+        // Connected but silent so far: listed with nothing heard.
+        let silent = Seen { id: 1, heard: false, place: Place::Exterior(0), feet: [0.0; 3], yaw: 0.0 };
+        let out = host_step(&mut pl, &mut saved, &[silent], Some((STRIP, [0.0; 3])), &ok, 0.0);
+        assert_eq!(out, vec![(1, spawn_of(None))]);
+        assert!(pl.follow.contains_key(&1));
+        assert!(saved.is_empty());
+        // Its first state arrives: the place is recorded after the wait, as for any guest.
+        host_step(&mut pl, &mut saved, &[seen(1, HOUSE, 0.0)], Some((STRIP, [0.0; 3])), &ok, ARM_MAX);
+        assert!(saved.get(4).is_some());
+        // Gone from the connections: no longer followed.
+        host_step(&mut pl, &mut saved, &[], None, &ok, ARM_MAX + 1.0);
+        assert!(pl.follow.is_empty());
     }
 
     #[test]

@@ -142,7 +142,7 @@ mod hex_form {
 }
 
 impl SavedPlace {
-    /// Largest coordinate a place may hold (game units; the map is well inside it).
+    /// Largest coordinate a place may hold (game units; the map is well inside it) [design].
     pub const LIMIT: f32 = 1.0e6;
 
     /// Whether the numbers are sane: finite and inside [`SavedPlace::LIMIT`] [design].
@@ -162,7 +162,7 @@ pub struct SavedPlaces {
 }
 
 impl SavedPlaces {
-    /// Characters kept at most (a lobby holds far fewer); past it the lowest-numbered goes.
+    /// Characters kept at most (a lobby holds far fewer); past it the lowest-numbered goes [design].
     pub const MAX: usize = 64;
 
     pub fn is_empty(&self) -> bool {
