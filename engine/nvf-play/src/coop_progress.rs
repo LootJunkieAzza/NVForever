@@ -760,7 +760,10 @@ fn take_inbox(
                 p.outbox.push(Shared::StageResult { quest, stage, taken: taken.is_ok() });
             }
             Shared::KillCredit { to, target, target_base, npc, xp, karma, killer, infamy } if p.role == Role::Guest && id == 0 && p.my_id == Some(to) => {
-                let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { continue };
+                let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else {
+                    warn!("co-op: a kill credit came before the scripts run: {xp} XP for {} lost", FormId(target));
+                    continue;
+                };
                 let c = fnv_game::coop_kills::KillCredit {
                     player: FormId::PLAYER_REF,
                     target: FormId(target),
