@@ -291,15 +291,16 @@ All [design, #5771].
 - One place is staged at a time: a second door into another place right after a crossing
   holds black while it stages [observed 2026-12-06: 226-444 ms]. [design, #5771]
 - Staging happens in play, so what a loading screen hides is spread over frames instead.
-  Walking down Goodsprings' street with the row on costs about 0.7 ms a frame (frames
-  7.4-7.5 against 6.7-6.9 ms, the main thread 7.1-7.4 against 6.4-6.6 ms), and has one
-  frame of 34-36 ms, in the second the Prospector Saloon is staged. Without the row the
-  slowest frame was 19-23 ms. Primm's street shows no such frame. [observed 2026-12-06: 4
-  runs with the row on, 2 clean runs without, per-second frame lines.] In the second of
-  that frame the staged place's arrival, cell hand-over and physics streaming each stayed
-  under 4 ms (their logs); its residents' bodies (drawn 3 a frame,
-  `residents::SPAWNS_PER_FRAME`, the first of a kind loading its clip sets) and its models
-  were being drawn [hypothesis: the hitch is theirs]. [design, #5771]
+  Walking down Goodsprings' street with the row on costs about 0.6 ms a frame (frames
+  7.03-7.05 against 6.37-6.48 ms, the main thread 6.75-6.88 against 6.08-6.20 ms), and has
+  one frame of 38 ms, in the second the Prospector Saloon is staged. Without the row the
+  slowest frame was 21-25 ms. Primm's street costs about 0.4 ms a frame (7.37-7.47 against
+  7.03-7.04 ms) and shows no such frame: its slowest, 23 ms, as without the row (21-23
+  ms). [observed 2026-12-06: release build, 2 runs each way, the machine to itself,
+  per-second frame lines.] In the second of that frame the saloon's one cell took 3 ms of
+  the main thread over 6 frames and its arrival under 0.1 ms (their logs); its residents'
+  bodies (drawn 3 a frame, `residents::SPAWNS_PER_FRAME`, the first of a kind loading its
+  clip sets) were being drawn [hypothesis: the hitch is theirs]. [design, #5771]
 - The staged place's residents go on in the high process while it is staged, where an
   unloaded place's would be in the low process (§4; kept until the original is checked):
   Ringo, who left the gas station 11 s before the player, has run 3,882 units on into
