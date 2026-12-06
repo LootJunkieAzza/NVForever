@@ -423,13 +423,34 @@ fn guest_changes(shadow: &mut Shadow, area: &[FormId], forced: &BTreeSet<u32>, v
     changes
 }
 
+/// One reference's digest, as host and guest both take it. Where a made reference (a thrown
+/// mine, a dropped item) lies is not compared: every game's physics lets it settle on its
+/// own floor, so a guest's mine rests a little off the host's, and a digest that held the
+/// place made the host send it again every round, the guest's physics moving it back each
+/// time [design]. What it is, and whether it is gone, still count.
+fn digest_of_ref(rf: FormId, values: &[Value]) -> u32 {
+    if !rf.is_dynamic() {
+        return repl::digest_of(values);
+    }
+    let kept: Vec<Value> = values
+        .iter()
+        .filter(|v| !matches!(v, Value::Place { .. }))
+        .map(|v| match v {
+            Value::Exists { base, cell, .. } => Value::Exists { base: *base, cell: *cell, pos: [0.0; 3], rot: [0.0; 3] },
+            Value::Item { base, count, cell, .. } => Value::Item { base: *base, count: *count, cell: *cell, pos: [0.0; 3], rot: [0.0; 3] },
+            v => v.clone(),
+        })
+        .collect();
+    repl::digest_of(&kept)
+}
+
 /// The references of a guest's digest (`refs`: reference, digest) it holds unlike the
 /// host, with the host's values: not one the host sent it within [`SETTLE`] (in flight),
 /// nor one the host has no values for.
 fn out_of_step(refs: &[(u32, u32)], sent_at: &HashMap<u32, f32>, now: f32, values: impl Fn(FormId) -> Option<Vec<Value>>) -> Vec<(u32, Vec<Value>)> {
     refs.iter()
         .filter(|(reference, _)| !sent_at.get(reference).is_some_and(|&t| now - t < SETTLE))
-        .filter_map(|&(reference, theirs)| values(FormId(reference)).filter(|mine| repl::digest_of(mine) != theirs).map(|mine| (reference, mine)))
+        .filter_map(|&(reference, theirs)| values(FormId(reference)).filter(|mine| digest_of_ref(FormId(reference), mine) != theirs).map(|mine| (reference, mine)))
         .collect()
 }
 
@@ -1180,7 +1201,7 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
         for rf in refs {
             if in_area(&sim.world, rf, place, feet) {
                 if let Some(v) = world_values(&sim.world, rf) {
-                    d.refs.push((rf.0, repl::digest_of(&v)));
+                    d.refs.push((rf.0, digest_of_ref(rf, &v)));
                 }
             }
         }
@@ -2046,6 +2067,35 @@ mod tests {
 
     fn open_values(_: FormId) -> Option<Vec<Value>> {
         Some(vec![Value::Open(true)])
+    }
+
+    /// A thrown mine the guest's physics let settle lower than the host's world holds it is
+    /// no desync: the digest had held its place, so the host sent it again every round and
+    /// the guest's physics moved it back (the host's log: "Frag Mine 0xFF000003 ... sent
+    /// again" every digest).
+    #[test]
+    fn a_mine_settling_elsewhere_in_the_guests_physics_is_not_out_of_step() {
+        let mine = FormId(0xFF00_0003);
+        let host_values = vec![
+            Value::Exists { base: 0x4300, cell: 0x200, pos: [-60179.8, -53586.3, 5780.2], rot: [0.0; 3] },
+            Value::Enabled { enabled: true, deleted: false },
+            Value::Place { cell: 0x200, pos: [-60179.8, -53586.3, 5780.2], rot: [0.0; 3], scale: 0.0 },
+        ];
+        let settled = vec![
+            Value::Exists { base: 0x4300, cell: 0x200, pos: [-60180.5, -53586.2, 5776.5], rot: [0.1, 0.0, 0.0] },
+            Value::Enabled { enabled: true, deleted: false },
+            Value::Place { cell: 0x200, pos: [-60180.5, -53586.2, 5776.5], rot: [0.1, 0.0, 0.0], scale: 0.0 },
+        ];
+        let theirs = digest_of_ref(mine, &settled);
+        let values = |_: FormId| Some(host_values.clone());
+        assert!(out_of_step(&[(mine.0, theirs)], &HashMap::new(), 100.0, values).is_empty());
+        // The mine gone on the host and not on the guest is.
+        let gone = |_: FormId| Some(vec![Value::Exists { base: 0x4300, cell: 0x200, pos: [0.0; 3], rot: [0.0; 3] }, Value::Enabled { enabled: false, deleted: true }]);
+        assert_eq!(out_of_step(&[(mine.0, theirs)], &HashMap::new(), 100.0, gone).len(), 1);
+        // A plugin's reference out of place still is one.
+        let book = FormId(0x1234);
+        let (here, there) = ([Value::Place { cell: 1, pos: [0.0; 3], rot: [0.0; 3], scale: 0.0 }], [Value::Place { cell: 1, pos: [5.0, 0.0, 0.0], rot: [0.0; 3], scale: 0.0 }]);
+        assert_ne!(digest_of_ref(book, &here), digest_of_ref(book, &there));
     }
 
     /// A digest of 300 references the guest holds unlike the host goes in three items;
