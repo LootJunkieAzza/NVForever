@@ -1656,13 +1656,13 @@ pub fn activate_by_hand(script: Option<&mut ScriptState>, sim: &mut SimState, ta
     hand(script, sim, target, false)
 }
 
-/// [`activate_by_hand`] on a load door whose far side is staged and ready (seamless doors,
+/// [`activate_by_hand`] on a load door whose far side can be staged (seamless doors,
 /// `crate::seamless`) [design, #5771]: its default action reports the teleport but
 /// leaves the player where they are, and nothing of the arrival happens; the crossing
 /// moves them and completes it (`Game::complete_door_crossing`). Its Activated event still
 /// goes into `Runtime::skip`, so no `DoorTravel` comes of it (`script_events`). A door
-/// whose OnActivate block runs instead is not deferred: an `Activate` in it travels the
-/// classic way.
+/// whose OnActivate block runs instead is not deferred: an `Activate` in it moves the player
+/// at once, and that travel goes on behind black (`run_scripts`).
 pub fn activate_by_hand_deferred(script: Option<&mut ScriptState>, sim: &mut SimState, target: u32) -> Result<ByHand, String> {
     hand(script, sim, target, true)
 }
@@ -2377,7 +2377,7 @@ pub(crate) fn run_scripts(
     mut open: MessageWriter<OpenContainer>,
     mut used: MessageReader<ItemUsed>,
     (mut sit, mut terminals, mut doors, mut refused, pending_engine, joining, tweak_settings): UsesAndLoads,
-    (paused, hold): (Res<crate::pause::Paused>, Option<Res<crate::coop_hold::CoopHold>>),
+    (paused, hold, seamless): (Res<crate::pause::Paused>, Option<Res<crate::coop_hold::CoopHold>>, Option<Res<crate::seamless::Staged>>),
     (mut screen, bindings, tiles, page, mut mods_ticks, menu_to_open, mut active): ScreenAndMenus,
 ) {
     // Items the player used up in the inventory menu (the menu already removed them),
@@ -2885,7 +2885,7 @@ pub(crate) fn run_scripts(
             let _ = log.out.flush();
         }
     }
-    if loading_menu && !effects.iter().any(|e| matches!(e, ScriptEffect::Travel(_) | ScriptEffect::DoorTravel(_))) {
+    if loading_menu && !effects.iter().any(|e| matches!(e, ScriptEffect::Travel(_) | ScriptEffect::DoorTravel(..))) {
         info!("script: EnableLoadingMenu with no move of the player: no loading screen (a screen without travel is not built)");
     }
     let mut sent = BTreeSet::new();
@@ -2910,7 +2910,10 @@ pub(crate) fn run_scripts(
     let guest = rt.game.coop_guest;
     for e in effects {
         // The player's own trip through a door, not a script's MoveTo (`Loading::arriving`).
-        let door = matches!(e, ScriptEffect::DoorTravel(_));
+        let door = match e {
+            ScriptEffect::DoorTravel(_, d) => Some(d),
+            _ => None,
+        };
         match e {
             ScriptEffect::RefChanged(id) => {
                 if sent.insert(id) {
@@ -2920,10 +2923,10 @@ pub(crate) fn run_scripts(
             ScriptEffect::Fade { form_id, fade_in } => {
                 fades.write(crate::fade::RefFade { form_id, fade_in });
             }
-            ScriptEffect::Travel(t) | ScriptEffect::DoorTravel(t) if crate::stress::holds_player() => {
+            ScriptEffect::Travel(t) | ScriptEffect::DoorTravel(t, _) if crate::stress::holds_player() => {
                 info!("test aid NVF_PLAY_TEST_STRESS: a script's move of the player to {:?} / {:?} at {:?} left out", t.interior, t.world, t.feet);
             }
-            ScriptEffect::Travel(t) | ScriptEffect::DoorTravel(t) => {
+            ScriptEffect::Travel(t) | ScriptEffect::DoorTravel(t, _) => {
                 // A move to where the player already stands (VCG00 stage 0's MoveTo to the
                 // new game's start) needs no loading.
                 let here = t.destination(*location) == *location
@@ -2942,7 +2945,13 @@ pub(crate) fn run_scripts(
                         screen.generic_next = true;
                         loading_menu = false;
                     }
-                    screen.arriving = door;
+                    screen.arriving = door.is_some();
+                    // With seamless doors on (`crate::seamless`) a door a script activated
+                    // travels behind black, not behind the loading screen [design, #5771].
+                    if let Some(d) = door.filter(|_| seamless.as_deref().is_some_and(|s| s.on)) {
+                        screen.black_next = true;
+                        info!("seamless: door 0x{d:08X}, activated by a script, travels behind black");
+                    }
                     travel.write(TravelRequest(t));
                 }
             }

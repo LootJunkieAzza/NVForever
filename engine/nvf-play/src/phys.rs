@@ -48,7 +48,7 @@ mod trace;
 
 use crate::dropped;
 use crate::player::Player;
-use crate::seamless::{SeamlessSettings, StageEvent, Staged};
+use crate::seamless::{StageEvent, Staged};
 use crate::sim::SimState;
 use crate::{Location, PlayData, PlayWorld, RefChanged, Travel};
 use bevy::prelude::*;
@@ -2223,20 +2223,14 @@ impl PhysState {
 #[derive(Resource, Default)]
 pub struct StagedPhys(pub Option<Box<PhysState>>);
 
-/// Where a seamless crossing puts the player in the staged place ([`PhysState::swap_place`]).
+/// Where a seamless crossing puts the player in the staged place ([`PhysState::swap_place`]):
+/// the door's XTEL, as door travel puts the player down.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SwapArrival {
     /// Feet in the staged place, game space.
     pub feet: [f32; 3],
     /// Compass heading there, degrees (the view's: the caller turns `crate::player::Player`).
     pub heading_deg: f32,
-    /// Velocity there, units/s (horizontal, then vertical), mapped through the doorway by
-    /// the caller.
-    pub velocity: [f32; 3],
-    /// Behind a fade (`crate::seamless::SwapMode::Faded`): put down at `feet` by door
-    /// travel's arrival rule. Otherwise walked through: kept at `feet`, moving at
-    /// `velocity`.
-    pub faded: bool,
 }
 
 /// Whether the staged place's physics is ready for the player to arrive at `arrival`
@@ -2327,18 +2321,17 @@ impl PhysState {
 
     /// Cross into the staged place (seamless doors, #5771): this state and `staged` swap, so
     /// this one holds the place the player arrives in and `staged` the place left, which
-    /// stays loaded as the staged place (walking back loads nothing). The player's
-    /// character is handed over ([`PhysWorld::move_character_to`]): behind a fade put down
-    /// at `a.feet` by door travel's arrival rule ([`PhysState::arrive_player`]), walking
-    /// kept at `a.feet` moving at `a.velocity`. The place left loses its actors' characters,
-    /// as [`PhysState::reset`] takes them away but without unloading its cells, and their
-    /// hit volumes, which `crate::hitvol` keeps for the current place only: its actors go on
-    /// by the navmesh. A body the player's grab held stays there, let go (`crate::grab`
-    /// finds its grip gone). What goes with the player and the session stays with this
-    /// state: the step clock (nothing drawn between steps jumps), the body's drawn lift and
-    /// sink, the actors' measured sizes, the sneak setting and the running totals (the
-    /// arrival place's added). Returns where the player's feet rest. Furniture holding the
-    /// player is the caller's to let go (`crate::furniture::PlayerSeat::travelled`)
+    /// stays loaded as the staged place (going back loads nothing). The player's character
+    /// is handed over ([`PhysWorld::move_character_to`]) and put down at `a.feet` by door
+    /// travel's arrival rule ([`PhysState::arrive_player`]), standing still. The place left
+    /// loses its actors' characters, as [`PhysState::reset`] takes them away but without
+    /// unloading its cells, and their hit volumes, which `crate::hitvol` keeps for the current
+    /// place only: its actors go on by the navmesh. A body the player's grab held stays there,
+    /// let go (`crate::grab` finds its grip gone). What goes with the player and the session
+    /// stays with this state: the step clock (nothing drawn between steps jumps), the body's
+    /// drawn lift and sink, the actors' measured sizes, the sneak setting and the running
+    /// totals (the arrival place's added). Returns where the player's feet rest. Furniture
+    /// holding the player is the caller's to let go (`crate::furniture::PlayerSeat::travelled`)
     /// [design, #5771].
     pub fn swap_place(&mut self, staged: &mut PhysState, a: SwapArrival) -> [f32; 3] {
         std::mem::swap(self, staged);
@@ -2355,17 +2348,15 @@ impl PhysState {
         self.ref_cell_or_created_rev = self.ref_cell_or_created_rev.max(staged.ref_cell_or_created_rev).wrapping_add(1);
         self.refs_built = self.refs_built.max(staged.refs_built) + 1;
         if let Some(c) = staged.player.take() {
-            self.player = Some(self.world.move_character_to(&mut staged.world, c, a.feet, a.velocity));
+            self.player = Some(self.world.move_character_to(&mut staged.world, c, a.feet, [0.0; 3]));
         }
-        let how = if a.faded || self.player.is_none() {
-            match self.arrive_player(a.feet).support {
-                Some(h) => format!("put down by the arrival rule, floor z {:.2} (shell {:.2})", h.point[2], h.shell),
-                None => "put down by the arrival rule, no floor found".to_string(),
-            }
-        } else {
-            self.prev_feet = a.feet;
-            "walked through".to_string()
+        // The arrival rule starts the step clock again, as door travel does; this one stays.
+        let clock = self.stepper;
+        let how = match self.arrive_player(a.feet).support {
+            Some(h) => format!("put down by the arrival rule, floor z {:.2} (shell {:.2})", h.point[2], h.shell),
+            None => "put down by the arrival rule, no floor found".to_string(),
         };
+        self.stepper = clock;
         for id in staged.npcs.keys().copied().collect::<Vec<_>>() {
             staged.remove_npc(id);
         }
@@ -2775,22 +2766,13 @@ fn release_staged(staged: &mut StagedPhys) {
 
 /// Keep the staged place's cells loaded around its arrival (seamless doors, #5771):
 /// [`PhysState::stream_ahead`], inserting a prepared cell a frame at most
-/// ([`CELLS_PER_FRAME`], the current place's own budget), while the `seamless-doors` row
-/// is on. Not while the staged door leads elsewhere than the staged place (it would load
-/// the wrong squares): [`staged_ready`] stays false then.
-fn stream_staged(
-    d: Res<PlayWorld>,
-    sim: Res<SimState>,
-    data: Option<Res<GameData>>,
-    settings: Option<Res<SeamlessSettings>>,
-    link: Option<Res<Staged>>,
-    mut staged: ResMut<StagedPhys>,
-) {
+/// ([`CELLS_PER_FRAME`], the current place's own budget), for as long as a place is staged
+/// (the row turned off releases it, but not before a crossing under way, which waits for
+/// this, has finished). Not while the staged door leads elsewhere than the staged place (it
+/// would load the wrong squares): [`staged_ready`] stays false then.
+fn stream_staged(d: Res<PlayWorld>, sim: Res<SimState>, data: Option<Res<GameData>>, link: Option<Res<Staged>>, mut staged: ResMut<StagedPhys>) {
     let Some(s) = staged.0.as_deref_mut() else { return };
-    if !settings.is_some_and(|o| o.on) {
-        return;
-    }
-    let Some(at) = link.as_deref().and_then(|l| l.0.as_ref()).filter(|p| same_place(p.link.dest, s.location())).map(|p| p.link.arrival.0) else { return };
+    let Some(at) = link.as_deref().and_then(|l| l.place.as_ref()).filter(|p| same_place(p.link.dest, s.location())).map(|p| p.link.arrival.0) else { return };
     let ctx = LoadCtx { d: &d, sim: &sim, data: data.as_deref() };
     s.stream_ahead(&ctx, at, CELLS_PER_FRAME);
     s.world.update_queries();

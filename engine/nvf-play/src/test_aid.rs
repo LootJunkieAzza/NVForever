@@ -744,7 +744,7 @@ pub(crate) fn wait_ready(
     if clock.at(now).is_some() {
         return;
     }
-    let place = staged.as_deref().and_then(|s| s.0.as_ref()).map(|s| (s.phase, s.link.dest));
+    let place = staged.as_deref().and_then(|s| s.place.as_ref()).map(|s| (s.phase, s.link.dest));
     let row_on = row.is_some_and(|r| r.on);
     let look = ReadyLook {
         playing: *state.get() == crate::PlayState::Playing && !paused.0 && !loading.active(),
@@ -1489,7 +1489,7 @@ mod tests {
         use crate::seamless::{Phase, StagedRender};
         let saloon = crate::Location { world: 0xDA726, interior: Some(0x10618C) };
         let other = crate::Location { world: 0xDA726, interior: Some(0x1) };
-        let settled = StagedRender { dest: Some(saloon), settled: true, ..default() };
+        let settled = StagedRender { dest: Some(saloon), settled: true };
         assert_eq!(staging_missing(false, Some((Phase::Loading, saloon)), &default()), None, "the row off");
         assert_eq!(staging_missing(true, None, &default()), None, "nothing staged");
         assert_eq!(staging_missing(true, Some((Phase::Loading, saloon)), &settled), Some("the staged place loading"));

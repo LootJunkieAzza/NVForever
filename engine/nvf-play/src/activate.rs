@@ -259,7 +259,7 @@ pub struct PickPlace<'w> {
 impl PickPlace<'_> {
     /// The place picks keep to now: `None` while no place is staged (every reference counts).
     pub fn here(&self) -> Option<crate::Location> {
-        let staged = self.seamless.as_deref().is_some_and(|s| s.on) && self.staged.as_deref().is_some_and(|s| s.0.is_some());
+        let staged = self.seamless.as_deref().is_some_and(|s| s.on) && self.staged.as_deref().is_some_and(|s| s.place.is_some());
         self.location.as_deref().copied().filter(|_| staged)
     }
 
@@ -908,9 +908,9 @@ pub(crate) type AidClocks<'w> = (Option<Res<'w, Time>>, Option<Res<'w, crate::pa
 /// the keys, the grab.
 type ActivateFrom<'w> = (Res<'w, Target>, Option<ResMut<'w, ActivateNext>>, (Option<Res<'w, crate::vats_mode::VatsMode>>, Option<Res<'w, crate::weapon_wheel::WeaponWheel>>), Option<ResMut<'w, crate::grab::GrabState>>, Option<ResMut<'w, touch::TouchActivation>>);
 
-/// The seamless doors' settings row and staged place (`crate::seamless`; absent in tests
-/// that build without them).
-type SeamlessDoor<'w> = (Option<Res<'w, crate::seamless::SeamlessSettings>>, Option<ResMut<'w, crate::seamless::Staged>>);
+/// The seamless doors' state and the place the player is in (`crate::seamless`; absent in
+/// tests that build without them).
+type SeamlessDoor<'w> = (Option<ResMut<'w, crate::seamless::Staged>>, Option<Res<'w, crate::Location>>);
 
 /// Activate (E) activates the target; the outcome's effects go out as messages.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -935,7 +935,7 @@ pub(crate) fn activate(
     script: Option<ResMut<crate::script::ScriptState>>,
     locks: Option<Res<crate::control::ControlLocks>>,
     stats: Option<ResMut<crate::control::LockStats>>,
-    (mut mines, mut disarm_rolls, mut hold, mut used, mut sips, (seamless, mut staged)): (Option<ResMut<crate::mines::Mines>>, Local<u64>, Local<Option<(u32, f32, bool)>>, Option<ResMut<Messages<crate::ItemUsed>>>, Local<SipPace>, SeamlessDoor),
+    (mut mines, mut disarm_rolls, mut hold, mut used, mut sips, (mut staged, location)): (Option<ResMut<crate::mines::Mines>>, Local<u64>, Local<Option<(u32, f32, bool)>>, Option<ResMut<Messages<crate::ItemUsed>>>, Local<SipPace>, SeamlessDoor),
 ) {
     // A reference queued by a lock just opened, or by the perks' choice list answered
     // with the default action: activated as if E were pressed on it.
@@ -1198,10 +1198,15 @@ pub(crate) fn activate(
         return;
     }
     let mut script = script.map(|s| s.into_inner());
-    // A load door whose far side is staged and ready goes through with no travel: the
-    // staged place takes the player (`crate::seamless`) [design, #5771].
-    let seamless_on = seamless.is_some_and(|s| s.on);
-    let deferred = seamless_on && staged.as_deref().is_some_and(|s| s.ready_door(t.form_id).is_some());
+    // With seamless doors on (`crate::seamless`) a load door goes through with no loading
+    // screen [design, #5771]: one whose far side can be staged with its teleport deferred
+    // (the crossing moves the player: a cut when its far side is ready, else the black held
+    // until it is), any other behind black.
+    let way = match (staged.as_deref().filter(|s| s.on), location.as_deref()) {
+        (Some(_), Some(here)) => crate::seamless::stage::stageable(&sim, &play, *here, t.form_id),
+        _ => None,
+    };
+    let deferred = matches!(way, Some(Ok(_)));
     let done = if deferred {
         crate::script::activate_by_hand_deferred(script.as_deref_mut(), &mut sim, t.form_id)
     } else {
@@ -1316,18 +1321,21 @@ pub(crate) fn activate(
             (p.cell, p.pos, p.rot) = (cell, pos, rot);
         }
     }
-    if crossing {
-        if let Some(s) = staged.as_deref_mut() {
-            s.begin_crossing(time.as_ref().map_or(0.0, |time| time.elapsed_secs()));
-            info!("seamless: door 0x{:08X} goes through to the staged place", t.form_id);
+    match (way, staged.as_deref_mut()) {
+        (Some(Ok(link)), Some(s)) if crossing => {
+            let why = s.why_not_ready(t.form_id);
+            match s.cross(link, time.as_ref().map_or(0.0, |clock| clock.elapsed_secs())) {
+                crate::seamless::SwapMode::Cut => info!("seamless: door 0x{:08X} cuts to {:?}", t.form_id, link.dest),
+                crate::seamless::SwapMode::Held => info!("seamless: door 0x{:08X} holds black until {:?} is ready ({why})", t.form_id, link.dest),
+            }
         }
-    } else if travels && seamless_on && sim.world.placed.door_link(FormId(t.form_id)).is_some_and(|l| l.kind.seamless()) {
-        let reason = match staged.as_deref().and_then(|s| s.0.as_ref()) {
-            None => "nothing staged",
-            Some(s) if s.link.door == t.form_id => "staged place not ready",
-            Some(_) => "another door staged",
-        };
-        info!("seamless: classic travel for door 0x{:08X}: {reason}", t.form_id);
+        (Some(Err(why)), _) if travels => {
+            if let Some(s) = screen.as_deref_mut() {
+                s.black_next = true;
+            }
+            info!("seamless: door 0x{:08X} travels behind black ({why})", t.form_id);
+        }
+        _ => {}
     }
     for e in effects {
         match e {

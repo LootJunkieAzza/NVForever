@@ -18,7 +18,7 @@ use nvf_assets::actor::{ActorCtx, ActorParts};
 use nvf_assets::model::{ModelCtx, PreparedModel};
 use nvf_assets::{nif_material, NifMaterial};
 use nvf_play::{RefVisual, RenderCell};
-use nvf_play::seamless::{FarModel, PlaceSwap, StageEvent, StagedRender};
+use nvf_play::seamless::{PlaceSwap, StageEvent, StagedRender};
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::FRAC_PI_2;
 use std::path::{Path, PathBuf};
@@ -718,7 +718,9 @@ const STAGED_RADIUS: i32 = 1;
 /// Always budgeted, each cell hidden until it is all in, with half the frame's spawn
 /// budget, and only while the current place is settled and spawns nothing (it comes
 /// first), no loading screen is up and the render side took the staging
-/// ([`stage_events`]). What a release retired is despawned in slices meanwhile.
+/// ([`stage_events`]); while a crossing holds the screen black for it, with the whole budget
+/// whatever the current place does (nothing of it is seen then). What a release retired is
+/// despawned in slices meanwhile.
 #[allow(clippy::too_many_arguments)]
 pub fn stream_staged(
     mut commands: Commands,
@@ -739,12 +741,13 @@ pub fn stream_staged(
 ) {
     let s = &mut staged.0;
     despawn_dying_up_to(&mut commands, &mut s.dying, &children, (pace.count(DESPAWN_PER_FRAME) / 2).max(1));
-    let (Some(p), Ok(root)) = (place.0.as_ref(), root.single()) else { return };
-    if render.dest != Some(p.link.dest) || !streamer.settled || !streamer.spawning.is_empty() || loading.is_some_and(|l| l.active()) {
+    let (Some(p), Ok(root)) = (place.place.as_ref(), root.single()) else { return };
+    let holding = place.crossing.is_some_and(|c| c.swapped.is_none());
+    if render.dest != Some(p.link.dest) || (!holding && (!streamer.settled || !streamer.spawning.is_empty())) || loading.is_some_and(|l| l.active()) {
         return;
     }
     let frame_start = std::time::Instant::now();
-    let deadline = frame_start + pace.time(SPAWN_BUDGET) / 2;
+    let deadline = frame_start + if holding { pace.time(SPAWN_BUDGET) } else { pace.time(SPAWN_BUDGET) / 2 };
     let before = (s.stats.actors.equipment_spawns, s.stats.actors.record_spawns);
     let mut actors = actor_world.as_deref().map(|w| (w, &mut *actor_parts, sim.as_deref().map(|s| &s.world), &mut *ahead));
     match s.interior {
@@ -1958,10 +1961,10 @@ pub fn apply_place_swap(
 ///   the place staged ([`place_layers::stage_slots`]: an interior the session started in
 ///   holds A and moves to B first, [`place_layers::retag`]) and the staged streamer its
 ///   interior; [`StagedRender`] starts over. An exterior of another worldspace than the one
-///   drawn is not drawn ahead (its sky, LOD and landscape are another world's): the door
-///   keeps its loading screen. The place staged already, through another of its doors (a
-///   building's second door): what is drawn stays, the far door's model is read again, and
-///   outdoors the cells around the new arrival are waited for again.
+///   drawn is not drawn ahead (its sky, LOD and landscape are another world's; nvf-play never
+///   stages one: such a door travels behind black). The place staged already, through another
+///   of its doors (a building's second door): what is drawn stays, and outdoors the cells
+///   around the new arrival are waited for again.
 /// - `Restaged`: a crossing left the roots and the staged streamer holding the place left
 ///   already; only [`StagedRender`] follows.
 /// - `Release`: the staged place goes ([`release_staged`]), the staged root back to A.
@@ -1986,13 +1989,12 @@ pub fn stage_events(
                     staged.0.settled = false;
                     render.settled = false;
                 }
-                render.far_model = None;
             }
             StageEvent::Stage(link) => {
                 release_staged(&mut commands, &mut staged.0, &streamer);
                 let exterior = link.dest.interior.is_none();
                 if exterior && link.dest.world != world.world {
-                    info!("seamless: {:?} is outdoors in another worldspace than the one drawn: not drawn ahead, door 0x{:08X} keeps its loading screen", link.dest, link.door);
+                    info!("seamless: {:?} is outdoors in another worldspace than the one drawn: not drawn ahead (door 0x{:08X})", link.dest, link.door);
                     unstage(&mut commands, staged_root, &mut slots, &mut render);
                     continue;
                 }
@@ -2004,9 +2006,9 @@ pub fn stage_events(
                 commands.entity(staged_root).insert(PlaceRoot { slot });
                 slots.staged = Some(slot);
                 staged.0.interior = link.dest.interior;
-                *render = StagedRender { dest: Some(link.dest), settled: false, far_model: None };
+                *render = StagedRender { dest: Some(link.dest), settled: false };
             }
-            StageEvent::Restaged(link) => *render = StagedRender { dest: Some(link.dest), settled: staged.0.settled, far_model: None },
+            StageEvent::Restaged(link) => *render = StagedRender { dest: Some(link.dest), settled: staged.0.settled },
             StageEvent::Release { .. } => {
                 release_staged(&mut commands, &mut staged.0, &streamer);
                 unstage(&mut commands, staged_root, &mut slots, &mut render);
@@ -2094,10 +2096,9 @@ pub fn staged_actors(
 }
 
 /// [design, #5771] What the render side reports of the staged place (`StagedRender`, read
-/// by nvf-play's staging): settled once its cells are in, and the far door's model once it
-/// is prepared ([`far_model`]).
-pub fn staged_render(staged: Res<StagedStreamer>, place: Res<nvf_play::seamless::Staged>, mut render: ResMut<StagedRender>, world: Res<WorldData>, mut models: ModelCtx) {
-    let Some(link) = place.0.as_ref().map(|p| p.link).filter(|l| render.dest == Some(l.dest)) else { return };
+/// by nvf-play's staging): settled once its cells are in.
+pub fn staged_render(staged: Res<StagedStreamer>, place: Res<nvf_play::seamless::Staged>, mut render: ResMut<StagedRender>) {
+    let Some(link) = place.place.as_ref().map(|p| p.link).filter(|l| render.dest == Some(l.dest)) else { return };
     let s = &staged.0;
     if render.settled != s.settled {
         render.settled = s.settled;
@@ -2105,40 +2106,6 @@ pub fn staged_render(staged: Res<StagedStreamer>, place: Res<nvf_play::seamless:
             info!("seamless: {:?} drawn ahead behind door 0x{:08X}: {} cells in {:.0} ms of the main thread over {} frames", link.dest, link.door, s.stats.cells_loaded, s.stats.load_ms, s.stats.spawn_frames);
         }
     }
-    if render.far_model.is_none() {
-        if let Some(far) = far_model(&world, link.partner, &mut models) {
-            render.far_model = Some(far);
-        }
-    }
-}
-
-/// [design, #5771] The far door's model as staging classifies it (`FarModel`): `None`
-/// until it is prepared (asked of the worker threads meanwhile); its Open and Close
-/// sequences and any other, as `fnvtool sim seamless-doors` reads them (here from the
-/// sequences that move something), and whether it is drawn with a rig
-/// ([`drawn_with_door_rig`]: a teleport door is drawn static). A door without a model has
-/// none of them.
-fn far_model(world: &WorldData, door: u32, models: &mut ModelCtx) -> Option<FarModel> {
-    let p = world.index.placement(world.lo, world.schema, door);
-    let base = p.as_ref().and_then(|p| p.base).and_then(|b| base_object(world.lo, world.schema, b));
-    let (Some(p), Some(base)) = (p, base) else { return Some(FarModel::default()) };
-    let Some(path) = base.world_model_path() else { return Some(FarModel::default()) };
-    if !models.models_ready([(path.as_str(), base.world_alt_textures.as_slice())]) {
-        return None;
-    }
-    let model = models.model_swapped(&path, false, &base.world_alt_textures);
-    let rig = model.as_ref().and_then(|m| m.rig.as_ref());
-    let open_close = rig.is_some_and(|r| r.door.is_some());
-    let other_sequences = rig.is_some_and(|r| r.groups.iter().any(|c| !c.name.eq_ignore_ascii_case("open") && !c.name.eq_ignore_ascii_case("close")));
-    Some(FarModel { open_close, other_sequences, rig: open_close && drawn_with_door_rig(&base.sig, p.teleport) })
-}
-
-/// Whether a reference of record type `sig` whose model has Open and Close sequences is
-/// drawn with its own node hierarchy and posed from its state: a door that opens in place
-/// (no XTEL, `crate::doors`; teleport doors stay static), a container
-/// (`nvf_play::container_anim`), a terminal (`nvf_play::terminal`, #1532).
-pub(crate) fn drawn_with_door_rig(sig: &[u8; 4], teleport: bool) -> bool {
-    (sig == b"DOOR" && !teleport) || sig == b"CONT" || sig == b"TERM"
 }
 
 pub fn ref_affine(p: &Placement) -> Affine3A {
@@ -2561,7 +2528,7 @@ pub fn spawn_model(
     // whose model has them (a locker, a safe) is drawn and timed the same way
     // (`nvf_play::container_anim`), and so is a terminal whose keyboard and screen come
     // out (`nvf_play::terminal`, #1532).
-    let door = model.rig.as_ref().filter(|rig| rig.door.is_some() && drawn_with_door_rig(&base.sig, p.teleport));
+    let door = model.rig.as_ref().filter(|rig| rig.door.is_some() && ((&base.sig == b"DOOR" && !p.teleport) || &base.sig == b"CONT" || &base.sig == b"TERM"));
     // An activator with Open/Close or an idle (a radio, a jukebox): its on and off
     // looks follow its state (activators.rs).
     let activator = model.rig.as_ref().filter(|rig| (rig.door.is_some() || rig.idle.is_some()) && &base.sig == b"ACTI");

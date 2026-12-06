@@ -1436,9 +1436,10 @@ fn swapping_equal_ref_count_cells_advances_ref_cell_rev_and_invalidates_mines_id
 
 /// A seamless crossing (#5771), with the staged place in another part of the made-up
 /// worldspace: it streams around its arrival from its own loader alone and is ready for
-/// that arrival only; a crossing hands the player's character to the world it arrives in
-/// and out of the one it left, takes the actors' characters out of the place left while its
-/// cells stay loaded, and keeps the step clock with the player; walking back loads nothing.
+/// that arrival only; a crossing hands the player's character to the world it arrives in,
+/// put down at the arrival standing still, and out of the one it left, takes the actors'
+/// characters out of the place left while its cells stay loaded, and keeps the step clock
+/// with the player; going back loads nothing.
 #[test]
 fn a_seamless_crossing_hands_the_player_over_and_the_place_left_stays_loaded() {
     let (d, sim) = (play_data(), sim());
@@ -1468,12 +1469,11 @@ fn a_seamless_crossing_hands_the_player_over_and_the_place_left_stays_loaded() {
     assert!(!staged_ready(&staged, centre(9, 9)), "streamed around another arrival");
     let mut staged = staged.0.expect("staged");
 
-    // Walked through.
+    // Through, to the arrival a little above the ground: put down on it, standing still.
     let t = staged.terrain_z(far[0], far[1]).expect("terrain at the arrival");
-    let arrive = [far[0], far[1], t + CharacterParams::default().rest_gap(fnv_phys::TERRAIN_SHELL)];
-    let feet = here.swap_place(&mut staged, SwapArrival { feet: arrive, heading_deg: 90.0, velocity: [120.0, 0.0, 0.0], faded: false });
-    assert_eq!(feet, arrive, "kept where it crossed");
-    assert_eq!(here.player.as_ref().expect("the player's character").velocity, [120.0, 0.0]);
+    let feet = here.swap_place(&mut staged, SwapArrival { feet: [far[0], far[1], t + 20.0], heading_deg: 90.0 });
+    let c = here.player.as_ref().expect("the player's character");
+    assert!(c.velocity == [0.0, 0.0] && feet[2] > t && feet[2] < t + 10.0, "put down by the arrival rule: {feet:?}, terrain {t}");
     assert_eq!(here.stepper, clock, "the step clock stays with the player");
     assert!(here.ready_around(feet) && staged.player.is_none() && staged.npcs.is_empty());
     assert!(staged.cells.contains_key(&PhysCell::Exterior(0, 0)), "the place left stays loaded");
@@ -1485,9 +1485,9 @@ fn a_seamless_crossing_hands_the_player_over_and_the_place_left_stays_loaded() {
         assert!(!matches!(hit.owner, Owner::Character { .. }), "no character left behind: {hit:?}");
     }
 
-    // Back behind a fade.
-    let back = here.swap_place(&mut staged, SwapArrival { feet: start, heading_deg: 0.0, velocity: [0.0; 3], faded: true });
-    assert!(here.cells.contains_key(&PhysCell::Exterior(0, 0)) && staged.cells.contains_key(&PhysCell::Exterior(5, 5)), "walking back loads nothing");
+    // And back.
+    let back = here.swap_place(&mut staged, SwapArrival { feet: start, heading_deg: 0.0 });
+    assert!(here.cells.contains_key(&PhysCell::Exterior(0, 0)) && staged.cells.contains_key(&PhysCell::Exterior(5, 5)), "going back loads nothing");
     let floor = here.terrain_z(start[0], start[1]).expect("terrain at the start");
     let c = here.player.as_ref().expect("the player's character");
     assert!(c.grounded && c.velocity == [0.0, 0.0] && back[2] > floor && back[2] < floor + 10.0, "put down on the ground by the arrival rule: {back:?}, terrain {floor}");

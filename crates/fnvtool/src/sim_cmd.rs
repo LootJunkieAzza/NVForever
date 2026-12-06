@@ -76,16 +76,13 @@ pub fn run(cmd: SimCmd) -> anyhow::Result<Value> {
             let refs = RefTable::build(&lo, &schema);
             Ok(door_models(&lo, &schema, &forms, &refs, &vfs, &nif))
         }
-        SimCmd::SeamlessDoors { lo: lo_args, schema: schema_dir, nif_schema } => {
+        SimCmd::SeamlessDoors { lo: lo_args, schema: schema_dir } => {
             let plugins = open_load_order(&lo_args)?;
             let lo = LoadOrder::new(&plugins)?;
             let schema = Schema::load_dir(&schema_dir)?;
-            let nif_dir = nif_schema.unwrap_or_else(|| schema_dir.parent().map(|p| p.join("nif")).unwrap_or_default());
-            let nif = fnv_nif::Schema::load_dir(&nif_dir).with_context(|| nif_dir.display().to_string())?;
-            let vfs = fnv_vfs::Vfs::open_default(&lo_args.data_dir).with_context(|| lo_args.data_dir.display().to_string())?;
             let forms = FormStore::build(&lo, &schema);
             let refs = RefTable::build(&lo, &schema);
-            Ok(seamless_doors(&lo, &schema, &forms, &refs, &vfs, &nif))
+            Ok(seamless_doors(&lo, &schema, &forms, &refs))
         }
         SimCmd::ActivatorModels { lo: lo_args, schema: schema_dir, nif_schema } => {
             let plugins = open_load_order(&lo_args)?;
@@ -261,46 +258,15 @@ fn door_models(lo: &LoadOrder, schema: &Schema, forms: &FormStore, refs: &RefTab
     })
 }
 
-/// Every load door with its link, its seamless kind and its pair's class
-/// (docs/design/seamless-doors.md, #5771). Observational: it checks the class rules
-/// against the data.
-fn seamless_doors(lo: &LoadOrder, schema: &Schema, forms: &FormStore, refs: &RefTable, vfs: &fnv_vfs::Vfs, nif: &fnv_nif::Schema) -> Value {
-    use fnv_world::doorway::{classify, door_frame, pair_class, DoorInputs, DoorKind, PairClass};
-    // Sequence names per model: (Open and Close, any other).
-    let mut models: BTreeMap<String, (bool, bool)> = BTreeMap::new();
-    type Kind = (DoorKind, &'static str, Option<String>, Value);
-    let mut kind_of = |door: FormId| -> Option<Kind> {
-        let p = refs.get(door)?;
-        let d = fnv_world::placed::door_record(lo, schema, p.base.0)?;
-        let (open_close, other_sequences) = match d.model.as_deref() {
-            None => (false, false),
-            Some(m) => *models.entry(m.to_string()).or_insert_with(|| {
-                let names: Vec<String> = door_model(vfs, nif, m)
-                    .map(|(s, _)| s.iter().filter_map(|s| s["name"].as_str().map(str::to_string)).collect())
-                    .unwrap_or_default();
-                let has = |n: &str| names.iter().any(|x| x.eq_ignore_ascii_case(n));
-                (has("Open") && has("Close"), names.iter().any(|x| !x.eq_ignore_ascii_case("Open") && !x.eq_ignore_ascii_case("Close")))
-            }),
-        };
-        let marker = p.teleport.and_then(|tp| refs.get(tp.door)).and_then(|q| q.teleport).filter(|t| t.door == door).map(|t| t.pos);
-        let scale = p.scale.unwrap_or(1.0);
-        let frame = d.bounds.and_then(|b| door_frame(p.pos, p.rot, scale, b, marker.unwrap_or(p.pos)));
-        let thickness = d.bounds.map_or(0.0, |(lo, hi)| (hi[0] - lo[0]).min(hi[1] - lo[1]) * scale);
-        let (k, why) = classify(&DoorInputs { frame, flags: d.flags, open_close, other_sequences, thickness, marker });
-        // The frame's width, height and thickness, and the arrival marker in the frame.
-        let shape = frame.map_or(Value::Null, |f| {
-            json!({"width": 2.0 * f.half_width, "height": f.height, "thickness": thickness, "marker": marker.map(|m| f.local(m))})
-        });
-        Some((k, why, d.model, shape))
-    };
-    let kind_name = |k: DoorKind| match k {
-        DoorKind::Sequenced => "sequenced",
-        DoorKind::Leaf => "leaf",
-        DoorKind::Instant => "instant",
-    };
+/// Every load door with its link and how it goes through with the Seamless doors row on
+/// (docs/design/seamless-doors.md, #5771): `ahead` when its far side can be loaded ahead (an
+/// interior on one side of the door and a partner that leads back), `black` otherwise (a
+/// worldspace gate, a teleport within a worldspace, a partner leading elsewhere: the travel
+/// goes on behind black). Observational: the counts behind the design note.
+fn seamless_doors(lo: &LoadOrder, schema: &Schema, forms: &FormStore, refs: &RefTable) -> Value {
+    use fnv_world::doorway::door_frame;
     let mut by_link: BTreeMap<String, u64> = BTreeMap::new();
-    let mut by_class: BTreeMap<String, u64> = BTreeMap::new();
-    let mut by_kind: BTreeMap<String, u64> = BTreeMap::new();
+    let mut by_way: BTreeMap<String, u64> = BTreeMap::new();
     let mut rows = Vec::new();
     for p in refs.refs.values().filter(|p| p.teleport.is_some() && forms.sig(p.base) == Some(*b"DOOR")) {
         let Some(link) = refs.door_link(p.id) else {
@@ -308,33 +274,23 @@ fn seamless_doors(lo: &LoadOrder, schema: &Schema, forms: &FormStore, refs: &Ref
             continue;
         };
         bump(&mut by_link, format!("{:?}", link.kind));
-        let mine = kind_of(p.id);
-        let partner = kind_of(link.to_door);
-        if let Some((k, ..)) = &mine {
-            bump(&mut by_kind, kind_name(*k));
-        }
-        let class = match (link.kind.seamless() && link.mutual, &mine, &partner) {
-            (true, Some((a, ..)), Some((b, ..))) => match pair_class(*a, *b) {
-                PairClass::Walk => "walk",
-                PairClass::Instant => "instant",
-            },
-            _ => "classic",
-        };
-        bump(&mut by_class, class);
+        let way = if link.kind.has_interior() && link.mutual { "ahead" } else { "black" };
+        bump(&mut by_way, way);
+        // The opening staging weighs the eye against: the bounds facing the arrival marker
+        // (the partner's XTEL); none for a door that is not upright or has no bounds.
+        let record = fnv_world::placed::door_record(lo, schema, p.base.0);
+        let marker = p.teleport.and_then(|tp| refs.get(tp.door)).and_then(|q| q.teleport).filter(|t| t.door == p.id).map(|t| t.pos);
+        let frame = record.as_ref().and_then(|d| d.bounds).and_then(|b| door_frame(p.pos, p.rot, p.scale.unwrap_or(1.0), b, marker.unwrap_or(p.pos)));
         rows.push(json!({
-            "door": p.id.to_string(), "edid": p.edid, "model": mine.as_ref().and_then(|m| m.2.clone()),
-            "shape": mine.as_ref().map(|m| m.3.clone()),
-            "link": format!("{:?}", link.kind), "mutual": link.mutual,
-            "kind": mine.as_ref().map(|m| kind_name(m.0)), "reason": mine.as_ref().map(|m| m.1).filter(|r| !r.is_empty()),
-            "partner": link.to_door.to_string(), "partner_kind": partner.as_ref().map(|m| kind_name(m.0)),
-            "class": class,
+            "door": p.id.to_string(), "edid": p.edid, "model": record.and_then(|d| d.model),
+            "link": format!("{:?}", link.kind), "mutual": link.mutual, "partner": link.to_door.to_string(), "way": way,
+            "frame": frame.map(|f| json!({"width": 2.0 * f.half_width, "height": f.height, "marker": marker.map(|m| f.local(m))})),
         }));
     }
     json!({
         "schema": "fnv.sim.seamless_doors/1",
         "by_link": by_link,
-        "by_class": by_class,
-        "by_kind": by_kind,
+        "by_way": by_way,
         "doors": rows,
     })
 }

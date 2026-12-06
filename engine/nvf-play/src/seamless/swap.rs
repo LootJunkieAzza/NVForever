@@ -3,21 +3,20 @@
 //! [`apply_swap`] applies a [`PlaceSwap`] on the play side, an exclusive system at the end of
 //! `PlaySet::Physics`, in this order:
 //! 1. physics: the current and staged worlds trade places and the player's character goes
-//!    with the player (`PhysState::swap_place`); furniture holding the player lets go, as on
-//!    travel;
-//! 2. the player: feet, `placed` and heading (the pitch kept unless the swap gives one); the
-//!    camera, the body's eye and view and the crosshair's line move with the player, so this
-//!    frame is drawn from the place entered;
+//!    with the player, put down at the door's XTEL by door travel's arrival rule
+//!    (`PhysState::swap_place`); furniture holding the player lets go, as on travel;
+//! 2. the player: feet, `placed` and heading (the pitch kept); the camera, the body's eye and
+//!    view and the crosshair's line move with the player, so this frame is drawn from the
+//!    place entered;
 //! 3. `Location` is the place entered;
 //! 4. the simulation's player stands there, in the cell entered; the game completes the
 //!    door's deferred activation (`Game::complete_door_crossing`: the door's arrival, the cell
-//!    entered and, behind the fade, the teammates and followers brought along), and the script
-//!    runtime takes the cell as entered (`Runtime::crossed_into`), so it is not entered twice;
+//!    entered, the teammates and followers brought along), and the script runtime takes the
+//!    cell as entered (`Runtime::crossed_into`), so it is not entered twice;
 //! 5. [`SwapCount`] counts the crossing: a camera cut for every temporal history;
 //! 6. the place left is the staged place now, through the door arrived at back to the door
-//!    used ([`DoorLink::reversed`](super::DoorLink::reversed)), loaded already
-//!    ([`StageEvent::Restaged`]); a crossing behind the fade stays [`Phase::Fading`] until the
-//!    black has cleared (`fade::run`).
+//!    used ([`DoorLink::reversed`](super::DoorLink::reversed)), loaded already and ready
+//!    ([`StageEvent::Restaged`]): E on that door cuts straight back.
 //!
 //! nvforever's readers of the same `PlaceSwap` swap the render side that frame. No `Travel`
 //! is sent, no loading screen shows, nothing is reset or despawned. The autosave after it is
@@ -25,12 +24,12 @@
 //!
 //! Every rule here is NVForever's own [design, #5771].
 
-use super::{release, Phase, PlaceSwap, StageEvent, Staged, StagedPlace, SwapCount, SwapMode};
+use super::{Phase, PlaceSwap, StageEvent, Staged, StagedPlace, SwapCount};
 use crate::activate::outcome::heading_deg;
 use crate::control::{Crosshair, PlayerControl};
 use crate::furniture::PlayerSeat;
 use crate::phys::{PhysState, StagedPhys, SwapArrival};
-use crate::player::{sim_pitch, Player, MAX_PITCH};
+use crate::player::{sim_pitch, Player};
 use crate::script::{with_world, ScriptState};
 use crate::sim::SimState;
 use crate::space::{to_bevy, to_game};
@@ -65,28 +64,27 @@ pub fn apply_swap(world: &mut World, mut seen: Local<MessageCursor<PlaceSwap>>, 
         warn!("seamless: the crossing of door 0x{:08X} was not applied: the play resources are missing", swap.door);
         return;
     };
-    let Some(link) = staged.0.as_ref().map(|s| s.link).filter(|l| l.door == swap.door) else {
+    let mut send = |e| {
+        events.write(e);
+    };
+    let Some(link) = staged.place.as_ref().map(|s| s.link).filter(|l| l.door == swap.door) else {
         warn!("seamless: a crossing of door 0x{:08X}, which is not the staged door; nothing moved", swap.door);
         return;
     };
     let Some(other) = staged_phys.as_mut().and_then(|p| p.0.as_deref_mut()) else {
         warn!("seamless: no staged physics for {:?}; the crossing of door 0x{:08X} is dropped", swap.to, swap.door);
-        release(&mut staged, &mut events, "no staged physics to cross into");
+        staged.release("no staged physics to cross into", &mut send);
         return;
     };
-    let faded = swap.mode == SwapMode::Faded;
     // 1. Physics.
     if seat.hold.is_some() || seat.on.is_some() {
         info!("seamless: the player was held by furniture ({:08X}); it lets go", seat.on.unwrap_or(0));
         seat.travelled();
     }
-    let feet = phys.swap_place(other, SwapArrival { feet: swap.feet, heading_deg: swap.heading_deg, velocity: swap.velocity, faded });
+    let feet = phys.swap_place(other, SwapArrival { feet: swap.feet, heading_deg: swap.heading_deg });
     // 2. The player, and what follows the player's move.
     let heading = swap.heading_deg.to_radians();
     let cut = PairTransform { from: player.feet, to: feet, yaw: player.heading - heading };
-    if let Some(p) = swap.pitch_deg {
-        player.pitch = p.to_radians().clamp(-MAX_PITCH, MAX_PITCH);
-    }
     let pitch = player.pitch;
     (player.feet, player.placed, player.heading) = (feet, Some(feet), heading);
     player.body_eye = player.body_eye.map(|e| cut.point(e));
@@ -108,28 +106,26 @@ pub fn apply_swap(world: &mut World, mut seen: Local<MessageCursor<PlaceSwap>>, 
     }
     if let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) {
         with_world(rt, &mut sim, |rt| {
-            rt.game.complete_door_crossing(FormId(swap.door), Some(FormId(swap.cell)), from, faded);
+            rt.game.complete_door_crossing(FormId(swap.door), Some(FormId(swap.cell)), from);
             rt.crossed_into(FormId(swap.cell));
         });
     }
     // 5. The camera cut.
     count.0 += 1;
-    info!("seamless: crossed 0x{:08X} into {:?} ({:?})", swap.door, swap.to, swap.mode);
+    let now = time.elapsed_secs();
+    let (frames, secs) = staged.crossing.map_or((0, 0.0), |c| (c.frames, now - c.began));
+    info!("seamless: crossed 0x{:08X} into {:?} ({:?}, {frames} frames and {secs:.2} s from E)", swap.door, swap.to, swap.mode);
     // 6. The place left, staged behind the door arrived at. Its XTEL lands in front of the
     // door used, in the cell `teleport_cell` gives it (a mutual link has it).
     let back = sim.refs.get(FormId(link.partner)).and_then(|q| q.teleport).and_then(|tq| Some((sim.refs.teleport_cell(&tq)?.0, (tq.pos, heading_deg(tq.rot)))));
     let Some((cell, arrival)) = back else {
-        release(&mut staged, &mut events, "the door arrived at leads nowhere back");
+        // The place left goes; a held crossing's black still clears (`fade::run`).
+        staged.drop_place("the door arrived at leads nowhere back", &mut send);
         return;
     };
-    let now = time.elapsed_secs();
-    let (phase, since) = match staged.0.as_ref() {
-        Some(StagedPlace { phase: Phase::Fading { since, .. }, since: began, .. }) if faded => (Phase::Fading { since: *since, swapped: true }, *began),
-        _ => (Phase::Ready, now),
-    };
     let back = link.reversed(swap.from, cell, arrival);
-    staged.0 = Some(StagedPlace { link: back, phase, since, away_since: None });
-    events.write(StageEvent::Restaged(back));
+    staged.place = Some(StagedPlace { link: back, phase: Phase::Ready, since: now, away_since: None });
+    send(StageEvent::Restaged(back));
 }
 
 /// The crosshair's line moved by `cut` (game space).
@@ -153,23 +149,22 @@ mod tests {
         a.iter().zip(b).all(|(x, y)| (x - y).abs() < eps)
     }
 
-    /// #5771: what follows the player through a walked crossing (the camera, the body's eye,
-    /// the crosshair's line) moves as the pair's own map moves it: the player's feet and
-    /// heading carried by the map give the same move, in game and in Bevy space.
+    /// #5771: what follows the player through a crossing (the camera, the crosshair's line)
+    /// moves as the player does: the eye where the cut puts it, the view turned as the
+    /// player's heading is, in game and in Bevy space alike.
     #[test]
-    fn the_view_moves_with_the_player_as_the_pairs_map_does() {
-        let map = PairTransform { from: [100.0, 200.0, 10.0], to: [-5000.0, 300.0, -40.0], yaw: 2.3 };
-        let (feet, heading) = ([90.0, 230.0, 10.0], 0.7f32);
-        let cut = PairTransform { from: feet, to: map.point(feet), yaw: heading - map.heading_deg(heading.to_degrees()).to_radians() };
-        for p in [[80.0, 260.0, 120.0], [300.0, -40.0, 0.0]] {
-            assert!(close(cut.point(p), map.point(p), 1e-2), "{:?} vs {:?}", cut.point(p), map.point(p));
-        }
+    fn the_view_moves_with_the_player_through_the_cut() {
+        // The player stood at `feet` facing 40° and arrives at the door's XTEL facing 160°.
+        let (feet, heading, arrived, arrival_heading) = ([90.0, 230.0, 10.0], 40f32.to_radians(), [-5000.0, 300.0, -40.0], 160f32.to_radians());
+        let cut = PairTransform { from: feet, to: arrived, yaw: heading - arrival_heading };
+        assert!(close(cut.point(feet), arrived, 1e-3));
         let eye = [80.0, 260.0, 120.0];
         let mut t = Transform::from_translation(to_bevy(eye)).with_rotation(look_rotation(heading, -0.2));
         carry_camera(&cut, &mut t);
-        assert!(close(to_game(t.translation), map.point(eye), 1e-2));
-        assert!(close(to_game(t.rotation * Vec3::NEG_Z), map.dir(look_dir(heading, -0.2)), 1e-4));
+        assert!(close(to_game(t.translation), cut.point(eye), 1e-2));
+        // The view looks the way the player now faces, at the same pitch.
+        assert!(close(to_game(t.rotation * Vec3::NEG_Z), look_dir(arrival_heading, -0.2), 1e-4), "{:?}", to_game(t.rotation * Vec3::NEG_Z));
         let c = carried(&cut, Crosshair::placed(eye, heading, -0.2, [90.0, 230.0, 100.0]));
-        assert!(close(c.dir, map.dir(look_dir(heading, -0.2)), 1e-4) && close(c.camera, map.point(eye), 1e-2));
+        assert!(close(c.dir, look_dir(arrival_heading, -0.2), 1e-4) && close(c.camera, cut.point(eye), 1e-2));
     }
 }

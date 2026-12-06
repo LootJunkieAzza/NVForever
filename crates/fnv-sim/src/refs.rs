@@ -296,8 +296,10 @@ pub enum LinkKind {
 }
 
 impl LinkKind {
-    /// Links seamless doors take: those with an interior on at least one side.
-    pub fn seamless(self) -> bool {
+    /// An interior on at least one side: the far side of such a link can be loaded ahead
+    /// beside the place the player is in (seamless doors; two exteriors are never drawn at
+    /// once) [design, #5771].
+    pub fn has_interior(self) -> bool {
         matches!(self, LinkKind::ExteriorInterior | LinkKind::InteriorExterior | LinkKind::InteriorInterior)
     }
 }
@@ -766,6 +768,6 @@ mod tests {
         // Door 9 leads to door 1, which leads back to door 2, not 9.
         assert_eq!((link(9).kind, link(9).mutual), (LinkKind::InteriorExterior, false));
         assert!(t.door_link(FormId(10)).is_none());
-        assert!(link(1).kind.seamless() && link(3).kind.seamless() && !link(5).kind.seamless() && !link(7).kind.seamless());
+        assert!(link(1).kind.has_interior() && link(3).kind.has_interior() && !link(5).kind.has_interior() && !link(7).kind.has_interior());
     }
 }

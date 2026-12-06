@@ -7629,17 +7629,14 @@ impl<'a> Game<'a> {
     /// (docs/design/seamless-doors.md) [design, #5771]: what its activation left out
     /// ([`Game::default_activation_by_hand_with`], `defer_door`) happens now that the
     /// engine has moved the player: the door's arrival ([`Game::arrived_through`], its own
-    /// XTEL's No Alarm), the cell entered ([`Game::player_entered`]) and, with `bring`, the
-    /// teammates and followers who come along from `from` ([`Game::bring_teammates`]: the
-    /// player's cell and position before the crossing). Returns how many came along.
-    pub fn complete_door_crossing(&mut self, door: FormId, cell: Option<FormId>, from: Option<(Option<FormId>, [f32; 3])>, bring: bool) -> usize {
+    /// XTEL's No Alarm), the cell entered ([`Game::player_entered`]) and the teammates and
+    /// followers who come along from `from` ([`Game::bring_teammates`]: the player's cell and
+    /// position before the crossing), as through a door behind a loading screen. Returns how
+    /// many came along.
+    pub fn complete_door_crossing(&mut self, door: FormId, cell: Option<FormId>, from: Option<(Option<FormId>, [f32; 3])>) -> usize {
         self.arrived_through(door, cell);
         self.player_entered(cell);
-        if bring {
-            self.bring_through_door(from)
-        } else {
-            0
-        }
+        self.bring_through_door(from)
     }
 
     /// [`Game::bring_teammates`] after the player went through a door, logged: how many came.

@@ -2009,15 +2009,17 @@ graphics preset leaves the switch off. Enhanced turns it on.
 
 ### `seamless-doors`: Seamless doors
 
-- On the page: On: load doors open onto the live room beyond and you walk through with no
-  loading screen; ladders and hatches fade instead. Off: the original's doors.
-- In full: On: the far side of a load door between the outdoors and an interior, or
-  between two interiors, is loaded while you stand in front of the door; once it is in,
-  the door takes you through with no loading screen, for now behind a short fade to black
-  (the doors opening onto the live room come later). A door whose far side is not in yet,
-  a gate to another worldspace, a door a script sends you through and every door in a
-  co-op session keep the loading screen. Off: every load door shows its loading screen, as
-  in the original. Not in the original (docs/design/seamless-doors.md).
+- On the page: On: doors take you through with no loading screen: at once when the far
+  side is loaded ahead, else after a short black. Off: the original's loading screens.
+- In full: On: the far side of the load door you stand in front of (between the outdoors
+  and an interior, or between two interiors) is loaded while you stand there; once it is
+  in, the door takes you there at once, with no fade. A door whose far side is not in yet
+  turns the screen black until it is, then the black clears. A gate to another worldspace,
+  a door to elsewhere in the same worldspace and a door a script sends you through travel
+  behind plain black instead of the loading screen.
+  Fast travel, a script moving you and loading a save keep their loading screens, and so
+  does every door in a co-op session. Off: every load door shows its loading screen, as in
+  the original. Not in the original (docs/design/seamless-doors.md).
 - Off by default (the owner, 2026-12-04, #5771).
 - Registered in `engine/nvf-play/src/seamless.rs`
 

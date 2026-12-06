@@ -1,42 +1,39 @@
 //! Seamless doors: which door's far side is staged (#5771, docs/design/seamless-doors.md).
 //!
-//! Five times a second ([`SELECT_PERIOD`]), with the `seamless-doors` row on, no loading
-//! screen up, the renderer settled around the player (`Loading::render_busy` false), the
-//! game being played and no co-op session ([`coop_session`]), the load doors of the current
-//! place (`compass::doors_of`, cached for the place) are weighed:
-//! - a door is a candidate when its link is seamless and mutual (`RefTable::door_link`) and
-//!   does not lead outdoors into another worldspace than the one played (nvforever draws one
-//!   exterior at a time), both doors are in the world (enabled, not deleted) and the eye
-//!   stands in front of it ([`score`]: frame-local `n` in (0, [`STAGE_NEAR`]],
-//!   `|u| <= n + half width`), with nothing more than [`RAY_SLACK`] before the opening on the
-//!   ray from the eye to its centre (`PhysState::ray`; the door itself, actors and dynamic
-//!   bodies left out);
-//! - the nearest candidate is staged; one that is [`NEARER`] of the staged door's distance or
-//!   less for [`DWELL`] seconds takes its place ([`choose`]);
-//! - the staged place is released when the eye has been past [`STAGE_FAR`] of its door for
-//!   [`RELEASE_AFTER`] seconds ([`away`]).
+//! Every frame [`stage`] writes [`Staged::on`]: the `seamless-doors` row on and no co-op
+//! session ([`coop_session`]). With it on:
+//! - a crossing's door whose far side is not the staged place is staged at once (E on a door
+//!   nothing is staged for, or another door's place staged: [`Staged::stage`]);
+//! - the staged place is ready ([`Phase::Ready`]) once nvforever reports it settled for this
+//!   destination ([`StagedRender`]) and its physics world has streamed around the arrival
+//!   (`phys::staged_ready`): [`not_ready`] names what is missing;
+//! - five times a second ([`SELECT_PERIOD`]), with no loading screen up, the renderer settled
+//!   around the player (`Loading::render_busy` false), the game being played and no crossing
+//!   under way, the load doors of the current place (`compass::doors_of`, cached for the
+//!   place) are weighed:
+//!   - a door is a candidate when its far side can be staged ([`stageable`], [`stage_rule`]),
+//!     both doors are in the world (enabled, not deleted) and the eye stands in front of it
+//!     ([`score`]: frame-local `n` in (0, [`STAGE_NEAR`]], `|u| <= n + half width`), with
+//!     nothing more than [`RAY_SLACK`] before the opening on the ray from the eye to its
+//!     centre (`PhysState::ray`; the door itself, actors and dynamic bodies left out);
+//!   - the nearest candidate is staged; one that is [`NEARER`] of the staged door's distance
+//!     or less for [`DWELL`] seconds takes its place ([`choose`]);
+//!   - the staged place is released when the eye has been past [`STAGE_FAR`] of its door for
+//!     [`RELEASE_AFTER`] seconds ([`away`]).
 //!
-//! A door's frame comes from its DOOR record's bounds (OBND) and its placement
-//! (`fnv_world::doorway::door_frame`), the arrival marker of each side being the other
-//! door's XTEL. A door with no upright frame (a hatch, no bounds) is weighed by an opening at
-//! its position facing its arrival marker ([`marker_frame`]); it goes through behind the fade.
-//! The pair's class is provisional at staging (the DOOR records alone, no sequences known)
-//! and final once the staged place is ready ([`final_class`]: the far door's model as
-//! nvforever read it; a far door drawn without a rig counts as Instant, so until load doors
-//! get rigs, phase 3, every pair crosses behind the fade).
-//!
-//! The staged place is ready ([`Phase::Ready`]) once nvforever reports it settled for this
-//! destination with the far door's model read ([`StagedRender`]) and its physics world has
-//! streamed around the arrival (`phys::staged_ready`).
+//! A door's opening comes from its DOOR record's bounds (OBND) and its placement
+//! (`fnv_world::doorway::door_frame`), the arrival marker of each side being the other door's
+//! XTEL. A door with no upright frame (a hatch, no bounds) is weighed by an opening at its
+//! position facing its arrival marker ([`marker_frame`]).
 //!
 //! Released at once, but not while a crossing is under way (it finishes first): the row
 //! turned off, a co-op session, either door disabled or deleted (`RefChanged`). Released
-//! whatever: any travel behind a loading screen ([`travel_releases`], before physics and the
-//! renderer take it).
+//! whatever, a crossing with it: any travel, behind a loading screen or behind black
+//! ([`travel_releases`], before physics and the renderer take it).
 //!
 //! Every rule and constant here is NVForever's own [design, #5771].
 
-use super::{release, DoorLink, FarModel, Phase, SeamlessSettings, StageEvent, Staged, StagedPlace, StagedRender};
+use super::{DoorLink, Phase, SeamlessSettings, StageEvent, Staged, StagedRender};
 use crate::activate::outcome::heading_deg;
 use crate::loading::Loading;
 use crate::lobby::{Hosting, Joining, LobbyState};
@@ -47,9 +44,9 @@ use crate::sim::SimState;
 use crate::{Location, PlayData, PlaySet, PlayState, PlayWorld, RefChanged, Travel};
 use bevy::prelude::*;
 use fnv_phys::{Filter, Key};
-use fnv_sim::refs::PlacedRef;
+use fnv_sim::refs::{LinkKind, PlacedRef};
 use fnv_sim::FormId;
-use fnv_world::doorway::{classify, door_frame, pair_class, DoorFrame, DoorInputs, DoorKind, PairClass, PairTransform};
+use fnv_world::doorway::{door_frame, DoorFrame};
 use std::collections::HashMap;
 
 /// Seconds between selections (5 Hz) [design, #5771].
@@ -144,14 +141,6 @@ fn away(distance: f32, away_since: &mut Option<f32>, now: f32) -> bool {
     now - *away_since.get_or_insert(now) >= RELEASE_AFTER
 }
 
-/// The pair's class once the far door's model is read: its sequences as the model has them
-/// (`far` held the DOOR record's part), and Instant without the rig that would play them or
-/// swing it (a load door drawn static, until phase 3).
-pub fn final_class(near: DoorKind, far: DoorInputs, model: FarModel) -> PairClass {
-    let far = if model.rig { classify(&DoorInputs { open_close: model.open_close, other_sequences: model.other_sequences, ..far }).0 } else { DoorKind::Instant };
-    pair_class(near, far)
-}
-
 /// A co-op session, which keeps classic doors [owner 2026-12-04]: a co-op game
 /// (`Game::coop_game`), a lobby hosted, joined or being joined, or split screen.
 pub fn coop_session(coop_game: bool, lobby: Option<&LobbyState>) -> bool {
@@ -160,7 +149,6 @@ pub fn coop_session(coop_game: bool, lobby: Option<&LobbyState>) -> bool {
 
 /// An opening for a door with no upright frame (a hatch, a trapdoor, a model without bounds),
 /// to be weighed by: at its position, facing its arrival `marker` (else the way it faces).
-/// Such a door is Instant, so nothing but selection reads this frame.
 fn marker_frame(pos: [f32; 3], rot: [f32; 3], marker: [f32; 3]) -> DoorFrame {
     let (dx, dy) = (marker[0] - pos[0], marker[1] - pos[1]);
     let len = dx.hypot(dy);
@@ -168,65 +156,68 @@ fn marker_frame(pos: [f32; 3], rot: [f32; 3], marker: [f32; 3]) -> DoorFrame {
     DoorFrame { origin: [pos[0], pos[1], pos[2] - MARKER_HEIGHT * 0.5], n, half_width: MARKER_HALF_WIDTH, height: MARKER_HEIGHT }
 }
 
-/// A placed door's classify inputs from its DOOR record and its placement, `marker` where its
-/// arrivals stand; the model's sequences are not known here (as `fnvtool sim seamless-doors`).
-fn door_inputs(d: &PlayData, r: &PlacedRef, marker: [f32; 3]) -> DoorInputs {
-    let rec = fnv_world::placed::door_record(d.lo, d.schema, r.base.0);
-    let scale = r.scale.unwrap_or(1.0);
-    let bounds = rec.as_ref().and_then(|rec| rec.bounds);
-    DoorInputs {
-        frame: bounds.and_then(|b| door_frame(r.pos, r.rot, scale, b, marker)),
-        flags: rec.map_or(0, |rec| rec.flags),
-        open_close: false,
-        other_sequences: false,
-        thickness: bounds.map_or(0.0, |(lo, hi)| (hi[0] - lo[0]).min(hi[1] - lo[1]) * scale),
-        marker: Some(marker),
+/// A placed door's opening from its DOOR record's bounds and its placement, facing `marker`
+/// (where its arrivals stand); else one at the door facing the marker ([`marker_frame`]).
+fn opening(d: &PlayData, r: &PlacedRef, marker: [f32; 3]) -> DoorFrame {
+    let bounds = fnv_world::placed::door_record(d.lo, d.schema, r.base.0).and_then(|rec| rec.bounds);
+    bounds.and_then(|b| door_frame(r.pos, r.rot, r.scale.unwrap_or(1.0), b, marker)).unwrap_or_else(|| marker_frame(r.pos, r.rot, marker))
+}
+
+/// Whether the far side of a door with link `kind`, whose partner leads back to it or not
+/// (`mutual`), leading to `dest`, can be staged from `here`; else why the door travels behind
+/// black. Only a place with an interior on one side of the door: two exteriors are never
+/// drawn at once (a worldspace gate, a teleport within a worldspace). Only through a door its
+/// partner leads back through: after a crossing the place left is staged behind that partner.
+/// Not into the place the player is in, and outdoors only into the worldspace drawn
+/// (nvforever draws one exterior at a time; inside an interior, the one last walked in)
+/// [design, #5771].
+pub fn stage_rule(kind: LinkKind, mutual: bool, dest: Location, here: Location) -> Result<(), &'static str> {
+    match kind {
+        LinkKind::WorldGate => Err("a worldspace gate"),
+        LinkKind::SameWorld => Err("a teleport within the worldspace"),
+        _ if !mutual => Err("its partner leads elsewhere"),
+        _ if dest == here => Err("a teleport within the place"),
+        _ if dest.interior.is_none() && dest.world != here.world => Err("outdoors in another worldspace than the one drawn"),
+        _ => Ok(()),
     }
 }
 
-/// A seamless door of the current place as staging needs it.
-#[derive(Debug, Clone, Copy)]
-struct Candidate {
-    /// Its link, with the provisional class.
-    link: DoorLink,
-    /// This side's kind, and the far door's inputs, for [`final_class`].
-    near: DoorKind,
-    far: DoorInputs,
-}
-
-/// `door` of the place `here` as a candidate: `None` when its link is not seamless and mutual,
-/// a door of the pair is not placed, or it leads outdoors into another worldspace than the
-/// one played (an interior between two worldspaces): nvforever draws one exterior at a time,
-/// so such a door keeps its loading screen.
-fn candidate(sim: &SimState, d: &PlayData, here: Location, door: u32) -> Option<Candidate> {
+/// `door` of the place `here`: `None` when it is not a load door (no teleport, or its
+/// partner is not placed); its [`DoorLink`] when its far side can be staged ([`stage_rule`]);
+/// else why it travels behind black.
+pub fn stageable(sim: &SimState, d: &PlayData, here: Location, door: u32) -> Option<Result<DoorLink, &'static str>> {
     let refs = sim.refs;
-    let l = refs.door_link(FormId(door)).filter(|l| l.kind.seamless() && l.mutual)?;
+    let l = refs.door_link(FormId(door))?;
     // As `Travel::destination`: into an interior the worldspace stays the one left.
     let dest = match refs.world_of(l.to_cell) {
-        Some(w) if w.0 != here.world => return None,
         Some(w) => Location { world: w.0, interior: None },
         None => Location { world: here.world, interior: Some(l.to_cell.0) },
     };
+    if let Err(why) = stage_rule(l.kind, l.mutual, dest, here) {
+        return Some(Err(why));
+    }
     let (p, q) = (refs.get(l.door)?, refs.get(l.to_door)?);
     // This door's XTEL lands in front of the partner, the partner's in front of this door.
     let (there, back) = (p.teleport?, q.teleport?);
-    let (near_in, far_in) = (door_inputs(d, p, back.pos), door_inputs(d, q, there.pos));
-    let near = near_in.frame.unwrap_or_else(|| marker_frame(p.pos, p.rot, back.pos));
-    let far = far_in.frame.unwrap_or_else(|| marker_frame(q.pos, q.rot, there.pos));
-    let near_kind = classify(&near_in).0;
     let link = DoorLink {
         door,
         partner: l.to_door.0,
         kind: l.kind,
-        class: pair_class(near_kind, classify(&far_in).0),
-        near,
-        far,
-        map: PairTransform::between(&near, &far),
+        near: opening(d, p, back.pos),
+        far: opening(d, q, there.pos),
         dest,
         cell: l.to_cell.0,
         arrival: (there.pos, heading_deg(there.rot)),
     };
-    Some(Candidate { link, near: near_kind, far: far_in })
+    Some(Ok(link))
+}
+
+/// What the staged place for `link` still waits for before it is ready (none: ready): its
+/// cells drawn (nvforever's streamer settled for this destination, `render`) and its cells
+/// in physics around the arrival (`physics`: `phys::staged_ready`).
+pub fn not_ready(link: &DoorLink, render: &StagedRender, physics: bool) -> impl Iterator<Item = &'static str> {
+    let drawn = render.settled && render.dest == Some(link.dest);
+    [(drawn, "its cells to draw"), (physics, "its cells in physics")].into_iter().filter(|(ok, _)| !ok).map(|(_, what)| what)
 }
 
 /// Whether the eye sees the opening: nothing but the door itself, actors and moving bodies
@@ -242,13 +233,6 @@ fn sees_opening(phys: &mut PhysState, eye: [f32; 3], f: &DoorFrame, door: u32) -
     !blocked(phys.ray(eye, [to[0] / len, to[1] / len, to[2] / len], len, filter).map(|h| h.distance), len)
 }
 
-/// Start staging `link`'s far side.
-fn begin(staged: &mut Staged, events: &mut MessageWriter<StageEvent>, link: DoorLink, now: f32) {
-    info!("seamless: staging {:?} for door 0x{:08X} ({:?})", link.dest, link.door, link.class);
-    staged.0 = Some(StagedPlace { link, phase: Phase::Loading, since: now, away_since: None });
-    events.write(StageEvent::Stage(link));
-}
-
 /// A place's load doors and their positions (`compass::doors_of`).
 type PlaceDoors = Vec<(u32, [f32; 3])>;
 
@@ -262,12 +246,10 @@ pub struct Selector {
     /// Each place's load doors (`compass::doors_of`), by worldspace and interior, kept for the
     /// session: an exterior's take a walk over every one of its cells.
     doors: HashMap<(u32, Option<u32>), PlaceDoors>,
-    /// Each door of the place weighed so far (`None`: not a seamless door).
-    built: HashMap<u32, Option<Candidate>>,
+    /// Each door of the place weighed so far (`None`: its far side cannot be staged).
+    built: HashMap<u32, Option<DoorLink>>,
     /// A door nearer than the staged one, and since when ([`choose`]).
     dwell: Option<(u32, f32)>,
-    /// The staged door as a candidate, for its class once ready.
-    pending: Option<Candidate>,
     /// Either door of the staged pair changed (`RefChanged`): looked at once no crossing is
     /// under way.
     recheck: bool,
@@ -275,15 +257,17 @@ pub struct Selector {
     scored: Vec<(f32, u32)>,
 }
 
-/// Any travel behind a loading screen leaves the staged place behind: released before physics
-/// and the renderer take the travel.
+/// Any travel, behind a loading screen or behind black, leaves the staged place behind, and
+/// ends a crossing: released before physics and the renderer take the travel.
 pub fn travel_releases(mut travels: MessageReader<Travel>, mut staged: ResMut<Staged>, mut events: MessageWriter<StageEvent>) {
-    if travels.read().count() > 0 && staged.0.is_some() {
-        release(&mut staged, &mut events, "a travel behind a loading screen");
+    if travels.read().count() > 0 && (staged.place.is_some() || staged.crossing.is_some()) {
+        staged.release("a travel", &mut |e| {
+            events.write(e);
+        });
     }
 }
 
-/// The release rules, readiness and the selection (module notes).
+/// The row, the release rules, a crossing's door, readiness and the selection (module notes).
 #[allow(clippy::too_many_arguments, clippy::type_complexity)] // a Bevy system: its parameters
 pub fn stage(
     time: Res<Time>,
@@ -295,7 +279,15 @@ pub fn stage(
     mut st: Local<Selector>,
 ) {
     let now = time.elapsed_secs();
-    let pair = staged.0.as_ref().map(|s| (s.link.door, s.link.partner));
+    let mut send = |e| {
+        events.write(e);
+    };
+    let coop = coop_session(script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.coop_game), lobby.as_deref());
+    let on = settings.on && !coop;
+    if staged.on != on {
+        staged.on = on;
+    }
+    let pair = staged.place.as_ref().map(|s| (s.link.door, s.link.partner));
     match pair {
         Some((door, partner)) => st.recheck |= changed.read().fold(false, |hit, c| hit || c.form_id == door || c.form_id == partner),
         None => {
@@ -303,9 +295,8 @@ pub fn stage(
             st.recheck = false;
         }
     }
-    let crossing = staged.crossing();
-    let coop = coop_session(script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.coop_game), lobby.as_deref());
-    if let (Some((door, partner)), false) = (pair, crossing) {
+    let crossing = staged.crossing.map(|c| c.link);
+    if let (Some((door, partner)), None) = (pair, crossing) {
         let why = if !settings.on {
             Some("the row is off")
         } else if coop {
@@ -316,24 +307,28 @@ pub fn stage(
             None
         };
         if let Some(why) = why {
-            release(&mut staged, &mut events, why);
-            (st.pending, st.dwell, st.recheck) = (None, None, false);
+            staged.release(why, &mut send);
+            (st.dwell, st.recheck) = (None, false);
         }
     }
-    // Ready: rendered and settled for this destination, the far door's model read, and the
-    // staged physics world streamed around the arrival.
-    if let Some(s) = staged.0.as_ref().filter(|s| s.phase == Phase::Loading) {
+    // E on a door whose far side is not staged: staged at once, the black held meanwhile.
+    if let Some(link) = crossing.filter(|l| !staged.place.as_ref().is_some_and(|p| p.link.door == l.door)) {
+        staged.stage(link, now, "another door taken", &mut send);
+        st.dwell = None;
+    }
+    // Ready: rendered and settled for this destination, and the staged physics world streamed
+    // around the arrival.
+    if let Some(s) = staged.place.as_ref().filter(|s| s.phase == Phase::Loading) {
         let link = s.link;
-        let streamed = staged_phys.as_deref().is_some_and(|p| crate::phys::staged_ready(p, link.arrival.0));
-        if let (true, Some(model)) = (render.settled && render.dest == Some(link.dest) && streamed, render.far_model) {
-            let class = st.pending.filter(|c| c.link.door == link.door).map_or(link.class, |c| final_class(c.near, c.far, model));
+        let physics = staged_phys.as_deref().is_some_and(|p| crate::phys::staged_ready(p, link.arrival.0));
+        if not_ready(&link, &render, physics).next().is_none() {
             let ms = ((now - s.since) * 1000.0).round() as u32;
-            let s = staged.0.as_mut().expect("staged");
-            (s.link.class, s.phase, s.since) = (class, Phase::Ready, now);
-            info!("seamless: staged {:?} ready in {ms} ms ({class:?})", link.dest);
+            let s = staged.place.as_mut().expect("staged");
+            (s.phase, s.since) = (Phase::Ready, now);
+            info!("seamless: staged {:?} ready in {ms} ms", link.dest);
         }
     }
-    if !settings.on || coop || crossing || now < st.next {
+    if !on || crossing.is_some() || now < st.next {
         return;
     }
     st.next = now + SELECT_PERIOD;
@@ -342,22 +337,17 @@ pub fn stage(
         return;
     }
     let eye = player.eye();
-    // Opening or open (phase 3): the pair is in use, nothing replaces or releases it.
     let mut have = None;
-    if let Some(s) = staged.0.as_ref() {
-        if !matches!(s.phase, Phase::Loading | Phase::Ready) {
-            return;
-        }
-        let dist = distance(&s.link.near, eye);
-        let mut away_since = s.away_since;
+    if let Some((door, dist, was)) = staged.place.as_ref().map(|s| (s.link.door, distance(&s.link.near, eye), s.away_since)) {
+        let mut away_since = was;
         if away(dist, &mut away_since, now) {
-            release(&mut staged, &mut events, "the player went away from the door");
-            (st.pending, st.dwell) = (None, None);
+            staged.release("the player went away from the door", &mut send);
+            st.dwell = None;
         } else {
-            if away_since != s.away_since {
-                staged.0.as_mut().expect("staged").away_since = away_since;
+            if away_since != was {
+                staged.place.as_mut().expect("staged").away_since = away_since;
             }
-            have = staged.0.as_ref().map(|s| (s.link.door, dist));
+            have = Some((door, dist));
         }
     }
     if loading.as_deref().is_some_and(|l| l.active() || l.render_busy) {
@@ -368,27 +358,23 @@ pub fn stage(
         st.built.clear();
         st.dwell = None;
     }
-    let Selector { doors, built, dwell, pending, scored, .. } = &mut *st;
+    let Selector { doors, built, dwell, scored, .. } = &mut *st;
     let doors = doors.entry((here.world, here.interior)).or_insert_with(|| crate::compass::doors_of(sim.refs, &here));
     scored.clear();
     for &(door, pos) in doors.iter() {
         if (pos[0] - eye[0]).powi(2) + (pos[1] - eye[1]).powi(2) + (pos[2] - eye[2]).powi(2) > REACH * REACH {
             continue;
         }
-        let Some(c) = built.entry(door).or_insert_with(|| candidate(&sim, &d, here, door)) else { continue };
-        if sim.present(door) && sim.present(c.link.partner) {
-            scored.extend(score(&c.link.near, eye).map(|s| (s, door)));
+        let Some(link) = built.entry(door).or_insert_with(|| stageable(&sim, &d, here, door).and_then(Result::ok)) else { continue };
+        if sim.present(door) && sim.present(link.partner) {
+            scored.extend(score(&link.near, eye).map(|s| (s, door)));
         }
     }
     scored.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let best = scored.iter().copied().find(|&(_, door)| built[&door].as_ref().is_some_and(|c| sees_opening(&mut phys, eye, &c.link.near, door)));
+    let best = scored.iter().copied().find(|&(_, door)| built[&door].as_ref().is_some_and(|l| sees_opening(&mut phys, eye, &l.near, door)));
     let Some(door) = choose(have, best.map(|(dist, door)| (door, dist)), dwell, now) else { return };
-    let Some(c) = built.get(&door).copied().flatten() else { return };
-    if staged.0.is_some() {
-        release(&mut staged, &mut events, "a nearer door");
-    }
-    begin(&mut staged, &mut events, c.link, now);
-    *pending = Some(c);
+    let Some(link) = built.get(&door).copied().flatten() else { return };
+    staged.stage(link, now, "a nearer door", &mut send);
 }
 
 #[cfg(test)]
@@ -447,19 +433,38 @@ mod tests {
         assert!(away(STAGE_FAR + 1.0, &mut away_since, 12.0 + RELEASE_AFTER));
     }
 
-    /// #5771: the far door's model settles the class: Open and Close sequences, or none on a
-    /// single leaf, walk; other sequences, or a far door drawn without a rig, go through
-    /// behind the fade, as does a pair with an Instant door on this side.
+    /// #5771: the far side of every link with an interior on one side is staged, whatever
+    /// the door looks like; worldspace gates, teleports within a worldspace, a partner that
+    /// leads elsewhere, a teleport within the place and an exterior of another worldspace
+    /// than the one drawn go behind black instead (none of them behind a loading screen).
     #[test]
-    fn the_far_doors_model_settles_the_class() {
-        let f = frame([0.0; 3], 0.0);
-        let far = DoorInputs { frame: Some(f), flags: 0, open_close: false, other_sequences: false, thickness: 10.0, marker: Some(f.world([0.0, 80.0, 0.0])) };
-        let model = |open_close, other_sequences, rig| FarModel { open_close, other_sequences, rig };
-        assert_eq!(final_class(DoorKind::Leaf, far, model(true, false, true)), PairClass::Walk);
-        assert_eq!(final_class(DoorKind::Sequenced, far, model(false, false, true)), PairClass::Walk, "a leaf swings");
-        assert_eq!(final_class(DoorKind::Leaf, far, model(true, true, true)), PairClass::Instant, "other sequences");
-        assert_eq!(final_class(DoorKind::Leaf, far, model(true, false, false)), PairClass::Instant, "drawn without a rig");
-        assert_eq!(final_class(DoorKind::Instant, far, model(true, false, true)), PairClass::Instant);
+    fn interior_links_are_staged_and_gates_go_behind_black() {
+        let mojave = Location { world: 0xDA726, interior: None };
+        let freeside = Location { world: 0x12D94D, interior: None };
+        let saloon = Location { world: 0xDA726, interior: Some(0x10618C) };
+        let back_room = Location { world: 0xDA726, interior: Some(0x10618D) };
+        assert_eq!(stage_rule(LinkKind::ExteriorInterior, true, saloon, mojave), Ok(()));
+        assert_eq!(stage_rule(LinkKind::InteriorExterior, true, mojave, saloon), Ok(()));
+        assert_eq!(stage_rule(LinkKind::InteriorInterior, true, back_room, saloon), Ok(()));
+        assert_eq!(stage_rule(LinkKind::WorldGate, true, freeside, mojave), Err("a worldspace gate"));
+        assert_eq!(stage_rule(LinkKind::SameWorld, true, mojave, mojave), Err("a teleport within the worldspace"));
+        assert_eq!(stage_rule(LinkKind::ExteriorInterior, false, saloon, mojave), Err("its partner leads elsewhere"));
+        assert_eq!(stage_rule(LinkKind::InteriorInterior, true, saloon, saloon), Err("a teleport within the place"));
+        assert_eq!(stage_rule(LinkKind::InteriorExterior, true, freeside, saloon), Err("outdoors in another worldspace than the one drawn"));
+    }
+
+    /// #5771: the staged place is ready once drawn for its own destination and in physics;
+    /// what is missing is named for the held black's watchdog.
+    #[test]
+    fn the_staged_place_is_ready_once_drawn_and_in_physics() {
+        let saloon = Location { world: 0xDA726, interior: Some(0x10618C) };
+        let link = DoorLink { dest: saloon, ..crate::seamless::tests::link(0x10636F, saloon) };
+        let drawn = StagedRender { dest: Some(saloon), settled: true };
+        assert_eq!(not_ready(&link, &drawn, true).count(), 0);
+        assert_eq!(not_ready(&link, &drawn, false).collect::<Vec<_>>(), ["its cells in physics"]);
+        let elsewhere = StagedRender { dest: Some(Location { interior: Some(1), ..saloon }), ..drawn };
+        assert_eq!(not_ready(&link, &elsewhere, true).collect::<Vec<_>>(), ["its cells to draw"]);
+        assert_eq!(not_ready(&link, &StagedRender::default(), false).collect::<Vec<_>>(), ["its cells to draw", "its cells in physics"]);
     }
 
     /// #5771: co-op keeps classic doors: a co-op game, a lobby hosted, joined or being

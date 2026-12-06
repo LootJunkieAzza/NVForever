@@ -1,11 +1,10 @@
-//! Door openings as planes, and the map from one door's place onto its partner's, for
+//! Door openings as planes, and the rigid move a seamless door crossing gives the view, for
 //! seamless doors (docs/design/seamless-doors.md, #5771).
 //!
 //! Everything here is NVForever's own design [design, #5771]: the original game shows a
 //! loading screen at every load door, so nothing below describes its behaviour. Game
-//! space, z up; headings are the game's compass headings (clockwise from +Y, degrees).
+//! space, z up; headings are the game's compass headings (clockwise from +Y).
 
-use crate::placed::door_flags;
 use crate::transform::{ref_rotation, Mat3};
 
 /// The opening of a door: its bottom centre on the leaf's mid-plane, the horizontal unit
@@ -36,44 +35,9 @@ impl DoorFrame {
         [u[0] * d[0] + u[1] * d[1], self.n[0] * d[0] + self.n[1] * d[1], p[2] - self.origin[2]]
     }
 
-    /// The world point of frame coordinates `l` ([`DoorFrame::local`] inverted).
-    pub fn world(&self, l: [f32; 3]) -> [f32; 3] {
-        let u = self.u();
-        [
-            self.origin[0] + u[0] * l[0] + self.n[0] * l[1],
-            self.origin[1] + u[1] * l[0] + self.n[1] * l[1],
-            self.origin[2] + l[2],
-        ]
-    }
-
     /// The centre of the opening.
     pub fn centre(&self) -> [f32; 3] {
         [self.origin[0], self.origin[1], self.origin[2] + self.height * 0.5]
-    }
-
-    /// Whether frame point `l` lies within the opening's rectangle, grown by `margin`.
-    pub fn within_opening(&self, l: [f32; 3], margin: f32) -> bool {
-        l[0].abs() <= self.half_width + margin && l[2] >= -margin && l[2] <= self.height + margin
-    }
-
-    /// The four corners of the opening (bottom left, bottom right, top right, top left,
-    /// seen from the front).
-    pub fn corners(&self) -> [[f32; 3]; 4] {
-        let (w, h) = (self.half_width, self.height);
-        [self.world([w, 0.0, 0.0]), self.world([-w, 0.0, 0.0]), self.world([-w, 0.0, h]), self.world([w, 0.0, h])]
-    }
-
-    /// Where segment `a`→`b` passes the opening's plane from its front to its back:
-    /// the fraction along the segment and the point, when the point lies within the
-    /// opening grown by `margin`.
-    pub fn crossing(&self, a: [f32; 3], b: [f32; 3], margin: f32) -> Option<(f32, [f32; 3])> {
-        let (la, lb) = (self.local(a), self.local(b));
-        if !(la[1] > 0.0 && lb[1] <= 0.0) {
-            return None;
-        }
-        let t = la[1] / (la[1] - lb[1]);
-        let p = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
-        self.within_opening(self.local(p), margin).then_some((t, p))
     }
 }
 
@@ -120,23 +84,18 @@ fn add(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 }
 
-/// The map from door A's place onto door B's: A's opening onto B's, turned half a turn
-/// about +z, so in front of A maps to behind B and behind A to in front of B; floors meet
-/// at the openings' bottoms [design, #5771].
+/// A rigid move from one place's coordinates into another's: turned `yaw` about +z around
+/// `from`, then put at `to`. A seamless crossing carries the view with it, from where the
+/// player stood to where they arrive [design, #5771].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PairTransform {
     pub from: [f32; 3],
     pub to: [f32; 3],
-    /// Counter-clockwise turn about +z (radians), `Rz(yaw)·n_A = -n_B`.
+    /// Counter-clockwise turn about +z (radians); it lowers a compass heading by as much.
     pub yaw: f32,
 }
 
 impl PairTransform {
-    pub fn between(a: &DoorFrame, b: &DoorFrame) -> PairTransform {
-        let yaw = (-b.n[1]).atan2(-b.n[0]) - a.n[1].atan2(a.n[0]);
-        PairTransform { from: a.origin, to: b.origin, yaw }
-    }
-
     /// A direction (or velocity): turned only.
     pub fn dir(&self, v: [f32; 3]) -> [f32; 3] {
         let (s, c) = self.yaw.sin_cos();
@@ -146,106 +105,6 @@ impl PairTransform {
     pub fn point(&self, p: [f32; 3]) -> [f32; 3] {
         let d = self.dir([p[0] - self.from[0], p[1] - self.from[1], 0.0]);
         [self.to[0] + d[0], self.to[1] + d[1], p[2] - self.from[2] + self.to[2]]
-    }
-
-    /// A compass heading (degrees, clockwise from +Y): a counter-clockwise turn lowers it.
-    pub fn heading_deg(&self, h: f32) -> f32 {
-        (h - self.yaw.to_degrees()).rem_euclid(360.0)
-    }
-
-    pub fn inverse(&self) -> PairTransform {
-        PairTransform { from: self.to, to: self.from, yaw: -self.yaw }
-    }
-}
-
-/// How a door goes through when seamless [design, #5771].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum DoorKind {
-    /// Its model has Open and Close sequences: it plays them.
-    Sequenced,
-    /// No sequences, one leaf: a generated swing about its vertical edge.
-    Leaf,
-    /// Anything else eligible (double doors, gates, ladders, hatches, elevators, force
-    /// fields): through at once behind a short fade.
-    Instant,
-}
-
-/// What [`classify`] reads about one door.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct DoorInputs {
-    pub frame: Option<DoorFrame>,
-    /// DOOR FNAM ([`door_flags`]).
-    pub flags: u8,
-    /// The model has both an Open and a Close sequence.
-    pub open_close: bool,
-    /// The model has sequences other than Open and Close (Forward, Backward, …).
-    pub other_sequences: bool,
-    /// The leaf's thickness (the thin extent of its bounds, scaled).
-    pub thickness: f32,
-    /// The partner's XTEL position: where arrivals stand in front of this door.
-    pub marker: Option<[f32; 3]>,
-}
-
-/// Rules of [`classify`] [design, #5771; tunable, see the survey counts in
-/// docs/design/seamless-doors.md].
-pub const MARKER_SIDE: f32 = 64.0;
-pub const MARKER_FRONT_MAX: f32 = 256.0;
-/// Widened from the plan's -12..60 after the survey of 2026-12-04: 40 arrival markers
-/// of the masters' interior links stand 13-24 units below the opening's bottom and 9
-/// stand 60-72 above it (docs/design/seamless-doors.md) [design, #5771].
-pub const MARKER_BELOW: f32 = -24.0;
-pub const MARKER_ABOVE: f32 = 72.0;
-/// Widened from the plan's 40..130 after the survey: single doors whose bounds take in
-/// their frame measure 130-152 wide (the Nipton town hall's inside door, 0x00130C7D, is
-/// 130.6); double doors start at 171 [design, #5771].
-pub const WIDTH_RANGE: std::ops::RangeInclusive<f32> = 40.0..=160.0;
-pub const HEIGHT_RANGE: std::ops::RangeInclusive<f32> = 100.0..=260.0;
-pub const LEAF_THICKNESS_MAX: f32 = 24.0;
-pub const LEAF_THICKNESS_OF_WIDTH: f32 = 0.3;
-
-/// The kind of a door, with the reason when it is [`DoorKind::Instant`] ("" otherwise).
-pub fn classify(i: &DoorInputs) -> (DoorKind, &'static str) {
-    let Some(f) = i.frame else { return (DoorKind::Instant, "not upright or no bounds") };
-    if i.flags & (door_flags::MINIMAL_USE | door_flags::HIDDEN | door_flags::SLIDING | door_flags::AUTOMATIC) != 0 {
-        return (DoorKind::Instant, "flag");
-    }
-    if i.other_sequences {
-        return (DoorKind::Instant, "other sequences");
-    }
-    let marker_ok = i.marker.is_some_and(|m| {
-        let [mu, mn, mz] = f.local(m);
-        mu.abs() <= f.half_width + MARKER_SIDE && mn > 0.0 && mn <= MARKER_FRONT_MAX && (MARKER_BELOW..=MARKER_ABOVE).contains(&mz)
-    });
-    if !marker_ok {
-        return (DoorKind::Instant, "marker");
-    }
-    let width = 2.0 * f.half_width;
-    if !WIDTH_RANGE.contains(&width) || !HEIGHT_RANGE.contains(&f.height) {
-        return (DoorKind::Instant, "size");
-    }
-    if i.open_close {
-        (DoorKind::Sequenced, "")
-    } else if i.thickness <= LEAF_THICKNESS_MAX && i.thickness <= LEAF_THICKNESS_OF_WIDTH * width {
-        (DoorKind::Leaf, "")
-    } else {
-        (DoorKind::Instant, "not a single leaf")
-    }
-}
-
-/// How a door pair goes through [design, #5771].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum PairClass {
-    /// Both doors open (sequences or a swing) and the player walks through.
-    Walk,
-    /// Through behind a short fade.
-    Instant,
-}
-
-pub fn pair_class(a: DoorKind, b: DoorKind) -> PairClass {
-    if a == DoorKind::Instant || b == DoorKind::Instant {
-        PairClass::Instant
-    } else {
-        PairClass::Walk
     }
 }
 
@@ -258,58 +117,29 @@ mod tests {
         a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-3)
     }
 
-    fn frame(origin: [f32; 3], heading: f32) -> DoorFrame {
-        DoorFrame { origin, n: [heading.sin(), heading.cos()], half_width: 45.0, height: 140.0 }
-    }
-
     const HOME: ([f32; 3], [f32; 3]) = ([-7.1, -45.3, -71.6], [2.8, 45.3, 71.6]);
 
     #[test]
-    fn local_and_world_round_trip() {
-        let f = frame([100.0, -40.0, 12.0], 0.7);
-        for p in [[0.0, 0.0, 0.0], [130.0, 20.0, -5.0], [-3.0, 1000.0, 77.0]] {
-            assert!(close(f.world(f.local(p)), p));
-        }
-        // The normal is the frame's second axis.
-        assert!(close(f.local([100.0 + 50.0 * 0.7f32.sin(), -40.0 + 50.0 * 0.7f32.cos(), 12.0]), [0.0, 50.0, 0.0]));
+    fn a_point_in_front_of_the_opening_is_along_its_normal() {
+        let (h, o) = (0.7f32, [100.0, -40.0, 12.0]);
+        let f = DoorFrame { origin: o, n: [h.sin(), h.cos()], half_width: 45.0, height: 140.0 };
+        assert!(close(f.local([o[0] + 50.0 * h.sin(), o[1] + 50.0 * h.cos(), 12.0]), [0.0, 50.0, 0.0]));
+        // The width axis is the normal turned a quarter turn counter-clockwise.
+        let u = f.u();
+        assert!(close(f.local([o[0] + 30.0 * u[0], o[1] + 30.0 * u[1], 40.0]), [30.0, 0.0, 28.0]));
+        assert!(close(f.centre(), [100.0, -40.0, 82.0]));
     }
 
+    /// The camera's carry at a crossing: the point the player stood on lands where they
+    /// arrive, everything else turned about it, heights shifted alike.
     #[test]
-    fn pair_maps_front_of_a_behind_b_and_back() {
-        let a = frame([0.0, 0.0, 0.0], 0.3);
-        let b = frame([5000.0, -200.0, 900.0], 2.1);
-        let m = PairTransform::between(&a, &b);
-        // 50 in front of A lands 50 behind B, 50 behind A lands 50 in front of B.
-        assert!(close(b.local(m.point(a.world([0.0, 50.0, 30.0]))), [0.0, -50.0, 30.0]));
-        assert!(close(b.local(m.point(a.world([10.0, -50.0, 0.0]))), [-10.0, 50.0, 0.0]));
-        // The opening maps onto the opening, and the normal onto the opposite normal.
-        assert!(close(m.point(a.origin), b.origin));
-        let nd = m.dir([a.n[0], a.n[1], 0.0]);
-        assert!(close(nd, [-b.n[0], -b.n[1], 0.0]));
-        // Inverse.
-        let inv = m.inverse();
-        for p in [[1.0, 2.0, 3.0], [-400.0, 77.0, -9.0]] {
-            assert!(close(inv.point(m.point(p)), p));
-            assert!(close(inv.dir(m.dir(p)), p));
-        }
-    }
-
-    #[test]
-    fn heading_follows_the_engine_rotation() {
-        for theta in [0.0, 0.4, FRAC_PI_2, 2.5, -1.2] {
-            // An object placed with rot.z = θ faces local +Y turned by the reference
-            // rotation: compass heading θ (clockwise from +Y).
-            let r = ref_rotation([0.0, 0.0, theta]);
-            let fwd = mat(&r, [0.0, 1.0, 0.0]);
-            let compass = fwd[0].atan2(fwd[1]);
-            assert!(((compass - theta + PI).rem_euclid(2.0 * PI) - PI).abs() < 1e-4, "{theta}");
-            // heading_deg agrees with dir.
-            let m = PairTransform { from: [0.0; 3], to: [0.0; 3], yaw: 0.9 };
-            let turned = m.dir(fwd);
-            let want = turned[0].atan2(turned[1]).to_degrees().rem_euclid(360.0);
-            let got = m.heading_deg(theta.to_degrees());
-            assert!(((got - want + 180.0).rem_euclid(360.0) - 180.0).abs() < 1e-2, "{theta}: {got} vs {want}");
-        }
+    fn a_cut_turns_about_where_the_player_stood_and_puts_it_where_they_arrive() {
+        let cut = PairTransform { from: [100.0, 200.0, 10.0], to: [-5000.0, 300.0, -40.0], yaw: FRAC_PI_2 };
+        assert!(close(cut.point(cut.from), cut.to));
+        assert!(close(cut.point([110.0, 200.0, 60.0]), [-5000.0, 310.0, 10.0]), "east of it turns to north of it");
+        assert!(close(cut.dir([1.0, 0.0, 0.5]), [0.0, 1.0, 0.5]));
+        let half = PairTransform { yaw: PI, ..cut };
+        assert!(close(half.dir([0.0, 1.0, 0.0]), [0.0, -1.0, 0.0]));
     }
 
     #[test]
@@ -324,41 +154,5 @@ mod tests {
         assert!(door_frame([0.0; 3], [FRAC_PI_2, 0.0, 0.0], 1.0, HOME, [100.0, 0.0, 0.0]).is_none());
         // Empty bounds have none.
         assert!(door_frame([0.0; 3], [0.0; 3], 1.0, ([0.0; 3], [0.0, 1.0, 1.0]), [1.0, 0.0, 0.0]).is_none());
-    }
-
-    fn inputs(bounds: ([f32; 3], [f32; 3]), rot: [f32; 3], marker: [f32; 3]) -> DoorInputs {
-        let frame = door_frame([0.0; 3], rot, 1.0, bounds, [100.0, 0.0, 0.0]);
-        let thickness = (bounds.1[0] - bounds.0[0]).min(bounds.1[1] - bounds.0[1]);
-        DoorInputs { frame, flags: 0, open_close: false, other_sequences: false, thickness, marker: Some(marker) }
-    }
-
-    #[test]
-    fn classify_rules() {
-        let at = [80.0, 0.0, -71.6];
-        let home = inputs(HOME, [0.0; 3], at);
-        assert_eq!(classify(&home), (DoorKind::Leaf, ""));
-        let wide = inputs(([-5.0, -91.0, -70.0], [5.0, 91.0, 70.0]), [0.0; 3], at);
-        assert_eq!(classify(&wide), (DoorKind::Instant, "size"));
-        let hatch = inputs(HOME, [FRAC_PI_2, 0.0, 0.0], at);
-        assert_eq!(classify(&hatch).0, DoorKind::Instant);
-        assert!(hatch.frame.is_none());
-        let below = inputs(HOME, [0.0; 3], [80.0, 0.0, -371.6]);
-        assert_eq!(classify(&below), (DoorKind::Instant, "marker"));
-        assert_eq!(classify(&DoorInputs { flags: door_flags::SLIDING, ..home }), (DoorKind::Instant, "flag"));
-        assert_eq!(classify(&DoorInputs { other_sequences: true, ..home }), (DoorKind::Instant, "other sequences"));
-        assert_eq!(classify(&DoorInputs { open_close: true, ..home }), (DoorKind::Sequenced, ""));
-        assert_eq!(classify(&DoorInputs { thickness: 30.0, ..home }), (DoorKind::Instant, "not a single leaf"));
-        assert_eq!(pair_class(DoorKind::Leaf, DoorKind::Sequenced), PairClass::Walk);
-        assert_eq!(pair_class(DoorKind::Leaf, DoorKind::Instant), PairClass::Instant);
-    }
-
-    #[test]
-    fn segment_crosses_only_the_opening_front_to_back() {
-        let f = frame([0.0; 3], 0.0);
-        let (t, p) = f.crossing([0.0, 100.0, 50.0], [0.0, -100.0, 50.0], 2.0).unwrap();
-        assert!((t - 0.5).abs() < 1e-5 && close(p, [0.0, 0.0, 50.0]));
-        assert!(f.crossing([0.0, -100.0, 50.0], [0.0, 100.0, 50.0], 2.0).is_none(), "back to front");
-        assert!(f.crossing([200.0, 100.0, 50.0], [200.0, -100.0, 50.0], 2.0).is_none(), "beside");
-        assert!(f.crossing([0.0, 100.0, 300.0], [0.0, -100.0, 300.0], 2.0).is_none(), "above");
     }
 }

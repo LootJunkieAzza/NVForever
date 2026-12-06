@@ -702,14 +702,15 @@ and whether the end of Open moves them) and `error`; `summary` aggregates them
 (`by_sequence_names`, `text_keys_by_sequence`, `durations`, `cycle_types`,
 `rigid_bodies`, `flags`). Notes: docs/spec-notes/doors.md.
 
-`fnvtool sim seamless-doors <data_dir> <plugin>... --schema <dir> [--nif-schema <dir>]`
+`fnvtool sim seamless-doors <data_dir> <plugin>... --schema <dir>`
 (`fnv.sim.seamless_doors/1`, #5771): every placed load door. `by_link` counts them by
 link (`ExteriorInterior`, `InteriorExterior`, `InteriorInterior`, `WorldGate`,
-`SameWorld`, `unresolved`), `by_class` by pair class (`walk`, `instant`, `classic`: not
-seamless or not mutual), `by_kind` by the door's own kind (`sequenced`, `leaf`,
-`instant`); `doors` lists `door`, `edid`, `model`, `link`, `mutual`, `kind`, `reason`
-(why a door is `instant`), `partner`, `partner_kind` and `class`. The rules:
-`fnv_world::doorway::classify`, docs/design/seamless-doors.md.
+`SameWorld`, `unresolved`), `by_way` by how they go with the Seamless doors row on
+(`ahead`: an interior on one side and a partner that leads back, so its far side can be
+loaded ahead; `black`: the travel goes on behind black); `doors` lists `door`, `edid`,
+`model`, `link`, `mutual`, `partner`, `way` and `frame` (the opening staging weighs:
+`width`, `height` and the arrival marker in it; null for a door with no upright frame).
+docs/design/seamless-doors.md.
 
 # Layer 5 (compiled scripts)
 
