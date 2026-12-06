@@ -1070,7 +1070,9 @@ impl FormCheck for HostForms {
         // A mod only in a slot the weapon has (WMI1 to WMI3, bits 1, 2, 4); an owner the
         // host's data has [design].
         let slots = nvf_play::coop_social::mod_slots(self.forms, FormId(form));
-        data.mods & !slots == 0 && data.owner.is_none_or(|o| self.sig(o).is_some())
+        // A magazine only in a weapon.
+        let weapon = self.forms.item(FormId(form)).is_some_and(|i| i.weapon_traits.is_some());
+        data.mods & !slots == 0 && (data.magazine.is_none() || weapon) && data.owner.is_none_or(|o| self.sig(o).is_some())
     }
     fn explosion(&self, form: u32) -> bool {
         self.sig(form) == Some(*b"EXPL")

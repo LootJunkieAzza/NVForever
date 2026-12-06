@@ -78,12 +78,22 @@ A refused action is dropped and counted (`Session::guard_stats`). A guest's stat
     resent or replayed buy is ignored, not answered), the buyer takes a sale or a refusal
     only for the deal it names, and the host passes a buy's deal once. A double press is not
     a second buy.
-  - The count asked for can go down to 0: nothing moves, nothing is paid, nothing is sent.
+  - The count asked for can go down to 0: nothing moves and nothing is paid. A row asked
+    for (not one bought) is withdrawn, and the owner is told with a request of 0 so its
+    screen stops showing the ask.
+  - The host forgets a session's deals when a session new to it starts under that nonce (a
+    guest that left co-op counts its nonces and deals from the start again); it forgets the
+    oldest deals first. The owner checks a sale as the host's rule does (groups add up, in
+    bounds, mods in the weapon's slots, a known owner) before the units leave, so a sale
+    the host would drop is refused, not half done.
   - A player's pickup of another's dropped item is the host's to decide: the game's own
     pickup puts it in the guest's inventory, the guest takes it out again and holds it, and
     the host's answer (`Loose::Granted` to the one that was first, `Loose::Refused` to any
     other) puts it back or drops it, so two players grabbing one item leave it with exactly
-    one. Net `VERSION` 179.
+    one. The units held go back in when the host does not answer in 30 s or the link goes;
+    a refusal for nothing held takes exactly the units it names, none if there are none; a
+    pickup in the frame the host's word that it took the item arrives is asked of the host
+    like any other. Net `VERSION` 179.
 
 ## One conversation per NPC (`nvf_play::coop_talk`)
 

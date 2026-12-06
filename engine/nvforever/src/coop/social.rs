@@ -23,7 +23,7 @@ use nvf_play::coop_social::duel::DELAY_MS;
 use nvf_play::coop_social::trade::{cost, PRICE_MAX};
 use nvf_coop::repl::ItemData;
 use nvf_play::coop_social::wire::{Data, Msg, Units};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use nvf_play::coop_tables::{game, Tables, R};
@@ -48,7 +48,7 @@ struct OpenInner {
     invited_at: BTreeMap<u8, Instant>,
     /// The trade buys let through, (session nonce, buyer, deal), the newest
     /// [`DEALS_KEPT`]: a deal passes once.
-    deals: BTreeSet<(u16, u8, u32)>,
+    deals: VecDeque<(u16, u8, u32)>,
 }
 
 /// How many trade deals the host remembers [design: as many as the owner does, per
@@ -69,6 +69,12 @@ impl Open {
     /// `by` invited `to` to the session `nonce`.
     pub(super) fn invited(&self, nonce: u16, by: u8, to: u8) {
         let mut o = self.lock();
+        // A session new to the host starts with no deals: a guest that left co-op and
+        // came back counts its nonces and deals from the start again, and its first buys
+        // are not the old session's. (A repeated invitation of an open session keeps them.)
+        if !o.sessions.iter().any(|e| e.0 == nonce && e.1 == by) {
+            o.deals.retain(|d| d.0 != nonce);
+        }
         o.sessions.retain(|e| !(e.0 == nonce && e.1 == by));
         o.sessions.push_back((nonce, by, to));
         // Only this inviter's own oldest go: one player's invitations never end another
@@ -94,11 +100,13 @@ impl Open {
     /// is the host's to drop, before it reaches the owner).
     fn deal_once(&self, nonce: u16, from: u8, deal: u32) -> bool {
         let mut o = self.lock();
-        if !o.deals.insert((nonce, from, deal)) {
+        if o.deals.contains(&(nonce, from, deal)) {
             return false;
         }
+        o.deals.push_back((nonce, from, deal));
+        // The oldest go first.
         while o.deals.len() > DEALS_KEPT {
-            o.deals.pop_first();
+            o.deals.pop_front();
         }
         true
     }
@@ -169,7 +177,8 @@ impl GameRule for Social {
         let priced = |item: u32, units: &Units, count: u16, each: u32| count >= 1 && (1..=PRICE_MAX).contains(&each) && cost(each, count).is_some() && item_ok(item) && units_ok(item, units);
         let in_bounds = match m {
             Msg::TradeStock { items, .. } => items.iter().all(|(item, units, count)| *count >= 1 && item_ok(*item) && units_ok(*item, units)),
-            Msg::TradeRequest { item, units, count, .. } => count >= 1 && item_ok(item) && units_ok(item, &units),
+            // (a count of 0 withdraws the request)
+            Msg::TradeRequest { item, units, .. } => item_ok(item) && units_ok(item, &units),
             Msg::TradePrice { item, units, each, .. } => each <= PRICE_MAX && item_ok(item) && units_ok(item, &units),
             Msg::TradeBuy { item, units, count, each, .. } | Msg::TradeRefused { item, units, count, each, .. } => priced(item, &units, count, each),
             // The units a sale hands over add up to what was bought, each in bounds.
@@ -419,6 +428,43 @@ mod tests {
     }
 
     #[test]
+    fn a_guest_that_comes_back_buys_again_under_its_restarted_nonces_and_deals() {
+        let open = Open::default();
+        let acts = host_rules(open.clone());
+        let now = Instant::now();
+        let nonce = 1 << 12 | 3;
+        let n = std::cell::Cell::new(0u64);
+        let ok = |m: Msg| {
+            n.set(n.get() + 1);
+            check_forms(&acts, 1, game::SOCIAL, 2, m.encode(), now + Duration::from_secs(n.get()))
+        };
+        let buy = |deal| Msg::TradeBuy { nonce, deal, item: 0x100, units: Units::default(), count: 2, each: 10 };
+        let replay = Verdict::Drop(Reason::Rule("social: a trade deal that was heard before"));
+        open.invited(nonce, 1, 2);
+        assert_eq!(ok(buy(1)), Verdict::Accept);
+        // The same session invited again (a repeated invitation): its deals stay.
+        open.invited(nonce, 1, 2);
+        assert_eq!(ok(buy(1)), replay, "a repeated invitation does not forget the deal");
+        // The guest left co-op and came back: its session is new to the host (the old one
+        // ended), and its counters start again at the same nonce and deal 1.
+        open.0.lock().unwrap().sessions.clear();
+        open.invited(nonce, 1, 2);
+        assert_eq!(ok(buy(1)), Verdict::Accept, "the first buy of the new session passes");
+        assert_eq!(ok(buy(1)), replay, "and still only once");
+    }
+
+    #[test]
+    fn the_hosts_deal_memory_forgets_the_oldest_first() {
+        let open = Open::default();
+        for deal in 1..=(DEALS_KEPT as u32 + 10) {
+            assert!(open.deal_once(1 << 12 | 1, 1, deal));
+        }
+        assert_eq!(open.lock().deals.len(), DEALS_KEPT);
+        assert!(open.deal_once(1 << 12 | 1, 1, 1), "the oldest was forgotten");
+        assert!(!open.deal_once(1 << 12 | 1, 1, DEALS_KEPT as u32 + 10), "the newest is remembered");
+    }
+
+    #[test]
     fn a_trades_units_and_what_a_sale_hands_over_are_bounded() {
         let open = Open::default();
         let acts = host_rules(open.clone());
@@ -514,7 +560,7 @@ mod tests {
         assert_eq!(ok(Msg::TradeStock { nonce, page: 0, pages: 1, items: vec![(0x100, P, 1), (0x9999, P, 1)] }), refused, "not an item");
         // A request.
         assert_eq!(ok(Msg::TradeRequest { nonce, item: 0x100, units: P, count: 1 }), Verdict::Accept);
-        assert_eq!(ok(Msg::TradeRequest { nonce, item: 0x100, units: P, count: 0 }), refused);
+        assert_eq!(ok(Msg::TradeRequest { nonce, item: 0x100, units: P, count: 0 }), Verdict::Accept, "a request withdrawn");
         assert_eq!(ok(Msg::TradeRequest { nonce, item: 0x9999, units: P, count: 1 }), refused);
         // A price: 0 declines, over PRICE_MAX is refused.
         assert_eq!(ok(Msg::TradePrice { nonce, item: 0x100, units: P, each: 0 }), Verdict::Accept);

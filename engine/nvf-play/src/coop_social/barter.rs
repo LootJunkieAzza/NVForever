@@ -263,8 +263,9 @@ pub fn command(m: &mut MenuModel, book: &mut Trade, cmd: Command, my_caps: u32) 
                         }
                     }
                     // A count of 0 moves nothing and costs nothing: the row's ask (if it is not
-                    // being bought) is dropped here, and nothing is sent.
-                    (Some((item, units)), false) if q.amount == 0 => book.asks.retain(|a| !(a.item == item && a.units == units && !matches!(a.state, AskState::Buying(_)))),
+                    // being bought, or bought) is dropped, and the owner told, so its screen
+                    // stops showing "asks for N".
+                    (Some((item, units)), false) if q.amount == 0 => fx.extend(book.withdraw(item, units).map(Effect::Send)),
                     (Some((item, units)), false) => ask(book, item, units, q.amount.clamp(1, u16::MAX as i32) as u16, &mut fx),
                     (None, _) => {}
                 }
@@ -478,8 +479,19 @@ mod tests {
         assert_eq!(buyer.asks.len(), 1);
         command(&mut bm, &mut buyer, Command::One, 100);
         command(&mut bm, &mut buyer, Command::Amount(0), 100);
-        assert!(command(&mut bm, &mut buyer, Command::AmountOk, 100).is_empty());
+        let fx = command(&mut bm, &mut buyer, Command::AmountOk, 100);
         assert!(buyer.asks.is_empty(), "the row is not asked for any more");
+        // The owner is told, so its screen stops showing the ask.
+        assert_eq!(sent(&fx), vec![Msg::TradeRequest { nonce: buyer.nonce, item: STIM, units: P, count: 0 }]);
+        owner.request_heard(STIM, P, 2, 5, 75);
+        assert_eq!(owner.offers.len(), 1);
+        owner.request_heard(STIM, P, 0, 5, 75);
+        assert!(owner.offers.is_empty(), "the withdrawal clears the owner's offer row");
+        // A row bought is not withdrawn: its ask stays (the items are coming) and nothing is sent.
+        buyer.asks.push(Ask { item: STIM, units: P, count: 2, state: AskState::Bought, deal: 1, got: vec![] });
+        assert_eq!(buyer.withdraw(STIM, P), None);
+        assert_eq!(buyer.asks.len(), 1);
+        buyer.asks.clear();
         // The price prompt still starts at 1 (a price of 0 is a refusal, its own command).
         owner.request_heard(STIM, P, 3, 5, 75);
         let f = forms();

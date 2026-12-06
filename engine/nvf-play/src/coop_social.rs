@@ -584,6 +584,16 @@ pub fn mod_slots(forms: &fnv_sim::forms::FormStore, item: FormId) -> u8 {
     forms.item(item).and_then(|i| i.weapon_traits.as_ref()).map_or(0, |t| t.mods.iter().enumerate().map(|(n, m)| u8::from(m.is_some()) << n).sum::<u8>())
 }
 
+/// Whether the host's rule lets this sale through (`nvforever`'s social rule for
+/// [`Msg::TradeSold`]): groups that add up to `count`, each in bounds, in the item's mod
+/// slots, with an owner the load order has. The owner checks it before the units go.
+pub fn sale_passes(forms: &fnv_sim::forms::FormStore, item: FormId, count: u16, msg: &Msg) -> bool {
+    let Msg::TradeSold { groups, .. } = msg else { return false };
+    let slots = mod_slots(forms, item);
+    groups.iter().map(|g| u32::from(g.1)).sum::<u32>() == u32::from(count)
+        && groups.iter().all(|(d, n)| *n >= 1 && d.in_bounds() && d.mods & !slots == 0 && d.owner.is_none_or(|o| forms.sig(FormId(o)).is_some()))
+}
+
 fn close_trade(s: &mut Social, now: f32) {
     if let Some(t) = s.trade.as_mut() {
         t.closing.get_or_insert(now);
@@ -958,7 +968,11 @@ fn trade_heard(s: &mut Social, m: Msg, sim: &SimState, now: f32, out: &mut Vec<(
         Msg::TradeRequest { item, units, count, .. } => {
             let value = sim.forms.item(FormId(item)).and_then(|i| i.value).unwrap_or(1).max(1) as u32;
             t.book.request_heard(item, units, count, have(item, units), value);
-            say = Some(trf("{name} asks for {count} x {item}: set your price", &[("name", &t.name), ("count", &count), ("item", &item_name(sim, item))]));
+            say = Some(if count == 0 {
+                trf("{name} no longer asks for {item}", &[("name", &t.name), ("item", &item_name(sim, item))])
+            } else {
+                trf("{name} asks for {count} x {item}: set your price", &[("name", &t.name), ("count", &count), ("item", &item_name(sim, item))])
+            });
         }
         Msg::TradePrice { item, units, each, .. } => {
             t.book.price_heard(item, units, each);
@@ -1044,9 +1058,21 @@ fn trade_step(real: Res<Time<Real>>, mut social: ResMut<Social>, mut tables: Res
     for sale in std::mem::take(&mut s.sales) {
         match take_units(&mut sim, FormId(sale.item), sale.units, sale.count) {
             Some(taken) => {
-                let _ = sim.world.add_item(FormId::PLAYER_REF, fnv_game::caravan::CAPS, sale.caps.min(i32::MAX as u32) as i32);
                 let groups = taken.iter().map(|(e, n)| (Data::of(e), u16::try_from(*n).unwrap_or(u16::MAX))).collect();
-                out.push((sale.with, Trade::sold_msg(sale.nonce, sale.deal, sale.item, sale.units, sale.count, sale.each, groups)));
+                let msg = Trade::sold_msg(sale.nonce, sale.deal, sale.item, sale.units, sale.count, sale.each, groups);
+                // The host passes a sale only if its groups are what the item can have; one
+                // it would drop is not committed (units gone, caps unpaid): the units go
+                // back and the buy is refused.
+                if !sale_passes(sim.forms, FormId(sale.item), sale.count, &msg) {
+                    info!("co-op social: trade: the units of {} × {} are not ones the host would pass: the buy is refused", sale.count, FormId(sale.item));
+                    for (e, n) in taken {
+                        let _ = sim.world.add_item_extra(FormId::PLAYER_REF, FormId(sale.item), n, e);
+                    }
+                    out.push((sale.with, Trade::refused_msg(sale.nonce, sale.deal, sale.item, sale.units, sale.count, sale.each)));
+                    continue;
+                }
+                let _ = sim.world.add_item(FormId::PLAYER_REF, fnv_game::caravan::CAPS, sale.caps.min(i32::MAX as u32) as i32);
+                out.push((sale.with, msg));
             }
             None => {
                 info!("co-op social: trade: {} × {} are gone from the inventory: the buy is refused", sale.count, FormId(sale.item));
@@ -1228,6 +1254,20 @@ mod tests {
 
     fn gun_groups(sim: &SimState) -> Vec<(fnv_sim::inventory::Extra, i32)> {
         sim.world.peek(FormId::PLAYER_REF).and_then(|s| s.inventory.as_ref()).map_or_else(Vec::new, |i| i.groups().filter(|g| g.0 == FormId(GUN)).map(|g| (g.1, g.2)).collect())
+    }
+
+    /// What the host would drop is not committed by the owner: a sale of units whose owner
+    /// the load order lacks, a mod the weapon has no slot for, or groups that do not add up.
+    #[test]
+    fn a_sale_the_host_would_drop_is_not_committed() {
+        let sim = gun_sim();
+        let sold = |count: u16, groups: Vec<(Data, u16)>| Trade::sold_msg(1, 1, GUN, Units::default(), count, 10, groups);
+        let good = Data { condition: Some(0.4), mods: 1, magazine: Some(0), owner: Some(7) };
+        assert!(sale_passes(sim.forms, FormId(GUN), 2, &sold(2, vec![(good, 2)])));
+        assert!(!sale_passes(sim.forms, FormId(GUN), 2, &sold(2, vec![(Data { owner: Some(0xBAD), ..good }, 2)])), "an owner the host's data lacks");
+        assert!(!sale_passes(sim.forms, FormId(GUN), 2, &sold(2, vec![(Data { mods: 2, ..good }, 2)])), "a mod slot the weapon lacks");
+        assert!(!sale_passes(sim.forms, FormId(GUN), 3, &sold(3, vec![(good, 2)])), "groups that fall short");
+        assert!(!sale_passes(sim.forms, FormId(GUN), 1, &Trade::refused_msg(1, 1, GUN, Units::default(), 1, 10)), "not a sale");
     }
 
     /// A paid trade end to end on the two inventories: the seller's units out with their

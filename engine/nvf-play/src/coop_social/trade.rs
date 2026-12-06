@@ -157,6 +157,14 @@ impl Trade {
         Ok(Msg::TradeRequest { nonce: self.nonce, item, units, count })
     }
 
+    /// This player no longer asks for `item`'s `units`: the ask goes (not one being bought or
+    /// bought) and the owner is told with a request of 0, so its screen stops showing it.
+    pub fn withdraw(&mut self, item: u32, units: Units) -> Option<Msg> {
+        let before = self.asks.len();
+        self.asks.retain(|a| !(a.item == item && a.units == units && !matches!(a.state, AskState::Buying(_) | AskState::Bought)));
+        (self.asks.len() < before).then_some(Msg::TradeRequest { nonce: self.nonce, item, units, count: 0 })
+    }
+
     /// The other asked for `count` of `item`'s `units`; this player has `have`; `value` is
     /// the item's own worth, the price it starts at.
     pub fn request_heard(&mut self, item: u32, units: Units, count: u16, have: u16, value: u32) {

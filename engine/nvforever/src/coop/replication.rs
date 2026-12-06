@@ -540,7 +540,12 @@ pub(super) fn replicate(
         if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
             rt.game.coop_effects = None;
         }
-        if !coop.repl.shadows.is_empty() || !coop.repl.slow.is_empty() {
+        // The link is gone with pickups still waiting for the host: nothing will answer
+        // them, the units go back in the inventory before the state is dropped.
+        if let Some(s) = sim.as_deref_mut().filter(|_| !coop.repl.held.is_empty()) {
+            return_held(s, &mut coop.repl);
+        }
+        if !coop.repl.shadows.is_empty() || !coop.repl.slow.is_empty() || !coop.repl.held.is_empty() {
             coop.repl = Repl::default();
         }
         if let Some(p) = phys.as_deref_mut().filter(|p| !p.follow_only.is_empty()) {
@@ -1030,6 +1035,10 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                         if let Value::Pose { bones } = &c.value {
                             r.poses_in.push((c.reference, bones.clone()));
                         }
+                        // This player's own pickup of the item, in this very frame, before the
+                        // host's word that it took it: both took it, and the host's player has
+                        // it. The pickup is asked of the host like any other (and refused).
+                        let took_here_first = took_here_first(sim, &c);
                         let followed = followed_place(&r.heard_place, sim, &c);
                         if matches!(c.value, Value::Place { .. }) {
                             r.heard_place.insert(c.reference, c.value.clone());
@@ -1061,7 +1070,7 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                             Value::Item { base, count, .. } if !sim.world.peek(FormId(c.reference)).is_some_and(|s| s.deleted()) => {
                                 r.shared.insert(c.reference, (base, count));
                             }
-                            Value::Enabled { deleted: true, .. } if r.shared.contains_key(&c.reference) => {
+                            Value::Enabled { deleted: true, .. } if r.shared.contains_key(&c.reference) && !took_here_first => {
                                 r.host_took.insert(c.reference);
                             }
                             _ => {}
@@ -1484,6 +1493,17 @@ fn settle_pickup(sim: &mut nvf_play::sim::SimState, held: Held, granted: bool) -
     sim.world.add_item_extra(FormId::PLAYER_REF, held.base, held.count, held.extra).map_or(0, |_| held.count)
 }
 
+/// The host's word that it took the item `c` names, heard after this player's own pickup of
+/// it: the item is already deleted here, so both took it.
+fn took_here_first(sim: &nvf_play::sim::SimState, c: &repl::Change) -> bool {
+    matches!(c.value, Value::Enabled { deleted: true, .. }) && sim.world.peek(FormId(c.reference)).is_some_and(|s| s.deleted())
+}
+
+/// Every pickup still held out of the inventory goes back in (the host cannot answer it).
+fn return_held(sim: &mut nvf_play::sim::SimState, r: &mut Repl) -> i32 {
+    r.held.drain().map(|(_, held)| settle_pickup(sim, held, true)).sum()
+}
+
 /// A guest: the host's answer about its drop or pickup.
 fn guest_loose(link: &Link, r: &mut Repl, sim: &mut nvf_play::sim::SimState, l: Loose, moved: &mut Vec<u32>) {
     match l {
@@ -1534,6 +1554,9 @@ fn guest_loose(link: &Link, r: &mut Repl, sim: &mut nvf_play::sim::SimState, l: 
                 let _ = settle_pickup(sim, held, false);
                 info!("replication: another player took {reference:#010X} first: this player does not get it");
             } else {
+                // Not held (its units went back after the 30 s, or its own drop taken back
+                // before the host made it): exactly the units the refusal names come out,
+                // none if there are none.
                 let back = give_back(sim, FormId(base), count, &data);
                 info!("replication: another player took {} {reference:#010X} first: {back} of {count} given back", sim.name(FormId(base)).unwrap_or("?"));
             }
@@ -1543,12 +1566,12 @@ fn guest_loose(link: &Link, r: &mut Repl, sim: &mut nvf_play::sim::SimState, l: 
 }
 
 /// Give back what this game's pickup put in the inventory of an item another player took
-/// first: `count` of `base` with `data`'s condition and mods, those units and not whichever
-/// of the same item come first (a damaged weapon's refusal must not take a sound one).
+/// first: `count` of `base` with exactly `data`'s condition, mods, magazine and owner, not
+/// whichever of the same item come first (a damaged weapon's refusal must not take a sound one).
 /// Returns how many went.
 fn give_back(sim: &mut nvf_play::sim::SimState, base: FormId, count: i32, data: &ItemData) -> i32 {
-    let units = fnv_sim::inventory::Pick::row(Some(data.condition.unwrap_or(1.0)), data.mods);
-    sim.world.inventory_mut(FormId::PLAYER_REF).map_or(0, |inv| inv.take_at(base, count, units).iter().map(|g| g.1).sum())
+    // Exactly the units named (condition, mods, magazine and owner), as a held pickup comes out.
+    hold_pickup(sim, base, &extra_of(data), count, 0.0).map_or(0, |h| h.count)
 }
 
 /// A guest: its own drops that came to rest go to the host, and its pickups of the
@@ -2094,6 +2117,51 @@ mod tests {
         // Nothing of those units left: nothing taken.
         assert_eq!(give_back(&mut g, FormId(GUN), 1, &data_of(&worn_gun())), 0);
         assert_eq!(g.world.peek(FormId::PLAYER_REF).and_then(|s| s.inventory.as_ref()).unwrap().count(FormId(GUN)), 1);
+    }
+
+    /// The link goes with a pickup held: its units go back in the inventory.
+    #[test]
+    fn pickups_held_when_the_link_goes_go_back_in_the_inventory() {
+        let e = worn_gun();
+        let (mut host, mut a, mut guest) = (carrying(&[]), carrying(&[(e, 1)]), carrying(&[]));
+        let d = drop_by_hand(&mut a, 1, &e);
+        let made = guest_drop_to_host(&a, &mut host, d);
+        host_shows_to(&host, made, &mut guest);
+        let held = guest_grabs(&mut guest, made);
+        let mut r = Repl::default();
+        r.held.insert(made.0, held);
+        assert_eq!(return_held(&mut guest, &mut r), 1);
+        assert!(r.held.is_empty());
+        assert_eq!(gun_groups(&guest), vec![(e, 1)], "the very unit, back in");
+    }
+
+    /// A pickup in the frame the host's word that it took the item arrives is the guest's own
+    /// as well: the pickup is asked of the host, not taken as the host's alone.
+    #[test]
+    fn the_hosts_word_after_this_players_own_pickup_is_not_the_hosts_alone() {
+        let e = worn_gun();
+        let (mut host, mut a, mut guest) = (carrying(&[]), carrying(&[(e, 1)]), carrying(&[]));
+        let d = drop_by_hand(&mut a, 1, &e);
+        let made = guest_drop_to_host(&a, &mut host, d);
+        host_shows_to(&host, made, &mut guest);
+        let word = repl::Change { reference: made.0, value: Value::Enabled { enabled: false, deleted: true } };
+        assert!(!took_here_first(&guest, &word), "the item still lies here: the host took it");
+        pick_up(&mut guest, made);
+        assert!(took_here_first(&guest, &word), "this player had it already");
+    }
+
+    /// A refusal that names units takes exactly those from the inventory, not another unit of
+    /// the same condition and mods with another owner or magazine.
+    #[test]
+    fn a_late_refusal_takes_exactly_the_units_it_names() {
+        let mut g = gun_world();
+        let other = fnv_sim::inventory::Extra { owner: None, magazine: Some(2), ..worn_gun() };
+        g.world.add_item_extra(FormId::PLAYER_REF, FormId(GUN), 1, other).unwrap();
+        assert_eq!(give_back(&mut g, FormId(GUN), 1, &data_of(&worn_gun())), 0, "none of the named units: nothing goes");
+        assert_eq!(gun_groups(&g), vec![(other, 1)]);
+        g.world.add_item_extra(FormId::PLAYER_REF, FormId(GUN), 1, worn_gun()).unwrap();
+        assert_eq!(give_back(&mut g, FormId(GUN), 1, &data_of(&worn_gun())), 1);
+        assert_eq!(gun_groups(&g), vec![(other, 1)]);
     }
 
     /// A value that differs only in what the drop carries is another value: a digest finds
