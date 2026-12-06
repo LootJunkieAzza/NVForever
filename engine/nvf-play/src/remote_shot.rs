@@ -138,7 +138,7 @@ impl Flight {
             let dir = if len > 1e-3 { vec::scale(d, 1.0 / len) } else { self.dir };
             return Some(ShotVisual { id: self.id, projectile: self.proj, owner: self.owner, pos: from, dir, beam: Some(len), travelled: len, strength: beam_strength(true, self.left, self.fade) });
         }
-        self.p.alive.then(|| ShotVisual { id: self.id, projectile: self.proj, owner: self.owner, pos: self.p.pos, dir: self.dir, beam: None, travelled: self.p.travelled, strength: 1.0 })
+        self.p.alive.then_some(ShotVisual { id: self.id, projectile: self.proj, owner: self.owner, pos: self.p.pos, dir: self.dir, beam: None, travelled: self.p.travelled, strength: 1.0 })
     }
 }
 
