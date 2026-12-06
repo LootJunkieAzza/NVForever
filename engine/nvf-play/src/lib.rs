@@ -12,6 +12,11 @@
 //! [`dialogue_look`] turns the player's view to the actor they talk to.
 
 pub mod after_combat;
+pub mod armwrestle;
+pub mod armwrestle_coop;
+pub mod drink_coop;
+pub mod drink_contest;
+pub mod drink_world;
 pub mod game_files;
 pub mod activate;
 pub mod visual_root_cache;
@@ -46,6 +51,7 @@ pub mod coop_subtitles;
 pub mod coop_social;
 pub mod coop_tables;
 pub mod coop_talk;
+pub mod extra_games;
 pub mod coop_progress;
 pub mod corner_messages;
 pub mod crafting;
@@ -118,6 +124,7 @@ pub mod roulette;
 pub mod slots;
 pub mod smooth_terrain;
 pub mod softlock;
+pub mod stake;
 pub mod blackjack;
 pub mod borders;
 pub mod companion_wheel;
@@ -571,9 +578,14 @@ impl Plugin for PlayPlugin {
             .add_plugins(save::SavePlugin)
             .add_plugins(main_menu::MainMenuPlugin)
             .add_plugins(lobby::LobbyPlugin)
+            // Arm wrestling at the saloon's table (an Extra co-op game, `extra_games`).
+            .add_plugins((armwrestle::ArmWrestlePlugin, armwrestle_coop::ArmCoopPlugin))
+            // The drinking contest at the saloon's bar (an Extra co-op game): the game, its stake page and
+            // co-op, and its bottle in the world.
+            .add_plugins((drink_contest::DrinkContestPlugin, drink_coop::DrinkCoopPlugin, drink_world::DrinkWorldPlugin))
             // Co-op's social layer: the interaction wheel, one conversation per NPC, name
             // tags and pings, emotes (nothing runs outside a session but the emote wheel).
-            .add_plugins((coop_social::CoopSocialPlugin, coop_talk::CoopTalkPlugin, world_marks::WorldMarksPlugin, emotes::EmotesPlugin, safe_zone::SafeZonePlugin))
+            .add_plugins((coop_social::CoopSocialPlugin, coop_talk::CoopTalkPlugin, extra_games::ExtraGamesPlugin, world_marks::WorldMarksPlugin, emotes::EmotesPlugin, safe_zone::SafeZonePlugin))
             .add_plugins(ui_pointer::UiPointerPlugin)
             .add_plugins(intro::IntroPlugin)
             .add_plugins(screen_splatter::ScreenSplatterPlugin)
