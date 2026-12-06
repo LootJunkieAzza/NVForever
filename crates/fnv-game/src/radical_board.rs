@@ -21,7 +21,10 @@
 //!   trick, 7 release (the trick is cleared), 8 finish at the final roll/yaw (answers
 //!   whether it could), 9 and 10 the drawn roll and yaw. The scripts' constants for the
 //!   ollie: kick 600 (×(1 + 0.15 × charge)), frequency 10, damping 0.6, largest pitch 36;
-//!   for the catch: assist 0.08, rate 900.
+//!   for the catch: assist 0.08, rate 900. The scripts finish the catch (8) and release
+//!   (7) in one frame, while the rider's trick clip blends out over 0.08 s; a release
+//!   eases the lift down over that blend ([`SETTLE_SECONDS`]), driven by the no-trick
+//!   calls (6) the render function makes every frame with the frame's seconds.
 //! - `Radical\placeholder_board.nif` [observed: `fnvtool nif scene`]: the root node holds
 //!   the deck rig, the wheels (at x ±6.2, y ±18, z −4.5; front at +y, left at −x) and the
 //!   trucks, so the whole board turns with the root.
@@ -56,6 +59,11 @@ const CATCH_DONE: f64 = 0.5;
 /// The ollie's defaults when its optional arguments are left out [observed: the values
 /// the scripts set in their auxiliary variables].
 const OLLIE_DEFAULTS: [f64; 5] = [0.0, 600.0, 10.0, 0.6, 36.0];
+/// How long a released trick's lift and pitch take to settle back to none: the time the
+/// scripts blend the trick clip out over at release [observed: `skttrickreturn` gives
+/// DeactivateAnim the auxiliary `*_SkateTestTrickBlend`, which they set to 0.08], so the
+/// deck comes down as the rider's feet do instead of dropping in one frame [design].
+pub const SETTLE_SECONDS: f64 = 0.08;
 
 /// How the deck is turned from where the scripts put it: degrees, and rise in the
 /// scripts' units ([`RISE_UNITS`]).
@@ -86,7 +94,22 @@ pub struct BoardMotion {
     pub catch_target: Option<(f64, f64)>,
     /// The ollie's pitch last drawn.
     pub ollie_pitch: f64,
+    /// A released trick's lift and pitch settling back ([`settle_pose`]): the pose at
+    /// release and the seconds since, advanced by the no-trick calls (mode 6).
+    pub settle: Option<(DeckPose, f64)>,
     written: Option<Written>,
+}
+
+/// A released trick's pose `elapsed` seconds after release: its lift and pitch eased to
+/// none over `seconds` (smoothstep), its roll and yaw none (a finished trick ends at
+/// a whole roll and a half yaw, which draws the board as it lies); `None` once settled.
+pub fn settle_pose(start: &DeckPose, elapsed: f64, seconds: f64) -> Option<DeckPose> {
+    if seconds <= 0.0 || elapsed >= seconds {
+        return None;
+    }
+    let k = (elapsed / seconds).clamp(0.0, 1.0);
+    let keep = 1.0 - k * k * (3.0 - 2.0 * k);
+    Some(DeckPose { rise: start.rise * keep, pitch: start.pitch * keep, roll: 0.0, yaw: 0.0 })
 }
 
 /// The ollie's pitch (degrees, nose up) at `clock` seconds into the ollie: 0 before the
@@ -201,6 +224,7 @@ pub(crate) fn ollie_board(g: &mut Game, args: &[XVal]) -> f64 {
     let pitch = ollie_pitch(a[0], a[1], a[2], a[3], a[4], a[5], a[6]);
     tracing::debug!(target: "fnv_game::radical_board", "ollie board {a:?} -> pitch {pitch:.2}");
     g.radical_cmds.board.ollie_pitch = pitch;
+    g.radical_cmds.board.settle = None;
     f64::from(u8::from(draw(g, &DeckPose { pitch, ..DeckPose::default() }, TAIL_PIVOT)))
 }
 
@@ -214,15 +238,30 @@ pub(crate) fn board_trick(g: &mut Game, args: &[XVal]) -> f64 {
     let present = nif_blocks::local_place(g, FormId::PLAYER_REF, VIEW, BOARD).is_some();
     let m = &mut g.radical_cmds.board;
     match mode {
-        0 | 7 => {
+        // A reset puts the board back at once; a release lets the lift settle.
+        0 => {
             m.trick = None;
             m.catch_target = None;
+            m.settle = None;
             restore(g);
+            1.0
+        }
+        7 => {
+            let released = m.trick.take();
+            m.catch_target = None;
+            m.settle = released.map(|p| (p, 0.0));
+            match released.and_then(|p| settle_pose(&p, 0.0, SETTLE_SECONDS)) {
+                Some(pose) => {
+                    draw(g, &pose, MIDDLE_PIVOT);
+                }
+                None => restore(g),
+            }
             1.0
         }
         1 => {
             m.trick = Some(DeckPose::default());
             m.catch_target = None;
+            m.settle = None;
             f64::from(u8::from(present))
         }
         2 => {
@@ -245,7 +284,22 @@ pub(crate) fn board_trick(g: &mut Game, args: &[XVal]) -> f64 {
             Some(pose) => f64::from(u8::from(draw(g, &pose, MIDDLE_PIVOT))),
             None => f64::from(u8::from(present)),
         },
-        6 => f64::from(u8::from(present)),
+        6 => {
+            if let Some((start, elapsed)) = m.settle {
+                let elapsed = elapsed + dt.max(0.0);
+                match settle_pose(&start, elapsed, SETTLE_SECONDS) {
+                    Some(pose) => {
+                        m.settle = Some((start, elapsed));
+                        draw(g, &pose, MIDDLE_PIVOT);
+                    }
+                    None => {
+                        m.settle = None;
+                        restore(g);
+                    }
+                }
+            }
+            f64::from(u8::from(present))
+        }
         8 => {
             let now = m.trick.unwrap_or_default();
             if (roll - now.roll).abs().max((yaw - now.yaw).abs()) > CATCH_DONE {
@@ -321,6 +375,20 @@ mod tests {
         // A rise lifts the whole deck.
         let risen = deck_place(base, &DeckPose { rise: 1.5, ..DeckPose::default() }, MIDDLE_PIVOT);
         assert!((risen.0[2] - 15.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_released_trick_settles_its_lift_instead_of_dropping() {
+        let start = DeckPose { rise: 1.55, pitch: 2.0, roll: 360.0, yaw: 180.0 };
+        let at = |t| settle_pose(&start, t, SETTLE_SECONDS);
+        // At release the deck is still up, its turn already whole.
+        assert_eq!(at(0.0), Some(DeckPose { rise: 1.55, pitch: 2.0, roll: 0.0, yaw: 0.0 }));
+        // It comes down over the clip's blend, never rising, and is gone after it.
+        let rises: Vec<f64> = (0..=4).map(|i| at(f64::from(i) * 0.016).map_or(0.0, |p| p.rise)).collect();
+        assert!(rises.windows(2).all(|w| w[1] < w[0]), "{rises:?}");
+        assert!(rises[1] > 1.2, "no drop in the first frame: {rises:?}");
+        assert!((at(SETTLE_SECONDS / 2.0).unwrap().rise - 0.775).abs() < 1e-9);
+        assert_eq!(at(SETTLE_SECONDS), None);
     }
 
     #[test]
