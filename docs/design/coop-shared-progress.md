@@ -128,7 +128,7 @@ own hits [design; the share and the window are numbers to tune in play].
 
 | Case | What happens |
 |---|---|
-| A guest leaves, or the host ends the lobby | The guest's own game is saved with its character as it is now; the host's story grants are taken back except the uniques of claimed stages. The ledger and found markers are in that save. |
+| A guest leaves (the lobby screen's Leave, or the main menu), or the host ends the lobby | The guest's own game is saved with its character as it is now (experience, level, perks and what it carries; the autosave is not held up by an open menu or conversation); Leave then loads that save, so the guest is back in its own game; the host's story grants are taken back except the uniques of claimed stages. The ledger and found markers are in that save. |
 | The same guest rejoins | It is asked again; the host's presence record says which stages it was there for. |
 | A guest joins another host | Only the character carries over; the ledger waits. |
 | A guest plays solo later | Its own world loads and the ledger replays (§3.5). |

@@ -1140,10 +1140,11 @@ fn lobby(
     mut state: ResMut<LobbyState>,
     switch: Res<CoopSwitch>,
     split: Option<Res<nvf_play::split_screen::SplitScreen>>,
-    (progress, script): (Option<Res<nvf_play::coop_progress::CoopProgress>>, Option<Res<nvf_play::script::ScriptState>>),
+    (progress, script, solo): (Option<Res<nvf_play::coop_progress::CoopProgress>>, Option<Res<nvf_play::script::ScriptState>>, Option<Res<nvf_play::save::SoloBase>>),
     (main_menu, mut loads): (Option<Res<nvf_play::main_menu::MainMenu>>, MessageWriter<nvf_play::save::LoadRequest>),
 ) {
     let now = time.elapsed_secs();
+    let real_now = time.elapsed_secs_f64();
     let coop = &mut *coop;
     for ask in asks.read() {
         match ask {
@@ -1186,6 +1187,14 @@ fn lobby(
                 info!("co-op: lobby closed");
             }
             LobbyRequest::Close => {}
+            // A guest in the host's world autosaves its own game first and goes back to it
+            // (`leave::guest_leaves`): what it earned beside the host is in that save.
+            LobbyRequest::Leave if coop.is_guest() && solo.as_deref().is_some_and(|s| s.0.is_some()) => {
+                if matches!(coop.leaving, leave::Leaving::No) {
+                    info!("co-op: leaving the lobby: autosaving this player's own game first");
+                    coop.leaving = leave::Leaving::Left { since: real_now, asked: false };
+                }
+            }
             LobbyRequest::Leave if coop.is_guest() => {
                 coop.stop_joining();
                 info!("co-op: left the lobby");

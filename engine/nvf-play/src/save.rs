@@ -620,39 +620,89 @@ fn player_dead(world: &World) -> bool {
     world.get_resource::<ScriptState>().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.is_dead(fnv_sim::FormId::PLAYER_REF))
 }
 
-/// Why saving is not allowed now, if it is not.
-pub fn not_now(world: &World) -> Option<String> {
-    let st = world.get_resource::<ScriptState>()?;
-    let Some(rt) = st.rt.as_ref() else { return Some("the scripts are not running yet".into()) };
-    if world.resource::<crate::loading::Loading>().active() {
+/// A co-op guest is leaving (nvforever `coop::leave`): its autosave is not held up by a
+/// menu, a conversation or a script that turned saving off, so what it earned beside the host
+/// (XP, level, perks) reaches its own save [design]. Still refused: a loading screen, a
+/// dead player. Present only while that autosave is asked for.
+#[derive(Resource, Default)]
+pub struct LeaveSave;
+
+/// Which of the play states the game is in, for [`refusal`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Playing,
+    Menu,
+    Dialogue,
+    Loading,
+}
+
+/// What [`not_now`] reads of the game.
+#[derive(Debug, Clone, Copy)]
+struct Facts {
+    loading_screen: bool,
+    dead: bool,
+    saves_disabled: bool,
+    dialogue: bool,
+    script_menu: bool,
+    mode: Mode,
+    paused: bool,
+    console: bool,
+    menu: bool,
+}
+
+/// Why saving is refused for `f`, if it is (pure, for [`not_now`]). A leaving guest
+/// ([`LeaveSave`]) is not held up by a script's switch, a conversation or a menu.
+fn refusal(f: Facts, leaving: bool) -> Option<String> {
+    if f.loading_screen {
         return Some("a loading screen is up".into());
     }
-    if player_dead(world) {
+    if f.dead {
         return Some(DEAD.into());
     }
     // ToggleDisableSaves 1 (`fnv_game::nvse_jg7`): until every plugin that disabled saving
     // enables it again or a save is loaded [documented: ToggleDisableSaves].
-    if rt.game.saves_disabled() {
+    if f.saves_disabled && !leaving {
         return Some("a script disabled saving".into());
     }
-    if rt.game.dialogue.is_some() {
+    if f.dialogue && !leaving {
         return Some("in a conversation".into());
     }
     // A box answered and never read by its script is not on screen (#1649).
-    if rt.game.menu.is_some() || rt.game.message_box.as_ref().is_some_and(|b| b.waiting()) {
+    if f.script_menu && !leaving {
         return Some("a script's menu or message box is open".into());
     }
-    let state = *world.resource::<State<PlayState>>().get();
-    let paused = world.resource::<crate::pause::Paused>().0;
-    let console = world.get_resource::<crate::console::Console>().is_some_and(|c| c.open);
-    let menu = world.resource::<crate::menu::ActiveMenu>().0.is_some();
-    match state {
-        PlayState::Playing => None,
-        PlayState::Menu if (paused || console) && !menu => None,
-        PlayState::Menu => Some("a menu is open".into()),
-        PlayState::Dialogue => Some("in a conversation".into()),
-        PlayState::Loading => Some("a loading screen is up".into()),
+    match f.mode {
+        Mode::Playing => None,
+        Mode::Menu if (f.paused || f.console) && !f.menu => None,
+        Mode::Menu | Mode::Dialogue if leaving => None,
+        Mode::Menu => Some("a menu is open".into()),
+        Mode::Dialogue => Some("in a conversation".into()),
+        Mode::Loading => Some("a loading screen is up".into()),
     }
+}
+
+/// Why saving is not allowed now, if it is not.
+pub fn not_now(world: &World) -> Option<String> {
+    let st = world.get_resource::<ScriptState>()?;
+    let Some(rt) = st.rt.as_ref() else { return Some("the scripts are not running yet".into()) };
+    let mode = match *world.resource::<State<PlayState>>().get() {
+        PlayState::Playing => Mode::Playing,
+        PlayState::Menu => Mode::Menu,
+        PlayState::Dialogue => Mode::Dialogue,
+        PlayState::Loading => Mode::Loading,
+    };
+    let facts = Facts {
+        loading_screen: world.resource::<crate::loading::Loading>().active(),
+        dead: player_dead(world),
+        saves_disabled: rt.game.saves_disabled(),
+        dialogue: rt.game.dialogue.is_some(),
+        script_menu: rt.game.menu.is_some() || rt.game.message_box.as_ref().is_some_and(|b| b.waiting()),
+        mode,
+        paused: world.resource::<crate::pause::Paused>().0,
+        console: world.get_resource::<crate::console::Console>().is_some_and(|c| c.open),
+        menu: world.resource::<crate::menu::ActiveMenu>().0.is_some(),
+    };
+    refusal(facts, world.contains_resource::<LeaveSave>())
 }
 
 fn write_saves(world: &mut World) {
@@ -1587,6 +1637,63 @@ mod tests {
         assert_eq!(c.waiting(), 1);
         c.step(0.0);
         assert_eq!(c.showing().map(|n| n.text.as_str()), Some("Quicksave failed: disk full"));
+    }
+
+    fn calm() -> Facts {
+        Facts { loading_screen: false, dead: false, saves_disabled: false, dialogue: false, script_menu: false, mode: Mode::Playing, paused: false, console: false, menu: false }
+    }
+
+    /// A guest that leaves keeps what it earned beside the host: its autosave is not held
+    /// up by what holds an ordinary one (a Pip-Boy left open, a conversation, a script's
+    /// switch), but never made under a loading screen or for a dead player.
+    #[test]
+    fn a_leaving_guests_autosave_waits_only_for_a_loading_screen_or_a_death() {
+        assert_eq!(refusal(calm(), false), None);
+        let holds = [
+            Facts { mode: Mode::Menu, menu: true, ..calm() },
+            Facts { mode: Mode::Dialogue, dialogue: true, ..calm() },
+            Facts { mode: Mode::Dialogue, ..calm() },
+            Facts { saves_disabled: true, ..calm() },
+            Facts { script_menu: true, ..calm() },
+            Facts { dialogue: true, ..calm() },
+        ];
+        for f in holds {
+            assert!(refusal(f, false).is_some(), "an ordinary autosave waits: {f:?}");
+            assert_eq!(refusal(f, true), None, "a leaving guest's does not: {f:?}");
+        }
+        // The pause menu and the console have always allowed it.
+        assert_eq!(refusal(Facts { mode: Mode::Menu, paused: true, ..calm() }, false), None);
+        for f in [Facts { loading_screen: true, ..calm() }, Facts { mode: Mode::Loading, ..calm() }, Facts { dead: true, ..calm() }] {
+            assert!(refusal(f, true).is_some(), "never: {f:?}");
+        }
+        assert_eq!(refusal(Facts { dead: true, ..calm() }, true).as_deref(), Some(DEAD));
+    }
+
+    /// What a guest earned beside the host (XP, level, perks) is in its own save, whatever
+    /// its own game had when it joined: the save is its own game with the character as it is now.
+    #[test]
+    fn a_guests_save_carries_the_experience_it_earned_beside_the_host() {
+        let (mut world, path, _) = csty_save_world(fnv_save::AUTO_NAME, "");
+        let engine = engine_snapshot(&world);
+        let base = world.resource_mut::<ScriptState>().rt.as_mut().unwrap().game.snapshot();
+        assert_eq!(base.player.xp, 0.0);
+        let header = header(&world, SaveKind::Auto, &base, &engine);
+        world.insert_resource(SoloBase(Some(Box::new(Solo { game: base, engine, header }))));
+        {
+            let game = &mut world.resource_mut::<ScriptState>().rt.as_mut().unwrap().game;
+            game.player.xp = 4321.0;
+            game.player.level = Some(7);
+            game.player.perks.insert(fnv_sim::FormId(0x4242), 1);
+        }
+        save_now(&mut world, &SaveRequest { name: String::new(), kind: SaveKind::Auto }).unwrap();
+        let writes = world.resource::<SaveWrites>();
+        let body: SaveBody = serde_json::from_slice(&writes.waiting[0].body.to_bytes()).unwrap();
+        assert_eq!(body.game.player.xp, 4321.0, "the XP");
+        assert_eq!(body.game.player.level, Some(7), "the level");
+        assert_eq!(body.game.player.perks.get(&fnv_sim::FormId(0x4242)), Some(&1), "the perk chosen");
+        drop(world);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir(path.parent().unwrap());
     }
 
     fn csty_save_world(name: &str, callback_body: &str) -> (World, PathBuf, Vec<u8>) {
