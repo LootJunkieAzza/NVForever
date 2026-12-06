@@ -689,7 +689,10 @@ fn write_saves(world: &mut World) {
             let line = format!("Cannot save {:?} now: {why}", r.name);
             info!("save: not now: {why}");
             world.resource_mut::<SaveLog>().0.push(line);
-            say_in_the_corner(world, format!("Cannot save now: {why}"));
+            // At once, ahead of the messages waiting: it answers the player's own key (#5771).
+            if let Some(mut c) = world.get_resource_mut::<crate::corner_messages::CornerMessages>() {
+                c.show_now(format!("{REFUSED}: {why}").into());
+            }
             // The pause menu's status line says it too, instead of "Saving..." for good.
             let path = world.resource::<SaveConfig>().path_of(&r.name).unwrap_or_default();
             world.write_message(SaveDone { path, result: Err(format!("not now: {why}")) });
@@ -1158,6 +1161,9 @@ fn failed_note(kind: SaveKind, error: &str) -> String {
     }
 }
 
+/// The corner message of a save asked for by hand and refused, before its reason.
+const REFUSED: &str = "Cannot save now";
+
 /// The characters of an error a corner message shows.
 const REASON_CHARS: usize = 120;
 
@@ -1188,6 +1194,11 @@ fn report_written(world: &mut World) {
                     rt.game.save_files.saved = Some(fnv_game::nvse_sup4::SaveFile { name, bytes: *bytes as u64 });
                 }
                 if let Some(mut c) = world.get_resource_mut::<crate::corner_messages::CornerMessages>() {
+                    // The player's own save went through: a refusal still to be read is no
+                    // longer true (#5771).
+                    if !matches!(d.kind, SaveKind::Auto | SaveKind::System) {
+                        c.withdraw(|n| n.text.starts_with(REFUSED));
+                    }
                     c.push(tr(if d.kind == SaveKind::Auto { "Autosaved" } else { "Game saved" }).to_string().into());
                 }
                 format!("Saved {}", d.path.display())
