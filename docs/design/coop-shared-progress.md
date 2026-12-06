@@ -29,7 +29,7 @@ Code: `fnv_game::coop` (the host's story as a guest reads it, story gate, checkp
 | Perks, skills, S.P.E.C.I.A.L. | Character. Perks the host's story gives a guest are taken back when it leaves, unless they are a unique reward of a claimed stage (§4.1). |
 | Karma | Character: a kill moves the killer's karma. |
 | Reputation | The host's applies in the host's world. A guest's own changes through the stages it claims and through its own acts inside those quests (§3.6). |
-| Caps, inventory | Character. Unique rewards go only to claimers (§4.1); other story items are taken back when it leaves. |
+| Caps, inventory | Character. Unique rewards go only to claimers (§4.1); other story items are taken back when it leaves, hand-outs included unless the character claimed the stage that handed them out (§4.1). |
 | Map markers found | Host world, and also written into the guest's own save. |
 | Challenges, achievements | Each player's own acts only; a claimed stage gives no achievement. |
 | Clock, weather | Host world. |
@@ -116,6 +116,13 @@ in the ledger and replayed with the stages. Karma moves for the killer at the ki
   script or recipe). `coop_uniques` computes it from the load order at first use, so add-ons
   and mods are covered; `fnvtool coop uniques` prints it. A unique goes live only to guests that
   claimed the stage that gives it.
+
+A hand-out the host's quests gave (an item, a note, a Caravan card) is live for the guest in the
+host's world, and recorded with the quest and stage that gave it (`coop_story::HandOut`). When the guest leaves,
+its own save keeps it only if the character claimed that stage (waiting in the ledger or replayed);
+otherwise it is taken back with the rest of the host's story, so the own save never holds the item of a
+stage its own story has not reached. XP and caps are not hand-outs: they stay (experience is never
+lost on leaving) [design].
 
 ### 4.2 Kill credit
 
