@@ -1,0 +1,360 @@
+//! A co-op guest's conversation with a service NPC (`fnv_game::Game::guest_lines`, `fnv_game::coop_services`): in the default
+//! mode a guest may use a doctor's heal and rad removal and a vendor's repair, and nothing of the story, and each acts on the guest's own character and
+//! caps. A synthetic plugin built in memory (a doctor built the way the masters' are, docs/spec-notes/coop-guest-services.md); no game data. The scripts are
+//! compiled from source by NVForever's compiler.
+
+use crate::common;
+
+use common::{group, record, sub, tes4, top, z};
+use fnv_esm::raw::Subrecord;
+use fnv_esm::{LoadOrder, Plugin, Schema};
+use fnv_game::data::{info_flag, topic_type};
+use fnv_game::functions::console::call_words;
+use fnv_game::game::{Game, GameConfig};
+use fnv_game::GameData;
+use fnv_script::compile::{compile, Env, FormInfo};
+use fnv_script::unit::{RefSlot, VarType};
+use fnv_script::vm::Value;
+use fnv_script::{FunctionTable, VarDecl};
+use fnv_sim::{FormId, FormStore, RefTable, SimConfig, World};
+
+const CASH: u32 = 0x700;
+/// The doctors' quest: no objectives, stage 10 heals the player, stage 30 removes rads.
+const DOC_QUEST: u32 = 0x910;
+/// A story quest a doctor's line also moves.
+const STORY_QUEST: u32 = 0x911;
+/// The quest the lines belong to.
+const TALK_QUEST: u32 = 0x900;
+const DOCTOR: u32 = 0x920;
+const DOCTOR_SCRIPT: u32 = 0x921;
+const DOCTOR_REF: u32 = 0x320;
+const CELL: u32 = 0x200;
+const GREETING: u32 = 0x930;
+const GOODBYE: u32 = 0x931;
+const T_HEAL: u32 = 0x932;
+const T_RADS: u32 = 0x933;
+const T_REPAIR: u32 = 0x934;
+const T_STORY: u32 = 0x935;
+const I_HELLO: u32 = 0xA01;
+const I_BYE: u32 = 0xA02;
+const I_HEAL: u32 = 0xA03;
+const I_RADS: u32 = 0xA04;
+const I_REPAIR: u32 = 0xA05;
+const I_STORY: u32 = 0xA06;
+
+/// The doctor's own script, as the masters' doctors': a line sets Variable01, and the
+/// script sets the quest's stage that heals.
+const DOCTOR_SRC: &str = "scn TDoctorScript\nbegin GameMode\n  if GetActorValue Variable01 == 1\n    SetStage TDocQ 10\n    SetActorValue Variable01 3\n  endif\nend\n";
+const HEAL_SRC: &str = "scn TLineHeal\nbegin Function {}\n  SetActorValue Variable01 1\n  player.RemoveItem TCash 75\nend\n";
+const RADS_SRC: &str = "scn TLineRads\nbegin Function {}\n  SetStage TDocQ 30\n  player.RemoveItem TCash 100\nend\n";
+const REPAIR_SRC: &str = "scn TLineRepair\nbegin Function {}\n  ShowRepairMenu\nend\n";
+const STORY_SRC: &str = "scn TLineStory\nbegin Function {}\n  SetStage TStoryQ 10\nend\n";
+const HEAL_STAGE_SRC: &str = "scn TStageHeal\nbegin Function {}\n  player.ResetHealth\nend\n";
+const RADS_STAGE_SRC: &str = "scn TStageRads\nbegin Function {}\n  player.RestoreAV RadiationRads 1000\nend\n";
+
+/// The names the scripts use.
+struct Names;
+
+impl Env for Names {
+    fn form(&self, editor_id: &str) -> Option<FormInfo> {
+        match editor_id.to_ascii_lowercase().as_str() {
+            "tdocq" => Some(FormInfo { form: DOC_QUEST, sig: *b"QUST" }),
+            "tstoryq" => Some(FormInfo { form: STORY_QUEST, sig: *b"QUST" }),
+            "tcash" => Some(FormInfo { form: CASH, sig: *b"MISC" }),
+            "player" => Some(FormInfo { form: 0x14, sig: *b"REFR" }),
+            _ => None,
+        }
+    }
+    fn info(&self, form: u32) -> Option<FormInfo> {
+        match form {
+            DOC_QUEST | STORY_QUEST => Some(FormInfo { form, sig: *b"QUST" }),
+            CASH => Some(FormInfo { form, sig: *b"MISC" }),
+            0x14 => Some(FormInfo { form, sig: *b"REFR" }),
+            _ => None,
+        }
+    }
+    fn editor_id(&self, form: u32) -> Option<String> {
+        match form {
+            DOC_QUEST => Some("TDocQ".to_string()),
+            STORY_QUEST => Some("TStoryQ".to_string()),
+            CASH => Some("TCash".to_string()),
+            _ => None,
+        }
+    }
+    fn local_form(&self, local: u32) -> Option<u32> {
+        Some(local)
+    }
+    fn script_vars(&self, _form: u32) -> Option<Vec<VarDecl>> {
+        None
+    }
+}
+
+/// SCHR, SCDA, SCTX and the references of a unit compiled from `src`.
+fn unit(table: &FunctionTable, kind: u16, src: &str) -> Vec<Subrecord> {
+    let c = compile(src, table, &Names, None);
+    assert!(c.errors().next().is_none(), "{src}: {:?}", c.diags);
+    let mut schr = vec![0u8; 4];
+    schr.extend((c.refs.len() as u32).to_le_bytes());
+    schr.extend((c.bytes.len() as u32).to_le_bytes());
+    schr.extend((c.variables.len() as u32).to_le_bytes());
+    schr.extend(kind.to_le_bytes());
+    schr.extend(1u16.to_le_bytes());
+    let mut out = vec![sub(b"SCHR", schr), sub(b"SCDA", c.bytes.clone()), sub(b"SCTX", src.as_bytes().to_vec())];
+    for v in &c.variables {
+        let mut slsd = v.index.to_le_bytes().to_vec();
+        slsd.extend([0u8; 12]);
+        slsd.push(u8::from(matches!(v.ty, VarType::Int)));
+        slsd.extend([0u8; 7]);
+        out.push(sub(b"SLSD", slsd));
+        out.push(sub(b"SCVR", z(&v.name)));
+    }
+    for r in &c.refs {
+        if let RefSlot::Form(f) = r {
+            out.push(sub(b"SCRO", f.to_le_bytes().to_vec()));
+        }
+    }
+    out
+}
+
+fn u32b(v: u32) -> Vec<u8> {
+    v.to_le_bytes().to_vec()
+}
+
+/// A line of the doctor: its end script compiled from `end`, offering `choices`.
+fn info(table: &FunctionTable, id: u32, flags: u16, text: &str, choices: &[u32], end: Option<&str>) -> Vec<u8> {
+    let trdt = [u32b(0), u32b(50), vec![0; 4], vec![1, 0, 0, 0], u32b(0), vec![0; 4]].concat();
+    let mut s = vec![sub(b"DATA", vec![0, 0, flags as u8, (flags >> 8) as u8]), sub(b"QSTI", u32b(TALK_QUEST))];
+    s.extend([sub(b"TRDT", trdt), sub(b"NAM1", z(text)), sub(b"NAM2", z("")), sub(b"NAM3", z(""))]);
+    s.extend(choices.iter().map(|t| sub(b"TCLT", u32b(*t))));
+    s.extend(unit(table, 0, "scn TEmpty\nbegin Function {}\nend\n"));
+    s.push(sub(b"NEXT", vec![]));
+    match end {
+        Some(src) => s.extend(unit(table, 0, src)),
+        None => s.extend(unit(table, 0, "scn TEmpty\nbegin Function {}\nend\n")),
+    }
+    s.push(sub(b"ANAM", u32b(DOCTOR)));
+    record(b"INFO", 0, id, &s)
+}
+
+fn topic(id: u32, edid: &str, ty: u8, flags: u8, lines: Vec<u8>) -> Vec<u8> {
+    let s = [sub(b"EDID", z(edid)), sub(b"FULL", z(edid)), sub(b"PNAM", 50f32.to_le_bytes().to_vec()), sub(b"DATA", vec![ty, flags])];
+    [record(b"DIAL", 0, id, &s), group(id.to_le_bytes(), 7, &lines)].concat()
+}
+
+fn quest(table: &FunctionTable, id: u32, edid: &str, stages: &[(i16, &str)]) -> Vec<u8> {
+    let mut subs = vec![sub(b"EDID", z(edid)), sub(b"DATA", [vec![0u8, 0, 0, 0], 5.0f32.to_le_bytes().to_vec()].concat())];
+    for (i, src) in stages {
+        subs.push(sub(b"INDX", i.to_le_bytes().to_vec()));
+        subs.push(sub(b"QSDT", vec![0]));
+        if !src.is_empty() {
+            subs.extend(unit(table, 0, src));
+        }
+    }
+    record(b"QUST", 0, id, &subs)
+}
+
+fn plugin(table: &FunctionTable) -> Vec<u8> {
+    let misc = record(b"MISC", 0, CASH, &[sub(b"EDID", z("TCash")), sub(b"DATA", [1i32.to_le_bytes(), 0f32.to_le_bytes()].concat())]);
+    let scpt = record(b"SCPT", 0, DOCTOR_SCRIPT, &[vec![sub(b"EDID", z("TDoctorScript"))], unit(table, 0, DOCTOR_SRC)].concat());
+    let quests = [
+        // The talking quest of the lines, a doctors' quest and a story quest.
+        quest(table, TALK_QUEST, "TClinicTalk", &[]),
+        quest(table, DOC_QUEST, "TDocQ", &[(10, HEAL_STAGE_SRC), (30, RADS_STAGE_SRC)]),
+        quest(table, STORY_QUEST, "TStoryQ", &[(10, "")]),
+    ]
+    .concat();
+    // The player's base form, whose reference carries the player's inventory, and the doctor.
+    let npc = [
+        record(b"NPC_", 0, 0x7, &[sub(b"EDID", z("Player"))]),
+        record(b"NPC_", 0, DOCTOR, &[sub(b"EDID", z("TDoctor")), sub(b"SCRI", u32b(DOCTOR_SCRIPT))]),
+    ]
+    .concat();
+    let dial = [
+        topic(GREETING, "GREETING", topic_type::TOPIC, 0, info(table, I_HELLO, 0, "Welcome", &[T_HEAL, T_RADS, T_REPAIR, T_STORY], None)),
+        topic(GOODBYE, "GOODBYE", topic_type::CONVERSATION, 0, info(table, I_BYE, info_flag::GOODBYE, "Take care", &[], None)),
+        topic(T_HEAL, "TestHeal", topic_type::TOPIC, 0, info(table, I_HEAL, 0, "Hold still", &[], Some(HEAL_SRC))),
+        topic(T_RADS, "TestRads", topic_type::TOPIC, 0, info(table, I_RADS, 0, "Drink this", &[], Some(RADS_SRC))),
+        topic(T_REPAIR, "TestRepair", topic_type::TOPIC, 0, info(table, I_REPAIR, 0, "Let me see it", &[], Some(REPAIR_SRC))),
+        // A line of the story, said by the same doctor.
+        topic(T_STORY, "TestStory", topic_type::TOPIC, 0, info(table, I_STORY, 0, "About the boss", &[], Some(STORY_SRC))),
+    ]
+    .concat();
+    let placed = record(b"ACHR", 0, DOCTOR_REF, &[sub(b"EDID", z("TDoctorREF")), sub(b"NAME", u32b(DOCTOR)), sub(b"DATA", vec![0; 24])]);
+    let cell = record(b"CELL", 0, CELL, &[sub(b"EDID", z("TClinic"))]);
+    let children = group(CELL.to_le_bytes(), 6, &group(CELL.to_le_bytes(), 9, &placed));
+    [
+        tes4(),
+        top(b"MISC", &misc),
+        top(b"SCPT", &scpt),
+        top(b"NPC_", &npc),
+        top(b"QUST", &quests),
+        top(b"DIAL", &dial),
+        top(b"CELL", &group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &[cell, children].concat()))),
+    ]
+    .concat()
+}
+
+struct Fixture {
+    data: GameData,
+    forms: FormStore,
+    refs: RefTable,
+}
+
+fn fixture() -> Fixture {
+    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/script/functions.json");
+    let j: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+    let table = FunctionTable::load(&p).unwrap();
+    let bytes = plugin(&table);
+    let plugins = vec![Plugin::parse(&bytes, "Clinic.esm".into()).unwrap()];
+    let lo = LoadOrder::new(&plugins).unwrap();
+    let schema = Schema::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../schemas/fnv")).unwrap();
+    let forms = FormStore::build(&lo, &schema);
+    let refs = RefTable::build(&lo, &schema);
+    let data = GameData::build(&lo, &schema, table, &j, &refs);
+    assert!(data.issues.is_empty(), "{:?}", data.issues);
+    Fixture { data, forms, refs }
+}
+
+/// A game in the clinic: a replication guest's (`world_logic_off`) or the host's own.
+fn game(f: &Fixture, guest: bool) -> Game<'_> {
+    let world = World::new(&f.forms, &f.refs, SimConfig::default());
+    let mut g = Game::new(&f.data, world, GameConfig { strict: true, ..GameConfig::default() });
+    g.new_game();
+    g.coop_guest = guest;
+    g.world_logic_off = guest;
+    g.world.get(doctor()).unwrap().cell = Some(FormId(CELL));
+    g
+}
+
+fn doctor() -> FormId {
+    FormId(DOCTOR_REF)
+}
+
+fn listen(g: &mut Game) {
+    for _ in 0..20_000 {
+        if g.dialogue.as_ref().is_none_or(|c| !c.choices.is_empty()) {
+            return;
+        }
+        g.tick();
+    }
+    panic!("the doctor never stopped speaking");
+}
+
+fn offered(g: &Game) -> Vec<u32> {
+    g.dialogue_choices().iter().map(|c| c.topic.0).collect()
+}
+
+fn pick(g: &mut Game, topic: u32) {
+    let i = g.dialogue_choices().iter().position(|c| c.topic.0 == topic).unwrap_or_else(|| panic!("0x{topic:X} is not offered: {:X?}", offered(g)));
+    g.choose(i).unwrap();
+}
+
+fn console(g: &mut Game, func: &str, args: &[&str]) -> f64 {
+    let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+    match call_words(g, Some(FormId::PLAYER_REF), func, &args, "test").unwrap_or_else(|e| panic!("{func}: {e}")).value {
+        Value::Num(n) => n,
+        _ => 0.0,
+    }
+}
+
+fn caps(g: &mut Game) -> i32 {
+    g.world.item_count(FormId::PLAYER_REF, FormId(CASH)).unwrap_or(0)
+}
+
+/// The conversation's topics at the doctor's opening choices.
+fn open(g: &mut Game) {
+    g.start_dialogue(doctor(), None).unwrap();
+    listen(g);
+}
+
+#[test]
+fn the_data_finds_the_doctors_service_lines_and_the_repair_line() {
+    let f = fixture();
+    let g = game(&f, true);
+    let s = g.coop_services();
+    assert!(s.quests.contains(&FormId(DOC_QUEST)), "the doctors' quest: {:X?}", s.quests);
+    assert!(!s.quests.contains(&FormId(STORY_QUEST)));
+    assert!(s.doctors.contains(&FormId(DOCTOR)), "the doctor: {:X?}", s.doctors);
+    assert!(s.lines.contains(&FormId(I_HEAL)) && s.lines.contains(&FormId(I_RADS)), "{:X?}", s.lines);
+    assert!(!s.lines.contains(&FormId(I_STORY)), "a line of the story is no service");
+    let lines = g.guest_lines();
+    for i in [I_HEAL, I_RADS, I_REPAIR] {
+        assert!(lines.contains(&FormId(i)), "0x{i:X} is offered to a guest");
+    }
+    assert!(!lines.contains(&FormId(I_STORY)));
+}
+
+#[test]
+fn a_guest_is_offered_the_doctors_services_and_repair_and_no_quest_topic() {
+    let f = fixture();
+    // The host is offered all of it.
+    let mut host = game(&f, false);
+    open(&mut host);
+    assert_eq!(offered(&host), vec![T_HEAL, T_RADS, T_REPAIR, T_STORY, GOODBYE]);
+    // A guest: the services, repair and Goodbye; not the story's.
+    let mut g = game(&f, true);
+    assert!(g.guest_can_talk(doctor()));
+    open(&mut g);
+    assert_eq!(offered(&g), vec![T_HEAL, T_RADS, T_REPAIR, GOODBYE]);
+}
+
+#[test]
+fn a_guests_heal_heals_the_guest_and_charges_the_guest() {
+    let f = fixture();
+    let mut g = game(&f, true);
+    console(&mut g, "AddItem", &["TCash", "500"]);
+    let full = console(&mut g, "GetAV", &["Health"]);
+    console(&mut g, "DamageAV", &["Health", "40"]);
+    let hurt = console(&mut g, "GetAV", &["Health"]);
+    assert!(hurt < full, "the guest is hurt: {hurt}/{full}");
+    let before = caps(&mut g);
+    open(&mut g);
+    pick(&mut g, T_HEAL);
+    listen(&mut g);
+    assert_eq!(caps(&mut g), before - 75, "the guest paid from its own caps");
+    // The doctor's own script, run in the guest's game, heals the guest.
+    assert!(g.guest_own_refs.contains_key(&doctor()), "the doctor's script runs in the guest's game");
+    for _ in 0..60 * 5 {
+        g.tick();
+        if console(&mut g, "GetAV", &["Health"]) >= full {
+            break;
+        }
+    }
+    assert_eq!(console(&mut g, "GetAV", &["Health"]), full, "the guest is healed");
+    // It was the guest's own: nothing of it is a story to undo.
+    assert_eq!(caps(&mut g), before - 75);
+}
+
+#[test]
+fn a_guests_rad_removal_clears_the_guests_rads_and_charges_the_guest() {
+    let f = fixture();
+    let mut g = game(&f, true);
+    console(&mut g, "AddItem", &["TCash", "500"]);
+    console(&mut g, "DamageAV", &["RadiationRads", "300"]);
+    assert!(console(&mut g, "GetAV", &["RadiationRads"]) >= 300.0);
+    let before = caps(&mut g);
+    open(&mut g);
+    pick(&mut g, T_RADS);
+    listen(&mut g);
+    assert_eq!(caps(&mut g), before - 100);
+    assert_eq!(console(&mut g, "GetAV", &["RadiationRads"]), 0.0);
+}
+
+#[test]
+fn a_guests_repair_line_opens_the_repair_menu_in_the_guests_game() {
+    use fnv_game::repair::{RepairRequest, REPAIR_SERVICES_MENU};
+    let f = fixture();
+    let mut g = game(&f, true);
+    open(&mut g);
+    pick(&mut g, T_REPAIR);
+    for _ in 0..20_000 {
+        if g.menu.is_some() {
+            break;
+        }
+        g.tick();
+    }
+    // The menu is the guest's: it lists the guest's own items and takes the guest's caps
+    // (`nvf_play::repair`, on the player of the game that opened it).
+    assert_eq!(g.menu, Some(REPAIR_SERVICES_MENU));
+    assert_eq!(g.repair_requests, vec![RepairRequest { vendor: doctor() }]);
+}

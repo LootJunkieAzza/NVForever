@@ -155,3 +155,61 @@ fn a_guest_buys_a_doctors_heal_and_rad_removal_for_itself() {
     }
     assert!(!g.guest_own_refs.contains_key(&doctor), "the doctor's script stops running in the guest's game");
 }
+
+/// Over the masters' own NPCs, a guest in conversation with a doctor is offered the
+/// doctor's service lines and nothing else of the story, and the repair and crafting lines
+/// are the guest's too (docs/spec-notes/coop-guest-services.md).
+#[test]
+fn a_guest_talking_to_a_masters_doctor_is_offered_only_services_and_goodbye() {
+    use fnv_game::dialogue::Choice;
+    let Some(dir) = data_dir() else { return };
+    let l = load(&dir);
+    let mut g = guest(&l);
+    let (doctors, services) = {
+        let s = g.coop_services();
+        (s.doctors.clone(), s.lines.clone())
+    };
+    let lines = g.guest_lines().clone();
+    // Every line that opens the repair or crafting menu is a guest's.
+    let opens = |d: &fnv_game::data::InfoDef, op: u16| {
+        d.begin.into_iter().chain(d.end).any(|u| {
+            let mut n = std::collections::BTreeMap::new();
+            fnv_game::intro::calls(&l.data.unit(u).program, &mut n);
+            n.contains_key(&op)
+        })
+    };
+    let (repair, recipe): (Vec<_>, Vec<_>) = (
+        l.data.infos.iter().filter(|(_, d)| opens(d, 0x117A)).map(|(i, _)| *i).collect(),
+        l.data.infos.iter().filter(|(_, d)| opens(d, 0x1250)).map(|(i, _)| *i).collect(),
+    );
+    eprintln!("{} repair lines, {} crafting lines, {} service lines, {} guest lines", repair.len(), recipe.len(), services.len(), lines.len());
+    assert!(!repair.is_empty(), "the masters have repair lines");
+    assert!(repair.iter().chain(&recipe).all(|i| lines.contains(i)), "a guest is offered every repair and crafting line");
+    // The doctors placed in the world: those that talk offer only services and Goodbye.
+    let goodbye = l.data.goodbye;
+    let (mut talked, mut with_service) = (0, 0);
+    for (r, p) in l.refs.refs.iter().filter(|(_, p)| doctors.contains(&p.base)) {
+        g.world.set_enabled(*r, true).ok();
+        if g.start_dialogue(*r, None).is_err() {
+            g.end_dialogue();
+            continue;
+        }
+        for _ in 0..20_000 {
+            if g.dialogue.as_ref().is_none_or(|c| !c.choices.is_empty()) {
+                break;
+            }
+            g.tick();
+        }
+        let choices: Vec<Choice> = g.dialogue_choices().to_vec();
+        if !choices.is_empty() {
+            talked += 1;
+            with_service += usize::from(choices.iter().any(|c| services.contains(&c.info)));
+            for c in &choices {
+                assert!(lines.contains(&c.info) || Some(c.topic) == goodbye || g.guest_lines().contains(&c.info), "{} offers a guest {c:?}", l.data.name(p.base));
+            }
+        }
+        g.end_dialogue();
+    }
+    eprintln!("{talked} doctors talked to a guest, {with_service} offered a service");
+    assert!(talked > 0 && with_service > 0, "a guest can buy a doctor's service");
+}
