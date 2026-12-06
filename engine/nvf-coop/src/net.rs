@@ -87,11 +87,17 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// each other.
 /// 162: [`more_flag::MELTDOWN`], a state bit that says the player holds Meltdown.
 /// 150: the explosion item (`repl::Blast`, item kind 0x13, both ways).
+/// 179: a player's dropped item carries what its inventory entry does (`repl::ItemData`:
+/// condition, mods, saved magazine, owner) in `Loose::Dropped`, `Loose::Refused` and
+/// `Value::Item`, and the trade's messages name the units they mean (condition, mods); a
+/// guest's pickup of a player's dropped item is held until the host confirms it
+/// (`Loose::Granted`), and a trade's buy, sale and refusal name their deal (a number the
+/// buyer makes once per buy), so a resent message settles nothing twice.
 /// A game joins only a host of exactly its own version, so a build with the item and one
 /// without it never meet.
 /// 164: the story page gains a death count ([`crate::progress::StoryEntry::Dead`], tag 3),
 /// which a 162 guest cannot read and would drop the whole page for, quest states included.
-pub const VERSION: u8 = 164;
+pub const VERSION: u8 = 179;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
 /// A peer that sends nothing for this long is lost (shown frozen, still in its slot).
@@ -701,6 +707,10 @@ pub enum Event {
     /// a new stream from the host on a guest, id 0): what was sent on it before may be
     /// lost, so the layer above sends its whole state again.
     RelReset { id: u8 },
+    /// Guest `id`'s game started again (the host's: a Hello with a new token at the guest's
+    /// address, within the grace): its counters start over. A known token coming back
+    /// (the host was silent a while) is not this: nothing of its was lost.
+    Restarted { id: u8 },
     /// Some of the host's NPCs, as it draws them (guests only).
     Npcs(Vec<NpcState>),
     /// Player `id` hit something: on the host, guest `id`'s hit on its world (`by` 0);
@@ -743,7 +753,7 @@ impl Event {
     fn about(&self) -> Option<u8> {
         match self {
             Event::Welcomed(id) | Event::Lost(id) | Event::Back(id) | Event::Left(id) => Some(*id),
-            Event::Joined { id, .. } | Event::State { id, .. } | Event::Look { id, .. } | Event::Named { id, .. } | Event::Reliable { id, .. } | Event::RelReset { id } => Some(*id),
+            Event::Joined { id, .. } | Event::State { id, .. } | Event::Look { id, .. } | Event::Named { id, .. } | Event::Reliable { id, .. } | Event::RelReset { id } | Event::Restarted { id } => Some(*id),
             Event::Refused | Event::HostLost | Event::HostBack | Event::HostGone | Event::Kicked { .. } => Some(0),
             Event::Npcs(_) | Event::Hit { .. } | Event::Unlocked { .. } | Event::Clock(_) | Event::Scene(_) | Event::Lines(_) | Event::Presence { .. } | Event::Wear(_) | Event::Door { .. } | Event::Revived { .. } | Event::ReviveAsked { .. } | Event::Actors { .. } => None,
         }
@@ -1531,6 +1541,7 @@ impl Session {
                 // (it keeps its slot: one address never holds two).
                 let slot = self.peers.iter().position(|p| p.token == token).or_else(|| peer.and_then(|id| self.peers.iter().position(|p| p.id == id)));
                 if let Some(p) = slot.map(|i| &mut self.peers[i]) {
+                    let restarted = p.token != token;
                     p.token = token;
                     p.addr = Some(from);
                     p.last_heard = now;
@@ -1549,6 +1560,9 @@ impl Session {
                     self.last_names = None;
                     self.guard.forget(id);
                     self.push_event(Event::RelReset { id });
+                    if restarted {
+                        self.push_event(Event::Restarted { id });
+                    }
                     if back {
                         self.push_event(Event::Back(id));
                     }
@@ -3162,6 +3176,29 @@ mod tests {
         clock += Duration::from_millis(10);
         host.tick(clock);
         assert!(!host.take_events().iter().any(|e| matches!(e, Event::Hit { .. })));
+    }
+
+    /// A known token's Hello (the host was silent a while) starts the stream again but is
+    /// not a game started again; a new token at the guest's address is.
+    #[test]
+    fn only_a_new_token_is_a_restarted_game() {
+        let (hub, mut host, a, mut clock) = host_with_raw_guest();
+        let raw = hub.endpoint(addr(2));
+        host.take_events();
+        let Role::Guest { token, .. } = &a.role else { panic!("a guest") };
+        let token = *token;
+        let hello = |token| encode(&Msg::Hello { token, lobby: 0, proof: a.admission.hello(), name: "A".into() });
+        raw.send_to(&hello(token), addr(1)).unwrap();
+        clock += Duration::from_millis(10);
+        host.tick(clock);
+        let seen = host.take_events();
+        assert!(seen.contains(&Event::RelReset { id: 1 }));
+        assert!(!seen.iter().any(|e| matches!(e, Event::Restarted { .. })), "a known token coming back is no restart: {seen:?}");
+        raw.send_to(&hello(token ^ 0x5555), addr(1)).unwrap();
+        clock += Duration::from_millis(10);
+        host.tick(clock);
+        let seen = host.take_events();
+        assert!(seen.contains(&Event::Restarted { id: 1 }), "a game started again: {seen:?}");
     }
 
     /// Ten steps of every session, with what each heard.
