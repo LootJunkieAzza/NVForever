@@ -178,7 +178,8 @@ pub struct HostInfo {
     pub password: String,
 }
 
-/// How long a game let in on a claimed key has to prove it with a handshake.
+/// How long a game let in on a claimed key has to prove it with a handshake. [design] 30 s:
+/// a reloaded game handshakes within seconds; no original-game value exists for this.
 const PROOF_WITHIN: std::time::Duration = std::time::Duration::from_secs(30);
 
 struct Peer {
@@ -1034,6 +1035,7 @@ impl Online {
     /// Remember a game the host chose to let in: only an explicit Let In counts, never a
     /// join taken because approval was off, and the list is capped.
     fn remember(admitted: &mut Vec<[u8; 32]>, key: [u8; 32]) {
+        // [design] 64 remembered games: more than any lobby holds; no original-game value.
         const KEPT: usize = 64;
         if !admitted.contains(&key) {
             if admitted.len() >= KEPT {
@@ -1046,8 +1048,8 @@ impl Online {
     /// A handshake from `at` proved `key`. The key in a join request is only claimed, so a
     /// game let in on that claim alone (it skipped the ask) must also be the game that
     /// holds the key: a session from an address such a claimed game announced, by another
-    /// key, is not let in. Only the public addresses a claimed game announced count (the
-    /// ones the service saw and relay stand-ins), never its private LAN ones: those say
+    /// key, is not let in. Only the exact public addresses (IP and port) a claimed game announced count
+    /// (the ones the service saw and relay stand-ins), never its private LAN ones: those say
     /// nothing about who is at that address from outside, so a joiner on the same private
     /// network, or one typing an ip:port, is never locked out by them.
     pub fn session_is_theirs(&self, at: SocketAddr, key: &[u8; 32]) -> bool {
@@ -1058,8 +1060,7 @@ impl Online {
             pending(&p.key)
                 && p.remotes.iter().any(|c| match c.kind {
                     Kind::Host => false,
-                    Kind::Relayed => c.addr == at,
-                    _ => c.addr == at || c.addr.ip() == at.ip(),
+                    _ => c.addr == at,
                 })
         };
         if peers.values().any(|p| p.key == *key && claims(p)) {
@@ -1723,7 +1724,7 @@ mod tests {
         }
         o.unproved.push((real, Instant::now()));
         assert!(o.session_is_theirs(direct, &real));
-        assert!(o.session_is_theirs("203.0.113.7:61000".parse().unwrap(), &real), "a NAT may change the port");
+        assert!(!o.session_is_theirs("203.0.113.7:61000".parse().unwrap(), &thief), "only the exact address counts; the wait for the proof still turns a stranger away");
         assert!(o.session_is_theirs(stand_in, &real));
         assert!(!o.session_is_theirs(direct, &thief), "another key from the address the real one was let in on");
         assert!(!o.session_is_theirs(stand_in, &thief), "another key through the real one's relay pairing");
@@ -1753,6 +1754,8 @@ mod tests {
         o.session_made(&friend);
         assert!(o.session_is_theirs(private, &lan), "a LAN joiner at the same private IP");
         assert!(o.session_is_theirs("192.168.1.100:61000".parse().unwrap(), &lan), "a typed ip:port from there");
+        // A second player behind the same public IP (a shared address) on another port.
+        assert!(o.session_is_theirs("203.0.113.7:61000".parse().unwrap(), &lan), "only the exact public address counts");
     }
 
     /// A claim older than the proof window stops holding others back, and is dropped from
