@@ -192,8 +192,12 @@ pub const SET_VEL_SECS: f32 = 0.5;
 
 /// `SetVel`'s answer: the player's or an actor's character goes up or down at `speed`,
 /// or is pushed along the ground ([`SET_VEL_SECS`]); a loose object's physics bodies take
-/// the speed on that axis.
-pub fn set_vel(id: u32, axis: char, speed: f32, phys: Option<&mut crate::phys::PhysState>, knocks: Option<&mut Messages<crate::combat::Knockback>>) -> String {
+/// the speed on that axis. A script's (`frame`) along the ground on the player takes the
+/// place of the movement's own velocity on that axis for the next step
+/// (`fnv_phys::Character::script_velocity`) [documented: SetActorVelocity holds for a
+/// frame; hypothesis: it replaces the movement's, as radical! matches the run speed to
+/// the same speed and would ride at twice it otherwise].
+pub fn set_vel(id: u32, axis: char, speed: f32, frame: bool, phys: Option<&mut crate::phys::PhysState>, knocks: Option<&mut Messages<crate::combat::Knockback>>) -> String {
     let who = FormId(id);
     let Some(p) = phys else { return "SetVel: no physics in this run".into() };
     let i = match axis {
@@ -207,6 +211,10 @@ pub fn set_vel(id: u32, axis: char, speed: f32, phys: Option<&mut crate::phys::P
             ch.vertical_speed = speed;
             ch.grounded = false;
             format!("SetVel: {who} {} at {speed:.0} units/s", if speed >= 0.0 { "up" } else { "down" })
+        }
+        Some(ch) if frame && id == FormId::PLAYER_REF.0 => {
+            ch.script_velocity[i] = Some(speed);
+            format!("SetVel: {who} at {speed:.0} units/s along {axis} for a step")
         }
         Some(_) => {
             let mut dir = [0.0f32; 2];
@@ -1046,9 +1054,12 @@ fn replies(
                     first.0 = !first.0;
                     c.print(format!("First-person model in third person {}", if first.0 { "shown" } else { "hidden" }));
                 }
-                ConsoleRequest::SetVel { on, axis, speed } => {
-                    let line = set_vel(on.0, axis, speed, phys.as_deref_mut(), knocks.as_deref_mut());
-                    c.print(line);
+                ConsoleRequest::SetVel { on, axis, speed, frame } => {
+                    let line = set_vel(on.0, axis, speed, frame, phys.as_deref_mut(), knocks.as_deref_mut());
+                    // A script's runs every frame: only the console's own is answered.
+                    if !frame {
+                        c.print(line);
+                    }
                 }
             }
         }
@@ -1843,7 +1854,21 @@ mod tests {
 
     #[test]
     fn set_vel_without_physics_says_so() {
-        assert_eq!(set_vel(0x14, 'Z', 300.0, None, None), "SetVel: no physics in this run");
+        assert_eq!(set_vel(0x14, 'Z', 300.0, false, None, None), "SetVel: no physics in this run");
+    }
+
+    #[test]
+    fn a_scripts_velocity_along_the_ground_holds_the_players_next_step_without_a_push() {
+        let mut p = crate::phys::PhysState::default();
+        let ch = p.world.add_character(0x14, Default::default(), [0.0; 3]);
+        p.player = Some(ch);
+        let mut knocks = Messages::<crate::combat::Knockback>::default();
+        set_vel(0x14, 'Y', 450.0, true, Some(&mut p), Some(&mut knocks));
+        assert_eq!(p.player.as_ref().unwrap().script_velocity, [None, Some(450.0)]);
+        assert!(knocks.is_empty(), "no knockback from a script's velocity");
+        // The console's own SetVel still pushes the player.
+        set_vel(0x14, 'X', 300.0, false, Some(&mut p), Some(&mut knocks));
+        assert!(!knocks.is_empty());
     }
 
     #[test]

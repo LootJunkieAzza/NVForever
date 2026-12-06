@@ -77,6 +77,28 @@ are known by name only; no memory layout of the original is used (extender-compa
   or nothing, the three as an array [observed: JIP 57.3 returns an array].
 - Name lookups: exact first, then without regard to case [observed: InsertNode took a
   lower-case target].
+- What InsertNode and AttachModel add reads in the script's next statement and in every
+  frame after, before the engine has drawn it (#5922): AttachModel puts the model's
+  nodes (named with its `*suffix*`) into the mirror at once, from the file's node tree the
+  engine reads beforehand (`SceneMirror::wanted_models`: the load order's literal
+  AttachModel models, `GameData::attached_models`, and any other from its first use); an
+  inserted node a tree told before the engine drew it left out is put back at the start
+  of the next tick (`Game::insert_runtime_nodes`, before the main-loop callbacks), not
+  asked of the engine twice [observed: radical!'s RadicalIdleEnter and
+  RadicalLiveHeading read both and stop when they are missing; design: the original has
+  them drawn by then].
+- SetNifBlockTranslation's sixth argument, JIP PP LN's mode: 0 sets the local
+  translation, 1 adds to it, 2 places the node at a world position (turned into its
+  parent's frame); any other changes nothing and returns 0 [documented: GECK wiki,
+  SetNifBlockTranslation; observed: radical! keeps its rider's lift with
+  `... 0 0 0 1 1`, which as a set dropped the lift to the board]. SetNifBlockRotation's
+  method argument is not read yet; radical! passes 0.
+- An attached model's shapes the file hides (the root's hidden flag, as
+  `placeholder_board.nif`'s) are drawn hidden, not dropped, so a script's
+  SetNifBlockFlag can show them (`nvf_assets::model`); editor markers are still dropped
+  [observed: `placeholder_board.nif`'s root carries the hidden flag, and radical! clears
+  it with `SetNifBlockFlag "SkateTestBoard_SKT" 0 0 1` once the board is down; dropped,
+  the deck never drew].
 
 ## Not built yet
 

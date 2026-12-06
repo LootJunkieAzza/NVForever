@@ -5820,7 +5820,7 @@ fn console_plm_clm_s1st_setvel_and_the_small_ones() {
             ConsoleRequest::PlaceMarker { pos: [1.5, -2.0, 3.0], name: "2 -2 3".into(), color: 0 },
             ConsoleRequest::ClearMarkers,
             ConsoleRequest::Show1stPerson,
-            ConsoleRequest::SetVel { on: FormId::PLAYER_REF, axis: 'Z', speed: 300.0 },
+            ConsoleRequest::SetVel { on: FormId::PLAYER_REF, axis: 'Z', speed: 300.0, frame: false },
         ]
     );
     assert_eq!(run(&mut g, "tst", &none, &["TestGlobal"]).unwrap(), ["TestGlobal = 5"]);

@@ -81,11 +81,7 @@ pub(crate) fn prepare(
             }
             continue;
         };
-        g.set_sequence_info(&request.path, SequenceInfo {
-            name:clip.name.clone(), accum_root:clip.accum_root.clone().unwrap_or_default(),
-            frequency:f64::from(clip.frequency), begin:f64::from(clip.start), end:f64::from(clip.stop),
-            cycle:clip.cycle_type, text_keys:clip.text_keys.iter().map(|(t,s)| (f64::from(*t),s.clone())).collect(),
-        });
+        g.set_sequence_info(&request.path, sequence_info(&clip));
         let clock = g.script_sequence_time_for(FormId::PLAYER_REF, &request.path, request.first);
         let weight = f64::from(request.weight);
         let phase = (clock * f64::from(clip.frequency)) as f32;
@@ -113,6 +109,53 @@ pub(crate) fn prepare(
     samples.first.sort_by_key(|s|s.request.serial);
     samples.third.sort_by_key(|s|s.request.serial);
     told.retain(|serial|active.contains(serial));
+}
+
+/// How many sequence files [`read_ahead`] starts reading in one frame [design].
+const READ_AHEAD_PER_FRAME: usize = 4;
+
+fn sequence_info(clip: &Clip) -> SequenceInfo {
+    SequenceInfo {
+        name: clip.name.clone(), accum_root: clip.accum_root.clone().unwrap_or_default(),
+        frequency: f64::from(clip.frequency), begin: f64::from(clip.start), end: f64::from(clip.stop),
+        cycle: clip.cycle_type, text_keys: clip.text_keys.iter().map(|(t, s)| (f64::from(*t), s.clone())).collect(),
+    }
+}
+
+/// Reads ahead the sequence files whose text keys scripts will ask for before playing
+/// them (`Game::wanted_sequence_infos`: radical!'s push and ollie clips, #5922), and
+/// tells the game what each holds. A file that cannot be read is not asked again.
+pub(crate) fn read_ahead(
+    mut script: Option<ResMut<ScriptState>>,
+    mut parts: ResMut<ActorParts>,
+    mut models: ModelCtx,
+    mut failed: Local<HashSet<String>>,
+) {
+    let Some(g) = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game) else { return };
+    let wanted = g.wanted_sequence_infos();
+    if wanted.is_empty() {
+        return;
+    }
+    let mut ctx = ActorCtx { cache: &mut parts, models: &mut models };
+    let mut started = 0;
+    for path in wanted {
+        if failed.contains(&path) {
+            continue;
+        }
+        let file = meshes_path(&path);
+        if !ctx.clip_ready(&file) {
+            started += 1;
+            if started >= READ_AHEAD_PER_FRAME { break; }
+            continue;
+        }
+        match ctx.clip(&file) {
+            Some(clip) => g.set_sequence_info(&path, sequence_info(&clip)),
+            None => {
+                warn!("script sequence: {path:?} could not load; its text keys stay unknown");
+                failed.insert(path);
+            }
+        }
+    }
 }
 
 #[cfg(test)]

@@ -209,6 +209,10 @@ pub struct Character {
     pub swimming: bool,
     /// Horizontal velocity of the last step, units/s (what the air rules start from).
     pub velocity: [f32; 2],
+    /// A script's velocity on the x and y axes for the next step only, units/s: it takes
+    /// the place of the movement's own on that axis (JIP's SetActorVelocity, "for a
+    /// frame" [documented]); the game clears it after the step.
+    pub script_velocity: [Option<f32>; 2],
     /// A movement key was held when the character left the ground: in the air it
     /// approaches the keys' full velocity, not the small air control ([`crate::air`]).
     pub air_full: bool,
@@ -430,6 +434,7 @@ impl PhysWorld {
             gap: params.skin,
             swimming: false,
             velocity: [0.0, 0.0],
+            script_velocity: [None; 2],
             air_full: false,
             since_landing: None,
             air_time: 0.0,

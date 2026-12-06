@@ -44,3 +44,103 @@ In the original:
    `*_SkateTestCoastPhaseValid` read by `AuxVarGetFlt` on the player each frame), report
    whether it runs at the main menu, after a new game, after each load, or only when the
    toggle key (G) is pressed.
+4. In first person, with the player's third-person skeleton playing a sequence started by
+   `player.ActivateAnim "<path>" 0` (radical!'s
+   `Radical\Skate_Enter_Idle_Runtime.kf`, or any KF), report `player.IsAnimSequencePlaying
+   "<path>"` and `player.GetAnimCurrentTime "<path>"` for two seconds: do the lookups
+   without a view read the third-person skeleton, the current view's, or nothing?
+   NVForever reads the current model, else the other one when only it played the path
+   [hypothesis: radical! asks right after starting its entry clip this way and stops
+   when the answer is 0, so the mod would not start in first person otherwise].
+5. Before any of these play, call `player.GetAnimTextKeyTime "<path>" "<key>"` for a
+   KF with text keys (one of radical!'s `Radical\*.kf`, or any KF and a key its
+   SequenceInfo lists): once before anything named the path, once after
+   `player.SetAnimCurrentTime "<path>" 0` (or any kNVSE command naming it) but before it
+   plays. Report both. NVForever answers -1 until a kNVSE command names the file, then
+   the key's time from the file [hypothesis: radical! reads its clips' key times right
+   after naming them and before playing them].
+6. With `DisableKey 17` (W) in force, run `HoldControl 0` (Forward) from a script and
+   watch the player for two seconds in the open: does the player walk forward, and what
+   do `IsControlPressed 0`, `IsKeyPressed 17` and `IsKeyPressed 17 2` read? NVForever
+   lets a script's own HoldKey, HoldControl and TapKey through DisableKey and
+   DisableControl, and blocks the player's own presses only [hypothesis: radical!
+   disables W/A/S/D and then rides with HoldControl 0, so it moves only if this holds].
+7. `player.SetActorValue SpeedMult 50`, then in the same script `player.GetRunSpeed`;
+   report it, and the value at 100. NVForever's follows the new Speed Mult at once
+   [hypothesis: radical! sets SpeedMult from GetRunSpeed every frame, which settles only
+   if it does].
+8. With nothing held on the keyboard, run `HoldControl 0` (Forward, bound to W) from a
+   script, then read `IsKeyPressed 17`, `IsKeyPressed 17 2` and `IsControlPressed 0`
+   while it is held; then `HoldKey 17` instead and read the same three. NVForever's
+   IsKeyPressed does not see a key that only HoldControl holds, while IsControlPressed
+   does; HoldKey's key is seen by both [hypothesis: radical! picks the trick from W/S
+   read with IsKeyPressed at the ollie's release, and rides with HoldControl 0, so a
+   kickflip on every ollie followed if IsKeyPressed saw it].
+9. With no script having called SetActorGravityMult on them, read
+   `player.GetActorGravityMult` and, from the same spot, the value for an NPC standing
+   near the player. NVForever answers 1 for the player and 0 for other actors
+   [observed for Doc Mitchell: 0; hypothesis for the player: radical! predicts its
+   landing on a rail with `GetLocalGravity Z` times the player's multiplier, and would
+   find no rail with 0].
+
+## Answer, part 1 (2026-12-05): the kNVSE and xNVSE names
+
+Run in the original without radical! installed (xNVSE 6.4.9, kNVSE 37 by `nvse.log`'s
+plugin load lines), on `nvfstrip`, by the capture runner with the console line
+`DumpDocs 0 5632` ("Docs are dumped to nvse.log" [documented: GECK wiki, DumpDocs]).
+
+- kNVSE [observed: `nvse.log` `RegTypedCommand` lines, which the table's earlier additions
+  did not read]: 0x392B GetAnimationAttributes (GetAnimAttrs), 0x3930 SetAnimCurrentTime,
+  0x3932 IsAnimSequencePlaying, 0x3933 ActivateAnim, 0x3934 DeactivateAnim, 0x3935
+  CrossFadeAnims, 0x3936 BlendToAnimFromPose, 0x3937 BlendToAnim, 0x3938 SetAnimWeight,
+  0x3939 SetGlobalAnimTime, 0x393A GetGlobalAnimTime, 0x393B GetAnimCurrentTime, 0x3949
+  SetAnimAdditive, 0x394E GetActiveAnims. The table also gains the other kNVSE names of
+  0x3929-0x3944 it lacked.
+- xNVSE [observed: the DumpDocs listing; xNVSE writes no log line for its core
+  commands]: 0x1605 GetActorFIKstatus (alias GetFIK), no parameters, a condition function,
+  needs a calling reference, "Get an actor Foot IK status"; 0x1606 SetActorFIKstatus
+  (alias SetFIK), one int, needs a calling reference, "Set an actor Foot IK status".
+  The function catalogue had neither; it gains entries for both with no wiki page.
+- 0x7F00-0x7F0F: nothing in this install registers them (the listing has no entry
+  there); see part 2.
+
+## Answer, part 2 (2026-12-05): radical!'s own commands and its version
+
+Run in the original through the owner's MO2 profile (radical! 2.2 enabled; MO2 maps the
+mods onto the Steam game folder, so the loader there was started through MO2's `run`),
+on the profile's `autosave`, with `DumpDocs 0 32512` and a query. Only `nvse.log` and
+the query result were read.
+
+- Question 2 [observed]: `GetPluginVersion "Radical"` gives 33; `nvse.log`'s plugin
+  line registers the name `Radical`, version 33. The log has no RegisterCommand lines
+  for it; its commands are in the DumpDocs listing, origin `Radical`.
+- Question 1, 0x7F00-0x7F0F [observed: the listing]: radical! registers all 16. Each
+  needs a calling reference and returns a number; the roles are the listing's
+  descriptions in short, in our words:
+
+| Opcode | Name | Parameters | Role |
+|---|---|---|---|
+| 0x7F00 | SkateTestSetFootIKDisabled | int | player: turn foot IK off (1) or give it back (0) |
+| 0x7F01 | SkateTestGetFootIK | none | player foot IK state: 0 off, 1 on, -1 no controller |
+| 0x7F02 | SkateTestEntryBoard | int, 12 floats | places the drawn board when stepping on; moves no actor, no physics |
+| 0x7F03 | SkateTestResolveBoardContact | int, 2 floats | ties the drawn board to its front contact or lifts it |
+| 0x7F04 | SkateTestContactPoint | int, int | world position of a contact (reference 0/1, wheel 2-5), one axis 0-2 |
+| 0x7F05 | SkateTestSetTravelHeading | int, float | overrides the player's movement heading for a while; camera and actor turn untouched |
+| 0x7F06 | SkateTestBalanceRider | 4 floats | tilts the upper body against the balance value, over the animation |
+| 0x7F07 | SkateTestCameraSteering | int, 3 floats | soft turn window for the camera and keyboard follow, degrees |
+| 0x7F08 | SkateTestOllieBoard | 2 floats, 5 optional floats | board pitch from the kick: time, weight, then pop time, kick, frequency, damping, largest pitch |
+| 0x7F09 | SkateTestSlopeFootContact | int | feet on a slope: 0 reset, 1 bind, 2 solve, 3 status |
+| 0x7F0A | SkateTestExitBoard | int, int, 3 floats | the board while stepping off: mode 0 reset/1 capture/2 update, kind, clip time, grab key, settle time |
+| 0x7F0B | SkateTestGrindBoard | int, float, int, 4 floats | drawn board on a rail: 0 reset, 1 rail entry, 2 follow the feet, 3 air/grab, 4 neutral |
+| 0x7F0C | SkateTestGrindProbe | 3 floats | a hidden downward ray from a world point; no actor or physics changes |
+| 0x7F0D | SkateTestCameraOrbit | int | old camera command kept for compiled scripts |
+| 0x7F0E | SkateTestBoardTrick | int, 7 floats | moves the drawn deck through a trick and its catch; no actor or physics changes |
+| 0x7F0F | SkateTestAirEntryBoard | int, 5 floats | the board when getting on in the air: mode 0 reset/1 update, clip time, four phase times |
+
+  Most of them only move what is drawn (the board, the rider's bones, the camera); the
+  descriptions say they change no actor or physics state.
+- Question 3 (when `RadicalInit` runs): still open.
+- Question 4 (which model a lookup without a view reads): open.
+- Questions 5-9 (text key times before playing, a script's held control through
+  DisableKey, GetRunSpeed after SetAV SpeedMult, IsKeyPressed on a HoldControl key, the
+  player's gravity multiplier): open.

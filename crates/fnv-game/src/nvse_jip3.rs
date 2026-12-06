@@ -395,6 +395,12 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         // GetRayCastPos, GetRayCastRef; hypothesis: the root node's place and the actor's
         // eye 64 above its feet; the node names not read].
         "getraycastpos" | "getraycastref" => {
+            // radical!'s grind probe node: straight down from SkateTestGrindProbe's point.
+            let probe_node = name == "getraycastref" && matches!(args.get(1), Some(XVal::Str(n)) if n.eq_ignore_ascii_case("SkateTestGrindProbeNode"));
+            if let (true, Some(o)) = (probe_node && subject == Some(FormId::PLAYER_REF), g.radical_cmds.grind_probe) {
+                let hit = crate::ray::cast_hit(o, [o[0], o[1], o[2] - RAY_REACH], crate::ray::CastKind::World);
+                return Some(Ok(XVal::Ref(hit.and_then(|h| h.form).unwrap_or(0))));
+            }
             let Some(r) = subject else { return Some(Ok(zero)) };
             let Some((pos, rot)) = g.ref_pos_rot(r) else { return Some(Ok(zero)) };
             let actor = r == FormId::PLAYER_REF || g.data.actors.contains_key(&crate::functions::base_of(g, r).unwrap_or(r));

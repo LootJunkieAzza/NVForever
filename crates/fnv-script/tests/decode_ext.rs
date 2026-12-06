@@ -312,12 +312,12 @@ fn if_eval_puts_the_extended_expression_in_the_vanilla_condition() {
 
 #[test]
 fn an_opcode_nothing_names_is_still_read_and_reported() {
-    let bytes = script(&[block(GAME_MODE, &[], &[st(0x7F07, &[le16(1), vec![b'n'], 21i32.to_le_bytes().to_vec()].concat())])]);
+    let bytes = script(&[block(GAME_MODE, &[], &[st(0x7F10, &[le16(1), vec![b'n'], 21i32.to_le_bytes().to_vec()].concat())])]);
     let d = decode_ext(&bytes, &table());
     assert_eq!(d.report.raw_total(), 0);
     assert_eq!(
         d.program.blocks[0].body,
-        vec![Stmt::Eval { expr: XExpr::Call { call: XCall { on: None, func: FuncId::Opcode(0x7F07), args: vec![num(21.0)] } } }]
+        vec![Stmt::Eval { expr: XExpr::Call { call: XCall { on: None, func: FuncId::Opcode(0x7F10), args: vec![num(21.0)] } } }]
     );
-    assert!(d.report.issues.iter().any(|i| i.kind == "unknown_opcode" && i.detail == "0x7F07"));
+    assert!(d.report.issues.iter().any(|i| i.kind == "unknown_opcode" && i.detail == "0x7F10"));
 }

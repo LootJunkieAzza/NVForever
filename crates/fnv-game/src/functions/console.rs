@@ -88,8 +88,9 @@ pub enum ConsoleRequest {
     /// The first-person model shown, or no longer, beside the third-person one
     /// (`Show1stPerson`).
     Show1stPerson,
-    /// A reference's velocity along one axis set, in game units per second (`SetVel`).
-    SetVel { on: FormId, axis: char, speed: f32 },
+    /// A reference's velocity along one axis set, in game units per second (`SetVel`);
+    /// `frame`: a script's SetActorVelocity, which holds for one frame [documented].
+    SetVel { on: FormId, axis: char, speed: f32, frame: bool },
 }
 
 pub type ConsoleImpl = fn(&mut Game, &ConsoleCtx, &[String]) -> Result<Vec<String>, String>;
@@ -753,7 +754,7 @@ pub fn set_vel(g: &mut Game, ctx: &ConsoleCtx, a: &[String]) -> Result<Vec<Strin
         _ => return Err(USE.into()),
     };
     let speed = a.get(1).and_then(|w| w.parse::<f32>().ok()).ok_or(USE)?;
-    g.console_requests.push(ConsoleRequest::SetVel { on, axis, speed });
+    g.console_requests.push(ConsoleRequest::SetVel { on, axis, speed, frame: false });
     Ok(Vec::new())
 }
 
