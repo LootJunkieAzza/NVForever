@@ -11861,6 +11861,117 @@ forbid = [
 ]
 
 [[scenario]]
+name = "seamless-door-companion"
+source = "#5771 (docs/design/seamless-doors.md §5; the owner, 2026-12-06: \"does NPC behaviour still work the same when using doors?\"): with the Seamless doors row on, a companion (a teammate: Craig Boone hired by his recruit line) comes through a seamless door with the player at once, put beside the player, after a held crossing and after a cut alike, as through a load door's loading screen (follower-boone): drawn there by one body, none left behind"
+note = "follower-boone's NovacBoonesRoom (0x000CAE83) with the row on from the start: Boone's recruit line INFO 0x0015F30D at 1 s hires him (its result script: SetPlayerTeammate, his Follow package). The face aid puts the player in front of his room's door 0x000CED40 at 4 s and E is pressed at 5 s (Novac never drawn in the run: a held crossing); in front of the room's outside door 0x000CAFA5 at 10 s, E at 11 s (the room drawn before: a cut); in front of 0x000CED40 at 16 s, E at 17 s (Novac drawn by now: a cut). The body watch counts Boone's bodies (CraigBooneREF 0x00096BCE) under each place's root, with the nearest one's distance from the player"
+areas = ["followers", "activation", "loading"]
+paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/activate.rs", "crates/fnv-game/src/followers.rs", "crates/fnv-game/src/game.rs", "engine/nvforever/src/residents.rs", "engine/nvforever/src/nav.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/body_watch.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_BODY_WATCH = "00096BCE", NVF_PLAY_TEST_SCRIPT = "1:info:0x0015F30D:CraigBooneREF", NVF_PLAY_TEST_FACE = "4:000CED40,10:000CAFA5,16:000CED40", NVF_PLAY_TEST_ACTIVATE = "5,11,17" }
+args = ["--cell", "NovacBoonesRoom", "--play", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 22
+expect = [
+  { re = 'test aid: ready after [\d.]+ s', label = "the aids start once the game is fully loaded (companion)" },
+  { re = 'CraigBooneREF: package FollowersBooneFollowPlayerDEFAULT', label = "hired by his recruit line: his Follow package (companion)" },
+  { re = 'seamless: crossed 0x000CED40 into .* \(Held, ', label = "out into Novac, never drawn before: a held crossing (companion)" },
+  { re = 'seamless: crossed 0x000CAFA5 into .* \(Cut, ', label = "back into his room, drawn before: a cut (companion)" },
+  { re = 'seamless: crossed 0x000CED40 into .* \(Cut, ', label = "out into Novac again: a cut (companion)" },
+  { re = 'CraigBooneREF: put at .* with the player \(teammate\)', count = 3, label = "brought along at each crossing, as through a loading screen's door (companion)" },
+  { re = 'actor bodies summary: 0 references drawn by more than one body', label = "nobody drawn twice at the exit (companion)" },
+]
+order = [[
+  { re = 'seamless: crossed 0x000CED40 into', label = "the held crossing" },
+  { re = 'body watch: Actor 00096BCE \S*: 1 in the current place \((?P<n>\d+) units from the player\), 0 in the staged place', range = [60, 500], label = "then Boone drawn beside the player in Novac, by one body" },
+  { re = 'seamless: crossed 0x000CAFA5 into', label = "the cut back in" },
+  { re = 'body watch: Actor 00096BCE \S*: 1 in the current place \((?P<n>\d+) units from the player\), 0 in the staged place', range = [60, 500], label = "then beside the player in his room" },
+  { re = 'seamless: crossed 0x000CED40 into', label = "the cut out again" },
+  { re = 'body watch: Actor 00096BCE \S*: 1 in the current place \((?P<n>\d+) units from the player\), 0 in the staged place', range = [60, 500], label = "then beside the player in Novac" },
+]]
+forbid = [
+  { re = 'loading screen up: .* for (worldspace|interior 000CAE83)', after = 'test aid: ready after', label = "a loading screen into Novac or his room (companion)" },
+  { re = 'body watch: .*: (?:[2-9]|\d{2,}) in the current place|body watch: .*, (?:[2-9]|\d{2,}) in the staged place|body watch: .*: [1-9]\d* in the current place.*, [1-9]\d* in the staged place', label = "Boone drawn twice, or in both places (companion)" },
+]
+
+[[scenario]]
+name = "seamless-door-follower"
+source = "#5771 (docs/design/seamless-doors.md §5; the owner, 2026-12-06: \"does NPC behaviour still work the same when using doors?\"): with the Seamless doors row on, an actor following the player on a Follow package (not a teammate: Deputy Beagle) comes through a seamless door with the player at once, put beside the player, as through a load door's loading screen (follower-beagle): drawn there by one body, none left behind"
+note = "seamless-door-double's start in Primm, 102 units in front of the Bison Steve hotel's door 0x000DA113, the row on from the start; E at 1 s (the hotel never drawn in the run: a held crossing, nobody following yet). The hotel's seven Powder Gangers are killed at 0.5 s and Deputy Beagle's line INFO 0x000E501C at 3 s gives him his Follow package (PrimmBeagleFollow, the player); the face aid puts the player in front of the hotel's front door 0x000D6FF7 at 7 s and E is pressed at 8 s (Primm drawn before: a cut). Once in Primm his own package changes (PrimmDeputyVikkiVanceResidentSandbox), as it does through the loading screen. The body watch counts Beagle's bodies (0x000D7F59)"
+areas = ["followers", "activation", "loading"]
+paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "crates/fnv-game/src/followers.rs", "crates/fnv-game/src/game.rs", "engine/nvforever/src/residents.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/body_watch.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_BODY_WATCH = "000D7F59", NVF_PLAY_TEST_SCRIPT = "0.5:kill:0x000D7F3D,0.5:kill:0x000D7F3B,0.5:kill:0x000D7F54,0.5:kill:0x000E375C,0.5:kill:0x000E375D,0.5:kill:0x000E375E,0.5:kill:0x00172D3F,3:info:0x000E501C:PrimmDeputyRef", NVF_PLAY_TEST_ACTIVATE = "1,8", NVF_PLAY_TEST_FACE = "7:000D6FF7" }
+args = ["--play", "--pos=-51550,-53178,5919", "--heading", "90", "--pitch", "0", "--hour", "12", "--npc-packages", "PrimmDeputyRef", "--no-voice", "--no-messages"]
+run_seconds = 13
+expect = [
+  { re = 'test aid: ready after [\d.]+ s', label = "the aids start once the game is fully loaded (follower)" },
+  { re = 'seamless: crossed 0x000DA113 into .* \(Held, ', label = "into the hotel, never drawn before: a held crossing (follower)" },
+  { re = 'PrimmDeputyRef: package PrimmBeagleFollow', label = "freed by his line: his Follow package (follower)" },
+  { re = 'seamless: crossed 0x000D6FF7 into .* \(Cut, ', label = "out into Primm, drawn before: a cut (follower)" },
+  { re = 'PrimmDeputyRef: put at .* with the player \(follower\)', count = 1, label = "brought along through the cut, as through a loading screen's door (follower)" },
+  { re = 'actor bodies summary: 0 references drawn by more than one body', label = "nobody drawn twice at the exit (follower)" },
+]
+order = [[
+  { re = 'PrimmDeputyRef: package PrimmBeagleFollow', label = "Beagle follows the player" },
+  { re = 'seamless: crossed 0x000D6FF7 into', label = "the cut out" },
+  { re = 'body watch: Actor 000D7F59 \S*: 1 in the current place \((?P<n>\d+) units from the player\), 0 in the staged place', range = [60, 500], label = "then Beagle drawn beside the player in Primm, by one body" },
+]]
+forbid = [
+  { re = 'loading screen up: .* for (worldspace|interior 000D6FAF)', after = 'test aid: ready after', label = "a loading screen into the hotel or Primm (follower)" },
+  { re = 'body watch: .*: (?:[2-9]|\d{2,}) in the current place|body watch: .*, (?:[2-9]|\d{2,}) in the staged place|body watch: .*: [1-9]\d* in the current place.*, [1-9]\d* in the staged place', label = "Beagle drawn twice, or in both places (follower)" },
+]
+
+[[scenario]]
+name = "seamless-door-npc-schedule"
+source = "#5771 (docs/design/seamless-doors.md §4, §5; the owner, 2026-12-06: \"does NPC behaviour still work the same when using doors?\"): with the Seamless doors row on, an NPC whose package takes it through a door into the place staged behind it goes there as through a load door: its body leaves this place and hangs in the staged one, never in both, and the player following finds it there, drawn by one body"
+note = "npc-door-fade's gas station with the row on from the start, the player staying inside: the face aid puts the player in front of the inside door 0x0010903F at 0.2 s (Goodsprings is staged behind it), the outside door 0x00109040 is unlocked at 1 s (npc-door-fade's note: the --cell start skips the Goodsprings trigger that unlocks it) and INFO 0x00105D09 at 2 s, as in npc-door-fade, has Ringo (0x00104C7D) leave by that door on his package; E at 14 s (Goodsprings never drawn in the run: a held crossing). The body watch counts Ringo's bodies under each place's root"
+areas = ["ai", "doors", "activation"]
+paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvforever/src/residents.rs", "engine/nvforever/src/nav.rs", "engine/nvforever/src/door_fade.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/body_watch.rs", "crates/fnv-ai/src/carry.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_BODY_WATCH = "00104C7D", NVF_PLAY_TEST_FACE = "0.2:0010903F", NVF_PLAY_TEST_SCRIPT = "1:call:0x00109040:Unlock,2:info:0x00105D09", NVF_PLAY_TEST_ACTIVATE = "14" }
+args = ["--cell", "GSGasStation", "--play", "--hour", "10", "--npc-packages", "all,RingoRef", "--no-voice", "--no-messages"]
+run_seconds = 22
+expect = [
+  { re = 'test aid: ready after [\d.]+ s', label = "the aids start once the game is fully loaded (schedule)" },
+  { re = 'seamless: crossed 0x0010903F into .* \(Held, ', label = "the player follows: a held crossing (schedule)" },
+  { re = 'actor bodies summary: 0 references drawn by more than one body', label = "nobody drawn twice at the exit (schedule)" },
+]
+order = [[
+  { re = 'body watch: Actor 00104C7D \S*: 1 in the current place', label = "Ringo drawn in the gas station" },
+  { re = 'RingoRef: used door', label = "then out through its door on his package" },
+  { re = 'body watch: Actor 00104C7D \S*: 0 in the current place, 1 in the staged place', label = "then drawn in the staged Goodsprings only" },
+  { re = 'seamless: crossed 0x0010903F into', label = "then the player follows" },
+  { re = 'body watch: Actor 00104C7D \S*: 1 in the current place \(\d+ units from the player\), 0 in the staged place', label = "and finds him there, drawn by one body" },
+]]
+forbid = [
+  { re = 'loading screen up: .* for worldspace', label = "a loading screen out into Goodsprings (schedule)" },
+  { re = 'body watch: .*: (?:[2-9]|\d{2,}) in the current place|body watch: .*, (?:[2-9]|\d{2,}) in the staged place|body watch: .*: [1-9]\d* in the current place.*, [1-9]\d* in the staged place', label = "Ringo drawn twice, or in both places (schedule)" },
+]
+
+[[scenario]]
+name = "seamless-door-chase"
+source = "#5771 (docs/design/seamless-doors.md §4, §5; the owner, 2026-12-06: \"does NPC behaviour still work the same when using doors?\"): with the Seamless doors row on, a hostile fighting the player stays behind a seamless door the player goes through, as at a load door (its fight and its search stay in its own place: fnv-ai alert.rs), and from the place left, staged behind the door, nobody detects, fights or hits the player, though the Bison Steve hotel's two floors share their coordinates"
+note = "seamless-door-interior's start (BisonSteve01, 100 units in front of the door 0x000D6FB0 to BisonSteve02, facing it), the row on from the start, packages on. At 0.2 s every Powder Ganger of both floors is killed but 0x000E375E (BisonSteve01, about 770 units away), whom StartCombat sets on the player at 0.5 s; god mode. The face aid puts the player back in front of the door at 4.7 s and E is pressed at 5 s (BisonSteve02 never drawn in the run: a held crossing). The body watch counts the ganger's bodies under each place's root"
+areas = ["combat", "ai", "activation"]
+paths = ["engine/nvforever/src/detection.rs", "engine/nvforever/src/npc_combat.rs", "engine/nvforever/src/use_weapon.rs", "engine/nvforever/src/anim_sounds.rs", "engine/nvforever/src/residents.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/body_watch.rs", "engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "crates/fnv-ai/src/alert.rs", "crates/fnv-game/src/combat_group.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_BODY_WATCH = "000E375E", NVF_PLAY_TEST_SCRIPT = "0.2:kill:0x000D7F3B,0.2:kill:0x000D7F3D,0.2:kill:0x000D7F54,0.2:kill:0x000E375C,0.2:kill:0x000E375D,0.2:kill:0x00172D3F,0.2:kill:0x000DA10B,0.2:kill:0x000DA10E,0.2:kill:0x000DA72A,0.2:kill:0x00176937,0.2:kill:0x00176938,0.2:kill:0x00176939,0.5:call:0x000E375E:StartCombat:player", NVF_PLAY_TEST_FACE = "4.7:000D6FB0", NVF_PLAY_TEST_ACTIVATE = "5" }
+args = ["--play", "--cell", "BisonSteve01", "--pos=-869,-2816,400", "--heading", "90", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 16
+expect = [
+  { re = 'test aid: ready after [\d.]+ s', label = "the aids start once the game is fully loaded (chase)" },
+  { re = 'seamless: crossed 0x000D6FB0 into .* \(Held, ', label = "through the door: a held crossing (chase)" },
+  { re = 'body watch: Actor 000E375E \S*: 0 in the current place, 1 in the staged place', after = 'seamless: crossed 0x000D6FB0', label = "the ganger stays on the floor left, drawn there (chase)" },
+  { re = 'actor bodies summary: 0 references drawn by more than one body', label = "nobody drawn twice at the exit (chase)" },
+]
+order = [[
+  { re = 'npc combat: .*000E375E', label = "the ganger fights the player" },
+  { re = 'seamless: crossed 0x000D6FB0 into', label = "then the player goes through the door" },
+]]
+forbid = [
+  { re = 'loading screen up: .* for interior 000D6FA8', label = "a loading screen into the floor beyond (chase)" },
+  { re = '000E375E.*: used door', label = "the ganger follows the player through the door (chase)" },
+  { re = 'combat: .* hits the player', after = 'seamless: crossed 0x000D6FB0', label = "a hit on the player from the floor left (chase)" },
+  { re = 'detection: (?:\S+ )?000E375E → the player', after = 'seamless: crossed 0x000D6FB0', label = "the ganger left behind measures the player (chase)" },
+  { re = 'alert: (?:\S+ )?000E375E \w+ → Combat', after = 'seamless: crossed 0x000D6FB0', label = "the ganger left behind takes up the fight again (chase)" },
+]
+
+[[scenario]]
 name = "creature-names"
 source = "playtest list 4 items 19-20 (docs/spec-notes/factions.md §7, engine/nvf-play/src/activate.rs): an actor placed from a nameless template actor is named by the actor its template leads to; a hostile creature is the target by its name with no prompt drawn (issue #2536), a dead one Search"
 note = "VERGSGecko2REF 0x00157B3D (base VSpawnTier2GeckoMed, no FULL; template list VEncTier2GeckoMed -> VCrTier2GeckoMed 'Gecko'), Very Aggressive (as its neighbour 0x00157B3E): name only while alive; both killed by the script aid at 16 s; the menu test aid opens the dead one's inventory at 24 s"

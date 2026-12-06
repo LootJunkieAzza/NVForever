@@ -154,6 +154,10 @@
 //!   changes (its name contains a text, any case): its base layer's and fading layer's
 //!   clips and weights, its set, its idle layers, whether it has a character and whether
 //!   that swims and rests on the bed (#2980). It only measures.
+//! - `NVF_PLAY_TEST_BODY_WATCH=<text>[,<text>...]` (nvforever's `body_watch.rs`): a line
+//!   whenever the bodies a watched actor (its name contains a text, any case) is drawn by
+//!   change places, counted under the current place's root and the staged one's (seamless
+//!   doors, #5771), and one for each at the exit. It only measures.
 //!
 //! With any `NVF_PLAY_TEST_*` variable set the run is unattended ([`Unattended`]): the
 //! cursor is not grabbed, so the desktop's mouse neither leaves the user nor turns the
@@ -162,8 +166,8 @@
 //! `NVF_PLAY_TEST_PROFILE_HITCH_MS`, `NVF_PLAY_TEST_PROFILE_HITCH_SPANS`,
 //! `NVF_PLAY_TEST_TILE_COUNTS`, `NVF_PLAY_TEST_HITVOL_SCAN`,
 //! `NVF_PLAY_TEST_HITVOL_COMPARE`, `NVF_PLAY_TEST_MOD_LOG`, `NVF_PLAY_TEST_GAME_DIGEST`,
-//! `NVF_PLAY_TEST_POSE_WATCH`, and `NVF_PLAY_TEST_MUTE`, which only silences the output
-//! device, `crate::audio_out`): with them alone the run is played by
+//! `NVF_PLAY_TEST_POSE_WATCH`, `NVF_PLAY_TEST_BODY_WATCH`, and `NVF_PLAY_TEST_MUTE`, which
+//! only silences the output device, `crate::audio_out`): with them alone the run is played by
 //! hand as usual and only logs its frame times, and a load's new run keeps them
 //! (nvforever handoff.rs) [owner 2026-10-27: hitch logging for a session played from MO2].
 //!
@@ -533,7 +537,7 @@ fn take_due<T: Clone>(due: &mut Vec<(f32, T)>, now: f32) -> Vec<T> {
 /// for anyone also sets `NVF_PLAY_TEST_UNATTENDED`, which does nothing but drive the run:
 /// `drives_run` looks at the name alone, so any value counts, and a load's new run drops it
 /// like any driving aid (`profile-slow-frames`).
-pub const MEASURING_AIDS: [&str; 12] = [
+pub const MEASURING_AIDS: [&str; 13] = [
     "NVF_PLAY_TEST_SAMPLE",
     "NVF_PLAY_TEST_PROFILE",
     "NVF_PLAY_TEST_PROFILE_COUNTS",
@@ -548,6 +552,8 @@ pub const MEASURING_AIDS: [&str; 12] = [
     "NVF_PLAY_TEST_GAME_DIGEST",
     // Logs what watched actors play (nvforever swimming.rs pose watch, #2980).
     "NVF_PLAY_TEST_POSE_WATCH",
+    // Logs where watched actors' bodies hang (nvforever body_watch.rs, seamless doors, #5771).
+    "NVF_PLAY_TEST_BODY_WATCH",
     // Gives the output device silence, the smoke runner's default for every game it starts
     // (`crate::audio_out`): a run it is the only aid of is attended as before, and a load's
     // new run stays muted.
