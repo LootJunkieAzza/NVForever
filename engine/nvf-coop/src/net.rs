@@ -91,11 +91,11 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// without it never meet.
 /// 164: the story page gains a death count ([`crate::progress::StoryEntry::Dead`], tag 3),
 /// which a 162 guest cannot read and would drop the whole page for, quest states included.
-/// 154: a casino's weapon check on the host reaches every guest in the host's place (the
+/// 186: a casino's weapon check on the host reaches every guest in the host's place (the
 /// reliable effect [`crate::repl::Effect::Checkpoint`] is sent to guests that did not
 /// receive it before), which a 150 guest ignores and stays armed; 151-153 and 155-161 are
 /// other co-op changes (#5666 151, #5366 153, #5296 156, #5348 159, #5393 161).
-pub const VERSION: u8 = 154;
+pub const VERSION: u8 = 186;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
 /// A peer that sends nothing for this long is lost (shown frozen, still in its slot).
