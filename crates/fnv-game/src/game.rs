@@ -3,6 +3,8 @@
 //! interpreter to all of it. Behaviour notes with evidence: docs/spec-notes/scripts.md
 //! §4–7.
 
+mod lambda_save;
+
 use crate::cond::{self, Condition, Operand, RunOn};
 use crate::data::{Compiled, GameData, UnitId};
 use crate::functions::{self, Args, Ctx, Kind};
@@ -2560,6 +2562,9 @@ pub struct SavedLambda {
     pub handle: Option<u32>,
     pub unit: String,
     pub lambda: fnv_script::ir::XExpr,
+    /// Temporary locals of a Script Runner closure held by saved state.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub captured: BTreeMap<u16, Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inst: Option<InstKey>,
 }
@@ -8808,17 +8813,12 @@ impl<'a> Game<'a> {
         let omitted_misc = self.omit_temporary_misc(&mut sim);
         let retired_scene_bases = self.retired_scene_snapshot(&sim);
         let clone_sequence_floor = (!retired_scene_bases.is_empty()).then_some(self.clone_seq);
-        GameSnapshot {
-            format: match (retired_scene_bases.is_empty(), self.lambdas.is_empty()) {
-                (true, true) => SNAPSHOT_FORMAT,
-                (true, false) => LAMBDA_SNAPSHOT_FORMAT,
-                (false, true) => crate::retired_scene::FORMAT,
-                (false, false) => crate::retired_scene::FORMAT_WITH_LAMBDAS,
-            }.into(),
+        let mut snapshot = GameSnapshot {
+            format: String::new(),
             retired_scene_bases,
             clone_sequence_floor,
             ext: self.ext.clone(),
-            lambdas: self.lambdas.iter().map(|d| SavedLambda { handle: Some(d.handle), unit: d.key.clone(), lambda: (*d.lambda).clone(), inst: d.inst }).collect(),
+            lambdas: Vec::new(),
             // A created reference deleted since keeps no variables: its FormID is not
             // used again, so they could never be read.
             nx: crate::nvse_nx::NxVars(self.nx.0.iter().filter(|(id, _)| !sim.deleted_created.contains_key(id)).map(|(k, v)| (*k, v.clone())).collect()),
@@ -8896,7 +8896,9 @@ impl<'a> Game<'a> {
             coop_presence: self.coop_presence.clone(),
             coop_party: self.coop_party.clone(),
             coop_checkpoint_gear: self.coop_checkpoint_gear.clone(),
-        }
+        };
+        snapshot.save_lambdas(&self.lambdas);
+        snapshot
     }
 
     pub fn restore(data: &'a GameData, world: World<'a>, cfg: GameConfig, s: &GameSnapshot) -> Result<Game<'a>, String> {
@@ -8906,28 +8908,7 @@ impl<'a> Game<'a> {
         g.retired_scene_bases = s.retired_scene_bases.clone();
         g.clone_seq = s.clone_sequence_floor.unwrap_or(0);
         g.ext = s.ext.clone();
-        for (ordinal, l) in s.lambdas.iter().enumerate() {
-            let handle = match l.handle {
-                Some(handle) => handle,
-                None => LAMBDA_BASE.checked_add(u32::try_from(ordinal).map_err(|_| "too many saved lambdas")?).ok_or("too many saved lambdas")?,
-            };
-            if !(LAMBDA_BASE..FormId::FIRST_DYNAMIC.0).contains(&handle) || g.lambda_slots.contains_key(&handle) || data.sig(FormId(handle)).is_some() {
-                return Err(format!("saved lambda handle {handle:08X} is not an unambiguous runtime callable"));
-            }
-            g.next_lambda = g.next_lambda.max(handle + 1);
-            g.lambda_slots.insert(handle, g.lambdas.len());
-            // A lambda whose unit is gone (a plugin removed, a console line) keeps its place,
-            // so the later ones keep their names; calling it fails.
-            let unit = data.unit_by_key.get(&l.unit).map(|&i| &data.units[i]);
-            // Made again after the load, it is the same lambda, but only while the unit's
-            // lambda of that number is still this code: a save from before the numbering
-            // reads every lambda as number 0, and an edited plugin can number other code
-            // the same; those get a new ID with the current code when made.
-            if let Some(u) = unit.filter(|u| unit_lambda(u, &l.lambda).is_some_and(|now| now == l.lambda)) {
-                g.lambda_ids.entry(lambda_key(u, &l.lambda, l.inst)).or_insert(handle);
-            }
-            g.lambdas.push(LambdaDef { handle, unit, key: l.unit.clone(), lambda: std::sync::Arc::new(l.lambda.clone()), inst: l.inst, captured: None });
-        }
+        g.restore_lambdas(s)?;
         g.nx = s.nx.clone();
         g.other.persistent_overrides = s.persistent_overrides.iter().map(|(&id, &on)| (id, on)).collect();
         g.quests = s.quests.clone();
@@ -9053,6 +9034,7 @@ impl<'a> Game<'a> {
         }
         let pos: u128 = s.rng_word_pos.parse().map_err(|_| format!("bad rng_word_pos {:?}", s.rng_word_pos))?;
         g.rng.set_word_pos(pos);
+        g.bind_saved_runner_units();
         Ok(g)
     }
 

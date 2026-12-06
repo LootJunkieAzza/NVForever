@@ -295,7 +295,7 @@ impl<'a> Game<'a> {
     }
 
     /// The unit of a file under [`FOLDER`], compiled the first time it is asked for.
-    fn sr_unit(&mut self, path: &str) -> Result<&'a Compiled, String> {
+    pub(crate) fn sr_unit(&mut self, path: &str) -> Result<&'a Compiled, String> {
         let key = path.to_ascii_lowercase();
         if let Some(u) = self.sr.units.get(&key) {
             return u.clone();
