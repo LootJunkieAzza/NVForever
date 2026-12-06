@@ -2,7 +2,7 @@
 
 Priority: P3
 Needs: any save; the console; a person at the keyboard (the Pip-Boy and a barter menu)
-Spec: #5461 (docs/spec-notes/aid-items.md §1, `crates/fnv-sim/src/forms.rs` `aid_value`)
+Spec: #5461 (docs/spec-notes/aid-items.md §1, `crates/fnv-sim/src/forms.rs` `aid_auto_worth`)
 
 Ours since #5461: an ingestible whose `ENIT` No Auto-Calc bit is clear is worth the number
 of its effects, as the GECK wiki's Ingestible page says of the Auto-Calculate box.
