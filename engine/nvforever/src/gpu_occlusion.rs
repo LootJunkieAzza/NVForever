@@ -102,8 +102,13 @@ impl Plugin for GpuOcclusionPlugin {
     }
 }
 
-/// The main camera (the fly camera, which has the depth prepass) without the culling yet.
-type UnculledCamera = (With<crate::fly::FlyCam>, With<Camera3d>, Without<bevy::render::occlusion_culling::OcclusionCulling>);
+/// The main camera (the fly camera) and planar water reflection camera (both have depth prepasses)
+/// without occlusion culling yet.
+type UnculledCamera = (
+    Or<(With<crate::fly::FlyCam>, With<crate::reflection::ReflectionCamera>)>,
+    With<Camera3d>,
+    Without<bevy::render::occlusion_culling::OcclusionCulling>,
+);
 
 /// Meshes that can still be frustum (and so occlusion) culled.
 type CulledMesh = (With<Mesh3d>, Without<NoFrustumCulling>);
@@ -144,5 +149,146 @@ mod tests {
     fn the_note_fits_and_says_when_it_applies() {
         assert!(NOTE.chars().count() <= 200, "{} characters", NOTE.chars().count());
         assert!(NOTE.ends_with("Takes effect at the next start."));
+    }
+
+    #[test]
+    fn attaches_occlusion_culling_to_fly_and_reflection_cameras_only() {
+        let mut world = World::new();
+        let fly_cam = world
+            .spawn((
+                Camera3d::default(),
+                crate::fly::FlyCam { yaw: 0.0, pitch: 0.0, speed: 0.0 },
+            ))
+            .id();
+        let refl_cam = world.spawn((Camera3d::default(), crate::reflection::ReflectionCamera)).id();
+        let other_cam = world.spawn(Camera3d::default()).id();
+
+        let mut schedule = Schedule::default();
+        schedule.add_systems(add_to_main_camera);
+        schedule.run(&mut world);
+
+        assert!(world.entity(fly_cam).contains::<bevy::render::occlusion_culling::OcclusionCulling>());
+        assert!(world.entity(refl_cam).contains::<bevy::render::occlusion_culling::OcclusionCulling>());
+        assert!(!world.entity(other_cam).contains::<bevy::render::occlusion_culling::OcclusionCulling>());
+    }
+
+    /// Mirrors the reverse-Z depth bias in `mesh_preprocess.wesl`.
+    fn bias_reverse_z(depth: f32) -> f32 {
+        if depth < 0.0 {
+            return depth;
+        }
+        let bits = if depth > 0.0 { depth.to_bits() } else { 0 };
+        f32::from_bits(bits + 6).min(1.0)
+    }
+
+    /// Mirrors `mesh_preprocess.wesl`'s conservative reverse-Z depth upper bound for an OBB.
+    fn conservative_obb_reverse_z(clip_from_world: Mat4, center: Vec3, half_extents: Vec3) -> Option<f32> {
+        let mut max_depth_ndc = f32::NEG_INFINITY;
+        for i in 0u32..8 {
+            let corner = center
+                + Vec3::new(
+                    if i & 1 != 0 { 1.0 } else { -1.0 },
+                    if i & 2 != 0 { 1.0 } else { -1.0 },
+                    if i & 4 != 0 { 1.0 } else { -1.0 },
+                ) * half_extents;
+            let clip = clip_from_world * corner.extend(1.0);
+            if clip.w <= 0.0 || clip.z >= clip.w {
+                return None;
+            }
+            let ndc_z = clip.z / clip.w;
+            max_depth_ndc = max_depth_ndc.max(ndc_z);
+        }
+        Some(bias_reverse_z(max_depth_ndc))
+    }
+
+    #[test]
+    fn coplanar_equal_depth_is_never_falsely_occluded() {
+        // Demonstrates why `z * (1.0 / w)` is unsafe under float32 rounding (`z=2.5, w=12.3`
+        // rounds 1 ULP below the correctly rounded z / w). The conservative depth
+        // bias covers the allowed division error.
+        let z = 2.5_f32;
+        let w = 12.3_f32;
+        let exact_div = z / w;
+        let mul_rcp = z * (1.0_f32 / w);
+        assert!(mul_rcp < exact_div, "regression witness: mul-by-reciprocal rounds below z/w");
+
+        assert!(bias_reverse_z(exact_div) >= exact_div);
+        assert!(bias_reverse_z(f32::from_bits(exact_div.to_bits() - 2)) >= exact_div);
+
+        for zero in [-0.0, 0.0] {
+            assert!(bias_reverse_z(zero) > 0.0);
+        }
+        assert_eq!(bias_reverse_z(1.0), 1.0);
+    }
+
+    #[test]
+    fn coplanar_equal_depth_is_never_falsely_occluded_across_an_exponent_boundary() {
+        let z = 8.0_f32;
+        let w = f32::from_bits(16.0_f32.to_bits() - 1); // 15.9999990463
+        let boundary = 0.5_f32;
+        let boundary_bits = boundary.to_bits();
+        let equal_depth = z / w;
+        assert_eq!(equal_depth.to_bits(), boundary_bits + 1);
+
+        // The exact quotient is above 0.5, so the division tolerance uses
+        // the wider spacing. Three steps below 0.5 are within that tolerance.
+        let approximate_depth = f32::from_bits(boundary_bits - 3);
+        let exact_depth = f64::from(z) / f64::from(w);
+        let ulp = f64::from(equal_depth) - f64::from(boundary);
+        assert!(exact_depth - f64::from(approximate_depth) <= 2.5 * ulp);
+        assert!(f32::from_bits(approximate_depth.to_bits() + 3) < equal_depth);
+        assert!(bias_reverse_z(approximate_depth) >= equal_depth);
+    }
+
+    #[test]
+    fn oblique_water_reflection_projection_preserves_near_crossing_and_orders_depth() {
+        // Matches `reflection.rs`'s exact mirrored camera and oblique near-clip-plane setup.
+        let water_y = 0.0_f32;
+        let main_cam = Transform::from_translation(Vec3::new(0.0, 40.0, 0.0))
+            .with_rotation(Quat::from_rotation_x(-15_f32.to_radians()));
+        let mirror = Mat4::from_translation(Vec3::Y * water_y)
+            * Mat4::from_scale(Vec3::new(1.0, -1.0, 1.0))
+            * Mat4::from_translation(Vec3::NEG_Y * water_y);
+        let refl_world_from_view = mirror * main_cam.to_matrix();
+        let view_from_world = refl_world_from_view.inverse();
+        let normal = (main_cam.rotation.inverse() * Vec3::NEG_Y).normalize();
+        let near_clip_plane = normal.extend(water_y - main_cam.translation.y);
+        let proj = Projection::Perspective(PerspectiveProjection {
+            fov: 75_f32.to_radians(),
+            aspect_ratio: 16.0 / 9.0,
+            near: 5.0,
+            near_clip_plane,
+            ..default()
+        });
+        let clip_from_world = proj.get_clip_from_view() * view_from_world;
+
+        // An OBB straddling the oblique water plane must be treated as crossing near (never culled).
+        let crossing = conservative_obb_reverse_z(
+            clip_from_world,
+            Vec3::new(0.0, water_y, -200.0),
+            Vec3::new(10.0, 20.0, 10.0),
+        );
+        assert!(crossing.is_none(), "OBB crossing oblique water plane must not be occluded");
+
+        // Two OBBs along the same reflected sightline above the water plane (eye at (0, -40, 0),
+        // ray direction (0, 0.35, -1)): the nearer occluder must have larger reverse-Z NDC depth.
+        let refl_eye = Vec3::new(0.0, -40.0, 0.0);
+        let ray = Vec3::new(0.0, 0.35, -1.0);
+        let near_depth = conservative_obb_reverse_z(
+            clip_from_world,
+            refl_eye + ray * 250.0,
+            Vec3::splat(10.0),
+        )
+        .expect("near OBB above water plane");
+        let far_depth = conservative_obb_reverse_z(
+            clip_from_world,
+            refl_eye + ray * 900.0,
+            Vec3::splat(10.0),
+        )
+        .expect("far OBB above water plane");
+        assert!(
+            far_depth < near_depth,
+            "farther reflected OBB ({far_depth}) should be behind nearer occluder ({near_depth})"
+        );
     }
 }
