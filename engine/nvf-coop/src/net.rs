@@ -86,12 +86,18 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// ([`more_flag::IN_MENU`]); an older host drops it as an unknown bit, so 155 and 156 refuse
 /// each other.
 /// 162: [`more_flag::MELTDOWN`], a state bit that says the player holds Meltdown.
+/// 143 adds the host's extra-games choice to the reliable effects
+/// ([`crate::repl::Effect::Games`], tag 9), which an older guest cannot unpack. 144 to 149
+/// and 151 are other changes' (each open pull request takes its own number).
 /// 150: the explosion item (`repl::Blast`, item kind 0x13, both ways).
+/// 183 adds the co-op matches' actions (game bytes 20 to 23:
+/// darts, pool, fillet and the tables' views), which an older build would ignore without
+/// saying so.
 /// A game joins only a host of exactly its own version, so a build with the item and one
 /// without it never meet.
 /// 164: the story page gains a death count ([`crate::progress::StoryEntry::Dead`], tag 3),
 /// which a 162 guest cannot read and would drop the whole page for, quest states included.
-pub const VERSION: u8 = 164;
+pub const VERSION: u8 = 183;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
 /// A peer that sends nothing for this long is lost (shown frozen, still in its slot).

@@ -16501,6 +16501,34 @@ expect = [
 ]
 
 [[scenario]]
+name = "blackjack-coop-table-hosted"
+source = "docs/spec-notes/coop-shared-tables.md: in a co-op session the blackjack menu is at a table the host's game keeps; with no guest the host is the only player, so the table's whole path runs in one game: walk up (watching), a hand started by this player, the host's cards followed by this player's menu, a natural paid at once, a hand where the choice goes to the host and back (a hit that busts), then the player leaves"
+areas = ["coop", "blackjack", "menus"]
+paths = ["crates/fnv-game/src/blackjack.rs", "crates/fnv-game/src/blackjack/**", "engine/nvf-play/src/blackjack.rs", "engine/nvf-play/src/blackjack/**", "engine/nvf-play/src/coop_tables.rs", "engine/nvf-play/src/coop_tables/**", "engine/nvforever/src/coop/tables.rs"]
+note = "Written 2026-12-01 beside the code; no game was started when it was written (tests only), so its first run is the check of its expectations. One game, the host alone at the table; a guest at the table needs two games and is not covered here."
+env = { NVF_PLAY_TEST_COOP = "on", NVF_COOP_HOST = "27991", NVF_COOP_SIGNAL = "local", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_BLACKJACK = "1:seed:7,12:chips:140521:500,14:open:140521,17:help,18:stack:Ah-9c-Kd-7s,19:bet:25,20:deal,28:stack:10h-6c-5d-9s-7c,29:deal,33:hit,38:exit" }
+args = ["--cell", "GSHouseInterior02", "--play", "--no-voice"]
+run_seconds = 46
+order = [[
+  "co-op: hosting on UDP port 27991",
+  "blackjack: at the shared table 00140521: watching until joined or dealt in",
+  "blackjack: round 1: bet 25 of 500 chips",
+  "blackjack: round 1 over: blackjack (dealer 16); paid 62, net 37",
+  "blackjack: round 2: bet 25 of 537 chips",
+  "blackjack: hit (hand 1)",
+  "blackjack: round 2 over: bust (dealer 15); paid 0, net -25",
+  "blackjack: leaving (the player left",
+  "blackjack: closed (the player left",
+]]
+expect = [
+  { re = 'blackjack summary: 1 asked, 1 opened \(0 refused\); 2 rounds', label = "the summary: two rounds at the shared table" },
+]
+forbid = [
+  { text = "was refused", label = "no deal, choice or settling told for this seat was refused" },
+  { text = "panicked", label = "no panic" },
+]
+
+[[scenario]]
 name = "resurrect-actor"
 source = "docs/design/script-function-coverage.md section 5 item 4, docs/spec-notes/resurrect.md: Ringo in the gas station is given three Stimpaks, killed (his ragdoll drops), one taken from his corpse, then raised with ResurrectActor 0; his corpse goes, a fresh body stands where his body lay and his packages take him up; he keeps what is left of his items (capture rs1, 2026-10-17)"
 areas = ["combat", "ragdoll", "scripting"]
@@ -39778,6 +39806,61 @@ forbid = [
   { text = "(the server could not be reached)", label = "the loopback server's config not read" },
   { text = "the result waits in", label = "a test server's result kept for a later start" },
 ]
+
+[[scenario]]
+name = "coop-lobby-page"
+source = "the pause menu's Lobby page between Co-op and Photo Mode [design, 2026-11-30]: the emote loadout, the progression options and who may kill NPCs in conversation, moved here from Settings (engine/nvf-play/src/lobby.rs, pause.rs, coop_talk.rs)"
+areas = ["coop", "menus"]
+paths = ["engine/nvf-play/src/lobby.rs", "engine/nvf-play/src/pause.rs", "engine/nvf-play/src/coop_talk.rs", "engine/nvf-play/src/extra_games.rs", "engine/nvf-play/src/emotes.rs"]
+note = "A hosted co-op session (UDP port 27981, the matchmaking service in the game, no guest): the Lobby page opened as the pause menu's entry opens it (aid: options), the Emotes menu (aid: emotes), slot 3 chosen and given the wave, back to the page, and the host's rule \"Players can kill NPCs in conversation\" turned off (the row is not on the Settings page any more). The page is shot at the end."
+env = { NVF_PLAY_TEST_COOP = "on", NVF_COOP_HOST = "27981", NVF_COOP_SIGNAL = "local", NVF_PLAY_TEST_LOBBY = "12:options,14:emotes,15:slot=3,16:equip=wave,18:back,20:kill-talk,21:extra-games,23:shot=lobby_page.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12"]
+run_seconds = 26
+expect = [
+  { re = 'co-op: hosting on UDP port 27981 \(encrypted', label = "the lobby opens: a co-op session" },
+  { text = "lobby: Options screen", label = "the Lobby page opens" },
+  { text = "lobby: Emotes", label = "its Emotes menu opens" },
+  { re = 'emotes: slot 3 is now wave', label = "slot 3 is given the wave" },
+  { text = "lobby: KillTalk", label = "the host's rule is taken" },
+  { text = "co-op talk: players cannot kill NPCs in conversation", label = "the rule turned off, kept in the settings" },
+  { text = "lobby: ExtraGames", label = "the host's Extra Co-op Games row is taken" },
+  { text = "co-op: extra games on", label = "off by default, turned on by the host, kept in the settings" },
+]
+
+[[scenario]]
+name = "coop-darts-board-hosted"
+source = "co-op matches [design, 2026-12-01]: with the host's Extra Co-op Games on, a darts board in a co-op session opens NVForever's own co-op darts (engine/nvf-play/src/minigames.rs, coop_tables/matches.rs) instead of the mod's script; with no guest the host is alone at the board (the Challenge page offers the modes greyed until enough players are near, Practice plays alone)"
+areas = ["coop", "menus"]
+data_files = ["Darts Minigame.esp"]
+paths = ["engine/nvf-play/src/minigames.rs", "engine/nvf-play/src/match_lobby.rs", "engine/nvf-play/src/darts_foes.rs", "engine/nvf-play/src/coop_tables/matches.rs", "engine/nvf-play/src/extra_games.rs", "engine/nvforever/src/coop/matches.rs", "engine/nvforever/src/darts_world.rs", "crates/fnv-game/src/darts.rs"]
+note = "Written 2026-12-01 beside the code; passed 2026-12-03 on a release build of 7b3f935e2 with the lobby aid setting the row explicitly (72 s). Needs the Darts Minigame plugin in the load order (the board is found by its editor id, so its index does not matter); the host's Extra Co-op Games row turned on by the lobby aid before the board is used at 30 s. Runs in its own NVFOREVER_HOME (coop-darts-home), so the Extra Co-op Games row it keeps is not the runner's."
+env = { NVFOREVER_HOME = "coop-darts-home", NVF_PLAY_TEST_COOP = "on", NVF_COOP_HOST = "27993", NVF_COOP_SIGNAL = "local", NVF_PLAY_TEST_LOBBY = "12:options,14:extra-games=on,16:back", NVF_PLAY_TEST_NEAR = "zzDartBoartMinigame", NVF_PLAY_TEST_ACTIVATE = "30", NVF_PLAY_TEST_KEYS = "50:tab" }
+args = ["--cell", "GSProspectorSaloonInterior", "--play", "--no-voice", "--no-messages", "--plugins", "FalloutNV.esm", "Darts Minigame.esp"]
+run_seconds = 60
+order = [[
+  "co-op: hosting on UDP port 27993",
+  "co-op: extra games on",
+  "darts: open at 0x",
+]]
+forbid = [
+  { text = "camera projection failed", label = "the mod's own script did not run at the board (the native game took the activation)" },
+]
+
+[[scenario]]
+name = "coop-pool-base-table-hosted"
+source = "co-op matches [design, 2026-12-03]: with the host's Extra Co-op Games on, a base-game pool table (the Prospector Saloon's, a PoolTableRuin01 static found by its editor id in the load order) plays as the Pool Table Minigame mod's table in NVForever's own co-op pool (engine/nvf-play/src/pool.rs stand_in, crates/fnv-sim/src/forms.rs editor ids of statics) instead of the mod's script"
+areas = ["coop", "menus"]
+data_files = ["Pool Table Minigame.esp"]
+paths = ["engine/nvf-play/src/pool.rs", "engine/nvf-play/src/coop_tables/matches.rs", "engine/nvf-play/src/extra_games.rs", "crates/fnv-sim/src/forms.rs"]
+note = "Written 2026-12-03 beside the code. Needs the Pool Table Minigame plugin in the load order; the host's Extra Co-op Games row is set on by the lobby aid before the table is used at 30 s. The table is a reference of the base game, so this fails if the form store does not name its static. Runs in its own NVFOREVER_HOME (coop-pool-home), so the Extra Co-op Games row it keeps is not the runner's."
+env = { NVFOREVER_HOME = "coop-pool-home", NVF_PLAY_TEST_COOP = "on", NVF_COOP_HOST = "27999", NVF_COOP_SIGNAL = "local", NVF_PLAY_TEST_LOBBY = "12:options,14:extra-games=on,16:back", NVF_PLAY_TEST_NEAR = "00107D7B", NVF_PLAY_TEST_ACTIVATE = "30", NVF_PLAY_TEST_KEYS = "50:tab" }
+args = ["--cell", "GSProspectorSaloonInterior", "--play", "--no-voice", "--no-messages", "--plugins", "FalloutNV.esm", "Pool Table Minigame.esp"]
+run_seconds = 60
+order = [[
+  "co-op: hosting on UDP port 27999",
+  "co-op: extra games on",
+  "pool: open at 0x00107D7B",
+]]
 
 [[scenario]]
 name = "greenhouse-flat-land"

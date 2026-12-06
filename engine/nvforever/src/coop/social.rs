@@ -238,6 +238,10 @@ pub(super) fn host_rules(open: Open) -> Actions {
     a.register(game::PING, Rate { burst: 4.0, per_sec: 1.0 }, Box::new(Ping));
     // [design: told on a change and again every few seconds.]
     a.register(game::TALK, Rate { burst: 4.0, per_sec: 2.0 }, Box::new(Talk));
+    // The shared blackjack table's asks (`super::tables`).
+    super::tables::register(&mut a);
+    // The co-op matches' asks (`super::matches`).
+    super::matches::register(&mut a);
     a
 }
 
