@@ -2236,7 +2236,9 @@ impl Plugin for CombatPlugin {
             .add_systems(Update, remote_hits.in_set(PlaySet::Activation).after(fly).before(crate::dismember::resolve).run_if(remote_hits_land).run_if(resource_exists::<Combat>))
             .add_systems(Update, (draw_marks, watch_hit_effects).run_if(resource_exists::<Combat>))
             // The frame a crossing's swap trades the physics worlds (end of PlaySet::Physics),
-            // before the shots step in PlaySet::Activation (#5771).
+            // before the shots step in PlaySet::Activation (#5771). Its message registered here
+            // too: apps built without the seamless plugin (tests) still run the system.
+            .add_message::<crate::seamless::PlaceSwap>()
             .add_systems(Update, leave_space_shots.after(crate::seamless::swap::apply_swap).before(fly).run_if(resource_exists::<Combat>))
             .add_systems(Last, report);
     }
