@@ -82,7 +82,18 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// the players' actions for each other on the reliable stream (item kind
 /// [`crate::action::ACTION`], the social layer's duels and trades), which a 140 host refuses.
 /// 142: a player's state carries its flashlight's look ([`PlayerState::light`], while
-pub const VERSION: u8 = 161;
+/// [`flag::LIGHT`] is set). 156: a player's state carries whether it is in a menu
+/// ([`more_flag::IN_MENU`]); an older host drops it as an unknown bit, so 155 and 156 refuse
+/// each other.
+/// 162: [`more_flag::MELTDOWN`], a state bit that says the player holds Meltdown.
+/// 150: the explosion item (`repl::Blast`, item kind 0x13, both ways).
+/// A game joins only a host of exactly its own version, so a build with the item and one
+/// without it never meet.
+/// 164: the story page gains a death count ([`crate::progress::StoryEntry::Dead`], tag 3),
+/// which a 162 guest cannot read and would drop the whole page for, quest states included.
+/// 165: [`more_flag::LOADING`], a state bit that says the player is behind a loading screen; an
+/// older game drops it as an unknown bit and shows the player in the place it left.
+pub const VERSION: u8 = 165;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
 /// A peer that sends nothing for this long is lost (shown frozen, still in its slot).
@@ -545,7 +556,10 @@ pub mod more_flag {
     /// Behind a loading screen (a fast travel, a door): the others' copies of this player
     /// are not in the place it was last seen in, so they are taken out of it at once, not
     /// left standing there until the load is over.
-    pub const LOADING: u8 = 16;
+    pub const LOADING: u8 = 0x20;
+    /// The player has the Meltdown perk: the host gives off the Meltdown explosion for this
+    /// player's Energy Weapons kills (its stand-in actor holds no perks of its own).
+    pub const MELTDOWN: u8 = 0x10;
 }
 
 impl PlayerState {
