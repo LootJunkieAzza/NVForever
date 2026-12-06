@@ -19,9 +19,10 @@ through. Party mode lifts the quest restriction and is a separate change.
   `docs/spec-notes/vendor-services.md`) describe what a vendor stocks; they do not by
   themselves put a choice in a conversation [observed: FalloutNV.esm, a repairman's repair
   line is an ordinary line of its dialogue topic whose result script opens the repair
-  services menu; the script-call counts are in the functions catalogue, and the data test
-  `a_guest_talking_to_a_masters_doctor_is_offered_only_services_and_goodbye` prints how
-  many such lines the masters hold].
+  services menu. 2026-12-06, FalloutNV.esm alone, probe: the data test
+  `a_guest_talking_to_a_masters_doctor_is_offered_only_services_and_goodbye`
+  (`crates/fnv-game/tests/coop_guest_doctor_data.rs`) prints "10 repair lines, 1 crafting
+  lines, 68 service lines, 548 guest lines"].
 - **Repair** [documented: GECK wiki ShowRepairMenu; `schemas/script/functions.json`,
   opcode 0x117A, "script_calls": 15]: the calling actor's Repair skill is used, and the
   caps paid go to that actor. Implemented by `functions::misc::show_repair_menu`,
@@ -47,8 +48,14 @@ through. Party mode lifts the quest restriction and is a separate change.
    exchanges chips;
 2. the doctor service lines (`Services::lines`: lines whose scripts only set a stage of a
    doctor quest, set the speaker's actor value, take the payment, said by a doctor);
-3. until nothing more is added, lines whose choices offer a topic holding such a line
-   (a greeting that leads to a trade).
+3. until nothing more is added, lines whose choices (TCLT) offer a topic holding such a
+   line, or whose topic links ("add topics", NAME) add one. The second matters for shops:
+   a keeper's "what do you sell" line reaches the barter line only by adding a topic that
+   adds the barter topic, with no choice between them [observed: FalloutNV.esm, the Novac
+   gift shop's keeper: the top-level "what do you sell" line adds a "guns" topic, whose line
+   adds the topic whose begin script opens the barter; the data test asserts the three
+   lines are guest lines]. Before, such a keeper offered a guest only Goodbye, so the guest
+   was given no Talk prompt at all.
 
 Everything else a speaker has is the host's: a guest's choices are cut to this set plus
 Goodbye (`Game::guest_choices`). Lines that call `ResetHealth` by themselves are not in
@@ -61,7 +68,10 @@ the player is the guest's character: caps leave the guest's inventory, rads and 
 change on the guest, and the repair menu lists and mends the guest's own items and takes
 the guest's caps. The doctor's object script that a guest's line sets going runs in the
 guest's game for a while (`Game::guest_own_refs`); the host's doctor is never told and
-the host's player is never touched. What these scripts change of the guest's items and
+the host's player is never touched. The doctor is a placed actor, whose scripts the
+guest's game otherwise leaves to the host's world (`Game::host_runs_script_of`); a doctor
+a guest's line has set going is the exception, so its procedure runs (it runs once the
+conversation is over, as the game is held while it goes on). What these scripts change of the guest's items and
 spells is the guest's own, not the host's story (`Game::guest_service`).
 
 ## 4. Not covered here
