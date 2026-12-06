@@ -4884,15 +4884,48 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
   light from cube maps built each time the sky changes (`physical_ibl.rs`): outdoors the
   sky dome's zenith, middle and horizon colours, a sunlit ground below and the sun's disc
   and aureole for the specular; indoors the cell's ambient as ceiling and floor and its
-  directional colour as a lobe.
+  directional colour as a lobe. Under the physical sky the weather's Ambient colour adds a
+  fill as the sun sets (`twilight_fill`): the weather sets only how bright it is (its
+  luminance, 0.75 of the outdoor ambient level at night); its direction and colour are the
+  physical sky's while that sky still holds light (bright toward the sunset horizon, the
+  upper sky's colour from above), and it turns into the weather's flat Ambient colour from
+  every direction only as the physical sky runs out toward night. At twilight and night
+  the ground below reflects the cube's own upper hemisphere times the Mojave ground albedo
+  (`atmo_luts.rs` `MOJAVE_GROUND_ALBEDO`); by day it keeps the fitted day sky and the
+  sun's light [design].
 - *Sky*: a single-scattering atmosphere (Rayleigh, Mie and ozone) for the sky's colour and
   the sun's light (`sky.rs`, `sky.wesl`) [documented: Bruneton and Neyret 2008, "Precomputed
   Atmospheric Scattering"; Hillaire 2020, "A Scalable and Production Ready Sky and
   Atmosphere Rendering Technique", for the model and the Earth and atmosphere radii].
+  Within about 6 degrees of sunset and sunrise a twilight glow is added to it (a horizon
+  band, brighter on the sun's side, and a broad arch above), whose colours are the weather's
+  own at its sunset (or sunrise) key times the sky's display scale, the Horizon colour in
+  the band and the Fog colour in the arch (`SkyState::twilight_colours`; NVWastelandClear's
+  SkyUpper and SkyLower there are blue and gave a blue upper sky), and whose shape and gains
+  (`atmo_luts.rs` `TWILIGHT_GATE`, `TWILIGHT_HORIZON_GAIN`, `TWILIGHT_ARCH_GAIN`) are look
+  choices [design]. It replaced three fixed colours (peach, mauve, violet) on 2026-12-04:
+  their mauve arch outweighed the scattering four to six times above 8 degrees, so the
+  dusk sky was a flat magenta [observed: a CPU simulation of the sky]. The dome, the
+  clouds' daylight, the horizon colour of the fog and the image-based light all add the
+  same glow; the physical aerial perspective leans the air toward that horizon colour at
+  twilight (`physical_aerial_lut.wesl` `TWILIGHT_AIR_SHARE`).
 - *Fog*: the game's fog (fog.rs), with the Desert haze and Aerial perspective rows over it
   as in the display-value look, and with Volumetric light its air [design: agreed with the
   volumetric work, 2026-11-26]; outdoors its colour is the physical dome's horizon
   (sky.rs `physical_horizon_color`), so far land fades into the sky behind it.
+  The physical aerial perspective (`physical_aerial.rs`, `physical_aerial_lut.wesl`) keeps
+  the clear air near the camera thin (`near_clarity`, the first ~34,000 units) and, from
+  30,000 to 80,000 units on, hides far land at least `AIR_FLOOR_SHARE` (0.6) of what the
+  weather's own fog curve (WTHR fog near, far, power) hides at that distance, the added part in the
+  dome's horizon colour, and only in the low air (none once the ray has risen 20,000 units)
+  [design]. Without that floor a range 250,000 units away kept about 0.73 of its light in
+  NVWastelandClear, whose fog (far 200,000, power 0.6) hides it all; the air's own optics
+  at the LUT's scale (1/6,000 km per unit times the weather's and preset's factors, about
+  26 km for those 250,000 units; the game's own scale is 70 units per metre, 3.6 km) hide
+  far less than the original's fog does [hypothesis: worked from the shader's constants].
+  At twilight the light that floor and the air's lean toward the horizon colour add is
+  dimmed (`TWILIGHT_AIR_DIM`, 0.9 at the twilight gate's peak, none by day), so far ranges
+  stay dark silhouettes against the bright dusk horizon [design].
 - *Exposure and tone*: the world view keeps Bevy's Tony McMapface curve in place of the
   display-value clip (lights.rs `physical_tony`), the curve the volumetric clouds and the
   air are matched to [design: agreed with the volumetric work, 2026-11-26; a choice of
@@ -4983,6 +5016,7 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
 | `BETA_R`, `BETA_O` | (4.60, 13.00, 35.50)·10⁻³, (1.10, 2.35, 0.06)·10⁻³ per km | [design] tuned from the published sea-level coefficients for the desert's colour |
 | `ATMO_SUN_IRRADIANCE` | 8.2 | [design] |
 | `OUTDOOR_IBL_SCALE`, `INDOOR_IBL_SCALE` (physical_ibl.rs) | 0.62, 0.45 | [design] |
+| `NIGHT_FILL_SHARE`, `SKY_FILL_PRESENCE` (physical_ibl.rs) | 0.75; 0.05 to 0.35 of the night fill's luminance | [design] the night fill as before; the hand-over a look choice, to be fitted by picture |
 | cube map sizes (physical_ibl.rs) | 16 (diffuse), 32 with 5 mips (specular), 16-step sky table | [design] cost |
 | `PHYSICAL_LOW_REF`, `PHYSICAL_HIGH_REF` (eye_adapt.rs) | −6.0, −1.2 EV | [design] |
 | `PHYSICAL_LIFT_SLOPE`, `PHYSICAL_MAX_LIFT`, `PHYSICAL_DARKEN_SLOPE`, `PHYSICAL_MAX_DARKEN` | 0.68, 2.6, 0.45, 1.4 | [design] |
