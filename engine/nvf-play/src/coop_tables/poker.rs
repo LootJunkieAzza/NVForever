@@ -1050,10 +1050,14 @@ mod tests {
         while h.table(T).unwrap().street != Street::Over {
             now += 0.25;
             h.tick(now);
-            // The other player calls on its turn.
+            // The other player checks, or folds to a bet: it must keep its chips. The table
+            // is dealt with a random shuffle, and a player that called everything could bust
+            // in this hand; with no human left no next hand is dealt (the table is let go),
+            // which is not what this test is about.
             if let Some(seat) = h.table(T).unwrap().to_act {
                 if h.human(T, seat) == Some(0) {
-                    h.handle(now, 0, T, &Intent::Act(Move::Call));
+                    let owed = h.table(T).unwrap().legal(seat).to_call > 0;
+                    h.handle(now, 0, T, &Intent::Act(if owed { Move::Fold } else { Move::Call }));
                 }
             }
             assert!(now < 3000.0);
