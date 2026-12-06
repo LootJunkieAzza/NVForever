@@ -101,6 +101,25 @@ fn player_layer_heard(l: &nvf_assets::anim_blend::Layer) -> bool {
     l.weight * l.ease >= HEARD_WEIGHT || (!l.is_leaving() && l.target >= HEARD_WEIGHT)
 }
 
+/// The feet nodes a script sequence must animate to take the steps from the clips under it.
+const FEET: [&str; 2] = ["Bip01 L Foot", "Bip01 R Foot"];
+
+/// The script-sequence priority that has taken the player's feet: the highest of the
+/// heard, non-additive script sequences (kNVSE `PlayAnimationPath` and the like) whose
+/// clip animates both feet. The footfalls and rustles of the clips under it are not heard
+/// [design, #6230: radical! holds the run-forward control under its skate sequences, so
+/// the hidden run clip passed its `Enum: Left/Right` keys and the skater stepped. The
+/// owner, 2026-12-06: the original with radical! seems to play those footsteps too, a
+/// limit of what its scripts can reach there, and NVForever should not]. The sequence's own keys are heard.
+fn feet_taken_by(layers: &[nvf_assets::anim_blend::Layer]) -> Option<i32> {
+    layers
+        .iter()
+        .filter(|l| l.sequence_priority > 0 && l.additive.is_none() && !l.is_leaving() && player_layer_heard(l))
+        .filter(|l| FEET.iter().all(|f| l.clip.tracks.iter().any(|(n, _)| n.eq_ignore_ascii_case(f))))
+        .map(|l| l.sequence_priority)
+        .max()
+}
+
 /// The shortest time between two footfalls (or two rustles) of one actor, seconds: two
 /// movement clips crossfading can pass their keys a frame or two apart [design].
 const MIN_STEP_GAP: f32 = 0.2;
@@ -146,6 +165,9 @@ struct Counts {
     object_sounds: u32,
     /// Keys naming a SOUN editor ID there is no record of.
     unknown_keys: u32,
+    /// The player's footfalls and rustles not heard: a script sequence had the feet
+    /// ([`feet_taken_by`]).
+    feet_taken_keys: u32,
     /// Footsteps by ground family.
     grounds: BTreeMap<&'static str, u32>,
     /// Creatures' sounds by type, keys of a type the creature does not list, hits and
@@ -475,9 +497,15 @@ fn player_keys(
     let who = Who::Player(first);
     seen.clear();
     let mut heard: Vec<(&Clip, KeySound)> = Vec::new();
+    let feet_taken = feet_taken_by(&a.layers);
     for l in a.layers.iter().filter(|l| player_layer_heard(l)) {
         let playing = (who, Arc::as_ptr(&l.clip) as usize, l.tag);
+        let under = feet_taken.is_some_and(|p| l.sequence_priority < p);
         for k in keys_of(&s.last, &mut seen, playing, &l.clip, l.sample_time(a.phase), l.mode == Mode::Once).into_iter().filter_map(parse) {
+            if under && matches!(k, KeySound::Foot(_) | KeySound::Foley { .. }) {
+                s.counts.feet_taken_keys += 1;
+                continue;
+            }
             heard.push((&l.clip, k));
         }
     }
@@ -1007,7 +1035,7 @@ fn report(mut exit: MessageReader<AppExit>, s: Res<AnimSounds>) {
     let mut unknown: Vec<&String> = s.unknown.iter().collect();
     unknown.sort();
     info!(
-        "anim sounds summary: {} footsteps ({} by the player, {} by actors; ground: {}), {} armour rustles, {} reload keys, {} other sound keys, {} door sounds ({} from door records), {} object group sounds, {} keys without a SOUN{}; creatures: {} sounds ({}), {} hits, {} deaths, {} keys of a type not listed; the player jumped {} and landed {} times; actors jumped {} and landed {} times; {} armour footfalls",
+        "anim sounds summary: {} footsteps ({} by the player, {} by actors; ground: {}), {} armour rustles, {} reload keys, {} other sound keys, {} door sounds ({} from door records), {} object group sounds, {} keys without a SOUN{}; creatures: {} sounds ({}), {} hits, {} deaths, {} keys of a type not listed; the player jumped {} and landed {} times; actors jumped {} and landed {} times; {} armour footfalls; {} of the player's steps under a script sequence's feet",
         c.footsteps_player + c.footsteps_actors,
         c.footsteps_player,
         c.footsteps_actors,
@@ -1029,7 +1057,8 @@ fn report(mut exit: MessageReader<AppExit>, s: Res<AnimSounds>) {
         c.landings,
         c.actor_jumps,
         c.actor_landings,
-        c.armour_steps
+        c.armour_steps,
+        c.feet_taken_keys,
     );
 }
 
@@ -1395,5 +1424,41 @@ mod tests {
             assert!(!remember_script_failure(&mut failed, &format!("Rejected {index}")));
         }
         assert_eq!(failed.len(), ANIM_SCRIPT_LINE_MAX_ENTRIES);
+    }
+
+    /// #6230: a full-weight script sequence that animates both feet takes the steps from
+    /// the clips under it; an additive one, one that leaves a foot alone, or one fading
+    /// out does not.
+    #[test]
+    fn a_script_sequence_on_the_feet_takes_the_steps_of_the_clips_under_it() {
+        use fnv_nif::anim::{Channel, TransformTrack};
+        use nvf_assets::anim_blend::Animator;
+        let track = || Arc::new(TransformTrack { translation: Channel::Static(None), rotation: Channel::Static(None), euler: None, scale: Channel::Static(None), per_cycle: None });
+        let with = |nodes: &[&str]| {
+            let mut c = clip(&[]);
+            c.tracks = nodes.iter().map(|n| (n.to_string(), track())).collect();
+            Arc::new(c)
+        };
+        let run = with(&["Bip01 L Foot", "Bip01 R Foot"]);
+        let skate = with(&["Bip01", "Bip01 L Foot", "Bip01 R Foot"]);
+        let arms = with(&["Bip01", "Bip01 L Foot"]);
+        let rig = |seq: &Arc<Clip>, weight: f32, additive: bool| {
+            let mut a = Animator::new(Arc::default(), Vec::new(), None);
+            a.want(&run, 1, 1.0, Mode::Loop, 0.0);
+            let i = a.want(seq, 0x4000_0001, weight, Mode::Loop, 0.0);
+            let l = &mut a.layers[i];
+            (l.ease, l.weight, l.sequence_priority) = (1.0, weight, 80);
+            l.additive = additive.then_some(nvf_assets::anim_blend::AdditivePose { reference: None, ref_time: 0.0 });
+            a
+        };
+        assert_eq!(feet_taken_by(&rig(&skate, 1.0, false).layers), Some(80));
+        assert_eq!(feet_taken_by(&rig(&skate, 0.2, false).layers), None, "at a fifth of the weight the run still shows");
+        assert_eq!(feet_taken_by(&rig(&skate, 1.0, true).layers), None, "an additive sequence leaves the steps");
+        assert_eq!(feet_taken_by(&rig(&arms, 1.0, false).layers), None, "one foot is not the feet");
+        let mut a = rig(&skate, 1.0, false);
+        a.begin();
+        a.want(&run, 1, 1.0, Mode::Loop, 0.0);
+        a.end();
+        assert_eq!(feet_taken_by(&a.layers), None, "a sequence going out gives the steps back");
     }
 }
