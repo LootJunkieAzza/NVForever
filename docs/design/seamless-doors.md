@@ -7,15 +7,16 @@ Doors whose far side cannot be loaded ahead (worldspace gates, teleports within 
 worldspace) and doors a script activates travel as before, behind plain black instead of
 the loading screen.
 
-Nothing here describes the original game, which shows a loading screen at every load
-door. Every rule below is NVForever's own design and is tagged `[design, #5771]`; counts
-from the masters' data are `[observed: fnvtool sim seamless-doors]`.
+Nothing here describes the original game, which shows a loading screen at its doors
+[observed by playing: docs/spec-notes/loading-screens.md §4a]. Every rule below is
+NVForever's own design and is tagged `[design, #5771]`; counts from the masters' data are
+`[observed: fnvtool sim seamless-doors]`.
 
 ## 1. Owner decisions
 
 - NVForever only, no stock-game plugin. Settings row `seamless-doors`, NVF Features ›
-  World Interaction, off by default; off is the original's loading screens exactly. Co-op
-  sessions keep the loading screens. [owner 2026-12-04]
+  World Interaction, off by default; off, every load door shows its loading screen as
+  before the row. Co-op sessions keep the loading screens. [owner 2026-12-04]
 - The doors that opened onto the live room beyond (the door swinging, the room drawn
   through the doorway, walking, shooting and seeing through it) are dropped: too many
   bugs. Using a door takes the player to the other side with no loading screen instead:
@@ -35,10 +36,13 @@ from the masters' data are `[observed: fnvtool sim seamless-doors]`.
 - At most two places are live: the **current** place (the player's) and one **staged**
   place, the far side of the door the player stands at. [design, #5771]
 - The resources that mean "the current place" keep that meaning: `nvf_play::Location`,
-  `nvf_play::phys::PhysState`, `nvforever::world::Streamer`, the sky's interior state, the
-  sim player's cell and pose, `fnv_game::Game`'s loaded cells. A crossing never resets
-  them; it swaps their contents with the staged ones (`PlaceSwap`, one exclusive system),
-  sends no `Travel`, shows no loading screen and despawns nothing. [design, #5771]
+  `nvf_play::phys::PhysState`, `nvforever::world::Streamer`, the sky's interior state. A
+  crossing swaps their contents with the staged ones (`PlaceSwap`, one exclusive system),
+  sends no `Travel`, shows no loading screen and despawns nothing. The simulation's player
+  is put at the door's arrival in the cell entered, and the game enters that cell as
+  through a door (`Game::complete_door_crossing`, `Game::player_entered`): `fnv_game::Game`'s
+  loaded cells are the current place's alone, the staged place's never loaded for the
+  scripts before it is entered (no OnLoad, no cell reset ahead). [design, #5771]
 - The staged place lives in `nvf_play::seamless::Staged`, `nvf_play::phys::StagedPhys` (a
   second rapier world), `nvforever::world::StagedStreamer`, and its render entities under a
   second world root. [design, #5771]
@@ -92,14 +96,20 @@ teleport leads to a third door: REPCONMainDoor 0x00087A6B and 0x000CAEB5. [obser
   `DWELL` seconds takes its place. The staged place goes once the eye has been past
   `STAGE_FAR` of its door for `RELEASE_AFTER` seconds. Another door into the place staged
   (a building's second door) keeps what is loaded and waits only for the cells around its
-  own arrival. [design, #5771]
+  own arrival; E on it cuts at once when the staging holds that arrival already (an
+  interior, staged whole, or outdoors an arrival in the staged arrival's cell, the staged
+  physics ready around it): the staging passes to it (`Staged::pass_to`). [design, #5771]
 - The staged place is ready once nvforever reports its cells drawn for this destination
-  (`StagedRender`) and its physics world has every cell around the arrival
-  (`phys::staged_ready`, the cells door travel loads before it puts the player down).
-  [design, #5771]
+  (`StagedRender`), its residents' arrival (below) is over (`StagedArrivals`) and its
+  physics world has every cell around the arrival (`phys::staged_ready`, the cells door
+  travel loads before it puts the player down). [design, #5771]
 - Released at once, but not while a crossing is under way (it finishes first): the row
   turned off, a co-op session, either door disabled or deleted. Released whatever, a
-  crossing with it: any travel, behind a loading screen or behind black. [design, #5771]
+  crossing with it: any travel, behind a loading screen or behind black. A place nvforever
+  does not draw ahead (an exterior of another worldspace than the one drawn, which §3 never
+  stages) is reported back (`StagedRender::declined`): it is released, never staged again
+  in the run, its doors go behind black, and a crossing already holding black for it
+  travels behind black (`stage::declined`) rather than waiting for ever. [design, #5771]
 - Render isolation: fixed layer slots (place, water, decal layer: A 0/1/12, B 5/6/24, C
   27/32/33). The exterior is always slot A; interiors take B or C, whichever the other live
   place does not hold. Cameras and lights marked `SlotAware` see their place's slot; room
@@ -107,19 +117,26 @@ teleport leads to a third door: REPCONMainDoor 0x00087A6B and 0x000CAEB5. [obser
   drawn at their navmesh feet under its root, its particles and add-on sounds stay silent.
   [design, #5771]
 - Nothing of the staged place takes part in the current place's play, as nothing of an
-  unloaded place does: detection, NPC fights and weapon uses, the alarms allies pass on and
-  actors' footsteps and creature sounds leave its actors and lights out
-  (`world::in_staged_place`). Its coordinates can be the current place's: the Bison Steve
-  hotel's two floors share theirs, and before this its Powder Gangers were measured against
-  the player on the other floor and called by a fight there [observed 2026-12-06, smoke
-  `seamless-door-interior`]. [design, #5771]
+  unloaded place does: detection, NPC fights and weapon uses, the alarms allies pass on,
+  actors' footsteps and creature sounds, doors' and objects' animation sounds and the lamp
+  shadows' budget leave its actors, lights and objects out (`world::in_staged_place`). Its
+  coordinates can be the current place's: the Bison Steve hotel's two floors share theirs,
+  and before this its Powder Gangers were measured against the player on the other floor
+  and called by a fight there [observed 2026-12-06, smoke `seamless-door-interior`].
+  Likewise a crossing leaves the place left's shots, hits on their way and blasts behind,
+  as a door travel does (#1986), in the swap's frame before they step again, and the
+  interior safety net forgets where the player stood there (`player.rs` `interior_net`).
+  [design, #5771]
 - When it has loaded, it gets a loading screen's arrival (`residents::Core::arrive_staged`,
   the rules of `Core::arrive`): its residents and those of the interiors behind its doors
   that the player did not see in the last game hour are put at their package's place, on
   their furniture. Nobody sees it: the place is never on screen, and a walk that would end
   in the place the player is in is walked instead of skipped (`fnv_ai::Ai::arrive_unseen`).
   A place staged anew gets it, and so does the place left at a crossing, kept staged (the
-  interiors behind its doors); the crossing itself moves nobody. [design, #5771]
+  interiors behind its doors); the crossing itself moves nobody. It runs in play, so each
+  frame places for about 2 ms (`STAGED_ARRIVAL_BUDGET`) and the rest wait for the next:
+  Novac's 16 residents took 8.6 ms in one frame [observed 2026-12-06, smoke
+  `seamless-door-arrival`]. [design, #5771]
 - Its residents are in the AI's high process (packages, walks, sandboxes) on its navmesh,
   with no physics character, so a cut finds them where they went; conversations and hellos
   want the player in their place (fnv-ai `social.rs`), so none starts there. An NPC whose
@@ -173,8 +190,8 @@ out not drawn after all (`LATE_BLACK_FROM` pipelines or more compiling, or cells
 puts the black up at once, full, and clears it the same way. Fewer pipelines are a few
 meshes' variants and the cut ends with them [observed 2026-12-05: a cut back into Primm,
 drawn before, asked for 2 blended variants while its frames were drawn whole]. A cut drawn
-at once ends there; its cells beyond those drawn ahead come in as the player walks, fading
-in.
+at once ends there; outdoors the cells beyond those drawn ahead stream in at once after it,
+budgeted and fading in, as around the player walking.
 
 A door a script activates (its own OnActivate block's `Activate`, a script's `Activate`
 on a door with the player as the actor) has already moved the player in the simulation:
@@ -207,7 +224,9 @@ All [design, #5771].
 
 - `seamless: staging <dest> for door 0x…` (`, loaded already behind door 0x…` for another
   door into the place staged); `seamless: staged <dest> ready in <ms> ms`;
-  `seamless: released <dest>: <why>`.
+  `seamless: released <dest>: <why>`; `seamless: door 0x… takes over <dest>, staged and
+  ready behind door 0x…`; `seamless: <dest> is not drawn ahead by the renderer: its doors
+  travel behind black from now on`.
 - `seamless: door 0x… cuts to <dest>`; `seamless: door 0x… holds black into <dest>
   (<why>)`, why one of `nothing staged`, `another door staged`, `its far side still
   loading`, `not drawn before this run: its pipelines to make`; `seamless: still black for
@@ -224,6 +243,7 @@ All [design, #5771].
   script, travels behind black`; `seamless: behind black for <destination>`;
   `seamless: behind black: still waiting for <what> after <s> s`; `seamless: behind black
   for <s> s`. A loading screen logs `loading screen up: …` and none of these.
+- `combat: a seamless crossing drops <n> shot(s) and blast(s) of the space left`.
 
 ## 8. Known limits
 
@@ -254,4 +274,8 @@ All [design, #5771].
 - Two exteriors are never live at once, and only one place is staged at a time. [owner
   2026-12-04]
 - Co-op sessions keep the loading screens. [owner 2026-12-04]
-- Not yet checked in game (the smoke scenarios `seamless-door-*` and `seamless-gate-*`).
+- The smoke scenarios `seamless-door-*` and `seamless-gate-*` check it in game, from the
+  log and from frames of the black and the cuts. They bound a held black by the rule (the
+  swap no sooner than `FADE_OUT`) and by what it logs it waited for, not by wall time,
+  which other games running beside them stretch (`tools/smoke/scenarios.toml`). [design,
+  #5771]
