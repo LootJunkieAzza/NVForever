@@ -413,6 +413,15 @@ fn scan_and_apply_disable_all_mines(
     Some(live)
 }
 
+/// The mines (plugin-placed and created, thrown or laid) in the cells loaded for a co-op
+/// host's guests, found in `sim.world` where created references live [design].
+fn away_mines(m: &Mines, sim: &SimState, loaded: &std::collections::BTreeSet<FormId>) -> Vec<FormId> {
+    let kinds = m.kinds.as_ref();
+    let made = sim.world.non_actor_created().filter(|(_, r)| !r.deleted() && kinds.is_some_and(|k| k.contains(&r.base))).map(|(id, _)| id);
+    let cell_of = |id: FormId| sim.world.peek(id).map(|r| r.cell).unwrap_or_else(|| sim.refs.get(id).and_then(|p| p.cell));
+    m.placed.iter().copied().chain(made).filter(|&id| cell_of(id).is_some_and(|c| loaded.contains(&c))).collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn tick(
     time: Res<Time>,
@@ -554,13 +563,10 @@ pub(crate) fn tick(
 
     // A co-op host's guests' areas have no physics there (`nvforever::coop::areas`): the
     // mines of their loaded cells count all the same [design].
+    // The cells come from `sim.world`: the script's `rt.game.world` is a stand-in with no
+    // created references, so a thrown mine would never be found there.
     let away: Vec<FormId> = match script.as_deref().and_then(|s| s.rt.as_ref()) {
-        Some(rt) if m.coop_host && !guest && !rt.game.coop_actors.is_empty() => {
-            let g = &rt.game;
-            let kinds = m.kinds.as_ref();
-            let made = sim.world.non_actor_created().filter(|(_, r)| !r.deleted() && kinds.is_some_and(|k| k.contains(&r.base))).map(|(id, _)| id);
-            m.placed.iter().copied().chain(made).filter(|&id| g.cell_of(id).is_some_and(|c| g.loaded_cells.contains(&c))).collect()
-        }
+        Some(rt) if m.coop_host && !guest && !rt.game.coop_actors.is_empty() => away_mines(m, &sim, &rt.game.loaded_cells),
         _ => Vec::new(),
     };
     // DisableAllMines is a script's, the host's world's: a guest's game does not act on it.
@@ -944,6 +950,19 @@ mod tests {
         assert_eq!(w.peek(left.unwrap()).unwrap().extra.owner, None);
         // Gone already: nothing to disarm.
         assert_eq!(disarm_for_guest(w, stand_in, mine, false, |_| false), None);
+    }
+
+    #[test]
+    fn a_thrown_mine_in_a_guests_loaded_cell_counts_as_away() {
+        let mut sim = world_with_a_mine();
+        let m = Mines { kinds: Some([FormId(0x4300)].into_iter().collect()), ..Mines::default() };
+        // Thrown (created) into cell 0x200; the host's physics has nothing there.
+        let mine = lay_a_mine(&mut sim.world, FormId(0x30C));
+        let loaded = |c: u32| [FormId(c)].into_iter().collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(away_mines(&m, &sim, &loaded(0x200)), vec![mine]);
+        assert!(away_mines(&m, &sim, &loaded(0x201)).is_empty(), "another cell");
+        sim.world.set_deleted(mine, true).unwrap();
+        assert!(away_mines(&m, &sim, &loaded(0x200)).is_empty(), "gone");
     }
 
     #[test]

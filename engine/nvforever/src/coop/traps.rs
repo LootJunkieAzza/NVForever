@@ -26,10 +26,10 @@ use super::*;
 use nvf_coop::repl::{self, verdict, Trap};
 use nvf_play::mines::{Answer, CoopSkills, DisarmAsk, MineLay, Mines};
 
-/// How often a guest looks at its skills.
+/// How often a guest looks at its skills [design].
 const SKILLS_EVERY: f32 = 1.0;
 /// How often a guest tells the host its skills even when they have not changed (a host that
-/// started again, or a guest that came back, has none).
+/// started again, or a guest that came back, has none) [design].
 const SKILLS_AGAIN: f32 = 10.0;
 /// What a guest tells the host: Explosives, Perception, Luck, Light Step.
 type Told = (u8, u8, u8, bool);
