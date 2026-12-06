@@ -452,7 +452,7 @@ mod tests {
         // The guest left co-op and came back: the host's leave handling forgets it (the
         // same call `Event::Left` and `Event::Joined` make), and its counters start again
         // at the same nonce and deal 1.
-        super::forget_player(&open, 1);
+        crate::coop::forget_player(&open, 1);
         open.invited(nonce, 1, 2);
         assert_eq!(ok(buy(1)), Verdict::Accept, "the first buy of the new session passes");
         assert_eq!(ok(buy(1)), replay, "and still only once");
