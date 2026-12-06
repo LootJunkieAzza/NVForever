@@ -64,7 +64,9 @@ Joining late fills in nothing already set.
 
 ### 3.3 Prerequisites, from the data
 
-A side quest starts from a dialogue line or a script. The conditions on the line or the script
+A side quest starts from a dialogue line or a script. A second way in is another quest's stage whose
+result script starts it; that way asks the other quest's stage (`coop_prereqs`). A stage the character
+claimed with the host counts as done for these checks, since its own world replays it first (§3.5). The conditions on the line or the script
 branch that starts it are the original's own prerequisites; `coop_prereqs` reads them from the
 load order at first use, and `fnvtool coop prereqs` prints them for review. They are checked
 against the guest's own world at its first claimed stage of a quest.
@@ -98,7 +100,8 @@ in the guest's world: the King's line sets Nothin' But a Hound Dog's stage 10 an
 and the line said then marks Rex available and has him SayTo the player the followers' hire
 topic, whose line for Rex hires him [observed: FalloutNV.esm INFO result scripts and
 conditions, `fnvtool script decode` and `dialogue lines`]. No list of lines is kept. One
-line per quest shows ("From co-op: <quest>"). A ledger is never applied in another host's world.
+line per quest shows ("From co-op: <quest>"). The stages replay in the order they were claimed across quests (`ClaimLedger::order`), so a quest another
+quest's stage starts is replayed after that stage [design]. A ledger is never applied in another host's world.
 
 ### 3.6 Reputation and karma inside claimed quests
 
