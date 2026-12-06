@@ -512,7 +512,7 @@ fn the_view_variant_is_two_functions() {
     let here = include_str!("volumetric_clouds_lightvol.rs").replace("\r\n", "\n");
     for text in [
         "let views = view_variant(clouds);\n        state.views = views;\n        pipelines.want_trace(cx.entry.1, views, ",
-        "cache.get_render_pipeline(pipelines.trace(state.key.entry, state.views)?)?",
+        "let draw = pipelines.trace(state.key.entry, state.views).and_then(|id| {\n            let trace = cache.get_render_pipeline(id)?.clone();",
     ] {
         assert_eq!(here.matches(text).count(), 1, "{text}");
     }
