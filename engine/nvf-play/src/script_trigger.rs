@@ -320,7 +320,11 @@ fn coop_players(rt: &Runtime) -> Vec<(FormId, Capsule)> {
     g.coop_actors
         .keys()
         .copied()
-        .filter(|&r| g.present(r) && g.cell_of(r).is_some_and(|c| g.loaded_cells.contains(&c)))
+        .filter(|&r| {
+            g.present(r)
+                && !g.extra.get(&r).is_some_and(|e| e.dead)
+                && g.cell_of(r).is_some_and(|c| g.loaded_cells.contains(&c))
+        })
         .filter_map(|r| {
             let feet = g.world.peek(r)?.pos;
             Some((r, Capsule { feet, radius: npc.radius, height: npc.height }))
@@ -800,6 +804,24 @@ mod tests {
                 with_world(rt, &mut sim, |rt| update(rt, &play, &phys, None, false));
             }
             assert_eq!(rt.triggers.projectile_zone_decodes, 3, "pose changes on actors and non-layer-23 REFRs must not re-decode XPRM");
+        }
+
+        /// A co-op guest's stand-in counts for a trigger only while living: a downed one
+        /// (`extra.dead`) lying inside a random-encounter or Wild Wasteland trigger does not
+        /// set it off on the host, as `actors` skips any dead actor.
+        #[test]
+        fn a_downed_coop_stand_in_does_not_set_off_triggers() {
+            let (mut state, mut sim, _play, _phys) = build_harness();
+            let rt = state.rt.as_mut().unwrap();
+            with_world(rt, &mut sim, |rt| {
+                rt.game.coop_actors.insert(NPC_REF, "Guest".into());
+                let ids = |rt: &Runtime| coop_players(rt).into_iter().map(|(r, _)| r).collect::<Vec<_>>();
+                assert_eq!(ids(rt), vec![NPC_REF], "a living stand-in in a loaded cell counts");
+                rt.game.extra.entry(NPC_REF).or_default().dead = true;
+                assert!(ids(rt).is_empty(), "a downed stand-in does not");
+                rt.game.extra.entry(NPC_REF).or_default().dead = false;
+                assert_eq!(ids(rt), vec![NPC_REF], "up again: counts again");
+            });
         }
 
         /// #3662 / PR #4101: moving a layer-23 Projectile Zone updates its world-space
