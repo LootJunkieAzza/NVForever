@@ -24,6 +24,9 @@ pub mod game {
     /// The actor a player is in a conversation with, 0 for none (`crate::coop_talk`;
     /// table 0).
     pub const TALK: u8 = 40;
+    /// [design] 62: 41 is #5994 (party mode), 61 is companions. The host's Voice Range rule, one byte, the range's place in `crate::coop_voice::VoiceRange::ALL`
+    /// (`crate::coop_voice::rule`; table [`EVERYONE`], from the host only).
+    pub const VOICE_RULE: u8 = 62;
     /// The table of an action for every player.
     pub const EVERYONE: u32 = u32::MAX;
 }

@@ -14852,6 +14852,24 @@ expect = [
 ]
 
 [[scenario]]
+name = "coop-voice-settings"
+source = "#5224: co-op proximity voice chat's settings rows (Gameplay, Co-op): off until chosen, then the Co-op switch, Voice chat, Talk mode, Mic volume and the host's Voice range are taken from the page and stored; with no co-op game running the microphone is never opened"
+areas = ["settings", "coop"]
+paths = ["engine/nvf-play/src/coop_voice/settings.rs", "engine/nvf-play/src/coop_voice/mod.rs", "crates/nvf-settings-layout/src/lib.rs", "engine/nvf-play/src/settings.rs"]
+env = { NVFOREVER_HOME = "coop-voice-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "10:22", NVF_PLAY_TEST_SETTINGS = "11:page,12:coop,13:coop-voice,14:coop-voice-mode=Open Mic,15:coop-voice-mic=0.8,16:coop-voice-range=Far,17:coop-voice-input,18:layout" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--pos=-68375,4800,8700"]
+run_seconds = 24
+expect = [
+  { text = "settings: coop on", label = "the Co-op switch is on, which the voice rows need" },
+  { text = "co-op voice: on", label = "Voice chat is turned on from its row (it starts off)" },
+  { text = "co-op voice: talk mode Open Mic", label = "Talk mode takes Open Mic" },
+  { text = "co-op voice: voice range Far (6500 units)", label = "the host's Voice range takes Far" },
+  { text = "settings layout: coop-voice-range -> Gameplay > Co-op", label = "every row stands in Gameplay, Co-op" },
+]
+order = [["settings: coop on", "co-op voice: on", "co-op voice: talk mode Open Mic", "co-op voice: voice range Far (6500 units)"]]
+forbid = [{ text = "co-op voice: microphone", label = "no co-op game is running, so the microphone is never opened" }]
+
+[[scenario]]
 name = "settings-switch-write"
 source = "#1382: the first half of the command line against NVForever.ini (settings-switch-wins starts in the same home): a run given --fps turns the settings page's Frame rate counter off, which is stored"
 areas = ["settings"]
@@ -39751,6 +39769,26 @@ forbid = [
   { text = "benchmark upload: not sent: ", label = "the upload refused before it was tried" },
   { text = "(the server could not be reached)", label = "the loopback server's config not read" },
   { text = "the result waits in", label = "a test server's result kept for a later start" },
+]
+
+[[scenario]]
+name = "coop-lobby-page"
+source = "the pause menu's Lobby page between Co-op and Photo Mode [design, 2026-11-30]: the emote loadout, the progression options and who may kill NPCs in conversation, moved here from Settings, and the Extra co-op games row (engine/nvf-play/src/lobby.rs, pause.rs, coop_talk.rs)"
+areas = ["coop", "menus"]
+paths = ["engine/nvf-play/src/lobby.rs", "engine/nvf-play/src/pause.rs", "engine/nvf-play/src/coop_talk.rs", "engine/nvf-play/src/extra_games.rs", "engine/nvf-play/src/emotes.rs", "tools/smoke/fixtures/coop-lobby-home/"]
+note = "A hosted co-op session (UDP port 27981, the matchmaking service in the game, no guest): the Lobby page opened as the pause menu's entry opens it (aid: options), the Emotes menu (aid: emotes), slot 3 chosen and given the wave, back to the page, and the host's rule \"Players can kill NPCs in conversation\" turned off, then the host's \"Extra co-op games\" turned on (neither row is on the Settings page any more). The page is shot at the end. The run has its own home (tools/smoke/fixtures/coop-lobby-home, empty and not kept), so the two rules it changes never touch a real home; a rerun there reads what the last run kept, so delete the folder's contents first."
+env = { NVFOREVER_HOME = "{repo}/tools/smoke/fixtures/coop-lobby-home", NVF_PLAY_TEST_COOP = "on", NVF_COOP_HOST = "27981", NVF_COOP_SIGNAL = "local", NVF_PLAY_TEST_LOBBY = "12:options,14:emotes,15:slot=3,16:equip=wave,18:back,20:kill-talk,21:extra-games,23:shot=lobby_page.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12"]
+run_seconds = 26
+expect = [
+  { re = 'co-op: hosting on UDP port 27981 \(encrypted', label = "the lobby opens: a co-op session" },
+  { text = "lobby: Options screen", label = "the Lobby page opens" },
+  { text = "lobby: Emotes", label = "its Emotes menu opens" },
+  { re = 'emotes: slot 3 is now wave', label = "slot 3 is given the wave" },
+  { text = "lobby: KillTalk", label = "the host's rule is taken" },
+  { text = "co-op talk: players cannot kill NPCs in conversation", label = "the rule turned off, kept in the settings" },
+  { text = "lobby: ExtraGames", label = "the host's Extra co-op games row is taken" },
+  { text = "co-op: extra games on", label = "off by default, turned on by the host, kept in the settings" },
 ]
 
 [[scenario]]
