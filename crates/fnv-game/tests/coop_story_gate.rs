@@ -402,6 +402,34 @@ fn an_npcs_held_greet_is_shown_only_at_first() {
     assert!(shown(&g));
 }
 
+/// The held talk is offered to the far guests while it lasts: the far players are measured
+/// again (a guest that came near is no longer waited for), and a host that stopped asking
+/// ends it.
+#[test]
+fn the_waited_for_players_are_measured_again_and_the_wait_lapses() {
+    let f = fixture_of(plugin_bytes_quest(false, "NVDLC02MQ99"));
+    let mut g = game(&f, false);
+    let cashier = FormId(CASHIER_REF);
+    let cell = Some(FormId(CELL));
+    g.world.get(cashier).unwrap().cell = cell;
+    let far = g.world.place(FormId::PLAYER_BASE, cell, [3000.0, 0.0, 0.0], [0.0; 3], 1).unwrap();
+    g.coop_actors.insert(far, "P2".into());
+    assert_eq!(g.story_wait_live(), None, "nothing asked yet");
+    assert!(g.start_dialogue(cashier, None).is_err());
+    assert_eq!(g.story_wait_live(), Some((cashier, vec![far])));
+    // The guest walks up: no one is waited for, though the hold was not asked again.
+    g.world.get(far).unwrap().pos = [100.0, 0.0, 0.0];
+    assert_eq!(g.story_wait_live(), None);
+    // Far again, but the host's last ask is old: the offer lapses.
+    g.world.get(far).unwrap().pos = [3000.0, 0.0, 0.0];
+    assert!(g.story_wait_live().is_some());
+    g.time += fnv_game::coop::STORY_WAIT_LIVE + 1.0;
+    assert_eq!(g.story_wait_live(), None);
+    // Asked again: offered again.
+    assert!(g.story_gate(cashier));
+    assert_eq!(g.story_wait_live(), Some((cashier, vec![far])));
+}
+
 /// A player alone, and a guest's own game, are never held.
 #[test]
 fn no_story_wait_alone_or_for_a_guest() {

@@ -1100,6 +1100,18 @@ impl Game<'_> {
         self.story_hold(actor, true)
     }
 
+    /// The story hold the screens show now, with the players still not near its NPC: the
+    /// story NPC and its far players' actors, for the host's guests to be offered a
+    /// teleport (`nvf_coop::net::SceneView::waiting`). Empty once the host's last ask is
+    /// older than [`STORY_WAIT_LIVE`] (a host that walked away), or every player is near
+    /// it (the far players are measured again here, not as they were when it was asked).
+    /// Measures in the game's world, so asked with it in place.
+    pub fn story_wait_live(&self) -> Option<(FormId, Vec<FormId>)> {
+        let w = self.coop_story_wait.as_ref().filter(|w| !self.coop_guest && w.shown(self.time) && self.time - w.at <= STORY_WAIT_LIVE)?;
+        let far: Vec<FormId> = self.players_far_from(w.actor).into_iter().filter(|p| w.far.contains(p)).collect();
+        (!far.is_empty()).then_some((w.actor, far))
+    }
+
     fn story_hold(&mut self, actor: FormId, by_npc: bool) -> bool {
         if self.coop_guest || self.coop_actors.is_empty() {
             self.coop_story_wait = None;
@@ -1139,6 +1151,11 @@ pub struct StoryWait {
     /// ([`Game::story_gate_npc`]).
     pub by_npc: bool,
 }
+
+/// How long (game seconds) after the host last asked to talk a hold still offers the far
+/// guests a teleport [design: a host that walked away from the NPC stops the offer; an
+/// NPC's greet asks again every update, so it lasts while it does].
+pub const STORY_WAIT_LIVE: f64 = 20.0;
 
 /// How long (game seconds) a hold an NPC's greet asked for shows on the screens
 /// ([`Game::story_gate_npc`]) [design: long enough to read the banner once].

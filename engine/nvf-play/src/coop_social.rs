@@ -35,7 +35,8 @@
 //! draw lasts; `turnback` turns the back to the nearest other player over
 //! [`AID_TURNBACK_SECONDS`], only while a duel is getting into position with the two far
 //! enough apart (a duel's stance, for recorded demos: give it again and again);
-//! `pick=duel|trade` points the open wheel at a slice.
+//! `pick=duel|trade` points the open wheel at a slice; `teleport` presses the story offer's
+//! key (a host's wait on this guest), only while it is shown.
 
 pub mod barter;
 pub mod draw;
@@ -107,6 +108,13 @@ pub struct TradeUi {
 #[derive(Resource, Default, Debug)]
 pub struct Social {
     pub invites: Invites,
+    /// A guest the host's story talk waits for: the host's name, while it is offered a
+    /// teleport to the host (set by `nvforever::coop::scene::story_offer`, only while this
+    /// player plays and the host waits for it; an invitation goes first). It neither lapses
+    /// nor can be declined.
+    pub story: Option<String>,
+    /// The story offer's key was pressed: taken by `nvforever::coop::scene::story_offer`.
+    pub story_accepted: bool,
     pub wheel: Option<Wheel>,
     pub duel: Option<Duel>,
     pub trade: Option<TradeUi>,
@@ -296,6 +304,12 @@ fn input(
     let playing = *state.get() == PlayState::Playing;
     let mut out: Vec<(u8, Msg)> = Vec::new();
     let keys = &input.keys;
+    // The story offer on screen (under an invitation, which goes first): the invitation's
+    // accept key takes it; there is nothing to decline.
+    if story_taken(s, playing, answer(&input)) {
+        info!("co-op social: the story wait's teleport to the host taken");
+        s.story_accepted = true;
+    }
     // The invitation on screen.
     if playing && s.wheel.is_none() && s.invites.shown().is_some() {
         if let Some(yes) = answer(&input) {
@@ -367,6 +381,12 @@ fn input(
     }
 }
 
+/// Whether the answer this frame takes the story offer: it is on screen (no wheel, no
+/// invitation over it), the player plays and the answer is yes.
+fn story_taken(s: &Social, playing: bool, answered: Option<bool>) -> bool {
+    playing && s.wheel.is_none() && s.invites.shown().is_none() && s.story.is_some() && answered == Some(true)
+}
+
 /// The answer to the question on screen this frame: Y or Enter yes, N or Esc no (as the
 /// pause menu's questions, `crate::pause`); on a controller Y yes and X no [design].
 fn answer(input: &ControlInput) -> Option<bool> {
@@ -391,6 +411,8 @@ enum AidStep {
     /// Turn the back to the other player, smoothly.
     TurnBack,
     Pick(Kind),
+    /// Press the story offer's key.
+    Teleport,
 }
 
 /// How long the test aid's `drawface` turn takes (seconds).
@@ -422,6 +444,7 @@ fn aid_steps(v: &str) -> Result<Vec<(f32, AidStep)>, String> {
                 "drawface" => AidStep::DrawFace,
                 "drawshoot" => AidStep::DrawShoot,
                 "turnback" => AidStep::TurnBack,
+                "teleport" => AidStep::Teleport,
                 "pick=duel" => AidStep::Pick(Kind::Duel),
                 "pick=trade" => AidStep::Pick(Kind::Trade),
                 _ => return Err(format!("{rest:?}: expected face, drawface, drawshoot, turnback or pick=duel|trade")),
@@ -509,6 +532,10 @@ fn social_aid(
                 let chest = [m.feet[0], m.feet[1], m.feet[2] + BODY_HEIGHT * 0.6];
                 (player.heading, player.pitch) = crate::control::Crosshair::aim_at(control.crosshair.as_ref(), player.eye(), chest);
                 info!("test aid: social face {} at ({:.0}, {:.0}, {:.0}): heading {:.1}", m.name, m.feet[0], m.feet[1], m.feet[2], player.heading.to_degrees().rem_euclid(360.0));
+            }
+            AidStep::Teleport => {
+                info!("test aid: social teleport: {}", if social.story.is_some() { "taken" } else { "no offer shown" });
+                social.story_accepted = social.story.is_some();
             }
             AidStep::Pick(kind) => match social.wheel.as_mut() {
                 Some(w) => {
@@ -1135,6 +1162,20 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn the_story_offer_is_taken_only_while_it_shows_and_the_player_plays() {
+        let mut s = Social::default();
+        assert!(!story_taken(&s, true, Some(true)), "no offer");
+        s.story = Some("Host".into());
+        assert!(story_taken(&s, true, Some(true)));
+        assert!(!story_taken(&s, true, Some(false)), "there is nothing to decline");
+        assert!(!story_taken(&s, true, None));
+        assert!(!story_taken(&s, false, Some(true)), "in a menu");
+        let mut sink = Vec::new();
+        s.invites.heard(0, 1, Kind::Trade, 1 << 12 | 1, 0.0, false, &mut sink);
+        assert!(!story_taken(&s, true, Some(true)), "an invitation answers first");
+    }
 
     #[test]
     fn the_footer_names_the_device_in_use() {

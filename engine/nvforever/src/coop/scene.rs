@@ -72,6 +72,7 @@
 use super::{place_of, Coop};
 use bevy::prelude::*;
 use fnv_sim::FormId;
+use fnv_util::words::tr;
 use nvf_coop::net::{self, Place, SceneView};
 use nvf_play::loading::{Loading, TravelRequest};
 use nvf_play::player::Player;
@@ -143,7 +144,7 @@ fn held_here(bits: u8, with_host: bool) -> [bool; 7] {
 
 /// A host's scene now: its scripts' locks, and its screen's modifiers while one is held.
 /// (A host holds nothing for another: `coop_host_locks` is clear.)
-pub(super) fn scene_view(g: &fnv_game::Game) -> SceneView {
+pub(super) fn scene_view(g: &fnv_game::Game, waiting: Option<(u32, Vec<u8>)>) -> SceneView {
     // Its scripts' locks only [design]: the host's own menus and the things it uses hold
     // the host alone. (On a host `coop_host_locks` is clear, so these are its own.)
     let locks = lock_bits(g.controls_locked());
@@ -154,7 +155,74 @@ pub(super) fn scene_view(g: &fnv_game::Game) -> SceneView {
     // Story gear is the progress side's (piece 3): none sent.
     let worn = Vec::new();
     let swaps = if locks == 0 { Vec::new() } else { scene_swaps(&g.texture_swaps) };
-    SceneView { locks, mods, worn, swaps }
+    SceneView { locks, mods, worn, swaps, waiting }
+}
+
+/// The host's story hold to send ([`SceneView::waiting`], `Game::story_wait_live`): the NPC
+/// and the ids of the players (by their actors in the host's world) it waits for.
+fn story_waiting(live: Option<(FormId, Vec<FormId>)>, players: &[(u8, FormId)]) -> Option<(u32, Vec<u8>)> {
+    let (npc, far) = live?;
+    let ids: Vec<u8> = players.iter().filter(|(_, a)| far.contains(a)).map(|(id, _)| *id).collect();
+    (!ids.is_empty()).then_some((npc.0, ids))
+}
+
+/// Whether a guest is offered a teleport to the host: the host's scene (as heard) says the
+/// host waits for it, and it is playing: in a menu or a loading screen the offer is held
+/// until that closes, and it ends as soon as the host no longer waits for this guest
+/// (it came near, or the host stopped asking).
+fn offered(waiting: Option<&(u32, Vec<u8>)>, me: Option<u8>, playing: bool) -> bool {
+    playing && waiting.is_some_and(|(_, far)| me.is_some_and(|me| far.contains(&me)))
+}
+
+/// Where the guest goes to take the host's offer: the host's place and feet, in the shape
+/// of the summon a host's script gives (`Repl::summon`, taken by `coop::leash`, which puts
+/// the guest beside the host in its place).
+fn summon_to(place: Place, feet: [f32; 3], yaw: f32) -> (u32, u32, [f32; 3], f32) {
+    match place {
+        Place::Interior(c) => (c, 0, feet, yaw),
+        Place::Exterior(w) => (0, w, feet, yaw),
+    }
+}
+
+/// A guest's story offer on the screen (`nvf_play::coop_social::Social::story`) and its
+/// answer: while the host waits for this guest, the banner says so with a key to teleport;
+/// taking it summons the guest to the host as a host script's move does. Shown only to a
+/// guest the host waits for, only while it plays, and gone when the wait ends.
+///
+/// Log: `co-op: story wait: …`.
+pub(super) fn story_offer(
+    mut coop: ResMut<Coop>,
+    time: Res<Time>,
+    social: Option<ResMut<nvf_play::coop_social::Social>>,
+    play: Option<Res<State<nvf_play::PlayState>>>,
+    loading: Option<Res<Loading>>,
+    mut told: Local<bool>,
+) {
+    let Some(mut social) = social else { return };
+    let now = time.elapsed_secs();
+    let playing = play.as_ref().is_none_or(|p| *p.get() == nvf_play::PlayState::Playing) && !loading.as_ref().is_some_and(|l| l.active());
+    let heard = coop.scene.heard.as_ref().filter(|(_, at)| now - at < STALE).and_then(|(v, _)| v.waiting.clone());
+    let me = coop.link.as_ref().and_then(|l| l.id());
+    let far = coop.is_guest() && !coop.host_lost && offered(heard.as_ref(), me, true);
+    let shown = far && playing;
+    let accepted = std::mem::take(&mut social.story_accepted) && social.story.is_some();
+    let host = coop.peers.get(&0).map(|p| super::label(0, &p.name)).unwrap_or_else(|| tr("The host").into());
+    let want = shown.then_some(host);
+    if social.story != want {
+        social.story = want;
+    }
+    if far != *told {
+        *told = far;
+        info!("co-op: story wait: {}", if far { "the host waits for this player: a teleport to the host is offered" } else { "the host waits for this player no more" });
+    }
+    if accepted && far {
+        if let Some(host) = coop.host {
+            let go = summon_to(host.place, host.feet, host.yaw);
+            info!("co-op: story wait: this player takes the teleport to the host at {:?}", host.place);
+            coop.repl.summon = Some(go);
+            social.story = None;
+        }
+    }
 }
 
 /// The host's texture swaps a held scene sends, at most [`net::SCENE_SWAPS_MAX`]: by
@@ -239,6 +307,7 @@ pub(super) fn share_scene(
     mut travel: MessageWriter<TravelRequest>,
     solo: Option<Res<nvf_play::save::SoloBase>>,
     mut phys: Option<ResMut<nvf_play::phys::PhysState>>,
+    mut sim: Option<ResMut<nvf_play::sim::SimState>>,
 ) {
     let now = time.elapsed_secs();
     let coop = &mut *coop;
@@ -248,7 +317,14 @@ pub(super) fn share_scene(
         rt.game.coop_host_locks = [false; 7];
         coop.scene = Shared::default();
         if let Some(link) = coop.link.as_ref() {
-            link.set_scene(scene_view(&rt.game));
+            // The story hold's far players are measured in the world, which the scripts'
+            // game has only inside `with_world`.
+            let live = match sim.as_deref_mut() {
+                Some(sim) => nvf_play::script::with_world(rt, sim, |rt| rt.game.story_wait_live()),
+                None => None,
+            };
+            let players: Vec<(u8, FormId)> = coop.peers.iter().filter_map(|(id, p)| p.actor.map(|a| (*id, a))).collect();
+            link.set_scene(scene_view(&rt.game, story_waiting(live, &players)));
         }
         return;
     }
@@ -717,6 +793,32 @@ mod tests {
         assert_eq!(held_here(bits, true), [true, true, true, false, false, false, false]);
         assert_eq!(held_here(bits, false), [false; 7], "a guest elsewhere walks free");
         assert_eq!(held_here(0, true), [false; 7]);
+    }
+
+    #[test]
+    fn the_host_waits_for_the_players_ids_its_far_actors_belong_to() {
+        let players = [(1u8, FormId(0xFF00_0010)), (2, FormId(0xFF00_0011))];
+        assert_eq!(story_waiting(None, &players), None);
+        assert_eq!(story_waiting(Some((FormId(0x0100_9E7C), vec![FormId(0xFF00_0011)])), &players), Some((0x0100_9E7C, vec![2])));
+        assert_eq!(story_waiting(Some((FormId(0x0100_9E7C), vec![FormId(0xFF00_0099)])), &players), None, "not a player's actor");
+    }
+
+    #[test]
+    fn only_a_far_guest_that_is_playing_is_offered_the_teleport_and_it_clears() {
+        let wait = (0x0100_9E7Cu32, vec![2u8]);
+        assert!(offered(Some(&wait), Some(2), true), "the far guest");
+        assert!(!offered(Some(&wait), Some(1), true), "a guest that is near");
+        assert!(!offered(Some(&wait), None, true), "no id yet");
+        assert!(!offered(Some(&wait), Some(2), false), "held while a menu is open");
+        assert!(offered(Some(&wait), Some(2), true), "back when it closes");
+        assert!(!offered(None, Some(2), true), "the wait ended");
+        assert!(!offered(Some(&(0x0100_9E7C, Vec::new())), Some(2), true), "no one waited for");
+    }
+
+    #[test]
+    fn taking_the_offer_summons_the_guest_to_the_host() {
+        assert_eq!(summon_to(Place::Interior(0x0010_C0DE), [10.0, 20.0, 30.0], 1.5), (0x0010_C0DE, 0, [10.0, 20.0, 30.0], 1.5));
+        assert_eq!(summon_to(Place::Exterior(0x000D_A726), [10.0, 20.0, 30.0], 1.5), (0, 0x000D_A726, [10.0, 20.0, 30.0], 1.5));
     }
 
     #[test]
