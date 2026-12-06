@@ -2769,14 +2769,24 @@ fn release_staged(staged: &mut StagedPhys) {
 /// ([`CELLS_PER_FRAME`], the current place's own budget), for as long as a place is staged
 /// (the row turned off releases it, but not before a crossing under way, which waits for
 /// this, has finished). Not while the staged door leads elsewhere than the staged place (it
-/// would load the wrong squares): [`staged_ready`] stays false then.
+/// would load the wrong squares): [`staged_ready`] stays false then. A frame it takes more
+/// than [`SLOW_STAGED_MS`] of is logged (#5771 review N8: it runs in play).
 fn stream_staged(d: Res<PlayWorld>, sim: Res<SimState>, data: Option<Res<GameData>>, link: Option<Res<Staged>>, mut staged: ResMut<StagedPhys>) {
     let Some(s) = staged.0.as_deref_mut() else { return };
     let Some(at) = link.as_deref().and_then(|l| l.place.as_ref()).filter(|p| same_place(p.link.dest, s.location())).map(|p| p.link.arrival.0) else { return };
     let ctx = LoadCtx { d: &d, sim: &sim, data: data.as_deref() };
+    let (t0, had) = (std::time::Instant::now(), s.cells.len());
     s.stream_ahead(&ctx, at, CELLS_PER_FRAME);
     s.world.update_queries();
+    let ms = t0.elapsed().as_secs_f64() * 1e3;
+    if ms > SLOW_STAGED_MS {
+        info!("physics: the staged {} took {ms:.1} ms of this frame ({} cell(s) more, {} in all)", place_name(s.location()), s.cells.len().saturating_sub(had), s.cells.len());
+    }
 }
+
+/// Milliseconds of a frame the staged place's physics streaming may take before it is
+/// logged: a quarter of a 60 Hz frame [our choice, #5771 review N8].
+const SLOW_STAGED_MS: f64 = 4.0;
 
 /// Step the staged place's world (seamless doors, #5771) while something in it can move:
 /// a dynamic body awake (clutter falling, a dropped item, a ragdoll; the wind blows only
