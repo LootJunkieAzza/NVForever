@@ -1028,12 +1028,13 @@ impl Coop {
     }
 }
 
-/// The guest an event starts over for the host: one that joined, left, or sent a Hello
-/// again (a game that crashed or restarted within the grace keeps its slot and emits only
-/// `RelReset`) numbers its invitations and deals from the start again.
+/// The guest an event starts over for the host: one that joined, left, or came back as a
+/// game started again (a crash or restart within the grace keeps its slot, with a new
+/// token: `Event::Restarted`) numbers its invitations and deals from the start again. A
+/// known token's Hello (the host was silent a while) is not that: its session goes on.
 fn guest_started_over(e: &Event, is_host: bool) -> Option<u8> {
     match *e {
-        Event::Joined { id, .. } | Event::Left(id) | Event::RelReset { id } if is_host && id != 0 => Some(id),
+        Event::Joined { id, .. } | Event::Left(id) | Event::Restarted { id } if is_host && id != 0 => Some(id),
         _ => None,
     }
 }
@@ -1969,6 +1970,8 @@ fn take_events(
                 notes.push(tr("The host's game is full").into());
                 refused_full = true;
             }
+            // (A guest's restart: `guest_started_over` forgot its sessions above.)
+            Event::Restarted { .. } => {}
             Event::Joined { id, name } => {
                 let p = coop.peers.entry(id).or_default();
                 if !name.is_empty() && p.character.is_none() {

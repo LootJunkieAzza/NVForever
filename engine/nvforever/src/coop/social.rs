@@ -457,14 +457,16 @@ mod tests {
         assert_eq!(ok(buy(1)), Verdict::Accept, "the first buy of the new session passes");
         assert_eq!(ok(buy(1)), replay, "and still only once");
         // A guest whose game crashed and came back within the grace keeps its slot: the
-        // host sees only a Hello (`Event::RelReset`), which also forgets it.
-        let hello = nvf_coop::net::Event::RelReset { id: 1 };
-        let id = crate::coop::guest_started_over(&hello, true).expect("a Hello starts the guest over");
+        // host sees a Hello with a new token (`Event::Restarted`), which also forgets it.
+        let hello = nvf_coop::net::Event::Restarted { id: 1 };
+        let id = crate::coop::guest_started_over(&hello, true).expect("a restarted game starts the guest over");
+        // A known token's Hello (the host was silent a while) does not: the session goes on.
+        assert_eq!(crate::coop::guest_started_over(&nvf_coop::net::Event::RelReset { id: 1 }, true), None);
         crate::coop::forget_player(&open, id);
         open.invited(nonce, 1, 2);
         assert_eq!(ok(buy(1)), Verdict::Accept, "the restarted guest's first buy passes");
         assert_eq!(crate::coop::guest_started_over(&hello, false), None, "a guest's own game forgets nothing");
-        assert_eq!(crate::coop::guest_started_over(&nvf_coop::net::Event::RelReset { id: 0 }, true), None, "the host's stream is not a guest");
+        assert_eq!(crate::coop::guest_started_over(&nvf_coop::net::Event::Restarted { id: 0 }, true), None, "the host's stream is not a guest");
     }
 
     #[test]
