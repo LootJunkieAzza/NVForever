@@ -255,6 +255,16 @@ All [design, #5771].
   all the same (a view setting changed since it was drawn) shows a frame or two of it before
   the black. [design, #5771]
 - The world goes on under a held black (§5). [design, #5771]
+- Staging happens in play, so what a loading screen hides is spread over frames instead.
+  Walking down Goodsprings' street with the row on costs about 0.7 ms a frame (frames
+  7.4-7.5 against 6.7-6.9 ms, the main thread 7.1-7.4 against 6.4-6.6 ms), and has one
+  frame of 34-36 ms, in the second the Prospector Saloon is staged. Without the row the
+  slowest frame was 19-23 ms. Primm's street shows no such frame. [observed 2026-12-06: 4
+  runs with the row on, 2 clean runs without, per-second frame lines.] In the second of
+  that frame the staged place's arrival, cell hand-over and physics streaming each stayed
+  under 4 ms (their logs); its residents' bodies (drawn 3 a frame,
+  `residents::SPAWNS_PER_FRAME`, the first of a kind loading its clip sets) and its models
+  were being drawn [hypothesis: the hitch is theirs]. [design, #5771]
 - The staged place's residents go on in the high process while it is staged, where an
   unloaded place's would be in the low process (§4; kept until the original is checked):
   Ringo, who left the gas station 11 s before the player, has run 3,882 units on into
