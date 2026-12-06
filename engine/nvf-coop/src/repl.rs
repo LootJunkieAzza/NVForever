@@ -700,6 +700,11 @@ impl Shadow {
         self.held.retain(|(r, _), _| *r != reference);
     }
 
+    /// The references the guest holds a value of component `comp` for, as sent.
+    pub fn refs_with(&self, comp: u8) -> Vec<u32> {
+        self.held.keys().filter(|(_, c)| *c == comp).map(|(r, _)| *r).collect()
+    }
+
     /// What the guest holds of `reference`, as sent.
     pub fn of(&self, reference: u32) -> impl Iterator<Item = &Value> {
         self.held.iter().filter(move |((r, _), _)| *r == reference).map(|(_, v)| v)

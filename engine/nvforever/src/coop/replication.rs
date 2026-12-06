@@ -132,14 +132,47 @@ pub(super) struct Vitals {
 /// The `Value::Health` of an NPC for the guest whose stand-in actor is `stand_in`, if
 /// there is one to send: its Health while it is hurt, and once, with a full value of 0,
 /// when it no longer is (`was`: what that guest was last sent of it), so the guest forgets
-/// it. Nothing for one never hurt: a full-health actor costs no bytes.
-pub(super) fn health_value(vitals: Option<&Vitals>, stand_in: Option<FormId>, was: Option<&Value>) -> Option<Value> {
+/// it. Nothing for one never hurt: a full-health actor costs no bytes. `resend`: the host
+/// sends this actor to the guest again (a desync, `force_ref`, which drops what the guest
+/// was last sent), so its Health goes again too, or its absence: the forget.
+pub(super) fn health_value(vitals: Option<&Vitals>, stand_in: Option<FormId>, was: Option<&Value>, resend: bool) -> Option<Value> {
     match vitals {
         Some(v) => Some(Value::Health { cur: v.cur, full: v.full, dt: v.dt, dr: v.dr, fighting: stand_in.is_some_and(|s| v.target == Some(s.0)) }),
         None => match was {
-            Some(Value::Health { full, .. }) if *full > 0.0 => Some(Value::Health { cur: 0.0, full: 0.0, dt: 0.0, dr: 0.0, fighting: false }),
+            Some(Value::Health { full, .. }) if *full > 0.0 => Some(forget_health()),
+            _ if resend => Some(forget_health()),
             _ => None,
         },
+    }
+}
+
+/// The word that an actor is no longer hurt: a full value of 0.
+fn forget_health() -> Value {
+    Value::Health { cur: 0.0, full: 0.0, dt: 0.0, dr: 0.0, fighting: false }
+}
+
+/// The references a guest holds a hurt Health of that the host no longer draws (`present`:
+/// the actors it sends this round): one left the host's list while hurt (unloaded, away from
+/// every player), and the guest must not keep showing its old health. Each gets the forget.
+pub(super) fn gone_health(shadow: &Shadow, present: &HashSet<u32>) -> Vec<(u32, Value)> {
+    shadow
+        .refs_with(comp::HEALTH)
+        .into_iter()
+        .filter(|r| !present.contains(r))
+        .filter(|r| shadow.of(*r).any(|v| matches!(v, Value::Health { full, .. } if *full > 0.0)))
+        .map(|r| (r, forget_health()))
+        .collect()
+}
+
+/// What the host reads of an actor's Health for the guests: `cur` now, `full` its most,
+/// `dead`, `was_hurt` (it was hurt at the last reading). The Health to send, if any: a hurt
+/// one's own, a dead one's 0 (it was hurt, or its Health is below its full: it was killed,
+/// and the guest must not read it as full), nothing for the unhurt.
+pub(super) fn vitals_reading(dead: bool, was_hurt: bool, cur: f32, full: f32) -> Option<f32> {
+    if dead {
+        (was_hurt || cur < full).then_some(0.0)
+    } else {
+        (cur < full).then_some(cur)
     }
 }
 
@@ -919,7 +952,7 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
             let mut vals = vec![Value::Life { dead: n.has(npc_flag::DEAD) || dead(rf) }, Value::Anim { furniture: n.furniture, weapon: n.weapon, hostile: n.hostile, space: n.space }];
             // Its Health, while it is hurt, with whether it fights this guest's player.
             let stand_in = coop.peers.get(&id).and_then(|p| p.actor);
-            if let Some(h) = health_value(r.host_vitals.get(&n.reference), stand_in, shadow.of(n.reference).find(|s| s.comp() == comp::HEALTH)) {
+            if let Some(h) = health_value(r.host_vitals.get(&n.reference), stand_in, shadow.of(n.reference).find(|s| s.comp() == comp::HEALTH), forced.contains(&n.reference)) {
                 vals.push(h);
             }
             if sweep || shadow.of(n.reference).all(|s| s.comp() != comp::LOOK) {
@@ -935,6 +968,13 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                 if shadow.take(n.reference, &v) {
                     changes.push(Change { reference: n.reference, value: v });
                 }
+            }
+        }
+        // A hurt actor the host no longer draws: the guest forgets its Health.
+        let drawn: HashSet<u32> = r.host_npcs.iter().map(|n| n.reference).collect();
+        for (reference, v) in gone_health(shadow, &drawn) {
+            if shadow.take(reference, &v) {
+                changes.push(Change { reference, value: v });
             }
         }
         if !changes.is_empty() {
@@ -1896,18 +1936,72 @@ mod tests {
     fn a_hurt_npcs_health_goes_with_whom_it_fights_and_a_healed_one_is_forgotten() {
         let (one, two) = (Some(FormId(0xA1)), Some(FormId(0xA2)));
         let v = hurt(Some(0xA1));
-        assert_eq!(health_value(Some(&v), one, None), Some(Value::Health { cur: 40.0, full: 100.0, dt: 12.0, dr: 0.0, fighting: true }), "fights guest one's stand-in");
-        assert_eq!(health_value(Some(&v), two, None), Some(Value::Health { cur: 40.0, full: 100.0, dt: 12.0, dr: 0.0, fighting: false }), "...not guest two's");
-        assert!(matches!(health_value(Some(&hurt(None)), one, None), Some(Value::Health { fighting: false, .. })), "out of combat");
-        assert!(matches!(health_value(Some(&v), None, None), Some(Value::Health { fighting: false, .. })), "a guest with no stand-in yet");
-        assert_eq!(health_value(None, one, None), None, "never hurt: nothing is sent");
-        let sent = health_value(Some(&v), one, None).unwrap();
-        let forget = health_value(None, one, Some(&sent)).unwrap();
+        assert_eq!(health_value(Some(&v), one, None, false), Some(Value::Health { cur: 40.0, full: 100.0, dt: 12.0, dr: 0.0, fighting: true }), "fights guest one's stand-in");
+        assert_eq!(health_value(Some(&v), two, None, false), Some(Value::Health { cur: 40.0, full: 100.0, dt: 12.0, dr: 0.0, fighting: false }), "...not guest two's");
+        assert!(matches!(health_value(Some(&hurt(None)), one, None, false), Some(Value::Health { fighting: false, .. })), "out of combat");
+        assert!(matches!(health_value(Some(&v), None, None, false), Some(Value::Health { fighting: false, .. })), "a guest with no stand-in yet");
+        assert_eq!(health_value(None, one, None, false), None, "never hurt: nothing is sent");
+        let sent = health_value(Some(&v), one, None, false).unwrap();
+        let forget = health_value(None, one, Some(&sent), false).unwrap();
         assert!(matches!(forget, Value::Health { full, .. } if full == 0.0), "healed: forget it");
-        assert_eq!(health_value(None, one, Some(&forget)), None, "...once");
+        assert_eq!(health_value(None, one, Some(&forget), false), None, "...once");
         // Through the shadow: sent when it changes, not again while it holds.
         let mut shadow = Shadow::default();
         assert!(shadow.take(7, &sent) && !shadow.take(7, &sent));
+    }
+
+    /// A desync resend drops what the guest was last sent (`Shadow::forget`), so the
+    /// resend carries the actor's current Health, or the forget when it is healed, as the
+    /// guest's own copy may hold the old one.
+    #[test]
+    fn a_desync_resend_carries_the_current_health_or_its_absence() {
+        let one = Some(FormId(0xA1));
+        let v = hurt(None);
+        let mut shadow = Shadow::default();
+        let sent = health_value(Some(&v), one, None, false).unwrap();
+        assert!(shadow.take(7, &sent));
+        // Healed before the next tick, then the guest desyncs: the shadow is dropped.
+        shadow.forget(7);
+        assert_eq!(shadow.of(7).count(), 0);
+        let resend = health_value(None, one, shadow.of(7).find(|s| s.comp() == comp::HEALTH), true);
+        assert!(matches!(resend, Some(Value::Health { full, .. }) if full == 0.0), "healed: the resend forgets it");
+        // Still hurt: the resend carries it again, as the shadow no longer holds it.
+        assert_eq!(health_value(Some(&v), one, None, true), Some(sent.clone()));
+        assert!(shadow.take(7, &sent), "goes again through the dropped shadow");
+        // No resend, never hurt: nothing.
+        assert_eq!(health_value(None, one, None, false), None);
+    }
+
+    /// A hurt actor that leaves the host's list is forgotten by the guest; one still
+    /// drawn, one never hurt or one already forgotten is not.
+    #[test]
+    fn a_hurt_actor_leaving_the_hosts_list_is_forgotten_by_the_guest() {
+        let mut shadow = Shadow::default();
+        let hurt_v = health_value(Some(&hurt(None)), None, None, false).unwrap();
+        assert!(shadow.take(1, &hurt_v) && shadow.take(2, &hurt_v));
+        assert!(shadow.take(3, &Value::Life { dead: false }));
+        let drawn: HashSet<u32> = [1].into_iter().collect();
+        let gone = gone_health(&shadow, &drawn);
+        assert_eq!(gone.len(), 1, "only the hurt one that is not drawn: {gone:?}");
+        assert_eq!(gone[0].0, 2);
+        assert!(matches!(gone[0].1, Value::Health { full, .. } if full == 0.0));
+        assert!(shadow.take(2, &gone[0].1));
+        assert!(gone_health(&shadow, &drawn).is_empty(), "once");
+    }
+
+    /// A killed actor keeps Health 0 on the guest; the unhurt send nothing.
+    #[test]
+    fn a_killed_actor_goes_with_health_zero() {
+        assert_eq!(vitals_reading(false, false, 40.0, 100.0), Some(40.0), "hurt");
+        assert_eq!(vitals_reading(false, false, 100.0, 100.0), None, "unhurt");
+        assert_eq!(vitals_reading(true, true, 0.0, 100.0), Some(0.0), "hurt, then killed");
+        assert_eq!(vitals_reading(true, false, 30.0, 100.0), Some(0.0), "killed between two readings");
+        assert_eq!(vitals_reading(true, false, 100.0, 100.0), None, "a body never hurt: nothing");
+        // Sent as full > 0 with cur 0, so the guest holds it as 0, not forgets it.
+        let dead = Value::Health { cur: 0.0, full: 100.0, dt: 0.0, dr: 0.0, fighting: false };
+        let mut shadow = Shadow::default();
+        assert!(shadow.take(9, &dead));
+        assert!(gone_health(&shadow, &[9].into_iter().collect()).is_empty());
     }
 
     #[test]
