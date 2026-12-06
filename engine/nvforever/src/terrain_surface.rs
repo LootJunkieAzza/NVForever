@@ -1872,6 +1872,7 @@ pub fn update_cache(
         let (is_active, target) = match bake { Some(bake) => (true, RenderTarget::Image(bake.into())), None => (false, RenderTarget::None { size: UVec2::ONE }) };
         commands.spawn((
             Camera3d::default(), bevy::render::view::NoIndirectDrawing,
+            bevy::light::cluster::ClusterConfig::None,
             BakeView { receipt, height: height.clone(), resources_ready: default(), transfers, expected, complete: default(), drawn: default(), submitted: cache.submitted.clone() },
             Camera { order: -10, is_active, clear_color: ClearColorConfig::Custom(Color::NONE), ..default() },
             // [design] Unlit surface-bake target: no dither, which Bevy warns of beside

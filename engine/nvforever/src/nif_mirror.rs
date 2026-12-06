@@ -40,10 +40,15 @@ impl Plugin for NifMirrorPlugin {
                 crate::camera_overlay::sync,
                 crate::nif_attachments::produce,
                 mirror,
+                crate::camera_overlay::sync_pre_ui_view,
             )
                 .chain()
                 .in_set(MirrorSystems)
-                .before(TransformSystems::Propagate),
+                .before(TransformSystems::Propagate)
+                .before(bevy::camera::CameraUpdateSystems)
+                .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate)
+                .before(bevy::ui::UiSystems::Prepare)
+                .before(bevy::ui::UiSystems::Layout),
         );
     }
 }

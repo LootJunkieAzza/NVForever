@@ -307,6 +307,28 @@ fn sys_overlay(
     mut state: ResMut<CameraOverlayState>,
     commands: Commands,
     main_cam: Query<(Entity, &Projection), crate::fly::WorldCamera>,
+    overlay_nodes: camera_overlay::OverlayNodes,
+    window: Query<&Window, With<PrimaryWindow>>,
+    images: Option<ResMut<Assets<Image>>>,
+    loading: Res<TestLoading>,
+) {
+    camera_overlay::sync_game(
+        Some(&game.0),
+        &mut state,
+        commands,
+        main_cam,
+        overlay_nodes,
+        window,
+        images,
+        loading.0,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sys_overlay_pre_ui_view(
+    mut state: ResMut<CameraOverlayState>,
+    commands: Commands,
+    main_cam: Query<(Entity, &Projection), crate::fly::WorldCamera>,
     pre_ui_cams: camera_overlay::PreUiCams,
     overlay_nodes: camera_overlay::OverlayNodes,
     pre_ui_ui: camera_overlay::PreUiUiNodes,
@@ -314,8 +336,7 @@ fn sys_overlay(
     images: Option<ResMut<Assets<Image>>>,
     loading: Res<TestLoading>,
 ) {
-    camera_overlay::sync_game(
-        Some(&game.0),
+    camera_overlay::sync_pre_ui_view_game(
         &mut state,
         commands,
         main_cam,
@@ -414,9 +435,13 @@ fn harness() -> (App, OverlayFiles, Entity, Entity) {
     nif_attachments::install(&mut app);
     app.add_systems(
         PostUpdate,
-        (sys_overlay, sys_produce, sys_mirror)
+        (sys_overlay, sys_produce, sys_mirror, sys_overlay_pre_ui_view)
             .chain()
-            .before(TransformSystems::Propagate),
+            .before(TransformSystems::Propagate)
+            .before(bevy::camera::CameraUpdateSystems)
+            .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate)
+            .before(bevy::ui::UiSystems::Prepare)
+            .before(bevy::ui::UiSystems::Layout),
     );
     let win = app
         .world_mut()
@@ -767,6 +792,13 @@ fn pre_ui_overlay_activates_with_content_hides_on_loading_resizes_and_cleans_on_
         .is_active;
     assert!(!pre_ui_active_loading, "PreUI camera must deactivate during loading screen");
 
+    for _ in 0..camera_overlay::PRE_UI_IDLE_RECLAIM_FRAMES {
+        app.update();
+    }
+    assert!(app.world_mut().query::<&CameraOverlayPreUiCamera>().iter(app.world()).next().is_none());
+    assert!(app.world_mut().query::<&CameraOverlayPreUiNode>().iter(app.world()).next().is_none());
+    assert!(app.world().resource::<Assets<Image>>().is_empty());
+
     // Ending loading screen restores both stages.
     app.world_mut().resource_mut::<TestLoading>().0 = false;
     app.update();
@@ -777,6 +809,9 @@ fn pre_ui_overlay_activates_with_content_hides_on_loading_resizes_and_cleans_on_
     {
         assert_eq!(*vis, Visibility::Inherited, "{:?} must restore after loading screen", root.stage);
     }
+
+    assert!(app.world_mut().query_filtered::<&Camera, With<CameraOverlayPreUiCamera>>()
+        .single(app.world()).unwrap().is_active);
 
     // Window resize replaces the target Image in-place without despawning attached shapes.
     let img_before = app
@@ -1140,4 +1175,113 @@ fn stencil_draw_modes_match_at_spawn_and_after_set_stencil_property_value() {
         );
         app.update();
     }
+}
+
+#[test]
+fn pre_ui_camera_is_extraction_ready_on_first_visible_frame_after_attach_script_unhide_and_reclaim() {
+    use bevy::camera::{CameraPlugin, CameraUpdateSystems};
+    use bevy::render::texture::ManualTextureViews;
+
+    let (mut app, _files, _main_cam, win) = harness();
+    app.add_plugins((
+        bevy::asset::AssetPlugin::default(),
+        bevy::image::ImagePlugin::default(),
+        CameraPlugin,
+    ))
+    .init_resource::<ManualTextureViews>()
+    .add_message::<bevy::window::WindowResized>()
+    .add_message::<bevy::window::WindowScaleFactorChanged>()
+    .add_message::<bevy::window::WindowCreated>()
+    .add_systems(
+        PostUpdate,
+        bevy::render::camera::camera_system
+            .in_set(CameraUpdateSystems)
+            .before(bevy::asset::AssetEventSystems)
+            .before(bevy::camera::visibility::update_frusta),
+    );
+
+    let assert_extraction_ready = |app: &mut App, want_size: UVec2, label: &str| {
+        let cam = app
+            .world_mut()
+            .query_filtered::<&Camera, With<CameraOverlayPreUiCamera>>()
+            .single(app.world())
+            .unwrap_or_else(|e| panic!("{label}: expected live PreUI camera: {e}"));
+        assert!(cam.is_active, "{label}: PreUI camera must be active on first visible frame");
+        assert!(
+            cam.physical_viewport_rect().is_some(),
+            "{label}: PreUI camera must have computed viewport rect before extraction"
+        );
+        assert_eq!(
+            cam.physical_viewport_size(),
+            Some(want_size),
+            "{label}: PreUI camera viewport size must be computed before extraction"
+        );
+        assert_eq!(
+            cam.physical_target_size(),
+            Some(want_size),
+            "{label}: PreUI camera target size must be computed before extraction"
+        );
+        let (vis, inherited) = app
+            .world_mut()
+            .query_filtered::<(&Visibility, &InheritedVisibility), With<CameraOverlayPreUiNode>>()
+            .single(app.world())
+            .unwrap_or_else(|e| panic!("{label}: expected live PreUI UI node: {e}"));
+        assert_eq!(*vis, Visibility::Inherited, "{label}: PreUI UI node must be Inherited");
+        assert!(inherited.get(), "{label}: PreUI UI node must have InheritedVisibility::VISIBLE");
+    };
+
+    // 1. Cold-start AttachModel must activate and compute target_info on the VERY FIRST update.
+    eval(
+        &mut app,
+        "ref rCam\n\
+         let rCam := EditorIDToFormID \"JG_CameraOverlayRef_PreUI\"\n\
+         AttachModel rCam 3 \"Scene Root|overlay\\test.nif\"",
+    );
+    app.update();
+    assert_extraction_ready(&mut app, UVec2::new(1280, 720), "first attach frame");
+
+    // 2. Scripted hide -> idle reclaim -> scripted unhide must recreate and be extraction-ready on frame 1.
+    eval(
+        &mut app,
+        "ref rCam\n\
+         let rCam := EditorIDToFormID \"JG_CameraOverlayRef_PreUI\"\n\
+         rCam.SetNifBlockFlag \"OverlayShape\" 0 1",
+    );
+    for _ in 0..camera_overlay::PRE_UI_IDLE_RECLAIM_FRAMES {
+        app.update();
+    }
+    assert!(
+        app.world_mut().query::<&CameraOverlayPreUiCamera>().iter(app.world()).next().is_none(),
+        "PreUI camera must reclaim while scripted node is hidden"
+    );
+    eval(
+        &mut app,
+        "ref rCam\n\
+         let rCam := EditorIDToFormID \"JG_CameraOverlayRef_PreUI\"\n\
+         rCam.SetNifBlockFlag \"OverlayShape\" 0 0",
+    );
+    app.update();
+    assert_extraction_ready(&mut app, UVec2::new(1280, 720), "first frame after scripted unhide & reclaim");
+
+    // 3. Loading screen hide -> idle reclaim -> loading screen end must recreate & be extraction-ready on frame 1.
+    app.world_mut().resource_mut::<TestLoading>().0 = true;
+    for _ in 0..camera_overlay::PRE_UI_IDLE_RECLAIM_FRAMES {
+        app.update();
+    }
+    assert!(
+        app.world_mut().query::<&CameraOverlayPreUiCamera>().iter(app.world()).next().is_none(),
+        "PreUI camera must reclaim during loading screen"
+    );
+    app.world_mut().resource_mut::<TestLoading>().0 = false;
+    app.update();
+    assert_extraction_ready(&mut app, UVec2::new(1280, 720), "first frame after loading screen reclaim");
+
+    // 4. Window resize updates the offscreen target and computed target_info on the same frame.
+    app.world_mut()
+        .get_mut::<Window>(win)
+        .unwrap()
+        .resolution
+        .set_physical_resolution(1920, 1080);
+    app.update();
+    assert_extraction_ready(&mut app, UVec2::new(1920, 1080), "same-frame window resize");
 }

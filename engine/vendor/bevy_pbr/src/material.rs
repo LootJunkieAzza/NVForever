@@ -2303,12 +2303,15 @@ pub(crate) trait MaterialPropertiesExt {
 
 impl MaterialPropertiesExt for MaterialProperties {
     fn prepass_reads_material(&self) -> bool {
-        // The default prepass shaders doesn't need material's bind group,
-        // but for user provided prepass shaders currently we don't have a way to known this
-        // because material's bind group is used for both prepass and the other passes.
-        //
-        // So we have to disable the optimization for depth only prepass and always bind the material's bind group.
+        // The built-in StandardMaterial fragment is only needed for alpha,
+        // colour/motion targets, or depth clipping emulation. Keep arbitrary
+        // custom vertex and fragment shaders on the full material path.
         self.get_shader(PrepassVertexShader).is_some()
-            || self.get_shader(PrepassFragmentShader).is_some()
+            || self.get_shader(PrepassFragmentShader).is_some_and(|shader| {
+                !shader.path().is_some_and(|path| {
+                    path.source().as_str() == Some("embedded")
+                        && path.path() == std::path::Path::new("bevy_pbr/render/pbr_prepass.wesl")
+                })
+            })
     }
 }

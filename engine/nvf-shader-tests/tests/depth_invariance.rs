@@ -95,6 +95,41 @@ fn production_mesh_and_prepass_positions_are_invariant() {
 }
 
 #[test]
+fn opaque_prepass_without_uv_and_colour_remains_invariant_and_keeps_skin_inputs() {
+    let mut compiler = Compiler::new(&[]);
+    for (defs, mut locations) in [
+        (&[][..], vec![0]),
+        (&["SKINNED"][..], vec![0, 5, 6]),
+        (&["MORPH_TARGETS"][..], vec![0]),
+        (&["SKINNED", "MORPH_TARGETS"][..], vec![0, 5, 6]),
+    ] {
+        let compiled = compiler.compile_with_uv_and_color(
+            "bevy_pbr/prepass/prepass.wesl",
+            defs,
+            false,
+        );
+        invariant_position(&compiled).expect("the stripped prepass must write invariant depth");
+        assert_spirv_position_invariant(&compiled);
+
+        let vertex = compiled.module.entry_points.iter()
+            .find(|entry| entry.stage == naga::ShaderStage::Vertex)
+            .expect("production prepass vertex entry point");
+        let mut actual: Vec<_> = vertex.function.arguments.iter().flat_map(|arg| {
+            match &compiled.module.types[arg.ty].inner {
+                naga::TypeInner::Struct { members, .. } => members.as_slice(),
+                _ => &[],
+            }
+        }).filter_map(|member| match member.binding {
+            Some(naga::Binding::Location { location, .. }) => Some(location),
+            _ => None,
+        }).collect();
+        actual.sort_unstable();
+        locations.sort_unstable();
+        assert_eq!(actual, locations, "{defs:?}");
+    }
+}
+
+#[test]
 fn production_grass_and_tree_positions_are_invariant_in_both_passes() {
     let mut compiler = Compiler::new(&[]);
     for (shader, shape) in [
