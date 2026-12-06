@@ -1,0 +1,908 @@
+{
+ "format": "fnv.capture.steps/1",
+ "name": "radical_ride_grind",
+ "title": "radical! state each frame through a ride and a grind on the Goodsprings camp logs",
+ "start": "Riding north beside the camp logs (the scenario's keys)",
+ "steps": [
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_0",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_1",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_2",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_3",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_4",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_5",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_6",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_7",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_8",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_9",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_10",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_11",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_12",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_13",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_14",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_15",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_16",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_17",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_18",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_19",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_20",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_21",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_22",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_23",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_24",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_25",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_26",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_27",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_28",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_29",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_30",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_31",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_32",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_33",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_34",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_35",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_36",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_37",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_38",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_39",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_40",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_41",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_42",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_43",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_44",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_45",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_46",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_47",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_48",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_49",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_50",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_51",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_52",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_53",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_54",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_55",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_56",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_57",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_58",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_59",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_60",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_61",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_62",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_63",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_64",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_65",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_66",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_67",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_68",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_69",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_70",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_71",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_72",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_73",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_74",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_75",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_76",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_77",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_78",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_79",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_80",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_81",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_82",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_83",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_84",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_85",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_86",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_87",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_88",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_89",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_90",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_91",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_92",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_93",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_94",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_95",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_96",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_97",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_98",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_99",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_100",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_101",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_102",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_103",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_104",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_105",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_106",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_107",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_108",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_109",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_110",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_111",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_112",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_113",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_114",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_115",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_116",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_117",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_118",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_119",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_120",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_121",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_122",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_123",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_124",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_125",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_126",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_127",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_128",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_129",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_130",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_131",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_132",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_133",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_134",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_135",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_136",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_137",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_138",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_139",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_140",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_141",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_142",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_143",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_144",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_145",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_146",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_147",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_148",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_149",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_150",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_151",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_152",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_153",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_154",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_155",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_156",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_157",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_158",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_159",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_160",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_161",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_162",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_163",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_164",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_165",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_166",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_167",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_168",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_169",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_170",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_171",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_172",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_173",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_174",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_175",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_176",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_177",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_178",
+   "field": "v"
+  },
+  {
+   "query": "float fA\nfloat fL\nfloat fS\nfloat fR\nBegin Function {}\nlet fA := player.AuxiliaryVariableGetFloat \"*_SkateTestActive\"\nlet fL := player.AuxiliaryVariableGetFloat \"*_SkateTestLocomotionState\"\nlet fS := player.AuxiliaryVariableGetFloat \"*_SkateTestSpeed\"\nlet fR := player.AuxiliaryVariableGetFloat \"*_SkateTestGrindLastReleaseReason\"\nPrintC \"radical smoke: active %g loco %.0f speed %.0f release %g\" fA fL fS fR\nEnd\n",
+   "label": "frame_179",
+   "field": "v"
+  }
+ ]
+}

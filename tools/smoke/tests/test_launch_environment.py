@@ -117,6 +117,21 @@ print(json.dumps(values))
                 self.assertEqual(run_launch(launch, env, None)[:2], (0, ""))
             self.assertEqual(self.delivered(out)["NVF_SMOKE_SCALAR"], "prefix " + literal + " suffix")
 
+    def test_env_placeholder_in_an_argument_is_one_argument(self):
+        variable = "NVF_SMOKE_SELFTEST_ARG"
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            launch, env = self.launch(out, {"NVF_SMOKE_SCALAR": "x"})
+            launch.args = ["--mo2", "{env:" + variable + "}", "--play"]
+            with mock.patch.dict(os.environ, {variable: r"F:\Mod Lists\one*"}):
+                self.assertEqual(run_launch(launch, env, None)[:2], (0, ""))
+            self.assertIn('--mo2 "F:\\Mod Lists\\one*" --play', (out / "environment.cmd.txt").read_text())
+            with mock.patch.dict(os.environ):
+                os.environ.pop(variable, None)
+                code, error, _ = run_launch(launch, env, None)
+            self.assertIsNone(code)
+            self.assertIn(variable, error)
+
     def test_repo_substitution_still_reaches_the_child(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)

@@ -663,9 +663,16 @@ def run_launch(launch: Launch, env: Env, locks: Locks | None) -> tuple[int | Non
             if expanded is None:
                 return None, f"{key}: needs {value}", 0.0
             aids[key] = expanded.replace("{repo}", str(env.repo))
+        # `{env:NAME}` in an argument: that variable (a folder on this machine, such as a
+        # mod list's MO2 instance; one argument each, never split or globbed); `{repo}`:
+        # the repository (a fixture's path).
+        args = []
+        for a in launch.args:
+            expanded = expand_game_value(a)
+            if expanded is None:
+                return None, f"argument {a}: needs its variable set", 0.0
+            args.append(expanded.replace("{repo}", str(env.repo)))
         with serving(launch_serve(launch)) as served:
-            # `{repo}` in an argument: the repository (a fixture's path).
-            args = [a.replace("{repo}", str(env.repo)) for a in launch.args]
             cmd = [str(env.exe), "--data", str(env.data), *args]
             if not ends_by_itself(args):
                 cmd.extend(["--run-seconds", fmt(launch.run_seconds)])

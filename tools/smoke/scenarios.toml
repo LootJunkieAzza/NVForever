@@ -22498,6 +22498,24 @@ expect_file = "expected/modlist-high-dry.toml"
 manual = "a rise: compare the report's per_plugin failed lists with main's; a drop: write the new summary into expected/modlist-high-dry.toml"
 
 [[scenario]]
+name = "radical-ride-grind"
+source = "#5922: radical! (Nexus 99854) on the owner's mod list: G steps onto the board, Left Shift pushes, Space ollies with E held, and the board lands on a Goodsprings camp log and grinds it (locomotion 9-13) to the log's end (release reason 1). Its state is printed each frame from its own auxiliary variables"
+note = "NVF_MODLIST_VNV: the Mod Organizer 2 instance folder of a list with radical! 2.2 and its masters enabled in a profile named NVForever (the owner's: F:\\Modlists\\VNV). The mod's files stay out of the repository. A grind lands on about 4 tries in 5 (radical! fits each rail from timed probes); rerun a FAIL with --slots 1 before reading it as a regression"
+areas = ["scripts", "extender", "mods", "animation"]
+paths = ["crates/fnv-game/src/radical_cmds.rs", "crates/fnv-game/src/nvse_fik.rs", "crates/fnv-game/src/radical.rs", "crates/fnv-script/src/decode.rs", "tools/smoke/fixtures/radical-ride-grind.steps.json"]
+requires = ["NVF_MODLIST_VNV"]
+env = { NVF_PLAY_TEST_KEYS = "17:w:1,22:G,26:shift:0.7,28.1:space:0.25,28.3:e:1.6", NVF_PLAY_TEST_QUERIES = "{repo}/tools/smoke/fixtures/radical-ride-grind.steps.json", NVF_PLAY_TEST_QUERIES_AT = "27.6" }
+args = ["--mo2", "{env:NVF_MODLIST_VNV}", "--profile", "NVForever", "--cell", "Goodsprings", "--pos=-67382,2860,8600", "--heading", "359.5", "--play", "--no-voice", "--no-messages"]
+run_seconds = 36
+ends = "run log: the game exited normally"
+expect = [
+  { re = 'radical smoke: active 1 loco [12] speed (\d+)', range = [150, 2000], label = "skating: on the board, pushing or coasting at 150 or more" },
+  { re = 'radical smoke: active 1 loco (9|1[0-3]) ', min = 3, label = "grinding a camp log for at least three frames" },
+  { re = 'radical smoke: active 1 loco \d+ speed \d+ release 1$', min = 1, label = "the grind ends at the log's end (release reason 1)" },
+  { text = "query job: radical-ride-grind: 180 steps, 180 rows, 0 errors", count = 1 },
+]
+
+[[scenario]]
 name = "mq-old-world-blues"
 kind = "tool"
 source = "headless add-on walkthrough crates/fnv-game/walkthrough/old-world-blues.actions.json: Old World Blues from the drive-in satellite through the Think Tank, X-2, X-8, X-13, the Forbidden Zone and the Think Tank talked down, the end slides to NVDLC03MQ05 100"
