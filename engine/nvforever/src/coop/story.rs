@@ -28,6 +28,7 @@ use super::*;
 use fnv_game::coop::{HostQuestState, HostStory};
 use fnv_script::vm::Value;
 use nvf_coop::story::{StoryEntry, StoryValue};
+use nvf_play::script_events::{Objective, QuestNotice};
 
 /// The host makes its story's entries again this often (seconds).
 const SEND_EVERY: f32 = 0.2;
@@ -43,7 +44,22 @@ pub(super) struct Shared {
     logged: usize,
     /// The host's: every quest its story has sent ([`keep_stopped`]).
     sent_quests: std::collections::BTreeSet<FormId>,
+    /// A guest's: when the first quest of the story came (a round of pages after it, every
+    /// quest the host has is known and a new one is the host's news, [`SETTLE`]).
+    first_quest_at: Option<f32>,
+    /// A guest's: the quest lines shown for the host's quests ([`Told`]), so the story's and
+    /// the active quest's lines never say the same twice.
+    pub(super) told: std::collections::BTreeSet<Told>,
 }
+
+/// A quest line a guest showed: a quest added (no text), or an objective's text shown
+/// (`done` false) or done.
+pub(super) type Told = (u32, String, bool);
+
+/// Seconds after the first quest of the story that a quest first heard of is the host's
+/// baseline (a guest that joins hears the host's whole log within a round of pages, which
+/// are no news) and not a quest the host just started [design].
+const SETTLE: f32 = 20.0;
 
 /// The host's: a quest sent before and gone from its story now (stopped with no stage
 /// done, so `Game::story_view` leaves it out) goes on being sent, not running. A guest
@@ -88,13 +104,16 @@ pub(super) fn swap_entries(swaps: &fnv_game::functions::misc::TextureSwaps) -> V
 
 /// A guest takes entries heard into its game's story, and the host's texture swaps into
 /// `swaps`. Returns the swaps that were new here (reference, texture).
-pub(super) fn take(story: &mut HostStory, swaps: &mut fnv_game::functions::misc::TextureSwaps, heard: impl IntoIterator<Item = StoryEntry>) -> Vec<(u32, String)> {
+pub(super) fn take(story: &mut HostStory, swaps: &mut fnv_game::functions::misc::TextureSwaps, heard: impl IntoIterator<Item = StoryEntry>, changed: &mut Vec<(FormId, Option<HostQuestState>)>) -> Vec<(u32, String)> {
     let mut new = Vec::new();
     for e in heard {
         match e {
             StoryEntry::Quest { quest, stage, running, ended, done, failed, objectives, seen } => {
                 let objectives = objectives.into_iter().map(|(i, done)| (i32::from(i), done)).collect();
-                story.quests.insert(FormId(quest), HostQuestState { stage: stage.into(), running, ended, done: done.into_iter().map(i32::from).collect(), failed, objectives, seen: seen.into() });
+                let state = HostQuestState { stage: stage.into(), running, ended, done: done.into_iter().map(i32::from).collect(), failed, objectives, seen: seen.into() };
+                if story.quests.get(&FormId(quest)) != Some(&state) {
+                    changed.push((FormId(quest), story.quests.insert(FormId(quest), state)));
+                }
             }
             StoryEntry::Var { quest, index, value } => {
                 let v = match value {
@@ -116,8 +135,63 @@ pub(super) fn take(story: &mut HostStory, swaps: &mut fnv_game::functions::misc:
     new
 }
 
+/// The quest lines a guest shows for a quest of the host's story that changed from `old`
+/// (`None`: not heard before) to `new`, as the host's own game showed them
+/// (`nvf_play::script_events`): "Quest added" when its first objective is shown, then each
+/// objective shown or done. An ended quest's lines come with `Progress::QuestEnded`.
+/// `settled`: the story's baseline is in ([`SETTLE`]); a quest first heard before it is
+/// not news. Whatever the host's story has, not only its active quest [design].
+fn story_notices(def: &fnv_game::quest::QuestDef, quest: FormId, old: Option<&HostQuestState>, new: &HostQuestState, settled: bool) -> Vec<QuestNotice> {
+    let name = def.name.as_deref().map(str::trim).unwrap_or("");
+    if name.is_empty() || new.ended || (old.is_none() && !settled) {
+        return Vec::new();
+    }
+    let known = old.is_some_and(|o| !o.objectives.is_empty());
+    let mut out = Vec::new();
+    if !known && !new.objectives.is_empty() {
+        out.push(QuestNotice::Added(name.to_string()));
+    }
+    let mut objectives = Vec::new();
+    for (i, &done) in &new.objectives {
+        let tell = match old.and_then(|o| o.objectives.get(i)) {
+            None => known || !done,
+            Some(&was) => done && !was,
+        };
+        let text = def.objectives.get(i).and_then(|o| o.text.as_deref()).map(str::trim).unwrap_or("");
+        if tell && !text.is_empty() {
+            objectives.push(Objective { quest: quest.0, text: text.to_string(), completed: done });
+        }
+    }
+    if !objectives.is_empty() {
+        out.push(QuestNotice::Objectives(objectives));
+    }
+    out
+}
+
+/// `notices` without what was told already, remembered now (`told`).
+pub(super) fn untold(told: &mut std::collections::BTreeSet<Told>, quest: u32, notices: Vec<QuestNotice>) -> Vec<QuestNotice> {
+    let mut out = Vec::new();
+    for n in notices {
+        match n {
+            QuestNotice::Added(name) => {
+                if told.insert((quest, String::new(), false)) {
+                    out.push(QuestNotice::Added(name));
+                }
+            }
+            QuestNotice::Objectives(list) => {
+                let list: Vec<Objective> = list.into_iter().filter(|o| told.insert((o.quest, o.text.clone(), o.completed))).collect();
+                if !list.is_empty() {
+                    out.push(QuestNotice::Objectives(list));
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
 /// Each frame: the host sends its story, a guest keeps what came (module notes).
-pub(super) fn share_story(time: Res<Time>, mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, data: Option<Res<nvf_play::pipboy::data::DataState>>) {
+pub(super) fn share_story(time: Res<Time>, mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, data: Option<Res<nvf_play::pipboy::data::DataState>>, mut quest_lines: Option<ResMut<nvf_play::quest_messages::QuestMessages>>) {
     let now = time.elapsed_secs();
     let coop = &mut *coop;
     let Some(link) = coop.link.as_ref() else {
@@ -149,8 +223,23 @@ pub(super) fn share_story(time: Res<Time>, mut coop: ResMut<Coop>, mut script: O
         coop.story.heard.clear();
         return;
     }
-    for (on, texture) in take(&mut g.coop_host_story, &mut g.texture_swaps, std::mem::take(&mut coop.story.heard)) {
+    let mut changed = Vec::new();
+    for (on, texture) in take(&mut g.coop_host_story, &mut g.texture_swaps, std::mem::take(&mut coop.story.heard), &mut changed) {
         info!("co-op: the host's texture swap: {texture} on {on:#010X}");
+    }
+    // The quest lines of every quest that changed, not only the host's active one.
+    if !changed.is_empty() && coop.story.first_quest_at.is_none() {
+        coop.story.first_quest_at = Some(now);
+    }
+    let settled = coop.story.first_quest_at.is_some_and(|t| now - t >= SETTLE);
+    for (q, old) in changed {
+        let (Some(def), Some(new)) = (g.data.quests.get(&q), g.coop_host_story.quests.get(&q)) else { continue };
+        for n in untold(&mut coop.story.told, q.0, story_notices(def, q, old.as_ref(), new, settled)) {
+            info!("co-op: the host's quest: {}", nvf_play::quest_messages::describe(&n));
+            if let Some(l) = quest_lines.as_deref_mut() {
+                l.push(n);
+            }
+        }
     }
     let n = g.coop_host_story.quests.len() + g.coop_host_story.vars.len() + g.coop_host_story.dead.len();
     if coop.story.logged == 0 || n > coop.story.logged + coop.story.logged / 10 {
@@ -182,7 +271,7 @@ mod tests {
         s.dead.insert(FormId(0x0011_8375), 3);
         let mut back = HostStory::default();
         let mut swaps = Default::default();
-        assert!(take(&mut back, &mut swaps, entries(&s)).is_empty());
+        assert!(take(&mut back, &mut swaps, entries(&s), &mut Vec::new()).is_empty());
         assert_eq!(back, s);
     }
 
@@ -193,10 +282,10 @@ mod tests {
         host.set_securitron(FormId(0x0010_3DFE), r"textures\creatures\securitron\victor_alert.dds".into());
         let sent = swap_entries(&host);
         let (mut story, mut here) = (HostStory::default(), TextureSwaps::default());
-        assert_eq!(take(&mut story, &mut here, sent.clone()).len(), 1);
+        assert_eq!(take(&mut story, &mut here, sent.clone(), &mut Vec::new()).len(), 1);
         assert_eq!(here.by_ref, host.by_ref);
         let generation = here.generation;
-        assert!(take(&mut story, &mut here, sent).is_empty(), "the same swap again is not drawn again");
+        assert!(take(&mut story, &mut here, sent, &mut Vec::new()).is_empty(), "the same swap again is not drawn again");
         assert_eq!(here.generation, generation);
         assert!(story.quests.is_empty() && story.vars.is_empty());
     }
@@ -209,12 +298,12 @@ mod tests {
         keep_stopped(&mut first, &mut sent);
         let mut guest = HostStory::default();
         let mut swaps = Default::default();
-        take(&mut guest, &mut swaps, entries(&first));
+        take(&mut guest, &mut swaps, entries(&first), &mut Vec::new());
         assert!(guest.quests[&FormId(0x0016_72BC)].running);
         // Stopped with no stage done: the host's story_view leaves it out.
         let mut later = HostStory::default();
         keep_stopped(&mut later, &mut sent);
-        take(&mut guest, &mut swaps, entries(&later));
+        take(&mut guest, &mut swaps, entries(&later), &mut Vec::new());
         assert!(!guest.quests[&FormId(0x0016_72BC)].running, "the guest hears it stopped");
     }
 
@@ -223,5 +312,79 @@ mod tests {
         let mut s = HostStory::default();
         s.quests.insert(FormId(1), HostQuestState { stage: 100_000, running: false, ended: true, done: vec![], ..Default::default() });
         assert!(matches!(entries(&s)[0], StoryEntry::Quest { stage: i16::MAX, ended: true, .. }));
+    }
+
+    /// A quest record with a name and objectives 10 and 20 (texts).
+    fn def() -> fnv_game::quest::QuestDef {
+        let mut def = fnv_game::quest::QuestDef { name: Some("Ghost Town".into()), ..Default::default() };
+        for (i, t) in [(10, "Go to the saloon."), (20, "Kill the Powder Gangers.")] {
+            def.objectives.insert(i, fnv_game::quest::Objective { index: i, text: Some(t.into()), ..Default::default() });
+        }
+        def
+    }
+
+    fn state(objectives: &[(i32, bool)]) -> HostQuestState {
+        HostQuestState { stage: 10, running: true, objectives: objectives.iter().copied().collect(), ..Default::default() }
+    }
+
+    #[test]
+    fn a_quest_the_host_starts_is_added_on_the_guest_whichever_quest_is_active() {
+        let q = FormId(0x0010_4C1D);
+        let lines = story_notices(&def(), q, Some(&state(&[])), &state(&[(10, false)]), true);
+        assert!(matches!(&lines[0], QuestNotice::Added(n) if n == "Ghost Town"));
+        assert!(matches!(&lines[1], QuestNotice::Objectives(o) if o.len() == 1 && !o[0].completed && o[0].text == "Go to the saloon."));
+        // A quest the story had no entry for is as new once the baseline is in.
+        assert_eq!(story_notices(&def(), q, None, &state(&[(10, false)]), true).len(), 2);
+    }
+
+    #[test]
+    fn the_hosts_steps_move_the_guests_lines_along() {
+        let q = FormId(0x0010_4C1D);
+        let done = story_notices(&def(), q, Some(&state(&[(10, false)])), &state(&[(10, true), (20, false)]), true);
+        let [QuestNotice::Objectives(o)] = &done[..] else { panic!("one list of objectives, not a new quest: {done:?}") };
+        assert_eq!(o.iter().map(|o| (o.text.as_str(), o.completed)).collect::<Vec<_>>(), [("Go to the saloon.", true), ("Kill the Powder Gangers.", false)]);
+        assert!(story_notices(&def(), q, Some(&state(&[(10, true)])), &state(&[(10, true)]), true).is_empty());
+    }
+
+    #[test]
+    fn the_baseline_and_an_ended_quest_say_nothing() {
+        let q = FormId(0x0010_4C1D);
+        // A guest that just joined hears the host's whole log: no news.
+        assert!(story_notices(&def(), q, None, &state(&[(10, true), (20, false)]), false).is_empty());
+        // The ending's lines come with its own message (`Progress::QuestEnded`).
+        let ended = HostQuestState { ended: true, ..state(&[(10, true)]) };
+        assert!(story_notices(&def(), q, Some(&state(&[(10, false)])), &ended, true).is_empty());
+        // A quest with no shown name has no line, as in the host's game.
+        let mut nameless = def();
+        nameless.name = None;
+        assert!(story_notices(&nameless, q, Some(&state(&[])), &state(&[(10, false)]), true).is_empty());
+    }
+
+    #[test]
+    fn the_story_and_the_active_quest_never_tell_a_line_twice() {
+        let q = FormId(0x0010_4C1D);
+        let mut told = Default::default();
+        let first = story_notices(&def(), q, Some(&state(&[])), &state(&[(10, false)]), true);
+        assert_eq!(untold(&mut told, q.0, first.clone()).len(), 2);
+        // The active quest's view says the same a moment later.
+        assert!(untold(&mut told, q.0, first).is_empty());
+        // The objective done is a new line.
+        let done = story_notices(&def(), q, Some(&state(&[(10, false)])), &state(&[(10, true)]), true);
+        assert_eq!(untold(&mut told, q.0, done).len(), 1);
+    }
+
+    #[test]
+    fn take_notes_the_quests_that_changed() {
+        let mut story = HostStory::default();
+        let mut swaps = Default::default();
+        let entry = |objectives: Vec<(i16, bool)>| StoryEntry::Quest { quest: 5, stage: 10, running: true, ended: false, done: vec![10], failed: false, objectives, seen: 1 };
+        let mut changed = Vec::new();
+        take(&mut story, &mut swaps, [entry(vec![])], &mut changed);
+        assert_eq!(changed.len(), 1);
+        assert!(changed[0].1.is_none());
+        changed.clear();
+        take(&mut story, &mut swaps, [entry(vec![]), entry(vec![(10, false)])], &mut changed);
+        assert_eq!(changed.len(), 1, "the same page again is no change");
+        assert!(changed[0].1.as_ref().is_some_and(|o| o.objectives.is_empty()));
     }
 }

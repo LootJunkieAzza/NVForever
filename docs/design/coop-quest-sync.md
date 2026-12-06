@@ -156,3 +156,15 @@ change what the guest sees there:
 - **Picking a line back up**: claims resume only where continuity holds, so a guest that sat
   out House for three stages is told the host went on without it and the quest stays its
   own (the existing "unshared" notice).
+
+## 7. The quest lines on a guest
+
+[design] A guest shows "Quest added" and the objective-shown / objective-done lines for **every**
+quest of the host's story, as the host's own game shows them, not only for the host's active
+quest. The guest compares each quest entry of the story pages (`StoryEntry::Quest`) with the one it
+had: the first shown objective gives "Quest added" and its objective, later changes give the
+objective lines. Quest completed / failed keep their own message (`Progress::QuestEnded`, sat-out
+lines excepted, §3). The quests heard in the first 20 seconds after the story's first quest are the
+host's old log and say nothing (`SETTLE`, a round of pages); the host's active quest keeps its own
+faster path (`QuestView`) and a memory of the lines shown (`story::untold`) keeps the two paths from
+telling one line twice. No wire change. Code: `engine/nvforever/src/coop/story.rs`.
