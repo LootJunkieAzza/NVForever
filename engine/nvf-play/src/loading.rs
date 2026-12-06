@@ -46,16 +46,17 @@
 //! - A door's travel with the Seamless doors row on (`crate::seamless`; asked through
 //!   [`Loading::black_next`] by activation for a door whose far side cannot be staged and
 //!   by the scripts for a door a script activated) goes on the same way behind plain black
-//!   instead of the screen: no picture, tip or emblem, the black coming up over
-//!   `seamless::fade::FADE_OUT` before the travel goes out and clearing over
-//!   `seamless::fade::FADE_IN` once the game goes on ([`black_fade`]). It logs `seamless:
-//!   behind black …` instead of `loading screen …`, and every `seamless::fade::WATCH_SECS`
-//!   says what it still waits for [design, #5771].
+//!   instead of the screen: no picture, tip or emblem. The black is full at once, as the
+//!   screen it stands for: a fade up before the travel made a gate 0.17 s slower than its
+//!   loading screen [observed 2026-12-06: Freeside's east gate in 1,640 ms against 1,460 ms
+//!   with the row off]. It clears over `seamless::fade::FADE_IN` once the game goes on
+//!   ([`black_fade`]), logs `seamless: behind black …` instead of `loading screen …`, and
+//!   every `seamless::fade::WATCH_SECS` says what it still waits for [design, #5771].
 
 use crate::interface::bc_supported;
 use crate::loading_look::{self as look, Look};
 use crate::phys::PhysState;
-use crate::seamless::fade::{black_after, black_before, FADE_OUT, WATCH_SECS};
+use crate::seamless::fade::{black_after, WATCH_SECS};
 use crate::{Location, PlaySet, PlayState, PlayWorld, Travel};
 use bevy::image::CompressedImageFormatSupport;
 use bevy::prelude::*;
@@ -350,9 +351,9 @@ impl Loading {
         self.trip.is_some()
     }
 
-    /// When the travel behind black that is up came up (real seconds), while one is.
-    pub fn black_since(&self) -> Option<f64> {
-        self.trip.filter(|t| t.black).map(|t| t.started)
+    /// Whether the travel up goes on behind black ([`Loading::black_next`]).
+    pub fn behind_black(&self) -> bool {
+        self.trip.is_some_and(|t| t.black)
     }
 
     /// Whether the start's or the travel's screen has everything in and only waits out
@@ -589,12 +590,13 @@ fn begin(
         return;
     }
     if black {
-        // A seamless door's travel: the black alone, come up before the travel goes out
-        // (`send`), cleared once the game goes on (`black_fade`).
+        // A seamless door's travel: the black alone, full at once as a screen would be (the
+        // travel goes out once it is drawn, `send`), cleared once the game goes on
+        // (`black_fade`).
         loading.generic_next = false;
         info!("seamless: behind black for {}", destination_text(&destination(&travel, *location)));
         let full = Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() };
-        commands.spawn((BlackTravel { down: None }, full, BackgroundColor(Color::BLACK.with_alpha(0.0)), GlobalZIndex(200), bevy::ui::FocusPolicy::Block));
+        commands.spawn((BlackTravel { down: None }, full, BackgroundColor(Color::BLACK), GlobalZIndex(200), bevy::ui::FocusPolicy::Block));
     } else {
         let to = (!std::mem::take(&mut loading.generic_next)).then(|| destination(&travel, *location));
         loading.plain_once = loading.plain_going_out && location.interior.is_some() && travel.destination(*location).interior.is_none();
@@ -622,24 +624,22 @@ struct BlackTravel {
     down: Option<f64>,
 }
 
-/// The black a travel goes on behind: up over `FADE_OUT` while its trip is up (the travel
-/// goes out once it is full, [`send`]), then clearing over `FADE_IN` once the game goes on,
-/// and gone.
+/// The black a travel goes on behind: full while its trip is up, then clearing over
+/// `FADE_IN` once the game goes on, and gone.
 fn black_fade(mut commands: Commands, loading: Res<Loading>, real: Res<Time<Real>>, mut blacks: Query<(Entity, &mut BackgroundColor, &mut BlackTravel)>) {
     let now = real.elapsed_secs_f64();
-    let up = loading.black_since();
+    let up = loading.behind_black();
     for (e, mut bg, mut b) in &mut blacks {
-        let alpha = match (b.down, up) {
-            (None, Some(since)) => black_before((now - since) as f32),
-            _ => {
-                let down = *b.down.get_or_insert(now);
-                let a = black_after((now - down) as f32);
-                if a <= 0.0 {
-                    commands.entity(e).despawn();
-                    continue;
-                }
-                a
+        let alpha = if b.down.is_none() && up {
+            1.0
+        } else {
+            let down = *b.down.get_or_insert(now);
+            let a = black_after((now - down) as f32);
+            if a <= 0.0 {
+                commands.entity(e).despawn();
+                continue;
             }
+            a
         };
         bg.0.set_alpha(alpha);
     }
@@ -745,12 +745,12 @@ fn spawn_screen(commands: &mut Commands, loading: &mut Loading, art: &mut Art, t
 /// Once the screen has been drawn: the travel itself, for physics and the renderer.
 /// Test aid `NVF_PLAY_TEST_LOADING_SHOT=<png>`: save the window as it is then (the
 /// second screen of a run to `<name>-2.png`, and so on).
-fn send(mut loading: ResMut<Loading>, mut travel: MessageWriter<Travel>, mut commands: Commands, real: Res<Time<Real>>) {
+fn send(mut loading: ResMut<Loading>, mut travel: MessageWriter<Travel>, mut commands: Commands) {
     let shown = loading.shown;
     let Some(trip) = loading.trip.as_mut().filter(|t| !t.sent) else { return };
     trip.frames += 1;
-    // Behind black, once the black is full.
-    if trip.frames < SHOW_FRAMES || (trip.black && real.elapsed_secs_f64() - trip.started < f64::from(FADE_OUT)) {
+    // Behind a screen or black, once it has been drawn.
+    if trip.frames < SHOW_FRAMES {
         return;
     }
     trip.sent = true;
@@ -1303,9 +1303,9 @@ mod tests {
 
     /// #5771: a seamless door's travel that cannot be staged ahead (Freeside's gate, a
     /// worldspace gate; a teleport within a worldspace; a door a script activated) shows no
-    /// loading screen: no screen, picture, tip or emblem, none counted, only black, up before
-    /// the travel goes out and held while the destination loads, then cleared as the game
-    /// goes on.
+    /// loading screen: no screen, picture, tip or emblem, none counted, only black, full at
+    /// once as the screen would be and out as soon (no fade up to wait for), held while the
+    /// destination loads, then cleared as the game goes on.
     #[test]
     fn a_gate_goes_behind_black_with_no_loading_screen() {
         use bevy::time::TimeUpdateStrategy;
@@ -1320,15 +1320,14 @@ mod tests {
         let l = app.world().resource::<Loading>();
         assert!(l.active() && !l.black_next && l.shown == 0, "the game held, no loading screen shown");
         assert_eq!(app.world_mut().query::<&LoadingRoot>().iter(app.world()).count(), 0, "no screen");
-        assert_eq!(black(&mut app), Some(0.0), "the black, clear at first");
-        app.update();
-        assert_eq!(sent(&mut app), 0, "not out before the black is full");
-        let coming = black(&mut app).expect("coming up");
-        assert!(coming > 0.0 && coming < 1.0, "{coming}");
-        for _ in 0..4 {
+        assert_eq!(black(&mut app), Some(1.0), "the black, full at once");
+        let mut frames = 0;
+        while sent(&mut app) == 0 {
             app.update();
+            frames += 1;
+            assert!(frames <= SHOW_FRAMES, "out as a loading screen's travel goes out");
         }
-        assert_eq!((sent(&mut app), black(&mut app)), (1, Some(1.0)), "out at full black");
+        assert_eq!(black(&mut app), Some(1.0), "out at full black");
         app.world_mut().resource_mut::<Loading>().render_busy = true;
         for _ in 0..10 {
             app.update();
