@@ -13,12 +13,16 @@
 //!   the test guest stands at that place and plays that emote from `from` to `to` seconds
 //!   after it is welcomed (its clip time runs on), so the host's smoke run can check the
 //!   puppet it draws for the guest plays it (`emote_play::puppets`).
+//!
 //! - `NVF_COOP_TEST_GUEST_WALK=<x>:<y>:<z>:<radius>:<seconds>`: once let in, the guest walks a
 //!   circle of that radius round (x, y, z) in a lap of that many seconds, so its stand-in
 //!   moves in the host's world (a check of what holds a view while the world goes on).
+//! - `NVF_COOP_TEST_GUEST_RELOAD=<seconds>`: that long after it was let in, the test guest
+//!   restarts and joins again with the same key (a guest's load restarts its game): the host
+//!   must let it back in without asking again.
 //!
 //! Log: `co-op: test aid NVF_COOP_SIGNAL=local: the matchmaking service runs in this game at
-//! <url>`, `co-op test guest: <name> welcomed as player <n>`, `co-op test guest: <name>
+//! <url>`, `co-op test guest: <name> welcomed as player <n>[ again]`, `co-op test guest: <name> restarts, as a guest's load does`, `co-op test guest: <name>
 //! failed to join: <why>`.
 
 use std::sync::OnceLock;
@@ -36,6 +40,9 @@ use nvf_coop::stack::{self, Stack};
 const GUEST_ENV: &str = "NVF_COOP_TEST_GUEST";
 /// `NVF_COOP_TEST_GUEST_EMOTE`: where the test guest stands and which emote it plays.
 const GUEST_EMOTE_ENV: &str = "NVF_COOP_TEST_GUEST_EMOTE";
+/// `NVF_COOP_TEST_GUEST_RELOAD=<seconds>`: the test guest restarts that long after it was let in
+/// and joins again with the same key, as a guest whose load restarts its game does.
+const RELOAD_ENV: &str = "NVF_COOP_TEST_GUEST_RELOAD";
 /// How long the test guest tries to get in; once in, it stays for the rest of the run.
 const GUEST_TRIES_FOR: Duration = Duration::from_secs(60);
 static LOCAL: OnceLock<Option<nvf_signal_server::Server>> = OnceLock::new();
@@ -117,88 +124,101 @@ pub(super) fn join_as_test_guest(code: &str, password: &str, load_order: &str) {
     };
     let Some(code) = nvf_signal::code::Code::parse(code) else { return };
     let (password, load_order) = (password.to_string(), load_order.to_string());
+    let reload_after = std::env::var(RELOAD_ENV).ok().and_then(|v| v.trim().parse::<u64>().ok()).map(Duration::from_secs);
     let spawned = std::thread::Builder::new().name("coop-test-guest".into()).spawn(move || {
         let me = Identity::generate();
         let token = stack::token_of(&me.public());
-        let (st, control) = match Stack::join_online(&service, code, &name, &load_order, &password, me) {
-            Ok(s) => s,
-            Err(e) => {
-                warn!("co-op test guest: cannot open a socket: {e}");
-                return;
-            }
-        };
-        let admission = st.admission();
-        let mut guest = Session::join_on(Box::new(st), Box::new(admission), &[stack::ONLINE_HOST], 0, &name, token);
-        let emote = std::env::var(GUEST_EMOTE_ENV).ok().and_then(|t| GuestEmote::parse(&t));
-        let start = Instant::now();
-        let mut welcomed: Option<Instant> = None;
-        let menu_window = std::env::var("NVF_COOP_TEST_GUEST_MENU").ok().and_then(|v| {
-            let (from, to) = v.split_once(':')?;
-            Some((from.trim().parse::<f32>().ok()?, to.trim().parse::<f32>().ok()?))
-        });
-        let walk: Option<[f32; 5]> = std::env::var("NVF_COOP_TEST_GUEST_WALK").ok().and_then(|v| {
-            let n: Vec<f32> = v.split(':').filter_map(|p| p.trim().parse().ok()).collect();
-            <[f32; 5]>::try_from(n).ok().filter(|w| w[4] > 0.0)
-        });
-        let mut last_walk = Instant::now();
-        let mut sent: Option<bool> = None;
-        loop {
-            let now = Instant::now();
-            guest.tick(now);
-            guest.take_events();
-            for e in control.events() {
-                if let OnlineEvent::Failed(why) = e {
-                    match welcomed {
-                        // The host's lobby closing at the end of the run.
-                        Some(_) => info!("co-op test guest: {name} is out: {why}"),
-                        None => warn!("co-op test guest: {name} failed to join: {why}"),
-                    }
+        // A reload (`NVF_COOP_TEST_GUEST_RELOAD`): the game starts again after a while, as a
+        // guest's load does, and joins the same lobby with the same key.
+        let rounds = if reload_after.is_some() { 2 } else { 1 };
+        for round in 0..rounds {
+            let (st, control) = match Stack::join_online(&service, code, &name, &load_order, &password, me.clone()) {
+                Ok(s) => s,
+                Err(e) => {
+                    warn!("co-op test guest: cannot open a socket: {e}");
                     return;
                 }
-            }
-            // `NVF_COOP_TEST_GUEST_MENU=<from>:<to>`: from `from` to `to` seconds after it is let
-            // in, the guest says it is in a menu; before and after, in play.
-            if let Some(at) = welcomed {
-                let secs = (now - at).as_secs_f32();
-                let in_menu = menu_window.is_some_and(|(from, to)| secs >= from && secs < to);
-                if sent != Some(in_menu) {
-                    let mut state = nvf_coop::net::PlayerState::at(nvf_coop::net::Place::Exterior(0x000D_A726), [0.0, 0.0, 100.0], 0.0);
-                    if in_menu {
-                        state.more |= nvf_coop::net::more_flag::IN_MENU;
+            };
+            let admission = st.admission();
+            let mut guest = Session::join_on(Box::new(st), Box::new(admission), &[stack::ONLINE_HOST], 0, &name, token);
+            let emote = std::env::var(GUEST_EMOTE_ENV).ok().and_then(|t| GuestEmote::parse(&t));
+            let start = Instant::now();
+            let mut welcomed: Option<Instant> = None;
+            let menu_window = std::env::var("NVF_COOP_TEST_GUEST_MENU").ok().and_then(|v| {
+                let (from, to) = v.split_once(':')?;
+                Some((from.trim().parse::<f32>().ok()?, to.trim().parse::<f32>().ok()?))
+            });
+            let walk: Option<[f32; 5]> = std::env::var("NVF_COOP_TEST_GUEST_WALK").ok().and_then(|v| {
+                let n: Vec<f32> = v.split(':').filter_map(|p| p.trim().parse().ok()).collect();
+                <[f32; 5]>::try_from(n).ok().filter(|w| w[4] > 0.0)
+            });
+            let mut last_walk = Instant::now();
+            let mut sent: Option<bool> = None;
+            loop {
+                let now = Instant::now();
+                guest.tick(now);
+                guest.take_events();
+                for e in control.events() {
+                    if let OnlineEvent::Failed(why) = e {
+                        match welcomed {
+                            // The host's lobby closing at the end of the run.
+                            Some(_) => info!("co-op test guest: {name} is out: {why}"),
+                            None => warn!("co-op test guest: {name} failed to join: {why}"),
+                        }
+                        return;
                     }
-                    guest.set_state(state);
-                    info!("co-op test guest: {name} is {} a menu", if in_menu { "in" } else { "not in" });
-                    sent = Some(in_menu);
                 }
-            }
-            if let (Some(at), Some([cx, cy, cz, r, lap])) = (welcomed, walk) {
-                if last_walk.elapsed() >= Duration::from_millis(100) {
-                    last_walk = Instant::now();
+                if let (Some(at), Some([cx, cy, cz, r, lap])) = (welcomed, walk) {
+                    if last_walk.elapsed() >= Duration::from_millis(100) {
+                        last_walk = Instant::now();
+                        let secs = (now - at).as_secs_f32();
+                        let a = std::f32::consts::TAU * secs / lap;
+                        let (feet, yaw) = ([cx + r * a.cos(), cy + r * a.sin(), cz], (-a.sin()).atan2(a.cos()));
+                        let mut state = nvf_coop::net::PlayerState::at(nvf_coop::net::Place::Exterior(0x000D_A726), feet, yaw);
+                        if menu_window.is_some_and(|(from, to)| secs >= from && secs < to) {
+                            state.more |= nvf_coop::net::more_flag::IN_MENU;
+                        }
+                        guest.set_state(state);
+                    }
+                }
+                // `NVF_COOP_TEST_GUEST_MENU=<from>:<to>`: from `from` to `to` seconds after it is let
+                // in, the guest says it is in a menu; before and after, in play.
+                if let Some(at) = welcomed {
                     let secs = (now - at).as_secs_f32();
-                    let a = std::f32::consts::TAU * secs / lap;
-                    let (feet, yaw) = ([cx + r * a.cos(), cy + r * a.sin(), cz], (-a.sin()).atan2(a.cos()));
-                    let mut state = nvf_coop::net::PlayerState::at(nvf_coop::net::Place::Exterior(0x000D_A726), feet, yaw);
-                    if menu_window.is_some_and(|(from, to)| secs >= from && secs < to) {
-                        state.more |= nvf_coop::net::more_flag::IN_MENU;
+                    let in_menu = menu_window.is_some_and(|(from, to)| secs >= from && secs < to);
+                    if sent != Some(in_menu) {
+                        let mut state = nvf_coop::net::PlayerState::at(nvf_coop::net::Place::Exterior(0x000D_A726), [0.0, 0.0, 100.0], 0.0);
+                        if in_menu {
+                            state.more |= nvf_coop::net::more_flag::IN_MENU;
+                        }
+                        guest.set_state(state);
+                        info!("co-op test guest: {name} is {} a menu", if in_menu { "in" } else { "not in" });
+                        sent = Some(in_menu);
                     }
-                    guest.set_state(state);
                 }
-            }
-            match (welcomed, guest.id()) {
-                (None, Some(id)) => {
-                    info!("co-op test guest: {name} welcomed as player {}", id + 1);
-                    welcomed = Some(now);
+                match (welcomed, guest.id()) {
+                    (None, Some(id)) => {
+                        let again = if round > 0 { " again" } else { "" };
+                        info!("co-op test guest: {name} welcomed as player {}{again}", id + 1);
+                        welcomed = Some(now);
+                    }
+                    (None, None) if now - start >= GUEST_TRIES_FOR => {
+                        warn!("co-op test guest: {name} was not let in within {} s", GUEST_TRIES_FOR.as_secs());
+                        return;
+                    }
+                    (Some(at), _) if round == 0 && reload_after.is_some_and(|r| now - at >= r) => {
+                        info!("co-op test guest: {name} restarts, as a guest's load does");
+                        break;
+                    }
+                    _ => {}
                 }
-                (None, None) if now - start >= GUEST_TRIES_FOR => {
-                    warn!("co-op test guest: {name} was not let in within {} s", GUEST_TRIES_FOR.as_secs());
-                    return;
+                if let (Some(e), Some(at)) = (&emote, welcomed) {
+                    guest.set_state(e.state((now - at).as_secs_f32()));
                 }
-                _ => {}
+                std::thread::sleep(Duration::from_millis(10));
             }
-            if let (Some(e), Some(at)) = (&emote, welcomed) {
-                guest.set_state(e.state((now - at).as_secs_f32()));
-            }
-            std::thread::sleep(Duration::from_millis(10));
+            // The game ends without a goodbye to the host; the service is told it left.
+            drop(guest);
         }
     });
     if let Err(e) = spawned {
