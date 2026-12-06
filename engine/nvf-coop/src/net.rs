@@ -89,14 +89,14 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// 143 adds the host's extra-games choice to the reliable effects
 /// ([`crate::repl::Effect::Games`], tag 9), which an older guest cannot unpack.
 /// 150: the explosion item (`repl::Blast`, item kind 0x13, both ways).
-/// 157 adds the Caravan's social messages (social kind 3 and message tags 30-32: the deck pages,
+/// 191 adds the Caravan's social messages (social kind 3 and message tags 30-32: the deck pages,
 /// the moves and the stake), which an older host refuses or drops; 151-156 are other co-op
 /// changes that merge before it.
 /// A game joins only a host of exactly its own version, so a build with the item and one
 /// without it never meet.
 /// 164: the story page gains a death count ([`crate::progress::StoryEntry::Dead`], tag 3),
 /// which a 162 guest cannot read and would drop the whole page for, quest states included.
-pub const VERSION: u8 = 157;
+pub const VERSION: u8 = 191;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
 /// A peer that sends nothing for this long is lost (shown frozen, still in its slot).
