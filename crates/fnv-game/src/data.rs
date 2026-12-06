@@ -1229,6 +1229,7 @@ pub struct GameData {
     /// The radiation markers (placed references with XRAD) by the space they are in: a
     /// worldspace, or an interior cell (`crate::radiation`).
     pub radiation_markers: HashMap<FormId, Vec<crate::radiation::RadMarker>>,
+    pub(crate) placed_actors_by_cell: HashMap<FormId, Vec<FormId>>,
     /// CLAS DATA "Buys/Sells and Services" flags by class (`crate::services`)
     /// [documented: xEdit wbDefinitionsFNV.pas CLAS DATA, after the four tag skills and
     /// the class flags].
@@ -1241,6 +1242,8 @@ pub struct GameData {
     pub source_units: Vec<crate::source_compile::SourceUnit>,
     /// [`GameData::scripts_use_nif_blocks`], found the first time it is asked.
     nif_block_scripts: OnceLock<bool>,
+    /// [`GameData::story_reads`], found the first time it is asked.
+    story_reads: OnceLock<crate::coop::StoryReads>,
 }
 
 /// An idle animation (IDLE) as far as playing it goes: the file it names and how often
@@ -2058,6 +2061,12 @@ impl GameData {
             .collect();
         clock.lap("form flags, record field handles");
         let radiation_markers = crate::radiation::markers(refs);
+        let mut placed_actors_by_cell: HashMap<FormId, Vec<FormId>> = HashMap::new();
+        for actor in refs.refs.values().filter(|r| matches!(&r.sig, b"ACHR" | b"ACRE")) {
+            if let Some(cell) = actor.cell {
+                placed_actors_by_cell.entry(cell).or_default().push(actor.id);
+            }
+        }
         clock.lap("radiation markers");
         let mut d = GameData {
             table,
@@ -2160,11 +2169,13 @@ impl GameData {
             default_objects: Vec::new(),
             water_damage: HashMap::new(),
             radiation_markers,
+            placed_actors_by_cell,
             class_services: HashMap::new(),
             issues: Issues::default(),
             read_issues: ReadIssues::default(),
             source_units: Vec::new(),
             nif_block_scripts: OnceLock::new(),
+            story_reads: OnceLock::new(),
         };
         // Decode every unit once.
         let mut all_units: Vec<ScriptUnit> = Vec::new();
@@ -2582,6 +2593,13 @@ impl GameData {
             let finder = crate::nif_blocks::NifCallFinder::new(&self.table);
             self.units.par_iter().any(|c| finder.program(&c.program))
         })
+    }
+
+    /// The placed references' variables scripts read by name and the bases they ask
+    /// GetDeadCount of (`crate::coop::StoryReads`, a co-op host's story): found once, the
+    /// first time it is asked.
+    pub fn story_reads(&self) -> &crate::coop::StoryReads {
+        self.story_reads.get_or_init(|| crate::coop::story_reads(self))
     }
 
     /// The SCPT a base form or quest runs, if it is a compiled script.
