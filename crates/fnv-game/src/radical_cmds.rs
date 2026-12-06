@@ -19,7 +19,8 @@
 //!   gamepad modes (21: an action held, 22: an axis) give 0: no gamepad action is bound
 //!   to the board yet, and the scripts OR them with their keys.
 //! - **Presentation of the drawn board, rider and camera.** The listing says these
-//!   change no actor or physics state. They keep their last arguments
+//!   change no actor or physics state. SkateTestOllieBoard and SkateTestBoardTrick turn
+//!   the drawn board (`crate::radical_board`). The rest keep their last arguments
 //!   ([`RadicalCmds::last`]) and report ready (1), so the scripts' state machine goes
 //!   on; drawing what they ask is still to come (the board then sits where the clips
 //!   and the scripts' own SetNifBlock* calls put it).
@@ -74,6 +75,9 @@ pub struct RadicalCmds {
     /// casts straight down from it [documented: radical!'s DumpDocs line, "a hidden
     /// downward ray from a world point"; hypothesis: the ref call reads this point].
     pub grind_probe: Option<[f32; 3]>,
+    /// The drawn board's ollie pitch and trick turn (SkateTestOllieBoard,
+    /// SkateTestBoardTrick: `crate::radical_board`).
+    pub board: crate::radical_board::BoardMotion,
 }
 
 /// SkateTestEntryBoard's answer: 1 before the clip lets the board go, 2 until it is on
@@ -209,6 +213,14 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
                 g.radical_cmds.last.insert("skatetestentryboard", nums(args));
                 entry_board_state(arg(args, 0), arg(args, 1), arg(args, 2), arg(args, 3))
             }
+        }
+        "skatetestollieboard" if player => {
+            g.radical_cmds.last.insert("skatetestollieboard", nums(args));
+            crate::radical_board::ollie_board(g, args)
+        }
+        "skatetestboardtrick" if player => {
+            g.radical_cmds.last.insert("skatetestboardtrick", nums(args));
+            crate::radical_board::board_trick(g, args)
         }
         "skatetestexitboard" | "skatetestairentryboard" | "skatetestgrindboard" | "skatetestboardtrick" | "skatetestollieboard" | "skatetestbalancerider" | "skatetestslopefootcontact" => {
             if !player {

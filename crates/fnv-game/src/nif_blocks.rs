@@ -1028,6 +1028,27 @@ pub(crate) fn node_world(g: &mut Game, r: FormId, node: &str) -> Option<[f32; 3]
     node_place(g, r, node, true).map(|(p, _)| p)
 }
 
+/// A node's local translation and rotation (degrees, as [`SceneNode::rotation`]) in one
+/// model of `r`; `None` without the tree or the node.
+pub(crate) fn local_place(g: &mut Game, r: FormId, view: ModelView, node: &str) -> Option<([f32; 3], [f32; 3])> {
+    let t = g.scene.tree_for(r, view)?;
+    let i = find(t, node)?;
+    Some((t[i].translation, t[i].rotation))
+}
+
+/// Sets a node's local translation and rotation as SetNifBlockTranslation and
+/// SetNifBlockRotation do: in the mirror at once and queued for the engine.
+pub(crate) fn set_local_place(g: &mut Game, r: FormId, view: ModelView, node: &str, translation: [f32; 3], rotation: [f32; 3]) {
+    if let Some(t) = g.scene.tree_for(r, view) {
+        if let Some(i) = find(t, node) {
+            t[i].translation = translation;
+            t[i].rotation = rotation;
+        }
+    }
+    g.scene.queue_for(view, SceneEdit::Translation { r, node: node.to_string(), v: translation });
+    g.scene.queue_for(view, SceneEdit::Rotation { r, node: node.to_string(), v: rotation });
+}
+
 /// Shows only the `show`th child of the node of that name (none for a place past the
 /// children), each child addressed by its place under the node, not by its name; the
 /// engine gets one [`SceneEdit::ChildFlags`] per child. `false` without the tree or the

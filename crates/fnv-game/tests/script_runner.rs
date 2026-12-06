@@ -609,8 +609,9 @@ fn radical_commands_switch_foot_ik_and_the_travel_heading_and_answer_their_queri
     // Without the board attached: no contact points, and the contact is not ready.
     assert_eq!(value(&mut g, "player.SkateTestContactPoint 1 2"), radical_cmds::NO_POINT);
     assert_eq!(value(&mut g, "player.SkateTestResolveBoardContact 0 0 8"), 0.0);
-    // The presentation commands keep their arguments and report ready.
-    assert_eq!(value(&mut g, "player.SkateTestOllieBoard 0.5 1"), 1.0);
+    // The board-motion commands keep their arguments; with no board to turn they
+    // answer 0 (`fnv_game::radical_board`: 1 only when the board was turned).
+    assert_eq!(value(&mut g, "player.SkateTestOllieBoard 0.5 1"), 0.0);
     assert_eq!(g.radical_cmds.last.get("skatetestollieboard"), Some(&vec![0.5, 1.0]));
     // The entry board: in the hand before the clip lets it go (1), let go (2), on the
     // ground (3); the scripts take the held board away from 2.

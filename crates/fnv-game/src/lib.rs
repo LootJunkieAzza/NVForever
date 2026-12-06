@@ -242,6 +242,7 @@ pub mod provocation;
 pub mod revision;
 mod retired_scene;
 pub mod radical;
+pub mod radical_board;
 pub mod radical_cmds;
 pub mod quest;
 pub mod quest_targets;
