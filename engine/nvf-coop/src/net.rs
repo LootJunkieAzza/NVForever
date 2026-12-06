@@ -91,7 +91,9 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// without it never meet.
 /// 164: the story page gains a death count ([`crate::progress::StoryEntry::Dead`], tag 3),
 /// which a 162 guest cannot read and would drop the whole page for, quest states included.
-pub const VERSION: u8 = 164;
+/// 165: [`more_flag::LOADING`], a state bit that says the player is behind a loading screen; an
+/// older game drops it as an unknown bit and shows the player in the place it left.
+pub const VERSION: u8 = 165;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
 /// A peer that sends nothing for this long is lost (shown frozen, still in its slot).
@@ -545,12 +547,16 @@ pub mod more_flag {
     pub const SWIMMING: u8 = 1;
     /// In combat: the others cannot fast travel to this player.
     pub const COMBAT: u8 = 2;
-    /// Somewhere no one may fast travel to this player: in a conversation or a scene that
-    /// holds the controls, or with fast travel turned off by a script.
+    /// Somewhere no one may fast travel to this player: in a conversation, or with fast
+    /// travel turned off by a script.
     pub const NO_TRAVEL: u8 = 4;
     /// In a menu, the pause menu or a conversation: the shared world stops only while every
     /// player has this set.
     pub const IN_MENU: u8 = 8;
+    /// Behind a loading screen (a fast travel, a door): the others' copies of this player
+    /// are not in the place it was last seen in, so they are taken out of it at once, not
+    /// left standing there until the load is over.
+    pub const LOADING: u8 = 0x20;
     /// The player has the Meltdown perk: the host gives off the Meltdown explosion for this
     /// player's Energy Weapons kills (its stand-in actor holds no perks of its own).
     pub const MELTDOWN: u8 = 0x10;
@@ -564,6 +570,11 @@ impl PlayerState {
 
     pub fn has(&self, f: u8) -> bool {
         self.flags & f != 0
+    }
+
+    /// Behind a loading screen ([`more_flag::LOADING`]).
+    pub fn loading(&self) -> bool {
+        self.more & more_flag::LOADING != 0
     }
 
     pub fn worn(&self) -> &[u32] {
@@ -2790,6 +2801,18 @@ mod tests {
     use super::*;
     use crate::seam::memory::{pair, Hub};
     use crate::seam::SharedSecret;
+
+    /// Every `more_flag` bit is its own single bit; two features sharing one would read as each other.
+    #[test]
+    fn more_flag_bits_are_pairwise_distinct() {
+        let bits = [more_flag::SWIMMING, more_flag::COMBAT, more_flag::NO_TRAVEL, more_flag::IN_MENU, more_flag::LOADING, more_flag::MELTDOWN];
+        let mut seen = 0u8;
+        for b in bits {
+            assert_eq!(b.count_ones(), 1, "{b:#x} is not a single bit");
+            assert_eq!(seen & b, 0, "{b:#x} is used twice");
+            seen |= b;
+        }
+    }
 
     /// The three copies of one door, unlock or revive are taken once; the other way, or
     /// the same again after the window, is new.
