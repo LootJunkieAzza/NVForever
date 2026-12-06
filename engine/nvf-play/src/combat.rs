@@ -2234,7 +2234,10 @@ impl Plugin for CombatPlugin {
             // the conversation (`fnv_game::Game::update_dialogue`). Without co-op no
             // [`RemoteHit`] is ever written, so this does nothing [design].
             .add_systems(Update, remote_hits.in_set(PlaySet::Activation).after(fly).before(crate::dismember::resolve).run_if(remote_hits_land).run_if(resource_exists::<Combat>))
-            .add_systems(Update, (draw_marks, watch_hit_effects, leave_space_shots).run_if(resource_exists::<Combat>))
+            .add_systems(Update, (draw_marks, watch_hit_effects).run_if(resource_exists::<Combat>))
+            // The frame a crossing's swap trades the physics worlds (end of PlaySet::Physics),
+            // before the shots step in PlaySet::Activation (#5771).
+            .add_systems(Update, leave_space_shots.after(crate::seamless::swap::apply_swap).before(fly).run_if(resource_exists::<Combat>))
             .add_systems(Last, report);
     }
 }
@@ -6200,15 +6203,33 @@ fn script_shot(sim: &SimState, from: FormId, weapon: FormId, muzzle: Option<[f32
 /// would go on in the new one at the same numbers (#1986). They are dropped, their script
 /// references with them [design]. A charge or mine at rest is a reference of its cell and
 /// stays there. Not gated on play, as the loading screen is up when the travel goes out.
-fn leave_space_shots(mut travel: MessageReader<crate::Travel>, mut c: ResMut<Combat>, mut sim: ResMut<SimState>, mut script: Option<ResMut<ScriptState>>, mut visuals: ResMut<ShotVisuals>, mut snap: Option<ResMut<crate::bullet_snap::BulletSnap>>) {
-    if travel.read().count() == 0 {
+/// A seamless door's crossing (`crate::seamless::PlaceSwap`, #5771) leaves them behind the
+/// same way, in the frame its swap trades the physics worlds and before the shots step
+/// again: the place left stays staged at its own coordinates, which the place entered can
+/// share (the Bison Steve hotel's two floors), and a blast left going off there would pick
+/// its victims in the place entered [design, #5771].
+fn leave_space_shots(
+    (mut travel, mut swaps): (MessageReader<crate::Travel>, MessageReader<crate::seamless::PlaceSwap>),
+    mut c: ResMut<Combat>,
+    mut sim: ResMut<SimState>,
+    mut script: Option<ResMut<ScriptState>>,
+    mut visuals: ResMut<ShotVisuals>,
+    mut snap: Option<ResMut<crate::bullet_snap::BulletSnap>>,
+) {
+    let (travelled, crossed) = (travel.read().count() > 0, swaps.read().count() > 0);
+    if !travelled && !crossed {
         return;
     }
     if let Some(s) = snap.as_deref_mut() {
         s.clear_tracking();
     }
+    // What only shows (splashes, a mine's blast still to show, a finished shot's fade) goes
+    // whatever else flies: it would show at the place left's numbers in the place entered.
     c.splashes.clear();
+    c.mine_blasts.clear();
+    c.ghosts.clear();
     visuals.water_entries.clear();
+    visuals.flying.clear();
     let n = c.flying.len() + c.pending.len() + c.boom.len();
     if n == 0 {
         return;
@@ -6217,9 +6238,6 @@ fn leave_space_shots(mut travel: MessageReader<crate::Travel>, mut c: ResMut<Com
     c.flying.clear();
     c.pending.clear();
     c.boom.clear();
-    c.mine_blasts.clear();
-    c.ghosts.clear();
-    visuals.flying.clear();
     if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
         with_world(rt, &mut sim, |rt| {
             for r in gone {
@@ -6227,7 +6245,7 @@ fn leave_space_shots(mut travel: MessageReader<crate::Travel>, mut c: ResMut<Com
             }
         });
     }
-    info!("combat: a door travel drops {n} shot(s) and blast(s) of the space left");
+    info!("combat: {} drops {n} shot(s) and blast(s) of the space left", if travelled { "a door travel" } else { "a seamless crossing" });
 }
 
 /// The charges `actor` put down that wait for their detonator (#1986): the references

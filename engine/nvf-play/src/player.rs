@@ -1429,9 +1429,10 @@ impl NearAid {
 #[derive(Resource, Default)]
 struct Net {
     /// Where the character last stood on something, in the current space (cleared by
-    /// `Travel`).
+    /// `Travel` and a seamless door's `PlaceSwap`).
     last_grounded: Option<[f32; 3]>,
-    /// A `Travel` arrived: check its destination once the character is there.
+    /// A `Travel` or a seamless crossing arrived: check its destination once the character
+    /// is there.
     check_arrival: bool,
     /// Lowest z of the interior's static collision, for (cell, cells loaded so far).
     floor: Option<(u32, usize, Option<f32>)>,
@@ -1479,9 +1480,12 @@ fn rescue(phys: &mut PhysState, sim: &SimState, cell: u32, from: [f32; 3], why: 
 /// Interiors have no terrain to fall back onto: a character more than
 /// [`safe::INTERIOR_FELL_THROUGH`] below the cell's lowest static collision goes back to
 /// where it last stood, else to a door arrival; a door destination with nothing under it
-/// moves to a door arrival at once.
+/// moves to a door arrival at once. A seamless door's crossing (`crate::seamless::PlaceSwap`,
+/// #5771) is an arrival as a travel is: where the player stood was the place left's, at its
+/// coordinates, and is forgotten. The crossing's swap comes at the end of the frame's
+/// physics, so it is read here in the next frame, before that frame's step [design, #5771].
 fn interior_net(
-    mut travel: MessageReader<Travel>,
+    (mut travel, mut swaps): (MessageReader<Travel>, MessageReader<crate::seamless::PlaceSwap>),
     state: Res<State<PlayState>>,
     sim: Res<SimState>,
     mut net: ResMut<Net>,
@@ -1489,7 +1493,7 @@ fn interior_net(
     mut player: ResMut<Player>,
     noclip: Res<NoClip>,
 ) {
-    if travel.read().count() > 0 {
+    if travel.read().count() + swaps.read().count() > 0 {
         net.last_grounded = None;
         net.check_arrival = true;
     }
@@ -2727,5 +2731,40 @@ mod tests {
         assert!(pitch.abs() < 0.05, "a second of lead leaves the view near level: {pitch}");
         assert_eq!(lead_pitch(-0.3, 0.0), -0.3);
         assert!(lead_pitch(-0.3, 0.1) > -0.3 && lead_pitch(-0.3, 0.1) < 0.0);
+    }
+
+    /// #5771: a seamless door's crossing is an arrival for the interior safety net, as a
+    /// travel is: where the player last stood was the place left's, at its coordinates (the
+    /// place entered can share them), and is forgotten, and the arrival is checked for
+    /// footing. Kept, a fall in the place entered put the player back on a spot of the place
+    /// left, or into whatever stands there in the place entered.
+    #[test]
+    fn a_seamless_crossing_makes_the_interior_net_forget_the_place_left() {
+        use crate::seamless::{PlaceSwap, SwapMode};
+        use std::sync::LazyLock;
+        static FORMS: LazyLock<fnv_sim::FormStore> = LazyLock::new(Default::default);
+        static REFS: LazyLock<fnv_sim::RefTable> = LazyLock::new(Default::default);
+        let (forms, refs) = (&*FORMS, &*REFS);
+        let stood = [10.0, 20.0, 30.0];
+        let mut phys = PhysState::default();
+        phys.space = Space::Interior(7);
+        let mut app = App::new();
+        app.insert_resource(State::new(PlayState::Playing))
+            .insert_resource(SimState { forms, refs, world: fnv_sim::World::new(forms, refs, fnv_sim::SimConfig::default()) })
+            .insert_resource(Net { last_grounded: Some(stood), ..default() })
+            .insert_resource(phys)
+            .insert_resource(Player { heading: 0.0, pitch: 0.0, eye_height: 64.0, feet: [0.0; 3], body_eye: None, body_view: None, placed: None })
+            .insert_resource(NoClip(false))
+            .add_message::<Travel>()
+            .add_message::<PlaceSwap>()
+            .add_systems(Update, interior_net);
+        app.update();
+        assert_eq!(app.world().resource::<Net>().last_grounded, Some(stood), "nothing crossed: kept");
+        let to = crate::Location { world: 1, interior: Some(7) };
+        let swap = PlaceSwap { from: crate::Location { interior: Some(6), ..to }, to, door: 0x100, partner: 0x101, cell: 7, feet: [0.0; 3], heading_deg: 0.0, mode: SwapMode::Cut };
+        app.world_mut().resource_mut::<bevy::ecs::message::Messages<PlaceSwap>>().write(swap);
+        app.update();
+        let net = app.world().resource::<Net>();
+        assert_eq!((net.last_grounded, net.check_arrival), (None, true));
     }
 }
