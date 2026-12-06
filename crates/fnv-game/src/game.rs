@@ -1499,6 +1499,7 @@ pub(crate) struct ExtraIndex {
     pub(crate) teammates: BTreeSet<FormId>,
     pub(crate) marked_for_delete: BTreeSet<FormId>,
     pub(crate) burning: BTreeSet<FormId>,
+    damaged: BTreeSet<FormId>,
 }
 
 /// Runtime reference state. The map can be read directly, but every mutable
@@ -1602,7 +1603,16 @@ impl ExtraIndex {
         set(&mut self.teammates, r, r != FormId::PLAYER_REF && e.is_some_and(|e| e.teammate));
         set(&mut self.marked_for_delete, r, e.is_some_and(|e| e.marked_for_delete));
         set(&mut self.burning, r, e.is_some_and(|e| e.burning.is_some()));
+        set(&mut self.damaged, r, e.is_some_and(|e| e.damage.is_some()));
     }
+}
+
+#[derive(Default)]
+struct DamageStageEpoch {
+    epoch: u64,
+    world: Option<(u64, usize)>,
+    refs: Vec<(FormId, u8)>,
+    scratch: Vec<(FormId, u8)>,
 }
 
 pub struct Game<'a> {
@@ -2024,6 +2034,7 @@ pub struct Game<'a> {
     pub quests: BTreeMap<FormId, QuestState>,
     pub instances: BTreeMap<InstKey, Instance>,
     pub extra: ExtraState,
+    damage_stage_state: std::sync::Mutex<DamageStageEpoch>,
     pub player: PlayerState,
     /// Players 2–4 of a co-op game, in slot order (`crate::coop`; docs/design/coop-save.md).
     /// Kept and saved; nothing plays them yet.
@@ -3392,6 +3403,7 @@ impl<'a> Game<'a> {
             quests: BTreeMap::new(),
             instances: BTreeMap::new(),
             extra: ExtraState::default(),
+            damage_stage_state: std::sync::Mutex::default(),
             player: PlayerState::default(),
             coop: Vec::new(),
             coop_actors: BTreeMap::new(),
@@ -5172,6 +5184,7 @@ impl<'a> Game<'a> {
     /// lambda or an array belongs to the old game's state, so those go [hypothesis]), and
     /// which scripts saw GetGameRestarted.
     pub fn take_session(&mut self) -> Session {
+        self.damage_stage_state.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).world = None;
         let handlers = self
             .handlers
             .iter()
@@ -5228,6 +5241,7 @@ impl<'a> Game<'a> {
 
     /// Take over what lasts for the session ([`Game::take_session`]).
     pub fn put_session(&mut self, s: Session) {
+        self.damage_stage_state.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).world = None;
         self.handlers = s.handlers;
         self.jip.main_loop = s.main_loop;
         self.jip.restore_main_loop_registrars(s.main_loop_registrars, s.jip_seq);
@@ -8930,6 +8944,43 @@ impl<'a> Game<'a> {
         Ok(g)
     }
 
+    /// Revision of the model damage stages visible to the renderer.
+    /// Sample the damage index plus writes pending its refresh, so edits through script,
+    /// combat, save restore and direct extra writes share the same invalidation [design].
+    pub fn damage_stage_epoch(&self) -> u64 {
+        let mut state = self.damage_stage_state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let state = &mut *state;
+        state.scratch.clear();
+        let mut check = |id, extra: &RefExtra| {
+            if extra.damage.is_some() {
+                let stage = self.model_damage_stage(id);
+                if stage != 0 {
+                    state.scratch.push((id, stage));
+                }
+            }
+        };
+        if self.extra.index.initialized {
+            for &id in self.extra.index.damaged.union(self.extra.dirty_refs()) {
+                if let Some(extra) = self.extra.get(&id) {
+                    check(id, extra);
+                }
+            }
+        } else {
+            for (&id, extra) in &self.extra {
+                check(id, extra);
+            }
+        }
+        let world = Some((self.world.instance_id(), std::ptr::from_ref(self.data) as usize));
+        if state.world != world || state.refs != state.scratch {
+            // Distinguish a replacement Game even when it wraps the same world and data.
+            static NEXT_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+            state.world = world;
+            std::mem::swap(&mut state.refs, &mut state.scratch);
+            state.epoch = NEXT_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        state.epoch
+    }
+
     /// References marked for deletion (`RefExtra::marked_for_delete`), using the lazy
     /// `ExtraIndex` so per-frame checks stay `O(marked)` instead of scanning `self.extra`.
     pub fn marked_for_delete_refs(&mut self) -> Vec<FormId> {
@@ -8957,6 +9008,56 @@ impl<'a> Game<'a> {
 #[cfg(test)]
 #[path = "extra_and_package_index_tests.rs"]
 mod extra_and_package_index_tests;
+
+#[cfg(test)]
+mod damage_stage_epoch_tests {
+    use super::*;
+
+    #[test]
+    fn damage_stage_epoch_observes_pending_health_definition_and_session_changes() {
+        let fixture = crate::combat_style_session_tests::fixture();
+        let mut game = crate::combat_style_session_tests::game(&fixture);
+        let base = FormId::PLAYER_BASE;
+        let reference = FormId::PLAYER_REF;
+        game.extra.refresh_index();
+        let clean = game.damage_stage_epoch();
+        game.extra.entry(reference).or_default().head_crippled = true;
+        assert_eq!(game.damage_stage_epoch(), clean);
+
+        game.other.jip6.destruction.insert(base, crate::data::DestructionDef {
+            health: 100,
+            stages: vec![crate::data::DestructionStage {
+                index: 1, health_percent: 50, damage_stage: 2, ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let defined = game.damage_stage_epoch();
+        assert_eq!(defined, clean);
+        game.extra.entry(reference).or_default().damage = Some(60.0);
+        let damaged = game.damage_stage_epoch();
+        assert!(damaged > defined);
+        assert_eq!(game.model_damage_stage(reference), 2);
+        game.extra.refresh_index();
+        assert_eq!(game.damage_stage_epoch(), damaged);
+
+        game.other.jip6.destruction.get_mut(&base).unwrap().stages[0].damage_stage = 3;
+        let edited = game.damage_stage_epoch();
+        assert!(edited > damaged);
+        assert_eq!(game.model_damage_stage(reference), 3);
+        game.extra.get_mut(&reference).unwrap().damage = None;
+        let cleared = game.damage_stage_epoch();
+        assert!(cleared > edited);
+        assert_eq!(game.model_damage_stage(reference), 0);
+
+        let session = game.take_session();
+        game.put_session(session);
+        let restored = game.damage_stage_epoch();
+        assert!(restored > cleared);
+        game.world = World::new(&fixture.forms, &fixture.refs, fnv_sim::SimConfig::default());
+        assert!(game.damage_stage_epoch() > restored);
+    }
+
+}
 
 /// Seconds of a line per response without its voice file: a base plus a time per
 /// character of the response text. The game takes the length from the voice file; these

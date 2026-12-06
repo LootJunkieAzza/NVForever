@@ -114,6 +114,7 @@ pub fn mark_dirty_trees(
     mut transforms: Query<&mut TransformTreeChanged>,
     parents: Query<&ChildOf>,
     static_optimizations: Res<StaticTransformOptimizations>,
+    #[cfg(feature = "multi_threaded")] mut inline_entities: Local<alloc::vec::Vec<Entity>>,
     // Cached allocations for multi-threaded parallel implementation
     #[cfg(feature = "multi_threaded")] mut shared_bitset: Local<
         alloc::vec::Vec<core::sync::atomic::AtomicU64>,
@@ -135,20 +136,7 @@ pub fn mark_dirty_trees(
     // Simple serial implementation that iterates changed entities and traverses the tree.
     #[cfg(not(feature = "multi_threaded"))]
     for entity in changed.iter().chain(orphaned.read()) {
-        let mut next = entity;
-        while let Ok(mut tree) = transforms.get_mut(next) {
-            if tree.is_changed() && !tree.is_added() {
-                // If the component was changed, this part of the tree has already been processed.
-                // Ignore this if the change was caused by the component being added.
-                break;
-            }
-            tree.set_changed();
-            if let Ok(parent) = parents.get(next).map(ChildOf::parent) {
-                next = parent;
-            } else {
-                break;
-            };
-        }
+        mark_ancestors(entity, &mut transforms, &parents);
     }
 
     // Concurrent and parallel implementation with three sets of asynchronous workers:
@@ -168,6 +156,20 @@ pub fn mark_dirty_trees(
         use core::sync::atomic::Ordering;
         #[cfg(feature = "trace")]
         use tracing::{info_span, Instrument};
+
+        // [design] Collect moderate gameplay bursts once and walk ancestors inline.
+        // Stop at one past the limit so large attaches still use the parallel scan.
+        const INLINE_LIMIT: usize = 512;
+        if orphaned.is_empty() {
+            inline_entities.clear();
+            inline_entities.extend(changed.iter().take(INLINE_LIMIT + 1));
+            if inline_entities.len() <= INLINE_LIMIT {
+                for &entity in inline_entities.iter() {
+                    mark_ancestors(entity, &mut transforms, &parents);
+                }
+                return;
+            }
+        }
 
         ComputeTaskPool::get().scope(|scope| {
             traversal_channels.chunk_size = 1024;
@@ -300,6 +302,25 @@ pub fn mark_dirty_trees(
         // would shrink the length to 0 and force every entity through the overflow path next frame.
         for w in shared_bitset.iter() {
             w.store(0, Ordering::Relaxed);
+        }
+    }
+}
+
+fn mark_ancestors(
+    mut next: Entity,
+    transforms: &mut Query<&mut TransformTreeChanged>,
+    parents: &Query<&ChildOf>,
+) {
+    while let Ok(mut tree) = transforms.get_mut(next) {
+        if tree.is_changed() && !tree.is_added() {
+            // An earlier walk already processed this part of the tree.
+            break;
+        }
+        tree.set_changed();
+        if let Ok(parent) = parents.get(next).map(ChildOf::parent) {
+            next = parent;
+        } else {
+            break;
         }
     }
 }
@@ -526,7 +547,7 @@ mod parallel {
                     return;
                 }
 
-                *parent_transform = GlobalTransform::from(*transform);
+                parent_transform.set_if_neq(GlobalTransform::from(*transform));
 
                 // SAFETY: the parent entities passed into this function are taken from iterating
                 // over the root entity query. Queries iterate over disjoint entities, preventing
@@ -709,47 +730,38 @@ mod parallel {
             }
             .matched();
 
-            let mut last_child = None;
-            let new_children = children_iter.filter_map(
-                |(child, (transform, mut global_transform, tree), (children, child_of))| {
-                    if static_optimizations.is_enabled()
-                        && !tree.is_changed()
-                        && !p_global_transform.is_changed()
-                    {
-                        // Static scene optimization
-                        return None;
-                    }
-                    assert_eq!(child_of.parent(), parent);
+            let mut pending = None;
+            for (child, (transform, mut global_transform, tree), (children, child_of)) in children_iter {
+                if static_optimizations.is_enabled()
+                    && !tree.is_changed()
+                    && !p_global_transform.is_changed()
+                {
+                    // Static scene optimization.
+                    continue;
+                }
+                assert_eq!(child_of.parent(), parent);
 
-                    // Transform prop is expensive - this helps avoid updating entire subtrees if
-                    // the GlobalTransform is unchanged, at the cost of an added equality check.
-                    global_transform.set_if_neq(p_global_transform.mul_transform(*transform));
+                // Avoid dirtying descendants when the parent's global transform is unchanged.
+                global_transform.set_if_neq(p_global_transform.mul_transform(*transform));
 
-                    children.map(|children| {
-                        // Only continue propagation if the entity has children.
-                        last_child = Some((child, global_transform, children));
-                        child
-                    })
-                },
-            );
-            outbox.extend(new_children);
-
-            if depth >= max_depth || last_child.is_none() {
-                break; // Don't remove anything from the outbox or send any chunks, just exit.
+                let Some(children) = children else { continue };
+                if let Some((previous, _, _)) =
+                    pending.replace((child, global_transform, children))
+                {
+                    outbox.push(previous);
+                }
             }
 
-            // Optimization: tasks should consume work locally as long as they can to avoid
-            // thread synchronization for as long as possible.
-            if let Some(last_child) = last_child {
-                // Overwrite parent data with children, and loop to iterate through descendants.
-                (parent, p_global_transform, p_children) = last_child;
-                outbox.pop();
+            let Some(last_child) = pending else { break };
+            if depth >= max_depth {
+                outbox.push(last_child.0);
+                break;
+            }
 
-                // Send chunks during traversal. This allows sharing tasks with other threads before
-                // fully completing the traversal.
-                if outbox.len() >= WorkQueue::CHUNK_SIZE {
-                    WorkQueue::send_batches_with(&queue.sender, outbox);
-                }
+            // Continue the last branch inline, sharing the same earlier branches as before.
+            (parent, p_global_transform, p_children) = last_child;
+            if outbox.len() >= WorkQueue::CHUNK_SIZE {
+                WorkQueue::send_batches_with(&queue.sender, outbox);
             }
         }
     }
@@ -835,6 +847,89 @@ mod test {
     use bevy_tasks::{ComputeTaskPool, TaskPool};
 
     use crate::systems::*;
+
+    #[cfg(feature = "multi_threaded")]
+    #[test]
+    fn moderate_dirty_burst_matches_parallel_marking() {
+        ComputeTaskPool::get_or_init(TaskPool::default);
+
+        fn run(force_parallel: bool) -> Vec<(GlobalTransform, bool, bool)> {
+            let mut world = World::default();
+            world.insert_resource(StaticTransformOptimizations::default());
+            let mut schedule = Schedule::default();
+            schedule.add_systems(
+                (mark_dirty_trees, sync_simple_transforms, propagate_parent_transforms).chain(),
+            );
+            let mut observe = Schedule::default();
+            #[derive(Resource, Default)]
+            struct Observations(Vec<(GlobalTransform, bool, bool)>);
+            observe.add_systems(
+                |query: Query<(Ref<GlobalTransform>, Ref<TransformTreeChanged>)>,
+                 mut out: ResMut<Observations>| {
+                    out.0.extend(query.iter().map(|(global, tree)| {
+                        (*global, global.is_changed(), tree.is_changed())
+                    }));
+                },
+            );
+            world.init_resource::<Observations>();
+            let root = world.spawn(Transform::from_xyz(2.0, 0.0, 0.0)).id();
+            let joints: Vec<_> = (0..8)
+                .map(|y| world.spawn((Transform::from_xyz(0.0, y as f32, 0.0), ChildOf(root))).id())
+                .collect();
+            let leaves: Vec<_> = (0..256)
+                .map(|i| world.spawn((Transform::IDENTITY, ChildOf(joints[i % 8]))).id())
+                .collect();
+            // This entity has no Transform and cannot reach either transform query.
+            // Its ChildOf removal forces the parallel marker for the same dirty trees.
+            let unrelated_root = world.spawn_empty().id();
+            let unrelated = world.spawn(ChildOf(unrelated_root)).id();
+            schedule.run(&mut world);
+            observe.run(&mut world);
+            world.resource_mut::<Observations>().0.clear();
+            for (i, leaf) in leaves.into_iter().enumerate() {
+                // Half the leaves are marked changed without a different value.
+                world.get_mut::<Transform>(leaf).unwrap().translation.z = (i % 2) as f32;
+            }
+            if force_parallel {
+                world.entity_mut(unrelated).remove::<ChildOf>();
+            }
+            schedule.run(&mut world);
+            observe.run(&mut world);
+            schedule.run(&mut world);
+            observe.run(&mut world);
+            core::mem::take(&mut world.resource_mut::<Observations>().0)
+        }
+
+        assert_eq!(run(false), run(true));
+    }
+
+    #[test]
+    fn deep_and_wide_subtrees_update_after_reparenting() {
+        ComputeTaskPool::get_or_init(TaskPool::default);
+        let mut world = World::default();
+        world.insert_resource(StaticTransformOptimizations::default());
+        let mut schedule = Schedule::default();
+        schedule.add_systems((mark_dirty_trees, sync_simple_transforms, propagate_parent_transforms).chain());
+        let old = world.spawn(Transform::from_xyz(3.0, 0.0, 0.0)).id();
+        let new = world.spawn(Transform::from_xyz(13.0, 0.0, 0.0)).id();
+        let branch = world.spawn((Transform::from_xyz(1.0, 0.0, 0.0), ChildOf(old))).id();
+        let mut leaf = branch;
+        for _ in 0..96 {
+            leaf = world.spawn((Transform::from_xyz(1.0, 0.0, 0.0), ChildOf(leaf))).id();
+        }
+        let peers: Vec<_> = (0..520).map(|_| world.spawn((Transform::IDENTITY, ChildOf(branch))).id()).collect();
+        schedule.run(&mut world);
+        assert_eq!(world.get::<GlobalTransform>(leaf).unwrap().translation().x, 100.0);
+        world.entity_mut(branch).insert(ChildOf(new));
+        for &peer in &peers {
+            world.get_mut::<Transform>(peer).unwrap().translation.y = 2.0;
+        }
+        schedule.run(&mut world);
+        assert_eq!(world.get::<GlobalTransform>(leaf).unwrap().translation().x, 110.0);
+        for peer in peers {
+            assert_eq!(world.get::<GlobalTransform>(peer).unwrap().translation(), Vec3::new(14.0, 2.0, 0.0));
+        }
+    }
 
     #[test]
     fn correct_parent_removed() {
@@ -935,6 +1030,49 @@ mod test {
             *world.get::<GlobalTransform>(children[1]).unwrap(),
             GlobalTransform::from_xyz(1.0, 0.0, 0.0) * Transform::from_xyz(0.0, 0.0, 3.0)
         );
+    }
+
+    #[test]
+    fn propagates_wide_forks_and_their_inline_descendants() {
+        ComputeTaskPool::get_or_init(TaskPool::default);
+        let mut world = World::default();
+        world.insert_resource(StaticTransformOptimizations::default());
+        let mut schedule = Schedule::default();
+        schedule.add_systems(
+            (
+                mark_dirty_trees,
+                sync_simple_transforms,
+                propagate_parent_transforms,
+            )
+                .chain(),
+        );
+
+        let root = world.spawn(Transform::from_xyz(1.0, 0.0, 0.0)).id();
+        let fork = world
+            .spawn((Transform::from_xyz(2.0, 0.0, 0.0), ChildOf(root)))
+            .id();
+        let mut leaves = Vec::new();
+        for i in 0..520 {
+            let branch = world
+                .spawn((Transform::from_xyz(0.0, i as f32, 0.0), ChildOf(fork)))
+                .id();
+            let twig = world
+                .spawn((Transform::from_xyz(0.0, 0.0, 4.0), ChildOf(branch)))
+                .id();
+            leaves.push(world.spawn((Transform::from_xyz(0.0, 0.0, 8.0), ChildOf(twig))).id());
+        }
+        for x in [1.0, 1.0, 6.0] {
+            if world.get::<Transform>(root).unwrap().translation.x != x {
+                world.get_mut::<Transform>(root).unwrap().translation.x = x;
+            }
+            schedule.run(&mut world);
+            for (i, &entity) in leaves.iter().enumerate() {
+                assert_eq!(
+                    world.get::<GlobalTransform>(entity).unwrap().translation(),
+                    vec3(x + 2.0, i as f32, 12.0),
+                );
+            }
+        }
     }
 
     #[test]
@@ -1178,6 +1316,7 @@ mod test {
 
     #[test]
     fn global_transform_should_not_be_overwritten_after_reparenting() {
+        ComputeTaskPool::get_or_init(TaskPool::default);
         let translation = Vec3::ONE;
         let mut world = World::new();
 
