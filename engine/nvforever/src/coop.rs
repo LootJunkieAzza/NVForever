@@ -638,7 +638,8 @@ const NPC_DELAY: f32 = 2.0 / net::NPC_HZ as f32;
 /// A guest stops following an NPC the host has not drawn for this long (seconds); it
 /// stays where it was last drawn.
 const NPC_FORGET: f32 = 3.0;
-/// Seconds between the readings of the host's NPCs' Health for the guests ([`share_npcs`]).
+/// Seconds between the readings of the host's NPCs' Health for the guests ([`share_npcs`]):
+/// five a second, enough for a health bar to follow a fight without a read every frame [design].
 const HEALTH_EVERY: f32 = 0.2;
 /// Between two of the host's states of an NPC, a move longer than this (units) and
 /// faster than it runs (at most [`NPC_JUMP_SPEED`], units/s) is a script's move, put there at once, not

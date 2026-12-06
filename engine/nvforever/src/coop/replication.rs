@@ -146,6 +146,14 @@ pub(super) fn health_value(vitals: Option<&Vitals>, stand_in: Option<FormId>, wa
     }
 }
 
+/// Whether an actor's Health goes again whatever the guest was last sent: it was forced
+/// (`force_ref`), or the host holds nothing of it for this guest (a new actor, or the
+/// shadow was wiped by a Sync or a rejoin), where the guest may hold an old Health of its
+/// own from before: the actor left the list hurt and came back at full health.
+pub(super) fn health_resend(forced: bool, shadow: &Shadow, reference: u32) -> bool {
+    forced || shadow.of(reference).next().is_none()
+}
+
 /// The word that an actor is no longer hurt: a full value of 0.
 fn forget_health() -> Value {
     Value::Health { cur: 0.0, full: 0.0, dt: 0.0, dr: 0.0, fighting: false }
@@ -1987,6 +1995,22 @@ mod tests {
         assert!(matches!(gone[0].1, Value::Health { full, .. } if full == 0.0));
         assert!(shadow.take(2, &gone[0].1));
         assert!(gone_health(&shadow, &drawn).is_empty(), "once");
+    }
+
+    /// After a Sync wipes the shadow, an actor that came back healed is told so: the guest
+    /// still holds its old hurt Health.
+    #[test]
+    fn a_wiped_shadow_resends_the_forget_for_a_healed_actor() {
+        let mut shadow = Shadow::default();
+        let sent = health_value(Some(&hurt(None)), None, None, false).unwrap();
+        assert!(shadow.take(5, &sent));
+        shadow.forget(5);
+        assert!(health_resend(false, &shadow, 5), "nothing held: send the current");
+        let again = health_value(None, None, shadow.of(5).find(|s| s.comp() == comp::HEALTH), health_resend(false, &shadow, 5));
+        assert!(matches!(again, Some(Value::Health { full, .. }) if full == 0.0));
+        assert!(shadow.take(5, &again.unwrap()));
+        assert!(!health_resend(false, &shadow, 5), "held again: nothing more");
+        assert!(health_resend(true, &shadow, 5), "forced");
     }
 
     /// A killed actor keeps Health 0 on the guest; the unhurt send nothing.

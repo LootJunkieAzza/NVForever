@@ -5115,6 +5115,7 @@ fn hit_actor(
         if let Some(out) = stats.relay.as_mut() {
             if mine {
                 out.push(RelayedHit { target, dealt, weapon: info.weapon, location: info.location, critical: info.critical, limb: info.limb });
+                // At most 64 pending, a bound on a list the HUD empties each look [design].
                 if info.location != OBJECT_LOCATION && stats.relayed_on.len() < 64 {
                     stats.relayed_on.push(target);
                 }
