@@ -91,7 +91,10 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// without it never meet.
 /// 164: the story page gains a death count ([`crate::progress::StoryEntry::Dead`], tag 3),
 /// which a 162 guest cannot read and would drop the whole page for, quest states included.
-pub const VERSION: u8 = 164;
+/// 197: the shot item (`repl::Shot`, item kind 0x14, host to guest): a guest draws the flame,
+/// spray, beam or flying round of a shot that left in the host's game; a 164 guest would
+/// meet an item kind it does not know.
+pub const VERSION: u8 = 197;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
 /// A peer that sends nothing for this long is lost (shown frozen, still in its slot).
