@@ -146,12 +146,13 @@ pub(super) fn health_value(vitals: Option<&Vitals>, stand_in: Option<FormId>, wa
     }
 }
 
-/// Whether an actor's Health goes again whatever the guest was last sent: it was forced
-/// (`force_ref`), or the host holds nothing of it for this guest (a new actor, or the
-/// shadow was wiped by a Sync or a rejoin), where the guest may hold an old Health of its
-/// own from before: the actor left the list hurt and came back at full health.
-pub(super) fn health_resend(forced: bool, shadow: &Shadow, reference: u32) -> bool {
-    forced || shadow.of(reference).next().is_none()
+/// Whether an actor's Health goes again whatever the guest was last sent: only one the guest
+/// may hold a hurt Health of (`held`: sent hurt, not yet forgotten), and only when it was
+/// forced (`force_ref`) or the host holds nothing of it for this guest (a Sync or a rejoin
+/// wiped the shadow). The guest's own copy may then keep the old Health of an actor that
+/// left the list hurt and came back at full health. An actor never sent hurt costs nothing.
+pub(super) fn health_resend(forced: bool, shadow: &Shadow, reference: u32, held: bool) -> bool {
+    held && (forced || shadow.of(reference).next().is_none())
 }
 
 /// The word that an actor is no longer hurt: a full value of 0.
@@ -247,6 +248,9 @@ pub(super) struct Repl {
     /// The host's: its hurt NPCs' Health as `share_npcs` last read it ([`Vitals`]), by
     /// reference, and when (seconds of `Time`).
     pub host_vitals: HashMap<u32, Vitals>,
+    /// The host's: per guest, the actors it was sent a hurt Health of and not yet the forget
+    /// (kept through a wiped shadow, which no longer says so).
+    health_held: HashMap<u8, HashSet<u32>>,
     pub vitals_at: f32,
     /// Each guest's poses as last sent: when, and the pose.
     poses: HashMap<u8, HashMap<u32, (f32, ActorPose)>>,
@@ -946,6 +950,7 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
     for &(id, place, feet, yaw) in &guests {
         let shadow = r.shadows.entry(id).or_default();
         let forced = r.forced.remove(&id).unwrap_or_default();
+        let held = r.health_held.entry(id).or_default();
         let area: Vec<FormId> = if sweep {
             let refs: Vec<FormId> = sim.world.changed().map(|(k, _)| k).filter(|&k| k != FormId::PLAYER_REF && in_area(&sim.world, k, place, feet)).collect();
             r.interest.insert(id, refs.len());
@@ -960,7 +965,12 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
             let mut vals = vec![Value::Life { dead: n.has(npc_flag::DEAD) || dead(rf) }, Value::Anim { furniture: n.furniture, weapon: n.weapon, hostile: n.hostile, space: n.space }];
             // Its Health, while it is hurt, with whether it fights this guest's player.
             let stand_in = coop.peers.get(&id).and_then(|p| p.actor);
-            if let Some(h) = health_value(r.host_vitals.get(&n.reference), stand_in, shadow.of(n.reference).find(|s| s.comp() == comp::HEALTH), health_resend(forced.contains(&n.reference), shadow, n.reference)) {
+            if let Some(h) = health_value(r.host_vitals.get(&n.reference), stand_in, shadow.of(n.reference).find(|s| s.comp() == comp::HEALTH), health_resend(forced.contains(&n.reference), shadow, n.reference, held.contains(&n.reference))) {
+                if matches!(h, Value::Health { full, .. } if full > 0.0) {
+                    held.insert(n.reference);
+                } else {
+                    held.remove(&n.reference);
+                }
                 vals.push(h);
             }
             if sweep || shadow.of(n.reference).all(|s| s.comp() != comp::LOOK) {
@@ -2005,12 +2015,14 @@ mod tests {
         let sent = health_value(Some(&hurt(None)), None, None, false).unwrap();
         assert!(shadow.take(5, &sent));
         shadow.forget(5);
-        assert!(health_resend(false, &shadow, 5), "nothing held: send the current");
-        let again = health_value(None, None, shadow.of(5).find(|s| s.comp() == comp::HEALTH), health_resend(false, &shadow, 5));
+        assert!(health_resend(false, &shadow, 5, true), "hurt once, nothing held now: send the current");
+        let again = health_value(None, None, shadow.of(5).find(|s| s.comp() == comp::HEALTH), true);
         assert!(matches!(again, Some(Value::Health { full, .. }) if full == 0.0));
         assert!(shadow.take(5, &again.unwrap()));
-        assert!(!health_resend(false, &shadow, 5), "held again: nothing more");
-        assert!(health_resend(true, &shadow, 5), "forced");
+        assert!(!health_resend(false, &shadow, 5, false), "forgotten: nothing more");
+        assert!(health_resend(true, &shadow, 5, true), "forced, held");
+        assert!(!health_resend(true, &shadow, 5, false), "forced, never sent hurt: no extra forget");
+        assert!(!health_resend(false, &Shadow::default(), 6, false), "a new, never-hurt actor: nothing");
     }
 
     /// A killed actor keeps Health 0 on the guest; the unhurt send nothing.
