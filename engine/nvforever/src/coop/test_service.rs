@@ -14,6 +14,9 @@
 //!   after it is welcomed (its clip time runs on), so the host's smoke run can check the
 //!   puppet it draws for the guest plays it (`emote_play::puppets`).
 //!
+//! - `NVF_COOP_TEST_GUEST_WALK=<x>:<y>:<z>:<radius>:<seconds>`: once let in, the guest walks a
+//!   circle of that radius round (x, y, z) in a lap of that many seconds, so its stand-in
+//!   moves in the host's world (a check of what holds a view while the world goes on).
 //! - `NVF_COOP_TEST_GUEST_RELOAD=<seconds>`: that long after it was let in, the test guest
 //!   restarts and joins again with the same key (a guest's load restarts its game): the host
 //!   must let it back in without asking again.
@@ -145,6 +148,11 @@ pub(super) fn join_as_test_guest(code: &str, password: &str, load_order: &str) {
                 let (from, to) = v.split_once(':')?;
                 Some((from.trim().parse::<f32>().ok()?, to.trim().parse::<f32>().ok()?))
             });
+            let walk: Option<[f32; 5]> = std::env::var("NVF_COOP_TEST_GUEST_WALK").ok().and_then(|v| {
+                let n: Vec<f32> = v.split(':').filter_map(|p| p.trim().parse().ok()).collect();
+                <[f32; 5]>::try_from(n).ok().filter(|w| w[4] > 0.0)
+            });
+            let mut last_walk = Instant::now();
             let mut sent: Option<bool> = None;
             loop {
                 let now = Instant::now();
@@ -158,6 +166,19 @@ pub(super) fn join_as_test_guest(code: &str, password: &str, load_order: &str) {
                             None => warn!("co-op test guest: {name} failed to join: {why}"),
                         }
                         return;
+                    }
+                }
+                if let (Some(at), Some([cx, cy, cz, r, lap])) = (welcomed, walk) {
+                    if last_walk.elapsed() >= Duration::from_millis(100) {
+                        last_walk = Instant::now();
+                        let secs = (now - at).as_secs_f32();
+                        let a = std::f32::consts::TAU * secs / lap;
+                        let (feet, yaw) = ([cx + r * a.cos(), cy + r * a.sin(), cz], (-a.sin()).atan2(a.cos()));
+                        let mut state = nvf_coop::net::PlayerState::at(nvf_coop::net::Place::Exterior(0x000D_A726), feet, yaw);
+                        if menu_window.is_some_and(|(from, to)| secs >= from && secs < to) {
+                            state.more |= nvf_coop::net::more_flag::IN_MENU;
+                        }
+                        guest.set_state(state);
                     }
                 }
                 // `NVF_COOP_TEST_GUEST_MENU=<from>:<to>`: from `from` to `to` seconds after it is let
