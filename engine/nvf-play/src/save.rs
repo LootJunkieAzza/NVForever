@@ -745,6 +745,7 @@ fn save_now(world: &mut World, r: &SaveRequest) -> Result<(), String> {
     let (game, engine) = match world.get_resource::<SoloBase>().and_then(|s| s.0.as_deref()) {
         Some(solo) => {
             let mut e = solo.engine.clone();
+            carry_found_markers(&mut e, &engine);
             (e.third_person, e.distance, e.sneak, e.always_run, e.flashlight, e.magazine) = (engine.third_person, engine.distance, engine.sneak, engine.always_run, engine.flashlight, engine.magazine);
             let h = &solo.header;
             (header.place, header.location, header.weather) = (h.place.clone(), h.location.clone(), h.weather.clone());
@@ -1300,6 +1301,21 @@ fn engine_snapshot(world: &World) -> EngineSnapshot {
     e
 }
 
+/// The map markers a co-op guest found while visiting go into its own game's found set:
+/// the character's knowledge of the places it has been, so fast travel to them stays when
+/// it comes back to its own game. `solo` is the guest's own engine part, `now` the live one.
+fn carry_found_markers(solo: &mut EngineSnapshot, now: &EngineSnapshot) {
+    const KEY: &str = "map_markers_found";
+    let found = |e: &EngineSnapshot| -> std::collections::BTreeSet<u32> { e.extra.get(KEY).and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default() };
+    let mut all = found(solo);
+    let before = all.len();
+    all.extend(found(now));
+    if all.len() != before {
+        info!("save: {} map marker(s) found in co-op kept in the guest's own game", all.len() - before);
+        solo.extra.insert(KEY.to_string(), serde_json::to_value(all).unwrap_or_default());
+    }
+}
+
 fn header(world: &World, kind: SaveKind, game: &fnv_game::game::GameSnapshot, engine: &EngineSnapshot) -> SaveHeader {
     let mut h = SaveHeader::new(kind);
     let d = &world.resource::<PlayWorld>().0;
@@ -1553,6 +1569,32 @@ mod lambda_remap_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn engine_with_found(ids: &[u32]) -> EngineSnapshot {
+        let mut e = EngineSnapshot::default();
+        e.extra.insert("map_markers_found".into(), serde_json::json!(ids));
+        e
+    }
+
+    fn found_of(e: &EngineSnapshot) -> Vec<u32> {
+        serde_json::from_value(e.extra["map_markers_found"].clone()).unwrap()
+    }
+
+    /// A co-op guest's save keeps the map markers it found while visiting, with those its
+    /// own game already had, so fast travel to them is still there after it leaves.
+    #[test]
+    fn a_guests_save_keeps_the_markers_it_found_while_visiting() {
+        let mut solo = engine_with_found(&[0x10, 0x20]);
+        carry_found_markers(&mut solo, &engine_with_found(&[0x20, 0x30, 0x40]));
+        assert_eq!(found_of(&solo), vec![0x10, 0x20, 0x30, 0x40]);
+        // Nothing found while visiting, or no found set in the guest's own game.
+        let mut same = engine_with_found(&[0x10]);
+        carry_found_markers(&mut same, &engine_with_found(&[0x10]));
+        assert_eq!(found_of(&same), vec![0x10]);
+        let mut none = EngineSnapshot::default();
+        carry_found_markers(&mut none, &engine_with_found(&[0x30]));
+        assert_eq!(found_of(&none), vec![0x30]);
+    }
 
     /// A failed save says so in the corner, by kind, with a short reason (#3147).
     #[test]
