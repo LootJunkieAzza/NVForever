@@ -1606,12 +1606,15 @@ pub(crate) fn fight(
     (held, body, body_melee): (Query<&HeldWeapon>, Query<&BodyWeapon>, Query<&ActorRig, With<BodyMelee>>),
     (muzzles, nodes, staged): (Query<(&Muzzle, &GlobalTransform)>, Query<&GlobalTransform>, crate::world::StagedHold),
     (mut fire, mut strike, mut anims): (MessageWriter<ActorFire>, MessageWriter<ActorStrike>, MessageWriter<PlayAttack>),
-    (mut times, shooters): (ResMut<AttackTimes>, Option<Res<crate::use_weapon::Shooters>>),
+    (mut times, shooters, door): (ResMut<AttackTimes>, Option<Res<crate::use_weapon::Shooters>>, Option<Res<nvf_play::seamless::Staged>>),
     (cstats, control, mut grenade_probe): (Option<Res<CombatStats>>, Option<Res<PlayerControl>>, ResMut<nvf_play::combat::held_grenade_probe::Probe>),
 ) {
     let dt = time.delta_secs();
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
-    if rt.game.time_held() {
+    // A menu or a conversation holds the game; so does a loading screen (`Game::loading`) or
+    // a seamless door's black from E on (`Staged::holds_world`): nobody opens fire through
+    // it (#5771).
+    if rt.game.time_held() || rt.game.loading || door.is_some_and(|d| d.holds_world()) {
         return;
     }
     // Blows blocked since last frame (docs/design/combat-ai.md §14.3).

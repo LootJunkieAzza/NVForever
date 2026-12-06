@@ -2009,17 +2009,18 @@ graphics preset leaves the switch off. Enhanced turns it on.
 
 ### `seamless-doors`: Seamless doors
 
-- On the page: On: doors take you through with no loading screen: at once into a place
-  loaded ahead and seen before, else after a short black. Off: the original's loading
-  screens.
+- On the page: On: doors take you through with no loading screen, at once or after a short
+  black. Off: the original's loading screens.
 - In full: On: the far side of the load door you stand in front of (between the outdoors
   and an interior, or between two interiors) is loaded while you stand there; once it is
   in, and if you have been there before since the game started, the door takes you there
   at once, with no fade. Otherwise the screen turns black and stays black until the far
   side is in and drawn whole (the first time somewhere, its look is made for your graphics
-  card), then the black clears. A gate to another worldspace, a door to elsewhere in the
-  same worldspace and a door a script sends you through travel behind plain black instead
-  of the loading screen.
+  card), then the black clears; the world waits meanwhile, as behind a loading screen. A
+  door a script sends you through goes the same way when its far side is loaded ahead. A
+  gate to another worldspace, a door to elsewhere in the same worldspace and any other door
+  a script sends you through travel behind plain black instead of the loading screen. A
+  locked door you have no key for is not loaded ahead.
   Fast travel, a script moving you and loading a save keep their loading screens, and so
   does every door in a co-op session. Off: every load door shows its loading screen, as in
   the original. Not in the original (docs/design/seamless-doors.md).

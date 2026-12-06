@@ -518,9 +518,11 @@ pub(crate) fn tick_play_clock(virt: Res<Time<Virtual>>, real: Res<Time<Real>>, l
 }
 
 /// Pause the virtual clock while the picture is held ([`picture_held`]), while the
-/// console's free camera holds the world (`crate::free_cam`, mode 1), or while photo mode
-/// does (`crate::photo_mode`, which stands the picture still), and let it run again after.
-/// Nothing else pauses it.
+/// console's free camera holds the world (`crate::free_cam`, mode 1), while photo mode
+/// does (`crate::photo_mode`, which stands the picture still), or while a seamless door's
+/// black holds the game as a loading screen does (`crate::seamless::Staged::holds_world`),
+/// and let it run again after. Nothing else pauses it.
+#[allow(clippy::too_many_arguments)]
 fn freeze_picture(
     mode: Res<MenuPause>,
     paused: Res<Paused>,
@@ -528,17 +530,21 @@ fn freeze_picture(
     free_cam: Option<Res<crate::free_cam::FreeCam>>,
     photo: Option<Res<crate::photo_mode::PhotoMode>>,
     hold: Res<crate::coop_hold::CoopHold>,
+    seamless: Option<Res<crate::seamless::Staged>>,
     mut clock: ResMut<Time<Virtual>>,
 ) {
     let held_by_photo = photo.is_some_and(|p| p.holds_world());
     // In co-op the console's free camera cannot stop the shared world either.
     let held_by_cam = (free_cam.is_some_and(|f| f.holds_world()) && !hold.active) || held_by_photo;
-    let stop = picture_held_in_coop(*mode, paused.0, *state.get(), hold.world_runs()) || held_by_cam;
+    let held_by_door = seamless.is_some_and(|s| s.holds_world());
+    let stop = picture_held_in_coop(*mode, paused.0, *state.get(), hold.world_runs()) || held_by_cam || held_by_door;
     if clock.is_paused() != stop {
         let why = if paused.0 {
             "the pause menu"
         } else if *state.get() == PlayState::Loading {
             "a loading screen"
+        } else if held_by_door {
+            "a seamless door's black"
         } else if held_by_photo {
             "photo mode"
         } else if held_by_cam {

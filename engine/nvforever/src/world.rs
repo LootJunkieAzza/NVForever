@@ -383,7 +383,9 @@ impl Streamer {
 
     /// [design, #5771] Trade places with `other` at a seamless crossing: the fields that
     /// hold the place drawn (those [`Streamer::staged_copy`] leaves empty) are swapped; the
-    /// settings and counts stay with each streamer.
+    /// settings and counts stay with each streamer. The cells waiting for their models start
+    /// their wait again: the staged place waits by the real clock ([`stream_staged`]), the
+    /// current place by the game's.
     pub fn swap_place(&mut self, other: &mut Streamer) {
         use std::mem::swap;
         swap(&mut self.loaded, &mut other.loaded);
@@ -393,6 +395,8 @@ impl Streamer {
         swap(&mut self.spawning, &mut other.spawning);
         swap(&mut self.dying, &mut other.dying);
         swap(&mut self.ahead, &mut other.ahead);
+        self.ahead.waiting.clear();
+        other.ahead.waiting.clear();
         swap(&mut self.interior, &mut other.interior);
         swap(&mut self.buffer, &mut other.buffer);
         swap(&mut self.centre, &mut other.centre);
@@ -750,7 +754,9 @@ const STAGED_RADIUS: i32 = 1;
 /// first), no loading screen is up and the render side took the staging
 /// ([`stage_events`]); while a crossing holds the screen black for it, with the whole budget
 /// whatever the current place does (nothing of it is seen then). What a release retired is
-/// despawned in slices meanwhile.
+/// despawned in slices meanwhile. Its clock is real time, as the crossing's: a held black
+/// stops the game's clock (nvf-play `pause::freeze_picture`), and the place it waits for
+/// must still come in.
 #[allow(clippy::too_many_arguments)]
 pub fn stream_staged(
     mut commands: Commands,
@@ -763,7 +769,7 @@ pub fn stream_staged(
     mut trees: crate::tree::TreeCtx,
     mut grass: crate::grass::GrassCtx,
     mut emittance: ResMut<crate::emittance::EmittanceState>,
-    time: Res<Time>,
+    time: Res<Time<Real>>,
     (actor_world, sim, mut ahead, pace): StreamActors,
     mut actor_parts: ResMut<ActorParts>,
     loading: Option<Res<nvf_play::loading::Loading>>,
@@ -785,7 +791,7 @@ pub fn stream_staged(
         None => {
             let [x, y, _] = p.link.arrival.0;
             let frame = CellFrame { start: frame_start, deadline, budgeted: true, behind_screen: false, pool_start: false };
-            stream_cells(&mut commands, &world, s, root, (cell_of(x, y), STAGED_RADIUS), frame, &time, &mut models, &mut terrain, &mut water, &mut trees, &mut grass, &mut emittance, &mut actors);
+            stream_cells(&mut commands, &world, s, root, (cell_of(x, y), STAGED_RADIUS), frame, &time.as_generic(), &mut models, &mut terrain, &mut water, &mut trees, &mut grass, &mut emittance, &mut actors);
         }
     }
     pace.spent(frame_start.elapsed());
@@ -796,7 +802,7 @@ pub fn stream_staged(
 /// first ([`read_ahead_interior`], or waited for [`MAX_WAIT_SECS`]), then its one cell
 /// begun hidden under [`INTERIOR_KEY`] and its references spawned until `deadline` each
 /// frame; shown and settled once all are in. Never [`load_cell`], whose whole cell in one
-/// frame would be a hitch in play. `now`: game seconds.
+/// frame would be a hitch in play. `now`: real seconds ([`stream_staged`]).
 #[allow(clippy::too_many_arguments)]
 fn stream_staged_interior(
     commands: &mut Commands,

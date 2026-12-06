@@ -1042,6 +1042,17 @@ impl<'a> World<'a> {
         self.own_lock_of(self.lock_source(id))
     }
 
+    /// Whether `target`'s lock stops `actor` now ([`World::lock_of`]), as [`World::activate`]
+    /// decides: locked, and `actor` not carrying the key that opens it (a player who ignores
+    /// keys, [`World::set_player_ignores_keys`], carries none). Read from the state `actor`
+    /// has: one never read yet carries nothing.
+    pub fn locked_against(&self, actor: FormId, target: FormId) -> bool {
+        let Some(l) = self.lock_of(target).filter(|l| l.locked) else { return false };
+        let skip_key = actor == FormId::PLAYER_REF && self.player_ignores_keys;
+        let carried = |k| self.peek(actor).and_then(|s| s.inventory.as_ref()).is_some_and(|inv| inv.count(k) > 0);
+        !l.key.is_some_and(|k| !skip_key && carried(k))
+    }
+
     /// The reference holding the applicable lock. A load door without its own lock
     /// reads its XTEL partner's [observed: capture run15b_a, 2026-11-15; #2538,
     /// docs/spec-notes/cells-refs.md section 6]. Own locks win; only one link is followed

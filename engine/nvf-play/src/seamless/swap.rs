@@ -11,8 +11,12 @@
 //! 3. `Location` is the place entered;
 //! 4. the simulation's player stands there, in the cell entered; the game completes the
 //!    door's deferred activation (`Game::complete_door_crossing`: the door's arrival, the cell
-//!    entered, the teammates and followers brought along), and the script runtime takes the
-//!    cell as entered (`Runtime::crossed_into`), so it is not entered twice;
+//!    entered, the teammates and followers brought along) unless it did already (a door a
+//!    script activated, `Crossing::completed`), and the script runtime takes the cell as
+//!    entered (`Runtime::crossed_into`), so it is not entered twice; a conversation whose
+//!    speaker stays in the place left ends ([`speaker_left_behind`]), as nobody there can be
+//!    talked to [owner 2026-12-06, #5771: the view zoomed 52,000 units to a speaker left in
+//!    the other place];
 //! 5. [`SwapCount`] counts the crossing: a camera cut for every temporal history;
 //! 6. the place left is the staged place now, through the door arrived at back to the door
 //!    used ([`DoorLink::reversed`](super::DoorLink::reversed)), loaded already and ready
@@ -47,7 +51,7 @@ pub(super) fn build(app: &mut App) {
 /// What [`apply_swap`] changes.
 type Swapping = (
     MessageWriter<'static, StageEvent>,
-    Res<'static, Time>,
+    Res<'static, Time<Real>>,
     ResMut<'static, Staged>,
     ResMut<'static, SwapCount>,
     ResMut<'static, PhysState>,
@@ -104,10 +108,17 @@ pub fn apply_swap(world: &mut World, mut seen: Local<MessageCursor<PlaceSwap>>, 
         }
         Err(e) => warn!("seamless: the simulation's player reference: {e}"),
     }
+    let completed = staged.crossing.is_some_and(|c| c.completed);
     if let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) {
         with_world(rt, &mut sim, |rt| {
-            rt.game.complete_door_crossing(FormId(swap.door), Some(FormId(swap.cell)), from);
+            if !completed {
+                rt.game.complete_door_crossing(FormId(swap.door), Some(FormId(swap.cell)), from);
+            }
             rt.crossed_into(FormId(swap.cell));
+            if let Some(speaker) = rt.game.dialogue.as_ref().map(|c| c.through.unwrap_or(c.actor)).filter(|&s| speaker_left_behind(&rt.game.world, s, swap.to)) {
+                info!("seamless: the conversation with {} ends: its speaker stays in the place left", rt.game.data.name(speaker));
+                rt.game.end_dialogue();
+            }
         });
     }
     // 5. The camera cut.
@@ -126,6 +137,25 @@ pub fn apply_swap(world: &mut World, mut seen: Local<MessageCursor<PlaceSwap>>, 
     let back = link.reversed(swap.from, cell, arrival);
     staged.place = Some(StagedPlace { link: back, phase: Phase::Ready, since: now, away_since: None });
     send(StageEvent::Restaged(back));
+}
+
+/// Whether `speaker` (a conversation's actor, or the activator it talks through) stands in
+/// another place than `to`, the place entered ([`stands_in`]). One with no cell (made
+/// nowhere) is not left behind.
+pub fn speaker_left_behind(world: &fnv_sim::World, speaker: FormId, to: crate::Location) -> bool {
+    stands_in(world, speaker, to) == Some(false)
+}
+
+/// Whether `actor` stands in `place`, by its cell as the simulation has it (its placed one
+/// when it was never moved): not when in another interior, outdoors while `place` is an
+/// interior, or in an interior or another worldspace while `place` is outdoors. `None` for
+/// one with no cell (made nowhere).
+pub fn stands_in(world: &fnv_sim::World, actor: FormId, place: crate::Location) -> Option<bool> {
+    let cell = world.peek(actor).and_then(|s| s.cell).or_else(|| world.placed.get(actor).and_then(|p| p.cell))?;
+    Some(match place.interior {
+        Some(c) => cell.0 == c,
+        None => world.placed.world_of(cell).is_some_and(|w| w.0 == place.world),
+    })
 }
 
 /// The crosshair's line moved by `cut` (game space).
@@ -183,7 +213,7 @@ mod tests {
         let mut app = App::new();
         app.add_message::<PlaceSwap>()
             .add_message::<StageEvent>()
-            .init_resource::<Time>()
+            .init_resource::<Time<Real>>()
             .insert_resource(Staged { on: true, place: Some(StagedPlace { link, phase: Phase::Ready, since: 0.0, away_since: None }), ..default() })
             .init_resource::<SwapCount>()
             .init_resource::<PhysState>()
@@ -201,6 +231,26 @@ mod tests {
     /// The crossing through `link`'s door, as `fade::run` sends it.
     fn crossing(link: &super::super::DoorLink) -> PlaceSwap {
         PlaceSwap { from: OUTSIDE, to: link.dest, door: link.door, partner: link.partner, cell: link.cell, feet: link.arrival.0, heading_deg: link.arrival.1, mode: super::super::SwapMode::Cut }
+    }
+
+    /// #5771 (playtest should-fix 1): a conversation's speaker in another interior, outdoors
+    /// while the place entered is an interior, or in an interior while it is outdoors, is left
+    /// behind; one in the place entered, or one with no cell, is not.
+    #[test]
+    fn a_speaker_in_another_place_is_left_behind() {
+        let mut refs = fnv_sim::RefTable::default();
+        refs.cell_world.insert(FormId(STREET), FormId(OUTSIDE.world));
+        let at = |id: u32, cell: u32| PlacedRef { cell: Some(FormId(cell)), stored_in: Some(FormId(cell)), ..crate::sim::placed_ref(id) };
+        refs.refs.extend([at(0x31, 0x11), at(0x32, STREET), at(0x33, 0x12)].map(|p| (p.id, p)));
+        let forms: &'static fnv_sim::FormStore = Box::leak(Box::default());
+        let refs: &'static fnv_sim::RefTable = Box::leak(Box::new(refs));
+        let world = fnv_sim::World::new(forms, refs, fnv_sim::SimConfig::default());
+        let left = |id: u32, to: Location| speaker_left_behind(&world, FormId(id), to);
+        assert!(!left(0x31, SALOON), "in the saloon entered");
+        assert!(left(0x32, SALOON) && left(0x33, SALOON), "on the street, in another interior");
+        assert!(!left(0x32, OUTSIDE), "on the street entered");
+        assert!(left(0x31, OUTSIDE) && left(0x33, OUTSIDE), "in an interior");
+        assert!(!left(0x99, OUTSIDE), "nowhere: not left behind");
     }
 
     fn camera(app: &mut App) -> Transform {

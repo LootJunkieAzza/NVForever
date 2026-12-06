@@ -12097,6 +12097,101 @@ forbid = [
 ]
 
 [[scenario]]
+name = "seamless-door-talk"
+source = "#5771 (docs/design/seamless-doors.md §5; the playtest of #6118, item 1): a conversation started while a seamless door's black holds the game waits for it, as behind a loading screen, and the view never turns or zooms to a speaker in the other place: one drawn in the staged place is not drawn for the conversation view"
+note = "the Prospector Saloon's inside door 0x0010618E: the player starts in the saloon with the row on from the start, Goodsprings loaded ahead; the face aid puts the player in front of the door at 0.2 s, E at 2 s (Goodsprings never drawn in the run: a held black), and Sunny Smiles (SunnyRef 0x00104E85, in the saloon) starts a conversation with the player at 2.1 s, a stand-in for an NPC greeting the player at the door. The world waits under the black, so the conversation starts once it clears, with Sunny in the place left. Without the fix the view turned 52,000 units to her and showed a rock face"
+areas = ["activation", "dialogue"]
+paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/script.rs", "engine/nvf-play/src/pause.rs", "engine/nvf-play/src/dialogue_zoom.rs", "engine/nvforever/src/dialogue_look.rs", "engine/nvforever/src/world.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_FACE = "0.2:0010618E", NVF_PLAY_TEST_ACTIVATE = "2", NVF_PLAY_TEST_SCRIPT = "2.1:call:0x00104E85:StartConversation:player", NVF_PLAY_TEST_SHOTS = "4:seamless_talk_01.png,8:seamless_talk_02.png" }
+args = ["--play", "--cell", "GSProspectorSaloonInterior", "--pos=150,-700,3500", "--heading", "200", "--pitch", "0", "--hour", "12", "--no-voice", "--no-npc-packages", "--no-messages"]
+run_seconds = 10
+manual = "seamless_talk_*.png: Goodsprings in front of the saloon, the view level, never a rock face or the sky"
+expect = [
+  { re = 'seamless: door 0x0010618E holds black into ', label = "E on the saloon's inside door holds black (talk)" },
+  { re = 'menu pause: the picture stands still \(a seamless door.s black\)', label = "the game is held under the black (talk)" },
+  { re = 'seamless: crossed 0x0010618E into .* \(Held, ', label = "out through the door: a held crossing (talk)" },
+  { re = 'dialogue: conversation with SunnyRef started', after = 'seamless: crossed 0x0010618E', label = "Sunny's conversation waits for the black (talk)" },
+  { text = "dialogue zoom: no zoom in the conversation with SunnyRef: the speaker is not drawn", label = "no zoom to a speaker in the place left (talk)" },
+  { text = "dialogue look: SunnyRef is nowhere to be found: the view stays", label = "the view does not turn to a speaker in the place left (talk)" },
+]
+forbid = [
+  { re = 'dialogue zoom: in on SunnyRef', label = "the view zooms across the places to Sunny (talk)" },
+  { re = 'dialogue look: the view turns to SunnyRef', after = 'seamless: crossed 0x0010618E', label = "the view turns across the places to Sunny (talk)" },
+  { re = 'loading screen up: ', after = 'test aid: ready after', label = "a loading screen after the start's (talk)" },
+]
+
+[[scenario]]
+name = "seamless-door-under-fire"
+source = "#5771 (docs/design/seamless-doors.md §5; the playtest of #6118, item 2; owner 2026-12-06): while a seamless door's black holds the game nobody fights: no NPC opens fire and no shot hits the player between E and the place entered, as behind a loading screen"
+note = "seamless-door-instant's start (in front of the Prospector Saloon's outside door 0x0010636F, the row on from the start, packages on). Three Powder Gangers (base 0x000D7F3C) placed by the console from 0.3 s, moved 700-800 units round the player and set on the player by StartCombat from 3.7 s; god mode. The face aid puts the player in front of the door at 5 s and E is pressed at 7.5 s (the saloon never drawn in the run: a held black). With the row off the loading screen holds the fight; before the fix two shots were fired at the player under the black"
+areas = ["activation", "combat"]
+paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/combat.rs", "engine/nvf-play/src/pause.rs", "engine/nvf-play/src/script.rs", "engine/nvforever/src/npc_combat.rs", "engine/nvforever/src/use_weapon.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_FACE = "5:0010636F", NVF_PLAY_TEST_ACTIVATE = "7.5", NVF_PLAY_TEST_CONSOLE = "0.3:player.placeatme 000D7F3C 1;0.9:player.placeatme 000D7F3C 1;1.5:player.placeatme 000D7F3C 1;2.1:close;2.4:ff000000.moveto player -500 -700 0;2.7:ff000001.moveto player 0 -800 0;3:ff000002.moveto player 500 -700 0;3.4:close;3.7:ff000000.startcombat player;4:ff000001.startcombat player;4.3:ff000002.startcombat player;4.7:close" }
+args = ["--play", "--pos=-67766,3498,8500", "--heading", "0", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 11
+expect = [
+  { re = 'seamless: door 0x0010636F holds black into ', label = "E on the saloon door holds black (under fire)" },
+  { re = 'menu pause: the picture stands still \(a seamless door.s black\)', label = "the game is held under the black (under fire)" },
+  { re = 'seamless: crossed 0x0010636F into .* \(Held, ', label = "into the saloon: a held crossing (under fire)" },
+]
+order = [[
+  { re = 'npc combat: .* opens fire on the player|combat: .* hits the player', label = "the gangers fight the player" },
+  { re = 'seamless: door 0x0010636F holds black', label = "then E holds black" },
+  { re = 'seamless: crossed 0x0010636F into', label = "then the swap" },
+]]
+forbid = [
+  { re = 'npc combat: .* opens fire on the player|combat: .* hits the player', after = 'seamless: door 0x0010636F holds black', label = "a shot at or a hit on the player under the black or after it (under fire)" },
+  { re = 'loading screen up: .* for interior 00106185', label = "a loading screen into the saloon (under fire)" },
+]
+
+[[scenario]]
+name = "seamless-door-doc"
+source = "#5771 (docs/design/seamless-doors.md §5; the playtest of #6118, item 3): a door a script activates into the place staged and ready crosses as by hand, with no travel: Doc Mitchell's front door, the first door of every new game, whose script activates it, holds black the first time out (Goodsprings never drawn in the run) and cuts later, never travelling behind black nor reloading the staged exterior"
+note = "Doc Mitchell's house (GSDocMitchellHouse), the row on from the start. The face aid puts the player in front of the front door 0x00103E61 at 0.2 s, E at 3.5 s, once Goodsprings is loaded ahead (a held black: never drawn); in front of the door outside 0x00103E69 at 7 s, E at 8 s (the house drawn: a cut); in front of the front door again at 10.5 s, E at 11.5 s (Goodsprings drawn now: a cut). Its script sets a quest variable and activates the door [observed: fnvtool script decompile of GSDocMitchellDoor's script 0x00107231]. Before the fix the door travelled behind black for 1.2-1.3 s and the staged exterior was released"
+areas = ["activation", "scripts"]
+paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/script.rs", "engine/nvf-play/src/activate.rs", "engine/nvf-play/src/loading.rs", "crates/fnv-game/src/game.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_FACE = "0.2:00103E61,7:00103E69,10.5:00103E61", NVF_PLAY_TEST_ACTIVATE = "3.5,8,11.5" }
+args = ["--play", "--cell", "GSDocMitchellHouse", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
+run_seconds = 14
+expect = [
+  { re = 'seamless: door 0x00103E61, activated by a script, crosses into .* \(Held, not drawn before this run: its pipelines to make\)', label = "the front door's script sends it through the staged exterior, held black the first time (doc)" },
+  { re = 'seamless: crossed 0x00103E61 into .* \(Held, ', label = "out of the house: a held crossing (doc)" },
+  { re = 'seamless: door 0x00103E69(?: cuts to |, activated by a script, crosses into .* \(Cut, )', label = "back in: a cut (doc)" },
+  { re = 'seamless: door 0x00103E61, activated by a script, crosses into .* \(Cut, staged, ready and drawn before\)', label = "out again through the scripted door: a cut (doc)" },
+  { re = 'seamless: crossed 0x00103E61 into .* \(Cut, ', label = "the cut goes through (doc)" },
+]
+forbid = [
+  { re = 'seamless: door 0x00103E61, activated by a script, travels behind black', label = "the front door travels behind black (doc)" },
+  { re = 'seamless: released .*: a travel', label = "the staged place thrown away by a travel (doc)" },
+  { re = 'loading screen up: ', after = 'test aid: ready after', label = "a loading screen after the start's (doc)" },
+]
+
+[[scenario]]
+name = "seamless-door-locked"
+source = "#5771 (docs/design/seamless-doors.md §4; the playtest of #6118, item 8): a door the player cannot open (locked, no key) is not loaded ahead; once it is unlocked it is, and E on it crosses with no loading screen"
+note = "seamless-door-instant's start, the row on from the start. The face aid puts the player in front of the Goodsprings gas station's door 0x00109040 ('This lock requires a key.') at 0.2 s; the console reads its lock at 0.3 s, closes at 0.5 s, unlocks it at 2.5 s, reads it again at 2.7 s and closes at 2.9 s. From 0.5 s to 2.5 s the player stands at the locked door in play; E at 6.5 s. Before the fix the locked door was loaded ahead (17 ms of the main thread)"
+areas = ["activation", "loading"]
+paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "crates/fnv-sim/src/world.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_FACE = "0.2:00109040", NVF_PLAY_TEST_CONSOLE = "0.3:00109040.getlocked;0.5:close;2.5:00109040.unlock;2.7:00109040.getlocked;2.9:close", NVF_PLAY_TEST_ACTIVATE = "6.5" }
+args = ["--play", "--pos=-67766,3498,8500", "--heading", "0", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
+run_seconds = 10
+expect = [
+  { re = 'console: GetLocked on .*>> 1\.00', label = "the gas station's door is locked at first (locked)" },
+  { re = 'console: GetLocked on .*>> 0\.00', label = "the console unlocks it (locked)" },
+  { re = 'seamless: staging .* for door 0x00109040', count = 1, label = "the door is loaded ahead once (locked)" },
+  { re = 'seamless: crossed 0x00109040 into .* \(Held, ', label = "E on the unlocked door goes in: a held crossing (locked)" },
+]
+order = [[
+  { re = 'console: GetLocked on .*>> 1\.00', label = "locked" },
+  { re = 'console: GetLocked on .*>> 0\.00', label = "then unlocked" },
+  { re = 'seamless: staging .* for door 0x00109040', label = "then loaded ahead" },
+  { re = 'seamless: crossed 0x00109040 into', label = "then crossed" },
+]]
+forbid = [
+  { re = 'loading screen up: ', after = 'test aid: ready after', label = "a loading screen after the start's (locked)" },
+]
+
+[[scenario]]
 name = "creature-names"
 source = "playtest list 4 items 19-20 (docs/spec-notes/factions.md §7, engine/nvf-play/src/activate.rs): an actor placed from a nameless template actor is named by the actor its template leads to; a hostile creature is the target by its name with no prompt drawn (issue #2536), a dead one Search"
 note = "VERGSGecko2REF 0x00157B3D (base VSpawnTier2GeckoMed, no FULL; template list VEncTier2GeckoMed -> VCrTier2GeckoMed 'Gecko'), Very Aggressive (as its neighbour 0x00157B3E): name only while alive; both killed by the script aid at 16 s; the menu test aid opens the dead one's inventory at 24 s"

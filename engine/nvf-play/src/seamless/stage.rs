@@ -14,7 +14,9 @@
 //!   under way, the load doors of the current place (`compass::doors_of`, cached for the
 //!   place) are weighed:
 //!   - a door is a candidate when its far side can be staged ([`stageable`], [`stage_rule`]),
-//!     both doors are in the world (enabled, not deleted) and the eye stands in front of it
+//!     both doors are in the world (enabled, not deleted), the player can open it (no lock
+//!     against them, `World::locked_against`: a door that wants a key they lack, or that
+//!     only picking opens, is staged once it is unlocked) and the eye stands in front of it
 //!     ([`score`]: frame-local `n` in (0, [`STAGE_NEAR`]], `|u| <= n + half width`), with
 //!     nothing more than [`RAY_SLACK`] before the opening on the ray from the eye to its
 //!     centre (`PhysState::ray`; the door itself, actors and dynamic bodies left out);
@@ -34,6 +36,9 @@
 //! ([`travel_releases`], before physics and the renderer take it). A place nvforever does not
 //! draw ahead ([`StagedRender::declined`]) is released, never staged again in the run, and a
 //! crossing into it travels behind black ([`declined`]).
+//!
+//! Times are real seconds (`Time<Real>`), as the crossing's ([`super::fade`]): a held
+//! crossing stops the game's clock.
 //!
 //! Every rule and constant here is NVForever's own [design, #5771].
 
@@ -324,7 +329,7 @@ pub fn declined(
 /// The row, the release rules, a crossing's door, readiness and the selection (module notes).
 #[allow(clippy::too_many_arguments, clippy::type_complexity)] // a Bevy system: its parameters
 pub fn stage(
-    time: Res<Time>,
+    time: Res<Time<Real>>,
     (settings, state, loading, d): (Res<SeamlessSettings>, Res<State<PlayState>>, Option<Res<Loading>>, Res<PlayWorld>),
     (player, location, sim, mut phys): (Option<Res<Player>>, Option<Res<Location>>, Res<SimState>, ResMut<PhysState>),
     (staged_phys, render, arrivals, script, lobby): (Option<Res<StagedPhys>>, Res<StagedRender>, Option<Res<StagedArrivals>>, Option<Res<ScriptState>>, Option<Res<LobbyState>>),
@@ -425,7 +430,7 @@ pub fn stage(
             continue;
         }
         let Some(link) = built.entry(door).or_insert_with(|| stageable(&sim, &d, here, door).and_then(Result::ok)) else { continue };
-        if sim.present(door) && sim.present(link.partner) && !staged.declined.contains(&link.dest) {
+        if sim.present(door) && sim.present(link.partner) && !staged.declined.contains(&link.dest) && !sim.world.locked_against(FormId::PLAYER_REF, FormId(door)) {
             scored.extend(score(&link.near, eye).map(|s| (s, door)));
         }
     }

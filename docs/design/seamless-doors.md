@@ -82,11 +82,14 @@ teleport leads to a third door: REPCONMainDoor 0x00087A6B and 0x000CAEB5. [obser
 - Five times a second (`SELECT_PERIOD`), with the row on, no loading screen up, the
   renderer settled around the player, the game being played and no crossing under way,
   the load doors of the current place (`compass::doors_of`) are weighed. A door is a
-  candidate when it loads ahead (§3), both doors are in the world (enabled, not deleted)
-  and the eye stands in front of its opening: frame-local `n` in (0, `STAGE_NEAR`],
+  candidate when it loads ahead (§3), both doors are in the world (enabled, not deleted),
+  the player can open it (no lock against them, `World::locked_against`: a door that wants
+  a key they lack, or that only picking opens, is staged once it is unlocked) and the eye
+  stands in front of its opening: frame-local `n` in (0, `STAGE_NEAR`],
   `|u| <= n + half width`, with nothing more than `RAY_SLACK` before the opening on the ray
   from the eye to its centre (the door itself, actors and moving bodies left out).
-  [design, #5771]
+  [design, #5771; observed 2026-12-06: the Goodsprings gas station's door, "This lock
+  requires a key.", staged at a cost of 17 ms of the main thread]
 - A door's opening (`fnv_world::doorway::door_frame`) comes from its DOOR record's bounds
   (OBND) and its placement: the thin horizontal axis is the normal, turned to face the
   door's arrival marker (the partner's XTEL); no opening when its up axis leans past
@@ -165,13 +168,22 @@ E on a load door, with the row on and no co-op session, goes one of three ways [
   teleport is deferred too; its far side is staged at once, replacing anything else staged.
   The screen goes black over `FADE_OUT` and stays black until the far side is ready,
   however long that takes; the swap goes out at full black. While it waits, the staged place
-  streams with the frame's whole spawn budget. The game clock does not stop: the player
-  cannot move, look, activate or open the Pip-Boy, but the world goes on.
+  streams with the frame's whole spawn budget.
 - **Behind black**: the door does not load ahead (§3). The activation goes as without the
   row (the simulation moves the player) and its travel goes through the loading screen's
   machinery with plain black instead of the screen (`Loading::black_next`): no picture,
-  tip or emblem; the black comes up over `FADE_OUT` before the travel goes out, the game
-  is held while the destination loads, and the black clears over `FADE_IN`.
+  tip or emblem; the black is full at once, as the screen it stands for (a fade up before
+  the travel made Freeside's east gate 0.17 s slower than its loading screen [observed
+  2026-12-06: 1,640 ms against 1,460 ms with the row off]), the game is held while the
+  destination loads, and the black clears over `FADE_IN`.
+
+While a black holds (from E, or from a cut found not drawn, until the black starts to
+clear: `Crossing::holds_world`) the game is held as behind a loading screen: its clock
+stands still (`pause::freeze_picture`), the scripts and the AI wait (`Game::loading`), no
+conversation or greeting starts and nobody fights (`seamless::world_runs`, nvforever's
+`npc_combat::fight` and `use_weapon::shoot`). The crossing's own clock (the fades, the
+hold, the staging) is real time, as the loading screen's, so it goes on. [owner
+2026-12-06, #5771: hostiles shot the player during the fade]
 
 After the swap the place entered must be drawn before it is seen [design, #5771; the owner,
 2026-12-05: "sometimes when loading inside a building or walking out, everything is still
@@ -194,14 +206,34 @@ at once ends there; outdoors the cells beyond those drawn ahead stream in at onc
 budgeted and fading in, as around the player walking.
 
 A door a script activates (its own OnActivate block's `Activate`, a script's `Activate`
-on a door with the player as the actor) has already moved the player in the simulation:
-its travel goes behind black, whatever its far side. [design, #5771]
+on a door with the player as the actor) has already moved the player in the simulation and
+run the arrival. When its far side is the place staged and ready (behind it, or behind
+another of its doors holding its arrival, as `Staged::pass_to`), the crossing moves the
+engine's player as by hand, a cut or a held black, with no travel and the staging kept
+(`Staged::cross_scripted`): Doc Mitchell's front door, the first door of every new game,
+sets a quest variable and activates itself [observed: fnvtool script decompile of
+GSDocMitchellDoor's script 0x00107231], and travelled behind black for 1.2-1.3 s with the
+exterior staged and drawn. Otherwise its travel goes behind black. [design, #5771]
 
 While a crossing is under way, a second Activate is ignored, and movement, looking, the
 Pip-Boy and the prompt are locked; fighting, view mode and sneaking are not (locking them
-would holster the weapon, switch the view or stand the player up). The held black hides
-while a menu is up. A crossing counts as travel for the autosave after travel, which
-waits until it is over. [design, #5771]
+would holster the weapon, switch the view or stand the player up). What those locks turn
+down meanwhile is logged as the crossing's (`a seamless door is moving the player`), not a
+script's, and not counted as a script's (`fade::lock_holder`). A menu opened during the
+black is drawn over it, the black kept under the menu (`MENU_FADE_Z`), so the place not
+drawn yet never shows behind a menu. A save asked for by hand is refused, its note shown at
+once ahead of the corner messages waiting (`CornerMessages::show_now`), and withdrawn when
+the player's next save is written. A crossing counts as travel for the autosave after
+travel, which waits until it is over. [design, #5771]
+
+A conversation goes on across a crossing only with its speaker: one whose speaker stays in
+the place left ends at the swap (`swap::speaker_left_behind`). An actor standing in the
+staged place (one a script starts a conversation with after the crossing) is not drawn for
+the conversation: it does not turn to the player (nvforever `dialogue_look::turn_speaker`),
+the view neither turns to it (`dialogue_look::face_speaker`: nowhere to be found here,
+`Staged::holds_actor`) nor zooms across the places, its position being the other place's.
+[owner 2026-12-06, #5771: the view turned 52,000 units to Sunny Smiles in the saloon left
+and showed a rock face]
 
 ## 6. Constants
 
@@ -217,6 +249,7 @@ waits until it is over. [design, #5771]
 | `COUNT_LAG` | 3 render frames | seamless::fade |
 | `LATE_BLACK_FROM` | 8 pipelines | seamless::fade |
 | `FADE_Z` | 199 (under the loading screen's 200) | seamless::fade |
+| `MENU_FADE_Z` | 99 (under every menu, over the HUD) | seamless::fade |
 
 All [design, #5771].
 
@@ -240,21 +273,23 @@ All [design, #5771].
   pipelines <p> compiling, cells <c> streaming` (the most of each waited for; `with nothing
   to wait for` when none).
 - `seamless: door 0x… travels behind black (<why>)`; `seamless: door 0x…, activated by a
+  script, crosses into <dest> (<Cut|Held>, <why>)`; `seamless: door 0x…, activated by a
   script, travels behind black`; `seamless: behind black for <destination>`;
   `seamless: behind black: still waiting for <what> after <s> s`; `seamless: behind black
   for <s> s`. A loading screen logs `loading screen up: …` and none of these.
+- `menu pause: the picture stands still (a seamless door's black)` and `menu pause: the
+  picture runs again` around a held black.
+- `seamless: the conversation with <name> ends: its speaker stays in the place left`.
 - `combat: a seamless crossing drops <n> shot(s) and blast(s) of the space left`.
 
 ## 8. Known limits
 
-- A door a script activates goes behind black even when its far side is staged and
-  ready (§5). Gomorrah's inner door, Freeside's gates and the Strip's gates have such
-  scripts. [design, #5771]
 - The first time in a run a place is entered through a door it is behind a black while its
   pipelines are made (§5); later crossings into it cut. A cut whose place needs pipelines
   all the same (a view setting changed since it was drawn) shows a frame or two of it before
   the black. [design, #5771]
-- The world goes on under a held black (§5). [design, #5771]
+- One place is staged at a time: a second door into another place right after a crossing
+  holds black while it stages [observed 2026-12-06: 226-444 ms]. [design, #5771]
 - Staging happens in play, so what a loading screen hides is spread over frames instead.
   Walking down Goodsprings' street with the row on costs about 0.7 ms a frame (frames
   7.4-7.5 against 6.7-6.9 ms, the main thread 7.1-7.4 against 6.4-6.6 ms), and has one

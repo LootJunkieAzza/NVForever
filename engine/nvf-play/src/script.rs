@@ -1661,8 +1661,9 @@ pub fn activate_by_hand(script: Option<&mut ScriptState>, sim: &mut SimState, ta
 /// leaves the player where they are, and nothing of the arrival happens; the crossing
 /// moves them and completes it (`Game::complete_door_crossing`). Its Activated event still
 /// goes into `Runtime::skip`, so no `DoorTravel` comes of it (`script_events`). A door
-/// whose OnActivate block runs instead is not deferred: an `Activate` in it moves the player
-/// at once, and that travel goes on behind black (`run_scripts`).
+/// whose OnActivate block runs instead is not deferred: an `Activate` in it moves the
+/// simulation's player at once, and `run_scripts` crosses into the place staged and ready
+/// behind it (`seamless::Staged::cross_scripted`), or sends that travel behind black.
 pub fn activate_by_hand_deferred(script: Option<&mut ScriptState>, sim: &mut SimState, target: u32) -> Result<ByHand, String> {
     hand(script, sim, target, true)
 }
@@ -2323,6 +2324,12 @@ type UsesAndLoads<'w> = (
 /// [design].
 const START_MENU_FRAMES: u32 = 60;
 
+/// The seamless doors' state, the staged place's physics world and the crossing's clock (real
+/// time): a door a script activated into the place staged and ready is crossed
+/// (`seamless::Staged::cross_scripted`), and the scripts wait while a crossing's black holds
+/// the game (`seamless::Crossing::holds_world`). Absent in tests that build without them.
+type SeamlessScripts<'w> = (Option<ResMut<'w, crate::seamless::Staged>>, Option<Res<'w, crate::phys::StagedPhys>>, Option<Res<'w, Time<Real>>>);
+
 type ScreenAndMenus<'w, 's> = (
     ResMut<'w, crate::loading::Loading>,
     Option<Res<'w, crate::bindings::Bindings>>,
@@ -2377,7 +2384,7 @@ pub(crate) fn run_scripts(
     mut open: MessageWriter<OpenContainer>,
     mut used: MessageReader<ItemUsed>,
     (mut sit, mut terminals, mut doors, mut refused, pending_engine, joining, tweak_settings): UsesAndLoads,
-    (paused, hold, seamless): (Res<crate::pause::Paused>, Option<Res<crate::coop_hold::CoopHold>>, Option<Res<crate::seamless::Staged>>),
+    (paused, hold, (mut seamless, staged_phys, real)): (Res<crate::pause::Paused>, Option<Res<crate::coop_hold::CoopHold>>, SeamlessScripts),
     (mut screen, bindings, tiles, page, mut mods_ticks, menu_to_open, mut active): ScreenAndMenus,
 ) {
     // Items the player used up in the inventory menu (the menu already removed them),
@@ -2566,14 +2573,18 @@ pub(crate) fn run_scripts(
             *mods_ticks = Default::default();
         }
     }
-    if (paused.0 && !hold.as_deref().is_some_and(|h| h.world_runs())) || screen.active() {
+    let door_holds = seamless.as_deref().is_some_and(|s| s.holds_world());
+    if (paused.0 && !hold.as_deref().is_some_and(|h| h.world_runs())) || screen.active() || door_holds {
         // Under a loading screen the game is held for everyone, not only for the
         // scripts: the AI (`nvforever` residents: packages, Dialogue packages' force
         // greets, hellos, combat) reads `Game::loading` and does nothing until the
         // screen is down [owner's playtest list 7 item 24: Johnson Nash's Dialogue
         // package greeted the player in the Vikki and Vance casino while the loading
-        // screen was still up]. The frozen frames after it (below) clear it again.
-        if screen.active() {
+        // screen was still up]. The frozen frames after it (below) clear it again. A
+        // seamless door's black holds the game the same way (`seamless::Crossing::holds_world`):
+        // no conversation starts and nobody greets or fights the player through it [owner
+        // 2026-12-06, #5771].
+        if screen.active() || door_holds {
             if let Some(rt) = st.rt.as_mut() {
                 rt.game.loading = true;
             }
@@ -2937,6 +2948,22 @@ pub(crate) fn run_scripts(
                     // `+ 0.0` prints a level -0.0 as 0.0.
                     let pitch = t.pitch_deg.map_or_else(|| "kept".to_string(), |p| format!("{:.1}", p + 0.0));
                     info!("script: travel to {:?} / {:?} at {:?} heading {:.1} pitch {pitch}", t.interior, t.world, t.feet, t.heading_deg);
+                    // With seamless doors on (`crate::seamless`) a door a script activated
+                    // into the place staged and ready is crossed as by hand; any other
+                    // travels behind black, not behind the loading screen [design, #5771].
+                    let crossed = door.filter(|_| seamless.as_deref().is_some_and(|s| s.on)).and_then(|d| {
+                        let s = seamless.as_deref_mut()?;
+                        let link = crate::seamless::stage::stageable(&sim, &play, *location, d)?.ok().filter(|l| !s.declined.contains(&l.dest))?;
+                        let physics = staged_phys.as_deref().and_then(|p| p.0.as_deref()).is_some_and(|p| p.ready_around(link.arrival.0));
+                        let mode = s.cross_scripted(link, physics, real.as_ref().map_or(0.0, |r| r.elapsed_secs()))?;
+                        info!("seamless: door 0x{d:08X}, activated by a script, crosses into {:?} ({mode:?}, {})", link.dest, s.why_held(d, link.dest));
+                        Some(mode)
+                    });
+                    if crossed.is_some() {
+                        // No loading screen comes of it, so none for anywhere either.
+                        loading_menu = false;
+                        continue;
+                    }
                     if loading_menu {
                         // EnableLoadingMenu before the move: its screen is one for
                         // anywhere, not the destination's [documented: GECK wiki
@@ -2946,8 +2973,6 @@ pub(crate) fn run_scripts(
                         loading_menu = false;
                     }
                     screen.arriving = door.is_some();
-                    // With seamless doors on (`crate::seamless`) a door a script activated
-                    // travels behind black, not behind the loading screen [design, #5771].
                     if let Some(d) = door.filter(|_| seamless.as_deref().is_some_and(|s| s.on)) {
                         screen.black_next = true;
                         info!("seamless: door 0x{d:08X}, activated by a script, travels behind black");

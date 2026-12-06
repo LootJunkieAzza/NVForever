@@ -457,12 +457,14 @@ pub(crate) fn shoot(
     (mut fire, mut strike, mut anims): (MessageWriter<ActorFire>, MessageWriter<ActorStrike>, MessageWriter<PlayAttack>),
     mut times: ResMut<AttackTimes>,
     (blocks, phys): (Option<Res<ActorBlocks>>, Option<Res<PhysState>>),
-    (bones, staged): (Query<&GlobalTransform>, crate::world::StagedHold),
+    (bones, staged, door): (Query<&GlobalTransform>, crate::world::StagedHold, Option<Res<nvf_play::seamless::Staged>>),
 ) {
     let dt = time.delta_secs();
     let clock = time.elapsed_secs();
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
-    if rt.game.time_held() {
+    // As `npc_combat::fight`: not while a menu, a conversation, a loading screen or a seamless
+    // door's black holds the game (#5771).
+    if rt.game.time_held() || rt.game.loading || door.is_some_and(|d| d.holds_world()) {
         return;
     }
     let c = &*combat;

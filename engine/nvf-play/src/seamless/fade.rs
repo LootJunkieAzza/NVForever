@@ -26,16 +26,23 @@
 //! a watchdog says what it still waits for; it changes nothing: no cap, no loading screen.
 //!
 //! - The black is a full-screen interface node over every menu and under the loading screen
-//!   ([`FADE_Z`]). The game clock does not stop for it; while a menu holds the game (its clock
-//!   stands still) the node is hidden, so the menu shows.
+//!   ([`FADE_Z`]); while a menu holds the game (the pause menu opened during the black) it
+//!   stays drawn under every menu ([`MENU_FADE_Z`]), so no unready picture shows behind it.
+//! - The crossing's clock is real time (`Time<Real>`), as the loading screen's: while it holds
+//!   the game ([`Crossing::holds_world`]: from E, or from a cut found not drawn, until the
+//!   black starts to clear) the game's clock stands still (`pause::freeze_picture`), the
+//!   scripts and the AI wait (`script::run_scripts`, `Game::loading`) and no fight steps
+//!   (`seamless::world_runs`), as behind a loading screen [owner 2026-12-06, #5771: hostiles
+//!   shot the player during the fade]. A cut does not hold it: its swap is the next frame.
 //! - While a crossing lasts the player cannot move or activate, turn the view, open the
 //!   Pip-Boy or see the prompt ([`HELD`]): the groups scripts lock with DisablePlayerControls,
 //!   held through `control::ControlLocks` beside the scripts' own from after the scripts'
 //!   frame ([`hold_controls`]) and taken off again before the next one compares its locks with
 //!   them (`script::sync_locks`; [`release_controls`]), so the scripts' locks, their changes
-//!   and their log are as without the crossing. What the held groups turn down meanwhile
-//!   (movement pressed, the Pip-Boy asked for) is counted with the scripts' in
-//!   `control::LockStats`; E is not: activation turns it down as the crossing's.
+//!   and their log are as without the crossing; once the crossing is over they are taken off
+//!   in that frame's physics ([`release_ended`]), before activation and the menus read them.
+//!   What the held groups turn down meanwhile is the crossing's, not a script's
+//!   ([`lock_holder`]): logged as the crossing's and not counted in `control::LockStats`.
 //! - A staged place released during the crossing (any travel) ends it at once.
 //!
 //! Every rule and constant here is NVForever's own [design, #5771].
@@ -55,6 +62,9 @@ pub const FADE_IN: f32 = 0.25;
 /// The black's stacking level: over every menu (the pause menu's 110, a form's 180), under
 /// the loading screen's 200 [design, #5771].
 pub const FADE_Z: i32 = 199;
+/// The black's stacking level while a menu holds the game: under every menu (the lowest is
+/// 100), over the HUD [design, #5771].
+pub const MENU_FADE_Z: i32 = 99;
 /// Seconds a held black lasts before the watchdog says what it still waits for, and between
 /// its lines after that [design, #5771; the owner, 2026-12-05: no cap, a line in the log].
 pub const WATCH_SECS: f32 = 15.0;
@@ -77,7 +87,7 @@ pub const HELD: ControlLocks = ControlLocks { movement: true, pipboy: true, figh
 
 pub(super) fn build(app: &mut App) {
     app.init_resource::<Held>()
-        .add_systems(Update, run.in_set(PlaySet::Physics).after(super::stage::stage))
+        .add_systems(Update, (run, release_ended).chain().in_set(PlaySet::Physics).after(super::stage::stage))
         .add_systems(Update, release_controls.after(PlaySet::Activation).before(PlaySet::Scripts))
         .add_systems(Update, hold_controls.after(PlaySet::Scripts).before(PlaySet::Ui));
 }
@@ -167,20 +177,48 @@ enum Frame {
 
 /// The scripts' own locks while a crossing holds the controls.
 #[derive(Resource, Default)]
-struct Held(Option<ControlLocks>);
+pub struct Held(Option<ControlLocks>);
+
+/// Who turns down a control group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LockHolder {
+    /// A script (DisablePlayerControls).
+    Script,
+    /// A seamless door's crossing ([`HELD`]).
+    Crossing,
+}
+
+impl LockHolder {
+    /// The refusal's reason, for its log line.
+    pub fn why(self) -> &'static str {
+        match self {
+            LockHolder::Script => "a script has disabled the player's controls",
+            LockHolder::Crossing => "a seamless door is moving the player",
+        }
+    }
+}
+
+/// Who holds `group` (`control::group`), locked now: the crossing, when it holds the controls
+/// (`hold`) and the scripts' own locks leave the group free; else a script.
+pub fn lock_holder(hold: Option<&Held>, group: usize) -> LockHolder {
+    match hold.and_then(|h| h.0) {
+        Some(own) if !own.flags()[group] => LockHolder::Crossing,
+        _ => LockHolder::Script,
+    }
+}
 
 /// The crossing's clock (module notes): the cut, or the held black and its swap, the place
 /// entered drawn, the black clearing.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)] // a Bevy system: its parameters
 pub fn run(
     mut commands: Commands,
-    time: Res<Time>,
+    time: Res<Time<Real>>,
     state: Res<State<PlayState>>,
     location: Res<Location>,
     (render, arrivals, staged_phys, wait): (Res<StagedRender>, Option<Res<StagedArrivals>>, Option<Res<StagedPhys>>, Option<Res<RenderWait>>),
     mut staged: ResMut<Staged>,
     mut swaps: MessageWriter<PlaceSwap>,
-    mut black: Query<(Entity, &mut BackgroundColor, &mut Visibility), With<Black>>,
+    mut black: Query<(Entity, &mut BackgroundColor, &mut GlobalZIndex), With<Black>>,
 ) {
     let now = time.elapsed_secs();
     let Staged { place, crossing, .. } = &mut *staged;
@@ -263,15 +301,15 @@ pub fn run(
         }
     };
     let color = Color::BLACK.with_alpha(alpha);
-    let shown = if *state.get() == PlayState::Playing { Visibility::Inherited } else { Visibility::Hidden };
+    let z = GlobalZIndex(if *state.get() == PlayState::Playing { FADE_Z } else { MENU_FADE_Z });
     match black.single_mut() {
-        Ok((_, mut bg, mut vis)) => {
+        Ok((_, mut bg, mut at)) => {
             bg.0 = color;
-            vis.set_if_neq(shown);
+            at.set_if_neq(z);
         }
         Err(_) => {
             let full = Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() };
-            commands.spawn((Black, full, BackgroundColor(color), GlobalZIndex(FADE_Z), shown));
+            commands.spawn((Black, full, BackgroundColor(color), z));
         }
     }
 }
@@ -296,6 +334,14 @@ fn release_controls(mut held: ResMut<Held>, mut locks: ResMut<ControlLocks>) {
     held.0 = None;
     if *locks != own {
         *locks = own;
+    }
+}
+
+/// The crossing over (this frame's [`run`]): the scripts' own locks back at once, so the
+/// activation and the menus of this frame read them, not the crossing's.
+fn release_ended(staged: Res<Staged>, held: ResMut<Held>, locks: ResMut<ControlLocks>) {
+    if !staged.crossing() {
+        release_controls(held, locks);
     }
 }
 
@@ -334,7 +380,7 @@ mod tests {
     /// run: the mode the crossing takes.
     fn press_e(app: &mut App, phase: Phase) -> SwapMode {
         let saloon = link(DOOR, SALOON);
-        let now = app.world().resource::<Time>().elapsed_secs();
+        let now = app.world().resource::<Time<Real>>().elapsed_secs();
         let mut s = app.world_mut().resource_mut::<Staged>();
         s.place = Some(StagedPlace { link: saloon, phase, since: 0.0, away_since: None });
         s.seen.insert(SALOON);
@@ -358,6 +404,11 @@ mod tests {
     /// How black the screen is: `None` without the black node.
     fn black(app: &mut App) -> Option<f32> {
         app.world_mut().query_filtered::<&BackgroundColor, With<Black>>().iter(app.world()).next().map(|b| b.0.alpha())
+    }
+
+    /// The black's stacking level: `None` without the black node.
+    fn black_z(app: &mut App) -> Option<i32> {
+        app.world_mut().query_filtered::<&GlobalZIndex, With<Black>>().iter(app.world()).next().map(|z| z.0)
     }
 
     /// #5771: E on a door whose far side is staged and ready, into a place drawn before, swaps
@@ -566,5 +617,74 @@ mod tests {
         let both = with_held(script);
         assert!(both.fighting && both.sneaking && both.movement && both.looking && both.pipboy && both.rollover && !both.pov);
         assert_eq!(with_held(ControlLocks::ALL), ControlLocks::ALL);
+    }
+
+    /// #5771 (the owner, 2026-12-06): a held crossing holds the game, its clock paused as a
+    /// loading screen's, from E until its black starts to clear; its own clock is real time,
+    /// so with the game's clock paused throughout it still comes up, swaps, finds the place
+    /// drawn and clears. A cut holds nothing.
+    #[test]
+    fn a_held_crossing_runs_on_with_the_games_clock_paused_and_holds_it_until_it_clears() {
+        let mut app = app(Duration::from_millis(50));
+        counts(&mut app, 7, 0, 0);
+        assert_eq!(press_e(&mut app, Phase::Ready), SwapMode::Cut);
+        assert!(!app.world().resource::<Staged>().holds_world(), "a cut holds nothing");
+        app.world_mut().resource_mut::<Staged>().crossing = None;
+        assert_eq!(press_e(&mut app, Phase::Loading), SwapMode::Held);
+        assert!(app.world().resource::<Staged>().holds_world(), "from E");
+        app.world_mut().resource_mut::<Time<Virtual>>().pause();
+        for _ in 0..5 {
+            app.update();
+        }
+        assert_eq!(black(&mut app), Some(1.0), "full black, the game's clock paused");
+        app.world_mut().resource_mut::<Staged>().place.as_mut().expect("staged").phase = Phase::Ready;
+        app.update();
+        assert_eq!(swaps(&mut app).len(), 1, "the swap at full black");
+        assert!(app.world().resource::<Staged>().holds_world(), "the place entered not drawn yet");
+        counts(&mut app, 7 + COUNT_LAG, 0, 0);
+        app.update();
+        assert!(!app.world().resource::<Staged>().holds_world(), "drawn: the black starts to clear, the game goes on");
+        for _ in 0..8 {
+            app.update();
+        }
+        assert!(black(&mut app).is_none() && crossing(&app).is_none(), "cleared and over");
+        assert_eq!(app.world().resource::<Time<Virtual>>().elapsed_secs(), 0.0, "the game's clock stood still throughout");
+    }
+
+    /// #5771 (playtest nit 4): while a menu holds the game during the black (the pause menu),
+    /// the black stays drawn, under every menu; back in play it is over every menu again.
+    #[test]
+    fn the_black_stays_under_a_menu_opened_during_it() {
+        let mut app = app(Duration::from_millis(50));
+        assert_eq!(press_e(&mut app, Phase::Loading), SwapMode::Held);
+        app.update();
+        assert_eq!(black_z(&mut app), Some(FADE_Z));
+        app.insert_resource(State::new(PlayState::Menu));
+        for _ in 0..5 {
+            app.update();
+        }
+        assert_eq!((black(&mut app), black_z(&mut app)), (Some(1.0), Some(MENU_FADE_Z)), "drawn, under the menu");
+        app.insert_resource(State::new(PlayState::Playing));
+        app.update();
+        assert_eq!(black_z(&mut app), Some(FADE_Z));
+    }
+
+    /// #5771 (playtest nit 6): a group the crossing holds and the scripts leave free is the
+    /// crossing's to turn down; one the scripts lock, or any outside a crossing, a script's.
+    /// Once the crossing is over, its hold comes off in that frame's physics.
+    #[test]
+    fn what_the_crossing_holds_is_turned_down_as_its_own() {
+        use crate::control::group::{MOVEMENT, PIPBOY};
+        let own = ControlLocks { movement: true, ..ControlLocks::default() };
+        let hold = Held(Some(own));
+        assert_eq!(lock_holder(Some(&hold), PIPBOY), LockHolder::Crossing);
+        assert_eq!(lock_holder(Some(&hold), MOVEMENT), LockHolder::Script, "the scripts lock it too");
+        assert_eq!(lock_holder(Some(&Held(None)), PIPBOY), LockHolder::Script, "no crossing holds the controls");
+        assert_eq!(lock_holder(None, PIPBOY), LockHolder::Script);
+        let mut app = App::new();
+        app.init_resource::<Staged>().insert_resource(hold).insert_resource(with_held(own)).add_systems(Update, release_ended);
+        app.update();
+        assert_eq!(*app.world().resource::<ControlLocks>(), own, "the crossing over: the scripts' own locks back");
+        assert!(app.world().resource::<Held>().0.is_none());
     }
 }

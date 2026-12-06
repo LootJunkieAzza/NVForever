@@ -2,10 +2,12 @@
 //! no load door shows a loading screen. The far side of the door the player stands at is
 //! loaded ahead (the **staged** place); E on that door once it is in, into a place drawn
 //! before in this run, cuts to it, and E on any other door whose far side can be staged
-//! holds the screen black until it is in and drawn ([`fade`]). A door whose far side cannot
-//! be staged beside the place the player is in (a worldspace gate, a teleport within a
-//! worldspace) and a door a script activates travel as before, behind black instead of the
-//! loading screen (`crate::loading::Loading::black_next`).
+//! holds the screen black until it is in and drawn ([`fade`]); a door a script activates
+//! into the place staged and ready does the same ([`Staged::cross_scripted`]). While the
+//! black holds, the game waits as behind a loading screen ([`Crossing::holds_world`]). A
+//! door whose far side cannot be staged beside the place the player is in (a worldspace
+//! gate, a teleport within a worldspace) and any other door a script activates travel as
+//! before, behind black instead of the loading screen (`crate::loading::Loading::black_next`).
 //!
 //! Everything here is NVForever's own design [design, #5771]: the original shows a
 //! loading screen at every load door.
@@ -164,11 +166,15 @@ pub struct Crossing {
     pub most: (u32, u32),
     /// Seconds after E the watchdog last said what the black waits for (0: not yet).
     pub told: f32,
+    /// The game completed the door's activation already: a door a script activated, whose
+    /// `Activate` moved the simulation's player and ran the arrival ([`Staged::cross_scripted`]);
+    /// the swap only moves the engine's player.
+    pub completed: bool,
 }
 
 impl Crossing {
     fn new(link: DoorLink, mode: SwapMode, why: &'static str, now: f32) -> Crossing {
-        Crossing { link, mode, why, began: now, frames: 0, swapped: None, swap_frames: 0, drawn: None, late: None, most: (0, 0), told: 0.0 }
+        Crossing { link, mode, why, began: now, frames: 0, swapped: None, swap_frames: 0, drawn: None, late: None, most: (0, 0), told: 0.0, completed: false }
     }
 
     /// Whether the screen is black for it: a held crossing, or a cut whose place turned out
@@ -176,6 +182,21 @@ impl Crossing {
     pub fn black(&self) -> bool {
         self.mode == SwapMode::Held || self.late.is_some()
     }
+
+    /// Whether it holds the game as a loading screen does: its screen black and the place
+    /// entered not drawn yet (from E, or from a cut found not drawn, until the black starts
+    /// to clear). The game's clock stands still (`pause::freeze_picture`), the scripts and
+    /// the AI wait (`script::run_scripts`, `Game::loading`) and nothing fights
+    /// ([`world_runs`]) [owner 2026-12-06, #5771: the player was shot during the fade].
+    pub fn holds_world(&self) -> bool {
+        self.black() && self.drawn.is_none()
+    }
+}
+
+/// Whether the world's fights step this frame: not while a seamless door's crossing holds
+/// the game ([`Crossing::holds_world`]). A run condition, beside `coop_hold::world_steps`.
+pub fn world_runs(staged: Option<Res<Staged>>) -> bool {
+    !staged.is_some_and(|s| s.holds_world())
 }
 
 /// What seamless doors hold: whether doors go through with no loading screen now, the staged
@@ -226,13 +247,46 @@ impl Staged {
         self.crossing.is_some()
     }
 
+    /// A crossing holds the game as a loading screen does ([`Crossing::holds_world`]).
+    pub fn holds_world(&self) -> bool {
+        self.crossing.as_ref().is_some_and(Crossing::holds_world)
+    }
+
+    /// Whether `actor` stands in the staged place ([`swap::stands_in`]): its position is that
+    /// place's, not the current place's, so the conversation view does not face it [owner
+    /// 2026-12-06, #5771: the view turned 52,000 units to a speaker in the place left].
+    pub fn holds_actor(&self, world: &fnv_sim::World, actor: fnv_sim::FormId) -> bool {
+        self.place.as_ref().is_some_and(|p| swap::stands_in(world, actor, p.link.dest) == Some(true))
+    }
+
     /// E took `link.door`, its teleport deferred: a cut when its far side is staged and ready
     /// and a place drawn before in this run ([`Staged::seen`]), else the black held until it
-    /// is in and drawn ([`stage::stage`] stages it at once). `now`: `Time::elapsed_secs`.
+    /// is in and drawn ([`stage::stage`] stages it at once). `now`: `Time<Real>::elapsed_secs`.
     pub fn cross(&mut self, link: DoorLink, now: f32) -> SwapMode {
         let mode = if self.ready_door(link.door) && self.seen.contains(&link.dest) { SwapMode::Cut } else { SwapMode::Held };
         self.crossing = Some(Crossing::new(link, mode, self.why_held(link.door, link.dest), now));
         mode
+    }
+
+    /// A door a script activated (its OnActivate's `Activate`, or a script's `Activate` on
+    /// it) whose far side is the place staged and ready, behind it or behind another of its
+    /// doors that holds its arrival ([`Staged::pass_to`], `physics` as there): the game has
+    /// moved its player through it and run the arrival, and the crossing moves the engine's
+    /// player, a cut or a held black as by hand ([`Staged::cross`]), with no travel and the
+    /// staged place kept. Doc Mitchell's front door is the first door of every new game
+    /// (its script sets a quest variable and activates the door) [observed: fnvtool script
+    /// decompile of GSDocMitchellDoor's script 0x00107231]. `None` when the place is not
+    /// staged and ready: the travel goes behind black [design, #5771].
+    pub fn cross_scripted(&mut self, link: DoorLink, physics: bool, now: f32) -> Option<SwapMode> {
+        self.pass_to(&link, physics);
+        if !self.ready_door(link.door) {
+            return None;
+        }
+        let mode = self.cross(link, now);
+        if let Some(c) = self.crossing.as_mut() {
+            c.completed = true;
+        }
+        Some(mode)
     }
 
     /// While a crossing's black is up after its swap (a held black, or a cut whose place was
@@ -393,7 +447,7 @@ impl Plugin for SeamlessPlugin {
                 key: "seamless-doors",
                 group: crate::pause::GROUP_MENUS,
                 label: "Seamless doors",
-                note: "On: doors take you through with no loading screen: at once into a place loaded ahead and seen before, else after a short black. Off: the original's loading screens.",
+                note: "On: doors take you through with no loading screen, at once or after a short black. Off: the original's loading screens.",
                 switches: "",
                 get: |w| w.resource::<SeamlessSettings>().on,
                 set: |w, on| w.resource_mut::<SeamlessSettings>().on = on,
