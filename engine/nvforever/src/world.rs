@@ -738,7 +738,8 @@ fn stream_cells(
 }
 
 /// [design, #5771] The staged place's cells outdoors: those within this many steps of the
-/// far door's arrival (3 x 3), what the doorway shows and the first steps through it need.
+/// far door's arrival (3 x 3), what a cut shows first around the player; the cells beyond
+/// stream in once it is the current place.
 const STAGED_RADIUS: i32 = 1;
 
 /// [design, #5771] Draw the staged place (seamless doors) under [`StagedRoot`]: outdoors
@@ -2005,9 +2006,10 @@ pub fn apply_place_swap(
 ///   holds A and moves to B first, [`place_layers::retag`]) and the staged streamer its
 ///   interior; [`StagedRender`] starts over. An exterior of another worldspace than the one
 ///   drawn is not drawn ahead (its sky, LOD and landscape are another world's; nvf-play never
-///   stages one: such a door travels behind black). The place staged already, through another
-///   of its doors (a building's second door): what is drawn stays, and outdoors the cells
-///   around the new arrival are waited for again.
+///   stages one): it is reported back (`StagedRender::declined`), and nvf-play releases it
+///   and sends its doors behind black (`nvf_play::seamless::stage::declined`). The place
+///   staged already, through another of its doors (a building's second door): what is drawn
+///   stays, and outdoors the cells around the new arrival are waited for again.
 /// - `Restaged`: a crossing left the roots and the staged streamer holding the place left
 ///   already; only [`StagedRender`] follows.
 /// - `Release`: the staged place goes ([`release_staged`]), the staged root back to A.
@@ -2039,6 +2041,7 @@ pub fn stage_events(
                 if exterior && link.dest.world != world.world {
                     info!("seamless: {:?} is outdoors in another worldspace than the one drawn: not drawn ahead (door 0x{:08X})", link.dest, link.door);
                     unstage(&mut commands, staged_root, &mut slots, &mut render);
+                    render.declined = Some(link.dest);
                     continue;
                 }
                 let (slot, moved) = place_layers::stage_slots(exterior, slots.current);
@@ -2049,9 +2052,9 @@ pub fn stage_events(
                 commands.entity(staged_root).insert(PlaceRoot { slot });
                 slots.staged = Some(slot);
                 staged.0.interior = link.dest.interior;
-                *render = StagedRender { dest: Some(link.dest), settled: false };
+                *render = StagedRender { dest: Some(link.dest), ..default() };
             }
-            StageEvent::Restaged(link) => *render = StagedRender { dest: Some(link.dest), settled: staged.0.settled },
+            StageEvent::Restaged(link) => *render = StagedRender { dest: Some(link.dest), settled: staged.0.settled, declined: None },
             StageEvent::Release { .. } => {
                 release_staged(&mut commands, &mut staged.0, &streamer);
                 unstage(&mut commands, staged_root, &mut slots, &mut render);
@@ -3613,6 +3616,237 @@ pub(crate) mod tests {
         let check = |world: &mut World, e: Entity| world.run_system_once(move |hold: StagedHold| in_staged_place(&hold, e)).unwrap();
         assert!(check(&mut world, body) && check(&mut world, light), "the staged place's body and light");
         assert!(!check(&mut world, here) && !check(&mut world, lit_here), "the current place's");
+    }
+
+    // Seamless doors' render side (#5771): staging and the swap over the two roots and the
+    // two streamers. No game data.
+
+    use crate::sky::cartographer_live_tests::test_streamer;
+    use nvf_play::seamless::{DoorLink, SwapMode};
+    use nvf_play::Location;
+
+    /// The worldspace drawn.
+    const WORLD: u32 = 0x3C;
+    const OUTSIDE: Location = Location { world: WORLD, interior: None };
+    const SALOON: Location = Location { world: WORLD, interior: Some(0x50) };
+    /// The interior the player is in while staging.
+    const SHACK: u32 = 0x60;
+
+    /// A door `door` into `dest`, from the place the player is in.
+    fn door_link(door: u32, dest: Location) -> DoorLink {
+        let frame = |origin| fnv_world::doorway::DoorFrame { origin, n: [0.0, 1.0], half_width: 45.0, height: 140.0 };
+        let kind = if dest.interior.is_some() { fnv_sim::refs::LinkKind::ExteriorInterior } else { fnv_sim::refs::LinkKind::InteriorExterior };
+        DoorLink { door, partner: door + 1, kind, near: frame([0.0; 3]), far: frame([4200.0, 9000.0, 0.0]), dest, cell: dest.interior.unwrap_or(0xE1), arrival: ([4200.0, 9060.0, 0.0], 15.0) }
+    }
+
+    /// `WORLD` drawn, with a worldspace record of its own (the distant LOD looks it up).
+    fn world_data() -> WorldData {
+        static INDEX: std::sync::LazyLock<WorldIndex> = std::sync::LazyLock::new(|| {
+            let mut index = WorldIndex::default();
+            index.worldspaces.insert(WORLD, Default::default());
+            index
+        });
+        WorldData { world: WORLD, index: &INDEX, ..crate::outfits::tests::empty_world_data() }
+    }
+
+    /// The roots and streamers of seamless doors: the current place in slot `current` drawn
+    /// by `here`, the staged one in `staged` (nothing staged: slot A) drawn by `there`.
+    /// Returns the app with the current and the staged root.
+    fn places(current: Slot, staged: Option<Slot>, here: Streamer, there: Streamer) -> (App, Entity, Entity) {
+        let mut app = App::new();
+        app.add_message::<StageEvent>()
+            .add_message::<PlaceSwap>()
+            .insert_resource(world_data())
+            .insert_resource(here)
+            .insert_resource(StagedStreamer(there))
+            .init_resource::<StagedRender>()
+            .insert_resource(PlaceSlots { current, staged });
+        let world = app.world_mut();
+        let roots = (world.spawn((WorldRoot, PlaceRoot { slot: current })).id(), world.spawn((StagedRoot, PlaceRoot { slot: staged.unwrap_or(Slot::A) })).id());
+        (app, roots.0, roots.1)
+    }
+
+    /// [`places`] following the staging's messages.
+    fn staging(current: Slot, staged: Option<Slot>, here: Streamer, there: Streamer) -> (App, Entity, Entity) {
+        let (mut app, current, staged) = places(current, staged, here, there);
+        app.add_systems(Update, stage_events);
+        (app, current, staged)
+    }
+
+    /// A cell entity drawn by the staged streamer at `key`.
+    fn staged_cell(app: &mut App, key: (i32, i32)) -> Entity {
+        let e = app.world_mut().spawn(Visibility::Visible).id();
+        app.world_mut().resource_mut::<StagedStreamer>().0.loaded.insert(key, e);
+        e
+    }
+
+    fn slot(app: &App, root: Entity) -> Slot {
+        app.world().get::<PlaceRoot>(root).expect("a root's slot").slot
+    }
+
+    fn report(app: &App) -> (Option<Location>, bool, Option<Location>) {
+        let r = app.world().resource::<StagedRender>();
+        (r.dest, r.settled, r.declined)
+    }
+
+    /// #5771: staging an interior from an interior in slot B gives the staged root C, never
+    /// the current place's slot (the two places' meshes would draw into each other); the
+    /// staged streamer takes the interior, what was staged before goes (hidden, to be
+    /// despawned), and the report starts over: the new place, not settled, not declined.
+    #[test]
+    fn staging_an_interior_gives_it_a_slot_of_its_own_and_starts_its_report_over() {
+        let (mut app, current, root) = staging(Slot::B, Some(Slot::A), test_streamer(Some(SHACK)), test_streamer(None));
+        // The street was staged and drawn, its report settled.
+        let street = staged_cell(&mut app, (1, 2));
+        *app.world_mut().resource_mut::<StagedRender>() = StagedRender { dest: Some(OUTSIDE), settled: true, declined: None };
+        app.world_mut().write_message(StageEvent::Stage(door_link(0x10, SALOON)));
+        app.update();
+        assert_eq!((slot(&app, current), slot(&app, root)), (Slot::B, Slot::C));
+        assert_eq!(*app.world().resource::<PlaceSlots>(), PlaceSlots { current: Slot::B, staged: Some(Slot::C) });
+        let s = &app.world().resource::<StagedStreamer>().0;
+        assert_eq!(s.interior, SALOON.interior);
+        assert!(s.loaded.is_empty() && s.dying == [street], "the street goes");
+        assert_eq!(app.world().get::<Visibility>(street), Some(&Visibility::Hidden));
+        assert_eq!(report(&app), (Some(SALOON), false, None));
+    }
+
+    /// #5771: staging the exterior from an interior the session started in (slot A, as the
+    /// exterior always is) moves the interior to B first, its meshes marked to take B's
+    /// layers, so the two places never share a slot.
+    #[test]
+    fn staging_the_exterior_from_an_interior_in_slot_a_moves_the_interior_to_b() {
+        let (mut app, current, root) = staging(Slot::A, None, test_streamer(Some(SHACK)), test_streamer(None));
+        let shape = app.world_mut().spawn((Mesh3d(Handle::default()), ChildOf(current))).id();
+        app.world_mut().write_message(StageEvent::Stage(door_link(0x10, OUTSIDE)));
+        app.update();
+        assert_eq!((slot(&app, current), slot(&app, root)), (Slot::B, Slot::A));
+        assert_eq!(*app.world().resource::<PlaceSlots>(), PlaceSlots { current: Slot::B, staged: Some(Slot::A) });
+        assert!(app.world().get::<place_layers::Retag>(shape).is_some(), "the interior's meshes take B's layers");
+        assert_eq!(app.world().resource::<StagedStreamer>().0.interior, None);
+        assert_eq!(report(&app), (Some(OUTSIDE), false, None));
+    }
+
+    /// #5771: an exterior of another worldspace than the one drawn is not drawn ahead: what
+    /// was staged goes, the staged root is back in A with nothing staged, and the report
+    /// names the place declined (nvf-play then sends its doors behind black), not as staged.
+    #[test]
+    fn an_exterior_of_another_worldspace_is_declined_not_staged() {
+        let (mut app, _, root) = staging(Slot::B, Some(Slot::C), test_streamer(Some(SHACK)), test_streamer(Some(0x70)));
+        let back_room = staged_cell(&mut app, INTERIOR_KEY);
+        let strip = Location { world: 0x99, interior: None };
+        app.world_mut().write_message(StageEvent::Stage(door_link(0x10, strip)));
+        app.update();
+        assert_eq!(report(&app), (None, false, Some(strip)));
+        assert_eq!((slot(&app, root), *app.world().resource::<PlaceSlots>()), (Slot::A, PlaceSlots { current: Slot::B, staged: None }));
+        let s = &app.world().resource::<StagedStreamer>().0;
+        assert!(s.loaded.is_empty() && s.interior.is_none() && s.dying == [back_room], "what was staged goes");
+    }
+
+    /// #5771: staging the place staged already through another of its doors keeps what is
+    /// drawn; outdoors (only the cells around an arrival are drawn ahead) the staged streamer
+    /// and the report are not settled again until the new arrival's cells are in, while an
+    /// interior, drawn whole, stays settled.
+    #[test]
+    fn staging_the_place_staged_through_another_door_keeps_it_and_outdoors_waits_again() {
+        for (dest, settled) in [(OUTSIDE, false), (SALOON, true)] {
+            let (mut app, _, root) = staging(Slot::B, Some(Slot::A), test_streamer(Some(SHACK)), test_streamer(dest.interior));
+            let cell = staged_cell(&mut app, if dest.interior.is_some() { INTERIOR_KEY } else { (1, 2) });
+            app.world_mut().resource_mut::<StagedStreamer>().0.settled = true;
+            *app.world_mut().resource_mut::<StagedRender>() = StagedRender { dest: Some(dest), settled: true, declined: None };
+            app.world_mut().write_message(StageEvent::Stage(door_link(0x30, dest)));
+            app.update();
+            let s = &app.world().resource::<StagedStreamer>().0;
+            assert_eq!(s.loaded.values().copied().collect::<Vec<_>>(), [cell], "{dest:?}: what is drawn stays");
+            assert!(s.dying.is_empty() && s.interior == dest.interior, "{dest:?}");
+            assert_eq!(s.settled, settled, "{dest:?}");
+            assert_eq!(report(&app), (Some(dest), settled, None));
+            assert_eq!(slot(&app, root), Slot::A, "{dest:?}");
+        }
+    }
+
+    /// #5771: a release empties the staged streamer (its cells hidden, to be despawned), puts
+    /// the staged root back in A with nothing staged and clears the report.
+    #[test]
+    fn a_release_empties_the_staged_place_and_puts_its_root_back_in_a() {
+        let (mut app, current, root) = staging(Slot::B, Some(Slot::C), test_streamer(Some(SHACK)), test_streamer(Some(0x70)));
+        let back_room = staged_cell(&mut app, INTERIOR_KEY);
+        let dest = Location { world: WORLD, interior: Some(0x70) };
+        *app.world_mut().resource_mut::<StagedRender>() = StagedRender { dest: Some(dest), settled: true, declined: None };
+        app.world_mut().write_message(StageEvent::Release { dest });
+        app.update();
+        let s = &app.world().resource::<StagedStreamer>().0;
+        assert!(s.loaded.is_empty() && s.interior.is_none() && !s.settled && s.dying == [back_room]);
+        assert_eq!(app.world().get::<Visibility>(back_room), Some(&Visibility::Hidden));
+        assert_eq!((slot(&app, current), slot(&app, root)), (Slot::B, Slot::A));
+        assert_eq!(*app.world().resource::<PlaceSlots>(), PlaceSlots { current: Slot::B, staged: None });
+        assert_eq!(report(&app), (None, false, None));
+    }
+
+    /// [`places`] following the crossings: the shack drawn in slot B (`INTERIOR_KEY`), the
+    /// street staged in A around (1, 2) and settled, the sky, the distant LOD (off indoors)
+    /// and no `--no-lod`. Returns the app, the roots and the two places' cells.
+    fn swapping() -> (App, [Entity; 4]) {
+        use clap::Parser;
+        let (mut app, current, staged) = places(Slot::B, Some(Slot::A), Streamer { travels: 2, ..test_streamer(Some(SHACK)) }, test_streamer(None));
+        let street = staged_cell(&mut app, (1, 2));
+        let room = app.world_mut().spawn(Visibility::Visible).id();
+        app.world_mut().resource_mut::<Streamer>().loaded.insert(INTERIOR_KEY, room);
+        let lod = crate::lod::LodState::new(app.world().resource::<WorldData>(), crate::lod::LodSettings::default(), false, None);
+        app.insert_resource(lod).insert_resource(crate::sky::SkyState::default()).insert_resource(crate::Args::parse_from(["nvforever"])).add_systems(Update, apply_place_swap);
+        (app, [current, staged, room, street])
+    }
+
+    /// The crossing out of the shack onto the street at (4200, 9060), cell (1, 2).
+    fn out_of_the_shack(mode: SwapMode) -> PlaceSwap {
+        let link = door_link(0x10, OUTSIDE);
+        PlaceSwap { from: Location { world: WORLD, interior: Some(SHACK) }, to: OUTSIDE, door: link.door, partner: link.partner, cell: link.cell, feet: link.arrival.0, heading_deg: link.arrival.1, mode }
+    }
+
+    /// #5771: a crossing trades the roots' markers (each keeping its place's entities and
+    /// slot), the slots and the streamers' places, and counts a travel (what drew the place
+    /// left goes); the distant LOD follows the place entered. Nothing is despawned. Crossing
+    /// back trades them back.
+    #[test]
+    fn a_crossing_trades_the_roots_slots_and_streamers() {
+        let (mut app, [shack, street_root, room, street]) = swapping();
+        app.world_mut().write_message(out_of_the_shack(SwapMode::Cut));
+        app.update();
+        let w = app.world();
+        assert!(w.get::<WorldRoot>(street_root).is_some() && w.get::<StagedRoot>(street_root).is_none(), "the street is the current place");
+        assert!(w.get::<StagedRoot>(shack).is_some() && w.get::<WorldRoot>(shack).is_none(), "the shack is the staged place");
+        assert_eq!((slot(&app, street_root), slot(&app, shack)), (Slot::A, Slot::B), "each keeps its slot");
+        assert_eq!(*w.resource::<PlaceSlots>(), PlaceSlots { current: Slot::A, staged: Some(Slot::B) });
+        let (here, there) = (w.resource::<Streamer>(), &w.resource::<StagedStreamer>().0);
+        assert_eq!((here.interior, here.loaded.get(&(1, 2)), here.loaded.len()), (None, Some(&street), 1));
+        assert_eq!((there.interior, there.loaded.get(&INTERIOR_KEY), there.loaded.len()), (Some(SHACK), Some(&room), 1));
+        assert_eq!(here.travels, 3, "a travel counted");
+        assert!(w.resource::<crate::lod::LodState>().enabled, "outdoors: the distant LOD on");
+        assert!(w.get_entity(room).is_ok() && w.get_entity(street).is_ok(), "nothing despawned");
+        // Back into the shack.
+        let back = PlaceSwap { from: OUTSIDE, to: Location { world: WORLD, interior: Some(SHACK) }, door: 0x11, partner: 0x10, cell: SHACK, feet: [0.0; 3], heading_deg: 0.0, mode: SwapMode::Cut };
+        app.world_mut().write_message(back);
+        app.update();
+        let w = app.world();
+        assert!(w.get::<WorldRoot>(shack).is_some() && w.get::<StagedRoot>(street_root).is_some());
+        assert_eq!(*w.resource::<PlaceSlots>(), PlaceSlots { current: Slot::B, staged: Some(Slot::A) });
+        assert_eq!((w.resource::<Streamer>().interior, w.resource::<StagedStreamer>().0.loaded.get(&(1, 2))), (Some(SHACK), Some(&street)));
+        assert_eq!(w.resource::<Streamer>().travels, 4);
+        assert!(!w.resource::<crate::lod::LodState>().enabled, "indoors: the distant LOD off");
+    }
+
+    /// #5771: behind a held crossing's black, the exterior entered is waited for around the
+    /// arrival's cell (its cells not drawn ahead load whole, as behind a loading screen); a
+    /// cut keeps what was drawn ahead settled, the rest fading in as the player walks.
+    #[test]
+    fn a_held_crossing_outdoors_waits_for_the_cells_around_the_arrival_and_a_cut_does_not() {
+        for (mode, settled, arrival) in [(SwapMode::Held, false, Some(cell_of(4200.0, 9060.0))), (SwapMode::Cut, true, None)] {
+            let (mut app, _) = swapping();
+            app.world_mut().write_message(out_of_the_shack(mode));
+            app.update();
+            let here = app.world().resource::<Streamer>();
+            assert_eq!((here.interior, here.settled, here.arrival), (None, settled, arrival), "{mode:?}");
+        }
+        assert_eq!(cell_of(4200.0, 9060.0), (1, 2), "the arrival's cell is the one drawn ahead");
     }
 }
 

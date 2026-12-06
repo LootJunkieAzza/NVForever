@@ -31,17 +31,19 @@
 //! Released at once, but not while a crossing is under way (it finishes first): the row
 //! turned off, a co-op session, either door disabled or deleted (`RefChanged`). Released
 //! whatever, a crossing with it: any travel, behind a loading screen or behind black
-//! ([`travel_releases`], before physics and the renderer take it).
+//! ([`travel_releases`], before physics and the renderer take it). A place nvforever does not
+//! draw ahead ([`StagedRender::declined`]) is released, never staged again in the run, and a
+//! crossing into it travels behind black ([`declined`]).
 //!
 //! Every rule and constant here is NVForever's own [design, #5771].
 
-use super::{DoorLink, Phase, SeamlessSettings, StageEvent, Staged, StagedRender};
+use super::{DoorLink, Phase, SeamlessSettings, StageEvent, Staged, StagedArrivals, StagedRender};
 use crate::activate::outcome::heading_deg;
-use crate::loading::Loading;
+use crate::loading::{Loading, TravelRequest};
 use crate::lobby::{Hosting, Joining, LobbyState};
 use crate::phys::{PhysState, StagedPhys};
 use crate::player::Player;
-use crate::script::ScriptState;
+use crate::script::{with_world, ScriptState};
 use crate::sim::SimState;
 use crate::{Location, PlayData, PlaySet, PlayState, PlayWorld, RefChanged, Travel};
 use bevy::prelude::*;
@@ -76,7 +78,7 @@ const MARKER_HEIGHT: f32 = 192.0;
 
 pub(super) fn build(app: &mut App) {
     app.add_systems(Update, travel_releases.in_set(PlaySet::Physics).before(crate::phys::PhysSystems))
-        .add_systems(Update, stage.in_set(PlaySet::Physics).after(crate::control::place_camera));
+        .add_systems(Update, (stage, declined).chain().in_set(PlaySet::Physics).after(crate::control::place_camera).before(super::fade::run));
 }
 
 /// The eye's distance to the opening's centre, when the door is a candidate for it: in front
@@ -215,11 +217,12 @@ pub fn stageable(sim: &SimState, d: &PlayData, here: Location, door: u32) -> Opt
 }
 
 /// What the staged place for `link` still waits for before it is ready (none: ready): its
-/// cells drawn (nvforever's streamer settled for this destination, `render`) and its cells
-/// in physics around the arrival (`physics`: `phys::staged_ready`).
-pub fn not_ready(link: &DoorLink, render: &StagedRender, physics: bool) -> impl Iterator<Item = &'static str> {
+/// cells drawn (nvforever's streamer settled for this destination, `render`), its residents
+/// put at their package's places (`arriving`: [`crate::seamless::StagedArrivals`]) and its
+/// cells in physics around the arrival (`physics`: `phys::staged_ready`).
+pub fn not_ready(link: &DoorLink, render: &StagedRender, arriving: Option<Location>, physics: bool) -> impl Iterator<Item = &'static str> {
     let drawn = render.settled && render.dest == Some(link.dest);
-    [(drawn, "its cells to draw"), (physics, "its cells in physics")].into_iter().filter(|(ok, _)| !ok).map(|(_, what)| what)
+    [(drawn, "its cells to draw"), (arriving != Some(link.dest), "its residents to place"), (physics, "its cells in physics")].into_iter().filter(|(ok, _)| !ok).map(|(_, what)| what)
 }
 
 /// Whether the eye sees the opening: nothing but the door itself, actors and moving bodies
@@ -269,13 +272,62 @@ pub fn travel_releases(mut travels: MessageReader<Travel>, mut staged: ResMut<St
     }
 }
 
+/// nvforever does not draw a place ahead ([`StagedRender::declined`]; [`stage_rule`] never
+/// asks it for one): it is never staged again in this run ([`Staged::declined`]), the staged
+/// place is released, and a crossing into it, its black held for a staging that never comes,
+/// travels behind black as a door that cannot be staged does: the door's deferred activation
+/// completed (the simulation's player at the door's XTEL in the cell entered,
+/// `Game::complete_door_crossing`) and the travel sent with the black up
+/// ([`Loading::black_next`]) [design, #5771].
+#[allow(clippy::type_complexity)] // a Bevy system: its parameters
+pub fn declined(
+    render: Res<StagedRender>,
+    (mut staged, mut events): (ResMut<Staged>, MessageWriter<StageEvent>),
+    (mut sim, mut script, mut screen): (ResMut<SimState>, Option<ResMut<ScriptState>>, Option<ResMut<Loading>>),
+    mut travel: MessageWriter<TravelRequest>,
+) {
+    let Some(dest) = render.declined else { return };
+    let place = staged.place.as_ref().is_some_and(|p| p.link.dest == dest);
+    let crossing = staged.crossing.filter(|c| c.swapped.is_none() && c.link.dest == dest).map(|c| c.link);
+    if staged.declined.insert(dest) {
+        info!("seamless: {dest:?} is not drawn ahead by the renderer: its doors travel behind black from now on");
+    } else if !place && crossing.is_none() {
+        return;
+    }
+    if place || crossing.is_some() {
+        staged.release("the renderer does not draw it ahead", &mut |e| {
+            events.write(e);
+        });
+    }
+    let Some(link) = crossing else { return };
+    let from = sim.world.peek(FormId::PLAYER_REF).map(|p| (p.cell, p.pos));
+    match sim.world.get(FormId::PLAYER_REF) {
+        Ok(p) => {
+            (p.pos, p.cell) = (link.arrival.0, Some(FormId(link.cell)));
+            p.rot[2] = link.arrival.1.to_radians();
+        }
+        Err(e) => warn!("seamless: the simulation's player reference: {e}"),
+    }
+    if let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) {
+        with_world(rt, &mut sim, |rt| {
+            rt.game.complete_door_crossing(FormId(link.door), Some(FormId(link.cell)), from);
+        });
+    }
+    if let Some(s) = screen.as_deref_mut() {
+        (s.black_next, s.arriving) = (true, true);
+    }
+    let world = link.dest.interior.is_none().then_some(link.dest.world);
+    travel.write(TravelRequest(Travel { world, interior: link.dest.interior, feet: link.arrival.0, heading_deg: link.arrival.1, pitch_deg: None }));
+    info!("seamless: door 0x{:08X} travels behind black ({dest:?} is not drawn ahead)", link.door);
+}
+
 /// The row, the release rules, a crossing's door, readiness and the selection (module notes).
 #[allow(clippy::too_many_arguments, clippy::type_complexity)] // a Bevy system: its parameters
 pub fn stage(
     time: Res<Time>,
     (settings, state, loading, d): (Res<SeamlessSettings>, Res<State<PlayState>>, Option<Res<Loading>>, Res<PlayWorld>),
     (player, location, sim, mut phys): (Option<Res<Player>>, Option<Res<Location>>, Res<SimState>, ResMut<PhysState>),
-    (staged_phys, render, script, lobby): (Option<Res<StagedPhys>>, Res<StagedRender>, Option<Res<ScriptState>>, Option<Res<LobbyState>>),
+    (staged_phys, render, arrivals, script, lobby): (Option<Res<StagedPhys>>, Res<StagedRender>, Option<Res<StagedArrivals>>, Option<Res<ScriptState>>, Option<Res<LobbyState>>),
     mut changed: MessageReader<RefChanged>,
     (mut staged, mut events): (ResMut<Staged>, MessageWriter<StageEvent>),
     mut st: Local<Selector>,
@@ -328,7 +380,7 @@ pub fn stage(
     if let Some(s) = staged.place.as_ref().filter(|s| s.phase == Phase::Loading) {
         let link = s.link;
         let physics = staged_phys.as_deref().is_some_and(|p| crate::phys::staged_ready(p, link.arrival.0));
-        if not_ready(&link, &render, physics).next().is_none() {
+        if not_ready(&link, &render, arrivals.as_deref().and_then(|a| a.0), physics).next().is_none() {
             let ms = ((now - s.since) * 1000.0).round() as u32;
             let s = staged.place.as_mut().expect("staged");
             (s.phase, s.since) = (Phase::Ready, now);
@@ -373,7 +425,7 @@ pub fn stage(
             continue;
         }
         let Some(link) = built.entry(door).or_insert_with(|| stageable(&sim, &d, here, door).and_then(Result::ok)) else { continue };
-        if sim.present(door) && sim.present(link.partner) {
+        if sim.present(door) && sim.present(link.partner) && !staged.declined.contains(&link.dest) {
             scored.extend(score(&link.near, eye).map(|s| (s, door)));
         }
     }
@@ -387,6 +439,7 @@ pub fn stage(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::ecs::message::Messages;
 
     fn frame(origin: [f32; 3], heading: f32) -> DoorFrame {
         DoorFrame { origin, n: [heading.sin(), heading.cos()], half_width: 45.0, height: 140.0 }
@@ -448,7 +501,7 @@ mod tests {
     fn interior_links_are_staged_and_gates_go_behind_black() {
         let mojave = Location { world: 0xDA726, interior: None };
         let freeside = Location { world: 0x12D94D, interior: None };
-        let saloon = Location { world: 0xDA726, interior: Some(0x10618C) };
+        let saloon = Location { world: 0xDA726, interior: Some(0x106185) };
         let back_room = Location { world: 0xDA726, interior: Some(0x10618D) };
         assert_eq!(stage_rule(LinkKind::ExteriorInterior, true, saloon, mojave), Ok(()));
         assert_eq!(stage_rule(LinkKind::InteriorExterior, true, mojave, saloon), Ok(()));
@@ -460,18 +513,20 @@ mod tests {
         assert_eq!(stage_rule(LinkKind::InteriorExterior, true, freeside, saloon), Err("outdoors in another worldspace than the one drawn"));
     }
 
-    /// #5771: the staged place is ready once drawn for its own destination and in physics;
-    /// what is missing is named for the held black's watchdog.
+    /// #5771: the staged place is ready once drawn for its own destination, its residents
+    /// placed and in physics; what is missing is named for the held black's watchdog.
     #[test]
-    fn the_staged_place_is_ready_once_drawn_and_in_physics() {
-        let saloon = Location { world: 0xDA726, interior: Some(0x10618C) };
+    fn the_staged_place_is_ready_once_drawn_placed_and_in_physics() {
+        let saloon = Location { world: 0xDA726, interior: Some(0x106185) };
         let link = DoorLink { dest: saloon, ..crate::seamless::tests::link(0x10636F, saloon) };
-        let drawn = StagedRender { dest: Some(saloon), settled: true };
-        assert_eq!(not_ready(&link, &drawn, true).count(), 0);
-        assert_eq!(not_ready(&link, &drawn, false).collect::<Vec<_>>(), ["its cells in physics"]);
-        let elsewhere = StagedRender { dest: Some(Location { interior: Some(1), ..saloon }), ..drawn };
-        assert_eq!(not_ready(&link, &elsewhere, true).collect::<Vec<_>>(), ["its cells to draw"]);
-        assert_eq!(not_ready(&link, &StagedRender::default(), false).collect::<Vec<_>>(), ["its cells to draw", "its cells in physics"]);
+        let drawn = StagedRender { dest: Some(saloon), settled: true, declined: None };
+        assert_eq!(not_ready(&link, &drawn, None, true).count(), 0);
+        assert_eq!(not_ready(&link, &drawn, None, false).collect::<Vec<_>>(), ["its cells in physics"]);
+        assert_eq!(not_ready(&link, &drawn, Some(saloon), true).collect::<Vec<_>>(), ["its residents to place"]);
+        let elsewhere = Location { interior: Some(1), ..saloon };
+        assert_eq!(not_ready(&link, &drawn, Some(elsewhere), true).count(), 0, "another place's arrival is not this one's");
+        assert_eq!(not_ready(&link, &StagedRender { dest: Some(elsewhere), ..drawn }, None, true).collect::<Vec<_>>(), ["its cells to draw"]);
+        assert_eq!(not_ready(&link, &StagedRender::default(), Some(saloon), false).collect::<Vec<_>>(), ["its cells to draw", "its residents to place", "its cells in physics"]);
     }
 
     /// #5771: co-op keeps classic doors: a co-op game, a lobby hosted, joined or being
@@ -491,5 +546,64 @@ mod tests {
         for l in &sessions {
             assert!(coop_session(false, Some(l)), "{l:?}");
         }
+    }
+
+    /// `link`'s far side staged, ready, with a crossing through it under way, its swap not
+    /// yet out.
+    fn crossing_into(link: DoorLink) -> Staged {
+        let mut s = Staged { on: true, ..default() };
+        s.place = Some(super::super::StagedPlace { link, phase: Phase::Ready, since: 0.0, away_since: None });
+        s.crossing = Some(super::super::Crossing::new(link, super::super::SwapMode::Held, "test", 1.0));
+        s
+    }
+
+    /// #5771: any travel, behind a loading screen or behind black (a script's MoveTo, a
+    /// fast travel), drops the staged place and a crossing under way, and tells the renderer
+    /// and physics to let it go; no travel, nothing changes.
+    #[test]
+    fn a_travel_releases_the_staged_place_and_ends_the_crossing() {
+        let saloon = Location { world: 0xDA726, interior: Some(0x106185) };
+        let link = crate::seamless::tests::link(0x10636F, saloon);
+        let mut app = App::new();
+        app.insert_resource(crossing_into(link)).add_message::<Travel>().add_message::<StageEvent>().add_systems(Update, travel_releases);
+        app.update();
+        assert!(app.world().resource::<Staged>().crossing());
+        app.world_mut().resource_mut::<Messages<Travel>>().write(Travel { world: None, interior: Some(0x1234), feet: [0.0; 3], heading_deg: 0.0, pitch_deg: None });
+        app.update();
+        let s = app.world().resource::<Staged>();
+        assert!(s.place.is_none() && s.crossing.is_none());
+        let sent: Vec<StageEvent> = app.world().resource::<Messages<StageEvent>>().iter_current_update_messages().copied().collect();
+        assert_eq!(sent, [StageEvent::Release { dest: saloon }]);
+    }
+
+    /// #5771: a place the renderer does not draw ahead (reported back, never asked for by the
+    /// staging rule) does not hold a crossing's black for ever: it is released and remembered,
+    /// and the crossing into it travels behind black to the door's arrival, as a door that
+    /// cannot be staged; the report seen again sends nothing more.
+    #[test]
+    fn a_place_the_renderer_declines_is_released_and_its_crossing_travels_behind_black() {
+        use std::sync::LazyLock;
+        static FORMS: LazyLock<fnv_sim::FormStore> = LazyLock::new(Default::default);
+        static REFS: LazyLock<fnv_sim::RefTable> = LazyLock::new(Default::default);
+        let freeside = Location { world: 0x12D94D, interior: None };
+        let link = DoorLink { cell: 0xE5, ..crate::seamless::tests::link(0x20, freeside) };
+        let mut app = App::new();
+        app.insert_resource(crossing_into(link))
+            .insert_resource(StagedRender { declined: Some(freeside), ..default() })
+            .insert_resource(SimState { forms: &FORMS, refs: &REFS, world: fnv_sim::World::new(&FORMS, &REFS, fnv_sim::SimConfig::default()) })
+            .init_resource::<Loading>()
+            .add_message::<StageEvent>()
+            .add_message::<TravelRequest>()
+            .add_systems(Update, declined);
+        app.update();
+        let s = app.world().resource::<Staged>();
+        assert!(s.place.is_none() && s.crossing.is_none(), "released, the black's crossing over");
+        assert!(s.declined.contains(&freeside));
+        let travels: Vec<TravelRequest> = app.world().resource::<Messages<TravelRequest>>().iter_current_update_messages().copied().collect();
+        assert_eq!(travels, [TravelRequest(Travel { world: Some(freeside.world), interior: None, feet: link.arrival.0, heading_deg: link.arrival.1, pitch_deg: None })]);
+        let l = app.world().resource::<Loading>();
+        assert!(l.black_next && l.arriving, "behind black, the player's own trip");
+        app.update();
+        assert_eq!(app.world().resource::<Messages<TravelRequest>>().iter_current_update_messages().count(), 0);
     }
 }

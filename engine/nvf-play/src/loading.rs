@@ -605,7 +605,7 @@ fn begin(
     loading.trip = Some(Trip { travel, sent: false, frames: 0, started, ready: None, black, told: 0.0 });
 }
 
-/// A destination for the log: `interior 0010618C`, `worldspace 000DA726 (-17, 1)`,
+/// A destination for the log: `interior 00106185`, `worldspace 000DA726 (-17, 1)`,
 /// `anywhere`.
 fn destination_text(to: &Destination) -> String {
     match (to.interior, to.exterior) {

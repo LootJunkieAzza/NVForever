@@ -908,9 +908,9 @@ pub(crate) type AidClocks<'w> = (Option<Res<'w, Time>>, Option<Res<'w, crate::pa
 /// the keys, the grab.
 type ActivateFrom<'w> = (Res<'w, Target>, Option<ResMut<'w, ActivateNext>>, (Option<Res<'w, crate::vats_mode::VatsMode>>, Option<Res<'w, crate::weapon_wheel::WeaponWheel>>), Option<ResMut<'w, crate::grab::GrabState>>, Option<ResMut<'w, touch::TouchActivation>>);
 
-/// The seamless doors' state and the place the player is in (`crate::seamless`; absent in
-/// tests that build without them).
-type SeamlessDoor<'w> = (Option<ResMut<'w, crate::seamless::Staged>>, Option<Res<'w, crate::Location>>);
+/// The seamless doors' state, the place the player is in and the staged place's physics
+/// world (`crate::seamless`; absent in tests that build without them).
+type SeamlessDoor<'w> = (Option<ResMut<'w, crate::seamless::Staged>>, Option<Res<'w, crate::Location>>, Option<Res<'w, crate::phys::StagedPhys>>);
 
 /// Activate (E) activates the target; the outcome's effects go out as messages.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -935,7 +935,7 @@ pub(crate) fn activate(
     script: Option<ResMut<crate::script::ScriptState>>,
     locks: Option<Res<crate::control::ControlLocks>>,
     stats: Option<ResMut<crate::control::LockStats>>,
-    (mut mines, mut disarm_rolls, mut hold, mut used, mut sips, (mut staged, location)): (Option<ResMut<crate::mines::Mines>>, Local<u64>, Local<Option<(u32, f32, bool)>>, Option<ResMut<Messages<crate::ItemUsed>>>, Local<SipPace>, SeamlessDoor),
+    (mut mines, mut disarm_rolls, mut hold, mut used, mut sips, (mut staged, location, staged_phys)): (Option<ResMut<crate::mines::Mines>>, Local<u64>, Local<Option<(u32, f32, bool)>>, Option<ResMut<Messages<crate::ItemUsed>>>, Local<SipPace>, SeamlessDoor),
 ) {
     // A reference queued by a lock just opened, or by the perks' choice list answered
     // with the default action: activated as if E were pressed on it.
@@ -1025,6 +1025,14 @@ pub(crate) fn activate(
     if wheel.is_some_and(|w| w.holds_input()) {
         return;
     }
+    // A seamless door is moving the player (`crate::seamless`): nothing is activated
+    // until the crossing is over [design, #5771]. Before the scripts' locks: the crossing
+    // holds the movement group too (`seamless::fade::HELD`), and E then is not a script's
+    // lock turning it down, nor counted as one.
+    if staged.as_deref().is_some_and(|s| s.crossing()) {
+        info!("activate: ignored, a seamless door is moving the player");
+        return;
+    }
     // Scripts turned the player's movement off: world objects cannot be activated
     // [documented: GECK wiki DisablePlayerControls, MovementFlag].
     if locks.is_some_and(|l| l.movement) {
@@ -1032,12 +1040,6 @@ pub(crate) fn activate(
         if let Some(mut s) = stats {
             s.held[crate::control::group::MOVEMENT] += 1;
         }
-        return;
-    }
-    // A seamless door is moving the player (`crate::seamless`): nothing is activated
-    // until the crossing is over [design, #5771].
-    if staged.as_deref().is_some_and(|s| s.crossing()) {
-        info!("activate: ignored, a seamless door is moving the player");
         return;
     }
     let Some(t) = queued.as_ref().or(touched.as_ref()).or(target.0.as_ref()) else {
@@ -1201,9 +1203,11 @@ pub(crate) fn activate(
     // With seamless doors on (`crate::seamless`) a load door goes through with no loading
     // screen [design, #5771]: one whose far side can be staged with its teleport deferred
     // (the crossing moves the player: a cut when its far side is ready, else the black held
-    // until it is), any other behind black.
+    // until it is), any other behind black, as is one into a place the renderer does not
+    // draw ahead (`Staged::declined`).
     let way = match (staged.as_deref().filter(|s| s.on), location.as_deref()) {
-        (Some(_), Some(here)) => crate::seamless::stage::stageable(&sim, &play, *here, t.form_id),
+        (Some(s), Some(here)) => crate::seamless::stage::stageable(&sim, &play, *here, t.form_id)
+            .map(|w| w.and_then(|l| if s.declined.contains(&l.dest) { Err("the renderer does not draw its far side ahead") } else { Ok(l) })),
         _ => None,
     };
     let deferred = matches!(way, Some(Ok(_)));
@@ -1322,10 +1326,16 @@ pub(crate) fn activate(
         }
     }
     match (way, staged.as_deref_mut()) {
-        (Some(Ok(link)), Some(s)) if crossing => match s.cross(link, time.as_ref().map_or(0.0, |clock| clock.elapsed_secs())) {
-            crate::seamless::SwapMode::Cut => info!("seamless: door 0x{:08X} cuts to {:?}", t.form_id, link.dest),
-            crate::seamless::SwapMode::Held => info!("seamless: door 0x{:08X} holds black into {:?} ({})", t.form_id, link.dest, s.why_held(t.form_id, link.dest)),
-        },
+        (Some(Ok(link)), Some(s)) if crossing => {
+            // A building's other door into the place staged and ready: a cut through it too
+            // when the staging holds its arrival (`Staged::pass_to`).
+            let physics = staged_phys.as_deref().and_then(|p| p.0.as_deref()).is_some_and(|p| p.ready_around(link.arrival.0));
+            s.pass_to(&link, physics);
+            match s.cross(link, time.as_ref().map_or(0.0, |clock| clock.elapsed_secs())) {
+                crate::seamless::SwapMode::Cut => info!("seamless: door 0x{:08X} cuts to {:?}", t.form_id, link.dest),
+                crate::seamless::SwapMode::Held => info!("seamless: door 0x{:08X} holds black into {:?} ({})", t.form_id, link.dest, s.why_held(t.form_id, link.dest)),
+            }
+        }
         (Some(Err(why)), _) if travels => {
             if let Some(s) = screen.as_deref_mut() {
                 s.black_next = true;

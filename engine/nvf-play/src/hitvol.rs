@@ -1440,6 +1440,47 @@ mod tests {
         assert_stands(&app, ACHR_REF);
     }
 
+    /// An actor that has no volume, block, height or place among the living here.
+    fn assert_kept_out(app: &App, id: u32) {
+        let world = app.world();
+        assert!(!volumes(app).contains(&id), "{id:X} has a volume");
+        assert!(!world.resource::<PhysState>().actor_heights.contains_key(&id));
+        assert!(!world.resource::<ActorBlocks>().list.iter().any(|b| b.actor == id), "{id:X} blocks");
+        assert!(!world.resource::<HitVolumes>().living.iter().any(|l| l.0 == id));
+    }
+
+    /// #5771: a body drawn in the staged place (behind a seamless door) is another place's:
+    /// it gets no hit volume or block in the current physics world, so a shot or a walk here
+    /// never meets someone standing in the room behind the door, while a body drawn here
+    /// does. When a crossing trades the places, each body follows its place: the one staged
+    /// stands, the one left loses what it had.
+    #[test]
+    fn a_body_drawn_in_the_staged_place_gets_no_volume_or_block_here() {
+        use crate::seamless::StagedActors;
+        let mut app = App::new();
+        app.insert_resource(sim())
+            .init_resource::<PhysState>()
+            .init_resource::<HitVolumes>()
+            .init_resource::<ActorParts>()
+            .init_resource::<ActorBlocks>()
+            .insert_resource(StagedActors([ACRE_REF].into()))
+            .add_systems(Update, sync_volumes);
+        mesh(&mut app, ACHR_REF, [0.0; 3]);
+        mesh(&mut app, ACRE_REF, [300.0, 0.0, 0.0]);
+        app.update();
+        assert_stands(&app, ACHR_REF);
+        assert_kept_out(&app, ACRE_REF);
+        // The crossing: the place staged is the current one now, and the place left staged.
+        app.world_mut().resource_mut::<StagedActors>().0 = [ACHR_REF].into();
+        app.update();
+        assert_stands(&app, ACRE_REF);
+        assert_kept_out(&app, ACHR_REF);
+        // Nothing staged: both stand.
+        app.world_mut().resource_mut::<StagedActors>().0.clear();
+        app.update();
+        assert_eq!(volumes(&app), [ACHR_REF, ACRE_REF]);
+    }
+
     #[test]
     fn the_comparison_follows_each_actors_meshes_and_volume() {
         let shown = |app: &App| app.world().resource::<ScanCompare>().shown.clone();

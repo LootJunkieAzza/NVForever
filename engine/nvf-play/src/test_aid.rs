@@ -1499,9 +1499,9 @@ mod tests {
     #[test]
     fn a_staged_place_holds_the_gate_until_it_is_ready_and_streamed() {
         use crate::seamless::{Phase, StagedRender};
-        let saloon = crate::Location { world: 0xDA726, interior: Some(0x10618C) };
+        let saloon = crate::Location { world: 0xDA726, interior: Some(0x106185) };
         let other = crate::Location { world: 0xDA726, interior: Some(0x1) };
-        let settled = StagedRender { dest: Some(saloon), settled: true };
+        let settled = StagedRender { dest: Some(saloon), settled: true, declined: None };
         assert_eq!(staging_missing(false, Some((Phase::Loading, saloon)), &default()), None, "the row off");
         assert_eq!(staging_missing(true, None, &default()), None, "nothing staged");
         assert_eq!(staging_missing(true, Some((Phase::Loading, saloon)), &settled), Some("the staged place loading"));

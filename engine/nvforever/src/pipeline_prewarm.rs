@@ -195,8 +195,8 @@ mod tests {
         let mut app = App::new();
         app.init_resource::<Staged>().init_resource::<Seen>().add_systems(Update, screen_up.pipe(|In(s): In<(bool, bool)>, mut seen: ResMut<Seen>| seen.0 = s));
         let frame = DoorFrame { origin: [0.0; 3], n: [0.0, 1.0], half_width: 50.0, height: 150.0 };
-        let dest = nvf_play::Location { world: 0xDA726, interior: Some(0x10618C) };
-        let link = DoorLink { door: 0x10636F, partner: 0x10618E, kind: fnv_sim::refs::LinkKind::ExteriorInterior, near: frame, far: frame, dest, cell: 0x10618C, arrival: ([0.0; 3], 0.0) };
+        let dest = nvf_play::Location { world: 0xDA726, interior: Some(0x106185) };
+        let link = DoorLink { door: 0x10636F, partner: 0x10618E, kind: fnv_sim::refs::LinkKind::ExteriorInterior, near: frame, far: frame, dest, cell: 0x106185, arrival: ([0.0; 3], 0.0) };
         let look = |app: &mut App| {
             app.update();
             app.world().resource::<Seen>().0

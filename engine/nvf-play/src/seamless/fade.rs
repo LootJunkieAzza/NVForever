@@ -32,14 +32,16 @@
 //!   Pip-Boy or see the prompt ([`HELD`]): the groups scripts lock with DisablePlayerControls,
 //!   held through `control::ControlLocks` beside the scripts' own from after the scripts'
 //!   frame ([`hold_controls`]) and taken off again before the next one compares its locks with
-//!   them (`script::sync_locks`; [`release_controls`]), so the scripts' locks, their count and
-//!   their log are as without the crossing.
+//!   them (`script::sync_locks`; [`release_controls`]), so the scripts' locks, their changes
+//!   and their log are as without the crossing. What the held groups turn down meanwhile
+//!   (movement pressed, the Pip-Boy asked for) is counted with the scripts' in
+//!   `control::LockStats`; E is not: activation turns it down as the crossing's.
 //! - A staged place released during the crossing (any travel) ends it at once.
 //!
 //! Every rule and constant here is NVForever's own [design, #5771].
 
 use super::stage::not_ready;
-use super::{Crossing, Phase, PlaceSwap, RenderWait, Staged, StagedRender, SwapMode};
+use super::{Crossing, Phase, PlaceSwap, RenderWait, Staged, StagedArrivals, StagedRender, SwapMode};
 use crate::control::ControlLocks;
 use crate::phys::StagedPhys;
 use crate::{Location, PlaySet, PlayState};
@@ -169,13 +171,13 @@ struct Held(Option<ControlLocks>);
 
 /// The crossing's clock (module notes): the cut, or the held black and its swap, the place
 /// entered drawn, the black clearing.
-#[allow(clippy::too_many_arguments)] // a Bevy system: its parameters
+#[allow(clippy::too_many_arguments, clippy::type_complexity)] // a Bevy system: its parameters
 pub fn run(
     mut commands: Commands,
     time: Res<Time>,
     state: Res<State<PlayState>>,
     location: Res<Location>,
-    (render, staged_phys, wait): (Res<StagedRender>, Option<Res<StagedPhys>>, Option<Res<RenderWait>>),
+    (render, arrivals, staged_phys, wait): (Res<StagedRender>, Option<Res<StagedArrivals>>, Option<Res<StagedPhys>>, Option<Res<RenderWait>>),
     mut staged: ResMut<Staged>,
     mut swaps: MessageWriter<PlaceSwap>,
     mut black: Query<(Entity, &mut BackgroundColor, &mut Visibility), With<Black>>,
@@ -237,7 +239,7 @@ pub fn run(
                             c.told = t;
                             let physics = staged_phys.as_deref().is_some_and(|p| crate::phys::staged_ready(p, l.arrival.0));
                             let waits: Vec<&str> = match place.as_ref().filter(|p| p.link.door == l.door) {
-                                Some(_) => not_ready(&l, &render, physics).collect(),
+                                Some(_) => not_ready(&l, &render, arrivals.as_deref().and_then(|a| a.0), physics).collect(),
                                 None => vec!["its staging to begin"],
                             };
                             info!("seamless: still black for door 0x{:08X} after {t:.0} s, waiting for {}", l.door, waits.join(" and "));
@@ -306,7 +308,7 @@ mod tests {
     use std::time::Duration;
 
     const OUTSIDE: Location = Location { world: 0xDA726, interior: None };
-    const SALOON: Location = Location { world: 0xDA726, interior: Some(0x10618C) };
+    const SALOON: Location = Location { world: 0xDA726, interior: Some(0x106185) };
     /// The Prospector Saloon's outside door.
     const DOOR: u32 = 0x0010636F;
 

@@ -16,8 +16,8 @@
 //!   door link and phase) and a crossing under way. Written by [`stage`] (the row, the
 //!   selection, readiness), activation (`activate.rs`: [`Staged::cross`]), [`fade`] and
 //!   [`swap`].
-//! - [`StagedRender`]: what nvforever's render staging reports back (settled). Written by
-//!   nvforever only.
+//! - [`StagedRender`]: what nvforever's render staging reports back (settled, or a place it
+//!   does not draw ahead). Written by nvforever only.
 //! - [`RenderWait`]: what the renderer still draws of the current place (pipelines, cells),
 //!   which a crossing's black waits for after the swap. Written by nvforever only.
 //! - [`StageEvent`]: staging began or the staged place was released; nvforever and
@@ -40,10 +40,11 @@
 //! the press shows the place entered.
 //!
 //! Log: `seamless: staging <dest> for door 0x…`, `seamless: staged <dest> ready in <ms> ms`,
-//! `seamless: released <dest>: <why>`, `seamless: door 0x… cuts to <dest>`, `seamless: door
-//! 0x… holds black into <dest> (<why>)`, `seamless: still black for door 0x… after <s> s,
-//! waiting for <what>`, `seamless: crossed 0x… into <dest> (<mode>, <n> frames and <s> s
-//! from E)`, `seamless: the cut through 0x… shows <dest> not drawn yet: …`, one line as each
+//! `seamless: released <dest>: <why>`, `seamless: door 0x… takes over <dest>, staged and
+//! ready behind door 0x…`, `seamless: door 0x… cuts to <dest>`, `seamless: door 0x… holds
+//! black into <dest> (<why>)`, `seamless: still black for door 0x… after <s> s, waiting for
+//! <what>`, `seamless: crossed 0x… into <dest> (<mode>, <n> frames and <s> s from E)`,
+//! `seamless: the cut through 0x… shows <dest> not drawn yet: …`, one line as each
 //! crossing's place is drawn (`seamless: 0x… into <dest>: cut, drawn at once`, `…: cut, then
 //! black <ms> ms for …` or `…: faded, black <ms> ms (…)`, [`fade`]), `seamless: door 0x…
 //! travels behind black (<why>)`.
@@ -192,12 +193,32 @@ pub struct Staged {
     /// [observed 2026-12-05: 47 pipelines asked as the Prospector Saloon first showed, the
     /// view one colour for over a second; 86 out of the General Store, 2.5 s].
     pub seen: std::collections::HashSet<Location>,
+    /// The places nvforever reported it does not draw ahead ([`StagedRender::declined`]): never
+    /// staged again in this run; their doors travel behind black ([`stage::declined`]).
+    pub declined: std::collections::HashSet<Location>,
 }
 
 impl Staged {
     /// Whether the staged place is `door`'s and ready.
     pub fn ready_door(&self, door: u32) -> bool {
         self.place.as_ref().is_some_and(|s| s.link.door == door && s.phase == Phase::Ready)
+    }
+
+    /// E on `link.door`, a second door into the place staged and ready behind another of its
+    /// doors (a building's other door), where that staging holds `link`'s arrival too: the
+    /// staging passes to this door as it is, ready, so the crossing cuts as through the door
+    /// it was staged for. An interior is staged whole; outdoors only the cells around the
+    /// staged arrival are, so the arrival must stand in the same cell, and `physics` says the
+    /// staged physics world is ready around it (`PhysState::ready_around`). Returns whether
+    /// it passed [design, #5771].
+    pub fn pass_to(&mut self, link: &DoorLink, physics: bool) -> bool {
+        let Some(s) = self.place.as_mut().filter(|s| s.phase == Phase::Ready && s.link.door != link.door && s.link.dest == link.dest) else { return false };
+        if !physics || (link.dest.interior.is_none() && s.link.cell != link.cell) {
+            return false;
+        }
+        info!("seamless: door 0x{:08X} takes over {:?}, staged and ready behind door 0x{:08X}", link.door, link.dest, s.link.door);
+        s.link = *link;
+        true
     }
 
     /// A seamless crossing is moving the player (no activation, no autosave now).
@@ -282,7 +303,19 @@ pub struct StagedRender {
     pub dest: Option<Location>,
     /// The staged streamer is settled around the arrival.
     pub settled: bool,
+    /// A place asked for that nvforever does not draw ahead (an exterior of another worldspace
+    /// than the one drawn, which [`stage::stage_rule`] never stages): nvf-play releases it and
+    /// sends its doors behind black ([`stage::declined`]).
+    pub declined: Option<Location>,
 }
+
+/// The staged place whose residents nvforever is still putting at their package's places
+/// (its arrival, `residents::Core::arrive_staged`, spread over frames to keep each within
+/// its budget): the place is not ready before they are all placed, so a crossing never
+/// enters it half arrived. Written by nvforever only, every frame its residents run; absent
+/// or `None`: nothing to wait for.
+#[derive(Resource, Default, Debug, Clone, Copy, PartialEq)]
+pub struct StagedArrivals(pub Option<Location>);
 
 /// What the renderer still draws of the current place, from nvforever each frame
 /// (`world::loading_gate`, the counts a loading screen waits for): a crossing's black waits
@@ -345,6 +378,7 @@ impl Plugin for SeamlessPlugin {
         app.init_resource::<SeamlessSettings>()
             .init_resource::<Staged>()
             .init_resource::<StagedRender>()
+            .init_resource::<StagedArrivals>()
             .init_resource::<SwapCount>()
             .init_resource::<StagedActors>()
             .add_message::<StageEvent>()
@@ -389,7 +423,7 @@ mod tests {
     /// `link`'s far side staged in `phase`, every place drawn before.
     fn staged(link: DoorLink, phase: Phase) -> Staged {
         let seen = [OUTSIDE, SALOON, SHACK].into_iter().collect();
-        Staged { on: true, place: Some(StagedPlace { link, phase, since: 0.0, away_since: None }), crossing: None, seen }
+        Staged { on: true, place: Some(StagedPlace { link, phase, since: 0.0, away_since: None }), crossing: None, seen, declined: default() }
     }
 
     /// #5771: after a crossing the place left is staged through the door arrived at: the
@@ -427,6 +461,35 @@ mod tests {
         assert_eq!((s.why_held(0x30, SHACK), s.cross(shack, 3.0)), ("another door staged", SwapMode::Held));
         let mut s = Staged { on: true, ..default() };
         assert_eq!((s.why_held(0x10, SALOON), s.cross(saloon, 3.0)), ("nothing staged", SwapMode::Held));
+    }
+
+    /// #5771: E on a building's other door into the place staged and ready behind its first
+    /// cuts like the first: the staging passes to it when it holds that door's arrival (an
+    /// interior, staged whole; outdoors an arrival in the staged arrival's cell) and the
+    /// staged physics is ready there. Not while the place still loads, into another place,
+    /// outdoors in another cell, or with the physics not ready around the arrival: the black
+    /// is held there, the place staged again around that door.
+    #[test]
+    fn a_second_door_into_the_place_staged_and_ready_cuts() {
+        let (front, back) = (link(0x10, SALOON), DoorLink { arrival: ([-2500.0, 400.0, -50.0], 90.0), ..link(0x40, SALOON) });
+        let mut s = staged(front, Phase::Ready);
+        assert!(!s.pass_to(&back, false), "the physics not ready around its arrival");
+        assert!(s.pass_to(&back, true));
+        assert_eq!(s.place.map(|p| (p.link, p.phase)), Some((back, Phase::Ready)));
+        assert_eq!(s.cross(back, 3.0), SwapMode::Cut);
+        let mut s = staged(front, Phase::Loading);
+        assert!(!s.pass_to(&back, true), "still loading");
+        assert_eq!(s.cross(back, 3.0), SwapMode::Held);
+        let mut s = staged(front, Phase::Ready);
+        assert!(!s.pass_to(&link(0x30, SHACK), true), "another place");
+        // Outdoors: only an arrival in the staged arrival's cell is held by the staging.
+        let (street, yard) = (link(0x50, OUTSIDE), DoorLink { cell: 0xE2, ..link(0x60, OUTSIDE) });
+        let mut s = staged(street, Phase::Ready);
+        assert!(!s.pass_to(&yard, true), "outdoors in another cell");
+        assert_eq!(s.cross(yard, 3.0), SwapMode::Held);
+        let mut s = staged(street, Phase::Ready);
+        assert!(s.pass_to(&DoorLink { cell: street.cell, ..yard }, true));
+        assert_eq!(s.place.map(|p| p.link.door), Some(0x60));
     }
 
     /// #5771: the black after a swap, for nvforever's warming of the place entered: none

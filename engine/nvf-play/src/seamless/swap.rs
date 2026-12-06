@@ -144,6 +144,74 @@ fn carry_camera(cut: &PairTransform, t: &mut Transform) {
 mod tests {
     use super::*;
     use crate::space::{look_dir, look_rotation};
+    use bevy::ecs::message::Messages;
+    use fnv_sim::refs::{PlacedRef, Teleport};
+
+    const OUTSIDE: Location = Location { world: 0xA, interior: None };
+    const SALOON: Location = Location { world: 0xA, interior: Some(0x11) };
+    /// The exterior cell the saloon's outside door stands in.
+    const STREET: u32 = 0xE1;
+    /// Where the player stands outside, facing 40° and looking down a little.
+    const FEET: [f32; 3] = [90.0, 230.0, 10.0];
+    const EYE: [f32; 3] = [90.0, 230.0, 130.0];
+    /// The inside door's XTEL: where crossing back lands, in front of the outside door.
+    const BACK: [f32; 3] = [140.0, 230.0, 0.0];
+
+    /// The saloon's outside door 0x10, its partner inside 0x20 (in the saloon's cell 0x11).
+    fn saloon() -> super::super::DoorLink {
+        super::super::DoorLink { partner: 0x20, ..super::super::tests::link(0x10, SALOON) }
+    }
+
+    /// The two doors placed, each leading to the other.
+    fn doors(link: &super::super::DoorLink) -> [PlacedRef; 2] {
+        let door = |id: u32, cell: u32, to: u32, pos: [f32; 3], heading: f32| PlacedRef {
+            cell: Some(FormId(cell)),
+            stored_in: Some(FormId(cell)),
+            teleport: Some(Teleport { door: FormId(to), pos, rot: [0.0, 0.0, heading.to_radians()], no_alarm: false }),
+            ..crate::sim::placed_ref(id)
+        };
+        [door(link.door, STREET, link.partner, link.arrival.0, link.arrival.1), door(link.partner, link.cell, link.door, BACK, 200.0)]
+    }
+
+    /// The play side before a crossing: the player outside at `FEET` facing 40°, the camera
+    /// at their eye looking the same way, the simulation's player there too, and `link`'s far
+    /// side staged and ready, its physics a world of its own.
+    fn app(link: super::super::DoorLink) -> App {
+        let mut sim = SimState::over_placed(doors(&link));
+        let me = sim.world.get(FormId::PLAYER_REF).expect("the player's reference");
+        (me.cell, me.pos) = (Some(FormId(STREET)), FEET);
+        let mut app = App::new();
+        app.add_message::<PlaceSwap>()
+            .add_message::<StageEvent>()
+            .init_resource::<Time>()
+            .insert_resource(Staged { on: true, place: Some(StagedPlace { link, phase: Phase::Ready, since: 0.0, away_since: None }), ..default() })
+            .init_resource::<SwapCount>()
+            .init_resource::<PhysState>()
+            .insert_resource(StagedPhys(Some(Box::default())))
+            .insert_resource(Player { heading: 40f32.to_radians(), pitch: -0.2, eye_height: 120.0, feet: FEET, body_eye: None, body_view: None, placed: None })
+            .init_resource::<PlayerControl>()
+            .init_resource::<PlayerSeat>()
+            .insert_resource(OUTSIDE)
+            .insert_resource(sim)
+            .add_systems(Update, apply_swap);
+        app.world_mut().spawn((PlayerCamera, Transform::from_translation(to_bevy(EYE)).with_rotation(look_rotation(40f32.to_radians(), -0.2))));
+        app
+    }
+
+    /// The crossing through `link`'s door, as `fade::run` sends it.
+    fn crossing(link: &super::super::DoorLink) -> PlaceSwap {
+        PlaceSwap { from: OUTSIDE, to: link.dest, door: link.door, partner: link.partner, cell: link.cell, feet: link.arrival.0, heading_deg: link.arrival.1, mode: super::super::SwapMode::Cut }
+    }
+
+    fn camera(app: &mut App) -> Transform {
+        let mut q = app.world_mut().query_filtered::<&Transform, With<PlayerCamera>>();
+        *q.single(app.world()).expect("the player's camera")
+    }
+
+    fn stage_events(app: &App) -> Vec<StageEvent> {
+        let m = app.world().resource::<Messages<StageEvent>>();
+        m.get_cursor().read(m).copied().collect()
+    }
 
     fn close(a: [f32; 3], b: [f32; 3], eps: f32) -> bool {
         a.iter().zip(b).all(|(x, y)| (x - y).abs() < eps)
@@ -166,5 +234,63 @@ mod tests {
         assert!(close(to_game(t.rotation * Vec3::NEG_Z), look_dir(arrival_heading, -0.2), 1e-4), "{:?}", to_game(t.rotation * Vec3::NEG_Z));
         let c = carried(&cut, Crosshair::placed(eye, heading, -0.2, [90.0, 230.0, 100.0]));
         assert!(close(c.dir, look_dir(arrival_heading, -0.2), 1e-4) && close(c.camera, cut.point(eye), 1e-2));
+    }
+
+    /// #5771: a crossing into the staged place moves the player there in one frame: feet and
+    /// heading at the door's XTEL (the pitch kept), the camera with them, the place and the
+    /// simulation's player in the cell entered, one more camera cut counted; and the place
+    /// left becomes the staged place, ready, behind the door arrived at and leading back to
+    /// the door used (E on it cuts straight back), which nvforever is told of.
+    #[test]
+    fn a_crossing_moves_the_player_to_the_arrival_and_stages_the_place_left_behind_the_door_arrived_at() {
+        let link = saloon();
+        let mut app = app(link);
+        let swap = crossing(&link);
+        app.world_mut().write_message(swap);
+        app.update();
+        let heading = swap.heading_deg.to_radians();
+        let p = *app.world().resource::<Player>();
+        assert!(close(p.feet, swap.feet, 1e-3) && p.placed == Some(p.feet), "at the arrival: {:?}", p.feet);
+        assert!((p.heading - heading).abs() < 1e-6 && p.pitch == -0.2, "facing the arrival's way, the pitch kept: {} {}", p.heading, p.pitch);
+        assert_eq!(*app.world().resource::<Location>(), SALOON);
+        assert_eq!(*app.world().resource::<SwapCount>(), SwapCount(1));
+        assert!(app.world().resource::<PhysState>().player.is_some(), "the player's character is in the place entered's physics");
+        let me = app.world().resource::<SimState>().world.peek(FormId::PLAYER_REF).expect("the player's reference");
+        assert_eq!(me.cell, Some(FormId(swap.cell)));
+        assert!(close(me.pos, swap.feet, 1e-3) && (me.rot[2] - heading).abs() < 1e-6, "{:?} {:?}", me.pos, me.rot);
+        // The camera at the player's eye there, looking the way the player now faces.
+        let cam = camera(&mut app);
+        let eye = [swap.feet[0], swap.feet[1], swap.feet[2] + EYE[2] - FEET[2]];
+        assert!(close(to_game(cam.translation), eye, 1e-2), "{:?}", to_game(cam.translation));
+        assert!(close(to_game(cam.rotation * Vec3::NEG_Z), look_dir(heading, -0.2), 1e-4));
+        // The street is staged behind the saloon's inside door, leading back out.
+        let back = link.reversed(OUTSIDE, STREET, (BACK, heading_deg([0.0, 0.0, 200f32.to_radians()])));
+        let staged = app.world().resource::<Staged>().place.expect("the place left is staged");
+        assert_eq!((staged.link, staged.phase, staged.away_since), (back, Phase::Ready, None));
+        assert_eq!((back.door, back.partner, back.dest), (0x20, 0x10, OUTSIDE));
+        assert!(app.world().resource::<Staged>().ready_door(0x20), "E on the inside door cuts straight back");
+        assert_eq!(stage_events(&app), vec![StageEvent::Restaged(back)]);
+    }
+
+    /// #5771: a crossing of a door that is not the staged one (staging moved on meanwhile)
+    /// moves nothing: the player, the camera, the place, the simulation's player and the
+    /// crossings counted stay, and the staged place with them.
+    #[test]
+    fn a_crossing_of_another_door_than_the_staged_one_moves_nothing() {
+        let link = saloon();
+        let mut app = app(link);
+        let before = camera(&mut app);
+        app.world_mut().write_message(PlaceSwap { door: 0x30, partner: 0x31, ..crossing(&link) });
+        app.update();
+        let p = *app.world().resource::<Player>();
+        assert!(p.feet == FEET && p.placed.is_none() && (p.heading - 40f32.to_radians()).abs() < 1e-6, "{p:?}");
+        assert_eq!(*app.world().resource::<Location>(), OUTSIDE);
+        assert_eq!(*app.world().resource::<SwapCount>(), SwapCount(0));
+        assert_eq!(camera(&mut app), before);
+        let me = app.world().resource::<SimState>().world.peek(FormId::PLAYER_REF).expect("the player's reference");
+        assert_eq!((me.cell, me.pos), (Some(FormId(STREET)), FEET));
+        let staged = app.world().resource::<Staged>().place.expect("still staged");
+        assert_eq!((staged.link, staged.phase), (link, Phase::Ready));
+        assert!(stage_events(&app).is_empty());
     }
 }
