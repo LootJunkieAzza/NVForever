@@ -156,7 +156,7 @@ cell, the feet and the heading, by the character's ID (§3.2).
   of the host when it had none), or 30 s after the join choice, so the place a guest's own
   save left it at is never kept. At most 64 characters are kept.
 - **The answer.** To each join choice that shares progress, the host answers that guest
-  alone (`Progress::Spawn`, net `VERSION` 163): its saved place if it still exists in the
+  alone (`Progress::Spawn`, net `VERSION` 185): its saved place if it still exists in the
   load order, else "none".
 - **The guest.** The joining trip (`rejoin.rs`) waits up to 5 s for the answer when the guest
   shares progress, then goes to the saved place; with no place, no answer, sharing off, or

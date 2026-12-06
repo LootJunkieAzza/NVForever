@@ -84,12 +84,11 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// 142: a player's state carries its flashlight's look ([`PlayerState::light`], while
 /// [`flag::LIGHT`] is set).
 /// 150: the explosion item (`repl::Blast`, item kind 0x13, both ways).
-/// 163: the host's answer to a guest's join choice with the place its save kept for that
-/// character ([`progress::Progress::Spawn`], inside a `For`, host to guest). Merges after the open
-/// co-op PRs that hold 151-162.
+/// 185: the host's answer to a guest's join choice with the place its save kept for that
+/// character ([`progress::Progress::Spawn`], inside a `For`, host to guest).
 /// A game joins only a host of exactly its own version, so a build with the item and one
 /// without it never meet.
-pub const VERSION: u8 = 163;
+pub const VERSION: u8 = 185;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
 /// A peer that sends nothing for this long is lost (shown frozen, still in its slot).
