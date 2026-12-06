@@ -372,8 +372,10 @@ pub struct DoorClips {
 /// [design, #5771] What a door model's "Open" sequence moves, for a seamless door's
 /// generated swing (nvforever `doors`, nvf-play `seamless`): the highest rig nodes it
 /// moves (none of their ancestors moves; the root, whose transform a placement replaces,
-/// left out), the bounds of the shapes under them in the model's space at rest (min, max;
-/// `None` when no shape hangs there), the same for each of those nodes alone (a double door's
+/// left out), the bounds of the shapes under them in the model's space at rest as they turn
+/// about their hinges (min, max, thick as the leaf at its edges, its handles left out:
+/// `fnv_world::doorway::hinge_bounds`; `None` when no shape hangs there), the whole bounds of
+/// the shapes under each of those nodes alone (a double door's
 /// two leaves: `fnv_world::doorway::side_of`), when the first of them has turned a quarter
 /// turn from rest (seconds after the sequence's start; `None` when it never does), and whether
 /// one of them slides, lifts, rolls or tips from the sequence's start to its stop
@@ -408,9 +410,9 @@ impl DoorLeaf {
 }
 
 /// [`DoorLeaf`] of rig `nodes` (parents before children) under the "Open" sequence's
-/// `tracks` from `start` to `stop`, with the bounds of the rig's shapes in their own nodes'
-/// space (`shapes`: node, min, max).
-pub fn door_leaf(nodes: &[RigNode], tracks: &[(String, Arc<TransformTrack>)], start: f32, stop: f32, shapes: &[(usize, Vec3, Vec3)]) -> DoorLeaf {
+/// `tracks` from `start` to `stop`, with the points of the rig's shapes in their own nodes'
+/// space (`shapes`: node, points).
+pub fn door_leaf(nodes: &[RigNode], tracks: &[(String, Arc<TransformTrack>)], start: f32, stop: f32, shapes: &[(usize, Vec<Vec3>)]) -> DoorLeaf {
     let named = |name: &str| nodes.iter().position(|n| n.name.as_deref() == Some(name));
     let mut moved = vec![false; nodes.len()];
     for (name, track) in tracks {
@@ -431,19 +433,20 @@ pub fn door_leaf(nodes: &[RigNode], tracks: &[(String, Arc<TransformTrack>)], st
         model[k] = parent.map_or(Affine3A::IDENTITY, |p| model[p]) * n.local.compute_affine();
     }
     let grow = |b: Option<(Vec3, Vec3)>, q: Vec3| Some(b.map_or((q, q), |(a, z): (Vec3, Vec3)| (a.min(q), z.max(q))));
-    let (mut bounds, mut node_bounds) = (None, vec![None; top.len()]);
-    for &(k, lo, hi) in shapes {
-        let Some(t) = top_of.get(k).copied().flatten() else { continue };
+    let mut node_bounds = vec![None; top.len()];
+    let mut moved_points: Vec<[f32; 3]> = Vec::new();
+    for (k, points) in shapes {
+        let Some(t) = top_of.get(*k).copied().flatten() else { continue };
         let slot = top.iter().position(|&n| n == t);
-        for i in 0..8 {
-            let corner = Vec3::new(if i & 1 == 0 { lo.x } else { hi.x }, if i & 2 == 0 { lo.y } else { hi.y }, if i & 4 == 0 { lo.z } else { hi.z });
-            let q = model[k].transform_point3(corner);
-            bounds = grow(bounds, q);
+        for &p in points {
+            let q = model[*k].transform_point3(p);
+            moved_points.push(q.to_array());
             if let Some(s) = slot {
                 node_bounds[s] = grow(node_bounds[s], q);
             }
         }
     }
+    let bounds = fnv_world::doorway::hinge_bounds(moved_points).map(|(lo, hi)| (Vec3::from_array(lo), Vec3::from_array(hi)));
     let quarter = top.iter().find_map(|&k| {
         let (_, track) = tracks.iter().find(|(n, _)| nodes[k].name.as_deref() == Some(n.as_str()))?;
         quarter_turn(track, nodes[k].local.rotation, start, stop)
@@ -469,14 +472,14 @@ pub fn door_leaf(nodes: &[RigNode], tracks: &[(String, Arc<TransformTrack>)], st
 }
 
 /// [design, #5771] What one shape of a double door's model becomes when its drawing is split
-/// into its two leaves ([`plan_door_halves`]): it stays (the frame, a shape thicker than a
-/// leaf can be), swings whole with the leaf below (0) or above (1) the middle, or is cut in two,
-/// the triangles (as indices into its mesh's vertices) of each leaf.
+/// into its two leaves ([`plan_door_halves`]): it stays (the frame), swings whole with the leaf
+/// below (0) or above (1) the middle, or is cut into parts, the triangles (as indices into its
+/// mesh's vertices) that stay, those of the leaf below and those of the one above.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ShapeHalf {
     Stays,
     Leaf(usize),
-    Cut([Vec<u32>; 2]),
+    Cut([Vec<u32>; 3]),
 }
 
 /// [design, #5771] A double door's drawing split into its two leaves ([`plan_door_halves`]).
@@ -484,7 +487,9 @@ pub enum ShapeHalf {
 pub struct HalvesPlan {
     /// What each of the model's shapes becomes, in their order.
     pub shapes: Vec<ShapeHalf>,
-    /// The two leaves together, in the space of the shapes' transforms.
+    /// The two leaves together, in the space of the shapes' transforms, as they turn about
+    /// their hinges: thick as the leaves at their outer edges, their handles left out
+    /// (`fnv_world::doorway::hinge_bounds`).
     pub bounds: (Vec3, Vec3),
     /// Each leaf's width along the door's width axis, its triangles and the names of the
     /// shapes it holds (below the middle, then above).
@@ -494,35 +499,24 @@ pub struct HalvesPlan {
 }
 
 /// [design, #5771] A double door's drawing split into its two leaves, as drawn
-/// ([`ModelCtx::door_halves`]): [`HalvesPlan`] with the cut shapes' two meshes made.
+/// ([`ModelCtx::door_halves`]): [`HalvesPlan`] with the cut shapes' meshes made.
 #[derive(Debug)]
 pub struct DoorHalves {
     pub plan: HalvesPlan,
-    /// The meshes of each cut shape's two halves, by shape index.
-    pub cut: HashMap<usize, [Handle<Mesh>; 2]>,
+    /// The meshes of each cut shape's parts (that stays, below, above; `None` for one with no
+    /// triangle), by shape index.
+    pub cut: HashMap<usize, [Option<Handle<Mesh>>; 3]>,
 }
 
-/// One shape as [`plan_door_halves`] reads it: its name, its bounds in the space of its
-/// transform ([`PreparedModel::shape_bounds`]), its transform and its mesh's CPU copy.
-pub type HalvesInput<'a> = (Option<&'a str>, Option<(Vec3, Vec3)>, Affine3A, Option<&'a Mesh>);
+/// One shape as [`plan_door_halves`] reads it: its name, its transform and its mesh's CPU copy.
+pub type HalvesInput<'a> = (Option<&'a str>, Affine3A, Option<&'a Mesh>);
 
 /// [design, #5771] Split a double door's model (`shapes`) into its two leaves at the middle of
-/// its DOOR record's bounds `door` (`fnv_world::doorway::{width_axis, side_of}`): a shape
-/// thicker than a leaf can be (its frame) stays; one on one side of the middle swings with
-/// that leaf; one across it (a mesh holding both leaves) is cut into two by the side each of
-/// its triangles lies on. `Err` why not: a triangle across the middle, a shape across it with
-/// no CPU copy of its mesh, or two leaves that are no double door (`halves_fit`).
+/// its DOOR record's bounds `door`, by the connected pieces of its shapes
+/// (`fnv_world::doorway::leaf_pieces`: the frame stays, each leaf with its handles and hinge
+/// plates swings, one shape may hold all of them). `Err` why not: a triangle across the middle,
+/// or two leaves that are no double door (`halves_fit`).
 pub fn plan_door_halves(shapes: &[HalvesInput], door: ([f32; 3], [f32; 3])) -> Result<HalvesPlan, String> {
-    use fnv_world::doorway::{halves_fit, side_of, width_axis, LEAF_THICKNESS_MAX};
-    let (w, mid) = width_axis(door);
-    let thin = 1 - w;
-    let mut plan = HalvesPlan { shapes: Vec::new(), bounds: (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)), widths: [0.0; 2], triangles: [0; 2], names: Default::default() };
-    let mut along: [Option<(f32, f32)>; 2] = [None; 2];
-    let mut take = |plan: &mut HalvesPlan, leaf: usize, lo: Vec3, hi: Vec3| {
-        let a = &mut along[leaf];
-        *a = Some(a.map_or((lo[w], hi[w]), |(l, h)| (l.min(lo[w]), h.max(hi[w]))));
-        plan.bounds = (plan.bounds.0.min(lo), plan.bounds.1.max(hi));
-    };
     let indices = |m: &Mesh| -> Vec<u32> {
         match m.indices() {
             Some(bevy::mesh::Indices::U16(i)) => i.iter().map(|&v| u32::from(v)).collect(),
@@ -530,47 +524,44 @@ pub fn plan_door_halves(shapes: &[HalvesInput], door: ([f32; 3], [f32; 3])) -> R
             None => Vec::new(),
         }
     };
-    for &(name, bounds, transform, cpu) in shapes {
-        let Some((lo, hi)) = bounds.filter(|(lo, hi)| hi[thin] - lo[thin] <= LEAF_THICKNESS_MAX) else {
-            plan.shapes.push(ShapeHalf::Stays);
-            continue;
-        };
-        let tris = cpu.map_or(0, |m| indices(m).len() / 3);
-        if let Some(side) = side_of(lo[w], hi[w], mid) {
-            let leaf = usize::from(side > 0.0);
-            take(&mut plan, leaf, lo, hi);
-            plan.triangles[leaf] += tris;
-            plan.names[leaf].push(name.unwrap_or("?").to_string());
-            plan.shapes.push(ShapeHalf::Leaf(leaf));
-            continue;
-        }
-        let name = name.unwrap_or("?");
-        let Some(mesh) = cpu else { return Err(format!("{name} crosses the middle and its mesh has no CPU copy")) };
-        let Some(VertexAttributeValues::Float32x3(p)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else {
-            return Err(format!("{name} crosses the middle and has no positions"));
-        };
-        let at: Vec<Vec3> = p.iter().map(|v| transform.transform_point3(Vec3::from_array(*v))).collect();
-        let mut halves: [Vec<u32>; 2] = Default::default();
-        for t in indices(mesh).as_chunks::<3>().0 {
-            let ps: Vec<Vec3> = t.iter().filter_map(|&k| at.get(k as usize).copied()).collect();
-            let (a, z) = ps.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(a, z), p| (a.min(p[w]), z.max(p[w])));
-            let side = side_of(a, z, mid).ok_or_else(|| format!("a triangle of {name} crosses the middle ({a:.1} to {z:.1})"))?;
-            let leaf = usize::from(side > 0.0);
-            for &q in &ps {
-                take(&mut plan, leaf, q, q);
+    // Each shape's points where a reference draws them, and its triangles.
+    let read: Vec<(Vec<[f32; 3]>, Vec<[u32; 3]>)> = shapes
+        .iter()
+        .map(|&(_, transform, cpu)| match cpu.map(|m| (m.attribute(Mesh::ATTRIBUTE_POSITION), m)) {
+            Some((Some(VertexAttributeValues::Float32x3(p)), m)) => (
+                p.iter().map(|v| transform.transform_point3(Vec3::from_array(*v)).to_array()).collect(),
+                indices(m).as_chunks::<3>().0.to_vec(),
+            ),
+            _ => (Vec::new(), Vec::new()),
+        })
+        .collect();
+    let drawn: Vec<fnv_world::doorway::DrawnShape> = read.iter().map(|(p, t)| (p.as_slice(), t.as_slice())).collect();
+    let (sides, widths) = fnv_world::doorway::leaf_pieces(door, &drawn)?;
+    let mut plan = HalvesPlan { shapes: Vec::new(), bounds: (Vec3::ZERO, Vec3::ZERO), widths, triangles: [0; 2], names: Default::default() };
+    let mut leaf_points: Vec<[f32; 3]> = Vec::new();
+    for (((name, ..), (points, triangles)), sides) in shapes.iter().zip(&read).zip(&sides) {
+        let mut parts: [Vec<u32>; 3] = Default::default();
+        for (t, side) in triangles.iter().zip(sides) {
+            parts[side.map_or(0, |s| 1 + usize::from(s))].extend_from_slice(t);
+            if side.is_some() {
+                leaf_points.extend(t.iter().map(|&k| points[k as usize]));
             }
-            halves[leaf].extend_from_slice(t);
         }
-        for (leaf, tris) in halves.iter().enumerate().filter(|(_, t)| !t.is_empty()) {
-            plan.triangles[leaf] += tris.len() / 3;
-            plan.names[leaf].push(name.to_string());
+        for leaf in 0..2 {
+            if !parts[1 + leaf].is_empty() {
+                plan.triangles[leaf] += parts[1 + leaf].len() / 3;
+                plan.names[leaf].push(name.unwrap_or("?").to_string());
+            }
         }
-        plan.shapes.push(match (halves[0].is_empty(), halves[1].is_empty()) {
-            (false, false) => ShapeHalf::Cut(halves),
-            (below_empty, _) => ShapeHalf::Leaf(usize::from(below_empty)),
+        plan.shapes.push(match parts.iter().map(|p| !p.is_empty()).collect::<Vec<_>>()[..] {
+            [_, false, false] => ShapeHalf::Stays,
+            [false, true, false] => ShapeHalf::Leaf(0),
+            [false, false, true] => ShapeHalf::Leaf(1),
+            _ => ShapeHalf::Cut(parts),
         });
     }
-    plan.widths = halves_fit(door, along[0], along[1])?;
+    let (lo, hi) = fnv_world::doorway::hinge_bounds(leaf_points).ok_or("no leaf")?;
+    plan.bounds = (Vec3::from_array(lo), Vec3::from_array(hi));
     Ok(plan)
 }
 
@@ -1618,20 +1609,35 @@ impl ModelCtx<'_> {
         done
     }
 
+    /// [design, #5771] The bounds the single leaf drawn by model `path` turns about, in the
+    /// space a reference draws its shapes in (`fnv_world::doorway::hinge_bounds` of every
+    /// drawn shape's points: thick as the leaf at its edges, its handles left out); `None` for
+    /// a model that does not load or draws nothing.
+    pub fn leaf_hinges(&mut self, path: &str) -> Option<([f32; 3], [f32; 3])> {
+        let model = self.model_with_cpu(path)?;
+        let mut points: Vec<[f32; 3]> = Vec::new();
+        for s in &model.shapes {
+            if let Some(VertexAttributeValues::Float32x3(p)) = s.cpu.as_deref().and_then(|m| m.attribute(Mesh::ATTRIBUTE_POSITION)) {
+                points.extend(p.iter().map(|v| s.transform.transform_point3(Vec3::from_array(*v)).to_array()));
+            }
+        }
+        fnv_world::doorway::hinge_bounds(points)
+    }
+
     fn split_door(&mut self, path: &str, door: ([f32; 3], [f32; 3])) -> Result<DoorHalves, String> {
         let model = self.model_with_cpu(path).ok_or("its model does not load")?;
-        let inputs: Vec<HalvesInput> = model.shapes.iter().enumerate()
-            .map(|(i, s)| (s.name.as_deref(), model.shape_bounds.get(i).copied().flatten(), s.transform, s.cpu.as_deref()))
-            .collect();
+        let inputs: Vec<HalvesInput> = model.shapes.iter().map(|s| (s.name.as_deref(), s.transform, s.cpu.as_deref())).collect();
         let plan = plan_door_halves(&inputs, door)?;
         let mut cut = HashMap::new();
         for (i, half) in plan.shapes.iter().enumerate() {
             let (ShapeHalf::Cut(tris), Some(cpu)) = (half, model.shapes[i].cpu.as_deref()) else { continue };
             cut.insert(i, tris.clone().map(|t| {
-                let mut m = cpu.clone();
-                m.insert_indices(bevy::mesh::Indices::U32(t));
-                m.asset_usage = RenderAssetUsages::RENDER_WORLD;
-                self.meshes.add(m)
+                (!t.is_empty()).then(|| {
+                    let mut m = cpu.clone();
+                    m.insert_indices(bevy::mesh::Indices::U32(t));
+                    m.asset_usage = RenderAssetUsages::RENDER_WORLD;
+                    self.meshes.add(m)
+                })
             }));
         }
         Ok(DoorHalves { plan, cut })
@@ -2155,8 +2161,8 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, keep_cpu: bool, firs
     // Shapes without the window flag drawn with an environment map, each with how
     // (nif.md §6 "Environment maps on other shapes").
     let mut other_env: Vec<String> = Vec::new();
-    // The rig's shapes' bounds in their own nodes' space (node, min, max), for a door's leaf.
-    let mut rig_bounds: Vec<(usize, Vec3, Vec3)> = Vec::new();
+    // A door rig's shapes' points in their own nodes' space (node, points), for its leaf.
+    let mut rig_points: Vec<(usize, Vec<Vec3>)> = Vec::new();
     for o in objects.iter().filter(|o| !o.is_node) {
         // Walk to the root: accumulate the transform below the root's own and look
         // for hidden ancestors.
@@ -2249,16 +2255,25 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, keep_cpu: bool, firs
             other_env.push(format!("{shape_name} ({})", crate::env_map::describe(props.textures.get(4).map_or("-", String::as_str), &material)));
         }
         let mut own: Option<(Vec3, Vec3)> = None;
+        // A door rig's shape keeps its points for its leaf's hinges ([`door_leaf`]).
+        let door_shape = rig.as_ref().filter(|(r, _)| r.door.is_some()).and_then(|(_, index)| index.get(&o.block).copied());
+        let mut points: Vec<Vec3> = Vec::new();
         if let Some(VertexAttributeValues::Float32x3(p)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) {
             for v in p {
                 let v = Vec3::from_array(*v);
                 own = Some(own.map_or((v, v), |(lo, hi)| (lo.min(v), hi.max(v))));
+                if door_shape.is_some() {
+                    points.push(v);
+                }
                 let q = (out.root * t).transform_point3(v);
                 out.bounds = Some(match out.bounds {
                     None => (q, q),
                     Some((lo, hi)) => (lo.min(q), hi.max(q)),
                 });
             }
+        }
+        if let Some(node) = door_shape.filter(|_| !points.is_empty()) {
+            rig_points.push((node, points));
         }
         if skin.is_some() {
             out.skinned += 1;
@@ -2301,7 +2316,6 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, keep_cpu: bool, firs
                 let (e, m) = props.emissive_parts();
                 let look = (shape_name.clone(), e, m, props.alpha_part());
                 r.shapes.push(RigShape { node, mesh, material: material.clone(), skin, look, refraction: props.refraction_part(), animated, morph: managed_morph, block: o.block as u32 });
-                rig_bounds.extend(own.map(|(lo, hi)| (node, lo, hi)));
             }
         }
         // A shape only a visibility track shows is the rig's alone.
@@ -2351,7 +2365,7 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, keep_cpu: bool, firs
     if attachments { out.objects = attachment::objects(&objects, &dec, &shape_objects, rig.as_ref().map(|(_, index)| index)); }
     rejected.report(path);
     if let Some((Rig { nodes, door: Some(d), .. }, _)) = rig.as_mut() {
-        d.leaf = Some(door_leaf(nodes, &d.open.tracks, d.open.start, d.open.stop, &rig_bounds));
+        d.leaf = Some(door_leaf(nodes, &d.open.tracks, d.open.start, d.open.stop, &rig_points));
     }
     out.rig = rig.map(|(r, _)| r);
     Ok(out)
@@ -2379,10 +2393,17 @@ mod tests {
         assert!(share_material_tracks(&mut clip, &sharers, &HashMap::new(), &names).is_empty());
     }
 
+    /// The corners of each box (node, min, max) as that node's shape's points.
+    fn corners(boxes: &[(usize, Vec3, Vec3)]) -> Vec<(usize, Vec<Vec3>)> {
+        boxes.iter().map(|&(k, lo, hi)| (k, (0..8).map(|i| Vec3::new([lo.x, hi.x][i & 1], [lo.y, hi.y][(i >> 1) & 1], [lo.z, hi.z][i >> 2])).collect())).collect()
+    }
+
     /// #5771: a seamless door swings what its Open sequence moves: the highest node it turns
     /// (not the frame beside it, whose track only holds its stored pose, nor the root), with
-    /// the bounds of the shapes under that node in the model's space, and the time the node has
-    /// turned a quarter turn (a sequence that turns it half a turn: half way through).
+    /// the bounds of the shapes under that node in the model's space, as thick as the leaf at
+    /// its edges (its handle, standing out of both faces in its middle, left out: hinged on
+    /// them it stood open off its jamb), and the time the node has turned a quarter turn (a
+    /// sequence that turns it half a turn: half way through).
     #[test]
     fn a_doors_leaf_is_what_its_open_sequence_moves() {
         use fnv_nif::anim::{Key, KeyKind, Keys};
@@ -2407,12 +2428,14 @@ mod tests {
         };
         let held = TransformTrack { translation: Channel::Static(Some([0.0; 3])), rotation: Channel::Static(Some(rot_z(0.0))), ..turn.clone() };
         let tracks = vec![("Door".to_string(), Arc::new(turn.clone())), ("Leaf".to_string(), Arc::new(turn)), ("Frame".to_string(), Arc::new(held))];
-        let shapes = [(3, Vec3::new(-2.0, -50.0, 0.0), Vec3::new(2.0, 0.0, 200.0)), (5, Vec3::new(-8.0, -60.0, 0.0), Vec3::new(8.0, 60.0, 210.0))];
+        // The leaf's slab and, under the same node, a handle 10 thick through it.
+        let shapes = corners(&[(3, Vec3::new(-2.0, -50.0, 0.0), Vec3::new(2.0, 0.0, 200.0)), (3, Vec3::new(-5.0, -30.0, 90.0), Vec3::new(5.0, -20.0, 100.0)), (5, Vec3::new(-8.0, -60.0, 0.0), Vec3::new(8.0, 60.0, 210.0))]);
         let leaf = door_leaf(&nodes, &tracks, 0.0, 2.0, &shapes);
         assert_eq!(leaf.nodes, [2], "the leaf's node, not the root nor the frame");
         let (lo, hi) = leaf.bounds.expect("a shape under the leaf");
-        assert!(lo.abs_diff_eq(Vec3::new(2.0, 10.0, 0.0), 1e-4) && hi.abs_diff_eq(Vec3::new(6.0, 60.0, 200.0), 1e-4), "{lo} {hi}");
-        assert_eq!(leaf.node_bounds, vec![leaf.bounds], "one node: its bounds are the leaf's");
+        assert!(lo.abs_diff_eq(Vec3::new(2.0, 10.0, 0.0), 1e-4) && hi.abs_diff_eq(Vec3::new(6.0, 60.0, 200.0), 1e-4), "the slab, not its handle: {lo} {hi}");
+        let (lo, hi) = leaf.node_bounds[0].expect("its node's shapes");
+        assert!(lo.abs_diff_eq(Vec3::new(-1.0, 10.0, 0.0), 1e-4) && hi.abs_diff_eq(Vec3::new(9.0, 60.0, 200.0), 1e-4), "its node's: the handle too: {lo} {hi}");
         let quarter = leaf.quarter.expect("it turns half a turn");
         assert!((quarter - 1.0).abs() < 0.02, "{quarter}");
         assert!(!leaf.plays, "a leaf that swings: its generated swing stands in for its sequence");
@@ -2447,7 +2470,7 @@ mod tests {
             per_cycle: None,
         };
         let tracks = vec![("DoorSm03L".to_string(), Arc::new(turn(-1.5))), ("DoorSm03R".to_string(), Arc::new(turn(1.5)))];
-        let shapes = [(3, Vec3::new(-2.0, 0.0, 0.0), Vec3::new(2.0, 104.0, 175.0)), (5, Vec3::new(-2.0, -104.0, 0.0), Vec3::new(2.0, 0.0, 175.0)), (6, Vec3::new(-16.0, -112.0, 0.0), Vec3::new(16.0, 112.0, 176.0))];
+        let shapes = corners(&[(3, Vec3::new(-2.0, 0.0, 0.0), Vec3::new(2.0, 104.0, 175.0)), (5, Vec3::new(-2.0, -104.0, 0.0), Vec3::new(2.0, 0.0, 175.0)), (6, Vec3::new(-16.0, -112.0, 0.0), Vec3::new(16.0, 112.0, 176.0))]);
         let leaf = door_leaf(&nodes, &tracks, 0.0, 1.0, &shapes);
         assert_eq!(leaf.nodes, [2, 4]);
         let along = |b: Option<(Vec3, Vec3)>| b.map(|(lo, hi)| (lo.y, hi.y));
@@ -2484,7 +2507,7 @@ mod tests {
             per_cycle: None,
         };
         let tracks = vec![("VDoorTop02".to_string(), Arc::new(lift([0.0, 0.0, 26.0], [0.0, 0.0, 172.0]))), ("VDoorBottom02".to_string(), Arc::new(lift([0.0; 3], [0.0, 0.0, -25.0])))];
-        let shapes = [(3, Vec3::new(-10.0, -78.0, 0.0), Vec3::new(10.0, 78.0, 175.0)), (5, Vec3::new(-10.0, -78.0, 0.0), Vec3::new(10.0, 78.0, 26.0))];
+        let shapes = corners(&[(3, Vec3::new(-10.0, -78.0, 0.0), Vec3::new(10.0, 78.0, 175.0)), (5, Vec3::new(-10.0, -78.0, 0.0), Vec3::new(10.0, 78.0, 26.0))]);
         let leaf = door_leaf(&nodes, &tracks, 0.0, 1.33, &shapes);
         assert_eq!(leaf.nodes, [2, 4]);
         assert!(leaf.plays, "its halves lift apart");
@@ -2503,6 +2526,10 @@ mod tests {
             at.extend(p);
             tris.extend(t);
         }
+        mesh_of(at, tris)
+    }
+
+    fn mesh_of(at: Vec<[f32; 3]>, tris: Vec<u32>) -> Mesh {
         Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::all())
             .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, at)
             .with_inserted_indices(bevy::mesh::Indices::U32(tris))
@@ -2510,36 +2537,51 @@ mod tests {
 
     const DOUBLE: ([f32; 3], [f32; 3]) = ([-16.0, -112.0, 0.0], [16.0, 112.0, 176.0]);
 
-    /// #5771: one mesh holding both leaves of a double door is cut by the side of the middle
-    /// each triangle lies on, the frame (thicker than a leaf) stays, and a shape on one side
-    /// swings whole with that leaf.
+    /// #5771: one mesh holding a double door's frame, both leaves and a handle
+    /// (`offdoorwooddoublestatic.nif` is one such shape) is cut by its connected pieces: the
+    /// frame (deeper than a leaf) and a trim strip beside a leaf stay, each leaf goes with its
+    /// side, the handle with the leaf it lies on; a shape on one side swings whole.
     #[test]
-    fn a_double_doors_one_mesh_is_cut_into_its_two_leaves() {
-        let both = door_mesh(&[(-108.0, -2.0), (2.0, 108.0)]);
-        let handle = door_mesh(&[(60.0, 70.0)]);
-        let shapes: [HalvesInput; 3] = [
-            (Some("Leaves"), Some((Vec3::new(0.0, -108.0, 0.0), Vec3::new(0.0, 108.0, 175.0))), Affine3A::IDENTITY, Some(&both)),
-            (Some("Frame"), Some((Vec3::new(-16.0, -112.0, 0.0), Vec3::new(16.0, 112.0, 176.0))), Affine3A::IDENTITY, None),
-            (Some("Handle"), Some((Vec3::new(-3.0, 60.0, 80.0), Vec3::new(3.0, 70.0, 90.0))), Affine3A::IDENTITY, Some(&handle)),
-        ];
+    fn a_double_doors_one_mesh_is_cut_into_its_frame_and_two_leaves() {
+        // Leaves (two quads, vertices 0-7), the frame's header (a triangle 32 deep, 8-10), a
+        // handle on the upper leaf (11-14), a strip outside the upper leaf's width (15-18).
+        let (mut at, mut tris) = (Vec::new(), Vec::new());
+        for (y0, y1) in [(-108.0, -2.0), (2.0, 108.0)] {
+            let (p, t) = door_quad(y0, y1, at.len() as u32);
+            at.extend(p);
+            tris.extend(t);
+        }
+        let b = at.len() as u32;
+        at.extend([[-16.0, -112.0, 176.0], [16.0, -112.0, 176.0], [16.0, 112.0, 176.0]]);
+        tris.extend([b, b + 1, b + 2]);
+        for (y0, y1, x) in [(60.0, 70.0, 3.0), (109.0, 111.0, 0.0)] {
+            let (p, t) = door_quad(y0, y1, at.len() as u32);
+            at.extend(p.map(|[_, y, z]| [x, y, z * 0.2 + 70.0]));
+            tris.extend(t);
+        }
+        let door = mesh_of(at, tris);
+        let other = door_mesh(&[(-100.0, -60.0)]);
+        let shapes: [HalvesInput; 2] = [(Some("Door"), Affine3A::IDENTITY, Some(&door)), (Some("Panel"), Affine3A::IDENTITY, Some(&other))];
         let plan = plan_door_halves(&shapes, DOUBLE).expect("it splits");
-        assert_eq!(plan.shapes, vec![ShapeHalf::Cut([vec![0, 1, 2, 0, 2, 3], vec![4, 5, 6, 4, 6, 7]]), ShapeHalf::Stays, ShapeHalf::Leaf(1)]);
-        assert_eq!(plan.triangles, [2, 4]);
-        assert_eq!(plan.names, [vec!["Leaves".to_string()], vec!["Leaves".to_string(), "Handle".to_string()]]);
+        assert_eq!(
+            plan.shapes,
+            vec![ShapeHalf::Cut([vec![8, 9, 10, 15, 16, 17, 15, 17, 18], vec![0, 1, 2, 0, 2, 3], vec![4, 5, 6, 4, 6, 7, 11, 12, 13, 11, 13, 14]]), ShapeHalf::Leaf(0)]
+        );
+        assert_eq!(plan.triangles, [4, 4]);
+        assert_eq!(plan.names, [vec!["Door".to_string(), "Panel".to_string()], vec!["Door".to_string()]]);
         assert!((plan.widths[0] - 106.0).abs() < 1e-3 && (plan.widths[1] - 106.0).abs() < 1e-3, "{:?}", plan.widths);
     }
 
-    /// #5771: a wide single-piece door whose triangles span the middle cannot be split, and
-    /// one with nothing on a side is no double door: both stay doors that fade.
+    /// #5771: a wide single-piece door whose triangles span the middle is not cut (a drawing
+    /// is not clipped), and one with nothing on a side is no double door: both stay doors that
+    /// fade.
     #[test]
     fn a_double_door_that_does_not_split_cleanly_is_refused() {
         let slab = door_mesh(&[(-108.0, 108.0)]);
-        let shapes: [HalvesInput; 1] = [(Some("Slab"), Some((Vec3::new(0.0, -108.0, 0.0), Vec3::new(0.0, 108.0, 175.0))), Affine3A::IDENTITY, Some(&slab))];
-        let why = plan_door_halves(&shapes, DOUBLE).expect_err("one piece across the middle");
-        assert!(why.contains("crosses the middle"), "{why}");
+        let why = plan_door_halves(&[(Some("Slab"), Affine3A::IDENTITY, Some(&slab))], DOUBLE).expect_err("one piece across the middle");
+        assert!(why.contains("across the middle"), "{why}");
         let one = door_mesh(&[(2.0, 108.0)]);
-        let shapes: [HalvesInput; 1] = [(Some("Right"), Some((Vec3::new(0.0, 2.0, 0.0), Vec3::new(0.0, 108.0, 175.0))), Affine3A::IDENTITY, Some(&one))];
-        assert!(plan_door_halves(&shapes, DOUBLE).is_err(), "nothing below the middle");
+        assert!(plan_door_halves(&[(Some("Right"), Affine3A::IDENTITY, Some(&one))], DOUBLE).is_err(), "nothing below the middle");
     }
 
     #[test]

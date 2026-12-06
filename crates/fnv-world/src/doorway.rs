@@ -80,12 +80,14 @@ impl DoorFrame {
 /// A door's frame from its placement and its model's object bounds (OBND, model space,
 /// min and max), with `front` a point on the door's front side (where arrivals stand).
 /// The thin horizontal axis of the bounds is the leaf's normal; the other horizontal axis
-/// is the width. `None` when the door is not upright ([`UPRIGHT_MIN`]) or its bounds are
-/// not finite and positive [design, #5771].
+/// is the width. A flat door has a frame too: a cloth flap drawn as one plane
+/// (`wastelandmarqueedoor01.nif`, 104 wide and 160 high, has no thickness [observed: its
+/// shape's vertices, 2026-12-05]). `None` when the door is not upright ([`UPRIGHT_MIN`]) or
+/// its bounds are not finite, or have no width or no height [design, #5771].
 pub fn door_frame(pos: [f32; 3], rot: [f32; 3], scale: f32, bounds: ([f32; 3], [f32; 3]), front: [f32; 3]) -> Option<DoorFrame> {
     let (min, max) = bounds;
     let ext = [max[0] - min[0], max[1] - min[1], max[2] - min[2]];
-    if !(scale.is_finite() && scale > 0.0) || ext.iter().any(|e| !(e.is_finite() && *e > 0.0)) {
+    if !(scale.is_finite() && scale > 0.0) || ext.iter().any(|e| !(e.is_finite() && *e >= 0.0)) || ext[2] <= 0.0 || ext[0].max(ext[1]) <= 0.0 {
         return None;
     }
     let r = ref_rotation(rot);
@@ -172,9 +174,14 @@ pub enum DoorKind {
     /// door's panels, a gate's: `crate::gate::plays`): it plays its own Open and Close, on
     /// their own timing, as the pair's motion ([`classify_played`]) [design, #5771].
     Played,
+    /// No leaf at all: a door whose model draws nothing but darkness (an invisible door in a
+    /// cave mouth, a force field's, a black curtain: `crate::opening::shows_nothing`), framed at
+    /// the front face of its box (`crate::opening::opening_frame`). Its pair stands open while
+    /// its far side is ready, and the player walks in [design, #5771].
+    Opening,
     /// Anything else eligible (gates without an Open sequence, ladders, hatches, elevators,
-    /// force fields, a wide door whose model does not split into two leaves): through at once
-    /// behind a short fade.
+    /// a wide door whose model does not split into two leaves): through at once behind a
+    /// short fade.
     Instant,
 }
 
@@ -196,12 +203,21 @@ pub struct DoorInputs {
     /// what its Open sequence moves stands on both sides of it, or its shapes split there
     /// (nvf-assets `ModelCtx::door_halves`). Not known from the records alone.
     pub two_leaves: bool,
+    /// The fade exception its model alone makes (`crate::door_shape::model_fade_exception`:
+    /// an elevator's door, the Legion's whole tent): such a door keeps the short fade
+    /// [owner 2026-12-05].
+    pub model_fade: Option<crate::door_shape::FadeException>,
 }
 
 /// Rules of [`classify`] [design, #5771; tunable, see the survey counts in
-/// docs/design/seamless-doors.md].
+/// docs/design/seamless-doors.md]. The arrival marker only has to show which side of the
+/// opening is its front: walking maps opening onto opening, wherever the marker stands. The
+/// front reach was 256 until the all-doors survey of 2026-12-05 (owner: every door seamless):
+/// 15 markers of mutual links stood 257-672 in front (the utility doors `utldoor01.nif` 257-607,
+/// the hotel doors 304, the cave and tunnel doors 208-666), none further but one 1700 to the
+/// side of a cracked gear door [observed: `fnvtool sim seamless-doors`].
 pub const MARKER_SIDE: f32 = 64.0;
-pub const MARKER_FRONT_MAX: f32 = 256.0;
+pub const MARKER_FRONT_MAX: f32 = 768.0;
 /// Arrival marker height in the frame (`z`, from the opening's bottom). Walking maps
 /// opening bottom onto opening bottom, so the marker only has to show which side is the
 /// front; a door at the top of porch steps has its marker at their foot (the saloon's
@@ -209,7 +225,9 @@ pub const MARKER_FRONT_MAX: f32 = 256.0;
 /// the first survey of 2026-12-04 (40 markers 13-24 below, 9 at 60-72 above), then the
 /// floor went to -96: 25 markers of the masters' seamless links stand 24-83 below (the
 /// next lower one is 371 below), and the doors of walk class went from 494 to 512
-/// (docs/design/seamless-doors.md §4) [design, #5771].
+/// (docs/design/seamless-doors.md §4). Above, the marker may stand anywhere within the
+/// opening's height when that is more than [`MARKER_ABOVE`] (a tall cave mouth's arrivals
+/// stand 66-287 up its 364-1006 [observed: the all-doors survey, 2026-12-05]) [design, #5771].
 pub const MARKER_BELOW: f32 = -96.0;
 pub const MARKER_ABOVE: f32 = 72.0;
 /// Widened from the plan's 40..130 after the survey: single doors whose bounds take in
@@ -230,10 +248,22 @@ pub const SPLIT_REACH: f32 = 8.0;
 /// ... and be this much wider than half the door ([`halves_fit`]) [design, #5771].
 pub const SPLIT_MARGIN: f32 = 8.0;
 
+/// The DOOR flags that keep a door from swinging ([`classify`]): Automatic (none of the
+/// masters' load doors carries it; what an automatic door does is not modelled), Sliding (a
+/// door flagged so with no sequence of its own does not swing; one whose Open sequence slides
+/// plays it, [`classify_played`]). Minimal Use (an AI hint: actors use such a door only when
+/// they must) and Hidden (left off the local map) say nothing of how a door moves: such doors
+/// swing as the rest (owner 2026-12-05: every door seamless; 28 Minimal Use and 8 Hidden load
+/// doors in the masters [observed: `fnvtool sim door-models`, 2026-12-05]) [design, #5771].
+pub const KEEPS_WHOLE: u8 = door_flags::SLIDING | door_flags::AUTOMATIC;
+
 /// The kind of a door, with the reason when it is [`DoorKind::Instant`] ("" otherwise).
 pub fn classify(i: &DoorInputs) -> (DoorKind, &'static str) {
+    if let Some(e) = i.model_fade {
+        return (DoorKind::Instant, e.label());
+    }
     let Some(f) = i.frame else { return (DoorKind::Instant, "not upright or no bounds") };
-    if i.flags & (door_flags::MINIMAL_USE | door_flags::HIDDEN | door_flags::SLIDING | door_flags::AUTOMATIC) != 0 {
+    if i.flags & KEEPS_WHOLE != 0 {
         return (DoorKind::Instant, "flag");
     }
     if i.other_sequences {
@@ -263,7 +293,7 @@ pub fn classify(i: &DoorInputs) -> (DoorKind, &'static str) {
 fn arrives_in_front(f: &DoorFrame, marker: Option<[f32; 3]>) -> bool {
     marker.is_some_and(|m| {
         let [mu, mn, mz] = f.local(m);
-        mu.abs() <= f.half_width + MARKER_SIDE && mn > 0.0 && mn <= MARKER_FRONT_MAX && (MARKER_BELOW..=MARKER_ABOVE).contains(&mz)
+        mu.abs() <= f.half_width + MARKER_SIDE && mn > 0.0 && mn <= MARKER_FRONT_MAX && (MARKER_BELOW..=MARKER_ABOVE.max(f.height)).contains(&mz)
     })
 }
 
@@ -282,8 +312,11 @@ pub const PLAYED_HEIGHT_RANGE: std::ops::RangeInclusive<f32> = 100.0..=640.0;
 /// and [`PLAYED_HEIGHT_RANGE`]. Its thickness and its halves do not count: what moves, and
 /// how, is the model's own.
 pub fn classify_played(i: &DoorInputs) -> (DoorKind, &'static str) {
+    if let Some(e) = i.model_fade {
+        return (DoorKind::Instant, e.label());
+    }
     let Some(f) = i.frame else { return (DoorKind::Instant, "not upright or no bounds") };
-    if i.flags & (door_flags::MINIMAL_USE | door_flags::HIDDEN | door_flags::AUTOMATIC) != 0 {
+    if i.flags & door_flags::AUTOMATIC != 0 {
         return (DoorKind::Instant, "flag");
     }
     if i.other_sequences {
@@ -336,15 +369,143 @@ pub fn halves_fit(bounds: ([f32; 3], [f32; 3]), below: Option<(f32, f32)>, above
     }
 }
 
+/// A shape of a double door's drawing as [`leaf_pieces`] reads it: its points (in the space
+/// of the door's bounds, its placement in the model applied) and its triangles.
+pub type DrawnShape<'a> = (&'a [[f32; 3]], &'a [[u32; 3]]);
+
+/// A double door's leaf drawn by its connected pieces ([`leaf_pieces`]) is at least this share
+/// of half the door's width and of its height [design, #5771].
+pub const LEAF_MIN_SHARE: f32 = 0.5;
+
+/// [design, #5771] A double door's drawing (`shapes`) split into its two leaves at the middle
+/// of its bounds `bounds` (OBND, [`width_axis`]): for each shape, each triangle's leaf (0 below
+/// the middle, 1 above) or `None` where it stays (the frame), and the two leaves' widths
+/// ([`halves_fit`]); `Err` why not. Read by connected pieces (triangles sharing a point, welded
+/// by position: one shape may hold the frame and both leaves, `offdoorwooddoublestatic.nif`):
+/// a piece thicker than a leaf can be ([`LEAF_THICKNESS_MAX`]) stays; a piece on one side
+/// ([`side_of`]) goes with that side's leaf; a piece across the middle by its triangles' sides
+/// (one of them across it: `Err`, a drawing is not clipped). A leaf is the widest piece on its
+/// side (its panel); the others on that side go with it only when they lie within its width
+/// and height (a handle, a hinge plate), else they stay (a strip of the frame). A leaf narrower
+/// than [`LEAF_MIN_SHARE`] of half the door, or lower than that share of its height, is no
+/// leaf (a railing of a stair model is no door: `Err`).
+pub fn leaf_pieces(bounds: ([f32; 3], [f32; 3]), shapes: &[DrawnShape]) -> Result<(Vec<Vec<Option<u8>>>, [f32; 2]), String> {
+    let (w, mid) = width_axis(bounds);
+    let thin = 1 - w;
+    type Box3 = ([f32; 3], [f32; 3]);
+    let grow = |b: Option<Box3>, p: [f32; 3]| Some(b.map_or((p, p), |(lo, hi): Box3| (std::array::from_fn(|k| lo[k].min(p[k])), std::array::from_fn(|k| hi[k].max(p[k])))));
+    // Candidates: (shape, triangles, side, bounds).
+    let mut candidates: Vec<(usize, Vec<usize>, usize, Box3)> = Vec::new();
+    let mut out: Vec<Vec<Option<u8>>> = shapes.iter().map(|(_, t)| vec![None; t.len()]).collect();
+    for (s, &(points, triangles)) in shapes.iter().enumerate() {
+        // Pieces: triangles joined by a shared point (by position, to a hundredth).
+        let key = |k: u32| points.get(k as usize).map(|p| p.map(|v| (v * 100.0).round() as i64));
+        let mut parent: Vec<usize> = (0..triangles.len()).collect();
+        fn root(parent: &mut [usize], mut i: usize) -> usize {
+            while parent[i] != i {
+                parent[i] = parent[parent[i]];
+                i = parent[i];
+            }
+            i
+        }
+        let mut first: std::collections::HashMap<[i64; 3], usize> = std::collections::HashMap::new();
+        for (i, t) in triangles.iter().enumerate() {
+            for &k in t {
+                let Some(p) = key(k) else { continue };
+                let j = *first.entry(p).or_insert(i);
+                let (a, b) = (root(&mut parent, i), root(&mut parent, j));
+                parent[a] = b;
+            }
+        }
+        let mut pieces: std::collections::BTreeMap<usize, Vec<usize>> = std::collections::BTreeMap::new();
+        for i in 0..triangles.len() {
+            let r = root(&mut parent, i);
+            pieces.entry(r).or_default().push(i);
+        }
+        let bounds_of = |tris: &[usize]| tris.iter().flat_map(|&i| triangles[i]).filter_map(|k| points.get(k as usize).copied()).fold(None, grow);
+        for tris in pieces.into_values() {
+            let Some((lo, hi)) = bounds_of(&tris) else { continue };
+            if hi[thin] - lo[thin] > LEAF_THICKNESS_MAX {
+                continue;
+            }
+            if let Some(side) = side_of(lo[w], hi[w], mid) {
+                candidates.push((s, tris, usize::from(side > 0.0), (lo, hi)));
+                continue;
+            }
+            let mut halves: [Vec<usize>; 2] = Default::default();
+            for i in tris {
+                let Some((a, z)) = bounds_of(&[i]) else { continue };
+                let side = side_of(a[w], z[w], mid).ok_or_else(|| format!("a triangle across the middle ({:.1} to {:.1})", a[w], z[w]))?;
+                halves[usize::from(side > 0.0)].push(i);
+            }
+            for (side, tris) in halves.into_iter().enumerate().filter(|(_, t)| !t.is_empty()) {
+                let b = bounds_of(&tris).expect("triangles with points");
+                candidates.push((s, tris, side, b));
+            }
+        }
+    }
+    let mut along: [Option<(f32, f32)>; 2] = [None; 2];
+    for side in 0..2 {
+        let mine = || candidates.iter().filter(move |c| c.2 == side);
+        let Some(leaf) = mine().max_by(|a, b| (a.3 .1[w] - a.3 .0[w]).total_cmp(&(b.3 .1[w] - b.3 .0[w]))).map(|c| c.3) else { continue };
+        let (half, height) = ((bounds.1[w] - bounds.0[w]) * 0.5, bounds.1[2] - bounds.0[2]);
+        if leaf.1[w] - leaf.0[w] < LEAF_MIN_SHARE * half || leaf.1[2] - leaf.0[2] < LEAF_MIN_SHARE * height {
+            return Err(format!("the widest piece on the {} side is {:.0} by {:.0}, no leaf of a door {:.0} by {:.0}", ["lower", "upper"][side], leaf.1[w] - leaf.0[w], leaf.1[2] - leaf.0[2], 2.0 * half, height));
+        }
+        let within = |(lo, hi): Box3| [w, 2].iter().all(|&k| lo[k] >= leaf.0[k] - 1.0 && hi[k] <= leaf.1[k] + 1.0);
+        for (s, tris, _, b) in mine().filter(|c| within(c.3)) {
+            for &i in tris {
+                out[*s][i] = Some(side as u8);
+            }
+            along[side] = Some(along[side].map_or((b.0[w], b.1[w]), |(l, h)| (l.min(b.0[w]), h.max(b.1[w]))));
+        }
+    }
+    let widths = halves_fit(bounds, along[0], along[1])?;
+    Ok((out, widths))
+}
+
+/// How near either end of a leaf's width its points measure its thickness for
+/// [`hinge_bounds`]: its edge's own points, not a hinge pin's or a plate's a little in from it
+/// [design, #5771].
+pub const EDGE_BAND: f32 = 0.25;
+
+/// [design, #5771] The bounds a leaf turns about (model space, min and max; `None` for no
+/// points): those of its `points`, their thickness (the shorter horizontal axis,
+/// [`width_axis`]) taken from the points at the two ends of their width alone (within
+/// [`EDGE_BAND`]). A door's handles stand out of both faces of its leaf away from its edges, so
+/// the whole leaf's bounds are thicker than the leaf (`nv_prospectorsaloon_door.nif`'s 16 for
+/// a slab of 6, `offdoorwooddoublestatic.nif`'s 19.5 for 7.4), and a leaf hinged on the face
+/// of those bounds (`fnv_collide::swing::flush_hinge`) stood open that far from its jamb, a
+/// slit through to what lies beyond (#5771, the owner's "there is a gap"). The original's own
+/// pivots stand on the slab's face at its edge (the saloon door's and `offdoorbig01.nif`'s
+/// leaf nodes) [observed: their nodes and shapes, 2026-12-05].
+pub fn hinge_bounds<I>(points: I) -> Option<([f32; 3], [f32; 3])>
+where
+    I: IntoIterator<Item = [f32; 3]>,
+    I::IntoIter: Clone,
+{
+    let points = points.into_iter();
+    let (mut lo, mut hi) = points.clone().fold(None, |b: Option<([f32; 3], [f32; 3])>, p| {
+        Some(b.map_or((p, p), |(lo, hi)| (std::array::from_fn(|k| lo[k].min(p[k])), std::array::from_fn(|k| hi[k].max(p[k])))))
+    })?;
+    let (w, _) = width_axis((lo, hi));
+    let thin = 1 - w;
+    let edge = points.filter(|p| p[w] <= lo[w] + EDGE_BAND || p[w] >= hi[w] - EDGE_BAND).fold(None, |b: Option<(f32, f32)>, p| Some(b.map_or((p[thin], p[thin]), |(a, z)| (a.min(p[thin]), z.max(p[thin])))));
+    if let Some((a, z)) = edge {
+        (lo[thin], hi[thin]) = (a, z);
+    }
+    Some((lo, hi))
+}
+
 /// [design, #5771] Whether a door with FNAM `flags` and bounds `bounds` (OBND, model space)
 /// placed at `scale` may be a double door ([`DoorKind::Double`]), before its model is read
 /// for two leaves: wider than one leaf can be and within a double door's widths, and no
-/// flag that keeps it whole (sliding, automatic, hidden, minimal use: [`classify`] sends those
-/// through the fade). Collision and drawing split only such a door.
+/// flag that keeps it whole ([`KEEPS_WHOLE`]: sliding, automatic). Collision and drawing
+/// split only such a door.
 pub fn may_be_double(flags: u8, bounds: ([f32; 3], [f32; 3]), scale: f32) -> bool {
     let (w, _) = width_axis(bounds);
     let width = (bounds.1[w] - bounds.0[w]) * scale;
-    flags & (door_flags::MINIMAL_USE | door_flags::HIDDEN | door_flags::SLIDING | door_flags::AUTOMATIC) == 0 && width > *WIDTH_RANGE.end() && DOUBLE_WIDTH_RANGE.contains(&width)
+    flags & KEEPS_WHOLE == 0 && width > *WIDTH_RANGE.end() && DOUBLE_WIDTH_RANGE.contains(&width)
 }
 
 /// How a door pair goes through [design, #5771].
@@ -437,14 +598,19 @@ mod tests {
         assert!((f.n[0] - 0.5f32.cos()).abs() < 1e-4 && (f.n[1] + 0.5f32.sin()).abs() < 1e-4, "{:?}", f.n);
         // A hatch (rotated a quarter turn about x) has no frame.
         assert!(door_frame([0.0; 3], [FRAC_PI_2, 0.0, 0.0], 1.0, HOME, [100.0, 0.0, 0.0]).is_none());
-        // Empty bounds have none.
-        assert!(door_frame([0.0; 3], [0.0; 3], 1.0, ([0.0; 3], [0.0, 1.0, 1.0]), [1.0, 0.0, 0.0]).is_none());
+        // A flat door (a cloth flap drawn as one plane, wastelandmarqueedoor01.nif's shape) has
+        // one; bounds with no width, no height or none at all (an empty OBND) have none.
+        let flap = door_frame([0.0; 3], [0.0; 3], 1.0, ([0.0, -52.0, -80.0], [0.0, 52.0, 80.0]), [100.0, 0.0, 0.0]).unwrap();
+        assert!((flap.half_width - 52.0).abs() < 1e-4 && (flap.height - 160.0).abs() < 1e-4 && (flap.n[0] - 1.0).abs() < 1e-4, "{flap:?}");
+        for empty in [([0.0; 3], [0.0, 0.0, 1.0]), ([0.0; 3], [1.0, 1.0, 0.0]), ([0.0; 3], [0.0; 3])] {
+            assert!(door_frame([0.0; 3], [0.0; 3], 1.0, empty, [1.0, 0.0, 0.0]).is_none(), "{empty:?}");
+        }
     }
 
     fn inputs(bounds: ([f32; 3], [f32; 3]), rot: [f32; 3], marker: [f32; 3]) -> DoorInputs {
         let frame = door_frame([0.0; 3], rot, 1.0, bounds, [100.0, 0.0, 0.0]);
         let thickness = (bounds.1[0] - bounds.0[0]).min(bounds.1[1] - bounds.0[1]);
-        DoorInputs { frame, flags: 0, open_close: false, other_sequences: false, thickness, marker: Some(marker), two_leaves: false }
+        DoorInputs { frame, flags: 0, open_close: false, other_sequences: false, thickness, marker: Some(marker), two_leaves: false, model_fade: None }
     }
 
     #[test]
@@ -461,7 +627,18 @@ mod tests {
         assert_eq!(classify(&below), (DoorKind::Instant, "marker"));
         // A marker at the foot of porch steps, 38.8 below the opening (the saloon's 0x00106372).
         assert_eq!(classify(&inputs(HOME, [0.0; 3], [80.0, 0.0, -71.6 - 38.8])), (DoorKind::Leaf, ""));
+        // Arrivals far in front (a utility door's 607) still name its front; past the reach, or
+        // to the side beyond the opening, they do not.
+        assert_eq!(classify(&inputs(HOME, [0.0; 3], [600.0, 0.0, -71.6])), (DoorKind::Leaf, ""));
+        assert_eq!(classify(&inputs(HOME, [0.0; 3], [MARKER_FRONT_MAX + 10.0, 0.0, -71.6])), (DoorKind::Instant, "marker"));
+        assert_eq!(classify(&inputs(HOME, [0.0; 3], [80.0, 45.3 + MARKER_SIDE + 1.0, -71.6])), (DoorKind::Instant, "marker"));
+        // Up to the opening's height above its bottom (143 here), not above it.
+        assert_eq!(classify(&inputs(HOME, [0.0; 3], [80.0, 0.0, -71.6 + 120.0])), (DoorKind::Leaf, ""));
+        assert_eq!(classify(&inputs(HOME, [0.0; 3], [80.0, 0.0, -71.6 + 150.0])), (DoorKind::Instant, "marker"));
         assert_eq!(classify(&DoorInputs { flags: door_flags::SLIDING, ..home }), (DoorKind::Instant, "flag"));
+        assert_eq!(classify(&DoorInputs { flags: door_flags::AUTOMATIC, ..home }), (DoorKind::Instant, "flag"));
+        // Minimal Use and Hidden say nothing of how the door moves.
+        assert_eq!(classify(&DoorInputs { flags: door_flags::MINIMAL_USE | door_flags::HIDDEN, ..home }), (DoorKind::Leaf, ""));
         assert_eq!(classify(&DoorInputs { other_sequences: true, ..home }), (DoorKind::Instant, "other sequences"));
         assert_eq!(classify(&DoorInputs { open_close: true, ..home }), (DoorKind::Sequenced, ""));
         assert_eq!(classify(&DoorInputs { thickness: 30.0, ..home }), (DoorKind::Instant, "not a single leaf"));
@@ -493,8 +670,27 @@ mod tests {
         assert!(may_be_double(0, wide, 1.0));
         assert!(!may_be_double(door_flags::SLIDING, wide, 1.0), "sliding: never two leaves");
         assert!(!may_be_double(door_flags::AUTOMATIC, wide, 1.0));
+        assert!(may_be_double(door_flags::MINIMAL_USE, wide, 1.0), "minimal use: like the rest");
         assert!(!may_be_double(0, HOME, 1.0), "one leaf wide");
         assert!(!may_be_double(0, wide, 2.0), "scaled past a double door's widths");
+    }
+
+    /// #5771 (owner 2026-12-05: "elevators take the short fade, like ladders"): an elevator's
+    /// door keeps the fade whatever else it would be, its two leaves split
+    /// (`hotelelevatordoor01.nif`), one leaf (`hotelelevatordoor02.nif`) or its own sequence
+    /// played, and so does the Legion's tent; another model's door is untouched.
+    #[test]
+    fn an_elevators_door_and_the_legions_tent_keep_the_fade() {
+        use crate::door_shape::model_fade_exception;
+        let double = DoorInputs { two_leaves: true, ..inputs(([-5.4, -108.3, 1.0], [0.5, 108.7, 175.0]), [0.0; 3], [80.0, 0.0, 1.0]) };
+        let leaf = inputs(HOME, [0.0; 3], [80.0, 0.0, -88.0]);
+        assert_eq!((classify(&double).0, classify(&leaf).0), (DoorKind::Double, DoorKind::Leaf));
+        let fade = |i: DoorInputs, model: &str| DoorInputs { model_fade: model_fade_exception(model), ..i };
+        assert_eq!(classify(&fade(double, r"Dungeons\Hotel\HotelElevatorDoor01.nif")), (DoorKind::Instant, "elevator (fade)"), "never split in two leaves");
+        assert_eq!(classify(&fade(leaf, "meshes/dungeons/hotel/hotelelevatordoor02.nif")), (DoorKind::Instant, "elevator (fade)"));
+        assert_eq!(classify_played(&fade(double, "nvlucky38elevatordoor.nif")), (DoorKind::Instant, "elevator (fade)"), "nor played");
+        assert_eq!(classify(&fade(leaf, r"Clutter\CL_TentDoorLoadCH01.nif")), (DoorKind::Instant, "tent (fade)"));
+        assert_eq!(classify(&fade(double, r"Dungeons\Office\Doors\OffDoorWoodDoubleStatic.nif")), (DoorKind::Double, ""), "an office's double door still splits");
     }
 
     /// #5771: a door whose model plays its own Open sequence (a vault's sliding door, 226 by
@@ -508,8 +704,9 @@ mod tests {
         assert_eq!(classify(&vault), (DoorKind::Instant, "flag"), "as a door that swings");
         assert_eq!(classify_played(&vault), (DoorKind::Played, ""));
         assert_eq!(classify_played(&DoorInputs { flags: 0, ..vault }), (DoorKind::Played, ""), "not flagged: the same");
-        for flag in [door_flags::AUTOMATIC, door_flags::HIDDEN, door_flags::MINIMAL_USE] {
-            assert_eq!(classify_played(&DoorInputs { flags: flag | door_flags::SLIDING, ..vault }), (DoorKind::Instant, "flag"), "{flag:#x}");
+        assert_eq!(classify_played(&DoorInputs { flags: door_flags::AUTOMATIC | door_flags::SLIDING, ..vault }), (DoorKind::Instant, "flag"));
+        for flag in [door_flags::HIDDEN, door_flags::MINIMAL_USE] {
+            assert_eq!(classify_played(&DoorInputs { flags: flag | door_flags::SLIDING, ..vault }), (DoorKind::Played, ""), "{flag:#x}: like the rest");
         }
         assert_eq!(classify_played(&DoorInputs { other_sequences: true, ..vault }), (DoorKind::Instant, "other sequences"));
         assert_eq!(classify_played(&DoorInputs { marker: Some([-80.0, 0.0, 0.0]), ..vault }), (DoorKind::Instant, "marker"));

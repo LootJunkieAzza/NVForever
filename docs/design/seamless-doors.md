@@ -23,15 +23,21 @@ look wanted.
   sequences get a generated swing about the leaf's vertical edge. A double door (two leaves
   meeting in its middle, 120-300 wide) swings both leaves, each on its outer end, when its
   model shows two leaves: its Open sequence moves a part on each side of the middle, or,
-  without sequences, its shapes split cleanly there (a shape holding both leaves is cut by
-  the side each triangle lies on; a triangle across the middle keeps it whole) and so does
-  its collision (one body across the middle keeps it whole, as each static double door
-  model of FalloutNV.esm's wide pairs has [observed: `fnvtool sim door-models`, 2026-12-05]: logged `seamless: door 0x… is drawn as two leaves but its collision
-  is one piece …`); a sliding or automatic door never does. Every other eligible door
-  (gates, ladders, hatches,
-  elevators, force fields, a wide door that does not split) goes through at once behind a
-  short fade, with no loading screen, using the pre-loaded far side. [owner; doubles
-  2026-12-05]
+  without sequences, its drawing splits there by its connected pieces (one shape may hold the
+  frame and both leaves, `offdoorwooddoublestatic.nif`: a piece deeper than a leaf stays as
+  the frame, a piece on one side goes with that side's leaf, the handles and hinge plates
+  within a leaf's width and height with it, a piece across the middle by its triangles'
+  sides; a triangle across the middle, a leaf narrower than half of half the door or lower
+  than half its height, keeps the door whole) and its collision is cut there (a body across
+  the middle, a slab of triangles or a box or hull, is clipped at the plane into a body for
+  each leaf; a sphere, capsule or compound across it keeps the door whole, logged
+  `seamless: door 0x… is drawn as two leaves but its collision is one piece …`). A Sliding
+  or Automatic door never swings (none of the masters' load doors is Automatic; the one
+  Sliding door with no sequence of its own, 0x00133951, keeps the fade); Minimal Use and
+  Hidden, an AI hint and a map flag, change nothing. Every other eligible door (gates,
+  ladders, hatches, elevators, force fields, a wide door that does not split) goes through at
+  once behind a short fade, with no loading screen, using the pre-loaded far side. [owner;
+  doubles 2026-12-05; every door 2026-12-05]
 - Settings row `seamless-doors`, NVF Features › World Interaction, off by default. Off is
   today's behaviour exactly. [owner]
 - Co-op sessions keep classic doors. [owner]
@@ -62,6 +68,17 @@ look wanted.
   horizontal axis of the bounds is the normal, flipped to face the arrival marker; no
   frame when the door's up axis leans past `UPRIGHT_MIN = 0.98` or the bounds are empty.
   [design, #5771]
+- A door whose record's OBND measures nothing (all zeros, or flat: `door_shape::measures`) is
+  framed by its model's own bounds instead (`door_shape::door_bounds`): the bounds of the
+  shapes it draws at rest (hidden shapes, editor markers and helper shapes left out) in the
+  renderer and `fnvtool sim seamless-doors`, of its collision in physics. Of the load doors
+  on links with an interior, 34 `woodshackdooralt.nif` have an empty OBND, the office doors
+  drawn static 52 (`offdoormetalframestatic.nif` 26, `offdoorwoodstatic.nif` 10,
+  `offdoorwoodframestatic.nif` 9, `offdoormetalstatic.nif` 7), the tent doors
+  `doortentaltnv.nif` 6, `nvgomorrahdoor01.nif` 4; `WastelandMarqueeDoor01`'s (32 doors) is
+  31 by 0 by 50, 127 to the side of the cloth flap its model draws 104 wide and 160 high. A
+  flat door has a frame too, its thickness 0. [observed: `fnvtool sim seamless-doors`, the
+  DOOR records and the models, 2026-12-05] [design, #5771]
 - `PairTransform` maps door A's place onto door B's: A's opening onto B's, turned half a
   turn about +z (`Rz(yaw)·n_A = -n_B`), floors meeting at the openings' bottoms. In front
   of A maps to behind B; behind A to in front of B. Headings are the game's compass
@@ -314,11 +331,17 @@ stands 180 in front and 56 below), so that pair walks. The saloon's second outsi
     into the room beyond, when both leaves' footprints are free; else on its left when that
     side is free (the log names what blocks the right).
   - When neither side is free no leaf swings and the pair goes through behind the fade,
-    never swinging a leaf through a wall. A door with sequences hinges on that end of the
-    bounds of what its Open sequence moves (its frame left out), a single leaf on that end of
-    its DOOR record's bounds, on the face towards the side it opens to, so that open it
-    stands wholly beside the opening, none of it in its jamb or proud of the wall on the
-    other side [owner 2026-12-04; face corrected 2026-12-05]. A double door has no hinge to
+    never swinging a leaf through a wall. A door with sequences hinges on that end of what
+    its Open sequence moves (its frame left out), a single leaf on that end of its drawing
+    (its collision on its collision's), on the face of the leaf towards the side it opens
+    to, so that open it stands wholly beside the opening, its hinge edge against its jamb,
+    none of it in the jamb or proud of the wall on the other side [owner 2026-12-04; face
+    corrected 2026-12-05]. The face is the leaf's own, measured at its two edges
+    (`fnv_world::doorway::hinge_bounds`): its handles stand out of both faces (the saloon
+    door's 16 thick over a slab of 6), and hinged on their face the open leaf stood 5 to 6
+    units off its jamb, a slit through to the place beyond (owner's playtest, 2026-12-05,
+    the saloon and the Bison Steve doors) [observed: the models' shapes; the original's leaf
+    nodes turn about the slab's face at its edge]. A double door has no hinge to
     choose: both its leaves open to the same side, each on the outer end of the two leaves'
     bounds on its side of the middle (logged `seamless: door 0x… swings both leaves to its
     front|back, each on its outer end: …`); the drawing's split is logged by the model
@@ -918,3 +941,120 @@ following seconds). The smoke scenario `seamless-gate-freeside` waits for it (kn
 | `GATE_REACH` / `GATE_SIDE` / `GATE_LEVEL` / `GATE_FACING_DEG` | 400 / 64 / 96 / 15° | fnv-world gate.rs |
 
 All [design, #5771].
+
+## 13. Openings: doors that draw nothing but darkness (`fnv_world::opening`, `seamless/opening.rs`)
+
+The owner (2026-12-05): the black doors and the force fields placed upright are openings; walking
+in crosses, and E on one goes through at once behind the short fade. [owner 2026-12-05]
+
+Some load doors are no door in the picture at all [observed: the models' blocks and textures,
+2026-12-05]:
+
+| Model | Why it shows nothing | Load doors that are openings |
+|---|---|---|
+| `forcefieldrightimpact01.nif` (the invisible doors of several bases: NVInvisibleDoor, NVCGInvisibleCaveDoor, NVDLC04RoadTunnelDoor02, …) | its two drawn shapes' material alpha is 0, blended by alpha (NiAlphaProperty 0x120D, 0x100D); only its impact sequences show it | 59 |
+| `forcefieldrightimpact02.nif` | by the same rule (not looked at shape by shape) | 2 |
+| `nvdlc02invisiblecavedoor.nif` (Zion's cave mouths) | blended by alpha (0x10ED); every vertex of each shape lies on one texture coordinate of `NVDLC02_Graffiti_Survivalist01.dds` (128 by 256, DXT5), whose alpha is 0 there and in the texels round it | 39 |
+| `nvdlc04invisiblecavedoor.nif` | its shapes' material alpha is 0, blended by alpha (0x10ED) | 1 |
+| `blackdoor.nif` (black curtains in doorways, `architecture\barracks\`) | one opaque shape textured `blackdoor.dds` (64 by 64, DXT1), black in every texel, emissive black, specular black | 19 |
+
+Of these 120, 97 are on links with an interior and 84 of those are in Walk pairs. The other 13
+have a partner that fades: three a black curtain placed leaning, one a hatch, one a cave door
+whose face leans 63° off upright, one a tunnel gate with no Open sequence (Big MT's
+`metroexttunnelexitgate.nif`), and seven a door that swings or plays (cave doors
+`cavedoor01.nif` 3, utility doors `utldoor01.nif` 2, `offdoorbig01.nif`, a craftsman room door).
+Seven doors of these models are no openings: the three leaning curtains, one lying flat in a
+floor (0x0013E419) and its partner whose arrivals stand 880 to the side (0x0013E41D), the cave
+door whose face leans (0x020098E0) and a force field 92 by 56 (0x0300DC81). [observed:
+`fnvtool sim seamless-doors`, FalloutNV.esm and its five story and weapon masters, 2026-12-05]
+
+- **What an opening is** (`opening::shows_nothing`, read by nvf-assets `door_look` in the
+  renderer and by `fnvtool sim seamless-doors`): a door whose model draws something, and every
+  shape it draws at rest (hidden shapes, editor markers and helper shapes left out) is invisible
+  or black. Invisible: its alpha scales what it draws (`opening::alpha_scales`: blended with the
+  source factor SRC_ALPHA, or alpha tested against a threshold above 0) and its material alpha,
+  or its base texture's alpha wherever its texture coordinates reach, is under one byte step.
+  Black: its base texture is black wherever its coordinates reach and it gives no light of its
+  own. Where the coordinates reach is read with the texels a bilinear tap takes round each one
+  (`fnv_dds::region::texel_max`, on the finest mip level holding no more than 4096 of them).
+  Never by a file name. [design, #5771]
+- **Its frame** (`opening::opening_frame`): the front face of its drawn box. One of the box's
+  axes stands upright within `UPRIGHT_MIN` (an invisible door may be placed turned, its model's
+  own up along the ground); of the other two the thinner is the face's normal, towards the
+  arrivals, and the longer its width; the origin is that face's bottom centre. What the door
+  draws then lies behind the doorway's plane, where the placed view cuts it from either side
+  (§8a rule 3). No upright axis: "not upright"; the upright axis the box's thinnest: "lying" (a
+  black hole in a floor). An opening is 40-2560 wide by 100-1536 high, its arrivals in front of
+  it within 1024, no more than 512 past either side and from 256 under its bottom to 256 over
+  its top (`classify_opening`). The two openings of a pair are fitted to each other
+  (`opening::fitted`): both as wide and as high as the narrower and lower, each about its own
+  centre and bottom, as nothing (no leaf, no jambs) keeps the player to the narrower one.
+  [design, #5771]
+- **Its pair**: two openings walk (`opening::opening_pair_class`); an opening beside a door that
+  swings or plays goes through behind the fade: through the opening the far door's closed leaf
+  would show, and E on an opening does not open it. [design, #5771]
+- **Standing open** (`seamless/opening.rs`): nothing swings and nothing is drawn with a rig.
+  Ready, the pair stands open while the eye is within `STAGE_NEAR` (800) of the near opening,
+  and is ready again beyond `SHOWN_AWAY` (1000), so that it can be released as any other beyond
+  `STAGE_FAR`. Standing open, both doors are open at rest on the door clock
+  (`Doors::register_opening`): the doorway's passage, the walked crossing, the light through
+  the doorway (the whole opening: there is no leaf) and the sound read them as an open pair;
+  an opening's clock never follows the simulation's open flag, sounds nothing and is not told to
+  the scripts. While it stands open, and while a crossing through it fades, neither door's
+  collision is solid (`PhysWorld::set_ref_solid`): the invisible wall it stands for is the
+  doorway; otherwise it is solid again. E on its door goes through at once behind the short
+  fade (`Staged::ready_door`, `Staged::begin_opening`). Logged: `seamless: door 0x… draws
+  nothing but darkness: an opening, framed at its front face, …`, `seamless: openings 0x… and
+  0x… stand open`, `… are no wall while they stand open`. [design, #5771]
+- Does the original let the player walk into a cave mouth's invisible door? Observer check
+  5771-walk-into-cave-mouth.
+
+## 14. Doors that keep the fade (`fnv_world::door_shape::fade_exception`)
+
+The owner (2026-12-05): ladders, sewer lids, floor hatches and cellar doors, and doors placed
+leaning, keep the short fade (no loading screen): the original shows its loading screen as E is
+pressed on such a door, and nothing in the data shows the player climbing or stooping through
+it. `fnvtool sim seamless-doors` lists such pairs under `by_exception`, by the door's model's
+own up (a door is modelled standing, a lid or a hatch lying, so a lid stood up in a wall is
+still a lid): lying (45° or more off upright), or upright and modelled as a lid (less high than
+0.6 of its narrower width) or a ladder (more than 2.5 times higher than its wider width), the
+pair is "climb (fade)"; leaning (more than `UPRIGHT_MIN` allows, less than 45°), "leaning
+(fade)". A door that draws nothing but darkness, whose model may be placed turned and still
+stand as an opening, is judged by its face instead (`face_fade_exception`: the two longer axes
+of its drawn box, the more upright of them its up). A pair one of whose doors climbs is labelled
+climb. The engine needs no rule of its own: such doors are Instant already. [owner 2026-12-05;
+design, #5771]
+
+Elevators and the Legion's tent fade too (owner 2026-12-05: "elevators take the short fade,
+like ladders", neither swinging nor sliding; "the Legion tent stays a fade"), by their door's
+model (`door_shape::model_fade_exception`): the elevators' door models `hotelelevatordoor01.nif`,
+`hotelelevatordoor02.nif`, `nvlucky38elevatordoor.nif` and `nvdlc01elevatordoor01.nif` (every
+DOOR record using them, 16, is named as an elevator's: "Elevator", "Elevator Door", "Vault
+Elevator", "Suites Elevator", and opens with `DRSElevatorHotelOpen`), 39 load doors on links
+with an interior; and `cl_tentdoorloadch01.nif`, the whole tent drawn as the door (327 by 326 by
+208, named "Tent Flap"), 1 pair. Classify takes them as Instant before any double-door split;
+the survey labels their pairs "elevator (fade)" and "tent (fade)", before climb and leaning.
+[owner 2026-12-05; observed: `fnvtool sim door-models`, `esm decode`, 2026-12-05]
+
+On links with an interior, 86 load doors are in climb pairs (the sewers' ladder ends
+`utlhallbgendsewerexlad01.nif` 19 and lids `sewerlidexit01.nif` 19, Big MT's cellar doors
+`dlc03cellardoor.nif` 7, the satellite dish hatches 4, the tunnel doors 4, Hoover Dam's hatches
+7, ladders `metladderload01.nif` 3, the basement doors 4, ...) and 18 in leaning pairs (the
+Divide's scrap metal doors 8, its pipe doors 4, three black curtains and their force-field
+partners). [observed: `fnvtool sim seamless-doors`, 2026-12-05]
+
+### Survey after the frames from drawn shapes (§3), openings (§13) and these labels
+
+| | count |
+|---|---|
+| class walk / instant / classic (all 1378 load doors) | 1042 / 206 / 130 (674 / 574 / 130 at c254bda86) |
+| kind leaf / sequenced / played / double / opening / instant | 475 / 276 / 181 / 126 / 120 / 200 |
+| doors on links with an interior that do not walk | 208: 86 climb (fade), 18 leaning (fade), 102 others |
+
+The 102 others are the rows of the classify rules (size, marker, flag and their partners: the
+wide doors not split into leaves, the gates without an Open sequence), the seven pairs of an
+opening and a door that moves (§13), the Legion's tent entrance `cl_tentdoorloadch01.nif` (the
+whole tent is the door model; 1 pair), the Lucky 38's small elevator door pair 0x0017797A /
+0x0017797B (its arrivals 451-800 above the opening: "marker") and two shack doors scaled 1.1,
+26 thick by their drawn shapes ("not a single leaf"). [observed: `fnvtool sim seamless-doors`,
+2026-12-05]

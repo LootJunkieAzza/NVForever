@@ -1805,8 +1805,10 @@ const DOUBLE_BOUNDS: ([f32; 3], [f32; 3]) = ([-16.0, -112.0, 0.0], [16.0, 112.0,
 
 /// #5771: a double door's collision splits at its middle: one triangle mesh holding both
 /// leaves (`offdoorwooddoublestatic.nif`'s one body) is cut into a body for each, its frame
-/// (thicker than a leaf) stays; a triangle across the middle, a body that is no mesh across it,
-/// or nothing on a side leaves the door whole, its bodies untouched.
+/// (thicker than a leaf) stays; one slab across the middle (a triangle mesh whose faces span
+/// it, or a box: the static double doors of Bison Steve's and the Vikki and Vance's fronts) is
+/// cut at it into two that meet there; a capsule across it, or nothing on a side, leaves the
+/// door whole, its bodies untouched.
 #[test]
 fn a_double_doors_collision_splits_into_its_two_leaves() {
     let frame = CollisionObject { shape: Shape::Box { half_extents: [15.0, 112.0, 88.0] }.into(), ..object(1.0, Motion::Static) };
@@ -1820,9 +1822,21 @@ fn a_double_doors_collision_splits_into_its_two_leaves() {
     };
     assert_eq!((tris(&objects[1]), tris(&objects[2])), (2, 2));
     assert!((leaves.0[1] + 108.0).abs() < 1e-3 && (leaves.1[1] - 108.0).abs() < 1e-3 && (leaves.1[0] - 3.0).abs() < 1e-3, "{leaves:?}");
+    let along = |o: &CollisionObject| {
+        let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
+        o.shape.bound_points(&o.node_transform.compose(&o.body_transform), &mut |p| (lo, hi) = (lo.min(p[1]), hi.max(p[1])));
+        (lo, hi)
+    };
+    for (slab, what) in [(quads(&[[-108.0, 108.0]]), "a mesh's faces across the middle"), (CollisionObject { shape: Shape::Box { half_extents: [3.0, 108.0, 88.0] }.into(), ..object(1.0, Motion::Static) }, "a box across it")] {
+        let mut objects = vec![slab];
+        let (leaves, sides) = prepare::split_double(&mut objects, DOUBLE_BOUNDS).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(sides, vec![(0, -1.0), (1, 1.0)], "{what}");
+        let (below, above) = (along(&objects[0]), along(&objects[1]));
+        assert!((below.0 + 108.0).abs() < 1e-3 && below.1.abs() < 1e-3 && above.0.abs() < 1e-3 && (above.1 - 108.0).abs() < 1e-3, "{what}: {below:?} {above:?}");
+        assert!((leaves.0[1] + 108.0).abs() < 1e-3 && (leaves.1[1] - 108.0).abs() < 1e-3, "{what}: {leaves:?}");
+    }
     for (bodies, why) in [
-        (vec![quads(&[[-50.0, 50.0]])], "a triangle across the middle"),
-        (vec![CollisionObject { shape: Shape::Box { half_extents: [3.0, 108.0, 88.0] }.into(), ..object(1.0, Motion::Static) }], "a box across it"),
+        (vec![CollisionObject { shape: Shape::Capsule { a: [0.0, -100.0, 80.0], b: [0.0, 100.0, 80.0], radius: 3.0 }.into(), ..object(1.0, Motion::Static) }], "a capsule across the middle"),
         (vec![quads(&[[-108.0, -1.0]])], "nothing above it"),
     ] {
         let mut kept = bodies.clone();
@@ -1869,4 +1883,61 @@ fn a_double_doors_leaves_swing_their_collision_apart() {
     // in front, beside its own end of the opening.
     assert!(near(at(0), [1000.0 + 111.0, 2000.0 - 105.0, 50.0]), "lower leaf: {:?}", at(0));
     assert!(near(at(1), [1000.0 + 111.0, 2000.0 + 105.0, 50.0]), "upper leaf: {:?}", at(1));
+}
+
+/// #5771 (the owner's "there is a gap"): a leaf turned open about its hinge
+/// (`fnv_world::doorway::hinge_bounds`, `fnv_collide::swing`) meets its jamb: the outer face of
+/// its hinge edge lies on the line the closed leaf's edge stood on (the frame's inner edge),
+/// within 0.5, and the leaf stands wholly on the side it opens to, for every hinge, side and
+/// way the frame's axes point. Its handles stand out of both faces (the saloon door's 16 thick
+/// over a slab of 6, the Bison Steve's 19.5 over 7.4 [observed: `nv_prospectorsaloon_door.nif`
+/// and `offdoorwooddoublestatic.nif`, 2026-12-05]); hinged on their face, the leaf stood open
+/// 5 to 6 units off its jamb.
+#[test]
+fn an_open_leaf_meets_its_jamb_with_no_slit() {
+    use fnv_collide::swing::{flush_hinge, half_swing, leaf_turn};
+    type B = ([f32; 3], [f32; 3]);
+    let corners = |(lo, hi): B| (0..8).map(move |i| [[lo[0], hi[0]][i & 1], [lo[1], hi[1]][(i >> 1) & 1], [lo[2], hi[2]][i >> 2]]);
+    // The saloon door's slab, a handle through it near its free end.
+    let saloon_slab: B = ([-6.0, 0.0, 1.0], [0.0, 128.94, 176.0]);
+    let saloon: Vec<[f32; 3]> = corners(saloon_slab).chain(corners(([-11.0, 112.0, 80.0], [5.0, 124.0, 95.0]))).collect();
+    // The Bison Steve's two slabs, their handles by the middle and the hinge pins by the outer edges.
+    let slabs: [B; 2] = [([-6.6, -108.81, 1.0], [0.79, 0.5, 175.0]), ([-6.6, 0.27, 1.0], [0.79, 109.64, 175.0])];
+    let bits: [B; 4] = [([-12.67, -11.5, 64.9], [6.86, -4.33, 72.3]), ([-12.67, 5.1, 64.9], [6.86, 12.27, 72.3]), ([0.18, -108.35, 130.1], [1.36, -107.12, 143.8]), ([0.18, 107.26, 130.1], [1.36, 108.5, 143.8])];
+    let bison: Vec<[f32; 3]> = slabs.into_iter().chain(bits).flat_map(corners).collect();
+    let (saloon_hinges, bison_hinges) = (fnv_world::doorway::hinge_bounds(saloon).expect("points"), fnv_world::doorway::hinge_bounds(bison).expect("points"));
+    // The slab turned open about `pivot` the `turn` way: its hinge edge (at y `edge`) meets the
+    // jamb there, and all of it stands beyond its closed face on the `opens` side.
+    let meets = |pivot: [f32; 3], turn: f32, slab: B, edge: f32, n: [f32; 2], u: [f32; 2], opens: f32, at: &str| {
+        let (s, c) = (std::f32::consts::FRAC_PI_2 * turn).sin_cos();
+        let open = |p: [f32; 3]| {
+            let d = [p[0] - pivot[0], p[1] - pivot[1]];
+            let q = [pivot[0] + c * d[0] - s * d[1], pivot[1] + s * d[0] + c * d[1]];
+            (q[0] * n[0] + q[1] * n[1], q[0] * u[0] + q[1] * u[1])
+        };
+        let jamb = edge * u[1];
+        // The jamb's side: away from the leaf's middle, along u.
+        let side = ((edge - (slab.0[1] + slab.1[1]) * 0.5) * u[1]).signum();
+        let outer = corners(slab).filter(|p| p[1] == edge).map(|p| open(p).1 * side).fold(f32::NEG_INFINITY, f32::max);
+        assert!((outer - jamb * side).abs() < 0.5, "{at}: the open leaf's hinge edge stands at {} off its jamb at {jamb}", jamb * side - outer);
+        let face = corners(slab).map(|p| (p[0] * n[0] + p[1] * n[1]) * opens).fold(f32::NEG_INFINITY, f32::max);
+        let nearest = corners(slab).map(|p| open(p).0 * opens).fold(f32::INFINITY, f32::min);
+        assert!(nearest >= face - 0.5, "{at}: back across its closed face ({nearest} against {face})");
+    };
+    for flip in [1.0f32, -1.0] {
+        let (n, u) = ([flip, 0.0], [0.0, flip]);
+        let (n3, u3) = ([flip, 0.0, 0.0], [0.0, flip, 0.0]);
+        for opens in [1.0f32, -1.0] {
+            for hinge in [1.0f32, -1.0] {
+                let pivot = flush_hinge(saloon_hinges, u3, n3, hinge, opens);
+                let edge = if (hinge > 0.0) == (flip > 0.0) { saloon_slab.1[1] } else { saloon_slab.0[1] };
+                meets(pivot, leaf_turn(hinge, opens), saloon_slab, edge, n, u, opens, &format!("saloon: flip {flip} opens {opens} hinge {hinge}"));
+            }
+            for (k, side) in [-1.0f32, 1.0].into_iter().enumerate() {
+                let (pivot, turn) = half_swing(bison_hinges, u3, n3, side, opens);
+                let edge = if side > 0.0 { slabs[k].1[1] } else { slabs[k].0[1] };
+                meets(pivot, turn, slabs[k], edge, n, u, opens, &format!("double: flip {flip} opens {opens} side {side}"));
+            }
+        }
+    }
 }

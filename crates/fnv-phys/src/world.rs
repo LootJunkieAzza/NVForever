@@ -884,6 +884,29 @@ impl PhysWorld {
         n
     }
 
+    /// Make every collider of a reference solid or not, its bodies staying where they are:
+    /// when not, they take no part in contacts, the character controller or queries. For an
+    /// opening of a seamless pair (an invisible door, nvf-play `seamless::opening`), which is
+    /// no wall while its pair stands open [design, #5771]. Returns how many colliders changed.
+    pub fn set_ref_solid(&mut self, form_id: u32, solid: bool) -> usize {
+        let Some(bodies) = self.refs.get(&form_id) else { return 0 };
+        let mut n = 0;
+        for &b in bodies {
+            let Some(body) = self.w.bodies.get(b) else { continue };
+            for &c in body.colliders() {
+                let col = &mut self.w.colliders[c];
+                if col.is_enabled() != solid {
+                    col.set_enabled(solid);
+                    n += 1;
+                }
+            }
+        }
+        if n > 0 {
+            self.mark_dirty(DirtyBy::Transform);
+        }
+        n
+    }
+
     /// Push dynamic bodies within `radius` of `center` away from it (an explosion's force,
     /// combat C7) [design: the EXPL force read as a speed change in game units per second
     /// at the centre, falling linearly to 0 at the radius]. A settling ragdoll it strikes

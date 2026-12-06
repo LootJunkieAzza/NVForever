@@ -9,6 +9,7 @@ use bevy::math::Affine3A;
 use bevy::prelude::*;
 use bevy::tasks::{futures::check_ready, Task};
 use fnv_esm::{LoadOrder, Plugin as EsmPlugin, Schema as EsmSchema};
+use fnv_world::door_shape::door_bounds;
 use fnv_world::doorway::{classify, door_frame, may_be_double, DoorFrame, DoorInputs, DoorKind, PairTransform};
 use fnv_world::imposter::ImposterRegions;
 use fnv_world::placed::{base_object, placement, BaseObject, Placement};
@@ -2403,16 +2404,19 @@ fn door_model(world: &WorldData, door: u32, rig: bool, models: &mut ModelCtx) ->
     });
     let record = fnv_world::placed::door_record(world.lo, world.schema, base.form_id);
     let moved = sequences.and_then(|r| r.door.as_ref()).and_then(|d| d.leaf.as_ref());
-    let two_leaves = match (record.as_ref().and_then(|r| r.bounds), moved) {
+    let drawn = model.as_ref().and_then(|m| drawn_bounds(m));
+    let two_leaves = match (door_bounds(record.as_ref().and_then(|r| r.bounds), drawn), moved) {
         (None, _) => false,
         (Some(b), Some(leaf)) => leaf.two_leaves(b).is_ok(),
-        (Some(_), None) => {
+        (Some(b), None) => {
             let still = sequences.is_none_or(|r| r.groups.is_empty());
-            still && record.as_ref().zip(p.as_ref()).is_some_and(|(rec, p)| static_halves(rec, p.scale, &path, models).is_some())
+            still && fnv_world::door_shape::model_fade_exception(&path).is_none() && record.as_ref().zip(p.as_ref()).is_some_and(|(rec, p)| static_halves(rec.flags, b, p.scale, &path, models).is_some())
         }
     };
-    let bounds = model.as_ref().and_then(|m| m.shape_bounds.iter().flatten().copied().reduce(|(a, b), (c, d)| (a.min(c), b.max(d))));
-    Some(FarModel { open_close, other_sequences, rig, parts, two_leaves, plays: moved.is_some_and(|l| l.plays), bounds: bounds.map(|(lo, hi)| (lo.to_array(), hi.to_array())) })
+    // A door whose drawn shapes show nothing but darkness is an opening (nvf-play
+    // `seamless::opening`).
+    let opening = nvf_assets::door_look::shows_nothing(&models.data, &path);
+    Some(FarModel { open_close, other_sequences, rig, parts, two_leaves, plays: moved.is_some_and(|l| l.plays), bounds: drawn, opening })
 }
 
 /// Whether a reference of record type `sig` whose model has Open and Close sequences is
@@ -2457,35 +2461,45 @@ fn seamless_rig(rigs: LoadDoorRigs, p: &Placement, r: u32) -> Option<LoadDoor> {
 /// Model-space bounds (min, max).
 type Bounds = ([f32; 3], [f32; 3]);
 
+/// [design, #5771] The bounds of the shapes a model draws (model space, the space of a
+/// record's OBND: nvf-assets `PreparedModel::shape_bounds`, its hidden shapes, editor markers
+/// and helper shapes left out); `None` for a model that draws nothing.
+fn drawn_bounds(model: &PreparedModel) -> Option<Bounds> {
+    model.shape_bounds.iter().flatten().copied().reduce(|(a, b), (c, d)| (a.min(c), b.max(d))).map(|(lo, hi)| (lo.to_array(), hi.to_array()))
+}
+
 /// [design, #5771] A load door drawn as leaves that swing (`crate::doors::LeafRig`): its
 /// model has no sequence at all, and its DOOR record and placement make it one leaf, or a
 /// double door whose drawing splits into its two ([`static_halves`])
-/// (`fnv_world::doorway::classify`, read as staging reads it: the record's bounds and flags,
-/// the frame facing its arrivals). Its frame and bounds, and a double door's split; `None`
-/// for any other door.
+/// (`fnv_world::doorway::classify`, read as staging reads it: the record's flags and bounds,
+/// or for an empty OBND its drawn shapes' (`fnv_world::door_shape::door_bounds`), the frame
+/// facing its arrivals). Its frame and bounds, and a double door's split; `None` for any
+/// other door.
 fn leaf_door(world: &WorldData, p: &Placement, base: &BaseObject, path: &str, model: &PreparedModel, load: LoadDoor, models: &mut ModelCtx) -> Option<(DoorFrame, Bounds, Option<std::sync::Arc<DoorHalves>>)> {
     if model.rig.as_ref().is_some_and(|r| !r.groups.is_empty()) {
         return None;
     }
     let rec = fnv_world::placed::door_record(world.lo, world.schema, base.form_id)?;
-    let (bounds, marker) = (rec.bounds?, load.marker?);
+    let (bounds, marker) = (door_bounds(rec.bounds, drawn_bounds(model))?, load.marker?);
     let frame = door_frame(p.position, p.rotation, p.scale, bounds, marker)?;
     let (lo, hi) = bounds;
-    let inputs = DoorInputs { frame: Some(frame), flags: rec.flags, open_close: false, other_sequences: false, thickness: (hi[0] - lo[0]).min(hi[1] - lo[1]) * p.scale, marker: Some(marker), two_leaves: false };
+    let inputs = DoorInputs { frame: Some(frame), flags: rec.flags, open_close: false, other_sequences: false, thickness: (hi[0] - lo[0]).min(hi[1] - lo[1]) * p.scale, marker: Some(marker), two_leaves: false, model_fade: fnv_world::door_shape::model_fade_exception(path) };
     if classify(&inputs).0 == DoorKind::Leaf {
         return Some((frame, bounds, None));
     }
-    let halves = static_halves(&rec, p.scale, path, models)?;
+    // An elevator's door or the Legion's tent keeps the fade: never split ([`classify`]).
+    inputs.model_fade.is_none().then_some(())?;
+    let halves = static_halves(rec.flags, bounds, p.scale, path, models)?;
     (classify(&DoorInputs { two_leaves: true, ..inputs }).0 == DoorKind::Double).then_some((frame, bounds, Some(halves)))
 }
 
-/// [design, #5771] The drawing of a door with no sequence (record `rec`, placed at `scale`,
-/// model `path`) split into a double door's two leaves when it may be one
-/// (`fnv_world::doorway::may_be_double`: a sliding or automatic door never is) and its model
-/// splits cleanly (nvf-assets `ModelCtx::door_halves`, which logs the split or why not).
-fn static_halves(rec: &fnv_world::placed::DoorRecord, scale: f32, path: &str, models: &mut ModelCtx) -> Option<std::sync::Arc<DoorHalves>> {
-    let bounds = rec.bounds.filter(|&b| may_be_double(rec.flags, b, scale))?;
-    models.door_halves(path, bounds).ok()
+/// [design, #5771] The drawing of a door with no sequence (its record's `flags`, its `bounds`:
+/// `fnv_world::door_shape::door_bounds`, placed at `scale`, model `path`) split into a double
+/// door's two leaves when it may be one (`fnv_world::doorway::may_be_double`: a sliding or
+/// automatic door never is) and its model splits cleanly (nvf-assets `ModelCtx::door_halves`,
+/// which logs the split or why not).
+fn static_halves(flags: u8, bounds: Bounds, scale: f32, path: &str, models: &mut ModelCtx) -> Option<std::sync::Arc<DoorHalves>> {
+    models.door_halves(path, Some(bounds).filter(|&b| may_be_double(flags, b, scale))?).ok()
 }
 
 pub fn ref_affine(p: &Placement) -> Affine3A {
@@ -3054,12 +3068,15 @@ pub fn spawn_model(
         Some((frame, bounds, split)) => {
             let holder = commands.spawn((Transform::IDENTITY, Visibility::Inherited, RefVisual(r), ChildOf(parent))).id();
             let closed = Transform::from_matrix(Mat4::from(rt));
-            let rig = crate::doors::LeafRig::new(r, closed, bounds, p.rotation, &frame);
             stats.refs_doors += 1;
             match split {
-                None => (commands.spawn((closed, Visibility::Inherited, RefVisual(r), rig, ChildOf(holder))).id(), Affine3A::IDENTITY),
+                None => {
+                    // Hinged on the leaf as drawn, its handles left out (nvf-assets `ModelCtx::leaf_hinges`).
+                    let rig = crate::doors::LeafRig::new(r, closed, models.leaf_hinges(&path).unwrap_or(bounds), p.rotation, &frame);
+                    (commands.spawn((closed, Visibility::Inherited, RefVisual(r), rig, ChildOf(holder))).id(), Affine3A::IDENTITY)
+                }
                 Some(split) => {
-                    // Each leaf hinged on the ends of the two together, as its collision is.
+                    // Each leaf hinged on the ends of the two together (their handles left out).
                     let (lo, hi) = split.plan.bounds;
                     let rig = crate::doors::LeafRig::new(r, closed, (lo.to_array(), hi.to_array()), p.rotation, &frame);
                     let leaves = [-1.0, 1.0].map(|side| commands.spawn((closed, Visibility::Inherited, RefVisual(r), rig.clone().half(side), ChildOf(holder))).id());
@@ -3075,16 +3092,19 @@ pub fn spawn_model(
     // holder carries the reference's RefVisual, so moving and redrawing it take them along.
     let mut boards = nvf_assets::model::BakedBillboards::default();
     for (index, s) in model.shapes.iter().enumerate() {
-        // A double door's shape: under the leaf it swings with, or cut in two, the half
-        // below the middle here and the one above beside it under its own leaf.
-        let (parent, mesh, above) = match halves.as_ref().map(|(leaves, h)| (leaves, h, h.plan.shapes.get(index))) {
-            Some((leaves, _, Some(ShapeHalf::Leaf(k)))) => (leaves[*k], s.mesh.clone(), None),
+        // A double door's shape: under the leaf it swings with, or cut into parts, the part
+        // that stays (the frame) here, each leaf's under that leaf; the first part is this
+        // shape's entity, the others spawned beside it.
+        let mut parts: Vec<(Entity, Handle<Mesh>)> = match halves.as_ref().map(|(leaves, h)| (leaves, h, h.plan.shapes.get(index))) {
+            Some((leaves, _, Some(ShapeHalf::Leaf(k)))) => vec![(leaves[*k], s.mesh.clone())],
             Some((leaves, h, Some(ShapeHalf::Cut(_)))) => match h.cut.get(&index) {
-                Some([below, above]) => (leaves[0], below.clone(), Some((leaves[1], above.clone()))),
-                None => (parent, s.mesh.clone(), None),
+                Some(meshes) => [parent, leaves[0], leaves[1]].into_iter().zip(meshes).filter_map(|(e, m)| Some((e, m.clone()?))).collect(),
+                None => vec![(parent, s.mesh.clone())],
             },
-            _ => (parent, s.mesh.clone(), None),
+            _ => vec![(parent, s.mesh.clone())],
         };
+        let (parent, mesh) = parts.remove(0);
+        let others = parts;
         let shape = nvf_play::clutter_pose::shape_transform(posed.as_ref(), s);
         let board = match posed.is_none().then_some(scenery) {
             None => None,
@@ -3122,8 +3142,8 @@ pub fn spawn_model(
                 commands.spawn((Mesh3d(mesh), MeshMaterial3d(material), Transform::from_matrix(m), Visibility::Hidden, crate::destroyed::StagedShape::new(r, st), ChildOf(holder))).id()
             }
             None => {
-                if let Some((leaf, above)) = above {
-                    commands.spawn((Mesh3d(above), MeshMaterial3d(material.clone()), Transform::from_matrix(m), RefVisual(r), ChildOf(leaf)));
+                for (leaf, part) in others {
+                    commands.spawn((Mesh3d(part), MeshMaterial3d(material.clone()), Transform::from_matrix(m), RefVisual(r), ChildOf(leaf)));
                 }
                 commands.spawn((Mesh3d(mesh), MeshMaterial3d(material), Transform::from_matrix(m), RefVisual(r), ChildOf(parent))).id()
             }

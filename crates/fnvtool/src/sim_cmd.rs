@@ -273,6 +273,90 @@ fn door_models(lo: &LoadOrder, schema: &Schema, forms: &FormStore, refs: &RefTab
     })
 }
 
+/// [design, #5771] Whether door model `path` stands as a double door's two leaves in its DOOR
+/// record's bounds `bounds`, as nvforever reads it at run time: with an Open sequence, the
+/// highest nodes its tracks name (the root left out) hold shapes on both sides of the middle,
+/// each within half the door (nvf-assets `DoorLeaf::two_leaves`); without one, its drawing
+/// splits by its connected pieces (`fnv_world::doorway::leaf_pieces`, nvf-assets
+/// `ModelCtx::door_halves`) and every collision body across the middle is one that is cut
+/// (`fnv_collide::cut::cut`, nvf-play `split_double`). `Err` why not. Whether a track moves
+/// its node is not checked here (nvf-assets reads the keys).
+fn model_two_leaves(vfs: &fnv_vfs::Vfs, nif: &fnv_nif::Schema, path: &str, bounds: ([f32; 3], [f32; 3])) -> Result<(), String> {
+    use fnv_nif::scene::{mesh_data, scene_objects, Decoded};
+    use fnv_world::doorway::{halves_fit, leaf_pieces, side_of, width_axis, LEAF_THICKNESS_MAX, SPLIT_REACH};
+    let data = match vfs.read(path) {
+        None => return Err("not found".into()),
+        Some(Err(e)) => return Err(e.to_string()),
+        Some(Ok(d)) => d,
+    };
+    let f = fnv_nif::NifFile::parse(&data, Some(nif)).map_err(|e| e.to_string())?;
+    let dec = Decoded::new(&f, &data, nif);
+    let objects = scene_objects(&f, &dec);
+    let by_block: BTreeMap<usize, &fnv_nif::scene::SceneObject> = objects.iter().map(|o| (o.block, o)).collect();
+    // A point of object `b` in the model's space, the root's own transform left out (a
+    // placement replaces it), as a reference draws it.
+    let to_model = |b: usize, p: [f32; 3]| {
+        let mut p = p;
+        let mut at = by_block.get(&b).copied();
+        while let Some(o) = at.filter(|o| o.parent.is_some()) {
+            let (r, t, s) = (&o.transform.rotation, o.transform.translation, o.transform.scale);
+            p = std::array::from_fn(|i| s * (r[3 * i] * p[0] + r[3 * i + 1] * p[1] + r[3 * i + 2] * p[2]) + t[i]);
+            at = o.parent.and_then(|q| by_block.get(&q).copied());
+        }
+        p
+    };
+    let shapes: Vec<(usize, Vec<[f32; 3]>, Vec<[u32; 3]>)> = objects
+        .iter()
+        .filter(|o| !o.is_node)
+        .filter_map(|o| {
+            let s = dec.blocks[o.block].as_ref().ok()?;
+            let m = mesh_data(dec.get(s.block_ref("data")?)?);
+            Some((o.block, m.positions.iter().map(|&p| to_model(o.block, p)).collect(), m.triangles))
+        })
+        .collect();
+    let (w, mid) = width_axis(bounds);
+    let open = fnv_nif::anim::sequences(&f, &dec).into_iter().find(|s| s.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case("open")));
+    if let Some(open) = open {
+        let moved: std::collections::BTreeSet<&str> = open.tracks.iter().filter_map(|t| t.node_name.as_deref()).collect();
+        let named = |b: usize| by_block.get(&b).and_then(|o| o.parent.is_some().then_some(o.name.as_deref()).flatten()).filter(|n| moved.contains(n));
+        // Each shape's highest moved ancestor, and the bounds of the shapes under each.
+        let mut groups: BTreeMap<usize, (f32, f32)> = BTreeMap::new();
+        for (b, points, _) in &shapes {
+            let mut top = None;
+            let mut at = Some(*b);
+            while let Some(x) = at {
+                if named(x).is_some() {
+                    top = Some(x);
+                }
+                at = by_block.get(&x).and_then(|o| o.parent);
+            }
+            let Some(top) = top else { continue };
+            for p in points {
+                let g = groups.entry(top).or_insert((p[w], p[w]));
+                *g = (g.0.min(p[w]), g.1.max(p[w]));
+            }
+        }
+        let mut along: [Option<(f32, f32)>; 2] = [None; 2];
+        for (lo, hi) in groups.into_values() {
+            let side = side_of(lo, hi, mid).ok_or_else(|| format!("a moving part across the middle ({lo:.1} to {hi:.1})"))?;
+            let a = &mut along[usize::from(side > 0.0)];
+            *a = Some(a.map_or((lo, hi), |(l, h)| (l.min(lo), h.max(hi))));
+        }
+        return halves_fit(bounds, along[0], along[1]).map(|_| ());
+    }
+    let drawn: Vec<fnv_world::doorway::DrawnShape> = shapes.iter().map(|(_, p, t)| (p.as_slice(), t.as_slice())).collect();
+    leaf_pieces(bounds, &drawn)?;
+    for o in fnv_collide::nif::collision_objects(&f, &dec).0.iter().filter(|o| o.motion != fnv_collide::Motion::Dynamic) {
+        let iso = o.node_transform.compose(&o.body_transform);
+        let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+        o.shape.bound_points(&iso, &mut |p| (lo, hi) = (std::array::from_fn(|k| lo[k].min(p[k])), std::array::from_fn(|k| hi[k].max(p[k]))));
+        if hi[1 - w] - lo[1 - w] <= LEAF_THICKNESS_MAX && side_of(lo[w], hi[w], mid).is_none() && fnv_collide::cut::cut(&o.shape, &iso, w, mid, SPLIT_REACH).is_none() {
+            return Err(format!("a collision body across the middle is not cut ({})", o.node.as_deref().unwrap_or("?")));
+        }
+    }
+    Ok(())
+}
+
 /// Every load door with its link, its seamless kind and its pair's class
 /// (docs/design/seamless-doors.md, #5771). Observational: it checks the class rules
 /// against the data.
@@ -281,7 +365,12 @@ fn seamless_doors(lo: &LoadOrder, schema: &Schema, forms: &FormStore, refs: &Ref
     // Sequence names per model: (Open and Close, any other), and whether its Open sequence
     // slides, lifts, rolls or tips a piece (`fnv_world::gate::plays`).
     let mut models: BTreeMap<String, (bool, bool, bool)> = BTreeMap::new();
-    type Kind = (DoorKind, &'static str, Option<String>, Value);
+    let mut halves: BTreeMap<(String, String), Result<(), String>> = BTreeMap::new();
+    // The bounds of each model's drawn shapes ([`crate::gates::model_drawn_bounds`]), and
+    // whether it shows nothing but darkness ([`crate::gates::model_shows_nothing`]).
+    let mut drawn_of: BTreeMap<String, Option<([f32; 3], [f32; 3])>> = BTreeMap::new();
+    let mut nothing_of: BTreeMap<String, bool> = BTreeMap::new();
+    type Kind = (DoorKind, &'static str, Option<String>, Value, Option<fnv_world::door_shape::FadeException>);
     let mut kind_of = |door: FormId| -> Option<Kind> {
         let p = refs.get(door)?;
         let d = fnv_world::placed::door_record(lo, schema, p.base.0)?;
@@ -297,28 +386,68 @@ fn seamless_doors(lo: &LoadOrder, schema: &Schema, forms: &FormStore, refs: &Ref
         };
         let marker = p.teleport.and_then(|tp| refs.get(tp.door)).and_then(|q| q.teleport).filter(|t| t.door == door).map(|t| t.pos);
         let scale = p.scale.unwrap_or(1.0);
-        let frame = d.bounds.and_then(|b| door_frame(p.pos, p.rot, scale, b, marker.unwrap_or(p.pos)));
-        let thickness = d.bounds.map_or(0.0, |(lo, hi)| (hi[0] - lo[0]).min(hi[1] - lo[1]) * scale);
-        // Whether the model splits into two leaves is nvforever's to read from its shapes
-        // (`ModelCtx::door_halves`): a double door is listed by its records here, as Instant.
-        let inputs = DoorInputs { frame, flags: d.flags, open_close, other_sequences, thickness, marker, two_leaves: false };
-        let (k, why) = if plays { classify_played(&inputs) } else { classify(&inputs) };
-        // The frame's width, height and thickness, and the arrival marker in the frame.
+        // Framed as nvforever frames it (nvf-play `stage::drawn_frame`): by its drawn shapes
+        // when it plays its own sequences or its record's bounds are empty
+        // (`fnv_world::door_shape::door_bounds`), else by its record's bounds.
+        let drawn = d.model.as_deref().and_then(|m| *drawn_of.entry(m.to_string()).or_insert_with(|| crate::gates::model_drawn_bounds(vfs, nif, m)));
+        let measured = d.bounds.is_some_and(fnv_world::door_shape::measures);
+        let (bounds, framed_by) = match (plays && drawn.is_some(), measured) {
+            (true, _) | (false, false) => (fnv_world::door_shape::door_bounds(None, drawn), "drawn"),
+            (false, true) => (d.bounds, "record"),
+        };
+        let frame = bounds.and_then(|b| door_frame(p.pos, p.rot, scale, b, marker.unwrap_or(p.pos)));
+        let thickness = bounds.map_or(0.0, |(lo, hi)| (hi[0] - lo[0]).min(hi[1] - lo[1]) * scale);
+        // Whether the model splits into two leaves, as nvforever reads it ([`model_two_leaves`]),
+        // for a door that may be a double door at all.
+        let halves_read = match (d.model.as_deref(), bounds) {
+            (Some(m), Some(b)) if !plays && fnv_world::doorway::may_be_double(d.flags, b, scale) => {
+                Some(halves.entry((m.to_string(), format!("{b:?}"))).or_insert_with(|| model_two_leaves(vfs, nif, m, b)).clone())
+            }
+            _ => None,
+        };
+        let two_leaves = halves_read.as_ref().is_some_and(Result::is_ok);
+        let inputs = DoorInputs { frame, flags: d.flags, open_close, other_sequences, thickness, marker, two_leaves, model_fade: d.model.as_deref().and_then(fnv_world::door_shape::model_fade_exception) };
+        // A model that shows nothing is an opening, framed at its drawn box's front face
+        // (nvf-play `seamless::opening`).
+        let shows_nothing = d.model.as_deref().is_some_and(|m| *nothing_of.entry(m.to_string()).or_insert_with(|| crate::gates::model_shows_nothing(vfs, nif, m)));
+        let opening = shows_nothing.then(|| fnv_world::door_shape::door_bounds(None, drawn).ok_or("no bounds").and_then(|b| fnv_world::opening::opening_frame(p.pos, p.rot, scale, b, marker.unwrap_or(p.pos))));
+        let (k, why, frame, framed_by) = match opening {
+            Some(Ok(f)) => {
+                let (k, why) = fnv_world::opening::classify_opening(&f, marker);
+                (k, why, Some(f), "drawn (opening)")
+            }
+            Some(Err(why)) => (DoorKind::Instant, why, None, "drawn (opening)"),
+            None => {
+                let (k, why) = if plays { classify_played(&inputs) } else { classify(&inputs) };
+                (k, why, frame, framed_by)
+            }
+        };
+        // The frame's bottom centre, facing, width, height and thickness, the arrival marker in
+        // the frame, and for a door that may be a double door why its model does not split ("" when
+        // it does).
         let shape = frame.map_or(Value::Null, |f| {
-            json!({"width": 2.0 * f.half_width, "height": f.height, "thickness": thickness, "marker": marker.map(|m| f.local(m))})
+            json!({"origin": f.origin, "n": f.n, "width": 2.0 * f.half_width, "height": f.height, "thickness": thickness, "marker": marker.map(|m| f.local(m)), "framed_by": framed_by,
+                "halves": halves_read.as_ref().map(|r| r.as_ref().err().cloned().unwrap_or_default())})
         });
-        Some((k, why, d.model, shape))
+        // Why it keeps the fade, when it does: its model alone (an elevator's door, the Legion's
+        // whole tent), else a door that shows nothing by its face (its model may be placed
+        // turned), any other by its model's up.
+        let by_shape = || if shows_nothing { fnv_world::door_shape::face_fade_exception(p.rot, drawn) } else { fnv_world::door_shape::fade_exception(p.rot, bounds) };
+        let fade = d.model.as_deref().and_then(fnv_world::door_shape::model_fade_exception).or_else(by_shape);
+        Some((k, why, d.model, shape, fade))
     };
     let kind_name = |k: DoorKind| match k {
         DoorKind::Sequenced => "sequenced",
         DoorKind::Leaf => "leaf",
         DoorKind::Double => "double",
         DoorKind::Played => "played",
+        DoorKind::Opening => "opening",
         DoorKind::Instant => "instant",
     };
     let mut by_link: BTreeMap<String, u64> = BTreeMap::new();
     let mut by_class: BTreeMap<String, u64> = BTreeMap::new();
     let mut by_kind: BTreeMap<String, u64> = BTreeMap::new();
+    let mut by_exception: BTreeMap<String, u64> = BTreeMap::new();
     let mut rows = Vec::new();
     for p in refs.refs.values().filter(|p| p.teleport.is_some() && forms.sig(p.base) == Some(*b"DOOR")) {
         let Some(link) = refs.door_link(p.id) else {
@@ -332,20 +461,37 @@ fn seamless_doors(lo: &LoadOrder, schema: &Schema, forms: &FormStore, refs: &Ref
             bump(&mut by_kind, kind_name(*k));
         }
         let class = match (link.kind.seamless() && link.mutual, &mine, &partner) {
-            (true, Some((a, ..)), Some((b, ..))) => match pair_class(*a, *b) {
+            (true, Some((a, ..)), Some((b, ..))) => match fnv_world::opening::opening_pair_class(*a, *b).unwrap_or_else(|| pair_class(*a, *b)) {
                 PairClass::Walk => "walk",
                 PairClass::Instant => "instant",
             },
             _ => "classic",
         };
         bump(&mut by_class, class);
+        // A pair that fades for a reason the owner keeps (`fnv_world::door_shape`): an elevator
+        // or the whole tent if either door is one, else climbed if either is, else leaning.
+        let exception = match (class, &mine, &partner) {
+            ("instant", Some(a), Some(b)) => {
+                use fnv_world::door_shape::FadeException::{Climb, Elevator, Leaning, Tent};
+                [a.4, b.4].into_iter().flatten().max_by_key(|e| match e {
+                    Elevator => 3,
+                    Tent => 2,
+                    Climb => 1,
+                    Leaning => 0,
+                })
+            }
+            _ => None,
+        };
+        if let Some(e) = exception {
+            bump(&mut by_exception, e.label());
+        }
         rows.push(json!({
             "door": p.id.to_string(), "edid": p.edid, "model": mine.as_ref().and_then(|m| m.2.clone()),
             "shape": mine.as_ref().map(|m| m.3.clone()),
             "link": format!("{:?}", link.kind), "mutual": link.mutual,
             "kind": mine.as_ref().map(|m| kind_name(m.0)), "reason": mine.as_ref().map(|m| m.1).filter(|r| !r.is_empty()),
             "partner": link.to_door.to_string(), "partner_kind": partner.as_ref().map(|m| kind_name(m.0)),
-            "class": class,
+            "class": class, "exception": exception.map(|e| e.label()), "own_exception": mine.as_ref().and_then(|m| m.4).map(|e| e.label()),
         }));
     }
     json!({
@@ -353,6 +499,7 @@ fn seamless_doors(lo: &LoadOrder, schema: &Schema, forms: &FormStore, refs: &Ref
         "by_link": by_link,
         "by_class": by_class,
         "by_kind": by_kind,
+        "by_exception": by_exception,
         "doors": rows,
     })
 }

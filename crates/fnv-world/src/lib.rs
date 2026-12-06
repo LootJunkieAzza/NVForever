@@ -5,6 +5,7 @@
 //! - [`audio`]: music types, media sets, acoustic spaces, audio markers and sound markers
 //! - [`bos`]: clean-room `Data/BaseObjectSwapper/*.ini` placement swap rules
 //! - [`doorway`]: door openings and the map between a door pair's places (seamless doors)
+//! - [`door_shape`]: a door's bounds when its record leaves them out (seamless doors)
 //! - [`fields`]: schema-decoded access to one record's subrecords
 //! - [`gate`]: how a gate model's Open sequence moves its pieces, and the gate a load door stands at (seamless doors)
 //! - [`image_modifier`]: image space modifiers as animated screen effects
@@ -25,6 +26,7 @@
 pub mod alt_textures;
 pub mod audio;
 pub mod bos;
+pub mod door_shape;
 pub mod doorway;
 pub mod effect_shader;
 pub mod fields;
@@ -38,6 +40,7 @@ pub mod land;
 pub mod land_surface;
 pub mod lighting;
 pub mod loadscreen;
+pub mod opening;
 pub mod placed;
 pub mod radio;
 pub mod reach;

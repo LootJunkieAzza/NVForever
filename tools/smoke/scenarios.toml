@@ -11504,7 +11504,7 @@ source = "#5771 (docs/design/seamless-doors.md): with the Seamless doors row on,
 note = "door-behind-wall-face's door: the Nipton town hall's outside door 0x00130CFF (254 wide, an Instant pair with 0x00130C7D). The player starts 100 units in front of it, facing it (the face aid's spot), with the row on from the start (NVF_PLAY_TEST_START_SETTINGS), so the far side is staged at once; the aids count from when the game is fully loaded (NVF_PLAY_TEST_WAIT_READY: the town drawn and in physics, no pipeline compiling, the far side staged and streamed); E at 1 s"
 areas = ["activation"]
 paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/phys.rs", "engine/nvf-play/src/activate.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/place_layers.rs", "engine/nvforever/src/places.rs", "engine/nvforever/src/residents.rs", "crates/fnv-world/src/doorway.rs"]
-env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_ACTIVATE = "1" }
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_ACTIVATE = "1" }
 args = ["--play", "--pos=-33135,-91048,7060", "--heading", "359.3", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages"]
 run_seconds = 8
 expect = [
@@ -11525,7 +11525,7 @@ source = "#5771 (docs/design/seamless-doors.md §7, §8a): with the Seamless doo
 note = "the Prospector Saloon's outside door 0x0010636F (nv_prospectorsaloon_door.nif, Open 1 s and Close) and its inside door 0x0010618E (nvcraftsmanrmdooranimated.nif): a Walk pair of sequenced doors. The player starts 120 units in front of the opening's centre, facing it, with the row on from the start (NVF_PLAY_TEST_START_SETTINGS), so the door is drawn with its rig and the saloon staged at once; the aids count from when the game is fully loaded (NVF_PLAY_TEST_WAIT_READY: the town drawn and in physics, no pipeline compiling, the saloon staged with its meshes' pipelines made and drawable). Frames: shut at 1 s, E at 2 s, open straight on at 5 s, then at 6 s the player is put 80 units west and 120 south of the opening's centre and turned to it (heading 34°) for the slant frame at 8 s"
 areas = ["activation", "renderer"]
 paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/doors.rs", "engine/nvf-play/src/phys.rs", "engine/nvf-play/src/phys/prepare.rs", "engine/nvf-play/src/activate.rs", "engine/nvf-play/src/test_aid.rs", "engine/nvforever/src/doors.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/places.rs", "engine/nvforever/src/place_layers.rs", "engine/nvforever/src/place_backdrop.rs", "engine/vendor/bevy_pbr/src/render/nvf_places.wesl", "crates/fnv-collide/src/swing.rs", "crates/fnv-world/src/doorway.rs"]
-env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_GOTO = "6:-67846:3498:8400", NVF_PLAY_TEST_LOOK = "6.5:34:0", NVF_PLAY_TEST_ACTIVATE = "2", NVF_PLAY_TEST_SHOTS = "1:seamless_open_shut.png,5:seamless_open_open.png,8:seamless_open_slant.png" }
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_GOTO = "6:-67846:3498:8400", NVF_PLAY_TEST_LOOK = "6.5:34:0", NVF_PLAY_TEST_ACTIVATE = "2", NVF_PLAY_TEST_SHOTS = "1:seamless_open_shut.png,5:seamless_open_open.png,8:seamless_open_slant.png" }
 args = ["--play", "--pos=-67766,3498,8500", "--heading", "0", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
 run_seconds = 11
 manual = "seamless_open_open.png (straight on) and seamless_open_slant.png (about 34° off the door's axis): the saloon's room drawn through the doorway in its own light, the inside door's leaf standing where the outside door's would, nothing of the room outside the doorway's edges; seamless_open_shut.png: the shut door"
@@ -11555,7 +11555,7 @@ source = "#5771 (docs/design/seamless-doors.md §6-7): with the Seamless doors r
 note = "seamless-door-open's start (120 units in front of the Prospector Saloon's outside door 0x0010636F, facing it; the inside door 0x0010618E; a Walk pair of sequenced doors; the row on from the start, the aids counting from when the game is fully loaded): E at 1 s, the door open about 1 s later, the walk straight in from 4 s to 10 s: the doorway's passage keeps the player within the opening's width and lets them through the saloon's wall up to the door's plane, where the crossing goes through"
 areas = ["activation", "physics"]
 paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/phys.rs", "engine/nvf-play/src/control.rs", "engine/nvf-play/src/inertia.rs", "engine/nvf-play/src/doors.rs", "engine/nvf-play/src/activate.rs", "crates/fnv-phys/src/doorway.rs", "crates/fnv-phys/src/character.rs", "crates/fnv-world/src/doorway.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/places.rs"]
-env = { RUST_LOG = "info,nvf_play::seamless::crossing=debug", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_ACTIVATE = "1", NVF_PLAY_TEST_MOVE = "4:1:0:walk,10:0:0", NVF_PLAY_TEST_SHOTS = "3.5:seamless_walk_before.png,11:seamless_walk_inside.png" }
+env = { NVF_PLAY_TEST_GOD = "1", RUST_LOG = "info,nvf_play::seamless::crossing=debug", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_ACTIVATE = "1", NVF_PLAY_TEST_MOVE = "4:1:0:walk,10:0:0", NVF_PLAY_TEST_SHOTS = "3.5:seamless_walk_before.png,11:seamless_walk_inside.png" }
 args = ["--play", "--pos=-67766,3498,8500", "--heading", "0", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
 run_seconds = 14
 expect = [
@@ -11610,7 +11610,7 @@ source = "#5771 (docs/design/seamless-doors.md §8a rule 4, §10): at night, wit
 note = "the Prospector Saloon's outside door 0x0010636F and inside door 0x0010618E (a Walk pair of sequenced doors) at 23:00: the player starts 120 units in front of the opening's centre, facing it, with the row on from the start, so the saloon is staged at once; the aids count from when the game is fully loaded (the saloon's pipelines made, its meshes drawable). The player is put 220 units in front of the opening's centre at 0.5 s, looking 15° down, for the shut frame (seamless_light_shut.png at 3 s), back at the start at 4 s for E at 5.5 s, which opens both, and at 220 units again at 7.5 s for the open frame (seamless_light_open.png at 10 s). The saloon's lamps, drawn at their place behind the doorway, light the porch through the open doorway only, as far as their radii reach; the line `placed view through door 0x0010636F open` says how far each place's lamps light the floor past the sill (place_trace.rs `floor_light`), and the porch lamp ExtLightWarm 0x00171C96 lights the saloon's floor the other way"
 areas = ["activation", "renderer"]
 paths = ["engine/nvforever/src/places.rs", "engine/nvforever/src/place_trace.rs", "engine/nvforever/src/place_light_tests.rs", "engine/nvforever/src/sky.rs", "engine/nvforever/src/lights.rs", "engine/nvforever/src/lights/**", "engine/nvforever/src/light_shadows.rs", "engine/nvforever/src/terrain.wesl", "engine/nvf-assets/src/nif_material.wesl", "engine/vendor/bevy_pbr/src/render/nvf_places.wesl", "engine/vendor/bevy_pbr/src/render/pbr_functions.wesl", "engine/vendor/bevy_pbr/src/render/light.rs", "engine/vendor/bevy_light/src/nvf_places.rs", "engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/doors.rs", "engine/nvforever/src/place_layers.rs", "engine/nvforever/src/world.rs"]
-env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_GOTO = "0.5:-67766:3398:8400,4:-67766:3498:8400,7.5:-67766:3398:8400", NVF_PLAY_TEST_LOOK = "1:0:-15,4.5:0:0,8:0:-15", NVF_PLAY_TEST_ACTIVATE = "5.5", NVF_PLAY_TEST_SHOTS = "3:seamless_light_shut.png,10:seamless_light_open.png" }
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_GOTO = "0.5:-67766:3398:8400,4:-67766:3498:8400,7.5:-67766:3398:8400", NVF_PLAY_TEST_LOOK = "1:0:-15,4.5:0:0,8:0:-15", NVF_PLAY_TEST_ACTIVATE = "5.5", NVF_PLAY_TEST_SHOTS = "3:seamless_light_shut.png,10:seamless_light_open.png" }
 args = ["--play", "--pos=-67766,3498,8500", "--heading", "0", "--pitch", "0", "--hour", "23", "--no-voice", "--no-messages", "--no-npc-packages"]
 run_seconds = 13
 manual = "seamless_light_open.png against seamless_light_shut.png: the porch in front of the doorway lit by the saloon's lamps through the doorway (a pool the opening's shape cuts), which the shut frame does not have; the wall around the door not lit"
@@ -11698,7 +11698,7 @@ source = "#5771 (docs/design/seamless-doors.md §11, plan Phase 8): with the Sea
 note = "seamless-door-open's start (120 units in front of the Prospector Saloon's outside door 0x0010636F, facing it; the inside door 0x0010618E; a Walk pair of sequenced doors; the row on from the start, the aids counting from when the game is fully loaded): E at 1 s, the pair open about a second later; the player stays outside. The saloon has its radio (0x00107D73 playing vCountryRadio, heard in seamless-door-walk's runs once the player was inside), its placed sounds and Sunny Smiles (0x00104E85) inside; whichever of them is in reach is heard through the doorway once the pair opens, not before"
 areas = ["activation", "audio"]
 paths = ["engine/nvf-play/src/seamless/**", "engine/nvf-play/src/ambient.rs", "engine/nvf-play/src/radio.rs", "engine/nvf-play/src/voice.rs", "engine/nvf-play/src/world_sounds.rs", "engine/nvf-play/src/effect_sounds.rs", "engine/nvf-play/src/sfx.rs", "engine/nvforever/src/anim_sounds.rs", "engine/nvforever/src/own_sounds.rs", "engine/nvforever/src/places.rs"]
-env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_ACTIVATE = "1" }
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_ACTIVATE = "1" }
 args = ["--play", "--pos=-67766,3498,8500", "--heading", "0", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
 run_seconds = 10
 expect = [
@@ -11724,7 +11724,7 @@ source = "#5771 (docs/design/seamless-doors.md §8a rule 3, placed-interior plan
 note = "seamless-door-walk's start (120 units in front of the Prospector Saloon's outside door 0x0010636F, facing it; the inside door 0x0010618E; a Walk pair of sequenced doors; the row on from the start, the aids counting from when the game is fully loaded) with the view switched to third person (F) at 0.2 s, E at 1.5 s, the door open about 1 s later and the walk in from 4.5 s. In third person the crossing goes by the capsule's centre, so the camera crosses after it, when its boom follows the player in (the place-aware view's E is relabelled at the crossing and changes back to the saloon as the eye passes the doorway, or by the places' bounds if the boom jumps). Frames every second around the crossing"
 areas = ["activation", "renderer", "camera"]
 paths = ["engine/nvforever/src/places.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/place_layers.rs", "engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/control.rs", "engine/nvf-play/src/doors.rs", "crates/fnv-phys/src/doorway.rs", "crates/fnv-world/src/doorway.rs"]
-env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_CONTROL = "0.2:view", NVF_PLAY_TEST_ACTIVATE = "1.5", NVF_PLAY_TEST_MOVE = "4.5:1:0:walk,10.5:0:0", NVF_PLAY_TEST_SHOTS = "5:seamless_third_a.png,6:seamless_third_b.png,7:seamless_third_c.png,8:seamless_third_d.png,9:seamless_third_e.png,10.5:seamless_third_f.png" }
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_CONTROL = "0.2:view", NVF_PLAY_TEST_ACTIVATE = "1.5", NVF_PLAY_TEST_MOVE = "4.5:1:0:walk,10.5:0:0", NVF_PLAY_TEST_SHOTS = "5:seamless_third_a.png,6:seamless_third_b.png,7:seamless_third_c.png,8:seamless_third_d.png,9:seamless_third_e.png,10.5:seamless_third_f.png" }
 args = ["--play", "--pos=-67766,3498,8500", "--heading", "0", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
 run_seconds = 14
 manual = "seamless_third_*.png: the player's body and the saloon's room through the doorway in every frame; the street never drawn where the room should be (inside the doorway, or around the camera once it is inside)"
@@ -11755,7 +11755,7 @@ source = "#5771 (docs/design/seamless-doors.md §8a rules 3, 6 and §10, placed-
 note = "seamless-door-walk's run (120 units in front of the Prospector Saloon's outside door 0x0010636F, facing it; the inside door 0x0010618E, a Walk pair; the row on from the start, the aids counting from when the game is fully loaded; E at 1 s, the walk in from 4 s to 10 s). Inside, the pair closes behind the player on its own once they are more than 250 units from both openings for 1.5 s (about 1 s after the walk stopped in the run of 2026-12-05); the face aid then puts the player 100 units in front of the inside door at 12 s, facing it, and E at 14 s opens the pair from inside. Frames: shut from inside at 13 s, opened from inside at 17 s (it stands open from about 15 s)"
 areas = ["activation", "renderer", "sky"]
 paths = ["engine/nvforever/src/places.rs", "engine/nvforever/src/exterior_view.rs", "engine/nvforever/src/sky.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/place_layers.rs", "engine/nvforever/src/lights.rs", "engine/vendor/bevy_pbr/src/render/nvf_places.wesl", "engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/doors.rs", "engine/nvf-play/src/activate.rs"]
-env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_FACE = "12:0010618E", NVF_PLAY_TEST_ACTIVATE = "1,14", NVF_PLAY_TEST_MOVE = "4:1:0:walk,10:0:0", NVF_PLAY_TEST_SHOTS = "13:seamless_inside_shut.png,17:seamless_inside_open.png" }
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_FACE = "12:0010618E", NVF_PLAY_TEST_ACTIVATE = "1,14", NVF_PLAY_TEST_MOVE = "4:1:0:walk,10:0:0", NVF_PLAY_TEST_SHOTS = "13:seamless_inside_shut.png,17:seamless_inside_open.png" }
 args = ["--play", "--pos=-67766,3498,8500", "--heading", "0", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
 run_seconds = 20
 manual = "seamless_inside_open.png: through the doorway the street, the sky and the distant land at noon, the sky turned as the street is; the sun on the floor inside where its ray passes the doorway (when the sun stands on the doorway's side); seamless_inside_shut.png: the shut door, nothing of the street"
@@ -11830,7 +11830,7 @@ source = "#5771 (docs/design/seamless-doors.md §1, §8a rule 8): with the Seaml
 note = "seamless-door-open's start without the row: 120 units in front of the Prospector Saloon's outside door 0x0010636F, facing it; the aids count from when the game is fully loaded (nothing staged to wait for); E at 1 s"
 areas = ["activation", "renderer"]
 paths = ["engine/nvforever/src/places.rs", "engine/nvforever/src/place_layers.rs", "engine/nvforever/src/place_backdrop.rs", "engine/nvforever/src/world.rs", "engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/vendor/bevy_pbr/src/render/nvf_places.wesl", "engine/vendor/bevy_render/src/view/mod.rs"]
-env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_ACTIVATE = "1" }
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_ACTIVATE = "1" }
 args = ["--play", "--pos=-67766,3498,8500", "--heading", "0", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
 run_seconds = 10
 expect = [
@@ -11849,7 +11849,7 @@ source = "#5771 (docs/design/seamless-doors.md §1, §5): with the Seamless door
 note = "seamless-door-open's start with the row off: 120 units in front of the Prospector Saloon's outside door 0x0010636F (inside door 0x0010618E, a Walk pair of sequenced doors), facing it; the aids, the pause menu's included, count from when the game is fully loaded (NVF_PLAY_TEST_WAIT_READY), so the row is switched on in play: the pause menu at 1 s, the row at 1.5 s, resumed at 2 s; E at 9.5 s, once the saloon is staged and its pipelines are made; the open frame at 12.5 s"
 areas = ["activation", "renderer", "settings"]
 paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/phys.rs", "engine/nvf-play/src/doors.rs", "engine/nvf-play/src/test_aid.rs", "engine/nvf-play/src/pause.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/doors.rs", "engine/nvforever/src/places.rs"]
-env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_PAUSE = "1:2", NVF_PLAY_TEST_SETTINGS = "1.5:seamless-doors", NVF_PLAY_TEST_ACTIVATE = "9.5", NVF_PLAY_TEST_SHOTS = "12.5:seamless_row_in_play_open.png" }
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_PAUSE = "1:2", NVF_PLAY_TEST_SETTINGS = "1.5:seamless-doors", NVF_PLAY_TEST_ACTIVATE = "9.5", NVF_PLAY_TEST_SHOTS = "12.5:seamless_row_in_play_open.png" }
 args = ["--play", "--pos=-67766,3498,8500", "--heading", "0", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
 run_seconds = 15
 manual = "seamless_row_in_play_open.png: the saloon's room through the open doorway, the door's leaf swung open: neither a static door nor a loading screen"
@@ -11884,7 +11884,7 @@ source = "#5771 (docs/design/seamless-doors.md §12; owner 2026-12-05: gates, 'a
 note = "HELIOS One's plant door 0x000D80B2 outside and its inside door 0x000D7F01 (HELIOSOnePlant), both UtlDoor01 (utldoor01.nif, flag Sliding, no script): track panels slide 74 aside while its panels fold, 1.67 s; a Walk pair of played doors (DoorKind::Played). The player starts at the inside door's arrival marker with the row on from the start; once the game is fully loaded (NVF_PLAY_TEST_WAIT_READY: the place beyond staged and drawable) the face aid puts them 100 units in front of the door, facing it (0.2 s). Frames: shut at 3 s, E at 3.5 s, open straight on at 6.5 s, after a step to the right (7-7.7 s) at a slant at 8.3 s; faced again at 8.8 s, the walk in from 9.3 s to 15.3 s, inside at 16.3 s"
 areas = ["activation", "doors"]
 paths = ["crates/fnv-world/src/gate.rs", "crates/fnv-world/src/doorway.rs", "engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/phys.rs", "engine/nvf-play/src/phys/prepare.rs", "engine/nvf-play/src/doors.rs", "engine/nvforever/src/doors.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/places.rs", "engine/nvf-assets/src/model.rs"]
-env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_FACE = "0.2:000D80B2,8.8:000D80B2", NVF_PLAY_TEST_ACTIVATE = "3.5", NVF_PLAY_TEST_MOVE = "7:0:1:walk,7.7:0:0,9.3:1:0:walk,15.3:0:0", NVF_PLAY_TEST_SHOTS = "3:seamless_gate_helios_shut.png,6.5:seamless_gate_helios_open.png,8.3:seamless_gate_helios_slant.png,16.3:seamless_gate_helios_inside.png" }
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_FACE = "0.2:000D80B2,8.8:000D80B2", NVF_PLAY_TEST_ACTIVATE = "3.5", NVF_PLAY_TEST_MOVE = "7:0:1:walk,7.7:0:0,9.3:1:0:walk,15.3:0:0", NVF_PLAY_TEST_SHOTS = "3:seamless_gate_helios_shut.png,6.5:seamless_gate_helios_open.png,8.3:seamless_gate_helios_slant.png,16.3:seamless_gate_helios_inside.png" }
 args = ["--play", "--pos=19454,-3260,5520", "--heading", "180", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
 run_seconds = 18
 manual = "seamless_gate_helios_open.png and _slant.png: the utility door's panels slid and folded aside as its Open sequence ends, the plant's room drawn through the doorway, nothing of it outside the opening; _shut.png: the shut door; _inside.png: the plant, no loading screen"
@@ -11916,7 +11916,7 @@ source = "#5771 (docs/design/seamless-doors.md §12; owner 2026-12-05: gates sup
 note = "Vault 21's gift shop door 0x0011659A (2EOVault21GiftShop) and its partner 0x00116624 (2EOVault21), both VDoorSliding02 (vdoorsliding02.nif, flag Sliding, no script): the top lifts 146 and the bottom drops 25 in 1.33 s; a Walk pair of played doors between two interiors (DoorKind::Played). The player starts at the partner's arrival marker in the gift shop with the row on from the start; once the game is fully loaded (NVF_PLAY_TEST_WAIT_READY: the vault staged and drawable) the face aid puts them 100 units in front of the door, facing it (0.2 s). Frames: shut at 3 s, E at 3.5 s, open straight on at 6 s, after a step to the right (6.5-7.2 s) at a slant at 8 s; faced again at 8.5 s, the walk in from 9 s to 15 s, inside at 16 s"
 areas = ["activation", "doors"]
 paths = ["crates/fnv-world/src/gate.rs", "crates/fnv-world/src/doorway.rs", "engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/phys.rs", "engine/nvf-play/src/phys/prepare.rs", "engine/nvf-play/src/doors.rs", "engine/nvforever/src/doors.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/places.rs", "engine/nvf-assets/src/model.rs"]
-env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_FACE = "0.2:0011659A,8.5:0011659A", NVF_PLAY_TEST_ACTIVATE = "3.5", NVF_PLAY_TEST_MOVE = "6.5:0:1:walk,7.2:0:0,9:1:0:walk,15:0:0", NVF_PLAY_TEST_SHOTS = "3:seamless_gate_vault21_shut.png,6:seamless_gate_vault21_open.png,8:seamless_gate_vault21_slant.png,16:seamless_gate_vault21_inside.png" }
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_FACE = "0.2:0011659A,8.5:0011659A", NVF_PLAY_TEST_ACTIVATE = "3.5", NVF_PLAY_TEST_MOVE = "6.5:0:1:walk,7.2:0:0,9:1:0:walk,15:0:0", NVF_PLAY_TEST_SHOTS = "3:seamless_gate_vault21_shut.png,6:seamless_gate_vault21_open.png,8:seamless_gate_vault21_slant.png,16:seamless_gate_vault21_inside.png" }
 args = ["--cell", "2EOVault21GiftShop", "--play", "--pos=520,3331,7310", "--heading", "270", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
 run_seconds = 17.5
 manual = "seamless_gate_vault21_open.png and _slant.png: the vault door's halves lifted and dropped out of the opening, the vault's room drawn through the doorway, nothing of it outside the opening; _shut.png: the shut door; _inside.png: the vault, no loading screen"
@@ -11946,7 +11946,7 @@ source = "#5771 (docs/design/seamless-doors.md §12; owner 2026-12-05: gates sup
 note = "Freeside's east gate: the invisible load door 0x0011641F (forcefieldrightimpact01.nif, WastelandNV) standing 199 in front of the static gate 0x00169450 (nvfreesidestripdoor.nif, whose Open swings two leaves and a latch), and its partner 0x00116423 in FreesideNorthWorld: a WorldGate link, two exteriors. The player starts at the partner's arrival marker outside the gate with the row on from the start. No readiness gate (NVF_PLAY_TEST_WAIT_READY waits for a staged place, and nothing is staged at an outdoor to outdoor link: it would wait its 60 s cap): the face aid puts the player 100 units in front of the load door, facing it level, at 8 s after the start. The door's only collision is a box 63 wide and 43 high, under a level crosshair (a run without aiming found no target) and off the line to the door's reference: from where the face aid stands the crosshair put on it (aimref) meets it at 150, the edge of the activation reach (two runs found it only once walking towards it, at 149 and 150; a step along the face aid's heading took it to 171). So the crosshair is put on it at 8.5 s, the player walks towards it from 8.7 s to 9.4 s and the crosshair is put on it again at 9.6 s; the world aids count from the scripts' first run: the shut frame at 9.8 s, E at 10 s, a frame at 13 s, the walk on from 13.5 s to 20.5 s, a frame at 21 s. Today the link is not seamless (§12: exterior to exterior pairs are planned), so E travels behind the loading screen: the expectations of the seamless crossing are marked known failing until that pull request"
 areas = ["activation", "doors"]
 paths = ["crates/fnv-world/src/gate.rs", "crates/fnv-world/src/doorway.rs", "crates/fnv-sim/src/refs.rs", "engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvforever/src/world.rs", "engine/nvforever/src/places.rs", "engine/nvforever/src/exterior_view.rs", "engine/nvforever/src/place_layers.rs", "engine/nvforever/src/sky.rs"]
-env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_FACE = "8:0011641F", NVF_PLAY_TEST_CONTROL = "8.5:aimref=0011641F,9.6:aimref=0011641F", NVF_PLAY_TEST_ACTIVATE = "10", NVF_PLAY_TEST_MOVE = "8.7:1:0:walk,9.4:0:0,13.5:1:0:walk,20.5:0:0", NVF_PLAY_TEST_SHOTS = "9.8:seamless_gate_freeside_shut.png,13:seamless_gate_freeside_open.png,21:seamless_gate_freeside_through.png" }
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_FACE = "8:0011641F", NVF_PLAY_TEST_CONTROL = "8.5:aimref=0011641F,9.6:aimref=0011641F", NVF_PLAY_TEST_ACTIVATE = "10", NVF_PLAY_TEST_MOVE = "8.7:1:0:walk,9.4:0:0,13.5:1:0:walk,20.5:0:0", NVF_PLAY_TEST_SHOTS = "9.8:seamless_gate_freeside_shut.png,13:seamless_gate_freeside_open.png,21:seamless_gate_freeside_through.png" }
 args = ["--play", "--pos=-9561,102788,4360", "--heading", "257", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
 run_seconds = 24
 manual = "seamless_gate_freeside_open.png: the gate's two leaves swung open, Freeside's street drawn through the gateway, the wall and the Mojave round it; _through.png: Freeside, no loading screen; _shut.png: the shut gate"
@@ -11969,7 +11969,7 @@ source = "#5771 (docs/design/seamless-doors.md §1, §7): with the Seamless door
 note = "a Goodsprings house's outside door 0x00106373 and its inside door 0x00105BD6 (both nvcraftsmanrmdooranimated.nif, Open and Close sequences): a Walk pair of sequenced doors, each turning what its Open sequence moves. The player starts 100 units in front of the door (towards the arrival point its partner's XTEL names), facing it, with the row on from the start, so the far side is staged at once; the aids count from when the game is fully loaded (NVF_PLAY_TEST_WAIT_READY: the place beyond staged and drawable). Frames: shut at 2 s, E at 2.5 s, open straight on at 5 s, after a sidestep right (5.5-6.2 s) at a slant at 7.5 s; faced again at 8 s (the face aid), the walk in from 8.5 s to 14 s, inside at 15 s"
 areas = ["activation", "doors"]
 paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/phys.rs", "engine/nvf-play/src/phys/prepare.rs", "engine/nvforever/src/doors.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/places.rs", "engine/nvf-assets/src/model.rs", "crates/fnv-collide/src/swing.rs", "crates/fnv-world/src/doorway.rs"]
-env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_FACE = "8:00106373", NVF_PLAY_TEST_ACTIVATE = "2.5", NVF_PLAY_TEST_MOVE = "5.5:0:1:walk,6.2:0:0,8.5:1:0:walk,14:0:0", NVF_PLAY_TEST_SHOTS = "2:seamless_type_sequenced_shut.png,5:seamless_type_sequenced_open.png,7.5:seamless_type_sequenced_slant.png,15:seamless_type_sequenced_inside.png" }
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_FACE = "8:00106373", NVF_PLAY_TEST_ACTIVATE = "2.5", NVF_PLAY_TEST_MOVE = "5.5:0:1:walk,6.2:0:0,8.5:1:0:walk,14:0:0", NVF_PLAY_TEST_SHOTS = "2:seamless_type_sequenced_shut.png,5:seamless_type_sequenced_open.png,7.5:seamless_type_sequenced_slant.png,15:seamless_type_sequenced_inside.png" }
 args = ["--play", "--pos=-69320,3492,8491", "--heading", "1", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
 run_seconds = 16.5
 manual = "seamless_type_sequenced_open.png and _slant.png: the leaf swung open beside its opening, none of it in the doorway, in its jamb or through the wall, the place beyond drawn through the doorway; _shut.png: the shut door; _inside.png: the place beyond, no loading screen"
@@ -11998,7 +11998,7 @@ source = "#5771 (docs/design/seamless-doors.md §1, §7): with the Seamless door
 note = "a Goodsprings house's outside door 0x00105228 and its inside door 0x00105615 (nvgoodspringshomeextdoor.nif outside, no sequence): a Walk pair of single leaves, each turned about one end by its generated swing. The player starts 100 units in front of the door (towards the arrival point its partner's XTEL names), facing it, with the row on from the start, so the far side is staged at once; the aids count from when the game is fully loaded (NVF_PLAY_TEST_WAIT_READY: the place beyond staged and drawable). Frames: shut at 2 s, E at 2.5 s, open straight on at 5 s, after a sidestep right (5.5-6.2 s) at a slant at 7.5 s; faced again at 8 s (the face aid), the walk in from 8.5 s to 14 s, inside at 15 s"
 areas = ["activation", "doors"]
 paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/phys.rs", "engine/nvf-play/src/phys/prepare.rs", "engine/nvforever/src/doors.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/places.rs", "engine/nvf-assets/src/model.rs", "crates/fnv-collide/src/swing.rs", "crates/fnv-world/src/doorway.rs"]
-env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_FACE = "8:00105228", NVF_PLAY_TEST_ACTIVATE = "2.5", NVF_PLAY_TEST_MOVE = "5.5:0:1:walk,6.2:0:0,8.5:1:0:walk,14:0:0", NVF_PLAY_TEST_SHOTS = "2:seamless_type_leaf_shut.png,5:seamless_type_leaf_open.png,7.5:seamless_type_leaf_slant.png,15:seamless_type_leaf_inside.png" }
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_FACE = "8:00105228", NVF_PLAY_TEST_ACTIVATE = "2.5", NVF_PLAY_TEST_MOVE = "5.5:0:1:walk,6.2:0:0,8.5:1:0:walk,14:0:0", NVF_PLAY_TEST_SHOTS = "2:seamless_type_leaf_shut.png,5:seamless_type_leaf_open.png,7.5:seamless_type_leaf_slant.png,15:seamless_type_leaf_inside.png" }
 args = ["--play", "--pos=-71623,-1071,8250", "--heading", "81", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
 run_seconds = 16.5
 manual = "seamless_type_leaf_open.png and _slant.png: the leaf swung open beside its opening, none of it in the doorway, in its jamb or through the wall, the place beyond drawn through the doorway; _shut.png: the shut door; _inside.png: the place beyond, no loading screen"
@@ -12027,7 +12027,7 @@ source = "#5771 (docs/design/seamless-doors.md §1, §7): with the Seamless door
 note = "the Bison Steve Hotel's door 0x000D6FB0 (BisonSteve01) and 0x000D7031 (BisonSteve02), both offdoormetalsml01.nif with Open and Close: a Walk pair between two interiors. The player starts 100 units in front of the door (towards the arrival point its partner's XTEL names), facing it, with the row on from the start, so the far side is staged at once; the aids count from when the game is fully loaded (NVF_PLAY_TEST_WAIT_READY: the place beyond staged and drawable). Frames: shut at 2 s, E at 2.5 s, open straight on at 5 s, after a sidestep right (5.5-6.2 s) at a slant at 7.5 s; faced again at 8 s (the face aid), the walk in from 8.5 s to 14 s, inside at 15 s"
 areas = ["activation", "doors"]
 paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/phys.rs", "engine/nvf-play/src/phys/prepare.rs", "engine/nvforever/src/doors.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/places.rs", "engine/nvf-assets/src/model.rs", "crates/fnv-collide/src/swing.rs", "crates/fnv-world/src/doorway.rs"]
-env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_FACE = "8:000D6FB0", NVF_PLAY_TEST_ACTIVATE = "2.5", NVF_PLAY_TEST_MOVE = "5.5:0:1:walk,6.2:0:0,8.5:1:0:walk,14:0:0", NVF_PLAY_TEST_SHOTS = "2:seamless_type_interior_shut.png,5:seamless_type_interior_open.png,7.5:seamless_type_interior_slant.png,15:seamless_type_interior_inside.png" }
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_FACE = "8:000D6FB0", NVF_PLAY_TEST_ACTIVATE = "2.5", NVF_PLAY_TEST_MOVE = "5.5:0:1:walk,6.2:0:0,8.5:1:0:walk,14:0:0", NVF_PLAY_TEST_SHOTS = "2:seamless_type_interior_shut.png,5:seamless_type_interior_open.png,7.5:seamless_type_interior_slant.png,15:seamless_type_interior_inside.png" }
 args = ["--play", "--cell", "BisonSteve01", "--pos=-869,-2816,400", "--heading", "90", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
 run_seconds = 16.5
 manual = "seamless_type_interior_open.png and _slant.png: the leaf swung open beside its opening, none of it in the doorway, in its jamb or through the wall, the place beyond drawn through the doorway; _shut.png: the shut door; _inside.png: the place beyond, no loading screen"
@@ -12056,7 +12056,7 @@ source = "#5771 (docs/design/seamless-doors.md §1, §7): with the Seamless door
 note = "Gomorrah's outside door 0x0011246E in its courtyard (GamorrahWorld, a worldspace of its own beside the Strip: a start in TheStripWorldNew never weighs it) and its inside door 0x0010EC65, both nvgomorrahintwidedoor01.nif, whose Open sequence moves two nodes, a leaf each side of its middle: a Walk pair of double doors, both leaves of each swinging. The player starts 100 units in front of the door (towards the arrival point its partner's XTEL names), facing it, with the row on from the start, so the far side is staged at once; the aids count from when the game is fully loaded (NVF_PLAY_TEST_WAIT_READY: the place beyond staged and drawable). Frames: shut at 2 s, E at 2.5 s, open straight on at 5 s, after a sidestep right (5.5-6.2 s) at a slant at 7.5 s; faced again at 8 s (the face aid), the walk in from 8.5 s to 14 s, inside at 15 s. The staging's selection logs at debug level why each door in reach is passed over (`seamless: selection: door 0x…`)"
 areas = ["activation", "doors"]
 paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/phys.rs", "engine/nvf-play/src/phys/prepare.rs", "engine/nvforever/src/doors.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/places.rs", "engine/nvf-assets/src/model.rs", "crates/fnv-collide/src/swing.rs", "crates/fnv-world/src/doorway.rs"]
-env = { RUST_LOG = "info,nvf_play::seamless::stage=debug", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_FACE = "8:0011246E", NVF_PLAY_TEST_ACTIVATE = "2.5", NVF_PLAY_TEST_MOVE = "5.5:0:1:walk,6.2:0:0,8.5:1:0:walk,14:0:0", NVF_PLAY_TEST_SHOTS = "2:seamless_type_double_shut.png,5:seamless_type_double_open.png,7.5:seamless_type_double_slant.png,15:seamless_type_double_inside.png" }
+env = { NVF_PLAY_TEST_GOD = "1", RUST_LOG = "info,nvf_play::seamless::stage=debug", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_FACE = "8:0011246E", NVF_PLAY_TEST_ACTIVATE = "2.5", NVF_PLAY_TEST_MOVE = "5.5:0:1:walk,6.2:0:0,8.5:1:0:walk,14:0:0", NVF_PLAY_TEST_SHOTS = "2:seamless_type_double_shut.png,5:seamless_type_double_open.png,7.5:seamless_type_double_slant.png,15:seamless_type_double_inside.png" }
 args = ["--play", "--world", "GamorrahWorld", "--pos=3350,756,1130", "--heading", "128", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
 run_seconds = 16.5
 manual = "seamless_type_double_open.png and _slant.png: both leaves of each door swung open, one to each side of the opening, none of it in the doorway, in its jamb or through the wall, the place beyond drawn through the doorway; _shut.png: the shut door; _inside.png: the place beyond, no loading screen"
@@ -12082,22 +12082,219 @@ forbid = [
 
 [[scenario]]
 name = "seamless-door-type-double-static"
-source = "#5771 (docs/design/seamless-doors.md §1): with the Seamless doors row on, a wide door whose drawing or collision is one piece across its middle is no double door: it never swings as two leaves, it goes through behind the short fade, with no loading screen"
-note = "the Bison Steve Hotel's outside door 0x000DA113 in Primm (offdoorwooddoublestatic.nif, 215 wide, no sequence: one shape holding its frame and leaves, one collision slab across its whole width) and its inside door 0x000D6FF7 (offdoorbig01.nif, a leaf each side on its Open sequence): an Instant pair. The player starts 100 units in front of the door, facing it, with the row on from the start; once the game is fully loaded (the hotel staged) E at 1 s"
+source = "#5771 (docs/design/seamless-doors.md §1, §7; owner 2026-12-05: every door seamless, double doors included): with the Seamless doors row on, each kind of door that swings goes through with no fade and no loading screen: E opens the pair, both doors swing as their kind does, the place beyond is drawn through the doorway, and the player walks in"
+note = "The Bison Steve Hotel's outside door 0x000DA113 in Primm (offdoorwooddoublestatic.nif, 215 wide, no sequence: one shape holding its frame and both leaves, one collision slab across its whole width) and its inside door 0x000D6FF7 (offdoorbig01.nif, a leaf each side on its Open sequence): a Walk pair of double doors, the outside door's drawing split by its connected pieces (the frame stays, each leaf with its handles swings) and its collision slab cut at its middle. The player starts in front of the door, the face aid putting them 100 units in front of it, facing it, at 0.2 s and again at 8 s; the row on from the start, the aids counting from when the game is fully loaded (the place beyond staged and drawable). Frames: shut at 2 s, E at 2.5 s, open straight on at 5 s, after a sidestep right (5.5-6.2 s) at a slant at 7.5 s, the walk in from 8.5 s to 14 s, inside at 15 s"
 areas = ["activation", "doors"]
-paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/phys.rs", "engine/nvf-play/src/phys/prepare.rs", "engine/nvforever/src/world.rs", "engine/nvf-assets/src/model.rs", "crates/fnv-world/src/doorway.rs"]
-env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_ACTIVATE = "1" }
+paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/phys.rs", "engine/nvf-play/src/phys/prepare.rs", "engine/nvforever/src/doors.rs", "engine/nvforever/src/world.rs", "engine/nvf-assets/src/model.rs", "crates/fnv-collide/src/cut.rs", "crates/fnv-collide/src/swing.rs", "crates/fnv-world/src/doorway.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_FACE = "0.2:000DA113,8:000DA113", NVF_PLAY_TEST_ACTIVATE = "2.5", NVF_PLAY_TEST_MOVE = "5.5:0:1:walk,6.2:0:0,8.5:1:0:walk,14:0:0", NVF_PLAY_TEST_SHOTS = "2:seamless_type_double_static_shut.png,5:seamless_type_double_static_open.png,7.5:seamless_type_double_static_slant.png,15:seamless_type_double_static_inside.png" }
 args = ["--play", "--pos=-51550,-53178,5919", "--heading", "90", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
-run_seconds = 4
+run_seconds = 16.5
+manual = "seamless_type_double_static_open.png and _slant.png: both leaves of each door swung open, one to each side of the opening, the outside door's frame standing, none of it in the doorway, in its jamb or through the wall, the place beyond drawn through the doorway; _shut.png: the shut door; _inside.png: the place beyond, no loading screen"
 expect = [
-  { re = 'offdoorwooddoublestatic\.nif: double door not split into its leaves \(.*\): it stays a door that fades', label = "its drawing does not split into two leaves (double-static)" },
-  { re = 'phys: 0x000DA113 .*its collision not split in two leaves: a triangle of body 0 crosses the middle', label = "nor does its collision (double-static)" },
-  { re = 'test aid: ready after [\d.]+ s .*staged .*Instant', label = "the hotel is staged as an Instant pair (double-static)" },
-  { re = 'seamless: crossed 0x000DA113 .*\(Faded\)', label = "E takes the player through behind the fade (double-static)" },
+  { re = 'test aid: ready after [\d.]+ s .*staged .*Walk', label = "the aids start once the game is fully loaded, the place beyond staged as a Walk pair (double_static)" },
+  { re = 'offdoorwooddoublestatic\.nif: double door drawn as two leaves', label = "the outside door is drawn as two leaves, its frame standing (double_static)" },
+  { re = 'phys: 0x000DA113 .*a double door.s collision, [1-9]\d* bodies on its lower leaf and [1-9]\d* on its upper', label = "its collision slab cut into a leaf each side (double_static)" },
+  { re = 'seamless: door 0x000DA113 swings both leaves to its (front|back), each on its outer end: its two leaves, split at its middle', label = "both outside leaves swing, each on its outer end (double_static)" },
+  { re = 'seamless: door 0x000D6FF7 swings both leaves to its (front|back), each on its outer end', label = "both inside leaves too (double_static)" },
+  { re = 'seamless: door 0x000DA113 opens with 0x000D6FF7', label = "E opens both doors (double_static)" },
+  { re = 'seamless: door 0x000DA113 stands open', label = "the pair stands open (double_static)" },
+  { text = "seamless: placed view shows door 0x000DA113", label = "the place beyond is drawn through the open doorway (double_static)" },
+  { re = 'seamless: crossed 0x000DA113 .*\(Walked\)', label = "the walk goes through the doorway (double_static)" },
+  "Screenshot saved to seamless_type_double_static_shut.png",
+  "Screenshot saved to seamless_type_double_static_open.png",
+  "Screenshot saved to seamless_type_double_static_slant.png",
+  "Screenshot saved to seamless_type_double_static_inside.png",
 ]
 forbid = [
-  { re = 'loading screen up: .* for interior', label = "a loading screen into the hotel (double-static)" },
-  { re = 'seamless: door 0x000DA113 swings', label = "the door swings (double-static)" },
+  { re = 'loading screen up: .* for interior', label = "a loading screen into the place beyond (double_static)" },
+  { re = '\(Faded\)', label = "a crossing behind the fade (double_static)" },
+  { re = 'seamless: doors (0x000DA113|0x000D6FF7) and .* through the fade', label = "the pair's leaves cannot swing (double_static)" },
+  { re = 'seamless: door (0x000DA113|0x000D6FF7) is drawn as two leaves but its collision', label = "a double door kept whole (double_static)" },
+]
+
+[[scenario]]
+name = "seamless-door-type-double-static-casino"
+source = "#5771 (docs/design/seamless-doors.md §1, §7; owner 2026-12-05: every door seamless, double doors included): with the Seamless doors row on, each kind of door that swings goes through with no fade and no loading screen: E opens the pair, both doors swing as their kind does, the place beyond is drawn through the doorway, and the player walks in"
+note = "The Vikki and Vance Casino's outside door 0x000E2888 in Primm (offdoorwooddoublestatic.nif, 224 wide, no sequence, its collision one slab) and its inside door 0x000E2889 (offdoorbig01.nif, a leaf each side on its Open sequence): a Walk pair of double doors. The player starts in front of the door, the face aid putting them 100 units in front of it, facing it, at 0.2 s and again at 8 s; the row on from the start, the aids counting from when the game is fully loaded (the place beyond staged and drawable). Frames: shut at 2 s, E at 2.5 s, open straight on at 5 s, after a sidestep right (5.5-6.2 s) at a slant at 7.5 s, the walk in from 8.5 s to 14 s, inside at 15 s"
+areas = ["activation", "doors"]
+paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/phys.rs", "engine/nvf-play/src/phys/prepare.rs", "engine/nvforever/src/doors.rs", "engine/nvforever/src/world.rs", "engine/nvf-assets/src/model.rs", "crates/fnv-collide/src/cut.rs", "crates/fnv-collide/src/swing.rs", "crates/fnv-world/src/doorway.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_FACE = "0.2:000E2888,8:000E2888", NVF_PLAY_TEST_ACTIVATE = "2.5", NVF_PLAY_TEST_MOVE = "5.5:0:1:walk,6.2:0:0,8.5:1:0:walk,14:0:0", NVF_PLAY_TEST_SHOTS = "2:seamless_type_double_static_casino_shut.png,5:seamless_type_double_static_casino_open.png,7.5:seamless_type_double_static_casino_slant.png,15:seamless_type_double_static_casino_inside.png" }
+args = ["--play", "--pos=-53722,-51284,5920", "--heading", "270", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
+run_seconds = 16.5
+manual = "seamless_type_double_static_casino_open.png and _slant.png: both leaves of each door swung open, one to each side of the opening, the outside door's frame standing, none of it in the doorway, in its jamb or through the wall, the place beyond drawn through the doorway; _shut.png: the shut door; _inside.png: the place beyond, no loading screen"
+expect = [
+  { re = 'test aid: ready after [\d.]+ s .*staged .*Walk', label = "the aids start once the game is fully loaded, the place beyond staged as a Walk pair (double_static_casino)" },
+  { re = 'phys: 0x000E2888 .*a double door.s collision, [1-9]\d* bodies on its lower leaf and [1-9]\d* on its upper', label = "its collision slab cut into a leaf each side (double_static_casino)" },
+  { re = 'seamless: door 0x000E2888 swings both leaves to its (front|back), each on its outer end: its two leaves, split at its middle', label = "both outside leaves swing, each on its outer end (double_static_casino)" },
+  { re = 'seamless: door 0x000E2889 swings both leaves to its (front|back), each on its outer end', label = "both inside leaves too (double_static_casino)" },
+  { re = 'seamless: door 0x000E2888 opens with 0x000E2889', label = "E opens both doors (double_static_casino)" },
+  { re = 'seamless: door 0x000E2888 stands open', label = "the pair stands open (double_static_casino)" },
+  { text = "seamless: placed view shows door 0x000E2888", label = "the place beyond is drawn through the open doorway (double_static_casino)" },
+  { re = 'seamless: crossed 0x000E2888 .*\(Walked\)', label = "the walk goes through the doorway (double_static_casino)" },
+  "Screenshot saved to seamless_type_double_static_casino_shut.png",
+  "Screenshot saved to seamless_type_double_static_casino_open.png",
+  "Screenshot saved to seamless_type_double_static_casino_slant.png",
+  "Screenshot saved to seamless_type_double_static_casino_inside.png",
+]
+forbid = [
+  { re = 'loading screen up: .* for interior', label = "a loading screen into the place beyond (double_static_casino)" },
+  { re = '\(Faded\)', label = "a crossing behind the fade (double_static_casino)" },
+  { re = 'seamless: doors (0x000E2888|0x000E2889) and .* through the fade', label = "the pair's leaves cannot swing (double_static_casino)" },
+  { re = 'seamless: door (0x000E2888|0x000E2889) is drawn as two leaves but its collision', label = "a double door kept whole (double_static_casino)" },
+]
+
+[[scenario]]
+name = "seamless-door-type-minimal-use"
+source = "#5771 (docs/design/seamless-doors.md §1, §7; owner 2026-12-05: every door seamless, double doors included): with the Seamless doors row on, each kind of door that swings goes through with no fade and no loading screen: E opens the pair, both doors swing as their kind does, the place beyond is drawn through the doorway, and the player walks in"
+note = "A door flagged Minimal Use (an AI hint, nothing of how it moves): REPCONN Research Labs' 0x000829F7 (OffDoorMetalDoor01EXTERIORminUse, offdoormetaldoor01exterior.nif, no sequence) in RocketLabTop and its partner 0x00081D67 (offdoormetalsmr01.nif, Open and Close): a Walk pair, the flagged door a single leaf. The player starts in front of the door, the face aid putting them 100 units in front of it, facing it, at 0.2 s and again at 8 s; the row on from the start, the aids counting from when the game is fully loaded (the place beyond staged and drawable). Frames: shut at 2 s, E at 2.5 s, open straight on at 5 s, after a sidestep right (5.5-6.2 s) at a slant at 7.5 s, the walk in from 8.5 s to 14 s, inside at 15 s"
+areas = ["activation", "doors"]
+paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/phys.rs", "engine/nvf-play/src/phys/prepare.rs", "engine/nvforever/src/doors.rs", "engine/nvforever/src/world.rs", "engine/nvf-assets/src/model.rs", "crates/fnv-collide/src/cut.rs", "crates/fnv-collide/src/swing.rs", "crates/fnv-world/src/doorway.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", RUST_LOG = "info,nvf_play::seamless::stage=debug", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_FACE = "0.2:000829F7,8:000829F7", NVF_PLAY_TEST_ACTIVATE = "2.5", NVF_PLAY_TEST_MOVE = "5.5:0:1:walk,6.2:0:0,8.5:1:0:walk,14:0:0", NVF_PLAY_TEST_SHOTS = "2:seamless_type_minimal_use_shut.png,5:seamless_type_minimal_use_open.png,7.5:seamless_type_minimal_use_slant.png,15:seamless_type_minimal_use_inside.png" }
+args = ["--cell", "RocketLabTop", "--play", "--pos=512,-284,700", "--heading", "180", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
+run_seconds = 16.5
+manual = "seamless_type_minimal_use_open.png and _slant.png: the leaf swung open beside its opening, none of it in the doorway, in its jamb or through the wall, the place beyond drawn through the doorway; _shut.png: the shut door; _inside.png: the place beyond, no loading screen"
+expect = [
+  { re = 'test aid: ready after [\d.]+ s .*staged .*Walk', label = "the aids start once the game is fully loaded, the place beyond staged as a Walk pair (minimal_use)" },
+  { re = 'seamless: door 0x000829F7 swings to its (front|back) on its [+-]u end: its leaf', label = "the flagged door swings its leaf on one end (minimal_use)" },
+  { re = 'seamless: door 0x00081D67 swings to its (front|back) on its [+-]u end', label = "its partner swings too (minimal_use)" },
+  { re = 'seamless: door 0x000829F7 opens with 0x00081D67', label = "E opens both doors (minimal_use)" },
+  { re = 'seamless: door 0x000829F7 stands open', label = "the pair stands open (minimal_use)" },
+  { text = "seamless: placed view shows door 0x000829F7", label = "the place beyond is drawn through the open doorway (minimal_use)" },
+  { re = 'seamless: crossed 0x000829F7 .*\(Walked\)', label = "the walk goes through the doorway (minimal_use)" },
+  "Screenshot saved to seamless_type_minimal_use_shut.png",
+  "Screenshot saved to seamless_type_minimal_use_open.png",
+  "Screenshot saved to seamless_type_minimal_use_slant.png",
+  "Screenshot saved to seamless_type_minimal_use_inside.png",
+]
+forbid = [
+  { re = 'loading screen up: .* for interior 00081D1F', label = "a loading screen into the place beyond (minimal_use; the start's own loading screen is into 00081CFA)" },
+  { re = '\(Faded\)', label = "a crossing behind the fade (minimal_use)" },
+  { re = 'seamless: doors (0x000829F7|0x00081D67) and .* through the fade', label = "the pair's leaves cannot swing (minimal_use)" },
+  { re = 'seamless: door (0x000829F7|0x00081D67) is drawn as two leaves but its collision', label = "a double door kept whole (minimal_use)" },
+]
+
+[[scenario]]
+name = "seamless-door-type-drawn"
+source = "#5771 (docs/design/seamless-doors.md §3; owner 2026-12-05: every door seamless): a door whose DOOR record's bounds are empty is framed by the shapes its model draws, and goes through as any door that swings"
+note = "A shack's outside door 0x000B9350 (WoodShackDoorALT, woodshackdooralt.nif, an empty OBND) in the wasteland and its inside door 0x000B934F: a Walk pair of single leaves framed by their drawn shapes (123 wide, 172 high). The player starts 100 units in front of the door, facing it, with the row on from the start, so the far side is staged at once; the aids count from when the game is fully loaded (NVF_PLAY_TEST_WAIT_READY: the place beyond staged and drawable). Frames: shut at 2 s, E at 2.5 s, open straight on at 5 s, after a sidestep right (5.5-6.2 s) at a slant at 7.5 s; faced again at 8 s (the face aid), the walk in from 8.5 s to 14 s, inside at 15 s"
+areas = ["activation", "doors"]
+paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/phys.rs", "engine/nvf-play/src/phys/prepare.rs", "engine/nvforever/src/doors.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/places.rs", "engine/nvf-assets/src/model.rs", "crates/fnv-collide/src/swing.rs", "crates/fnv-world/src/doorway.rs", "crates/fnv-world/src/door_shape.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_FACE = "8:000B9350", NVF_PLAY_TEST_ACTIVATE = "2.5", NVF_PLAY_TEST_MOVE = "5.5:0:1:walk,6.2:0:0,8.5:1:0:walk,14:0:0", NVF_PLAY_TEST_SHOTS = "2:seamless_type_drawn_shut.png,5:seamless_type_drawn_open.png,7.5:seamless_type_drawn_slant.png,15:seamless_type_drawn_inside.png" }
+args = ["--play", "--pos=22686,-26748,6864", "--heading", "329", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
+run_seconds = 16.5
+manual = "seamless_type_drawn_open.png and _slant.png: the leaf swung open beside its opening, none of it in the doorway, in its jamb or through the wall, the shack's room drawn through the doorway; _shut.png: the shut door; _inside.png: the room, no loading screen"
+expect = [
+  { re = 'test aid: ready after [\d.]+ s .*staged .*Walk', label = "the aids start once the game is fully loaded, the place beyond staged as a Walk pair (drawn)" },
+  { re = 'seamless: door 0x000B9350 is framed by its drawn shapes', label = "the door with no bounds of its own is framed as drawn (drawn)" },
+  { re = 'seamless: door 0x000B9350 swings to its (front|back) on its [+-]u end: its leaf', label = "its leaf swings on one end (drawn)" },
+  { re = 'seamless: door 0x000B934F swings to its (front|back) on its [+-]u end', label = "the inside door too (drawn)" },
+  { re = 'seamless: door 0x000B9350 opens with 0x000B934F', label = "E opens both doors (drawn)" },
+  { re = 'seamless: door 0x000B9350 stands open', label = "the pair stands open (drawn)" },
+  { text = "seamless: placed view shows door 0x000B9350", label = "the place beyond is drawn through the open doorway (drawn)" },
+  { re = 'seamless: crossed 0x000B9350 .*\(Walked\)', label = "the walk goes through the doorway (drawn)" },
+  "Screenshot saved to seamless_type_drawn_shut.png",
+  "Screenshot saved to seamless_type_drawn_open.png",
+  "Screenshot saved to seamless_type_drawn_slant.png",
+  "Screenshot saved to seamless_type_drawn_inside.png",
+]
+forbid = [
+  { re = 'loading screen up: .* for interior 000B8FA7', label = "a loading screen into the place beyond (drawn)" },
+  { re = '\(Faded\)', label = "a crossing behind the fade (drawn)" },
+  { re = 'seamless: doors (0x000B9350|0x000B934F) and .* through the fade', label = "the pair's leaves cannot swing (drawn)" },
+]
+
+[[scenario]]
+name = "seamless-door-type-opening"
+source = "#5771 (docs/design/seamless-doors.md §13; owner 2026-12-05: the invisible doors and the black curtains are openings, walked through): a door whose model draws nothing but darkness is an opening: its pair stands open while the player is near, the place beyond is drawn through it, its collision is off, and the player walks in without E"
+note = "Zion Canyon's invisible cave door 0x02008E08 (NVDLC02InvisibleCaveDoorEnter, nvdlc02invisiblecavedoor.nif: blended, every vertex on one transparent texel) and its partner in Glass Chime Cave 0x02008A44, both 512 wide and 512 high at their front faces. The player starts 150 units in front of the mouth, facing it, with the row on from the start; the aids count from when the game is fully loaded (NVF_PLAY_TEST_WAIT_READY: the place beyond staged and drawable). Steps back 1.5 s, stops (the mouth from further out at 3 s), walks in from 4 s to 11 s (in the mouth at 6.5 s), inside at 12 s"
+areas = ["activation", "doors"]
+paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/doors.rs", "engine/nvf-play/src/phys.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/places.rs", "engine/nvf-assets/src/door_look.rs", "crates/fnv-world/src/opening.rs", "crates/fnv-dds/src/region.rs", "crates/fnv-phys/src/world.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_FACE = "0.5:02008E08,3.5:02008E08", NVF_PLAY_TEST_MOVE = "1:-1:0:walk,2.5:0:0,4:1:0:walk,11:0:0", NVF_PLAY_TEST_SHOTS = "3:seamless_type_opening_far.png,6.5:seamless_type_opening_mouth.png,12:seamless_type_opening_inside.png" }
+args = ["--play", "--world", "NVDLC02ZionCanyon", "--pos=10440,35101,5900", "--heading", "24", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
+run_seconds = 13.5
+manual = "seamless_type_opening_far.png and _mouth.png: the cave beyond drawn through the mouth, no wall or curtain across it; _inside.png: the cave, no loading screen"
+expect = [
+  { re = 'test aid: ready after [\d.]+ s .*staged .*Walk', label = "the aids start once the game is fully loaded, the place beyond staged as a Walk pair (opening)" },
+  { re = 'seamless: door 0x02008E08 draws nothing but darkness: an opening', label = "the invisible door is an opening (opening)" },
+  { re = 'seamless: doors 0x02008E08 and 0x02008A44 are openings', label = "both doors are (opening)" },
+  { re = 'seamless: openings 0x02008E08 and 0x02008A44 stand open', label = "the pair stands open with no E (opening)" },
+  { re = 'seamless: openings 0x0200(8E08|8A44) and 0x0200(8E08|8A44) are no wall while they stand open', label = "their collision is off (opening)" },
+  { text = "seamless: placed view shows door 0x02008E08", label = "the cave is drawn through the mouth (opening)" },
+  { re = 'seamless: crossed 0x02008E08 .*\(Walked\)', label = "the walk goes through the mouth (opening)" },
+  "Screenshot saved to seamless_type_opening_far.png",
+  "Screenshot saved to seamless_type_opening_mouth.png",
+  "Screenshot saved to seamless_type_opening_inside.png",
+]
+forbid = [
+  { re = 'loading screen up: .* for interior 02008A43', label = "a loading screen into the cave (opening)" },
+  { re = '\(Faded\)', label = "a crossing behind the fade (opening)" },
+]
+
+[[scenario]]
+name = "seamless-door-opening-activate"
+source = "#5771 (docs/design/seamless-doors.md §13; owner 2026-12-05: E on an opening goes through at once behind the short fade): E on an opening crosses behind the fade, with no loading screen"
+note = "A black curtain 0x0012AA01 (BlackDoor, blackdoor.nif: one opaque shape textured black) in the wasteland and its partner 0x0012B56C (NVCGInvisibleCaveDoor, forcefieldrightimpact01.nif) in the Great Khan Supply Cave (3CBSCave2): two openings. The player starts 100 units in front of the curtain, facing it, with the row on from the start; the aids count from when the game is fully loaded. Frames: the curtain standing open at 2 s, E at 2.5 s, inside at 6 s"
+areas = ["activation", "doors"]
+paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/activate.rs", "engine/nvf-play/src/doors.rs", "engine/nvf-assets/src/door_look.rs", "crates/fnv-world/src/opening.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_FACE = "1:0012AA01", NVF_PLAY_TEST_ACTIVATE = "2.5", NVF_PLAY_TEST_SHOTS = "2:seamless_opening_activate_open.png,6:seamless_opening_activate_inside.png" }
+args = ["--play", "--pos=66829,102574,8580", "--heading", "90", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
+run_seconds = 7.5
+manual = "seamless_opening_activate_open.png: the cave beyond drawn where the black curtain stood; _inside.png: the cave, no loading screen"
+expect = [
+  { re = 'test aid: ready after [\d.]+ s .*staged .*Walk', label = "the aids start once the game is fully loaded, the place beyond staged as a Walk pair (opening activate)" },
+  { re = 'seamless: door 0x0012AA01 draws nothing but darkness: an opening', label = "the black curtain is an opening (opening activate)" },
+  { re = 'seamless: openings 0x0012AA01 and 0x0012B56C stand open', label = "the pair stands open (opening activate)" },
+  { re = 'seamless: door 0x0012AA01 goes through to the staged place', label = "E goes through at once (opening activate)" },
+  { re = 'seamless: crossed 0x0012AA01 .*\(Faded\)', label = "behind the short fade (opening activate)" },
+  "Screenshot saved to seamless_opening_activate_open.png",
+  "Screenshot saved to seamless_opening_activate_inside.png",
+]
+forbid = [
+  { re = 'loading screen up: .* for interior 0012B522', label = "a loading screen into the cave (opening activate)" },
+  { re = 'seamless: doors 0x0012AA01 and 0x0012B56C close', label = "E closed the pair instead (opening activate)" },
+]
+
+[[scenario]]
+name = "seamless-door-climb-fade"
+source = "#5771 (docs/design/seamless-doors.md §14; owner 2026-12-05: ladders, sewer lids, floor hatches and cellar doors keep the short fade): E on a sewer lid goes through behind the short fade, with no loading screen"
+note = "The North Sewers' lid 0x0012FFF9 (sewerlidexit01.nif, lying on the ground of WastelandNVmini at (1249, 24539)) and the ladder's end below it 0x0012FFD3 (utlhallbgendsewerexlad01.nif) in OVNorthSewers01: a pair the survey lists as climb (fade). The player starts 70 units east of the lid, facing it and looking down at it, with the row on from the start; the aids count from when the game is fully loaded. E at 2.5 s; frames: the lid at 2 s, below at 6 s"
+areas = ["activation", "doors"]
+paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/activate.rs", "crates/fnv-world/src/door_shape.rs", "crates/fnv-world/src/doorway.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_ACTIVATE = "2.5", NVF_PLAY_TEST_SHOTS = "2:seamless_climb_fade_lid.png,6:seamless_climb_fade_below.png" }
+args = ["--play", "--world", "WastelandNVmini", "--pos=1319,24539,9947", "--heading", "270", "--pitch", "-50", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
+run_seconds = 7.5
+manual = "seamless_climb_fade_lid.png: the lid at the player's feet; _below.png: the sewer at the ladder's foot, no loading screen"
+expect = [
+  { re = 'test aid: ready after [\d.]+ s .*staged .*Instant', label = "the aids start once the game is fully loaded, the sewer staged as an Instant pair (climb)" },
+  { re = 'seamless: door 0x0012FFF9 goes through to the staged place', label = "E goes through at once (climb)" },
+  { re = 'seamless: crossed 0x0012FFF9 .*\(Faded\)', label = "behind the short fade (climb)" },
+  "Screenshot saved to seamless_climb_fade_lid.png",
+  "Screenshot saved to seamless_climb_fade_below.png",
+]
+forbid = [
+  { re = 'loading screen up: .* for interior 0012BE35', label = "a loading screen into the sewer (climb)" },
+]
+
+[[scenario]]
+name = "seamless-door-leaning-fade"
+source = "#5771 (docs/design/seamless-doors.md §14; owner 2026-12-05: doors placed leaning keep the short fade): E on a door placed leaning goes through behind the short fade, with no loading screen"
+note = "A black curtain 0x0013D55B (blackdoor.nif) placed leaning over in the wasteland and its partner 0x0013F320 (forcefieldrightimpact01.nif, an opening) in 0x00140EB7: a pair the survey lists as leaning (fade). The player starts where the partner's teleport puts arrivals, 110 units from the curtain, facing it, with the row on from the start; the aids count from when the game is fully loaded. E at 2.5 s; frames: the curtain at 2 s, inside at 6 s"
+areas = ["activation", "doors"]
+paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/activate.rs", "crates/fnv-world/src/door_shape.rs", "crates/fnv-world/src/opening.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_FACE = "1:0013D55B", NVF_PLAY_TEST_ACTIVATE = "2.5", NVF_PLAY_TEST_SHOTS = "2:seamless_leaning_fade_door.png,6:seamless_leaning_fade_inside.png" }
+args = ["--play", "--pos=96627,73642,5950", "--heading", "238", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
+run_seconds = 7.5
+manual = "seamless_leaning_fade_door.png: the leaning black curtain; _inside.png: the place beyond, no loading screen"
+expect = [
+  { re = 'test aid: ready after [\d.]+ s .*staged .*Instant', label = "the aids start once the game is fully loaded, the place beyond staged as an Instant pair (leaning)" },
+  { re = 'seamless: door 0x0013D55B draws nothing but darkness but is no opening \(not upright\)', label = "the leaning curtain is no opening (leaning)" },
+  { re = 'seamless: door 0x0013D55B goes through to the staged place', label = "E goes through at once (leaning)" },
+  { re = 'seamless: crossed 0x0013D55B .*\(Faded\)', label = "behind the short fade (leaning)" },
+  "Screenshot saved to seamless_leaning_fade_door.png",
+  "Screenshot saved to seamless_leaning_fade_inside.png",
+]
+forbid = [
+  { re = 'loading screen up: .* for interior 00140EB7', label = "a loading screen into the place beyond (leaning)" },
 ]
 
 [[scenario]]

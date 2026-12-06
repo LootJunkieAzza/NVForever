@@ -174,6 +174,10 @@ impl SwingRule {
 /// its own clock, within its own bounds, so no room is looked for); two such doors have no
 /// hinge to choose at all.
 pub fn choose_swing(link: &DoorLink, near: SwingDoor, far: SwingDoor, here: &mut PhysWorld, mut there: Option<&mut PhysWorld>) -> Option<PairSwing> {
+    // An opening among its doors decides (`super::opening::swing`).
+    if let Some(s) = super::opening::swing(link, near.0, far.0) {
+        return s;
+    }
     if near.0 == DoorKind::Played && far.0 == DoorKind::Played {
         info!("seamless: doors 0x{:08X} and 0x{:08X} play their own Open and Close sequences", link.door, link.partner);
         return Some(PairSwing::default());
@@ -211,7 +215,7 @@ pub fn choose_swing(link: &DoorLink, near: SwingDoor, far: SwingDoor, here: &mut
         }
         let into = if rule.building.is_some() { ", into the building" } else { "" };
         info!("seamless: doors 0x{:08X} and 0x{:08X} swing both leaves each{into}, each leaf on its outer end, lined up through the pair", link.door, link.partner);
-        return Some(PairSwing { near: leaf(near, rule.right, near_opens), far: leaf(far, -rule.right, far_opens) });
+        return Some(PairSwing { near: leaf(near, rule.right, near_opens), far: leaf(far, -rule.right, far_opens), ..PairSwing::default() });
     }
     let h = match blocked(rule.right) {
         None => {
@@ -235,7 +239,7 @@ pub fn choose_swing(link: &DoorLink, near: SwingDoor, far: SwingDoor, here: &mut
             }
         },
     };
-    Some(PairSwing { near: leaf(near, h, near_opens), far: leaf(far, -h, far_opens) })
+    Some(PairSwing { near: leaf(near, h, near_opens), far: leaf(far, -h, far_opens), ..PairSwing::default() })
 }
 
 /// Whether an actor's character, feet at `feet` and `radius` wide, stands in opening `f`'s
@@ -307,6 +311,11 @@ pub fn run(
         return;
     };
     let (now, link) = (time.elapsed_secs(), s.link);
+    // An opening pair stands open by its own rules (`super::opening`).
+    if s.swing.opening {
+        *away_since = None;
+        return;
+    }
     let heads_open = |id: u32| doors.get(id).is_some_and(|d| d.motion.opens());
     match s.phase {
         Phase::Opening => match doors.get(link.door).map(|d| d.motion) {
@@ -626,7 +635,7 @@ mod tests {
         let (near, far) = (opening(), DoorFrame { origin: [5000.0, 0.0, 0.0], n: [0.0, -1.0], ..opening() });
         let link = DoorLink { door: DOOR, partner: PARTNER, kind: LinkKind::ExteriorInterior, class: PairClass::Walk, near, far, map: PairTransform::between(&near, &far), dest: Location { world: 1, interior: Some(2) }, cell: 2, arrival: ([5000.0, -60.0, 0.0], 180.0) };
         let leaf = |hinge, opens| Some(LeafSwing { hinge, opens, thickness: 4.0, ..LeafSwing::default() });
-        let swing = PairSwing { near: leaf(1.0, -1.0), far: leaf(-1.0, 1.0) };
+        let swing = PairSwing { near: leaf(1.0, -1.0), far: leaf(-1.0, 1.0), ..PairSwing::default() };
         let open_pair = |phase| {
             let mut doors = Doors::default();
             for d in [DOOR, PARTNER] {

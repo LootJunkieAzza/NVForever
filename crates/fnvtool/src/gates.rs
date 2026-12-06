@@ -157,6 +157,133 @@ pub fn model_plays(vfs: &fnv_vfs::Vfs, nif: &fnv_nif::Schema, path: &str) -> boo
     plays(model(vfs, nif, path).pieces.iter().map(|p| p.motion))
 }
 
+/// The shapes the model at `f` draws at rest, each with its chain of blocks up to the root (the
+/// shape first), as nvforever's renderer keeps them (nvf-assets `PreparedModel`): a shape
+/// hidden (flag bit 0) or named `EditorMarker…`, or under such a node, and a helper shape (no
+/// shader property and no texturing on it or above it while some property is there, or while
+/// the model has a shader anywhere: nvf-assets `Props::is_helper`) left out.
+fn drawn_shapes(f: &fnv_nif::NifFile, dec: &Decoded, objs: &[fnv_nif::scene::SceneObject]) -> Vec<(usize, Vec<usize>)> {
+    let by_block: HashMap<usize, &fnv_nif::scene::SceneObject> = objs.iter().map(|o| (o.block, o)).collect();
+    let shaded = (0..f.blocks.len()).any(|i| dec.is_a(i, "BSShaderProperty"));
+    let up = |b: usize| {
+        let mut chain = vec![b];
+        let mut cur = by_block.get(&b).and_then(|o| o.parent);
+        while let Some(p) = cur.filter(|p| chain.len() < 256 && !chain.contains(p)) {
+            chain.push(p);
+            cur = by_block.get(&p).and_then(|o| o.parent);
+        }
+        chain
+    };
+    let hidden = |b: usize| {
+        dec.blocks[b].as_ref().ok().and_then(|s| s.int("flags")).unwrap_or(0) & 1 != 0
+            || by_block.get(&b).and_then(|o| o.name.as_deref()).is_some_and(|n| n.len() >= 12 && n[..12].eq_ignore_ascii_case("editormarker"))
+    };
+    let mut out = Vec::new();
+    for o in objs.iter().filter(|o| !o.is_node) {
+        let chain = up(o.block);
+        if chain.iter().any(|&b| hidden(b)) {
+            continue;
+        }
+        let props: Vec<i32> = chain.iter().filter_map(|&b| dec.blocks[b].as_ref().ok().and_then(|s| s.refs("properties"))).flatten().copied().collect();
+        let shader = props.iter().any(|&r| usize::try_from(r).is_ok_and(|r| dec.is_a(r, "BSShaderProperty")));
+        let textured = props.iter().any(|&r| usize::try_from(r).ok().and_then(|r| f.blocks.get(r)).is_some_and(|b| b.type_name == "NiTexturingProperty"));
+        if !shader && !textured && (!props.is_empty() || shaded) {
+            continue;
+        }
+        out.push((o.block, chain));
+    }
+    out
+}
+
+/// [design, #5771] The bounds of the shapes the model at `path` draws at rest (model space,
+/// its root's own transform left out: the space of a record's OBND; [`drawn_shapes`]). `None`
+/// for a model that draws nothing or does not read. `sim seamless-doors` frames by it a door
+/// whose record's bounds are empty (`fnv_world::door_shape::door_bounds`) or that plays its
+/// own sequences.
+pub fn model_drawn_bounds(vfs: &fnv_vfs::Vfs, nif: &fnv_nif::Schema, path: &str) -> Option<([f32; 3], [f32; 3])> {
+    let data = vfs.read(path)?.ok()?;
+    let f = fnv_nif::NifFile::parse(&data, Some(nif)).ok()?;
+    let dec = Decoded::new(&f, &data, nif);
+    let anim = ModelAnim::new(&f, &dec);
+    let objs = scene_objects(&f, &dec);
+    let mut out: Option<([f32; 3], [f32; 3])> = None;
+    for (block, _) in drawn_shapes(&f, &dec, &objs) {
+        let (Some(d), Some(x)) = (dec.blocks[block].as_ref().ok().and_then(|s| s.block_ref("data")).and_then(|r| dec.get(r)), anim.node_to_root(None, 0.0, block)) else { continue };
+        for p in mesh_data(d).positions {
+            let q = x.apply(p);
+            out = Some(match out {
+                None => (q, q),
+                Some((lo, hi)) => (std::array::from_fn(|k| lo[k].min(q[k])), std::array::from_fn(|k| hi[k].max(q[k]))),
+            });
+        }
+    }
+    out
+}
+
+/// [design, #5771] Whether the model at `path` shows nothing but darkness
+/// (`fnv_world::opening::shows_nothing`), each shape it draws at rest ([`drawn_shapes`]) read
+/// as nvf-assets `door_look` reads it: its properties applied from the root down as
+/// nvf-assets `shape_props` applies them (the base texture: a texture set's first, an unlit
+/// shader's own file, else an NiTexturingProperty's, which an unlit shader's own file
+/// outranks), its base texture read where its texture coordinates reach
+/// (`fnv_dds::region::texel_max`) unless its material alpha already hides it. `false` for a
+/// model that draws nothing or does not read.
+pub fn model_shows_nothing(vfs: &fnv_vfs::Vfs, nif: &fnv_nif::Schema, path: &str) -> bool {
+    use fnv_world::opening::{alpha_scales, shows_nothing, ShapeLook};
+    let Some(Ok(data)) = vfs.read(path) else { return false };
+    let Ok(f) = fnv_nif::NifFile::parse(&data, Some(nif)) else { return false };
+    let dec = Decoded::new(&f, &data, nif);
+    let objs = scene_objects(&f, &dec);
+    let mut looks = Vec::new();
+    for (block, chain) in drawn_shapes(&f, &dec, &objs) {
+        let (mut texture, mut own_texture, mut alpha, mut material_alpha, mut emissive, mut mult) = (None::<String>, false, None, 1.0f32, [0.0f32; 3], 1.0f32);
+        for &b in chain.iter().rev() {
+            for &r in dec.blocks[b].as_ref().ok().and_then(|s| s.refs("properties")).unwrap_or_default() {
+                let (Some(s), Some(raw)) = (dec.get(r), usize::try_from(r).ok().and_then(|r| f.blocks.get(r))) else { continue };
+                if let Some(ts) = s.block_ref("texture_set").and_then(|t| dec.get(t)) {
+                    texture = ts.list("textures").and_then(|l| l.first()).and_then(|v| match v {
+                        fnv_nif::value::Value::Str { text: Some(t), .. } => Some(t.clone()),
+                        _ => None,
+                    });
+                }
+                match raw.type_name.as_str() {
+                    "BSShaderNoLightingProperty" => {
+                        if let Some(name) = s.text("file_name") {
+                            texture = Some(name.to_string());
+                            own_texture = !name.is_empty();
+                        }
+                    }
+                    "NiTexturingProperty" if !own_texture => {
+                        if let Some(name) = s.strukt("base_texture").and_then(|t| t.block_ref("source")).and_then(|t| dec.get(t)).and_then(|t| t.text("file_name")) {
+                            texture = Some(name.to_string());
+                        }
+                    }
+                    "NiAlphaProperty" => alpha = Some((s.int("flags").unwrap_or(0), s.int("threshold").unwrap_or(128))),
+                    "NiMaterialProperty" => {
+                        material_alpha = s.float("alpha").unwrap_or(1.0);
+                        emissive = s.floats("emissive_color").and_then(|e| e.try_into().ok()).unwrap_or([0.0; 3]);
+                        mult = s.float("emissive_mult").unwrap_or(1.0).max(0.0);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let alpha_used = alpha.is_some_and(|(flags, threshold)| alpha_scales(flags, threshold));
+        let mut look = ShapeLook { alpha_used, material_alpha, texels: None, emits: emissive.into_iter().fold(0.0, f32::max) * mult };
+        if !look.invisible() {
+            let uvs = dec.blocks[block].as_ref().ok().and_then(|s| s.block_ref("data")).and_then(|r| dec.get(r)).map(|d| mesh_data(d).uv_sets.into_iter().next().unwrap_or_default()).unwrap_or_default();
+            let rect = uvs.iter().fold(None, |acc: Option<([f32; 2], [f32; 2])>, uv| Some(acc.map_or((*uv, *uv), |(lo, hi)| ([lo[0].min(uv[0]), lo[1].min(uv[1])], [hi[0].max(uv[0]), hi[1].max(uv[1])]))));
+            let bytes = texture.filter(|t| !t.is_empty()).and_then(|t| vfs.read(&fnv_vfs::texture_path(&t))).and_then(Result::ok);
+            look.texels = bytes.zip(rect).and_then(|(b, (lo, hi))| fnv_dds::region::texel_max(&b, lo, hi));
+        }
+        if !(look.invisible() || look.dark()) {
+            return false;
+        }
+        looks.push(look);
+    }
+    shows_nothing(&looks)
+}
+
 /// `p`'s place: its worldspace outdoors, its cell indoors.
 fn space(refs: &RefTable, p: &PlacedRef) -> Option<FormId> {
     p.cell.map(|c| refs.world_of(c).unwrap_or(c))
@@ -220,7 +347,7 @@ pub fn gates(lo: &LoadOrder, schema: &Schema, forms: &FormStore, refs: &RefTable
             }
             None => (None, false, false, false, false, "none".to_string()),
         };
-        let inputs = DoorInputs { frame, flags: d.flags, open_close, other_sequences, thickness, marker, two_leaves: false };
+        let inputs = DoorInputs { frame, flags: d.flags, open_close, other_sequences, thickness, marker, two_leaves: false, model_fade: d.model.as_deref().and_then(fnv_world::door_shape::model_fade_exception) };
         let (kind, why) = if played { classify_played(&inputs) } else { classify(&inputs) };
         // The gate model this door stands at, when its own model moves nothing (an invisible
         // door): the nearest other reference whose model's Open sequence moves something and

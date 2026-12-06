@@ -176,8 +176,8 @@ pub struct LeafRig {
     /// Which way it turns about the model's up axis (`fnv_collide::swing::leaf_turn`); 0
     /// while no swing is known, when it stays closed.
     pub sign: f32,
-    /// Its model's bounds (OBND), and its frame's width axis and front normal in the model's
-    /// space: where a swing's hinge stands.
+    /// Where its hinges stand (model space: `fnv_world::doorway::hinge_bounds`, its handles
+    /// left out), and its frame's width axis and front normal in the model's space.
     bounds: ([f32; 3], [f32; 3]),
     axes: ([f32; 3], [f32; 3]),
     /// A double door's leaf: the side of the middle it stands on (-1 below, +1 above along
@@ -188,9 +188,9 @@ pub struct LeafRig {
 }
 
 impl LeafRig {
-    /// The leaf of door `form_id` drawn at `base`, from its model's bounds (OBND, model
-    /// space), its placement's rotation and its frame (`fnv_world::doorway::door_frame`):
-    /// closed, with no swing yet.
+    /// The leaf of door `form_id` drawn at `base`, hinged on `bounds` (model space: its
+    /// drawing's `fnv_world::doorway::hinge_bounds`, else its record's), its placement's
+    /// rotation and its frame (`fnv_world::doorway::door_frame`): closed, with no swing yet.
     pub fn new(form_id: u32, base: Transform, bounds: ([f32; 3], [f32; 3]), rot: [f32; 3], frame: &DoorFrame) -> LeafRig {
         LeafRig { form_id, base, hinge: Vec3::ZERO, sign: 0.0, bounds, axes: frame_in_model(frame, rot), half: 0.0, shown: 0.0 }
     }

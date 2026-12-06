@@ -158,7 +158,7 @@ pub fn apply_swap(world: &mut World, mut seen: Local<MessageCursor<PlaceSwap>>, 
         None => (Phase::Ready, now, PairSwing::default()),
     };
     // Each leaf keeps its swing: the door arrived at is the near one now.
-    let swing = PairSwing { near: swing.far, far: swing.near };
+    let swing = PairSwing { near: swing.far, far: swing.near, ..swing };
     let back = link.reversed(swap.from, cell, arrival);
     staged.0 = Some(StagedPlace { link: back, phase, since, away_since: None, swing });
     events.write(StageEvent::Restaged(back));

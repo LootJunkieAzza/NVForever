@@ -6,7 +6,10 @@
 //! the GPU as is; the three uncompressed layouts in the game convert to RGBA8 here, and
 //! [`decode_blocks`] decodes DXT1/3/5 on the CPU for the few uses that need the pixels
 //! themselves (the mouse pointer); [`decode_bc4`] and [`decode_bc5`] decode the one- and
-//! two-channel formats to normalized values. BC7 is never decoded here.
+//! two-channel formats to normalized values. BC7 is never decoded here. [`region::texel_max`]
+//! reads the brightest texels over a rectangle of texture coordinates.
+
+pub mod region;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DdsError {

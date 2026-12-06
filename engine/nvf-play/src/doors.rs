@@ -81,6 +81,9 @@ pub struct Door {
     /// A seamless door's load door ([`Doors::register_load_door`]): its moves are never
     /// written to the simulation.
     load: bool,
+    /// An opening of a seamless pair ([`Doors::register_opening`]): it never follows the
+    /// simulation, asks for no sound and is not told to the scripts.
+    opening: bool,
 }
 
 /// Every door seen so far, by FormID. Doors are kept when their cells unload, so a door
@@ -100,6 +103,7 @@ impl Doors {
             sim_seen: None,
             to_sim: None,
             load: false,
+            opening: false,
         });
     }
 
@@ -115,7 +119,24 @@ impl Doors {
             sim_seen: None,
             to_sim: None,
             load: true,
+            opening: false,
         });
+    }
+
+    /// [design, #5771] Door `id`, an opening of the staged seamless pair (a door whose model
+    /// draws nothing but darkness, `crate::seamless::opening`), stands open at rest from now on:
+    /// it has nothing to move, so its pair walks, lights and sounds through it as through an
+    /// open door ([`Doors::is_open`]). A load door's moves stay out of the simulation, as
+    /// [`Doors::register_load_door`]'s, and an opening's clock does not follow the
+    /// simulation's open flag, asks for no sound ([`Doors::advance`]) and is not told to the
+    /// scripts; releasing its pair closes it ([`Doors::set_open`], `crate::seamless::release`).
+    pub fn register_opening(&mut self, id: u32) {
+        let timing = DoorTiming::leaf();
+        let d = self.map.entry(id).or_insert_with(|| Door { motion: DoorMotion::new(true, timing.open_end, timing.close_end), timing, sim_seen: None, to_sim: None, load: true, opening: true });
+        (d.load, d.opening, d.to_sim) = (true, true, None);
+        if !d.motion.is_open() {
+            d.motion = DoorMotion::new(true, d.timing.open_end, d.timing.close_end);
+        }
     }
 
     pub fn get(&self, id: u32) -> Option<&Door> {
@@ -165,7 +186,7 @@ impl Doors {
     /// Follow the simulation's open flags (activation, scripts) and write back the doors
     /// opened here.
     fn follow_sim(&mut self, sim: &mut SimState) {
-        for (&id, d) in self.map.iter_mut() {
+        for (&id, d) in self.map.iter_mut().filter(|(_, d)| !d.opening) {
             if let Some(open) = d.to_sim.take() {
                 if let Ok(s) = sim.world.get(FormId(id)) {
                     s.open = open;
@@ -216,6 +237,9 @@ impl Doors {
         for (&id, d) in self.map.iter_mut() {
             let (opening, _) = d.motion.pose();
             let Some(before) = d.motion.update(dt) else { continue };
+            if d.opening {
+                continue;
+            }
             let list = if opening { &d.timing.open_sounds } else { &d.timing.close_sounds };
             // A key at the very start is passed by the first step.
             let from = if before <= 0.0 { -1.0 } else { before };
@@ -298,11 +322,14 @@ fn tell_scripts(doors: Res<Doors>, script: Option<ResMut<crate::script::ScriptSt
         DoorPhase::Closing => 4,
     };
     let Some(states) = script.rt.as_ref().map(|rt| &rt.game.senses.open_states) else { return };
-    if states.len() == doors.map.len() && doors.map.iter().all(|(&id, d)| states.get(&FormId(id)) == Some(&code(d))) {
+    // An opening's clock is NVForever's own (`Doors::register_opening`): the scripts keep
+    // seeing the simulation's door.
+    let told = || doors.map.iter().filter(|(_, d)| !d.opening).map(|(&id, d)| (FormId(id), code(d)));
+    if states.len() == told().count() && told().all(|(id, c)| states.get(&id) == Some(&c)) {
         return;
     }
     if let Some(rt) = script.rt.as_mut() {
-        rt.game.senses.open_states = doors.map.iter().map(|(&id, d)| (FormId(id), code(d))).collect();
+        rt.game.senses.open_states = told().collect();
     }
 }
 
@@ -442,6 +469,30 @@ mod tests {
         assert_eq!(phase(&doors, 7), DoorPhase::Open);
         doors.rest_as_restored(&sim);
         assert_eq!(phase(&doors, 7), DoorPhase::Closed);
+    }
+
+    /// #5771: an opening of the staged pair stands open at rest at once, a load door drawn with
+    /// a rig before included; its clock never follows the simulation's flag and asks for no
+    /// sound as it moves; released (closed), it stands open again at rest when its pair is an
+    /// opening's once more.
+    #[test]
+    fn an_opening_stands_open_on_the_clock_without_a_sound() {
+        let mut sim = door_sim(&[(7, false), (8, false)]);
+        let mut doors = Doors::default();
+        doors.register_load_door(8, false, DoorTiming::leaf());
+        doors.register_opening(7);
+        doors.register_opening(8);
+        assert_eq!((phase(&doors, 7), phase(&doors, 8)), (DoorPhase::Open, DoorPhase::Open), "at rest, no swing");
+        doors.follow_sim(&mut sim);
+        assert_eq!(phase(&doors, 7), DoorPhase::Open, "not shut by the simulation's flag");
+        assert!(!sim_open(&sim, 7), "nothing written");
+        set_pair(&mut doors, 7, 8, false);
+        assert!(doors.advance(0.1).is_empty(), "no sound as it closes");
+        doors.advance(LEAF_SWING_SECS);
+        assert_eq!(phase(&doors, 7), DoorPhase::Closed);
+        doors.register_opening(7);
+        assert_eq!(phase(&doors, 7), DoorPhase::Open, "open again at rest");
+        assert!(doors.advance(0.1).is_empty());
     }
 
     /// #5771: one door of the staged pair told to open, close or turn back takes its partner

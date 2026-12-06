@@ -121,7 +121,7 @@ impl Props {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Props {
     pub(crate) textures: Vec<String>,
-    alpha: Option<(i64, i64)>,
+    pub(crate) alpha: Option<(i64, i64)>,
     pub(crate) material_alpha: Option<f32>,
     emissive: Option<[f32; 3]>,
     emissive_mult: Option<f32>,

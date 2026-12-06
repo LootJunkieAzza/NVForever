@@ -161,8 +161,12 @@ fn away(distance: f32, away_since: &mut Option<f32>, now: f32) -> bool {
 /// (`record`) and its model's sequences and leaves as nvforever read them (`model`), a door
 /// whose Open sequence slides, lifts, rolls or tips a piece by `classify_played` (it plays its
 /// own Open and Close: `DoorKind::Played`); Instant without a rig on the door clock (a load
-/// door drawn static, its redraw taking none).
+/// door drawn static, its redraw taking none). A door whose drawn shapes show nothing is an
+/// opening, rig or none (`super::opening::kind`).
 pub fn drawn_kind(record: DoorInputs, model: FarModel) -> DoorKind {
+    if model.opening {
+        return super::opening::kind(&record);
+    }
     if !model.rig {
         return DoorKind::Instant;
     }
@@ -174,23 +178,26 @@ pub fn drawn_kind(record: DoorInputs, model: FarModel) -> DoorKind {
     }
 }
 
-/// [design, #5771] `record` with the frame of a door that plays its own Open and Close
-/// (`FarModel::plays`, drawn with a rig) taken from its drawn shapes' bounds
-/// (`FarModel::bounds`) and its placement (`placed`: position, rotation, scale) instead of its
-/// DOOR record's bounds, which can take in shapes its model hides: UtlDoor01's reach two
-/// hidden shapes past its right side, 249 wide with its middle 55 off where it is drawn 138
-/// wide [observed: `utldoor01.nif`, `door_temp10` and `Object281` flagged hidden]. The pair's
-/// map lines the two frames up, so a frame off its opening puts the far one beside its
-/// hole. Any other door, or one with no drawn shapes, keeps `record`'s frame.
+/// [design, #5771] `record` with the frame taken from the door's drawn shapes' bounds
+/// (`FarModel::bounds`) and its placement (`placed`: position, rotation, scale), its
+/// thickness then the drawn shapes' too: when its DOOR record gives it no frame (an empty
+/// OBND, `fnv_world::door_shape`: woodshackdooralt.nif, the office doors drawn static, the
+/// cloth flaps), and when it plays its own Open and Close (`FarModel::plays`, drawn with a rig),
+/// whose record's bounds can take in shapes its model hides: UtlDoor01's reach two hidden
+/// shapes past its right side, 249 wide with its middle 55 off where it is drawn 138 wide
+/// [observed: `utldoor01.nif`, `door_temp10` and `Object281` flagged hidden]. The pair's map
+/// lines the two frames up, so a frame off its opening puts the far one beside its hole. Any
+/// other door, one with no drawn shapes, or one not upright keeps `record`'s.
 pub fn drawn_frame(door: u32, record: DoorInputs, model: FarModel, placed: Option<([f32; 3], [f32; 3], f32)>) -> DoorInputs {
-    let frame = match (model.plays && model.rig, model.bounds, placed, record.marker) {
-        (true, Some(bounds), Some((pos, rot, scale)), Some(marker)) => door_frame(pos, rot, scale, bounds, marker),
+    let wanted = record.frame.is_none() || (model.plays && model.rig);
+    let framed = match (wanted, model.bounds, placed, record.marker) {
+        (true, Some(bounds), Some((pos, rot, scale)), Some(marker)) => door_frame(pos, rot, scale, bounds, marker).map(|f| (f, bounds, scale)),
         _ => None,
     };
-    let Some(f) = frame.filter(|f| record.frame != Some(*f)) else { return record };
+    let Some((f, (lo, hi), scale)) = framed.filter(|(f, ..)| record.frame != Some(*f)) else { return record };
     let was = record.frame.map_or_else(|| "none".to_string(), |r| format!("{:.0} wide, {:.0} high", 2.0 * r.half_width, r.height));
     info!("seamless: door 0x{door:08X} is framed by its drawn shapes: {:.0} wide, {:.0} high (by its record's bounds: {was})", 2.0 * f.half_width, f.height);
-    DoorInputs { frame: Some(f), ..record }
+    DoorInputs { frame: Some(f), thickness: (hi[0] - lo[0]).min(hi[1] - lo[1]) * scale, ..record }
 }
 
 /// A co-op session, which keeps classic doors [owner 2026-12-04]: a co-op game
@@ -200,8 +207,9 @@ pub fn coop_session(coop_game: bool, lobby: Option<&LobbyState>) -> bool {
 }
 
 /// An opening for a door with no upright frame (a hatch, a trapdoor, a model without bounds),
-/// to be weighed by: at its position, facing its arrival `marker` (else the way it faces).
-/// Such a door is Instant, so nothing but selection reads this frame.
+/// to be weighed by: at `pos` (its position, or the middle of its collision: [`at_collision`]),
+/// facing its arrival `marker` (else the way it faces). Such a door is Instant, so nothing but
+/// selection reads this frame.
 fn marker_frame(pos: [f32; 3], rot: [f32; 3], marker: [f32; 3]) -> DoorFrame {
     let (dx, dy) = (marker[0] - pos[0], marker[1] - pos[1]);
     let len = dx.hypot(dy);
@@ -209,20 +217,39 @@ fn marker_frame(pos: [f32; 3], rot: [f32; 3], marker: [f32; 3]) -> DoorFrame {
     DoorFrame { origin: [pos[0], pos[1], pos[2] - MARKER_HEIGHT * 0.5], n, half_width: MARKER_HALF_WIDTH, height: MARKER_HEIGHT }
 }
 
+/// [design, #5771] The frame a door with no upright frame (`inputs` without one) is weighed
+/// by, [`marker_frame`]'s (`frame`): at the middle of its collision (`middle`,
+/// `PhysWorld::ref_collision_middle`) once it has some, else at its origin. Such a door can
+/// reach far from its origin: the black curtain 0x0013D55B (`blackdoor.nif` at scale 3,
+/// placed leaning away from its arrivals) has its origin 147 units under the tunnel floor
+/// before it; from where its arrivals stand, the ray to that origin meets the floor at 134 of
+/// its 320 units, while the curtain itself is seen 283 units off, some 140 behind its
+/// origin's plane, so a player within E's reach of it stands behind a frame at its origin
+/// [observed: `fnvtool phys cell` rays, 2026-12-05]. Any other door keeps `frame`.
+fn at_collision(inputs: &DoorInputs, frame: DoorFrame, middle: Option<[f32; 3]>) -> DoorFrame {
+    match (inputs.frame, middle, inputs.marker) {
+        (None, Some(m), Some(marker)) => marker_frame(m, [0.0, 0.0, frame.n[0].atan2(frame.n[1])], marker),
+        _ => frame,
+    }
+}
+
 /// A placed door's classify inputs from its DOOR record and its placement, `marker` where its
 /// arrivals stand; the model's sequences are not known here (as `fnvtool sim seamless-doors`).
+/// A record whose bounds measure nothing (an empty or flat OBND, `fnv_world::door_shape`)
+/// gives no frame here: its drawn shapes frame it once drawn ([`drawn_frame`]).
 fn door_inputs(d: &PlayData, r: &PlacedRef, marker: [f32; 3]) -> DoorInputs {
     let rec = fnv_world::placed::door_record(d.lo, d.schema, r.base.0);
     let scale = r.scale.unwrap_or(1.0);
-    let bounds = rec.as_ref().and_then(|rec| rec.bounds);
+    let bounds = rec.as_ref().and_then(|rec| rec.bounds).filter(|&b| fnv_world::door_shape::measures(b));
     DoorInputs {
         frame: bounds.and_then(|b| door_frame(r.pos, r.rot, scale, b, marker)),
-        flags: rec.map_or(0, |rec| rec.flags),
+        flags: rec.as_ref().map_or(0, |rec| rec.flags),
         open_close: false,
         other_sequences: false,
         thickness: bounds.map_or(0.0, |(lo, hi)| (hi[0] - lo[0]).min(hi[1] - lo[1]) * scale),
         marker: Some(marker),
         two_leaves: false,
+        model_fade: rec.and_then(|rec| rec.model).as_deref().and_then(fnv_world::door_shape::model_fade_exception),
     }
 }
 
@@ -397,6 +424,9 @@ pub fn stage(
                     // map with it (`drawn_frame`).
                     let placed = |door: u32| sim.refs.get(FormId(door)).map(|p| (p.pos, p.rot, p.scale.unwrap_or(1.0)));
                     let (near_in, far_in) = (drawn_frame(link.door, c.near, near_model, placed(link.door)), drawn_frame(link.partner, c.far, far_model, placed(link.partner)));
+                    // Openings are framed at their drawn boxes' front faces, fitted to each
+                    // other (`super::opening::framed_pair`).
+                    let (near_in, far_in) = super::opening::framed_pair((link.door, near_in, near_model, placed(link.door)), (link.partner, far_in, far_model, placed(link.partner)));
                     if let (Some(n), Some(f), true) = (near_in.frame, far_in.frame, (near_in.frame, far_in.frame) != (c.near.frame, c.far.frame)) {
                         (link.near, link.far, link.map) = (n, f, PairTransform::between(&n, &f));
                     }
@@ -416,7 +446,19 @@ pub fn stage(
                         // behind the fade (`super::pair::choose_swing`).
                         PairClass::Walk => {
                             let there = staged_phys.as_deref_mut().and_then(|p| p.0.as_deref_mut()).map(|p| &mut p.world);
-                            super::pair::choose_swing(&link, (near, c.near.thickness, near_model.parts), (far, c.far.thickness, far_model.parts), &mut phys.world, there)
+                            // A double door's leaves may stand narrower than its record's bounds
+                            // (`offdoorbig01.nif`'s: 216 of 270, the rest its frame's posts): the
+                            // room their swing needs is looked for where they stand.
+                            let leaves = |f: DoorFrame, kind: DoorKind, model: FarModel, door: u32| match (kind, model.parts) {
+                                (DoorKind::Double, Some(super::PartsSwing::Turned((lo, hi)))) => {
+                                    let w = usize::from(hi[0] - lo[0] <= hi[1] - lo[1]);
+                                    let scale = placed(door).map_or(1.0, |p| p.2);
+                                    DoorFrame { half_width: (0.5 * (hi[w] - lo[w]) * scale).min(f.half_width), ..f }
+                                }
+                                _ => f,
+                            };
+                            let swung = DoorLink { near: leaves(link.near, near, near_model, link.door), far: leaves(link.far, far, far_model, link.partner), ..link };
+                            super::pair::choose_swing(&swung, (near, c.near.thickness, near_model.parts), (far, c.far.thickness, far_model.parts), &mut phys.world, there)
                                 .map_or((PairClass::Instant, PairSwing::default()), |swing| (PairClass::Walk, swing))
                         }
                         class => (class, PairSwing::default()),
@@ -495,6 +537,12 @@ pub fn stage(
             tell(verdicts, door, "is no candidate: its link is not seamless and mutual, a door of the pair is not placed, or it leads into another worldspace");
             continue;
         };
+        // A door with no upright frame is weighed where its collision is (`at_collision`),
+        // from the first selection after its cell's collision is built.
+        let near = at_collision(&c.near, c.link.near, phys.world.ref_collision_middle(door));
+        if near != c.link.near {
+            (c.link.near, c.link.map) = (near, PairTransform::between(&near, &c.link.far));
+        }
         if !(sim.present(door) && sim.present(c.link.partner)) {
             tell(verdicts, door, "is passed over: a door of the pair is disabled or deleted");
             continue;
@@ -595,7 +643,7 @@ mod tests {
     #[test]
     fn the_doors_as_drawn_settle_the_class() {
         let f = frame([0.0; 3], 0.0);
-        let thin = DoorInputs { frame: Some(f), flags: 0, open_close: false, other_sequences: false, thickness: 10.0, marker: Some(f.world([0.0, 80.0, 0.0])), two_leaves: false };
+        let thin = DoorInputs { frame: Some(f), flags: 0, open_close: false, other_sequences: false, thickness: 10.0, marker: Some(f.world([0.0, 80.0, 0.0])), two_leaves: false, model_fade: None };
         let thick = DoorInputs { thickness: 30.0, ..thin };
         let wide = DoorInputs { frame: Some(DoorFrame { half_width: 108.0, ..f }), ..thin };
         let model = |open_close, other_sequences, rig| FarModel { open_close, other_sequences, rig, ..FarModel::default() };
@@ -643,6 +691,7 @@ mod tests {
             thickness: 14.0,
             marker: Some(marker),
             two_leaves: false,
+            model_fade: None,
         };
         let (rec_a, rec_b) = (record(a, [0.0, 100.0, 0.0]), record(b, [1000.0, -100.0, 0.0]));
         let played = FarModel { open_close: true, rig: true, plays: true, bounds: Some(drawn), ..FarModel::default() };
@@ -658,6 +707,50 @@ mod tests {
         assert_eq!(drawn_frame(1, rec_a, FarModel { plays: false, ..played }, Some(a)), rec_a, "a door that swings");
         assert_eq!(drawn_frame(1, rec_a, FarModel { bounds: None, ..played }, Some(a)), rec_a, "no drawn shapes");
         assert_eq!(drawn_frame(1, rec_a, FarModel { rig: false, ..played }, Some(a)), rec_a, "drawn without a rig");
+    }
+
+    /// #5771: a door whose record has an empty OBND (no frame, no thickness: the office doors
+    /// drawn static, offdoormetalframestatic.nif's drawing 16 by 128 by 176) is framed and
+    /// measured by its drawn shapes, and so swings as a leaf; a flat cloth flap
+    /// (wastelandmarqueedoor01.nif, drawn as one plane) too. One placed leaning has no frame
+    /// either way.
+    #[test]
+    fn a_door_with_no_bounds_of_its_own_is_framed_and_measured_as_drawn() {
+        let empty = DoorInputs { frame: None, flags: 0, open_close: false, other_sequences: false, thickness: 0.0, marker: Some([100.0, 0.0, 0.0]), two_leaves: false, model_fade: None };
+        let leaf = FarModel { rig: true, bounds: Some(([-8.0, -64.0, 0.0], [8.0, 64.0, 176.0])), ..FarModel::default() };
+        let placed = Some(([0.0; 3], [0.0; 3], 1.0));
+        let door = drawn_frame(1, empty, leaf, placed);
+        let f = door.frame.expect("framed as drawn");
+        assert!((f.half_width - 64.0).abs() < 1e-3 && (f.height - 176.0).abs() < 1e-3 && (door.thickness - 16.0).abs() < 1e-3, "{door:?}");
+        assert_eq!(drawn_kind(door, leaf), DoorKind::Leaf);
+        assert_eq!(drawn_kind(empty, leaf), DoorKind::Instant, "by its record alone");
+        // The flap's model stands on its middle (-80..80): its arrivals stand at its foot.
+        let flap = FarModel { bounds: Some(([0.0, -52.0, -80.0], [0.0, 52.0, 80.0])), ..leaf };
+        let flap_door = drawn_frame(1, DoorInputs { marker: Some([100.0, 0.0, -80.0]), ..empty }, flap, placed);
+        assert!(flap_door.frame.is_some() && flap_door.thickness == 0.0, "{flap_door:?}");
+        assert_eq!(drawn_kind(flap_door, flap), DoorKind::Leaf);
+        let leaning = Some(([0.0; 3], [0.4, 0.0, 0.0], 1.0));
+        assert_eq!(drawn_frame(1, empty, leaf, leaning), empty, "leaning: no frame");
+    }
+
+    /// #5771: a door with no upright frame is weighed at the middle of its collision once it
+    /// has some: a curtain leaning away from its arrivals, its origin under the floor before
+    /// it, is weighed from in front of the curtain, where a frame at its origin has the eye
+    /// behind it. Without collision it is weighed at its origin; an upright frame stays.
+    #[test]
+    fn a_door_with_no_upright_frame_is_weighed_where_its_collision_is() {
+        let marker = [0.0, 110.0, 186.0];
+        let inputs = DoorInputs { frame: None, flags: 0, open_close: false, other_sequences: false, thickness: 0.0, marker: Some(marker), two_leaves: false, model_fade: None };
+        let at_origin = marker_frame([0.0; 3], [0.0; 3], marker);
+        let (middle, eye) = ([0.0, -140.0, 180.0], [0.0, -40.0, 290.0]);
+        assert!(score(&at_origin, eye).is_none(), "behind a frame at its origin");
+        let f = at_collision(&inputs, at_origin, Some(middle));
+        assert!(score(&f, eye).is_some() && score(&f, [0.0, 110.0, 300.0]).is_some(), "in front of the curtain, and where its arrivals stand");
+        assert_eq!(f.centre(), middle);
+        assert_eq!(at_collision(&inputs, f, Some(middle)), f, "weighed again: the same frame");
+        assert_eq!(at_collision(&inputs, at_origin, None), at_origin, "no collision yet: its origin");
+        let upright = frame([0.0; 3], 0.0);
+        assert_eq!(at_collision(&DoorInputs { frame: Some(upright), ..inputs }, upright, Some(middle)), upright, "an upright frame stays");
     }
 
     /// #5771: co-op keeps classic doors: a co-op game, a lobby hosted, joined or being

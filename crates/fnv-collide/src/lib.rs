@@ -6,6 +6,7 @@
 //! docs/spec-notes/collision.md.
 
 pub mod anim;
+pub mod cut;
 pub mod nif;
 pub mod ragdoll;
 pub mod shape;
