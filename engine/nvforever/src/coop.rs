@@ -1028,6 +1028,16 @@ impl Coop {
     }
 }
 
+/// The guest an event starts over for the host: one that joined, left, or sent a Hello
+/// again (a game that crashed or restarted within the grace keeps its slot and emits only
+/// `RelReset`) numbers its invitations and deals from the start again.
+fn guest_started_over(e: &Event, is_host: bool) -> Option<u8> {
+    match *e {
+        Event::Joined { id, .. } | Event::Left(id) | Event::RelReset { id } if is_host && id != 0 => Some(id),
+        _ => None,
+    }
+}
+
 /// A player left or joined: the host forgets its duels, trades and deals (`social::Open`).
 fn forget_player(open: &social::Open, id: u8) {
     open.forget(id);
@@ -1939,6 +1949,9 @@ fn take_events(
     let mut notes = Vec::new();
     let mut refused_full = false;
     for e in link.events() {
+        if let Some(id) = guest_started_over(&e, is_host) {
+            forget_player(&coop.social_open, id);
+        }
         match e {
             Event::Welcomed(id) => {
                 // Keep this game as the guest's own before the host's world reaches it,
@@ -1957,7 +1970,6 @@ fn take_events(
                 refused_full = true;
             }
             Event::Joined { id, name } => {
-                forget_player(&coop.social_open, id);
                 let p = coop.peers.entry(id).or_default();
                 if !name.is_empty() && p.character.is_none() {
                     p.name = name;
@@ -2044,7 +2056,6 @@ fn take_events(
                 }
             }
             Event::Left(id) => {
-                forget_player(&coop.social_open, id);
                 let reference = coop.peers.get(&id).map_or(PUPPET_REF + id as u32, |p| p.reference(id));
                 fighters.set_puppet(reference, None);
                 if let Some(w) = actor_world.as_deref() {
