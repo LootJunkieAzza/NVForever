@@ -446,7 +446,7 @@ Each phase is its own pull request with an issue first (CLAUDE.md), once this le
    host's network join at once); the Ask before players join row turns it off.
    A game the host let in once is not asked about again while the lobby lasts (`Online::admitted`,
    by key): a guest's load restarts its game and it joins the same lobby as a new peer of the
-   service, and asking the host again looked like being dropped from the lobby (owner, 2026-12-04).
+   service, and asking the host again looked like being dropped from the lobby (issue #5972).
    A Kick or a Ban forgets the key. Wire format unchanged. The key in a join request is only
    claimed, so the handshake must prove it: a session from an address another key was let in on
    is ignored, and for 30 s after a claim is taken a key nobody let in is ignored (`Online::session_is_theirs`).

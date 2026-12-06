@@ -602,6 +602,7 @@ impl Online {
                             if known || !crate::prefs::ask_before_join() {
                                 c.accept(peer);
                                 if known {
+                                    self.unproved.retain(|(_, at)| now.saturating_duration_since(*at) < PROOF_WITHIN);
                                     self.unproved.push((key, now));
                                     self.events.push(OnlineEvent::Note(format!("{name} (guest {peer}) asks to join: let in again, the host let this game in before")));
                                 } else {
@@ -1043,13 +1044,24 @@ impl Online {
     }
 
     /// A handshake from `at` proved `key`. The key in a join request is only claimed, so a
-    /// returning game that skipped the ask must also be the game that holds that key: a
-    /// session from an address another key was let in on, and none of `key`'s own, is not
-    /// let in.
+    /// game let in on that claim alone (it skipped the ask) must also be the game that
+    /// holds the key: a session from an address such a claimed game announced, by another
+    /// key, is not let in. Only the public addresses a claimed game announced count (the
+    /// ones the service saw and relay stand-ins), never its private LAN ones: those say
+    /// nothing about who is at that address from outside, so a joiner on the same private
+    /// network, or one typing an ip:port, is never locked out by them.
     pub fn session_is_theirs(&self, at: SocketAddr, key: &[u8; 32]) -> bool {
         let Side::Host { peers, .. } = &self.side else { return true };
         let at = nvf_nat::candidate::canonical(at);
-        let claims = |p: &Peer| p.remotes.iter().any(|c| c.addr == at || (c.kind != Kind::Relayed && c.addr.ip() == at.ip()));
+        let pending = |k: &[u8; 32]| self.unproved.iter().any(|(u, since)| u == k && since.elapsed() < PROOF_WITHIN);
+        let claims = |p: &Peer| {
+            pending(&p.key)
+                && p.remotes.iter().any(|c| match c.kind {
+                    Kind::Host => false,
+                    Kind::Relayed => c.addr == at,
+                    _ => c.addr == at || c.addr.ip() == at.ip(),
+                })
+        };
         if peers.values().any(|p| p.key == *key && claims(p)) {
             return true;
         }
@@ -1698,6 +1710,8 @@ mod tests {
         fresh.on_text(&join(1, "G", &key), now);
         assert!(asked(&mut fresh), "a new lobby asks again");
     }
+    /// A game let in on a claimed key must be the game that holds it: another key from an
+    /// address the claimed game announced (or through its relay pairing) is not let in.
     #[test]
     fn a_claimed_key_must_be_the_one_that_shakes_hands() {
         let mut o = Online::new("http://127.0.0.1:1", None, Side::Host { client: Some(HostClient::new("s")), peers: HashMap::new(), asking: HashMap::new(), secret: Some("s".into()), code: None }, vec!["192.168.1.2:47960".parse().unwrap()]);
@@ -1707,19 +1721,53 @@ mod tests {
         if let Side::Host { peers, .. } = &mut o.side {
             peers.insert(1, Peer { key: real, remotes: vec![Candidate::new(Kind::ServerReflexive, direct), Candidate::new(Kind::Relayed, stand_in)], agent: None });
         }
+        o.unproved.push((real, Instant::now()));
         assert!(o.session_is_theirs(direct, &real));
         assert!(o.session_is_theirs("203.0.113.7:61000".parse().unwrap(), &real), "a NAT may change the port");
         assert!(o.session_is_theirs(stand_in, &real));
         assert!(!o.session_is_theirs(direct, &thief), "another key from the address the real one was let in on");
         assert!(!o.session_is_theirs(stand_in, &thief), "another key through the real one's relay pairing");
         let elsewhere: SocketAddr = "198.51.100.1:5".parse().unwrap();
-        assert!(o.session_is_theirs(elsewhere, &thief), "an address nobody was let in on is not this check's business");
         // While a claimed key is let in and not yet proved, a key nobody let in waits.
-        o.unproved.push((real, Instant::now()));
         assert!(!o.session_is_theirs(elsewhere, &thief), "the thief that announced no address");
         assert!(o.session_is_theirs(elsewhere, &real), "the key that was let in");
         o.session_made(&real);
         assert!(o.session_is_theirs(elsewhere, &thief), "the proof ends the wait");
+    }
+
+    /// A joiner on a private LAN address (or a typed ip:port) that equals a private candidate
+    /// another online player announced is let in; only public candidates of a claimed game
+    /// are held against it.
+    #[test]
+    fn a_private_address_of_a_remote_player_does_not_lock_out_a_lan_joiner() {
+        let mut o = Online::new("http://127.0.0.1:1", None, Side::Host { client: Some(HostClient::new("s")), peers: HashMap::new(), asking: HashMap::new(), secret: Some("s".into()), code: None }, vec!["192.168.1.2:47960".parse().unwrap()]);
+        let (friend, lan) = ([0xefu8; 32], [0x12u8; 32]);
+        let private: SocketAddr = "192.168.1.100:50000".parse().unwrap();
+        if let Side::Host { peers, .. } = &mut o.side {
+            peers.insert(1, Peer { key: friend, remotes: vec![Candidate::new(Kind::Host, private), Candidate::new(Kind::ServerReflexive, "203.0.113.7:50000".parse().unwrap())], agent: None });
+        }
+        assert!(o.session_is_theirs(private, &lan), "a settled friend's private address");
+        // Even while a claimed game is unproved, its private address holds nobody back (the
+        // short wait for keys nobody let in is a separate rule, covered above).
+        o.unproved.push((friend, Instant::now()));
+        o.session_made(&friend);
+        assert!(o.session_is_theirs(private, &lan), "a LAN joiner at the same private IP");
+        assert!(o.session_is_theirs("192.168.1.100:61000".parse().unwrap(), &lan), "a typed ip:port from there");
+    }
+
+    /// A claim older than the proof window stops holding others back, and is dropped from
+    /// the list when the next claim arrives.
+    #[test]
+    fn an_old_unproved_claim_stops_counting() {
+        let mut o = Online::new("http://127.0.0.1:1", None, Side::Host { client: Some(HostClient::new("s")), peers: HashMap::new(), asking: HashMap::new(), secret: Some("s".into()), code: None }, vec![]);
+        let (real, other) = ([0xefu8; 32], [0x12u8; 32]);
+        let direct: SocketAddr = "203.0.113.7:50000".parse().unwrap();
+        if let Side::Host { peers, .. } = &mut o.side {
+            peers.insert(1, Peer { key: real, remotes: vec![Candidate::new(Kind::ServerReflexive, direct)], agent: None });
+        }
+        let Some(old) = Instant::now().checked_sub(PROOF_WITHIN + std::time::Duration::from_secs(1)) else { return };
+        o.unproved.push((real, old));
+        assert!(o.session_is_theirs(direct, &other), "the window passed");
     }
 
     #[test]

@@ -38763,7 +38763,7 @@ forbid = [
 ]
 [[scenario]]
 name = "coop-online-guest-reload-rejoins"
-source = "[design] docs/design/coop-networking.md section 15.2 (join approval): a guest whose load restarts its game comes back with the same key; the host that let it in does not ask again (owner report 2026-12-04: reloading a save as a guest drops the guest from the lobby)"
+source = "[design] docs/design/coop-networking.md section 15.2 (join approval): a guest whose load restarts its game comes back with the same key; the host that let it in does not ask again (issue #5972: reloading a save as a guest drops the guest from the lobby)"
 note = "Hosts a lobby with the matchmaking service in the game (NVF_COOP_SIGNAL=local) and a test guest with no window. The host lets the guest in once (the last Let In is at 19 s). The guest restarts 12 s after it was let in, as a guest's load does, and joins the same lobby with the same key: the host must let it straight back in, with no second ask and no one to answer it"
 areas = ["coop"]
 paths = ["engine/nvf-coop/src/**", "engine/nvforever/src/coop/test_service.rs", "engine/nvforever/src/coop/connect.rs"]
