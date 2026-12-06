@@ -113,6 +113,13 @@ teleport leads to a third door: REPCONMainDoor 0x00087A6B and 0x000CAEB5. [obser
   hotel's two floors share theirs, and before this its Powder Gangers were measured against
   the player on the other floor and called by a fight there [observed 2026-12-06, smoke
   `seamless-door-interior`]. [design, #5771]
+- When it has loaded, it gets a loading screen's arrival (`residents::Core::arrive_staged`,
+  the rules of `Core::arrive`): its residents and those of the interiors behind its doors
+  that the player did not see in the last game hour are put at their package's place, on
+  their furniture. Nobody sees it: the place is never on screen, and a walk that would end
+  in the place the player is in is walked instead of skipped (`fnv_ai::Ai::arrive_unseen`).
+  A place staged anew gets it, and so does the place left at a crossing, kept staged (the
+  interiors behind its doors); the crossing itself moves nobody. [design, #5771]
 - Its residents are in the AI's high process (packages, walks, sandboxes) on its navmesh,
   with no physics character, so a cut finds them where they went; conversations and hellos
   want the player in their place (fnv-ai `social.rs`), so none starts there. An NPC whose
@@ -229,10 +236,21 @@ All [design, #5771].
   the black. [design, #5771]
 - The world goes on under a held black (§5). [design, #5771]
 - The staged place's residents go on in the high process while it is staged, where an
-  unloaded place's would be in the low process (§4), and a crossing does not put the place
-  entered's residents at their package's places as a loading screen's arrival does
-  (`residents::Core::arrive`): one still walking there when the place is entered walks on.
-  [design, #5771]
+  unloaded place's would be in the low process (§4; kept until the original is checked):
+  Ringo, who left the gas station 11 s before the player, has run 3,882 units on into
+  Goodsprings; behind a loading screen he waits at the door until the low process moves
+  him, every 120 s [observed 2026-12-06, smoke `seamless-door-npc-schedule` and its run
+  with the row off]. What the original shows: observer check
+  5771-npc-followed-through-a-door. [design, #5771]
+- Outdoors, the arrival reaches only the cells drawn ahead (one cell around the far door's
+  arrival, `STAGED_RADIUS`) and the interiors behind their doors. A loading screen's
+  arrival reaches the whole loaded area, so residents farther out are put at their
+  package's place there. Here they come in with the cells loaded after the crossing, where
+  the low process had them, as when the player walks into those cells. Entering Novac from
+  Boone's room, 18 residents were put at their package's place behind the loading screen
+  and 16 when the place was staged; the other two stood 7,200 and 8,800 units from the
+  door's arrival [observed 2026-12-06, smoke `seamless-door-arrival` and its run with the
+  row off]. [design, #5771]
 - Two exteriors are never live at once, and only one place is staged at a time. [owner
   2026-12-04]
 - Co-op sessions keep the loading screens. [owner 2026-12-04]

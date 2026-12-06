@@ -70,6 +70,7 @@ use fnv_nav::follow::{arc_step, heading_delta, heading_of, turn_towards, Advice,
 use fnv_nav::{NavGraph, Space, Steer, WalkEvent, Walker};
 use nvf_play::blocking::ActorBlocks;
 use nvf_play::phys::{NpcSpotRefused, PhysState};
+use nvf_play::seamless::StagedRender;
 use fnv_sim::{clock, FormId, FormStore, RefTable, SimConfig, World};
 use nvf_assets::actor::ActorParts;
 use nvf_assets::model::ModelCtx;
@@ -1592,9 +1593,13 @@ struct Core {
     /// their furniture, or found on it already), and actors left where they were because
     /// they were in the loaded area before the trip.
     arrivals: [usize; 3],
+    /// The arrival of the place drawn ahead behind a seamless door ([`Core::arrive_staged`],
+    /// #5771).
+    staged_arrival: StagedArrival,
 }
 
-/// A trip of the player behind a loading screen ([`Core::arrive`]).
+/// A trip of the player behind a loading screen ([`Core::arrive`]), or the arrival of a
+/// place staged behind a seamless door ([`Core::arrive_staged`]).
 struct Trip {
     /// The residents in the loaded area before it: they are never moved (a short fast
     /// travel inside the loaded area moves nobody, issue #1208).
@@ -1609,6 +1614,41 @@ struct Trip {
     /// The interiors behind the doors of the loaded cells, once they settled: actors in
     /// them are near the player ([`interiors_behind_doors`]).
     doors: Option<HashSet<u32>>,
+}
+
+/// When the place drawn ahead behind a seamless door gets its arrival
+/// ([`Core::arrive_staged`], #5771): the place last seen staged (nvf-play's
+/// `seamless::StagedRender`), and its trip until it has run.
+#[derive(Default)]
+struct StagedArrival {
+    dest: Option<nvf_play::Location>,
+    trip: Option<Trip>,
+}
+
+impl StagedArrival {
+    /// Follow the place staged now: one staged anew (none before, or another) starts its
+    /// trip, leaving out `before` (the residents seen shortly before); the same place
+    /// staged through another of its doors keeps the trip it had, and none ends it.
+    /// Returns the place staged anew.
+    fn follow(&mut self, render: &StagedRender, before: impl FnOnce() -> HashSet<FormId>) -> Option<nvf_play::Location> {
+        if render.dest == self.dest {
+            return None;
+        }
+        self.dest = render.dest;
+        self.trip = render.dest.map(|_| Trip { before: before(), seen: HashSet::new(), settled: 0, put: [0; 2], doors: None });
+        render.dest
+    }
+
+    /// The trip to run this frame, once the place is loaded around its door's arrival:
+    /// `render.settled` starts over with each place staged, and the staged streamer's own
+    /// flag (`loaded`) may still be the last place's until its cells are dropped.
+    fn take_ready(&mut self, render: &StagedRender, loaded: bool) -> Option<Trip> {
+        if render.settled && loaded {
+            self.trip.take()
+        } else {
+            None
+        }
+    }
 }
 
 /// A resident the player saw in the loaded area within this many game hours before a
@@ -1985,6 +2025,7 @@ impl Residents {
             loaded_at: HashMap::new(),
             clock_hours: 0.0,
             arrivals: [0; 3],
+            staged_arrival: StagedArrival::default(),
         };
         for name in names.iter().flat_map(|n| n.split(',')).map(str::trim).filter(|n| !n.is_empty()) {
             if name.eq_ignore_ascii_case("all") {
@@ -2669,7 +2710,7 @@ impl Core {
     /// looked at once; the others are not touched (the low process keeps them). A
     /// resident a script moved this frame (MoveTo) stays where it was put. The trip ends
     /// [`TRIP_SETTLE_FRAMES`] after that and the screen let the game go.
-    fn arrive(&mut self, game: &mut Game, nav: &NavState, world: &WorldData, streamer: &Streamer, staged: Option<&Streamer>, mut phys: Option<&mut PhysState>) {
+    fn arrive(&mut self, game: &mut Game, nav: &NavState, world: &WorldData, streamer: &Streamer, staged: Option<&Streamer>, phys: Option<&mut PhysState>) {
         if self.trip.is_none() {
             return;
         }
@@ -2680,9 +2721,83 @@ impl Core {
         if !streamer.settled {
             return;
         }
-        let trip = self.trip.as_mut().expect("checked");
-        let doors = trip.doors.get_or_insert_with(|| interiors_behind_doors(world, streamer, game.world.placed));
+        let mut trip = self.trip.take().expect("checked");
+        let doors = trip.doors.take().unwrap_or_else(|| interiors_behind_doors(world, streamer, game.world.placed));
         let near = |p: fnv_nav::Place| drawn_in(world, streamer, staged, p.space, p.pos).is_some() || streamer.buffer.holds(p.space, p.pos) || matches!(p.space, Space::Interior(c) if doors.contains(&c));
+        let put = trip.put;
+        self.put_arrivals(&mut trip, game, nav, world, (&near, &|_| true), phys, "on arrival");
+        self.arrivals[0] += trip.put[0] - put[0];
+        self.arrivals[1] += trip.put[1] - put[1];
+        trip.doors = Some(doors);
+        if !game.loading {
+            trip.settled += 1;
+        }
+        if trip.settled >= TRIP_SETTLE_FRAMES {
+            info!("ai [{}] trip over: {} residents put at their package's place, {} seated at once", self.clock_text, trip.put[0], trip.put[1]);
+        } else {
+            self.trip = Some(trip);
+        }
+    }
+
+    /// The place drawn ahead behind a seamless door (`render`: nvf-play's
+    /// `seamless::StagedRender`, #5771) gets a loading screen's arrival ([`Core::arrive`])
+    /// once it is loaded, the player still on this side: its residents, and those of the
+    /// interiors behind its doors, not in the loaded area within [`RECENTLY_LOADED_HOURS`]
+    /// before are put at their package's place, on their furniture. Nobody sees it: the
+    /// place is never on screen, and a walk that would end in the place the player is in
+    /// is walked instead (`fnv_ai::Ai::arrive_unseen`). A place staged anew starts it, and
+    /// so does the place left at a crossing, kept as the staged one (the interiors behind
+    /// its doors); it ends [`TRIP_SETTLE_FRAMES`] after the place is loaded [design,
+    /// #5771: the owner's arrival without the loading screen].
+    #[allow(clippy::too_many_arguments)]
+    fn arrive_staged(&mut self, game: &mut Game, nav: &NavState, world: &WorldData, streamer: &Streamer, staged: Option<&Streamer>, render: StagedRender, phys: Option<&mut PhysState>) {
+        let (loaded_at, clock) = (&self.loaded_at, self.clock_hours);
+        if let Some(d) = self.staged_arrival.follow(&render, || recently_loaded(loaded_at, clock)) {
+            let space = d.interior.map_or(Space::World(d.world), Space::Interior);
+            // The game's clock: the AI's own text is set further on in the frame, none yet on
+            // the first frames, when the place the session starts beside is staged.
+            info!(
+                "ai [{}] {} staged behind a door: {} residents in the loaded area in the last {RECENTLY_LOADED_HOURS} game hour(s) stay where they are",
+                clock_text(game),
+                nav::space_name(world, space),
+                self.staged_arrival.trip.as_ref().map_or(0, |t| t.before.len())
+            );
+        }
+        let Some(staged) = staged else { return };
+        let Some(mut trip) = self.staged_arrival.take_ready(&render, staged.settled) else { return };
+        self.join(game);
+        let doors = trip.doors.take().unwrap_or_else(|| interiors_behind_doors(world, staged, game.world.placed));
+        // In sight: the place the player is in.
+        let here = |p: fnv_nav::Place| in_cells(world, streamer, p.space, p.pos);
+        let near = |p: fnv_nav::Place| !here(p) && (in_cells(world, staged, p.space, p.pos) || matches!(p.space, Space::Interior(c) if doors.contains(&c)));
+        let unseen = |p: fnv_nav::Place| !here(p);
+        self.put_arrivals(&mut trip, game, nav, world, (&near, &unseen), phys, "on staging");
+        trip.doors = Some(doors);
+        trip.settled += 1;
+        if trip.settled >= TRIP_SETTLE_FRAMES {
+            info!("ai [{}] staging over: {} residents put at their package's place, {} seated at once", self.clock_text, trip.put[0], trip.put[1]);
+        } else {
+            self.staged_arrival.trip = Some(trip);
+        }
+    }
+
+    /// The arrival's placement ([`Core::arrive`], [`Core::arrive_staged`]): each resident
+    /// of `trip` looked at once, those in `trip.before` and one a script has just moved
+    /// (MoveTo) left as they are; one whose walker stands where `near` holds is put where
+    /// its package's walk ends, on its furniture (seated at once), skipping only walks that
+    /// start where `near` holds and end where `lands` does (`fnv_ai::Ai::arrive_unseen`).
+    /// `how` names the occasion in the log.
+    #[allow(clippy::too_many_arguments)]
+    fn put_arrivals(
+        &mut self,
+        trip: &mut Trip,
+        game: &mut Game,
+        nav: &NavState,
+        world: &WorldData,
+        (near, lands): (&dyn Fn(fnv_nav::Place) -> bool, &dyn Fn(fnv_nav::Place) -> bool),
+        mut phys: Option<&mut PhysState>,
+        how: &str,
+    ) {
         for r in self.list.iter_mut().filter(|r| r.joined && !r.failed) {
             // Each resident once; those seen shortly before, and one a script has just
             // moved (MoveTo), are left as they are.
@@ -2693,7 +2808,7 @@ impl Core {
             if !near(fnv_nav::Place { space: a.walker.space, pos: a.walker.feet }) {
                 continue;
             }
-            let arrival = self.ai.arrive(game, &nav.graph, r.actor, &near);
+            let arrival = self.ai.arrive_unseen(game, &nav.graph, r.actor, near, lands);
             r.present = game.present(r.actor);
             let Some(arr) = arrival else {
                 // Already at its place and on its furniture (the low process had it
@@ -2705,9 +2820,8 @@ impl Core {
                 if let (Some(f), Activity::There, true) = (a.using, a.activity, unseated) {
                     r.wants = Some(f.0);
                     r.seat = Seat::Wanted(f.0, true);
-                    self.arrivals[1] += 1;
                     trip.put[1] += 1;
-                    let line = format!("ai [{}] {}: already on {} at its package's place on arrival: seated at once", self.clock_text, r.label, game.data.name(f));
+                    let line = format!("ai [{}] {}: already on {} at its package's place {how}: seated at once", self.clock_text, r.label, game.data.name(f));
                     if r.named {
                         info!("{line}");
                     } else {
@@ -2716,7 +2830,6 @@ impl Core {
                 }
                 continue;
             };
-            self.arrivals[0] += 1;
             trip.put[0] += 1;
             // Its character, if it had one, is made again where it is now (as after a
             // MoveTo, [`Core::take_moved`]).
@@ -2730,11 +2843,10 @@ impl Core {
                 // Sat down at once, as found sitting (no walk up, no sitting-down clip).
                 r.wants = Some(f.0);
                 r.seat = Seat::Wanted(f.0, true);
-                self.arrivals[1] += 1;
                 trip.put[1] += 1;
             }
             let line = format!(
-                "ai [{}] {}: put at its package's place on arrival ({}): ({:.0}, {:.0}, {:.0}) in {}, {:.0} units from ({:.0}, {:.0}, {:.0}) in {}, {} walk(s) skipped{}",
+                "ai [{}] {}: put at its package's place {how} ({}): ({:.0}, {:.0}, {:.0}) in {}, {:.0} units from ({:.0}, {:.0}, {:.0}) in {}, {} walk(s) skipped{}",
                 self.clock_text,
                 r.label,
                 game.data.name(arr.package),
@@ -2752,13 +2864,6 @@ impl Core {
             );
             // Every one: a trip puts few, and the smoke tests read where they came from.
             info!("{line}");
-        }
-        if streamer.settled && !game.loading {
-            trip.settled += 1;
-        }
-        if trip.settled >= TRIP_SETTLE_FRAMES {
-            info!("ai [{}] trip over: {} residents put at their package's place, {} seated at once", self.clock_text, trip.put[0], trip.put[1]);
-            self.trip = None;
         }
     }
 
@@ -4117,8 +4222,9 @@ type DriveTime<'w> = (
     Option<Res<'w, nvf_play::dialogue_look::LookSettings>>,
 );
 
-/// The two world roots and the staged place's streamer (seamless doors, #5771).
-type Roots<'w, 's> = (Query<'w, 's, Entity, With<WorldRoot>>, Query<'w, 's, Entity, With<StagedRoot>>, Option<Res<'w, StagedStreamer>>);
+/// The two world roots, the staged place's streamer and what the render side reports of it
+/// (seamless doors, #5771).
+type Roots<'w, 's> = (Query<'w, 's, Entity, With<WorldRoot>>, Query<'w, 's, Entity, With<StagedRoot>>, Option<Res<'w, StagedStreamer>>, Option<Res<'w, StagedRender>>);
 
 /// Run the package choice and the walks, log what happens, keep the visuals in step.
 #[allow(clippy::too_many_arguments)]
@@ -4132,7 +4238,7 @@ pub fn drive(
     (actor_world, mut ahead, pace): (Option<Res<ActorWorld>>, ResMut<crate::readahead::ReadAhead>, Res<crate::stream_pace::StreamPace>),
     mut parts: ResMut<ActorParts>,
     mut models: ModelCtx,
-    (root, staged_root, staged_streamer): Roots,
+    (root, staged_root, staged_streamer, staged_render): Roots,
     roots: Query<(Entity, &RefVisual, &ChildOf)>,
     mut actors: Query<(&mut Transform, Option<&mut Locomotion>), Without<OnFurniture>>,
     mut doors: ResMut<nvf_play::doors::Doors>,
@@ -4148,6 +4254,7 @@ pub fn drive(
     // and streamer. Its residents are drawn under its root.
     let staged_place = staged_root.single().ok().zip(staged_streamer.as_deref().map(|s| &s.0).filter(|s| s.interior.is_some() || !s.loaded.is_empty()));
     let staged = staged_place.map(|(_, s)| s);
+    let staged_render = staged_render.as_deref().copied().unwrap_or_default();
     // The frame's time, at most a whole frame of the virtual clock (as physics,
     // `nvf_play::phys::play_params`). It was capped at 0.1 s: below 10 frames a second the
     // actors walked and turned slower than the game's clock passed (Goodsprings at 6
@@ -4246,6 +4353,7 @@ pub fn drive(
             res.core.process_levels(game, &world, &streamer, staged);
             res.core.after_hour_jump(game, &nav, &world, &streamer, staged, None);
             res.core.arrive(game, &nav, &world, &streamer, staged, None);
+            res.core.arrive_staged(game, &nav, &world, &streamer, staged, staged_render, None);
             res.core.place_bound(game, &nav, &world, &streamer, staged, None);
             res.core.switch_navmeshes(game, &mut nav);
             let _span = info_span!("ai::think").entered();
@@ -4289,6 +4397,7 @@ pub fn drive(
                 let span = info_span!("ai::arrive").entered();
                 core.after_hour_jump(&mut rt.game, &nav, world_ref, streamer_ref, staged, phys.as_deref_mut());
                 core.arrive(&mut rt.game, &nav, world_ref, streamer_ref, staged, phys.as_deref_mut());
+                core.arrive_staged(&mut rt.game, &nav, world_ref, streamer_ref, staged, staged_render, phys.as_deref_mut());
                 core.place_bound(&mut rt.game, &nav, world_ref, streamer_ref, staged, phys.as_deref_mut());
                 drop(span);
                 let span = info_span!("ai::switch_navmeshes").entered();
@@ -5397,6 +5506,34 @@ mod tests {
         assert!(!kept.contains(&earlier) && !kept.contains(&never));
         // A fast travel's hours later, nobody of the place left is kept.
         assert!(recently_loaded(&at, 5.5 * 24.0 + RECENTLY_LOADED_HOURS + 0.1).is_empty());
+    }
+
+    /// #5771: a place staged behind a seamless door gets its arrival once it is loaded
+    /// around its door's arrival, and not before (its residents not handed over yet, each
+    /// looked at once, would all be passed over). Staged again through another of its
+    /// doors it keeps that arrival: a new one would count its residents, seen while staged,
+    /// as seen shortly before and put nobody. A release ends it; the place left at a
+    /// crossing, kept as the staged one, gets one of its own.
+    #[test]
+    fn a_place_staged_anew_gets_its_arrival_once_it_is_loaded() {
+        use nvf_play::seamless::StagedRender;
+        use nvf_play::Location;
+        let (hotel, street) = (Location { world: 1, interior: Some(0x10) }, Location { world: 1, interior: None });
+        let seen = || HashSet::from([FormId(7)]);
+        let mut s = super::StagedArrival::default();
+        assert_eq!(s.follow(&StagedRender { dest: Some(hotel), settled: false }, seen), Some(hotel));
+        assert!(s.take_ready(&StagedRender { dest: Some(hotel), settled: false }, true).is_none(), "not loaded around its arrival yet");
+        assert!(s.take_ready(&StagedRender { dest: Some(hotel), settled: true }, false).is_none(), "the staged streamer not settled");
+        let render = StagedRender { dest: Some(hotel), settled: true };
+        assert_eq!(s.follow(&render, || panic!("the hotel is staged already")), None);
+        let trip = s.take_ready(&render, true).expect("loaded: its arrival");
+        assert!(trip.before.contains(&FormId(7)) && trip.seen.is_empty());
+        assert!(s.take_ready(&render, true).is_none(), "taken once (the caller keeps it while it runs)");
+        // Released: nothing to run; the street kept as the staged place after a crossing.
+        assert_eq!(s.follow(&StagedRender::default(), seen), None);
+        assert!(s.trip.is_none());
+        assert_eq!(s.follow(&StagedRender { dest: Some(street), settled: true }, HashSet::new), Some(street));
+        assert!(s.take_ready(&StagedRender { dest: Some(street), settled: true }, true).is_some_and(|t| t.before.is_empty()));
     }
 
     fn ends(frames: &[bool]) -> Vec<RunEnd> {
