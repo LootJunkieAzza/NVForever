@@ -1869,6 +1869,13 @@ fn space_of(place: Place) -> u32 {
 
 /// A guest's message the host's checks refused (module notes of [`checks`]): counted,
 /// and logged at most once a second per reason.
+/// The host's log line for a guest's hit it refused: who, what it was said to hit and with
+/// what, the damage and why, and that the guest's own game has already shown the hit (the
+/// wire has no reply to tell it, so nothing on the guest says it did not count).
+fn refused_hit_line(id: u8, hit: &net::HitView, why: &str) -> String {
+    format!("co-op: HIT REFUSED: player {}'s hit on {:08X} (weapon {:08X}, {:.1} damage) was not applied: {why}; the guest saw it land", id + 1, hit.target, hit.weapon, hit.dealt)
+}
+
 fn refused(coop: &mut Coop, id: u8, why: &'static str, now: f32) {
     refused_by(&mut coop.checks, id, why, now);
 }
@@ -2137,7 +2144,7 @@ fn take_events(
                     _ => Err(nvf_coop::world::why::NO_STATE),
                 };
                 if let Err(why) = verdict {
-                    info!("co-op: player {}'s hit on {} for {:.1} refused: {why}", id + 1, h.target, h.dealt);
+                    warn!("{}", refused_hit_line(id, &hit_view(&h), why));
                     refused(coop, id, why, now);
                     continue;
                 }
@@ -4604,6 +4611,16 @@ mod tests {
         lost.samples.push_back((0.1, at(40.0)));
         lost.lost = true;
         assert!(!lost.pose(0.05).unwrap().3, "a player the link lost does not run on");
+    }
+
+    /// A refused hit is logged with who, what, how much and why.
+    #[test]
+    fn a_refused_hit_says_who_what_and_why() {
+        let hit = net::HitView { target: 0x00AB_C104, dealt: 12.5, weapon: 0x0E37, location: 1, critical: false, limb: None };
+        let line = refused_hit_line(1, &hit, "out of reach");
+        for part in ["HIT REFUSED", "player 2", "00ABC104", "00000E37", "12.5", "out of reach", "not applied"] {
+            assert!(line.contains(part), "{part} in {line}");
+        }
     }
 
     /// The puppets whose players have their Pip-Boy up are the ones whose arms are raised:
