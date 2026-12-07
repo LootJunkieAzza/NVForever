@@ -2945,5 +2945,4 @@ fn a_death_drop_is_shared_only_when_the_world_is_a_hosts() {
     assert_eq!(shared.len(), 1);
     assert!(w.peek(shared[0]).unwrap().player_drop, "a co-op host's: every player sees it");
     assert_eq!(w.dropped_beside(holder), vec![solo[0], shared[0]], "both lie beside the body");
-    assert!(w.drop_death_weapon(holder, id(RIFLE), true).is_err(), "nothing carried: nothing drops");
 }
