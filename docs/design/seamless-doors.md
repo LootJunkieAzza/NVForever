@@ -292,16 +292,21 @@ All [design, #5771].
 - One place is staged at a time: a second door into another place right after a crossing
   holds black while it stages [observed 2026-12-06: 226-444 ms]. [design, #5771]
 - Staging happens in play, so what a loading screen hides is spread over frames instead.
-  Walking down Goodsprings' street with the row on costs about 0.6 ms a frame (frames
-  7.03-7.05 against 6.37-6.48 ms, the main thread 6.75-6.88 against 6.08-6.20 ms), and has
-  one frame of 38 ms, in the second the Prospector Saloon is staged. Without the row the
-  slowest frame was 21-25 ms. Primm's street costs about 0.4 ms a frame (7.37-7.47 against
-  7.03-7.04 ms) and shows no such frame: its slowest, 23 ms, as without the row (21-23
-  ms). [observed 2026-12-06: release build, 2 runs each way, the machine to itself,
-  per-second frame lines.] In the second of that frame the saloon's one cell took 3 ms of
-  the main thread over 6 frames and its arrival under 0.1 ms (their logs); its residents'
-  bodies (drawn 3 a frame, `residents::SPAWNS_PER_FRAME`, the first of a kind loading its
-  clip sets) were being drawn [hypothesis: the hitch is theirs]. [design, #5771]
+  Walking down Goodsprings' street with the row on costs the main thread about 0.7-1.1 ms
+  a frame (one pair of runs: 0.4 ms less), Primm's about 0.2-0.7 ms, and each staging is
+  ready in 43-256 ms. In the second after a staging the slowest frame is 11-23 ms, against
+  8-17 ms at the same moment of the walk without the row; where it is slower (26 and 42 ms)
+  the run without the row is as slow at that moment (22 and 42 ms). Single stalls of 51-373
+  ms came in both rows (106 and 128 ms without it), never at the same moment in another
+  run, with the main thread idle for half of their second: waiting, not working
+  [hypothesis: the machine's other load, a file indexer and a file-system service taking
+  1-2 cores]. [observed 2026-12-06: release build of the merged tree, the machine to the
+  walk alone (`--exclusive`), 6 runs each way of per-second and 0.1 s frame lines, 3 runs
+  with a 60 Hz lock left out] The 38 ms frame seen before in the second the Prospector
+  Saloon was staged was Sunny Smiles' three kNVSE replacement clips, read on the main
+  thread as her body was first drawn there (25 ms of it); they are read off it now
+  (docs/design/knvse-anim.md §2), and that second's slowest frame is 11-16 ms. [design,
+  #5771]
 - The staged place's residents go on in the high process while it is staged, where an
   unloaded place's would be in the low process (§4; kept until the original is checked):
   Ringo, who left the gas station 11 s before the player, has run 3,882 units on into
