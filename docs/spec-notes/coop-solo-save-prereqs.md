@@ -10,8 +10,7 @@ NVForever's own design: the original has one player [design]. Companion to
    (`co-op: the host set <quest> stage <n>: not claimed (<why>)`), so the own save never holds a
    quest at a stage its own story cannot reach. The guest keeps the XP and caps the host's
    completion pays (experience is never lost).
-2. **Prerequisites are read from the data** [observed: FalloutNV.esm and the add-ons' dialogue
-   lines (INFO) and quest stage entries (QUST QSDT), through `fnvtool coop prereqs`]. A quest's
+2. **Prerequisites are read from the data** [observed: read from every INFO record's conditions and result script and every QUST stage entry of the masters, by the own test `coop_prereqs_data` (needs `FNVLAB_DATA_DIR`) and `fnvtool coop prereqs`; it is a property of the whole table, so no single record is cited]. A quest's
    ways in are (i) the dialogue lines whose result script starts it (`StartQuest Q`, or
    `SetStage Q <its first stage>`), each asking what its conditions ask of other quests; and
    (ii) [design, new] the stage entries of other quests whose result script starts it the same
