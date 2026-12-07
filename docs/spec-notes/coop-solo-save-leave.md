@@ -18,7 +18,9 @@ NVForever's own design: the original has one player [design]. Companion to
    other menu, a conversation, a script's message box and a script that turned saving off
    (`nvf_play::save::LeaveSave`); only the saves' ordinary refusals for a loading screen and a
    dead player stand. The wait for it ([`SAVE_WAIT`], 10 s) restarts under a loading screen.
-4. **Left as they were** [design]. A guest that quits the game (not the main menu) is not saved,
-   as in the original; a guest that loads another save leaves for it without saving; a guest
-   that crashes has the save of the last time its game saved (the host's saves reach guests,
+4. **Quit and load another save** [design]. A guest in the host's world that quits the game, or
+   loads another save, autosaves its own game first by the same path (the quit and the load are held
+   back until the autosave is written or the wait ends, `LeaveSave` applies), then quits or loads that
+   save. A host's quit, single player, and a guest with no game of its own kept go as before. A
+   guest that crashes has the save of the last time its game saved (the host's saves reach guests,
    `nvf_coop::progress::SaveForward`).
