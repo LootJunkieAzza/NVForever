@@ -313,7 +313,7 @@ fn form(id: u32) -> ArgValue {
 #[test]
 fn shaders_on_an_actor_in_a_critical_stage_go_to_the_guests() {
     use fnv_game::sound::CoopEffect;
-    const SHADER: u32 = 0x0BDA_31;
+    const SHADER: u32 = 0x000B_DA31;
     let f = fixture();
     let mut g = game(&f);
     g.coop_effects = Some(Vec::new());
