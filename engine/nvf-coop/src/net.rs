@@ -101,9 +101,9 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// tables' views), which an older build would ignore without saying so.
 /// 198 adds the host's lobby settings, every row by key ([`crate::repl::Effect::Lobby`],
 /// tag 11), which an older guest cannot unpack.
-/// 216 adds the shared roulette wheel, slot machines and poker table (action games 2, 3 and 6:
+/// 209 adds the shared roulette wheel, slot machines and poker table (action games 2, 3 and 6:
 /// their asks and tells), which an older host does not answer.
-pub const VERSION: u8 = 216;
+pub const VERSION: u8 = 209;
 
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
