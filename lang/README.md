@@ -111,3 +111,11 @@ Chinese translation requires a build with CJK font fallback and a font with the
 needed glyphs. On those builds, NVForever can use a system font or a TrueType or
 OpenType font or collection specified by `[Interface] CjkFontPath` in
 `NVForever.ini`. The translation file itself only supplies text.
+
+The XML menus and hand-built Pip-Boy pages also translate NVForever's built-in
+fallback labels. A label defined by a plugin keeps priority and is shown verbatim.
+Changing the interface language refreshes existing XML fallback labels; a script
+that replaces a label keeps its own text. Save-menu descriptions and photo-mode
+labels, choices and hints use the same table. Registered settings labels and notes
+are looked up dynamically too: keep their exact English spelling when adding a
+translation, even when there is no literal `tr("…")` call beside them.

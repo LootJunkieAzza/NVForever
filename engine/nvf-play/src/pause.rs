@@ -254,7 +254,7 @@ use crate::menu_shapes::{Dir, Kind};
 use crate::settings::{add_choice_list, add_setting, Setting, Settings};
 use crate::settings_layout::{ResolvedLayout, CONTROLS_TAB};
 use crate::settings_view::{ControlRow, Folding, Found, RailItem, RowId, SettingsFocus, SettingsLayout, SettingsScope, ViewEntry, Visibility, NO_ROW_SOUND, SEARCH};
-use fnv_util::words::{tr, tr_str};
+use fnv_util::words::{tr, tr_str, trf};
 
 mod fos_import;
 use crate::start_menu::{color, highlight_colors, text as sm_text, Faces, Shade, BASE, COLUMN, ITEM, LINE, RIGHT, SUB_RIGHT, SUB_WIDTH};
@@ -816,10 +816,10 @@ fn stem(p: &Path) -> String {
 
 fn kind_name(k: SaveKind) -> &'static str {
     match k {
-        SaveKind::Manual => "manual",
-        SaveKind::Quick => "quick",
-        SaveKind::Auto => "auto",
-        SaveKind::System => "system",
+        SaveKind::Manual => tr("manual"),
+        SaveKind::Quick => tr("quick"),
+        SaveKind::Auto => tr("auto"),
+        SaveKind::System => tr("system"),
     }
 }
 
@@ -851,9 +851,9 @@ fn next_save_name<'a>(stems: impl IntoIterator<Item = &'a str>) -> String {
 fn play_time(seconds: f64) -> String {
     let m = (seconds.max(0.0) / 60.0) as u64;
     if m < 60 {
-        format!("{m} min")
+        trf("{m} min", &[("m", &(m))])
     } else {
-        format!("{} h {:02} min", m / 60, m % 60)
+        trf("{arg0} h {arg1} min", &[("arg0", &(m / 60)), ("arg1", &(format!("{:02}", m % 60)))])
     }
 }
 
@@ -861,10 +861,10 @@ fn play_time(seconds: f64) -> String {
 fn saved_ago(saved_unix: u64, now_unix: u64) -> String {
     let s = now_unix.saturating_sub(saved_unix);
     match s {
-        0..60 => "just now".into(),
-        60..3600 => format!("{} min ago", s / 60),
-        3600..86400 => format!("{} h ago", s / 3600),
-        _ => format!("{} days ago", s / 86400),
+        0..60 => tr("just now").into(),
+        60..3600 => trf("{arg0} min ago", &[("arg0", &(s / 60))]),
+        3600..86400 => trf("{arg0} h ago", &[("arg0", &(s / 3600))]),
+        _ => trf("{arg0} days ago", &[("arg0", &(s / 86400))]),
     }
 }
 
@@ -2716,46 +2716,22 @@ fn row_note(list: &[Setting], id: RowId, d: &Drawn) -> String {
     };
     match c {
         ControlRow::AutomaticInput => tr(AUTOMATIC_INPUT_NOTE).to_string(),
-        ControlRow::Invert => format!("Enter or a click: look up and down the other way round (the mouse and the right stick). Kept as \"{INVERT_ROW}\" in [Controls]."),
-        ControlRow::Sensitivity(_) if controller => format!(
-            "Left/Right or a click on the meter: how fast the right stick turns the view, {} to {} of the game's. Kept as \"Stick Sensitivity\" in [Controller].",
-            crate::bindings::sensitivity_text(crate::bindings::SENSITIVITY_LEAST),
-            crate::bindings::sensitivity_text(crate::bindings::SENSITIVITY_MOST)
-        ),
-        ControlRow::Sensitivity(_) => format!(
-            "Left/Right or a click on the meter: how far the view turns as the mouse moves, {} to {} of the game's. Kept as \"Mouse Sensitivity\" in [Controls].",
-            crate::bindings::sensitivity_text(crate::bindings::SENSITIVITY_LEAST),
-            crate::bindings::sensitivity_text(crate::bindings::SENSITIVITY_MOST)
-        ),
-        ControlRow::Vertical(_) if controller => format!(
-            "Left/Right or a click on the meter: how fast the right stick turns the view up and down, as a part of left and right ({} to {}).",
-            crate::bindings::sensitivity_text(crate::bindings::SENSITIVITY_LEAST),
-            crate::bindings::sensitivity_text(crate::bindings::SENSITIVITY_MOST)
-        ),
-        ControlRow::Vertical(_) => format!(
-            "Left/Right or a click on the meter: how far the view turns up and down as the mouse moves, as a part of left and right ({} to {}).",
-            crate::bindings::sensitivity_text(crate::bindings::SENSITIVITY_LEAST),
-            crate::bindings::sensitivity_text(crate::bindings::SENSITIVITY_MOST)
-        ),
-        ControlRow::AimSensitivity(_) if controller => format!(
-            "Left/Right or a click on the meter: how fast the right stick turns the view while you aim down the sights or through a scope ({} to {}). 100%: as without aiming.",
-            crate::bindings::sensitivity_text(crate::bindings::SENSITIVITY_LEAST),
-            crate::bindings::sensitivity_text(crate::bindings::SENSITIVITY_MOST)
-        ),
-        ControlRow::AimSensitivity(_) => format!(
-            "Left/Right or a click on the meter: how far the view turns as the mouse moves while you aim down the sights or through a scope ({} to {}). 100%: as without aiming.",
-            crate::bindings::sensitivity_text(crate::bindings::SENSITIVITY_LEAST),
-            crate::bindings::sensitivity_text(crate::bindings::SENSITIVITY_MOST)
-        ),
-        ControlRow::Rumble => format!("A or a click: the controller shakes when you fire, take damage, land a hard fall or an explosion goes off near you. Kept as \"{RUMBLE_ROW}\" in [Controller]."),
-        ControlRow::HoldTime => "Left/Right or A: how long a button is held before a Hold binding acts. Kept as \"Hold Time\" in [Controller].".into(),
-        ControlRow::DoubleTap => "Left/Right or A: how soon the second press of a Double-tap binding must come. Kept as \"Double Tap Window\" in [Controller].".into(),
-        ControlRow::ComboWindow => "Left/Right or A: how far apart a combo's two buttons may go down, in either order; a button in a combo waits this long. Kept as \"Combo Window\" in [Controller].".into(),
-        ControlRow::Device => format!("Enter or a click: work the controls with the keyboard and mouse or with a controller. Kept as \"{DEVICE_ROW}\" in [Controls] of NVForever.ini."),
-        ControlRow::Binding(c, _) if d.listening == Some(c) && controller => format!("Press, hold or double-tap a button for {}, or hold one and press another for a combo. Start cancels.", label(c)),
-        ControlRow::Binding(c, _) if d.listening == Some(c) => format!("Press the new key or mouse button for {}. Esc cancels.", label(c)),
-        ControlRow::Binding(c, _) if controller => format!("A or a click: bind a controller button to {} as a press, hold, double tap or combo (a control that had it gets the old one). X or Delete clears it.", label(c)),
-        ControlRow::Binding(c, _) => format!("Enter or a click: bind a new key or mouse button to {} (a control that had it gets the old one). Delete clears its key.", label(c)),
+        ControlRow::Invert => trf("Enter or a click: look up and down the other way round (the mouse and the right stick). Kept as \"{INVERT_ROW}\" in [Controls].", &[("INVERT_ROW", &(INVERT_ROW))]),
+        ControlRow::Sensitivity(_) if controller => trf("Left/Right or a click on the meter: how fast the right stick turns the view, {arg0} to {arg1} of the game's. Kept as \"Stick Sensitivity\" in [Controller].", &[("arg0", &(crate::bindings::sensitivity_text(crate::bindings::SENSITIVITY_LEAST))), ("arg1", &(crate::bindings::sensitivity_text(crate::bindings::SENSITIVITY_MOST)))]),
+        ControlRow::Sensitivity(_) => trf("Left/Right or a click on the meter: how far the view turns as the mouse moves, {arg0} to {arg1} of the game's. Kept as \"Mouse Sensitivity\" in [Controls].", &[("arg0", &(crate::bindings::sensitivity_text(crate::bindings::SENSITIVITY_LEAST))), ("arg1", &(crate::bindings::sensitivity_text(crate::bindings::SENSITIVITY_MOST)))]),
+        ControlRow::Vertical(_) if controller => trf("Left/Right or a click on the meter: how fast the right stick turns the view up and down, as a part of left and right ({arg0} to {arg1}).", &[("arg0", &(crate::bindings::sensitivity_text(crate::bindings::SENSITIVITY_LEAST))), ("arg1", &(crate::bindings::sensitivity_text(crate::bindings::SENSITIVITY_MOST)))]),
+        ControlRow::Vertical(_) => trf("Left/Right or a click on the meter: how far the view turns up and down as the mouse moves, as a part of left and right ({arg0} to {arg1}).", &[("arg0", &(crate::bindings::sensitivity_text(crate::bindings::SENSITIVITY_LEAST))), ("arg1", &(crate::bindings::sensitivity_text(crate::bindings::SENSITIVITY_MOST)))]),
+        ControlRow::AimSensitivity(_) if controller => trf("Left/Right or a click on the meter: how fast the right stick turns the view while you aim down the sights or through a scope ({arg0} to {arg1}). 100%: as without aiming.", &[("arg0", &(crate::bindings::sensitivity_text(crate::bindings::SENSITIVITY_LEAST))), ("arg1", &(crate::bindings::sensitivity_text(crate::bindings::SENSITIVITY_MOST)))]),
+        ControlRow::AimSensitivity(_) => trf("Left/Right or a click on the meter: how far the view turns as the mouse moves while you aim down the sights or through a scope ({arg0} to {arg1}). 100%: as without aiming.", &[("arg0", &(crate::bindings::sensitivity_text(crate::bindings::SENSITIVITY_LEAST))), ("arg1", &(crate::bindings::sensitivity_text(crate::bindings::SENSITIVITY_MOST)))]),
+        ControlRow::Rumble => trf("A or a click: the controller shakes when you fire, take damage, land a hard fall or an explosion goes off near you. Kept as \"{RUMBLE_ROW}\" in [Controller].", &[("RUMBLE_ROW", &(RUMBLE_ROW))]),
+        ControlRow::HoldTime => tr("Left/Right or A: how long a button is held before a Hold binding acts. Kept as \"Hold Time\" in [Controller].").into(),
+        ControlRow::DoubleTap => tr("Left/Right or A: how soon the second press of a Double-tap binding must come. Kept as \"Double Tap Window\" in [Controller].").into(),
+        ControlRow::ComboWindow => tr("Left/Right or A: how far apart a combo's two buttons may go down, in either order; a button in a combo waits this long. Kept as \"Combo Window\" in [Controller].").into(),
+        ControlRow::Device => trf("Enter or a click: work the controls with the keyboard and mouse or with a controller. Kept as \"{DEVICE_ROW}\" in [Controls] of NVForever.ini.", &[("DEVICE_ROW", &(DEVICE_ROW))]),
+        ControlRow::Binding(c, _) if d.listening == Some(c) && controller => trf("Press, hold or double-tap a button for {arg0}, or hold one and press another for a combo. Start cancels.", &[("arg0", &tr(label(c)))]),
+        ControlRow::Binding(c, _) if d.listening == Some(c) => trf("Press the new key or mouse button for {arg0}. Esc cancels.", &[("arg0", &tr(label(c)))]),
+        ControlRow::Binding(c, _) if controller => trf("A or a click: bind a controller button to {arg0} as a press, hold, double tap or combo (a control that had it gets the old one). X or Delete clears it.", &[("arg0", &tr(label(c)))]),
+        ControlRow::Binding(c, _) => trf("Enter or a click: bind a new key or mouse button to {arg0} (a control that had it gets the old one). Delete clears its key.", &[("arg0", &tr(label(c)))]),
     }
 }
 
@@ -3178,23 +3154,23 @@ fn load_page(root: &mut ChildSpawnerCommands, d: &Drawn, look: &PauseLook, list:
         if let Some(img) = list.thumb.as_ref().filter(|(t, _)| *t == selected && d.thumb.is_some_and(|t| t.1)).and_then(|(_, h)| h.clone()) {
             root.spawn((frame, ImageNode::new(img).with_mode(NodeImageMode::Stretch)));
         } else {
-            root.spawn((frame, BackgroundColor(Color::BLACK.with_alpha(0.5)))).with_children(|t| sm_text(t, &f.small, "No picture", 20.0, 40.0, color(Shade::Dim)));
+            root.spawn((frame, BackgroundColor(Color::BLACK.with_alpha(0.5)))).with_children(|t| sm_text(t, &f.small, tr("No picture"), 20.0, 40.0, color(Shade::Dim)));
         }
     }
     if list.saves.is_empty() {
-        root.spawn(panel(LOAD_TOP, ITEM)).with_children(|t| sm_text(t, &f.entry, "No saves yet.", 10.0, BASE, color(Shade::Dim)));
+        root.spawn(panel(LOAD_TOP, ITEM)).with_children(|t| sm_text(t, &f.entry, tr("No saves yet."), 10.0, BASE, color(Shade::Dim)));
         return;
     }
     let n = list.saves.len();
     let first = crate::menu::model::keep_in_view(d.scroll, selected, n, LOAD_ROWS);
     if let Some((path, h)) = list.saves.get(selected) {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        let place = if h.location.is_empty() { "Unknown place".to_string() } else { h.location.clone() };
+        let place = if h.location.is_empty() { tr("Unknown place").to_string() } else { h.location.clone() };
         let lines = [
-            format!("{}, level {}", h.player_name, h.level),
+            trf("{arg0}, level {arg1}", &[("arg0", &(h.player_name)), ("arg1", &(h.level))]),
             format!("{place}, {}", crate::save::game_date(h)),
-            format!("Played {}", play_time(h.play_seconds)),
-            format!("{}: saved {} ({})", stem(path), saved_ago(h.saved_unix, now), kind_name(h.kind)),
+            trf("Played {arg0}", &[("arg0", &(play_time(h.play_seconds)))]),
+            trf("{arg0}: saved {arg1} ({arg2})", &[("arg0", &(stem(path))), ("arg1", &(saved_ago(h.saved_unix, now))), ("arg2", &(kind_name(h.kind)))]),
         ];
         for (i, line) in lines.iter().enumerate() {
             let face = if i == 0 { &f.entry } else { &f.small };
@@ -3207,16 +3183,16 @@ fn load_page(root: &mut ChildSpawnerCommands, d: &Drawn, look: &PauseLook, list:
     let side = |top: f32, height: f32| from_right(RIGHT + COLUMN, top, DELETE_WIDTH, height);
     let top = DETAILS_TOP - THUMB_DRAWN.y - 10.0;
     match d.delete_ask.filter(|r| *r == selected) {
-        None => right_entry(root, &f.small, &format!("Delete  {}", crate::pad::hint(&[KeyCode::Delete], crate::pad::PAUSE_AT)), side(top, ITEM), DELETE_WIDTH, Shade::Bright, false, PauseButton::Delete, glyphs),
+        None => right_entry(root, &f.small, &trf("Delete  {arg0}", &[("arg0", &(crate::pad::hint(&[KeyCode::Delete], crate::pad::PAUSE_AT)))]), side(top, ITEM), DELETE_WIDTH, Shade::Bright, false, PauseButton::Delete, glyphs),
         Some(_) => {
-            root.spawn((DetailLine, Text::new("Delete this save?"), Node { display: Display::None, ..default() }));
+            root.spawn((DetailLine, Text::new(tr("Delete this save?")), Node { display: Display::None, ..default() }));
             root.spawn(side(top, ITEM)).with_children(|t| {
-                let w = f.small.font.width("Delete this save?");
-                sm_text(t, &f.small, "Delete this save?", DELETE_WIDTH - w - 10.0, BASE, color(Shade::Bright));
+                let w = f.small.font.width(tr("Delete this save?"));
+                sm_text(t, &f.small, tr("Delete this save?"), DELETE_WIDTH - w - 10.0, BASE, color(Shade::Bright));
             });
             let (yes, no) = (crate::pad::hint(&[KeyCode::KeyY, KeyCode::Enter], crate::pad::PAUSE_AT), crate::pad::hint(&[KeyCode::KeyN, KeyCode::Escape], crate::pad::PAUSE_AT));
-            right_entry(root, &f.small, &format!("Yes  {yes}"), side(top + ITEM, ITEM), DELETE_WIDTH, Shade::Bright, true, PauseButton::DeleteAnswer(true), glyphs);
-            right_entry(root, &f.small, &format!("No  {no}"), side(top + 2.0 * ITEM, ITEM), DELETE_WIDTH, Shade::Bright, false, PauseButton::DeleteAnswer(false), glyphs);
+            right_entry(root, &f.small, &trf("Yes  {yes}", &[("yes", &(yes))]), side(top + ITEM, ITEM), DELETE_WIDTH, Shade::Bright, true, PauseButton::DeleteAnswer(true), glyphs);
+            right_entry(root, &f.small, &trf("No  {no}", &[("no", &no)]), side(top + 2.0 * ITEM, ITEM), DELETE_WIDTH, Shade::Bright, false, PauseButton::DeleteAnswer(false), glyphs);
         }
     }
     // With the scroll bar the rows leave room for it at their right.
@@ -3252,17 +3228,17 @@ fn save_page(root: &mut ChildSpawnerCommands, d: &Drawn, look: &PauseLook, list:
                 root.spawn((frame, ImageNode::new(img).with_mode(NodeImageMode::Stretch)));
             }
             None => {
-                root.spawn((frame, BackgroundColor(Color::BLACK.with_alpha(0.5)))).with_children(|t| sm_text(t, &f.small, "No picture", 20.0, 40.0, color(Shade::Dim)));
+                root.spawn((frame, BackgroundColor(Color::BLACK.with_alpha(0.5)))).with_children(|t| sm_text(t, &f.small, tr("No picture"), 20.0, 40.0, color(Shade::Dim)));
             }
         }
         if let Some((path, h)) = list.saves.get(save_idx) {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-            let place = if h.location.is_empty() { "Unknown place".to_string() } else { h.location.clone() };
+            let place = if h.location.is_empty() { tr("Unknown place").to_string() } else { h.location.clone() };
             let lines = [
-                format!("{}, level {}", h.player_name, h.level),
+                trf("{arg0}, level {arg1}", &[("arg0", &(h.player_name)), ("arg1", &(h.level))]),
                 format!("{place}, {}", crate::save::game_date(h)),
-                format!("Played {}", play_time(h.play_seconds)),
-                format!("{}: saved {} ({})", stem(path), saved_ago(h.saved_unix, now), kind_name(h.kind)),
+                trf("Played {arg0}", &[("arg0", &(play_time(h.play_seconds)))]),
+                trf("{arg0}: saved {arg1} ({arg2})", &[("arg0", &(stem(path))), ("arg1", &(saved_ago(h.saved_unix, now))), ("arg2", &(kind_name(h.kind)))]),
             ];
             for (i, line) in lines.iter().enumerate() {
                 let face = if i == 0 { &f.entry } else { &f.small };
@@ -3274,18 +3250,18 @@ fn save_page(root: &mut ChildSpawnerCommands, d: &Drawn, look: &PauseLook, list:
         if let Some((_, yes_focus)) = d.overwrite_ask.filter(|(r, _)| *r == save_idx) {
             let side = |top: f32, height: f32| from_right(RIGHT + COLUMN, top, DELETE_WIDTH, height);
             let top = DETAILS_TOP - THUMB_DRAWN.y - 10.0;
-            root.spawn((DetailLine, Text::new("Overwrite this save?"), Node { display: Display::None, ..default() }));
+            root.spawn((DetailLine, Text::new(tr("Overwrite this save?")), Node { display: Display::None, ..default() }));
             root.spawn(side(top, ITEM)).with_children(|t| {
-                let w = f.small.font.width("Overwrite save?");
-                sm_text(t, &f.small, "Overwrite save?", DELETE_WIDTH - w - 10.0, BASE, color(Shade::Bright));
+                let w = f.small.font.width(tr("Overwrite save?"));
+                sm_text(t, &f.small, tr("Overwrite save?"), DELETE_WIDTH - w - 10.0, BASE, color(Shade::Bright));
             });
             let (yes, no) = (crate::pad::hint(&[KeyCode::KeyY], crate::pad::PAUSE_AT), crate::pad::hint(&[KeyCode::KeyN, KeyCode::Escape], crate::pad::PAUSE_AT));
-            right_entry(root, &f.small, &format!("Yes  {yes}"), side(top + ITEM, ITEM), DELETE_WIDTH, Shade::Bright, yes_focus, PauseButton::OverwriteAnswer(true), glyphs);
-            right_entry(root, &f.small, &format!("No  {no}"), side(top + 2.0 * ITEM, ITEM), DELETE_WIDTH, Shade::Bright, !yes_focus, PauseButton::OverwriteAnswer(false), glyphs);
+            right_entry(root, &f.small, &trf("Yes  {yes}", &[("yes", &(yes))]), side(top + ITEM, ITEM), DELETE_WIDTH, Shade::Bright, yes_focus, PauseButton::OverwriteAnswer(true), glyphs);
+            right_entry(root, &f.small, &trf("No  {no}", &[("no", &no)]), side(top + 2.0 * ITEM, ITEM), DELETE_WIDTH, Shade::Bright, !yes_focus, PauseButton::OverwriteAnswer(false), glyphs);
         }
     } else {
-        root.spawn((frame, BackgroundColor(Color::BLACK.with_alpha(0.5)))).with_children(|t| sm_text(t, &f.small, "New save", 20.0, 40.0, color(Shade::Dim)));
-        let lines = ["New Save".to_string(), format!("Creates slot \"{next_name}\"")];
+        root.spawn((frame, BackgroundColor(Color::BLACK.with_alpha(0.5)))).with_children(|t| sm_text(t, &f.small, tr("New save"), 20.0, 40.0, color(Shade::Dim)));
+        let lines = [tr("New Save").to_string(), trf("Creates slot \"{next_name}\"", &[("next_name", &(next_name))])];
         for (i, line) in lines.iter().enumerate() {
             let face = if i == 0 { &f.entry } else { &f.small };
             root.spawn((DetailLine, Text::new(line.clone()), Node { display: Display::None, ..default() }));
@@ -3299,7 +3275,7 @@ fn save_page(root: &mut ChildSpawnerCommands, d: &Drawn, look: &PauseLook, list:
         let node = from_right(RIGHT + COLUMN + LOAD_WIDTH - width, LOAD_TOP + row as f32 * ITEM, width, ITEM);
         root.spawn((Button, PauseButton::SaveRow(idx), boxed(node, idx == selected))).with_children(|r| {
             if idx == 0 {
-                sm_text(r, &f.entry, "New Save", 10.0, crate::start_menu::entry_base(&f.entry), color(Shade::Bright));
+                sm_text(r, &f.entry, tr("New Save"), 10.0, crate::start_menu::entry_base(&f.entry), color(Shade::Bright));
                 let w = f.small.font.width(next_name);
                 sm_text(r, &f.small, next_name, width - w - 14.0, crate::start_menu::entry_base(&f.small), color(Shade::Dim));
             } else if let Some((path, h)) = list.saves.get(idx - 1) {
@@ -3316,7 +3292,7 @@ fn save_page(root: &mut ChildSpawnerCommands, d: &Drawn, look: &PauseLook, list:
 /// `SaveConfig::path_of`, and `SaveRequest` with `SaveKind::Manual`).
 fn queue_manual_save(menu: &mut SaveMenu, name: String, overwrite: bool) {
     if let Err(e) = fnv_save::check_manual_name(&name) {
-        menu.status.line = format!("Cannot save: {e}");
+        menu.status.line = trf("Cannot save: {e}", &[("e", &(e))]);
         return;
     }
     if overwrite {
@@ -3327,10 +3303,10 @@ fn queue_manual_save(menu: &mut SaveMenu, name: String, overwrite: bool) {
     match menu.cfg.path_of(&name) {
         Ok(path) => {
             menu.status.waiting_for = Some(path);
-            menu.status.line = format!("Saving \"{name}\"...");
+            menu.status.line = trf("Saving \"{name}\"...", &[("name", &(name))]);
             menu.saves.write(crate::save::SaveRequest { name, kind: SaveKind::Manual });
         }
-        Err(e) => menu.status.line = format!("Cannot save: {e}"),
+        Err(e) => menu.status.line = trf("Cannot save: {e}", &[("e", &(e))]),
     }
 }
 
@@ -5762,8 +5738,8 @@ fn show_status(mut done: MessageReader<crate::save::SaveDone>, mut status: ResMu
         }
         status.waiting_for = None;
         status.line = match &d.result {
-            Ok(()) => format!("Saved \"{}\"", stem(&d.path)),
-            Err(e) => format!("Save failed: {e}"),
+            Ok(()) => trf("Saved \"{arg0}\"", &[("arg0", &(stem(&d.path)))]),
+            Err(e) => trf("Save failed: {e}", &[("e", &(e))]),
         };
     }
 }
