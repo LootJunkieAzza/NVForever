@@ -16,7 +16,11 @@
 //!   [`crate::guard::FormCheck::carriable`] takes; and `weapon` the guest's weapon in hand by its last
 //!   accepted state, or the one it held before for [`WEAPON_SWITCH_GRACE`] after a
 //!   switch (a shot fired before it may land after it). A guest with no accepted state
-//!   has no hits.
+//!   has no hits. What it names beyond its damage must be what it says: `ammo` 0 or an
+//!   ammunition ([`crate::guard::FormCheck::ammo`]), `blast` 0 or an explosion, `poison`
+//!   0 or an item a player can carry, and where it struck within [`BLAST_REACH`] of the
+//!   guest's feet. Whether the weapon loads that ammunition is the game side's, which
+//!   has the records.
 //! - **Carry** ([`check_carry`]): the pose finite, and within [`CARRY_REACH`] of the
 //!   guest's feet by its last accepted state.
 //! - **Drop** (`Loose::Dropped`, [`check_loose`]): `count` 1 to [`DROP_COUNT_MAX`]; the
@@ -83,6 +87,10 @@ pub mod why {
     pub const HIT_LIMB: &str = "hit limb out of bounds";
     pub const HIT_WEAPON_FORM: &str = "hit weapon not a weapon";
     pub const HIT_WEAPON_HELD: &str = "hit weapon not in hand";
+    pub const HIT_AMMO_FORM: &str = "hit ammo not an ammunition";
+    pub const HIT_BLAST_FORM: &str = "hit blast not an explosion";
+    pub const HIT_POISON_FORM: &str = "hit poison not an item";
+    pub const HIT_POINT: &str = "hit point out of reach";
     pub const CARRY_REACH: &str = "carry out of reach";
     pub const DROP_COUNT: &str = "drop count out of bounds";
     pub const DROP_REACH: &str = "drop out of reach";
@@ -141,9 +149,23 @@ pub fn check_hit(ctx: &Ctx, hit: &HitView) -> Verdict {
     if hit.weapon != 0 && ctx.forms.is_some_and(|f| !f.carriable(hit.weapon)) {
         return rule(why::HIT_WEAPON_FORM);
     }
+    if let Some(f) = ctx.forms {
+        if hit.ammo != 0 && !f.ammo(hit.ammo) {
+            return rule(why::HIT_AMMO_FORM);
+        }
+        if hit.blast != 0 && !f.explosion(hit.blast) {
+            return rule(why::HIT_BLAST_FORM);
+        }
+        if hit.poison != 0 && !f.item(hit.poison) {
+            return rule(why::HIT_POISON_FORM);
+        }
+    }
     let Some(last) = ctx.last else { return rule(why::NO_STATE) };
     if !holds(&last, hit.weapon, ctx.now) {
         return rule(why::HIT_WEAPON_HELD);
+    }
+    if hit.at.is_some_and(|at| distance(at.point, last.feet) > BLAST_REACH) {
+        return rule(why::HIT_POINT);
     }
     Verdict::Accept
 }
@@ -318,7 +340,7 @@ impl Rule for HostOnlyItem {
 mod tests {
     use super::*;
     use crate::guard::{FormCheck, Guard};
-    use crate::net::{LimbView, Place, PlayerState};
+    use crate::net::{HitAt, LimbView, Place, PlayerState};
     use std::net::SocketAddr;
     use std::sync::Arc;
     use std::time::Instant;
@@ -345,6 +367,9 @@ mod tests {
         fn explosion(&self, form: u32) -> bool {
             form != BAD
         }
+        fn ammo(&self, form: u32) -> bool {
+            form != BAD
+        }
     }
 
     fn last(weapon: u32, at: Instant) -> LastState {
@@ -356,7 +381,19 @@ mod tests {
     }
 
     fn hit() -> HitView {
-        HitView { target: 0x00AB_C104, dealt: 25.0, weapon: GUN, location: 1, critical: false, limb: Some(LimbView { condition: 25, health_percent: 50.0, damage: 10.0, points: true }) }
+        HitView {
+            target: 0x00AB_C104,
+            dealt: 25.0,
+            weapon: GUN,
+            location: 1,
+            critical: false,
+            limb: Some(LimbView { condition: 25, health_percent: 50.0, damage: 10.0, points: true }),
+            flags: 0,
+            ammo: 0,
+            blast: 0,
+            poison: 0,
+            at: None,
+        }
     }
 
     fn refused(why: &'static str) -> Verdict {
@@ -413,6 +450,15 @@ mod tests {
         let now = Instant::now();
         let c = ctx(Kind::Hit, Some(last(GUN, now)), now, Some(&Forms));
         assert_eq!(check_hit(&c, &HitView { weapon: BAD, ..hit() }), refused(why::HIT_WEAPON_FORM));
+        // What it names beyond its damage is what it says it is, by the host's records.
+        assert_eq!(check_hit(&c, &HitView { ammo: 0x0001_5169, blast: 0x0001_540D, poison: 0x0001_5170, ..hit() }), Verdict::Accept);
+        assert_eq!(check_hit(&c, &HitView { ammo: BAD, ..hit() }), refused(why::HIT_AMMO_FORM));
+        assert_eq!(check_hit(&c, &HitView { blast: BAD, ..hit() }), refused(why::HIT_BLAST_FORM));
+        assert_eq!(check_hit(&c, &HitView { poison: BAD, ..hit() }), refused(why::HIT_POISON_FORM));
+        // Where it struck is somewhere a shot of the guest's could reach.
+        let at = |point| Some(HitAt { point, dir: [0.0, 1.0, 0.0] });
+        assert_eq!(check_hit(&c, &HitView { at: at([500.0, 2_000.0, 150.0]), ..hit() }), Verdict::Accept);
+        assert_eq!(check_hit(&c, &HitView { at: at([BLAST_REACH * 2.0, 0.0, 0.0]), ..hit() }), refused(why::HIT_POINT));
         // A weapon, but not the one in hand; fists while holding a gun.
         assert_eq!(check_hit(&c, &HitView { weapon: KNIFE, ..hit() }), refused(why::HIT_WEAPON_HELD));
         assert_eq!(check_hit(&c, &HitView { weapon: 0, ..hit() }), refused(why::HIT_WEAPON_HELD));

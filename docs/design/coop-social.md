@@ -127,6 +127,36 @@ A refused action is dropped and counted (`Session::guard_stats`). A guest's stat
   goes to N guest(s)`), not a guest's send or either game showing a blast. The pieces are
   unit-tested (the guard's rate, `check_blast`, which blasts are shared).
 
+## A guest's hit on the host's world (`nvf_coop::net::HitView`, `nvf_play::combat::remote_hits`)
+
+- [design] A guest's game decides its player's hits and sends each to the host, which applies
+  it to the one world's actor. A hit carries what it was beyond its damage (net `VERSION`
+  192): a flag byte (a sneak attack), the ammunition of a shot, the
+  explosion a blast's hit is, the weapon poison the hit gave, and where it struck with the way
+  it was going. Nothing is carried that the host can read from its own records.
+- What the host does with it, as its own hit would: the weapon's object effect (or, for a blow
+  with no weapon, the attacker's unarmed attack effect), the weapon's critical effect on a
+  critical hit, a blast's object effect, the ammunition's fatigue damage (a bean bag takes
+  fatigue), the effects' areas, the push on the body part struck (a kill's ragdoll falls
+  the way the shot went) and what the scripts' hit blocks read (`GetHit3DData`,
+  `GetHitExtendedFlag 7`). The same goes the other way: the host's NPCs' hits on a guest's
+  player carry their effects.
+- The host's checks (guard rules): the ammunition must be one the weapon loads; the blast and
+  poison forms must be an explosion and an ingestible; a point must lie within
+  `BLAST_REACH` (30000 units) of the guest's feet, and is only used within `HIT_POINT_REACH`
+  (768 units, [design]: a large creature's reach and about a second of a fast one's run) of the
+  target, as the guest's copy of a moving actor is a little behind. A hit that fails a check
+  is dropped; a point that is too far off is dropped and the hit still lands.
+- An effect is only given by a weapon that can give it: a blast's effect only for a weapon
+  that can set that explosion off (`blast_effect`), a poison only on a weapon that takes one
+  (melee and unarmed, not a gun).
+- Not carried [design]: the hit's projectile, the base weapon damage the scripts' getter
+  reads, and an unarmed effect that needs a power attack. Those hits still land with their
+  damage and their other effects.
+- Single player is unchanged: the new fields are only set on a hit that goes to a host.
+- Smoke: none yet (the test guest has no window); the pieces are unit-tested (the codec, the
+  guard's checks, the host's checks, the effects, the push).
+
 ## Settings
 
 Gameplay > Co-op: `name-tags`, `name-tag-near`, `name-tag-far`. All three are greyed while the

@@ -97,6 +97,16 @@
 //!   can hit the player's character [design: the player has no hit volume of its own;
 //!   a hit counts as the torso]. Actors fire without spending ammunition [design: until
 //!   looting balance is looked at].
+//! - **A hit from another game** (co-op, docs/design/coop-social.md, "A guest's hit on the
+//!   host's world"): a guest's game decides its player's hits and sends each to the host
+//!   ([`RelayedHit`], [`CombatStats::relay`]); the host's NPCs' hits on a guest's player go
+//!   the other way ([`CombatStats::coop_hits`]). [`remote_hits`] applies one as this game's
+//!   own would be: the weapon's object effect (or the attacker's unarmed one), the
+//!   weapon's critical effect on a critical hit, a blast's object effect, the
+//!   ammunition's fatigue damage, the effects' areas, the push on the body and what the
+//!   scripts' hit blocks read (where, which way, a sneak attack). The message names the
+//!   forms ([`HitMore`]: ammunition, explosion, poison); what they do is read from this
+//!   game's records, and only for a weapon that can give it ([`remote_hit_items`]).
 //! - **The player's death**: at 0 health the player dies (`Game::hit`); every control
 //!   is held from then on (`ScriptState::locks`) and the screen says so; the death
 //!   camera (`nvforever` `death_cam.rs`) drops the body, slows the clock and blurs the
@@ -160,6 +170,8 @@ mod bullet_snap_tests;
 mod showoff_combat_tests;
 #[cfg(test)]
 mod destruction_blast_tests;
+#[cfg(test)]
+mod remote_hit_tests;
 
 /// The shooter's id for projectiles (the player has no hit volume).
 const PLAYER: ActorId = u64::MAX;
@@ -995,6 +1007,46 @@ pub struct RelayedHit {
     pub location: i32,
     pub critical: bool,
     pub limb: Option<fnv_game::combat::LimbHit>,
+    /// What the hit was beyond its damage ([`HitMore`]).
+    pub more: HitMore,
+}
+
+/// What a [`RelayedHit`] was beyond its damage, for the game that applies it to rebuild
+/// the hit as its own would be ([`remote_hits`]): its object, critical and area effects,
+/// its ammunition's fatigue damage, its push on the body and what the scripts' hit
+/// blocks read. The effects themselves are not carried: the applying game reads them from
+/// its own records by these forms, and only for a weapon that can give them
+/// ([`remote_hit_items`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct HitMore {
+    /// The ammunition of the shot (None: a blow, a blast, or not known).
+    pub ammo: Option<FormId>,
+    /// The explosion whose blast the hit is (None: not a blast's).
+    pub blast: Option<FormId>,
+    /// The poison on the weapon that this hit gave (`fnv_game::weapon_poison`: the
+    /// hitter's game has taken the dose off its weapon).
+    pub poison: Option<FormId>,
+    /// A sneak attack (its damage is in the hit's; `GetHitExtendedFlag 7`).
+    pub sneak_attack: bool,
+    /// Where it struck and the way it was travelling there (game space, a unit vector).
+    pub hit_pos: Option<V3>,
+    pub hit_dir: Option<V3>,
+}
+
+impl RelayedHit {
+    /// The hit on `target` for `dealt` that `info` describes, with the weapon poison it
+    /// gave.
+    fn of(target: FormId, dealt: f32, info: &HitInfo, poison: Option<FormId>) -> RelayedHit {
+        RelayedHit {
+            target,
+            dealt,
+            weapon: info.weapon,
+            location: info.location,
+            critical: info.critical,
+            limb: info.limb,
+            more: HitMore { ammo: info.ammo, blast: info.blast, poison, sneak_attack: info.sneak_attack, hit_pos: info.hit_pos, hit_dir: info.hit_dir },
+        }
+    }
 }
 
 /// [`RelayedHit::location`] of a shot on a placed object that is not an actor (a hit
@@ -4984,7 +5036,7 @@ fn remote_hits(
     mut script: Option<ResMut<ScriptState>>,
     mut feedback: ResMut<HitFeedback>,
     mut messages: MessageWriter<ActorHit>,
-    (mut combat, mut phys): (Option<ResMut<Combat>>, Option<ResMut<PhysState>>),
+    (mut combat, mut phys, mut pushes): (Option<ResMut<Combat>>, Option<ResMut<PhysState>>, MessageWriter<ActorPush>),
 ) {
     for RemoteHit { by, hit } in remote.read().copied() {
         // A shot on a placed object (not an actor): its hit blocks run, as `by`'s, and it
@@ -5001,7 +5053,7 @@ fn remote_hits(
             // without it a bottle the guest shot stayed put on every screen
             // [observed: buckallobill, in game, NVForever co-op].
             let pushed = match (phys.as_deref_mut(), combat.as_deref()) {
-                (Some(p), Some(c)) => remote_push(p, c, &sim, by, r, hit.weapon),
+                (Some(p), Some(c)) => remote_push(p, c, &sim, by, r, &hit),
                 _ => false,
             };
             stats.object_scripts += ran as u32;
@@ -5009,7 +5061,41 @@ fn remote_hits(
             info!("combat: {by}'s shot (another game's) hits {}{}{}", r, if ran { ", its hit blocks ran" } else { "" }, if pushed { ", knocked away" } else { "" });
             continue;
         }
-        let info = HitInfo { attacker: Some(by), weapon: hit.weapon, location: hit.location, critical: hit.critical, limb: hit.limb, ..HitInfo::default() };
+        // The hit as this game's own would be (module notes, "A hit from another game"):
+        // what the scripts' hit blocks read, and the effects this game's records give the
+        // weapon, the ammunition or the blast.
+        let more = hit.more;
+        let fatigue = match (combat.as_deref(), hit.weapon, more.ammo) {
+            (Some(c), Some(w), Some(a)) if more.blast.is_none() => ammo_fatigue(&c.forms, w, a),
+            _ => 0.0,
+        };
+        let info = HitInfo {
+            attacker: Some(by),
+            weapon: hit.weapon,
+            location: hit.location,
+            critical: hit.critical,
+            sneak_attack: more.sneak_attack,
+            explosion: more.blast.is_some(),
+            fatigue_damage: f64::from(fatigue),
+            // A blast has no place on the body (`GetHit3DData` reports zeros for one).
+            hit_pos: more.hit_pos.filter(|_| more.blast.is_none()),
+            hit_dir: more.hit_dir.filter(|_| more.blast.is_none()).and_then(fnv_game::combat::unit_hit_dir),
+            limb: hit.limb,
+            ammo: more.ammo,
+            blast: more.blast,
+            ..HitInfo::default()
+        };
+        let (items, crit) = match combat.as_deref() {
+            Some(c) => (remote_hit_items(c, script.as_deref_mut(), &mut sim, &mut stats, by, &hit), crit_effect(c, hit.weapon).filter(|_| more.blast.is_none())),
+            None => (Vec::new(), None),
+        };
+        // The shove on the body part struck, as a shot's or a blow's of this game's own:
+        // a dead actor's ragdoll falls the way the hit went.
+        if let (Some(point), Some(dir), false) = (info.hit_pos, info.hit_dir, hit.target == FormId::PLAYER_REF) {
+            let swung = combat.as_deref().is_some_and(|c| is_blow(&c.forms, hit.weapon));
+            pushes.write(ActorPush { form_id: hit.target.0, point, dv: vec::scale(dir, if swung { MELEE_PUSH } else { SHOT_PUSH }) });
+            note_hit_point(script.as_deref_mut(), hit.target, point);
+        }
         let mut dealt = hit.dealt;
         // A hit on this player in the host's world, dealt against an actor that wears
         // nothing there: this player's armour takes its part here, as an explosion's
@@ -5018,8 +5104,79 @@ fn remote_hits(
             let (dt, dr) = target_armor(c, script.as_deref_mut(), &mut sim, FormId::PLAYER_REF);
             dealt = (dealt - dt).max(dealt * c.tuning.dt_floor) * (1.0 - dr.clamp(0.0, c.rules.max_armor_rating) / 100.0);
         }
-        apply_hit(script.as_deref_mut(), &mut sim, hit.target, dealt, info, &mut stats, &mut feedback, None, &mut messages, &[], false, None);
+        let r = apply_hit(script.as_deref_mut(), &mut sim, hit.target, dealt, info, &mut stats, &mut feedback, None, &mut messages, &items, false, crit);
+        if more.blast.is_none() {
+            spread_hit_areas(script.as_deref_mut(), &mut sim, &mut stats, hit.target, &items, info.attacker);
+        }
+        if fatigue > 0.0 && r.as_ref().is_some_and(|r| !r.immune) {
+            if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
+                let target = hit.target;
+                with_world(rt, &mut sim, |rt| rt.game.damage_fatigue(target, f64::from(fatigue)));
+                info!("combat: {target} loses {fatigue:.0} fatigue to {by}'s ammo (another game's hit)");
+            }
+        }
     }
+}
+
+/// The magic items a hit from another game applies here ([`remote_hits`]), read from this
+/// game's own records by what the hit names, never taken from the message:
+/// - a blast's: the explosion's object effect, when the hit's weapon can set that
+///   explosion off ([`blast_effect`]);
+/// - a shot's or a blow's: the weapon's object effect, or the attacker's unarmed attack
+///   effect, as [`hit_items`] reads them (an ordinary blow: a power attack's group does
+///   not come with the hit);
+/// - the weapon poison the hitter's game used up, when it is a poison and the weapon is
+///   one that takes a poison (`fnv_game::weapon_poison`). The dose is the hitter's: none
+///   comes off this game's player's weapon, whoever the hit counts as here.
+///
+/// What does not check is left out and the hit still lands with its damage [design].
+fn remote_hit_items(c: &Combat, script: Option<&mut ScriptState>, sim: &mut SimState, stats: &mut CombatStats, by: FormId, hit: &RelayedHit) -> Vec<FormId> {
+    let Some(rt) = script.and_then(|s| s.rt.as_mut()) else { return Vec::new() };
+    let more = hit.more;
+    with_world(rt, sim, |rt| {
+        if let Some(blast) = more.blast {
+            return blast_effect(&c.forms, hit.weapon, blast).into_iter().collect();
+        }
+        let unarmed = hit.weapon.is_none() || hit.weapon == c.fists;
+        let mut items = hit_effects::hit_items(&c.forms, &rt.game, Some(by), hit.weapon, unarmed, None, &mut stats.hit_effects);
+        if let Some(p) = more.poison {
+            if rt.game.is_poison(p) && hit.weapon.is_some_and(|w| rt.game.poisonable(w)) {
+                info!("combat: {by}'s hit (another game's) carries {}", rt.game.data.name(p));
+                items.push(p);
+            } else {
+                info!("combat: {by}'s hit (another game's) names {p} as its weapon's poison: not a poison, or not a weapon that takes one; left out");
+            }
+        }
+        items
+    })
+}
+
+/// The object effect of the explosion `blast`, when `weapon` can set it off: its
+/// projectile's explosion with one of the ammunitions it loads (a launcher's incendiary
+/// round has its own), or with none (a grenade, a mine, a charge). `None` for any other
+/// pair: a hit from another game gets a blast's effect only from a weapon that has that
+/// blast [design].
+pub(crate) fn blast_effect(forms: &CombatForms, weapon: Option<FormId>, blast: FormId) -> Option<FormId> {
+    let id = weapon?;
+    let w = forms.weapons.get(&id)?;
+    let sets_off = std::iter::once(None).chain(forms.ammo_choices(w).into_iter().map(Some)).any(|a| forms.chain_with(id, w, a).explosion == Some(blast));
+    forms.explosions.get(&blast).filter(|_| sets_off)?.enchantment
+}
+
+/// The fatigue a shot of `weapon` loaded with `ammo` takes, by the ammunition's Fatigue
+/// Mod (the bean bag's; as [`fly`] reads it for this game's own shots); 0 when the weapon
+/// does not load that ammunition.
+pub(crate) fn ammo_fatigue(forms: &CombatForms, weapon: FormId, ammo: FormId) -> f32 {
+    let Some(ch) = forms.chain(weapon, Some(ammo)).filter(|ch| ch.ammo == Some(ammo)) else { return 0.0 };
+    let effects: Vec<&AmmoEffect> = ch.ammo_effects.iter().filter_map(|e| forms.ammo_effects.get(e)).collect();
+    damage::apply_effects(0.0, &effects, "Fatigue Mod").max(0.0)
+}
+
+/// Whether a hit with `weapon` is a blow rather than a shot: no weapon (fists, a
+/// creature's own attack) or a melee weapon, by its animation type.
+fn is_blow(forms: &CombatForms, weapon: Option<FormId>) -> bool {
+    let Some(w) = weapon else { return true };
+    forms.weapons.get(&w).is_some_and(|w| !matches!(fnv_combat::damage::AttackKind::of(w), fnv_combat::damage::AttackKind::Gun))
 }
 
 /// The height above a shooter's feet a remote shot is taken to leave from, for its push
@@ -5028,17 +5185,23 @@ const REMOTE_SHOT_EYE: f32 = 110.0;
 
 /// A remote shot's push on a loose object (another game's hit, [`remote_hits`]): the
 /// weapon's projectile's impact force, from the shooter's eyes towards the object's
-/// centre, as this game's own shot on it pushes. The hit's own point and direction are
-/// not in the message, so they are taken from where the shooter stands here [design].
-/// Returns whether it moved.
-fn remote_push(phys: &mut PhysState, c: &Combat, sim: &SimState, by: FormId, r: FormId, weapon: Option<FormId>) -> bool {
-    let force = weapon.and_then(|w| c.forms.chain(w, None)).and_then(|ch| ch.projectile).and_then(|p| c.forms.projectiles.get(&p)).map_or(0.0, |p| p.impact_force);
+/// centre, as this game's own shot on it pushes. The way it was travelling is the hit's
+/// own when the message has it; else it is taken from where the shooter stands here
+/// [design]. It is applied at the object's centre here either way: the object may lie a
+/// little off where the other game drew it. Returns whether it moved.
+fn remote_push(phys: &mut PhysState, c: &Combat, sim: &SimState, by: FormId, r: FormId, hit: &RelayedHit) -> bool {
+    let force = hit.weapon.and_then(|w| c.forms.chain(w, hit.more.ammo)).and_then(|ch| ch.projectile).and_then(|p| c.forms.projectiles.get(&p)).map_or(0.0, |p| p.impact_force);
     if force <= 0.0 {
         return false;
     }
     let Some(at) = phys.world.ref_center(r.0) else { return false };
-    let Some(feet) = phys.world.actor_volume(by.0).map(|v| v.feet).or_else(|| sim.world.peek(by).map(|s| s.pos)) else { return false };
-    let dir = vec::normalize(vec::sub(at, [feet[0], feet[1], feet[2] + REMOTE_SHOT_EYE]));
+    let dir = match hit.more.hit_dir.and_then(fnv_game::combat::unit_hit_dir) {
+        Some(d) => d,
+        None => {
+            let Some(feet) = phys.world.actor_volume(by.0).map(|v| v.feet).or_else(|| sim.world.peek(by).map(|s| s.pos)) else { return false };
+            vec::normalize(vec::sub(at, [feet[0], feet[1], feet[2] + REMOTE_SHOT_EYE]))
+        }
+    };
     let impulse = vec::scale(dir, force * OBJECT_PUSH * phys.world.params.units_per_metre);
     phys.world.push_ref(r.0, at, impulse, OBJECT_PUSH_MAX_SPEED).is_some()
 }
@@ -5103,7 +5266,10 @@ fn hit_actor(
     if target != FormId::PLAYER_REF {
         if let Some(out) = stats.relay.as_mut() {
             if mine {
-                out.push(RelayedHit { target, dealt, weapon: info.weapon, location: info.location, critical: info.critical, limb: info.limb });
+                // The weapon poison among the hit's effects goes by name: its dose came off
+                // this game's weapon ([`hit_items`]), and the host has no other way to know.
+                let poison = script.as_deref().and_then(|s| s.rt.as_ref()).and_then(|rt| effects.iter().copied().find(|&e| rt.game.is_poison(e)));
+                out.push(RelayedHit::of(target, dealt, &info, poison));
             }
             return None;
         }
@@ -5124,7 +5290,7 @@ fn hit_actor(
     }
     // Another co-op player's: their game takes it, with their own armour (`remote_hits`).
     if rt.game.is_coop_actor(target) {
-        stats.coop_hits.push((info.attacker, RelayedHit { target, dealt, weapon: info.weapon, location: info.location, critical: info.critical, limb: info.limb }));
+        stats.coop_hits.push((info.attacker, RelayedHit::of(target, dealt, &info, None)));
         return Some((HitResult { dealt: dealt as f64, immune: true, ..HitResult::default() }, None));
     }
     // The hit's effects go on before its damage (`hit_effects`).
@@ -6983,7 +7149,7 @@ fn fly(
             let dealt = d.dealt;
             // Wave 4D w4d_13_explosion_falloff_outdoor [observed]: GetHitBaseWeaponDamage
             // includes explosion distance falloff (before difficulty scaling).
-            let info = blast_hit_info(cause, expl_ref, f64::from(raw));
+            let info = HitInfo { blast: Some(id), ..blast_hit_info(cause, expl_ref, f64::from(raw)) };
             // The blast's object effect on those it catches (hit-effects.md §1).
             let items: Vec<FormId> = x.enchantment.into_iter().collect();
             // Its limb damage, on the torso and legs (crippled-limbs.md §5): from the damage
@@ -7199,6 +7365,9 @@ fn fly(
             w.base_damage = s.damage.round() as i32;
         }
         let chain = c.forms.chain(id, p.by.ammo);
+        // The ammunition the shot's figures are read from: the one loaded when the weapon
+        // takes it, else its first ([`CombatForms::chain`]).
+        let shot_ammo = chain.as_ref().and_then(|ch| ch.ammo);
         let effect_ids = chain.map(|ch| ch.ammo_effects).unwrap_or_default();
         let shooter = p.by.actor;
         c.marks.push(Mark::at(p.point, 0.3, MarkKind::Impact));
@@ -7312,7 +7481,8 @@ fn fly(
                     if let Some(out) = stats.relay.as_mut() {
                         let (ap, _) = hit_perks(script.as_deref_mut(), &mut sim, shooter, id, None);
                         let d = damage::hit(&c.rules, &c.tuning, &h, &a, &Target::default(), &ap, &NoPerks, roll);
-                        out.push(RelayedHit { target: r, dealt: d.dealt, weapon: Some(id), location: OBJECT_LOCATION, critical: false, limb: None });
+                        let more = HitMore { ammo: shot_ammo, hit_pos: Some(p.point), hit_dir: fnv_game::combat::unit_hit_dir(p.dir), ..HitMore::default() };
+                        out.push(RelayedHit { target: r, dealt: d.dealt, weapon: Some(id), location: OBJECT_LOCATION, critical: false, limb: None, more });
                         let impulse = vec::scale(p.dir, p.force * OBJECT_PUSH * phys.world.params.units_per_metre);
                         phys.world.push_ref(obj as u32, p.point, impulse, OBJECT_PUSH_MAX_SPEED);
                         continue;
@@ -7387,6 +7557,7 @@ fn fly(
             hit_pos: Some(p.point),
             hit_dir: fnv_game::combat::unit_hit_dir(p.dir),
             limb,
+            ammo: shot_ammo,
             ..HitInfo::default()
         };
         if target != FormId::PLAYER_REF {

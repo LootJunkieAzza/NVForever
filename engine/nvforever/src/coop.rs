@@ -156,9 +156,9 @@ use fnv_sim::FormId;
 use nvf_assets::actor::ActorParts;
 use nvf_assets::model::ModelCtx;
 use nvf_coop::guard::FormCheck;
-use nvf_coop::net::{self, attack, flag, npc_flag, Event, HitView, LimbView, Link, NpcState, Place, PlayerState, Session};
+use nvf_coop::net::{self, attack, flag, hit_flag, npc_flag, Event, HitAt, HitView, LimbView, Link, NpcState, Place, PlayerState, Session};
 use nvf_coop::seam::{loopback, SharedSecret, Transport};
-use nvf_play::combat::{ActorHit, CombatStats, RelayedHit, RemoteHit};
+use nvf_play::combat::{ActorHit, CombatStats, HitMore, RelayedHit, RemoteHit};
 use nvf_play::coop_mates::{Mate, SocialMates};
 use nvf_play::loading::{Loading, TravelRequest};
 use nvf_play::lobby::{Browse, CoopSwitch, HostOptions, Hosting, Joining, LobbyRequest, LobbyState};
@@ -1077,6 +1077,9 @@ impl FormCheck for HostForms {
     fn explosion(&self, form: u32) -> bool {
         self.sig(form) == Some(*b"EXPL")
     }
+    fn ammo(&self, form: u32) -> bool {
+        self.sig(form) == Some(*b"AMMO")
+    }
     fn actor(&self, reference: u32) -> bool {
         // By the placed reference's own signature: ACHR and ACRE, whatever the base is (an
         // NPC_ or CREA, or a leveled LVLN or LVLC, which is most generic NPCs and creatures).
@@ -1829,6 +1832,12 @@ fn hit_view(h: &RelayedHit) -> HitView {
         location: h.location,
         critical: h.critical,
         limb: h.limb.map(|l| LimbView { condition: l.condition, health_percent: l.health_percent, damage: l.damage, points: l.points }),
+        flags: if h.more.sneak_attack { hit_flag::SNEAK } else { 0 },
+        ammo: h.more.ammo.map_or(0, |a| a.0),
+        blast: h.more.blast.map_or(0, |b| b.0),
+        poison: h.more.poison.map_or(0, |p| p.0),
+        // Both or neither: a point alone gives no push, a way alone no place on the body.
+        at: h.more.hit_pos.zip(h.more.hit_dir.and_then(fnv_game::combat::unit_hit_dir)).map(|(point, dir)| HitAt { point, dir }),
     }
 }
 
@@ -1841,6 +1850,14 @@ fn relayed_hit(h: &HitView) -> RelayedHit {
         location: h.location,
         critical: h.critical,
         limb: h.limb.map(|l| fnv_game::combat::LimbHit { condition: l.condition, health_percent: l.health_percent, damage: l.damage, points: l.points }),
+        more: HitMore {
+            ammo: Some(h.ammo).filter(|&a| a != 0).map(FormId),
+            blast: Some(h.blast).filter(|&b| b != 0).map(FormId),
+            poison: Some(h.poison).filter(|&p| p != 0).map(FormId),
+            sneak_attack: h.flags & hit_flag::SNEAK != 0,
+            hit_pos: h.at.map(|at| at.point),
+            hit_dir: h.at.map(|at| at.dir),
+        },
     }
 }
 
@@ -2145,6 +2162,8 @@ fn take_events(
                 if let Some(sim) = sim.as_deref() {
                     let w = checks::SimWorld { sim, combat: combat.as_deref(), phys: phys.as_deref() };
                     h = clamp_limb(h, checks::limb_cap(&w, hit.weapon, hit.dealt));
+                    // Where it struck counts only near the target as this world has it.
+                    h.more.hit_pos = checks::hit_point(&w, &hit_view(&h));
                 }
                 info!("co-op: player {} ({by}) hit {} for {:.1}", id + 1, h.target, h.dealt);
                 remote_hits.write(RemoteHit { by, hit: h });
@@ -5168,7 +5187,7 @@ mod tests {
 
     #[test]
     fn a_guests_limb_damage_is_taken_only_up_to_the_cap() {
-        let hit = |damage: f64, points: bool| RelayedHit { target: FormId(1), dealt: 20.0, weapon: None, location: 1, critical: false, limb: Some(fnv_game::combat::LimbHit { condition: 25, health_percent: 10.0, damage, points }) };
+        let hit = |damage: f64, points: bool| RelayedHit { target: FormId(1), dealt: 20.0, weapon: None, location: 1, critical: false, limb: Some(fnv_game::combat::LimbHit { condition: 25, health_percent: 10.0, damage, points }), more: HitMore::default() };
         let damage = |h: RelayedHit| h.limb.unwrap().damage;
         assert_eq!(damage(clamp_limb(hit(1e9, false), 40.0)), 40.0);
         assert_eq!(damage(clamp_limb(hit(35.0, false), 40.0)), 35.0, "a multiplier above 1 still works");
@@ -5180,8 +5199,17 @@ mod tests {
     fn a_hit_goes_over_the_link_and_back() {
         let limb = fnv_game::combat::LimbHit { condition: 27, health_percent: 15.5, damage: 33.25, points: true };
         for h in [
-            RelayedHit { target: FormId(0x100), dealt: 12.5, weapon: Some(FormId(0x200)), location: 2, critical: true, limb: Some(limb) },
-            RelayedHit { target: FormId(7), dealt: 0.0, weapon: None, location: -1, critical: false, limb: None },
+            RelayedHit {
+                target: FormId(0x100),
+                dealt: 12.5,
+                weapon: Some(FormId(0x200)),
+                location: 2,
+                critical: true,
+                limb: Some(limb),
+                more: HitMore { ammo: Some(FormId(0x210)), blast: None, poison: Some(FormId(0x220)), sneak_attack: true, hit_pos: Some([10.0, -20.5, 64.0]), hit_dir: Some([0.0, 1.0, 0.0]) },
+            },
+            RelayedHit { target: FormId(7), dealt: 0.0, weapon: None, location: -1, critical: false, limb: None, more: HitMore { blast: Some(FormId(0x230)), ..HitMore::default() } },
+            RelayedHit { target: FormId(7), dealt: 0.0, weapon: None, location: -1, critical: false, limb: None, more: HitMore::default() },
         ] {
             let v = hit_view(&h);
             assert_eq!(v.weapon, h.weapon.map_or(0, |w| w.0));
