@@ -634,8 +634,9 @@ mod tests {
         best
     }
 
-    /// The bar room's hanging light BasementLightKeyNeutral [observed: FalloutNV.esm,
-    /// 2026-11-13].
+    /// The bar room's hanging light BasementLightKeyNeutral [observed: `fnvtool world refs
+    /// --cell GSProspectorSaloonInterior` for the placed light and `fnvtool esm decode --edid
+    /// BasementLightKeyNeutral` (LIGH), 2026-11-13].
     const LAMP: [f32; 3] = [-96.0, -530.0, 3614.0];
 
     /// The contest view [design: the drinkers seen from the front]: from the

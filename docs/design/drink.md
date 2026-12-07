@@ -12,7 +12,8 @@ and light `engine/nvforever/src/drink_stage.rs`.
 **The prop.** A whiskey bottle stands on a $100 NCR bill on the bar counter, at the counter's
 short end by the side wall, a hand's width in from the wall [design].
 - The counter is the saloon's reception desk pieces and its curve, which meets a wall at the end
-  [observed: FalloutNV.esm].
+  [observed: `fnvtool world refs --cell GSProspectorSaloonInterior` for the placed reception
+  desk pieces, and `fnvtool nif decode` of their models, 2026-11-12].
 - Its top, from `fnvtool phys cell` rays, 2026-11-12 [observed]: the rays hit the curve's collision
   at 3528.1 over the end; the wall's face is at x -19.8; the customers' face of the counter is at
   y -562.4.
