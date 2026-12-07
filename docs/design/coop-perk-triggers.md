@@ -38,7 +38,7 @@ another player's stand-in actor in the world.
   session and dropped when it leaves.
 - A trigger really disabled before (single player, or a save made before this) stays
   disabled: a guest does not get those.
-- Wire: `VERSION` 175 (the perks item and the two effects).
+- Wire: `VERSION` 226 (the perks item and the two effects).
 
 Not covered: scripts that need a guest's scripted activation (`VFSRobotShopDoorSCRIPT`,
 `TheBigOneSCRIPT`).
