@@ -99,6 +99,8 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// tags 16-17), which an older host does not answer.
 /// 195 adds the co-op matches' actions (game bytes 20 to 23: darts, pool, fillet and the
 /// tables' views), which an older build would ignore without saying so.
+/// 198 adds the host's lobby settings, every row by key ([`crate::repl::Effect::Lobby`],
+/// tag 11), which an older guest cannot unpack.
 /// 230: a blocking player or NPC is told ([`more_flag::BLOCKING`], [`npc_flag`]'s byte
 /// [`NpcState::blocks`], [`ActorPose::blocks`]) with a count of the blows its block took
 /// ([`PlayerState::blocks`]), and a melee block no longer rides the aiming bit; each state
