@@ -101,9 +101,9 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// tables' views), which an older build would ignore without saying so.
 /// 198 adds the host's lobby settings, every row by key ([`crate::repl::Effect::Lobby`],
 /// tag 11), which an older guest cannot unpack.
-/// 208: a hurt actor's health goes to the guests ([`repl::Value::Health`], component 10), for
+/// 204: a hurt actor's health goes to the guests ([`repl::Value::Health`], component 10), for
 /// their enemy health bar.
-pub const VERSION: u8 = 208;
+pub const VERSION: u8 = 204;
 
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
