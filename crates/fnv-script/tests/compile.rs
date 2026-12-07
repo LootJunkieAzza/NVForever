@@ -2563,3 +2563,44 @@ fn inline_declarations_in_if_testexpr_and_typed_colon_equals() {
     assert!(warnings(&c, "unknown_function").is_empty(), "{:?}", c.diags);
     assert!(c.variables.iter().any(|v| v.name == "iElem"), "{:?}", c.variables);
 }
+
+#[test]
+fn multiline_quoted_string_joins_closing_line_without_hiding_unclosed_quotes() {
+    let t = table();
+    // Valid multi-line string (closing quote on next line) compiles cleanly and keeps the newline
+    // [hypothesis: GECK-compiled scripts permit wrapped double-quoted strings].
+    let ok = compile(
+        "scn X\nbegin Function {}\nSetUIString \"StartMenu/MCM/*:9/string\" \"Line one.\n\"\nend",
+        &t,
+        &World,
+        None,
+    );
+    assert_eq!(ok.errors().count(), 0, "{:?}", ok.diags);
+    let (_, p) = build("begin Function {}\nSetUIString \"StartMenu/MCM/*:9/string\" \"Line one.\n\"\nend");
+    let Stmt::Eval { expr: XExpr::Call { call } } = &body(&p)[0] else { panic!("{:?}", body(&p)[0]) };
+    assert_eq!(x(&call.args[1]), "\"Line one.\\n\"");
+
+    // Genuinely unclosed quote before `end`, another quoted statement, or with a semicolon
+    // inside the wrapped quote still fails [design].
+    let bad_end = compile("scn X\nstring_var s\nbegin GameMode\nlet s := \"unclosed\nend", &t, &World, None);
+    let kinds_end: Vec<&str> = bad_end.errors().map(|d| d.kind).collect();
+    assert!(kinds_end.contains(&"mismatched_quotes"), "{kinds_end:?}");
+
+    let bad_next = compile(
+        "scn X\nstring_var s\nbegin GameMode\nlet s := \"unclosed\nSetUIString \"a\" \"b\"\nend",
+        &t,
+        &World,
+        None,
+    );
+    let kinds_next: Vec<&str> = bad_next.errors().map(|d| d.kind).collect();
+    assert!(kinds_next.contains(&"mismatched_quotes"), "{kinds_next:?}");
+
+    let bad_semi = compile(
+        "scn X\nstring_var s\nbegin GameMode\nlet s := \"has ; semi\n\"\nend",
+        &t,
+        &World,
+        None,
+    );
+    let kinds_semi: Vec<&str> = bad_semi.errors().map(|d| d.kind).collect();
+    assert!(kinds_semi.contains(&"mismatched_quotes"), "{kinds_semi:?}");
+}
