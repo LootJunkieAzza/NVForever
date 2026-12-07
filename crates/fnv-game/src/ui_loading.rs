@@ -92,7 +92,7 @@ fn always_loaded(name: &str) -> bool {
 }
 
 /// A nonpersistent menu can still have tiles during its synchronous close callback.
-/// In that interval existing traits remain writable, but the numeric setters create none.
+/// In that interval existing traits remain writable, but single-trait setters create none.
 pub(crate) fn accepts_new_user_traits(game: &Game<'_>, root: fnv_ui::TileId) -> bool {
     let tile = game.ui_tree.tile(root);
     if !tile.kind.eq_ignore_ascii_case("menu") {
@@ -140,6 +140,7 @@ pub(crate) fn prepare_opening(game: &mut Game<'_>, code: u16) -> LifetimeReport 
 
 fn sync_open(game: &mut Game<'_>, open: BTreeSet<u16>, retire_closed: bool) -> LifetimeReport {
     let mut report = LifetimeReport::default();
+    game.refresh_ui_player_text();
     let Some(files) = game.ui_files.as_deref() else { return report };
     if retire_closed {
         let roots: Vec<_> = game.ui_tree.menus().collect();
@@ -351,6 +352,7 @@ pub fn load(game: &mut Game<'_>, files: Box<dyn Source + Send + Sync>, paths: im
 /// [design] Capture the menu options before handing XML and UIO preparation to a worker.
 pub struct MenuBuild {
     plugins: Vec<String>,
+    player_text: [String; fnv_ui::expr::PLAYER_TEXT_CODES.len()],
     menu_search: bool,
     ysi_enabled: bool,
 }
@@ -359,6 +361,7 @@ impl MenuBuild {
     pub fn new(game: &Game<'_>) -> Self {
         Self {
             plugins: game.data.load_order.clone(),
+            player_text: game.ui_player_text(),
             menu_search: crate::ui_search_bar::menu_search_enabled(game),
             ysi_enabled: game.ysi_xml_enabled(),
         }
@@ -367,6 +370,7 @@ impl MenuBuild {
 
 pub fn prepare(build: MenuBuild, files: Box<dyn Source + Send + Sync>, paths: impl IntoIterator<Item = String>) -> PreparedMenus {
     let mut ui = Ui::new();
+    ui.set_player_text(build.player_text.each_ref().map(String::as_str));
     ui.configure_uio(files.as_ref(), |name| build.plugins.iter().any(|p| p.eq_ignore_ascii_case(name)));
     keep_modern_minimap_on_hud(&mut ui);
     if !ui.load_globals(files.as_ref()) {
