@@ -794,3 +794,160 @@ fn infinite_label_goto_hits_step_budget() {
     let mut vm = Vm::new(&t, &mut h, RunOpts { strict: true, max_steps: 50 });
     assert!(matches!(vm.run(&body), Err(VmError::Budget(_))));
 }
+
+#[test]
+fn goto_jumps_into_nested_if_label_and_unwinds_back_to_root() {
+    // Dispatch trampoline at block root jumping into a Label nested inside two If blocks:
+    //   var 1 = dispatch_flag, var 2 = dispatch_count, var 3 = loop_count, var 4 = done_flag
+    //   label 1 (top-level) -> if dispatch_flag: dispatch_count += 1; goTo 20
+    //   if 1:
+    //     if done_flag == 0:
+    //       label 20 (nested inside 2 Ifs)
+    //       if loop_count < 5: loop_count += 1; dispatch_flag = 1; goTo 1
+    //       done_flag = 1
+    let body = vec![
+        set(short(1), vec![num(0.0)]),
+        set(short(2), vec![num(0.0)]),
+        Stmt::Label { n: 1 },
+        if_(
+            vec![(
+                vec![var(short(1))],
+                vec![
+                    set(short(2), vec![var(short(2)), num(1.0), op(Op::Add)]),
+                    Stmt::GoTo { n: 20 },
+                ],
+            )],
+            None,
+        ),
+        if_(
+            vec![(
+                vec![num(1.0)],
+                vec![if_(
+                    vec![(
+                        vec![var(short(4)), num(0.0), op(Op::Eq)],
+                        vec![
+                            Stmt::Label { n: 20 },
+                            if_(
+                                vec![(
+                                    vec![var(short(3)), num(5.0), op(Op::Lt)],
+                                    vec![
+                                        set(short(3), vec![var(short(3)), num(1.0), op(Op::Add)]),
+                                        set(short(1), vec![num(1.0)]),
+                                        Stmt::GoTo { n: 1 },
+                                    ],
+                                )],
+                                None,
+                            ),
+                            set(short(4), vec![num(1.0)]),
+                        ],
+                    )],
+                    None,
+                )],
+            )],
+            None,
+        ),
+    ];
+    let t = table();
+    let mut h = TestHost::default();
+    let mut vm = Vm::new(&t, &mut h, RunOpts { strict: true, max_steps: 500 });
+    assert_eq!(vm.run(&body).unwrap(), Exit::Finished);
+    assert_eq!(h.locals[&2], Value::Num(5.0), "trampoline must dispatch 5 iterations");
+    assert_eq!(h.locals[&3], Value::Num(5.0), "nested loop must run all 5 iterations");
+    assert_eq!(h.locals[&4], Value::Num(1.0), "nested branch must fall through to done_flag = 1");
+}
+
+#[test]
+fn goto_prefers_outer_label_over_inner_untaken_nested_label() {
+    // Outer `label 1` must take precedence over an untaken inner `if 0 { label 1 }`
+    // when jumping from inside an enclosing `if` block.
+    let body = vec![
+        set(short(1), vec![num(0.0)]),
+        Stmt::Label { n: 1 },
+        set(short(1), vec![var(short(1)), num(1.0), op(Op::Add)]),
+        if_(
+            vec![(
+                vec![var(short(1)), num(2.0), op(Op::Lt)],
+                vec![
+                    if_(
+                        vec![(
+                            vec![num(0.0)],
+                            vec![
+                                Stmt::Label { n: 1 },
+                                set(short(2), vec![num(99.0)]),
+                            ],
+                        )],
+                        None,
+                    ),
+                    Stmt::GoTo { n: 1 },
+                ],
+            )],
+            None,
+        ),
+    ];
+    let t = table();
+    let mut h = TestHost::default();
+    let mut vm = Vm::new(&t, &mut h, RunOpts { strict: true, max_steps: 100 });
+    assert_eq!(vm.run(&body).unwrap(), Exit::Finished);
+    assert_eq!(h.locals[&1], Value::Num(2.0), "GoTo must jump back to outer label 1");
+    assert!(!h.locals.contains_key(&2), "untaken inner label 1 must not shadow outer label 1");
+}
+
+#[test]
+fn cyclic_nested_goto_hits_step_budget() {
+    // Two nested branches jumping back and forth must hit VmError::Budget cleanly.
+    let body = vec![
+        Stmt::GoTo { n: 10 },
+        if_(vec![(vec![num(0.0)], vec![Stmt::Label { n: 10 }, Stmt::GoTo { n: 20 }])], None),
+        if_(vec![(vec![num(0.0)], vec![Stmt::Label { n: 20 }, Stmt::GoTo { n: 10 }])], None),
+    ];
+    let t = table();
+    let mut h = TestHost::default();
+    let mut vm = Vm::new(&t, &mut h, RunOpts { strict: true, max_steps: 60 });
+    assert!(matches!(vm.run(&body), Err(VmError::Budget(_))));
+}
+
+#[test]
+fn while_goto_resolves_nested_if_label() {
+    // A GoTo unwinding out of `While` must still reach a nested `If` label at block root.
+    let body = vec![
+        Stmt::While {
+            cond: XExpr::Num { value: 1.0, text: "1".into() },
+            body: vec![Stmt::GoTo { n: 30 }],
+        },
+        set(short(1), vec![num(99.0)]),
+        if_(vec![(vec![num(0.0)], vec![Stmt::Label { n: 30 }, set(short(2), vec![num(7.0)])])], None),
+    ];
+    let t = table();
+    let mut h = TestHost::default();
+    let mut vm = Vm::new(&t, &mut h, RunOpts { strict: true, max_steps: 100 });
+    assert_eq!(vm.run(&body).unwrap(), Exit::Finished);
+    assert!(!h.locals.contains_key(&1));
+    assert_eq!(h.locals[&2], Value::Num(7.0));
+}
+
+#[test]
+fn nested_goto_searches_backward_before_forward_and_supports_else() {
+    // Two nested `Label 40` definitions (one before GoTo inside Else, one after GoTo):
+    // find_nested_label searches backward in stmts[..=ip] before forward in stmts[ip + 1..].
+    let body = vec![
+        if_(
+            vec![(vec![num(1.0)], vec![set(short(1), vec![var(short(1)), num(1.0), op(Op::Add)])])],
+            Some(vec![
+                Stmt::Label { n: 40 },
+                set(short(2), vec![num(11.0)]),
+                Stmt::Return,
+            ]),
+        ),
+        Stmt::GoTo { n: 40 },
+        if_(
+            vec![(vec![num(0.0)], vec![Stmt::Label { n: 40 }, set(short(2), vec![num(22.0)])])],
+            None,
+        ),
+    ];
+    let t = table();
+    let mut h = TestHost::default();
+    let mut vm = Vm::new(&t, &mut h, RunOpts { strict: true, max_steps: 100 });
+    assert_eq!(vm.run(&body).unwrap(), Exit::Returned);
+    assert_eq!(h.locals[&1], Value::Num(1.0));
+    assert_eq!(h.locals[&2], Value::Num(11.0), "backward nested Else label must win over forward nested label");
+}
