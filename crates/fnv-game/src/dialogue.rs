@@ -1067,12 +1067,19 @@ impl<'a> Game<'a> {
         if let Some(c) = self.dialogue.as_mut() {
             c.ending = false;
         }
+        // A Goodbye line ends the conversation whatever its end script opened: the menu a
+        // ShowBarterMenu there sets stays up on its own and nothing is held for it.
+        if self.ends_conversation(actor, topic, def) {
+            self.end_dialogue_as(ended::GOODBYE);
+            return;
+        }
         // A menu the end script opened (ShowBarterMenu, ShowRepairMenu, ShowRecipeMenu, a
         // container or any other the engine draws) holds the conversation: what follows the
         // line, its follow-up or the choices, waits until the menu is closed
-        // ([`Game::resume_after_menu`]) [owner statement 2026-12-06: in the original the
-        // conversation waits while the barter menu a line's script opened is up; hypothesis
-        // for the other menus, held the same way: one place for them all, issue below].
+        // ([`Game::resume_after_menu`]) [design: a line says nothing in front of a menu its
+        // own script opened; observed in NVForever, where the follow-up of a vendor's line
+        // was said in the frame the barter menu opened; the same for the other menus, one
+        // place for them all].
         if self.menu.is_some() {
             self.line_after_menu = Some((actor, topic, info));
             return;
@@ -1089,15 +1096,11 @@ impl<'a> Game<'a> {
         }
     }
 
-    /// What follows a line whose end script has run ([`Game::finish_line`]): a Goodbye
-    /// ends the conversation, else a follow-up is said or the choices are offered.
+    /// What follows a line that does not end the conversation ([`Game::finish_line`]): a
+    /// follow-up is said or the choices are offered.
     fn after_line(&mut self, actor: FormId, topic: FormId, info: FormId) {
         let dv = self.dialogue_view();
         let Some(def) = dv.info(&info) else { return };
-        if self.ends_conversation(actor, topic, def) {
-            self.end_dialogue_as(ended::GOODBYE);
-            return;
-        }
         if let Some(f) = self.next_follow_up(actor, def) {
             self.drop_held_greet();
             let skip = dv.info(&f).map_or(0, |fd| repeated_responses(def, fd));

@@ -244,12 +244,15 @@ screen's height):
   conversation]. The wait covers the line's follow-up too: a line whose end result script
   opens a menu (barter, repair, recipe, a container, any other the engine draws) says
   nothing more, no voice and no lip sync, until the menu is closed, and then goes on with its
-  follow-up or its choices (`Game::finish_line`, `Game::resume_after_menu`) [design; owner
-  report 2026-12-06 with video: in the original the next line comes only after the menu
-  closes; seen as a defect in NVForever: Fitz's "Sure thing!" opened the barter menu and
-  "Anything else I can do for you?" was spoken in the same frame in front of it]. The GECK
-  wiki pages could not be fetched for this note (bot check), so the original's order is
-  the owner's account, not a wiki citation.
+  follow-up or its choices (`Game::finish_line`, `Game::resume_after_menu`) [design; observed in NVForever: in the
+  barter line INFO 0x000F0B23 of topic `VDialogueVegasEast1EFitzTopic000` (speaker
+  `GnGFitz`, NPC_ 0x000F0B31) the end script opens the barter menu, and its follow-up INFO
+  0x001000D9 was spoken in the same frame, in front of the menu; the order in the original
+  game is not documented, so the hold is our choice]. The GECK wiki pages could not be
+  fetched for this note (bot check), so it is not cited as [documented]. Read with
+  `fnvtool dialogue lines --schema schemas/fnv --speaker GnGFitz <Data folder>
+  FalloutNV.esm`. A Goodbye line whose end script opens a menu still ends the conversation
+  at once; only the menu stays up.
 
 Not built: the BarterExit lines merchants say when the menu closes (GECK wiki Service Tab),
 the blur, the mods tile, the "Calculate Buy Price" perk entry point, repair at merchants. The

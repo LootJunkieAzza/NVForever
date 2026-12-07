@@ -1590,9 +1590,8 @@ fn a_repair_line_without_goodbye_holds_the_conversation_until_the_menu_closes() 
 }
 
 /// A line whose end script opens a menu (ShowBarterMenu, ShowRepairMenu) holds its follow-up
-/// line, with its voice and lip sync, until the menu is closed: Fitz's "Sure thing!" opened
-/// the barter menu and "Anything else I can do for you?" was said in the same frame, in front
-/// of the open menu. After the menu closes the follow-up is said.
+/// line, with its voice and lip sync, until the menu is closed; said in the frame the menu
+/// opened it would sit in front of the open menu. After the menu closes the follow-up is said.
 #[test]
 fn a_follow_up_waits_for_the_menu_the_lines_end_script_opened() {
     use fnv_game::game::menus;
@@ -1653,6 +1652,39 @@ fn a_conversation_that_ends_under_a_menu_does_not_resume() {
     }
     g.end_dialogue();
     g.close_menu();
+    g.frames(2000);
+    assert!(g.dialogue.is_none());
+    assert!(!g.events.iter().any(|e| matches!(e.kind, EventKind::LineStarted { info, .. } if info == FormId(B_FOLLOW))));
+}
+
+/// A Goodbye line whose end script opens a menu ends the conversation at once; the menu stays
+/// up, and nothing is held for it (saving is not blocked once it closes).
+#[test]
+fn a_goodbye_line_whose_end_script_opens_a_menu_ends_the_conversation() {
+    use fnv_game::game::menus;
+    let extra = topic(0x982, "MenuTopic", "Menu", topic_type::TOPIC, 0, 50.0, vec![L {
+        id: 0xF82, quest: QA, end_raw: Some(unit(0, &st(0x1173, &le16(0)), &[], &[])), ..L::default()
+    }]);
+    let mut f = fixture_bytes(&[plugin_bytes(), top(b"DIAL", &extra)].concat());
+    let end = f.data.infos[&FormId(0xF82)].end;
+    let ask = f.data.infos.get_mut(&FormId(B_ASK)).unwrap();
+    ask.end = end;
+    ask.goodbye = true;
+    let mut g = game(&f);
+    g.start_dialogue(actor(), None).unwrap();
+    listen(&mut g);
+    pick(&mut g, T_ASK);
+    for _ in 0..20_000 {
+        if g.menu.is_some() {
+            break;
+        }
+        g.tick();
+    }
+    assert_eq!(g.menu, Some(menus::BARTER));
+    g.frames(2000);
+    assert!(g.dialogue.is_none(), "the Goodbye line left the conversation open");
+    assert_eq!(g.menu, Some(menus::BARTER));
+    assert_eq!(g.close_menu(), Some(menus::BARTER));
     g.frames(2000);
     assert!(g.dialogue.is_none());
     assert!(!g.events.iter().any(|e| matches!(e.kind, EventKind::LineStarted { info, .. } if info == FormId(B_FOLLOW))));
