@@ -101,13 +101,13 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// tables' views), which an older build would ignore without saying so.
 /// 198 adds the host's lobby settings, every row by key ([`crate::repl::Effect::Lobby`],
 /// tag 11), which an older guest cannot unpack.
-/// 229: a player's dropped item carries what its inventory entry does (`repl::ItemData`:
+/// 202: a player's dropped item carries what its inventory entry does (`repl::ItemData`:
 /// condition, mods, saved magazine, owner) in `Loose::Dropped`, `Loose::Refused` and
 /// `Value::Item`, and the trade's messages name the units they mean (condition, mods); a
 /// guest's pickup of a player's dropped item is held until the host confirms it
 /// (`Loose::Granted`), and a trade's buy, sale and refusal name their deal (a number the
 /// buyer makes once per buy), so a resent message settles nothing twice.
-pub const VERSION: u8 = 229;
+pub const VERSION: u8 = 202;
 
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;

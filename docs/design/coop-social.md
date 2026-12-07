@@ -93,7 +93,7 @@ A refused action is dropped and counted (`Session::guard_stats`). A guest's stat
     one. The units held go back in when the host does not answer in 30 s or the link goes;
     a refusal for nothing held takes exactly the units it names, none if there are none; a
     pickup in the frame the host's word that it took the item arrives is asked of the host
-    like any other. Net `VERSION` 179.
+    like any other. Net `VERSION` 202.
 
 ## One conversation per NPC (`nvf_play::coop_talk`)
 
