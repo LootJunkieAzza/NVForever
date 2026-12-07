@@ -44,9 +44,11 @@ pub(super) struct Shared {
     logged: usize,
     /// The host's: every quest its story has sent ([`keep_stopped`]).
     sent_quests: std::collections::BTreeSet<FormId>,
-    /// A guest's: when the first quest of the story came (a round of pages after it, every
-    /// quest the host has is known and a new one is the host's news, [`SETTLE`]).
-    first_quest_at: Option<f32>,
+    /// A guest's: the first quest entry of the story heard, and whether a later page has
+    /// brought it again unchanged: the host's pages go round its whole story, so by then every
+    /// quest it has is known and a new one is the host's news ([`Shared::hear`]).
+    round: Option<StoryEntry>,
+    settled: bool,
     /// A guest's: the quest lines shown for the host's quests ([`Told`]), so the story's and
     /// the active quest's lines never say the same twice.
     pub(super) told: std::collections::BTreeSet<Told>,
@@ -56,10 +58,20 @@ pub(super) struct Shared {
 /// (`done` false) or done.
 pub(super) type Told = (u32, String, bool);
 
-/// Seconds after the first quest of the story that a quest first heard of is the host's
-/// baseline (a guest that joins hears the host's whole log within a round of pages, which
-/// are no news) and not a quest the host just started [design].
-const SETTLE: f32 = 20.0;
+impl Shared {
+    /// A page's entries heard: the baseline is in once the first quest entry heard comes again,
+    /// unchanged, on a later page (a full round of the host's pages, however long it is)
+    /// [design]. The quests heard before it are the host's old log: no news.
+    fn hear(&mut self, page: &[StoryEntry]) {
+        if self.settled {
+            return;
+        }
+        match &self.round {
+            None => self.round = page.iter().find(|e| matches!(e, StoryEntry::Quest { .. })).cloned(),
+            Some(first) => self.settled = page.contains(first),
+        }
+    }
+}
 
 /// The host's: a quest sent before and gone from its story now (stopped with no stage
 /// done, so `Game::story_view` leaves it out) goes on being sent, not running. A guest
@@ -139,7 +151,7 @@ pub(super) fn take(story: &mut HostStory, swaps: &mut fnv_game::functions::misc:
 /// (`None`: not heard before) to `new`, as the host's own game showed them
 /// (`nvf_play::script_events`): "Quest added" when its first objective is shown, then each
 /// objective shown or done. An ended quest's lines come with `Progress::QuestEnded`.
-/// `settled`: the story's baseline is in ([`SETTLE`]); a quest first heard before it is
+/// `settled`: the story's baseline is in ([`Shared::hear`]); a quest first heard before it is
 /// not news. Whatever the host's story has, not only its active quest [design].
 fn story_notices(def: &fnv_game::quest::QuestDef, quest: FormId, old: Option<&HostQuestState>, new: &HostQuestState, settled: bool) -> Vec<QuestNotice> {
     let name = def.name.as_deref().map(str::trim).unwrap_or("");
@@ -190,6 +202,33 @@ pub(super) fn untold(told: &mut std::collections::BTreeSet<Told>, quest: u32, no
     out
 }
 
+/// A page of the host's story heard on a guest: kept, and the quest lines of every quest that
+/// changed, not only the host's active one. Returns the new texture swaps and the lines.
+fn hear_page<'a>(
+    shared: &mut Shared,
+    story: &mut HostStory,
+    swaps: &mut fnv_game::functions::misc::TextureSwaps,
+    page: Vec<StoryEntry>,
+    def: impl Fn(FormId) -> Option<&'a fnv_game::quest::QuestDef>,
+) -> (Vec<(u32, String)>, Vec<QuestNotice>) {
+    shared.hear(&page);
+    let mut changed = Vec::new();
+    let swapped = take(story, swaps, page, &mut changed);
+    let mut lines = Vec::new();
+    for (q, old) in changed {
+        let (Some(def), Some(new)) = (def(q), story.quests.get(&q)) else { continue };
+        // Ended, or started over (earlier stage, objectives gone, or ended before): the lines
+        // told of it are told again if it comes again.
+        let again = old.as_ref().is_some_and(|o| o.ended || new.stage < o.stage || o.objectives.keys().any(|i| !new.objectives.contains_key(i)));
+        if new.ended || again {
+            shared.told.retain(|(t, _, _)| *t != q.0);
+        }
+        let old = old.filter(|_| !again);
+        lines.extend(untold(&mut shared.told, q.0, story_notices(def, q, old.as_ref(), new, shared.settled)));
+    }
+    (swapped, lines)
+}
+
 /// Each frame: the host sends its story, a guest keeps what came (module notes).
 pub(super) fn share_story(time: Res<Time>, mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf_play::script::ScriptState>>, data: Option<Res<nvf_play::pipboy::data::DataState>>, mut quest_lines: Option<ResMut<nvf_play::quest_messages::QuestMessages>>) {
     let now = time.elapsed_secs();
@@ -223,22 +262,15 @@ pub(super) fn share_story(time: Res<Time>, mut coop: ResMut<Coop>, mut script: O
         coop.story.heard.clear();
         return;
     }
-    let mut changed = Vec::new();
-    for (on, texture) in take(&mut g.coop_host_story, &mut g.texture_swaps, std::mem::take(&mut coop.story.heard), &mut changed) {
+    let heard = std::mem::take(&mut coop.story.heard);
+    let (swapped, lines) = hear_page(&mut coop.story, &mut g.coop_host_story, &mut g.texture_swaps, heard, |q| g.data.quests.get(&q));
+    for (on, texture) in swapped {
         info!("co-op: the host's texture swap: {texture} on {on:#010X}");
     }
-    // The quest lines of every quest that changed, not only the host's active one.
-    if !changed.is_empty() && coop.story.first_quest_at.is_none() {
-        coop.story.first_quest_at = Some(now);
-    }
-    let settled = coop.story.first_quest_at.is_some_and(|t| now - t >= SETTLE);
-    for (q, old) in changed {
-        let (Some(def), Some(new)) = (g.data.quests.get(&q), g.coop_host_story.quests.get(&q)) else { continue };
-        for n in untold(&mut coop.story.told, q.0, story_notices(def, q, old.as_ref(), new, settled)) {
-            info!("co-op: the host's quest: {}", nvf_play::quest_messages::describe(&n));
-            if let Some(l) = quest_lines.as_deref_mut() {
-                l.push(n);
-            }
+    for n in lines {
+        info!("co-op: the host's quest: {}", nvf_play::quest_messages::describe(&n));
+        if let Some(l) = quest_lines.as_deref_mut() {
+            l.push(n);
         }
     }
     let n = g.coop_host_story.quests.len() + g.coop_host_story.vars.len() + g.coop_host_story.dead.len();
@@ -257,6 +289,7 @@ pub(super) fn share_story(time: Res<Time>, mut coop: ResMut<Coop>, mut script: O
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
 
     #[test]
     fn the_hosts_story_comes_through_as_it_went() {
@@ -386,5 +419,56 @@ mod tests {
         take(&mut story, &mut swaps, [entry(vec![]), entry(vec![(10, false)])], &mut changed);
         assert_eq!(changed.len(), 1, "the same page again is no change");
         assert!(changed[0].1.as_ref().is_some_and(|o| o.objectives.is_empty()));
+    }
+
+    fn entry(quest: u32, stage: i16, ended: bool, objectives: &[(i16, bool)]) -> StoryEntry {
+        StoryEntry::Quest { quest, stage, running: !ended, ended, done: vec![], failed: false, objectives: objectives.to_vec(), seen: 1 }
+    }
+
+    #[test]
+    fn a_joining_guest_is_silent_for_a_whole_round_however_long_then_tells_news() {
+        let defs: BTreeMap<FormId, fnv_game::quest::QuestDef> = (1..=40).map(|q| (FormId(q), def())).collect();
+        let (mut shared, mut story, mut swaps) = (Shared::default(), HostStory::default(), Default::default());
+        let mut hear = |shared: &mut Shared, story: &mut HostStory, page: Vec<StoryEntry>| hear_page(shared, story, &mut swaps, page, |q| defs.get(&q)).1;
+        // The round, in pages of ten quests, takes as long as it likes: nothing is news.
+        for page in 0..4 {
+            let lines = hear(&mut shared, &mut story, (1..=10).map(|k| entry(page * 10 + k, 10, false, &[(10, false)])).collect());
+            assert!(lines.is_empty(), "page {page} is the host's old log: {lines:?}");
+            assert!(!shared.settled);
+        }
+        // The first quest again, unchanged, on a later page: the round is complete.
+        assert!(hear(&mut shared, &mut story, vec![entry(1, 10, false, &[(10, false)])]).is_empty());
+        assert!(shared.settled);
+        // A quest the host starts now, and a step of a known one, are told.
+        let lines = hear(&mut shared, &mut story, vec![entry(7, 10, false, &[(10, true), (20, false)])]);
+        assert!(matches!(&lines[..], [QuestNotice::Objectives(o)] if o.len() == 2));
+        let mut fresh = def();
+        fresh.name = Some("New".into());
+        let defs2: BTreeMap<FormId, fnv_game::quest::QuestDef> = [(FormId(99), fresh)].into();
+        let lines = hear_page(&mut shared, &mut story, &mut swaps, vec![entry(99, 10, false, &[(10, false)])], |q| defs2.get(&q)).1;
+        assert!(matches!(&lines[0], QuestNotice::Added(n) if n == "New"));
+    }
+
+    #[test]
+    fn a_change_of_the_first_quest_is_not_the_round_coming_round() {
+        let (mut shared, mut story, mut swaps) = (Shared::default(), HostStory::default(), Default::default());
+        let d = def();
+        hear_page(&mut shared, &mut story, &mut swaps, vec![entry(1, 10, false, &[(10, false)])], |_| Some(&d));
+        hear_page(&mut shared, &mut story, &mut swaps, vec![entry(1, 20, false, &[(10, true)])], |_| Some(&d));
+        assert!(!shared.settled);
+    }
+
+    #[test]
+    fn a_quest_that_ends_and_starts_again_or_repeats_an_objective_is_told_again() {
+        let (mut shared, mut story, mut swaps) = (Shared::default(), HostStory::default(), Default::default());
+        shared.settled = true;
+        let d = def();
+        let mut hear = |shared: &mut Shared, page: Vec<StoryEntry>| hear_page(shared, &mut story, &mut swaps, page, |_| Some(&d)).1;
+        assert_eq!(hear(&mut shared, vec![entry(5, 10, false, &[(10, false)])]).len(), 2);
+        assert!(hear(&mut shared, vec![entry(5, 90, true, &[(10, true)])]).is_empty());
+        // The host resets it and shows the same objective again.
+        let again = hear(&mut shared, vec![entry(5, 10, false, &[(10, false)])]);
+        assert!(matches!(&again[0], QuestNotice::Added(_)), "{again:?}");
+        assert_eq!(again.len(), 2);
     }
 }
