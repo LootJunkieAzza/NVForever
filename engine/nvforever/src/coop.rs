@@ -186,6 +186,7 @@ mod scene;
 mod social;
 mod story;
 mod syncing;
+mod tables;
 
 pub use connect::set_load_order;
 pub use leave::HoldLeave;
@@ -361,7 +362,7 @@ pub(crate) struct Coop {
     /// (`replication`); off, players' hits on each other (and their companions') are
     /// dropped by the host.
     pub(crate) friendly_fire: bool,
-    /// The host's "Extra Co-op Games" row, to send the guests (`games`, `replication`).
+    /// The host's "Extra co-op games" row, to send the guests (`games`, `replication`).
     pub(crate) extra_games: bool,
     /// What a guest heard the host choose for the extra games.
     pub(crate) host_extra: Option<bool>,
