@@ -241,7 +241,15 @@ screen's height):
 - `ShowBarterMenu` (fnv-game) opens the menu for scripts (MenuMode 1053) and asks the
   engine to draw it. From a dialogue choice the menu opens over the conversation, which
   waits under it and goes on when it closes [hypothesis: the original returns to the
-  conversation].
+  conversation]. The wait covers the line's follow-up too: a line whose end result script
+  opens a menu (barter, repair, recipe, a container, any other the engine draws) says
+  nothing more, no voice and no lip sync, until the menu is closed, and then goes on with its
+  follow-up or its choices (`Game::finish_line`, `Game::resume_after_menu`) [design; owner
+  report 2026-12-06 with video: in the original the next line comes only after the menu
+  closes; seen as a defect in NVForever: Fitz's "Sure thing!" opened the barter menu and
+  "Anything else I can do for you?" was spoken in the same frame in front of it]. The GECK
+  wiki pages could not be fetched for this note (bot check), so the original's order is
+  the owner's account, not a wiki citation.
 
 Not built: the BarterExit lines merchants say when the menu closes (GECK wiki Service Tab),
 the blur, the mods tile, the "Calculate Buy Price" perk entry point, repair at merchants. The

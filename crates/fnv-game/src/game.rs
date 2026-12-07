@@ -2403,6 +2403,9 @@ pub struct Game<'a> {
     /// A farewell's end result script is running ([`Speech::farewell`], `Game::end_line`).
     /// Not saved: a save never lands inside a script.
     pub(crate) farewell_ending: bool,
+    /// A line whose end script opened a menu, as (speaker, topic, info): the conversation
+    /// goes on once the menu is closed ([`Game::finish_line`]). Not saved.
+    pub(crate) line_after_menu: Option<(FormId, FormId, FormId)>,
     /// A force greet (`StartConversation player`) asked for by that end script, as
     /// (speaker, topic): it starts after the line's Add Topics
     /// ([`Game::hold_force_greet`]). Both are set and put back by each `end_line`, so
@@ -3526,6 +3529,7 @@ impl<'a> Game<'a> {
             talking_through: None,
             player_lead: None,
             farewell_ending: false,
+            line_after_menu: None,
             farewell_then: None,
             farewell_said: None,
             voice: None,
