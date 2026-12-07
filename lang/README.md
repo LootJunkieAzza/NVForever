@@ -43,7 +43,9 @@ name = "Deutsch"
 Korean (`ko`) uses the CJK outline fallback for Hangul. Install a font with Korean
 coverage (such as Noto Sans CJK KR), or set `[Interface] CjkFontPath` to a local
 TrueType/OpenType font. No font is included here. This interface translation is
-independent of plugin text: UTF-8 plugins require `[Text] CodePage=65001`.
+independent of plugin text: sufficiently strong UTF-8 plugin text can be detected
+automatically when no code page is set. Use `[Text] CodePage=65001` as an explicit
+override for short or ambiguous UTF-8 samples.
 Adding the file does not change the default language or the plugin code page.
 Choose Korean on the Language row or keep an existing `language=ko` setting.
 
