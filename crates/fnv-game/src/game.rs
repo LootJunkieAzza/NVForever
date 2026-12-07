@@ -1864,6 +1864,9 @@ pub struct Game<'a> {
     /// Knockouts and getting up since the engine last took them
     /// (`crate::unconscious::News`): actor, cause, `true` when it got up.
     pub knockout_news: Vec<crate::unconscious::News>,
+    /// The actors that died in play (`Game::kill`, a hit's death) since the engine last took
+    /// them ([`Game::take_deaths`]); not corpses laid out by a new game. Not saved.
+    pub deaths: Vec<FormId>,
     /// What the magic effect archetypes did since the engine last took it
     /// (`crate::magic_archetypes::MagicNews`). Not saved.
     pub magic_news: Vec<crate::magic_archetypes::MagicNews>,
@@ -3360,6 +3363,7 @@ impl<'a> Game<'a> {
             due_children: Vec::new(),
             swing_traps: Default::default(),
             knockout_news: Vec::new(),
+            deaths: Vec::new(),
             magic_news: Vec::new(),
             idle_requests: Vec::new(),
             idle_picks: Vec::new(),
