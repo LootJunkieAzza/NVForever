@@ -611,6 +611,7 @@ impl Plugin for CoopPlugin {
             .add_systems(Update, (track_place, hand_over_on_load))
             .add_systems(Update, (replication::dismember_out.before(replication::replicate), replication::dismember_in.after(replication::replicate)))
             .add_systems(Update, (replication::blasts_out.before(replication::replicate), replication::blasts_in.after(replication::replicate)))
+            .add_systems(Update, (replication::impacts_out.before(replication::replicate), replication::impacts_in.after(replication::replicate)))
             .add_systems(Update, (replication::corpses_out.before(replication::replicate), replication::corpses_in.after(replication::replicate)))
             .add_systems(Update, far_combat::far_fights.after(areas::coop_areas).before(replication::replicate))
             // On the slide marker before the camera is placed, so the frame shows its view.
@@ -1076,6 +1077,9 @@ impl FormCheck for HostForms {
     }
     fn explosion(&self, form: u32) -> bool {
         self.sig(form) == Some(*b"EXPL")
+    }
+    fn impact(&self, form: u32) -> bool {
+        self.sig(form) == Some(*b"IPCT")
     }
     fn ammo(&self, form: u32) -> bool {
         self.sig(form) == Some(*b"AMMO")

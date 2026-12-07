@@ -33,6 +33,9 @@
 //!   [`BLAST_REACH`] of the guest's feet by its last accepted state, and, when the host
 //!   knows its forms, an explosion record. The rate is the
 //!   guard's (a burst of 24, 12 a second).
+//! - **Impact** ([`check_impact`]): as a blast: `ipct` not 0 and, when the host knows its
+//!   forms, an impact record, the position finite and within [`BLAST_REACH`] of the
+//!   guest's feet. The rate is the guard's (a burst of 40, 30 a second).
 //! - **Effects**: a guest's effects item holds the syncing screen's ask
 //!   (`Effect::Sync { done: false }`) alone; any other effect is the host's only. The
 //!   ask's rate is the guard's (one per 5 seconds).
@@ -52,7 +55,7 @@ use std::time::Duration;
 
 use crate::guard::{Ctx, Kind, LastState, Reason, Rule, Subject, Verdict};
 use crate::net::{HitView, Msg};
-use crate::repl::{self, kind, Blast, Carry, Effect, Loose};
+use crate::repl::{self, kind, Blast, Carry, Effect, Impact, Loose};
 
 /// The most damage one hit may deal [design: well above any vanilla weapon's critical
 /// hit with every bonus on it].
@@ -97,6 +100,8 @@ pub mod why {
     pub const DROP_ITEM: &str = "drop not an item";
     pub const BLAST_REACH: &str = "blast out of reach";
     pub const BLAST_FORM: &str = "blast not an explosion";
+    pub const IMPACT_REACH: &str = "impact out of reach";
+    pub const IMPACT_FORM: &str = "impact not an impact record";
     pub const EFFECTS_ONE: &str = "effects item not one ask";
     pub const DIGEST_REFS: &str = "digest too long";
     pub const REVIVE_BY: &str = "revive by another";
@@ -110,6 +115,7 @@ pub fn add_world_rules(add: &mut impl FnMut(Kind, Box<dyn Rule>)) {
     add(Kind::Item(kind::CARRY), Box::new(CarryRule));
     add(Kind::Item(kind::LOOSE), Box::new(LooseRule));
     add(Kind::Item(kind::BLAST), Box::new(BlastRule));
+    add(Kind::Item(kind::IMPACT), Box::new(ImpactRule));
     add(Kind::Item(kind::EFFECTS), Box::new(EffectsRule));
     add(Kind::Item(kind::DIGEST), Box::new(DigestRule));
     add(Kind::Item(kind::CHANGES), Box::new(HostOnlyItem));
@@ -223,6 +229,23 @@ pub fn check_blast(ctx: &Ctx, b: &Blast) -> Verdict {
     Verdict::Accept
 }
 
+/// A guest's impact: the position finite and within [`BLAST_REACH`] of the guest's feet by its
+/// last accepted state, and the form not 0 and, when the host knows its forms, an impact
+/// record (module notes).
+pub fn check_impact(ctx: &Ctx, i: &Impact) -> Verdict {
+    if i.ipct == 0 || !finite(&i.pos) {
+        return Verdict::Drop(Reason::Bounds);
+    }
+    if ctx.forms.is_some_and(|f| !f.impact(i.ipct)) {
+        return rule(why::IMPACT_FORM);
+    }
+    let Some(last) = ctx.last else { return rule(why::NO_STATE) };
+    if distance(i.pos, last.feet) > BLAST_REACH {
+        return rule(why::IMPACT_REACH);
+    }
+    Verdict::Accept
+}
+
 /// A guest's effects (module notes).
 pub fn check_effects(effects: &[Effect]) -> Verdict {
     match effects {
@@ -285,6 +308,18 @@ impl Rule for BlastRule {
     fn check(&self, ctx: &Ctx, subject: &Subject) -> Verdict {
         match item(subject, repl::unpack_blast) {
             Ok(b) => check_blast(ctx, &b),
+            Err(v) => v,
+        }
+    }
+}
+
+/// [`check_impact`] on [`kind::IMPACT`] items.
+pub struct ImpactRule;
+
+impl Rule for ImpactRule {
+    fn check(&self, ctx: &Ctx, subject: &Subject) -> Verdict {
+        match item(subject, repl::unpack_impact) {
+            Ok(i) => check_impact(ctx, &i),
             Err(v) => v,
         }
     }
@@ -365,6 +400,9 @@ mod tests {
             form != BAD
         }
         fn explosion(&self, form: u32) -> bool {
+            form != BAD
+        }
+        fn impact(&self, form: u32) -> bool {
             form != BAD
         }
         fn ammo(&self, form: u32) -> bool {
@@ -530,6 +568,19 @@ mod tests {
         assert_eq!(check_effects(&[Effect::Summon { interior: 1, world: 0, pos: [0.0; 3], yaw: 0.0 }]), Verdict::Drop(Reason::HostOnly));
         assert_eq!(check_effects(&[]), refused(why::EFFECTS_ONE));
         assert_eq!(check_effects(&[Effect::Sync { serial: 1, done: false }, Effect::Sync { serial: 2, done: false }]), refused(why::EFFECTS_ONE));
+    }
+
+    #[test]
+    fn an_impact_is_checked_as_a_blast_is() {
+        let now = Instant::now();
+        let c = ctx(Kind::Item(kind::IMPACT), Some(last(0, now)), now, Some(&Forms));
+        let at = |pos| Impact { ipct: 0x0001_540D, pos, normal: [0.0, 0.0, 1.0], actor: 0, flags: 0 };
+        assert_eq!(check_impact(&c, &at([500.0, 0.0, 100.0])), Verdict::Accept);
+        assert_eq!(check_impact(&c, &at([50_000.0, 0.0, 100.0])), refused(why::IMPACT_REACH));
+        assert_eq!(check_impact(&c, &Impact { ipct: BAD, ..at([0.0; 3]) }), refused(why::IMPACT_FORM));
+        assert_eq!(check_impact(&c, &Impact { ipct: 0, ..at([0.0; 3]) }), Verdict::Drop(Reason::Bounds));
+        assert_eq!(check_impact(&c, &at([f32::INFINITY, 0.0, 0.0])), Verdict::Drop(Reason::Bounds));
+        assert_eq!(check_impact(&ctx(Kind::Item(kind::IMPACT), None, now, None), &at([0.0; 3])), refused(why::NO_STATE));
     }
 
     #[test]

@@ -107,6 +107,10 @@
 //!   scripts' hit blocks read (where, which way, a sneak attack). The message names the
 //!   forms ([`HitMore`]: ammunition, explosion, poison); what they do is read from this
 //!   game's records, and only for a weapon that can give it ([`remote_hit_items`]).
+//! - **Impacts from another game** (docs/design/coop-social.md, "Impacts"): the impacts this
+//!   game shows are kept for the other players' games ([`CombatStats::shared_impacts`], only
+//!   in a co-op session, bounded), and those another game sent are shown and sounded here
+//!   with no shooter ([`RemoteImpact`], [`remote_impacts`]).
 //! - **The player's death**: at 0 health the player dies (`Game::hit`); every control
 //!   is held from then on (`ScriptState::locks`) and the screen says so; the death
 //!   camera (`nvforever` `death_cam.rs`) drops the body, slows the clock and blurs the
@@ -1060,6 +1064,38 @@ pub struct RemoteHit {
     pub hit: RelayedHit,
 }
 
+/// An impact from another game (co-op) to show and sound here as this game's own, without
+/// a shooter: nobody here fired, so no detection event rises ([`remote_impacts`]).
+#[derive(Message, Clone, Copy, Debug)]
+pub struct RemoteImpact {
+    pub impact: FormId,
+    pub point: V3,
+    pub normal: V3,
+    /// The reference of the actor it struck (its decal goes on its body).
+    pub actor: Option<u32>,
+    pub no_spray: bool,
+    pub no_decal: bool,
+}
+
+/// The most impacts [`CombatStats::shared_impacts`] keeps between two takes [design: a
+/// second of an automatic weapon's and a shotgun's pellets, with room].
+pub const SHARED_IMPACTS_MAX: usize = 64;
+
+impl CombatStats {
+    /// The impacts this game showed since the last take, for the other players' games.
+    pub fn take_shared_impacts(&mut self) -> Vec<ImpactFx> {
+        self.shared_impacts.as_mut().map(std::mem::take).unwrap_or_default()
+    }
+
+    /// Keep `fx` for the other players' games ([`Self::shared_impacts`]), when in a co-op
+    /// session and the queue has room.
+    fn share_impact(&mut self, fx: ImpactFx) {
+        if let Some(q) = self.shared_impacts.as_mut().filter(|q| q.len() < SHARED_IMPACTS_MAX) {
+            q.push(fx);
+        }
+    }
+}
+
 /// Counts for the exit report.
 #[derive(Resource, Default, Debug, Clone)]
 pub struct CombatStats {
@@ -1070,6 +1106,10 @@ pub struct CombatStats {
     /// A co-op host's: hits on the other players' actors (`fnv_game::Game::coop_actors`),
     /// each with who dealt it, for their own games to take; they do nothing here.
     pub coop_hits: Vec<(Option<FormId>, RelayedHit)>,
+    /// A co-op game's: the impacts this game showed, for the other players' games to show
+    /// too ([`CombatStats::take_shared_impacts`]); `None` outside a co-op session (nothing
+    /// is kept). At most [`SHARED_IMPACTS_MAX`] wait here between two takes.
+    pub shared_impacts: Option<Vec<ImpactFx>>,
     /// The player's shots that rolled for their ammo's spent item (a case, hull or
     /// drained cell), and the items given, by item.
     pub spent_rolls: u32,
@@ -2260,6 +2300,7 @@ impl Plugin for CombatPlugin {
             .init_resource::<PlayerLimbs>()
             .add_message::<ActorHit>()
             .add_message::<RemoteHit>()
+            .add_message::<RemoteImpact>()
             .add_message::<ForcedHitReaction>()
             .add_message::<ActorPush>()
             .add_message::<Knockback>()
@@ -2285,6 +2326,7 @@ impl Plugin for CombatPlugin {
             // dropped, so nobody could kill an NPC the host was talking to. Its death ends
             // the conversation (`fnv_game::Game::update_dialogue`). Without co-op no
             // [`RemoteHit`] is ever written, so this does nothing [design].
+            .add_systems(Update, remote_impacts.in_set(PlaySet::Activation).after(fly).run_if(remote_hits_land))
             .add_systems(Update, remote_hits.in_set(PlaySet::Activation).after(fly).before(crate::dismember::resolve).run_if(remote_hits_land).run_if(resource_exists::<Combat>))
             .add_systems(Update, (draw_marks, watch_hit_effects, leave_space_shots).run_if(resource_exists::<Combat>))
             .add_systems(Last, report);
@@ -5022,6 +5064,20 @@ pub(crate) fn crit_effect(c: &Combat, weapon: Option<FormId>) -> Option<(FormId,
     Some((w.crit_effect?, w.crit_on_death))
 }
 
+/// Impacts from other players' games ([`RemoteImpact`]), shown and sounded as this game's
+/// own are, with no shooter. Not kept: one that arrives while the game is not in play is
+/// dropped with its message.
+fn remote_impacts(mut remote: MessageReader<RemoteImpact>, sfx: Option<Res<Sfx>>, script: Option<Res<ScriptState>>, sim: Res<SimState>, mut sounds: MessageWriter<PlaySound>, mut impacts: MessageWriter<ImpactFx>) {
+    let Some(s) = sfx.as_deref() else {
+        remote.clear();
+        return;
+    };
+    for r in remote.read().copied() {
+        let fx = ImpactFx { impact: r.impact, shooter: FormId(0), point: r.point, normal: r.normal, dir: vec::scale(r.normal, -1.0), actor: r.actor, no_spray: r.no_spray, no_decal: r.no_decal, splatter: false };
+        show_impact(s, script.as_deref(), &sim, fx, &mut sounds, &mut impacts);
+    }
+}
+
 /// When [`remote_hits`] runs: in play, and behind this player's own conversation.
 fn remote_hits_land(state: Res<State<PlayState>>, hold: Option<Res<crate::coop_hold::CoopHold>>) -> bool {
     matches!(state.get(), PlayState::Playing | PlayState::Dialogue) || crate::coop_hold::world_goes_on(*state.get(), hold.as_deref().copied().unwrap_or_default())
@@ -5718,7 +5774,9 @@ fn melee(
                     Some(impact) => {
                         stats.melee_impacts += 1;
                         debug!("combat: melee impact {impact} ({material}) at ({:.0}, {:.0}, {:.0})", h.point[0], h.point[1], h.point[2]);
-                        show_impact(s, script.as_deref(), &sim, ImpactFx { impact, shooter: FormId::PLAYER_REF, point: h.point, normal: h.normal, dir, actor: actor.map(|a| a as u32), no_spray: false, no_decal: false, splatter: false }, &mut sounds, &mut impacts);
+                        let fx = ImpactFx { impact, shooter: FormId::PLAYER_REF, point: h.point, normal: h.normal, dir, actor: actor.map(|a| a as u32), no_spray: false, no_decal: false, splatter: false };
+                        stats.share_impact(fx);
+                        show_impact(s, script.as_deref(), &sim, fx, &mut sounds, &mut impacts);
                     }
                     None => debug!("combat: {} has no impact for {material}", w.edid.as_deref().unwrap_or("?")),
                 }
@@ -6303,7 +6361,9 @@ fn actor_attacks(
             };
             if let (Some(impact), _) = picked {
                 stats.melee_impacts += 1;
-                show_impact(s, script.as_deref(), &sim, ImpactFx { impact, shooter: b.attacker, point: b.point, normal: vec::scale(b.dir, -1.0), dir: b.dir, actor: Some(b.target.0), no_spray: false, no_decal: false, splatter: false }, &mut sounds, &mut impacts);
+                let fx = ImpactFx { impact, shooter: b.attacker, point: b.point, normal: vec::scale(b.dir, -1.0), dir: b.dir, actor: Some(b.target.0), no_spray: false, no_decal: false, splatter: false };
+                stats.share_impact(fx);
+                show_impact(s, script.as_deref(), &sim, fx, &mut sounds, &mut impacts);
             }
         }
         // A blow that lands wears the weapon once, as the player's (§17); the Fists and
@@ -7323,7 +7383,9 @@ fn fly(
             if let Some(impact) = impact {
                 stats.water_splashes += 1;
                 debug!("combat: splash {impact} at ({:.0}, {:.0}, {:.0})", w.point[0], w.point[1], w.point[2]);
-                show_impact(s, script.as_deref(), &sim, ImpactFx { impact, shooter: w.shooter, point: w.point, normal: [0.0, 0.0, 1.0], dir: w.dir, actor: None, no_spray: false, no_decal: true, splatter: false }, &mut effects.0, &mut effects.1);
+                let fx = ImpactFx { impact, shooter: w.shooter, point: w.point, normal: [0.0, 0.0, 1.0], dir: w.dir, actor: None, no_spray: false, no_decal: true, splatter: false };
+                stats.share_impact(fx);
+                show_impact(s, script.as_deref(), &sim, fx, &mut effects.0, &mut effects.1);
             }
         }
     }
@@ -7399,7 +7461,9 @@ fn fly(
                 impact_for(s, script.as_deref(), &sim, id, p.actor, p.material)
             };
             if let Some(impact) = impact {
-                show_impact(s, script.as_deref(), &sim, ImpactFx { impact, shooter, point: p.point, normal: p.normal, dir: p.dir, actor: struck, no_spray: on_weapon, no_decal: stopped || on_weapon, splatter: false }, &mut effects.0, &mut effects.1);
+                let fx = ImpactFx { impact, shooter, point: p.point, normal: p.normal, dir: p.dir, actor: struck, no_spray: on_weapon, no_decal: stopped || on_weapon, splatter: false };
+                stats.share_impact(fx);
+                show_impact(s, script.as_deref(), &sim, fx, &mut effects.0, &mut effects.1);
             }
             // Blood on the wall or floor behind or below an organic actor ([`world_blood`]),
             // whatever the weapon's own impact: the struck part's blood impact (a hit on

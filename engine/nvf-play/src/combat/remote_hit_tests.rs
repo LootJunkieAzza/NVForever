@@ -179,3 +179,49 @@ fn an_ammunitions_fatigue_is_the_bean_bags_and_only_for_a_weapon_that_loads_it()
     assert_eq!(ammo_fatigue(&f, launcher, FormId(0x888)), 0.0, "an ammunition the weapon does not load");
     assert_eq!(ammo_fatigue(&f, FormId(0x777), bag), 0.0, "not a weapon");
 }
+
+fn shot(point: V3) -> ImpactFx {
+    ImpactFx { impact: FormId(0x700), shooter: FormId::PLAYER_REF, point, normal: [0.0, 0.0, 1.0], dir: [0.0, 0.0, -1.0], actor: None, no_spray: false, no_decal: false, splatter: false }
+}
+
+#[test]
+fn impacts_are_kept_for_the_other_games_only_in_a_session_and_within_a_bound() {
+    let mut stats = CombatStats::default();
+    stats.share_impact(shot([0.0; 3]));
+    assert!(stats.take_shared_impacts().is_empty(), "outside a session nothing is kept");
+    stats.shared_impacts = Some(Vec::new());
+    for i in 0..SHARED_IMPACTS_MAX + 10 {
+        stats.share_impact(shot([i as f32, 0.0, 0.0]));
+    }
+    let taken = stats.take_shared_impacts();
+    assert_eq!(taken.len(), SHARED_IMPACTS_MAX, "bounded");
+    assert_eq!(taken[0].point, [0.0; 3], "the oldest first");
+    assert!(stats.take_shared_impacts().is_empty(), "a take empties it");
+    stats.share_impact(shot([5.0; 3]));
+    assert_eq!(stats.take_shared_impacts().len(), 1, "and it goes on");
+}
+
+#[test]
+fn another_games_impact_is_shown_and_sounded_here_with_no_shooter() {
+    use crate::sfx::Sfx;
+    use fnv_combat::fx::{FxForms, Impact};
+    let (ipct, sound) = (FormId(0x700), FormId(0x701));
+    let mut forms = FxForms::default();
+    forms.impacts.insert(ipct, Impact { sound_1: Some(sound), ..Impact::default() });
+    let mut a = app();
+    a.insert_resource(Sfx::new(forms)).add_message::<PlaySound>().add_message::<ImpactFx>().add_message::<RemoteImpact>().add_systems(Update, remote_impacts);
+    let at = [10.0, 20.0, 30.0];
+    a.world_mut().write_message(RemoteImpact { impact: ipct, point: at, normal: [0.0, 1.0, 0.0], actor: Some(TARGET.0), no_spray: false, no_decal: true });
+    a.update();
+    let shown: Vec<ImpactFx> = a.world_mut().resource_mut::<Messages<ImpactFx>>().drain().collect();
+    assert_eq!(shown.len(), 1);
+    let fx = shown[0];
+    assert_eq!((fx.impact, fx.shooter, fx.point, fx.actor, fx.no_decal), (ipct, FormId(0), at, Some(TARGET.0), true), "no shooter, so no detection event");
+    assert_eq!(fx.dir, [0.0, -1.0, 0.0], "it came in against the surface");
+    let heard: Vec<PlaySound> = a.world_mut().resource_mut::<Messages<PlaySound>>().drain().collect();
+    assert_eq!(heard.len(), 1);
+    assert_eq!((heard[0].sound, heard[0].at), (sound, Some(at)));
+    // Nothing is kept: the same message is not shown again.
+    a.update();
+    assert!(a.world_mut().resource_mut::<Messages<ImpactFx>>().drain().next().is_none());
+}

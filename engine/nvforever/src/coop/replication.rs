@@ -51,7 +51,7 @@
 //! Solo: every system returns at once without a lobby (R1).
 
 use super::*;
-use nvf_coop::repl::{self, comp, ActorPose, Blast, Change, Digest, Effect, Loose, PoseBone, Shadow, Value};
+use nvf_coop::repl::{self, comp, ActorPose, Blast, Change, Digest, Effect, Impact, Loose, PoseBone, Shadow, Value};
 use std::collections::BTreeSet;
 use std::time::Instant;
 use bevy::text::FontSize;
@@ -148,6 +148,11 @@ pub(super) struct Repl {
     blasts: Vec<(Option<u8>, Option<u8>, Blast)>,
     /// Explosions the other players' games sent, to show and sound here ([`blasts_in`]).
     blasts_in: Vec<Blast>,
+    /// The host's: impacts to send on, with the guest each came from (None: this game's
+    /// own) so it is not sent back; a guest's: none ([`impacts_out`] sends at once).
+    impacts: Vec<(Option<u8>, Impact)>,
+    /// Impacts the other players' games sent, to show and sound here ([`impacts_in`]).
+    impacts_in: Vec<Impact>,
     /// The host's: guests that asked for the syncing screen's answer (`Effect::Sync`),
     /// with their serial: their whole area goes again at the next sweep, then the answer.
     sync_asked: Vec<(u8, u32)>,
@@ -659,6 +664,8 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
         r.dirty.clear();
         r.blasts.clear();
         r.blasts_in.clear();
+        r.impacts.clear();
+        r.impacts_in.clear();
         if let Some(g) = game {
             g.coop_effects = None;
         }
@@ -853,6 +860,14 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                         r.blasts_in.push(b);
                     }
                     r.blasts.push((Some(id), None, b));
+                } else if let Some(i) = repl::unpack_impact(&item) {
+                    // A guest's impact: as its explosion, to the other guests in sight of
+                    // it, and shown here when the host is (its damage came as hits).
+                    let from = guests.iter().find(|g| g.0 == id).map(|g| g.1);
+                    if from.zip(r.host_was).is_some_and(|(at, (here, feet))| at == here && near_point(i.pos, feet)) {
+                        r.impacts_in.push(i);
+                    }
+                    r.impacts.push((Some(id), i));
                 } else if let Some(effects) = repl::unpack_effects(&item) {
                     // A guest behind its syncing screen: its whole area again,
                     // at a sweep now, and then the answer.
@@ -886,6 +901,19 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
         r.effects_sent += to.len() as u64;
         for id in to {
             // A full stream refuses it; the guest misses a flash, not the world.
+            let _ = link.send_reliable(Some(id), item.clone());
+        }
+    }
+    // The impacts of this game and of the guests, the same way.
+    for (from, i) in std::mem::take(&mut r.impacts) {
+        let at = blast_place(from, None, r.host_was.map(|(p, _)| p), &guests);
+        let to = impact_audience(i.pos, from, at, &guests);
+        if to.is_empty() {
+            continue;
+        }
+        let item = repl::pack_impact(&i);
+        r.effects_sent += to.len() as u64;
+        for id in to {
             let _ = link.send_reliable(Some(id), item.clone());
         }
     }
@@ -1091,6 +1119,8 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                     guest_loose(link, r, sim, l, &mut moved);
                 } else if let Some(b) = repl::unpack_blast(&item) {
                     r.blasts_in.push(b);
+                } else if let Some(i) = repl::unpack_impact(&item) {
+                    r.impacts_in.push(i);
                 } else if let Some(effects) = repl::unpack_effects(&item) {
                     // Played as this game's own scripts' would be (the sound at the
                     // reference, which this game has too).
@@ -1640,6 +1670,65 @@ fn blast_goes(host: bool, gore: bool, remote: bool, shared: bool, own: bool) -> 
     shared && !gore && !remote && (host || own)
 }
 
+/// The impacts this game showed ([`nvf_play::combat::CombatStats::shared_impacts`]) go to the
+/// other players' games, which show and sound them where they struck. Each game decides its
+/// own shots, so an impact has one source and nothing is shown twice [design]: the host
+/// sends every one it showed (its player's, its NPCs'); a guest sends those its own player's
+/// shots made, to the host, which shows them and passes them on to the other guests in sight
+/// of them, never back to the sender. Their damage already reaches the host as hits, so only
+/// the spark, decal, blood and sound go. The queue is kept only in a session that has
+/// someone to send to, and is bounded.
+pub(super) fn impacts_out(mut coop: ResMut<Coop>, mut stats: ResMut<nvf_play::combat::CombatStats>) {
+    let host = coop.link.as_ref().map(|l| l.is_host());
+    let sharing = match host {
+        Some(true) => coop.peers.values().any(|p| !p.lost),
+        Some(false) => true,
+        None => false,
+    };
+    if !sharing {
+        stats.shared_impacts = None;
+        return;
+    }
+    if stats.shared_impacts.is_none() {
+        stats.shared_impacts = Some(Vec::new());
+    }
+    let host = host == Some(true);
+    for i in stats.take_shared_impacts().into_iter().filter(|fx| host || fx.shooter == FormId::PLAYER_REF).filter_map(wire_impact) {
+        if host {
+            coop.repl.impacts.push((None, i));
+        } else if let Some(link) = coop.link.as_ref() {
+            let _ = link.send_reliable(None, repl::pack_impact(&i));
+        }
+    }
+}
+
+/// An impact as the item carries it (None: its place or its normal is not one the wire
+/// takes).
+fn wire_impact(fx: nvf_play::combat::ImpactFx) -> Option<Impact> {
+    let len = fx.normal.iter().map(|v| v * v).sum::<f32>().sqrt();
+    if !fx.point.iter().all(|v| v.is_finite()) || !(0.9..=1.1).contains(&len) {
+        return None;
+    }
+    let flags = if fx.no_spray { Impact::NO_SPRAY } else { 0 } | if fx.no_decal { Impact::NO_DECAL } else { 0 };
+    Some(Impact { ipct: fx.impact.0, pos: fx.point, normal: fx.normal, actor: fx.actor.unwrap_or(0), flags })
+}
+
+/// The impacts the other players' games sent: shown and sounded as this game's own are, with
+/// no shooter (nobody here fired, so no detection event). Not stored: they go on while the
+/// game is in play and are dropped with their message otherwise.
+pub(super) fn impacts_in(mut coop: ResMut<Coop>, mut shown: MessageWriter<nvf_play::combat::RemoteImpact>) {
+    for i in std::mem::take(&mut coop.repl.impacts_in) {
+        shown.write(nvf_play::combat::RemoteImpact {
+            impact: FormId(i.ipct),
+            point: i.pos,
+            normal: i.normal,
+            actor: Some(i.actor).filter(|a| *a != 0),
+            no_spray: i.flags & Impact::NO_SPRAY != 0,
+            no_decal: i.flags & Impact::NO_DECAL != 0,
+        });
+    }
+}
+
 /// How an explosion is drawn, as the item carries it (every look goes, the water's thrown-up
 /// surface as any other).
 fn wire_look(look: nvf_play::combat::ExplosionLook) -> u8 {
@@ -1797,7 +1886,12 @@ const BLAST_SIGHT: f32 = REACH;
 
 /// Whether `b` went off within [`BLAST_SIGHT`] of `feet`.
 fn near_blast(b: &Blast, feet: [f32; 3]) -> bool {
-    (0..3).map(|i| (b.pos[i] - feet[i]).powi(2)).sum::<f32>() <= BLAST_SIGHT * BLAST_SIGHT
+    near_point(b.pos, feet)
+}
+
+/// Whether `pos` is within [`BLAST_SIGHT`] of `feet`.
+fn near_point(pos: [f32; 3], feet: [f32; 3]) -> bool {
+    (0..3).map(|i| (pos[i] - feet[i]).powi(2)).sum::<f32>() <= BLAST_SIGHT * BLAST_SIGHT
 }
 
 /// The place a blast went off in, for [`blast_audience`]: its sender's (`from`, a guest),
@@ -1816,8 +1910,13 @@ fn blast_place(from: Option<u8>, by: Option<u8>, host_at: Option<Place>, guests:
 /// sender's, not the blast's own cell: a blast far from the host's player in another cell
 /// is taken to be in the host's [design].
 fn blast_audience(b: &Blast, from: Option<u8>, at: Option<Place>, guests: &[GuestAt]) -> Vec<u8> {
+    impact_audience(b.pos, from, at, guests)
+}
+
+/// The same for anything that took place at `pos` (a blast, an impact).
+fn impact_audience(pos: [f32; 3], from: Option<u8>, at: Option<Place>, guests: &[GuestAt]) -> Vec<u8> {
     let Some(at) = at else { return Vec::new() };
-    guests.iter().filter(|g| Some(g.0) != from && g.1 == at && near_blast(b, g.2)).map(|g| g.0).collect()
+    guests.iter().filter(|g| Some(g.0) != from && g.1 == at && near_point(pos, g.2)).map(|g| g.0).collect()
 }
 
 /// A guest, where it is: its id, place, feet and yaw.
@@ -1917,6 +2016,26 @@ mod tests {
         assert_eq!(blast_audience(&b, None, Some(here), &guests), vec![0, 3], "the host's: in place and in sight");
         assert_eq!(blast_audience(&b, Some(0), Some(here), &guests), vec![3], "a guest's: not itself");
         assert!(blast_audience(&b, None, None, &guests).is_empty(), "no place known: nobody");
+    }
+
+    #[test]
+    fn an_impact_goes_to_the_guests_in_its_place_and_in_sight_not_back_to_its_sender() {
+        let here = Place::Exterior(0xDA726);
+        let guests: Vec<GuestAt> = vec![(0, here, [100.0, 0.0, 0.0], 0.0), (1, here, [REACH + 1.0, 0.0, 0.0], 0.0), (2, Place::Interior(0x1555FD), [100.0, 0.0, 0.0], 0.0), (3, here, [0.0, -2000.0, 0.0], 0.0)];
+        assert_eq!(impact_audience([0.0; 3], None, Some(here), &guests), vec![0, 3], "the host's: in place and in sight");
+        assert_eq!(impact_audience([0.0; 3], Some(0), Some(here), &guests), vec![3], "a guest's: not itself");
+        assert!(impact_audience([0.0; 3], None, None, &guests).is_empty(), "no place known: nobody");
+    }
+
+    #[test]
+    fn an_impact_goes_on_the_wire_only_as_one_the_wire_takes() {
+        use nvf_play::combat::ImpactFx;
+        let fx = ImpactFx { impact: FormId(0x1234), shooter: FormId::PLAYER_REF, point: [1.0, 2.0, 3.0], normal: [0.0, 0.0, 1.0], dir: [0.0, 0.0, -1.0], actor: Some(0x10_2030), no_spray: true, no_decal: false, splatter: false };
+        let i = wire_impact(fx).unwrap();
+        assert_eq!((i.ipct, i.actor, i.flags), (0x1234, 0x10_2030, Impact::NO_SPRAY));
+        assert_eq!(wire_impact(ImpactFx { actor: None, no_decal: true, ..fx }).map(|i| (i.actor, i.flags)), Some((0, Impact::NO_SPRAY | Impact::NO_DECAL)));
+        assert!(wire_impact(ImpactFx { normal: [0.0; 3], ..fx }).is_none(), "no normal");
+        assert!(wire_impact(ImpactFx { point: [f32::NAN, 0.0, 0.0], ..fx }).is_none(), "not finite");
     }
 
     #[test]

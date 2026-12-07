@@ -157,6 +157,31 @@ A refused action is dropped and counted (`Session::guard_stats`). A guest's stat
 - Smoke: none yet (the test guest has no window); the pieces are unit-tested (the codec, the
   guard's checks, the host's checks, the effects, the push).
 
+## Impacts (`nvf_coop::repl::Impact`, nvforever `coop/replication.rs`)
+
+- [design] Every player's game shows and sounds the impacts the others' shots made: the spark
+  or dust on a wall, the decal, the blood on an actor and the sound (item kind 0x15, net
+  `VERSION` 192). Damage is not part of it: it already reaches the host's world as hits.
+- The item: the IPCT form, the position, the surface normal (a unit vector, within a tenth;
+  one that is not does not parse), the reference of the actor struck (0: a surface) and two
+  flags (no spray, no decal). The way the shot went is taken as against the normal.
+- Authority, as for explosions: the host sends every impact its own game showed (its
+  player's and its NPCs'); a guest sends only those its own player's shots made, to the host,
+  which shows them and passes them on to the other guests, never back to the sender. Each
+  impact has one source, so nothing is shown twice. A game that receives one shows it with no
+  shooter, so no detection event rises, and does not send it on.
+- Who sees it: the guests in the place of the sender and within `BLAST_SIGHT` (the replication
+  reach) of the impact. Not stored: an impact that arrives while the game is not in play is
+  dropped; a guest that comes later sees no replay.
+- The host's checks (guard rules): the form not 0 and an IPCT record, the position finite and
+  within `BLAST_REACH` of the guest's feet, at most a burst of 40 and 30 a second [design: an
+  automatic weapon's shots]. Each game keeps at most 64 impacts between two sends [design].
+- Not carried: the blood a shot leaves on the wall behind an actor (it shows no model and
+  plays no sound; each game's own shot makes its own), and impacts the game makes outside the
+  four places a shot, a blow or a splash is shown.
+- Overlap: #6292 sends the flame, beam and missile impacts host to guest as `Shot` (item
+  kind 0x14). Whichever of the two lands second skips those kinds from the host's impacts.
+
 ## Settings
 
 Gameplay > Co-op: `name-tags`, `name-tag-near`, `name-tag-far`. All three are greyed while the

@@ -100,6 +100,9 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// 192: a hit carries what it was beyond its damage ([`HitView::flags`], its ammunition,
 /// explosion and weapon poison, and where it struck: [`HitAt`]), so the game that applies
 /// it gives it its effects; a 189 game reads a hit's limb where these now are.
+/// The same 192 adds the impact item (`repl::Impact`, item kind 0x15, both ways): the spark,
+/// decal, blood and sound of a shot, shown in the other players' games; a 189 game refuses
+/// the item kind it does not know.
 /// 195 adds the co-op matches' actions (game bytes 20 to 23: darts, pool, fillet and the
 /// tables' views), which an older build would ignore without saying so.
 pub const VERSION: u8 = 192;
