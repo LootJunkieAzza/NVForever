@@ -8,34 +8,37 @@
 //!   `NVGrinderWorkbench` (STAT, a top 19 from its centre across and 40 along, on X legs
 //!   at its two ends), at scale 1.1, with a `Chair01TableR` and a `Chair01TableL` (FURN)
 //!   across its narrow side, 26 above the floor it stands on, each facing it [observed:
-//!   FalloutNV.esm, the game's own pairs of chairs at a table, e.g. a
+//!   `fnvtool world refs --interiors` of FalloutNV.esm for the placed Chair01TableR and
+//!   Chair01TableL FURN references beside diner tables, and `fnvtool esm decode --edid
+//!   dinertable01NV`, 2026-11-11: the game's own pairs of chairs at a table, e.g. a
 //!   Chair01TableR at (24, -57) of a dinertable01NV facing it and a Chair01TableL at
 //!   (23, 60) turned 175 degrees, both 27 higher than the table]. The table is the
 //!   narrowest vanilla table with room for the knees under it, so that the wrestlers'
 //!   forearms stand upright [design: the grip over the diner table, whose top
 //!   reaches 28.3 across its narrow side, looked bad; this one was picked of five tried
 //!   in the saloon]. Every STAT, FURN, MSTT, ACTI and CONT record of FalloutNV.esm
-//!   was measured by its model's vertices, and every mesh of the base and DLC archives:
+//!   was measured by its model's vertices, and every mesh of the base and DLC archives
+//!   [observed: `fnvtool esm inventory` for the records' MODL paths, `fnvtool bsa list` and
+//!   `fnvtool nif decode` for the meshes' vertices]:
 //!   the only narrower tops at that height, SlotMachineTable01 to 03 (18.3 from the
 //!   centre, 49.5 high), are closed cabinets the knees would go into, and so are the
 //!   barrels (NVWoodBarrel, top 22.3, bulging to 28.4 at knee height) [observed:
-//!   Fallout - Meshes.bsa, 2026-11-11]. The
+//!   `fnvtool nif decode` of the meshes from Fallout - Meshes.bsa, 2026-11-11]. The
 //!   chairs are entered from the side, each enabling one side marker (the chair records' MNAM:
-//!   one marker for the right chair, another for the left [observed]); R on one side and L on the other, as
+//!   one marker for the right chair, another for the left [observed: `fnvtool esm decode --edid
+//!   Chair01TableR` and `--edid Chair01TableL`, FURN, 2026-11-11]); R on one side and L on the other, as
 //!   the game pairs them, are both entered from the same side of the table, here the open
 //!   hall to its south. The seated body lands on the chair's origin facing the table
 //!   (docs/spec-notes/furniture.md section 4). The chairs stand nearer the table than the
 //!   game sets them, 35 from its centre instead of 55 to 68, so that the wrestlers'
-//!   arms can meet over it ([`SEAT_OFFSET`]). The first layout, Table02 at scale 1.2 with a Stool01L at either long end, sat
+//!   arms can meet over it ([`SEAT_OFFSET`]). A first try, Table02 at scale 1.2 with a Stool01L at either long end, sat
 //!   the wrestlers too far apart to reach across, and the stool's sitting pose leans
 //!   into the table's edge (test run, 2026-11-11). They are made when the saloon
 //!   loads and they are not there; a save keeps them like any created reference. They
 //!   are made under fixed numbers ([`REFS`]), the same in every game, so that in co-op
 //!   the host's and each guest's table are one reference: the furniture a player or the
 //!   opponent sits on is named alike on every screen (`fnv_sim` numbers a guest's own
-//!   created references apart from the host's) [design]. The first
-//!   layout's table and stools, in a game saved with them, are taken away
-//!   ([`retire_first_layout`]).
+//!   created references apart from the host's) [design].
 //! - **The spot** ([`TABLE_POS`]): the east end of the back hall to the restrooms, the
 //!   spot chosen, the table turned so that the chairs sit west and east of it,
 //!   its north end against the hall's north wall [design]. That wall has a
@@ -63,7 +66,8 @@
 //! - **The opponent** ([`opponent`]): the Goodsprings Settler (GSSettlerCM), whose package
 //!   GoodspringsSettlerSaloonPackage (Travel, near a bar stool) keeps him on
 //!   a stool at the bar all day; he sleeps from 22:00 for 8 hours
-//!   (GSSettler04SleepPackage22x8) [observed: the NPC_ and PACK records]. He has no
+//!   (GSSettler04SleepPackage22x8) [observed: `fnvtool esm decode --edid GSSettlerCM` (NPC_) and
+//!   `--edid` of the two PACK records, 2026-11-11]. He has no
 //!   quest of his own, so a minute at the table takes nothing from the game [design]. The
 //!   offer is the table's stools: a player who sits on one with nobody across is joined
 //!   by him, when he is about ([`opponent_available`]) [design: lighter than a dialogue
@@ -107,7 +111,8 @@ pub const TABLE_TOP: f32 = 47.0;
 pub const TABLE_TOP_Z: f32 = FLOOR_Z + TABLE_TOP * TABLE_SCALE;
 /// The chairs' distance from the table's centre across its narrow side: as near as the
 /// seated body allows [design]. The game sets Chair01 at 57 to 60 from this table's
-/// centre [observed], where the wrestlers' shoulders are about 130 apart and their arms,
+/// centre [observed: `fnvtool world refs --interiors`, the placed Chair01TableR and
+/// Chair01TableL beside NVGrinderWorkbench, 2026-11-11], where the wrestlers' shoulders are about 130 apart and their arms,
 /// about 35 long each, cannot meet [observed: the shoulders at x 286
 /// and 415, the run of 2026-11-11 14:10, about 5 units behind each chair's origin].
 /// The workbench's top, at scale 1.1, reaches 20.9 from its centre across and is 46.2
@@ -118,27 +123,12 @@ pub const TABLE_TOP_Z: f32 = FLOOR_Z + TABLE_TOP * TABLE_SCALE;
 /// seat front (20 in front of its origin, chair01.nif) goes 6 under the top, and the
 /// knees (about 30 in front of the chair's origin [hypothesis: a seated body]) come to
 /// about 5 from the centre, short of the other wrestler's; the shoulders (about 5 behind
-/// the chair's origin [observed]) are about 60 apart.
+/// the chair's origin [observed: the run of 2026-11-11 against `fnvtool nif decode` of
+/// chair01.nif]) are about 60 apart.
 pub const SEAT_OFFSET: f32 = 35.0;
 /// The chairs' height [observed: 26 and 27 over the table's origin for Chair01 at diner
 /// tables; the chair's markers are 26 under its origin].
 pub const SEAT_Z: f32 = FLOOR_Z + 26.0;
-/// Pieces of earlier layouts, made by games before 2026-11-11 15:00: base and place
-/// [design: retired, see the module notes]. The first layout (Table02 at scale 1.2, a
-/// Stool01L at either long end), then the diner table with the chairs at 59 from its
-/// centre, then at 42 and 38 by the round casino table, all at y 300 (one entry takes
-/// the chairs at 308 and 312, another those at 388 and 392).
-const FIRST_LAYOUT: [(&str, [f32; 3]); 9] = [
-    ("Table02", [350.0, 300.0, 3486.0]),
-    ("Stool01L", [266.0, 300.0, 3474.0]),
-    ("Stool01L", [434.0, 300.0, 3474.0]),
-    ("Chair01TableR", [291.0, 300.0, 3482.0]),
-    ("Chair01TableL", [409.0, 300.0, 3482.0]),
-    ("dinertable01NV", [350.0, 300.0, 3456.0]),
-    ("NVCasinoTableG", [350.0, 300.0, 3456.0]),
-    ("Chair01TableR", [310.0, 300.0, 3482.0]),
-    ("Chair01TableL", [390.0, 300.0, 3482.0]),
-];
 /// The numbers the table and its two seats are made under, in every game [design: in
 /// the dynamic range, below a co-op guest's own (from 0xFF800000) and far above any count
 /// the host's game reaches]. One already taken (never seen) falls back to
@@ -160,7 +150,7 @@ pub const OPPONENT_REACH: f32 = 1600.0;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ArmTable {
     pub table: FormId,
-    /// The seats (chairs; the name is the first layout's): seat 0 to the table's west
+    /// The seats (chairs; the field keeps its first name): seat 0 to the table's west
     /// (facing east), seat 1 to its east (facing west).
     pub stools: [FormId; 2],
 }
@@ -280,7 +270,6 @@ pub fn ensure(g: &mut Game) -> Vec<FormId> {
     if !g.loaded_cells.contains(&cell) {
         return made;
     }
-    retire_first_layout(g, cell);
     let mut want = vec![(table, TABLE_POS, table_heading())];
     for (seat, base) in [(0, seat0), (1, seat1)] {
         let (p, h) = stool_spot(seat);
@@ -308,19 +297,6 @@ pub fn ensure(g: &mut Game) -> Vec<FormId> {
         }
     }
     made
-}
-
-/// Take away the earlier layouts' pieces where a game made them: they stood where the
-/// table and chairs stand now.
-fn retire_first_layout(g: &mut Game, cell: FormId) {
-    for (edid, pos) in FIRST_LAYOUT {
-        let Some(base) = g.data.by_edid(edid) else { continue };
-        if let Some(r) = created_at(g, base, cell, pos) {
-            if g.world.set_deleted(r, true).is_ok() {
-                tracing::info!("armwrestle: took away an earlier layout's {edid} {r}");
-            }
-        }
-    }
 }
 
 /// The opponent, when he can come to the table now: present, alive, conscious, not in

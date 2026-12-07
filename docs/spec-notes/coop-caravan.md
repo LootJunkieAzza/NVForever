@@ -98,3 +98,10 @@ and only the inviter may announce an agreed stake [design].
   drop the link on a losing game and keep the stake while the other wins, so the loss is kept.
 - A leave of the other more than five seconds after this player's own is not a crossing one: the
   stake of the one who gave up first stays lost [design].
+
+## The wheel's picture
+
+The Caravan slice of the interaction wheel shows `Interface\Icons\PipboyImages\Items\item_caravan_deck.dds`
+[observed: `Fallout - Textures2.bsa` file listing, FNV 1.4.0.525, 2026-12-03: the file is there, beside
+`item_caravan_lunch.dds`]. It is not read from an item record at run time; nothing is drawn when the load
+order has no such file.

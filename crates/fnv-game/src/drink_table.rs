@@ -9,7 +9,8 @@
 //!   pieces it made (nothing is drawn, collided with or offered). Turning the row on again
 //!   enables them again. nvf-play calls [`ensure`] when the row changes and when the saloon's
 //!   cell loads ([`wanted_action`] says which).
-//! - **The pieces** [observed: FalloutNV.esm]: the bottle is the `Whiskey` ALCH
+//! - **The pieces** [observed: `fnvtool esm decode --edid Whiskey` (ALCH) and `--edid NCRMoney100`
+//!   (MISC), and `fnvtool nif decode` of their two models, 2026-11-13]: the bottle is the `Whiskey` ALCH
 //!   (`Clutter\LiquorBottles\WhiskeyBottle01.NIF`, bounds -4..4 by -1..1 and 0..19 high, its
 //!   origin at its base), the bill the `NCRMoney100` MISC ("$100 NCR",
 //!   `Clutter\Money\NCRMoney100.nif`, bounds -8..8 by -4..3 and 0 high: a flat sheet at its
