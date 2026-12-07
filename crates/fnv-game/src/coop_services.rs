@@ -1,16 +1,15 @@
 //! A co-op guest's doctor [design: the heal and the rad removal a guest pays for apply to the guest, not to nothing or to the host]. The services a guest buys
 //! act on the guest, the player in the dialogue, and are its own.
 //!
-//! **How the masters' doctors work** [observed: FalloutNV.esm's script records]:
-//! - Rad removal: the line's result sets a stage of a doctor quest and takes the caps
-//!   (INFO 0x000CE87F `SetStage VDoctors 30`, `player.RemoveItem Caps 100`); the stage's
-//!   result is `player.RestoreAV RadiationRads 1000` (QUST 0x000CE959 stage 30).
-//! - Healing and the addiction cure: the line sets the doctor's own Variable01 (1 heals,
-//!   2 cures) and takes the caps (INFO 0x000CE882 `SetActorValue Variable01 1`,
-//!   `player.RemoveItem Caps 75`). The doctor's object script then holds the player's
-//!   controls, fades the screen and, 8 s later (10 s for the cure), sets the quest's
-//!   stage 10 (`player.ResetHealth`) or 20 (the addictions' spells removed) and puts
-//!   Variable01 to 3 (SCPT 0x0013A7F6, and a dozen alike).
+//! **How the masters' doctors work** [observed: `fnvtool esm decode` of the INFO, QUST and SCPT
+//! records the doctors' lines and quest use]:
+//! - Rad removal: the line moves a stage of a doctor quest and takes the caps; that stage's
+//!   result restores the player's radiation.
+//! - Healing and the addiction cure: the line sets the doctor's own Variable01 (one value heals,
+//!   another cures) and takes the caps. The doctor's object script then holds the player's
+//!   controls, fades the screen and, some seconds later, moves the quest to its heal or cure
+//!   stage, whose result heals or removes the addictions, and puts Variable01 back to its idle
+//!   value (the same script shape in a dozen doctors).
 //!
 //! **Why a guest got nothing.** A guest was offered only lines that trade, deal Caravan,
 //! exchange chips or call ResetHealth themselves; and a replication guest's game runs no
@@ -33,7 +32,7 @@
 
 use crate::data::{GameData, UnitId};
 use crate::game::Game;
-use fnv_script::ir::Program;
+use fnv_script::ir::{Arg, Call, Expr, RefIndex, Stmt, Token, VarRef, VarSlot, XExpr};
 use fnv_script::unit::RefSlot;
 use fnv_sim::FormId;
 use std::collections::{BTreeMap, BTreeSet};
@@ -85,47 +84,140 @@ pub(crate) fn quests_named(data: &GameData, u: UnitId) -> Vec<FormId> {
         .collect()
 }
 
-/// The quests a unit's GameMode blocks name: the only blocks of a doctor's script that run in a
-/// guest's game (`Game::guest_own_refs`), so a quest named in its OnHit, OnDeath or other
-/// blocks (a doctor's own story) is not the procedure's [design].
-pub fn game_mode_quests_named(data: &GameData, u: UnitId) -> Vec<FormId> {
-    use fnv_script::ir::{Arg, Call, Expr, Stmt, Token};
-    let c = data.unit(u);
-    let mut slots = Vec::new();
-    fn call(c: &Call, out: &mut Vec<fnv_script::ir::RefIndex>) {
-        out.extend(c.on);
-        out.extend(c.args.iter().filter_map(|a| if let Arg::Ref(r) = a { Some(*r) } else { None }));
+/// What a walk of a script's statements found: every reference list entry it uses (a call's
+/// target and arguments, an expression's references and variables' owners, an assignment's
+/// target) and whether some part could not be read.
+#[derive(Default)]
+struct Named {
+    refs: Vec<RefIndex>,
+    unread: bool,
+}
+
+impl Named {
+    fn var(&mut self, v: &VarRef) {
+        self.refs.extend(v.on);
+        if let VarSlot::Global { global } = v.var {
+            self.refs.push(global);
+        }
     }
-    fn expr(e: &Expr, out: &mut Vec<fnv_script::ir::RefIndex>) {
+    fn arg(&mut self, a: &Arg) {
+        match a {
+            Arg::Ref(r) => self.refs.push(*r),
+            Arg::Var(v) => self.var(v),
+            Arg::FormatVars(v) => v.iter().for_each(|a| self.arg(a)),
+            Arg::Raw(_) => self.unread = true,
+            _ => {}
+        }
+    }
+    fn call(&mut self, c: &Call) {
+        self.refs.extend(c.on);
+        c.args.iter().for_each(|a| self.arg(a));
+    }
+    fn expr(&mut self, e: &Expr) {
         for t in &e.0 {
             match t {
-                Token::Ref { r } => out.push(*r),
-                Token::Call { call: k } => call(k, out),
-                _ => {}
+                Token::Ref { r } => self.refs.push(*r),
+                Token::Var { var } => self.var(var),
+                Token::Call { call } => self.call(call),
+                Token::X { e } => self.x(e),
+                Token::Raw { .. } => self.unread = true,
+                Token::Num { .. } | Token::Op { .. } => {}
             }
         }
     }
+    fn x(&mut self, e: &XExpr) {
+        match e {
+            XExpr::Var { var, .. } => self.var(var),
+            XExpr::Ref { r } => self.refs.push(*r),
+            XExpr::Call { call } => {
+                if let Some(on) = &call.on {
+                    self.x(on);
+                }
+                call.args.iter().for_each(|a| self.x(a));
+            }
+            XExpr::Unary { e, .. } => self.x(e),
+            XExpr::Binary { l, r, .. } => {
+                self.x(l);
+                self.x(r);
+            }
+            XExpr::Member { l, .. } => self.x(l),
+            XExpr::Assign { target, value, .. } => {
+                self.x(target);
+                self.x(value);
+            }
+            XExpr::Lambda { params, body, value, .. } => {
+                params.iter().for_each(|v| self.var(v));
+                self.stmts(body);
+                if let Some(v) = value {
+                    self.x(v);
+                }
+            }
+            XExpr::Num { .. } | XExpr::Str { .. } | XExpr::Enum { .. } | XExpr::Axis { .. } => {}
+        }
+    }
+    fn stmts(&mut self, body: &[Stmt]) {
+        for st in body {
+            match st {
+                Stmt::Set { target, expr } => {
+                    self.var(target);
+                    self.expr(expr);
+                }
+                Stmt::If { arms, otherwise } => {
+                    for a in arms {
+                        self.expr(&a.cond);
+                        self.stmts(&a.body);
+                    }
+                    if let Some(o) = otherwise {
+                        self.stmts(o);
+                    }
+                }
+                Stmt::Call { call } => self.call(call),
+                Stmt::Unmatched { cond, .. } => {
+                    if let Some(c) = cond {
+                        self.expr(c);
+                    }
+                }
+                Stmt::Let { expr } | Stmt::Eval { expr } => self.x(expr),
+                Stmt::While { cond, body } => {
+                    self.x(cond);
+                    self.stmts(body);
+                }
+                Stmt::ForEach { head, body } => {
+                    self.x(&head.var);
+                    self.x(&head.source);
+                    self.stmts(body);
+                }
+                Stmt::Raw { .. } => self.unread = true,
+                Stmt::Return | Stmt::Label { .. } | Stmt::GoTo { .. } | Stmt::Break | Stmt::Continue => {}
+            }
+        }
+    }
+}
+
+/// The quests a unit's GameMode blocks name (a call's target or argument, an expression's
+/// reference, a variable of a quest's script read or written): the only blocks of a doctor's script
+/// that run in a guest's game (`Game::guest_own_refs`), so a quest named in its OnHit, OnDeath or
+/// other blocks (a doctor's own story) is not the procedure's [design]. `None` when a part of
+/// those blocks cannot be read (an undecoded statement or parameter) or names a reference held in
+/// a variable: the script then is no doctor's.
+pub fn game_mode_quests_named(data: &GameData, u: UnitId) -> Option<Vec<FormId>> {
+    let c = data.unit(u);
+    let mut n = Named::default();
     for b in c.program.blocks.iter().filter(|b| b.event == crate::game::event::GAME_MODE) {
-        let one = Program { script_name: false, blocks: Vec::new(), top: b.body.clone() };
-        let mut v = Vec::new();
-        one.walk(&mut |s| v.push(s.clone()));
-        for s in &v {
-            match s {
-                Stmt::Set { expr: e, .. } => expr(e, &mut slots),
-                Stmt::If { arms, .. } => arms.iter().for_each(|a| expr(&a.cond, &mut slots)),
-                Stmt::Call { call: k } => call(k, &mut slots),
-                Stmt::Unmatched { cond: Some(e), .. } => expr(e, &mut slots),
-                _ => {}
-            }
+        n.stmts(&b.body);
+    }
+    if n.unread {
+        return None;
+    }
+    let mut out = Vec::new();
+    for r in n.refs {
+        match c.unit.slot(r) {
+            Some(RefSlot::Form(f)) if data.is_quest(FormId(f)) => out.push(FormId(f)),
+            Some(RefSlot::Local(_)) => return None,
+            _ => {}
         }
     }
-    slots
-        .into_iter()
-        .filter_map(|r| match c.unit.slot(r) {
-            Some(RefSlot::Form(f)) if data.is_quest(FormId(f)) => Some(FormId(f)),
-            _ => None,
-        })
-        .collect()
+    Some(out)
 }
 
 /// Find the doctors (module notes).
@@ -152,7 +244,7 @@ pub fn services(data: &GameData) -> Services {
             // only doctors' quests: a procedure that also reads or moves a story quest is
             // the host's story. A quest named in its other blocks (a doctor with a story of
             // his own, such as the first town's) does not make it one [design].
-            let named = game_mode_quests_named(data, u);
+            let Some(named) = game_mode_quests_named(data, u) else { return false };
             calls(data, u).contains_key(&SET_STAGE) && named.iter().any(|q| quests.contains(q)) && named.iter().all(|q| quests.contains(q))
         })
         .map(|(s, _)| *s)
@@ -232,5 +324,50 @@ impl Game<'_> {
             *left > 0.0
         });
         self.guest_own_refs.keys().copied().filter(|&r| self.present(r)).collect()
+    }
+}
+
+#[cfg(test)]
+mod named_tests {
+    use super::*;
+    use fnv_script::ir::{Arm, VarLetter, XAssign};
+
+    fn local(on: Option<u16>) -> VarRef {
+        VarRef { on: on.map(RefIndex), var: VarSlot::Local { index: 1, letter: VarLetter::Short } }
+    }
+    fn found(body: &[Stmt]) -> (Vec<u16>, bool) {
+        let mut n = Named::default();
+        n.stmts(body);
+        (n.refs.iter().map(|r| r.0).collect(), n.unread)
+    }
+
+    /// A story quest's variable written in a GameMode block (`set StoryQ.var to 1`) is named.
+    #[test]
+    fn a_quest_variable_written_is_named() {
+        let set = Stmt::Set { target: local(Some(7)), expr: Expr(Vec::new()) };
+        assert_eq!(found(std::slice::from_ref(&set)).0, vec![7]);
+        let nested = Stmt::If { arms: vec![Arm { cond: Expr(Vec::new()), body: vec![set] }], otherwise: None };
+        assert_eq!(found(&[nested]).0, vec![7]);
+    }
+
+    /// So are a quest's variable read, and the quests in an extended expression's places.
+    #[test]
+    fn a_quest_variable_read_or_in_an_extended_expression_is_named() {
+        let read = Expr(vec![Token::Var { var: local(Some(3)) }]);
+        assert_eq!(found(&[Stmt::Set { target: local(None), expr: read }]).0, vec![3]);
+        let arg = Call { on: None, opcode: 0x1039, has_params: true, args: vec![Arg::Var(local(Some(4)))] };
+        assert_eq!(found(&[Stmt::Call { call: arg }]).0, vec![4]);
+        let x = XExpr::Assign { op: XAssign::Set, target: Box::new(XExpr::Var { var: local(Some(5)), form: false }), value: Box::new(XExpr::Ref { r: RefIndex(6) }) };
+        assert_eq!(found(&[Stmt::Let { expr: x.clone() }]).0, vec![5, 6]);
+        assert_eq!(found(&[Stmt::While { cond: x.clone(), body: Vec::new() }]).0, vec![5, 6]);
+        assert_eq!(found(&[Stmt::Eval { expr: x }]).0, vec![5, 6]);
+    }
+
+    /// A statement the decoder could not explain cannot be judged: the script is no doctor's.
+    #[test]
+    fn a_raw_statement_is_unread() {
+        assert!(found(&[Stmt::Raw { opcode: 0x1234, body: vec![1] }]).1);
+        let nested = Stmt::If { arms: vec![Arm { cond: Expr(Vec::new()), body: vec![Stmt::Raw { opcode: 1, body: Vec::new() }] }], otherwise: None };
+        assert!(found(&[nested]).1);
     }
 }

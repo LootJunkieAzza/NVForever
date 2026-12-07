@@ -29,6 +29,8 @@ const DOCTOR: u32 = 0x920;
 const DOCTOR_SCRIPT: u32 = 0x921;
 /// An object script that sets a doctor quest's stage and a story quest's: not a doctor's.
 const MIXED_SCRIPT: u32 = 0x922;
+/// A script whose GameMode block only writes a story quest's variable (`set TStoryQ.seen to 1`) beside the doctors' stage.
+const VARSET_SCRIPT: u32 = 0x923;
 const DOCTOR_REF: u32 = 0x320;
 const CELL: u32 = 0x200;
 const GREETING: u32 = 0x930;
@@ -55,22 +57,28 @@ const I_STORE: u32 = 0xA09;
 const T_REWARD: u32 = 0x939;
 const I_REWARD: u32 = 0xA0A;
 
-/// The doctor's own script, as the masters' doctors': a line sets Variable01, and the
-/// script sets the quest's stage that heals.
-/// The doctor's procedure is its GameMode block; its OnDeath moves a story quest, as a doctor with
-/// a story of his own has it (a doctor in the first town of the masters): he is still a doctor.
-const DOCTOR_SRC: &str = "scn TDoctorScript\nbegin GameMode\n  if GetActorValue Variable01 == 1\n    SetStage TDocQ 10\n    SetActorValue Variable01 3\n  endif\nend\n";
+/// The doctor's own script, shaped like the masters' doctors': a line sets Variable01, and the
+/// script sets the quest's stage that heals. Every script here is written for the test.
+/// The procedure is its GameMode block; its OnDeath block moves a story quest, as the script of a
+/// doctor with a story of his own does (the first town's): he is still a doctor.
+const DOCTOR_SRC: &str = "scn TDoctorScript\nbegin GameMode\n  if GetActorValue Variable01 == 1\n    SetStage TDocQ 10\n    SetActorValue Variable01 3\n  endif\nend\nbegin OnDeath\n  SetStage TStoryQ 10\nend\n";
 const MIXED_SRC: &str = "scn TMixedScript
 begin GameMode
   SetStage TDocQ 10
   SetStage TStoryQ 10
 end
 ";
-const HEAL_SRC: &str = "SetActorValue Variable01 1
-player.RemoveItem TCash 75
+const VARSET_SRC: &str = "scn TVarSetScript
+begin GameMode
+  SetStage TDocQ 10
+  set TStoryQ.seen to 1
+end
 ";
-const RADS_SRC: &str = "SetStage TDocQ 30
-player.RemoveItem TCash 100
+const HEAL_SRC: &str = "player.RemoveItem TCash 60
+SetActorValue Variable01 1
+";
+const RADS_SRC: &str = "player.RemoveItem TCash 90
+SetStage TDocQ 30
 ";
 const STORE_SRC: &str = "ShowBarterMenu
 ";
@@ -80,7 +88,7 @@ const STORY_SRC: &str = "SetStage TStoryQ 10
 ";
 const HEAL_STAGE_SRC: &str = "player.ResetHealth
 ";
-const RADS_STAGE_SRC: &str = "player.RestoreAV RadiationRads 1000
+const RADS_STAGE_SRC: &str = "player.RestoreAV RadiationRads 500
 ";
 
 /// The names the scripts use.
@@ -115,8 +123,8 @@ impl Env for Names {
     fn local_form(&self, local: u32) -> Option<u32> {
         Some(local)
     }
-    fn script_vars(&self, _form: u32) -> Option<Vec<VarDecl>> {
-        None
+    fn script_vars(&self, form: u32) -> Option<Vec<VarDecl>> {
+        (form == STORY_QUEST).then(|| vec![VarDecl { index: 1, name: "seen".to_string(), ty: VarType::Int }])
     }
 }
 
@@ -195,6 +203,7 @@ fn plugin(table: &FunctionTable) -> Vec<u8> {
     let misc = record(b"MISC", 0, CASH, &[sub(b"EDID", z("TCash")), sub(b"DATA", [1i32.to_le_bytes(), 0f32.to_le_bytes()].concat())]);
     let scpt = [record(b"SCPT", 0, DOCTOR_SCRIPT, &[vec![sub(b"EDID", z("TDoctorScript"))], unit(table, 0, DOCTOR_SRC)].concat()),
         record(b"SCPT", 0, MIXED_SCRIPT, &[vec![sub(b"EDID", z("TMixedScript"))], unit(table, 0, MIXED_SRC)].concat()),
+        record(b"SCPT", 0, VARSET_SCRIPT, &[vec![sub(b"EDID", z("TVarSetScript"))], unit(table, 0, VARSET_SRC)].concat()),
     ]
     .concat();
     let quests = [
@@ -328,6 +337,7 @@ fn the_data_finds_the_doctors_service_lines_and_the_repair_line() {
     assert!(!s.quests.contains(&FormId(STORY_QUEST)));
     assert!(s.doctors.contains(&FormId(DOCTOR)), "the doctor: {:X?}", s.doctors);
     assert!(s.scripts.contains(&FormId(DOCTOR_SCRIPT)) && !s.scripts.contains(&FormId(MIXED_SCRIPT)), "a script that also moves a story quest is no doctor's: {:X?}", s.scripts);
+    assert!(!s.scripts.contains(&FormId(VARSET_SCRIPT)), "a script that writes a story quest's variable is no doctor's: {:X?}", s.scripts);
     assert!(s.lines.contains(&FormId(I_HEAL)) && s.lines.contains(&FormId(I_RADS)), "{:X?}", s.lines);
     assert!(!s.lines.contains(&FormId(I_STORY)), "a line of the story is no service");
     let lines = g.guest_lines();
@@ -366,7 +376,7 @@ fn a_guests_heal_heals_the_guest_and_charges_the_guest() {
     open(&mut g);
     pick(&mut g, T_HEAL);
     listen(&mut g);
-    assert_eq!(caps(&mut g), before - 75, "the guest paid from its own caps");
+    assert_eq!(caps(&mut g), before - 60, "the guest paid from its own caps");
     // The doctor's own script, run in the guest's game, heals the guest once the
     // conversation is over (the game is held while it goes on).
     g.end_dialogue();
@@ -379,7 +389,7 @@ fn a_guests_heal_heals_the_guest_and_charges_the_guest() {
     }
     assert_eq!(console(&mut g, "GetAV", &["Health"]), full, "the guest is healed");
     // It was the guest's own: nothing of it is a story to undo.
-    assert_eq!(caps(&mut g), before - 75);
+    assert_eq!(caps(&mut g), before - 60);
 }
 
 #[test]
@@ -393,7 +403,7 @@ fn a_guests_rad_removal_clears_the_guests_rads_and_charges_the_guest() {
     open(&mut g);
     pick(&mut g, T_RADS);
     listen(&mut g);
-    assert_eq!(caps(&mut g), before - 100);
+    assert_eq!(caps(&mut g), before - 90);
     assert_eq!(console(&mut g, "GetAV", &["RadiationRads"]), 0.0);
 }
 

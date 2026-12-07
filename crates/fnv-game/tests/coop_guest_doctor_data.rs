@@ -21,10 +21,11 @@ use serde_json::Value as Json;
 use std::path::{Path, PathBuf};
 
 /// VDoctors, the doctors' quest: stage 10 ResetHealth, 20 the addiction cure, 30 the
-/// rads [observed: FalloutNV.esm QUST 0x000CE959].
+/// rads [observed: `fnvtool esm decode` of QUST VDoctors, 0x000CE959].
 const VDOCTORS: FormId = FormId(0x000C_E959);
-/// A doctor's heal for 75 caps (`SetActorValue Variable01 1`) and rad removal for 100
-/// (`SetStage VDoctors 30`) [observed: FalloutNV.esm INFO 0x000CE882, 0x000CE87F].
+/// A doctor's heal line (75 caps; it hands the doctor's own variable a value) and rad removal
+/// line (100 caps; it moves VDoctors to its rads stage) [observed: `fnvtool esm decode` of INFO
+/// 0x000CE882 and 0x000CE87F].
 const HEAL_LINE: FormId = FormId(0x000C_E882);
 const RADS_LINE: FormId = FormId(0x000C_E87F);
 const CAPS: FormId = FormId(0xF);
@@ -197,7 +198,7 @@ fn a_guest_talking_to_a_masters_doctor_is_offered_only_services_and_goodbye() {
     assert!(!g.coop_services().scripts.is_empty());
     for s in &g.coop_services().scripts {
         let u = *l.data.scripts.get(s).unwrap();
-        for q in fnv_game::coop_services::game_mode_quests_named(&l.data, u) {
+        for q in fnv_game::coop_services::game_mode_quests_named(&l.data, u).expect("a doctor script reads whole") {
             assert!(doctor_quests.contains(&q), "doctor script {s:?} names the story quest {q:?} in its GameMode block");
         }
     }
