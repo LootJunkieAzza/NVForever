@@ -27,6 +27,8 @@ const STORY_QUEST: u32 = 0x911;
 const TALK_QUEST: u32 = 0x900;
 const DOCTOR: u32 = 0x920;
 const DOCTOR_SCRIPT: u32 = 0x921;
+/// An object script that sets a doctor quest's stage and a story quest's: not a doctor's.
+const MIXED_SCRIPT: u32 = 0x922;
 const DOCTOR_REF: u32 = 0x320;
 const CELL: u32 = 0x200;
 const GREETING: u32 = 0x930;
@@ -56,6 +58,12 @@ const I_REWARD: u32 = 0xA0A;
 /// The doctor's own script, as the masters' doctors': a line sets Variable01, and the
 /// script sets the quest's stage that heals.
 const DOCTOR_SRC: &str = "scn TDoctorScript\nbegin GameMode\n  if GetActorValue Variable01 == 1\n    SetStage TDocQ 10\n    SetActorValue Variable01 3\n  endif\nend\n";
+const MIXED_SRC: &str = "scn TMixedScript
+begin GameMode
+  SetStage TDocQ 10
+  SetStage TStoryQ 10
+end
+";
 const HEAL_SRC: &str = "SetActorValue Variable01 1
 player.RemoveItem TCash 75
 ";
@@ -183,7 +191,10 @@ fn quest(table: &FunctionTable, id: u32, edid: &str, stages: &[(i16, &str)]) -> 
 
 fn plugin(table: &FunctionTable) -> Vec<u8> {
     let misc = record(b"MISC", 0, CASH, &[sub(b"EDID", z("TCash")), sub(b"DATA", [1i32.to_le_bytes(), 0f32.to_le_bytes()].concat())]);
-    let scpt = record(b"SCPT", 0, DOCTOR_SCRIPT, &[vec![sub(b"EDID", z("TDoctorScript"))], unit(table, 0, DOCTOR_SRC)].concat());
+    let scpt = [record(b"SCPT", 0, DOCTOR_SCRIPT, &[vec![sub(b"EDID", z("TDoctorScript"))], unit(table, 0, DOCTOR_SRC)].concat()),
+        record(b"SCPT", 0, MIXED_SCRIPT, &[vec![sub(b"EDID", z("TMixedScript"))], unit(table, 0, MIXED_SRC)].concat()),
+    ]
+    .concat();
     let quests = [
         // The talking quest of the lines, a doctors' quest and a story quest.
         quest(table, TALK_QUEST, "TClinicTalk", &[]),
@@ -314,6 +325,7 @@ fn the_data_finds_the_doctors_service_lines_and_the_repair_line() {
     assert!(s.quests.contains(&FormId(DOC_QUEST)), "the doctors' quest: {:X?}", s.quests);
     assert!(!s.quests.contains(&FormId(STORY_QUEST)));
     assert!(s.doctors.contains(&FormId(DOCTOR)), "the doctor: {:X?}", s.doctors);
+    assert!(s.scripts.contains(&FormId(DOCTOR_SCRIPT)) && !s.scripts.contains(&FormId(MIXED_SCRIPT)), "a script that also moves a story quest is no doctor's: {:X?}", s.scripts);
     assert!(s.lines.contains(&FormId(I_HEAL)) && s.lines.contains(&FormId(I_RADS)), "{:X?}", s.lines);
     assert!(!s.lines.contains(&FormId(I_STORY)), "a line of the story is no service");
     let lines = g.guest_lines();

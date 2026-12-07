@@ -188,11 +188,21 @@ fn a_guest_talking_to_a_masters_doctor_is_offered_only_services_and_goodbye() {
     for i in [0x0008D08E, 0x00090A73, 0x0008D08B] {
         assert!(lines.contains(&FormId(i)), "0x{i:08X} leads to Cliff Briscoe's barter");
     }
-    // No guest line outside the trade menus' lines and the doctor service seeds moves a
-    // story: none calls SetStage on a quest but the doctors' (a quest's reward that adds a
+    // No guest line outside the doctor service seeds moves a story, the trade menus' lines
+    // included (a repair or crafting line that also sets a stage would be caught): none calls SetStage on a quest but the doctors' (a quest's reward that adds a
     // shop's topic is not a guest line).
     let doctor_quests = &g.coop_services().quests;
-    let menus = [0x1173u16, 0x125A, 0x117A, 0x1250];
+    // A doctor's object script (run in a guest's game while it sees to the guest) names no
+    // quest but the doctors'.
+    assert!(!g.coop_services().scripts.is_empty());
+    for s in &g.coop_services().scripts {
+        let u = l.data.script(*s).unwrap();
+        for r in &u.unit.refs {
+            if let fnv_script::unit::RefSlot::Form(f) = r {
+                assert!(!l.data.quests.contains_key(&FormId(*f)) || doctor_quests.contains(&FormId(*f)), "doctor script {s:?} names the story quest 0x{f:08X}");
+            }
+        }
+    }
     let mut leaks = Vec::new();
     for i in &lines {
         let Some(d) = l.data.infos.get(i) else { continue };
@@ -203,7 +213,7 @@ fn a_guest_talking_to_a_masters_doctor_is_offered_only_services_and_goodbye() {
         for u in d.begin.into_iter().chain(d.end) {
             fnv_game::intro::calls(&l.data.unit(u).program, &mut n);
         }
-        if menus.iter().any(|o| n.contains_key(o)) || !n.contains_key(&0x1039) {
+        if !n.contains_key(&0x1039) {
             continue;
         }
         let named = d.begin.into_iter().chain(d.end).flat_map(|u| l.data.unit(u).unit.refs.iter().cloned()).filter_map(|r| match r {

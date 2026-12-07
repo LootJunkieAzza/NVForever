@@ -70,13 +70,14 @@ fn only_takes_leave(data: &GameData, d: &InfoDef) -> bool {
 }
 
 /// A line the guest set may follow through the topics it offers or adds (TCLT, NAME): its own scripts call
-/// nothing, or only the trade menus. A line that moves a story quest and also adds a shop's
+/// nothing but the trade menus and name no quest. A line that moves a story quest and also adds a shop's
 /// topic stays the host's, whatever it adds [design].
 fn follows_topics(data: &GameData, d: &InfoDef) -> bool {
     let menus_only = |u: crate::data::UnitId| {
         let mut n = BTreeMap::new();
         crate::intro::calls(&data.unit(u).program, &mut n);
-        n.keys().all(|o| [SHOW_BARTER_MENU, SHOW_CARAVAN_MENU, SHOW_REPAIR_MENU, SHOW_RECIPE_MENU].contains(o))
+        // No quest named either: setting a quest's variable moves its story too.
+        n.keys().all(|o| [SHOW_BARTER_MENU, SHOW_CARAVAN_MENU, SHOW_REPAIR_MENU, SHOW_RECIPE_MENU].contains(o)) && crate::coop_services::quests_named(data, u).is_empty()
     };
     d.begin.into_iter().chain(d.end).all(menus_only)
 }

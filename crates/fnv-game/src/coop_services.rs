@@ -72,7 +72,7 @@ fn calls(data: &GameData, u: UnitId) -> BTreeMap<u16, u64> {
 }
 
 /// The quests a unit's reference list names.
-fn quests_named(data: &GameData, u: UnitId) -> Vec<FormId> {
+pub(crate) fn quests_named(data: &GameData, u: UnitId) -> Vec<FormId> {
     data.unit(u)
         .unit
         .refs
@@ -103,7 +103,12 @@ pub fn services(data: &GameData) -> Services {
     let scripts: BTreeSet<FormId> = data
         .scripts
         .iter()
-        .filter(|(_, &u)| calls(data, u).contains_key(&SET_STAGE) && quests_named(data, u).iter().any(|q| quests.contains(q)))
+        .filter(|(_, &u)| {
+            // Every quest it names is a doctor's: a script that also reads or moves a story
+            // quest is the host's story, not a procedure a guest's game may run.
+            let named = quests_named(data, u);
+            calls(data, u).contains_key(&SET_STAGE) && named.iter().any(|q| quests.contains(q)) && named.iter().all(|q| quests.contains(q))
+        })
         .map(|(s, _)| *s)
         .collect();
     let doctors: BTreeSet<FormId> = data.form_script.iter().filter(|(_, s)| scripts.contains(s)).map(|(b, _)| *b).collect();
