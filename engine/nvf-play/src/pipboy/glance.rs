@@ -650,14 +650,18 @@ mod tests {
         };
         let view = |v: Vec3| [v.x, v.z, -v.y];
         let base = Quat::from_rotation_z(-0.6) * Quat::from_rotation_x(0.25) * Vec3::NEG_Y;
-        let run = |compensated: bool, frames_per_second: f32| {
+        // The rising clip's own pose swings the screen: the normal comes from the hanging arm (a long way from the
+        // eye) to `base` as the ease goes from none to one, and is read a frame after it is posed.
+        let hanging = Quat::from_rotation_z(0.9) * Quat::from_rotation_x(-0.7);
+        let pose = |e: f32, swings: bool| if swings { Quat::IDENTITY.slerp(hanging, 1.0 - e) * base } else { base };
+        let run = |compensated: bool, swings: bool, frames_per_second: f32| {
             let (mut face, mut t) = (GlanceFace::default(), 0.0f32);
             // What was on the arm in the last frame, which is what the screen read now was posed with.
             let mut posed = (0.0f32, GlanceFace::default());
             let (mut peak_yaw, mut peak_pitch) = (0.0f32, 0.0f32);
             while t < 1.0 {
                 let e = ease(t);
-                let n = view(Quat::IDENTITY.slerp(Quat::from_rotation_z(posed.1.yaw) * Quat::from_rotation_x(posed.1.pitch), posed.0) * base);
+                let n = view(Quat::IDENTITY.slerp(Quat::from_rotation_z(posed.1.yaw) * Quat::from_rotation_x(posed.1.pitch), posed.0) * pose(posed.0, swings));
                 let (most, gain) = if t < GLANCE_HOLD { (1.3, 1.0) } else { (FACE_STEP, 0.35) };
                 let on_arm = if compensated { [posed.0 * posed.1.yaw, posed.0 * posed.1.pitch] } else { [posed.1.yaw, posed.1.pitch] };
                 posed = (e, face);
@@ -668,14 +672,14 @@ mod tests {
             }
             (face, peak_yaw, peak_pitch)
         };
-        for fps in [30.0, 60.0, 144.0] {
-            let (end, peak_yaw, peak_pitch) = run(true, fps);
+        for (fps, swings) in [(30.0, false), (60.0, false), (144.0, false), (30.0, true), (60.0, true), (144.0, true)] {
+            let (end, peak_yaw, peak_pitch) = run(true, swings, fps);
             // The start yawed 0.6 left and pitched 0.25 up turns, once composed, to 0.58 and -0.30.
-            assert!((end.yaw - 0.58).abs() < 0.03 && (end.pitch + 0.30).abs() < 0.03, "{fps} fps: ends at {end:?}");
-            assert!(peak_yaw < end.yaw.abs() * 1.25, "{fps} fps: yaw swings out to {peak_yaw} for a final {}", end.yaw.abs());
-            assert!(peak_pitch < end.pitch.abs() * 1.25, "{fps} fps: pitch swings out to {peak_pitch} for a final {}", end.pitch.abs());
+            assert!((end.yaw - 0.58).abs() < 0.03 && (end.pitch + 0.30).abs() < 0.03, "{fps} fps, swinging {swings}: ends at {end:?}");
+            assert!(peak_yaw < end.yaw.abs() * 1.25, "{fps} fps, swinging {swings}: yaw swings out to {peak_yaw} for a final {}", end.yaw.abs());
+            assert!(peak_pitch < end.pitch.abs() * 1.25, "{fps} fps, swinging {swings}: pitch swings out to {peak_pitch} for a final {}", end.pitch.abs());
         }
-        let (end, peak_yaw, _) = run(false, 60.0);
+        let (end, peak_yaw, _) = run(false, false, 60.0);
         assert!(peak_yaw > end.yaw.abs() * 1.3, "the uncompensated loop should overshoot ({peak_yaw} for {})", end.yaw.abs());
     }
 
