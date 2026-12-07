@@ -196,11 +196,9 @@ fn a_guest_talking_to_a_masters_doctor_is_offered_only_services_and_goodbye() {
     // quest but the doctors'.
     assert!(!g.coop_services().scripts.is_empty());
     for s in &g.coop_services().scripts {
-        let u = l.data.script(*s).unwrap();
-        for r in &u.unit.refs {
-            if let fnv_script::unit::RefSlot::Form(f) = r {
-                assert!(!l.data.quests.contains_key(&FormId(*f)) || doctor_quests.contains(&FormId(*f)), "doctor script {s:?} names the story quest 0x{f:08X}");
-            }
+        let u = *l.data.scripts.get(s).unwrap();
+        for q in fnv_game::coop_services::game_mode_quests_named(&l.data, u) {
+            assert!(doctor_quests.contains(&q), "doctor script {s:?} names the story quest {q:?} in its GameMode block");
         }
     }
     let mut leaks = Vec::new();
@@ -256,4 +254,17 @@ fn a_guest_talking_to_a_masters_doctor_is_offered_only_services_and_goodbye() {
     }
     eprintln!("{talked} doctors talked to a guest, {with_service} offered a service");
     assert!(talked > 0 && with_service > 0, "a guest can buy a doctor's service");
+}
+
+/// The first town's doctor (REF base 0x00104C0C) has a story of his own besides the procedure
+/// a guest pays for, in other blocks of his script: his heal line (INFO 0x001674B0, topic
+/// DoctorMedical66YES) is still a service a guest is offered [observed: FalloutNV.esm].
+#[test]
+fn a_guest_is_offered_the_heal_of_a_doctor_with_a_story_of_his_own() {
+    let Some(dir) = data_dir() else { return };
+    let l = load(&dir);
+    let g = guest(&l);
+    assert!(g.coop_services().doctors.contains(&FormId(0x0010_4C0C)), "the doctor with a story is a doctor");
+    assert!(g.coop_services().lines.contains(&FormId(0x0016_74B0)), "his heal line is a service");
+    assert!(g.guest_lines().contains(&FormId(0x0016_74B0)), "a guest is offered it");
 }

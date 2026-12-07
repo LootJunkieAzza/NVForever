@@ -33,6 +33,7 @@
 
 use crate::data::{GameData, UnitId};
 use crate::game::Game;
+use fnv_script::ir::Program;
 use fnv_script::unit::RefSlot;
 use fnv_sim::FormId;
 use std::collections::{BTreeMap, BTreeSet};
@@ -84,6 +85,49 @@ pub(crate) fn quests_named(data: &GameData, u: UnitId) -> Vec<FormId> {
         .collect()
 }
 
+/// The quests a unit's GameMode blocks name: the only blocks of a doctor's script that run in a
+/// guest's game (`Game::guest_own_refs`), so a quest named in its OnHit, OnDeath or other
+/// blocks (a doctor's own story) is not the procedure's [design].
+pub fn game_mode_quests_named(data: &GameData, u: UnitId) -> Vec<FormId> {
+    use fnv_script::ir::{Arg, Call, Expr, Stmt, Token};
+    let c = data.unit(u);
+    let mut slots = Vec::new();
+    fn call(c: &Call, out: &mut Vec<fnv_script::ir::RefIndex>) {
+        out.extend(c.on);
+        out.extend(c.args.iter().filter_map(|a| if let Arg::Ref(r) = a { Some(*r) } else { None }));
+    }
+    fn expr(e: &Expr, out: &mut Vec<fnv_script::ir::RefIndex>) {
+        for t in &e.0 {
+            match t {
+                Token::Ref { r } => out.push(*r),
+                Token::Call { call: k } => call(k, out),
+                _ => {}
+            }
+        }
+    }
+    for b in c.program.blocks.iter().filter(|b| b.event == crate::game::event::GAME_MODE) {
+        let one = Program { script_name: false, blocks: Vec::new(), top: b.body.clone() };
+        let mut v = Vec::new();
+        one.walk(&mut |s| v.push(s.clone()));
+        for s in &v {
+            match s {
+                Stmt::Set { expr: e, .. } => expr(e, &mut slots),
+                Stmt::If { arms, .. } => arms.iter().for_each(|a| expr(&a.cond, &mut slots)),
+                Stmt::Call { call: k } => call(k, &mut slots),
+                Stmt::Unmatched { cond: Some(e), .. } => expr(e, &mut slots),
+                _ => {}
+            }
+        }
+    }
+    slots
+        .into_iter()
+        .filter_map(|r| match c.unit.slot(r) {
+            Some(RefSlot::Form(f)) if data.is_quest(FormId(f)) => Some(FormId(f)),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Find the doctors (module notes).
 pub fn services(data: &GameData) -> Services {
     let cares = [RESET_HEALTH, RESTORE_AV, REMOVE_SPELL];
@@ -104,9 +148,11 @@ pub fn services(data: &GameData) -> Services {
         .scripts
         .iter()
         .filter(|(_, &u)| {
-            // Every quest it names is a doctor's: a script that also reads or moves a story
-            // quest is the host's story, not a procedure a guest's game may run.
-            let named = quests_named(data, u);
+            // Its procedure (the GameMode blocks, the only ones a guest's game runs) names
+            // only doctors' quests: a procedure that also reads or moves a story quest is
+            // the host's story. A quest named in its other blocks (a doctor with a story of
+            // his own, such as the first town's) does not make it one [design].
+            let named = game_mode_quests_named(data, u);
             calls(data, u).contains_key(&SET_STAGE) && named.iter().any(|q| quests.contains(q)) && named.iter().all(|q| quests.contains(q))
         })
         .map(|(s, _)| *s)

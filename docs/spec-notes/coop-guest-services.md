@@ -42,6 +42,9 @@ through. Party mode lifts the quest restriction and is a separate change.
   doctor's object script then holds the player's controls, fades the screen and, after a
   few seconds, sets the quest's stage that heals or cures. The doctor quests have no
   objectives and their stages only see to the player.
+  A doctor's script counts as a doctor's when its GameMode blocks (the procedure a guest's game runs)
+  name only doctor quests; a quest named in its other blocks (the first town's doctor, base
+  0x00104C0C, has a story quest of his own there) does not take it out [design].
 
 ## 2. What a guest is offered [design]
 

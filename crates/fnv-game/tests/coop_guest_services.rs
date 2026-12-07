@@ -57,6 +57,8 @@ const I_REWARD: u32 = 0xA0A;
 
 /// The doctor's own script, as the masters' doctors': a line sets Variable01, and the
 /// script sets the quest's stage that heals.
+/// The doctor's procedure is its GameMode block; its OnDeath moves a story quest, as a doctor with
+/// a story of his own has it (a doctor in the first town of the masters): he is still a doctor.
 const DOCTOR_SRC: &str = "scn TDoctorScript\nbegin GameMode\n  if GetActorValue Variable01 == 1\n    SetStage TDocQ 10\n    SetActorValue Variable01 3\n  endif\nend\n";
 const MIXED_SRC: &str = "scn TMixedScript
 begin GameMode
