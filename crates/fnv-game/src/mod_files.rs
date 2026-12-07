@@ -1123,7 +1123,11 @@ fn json_set(root: &mut serde_json::Value, pointer: &str, value: serde_json::Valu
     let Some(rest) = pointer.strip_prefix('/') else { return false };
     let parts: Vec<String> = rest.split('/').map(|p| p.replace("~1", "/").replace("~0", "~")).collect();
     if root.is_null() {
-        *root = J::Object(serde_json::Map::new());
+        *root = if parts.first().is_some_and(|p| p == "-") {
+            J::Array(Vec::new())
+        } else {
+            J::Object(serde_json::Map::new())
+        };
     }
     let mut cur = root;
     let mut value = Some(value);
@@ -1872,5 +1876,27 @@ mod path_tests {
         for bad in ["..\\..\\x", "../x", "Config\\..\\..\\x", "C:\\x", "C:x", "\\x", "/x", ".\\x", "x:stream", "\\\\server\\share\\x"] {
             assert_eq!(on_disk(base, bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn json_set_root_array_append_promotes_null_root() {
+        use super::json_set;
+        use serde_json::{json, Value as J};
+
+        // Missing/null root promoted to array on RFC 6902 "/-" append.
+        let mut root = J::Null;
+        assert!(json_set(&mut root, "/-", json!("first")));
+        assert_eq!(root, json!(["first"]));
+
+        // Subsequent "/-" appends continue growing the root array.
+        assert!(json_set(&mut root, "/-", json!(2)));
+        assert!(json_set(&mut root, "/-", json!({"nested": true})));
+        assert_eq!(root, json!(["first", 2, {"nested": true}]));
+
+        // Normal object-key writes on a null root still promote to an object.
+        let mut obj = J::Null;
+        assert!(json_set(&mut obj, "/alpha", json!(10)));
+        assert!(json_set(&mut obj, "/beta", json!("ok")));
+        assert_eq!(obj, json!({"alpha": 10, "beta": "ok"}));
     }
 }
