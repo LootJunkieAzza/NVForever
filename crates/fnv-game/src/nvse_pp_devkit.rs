@@ -3,10 +3,8 @@
 //! Reads plain-text `.trait`, `.kit`, and `.txt` files under `Data/Devkit/` (including
 //! `Data/Devkit/Pre-Processor/` and `Data/Devkit/Mods/<Mod>/`) to populate [`PpState`]
 //! with extended item-mod slots, compatible slot mods, form traits, and akimbo sets
-//! [documented: GECK wiki `Devkit`, `Extended Item Mods System`, `Form Traits`,
-//! `GetFormTrait`, `IsAkimboForm`, `HasAkimboSet`, `GetAkimboWeaponsAlt`;
-//! `docs/spec-notes/ext-pp.md` §6; no plugin DLL, PDB, or third-party C++ source was
-//! consulted].
+//! (see `docs/spec-notes/ext-pp.md` §6 for the per-element `[hypothesis]`/`[design]`
+//! breakdown; no plugin DLL, PDB, or third-party C++ source was consulted).
 //!
 //! When no `Data/Devkit/` directory or matching files exist, this loader is a no-op and
 //! leaves unmodded vanilla state completely unchanged.
@@ -18,10 +16,10 @@ use fnv_sim::FormId;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-/// Data-relative root folder for ppNVSE Devkit text files [documented: GECK wiki `Devkit`].
+/// Data-relative root folder for ppNVSE Devkit text files (see `docs/spec-notes/ext-pp.md` §6).
 pub const DEVKIT_DIR: &str = "Devkit";
 
-/// File extensions recognized under `Data/Devkit/` [documented: GECK wiki `Devkit`].
+/// File extensions recognized under `Data/Devkit/` (see `docs/spec-notes/ext-pp.md` §6).
 pub const DEVKIT_EXTENSIONS: [&str; 3] = [".trait", ".kit", ".txt"];
 
 fn has_devkit_ext(rel: &str) -> bool {

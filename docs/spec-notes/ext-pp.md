@@ -84,17 +84,17 @@ own mod flags (as SetWeaponRefModFlags). On a form instance AttachMod turned no 
 slot on and gave 0 [observed: attach.vanilla]; a base form is taken the same
 [hypothesis]. Every other slot name is one of the Extended Item Mods System's, whose
 slots Devkit defines (§6): a name no Devkit file defines takes nothing and gives 0
-[observed: attach, "nvfslot" on an instance]. NVForever reads no Devkit, so its set of
-defined slots (`PpState::slots`) is empty and no extended slot can be filled until a
-loader exists; the attach/detach machinery behind it is built and tested with slots
-put in by the test. Attachments last for the session [hypothesis].
+[observed: attach, "nvfslot" on an instance]. When `Data/Devkit/` files are present,
+`crate::nvse_pp_devkit::load_devkit_from_data` populates `PpState::slots` and
+`PpState::slot_mods` (§6); when `Data/Devkit/` is absent (unmodded vanilla), `slots`
+stays empty and vanilla behaviour is unchanged. Attachments last for the session [hypothesis].
 
 | Function | NVForever |
 |---|---|
 | AttachMod `object slot [itemMod]` | on an inventory item a vanilla slot is turned on [documented: the first example]; an item mod given must be that slot's WMI [hypothesis]; elsewhere nothing, 0 [observed: attach.vanilla]. A defined named slot gets the mod, or with none loses the one it had [documented: notes]; the detach handlers run for the mod replaced or removed and the attach handlers for the new one [documented: OnAttachItemMod]; an undefined one nothing, 0 [observed: attach]. Returns 1 when something was done [hypothesis] |
 | GetAllAttachedMods `weapon` | a string map, slot name → item mod, of the vanilla slots on and the named ones [documented]; empty for a base form [observed: allmods.pistol] |
 | GetAllAttachedWeaponMods `weapon "slot"` (page GetAttachedMod) | the mod in that slot; no slot, none [hypothesis] |
-| GetAllModsInSlot `object [slot]` (page GetAllSlotMods) | the mods that can go in the slot as a string map of slot → mod, every slot's without one [documented]; without Devkit's lists a vanilla slot can take its WMI and a named slot the mod attached there [hypothesis] |
+| GetAllModsInSlot `object [slot]` (page GetAllSlotMods) | the mods that can go in the slot as a string map of slot → mod, every slot's without one [documented]; a vanilla slot can take its WMI, a named slot takes its Devkit-registered compatible mods (§6) and any mod attached there [hypothesis] |
 | HasExtendedMods `object [checkVanillaMods]` | the object has a mod in a named slot [hypothesis: "uses the extended mod system" read as having an extended mod], or, with the flag, its weapon has vanilla mods (a WMI slot filled): the 10mm pistol's base form gave 0 without the flag and 1 with it [observed: hasext.pistol, hasext.pistol.vanilla] |
 | OnAttachItemMod, OnDetachItemMod `priority udf runOn… "1" itemMod "2" object`, or `udf 0` | the handler, with its filters, or removed [documented: both pages' examples]; the udf gets the item mod and the object [documented]. runOnReconstruct/runOnDeconstruct are kept; named-slot attachments do not outlive a load, so they never fire on one |
 
@@ -133,33 +133,67 @@ path inside the game install, the original game's user folder
 [decision: CLAUDE.md charter; PR #1291 review]. This holds for every `mod_files` reader
 and writer, the INI functions and the array files included.
 
-## 6. Not read: Devkit
+## 6. Devkit loader
 
-ppNVSE's Devkit text files define form traits, item-mod slots and the mods they take,
-akimbo sets, and kit commands (the catalogue's `Kit::` entries, which are not script
-functions and not counted). NVForever does not read them [decision: a loader is a
-separate design; it would fill `PpState` and a trait store]. Until then:
+ppNVSE's Devkit text files under `Data/Devkit/` (`.trait`, `.kit`, `.txt`, including
+`Data/Devkit/Pre-Processor/` and `Data/Devkit/Mods/<Mod>/`) define form traits, extended
+item-mod slots and their compatible mods, and akimbo sets. `crate::nvse_pp_devkit`
+(`load_devkit_from_data`, called from `Game::new`) loads them from the active `mod_files`
+read roots; when `Data/Devkit/` is absent or empty it is a no-op so unmodded vanilla is
+unchanged. **Clean-room note:** ppNVSE's GitHub source code and plugin DLL/PDB were not
+consulted; every grammar detail below that is not verbatim-quoted from a public GECK wiki
+page is tagged `[hypothesis]` or `[design]`.
 
-- GetFormTrait (the catalogue's one name for the pages GetFormTrait, GetFormTraitType and
-  GetFormTraitSize), HasFormTrait: no trait exists: value 0, type −1 [documented: "Trait
-  does not exist"; observed: trait.pistol, 0 with no Devkit], size 0 [hypothesis].
-  SetFormTrait has no catalogue entry. HasFormTrait with the catalogue's arguments (index
-  first) did not compile in the game, so its argument list is a follow-up (§7).
-- IsAkimboForm, HasAkimboSet: 0 [observed: akimbo.pistol, akimboset.pistol, no Devkit];
-  GetAkimboWeaponsAlt writes no forms.
+- **File order**: `.trait` files are loaded before `.kit`/`.txt` files, each group sorted
+  case-insensitively by relative path `[design]`.
+- **Comments and tokens**: line comments starting with `;`, `//`, or `#` outside double
+  quotes are stripped; values are split on whitespace/commas while keeping `"..."` strings
+  intact `[hypothesis]`.
+- **Pre-Processor `.trait` files**: top-level `Type: 40` header is ignored, and each
+  `<Key>: <type tokens...>` line records a trait schema in `PpState::trait_schemas`
+  `[hypothesis]`.
+- **`Link: <form> { ... }`**: resolves `<form>` by EditorID or `0x`-prefixed FormID
+  `[hypothesis]`. Inside a `Link` block:
+  - `Slot: "<name>" { Add: <mod> { AttachedModel: "<path>" } }` registers the slot name
+    in `PpState::slots` and adds `<mod>` (with optional `AttachedModel` path) to the base
+    form's `PpState::slot_mods` `[hypothesis]`; `AttachedModel` is stored on
+    `SlotModEntry` for future visual attachment `[design]`. A top-level `Slot: "<name>"`
+    registers the slot name globally `[hypothesis]`.
+  - `Left: <form>` / `Right: <form>` (or inline `Akimbo:` / `AkimboSet: <left> <right>`)
+    inside `Link`, and top-level `AkimboSet: <akimbo> <left> <right>` (inline or braced
+    with `Left:` / `Right:`), populate `PpState::akimbo_sets` `[hypothesis]`.
+  - `Trait: <name> <values...>` or `<Key>: <values...>` populates `PpState::traits` for
+    the linked base form; each value token is parsed as a quoted string, finite number,
+    resolved form ref, or unquoted string `[hypothesis]`.
+- **Form trait functions**: `GetFormTrait` (the catalogue's one name for the pages
+  GetFormTrait, GetFormTraitType and GetFormTraitSize) and `HasFormTrait` read
+  `PpState::traits` (missing trait: value 0, type −1 [documented: "Trait does not
+  exist"; observed: trait.pistol, 0 with no Devkit], size 0 [hypothesis]).
+  `GetFormTraitType` returns `0` number, `1` form, `2` string, `3` array `[hypothesis:
+  same numbering as AX_GetType]`. Both `(index, form, key)` and `(form, key)` (defaulting
+  index to `0`) argument orders are accepted `[design: accepts both the catalogue's
+  index-first order and the form-first order]`. `GetFormTrait`'s `linkedForm`,
+  `linkedKey`, and `Priority` parameters are currently ignored `[design]`. SetFormTrait
+  has no catalogue entry. HasFormTrait with the catalogue's arguments (index first) did
+  not compile in the game, so its catalogue argument list stays a follow-up (§7).
+- **Akimbo functions**: `IsAkimboForm`, `HasAkimboSet`, and `GetAkimboWeaponsAlt` read
+  `PpState::akimbo_sets` (with no Devkit: 0 / no forms [observed: akimbo.pistol,
+  akimboset.pistol]).
 
 ## 7. Follow-ups
 
 - **Engine**: the iron sights (`nvforever::iron_sights`) look for the default node, not
   `Game::pp_sighting_node`; the weapon wear (`fnv_combat::condition::weapon_wear`) does
-  not read `Game::pp_degradation_mult`.
+  not read `Game::pp_degradation_mult`; `SlotModEntry::attached_model` is stored but not
+  yet spawned onto weapon meshes.
 - **Catalogue**: GetWeaponDegradationMult, GetFormTraitType and GetFormTraitSize share
   another function's catalogue name (their pages carry its template name), so scripts
   calling them by their own names do not compile yet; `nvse_pp` answers the names.
 - **Catalogue**: HasFormTrait's arguments (above); AX_Find's deep flag and
   CreateFormInstance's key are optional in the catalogue but the calls without them did
   not compile in the game [observed]; the catalogue is left as the pages give it.
-- Devkit (§6).
+- **Devkit**: `GetFormTrait`'s `linkedForm`, `linkedKey`, and `Priority` parameters are
+  not yet implemented (§6).
 
 ## 8. Lab
 

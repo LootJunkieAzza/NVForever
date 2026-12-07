@@ -78,8 +78,9 @@ pub type AxKey = (Option<FormId>, String);
 /// An AX key's entries: the key as first given and the entries (`None` a nulled one).
 pub type AxList = (String, Vec<Option<XVal>>);
 
-/// One Devkit-registered compatible item mod for an extended slot
-/// [documented: GECK wiki `Extended Item Mods System` / `Kit::AttachedModel`].
+/// One Devkit-registered compatible item mod for an extended slot (`[hypothesis]` /
+/// `[design]`: see `docs/spec-notes/ext-pp.md` §6; `attached_model` is stored for future
+/// visual attachment).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SlotModEntry {
     pub item_mod: FormId,
@@ -605,8 +606,8 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
             }
             let lower = slot.trim().to_lowercase();
             // A slot name Devkit does not define attaches nothing and gives 0 [observed: pp
-            // probe attach, "nvfslot"]; NVForever reads no Devkit (§6), so `slots` stays
-            // empty outside tests until a loader fills it.
+            // probe attach, "nvfslot"]; `slots` is populated by `crate::nvse_pp_devkit`
+            // when `Data/Devkit/` files exist and stays empty on unmodded vanilla (§6).
             if !g.pp.slots.contains(&lower) {
                 return Some(Ok(zero));
             }
@@ -673,16 +674,14 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
             slots.retain(|(s, _)| want.is_empty() || s.to_lowercase() == want);
             slot_map(g, slots)
         }
-        // `object [checkVanillaMods]`: the object has a mod in an extended slot or
-        // Devkit-defined extended slot definitions, or, with the flag, vanilla mods: the
-        // 10mm pistol's base form, with no extended mod and its three WMI slots filled,
-        // gives 0 without the flag and 1 with it [observed: pp probes hasext.pistol,
-        // hasext.pistol.vanilla].
+        // `object [checkVanillaMods]`: the object has a mod attached in an extended slot
+        // (not merely Devkit slot definitions on its base form), or, with the flag,
+        // vanilla mods: the 10mm pistol's base form, with no extended mod and its three
+        // WMI slots filled, gives 0 without the flag and 1 with it [observed: pp probes
+        // hasext.pistol, hasext.pistol.vanilla].
         "hasextendedmods" => {
             let Some(object) = form(args, 0) else { return Some(Ok(zero)) };
-            let base = g.unclone(g.pp_base(object));
-            let ext = g.pp.attached.get(&object).is_some_and(|m| !m.is_empty())
-                || g.pp.slot_mods.get(&base).is_some_and(|m| !m.is_empty());
+            let ext = g.pp.attached.get(&object).is_some_and(|m| !m.is_empty());
             let vanilla = num(args, 1).unwrap_or(0.0) != 0.0 && (1..=3u8).any(|s| g.pp_vanilla_mod(object, s).is_some());
             yes(ext || vanilla)
         }
@@ -753,8 +752,10 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
             };
             XVal::Array(g.ext.new_array(ArrayKind::List, entries))
         }
-        // Form traits populated by `crate::nvse_pp_devkit` [documented: GetFormTrait,
-        // GetFormTraitType, GetFormTraitSize, HasFormTrait].
+        // Form traits populated by `crate::nvse_pp_devkit` (see docs/spec-notes/ext-pp.md §6).
+        // Both `(form, key)` (index 0) and `(index, form, key)` argument orders are accepted
+        // [design]; `GetFormTrait`'s `linkedForm`, `linkedKey`, and `Priority` parameters
+        // are currently ignored [design].
         "getformtrait" | "getformtraittype" | "hasformtrait" => {
             let (idx, parent, key) = match (args.first(), args.get(1), args.get(2)) {
                 (Some(XVal::Ref(_)), _, _) => (Some(0usize), form(args, 0), text(args, 1)),
@@ -768,6 +769,8 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
             match name {
                 "hasformtrait" => yes(entry.is_some()),
                 "getformtrait" => entry.cloned().unwrap_or(zero),
+                // -1 [documented: "Trait does not exist"]; 0 number, 1 form, 2 string,
+                // 3 array [hypothesis: same numbering as AX_GetType].
                 _ => XVal::Num(match entry {
                     None => -1.0,
                     Some(XVal::Num(_)) => 0.0,

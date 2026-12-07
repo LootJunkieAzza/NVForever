@@ -448,10 +448,13 @@ AkimboSet: Gun {
     assert_eq!(g.pp.trait_schemas.get("recoilamount").map(Vec::as_slice), Some(&["int".to_string(), "int".to_string()][..]));
 
     // Extended slot + compatible mod + attached model path wired.
+    // Defining a Devkit slot on the base form does NOT make HasExtendedMods return 1
+    // until an extended mod is actually attached (ext-pp.md §3).
     assert!(g.pp.slots.contains("rail"));
-    assert_eq!(val(&mut g, "HasExtendedMods Gun"), x(1.0));
+    assert_eq!(val(&mut g, "HasExtendedMods Gun"), x(0.0));
     assert_eq!(query(&mut g, "array_var a\nlet a := GetAllModsInSlot Gun \"Rail\"\nSetFunctionValue a[\"Rail\"]"), XVal::Ref(IMOD2));
     assert_eq!(val(&mut g, "AttachMod Gun \"Rail\" Silencer"), x(1.0));
+    assert_eq!(val(&mut g, "HasExtendedMods Gun"), x(1.0));
     assert_eq!(val(&mut g, "GetAllAttachedWeaponMods Gun \"rail\""), XVal::Ref(IMOD2));
     let slot_entry = &g.pp.slot_mods[&FormId(WEAP)]["rail"].1[0];
     assert_eq!(slot_entry.item_mod, FormId(IMOD2));
@@ -475,4 +478,3 @@ AkimboSet: Gun {
     assert_eq!(query(&mut g, "ref l\nref r\nGetAkimboWeaponsAlt Gun l r\nSetFunctionValue l"), XVal::Ref(AMMO_A));
     assert_eq!(query(&mut g, "ref l\nref r\nGetAkimboWeaponsAlt Gun l r\nSetFunctionValue r"), XVal::Ref(AMMO_B));
 }
-
