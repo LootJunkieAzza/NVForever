@@ -101,10 +101,10 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// tables' views), which an older build would ignore without saying so.
 /// 198 adds the host's lobby settings, every row by key ([`crate::repl::Effect::Lobby`],
 /// tag 11), which an older guest cannot unpack.
-/// 227: a casino's weapon check on the host reaches every guest in the host's place (the
+/// 210: a casino's weapon check on the host reaches every guest in the host's place (the
 /// reliable effect [`crate::repl::Effect::Checkpoint`] is sent to the guests that did not
 /// receive it before), which an older guest never acts on, so its weapons stay with it.
-pub const VERSION: u8 = 227;
+pub const VERSION: u8 = 210;
 
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
