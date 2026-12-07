@@ -101,10 +101,10 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// tables' views), which an older build would ignore without saying so.
 /// 198 adds the host's lobby settings, every row by key ([`crate::repl::Effect::Lobby`],
 /// tag 11), which an older guest cannot unpack.
-/// 215: a player's state carries the item it last used and a use counter
+/// 242: a player's state carries the item it last used and a use counter
 /// ([`PlayerState::use_kind`], [`PlayerState::uses`]), for the others' stand-ins to eat,
 /// drink or inject.
-pub const VERSION: u8 = 215;
+pub const VERSION: u8 = 242;
 
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
