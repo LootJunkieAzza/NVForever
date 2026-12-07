@@ -141,8 +141,8 @@ A refused action is dropped and counted (`Session::guard_stats`). A guest's stat
   the way the shot went) and what the scripts' hit blocks read (`GetHit3DData`,
   `GetHitExtendedFlag 7`). The same goes the other way: the host's NPCs' hits on a guest's
   player carry their effects.
-- The host's checks (guard rules): the ammunition must be one the weapon loads; the blast and
-  blast form must be an explosion and the poison form an item a player can carry; a point must lie within
+- The host's checks (guard rules): the ammunition must be one the weapon loads; the blast
+  form must be an explosion and the poison form an item a player can carry; a point must lie within
   `BLAST_REACH` (30000 units) of the guest's feet, and is only used within `HIT_POINT_REACH`
   (768 units, [design]: a large creature's reach and about a second of a fast one's run) of the
   target, as the guest's copy of a moving actor is a little behind. A hit that fails a check
