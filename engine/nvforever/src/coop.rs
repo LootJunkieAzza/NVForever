@@ -1141,8 +1141,7 @@ fn lobby(
     mut coop: ResMut<Coop>,
     mut asks: MessageReader<LobbyRequest>,
     mut state: ResMut<LobbyState>,
-    switch: Res<CoopSwitch>,
-    split: Option<Res<nvf_play::split_screen::SplitScreen>>,
+    (switch, split): (Res<CoopSwitch>, Option<Res<nvf_play::split_screen::SplitScreen>>),
     (progress, script, solo): LobbyProgressParams,
     (main_menu, mut loads): (Option<Res<nvf_play::main_menu::MainMenu>>, MessageWriter<nvf_play::save::LoadRequest>),
 ) {
