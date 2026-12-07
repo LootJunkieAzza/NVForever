@@ -1680,7 +1680,8 @@ mod tests {
         let header = header(&world, SaveKind::Auto, &base, &engine);
         world.insert_resource(SoloBase(Some(Box::new(Solo { game: base, engine, header }))));
         {
-            let game = &mut world.resource_mut::<ScriptState>().rt.as_mut().unwrap().game;
+            let mut state = world.resource_mut::<ScriptState>();
+            let game = &mut state.rt.as_mut().unwrap().game;
             game.player.xp = 4321.0;
             game.player.level = Some(7);
             game.player.perks.insert(fnv_sim::FormId(0x4242), 1);
