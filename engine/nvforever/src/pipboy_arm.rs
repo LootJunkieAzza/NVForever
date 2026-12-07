@@ -838,6 +838,9 @@ impl DeviceVisibility<'_, '_> {
 type PointerPoseInputs<'w, 's> = (Query<'w, 's, Ref<'static, GlobalTransform>>, DeviceVisibility<'w, 's>);
 type TouchPointerInput<'w> = (Option<Res<'w,nvf_play::pipboy::PointerPresentationChanged>>, Option<Res<'w,nvf_play::pad::pointer::PadPointer>>, Option<ResMut<'w,nvf_play::pipboy::touch_items::TouchItems>>, Option<Res<'w,nvf_play::ui_pointer::TouchUiCapture>>);
 
+/// The ease and the turn that were on the arm when the screen was last posed (see `face_step_on_arm`).
+type TurnOnArm = (f32, nvf_play::pipboy::glance::GlanceFace);
+
 #[allow(clippy::too_many_arguments)]
 fn follow_pointer(
     pip: Res<PipBoy>,
@@ -851,7 +854,7 @@ fn follow_pointer(
     binds: Res<Assets<SkinnedMeshInverseBindposes>>,
     mouse: nvf_play::pad::ActionButtons<MouseButton>,
     mut aid: ResMut<PipBoyAid>,
-    (mut aid_over, mut settle, mut was_on): (Local<Option<Page>>, Local<FaceSettle>, Local<(f32, nvf_play::pipboy::glance::GlanceFace)>),
+    (mut aid_over, mut settle, mut was_on): (Local<Option<Page>>, Local<FaceSettle>, Local<TurnOnArm>),
     mut out: MessageWriter<PipBoyInput>,
     (changed, pad_pointer, mut touch, overlay): TouchPointerInput<'_>,
     #[cfg(any(target_os = "android", test))] mut geometry: Option<ResMut<crate::touch::pipboy_model::Geometry>>,
