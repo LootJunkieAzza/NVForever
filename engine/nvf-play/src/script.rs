@@ -745,7 +745,7 @@ impl Runtime {
         // `GameConfig::modal_message_boxes`). With actors living by their packages, the
         // packages' scripts and idles run from the first frame (the residents ask for the
         // same interval when they start).
-        let cfg = GameConfig { frame_seconds: 1.0 / 60.0, package_interval: packages.then_some(PACKAGE_INTERVAL), ..GameConfig::default() };
+        let cfg = GameConfig { frame_seconds: 1.0 / 60.0, package_interval: packages.then_some(PACKAGE_INTERVAL), resolve_scripted_dismemberment: true, ..GameConfig::default() };
         let mut game = Game::new(data, World::new(sim.forms, sim.refs, sim.world.config()), cfg);
         if let Some(tweaks) = tweaks {
             game.bind_stewie_stat_settings(tweaks);
@@ -1704,6 +1704,27 @@ pub fn activate_by_hand(script: Option<&mut ScriptState>, sim: &mut SimState, ta
     }
 }
 
+/// Preserve the committed item and quantity even if OnAdd or a later script
+/// consumes the entire stack before the engine reports the reference change.
+pub(crate) fn scripted_pickups(events: &[Event], skip: &BTreeSet<usize>) -> Vec<RefChanged> {
+    let mut pickups = Vec::new();
+    for (index, e) in events.iter().enumerate() {
+        // By-hand activations already publish their committed pickup in activate.rs.
+        if skip.contains(&index) {
+            continue;
+        }
+        let EventKind::Activated { reference, by, outcome: Some(value) } = &e.kind else { continue };
+        if value["result"] != "picked_up" {
+            continue;
+        }
+        let Some(activation) = crate::script_events::activation_from_json(value) else { continue };
+        let fnv_sim::world::Outcome::PickedUp { item, count, .. } = activation.outcome else { continue };
+        let change = RefChanged { transfer: Some((item, count)), ..RefChanged::picked_up(reference.0, by.0) };
+        pickups.push(change);
+    }
+    pickups
+}
+
 // ---- effects context -----------------------------------------------------------------
 
 struct PlayCtx<'a> {
@@ -2100,7 +2121,7 @@ impl Plugin for ScriptPlugin {
             .init_resource::<ClockScale>()
             .init_resource::<PlayerTimeScale>()
             .add_plugins((crate::script_hud::ScriptHudPlugin, crate::script_draw::ScriptDrawPlugin, crate::dialogue::DialoguePlugin))
-            .add_systems(Update, (take_pending_game, crate::script_hud::menu_keys, crate::tutorial_menu::keys, run_scripts, start_world_aids, sync_locks, walk_player, hold_player, time_multiplier, exit_game, exit_to_main_menu_event, crate::query_job::exit_when_done).chain().in_set(PlaySet::Scripts))
+            .add_systems(Update, (take_pending_game, crate::script_hud::menu_keys, crate::tutorial_menu::keys, (sync_player_heading_to_sim, run_scripts, apply_script_player_heading).chain(), start_world_aids, sync_locks, walk_player, hold_player, time_multiplier, exit_game, exit_to_main_menu_event, crate::query_job::exit_when_done).chain().in_set(PlaySet::Scripts))
             .add_systems(
                 Last,
                 (
@@ -2877,6 +2898,11 @@ pub(crate) fn run_scripts(
         rt.game.loading = loading;
         if !rt.game.paused() {
             crate::script_trigger::update(rt, &play, &phys, player_capsule, joining.is_some());
+            if let Some(contacts) = crate::phys::itr_contacts::collect(&rt.game, &mut phys, &rt.triggers.inside) {
+                with_ray_caster(&mut phys, &play.0, location.world, || rt.game.update_itr_contacts(contacts));
+            } else {
+                rt.game.update_itr_contacts(Default::default());
+            }
         }
         rt.game.cfg.frame_seconds = dt;
         // Scripts' GetFallTimeElapsed (`fnv_game::nvse_gaps`).
@@ -2992,20 +3018,9 @@ pub(crate) fn run_scripts(
         info!("script: EnableLoadingMenu with no move of the player: no loading screen (a screen without travel is not built)");
     }
     let mut sent = BTreeSet::new();
-    // References a script had an actor other than the player pick up this frame (Ringo
-    // taking his own ammo at the start of Ghost Town Gunfight, #3918): not the player's
-    // deed. A pick-up by the player in the same frame wins.
-    let mut takers: std::collections::HashMap<u32, Option<u32>> = std::collections::HashMap::new();
-    for e in &events {
-        if let EventKind::Activated { reference, by, outcome: Some(v) } = &e.kind {
-            if v["result"] == "picked_up" {
-                let other = (*by != FormId::PLAYER_REF).then_some(by.0);
-                let t = takers.entry(reference.0).or_insert(other);
-                if other.is_none() {
-                    *t = None;
-                }
-            }
-        }
+    for pickup in scripted_pickups(&events, &skip) {
+        sent.insert(pickup.form_id);
+        changed.write(pickup);
     }
     let feet = phys.player.as_ref().map(|c| c.feet);
     // A co-op guest's quests are the host's: the guest's game shows those messages
@@ -3017,7 +3032,7 @@ pub(crate) fn run_scripts(
         match e {
             ScriptEffect::RefChanged(id) => {
                 if sent.insert(id) {
-                    changed.write(RefChanged { taker: takers.get(&id).copied().flatten(), ..RefChanged::new(id) });
+                    changed.write(RefChanged::new(id));
                 }
             }
             ScriptEffect::Fade { form_id, fade_in } => {
@@ -3066,6 +3081,13 @@ pub(crate) fn run_scripts(
                     note.text = crate::lockpick::help::expand_keys(&note.text, b);
                 }
                 info!("on screen: {}", note.text.trim().replace('\n', " / "));
+                if !note.already_queued {
+                    rt.game.notify_corner_message(
+                        &note.text,
+                        note.icon.as_deref().unwrap_or(""),
+                        f64::from(note.seconds.unwrap_or(2.0)),
+                    );
+                }
                 corner.push(note);
             }
             ScriptEffect::Quest(n) if guest && !matches!(n, crate::script_events::QuestNotice::Discovered(_)) => {
@@ -3101,6 +3123,62 @@ pub(crate) fn run_scripts(
         }
     }
     rt.game.hud.sync_corner_queue(corner.total());
+}
+
+/// Mirror the live player view's heading into `SimState`'s player reference right before
+/// scripts tick so `player.GetAngle Z` observes changes made during `PlaySet::Activation`
+/// rather than the pre-activation snapshot from `PlaySet::Physics` (`player::sync_sim`)
+/// [hypothesis: scripts reading `player.GetAngle Z` see same-frame heading changes]. An
+/// unapplied script heading write (`Game::player_heading`) is preserved until
+/// [`apply_script_player_heading`] consumes it [design]. X pitch is left untouched as on
+/// main pending `docs/handoff/observer-checks.md` check #124.
+pub(crate) fn sync_player_heading_to_sim(
+    player: Option<Res<crate::player::Player>>,
+    script: Res<ScriptState>,
+    mut sim: ResMut<SimState>,
+) {
+    let Some(player) = player else { return };
+    if sim.world.peek(FormId::PLAYER_REF).is_none() {
+        return;
+    }
+    if script.rt.as_ref().is_some_and(|rt| rt.game.player_heading.is_some()) {
+        return;
+    }
+    let Ok(s) = sim.world.get(FormId::PLAYER_REF) else { return };
+    s.rot[2] = player.heading;
+}
+
+/// Apply any player Z heading write made by scripts this frame (`SetAngle`, `SetAngleEx`,
+/// `RotateAroundPoint`, `Rotate`) to [`crate::player::Player`]'s live view heading, and
+/// mirror the normalized result back into `SimState` [hypothesis: player Z `SetAngle` /
+/// `SetAngleEx` / `Rotate` writes update the live camera heading]. X pitch is intentionally
+/// left untouched pending `docs/handoff/observer-checks.md` check #124.
+///
+/// NVForever choices [design]:
+/// - Heading is normalized into `[0, 2pi)` via `rem_euclid(TAU)`.
+/// - Non-finite values are skipped rather than poisoning view heading.
+/// - Pending writes are drained and ignored while `ViewDriven(true)` (an animation owns
+///   the first-person camera).
+///
+/// Zero-cost no-op when no script wrote the player's Z heading.
+pub(crate) fn apply_script_player_heading(
+    mut script: ResMut<ScriptState>,
+    mut player: Option<ResMut<crate::player::Player>>,
+    mut sim: ResMut<SimState>,
+    view_driven: Option<Res<crate::player::ViewDriven>>,
+) {
+    let Some(rt) = script.rt.as_mut() else { return };
+    let Some(rot_z) = rt.game.take_player_heading() else { return };
+    if view_driven.as_deref().is_some_and(|v| v.0) {
+        return;
+    }
+    let Some(player) = player.as_deref_mut() else { return };
+    if rot_z.is_finite() {
+        player.heading = rot_z.rem_euclid(std::f32::consts::TAU);
+        if let Ok(s) = sim.world.get(FormId::PLAYER_REF) {
+            s.rot[2] = player.heading;
+        }
+    }
 }
 
 /// The control groups scripts turned off or on this frame reach the player's controls
@@ -3817,5 +3895,81 @@ mod start_menu_frames_tests {
         let b: Arc<str> = Arc::from("Other (02000800) in Other.esp");
         let line = slowest_line(&[(fnv_sim::FormId(0x0100_0ADA), a, Duration::from_micros(12_500)), (fnv_sim::FormId(0x0200_0800), b, Duration::from_micros(300))]);
         assert_eq!(line, "McmQuest (01000ADA) in Mod.esp 12.5 ms, Other (02000800) in Other.esp 0.3 ms");
+    }
+}
+
+#[cfg(test)]
+mod player_angle_tests {
+    use super::*;
+
+    #[test]
+    fn script_player_heading_syncs_and_leaves_pitch_untouched() {
+        use bevy::ecs::system::RunSystemOnce;
+
+        let lo = Box::leak(Box::new(fnv_esm::LoadOrder::new(&[]).unwrap()));
+        let schema = Box::leak(Box::<fnv_esm::Schema>::default());
+        let index = Box::leak(Box::<fnv_world::WorldIndex>::default());
+        let mut sim = SimState::new_with_mod_roots(lo, schema, index, &[]);
+        sim.world.get(FormId::PLAYER_REF).unwrap().rot = [0.0, 0.0, 90.0f32.to_radians()];
+
+        let mut app = App::new();
+        app.insert_resource(sim)
+            .insert_resource(ScriptState::over_no_plugins())
+            .insert_resource(crate::player::Player {
+                heading: 90.0f32.to_radians(),
+                pitch: 12.0f32.to_radians(),
+                eye_height: crate::player::EYE_HEIGHT,
+                feet: [0.0; 3],
+                body_eye: None,
+                body_view: None,
+                placed: None,
+            })
+            .insert_resource(crate::player::ViewDriven(false));
+
+        // Vanilla / no-write path: apply_script_player_heading is a no-op.
+        app.world_mut().run_system_once(apply_script_player_heading).unwrap();
+        let p = *app.world().resource::<crate::player::Player>();
+        assert!((p.pitch.to_degrees() - 12.0).abs() < 1e-4);
+        assert!((p.heading.to_degrees() - 90.0).abs() < 1e-4);
+
+        // Same-frame heading change in PlaySet::Activation mirrors to SimState before scripts;
+        // script SetAngle Z applies back to Player::heading while X pitch stays untouched.
+        app.world_mut().resource_mut::<crate::player::Player>().heading += 5.0f32.to_radians();
+        app.world_mut().run_system_once(sync_player_heading_to_sim).unwrap();
+        {
+            let rot = app.world().resource::<SimState>().world.peek(FormId::PLAYER_REF).unwrap().rot;
+            assert!((rot[2].to_degrees() - 95.0).abs() < 1e-4, "sync_player_heading_to_sim exposes heading: {}", rot[2].to_degrees());
+            // Script writes both SetAngle X 80 and SetAngle Z 120: only Z syncs to view.
+            let target_z = 120.0f32.to_radians();
+            app.world_mut().resource_mut::<SimState>().world.get(FormId::PLAYER_REF).unwrap().rot[0] = 80.0f32.to_radians();
+            app.world_mut().resource_mut::<SimState>().world.get(FormId::PLAYER_REF).unwrap().rot[2] = target_z;
+            app.world_mut().resource_mut::<ScriptState>().rt.as_mut().unwrap().game.player_heading = Some(target_z);
+        }
+        app.world_mut().run_system_once(apply_script_player_heading).unwrap();
+        let p = *app.world().resource::<crate::player::Player>();
+        assert!((p.heading.to_degrees() - 120.0).abs() < 1e-4, "script Z heading applied: {}", p.heading.to_degrees());
+        assert!((p.pitch.to_degrees() - 12.0).abs() < 1e-4, "X pitch must not be overwritten: {}", p.pitch.to_degrees());
+
+        // Negative Z normalizes to [0, 360) and mirrors back to SimState; sync_player_heading_to_sim
+        // preserves pending script writes before apply_script_player_heading consumes them.
+        {
+            let mut st = app.world_mut().resource_mut::<ScriptState>();
+            st.rt.as_mut().unwrap().game.player_heading = Some((-10.0f32).to_radians());
+        }
+        app.world_mut().run_system_once(sync_player_heading_to_sim).unwrap();
+        app.world_mut().run_system_once(apply_script_player_heading).unwrap();
+        let p = *app.world().resource::<crate::player::Player>();
+        assert!((p.heading.to_degrees() - 350.0).abs() < 1e-4, "heading normalized: {}", p.heading.to_degrees());
+        assert!((p.pitch.to_degrees() - 12.0).abs() < 1e-4, "X pitch still untouched: {}", p.pitch.to_degrees());
+        let rot = app.world().resource::<SimState>().world.peek(FormId::PLAYER_REF).unwrap().rot;
+        assert!((rot[2].to_degrees() - 350.0).abs() < 1e-4);
+
+        // ViewDriven(true) suppresses script heading writeback while still draining pending writes.
+        app.world_mut().resource_mut::<crate::player::ViewDriven>().0 = true;
+        app.world_mut().resource_mut::<ScriptState>().rt.as_mut().unwrap().game.player_heading = Some(0.0);
+        app.world_mut().run_system_once(apply_script_player_heading).unwrap();
+        let p = *app.world().resource::<crate::player::Player>();
+        assert!((p.heading.to_degrees() - 350.0).abs() < 1e-4, "ViewDriven ignores script heading write");
+        assert_eq!(app.world_mut().resource_mut::<ScriptState>().rt.as_mut().unwrap().game.take_player_heading(), None);
     }
 }
