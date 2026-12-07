@@ -101,11 +101,11 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// tables' views), which an older build would ignore without saying so.
 /// 198 adds the host's lobby settings, every row by key ([`crate::repl::Effect::Lobby`],
 /// tag 11), which an older guest cannot unpack.
-/// 226: a guest's perks and traits for the host (`repl::pack_perks`, item kind 0x15), and the
+/// 239: a guest's perks and traits for the host (`repl::pack_perks`, item kind 0x15), and the
 /// messages and sounds the host's scripts show or play for one player alone
 /// ([`crate::repl::Effect::Shown`], [`crate::repl::Effect::Heard`]), which an older build
 /// cannot unpack.
-pub const VERSION: u8 = 226;
+pub const VERSION: u8 = 239;
 
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
