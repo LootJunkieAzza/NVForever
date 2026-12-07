@@ -175,6 +175,13 @@ pub fn shown(ui: &Ui, t: TileId) -> bool {
 
 /// Whether a tile's own `target` is true.
 pub fn targets(ui: &Ui, t: TileId) -> bool {
+    // A <hotrect> is interactive by default: the files that mean "not this one" say so
+    // with an explicit <target> 0 (the vanilla backgrounds do), and a hotrect that omits
+    // the trait is a button the file meant to be clickable (#6529, MCM's Scale buttons;
+    // the same gap as #6496's _PCButton_ path). Every other kind still needs the trait.
+    if ui.tile(t).kind == "hotrect" && ui.tile(t).get("target").is_none() {
+        return true;
+    }
     flag(ui, t, "target")
 }
 
@@ -811,6 +818,32 @@ mod tests {
         assert_eq!(hit(&ui, &[menu], (705.0, 305.0), &no_measure), None);
         // The image target, at alpha 255 by default; the hotrect at alpha 0 above was hit.
         assert_eq!(hit(&ui, &[menu], (705.0, 115.0), &no_measure).map(|h| h.tile), Some(id(&ui, "TestMenu/Main/Arrow")));
+    }
+
+    /// #6529: a <hotrect> that omits <target> is interactive by default (MCM's Scale
+    /// buttons), while one that says <target> 0 stays a background.
+    #[test]
+    fn a_hotrect_without_target_is_hit_and_one_with_target_zero_is_not() {
+        let src = MemSource::default().with(
+            "m.xml",
+            r#"<menu name="HotMenu">
+              <hotrect name="Implicit"> <x> 10 </x> <y> 10 </y> <width> 200 </width> <height> 50 </height> <depth> 1 </depth> </hotrect>
+              <hotrect name="Explicit"> <target> &false; </target> <x> 10 </x> <y> 80 </y> <width> 200 </width> <height> 50 </height> <depth> 1 </depth> </hotrect>
+              <hotrect name="Behind"> <target> &true; </target> <x> 0 </x> <y> 0 </y> <width> 800 </width> <height> 600 </height> <depth> 0 </depth> </hotrect>
+            </menu>"#,
+        );
+        let mut ui = Ui::new();
+        let menu = ui.load_menu(&src, "m.xml").unwrap();
+        ui.update();
+        // The omitted-target hotrect takes the pointer where it stands.
+        let h = hit(&ui, &[menu], (50.0, 30.0), &no_measure).unwrap();
+        assert_eq!(h.tile, id(&ui, "HotMenu/Implicit"));
+        // The explicit-target-0 hotrect does not: the click falls through to what is behind.
+        let h = hit(&ui, &[menu], (50.0, 100.0), &no_measure).unwrap();
+        assert_eq!(h.tile, id(&ui, "HotMenu/Behind"), "target 0 stays a background");
+        // targets() agrees with the pointer.
+        assert!(targets(&ui, id(&ui, "HotMenu/Implicit")), "omitted target on a hotrect is a target");
+        assert!(!targets(&ui, id(&ui, "HotMenu/Explicit")), "explicit target 0 is not a target");
     }
 
     #[test]
