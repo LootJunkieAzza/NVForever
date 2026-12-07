@@ -618,7 +618,7 @@ impl Plugin for CoopPlugin {
             .add_systems(Update, (leave::guest_leaves.before(crate::handoff::leave), leave::tell_ended))
             .add_systems(Last, leave::host_ends)
             .init_resource::<LitPuppets>()
-            .add_systems(Update, (stand_ins, second_listener, draw, scene::hide_players_in_scene, peer_lights, swimmers, peer_pipboys, peer_emotes).chain().after(nvf_play::PlaySet::Sync).before(crate::locomotion::walk_test))
+            .add_systems(Update, (stand_ins, second_listener, draw, scene::hide_players_in_scene, peer_lights, swimmers, peer_pipboys, peer_uses, peer_emotes).chain().after(nvf_play::PlaySet::Sync).before(crate::locomotion::walk_test))
             .add_systems(Update, (progress::progress, story::share_story).chain().after(take_events));
     }
 }
@@ -1435,6 +1435,8 @@ struct Peer {
     /// The attack and reload counters played up to (None until the first state: those
     /// before it are not played).
     played: Option<(u16, u16)>,
+    /// Its use counter, to play the items it uses from (`puppet_use.rs`).
+    uses: net::UseWatch,
     /// When its last attack was played (seconds of `Time`).
     attacked_at: Option<f32>,
     /// Its look, once heard: `Some(None)` for the player record's own (no character
@@ -1584,6 +1586,8 @@ struct Doing<'w> {
     pipboy: Option<Res<'w, nvf_play::pipboy::PipBoy>>,
     /// The emote this player plays (`emote_play`).
     emote: Option<Res<'w, crate::emote_play::LocalEmote>>,
+    /// The items this player has used (`puppet_use`): the last one's kind and the count.
+    used: Option<Res<'w, crate::puppet_use::LocalUse>>,
 }
 
 /// This player is in a menu, the pause menu or a conversation (not photo mode or the free
@@ -1657,6 +1661,9 @@ fn send(coop: Res<Coop>, player: Option<Res<Player>>, loc: Option<Res<Location>>
         s.light = doing.flashlight_look.as_deref().copied().unwrap_or_default().wire(nvf_play::interface::pipboy_rgb());
     }
     s.flags = flags;
+    if let Some(u) = doing.used.as_deref() {
+        (s.use_kind, s.uses) = (u.kind, u.uses);
+    }
     s.pipboy = if doing.pipboy.as_deref().is_some_and(|p| p.open()) { PIPBOY_UP } else { 0 };
     if doing.phys.as_ref().and_then(|p| p.player.as_ref()).is_some_and(|c| c.swimming) {
         s.more |= net::more_flag::SWIMMING;
@@ -3938,6 +3945,24 @@ fn peer_pipboys(coop: Res<Coop>, loc: Option<Res<Location>>, out: Option<ResMut<
     }
 }
 
+/// The items the other players used since the last frame, for their puppets here to eat,
+/// drink or inject (`puppet_use.rs`): a counter that moved in a state seen after the first
+/// (`net::UseWatch`). Every peer's counter is followed wherever they are; one in another
+/// place, down or lost shows nothing.
+fn peer_uses(mut coop: ResMut<Coop>, loc: Option<Res<Location>>, out: Option<ResMut<crate::puppet_use::PeerUses>>) {
+    let Some(mut out) = out else { return };
+    let here = loc.as_deref().map(place_of);
+    let ids: Vec<u8> = coop.peers.keys().copied().collect();
+    for id in ids {
+        let Some(p) = coop.peers.get_mut(&id) else { continue };
+        let Some(s) = p.samples.back().map(|&(_, s)| s) else { continue };
+        let kind = p.uses.note(&s);
+        if let Some(kind) = kind.filter(|_| Some(s.place) == here && !p.lost && !s.has(flag::DOWN)) {
+            out.0.push((p.reference(id), kind));
+        }
+    }
+}
+
 /// The emote each other player plays, for their puppet here (`emote_play::puppets`): the
 /// state their last sample carries, for the players in this place that are neither lost nor
 /// down. A player with no emote (`id` 0) is left out, which ends theirs.
@@ -4635,6 +4660,39 @@ mod tests {
         app.world_mut().resource_mut::<Coop>().peers.get_mut(&1).unwrap().lost = true;
         app.update();
         assert!(wants(&app).is_empty(), "lost");
+    }
+
+    /// A peer's item use reaches its puppet once per step of the counter, not for the
+    /// counter the peer is first seen with (a late join or a rejoin), and not while the
+    /// peer is away, down or lost (the counter is still followed).
+    #[test]
+    fn a_players_item_use_is_played_once_and_not_on_a_late_join() {
+        use net::use_kind;
+        let mut app = App::new();
+        app.init_resource::<crate::puppet_use::PeerUses>();
+        app.insert_resource(Location { world: 0xA001, interior: None });
+        app.insert_resource(Coop::new("A".into()));
+        app.add_systems(Update, peer_uses);
+        let at = PlayerState::at(Place::Exterior(0xA001), [0.0; 3], 0.0);
+        let taken = |app: &mut App| std::mem::take(&mut app.world_mut().resource_mut::<crate::puppet_use::PeerUses>().0);
+        set_peer(&mut app, Some(PlayerState { use_kind: use_kind::EAT, uses: 4, ..at }));
+        app.update();
+        assert!(taken(&mut app).is_empty(), "joined late: the uses before are not replayed");
+        app.update();
+        assert!(taken(&mut app).is_empty(), "the same counter");
+        set_peer(&mut app, Some(PlayerState { use_kind: use_kind::DRINK, uses: 5, ..at }));
+        app.update();
+        app.update();
+        assert_eq!(taken(&mut app), vec![(PUPPET_REF + 1, use_kind::DRINK)], "one use, played once");
+        set_peer(&mut app, Some(PlayerState { use_kind: use_kind::INJECT, uses: 6, place: Place::Exterior(0xB002), ..at }));
+        app.update();
+        assert!(taken(&mut app).is_empty(), "used somewhere else");
+        set_peer(&mut app, Some(PlayerState { use_kind: use_kind::INJECT, uses: 6, ..at }));
+        app.update();
+        assert!(taken(&mut app).is_empty(), "coming here shows no use from before");
+        set_peer(&mut app, Some(PlayerState { use_kind: use_kind::INJECT, uses: 7, flags: flag::DOWN, ..at }));
+        app.update();
+        assert!(taken(&mut app).is_empty(), "down");
     }
 
     /// A player's emote reaches their puppet's side (`PeerEmotes`) while they are here and

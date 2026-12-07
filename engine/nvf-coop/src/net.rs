@@ -97,7 +97,10 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// ([`crate::repl::Effect::Games`], tag 12), which an older guest cannot unpack.
 /// 189 adds the shared blackjack table (action game 1: its asks, tags 1-5, and its tells,
 /// tags 16-17), which an older host does not answer.
-pub const VERSION: u8 = 189;
+/// 215: a player's state carries the item it last used and a use counter
+/// ([`PlayerState::use_kind`], [`PlayerState::uses`]), for the others' stand-ins to eat,
+/// drink or inject.
+pub const VERSION: u8 = 215;
 
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
@@ -482,6 +485,12 @@ pub struct PlayerState {
     pub more: u8,
     /// The emote the player plays, for the others to draw on its puppet.
     pub emote: EmoteState,
+    /// What the newest item the player used was ([`use_kind`]), and how many it has used so
+    /// far (a counter, as [`PlayerState::attacks`] is): the others play the use animation
+    /// once per step of the counter. A player who joins late or comes back sees a counter
+    /// already past zero and plays nothing for it (`UseWatch`).
+    pub use_kind: u8,
+    pub uses: u8,
     /// How the player's flashlight looks (its Tweaks › Flashlight rows), for the others to
     /// light it on its puppet as the player sees it. Sent in every state while
     /// [`flag::LIGHT`] is set, so a change and a player who joins have it with the next
@@ -546,6 +555,31 @@ pub mod emote {
     pub const ONCE: u8 = 3;
 }
 
+/// [`PlayerState::use_kind`] values: which use animation a used item plays on the stand-in.
+pub mod use_kind {
+    pub const NONE: u8 = 0;
+    /// Food: eating.
+    pub const EAT: u8 = 1;
+    /// A drink: drinking.
+    pub const DRINK: u8 = 2;
+    /// A stimpak or a chem: injecting.
+    pub const INJECT: u8 = 3;
+}
+
+/// Tells the new uses in a peer's states from the old: the counter [`PlayerState::uses`]
+/// seen first (a late join, a rejoin, a stand-in drawn anew) is only remembered, one that
+/// has moved since gives the kind of the newest use, once however many steps it moved.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UseWatch(Option<u8>);
+
+impl UseWatch {
+    /// The use to play for this state, if any ([`use_kind::NONE`] plays nothing).
+    pub fn note(&mut self, s: &PlayerState) -> Option<u8> {
+        let before = self.0.replace(s.uses);
+        (before.is_some_and(|b| b != s.uses) && s.use_kind != use_kind::NONE).then_some(s.use_kind)
+    }
+}
+
 /// [`PlayerState::more`] bits.
 pub mod more_flag {
     /// In deep water: the others draw the player swimming.
@@ -566,7 +600,7 @@ pub mod more_flag {
 impl PlayerState {
     /// A state with nothing in hand and nothing worn.
     pub fn at(place: Place, feet: [f32; 3], yaw: f32) -> Self {
-        Self { place, feet, yaw, pitch: 0.0, flags: 0, weapon: 0, attacks: 0, attack_kind: 0, reloads: 0, worn: [0; MAX_WORN], worn_len: 0, pipboy: 0, furniture: 0, more: 0, emote: EmoteState::default(), light: LightLook::default() }
+        Self { place, feet, yaw, pitch: 0.0, flags: 0, weapon: 0, attacks: 0, attack_kind: 0, reloads: 0, worn: [0; MAX_WORN], worn_len: 0, pipboy: 0, furniture: 0, more: 0, emote: EmoteState::default(), use_kind: 0, uses: 0, light: LightLook::default() }
     }
 
     pub fn has(&self, f: u8) -> bool {
@@ -2357,6 +2391,7 @@ pub(crate) fn encode(msg: &Msg) -> Vec<u8> {
             let e = &state.emote;
             b.extend_from_slice(&[e.id, e.variant, e.phase, e.step]);
             b.extend_from_slice(&e.t.to_le_bytes());
+            b.extend_from_slice(&[state.use_kind, state.uses]);
             if state.has(flag::LIGHT) {
                 let l = &state.light;
                 b.extend_from_slice(&[l.kind, u8::from(l.shadows), l.rgb[0], l.rgb[1], l.rgb[2]]);
@@ -2556,6 +2591,8 @@ pub(crate) fn decode(b: &[u8]) -> Option<Msg> {
             state.furniture = r.u32()?;
             state.more = r.u8()?;
             state.emote = EmoteState { id: r.u8()?, variant: r.u8()?, phase: r.u8()?, step: r.u8()?, t: r.finite()? };
+            state.use_kind = r.u8()?;
+            state.uses = r.u8()?;
             if state.has(flag::LIGHT) {
                 let (kind, shadows) = (r.u8()?, r.u8()?);
                 let rgb = [r.u8()?, r.u8()?, r.u8()?];
@@ -2832,6 +2869,24 @@ mod tests {
         PlayerState::at(Place::Exterior(0xA001), [x, 2.0, 3.0], 0.5)
     }
 
+    /// A use is played once per step of the counter; a late join, a rejoin or a stand-in
+    /// drawn anew only learns the counter, and a counter that moved with no kind plays nothing.
+    #[test]
+    fn a_use_plays_once_and_not_for_the_counter_a_peer_arrives_with() {
+        let at = |kind, uses| PlayerState { use_kind: kind, uses, ..state(0.0) };
+        let mut w = UseWatch::default();
+        assert_eq!(w.note(&at(use_kind::EAT, 9)), None, "the first state seen: an old use");
+        assert_eq!(w.note(&at(use_kind::EAT, 9)), None, "the same counter again");
+        assert_eq!(w.note(&at(use_kind::DRINK, 10)), Some(use_kind::DRINK));
+        assert_eq!(w.note(&at(use_kind::DRINK, 10)), None);
+        assert_eq!(w.note(&at(use_kind::INJECT, 12)), Some(use_kind::INJECT), "two steps in one state play one");
+        assert_eq!(w.note(&at(use_kind::INJECT, 255)), Some(use_kind::INJECT));
+        assert_eq!(w.note(&at(use_kind::INJECT, 0)), Some(use_kind::INJECT), "the counter wraps");
+        assert_eq!(w.note(&at(use_kind::NONE, 1)), None, "a game that restarted starts again at none");
+        let mut late = UseWatch::default();
+        assert_eq!(late.note(&at(use_kind::INJECT, 3)), None, "a rejoin does not replay the last use");
+    }
+
     fn secret() -> SharedSecret {
         SharedSecret::new(0x5EC2_E7AB_CDEF_0123).unwrap()
     }
@@ -2870,6 +2925,7 @@ mod tests {
             },
             Msg::State { id: 0, seq: 3, state: PlayerState { flags: flag::LIGHT, light: GREEN_POINT, ..state(5.0) } },
             Msg::State { id: 1, seq: 4, state: PlayerState { flags: flag::LIGHT | flag::SNEAKING, light: YELLOW_SPOT, ..state(6.0) } },
+            Msg::State { id: 2, seq: 5, state: PlayerState { use_kind: use_kind::DRINK, uses: 7, ..state(7.0) } },
             Msg::Bye { id: 3 },
         ] {
             assert_eq!(decode(&encode(&msg)), Some(msg));
