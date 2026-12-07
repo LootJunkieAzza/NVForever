@@ -101,9 +101,9 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// tables' views), which an older build would ignore without saying so.
 /// 198 adds the host's lobby settings, every row by key ([`crate::repl::Effect::Lobby`],
 /// tag 11), which an older guest cannot unpack.
-/// 209: the host's answer to a guest's join choice with the place its save kept for that
+/// 206: the host's answer to a guest's join choice with the place its save kept for that
 /// character ([`progress::Progress::Spawn`], inside a `For`, host to guest).
-pub const VERSION: u8 = 209;
+pub const VERSION: u8 = 206;
 
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
