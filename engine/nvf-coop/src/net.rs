@@ -99,9 +99,12 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// tags 16-17), which an older host does not answer.
 /// 195 adds the co-op matches' actions (game bytes 20 to 23: darts, pool, fillet and the
 /// tables' views), which an older build would ignore without saying so.
-/// 218 adds the Caravan's social messages (social kind 3 and message tags 30-32: the deck pages,
-/// the moves and the stake), which an older host refuses or drops.
-pub const VERSION: u8 = 218;
+/// 198 adds the host's lobby settings, every row by key ([`crate::repl::Effect::Lobby`],
+/// tag 11), which an older guest cannot unpack.
+/// 205 adds the Caravan's social messages (social kind 3 and message tags 30-32: the deck pages,
+/// the moves and the stake), so two players can play Caravan against each other; an older host
+/// refuses or drops them.
+pub const VERSION: u8 = 205;
 
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
