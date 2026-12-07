@@ -3231,8 +3231,8 @@ End
             });
             let mut model = MenuModel::empty_inventory();
             model.lists[Side::Player as usize].rows = vec![
-                make_row(1, "9mm Pistol"),
-                make_row(2, "10mm Pistol"),
+                make_row(1, "Row A"),
+                make_row(2, "Row B"),
             ];
             model.selected[Side::Player as usize] = 1;
             let mut t = InventoryTiles::default();
