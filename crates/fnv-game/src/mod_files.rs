@@ -1663,8 +1663,14 @@ pub(crate) fn call(g: &mut Game, name: &str, args: &[XVal]) -> Option<Result<XVa
             // on disk, `Roots::disk_roots`); then the disk roots, in any case and never
             // outside the root (`find_dir`, `find_file`).
             let hosted = if folder { r.hosted() && !host_listing(&r, &p).is_empty() } else { r.lookup.as_ref().is_some_and(|f| f(&p) == 1) };
+            let written_root_data = !folder && g.mod_files.written.contains_key(&format!("<root>\\data\\{}", norm(&p)));
+            let in_game_root_data = r.write.as_ref().and_then(|w| find_dir(&w.join(GAME_ROOT), "Data")).is_some_and(|data_dir| {
+                if folder { find_dir(&data_dir, &p).is_some() } else { find_file(&data_dir, &p).is_some() }
+            });
             let loose = hosted
                 || (!folder && g.mod_files.written.contains_key(&norm(&p)))
+                || written_root_data
+                || in_game_root_data
                 || (if folder { r.disk_roots() } else { r.disk_roots_for(&p) }).into_iter().any(|root| if folder { find_dir(root, &p).is_some() } else { find_file(root, &p).is_some() });
             if loose {
                 XVal::Num(1.0)
@@ -1872,5 +1878,110 @@ mod path_tests {
         for bad in ["..\\..\\x", "../x", "Config\\..\\..\\x", "C:\\x", "C:x", "\\x", "/x", ".\\x", "x:stream", "\\\\server\\share\\x"] {
             assert_eq!(on_disk(base, bad), None, "{bad}");
         }
+    }
+}
+
+#[cfg(test)]
+mod file_exists_root_data_tests {
+    use super::{call, roots, set_roots, Roots};
+    use crate::common::tes4;
+    use crate::game::{Game, GameConfig};
+    use crate::GameData;
+    use fnv_esm::{LoadOrder, Plugin, Schema};
+    use fnv_script::vm::XVal;
+    use fnv_script::FunctionTable;
+    use fnv_sim::{FormStore, RefTable, SimConfig, World};
+    use std::sync::Mutex;
+
+    static ROOTS_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    struct RootsGuard(Roots);
+    impl Drop for RootsGuard {
+        fn drop(&mut self) {
+            set_roots(std::mem::take(&mut self.0));
+        }
+    }
+
+    struct EmptyFixture {
+        data: GameData,
+        forms: FormStore,
+        refs: RefTable,
+    }
+
+    impl EmptyFixture {
+        fn new() -> Self {
+            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
+            let schema = Schema::load_dir(root.join("fnv")).unwrap();
+            let path = root.join("script/functions.json");
+            let table = FunctionTable::load(&path).unwrap();
+            let plugins = vec![Plugin::parse(&tes4(), "ModFilesTest.esm".into()).unwrap()];
+            let lo = LoadOrder::new(&plugins).unwrap();
+            let catalogue = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            let forms = FormStore::build(&lo, &schema);
+            let refs = RefTable::build(&lo, &schema);
+            let data = GameData::build(&lo, &schema, table, &catalogue, &refs);
+            Self { data, forms, refs }
+        }
+
+        fn game(&self) -> Game<'_> {
+            let world = World::new(&self.forms, &self.refs, SimConfig::default());
+            Game::new(&self.data, world, GameConfig::default())
+        }
+    }
+
+    fn file_exists(game: &mut Game<'_>, path: &str, is_folder: bool) -> f64 {
+        let args = if is_folder {
+            vec![XVal::Str(path.to_string()), XVal::Num(1.0)]
+        } else {
+            vec![XVal::Str(path.to_string())]
+        };
+        match call(game, "fileexists", &args) {
+            Some(Ok(XVal::Num(n))) => n,
+            other => panic!("unexpected FileExists({path:?}, {is_folder}) result: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn file_exists_observes_in_session_root_data_writes() {
+        let _lock = ROOTS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = RootsGuard(roots());
+        set_roots(Roots::default());
+
+        let fx = EmptyFixture::new();
+        let mut game = fx.game();
+        assert_eq!(file_exists(&mut game, r"Config\session_state.json", false), 0.0);
+
+        assert!(game.mod_files.write_root(r"Data\Config\session_state.json", "{}".to_string()));
+        assert_eq!(file_exists(&mut game, r"Config\session_state.json", false), 1.0);
+        assert_eq!(file_exists(&mut game, "config/SESSION_STATE.JSON", false), 1.0);
+        assert_eq!(file_exists(&mut game, r"Config\session_state.json", true), 0.0);
+        assert_eq!(file_exists(&mut game, r"Config\missing.json", false), 0.0);
+    }
+
+    #[test]
+    fn file_exists_observes_game_root_data_across_cold_reload() {
+        let _lock = ROOTS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = RootsGuard(roots());
+        let base = std::env::temp_dir().join(format!("nvf-file-exists-root-data-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        set_roots(Roots { write: Some(base.clone()), ..Roots::default() });
+
+        let fx = EmptyFixture::new();
+        {
+            let mut writer_game = fx.game();
+            assert!(writer_game.mod_files.write_root(r"Data\Config\nested\persisted.json", "{}".to_string()));
+        }
+
+        // Fresh Game instance with empty in-memory `written` map simulates a cold reload.
+        let mut reader_game = fx.game();
+        assert_eq!(file_exists(&mut reader_game, r"Config\nested\persisted.json", false), 1.0);
+        assert_eq!(file_exists(&mut reader_game, "config/NESTED/PERSISTED.JSON", false), 1.0);
+        assert_eq!(file_exists(&mut reader_game, r"Config\nested", true), 1.0);
+        assert_eq!(file_exists(&mut reader_game, "config/NESTED", true), 1.0);
+        assert_eq!(file_exists(&mut reader_game, r"Config\nested\missing.json", false), 0.0);
+        assert_eq!(file_exists(&mut reader_game, r"Config\missing_dir", true), 0.0);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
