@@ -108,7 +108,7 @@ pub const TIP_SPEED: f32 = 70.0;
 pub const TIP_RISE: f32 = 0.0;
 /// The winner's dance, by its emote key (`crate::emotes::CATALOG`): the tap dance
 /// [design: a tap dance or something silly, not the
-/// cheer; observed: FalloutNV.esm IDLE `SpecialIdleNVTapDance`,
+/// cheer; observed: `fnvtool esm decode --edid SpecialIdleNVTapDance`, the IDLE record,
 /// `SpecialIdle_NVTapDance.kf`, danced in place]. Played as the emote, so the others
 /// see it on this player's puppet through the emotes' co-op channel.
 pub const WIN_DANCE: &str = "tap-dance";

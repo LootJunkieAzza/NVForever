@@ -52,7 +52,7 @@ use fnv_game::armwrestle_table as at;
 use fnv_sim::FormId;
 use fnv_util::words::{tr, trf};
 
-/// The saloon, FalloutNV.esm cell GSProspectorSaloonInterior [observed].
+/// The saloon, cell GSProspectorSaloonInterior [observed: `fnvtool esm decode --edid GSProspectorSaloonInterior`].
 pub const CELL: &str = at::SALOON_EDID;
 /// The tap key [design: one key for everyone, Jump's (Space, A on a controller); jumping is
 /// off while seated, `PlayerSeat::game`].

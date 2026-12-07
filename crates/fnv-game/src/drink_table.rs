@@ -34,11 +34,11 @@
 use crate::game::Game;
 use fnv_sim::FormId;
 
-/// The saloon's interior cell [observed: FalloutNV.esm CELL].
+/// The saloon's interior cell [observed: `fnvtool esm decode --edid GSProspectorSaloonInterior`, the CELL record].
 pub const SALOON_EDID: &str = "GSProspectorSaloonInterior";
-/// The bottle [observed: FalloutNV.esm ALCH `Whiskey`].
+/// The bottle [observed: `fnvtool esm decode --edid Whiskey`, the ALCH record].
 pub const BOTTLE_EDID: &str = "Whiskey";
-/// The bill under it [observed: FalloutNV.esm MISC `NCRMoney100`, "$100 NCR"].
+/// The bill under it [observed: `fnvtool esm decode --edid NCRMoney100`, the MISC record, "$100 NCR"].
 pub const BILL_EDID: &str = "NCRMoney100";
 /// How far above the counter's top the bill's sheet lies, so that it is drawn over the
 /// counter and not in it [design: a sheet of paper; the model is flat at its origin, bounds
@@ -88,7 +88,7 @@ pub enum Piece {
 /// hit 3456; the saloon's own tables and stools stand on 3456].
 const SALOON_FLOOR: f32 = 3456.0;
 /// The saloon's bar counter top, where the bill lies: on the counter's short end by the side
-/// wall, a hand's width in from the wall [observed: FalloutNV.esm, the counter is
+/// wall, a hand's width in from the wall [observed: `fnvtool world refs --interiors`, the counter is
 /// `OfficeReceptionDeskMid01` with `OfficeReceptionDeskCurveR01` at (-216, -408, 3450), its
 /// end against the wall `NVGSWallONLY` at (0, -528); `fnvtool phys cell`, 2026-11-12: rays
 /// down on the end hit the curve's collision at 3528.1 from x -80 to -25 and y -470 to -560,

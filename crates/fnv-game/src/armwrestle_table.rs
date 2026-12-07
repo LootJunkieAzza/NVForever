@@ -78,7 +78,7 @@
 use crate::game::Game;
 use fnv_sim::FormId;
 
-/// The saloon's cell [observed: FalloutNV.esm CELL GSProspectorSaloonInterior].
+/// The saloon's cell [observed: `fnvtool esm decode --edid GSProspectorSaloonInterior`, the CELL record].
 pub const SALOON_EDID: &str = "GSProspectorSaloonInterior";
 /// The Fort's plank workbench [observed: STAT NVGrinderWorkbench,
 /// architecture/TheFort/NV_Grinder-Workbench.NIF: a top 40 by 19 from its centre and 47
