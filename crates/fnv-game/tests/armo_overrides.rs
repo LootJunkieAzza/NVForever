@@ -144,6 +144,10 @@ fn plugin_bytes() -> Vec<u8> {
     );
     let lvlo = [1u32.to_le_bytes(), NPC_BASE.to_le_bytes(), 1u32.to_le_bytes()].concat();
     let npc_list = record(b"LVLN", 0, NPC_LIST, &[sub(b"LVLO", lvlo)]);
+    let armor_list = record(b"LVLI", 0, 0x812, &[
+        sub(b"EDID", z("TestArmorList")), sub(b"LVLD", vec![0]), sub(b"LVLF", vec![0]),
+        sub(b"LVLO", [1u32.to_le_bytes(), ARMOR_B.to_le_bytes(), 1u32.to_le_bytes()].concat()),
+    ]);
     let refs = [
         placed_npc(NPC_REF, NPC_BASE, "TestOutfitNpcRef"),
         placed_npc(LEVELED_NPC_REF, NPC_LIST, "TestLeveledNpcRef"),
@@ -157,6 +161,7 @@ fn plugin_bytes() -> Vec<u8> {
         tes4(),
         top(b"ARMO", &armors),
         top(b"FLST", &lists),
+        top(b"LVLI", &armor_list),
         top(b"NPC_", &npcs),
         top(b"LVLN", &npc_list),
         top(b"CONT", &container),
@@ -451,6 +456,30 @@ fn npc_add_item_reviews_an_existing_outfit_and_skips_broken_armor() {
     assert_eq!(num(&mut g, "TestOutfitNpcRef.GetItemCount TestArmorC"), 1.0);
     assert_eq!(num(&mut g, "TestOutfitNpcRef.GetEquipped TestArmorC"), 0.0);
     assert_eq!(num(&mut g, "TestOutfitNpcRef.GetEquipped TestArmorB"), 1.0);
+}
+
+#[test]
+fn add_item_health_percent_reviews_npc_equipment() {
+    let f = fixture();
+    let mut g = game(&f);
+    g.cfg.strict = true;
+    g.set_loaded([FormId(CELL_UNVISITED)].into());
+    q(&mut g, "TestOutfitNpcRef.RemoveAllItems");
+    q(&mut g, "TestOutfitNpcRef.AddItemHealthPercent TestArmorA 1 0.75");
+    assert_eq!(num(&mut g, "TestOutfitNpcRef.GetEquipped TestArmorA"), 1.0);
+
+    q(&mut g, "TestOutfitNpcRef.AddItemHealthPercent TestArmorList 1 0.75");
+    assert_eq!(num(&mut g, "TestOutfitNpcRef.GetEquipped TestArmorB"), 1.0);
+    assert_eq!(num(&mut g, "TestOutfitNpcRef.GetEquipped TestArmorA"), 0.0);
+
+    q(&mut g, "TestOutfitNpcRef.AddItemHealthPercent TestArmorC 1 0.0");
+    assert_eq!(num(&mut g, "TestOutfitNpcRef.GetItemCount TestArmorC"), 1.0);
+    assert_eq!(num(&mut g, "TestOutfitNpcRef.GetEquipped TestArmorC"), 0.0);
+    assert_eq!(num(&mut g, "TestOutfitNpcRef.GetEquipped TestArmorB"), 1.0);
+
+    q(&mut g, "player.AddItemHealthPercent TestArmorB 1 0.75");
+    assert_eq!(num(&mut g, "player.GetItemCount TestArmorB"), 1.0);
+    assert_eq!(num(&mut g, "player.GetEquipped TestArmorB"), 0.0);
 }
 
 #[test]

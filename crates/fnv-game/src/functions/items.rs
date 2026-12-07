@@ -532,7 +532,8 @@ pub fn remove_all(g: &mut Game, from: FormId, how: &RemoveAll) -> Result<(), Str
 /// `container.AddItemHealthPercent item count health [hidden]`: AddItem with the items
 /// at that condition (a fraction, 0.85 for 85%) [documented: catalogue notes]. A
 /// leveled list resolves as AddItem, its items at the given condition rather than the
-/// list's own (`World::add_item_at_condition`).
+/// list's own (`World::add_item_at_condition`). [hypothesis] Both grants trigger
+/// the same NPC equipment review as AddItem (docs/spec-notes/simulation.md).
 pub fn add_item_health_percent(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     story_items(g, ctx, |g| add_item_health_percent_now(g, ctx, a))
 }
@@ -549,6 +550,7 @@ fn add_item_health_percent_now(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Valu
             g.emit(EventKind::ItemAdded { to, item: i, count: n, silent });
             g.item_event(to, i, event::ON_ADD, Some(Value::Ref(to.0)));
         }
+        review_equipment(g, to);
         mark_item_menu_refresh(g);
         return none();
     }
@@ -556,6 +558,7 @@ fn add_item_health_percent_now(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Valu
     g.world.add_item_extra(to, item, count, extra).map_err(|e| e.to_string())?;
     g.emit(EventKind::ItemAdded { to, item, count, silent: hide_flag(a, 3) });
     g.item_event(to, item, event::ON_ADD, Some(Value::Ref(to.0)));
+    review_equipment(g, to);
     mark_item_menu_refresh(g);
     none()
 }
