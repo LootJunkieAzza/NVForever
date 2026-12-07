@@ -9,13 +9,17 @@
 //!   record the inventory plays it from): `NPCHumanDrinking…` drinks, `NPCHumanEating…`
 //!   (food and Mentats) eats, and the other `NPCHumanUsing…` ones, the Stimpak, Jet,
 //!   Psycho, Morphine, Rad-X and RadAway, inject; a comic's `NPCHumanUsingComic` and an
-//!   item with no such sound show nothing [observed: FalloutNV.esm, the 186 ALCH records
-//!   that name a consume sound; the grouping is a design choice: owner, "food means eating,
-//!   drink means drinking, chems and stimpaks mean injecting"].
+//!   item with no such sound show nothing [observed: `fnvtool esm decode` of the ALCH
+//!   records of FalloutNV.esm, e.g. `--edid Stimpak`: the ENIT `sound_consume` field names
+//!   a SOUN record in 186 of the 189 ALCH records; the grouping is a design choice
+//!   [design]: food means eating, a drink means drinking, chems and stimpaks mean
+//!   injecting]. An item from a mod whose consume sound is named otherwise shows nothing
+//!   (no animation, no error).
 //! - **Which clip**: the drink is the people's standing drinking idle (`SodaDrinkingStanding`
 //!   0x0005C394, `DrinkingStandingA.kf`) and the injection their Stimpak idle
 //!   (`3rdPSpecialIdleStimpak` 0x0009070F, the one an NPC plays, `npc_stimpaks.rs`)
-//!   [observed: FalloutNV.esm IDLE records]. No IDLE record names a standing eating
+//!   [observed: `fnvtool esm decode --formid 5C394` and `--formid 9070F` on FalloutNV.esm:
+//!   IDLE records, EDID as named, the clip in MODL]. No IDLE record names a standing eating
 //!   clip; `EatIdle.kf` is in the people's idle folder of the meshes archive, so it is the
 //!   eating [hypothesis: the clip's name; no record or script of the data plays it].
 //! - **Not replayed**: the counter a peer is first seen with (a late join, a rejoin) is
