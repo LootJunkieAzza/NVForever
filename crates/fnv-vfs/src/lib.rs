@@ -710,10 +710,10 @@ impl Vfs {
             }
             Location::Archive { archive, folder, file } => {
                 let mounted = &self.archives[archive];
-                let mut reader = mounted.reader.lock().unwrap_or_else(|p| p.into_inner());
-                let got = std::time::Instant::now();
                 let record = &mounted.folders[folder].files[file];
-                let (prefix, bytes) = reader.read_prefix(record, limit).map_err(|e| VfsError::Bsa(mounted.name.clone(), e))?;
+                let mut archive = mounted.reader.lock().unwrap_or_else(|p| p.into_inner());
+                let got = std::time::Instant::now();
+                let (prefix, bytes) = archive.read_prefix(record, limit).map_err(|e| VfsError::Bsa(mounted.name.clone(), e))?;
                 count_read(bytes as usize, got - asked, got.elapsed());
                 Ok(prefix)
             }
