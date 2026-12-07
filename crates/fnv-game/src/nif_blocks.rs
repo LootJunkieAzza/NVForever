@@ -1036,6 +1036,30 @@ pub(crate) fn local_place(g: &mut Game, r: FormId, view: ModelView, node: &str) 
     Some((t[i].translation, t[i].rotation))
 }
 
+/// A node's translation and drawn rotation ([`drawn`]) in the space its ancestor `under`
+/// holds its children in: its own place and those of the nodes between, with their
+/// scales. `None` without the tree, either node, or when `under` is not above it.
+pub(crate) fn place_under(g: &mut Game, r: FormId, view: ModelView, node: &str, under: &str) -> Option<([f32; 3], Mat)> {
+    let t = g.scene.tree_for(r, view)?;
+    place_in(t, find(t, node)?, find(t, under)?)
+}
+
+fn place_in(t: &[SceneNode], mut i: usize, top: usize) -> Option<([f32; 3], Mat)> {
+    let local = |n: &SceneNode| (n.translation, drawn(n.rotation.map(f32::to_radians)), n.scale);
+    let (mut pos, mut rot, _) = local(&t[i]);
+    loop {
+        let p = t[i].parent?;
+        if p == top {
+            return Some((pos, rot));
+        }
+        let (pt, pr, ps) = local(&t[p]);
+        let q = apply(&pr, pos.map(|x| x * ps));
+        pos = [q[0] + pt[0], q[1] + pt[1], q[2] + pt[2]];
+        rot = mul(&pr, &rot);
+        i = p;
+    }
+}
+
 /// Sets a node's local translation and rotation as SetNifBlockTranslation and
 /// SetNifBlockRotation do: in the mirror at once and queued for the engine.
 pub(crate) fn set_local_place(g: &mut Game, r: FormId, view: ModelView, node: &str, translation: [f32; 3], rotation: [f32; 3]) {

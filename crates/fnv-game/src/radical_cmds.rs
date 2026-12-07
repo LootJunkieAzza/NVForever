@@ -222,6 +222,12 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
             g.radical_cmds.last.insert("skatetestboardtrick", nums(args));
             crate::radical_board::board_trick(g, args)
         }
+        // Mode 3, the board in the air (grabs and spins), is drawn; the rail modes keep
+        // their arguments and report ready (below).
+        "skatetestgrindboard" if player && args.first().is_some_and(|v| matches!(v, XVal::Num(m) if *m == 3.0)) => {
+            g.radical_cmds.last.insert("skatetestgrindboard", nums(args));
+            crate::radical_board::air_board(g)
+        }
         "skatetestexitboard" | "skatetestairentryboard" | "skatetestgrindboard" | "skatetestboardtrick" | "skatetestollieboard" | "skatetestbalancerider" | "skatetestslopefootcontact" => {
             if !player {
                 0.0
