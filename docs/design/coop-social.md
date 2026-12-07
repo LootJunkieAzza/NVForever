@@ -142,7 +142,7 @@ A refused action is dropped and counted (`Session::guard_stats`). A guest's stat
   `GetHitExtendedFlag 7`). The same goes the other way: the host's NPCs' hits on a guest's
   player carry their effects.
 - The host's checks (guard rules): the ammunition must be one the weapon loads; the blast and
-  poison forms must be an explosion and an ingestible; a point must lie within
+  blast form must be an explosion and the poison form an item a player can carry; a point must lie within
   `BLAST_REACH` (30000 units) of the guest's feet, and is only used within `HIT_POINT_REACH`
   (768 units, [design]: a large creature's reach and about a second of a fast one's run) of the
   target, as the guest's copy of a moving actor is a little behind. A hit that fails a check
@@ -153,7 +153,7 @@ A refused action is dropped and counted (`Session::guard_stats`). A guest's stat
 - Not carried [design]: the hit's projectile, the base weapon damage the scripts' getter
   reads, and an unarmed effect that needs a power attack. Those hits still land with their
   damage and their other effects.
-- Single player is unchanged: the new fields are only set on a hit that goes to a host.
+- Single player is unchanged: the new fields are set on every hit (`HitInfo.ammo`, `blast`) but read only by co-op.
 - Smoke: none yet (the test guest has no window); the pieces are unit-tested (the codec, the
   guard's checks, the host's checks, the effects, the push).
 
