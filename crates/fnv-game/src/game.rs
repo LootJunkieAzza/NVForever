@@ -1690,6 +1690,7 @@ impl ExtraIndex {
 
 pub struct Game<'a> {
     pub data: &'a GameData,
+    pub(crate) code_mod_events: Option<crate::code_mod::State>,
     pub(crate) code_mod_runtime: Option<std::sync::Arc<dyn functions::codemod::Runtime>>,
     /// The script extender's strings and arrays by id (fnv_script::vm::ExtStore;
     /// docs/spec-notes/ext-values.md), saved with the game (`GameSnapshot::ext`).
@@ -2349,6 +2350,12 @@ pub struct Game<'a> {
     /// References Rotate turned or SetScale resized in the latest [`Game::tick`], for the
     /// engine to draw at their new angle and size. Not saved.
     pub turned: BTreeSet<FormId>,
+    /// Player reference Z heading (radians, clockwise in `RefState::rot[2]` convention)
+    /// written by scripts (`SetAngle`, `SetAngleEx`, `RotateAroundPoint`, `Rotate`) since
+    /// the engine last applied it to the player view ([`Game::take_player_heading`]).
+    /// X pitch is intentionally left untouched pending `docs/handoff/observer-checks.md` #124.
+    /// Not saved.
+    pub player_heading: Option<f32>,
     /// The NPCs the save had seated, each with its furniture reference, for the engine to
     /// put back on at once (`Game::stand_everyone_up`, #3991). Filled by a load, taken once
     /// by the engine; not saved.
@@ -3201,6 +3208,8 @@ pub struct Session {
     package_overrides: std::collections::HashMap<FormId, crate::package::PackageDef>,
     /// Session-only `SetZoneOwner` and `SetZoneFlag` bit-1 overrides (`OtherState::zone_changes`).
     zone_changes: std::collections::HashMap<FormId, crate::nvse_anh::ZoneChange>,
+    /// Per-reference Drivables vehicle state (`OtherState::drivables.references`), carried across world changes.
+    drivables_references: BTreeMap<FormId, crate::drivables::VehicleState>,
     /// Session `SetObjectEffect` (`EITM/`) overrides on loaded base forms (0 = cleared).
     object_effect_overrides: std::collections::HashMap<FormId, FormId>,
     /// Session `SetWeaponCritDamage` (`CRDT/critical_damage`) overrides on loaded base forms.
@@ -3380,6 +3389,7 @@ impl<'a> Game<'a> {
         crate::stewie_inis::apply_modular_game_settings_to_world(&mut world);
         let mut game = Game {
             data,
+            code_mod_events: None,
             code_mod_runtime: None,
             ext: Default::default(),
             udf: Vec::new(),
@@ -3620,6 +3630,7 @@ impl<'a> Game<'a> {
             teleported: BTreeSet::new(),
             rotations: BTreeMap::new(),
             turned: BTreeSet::new(),
+            player_heading: None,
             saved_seats: BTreeMap::new(),
             cell_resets: Vec::new(),
             level_news: Vec::new(),
@@ -3722,6 +3733,19 @@ impl<'a> Game<'a> {
     }
 
     pub fn emit(&mut self, kind: EventKind) {
+        if self.code_mod_events.is_some() {
+            use crate::code_mod::Event as ModEvent;
+            let event = match kind {
+                EventKind::ItemAdded { to, item, count, .. } if count > 0 =>
+                    Some(ModEvent::Item { holder: to, item, count, from: None }),
+                EventKind::ItemRemoved { from, item, count, .. } if count > 0 =>
+                    Some(ModEvent::Item { holder: from, item, count: -count, from: None }),
+                _ => None,
+            };
+            if let Some(event) = event {
+                self.queue_code_mod_event(event);
+            }
+        }
         let acquired = match kind {
             EventKind::ItemAdded { to: FormId::PLAYER_REF, item, count, .. } => Some((item, count)),
             _ => None,
@@ -3853,6 +3877,7 @@ impl<'a> Game<'a> {
         for q in start {
             self.start_quest(q);
         }
+        self.queue_code_mod_event(crate::code_mod::Event::NewGame);
     }
 
     /// The start-game-enabled quests the save `s` has no entry for: those of plugins added
@@ -4027,6 +4052,9 @@ impl<'a> Game<'a> {
                     self.emit(EventKind::QuestFailed { quest: q });
                 }
             }
+        }
+        if let Ok(stage) = u16::try_from(stage) {
+            self.queue_code_mod_event(crate::code_mod::Event::QuestStage { quest: q, stage });
         }
         true
     }
@@ -4460,7 +4488,7 @@ impl<'a> Game<'a> {
             });
         }
         let warnings = c.diags.iter().map(|d| format!("{}: {}", d.kind.replace('_', " "), d.detail)).collect();
-        let d = fnv_script::decode(&c.bytes, &self.data.table);
+        let d = c.decode(&self.data.table);
         let unit = fnv_script::ScriptUnit {
             plugin: plugin.into(),
             owner: fnv_script::UnitOwner::Other { sig: sig.into(), form: 0, ordinal: 0 },
@@ -4551,7 +4579,7 @@ impl<'a> Game<'a> {
             return Err(format!("{}: {}", e.kind.replace('_', " "), e.detail));
         }
         let warnings = c.diags.iter().map(|d| format!("{}: {}", d.kind.replace('_', " "), d.detail)).collect();
-        let d = fnv_script::decode(&c.bytes, &self.data.table);
+        let d = c.decode(&self.data.table);
         Ok((c, ref_vars, d, warnings))
     }
 
@@ -4712,7 +4740,7 @@ impl<'a> Game<'a> {
                 self.emit(EventKind::Skipped { unit: "query".into(), what });
                 return Err("script did not compile".into());
             }
-            let d = fnv_script::decode(&c.bytes, &self.data.table);
+            let d = c.decode(&self.data.table);
             let unit = fnv_script::ScriptUnit {
                 plugin: "query".into(),
                 owner: fnv_script::UnitOwner::Other { sig: "QURY".into(), form: 0, ordinal: 0 },
@@ -4833,7 +4861,7 @@ impl<'a> Game<'a> {
             self.emit(EventKind::Skipped { unit: "CompileScript".into(), what });
             return None;
         }
-        let d = fnv_script::decode(&c.bytes, &self.data.table);
+        let d = c.decode(&self.data.table);
         let unit = fnv_script::ScriptUnit {
             plugin: "CompileScript".into(),
             owner: fnv_script::UnitOwner::Other { sig: "SCPT".into(), form: 0, ordinal: 0 },
@@ -5459,7 +5487,7 @@ impl<'a> Game<'a> {
             .into_iter()
             .filter(|(id, _)| (id.0 >> 24) != 0xFF)
             .collect();
-        Session { handlers, main_loop, main_loop_registrars, jip_seq, restarted_seen: std::mem::take(&mut self.restarted_seen), handler_seq: self.handler_seq, pp, itr_kept: std::mem::take(&mut self.other.itr.kept), sr_registered, jip_kept: std::mem::take(&mut self.jip.kept), dialogue_edits: self.dialogue_edits.for_session(), save_files: std::mem::take(&mut self.save_files), kept_calls: self.take_kept_calls(), list_edits: std::mem::take(&mut self.list_edits), owner_ranks: std::mem::take(&mut self.other.owner_ranks), destruction: std::mem::take(&mut self.other.jip6.destruction), perk_edits: std::mem::take(&mut self.lu3.perk_edits), ref_radius: std::mem::take(&mut self.other.lutana.ref_radius), radiation: std::mem::take(&mut self.showoff.radiation), terminal_password_notes: std::mem::take(&mut self.terminals.password_notes), package_overrides, zone_changes: std::mem::take(&mut self.other.zone_changes), object_effect_overrides, weapon_crit_damage_overrides, jippp_nodes }
+        Session { handlers, main_loop, main_loop_registrars, jip_seq, restarted_seen: std::mem::take(&mut self.restarted_seen), handler_seq: self.handler_seq, pp, itr_kept: std::mem::take(&mut self.other.itr.kept), sr_registered, jip_kept: std::mem::take(&mut self.jip.kept), dialogue_edits: self.dialogue_edits.for_session(), save_files: std::mem::take(&mut self.save_files), kept_calls: self.take_kept_calls(), list_edits: std::mem::take(&mut self.list_edits), owner_ranks: std::mem::take(&mut self.other.owner_ranks), destruction: std::mem::take(&mut self.other.jip6.destruction), perk_edits: std::mem::take(&mut self.lu3.perk_edits), ref_radius: std::mem::take(&mut self.other.lutana.ref_radius), radiation: std::mem::take(&mut self.showoff.radiation), terminal_password_notes: std::mem::take(&mut self.terminals.password_notes), package_overrides, zone_changes: std::mem::take(&mut self.other.zone_changes), object_effect_overrides, weapon_crit_damage_overrides, drivables_references: std::mem::take(&mut self.other.drivables.references), jippp_nodes }
     }
 
     /// Take over what lasts for the session ([`Game::take_session`]).
@@ -5486,6 +5514,7 @@ impl<'a> Game<'a> {
             self.change_package(id, |d| *d = def);
         }
         self.other.zone_changes = s.zone_changes;
+        self.other.drivables.references = s.drivables_references;
         for (form, ench) in s.object_effect_overrides {
             self.field_overrides.insert((form, "EITM/".into()), fnv_script::vm::XVal::Ref(ench.0));
         }
@@ -5883,6 +5912,7 @@ impl<'a> Game<'a> {
         if !consumed {
             self.item_event(actor, item, event::ON_EQUIP, Some(Value::Ref(actor.0)));
         }
+        self.queue_code_mod_event(crate::code_mod::Event::Equip { actor, item, equipped: true });
     }
 
     // ---- frames ------------------------------------------------------------------
@@ -5985,6 +6015,7 @@ impl<'a> Game<'a> {
         self.file_carried_notes();
         if self.loading {
             self.side_blocks(menus::LOADING);
+            self.run_code_mod_stage(None);
             return;
         }
         let dt = self.cfg.frame_seconds;
@@ -6117,6 +6148,7 @@ impl<'a> Game<'a> {
             }
             self.update_image_modifiers(dt);
         }
+        self.run_code_mod_stage(Some(dt as f32));
     }
 
     /// One frame's per-frame script blocks of the running quests, the references in loaded
@@ -6537,6 +6569,7 @@ impl<'a> Game<'a> {
         self.jip_keys();
         self.run_delayed();
         self.side_blocks(code);
+        self.run_code_mod_stage(None);
         self.page_menu = before;
     }
 
@@ -6558,6 +6591,7 @@ impl<'a> Game<'a> {
         if carry_cursor { self.other.jip9.cursor_warp_requested_generation = self.other.jip9.cursor_warp_generation; }
         let before = self.page_menu.replace(code);
         let ran = self.jip_event(if open { "menuopen" } else { "menuclose" }, None, vec![fnv_script::vm::XVal::Num(f64::from(code))]);
+        self.queue_code_mod_event(crate::code_mod::Event::Menu { code, open });
         self.page_menu = before;
         ran
     }
@@ -6606,6 +6640,7 @@ impl<'a> Game<'a> {
         if event == "menuclose" {
             self.closing_menu = prev_closing;
         }
+        self.queue_code_mod_event(crate::code_mod::Event::Menu { code, open: event == "menuopen" });
     }
 
     /// `ShowMessage` of a message box: it opens at once in play or over the Pip-Boy
@@ -6626,6 +6661,47 @@ impl<'a> Game<'a> {
             return;
         }
         self.enqueue_box(message, buttons, None, None);
+    }
+
+    pub fn code_mod_show_message(&mut self, text: String) {
+        self.queue_corner_message(&text, "", crate::nvse_hud::CORNER_SECONDS);
+        self.emit(EventKind::MessageShown {
+            message: FormId(0), text: Some(text), buttons: Vec::new(), hidden: Vec::new(),
+        });
+    }
+
+    pub fn code_mod_show_box(&mut self, instance_id: u64, text: String, buttons: Vec<String>) -> Option<u32> {
+        self.align_queued();
+        let count = buttons.len();
+        let serial = self.box_serial.checked_add(1)?;
+        let id = self.code_mod_events.as_mut()?.reserve_box(instance_id, serial)?;
+        self.emit(EventKind::MessageShown {
+            message: FormId(0), text: Some(text), buttons: buttons.clone(), hidden: Vec::new(),
+        });
+        let state = MessageBox { message: FormId(0), buttons: count, pressed: None, owner: None, hidden: Vec::new() };
+        self.enqueue_box(FormId(0), count, Some(FormlessBox { state, labels: buttons }), None);
+        Some(id)
+    }
+
+    /// Discard an instance's pending boxes and replies without choosing a button.
+    pub fn code_mod_purge_boxes(&mut self, instance_id: u64) {
+        let Some(state) = &mut self.code_mod_events else {
+            return;
+        };
+        let serials = state.purge_instance(instance_id);
+        let mut removed_front = false;
+        for index in (0..self.queued.len()).rev() {
+            if serials.contains(&self.queued[index].serial) {
+                self.queued.remove(index);
+                if index < self.boxes.len() {
+                    self.boxes.remove(index);
+                }
+                removed_front |= index == 0;
+            }
+        }
+        if removed_front && self.menu == Some(menus::MESSAGE) {
+            self.close_menu_impl(false);
+        }
     }
 
     fn enqueue_box(&mut self, message: FormId, buttons: usize, formless: Option<FormlessBox>, callback: Option<fnv_script::vm::XVal>) {
@@ -6722,6 +6798,11 @@ impl<'a> Game<'a> {
     pub fn set_front_box_button(&mut self, button: i32) -> Result<(), String> {
         if let Some(state) = self.front_box_state() {
             state.can_press(button)?;
+            if self.front_box().is_some_and(|q| self.code_mod_events.as_ref().is_some_and(|m| m.boxes.contains_key(&q.serial)))
+                && !usize::try_from(button).is_ok_and(|index| index < state.buttons)
+            {
+                return Err(format!("button {button} is out of range"));
+            }
         }
         self.record_front_box_button(button);
         Ok(())
@@ -6733,6 +6814,9 @@ impl<'a> Game<'a> {
                 let q = &mut self.queued[0];
                 let boxed = q.formless.as_mut().unwrap();
                 boxed.state.pressed = Some(button);
+                if self.code_mod_events.as_mut().is_some_and(|state| state.answer_box(q.serial, button as u32)) {
+                    return;
+                }
                 if let Some(callback) = self.queued_box_callbacks.remove(&q.serial) {
                     self.answered_box_callbacks.push((callback, button));
                 } else {
@@ -6855,6 +6939,10 @@ impl<'a> Game<'a> {
     }
 
     pub fn close_menu(&mut self) -> Option<u16> {
+        self.close_menu_impl(true)
+    }
+
+    fn close_menu_impl(&mut self, answer_box: bool) -> Option<u16> {
         let m = self.menu.take()?;
         self.other.jip9.invalidate_cursor_warp();
         // Closed before the engine drew it (CloseActiveMenu in the script that showed it):
@@ -6871,10 +6959,13 @@ impl<'a> Game<'a> {
             }
             return Some(m);
         }
-        if m == menus::MESSAGE && !self.boxes.is_empty() {
+        if m == menus::MESSAGE && answer_box && !self.boxes.is_empty() {
             self.align_queued();
             self.record_front_box_button(0);
             let q = self.queued.remove(0);
+            if let Some(state) = &mut self.code_mod_events {
+                state.remove_box(q.serial);
+            }
             self.queued_box_callbacks.remove(&q.serial);
             self.boxes.remove(0);
         }
@@ -7722,6 +7813,7 @@ impl<'a> Game<'a> {
         // treated the same [hypothesis: the plane was disabled by its own flag].
         let all = self.handled("onload");
         // A replication guest runs no world reference's OnLoad (`Game::world_logic_off`).
+        let attached = self.code_mod_events.is_some().then(|| new.clone());
         let new = if self.world_logic_off { Vec::new() } else { new };
         // Chosen before any block runs: a block that moves a reference into another new
         // cell, or makes one, must not give it a second OnLoad here.
@@ -7754,6 +7846,12 @@ impl<'a> Game<'a> {
             }
         }
         self.jg8_loaded(&first_seen, levels_before);
+        for cell in left {
+            self.queue_code_mod_event(crate::code_mod::Event::Cell { cell, attached: false });
+        }
+        for cell in attached.into_iter().flatten() {
+            self.queue_code_mod_event(crate::code_mod::Event::Cell { cell, attached: true });
+        }
     }
 
     /// Actors in loaded cells that never were loaded put on their outfit and take up
@@ -8014,6 +8112,7 @@ impl<'a> Game<'a> {
     /// of an NPC's walk through a door (`crate::npc_doors`).
     pub(crate) fn activation_heard(&mut self, actor: FormId, target: FormId) {
         self.dispatch_event("OnActivate", vec![fnv_script::vm::XVal::Ref(target.0), fnv_script::vm::XVal::Ref(actor.0)], None);
+        self.queue_code_mod_event(crate::code_mod::Event::Activate { target, by: actor });
     }
 
     /// [`Game::activation_begins`] after the handlers: whether the activation goes on.
@@ -8230,7 +8329,11 @@ impl<'a> Game<'a> {
             use fnv_script::vm::XVal;
             self.dispatch_event("onactorunequip", vec![XVal::Ref(holder.0), XVal::Ref(item.0)], None);
         }
-        self.item_block_only(holder, item, ev, subject)
+        let ran = self.item_block_only(holder, item, ev, subject);
+        if ev == event::ON_UNEQUIP {
+            self.queue_code_mod_event(crate::code_mod::Event::Equip { actor: holder, item, equipped: false });
+        }
+        ran
     }
 
     /// A dialogue line was said (runner input standing in for Layer 6 dialogue): its
@@ -9133,6 +9236,23 @@ impl<'a> Game<'a> {
         let omitted_misc = self.omit_temporary_misc(&mut sim);
         let retired_scene_bases = self.retired_scene_snapshot(&sim);
         let clone_sequence_floor = (!retired_scene_bases.is_empty()).then_some(self.clone_seq);
+        let mut queued = self.queued.clone();
+        let mut boxes = self.boxes.clone();
+        if let Some(state) = &self.code_mod_events {
+            for (i, entry) in self.queued.iter().enumerate().rev() {
+                if state.boxes.contains_key(&entry.serial) {
+                    queued.remove(i);
+                    if i < boxes.len() {
+                        boxes.remove(i);
+                    }
+                }
+            }
+        }
+        let (menu, menu_under) = if self.menu == Some(menus::MESSAGE) && !self.boxes.is_empty() && boxes.is_empty() {
+            (self.menu_under, None)
+        } else {
+            (self.menu, self.menu_under)
+        };
         GameSnapshot {
             format: match (retired_scene_bases.is_empty(), self.lambdas.is_empty()) {
                 (true, true) => SNAPSHOT_FORMAT,
@@ -9161,12 +9281,12 @@ impl<'a> Game<'a> {
             form_lists: self.form_lists.clone(),
             loaded_cells: self.loaded_cells.clone(),
             moved: self.moved.difference(&omitted_misc).copied().collect(),
-            menu: self.menu,
+            menu,
             loading: self.loading,
             message_box: self.message_box.clone(),
             unread_box_replies: self.unread_box_replies.clone(),
-            boxes: self.boxes.clone(),
-            queued: self.queued.clone(),
+            boxes,
+            queued,
             speech: self.speech.clone(),
             planted: self.pickpocket.planted.clone(),
             said: self.said.pairs.clone(),
@@ -9200,7 +9320,7 @@ impl<'a> Game<'a> {
             fading_out: self.script_looks.fading_out.keys().copied().collect(),
             coop: self.coop.clone(),
             due_children: self.due_children.clone(),
-            menu_under: self.menu_under,
+            menu_under,
             tutorial: self.tutorial.clone(),
             say_to_unsaid: self.say_to_unsaid.clone(),
             queued_ref_events: self.queued_ref_events.clone(),
@@ -9575,6 +9695,26 @@ impl Exec<'_, '_> {
         let p = &self.unit.unit.plugin;
         (!matches!(p.as_str(), "query" | "console")).then(|| p.to_ascii_lowercase())
     }
+}
+
+/// Whether a script unit belongs to a runtime caller with no load-order plugin of its own
+/// (`query`, `console`, `CompileScript`, `ScriptRunner\...`, or `SR`-owned units), or an
+/// empty plugin name [design]. Shared by [`Exec::calling_plugin`] (private auxiliary
+/// variables) and `nvse_other::alt_lock_owner` (`DisablePlayerControlsAlt` lock slots).
+pub(crate) fn is_runtime_caller(plugin: &str, owner: Option<&fnv_script::UnitOwner>) -> bool {
+    let starts_ci = |prefix: &str| {
+        plugin
+            .get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+    };
+    plugin.is_empty()
+        || plugin.eq_ignore_ascii_case("query")
+        || plugin.eq_ignore_ascii_case("console")
+        || plugin.eq_ignore_ascii_case("compilescript")
+        || starts_ci("compilescript ")
+        || starts_ci("scriptrunner\\")
+        || starts_ci("scriptrunner/")
+        || matches!(owner, Some(fnv_script::UnitOwner::Other { sig, .. }) if sig == "SR")
 }
 
 impl Host for Exec<'_, '_> {
@@ -10156,11 +10296,7 @@ impl Host for Exec<'_, '_> {
     /// list 2026-11-13].
     fn calling_plugin(&mut self) -> Option<String> {
         let p = &self.unit.unit.plugin;
-        // Diagnostic runtime unit names are not load-order plugin identities.
-        let runtime = matches!(p.as_str(), "query" | "console" | "CompileScript")
-            || p.starts_with("ScriptRunner\\")
-            || matches!(&self.unit.unit.owner, fnv_script::UnitOwner::Other { sig, .. } if sig == "SR");
-        (!runtime).then(|| p.to_ascii_lowercase())
+        (!is_runtime_caller(p, Some(&self.unit.unit.owner))).then(|| p.to_ascii_lowercase())
     }
 
     fn current_script(&mut self) -> Option<u32> {
@@ -10249,6 +10385,7 @@ impl Host for Exec<'_, '_> {
         // Who calls: DisablePlayerControlsAlt keeps its locks by plugin, GetNthExplicitRef
         // reads the calling script.
         self.game.other.plugin = self.unit_plugin().unwrap_or_default();
+        self.game.other.runtime_caller = is_runtime_caller(&self.unit.unit.plugin, Some(&self.unit.unit.owner));
         self.game.other.script = self.current_script().map(FormId);
         let timed = self.game.sr.is_running().then(std::time::Instant::now);
         let out = crate::nvse::call(self.game, &ctx, name, on, args);
