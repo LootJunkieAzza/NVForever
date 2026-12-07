@@ -38,7 +38,7 @@ name = "Deutsch"
   install's letters, so for a language it cannot write the menus are drawn sharp. `Stands for: {rows}.` begins the note
   of a row listed for others (its `{rows}` the rows it stands for).
 
-## Where NVForever looks
+## Korean
 
 Korean (`ko`) uses the CJK outline fallback for Hangul. Install a font with Korean
 coverage (such as Noto Sans CJK KR), or set `[Interface] CjkFontPath` to a local
@@ -48,6 +48,8 @@ automatically when no code page is set. Use `[Text] CodePage=65001` as an explic
 override for short or ambiguous UTF-8 samples.
 Adding the file does not change the default language or the plugin code page.
 Choose Korean on the Language row or keep an existing `language=ko` setting.
+
+## Where NVForever looks
 
 1. This `lang` folder beside `nvforever.exe` (the translations that come with NVForever).
 2. `lang` in NVForever's home (`Documents\My Games\NVForever\lang`), for your own.
