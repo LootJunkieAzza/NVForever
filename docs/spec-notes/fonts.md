@@ -201,8 +201,8 @@ both the raster code page and the active CJK fallback.
 
 `CjkFontPath` can name a TrueType or OpenType font or collection. A relative path
 is resolved next to the INI. When fallback is enabled without that setting,
-NVForever tries the Windows fonts above and Malgun Gothic, Noto Sans CJK or WenQuanYi on Linux, and
-PingFang or Hiragino on macOS. The first missing CJK character queues a read and
+NVForever tries the Windows fonts above (and Malgun Gothic) on Windows, Noto Sans
+CJK or WenQuanYi on Linux, and PingFang or Hiragino on macOS. The first missing CJK character queues a read and
 parse on the engine's read pool. Layout and drawing use `?` while waiting and
 when no font provides the character. When the font is ready, visible text is measured
 and redrawn. The same cached glyph supplies the advance and image on the primary
