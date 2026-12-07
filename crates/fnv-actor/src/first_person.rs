@@ -165,10 +165,17 @@ pub fn show(actors: &ActorForms, p: &Part) -> Option<Show> {
         "body:left_hand" | "body:right_hand" => Some(Show::Whole),
         "armor" => {
             let slots = actors.armors.get(&p.form)?.slots;
+            // Preserve pre-existing precedence (UPPER_BODY > hands/Pip-Boy > BodyAddOn1..3):
+            // vanilla/modded hand or Pip-Boy parts that also set a BodyAddOn bit (e.g.
+            // ARMA 0009FB03 with RIGHT_HAND | BODY_ADDON_3) stay `Show::Whole`, while pure
+            // BodyAddOn1..3 accessories enter `Show::Arms` so arm-bearing accessory shapes
+            // draw in first person while non-arm torso addons stay excluded [design].
             if slots & slot::UPPER_BODY != 0 {
                 Some(Show::Arms)
             } else if slots & (slot::LEFT_HAND | slot::RIGHT_HAND | slot::PIPBOY) != 0 {
                 Some(Show::Whole)
+            } else if slots & (slot::BODY_ADDON_1 | slot::BODY_ADDON_2 | slot::BODY_ADDON_3) != 0 {
+                Some(Show::Arms)
             } else {
                 None
             }
@@ -434,5 +441,43 @@ mod tests {
         assert!(!arm_only_shape("Arms02", [3, 3000]));
         assert!(!arm_only_shape("PipBoyOff:0", [3]));
         assert!(!arm_only_shape("body:0", []));
+    }
+
+    #[test]
+    fn body_addon_slots_enter_first_person_arms_with_precedence() {
+        let mut actors = ActorForms::default();
+        let armor = |slots| Armor { edid: None, slots, worn: [None, None], dt: 0.0, dr_raw: 0, power_armor: false, ragdoll_template: None, addons: Vec::new() };
+        actors.armors.insert(FormId(0x20), armor(slot::BODY_ADDON_1));
+        actors.armors.insert(FormId(0x21), armor(slot::BODY_ADDON_2));
+        actors.armors.insert(FormId(0x22), armor(slot::BODY_ADDON_3));
+        actors.armors.insert(FormId(0x23), armor(slot::BACKPACK));
+        actors.armors.insert(FormId(0x24), armor(slot::HEAD));
+        // Combined hand/Pip-Boy + BodyAddOn bits (e.g. vanilla ARMA 0009FB03 with
+        // RIGHT_HAND | BODY_ADDON_3) must keep Show::Whole precedence.
+        actors.armors.insert(FormId(0x25), armor(slot::RIGHT_HAND | slot::BODY_ADDON_3));
+        actors.armors.insert(FormId(0x26), armor(slot::PIPBOY | slot::BODY_ADDON_2));
+        actors.armors.insert(FormId(0x27), armor(slot::LEFT_HAND | slot::BODY_ADDON_1));
+        actors.armors.insert(FormId(0x28), armor(slot::UPPER_BODY | slot::BODY_ADDON_1));
+        for (fid, expected) in [
+            (0x20, Some(Show::Arms)),
+            (0x21, Some(Show::Arms)),
+            (0x22, Some(Show::Arms)),
+            (0x23, None),
+            (0x24, None),
+            (0x25, Some(Show::Whole)),
+            (0x26, Some(Show::Whole)),
+            (0x27, Some(Show::Whole)),
+            (0x28, Some(Show::Arms)),
+        ] {
+            let p = part("armor", fid, r"meshes\armor\x\addon.nif");
+            assert_eq!(show(&actors, &p), expected, "slot for form {fid:#x}");
+        }
+
+        // Under Show::Arms, named arm shapes and arm-partitioned shapes are selected,
+        // while torso-only shapes remain excluded.
+        assert!(shape_shows(Some(Show::Arms), Some("Arms:0")));
+        assert!(!shape_shows(Some(Show::Arms), Some("WaistPouch:0")));
+        assert!(partition_arm_shape("WristWatch:0", [3]));
+        assert!(!partition_arm_shape("WaistPouch:0", [0]));
     }
 }
