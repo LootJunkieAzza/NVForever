@@ -52,6 +52,7 @@ mod coop_encounters;
 mod coop_kills;
 mod coop_perk_triggers;
 mod difficulty;
+mod drivables_status_queries;
 mod effect_updates;
 mod itr_effect_events;
 mod experience;
