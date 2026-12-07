@@ -276,7 +276,7 @@ pub struct HudView {
     pub weapon: HudWeapon,
     /// The sneak word, while the player sneaks (§9).
     pub sneak: Option<Sneak>,
-    /// `[SPOTTED]` with who detects the player, under the Detected by Whom tweak.
+    /// `[DETECTED]` with who detects the player, under the Detected by Whom tweak.
     pub detected_by: Option<String>,
     /// The body armour's condition, 0 to 1, under the Armor Condition tweak.
     pub armor: Option<f32>,
@@ -322,17 +322,17 @@ pub enum Sneak {
 }
 
 impl Sneak {
-    /// [design: NVForever's own words, #2984.] A localized install's language plugin
-    /// names the four (`sSneakHidden`, `sSneakDetected`, `sSneakCaution`, `sSneakDanger`)
-    /// [observed: a Russian install, 2026-12-05, #5956], and its words are drawn; else ours
-    /// in the language shown.
+    /// [observed: docs/spec-notes/screen-strings-observed.md, sneak words; the original's own, #5566.]
+    /// A localized install's language plugin names the four (`sSneakHidden`, `sSneakDetected`,
+    /// `sSneakCaution`, `sSneakDanger`) [observed: a Russian install, 2026-12-05, #5956], and
+    /// its words are drawn; else these in the language shown.
     pub fn word(self) -> &'static str {
         use crate::pipboy::labels::word;
         match self {
-            Sneak::Hidden => word("sSneakHidden", "[UNSEEN]"),
-            Sneak::Detected => word("sSneakDetected", "[SPOTTED]"),
-            Sneak::Caution => word("sSneakCaution", "[ALERT]"),
-            Sneak::Danger => word("sSneakDanger", "[COMBAT]"),
+            Sneak::Hidden => word("sSneakHidden", "[HIDDEN]"),
+            Sneak::Detected => word("sSneakDetected", "[DETECTED]"),
+            Sneak::Caution => word("sSneakCaution", "[CAUTION]"),
+            Sneak::Danger => word("sSneakDanger", "[DANGER]"),
         }
     }
 
@@ -358,7 +358,7 @@ impl Sneak {
     }
 }
 
-/// `[SPOTTED]` naming who detects the player, under the player's Detected by Whom tweak:
+/// `[DETECTED]` naming who detects the player, under the player's Detected by Whom tweak:
 /// the first `max` names, then how many more; with `max` 0 only how many [design: our
 /// own words, docs/design/tweaks.md].
 pub fn detected_word(names: &[String], max: usize) -> String {
@@ -367,7 +367,7 @@ pub fn detected_word(names: &[String], max: usize) -> String {
     }
     use fnv_util::words::trf;
     if max == 0 {
-        return trf("[SPOTTED BY {list}]", &[("list", &names.len())]);
+        return trf("[DETECTED BY {list}]", &[("list", &names.len())]);
     }
     let shown = &names[..names.len().min(max)];
     let rest = names.len() - shown.len();
@@ -377,22 +377,22 @@ pub fn detected_word(names: &[String], max: usize) -> String {
         (some, 1) => trf("{names} and 1 other", &[("names", &some.join(", "))]),
         (some, n) => trf("{names} and {n} others", &[("names", &some.join(", ")), ("n", &n)]),
     };
-    trf("[SPOTTED BY {list}]", &[("list", &list)])
+    trf("[DETECTED BY {list}]", &[("list", &list)])
 }
 
 /// The sneak word from the game's detection states (`fnv_game::awareness`) and the
 /// latest detection values (`Game::detection`) [design: shared by drawing and tree].
 /// Teammates and actors following the player (`Game::with_player`) count for neither
-/// `[ALERT]` nor `[SPOTTED]` (#1159); one in Combat with the player still means
-/// `[COMBAT]` [design: a fight is a fight].
+/// `[CAUTION]` nor `[DETECTED]` (#1159); one in Combat with the player still means
+/// `[DANGER]` [design: a fight is a fight].
 pub(crate) fn sneak_now(g: &fnv_game::Game) -> Sneak {
     sneak_why(g).0
 }
 
-/// [`sneak_now`] and an actor behind the word: one fighting the player for `[COMBAT]`,
-/// searching for the player for `[ALERT]`, the most sure detector for `[SPOTTED]`; none
-/// for `[UNSEEN]` (the HUD's log names it, #6106: a report's `[COMBAT]` with no enemy
-/// about, which the log could not explain).
+/// [`sneak_now`] and an actor behind the word: one fighting the player for `[DANGER]`,
+/// searching for the player for `[CAUTION]`, the most sure detector for `[DETECTED]`; none
+/// for `[HIDDEN]` (the HUD's log names it, #6106: a report's `[DANGER]` (then `[COMBAT]`)
+/// with no enemy about, which the log could not explain).
 pub(crate) fn sneak_why(g: &fnv_game::Game) -> (Sneak, Option<FormId>) {
     let me = FormId::PLAYER_REF;
     let (mut fighting, mut searching) = (None, None);
@@ -1671,13 +1671,13 @@ mod tests {
     #[test]
     fn detected_names_the_first_detectors_then_counts_the_rest() {
         let n = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(detected_word(&[], 2), "[SPOTTED]");
-        assert_eq!(detected_word(&n(&["Easy Pete"]), 2), "[SPOTTED BY Easy Pete]");
-        assert_eq!(detected_word(&n(&["Easy Pete", "Sunny"]), 2), "[SPOTTED BY Easy Pete and Sunny]");
-        assert_eq!(detected_word(&n(&["A", "B", "C"]), 3), "[SPOTTED BY A, B and C]");
-        assert_eq!(detected_word(&n(&["A", "B", "C"]), 2), "[SPOTTED BY A, B and 1 other]");
-        assert_eq!(detected_word(&n(&["A", "B", "C", "D"]), 1), "[SPOTTED BY A and 3 others]");
-        assert_eq!(detected_word(&n(&["A", "B"]), 0), "[SPOTTED BY 2]");
+        assert_eq!(detected_word(&[], 2), "[DETECTED]");
+        assert_eq!(detected_word(&n(&["Easy Pete"]), 2), "[DETECTED BY Easy Pete]");
+        assert_eq!(detected_word(&n(&["Easy Pete", "Sunny"]), 2), "[DETECTED BY Easy Pete and Sunny]");
+        assert_eq!(detected_word(&n(&["A", "B", "C"]), 3), "[DETECTED BY A, B and C]");
+        assert_eq!(detected_word(&n(&["A", "B", "C"]), 2), "[DETECTED BY A, B and 1 other]");
+        assert_eq!(detected_word(&n(&["A", "B", "C", "D"]), 1), "[DETECTED BY A and 3 others]");
+        assert_eq!(detected_word(&n(&["A", "B"]), 0), "[DETECTED BY 2]");
     }
 
     #[test]
@@ -1877,7 +1877,7 @@ mod tests {
         assert_eq!(Sneak::of(false, true, true), Sneak::Caution);
         assert_eq!(Sneak::of(true, true, true), Sneak::Danger);
         assert!(Sneak::Danger.warning() && Sneak::Caution.warning() && !Sneak::Detected.warning());
-        assert_eq!(Sneak::Hidden.word(), "[UNSEEN]");
+        assert_eq!(Sneak::Hidden.word(), "[HIDDEN]");
     }
 
     #[test]
