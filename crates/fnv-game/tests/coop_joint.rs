@@ -466,7 +466,7 @@ fn a_claim_needs_its_quests_prerequisites_met_by_the_own_game_or_by_what_was_cla
     let main = |stage: i32, prior: &[i32]| StageOffer { quest: FormId(MAIN), stage, prior: prior.to_vec(), line: None, to: vec![FormId(GUEST)] };
     // Nothing of MAIN done anywhere: SIDE's first stage is turned down and nothing is written.
     assert_eq!(guest.take_joint_offer(&own, &side(1, &[])), Err(TurnedDown::Prerequisite));
-    assert!(guest.player.claims.stages.get(&FormId(SIDE)).is_none());
+    assert!(!guest.player.claims.stages.contains_key(&FormId(SIDE)));
     // MAIN's stage 10 claimed together: SIDE now qualifies, and its claim is kept after it.
     guest.take_joint_offer(&own, &main(10, &[])).unwrap();
     guest.take_joint_offer(&own, &side(1, &[])).unwrap();

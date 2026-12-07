@@ -11,7 +11,7 @@ use fnv_game::coop_joint::{ClaimLedger, ClaimedStage};
 use fnv_game::coop_prereqs::{compute, Need};
 use fnv_game::GameData;
 use fnv_script::FunctionTable;
-use fnv_sim::{FormId, FormStore, RefTable};
+use fnv_sim::{FormId, RefTable};
 use serde_json::Value as Json;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -49,7 +49,6 @@ fn load(dir: &Path) -> GameData {
     let fp = root.join("schemas/script/functions.json");
     let j: Json = serde_json::from_str(&std::fs::read_to_string(&fp).unwrap()).unwrap();
     let table = FunctionTable::load(&fp).unwrap();
-    let forms = FormStore::build(&lo, &schema);
     let refs = RefTable::build(&lo, &schema);
     GameData::build(&lo, &schema, table, &j, &refs)
 }
