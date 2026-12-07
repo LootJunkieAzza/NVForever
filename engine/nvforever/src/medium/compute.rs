@@ -18,7 +18,7 @@ use bevy::render::renderer::{RenderAdapter, RenderContext, RenderDevice};
 pub(super) use bevy::core_pipeline::mip_generation::experimental::depth::ViewDepthPyramid;
 
 #[derive(Resource, Default)]
-pub(super) struct ComputeTrace(pub(super) Option<Pipelines>);
+pub(crate) struct ComputeTrace(pub(super) Option<Pipelines>);
 
 pub(super) struct Pipelines {
     trace: [BindGroupLayoutDescriptor; 2],
