@@ -44,6 +44,8 @@ Korean (`ko`) uses the CJK outline fallback for Hangul. Install a font with Kore
 coverage (such as Noto Sans CJK KR), or set `[Interface] CjkFontPath` to a local
 TrueType/OpenType font. No font is included here. This interface translation is
 independent of plugin text: UTF-8 plugins require `[Text] CodePage=65001`.
+Adding the file does not change the default language or the plugin code page.
+Choose Korean on the Language row or keep an existing `language=ko` setting.
 
 1. This `lang` folder beside `nvforever.exe` (the translations that come with NVForever).
 2. `lang` in NVForever's home (`Documents\My Games\NVForever\lang`), for your own.
