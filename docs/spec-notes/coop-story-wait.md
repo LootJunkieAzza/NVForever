@@ -15,6 +15,6 @@ what a guest sees.
   `coop::leash`, which puts the guest beside the host in its place.
 - `STORY_WAIT_LIVE` = 20 s [design]: a hold the host last asked for longer ago is no
   longer offered (the host walked away); an NPC's greet asks every update, so it lasts as
-  long as that.
-- The prompt text and the key layout are [design]: the owner's request was a prompt for
-  guests when the host waits for them in dialogue.
+  long as that, however long the host's own banner for the greet shows (`NPC_WAIT_SHOWN`).
+- The prompt text and the key layout are [design]: guests get a prompt when the host waits
+  for them in dialogue.

@@ -430,6 +430,31 @@ fn the_waited_for_players_are_measured_again_and_the_wait_lapses() {
     assert_eq!(g.story_wait_live(), Some((cashier, vec![far])));
 }
 
+/// An NPC's greet that keeps asking for longer than the time its banner shows still offers
+/// the far guest the teleport: the host stays held, so the guest is still waited for.
+#[test]
+fn a_greet_held_past_the_banner_time_still_offers_the_teleport() {
+    let f = fixture_of(plugin_bytes_starting(false, "QCashier", Some("NVDLC02MQ01")));
+    let mut g = game(&f, false);
+    let cashier = FormId(CASHIER_REF);
+    let cell = Some(FormId(CELL));
+    g.world.get(cashier).unwrap().cell = cell;
+    let far = g.world.place(FormId::PLAYER_BASE, cell, [3000.0, 0.0, 0.0], [0.0; 3], 1).unwrap();
+    g.coop_actors.insert(far, "P2".into());
+    assert!(g.story_gate_npc(cashier));
+    assert_eq!(g.story_wait_live(), Some((cashier, vec![far])));
+    // Its package asks every update for 12 s, twice the time the banner shows.
+    for _ in 0..24 {
+        g.time += 0.5;
+        assert!(g.story_gate_npc(cashier));
+    }
+    assert!(!g.coop_story_wait.as_ref().unwrap().shown(g.time), "the host's banner is gone");
+    assert_eq!(g.story_wait_live(), Some((cashier, vec![far])), "the guest is still offered the teleport");
+    // The greet stops asking: the offer lapses after STORY_WAIT_LIVE.
+    g.time += fnv_game::coop::STORY_WAIT_LIVE + 1.0;
+    assert_eq!(g.story_wait_live(), None);
+}
+
 /// A player alone, and a guest's own game, are never held.
 #[test]
 fn no_story_wait_alone_or_for_a_guest() {
