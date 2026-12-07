@@ -19,11 +19,12 @@ pub(crate) fn objective_teleport_links(g: &mut Game, flat: bool) -> XVal {
         let here = g.cell_of(FormId::PLAYER_REF).map(|c| Place::of_cell(g.world.placed, c));
         if let (Some(current), Some(here)) = (current, here) {
             let targets = g.check_quest_targets(quest);
+            let destroyed = g.destroyed_refs();
             g.other.objective_doors.get_or_insert_with(|| DoorGraph::build(g.world.placed));
             let graph = g.other.objective_doors.as_ref().expect("initialized above");
             for target in targets.into_iter().filter(|t| t.objective == current && t.shown) {
                 let Some(there) = g.cell_of(target.target).map(|c| Place::of_cell(g.world.placed, c)) else { continue; };
-                let Some(mut path) = graph.path(&g.world, here, there, target.ignores_locks) else { continue; };
+                let Some(mut path) = graph.path(&g.world, &destroyed, here, there, target.ignores_locks) else { continue; };
                 path.push(target.target);
                 paths.push(path);
             }

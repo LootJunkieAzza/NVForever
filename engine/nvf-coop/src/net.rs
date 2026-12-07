@@ -97,7 +97,9 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// ([`crate::repl::Effect::Games`], tag 12), which an older guest cannot unpack.
 /// 189 adds the shared blackjack table (action game 1: its asks, tags 1-5, and its tells,
 /// tags 16-17), which an older host does not answer.
-pub const VERSION: u8 = 189;
+/// 190 adds the destroyed component to the host's changes ([`crate::repl::comp::DESTROYED`],
+/// 10), which an older guest cannot unpack and would drop the whole item for.
+pub const VERSION: u8 = 190;
 
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
