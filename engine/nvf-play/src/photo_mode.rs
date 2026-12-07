@@ -1863,7 +1863,7 @@ fn spawn_panel(commands: &mut Commands, c: &mut Ctx, f: &PhotoMode, controller: 
                     let value = f.lights.text(r);
                     let text = tr_str(&value);
                     if r.slider().is_some() && !none {
-                        c.text_in(p, FontKind::Menu, &text, PANEL_W - PAD, y, true, col);
+                        c.text_in(p, FontKind::Menu, text, PANEL_W - PAD, y, true, col);
                         let ty = y + TRACK_DROP;
                         let share = f.lights.share(r);
                         c.image(p, "interface\\shared\\line\\solid.dds", at(x, ty, track_w, 2.0), dim);
