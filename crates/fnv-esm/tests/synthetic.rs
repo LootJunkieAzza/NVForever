@@ -206,6 +206,33 @@ fn guesses_gbk_and_cyrillic_from_plugin_text() {
 }
 
 #[test]
+fn guesses_utf8_with_legacy_text_and_a_partial_final_sample() {
+    use fnv_esm::text_guess::guess;
+    use fnv_util::text::CodePage::Utf8;
+
+    let field = ["한글".repeat(10).as_bytes(), b"\0"].concat();
+    let mut subs: Vec<_> = (0..3).map(|_| sub(b"NAM1", &field)).collect();
+    subs.push(sub(b"FULL", &[&[0xe9; 20][..], b"\0"].concat()));
+    let read: usize = subs.iter().map(|s| s.data.len()).sum();
+    let mut padding = vec![b'A'; 64 * 1024 - read - 1];
+    *padding.last_mut().unwrap() = 0;
+    subs.push(sub(b"FULL", &padding));
+    // Only one byte of this field fits. It must not poison the 90% valid sample.
+    subs.push(sub(b"NAM1", &field));
+    let mut bytes = tes4(&[], 2, &[]);
+    bytes.extend(group(b"INFO", 0, &record(b"INFO", 0, 0x800, &write_subrecords(&subs))));
+    let unicode = Plugin::parse(&bytes, "Unicode.esp".into()).unwrap();
+    let mut english = tes4(&[], 2, &[]);
+    english.extend(group(b"WEAP", 0, &record(b"WEAP", 0, 0x801, &write_subrecords(&[sub(b"FULL", b"An English name\0")]))));
+    let base = Plugin::parse(&english, "Base.esm".into()).unwrap();
+    let plugins = [base, unicode];
+    let found = guess(&plugins);
+    assert_eq!(found.code_page, Some(Utf8));
+    assert_eq!(found.supporting_plugins(), ["Unicode.esp"]);
+    assert_eq!(plugins[1].to_bytes(), bytes);
+}
+
+#[test]
 fn load_order_overrides_and_remap() {
     let plugins = vec![
         Plugin::parse(&master(), "Master.esm".into()).unwrap(),
