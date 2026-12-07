@@ -101,9 +101,9 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// tables' views), which an older build would ignore without saying so.
 /// 198 adds the host's lobby settings, every row by key ([`crate::repl::Effect::Lobby`],
 /// tag 11), which an older guest cannot unpack.
-/// 225: the mine and trap item (`repl::Trap`, item kind 0x14, both ways): a guest's disarm and
+/// 238: the mine and trap item (`repl::Trap`, item kind 0x14, both ways): a guest's disarm and
 /// thrown mine, and the host's answer; an older host refuses it as an item of no known kind.
-pub const VERSION: u8 = 225;
+pub const VERSION: u8 = 238;
 
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
