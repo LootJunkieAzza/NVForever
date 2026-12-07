@@ -3409,6 +3409,9 @@ fn follow_npcs(
                     info!("co-op: {} was knocked down by this game's own hit, not the host's: got up (#6094)", g.data.name(id));
                 }
             }
+            KnockStep::Adopt => {
+                knocked.insert(r);
+            }
             KnockStep::Keep => {}
         }
     }
@@ -3425,6 +3428,9 @@ const STRAY_KNOCKDOWN_GRACE: f32 = 1.0;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum KnockStep {
     Keep,
+    /// The host's flag is set and this NPC already lies here (its own hit laid it down
+    /// first): it is the host's knockdown from now on, so it gets up with the host's.
+    Adopt,
     /// The host's NPC lies and this one does not: lay it down, held.
     LieDown,
     /// The host's knockdown ended, which this game laid down: get it up.
@@ -3443,7 +3449,7 @@ enum KnockStep {
 fn knockdown_step(host: bool, lying: bool, ours: bool, since: &mut Option<f32>, now: f32) -> KnockStep {
     if host {
         *since = None;
-        return if lying { KnockStep::Keep } else { KnockStep::LieDown };
+        return if lying { if ours { KnockStep::Keep } else { KnockStep::Adopt } } else { KnockStep::LieDown };
     }
     if ours {
         *since = None;
@@ -4476,11 +4482,22 @@ mod tests {
     fn the_hosts_flag_arriving_in_time_keeps_the_knockdown_and_resets_the_timer() {
         let mut since = None;
         assert_eq!(knockdown_step(false, true, false, &mut since, 5.0), KnockStep::Keep);
-        assert_eq!(knockdown_step(true, true, false, &mut since, 5.5), KnockStep::Keep);
+        assert_eq!(knockdown_step(true, true, false, &mut since, 5.5), KnockStep::Adopt);
         assert_eq!(since, None);
         // Flag gone again later: a fresh second, not the old one.
         assert_eq!(knockdown_step(false, true, false, &mut since, 6.0), KnockStep::Keep);
         assert_eq!(knockdown_step(false, true, false, &mut since, 6.5), KnockStep::Keep);
+    }
+
+    #[test]
+    fn a_knockdown_the_guest_started_becomes_the_hosts_when_its_flag_arrives_and_gets_up_with_it() {
+        let mut since = None;
+        assert_eq!(knockdown_step(false, true, false, &mut since, 1.0), KnockStep::Keep);
+        // The host's flag arrives while it already lies: adopted, not left a stray.
+        assert_eq!(knockdown_step(true, true, false, &mut since, 1.4), KnockStep::Adopt);
+        // Once adopted (`ours`), the flag ending gets it up at once, not a second later.
+        assert_eq!(knockdown_step(true, true, true, &mut since, 2.0), KnockStep::Keep);
+        assert_eq!(knockdown_step(false, true, true, &mut since, 3.0), KnockStep::GetUp);
     }
 
     #[test]
