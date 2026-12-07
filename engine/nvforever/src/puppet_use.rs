@@ -38,6 +38,10 @@ use nvf_assets::model::ModelCtx;
 use nvf_coop::net::use_kind;
 use std::sync::Arc;
 
+/// The clips the stand-in plays, in the people's idle folder of the meshes archive: the drink's and
+/// the injection's are the MODL of the IDLE records named above [observed: `fnvtool esm decode
+/// --schema schemas/fnv --formid 5C394` and `--formid 9070F` on FalloutNV.esm]; the eating's has
+/// no record, only its file name [hypothesis: the clip's name].
 const EAT: &str = "meshes\\characters\\_male\\idleanims\\eatidle.kf";
 const DRINK: &str = "meshes\\characters\\_male\\idleanims\\drinkingstandinga.kf";
 const INJECT: &str = "meshes\\characters\\_male\\idleanims\\3rdp_specialidle_stempak.kf";

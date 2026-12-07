@@ -559,7 +559,8 @@ pub mod emote {
     pub const ONCE: u8 = 3;
 }
 
-/// [`PlayerState::use_kind`] values: which use animation a used item plays on the stand-in.
+/// [`PlayerState::use_kind`] values: which use animation a used item plays on the stand-in
+/// (the numbering is the wire's own, one value per animation [design]).
 pub mod use_kind {
     pub const NONE: u8 = 0;
     /// Food: eating.
