@@ -17,7 +17,7 @@ through. Party mode lifts the quest restriction and is a separate change.
   whose result script opens the menu or does the work. The vendor service flags of an
   actor's AI data (Repair, Recharge, Training and the categories it sells,
   `docs/spec-notes/vendor-services.md`) describe what a vendor stocks; they do not by
-  themselves put a choice in a conversation [observed: FalloutNV.esm, a repairman's repair
+  themselves put a choice in a conversation [observed: `fnvtool esm decode` of a repairman's repair
   line is an ordinary line of its dialogue topic whose result script opens the repair
   services menu. 2026-12-06, FalloutNV.esm alone, probe: the data test
   `a_guest_talking_to_a_masters_doctor_is_offered_only_services_and_goodbye`
@@ -34,8 +34,10 @@ through. Party mode lifts the quest restriction and is a separate change.
   0x117A].
 - **Barter, Caravan** [documented: GECK wiki ShowBarterMenu, ShowCaravanMenu]: already a
   guest's before this note. **Chip exchange**: a line that both removes and adds items,
-  one of them a casino chip [observed: FalloutNV.esm casino cashiers].
-- **Doctors** [observed: FalloutNV.esm; the same facts as the header of
+  one of them a casino chip [observed: `fnvtool esm decode` of the cashiers' INFO result scripts, the
+  data test `coop_guest_services_data`].
+- **Doctors** [observed: `fnvtool esm decode` of the doctors' INFO, QUST and SCPT records, e.g. QUST
+  VDoctors 0x000CE959, INFO 0x000CE87F and 0x000CE882, SCPT 0x0013A7F6; the same facts as the header of
   `coop_services.rs`]: a doctor's rad removal line sets a stage of a doctor quest and takes
   the caps; its result at that stage restores the player's radiation. A heal or addiction
   cure line sets the doctor's own Variable01 (1 heal, 2 cure) and takes the caps, and the
@@ -57,7 +59,7 @@ through. Party mode lifts the quest restriction and is a separate change.
 3. until nothing more is added, lines whose choices (TCLT) offer a topic holding such a
    line, or whose topic links ("add topics", NAME) add one. The second matters for shops:
    a keeper's first line reaches the barter line only by adding a topic that adds the
-   barter topic, with no choice between them [observed: FalloutNV.esm, the Novac gift
+   barter topic, with no choice between them [observed: `fnvtool esm decode`, the Novac gift
    shop's keeper: INFO 0x0008D08E adds the topic of INFO 0x00090A73, which adds the topic
    whose begin script (INFO 0x0008D08B) opens the barter; the data test asserts the three
    lines are guest lines]. Before, such a keeper offered a guest only Goodbye, so the

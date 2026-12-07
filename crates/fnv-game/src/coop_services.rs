@@ -46,8 +46,8 @@ const SET_AV: u16 = 0x100F;
 const REMOVE_ITEM: u16 = 0x1052;
 
 /// How long a doctor's script runs in a guest's game after the guest's line: its
-/// procedures take 8 s and 10 s and wait for the fade's end [observed: SCPT 0x0013A7F6
-/// timers], with room to spare [design].
+/// procedures take 8 s and 10 s and wait for the fade's end [observed: `fnvtool esm decode` of SCPT
+/// 0x0013A7F6, its timers], with room to spare [design].
 pub const DOCTOR_RUN: f32 = 30.0;
 
 /// The masters' (and any mod's) doctors, found once from the data.

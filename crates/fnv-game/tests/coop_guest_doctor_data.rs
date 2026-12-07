@@ -185,7 +185,7 @@ fn a_guest_talking_to_a_masters_doctor_is_offered_only_services_and_goodbye() {
     assert!(repair.iter().chain(&recipe).all(|i| lines.contains(i)), "a guest is offered every repair and crafting line");
     // A shop's keeper reaches the barter only through topics its lines add: Cliff
     // Briscoe's first line (INFO 0x0008D08E) adds the topic of INFO 0x00090A73, which adds
-    // the line whose begin script opens the barter (0x0008D08B) [observed: FalloutNV.esm].
+    // the line whose begin script opens the barter (0x0008D08B) [observed: `fnvtool esm decode`, INFO records].
     for i in [0x0008D08E, 0x00090A73, 0x0008D08B] {
         assert!(lines.contains(&FormId(i)), "0x{i:08X} leads to Cliff Briscoe's barter");
     }
@@ -259,7 +259,7 @@ fn a_guest_talking_to_a_masters_doctor_is_offered_only_services_and_goodbye() {
 
 /// The first town's doctor (REF base 0x00104C0C) has a story of his own besides the procedure
 /// a guest pays for, in other blocks of his script: his heal line (INFO 0x001674B0, topic
-/// DoctorMedical66YES) is still a service a guest is offered [observed: FalloutNV.esm].
+/// DoctorMedical66YES) is still a service a guest is offered [observed: `fnvtool esm decode`, INFO 0x001674B0].
 #[test]
 fn a_guest_is_offered_the_heal_of_a_doctor_with_a_story_of_his_own() {
     let Some(dir) = data_dir() else { return };
