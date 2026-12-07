@@ -208,9 +208,8 @@ when no font provides the character. When the font is ready, visible text is mea
 and redrawn. The same cached glyph supplies the advance and image on the primary
 face's baseline, preserving line spacing.
 
-[observed: private Korean load order, item FULL fields] Some item names start
-with U+2605 BLACK STAR or U+2606 WHITE STAR. [design] The same outline fallback
-can supply these symbols when the original font has no slot for them.
+[design] The same outline fallback can supply U+2605 BLACK STAR and U+2606 WHITE
+STAR when the original font has no slot for these item-name symbols.
 
 ## 3. Setting text
 

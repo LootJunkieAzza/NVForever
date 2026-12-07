@@ -528,8 +528,7 @@ mod tests {
             assert_eq!(calls(page, language, None, '中'), 0);
             assert_eq!(calls(page, language, Some(Path::new("")), '中'), 0);
         }
-        let utf8 = fnv_util::text::CodePage::from_name("65001").unwrap();
-        assert_eq!(calls(utf8.number(), "de", None, '한'), 1);
+        assert_eq!(calls(65001, "de", None, '한'), 1);
         assert_eq!(calls(936, "en", None, '中'), 1);
         assert_eq!(calls(1252, "zh", None, '中'), 1);
         assert_eq!(calls(1252, "ko", None, '한'), 1);
