@@ -129,6 +129,7 @@ pub struct SrRun {
 /// [design] A single Script Runner moment resumed between complete files.
 pub struct SrBatch {
     moment: Moment,
+    listed: Vec<SrFile>,
     cursor: usize,
     started: bool,
     runs: Vec<SrRun>,
@@ -136,7 +137,7 @@ pub struct SrBatch {
 
 impl SrBatch {
     pub fn new(moment: Moment) -> Self {
-        Self { moment, cursor: 0, started: false, runs: Vec::new() }
+        Self { moment, listed: Vec::new(), cursor: 0, started: false, runs: Vec::new() }
     }
 }
 
@@ -179,8 +180,9 @@ fn file_name(path: &str) -> &str {
 }
 
 impl<'a> Game<'a> {
-    /// Run the Script Runner files of `m`: the folder's, in the order of their names
-    /// [hypothesis: the order is not documented], then the registered ones in the order
+    /// Run the Script Runner files of `m`: first the folder's matching `ln_` files, then
+    /// its other matching files, case-insensitive by name within each group. Then run
+    /// the registered ones in the order
     /// they were registered; a file registered while the Restart files run, with the gr_
     /// prefix, runs after them [hypothesis]. A file that does not compile is skipped and
     /// traced (`Skipped`), as are the errors of one that runs; nothing here stops the game.
@@ -206,13 +208,16 @@ impl<'a> Game<'a> {
             if !self.sr_has_files_for(m) {
                 return Some(Vec::new());
             }
+            batch.listed = self.sr.files.iter().flatten().filter(|f| f.prefix.runs_at(m)).cloned().collect();
+            // The list is already alphabetical. Stable sorting moves ln_ ahead of gn_/gl_.
+            batch.listed.sort_by_key(|f| f.prefix != Prefix::LoadOrNew);
             batch.started = true;
             self.sr.running = Some(m);
         }
         loop {
-            let listed = self.sr.files.as_ref().map_or(0, Vec::len);
+            let listed = batch.listed.len();
             let i = batch.cursor;
-            let file = if i < listed { self.sr.files.as_ref().map(|f| f[i].clone()) } else { self.sr.registered.get(i - listed).cloned() };
+            let file = if i < listed { Some(batch.listed[i].clone()) } else { self.sr.registered.get(i - listed).cloned() };
             let Some(file) = file else { break };
             batch.cursor += 1;
             if !file.prefix.runs_at(m) {
