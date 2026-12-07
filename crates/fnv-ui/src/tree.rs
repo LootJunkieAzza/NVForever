@@ -651,8 +651,6 @@ pub struct Ui {
     /// none, it has nothing to work out [design: writes of the same value, as the
     /// engine's every frame, leave the tree clean].
     dirty: bool,
-    /// Language used by the built-in labels currently in this tree.
-    language_generation: u32,
     /// Trait writes from outside so far, and those that changed the value
     /// ([`Ui::trait_write_counts`]). Not behind the test aid: an integer added to in
     /// `set_at`, as `gen` is beside them, with no lock, allocation or output; a gate would
@@ -2340,26 +2338,6 @@ impl Ui {
         }
     }
 
-    fn translate_built_in_labels(&mut self, translate: impl Fn(&'static str) -> &'static str) -> usize {
-        let mut changes = Vec::new();
-        for (slot, tile) in self.tiles.iter().enumerate().filter(|(_, tile)| tile.live) {
-            for (k, tr) in tile.traits.iter().enumerate() {
-                let Some(source) = tr.built_in_label.as_deref().and_then(crate::strings::built_in) else { continue };
-                let value = Value::literal(translate(source));
-                if value.differs(&tr.value) {
-                    changes.push((self.id_at(slot), k, tr.built_in_label.clone(), value));
-                }
-            }
-        }
-        let changed = changes.len();
-        for (tile, k, label, value) in changes {
-            // Use the normal setter so indexed readers and rendered text are invalidated.
-            self.set_at(tile, k, value);
-            self.tiles[tile.index as usize].traits[k].built_in_label = label;
-        }
-        changed
-    }
-
     /// Works out every trait with an expression whose sources changed since it was last
     /// worked out (all of them the first time), again and again until nothing changes.
     /// Returns how many trait values changed. Nothing to do when nothing changed since it
@@ -2378,16 +2356,10 @@ impl Ui {
     /// frames that reshaped the tree is left alone). For a script that reads a trait in the
     /// middle of a frame, right after it changed the tree.
     pub fn update_values(&mut self) -> usize {
-        let language = fnv_util::words::generation();
-        let mut changed = if self.language_generation != language {
-            self.language_generation = language;
-            self.translate_built_in_labels(fnv_util::words::tr)
-        } else {
-            0
-        };
         if !self.dirty {
-            return changed;
+            return 0;
         }
+        let mut changed = 0;
         let mut sources = Vec::new();
         let mut struct_deps = Vec::new();
         #[cfg(test)]
@@ -2877,34 +2849,6 @@ mod trait_hash_and_expr_index_tests;
 #[cfg(test)]
 mod write_serial_tests {
     use super::*;
-
-    #[test]
-    fn language_refresh_invalidates_builtin_readers_but_keeps_plugin_and_script_text() {
-        let xml = r#"<menu name="M"><_title>&-sAccept;</_title><_shown><copy src="me()" trait="_title"/></_shown><_plugin>&-sBack;</_plugin></menu>"#;
-        let mut src = MemSource::default().with("menu.xml", xml);
-        src.strings.insert("sAccept".into(), "Accept".into());
-        src.strings.insert("sBack".into(), "Plugin label".into());
-        src.built_in_strings.insert("saccept".into());
-        let mut ui = Ui::new();
-        let root = ui.load_menu(&src, "menu.xml").unwrap();
-        ui.update();
-        let before = ui.value_gen();
-        assert_eq!(ui.translate_built_in_labels(|_| "확인"), 1);
-        assert!(ui.value_gen() > before);
-        ui.update();
-        assert_eq!(ui.tile(root).get("_shown").unwrap().text(), "확인");
-        assert_eq!(ui.tile(root).get("_plugin").unwrap().text(), "Plugin label");
-        let before = ui.value_gen();
-        assert_eq!(ui.translate_built_in_labels(|_| "확인"), 0);
-        assert_eq!(ui.value_gen(), before);
-        assert_eq!(ui.translate_built_in_labels(|word| word), 1);
-        ui.update();
-        assert_eq!(ui.tile(root).get("_shown").unwrap().text(), "Accept");
-        ui.set_trait_str(root, "_title", "Script label");
-        assert_eq!(ui.translate_built_in_labels(|_| "확인"), 0);
-        ui.update();
-        assert_eq!(ui.tile(root).get("_shown").unwrap().text(), "Script label");
-    }
 
     #[test]
     fn trait_write_serial_exhaustion_keeps_legacy_values_without_reusing_tokens() {

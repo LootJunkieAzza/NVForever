@@ -15,7 +15,6 @@
 //! never in the photo. The lights live only in photo mode: they are gone when it closes,
 //! and nothing of them is saved.
 
-use fnv_util::words::trf;
 use bevy::prelude::*;
 
 /// At most this many lights [design: the plan's "about 4"; each may cast shadows].
@@ -372,10 +371,10 @@ impl PhotoLights {
     pub fn text(&self, row: Row) -> String {
         let n = self.lights.len();
         if row == Row::Add {
-            return if n >= MAX_LIGHTS { trf("Max {n}", &[("n", &MAX_LIGHTS)]) } else { "Add".into() };
+            return if n >= MAX_LIGHTS { format!("Max {MAX_LIGHTS}") } else { "Add".into() };
         }
         if row == Row::Light {
-            return if n == 0 { "None".into() } else { trf("{i} of {n}", &[("i", &(self.current + 1)), ("n", &n)]) };
+            return if n == 0 { "None".into() } else { format!("{} of {n}", self.current + 1) };
         }
         let Some(l) = self.current() else { return "-".into() };
         let off_on = |b: bool| if b { "On" } else { "Off" }.to_string();
