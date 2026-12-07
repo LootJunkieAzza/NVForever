@@ -1617,6 +1617,7 @@ impl Session {
                 };
                 p.last_heard = now;
                 let id = p.id;
+                let block_hits = p.block_hits;
                 let back = std::mem::take(&mut p.lost);
                 let stale = p.last_seq.is_some_and(|s| !fresh(seq, s));
                 if !stale {
@@ -1629,7 +1630,7 @@ impl Session {
                     return;
                 }
                 // The blows its block took are the host's count, not the guest's.
-                let state = PlayerState { blocks: p.block_hits, ..state };
+                let state = PlayerState { blocks: block_hits, ..state };
                 let relay = Msg::State { id, seq, state };
                 for addr in self.peers.iter().filter(|o| o.id != id).filter_map(|o| o.addr) {
                     self.sock_send(&relay, addr);
@@ -3396,7 +3397,7 @@ mod tests {
         assert!(decode(&look).is_none());
         // Too many worn items.
         let mut s = encode(&Msg::State { id: 1, seq: 1, state: state(1.0) });
-        let worn_at = 4 + 1 + 1 + 1 + 4 + 1 + 4 + 20 + 1 + 4 + 2 + 1 + 2;
+        let worn_at = 4 + 1 + 1 + 1 + 4 + 1 + 4 + 20 + 1 + 4 + 2 + 1 + 2 + 1;
         assert_eq!(s[worn_at], 0);
         s[worn_at] = MAX_WORN as u8 + 1;
         assert!(decode(&s).is_none());
