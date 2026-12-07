@@ -164,7 +164,7 @@ quest of the host's story, as the host's own game shows them, not only for the h
 quest. The guest compares each quest entry of the story pages (`StoryEntry::Quest`) with the one it
 had: the first shown objective gives "Quest added" and its objective, later changes give the
 objective lines. Quest completed / failed keep their own message (`Progress::QuestEnded`, sat-out
-lines excepted, §3). The quests heard before the story's first quest entry comes round again, unchanged, on a later page (a full round of the host's pages, however long) are the host's old log and say nothing (`Shared::hear`); the host's active quest keeps its own faster path (`QuestView`) and a memory of the lines shown (`story::untold`) keeps the two paths from
+lines excepted, §3). The quests heard before the story's first quest entry has come back unchanged twice (from its first return to its second is one full round of the host's pages, however long; the first may be a changed entry the host sent ahead of its round) are the host's old log and say nothing (`Shared::hear`); a host with no quest settles on its first entry coming back twice; the host's active quest keeps its own faster path (`QuestView`) and a memory of the lines shown (`story::untold`) keeps the two paths from
 telling one line twice. No wire change. Code: `engine/nvforever/src/coop/story.rs`.
 A quest that ends or starts over (earlier stage, objectives gone) has its told lines forgotten, so
 a restart is told again. When a quest's last objective and its end come in one page, a quest that

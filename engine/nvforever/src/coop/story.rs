@@ -44,10 +44,13 @@ pub(super) struct Shared {
     logged: usize,
     /// The host's: every quest its story has sent ([`keep_stopped`]).
     sent_quests: std::collections::BTreeSet<FormId>,
-    /// A guest's: the first quest entry of the story heard, and whether a later page has
-    /// brought it again unchanged: the host's pages go round its whole story, so by then every
-    /// quest it has is known and a new one is the host's news ([`Shared::hear`]).
-    round: Option<StoryEntry>,
+    /// A guest's: the story's first quest entry heard (and the first entry of any kind, for a
+    /// host with no quest), kept at its latest value, and how often a page has brought it back
+    /// unchanged: the host's pages go round its whole story, and from its first return to its
+    /// second is one full round, so every quest it has is known and a new one is the host's
+    /// news ([`Shared::hear`]).
+    quest_anchor: Option<Anchor>,
+    any_anchor: Option<Anchor>,
     settled: bool,
     /// A guest's: the quest lines shown for the host's quests ([`Told`]), so the story's and
     /// the active quest's lines never say the same twice.
@@ -58,18 +61,46 @@ pub(super) struct Shared {
 /// (`done` false) or done.
 pub(super) type Told = (u32, String, bool);
 
+/// An entry of the story watched for coming round again.
+struct Anchor {
+    entry: StoryEntry,
+    /// Pages that brought it back unchanged.
+    returns: u8,
+}
+
+impl Anchor {
+    /// A page heard: the anchor taken from its first entry that `pick` takes, or counted when
+    /// the page has it again (unchanged: a return; changed: the new value, counted afresh).
+    /// Whether it has come back twice, a full round after its first return.
+    fn watch(slot: &mut Option<Anchor>, page: &[StoryEntry], pick: impl Fn(&StoryEntry) -> bool) -> bool {
+        let Some(a) = slot else {
+            *slot = page.iter().find(|e| pick(e)).map(|e| Anchor { entry: e.clone(), returns: 0 });
+            return false;
+        };
+        if let Some(now) = page.iter().find(|e| e.key() == a.entry.key()) {
+            if *now == a.entry {
+                a.returns = a.returns.saturating_add(1);
+            } else {
+                *a = Anchor { entry: now.clone(), returns: 0 };
+            }
+        }
+        a.returns >= 2
+    }
+}
+
 impl Shared {
-    /// A page's entries heard: the baseline is in once the first quest entry heard comes again,
-    /// unchanged, on a later page (a full round of the host's pages, however long it is)
-    /// [design]. The quests heard before it are the host's old log: no news.
+    /// A page's entries heard: the baseline is in once the first quest entry heard has come
+    /// back unchanged twice (one full round of the host's pages, however long it is; the first
+    /// may be a changed entry, which the host sends ahead of its round) [design]. A host with
+    /// no quest in a whole round (its first entry of any kind coming back twice) is settled too.
+    /// The quests heard before are the host's old log: no news.
     fn hear(&mut self, page: &[StoryEntry]) {
         if self.settled {
             return;
         }
-        match &self.round {
-            None => self.round = page.iter().find(|e| matches!(e, StoryEntry::Quest { .. })).cloned(),
-            Some(first) => self.settled = page.contains(first),
-        }
+        let quests = Anchor::watch(&mut self.quest_anchor, page, |e| matches!(e, StoryEntry::Quest { .. }));
+        let any = Anchor::watch(&mut self.any_anchor, page, |_| true);
+        self.settled = quests || (any && self.quest_anchor.is_none());
     }
 }
 
@@ -349,8 +380,8 @@ mod tests {
 
     /// A quest record with a name and objectives 10 and 20 (texts).
     fn def() -> fnv_game::quest::QuestDef {
-        let mut def = fnv_game::quest::QuestDef { name: Some("Ghost Town".into()), ..Default::default() };
-        for (i, t) in [(10, "Go to the saloon."), (20, "Kill the Powder Gangers.")] {
+        let mut def = fnv_game::quest::QuestDef { name: Some("Quest A".into()), ..Default::default() };
+        for (i, t) in [(10, "Objective ten"), (20, "Objective twenty")] {
             def.objectives.insert(i, fnv_game::quest::Objective { index: i, text: Some(t.into()), ..Default::default() });
         }
         def
@@ -364,8 +395,8 @@ mod tests {
     fn a_quest_the_host_starts_is_added_on_the_guest_whichever_quest_is_active() {
         let q = FormId(0x0010_4C1D);
         let lines = story_notices(&def(), q, Some(&state(&[])), &state(&[(10, false)]), true);
-        assert!(matches!(&lines[0], QuestNotice::Added(n) if n == "Ghost Town"));
-        assert!(matches!(&lines[1], QuestNotice::Objectives(o) if o.len() == 1 && !o[0].completed && o[0].text == "Go to the saloon."));
+        assert!(matches!(&lines[0], QuestNotice::Added(n) if n == "Quest A"));
+        assert!(matches!(&lines[1], QuestNotice::Objectives(o) if o.len() == 1 && !o[0].completed && o[0].text == "Objective ten"));
         // A quest the story had no entry for is as new once the baseline is in.
         assert_eq!(story_notices(&def(), q, None, &state(&[(10, false)]), true).len(), 2);
     }
@@ -375,7 +406,7 @@ mod tests {
         let q = FormId(0x0010_4C1D);
         let done = story_notices(&def(), q, Some(&state(&[(10, false)])), &state(&[(10, true), (20, false)]), true);
         let [QuestNotice::Objectives(o)] = &done[..] else { panic!("one list of objectives, not a new quest: {done:?}") };
-        assert_eq!(o.iter().map(|o| (o.text.as_str(), o.completed)).collect::<Vec<_>>(), [("Go to the saloon.", true), ("Kill the Powder Gangers.", false)]);
+        assert_eq!(o.iter().map(|o| (o.text.as_str(), o.completed)).collect::<Vec<_>>(), [("Objective ten", true), ("Objective twenty", false)]);
         assert!(story_notices(&def(), q, Some(&state(&[(10, true)])), &state(&[(10, true)]), true).is_empty());
     }
 
@@ -436,17 +467,60 @@ mod tests {
             assert!(lines.is_empty(), "page {page} is the host's old log: {lines:?}");
             assert!(!shared.settled);
         }
-        // The first quest again, unchanged, on a later page: the round is complete.
+        // The first quest back unchanged once is not a round yet, twice is.
+        assert!(hear(&mut shared, &mut story, vec![entry(1, 10, false, &[(10, false)])]).is_empty());
+        assert!(!shared.settled);
         assert!(hear(&mut shared, &mut story, vec![entry(1, 10, false, &[(10, false)])]).is_empty());
         assert!(shared.settled);
         // A quest the host starts now, and a step of a known one, are told.
         let lines = hear(&mut shared, &mut story, vec![entry(7, 10, false, &[(10, true), (20, false)])]);
         assert!(matches!(&lines[..], [QuestNotice::Objectives(o)] if o.len() == 2));
         let mut fresh = def();
-        fresh.name = Some("New".into());
+        fresh.name = Some("Quest B".into());
         let defs2: BTreeMap<FormId, fnv_game::quest::QuestDef> = [(FormId(99), fresh)].into();
         let lines = hear_page(&mut shared, &mut story, &mut swaps, vec![entry(99, 10, false, &[(10, false)])], |q| defs2.get(&q)).1;
-        assert!(matches!(&lines[0], QuestNotice::Added(n) if n == "New"));
+        assert!(matches!(&lines[0], QuestNotice::Added(n) if n == "Quest B"));
+    }
+
+    #[test]
+    fn a_changed_quest_sent_ahead_of_the_round_is_not_the_round_coming_round() {
+        let defs: BTreeMap<FormId, fnv_game::quest::QuestDef> = (1..=600).map(|q| (FormId(q), def())).collect();
+        let (mut shared, mut story, mut swaps) = (Shared::default(), HostStory::default(), Default::default());
+        let mut hear = |shared: &mut Shared, story: &mut HostStory, page: Vec<StoryEntry>| hear_page(shared, story, &mut swaps, page, |q| defs.get(&q)).1;
+        let quest = |k: u32| entry(k, 10, false, &[(10, false)]);
+        // The first page: a changed high-key quest, then the low keys of the round.
+        let mut first = vec![quest(500)];
+        first.extend((1..=5).map(quest));
+        assert!(hear(&mut shared, &mut story, first).is_empty());
+        assert!(hear(&mut shared, &mut story, (6..=10).map(quest).collect()).is_empty());
+        // The round reaches the high key unchanged (its first return), then the keys it had
+        // not heard yet: old quests, no news.
+        assert!(hear(&mut shared, &mut story, vec![quest(500)]).is_empty());
+        assert!(!shared.settled);
+        for page in 0..3 {
+            let lines = hear(&mut shared, &mut story, (11 + page * 10..21 + page * 10).map(quest).collect());
+            assert!(lines.is_empty(), "the host's old log, not news: {lines:?}");
+        }
+        // Its second return closes the round.
+        assert!(hear(&mut shared, &mut story, vec![quest(500)]).is_empty());
+        assert!(shared.settled);
+        assert_eq!(hear(&mut shared, &mut story, vec![quest(600)]).len(), 2, "a new quest is news now");
+    }
+
+    #[test]
+    fn a_host_with_no_quest_settles_on_its_pages_coming_round() {
+        let (mut shared, mut story, mut swaps) = (Shared::default(), HostStory::default(), Default::default());
+        let d = def();
+        let var = |i: u16| StoryEntry::Var { quest: 7, index: i, value: StoryValue::Num(1.0) };
+        for _ in 0..2 {
+            assert!(hear_page(&mut shared, &mut story, &mut swaps, vec![var(1), var(2)], |_| Some(&d)).1.is_empty());
+        }
+        assert!(!shared.settled);
+        hear_page(&mut shared, &mut story, &mut swaps, vec![var(1), var(2)], |_| Some(&d));
+        assert!(shared.settled);
+        // The host's first quest is news, not the anchor.
+        let lines = hear_page(&mut shared, &mut story, &mut swaps, vec![entry(9, 10, false, &[(10, false)])], |_| Some(&d)).1;
+        assert_eq!(lines.len(), 2);
     }
 
     #[test]
