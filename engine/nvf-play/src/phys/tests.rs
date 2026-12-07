@@ -772,6 +772,36 @@ fn a_reference_turned_every_frame_is_built_again_a_bounded_number_of_times() {
     assert_eq!(p.reposes, before + 1, "nothing more once built where it rests");
 }
 
+/// A co-op guest follows the host's thrown mine: a made body, its pose set by the host's
+/// stream a little off where this game's physics holds it, every frame. Its collision is
+/// not built again at each of them (a mine's was, 2,200 times in one run), only once the
+/// host's pose has rested.
+#[test]
+fn a_followed_made_body_is_built_again_once_it_rests_not_every_frame() {
+    let d = play_data();
+    let (mut sim, id, placed) = sim_with_crate();
+    let mut p = state(true);
+    p.load(&LoadCtx { d: &d, sim: &sim, data: None }, PhysCell::Exterior(0, 0));
+    // Hand the body over to the made references' bookkeeping.
+    let local = p.placed_dynamic.remove(&id).expect("a dynamic body").local;
+    p.created.insert(id, super::CreatedBody { local: Some(local), dynamic: true, start: placed, added_at: 0.0, settled: false, marks: 0, rested_at: None, sank: false });
+    p.follow_only.insert(id);
+    let (dt, frames) = (1.0 / 60.0, 20);
+    for f in 1..=frames {
+        sim.world.get(FormId(id)).expect("placed").pos[0] += 1.5;
+        let now = f as f64 * dt;
+        let ctx = LoadCtx { d: &d, sim: &sim, data: None };
+        p.repose_ref(&ctx, id, now);
+        p.flush_reposes(&ctx, now);
+    }
+    assert_eq!(p.reposes, 0, "no build while the host's pose moves");
+    assert!(p.repose_waiting(id));
+    let rest = frames as f64 * dt + super::REPOSE_SETTLE;
+    p.flush_reposes(&LoadCtx { d: &d, sim: &sim, data: None }, rest);
+    assert_eq!(p.reposes, 1, "built once where it rests");
+    assert!(!p.repose_waiting(id));
+}
+
 /// Keyframed collision switched off (a swing trap's held bodies after let-go) stays off
 /// when a script's move builds it again.
 #[test]
