@@ -101,9 +101,9 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// tables' views), which an older build would ignore without saying so.
 /// 198 adds the host's lobby settings, every row by key ([`crate::repl::Effect::Lobby`],
 /// tag 11), which an older guest cannot unpack.
-/// 219: [`more_flag::LOADING`], a state bit that says the player is behind a loading screen; an
+/// 208: [`more_flag::LOADING`], a state bit that says the player is behind a loading screen; an
 /// older game drops it as an unknown bit and shows the player in the place it left.
-pub const VERSION: u8 = 219;
+pub const VERSION: u8 = 208;
 
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
