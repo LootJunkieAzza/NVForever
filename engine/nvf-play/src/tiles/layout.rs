@@ -311,6 +311,16 @@ fn place(tile: &Tile, kind: &Kind, parent: Context, measure: &Measure<'_>) -> Co
             // Applying it unconditionally is a candidate for a separate PR.
             _ if tile.get(OWN_ALPHA).is_some_and(Value::truthy) => number(tile, "alpha", 255.0).clamp(0.0, 255.0),
             Kind::Hotrect if parent.t15 => parent.alpha,
+            // Under HUD mod overlays (`layout_hud_overlay` / `Locus::ExplicitFalse`), an
+            // uncolored `<rect>` container matches `<hotrect>` non-inheriting alpha with no
+            // `alpha <= 0` discontinuity; `<visible> 0`, colored `<rect>` containers, and
+            // standard menus (`Locus::Additive`) keep alpha products unchanged [design].
+            Kind::Rect
+                if matches!(parent.locus, Locus::ExplicitFalse)
+                    && !["red", "green", "blue"].iter().any(|n| tile.get(n).is_some()) =>
+            {
+                parent.alpha
+            }
             _ => parent.alpha * number(tile, "alpha", 255.0).clamp(0.0, 255.0) / 255.0,
         },
         visible: parent.visible && tile.get("visible").is_none_or(Value::truthy),
@@ -953,5 +963,47 @@ mod tests {
             assert_eq!(at("RowTitle").clip, self_row_clip);
             assert_eq!(at("DirectClips").clip, None);
         }
+    }
+
+    #[test]
+    fn hud_overlay_preserves_child_alpha_under_uncolored_alpha_zero_rect_while_honoring_visible_and_color() {
+        let (mut ui, root) = tree(
+            r#"<menu name="HUDMainMenu">
+              <rect name="OverlayPanel"><locus>1</locus><visible>1</visible>
+                <rect name="Row1"><visible>1</visible><alpha>0</alpha>
+                  <text name="row_label"><alpha>255</alpha><string>Entry One</string></text>
+                </rect>
+                <rect name="RowHidden"><visible>0</visible><alpha>0</alpha>
+                  <text name="hidden_label"><alpha>255</alpha><string>Hidden</string></text>
+                </rect>
+                <rect name="Colored"><visible>1</visible><red>255</red><green>255</green><blue>255</blue><alpha>0</alpha>
+                  <text name="colored_label"><alpha>255</alpha><string>Muted</string></text>
+                </rect>
+              </rect>
+            </menu>"#,
+        );
+        let measure = |_: f64, s: &str, _: Option<f64>| (s.len() as f64 * 10.0, 20.0);
+        let panel = ui.find_tile("HUDMainMenu/OverlayPanel").unwrap();
+        let items = layout_hud_overlay(&ui, panel, &measure, false);
+
+        // (a) Uncolored alpha-0 `<rect>` in `layout_hud_overlay` preserves child `<text>` alpha 255.
+        let row = items.iter().find(|i| ui.tile(i.tile).name == "row_label").expect("Row1 text drawn");
+        assert_eq!(row.alpha, 255.0);
+
+        // (b) `<visible>0</visible>` still hides descendants.
+        assert!(items.iter().all(|i| ui.tile(i.tile).name != "hidden_label"));
+
+        // (c) Colored `<rect>` retains alpha multiplication (0.0), and standard `layout()` is unchanged.
+        let colored = items.iter().find(|i| ui.tile(i.tile).name == "colored_label").expect("colored child present");
+        assert_eq!(colored.alpha, 0.0);
+        let standard = layout(&ui, root, &measure, false);
+        assert_eq!(standard.iter().find(|i| ui.tile(i.tile).name == "row_label").unwrap().alpha, 0.0);
+
+        // Toggling Row1 visible to 0 hides its text immediately.
+        let row1 = ui.find_tile("HUDMainMenu/OverlayPanel/Row1").unwrap();
+        ui.set_trait(row1, "visible", Value::Num(0.0));
+        ui.update();
+        let after_hide = layout_hud_overlay(&ui, panel, &measure, false);
+        assert!(after_hide.iter().all(|i| ui.tile(i.tile).name != "row_label"));
     }
 }
