@@ -35,7 +35,7 @@ through. Party mode lifts the quest restriction and is a separate change.
 - **Barter, Caravan** [documented: GECK wiki ShowBarterMenu, ShowCaravanMenu]: already a
   guest's before this note. **Chip exchange**: a line that both removes and adds items,
   one of them a casino chip [observed: `fnvtool esm decode` of the cashiers' INFO result scripts, the
-  data test `coop_guest_services_data`].
+  data test `coop_guest_doctor_data`].
 - **Doctors** [observed: `fnvtool esm decode` of the doctors' INFO, QUST and SCPT records, e.g. QUST
   VDoctors 0x000CE959, INFO 0x000CE87F and 0x000CE882, SCPT 0x0013A7F6; the same facts as the header of
   `coop_services.rs`]: a doctor's rad removal line sets a stage of a doctor quest and takes
