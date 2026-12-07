@@ -94,11 +94,11 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// 171: the companions' action game (`nvf_play::coop_companions`, game 61 on the action
 /// item): a guest's requests to the host and the host's party, offers and answers; a 164
 /// host refuses it as an action of no known game.
-/// 198: a blocking player or NPC is told ([`more_flag::BLOCKING`], [`npc_flag`]'s byte
+/// 230: a blocking player or NPC is told ([`more_flag::BLOCKING`], [`npc_flag`]'s byte
 /// [`NpcState::blocks`], [`ActorPose::blocks`]) with a count of the blows its block took
 /// ([`PlayerState::blocks`]), and a melee block no longer rides the aiming bit; each state
 /// is one byte longer, so no earlier game reads it.
-pub const VERSION: u8 = 198;
+pub const VERSION: u8 = 230;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
 /// A peer that sends nothing for this long is lost (shown frozen, still in its slot).
