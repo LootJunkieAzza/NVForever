@@ -29,6 +29,21 @@
 //!   the deck rig, the wheels (at x ±6.2, y ±18, z −4.5; front at +y, left at −x) and the
 //!   trucks, so the whole board turns with the root.
 //!
+//! - SkateTestGrindBoard mode 3, "air/grab" [observed: the DumpDocs line, "drawn board on
+//!   a rail: 0 reset, 1 rail entry, 2 follow the feet, 3 air/grab, 4 neutral"]: the
+//!   render script calls it every frame the rider is in the air (locomotion 3, or 14 the
+//!   wheel-down spin) with the board bound to the air clip, which only the grab clips,
+//!   the spin clips, one air clip and the pose after a rail set; it then refreshes the
+//!   node as for the others. In the original the deck stays under the tucked feet there,
+//!   both boots on the grip tape, one hand on its edge, pitched 15-20°, and in a melon grab
+//!   stands nearly on edge against the shins [observed 2026-12-07: the owner's screenshots,
+//!   radical! v33, #6356]. NVForever carries the deck with the feet ([`air_board`]): the
+//!   move of a frame of the two feet since they last stood on the deck is the deck's
+//!   move. They stand on it as the ollie before pops (its calls before the board turns);
+//!   the ollie's own tuck has lifted them by the first call of the spell, so that call is
+//!   taken only after no ollie (off a ledge). When the calls stop it settles back over
+//!   [`SETTLE_SECONDS`] [design].
+//!
 //! Everything past that is [design]: the ollie's pitch is a damped spring struck at the
 //! pop (`kick` an angular speed in degrees a second, `frequency` in radians a second; with
 //! the scripts' values the peak, ~30°, falls just under their largest pitch of 36, which
@@ -97,7 +112,35 @@ pub struct BoardMotion {
     /// A released trick's lift and pitch settling back ([`settle_pose`]): the pose at
     /// release and the seconds since, advanced by the no-trick calls (mode 6).
     pub settle: Option<(DeckPose, f64)>,
+    /// The deck carried by the feet in the air (SkateTestGrindBoard 3), while its calls go on.
+    pub air: Option<AirBind>,
+    /// An air carry settling back once its calls stopped: the last carry and the seconds since.
+    pub air_settle: Option<(Carry, f64)>,
+    /// The feet as the last ollie popped, still on the deck: where an air spell after it
+    /// carries the deck from ([`air_board`]).
+    pub pop_feet: Option<Feet>,
     written: Option<Written>,
+}
+
+/// The rider's feet in the board's parent's space: the point between them and a frame
+/// (columns: from the right foot to the left, then the feet's mean local Z made square
+/// to it, then their cross product).
+pub type Feet = ([f32; 3], Mat);
+
+/// A move of the board's parent's space: `x -> rot·x + shift`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Carry {
+    pub rot: Mat,
+    pub shift: [f32; 3],
+}
+
+/// An air spell's state: the feet when it began, the last carry, and whether it was
+/// drawn since the trick render's last call (which runs after it each frame).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AirBind {
+    pub start: Feet,
+    pub carry: Carry,
+    fresh: bool,
 }
 
 /// A released trick's pose `elapsed` seconds after release: its lift and pitch eased to
@@ -217,6 +260,150 @@ fn arg(args: &[XVal], k: usize, dflt: f64) -> f64 {
     }
 }
 
+/// The node the board and the skeleton hang from [observed: the scripts insert it as
+/// Bip01's parent and attach the board to it, `Bip01|^SkateTestLift`].
+const LIFT: &str = "SkateTestLift";
+const FEET: [&str; 2] = ["Bip01 L Foot", "Bip01 R Foot"];
+/// An ollie pitch (degrees) under which the board has not yet turned from the pop.
+const POP_STILL: f64 = 0.5;
+
+fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+fn unit(a: [f32; 3]) -> Option<[f32; 3]> {
+    let l = dot(a, a).sqrt();
+    (l > 1e-4).then(|| a.map(|x| x / l))
+}
+fn columns(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> Mat {
+    [[a[0], b[0], c[0]], [a[1], b[1], c[1]], [a[2], b[2], c[2]]]
+}
+
+/// The feet's frame ([`Feet`]) from each foot's place (translation, drawn rotation);
+/// `None` when the feet are on one point or their up axis runs along the line between them.
+pub fn feet_frame(left: ([f32; 3], Mat), right: ([f32; 3], Mat)) -> Option<Feet> {
+    let mid = [0, 1, 2].map(|k| (left.0[k] + right.0[k]) * 0.5);
+    let a = unit(sub(left.0, right.0))?;
+    let up = [0, 1, 2].map(|k| left.1[k][2] + right.1[k][2]);
+    let b = unit(sub(up, a.map(|x| x * dot(up, a))))?;
+    Some((mid, columns(a, b, cross(a, b))))
+}
+
+/// The move taking the feet from `start` to `now`.
+pub fn carry_between(start: &Feet, now: &Feet) -> Carry {
+    let rot = nif_blocks::mul(&now.1, &nif_blocks::transpose(&start.1));
+    let r0 = nif_blocks::apply(&rot, start.0);
+    Carry { rot, shift: sub(now.0, r0) }
+}
+
+/// The rotation's axis and angle (radians).
+fn axis_angle(m: &Mat) -> ([f32; 3], f32) {
+    let c = ((m[0][0] + m[1][1] + m[2][2] - 1.0) * 0.5).clamp(-1.0, 1.0);
+    let angle = c.acos();
+    let v = [m[2][1] - m[1][2], m[0][2] - m[2][0], m[1][0] - m[0][1]];
+    match unit(v) {
+        Some(axis) => (axis, angle),
+        // No turn, or a half turn: the axis from the matrix's largest diagonal.
+        None if angle < 1e-3 => ([0.0, 0.0, 1.0], 0.0),
+        None => {
+            let k = (0..3).max_by(|&i, &j| m[i][i].total_cmp(&m[j][j])).unwrap_or(0);
+            let axis = unit([0, 1, 2].map(|j| m[j][k] + if j == k { 1.0 } else { 0.0 })).unwrap_or([0.0, 0.0, 1.0]);
+            (axis, angle)
+        }
+    }
+}
+
+fn axis_rotation(axis: [f32; 3], angle: f32) -> Mat {
+    let (s, c) = angle.sin_cos();
+    let t = 1.0 - c;
+    let [x, y, z] = axis;
+    [[t * x * x + c, t * x * y - s * z, t * x * z + s * y], [t * x * y + s * z, t * y * y + c, t * y * z - s * x], [t * x * z - s * y, t * y * z + s * x, t * z * z + c]]
+}
+
+/// The node place (translation, angles as the mirror holds them) of the board placed at
+/// `base` and carried a share `k` (0 none, 1 all) of `carry`: its turn by that share of
+/// the angle, its place that share of the way.
+pub fn carried_place(base: ([f32; 3], [f32; 3]), carry: &Carry, k: f32) -> ([f32; 3], [f32; 3]) {
+    let m = nif_blocks::drawn(base.1.map(f32::to_radians));
+    let (axis, angle) = axis_angle(&carry.rot);
+    let rot = axis_rotation(axis, angle * k);
+    let full = nif_blocks::apply(&carry.rot, base.0);
+    let full = [full[0] + carry.shift[0], full[1] + carry.shift[1], full[2] + carry.shift[2]];
+    let t = [0, 1, 2].map(|i| base.0[i] + (full[i] - base.0[i]) * k);
+    (t, nif_blocks::extrinsic_angles(&nif_blocks::transpose(&nif_blocks::mul(&rot, &m))))
+}
+
+/// Writes a drawn place of the board from base `b`.
+fn put(g: &mut Game, b: ([f32; 3], [f32; 3]), drawn: ([f32; 3], [f32; 3])) {
+    nif_blocks::set_local_place(g, FormId::PLAYER_REF, VIEW, BOARD, drawn.0, drawn.1);
+    g.radical_cmds.board.written = Some(Written { base: b, drawn });
+}
+
+fn feet_now(g: &mut Game) -> Option<Feet> {
+    let l = nif_blocks::place_under(g, FormId::PLAYER_REF, VIEW, FEET[0], LIFT)?;
+    let r = nif_blocks::place_under(g, FormId::PLAYER_REF, VIEW, FEET[1], LIFT)?;
+    feet_frame(l, r)
+}
+
+/// SkateTestGrindBoard 3, the board in the air (module notes): carries the deck with the
+/// feet; 1 when it was drawn.
+pub(crate) fn air_board(g: &mut Game) -> f64 {
+    let (Some(b), Some(now)) = (base(g), feet_now(g)) else { return 0.0 };
+    let m = &mut g.radical_cmds.board;
+    // The feet on the deck: as the ollie before popped, else (stepped off a ledge) now.
+    let start = match m.air {
+        Some(a) => a.start,
+        None => m.pop_feet.take().unwrap_or(now),
+    };
+    let carry = carry_between(&start, &now);
+    if tracing::enabled!(target: "fnv_game::radical_board", tracing::Level::DEBUG) {
+        let (_, angle) = axis_angle(&carry.rot);
+        tracing::debug!(target: "fnv_game::radical_board", "air board{} feet {:?} turn {:.1} shift {:?}", if m.air.is_none() { " bound" } else { "" }, now.0, angle.to_degrees(), carry.shift);
+    }
+    m.air = Some(AirBind { start, carry, fresh: true });
+    m.air_settle = None;
+    m.settle = None;
+    put(g, b, carried_place(b, &carry, 1.0));
+    1.0
+}
+
+/// Run by the trick render's call each frame, after SkateTestGrindBoard 3 would have been:
+/// an air spell not drawn since the last call has ended and starts settling; a settling
+/// one moves on by `dt`. Whether it drew the board.
+fn air_frame(g: &mut Game, dt: f64) -> bool {
+    let m = &mut g.radical_cmds.board;
+    match m.air {
+        Some(ref mut a) if a.fresh => {
+            a.fresh = false;
+            return false;
+        }
+        Some(a) => {
+            tracing::debug!(target: "fnv_game::radical_board", "air board released");
+            m.air = None;
+            m.air_settle = Some((a.carry, 0.0));
+        }
+        None => {}
+    }
+    let Some((carry, elapsed)) = m.air_settle else { return false };
+    let elapsed = elapsed + dt.max(0.0);
+    let Some(b) = base(g) else { return false };
+    if elapsed >= SETTLE_SECONDS {
+        g.radical_cmds.board.air_settle = None;
+        restore(g);
+        return true;
+    }
+    g.radical_cmds.board.air_settle = Some((carry, elapsed));
+    let k = (elapsed / SETTLE_SECONDS).clamp(0.0, 1.0);
+    let keep = 1.0 - k * k * (3.0 - 2.0 * k);
+    put(g, b, carried_place(b, &carry, keep as f32));
+    true
+}
+
 /// SkateTestOllieBoard `clock weight [pop kick frequency damping maxPitch]`: 1 when the
 /// board was turned.
 pub(crate) fn ollie_board(g: &mut Game, args: &[XVal]) -> f64 {
@@ -224,6 +411,10 @@ pub(crate) fn ollie_board(g: &mut Game, args: &[XVal]) -> f64 {
     let pitch = ollie_pitch(a[0], a[1], a[2], a[3], a[4], a[5], a[6]);
     tracing::debug!(target: "fnv_game::radical_board", "ollie board {a:?} -> pitch {pitch:.2}");
     g.radical_cmds.board.ollie_pitch = pitch;
+    // Before the pop turns the board the feet stand on it (module notes, the air board).
+    if pitch.abs() < POP_STILL {
+        g.radical_cmds.board.pop_feet = feet_now(g);
+    }
     g.radical_cmds.board.settle = None;
     f64::from(u8::from(draw(g, &DeckPose { pitch, ..DeckPose::default() }, TAIL_PIVOT)))
 }
@@ -236,6 +427,9 @@ pub(crate) fn board_trick(g: &mut Game, args: &[XVal]) -> f64 {
         tracing::debug!(target: "fnv_game::radical_board", "board trick {mode} roll {roll:.1} yaw {yaw:.1} rise {rise:.3} pitch {pitch:.2} dt {dt:.3} rate {rate}");
     }
     let present = nif_blocks::local_place(g, FormId::PLAYER_REF, VIEW, BOARD).is_some();
+    // The render script makes one call a frame in modes 2, 3, 5 or 6 (the others are
+    // its catch, release and queries): that call ends or settles an air spell.
+    let air_drew = matches!(mode, 2 | 3 | 5 | 6) && air_frame(g, dt);
     let m = &mut g.radical_cmds.board;
     match mode {
         // A reset puts the board back at once; a release lets the lift settle.
@@ -284,6 +478,7 @@ pub(crate) fn board_trick(g: &mut Game, args: &[XVal]) -> f64 {
             Some(pose) => f64::from(u8::from(draw(g, &pose, MIDDLE_PIVOT))),
             None => f64::from(u8::from(present)),
         },
+        6 if air_drew => 1.0,
         6 => {
             if let Some((start, elapsed)) = m.settle {
                 let elapsed = elapsed + dt.max(0.0);
@@ -396,5 +591,33 @@ mod tests {
         assert_eq!(catch_step(320.0, 360.0, 0.02, 900.0), 338.0);
         assert_eq!(catch_step(355.0, 360.0, 0.02, 900.0), 360.0);
         assert_eq!(catch_step(190.0, 180.0, 0.02, 900.0), 180.0);
+    }
+
+    /// #6356: the deck in the air keeps its place on the feet as they rise and tilt
+    /// (a grab tucks them up and turns them), and none of the carry is left at k = 0.
+    #[test]
+    fn the_air_board_moves_with_the_feet() {
+        let foot = |p: [f32; 3], pitch: f64| (p, rx(pitch));
+        // Standing on the deck: feet 9 apart along the board, 6 above its root.
+        let start = feet_frame(foot([0.0, 9.0, 6.0], 0.0), foot([0.0, -9.0, 6.0], 0.0)).unwrap();
+        // Tucked: lifted 12, pitched 30° nose down about the board's cross axis.
+        let lift = |p: [f32; 3]| {
+            let q = nif_blocks::apply(&rx(-30.0), p);
+            [q[0], q[1], q[2] + 12.0]
+        };
+        let now = feet_frame(foot(lift([0.0, 9.0, 6.0]), -30.0), foot(lift([0.0, -9.0, 6.0]), -30.0)).unwrap();
+        let carry = carry_between(&start, &now);
+        let base = ([0.0, 0.0, 0.0], [0.0, 0.0, 0.0]);
+        let drawn = carried_place(base, &carry, 1.0);
+        // Every point of the board moved as the feet did: the nose, the tail, the root.
+        for p in [[0.0, 18.0, -4.5], [0.0, -18.0, -4.5], [6.2, 0.0, 0.0]] {
+            assert!(near(point(drawn, p), lift(p)), "{p:?}: {:?} vs {:?}", point(drawn, p), lift(p));
+        }
+        let none = carried_place(base, &carry, 0.0);
+        assert!(near(none.0, base.0) && near(none.1, base.1));
+        // Half settled: half the lift at the root.
+        assert!((carried_place(base, &carry, 0.5).0[2] - 6.0).abs() < 0.5);
+        // Feet on one point give no frame.
+        assert!(feet_frame(foot([1.0, 2.0, 3.0], 0.0), foot([1.0, 2.0, 3.0], 0.0)).is_none());
     }
 }
