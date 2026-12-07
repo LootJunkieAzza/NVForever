@@ -1770,7 +1770,7 @@ animation.md §9.9.
   the bytes (a flame, a beam, a missile that is not found at once; not a hitscan bullet, a
   lobbed grenade or a mine) to the guests in its place and within 9000 units: the PROJ,
   the weapon, the shooter, where it left and which way (`nvf_coop::repl::Shot`, item
-  0x14, protocol 197), no more than 10 a second for one shooter and projectile. The
+  0x16, protocol 240), no more than 10 a second for one shooter and projectile. The
   guest steps a copy of the flight through its own world by the same projectile rules
   (`nvf_play::remote_shot`), draws it as its own shots are, and shows the weapon's impact
   and its sound where it lands. The copy has no explosion and writes no hit, push or

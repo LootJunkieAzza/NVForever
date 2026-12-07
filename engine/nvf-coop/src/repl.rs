@@ -32,7 +32,7 @@ pub mod kind {
     /// Both ways: an explosion that went off in the sender's world ([`super::Blast`]).
     pub const BLAST: u8 = 0x13;
     /// Host to guest: a shot whose flight the guest draws, for show only ([`super::Shot`]).
-    pub const SHOT: u8 = 0x14;
+    pub const SHOT: u8 = 0x16;
 }
 
 /// The components of a reference.
@@ -983,6 +983,16 @@ pub fn fnv1a(b: &[u8]) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn item_kinds_are_unique() {
+        // Each reliable item kind byte names one item: two pieces of co-op sharing a byte
+        // (the shot and the mines once did) would read each other's items.
+        let kinds = [kind::CHANGES, kind::DIGEST, kind::EFFECTS, kind::CARRY, kind::LOOSE, kind::BLAST, kind::SHOT];
+        for (i, a) in kinds.iter().enumerate() {
+            assert!(!kinds[i + 1..].contains(a), "item kind {a:#x} is used twice");
+        }
+    }
+
     use super::*;
 
     /// Piece 1's kinds are 0x00-0x0F and the world's 0x10-0x2F; every one is a kind the
