@@ -117,6 +117,9 @@ impl Game<'_> {
             return;
         }
         let now = self.time;
+        if attacker == FormId::PLAYER_REF && self.is_pc_target_actor(target) && !self.is_dead(target) {
+            self.awareness.player_hit_target = Some((target, now));
+        }
         let (awareness, extra) = (&self.awareness, &self.extra);
         let fighting = |t: FormId| !extra.get(&t).is_some_and(|e| e.dead) && awareness.get(t).is_some_and(|a| a.state.in_combat());
         self.coop_kills.note_hit(target, attacker, dealt, now, fighting);
