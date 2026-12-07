@@ -56,7 +56,9 @@ struct NifSurface {
     // Landscape anti-tiling (nif_material.rs NifSurface::terrain_repeat): x world units per
     // texture repeat of a landscape material, 0 on every other shape; y an authored set's
     // metal gain (NifSurface::metal_gain, #2981; 0 on every other material), read by
-    // nif_material.wesl's lift only; z, w unused.
+    // nif_material.wesl's lift only; z outfit material class (NifSurface::outfit_kind: 0
+    // none, 1 leather, 2 cloth, 3 metal); w body skin flag (NifSurface::skin_body: 1 body,
+    // 0 head/other).
     terrain: vec4<f32>,
     // Environment map (nif_material.rs NifSurface::env): x the scale (0: none), y the mask
     // (0 none, 1 the mask's red, 2 the mask's alpha: the game's normal map bound as the
@@ -757,7 +759,7 @@ struct NifSurface {
     triangle: i32,
 }
 @if(MESH_TERRAIN_BLEND) fn terrain_square(local: vec2<f32>, grid: i32) -> TerrainSquare {
-    let square = min(vec2<i32>(floor(local)), vec2(grid - 1));
+    let square = clamp(vec2<i32>(floor(local)), vec2(0), vec2(grid - 1));
     let f = local - vec2<f32>(square);
     return TerrainSquare(square, f, select(0, 1, f.y > f.x));
 }
@@ -844,7 +846,7 @@ struct NifSurface {
     let slot = cell - vec2<i32>(s.mesh_terrain_origin.xy);
     if any(slot < vec2(0)) || any(slot >= vec2(3)) { return r; }
     let local = game.xy / SPACING - vec2<f32>(cell) * f32(GRID);
-    let square = min(vec2<i32>(floor(local)), vec2(GRID - 1));
+    let square = clamp(vec2<i32>(floor(local)), vec2(0), vec2(GRID - 1));
     let f = local - vec2<f32>(square);
     let triangle = select(0, 1, f.y > f.x);
     // [design] #2149/#2661: the ground's own square, SUB per LAND square and side: the drawn

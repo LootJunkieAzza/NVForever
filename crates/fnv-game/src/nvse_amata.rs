@@ -194,8 +194,12 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
                     refs.push(XVal::Ref(g.temp_ref(c, it).0));
                 }
             }
-            let entries = refs.into_iter().enumerate().map(|(i, v)| (XKey::Num(i as f64), v)).collect();
-            XVal::Array(g.ext.new_array(ArrayKind::List, entries))
+            if refs.is_empty() {
+                XVal::Array(0)
+            } else {
+                let entries = refs.into_iter().enumerate().map(|(i, v)| (XKey::Num(i as f64), v)).collect();
+                XVal::Array(g.ext.new_array(ArrayKind::List, entries))
+            }
         }
         // [documented: GetItemRefCurrentHealth] `[0 health | 1 fraction | 2 base]`.
         "getitemrefcurrenthealth" => {
@@ -231,12 +235,18 @@ impl Game<'_> {
     /// MessageBoxExAlt's callback, once its box has a button: the UDF runs with the
     /// button's index and the box closes [documented: MessageBoxExAlt].
     pub(crate) fn run_box_callback(&mut self) {
-        let Some(b) = self.message_box.as_ref().filter(|_| self.box_callback.is_some()).and_then(|m| m.pressed) else { return };
-        let Some(func) = self.box_callback.take() else { return };
-        self.message_box = None;
-        let ctx = crate::game::RunCtx::default();
-        if let Err(error) = self.run_function(&func, None, vec![XVal::Num(f64::from(b))], None, ctx) {
-            self.emit(crate::trace::EventKind::ScriptError { unit: "MessageBoxExAlt callback".into(), error });
+        let mut ready = std::mem::take(&mut self.answered_box_callbacks);
+        if let Some(button) = self.message_box.as_ref().and_then(|m| m.pressed) {
+            if let Some(func) = self.box_callback.take() {
+                self.message_box = None;
+                ready.push((func, button));
+            }
+        }
+        for (func, button) in ready {
+            let ctx = crate::game::RunCtx::default();
+            if let Err(error) = self.run_function(&func, None, vec![XVal::Num(f64::from(button))], None, ctx) {
+                self.emit(crate::trace::EventKind::ScriptError { unit: "MessageBoxExAlt callback".into(), error });
+            }
         }
     }
 }

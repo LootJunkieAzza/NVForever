@@ -331,6 +331,13 @@ were not read.
   s) from its start; no actor steps or rustles twice within 0.2 s (crossfading clips).
 - `Sound:` keys play the SOUN of that editor ID; the node after the name is not used.
   The player's sounds play at the listener, an actor's at its feet.
+  [design, #5656] All resolved actor and player `Sound:` keys, including stock clips,
+  publish their SOUN and source reference to `IsSoundPlaying` for the same half-second
+  window used by footsteps, with the usual two-frame query delay. `StopSound` clears
+  that visibility on the next frame. The engine one-shot continues playing on its audio
+  route, which has no script playback ID. `GetSoundPlayers` and `StopSoundLooping` ignore
+  these animation-key entries, preserving stock script behavior and avoiding a false
+  report that an engine one-shot was stopped.
 - `Enum: Left`/`Right`: a ray down from the feet; on the landscape, the texture showing
   most there (the default texture where none shows on more than half) gives the
   material, on a placed object the triangle's code; the family by
@@ -1074,7 +1081,8 @@ reverb indoors, owner-review.md].
   `reverb: interior 00153159: acoustic space INTCave (001445CA) environment Cave -> Cave`.
 - **The sounds** [hypothesis]: every sound effect (§10–§14: shots, impacts, footsteps,
   doors, creatures, the random placed sounds) and the placed loops, as they start; not
-  the records with Environment Ignored or Menu Sound, the interface sounds (`UI…`), the
+  the records with Environment Ignored or Menu Sound, the interface sounds (`UI…`, a DLC's `NVDLC<nn>UI…` too: Old World Blues'
+  `NVDLC03UIRadioSignalFound` [observed, #5830]), the
   background loops (the room's own tone), music, radios, or the loops a weapon
   holds while it fires (they repeat their file, and the tail would break at each repeat).
 - **Voices** (`reverb::for_voice`, played by `voice.rs`; built 2026-11-01, #987): a line
@@ -1107,6 +1115,13 @@ reverb indoors, owner-review.md].
   inputs are scaled so an impulse's late tail carries its level's energy. Density scales
   the comb lengths (half to whole), Diffusion the all-passes' gain (up to 0.5). Room
   Rolloff Factor is 0 in every preset.
+- **The level** [design, #5830]: everything reflected, early and late, plays 10 dB
+  under the preset's levels (`reverb::LEVEL_TRIM_MB`). Taken as written, the presets
+  are very wet: Small Room's late reverb is 5 dB under the dry sound for a sound sent
+  whole, and rings 1.1 s (Large Room's is 10 dB under), and the owner heard Doc
+  Mitchell's house (Small Room) as a large open space. Since the original plays no
+  reverb on PC as shipped (above), the level is NVForever's choice; the presets' levels
+  relative to one another, their delays and decay times are kept.
 - **A sound stopped before its end** (#2217, §7) [design]: its fade (5 ms) takes the
   whole sound, reverb tail included, so a forced stop shortens the tail and frees the
   voice slot promptly; a sound that ends by itself keeps its whole tail.
@@ -1213,7 +1228,14 @@ Submerged 2,846, Start at Random Position 110. 2,423 keep the attenuation curve
 
 - **BRUS** Passthrough Sound: an index (0–11, `BushA`…) with no record linking it to a
   SOUN, and the 20 statics that set it are too few to infer the table from names.
-- **Loop points**: in what unit they count is not documented (32 sounds set them).
+- **Loop points** (the SOUN record's): in what unit they count is not documented (32
+  sounds set them). The sound files' own loop does play: a looping sound plays its WAV
+  once from the start, then the first loop of its `smpl` chunk over and over (Start to
+  End, End the last sample played) [documented: the WAVE `smpl` chunk; observed: the
+  weapon loops `wpn_ripper_idle_lpm.wav` (frames 17417–56328 of 83504, a fade to silence
+  after) and `wpn_ripper_fire_lpm.wav` (13824–87233 of 114882) carry one; before #5805
+  the whole file went round, so its fade made a gap each pass] (`nvf_play::sfx`,
+  `PcmSound::loop_region`).
   The attenuation curve and the reverb control are built (§15.5).
 - **ASPC walla** (a crowd loop with a trigger count) and **ALOC location / retrigger
   delays**: how the count and the delays act is not documented; music.md keeps the
@@ -1316,10 +1338,19 @@ From the ESM audit (docs/handoff/esm-full-audit-2026-10-24.md, gaps 7, 15, 17). 
     high-pass and a 3,200 Hz low-pass would take 3 dB at 350 Hz and about 8 dB at 5 kHz.
     The tilt is unexplained (the room, the game's mix) [hypothesis]; no band filter is
     applied to the line. Above 6 kHz the file holds too little to measure.
-  - *Built*: a talking activator's lines play as their files; the voice filter is only for
-    armour that modulates the voice. The TACT "No Voice Filter" flag is read but changes
-    nothing heard [hypothesis: it may name the pre-processing done to the files, or
-    another use; nothing shows it]. Whether the original filters a helmet wearer's voice
+    2026-11-27 (#4486): with a face-to-face control in the same room, which played flat, the
+    same tilt came back through the REPCONN intercom. So it comes with the talking
+    activator [observed], a mild EQ rather than a band; the dry file 0x000CECF7 is still to
+    record (observer check 4486-talking-activator-voice-eq).
+  - *Built* (#4486): a talking activator's lines play through a mild EQ fitted to that
+    measured curve (intercom minus face to face: −0.5 dB at 250–500 Hz, −2.5 at 0.5–1 kHz,
+    −6 at 1–2 kHz, −8 at 2–4.5 kHz, −3 at 4.5–6 kHz): a peaking cut of 8.5 dB at 2,300 Hz
+    (Q 0.6) and a 6 kHz low-pass, within 1 dB from 375 Hz to 2.5 kHz and 2.4 dB at 5.2 kHz
+    [design: the fit; `voice_filter::VoiceFilter::intercom`], logged `… through the
+    intercom EQ`. It is for every line said through a talking activator, whatever the
+    TACT's "No Voice Filter" flag (all 87 of FalloutNV.esm's lack it; what it changes in
+    the original is not known); the voice filter is only for armour that modulates the
+    voice. Whether the original filters a helmet wearer's voice
     is not captured (observer-checks).
 
 ### 15.6 2D sounds have no radii (#3444, 2026-11-23)
@@ -1590,3 +1621,6 @@ Clean-room native support for the `BulletSnap.ini` configuration schema (`fnv_co
     - Supersonic Very-High-Caliber (`damage >= highdmg`): `VeryHighCaliber\Close` (`VeryClose`/`Close`), `VeryHighCaliber\Mid` (`Distance`), `VeryHighCaliber\Far` (`Far`).
   - Synthetic `SOUN` FormID allocation [design]: each non-empty folder is registered once on `Sfx` inside the reserved audio-only subrange `0xFE7E_0000..0xFE7F_0000` (`fnv_game::game::BULLET_SNAP_SOUND_BASE..fnv_game::game::CAMERA_OVERLAY_BASE`), recorded in `docs/spec-notes/callable-identity.md` and strictly disjoint from `TEMP_REF_BASE..BULLET_SNAP_SOUND_BASE` (`0xFE40_0000..0xFE7E_0000`, enforced in `Game::temp_ref` and `Game::temp_item`), `CAMERA_OVERLAY_BASE` (`0xFE7F_0000..0xFE80_0000`), `LAMBDA_BASE`/`MADE_PACKAGE_BASE` (`0xFE80_0000..0xFF00_0000`), `FormId::FIRST_DYNAMIC` (`0xFF00_0000..`), `CLONE_BASE`/`COMPILED_BASE` (`0xFE00_0000..0xFE40_0000`), and normal plugin indices (`0x00..=0xFD`). Registration never overwrites an existing entry in `Sfx::forms.sounds`: if a loaded `SOUN` record already occupies a preferred slot, the loaded record wins untouched and BulletSnap selects the next free ID in `0xFE7E_000A..0xFE7F_0000`. Registered sounds use reach `max(Far, 8192) * 1.25` and attenuation curve `[100, 80, 60, 40, 15]`, played via `ScaledSound` with per-band gain (`VeryClose` 1.0, `Close` 0.85, `Distance` 0.65, `Far` 0.45; `1.0` with `Close` folder within `8192` units when `DistancedBasedSnap = 0`) so snaps get 3D panning, reverb, volume sliders, and voice limits through the existing `Sfx` pipeline.
 
+## Wave 6D-10 Live Clean-Room Sound Playback & Stop Timing Baselines
+
+- **`PlaySound` / `PlaySound3D` / `IsSoundPlaying` / `StopSound` / `StopSoundAlt` timing:** at tick 0 (`t0(lp=0,bp=0,ok=0)`), `IsSoundPlaying` reads `0` for `rLoop` (`15511B`), `rBeep` (`174325` via `PlaySound3D`), and `rOk` (`014BF7`, where tick 0 ran `PlaySound rOk 0; StopSound rOk`); at +2 ticks (`t2(lp=0,bpAll=1,bpPC=1,bpDoc=0,ok=1)`), `rLoop` was already `lp=0` before `StopSound rLoop`, `rBeep` was active for omitted source (`bpAll=1`) and `Player` (`bpPC=1`) but not `DocMitchellREF` (`bpDoc=0`), and `rOk` still reported `ok=1`; `StopSoundAlt rBeep Player` returned `r=0` and left `IsSoundPlaying rBeep Player` at `aft=1` (`alt(r=0,aft=1)`), while `StopSound rLoop` left `lp` at `stopSame=0` [observed: Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30 (5730) + JohnnyGuitarNVSE 528, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, read-only console probe `w6d10_33_sound_play_play3d_isplaying_and_stop_timing` (`tools/capture/nvse/catalogs/wave6d10_world_weather_water_map.json`): `PROBE|w6d10_33_sound_play_play3d_isplaying_and_stop_timing|t0(lp=0,bp=0,ok=0)|t2(lp=0,bpAll=1,bpPC=1,bpDoc=0,ok=1)|alt(r=0,aft=1)|stopSame=0`; zero DLL, PDB, or third-party source consulted].

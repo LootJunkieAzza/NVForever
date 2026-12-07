@@ -56,6 +56,8 @@ pub mod item_card;
 pub mod item_mod_menu;
 pub mod layout;
 #[cfg(test)]
+mod global_text_width_tests;
+#[cfg(test)]
 mod quick_loot_hud_alpha_tests;
 pub mod list;
 pub mod map_menu;
@@ -308,6 +310,7 @@ struct HudTiles<'w> {
     loading: Option<Res<'w, crate::loading::Loading>>,
     bars: Option<Res<'w, crate::hud::HudView>>,
     compass: Option<Res<'w, crate::compass::CompassView>>,
+    glance: Option<Res<'w, crate::pipboy::glance::Glance>>,
 }
 
 impl HudTiles<'_> {
@@ -334,6 +337,9 @@ impl HudTiles<'_> {
         // reticle::draw: the prompt also goes under true sights/the scope, and when
         // the enemy bar names this target; only the crosshair obeys movement [design].
         let reticle = playing && !creating && !driven && !wheel && !self.sights.as_ref().is_some_and(|s| s.0) && !self.scope.as_ref().is_some_and(|s| s.on);
+        // The glance up while still playing: no crosshair (`reticle::draw`) [observed:
+        // buckallobill, in game].
+        let pip_up = crate::reticle::pipboy_hides_crosshair(self.glance.as_deref());
         let info = reticle && !locks.rollover && self.target.as_ref().and_then(|t| t.0.as_ref()).is_some_and(|t| t.prompted() && !enemy.is_some_and(|e| crate::reticle::under_bar(t, e.form_id)));
         // corner_messages::draw and quest_messages::draw [design].
         let notices = !driven && *self.state.get() != PlayState::Dialogue && !self.panel.as_ref().is_some_and(|p| p.view.is_some());
@@ -359,7 +365,7 @@ impl HudTiles<'_> {
             aiming: playing && self.zoom.as_ref().is_some_and(|z| z.aimed),
             corners,
             sneak: corners && self.control.as_ref().is_some_and(|c| c.sneak) && !self.tweaks.as_ref().is_some_and(|t| t.no_sneak_label),
-            reticle: reticle && !locks.movement && !self.tweaks.as_ref().is_some_and(|t| t.crosshair_hidden),
+            reticle: reticle && !locks.movement && !pip_up && !self.tweaks.as_ref().is_some_and(|t| t.crosshair_hidden),
             enemy: (corners || (classic && self.bars.as_ref().is_some_and(|b| b.enemy_shown))) && enemy.is_some(),
             quests: notices && quest.is_some() && !location,
             messages: notices && self.corner.as_ref().is_some_and(|c| c.showing().is_some()),
@@ -527,6 +533,22 @@ impl HudTiles<'_> {
             frame,
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn settle_hud_for_test(world: &mut World, eager: bool) -> bool {
+    let mut state = bevy::ecs::system::SystemState::<(HudTiles, MenuFiles, ResMut<ScriptState>)>::new(world);
+    let (hud, files, mut script) = state.get_mut(world).unwrap();
+    let game = &mut script.rt.as_mut().unwrap().game;
+    let shown = hud.shown(game, &files);
+    let texts = hud.texts(game, shown);
+    let writes_prompt = shown.info && texts.frame.prompt.is_some();
+    if eager {
+        fnv_game::ui_hud::write_game(game, shown, &texts);
+    } else {
+        fnv_game::ui_hud::defer(game, shown, texts, None);
+    }
+    writes_prompt
 }
 
 /// What the message box and the prompt drawn from tiles were last written from (T15a,
@@ -732,6 +754,10 @@ fn write(
     {
         let _span = info_span!("tiles::write::sync").entered();
         files.write(&mut rt.game);
+        // Menu expressions can read Globals even when the HUD writes are deferred.
+        if rt.game.ui_files.is_some() {
+            fonts.write_globals_widths(&mut rt.game.ui_tree);
+        }
     }
     let menus_span = info_span!("tiles::write::menus").entered();
     // T11: the pause column's Mods entry, while a mod's tiles are in the start menu.
@@ -778,10 +804,9 @@ fn write(
         tell_counts(before, &rt.game, &fonts, true);
         return;
     }
-    rt.game.ui_hud_pending = None;
     {
         let _span = info_span!("tiles::write::hud_write").entered();
-        fnv_game::ui_hud::write(&mut rt.game.ui_tree, shown, &texts);
+        fnv_game::ui_hud::write_game(&mut rt.game, shown, &texts);
     }
     // The text tiles' widths from the strings just written, before scripts read them
     // [design: ui-tile-tree.md §4.1; observed widths: hud.md §14.1].
@@ -978,7 +1003,7 @@ fn write_container(
         if forms.is_none() {
             *forms = play.as_ref().map(|p| crate::pipboy::stats::read::Forms::new(p.lo, p.schema));
         }
-        let note = crate::menu::note(m, &sim);
+        let note = crate::menu::note(m);
         let info = m.selected_row(m.focus).map(|r| crate::pipboy::items::info_of(r, combat.as_deref(), sim.bypass_change_detection(), forms.as_mut(), Some(script.bypass_change_detection())));
         container_menu::Snapshot::of(m, info.as_ref(), note, hint)
     });
@@ -1009,11 +1034,11 @@ fn write_container(
 /// it (`fnv_ui::Ui::update`). The scripts' gradual changes step first, on real time
 /// (`fnv_game::ui_gradients`, task T9).
 #[allow(clippy::too_many_arguments)]
-fn update(mut script: ResMut<ScriptState>, time: Res<Time<Real>>, mut wait_check: ResMut<input::WaitSliderCheck>, mut tutorial_check: ResMut<TutorialScrollCheck>, mut container: ResMut<container_menu::ContainerTiles>, mut barter: ResMut<barter_menu::BarterTiles>, mut recipe: ResMut<recipe_menu::RecipeTiles>, mut traits: ResMut<trait_menu::TraitTiles>, mut tags: ResMut<tag_menu::TagTiles>) {
+fn update(mut script: ResMut<ScriptState>, time: Res<Time<Real>>, mut fonts: draw::FontKit, mut wait_check: ResMut<input::WaitSliderCheck>, mut tutorial_check: ResMut<TutorialScrollCheck>, mut container: ResMut<container_menu::ContainerTiles>, mut barter: ResMut<barter_menu::BarterTiles>, mut recipe: ResMut<recipe_menu::RecipeTiles>, mut traits: ResMut<trait_menu::TraitTiles>, mut tags: ResMut<tag_menu::TagTiles>) {
     let Some(rt) = script.rt.as_mut() else { return };
     rt.game.ui_gradients.step(&mut rt.game.ui_tree, f64::from(time.delta_secs()));
     if rt.game.ui_files.is_some() {
-        rt.game.ui_tree.update();
+        fonts.settle_after_scripts(&mut rt.game.ui_tree);
         input::check_wait_drawn(&rt.game.ui_tree, &mut wait_check);
         check_tutorial_drawn(&mut rt.game.ui_tree, &mut tutorial_check);
         // T15c: the marks after the scripts (a tile injected this frame is covered), and the

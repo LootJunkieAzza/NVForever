@@ -13,6 +13,11 @@ use rand_core::RngCore;
 /// that showed it), and a message box without buttons waits for its OK, button 0
 /// (#2925). Duration does nothing [documented: GECK wiki ShowMessage notes].
 pub fn show_message(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
+    // Muted while co-op replays claimed stages: given live already, or a scene for a
+    // player who wasn't there (`crate::coop_joint`) [design].
+    if g.coop_replaying {
+        return none();
+    }
     let m = a.form(0)?;
     let def = g.data.messages.get(&m).ok_or_else(|| format!("{} is not a message", g.data.name(m)))?;
     // SetMessageFlags' Message Box bit (`nvse_jip6`).
@@ -21,6 +26,12 @@ pub fn show_message(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> 
     // "A disabled message will never be displayed by the game" [documented:
     // SetMessageDisabled].
     if g.message_disabled(m) {
+        return none();
+    }
+    // A co-op guest is in the host's game: the DLCs' "has been loaded" start messages
+    // its own start quests show are not for it [design]. Its
+    // own save keeps none of this session's quest stages, so it sees them in its own game.
+    if g.coop_guest && g.data.edid_of.get(&m).is_some_and(|e| dlc_start_message(e)) {
         return none();
     }
     // Too few variables for the text: the message does not show [documented: GECK wiki
@@ -66,6 +77,29 @@ pub fn show_message(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> 
     none()
 }
 
+/// The DLC start quests' messages: Dead Money's (NVDLC01LoadedMsg, NVDLC01DownloadMessage),
+/// and NVDLC02-05's LoadMessage01/02 (Honest Hearts, Old World Blues, Lonesome Road, Gun
+/// Runners' Arsenal) [observed: `fnvtool esm inventory` of the five DLC masters].
+pub fn dlc_start_message(edid: &str) -> bool {
+    let e = edid.to_ascii_lowercase();
+    e == "nvdlc01loadedmsg" || e == "nvdlc01downloadmessage" || (e.starts_with("nvdlc0") && !e.contains("reload") && (e.ends_with("loadmessage01") || e.ends_with("loadmessage02")))
+}
+
+#[cfg(test)]
+mod dlc_start_tests {
+    use super::dlc_start_message;
+
+    #[test]
+    fn the_dlc_load_messages_are_known_and_others_are_not() {
+        for e in ["NVDLC01LoadedMsg", "NVDLC01DownloadMessage", "NVDLC02LoadMessage01", "NVDLC02LoadMessage02", "NVDLC03LoadMessage01", "NVDLC04LoadMessage02", "NVDLC05LoadMessage01"] {
+            assert!(dlc_start_message(e), "{e}");
+        }
+        for e in ["NVDLC04ReloadMessage", "NVDLC01ToxicCloudStartMsg", "NVDLC01Gala02ElevatorStartMsg", "VMS21LoadMessage01"] {
+            assert!(!dlc_start_message(e), "{e}");
+        }
+    }
+}
+
 /// The numbers for a message's format specifiers: the arguments after the message. A
 /// compiled script passes them as one list (its `format_vars` trailer, `ArgValue::Vars`)
 /// followed by the duration (`Int32`), which is not a variable; source run as text passes
@@ -91,13 +125,7 @@ fn message_vars(a: &Args) -> Vec<f64> {
 /// Mitchell's chemistry set) take every box's button while the button was global].
 pub fn get_button_pressed(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
     let me = MessageBox::owner_of(ctx.inst, &ctx.unit);
-    if let Some(m) = g.message_box.as_ref() {
-        if let (Some(b), true) = (m.pressed, m.owner.as_ref().is_none_or(|o| *o == me)) {
-            g.message_box = None;
-            return Ok(Value::Num(b as f64));
-        }
-    }
-    Ok(Value::Num(-1.0))
+    Ok(Value::Num(g.take_box_button(&me).map_or(-1.0, f64::from)))
 }
 
 /// Writes to the warnings log only.
@@ -257,6 +285,13 @@ pub fn menu_mode(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, String> {
 pub fn say_to(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let speaker = ctx.subject()?;
     let (target, topic) = (a.form(0)?, a.form(1)?);
+    // While co-op replays claimed stages nothing is said (a scene for a player who wasn't
+    // there), but the line the speaker would say still has its effect: its result
+    // scripts run at once (`Game::coop_replay_say_to`, `crate::coop_joint`) [design].
+    if g.coop_replaying {
+        g.coop_replay_say_to(speaker, target, topic);
+        return none();
+    }
     if g.say_by_script(speaker, Some(target), topic, true).is_some() {
         if a.num_or(3, 0.0) != 0.0 {
             g.set_line_look(speaker, LineLook::Speaker);
@@ -290,7 +325,10 @@ pub fn say(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
 /// conversation with the named topic, GREETING without one [documented: GECK wiki
 /// StartConversation, owner export: a "force greet"; nothing happens when either actor
 /// is disabled]. The speaker first walks up to the player when it is not near and the AI
-/// runs (`Game::walk_up_greet`); without the AI the conversation starts at once. A call while a
+/// runs (`Game::walk_up_greet`), from any distance [observed: a settler walked 6,274
+/// units across two cells and talked, issue #4919]; an `EvaluatePackage` on it before it
+/// arrives drops the walk-up (`functions::actor::evaluate_package`). Without the AI the
+/// conversation starts at once. A call while a
 /// conversation is running (except from the end script of the line that closes it:
 /// `Game::hold_force_greet`), or when the speaker has no line to say, does nothing
 /// [hypothesis]. With another actor as the target the two talk to each other and the
@@ -304,6 +342,10 @@ pub fn say(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
 /// head-track and allow-movement in a conversation with the player (the player's
 /// conversation holds the world anyway).
 pub fn start_conversation(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
+    // Muted while co-op replays claimed stages (`crate::coop_joint`) [design].
+    if g.coop_replaying {
+        return none();
+    }
     let speaker = ctx.subject()?;
     let target = a.form(0)?;
     if target != fnv_sim::FormId::PLAYER_REF {
@@ -329,8 +371,14 @@ pub fn start_conversation(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, St
     // also for a Goodbye greeting (`Game::force_greet`). Called from the end script of
     // the line that closes the running conversation, it starts once that has closed
     // (`Game::hold_force_greet`).
-    if !g.hold_force_greet(speaker, a.opt_form(1)) && !g.walk_up_greet(speaker, a.opt_form(1)) {
-        let _ = g.force_greet(speaker, a.opt_form(1));
+    if g.hold_force_greet(speaker, a.opt_form(1)) {
+        tracing::info!("dialogue: StartConversation from {} is held until the running conversation closes", g.data.name(speaker));
+    } else if g.walk_up_greet(speaker, a.opt_form(1)) {
+        tracing::info!("dialogue: StartConversation from {} waits for it to walk up to the player", g.data.name(speaker));
+    } else if let Err(why) = g.force_greet(speaker, a.opt_form(1)) {
+        // Not an error of the script, but the reason is told: a refused conversation that
+        // a story step waits for was silent until 2026-12-03 (Hoover Dam's panel).
+        tracing::info!("dialogue: StartConversation from {} refused: {why}", g.data.name(speaker));
     }
     none()
 }
@@ -419,7 +467,7 @@ pub fn show_trait_menu(g: &mut Game, _ctx: &Ctx, _a: &Args) -> Result<Value, Str
 pub fn show_barter_menu(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let merchant = ctx.subject()?;
     let discount = a.num_or(0, 0.0).clamp(-100.0, 100.0) as i32;
-    g.barter_requests.push(crate::game::BarterRequest { merchant, discount });
+    g.barter_requests.push(crate::game::BarterRequest { merchant, discount, opened_in_game: true });
     open(g, menus::BARTER)
 }
 
@@ -434,6 +482,16 @@ pub fn show_recipe_menu(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, Stri
     }
     let station = ctx.subject().ok();
     g.recipe_requests.push(crate::crafting::RecipeRequest { station, category });
+    // Sync the recipe menu category before `open_menu` fires `OnMenuOpen 1077` so
+    // handlers calling `GetRecipeMenuCategory` see the opening category immediately,
+    // preserving any existing selection when re-opening the same category [design].
+    let selection = g
+        .other
+        .jip12
+        .recipe_menu
+        .and_then(|(cat, sel)| (cat == Some(category)).then_some(sel))
+        .flatten();
+    g.set_recipe_menu(Some((Some(category), selection)));
     open(g, crate::crafting::RECIPE_MENU)
 }
 
@@ -707,9 +765,15 @@ pub struct TextureSwaps {
 }
 
 impl TextureSwaps {
-    /// Draw `texture` on `on`'s shape `shape` (the last call per shape kept).
+    /// Draw `texture` on `on`'s shape `shape` (the last call per shape kept). A call that
+    /// repeats the swap in place changes nothing, so `generation` stays: scripts that swap
+    /// every frame (an ability's ScriptEffectUpdate, Securitrons On Alert's faces) do not
+    /// make the engine redo its swaps each frame.
     pub(crate) fn swap(&mut self, on: fnv_sim::FormId, shape: String, texture: String) {
         let swaps = self.by_ref.entry(on).or_default();
+        if swaps.iter().any(|(s, t)| *s == shape && *t == texture) {
+            return;
+        }
         swaps.retain(|(s, _)| *s != shape);
         swaps.push((shape, texture));
         self.generation += 1;
@@ -865,14 +929,30 @@ impl ScriptLooks {
         self.generation += 1;
     }
 
+    /// Every shader scripts play on `on` stops, the neutral colours held back under a
+    /// threat colour too: a dead actor brought back by ResurrectActor (#6104). Whether any
+    /// was playing.
+    pub fn stop_all(&mut self, on: fnv_sim::FormId) -> bool {
+        let before = self.shaders.len() + self.hologram_fallbacks.len();
+        self.shaders.retain(|p| p.on != on);
+        self.hologram_fallbacks.retain(|f| f.on != on);
+        let stopped = self.shaders.len() + self.hologram_fallbacks.len() != before;
+        if stopped {
+            self.generation += 1;
+        }
+        stopped
+    }
+
     /// Hold `neutral` back on `on` under the threat colour `under` (one per set).
     fn hold_back(&mut self, on: fnv_sim::FormId, set: u8, neutral: fnv_sim::FormId, under: fnv_sim::FormId) {
         self.hologram_fallbacks.retain(|f| !(f.on == on && f.set == set));
         self.hologram_fallbacks.push(HologramFallback { on, set, neutral, under });
     }
 
-    /// A script's `PlayMagicShaderVisuals` of `shader` on `on`: the same shader played
-    /// again starts over. A hologram colour (`colour`, [`hologram_colour`]) follows the
+    /// A script's `PlayMagicShaderVisuals` of `shader` on `on`: repeated non-hologram
+    /// plays stack distinct instances in start order [observed:
+    /// `w6d12_13_play_stop_magic_shader_has_and_playing_list`]. A hologram colour
+    /// (`colour`, [`hologram_colour`]) deduplicates and follows the
     /// colour rule [hypothesis: #3017, effect-shaders.md §9]:
     /// - a threat colour ends the other colours of its set playing on the reference; a
     ///   neutral colour it ends is held back under it, and comes back when the threat
@@ -900,14 +980,18 @@ impl ScriptLooks {
                 }
             }
             self.shaders.retain(|p| !same_set(p));
+            self.shaders.retain(|p| !(p.on == on && p.shader == shader));
         }
-        self.shaders.retain(|p| !(p.on == on && p.shader == shader));
         self.next_serial += 1;
         self.shaders.push(ShaderPlay { on, shader, duration, serial: self.next_serial });
         self.generation += 1;
         true
     }
 }
+
+#[cfg(test)]
+#[path = "w6d12_shader_stacking_tests.rs"]
+mod w6d12_shader_stacking_tests;
 
 /// A neutral hologram colour held back on a reference under a threat colour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -951,8 +1035,10 @@ pub fn hologram_colour(load_order: &[String], edid: Option<&str>, shader: fnv_si
 
 /// `ref.PlayMagicShaderVisuals shader [duration]`: play an effect shader on the calling
 /// reference (the player without one) for the duration, or until stopped [documented:
-/// GECK wiki PlayMagicShaderVisuals]. The same shader played again on the same reference
-/// starts over [hypothesis]; hologram colours follow [`ScriptLooks::play`]'s rule.
+/// GECK wiki PlayMagicShaderVisuals]. Repeated non-hologram plays on the same reference
+/// stack distinct instances [observed:
+/// `w6d12_13_play_stop_magic_shader_has_and_playing_list`]; hologram colours deduplicate
+/// and follow [`ScriptLooks::play`]'s rule [design].
 pub fn play_magic_shader_visuals(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let on = ctx.subject_or_player();
     let shader = a.form(0)?;
@@ -1111,9 +1197,26 @@ fn general_form(v: f64, precision: usize, upper: bool) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{format_message, hologram_colour, message_vars, Args, HologramColour, ScriptLooks, MAX_MESSAGE_FIELD};
+    use super::{format_message, hologram_colour, message_vars, Args, HologramColour, ScriptLooks, TextureSwaps, MAX_MESSAGE_FIELD};
     use fnv_script::vm::{ArgValue, Value};
     use fnv_sim::FormId;
+
+    /// A SwapTexture repeated every frame (Securitrons On Alert's face abilities) keeps
+    /// `generation`, so the engine does not redo its swaps; a new texture or shape counts.
+    #[test]
+    fn a_repeated_texture_swap_is_not_a_new_one() {
+        let mut swaps = TextureSwaps::default();
+        let on = FormId(0x0010_73E8);
+        swaps.swap(on, "screen01:0".into(), r"textures\creatures\securitron\victor_neutral.dds".into());
+        assert_eq!(swaps.generation, 1);
+        swaps.swap(on, "screen01:0".into(), r"textures\creatures\securitron\victor_neutral.dds".into());
+        assert_eq!(swaps.generation, 1, "the same swap again");
+        swaps.swap(on, "victora".into(), r"textures\creatures\securitron\victor_neutral_talking.dds".into());
+        assert_eq!(swaps.generation, 2, "another shape");
+        swaps.swap(on, "screen01:0".into(), r"textures\creatures\securitron\victor_angry.dds".into());
+        assert_eq!(swaps.generation, 3, "another texture");
+        assert_eq!(swaps.by_ref[&on].len(), 2, "one swap per shape");
+    }
 
     /// #3017: Dead Money loaded second (index 01): its three hologram colours, and the
     /// shaders the scripts play on one hologram.

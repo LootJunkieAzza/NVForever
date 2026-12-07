@@ -6,8 +6,10 @@
 //! gets one and writes its content.
 //!
 //! - **Whether** ([`decide`]): the run's Reflections on authored materials row on, the
-//!   Authored materials row on, the mount holding at least one authored set
-//!   (nvf_assets `authored::mount_has_sets`) and the reflection gate installed in
+//!   Authored materials row on, the mount holding at least one authored set, one with an
+//!   `_orm`, the only kind a NIF reads the cube through (nvf_assets
+//!   `authored::mount_has_reflecting_sets`; a height-only or a landscape layer's set makes
+//!   no reader), and the reflection gate installed in
 //!   `pbr_functions` (nvforever lights.rs). Then one cube is made for the world camera and no
 //!   other; slice 1's rule stays: Bevy's `EnvironmentMapLight` goes on only once the first
 //!   fill is on the GPU (`reflection_cube::attach_lights`). Otherwise no cube is allocated.
@@ -51,7 +53,7 @@
 //!   tone mapping and grade that follow treat both alike:
 //!   - the sky ([`sky_texel`]): sky.wesl writes the dome's linear colour times
 //!     `SkyLight.params.x` (= `SkyState::sky_scale`, sky.rs:1101 and :1117) through
-//!     `tony_inverse` (sky.wesl:67, :86, :104), which is the identity while the main view
+//!     the shared tonemapper input (nvf_assets tone_input.wesl `to_tonemap_input`), which is the identity while the main view
 //!     shows display values clipped (lights.rs `display_clip`, the default; GAME_CLIP,
 //!     lights.rs:70) and the inverse of the Tony McMapface table otherwise (`NVF_TONEMAP=tony`);
 //!   - lit ground ([`ground_texel`]): the fork's display-value sum writes a diffuse surface as
@@ -202,35 +204,11 @@ pub fn texel(display: Vec3) -> Vec3 {
     })
 }
 
-/// Tony McMapface's response to grey as sky.wesl samples it (input linear, output linear),
-/// the same numbers as `TONY_IN` / `TONY_OUT` there (sky.wesl:62-63) [observed there: Bevy
-/// 0.19.1 renders of a flat grey sky].
-pub const TONY_IN: [f32; 24] = [0.0, 0.005, 0.01, 0.02, 0.04, 0.07, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.6, 0.8, 1.0, 1.3, 1.7, 2.2, 3.0, 5.0, 8.0, 16.0, 40.0, 100.0];
-pub const TONY_OUT: [f32; 24] = [0.0, 0.0056, 0.0113, 0.0222, 0.0437, 0.0723, 0.0999, 0.1470, 0.1812, 0.2542, 0.3140, 0.3663, 0.4125, 0.4910, 0.5457, 0.6172, 0.6867, 0.7454, 0.8070, 0.8796, 0.9216, 0.9473, 0.9771, 0.9875];
-
-/// sky.wesl's `tony_inverse` (sky.wesl:67) with Tony McMapface in place: the linear input
-/// the table maps to `y`, piecewise linear; the last input above the table.
-pub fn tony_inverse(y: f32) -> f32 {
-    for i in 1..TONY_IN.len() {
-        if y <= TONY_OUT[i] {
-            let t = (y - TONY_OUT[i - 1]) / (TONY_OUT[i] - TONY_OUT[i - 1]).max(1e-6);
-            return TONY_IN[i - 1] + (TONY_IN[i] - TONY_IN[i - 1]) * t;
-        }
-    }
-    TONY_IN[TONY_IN.len() - 1]
-}
-
-/// The table forward (the tone map sky.wesl undoes), for the tests: piecewise linear.
+/// Tony McMapface's response to grey and its inverse, the shared tonemapper input's
+/// (nvf_assets tone_input.rs, the numbers of tone_input.wesl that sky.wesl uses).
+pub use nvf_assets::tone_input::tony_inverse;
 #[cfg(test)]
-pub fn tony_forward(x: f32) -> f32 {
-    for i in 1..TONY_IN.len() {
-        if x <= TONY_IN[i] {
-            let t = (x - TONY_IN[i - 1]) / (TONY_IN[i] - TONY_IN[i - 1]);
-            return TONY_OUT[i - 1] + (TONY_OUT[i] - TONY_OUT[i - 1]) * t;
-        }
-    }
-    TONY_OUT[TONY_OUT.len() - 1]
-}
+pub use nvf_assets::tone_input::{tony_forward, TONY_IN, TONY_OUT};
 
 /// The sky's units (module notes): the texel for a sky colour `scaled`, linear and already
 /// times the sky's display scale, as sky.wesl writes it into the HDR target: `scaled` itself
@@ -1024,6 +1002,24 @@ pub enum Decision {
     Allocate,
 }
 
+/// The run's state of reflections on authored materials (nvf_assets
+/// `reflection_cube::set_enabled`), fixed in main.rs before the first shader patch and NIF
+/// pipeline from `row` (Reflections on authored materials), `authored` (Authored materials),
+/// `physical` (Physical lighting) and `has_sets` (whether the mount has an authored set,
+/// nvf_assets `authored::mount_has_reflecting_sets`, the predicate [`decide`] asks too;
+/// asked only under Physical lighting with both rows on). With the display-value lighting it
+/// is the two rows: the reflection gate is in `pbr_functions` in every run, and the opt-in
+/// def changes nothing in a view without a cube. Under Physical lighting the state also
+/// decides who has the world views' environment map (graphics-enhanced.md §3.25): on, the
+/// reflection cube ([`decide`] then makes it) with the gate after the physical light loop
+/// and no sky image-based light (physical_ibl.rs); off, the sky's image-based light on every
+/// surface. So there it is on only where the mount has an authored set, the one case in
+/// which [`decide`] makes a cube: without one, the run lights as with the row off (#5131)
+/// [design].
+pub fn run_switch(row: bool, authored: bool, physical: bool, has_sets: impl FnOnce() -> bool) -> bool {
+    row && authored && (!physical || has_sets())
+}
+
 /// The attach conditions (module notes, "Whether"): `row` the run's Reflections on authored
 /// materials, `authored` its Authored materials, `has_sets` whether the mount has an authored
 /// set (asked only when both rows are on), `gate` the reflection gate's state, `camera`
@@ -1165,12 +1161,23 @@ pub struct Surroundings<'a> {
 
 /// The directional light as display colour x strength (as sky.rs sets its illuminance) and
 /// the direction toward it.
-fn directional(sun: Option<(&DirectionalLight, &Transform)>) -> (Vec3, Vec3) {
+///
+/// `physical_gain` is Physical lighting's gain on the light (`sky::physical_directional_gain`),
+/// `None` under display lighting. Under Physical lighting sky.rs gives the light a linear
+/// colour and that gain on its illuminance; the cube's texels (`texel`, the ground's and the
+/// room's `lit_texel`) take display values beside display ambient and lamps, so the colour is
+/// encoded back to display values and the gain divided out (#5133).
+fn directional(sun: Option<(&DirectionalLight, &Transform)>, physical_gain: Option<f32>) -> (Vec3, Vec3) {
     match sun {
         Some((light, t)) => {
-            let colour = light.color.to_linear();
-            let strength = light.illuminance / (PI * crate::sky::light_unit());
-            (Vec3::new(colour.red, colour.green, colour.blue) * strength, *t.back())
+            let c = light.color.to_linear();
+            let mut colour = Vec3::new(c.red, c.green, c.blue);
+            let mut strength = light.illuminance / (PI * crate::sky::light_unit());
+            if let Some(gain) = physical_gain {
+                colour = colour.map(crate::lights::linear_to_display);
+                strength /= gain.max(1e-6);
+            }
+            (colour * strength, *t.back())
         }
         None => (Vec3::ZERO, Vec3::Y),
     }
@@ -1179,7 +1186,8 @@ fn directional(sun: Option<(&DirectionalLight, &Transform)>) -> (Vec3, Vec3) {
 /// The inputs now (module notes, "What"), from the sky's state, the directional light, the
 /// interior cell, the room and the lamps.
 fn gather(sky: &SkyState, sun: Option<(&DirectionalLight, &Transform)>, mut s: Surroundings) -> Inputs {
-    let (sun, sun_dir) = directional(sun);
+    let physical_gain = nvf_assets::authored::physical_pbr().then(|| sky.physical_directional_gain());
+    let (sun, sun_dir) = directional(sun, physical_gain);
     match sky.interior {
         Some(l) => {
             let shown = |v: [u8; 3]| Vec3::from_array(v.map(|b| b as f32 / 255.0));
@@ -1287,7 +1295,7 @@ pub fn produce(
     let camera = cams.single_mut();
     if state.phase == Phase::Waiting {
         let (row, authored) = (state.row, state.authored);
-        match decide(row, authored, || data.as_deref().is_some_and(nvf_assets::authored::mount_has_sets), reflection_cube::gate_state(), camera.is_ok()) {
+        match decide(row, authored, || data.as_deref().is_some_and(nvf_assets::authored::mount_has_reflecting_sets), reflection_cube::gate_state(), camera.is_ok()) {
             Decision::Wait => return,
             Decision::Off(reason) => {
                 state.phase = Phase::Off(reason);

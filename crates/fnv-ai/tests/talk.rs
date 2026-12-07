@@ -4,6 +4,9 @@
 //! (Dialogue Package, "Behavior"). The greeting opens a conversation, also with the
 //! Goodbye flag (`fixture_with`): the package's force greet holds the player.
 
+#[path = "talk/find_force_greet.rs"]
+mod find_force_greet;
+
 use fnv_ai::errand::Act;
 use fnv_ai::{Activity, Ai, AiConfig, AiEvent, Talking};
 use fnv_esm::raw::{write_subrecords, Subrecord};
@@ -897,6 +900,56 @@ fn an_actor_talked_to_turns_to_the_player_and_keeps_facing_the_player() {
     assert_eq!(s.agent(R_GREET).walker.heading, heading);
 }
 
+#[test]
+fn a_held_actor_can_face_the_player_in_one_update_and_keep_the_new_heading() {
+    let f = fixture();
+    let mut s = sim(&f, R_GREET, CORNER);
+    s.run(0.5);
+    let actor = FormId(R_GREET);
+    let before = s.agent(R_GREET).walker.heading;
+    let want = fnv_nav::follow::heading_of([CORNER[0] - GREETER[0], CORNER[1] - GREETER[1]]);
+    assert!(fnv_nav::follow::heading_delta(before, want).abs() > 1.0);
+    s.game.start_dialogue(actor, None).unwrap();
+
+    s.ai.update_held(&mut s.game, 0.0);
+    assert_eq!(s.agent(R_GREET).walker.heading, before);
+
+    s.ai.update_held_instant(&mut s.game);
+    assert_eq!(s.agent(R_GREET).walker.heading, want);
+    assert_eq!(s.agent(R_GREET).walker.feet, GREETER);
+    assert_eq!(s.game.world.peek(actor).unwrap().rot[2], want);
+    assert!(s.game.end_dialogue());
+    s.ai.update_held(&mut s.game, 0.25);
+    assert_eq!(s.agent(R_GREET).walker.heading, want);
+    assert_eq!(s.game.world.peek(actor).unwrap().rot[2], want);
+}
+
+#[test]
+fn an_instant_held_turn_still_respects_dialogue_turn_guards() {
+    let actor = FormId(R_GREET);
+    let guard_setup: [fn(&mut Sim<'_>); 4] = [
+        |s| s.ai.agents.get_mut(&FormId(R_GREET)).unwrap().talk = Some(Talking::Speaking),
+        |s| s.ai.root(&s.game, FormId(R_GREET)),
+        |s| s.ai.agents.get_mut(&FormId(R_GREET)).unwrap().using = Some(FormId(R_STOOL)),
+        |s| s.game.extra.entry(FormId(R_GREET)).or_default().dead = true,
+    ];
+    for (index, setup) in guard_setup.into_iter().enumerate() {
+        let mut f = fixture();
+        if index == 0 {
+            f.data.package_defs.get_mut(&FormId(P_GREET)).unwrap().dialogue.as_mut().unwrap().no_headtracking = true;
+        }
+        let mut s = sim(&f, R_GREET, CORNER);
+        s.run(0.5);
+        s.game.start_dialogue(actor, None).unwrap();
+        setup(&mut s);
+        let heading = s.agent(R_GREET).walker.heading;
+        let rotation = s.game.world.peek(actor).map(|r| r.rot);
+        s.ai.update_held_instant(&mut s.game);
+        assert_eq!(s.agent(R_GREET).walker.heading, heading, "guard {index}");
+        assert_eq!(s.game.world.peek(actor).map(|r| r.rot), rotation, "guard {index}");
+    }
+}
+
 /// A rooted actor (an Immobile creature such as Mr. House's screen, `Ai::root`) talked
 /// to does not turn: its heading stays as placed for the whole conversation (issue
 /// #1543).
@@ -1106,7 +1159,7 @@ fn a_wait_during_an_approach_leaves_the_actor_at_talking_distance() {
 }
 
 /// A script's StartConversation from afar (issue #1544, `Game::walk_up_greet`): with the AI
-/// running, the speaker runs to the player and opens the conversation there, not from
+/// running, the speaker walks to the player and opens the conversation there, not from
 /// where it stood (the Legion explorers about Nelson greeted from 10,000 units off).
 #[test]
 fn start_conversation_from_afar_walks_up_to_the_player_first() {
@@ -1309,7 +1362,8 @@ fn idle_lines_wait_for_each_other_and_do_not_repeat() {
 /// packages.md §7.6b): an actor whose package allows the behaviour, within
 /// `SPECTATOR_FLEE_DISTANCE` of a fighter (here the player, hunted), runs from it
 /// without entering a combat state, stays at its spot, and goes back to its package once
-/// the fight is over. A fight farther off sends nobody running.
+/// the fight is over. A fight farther off sends nobody running, and so does a foe in
+/// another interior at the same coordinates (#4891).
 #[test]
 fn a_spectator_runs_from_a_fight_that_comes_too_close() {
     use fnv_ai::social::{OBSERVE_DISTANCE, SPECTATOR_FLEE_DISTANCE};
@@ -1322,15 +1376,22 @@ fn a_spectator_runs_from_a_fight_that_comes_too_close() {
     s.game.awareness.tactics.settings = Some(GroupSettings { flee_normal: 700.0, ..GroupSettings::default() });
     s.run_social(1.0);
     // Someone (no resident) fights the player.
-    let foe = FormId(0xF00);
+    let foe = FormId(R_GREET);
     let (now, t) = (s.game.time, Timers::default());
     let dist = |a: [f32; 3], b: [f32; 3]| (a[0] - b[0]).hypot(a[1] - b[1]);
     let a = s.game.awareness.actors.entry(foe).or_default();
     a.observe(FormId::PLAYER_REF, &Detection { value: 5.0, band: Band::Detected, ..Default::default() }, [0.0; 3], now, &t);
     a.settle(foe, now, &t, true);
-    // It stands in the room's corner (a foe with no place is near no one, #3223).
-    a.at = Some([0.0; 3]);
     assert!(s.game.awareness.hunted(FormId::PLAYER_REF));
+    // #4891: it stands at the room's corner's coordinates in another interior (the NCR
+    // Correctional Facility's cells overlap in x and y): no fight here, even close.
+    let close = [10.0, 10.0, 0.0];
+    s.game.set_actor_place(foe, Some(FormId(CELL + 1)), [0.0; 3], 0.0).unwrap();
+    s.player_to(close);
+    s.run_social(2.0);
+    assert!(!s.events().iter().any(|e| matches!(e, AiEvent::SpectatorFlee { .. } | AiEvent::ObserveCombat { .. })), "{:?}", s.events());
+    // It stands in the room's corner (a foe with no place is near no one, #3223).
+    s.game.set_actor_place(foe, Some(FormId(CELL)), [0.0; 3], 0.0).unwrap();
     // Far off: it watches.
     let feet = s.agent(R_IDLE).walker.feet;
     let far = [feet[0], (feet[1] + SPECTATOR_FLEE_DISTANCE + 200.0).min(1150.0), 0.0];
@@ -1340,7 +1401,6 @@ fn a_spectator_runs_from_a_fight_that_comes_too_close() {
     assert!(!s.events().iter().any(|e| matches!(e, AiEvent::SpectatorFlee { .. })), "{:?}", s.events());
     // Too close: it runs, out of a combat state.
     // Between it and the room's corner, so there is room to run (it idles near the corner).
-    let close = [10.0, 10.0, 0.0];
     assert!(dist(close, s.agent(R_IDLE).walker.feet) <= SPECTATOR_FLEE_DISTANCE);
     s.player_to(close);
     s.run_social(0.5);

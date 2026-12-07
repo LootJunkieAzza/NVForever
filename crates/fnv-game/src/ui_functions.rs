@@ -20,6 +20,7 @@ use crate::game::Game;
 use fnv_script::vm::XVal;
 use fnv_ui::{MemSource, Source, Value};
 
+
 /// GetUIFloat's answer for a path that names no trait [documented: GetUIFloat, "Returns
 /// -999 if UI trait was not found"].
 pub const NOT_FOUND: f64 = -999.0;
@@ -32,12 +33,32 @@ fn text(args: &[XVal], k: usize) -> String {
     }
 }
 
+fn text_cow<'a>(args: &'a [XVal], k: usize) -> std::borrow::Cow<'a, str> {
+    match args.get(k) {
+        Some(XVal::Str(s)) => std::borrow::Cow::Borrowed(s.as_str()),
+        Some(XVal::Num(n)) => std::borrow::Cow::Owned(Value::Num(*n).text()),
+        _ => std::borrow::Cow::Borrowed(""),
+    }
+}
+
 fn num(args: &[XVal], k: usize) -> f64 {
     match args.get(k) {
         Some(XVal::Num(n)) => *n,
         Some(XVal::Str(s)) => s.trim().parse().unwrap_or(0.0),
         _ => 0.0,
     }
+}
+
+fn set_value(g: &mut Game<'_>, path: &str, count: fnv_ui::Count, value: Value) -> bool {
+    if g.ui_tree.set_by_script(path, count, value.clone()) {
+        return true;
+    }
+    let Some((tile, name)) = g.ui_tree.missing_user_trait_target(path, count) else { return false };
+    if !crate::ui_loading::accepts_new_user_traits(g, g.ui_tree.root_of(tile)) {
+        return false;
+    }
+    g.ui_tree.set_trait(tile, name, value);
+    true
 }
 
 fn yes(b: bool) -> XVal {
@@ -83,6 +104,7 @@ fn click(g: &mut Game, tile: Option<fnv_ui::TileId>, times: usize) -> bool {
         g.ui_used = true;
         crate::ui_hud::flush(g);
     }
+    g.apply_script_item_filter_click(tile, times);
     g.ui_pointer.stamp = crate::dialogue::conversation_stamp(g.dialogue_serial, g.dialogue.as_ref());
     for _ in 0..times {
         g.ui_pointer.script_click(&mut g.ui_tree, tile);
@@ -189,31 +211,56 @@ fn inherited(ui: &fnv_ui::Ui, path: &str, exclude_root: bool) -> Option<f64> {
 /// The UI function `name` (any case) with its arguments; `None` when it is not one of
 /// these.
 pub fn call(g: &mut Game, name: &str, args: &[XVal]) -> Option<Result<XVal, String>> {
-    let lname = name.to_ascii_lowercase();
-    let path = text(args, 0);
+    let mut name_buf = [0u8; 40];
+    let lname_owned: String;
+    let lname: &str = if name.is_ascii() && name.len() <= name_buf.len() {
+        for (dst, &src) in name_buf.iter_mut().zip(name.as_bytes()) {
+            *dst = src.to_ascii_lowercase();
+        }
+        std::str::from_utf8(&name_buf[..name.len()]).expect("ASCII bytes")
+    } else {
+        lname_owned = name.to_ascii_lowercase();
+        lname_owned.as_str()
+    };
+    let path = text_cow(args, 0);
     // The path names the trait or tile read or changed, the tile injected into or
     // unloaded; AddTileFromTemplate's is before its first `|` [documented:
     // AddTileFromTemplate].
-    let target = if lname == "addtilefromtemplate" { path.split('|').next().unwrap_or("") } else { path.as_str() };
-    if TREE_FUNCTIONS.contains(&lname.as_str()) && on_hud(target) {
+    let target = if lname == "addtilefromtemplate" { path.split('|').next().unwrap_or("") } else { path.as_ref() };
+    if TREE_FUNCTIONS.contains(&lname) && on_hud(target) {
         // The HUD's writes kept back while nothing read the HUD, made now; the engine
         // writes them every frame from here on (`crate::ui_hud::defer`) [design].
         g.ui_used = true;
         crate::ui_hud::flush(g);
     }
-    Some(Ok(match lname.as_str() {
+    // A read sees what the tree works out now: tiles a script just injected, and traits
+    // another script just set, are worked out before the answer instead of at the frame's
+    // end [hypothesis: mod minigames inject a component whose
+    // traits copy the screen's size and read them on the next line].
+    if matches!(lname, "getuifloat" | "getuifloatalt" | "getuifloatinherited" | "getuistring") {
+        if lname == "getuistring" {
+            g.refresh_ui_player_text();
+        }
+        g.ui_tree.update_values();
+    }
+    Some(Ok(match lname {
         // The extender's own four count `*:N` from the first child, JIP's from the last
         // (`fnv_ui::Count`) [observed: menu-xml.md §10.1; hud.md §14.8; documented: MCM
         // Guide v6, menu-xml.md §10.4].
         "getuifloat" => XVal::Num(g.ui_tree.get_counted(&path, fnv_ui::Count::FromFirst).map_or(NOT_FOUND, Value::num)),
         "getuifloatalt" => XVal::Num(g.ui_tree.get_float(&path).unwrap_or(NOT_FOUND)),
         "getuifloatinherited" => XVal::Num(inherited(&g.ui_tree, &path, num(args, 1) != 0.0).unwrap_or(NOT_FOUND)),
-        "getuistring" => XVal::Str(g.ui_tree.get_string(&path).unwrap_or_default()),
-        "setuifloat" => yes(g.ui_tree.set_counted(&path, fnv_ui::Count::FromFirst, Value::Num(num(args, 1)))),
-        "setuifloatalt" => yes(g.ui_tree.set_float(&path, num(args, 1))),
-        "setuistring" | "setuistringex" => yes(g.ui_tree.set_counted(&path, fnv_ui::Count::FromFirst, Value::Str(text(args, 1)))),
-        "setuistringalt" => yes(g.ui_tree.set_string(&path, &text(args, 1))),
-        "moduifloat" => yes(g.ui_tree.mod_float(&path, num(args, 1))),
+        "getuistring" => XVal::Str(match g.ui_tree.get(&path) {
+            Some(Value::Str(s)) => s.clone(),
+            _ => String::new(),
+        }),
+        // A script's write keeps its value over the trait's file expression
+        // (`fnv_ui::Ui::set_by_script`) [hypothesis: as the original, menu-xml.md §6 q3].
+        "setuifloat" => yes(set_value(g, &path, fnv_ui::Count::FromFirst, Value::Num(num(args, 1)))),
+        "setuifloatalt" => yes(set_value(g, &path, fnv_ui::Count::FromLast, Value::Num(num(args, 1)))),
+        "setuistring" | "setuistringex" => yes(set_value(g, &path, fnv_ui::Count::FromFirst, Value::Str(text(args, 1)))),
+        "setuistringalt" => yes(set_value(g, &path, fnv_ui::Count::FromLast, Value::Str(text_cow(args, 1).into_owned()))),
+        "moduifloat" => yes(g.ui_tree.mod_float_by_script(&path, num(args, 1))),
         // MCM's shorthands for the traits of `StartMenu/MCM/*:child/*:grandchild/setting`
         // [documented: SetMCMFloat and SetMCMString give the SetUIFloat and SetUIString
         // they equal]. A trait that is not there reads 0, not GetUIFloat's -999 [observed:

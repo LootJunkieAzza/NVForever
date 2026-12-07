@@ -61,6 +61,14 @@ const METER_HIGH: f32 = 6.0;
 /// 5 %; counting the brightest tenth, where its neon and lamps lie, it is not lifted;
 /// the original's meter may be a plain average, which bright lights hold up (module note)].
 pub const METER_FILTER: std::ops::RangeInclusive<f32> = 0.10..=1.0;
+/// Bi-directional camera auto-exposure parameters for Physical lighting.
+pub const PHYSICAL_LOW_REF: f32 = -6.0;
+pub const PHYSICAL_HIGH_REF: f32 = -1.2;
+pub const PHYSICAL_LIFT_SLOPE: f32 = 0.68;
+pub const PHYSICAL_MAX_LIFT: f32 = 2.6;
+pub const PHYSICAL_DARKEN_SLOPE: f32 = 0.45;
+pub const PHYSICAL_MAX_DARKEN: f32 = 1.4;
+pub const PHYSICAL_METER_FILTER: std::ops::RangeInclusive<f32> = 0.10..=0.98;
 /// The sky's weight in the meter, against 1 for the world [hypothesis, see the module
 /// note; not 0, so a view of nothing but sky still has a reading]. The mask keeps 16
 /// levels (Bevy's auto exposure), so 1/16 is the smallest weight above none.
@@ -130,7 +138,7 @@ impl Plugin for EyeAdaptPlugin {
             Core3d,
             // FSR restores the depth prepass to display resolution before this
             // mask meters the complete screen.
-            mask_pass.in_set(Core3dSystems::EarlyPostProcess).after(crate::fsr::fsr_pass),
+            mask_pass.in_set(Core3dSystems::EarlyPostProcess).after(crate::fsr::fsr_pass).after(crate::upscaler::sgsr2::sgsr2_pass),
         );
     }
 }
@@ -144,16 +152,18 @@ pub struct EyeCurve {
     target: f32,
     /// The modifiers' exposure change the curve was made with ([`modifier_ev`]).
     extra: f32,
+    physical: bool,
 }
 
 impl FromWorld for EyeCurve {
     fn from_world(world: &mut World) -> Self {
-        let handle = world.resource_mut::<Assets<AutoExposureCompensationCurve>>().add(curve(BASE_TARGET_LUM, 0.0));
+        let physical = nvf_assets::authored::physical_pbr();
+        let handle = world.resource_mut::<Assets<AutoExposureCompensationCurve>>().add(curve_for(BASE_TARGET_LUM, 0.0, physical));
         let size = Extent3d { width: MASK_SIZE.x, height: MASK_SIZE.y, depth_or_array_layers: 1 };
         let mut image = Image::new_fill(size, TextureDimension::D2, &[255], TextureFormat::R8Unorm, RenderAssetUsages::RENDER_WORLD);
         image.texture_descriptor.usage |= TextureUsages::RENDER_ATTACHMENT;
         let mask = world.resource_mut::<Assets<Image>>().add(image);
-        EyeCurve { handle, mask, target: BASE_TARGET_LUM, extra: 0.0 }
+        EyeCurve { handle, mask, target: BASE_TARGET_LUM, extra: 0.0, physical }
     }
 }
 
@@ -169,21 +179,68 @@ pub fn lift(avg: f32, target_lum: f32) -> f32 {
     (LIFT_SLOPE * (reference_ev(target_lum) - avg)).clamp(0.0, MAX_LIFT)
 }
 
+/// How many EV a picture of average log2 luminance `avg` is exposed under physical PBR:
+/// lifts dim scenes below `PHYSICAL_LOW_REF + shift` and stops down bright daylight scenes
+/// above `PHYSICAL_HIGH_REF + shift`, with a stable deadband between them.
+pub fn physical_exposure(avg: f32, target_lum: f32) -> f32 {
+    let t = if target_lum > 0.0 { target_lum } else { BASE_TARGET_LUM };
+    let shift = (t / BASE_TARGET_LUM).log2();
+    let low = PHYSICAL_LOW_REF + shift;
+    let high = PHYSICAL_HIGH_REF + shift;
+    if avg < low {
+        (PHYSICAL_LIFT_SLOPE * (low - avg)).clamp(0.0, PHYSICAL_MAX_LIFT)
+    } else if avg > high {
+        (PHYSICAL_DARKEN_SLOPE * (high - avg)).clamp(-PHYSICAL_MAX_DARKEN, 0.0)
+    } else {
+        0.0
+    }
+}
+
 /// Bevy's curve: for an average `x` the target exposure is `y − x`, so `y = x + lift(x)`,
 /// raised by the modifiers' `extra` EV everywhere. Corners: the meter's ends, the
-/// reference, and where the lift reaches its cap.
-fn curve(target_lum: f32, extra: f32) -> AutoExposureCompensationCurve {
-    let r = reference_ev(target_lum);
-    let cap = r - MAX_LIFT / LIFT_SLOPE;
-    let mut xs = vec![METER_LOW, cap, r, METER_HIGH];
+/// reference(s), and where the lift/darken slopes reach their caps.
+fn curve_for(target_lum: f32, extra: f32, physical: bool) -> AutoExposureCompensationCurve {
+    let mut xs = if physical {
+        let t = if target_lum > 0.0 { target_lum } else { BASE_TARGET_LUM };
+        let shift = (t / BASE_TARGET_LUM).log2();
+        let low = PHYSICAL_LOW_REF + shift;
+        let high = PHYSICAL_HIGH_REF + shift;
+        vec![
+            METER_LOW,
+            low - PHYSICAL_MAX_LIFT / PHYSICAL_LIFT_SLOPE,
+            low,
+            high,
+            high + PHYSICAL_MAX_DARKEN / PHYSICAL_DARKEN_SLOPE,
+            METER_HIGH,
+        ]
+    } else {
+        let r = reference_ev(target_lum);
+        let cap = r - MAX_LIFT / LIFT_SLOPE;
+        vec![METER_LOW, cap, r, METER_HIGH]
+    };
+    xs.sort_by(f32::total_cmp);
     xs.retain(|x| (METER_LOW..=METER_HIGH).contains(x));
     xs.dedup_by(|a, b| (*a - *b).abs() < 1e-3);
-    let points: Vec<Vec2> = xs.into_iter().map(|x| Vec2::new(x, x + lift(x, target_lum) + extra)).collect();
+    let points: Vec<Vec2> = xs
+        .into_iter()
+        .map(|x| {
+            let xq = (x * 256.0).round() / 256.0;
+            let exp = if physical { physical_exposure(xq, target_lum) } else { lift(xq, target_lum) };
+            let yq = ((xq + exp + extra) * 256.0).round() / 256.0;
+            Vec2::new(xq, yq)
+        })
+        .collect();
     AutoExposureCompensationCurve::from_curve(LinearSpline::new(points)).unwrap_or_default()
+}
+
+#[cfg(test)]
+fn curve(target_lum: f32, extra: f32) -> AutoExposureCompensationCurve {
+    curve_for(target_lum, extra, false)
 }
 
 /// The camera component for an adapting view (inserted with the light glow, graphics.rs).
 pub fn auto_exposure(eye: &EyeCurve) -> AutoExposure {
+    let physical = nvf_assets::authored::physical_pbr();
     AutoExposure {
         range: METER_LOW..=METER_HIGH,
         // Brightening as quickly as darkening (`follow_target_lum` sets them from the
@@ -192,7 +249,7 @@ pub fn auto_exposure(eye: &EyeCurve) -> AutoExposure {
         speed_darken: ADAPT_SPEED,
         compensation_curve: eye.handle.clone(),
         metering_mask: eye.mask.clone(),
-        filter: METER_FILTER,
+        filter: if physical { PHYSICAL_METER_FILTER } else { METER_FILTER },
         ..default()
     }
 }
@@ -201,28 +258,50 @@ pub fn auto_exposure(eye: &EyeCurve) -> AutoExposure {
 /// the cameras' speed on its Eye Adapt Speed (modifiers included). The cameras get the
 /// adaptation with the HDR view (graphics.rs `apply`), in the same command, so no frame
 /// has one without the other.
+#[allow(clippy::too_many_arguments)]
 fn follow_target_lum(
     sky: Option<Res<crate::sky::SkyState>>,
     screen: Option<Res<crate::imagespace::ScreenModifiers>>,
+    presets: Option<Res<crate::tone_presets::TonePresets>>,
+    creator: Option<Res<nvf_play::creator::CreatorMenu>>,
     mut eye: ResMut<EyeCurve>,
     mut curves: ResMut<Assets<AutoExposureCompensationCurve>>,
     mut cameras: Query<&mut AutoExposure>,
-    mut told: Local<(bool, f32, f32)>,
+    mut told: Local<(bool, f32, f32, f32)>,
 ) {
     let hdr = screen.as_deref().and_then(|s| s.graded_hdr()).or_else(|| sky.as_deref().map(|s| s.cinematic().hdr));
-    let target = sky.as_deref().map_or(BASE_TARGET_LUM, |s| s.cinematic().hdr.v[HDR_TARGET_LUM]);
-    let extra = modifier_ev(screen.as_deref().map_or(1.0, |s| s.hdr_ratio(HDR_TARGET_LUM)));
-    if (eye.target - target).abs() > 1e-3 || (eye.extra - extra).abs() > 1e-3 || !told.0 {
-        // A modifier's change is logged in quarter-EV steps, not every frame.
-        let step = (extra * 4.0).round() / 4.0;
-        if (eye.target - target).abs() > 1e-3 || !told.0 || step != told.1 {
-            info!("eye adaptation: Target LUM {target:.2}, brightens pictures averaging under {:.1} EV, modifiers {step:+.2} EV", reference_ev(target));
+    let physical = nvf_assets::authored::physical_pbr();
+    let in_studio = creator.as_deref().is_some_and(nvf_play::creator::CreatorMenu::in_studio);
+    let adapt_preset = presets.as_deref().map_or(crate::tone_presets::AdaptationPreset::default(), |t| t.effective_values(in_studio).adaptation);
+    let mut target = sky.as_deref().map_or(BASE_TARGET_LUM, |s| s.cinematic().hdr.v[HDR_TARGET_LUM]);
+    if physical && sky.as_deref().is_some_and(|s| s.interior.is_some()) && target > 0.0 {
+        target = target.min(BASE_TARGET_LUM);
+    }
+    let base_extra = modifier_ev(screen.as_deref().map_or(1.0, |s| s.hdr_ratio(HDR_TARGET_LUM)));
+    let extra = if adapt_preset.ev_bias == 0.0 { base_extra } else { base_extra + adapt_preset.ev_bias };
+    if (eye.target - target).abs() > 1e-3 || (eye.extra - extra).abs() > 1e-3 || eye.physical != physical || !told.0 {
+        // A modifier's change is logged in quarter-EV steps, not every frame; preset EV bias
+        // changes only on preset selection/reload and is logged separately when non-zero.
+        let base_step = (base_extra * 4.0).round() / 4.0;
+        let preset_changed = (adapt_preset.ev_bias - told.3).abs() > 1e-3;
+        if (eye.target - target).abs() > 1e-3 || !told.0 || base_step != told.1 || preset_changed {
+            if adapt_preset.ev_bias == 0.0 {
+                info!("eye adaptation: Target LUM {target:.2}, brightens pictures averaging under {:.1} EV, modifiers {base_step:+.2} EV", reference_ev(target));
+            } else {
+                info!(
+                    "eye adaptation: Target LUM {target:.2}, brightens pictures averaging under {:.1} EV, modifiers {base_step:+.2} EV, preset {:+.2} EV",
+                    reference_ev(target),
+                    adapt_preset.ev_bias
+                );
+            }
         }
         told.0 = true;
-        told.1 = step;
+        told.1 = base_step;
+        told.3 = adapt_preset.ev_bias;
         eye.target = target;
         eye.extra = extra;
-        let _ = curves.insert(&eye.handle, curve(target, extra));
+        eye.physical = physical;
+        let _ = curves.insert(&eye.handle, curve_for(target, extra, physical));
     }
     let eye_speed = match (sky.as_deref().map(|s| s.grade), hdr) {
         // With Colour grade off (`SkyState::grade == false`), `sky.cinematic()` returns
@@ -233,7 +312,12 @@ fn follow_target_lum(
         (_, Some(h)) => h.v[HDR_EYE_ADAPT_SPEED],
         (_, None) => BASE_EYE_ADAPT_SPEED,
     };
-    let speed = adapt_speed(eye_speed);
+    let base_speed = adapt_speed(eye_speed);
+    let speed = if adapt_preset.speed == 1.0 || base_speed >= INSTANT_ADAPT_SPEED {
+        base_speed
+    } else {
+        (base_speed * adapt_preset.speed).clamp(SLOWEST_ADAPT_SPEED, INSTANT_ADAPT_SPEED)
+    };
     if (told.2 - speed).abs() > 1e-3 {
         info!("eye adaptation: speed {speed:.2} EV/s (Eye Adapt Speed {eye_speed:.2})");
         told.2 = speed;
@@ -320,17 +404,23 @@ fn mask_pass(
     let Some((_, buffer)) = pipelines.params.as_ref() else { return };
     let layout = cache.get_bind_group_layout(&pipelines.layouts[multi as usize]);
     let bg = device.create_bind_group("eye_mask", &layout, &BindGroupEntries::sequential((depth, buffer.as_entire_binding())));
-    let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
-        label: Some("eye_mask_pass"),
-        color_attachments: &[Some(RenderPassColorAttachment { view: &mask.texture_view, depth_slice: None, resolve_target: None, ops: Operations::default() })],
-        depth_stencil_attachment: None,
-        timestamp_writes: None,
-        occlusion_query_set: None,
-        multiview_mask: None,
-    });
-    pass.set_pipeline(pipeline);
-    pass.set_bind_group(0, &bg, &[]);
-    pass.draw(0..3, 0..1);
+    let diagnostics = ctx.diagnostic_recorder();
+    let diagnostics = diagnostics.as_deref();
+    let span = bevy::render::diagnostic::RecordDiagnostics::time_span(&diagnostics, ctx.command_encoder(), "nvf_eye_mask");
+    {
+        let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
+            label: Some("eye_mask_pass"),
+            color_attachments: &[Some(RenderPassColorAttachment { view: &mask.texture_view, depth_slice: None, resolve_target: None, ops: Operations::default() })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &bg, &[]);
+        pass.draw(0..3, 0..1);
+    }
+    span.end(ctx.command_encoder());
 }
 
 #[cfg(test)]
@@ -481,5 +571,50 @@ mod tests {
         app.update();
         let ae = app.world().get::<AutoExposure>(cam).unwrap();
         assert!((ae.speed_brighten - INSTANT_ADAPT_SPEED).abs() < 1e-5, "explicit IMGS 0.0 speed: {}", ae.speed_brighten);
+
+        // A preset with slow speed (0.1) must not slow down an instant (0.0) IMGS, and on a
+        // normal IMGS must respect SLOWEST_ADAPT_SPEED rather than dropping below it.
+        let slow = crate::tone_presets::TonePreset::from_toml("format = 1\nname = \"Slow\"\n[adaptation]\nspeed = 0.1\n", "slow").unwrap();
+        let mut presets = crate::tone_presets::TonePresets::default();
+        presets.presets.push(slow);
+        assert!(presets.pick("Slow"));
+        app.insert_resource(presets);
+        app.update();
+        let ae = app.world().get::<AutoExposure>(cam).unwrap();
+        assert!((ae.speed_brighten - INSTANT_ADAPT_SPEED).abs() < 1e-5, "instant IMGS stays instant: {}", ae.speed_brighten);
+
+        let mut slow_hdr = fnv_world::imagespace::Hdr::default();
+        slow_hdr.v[HDR_EYE_ADAPT_SPEED] = 0.2;
+        let mut mods = crate::imagespace::ScreenModifiers::default();
+        mods.set_hdr_for_test(slow_hdr, slow_hdr);
+        app.insert_resource(mods);
+        app.update();
+        let ae = app.world().get::<AutoExposure>(cam).unwrap();
+        assert!((ae.speed_brighten - SLOWEST_ADAPT_SPEED).abs() < 1e-5, "clamped at SLOWEST_ADAPT_SPEED: {}", ae.speed_brighten);
+    }
+
+    #[test]
+    fn physical_exposure_is_bidirectional_with_deadband_and_smooth_spline() {
+        assert_eq!(physical_exposure(PHYSICAL_LOW_REF, 1.4), 0.0);
+        assert_eq!(physical_exposure(-3.5, 1.4), 0.0);
+        assert_eq!(physical_exposure(PHYSICAL_HIGH_REF, 1.4), 0.0);
+        assert!(physical_exposure(0.0, 1.4) < -0.4, "bright daylight stops down");
+        assert_eq!(physical_exposure(6.0, 1.4), -PHYSICAL_MAX_DARKEN);
+        assert!(physical_exposure(-9.0, 1.4) > 2.0, "dark scenes lift");
+        assert_eq!(physical_exposure(-16.0, 1.4), PHYSICAL_MAX_LIFT);
+
+        for (target_lum, extra) in [(1.4, 0.0), (2.8, 0.5), (1.4, -0.25)] {
+            let c = curve_for(target_lum, extra, true);
+            let mut avg = METER_LOW;
+            while avg <= METER_HIGH {
+                let exposure = c.compensation(avg) - avg;
+                let want = physical_exposure(avg, target_lum) + extra;
+                assert!(
+                    (exposure - want).abs() < 0.03,
+                    "Target LUM {target_lum} avg {avg}: got {exposure}, want {want}"
+                );
+                avg += 0.05;
+            }
+        }
     }
 }

@@ -280,6 +280,20 @@ impl Game<'_> {
                 self.challenge_knockdown(r);
             }
         }
+        if cause == Cause::Essential {
+            // Essential knockout clears crippled limbs and the actor's active fight
+            // immediately [observed: npc-behaviour-compare.md §16.5, essential_getup].
+            // For a weapon hit that knocks out an essential neutral actor, the engine's
+            // subsequent `attacked_by` call still records an assault grudge so the
+            // victim can re-engage after waking [hypothesis: §16.5 tested DamageAV
+            // without an attacker].
+            for code in crate::actor_values::LIMB_CONDITIONS {
+                if actor::damage(self, r, code) > 0.0 {
+                    actor::restore(self, r, code, f64::MAX);
+                }
+            }
+            self.clear_essential_knockout_combat(r);
+        }
         true
     }
 
@@ -408,12 +422,31 @@ impl Game<'_> {
     /// One frame of `dt` game seconds: fatigue returns, and the knocked out whose time
     /// has come begin to get up (see the module notes). Returns those who began to.
     pub fn tick_knockouts(&mut self, dt: f64) -> Vec<FormId> {
-        let tired: Vec<FormId> = self.extra.iter().filter(|(_, e)| e.av_damage.contains_key(&FATIGUE)).map(|(r, _)| *r).collect();
-        for r in tired {
-            actor::restore(self, r, FATIGUE, FATIGUE_RETURN * dt);
+        self.extra.refresh_index();
+        if !self.extra.index.fatigue_damaged.is_empty() {
+            let tired: Vec<FormId> = self
+                .extra.index
+                .fatigue_damaged
+                .iter()
+                .copied()
+                .filter(|r| self.extra.get(r).is_some_and(|e| e.av_damage.contains_key(&FATIGUE)))
+                .collect();
+            for r in tired {
+                actor::restore(self, r, FATIGUE, FATIGUE_RETURN * dt);
+            }
+        }
+        self.extra.refresh_index();
+        if self.extra.index.knocked_out.is_empty() {
+            return Vec::new();
         }
         let now = self.time;
-        let down: Vec<(FormId, KnockOut)> = self.extra.iter().filter_map(|(r, e)| e.knocked_out.map(|k| (*r, k))).collect();
+        let down: Vec<(FormId, KnockOut)> = self
+            .extra.index
+            .knocked_out
+            .iter()
+            .copied()
+            .filter_map(|r| self.extra.get(&r).and_then(|e| e.knocked_out).map(|k| (r, k)))
+            .collect();
         let mut up = Vec::new();
         for (r, k) in down {
             if self.is_dead(r) {

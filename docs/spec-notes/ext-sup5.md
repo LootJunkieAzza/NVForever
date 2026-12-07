@@ -29,11 +29,11 @@ the game folder (CLAUDE.md charter). A path that could leave the folder (a root,
 | ExcelWriteFloat, ExcelWriteString `file sheet row col value` | 1 written; the file and the sheet made when missing; a file that is no workbook -1 and left as it is [documented]. `.xls` added to the name [documented: "File name is specified without extension"]. A number is written as a float, type 2, a whole one too [hypothesis]. Rows past 65,535 and columns past 255 (the format's limits) -1 [hypothesis] |
 | ExcelReadFloat, ExcelReadString `file sheet row col` | the number, the text [documented]; a missing file -1 [documented], ReadString too, as a number [observed: xl.missing.string stopped at a runtime error where `%z` was given the return]; a text cell's number 0, a number cell's text "" [observed: xl.cross]; an empty cell 0 and "" [hypothesis] |
 | ExcelGetCellValueType | 0 empty, 1 int, 2 float, 3 text, 4 wide text, 5 formula [documented: the page's table]; text stored 16 bits a character is 4, text NVForever writes is 3 unless a character is past U+00FF [hypothesis] |
-| ExcelGetWorkSheetCount `file`; ExcelGetRowCount, ExcelGetColCount `file sheet` | the sheets; the last used row and column + 1 [observed: xl.counts, 5 2 for cells up to row 4, column 1]; 0 for an empty sheet [hypothesis]; -1 for a missing file [documented, observed: xl.missing] or sheet [hypothesis] |
-| ExcelEraseCell, ExcelEraseSheet | the cell emptied; every cell of the sheet emptied, the sheet kept [documented: "Will erase all cells in Sheet"]; 1 each [observed: xl.erase], -1 for a missing sheet [hypothesis]. After EraseSheet on a sheet whose one cell was (0, 0) the original still counted 1 row [observed: xl.erase]; NVForever counts 0 (preserving BIFF `DIMENSIONS` row/column extent across `ExcelEraseSheet` remains [hypothesis] pending a committed §10-compliant probe) |
+| ExcelGetWorkSheetCount `file`; ExcelGetRowCount, ExcelGetColCount `file sheet` | the sheets; the last used row and column + 1 [observed: xl.counts, 5 2 for cells up to row 4, column 1]; a minimum of 1 row and 1 column for an existing sheet, even when empty [hypothesis: #3709]; -1 for a missing file [documented, observed: xl.missing] or sheet [hypothesis] |
+| ExcelEraseCell, ExcelEraseSheet | the cell emptied; every cell of the sheet emptied, the sheet kept [documented: "Will erase all cells in Sheet"]; 1 each [observed: xl.erase], -1 for a missing sheet [hypothesis]. After EraseSheet on a sheet whose one cell was (0, 0) the original still counted 1 row [observed: xl.erase]; NVForever reports the same 1-row minimum as for other empty sheets (preserving BIFF `DIMENSIONS` row/column extent across `ExcelEraseSheet` remains [hypothesis] pending a committed §10-compliant probe) |
 | ExcelSetSheetName `file sheet [name]` | renames (cut to 31 characters [documented]); without a name returns the name [documented, observed: xl.sheet3]; -1 for a missing file [documented]. A missing sheet's return and a rename's return are not text [observed: xl.missing.sheet and xl.rename stopped at a runtime error where `%z` was given them]: NVForever gives the number -1 and, for a rename, 1 [hypothesis] |
 | ExcelArrayToFile `file sheet row col array [horizontal]` | the values down a column, along a row with 1; a form as its name [documented: PlayerRef written as "Courier"; observed: xl.arr.to wrote the test save's player's name as text, type 3]; nested arrays passed over [hypothesis]. Along a row onto a sheet the workbook did not have crashed the original [observed 2026-11-08: xl.arr.row, left out of the set]; NVForever makes the sheet |
-| ExcelArrayFromFile `file sheet n readRow` | column n's values (row n's with 1), `*Plugin.esm:hex` as that plugin's form [documented]; empty cells passed over, an unknown plugin or form kept as text [hypothesis]; a missing file gives no array (`ar_Size == -1`) [observed: xl.arr.missing; observed: 2026-11-23, `GSDocMitchellHouse` (`0x00103DF9`), Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + SUP NVSE 855 with the 10 official base masters, clean-room script probe `sup_16_excel_array_from_missing_file` (`ExcelArrayFromFile`): `-1`; no DLL or source consulted] |
+| ExcelArrayFromFile `file sheet n readRow` | column n's values (row n's with 1), `*Plugin.esm:hex` as that plugin's form [documented]; empty cells passed over [hypothesis]; a reference with a nonempty plugin name and a hexadecimal ID that parses as a 32-bit unsigned integer returns a null Form (`0x00000000`) when the plugin is absent from the load order [hypothesis: #3709]; plain text, malformed references, and references to unknown forms in loaded plugins stay text [hypothesis]; a missing file gives no array (`ar_Size == -1`) [observed: xl.arr.missing; observed: 2026-11-23, `GSDocMitchellHouse` (`0x00103DF9`), Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + SUP NVSE 855 with the 10 official base masters, clean-room script probe `sup_16_excel_array_from_missing_file` (`ExcelArrayFromFile`): `-1`; no DLL or source consulted] |
 | aliases `XLS…` | the catalogue's [documented] |
 
 A sheet past the last one is made with the ones between, named `Sheet1`, `Sheet2`, …
@@ -83,6 +83,17 @@ with cycle detection, invalid sector shifts are rejected, and `Book::parse` retu
 
 A file written this session only (no write root: a headless run) has its size but no
 times.
+
+### 3.1 Wave 6D-4 clean-room `[observed]` confirmations
+
+Confirmed `GetFileSize` (`gt0=1,miss=-1`), `GetFileTime` existing vs missing (`ok=5,miss=0`),
+`GetFileTimeSTR` 17-char format, and `JSONIsFileValid` error codes (`-6` non-`.json`, `-4`
+missing, `-5` outside game folder) in Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, isolated clean-room staging copy (read-only `PrintToConsole` probes; zero writes to game install or Saves); zero DLL, PDB, or third-party source consulted, SUP NVSE 855 [observed: probes
+`w6d4_30_sup5_file_meta_and_env_readonly`:
+`PROBE|w6d4_30_sup5_file_meta_and_env_readonly|fsize(gt0=1,miss=-1)|ftime(ok=5,bad=5,miss=0,s0Len=17,s1Len=17)|proc(1,0)|langLen=5,fontsGt0=1`
+and `w6d4p5_25_sup_json_valid_and_array`:
+`PROBE|w6d4p5_25_sup_json_valid_and_array|c(A=-3/0,B=-3/0,len=0,cl0=-6/0,cl1=-6/0)|t(-4,-4,-4,-4,-4,-4,-4)|p(d=1,s=1)|va(a=1[none],o=1[Array],n=1[Array],s=1)|val(-6,-4,-5)`
+(`tools/capture/nvse/catalogs/wave6d4_promote_observed.json`)].
 
 ## 4. Screenshots and QR codes
 

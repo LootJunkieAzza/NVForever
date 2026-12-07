@@ -71,6 +71,15 @@ pub fn av_code(g: &Game, name: &str) -> Result<u16, String> {
     AV_NAMES.iter().position(|n| squash(n) == want).map(|i| i as u16).ok_or_else(|| format!("no actor value named {name:?}"))
 }
 
+/// While the host runs a guest's companion line or command, the guest's own value stands for
+/// the player's where the guest told it (`crate::coop_companions::Traits`).
+fn acting_value(g: &Game, actor: FormId, code: u16) -> Option<f64> {
+    if actor != FormId::PLAYER_REF {
+        return None;
+    }
+    g.coop_party.acting_stats()?.get(&code).copied()
+}
+
 /// The permanent modifier of an actor value (ModActorValue, ForceActorValue).
 fn modifier(g: &Game, actor: FormId, code: u16) -> f64 {
     g.extra.get(&actor).and_then(|e| e.av_permanent.get(&code)).copied().unwrap_or(0.0)
@@ -100,6 +109,9 @@ pub(crate) fn permanent_value(g: &mut Game, actor: FormId, code: u16) -> Result<
 
 /// The permanent value: the base plus the permanent modifier.
 fn permanent(g: &mut Game, actor: FormId, code: u16) -> Result<f64, String> {
+    if let Some(v) = acting_value(g, actor, code) {
+        return Ok(v);
+    }
     Ok(base(g, actor, code)? + modifier(g, actor, code))
 }
 
@@ -128,15 +140,28 @@ pub fn damage(g: &Game, actor: FormId, code: u16) -> f64 {
 /// SetOnActorValueChangeEventHandler, "limited to Player's actor value changes"; the
 /// derived skills, which do not dispatch it, are worked out on reading here and never
 /// stored]. A change a handler itself makes is not told again [our choice: no loop].
+/// ITR frenzy detection shares this write boundary so base values, permanent
+/// modifiers, temporary effects and damage all use the same effective value.
 fn told<R>(g: &mut Game, actor: FormId, code: u16, change: impl FnOnce(&mut Game) -> R) -> R {
-    if actor != FormId::PLAYER_REF || g.gaps.av_handlers.is_empty() || g.gaps.av_telling {
+    let tell_jg = actor == FormId::PLAYER_REF && !g.gaps.av_handlers.is_empty() && !g.gaps.av_telling;
+    let tell_frenzy = code == crate::actor_values::BRAIN_CONDITION
+        && g.handled("itr:onfrenzy")
+        && !g.frenzy_handlers_running.contains(&actor)
+        && (actor == FormId::PLAYER_REF || super::base_of(g, actor).is_some_and(|base| crate::ai::is_actor_base(g.world.forms, base)));
+    if !tell_jg && !tell_frenzy {
         return change(g);
     }
     let before = actor_value(g, actor, code).ok();
     let out = change(g);
     if let (Some(old), Ok(new)) = (before, actor_value(g, actor, code)) {
-        if new != old {
+        // Report this change before a frenzy callback can write another value.
+        if tell_jg && new != old {
             g.av_event(actor, code, old, new);
+        }
+        if tell_frenzy && old > 0.0 && new <= 0.0 {
+            g.frenzy_handlers_running.insert(actor);
+            g.dispatch_event("ITR:OnFrenzy", vec![fnv_script::vm::XVal::Ref(actor.0)], None);
+            g.frenzy_handlers_running.remove(&actor);
         }
     }
     out
@@ -211,9 +236,22 @@ pub fn temporary(g: &Game, actor: FormId, code: u16) -> f64 {
     g.extra.get(&actor).and_then(|e| e.av_temporary.get(&code)).copied().unwrap_or(0.0)
 }
 
-/// Add `d` to the temporary modifier.
-pub(crate) fn add_temporary(g: &mut Game, actor: FormId, code: u16, d: f64) {
-    told(g, actor, code, |g| add_temporary_untold(g, actor, code, d));
+/// Change an effect's modifier and commit its bookkeeping before notifying scripts.
+pub(crate) fn change_effect_modifier(
+    g: &mut Game,
+    actor: FormId,
+    change: crate::aid::ValueChange,
+    delta: f64,
+    commit: impl FnOnce(&mut Game),
+) {
+    told(g, actor, change.code, |g| {
+        if change.permanent_pool {
+            let _ = add_modifier_untold(g, actor, change.code, delta);
+        } else {
+            add_temporary_untold(g, actor, change.code, delta);
+        }
+        commit(g);
+    });
 }
 
 fn add_temporary_untold(g: &mut Game, actor: FormId, code: u16, d: f64) {
@@ -237,6 +275,9 @@ pub fn restore(g: &mut Game, actor: FormId, code: u16, amount: f64) {
 /// The player's XP is the experience the game keeps [observed: data3, GetActorValue XP
 /// reads RewardXPExact's 5 at once].
 pub fn actor_value(g: &mut Game, actor: FormId, code: u16) -> Result<f64, String> {
+    if let Some(v) = acting_value(g, actor, code) {
+        return Ok(v);
+    }
     if actor == FormId::PLAYER_REF && code == crate::actor_values::XP {
         return Ok(g.player.xp);
     }
@@ -433,6 +474,7 @@ pub fn mod_actor_value(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, Strin
         return none();
     }
     add_modifier(g, r, code, d)?;
+    crate::revision::note_ability_mod(g, ctx, r, code, d);
     none()
 }
 
@@ -461,7 +503,9 @@ pub fn damage_actor_value(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, St
         shift_growing(g, r, code, a.num(1)?)?;
         return none();
     }
-    let amount = a.num(1)?;
+    // Negative amounts damage by their magnitude [observed 2026-11-25:
+    // w6d7_01_av_four_pools_set_mod_force_dmg_rest, dmgNeg1(4.0), hp dNeg10=-5.0].
+    let amount = a.num(1)?.abs();
     // God mode (`god_keeps_whole`) and JIP `ToggleImmortalMode 2` (for Health) keep
     // scripted `DamageActorValue` from hurting the player [observed: Fallout: New Vegas
     // 1.4.0.525 + xNVSE 6.4.9 + JIP LN 57.30, probe jip_45_immortal_mode_damageav_bypass:
@@ -472,8 +516,15 @@ pub fn damage_actor_value(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, St
     {
         return none();
     }
-    let limb_before = if crate::actor_values::LIMB_CONDITIONS.contains(&code) { Some(actor_value(g, r, code)?) } else { None };
-    let d = damage(g, r, code) + amount;
+    let is_limb = crate::actor_values::LIMB_CONDITIONS.contains(&code);
+    let limb_before = if is_limb { Some(actor_value(g, r, code)?) } else { None };
+    let mut d = damage(g, r, code) + amount;
+    // Limb conditions floor at 0 under DamageAV [observed 2026-11-25:
+    // w6d7_07_thresholded_av_and_negative_temp_floor, limb(0.0/0.0)].
+    if is_limb && amount > 0.0 {
+        let cap = (permanent(g, r, code)? + temporary(g, r, code)).max(0.0);
+        d = d.min(cap);
+    }
     set_damage(g, r, code, d);
     // JIP's health-damage handlers see DamageAV too, with no source [documented:
     // SetOnHealthDamageEventHandler; observed: ev.amount -1, ev.source.type].
@@ -508,13 +559,15 @@ pub fn restore_actor_value(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, S
         shift_growing(g, r, code, -a.num(1)?.max(0.0))?;
         return none();
     }
-    let d = damage(g, r, code) - a.num(1)?.max(0.0);
+    // Negative amounts restore by their magnitude [observed 2026-11-25:
+    // w6d7_01_av_four_pools_set_mod_force_dmg_rest, restNeg2(6.0), hp rNeg5=0.0].
+    let d = damage(g, r, code) - a.num(1)?.abs();
     set_damage(g, r, code, d);
     none()
 }
 
 /// Move a value that grows (rads, needs) by `by`, never below 0.
-fn shift_growing(g: &mut Game, r: FormId, code: u16, by: f64) -> Result<(), String> {
+pub(crate) fn shift_growing(g: &mut Game, r: FormId, code: u16, by: f64) -> Result<(), String> {
     let now = actor_value(g, r, code)?;
     let to = (now + by).max(0.0);
     shift_base(g, r, code, to - now)
@@ -619,6 +672,8 @@ pub fn weapon_anim_code(record_type: i64) -> i64 {
         5 | 7 => 5,
         6 => 6,
         8..=12 => record_type - 1,
+        // OneHandThrown shares 9 with OneHandGrenade [observed: w6d6p3_30_get_weapon_anim_type_all_14].
+        13 => 9,
         _ => 0,
     }
 }
@@ -658,8 +713,14 @@ pub fn resurrect_actor(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, Strin
     none()
 }
 
-pub fn get_dead_count(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, String> {
+pub fn get_dead_count(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let b = a.form(0)?;
+    // A co-op guest's world reads the host's deaths (`crate::coop::HostStory`).
+    if !ctx.in_condition {
+        if let Some(n) = g.host_story(ctx.inst).and_then(|h| h.dead.get(&b)) {
+            return Ok(Value::Num(f64::from(*n)));
+        }
+    }
     Ok(Value::Num(g.dead_count(b) as f64))
 }
 
@@ -692,13 +753,15 @@ pub fn get_faction_rank(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, Stri
     Ok(Value::Num(faction_rank(g, r, a.form(0)?) as f64))
 }
 
-/// `AddToFaction` / `SetFactionRank`: the actor reference joins at the rank. −1 takes it
-/// out [documented: GECK wiki SetFactionRank example]; any lower rank is read back as −1
-/// too [hypothesis: below −1 is no rank either].
+/// `AddToFaction` / `SetFactionRank`: the actor reference joins at the rank. Any
+/// negative rank leaves `GetInFaction == 0` while preserving the signed i8 rank for
+/// `GetFactionRank` (`SetFactionRank rF1 -5` reads `-5`, `GetInFaction == 0`) [observed:
+/// 2026-11-25, FNV 1.4.0.525, `w6d8_27_faction_rank_bounds_mod_remove_samefaction`:
+/// `rkNeg=-5 inNeg=0`].
 pub fn add_to_faction(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
     let f = a.form(0)?;
-    let rank = (a.num_or(1, 0.0) as i8).max(-1);
+    let rank = (a.num_or(1, 0.0) as i64).clamp(i64::from(i8::MIN), i64::from(i8::MAX)) as i8;
     g.extra.entry(r).or_default().factions.insert(f, rank);
     forget_factions(g, r);
     none()
@@ -744,6 +807,15 @@ pub fn get_pc_is_sex(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, String
     yes(is_female(g, FormId::PLAYER_REF) == (a.code(0)? == 1))
 }
 
+/// `GetPCInFaction faction`: 1 if the player is a member of the faction, else 0
+/// [documented: GECK wiki GetPCInFaction; `schemas/script/functions.json`, condition 132].
+/// The player's side of GetInFaction, whatever the calling reference, so a condition
+/// on any subject can ask about the player's factions; membership as GetInFaction
+/// reads it (a negative rank is no member) [hypothesis: the same check].
+pub fn get_pc_in_faction(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, String> {
+    yes(faction_rank(g, FormId::PLAYER_REF, a.form(0)?) >= 0)
+}
+
 /// `SexChange [sex] [resetAppearance]`: without a calling reference it changes the
 /// player; without a sex it flips [documented: catalogue summary]; any actor
 /// (`crate::appearance`).
@@ -768,6 +840,42 @@ pub fn get_is_race(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     // The character creator's choice and AgeRace stand for the record's.
     yes(g.actor_race(r) == Some(a.form(0)?))
 }
+
+/// Playable flag on the calling NPC's effective race [documented: schemas/script/functions.json;
+/// <https://geckwiki.com/index.php?title=GetIsPlayableRace>].
+pub fn get_is_playable_race(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
+    let Some(npc) = ctx.subject().ok().filter(|&r| {
+        r == FormId::PLAYER_REF || (r.0 != 0 && g.def_following(r, |_| false).is_some_and(|d| &d.sig == b"NPC_"))
+    }) else {
+        return yes(false);
+    };
+    let flags = g.actor_race(npc)
+        .filter(|&race| g.data.sig(g.unclone(race)) == Some(*b"RACE"))
+        .and_then(|race| crate::nvse::record_value(g, race, "DATA", "flags"))
+        .and_then(|flags| flags.num().ok())
+        .unwrap_or(0.0) as u32;
+    yes(flags & 1 != 0)
+}
+
+#[cfg(test)]
+mod playable_race_tests;
+
+/// Calling actor's walk speed in units per second [documented: schemas/script/functions.json;
+/// <https://geckwiki.com/index.php?title=GetWalkSpeed>; hypothesis: docs/spec-notes/get-walk-speed.md].
+pub fn get_walk_speed(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
+    let Some(actor) = ctx.subject().ok().filter(|&r| {
+        r == FormId::PLAYER_REF || (r.0 != 0 && g.def_following(r, |_| false).is_some())
+    }) else {
+        return Ok(Value::Num(0.0));
+    };
+    let base = crate::combat::setting(g, "fMoveBaseSpeed", 77.0);
+    let base = if base.is_finite() { base.max(0.0) } else { 0.0 };
+    let speed = base * g.move_speed_mult(actor) * g.leg_speed_mult(actor);
+    Ok(Value::Num(if speed.is_finite() && speed > 0.0 { speed } else { 0.0 }))
+}
+
+#[cfg(test)]
+mod walk_speed_tests;
 
 pub fn get_is_class(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
@@ -833,7 +941,23 @@ pub fn set_unconscious(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, Strin
     }
     Ok(done)
 }
-flag!(set_player_teammate, get_player_teammate, teammate);
+/// `actor.SetPlayerTeammate flag`: ignored on the player (`Player.SetPlayerTeammate 1`
+/// leaves `GetPlayerTeammate == 0` and `GetPlayerTeammateCount == 0`) [observed:
+/// 2026-11-25, FNV 1.4.0.525, `w6d8_13_teammate_count_vs_getteammates_on_death`:
+/// `plrTm=0 cPlr=0`].
+pub fn set_player_teammate(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
+    let r = ctx.subject()?;
+    if r == FormId::PLAYER_REF {
+        return none();
+    }
+    g.extra.entry(r).or_default().teammate = a.num_or(0, 1.0) != 0.0;
+    none()
+}
+
+pub fn get_player_teammate(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
+    let r = ctx.subject()?;
+    yes(r != FormId::PLAYER_REF && g.extra.get(&r).is_some_and(|e| e.teammate))
+}
 
 /// 1 for an actor whose race has the Child flag (RACE DATA) [documented: catalogue
 /// summary of IsChild].
@@ -883,8 +1007,8 @@ fn teammates_unprotected(g: &Game) -> bool {
     if g.tweaks.hardcore_tweaks { !g.tweaks.hardcore_essential_companions } else { g.hardcore() }
 }
 
-/// Essential by flag, what IsEssential reads ("Returns 1 if the calling actor is flagged
-/// as essential" [documented: GECK wiki IsEssential]): the reference's own flag
+/// Essential by flag, what `IsActorRefEssential` reads ("Returns 1 if the calling actor is
+/// flagged as essential" [documented: GECK wiki IsEssential]): the reference's own flag
 /// (SetActorRefEssential) or its base's (ACBS, changed by SetEssential). The reference
 /// flag cannot clear the base's [documented: catalogue notes of SetActorRefEssential].
 /// A teammate in Hardcore reads 0 (the SetPlayerTeammate note, [`essential`]).
@@ -916,6 +1040,15 @@ pub fn set_actor_ref_essential(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Valu
 
 pub fn is_essential(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
+    // Outside Hardcore, teammates report IsEssential = 1; in Hardcore, 0
+    // [observed 2026-11-25: w6d7_41_essential_teammate_hardcore_and_ref_flag,
+    // tm(flag=1,nhEss=1,nhDead=0,hcEss=0,hcDead=1)].
+    yes(essential(g, r))
+}
+
+pub fn is_actor_ref_essential(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
+    let r = ctx.subject()?;
+    // Kept strictly on flag-only semantics so unprobed IsActorRefEssential stays unchanged.
     yes(essential_flagged(g, r))
 }
 
@@ -1111,16 +1244,21 @@ pub fn factions_between(g: &Game, mine: &[FormId], o: FormId, theirs: &[FormId])
     if o == FormId::PLAYER_REF && player_enemy_of_factions(g, mine, theirs) {
         return 1;
     }
-    let all: Vec<i64> = mine.iter().flat_map(|&x| theirs.iter().map(move |&y| (x, y))).map(|(x, y)| reaction(g, x, y)).collect();
-    if all.contains(&3) {
-        3
-    } else if all.contains(&2) {
-        2
-    } else if all.contains(&1) {
-        1
-    } else {
-        0
+    // Ally (2) outranks Friend (3) when an actor has both reactions toward the target
+    // [observed: 2026-11-25, FNV 1.4.0.525, w6d8_26_multifaction_precedence_and_disguise_override
+    // (alFr=2) and w6d8p2_26_multifaction_swap_order (frAl=2)].
+    let mut best = 0;
+    for &x in mine {
+        for &y in theirs {
+            match reaction(g, x, y) {
+                2 => return 2,
+                3 => best = 3,
+                1 if best == 0 => best = 1,
+                _ => {}
+            }
+        }
     }
+    best
 }
 
 /// Whether a mine owned by `owner` spares `actor`: its owner itself; the player's
@@ -1232,19 +1370,16 @@ pub fn get_pc_expelled(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, Stri
     yes(g.player.expelled_from.contains(&faction_arg(g, a, 0)?))
 }
 
-/// `SetPCExpelled faction flag`: expels the player from `faction` and sets the expelled
-/// flag when `flag != 0`, or clears the flag when `flag == 0` without re-adding membership
-/// [documented: GECK wiki SetPCExpelled; hypothesis: interior faction-owned cell eviction
-/// is not performed in core rules].
+/// `SetPCExpelled faction flag`: sets the player's expelled flag for `faction` when
+/// `flag != 0` or clears it when `flag == 0`, preserving existing player faction rank and
+/// membership [documented: GECK wiki SetPCExpelled; observed: `w6d5_24_player_source_setpcexpelled_edges`,
+/// rank stays `2` and `GetInFaction` stays `1` across expel/unexpel; hypothesis: interior
+/// faction-owned cell eviction is not performed in core rules].
 pub(crate) fn set_pc_expelled(g: &mut Game, a: &Args) -> Result<(), String> {
     let f = faction_arg(g, a, 0)?;
     let expel = a.int(1)? != 0;
     if expel {
         g.player.expelled_from.insert(f);
-        if faction_rank(g, FormId::PLAYER_REF, f) >= 0 {
-            g.extra.entry(FormId::PLAYER_REF).or_default().factions.insert(f, -1);
-            forget_factions(g, FormId::PLAYER_REF);
-        }
     } else {
         g.player.expelled_from.remove(&f);
     }
@@ -1269,15 +1404,17 @@ flag!(ignore_crime, get_ignore_crime, ignore_crime);
 flag!(set_ignore_friendly_hits, get_ignore_friendly_hits, ignore_friendly_hits);
 
 /// `actor.SetLevel level [levelToPC min max]`: the player's level, or an actor's
-/// (with the level-to-player flag the level is an offset from the player's, kept within
-/// min and max when given) [documented: catalogue summary and notes]. On the player
+/// (with the level-to-player flag `level` is a thousandths multiplier of the player's
+/// level, `round(pc_level * level / 1000)`, kept within min and max when given)
+/// [observed 2026-11-25: `w6d7p2_11b_setlevel_pct_and_faction_rank_diff`]. On the player
 /// only the number changes, not the stats [documented: catalogue notes, "alters the
 /// level number but no stats"]. On another actor only the level changes too: its
 /// inventory is not rolled again [observed: capture ac1, 2026-10-18: three Stimpaks
 /// given to Easy Pete were still carried after SetLevel 7, and his item count stayed 8
 /// after a second SetLevel 7; the catalogue's note that it "regenerates the inventory"
-/// did not show]. With the flag, the offset and bounds as the original: player level 1,
-/// `SetLevel 2 1 5 20` gives 5 [observed: ac1, Joe Cobb].
+/// did not show]. With the flag, thousandths scaling and bounds match the original:
+/// player level 1, `SetLevel 2 1 5 20` gives 5 (`round(1 * 2 / 1000) = 0 -> min 5`)
+/// [observed: ac1, Joe Cobb].
 pub fn set_level(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject_or_player();
     let mut level = a.int(0)?;
@@ -1291,7 +1428,11 @@ pub fn set_level(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
         return none();
     }
     if a.num_or(1, 0.0) != 0.0 {
-        level += g.player.level.unwrap_or(g.world.config().player_level as i32);
+        // With levelToPCFlag != 0, level is a thousandths multiplier of player level
+        // [observed 2026-11-25: w6d7p2_11b_setlevel_pct_and_faction_rank_diff,
+        // pc10(500=5,1000=10,2000=20,min15=15,max12=12)].
+        let pc = g.player.level.unwrap_or(g.world.config().player_level as i32) as f64;
+        level = (pc * (level as f64) / 1000.0).round() as i32;
         if let Ok(min) = a.int(2) {
             level = level.max(min);
         }
@@ -1341,6 +1482,7 @@ pub fn add_script_package(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, St
     // still runs changes nothing, so a script adding it every frame does not restart it.
     if e.current_package == Some(p) && e.package_goal_met {
         e.package_goal_met = false;
+        e.package_reached = false;
         e.ai_reset = true;
     }
     e.script_package = Some(p);
@@ -1354,23 +1496,48 @@ pub fn add_script_package(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, St
 
 /// The script package is dropped and the actor chooses from its own list again: with
 /// one slot, a package added before the last AddScriptPackage does not come back
-/// [observed: od_08_script_packages, owner-decision-captures.md item 8].
+/// [observed: od_08_script_packages, owner-decision-captures.md item 8]. It also ends a
+/// flight a function started (`ForceFlee`), with or without a script package, and the
+/// actor chooses its package again; the combat AI's own morale flights stay [documented:
+/// GECK wiki RemoveScriptPackage, schemas/script/notes.json: "it cancels one a function
+/// started"; that morale flights stay is [design]].
 pub fn remove_script_package(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
+    let ended_flee = g.awareness.tactics.flights.get(&r).is_some_and(|f| f.forced);
+    if ended_flee {
+        g.end_flight(r);
+    }
     if let Some(e) = g.extra.get_mut(&r) {
-        e.script_package = None;
+        if let Some(p) = e.script_package.take() {
+            g.package_idle_stops.push((r, p));
+        }
         if !g.runs_packages() {
             g.extra.entry(r).or_default().current_package = None;
         } else {
             g.evaluate_package(r);
         }
+    } else if ended_flee && g.runs_packages() {
+        // No extra entry yet (ForceFlee without AddScriptPackage): still choose again.
+        g.evaluate_package(r);
     }
     none()
 }
 
 /// `EvaluatePackage`: see [`Game::evaluate_package`].
+///
+/// It also drops a walk-up StartConversation of the actor still pending
+/// ([`Game::walk_up_greet`]): the actor does not come over [observed: the original, issue
+/// #4919, save nvftest: a Goodsprings settler (Sandbox, no Dialogue package) called
+/// `StartConversation player` from 1,200, 2,887 and 6,274 units walked up and talked each
+/// time; with `evp` after the call in the same script he stayed in his sandbox for 96 s;
+/// Nelson's explorers do so (nvNelsonExplorerBarkSCRIPT), which is why none came over in
+/// observer check 45]. Only the script's call does: the engine's own package choices keep
+/// the walk-up [hypothesis: not observed apart].
 pub fn evaluate_package(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
+    if g.walk_up_greets.remove(&r).is_some() {
+        tracing::info!("dialogue: {r} EvaluatePackage drops its pending StartConversation walk-up (#4919)");
+    }
     g.evaluate_package(r);
     none()
 }
@@ -1455,12 +1622,9 @@ pub fn same_sex_as_pc(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, Strin
     yes(is_female(g, r) == is_female(g, FormId::PLAYER_REF))
 }
 
-/// The disposition HasFriendDisposition counts as a friend's. The GECK wiki names a
-/// "friend disposition game setting" without naming it, and no game setting in the
-/// shipped master is one (`fFightFriendDispBase`, -25, is a fight base) [observed:
-/// FalloutNV.esm GMSTs with "Friend" or "Disp" in their names]; 70 is NVForever's
-/// [hypothesis: observer check 292 measures it].
-pub const FRIEND_DISPOSITION: f64 = 70.0;
+/// The disposition HasFriendDisposition counts as a friend's: 50 [observed 2026-11-25:
+/// w6d7p3_44b_friend_disposition_sweep, fd(49=0, 50=1); w6d7_44, fd(65=1..75=1)].
+pub const FRIEND_DISPOSITION: f64 = 50.0;
 
 /// `actor.HasFriendDisposition`: 1 when the actor's disposition towards the player is at
 /// or above the friend level [documented: GECK wiki HasFriendDisposition, "equal or
@@ -1589,3 +1753,7 @@ pub fn has_been_eaten(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, Strin
     let r = ctx.subject()?;
     yes(g.extra.get(&r).is_some_and(|e| e.eaten))
 }
+
+#[cfg(test)]
+#[path = "../w6d_actor_functions_parity_tests.rs"]
+mod w6d_actor_functions_parity_tests;

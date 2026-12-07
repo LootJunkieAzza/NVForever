@@ -1,7 +1,7 @@
 //! HUD places, visibility and texts beside the current drawing [design: ui-tile-tree.md §6.2].
 
 use crate::game::Game;
-use fnv_ui::{Ui, Value};
+use fnv_ui::{TileId, TraitWriteSerial, Ui, Value};
 
 mod copies;
 mod timelines;
@@ -114,16 +114,16 @@ pub fn write(ui: &mut Ui, shown: Shown, texts: &Texts) {
             ("AmmoTypeLabel", right - 236.0, 883.0, 1.0),
             ("CNDArrows", right - 253.0, 886.0, 1.0),
         ] {
-            if let Some(tile) = ui.find_tile(&format!("HUDMainMenu/{name}")) {
+            if let Some(tile) = ui.find_child_path(root, name) {
                 ui.set_trait(tile, "x", Value::Num(x));
                 ui.set_trait(tile, "y", Value::Num(y + down(anchor)));
             }
         }
-        if let Some(tile) = ui.find_tile("HUDMainMenu/Subtitles") {
+        if let Some(tile) = ui.find_child_path(root, "Subtitles") {
             ui.set_trait(tile, "x", Value::Num(middle - 400.0));
         }
     }
-    if let Some(tile) = ui.find_tile("HUDMainMenu/CNDArrows") {
+    if let Some(tile) = ui.find_child_path(root, "CNDArrows") {
         ui.set_trait(tile, "height", Value::Num(20.0)); // [observed: hud.md §14].
     }
     // A piece's visible keeps its value whether or not the piece shows: SneakMeter,
@@ -157,7 +157,7 @@ pub fn write(ui: &mut Ui, shown: Shown, texts: &Texts) {
         ("AmmoTypeLabel", 1.0, true),
         ("CNDArrows", 1.0, true),
     ] {
-        if let Some(tile) = ui.find_tile(&format!("HUDMainMenu/{name}")) {
+        if let Some(tile) = ui.find_child_path(root, name) {
             let on = shown.root && (!corner || shown.corners);
             ui.set_trait(tile, "visible", Value::Num(if on { value } else { 0.0 }));
         }
@@ -171,7 +171,7 @@ pub fn write(ui: &mut Ui, shown: Shown, texts: &Texts) {
         ("RadiationMeter/radiation_pointer", shown.radiation),
         ("RadiationMeter/radiation_bracket", shown.radiation),
     ] {
-        if let Some(tile) = ui.find_tile(&format!("HUDMainMenu/{path}")) {
+        if let Some(tile) = ui.find_child_path(root, path) {
             ui.set_trait(tile, "alpha", Value::Num(if on { 255.0 } else { 0.0 }));
         }
     }
@@ -189,8 +189,8 @@ pub fn write(ui: &mut Ui, shown: Shown, texts: &Texts) {
         ("Info/justify_center_hotrect/button_text", texts.prompt_verb.as_deref()),
     ] {
         if let Some(value) = value {
-            if let Some(tile) = ui.find_tile(&format!("HUDMainMenu/{path}")) {
-                ui.set_trait(tile, "string", Value::Str(value.to_string()));
+            if let Some(tile) = ui.find_child_path(root, path) {
+                ui.set_trait_str(tile, "string", value);
             }
         }
     }
@@ -198,12 +198,14 @@ pub fn write(ui: &mut Ui, shown: Shown, texts: &Texts) {
     // SetUIString on one lasts until the HUD's own word changes [observed: the jip-probes
     // set gaps1, "NVF one" then "NVF 2" read back in later steps, "H20" only after the
     // probe wrote it; hypothesis: written on change, the stage changes not yet probed].
-    for (name, word) in ["Dehydration", "Hunger", "Sleep", "Rads", "LMBs"].iter().zip(&texts.needs) {
-        if let Some(tile) = ui.find_tile(&format!("HUDMainMenu/HardcoreMode/{name}")) {
-            ui.write_changed(tile, "string", Value::Str(word.clone()));
+    if let Some(hc) = ui.find_child_path(root, "HardcoreMode") {
+        for (name, word) in ["Dehydration", "Hunger", "Sleep", "Rads", "LMBs"].iter().zip(&texts.needs) {
+            if let Some(tile) = ui.find_child_path(hc, name) {
+                ui.write_changed(tile, "string", Value::Str(word.clone()));
+            }
         }
     }
-    copies::write(ui, shown, texts);
+    copies::write_under(ui, root, shown, texts);
 }
 
 /// Measures a text: font number (0 when absent) and string to its width in interface
@@ -230,17 +232,69 @@ pub fn defer(game: &mut Game, shown: Shown, texts: Texts, widths: Option<Measure
     game.ui_hud_pending = Some(Box::new(Pending { shown, texts, widths }));
 }
 
+/// Write the ordinary HUD immediately, replacing any deferred frame.
+pub fn write_game(game: &mut Game, shown: Shown, texts: &Texts) {
+    game.ui_hud_pending = None;
+    write(&mut game.ui_tree, shown, texts);
+    // A prompt takes ownership of both strings by writing them. With no
+    // prompt, roll back only the strings that still belong to the preview.
+    std::mem::take(&mut game.ui_hud_item_preview).restore(&mut game.ui_tree);
+}
+
 /// Makes the writes [`defer`] kept, before a UI function reads or changes the HUD, in a
 /// frame's order (the strings, then the widths measured from them), so a script reads
 /// this frame's values as it would had they been written [design].
 pub fn flush(game: &mut Game) {
     if let Some(pending) = game.ui_hud_pending.take() {
         let Pending { shown, texts, widths } = *pending;
-        write(&mut game.ui_tree, shown, &texts);
+        write_game(game, shown, &texts);
         if let Some(measure) = widths {
             write_text_widths(&mut game.ui_tree, &*measure);
         }
     }
+}
+
+struct ItemString {
+    tile: TileId,
+    retained: Option<Value>,
+    published: TraitWriteSerial,
+}
+
+#[derive(Default)]
+pub(crate) struct ItemPreview([Option<ItemString>; 2]);
+
+impl ItemPreview {
+    fn restore(self, ui: &mut Ui) {
+        for ItemString { tile, retained, published } in self.0.into_iter().flatten() {
+            // A script can explicitly write the same text we just published.
+            // Honour that write too, and never restore into a rebuilt tile.
+            if ui.trait_write_serial(tile, "string") == Some(published) {
+                if let Some(value) = retained {
+                    ui.set_trait(tile, "string", value);
+                } else {
+                    ui.remove_trait(tile, "string");
+                }
+            }
+        }
+    }
+}
+
+/// Apply the earlier HUD snapshot before previewing only the new item's caption strings.
+pub(crate) fn publish_item_figures(game: &mut Game, value: &str, weight: &str) {
+    flush(game);
+    let ui = &mut game.ui_tree;
+    std::mem::take(&mut game.ui_hud_item_preview).restore(ui);
+    let Some(info) = ui.find_tile("HUDMainMenu/Info") else { return };
+    game.ui_hud_item_preview = ItemPreview([
+        ("justify_right_text:0", value),
+        ("justify_right_text:1", weight),
+    ].map(|(path, text)| {
+        let tile = copies::find_under(ui, info, path)?;
+        let retained = ui.tile(tile).get("string").cloned();
+        ui.set_trait_str(tile, "string", text);
+        let published = ui.trait_write_serial(tile, "string")?;
+        Some(ItemString { tile, retained, published })
+    }));
 }
 
 /// The HUD's file text tiles whose `width` the original's code sets to the drawn text's
@@ -265,13 +319,15 @@ pub fn measured_texts(ui: &Ui) -> Vec<fnv_ui::TileId> {
     tiles
 }
 
-/// A text tile whose `width` the engine measured for a mod's HUD text
-/// ([`unmeasured_texts`]); its width is measured again when its string changes.
+/// Keeps a width-measured tile in the candidate list. The renderer uses the
+/// trait's write serial to decide whether it still owns the width.
 pub const MEASURED_MARK: &str = "_NVFMeasured";
 
 /// The HUD's text tiles that mods add and that read their own size: every `text` under
 /// HUDMainMenu not in [`measured_texts`] whose file gives no `width` of its own (or whose
-/// width the engine wrote before, [`MEASURED_MARK`]). The original measures every text
+/// width the engine wrote before, [`MEASURED_MARK`]), plus injected and template
+/// text candidates for height. The renderer checks their current parent clipping
+/// and trait ownership. The original measures every text
 /// tile [hypothesis, menu-xml.md §3.1.2]; the vanilla pieces keep their own path (#4493).
 pub fn unmeasured_texts(ui: &Ui) -> Vec<fnv_ui::TileId> {
     let Some(root) = ui.find_tile("HUDMainMenu") else { return Vec::new() };
@@ -284,7 +340,9 @@ pub fn unmeasured_texts(ui: &Ui) -> Vec<fnv_ui::TileId> {
         if tile.kind != "text" || known.contains(&id) {
             continue;
         }
-        if tile.get("width").is_none() || tile.get(MEASURED_MARK).is_some() {
+        if tile.get("width").is_none() || tile.get(MEASURED_MARK).is_some()
+            || matches!(tile.origin, fnv_ui::Origin::Injected | fnv_ui::Origin::Template)
+        {
             out.push(id);
         }
     }

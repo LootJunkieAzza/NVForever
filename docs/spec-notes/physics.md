@@ -858,6 +858,33 @@ decides what the next query refresh costs.
   `PhysWorld::set_standalone_hit_volumes`, on by default. The startup log says which is
   in use (`actor hit volumes: standalone colliders` or `... attached to their bodies`).
   The `phys-refresh:` line ends with `hitvol_standalone=<0|1>`.
+- **What a query asks for decides what its refresh costs** (#4962, #5397). A `Filter`
+  that leaves every actor hit volume out (`no_actors`, or both `BIPED` and `DEAD_BIP`
+  excluded) is `Filter::skips_actor_volumes`; a query with it asks through
+  `PhysWorld::queries_no_hitvol`, which does not rebuild the broad and narrow phase for a
+  mark whose only cause is hit volumes. `PhysState::ray` and `ray_all` use it, so ground
+  probes and other actor-blind rays do not pay for actor poses written since the last
+  refresh. A filter that keeps actor volumes asks the full `queries()`, as before: the
+  may-hit test `queries_for_ray` also applies is a sweep of every actor's bounds per ray,
+  and sending all rays through it measured slower in `battle-25`.
+  `PhysState::add_npc` reads the drawn ground with the same vertical ray as before, but
+  before `add_character`: adding marks `DirtyBy::Bodies`, so the ray used to rebuild the
+  whole broad and narrow phase inside the add for a ground that leaves characters out.
+  [design: `engine/nvf-play/src/phys.rs`, `crates/fnv-phys/src/world.rs`; observed: test
+  `adding_an_actor_reads_the_drawn_ground_without_a_query_rebuild` counts the refreshes,
+  and the same ray after the add does rebuild the world.]
+- **Measured, and what it does not buy** [observed: profile builds, `battle-25`,
+  `battle-50`, `goodsprings-noon` and `strip-evening`, `tools/profile/campaign.py`, A B B A,
+  2026-12-04]: the change is timing-neutral on this machine. In both battles every refresh
+  also carried a transform or body mark, so `hitvol_only` was 0.000 a frame and no refresh
+  could be skipped (battle-50: 1.98 refreshes a frame, 2.0-2.5 ms in
+  `phys::refresh_detect`; battle-25: 1.20, most of it `by_player`). In `strip-evening` all
+  refreshes are hit-volume-only and `by_cast` (0.54-0.60 a frame), but they come from casts
+  that keep actor volumes (sight), not from the actor-blind ground probes, so the count
+  did not move (0.543/0.596 after against 0.589/0.595 before). In `goodsprings-noon` the
+  refresh is 0.16 ms a frame, with `dirty_transform` at 1.000 a frame from moved keyframed
+  collision. The real cost in battles is the number of full rebuilds the transform and body
+  marks demand (#5397's remaining part), not the rays.
 - **Measured** [observed: release builds, the same exe run with and without the switch,
   this project's towns route, settled frame means, attached then standalone, counterbalanced
   order, 2026-11-03]: 23.81 → 22.56 ms (−1.25), 23.69 → 20.95 ms (−2.74) and
@@ -1350,7 +1377,7 @@ means someone at the game.
 | bottom shape | cone: flat tip of radius 3.2, then rising 1.58 per unit to the radius | **[observed, §6.4.1]** fitted to 26 fence-edge drops from 50 and 200 units (RMS 2.9); the depth depends on the speed of the fall, which the model does not have |
 | capsule height | 128.9, with a top mirroring the bottom cone | **[observed, capture `pc_head`, 2026-10-09]** see "Capsule height" below; crouched: not captured |
 | step height | 24 | [hypothesis]; `move_porch_steps` exercises steps of Doc Mitchell's porch; the limit needs ledges of graded heights (design open, §6.3); steps with shallow tops are climbed by the controller's own step-up (§6.9) |
-| max slope | 45° | [hypothesis]; an unattended run up steep LAND squares is possible (design open, §6.3) |
+| max slope | 47° (`PLAYER_MAX_SLOPE_DEG`; actors 56°, §6.9.2) | [hypothesis] inside an **[observed]** range: the player walked up banks of 45.1–45.4° and stood below 49.3° (§6.6, leaving the water); 47 is the middle. Was 45 until #6041 (§6.9.3) |
 | jump apex | 61.6 | **[observed]** apex 61.6 above the standing feet, §6.3 (`fJumpHeightMin` reads 64) |
 | air control | gain 0.30 per 1/60 s towards the keys' velocity (full when a key was held at take-off or pressed within 4 steps after it, else 14.7 units/s); release decays with the same gain | **[observed]** `mv_air`, `mv_air2` (§6.4.1); `fJumpMoveMult` reads 0.30 |
 | landing | fixed speed profiles for 29 steps after a touchdown above 100 units/s, forward and backward | **[observed]** `mv_air`, `mv_air2` (§6.4.1); the 100 threshold and sideways landings [hypothesis] |
@@ -1661,6 +1688,31 @@ formula (animation, equipment, encumbrance) is unknown. The male movement clips'
 close to the measured speeds: 85.3 walking, 353.9 running, 282.5 running backwards (a
 backward share of 0.798 against the measured 0.793) [observed: animation.md §9.2];
 whether the game derives its speeds from the clips is [hypothesis].
+
+With a weapon out (#4941) [observed: capture `mv_weapon_speeds`, 2026-11-29, the owner's
+install (GOTY through Steam, xNVSE 6.4.9), save `nvfdoc`, on the same flat ground; each
+stretch from 0.3 s after the keys go down, for 1 s; `IsWeaponOut`, `IsRunning` and `MenuMode`
+read in each; walking is the Run key held with Always Run on], units/s:
+
+| Out | walk forward | walk back | walk right | run forward |
+|---|---|---|---|---|
+| nothing (the 9mm Pistol holstered) | 85.0 | 67.3 | 61.2 | 340.1 |
+| 9mm Pistol | 76.8 | 83.1 | 62.3 | 309.1 |
+| Varmint Rifle | 72.4 | 74.9 | 61.2 | 278.3 |
+| fists raised | 79.5 | 88.6 | 64.5 | 308.5 |
+| fists blocking | 78.2 | | | |
+| 9mm Pistol, left leg crippled | 86.6 | | | 262.9 |
+| the third-person clips' root speed, `mt` / `1hp` (animation.md §9.2) | 85.3 / 81.2 | 67.5 / 87.3 | 85.7 / 82.9 (`1hpleft`) | 353.9 / 353.8 |
+
+Over sixths of a second within a stretch the speed swings by about ±5% (nothing out,
+walking: 82–88). The first run of the job stood still until the add-ons' intro message
+boxes were closed; the job now closes them. Readings [hypothesis]: a weapon out does not
+scale the unarmed speed by one factor. With the pistol or fists out, walking back is faster
+than walking forward, as their back clips' root speeds are (87.3 against 81.2 and 77.5), and
+a crippled leg walks faster than the pistol's own walk. Sideways is about 0.72 of forward
+with nothing out. So the speed may follow each weapon's clips. `nvf-play` moves at 86.8 and
+344 whatever is out (running at 0.9 of that with a two-handed weapon,
+`combat.rs` `run_pace`), and sideways at the forward speed.
 
 Movement scenarios designed from this (`L4.phys.walk.*`, inputs
 `parity-lab/inputs/layer4/move_*.walk.json`, job `mv_traces`, golden builder
@@ -3065,6 +3117,33 @@ threshold or sits in its gap until a jump.
   version too: in the landings built for it rapier's controller or the walkable floor
   beyond the lip carried the character over, so it guards the rule without having failed);
   smoke scenario `caravan-door-walk-out`.
+
+### 6.9.3 Lonesome Road's false stair: the player's slope limit (issue #6041, 2026-12-05)
+
+A player report (R-J3GHCM6Q, 0.9.1) had the player stuck on a slope on the way to the
+Advanced Riot Gear in The Divide, at (7997, 7957, 18635), cell 0x04002FD8 of
+`NVDLC04Road02World`; the player used `tcl` to get past.
+
+- **The slope** [observed: `fnvtool phys cell --ray`, `phys walk`]: the collision-only
+  ramp `NVDLC04FallenBuildStairColl` 0x0400CA76 (model
+  `nvdlc04fallenbuildstaircoll.nif`, node `NVDLC04_FalseStair-Collision`) laid over a
+  fallen building's stairs, rising from about (8058, 8173, 18389) to (8351, 7157, 19669).
+  Rays down along its climb find treads of **45.51°** (normal z 0.701), each about 20
+  units long, between risers of 68° and 5–7 units.
+- **Cause**: the player's slope limit was 45°, so every tread was a slope too steep to
+  climb and the risers gave the step-up (§6.9) no walkable top. Walking up from 0.2 and 0.3
+  of the way along it, the player stayed where it was (moved 9–21 units, ending 4–21
+  lower); with a limit of 46, 47, 48 or 49 it walked to the top (517 units in 6 s at walk
+  speed).
+- **Fix** [hypothesis inside an observed range]: the player's limit,
+  `fnv_phys::character::PLAYER_MAX_SLOPE_DEG` (the default of `CharacterParams`), is 47°.
+  The original's player walked up banks of 45.1–45.4° and stood below 49.3° and 58.3°
+  (§6.6, `lm_45`, `lm_49`, `lm_58`), so its limit lies between 45.4 and 49.3; 45 was below
+  that range and 47 is its middle. Actors keep 56° (§6.9.2).
+- **Checked**: test `character_respects_slope_limit` (25° and 45.5° climbed, 49.5° and 60°
+  not); smoke scenario `lr-false-stair-player-walk` walks up the stair with
+  `crates/fnv-phys/scripts/lr_false_stair_walk.json` and `..._run.json` (the player's own
+  parameters).
 
 ### 6.8.1 Dead actors' characters, small actors' characters (playtest list 7 items 14 and 35, 2026-10-23)
 

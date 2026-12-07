@@ -59,11 +59,14 @@ module notes "First-person depth"; `first_person_depth.wesl`):
   eye and flat game attenuation (`1 - (d / r)^2`) leaves it near 1.0 at weapon distance,
   aiming down sights placed the held weapon and hand inside the full-strength core and blew
   bright or shiny weapons out to white. In `lights/display_shader.rs`, under
-  `@if(FIRST_PERSON_DEPTH)`, shadow-casting spot lights (the flashlight) are scaled to
+  `@if(FIRST_PERSON_DEPTH)`, the flashlight is scaled to
   `FIRST_PERSON_FLASHLIGHT_DIFFUSE` (0.15) for display-value diffuse and
-  `FIRST_PERSON_FLASHLIGHT_SPECULAR` (0.10) for specular. World surfaces, third-person
-  body/weapon (`BODY_LAYER`, no `FIRST_PERSON_DEPTH`), and non-shadow-casting world spot
-  lamps (`LIGH` `SPOT`) are unchanged. Live 1280×720 GPU before/after screenshot acceptance
+  `FIRST_PERSON_FLASHLIGHT_SPECULAR` (0.10) for specular, whatever its Tweaks › Flashlight
+  Type (spot or point) and Shadows rows (#3280): the shader knows it by Bevy's
+  lightmapped-diffuse flag, which only the flashlight clears (`flashlight.rs` `made`;
+  NVForever draws no lightmaps, so the flag does nothing else). World surfaces,
+  third-person body/weapon (`BODY_LAYER`, no `FIRST_PERSON_DEPTH`), and the world's lights
+  (`LIGH`, with shadows or without) are unchanged. Live 1280×720 GPU before/after screenshot acceptance
   across weapon classes (revolver, rifle, energy weapon, melee) remains to be verified on a
   live GPU build.
 
@@ -84,7 +87,7 @@ cards) are not drawn over the arms. The passes that turn the prepass into distan
 | Pass | Effect of the squeeze | Done |
 |---|---|---|
 | Soft intersections (nif_material.wesl `soft_fade`) | a soft shape in front of the arms (the first-person flash) faded as if the arms were at the near plane | undone (`unsqueeze`) |
-| SSAO (ssao.wesl) | the arms flat at the near plane, no occlusion of their own | undone in `depth_at` |
+| SSAO (ssao.wesl) | the arms flat at the near plane, no occlusion of their own | excluded since #5168: `depth_at` reads depth above `1 − FIRST_PERSON_DEPTH_SHARE` as sky, so the arms and the weapon cast no occlusion on the world and, in the picture placement (`NVF_PLAY_DEBUG_AO=post`), receive none (the lighting placement already gave them a factor of 1, graphics-enhanced.md §3.1.2); until then the squeeze was undone there |
 | TAA (taa.wesl) | the arms read as nearer than `CAMERA_LOCKED` (48 units): all of them now count as moving with the camera, also a barrel reaching past 48 units | kept (as intended there) |
 | Motion blur and Pip-Boy sharpness (imagespace_blur.wesl) | the arms nearer than the sharp depth: kept sharp | kept |
 | Light shafts, eye mask | the arms are not sky | unchanged |

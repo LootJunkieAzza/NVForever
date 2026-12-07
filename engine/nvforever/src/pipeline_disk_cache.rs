@@ -77,6 +77,18 @@
 //! `pipeline list: saved N (B bytes) ...; P pipelines asked after the screen came down, Q of
 //! them taken from the list`.
 //!
+//! **Another build's or a crashed warm-up's cache is emptied** before anything is read
+//! (#5480): three players' RX 6000-series cards crashed in AMD's driver on a pipeline list
+//! pool thread every time v0.9.0's main menu loaded, and starting with the folder deleted
+//! fixed it [observed: #5456, a player's report]. Which file was at fault is not known
+//! [hypothesis: an entry an earlier build wrote]. `build.txt` holds the build that wrote the
+//! folder (NVForever's version, and its commit when the build carries one): a missing or
+//! different stamp empties the folder, so the first start after an update compiles anew. And
+//! `warming` is written while the list is being built from (removed once its pool has built
+//! everything, or the first loading screen came down when there is no list, or at a normal
+//! exit): left there, the run before ended in that window, and the folder is emptied too, so
+//! a bad cache costs a player one crash, not every start. ([`prepare_dir`].)
+//!
 //! **When they are saved:** once every pipeline asked for has been ready for
 //! [`QUIET_SECS`], at most every [`MIN_GAP_SECS`], when more were asked for since the last
 //! save (`pipeline_gate::PipelineGate`; a run that does not reach the world saves nothing),
@@ -105,6 +117,13 @@ use std::time::Instant;
 pub const QUIET_SECS: f64 = 2.0;
 /// The least time between two saves.
 pub const MIN_GAP_SECS: f64 = 10.0;
+/// Minimum interval between mid-session rewrites of the ~96 MiB composed-shaders file
+/// unless at least [`COMPOSED_NEW_BATCH`] new shaders were composed [design: prevents
+/// rewriting the whole cache every 10 s on mere cache-hit touches].
+const COMPOSED_MIN_GAP_SECS: f64 = 60.0;
+/// New shader compositions that justify flushing `composed-shaders.bin` sooner than
+/// [`COMPOSED_MIN_GAP_SECS`] [design].
+const COMPOSED_NEW_BATCH: u32 = 16;
 /// A driver cache bigger than this is neither written nor read: it keeps every pipeline it
 /// was ever given (each new build's or driver's shaders add to it [observed: 7.8 MB for one
 /// set, 23 MB after three]), so past this its file is removed and the next run starts a
@@ -118,6 +137,63 @@ const TRAILER_LEN: usize = TRAILER_MAGIC.len() + 8;
 const COMPOSED_FILE: &str = "composed-shaders.bin";
 /// The pipeline list's file in the cache folder.
 const LIST_FILE: &str = "pipeline-list.bin";
+/// The build that wrote the cache folder ([`prepare_dir`]).
+const STAMP_FILE: &str = "build.txt";
+/// There while the list is being built from ([`prepare_dir`]).
+const WARMING_FILE: &str = "warming";
+
+/// This build, as the cache folder's stamp says it: NVForever's version, and its commit when
+/// the build carries one (`NVF_GIT_COMMIT`, as the player reports).
+fn this_build() -> String {
+    match option_env!("NVF_GIT_COMMIT") {
+        Some(commit) if !commit.is_empty() => format!("{} {commit}", env!("CARGO_PKG_VERSION")),
+        _ => env!("CARGO_PKG_VERSION").to_string(),
+    }
+}
+
+/// What [`prepare_dir`] found in the cache folder.
+#[derive(Debug, PartialEq, Eq)]
+enum Found {
+    /// Written by this build (or nothing in it yet): kept.
+    Kept,
+    /// Written by another build (its stamp), or by one before the stamp (`None`): emptied.
+    OtherBuild(Option<String>),
+    /// The run before ended while the list was being built from: emptied.
+    Warming,
+}
+
+/// Before anything in `dir` is read: empty it when another build wrote it or the run before
+/// ended during its warm-up (module notes), then stamp it with `build` and mark the warm-up
+/// begun. Errors are left: a file that cannot go (another instance holding it) is read as
+/// before, and checked again next start.
+fn prepare_dir(dir: &Path, build: &str) -> (Found, usize) {
+    let stamp = std::fs::read_to_string(dir.join(STAMP_FILE)).ok().map(|s| s.trim().to_string());
+    let others = || std::fs::read_dir(dir).map(|r| r.flatten().any(|e| e.file_name() != STAMP_FILE && e.path().is_file())).unwrap_or(false);
+    let found = if dir.join(WARMING_FILE).is_file() {
+        Found::Warming
+    } else if stamp.as_deref() == Some(build) {
+        Found::Kept
+    } else if stamp.is_some() || others() {
+        Found::OtherBuild(stamp)
+    } else {
+        Found::Kept
+    };
+    let mut removed = 0;
+    if found != Found::Kept {
+        if let Ok(read) = std::fs::read_dir(dir) {
+            for entry in read.flatten() {
+                let path = entry.path();
+                if path.is_file() && std::fs::remove_file(&path).is_ok() && entry.file_name() != WARMING_FILE && entry.file_name() != STAMP_FILE {
+                    removed += 1;
+                }
+            }
+        }
+    }
+    let _ = std::fs::create_dir_all(dir);
+    let _ = std::fs::write(dir.join(STAMP_FILE), build);
+    let _ = std::fs::write(dir.join(WARMING_FILE), std::process::id().to_string());
+    (found, removed)
+}
 
 /// What this run keeps, and what was saved of it.
 #[derive(Resource)]
@@ -130,10 +206,15 @@ struct DiskCache {
     screen_up: bool,
     saved_asked: u32,
     last_save: Option<Instant>,
+    last_composed_save: Option<Instant>,
     quiet_since: Option<Instant>,
     writing: Arc<AtomicBool>,
     /// The hash of the driver cache's contents last written.
     driver_saved: Arc<AtomicU64>,
+    /// The warm-up's mark ([`prepare_dir`]) until [`end_warming`] removes it.
+    warming: Option<PathBuf>,
+    /// A loading screen has come down this run.
+    screen_done: bool,
 }
 
 /// What this run keeps (`NVF_PIPELINE_CACHE`, `NVF_PIPELINE_MANIFEST`, module notes).
@@ -180,6 +261,16 @@ impl Plugin for PipelineDiskCachePlugin {
             return;
         }
         let Some(dir) = cache_dir() else { return };
+        let build = this_build();
+        match prepare_dir(&dir, &build) {
+            (Found::Kept, _) => {}
+            (Found::OtherBuild(old), n) => {
+                info!("pipeline cache: cleared ({n} files), written by {}; this is {build}", old.as_deref().unwrap_or("an earlier build"))
+            }
+            (Found::Warming, n) => warn!(
+                "pipeline cache: cleared ({n} files): the run before ended while pipelines were being built from it (a crash in the graphics driver?, #5480)"
+            ),
+        }
         let stale_dir = dir.clone();
         IoTaskPool::get()
             .spawn(async move {
@@ -259,11 +350,32 @@ impl Plugin for PipelineDiskCachePlugin {
             screen_up: false,
             saved_asked: 0,
             last_save: None,
+            last_composed_save: None,
             quiet_since: None,
             writing: Arc::default(),
             driver_saved: Arc::default(),
+            warming: Some(dir.join(WARMING_FILE)),
+            screen_done: false,
         })
-        .add_systems(Last, (note_screen_end, save_when_quiet).chain());
+        .add_systems(Last, (note_screen_end, save_when_quiet, end_warming).chain());
+    }
+}
+
+/// The warm-up is over: the list's pool has built everything it read (or, without a list,
+/// the first loading screen came down), or the run ends normally. Its mark goes.
+fn end_warming(mut exit: MessageReader<AppExit>, mut disk: ResMut<DiskCache>) {
+    let exiting = exit.read().next().is_some();
+    if disk.warming.is_none() {
+        return;
+    }
+    let built = match &disk.list {
+        Some((list, _)) => list.loaded() && list.queued() == 0,
+        None => disk.screen_done,
+    };
+    if built || exiting {
+        if let Some(mark) = disk.warming.take() {
+            let _ = std::fs::remove_file(mark);
+        }
     }
 }
 
@@ -271,6 +383,7 @@ impl Plugin for PipelineDiskCachePlugin {
 fn note_screen_end(loading: Option<Res<nvf_play::loading::Loading>>, mut disk: ResMut<DiskCache>) {
     let up = loading.is_some_and(|l| l.starting() || l.travelling());
     let was_up = std::mem::replace(&mut disk.screen_up, up);
+    disk.screen_done |= was_up && !up;
     let Some((list, _)) = &disk.list else { return };
     if up || !was_up {
         return;
@@ -446,6 +559,14 @@ fn due(asked: u32, saved_asked: u32, quiet_for: Option<f64>, since_save: Option<
     asked > saved_asked && quiet_for.is_some_and(|q| q >= QUIET_SECS) && since_save.is_none_or(|s| s >= MIN_GAP_SECS)
 }
 
+/// Whether `composed-shaders.bin` is due to be rewritten during a quiet save window:
+/// the first save runs as soon as `changed` is set; later hit-only touches wait for
+/// [`COMPOSED_MIN_GAP_SECS`] unless at least [`COMPOSED_NEW_BATCH`] new compositions
+/// arrived [design].
+fn composed_save_due(changed: bool, pending_new: u32, since_composed: Option<f64>) -> bool {
+    changed && (since_composed.is_none_or(|s| s >= COMPOSED_MIN_GAP_SECS) || pending_new >= COMPOSED_NEW_BATCH)
+}
+
 fn save_when_quiet(gate: Option<Res<PipelineGate>>, mut disk: ResMut<DiskCache>) {
     let Some(gate) = gate else { return };
     let now = Instant::now();
@@ -461,56 +582,66 @@ fn save_when_quiet(gate: Option<Res<PipelineGate>>, mut disk: ResMut<DiskCache>)
     }
     disk.saved_asked = asked;
     disk.last_save = Some(now);
-    // The driver cache's contents (up to MAX_DRIVER_BYTES) are copied out on the I/O pool,
-    // not here on the main thread.
+    // The driver cache's contents (up to MAX_DRIVER_BYTES) are copied out on a dedicated
+    // background save thread, not on the main thread or IoTaskPool.
     // Once over the cap (`save_driver`) nothing more is written this run: the contents are
     // not copied out only to be thrown away.
     let driver = disk.driver.clone().filter(|_| disk.driver_saved.load(Relaxed) != OVER_CAP);
-    let composed = disk.composed.clone().filter(|(store, _)| store.changed());
+    let since_composed = disk.last_composed_save.map(|t| now.duration_since(t).as_secs_f64());
+    let composed = disk.composed.clone().filter(|(store, _)| {
+        composed_save_due(store.changed(), store.pending_new(), since_composed)
+    });
     let list = disk.list.clone().filter(|(list, _)| list.changed());
     let at_screen_end = disk.at_screen_end;
     if driver.is_none() && composed.is_none() && list.is_none() {
         return;
     }
+    if composed.is_some() {
+        disk.last_composed_save = Some(now);
+    }
     let (writing, driver_saved) = (disk.writing.clone(), disk.driver_saved.clone());
     writing.store(true, Relaxed);
-    IoTaskPool::get()
-        .spawn(async move {
-            // Cleared however the task ends, a panic included: else no save would run again.
-            let _writing = ClearOnDrop(writing);
-            // `get_data` is a driver call: not while the device is being switched (the gate
-            // bevy_render's compile tasks hold for the same reason).
-            let data = driver.and_then(|(cache, file)| {
-                let _gate = bevy::render::render_resource::RENDER_DEVICE_API_GATE
-                    .read()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                cache.get_data().map(|d| (d, file))
-            });
-            if let Some((data, file)) = data {
-                save_driver(&data, &file, &driver_saved, asked);
+    // Run disk serialization & ~96 MiB writes on a dedicated background thread rather than
+    // `IoTaskPool` so asset/texture/sound streaming never queues behind cache flushes [design].
+    let spawned = std::thread::Builder::new().name("nvf-pipeline-cache-save".into()).spawn(move || {
+        // Cleared however the task ends, a panic included: else no save would run again.
+        let _writing = ClearOnDrop(writing);
+        // `get_data` is a driver call: not while the device is being switched (the gate
+        // bevy_render's compile tasks hold for the same reason).
+        let data = driver.and_then(|(cache, file)| {
+            let _gate = bevy::render::render_resource::RENDER_DEVICE_API_GATE
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            cache.get_data().map(|d| (d, file))
+        });
+        if let Some((data, file)) = data {
+            save_driver(&data, &file, &driver_saved, asked);
+        }
+        if let Some((store, file)) = composed {
+            let began = Instant::now();
+            let body = store.to_bytes();
+            let bytes = driver_file(&body, bevy::shader::nvf_composed::source_hash(&body));
+            match write_replacing(&file, &bytes) {
+                Ok(()) => info!(
+                    "composed shaders: saved {} ({} bytes; {} used again and {} composed this run) in {:.0} ms to {}",
+                    store.len(),
+                    bytes.len(),
+                    store.hits.load(Relaxed),
+                    store.misses.load(Relaxed),
+                    began.elapsed().as_secs_f64() * 1000.0,
+                    file.display()
+                ),
+                Err(e) => warn!("composed shaders: not saved to {}: {e}", file.display()),
             }
-            if let Some((store, file)) = composed {
-                let began = Instant::now();
-                let body = store.to_bytes();
-                let bytes = driver_file(&body, bevy::shader::nvf_composed::source_hash(&body));
-                match write_replacing(&file, &bytes) {
-                    Ok(()) => info!(
-                        "composed shaders: saved {} ({} bytes; {} used again and {} composed this run) in {:.0} ms to {}",
-                        store.len(),
-                        bytes.len(),
-                        store.hits.load(Relaxed),
-                        store.misses.load(Relaxed),
-                        began.elapsed().as_secs_f64() * 1000.0,
-                        file.display()
-                    ),
-                    Err(e) => warn!("composed shaders: not saved to {}: {e}", file.display()),
-                }
-            }
-            if let Some((list, file)) = list {
-                save_list(&list, &file, at_screen_end);
-            }
-        })
-        .detach();
+        }
+        if let Some((list, file)) = list {
+            save_list(&list, &file, at_screen_end);
+        }
+    });
+    if let Err(e) = spawned {
+        disk.writing.store(false, Relaxed);
+        warn!("pipeline cache: could not start save thread: {e}");
+    }
 }
 
 /// Clears a flag when dropped.
@@ -645,6 +776,42 @@ mod tests {
     }
 
     #[test]
+    fn another_builds_or_a_crashed_warm_ups_cache_is_emptied_before_it_is_read() {
+        let dir = std::env::temp_dir().join(format!("nvf-pipeline-cache-stamp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let names = |d: &Path| {
+            let mut n: Vec<String> = std::fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+            n.sort();
+            n
+        };
+        // A new install: nothing to clear; stamped, warm-up marked.
+        assert_eq!(prepare_dir(&dir, "0.9.1"), (Found::Kept, 0));
+        assert_eq!(names(&dir), ["build.txt", "warming"]);
+        // The run's caches, then its warm-up ends (end_warming).
+        std::fs::write(dir.join(LIST_FILE), b"list").unwrap();
+        std::fs::write(dir.join("key.bin"), b"driver").unwrap();
+        std::fs::remove_file(dir.join(WARMING_FILE)).unwrap();
+        // The same build: kept.
+        assert_eq!(prepare_dir(&dir, "0.9.1"), (Found::Kept, 0));
+        assert!(dir.join(LIST_FILE).is_file() && dir.join("key.bin").is_file());
+        // That run crashed during its warm-up: emptied, whatever the build.
+        assert_eq!(prepare_dir(&dir, "0.9.1"), (Found::Warming, 2));
+        assert_eq!(names(&dir), ["build.txt", "warming"]);
+        // Another build's cache: emptied, and stamped with this one.
+        std::fs::write(dir.join(LIST_FILE), b"list").unwrap();
+        std::fs::remove_file(dir.join(WARMING_FILE)).unwrap();
+        assert_eq!(prepare_dir(&dir, "0.9.2 abc123"), (Found::OtherBuild(Some("0.9.1".into())), 1));
+        assert_eq!(std::fs::read_to_string(dir.join(STAMP_FILE)).unwrap(), "0.9.2 abc123");
+        // A cache from before the stamp (v0.9.0 and earlier): emptied.
+        std::fs::remove_file(dir.join(WARMING_FILE)).unwrap();
+        std::fs::remove_file(dir.join(STAMP_FILE)).unwrap();
+        std::fs::write(dir.join(COMPOSED_FILE), b"composed").unwrap();
+        assert_eq!(prepare_dir(&dir, "0.9.2 abc123"), (Found::OtherBuild(None), 1));
+        assert!(!dir.join(COMPOSED_FILE).exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn a_save_replaces_the_file_whole() {
         let dir = std::env::temp_dir().join(format!("nvf-pipeline-cache-test-{}", std::process::id()));
         let file = dir.join("pipelines").join("key.bin");
@@ -753,5 +920,34 @@ mod tests {
             .and_then(|v| v.strip_suffix('"'))
             .expect("wesl in Cargo.lock");
         assert_eq!(bevy::shader::nvf_composed::WESL_VERSION, version);
+    }
+
+    #[test]
+    fn composed_store_pending_new_distinguishes_puts_from_hit_touches_and_throttles_rewrites() {
+        let store = ComposedStore::from_bytes(&[]);
+        assert_eq!(store.pending_new(), 0);
+        store.put("k1".into(), "fn main() {}".into(), vec![("m".into(), Some(1))]);
+        assert_eq!(store.pending_new(), 1);
+        assert!(store.changed());
+
+        let bytes = store.to_bytes();
+        assert_eq!(store.pending_new(), 0);
+        assert!(!store.changed());
+
+        // Reload in the next run: a cache hit bumps `used` and sets `changed`, but not `pending_new`.
+        let next = ComposedStore::from_bytes(&bytes);
+        let got = next.get("k1", |p| (p == "m").then_some(1));
+        assert_eq!(got.map(|(w, _)| w).as_deref(), Some("fn main() {}"));
+        assert!(next.changed());
+        assert_eq!(next.pending_new(), 0);
+
+        // First save in a run proceeds; subsequent hit-only saves wait for COMPOSED_MIN_GAP_SECS
+        // unless COMPOSED_NEW_BATCH new compositions arrive.
+        assert!(!composed_save_due(false, COMPOSED_NEW_BATCH, Some(COMPOSED_MIN_GAP_SECS)));
+        assert!(composed_save_due(true, 0, None));
+        assert!(!composed_save_due(true, 0, Some(10.0)));
+        assert!(!composed_save_due(true, COMPOSED_NEW_BATCH - 1, Some(10.0)));
+        assert!(composed_save_due(true, 0, Some(COMPOSED_MIN_GAP_SECS)));
+        assert!(composed_save_due(true, COMPOSED_NEW_BATCH, Some(10.0)));
     }
 }

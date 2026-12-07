@@ -156,6 +156,24 @@ apart and the last row/column coincides with the neighbour's first.
   The mismatching pairs lie mostly outside the playable map area (e.g. y = −55..−64 and
   y = 63, where the map spans x −35..25, y −25..35 per WRLD MNAM); the few inside differ
   by one step (8 units).
+- **A LAND without VHGT** [observed: `fnvtool esm survey`, `world cells` / `heights`]: 407
+  of FalloutNV.esm's 29,363 LANDs have no `VHGT` (and no `VNML`), with DATA flag bit 0
+  clear and texture layers. Nearly all lie in the small worldspaces: FreesideWorld 65 of
+  108 LANDs, FreesideNorthWorld 62, FreesideFortWorld 65, GamorrahWorld 33,
+  BoulderCityWorld 13, GreenhouseWorld01 5 of 15, TestMap01 162; WastelandNV has 2, off
+  the map at (23, −65) and (24, −65). NVForever reads such a LAND as flat at its
+  worldspace's default land height (`DNAM`), normals straight up (`fnv_world::land::load_land`,
+  #5681) [hypothesis: GreenhouseWorld01's (−1, −2) and (−1, −3) lie under greenhouse rooms
+  whose every reference stands at z 1000, its default land height, and players of the
+  original walk on ground there; with no ground drawn or collided with, a player saw the
+  water plane far below]. The height is confirmed [observed: capture o36a_ground_5681,
+  2026-12-06]: in FreesideWorld's cell (−5, −3) the player, dropped from z 3000 at the
+  cell's centre and 60 units inside its east and north edges, came to rest at z 1003.8
+  each time; in GreenhouseWorld01 `cow … −1 −2` put the player at z 1003.4 (both worlds'
+  DNAM default land height is 1000). Drops from z 3000 inside the greenhouse landed on its
+  structures (z 1205 and 2626), not on the ground. Whether the original draws textured
+  ground there is still open (the screenshots failed: the game window was not in front):
+  observer check 5681-ground-without-heights.
 - **Normals (VNML)** [observed]: 33 × 33 × (x, y, z) **signed** bytes, same layout as the
   heights (the xEdit layout names them as unsigned). Against normals computed from the
   heights by central differences, the mean angle is 1.06° read as signed, 59.9° as
@@ -618,9 +636,27 @@ byte, not needed yet) and 8 WATR records whose DATA holds an older 186-byte layo
     transition is at most 30 s) while the game clock runs, and is at once at the start, on
     a worldspace change and without a clock.
   - A script's weather (SetWeather, ForceWeather) shows until the next roll; with the
-    override flag until ReleaseWeatherOverride and then until the next roll [documented:
-    GECK wiki SetWeather/ForceWeather "the weather will change back in the normal fashion
+    override flag until ReleaseWeatherOverride [documented: GECK wiki
+    SetWeather/ForceWeather "the weather will change back in the normal fashion
     according to the weather system"; hypothesis: that is the next roll].
+    ReleaseWeatherOverride ends a held script weather, and the list's last pick fades in
+    at once; a script's weather that is not held it leaves as it is, to the next roll
+    (sky.rs `release_script_weather`, #6097) [observed: captures o36b_weather_6097 and
+    o36f_weather2_6097, Goodsprings at noon, 2026-12-06; `GetIsCurrentWeather` and JIP
+    `GetCurrentWeather` read every 30-60 loops]. In the original, after `ForceWeather
+    NVHooverDamWeather` without the flag, ReleaseWeatherOverride changed nothing: the
+    forced weather was still current 2.3 game hours later (TimeScale raised to 900 to
+    pass the time). Forced **with** the flag, the release ended it within 30 loops
+    (NVWastelandClear 0x000FFC88 current; `GetCurrentWeatherPercent` read 1.000
+    throughout, so no fade was measured). A weather forced without the flag ended when
+    the player was moved with `MoveTo` to the Freeside gate (ExteriorGateToFreesideRef
+    0x00116420, same worldspace, another weather region): within 300 loops the region's
+    weather, NVUrbanClear 0x00173564, was current, with no release; NVForever's roll on
+    entering a region does the same. Forced without the flag at the gate and taken
+    through it, it did not follow into FreesideNorthWorld (NVUrbanClear there), as
+    `carry_weather_from` has it. Whether a MoveTo inside one region ends it is not
+    known. Lonesome Road's finale (#6097) forces NVDLC04WastelandClear without the flag
+    in the Divide, whose climate it does not cross into the Mojave.
   - A held script weather survives a door into another worldspace, even when that
     world's lists do not include it [hypothesis, #1997; observer check 209 in
     `docs/handoff/observer-checks.md`]. The lifetime follows the wording of both
@@ -1372,7 +1408,8 @@ byte, not needed yet) and 8 WATR records whose DATA holds an older 186-byte layo
     fades from sunset to night roughly linearly in display values from about 19:05 to
     20:35 [observed], later than the renderer's night key at sunset end (20:00). Not
     changed: moving the night key or blending in display values changes every weather
-    colour and needs its own check.
+    colour and needs its own check. (Moved on 2026-11-27, to 40 minutes after sunset end:
+    "Night key beyond sunrise and sunset".)
   - *Light on surfaces* [observed, offline fit: game frames with the grade undone (the
     renderer's grade at that hour) against ambient-only and sun-only renders without
     tonemapper, grade or shadows, 160 × 90, 28 frames 07:36-20:06]: a lighting sum in
@@ -1676,9 +1713,46 @@ Code: `engine/nvforever/src/underwater.rs` (`fog_bytes`, `DEEP_AT`).
 - **Left**: (a) looking up from just below the surface the original shows the sky and
   clouds faintly, near the water's colour ((67, 70, 47) at the top of the Pitt frame);
   ours shows the sky brightly ((128, 133, 116)): the sky is not fogged by the camera's
-  fog. (b) At 06:00 and 20:00 ours is still on the night's grade ((34, 44, 40)) where
-  the original is part of the way to the day's. (c) Whether 1,000 is the water's under
-  fog near or a constant: both waters measured store −1,000.
+  fog. (b) Settled below ("Night key beyond sunrise and sunset"). (c) Whether 1,000 is
+  the water's under fog near or a constant: both waters measured store −1,000.
+
+### Night key beyond sunrise and sunset (#2916, 2026-11-27)
+
+Code: `crates/fnv-world/src/sky.rs` `time_keys`, `NIGHT_KEY_BEYOND`.
+
+- **The original** [observed: observer job o35_uw_dawn, the Lake Mead spot above (cell
+  (28, 16), feet 300 below the 2,600 surface), NVWastelandClear forced, mean display colour
+  of the whole 1280×720 frame, the clock 0.04 h past each hour; NVDefaultClimate's TNAM:
+  sunrise 6:00-8:00, sunset 18:00-20:00 (36, 48, 108, 120 in tens of minutes)]:
+
+  | Hour | 04:30-05:00 | 05:30 | 06:00 | 06:30 | 07:00 | 07:30 | 08:00 |
+  |---|---|---|---|---|---|---|---|
+  | Under water | 32, 42, 37 | 32, 42, 36 | 41, 48, 34 | 48, 52, 33 | 54, 59, 34 | 60, 66, 35 | 67, 76, 34 |
+  | Sky, 45° up above the surface | 5, 6, 11 | 9, 10, 17 | 66, 60, 77 | 101, 86, 110 | 117, 103, 123 | 121, 112, 119 | 128, 124, 122 |
+
+  | Hour | 18:00 | 18:30 | 19:00 | 19:30 | 20:00 | 20:30 | 21:00 |
+  |---|---|---|---|---|---|---|---|
+  | Under water | 66, 75, 34 | 58, 62, 28 | 48, 48, 24 | 43, 44, 22 | 39, 43, 28 | 32, 42, 37 | 32, 42, 37 |
+  | Sky | 128, 124, 121 | 128, 113, 112 | 123, 100, 101 | 108, 85, 88 | 59, 51, 59 | 7, 8, 14 | 6, 7, 13 |
+
+  The under-water red rises evenly from about 5:20 to 8:00 and falls back to night by
+  20:30. The dusk sky series further up ("West sky at dusk") ends near 20:35 too.
+- **As built** [hypothesis, fitted]: the night key lies a third of the transition's length
+  outside it, 40 minutes for the Mojave's two hours: night until 5:20, the sunrise
+  colours at 7:00, day from 8:00; day until 18:00, the sunset colours at 19:00, night from
+  20:40. It moves every keyed colour and adapter (weather colours, the grade, the sun
+  dimmer's blend), not only the water's. Before, night held until 6:00 and came back at
+  20:00.
+- **Ours, the same spot** (explorer camera 180 units down, where the original's eye was;
+  ours reads about +5 per channel at night and at noon alike, from the camera depth):
+  05:00 (37, 47, 42), 05:30 (39, 48, 41), 06:00 (46, 53, 39), 06:30 (51, 56, 38),
+  07:00 (56, 60, 39), 07:30 (64, 69, 39), 08:00 (72, 81, 38); 18:00 (71, 79, 38),
+  18:30 (61, 65, 32), 19:00 (50, 49, 25), 19:30 (48, 49, 28), 20:00 (44, 48, 33),
+  20:30 (39, 47, 39), 21:00 (37, 47, 42). With the 5 taken off, every hour is within 4 of
+  the original. Before the change 06:00 and 20:00 were both full night.
+- Not checked: other climates' transitions (the third is fitted to 2-hour ones only), the
+  sky colours by the hour against the table above, and the parity lab's
+  `L3.frame.goodsprings_dusk` frame (19:06).
 
 ### Sunlight Dimmer (Old World Blues comparison F1, 2026-10-23)
 
@@ -1742,7 +1816,7 @@ Code: `engine/nvforever/src/underwater.rs` (`fog_bytes`, `DEEP_AT`).
     values onto an `IMGS` record's `Cinematic` grade: HDR (`0..=14`), Bloom (`15..=17`),
     and Cinematic (`25..=32`, converting tint RGB traits `29..=31` from 0–255 to 0–1).
     Traits `18..=24` (`GetHit` / `NightEye`) remain stored in `Game::traits` for script
-    readback (`GetImageSpaceTrait`) and have no rendered `Cinematic` field.
+    readback (`GetImageSpaceTrait`) and have no rendered `Cinematic` field. Traits `0..=32` round-trip cleanly on `TempCloneForm` `IMGS` clones without mutating the original, while `-1`, `33`, and non-`IMGS` forms read and stay `0.00` [observed: 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + JIP LN NVSE 57.30 (5730), 10 official base masters, read-only `PrintToConsole` probe `w6d12_21_imagespace_traits_0_to_32_and_oob` (`tools/capture/nvse/catalogs/wave6d12_magic_effects_explosions_proj.json`): `imgs(t0=0.90->2.25,t1=7.00,t16=0.70->1.50,t24=2.50,t32=0.00->0.75)|oob(m1=0.00,t33=0.00->0.00,ca=0.00,orig0=0.90)`; no DLL or source consulted].
   - `SetCellImageSpace` preserves the original game's documented next-load behaviour
     [documented: GECK wiki `SetCellImageSpace`, notes]: `nvforever::world::cell_image_space`
     binds an interior cell's active `IMGS` FormID (`SetCellImageSpace` override, else
@@ -1787,8 +1861,19 @@ Code: `engine/nvforever/src/underwater.rs` (`fog_bytes`, `DEEP_AT`).
     these overrides in place (zero per-frame allocations) across both current and
     fading-out weathers, reaching `DistanceFog`, `GlobalAmbientLight`, `DirectionalLight`,
     `ClearColor`, `SkyDome`, `CloudLayer`, `GetCurrentSkyColor`, and `ImageSpaceGrade`.
-    An explicit `SetWeatherImageSpaceMod weather time 0` clears that time slot's adapter
-    rather than falling back to the authored ESM record [design].
+    Omitting the 3rd argument (`SetWeatherImageSpaceMod weather time`) clears that time
+    slot's adapter rather than falling back to the authored ESM record [design]; explicit
+    null `0` is a no-op [observed: `w6d2p2_17_weather_traits_rgb_imad_textures`].
+  - `SetWeatherRGBColor` ignores both negative values (`-1`) and values above `255255255`
+    (`256000000`) without overwriting the stored colour, while packing in-range values with
+    unmasked byte carry (`100999999` -> `100232002`) and supporting `PNAM` cloud layer
+    writes (`layer 2`: `10020030`) [observed: Fallout: New Vegas 1.4.0.525 (040020D0) +
+    xNVSE 6.4.9 + JIP LN NVSE 57.30 (5730), 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`),
+    10 official base masters, read-only console probe
+    `w6d10_15_weather_rgb_color_nam0_pnam_layers_and_packing`
+    (`tools/capture/nvse/catalogs/wave6d10_world_weather_water_map.json`):
+    `PROBE|w6d10_15_weather_rgb_color_nam0_pnam_layers_and_packing|nam0(0=50071135,1=150168190,3=87105138,4=255227170,9=127127127)|pnam(0=87196090,1=255255255,3=232235238)|oob(0,0)|set(ok=120200050,cry=100232002,ov=100232002,neg=100232002,p2=10020030)`;
+    zero DLL, PDB, or third-party source consulted].
 - **Game settings (`SetNumericGameSetting`, `SetStringSetting`)**:
   - Vanilla numeric (`f*`, `i*`) and string (`s*`) GMST edits write directly to
     `fnv_sim::World::setting_changes` and are visible live to `World::setting_f32`,
@@ -2128,6 +2213,14 @@ Textures2.bsa`, `Fallout - Misc.bsa`, DLC archives]:
   same driven material (2026-10-23): the Strip's 32 street lamp beams
   (`StripLightBeamAct`, enable parents 0x0013BAE1-3, switched on at night) name the light
   `stripStreetLight` (0x0012762B, colour (150, 198, 102), fade 4) and had drawn white.
+  The Prospector Saloon's window models `indfxlightrays01`, `indfxlightraysleft01` and
+  `indfxlightraysnleftsm01` contain unlit additive shapes with bit 29 set. Their flat cards
+  share a sweep direction. Vertex alpha rises from zero near the window, peaks around
+  0.10–0.12 near that end, and fades to zero at the far end [observed, 2026-11-24,
+  vertex positions and colours read from the NIFs in Fallout - Meshes.bsa]. The geometry
+  and emittance source are enough to identify beam candidates. See the [beam census
+  design](../design/room-beams.md) for this engine's selection rules.
+
   XEMI on light references [observed, `light_survey --xemi`]: 2,508 of 10,087 interior
   lights carry one (1,497 name a LIGH, 1,011 a REGN such as NVInteriorRegion or
   NewVegasRegion); outdoors 304 of 1,070 (246 REGN, mostly InvertedDaylightRegion). In
@@ -2209,12 +2302,13 @@ Textures2.bsa`, `Fallout - Misc.bsa`, DLC archives]:
     "Dark values of the sum" below). The lights' and the
     ambient light's highlights (specular) take their colours back as linear light;
     taken as display values they put white sparkles on the floors of Jacobstown's lodge.
-    On first-person shapes (`FIRST_PERSON_DEPTH`: arms, held weapon, Pip-Boy),
-    shadow-casting spot lights (the player flashlight, `flashlight.rs`) are scaled down in
-    both display diffuse (`0.15`) and specular (`0.10`) (`lights/display_shader.rs`)
-    [design, #3121] so aiming into the beam's inner core does not clip the weapon and hand
-    to white, while world geometry, third-person body/weapon (`BODY_LAYER`), and
-    non-shadow-casting world spot lamps (`LIGH` `SPOT`) stay at full strength;
+    On first-person shapes (`FIRST_PERSON_DEPTH`: arms, held weapon, Pip-Boy), the
+    player flashlight (`flashlight.rs`, spot or point, with shadows or without; known by
+    the lightmapped-diffuse flag only it clears) is scaled down in both display diffuse
+    (`0.15`) and specular (`0.10`) (`lights/display_shader.rs`) [design, #3121, #3280] so
+    aiming into the beam's inner core does not clip the weapon and hand to white, while
+    world geometry, third-person body/weapon (`BODY_LAYER`), and the world's lights
+    (`LIGH`) stay at full strength;
   - shows the main view's colour clipped to 1 in the place of Tony McMapface (its curve
     in Bevy's tonemapping functions is swapped; the pass keeps running, and with it the
     eye adaptation's exposure, which Bevy applies there); the sky leaves out its inverse
@@ -2394,3 +2488,33 @@ traits, worldspace clearing, first-frame water sky sync, classic-mode `WaterRema
 underwater fog, and auxiliary-camera fog handoff with HDR emissive restoration. The
 identical-fixture baseline comparisons, native behavior, original mod initialization and
 installed-profile/persistent-cyan/GPU/FPS outcomes are not established by those controls.
+
+## Edwards's route from Searchlight to Ranger Station Echo
+
+[observed: #5320] Record reads of `FalloutNV.esm` from Fallout: New Vegas
+1.4.0.525 Steam Ultimate Edition used `fnvtool esm decode`,
+`fnvtool world refs` and `fnvtool ai show`.
+
+- House-door REFR `0x0013FE87` is inside CELL `0x0013F41C`
+  (`CampSearchlightEdwards`), which has no exterior grid. Its `XTEL`
+  names exterior door REFR `0x0013FE95` and lands at world position
+  (25462, -100186), in WastelandNV grid (6, -25) with 4096 units per cell.
+  The exterior door is stored in WastelandNV's persistent CELL `0x000846EA`;
+  the destination grid comes from the teleport position.
+- Stage 17 uses REFR `0x00146671`, placed in CELL `0x000DEBF1` at
+  (6, -25). Its base ACTI `0x00146613` uses SCPT `0x0014660E`
+  (`CampSearchlightEdwardsLeavingScript`), which sets QUST `0x00144519`
+  (`VMS43a`) to 17 when Edwards enters on the Echo route.
+- Stage 30 uses REFR `0x001630A8` in CELL `0x000DEABA` at (13, -18).
+  Its base ACTI `0x0016307D` uses SCPT `0x0016307B`
+  (`ActivateEdwardsEchoSandbox`), which sets VMS43a to 30 when Edwards enters.
+  PACK `0x00145A56` (`GoToRSEcho`) runs at stage 17. Its non-looping
+  patrol ends at REFR `0x0016308D` (`EdwardsAtRSEcho`), next to the
+  trigger in the same cell.
+
+The two trigger cells differ by seven along each axis, so the stage-30 trigger is
+outside a 5x5 window centered on the house exit. [design] The walkthrough holds
+the player at Searchlight until stage 17, then uses the campaign pilot's package
+end escort for `GoToRSEcho`. The pilot follows Edwards while the package runs.
+The explicit marker step brings the headless player to Echo before the script
+runner stands in for the arrival trigger. Live routing still needs a pilot run.

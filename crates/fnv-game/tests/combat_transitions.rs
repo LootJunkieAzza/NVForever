@@ -5,6 +5,12 @@
 
 use crate::common;
 
+#[path = "combat_transitions/start_combat.rs"]
+mod start_combat;
+
+#[path = "combat_transitions/unloaded_search.rs"]
+mod unloaded_search;
+
 use common::*;
 use fnv_esm::{LoadOrder, Plugin, Schema};
 use fnv_game::awareness::State;
@@ -25,6 +31,7 @@ const QUEST: u32 = 0x910;
 const RAIDER: u32 = 0x830;
 const WATCHMAN: u32 = 0x831;
 const CELL: u32 = 0x200;
+const SAFE_CELL: u32 = 0x201;
 const RAIDER_REF: u32 = 0x320;
 const WATCHMAN_REF: u32 = 0x321;
 
@@ -104,6 +111,7 @@ fn plugin_bytes() -> Vec<u8> {
         record(b"ACHR", 0, id, &[sub(b"NAME", u32b(base)), sub(b"DATA", data)])
     };
     let cell = record(b"CELL", 0, CELL, &[sub(b"EDID", z("FightCell"))]);
+    let safe = record(b"CELL", 0, SAFE_CELL, &[sub(b"EDID", z("SafeCell"))]);
     let children = group(CELL.to_le_bytes(), 6, &group(CELL.to_le_bytes(), 9, &[placed(RAIDER_REF, RAIDER, 0.0), placed(WATCHMAN_REF, WATCHMAN, 500.0)].concat()));
     [
         tes4(),
@@ -111,7 +119,7 @@ fn plugin_bytes() -> Vec<u8> {
         top(b"NPC_", &npcs),
         top(b"QUST", &quest),
         top(b"DIAL", &dial),
-        top(b"CELL", &group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &[cell, children].concat()))),
+        top(b"CELL", &group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &[cell, children, safe].concat()))),
     ]
     .concat()
 }
@@ -646,6 +654,65 @@ fn an_alarmer_that_heard_an_event_stays_in_its_partys_search_past_the_event_sett
 }
 
 #[test]
+fn alert_quick_drop_reads_gmsts_and_leaves_lost_searches_alone() {
+    use fnv_game::awareness::Timers;
+    let (actor, player) = (FormId(RAIDER_REF), FormId::PLAYER_REF);
+
+    // 1. Default built-in values (10 s remove within 20 s max).
+    let f_default = fixture();
+    let mut g_def = game(&f_default);
+    let t_def = Timers::read(&g_def);
+    assert_eq!((t_def.search_hidden_remove, t_def.search_hidden_max), (10.0, 20.0));
+    g_def.observe_threat(actor, player, &seen(Band::Noticed), [400.0, 0.0, 0.0]);
+    g_def.settle_awareness();
+    assert_eq!(g_def.awareness.state(actor), State::Alert);
+    g_def.time += 4.0;
+    g_def.observe_threat(actor, player, &seen(Band::Hidden), [400.0, 0.0, 0.0]);
+    g_def.settle_awareness();
+    g_def.time += 9.5;
+    g_def.settle_awareness();
+    assert_eq!(g_def.awareness.state(actor), State::Alert, "still Alert before 10 s");
+    g_def.time += 0.5;
+    g_def.settle_awareness();
+    assert_eq!(g_def.awareness.state(actor), State::Normal, "drops Alert at 10 s");
+
+    // 2. Overridden fCombatSearchTargetHiddenRemoveTime = 3.0 s (as alert_quick_drop_3).
+    let f_short = fixture_with_gmsts(&[
+        ("fCombatSearchTargetHiddenRemoveTime", 3f32.to_le_bytes().to_vec()),
+        ("fCombatSearchTargetHiddenMaxTime", 20f32.to_le_bytes().to_vec()),
+    ]);
+    let mut g = game(&f_short);
+    let t = Timers::read(&g);
+    assert_eq!((t.search_hidden_remove, t.search_hidden_max), (3.0, 20.0));
+    g.observe_threat(actor, player, &seen(Band::Noticed), [400.0, 0.0, 0.0]);
+    g.settle_awareness();
+    assert_eq!(g.awareness.state(actor), State::Alert);
+    g.time += 4.0;
+    g.observe_threat(actor, player, &seen(Band::Hidden), [400.0, 0.0, 0.0]);
+    g.settle_awareness();
+    g.time += 2.5;
+    g.settle_awareness();
+    assert_eq!(g.awareness.state(actor), State::Alert, "still Alert before 3 s");
+    g.time += 0.5;
+    g.settle_awareness();
+    assert_eq!(g.awareness.state(actor), State::Normal, "drops Alert at 3 s");
+
+    // 3. Previously detected target (Combat -> Lost) ignores search_hidden_remove = 3.0 s.
+    let mut g_lost = game(&f_short);
+    fight(&mut g_lost, actor, player);
+    for _ in 0..14 {
+        hidden_round(&mut g_lost, actor, player);
+        assert_eq!(g_lost.awareness.state(actor), State::Combat);
+    }
+    hidden_round(&mut g_lost, actor, player);
+    assert_eq!(g_lost.awareness.state(actor), State::Lost);
+    for _ in 0..5 {
+        hidden_round(&mut g_lost, actor, player);
+        assert_eq!(g_lost.awareness.state(actor), State::Lost, "Lost search does not quick-drop at 3 s");
+    }
+}
+
+#[test]
 fn scripts_read_a_plain_fight_through_hidden_and_lost_until_it_ends() {
     // #2121: in the original an actor fighting the player kept IsInCombat 1, the player
     // as its combat target and procedure COMBAT while GetDetected player read 0, and
@@ -1063,4 +1130,47 @@ fn what_measures_nothing_loses_nothing() {
         round(&mut g, 1.0, &[raider], &[]);
     }
     assert!(danger(&g, raider));
+}
+
+#[test]
+fn abandon_unreachable_alert_suppresses_noticed_until_timeout_or_detection() {
+    // #3031: abandoning an unreachable Alert drops its alarm and suppresses Band::Noticed
+    // for Timers::alarm seconds, while Band::Detected still enters Combat immediately.
+    let f = fixture();
+    let mut g = game(&f);
+    let (raider, player) = (FormId(RAIDER_REF), FormId::PLAYER_REF);
+    let noticed = Detection { value: -10.0, band: Band::Noticed, ..Detection::default() };
+    let detected = Detection { value: 50.0, band: Band::Detected, ..Detection::default() };
+
+    g.observe_threat(raider, player, &noticed, [5000.0, 5000.0, 1000.0]);
+    g.settle_awareness();
+    assert_eq!(g.awareness.state(raider), State::Alert);
+
+    g.abandon_unreachable_alert(raider, player);
+    g.settle_awareness();
+    assert_eq!(g.awareness.state(raider), State::Normal);
+
+    // Within the cooldown, Band::Noticed does not re-enter Alert.
+    g.time += 5.0;
+    g.observe_threat(raider, player, &noticed, [5000.0, 5000.0, 1000.0]);
+    g.settle_awareness();
+    assert_eq!(g.awareness.state(raider), State::Normal);
+
+    // Real detection clears the suppression immediately and enters Combat.
+    g.observe_threat(raider, player, &detected, [100.0, 0.0, 0.0]);
+    g.settle_awareness();
+    assert_eq!(g.awareness.state(raider), State::Combat);
+
+    // After cooldown expires (without detection), Band::Noticed can alert again.
+    g.stop_combat(raider);
+    g.observe_threat(raider, player, &noticed, [5000.0, 5000.0, 1000.0]);
+    g.settle_awareness();
+    assert_eq!(g.awareness.state(raider), State::Alert);
+    g.abandon_unreachable_alert(raider, player);
+    g.settle_awareness();
+    assert_eq!(g.awareness.state(raider), State::Normal);
+    g.time += fnv_game::awareness::Timers::default().alarm + 1.0;
+    g.observe_threat(raider, player, &noticed, [5000.0, 5000.0, 1000.0]);
+    g.settle_awareness();
+    assert_eq!(g.awareness.state(raider), State::Alert);
 }

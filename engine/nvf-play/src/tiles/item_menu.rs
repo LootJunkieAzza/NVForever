@@ -26,13 +26,13 @@ pub struct Paths {
 pub const SIDES: [Side; 2] = [Side::Container, Side::Player];
 
 /// [design] Check the paths and row children each adapter writes or reads.
-pub fn built(ui: &Ui, layout: &Paths, paths: Vec<String>, children: &[(&str, &str)]) -> Tiled {
+pub fn built(ui: &Ui, paths: Vec<String>, check_row: impl FnOnce() -> Tiled) -> Tiled {
     for path in &paths {
         if ui.find_tile(path).is_none() {
             return Tiled::No(format!("{path} missing"));
         }
     }
-    list::template_has(ui, layout.menu, layout.template, layout.row, children)
+    check_row()
 }
 
 /// A row as shown.
@@ -186,8 +186,8 @@ pub fn write_lists(ui: &mut Ui, s: &Snapshot, st: &mut MenuTiles) {
             }
             if s.ysi_icons {
                 fnv_game::ui_ysi::apply_row_icon(ui, &fnv_ui::MemSource::default(), row.tile, shown.ysi.as_ref());
-            } else if let Some(existing) = list::child(ui, row.tile, fnv_game::ui_ysi::YSI_IMAGE_TILE) {
-                ui.unload_tile(existing);
+            } else {
+                fnv_game::ui_ysi::remove_row_icon(ui, row.tile);
             }
         }
         set(ui, st.paths.titles[i], "string", Value::Str(s.titles[i].clone()));

@@ -58,6 +58,12 @@ pub enum Action {
     /// Stimpak); `None`: this player has nothing to revive with. Never offered outside
     /// co-op [design].
     Revive { with: Option<String> },
+    /// Another player in co-op [design]: E opens the interaction wheel
+    /// (`crate::coop_social`), not the world's activation.
+    Player,
+    /// An NPC in a conversation with another player (co-op): E only says to wait for
+    /// them (`host`: that player's name) [design: one conversation per NPC].
+    HostOnly { host: String },
     /// A knocked-out companion a Stimpak gets up (the player's Revive Unconscious
     /// Companions tweak, docs/design/tweaks.md).
     ReviveCompanion,
@@ -121,6 +127,10 @@ impl Action {
             Action::Inaccessible => "Inaccessible".into(),
             // [design: the game's own rollover with the verb]
             Action::Revive { .. } => "Revive".into(),
+            // [design: an interact prompt, as Talk is on NPCs]
+            Action::Player => "Interact".into(),
+            // [design: "Wait for <name>"]
+            Action::HostOnly { host } => trf("Wait for {host}", &[("host", host)]),
             // Our word for the tweak's prompt.
             Action::ReviveCompanion => "Revive".into(),
         }
@@ -231,9 +241,24 @@ pub fn effects(a: &Activation, target: u32, name: &str, index: &WorldIndex, name
     out
 }
 
+/// The effects of a drink from a water source: the drink is what the activation did
+/// (`fnv_game::Game::drink_from`), so no "nothing happens" line follows it (#5896).
+pub fn drank(effects: &mut Vec<Effect>) {
+    effects.retain(|e| !matches!(e, Effect::Message(m) if m.ends_with(": nothing happens")));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_drink_says_nothing_happens_no_more() {
+        let a = Activation { outcome: Outcome::Activated, unlocked_with: None, script: None };
+        let mut e = effects(&a, 1, "Water Fountain", &index(), |_| String::new());
+        assert_eq!(e.len(), 1, "an activator with no script: {e:?}");
+        drank(&mut e);
+        assert!(e.is_empty(), "{e:?}");
+    }
     use fnv_world::Cell;
 
     const WORLD: u32 = 0xDA726; // any FormID: the synthetic worldspace

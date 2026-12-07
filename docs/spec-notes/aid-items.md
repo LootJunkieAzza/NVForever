@@ -473,6 +473,22 @@ Rules (`crates/fnv-game/src/needs.rs`):
   reached, added as AddSpell adds it; when the value falls below, it goes (RemoveSpell)
   and the lower stage's comes [hypothesis]. Rads' stages hold in every mode; the needs'
   only in Hardcore, and go when Hardcore is turned off [hypothesis].
+- [design: #5305] An instant drink that restores dehydration during MenuMode also
+  updates the player's dehydration stage. When enabled, the existing dehydration
+  corner notification is queued with that change while the menu or dialogue holds
+  play. This can change when it appears and its order among notifications after play
+  resumes. The regular game-mode needs tick and timed aid effects still wait for play
+  to resume.
+
+  The December 1, 2026 NVForever pilot (`boulder-city-hardcore`, main `6d4b01df2`,
+  normal speed) recorded dehydration at 139.65 after two drinks in the live run.
+  Step 47's `player.IsSpellTarget 0015FA1C` still returned 1, compared with 0 in
+  the headless run. [#5305 pilot report](https://github.com/LootJunkieAzza/NVForever/issues/5305)
+
+  The needs tick is gated on GameMode, so the old build would reconcile the stage on
+  the first eligible needs tick after Goodbye when play resumed. That timing is
+  inferred from the gate. The original game's timing for a drink used in a menu remains
+  an observer check.
 - Turning Hardcore off (SetHardcore 0, or the settings page's Gameplay switch "Hardcore
   mode", `hardcore` in `NVForever.ini`) also sets the three needs back to 0 at once, so
   their stages' effects go with them and the needs start from nothing if it is turned
@@ -635,3 +651,20 @@ An aid item's EFFECTS card (pipboy.md §5) is what using it would do to the play
   owner's screenshot, its record's instant effect 30, which fits a Medicine potency near
   1.33].
 - Without the scripts' game the record's effects are listed as before (no conditions).
+
+### Wave 6D-7 Confirmed Aid & Hardcore Observations (2026-11-25)
+- **Potency rounding and detrimental effect exclusion** [observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging, catalog `tools/capture/nvse/catalogs/wave6d7_actors_avs_aid_slots_observed.json`, probe `w6d7_13_aid_potency_rounding_detrimental_and_dual_flag`]: Stimpak Medicine scaling floors each effect (`stim(m33=58.00,m100=90.00,bh=95.00)`); `Beer` at Survival `100` scales beneficial STR/CHA to `+3` while leaving detrimental INT at `-1.00` (`beerSrv100(dS=3.00,dC=3.00,dI=-1.00)`).
+- **Repeat ingestible duration extension without magnitude stacking** [observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging, catalog `tools/capture/nvse/catalogs/wave6d7_actors_avs_aid_slots_observed.json`, probe `w6d7p2_15_stacking_durations_fixed`]: consuming a second `Buffout` or `NukaCola` extends duration without stacking magnitude (`buf(s=8.0->10.0->10.0,n=3->3,l=239.9->479.9,d=240.0->480.0)|nuka(n=1->1,d=25.0->50.0)`).
+- **Usage monitor accumulation** [observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging, catalog `tools/capture/nvse/catalogs/wave6d7_actors_avs_aid_slots_observed.json`, probe `w6d7_16_usage_monitor_addiction_and_withdrawal_sate`]: `GetSpellUsageNum` advances across two `Buffout` uses (`usage(0->30->60)|wd(has=0,str=5.0->5.0)|sate(has=0,str=7.0)|fix(wb=0,wj=0,str=5.0)`).
+- **Disabled actor abilities and `SetObjectEffect` timing** [observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging, catalog `tools/capture/nvse/catalogs/wave6d7_actors_avs_aid_slots_observed.json`, probe `w6d7p2_21_disable_ability_and_setobjecteffect_settled`]: `Disable` suspends an NPC's Ability DR and `Enable` restores it (`disDR(en=25.0,dis=0.0,re=25.0)`); in original FNV `SetObjectEffect` on worn armor required re-equipping (`armo(p0=5.0,live=5.0,re=6.0)|expl(weapE=00044B30,ret=1,chg=0)`), while NVForever intentionally resyncs worn enchantments immediately (§13 item 9).
+- **`SetHardcore 0` stage spell clearing & `IsAlwaysHardcore`** [observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging, catalog `tools/capture/nvse/catalogs/wave6d7_actors_avs_aid_slots_observed.json`, probe `w6d7_23_hardcore_toggle_need_reset_and_always_hardcore`]: `SetHardcore 0` clears active need stage spells (`hcOff(d=0.0,h=0.0,s=0.0,sp=1->0)`) and flips `IsAlwaysHardcore` (`always(1->0)`). Note: original FNV hid needs at `0.0` while preserving underlying values on `SetHardcore 1` (`hcBack(d=250.0,h=250.0,s=250.0,sp=0)`); NVForever retains the 2026-10-25 owner policy clearing needs on `SetHardcore 0`.
+- **Radiation and Dehydration stage boundaries** [observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging, catalog `tools/capture/nvse/catalogs/wave6d7_actors_avs_aid_slots_observed.json`, probe `w6d7_24_rads_and_needs_stage_thresholds_and_replacement`]: stage 1 is absent at `199` and active at `200`, stage 4 (`800`) replaces stage 1, clearing to `0` removes stages, and Deadly Dehydration applies its stat penalties (`rad(199=0,200=1,800=0/1,clr=0)|deh(199=0,200=1,800=0/1,clr=0)|d800(e=-5.0,p=-2.0,i=0.0)`).
+- **`GetHardcoreTracking` / `ToggleHardcoreTracking` live return values** [observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging, catalog `tools/capture/nvse/catalogs/wave6d7_actors_avs_aid_slots_observed.json`, probe `w6d7p2_25b_hardcore_tracking_toggle`]: JIP `GetHardcoreTracking` read `0` initially and `1` after `ToggleHardcoreTracking 0` (`trk(hc0=0,hc1=0,s1=0,s0=1)|sp(at0=1,at1=1)`).
+
+### Loaded actor lookup
+
+[design] Ability and worn-effect updates use current-cell buckets for created
+actors and actors away from their authored placements. A touched reference
+replaces its previous bucket membership. Current presence and package checks
+still decide eligibility, and actors with active or dispelled effects still get
+the cleanup pass when they leave loaded cells.

@@ -9,6 +9,7 @@ use fnv_sim::FormId;
 use serde_json::Value as Json;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+
 /// Number of JIP LN weapon sound slots (`0..=13`: `SNAM` 0/1, `XNAM`, `NAM7`, `TNAM`,
 /// `NAM6`, `UNAM`, `NAM9`, `NAM8`, `WMS1` 0/1, `WMS2`, `YNAM`, `ZNAM`)
 /// [documented: GECK wiki GetWeaponSound / SetWeaponSound].
@@ -18,7 +19,7 @@ pub const WEAPON_SOUND_SLOTS: usize = 14;
 /// ([`Game::weapon_sound_changes`]), indexed by JIP `soundID` `0..=13`.
 ///
 /// - `None`: script left this slot at its authored record value.
-/// - `Some(None)`: script cleared this slot (`SetWeaponSound weap id` / null).
+/// - `Some(None)`: script cleared this slot by omitting `newSound` (`SetWeaponSound weap id`; explicit `0` is a no-op).
 /// - `Some(Some(sound))`: script replaced this slot with `sound` (a `SOUN` or cloned `SOUN`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WeaponSoundChange {
@@ -132,6 +133,7 @@ pub struct GapsState {
     pub equipped_model_reloads: BTreeMap<FormId, u32>,
 }
 
+
 impl GapsState {
     pub(crate) fn queue_equipped_model_reload(&mut self, actor: FormId, mask: u32) {
         if mask == 0 {
@@ -164,6 +166,11 @@ impl GapsState {
 }
 
 impl Game<'_> {
+    /// Player biped slots hidden by `ToggleBipedSlotVisibility`, as BMDT bits.
+    pub fn hidden_biped_slots_mask(&self) -> u32 {
+        self.gaps.hidden_slots.iter().fold(0, |mask, &slot| mask | (1 << slot))
+    }
+
     /// Queue a one-shot `ReloadEquippedModels` slot bitmask for `actor` (OR-coalescing
     /// repeated calls in the same frame; `PLAYER_REF` is never evicted) [design].
     pub(crate) fn queue_equipped_model_reload(&mut self, actor: FormId, mask: u32) {
@@ -232,14 +239,14 @@ fn parse_weapon_sound_slot(args: &[XVal], k: usize) -> Option<u8> {
 }
 
 /// Parses `SetWeaponSound`'s optional `newSound` argument:
-/// - `Some(None)` when omitted or explicitly null (`0`) -> clear slot.
+/// - `Some(None)` when omitted -> clear slot.
 /// - `Some(Some(id))` when a non-zero form/integer ID is supplied -> validate as `SOUN`.
-/// - `None` when a malformed non-null argument (string, negative/fractional number, etc.) is
-///   supplied -> reject without mutating state.
+/// - `None` when explicit null (`0`) or a malformed argument is supplied -> no-op
+///   [observed: `w6d2_03_weapon_sound_slots_and_clone`].
 fn parse_weapon_sound_arg(args: &[XVal], k: usize) -> Option<Option<FormId>> {
     match args.get(k) {
-        None | Some(XVal::Ref(0)) => Some(None),
-        Some(XVal::Num(x)) if *x == 0.0 => Some(None),
+        None => Some(None),
+        Some(XVal::Ref(0)) => None,
         Some(XVal::Ref(r)) => Some(Some(FormId(*r))),
         Some(XVal::Num(x)) if x.is_finite() && *x >= 1.0 && *x <= u32::MAX as f64 && x.fract() == 0.0 => Some(Some(FormId(*x as u32))),
         _ => None,
@@ -416,11 +423,12 @@ fn weapon_target(g: &mut Game, subject: Option<FormId>, args: &[XVal]) -> (FormI
 /// (matching `fnv_combat::data::WeaponStats::modded`): additive base damage bonus
 /// (`Increase Weapon Damage`, 1) and multiplicative attack-rate factor (`Increase Rate of
 /// Fire`, 8).
-fn weapon_mod_bonuses(g: &Game, w: FormId, mods: u8) -> (f64, f64) {
+fn weapon_mod_bonuses(g: &Game, w: FormId, mods: u8) -> (f64, f64, f64) {
     let mut damage_bonus = 0.0;
     let mut rate_mult = 1.0;
+    let mut split_mult = 1.0;
     if mods == 0 {
-        return (damage_bonus, rate_mult);
+        return (damage_bonus, rate_mult, split_mult);
     }
     for slot in 1u8..=3 {
         if mods & (1 << (slot - 1)) == 0 {
@@ -432,10 +440,12 @@ fn weapon_mod_bonuses(g: &Game, w: FormId, mods: u8) -> (f64, f64) {
             Some(XVal::Num(n)) if n as i64 == 1 => damage_bonus += val,
             Some(XVal::Str(s)) if s == "Increase Rate of Fire" => rate_mult *= (1.0 + val).max(0.0),
             Some(XVal::Num(n)) if n as i64 == 8 => rate_mult *= (1.0 + val).max(0.0),
+            Some(XVal::Str(s)) if s == "Split Beam" => split_mult *= 1.3,
+            Some(XVal::Num(n)) if n as i64 == 12 => split_mult *= 1.3,
             _ => {}
         }
     }
-    (damage_bonus, rate_mult)
+    (damage_bonus, rate_mult, split_mult)
 }
 
 /// A weapon's damage by JohnnyGuitar's rules: the base damage (plus attached `Increase
@@ -449,8 +459,11 @@ fn weapon_mod_bonuses(g: &Game, w: FormId, mods: u8) -> (f64, f64) {
 /// and attached weapon mods].
 fn weapon_damage(g: &mut Game, actor: FormId, w: FormId, condition: Option<f32>, mods: u8) -> (f64, f64) {
     use crate::actor_values::{MELEE_DAMAGE, MELEE_WEAPONS, UNARMED, UNARMED_DAMAGE};
-    let (mod_damage, _) = weapon_mod_bonuses(g, w, mods);
-    let mut damage = crate::nvse::record_value(g, w, "DATA", "base_damage").and_then(|v| v.num().ok()).unwrap_or(0.0) + mod_damage;
+    let (mod_damage, _, split_mult) = weapon_mod_bonuses(g, w, mods);
+    let weap_mult = crate::combat::setting(g, "fDamageWeaponMult", 1.0);
+    let skill_base = crate::combat::setting(g, "fDamageSkillBase", 0.5);
+    let skill_mult = crate::combat::setting(g, "fDamageSkillMult", 0.5);
+    let mut damage = (crate::nvse::record_value(g, w, "DATA", "base_damage").and_then(|v| v.num().ok()).unwrap_or(0.0) + mod_damage) * weap_mult;
     if let Some(c) = condition {
         if !g.tweaks.no_condition_damage_penalty {
             let threshold = if g.tweaks.no_condition_damage_buffer { 1.0 } else { f64::from(fnv_sim::inventory::CONDITION_DAMAGE_THRESHOLD) };
@@ -459,14 +472,16 @@ fn weapon_damage(g: &mut Game, actor: FormId, w: FormId, condition: Option<f32>,
             damage *= factor;
         }
     }
-    let skill_code = g.data.weapon_skills.get(&w).map(|&s| s as u16);
+    let base_w = g.unclone(w);
+    let skill_code = g.data.weapon_skills.get(&base_w).map(|&s| s as u16);
     let skill = skill_code.and_then(|s| crate::functions::actor::actor_value(g, actor, s).ok()).unwrap_or(0.0);
-    let scaled = damage * (0.5 + skill.clamp(0.0, 100.0) / 200.0);
-    let hit = match skill_code {
+    let scaled = damage * (skill_base + skill_mult * skill.clamp(0.0, 100.0) / 100.0);
+    let raw_hit = match skill_code {
         Some(MELEE_WEAPONS) => scaled + crate::functions::actor::actor_value(g, actor, MELEE_DAMAGE).unwrap_or(0.0),
         Some(UNARMED) => damage + crate::functions::actor::actor_value(g, actor, UNARMED_DAMAGE).unwrap_or(0.0),
-        _ => scaled,
+        _ => scaled * split_mult,
     };
+    let (hit, _) = g.entry_point_with(actor, crate::perks::CALCULATE_WEAPON_DAMAGE, &[Some(w)], raw_hit);
     (scaled, hit)
 }
 
@@ -692,7 +707,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         }
         // MGEF DATA [observed: gaps3, RestoreHealth archetype 0, actor value 16, flags
         // 112 so bits 0–3 read 0].
-        "getbaseeffectarchetype" => XVal::Num(form(args, 0).and_then(|f| g.magic_effect_def(f)).map_or(0, |m| m.archetype) as f64),
+        "getbaseeffectarchetype" => XVal::Num(form(args, 0).and_then(|f| g.magic_effect_def(f)).map_or(-1.0, |m| m.archetype as f64)),
         "getbaseeffectav" => XVal::Num(form(args, 0).and_then(|f| g.magic_effect_def(f)).and_then(|m| m.actor_value).map_or(-1.0, f64::from)),
         "getbaseeffectflag" => {
             // SetBaseEffectFlag's change first (`crate::nvse_jip8`).
@@ -819,8 +834,9 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             })
         }
         // `av [type]`: the modifiers, not the damage [observed: gaps5, Health reads 0 on
-        // every filter before and after DamageAV 30]; 0 the permanent one, 1 the
-        // temporary one, none both [hypothesis: the filters' meanings].
+        // every filter before and after DamageAV 30]; JIP filter codes [observed 2026-11-25:
+        // w6d7_02 & w6d7p3_02]: 0 = 0.0, 1 = temporary/effect modifier, 2 = permanent
+        // ModAV modifier, 3 or omitted = perm + temp.
         "getactorvaluemodifier" => {
             let a = subject.unwrap_or(FormId::PLAYER_REF);
             let code = match args.first() {
@@ -831,13 +847,17 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
                 },
                 _ => return Some(Ok(zero)),
             };
-            let parts = crate::functions::actor::actor_value_parts(g, a, code).map(|p| p[1]).unwrap_or(0.0);
+            // JIP filter codes [observed 2026-11-25: w6d7_02 & w6d7p3_02]:
+            // 0 = 0.0, 1 = temp/effect modifier, 2 = permanent ModAV modifier, 3 or omitted = perm + temp.
+            let perm = crate::functions::actor::actor_value_parts(g, a, code).map(|p| p[1]).unwrap_or(0.0);
             let temp = crate::functions::actor::temporary(g, a, code);
             XVal::Num(match args.get(1) {
-                Some(XVal::Num(t)) if *t == 0.0 => parts,
+                Some(XVal::Num(t)) if *t == 0.0 => 0.0,
                 Some(XVal::Num(t)) if *t == 1.0 => temp,
+                Some(XVal::Num(t)) if *t == 2.0 => perm,
+                Some(XVal::Num(t)) if *t == 3.0 => perm + temp,
                 Some(XVal::Num(_)) => 0.0,
-                _ => parts + temp,
+                _ => perm + temp,
             })
         }
         // ---- base forms ----
@@ -936,11 +956,24 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         // Critical Chance and does not change with the skill; fists 0].
         "getcalculatedweapondps" => {
             let (a, w, cond, mods) = weapon_target(g, subject, args);
-            let (_, rate_mult) = weapon_mod_bonuses(g, w, mods);
-            let shots = json_num(g.data.record_field(w, "DNAM", "attack_shots_per_sec")) * rate_mult;
+            let (_, rate_mult, _) = weapon_mod_bonuses(g, w, mods);
+            let flags1 = crate::nvse::record_value(g, w, "DNAM", "flags1").and_then(|v| v.num().ok()).unwrap_or(0.0) as u64;
+            let automatic = flags1 & (1 << 1) != 0;
+            let fire_rate = crate::nvse::record_value(g, w, "DNAM", "fire_rate").and_then(|v| v.num().ok()).unwrap_or(0.0);
+            let shots = if automatic && fire_rate > 0.0 {
+                fire_rate * rate_mult
+            } else {
+                crate::nvse::record_value(g, w, "DNAM", "attack_shots_per_sec").and_then(|v| v.num().ok()).unwrap_or(0.0) * rate_mult
+            };
             let chance = crate::functions::actor::actor_value(g, a, crate::actor_values::CRITICAL_CHANCE).unwrap_or(0.0).max(0.0) / 100.0;
+            let raw_mult = crate::nvse::record_value(g, w, "CRDT", "crit_percent_mult").and_then(|v| v.num().ok()).unwrap_or(0.0);
+            let crit_mult = if automatic && fire_rate > 0.0 && !g.tweaks.crit_ignores_fire_rate {
+                raw_mult / fire_rate
+            } else {
+                raw_mult
+            };
             let crit = crate::nvse::record_value(g, w, "CRDT", "critical_damage").and_then(|v| v.num().ok()).unwrap_or(0.0)
-                * crate::nvse::record_value(g, w, "CRDT", "crit_percent_mult").and_then(|v| v.num().ok()).unwrap_or(0.0)
+                * crit_mult
                 * g.tweaks.crit_damage_scale;
             XVal::Num((weapon_damage(g, a, w, cond, mods).0 + chance * crit) * shots)
         }
@@ -951,11 +984,15 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             g.field_overrides.insert((f, "DESC/".into()), XVal::Str(text(args, 1)));
             XVal::Num(1.0)
         }
-        // The value GetValue reads (DATA value); returns 0 [observed: gaps6, 999 reads
-        // back].
+        // Writes ENIT/value for ALCH ingestibles and DATA/value for other forms so
+        // GetValueAlt reads back the updated value on Stimpaks/aid items too [observed:
+        // gaps6, 999 reads back; 2026-11-25, FNV 1.4.0.525 + JIP LN 57.30,
+        // w6d9_39_item_value_setitemvalue_getvaluealt_setvaluealt:
+        // weap(750:750->888:888)|armo(160:160->444:444)|misc(1:1)|stim(0:75->0:123)].
         "setvaluealt" => {
             if let Some(f) = form(args, 0) {
-                g.field_overrides.insert((f, "DATA/value".into()), XVal::Num(num(args, 1, 0.0)));
+                let key = if g.data.sig(g.unclone(f)) == Some(*b"ALCH") { "ENIT/value" } else { "DATA/value" };
+                g.field_overrides.insert((f, key.into()), XVal::Num(num(args, 1, 0.0)));
             }
             zero
         }
@@ -998,9 +1035,12 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         }
         "getprojectileexplosion" => XVal::Ref(form(args, 0).and_then(|f| g.projectile_traits(f)).and_then(|t| t.explosion).map_or(0, |e| e.0)),
         "setprojectileexplosion" => {
-            if let (Some(f), Some(e)) = (form(args, 0), form(args, 1)) {
-                if g.data.sig(g.unclone(f)) == Some(*b"PROJ") && g.data.sig(g.unclone(e)) == Some(*b"EXPL") {
-                    g.field_overrides.insert((f, "DATA/explosion".into()), XVal::Ref(e.0));
+            if let Some(f) = form(args, 0).filter(|&f| g.data.sig(g.unclone(f)) == Some(*b"PROJ")) {
+                if args.len() < 2 {
+                    g.field_overrides.insert((f, "DATA/explosion".into()), XVal::Ref(0));
+                } else if let Some(e) = form(args, 1) {
+                    let next = if g.data.sig(g.unclone(e)) == Some(*b"EXPL") { e.0 } else { 0 };
+                    g.field_overrides.insert((f, "DATA/explosion".into()), XVal::Ref(next));
                 }
             }
             zero
@@ -1012,25 +1052,18 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             XVal::Num(if a == FormId::PLAYER_REF || g.package_actors().contains(&a) { 0.0 } else { 3.0 })
         }
         // `persistent:0/1`: sets or clears the persistent record flag (0x400) on the
-        // calling reference (including `FormId::PLAYER_REF`) for the session
-        // [documented: GECK wiki SetPersistent; observed: gaps6 returns 0; Fallout: New
-        // Vegas 1.4.0.525 + xNVSE 6.4.9 + JIP LN 57.30, 2026-11-24, `GSDocMitchellHouse`
+        // calling reference (including `FormId::PLAYER_REF`)
+        // [documented: GECK wiki SetPersistent]. The zero return is a [hypothesis]
+        // retained from legacy pre-catalog gaps6 (tools/capture/jip_probes.py,
+        // persistent.doc); no committed catalog print probe verifies that return.
+        // [observed: Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + JIP LN 57.30, 2026-11-24, `GSDocMitchellHouse`
         // (`0x00103DF9`), 10 official base masters, `w4d_06_player_setpersistent_0`
         // (`tools/capture/nvse/catalogs/wave4d_extenders.json`, #3679):
         // `PROBE|w4d_06_player_setpersistent_0|p0=1,after0=0,after1=1`; no DLL or source
-        // consulted; hypothesis: session-only lifetime across save/load].
+        // consulted]. The explicit override belongs to the save [design, #3705].
         "setpersistent" => {
             if let Some(r) = subject {
-                let on = num(args, 0, 0.0) != 0.0;
-                let cur = crate::nvse_other::record_flags_of(g, r)
-                    | if g.persistent(r) { fnv_sim::refs::FLAG_PERSISTENT } else { 0 };
-                let next = if on {
-                    cur | fnv_sim::refs::FLAG_PERSISTENT
-                } else {
-                    cur & !fnv_sim::refs::FLAG_PERSISTENT
-                };
-                g.other.flags.insert(r, next);
-                g.other.persistent_overrides.insert(r, on);
+                g.set_record_flag_bits(r, fnv_sim::refs::FLAG_PERSISTENT, num(args, 0, 0.0) != 0.0);
             }
             zero
         }
@@ -1039,10 +1072,10 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         // order of the condition values].
         "cripplelimb" => {
             let a = subject.unwrap_or(FormId(0));
-            // Perception, Endurance, Left/Right Attack, Left/Right Mobility Condition
-            // (25–30).
+            // Perception, Endurance, Left/Right Attack, Left/Right Mobility, Brain Condition
+            // (25–31) [observed: w6d6p2_40_cripple_limb_all_indices].
             let code = match num(args, 0, -1.0) as i64 {
-                k @ 0..=5 => 25 + k as u16,
+                k @ 0..=6 => 25 + k as u16,
                 _ => return Some(Ok(zero)),
             };
             let now = crate::functions::actor::actor_value(g, a, code).unwrap_or(0.0);
@@ -1175,9 +1208,11 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
                 _ => XVal::Num(f64::from(f32::MAX)),
             }
         }
-        // The player's teammates; none is no array [observed: gaps2, ar_Null].
+        // The player's living teammates (excluding dead and Player); none is no array
+        // [observed: gaps2, ar_Null; 2026-11-25, FNV 1.4.0.525,
+        // w6d8_13_teammate_count_vs_getteammates_on_death: c2=2 a2=2 deadA=1 tmA=0 c1=1 a1=1 plrTm=0 cPlr=0].
         "getteammates" => {
-            let t: Vec<XVal> = g.extra.iter().filter(|(_, e)| e.teammate).map(|(r, _)| XVal::Ref(r.0)).collect();
+            let t: Vec<XVal> = g.teammates().into_iter().map(|r| XVal::Ref(r.0)).collect();
             if t.is_empty() { zero } else { list(g, t) }
         }
         // 0 the actors in the loaded cells, 3 the others; 1 and 2 none here, no array
@@ -1217,7 +1252,13 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             let refs = refs.into_iter().map(|r| XVal::Ref(r.0)).collect();
             list(g, refs)
         }
-        "isincombatwith" => yes(subject.zip(form(args, 0)).is_some_and(|(a, t)| g.combat_target_of(a) == Some(t))),
+        // True for any active combat target of `a`, not only its primary target
+        // [observed: 2026-11-25, FNV 1.4.0.525 + JIP LN 57.30,
+        // w6d8p2_19_combat_multi_target_active: wB=1 wC=1 priB=1 priC=0 tgtSz=2].
+        "isincombatwith" => yes(subject.zip(form(args, 0)).is_some_and(|(a, t)| {
+            g.combat_target_of(a) == Some(t)
+                || g.awareness.get(a).is_some_and(|x| x.state.in_combat() && x.targets.contains_key(&t))
+        })),
         "setactorgravitymult" => {
             if let Some(r) = subject {
                 g.gaps.gravity.insert(r, num(args, 0, 1.0));
@@ -1285,11 +1326,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         }
         // All its effects hostile and detrimental (MGEF flags 1 and 4) [documented:
         // GetIsPoison; observed: gaps7, Silver Sting 1, the stimpak 0].
-        "getispoison" => {
-            let f = form(args, 0).unwrap_or(FormId(0));
-            let effects = g.data.effect_items.get(&g.unclone(f)).map(Vec::as_slice).unwrap_or_default();
-            yes(!effects.is_empty() && effects.iter().all(|e| g.magic_effect_def(e.effect).is_some_and(|m| m.flags & 0x5 == 0x5)))
-        }
+        "getispoison" => yes(form(args, 0).is_some_and(|f| g.is_poison(f))),
         "isarmoraddon" => yes(form(args, 0).is_some_and(|f| g.data.sig(f) == Some(*b"ARMA"))),
         // A form type an inventory holds [documented: GetIsItem].
         "getisitem" => {
@@ -1549,10 +1586,27 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         // `typeCode [modIndex]`: the loaded forms of the type in the game's order
         // (`GameData::forms_of_type`), of one plugin when given [observed: gaps1, weapons
         // 496 in all, 265 of FalloutNV.esm; aid 226 and 189].
+        // Any type code GetType gives (`data::loaded_type_code`); a mod index of -1 is
+        // every plugin [observed: Securitrons On Alert passes `GetLoadedTypeArray 43 -1` and
+        // `60 -1` to reach every Securitron; hypothesis: -1 means no filter]. Placed
+        // references (58 REFR … 64 PFLA) are those of the loaded cells and the persistent
+        // ones, as GetFormRefs counts them, in form order [hypothesis].
         "getloadedtypearray" => {
             let code = num(args, 0, -1.0) as i32;
-            let plugin = args.get(1).map(|_| num(args, 1, 0.0) as u32);
-            let forms: Vec<FormId> = g.data.forms_of_type(code).into_iter().filter(|f| plugin.is_none_or(|p| f.0 >> 24 == p)).collect();
+            let plugin = args.get(1).map(|_| num(args, 1, 0.0)).filter(|&p| p >= 0.0).map(|p| p as u32);
+            let mut forms = match ref_sig_of_code(code) {
+                Some(sig) => loaded_refs_of(g, sig),
+                None => g.data.forms_of_type(code),
+            };
+            // Cells (57): the interiors and the exterior cells loaded now, not every
+            // exterior cell of every worldspace [documented: GetLoadedType, cells only
+            // interiors; hypothesis: the original holds an exterior cell only while it is
+            // loaded. Interior Fog Void Fix walks `GLTA 57` erasing from the front: with
+            // every exterior cell listed it took 15 s at each start].
+            if code == 57 {
+                forms.retain(|c| g.world.placed.world_of(*c).is_none() || g.loaded_cells.contains(c));
+            }
+            let forms: Vec<FormId> = forms.into_iter().filter(|f| plugin.is_none_or(|p| f.0 >> 24 == p)).collect();
             let forms = forms.into_iter().map(|f| XVal::Ref(f.0)).collect();
             list(g, forms)
         }
@@ -1563,7 +1617,10 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             let cap = crate::functions::actor::actor_value(g, a, crate::actor_values::CARRY_WEIGHT).unwrap_or(0.0);
             XVal::Num(if cap > 0.0 { w / cap * 100.0 } else { 0.0 })
         }
-        "gethardcoretracking" => yes(!g.jip2.hardcore_tracking_off),
+        // Tracking is on while Hardcore is and ToggleHardcoreTracking has not turned it
+        // off [observed: gaps7 hctracking reads 0 in a game that is not Hardcore, where
+        // gaps5 save.hardcore reads 0, issue #2130].
+        "gethardcoretracking" => yes(g.hardcore() && !g.jip2.hardcore_tracking_off),
         // `frames "source"` (formatted by the VM, `%r` a new line): the lines run on the
         // calling reference, the player when there is none, at once for 0, else that many
         // frames later [documented: RunScriptSnippet; observed: gaps10, "ModAV Luck 1"
@@ -1584,7 +1641,13 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             let f = form(args, 0).unwrap_or(FormId(0));
             let Some(m) = IMPACT_MATERIALS.get(num(args, 1, -1.0).max(-1.0) as usize).filter(|_| num(args, 1, -1.0) >= 0.0) else { return Some(Ok(XVal::Ref(0))) };
             if name == "setimpactdatasetform" {
-                g.field_overrides.insert((f, format!("DATA/{m}")), XVal::Ref(form(args, 2).map_or(0, |x| x.0)));
+                if g.data.sig(g.unclone(f)) == Some(*b"IPDS") {
+                    if args.len() < 3 {
+                        g.field_overrides.insert((f, format!("DATA/{m}")), XVal::Ref(0));
+                    } else if let Some(x) = form(args, 2).filter(|&x| g.data.sig(g.unclone(x)) == Some(*b"IPCT")) {
+                        g.field_overrides.insert((f, format!("DATA/{m}")), XVal::Ref(x.0));
+                    }
+                }
                 return Some(Ok(zero));
             }
             match crate::nvse::record_value(g, f, "DATA", m) {
@@ -1654,7 +1717,21 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             let ok = g.world.inventory_mut(c).is_ok_and(|inv| {
                 let Some((_, e, _)) = inv.groups().find(|(i, _, _)| *i == it) else { return false };
                 if name == "setweaponrefmodflags" {
-                    inv.set_mods_one(it, e, v.clamp(0.0, 255.0) as u8)
+                    // Valid mod bitmask is 0..=7; out-of-range values (< 0 or > 7) return 0
+                    // without mutating existing flags [observed: 2026-11-25, Fallout: New
+                    // Vegas 1.4.0.525 + xNVSE 6.4.9 + JIP LN 57.30,
+                    // `w6d4_01_weapon_ref_mod_flags_edges` & `w6d4p3_01b_weapon_ref_mod_flags_disambig`
+                    // (`wave6d4_weapon_ref_mod_flags.json`): `r0=1|0->8(r=0,v=0)|5->8(r=0,v=5)|0->255(r=0,v=0)|0->-1(r=0,v=0)|5->-1(r=0,v=5)`;
+                    // hypothesis: fractional inputs truncate toward zero before range check;
+                    // design: non-finite floats return 0 without mutating].
+                    if !v.is_finite() {
+                        return false;
+                    }
+                    let flags = v.trunc() as i64;
+                    if !(0..=7).contains(&flags) {
+                        return false;
+                    }
+                    inv.set_mods_one(it, e, flags as u8)
                 } else {
                     let cond = if num(args, 1, 0.0) != 0.0 { v } else if full > 0.0 { v / full } else { 1.0 };
                     inv.set_condition_one(it, e, cond as f32)
@@ -1732,9 +1809,13 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             let (rise, set) = (t("sunrise_begin"), t("sunset_end"));
             yes(rise != set && (hour < rise || hour >= set))
         }
+        // Non-RCPE returns ar_Null [observed: w6d2p2_29_lutana_list_getters_empty_and_types];
+        // returning ar_Null on an empty valid RCPE is [hypothesis].
         "getrecipeoutputforms" => {
-            let outs: Vec<XVal> = form(args, 0).and_then(|f| crate::nvse_lutana::recipe(g, f)).map(|r| r.outputs.iter().map(|(f, _)| XVal::Ref(f.0)).collect()).unwrap_or_default();
-            list(g, outs)
+            let Some(r) = form(args, 0).and_then(|f| crate::nvse_lutana::recipe(g, f)) else { return Some(Ok(XVal::Array(0))) };
+            let outs: Vec<XVal> = r.outputs.iter().map(|(f, _)| XVal::Ref(f.0)).collect();
+            // [hypothesis: empty valid RCPE returns ar_Null]
+            if outs.is_empty() { XVal::Array(0) } else { list(g, outs) }
         }
         "getactivequest" => XVal::Ref(g.ui.active_quest.map_or(0, |q| q.0)),
         // ---- the player and the interface ----
@@ -1753,8 +1834,11 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             g.emit(crate::trace::EventKind::NoteShown { text, icon, seconds });
             zero
         }
-        // [observed: gaps2, off at the start; on at once, off from the next frame]
+        // [observed: gaps2, off at the start; on at once, off from the next frame;
+        // observed: w6d13_09_menumode_active_menu_paused_button_and_pipboy_light,
+        // returns previous light state lgt(0,0,1,1)]
         "togglepipboylight" => {
+            let was = g.pipboy_light();
             match args.first() {
                 Some(XVal::Num(x)) if *x != 0.0 => {
                     g.gaps.pipboy_light = true;
@@ -1763,11 +1847,13 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
                 Some(XVal::Num(_)) if g.gaps.pipboy_light && g.gaps.light_off_at.is_none() => g.gaps.light_off_at = Some(g.time),
                 _ => {}
             }
-            yes(g.pipboy_light())
+            yes(was)
         }
         // `slot [toggle]`: the slot's visibility, 1 shown [observed: gaps3, slot 2 reads 1].
         "togglebipedslotvisibility" => {
-            let slot = num(args, 0, -1.0).max(0.0) as u32;
+            let Some(slot) = u32::try_from(num(args, 0, -1.0) as i64).ok().filter(|&s| s < 20) else {
+                return Some(Ok(zero));
+            };
             if let Some(XVal::Num(t)) = args.get(1) {
                 if *t == 0.0 {
                     g.gaps.hidden_slots.insert(slot);
@@ -1839,10 +1925,10 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         // Radio and the three add-ons' broadcasts; not the radius stations nor the
         // everywhere stations off the Pip-Boy (Gomorrah's lounge music, EDE's frequency);
         // hypothesis: the order, which was not FormID order].
+        // Works both as Player.GetAvailableRadios and as a bare call without a calling
+        // reference [observed: 2026-11-25, FNV 1.4.0.525 + JIP LN 57.30 + JG 528,
+        // w6d9_20_radio_broadcast_state_and_station_lists: isRad(1,0)|bcast(rnv=0->0->0,emg=0)|all=29|avail(pl=1,bare=1)].
         "getavailableradios" => {
-            if subject.is_none() {
-                return Some(Ok(zero));
-            }
             let mut found: Vec<u32> = g
                 .gaps
                 .radio_sites
@@ -1882,7 +1968,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             let thief = subject.unwrap_or(FormId::PLAYER_REF);
             if let (Some(r), true, false) = (form(args, 0), thief == FormId::PLAYER_REF, num(args, 1, 0.0) != 0.0) {
                 let item = base(g, r);
-                g.player_stole(Some(r), None, item, 1);
+                g.send_stealing_alarm(r, item);
             }
             zero
         }
@@ -1894,12 +1980,12 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
                 None => XVal::Num(-2048.0),
             }
         }
-        // `[max]`: the distance along the crosshair to what it meets (the engine's
+        // `[filter] [maxRange]`: the distance along the crosshair to what it meets (the engine's
         // crosshair ray) [observed: gaps8, 93.84 on the save]; -1 for nothing there
         // [documented: GetReticleRange, -1 when the point is invalid].
         "getreticlerange" => {
             let hit = g.senses.reticle.as_ref().and_then(|r| r.hit);
-            let max = num(args, 0, 0.0);
+            let max = num(args, 1, 0.0);
             XVal::Num(hit.map_or(-1.0, |h| f64::from(h).min(if max > 0.0 { max } else { f64::MAX })))
         }
         // An attack is on the way: the body's attack, follow-through or return action
@@ -1910,7 +1996,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             yes(g.senses.anim.get(&a).and_then(|s| s.action).is_some_and(|x| matches!(x, AnimAction::Attack | AnimAction::FollowThrough | AnimAction::AttackReturn)))
         }
         // [documented: IsPCInCombat] the player is hunted (`awareness`).
-        "ispcincombat" => yes(g.awareness.hunted(FormId::PLAYER_REF)),
+        "ispcincombat" => yes(g.player_in_combat()),
         // `[equipSlot]`: reloads the calling actor's equipped weapon/armour 3D models on
         // the next engine frame (all slots `0..=19` when omitted; single biped slot bit
         // when `0..=19` is given; alias `ReloadModels`) [documented: ReloadEquippedModels].
@@ -1933,8 +2019,15 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         // no such limit, so it answers 1 [design, owner 2026-11-08: TTW's start-up check
         // `GetIsLAA == 0` showed "4GB patch missing" (TTW4GBMissingMessage)].
         "getislaa" => XVal::Num(1.0),
-        // The open menu's code, 0 in game mode [observed: gaps3, 0].
-        "getactivemenumode" => XVal::Num(g.menu.or_else(|| g.menu_open(crate::game::menus::START).then_some(crate::game::menus::START)).map_or(0.0, f64::from)),
+        // The open menu's code, 0 in game mode [observed: gaps3, 0]. Includes open
+        // Dialogue (1009) and the closing menu during OnMenuClose dispatch [design].
+        "getactivemenumode" => XVal::Num(
+            g.menu
+                .or_else(|| g.dialogue.as_ref().map(|_| crate::game::menus::DIALOGUE))
+                .or(g.closing_menu)
+                .or_else(|| g.menu_open(crate::game::menus::START).then_some(crate::game::menus::START))
+                .map_or(0.0, f64::from),
+        ),
         // [observed: gaps3, 1]
         "getglobaltimemultiplier" => XVal::Num(g.ui.time_multiplier.unwrap_or(1.0)),
         // Activation-range object water, through the same effective ACTI/WNAM
@@ -1961,6 +2054,39 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
 /// whose current cell is in `loaded_cells` (including actors moved or walked into a loaded cell)
 /// and live created actors in `loaded_cells`, in FormID order. Unlike `Game::package_actors`,
 /// this excludes actors in unloaded cells that previously chose a package.
+/// The record type of GetLoadedTypeArray's reference codes: 58 REFR … 64 PFLA
+/// [documented: Form Type IDs, docs/spec-notes/ext-forms.md appendix].
+fn ref_sig_of_code(code: i32) -> Option<[u8; 4]> {
+    const REFS: [&[u8; 4]; 7] = [b"REFR", b"ACHR", b"ACRE", b"PMIS", b"PGRE", b"PBEA", b"PFLA"];
+    REFS.into_iter().find(|s| fnv_script::vm::form_type_code(s).is_some_and(|c| i32::from(c) == code)).copied()
+}
+
+/// The record type of a reference: its placed record's, else by its base for one made
+/// in play (an actor base ACHR or ACRE, anything else REFR) [hypothesis].
+fn ref_sig(g: &Game, r: FormId) -> Option<[u8; 4]> {
+    if let Some(p) = g.world.placed.get(r) {
+        return Some(p.sig);
+    }
+    let b = crate::functions::base_of(g, r)?;
+    Some(match g.data.sig(b)? {
+        s if &s == b"NPC_" => *b"ACHR",
+        s if &s == b"CREA" => *b"ACRE",
+        _ => *b"REFR",
+    })
+}
+
+/// The loaded references of record type `sig` for GetLoadedTypeArray: those in the loaded
+/// cells and the persistent ones anywhere, in form order, none deleted [hypothesis: as
+/// GetFormRefs counts them].
+fn loaded_refs_of(g: &Game, sig: [u8; 4]) -> Vec<FormId> {
+    let mut refs: Vec<FormId> = g.loaded_cells.iter().flat_map(|&c| g.refs_in_cell(c, false)).collect();
+    refs.extend(g.world.placed.refs.iter().filter(|&(&r, p)| p.sig == sig && g.persistent(r) && !g.world.peek(r).is_some_and(|s| s.deleted())).map(|(&r, _)| r));
+    refs.sort();
+    refs.dedup();
+    refs.retain(|&r| ref_sig(g, r) == Some(sig));
+    refs
+}
+
 fn loaded_processing_actors(g: &Game) -> std::collections::BTreeSet<FormId> {
     let mut out = std::collections::BTreeSet::new();
     if g.loaded_cells.is_empty() {
@@ -2086,3 +2212,7 @@ mod tests {
         assert_eq!(gaps.take_player_equipped_model_reload(), EQUIP_SLOT_WEAPON_BIT);
     }
 }
+
+#[cfg(test)]
+#[path = "w6d_nvse_gaps_parity_tests.rs"]
+mod w6d_nvse_gaps_parity_tests;

@@ -1,9 +1,11 @@
 # Spec note: the quest lines at the left (quest added, completed, objectives)
 
-**NVForever's words** [design, #2984]: the original's labels are its program's own text,
-not in the data files, so NVForever shows its own: "New quest", "Quest done", "Quest
-failed" and, for a map marker found, "Place found" (`quest_messages::label`). The
-original's words below are kept only to say where its lines stand.
+**The words** (`quest_messages::label`): the original's labels are its program's own
+text, not in the data files. "Quest added" and, for a map marker found, "You have
+discovered" are the original's, seen on its screen [observed: docs/spec-notes/screen-strings-observed.md, #5566].
+"Quest done" and "Quest failed" stay NVForever's own [design, #2984] until the original's
+are seen in the running game: the only picture of "Quest completed" below is a web
+capture.
 
 Tags as in `nif.md`: `[documented]` cites a page or file, `[observed]` says what was
 looked at, `[hypothesis]` is a reading that nothing has confirmed yet. `[design]` marks
@@ -154,3 +156,7 @@ of the second objective screenshot break at the same words.
   `quest message on screen: COMPLETED: Talk to Sunny Smiles in the Prospector Saloon. | Meet Sunny Smiles behind the Prospector Saloon.`
   (the add-on packs' quests are added before, between or after them, each quest's lines
   together), and the sound summary counts their sounds.
+
+## Wave 6D-9 Live Observations (2026-11-25)
+
+- **`ToggleQuestMessages`, `ClearCinematicTextQueue`, `AutoDisplayObjectives`, `setAllReachable`, `Get/SetShowQuestItems`** [observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)` + `ShowOffNVSE Plugin 184`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging (read-only `PrintToConsole`; zero writes to game install or Saves), catalog `tools/capture/nvse/catalogs/wave6d9_dialogue_quests_containers_barter.json`; no DLL, PDB, or third-party source consulted, probe `w6d9_10_quest_messages_toggle_clear_and_autodisplay`: `PROBE|w6d9_10_quest_messages_toggle_clear_and_autodisplay|tqm(q0=1,om=1,off=1:0,rdOff=0)|on=1:0,rdOn=1|sqi(1->0->1)`]: confirms `ToggleQuestMessages` returns current state (`1` enabled) on `-1`/omitted, returns `1` on state flip and `0` on redundant calls, and `GetShowQuestItems`/`SetShowQuestItems` round-trips `1 -> 0 -> 1`.

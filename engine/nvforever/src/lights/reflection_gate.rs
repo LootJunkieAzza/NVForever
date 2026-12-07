@@ -25,7 +25,8 @@
 
 /// The edits [documented: engine/vendor/bevy_pbr/src/render/pbr_functions.wesl, bevy_pbr
 /// 0.20.1, after lights/display_shader.rs `DISPLAY_EDITS`, the sun visibility's and the
-/// ambient occlusion's hooks, none of which touches these lines], in order, each at the
+/// ambient occlusion's hooks; the ambient occlusion's hook rewrites the environment map light
+/// lookup (ssao_lighting/hook.rs `ENV_LIGHT_HOOKED`) but keeps these anchors word for word], in order, each at the
 /// first occurrence of its anchor after the last edit: (anchor, replacement).
 pub const GATE_EDITS: [(&str, &str); 4] = [
     (
@@ -75,16 +76,80 @@ pub const GATE_EDITS: [(&str, &str); 4] = [
 /// `@if(ENVIRONMENT_MAP)` afterwards (a new block in a later Bevy would leak the cube to
 /// every lit shader).
 pub fn gate_patched(source: &str) -> Option<String> {
+    let out = apply_edits(source, &GATE_EDITS).or_else(|| physical_gated(source))?;
+    ungated_blocks(&out).is_empty().then_some(out)
+}
+
+/// [`GATE_EDITS`] on the physical light loop (display_shader.rs `PHYSICAL_EDITS`; Physical
+/// lighting in a run whose world camera gets the reflection cube, lights.rs `gating`): the
+/// specular line takes the physical weight, and the two ambient paths become one. The view's
+/// environment map is then always the reflection cube, whose diffuse light is black by design
+/// (nvf_assets reflection_cube.rs), never the sky's image-based light (physical_ibl.rs makes
+/// none in such a run), so every fragment, a NIF with the opt-in (every NIF main pass has it)
+/// or not, takes the flat ambient that the no-environment-map path gives: Bevy's ambient call
+/// with the diffuse share left to the display weights' block, and that block's flat diffuse
+/// ambient. A fragment that reads the cube (the opt-in and a weight above 0: an authored
+/// material) takes its highlight from the cube, not from the ambient call as well [design,
+/// graphics-enhanced.md §3.25].
+pub const PHYSICAL_GATE_EDITS: [(&str, &str); 6] = [
+    GATE_EDITS[0],
+    (
+        "        indirect_light += environment_light.specular * nvf_ibl_spec_ao;\n    }\n}\n",
+        "        indirect_light += environment_light.specular * nvf_ibl_spec_ao;\n    }\n    }\n}\n",
+    ),
+    (
+        "@if(ENVIRONMENT_MAP)
+    if (enable_ambient && !nvf_display) {
+        indirect_light += ambient::ambient_light(in.world_position, in.N, in.V, NdotV, diffuse_color, F0, perceptual_roughness, diffuse_occlusion);
+    }
+@if(!ENVIRONMENT_MAP)
+    if (enable_ambient) {
+        indirect_light += ambient::ambient_light(in.world_position, in.N, in.V, NdotV, select(diffuse_color, vec3(0.0), nvf_display), F0,",
+        "    // NVForever reflection gate under Physical lighting (nvforever lights/reflection_gate.rs):
+    // the view's environment map is the reflection cube, whose diffuse light is black, so
+    // every fragment takes the flat ambient, as without an environment map; one that reads
+    // the cube takes its highlight from the cube alone.
+    var nvf_ambient_f0 = F0;
+@if(ENVIRONMENT_MAP && NVF_PBR_REFLECT)
+    if specular_occlusion > 0.0 { nvf_ambient_f0 = vec3(0.0); }
+    if (enable_ambient) {
+        indirect_light += ambient::ambient_light(in.world_position, in.N, in.V, NdotV, select(diffuse_color, vec3(0.0), nvf_display), nvf_ambient_f0,",
+    ),
+    GATE_EDITS[2],
+    GATE_EDITS[3],
+    (
+        "        @if(ENVIRONMENT_MAP) {
+            indirect_light *= nvf_w.x;
+            if (view_bindings::light_probes.view_cubemap_index < 0) {
+                let nvf_env_fallback_lin = lighting::nvf_srgb_to_linear_hdr(view_bindings::lights.ambient_color.rgb * view_bindings::view.exposure) * diffuse_occlusion;
+                indirect_light += diffuse_color * nvf_env_fallback_lin * nvf_w.x / max(view_bindings::view.exposure, 1e-6);
+            }
+        }
+        @if(!ENVIRONMENT_MAP) {
+",
+        "        // NVForever reflection gate under Physical lighting: the flat diffuse ambient,
+        // whatever the view's environment map (the reflection cube, black diffuse light).
+        {
+",
+    ),
+];
+
+fn physical_gated(source: &str) -> Option<String> {
+    apply_edits(source, &PHYSICAL_GATE_EDITS)
+}
+
+/// `source` with `edits`, each at the first occurrence of its anchor after the last edit.
+fn apply_edits(source: &str, edits: &[(&str, &str)]) -> Option<String> {
     let mut out = String::with_capacity(source.len() + 512);
     let mut rest = source;
-    for (anchor, text) in GATE_EDITS {
+    for (anchor, text) in edits {
         let at = rest.find(anchor)?;
         out.push_str(&rest[..at]);
         out.push_str(text);
         rest = &rest[at + anchor.len()..];
     }
     out.push_str(rest);
-    ungated_blocks(&out).is_empty().then_some(out)
+    Some(out)
 }
 
 /// The byte offsets of every `@if(ENVIRONMENT_MAP)` in `source` that does not guard the
@@ -93,3 +158,4 @@ pub fn ungated_blocks(source: &str) -> Vec<usize> {
     const PLAIN: &str = "@if(ENVIRONMENT_MAP)";
     source.match_indices(PLAIN).map(|(at, _)| at).filter(|&at| !source[at + PLAIN.len()..].starts_with(" import ")).collect()
 }
+

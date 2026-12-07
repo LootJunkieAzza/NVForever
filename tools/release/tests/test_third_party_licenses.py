@@ -65,6 +65,13 @@ class StreamlineNotice(unittest.TestCase):
         self.assertEqual(out.count(whole), 1, "the notice's full text, once")
         self.assertIn("MIT text of alpha", out, "the packages' texts are still there")
 
+    def test_the_output_includes_the_full_sgsr2_bsd_notice(self):
+        out, _ = tpl.render(self.pkgs, "rustc 1.0.0 (test)")
+        text = (tpl.REPO / "engine" / "vendor" / "sgsr2" / "LICENSE").read_text(encoding="utf-8").strip()
+        self.assertIn("Qualcomm Snapdragon Game Super Resolution 2", out)
+        self.assertIn("SPDX-License-Identifier: BSD-3-Clause", text)
+        self.assertEqual(out.count(text), 1)
+
     def test_the_output_names_no_nvidia_binary(self):
         out, _ = tpl.render(self.pkgs, "rustc 1.0.0 (test)")
         lowered = out.lower()
@@ -76,6 +83,17 @@ class StreamlineNotice(unittest.TestCase):
         out, _ = tpl.render(self.pkgs, "rustc 1.0.0 (test)", notices=())
         self.assertNotIn("Streamline", out)
         self.assertNotIn("not Rust packages", out)
+
+    def test_the_mimalloc_notice_follows_its_opt_in_feature(self):
+        # A default build (the release's) does not hold mimalloc: no notice for it.
+        out, _ = tpl.render(self.pkgs, "rustc 1.0.0 (test)")
+        self.assertNotIn("Microsoft mimalloc", out)
+        self.assertIn("NVIDIA Streamline 2.14.16", out, "notices without a package stay")
+        # A build with the feature `mimalloc` holds libmimalloc-sys: the C library's notice.
+        sys_pkg = package(Path(self.tmp.name) / "libmimalloc-sys", "libmimalloc-sys", "MIT", "MIT text of the bindings")
+        out, _ = tpl.render([*self.pkgs, sys_pkg], "rustc 1.0.0 (test)")
+        self.assertIn("- Microsoft mimalloc (", out)
+        self.assertIn("From: Microsoft mimalloc (engine/nvforever/src/mimalloc-LICENSE)", out)
 
     def test_main_writes_the_notice_for_every_target(self):
         meta = {

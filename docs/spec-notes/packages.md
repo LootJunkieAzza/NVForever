@@ -118,6 +118,8 @@ every PACK and IDLM subrecord of the six masters decodes with nothing left over
 
 ## 2. What the masters hold [observed: `fnvtool ai survey`, six masters]
 
+- **`AddPackageAt` non-`PACK` validation & empty-list append** [observed: 2026-11-25, Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30 (5730) + JohnnyGuitarNVSE 528 + ShowOffNVSE 184, 10 official base masters, GSDocMitchellHouse (0x00103DF9), isolated clean-room staging (read-only PrintToConsole; zero writes to game install or Saves), committed catalog `tools/capture/nvse/catalogs/wave6d8_ai_crime_followers_pickpocket.json`, `w6d8p2_03_package_list_add_remove_doc`: `PROBE|w6d8p2_03_package_list_add_remove_doc|orig=9 cnt0=9 add0=0 cnt1=10 n0=1 addEnd=9 cnt2=11 addHi=-1 addBad=0 cntBad=11 rem0V=1 cnt3=10 emp=0 addEmp=0 cntAE=1 rest=9`; no DLL, PDB, or third-party source consulted]: passing a non-`PACK` form returns `0` without mutating the package list, and appending with index `-1` returns `n.saturating_sub(1)` (`9` when `cnt1=10`, `0` when the list is empty).
+
 - **4,885 packages** (FalloutNV.esm 4,160, DeadMoney 144, HonestHearts 367,
   OldWorldBlues 72, LonesomeRoad 142). 4,872 have a 12-byte PKDT, 13 an 8-byte one
   (which ends after the Fallout behaviour flags: no type-specific flags).
@@ -255,7 +257,15 @@ Day package chosen within the last 24 hours, and whose conditions pass (the acto
 the subject, the package's target as the target); with none valid the actor keeps its
 current list package (§4). `EvaluatePackage` always chooses; the periodic choice leaves
 a Must Complete / Must Reach Location package that has not met its goal, and a Continue
-If PC Near package while the player is in the actor's cell.
+If PC Near package while the player is in the actor's cell. For a type with no done state
+(Guard, Sandbox, Sleep, Eat, Wander, Follow, Accompany: its goal is never met, #2012),
+Must Complete holds for good, but Must Reach Location ends once the actor reaches the
+package's location [design, from the flag's name and the wiki's "Must Complete" wording
+above; issue #6045: TrudyRef's gunfight Guard package `GSTrudyGunfightPackage`, Must Reach
+Location, held her at her post after stage 100 of VMS16 cleared `bGunFightStart`, until a
+script ran EvaluatePackage. FalloutNV.esm has 276 such packages: Guard 34, Sandbox 60,
+Sleep 70, Eat 100, Follow 11, Wander 1, observed with `fnvtool ai packages` by the issue's
+analysis].
 
 **Locations** ("Standard Location"): near editor location (default), near current
 location, in cell (radius ignored), near reference; the radius is editable.
@@ -355,7 +365,12 @@ location, in cell (radius ignored), near reference; the radius is editable.
   and forth) and start at the nearest point; non-repeatable ones start at the first point
   and are done at the last; data on the points (Idle Markers, XMarkerHeading: idle time,
   topic, result script, facing). In New Vegas a patrolling actor never re-evaluates its
-  package list.
+  package list. A point that is furniture is used for its idle time; a non-repeatable
+  patrol that ends at furniture with no idle time uses it and stays (Pvt. Morales's
+  patrol to her linked VBench01 0x000FC46F at Camp McCarran, #5912) [observed: capture
+  o36d_morales_5912, 2026-12-06, `coc CampMCTermInt01` at 11:00: her package
+  DefaultPatrolWeaponDrawn 0x00023619 within 10 s, `GetSitting` 2 then 3 from 20 s on and
+  for the whole minute after, 53.7 units from the bench's reference point].
 - **Sleep**: find a bed within the location radius and sleep for the duration.
 - **Eat**: travel to the eat location and eat (sitting if furniture is free), search for
   food if allowed, else wander there.
@@ -483,6 +498,8 @@ at the destination; Fallout behaviour can start a procedure without changing the
 [documented: GECK wiki, GetCurrentAIProcedure].
 
 ### 3.1 Escort, Find, Use Item At, Ambush and Flee Not Combat
+
+- **`ForceFlee` outside combat vs `FleeNotCombat` package** [observed: 2026-11-25, Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30 (5730) + JohnnyGuitarNVSE 528 + ShowOffNVSE 184, 10 official base masters, GSDocMitchellHouse (0x00103DF9), isolated clean-room staging (read-only PrintToConsole; zero writes to game install or Saves), committed catalog `tools/capture/nvse/catalogs/wave6d8_ai_crime_followers_pickpocket.json`, `w6d8_21_forceflee_and_isfleeing_fleenotcombat`: `PROBE|w6d8_21_forceflee_and_isfleeing_fleenotcombat|fl0=0 flP=0 aiP=1 prP=11 flF1=1 prF1=16 flF2=0 prF2=4`; no DLL, PDB, or third-party source consulted]: a `FleeNotCombat` script package (`0x107480`) leaves JIP `IsFleeing == 0` (`flP=0`), whereas `ForceFlee` outside combat sets `IsFleeing == 1` and `GetCurrentAIProcedure == 16` (`FLEE`) (`flF1=1 prF1=16`).
 
 The owner's GECK wiki export has no page of its own for these five types (the links of
 Category:Packages, "Escort Package", "Find Package" and so on, lead to pages that are not
@@ -654,16 +671,20 @@ use?"; Combat Package Flags "travel behavior on the way to the fire location, th
 another" (§3); the Patrol and Ambush packages located near a linked reference need one
 (§3); Combat Package Flags "The actor will perform the travel behavior on the way to the
 ambush location, then will drop out of combat and perform the normal package behavior"]:
-- It goes to location 1 and lies in wait there; the first enemy inside location 2 (the
+- It goes to location 1 and lies in wait there. A detected enemy inside location 2 (the
   trigger location, read as a Dialogue package's: `Trigger`, §3) sets it off: it starts
-  combat with it and its goal is met [hypothesis]. An enemy is the package's target (a
-  reference, always; a base form or faction: its members) or, with no target, an actor it
+  combat with it and its goal is met. NVForever checks that both the measured and current
+  positions are inside the trigger, that the trigger is in the same place and orientation
+  as when the enemy was detected, and that player detection is enabled for a player
+  target. Ordinary detection outside the trigger and noise leave the actor waiting, while a
+  hit can interrupt the package [design]. An enemy is the package's target (a reference,
+  always; a base form or faction: its members) or, with no target, an actor it
   would attack (`Game::would_attack`) [hypothesis]. Without a location 2, within 1,024 of
   where it waits [our choice; every master Ambush has one].
 - In the original an ambusher on QJDeathclawAmbushPackage did not spring on the player
   hidden inside its ambush location, nor on the player detected outside it; it sprang
   when the player was both detected and inside [observed: npc-behaviour-compare.md
-  §16.2]. The rule above has no detection test.
+  §16.2].
 - **Hide While Ambushing** does not make it sneak [observed: §4, IsSneaking 0 in every
   sample of GoodspringsSettler04Ref waiting under GSSettlerAmbushPackage, which sets
   it]; what it does is not known, and here it is only reported.
@@ -1672,3 +1693,14 @@ Out of sight such an island gets them put there (§11, the no-door rule); in the
 area they stay and say so. Whether the original's actors climb onto islands that the
 records do not join is the question of observer check 279 (#3473, the Sunset
 Sarsaparilla HQ's stairs); these follow its answer.
+
+## Wave 6D-8 Live Observations (2026-11-25)
+
+- **Non-`MustComplete` script package persistence & `RemoveScriptPackage` restoration** [observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging (read-only `PrintToConsole`; zero writes to game install or Saves), catalog `tools/capture/nvse/catalogs/wave6d8_ai_crime_followers_pickpocket.json`; no DLL, PDB, or third-party source consulted, probe `w6d8_01_script_package_evp_and_remove_lifecycle`: `PROBE|w6d8_01_script_package_evp_and_remove_lifecycle|is1=1 same1=1 stEq1=1 ai1=36 is2=1 same2=1 is3=1 is4=1 is5=0 rest=1 p0v=0`]: a non-`MustComplete` script package remains active across `EvaluatePackage` (`is2=1 same2=1`) and `RemoveScriptPackage` restores the actor's base package (`is5=0 rest=1`).
+- **Combat AI procedure & interrupt package** [observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging (read-only `PrintToConsole`; zero writes to game install or Saves), catalog `tools/capture/nvse/catalogs/wave6d8_ai_crime_followers_pickpocket.json`; no DLL, PDB, or third-party source consulted, probe `w6d8p2_02_interrupt_vs_stable_combat_active`: `PROBE|w6d8p2_02_interrupt_vs_stable_combat_active|in0=1 ai0=5 pr0=13 iv0=0 in1=0 ai1=36 pr1=45 cs=1 ss=1 iv=0 inNe=1 tp=0 inE=0 aiE=36`]: active combat reports `GetCurrentAIPackage == 5` and `GetCurrentAIProcedure == 13` (`in0=1 ai0=5 pr0=13`); stopping combat returns to `SANDBOX` (`ai1=36`).
+- **`GetPackageFlag` / `SetPackageFlag` bits & bounds** [observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging (read-only `PrintToConsole`; zero writes to game install or Saves), catalog `tools/capture/nvse/catalogs/wave6d8_ai_crime_followers_pickpocket.json`; no DLL, PDB, or third-party source consulted, probe `w6d8_04_package_flags_and_bounds`: `PROBE|w6d8_04_package_flags_and_bounds|f0=0 f2=0 f12=0 f31=0 neg=0 hi=0 bad=0 set2=1 set12=1 set31=1 rest2=0`]: bits `0`, `2`, `12`, and `31` toggle cleanly (`set2=1 set12=1 set31=1 rest2=0`), while negative (`-1`), out-of-range (`32`), and non-`PACK` queries return `0` (`neg=0 hi=0 bad=0`).
+- **Package location & shared `PTDT` count/distance mutators** [observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging (read-only `PrintToConsole`; zero writes to game install or Saves), catalog `tools/capture/nvse/catalogs/wave6d8_ai_crime_followers_pickpocket.json`; no DLL, PDB, or third-party source consulted, probe `w6d8_05_package_location_and_target_mutators`: `PROBE|w6d8_05_package_location_and_target_mutators|rad0=420 rad1=777 locEq=1 radRef=777 dst0=420 dst1=321 cnt0=420 cnt1=9 dstAC=9 noT0=0 noT1=0`]: updating location radius preserves the reference (`locEq=1 radRef=777`), `SetPackageTargetCount` shares the `PTDT` count/distance field (`dstAC=9`), and packages without `PTDT` ignore target mutators (`noT0=0 noT1=0`).
+- **`TravelToRef` & `MoveAwayFrom`** [observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging (read-only `PrintToConsole`; zero writes to game install or Saves), catalog `tools/capture/nvse/catalogs/wave6d8_ai_crime_followers_pickpocket.json`; no DLL, PDB, or third-party source consulted, probe `w6d8_06_travel_to_ref_and_move_away_from`: `PROBE|w6d8_06_travel_to_ref_and_move_away_from|trvP=1 trvEqS=0 trvI=0 ai1=1 pr1=11 tDoor=0 mvP=1 mvI=0 ai2=-1 pr2=-1 aiAfterRem=-1`]: `TravelToRef` starts a travel package distinct from the actor's static package (`trvP=1 trvEqS=0 ai1=1 pr1=11`).
+- **`SetPackDuration` & single-frame `ResetAI` note** [observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging (read-only `PrintToConsole`; zero writes to game install or Saves), catalog `tools/capture/nvse/catalogs/wave6d8_ai_crime_followers_pickpocket.json`; no DLL, PDB, or third-party source consulted, probe `w6d8_07_set_pack_duration_and_reset_ai`: `PROBE|w6d8_07_set_pack_duration_and_reset_ai|isA=1 isB=1 al0=1 isC=1 al1=1 ai1=36`]: in a single-frame console probe immediately after `AddScriptPackage` + `SetAlert 1`, `ResetAI` left both the script package and alert state active (`isC=1 al1=1 ai1=36`); recorded for reference while preserving existing GECK-documented `ResetAI` behavior.
+- **`SetAlert 1` weapon draw & AI code** [observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging (read-only `PrintToConsole`; zero writes to game install or Saves), catalog `tools/capture/nvse/catalogs/wave6d8_ai_crime_followers_pickpocket.json`; no DLL, PDB, or third-party source consulted, probe `w6d8_08_set_alert_weapon_out_and_ai_codes`: `PROBE|w6d8_08_set_alert_weapon_out_and_ai_codes|a0=0 w0=0 ai0=0 a1=1 w1=0 ai1=0 pr1=0 a2=1 w2=1 ai2=36 pr2=0 a3=0 ai3=36`]: after ticks, `SetAlert 1` drew the NPC's weapon (`w2=1`) while keeping `SANDBOX` (`ai2=36`) rather than switching to `SEARCH (29)`.
+- **`GetPackageTarget` & AI codes across Follow / Sandbox / Dialogue** [observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging (read-only `PrintToConsole`; zero writes to game install or Saves), catalog `tools/capture/nvse/catalogs/wave6d8_ai_crime_followers_pickpocket.json`; no DLL, PDB, or third-party source consulted, probe `w6d8_12_package_target_follow_vs_sandbox_and_csty`: `PROBE|w6d8_12_package_target_follow_vs_sandbox_and_csty|folT=1 folAi=1 folPr=11 sbxT=0 sbxAi=36 sbxPr=0 dlgT=1 dlgAi=34 dlgPr=0`]: Follow (`folT=1 folAi=1 folPr=11`), Sandbox (`sbxT=0 sbxAi=36 sbxPr=0`), and Dialogue (`dlgT=1 dlgAi=34 dlgPr=0`) match NVForever's AI procedure and package target mapping.

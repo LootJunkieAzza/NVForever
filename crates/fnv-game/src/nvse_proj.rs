@@ -127,7 +127,10 @@ impl Game<'_> {
         let s = self.gaps.projs.shots.get_mut(&r)?;
         s.impact = Some((what, material));
         s.left = Some(self.cfg.frame_seconds as f32);
+        let (owner, weapon) = (s.source, s.weapon);
         self.jip_event("projectileimpact", Some(r), Vec::new());
+        // ShowOff's, after JIP's [hypothesis: the order] (ext-showoff.md §2a).
+        self.showoff_projectile_impact(r, owner, weapon, what);
         self.gaps.projs.shots.get(&r).cloned()
     }
 
@@ -215,7 +218,9 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
         }
         ("getprojectilerefspeedmult" | "getprojectilerefdamage" | "getprojectilereflifetime" | "getprojectilerefdistancetraveled", None) => zero,
         ("getprojectilerefsource" | "getprojectilerefweapon" | "getprojectilerefimpactref", None) => XVal::Ref(0),
-        ("getprojectilerefimpactmaterial", None) => XVal::Num(-1.0),
+        // Non-projectile refs return 0, while live unimpacted projectiles return -1
+        // [observed: w6d6_38_proj_ref_getters_nonproj_and_live_shot, w6d6p2_38_proj_ref_live_shot].
+        ("getprojectilerefimpactmaterial", None) => zero,
         ("setprojectilerefspeedmult" | "setprojectilerefdamage" | "setprojectilerefsource", None) => zero,
         _ => return None,
     };

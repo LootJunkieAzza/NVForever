@@ -25,6 +25,8 @@ use tracing_subscriber::{
     prelude::*,
 };
 
+mod admission;
+
 const COUNTER: FormId = FormId(0x0000_0810);
 const LOOP_FN: u32 = 0x0000_0820;
 const REGISTRAR_ZERO: u32 = 0x0000_0821;
@@ -162,6 +164,10 @@ fn scpt(table: &FunctionTable, id: u32, name: &str, text: &str) -> Vec<u8> {
 }
 
 fn fixture() -> Fixture {
+    fixture_with_plugin("OwnedMainLoop.esm")
+}
+
+fn fixture_with_plugin(plugin: &str) -> Fixture {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
     let schema = Schema::load_dir(root.join("fnv")).unwrap();
     let functions = root.join("script/functions.json");
@@ -214,7 +220,7 @@ fn fixture() -> Fixture {
         top(b"SCPT", &scripts),
     ]
     .concat();
-    let plugins = [Plugin::parse(&bytes, "OwnedMainLoop.esm".into()).unwrap()];
+    let plugins = [Plugin::parse(&bytes, plugin.into()).unwrap()];
     let lo = LoadOrder::new(&plugins).unwrap();
     let forms = FormStore::build(&lo, &schema);
     let refs = RefTable::build(&lo, &schema);
@@ -521,6 +527,46 @@ fn persistent_main_loop_keeps_its_registrar_and_does_not_collide_after_session_h
         "removing carried MainLoop must not erase the new handler's registrar: {:?}",
         warnings[0]
     );
+}
+
+#[test]
+fn all_due_main_loop_callbacks_run_on_the_first_post_load_tick() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct SlowHandlerWarning(Arc<AtomicUsize>);
+
+    impl<S: Subscriber> Layer<S> for SlowHandlerWarning {
+        fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+            if event.metadata().fields().field("handler_context").is_some() {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                // Delay the first callback's synchronous error reporting beyond the
+                // former 12 ms cutoff without depending on script or machine speed.
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+        }
+    }
+
+    let f = fixture();
+    let mut original = game(&f);
+    original.run_query(
+        "Begin Function {}\nSetGameMainLoopCallback OwnedFailingLoopFn 1 1 1\nSetGameMainLoopCallback OwnedLoopFn 1 1 1\nEnd",
+        RunCtx::default(),
+    ).unwrap();
+    assert!(script_errors_since(&original, 0).is_empty());
+
+    let mut loaded = game(&f);
+    loaded.put_session(original.take_session());
+    assert_eq!(loaded.world.global(COUNTER).unwrap(), 0.0);
+    let warning_count = Arc::new(AtomicUsize::new(0));
+    tracing::subscriber::with_default(
+        tracing_subscriber::registry().with(SlowHandlerWarning(Arc::clone(&warning_count))),
+        || loaded.tick(),
+    );
+
+    assert_eq!(loaded.frame, 1);
+    assert_eq!(warning_count.load(Ordering::Relaxed), 1);
+    assert_eq!(script_errors_since(&loaded, 0).len(), 1);
+    assert_eq!(loaded.world.global(COUNTER).unwrap(), 1.0, "the second due callback ran on tick one");
 }
 
 #[test]

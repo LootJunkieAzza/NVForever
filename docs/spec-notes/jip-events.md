@@ -60,7 +60,7 @@ page below].
 | SetOnPlayGroupEventHandler | actor or list, anim group keyword | this = actor; group index | the actor starts playing that group [documented] |
 | SetOnUseAidItemEventHandler | ingestible or form list | this = actor; item | an actor consumes it [documented] |
 | SetOnDialogTopicEventHandler | topic or info (an info by hex form ID) | this = speaker; the topic or info | it is spoken. With JohnnyGuitar 5.24 the topic may be left out [documented] |
-| SetOnQuestStageEventHandler | quest, stage, skipScript (optional) | quest, stage | `SetStage quest stage` runs from any script. With skipScript non-zero, the stage's **result script does not run** [documented] |
+| SetOnQuestStageEventHandler | quest, stage (exact: `0` matches only stage `0`, not wildcard), skipScript (optional) | quest, stage (`GetSelfAlt == 0`; `GetStage` already reads the new stage inside the callback); returns `1` on new add, `0` on duplicate add, `1` on removal, `0` on removal miss [observed: 2026-11-24, Fallout: New Vegas 1.4.0.525, xNVSE 6.4.9, JIP LN 57.30, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, `tools/capture/nvse/catalogs/wave6d1_jip_quest_stage_exact_and_dup.json` probe `w6d1_23_jip_quest_stage_and_skip_script`: `ret=1,0,1,0\|n1=1,n2=0\|s0=1,qOk=1,arg=10,in=10,post=10`; no DLL, PDB, or third-party source consulted] | `SetStage quest stage` runs from any script. With skipScript non-zero, the stage's **result script does not run** [documented] |
 | SetOnNoteAddedEventHandler | — | the note | a note is added to the player [documented] |
 | SetOnLocationDiscoverEventHandler | — | the map marker reference | the player discovers a location [documented] |
 | SetOnFastTravelEventHandler | — | the marker reference travelled to (not always a MapMarker-based reference, form 0x10; the page shows following linked children to the real marker) | the player fast-travels [documented] |
@@ -115,6 +115,18 @@ default 3]` [documented: SetGameMainLoopCallback].
   `take_session`/`put_session` handoff) for runtime dispatch errors; direct
   `Game::event_call` registrations without an executing script unit report
   `registrar_kind = "unavailable"`.
+
+- [design] Main-loop registration requires a live lambda or an actual script with a
+  Function block. A non-callable value, unresolved ID, non-function record, or lambda
+  whose defining unit is unavailable is diagnosed before the callback can enter the queue.
+  A rejected addition leaves existing registrations intact.
+- [design] The callback queue is session state outside `GameSnapshot`. Save-file
+  FormID remapping never visits the queue. Missing plugin FormIDs in the save payload
+  use the gone slot, and no callback can be restored from those values directly. During
+  session handoff, a carried callback is diagnosed and dropped if its original function
+  script is unavailable, including if another script occupies the old ID. Authored
+  scripts are matched by record identity. Runtime-compiled scripts require the
+  original compiled unit because their numeric handles and synthetic keys can be reused.
 
 ## 4. Evidence still to get
 

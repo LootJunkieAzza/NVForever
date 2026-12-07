@@ -32,9 +32,12 @@
 
 use bevy::prelude::*;
 
+pub mod binding;
+pub mod capture;
 pub(crate) mod device;
+pub mod resolver;
 pub mod pointer;
-pub use device::{ActionButtons, ActionPads, InputSwitchPlugin, InputSwitchSystems, SwitchingInput, TouchDeviceSwitch, PlatformInputGate, PlatformInputSystems};
+pub use device::{ActionButtons, LiveKeys, PageKeys, ActionPads, InputSwitchPlugin, InputSwitchSystems, SwitchingInput, TouchDeviceSwitch, PlatformInputGate, PlatformInputSystems};
 
 /// A controller input a control can be bound to: a button, or the left stick pushed one
 /// way (the movement controls).
@@ -701,6 +704,36 @@ impl PadGlyphs {
         self.images[i].as_ref().map(|h| (h.clone(), self.aspects[i]))
     }
 
+    /// Stable fingerprint of loaded button glyph handles and aspect ratios so HUD draw
+    /// caches invalidate when button glyphs load or change [design].
+    pub fn state_key(&self) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for (img, &aspect) in self.images.iter().zip(&self.aspects) {
+            h ^= u64::from(img.is_some());
+            h = h.wrapping_mul(0x0100_0000_01b3);
+            if let Some(handle) = img {
+                let bits = match handle.id() {
+                    bevy::asset::AssetId::Index { index, .. } => index.to_bits(),
+                    bevy::asset::AssetId::Uuid { uuid } => {
+                        let b = uuid.as_u128();
+                        (b as u64) ^ ((b >> 64) as u64)
+                    }
+                };
+                h ^= bits;
+                h = h.wrapping_mul(0x0100_0000_01b3);
+                h ^= u64::from(aspect.to_bits());
+                h = h.wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        h
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_glyph(&mut self, index: usize, handle: Handle<Image>, aspect: f32) {
+        self.images[index] = Some(handle);
+        self.aspects[index] = aspect;
+    }
+
     /// Build the twelve pictures: the four face symbols and, from the HUD's font 7, the
     /// eight labelled buttons.
     fn load(data: &nvf_assets::GameData, images: &mut Assets<Image>, bc: bool) -> PadGlyphs {
@@ -977,6 +1010,13 @@ pub struct MenuKeys {
     held: Vec<KeyCode>,
 }
 
+impl MenuKeys {
+    /// Whether a controller's button or stick holds `k` down now.
+    pub fn holds(&self, k: KeyCode) -> bool {
+        self.held.contains(&k)
+    }
+}
+
 /// Start: Esc, always.
 const ALWAYS: [(GamepadButton, KeyCode); 1] = [(GamepadButton::Start, KeyCode::Escape)];
 /// In a menu.
@@ -1225,13 +1265,20 @@ const STICK_ARROWS: [(StickDir, KeyCode); 4] =
 /// - The trait menu (1084): up / down the rows, left / right the description's scroll,
 ///   as the D-pad [design: `trait_menu.xml` names no stick; it stands for the
 ///   questionnaire the opening does not open, chargen.md §1].
+/// - A terminal (1057: up / down the rows) and its hacking game (1055: the cursor over the
+///   dump, all four ways, as the arrow keys): the issue's player on a controller reached
+///   the words only up and down [design, #5768: `computers_menu.xml`'s stick is not
+///   checked; the D-pad does the same].
 ///
 /// A push counts past [`STICK_PRESS`] (the dead zone [`STICK_DEAD`] first), one step a
 /// push, no repeat while held, as the D-pad [design: the files' `repeathorizontal` is not
 /// followed for either].
 pub fn menu_stick(at: MenuAt) -> bool {
     use fnv_game::game::menus;
-    at.tab != HELP_PAGE && matches!(at.code, Some(menus::LOVE_TESTER | menus::TAG_SKILLS | menus::TRAITS))
+    at.tab != HELP_PAGE && matches!(
+        at.code,
+        Some(menus::LOVE_TESTER | menus::TAG_SKILLS | menus::TRAITS | crate::terminal::MENU_HACKING | crate::terminal::MENU_TERMINAL)
+    )
 }
 
 /// Add to `want` the arrow keys the left stick `s` holds down ([`menu_keys`]): a key goes
@@ -1397,8 +1444,9 @@ pub fn hint_name(keys: &[KeyCode], at: MenuAt) -> String {
     hint_name_as(keys, at, labels())
 }
 
-/// The hint after a button's words, as the original writes it: the name and ")" ("R)",
-/// with a controller "Y)") [observed: "Take All R)", "Exit E)"].
+/// The hint after a button's words: the name in brackets ("[R]", with a controller
+/// "[Y]"), the shape of the built-in `sPCMenuHint*` labels [design, #4495: in place of
+/// the key and ")" read from the original's screen].
 pub fn hint(keys: &[KeyCode], at: MenuAt) -> String {
     hint_as(keys, at, labels())
 }
@@ -1406,13 +1454,13 @@ pub fn hint(keys: &[KeyCode], at: MenuAt) -> String {
 /// [`hint`] with the labels `l` (a view that keeps the labels it was made with, so a
 /// change of device draws it again).
 pub fn hint_as(keys: &[KeyCode], at: MenuAt, l: Labels) -> String {
-    format!("{})", hint_name_as(keys, at, l))
+    format!("[{}]", hint_name_as(keys, at, l))
 }
 
-/// [`hint`] in brackets, the help box's and the tiled menus' `_PCButtonText` shape
-/// ("[E]", with a controller "[B]") [observed: "Close [E]"].
+/// [`hint`]: the help box's and the tiled menus' `_PCButtonText` shape ("[E]", with a
+/// controller "[B]"), now every hint's.
 pub fn hint_bracketed(keys: &[KeyCode], at: MenuAt) -> String {
-    format!("[{}]", hint_name(keys, at))
+    hint(keys, at)
 }
 
 /// A help box over any menu: no own buttons, so B (Esc) closes it.
@@ -1420,12 +1468,11 @@ pub const HELP_AT: MenuAt = MenuAt { code: None, tab: HELP_PAGE };
 
 /// A hint the game's strings give for the keyboard (`sPCMenuHintE`, "[E]"; a
 /// `_PCButtonText`): as it is on a keyboard, and with a controller the button's name in
-/// the same shape ("[B]", or "B)") [design, #1662: the gamepad strings are the
-/// original's button pictures, which are not drawn].
+/// the hints' shape ("[B]") [design, #1662: the gamepad strings are the original's button
+/// pictures, which are not drawn].
 pub fn game_hint(game: &str, keys: &[KeyCode], at: MenuAt) -> String {
     match labels() {
         Labels::Keys => game.to_string(),
-        _ if game.trim_start().starts_with('[') => hint_bracketed(keys, at),
         _ => hint(keys, at),
     }
 }
@@ -1465,8 +1512,18 @@ impl Plugin for PadPlugin {
             .init_resource::<PadInUse>()
             .init_resource::<PadGlyphs>()
             .init_resource::<pointer::PadPointer>()
+            .init_resource::<resolver::PadResolver>()
+            .init_resource::<capture::PadCapture>()
             .add_message::<bevy::window::CursorMoved>()
             .add_systems(PreUpdate, (track_pad, update_stick_buttons, menu_keys, sync_labels).chain().after(InputSystems).after(device::automatic))
+            // The binding kinds (docs/design/controller.md §2a): after the switching filter,
+            // before every reader (Update).
+            .add_systems(PreUpdate, resolver::resolve.after(update_stick_buttons).after(device::automatic))
+            // A screen's hints name its controls as bound (`crate::bindings::mode_key`).
+            .add_systems(PreUpdate, crate::bindings::publish_mode_names.after(sync_labels))
+            .init_resource::<crate::bindings::AskHold>()
+            .init_resource::<crate::bindings::AskTake>()
+            .add_systems(PreUpdate, crate::bindings::settle_ask_hold.after(update_stick_buttons).after(device::automatic))
             // The pointer sleeps with the controller (#2310): before UI focus and picking read it.
             .add_systems(PreUpdate, pointer::follow.after(InputSystems).after(device::automatic).before(bevy::ui::UiSystems::Focus).before(bevy::picking::PickingSystems::ProcessInput))
             .add_systems(Update, (log_pads, load_pad_glyphs.before(crate::PlaySet::Ui)));
@@ -1531,7 +1588,8 @@ mod tests {
     #[test]
     fn the_left_stick_is_the_d_pad_in_the_special_menus() {
         use fnv_game::game::menus;
-        for code in [menus::LOVE_TESTER, menus::TAG_SKILLS, menus::TRAITS] {
+        // #5768: the terminal and its hacking game too.
+        for code in [menus::LOVE_TESTER, menus::TAG_SKILLS, menus::TRAITS, crate::terminal::MENU_HACKING, crate::terminal::MENU_TERMINAL] {
             assert!(menu_stick(at_menu(code)), "menu {code}");
         }
         // Menus that read the stick themselves, or have no file naming it, and a help
@@ -1623,8 +1681,8 @@ mod tests {
             assert_eq!(menu_key_at(LeftTrigger, at), Some(KeyCode::PageUp));
             assert_eq!(menu_key_at(DPadUp, at), Some(KeyCode::ArrowUp));
             // The hints under the lists name the triggers.
-            assert_eq!(hint_as(&[KeyCode::ArrowLeft], at, Labels::Xbox), "LT)");
-            assert_eq!(hint_as(&[KeyCode::ArrowRight], at, Labels::PlayStation), "R2)");
+            assert_eq!(hint_as(&[KeyCode::ArrowLeft], at, Labels::Xbox), "[LT]");
+            assert_eq!(hint_as(&[KeyCode::ArrowRight], at, Labels::PlayStation), "[R2]");
         }
         // "How many?" over them: the shared buttons, the D-pad stepping the amount.
         assert_eq!(menu_key_at(DPadLeft, HELP_AT), Some(KeyCode::ArrowLeft));
@@ -1708,13 +1766,13 @@ mod tests {
     fn hints_follow_the_labels_in_use() {
         let at = at_menu(fnv_game::game::menus::MAP);
         assert_eq!(labels(), Labels::Keys);
-        assert_eq!(hint(&[KeyCode::KeyR], at), "R)");
+        assert_eq!(hint(&[KeyCode::KeyR], at), "[R]");
         assert_eq!(hint_bracketed(&[KeyCode::KeyE, KeyCode::Escape], HELP_AT), "[E]");
         assert_eq!(game_hint("[E]", &[KeyCode::KeyE, KeyCode::Escape], HELP_AT), "[E]");
         set_labels(Labels::Xbox);
-        assert_eq!(hint(&[KeyCode::KeyR], at), "Y)");
+        assert_eq!(hint(&[KeyCode::KeyR], at), "[Y]");
         assert_eq!(game_hint("[E]", &[KeyCode::KeyE, KeyCode::Escape], HELP_AT), "[B]");
-        assert_eq!(game_hint("E)", &[KeyCode::KeyE, KeyCode::Escape], HELP_AT), "B)");
+        assert_eq!(game_hint("[E]", &[KeyCode::KeyE, KeyCode::Escape], HELP_AT), "[B]");
         assert_eq!(crate::dialogue_menu::goodbye_hint(), "[B] Goodbye");
         set_labels(Labels::Keys);
         assert_eq!(crate::dialogue_menu::goodbye_hint(), crate::dialogue_menu::GOODBYE_HINT);
@@ -1750,11 +1808,11 @@ mod tests {
         }
         // Hints with each style.
         let at = MenuAt { code: Some(fnv_game::game::menus::MAP), tab: 3 };
-        assert_eq!(hint_as(&[KeyCode::KeyR], at, Labels::Keys), "R)");
-        assert_eq!(hint_as(&[KeyCode::KeyR], at, Labels::Xbox), "Y)");
-        assert_eq!(hint_as(&[KeyCode::KeyR], at, Labels::PlayStation), "Triangle)");
+        assert_eq!(hint_as(&[KeyCode::KeyR], at, Labels::Keys), "[R]");
+        assert_eq!(hint_as(&[KeyCode::KeyR], at, Labels::Xbox), "[Y]");
+        assert_eq!(hint_as(&[KeyCode::KeyR], at, Labels::PlayStation), "[Triangle]");
         let bet = MenuAt { code: Some(crate::caravan::MENU_CARAVAN), tab: CARAVAN_BET };
-        assert_eq!(hint_as(&[KeyCode::KeyA], bet, Labels::PlayStation), "R2)");
+        assert_eq!(hint_as(&[KeyCode::KeyA], bet, Labels::PlayStation), "[R2]");
         assert_eq!(hint_name_as(&[KeyCode::KeyE, KeyCode::Escape], HELP_AT, Labels::PlayStation), "Circle");
         set_labels(Labels::PlayStation);
         assert_eq!(crate::dialogue_menu::goodbye_hint(), "[Circle] Goodbye");
@@ -1995,6 +2053,45 @@ mod tests {
             }
             // Idle trigger axes a2/a5 must remain unmapped so they cannot drift RightStickY.
             assert!(!fields.iter().any(|f| f.ends_with(":a2") || f.ends_with(":a5")), "{guid} unexpectedly maps a2/a5: {line}");
+        }
+    }
+
+    #[test]
+    fn bundled_gilrs_db_maps_nacon_3285_0607_on_linux() {
+        let db = include_str!("../../vendor/gilrs/SDL_GameControllerDB/gamecontrollerdb.txt");
+        let guid = "03000000853200000706000012010000";
+        let line = db
+            .lines()
+            .find(|l| l.starts_with(guid) && l.contains("platform:Linux"))
+            .unwrap_or_else(|| panic!("missing Linux mapping for Nacon GC100 ({guid})"));
+        let fields: Vec<&str> = line.split(',').collect();
+        assert_eq!(fields[0], guid);
+        assert_eq!(fields[1], "Nacon GC100");
+        for required in [
+            "a:b0",
+            "b:b1",
+            "x:b2",
+            "y:b3",
+            "leftshoulder:b4",
+            "rightshoulder:b5",
+            "back:b6",
+            "start:b7",
+            "guide:b8",
+            "leftstick:b9",
+            "rightstick:b10",
+            "leftx:a0",
+            "lefty:a1",
+            "lefttrigger:a2",
+            "rightx:a3",
+            "righty:a4",
+            "righttrigger:a5",
+            "dpup:h0.1",
+            "dpright:h0.2",
+            "dpdown:h0.4",
+            "dpleft:h0.8",
+            "platform:Linux",
+        ] {
+            assert!(fields.contains(&required), "{guid} missing {required} in {line}");
         }
     }
 }

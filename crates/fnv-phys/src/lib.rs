@@ -35,6 +35,7 @@ pub mod air;
 pub mod arrival;
 pub mod buoyancy;
 pub mod character;
+pub mod contacts;
 pub mod convert;
 #[cfg(feature = "debug-lines")]
 pub mod debug_lines;
@@ -49,7 +50,9 @@ pub mod primitive;
 pub mod quarantine;
 pub mod ragdoll;
 pub mod script;
+pub mod step_cores;
 pub mod swim;
+mod tapered_cylinder;
 pub mod terrain;
 pub mod water;
 pub mod world;

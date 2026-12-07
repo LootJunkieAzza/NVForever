@@ -14,7 +14,7 @@
 //! behaviour flag set; hypothesis: what bit 12 means]. Only Sandbox, Guard, Eat and
 //! Patrol packages start random conversations [documented: Category:Packages]; a
 //! Sandbox or Wander package with "No Conversation" takes part in none [documented:
-//! xEdit, the flag's name]. Nobody talks while asleep (a Sleep package), on its way,
+//! xEdit, the flag's name]. Nobody talks while asleep (including sandboxers), on its way,
 //! talking already, or carrying out a Dialogue package [hypothesis].
 //!
 //! When:
@@ -100,9 +100,10 @@
 //! ([`Ai::holds_for_chat`]).
 
 use crate::alert::{Search, FLEE_WALK_SECONDS};
-use crate::carry::{Activity, Ai, AiEvent, Talking};
+use crate::carry::{Activity, Agent, Ai, AiEvent, Talking};
 use crate::goal::{self, dist};
 use crate::sandbox::Rng;
+use fnv_game::ai::SandboxPhase;
 use fnv_game::game::Game;
 use fnv_game::anim_state::AnimAction;
 use fnv_game::package::{fallout, flags, type_flags, PackageDef, PackageType};
@@ -285,6 +286,11 @@ fn in_combat(game: &Game, actor: FormId) -> bool {
     game.awareness.state(actor).in_combat()
 }
 
+/// Sleep reported by furniture in the engine, or by the sandbox in headless runs.
+fn asleep(game: &Game, actor: FormId, agent: &Agent) -> bool {
+    game.asleep(actor) || agent.sandbox.as_ref().is_some_and(|sandbox| sandbox.phase() == SandboxPhase::Sleeping)
+}
+
 /// The fighter nearest `at` other than `actor`, in its space: who, where, how far.
 fn nearest_fighter(fighters: &[(FormId, Place)], actor: FormId, at: Place) -> Option<(FormId, [f32; 3], f32)> {
     fighters.iter().filter(|(id, p)| *id != actor && p.space == at.space).map(|(id, p)| (*id, p.pos, dist(p.pos, at.pos))).min_by(|a, b| a.2.total_cmp(&b.2))
@@ -304,19 +310,19 @@ fn fight_centre(fighters: &[(FormId, Place)], actor: FormId, at: Place) -> [f32;
     }
 }
 
-/// Whether an actor is in the world and alive.
-/// Whether the player's foe is within [`OBSERVE_DISTANCE`] of the player at `p`: a
-/// resident by where it walks (in the same space); another by `seen`, its place when it
-/// is present and alive. A foe with no place is near no one (#3223: a hunter left in a
-/// cell no longer loaded, its Combat against the player kept, had townsfolk comment on a
-/// fight from anywhere).
-fn foe_near(resident: Option<Place>, seen: Option<[f32; 3]>, p: Place) -> bool {
-    match resident {
-        Some(r) => r.space == p.space && dist(r.pos, p.pos) <= OBSERVE_DISTANCE,
-        None => seen.is_some_and(|at| dist(at, p.pos) <= OBSERVE_DISTANCE),
-    }
+/// Whether the player's foe is within [`OBSERVE_DISTANCE`] of the player at `p`, in the
+/// same space: a resident by where it walks; another by `seen`, its place (cell and
+/// position) when it is present and alive. A foe with no place is near no one (#3223: a
+/// hunter left in a cell no longer loaded, its Combat against the player kept, had
+/// townsfolk comment on a fight from anywhere), and one in another space is not near
+/// however close its coordinates (#4891: two Powder Gangers left in Combat in Cell Block
+/// A of the NCR Correctional Facility, whose interiors overlap in x and y, kept the
+/// player "in a fight" in the visitor center, and Meyers ran from it and would not talk).
+fn foe_near(resident: Option<Place>, seen: Option<Place>, p: Place) -> bool {
+    resident.or(seen).is_some_and(|f| f.space == p.space && dist(f.pos, p.pos) <= OBSERVE_DISTANCE)
 }
 
+/// Whether an actor is in the world and alive.
 fn here(game: &Game, actor: FormId) -> bool {
     game.present(actor) && !game.extra.get(&actor).is_some_and(|e| e.dead)
 }
@@ -337,7 +343,7 @@ impl Ai {
     /// update that moved the actors; nothing happens while a menu, a loading screen or a
     /// conversation with the player holds the game.
     pub fn social(&mut self, game: &mut Game, nav: &NavGraph, dt: f32) {
-        if game.menu.is_some() || game.loading || game.dialogue.is_some() {
+        if game.time_held() || game.loading {
             return;
         }
         self.chats_on(game, nav);
@@ -348,9 +354,9 @@ impl Ai {
         let mut free: Vec<Free> = Vec::new();
         for (&actor, a) in &self.agents {
             let Some(def) = a.package.and_then(|p| game.package_def(&p)) else { continue };
-            let busy = a.activity == Activity::Travelling || a.talk.is_some() || a.chat.is_some() || a.search.is_some() || def.ty == PackageType::Sleep;
+            let busy = a.activity == Activity::Travelling || a.talk.is_some() || a.chat.is_some() || a.search.is_some() || def.ty == PackageType::Sleep || asleep(game, actor, a);
             // Only actors in the loaded area talk (`crate::process`).
-            if busy || !self.is_high(actor) || !here(game, actor) || game.is_talking(actor) || game.in_actor_conversation(actor) {
+            if busy || !self.is_high(actor) || !here(game, actor) || game.is_talking(actor) || game.talks_with_player(actor) || game.in_actor_conversation(actor) {
                 continue;
             }
             free.push(Free { actor, at: Place { space: a.walker.space, pos: a.walker.feet }, def, seated: a.using.is_some() });
@@ -368,7 +374,7 @@ impl Ai {
                 if away > HELLO_DISTANCE * HELLO_REARM {
                     self.social.greeted.remove(&f.actor);
                 }
-                if away > HELLO_DISTANCE || self.social.greeted.contains(&f.actor) || !allows(f.def, fallout::HELLOS_TO_PLAYER) || game.is_talking(f.actor) {
+                if game.in_menu() || away > HELLO_DISTANCE || self.social.greeted.contains(&f.actor) || !allows(f.def, fallout::HELLOS_TO_PLAYER) || game.is_talking(f.actor) {
                     continue;
                 }
                 // Behind a wall or a closed door: it greets once the player is in the open.
@@ -547,7 +553,7 @@ impl Ai {
         self.agents
             .iter()
             .filter(|(id, a)| a.walker.space == player.space && self.is_high(**id) && here(game, **id) && a.chat.is_none() && a.talk.is_none())
-            .filter(|(_, a)| a.package.and_then(|p| game.package_def(&p)).is_some_and(|d| allows(d, behaviour) && d.ty != PackageType::Sleep))
+            .filter(|(id, a)| a.package.and_then(|p| game.package_def(&p)).is_some_and(|d| allows(d, behaviour) && d.ty != PackageType::Sleep && !asleep(game, **id, a)))
             .filter(|(id, _)| !in_combat(game, **id) && !game.is_talking(**id))
             .map(|(id, a)| (*id, Place { space: a.walker.space, pos: a.walker.feet }, dist(a.walker.feet, player.pos)))
             .filter(|(_, _, d)| *d <= REACT_DISTANCE)
@@ -556,8 +562,8 @@ impl Ai {
 
     /// The fighters now: residents in Combat, and the player while someone in Combat (not
     /// Alert or Lost: a search is no fight) fights it within [`OBSERVE_DISTANCE`] of it
-    /// (its foe may be no resident: then where the world has it while present and alive,
-    /// else where it last measured from; a foe with no place is near no one: [`foe_near`]).
+    /// (its foe may be no resident: then where the world has it while present and alive;
+    /// a foe with no place, or in another space, is near no one: [`foe_near`]).
     fn fighters(&self, game: &Game, player: Option<Place>) -> Vec<(FormId, Place)> {
         use fnv_game::awareness::State;
         let mut fighters: Vec<(FormId, Place)> = self
@@ -569,12 +575,8 @@ impl Ai {
         let fought = |p: Place| {
             game.awareness.actors.iter().any(|(id, w)| {
                 let resident = self.agents.get(id).map(|a| Place { space: a.walker.space, pos: a.walker.feet });
-                // Where the world has it, while present and alive; a foe the world does not
-                // know of: where it last measured from.
-                let seen = match game.world.peek(*id).map(|s| s.pos).or_else(|| game.world.placed.get(*id).map(|r| r.pos)) {
-                    Some(pos) => here(game, *id).then_some(pos),
-                    None => w.at,
-                };
+                // Where the world has it (its cell and position), while present and alive.
+                let seen = goal::place_of_ref(game, *id).filter(|_| here(game, *id));
                 let near = foe_near(resident, seen, p);
                 w.state == State::Combat && w.targets.contains_key(&FormId::PLAYER_REF) && near
             })
@@ -623,7 +625,7 @@ impl Ai {
             .agents
             .iter()
             .filter(|(id, a)| self.is_high(**id) && here(game, **id) && a.chat.is_none() && a.talk.is_none() && a.search.is_none() && !self.social.fleeing.contains_key(id))
-            .filter(|(_, a)| a.package.and_then(|p| game.package_def(&p)).is_some_and(|d| allows(d, fallout::OBSERVE_COMBAT) && d.ty != PackageType::Sleep))
+            .filter(|(id, a)| a.package.and_then(|p| game.package_def(&p)).is_some_and(|d| allows(d, fallout::OBSERVE_COMBAT) && d.ty != PackageType::Sleep && !asleep(game, **id, a)))
             .filter(|(id, _)| !in_combat(game, **id) && !game.is_talking(**id))
             .filter_map(|(id, a)| {
                 let place = Place { space: a.walker.space, pos: a.walker.feet };
@@ -710,6 +712,8 @@ impl Ai {
                     let waits = self.agents.get(&partner).is_some_and(|p| p.chat == Some(Chat::Waiting { starter: actor }));
                     let why = if !here(game, actor) || !here(game, partner) {
                         Some("one of them is gone")
+                    } else if [actor, partner].into_iter().any(|id| self.agents.get(&id).is_some_and(|a| asleep(game, id, a))) {
+                        Some("one of them is asleep")
                     } else if !waits || game.is_talking(partner) || game.in_actor_conversation(partner) {
                         Some("the partner is busy")
                     } else if now - since > CHAT_WALK_SECONDS {
@@ -922,6 +926,9 @@ impl Ai {
 }
 
 #[cfg(test)]
+mod sleeping_sandbox_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -936,8 +943,14 @@ mod tests {
         // #3223: a hunter in a cell no longer loaded: no resident, no place.
         assert!(!foe_near(None, None, p));
         // Where the world has it: near or far.
-        assert!(foe_near(None, Some([1000.0, 0.0, 0.0]), p));
-        assert!(!foe_near(None, Some([9200.0, 0.0, 0.0]), p));
+        assert!(foe_near(None, Some(Place { space, pos: [1000.0, 0.0, 0.0] }), p));
+        assert!(!foe_near(None, Some(Place { space, pos: [9200.0, 0.0, 0.0] }), p));
+        // #4891: no resident, in another interior at overlapping coordinates (the report's
+        // Cell Block A ganger and visitor-center player): not near.
+        let block_a = Place { space: Space::Interior(1), pos: [3902.0, -100.0, 14464.0] };
+        let visitors = Place { space: Space::Interior(2), pos: [4136.0, -326.0, 14465.0] };
+        assert!(!foe_near(None, Some(block_a), visitors));
+        assert!(foe_near(None, Some(Place { space: visitors.space, ..block_a }), visitors));
         // A resident: by where it walks, in the same space only.
         assert!(foe_near(Some(Place { space, pos: [0.0, 1400.0, 0.0] }), None, p));
         assert!(!foe_near(Some(Place { space: Space::Interior(0x103DF9), pos: [0.0, 10.0, 0.0] }), None, p));

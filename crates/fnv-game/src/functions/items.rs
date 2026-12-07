@@ -10,6 +10,10 @@ use fnv_sim::inventory::Extra;
 use fnv_sim::world::EquipLock;
 use fnv_sim::FormId;
 
+#[cfg(test)]
+#[path = "container_inventory_count_tests.rs"]
+mod container_inventory_count_tests;
+
 /// The items an item parameter stands for: the form itself, or every member of a form
 /// list [documented: GECK wiki AddItem and RemoveItem notes, a form list applies the
 /// count to each item in it].
@@ -35,6 +39,15 @@ fn hide_flag(a: &Args, i: usize) -> bool {
 pub const ADDED_CONDITION: f32 = 0.999;
 
 pub fn add_item(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
+    // Muted while co-op replays claimed stages: given live already, or a scene for a
+    // player who wasn't there (`crate::coop_joint`) [design].
+    if g.coop_replaying && ctx.subject() == Ok(FormId::PLAYER_REF) {
+        return none();
+    }
+    story_items(g, ctx, |g| add_item_now(g, ctx, a))
+}
+
+fn add_item_now(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let to = ctx.subject()?;
     let count = a.int(1)?;
     let silent = hide_flag(a, 2);
@@ -70,12 +83,29 @@ fn mark_item_menu_refresh(g: &mut Game) {
 /// OnUnequip run for what changed (owner's playtest list 7 item 12: Trudy is given a
 /// shotgun by VMS16 stage 70 and fought unarmed).
 pub fn review_equipment(g: &mut Game, actor: FormId) {
+    review_equipment_for(g, actor, "given an item");
+}
+
+/// A living actor whose inventory the player changed in the container menu (a
+/// companion's trade screen: his outfit taken, armour given) reviews it as AddItem makes
+/// him, once the menu closes: he wears the best armour and holds the best weapon he
+/// carries (#6092: Boone, his Merc Grunt outfit taken, stayed unarmoured with armour in his
+/// pack until a cell change). Whether the original reviews on every trade or only when
+/// items are added is observer check 6092-companion-trade-rearm [hypothesis]; the review itself is AddItem's.
+pub fn review_after_trade(g: &mut Game, actor: FormId) {
+    if actor == FormId::PLAYER_REF || g.is_dead(actor) {
+        return;
+    }
+    review_equipment_for(g, actor, "his inventory changed in the container menu");
+}
+
+fn review_equipment_for(g: &mut Game, actor: FormId, why: &str) {
     let changed = g.world.review_equipment(actor);
     if changed.is_empty() {
         return;
     }
     for (item, off) in changed {
-        tracing::info!("equipment review: {} {actor} equips {} {item} (given an item){}", g.data.name(actor), g.data.name(item), if off.is_empty() { String::new() } else { format!(" in place of {}", off.iter().map(|o| g.data.name(*o)).collect::<Vec<_>>().join(", ")) });
+        tracing::info!("equipment review: {} {actor} equips {} {item} ({why}){}", g.data.name(actor), g.data.name(item), if off.is_empty() { String::new() } else { format!(" in place of {}", off.iter().map(|o| g.data.name(*o)).collect::<Vec<_>>().join(", ")) });
         for u in off {
             g.item_event(actor, u, event::ON_UNEQUIP, Some(Value::Ref(actor.0)));
         }
@@ -91,6 +121,10 @@ pub fn review_equipment(g: &mut Game, actor: FormId) {
 /// caps with 0 left both counts as they were and the next line ran]; Loyal's reward line
 /// (INFO 0x0010A1BF) passes one when Nellis' arrays are not all fixed (#1113).
 pub fn remove_item(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
+    story_items(g, ctx, |g| remove_item_now(g, ctx, a))
+}
+
+fn remove_item_now(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let from = ctx.subject()?;
     let count = a.int(1)?;
     if count == 0 {
@@ -131,12 +165,43 @@ pub fn get_item_count(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String
 /// Ringo's Caravan Deck relies on it: its OnAdd moves the spare deck's 54 cards to the
 /// player with RemoveAllItems and each card's OnAdd runs AddCardToPlayer, caravan.md §2].
 pub fn remove_all_items(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
+    let to_player = a.opt_form(0) == Some(FormId::PLAYER_REF);
+    no_hand_out(g, to_player, |g| story_items(g, ctx, |g| remove_all_items_now(g, ctx, a)))
+}
+
+/// Co-op: a container that gives the player everything it holds (a checkpoint giving the
+/// player's own items back: Dead Money's SCPT 0x01013FB4, a casino's door) hands the
+/// guests nothing (`crate::coop_rewards`): what it gives was the player's (
+/// the way out of the Sierra Madre handed the host's own items out as NVDLC01MQ03's)
+/// [design].
+fn no_hand_out(g: &mut Game, to_player: bool, f: impl FnOnce(&mut Game) -> Result<Value, String>) -> Result<Value, String> {
+    let on = g.coop_rewards.on;
+    if to_player {
+        g.coop_rewards.on = false;
+    }
+    let r = f(g);
+    g.coop_rewards.on = on;
+    r
+}
+
+fn remove_all_items_now(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let from = ctx.subject()?;
     let silent = hide_flag(a, 2);
     let keep_owner = a.num_or(1, 0.0) != 0.0;
     let mut added = Vec::new();
     let stacks = match a.opt_form(0) {
         Some(to) => {
+            if to == FormId::PLAYER_REF && !g.coop_guest && g.coop_checkpoint_holds.remove(&from) {
+                g.coop_checkpoints.push((from, -1, None, true));
+            }
+            // Co-op: the player's whole gear put away (Dead Money's bunker trap, SCPT
+            // 0x0100C59E `player.RemoveAllItems` into 0x0100EFCC): every guest
+            // hands over its own the same, and gets it back when the container gives the
+            // host's back (above) [design: the script names the player only; each player].
+            if from == FormId::PLAYER_REF && to != FormId::PLAYER_REF && !g.coop_guest && g.coop_effects.is_some() {
+                g.coop_checkpoints.push((to, -1, None, false));
+                g.coop_checkpoint_holds.insert(to);
+            }
             let moved = g.world.transfer_all_owned(from, to, keep_owner).map_err(|e| e.to_string())?;
             for &(item, count) in &moved {
                 g.emit(EventKind::ItemAdded { to, item, count, silent });
@@ -160,7 +225,8 @@ pub fn remove_all_items(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, Stri
 /// neither the actor nor the player's inventory can take it off, and nothing else goes
 /// into its slot, until UnequipItem [documented: GECK wiki EquipItem]
 /// (`fnv_sim::EquipLock`). A slot held by a locked item refuses the item [documented:
-/// same page], an error of the call.
+/// same page], silently as a non-aborting no-op [observed 2026-11-25: w6d7p2_28 &
+/// w6d7p2_29].
 pub fn equip_item(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let actor = ctx.subject()?;
     let item = a.form(0)?;
@@ -173,17 +239,27 @@ pub fn equip_item(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     if g.world.equip_lock(actor, item) == Some(EquipLock::NoEquip) {
         g.world.lock_equip(actor, item, None).map_err(|e| e.to_string())?;
     }
-    let e = match g.world.equip(actor, item) {
-        // Power armour on the untrained player: the game's message, as from the Pip-Boy
-        // [hypothesis: a script's EquipItem is refused as the player's own equipping is].
+    let e = match g.world.equip_scripted(actor, item) {
+        Ok(e) => e,
+        // These scripted EquipItem refusals continue the calling script [observed 2026-11-25:
+        // w6d7p2_28_equip_pa_broken_unowned_settled & w6d7p2_29_equip_locks_settled].
         Err(fnv_sim::world::SimError::NoPowerArmorTraining(_)) => {
             super::player::refuse_power_armor(g);
-            return Err(format!("{} needs Power Armor Training", g.data.name(item)));
+            return none();
         }
-        r => r.map_err(|e| e.to_string())?,
+        Err(
+            fnv_sim::world::SimError::NotCarried { .. }
+            | fnv_sim::world::SimError::EquipLocked { .. },
+        ) => return none(),
+        // Silent refusal for non-items or non-equippable forms [hypothesis].
+        Err(fnv_sim::world::SimError::NotAnItem(_) | fnv_sim::world::SimError::NotEquippable(_)) => return none(),
+        Err(e) => return Err(e.to_string()),
     };
     if !e.consumed && hide_flag(a, 1) {
         g.world.lock_equip(actor, item, Some(EquipLock::NoUnequip)).map_err(|e| e.to_string())?;
+    }
+    if !e.consumed && actor == FormId::PLAYER_REF {
+        g.script_worn.insert(item, hide_flag(a, 1));
     }
     for u in e.unequipped {
         g.item_event(actor, u, event::ON_UNEQUIP, Some(Value::Ref(actor.0)));
@@ -235,8 +311,17 @@ pub fn unequip_item(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> 
     if g.world.equip_lock(actor, item) == Some(EquipLock::NoUnequip) {
         g.world.lock_equip(actor, item, None).map_err(|e| e.to_string())?;
     }
+    // xNVSE OnActorUnequip / OnUnequip fires PRE-unequip (`GetEquipped == 1`) with null
+    // calling reference (`GetSelfAlt == 0`) [observed: `w6d1_08_on_actor_equip_unequip_aliases`].
+    let was_equipped = g.world.get(actor).ok().and_then(|s| s.inventory.as_ref()).is_some_and(|i| i.is_equipped(item));
+    if was_equipped {
+        g.dispatch_event("onactorunequip", vec![fnv_script::vm::XVal::Ref(actor.0), fnv_script::vm::XVal::Ref(item.0)], None);
+    }
     if g.world.unequip(actor, item).map_err(|e| e.to_string())? {
-        g.item_event(actor, item, event::ON_UNEQUIP, Some(Value::Ref(actor.0)));
+        g.item_block_only(actor, item, event::ON_UNEQUIP, Some(Value::Ref(actor.0)));
+    }
+    if actor == FormId::PLAYER_REF {
+        g.script_worn.remove(&item);
     }
     if hide_flag(a, 1) {
         g.world.lock_equip(actor, item, Some(EquipLock::NoEquip)).map_err(|e| e.to_string())?;
@@ -361,9 +446,31 @@ pub fn form_type_code(sig: &[u8; 4]) -> Option<i32> {
 /// items. With a target they move there keeping their condition (and their owner with
 /// the retain flag, otherwise the owner is cleared); without one they are destroyed.
 pub fn remove_all_typed_items(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
+    let to_player = a.opt_form(0) == Some(FormId::PLAYER_REF);
+    no_hand_out(g, to_player, |g| story_items(g, ctx, |g| remove_all_typed_items_now(g, ctx, a)))
+}
+
+fn remove_all_typed_items_now(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let from = ctx.subject()?;
-    let except = a.opt_form(4).map(|l| super::refs::list_members(g, l)).unwrap_or_default();
-    let how = RemoveAll { to: a.opt_form(0), retain: a.num_or(1, 0.0) != 0.0, silent: hide_flag(a, 2), code: a.num(3).map(|c| c as i32).unwrap_or(-1), except, quest_items: false, unplayable: false };
+    let to = a.opt_form(0);
+    let code = a.num(3).map(|c| c as i32).unwrap_or(-1);
+    let except_list = a.opt_form(4);
+    if code != 0 {
+        // Co-op: the player's things put away by type (a checkpoint's container) are put
+        // away for the guests too.
+        if let Some(to) = to.filter(|_| from == FormId::PLAYER_REF && !g.coop_guest) {
+            g.coop_checkpoints.push((to, code, except_list, false));
+            g.coop_checkpoint_holds.insert(to);
+        }
+        // The checkpoint giving the player's things back by type, as the Fort's gate does
+        // (`<container>.RemoveAllTypedItems player 1 1`, SCPT 0x00164763): the
+        // guests get theirs back too.
+        if to == Some(FormId::PLAYER_REF) && !g.coop_guest && g.coop_checkpoint_holds.remove(&from) {
+            g.coop_checkpoints.push((from, -1, None, true));
+        }
+    }
+    let except = except_list.map(|l| super::refs::list_members(g, l)).unwrap_or_default();
+    let how = RemoveAll { to, retain: a.num_or(1, 0.0) != 0.0, silent: hide_flag(a, 2), code, except, quest_items: false, unplayable: false };
     remove_all(g, from, &how)?;
     none()
 }
@@ -427,6 +534,10 @@ pub fn remove_all(g: &mut Game, from: FormId, how: &RemoveAll) -> Result<(), Str
 /// leveled list resolves as AddItem, its items at the given condition rather than the
 /// list's own (`World::add_item_at_condition`).
 pub fn add_item_health_percent(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
+    story_items(g, ctx, |g| add_item_health_percent_now(g, ctx, a))
+}
+
+fn add_item_health_percent_now(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let to = ctx.subject()?;
     let item = a.form(0)?;
     let count = a.int(1)?;
@@ -472,9 +583,18 @@ pub fn mod_weapon_health_perc(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value
 /// `actor.SetWeaponHealthPerc percent`: the equipped weapon's condition.
 pub fn set_weapon_health_perc(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let actor = ctx.subject()?;
-    // Never above 99.83 % [documented: GECK wiki SetWeaponHealthPerc, "hardcoded not to
-    // increase condition beyond 99.83%"].
-    let v = (a.num(0)? as f32 / 100.0).min(0.9983);
+    // Caps at (base_health - 1) / base_health (e.g. 79/80 = 98.75%, 199/200 = 99.50%,
+    // 599/600 = 99.83%, 999/1000 = 99.90%) [observed: 2026-11-25, FNV 1.4.0.525 + JIP LN
+    // 57.30, w6d9_41_weapon_health_perc_set_mod_and_unarmed_cap: s100=98.75;
+    // w6d9p2_41_weapon_health_cap_formula: cap(80=98.75,200=99.50,600=99.83,1000=99.90)|mod(-40=10.00,-60=100.00)].
+    // [design]: falls back to 0.9983 when base health is missing or <= 1.
+    let cap = equipped_weapon(g, actor)
+        .and_then(|w| match crate::nvse::record_value(g, w, "DATA", "health") {
+            Some(fnv_script::vm::XVal::Num(h)) => (h > 1.0).then_some(((h - 1.0) / h) as f32),
+            _ => g.world.forms.item(g.unclone(w)).and_then(|i| i.health).filter(|&h| h > 1).map(|h| (h as f32 - 1.0) / h as f32),
+        })
+        .unwrap_or(0.9983);
+    let v = (a.num(0)? as f32 / 100.0).min(cap);
     set_weapon_condition(g, actor, |_| v)?;
     none()
 }
@@ -511,11 +631,14 @@ pub fn reset_inventory(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, Stri
     none()
 }
 
-/// The number of items the container holds [documented: catalogue summary].
+/// The number of distinct item entries the container holds (matching GetNumItems, not
+/// the sum of item quantities) [documented: catalogue summary; observed: 2026-11-25,
+/// FNV 1.4.0.525 + JIP LN 57.30, w6d9_32_container_invcount_numitems_invobj_and_allitems:
+/// 0(cic=0,num=0)|1(cic=3,num=3) after adding 10 caps + 2 stimpaks + 5 pistols].
 pub fn get_container_inventory_count(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
     let s = g.world.get(r).map_err(|e| e.to_string())?;
-    Ok(Value::Num(s.inventory.as_ref().map(|i| i.iter().map(|(_, n)| n as f64).sum()).unwrap_or(0.0)))
+    Ok(Value::Num(s.inventory.as_ref().map(|i| i.iter().filter(|(_, n)| *n > 0).count() as f64).unwrap_or(0.0)))
 }
 
 /// `item.SetItemValue value`: the base item's value for every reference [documented:
@@ -571,6 +694,24 @@ pub fn add_item_to_leveled_list(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Va
     let condition = a.num(4).ok().map(|h| (h / 100.0).clamp(0.0, 1.0) as f32).filter(|c| *c < 1.0);
     g.world.add_to_leveled_list(list, fnv_sim::forms::LeveledEntry { level, item, count, condition }).map_err(|e| e.to_string())?;
     none()
+}
+
+/// Run an item call, recording what it changed of the player's items as the host's story
+/// when it counts (`crate::coop_story`).
+fn story_items(g: &mut Game, ctx: &Ctx, f: impl FnOnce(&mut Game) -> Result<Value, String>) -> Result<Value, String> {
+    // Any call may change the player's items (`container.RemoveAllItems player` gives
+    // to it), so every one is watched while the story counts.
+    if !g.story_counts(ctx) {
+        return f(g);
+    }
+    let before = crate::coop_story::player_groups(g);
+    let r = f(g);
+    let after = crate::coop_story::player_groups(g);
+    if before != after {
+        g.coop_story.record_items(&before, &after);
+        tracing::info!("co-op story: {} changed the player's items: {} kinds now recorded", ctx.unit, g.coop_story.items.len());
+    }
+    r
 }
 
 #[cfg(test)]
@@ -668,3 +809,7 @@ mod add_item_to_leveled_list_tests {
         assert_eq!(lv_wrap, XVal::Num(4464.0));
     }
 }
+
+#[cfg(test)]
+#[path = "weapon_health_cap_tests.rs"]
+mod weapon_health_cap_tests;

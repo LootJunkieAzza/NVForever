@@ -12,8 +12,10 @@
 //! [`dialogue_look`] turns the player's view to the actor they talk to.
 
 pub mod after_combat;
+pub mod mem_status;
 pub mod game_files;
 pub mod activate;
+pub mod visual_root_cache;
 pub mod aid;
 pub mod aim_zoom;
 pub mod touch_action_presentation;
@@ -23,6 +25,7 @@ pub mod audio_out;
 pub mod bindings;
 pub mod blocking;
 pub mod bullet_snap;
+pub mod campfire;
 pub mod chargen;
 pub mod clutter_pose;
 pub mod collision_view;
@@ -30,15 +33,29 @@ pub mod creator;
 pub mod combat;
 pub mod compass;
 pub mod compass_strip;
+pub mod clipboard;
 pub mod console;
 pub mod soft_keyboard;
 pub mod editor;
 pub mod container_anim;
 pub mod control;
 pub mod controller_aim;
+pub mod coop_companions;
 pub mod coop_downed;
+pub mod coop_hold;
 pub mod coop_mates;
 pub mod coop_subtitles;
+pub mod coop_social;
+pub mod coop_tables;
+pub mod darts_foes;
+pub mod match_lobby;
+pub mod minigames;
+pub mod pool;
+pub mod stake;
+pub mod table_spots;
+pub mod coop_talk;
+pub mod extra_games;
+pub mod coop_progress;
 pub mod corner_messages;
 pub mod crafting;
 pub mod cursor;
@@ -60,6 +77,7 @@ pub mod created_spots;
 pub mod dropped;
 pub mod ease;
 pub mod effect_sounds;
+pub mod emotes;
 pub mod fade;
 pub mod drowning;
 pub mod falls;
@@ -99,6 +117,7 @@ pub mod knockouts;
 pub mod loading;
 pub mod loading_look;
 pub mod lobby;
+pub mod split_screen;
 pub mod main_menu;
 pub mod menu_scale;
 pub mod menu_readability;
@@ -116,6 +135,7 @@ pub mod challenges;
 pub mod poker;
 pub mod flourish;
 pub mod casino_hud;
+pub mod poker_tables;
 pub mod menu;
 pub mod menu_shapes;
 pub mod mod_log;
@@ -149,6 +169,7 @@ pub mod reputation;
 pub mod quick_loot;
 pub mod reticle;
 pub mod rumble;
+pub mod safe_zone;
 pub mod save;
 pub mod screen_splatter;
 pub mod script;
@@ -198,6 +219,7 @@ pub mod weapon_wheel;
 pub mod voice;
 pub mod voice_filter;
 pub mod wait;
+pub mod world_marks;
 pub mod world_sounds;
 pub mod xp_meter;
 
@@ -289,7 +311,7 @@ pub struct PlayerCamera;
 /// Immutable: giving an entity another reference means inserting a new `RefVisual`, so
 /// its hooks see every change and keep [`hitvol::ActorBoundsCandidate`] right.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-#[component(immutable, on_insert = hitvol::ref_visual_inserted, on_remove = hitvol::ref_visual_removed)]
+#[component(immutable, on_insert = visual_root_cache::ref_visual_inserted, on_remove = hitvol::ref_visual_removed)]
 pub struct RefVisual(pub u32);
 
 /// Beside [`RefVisual`] on every entity nvforever's full-detail scenery ring draws (its
@@ -416,24 +438,37 @@ pub struct OpenContainer {
 /// happened now. Visuals and collision follow it all the same; what reads a change as a
 /// deed of this moment (`crate::crime`, `crate::world_sounds`) must not.
 ///
-/// `taker`: an actor other than the player that picked the reference up (a script's
-/// `ref.Activate actor`, #3918), when known; such a pick-up is not the player's theft.
+/// `taker`: the actor that successfully picked up the reference, when known.
+/// A scripted `ref.Activate actor` can credit an NPC (#3918); such a pick-up is not the
+/// player's theft.
+///
+/// `bought`: the player bought the reference from its owner (a merchant's owned loose
+/// item, `crate::menu::model`'s trade, #5913): gone into the player's inventory, paid
+/// for, so not theft.
 #[derive(Message, Clone, Copy, Debug)]
 pub struct RefChanged {
     pub form_id: u32,
     pub restored: bool,
     pub taker: Option<u32>,
+    /// The item and count from the committed pickup outcome, when available.
+    pub transfer: Option<(fnv_sim::FormId, i32)>,
+    pub bought: bool,
 }
 
 impl RefChanged {
     /// A change happening now.
     pub fn new(form_id: u32) -> RefChanged {
-        RefChanged { form_id, restored: false, taker: None }
+        RefChanged { form_id, restored: false, taker: None, transfer: None, bought: false }
+    }
+
+    /// A successful transfer of a loose reference into an actor's inventory.
+    pub fn picked_up(form_id: u32, taker: u32) -> RefChanged {
+        RefChanged { taker: Some(taker), ..Self::new(form_id) }
     }
 
     /// A load's change: the reference as the save has it.
     pub fn restored(form_id: u32) -> RefChanged {
-        RefChanged { form_id, restored: true, taker: None }
+        RefChanged { form_id, restored: true, ..Self::new(form_id) }
     }
 }
 
@@ -461,9 +496,33 @@ pub struct ItemUsed {
 
 pub struct PlayPlugin(pub PlayData);
 
+/// Inserted before [`PlayPlugin`] when the play mode runs inside a benchmark process
+/// (nvforever's battle scenes, #5421): nothing of the player's is read or written. No INI
+/// ([`settings::SettingsFile`] `None`; nvforever's benchmark registration may read the rows
+/// it reads, once, and never write them), no key bindings read, no launcher page written,
+/// and no save of any kind ([`save::SaveConfig::none`]: no folder, every autosave off).
+#[derive(Resource, Clone, Copy, Debug, Default)]
+pub struct BenchmarkRun;
+
+static BENCHMARK_RUN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether this process's play mode runs inside a benchmark ([`BenchmarkRun`], set when
+/// [`PlayPlugin`] is built): for what reads or writes the player's files outside the app's
+/// resources (the script runtime's mod-file root, the INI's start keys, the console's output
+/// file, the input held).
+pub fn benchmark_run() -> bool {
+    BENCHMARK_RUN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 impl Plugin for PlayPlugin {
     fn build(&self, app: &mut App) {
         let d = self.0;
+        let benchmark = app.world().contains_resource::<BenchmarkRun>();
+        if benchmark {
+            BENCHMARK_RUN.store(true, std::sync::atomic::Ordering::Relaxed);
+            // Before `save::SavePlugin`, whose `init_resource` keeps it.
+            app.insert_resource(save::SaveConfig::none());
+        }
         // Populate `fnv_game::mod_files` read roots before `SimState::new` and
         // `PostStartup` settings load so Stewie modular override folders
         // (`NVSE\Plugins\Tweaks\INIs\*.ini`, `GameSettings\*.ini`) are visible at start.
@@ -499,6 +558,7 @@ impl Plugin for PlayPlugin {
             .add_plugins(script_texture_filter::ScriptTextureFilterPlugin)
             .add_plugins((chargen::ChargenPlugin, creator::CreatorPlugin, fade::FadePlugin))
             .add_plugins((levelup::LevelUpPlugin, sneak_gauges::SneakGaugesPlugin, sound_cover::SoundCoverPlugin))
+            .add_plugins(campfire::CampfirePlugin)
             .add_plugins(perk_marks::PerkMarksPlugin)
             .add_plugins(softlock::SoftlockPlugin)
             .add_plugins(sup_screen::SupScreenPlugin)
@@ -506,7 +566,7 @@ impl Plugin for PlayPlugin {
             .add_plugins(tiles::TilesPlugin)
             .add_plugins(pipboy::PipBoyPlugin)
             .add_plugins(terminal::TerminalPlugin)
-            .add_plugins((coop_downed::CoopDownedPlugin, coop_mates::CoopMatesPlugin, coop_subtitles::CoopSubtitlesPlugin))
+            .add_plugins((coop_hold::CoopHoldPlugin, coop_downed::CoopDownedPlugin, coop_mates::CoopMatesPlugin, coop_subtitles::CoopSubtitlesPlugin))
             .add_plugins(tutorial_menu::TutorialMenuPlugin)
             .add_plugins(credits::CreditsPlugin)
             .add_plugins(lockpick::LockpickPlugin)
@@ -528,6 +588,11 @@ impl Plugin for PlayPlugin {
             .add_plugins(save::SavePlugin)
             .add_plugins(main_menu::MainMenuPlugin)
             .add_plugins(lobby::LobbyPlugin)
+            // Co-op's social layer: the interaction wheel, one conversation per NPC, name
+            // tags and pings, emotes (nothing runs outside a session but the emote wheel).
+            .add_plugins((coop_social::CoopSocialPlugin, coop_companions::CoopCompanionsPlugin, coop_talk::CoopTalkPlugin, extra_games::ExtraGamesPlugin, world_marks::WorldMarksPlugin, emotes::EmotesPlugin, safe_zone::SafeZonePlugin))
+            // Co-op matches: darts, pool, Five Finger Fillet (extra games, sessions only).
+            .add_plugins((coop_tables::matches::MatchViewsPlugin, minigames::MinigamesPlugin, pool::PoolPlugin, match_lobby::MatchLobbyPlugin, table_spots::TableSpotsPlugin))
             .add_plugins(ui_pointer::UiPointerPlugin)
             .add_plugins(intro::IntroPlugin)
             .add_plugins(screen_splatter::ScreenSplatterPlugin)
@@ -552,10 +617,14 @@ impl Plugin for PlayPlugin {
             .add_plugins(tweaks::TweaksPlugin)
             .add_plugins(hardcore::HardcorePlugin)
             .add_plugins((ui_colour::UiColourPlugin, language::LanguagePlugin))
-            .add_plugins((casino_hud::CasinoHudPlugin, flourish::FlourishPlugin));
+            .add_plugins((casino_hud::CasinoHudPlugin, flourish::FlourishPlugin, poker_tables::PokerTablesPlugin));
         test_aid::setup(app);
         stress::setup(app);
-        settings::setup(app);
+        if benchmark {
+            settings::setup_for_benchmark(app);
+        } else {
+            settings::setup(app);
+        }
         full_screen_key::setup(app);
     }
 }
@@ -624,4 +693,12 @@ mod tests {
         // From an interior out into another worldspace than the one it was entered from.
         assert_eq!(travel(Some(FREESIDE), None).destination(inside), freeside);
     }
+}
+
+/// Tests that set the process-wide mod-file roots (`fnv_game::mod_files::set_roots`) hold
+/// this while they do, so tests running beside them never read each other's (#5645).
+#[cfg(test)]
+pub(crate) fn mod_roots_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }

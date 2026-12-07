@@ -288,7 +288,7 @@ impl Settings {
         };
 
         let value = self.base_value + sound + visual + self.skill_mult * (detector_skill - target_skill);
-        Detection { value, band: self.band(value), attenuation: a, sound, visual, detector_skill, target_skill, seen: s.camera_sight.unwrap_or(seen), clear: s.line_of_sight }
+        Detection { value, band: self.band(value), attenuation: a, sound, visual, detector_skill, target_skill, seen: s.camera_sight.unwrap_or(seen), clear: s.line_of_sight, ambush_sighting: None }
     }
 }
 
@@ -482,6 +482,25 @@ pub struct Detection {
     /// whichever way the detector faces: `Situation::line_of_sight`. A force greet needs
     /// it ([`Game::greet_sight`]).
     pub clear: bool,
+    /// Where the target and trigger were when a waiting ambusher detected the target.
+    pub ambush_sighting: Option<AmbushSighting>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AmbushSighting {
+    pub(crate) package: FormId,
+    pub(crate) cell: FormId,
+    pub(crate) at: [f32; 3],
+    pub(crate) anchor: Option<AmbushAnchor>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct AmbushAnchor {
+    pub reference: FormId,
+    pub cell: FormId,
+    pub pos: [f32; 3],
+    /// Rotation matters for a placed trigger volume.
+    pub rot: Option<[f32; 3]>,
 }
 
 impl Detection {
@@ -801,6 +820,9 @@ pub fn get_detected(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> 
 pub fn get_detection_level(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let detector = ctx.subject()?;
     let target = a.form(0)?;
+    if g.is_dead(detector) {
+        return Ok(Value::Num(0.0));
+    }
     let level = match g.detection.get(detector, target).map(|d| d.band) {
         None => 0.0,
         Some(Band::Hidden) => 1.0,

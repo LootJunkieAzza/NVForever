@@ -24,10 +24,12 @@ mod actor_creator;
 mod actor_weapons;
 mod actor_cmd;
 mod bsa_cmd;
+mod codemod_cmd;
 mod collide_cmd;
 mod crash_report;
 mod combat_cmd;
 mod combat_sim;
+mod coop_cmd;
 mod dds_cmd;
 mod mo2_args;
 mod mod_log_digest;
@@ -44,6 +46,7 @@ mod observer;
 mod nif_cmd;
 mod pbr_check;
 mod pbr_cmd;
+mod pbr_survey;
 mod phys_cmd;
 mod quest_sweep;
 mod save_cmd;
@@ -130,6 +133,9 @@ enum Cmd {
     /// Quests: static checks over the data for soft locks (issue #2365).
     #[command(subcommand)]
     Quest(quest_sweep::QuestCmd),
+    /// Co-op data: the unique quest rewards of a load order (shared progression).
+    #[command(subcommand)]
+    Coop(coop_cmd::CoopCmd),
     /// Actor appearance: the parts that make up placed NPCs (workstream 5).
     #[command(subcommand)]
     Actor(ActorCmd),
@@ -156,6 +162,9 @@ enum Cmd {
     /// Offline `.fos` save inspection and conversion to NVForever `.nvfsave` files.
     #[command(subcommand)]
     Save(save_cmd::SaveCmd),
+    /// WebAssembly code-mod authoring and load order.
+    #[command(subcommand)]
+    Codemod(codemod_cmd::Cmd),
 }
 
 #[derive(Subcommand)]
@@ -1252,6 +1261,7 @@ fn main() -> ExitCode {
         Cmd::Script(c) => script_cmd::run(c),
         Cmd::Dialogue(c) => dialogue_cmd::run(c),
         Cmd::Quest(c) => quest_sweep::run(c),
+        Cmd::Coop(c) => coop_cmd::run(c),
         Cmd::Actor(c) => actor_cmd::run(c),
         Cmd::Combat(c) => combat_cmd::run(c),
         Cmd::Nav(c) => nav_cmd::run(c),
@@ -1260,6 +1270,7 @@ fn main() -> ExitCode {
         Cmd::Ext(c) => ext_cmd::run(c),
         Cmd::Ui(c) => ui_cmd::run(c),
         Cmd::Save(c) => save_cmd::run(c),
+        Cmd::Codemod(c) => codemod_cmd::run(c),
     };
     match res {
         Ok(v) => {

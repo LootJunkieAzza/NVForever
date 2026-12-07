@@ -217,12 +217,14 @@ fn an_essential_teammate_dies_in_hardcore_and_stays_teammate_free() {
 
 /// Outside Hardcore the player's teammate is spared death though no flag marks it
 /// essential (no hired companion's ACBS has the bit, #2623): it is knocked out by a hit,
-/// DamageActorValue or KillActor, and IsEssential still reads its flag (0). In Hardcore,
-/// or once JIP's ToggleTeammateKillable made it killable, it dies (unconscious.md §2.2a).
+/// DamageActorValue or KillActor, and IsEssential reads 1 outside Hardcore and 0 in Hardcore
+/// (while IsActorRefEssential remains flag-only); in Hardcore, or once JIP's
+/// ToggleTeammateKillable made it killable, it dies (unconscious.md §2.2a).
 #[test]
 fn a_teammate_without_the_flag_is_knocked_out_outside_hardcore_and_dies_in_it() {
     const SET_PLAYER_TEAMMATE: u16 = 0x11C5;
     const IS_ESSENTIAL: u16 = 0x1162;
+    const IS_ACTOR_REF_ESSENTIAL: u16 = 0x1272;
     let f = fixture();
     // Not a teammate: the unflagged boxer dies as before.
     let mut g = game(&f);
@@ -231,7 +233,8 @@ fn a_teammate_without_the_flag_is_knocked_out_outside_hardcore_and_dies_in_it() 
     let mut g = game(&f);
     ask(&mut g, BOXER_REF, SET_PLAYER_TEAMMATE, &[num(1.0)]);
     assert!(g.is_teammate(BOXER_REF));
-    assert_eq!(ask(&mut g, BOXER_REF, IS_ESSENTIAL, &[]), 0.0, "IsEssential reads the flag");
+    assert_eq!(ask(&mut g, BOXER_REF, IS_ESSENTIAL, &[]), 1.0, "non-Hardcore teammate reads IsEssential == 1");
+    assert_eq!(ask(&mut g, BOXER_REF, IS_ACTOR_REF_ESSENTIAL, &[]), 0.0, "IsActorRefEssential stays flag-only");
     assert!(!g.hit(BOXER_REF, 10_000.0, by_player()).died);
     assert!(!g.is_dead(BOXER_REF));
     assert_eq!(g.knockout(BOXER_REF).map(|k| k.cause), Some(Cause::Essential));
@@ -254,6 +257,7 @@ fn a_teammate_without_the_flag_is_knocked_out_outside_hardcore_and_dies_in_it() 
     let mut g = game(&f);
     g.set_hardcore(true);
     ask(&mut g, BOXER_REF, SET_PLAYER_TEAMMATE, &[num(1.0)]);
+    assert_eq!(ask(&mut g, BOXER_REF, IS_ESSENTIAL, &[]), 0.0, "Hardcore teammate reads IsEssential == 0");
     assert!(g.hit(BOXER_REF, 10_000.0, by_player()).died);
     assert!(g.is_dead(BOXER_REF) && !g.is_teammate(BOXER_REF));
     // Made killable by JIP's ToggleTeammateKillable, it dies outside Hardcore too.
@@ -399,12 +403,81 @@ fn damage_actor_value_past_zero_kills_the_player_unless_in_god_mode() {
     assert_eq!(ask(&mut g, FormId::PLAYER_REF, GET_DEAD, &[]), 1.0);
 }
 
+/// Scripted DamageAV Health kills SetGhost 1 actors, while weapon/spell hits stay
+/// immune via `is_immune` [observed 2026-11-25: w6d7_42].
 #[test]
-fn damage_actor_value_does_not_kill_a_ghost() {
+fn damage_actor_value_kills_a_ghost_while_hits_stay_immune() {
     const SET_GHOST: u16 = 0x10EC;
     let f = fixture();
     let mut g = game(&f);
     ask(&mut g, BOXER_REF, SET_GHOST, &[num(1.0)]);
-    ask(&mut g, BOXER_REF, DAMAGE_ACTOR_VALUE, &[av(HEALTH), num(9999.0)]);
-    assert!(!g.is_dead(BOXER_REF));
+    assert!(g.is_ghost(BOXER_REF));
+    assert!(g.is_immune(BOXER_REF), "ghost remains immune to weapon/effect hits");
+    ask(&mut g, BOXER_REF, DAMAGE_ACTOR_VALUE, &[av(HEALTH), num(500.0)]);
+    assert!(g.is_dead(BOXER_REF), "scripted DamageAV Health kills a ghosted actor");
+}
+
+/// #5555 (docs/spec-notes/npc-behaviour-compare.md §16.5, `essential_getup`):
+/// essential knockout clears the actor's active combat state and restores crippled
+/// limbs immediately at knockout; getting up leaves it out of combat.
+#[test]
+fn essential_knockout_clears_combat_and_crippled_limbs_at_knockout() {
+    const PERCEPTION_CONDITION: i32 = 25;
+    const LEFT_MOBILITY_CONDITION: i32 = 29;
+    let f = fixture();
+    let mut g = game(&f);
+
+    g.start_combat(HERO_REF, FormId::PLAYER_REF);
+    assert_eq!(g.awareness.state(HERO_REF), fnv_game::awareness::State::Combat);
+    assert_eq!(g.combat_target_of(HERO_REF), Some(FormId::PLAYER_REF));
+
+    // Cripple left leg (0) and damage head (60).
+    ask(&mut g, HERO_REF, DAMAGE_ACTOR_VALUE, &[av(LEFT_MOBILITY_CONDITION), num(100.0)]);
+    ask(&mut g, HERO_REF, DAMAGE_ACTOR_VALUE, &[av(PERCEPTION_CONDITION), num(40.0)]);
+    assert_eq!(ask(&mut g, HERO_REF, GET_ACTOR_VALUE, &[av(LEFT_MOBILITY_CONDITION)]), 0.0);
+    assert!(g.is_crippled(HERO_REF, LEFT_MOBILITY_CONDITION as u16));
+    assert_eq!(ask(&mut g, HERO_REF, GET_ACTOR_VALUE, &[av(PERCEPTION_CONDITION)]), 60.0);
+
+    // Essential knockout via DamageAV Health 500: combat and limbs clear at once.
+    ask(&mut g, HERO_REF, DAMAGE_ACTOR_VALUE, &[av(HEALTH), num(500.0)]);
+    assert_eq!(g.knockout(HERO_REF).map(|k| k.cause), Some(Cause::Essential));
+    assert_eq!(g.awareness.state(HERO_REF), fnv_game::awareness::State::Normal);
+    assert_eq!(g.combat_target_of(HERO_REF), None);
+    assert!(!g.awareness.forced.contains(&(HERO_REF, FormId::PLAYER_REF)));
+    assert_eq!(ask(&mut g, HERO_REF, GET_ACTOR_VALUE, &[av(LEFT_MOBILITY_CONDITION)]), 100.0);
+    assert!(!g.is_crippled(HERO_REF, LEFT_MOBILITY_CONDITION as u16));
+    assert_eq!(ask(&mut g, HERO_REF, GET_ACTOR_VALUE, &[av(PERCEPTION_CONDITION)]), 100.0);
+
+    // After getting up, it stays out of combat with healthy limbs.
+    wait(&mut g, ESSENTIAL_DOWN + GETUP_MAX + 1.0);
+    assert!(g.knockout(HERO_REF).is_none());
+    assert_eq!(g.awareness.state(HERO_REF), fnv_game::awareness::State::Normal);
+    assert_eq!(g.combat_target_of(HERO_REF), None);
+    assert_eq!(ask(&mut g, HERO_REF, GET_ACTOR_VALUE, &[av(LEFT_MOBILITY_CONDITION)]), 100.0);
+
+    // Control: a Fatigue knockout does not heal crippled limbs.
+    ask(&mut g, BOXER_REF, DAMAGE_ACTOR_VALUE, &[av(LEFT_MOBILITY_CONDITION), num(100.0)]);
+    ask(&mut g, BOXER_REF, DAMAGE_ACTOR_VALUE, &[av(FATIGUE), num(80.0)]);
+    assert_eq!(g.knockout(BOXER_REF).map(|k| k.cause), Some(Cause::Fatigue));
+    assert_eq!(ask(&mut g, BOXER_REF, GET_ACTOR_VALUE, &[av(LEFT_MOBILITY_CONDITION)]), 0.0);
+
+    // A crippling weapon hit (`Game::hit`) that knocks an essential actor out restores
+    // the limb crippled by that same hit and clears active combat at once.
+    let mut g2 = game(&f);
+    g2.start_combat(HERO_REF, FormId::PLAYER_REF);
+    let hit = HitInfo {
+        limb: Some(fnv_game::combat::LimbHit {
+            condition: LEFT_MOBILITY_CONDITION as u16,
+            health_percent: 50.0,
+            damage: 500.0,
+            points: false,
+        }),
+        ..by_player()
+    };
+    let out = g2.hit(HERO_REF, 500.0, hit);
+    assert!(out.knocked_out && out.crippled);
+    assert_eq!(g2.awareness.state(HERO_REF), fnv_game::awareness::State::Normal);
+    assert_eq!(g2.combat_target_of(HERO_REF), None);
+    assert_eq!(ask(&mut g2, HERO_REF, GET_ACTOR_VALUE, &[av(LEFT_MOBILITY_CONDITION)]), 100.0);
+    assert!(!g2.is_crippled(HERO_REF, LEFT_MOBILITY_CONDITION as u16));
 }

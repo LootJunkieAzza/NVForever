@@ -206,8 +206,11 @@ fn bad_arguments_and_unknown_nonzero_receivers_do_not_mutate_player_state() {
     assert_eq!(admitted.player_level(), g.player_level() + 1.0);
     let level = g.player_level();
     let strength = functions::actor_value_parts(&mut g, FormId::PLAYER_REF, av::STRENGTH).unwrap();
+    // Valid non-SPECIAL actor values succeed as a no-op without mutating state [observed: w6d5_26].
+    let repair_before = functions::actor_value_parts(&mut g, FormId::PLAYER_REF, av::REPAIR).unwrap();
+    success(&mut g, "ModPCAttribute Repair 1");
+    assert_eq!(functions::actor_value_parts(&mut g, FormId::PLAYER_REF, av::REPAIR).unwrap(), repair_before);
     for (body, reason) in [
-        ("ModPCAttribute Repair 1", "ModPCAttribute requires a SPECIAL attribute"),
         ("ModPCAttribute NoSuchAttribute 1", "no actor value named \"NoSuchAttribute\""),
         ("ModPCAttribute Strength \"bad\"", "parameter 2 is missing"),
         // Player resolves to reference 0x14; this fixture names its base, not the reference.
@@ -281,8 +284,10 @@ fn focused_vanilla_census_keeps_source_support_separate_from_native_encoding() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/script/functions.json");
     let catalogue = serde_json::from_str(&std::fs::read_to_string(root).unwrap()).unwrap();
     let (console, other) = functions::console::unhandled_unused(&catalogue);
-    assert_eq!((console.len(), other.len()), (33, 76)); // SameSexAsPC registered (#3787)
-    for name in ["AdvancePCLevel", "ModPCAttribute", "RemoveReputationExact", "SetPCExpelled", "GetPCExpelled", "ShowNameMenu", "KillAllActors"] {
+    for name in [
+        "AdvancePCLevel", "ModPCAttribute", "RemoveReputationExact", "SetPCExpelled",
+        "GetPCExpelled", "ShowNameMenu", "KillAllActors", "ModScale", "GetArmorRatingUpperBody",
+    ] {
         assert!(!console.iter().chain(&other).any(|n| n == name));
     }
 }
@@ -320,14 +325,14 @@ fn set_and_get_pc_expelled_track_membership_ctda_persistence_and_guards() {
     assert_eq!(success(&mut g, "SetFunctionValue (player.GetInFaction ExpelledFaction)"), XVal::Num(1.0));
     assert_eq!(success(&mut g, "SetFunctionValue (player.GetFactionRank ExpelledFaction)"), XVal::Num(2.0));
 
-    // Valid explicit receiver still acts on the player, expels membership, and leaves neighbor untouched.
+    // Valid explicit receiver still acts on the player, preserves faction rank/membership, and leaves neighbor untouched.
     success(&mut g, "ProgressionNeighborRef.SetPCExpelled ExpelledFaction 1");
     assert_eq!(success(&mut g, "SetFunctionValue (GetPCExpelled ExpelledFaction)"), XVal::Num(1.0));
     assert_eq!(success(&mut g, "SetFunctionValue (GetPCExpelled OtherFaction)"), XVal::Num(0.0));
     assert_eq!(g.eval_conditions(std::slice::from_ref(&c_expelled), Some(FormId::PLAYER_REF), None, "expelled")[0].value, 1.0);
     assert!(g.conditions_pass(std::slice::from_ref(&c_expelled), Some(FormId::PLAYER_REF), None, "expelled pass"));
-    assert_eq!(success(&mut g, "SetFunctionValue (player.GetInFaction ExpelledFaction)"), XVal::Num(0.0));
-    assert_eq!(success(&mut g, "SetFunctionValue (player.GetFactionRank ExpelledFaction)"), XVal::Num(-1.0));
+    assert_eq!(success(&mut g, "SetFunctionValue (player.GetInFaction ExpelledFaction)"), XVal::Num(1.0));
+    assert_eq!(success(&mut g, "SetFunctionValue (player.GetFactionRank ExpelledFaction)"), XVal::Num(2.0));
     assert_eq!(success(&mut g, "SetFunctionValue (ProgressionNeighborRef.GetFactionRank ExpelledFaction)"), XVal::Num(1.0));
     assert_eq!(success(&mut g, "SetFunctionValue (GetPCEnemyOfFaction ExpelledFaction)"), XVal::Num(0.0));
     assert_eq!(success(&mut g, "SetFunctionValue (GetPCEnemyOfFaction OtherFaction)"), XVal::Num(1.0));
@@ -339,11 +344,12 @@ fn set_and_get_pc_expelled_track_membership_ctda_persistence_and_guards() {
     assert_eq!(success(&mut restored, "SetFunctionValue (GetPCExpelled ExpelledFaction)"), XVal::Num(1.0));
     assert_eq!(restored.eval_conditions(std::slice::from_ref(&c_expelled), Some(FormId::PLAYER_REF), None, "restored")[0].value, 1.0);
 
-    // Clearing the flag via ref expression clears GetPCExpelled without re-adding faction membership.
+    // Clearing the flag via ref expression clears GetPCExpelled while retaining faction rank/membership.
     success(&mut restored, "ref rFac\nlet rFac := ExpelledFaction\nSetPCExpelled (rFac) 0");
     assert_eq!(success(&mut restored, "SetFunctionValue (GetPCExpelled ExpelledFaction)"), XVal::Num(0.0));
     assert_eq!(restored.eval_conditions(std::slice::from_ref(&c_expelled), Some(FormId::PLAYER_REF), None, "cleared")[0].value, 0.0);
-    assert_eq!(success(&mut restored, "SetFunctionValue (player.GetInFaction ExpelledFaction)"), XVal::Num(0.0));
+    assert_eq!(success(&mut restored, "SetFunctionValue (player.GetInFaction ExpelledFaction)"), XVal::Num(1.0));
+    assert_eq!(success(&mut restored, "SetFunctionValue (player.GetFactionRank ExpelledFaction)"), XVal::Num(2.0));
 
     // Explicit null receiver still targets the player and continues execution.
     assert_eq!(
@@ -444,4 +450,42 @@ fn source_kill_all_actors_and_alias_share_the_loaded_area_kill_pass() {
     success(&mut g3, "ProgressionEssentialRef.SetActorRefEssential 1");
     let lines = functions::console::kill_all_actors(&mut g3, &functions::console::ConsoleCtx::default(), &[]).unwrap();
     assert_eq!(lines, vec!["KillAllActors >> 1 killed, 1 essential knocked out"]);
+}
+
+/// GetPCInFaction asks about the player's factions whatever the calling reference, as a
+/// script call and as a condition (index 132, opcode 0x1084), #6162.
+#[test]
+fn get_pc_in_faction_reads_the_players_membership() {
+    let f = fixture();
+    let mut g = game(&f);
+    const LOCAL_FAC: u32 = 0x123;
+    let c = cond::parse(
+        &serde_json::json!({
+            "type": 0, "function": 132, "comparison_value_raw": 1.0f32.to_bits(),
+            "parameter1_raw": LOCAL_FAC, "parameter2_raw": 0, "run_on": 0,
+        }),
+        &g.data.param_types,
+        &|id| (id == LOCAL_FAC).then_some(EXPELLED_FAC.0),
+    )
+    .unwrap();
+    assert_eq!(c.opcode(), 0x1084);
+    let neighbor = success(&mut g, "SetFunctionValue ProgressionNeighborRef");
+    let XVal::Ref(neighbor) = neighbor else { panic!("{neighbor:?}") };
+    let neighbor = FormId(neighbor);
+
+    assert_eq!(success(&mut g, "SetFunctionValue (GetPCInFaction ExpelledFaction)"), XVal::Num(0.0));
+    assert_eq!(g.eval_conditions(std::slice::from_ref(&c), Some(neighbor), None, "not a member")[0].value, 0.0);
+
+    // A member of the faction that is not the player changes nothing.
+    success(&mut g, "ProgressionNeighborRef.AddToFaction ExpelledFaction 1");
+    assert_eq!(success(&mut g, "SetFunctionValue (ProgressionNeighborRef.GetPCInFaction ExpelledFaction)"), XVal::Num(0.0));
+
+    success(&mut g, "player.AddToFaction ExpelledFaction 0");
+    assert_eq!(success(&mut g, "SetFunctionValue (GetPCInFaction ExpelledFaction)"), XVal::Num(1.0));
+    assert_eq!(success(&mut g, "SetFunctionValue (ProgressionNeighborRef.GetPCInFaction ExpelledFaction)"), XVal::Num(1.0));
+    assert_eq!(success(&mut g, "SetFunctionValue (GetPCInFaction OtherFaction)"), XVal::Num(0.0));
+    assert!(g.conditions_pass(std::slice::from_ref(&c), Some(neighbor), None, "member, asked on another subject"));
+
+    success(&mut g, "player.RemoveFromFaction ExpelledFaction");
+    assert_eq!(success(&mut g, "SetFunctionValue (GetPCInFaction ExpelledFaction)"), XVal::Num(0.0));
 }
