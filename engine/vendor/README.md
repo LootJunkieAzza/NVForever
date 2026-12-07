@@ -966,6 +966,16 @@ view-dependent factor once per fragment and reuses it across its direct lights.
 Skin, hair and transmissive shading use their own parameters through the
 shared diffuse BRDF and compute their dielectric transmission locally.
 
+Shared directional shadow cascades ([design, #5885 / #5966]): `src/render/light.rs`
+adds the extracted resource `NvfReuseDirectionalShadowMaps` (`donor_view` and
+`skip_views`). In `prepare_lights`, a skip view reuses the donor view's directional
+shadow map layers when the light does not use occlusion culling and matches the donor's
+cascade count and starting layer, despawning duplicate shadow view entities while still
+writing its `GpuDirectionalCascade` uniforms. `extract_lights` keeps CPU caster lists
+for every view so `prepare_lights` can fall back cleanly to drawing if the donor or its
+layer layout is unavailable. Without the resource (or with no donor/skip views),
+upstream's per-view directional shadow preparation runs unchanged.
+
 ## bevy_light 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
 Vendored 2026-11-18. The first (shadow caster candidates, for
@@ -1122,6 +1132,16 @@ nvforever grass.rs `GrassChunk`, #6075), marked `NVForever directional shadow on
 Bevy inserts no such component; without it nothing changes. Upstream can keep a mesh out of
 every light's shadows (`NotShadowCaster`) but not out of only the point and spot lights';
 drop this if it gains a per-light-kind caster filter.
+
+Directional shadow cascade sharing and CPU culling ([design, #5885 / #5966]): in
+`src/lib.rs`, `check_dir_light_mesh_visibility` and helpers (`ActiveOrthoEnvelope`,
+`enclosing_radius_sq`, `build_active_ortho_envelope`) add the resources
+`NvfSkipDirLightShadowView` (`views`, `held_mask`) and `NvfDirLightSliceHulls`
+(`NvfDirLightSliceHull`). Views listed in `NvfSkipDirLightShadowView` and cascades masked
+by `held_mask` skip redundant CPU caster culling, while active orthographic cascades
+pre-filter casters with a light-space bounding sphere check
+(`ActiveOrthoEnvelope::intersects_sphere`) and optional per-cascade slice hulls before
+full per-cascade frustum tests. Without those resources, upstream's culling runs unchanged.
 
 ## bevy_render 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
@@ -1499,6 +1519,15 @@ top-level, and sum matching GPU measurements per frame. The recorder reserves
 1024 timestamp queries, emits `zz:frame_gpu_wall`, and collects pipeline statistics
 only with `NVF_PLAY_TEST_PROFILE_STATS=1`. `src/gpu_readback.rs` completes failed
 maps and range reads so their staging buffers can be retired.
+
+Double-buffered CPU visibility list collection ([design, #5885 / #5966]): in
+`src/view/visibility/mod.rs`, `RenderVisibleEntitiesClass` adds a reusable
+`scratch_cpu_culling` buffer swapped with `entities_cpu_culling` in
+`update_cpu_culled_entities` so steady-state frames diff visible entities without
+allocating or freeing a `Vec` per view, and
+`collect_visible_cpu_culled_entities_for_subview` skips `sort_unstable_by_key` when the
+entity list is already sorted by `MainEntity` (covered by unit test
+`update_cpu_culled_entities_diffs_and_reuses_double_buffer`).
 
 ## bevy_shader 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
