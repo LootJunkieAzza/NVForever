@@ -169,7 +169,9 @@ pub fn show(actors: &ActorForms, p: &Part) -> Option<Show> {
             // vanilla/modded hand or Pip-Boy parts that also set a BodyAddOn bit (e.g.
             // ARMA 0009FB03 with RIGHT_HAND | BODY_ADDON_3) stay `Show::Whole`, while pure
             // BodyAddOn1..3 accessories enter `Show::Arms` so arm-bearing accessory shapes
-            // draw in first person while non-arm torso addons stay excluded [design].
+            // draw in first person while non-arm torso addons stay excluded
+            // [hypothesis: see docs/spec-notes/actors.md; observer check
+            // 6443-bodyaddon-first-person].
             if slots & slot::UPPER_BODY != 0 {
                 Some(Show::Arms)
             } else if slots & (slot::LEFT_HAND | slot::RIGHT_HAND | slot::PIPBOY) != 0 {

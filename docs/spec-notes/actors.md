@@ -229,6 +229,14 @@ actor meshes`]:
   The third-person body drawn in first person (`--first-person-body`, off by default)
   still hides only the shapes the arms rig draws by name, so with such an outfit it keeps
   its own arm partitions while its arms are hidden [open].
+- **First-person `BodyAddOn1`–`BodyAddOn3` accessories (#6443):** biped slots 17–19
+  (`slot::BODY_ADDON_1`–`BODY_ADDON_3` [documented: xEdit `wbDefinitionsFNV.pas` BMDT
+  biped flags]) enter `fnv_actor::first_person::Show::Arms` after `UPPER_BODY` and
+  `LEFT_HAND | RIGHT_HAND | PIPBOY`, so combined hand/Pip-Boy parts such as `ARMA
+  0009FB03` (`RIGHT_HAND | BODY_ADDON_3`) keep `Show::Whole` while pure
+  `BodyAddOn1`–`BodyAddOn3` accessories draw their arm-named or arm-partitioned shapes
+  in first person and leave non-arm torso shapes hidden [hypothesis: observer check
+  6443-bodyaddon-first-person].
 - Hair-shader shapes (BSShaderFlags bit 18) carry a mask in their vertex colours, not a
   colour: red 0.04–0.39 with green and blue at 1 in `hairbase.nif` and
   `beardmustachecurly.nif` [observed]; multiplied in, hair turns cyan. They are not
