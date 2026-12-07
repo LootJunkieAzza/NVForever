@@ -92,7 +92,7 @@ fn report_deeds(
     }
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
     let mut items = Vec::new();
-    for RefChanged { form_id: id, restored, taker } in picked {
+    for RefChanged { form_id: id, restored, taker, bought } in picked {
         let Some(s) = sim.world.peek(FormId(id)) else { continue };
         // In the save as picked up: judged before it, as `picked` would say had this
         // process seen it.
@@ -100,6 +100,13 @@ fn report_deeds(
             if s.deleted() {
                 stats.picked.insert(id);
             }
+            continue;
+        }
+        // Bought from its owner in a trade (#5913): paid for, and judged, so a later
+        // notice of the same reference is no theft either.
+        if bought {
+            stats.picked.insert(id);
+            debug!("crime: {} bought from its owner, not stolen", FormId(id));
             continue;
         }
         // Picked up by another actor (a script's `ref.Activate actor`): not the player's
@@ -209,7 +216,7 @@ fn show_notes(
                 };
                 let line = setting(text).unwrap_or_else(|| if change > 0.0 { "You gained Karma".into() } else { "You lost Karma".into() });
                 if let Some(c) = corner.as_deref_mut() {
-                    c.push(Corner { text: line, icon: setting(image).map(|i| i.to_ascii_lowercase()), seconds: None });
+                    c.push(Corner { text: line, icon: setting(image).map(|i| i.to_ascii_lowercase()), ..Corner::default() });
                 }
                 // A SOUN record: among the sound records, not the form store's Editor IDs
                 // (which index no SOUN, so the karma sound never played, #3095).
@@ -350,6 +357,22 @@ mod tests {
         tell(&mut app, &[RefChanged::new(JUST_TAKEN)]);
         app.update();
         assert_eq!(judged(&mut app), (1, 1));
+    }
+
+    /// #5913: Blake's books bought in the trade leave the world into the player's pack as a
+    /// pick-up would; bought, they are no theft, then or at a later notice.
+    #[test]
+    fn an_owned_item_bought_from_its_owner_is_not_theft() {
+        let mut app = after_two_pickups();
+        tell(&mut app, &[RefChanged { bought: true, ..RefChanged::new(IN_THE_SAVE) }]);
+        app.update();
+        assert_eq!(judged(&mut app), (0, 0), "bought");
+        tell(&mut app, &[RefChanged::new(IN_THE_SAVE)]);
+        app.update();
+        assert_eq!(judged(&mut app), (0, 0), "judged once, as bought");
+        tell(&mut app, &[RefChanged::new(JUST_TAKEN)]);
+        app.update();
+        assert_eq!(judged(&mut app), (1, 1), "the one taken without paying");
     }
 
     #[test]
