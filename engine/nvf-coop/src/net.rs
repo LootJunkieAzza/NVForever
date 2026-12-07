@@ -1129,6 +1129,14 @@ impl Session {
     /// The later copies of hits that are due, one each per tick.
     fn send_due_hit_copies(&mut self, now: Instant) {
         let mut pending = std::mem::take(&mut self.world.hit_copies);
+        // Only to where the hit was bound and that is still its peer: not after the host is
+        // lost or gone, nor to a guest that was dropped, nor to a host that came back as
+        // another game [design].
+        let to_here = |c: &HitCopies| match &self.role {
+            Role::Host => self.peers.iter().any(|p| p.addr == Some(c.to)),
+            Role::Guest { host, host_lost, gone, .. } => !*host_lost && !*gone && *host == Some(c.to),
+        };
+        pending.retain(|c| to_here(c));
         pending.retain_mut(|c| {
             match c.due {
                 None => c.due = Some(now + HIT_COPY_GAP),
@@ -1319,15 +1327,18 @@ impl Session {
         self.send_due_hit_copies(now);
         if let Role::Guest { candidates, host, token, lobby, name, id, last_heard, last_hello, host_lost, asked, gone } = &mut self.role {
             if *gone {
+                self.world.hit_copies.clear();
                 return;
             }
             let silent = now.saturating_duration_since(*last_heard);
             if id.is_some() && !*host_lost && silent >= LOST_AFTER {
                 *host_lost = true;
+                self.world.hit_copies.clear();
                 self.events.push(Event::HostLost);
             }
             if silent >= GRACE {
                 *gone = true;
+                self.world.hit_copies.clear();
                 self.events.push(Event::HostGone);
                 return;
             }
@@ -3290,6 +3301,44 @@ mod tests {
         }
         assert_eq!(heard, 1);
         assert!(a.world.hit_copies.is_empty());
+    }
+
+    /// A hit's later copies are dropped when the host is lost or gone, and do not go to a
+    /// peer that is no longer there.
+    #[test]
+    fn a_hits_later_copies_are_dropped_with_the_host() {
+        for gone in [false, true] {
+            let (h, g) = pair(addr(1), addr(2));
+            let sent = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let mut host = Session::host_on(Box::new(h), Box::new(secret()));
+            let mut a = Session::join_on(Box::new(Counting(Box::new(g), sent.clone())), Box::new(secret()), &[addr(1)], 0, "A", 1);
+            let mut clock = Instant::now();
+            run(&mut [&mut host, &mut a], &mut clock, Duration::from_millis(10), |seen| welcomed(&seen[1]));
+            a.send_hit(hit(0x00AB_C104));
+            assert_eq!(a.world.hit_copies.len(), 1);
+            clock += if gone { GRACE + Duration::from_secs(1) } else { LOST_AFTER + Duration::from_secs(1) };
+            a.tick(clock);
+            assert!(a.world.hit_copies.is_empty(), "gone {gone}");
+            for _ in 0..10 {
+                clock += Duration::from_millis(50);
+                a.tick(clock);
+                assert!(a.world.hit_copies.is_empty(), "gone {gone}");
+            }
+            // A hit sent now is not kept for a host that is lost.
+            assert!(a.world.hit_copies.is_empty());
+        }
+        // A host: a copy for a guest dropped before it is due is not sent.
+        let (h, g) = pair(addr(1), addr(2));
+        let mut host = Session::host_on(Box::new(h), Box::new(secret()));
+        let mut a = Session::join_on(Box::new(g), Box::new(secret()), &[addr(1)], 0, "A", 1);
+        let mut clock = Instant::now();
+        run(&mut [&mut host, &mut a], &mut clock, Duration::from_millis(10), |seen| welcomed(&seen[1]));
+        host.send_hit_to(1, 0x0010_AAAA, hit(0x7));
+        assert_eq!(host.world.hit_copies.len(), 1);
+        host.kick(1, false);
+        clock += Duration::from_millis(10);
+        host.tick(clock);
+        assert!(host.world.hit_copies.is_empty());
     }
 
     /// The dedupe list outlasts the copies: thirty hits sent in the time a hit's copies

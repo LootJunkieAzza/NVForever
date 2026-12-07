@@ -1867,8 +1867,6 @@ fn space_of(place: Place) -> u32 {
     }
 }
 
-/// A guest's message the host's checks refused (module notes of [`checks`]): counted,
-/// and logged at most once a second per reason.
 /// The host's log line for a guest's hit it refused: who, what it was said to hit and with
 /// what, the damage and why, and that the guest's own game has already shown the hit (the
 /// wire has no reply to tell it, so nothing on the guest says it did not count).
@@ -1876,12 +1874,23 @@ fn refused_hit_line(id: u8, hit: &net::HitView, why: &str) -> String {
     format!("co-op: HIT REFUSED: player {}'s hit on {:08X} (weapon {:08X}, {:.1} damage) was not applied: {why}; the guest saw it land", id + 1, hit.target, hit.weapon, hit.dealt)
 }
 
+/// A guest's message the host's checks refused (module notes of [`checks`]): counted,
+/// and logged at most once a second per reason.
 fn refused(coop: &mut Coop, id: u8, why: &'static str, now: f32) {
     refused_by(&mut coop.checks, id, why, now);
 }
 
 /// [`refused`] with only the checks' record at hand (`replication`). The guest is marked
 /// on the link for it at the frame's end ([`note_bad`]).
+/// A guest's hit the host refused: counted as [`refused`] does, and logged as a HIT REFUSED
+/// warning through the same once-a-second gate per reason (in place of the general line).
+fn refused_hit(coop: &mut Coop, id: u8, hit: &net::HitView, why: &'static str, now: f32) {
+    coop.checks.bad.push(id);
+    if coop.checks.refuse(why, now) {
+        warn!("{} ({} refused in all)", refused_hit_line(id, hit, why), coop.checks.total());
+    }
+}
+
 fn refused_by(checks: &mut checks::HostChecks, id: u8, why: &'static str, now: f32) {
     checks.bad.push(id);
     if checks.refuse(why, now) {
@@ -2144,8 +2153,7 @@ fn take_events(
                     _ => Err(nvf_coop::world::why::NO_STATE),
                 };
                 if let Err(why) = verdict {
-                    warn!("{}", refused_hit_line(id, &hit_view(&h), why));
-                    refused(coop, id, why, now);
+                    refused_hit(coop, id, &hit_view(&h), why, now);
                     continue;
                 }
                 if let Some(sim) = sim.as_deref() {
@@ -4621,6 +4629,21 @@ mod tests {
         for part in ["HIT REFUSED", "player 2", "00ABC104", "00000E37", "12.5", "out of reach", "not applied"] {
             assert!(line.contains(part), "{part} in {line}");
         }
+    }
+
+    /// A refused hit is logged once a second per reason, as every refusal is, and still counted.
+    #[test]
+    fn refused_hits_are_counted_and_their_log_is_gated_per_reason() {
+        let mut coop = Coop::new("Host".into());
+        let hit = net::HitView { target: 1, dealt: 1.0, weapon: 2, location: 1, critical: false, limb: None };
+        for i in 0..5 {
+            refused_hit(&mut coop, 1, &hit, "out of reach", i as f32 * 0.1);
+        }
+        assert_eq!(coop.checks.total(), 5);
+        assert_eq!(coop.checks.bad.len(), 5);
+        // Past a second the same reason logs again.
+        assert!(coop.checks.refuse("out of reach", 1.6));
+        assert!(!coop.checks.refuse("out of reach", 1.7));
     }
 
     /// The puppets whose players have their Pip-Boy up are the ones whose arms are raised:
