@@ -183,11 +183,38 @@ fn a_guest_talking_to_a_masters_doctor_is_offered_only_services_and_goodbye() {
     assert!(!repair.is_empty(), "the masters have repair lines");
     assert!(repair.iter().chain(&recipe).all(|i| lines.contains(i)), "a guest is offered every repair and crafting line");
     // A shop's keeper reaches the barter only through topics its lines add: Cliff
-    // Briscoe's "what do you sell" (0x0008D08E) adds "guns" (0x00090A73), which adds the
-    // line whose begin script opens the barter (0x0008D08B) [observed: FalloutNV.esm].
+    // Briscoe's first line (INFO 0x0008D08E) adds the topic of INFO 0x00090A73, which adds
+    // the line whose begin script opens the barter (0x0008D08B) [observed: FalloutNV.esm].
     for i in [0x0008D08E, 0x00090A73, 0x0008D08B] {
         assert!(lines.contains(&FormId(i)), "0x{i:08X} leads to Cliff Briscoe's barter");
     }
+    // No guest line outside the trade menus' lines and the doctor service seeds moves a
+    // story: none calls SetStage on a quest but the doctors' (a quest's reward that adds a
+    // shop's topic is not a guest line).
+    let doctor_quests = &g.coop_services().quests;
+    let menus = [0x1173u16, 0x125A, 0x117A, 0x1250];
+    let mut leaks = Vec::new();
+    for i in &lines {
+        let Some(d) = l.data.infos.get(i) else { continue };
+        if g.coop_services().lines.contains(i) {
+            continue;
+        }
+        let mut n = std::collections::BTreeMap::new();
+        for u in d.begin.into_iter().chain(d.end) {
+            fnv_game::intro::calls(&l.data.unit(u).program, &mut n);
+        }
+        if menus.iter().any(|o| n.contains_key(o)) || !n.contains_key(&0x1039) {
+            continue;
+        }
+        let named = d.begin.into_iter().chain(d.end).flat_map(|u| l.data.unit(u).unit.refs.iter().cloned()).filter_map(|r| match r {
+            fnv_script::unit::RefSlot::Form(f) if l.data.quests.contains_key(&FormId(f)) => Some(FormId(f)),
+            _ => None,
+        });
+        if named.into_iter().any(|q| !doctor_quests.contains(&q)) {
+            leaks.push(*i);
+        }
+    }
+    assert!(leaks.is_empty(), "guest lines that set a story quest's stage: {leaks:X?}");
     // The doctors placed in the world: those that talk offer only services and Goodbye.
     let goodbye = l.data.goodbye;
     // Hurt, irradiated and with caps: a doctor's lines ask for it.

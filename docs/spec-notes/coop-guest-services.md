@@ -21,14 +21,17 @@ through. Party mode lifts the quest restriction and is a separate change.
   line is an ordinary line of its dialogue topic whose result script opens the repair
   services menu. 2026-12-06, FalloutNV.esm alone, probe: the data test
   `a_guest_talking_to_a_masters_doctor_is_offered_only_services_and_goodbye`
-  (`crates/fnv-game/tests/coop_guest_doctor_data.rs`) prints "10 repair lines, 1 crafting
-  lines, 68 service lines, 548 guest lines"].
-- **Repair** [documented: GECK wiki ShowRepairMenu; `schemas/script/functions.json`,
-  opcode 0x117A, "script_calls": 15]: the calling actor's Repair skill is used, and the
-  caps paid go to that actor. Implemented by `functions::misc::show_repair_menu`,
+  (`crates/fnv-game/tests/coop_guest_doctor_data.rs`) counts the repair, crafting and
+  service lines and the guest lines of the whole set].
+- **Repair**: what the function does is [documented: GECK wiki ShowRepairMenu]: the
+  calling actor's Repair skill is used, and the caps paid go to that actor. Its opcode,
+  0x117A, is [observed: FalloutNV.esm's compiled scripts lined up with their shipped
+  source, which is how `schemas/script/functions.json` gets its opcodes,
+  `docs/spec-notes/script-functions.md`]. Implemented by `functions::misc::show_repair_menu`,
   `crate::repair`.
-- **Crafting at a vendor** [documented: GECK wiki ShowRecipeMenu;
-  `schemas/script/functions.json`, opcode 0x1250]: opens the recipe menu of a category.
+- **Crafting at a vendor**: the function opens the recipe menu of a category
+  [documented: GECK wiki ShowRecipeMenu]; its opcode, 0x1250, is [observed: the same way as
+  0x117A].
 - **Barter, Caravan** [documented: GECK wiki ShowBarterMenu, ShowCaravanMenu]: already a
   guest's before this note. **Chip exchange**: a line that both removes and adds items,
   one of them a casino chip [observed: FalloutNV.esm casino cashiers].
@@ -50,12 +53,17 @@ through. Party mode lifts the quest restriction and is a separate change.
    doctor quest, set the speaker's actor value, take the payment, said by a doctor);
 3. until nothing more is added, lines whose choices (TCLT) offer a topic holding such a
    line, or whose topic links ("add topics", NAME) add one. The second matters for shops:
-   a keeper's "what do you sell" line reaches the barter line only by adding a topic that
-   adds the barter topic, with no choice between them [observed: FalloutNV.esm, the Novac
-   gift shop's keeper: the top-level "what do you sell" line adds a "guns" topic, whose line
-   adds the topic whose begin script opens the barter; the data test asserts the three
-   lines are guest lines]. Before, such a keeper offered a guest only Goodbye, so the guest
-   was given no Talk prompt at all.
+   a keeper's first line reaches the barter line only by adding a topic that adds the
+   barter topic, with no choice between them [observed: FalloutNV.esm, the Novac gift
+   shop's keeper: INFO 0x0008D08E adds the topic of INFO 0x00090A73, which adds the topic
+   whose begin script (INFO 0x0008D08B) opens the barter; the data test asserts the three
+   lines are guest lines]. Before, such a keeper offered a guest only Goodbye, so the
+   guest was given no Talk prompt at all. A line is followed through the topics it adds
+   only if its own scripts call nothing or only open a trade menu, as a farewell is
+   accepted only when its scripts call nothing: a quest's reward that sets a stage and
+   also adds the shop's topic stays the host's, so no story script of it runs in the
+   guest's game. The data test asserts that no guest line outside the menu and doctor
+   service lines sets a stage of a quest but the doctors'.
 
 Everything else a speaker has is the host's: a guest's choices are cut to this set plus
 Goodbye (`Game::guest_choices`). Lines that call `ResetHealth` by themselves are not in
@@ -70,9 +78,20 @@ the guest's caps. The doctor's object script that a guest's line sets going runs
 guest's game for a while (`Game::guest_own_refs`); the host's doctor is never told and
 the host's player is never touched. The doctor is a placed actor, whose scripts the
 guest's game otherwise leaves to the host's world (`Game::host_runs_script_of`); a doctor
-a guest's line has set going is the exception, so its procedure runs (it runs once the
-conversation is over, as the game is held while it goes on). What these scripts change of the guest's items and
-spells is the guest's own, not the host's story (`Game::guest_service`).
+a guest's line has set going is the exception for its GameMode block only, the procedure
+(it runs once the conversation is over, as the game is held while it goes on), for 30 s
+or until the doctor dies. Its other blocks (OnHit, OnDeath, MenuMode) are the host's
+world's and its story's, and never run in the guest's game. What these scripts change of
+the guest's items and spells is the guest's own, not the host's story
+(`Game::guest_service`).
+
+If the guest leaves the co-op game or the doctor is killed while the procedure runs, the
+procedure is dropped and nothing of it goes on (tests
+`a_guest_that_leaves_mid_procedure_drops_the_doctors_script`,
+`a_guests_doctor_runs_its_procedure_and_not_its_story_blocks`). A dead vendor cannot be
+talked to (`a_guest_cannot_talk_to_a_dead_vendor`); a hostile vendor and a guest that
+disconnects with the barter menu open have no code path of their own to test: the guest's
+game is the one that ends.
 
 ## 4. Not covered here
 
@@ -80,3 +99,12 @@ spells is the guest's own, not the host's story (`Game::guest_service`).
   [hypothesis: they act on the guest's own character the same way, but the new
   appearance is not yet shared with the other players, so they stay the host's].
 - Quest dialogue with service NPCs (a doctor's own story lines): Party mode.
+- **The vendor's stock and caps are not host-authoritative** [design: known gap, inherited
+  from the barter this note builds on]. Barter and repair run on the guest's own copy of
+  the vendor, so the host and a guest who buy the same unique item at the same moment
+  both get it, and the vendor's caps differ between the games. Tracked in
+  https://github.com/LootJunkieAzza/NVForever/issues/6396 (#6396).
+- **Party mode** (#5994) lifts the quest restriction; it must not take a service away. Once
+  both are merged its `party_host_only` set (which hides the services that would run on the
+  host's screen) has to leave out every line of `Game::guest_lines`, which a guest runs on
+  its own game.

@@ -5989,9 +5989,10 @@ impl<'a> Game<'a> {
                 continue;
             }
             let Some(script) = self.ref_script(r) else { continue };
-            // A guest's own doctor runs here though its world scripts are the host's
-            // (`Game::host_runs_script_of`): it sees to the guest.
-            let own_ref = own.contains(&r);
+            // A guest's own doctor runs its GameMode block here though its world scripts
+            // are the host's (`Game::host_runs_script_of`): the procedure that sees to the
+            // guest. Its other blocks (OnHit, OnDeath, MenuMode) stay the host's story's.
+            let own_ref = own.contains(&r) && ev == event::GAME_MODE;
             if self.data.script(script).is_some_and(|u| u.has_block(ev)) && (own_ref || !self.host_runs_script_of(r, ev)) {
                 let key = InstKey::Ref { reference: r };
                 if !in_menu {

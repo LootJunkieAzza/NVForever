@@ -41,15 +41,17 @@ const I_HEAL: u32 = 0xA03;
 const I_RADS: u32 = 0xA04;
 const I_REPAIR: u32 = 0xA05;
 const I_STORY: u32 = 0xA06;
-/// A shop's chain, as a gift shop's keeper has it: a top-level \"what do you sell\" topic
-/// that adds the \"guns\" topic, whose line adds the \"let me see\" topic that opens the
-/// barter.
+/// A shop's chain, as a gift shop's keeper has it: a top-level topic that adds a second
+/// topic, whose line adds the topic that opens the barter.
 const T_SELL: u32 = 0x936;
 const T_GUNS: u32 = 0x937;
 const T_STORE: u32 = 0x938;
 const I_SELL: u32 = 0xA07;
 const I_GUNS: u32 = 0xA08;
 const I_STORE: u32 = 0xA09;
+/// A quest's reward line: it moves a story quest and also adds the shop's second topic.
+const T_REWARD: u32 = 0x939;
+const I_REWARD: u32 = 0xA0A;
 
 /// The doctor's own script, as the masters' doctors': a line sets Variable01, and the
 /// script sets the quest's stage that heals.
@@ -205,6 +207,8 @@ fn plugin(table: &FunctionTable) -> Vec<u8> {
         topic(T_SELL, "TestSell", topic_type::TOPIC, 2, info_adding(table, I_SELL, 0, "Guns, mostly", &[], &[T_GUNS], None)),
         topic(T_GUNS, "TestGuns", topic_type::TOPIC, 0, info_adding(table, I_GUNS, 0, "Maybe a few", &[], &[T_STORE], None)),
         topic(T_STORE, "TestStore", topic_type::TOPIC, 0, info(table, I_STORE, 0, "Have a look", &[], Some(STORE_SRC))),
+        // A quest's reward: it sets a story stage and adds the shop's second topic.
+        topic(T_REWARD, "TestReward", topic_type::TOPIC, 0, info_adding(table, I_REWARD, 0, "Your reward", &[], &[T_GUNS], Some(STORY_SRC))),
         // A line of the story, said by the same doctor.
         topic(T_STORY, "TestStory", topic_type::TOPIC, 0, info(table, I_STORY, 0, "About the boss", &[], Some(STORY_SRC))),
     ]
@@ -415,4 +419,75 @@ fn a_guest_reaches_a_shops_barter_through_the_topics_its_lines_add() {
     listen(&mut g);
     assert!(offered(&g).contains(&T_STORE), "{:X?}", offered(&g));
     assert!(!offered(&g).contains(&T_STORY));
+}
+
+/// A line whose scripts move a story quest does not become a guest's by adding a topic that
+/// holds a guest line: the shop's second topic is added by a quest's reward as well.
+#[test]
+fn a_story_line_that_adds_the_shops_topic_is_not_a_guest_line() {
+    let f = fixture();
+    let g = game(&f, true);
+    assert!(g.guest_lines().contains(&FormId(I_GUNS)), "the shop's own chain is a guest's");
+    assert!(!g.guest_lines().contains(&FormId(I_REWARD)), "a line of SetStage on a story quest stays the host's");
+    assert!(!g.guest_lines().contains(&FormId(I_STORY)));
+}
+
+/// The doctor a guest's line set going runs its GameMode procedure only: its OnHit and
+/// OnDeath blocks, which move a story quest, do not run in the guest's game, and a
+/// doctor that dies stops seeing to the guest.
+#[test]
+fn a_guests_doctor_runs_its_procedure_and_not_its_story_blocks() {
+    let f = fixture();
+    let mut g = game(&f, true);
+    console(&mut g, "AddItem", &["TCash", "500"]);
+    console(&mut g, "SetAV", &["Health", "100"]);
+    let full = console(&mut g, "GetAV", &["Health"]);
+    console(&mut g, "DamageAV", &["Health", "40"]);
+    open(&mut g);
+    pick(&mut g, T_HEAL);
+    listen(&mut g);
+    g.end_dialogue();
+    assert!(g.guest_own_refs.contains_key(&doctor()));
+    let story = console(&mut g, "GetStage", &["TStoryQ"]);
+    // The host's fight kills the doctor before its procedure has run.
+    assert!(g.kill(doctor(), None));
+    for _ in 0..60 * 5 {
+        g.tick();
+    }
+    assert!(!g.guest_own_refs.contains_key(&doctor()), "a dead doctor sees to nobody");
+    assert!(console(&mut g, "GetAV", &["Health"]) < full, "its procedure did not run after its death");
+    assert_eq!(console(&mut g, "GetStage", &["TStoryQ"]), story, "its OnDeath is the host's story, not the guest's");
+}
+
+/// A guest that leaves the co-op game while its doctor's procedure is running drops it:
+/// nothing of it goes on.
+#[test]
+fn a_guest_that_leaves_mid_procedure_drops_the_doctors_script() {
+    let f = fixture();
+    let mut g = game(&f, true);
+    console(&mut g, "AddItem", &["TCash", "500"]);
+    console(&mut g, "SetAV", &["Health", "100"]);
+    let full = console(&mut g, "GetAV", &["Health"]);
+    console(&mut g, "DamageAV", &["Health", "40"]);
+    open(&mut g);
+    pick(&mut g, T_HEAL);
+    listen(&mut g);
+    g.end_dialogue();
+    assert!(g.guest_own_refs.contains_key(&doctor()));
+    g.coop_guest = false;
+    for _ in 0..60 * 5 {
+        g.tick();
+    }
+    assert!(g.guest_own_refs.is_empty(), "the procedure is dropped");
+    assert!(console(&mut g, "GetAV", &["Health"]) < full, "nothing of it runs once the guest has left");
+}
+
+/// A vendor who is dead cannot be talked to, a guest's included.
+#[test]
+fn a_guest_cannot_talk_to_a_dead_vendor() {
+    let f = fixture();
+    let mut g = game(&f, true);
+    assert!(g.kill(doctor(), None));
+    assert!(g.start_dialogue(doctor(), None).is_err(), "a dead doctor offers no barter, repair or heal");
+    assert!(g.dialogue.is_none());
 }

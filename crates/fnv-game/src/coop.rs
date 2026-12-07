@@ -69,11 +69,25 @@ fn only_takes_leave(data: &GameData, d: &InfoDef) -> bool {
     d.has(crate::data::info_flag::GOODBYE) && d.choices.is_empty() && d.begin.into_iter().chain(d.end).all(calls_nothing)
 }
 
+/// A line the guest set may follow through the topics it offers or adds (TCLT, NAME): its own scripts call
+/// nothing, or only the trade menus. A line that moves a story quest and also adds a shop's
+/// topic stays the host's, whatever it adds [design].
+fn follows_topics(data: &GameData, d: &InfoDef) -> bool {
+    let menus_only = |u: crate::data::UnitId| {
+        let mut n = BTreeMap::new();
+        crate::intro::calls(&data.unit(u).program, &mut n);
+        n.keys().all(|o| [SHOW_BARTER_MENU, SHOW_CARAVAN_MENU, SHOW_REPAIR_MENU, SHOW_RECIPE_MENU].contains(o))
+    };
+    d.begin.into_iter().chain(d.end).all(menus_only)
+}
+
 /// [`Game::guest_lines`]: the lines that trade, deal Caravan, open the repair or crafting
 /// menu or exchange a casino's chips, and `services` (a doctor's heal, cure and rad
 /// removal, `crate::coop_services`), then, until nothing more is added, the lines whose
-/// choices (TCLT) offer a topic with such a line or whose topic links (NAME, "add topics")
-/// add one: a shop's "what do you sell" reaches its barter only by adding topics.
+/// choices (TCLT) offer a topic with such a line or whose topic links (NAME,
+/// "add topics") add one, if their own scripts call nothing or only open a trade menu
+/// ([`follows_topics`]): a shop's first line (INFO 0x0008D08E of the Novac gift shop's
+/// keeper) reaches its barter only by adding topics.
 fn guest_lines(data: &GameData, services: &BTreeSet<FormId>) -> BTreeSet<FormId> {
     let calls = |u: crate::data::UnitId| {
         let mut n = BTreeMap::new();
@@ -84,7 +98,7 @@ fn guest_lines(data: &GameData, services: &BTreeSet<FormId>) -> BTreeSet<FormId>
     out.extend(services.iter().copied());
     loop {
         let topics: BTreeSet<FormId> = out.iter().filter_map(|i| data.infos.get(i)?.topic).collect();
-        let more: Vec<FormId> = data.infos.iter().filter(|(i, d)| !out.contains(i) && d.choices.iter().chain(&d.add_topics).any(|t| topics.contains(t))).map(|(i, _)| *i).collect();
+        let more: Vec<FormId> = data.infos.iter().filter(|(i, d)| !out.contains(i) && d.choices.iter().chain(&d.add_topics).any(|t| topics.contains(t)) && follows_topics(data, d)).map(|(i, _)| *i).collect();
         if more.is_empty() {
             return out;
         }

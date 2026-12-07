@@ -170,6 +170,12 @@ impl Game<'_> {
             self.guest_own_refs.clear();
             return Vec::new();
         }
+        // A doctor the host's fight has killed sees to nobody: its script goes back to the
+        // host's world and its story.
+        let dead: Vec<FormId> = self.guest_own_refs.keys().copied().filter(|&r| self.is_dead(r)).collect();
+        for r in dead {
+            self.guest_own_refs.remove(&r);
+        }
         self.guest_own_refs.retain(|_, left| {
             *left -= dt as f32;
             *left > 0.0
