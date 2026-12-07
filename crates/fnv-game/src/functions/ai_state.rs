@@ -36,6 +36,7 @@ pub fn reset_ai(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
     g.set_script_package(r, None);
     let e = g.extra.entry(r).or_default();
     e.package_goal_met = false;
+    e.package_reached = false;
     e.package_blocked.clear();
     e.ai_reset = true;
     g.senses.looks.remove(&r);
