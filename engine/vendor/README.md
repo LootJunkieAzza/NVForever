@@ -1434,6 +1434,14 @@ top-level, and sum matching GPU measurements per frame. The recorder reserves
 only with `NVF_PLAY_TEST_PROFILE_STATS=1`. `src/gpu_readback.rs` completes failed
 maps and range reads so their staging buffers can be retired.
 
+Inline finish for lightweight render encoders ([design, #5867 / #5914]): in
+`src/renderer/render_context.rs`, `RenderContextState` and `finish_parallel` finish
+lightweight render systems inline instead of dispatching every command encoder to
+`ComputeTaskPool`, avoiding `Arc`/`Mutex`/`Condvar` and worker-pool wakeup overhead
+on small passes. Heavy render systems (`is_heavy_render_system`, or encoders marked
+heavy via `RenderContextStateInner::encoder_heavy`) continue to finish on the pool
+when multiple pending command buffers are queued.
+
 ## bevy_shader 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
 The shader cache, for composed shaders kept between runs (perf/pipeline-cache, 2026-11-19).
