@@ -1590,10 +1590,20 @@ render's centre back from `_MapOriginX`/`_MapOriginY` to place the picture
 (`_PosXOffset = (_MapOriginX - _PlrX) * _WorldScale`, `_WorldScale = _MapScaleLocal /
 _Frustum`) and every icon. The picture spans `_FrustumSize` (`_Frustum` 2048 /
 `_MapScaleLocal`) game units each way, from a camera `_CameraOffset` (10,000) over the
-player. The mod's render-update handler writes `_PlrX`/`_PlrY`/`_PlrZ` and `_PlrDeg`.
+player. The mod's render-update handler writes `_PlrX`/`_PlrY`/`_PlrZ` and `_PlrDeg`. In
+the same file (`_MapMode`, `_ToggleUpdate`, `MapRender`/`WorldMap` `visible`,
+`_IconScaleMul`, and `_Render`), `_MapMode = 0` selects world-map mode and hides
+`MapRender`, while `_ToggleUpdate` copies `visible` on `ModernMinimap` and sits as an
+outermost `and` at the end of `_Render` (after `_ForceUpdate` and the `MapRender` offset
+checks), so `_ToggleUpdate = 0` suppresses `_Render` even when `_ForceUpdate` is non-zero
+or `_MapOriginX` is `-999999`.
 
 NVForever [design] (`nvf_play::tiles::modern_minimap`, `nvforever::minimap_render`): while
-`_Render` reads true, a camera straight down over `_PlrX`/`_PlrY` renders the picture,
+`_Render` reads true, `_MapMode` is absent or non-zero, and `_ToggleUpdate` is absent or
+non-zero (defaulting absent traits to enabled so minimal XML and tests are unchanged), and
+while `waiting_for_initial_pose` does not see an uninitialized `(0, 0, 0)` centre with the
+live player more than 1 unit away from the origin, a camera straight down over
+`_PlrX`/`_PlrY` renders the picture,
 given to `MapRender` as the runtime picture `nvf:modern_minimap`, and the render's
 centre is written to `_MapOriginX`/`_MapOriginY`. The file's own tint (`systemcolor`,
 `brightness`) colours it. Engine design choices: the camera draws the world layer only

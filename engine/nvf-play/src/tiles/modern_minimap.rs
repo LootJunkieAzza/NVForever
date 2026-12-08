@@ -29,9 +29,13 @@ pub struct Request {
 
 /// The render the tiles ask for this frame, if any: `_Render` true, local map mode active
 /// (`_MapMode` absent or non-zero), updates enabled (`_ToggleUpdate` absent or non-zero),
-/// with the player's position and a positive, finite frustum [design: in world-map mode
-/// `_MapMode = 0` hides `MapRender` and updates stop writing `_PlrX`/`_PlrY`/`_PlrZ`; keeping
-/// absent traits defaulting to enabled preserves existing minimal XML and tests].
+/// with the player's position and a positive, finite frustum [observed:
+/// menus\prefabs\stentorious\modernminimap\main.xml, `_MapMode` gates `MapRender`/`WorldMap`
+/// `visible` and `_IconScaleMul` (`0` = world-map mode, `MapRender` hidden);
+/// `_ToggleUpdate` copies `visible` and gates `_Render` via an outermost `and` as well as
+/// `MapRender`/`WorldMap` `visible`, so `_ToggleUpdate = 0` suppresses `_Render` even when
+/// `_ForceUpdate` is set or `_MapOriginX = -999999`; design: keeping absent `_MapMode` and
+/// `_ToggleUpdate` traits defaulting to enabled preserves existing minimal XML and tests].
 pub fn request(ui: &Ui) -> Option<Request> {
     let get = |t: &str| ui.get_float(&format!("{ROOT}/{t}")).filter(|v| v.is_finite());
     if get("_Render").unwrap_or(0.0) == 0.0
