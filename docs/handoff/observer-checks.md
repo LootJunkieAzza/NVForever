@@ -4347,3 +4347,20 @@ capture setup, so every part of a check that needs an interior is still open.
      the water and sky in view. Verify the tint is confined to the scope overlay:
      the water reflection itself receives zero `SuperRedFilter:0` tint and no
      mirror-only clouds leak into the scope pass. Capture aimed and unaimed frames.
+
+## Added 2026-12-07 (player CastImmediateOnSelf timing from quest GameMode, #5470)
+
+297. **When a quest `GameMode` block calls `player.CastImmediateOnSelf`, does `ScriptEffectStart` run immediately or after the block returns?**
+     (P2; #5470, `docs/spec-notes/scripts.md` §7.6, `crates/fnv-game/src/functions/magic.rs`
+     `cast_immediate_on_self`.) Ours `[hypothesis]`: player self-casts made directly
+     from a quest's `GameMode` block are deferred until that `GameMode` block returns
+     (before the next `GameMode` block runs), while `MenuMode` and other callers apply
+     synchronously during the call. In the original game with a minimal test plugin
+     containing a running quest script and a self-cast script-archetype spell: in
+     `Begin GameMode`, set a global `Marker` to 1, call `player.CastImmediateOnSelf TestSpell`,
+     then set `Marker` to 2 on the next line; in `TestSpell`'s `Begin ScriptEffectStart`,
+     copy `Marker` to `EffectSawMarker` and increment a counter; on the following
+     `GameMode` tick (or a second `Begin GameMode` block), copy `EffectSawMarker` to
+     `NextTickSaw`. Record whether `EffectSawMarker` is 1 (synchronous inside the call)
+     or 2 (deferred until after the `GameMode` block returns), and whether `MenuMode`
+     matches or differs.
