@@ -423,7 +423,7 @@ pub(crate) fn open_menus(
     mut active: ResMut<ActiveMenu>,
     mut sim: ResMut<SimState>,
     script: Option<ResMut<crate::script::ScriptState>>,
-    locks: Option<Res<crate::control::ControlLocks>>,
+    (locks, crossing): (Option<Res<crate::control::ControlLocks>>, Option<Res<crate::seamless::fade::Held>>),
     stats: Option<ResMut<crate::control::LockStats>>,
     wait: Option<Res<crate::wait::WaitMenu>>,
     mut fresh: ResMut<FreshMenu>,
@@ -437,8 +437,10 @@ pub(crate) fn open_menus(
     let barter = barters.read().last().copied();
     let mut inv = inventory.read().count() > 0;
     if inv && locks.is_some_and(|l| l.pipboy) {
-        info!("menu: the inventory stays shut, a script has disabled the player's controls (Pip-Boy)");
-        if let Some(mut s) = stats {
+        // The crossing's own hold (`seamless::fade::HELD`) is not a script's lock (#5771).
+        let by = crate::seamless::fade::lock_holder(crossing.as_deref(), crate::control::group::PIPBOY);
+        info!("menu: the inventory stays shut, {} (Pip-Boy)", by.why());
+        if let (Some(mut s), crate::seamless::fade::LockHolder::Script) = (stats, by) {
             s.held[crate::control::group::PIPBOY] += 1;
         }
         inv = false;
@@ -1135,6 +1137,39 @@ pub(crate) fn sync_refresh_items_list(
     }
 }
 
+/// Resolve the active item-menu picks (target container/merchant and selected item/placed
+/// reference), honoring each row's true source container (`also_from`, staged `bartered` offers)
+/// and loose/dropped placed references (`Row::reference`) [design, #6788].
+pub(crate) fn active_menu_picks(m: &MenuModel) -> (u16, fnv_game::game::MenuPicks) {
+    use fnv_game::game::{MenuPick, MenuPicks};
+    let player = FormId::PLAYER_REF;
+    let other = match m.mode {
+        Mode::Container(c) | Mode::Barter(c) => Some(c),
+        Mode::Inventory => None,
+    };
+    // The merchant's default column is what its merchant container holds (`Trade::stock`), not
+    // the merchant actor: the item reference names that container; the target stays the merchant.
+    let column = m.trade.as_ref().map(|t| t.stock).or(other);
+    let default_owner = |side: Side| if side == Side::Player { Some(player) } else { column };
+    let selected = m.selected_row(m.focus).and_then(|r| {
+        if let Some(placed) = r.reference {
+            return Some(MenuPick::Form(placed));
+        }
+        let owner = r.source.or_else(|| default_owner(if r.bartered { m.focus.other() } else { m.focus }))?;
+        Some(MenuPick::Item { owner, item: r.item })
+    });
+    (crate::script::menu_code(m.mode), MenuPicks { target: other.map(MenuPick::Form), selected })
+}
+
+/// Immediately publish `m`'s picks into `game` before firing synchronous `mouseoverchange`
+/// callbacks so `GetSelectedItemRef` never lags a frame behind focus changes [design, #6788].
+pub(crate) fn publish_active_menu_picks(m: &MenuModel, game: &mut fnv_game::Game<'_>) {
+    if !m.coop {
+        let (code, picks) = active_menu_picks(m);
+        game.set_menu_picks(code, picks);
+    }
+}
+
 /// Tell the scripts' game what the open item menus are about and have highlighted, for
 /// GetMenuTargetRef and GetSelectedItemRef (`fnv_game::game::MenuPicks`, #983): the
 /// container or merchant and the focused column's row (container 1008, inventory 1002,
@@ -1160,17 +1195,8 @@ fn publish_menu_picks(
         }
     };
     if let Some(m) = active.0.as_ref().filter(|m| !m.coop) {
-        let other = match m.mode {
-            Mode::Container(c) | Mode::Barter(c) => Some(c),
-            Mode::Inventory => None,
-        };
-        // The merchant's column is what its merchant container holds (`Trade::stock`), not
-        // the merchant: the item reference names that container; the target stays the
-        // merchant.
-        let column = m.trade.as_ref().map(|t| t.stock).or(other);
-        let owner = if m.focus == Side::Player { Some(player) } else { column };
-        let selected = m.selected_row(m.focus).zip(owner).and_then(|(r, o)| item(o, r.item));
-        put(crate::script::menu_code(m.mode), MenuPicks { target: other.map(MenuPick::Form), selected });
+        let (code, p) = active_menu_picks(m);
+        put(code, p);
     }
     if let Some(s) = modding.as_ref().and_then(|r| r.0.as_ref()) {
         let chosen = s.selected.checked_sub(1).and_then(|i| s.offer.choices.get(i)).map_or(s.offer.item, |c| c.item);

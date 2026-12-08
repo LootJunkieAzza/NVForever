@@ -484,7 +484,8 @@ pub struct SkyLight {
     /// middle (0: none), y that middle's radius in the texture (uv), z the factor on the rest.
     pub disc: Vec4,
     /// Physical lighting only (zero otherwise): rgb the twilight glow's horizon band colour
-    /// ([`SkyState::twilight_colours`] `horizon`, sky.wesl `twilight_glow`); w unused.
+    /// ([`SkyState::twilight_colours`] `horizon`, sky.wesl `twilight_glow`); w the physical
+    /// night's lunar scatter strength (`update_sky`; 0 by day and without a moon).
     pub twilight: Vec4,
     /// Physical lighting only (zero otherwise): rgb the twilight glow's arch colour
     /// ([`SkyState::twilight_colours`] `upper`); w unused.
@@ -571,7 +572,7 @@ pub struct WeatherVisualOverrides {
     pub transition_seconds: Option<f32>,
 }
 
-#[derive(Resource)]
+#[derive(Resource, Clone)]
 #[cfg_attr(test, derive(Default))]
 pub struct SkyState {
     pub climate: Climate,
@@ -698,6 +699,7 @@ pub struct SkyState {
 }
 
 /// An overriding weather region of the worldspace and its weathers.
+#[derive(Clone)]
 struct RegionList {
     region: RegionWeather,
     choices: Vec<Choice>,
@@ -734,6 +736,7 @@ struct ScriptWeather {
 }
 
 /// A weather list entry (climate or region) with its weather and gating global.
+#[derive(Clone)]
 struct Choice {
     weather: Weather,
     chance: i32,
@@ -741,6 +744,7 @@ struct Choice {
 }
 
 /// A gating global: FormID, Editor ID and stored value.
+#[derive(Clone)]
 struct Gate {
     id: u32,
     edid: Option<String>,
@@ -987,6 +991,21 @@ impl SkyState {
         if held && showing {
             self.script = Some(ScriptWeather { hold: true, roll: self.rolls });
         }
+    }
+
+    /// Use the same unplaced sky and saved weather as a cold load. The display
+    /// settings have already been applied to this worker's live sky.
+    pub(crate) fn restore_pilot_start(&mut self, start: &Self, saved: Option<&serde_json::Value>) {
+        let mut fresh = start.clone();
+        fresh.shadows = self.shadows;
+        fresh.shadow_distance = self.shadow_distance;
+        fresh.shadow_reach = self.shadow_reach;
+        fresh.shadow_layout = self.shadow_layout;
+        fresh.grade = self.grade;
+        if let Some(saved) = saved {
+            fresh.restore_saved(saved);
+        }
+        *self = fresh;
     }
 
     /// Follow the sampled region (FormID; `Some(None)`: climate), or keep the list
@@ -1877,7 +1896,17 @@ impl SkyState {
 
 /// Sample weather regions at cell entry or placement, using the camera point
 /// [design: `SkyState::place_outdoors`, #2531]. Indoors keep the list [hypothesis].
-pub fn weather_region(world: Res<WorldData>, cam: Query<&Transform, With<FlyCam>>, mut sky: ResMut<SkyState>) {
+pub fn weather_region(
+    world: Res<WorldData>,
+    cam: Query<&Transform, With<FlyCam>>,
+    mut sky: ResMut<SkyState>,
+    start_sky: Option<Res<crate::pilot::batch::StartSky>>,
+) {
+    // A reused worker has restored the destination sky while the old world is
+    // still drawn under the cover. Sample its region when that world switches.
+    if start_sky.is_some_and(|start| start.awaiting_destination()) {
+        return;
+    }
     let Ok(t) = cam.single() else { return };
     if sky.interior.is_some() {
         if !sky.placed {
@@ -2319,6 +2348,8 @@ pub fn setup_sky(
         // A light's shadow casters are the entities on its layers; it lights the views
         // whose layers meet its own, so the main and the reflection camera as before.
         RenderLayers::from_layers(&[0, SHADOW_LAYER, BODY_LAYER]),
+        // On the current seamless doors place's slot (place_layers.rs).
+        crate::place_layers::SlotAware,
     ));
     if sky.shadows {
         sun.insert(shadow_cascades(sky.shadow_distance, sky.shadow_reach, sky.shadow_layout, map_side(map.as_deref())));
@@ -3123,6 +3154,9 @@ pub fn update_sky(
             let base_display = PI * unit * l.directional_fade.clamp(0.0, 1.0) * INTERIOR_DIRECTIONAL_SHARE;
             let display = if preset_light.sun == 1.0 { base_display } else { base_display * preset_light.sun };
             light.illuminance = display * gain;
+            if light.soft_shadow_size.is_some() {
+                light.soft_shadow_size = None;
+            }
             (sky.display_lights.sun_color, sky.display_lights.sun_illuminance) = (display_color, display);
         }
         apply_cell_fog_scaled(&sky, &mut fog, emissive_mod, tweaks.as_ref().is_some_and(|t| t.no_interior_fog), preset_atmo.fog_density, 1.0, 1.0);
@@ -3186,6 +3220,18 @@ pub fn update_sky(
     let mut light = sky.light(fair_sun, fair_disc);
     let flash = Vec3::from_array(sky.flash);
     light.glow += flash.extend(0.0);
+    // Physical lighting night lunar scatter strength (0 by day, on new/absent moon, or outside
+    // Physical lighting), packed into `twilight.w` so SkyLight keeps its 11-vec4 std140 layout.
+    let phys_moon = if nvf_assets::authored::physical_pbr() && !crate::lights::display_clip() && sky.climate.has_moon() {
+        let moon_y = (-sky.sun_dir().y).max(0.0);
+        let moon_vis = sky.night_visibility().1;
+        let lit = crate::night_sky::lit_share(sky.moon_phase());
+        let elev = smoothstep(0.0, 0.22, moon_y);
+        (moon_vis * (0.15 + 0.85 * lit) * elev * sky.moon_brightness_multiplier()).clamp(0.0, 2.0)
+    } else {
+        0.0
+    };
+    light.twilight.w = phys_moon;
     light.preset = Vec4::new(preset_light.sky, preset_atmo.sky_saturation, 0.0, 0.0);
     // Written only when the light moved noticeably: each write remakes the material's
     // uniform buffer on the GPU, and writing every frame (the sun creeps a little each
@@ -3205,7 +3251,7 @@ pub fn update_sky(
                 a.abs_diff_eq(b, 1e-3)
             }
         };
-        if same(old.params, new.params) && same(old.glow, new.glow) && same(old.sun_dir, new.sun_dir) && same(old.sun, new.sun) && same(old.glare, new.glare) && same(old.disc, new.disc) && same(old.twilight, new.twilight) && same(old.twilight_upper, new.twilight_upper) && same_preset(old.preset, new.preset) {
+        if same(old.params, new.params) && same(old.glow, new.glow) && same(old.sun_dir, new.sun_dir) && same(old.sun, new.sun) && same(old.glare, new.glare) && same(old.disc, new.disc) && same(old.twilight, new.twilight) && (old.twilight.w == 0.0) == (new.twilight.w == 0.0) && same(old.twilight_upper, new.twilight_upper) && same_preset(old.preset, new.preset) {
             continue;
         }
         if let Some(mut m) = materials.get_mut(id) {
@@ -3305,10 +3351,35 @@ pub(crate) fn aim_sun(light: &mut Mut<DirectionalLight>, t: &mut Mut<Transform>,
     // weather's night "sunlight") [hypothesis].
     let from = if sun_dir.y >= 0.0 { sun_dir } else { -sun_dir };
     t.set_if_neq(Transform::IDENTITY.looking_to(-from, axis));
-    let illuminance = sun_illuminance(sun_dir.y, full, moon_mult, nvf_assets::authored::physical_pbr());
+    let physical = nvf_assets::authored::physical_pbr();
+    let illuminance = sun_illuminance(sun_dir.y, full, moon_mult, physical);
     if light.illuminance != illuminance {
         light.illuminance = illuminance;
     }
+    let pcss = physical_sun_pcss_size(sun_dir.y, physical);
+    let pcss_changed = match (light.soft_shadow_size, pcss) {
+        (Some(a), Some(b)) => (a - b).abs() > 1e-4,
+        (None, None) => false,
+        _ => true,
+    };
+    if pcss_changed {
+        light.soft_shadow_size = pcss;
+    }
+}
+
+/// Physical lighting contact-hardening PCSS penumbra slope (`tan(angular_radius)`) for the
+/// outdoor sun/moon directional light: crisp at high noon (`0.018`), softer and more velvety
+/// at low golden-hour elevations (`0.032`), a smoothstep of the elevation's sine from 0.18 to
+/// 0.70 [design: look choices of ours, fitted by picture; docs/design/graphics-enhanced.md
+/// §3.25]. Returns `None` outside Physical lighting so Default/Enhanced shadow filtering
+/// stays bit-identical.
+pub(crate) fn physical_sun_pcss_size(sun_y: f32, physical: bool) -> Option<f32> {
+    if !physical {
+        return None;
+    }
+    let elev = sun_y.abs().clamp(0.0, 1.0);
+    let t = smoothstep(0.18, 0.70, elev);
+    Some(0.032 + (0.018 - 0.032) * t)
 }
 
 /// The outdoor sun (or moon) light's illuminance for a direction toward the sun of height
@@ -4212,6 +4283,40 @@ mod tests {
     }
 
     #[test]
+    fn pilot_batch_restores_saved_weather_after_a_chains_weather_change() {
+        let start = sky_started_on_held();
+        let saved = saved_held();
+        let mut cold = start.clone();
+        cold.restore_saved(&saved);
+        cold.place(Some(None), false);
+
+        let mut reused = cold.clone();
+        let other = reused.choices[0].weather.clone();
+        reused.script_weather(other, [None; 6], true, false);
+        reused.rng = 456;
+        reused.grade = false;
+        assert_ne!(reused.weather.form_id, cold.weather.form_id);
+
+        reused.restore_pilot_start(&start, Some(&saved));
+        reused.place(Some(None), false);
+        assert_eq!(reused.weather.form_id, cold.weather.form_id);
+        assert_eq!(reused.rng, cold.rng);
+        assert_eq!(reused.rolls, cold.rolls);
+        assert!(reused.script.unwrap().hold);
+        assert!(reused.prev.is_none());
+        assert!(!reused.grade);
+
+        // An unheld save must also clear a scripted hold from the previous chain.
+        let other = reused.choices[0].weather.clone();
+        reused.script_weather(other, [None; 6], true, true);
+        let mut unheld = saved;
+        unheld["held"] = serde_json::Value::Bool(false);
+        reused.restore_pilot_start(&start, Some(&unheld));
+        assert_eq!(reused.weather.form_id, cold.weather.form_id);
+        assert!(reused.script.is_none());
+    }
+
+    #[test]
     fn a_saved_hold_outlasts_the_first_look_and_what_follows() {
         let mut sky = sky_started_on_held();
         sky.restore_saved(&saved_held());
@@ -4686,6 +4791,64 @@ mod tests {
         apply_cell_fog(&sky, &mut fog, 1.0, true);
         assert_eq!(fog.color.alpha(), 1.0);
         assert_fog_falloff(&fog.falloff, &crate::fog::falloff(27.0, NO_FOG_FAR, 1.7, false, 1.0));
+    }
+    #[test]
+    fn physical_sun_pcss_size_is_none_off_physical_and_softens_at_golden_hour() {
+        assert_eq!(physical_sun_pcss_size(0.5, false), None);
+        assert_eq!(physical_sun_pcss_size(0.1, false), None);
+        let low = physical_sun_pcss_size(0.15, true).expect("physical low sun");
+        let mid = physical_sun_pcss_size(0.45, true).expect("physical mid sun");
+        let high = physical_sun_pcss_size(0.85, true).expect("physical noon sun");
+        assert!(low > mid && mid > high, "golden hour penumbra softens smoothly: {low} > {mid} > {high}");
+        assert!((low - 0.032).abs() < 1e-5 && (high - 0.018).abs() < 1e-5);
+        // Moon (negative sun_y) uses symmetric elevation magnitude.
+        assert_eq!(physical_sun_pcss_size(-0.5, true), physical_sun_pcss_size(0.5, true));
+    }
+
+    /// #6076: the Fast shadow filter row takes the plain filter under Physical lighting, not the
+    /// soft (contact-hardening) sun shadow path, though the sun keeps its soft size. The row is
+    /// `Hardware2x2`, whose view key gives the shader `SHADOW_FILTER_METHOD_HARDWARE_2X2`, which
+    /// compiles the soft branch of `sample_directional_cascade` out.
+    #[test]
+    fn fast_shadow_filter_row_removes_the_soft_sun_shadow_path() {
+        let fast = crate::graphics::SHADOW_FILTERS.iter().find(|(name, _)| *name == "Fast").expect("the Fast row");
+        assert_eq!(fast.1, bevy::light::ShadowFilteringMethod::Hardware2x2);
+        assert!(physical_sun_pcss_size(0.5, true).is_some(), "the sun keeps its soft size; the shader drops the path");
+
+        let mesh = include_str!("../../vendor/bevy_pbr/src/render/mesh.rs");
+        assert!(
+            mesh.contains("if shadow_filter_method == MeshPipelineKey::SHADOW_FILTER_METHOD_HARDWARE_2X2 {\n            shader_defs.push(\"SHADOW_FILTER_METHOD_HARDWARE_2X2\".into());")
+                || mesh.contains("if shadow_filter_method == MeshPipelineKey::SHADOW_FILTER_METHOD_HARDWARE_2X2 {\r\n            shader_defs.push(\"SHADOW_FILTER_METHOD_HARDWARE_2X2\".into());"),
+            "Hardware2x2 views get the SHADOW_FILTER_METHOD_HARDWARE_2X2 shader def"
+        );
+
+        let shadows = include_str!("../../vendor/bevy_pbr/src/render/shadows.wesl");
+        let start = shadows.find("fn sample_directional_cascade(").expect("sample_directional_cascade");
+        let body = &shadows[start..];
+        let body = &body[..body.find("\nfn ").unwrap_or(body.len())];
+        let soft = body.find("if ((*light).soft_shadow_size > 0.0 && cascade_index < 2u)").expect("the soft sun shadow branch");
+        let guard = body[..soft].trim_end().lines().last().map(str::trim);
+        assert_eq!(guard, Some("@if(!SHADOW_FILTER_METHOD_HARDWARE_2X2)"), "the soft branch is compiled out under the Fast filter");
+        assert_eq!(body.matches("nvf_sample_directional_pcss(").count(), 1, "the guarded branch is the only soft path");
+    }
+
+    /// #6076 review: where the soft sun shadow's search taps find no blocker the fragment takes
+    /// the camera's plain filter, never lit at once, so thin casters between the taps keep
+    /// their shadow (as Bevy's own PCSS still filters there).
+    #[test]
+    fn soft_sun_shadow_without_a_blocker_takes_the_plain_filter() {
+        let src = include_str!("../../vendor/bevy_pbr/src/render/shadow_sampling.wesl");
+        let start = src.find("fn nvf_sample_directional_pcss(").expect("nvf_sample_directional_pcss");
+        let body = &src[start..];
+        let body = &body[..body.find("\nfn ").unwrap_or(body.len())];
+        let no_blocker = body.find("if (blocker_count <= 0.0) {").expect("the no-blocker branch");
+        let branch = &body[no_blocker..];
+        let branch = &branch[..branch.find('}').expect("the branch's end")];
+        assert!(
+            branch.contains("return sample_shadow_map(light_local, depth, array_index, frag_coord_xy, texel_size);"),
+            "the no-blocker branch filters: {branch}"
+        );
+        assert!(!branch.contains("return 1.0"), "never lit at once: {branch}");
     }
 
     #[test]
