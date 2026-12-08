@@ -767,11 +767,13 @@ fn refusal(f: Facts, leaving: bool) -> Option<String> {
 pub fn not_now(world: &World) -> Option<String> {
     let st = world.get_resource::<ScriptState>()?;
     let Some(rt) = st.rt.as_ref() else { return Some("the scripts are not running yet".into()) };
-    let mode = match *world.resource::<State<PlayState>>().get() {
-        PlayState::Playing => Mode::Playing,
-        PlayState::Menu => Mode::Menu,
-        PlayState::Dialogue => Mode::Dialogue,
-        PlayState::Loading => Mode::Loading,
+    // The play state, the pause and the open menu are read only where they are there: a
+    // refusal that comes before them (a loading screen, a dead player) needs none of them.
+    let mode = match world.get_resource::<State<PlayState>>().map(|s| *s.get()) {
+        Some(PlayState::Playing) | None => Mode::Playing,
+        Some(PlayState::Menu) => Mode::Menu,
+        Some(PlayState::Dialogue) => Mode::Dialogue,
+        Some(PlayState::Loading) => Mode::Loading,
     };
     let facts = Facts {
         loading_screen: world.resource::<crate::loading::Loading>().active(),
@@ -781,9 +783,9 @@ pub fn not_now(world: &World) -> Option<String> {
         dialogue: rt.game.dialogue.is_some(),
         script_menu: rt.game.menu.is_some() || rt.game.message_box.as_ref().is_some_and(|b| b.waiting()),
         mode,
-        paused: world.resource::<crate::pause::Paused>().0,
+        paused: world.get_resource::<crate::pause::Paused>().is_some_and(|p| p.0),
         console: world.get_resource::<crate::console::Console>().is_some_and(|c| c.open),
-        menu: world.resource::<crate::menu::ActiveMenu>().0.is_some(),
+        menu: world.get_resource::<crate::menu::ActiveMenu>().is_some_and(|m| m.0.is_some()),
     };
     refusal(facts, world.contains_resource::<LeaveSave>())
 }
