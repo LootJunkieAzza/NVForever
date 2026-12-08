@@ -1,6 +1,6 @@
 //! [documented] Physical iPad input uses Apple's GameController framework (ios_input.m).
 //! Feed the normal Bevy input messages so the game's existing bindings still apply.
-//! Built only for iOS (main.rs, build.rs).
+//! Built only for UIKit (`apple/mod.rs`, build.rs).
 
 use bevy::input::keyboard::{Key, KeyboardInput, NativeKey};
 use bevy::input::mouse::{MouseButtonInput, MouseMotion, MouseScrollUnit, MouseWheel};

@@ -25,8 +25,6 @@
 //! texture has no `COPY_SRC`) is given as it is, its content size set by
 //! `inputContentWidth/Height` [observed: accepted by Metal API validation].
 
-#![cfg(any(target_os = "macos", target_os = "ios"))]
-
 use std::sync::Mutex;
 
 use bevy::math::UVec2;

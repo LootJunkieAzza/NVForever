@@ -414,8 +414,8 @@ pub(crate) fn prepare(
         jitter.offset = -jitter_offset(camera.frame, policy.jitter_phases);
         // MetalFX's spatial scaler has no history to
         // undo a jitter with; it gets the unjittered frame.
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
-        if crate::metalfx::spatial() && matches!(camera.settings, UpscaleSettings::Fsr(_)) {
+        #[cfg(apple_metal)]
+        if crate::apple::metalfx::spatial() && matches!(camera.settings, UpscaleSettings::Fsr(_)) {
             jitter.offset = Vec2::ZERO;
         }
         bias.0 = policy.mip_bias;
