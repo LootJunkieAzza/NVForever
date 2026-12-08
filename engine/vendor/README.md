@@ -1565,6 +1565,17 @@ skeletons on high-core-count machines. Computed `GlobalTransform` values are unc
 upstream license files (`LICENSE-APACHE`, `LICENSE-MIT`) are retained. Drop this patch if
 upstream bounds transform-propagation worker count and empty-queue spinning.
 
+Inline dirty-tree marking and unchanged-root propagation skip ([design, #5888 / #5967]):
+in `src/systems.rs`, `mark_dirty_trees` extracts `mark_ancestors` and adds a
+`multi_threaded` inline fast path (up to `INLINE_LIMIT = 512` changed entities when
+`orphaned` is empty) to avoid spawning parallel task-pool channels for moderate gameplay
+bursts. In `parallel::propagate_parent_transforms`, root updates use
+`parent_transform.set_if_neq(...)` so unchanged roots do not dirty descendants, and the
+inner loop tracks the last child with children inline via `pending` instead of pushing and
+popping it from `outbox` (covered by `moderate_dirty_burst_matches_parallel_marking`,
+`deep_and_wide_subtrees_update_after_reparenting`, and
+`propagates_wide_forks_and_their_inline_descendants`).
+
 Source: crates.io `bevy_transform` 0.20.1, archive SHA-256
 `ef20be97ccdd905cc3f9b66dbea1108ac6bffb1bb9cf9d0b44acd057d10116e9`.
 
