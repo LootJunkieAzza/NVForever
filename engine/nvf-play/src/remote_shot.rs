@@ -62,6 +62,21 @@ pub struct Landed {
     pub material: Option<u32>,
 }
 
+/// The actor a remote shot leaves from in this game, which its flight passes through
+/// (`Projectile::spawn`'s shooter). The host tells its own player's shots with the player
+/// reference, and this game draws the host's player as its stand-in (the first of
+/// [`PLAYER_PUPPETS`](crate::hitvol::PLAYER_PUPPETS)), so that stand-in is the shooter here:
+/// without it the copy of the host's flame landed on the very body that fired it. An NPC
+/// has the same reference in every game. The host sends no stand-in's shots, so no other
+/// player's reference comes this way [design].
+fn shooter_actor(shooter: FormId) -> ActorId {
+    if shooter == FormId::PLAYER_REF {
+        crate::hitvol::PLAYER_PUPPETS.start as ActorId
+    } else {
+        shooter.0 as ActorId
+    }
+}
+
 /// One remote shot in flight, for show.
 pub struct Flight {
     pub id: u64,
@@ -83,9 +98,7 @@ impl Flight {
     pub fn new(id: u64, r: &Remote, stats: &ProjectileStats, gravity: f32, tuning: &CombatTuning) -> Option<Flight> {
         // No explosion: its blast is its own item, and a flight that cannot explode cannot
         // hurt.
-        // The host's player is not an actor here: its shots pass this game's own player, as
-        // any shot of another player does.
-        let shooter = (r.shooter != FormId::PLAYER_REF).then_some(r.shooter.0 as ActorId);
+        let shooter = Some(shooter_actor(r.shooter));
         let mut p = Projectile::spawn(stats, None, r.origin, r.dir, shooter, gravity, tuning);
         // The flamer's PROJ is a Flame with the Hitscan flag: found at once it would leave
         // no flight to draw, so it flies at its speed (12,000 a second) and stops where the
@@ -242,6 +255,27 @@ mod tests {
         assert_eq!(landed[1].actor, None);
         assert!((landed[1].point[0] - 300.0).abs() < 1e-3);
         assert!(!f.alive() && f.visual().is_none(), "over once it landed");
+    }
+
+    /// The host's own shot (told with the player reference) leaves from the host's stand-in
+    /// here and does not land on it; an NPC's shot does not land on that NPC either.
+    #[test]
+    fn a_shot_passes_the_body_that_fired_it() {
+        let host = crate::hitvol::PLAYER_PUPPETS.start as ActorId;
+        assert_eq!(shooter_actor(FormId::PLAYER_REF), host);
+        assert_eq!(shooter_actor(FormId(0x100)), 0x100);
+        for (shooter, body) in [(FormId::PLAYER_REF, host), (FormId(0x100), 0x100)] {
+            let r = Remote { shooter, ..shot(0x55) };
+            let mut f = Flight::new(ID_BASE + 1, &r, &stats("Flame", 600.0, 500.0), 0.0, &CombatTuning::default()).unwrap();
+            // The shooter's own body stands right in front of the muzzle, a wall behind it.
+            let room = Room { wall: Some(300.0), actor: Some((body, 10.0)) };
+            let mut landed = Vec::new();
+            for _ in 0..120 {
+                landed.extend(f.step(&room, 1.0 / 60.0));
+            }
+            assert_eq!(landed.len(), 1, "{landed:?}");
+            assert_eq!(landed[0].actor, None, "it landed on the body that fired it");
+        }
     }
 
     #[test]
