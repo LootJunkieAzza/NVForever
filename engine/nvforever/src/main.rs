@@ -1694,13 +1694,18 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // The mods folders: with --mo2, an MO2 profile's mods from the highest priority down
     // with its overwrite folder first (#1526), as on main; otherwise NVForever's own mods
     // folder, whose enabled folders are the layers below.
+    // A start from Mod Organizer 2 (its virtual file system already shows its mods in Data)
+    // uses none of the launcher's mod folders, as --mo2 does, unless --mod-layer names some
+    // (#6738).
+    let mo2_start = mo2.is_none() && fnv_install::mo2::usvfs_loaded();
+    let launcher_mods = setup::launcher_mods_used(mo2_start, !args.mod_layers.is_empty());
     let mods: Vec<PathBuf> = match &mo2 {
         Some(l) => {
             let mut roots = l.mod_roots();
             roots.reverse();
             roots
         }
-        None if stock_benchmark => Vec::new(),
+        None if stock_benchmark || !launcher_mods => Vec::new(),
         None => fnv_install::EngineHome::user().map(|h| h.mods()).into_iter().collect(),
     };
     // Test aid (reflections, #2981): the PBR reflection field's generated sets written into a
@@ -1737,6 +1742,9 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     } else {
         Vec::new()
     };
+    if mo2.is_none() && !stock_benchmark {
+        eprintln!("{}", setup::launcher_mods_line(launcher_mods, mo2_start, !args.mod_layers.is_empty(), launcher_layers.len()));
+    }
     let opened = if stock_benchmark {
         world::open_plugins(&args.plugins, |n| fnv_install::plugins::plugin_path_in(args.data(), &[], n))
     } else if mo2.is_some() {
