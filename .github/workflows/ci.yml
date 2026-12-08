@@ -126,7 +126,12 @@ jobs:
       # run was cut off at 45 (#6245), so the limit is 55: room over the slowest green
       # run, still short of the 57-65-minute runner losses above.
       - name: Engine tests
-        run: cargo test --release --locked
+        # Use engine/Cargo.toml's [profile.dev] (workspace opt-level = 1, dependencies
+        # opt-level = 3) with debug = 0 to cut engine PR test compile time, RAM, and
+        # disk pressure while leaving release workflows and clippy on --release (#6880) [design].
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: cargo test --locked
         working-directory: engine
         shell: nice -n 10 bash -e {0}
         timeout-minutes: 55
