@@ -94,7 +94,7 @@ use crate::photo_lights::{CameraHold, Inputs, PhotoLights, Route, Row};
 use crate::photo_path::{self, Here};
 use crate::photo_path_tab::{self, Added, Lens, PathEdit, PathPlay, PathRow};
 use crate::player::Player;
-use fnv_util::words::{self, tr, trf};
+use fnv_util::words::{self, tr, tr_str, trf};
 use crate::{space, PlaySet, PlayState, PlayerCamera};
 use bevy::image::CompressedImageFormatSupport;
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
@@ -2162,11 +2162,11 @@ fn developed(
             Ok(path) => {
                 info!("photo mode: photo saved: {}", path.display());
                 info!("photo mode: notice: Photo saved");
-                photo.notice = Some(("Photo saved".to_string(), NOTICE_SECONDS));
+                photo.notice = Some((tr("Photo saved").to_string(), NOTICE_SECONDS));
             }
             Err(e) => {
                 warn!("photo mode: the photo was not saved: {e}");
-                photo.notice = Some(("Photo not saved".to_string(), NOTICE_SECONDS));
+                photo.notice = Some((tr("Photo not saved").to_string(), NOTICE_SECONDS));
             }
         }
     }
@@ -2468,7 +2468,7 @@ fn list_rows(f: &PhotoMode, tab: Tab) -> (Vec<ListRow>, usize) {
                 .map(|&r| {
                     let track = (r.slider().is_some() && !none).then(|| f.lights.share(r));
                     // Rows of a light that is not there yet are dim.
-                    ListRow { label: r.label(), text: f.lights.text(r), track, usable: !none || matches!(r, Row::Light | Row::Add), arrows: track.is_none() }
+                    ListRow { label: tr(r.label()), text: tr_str(&f.lights.text(r)).to_owned(), track, usable: !none || matches!(r, Row::Light | Row::Add), arrows: track.is_none() }
                 })
                 .collect();
             (rows, f.light_row.min(Row::ALL.len() - 1))
@@ -2509,7 +2509,8 @@ fn spawn_panel(commands: &mut Commands, c: &mut Ctx, f: &PhotoMode, controller: 
     let height = PAD + title_h + tabs_h + 30.0 + most * ROW_STEP + 14.0 + help.len() as f32 * help_step + PAD;
     // The tabs' names, and the panel wide enough for all of them with a gap between (five
     // tabs, and longer names in other languages, may not fit the usual width).
-    let widths: Vec<f32> = Tab::ALL.iter().map(|t| c.text_width(FontKind::Menu, t.label())).collect();
+    let tab_text = |t: Tab| if t == Tab::Path { t.label() } else { tr(t.label()) };
+    let widths: Vec<f32> = Tab::ALL.iter().map(|&t| c.text_width(FontKind::Menu, tab_text(t))).collect();
     let panel_w = PANEL_W.max(widths.iter().sum::<f32>() + (Tab::ALL.len() - 1) as f32 * TAB_GAP + 2.0 * PAD);
     let panel = Node { position_type: PositionType::Absolute, right: u(PANEL_RIGHT), top: u(PANEL_TOP), width: u(panel_w), height: u(height), ..default() };
     let full = Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() };
@@ -2518,8 +2519,8 @@ fn spawn_panel(commands: &mut Commands, c: &mut Ctx, f: &PhotoMode, controller: 
             // The fade (up to SOFT_EDGE x SOFT_SCALE pixels) lies outside the text.
             glass(p, -110.0, -80.0, panel_w + 220.0, height + 160.0);
             let mut y = PAD;
-            c.text_in(p, FontKind::Title, "PHOTO MODE", PAD, y - 4.0, false, bright);
-            c.text_in(p, FontKind::Body, match (f.coop, f.locked) { (false, false) => "Paused", (true, false) => "Co-op: the world goes on", (false, true) => "Paused - camera locked", (true, true) => "Co-op - camera locked" }, PAD, y + title_h - 14.0, false, dim);
+            c.text_in(p, FontKind::Title, tr("PHOTO MODE"), PAD, y - 4.0, false, bright);
+            c.text_in(p, FontKind::Body, match (f.coop, f.locked) { (false, false) => tr("Paused"), (true, false) => tr("Co-op: the world goes on"), (false, true) => tr("Paused - camera locked"), (true, true) => tr("Co-op - camera locked") }, PAD, y + title_h - 14.0, false, dim);
             y += title_h + 30.0;
             // The tabs: the one shown bright and underlined.
             // Spread by their text's widths with even gaps, so four tabs never run together
@@ -2528,7 +2529,7 @@ fn spawn_panel(commands: &mut Commands, c: &mut Ctx, f: &PhotoMode, controller: 
             let mut x = PAD;
             for (t, w) in Tab::ALL.into_iter().zip(widths) {
                 let on = t == tab;
-                c.text_in(p, FontKind::Menu, t.label(), x, y - 6.0, false, if on { bright } else { dim });
+                c.text_in(p, FontKind::Menu, tab_text(t), x, y - 6.0, false, if on { bright } else { dim });
                 if on {
                     c.image(p, "interface\\shared\\line\\solid.dds", at(x, y + 28.0, w, 3.0), bright);
                 }
@@ -2580,12 +2581,12 @@ fn spawn_panel(commands: &mut Commands, c: &mut Ctx, f: &PhotoMode, controller: 
                 if on {
                     c.text_in(p, FontKind::Menu, ">", PAD - 2.0, y, false, bright);
                 }
-                c.text_in(p, FontKind::Menu, s.label(), x, y, false, col);
+                c.text_in(p, FontKind::Menu, tr(s.label()), x, y, false, col);
                 if s.choices().is_some() {
                     // A choice: its value between arrows, no track.
-                    c.text_in(p, FontKind::Menu, &format!("< {} >", f.settings.text(s)), panel_w - PAD, y, true, col);
+                    c.text_in(p, FontKind::Menu, &format!("< {} >", tr_str(&f.settings.text(s))), panel_w - PAD, y, true, col);
                 } else {
-                    c.text_in(p, FontKind::Menu, &f.settings.text(s), panel_w - PAD, y, true, col);
+                    c.text_in(p, FontKind::Menu, tr_str(&f.settings.text(s)), panel_w - PAD, y, true, col);
                     let ty = y + TRACK_DROP;
                     c.image(p, "interface\\shared\\line\\solid.dds", at(x, ty, track_w, 2.0), dim);
                     let share = f.settings.share(s);
@@ -2596,7 +2597,9 @@ fn spawn_panel(commands: &mut Commands, c: &mut Ctx, f: &PhotoMode, controller: 
             }
             let used = if list.is_empty() { rows.len() as f32 } else { (list.len() as f32).min(most) };
             y += (most - used) * ROW_STEP + 14.0;
-            for line in help {
+            for (i, line) in help.iter().copied().enumerate() {
+                // The last Path hint is already translated by path_help_lines.
+                let line = if tab == Tab::Path && i + 1 == help.len() { line } else { tr(line) };
                 c.text_in(p, FontKind::Body, line, PAD, y, false, dim);
                 y += help_step;
             }
