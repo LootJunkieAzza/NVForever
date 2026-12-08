@@ -206,9 +206,15 @@ paths = ["engine/Cargo.toml", "engine/Cargo.lock", "deny.toml"]
 cmd = ["cargo", "deny", "--manifest-path", "engine/Cargo.toml", "check", "licenses", "advisories", "bans", "sources"]
 
 [[check]]
-name = "engine cargo test"
+name = "engine library cargo test"
 paths = ["engine/", "crates/", "Cargo.toml", "schemas/"]
-cmd = ["cargo", "test", "--release", "--locked"]
+cmd = ["cargo", "test", "--release", "--locked", "-p", "nvf-assets", "-p", "nvf-play", "-p", "nvf-coop", "-p", "nvf-rtgi", "-p", "nvf-rtgi-live", "-p", "nvf-shader-tests"]
+cwd = "engine"
+
+[[check]]
+name = "engine binary cargo test"
+paths = ["engine/", "crates/", "Cargo.toml", "schemas/"]
+cmd = ["cargo", "test", "--release", "--locked", "-p", "nvforever", "-p", "nvf-viewer", "-p", "nvf-android"]
 cwd = "engine"
 
 [[check]]

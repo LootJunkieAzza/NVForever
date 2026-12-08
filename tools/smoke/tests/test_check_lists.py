@@ -12,7 +12,9 @@ Windows runner. They are no further checks to list: the job is read apart, and m
 only commands the list already has."""
 
 import re
+import shlex
 import sys
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -87,9 +89,33 @@ class CheckLists(unittest.TestCase):
         self.ci = from_ci((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
 
     def test_ci_has_the_checks(self):
-        self.assertIn("(cd engine && cargo test --release --locked)", self.ci)
+        self.assertIn(
+            "(cd engine && cargo test --release --locked -p nvf-assets -p nvf-play -p nvf-coop -p nvf-rtgi -p nvf-rtgi-live -p nvf-shader-tests)",
+            self.ci,
+        )
+        self.assertIn(
+            "(cd engine && cargo test --release --locked -p nvforever -p nvf-viewer -p nvf-android)",
+            self.ci,
+        )
         self.assertIn("cargo deny --manifest-path engine/Cargo.toml check licenses advisories bans sources", self.ci)
         self.assertEqual(len(self.ci), len(set(self.ci)), self.ci)
+
+    def test_engine_test_split_covers_every_workspace_member_once(self):
+        members = tomllib.loads((ROOT / "engine" / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["members"]
+        tested: list[str] = []
+        for cmd in self.ci:
+            if not cmd.startswith("(cd engine && cargo test "):
+                continue
+            tokens = shlex.split(cmd[len("(cd engine && "):-1])
+            i = 0
+            while i < len(tokens):
+                if tokens[i] == "-p" and i + 1 < len(tokens):
+                    tested.append(tokens[i + 1])
+                    i += 2
+                else:
+                    i += 1
+        self.assertEqual(len(tested), len(set(tested)), f"duplicate engine test crate: {tested}")
+        self.assertEqual(sorted(tested), sorted(members))
 
     def test_the_windows_job_lints_both_workspaces_with_the_lists_commands(self):
         windows = from_ci((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"), windows=True)

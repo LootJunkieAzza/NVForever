@@ -3,11 +3,11 @@ name: ci
 # The repo is public, so runner minutes are free. CI runs on every pull request (so
 # collaborators' changes are checked before they are merged), on pushes to main and by
 # hand (Actions tab > ci > Run workflow).
-# - the checks run as parallel Linux jobs (core, engine tests, engine clippy, tools), each
-#   on a runner of its own, and the `ci` job at the end passes only when they all did, so there is still a
-#   single status check to require in branch protection. Before the split one job ran
-#   everything in turn (about 33 min on main: core 16, engine 16); now the run takes as
-#   long as its slowest job (#1956).
+# - the checks run as parallel Linux jobs (core, engine-play, engine-bin, engine-clippy,
+#   tools), each on a runner of its own, and the `ci` job at the end passes only when they
+#   all did, so there is still a single status check to require in branch protection. Before
+#   the split one job ran everything in turn (about 33 min on main: core 16, engine 16);
+#   now the run takes as long as its slowest job (#1956, #6725).
 # - every pull request reports a `ci` result, so it can be a required check; when a
 #   pull request changes only docs (docs/ or *.md outside tools/) the build and the Rust
 #   checks are skipped, but the Python self-tests still run (seconds): tools read some
@@ -88,7 +88,12 @@ jobs:
       - name: Core clippy
         run: cargo clippy --workspace --all-targets --release --locked -- -D warnings
 
-  engine:
+  # Engine tests are split across two parallel runners (#6725): library crates in
+  # `engine-play` and the binary/entrypoint crates in `engine-bin`, covering every member
+  # of `engine/Cargo.toml` with no overlap (`tools/smoke/tests/test_check_lists.py` checks
+  # parity). Swatinem/rust-cache scopes each job's cache by `github.job` by default, so
+  # the two jobs do not overwrite each other's target dir.
+  engine-play:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
@@ -114,19 +119,47 @@ jobs:
           workspaces: engine -> target
       - name: Linux system libraries for Bevy
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev
-      # On 2026-12-02, 9 of about 125 runs of this job lost their hosted runner at 57-65
-      # minutes ("lost communication with the server"; the log is gone), while green runs
-      # take 23-38 (build about 23, tests about 2). The same command on a 4-core, 15 GB
-      # machine passed in 16 minutes with a 4.8 GB memory peak, and the disk keeps over
-      # 80 GB free, so the likeliest cause is a test that sometimes hangs and keeps the
+      # On 2026-12-02, 9 of about 125 runs of the engine test job lost their hosted runner
+      # at 57-65 minutes ("lost communication with the server"; the log is gone), while
+      # green runs took 23-38 (build about 23, tests about 2). The same command on a 4-core,
+      # 15 GB machine passed in 16 minutes with a 4.8 GB memory peak, and the disk keeps
+      # over 80 GB free, so the likeliest cause is a test that sometimes hangs and keeps the
       # cores busy until the runner's agent starves [hypothesis]. At a lower priority the
       # agent keeps its share of the CPU, and the step's limit turns such a hang into a
       # failure whose log names the test ("has been running for over 60 seconds").
-      # By 2026-12-06 green runs of this step had grown to 35-43 minutes and one passing
-      # run was cut off at 45 (#6245), so the limit is 55: room over the slowest green
-      # run, still short of the 57-65-minute runner losses above.
-      - name: Engine tests
-        run: cargo test --release --locked
+      # By 2026-12-06 green runs of the combined step had grown to 35-43 minutes and one
+      # passing run was cut off at 45 (#6245), so the limit is 55: room over the slowest
+      # green run, still short of the 57-65-minute runner losses above.
+      - name: Engine library tests
+        run: cargo test --release --locked -p nvf-assets -p nvf-play -p nvf-coop -p nvf-rtgi -p nvf-rtgi-live -p nvf-shader-tests
+        working-directory: engine
+        shell: nice -n 10 bash -e {0}
+        timeout-minutes: 55
+      - name: Disk left
+        if: always()
+        run: df -h /
+
+  engine-bin:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Free disk space (in the background)
+        run: |
+          df -h /
+          nohup sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL > /dev/null 2>&1 &
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: engine -> target
+      - name: Linux system libraries for Bevy
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev
+      - name: Engine binary tests
+        run: cargo test --release --locked -p nvforever -p nvf-viewer -p nvf-android
         working-directory: engine
         shell: nice -n 10 bash -e {0}
         timeout-minutes: 55
@@ -217,16 +250,16 @@ jobs:
         run: python -m unittest discover -s tools/release/tests -v
 
   # The one required status check: passes when every job above passed or was skipped
-  # (a docs-only pull request skips core, engine and the Windows lint), fails when any failed or was
+  # (a docs-only pull request skips core, the engine jobs and the Windows lint), fails when any failed or was
   # cancelled.
   ci:
-    needs: [changes, core, engine, engine-clippy, windows-clippy, tools]
+    needs: [changes, core, engine-play, engine-bin, engine-clippy, windows-clippy, tools]
     if: always()
     runs-on: ubuntu-latest
     steps:
       - name: Every check passed
         run: |
-          echo 'changes=${{ needs.changes.result }} core=${{ needs.core.result }} engine=${{ needs.engine.result }} engine-clippy=${{ needs.engine-clippy.result }} windows-clippy=${{ needs.windows-clippy.result }} tools=${{ needs.tools.result }}'
+          echo 'changes=${{ needs.changes.result }} core=${{ needs.core.result }} engine-play=${{ needs.engine-play.result }} engine-bin=${{ needs.engine-bin.result }} engine-clippy=${{ needs.engine-clippy.result }} windows-clippy=${{ needs.windows-clippy.result }} tools=${{ needs.tools.result }}'
           case '${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}' in
             true) exit 1 ;;
           esac
