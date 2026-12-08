@@ -792,6 +792,15 @@ fn write_rows(ui: &mut Ui, rows: &[MadeRow], data: &[Row]) {
         ui.write_changed(made.tile, "user1", number.map_or(Value::Num(made.empty_number), Value::Str));
         ui.write_changed(made.tile, "user0", flag(row.mark.is_some()));
         ui.write_changed(made.tile, "user2", Value::Str(row.mark.clone().unwrap_or_default()));
+        // Seed an optional `stats_list_template_extra/_Modifier` trait from the row's signed
+        // mark when present (`write_changed` preserves any subsequent script override; no-op on
+        // vanilla row templates without that child or trait) [design, #6786].
+        if let Some(extra) = find_named(ui, made.tile, "stats_list_template_extra") {
+            if ui.tile(extra).get("_Modifier").is_some() {
+                let positive = row.mark.as_deref().is_some_and(|m| m.contains('+'));
+                ui.write_changed(extra, "_Modifier", flag(positive));
+            }
+        }
     }
 }
 
@@ -4060,5 +4069,67 @@ mod tests {
         app.world_mut().resource_mut::<PipBoyScreen>().pointer = Some(Vec2::new(746.0, 355.0));
         app.update();
         assert_eq!(app.world().resource::<StatsView>().aimed(), Some(2));
+    }
+
+    #[test]
+    fn write_rows_seeds_optional_modifier_trait_from_signed_mark_without_touching_vanilla_rows() {
+        let xml = r#"<menu name="StatsMenu">
+            <hotrect name="ModPos">
+                <text name="ListItemText"><string></string></text>
+                <rect name="stats_list_template_extra"><_Modifier>0</_Modifier></rect>
+            </hotrect>
+            <hotrect name="ModNeg">
+                <text name="ListItemText"><string></string></text>
+                <rect name="stats_list_template_extra"><_Modifier>1</_Modifier></rect>
+            </hotrect>
+            <hotrect name="ModNone">
+                <text name="ListItemText"><string></string></text>
+                <rect name="stats_list_template_extra"><_Modifier>1</_Modifier></rect>
+            </hotrect>
+            <hotrect name="ExtraWithoutModifier">
+                <text name="ListItemText"><string></string></text>
+                <rect name="stats_list_template_extra"></rect>
+            </hotrect>
+            <hotrect name="VanillaRow">
+                <text name="ListItemText"><string></string></text>
+            </hotrect>
+        </menu>"#;
+        let src = MemSource::default().with("stats.xml", xml);
+        let mut ui = Ui::new();
+        ui.load_menu(&src, "stats.xml").unwrap();
+        let make = |ui: &Ui, i: u16, name: &str| {
+            let tile = ui.find_tile(&format!("StatsMenu/{name}")).unwrap();
+            let text = ui.find_tile(&format!("StatsMenu/{name}/ListItemText")).unwrap();
+            MadeRow { key: RowKey::Av(i), tile, text, explicit: false, empty_number: -1.0 }
+        };
+        let rows = vec![
+            make(&ui, 0, "ModPos"),
+            make(&ui, 1, "ModNeg"),
+            make(&ui, 2, "ModNone"),
+            make(&ui, 3, "ExtraWithoutModifier"),
+            make(&ui, 4, "VanillaRow"),
+        ];
+        let data = vec![
+            Row { key: RowKey::Av(0), name: "Strength".into(), value: Some("7".into()), mark: Some("(+)".into()), ..Row::default() },
+            Row { key: RowKey::Av(1), name: "Perception".into(), value: Some("4".into()), mark: Some("(-)".into()), ..Row::default() },
+            Row { key: RowKey::Av(2), name: "Endurance".into(), value: Some("5".into()), mark: None, ..Row::default() },
+            Row { key: RowKey::Av(3), name: "Charisma".into(), value: Some("6".into()), mark: Some("(+)".into()), ..Row::default() },
+            Row { key: RowKey::Av(4), name: "Intelligence".into(), value: Some("8".into()), mark: Some("(+)".into()), ..Row::default() },
+        ];
+        write_rows(&mut ui, &rows, &data);
+
+        let mod_val = |name: &str| {
+            let extra = ui.find_tile(&format!("StatsMenu/{name}/stats_list_template_extra")).unwrap();
+            ui.tile(extra).get("_Modifier").cloned()
+        };
+        assert_eq!(mod_val("ModPos"), Some(Value::Num(1.0)));
+        assert_eq!(mod_val("ModNeg"), Some(Value::Num(0.0)));
+        assert_eq!(mod_val("ModNone"), Some(Value::Num(0.0)));
+        assert_eq!(mod_val("ExtraWithoutModifier"), None);
+
+        let vanilla = ui.find_tile("StatsMenu/VanillaRow").unwrap();
+        assert_eq!(ui.tile(vanilla).get("_Modifier"), None);
+        assert_eq!(ui.tile(vanilla).get("user0"), Some(&Value::Num(1.0)));
+        assert_eq!(ui.tile(vanilla).get("user2"), Some(&Value::Str("(+)".into())));
     }
 }
