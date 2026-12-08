@@ -310,7 +310,7 @@ pub fn parse_devkit_text(text: &str, is_trait_file: bool, data: &GameData, pp: &
             continue;
         }
 
-        // Pre-processor `.trait` file at top level: `Type: 40`, `RecoilAmount: int int`.
+        // Pre-processor `.trait` file at top level: `Type: 40`, `TestPair: int int`.
         if is_trait_file && stack.is_empty() {
             if key_lower != "type" {
                 let types: Vec<String> = tokenize_values(val).into_iter().map(|(t, _)| t.to_ascii_lowercase()).collect();

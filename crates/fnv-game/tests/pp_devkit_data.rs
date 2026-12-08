@@ -39,11 +39,11 @@ fn val(g: &mut Game, expr: &str) -> XVal {
 fn load_devkit_from_data_runs_on_game_new() {
     let tmp = std::env::temp_dir().join(format!("nvf_pp_devkit_data_test_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
-    let mods = tmp.join("Devkit").join("Mods").join("LivePathMod");
+    let mods = tmp.join("Devkit").join("Mods").join("SyntheticKitMod");
     std::fs::create_dir_all(&mods).unwrap();
     std::fs::write(
-        mods.join("Gun.kit"),
-        "Link: Gun {\n    Slot: \"Underbarrel\" {\n        Add: Scope\n    }\n    RecoilAmount: 4\n}\n",
+        mods.join("TestItem.kit"),
+        "Link: Gun {\n    Slot: \"SlotB\" {\n        Add: ModBeta\n    }\n    TestPair: 4\n}\n",
     )
     .unwrap();
 
@@ -63,7 +63,7 @@ fn load_devkit_from_data_runs_on_game_new() {
     let json: Json = serde_json::from_str(&std::fs::read_to_string(&functions_path).unwrap()).unwrap();
     let table = FunctionTable::load(&functions_path).unwrap();
     let weap = record(b"WEAP", 0, WEAP, &[sub(b"EDID", z("Gun")), sub(b"DATA", vec![0; 15])]);
-    let imod = record(b"IMOD", 0, IMOD, &[sub(b"EDID", z("Scope"))]);
+    let imod = record(b"IMOD", 0, IMOD, &[sub(b"EDID", z("ModBeta"))]);
     let plugin = [
         tes4(),
         top(b"IMOD", &imod),
@@ -81,10 +81,10 @@ fn load_devkit_from_data_runs_on_game_new() {
     // Game::new calls load_devkit_from_data directly.
     let world = World::new(&forms, &refs, SimConfig::default());
     let mut g = Game::new(&data, world, GameConfig::default());
-    assert!(g.pp.slots.contains("underbarrel"));
-    assert_eq!(val(&mut g, "GetFormTrait 0 Gun \"RecoilAmount\""), XVal::Num(4.0));
+    assert!(g.pp.slots.contains("slotb"));
+    assert_eq!(val(&mut g, "GetFormTrait 0 Gun \"TestPair\""), XVal::Num(4.0));
     // Slot defined on base form but nothing attached yet -> HasExtendedMods returns 0.
     assert_eq!(val(&mut g, "HasExtendedMods Gun"), XVal::Num(0.0));
-    assert_eq!(val(&mut g, "AttachMod Gun \"Underbarrel\" Scope"), XVal::Num(1.0));
+    assert_eq!(val(&mut g, "AttachMod Gun \"SlotB\" ModBeta"), XVal::Num(1.0));
     assert_eq!(val(&mut g, "HasExtendedMods Gun"), XVal::Num(1.0));
 }
