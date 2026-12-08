@@ -2502,6 +2502,10 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // Android handles controllers natively via ControllerDevices.java; gilrs does not support Android.
     #[cfg(target_os = "android")]
     let default_plugins = default_plugins.disable::<bevy::gilrs::GilrsPlugin>();
+    // UIKit: gilrs has no iOS backend either; controllers come through GameController
+    // (apple/gamepad.rs).
+    #[cfg(uikit)]
+    let default_plugins = default_plugins.disable::<bevy::gilrs::GilrsPlugin>();
     pre_window.total = pre_window_start.elapsed().as_secs_f64();
     eprintln!("{}", pre_window.line());
     app.add_plugins(default_plugins)
@@ -3255,7 +3259,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         benchmark::install(&mut app, job, launched);
     }
     #[cfg(uikit)]
-    app.add_plugins(apple::ios_input::IosInputPlugin);
+    app.add_plugins((apple::ios_input::IosInputPlugin, apple::gamepad::GamepadPlugin));
     let exit = app.run();
     // The device-polling thread ended and waited for before anything else (gpu_poll.rs, #1825):
     // on Linux a thread still polling while `main` returns faults inside the GPU driver's
