@@ -919,6 +919,17 @@ view-dependent factor once per fragment and reuses it across its direct lights.
 Skin, hair and transmissive shading use their own parameters through the
 shared diffuse BRDF and compute their dielectric transmission locally.
 
+Depth-only opaque prepass attribute trimming and shadow-host gating ([design, #5877 / #5961]):
+`src/material.rs` narrows `MaterialProperties::prepass_reads_material` so the built-in
+embedded `bevy_pbr/render/pbr_prepass.wesl` fragment shader does not force the full
+material bind group on depth-only opaque prepasses (arbitrary custom vertex/fragment
+shaders keep the full path). `src/prepass/mod.rs` makes `is_depth_only_opaque_prepass`
+`pub(crate)` (excluding `VISIBILITY_RANGE_DITHER`) and omits `VERTEX_UVS` and
+`VERTEX_COLORS` shader defs and vertex attributes on built-in depth-only opaque prepasses.
+`src/render/light.rs` reuses `is_depth_only_opaque_prepass` in `specialize_shadows` and
+requires a non-zero `ExtractedClusterConfig` in `nvf_host_shadow_views` so unclustered
+overlay cameras do not host shadow views.
+
 ## bevy_light 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
 Vendored 2026-11-18. The first (shadow caster candidates, for
