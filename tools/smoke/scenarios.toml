@@ -211,6 +211,22 @@ paths = ["engine/", "crates/", "Cargo.toml", "schemas/"]
 cmd = ["cargo", "test", "--release", "--locked"]
 cwd = "engine"
 
+# nvforever's library unit tests, left out of the plain `cargo test` above (`test = false`,
+# #6725) and run by CI's engine-game-tests job.
+[[check]]
+name = "engine game library tests"
+paths = ["engine/", "crates/", "Cargo.toml", "schemas/"]
+cmd = ["cargo", "test", "--release", "--locked", "-p", "nvforever", "--lib"]
+cwd = "engine"
+
+# nvf-play's library unit tests, left out of the plain `cargo test` above too (`test = false`,
+# #6725), with the features the workspace build gives them; CI's engine-play-tests job.
+[[check]]
+name = "engine play library tests"
+paths = ["engine/", "crates/", "Cargo.toml", "schemas/"]
+cmd = ["cargo", "test", "--release", "--locked", "-p", "nvf-play", "--lib", "--features", "nvf-play/test-support,nvf-play/report-test-support,nvf-play/test-fixtures,nvf-play/dev-aids,nvf-assets/test-support"]
+cwd = "engine"
+
 [[check]]
 name = "engine clippy"
 paths = ["engine/", "crates/", "Cargo.toml", "schemas/"]
