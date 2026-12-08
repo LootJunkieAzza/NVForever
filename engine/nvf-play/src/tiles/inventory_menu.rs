@@ -695,7 +695,7 @@ pub fn usable(ui: &Ui, menu: TileId, view: &MenuTiles, tabs: &[RowTile<usize>], 
             return Err("the list scrolls and has no window".into());
         }
         if let Some(middle) = shows_whole(piece) {
-            wanted.push((ItemsTile::Row(i), middle));
+            wanted.push((ItemsTile::Row(view.row_start(Side::Player) + i), middle));
         }
     }
     let rows_in_clip = wanted.len();
@@ -724,7 +724,8 @@ pub fn usable(ui: &Ui, menu: TileId, view: &MenuTiles, tabs: &[RowTile<usize>], 
             }
         }
     }
-    Ok(Checked { rows: rows.len(), rows_in_clip, hit_tests: wanted.len(), candidates: found.len(), tab_missed })
+    let total = view.shown().map_or(rows.len(), |shown| shown.lists[Side::Player as usize].rows.len());
+    Ok(Checked { rows: total, rows_in_clip, hit_tests: wanted.len(), candidates: found.len(), tab_missed })
 }
 
 /// What a tile of the page stands for, by the tile or a parent.
@@ -755,6 +756,20 @@ pub fn items_tile(ui: &Ui, view: &MenuTiles, tabs: &[RowTile<usize>], tile: Tile
     }
 }
 
+/// Steady-frame layout cache: when neither the model nor any `Ui` trait/shape/scroll/font
+/// changed since the previous `late` pass, reuse the laid-out `pieces` directly without
+/// re-walking hundreds of rows through `settle_shown`, `mark_tiles`, `set_out`, and `usable` [design].
+struct SteadyCache {
+    menu: TileId,
+    ui_instance: u64,
+    generation: u64,
+    metrics: super::draw::TextMetricsRevision,
+    text_scale: f32,
+    tab: usize,
+    scroll: f64,
+    pieces: Vec<Piece>,
+}
+
 /// What [`page`] keeps: the tabs, what was last written, and the reasons warned of.
 #[derive(Default)]
 pub(crate) struct Written {
@@ -763,6 +778,8 @@ pub(crate) struct Written {
     checked: Vec<TileId>,
     tabs: Vec<RowTile<usize>>,
     shown: Option<Shown>,
+    steady: Option<SteadyCache>,
+    measured_with: Option<super::draw::TextMetricsRevision>,
     flat: Option<FlatChanges>,
     /// What is shown changed since the log last said so.
     tell: bool,
@@ -847,6 +864,16 @@ pub(crate) fn page(ui: &mut Ui, new: Option<Shown>, late: bool, tiles: &mut Inve
         tiles.view.close();
     }
     let w = &mut tiles.written;
+    let virtualize = fonts.virtualize_lists();
+    let mode_changed = tiles.view.set_virtualization(virtualize);
+    let new = if mode_changed && new.is_none() { w.shown.clone() } else { new };
+    if virtualize {
+        let metrics = fonts.text_metrics();
+        if w.measured_with.replace(metrics) != Some(metrics) {
+            tiles.view.sizes.clear();
+            w.steady = None;
+        }
+    }
     let rechecked = w.checked.is_empty() || !w.checked.iter().all(|&t| ui.is_live(t));
     if rechecked {
         w.checked = check_file(ui, tiles.cut.as_deref())?;
@@ -858,6 +885,10 @@ pub(crate) fn page(ui: &mut Ui, new: Option<Shown>, late: bool, tiles: &mut Inve
     if let Some(s) = new {
         let list_new = tiles.view.is_new(menu, &s.list);
         if list_new || w.shown.as_ref() != Some(&s) {
+            let player = Side::Player as usize;
+            if mode_changed || w.shown.as_ref().is_none_or(|old| old.list.lists[player].rows != s.list.lists[player].rows) {
+                item_menu::measure_list_rows(ui, &s.list, &mut tiles.view, fonts);
+            }
             write_model(ui, &s, &mut tiles.view, &mut w.file_repair_word);
             w.shown = Some(s);
             w.tell = true;
@@ -870,6 +901,36 @@ pub(crate) fn page(ui: &mut Ui, new: Option<Shown>, late: bool, tiles: &mut Inve
         write_buttons(ui, s, &mut w.file_repair_word);
     }
     let (tab, device) = (s.tab, s.device);
+    if !virtualize || changed || made {
+        w.steady = None;
+    } else if late && tiles.navigation_scroll.is_none() && !w.tell && w.panel_told == s.panel {
+        ui.update();
+        let scroll = tiles.view.value(Side::Player);
+        if let Some(cache) = w.steady.as_ref().filter(|c| {
+            c.menu == menu
+                && c.ui_instance == ui.instance_id()
+                && c.generation == ui.value_gen()
+                && c.metrics == fonts.text_metrics()
+                && c.text_scale == tiles.view.text_scale()
+                && c.tab == tab
+                && c.scroll == scroll
+        }) {
+            tiles.pieces = cache.pieces.clone();
+            return Ok(menu);
+        }
+    }
+    let navigation = late.then(|| tiles.navigation_scroll.take()).flatten().and_then(|(owner, category, row, value)| {
+        let list = &s.list.lists[Side::Player as usize];
+        (owner == menu && list.category == category && list.selected.and_then(|index| list.rows.get(index)).is_some_and(|entry| entry.key == row))
+            .then_some(value)
+    });
+    let windowed = tiles.view.windowed(Side::Player);
+    if late {
+        if let Some(value) = navigation.filter(|_| windowed) {
+            tiles.view.scroll_to(Side::Player, value);
+        }
+        item_menu::refresh_shown_windows(ui, &mut tiles.view, fonts);
+    }
     if changed || made || late {
         write_tabs(ui, &w.tabs, tab);
         let texts = menus::texts(ui, menu);
@@ -885,12 +946,9 @@ pub(crate) fn page(ui: &mut Ui, new: Option<Shown>, late: bool, tiles: &mut Inve
         tiles.view.rewrite(ui);
     }
     if late {
-        if let Some((owner,category,row,value))=tiles.navigation_scroll.take() {
-            let list=&s.list.lists[Side::Player as usize];
-            if owner==menu && list.category==category && list.selected.and_then(|i|list.rows.get(i)).is_some_and(|r|r.key==row) {
-                tiles.view.scroll_to(Side::Player,value);
-                tiles.view.rewrite(ui);
-            }
+        if let Some(value) = navigation.filter(|_| !windowed) {
+            tiles.view.scroll_to(Side::Player, value);
+            tiles.view.rewrite(ui);
         }
         ui.update();
         // Every final pass, so readiness is about the tree that is about to be painted.
@@ -919,6 +977,18 @@ pub(crate) fn page(ui: &mut Ui, new: Option<Shown>, late: bool, tiles: &mut Inve
             w.panel_told = panel;
         }
         tiles.view.check_drawn(ui, &mut |line: String| info!("{line}"));
+        if virtualize {
+            w.steady = Some(SteadyCache {
+                menu,
+                ui_instance: ui.instance_id(),
+                generation: ui.value_gen(),
+                metrics: fonts.text_metrics(),
+                text_scale: tiles.view.text_scale(),
+                tab,
+                scroll: tiles.view.value(Side::Player),
+                pieces: tiles.pieces.clone(),
+            });
+        }
     }
     Ok(menu)
 }
@@ -960,8 +1030,13 @@ pub const HAND_BUILT_KEYS: [&str; 19] = ["W", "S", "A", "D", "E", "R", "X", "xup
 
 /// Whether a click a key made on the page's tiles acts: as `menus::key_click_acts`, and never for
 /// a controller's button the hand-built page answers to, which only a real press can make, stood
-/// in or not (its X drops by `items::keys`, on a controller working the controls alone).
-fn key_acts(key: &str, physical: &[&str]) -> bool {
+/// in or not (its X drops by `items::keys`, on a controller working the controls alone). When
+/// `mod_x` is true (`InventoryMenu/_PCButton_X` rebound to a custom tile), a physical `X` press
+/// flows through to the tile tree instead of being dropped as hand-built [design, #6495].
+fn key_acts(key: &str, physical: &[&str], mod_x: bool) -> bool {
+    if mod_x && key.eq_ignore_ascii_case("X") {
+        return true;
+    }
     menus::key_click_acts(INVENTORY_MENU, key, physical) && !(key.to_ascii_lowercase().starts_with("xbutton") && menus::hand_built_takes(INVENTORY_MENU, key))
 }
 
@@ -1100,7 +1175,9 @@ fn pass(p: &mut ItemsPage<'_, '_>, late: bool) -> Option<Result<TileId, String>>
         let game = &script.rt.as_ref()?.game;
         let enter = labels != crate::pad::Labels::Keys && selected.is_some_and(|row| model::enter_acts(&sim.world, row));
         let words = (hints_of(game, selected, enter, labels), fnv_game::ui_loading::game_string(game, CONDITION_TITLE));
-        Some(Shown::of(m, card, tab, device, figures, repair, words, panel))
+        let mut shown = Shown::of(m, card, tab, device, figures, repair, words, panel);
+        apply_modify_lit(&mut shown, tab, tab == 0 && crate::pipboy::item_mod::current(active, sim, combat).is_some());
+        Some(shown)
     });
     let rt = script.rt.as_mut()?;
     let ui = &mut rt.game.ui_tree;
@@ -1116,6 +1193,14 @@ fn pass(p: &mut ItemsPage<'_, '_>, late: bool) -> Option<Result<TileId, String>>
         }
     }
     Some(result)
+}
+
+/// Gate `Shown::modify_lit` on the Weapons tab (`tab == 0`) by whether an active item-mod
+/// offer exists for the selected weapon; non-Weapons tabs preserve `Shown::of`'s value.
+fn apply_modify_lit(shown: &mut Shown, tab: usize, has_mod_offer: bool) {
+    if tab == 0 {
+        shown.modify_lit = has_mod_offer;
+    }
 }
 
 /// Sync `ui_pointer` focus onto the selected inventory row when keyboard or script navigation
@@ -1495,7 +1580,8 @@ pub(crate) fn feed(mut script: ResMut<ScriptState>, switch: Res<TileMenus>, from
             // `IM_CancelButton` is hidden so `Back` / `Backspace` leaves the folder.
             let folder_e = matches!(m.folder, Some(crate::menu::model::Folder::Keys | crate::menu::model::Folder::Cards))
                 && k.eq_ignore_ascii_case("E");
-            if !folder_e && !key_acts(k, &physical) {
+            let mod_x = k.eq_ignore_ascii_case("X") && crate::pipboy::item_mod::has_mod_pc_button_x(ui);
+            if !folder_e && !key_acts(k, &physical, mod_x) {
                 continue;
             }
         }
@@ -1746,19 +1832,42 @@ mod tests {
         (10.0 * text.chars().count() as f64, 30.0 * text.split('|').count() as f64)
     }
 
-    struct TestFonts;
+    #[derive(Default)]
+    struct TestFonts {
+        virtualize: bool,
+        metrics: usize,
+        layouts: usize,
+    }
 
     impl PageFonts for TestFonts {
+        fn virtualize_lists(&self) -> bool {
+            self.virtualize
+        }
+        fn text_metrics(&self) -> super::super::draw::TextMetricsRevision {
+            super::super::draw::TextMetricsRevision::for_test(self.metrics)
+        }
         fn write_sizes(&mut self, ui: &mut Ui, texts: &[TileId], written: &mut SizesWritten) -> usize {
-            menus::write_text_sizes_of(ui, texts, written, &measure)
+            menus::write_text_sizes_of(ui, texts, written, &|font, text, wrap| {
+                let (width, height) = measure(font, text, wrap);
+                (width + self.metrics as f64, height)
+            })
+        }
+        fn row_text_heights(&mut self, font: f64, wrap: Option<f64>, labels: &[&str], _: bool) -> Option<Vec<f64>> {
+            Some(labels.iter().map(|label| measure(font, label, wrap).1).collect())
         }
         fn set_out(&mut self, ui: &Ui, menu: TileId) -> Vec<Piece> {
+            self.layouts += 1;
             super::super::draw::pieces(ui, menu, &measure, super::super::draw::Select::Whole { kept: &[], strip: None }, true).0
         }
     }
 
     fn run(ui: &mut Ui, s: Option<Shown>, t: &mut InventoryTiles) -> Result<TileId, String> {
-        page(ui, s, true, t, &mut TestFonts)
+        page(ui, s, true, t, &mut TestFonts::default())
+    }
+
+    fn run_virtualized(ui: &mut Ui, s: Option<Shown>, t: &mut InventoryTiles) -> Result<TileId, String> {
+        let mut fonts = TestFonts { virtualize: true, ..Default::default() };
+        page(ui, s, true, t, &mut fonts)
     }
 
     fn at(ui: &Ui, path: &str, name: &str) -> f64 {
@@ -1823,6 +1932,108 @@ mod tests {
         assert_eq!(at(&ui, BUTTON_RECT, "visible"), 1.0);
         assert_eq!(ui.menu(INVENTORY_MENU), Some(menu));
         assert!(describe(&ui, &t.written).contains("3 rows, \"Row 2\" selected, tab 0, Wg 52/200"), "{}", describe(&ui, &t.written));
+    }
+
+    #[test]
+    fn a_wrapped_row_contributes_to_the_full_extent_without_a_live_tile() {
+        let mut ui = tree();
+        let mut tiles = InventoryTiles::default();
+        let mut view = shown(1_358, 1_200);
+        view.list.lists[Side::Player as usize].rows[10].text = "Wrapped|row".into();
+        run_virtualized(&mut ui, Some(view), &mut tiles).unwrap();
+        let side = Side::Player;
+        assert!(tiles.view.row_tile(side, 10).is_none());
+        let selected = tiles.view.row_tile(side, 1_200).unwrap().tile;
+        assert_eq!(ui.tile(selected).get("_y").map(Value::num), Some(48_030.0));
+        assert!(rows(&tiles).len() <= 22);
+    }
+
+    #[test]
+    fn a_long_fixed_list_keeps_model_indices_and_scroll_with_bounded_tile_count() {
+        let mut ui = tree_changed(|text| text.replace("<_y>0</_y><_VerticalSpacing>10</_VerticalSpacing>", "<_y>0</_y><height>40</height>"));
+        let mut tiles = InventoryTiles::default();
+        let model = shown(1_358, 1_200);
+        run_virtualized(&mut ui, Some(model), &mut tiles).unwrap();
+        let side = Side::Player;
+        assert_eq!(tiles.written.counted.rows, 1_358);
+        assert!(rows(&tiles).len() <= 22);
+        let selected = tiles.view.row_tile(side, 1_200).unwrap();
+        let stale = selected.tile;
+        assert_eq!(ui.tile(stale).get("listindex").map(Value::num), Some(1200.0));
+        assert_eq!(ui.tile(stale).get("_y").map(Value::num), Some(48_000.0));
+        assert!(tiles.view.scroll_extent(side).1 > 1_300.0);
+
+        assert!(tiles.view.scroll_to(side, 0.0));
+        run_virtualized(&mut ui, None, &mut tiles).unwrap();
+        assert!(!ui.is_live(stale));
+        assert_eq!(tiles.view.row_start(side), 0);
+        assert_eq!(tiles.view.value(side), 0.0);
+        assert!(tiles.view.guard(crate::menu::model::Mode::Inventory, side, 1_200, true, 1).is_some());
+        assert!(tiles.view.guard(crate::menu::model::Mode::Inventory, side, 1_200, false, 1).is_none());
+    }
+
+    #[test]
+    fn list_virtualization_off_keeps_offscreen_tiles_and_skips_the_cache() {
+        let mut ui = tree();
+        let mut tiles = InventoryTiles::default();
+        let mut fonts = TestFonts::default();
+        page(&mut ui, Some(shown(64, 0)), true, &mut tiles, &mut fonts).unwrap();
+        let side = Side::Player;
+        assert_eq!(rows(&tiles).len(), 64);
+        let tile = tiles.view.row_tile(side, 63).unwrap().tile;
+        let path = ui.path_of(tile);
+        assert_eq!(ui.find_tile(&path), Some(tile));
+        assert_eq!(ui.tile(tile).get("listindex"), Some(&Value::Num(63.0)));
+        assert!(tiles.written.steady.is_none());
+        fonts.virtualize = true;
+        page(&mut ui, None, true, &mut tiles, &mut fonts).unwrap();
+        assert!(tiles.view.row_tile(side, 63).is_none());
+        assert!(ui.find_tile(&path).is_none());
+        fonts.virtualize = false;
+        page(&mut ui, None, true, &mut tiles, &mut fonts).unwrap();
+        assert_eq!(rows(&tiles).len(), 64);
+        assert!(tiles.view.row_tile(side, 63).is_some());
+        assert!(ui.find_tile(&path).is_some());
+        assert!(tiles.written.steady.is_none());
+    }
+
+    #[test]
+    fn steady_inventory_settles_pending_cross_menu_expressions() {
+        let mut ui = tree_changed(|xml| xml.replace(
+            r#"<menu name="InventoryMenu">"#,
+            r#"<menu name="InventoryMenu"><user9><copy src="CacheSource" trait="user0"/></user9>"#,
+        ));
+        let src = MemSource::default().with("source.xml", r#"<menu name="CacheSource"><user0>1</user0></menu>"#);
+        ui.load_menu(&src, "source.xml").unwrap();
+        let mut tiles = InventoryTiles::default();
+        let mut fonts = TestFonts { virtualize: true, ..Default::default() };
+        page(&mut ui, Some(shown(3, 0)), true, &mut tiles, &mut fonts).unwrap();
+        page(&mut ui, None, true, &mut tiles, &mut fonts).unwrap();
+        let layouts = fonts.layouts;
+        page(&mut ui, None, true, &mut tiles, &mut fonts).unwrap();
+        assert_eq!(fonts.layouts, layouts, "unchanged frames should hit the cache");
+        assert_eq!(ui.get_float("InventoryMenu/user9"), Some(1.0));
+        assert!(ui.set_float("CacheSource/user0", 2.0));
+        assert_eq!(ui.get_float("InventoryMenu/user9"), Some(1.0));
+        page(&mut ui, None, true, &mut tiles, &mut fonts).unwrap();
+        assert_eq!(ui.get_float("InventoryMenu/user9"), Some(2.0));
+        assert_eq!(fonts.layouts, layouts + 1);
+    }
+
+    #[test]
+    fn steady_inventory_remeasures_when_font_metrics_change() {
+        let mut ui = tree();
+        let mut tiles = InventoryTiles::default();
+        let mut fonts = TestFonts { virtualize: true, ..Default::default() };
+        page(&mut ui, Some(shown(3, 0)), true, &mut tiles, &mut fonts).unwrap();
+        let width = at(&ui, TITLE, "width");
+        let generation = ui.value_gen();
+        let layouts = fonts.layouts;
+        fonts.metrics += 1;
+        assert_eq!(ui.value_gen(), generation);
+        page(&mut ui, None, true, &mut tiles, &mut fonts).unwrap();
+        assert_eq!(at(&ui, TITLE, "width"), width + 1.0);
+        assert_eq!(fonts.layouts, layouts + 1);
     }
 
     #[test]
@@ -2332,14 +2543,16 @@ mod tests {
     fn a_physical_key_is_the_hand_built_pages_a_scripts_tap_the_files() {
         // A key the page acts on itself, pressed: not through the file.
         for key in ["R", "X", "E"] {
-            assert!(!key_acts(key, &[key]), "{key}");
-            assert!(key_acts(key, &[]), "a script's tap of {key}");
+            assert!(!key_acts(key, &[key], false), "{key}");
+            assert!(key_acts(key, &[], false), "a script's tap of {key}");
         }
+        // When InventoryMenu rebinds _PCButton_X to a custom tile, physical X flows through.
+        assert!(key_acts("X", &["X"], true));
         // The controller's X has no key stood in for it and drops by `items::keys`: never twice.
-        assert!(!key_acts("xbuttonx", &[]));
-        assert!(!key_acts("xbuttony", &["xbuttony"]));
+        assert!(!key_acts("xbuttonx", &[], false));
+        assert!(!key_acts("xbuttony", &["xbuttony"], false));
         // A key the page does not take is the file's.
-        assert!(key_acts("Q", &["Q"]));
+        assert!(key_acts("Q", &["Q"], false));
     }
 
     #[test]
@@ -2979,6 +3192,92 @@ mod tests {
         // Tab root: Repair shown, Cancel/_KeyringOpen hidden.
         assert_eq!(check(None, 0), (1.0, 0.0, 0.0));
     }
+
+    #[test]
+    fn physical_key_x_reaches_custom_pc_button_x_tile_without_opening_item_mod() {
+        let run_key_x = |rebind_custom: bool| -> (bool, bool, Option<f64>) {
+            let mut app = App::new();
+            let mut state = ScriptState::over_no_plugins();
+            let game = &mut state.rt.as_mut().unwrap().game;
+            game.ui_files = Some(Box::new(MemSource::default()));
+            game.ui_tree = tree_changed(|xml| {
+                if rebind_custom {
+                    xml.replace(
+                        r#"<menu name="InventoryMenu">"#,
+                        r#"<menu name="InventoryMenu"><_PCButton_X>IM_CustomModBtn</_PCButton_X><hotrect name="IM_CustomModBtn"><target>&true;</target><clicked>0</clicked></hotrect>"#,
+                    )
+                } else {
+                    xml.replace(
+                        r#"<menu name="InventoryMenu">"#,
+                        r#"<menu name="InventoryMenu"><_PCButton_X>IM_ModButton</_PCButton_X>"#,
+                    )
+                    .replace(
+                        r#"<image name="IM_ModButton">"#,
+                        r#"<image name="IM_ModButton"><target>&true;</target><clicked>0</clicked>"#,
+                    )
+                }
+            });
+            let s = shown(2, 0);
+            let mut t = InventoryTiles::default();
+            let menu = run(&mut game.ui_tree, Some(s), &mut t).unwrap();
+            t.ready = Some(menu);
+            t.shown = Some(menu);
+
+            let model = MenuModel::empty_inventory();
+            let mut pip = PipBoy::default();
+            pip.page = Page::Items;
+            pip.phase = crate::pipboy::Phase::Up;
+            let mut keys = ButtonInput::<KeyCode>::default();
+            keys.press(KeyCode::KeyX);
+
+            app.insert_resource(state)
+                .insert_resource(TileMenus { inventory: true, ..Default::default() })
+                .insert_resource(pip)
+                .insert_resource(PipBoyScreen { image: Handle::default(), camera: Entity::PLACEHOLDER, on_model: true, pointer: None, scale: 1.0 })
+                .insert_resource(PipBoyAid::default())
+                .insert_resource(ActiveMenu(Some(model)))
+                .insert_resource(t)
+                .init_resource::<crate::pipboy::item_mod::PipItemMod>()
+                .init_resource::<crate::pipboy::repair::PipRepair>()
+                .insert_resource(crate::sim::SimState::over_placed([]))
+                .init_resource::<crate::menu::PromptKeys>()
+                .init_resource::<HotkeyHold>()
+                .init_resource::<Hotkeys>()
+                .init_resource::<crate::pipboy::KeysTaken>()
+                .init_resource::<ButtonInput<MouseButton>>()
+                .insert_resource(keys)
+                .add_message::<crate::ui_sounds::UiSound>()
+                .add_message::<PipBoyInput>()
+                .add_message::<TabHovered>()
+                .add_message::<MenuInput>()
+                .add_message::<RepairInput>()
+                .add_message::<ModInput>()
+                .add_systems(Update, (crate::pipboy::item_mod::keys, feed).chain());
+
+            app.update();
+            let taken = app.world().resource::<crate::pipboy::KeysTaken>().taken();
+            let mod_open = app.world().resource::<crate::pipboy::item_mod::PipItemMod>().is_open();
+            let target_path = if rebind_custom {
+                "InventoryMenu/IM_CustomModBtn/clicked"
+            } else {
+                "InventoryMenu/GLOW_BRANCH/IM_MainRect/IM_ButtonRect/IM_ModButton/clicked"
+            };
+            let clicked = app.world().resource::<ScriptState>().rt.as_ref().unwrap().game.ui_tree.get_float(target_path);
+            (taken, mod_open, clicked)
+        };
+
+        // Custom _PCButton_X: item_mod::keys yields KeyX (does not take or open) and feed clicks IM_CustomModBtn.
+        let (taken, mod_open, clicked) = run_key_x(true);
+        assert!(!taken, "custom _PCButton_X must not be taken by item_mod::keys");
+        assert!(!mod_open, "custom _PCButton_X must not open built-in item-mod menu");
+        assert_eq!(clicked, Some(1.0), "physical KeyX must deliver click to custom _PCButton_X tile");
+
+        // Vanilla control (_PCButton_X = IM_ModButton): item_mod::keys takes KeyX and feed does not click tile.
+        let (taken_v, _, clicked_v) = run_key_x(false);
+        assert!(taken_v, "vanilla IM_ModButton keeps KeyX hand-built in item_mod::keys");
+        assert_ne!(clicked_v, Some(1.0), "vanilla physical KeyX must not click IM_ModButton through feed");
+    }
+
     #[test]
     fn hidden_main_rect_overlay_usability_checks() {
         let mut ui = tree_changed(|xml| {
@@ -2989,7 +3288,7 @@ mod tests {
         });
         let mut t = InventoryTiles::default();
         let menu = run(&mut ui, Some(shown(2, 0)), &mut t).unwrap();
-        let pieces = TestFonts.set_out(&ui, menu);
+        let pieces = TestFonts::default().set_out(&ui, menu);
         assert!(!pieces.is_empty());
 
         // 1. IM_MainRect/visible == 0 with visible overlay pieces passes usable().
@@ -3006,6 +3305,39 @@ mod tests {
         assert!(ui.set_float(glow!("IM_MainRect/visible"), 1.0));
         let err = usable(&ui, menu, &t.view, &t.written.tabs, 0, &[]).expect_err("visible IM_MainRect with no visible rows must fail");
         assert_eq!(err, "no row shows whole");
+    }
+
+    #[test]
+    fn modify_lit_gates_weapons_tab_on_active_item_mod_and_preserves_other_tabs() {
+        let (mut ui, mut t) = (tree(), InventoryTiles::default());
+        let mod_button = button_path("IM_ModButton");
+
+        // Weapons tab (tab == 0): lit only when an active item-mod offer exists.
+        let mut moddable = shown(2, 0);
+        moddable.modify = true;
+        apply_modify_lit(&mut moddable, 0, true);
+        assert!(moddable.modify_lit);
+        run(&mut ui, Some(moddable), &mut t).unwrap();
+        assert_eq!(at(&ui, &mod_button, "target"), 1.0);
+
+        let mut unmoddable = shown(2, 0);
+        unmoddable.modify = true;
+        assert!(unmoddable.modify_lit, "precondition: selected row starts lit before gating");
+        apply_modify_lit(&mut unmoddable, 0, false);
+        assert!(!unmoddable.modify_lit);
+        run(&mut ui, Some(unmoddable), &mut t).unwrap();
+        assert_eq!(at(&ui, &mod_button, "target"), 0.0);
+
+        // Non-Weapons tabs preserve Shown::of's existing modify_lit value.
+        let mut apparel_selected = shown(2, 0);
+        apparel_selected.modify_lit = true;
+        apply_modify_lit(&mut apparel_selected, 1, false);
+        assert!(apparel_selected.modify_lit);
+
+        let mut aid_empty = shown(0, 0);
+        aid_empty.modify_lit = false;
+        apply_modify_lit(&mut aid_empty, 2, true);
+        assert!(!aid_empty.modify_lit);
     }
 
     #[test]
@@ -3031,6 +3363,7 @@ mod tests {
             folder: None,
             reference: None,
             live: false,
+            source: None,
             ysi: None,
         };
 
@@ -3117,6 +3450,7 @@ mod tests {
             folder: None,
             reference: None,
             live: false,
+            source: None,
             ysi: None,
         };
 
@@ -3172,5 +3506,16 @@ End
         assert_eq!(ui_num(game, "_overs"), 2.0);
         assert_eq!(ui_num(game, "_kb"), 1.0);
         assert_eq!(ui_num(game, "_kbMenu"), 1002.0);
+    }
+
+    #[test]
+    fn inventory_list_rows_receive_builtin_tile_id_29_when_template_omits_id() {
+        let mut ui = tree();
+        let mut t = InventoryTiles::default();
+        run(&mut ui, Some(shown(2, 0)), &mut t).unwrap();
+        let row0 = t.view.rows[Side::Player as usize].first().expect("row 0");
+        let row1 = t.view.rows[Side::Player as usize].get(1).expect("row 1");
+        assert_eq!(ui.tile(row0.tile).get("id").map(Value::num), Some(29.0));
+        assert_eq!(ui.tile(row1.tile).get("id").map(Value::num), Some(29.0));
     }
 }
