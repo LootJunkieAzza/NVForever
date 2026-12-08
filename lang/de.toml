@@ -1513,6 +1513,3 @@ name = "Deutsch"
 "{name} invites you to a drinking contest for {n} caps each." = "{name} lädt Sie zu einem Wettsaufen um je {n} Kronkorken ein."
 "Enter: join    N: decline" = "Eingabe: mitmachen    N: ablehnen"
 "Waiting for the others to answer: {a} of {n}." = "Warte auf die Antworten der anderen: {a} von {n}."
-# [design; engine/nvf-play/src/extra_games.rs, lobby.rs] The Extra co-op games row (the Lobby page): games NVForever adds that the original does not have. {state} is filled in.
-"Extra co-op games: {state}" = "Zusätzliche Koop-Spiele: {state}"
-"Extra co-op games: games NVForever adds that the original does not have (arm wrestling, drinking, Caravan against a player). Off until you choose." = "Zusätzliche Koop-Spiele: Spiele, die NVForever hinzufügt und die es im Original nicht gibt (Armdrücken, Trinken, Caravan gegen einen Spieler). Aus, bis du sie wählst."
