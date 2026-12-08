@@ -676,6 +676,9 @@ pub struct StatusShown {
     pub meter: f64,
     pub rads: String,
     pub needs: [String; 3],
+    /// The three Hardcore needs as numbers (dehydration, hunger, sleep deprivation), for the
+    /// gauge arrows the file reads from the root's `user11`/`user12`/`user13` (#6524).
+    pub need_values: [f64; 3],
     pub hardcore: bool,
     pub no_effects: bool,
     pub switch_limbs: String,
@@ -724,6 +727,7 @@ impl StatusShown {
             meter: at.status.checked_sub(3).and_then(|i| snap.needs.get(i)).copied().unwrap_or(snap.rads),
             rads: meter_figure(snap.rads),
             needs: snap.needs.map(meter_figure),
+            need_values: snap.needs,
             hardcore: snap.hardcore,
             no_effects: at.status == 2 && snap.effects.is_empty(),
             switch_limbs: snap.switch_limbs.clone(),
@@ -899,6 +903,11 @@ fn write_status(ui: &mut Ui, menu: TileId, st: &StatusPaths, s: &StatusShown, su
     ui.write_changed(st.container, "user0", Value::Num(sub as f64));
     ui.write_changed(menu, "user1", Value::Num(s.meter));
     ui.write_changed(menu, "user2", Value::Num(stats::RAD_MAX));
+    // The Hardcore gauge arrows read the three needs from the root's user11/user12/user13
+    // (#6524); user1 stays the active meter's value (the rads, or a need on its page).
+    for (i, trait_name) in ["user11", "user12", "user13"].into_iter().enumerate() {
+        ui.write_changed(menu, trait_name, Value::Num(s.need_values[i]));
+    }
     for &button in &st.subs[3..] {
         ui.write_changed(button, "visible", flag(s.hardcore));
     }
@@ -3150,6 +3159,27 @@ mod tests {
         assert!(line.contains("Status CND from tiles: 0 rows,"), "{line}");
         assert!(line.contains("limbs 1 0.4 0 1 1 1,"), "{line}");
         assert!(line.contains("hints (2) Item A <S> lit and (1) Item B <E> dim, rads 320, hardcore off, device"), "{line}");
+    }
+
+    /// #6524: the three Hardcore need arrows read the root's `user11`/`user12`/`user13`,
+    /// which `write_status` now writes from the snapshot's needs (dehydration, hunger, sleep
+    /// deprivation); `user1` stays the active meter's value.
+    #[test]
+    fn hardcore_writes_the_need_arrows_from_the_root() {
+        let (mut ui, mut v, mut t) = (tree(), view(), status_tiles());
+        let mut s = status_snap();
+        s.hardcore = true;
+        s.needs = [128.0, 64.0, 250.0];
+        let menu = run_tab(&mut ui, &s, &mut v, STATUS_TAB, &mut t).unwrap();
+        // The three needs land on user11/user12/user13 for the H2O/FOD/SLP arrows.
+        assert_eq!((num(&ui, menu, "user11"), num(&ui, menu, "user12"), num(&ui, menu, "user13")), (128.0, 64.0, 250.0));
+        // user1 is the active meter (the rads on the RAD sub-page, a need on its own page).
+        assert_eq!(num(&ui, menu, "user1"), 320.0, "the rads on CND");
+        // On the H2O sub-page the meter is that need.
+        v.status = 3;
+        run_tab(&mut ui, &s, &mut v, STATUS_TAB, &mut t).unwrap();
+        assert_eq!(num(&ui, menu, "user1"), 128.0, "the H2O need on its page");
+        assert_eq!(num(&ui, menu, "user11"), 128.0, "the arrows still read all three");
     }
 
     #[test]
