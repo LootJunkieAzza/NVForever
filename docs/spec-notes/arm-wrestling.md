@@ -28,7 +28,7 @@ by play; this page records the rules and what they stand on. It adds no game dat
 - **Where.** A plank workbench with two chairs, one either side across its narrow end, in the
   Prospector Saloon's back hall, made when the cell loads and only while the Extra co-op games
   are on [design]. The workbench is the Fort's plank workbench record, the chairs the game's
-  diner chairs (the base forms are named in the file) [observed: FalloutNV.esm STAT and FURN
+  diner chairs (the base forms are named in the file) [observed: `fnvtool esm decode --edid` on the STAT and FURN
   records]. The spot, heading and scale are chosen so a seated body's thighs clear the battens
   under the top and the top clears the ledge of the wall behind it [design, with the collision
   read observed: `fnvtool phys cell`]. The chairs stand nearer the table than the game sets
@@ -59,7 +59,7 @@ by play; this page records the rules and what they stand on. It adds no game dat
 - After the bout (`engine/nvforever/src/armwrestle_end.rs`) the winner cheers and the loser
   looks beaten, the camera stands in front of the pair, then the screen fades through black
   back to the player's view [design]. The cheer and the beaten clip are the game's own idles
-  [observed: FalloutNV.esm IDLE records]; which idle reads as "beaten" is a choice, the base
+  [observed: `fnvtool esm decode --edid` on the IDLE records]; which idle reads as "beaten" is a choice, the base
   game has none named for losing [design].
 
 ## 4. Co-op (`engine/nvf-play/src/armwrestle_coop.rs`, `engine/nvforever/src/coop/arm.rs`)

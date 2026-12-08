@@ -9,7 +9,7 @@
 //!   most [`HOLD_MAX`] s on; the camera keeps the bout's last frame meanwhile [design].
 //! - **The reactions** ([`react`]): the winner cheers, the other looks beaten, [`PASSES`]
 //!   passes of the clip; the player's own on its third-person body (a script idle), the
-//!   opponent's on its rig [observed: FalloutNV.esm IDLE records, `LooseCheeringBothArmsUp`,
+//!   opponent's on its rig [observed: `fnvtool esm decode --edid` on the IDLE records `LooseCheeringBothArmsUp`,
 //!   `LooseStandingMourning` and `LooseHandsOnHip`: the clips' files, `fnvtool esm decode`].
 //!   Which idle reads as "beaten" is [design]: the base game has no idle named for losing.
 //! - **The camera** ([`camera`]): in front of the player, turned out from the table to stand
