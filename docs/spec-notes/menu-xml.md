@@ -721,6 +721,16 @@ Shiftclicked, Ref, Input, Hotrect, Wheelmoved pages and "Tutorial: Understanding
   the save list's rows and the scrollbars are target hotrects at alpha 0 too.
   [hypothesis] `alpha` therefore does not stop the pointer; a hit on a child the hotrect
   made a target goes to the nearest tile above it whose own `target` is true.
+- [hypothesis] A `<hotrect>` that omits `target` is a target too (#6529): the files that
+  mean "not this one" say so with an explicit `target` 0 (the vanilla backgrounds do), and
+  a hotrect that leaves the trait out is a button the file meant to be clickable. MCM 1.5's
+  `Scale.xml` buttons (`Scale_Accept`, `Scale_Cancel`, `Scale_Default`, `Meter1_ArrowL`,
+  the `Meter*_Drag` meters) are hotrects without `target`, and they work for players of the
+  original game, so the omitted trait reads as a target; an explicit `target` 0 still reads
+  as false. A target hotrect's children stay targets of it however the hotrect got its
+  target (`event_tile` routes a child's click to the nearest target above it, so a target
+  child of a no-`target` hotrect is still clicked as itself). Not checked in the original
+  game: no game copy was run for this.
 - [hypothesis] Boxes are the layout's (§3.1.1): `x`/`y` added to the parent's top-left,
   `width`/`height`, a text measured when it has no size and moved by its `justify`,
   `clips` (or a `clipwindow` turned on, §3.1.1) cropping the children; `locus` is not

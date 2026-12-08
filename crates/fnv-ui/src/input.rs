@@ -846,6 +846,36 @@ mod tests {
         assert!(!targets(&ui, id(&ui, "HotMenu/Explicit")), "explicit target 0 is not a target");
     }
 
+    /// #6529 (review): a no-`target` hotrect used as a container does not swallow the clicks
+    /// of its target children — `event_tile` routes a child's click to the nearest target
+    /// above it, the child itself — while the container stays a target where it stands alone.
+    #[test]
+    fn a_no_target_hotrect_container_leaves_its_target_children_alone() {
+        let src = MemSource::default().with(
+            "m.xml",
+            r#"<menu name="ContMenu">
+              <hotrect name="Box"> <x> 10 </x> <y> 10 </y> <width> 200 </width> <height> 100 </height> <depth> 1 </depth>
+                <hotrect name="Button"> <target> &true; </target> <x> 20 </x> <y> 20 </y> <width> 80 </width> <height> 40 </height> <depth> 2 </depth> </hotrect>
+                <image name="Plain"> <x> 120 </x> <y> 20 </y> <width> 40 </width> <height> 40 </height> <depth> 2 </depth> </image>
+              </hotrect>
+            </menu>"#,
+        );
+        let mut ui = Ui::new();
+        let menu = ui.load_menu(&src, "m.xml").unwrap();
+        ui.update();
+        // Over the target child: the child takes the click, not the container.
+        let h = hit(&ui, &[menu], (40.0, 40.0), &no_measure).unwrap();
+        assert_eq!(h.under, id(&ui, "ContMenu/Box/Button"));
+        assert_eq!(h.tile, id(&ui, "ContMenu/Box/Button"), "the target child is clicked as itself");
+        // Over the container but not the child or the plain image: the container is the target.
+        let h = hit(&ui, &[menu], (15.0, 90.0), &no_measure).unwrap();
+        assert_eq!(h.tile, id(&ui, "ContMenu/Box"), "the container is a target where it stands alone");
+        // The plain image is not a target: a click on it falls through to the container.
+        let h = hit(&ui, &[menu], (130.0, 30.0), &no_measure).unwrap();
+        assert_eq!(h.under, id(&ui, "ContMenu/Box/Plain"));
+        assert_eq!(h.tile, id(&ui, "ContMenu/Box"), "the non-target image routes to the container");
+    }
+
     #[test]
     fn a_target_hotrects_child_takes_the_pointer_for_it() {
         let (ui, menu) = tree();
