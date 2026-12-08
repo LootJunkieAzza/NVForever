@@ -1416,6 +1416,10 @@ pub struct Combat {
     /// The spread cone's half-angle in degrees a shot would leave in now, while a weapon
     /// with a firing cycle is drawn and ready; for the crosshair (`crate::reticle`).
     pub crosshair_cone: Option<f32>,
+    /// For a shot of several projectiles (a shotgun): the cone the shot's middle leaves in,
+    /// the weapon's own spread left out (`fnv_combat::spread::aim_cone_deg`), for the
+    /// crosshair's Shotguns row (`crate::reticle::look`, #6663). `None` for one projectile.
+    pub crosshair_aim_cone: Option<f32>,
     /// The player's spread (PSp, spread units, after "Calculate Gun Spread" perks) at the
     /// same time: a scope's sway (docs/spec-notes/weapon-scopes.md §5).
     pub player_spread: Option<f32>,
@@ -1542,6 +1546,7 @@ impl Combat {
             load_ammo: None,
             chosen_ammo: std::collections::BTreeMap::new(),
             crosshair_cone: None,
+            crosshair_aim_cone: None,
             player_spread: None,
             grenade_hold: 0.0,
             grenade_held: false,
@@ -4045,6 +4050,7 @@ pub(crate) fn fire(
     // And reloading with none of the ammo in use left swaps to another carried type [design: docs/design/tweaks.md].
     let empty_swap = reload && script.as_ref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.tweaks.empty_reload_swaps_ammo);
     c.crosshair_cone = None;
+    c.crosshair_aim_cone = None;
     c.player_spread = None;
     // Scripts' EjectCasing requests (`fnv_game::nvse_jg10`) are taken every frame, so
     // those made with no gun out (or for other actors) do not pile up or fire later.
@@ -4262,6 +4268,7 @@ pub(crate) fn fire(
         let (actor_spread, _) = player_weapon_perk(script.as_deref_mut(), &mut sim, fnv_game::perks::CALCULATE_GUN_SPREAD, id, actor_spread);
         let cone = spread::cone_deg(actor_spread.max(0.0), c.kick.bloom, &w, &effects);
         c.crosshair_cone = Some(if c.no_spread { 0.0 } else { cone });
+        c.crosshair_aim_cone = (chain.projectiles_per_shot > 1).then(|| if c.no_spread { 0.0 } else { spread::aim_cone_deg(actor_spread.max(0.0), c.kick.bloom, &effects) });
         if std::mem::take(&mut c.kick_just_settled) {
             info!(
                 "combat: kick settled {:.2} s after the last shot, crosshair cone {cone:.2} deg; the burst climbed the view {:.2} deg up, {:.2} deg sideways",
@@ -8842,6 +8849,7 @@ mod tests {
                 load_magazine: None,
                 load_ammo: None,
                 crosshair_cone: None,
+            crosshair_aim_cone: None,
                 player_spread: None,
                 grenade_hold: 0.0,
                 grenade_held: false,
@@ -9072,6 +9080,7 @@ mod tests {
                 load_ammo: None,
                 chosen_ammo: std::collections::BTreeMap::new(),
                 crosshair_cone: None,
+            crosshair_aim_cone: None,
                 player_spread: None,
                 grenade_hold: 0.0,
                 grenade_held: false,
@@ -9442,6 +9451,7 @@ mod tests {
                 load_ammo: None,
                 chosen_ammo: std::collections::BTreeMap::new(),
                 crosshair_cone: None,
+            crosshair_aim_cone: None,
                 player_spread: None,
                 grenade_hold: 0.0,
                 grenade_held: false,
@@ -9785,6 +9795,7 @@ mod tests {
                 load_ammo: None,
                 chosen_ammo: std::collections::BTreeMap::new(),
                 crosshair_cone: None,
+            crosshair_aim_cone: None,
                 player_spread: None,
                 grenade_hold: 0.0,
                 grenade_held: false,
