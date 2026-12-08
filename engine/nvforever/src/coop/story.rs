@@ -202,7 +202,7 @@ fn story_notices(def: &fnv_game::quest::QuestDef, quest: FormId, old: Option<&Ho
         };
         let text = def.objectives.get(i).and_then(|o| o.text.as_deref()).map(str::trim).unwrap_or("");
         if tell && !text.is_empty() {
-            objectives.push(Objective { quest: quest.0, text: text.to_string(), completed: done });
+            objectives.push(Objective { quest: quest.0, index: *i, text: text.to_string(), completed: done });
         }
     }
     if !objectives.is_empty() {
