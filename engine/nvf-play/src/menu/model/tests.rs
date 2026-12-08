@@ -471,6 +471,26 @@ fn mouse_select_then_click_again_moves_one() {
     assert_eq!(m.apply(&mut w, Command::Select(Side::Container, 99)), Applied::default());
 }
 
+/// #6940: a move made by clicking the selected row counts as one made with the keys, so
+/// the companion reviews his equipment when the menu closes (`close_menu`); a click that
+/// only selects a row does not.
+#[test]
+fn a_click_that_moves_an_item_counts_as_a_move() {
+    use crate::menu::command_moves_items;
+    let f = fixture();
+    let mut w = World::new(&f.forms, &f.refs, SimConfig::default());
+    let mut m = MenuModel::open_container(&mut w, FormId(BOX_REF)).unwrap();
+    assert!(!command_moves_items(&m, Command::Select(Side::Player, 3)));
+    m.apply(&mut w, Command::Select(Side::Player, 3));
+    assert!(command_moves_items(&m, Command::Select(Side::Player, 3)));
+    assert!(!command_moves_items(&m, Command::Select(Side::Player, 2)));
+    assert!(!command_moves_items(&m, Command::Select(Side::Container, 3)));
+    assert!(command_moves_items(&m, Command::One));
+    assert!(!command_moves_items(&m, Command::Down));
+    let a = m.apply(&mut w, Command::Select(Side::Player, 3));
+    assert!(a.changed);
+}
+
 #[test]
 fn selection_scrolls_into_view() {
     let f = fixture();
