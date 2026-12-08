@@ -4347,3 +4347,25 @@ capture setup, so every part of a check that needs an interior is still open.
      the water and sky in view. Verify the tint is confined to the scope overlay:
      the water reflection itself receives zero `SuperRedFilter:0` tint and no
      mirror-only clouds leak into the scope pass. Capture aimed and unaimed frames.
+
+297. **Who reacts, and how, to a murder at the Mojave Outpost in an NCR disguise?** (P1;
+     #6699, PR #6700; disguises.md §3, crime-karma.md §3.4, §3.6.) Sgt. Kilborn
+     (vMojaveKilbornREF 0x001370C9) is in NCRFactionNV and ArmorNCRFactionNVEnemy, **not**
+     in ArmorNCRFactionNV; the gate troopers (0x00178A29/2A/2B/2C), Ranger Ghost
+     (0x00140DAC, a sniffer) and the HQ's Major Knight (0x00140DA7) and Ranger Jackson
+     (0x00140DAD) are in NCRFactionNV and ArmorNCRFactionNV [observed: `fnvtool actor
+     factions`]. Ours after #6700 [design]: a seen murder turns the witnesses who care
+     (shared faction) and flags NCRFactionNV, and, because a witness in ArmorNCRFactionNV
+     shares a crime-tracking faction with the victim, ArmorNCRFactionNV too, so every NCR
+     soldier attacks; whoever detects the player within 1 s after the kill counts as a
+     witness; the caravan's pack brahmin, the outpost brahmin and the civilians do nothing.
+     Campaigns `kilborn_plain` (no armour), `kilborn_disguise` (NCR Trooper Armor, seen),
+     `kilborn_disguise_unseen` (silent kill 3,000 units east) and `kilborn_disguise_loud`
+     (frag grenade there) in tools/capture/observe/, save nvfairport, each sampling every
+     loaded actor's combat target, GetDetected player, GetFactionRelation player,
+     GetActorCrimePlayerEnemy and GetActorFactionPlayerEnemy, and GetPCEnemyOfFaction on
+     NCRFactionNV, ArmorNCRFactionNV and ArmorNCRFactionNVEnemy, at the gate, again at the
+     gate afterwards and in the HQ. Questions: which flags go up (ArmorNCRFactionNV for a
+     victim outside it?); who turns (witnesses only, or the whole outpost, the HQ too?);
+     does a brahmin or a civilian react, and to whom; unseen, does a loud kill find
+     witnesses the silent one does not?
