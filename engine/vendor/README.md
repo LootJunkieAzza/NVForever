@@ -931,6 +931,15 @@ view-dependent factor once per fragment and reuses it across its direct lights.
 Skin, hair and transmissive shading use their own parameters through the
 shared diffuse BRDF and compute their dielectric transmission locally.
 
+Analytical parallax mip selection and sub-pixel early-out ([design, #5868 / #5941]):
+`src/render/pbr_fragment.wesl` computes UV screen-space derivatives (`dpdx`/`dpdy`, or
+analytic meshlet gradients transformed by `uv_transform`) outside the per-fragment
+depth-map branch and passes them into `parallaxed_uv`. `src/render/parallax_mapping.wesl`
+adds `depth_map_lod` to pick a shared analytical mip level from the texel-space footprint
+for `sample_depth_map` (replacing the hardcoded mip `0.0`), and short-circuits the march
+and relief refinement when the conditioned UV Jacobian projects the maximum parallax shift
+to less than 0.25 screen pixels.
+
 ## bevy_light 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
 Vendored 2026-11-18. The first (shadow caster candidates, for
