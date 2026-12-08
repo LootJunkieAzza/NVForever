@@ -13,7 +13,10 @@
 //!   whatever has happened), so the place its own save left it at is never kept. A place is
 //!   kept only when its cell or worldspace is a real record of the load order and its
 //!   numbers are finite and inside `SavedPlace::LIMIT`. A character already followed on
-//!   another connection that is heard is not followed on a second one.
+//!   another connection that is heard is not followed on a second one. A guest whose game
+//!   started again in its slot (a new Hello: [`Places::started_again`]) is waited for the
+//!   same way, and so is every join choice: the spot a fresh game stands at before it has
+//!   travelled is not its place, and must not replace the one kept [design].
 //! - **What the host answers.** To each join choice that shares progress, the host answers
 //!   that guest alone with [`Progress::Spawn`]: its character's saved place when that place
 //!   still loads in this load order, else "none".
@@ -42,6 +45,9 @@ pub(super) const SPAWN_WAIT: f32 = 5.0;
 pub(super) struct Places {
     /// The host: join choices heard (guest id, character, shares progress), not yet answered.
     pub(super) asks: Vec<(u8, CharacterId, bool)>,
+    /// The host: guests whose connection started again since the last step
+    /// ([`Self::started_again`]).
+    again: Vec<u8>,
     follow: BTreeMap<u8, Follow>,
     /// A guest: the host's answer to its join choice (none: no place known), and whether
     /// one came at all.
@@ -54,6 +60,17 @@ struct Follow {
     target: Option<(Place, [f32; 3])>,
     since: f32,
     armed: bool,
+}
+
+impl Places {
+    /// The host: guest `id`'s connection started again (a new Hello in its slot: its game
+    /// was started again, or it lost what was on the way). Its place is not recorded again
+    /// until it stands where it is kept, or its join choice is answered.
+    pub(super) fn started_again(&mut self, id: u8) {
+        if self.follow.contains_key(&id) && !self.again.contains(&id) {
+            self.again.push(id);
+        }
+    }
 }
 
 /// What the host answered a joining guest.
@@ -120,6 +137,15 @@ pub(super) fn host_step(
     now: f32,
 ) -> Vec<(u8, Progress)> {
     let mut out = Vec::new();
+    // A connection that started again: wait for it at the place kept, as on joining. A game
+    // that only lost its stream stands there and is recorded on; one started again stands
+    // where its own save left it until its join choice is answered below.
+    for id in std::mem::take(&mut places.again) {
+        if let Some(f) = places.follow.get_mut(&id) {
+            f.target = saved.get(f.character).map(|s| (place_of_saved(&s), s.feet)).or(f.target);
+            (f.since, f.armed) = (now, false);
+        }
+    }
     for (id, character, on) in std::mem::take(&mut places.asks) {
         if !on {
             // Shares nothing: nothing is kept, nothing is answered.
@@ -139,10 +165,10 @@ pub(super) fn host_step(
             None => info!("co-op: place: player {} (character {character:016x}) is new to this save: beside the host", id + 1),
         }
         out.push((id, spawn_of(place)));
-        if places.follow.get(&id).is_none_or(|f| f.character != character) {
-            let target = place.map(|s| (place_of_saved(&s), s.feet)).or(host_here);
-            places.follow.insert(id, Follow { character, target, since: now, armed: false });
-        }
+        // Every answer starts the wait again, a known character's too: the guest goes to
+        // the place just told, and where it stands until then is not kept.
+        let target = place.map(|s| (place_of_saved(&s), s.feet)).or(host_here);
+        places.follow.insert(id, Follow { character, target, since: now, armed: false });
     }
     // Guests that left are not followed; a place already kept stays in the save. A guest that is
     // connected but has sent no state yet stays followed (it is listed with `heard` false).
@@ -157,7 +183,16 @@ pub(super) fn host_step(
             }
         }
         let s = saved_of(g.place, g.feet, g.yaw);
-        if ok(g.place) && saved.get(f.character) != Some(s) {
+        let before = saved.get(f.character);
+        if ok(g.place) && before != Some(s) {
+            // One line when the place kept changes cell or worldspace (or is the first):
+            // not at every step the guest takes.
+            if before.is_none_or(|b| (b.interior, b.cell) != (s.interior, s.cell)) {
+                match before {
+                    Some(b) => info!("co-op: place: player {} (character {:016x}) recorded at {:?} {:?}, replacing {:?} {:?}", id + 1, f.character, g.place, s.feet, place_of_saved(&b), b.feet),
+                    None => info!("co-op: place: player {} (character {:016x}) recorded at {:?} {:?}, its first", id + 1, f.character, g.place, s.feet),
+                }
+            }
             saved.remember(f.character, s);
         }
     }
@@ -294,6 +329,54 @@ mod tests {
         // Gone from the connections: no longer followed.
         host_step(&mut pl, &mut saved, &[], None, &ok, ARM_MAX + 1.0);
         assert!(pl.follow.is_empty());
+    }
+
+    #[test]
+    fn a_game_started_again_in_its_slot_keeps_the_place_it_had() {
+        let (mut pl, mut saved) = (Places::default(), SavedPlaces::default());
+        let host = Some((STRIP, [100.0, 0.0, 0.0]));
+        // The guest joins beside the host, then walks into the house: kept there.
+        pl.asks.push((1, 77, true));
+        host_step(&mut pl, &mut saved, &[seen(1, STRIP, 150.0)], host, &ok, 0.0);
+        host_step(&mut pl, &mut saved, &[seen(1, HOUSE, 40.0)], host, &ok, 60.0);
+        let kept = saved.get(77).expect("kept in the house");
+        assert_eq!((kept.interior, kept.cell), (true, 0x0010_4C2B));
+        // Its game starts again in the same slot (a new Hello), and the fresh game's first
+        // states show where its own save left it, far away, before its join choice comes.
+        pl.started_again(1);
+        host_step(&mut pl, &mut saved, &[seen(1, STRIP, 9000.0)], host, &ok, 61.0);
+        assert_eq!(saved.get(77), Some(kept), "the fresh game's own spot is not kept");
+        // The same character's join choice: answered with the place it had.
+        pl.asks.push((1, 77, true));
+        let out = host_step(&mut pl, &mut saved, &[seen(1, STRIP, 9000.0)], host, &ok, 62.5);
+        assert_eq!(out, vec![(1, spawn_of(Some(kept)))]);
+        assert_eq!(saved.get(77), Some(kept));
+        // Still on its way: nothing changes. Arrived: followed again from there.
+        host_step(&mut pl, &mut saved, &[seen(1, STRIP, 9000.0)], host, &ok, 64.0);
+        assert_eq!(saved.get(77), Some(kept));
+        host_step(&mut pl, &mut saved, &[seen(1, HOUSE, 55.0)], host, &ok, 66.0);
+        assert_eq!(saved.get(77).map(|s| s.feet), Some([55.0, 0.0, 10.0]));
+    }
+
+    #[test]
+    fn a_join_choice_alone_also_waits_for_the_guest_to_arrive() {
+        // No Hello was seen (the choice came first): the armed follow of the same character
+        // is still started over, so the spot shown before the trip is not kept.
+        let (mut pl, mut saved) = (Places::default(), SavedPlaces::default());
+        let host = Some((STRIP, [100.0, 0.0, 0.0]));
+        pl.asks.push((1, 77, true));
+        host_step(&mut pl, &mut saved, &[seen(1, STRIP, 150.0)], host, &ok, 0.0);
+        host_step(&mut pl, &mut saved, &[seen(1, HOUSE, 40.0)], host, &ok, 60.0);
+        let kept = saved.get(77).expect("kept in the house");
+        pl.asks.push((1, 77, true));
+        let out = host_step(&mut pl, &mut saved, &[seen(1, STRIP, 9000.0)], host, &ok, 61.0);
+        assert_eq!(out, vec![(1, spawn_of(Some(kept)))]);
+        assert_eq!(saved.get(77), Some(kept));
+        // A stream that started again while the guest stands where it is kept changes nothing.
+        host_step(&mut pl, &mut saved, &[seen(1, HOUSE, 41.0)], host, &ok, 62.0);
+        pl.started_again(1);
+        host_step(&mut pl, &mut saved, &[seen(1, HOUSE, 42.0)], host, &ok, 63.0);
+        assert_eq!(saved.get(77).map(|s| s.feet), Some([42.0, 0.0, 10.0]));
     }
 
     #[test]

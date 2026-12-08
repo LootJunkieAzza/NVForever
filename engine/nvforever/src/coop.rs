@@ -2356,8 +2356,12 @@ fn take_events(
             // For `replication::replicate`; a stream started again also sends the host's
             // progress views again from the start.
             e @ (Event::Reliable { .. } | Event::RelReset { .. } | Event::Actors { .. }) => {
-                if matches!(e, Event::RelReset { .. }) {
+                if let Event::RelReset { id } = &e {
                     coop.progress.views.again();
+                    // A guest's game started again in its slot: its place waits (places.rs).
+                    if is_host {
+                        coop.progress.places.started_again(*id);
+                    }
                 }
                 coop.repl.inbox.push(e)
             }
