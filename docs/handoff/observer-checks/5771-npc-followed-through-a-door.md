@@ -2,7 +2,7 @@
 
 Priority: P2
 Needs: a save in the Goodsprings gas station during Ghost Town Gunfight, on Goodsprings'
-side, just before Ringo's line "I'll be set up near the store." (INFO 0x00105D09); a person
+side, just before Ringo's line saying where he will wait (INFO 0x00105D09); a person
 at the keyboard; a video, or a screenshot as the loading screen clears
 Spec: #5771, [packages.md](../../spec-notes/packages.md) §8,
 [seamless-doors.md](../../design/seamless-doors.md) §4 and §8
