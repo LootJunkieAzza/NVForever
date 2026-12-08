@@ -4354,11 +4354,9 @@ capture setup, so every part of a check that needs an interior is still open.
      in ArmorNCRFactionNV; the gate troopers (0x00178A29/2A/2B/2C), Ranger Ghost
      (0x00140DAC, a sniffer) and the HQ's Major Knight (0x00140DA7) and Ranger Jackson
      (0x00140DAD) are in NCRFactionNV and ArmorNCRFactionNV [observed: `fnvtool actor
-     factions`]. Ours after #6700 [design]: a seen murder turns the witnesses who care
-     (shared faction) and flags NCRFactionNV, and, because a witness in ArmorNCRFactionNV
-     shares a crime-tracking faction with the victim, ArmorNCRFactionNV too, so every NCR
-     soldier attacks; whoever detects the player within 1 s after the kill counts as a
-     witness; the caravan's pack brahmin, the outpost brahmin and the civilians do nothing.
+     factions`]. Ours before #6700 [design]: a disguise friendship outranked any faction
+     enemy flag (#2654), so after a seen murder no disguised-for trooper turned; a murder
+     nobody saw flagged nothing.
      Campaigns `kilborn_plain` (no armour), `kilborn_disguise` (NCR Trooper Armor, seen),
      `kilborn_disguise_unseen` (silent kill 3,000 units east) and `kilborn_disguise_loud`
      (frag grenade there) in tools/capture/observe/, save nvfairport, each sampling every
@@ -4394,11 +4392,14 @@ capture setup, so every part of a check that needs an interior is still open.
        open. Once the flag cleared (between 12.57 and 12.73, under 0.4 h after) the
        troopers read 3 again, their fights ended on the move to the HQ, and Knight and
        Jackson read 3 and stayed calm.
+       **Ours after #6700**: the factions' order decides (disguises.md §3), so the
+       troopers turn and Ghost does not.
      - **Disguised, unseen** (3,000 units east, nobody detecting the player). Silent
        kill: IsPCAMurderer 1, infamy **0**, yet NCRFactionNV was flagged too, for only
        about 0.06 h; troopers read relation 1 meanwhile but were 5,500 units off and never
        fought. Frag grenade: the same, the flag for about 0.03 h; no trooper detected the
        player at the blast or after.
+       **Ours after #6700**: a 0.05 h flag (crime-karma.md §3.4).
      - **Bystanders.** In no run did either outpost brahmin (0x00161441/42), the caravan's
        pack brahmin, merchant or mercenary, the prospector or the traveler enter combat
        or change relation.

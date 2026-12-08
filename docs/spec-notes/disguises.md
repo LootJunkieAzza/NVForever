@@ -84,17 +84,23 @@ reputation.md.
   It attacks only a player the NCR have something against: a low reputation (which ours
   does not yet turn into hostility, reputation.md §4), a faction enemy flag
   (SetPCEnemyOfFaction NCRFactionNV, a witnessed murder), or a grudge of its own.
-- **The friendship outranks the player's bad standing** [hypothesis: what the pulse is
-  for, by the script's notes; the original not probed, observer-checks.md check 173]:
-  the pulse would change nothing if the NCR's hostility won over ArmorNCRFactionNV's
-  friendship, and VHDControlRoomGuardTrigger2SCRIPT, which turns the NCR on the player
-  for good, makes both NCRFactionNV and ArmorNCRFactionNV enemies of the player. Ours:
-  a faction enemy flag of one of an actor's factions does not count while another of
-  its factions is the player's ally or friend (`player_enemy_of_factions`); a flag on the
-  friendly faction itself does (a crime among the player's friends stays a crime), and
-  so do an actor's own crime grudges (it was the victim or saw the crime). A faction
-  reaction of Enemy yields to a shared ally or friend faction too (factions.md §4,
-  #2560).
+- **A faction enemy flag against the friendship: the factions' order decides**
+  [observed: observer-checks.md check 297 at the Mojave Outpost, and the w6d8 probes
+  below]: GetFactionRelation with the player goes by an actor's factions in its record's
+  order (the NPC_ SNAM list), the first one the player is flagged an enemy of (Enemy) or
+  that is the player's friend (Friend) deciding; an Ally faction wins wherever it stands,
+  unless it is flagged itself. The gate troopers list NCRFactionNV before
+  ArmorNCRFactionNV: with NCRFactionNV flagged after a murder they went from Friend to
+  Enemy and attacked a disguised player none of them had detected. Ranger Ghost lists
+  ArmorNCRFactionNV first and stayed a friend, so a flag alone never turns a soldier
+  whose record names the disguise faction first; only a sniffer the pulse took out of it
+  is left with NCRFactionNV. Ours: `player_enemy_of_factions` (actor.rs), the factions
+  in `factions_now`'s order, the run-time additions (AddToFaction) after the record's
+  [hypothesis: where the original puts them]. The friendly faction flagged itself
+  counts as flagged (w6d8: Ally and flag on one faction read Enemy), and an actor's own
+  crime grudges (it was the victim or saw the crime)
+  count whatever its factions say. A faction reaction of Enemy yields to a shared ally or
+  friend faction (factions.md §4, #2560).
 - **Blowing the cover** [observed: §2]: a sniffer near the player that detects the
   player and starts fighting sends the assault alarm for all NCR; that, not any
   sight of the disguise from afar, is how the whole dam turns on the player.
@@ -104,20 +110,16 @@ reputation.md.
   faction that is the player's ally or friend (the disguise faction, ArmorNCRFactionNV,
   ArmorVCaesarsLegionFaction, …) that another member of that faction sees makes the
   player its enemy, as SetPCEnemyOfFaction would; the flag on the friendly faction
-  itself outranks its friendship (above), so the disguise no longer shields its people.
+  itself comes before its friendship (above), so the disguise no longer shields its
+  people. In the original a murder of an NCR soldier before the troopers flagged only
+  NCRFactionNV, never ArmorNCRFactionNV (check 297, the victim Sgt. Kilborn being in
+  ArmorNCRFactionNVEnemy, not ArmorNCRFactionNV); the troopers still turned, by the
+  order above.
   The crimes: a kill that is not self-defence (whatever the victim's alignment: a
   legionary's is Evil, so it is no murder), an assault (the victim counts as a witness,
   it saw who hit it), a seen theft or forced lock of their goods, and a caught
   pickpocket. Unseen, the disguise holds. `Game::crime_blows_disguise` (crime.rs). The
   original not probed.
-- **Its own people, whatever they wear** [design: owner report 2026-12-08, #6699]: the
-  victim need not be in the disguise faction itself. A witness in the disguise faction
-  that shares a crime-tracking faction with the victim saw a crime against its own
-  people: Sgt. Kilborn (vMojaveKilbornREF) is in NCRFactionNV and ArmorNCRFactionNVEnemy,
-  not in ArmorNCRFactionNV, while the Mojave Outpost troopers and Ranger Ghost are in
-  NCRFactionNV and ArmorNCRFactionNV [observed: `fnvtool actor factions`]. Killing him in
-  NCR armour before them flags ArmorNCRFactionNV as well. Those who turn to look at the
-  shot count as witnesses (crime-karma.md §3.6, late witnesses).
 
 ## 4. Alarms and the disguise [design]
 
@@ -133,9 +135,13 @@ whole faction when a sniffer near the player starts fighting.
 
 ## 5. Open
 
-- Whether the original lets the disguise friendship outrank a faction enemy flag (a
-  murder seen by the NCR, SetPCEnemyOfFaction) the way ours does: observer-checks.md
-  check 173, owner-review.md item 81.
+- Answered by check 297 (the faction order above): whether the disguise friendship
+  outranks a faction enemy flag (check 173, owner-review.md item 81).
+- Ghost (a sniffer, ArmorNCRFactionNV first) read GetActorFactionPlayerEnemy 1 but
+  relation 3 and never fought; Kilborn himself read 3 too (he shares
+  ArmorNCRFactionNVEnemy with the disguised player). Ours gives a faction no reaction to
+  itself, so Kilborn reads Neutral; whether sharing a faction makes the original's
+  Friend is not modelled.
 - The "unknown" shot of #2611 (a hit on the player for 54.2 with no attacker logged, the
   NCR measured 4,960-4,990 units off and hidden): not reproduced without the owner's
   log; the hit log names no attacker when the shot came from no actor the engine knows

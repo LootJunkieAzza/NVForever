@@ -36394,7 +36394,7 @@ expect = [
 ]
 forbid = [
   { re = 'combat: .* hits the player', label = "the NCR shoot the disguised player" },
-  { re = 'alert: .* → Combat: detects the player', label = "an NCR soldier starts fighting the disguised player" },
+  { re = 'alert: .* → Combat: detects the player', label = "an NCR soldier starts fighting the disguised player", known_failing = "#6699 (observer check 297): the original decides a faction enemy flag against the disguise friendship by the order of the actor's factions; the pre-battle engineers list NCRFactionNV before ArmorNCRFactionNV, so with this scenario's stand-in flag (SetPCEnemyOfFaction NCRFactionNV) one 449 units off turns, as the Mojave Outpost's troopers did in the original. The stand-in no longer fits: what the Legion route sets at the dam is open (owner-review item 81)" },
   { re = 'combat group: .* about the player', label = "an alarm about the player goes round" },
 ]
 
