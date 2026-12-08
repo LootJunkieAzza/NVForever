@@ -2595,3 +2595,46 @@ fn missing_builtin_numeric_trait_target_matches_standard_omitted_traits_only() {
         assert_eq!(ui.missing_builtin_numeric_trait_target("globals()/alpha", count), None);
     }
 }
+
+#[test]
+fn mod_float_by_script_preserves_expression_reactivity_while_set_drops_it() {
+    let src = MemSource::default().with(
+        "test_menu.xml",
+        r#"<menu name="TestMenu">
+          <rect name="Panel"><y>100</y><height>400</height></rect>
+          <rect name="Card">
+            <y><copy src="sibling(Panel)" trait="y"/><add src="sibling(Panel)" trait="height"/><add>5</add></y>
+          </rect>
+          <rect name="Footer">
+            <y><copy src="sibling(Card)" trait="y"/><add>60</add></y>
+          </rect>
+        </menu>"#,
+    );
+    let mut ui = Ui::new();
+    ui.load_menu(&src, "test_menu.xml").unwrap();
+    ui.update();
+    assert_eq!(ui.get_float("TestMenu/Card/y"), Some(505.0));
+    assert_eq!(ui.get_float("TestMenu/Footer/y"), Some(565.0));
+
+    // Additive script offsets before upstream dimensions finish settling keep the expression live.
+    assert!(ui.mod_float_by_script("TestMenu/Card/y", 25.0));
+    assert_eq!(ui.get_float("TestMenu/Card/y"), Some(530.0));
+    assert!(ui.mod_float_by_script("TestMenu/Card/y", 10.0));
+    assert_eq!(ui.get_float("TestMenu/Card/y"), Some(540.0));
+    ui.update();
+    assert_eq!(ui.get_float("TestMenu/Card/y"), Some(540.0));
+    assert_eq!(ui.get_float("TestMenu/Footer/y"), Some(600.0));
+
+    // When `Panel/height` grows later, the expression plus coalesced script offset stays reactive.
+    ui.set_float("TestMenu/Panel/height", 440.0);
+    ui.update();
+    assert_eq!(ui.get_float("TestMenu/Card/y"), Some(580.0));
+    assert_eq!(ui.get_float("TestMenu/Footer/y"), Some(640.0));
+
+    // Explicit `SetUIFloat` still flattens the expression, and a subsequent `ModUIFloat` stays plain.
+    assert!(ui.set_by_script("TestMenu/Card/y", crate::Count::FromLast, Value::Num(200.0)));
+    assert!(ui.mod_float_by_script("TestMenu/Card/y", 15.0));
+    ui.set_float("TestMenu/Panel/height", 500.0);
+    ui.update();
+    assert_eq!(ui.get_float("TestMenu/Card/y"), Some(215.0));
+}
