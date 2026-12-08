@@ -196,7 +196,7 @@ fn accept(pad: bool) -> String {
 /// The story offer's key: the invitation's accept key.
 fn teleport(pad: bool) -> String {
     let key = if pad { crate::pad::pad_label(crate::pad::PadInput::Button(GamepadButton::North), crate::pad::pad_labels()) } else { "Y" };
-    trf("[{key}] Teleport to the host", &[("key", &key)])
+    trf("[Hold {key}] Teleport to the host", &[("key", &key)])
 }
 fn decline(pad: bool) -> String {
     let key = if pad { crate::pad::pad_label(crate::pad::PadInput::Button(GamepadButton::West), crate::pad::pad_labels()) } else { "N" };
@@ -376,7 +376,7 @@ mod tests {
         s.invites.asked.clear();
         s.story = None;
         assert_eq!(banner(&s, &m, 0.0), None, "cleared with the wait");
-        assert_eq!((teleport(false), teleport(true)), ("[Y] Teleport to the host".to_string(), "[Y] Teleport to the host".to_string()));
+        assert_eq!((teleport(false), teleport(true)), ("[Hold Y] Teleport to the host".to_string(), "[Hold Y] Teleport to the host".to_string()));
     }
 
     #[test]

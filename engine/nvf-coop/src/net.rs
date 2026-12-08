@@ -102,7 +102,7 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// 198 adds the host's lobby settings, every row by key ([`crate::repl::Effect::Lobby`],
 /// tag 11), which an older guest cannot unpack.
 /// 203: the host's scene carries the story NPC it waits to talk to and the players not near it
-/// ([`SceneView::waiting`]), which a 164 guest cannot read and would drop the scene for.
+/// ([`SceneView::waiting`]), which a 198 guest cannot read and would drop the scene for.
 pub const VERSION: u8 = 203;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;

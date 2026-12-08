@@ -113,8 +113,10 @@ pub struct Social {
     /// player plays and the host waits for it; an invitation goes first). It neither lapses
     /// nor can be declined.
     pub story: Option<String>,
-    /// The story offer's key was pressed: taken by `nvforever::coop::scene::story_offer`.
+    /// The story offer's key was held long enough: taken by `nvforever::coop::scene::story_offer`.
     pub story_accepted: bool,
+    /// Since when (real seconds) the story offer's key is held, while the offer shows.
+    story_hold_since: Option<f32>,
     pub wheel: Option<Wheel>,
     pub duel: Option<Duel>,
     pub trade: Option<TradeUi>,
@@ -304,9 +306,10 @@ fn input(
     let playing = *state.get() == PlayState::Playing;
     let mut out: Vec<(u8, Msg)> = Vec::new();
     let keys = &input.keys;
-    // The story offer on screen (under an invitation, which goes first): the invitation's
-    // accept key takes it; there is nothing to decline.
-    if story_taken(s, playing, answer(&input)) {
+    // The story offer on screen (under an invitation, which goes first): holding the
+    // invitation's accept key for STORY_HOLD_SECONDS takes it, so a tap of the same button
+    // (Jump on a controller) does not; there is nothing to decline.
+    if story_hold(s, story_shown(s, playing), yes_held(&input), now) {
         info!("co-op social: the story wait's teleport to the host taken");
         s.story_accepted = true;
     }
@@ -381,10 +384,34 @@ fn input(
     }
 }
 
-/// Whether the answer this frame takes the story offer: it is on screen (no wheel, no
-/// invitation over it), the player plays and the answer is yes.
-fn story_taken(s: &Social, playing: bool, answered: Option<bool>) -> bool {
-    playing && s.wheel.is_none() && s.invites.shown().is_none() && s.story.is_some() && answered == Some(true)
+/// How long the story offer's key must be held to take it (seconds): longer than a tap, so
+/// the same button's own use (Jump on a controller, North) does not take it [design].
+pub const STORY_HOLD_SECONDS: f32 = 1.0;
+
+/// Whether the story offer is on screen to be taken: no wheel, no invitation over it, and
+/// the player plays.
+fn story_shown(s: &Social, playing: bool) -> bool {
+    playing && s.wheel.is_none() && s.invites.shown().is_none() && s.story.is_some()
+}
+
+/// Tracks the story offer's key hold: true once it has been held, while the offer shows,
+/// for [`STORY_HOLD_SECONDS`]; a release or the offer going away starts over.
+fn story_hold(s: &mut Social, shown: bool, held: bool, now: f32) -> bool {
+    if !(shown && held) {
+        s.story_hold_since = None;
+        return false;
+    }
+    let since = *s.story_hold_since.get_or_insert(now);
+    if now - since >= STORY_HOLD_SECONDS {
+        s.story_hold_since = None;
+        return true;
+    }
+    false
+}
+
+/// The answer's yes key is held this frame: Y or Enter, on a controller Y (North) [design].
+fn yes_held(input: &ControlInput) -> bool {
+    input.keys.any_pressed([KeyCode::KeyY, KeyCode::Enter, KeyCode::NumpadEnter]) || input.pads.iter().any(|p| p.pressed(GamepadButton::North))
 }
 
 /// The answer to the question on screen this frame: Y or Enter yes, N or Esc no (as the
@@ -447,7 +474,7 @@ fn aid_steps(v: &str) -> Result<Vec<(f32, AidStep)>, String> {
                 "teleport" => AidStep::Teleport,
                 "pick=duel" => AidStep::Pick(Kind::Duel),
                 "pick=trade" => AidStep::Pick(Kind::Trade),
-                _ => return Err(format!("{rest:?}: expected face, drawface, drawshoot, turnback or pick=duel|trade")),
+                _ => return Err(format!("{rest:?}: expected face, drawface, drawshoot, turnback, teleport or pick=duel|trade")),
             };
             Ok((t, step))
         })
@@ -1166,15 +1193,28 @@ mod tests {
     #[test]
     fn the_story_offer_is_taken_only_while_it_shows_and_the_player_plays() {
         let mut s = Social::default();
-        assert!(!story_taken(&s, true, Some(true)), "no offer");
+        assert!(!story_shown(&s, true), "no offer");
         s.story = Some("Host".into());
-        assert!(story_taken(&s, true, Some(true)));
-        assert!(!story_taken(&s, true, Some(false)), "there is nothing to decline");
-        assert!(!story_taken(&s, true, None));
-        assert!(!story_taken(&s, false, Some(true)), "in a menu");
+        assert!(story_shown(&s, true));
+        assert!(!story_shown(&s, false), "in a menu");
         let mut sink = Vec::new();
         s.invites.heard(0, 1, Kind::Trade, 1 << 12 | 1, 0.0, false, &mut sink);
-        assert!(!story_taken(&s, true, Some(true)), "an invitation answers first");
+        assert!(!story_shown(&s, true), "an invitation answers first");
+    }
+
+    #[test]
+    fn the_story_offer_takes_a_hold_not_a_tap() {
+        let mut s = Social::default();
+        // A tap (Jump on a controller shares the button) never reaches the hold time.
+        assert!(!story_hold(&mut s, true, true, 10.0));
+        assert!(!story_hold(&mut s, true, true, 10.1));
+        assert!(!story_hold(&mut s, true, false, 10.2), "released");
+        assert!(!story_hold(&mut s, true, true, 10.3), "a new press starts over");
+        assert!(!story_hold(&mut s, true, true, 10.3 + STORY_HOLD_SECONDS - 0.05));
+        assert!(story_hold(&mut s, true, true, 10.3 + STORY_HOLD_SECONDS), "held long enough");
+        assert!(!story_hold(&mut s, true, true, 20.0), "taken once; holding on starts over");
+        assert!(!story_hold(&mut s, false, true, 30.0), "no offer on screen");
+        assert!(!story_hold(&mut s, true, true, 30.0 + STORY_HOLD_SECONDS - 0.05), "the hold began when it showed");
     }
 
     #[test]
