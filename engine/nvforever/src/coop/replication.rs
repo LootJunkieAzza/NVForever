@@ -794,7 +794,6 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
             for item in repl::pack_effects(std::slice::from_ref(&e), ITEM) {
                 let _ = link.send_reliable(Some(id), item);
             }
-            }
         }
         // The body parts gone on the host.
         effects.append(&mut r.dismembered);
