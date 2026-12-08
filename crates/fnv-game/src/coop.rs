@@ -66,18 +66,59 @@ fn only_takes_leave(data: &GameData, d: &InfoDef) -> bool {
 }
 
 /// [`Game::guest_lines`]: the lines that trade, deal Caravan or exchange a casino's
-/// chips, then, until nothing more is added, the lines whose choices (TCLT) offer a topic
-/// with such a line.
+/// chips, then ([`lines_leading_to`]) the lines that lead to one.
 fn guest_lines(data: &GameData) -> BTreeSet<FormId> {
-    let calls = |u: crate::data::UnitId| {
+    let names = |u: crate::data::UnitId| {
         let mut n = BTreeMap::new();
         crate::intro::calls(&data.unit(u).program, &mut n);
+        n
+    };
+    let calls = |u: crate::data::UnitId| {
+        let n = names(u);
         [SHOW_BARTER_MENU, SHOW_CARAVAN_MENU].iter().any(|o| n.contains_key(o)) || exchanges_chips(data, data.unit(u))
     };
-    let mut out: BTreeSet<FormId> = data.infos.iter().filter(|(_, d)| d.begin.into_iter().chain(d.end).any(calls)).map(|(i, _)| *i).collect();
+    let seeds: BTreeSet<FormId> = data.infos.iter().filter(|(_, d)| d.begin.into_iter().chain(d.end).any(calls)).map(|(i, _)| *i).collect();
+    let links = data.infos.iter().map(|(i, d)| GuestLink {
+        info: *i,
+        topic: d.topic,
+        choices: &d.choices,
+        adds: &d.add_topics,
+        quiet: d.begin.into_iter().chain(d.end).all(|u| names(u).is_empty()),
+    });
+    lines_leading_to(seeds, links.collect())
+}
+
+/// What [`lines_leading_to`] reads of a line.
+struct GuestLink<'a> {
+    info: FormId,
+    topic: Option<FormId>,
+    /// Its choices (TCLT).
+    choices: &'a [FormId],
+    /// The topics it adds to those the player knows (NAME, AddTopic).
+    adds: &'a [FormId],
+    /// Its scripts call nothing (or it has none): saying it changes no story.
+    quiet: bool,
+}
+
+/// The `seeds` (a guest's trade, game and chip lines) and, until nothing more is added,
+/// the lines that lead to a topic with one of them:
+/// - by their choices (TCLT): a vendor whose greeting offers its trade;
+/// - by the topics they add (AddTopic), when their scripts call nothing: a vendor whose
+///   trade topic is no top-level topic and is learned only by asking first. Cliff Briscoe's
+///   store opens on CliffBriscoeOpenStore, which only "What do you sell?" (top-level,
+///   adding CliffBriscoeHaveGuns) and CliffBriscoeHaveGuns (adding CliffBriscoeOpenStore)
+///   lead to, through their added topics, and neither has a script [observed:
+///   FalloutNV.esm INFO 0x0008D08E, 0x00090A73, 0x0008D08B (its begin script
+///   ShowBarterMenu)]. Without them a guest that had not learned that topic in its own game
+///   was never offered Cliff's store: Cliff showed only his name (#6942). A line that
+///   adds a topic and runs a script stays the host's [design: its script may move the
+///   story].
+fn lines_leading_to(seeds: BTreeSet<FormId>, links: Vec<GuestLink>) -> BTreeSet<FormId> {
+    let mut out = seeds;
     loop {
-        let topics: BTreeSet<FormId> = out.iter().filter_map(|i| data.infos.get(i)?.topic).collect();
-        let more: Vec<FormId> = data.infos.iter().filter(|(i, d)| !out.contains(i) && d.choices.iter().any(|t| topics.contains(t))).map(|(i, _)| *i).collect();
+        let topics: BTreeSet<FormId> = links.iter().filter(|l| out.contains(&l.info)).filter_map(|l| l.topic).collect();
+        let leads = |l: &GuestLink| l.choices.iter().any(|t| topics.contains(t)) || (l.quiet && l.adds.iter().any(|t| topics.contains(t)));
+        let more: Vec<FormId> = links.iter().filter(|l| !out.contains(&l.info) && leads(l)).map(|l| l.info).collect();
         if more.is_empty() {
             return out;
         }
@@ -812,7 +853,8 @@ impl Game<'_> {
 
     /// The lines a co-op guest may choose ([`Game::coop_guest`]), found once: those whose
     /// result scripts open the barter menu, deal a game of Caravan or exchange a casino's
-    /// chips (a cashier, `exchanges_chips`), and those whose choices lead to one [design:
+    /// chips (a cashier, `exchanges_chips`), and those whose choices, or added topics,
+    /// lead to one (`lines_leading_to`) [design:
     /// a guest trades, plays and buys or cashes in chips, and leaves the quests to the
     /// host].
     pub fn guest_lines(&self) -> &BTreeSet<FormId> {
@@ -1451,6 +1493,34 @@ impl Game<'_> {
 
 #[cfg(test)]
 mod tests {
+    /// #6942: a vendor whose trade topic is learned only by AddTopic (Cliff Briscoe's
+    /// shape: a top-level question adds a topic, which adds the trade topic) is reached by
+    /// a guest through both; a line that adds the trade topic but runs a script, or leads
+    /// nowhere, is not offered.
+    #[test]
+    fn a_guest_reaches_a_trade_learned_by_added_topics() {
+        use super::{lines_leading_to, GuestLink};
+        use fnv_sim::FormId;
+        let (ask, guns, store, other) = (FormId(0x10), FormId(0x11), FormId(0x12), FormId(0x13));
+        let (ask_line, guns_line, store_line, scripted, idle, picked) = (FormId(0x20), FormId(0x21), FormId(0x22), FormId(0x23), FormId(0x24), FormId(0x25));
+        let link = |info, topic, choices: &'static [FormId], adds: &'static [FormId], quiet| GuestLink { info, topic: Some(topic), choices, adds, quiet };
+        const STORE: &[FormId] = &[FormId(0x12)];
+        const GUNS: &[FormId] = &[FormId(0x11)];
+        let links = vec![
+            link(ask_line, ask, &[], GUNS, true),
+            link(guns_line, guns, &[], STORE, true),
+            link(store_line, store, &[], &[], false),
+            // Adds the trade topic, but its script may move the story: the host's.
+            link(scripted, other, &[], STORE, false),
+            // Leads nowhere.
+            link(idle, other, &[], &[], true),
+            // Offers the trade as a choice: a guest's, script or not (as before).
+            link(picked, other, STORE, &[], false),
+        ];
+        let out = lines_leading_to([store_line].into_iter().collect(), links);
+        assert_eq!(out, [ask_line, guns_line, store_line, picked].into_iter().collect());
+    }
+
     #[test]
     fn the_hosts_stages_done_are_read_from_what_came() {
         use super::{HostQuestState, HOST_STAGES_DONE};
