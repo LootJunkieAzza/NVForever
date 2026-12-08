@@ -722,16 +722,21 @@ Shiftclicked, Ref, Input, Hotrect, Wheelmoved pages and "Tutorial: Understanding
   the save list's rows and the scrollbars are target hotrects at alpha 0 too.
   [hypothesis] `alpha` therefore does not stop the pointer; a hit on a child the hotrect
   made a target goes to the nearest tile above it whose own `target` is true.
-- [hypothesis] A `<hotrect>` that omits `target` is a target too (#6529): the files that
-  mean "not this one" say so with an explicit `target` 0 (the vanilla backgrounds do), and
-  a hotrect that leaves the trait out is a button the file meant to be clickable. MCM 1.5's
-  `Scale.xml` buttons (`Scale_Accept`, `Scale_Cancel`, `Scale_Default`, `Meter1_ArrowL`,
-  the `Meter*_Drag` meters) are hotrects without `target`, and they work for players of the
-  original game, so the omitted trait reads as a target; an explicit `target` 0 still reads
-  as false. A target hotrect's children stay targets of it however the hotrect got its
-  target (`event_tile` routes a child's click to the nearest target above it, so a target
-  child of a no-`target` hotrect is still clicked as itself). Not checked in the original
-  game: no game copy was run for this.
+- [hypothesis] A `<hotrect>` that omits `target` is a target too, for the pointer, the
+  keys and a controller alike (#6529, #6496): the files that mean "not this one" say so
+  with an explicit `target` 0 (the vanilla backgrounds do), and a hotrect that leaves the
+  trait out is a button the file meant to be clickable. Two mods ship buttons this way and
+  they work for players of the original game: MCM 1.5 (Nexus mod 11996), `menus/prefabs/MCM/
+  Scale.xml` — `Scale_Accept`, `Scale_Cancel`, `Scale_Default`, `Meter1_ArrowL` and the
+  `Meter*_Drag` meters are hotrects without `target`; and The Weapon Mod Menu 1.2 (Nexus mod
+  44515), `menus/prefabs/WMM/WMMTrigger.xml` — `<_PCButton_E> WMMCancel` and
+  `<_PCButton_X> WMMTrigger` bind to `<hotrect name="WMMCancel">` and
+  `<hotrect name="WMMTrigger">`, which omit `<target>` entirely. So the omitted trait reads
+  as a target; an explicit `target` 0 still reads as false, and non-`<hotrect>` tile kinds
+  still need the trait. A target hotrect's children stay targets of it however the hotrect
+  got its target (`event_tile` routes a child's click to the nearest target above it, so a
+  target child of a no-`target` hotrect is still clicked as itself). Not checked in the
+  original game: no game copy was run for this.
 - [hypothesis] Boxes are the layout's (§3.1.1): `x`/`y` added to the parent's top-left,
   `width`/`height`, a text measured when it has no size and moved by its `justify`,
   `clips` (or a `clipwindow` turned on, §3.1.1) cropping the children; `locus` is not
@@ -746,15 +751,9 @@ Shiftclicked, Ref, Input, Hotrect, Wheelmoved pages and "Tutorial: Understanding
   [documented: the menus' key hints, e.g. lockpicking.md §2 "E is Exit"]; LStewieAl's
   Tweaks "extends vanilla XML keybindings" to digits, F1-F12, Caps, Tab and Alt
   [documented], so the unmodded game reads letters. [hypothesis] The tile is the first of
-  that name in the menu, and it must be shown and a target — or a `<hotrect>` that omits
-  `<target>` entirely [observed: The Weapon Mod Menu 1.2 (Nexus mod 44515),
-  `menus/prefabs/WMM/WMMTrigger.xml` binds `<_PCButton_E> WMMCancel </_PCButton_E>` and
-  `<_PCButton_X> WMMTrigger </_PCButton_X>` to `<hotrect name="WMMTrigger">` and
-  `<hotrect name="WMMCancel">` which omit `<target>` entirely]. [hypothesis; design]
-  Limiting the omitted-`<target>` fallback to `<hotrect>` reflects that `<hotrect>` tiles
-  exist solely as clickable hit regions (as in `WMMTrigger.xml`), while non-`<hotrect>`
-  (`<image>`/`<text>`) tiles without `<target>` stay rejected pending an original-game
-  probe, and explicit `<target>0</target>` or hidden tiles remain ignored.
+  that name in the menu, and it must be shown and a target — the omitted-`<target>`
+  `<hotrect>` case is the rule above, not a special case of the key path (`fnv_ui::input`
+  reads it through `targets()`, so `takes_pc_key` adds nothing of its own).
 - [documented: Input] The controller's traits `xbuttona` `xbuttonb` `xbuttonx`
   `xbuttony` `xbuttonlt` `xbuttonrt` `xbuttonlb` `xbuttonrb` `xbuttonstart`, and `xup`
   `xdown` `xleft` `xright`, which the arrow keys press too; the stick buttons are
