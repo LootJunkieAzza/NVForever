@@ -33,7 +33,7 @@ pub mod hook;
 mod made;
 mod plan;
 pub(crate) use gpu::{Held, RtgiGpu};
-pub(crate) use hook::{hook_patched, physical_gated_hook_patched, physical_hook_patched};
+pub(crate) use hook::{hook_patched, physical_hook_patched};
 
 /// rtgi_volume.wesl, imported by the patched `apply_pbr_lighting` and by nvf_assets
 /// nif_material.wesl as `nvforever::rtgi_volume`.
@@ -264,6 +264,11 @@ pub(crate) struct RtgiRequest {
     exterior: bool,
 }
 
+/// Whether an interior RTGI probe volume is currently solved and contributing bounce light.
+pub(crate) fn is_active(req: Option<&RtgiRequest>) -> bool {
+    req.is_some_and(|r| r.solved.as_ref().is_some_and(|s| s.share > 0.01))
+}
+
 /// The sides of the empty texture: one point and its shell.
 const EMPTY: [u32; 3] = [3, 3, 12];
 
@@ -492,7 +497,7 @@ struct RtgiVolumeUniform {
 /// volume's bounce, the Bounce light look's physical column (rt_settings.rs `LOOKS`: 0.1, and the
 /// gain 1, 2 or 4) or each one's developer aid where set (`NVF_PLAY_DEBUG_RTGI_PHYSICAL_FLOOR`
 /// 0..1, `NVF_PLAY_DEBUG_RTGI_PHYSICAL_GAIN` 0..8; rt_settings.rs `physical`). Only the physical
-/// light loop reads them (lights.rs, rtgi_volume/hook.rs `PHYSICAL_HOOK_EDITS` and `PHYSICAL_GATED_HOOK_EDITS`); under Physical
+/// light loop reads them (lights.rs, rtgi_volume/hook.rs `PHYSICAL_HOOK_EDITS`); under Physical
 /// lighting the run says them once (the entry's start asks first).
 fn physical_look() -> Vec4 {
     static LOOK: std::sync::OnceLock<Vec4> = std::sync::OnceLock::new();
