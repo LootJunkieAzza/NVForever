@@ -162,29 +162,58 @@
     ],
     [
      "player.additem 000EE692 1"
-    ],
-    [
-     "player.equipitem 000EE692"
-    ],
-    [
-     "set DisguiseFactionPulseQuest.bFactionArmorEquipped to 1"
-    ],
-    [
-     "startquest DisguiseFactionPulseQuest"
-    ],
-    [
-     "setally PlayerFaction ArmorNCRFactionNV 1 1"
-    ],
-    [
-     "player.addtofaction ArmorNCRFactionNVEnemy 0"
-    ],
-    [
-     "setreputation RepNVNCR 0 0"
-    ],
-    [
-     "setreputation RepNVNCR 1 0"
     ]
-   ]
+   ],
+   "timed": [
+    {
+     "after": 1,
+     "repeat": true,
+     "script": {
+      "decls": [
+       "float fV"
+      ],
+      "names": [
+       "NCRFactionNV",
+       "ArmorNCRFactionNV",
+       "ArmorNCRFactionNVEnemy",
+       "RepNVNCR",
+       "ArmorNVNCRTrooper",
+       "DisguiseFactionPulseQuest",
+       "0x00178A29"
+      ],
+      "lines": [
+       "let fV := GetPCEnemyOfFaction {0}",
+       "player.SetAV Variable01 fV",
+       "let fV := GetPCEnemyOfFaction {1}",
+       "player.SetAV Variable02 fV",
+       "let fV := GetPCEnemyOfFaction {2}",
+       "player.SetAV Variable03 fV",
+       "let fV := GetReputation {3} 0",
+       "player.SetAV Variable04 fV",
+       "let fV := player.GetEquipped {4}",
+       "player.SetAV Variable05 fV",
+       "let fV := player.GetInFaction {2}",
+       "player.SetAV Variable06 fV",
+       "let fV := GetQuestRunning {5}",
+       "player.SetAV Variable07 fV",
+       "let fV := {6}.GetFactionRelation player",
+       "player.SetAV Variable08 fV"
+      ]
+     }
+    },
+    {
+     "after": 30,
+     "script": {
+      "names": [
+       "ArmorNVNCRTrooper"
+      ],
+      "lines": [
+       "player.EquipItem {0} 0 0"
+      ]
+     }
+    }
+   ],
+   "note": "The armour is equipped from a script, not the console: the console's equipitem did not run the armour's OnEquip script (NCRFactionOutfitWarningScript) in the first run. Whether a script's EquipItem does is a [hypothesis]; the header columns in_armor_enemy, pulse_quest and trp2_relation show whether it ran."
   },
   {
    "name": "crime",

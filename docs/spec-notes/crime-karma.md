@@ -199,8 +199,8 @@ a terminal that opens at its menu (unlocked, hacked before, password held) is no
   does; the flag is short-lived (owner's ruling on #2498, owner-review item 65). The
   rule #2498 first had, never flagging a faction that is no side, is dropped: the
   original sets that flag.
-- **Unseen, the flag still goes up, briefly** [observed: observer-checks.md check 297,
-  captures `kilborn_disguise_unseen` and `kilborn_disguise_loud`, 2026-12-08]: Sgt.
+- **Unseen, the flag still goes up, briefly** [observed: disguises.md §3 "The
+  Mojave Outpost captures", `kilborn_disguise_unseen` and `kilborn_disguise_loud`, 2026-12-08]: Sgt.
   Kilborn killed 3,000 units east of the Mojave Outpost with nobody detecting the
   player (a silent kill, and a frag grenade) made IsPCAMurderer 1 and flagged
   NCRFactionNV with no infamy, for about 0.06 game hours after the silent kill and 0.03

@@ -2513,7 +2513,9 @@ already talking takes over at once, same topic or another; nothing is queued or 
      500 units, in sight) and note whether it attacks and the others follow. Nobody
      attacking until the ranger is near agrees with ours; everyone attacking at once
      says the flag beats the disguise (then the disguise works only through the
-     reputation reset, reputation.md §4).
+     reputation reset, reputation.md §4). **Answered at the Mojave Outpost** (#6699,
+     2026-12-08): neither; the order of the actor's factions decides (disguises.md §3,
+     "The Mojave Outpost captures").
 
 ## Added 2026-11-14 (a murder's faction enemies, #2456)
 
@@ -4347,59 +4349,3 @@ capture setup, so every part of a check that needs an interior is still open.
      the water and sky in view. Verify the tint is confined to the scope overlay:
      the water reflection itself receives zero `SuperRedFilter:0` tint and no
      mirror-only clouds leak into the scope pass. Capture aimed and unaimed frames.
-
-297. **Who reacts, and how, to a murder at the Mojave Outpost in an NCR disguise?** (P1;
-     #6699, PR #6700; disguises.md §3, crime-karma.md §3.4, §3.6.) Sgt. Kilborn
-     (vMojaveKilbornREF 0x001370C9) is in NCRFactionNV and ArmorNCRFactionNVEnemy, **not**
-     in ArmorNCRFactionNV; the gate troopers (0x00178A29/2A/2B/2C), Ranger Ghost
-     (0x00140DAC, a sniffer) and the HQ's Major Knight (0x00140DA7) and Ranger Jackson
-     (0x00140DAD) are in NCRFactionNV and ArmorNCRFactionNV [observed: `fnvtool actor
-     factions`]. Ours before #6700 [design]: a disguise friendship outranked any faction
-     enemy flag (#2654), so after a seen murder no disguised-for trooper turned; a murder
-     nobody saw flagged nothing.
-     Campaigns `kilborn_plain` (no armour), `kilborn_disguise` (NCR Trooper Armor, seen),
-     `kilborn_disguise_unseen` (silent kill 3,000 units east) and `kilborn_disguise_loud`
-     (frag grenade there) in tools/capture/observe/, save nvfairport, each sampling every
-     loaded actor's combat target, GetDetected player, GetFactionRelation player,
-     GetActorCrimePlayerEnemy and GetActorFactionPlayerEnemy, and GetPCEnemyOfFaction on
-     NCRFactionNV, ArmorNCRFactionNV and ArmorNCRFactionNVEnemy, at the gate, again at the
-     gate afterwards and in the HQ. Questions: which flags go up (ArmorNCRFactionNV for a
-     victim outside it?); who turns (witnesses only, or the whole outpost, the HQ too?);
-     does a brahmin or a civilian react, and to whom; unseen, does a loud kill find
-     witnesses the silent one does not?
-     **Answered [observed: nvf_capture observer campaigns `kilborn_plain`,
-     `kilborn_disguise`, `kilborn_disguise_unseen`, `kilborn_disguise_loud`
-     (tools/capture/observe/), save nvfairport, god mode, xNVSE 6.4.9, plugin version 10,
-     2026-12-08; outputs `obs_kilborn_*` in the private capture folder]:**
-     - **Staging trap.** `player.equipitem` from the console put the NCR Trooper Armor on
-       but did **not** run its OnEquip (player not in ArmorNCRFactionNVEnemy, no
-       DisguiseFactionPulseQuest, troopers' GetFactionRelation player 0). The campaigns
-       now run the OnEquip's own lines after it (SetAlly PlayerFaction ArmorNCRFactionNV
-       1 1, AddToFaction ArmorNCRFactionNVEnemy, StartQuest, the reputations to 0); with
-       them every NCR soldier read relation 3 (Friend) before the crime.
-     - **No disguise.** `Kilborn.Kill player` at the gate: IsPCAMurderer 1, NCR infamy
-       30, GetPCEnemyOfFaction NCRFactionNV 1 (ArmorNCRFactionNV 0); every NCR soldier
-       outside read relation 1 and GetActorFactionPlayerEnemy 1, GetActorCrimePlayerEnemy
-       0 (only Kilborn read 1), and Ghost and troopers 1, 4 and 5 started combat with
-       the player within 0.02 h, **none of the troopers having detected the player**.
-       The flag read 0 again 0.4 h later; in the HQ Knight and Jackson stayed calm.
-     - **Disguised, seen.** The same flags: **NCRFactionNV only, never
-       ArmorNCRFactionNV**, infamy 30. Troopers 1, 2, 4 and 5 went from relation 3 to 1
-       and attacked one after another over 0.3 h, again without detecting the player:
-       **the NCRFactionNV enemy flag outranks the disguise's friendship** for them.
-       Ranger Ghost (a VNCRSnifferFaction sniffer, who had the player detected) read
-       GetActorFactionPlayerEnemy 1 but stayed at relation 3 and never fought; why is
-       open. Once the flag cleared (between 12.57 and 12.73, under 0.4 h after) the
-       troopers read 3 again, their fights ended on the move to the HQ, and Knight and
-       Jackson read 3 and stayed calm.
-       **Ours after #6700**: the factions' order decides (disguises.md §3), so the
-       troopers turn and Ghost does not.
-     - **Disguised, unseen** (3,000 units east, nobody detecting the player). Silent
-       kill: IsPCAMurderer 1, infamy **0**, yet NCRFactionNV was flagged too, for only
-       about 0.06 h; troopers read relation 1 meanwhile but were 5,500 units off and never
-       fought. Frag grenade: the same, the flag for about 0.03 h; no trooper detected the
-       player at the blast or after.
-       **Ours after #6700**: a 0.05 h flag (crime-karma.md §3.4).
-     - **Bystanders.** In no run did either outpost brahmin (0x00161441/42), the caravan's
-       pack brahmin, merchant or mercenary, the prospector or the traveler enter combat
-       or change relation.

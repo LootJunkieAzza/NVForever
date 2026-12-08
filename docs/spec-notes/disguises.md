@@ -85,8 +85,8 @@ reputation.md.
   does not yet turn into hostility, reputation.md §4), a faction enemy flag
   (SetPCEnemyOfFaction NCRFactionNV, a witnessed murder), or a grudge of its own.
 - **A faction enemy flag against the friendship: the factions' order decides**
-  [observed: observer-checks.md check 297 at the Mojave Outpost, and the w6d8 probes
-  below]: GetFactionRelation with the player goes by an actor's factions in its record's
+  [observed: the Mojave Outpost captures below, and the w6d8 probes at the end of this
+  note]: GetFactionRelation with the player goes by an actor's factions in its record's
   order (the NPC_ SNAM list), the first one the player is flagged an enemy of (Enemy) or
   that is the player's friend (Friend) deciding; an Ally faction wins wherever it stands,
   unless it is flagged itself. The gate troopers list NCRFactionNV before
@@ -112,7 +112,7 @@ reputation.md.
   player its enemy, as SetPCEnemyOfFaction would; the flag on the friendly faction
   itself comes before its friendship (above), so the disguise no longer shields its
   people. In the original a murder of an NCR soldier before the troopers flagged only
-  NCRFactionNV, never ArmorNCRFactionNV (check 297, the victim Sgt. Kilborn being in
+  NCRFactionNV, never ArmorNCRFactionNV (the Mojave Outpost captures below, the victim Sgt. Kilborn being in
   ArmorNCRFactionNVEnemy, not ArmorNCRFactionNV); the troopers still turned, by the
   order above.
   The crimes: a kill that is not self-defence (whatever the victim's alignment: a
@@ -120,6 +120,49 @@ reputation.md.
   it saw who hit it), a seen theft or forced lock of their goods, and a caught
   pickpocket. Unseen, the disguise holds. `Game::crime_blows_disguise` (crime.rs). The
   original not probed.
+
+### The Mojave Outpost captures (#6699, 2026-12-08)
+
+[observed: nvf_capture observer campaigns `kilborn_plain`, `kilborn_disguise`,
+`kilborn_disguise_unseen` and `kilborn_disguise_loud` (tools/capture/observe/), save
+nvfairport, god mode, xNVSE 6.4.9, plugin version 10; outputs `obs_kilborn_*` in the
+private capture folder.] The factions [observed: `fnvtool actor factions`]: Sgt. Kilborn
+(vMojaveKilbornREF 0x001370C9) is in NCRFactionNV and ArmorNCRFactionNVEnemy, not in
+ArmorNCRFactionNV; the gate troopers (0x00178A29/2A/2B/2C), Ranger Ghost (0x00140DAC, a
+sniffer) and the HQ's Major Knight (0x00140DA7) and Ranger Jackson (0x00140DAD) are in
+NCRFactionNV and ArmorNCRFactionNV. Each run sampled every loaded actor's combat target,
+whether it detected the player, its faction relation with the player and both of its
+player-enemy flags, and the player's enemy flags with the three NCR factions, at the gate,
+at the gate again afterwards and in the HQ.
+
+- **Staging.** Equipping the NCR Trooper Armor from the console put it on but did not
+  run the armour's OnEquip script (NCRFactionOutfitWarningScript): the player was not in
+  ArmorNCRFactionNVEnemy, the pulse quest did not run and the troopers read relation 0.
+  The first run then applied that script's effects (§2, "Putting the armour on") by
+  hand; with them every NCR soldier read Friend before the crime. The campaigns in the
+  repository now equip the armour from a script instead [hypothesis: that runs the
+  OnEquip], and their header columns show whether it did.
+- **No disguise.** Kilborn killed by the player beside the gate: the player became a
+  murderer, NCR infamy rose by 30, and NCRFactionNV (not ArmorNCRFactionNV) was flagged.
+  Every NCR soldier outside read Enemy and the faction flag, none the crime grudge
+  (only Kilborn); Ghost and three troopers started fighting the player within 0.02 game
+  hours though **none of the troopers had detected the player**. The flag was gone 0.4
+  game hours later; in the HQ Knight and Jackson stayed calm.
+- **Disguised, seen.** The same flags (NCRFactionNV only, never ArmorNCRFactionNV, the
+  same infamy). Four troopers went from Friend to Enemy and attacked one after another
+  over 0.3 game hours, again without detecting the player: the flag outranked the
+  disguise for them (the faction order, above). Ghost read the faction flag but stayed a
+  friend and never fought (§5). Once the flag cleared (under 0.4 game hours after) the
+  troopers read Friend again, their fights ended on the move to the HQ, and Knight and
+  Jackson read Friend and stayed calm.
+- **Disguised, unseen** (3,000 units east, nobody detecting the player). A silent kill
+  made the player a murderer with no infamy, yet flagged NCRFactionNV for about 0.06
+  game hours; the troopers read Enemy meanwhile but were 5,500 units off and never
+  fought. A frag grenade did the same, the flag lasting about 0.03 game hours; no
+  trooper detected the player at the blast or after. Ours: crime-karma.md §3.4.
+- **Bystanders.** In no run did either outpost brahmin (0x00161441/42), the caravan's
+  pack brahmin, merchant or mercenary, the prospector or the traveler enter combat or
+  change relation.
 
 ## 4. Alarms and the disguise [design]
 
@@ -135,7 +178,7 @@ whole faction when a sniffer near the player starts fighting.
 
 ## 5. Open
 
-- Answered by check 297 (the faction order above): whether the disguise friendship
+- Answered by the Mojave Outpost captures (§3, the faction order): whether the disguise friendship
   outranks a faction enemy flag (check 173, owner-review.md item 81).
 - Ghost (a sniffer, ArmorNCRFactionNV first) read GetActorFactionPlayerEnemy 1 but
   relation 3 and never fought; Kilborn himself read 3 too (he shares

@@ -875,7 +875,7 @@ the bullet and note the ruling in the spec it links to.
     In NCR armour on the Legion route, every NCR soldier at Hoover Dam attacked: the
     player's enemy flag with NCRFactionNV (a crime, SetPCEnemyOfFaction) won over the
     friendship the armour's script sets up with ArmorNCRFactionNV, so nobody was fooled.
-    Ours now, as the original showed (observer check 297, #6699): the first of an
+    Ours now, as the original showed at the Mojave Outpost (#6699): the first of an
     actor's factions in its record's order that is flagged or the player's friend
     decides. The dam soldiers the smoke test reads list ArmorNCRFactionNV first and are fooled; the Mojave
     Outpost's gate troopers list NCRFactionNV first and attack a disguised murderer,
@@ -884,7 +884,7 @@ the bullet and note the ruling in the spec it links to.
     through it, and then a fight they start blows the cover for the dam. A flag on the
     disguise faction itself (a murder seen while disguised) still counts. The soldiers
     it fools take the player for a friend, so a sniffer's alarm (a glimpse or a fight)
-    no longer turns them on the player. Check 297 answered check 173's question. The
+    no longer turns them on the player. That answered check 173's question. The
     dam's pre-battle engineers list NCRFactionNV first, so with smoke `ncr-disguise-dam`'s
     stand-in flag (SetPCEnemyOfFaction NCRFactionNV) one now turns on the disguised
     player (marked known there). Whether the Legion route sets that flag, or only lowers

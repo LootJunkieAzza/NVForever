@@ -342,7 +342,7 @@ pub const FACTION_FLAG_DAYS: f64 = 0.18 / 24.0;
 /// killed in NCR armour 3,000 units from any trooper (nobody detecting the player, no
 /// infamy) still flagged NCRFactionNV, for about 0.06 game hours after a silent kill and
 /// 0.03 after a frag grenade; the troopers, too far off, never fought [observed:
-/// observer-checks.md check 297, 2026-12-08]. That every unseen murder flags is a
+/// disguises.md §3 "The Mojave Outpost captures", 2026-12-08]. That every unseen murder flags is a
 /// [hypothesis] from this one victim.
 pub const UNSEEN_FACTION_FLAG_DAYS: f64 = 0.05 / 24.0;
 

@@ -1323,7 +1323,7 @@ pub fn factions_relation(g: &Game, mine: &[FormId], o: FormId) -> i64 {
 /// Whether the player is an enemy of an actor in the factions `mine` (in the actor's
 /// order, [`factions_of`]) by a faction enemy flag (SetPCEnemyOfFaction, a witnessed
 /// crime). The original reads it against the actor's other factions' reactions to the
-/// player's (`theirs`) [observed: observer-checks.md check 297 and probes
+/// player's (`theirs`) [observed: the Mojave Outpost captures (#6699) and probes
 /// `w6d8_26_multifaction_precedence_and_disguise_override`, `w6d8p2_26_multifaction_swap_order`,
 /// disguises.md §3]:
 /// - another faction that is the player's **ally** keeps the peace, whatever the order;

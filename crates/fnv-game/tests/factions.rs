@@ -2193,7 +2193,6 @@ fn a_very_aggressive_actor_leaves_a_neutral_outside_its_aggro_radius_alone() {
 // ------------------------------------------------------------------ faction disguises (#2611)
 
 const SET_ALLY: u16 = 0x1079;
-const REMOVE_FROM_FACTION: u16 = 0x1180;
 const SET_PC_ENEMY_OF_FACTION: u16 = 0x10C6;
 
 fn num(x: f64) -> ArgValue {
@@ -2202,12 +2201,12 @@ fn num(x: f64) -> ArgValue {
 
 #[test]
 fn a_faction_enemy_flag_against_a_disguise_friendship_goes_by_the_factions_order() {
-    // docs/spec-notes/disguises.md §3, observer check 297: the first of the actor's
+    // docs/spec-notes/disguises.md §3 (#6699): the first of the actor's
     // factions, in its record's order with the run-time additions after, that is flagged
     // or the player's friend decides. The loafer (Idlers, Aggressive) stands for an NCR
     // trooper (NCRFactionNV before ArmorNCRFactionNV): flagged an enemy of the Idlers,
-    // the player is attacked, the disguise faction (Rats, the player's friend by the
-    // armour's SetAlly PlayerFaction ArmorNCRFactionNV 1 1) coming after.
+    // the player is attacked, the disguise faction (Rats, made the player's friend as
+    // the armour's OnEquip script makes ArmorNCRFactionNV) coming after.
     let f = fixture();
     let mut g = game(&f);
     let (loafer, player) = (FormId(LOAFER_REF), FormId::PLAYER_REF);
@@ -2323,7 +2322,7 @@ fn a_crime_against_the_disguise_faction_seen_by_a_member_ends_the_disguise() {
     }
     f.data.faction_flags.insert(FormId(RATS), TRACK_CRIME);
     // The same kill unseen leaves the disguise faction, but flags the victim's own for
-    // minutes (observer check 297), and the helper's record lists that first: it turns
+    // minutes (crime-karma.md §3.4), and the helper's record lists that first: it turns
     // while the flag lasts, as the outpost's troopers read Enemy after a silent kill.
     {
         let mut g = game(&f);

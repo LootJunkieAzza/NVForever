@@ -757,7 +757,7 @@ fn a_seen_murders_flag_ends_in_minutes_and_the_witnesss_grudge_in_three_days() {
     assert!(g.player.enemy_of_crimes.is_empty() && g.player.crime_enemy_since.is_empty());
 }
 
-/// Observer check 297: a murder nobody saw still flags the victim's crime-tracking
+/// crime-karma.md §3.4 (#6699): a murder nobody saw still flags the victim's crime-tracking
 /// factions, for minutes only (0.06 game hours after a silent kill, 0.03 after a grenade
 /// in the original), and turns no witness. A seen one before it keeps its full span.
 #[test]
