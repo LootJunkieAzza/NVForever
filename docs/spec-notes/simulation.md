@@ -735,6 +735,11 @@ average either way, but 60–140 in the original. A container's CNTO count is ta
   are one item; picked up from the ground, it is no longer listed (#1032) [hypothesis:
   the original's corpses list the weapon lying beside them, from the owner's report;
   not captured]. Such a drop gets its collision at once and falls (#1033).
+  In co-op the host's world makes the drop and shares the reference with every player; a
+  guest's game makes none and takes the unit out of its own copy of the body without
+  placing a reference (`World::take_death_weapon`), so the host's reference is the only
+  copy and the body's hand lets go [design]. A guest's corpse menu does not list that
+  reference beside the body yet: the shared item does not say which body dropped it.
 - **Crosshair activation in the game** (`engine/nvf-play/src/activate.rs`; values and
   rules to be captured, none observed yet):
   - **Reach**: 150 game units from the eye [hypothesis: placeholder, about two metres at

@@ -2950,3 +2950,19 @@ fn a_death_drop_is_shared_only_when_the_world_is_a_hosts() {
     assert!(w.peek(shared[0]).unwrap().player_drop, "a co-op host's: every player sees it");
     assert_eq!(w.dropped_beside(holder), vec![solo[0], shared[0]], "both lie beside the body");
 }
+
+/// A co-op guest's game takes the weapon of an actor that died out of its copy of the body
+/// and places nothing: the only copy is the reference the host's world dropped. One unit
+/// goes, as one unit is dropped on the host.
+#[test]
+fn a_guests_death_weapon_leaves_the_body_without_a_reference() {
+    let f = fixture();
+    let mut w = World::new(&f.forms, &f.refs, SimConfig::default());
+    let holder = id(SAFE_REF);
+    w.add_item(holder, id(PISTOL), 2).unwrap();
+    assert!(w.take_death_weapon(holder, id(PISTOL)).unwrap());
+    assert_eq!(w.inventory(holder).unwrap().count(id(PISTOL)), 1, "one unit left the body");
+    assert!(w.dropped_beside(holder).is_empty(), "the guest's world places no reference");
+    assert!(w.take_death_weapon(holder, id(PISTOL)).unwrap());
+    assert!(!w.take_death_weapon(holder, id(PISTOL)).unwrap(), "nothing left to take");
+}

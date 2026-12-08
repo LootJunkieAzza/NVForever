@@ -1925,6 +1925,18 @@ impl<'a> World<'a> {
         Ok(refs)
     }
 
+    /// A co-op guest's side of a death drop: the unit [`World::drop_death_weapon`] would
+    /// drop (the equipped one, or one carried unit when none is equipped) leaves the
+    /// actor's inventory and no reference is placed. The host's world made the drop and
+    /// its reference is sent to the guest, so the guest's copy of the body must not keep a
+    /// second copy of the weapon [design]. Returns whether a unit was taken.
+    pub fn take_death_weapon(&mut self, actor: FormId, item: FormId) -> Result<bool, SimError> {
+        let equipped: i32 = self.inventory(actor)?.take_equipped(item).iter().map(|g| g.1).sum();
+        let taken = if equipped > 0 { equipped } else { self.inventory(actor)?.remove(item, 1) };
+        self.prune_equip_locks(actor);
+        Ok(taken > 0)
+    }
+
     fn drop_groups(&mut self, from: FormId, item: FormId, groups: Vec<(Extra, i32)>, placing: Placing) -> Result<Vec<FormId>, SimError> {
         let holder = self.get(from)?.clone();
         // A z rotation turns clockwise seen from above and 0 faces +Y (world.md §4), so

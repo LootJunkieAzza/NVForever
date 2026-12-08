@@ -2795,6 +2795,13 @@ pub(crate) fn makes_death_drops(seat: crate::coop_downed::CoopSeat) -> bool {
     !seat.guest
 }
 
+/// Whether a co-op guest's game takes a dead actor's weapon out of its copy of the body
+/// ([`death_drops`]): whenever the host's world may have dropped it, which is unless the
+/// item can't be dropped (the host keeps that one with the body, and so does the guest).
+fn guest_gives_up_death_weapon(cant_drop: bool) -> bool {
+    !cant_drop
+}
+
 /// The death drops of the actors in `fresh` (died in play since the last frame) that the
 /// host does not draw (`drawn`): the weapon its simulation has them equipped with
 /// (`weapon_of`), as the drop of a drawn actor is its drawn weapon. A drawn one is left to
@@ -2830,8 +2837,9 @@ fn undrawn_death_drops(fresh: &[FormId], drawn: impl Fn(u32) -> bool, player_act
 /// corpses carry the player's own items, none lies beside them] [design]. In co-op the
 /// host's world makes each NPC's drop once, shared with every player
 /// (`World::drop_death_weapon`), also for one a guest killed where the host draws
-/// nothing (from its simulated equipment, [`undrawn_death_drops`]); a guest's game runs
-/// none of this [design].
+/// nothing (from its simulated equipment, [`undrawn_death_drops`]); a guest's game makes
+/// no drop: it takes the unit out of its own copy of the body and lets the hand go
+/// (`World::take_death_weapon`), so the host's reference is the only copy [design].
 ///
 /// Under the player's NPCs Drop Live Grenades tweak, one that dies holding a grenade (a
 /// thrown weapon that explodes, as `npc_grenades` throws) lets it fall live at its feet
@@ -2853,11 +2861,10 @@ fn death_drops(
     let fresh = if script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| !rt.game.deaths.is_empty()) { script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| rt.game.take_deaths()).unwrap_or_default() } else { Vec::new() };
     let Some(rt) = script.as_deref().and_then(|s| s.rt.as_ref()) else { return };
     let seat = seat.as_deref().copied().unwrap_or_default();
-    // A guest's game makes no death drop: the host's is replicated to it [design].
-    if !makes_death_drops(seat) {
-        st.armed.clear();
-        return;
-    }
+    // A guest's game makes no death drop: the host's is replicated to it [design]. It
+    // still follows who holds what, so the unit the host drops can leave its own copy of
+    // the body (below).
+    let guest = !makes_death_drops(seat);
     let player_actor = |id: u32| crate::coop_downed::is_player_actor(id, rt.game.coop_actors.contains_key(&FormId(id)));
     for (&id, p) in &parts.by_ref {
         if player_actor(id) || rt.game.is_dead(FormId(id)) {
@@ -2888,6 +2895,28 @@ fn death_drops(
         died.extend(undrawn);
     }
     if died.is_empty() {
+        return;
+    }
+    if guest {
+        // The host's world drops the weapon and sends the reference; a body's contents are
+        // not sent (loot stays per player), so this game's copy of the body would keep a
+        // second copy and its hand would still hold the gun. The unit leaves the body here
+        // with no reference placed, and the hand lets go. The roll below is the host's: with
+        // `iDeathDropWeaponChance` under 100 this game cannot know it, and takes the unit
+        // out all the same, so there is never a second copy [design].
+        for (actor, item) in died {
+            if !guest_gives_up_death_weapon(sim.forms.item(item).is_some_and(|it| it.cant_drop)) {
+                continue;
+            }
+            match sim.world.take_death_weapon(actor, item) {
+                Ok(true) => {
+                    info!("combat: {actor} died holding its {} ({item}): the host's world drops it, it leaves this game's copy of the body", item_name(&sim, item));
+                    broken.write(WeaponBroken { form_id: actor.0, weapon: item, dropped: None });
+                }
+                Ok(false) => {}
+                Err(e) => warn!("combat: {actor} died: its {} could not be taken from the body: {e}", item_name(&sim, item)),
+            }
+        }
         return;
     }
     let chance = sim.forms.setting_f32("iDeathDropWeaponChance").unwrap_or(DEATH_DROP_CHANCE);
@@ -10067,6 +10096,12 @@ mod tests {
 #[cfg(test)]
 mod undrawn_death_drop_tests {
     use super::*;
+
+    #[test]
+    fn a_guest_gives_up_a_death_weapon_unless_it_cant_be_dropped() {
+        assert!(guest_gives_up_death_weapon(false), "the host's world may have dropped it: no second copy on the body");
+        assert!(!guest_gives_up_death_weapon(true), "one that can't be dropped stays with the body on the host too");
+    }
 
     #[test]
     fn a_death_the_host_does_not_draw_drops_its_simulated_weapon_once_and_a_drawn_one_is_left_to_the_armed_list() {
