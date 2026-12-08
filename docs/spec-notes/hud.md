@@ -1604,10 +1604,14 @@ width, height, alpha, visible, depth); hud_jip for the strings, §14.2]
   wrapper when present) and `HUDMainMenu/ReticleCenter` seed their engine-owned `x`/`y`
   layout traits once at HUD build time via `Ui::seed_code_trait` and write them each frame
   only when the computed layout value changes (`Ui::write_changed`). Startup or runtime
-  script relocations via `SetUIFloat` (for example, **Dynamic Interaction Prompts** v1.5,
-  Nexus Mods `#91449`, which moves `HUDMainMenu/ReticleCenter` `x`/`y` offscreen when
-  hiding the vanilla crosshair and modifies `HUDMainMenu/Info` children; and **JLM Grab
-  Tweak** v1.1.0, Nexus Mods `#83847`, which toggles `HUDMainMenu/Info/visible`) therefore
+  script relocations via `SetUIFloat` (for example, **Dynamic Interaction Prompts** v1.6,
+  Nexus Mods `#91449` [observed: `nvse/plugins/scripts/ln_DynamicInteractionPrompts.txt`,
+  `DIP_HandlerUDF.gek`, `DIP_ProcessUDF.gek`], which moves `HUDMainMenu/ReticleCenter`
+  `x`/`y` offscreen when hiding the vanilla crosshair and reads/modifies
+  `HUDMainMenu/Info` children; and **JLM Grab Tweak** v1.1.0, Nexus Mods `#83847`
+  [observed: `NVSE/user_defined_functions/JLMGrabCrosshair.txt`, `JLMGrabHide.txt`,
+  `JLMGrabShow.txt`], which toggles `HUDMainMenu/Info/visible` and
+  `HUDMainMenu/InfoWrap/Info/visible`) therefore
   persist across steady frames while still updating on resolution or UI-scale changes.
 - [design] **Suppression of hand-built prompt and crosshair**: in `reticle::draw`, the
   hand-built crosshair prompt is suppressed whenever `hud_info_suppressed` sees `Info` or
@@ -1623,11 +1627,16 @@ width, height, alpha, visible, depth); hud_jip for the strings, §14.2]
   offscreen rather than moving `Info` itself, `hud_info_suppressed` also treats child
   positions outside a `±1000` margin (`x <= -1000`, `x >= view_w + 1000`, `y <= -1000`, or
   `y >= 1960` at the 960-unit reference height) as suppressed.
-- [design] **Why `HardcoreMode` is the model to follow**: `HardcoreMode` (and similar
-  HUD pieces whose layout only depends on viewport size and UI scale) should likewise
-  publish engine-owned coordinates only on change rather than clobbering script-written
-  traits every frame, so HUD mods that reposition or hide pieces at startup or runtime are
-  preserved without needing per-frame script re-writes.
+- [design] **Why `HardcoreMode` is the model to follow**: on `main`,
+  `crates/fnv-game/src/ui_hud.rs` already writes the `HardcoreMode` need-word `string`
+  traits (`Dehydration`, `Hunger`, `Sleep`, `Rads`, `LMBs`) only on change via
+  `Ui::write_changed`. That behaviour is backed by the `jip-probes` `gaps1` observation
+  (§14; golden `gaps1.json`), where `SetUIString "HUDMainMenu/HardcoreMode/Dehydration/string"`
+  persisted across frames (`"NVF one"`, then `"NVF 2"`) until the probe wrote `"H20"`
+  back — showing the original game keeps a script's write on those tiles until the HUD's
+  own value changes. Following that same `Ui::write_changed` pattern for
+  `HUDMainMenu/Info` and `ReticleCenter` coordinates preserves startup and runtime script
+  relocations without needing per-frame script re-writes.
 
 ## 15. The grenade indicator (2026-11-13, #1891)
 
