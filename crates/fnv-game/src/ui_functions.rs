@@ -76,6 +76,12 @@ fn closed_resident_child_visibility_tile(g: &Game<'_>, path: &str, count: Count)
         .filter(|&tile| g.ui_tree.tile(tile).parent.is_some() && accepts_missing_trait(g, tile))
 }
 
+fn structural_childcount(g: &Game<'_>, path: &str, count: Count) -> Option<f64> {
+    g.ui_tree.missing_childcount_target(path, count)
+        .filter(|&(tile, _)| crate::ui_loading::accepts_default_visibility(g, g.ui_tree.root_of(tile)))
+        .map(|(_, children)| children as f64)
+}
+
 fn get_float(g: &mut Game<'_>, path: &str, count: Count) -> Option<f64> {
     g.ui_tree.get_counted(path, count).map(Value::num)
         .or_else(|| {
@@ -83,6 +89,7 @@ fn get_float(g: &mut Game<'_>, path: &str, count: Count) -> Option<f64> {
                 .or_else(|| closed_resident_child_visibility_tile(g, path, count))
                 .map(|_| 1.0)
         })
+        .or_else(|| structural_childcount(g, path, count))
 }
 
 fn set_script_value(g: &mut Game<'_>, path: &str, count: Count, value: Value) -> bool {
