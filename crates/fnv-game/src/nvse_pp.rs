@@ -6,8 +6,9 @@
 //! (pReadFile, pWriteFile, pWriteFileAlt) are in `crate::mod_files`.
 //!
 //! Devkit text files under `Data/Devkit/` (`.trait`, `.kit`, `.txt`) are loaded by
-//! `crate::nvse_pp_devkit` to populate extended item-mod slots, form traits, and akimbo
-//! sets when present, leaving unmodded vanilla untouched when absent.
+//! `crate::nvse_pp_devkit` to populate extended item-mod slots and form traits when
+//! present, leaving unmodded vanilla untouched when absent (akimbo sets stay unloaded
+//! until a documented source is found; `ext-pp.md` §7).
 
 use crate::game::{Game, RunCtx};
 use crate::trace::EventKind;
@@ -114,8 +115,6 @@ pub struct PpState {
     pub traits: HashMap<(FormId, String), Vec<XVal>>,
     /// Pre-processor `.trait` schema declarations (trait key lower case -> param types).
     pub trait_schemas: HashMap<String, Vec<String>>,
-    /// Devkit akimbo sets: akimbo weapon base form -> `(left_weapon, right_weapon)`.
-    pub akimbo_sets: HashMap<FormId, (FormId, FormId)>,
     pub loops: Vec<CallLoop>,
     /// SetSightingNode's node and the weapon the player had then.
     pub sighting: Option<(Option<FormId>, String)>,
@@ -711,45 +710,13 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
             g.pp.mod_handlers.push(h);
             zero
         }
-        // Akimbo sets populated by `crate::nvse_pp_devkit` [documented: IsAkimboForm,
-        // HasAkimboSet, GetAkimboWeaponsAlt].
-        "isakimboform" => {
-            let Some(f) = form(args, 0).or(subject) else { return Some(Ok(zero)) };
-            let base = g.unclone(g.pp_base(f));
-            yes(g.pp.akimbo_sets.contains_key(&base))
-        }
-        "hasakimboset" => {
-            let Some(left) = form(args, 0).or(subject) else { return Some(Ok(zero)) };
-            let lb = g.unclone(g.pp_base(left));
-            let found = match form(args, 1) {
-                Some(right) => {
-                    let rb = g.unclone(g.pp_base(right));
-                    g.pp.akimbo_sets.values().any(|&(l, r)| (l == lb && r == rb) || (l == rb && r == lb))
-                }
-                None => {
-                    g.pp.akimbo_sets.contains_key(&lb)
-                        || g.pp.akimbo_sets.values().any(|&(l, r)| l == lb || r == lb)
-                }
-            };
-            yes(found)
-        }
-        // `akimbo left right` (the last two written) [documented: GetAkimboWeaponsAlt].
+        // Akimbo sets are not yet loaded from Devkit until a documented source for akimbo
+        // set syntax is found (ext-pp.md §6–§7): keep "no Devkit" behavior (0, no forms).
+        "isakimboform" | "hasakimboset" => zero,
+        // `akimbo left right` (the last two written) [documented: GetAkimboWeaponsAlt]:
+        // none until akimbo set loading is implemented (ext-pp.md §7).
         "getakimboweaponsalt" => {
-            let pair = form(args, 0)
-                .map(|f| g.unclone(g.pp_base(f)))
-                .and_then(|base| g.pp.akimbo_sets.get(&base).copied());
-            let entries = match pair {
-                Some((l, r)) => vec![
-                    (XKey::Num(0.0), XVal::Num(1.0)),
-                    (XKey::Num(1.0), XVal::Ref(l.0)),
-                    (XKey::Num(2.0), XVal::Ref(r.0)),
-                ],
-                None => vec![
-                    (XKey::Num(0.0), XVal::Num(0.0)),
-                    (XKey::Num(1.0), XVal::Ref(0)),
-                    (XKey::Num(2.0), XVal::Ref(0)),
-                ],
-            };
+            let entries = (0..3).map(|i| (XKey::Num(f64::from(i)), if i == 0 { XVal::Num(0.0) } else { XVal::Ref(0) })).collect();
             XVal::Array(g.ext.new_array(ArrayKind::List, entries))
         }
         // Form traits populated by `crate::nvse_pp_devkit` (see docs/spec-notes/ext-pp.md §6).

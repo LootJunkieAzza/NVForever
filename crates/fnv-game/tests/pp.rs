@@ -413,7 +413,6 @@ fn clean_room_devkit_loader() {
     assert!(g.pp.slots.is_empty());
     assert!(g.pp.slot_mods.is_empty());
     assert!(g.pp.traits.is_empty());
-    assert!(g.pp.akimbo_sets.is_empty());
 
     // Populate a clean-room Data/Devkit tree with Pre-Processor/.trait and Mods/*.kit.
     let mod_root = tmp.join("mod_data");
@@ -439,10 +438,6 @@ Link: Gun {
     TestPair: 7 3
     TestVec: "TestNode" 1 2.5 3.0
     LinkedItem: ModBeta
-}
-AkimboSet: Gun {
-    Left: RoundA
-    Right: RoundB
 }
 "#,
     )
@@ -478,11 +473,9 @@ AkimboSet: Gun {
     assert_eq!(val(&mut g, "HasFormTrait 9 Gun \"TestPair\""), x(0.0));
     assert_eq!(val(&mut g, "GetFormTrait 0 Gun \"MissingTrait\""), x(0.0));
 
-    // Akimbo sets: IsAkimboForm, HasAkimboSet, and GetAkimboWeaponsAlt out-params.
-    assert_eq!(val(&mut g, "IsAkimboForm Gun"), x(1.0));
-    assert_eq!(val(&mut g, "HasAkimboSet RoundA RoundB"), x(1.0));
-    assert_eq!(val(&mut g, "HasAkimboSet RoundB RoundA"), x(1.0));
-    assert_eq!(val(&mut g, "HasAkimboSet RoundA RoundC"), x(0.0));
-    assert_eq!(query(&mut g, "ref l\nref r\nGetAkimboWeaponsAlt Gun l r\nSetFunctionValue l"), XVal::Ref(AMMO_A));
-    assert_eq!(query(&mut g, "ref l\nref r\nGetAkimboWeaponsAlt Gun l r\nSetFunctionValue r"), XVal::Ref(AMMO_B));
+    // Akimbo functions keep "no Devkit" behavior until a documented source is found (§7).
+    assert_eq!(val(&mut g, "IsAkimboForm Gun"), x(0.0));
+    assert_eq!(val(&mut g, "HasAkimboSet RoundA RoundB"), x(0.0));
+    assert_eq!(query(&mut g, "ref l\nref r\nGetAkimboWeaponsAlt Gun l r\nSetFunctionValue l"), XVal::Ref(0));
+    assert_eq!(query(&mut g, "ref l\nref r\nGetAkimboWeaponsAlt Gun l r\nSetFunctionValue r"), XVal::Ref(0));
 }

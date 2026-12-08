@@ -138,20 +138,20 @@ and writer, the INI functions and the array files included.
 ppNVSE / VanillaPlugins+ Devkit text files under `Data/Devkit/` (`.kit` and `.txt`
 [documented: GECK Wiki `Devkit`], and `.trait` under `Data/Devkit/Pre-Processor/`
 [documented: GECK Wiki `Frameworking Tutorial`]; recursive scanning of subdirectories such
-as `Data/Devkit/Mods/<Mod>/` is `[hypothesis]`) define form traits, extended item-mod
-slots and their compatible mods, and akimbo sets. `crate::nvse_pp_devkit`
-(`load_devkit_from_data`, called from `Game::new`) loads them from the active `mod_files`
-read roots; when `Data/Devkit/` is absent or empty it is a no-op so unmodded vanilla is
-unchanged. **Clean-room note:** ppNVSE's GitHub source code and plugin DLL/PDB were not
-consulted; public GECK Wiki pages are cited by title below, and every grammar detail not
-backed by a verified public GECK Wiki page is tagged `[hypothesis]` or `[design]`.
+as `Data/Devkit/Mods/<Mod>/` is `[design]`) define form traits and extended item-mod slots
+and their compatible mods. `crate::nvse_pp_devkit` (`load_devkit_from_data`, called from
+`Game::new`) loads them from the active `mod_files` read roots; when `Data/Devkit/` is
+absent or empty it is a no-op so unmodded vanilla is unchanged. **Clean-room note:**
+ppNVSE's GitHub source code and plugin DLL/PDB were not consulted; public GECK Wiki pages
+are cited by title below, and every grammar detail not backed by a verified public GECK
+Wiki page is tagged `[hypothesis]` or `[design]`.
 
 - **File order**: `.trait` files are loaded before `.kit`/`.txt` files, each group sorted
   case-insensitively by relative path `[design]`.
 - **Comments and tokens**: `//` line comments outside double quotes are stripped
   [documented: GECK Wiki `Devkit`, inline `//` comment syntax]; `;` and `#` line comments
   and comma-separated value splitting (alongside whitespace, keeping `"..."` strings
-  intact) are `[hypothesis]`.
+  intact) are `[design]`.
 - **Pre-Processor `.trait` files**: placed in `Data/Devkit/Pre-Processor/` with a
   top-level `Type: <TypeID>` header (e.g., `Type: 40` for weapons, `Type: 42` for actors)
   followed by `<TraitName>: <arg types...>` lines [documented: GECK Wiki
@@ -159,22 +159,15 @@ backed by a verified public GECK Wiki page is tagged `[hypothesis]` or `[design]
   in `PpState::trait_schemas` `[design]`.
 - **`Link: <form> { ... }`**: targets an existing form by EditorID [documented: GECK Wiki
   `Kit::Link` / `Kit::Add`, e.g., `Link: WeapNV9mmPistol { ... }`]; `0x`-prefixed hex
-  FormID resolution is `[hypothesis]`. Inside a `Link` block:
+  FormID resolution is `[design]`. Inside a `Link` block:
   - `Slot: "<name>" { Add: <mod> { AttachedModel: "<path>" } }` (case-insensitive `add:` /
     `Add:`) defines an Extended Item Mods attachment slot, binds compatible item mods to
     that slot, and specifies the attached NIF path [documented: GECK Wiki `Kit::Slot`,
     `Kit::Add`, `Kit::AttachedModel`, and `Devkit` `Type 103 [ItemMod]`]; `AttachedModel`
-    is stored on `SlotModEntry` for future visual attachment `[design]`. A top-level
-    `Slot: "<name>"` outside `Link` registers the slot name globally `[hypothesis]`.
+    is stored on `SlotModEntry` for future visual attachment `[design]`.
   - `<Key>: <values...>` assigns FormTrait values on the linked form [documented: GECK
-    Wiki `Frameworking Tutorial`]; an explicit `Trait: <name> <values...>` prefix and the
-    value-token parser (quoted string, finite number, resolved form ref, or unquoted
-    string) are `[hypothesis]`.
-  - `Left: <form>` / `Right: <form>`, inline `Akimbo:` / `AkimboSet: <left> <right>`
-    inside `Link`, and top-level `AkimboSet: <akimbo> <left> <right>` (inline or braced
-    with `Left:` / `Right:`) populate `PpState::akimbo_sets` `[hypothesis: GECK Wiki's
-    Devkit documentation describes akimbo animation pairing via [AnimSet] / AnimGroup
-    rather than AkimboSet/Akimbo/Left/Right keywords]`.
+    Wiki `Frameworking Tutorial`]; the value-token parser (quoted string, finite number,
+    resolved form ref, or unquoted string) is `[hypothesis]`.
 - **Form trait functions**: `GetFormTrait` (the catalogue's one name for the pages
   `GetFormTrait`, `GetFormTraitType` and `GetFormTraitSize`) and `HasFormTrait` read
   `PpState::traits` (missing trait: value 0, type −1 [documented: GECK Wiki
@@ -187,9 +180,9 @@ backed by a verified public GECK Wiki page is tagged `[hypothesis]` or `[design]
   currently ignored `[design]`. `SetFormTrait` has no catalogue entry. `HasFormTrait` with
   the catalogue's arguments (index first) did not compile in the game, so its catalogue
   argument list stays a follow-up (§7).
-- **Akimbo functions**: `IsAkimboForm`, `HasAkimboSet`, and `GetAkimboWeaponsAlt` read
-  `PpState::akimbo_sets` (with no Devkit: 0 / no forms [observed: akimbo.pistol,
-  akimboset.pistol]).
+- **Akimbo functions**: `IsAkimboForm`, `HasAkimboSet`, and `GetAkimboWeaponsAlt` keep
+  their "no Devkit" behavior (`0`, no forms [observed: akimbo.pistol, akimboset.pistol])
+  until a documented source for akimbo sets is found (§7).
 
 ## 7. Follow-ups
 
@@ -204,7 +197,9 @@ backed by a verified public GECK Wiki page is tagged `[hypothesis]` or `[design]
   CreateFormInstance's key are optional in the catalogue but the calls without them did
   not compile in the game [observed]; the catalogue is left as the pages give it.
 - **Devkit**: `GetFormTrait`'s `linkedForm`, `linkedKey`, and `Priority` parameters are
-  not yet implemented (§6).
+  not yet implemented (§6); akimbo set loading is not implemented (keeping `IsAkimboForm`,
+  `HasAkimboSet`, and `GetAkimboWeaponsAlt` at their "no Devkit" `0` / no-forms behavior)
+  until a documented source for akimbo sets is found.
 
 ## 8. Lab
 

@@ -1,10 +1,14 @@
 //! Clean-room loader for ppNVSE / VanillaPlugins+ Devkit text files (`Data/Devkit/`).
 //!
 //! Reads plain-text `.trait`, `.kit`, and `.txt` files under `Data/Devkit/` (including
-//! `Data/Devkit/Pre-Processor/` and `Data/Devkit/Mods/<Mod>/`) to populate [`PpState`]
-//! with extended item-mod slots, compatible slot mods, form traits, and akimbo sets
-//! (see `docs/spec-notes/ext-pp.md` §6 for the per-element `[hypothesis]`/`[design]`
-//! breakdown; no plugin DLL, PDB, or third-party C++ source was consulted).
+//! `Data/Devkit/Pre-Processor/` and recursive subdirectories such as `Data/Devkit/Mods/<Mod>/`
+//! `[design]`) to populate [`PpState`] with extended item-mod slots, compatible slot mods,
+//! and form traits (see `docs/spec-notes/ext-pp.md` §6 for the per-element
+//! `[documented]`/`[hypothesis]`/`[design]` breakdown; no plugin DLL, PDB, or third-party
+//! C++ source was consulted).
+//!
+//! Akimbo sets are not parsed here until a documented source for akimbo set syntax is
+//! found (`docs/spec-notes/ext-pp.md` §7).
 //!
 //! When no `Data/Devkit/` directory or matching files exist, this loader is a no-op and
 //! leaves unmodded vanilla state completely unchanged.
@@ -123,7 +127,8 @@ fn collect_devkit_files(dir: &Path, prefix: &str, seen: &mut HashSet<String>, ou
     }
 }
 
-/// Strip line comments (`;`, `//`, `#`) outside double quotes.
+/// Strip line comments (`//` [documented: GECK Wiki `Devkit`]; `;` and `#` [design])
+/// outside double quotes.
 fn strip_comment(line: &str) -> &str {
     let bytes = line.as_bytes();
     let mut in_quotes = false;
@@ -140,7 +145,8 @@ fn strip_comment(line: &str) -> &str {
     line.trim()
 }
 
-/// Split a Devkit value list into tokens, keeping quoted `"..."` strings intact.
+/// Split a Devkit value list into tokens (whitespace and comma splitting [design]),
+/// keeping quoted `"..."` strings intact.
 fn tokenize_values(raw: &str) -> Vec<(String, bool)> {
     let mut out = Vec::new();
     let mut chars = raw.chars().peekable();
@@ -176,7 +182,8 @@ fn tokenize_values(raw: &str) -> Vec<(String, bool)> {
     out
 }
 
-/// Resolve an EditorID (or 0x-prefixed hex FormID) against loaded `GameData`.
+/// Resolve an EditorID ([documented: GECK Wiki `Kit::Link`]) or `0x`-prefixed hex FormID
+/// ([design]) against loaded `GameData`.
 fn resolve_form(data: &GameData, token: &str) -> Option<FormId> {
     let t = token.trim().trim_matches('"');
     if t.is_empty() {
@@ -250,8 +257,6 @@ fn split_statements(text: &str) -> Vec<String> {
 enum Scope {
     Link {
         form: Option<FormId>,
-        akimbo_left: Option<FormId>,
-        akimbo_right: Option<FormId>,
     },
     Slot {
         form: Option<FormId>,
@@ -263,11 +268,6 @@ enum Scope {
         slot_lower: String,
         slot_display: String,
         item_mod: Option<FormId>,
-    },
-    AkimboSet {
-        akimbo: Option<FormId>,
-        left: Option<FormId>,
-        right: Option<FormId>,
     },
     Other,
 }
@@ -286,17 +286,7 @@ pub fn parse_devkit_text(text: &str, is_trait_file: bool, data: &GameData, pp: &
         }
         if stmt == "}" {
             pending = None;
-            if let Some(closed) = stack.pop() {
-                match closed {
-                    Scope::Link { form: Some(f), akimbo_left: Some(l), akimbo_right: Some(r) } => {
-                        pp.akimbo_sets.insert(f, (l, r));
-                    }
-                    Scope::AkimboSet { akimbo: Some(f), left: Some(l), right: Some(r) } => {
-                        pp.akimbo_sets.insert(f, (l, r));
-                    }
-                    _ => {}
-                }
-            }
+            stack.pop();
             continue;
         }
         // Any unbraced pending scope is complete on the next statement.
@@ -320,34 +310,13 @@ pub fn parse_devkit_text(text: &str, is_trait_file: bool, data: &GameData, pp: &
         }
 
         match stack.last_mut() {
-            None => match key_lower.as_str() {
-                "link" => {
+            None => {
+                if key_lower == "link" {
                     let form = tokenize_values(val).first().and_then(|(t, _)| resolve_form(data, t));
-                    pending = Some(Scope::Link { form, akimbo_left: None, akimbo_right: None });
+                    pending = Some(Scope::Link { form });
                 }
-                "slot" => {
-                    if let Some((slot_name, _)) = tokenize_values(val).into_iter().next() {
-                        let lower = slot_name.trim().to_ascii_lowercase();
-                        if !lower.is_empty() {
-                            pp.slots.insert(lower.clone());
-                            pending = Some(Scope::Slot { form: None, slot_lower: lower, slot_display: slot_name });
-                        }
-                    }
-                }
-                "akimboset" => {
-                    let toks = tokenize_values(val);
-                    let akimbo = toks.first().and_then(|(t, _)| resolve_form(data, t));
-                    let left = toks.get(1).and_then(|(t, _)| resolve_form(data, t));
-                    let right = toks.get(2).and_then(|(t, _)| resolve_form(data, t));
-                    if let (Some(f), Some(l), Some(r)) = (akimbo, left, right) {
-                        pp.akimbo_sets.insert(f, (l, r));
-                    } else {
-                        pending = Some(Scope::AkimboSet { akimbo, left, right });
-                    }
-                }
-                _ => {}
-            },
-            Some(Scope::Link { form, akimbo_left, akimbo_right }) => {
+            }
+            Some(Scope::Link { form }) => {
                 let target_form = *form;
                 match key_lower.as_str() {
                     "slot" => {
@@ -360,29 +329,6 @@ pub fn parse_devkit_text(text: &str, is_trait_file: bool, data: &GameData, pp: &
                                 }
                                 pending = Some(Scope::Slot { form: target_form, slot_lower: lower, slot_display: slot_name });
                             }
-                        }
-                    }
-                    "akimbo" | "akimboset" => {
-                        let toks = tokenize_values(val);
-                        if let (Some(f), Some(l), Some(r)) = (
-                            target_form,
-                            toks.first().and_then(|(t, _)| resolve_form(data, t)),
-                            toks.get(1).and_then(|(t, _)| resolve_form(data, t)),
-                        ) {
-                            pp.akimbo_sets.insert(f, (l, r));
-                        }
-                    }
-                    "left" => {
-                        *akimbo_left = tokenize_values(val).first().and_then(|(t, _)| resolve_form(data, t));
-                    }
-                    "right" => {
-                        *akimbo_right = tokenize_values(val).first().and_then(|(t, _)| resolve_form(data, t));
-                    }
-                    "trait" => {
-                        let toks = tokenize_values(val);
-                        if let (Some(f), Some((name, _))) = (target_form, toks.first()) {
-                            let vals: Vec<XVal> = toks.iter().skip(1).map(|(t, q)| parse_trait_val(t, *q, data)).collect();
-                            pp.traits.insert((f, name.to_ascii_lowercase()), vals);
                         }
                     }
                     _ => {
@@ -430,15 +376,6 @@ pub fn parse_devkit_text(text: &str, is_trait_file: bool, data: &GameData, pp: &
                     }
                 }
             }
-            Some(Scope::AkimboSet { left, right, .. }) => match key_lower.as_str() {
-                "left" => {
-                    *left = tokenize_values(val).first().and_then(|(t, _)| resolve_form(data, t));
-                }
-                "right" => {
-                    *right = tokenize_values(val).first().and_then(|(t, _)| resolve_form(data, t));
-                }
-                _ => {}
-            },
             Some(Scope::Other) => {}
         }
     }
