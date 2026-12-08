@@ -164,13 +164,53 @@ pub const BUILTIN_DEFAULTS: &[(&str, Setting)] = &[
 
 /// Look up a built-in engine-default GMST by Editor ID (ASCII case-insensitive).
 pub fn builtin_default(edid: &str) -> Option<&'static Setting> {
-    // English Pip-Boy level label. The English masters omit its GMST
-    // [observed: docs/spec-notes/pipboy.md].
-    static LEVEL_ABBREV: std::sync::LazyLock<Setting> =
-        std::sync::LazyLock::new(|| Setting::Str("Level".into()));
+    static STRING_DEFAULTS: std::sync::LazyLock<[(&'static str, Setting); 13]> =
+        std::sync::LazyLock::new(|| [
+            // Vanilla StartMenu Help button label omitted from FalloutNV.esm
+            // [observed: Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30
+            // + JohnnyGuitarNVSE 528, 2026-12-08, GSDocMitchellHouse, FalloutNV.esm only, isolated
+            // staging copy, read-only, tools/capture/nvse/catalogs/wave4_builtin_string_gmsts.json:
+            // sHelp="Help"].
+            ("sHelp", Setting::Str("Help".into())),
+            // English Pip-Boy level label. The English masters omit its GMST
+            // [observed: docs/spec-notes/pipboy.md].
+            ("sLevelAbbrev", Setting::Str("Level".into())),
+            // Vanilla HUD sneak-state labels omitted from FalloutNV.esm
+            // [observed: Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30
+            // + JohnnyGuitarNVSE 528, 2026-12-08, GSDocMitchellHouse, FalloutNV.esm only, isolated
+            // staging copy, read-only, tools/capture/nvse/catalogs/wave4_builtin_string_gmsts.json:
+            // sSneakCaution="[CAUTION]", sSneakDanger="[DANGER]", sSneakDetected="[DETECTED]",
+            // sSneakHidden="[HIDDEN]"].
+            ("sSneakCaution", Setting::Str("[CAUTION]".into())),
+            ("sSneakDanger", Setting::Str("[DANGER]".into())),
+            ("sSneakDetected", Setting::Str("[DETECTED]".into())),
+            ("sSneakHidden", Setting::Str("[HIDDEN]".into())),
+            // Vanilla crosshair activation verbs omitted from English FalloutNV.esm
+            // [observed: Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30
+            // + JohnnyGuitarNVSE 528, 2026-12-08, GSDocMitchellHouse, FalloutNV.esm only, isolated
+            // staging copy, read-only, tools/capture/nvse/catalogs/wave4_builtin_string_gmsts.json:
+            // sTargetTypeActivate="Activate", sTargetTypeCrown="Talk", sTargetTypeDrink="Drink",
+            // sTargetTypeOpen="Open", sTargetTypeOpenDoor="Open", sTargetTypeTake="Take",
+            // sTargetTypeTalk="Talk"].
+            ("sTargetTypeActivate", Setting::Str("Activate".into())),
+            ("sTargetTypeCrown", Setting::Str("Talk".into())),
+            ("sTargetTypeDrink", Setting::Str("Drink".into())),
+            ("sTargetTypeOpen", Setting::Str("Open".into())),
+            ("sTargetTypeOpenDoor", Setting::Str("Open".into())),
+            ("sTargetTypeTake", Setting::Str("Take".into())),
+            ("sTargetTypeTalk", Setting::Str("Talk".into())),
+        ]);
 
-    BUILTIN_DEFAULTS.iter().find(|(name, _)| name.eq_ignore_ascii_case(edid)).map(|(_, value)| value)
-        .or_else(|| edid.eq_ignore_ascii_case("sLevelAbbrev").then(|| &*LEVEL_ABBREV))
+    BUILTIN_DEFAULTS
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(edid))
+        .map(|(_, value)| value)
+        .or_else(|| {
+            STRING_DEFAULTS
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(edid))
+                .map(|(_, value)| value)
+        })
 }
 
 impl Setting {
@@ -405,5 +445,66 @@ mod tests {
         let world = crate::World::new(&forms, &refs, crate::SimConfig::default());
         assert_eq!(world.setting_value("sLevelAbbrev"), Some(&Setting::Str("LVL".into())));
         assert_eq!(world.setting_value("iAntiCheatDuration"), Some(&Setting::Int(60)));
+    }
+
+    #[test]
+    fn shelp_and_sneak_string_defaults_resolve_and_yield_to_overrides() {
+        let mut forms = crate::FormStore::default();
+        let refs = crate::RefTable::default();
+        let world = crate::World::new(&forms, &refs, crate::SimConfig::default());
+        for (name, expected) in [
+            ("sHelp", "Help"),
+            ("sSneakCaution", "[CAUTION]"),
+            ("sSneakDanger", "[DANGER]"),
+            ("sSneakDetected", "[DETECTED]"),
+            ("sSneakHidden", "[HIDDEN]"),
+        ] {
+            assert_eq!(world.setting_value(name), Some(&Setting::Str(expected.into())));
+            assert_eq!(world.setting_value(&name.to_ascii_lowercase()), Some(&Setting::Str(expected.into())));
+            assert_eq!(world.setting_value(&name.to_ascii_uppercase()), Some(&Setting::Str(expected.into())));
+        }
+
+        // Strict kind check on apply_setting_override.
+        assert!(!forms.apply_setting_override("sSneakHidden", Setting::Int(1)));
+        assert!(!forms.apply_setting_override("sSneakHidden", Setting::Float(1.0)));
+        assert!(forms.apply_setting_override("sSneakHidden", Setting::Str("UNSEEN".into())));
+        assert_eq!(forms.settings.get("ssneakhidden"), Some(&Setting::Str("UNSEEN".into())));
+
+        // Plugin GMST record overrides sHelp without affecting siblings.
+        forms.settings.insert("shelp".into(), Setting::Str("Guide".into()));
+        let overridden = crate::World::new(&forms, &refs, crate::SimConfig::default());
+        assert_eq!(overridden.setting_value("sHelp"), Some(&Setting::Str("Guide".into())));
+        assert_eq!(overridden.setting_value("sSneakHidden"), Some(&Setting::Str("UNSEEN".into())));
+        assert_eq!(overridden.setting_value("sSneakDanger"), Some(&Setting::Str("[DANGER]".into())));
+    }
+
+    #[test]
+    fn target_type_string_defaults_resolve_and_yield_to_overrides() {
+        let mut forms = crate::FormStore::default();
+        let refs = crate::RefTable::default();
+        let mut world = crate::World::new(&forms, &refs, crate::SimConfig::default());
+        for (name, expected) in [
+            ("sTargetTypeActivate", "Activate"),
+            ("sTargetTypeCrown", "Talk"),
+            ("sTargetTypeDrink", "Drink"),
+            ("sTargetTypeOpen", "Open"),
+            ("sTargetTypeOpenDoor", "Open"),
+            ("sTargetTypeTake", "Take"),
+            ("sTargetTypeTalk", "Talk"),
+        ] {
+            assert_eq!(world.setting_value(name), Some(&Setting::Str(expected.into())));
+            assert_eq!(world.setting_value(&name.to_ascii_lowercase()), Some(&Setting::Str(expected.into())));
+        }
+
+        // Session override wins over built-in default.
+        world.change_setting("sTargetTypeTalk", Setting::Str("Trade".into())).unwrap();
+        assert_eq!(world.setting_value("sTargetTypeTalk"), Some(&Setting::Str("Trade".into())));
+        assert_eq!(world.setting_value("sTargetTypeCrown"), Some(&Setting::Str("Talk".into())));
+
+        // Plugin GMST record wins over built-in default in a fresh session.
+        forms.settings.insert("stargettypetalk".into(), Setting::Str("Speak".into()));
+        let overridden = crate::World::new(&forms, &refs, crate::SimConfig::default());
+        assert_eq!(overridden.setting_value("sTargetTypeTalk"), Some(&Setting::Str("Speak".into())));
+        assert_eq!(overridden.setting_value("sTargetTypeCrown"), Some(&Setting::Str("Talk".into())));
     }
 }

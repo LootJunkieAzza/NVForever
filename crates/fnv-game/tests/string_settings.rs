@@ -125,6 +125,38 @@ fn level_abbreviation_has_a_string_default_and_accepts_overrides() {
     query(&mut g, "SetStringSetting \"sLevelAbbrev\" \"Lv\"").unwrap();
     assert_eq!(value(&mut g, "GetStringSetting \"sLevelAbbrev\""), XVal::Str("Lv".into()));
 }
+
+#[test]
+fn target_type_and_help_have_builtin_defaults_and_accept_script_mutation_without_plugin_gmsts() {
+    let mut f = fixture();
+    f.forms.settings.remove("stargettypetalk");
+    f.forms.settings.remove("stargettypecrown");
+    f.forms.settings.remove("shelp");
+    let mut g = game(&f);
+    assert_eq!(value(&mut g, "GetStringSetting \"sHelp\""), XVal::Str("Help".into()));
+    assert_eq!(value(&mut g, "GetStringSetting \"sSneakCaution\""), XVal::Str("[CAUTION]".into()));
+    assert_eq!(value(&mut g, "GetStringSetting \"sSneakDanger\""), XVal::Str("[DANGER]".into()));
+    assert_eq!(value(&mut g, "GetStringSetting \"sSneakDetected\""), XVal::Str("[DETECTED]".into()));
+    assert_eq!(value(&mut g, "GetStringSetting \"sSneakHidden\""), XVal::Str("[HIDDEN]".into()));
+    assert_eq!(value(&mut g, "GetStringSetting \"sTargetTypeActivate\""), XVal::Str("Activate".into()));
+    assert_eq!(value(&mut g, "GetStringSetting \"sTargetTypeCrown\""), XVal::Str("Talk".into()));
+    assert_eq!(value(&mut g, "GetStringSetting \"sTargetTypeDrink\""), XVal::Str("Drink".into()));
+    assert_eq!(value(&mut g, "GetStringSetting \"sTargetTypeOpen\""), XVal::Str("Open".into()));
+    assert_eq!(value(&mut g, "GetStringSetting \"sTargetTypeOpenDoor\""), XVal::Str("Open".into()));
+    assert_eq!(value(&mut g, "GetStringSetting \"sTargetTypeTake\""), XVal::Str("Take".into()));
+    assert_eq!(value(&mut g, "GetStringSetting \"sTargetTypeTalk\""), XVal::Str("Talk".into()));
+    query(&mut g, "SetStringSetting (\"sTargetTypeTalk\") (\"Trade\")").unwrap();
+    query(&mut g, "SetStringSetting (\"sTargetTypeCrown\") (\"Trade\")").unwrap();
+    query(&mut g, "SetStringSetting \"sHelp\" \"Guide\"").unwrap();
+    assert_eq!(value(&mut g, "GetStringSetting \"sTargetTypeTalk\""), XVal::Str("Trade".into()));
+    assert_eq!(value(&mut g, "GetStringSetting \"sTargetTypeCrown\""), XVal::Str("Trade".into()));
+    assert_eq!(value(&mut g, "GetStringSetting \"sHelp\""), XVal::Str("Guide".into()));
+    assert!(
+        !g.events.iter().any(|e| matches!(&e.kind, fnv_game::trace::EventKind::Skipped { .. })),
+        "SetStringSetting on built-in sHelp/sTargetTypeTalk/sTargetTypeCrown must not skip: {:?}",
+        g.events
+    );
+}
 #[test]
 fn source_driver_and_local_values_preserve_case_empty_and_percent_strings() {
     let f = fixture();
