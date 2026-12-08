@@ -107,9 +107,9 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// tables' views), which an older build would ignore without saying so.
 /// 198 adds the host's lobby settings, every row by key ([`crate::repl::Effect::Lobby`],
 /// tag 11), which an older guest cannot unpack.
-/// 217 renumbers the 192 changes above (a hit's effects, a shot's impacts) past main's 198;
-/// a 198 game refuses them.
-pub const VERSION: u8 = 217;
+/// 244 is the impact item (see 192 above), renumbered past main's 198 and past #6465's 243:
+/// a 243 game refuses the item kind it does not know.
+pub const VERSION: u8 = 244;
 
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
