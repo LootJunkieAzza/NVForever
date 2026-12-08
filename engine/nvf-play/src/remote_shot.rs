@@ -334,11 +334,13 @@ mod tests {
     }
 
     #[test]
-    fn the_hosts_players_shots_pass_this_games_player() {
+    fn the_hosts_players_shots_are_its_stand_ins_not_this_games_players() {
         let tuning = CombatTuning::default();
         let player = Remote { shooter: FormId::PLAYER_REF, ..shot(0x55) };
         let f = Flight::new(1, &player, &stats("Missile", 600.0, 500.0), 0.0, &tuning).unwrap();
-        assert_eq!(f.p.shooter, None);
+        let stand_in = crate::hitvol::PLAYER_PUPPETS.start as ActorId;
+        assert_eq!(f.p.shooter, Some(stand_in));
+        assert_ne!(stand_in, FormId::PLAYER_REF.0 as ActorId, "this game's own player is not the shooter");
         let npc = Flight::new(1, &shot(0x55), &stats("Missile", 600.0, 500.0), 0.0, &tuning).unwrap();
         assert_eq!(npc.p.shooter, Some(0x100));
     }
