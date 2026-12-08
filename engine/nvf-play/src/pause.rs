@@ -296,6 +296,16 @@ pub fn picture_held(mode: MenuPause, paused: bool, state: PlayState) -> bool {
     paused || state == PlayState::Loading || (mode == MenuPause::Original && state != PlayState::Playing)
 }
 
+/// [`picture_held`] in co-op: while another player is in play (`runs`, [`crate::coop_hold`]) a
+/// menu of this player holds nothing; only a loading screen still does.
+pub fn picture_held_in_coop(mode: MenuPause, paused: bool, state: PlayState, runs: bool) -> bool {
+    if runs {
+        state == PlayState::Loading
+    } else {
+        picture_held(mode, paused, state)
+    }
+}
+
 /// Real time spent while the virtual clock stood still, and this frame's share of it.
 #[derive(Resource, Default, Debug)]
 pub struct PlayClock {
@@ -456,11 +466,13 @@ fn freeze_picture(
     state: Res<State<PlayState>>,
     free_cam: Option<Res<crate::free_cam::FreeCam>>,
     photo: Option<Res<crate::photo_mode::PhotoMode>>,
+    hold: Res<crate::coop_hold::CoopHold>,
     mut clock: ResMut<Time<Virtual>>,
 ) {
     let held_by_photo = photo.is_some_and(|p| p.holds_world());
-    let held_by_cam = free_cam.is_some_and(|f| f.holds_world()) || held_by_photo;
-    let stop = picture_held(*mode, paused.0, *state.get()) || held_by_cam;
+    // In co-op the console's free camera cannot stop the shared world either.
+    let held_by_cam = (free_cam.is_some_and(|f| f.holds_world()) && !hold.active) || held_by_photo;
+    let stop = picture_held_in_coop(*mode, paused.0, *state.get(), hold.world_runs()) || held_by_cam;
     if clock.is_paused() != stop {
         let why = if paused.0 {
             "the pause menu"
@@ -931,7 +943,10 @@ enum Entry {
     /// [design].
     Photo,
     /// Co-op: the Co-op screen, `crate::lobby` (its switch and the lobby) [design].
-    Lobby,
+    Coop,
+    /// Co-op, while the switch is on: the Lobby settings (Gameplay, Progression, Social),
+    /// `crate::lobby`; Back closes them to this menu [design].
+    LobbySettings,
     Settings,
     /// Where the original has Help, under the player's Replace Help With Console tweak: the
     /// game goes on and the console opens [design: docs/design/tweaks.md].
@@ -947,7 +962,8 @@ enum Entry {
 fn entries(mods: bool, console: bool, coop: bool) -> Vec<Entry> {
     let mut v = vec![Entry::Continue, Entry::Save, Entry::Load];
     if coop {
-        v.push(Entry::Lobby);
+        v.push(Entry::Coop);
+        v.push(Entry::LobbySettings);
     }
     v.push(Entry::Photo);
     v.push(Entry::Settings);
@@ -968,7 +984,8 @@ impl Entry {
             Entry::Save => "Save",
             Entry::Load => "Load",
             Entry::Photo => "Photo Mode",
-            Entry::Lobby => "Co-op",
+            Entry::Coop => "Co-op",
+            Entry::LobbySettings => "Lobby",
             Entry::Settings => "Settings",
             Entry::Console => CONSOLE_LABEL,
             Entry::Mods => MODS_LABEL,
@@ -1689,6 +1706,10 @@ struct Drawn {
     /// The Mods page shows a mod's own window with its own Back (MCM's): ours is not
     /// drawn over it (`crate::tiles::mods::ModsPage::mcm_open`) [design].
     mod_window: bool,
+    /// A `StartMenu` mod overlay has taken over Pause on `Page::Main`
+    /// (`crate::tiles::mods::pause_overlay_active`): hide the native Pause right
+    /// column, report link, and version while the overlay is open [design].
+    pause_overlay: bool,
     /// The load page's thumbnail: the row it is of and whether there is one.
     thumb: Option<(usize, bool)>,
     /// The Controls tab's values, in `GAME_CONTROLS`' order, on the device in use.
@@ -1982,6 +2003,7 @@ impl Plugin for PausePlugin {
             .init_resource::<crate::tiles::mods::ModsPage>()
             .add_message::<MainMenuRequest>()
             .init_resource::<MenuPause>()
+            .init_resource::<crate::coop_hold::CoopHold>()
             .init_resource::<PlayClock>()
             .init_resource::<crate::graphics_resume::GraphicsResume>()
             .insert_resource(aid)
@@ -1990,7 +2012,7 @@ impl Plugin for PausePlugin {
             // text is taken after (and after the controller's menu keys), before the game's
             // input reads the keys; the aid's pointer before the UI looks under it.
             .add_systems(PreUpdate, type_aid.before(bevy::input::InputSystems))
-            .add_systems(PreUpdate, collect_search_keys.after(bevy::input::InputSystems).after(crate::pad::menu_keys))
+            .add_systems(PreUpdate, collect_search_keys.in_set(CaptureText).after(bevy::input::InputSystems).after(crate::pad::menu_keys))
             .add_systems(PreUpdate, pointer_aid.after(bevy::input::InputSystems).before(bevy::ui::UiSystems::Focus))
             .add_systems(Update, freeze_picture.after(PlaySet::Ui).before(PlaySet::Sync))
             .add_systems(
@@ -2246,9 +2268,11 @@ fn spawn_page(commands: &mut Commands, d: &Drawn, look: &PauseLook, settings: &[
             }
             let on_column = d.page == Page::Main && d.confirm.is_none();
             let lit = d.page_entry();
-            for (i, (label, ok)) in d.column.iter().enumerate() {
-                let shade = if (on_column && *ok) || (!on_column && i == lit) { Shade::Bright } else { Shade::Dim };
-                right_entry(root, &f.title, tr_str(label), from_right(RIGHT, top + i as f32 * ITEM, COLUMN - 5.0, ITEM), COLUMN - 5.0, shade, on_column && i == d.main_selected, PauseButton::Column(i), glyphs);
+            if !d.pause_overlay {
+                for (i, (label, ok)) in d.column.iter().enumerate() {
+                    let shade = if (on_column && *ok) || (!on_column && i == lit) { Shade::Bright } else { Shade::Dim };
+                    right_entry(root, &f.title, tr_str(label), from_right(RIGHT, top + i as f32 * ITEM, COLUMN - 5.0, ITEM), COLUMN - 5.0, shade, on_column && i == d.main_selected, PauseButton::Column(i), glyphs);
+                }
             }
             match d.page {
                 Page::Main => {
@@ -2295,7 +2319,7 @@ fn spawn_page(commands: &mut Commands, d: &Drawn, look: &PauseLook, settings: &[
             // game) and the version under it, right-aligned with the entries [design: owner
             // 2026-11-15, the menu overhaul; before it the bottom left]. A mod's own page
             // keeps the view to itself.
-            if d.page != Page::Mods {
+            if d.page != Page::Mods && !d.pause_overlay {
                 let below = top + (d.column.len() + 1) as f32 * ITEM;
                 if let Some(hovered) = d.report {
                     report_entry(root, f, hovered, glyphs, below);
@@ -2384,14 +2408,17 @@ fn settings_page(root: &mut ChildSpawnerCommands, d: &Drawn, look: &PauseLook, l
     root.spawn((SwitchNote, Text::new(note.clone()), Node { display: Display::None, ..default() }));
     let shown = (entries.len() - first.min(entries.len())).min(lines) as f32;
     let note_top = top + shown * OPTION_ROW + NOTE_GAP;
-    let appearance_row = selected.and_then(|id| match id { RowId::Setting(i) => list.get(i), _ => None })
-        .is_some_and(|s| crate::dialogue_touch::appearance::is_row(s.key));
+    let selected_key = selected.and_then(|id| match id { RowId::Setting(i) => list.get(i), _ => None }).map(|s| s.key);
+    let appearance_row = selected_key.is_some_and(crate::dialogue_touch::appearance::is_row);
+    // The crosshair's rows show their preview the same way (`crate::reticle::look`, #6663).
+    let crosshair_row = selected_key.is_some_and(crate::reticle::look::is_row);
+    let min_preview = if appearance_row { crate::dialogue_touch::appearance::MIN_PREVIEW_UNITS } else { crate::reticle::look::MIN_PREVIEW_UNITS };
     let preview_height = (note_bottom() - note_top).clamp(0.0, NOTE_STEP * NOTE_LINES as f32);
     // Keep the actual note, rail, scrollbar and all action rows available. This
     // passive sample lives only beside the note, above Report/Back/version.
     let preview_width = 200.0;
     let preview_note = ListBox{width:lb.width-preview_width-20.0,..lb};
-    let fits_note = appearance_row && lb.width >= 520.0 && preview_height >= crate::dialogue_touch::appearance::MIN_PREVIEW_UNITS && {
+    let fits_note = (appearance_row || crosshair_row) && lb.width >= 520.0 && preview_height >= min_preview && {
         let width=note_width(preview_note);
         // Test original glyph advances before note_wrapped can add CUT_MARK.
         let lines=f.small.font.lines(&note,Some(width));
@@ -2400,7 +2427,11 @@ fn settings_page(root: &mut ChildSpawnerCommands, d: &Drawn, look: &PauseLook, l
     if fits_note {
         note_lines(root, f, &note, preview_note, note_top);
         let node=from_middle(lb.left+lb.width-preview_width,note_top,preview_width,preview_height);
-        crate::dialogue_touch::appearance::preview(root,Node{flex_direction:FlexDirection::Column,padding:UiRect::all(u(6.)),border:UiRect::all(u(1.)),overflow:Overflow::clip(),..node});
+        if appearance_row {
+            crate::dialogue_touch::appearance::preview(root,Node{flex_direction:FlexDirection::Column,padding:UiRect::all(u(6.)),border:UiRect::all(u(1.)),overflow:Overflow::clip(),..node});
+        } else {
+            crate::reticle::look::preview(root,Node{border:UiRect::all(u(1.)),overflow:Overflow::clip(),..node});
+        }
     } else {
         note_lines(root, f, &note, lb, note_top);
     }
@@ -3333,7 +3364,7 @@ fn open(
     mut next: ResMut<NextState<PlayState>>,
     wheel: Option<Res<crate::weapon_wheel::WeaponWheel>>,
     (script, mut seen, mut request): (Option<Res<crate::script::ScriptState>>, Local<u64>, ResMut<PageRequest>),
-    photo: Option<Res<crate::photo_mode::PhotoMode>>,
+    (photo, live_tool): (Option<Res<crate::photo_mode::PhotoMode>>, Option<Res<crate::live_tool::LiveTool>>),
 ) {
     let keys = keys.snapshot();
     let by_aid = fire(&mut aid.open, time.elapsed_secs());
@@ -3360,8 +3391,8 @@ fn open(
         };
     }
     // Esc closes the weapon wheel (`crate::weapon_wheel`), not the game, and photo mode
-    // (`crate::photo_mode`).
-    if (wheel.is_some_and(|w| w.holds_input()) || photo.is_some_and(|p| p.on)) && !by_aid && by_script.is_none() {
+    // (`crate::photo_mode`) and a live tool (`crate::live_tool`, also in the frame it closed).
+    if (wheel.is_some_and(|w| w.holds_input()) || photo.is_some_and(|p| p.on) || live_tool.is_some_and(|t| t.holds())) && !by_aid && by_script.is_none() {
         return;
     }
     if by_aid {
@@ -3907,6 +3938,9 @@ fn search_keys(events: &[KeyboardInput], modifiers: bool) -> Vec<SearchKey> {
         .collect()
 }
 
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct CaptureText;
+
 /// Every frame, open or not, so nothing typed before the search opened comes in later:
 /// the keyboard's messages read, the search's keys kept for the pause menu while the
 /// search is open, and the keyboard held for it then ([`crate::bindings::KeyboardCapture`])
@@ -3918,7 +3952,7 @@ fn collect_search_keys(
     paused: Option<Res<Paused>>,
     page: Option<Res<Page>>,
     view: Option<Res<PauseView>>,
-    form: Option<Res<FormOver>>,
+    (form, live_tool): (Option<Res<FormOver>>, Option<Res<crate::live_tool::LiveTool>>),
     mut out: ResMut<SearchKeys>,
     mut capture: ResMut<crate::bindings::KeyboardCapture>,
 ) {
@@ -3927,7 +3961,9 @@ fn collect_search_keys(
     let open = paused.is_some_and(|p| p.0) && page.is_some_and(|p| matches!(*p, Page::Settings { .. })) && view.is_some_and(|v| v.scope == SettingsScope::Search);
     let modifiers = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight, KeyCode::AltLeft, KeyCode::AltRight, KeyCode::SuperLeft, KeyCode::SuperRight]);
     out.0 = if open { search_keys(&events, modifiers) } else { Vec::new() };
-    capture.set_if_neq(crate::bindings::KeyboardCapture(open || form.is_some_and(|f| f.0)));
+    // A live tool's text field (nvforever's visual preset editor) holds the keys too.
+    let typing = live_tool.is_some_and(|t| t.typing());
+    capture.set_if_neq(crate::bindings::KeyboardCapture(open || form.is_some_and(|f| f.0) || typing));
 }
 
 /// A key the pause menu aid presses: its code, what it types and its text.
@@ -4973,9 +5009,11 @@ fn choose(
                 take = Some(Entry::Photo);
             } else if act("mods") && mods {
                 take = Some(Entry::Mods);
-            } else if (act("lobby") || act("coop")) && entries.contains(&Entry::Lobby) {
+            } else if act("coop") && entries.contains(&Entry::Coop) {
                 // Only while the Co-op switch is on (the entry is not in the column otherwise).
-                take = Some(Entry::Lobby);
+                take = Some(Entry::Coop);
+            } else if (act("lobby") || act("lobby-settings")) && entries.contains(&Entry::LobbySettings) {
+                take = Some(Entry::LobbySettings);
             } else if keys.just_pressed(KeyCode::Escape) {
                 take = Some(Entry::Continue);
             }
@@ -5022,8 +5060,12 @@ fn choose(
                     }
                     *page = Page::Mods;
                 }
-                Some(Entry::Lobby) => match lobby.as_mut() {
+                Some(Entry::Coop) => match lobby.as_mut() {
                     Some(l) => l.open(crate::lobby::Mode::Host),
+                    None => warn!("pause menu: co-op is not in this build"),
+                },
+                Some(Entry::LobbySettings) => match lobby.as_mut() {
+                    Some(l) => l.open_lobby_settings(),
                     None => warn!("pause menu: co-op is not in this build"),
                 },
                 Some(Entry::Console) => {
@@ -5342,11 +5384,14 @@ fn choose(
             *page = if leave { Page::Main } else { Page::Settings { selected: sel } };
         }
         // The mod's page takes the pointer and the keys through its tiles
-        // (`crate::tiles::input`); Esc, Backspace or Back go back to the column.
-        // MCM's window closing itself (its Back) closes the page too (`crate::tiles::mods`).
+        // (`crate::tiles::input`); Esc, Backspace (when not typing in a mod search box) or
+        // Back go back to the column [design, #6376]. MCM's window closing itself (its Back)
+        // closes the page too (`crate::tiles::mods`).
         Page::Mods => {
             let by_mod = mods_page.as_deref().is_some_and(|m| m.closed);
-            if by_mod || keys.any_just_pressed([KeyCode::Escape, KeyCode::Backspace]) || clicked == Some(PauseButton::Back) || act("back") {
+            let typing = mods_page.as_deref().is_some_and(|m| m.text_input);
+            let leave_key = keys.just_pressed(KeyCode::Escape) || (!typing && keys.just_pressed(KeyCode::Backspace));
+            if by_mod || leave_key || clicked == Some(PauseButton::Back) || act("back") {
                 info!("pause menu: mods page closed");
                 *page = Page::Main;
             }
@@ -5923,6 +5968,12 @@ fn drawn_now(world: &mut World) -> Drawn {
         status: world.resource::<PauseStatus>().line.clone(),
         under_main: main.is_some(),
         mod_window: page == Page::Mods && world.get_resource::<crate::tiles::mods::ModsPage>().is_some_and(|m| m.mcm_open),
+        pause_overlay: page == Page::Main
+            && main.is_none()
+            && world
+                .get_resource::<crate::script::ScriptState>()
+                .and_then(|s| s.rt.as_ref())
+                .is_some_and(|rt| crate::tiles::mods::pause_overlay_active(&rt.game.ui_tree)),
         column: main.unwrap_or_else(|| {
             let tweaks = world.get_resource::<crate::tweaks::TweakSettings>();
             let console_on = tweaks.is_some_and(|t| t.help_is_console);
@@ -6312,7 +6363,7 @@ mod tests {
     #[test]
     fn the_console_entry_stands_where_help_was() {
         let labels: Vec<&str> = super::entries(true, true, true).iter().map(|e| e.label()).collect();
-        assert_eq!(labels, ["Continue", "Save", "Load", "Co-op", "Photo Mode", "Settings", CONSOLE_LABEL, MODS_LABEL, "Quit"]);
+        assert_eq!(labels, ["Continue", "Save", "Load", "Co-op", "Lobby", "Photo Mode", "Settings", CONSOLE_LABEL, MODS_LABEL, "Quit"]);
         assert!(!super::entries(false, false, false).contains(&Entry::Console));
     }
 
@@ -6386,6 +6437,37 @@ mod tests {
                 assert!(!app.world().resource::<crate::graphics_resume::GraphicsResume>().pending());
             }
         }
+    }
+
+    /// Esc over a live tool (`crate::live_tool`) is the tool's: no pause menu, also in the
+    /// frame the tool closed on it; the next Esc pauses.
+    #[test]
+    fn esc_over_a_live_tool_opens_no_pause_menu() {
+        let mut app = App::new();
+        app.init_resource::<ButtonInput<KeyCode>>().init_resource::<Time>().init_resource::<PlayClock>()
+            .init_resource::<PauseAid>().init_resource::<Paused>().init_resource::<Page>()
+            .init_resource::<PauseView>().init_resource::<PauseStatus>().init_resource::<NextState<PlayState>>()
+            .init_resource::<PageRequest>().init_resource::<crate::live_tool::LiveTool>()
+            .add_systems(PreUpdate, crate::live_tool::settle)
+            .add_systems(Update, open);
+        let esc = |app: &mut App| {
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.release(KeyCode::Escape);
+            keys.clear();
+            keys.press(KeyCode::Escape);
+        };
+        app.world_mut().resource_mut::<crate::live_tool::LiveTool>().open("test");
+        esc(&mut app);
+        app.update();
+        assert!(!app.world().resource::<Paused>().0, "open: the tool's Esc");
+        // The tool closes on this Esc before the menu looks: still the tool's.
+        app.world_mut().resource_mut::<crate::live_tool::LiveTool>().close();
+        esc(&mut app);
+        app.world_mut().run_schedule(Update);
+        assert!(!app.world().resource::<Paused>().0, "the closing frame: the tool's Esc");
+        esc(&mut app);
+        app.update();
+        assert!(app.world().resource::<Paused>().0, "the next Esc pauses");
     }
 
     #[test]
@@ -7284,11 +7366,22 @@ mod tests {
         assert_eq!((view.rail_hover, view.scope), (None, SettingsScope::Tab("Gameplay")));
     }
 
+    /// The Lobby entry stands between Co-op and Photo Mode, only while the Co-op switch is on.
+    #[test]
+    fn the_lobby_entry_stands_between_co_op_and_photo_mode_only_while_co_op_is_on() {
+        let on = entries(false, false, true);
+        let at = |e| on.iter().position(|x| *x == e).unwrap();
+        assert_eq!(at(Entry::LobbySettings), at(Entry::Coop) + 1);
+        assert_eq!(at(Entry::Photo), at(Entry::LobbySettings) + 1);
+        assert_eq!(Entry::LobbySettings.label(), "Lobby");
+        assert!(!entries(false, false, false).contains(&Entry::LobbySettings));
+    }
+
     #[test]
     fn the_mods_entry_stands_before_quit_only_when_a_mod_added_one() {
         let labels = |mods| entries(mods, false, true).iter().map(|e| e.label()).collect::<Vec<_>>();
-        assert_eq!(labels(false), ["Continue", "Save", "Load", "Co-op", "Photo Mode", "Settings", "Quit"]);
-        assert_eq!(labels(true), ["Continue", "Save", "Load", "Co-op", "Photo Mode", "Settings", "Mods", "Quit"]);
+        assert_eq!(labels(false), ["Continue", "Save", "Load", "Co-op", "Lobby", "Photo Mode", "Settings", "Quit"]);
+        assert_eq!(labels(true), ["Continue", "Save", "Load", "Co-op", "Lobby", "Photo Mode", "Settings", "Mods", "Quit"]);
         // The Co-op switch off: the column has nothing of co-op.
         let off: Vec<&str> = entries(false, false, false).iter().map(|e| e.label()).collect();
         assert_eq!(off, ["Continue", "Save", "Load", "Photo Mode", "Settings", "Quit"]);
@@ -8324,5 +8417,57 @@ mod tests {
         assert!(buttons.contains(&PauseButton::OverwriteAnswer(false)));
         let details: Vec<String> = app.world_mut().query_filtered::<&Text, With<DetailLine>>().iter(app.world()).map(|t| t.0.clone()).collect();
         assert!(details.contains(&"Overwrite this save?".to_string()), "{details:?}");
+    }
+
+    #[test]
+    fn pause_overlay_hides_right_column_when_active() {
+        let mut app = settings_app(&[("difficulty", "Gameplay")], Page::Main);
+        app.update();
+        let before: Vec<PauseButton> = app.world_mut().query::<&PauseButton>().iter(app.world()).copied().collect();
+        assert!(before.iter().any(|b| matches!(b, PauseButton::Column(_))), "normal Pause shows right column: {before:?}");
+
+        // Simulate spawn_page with `pause_overlay = true` (active StartMenu mod overlay on
+        // Page::Main): the Pause right column and version/report entries must stay hidden.
+        let mut d = drawn_now(app.world_mut());
+        d.pause_overlay = true;
+        let roots: Vec<Entity> = app.world_mut().query_filtered::<Entity, With<PauseRoot>>().iter(app.world()).collect();
+        for e in roots {
+            app.world_mut().despawn(e);
+        }
+        let mut q = bevy::ecs::world::CommandQueue::default();
+        {
+            let world = app.world();
+            let look = world.resource::<PauseLook>();
+            let settings = world.resource::<crate::settings::Settings>().list();
+            let list = LoadList::default();
+            let glyphs = world.resource::<crate::pad::PadGlyphs>();
+            let mut commands = Commands::new(&mut q, world);
+            spawn_page(&mut commands, &d, look, settings, &list, glyphs);
+        }
+        q.apply(app.world_mut());
+
+        let during: Vec<PauseButton> = app.world_mut().query::<&PauseButton>().iter(app.world()).copied().collect();
+        assert!(
+            !during.iter().any(|b| matches!(b, PauseButton::Column(_) | PauseButton::Report)),
+            "active StartMenu Pause overlay must hide right column & report link: {during:?}"
+        );
+
+        // Verify generic `pause_overlay_active` tracks StartMenu column `_enabled == 0`.
+        let mut ui = fnv_ui::Ui::new();
+        let src = fnv_ui::MemSource::default().with(
+            r"menus\options\start_menu.xml",
+            r#"<menu name="StartMenu">
+                <rect name="NOGLOW_BRANCH">
+                    <rect name="main_container"><_enabled>1</_enabled></rect>
+                </rect>
+            </menu>"#,
+        );
+        ui.load_menu(&src, r"menus\options\start_menu.xml").unwrap();
+        ui.update();
+        assert!(!crate::tiles::mods::pause_overlay_active(&ui));
+        let col = ui.find_tile("StartMenu/NOGLOW_BRANCH/main_container").unwrap();
+        ui.set_trait(col, "_enabled", fnv_ui::Value::Num(0.0));
+        ui.update();
+        assert!(crate::tiles::mods::pause_overlay_active(&ui));
     }
 }

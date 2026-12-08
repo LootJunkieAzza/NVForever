@@ -54,6 +54,10 @@ one is broken. Read §1–§4 for how the page works.
    rows hidden so far, where the owner asked: the upscaler's own rows (Upscaling Mode, DLSS
    Model, FSR Library, Anti-Aliasing), Generated Frames, the colour channels unless Custom,
    the controller rows, and Advanced Movement's categories while its Global Toggle is off.
+   The host's co-op choices (friendly fire, extra co-op games, killing NPCs in conversation,
+   asking before players join, sharing quest progress) are not rows of this page or of the launcher:
+   they are rows of the Lobby menu (`lobby_settings.rs`: a table, three tabs, a file of its own,
+   `coop-lobby.ini`), opened by the pause menu's Lobby entry (between Co-op and Photo Mode, with Co-op on).
 7. **Words**: write the label in sentence case; the page shows it in Title Case in English,
    and so in another language until its file has a line for it (`pause::on_page`: the short words a, an, the, and, but, or, nor, for, so, yet, as,
    at, by, in, of, off, on, per, to, via stay lower case inside a label). A word written with
@@ -159,7 +163,7 @@ Audio and Controls, observed in the original's pause menu, 2026-11-09].
 | Display | Screen | `resolution`, `borderless`, `monitor`, `display-sync`, `frame-cap`, `physics-rate`, `ui-scale`, `menu-scale` |
 | Display | Interface | `hud-colour`, `hud-red`, `hud-green`, `hud-blue`, `pipboy-colour`, `pipboy-red`, `pipboy-green`, `pipboy-blue`, `language`, `dynamic-crosshair`, `crosshair-style`, `sneak-gauges`, `location-load-screens` (#3844) |
 | Display | Performance | `fps-counter`, `fps-counter-fps`, `fps-counter-low`, `fps-counter-graph`, `fps-counter-split`, `fps-counter-cpu`, `fps-counter-gpu`, `fps-counter-vram`, `fps-counter-ram`, `fps-counter-loaded`, `fps-counter-upscaling` |
-| Audio | (none) | `volume-master`, `volume-music`, `volume-footstep`, `volume-voice`, `volume-effects`, `volume-radio`, `music`, `voice`, `reverb`, `voice-reverb` |
+| Audio | (none) | `volume-master`, `volume-music`, `volume-footstep`, `volume-voice`, `volume-effects`, `volume-radio`, `music`, `voice`, `reverb`, `voice-reverb`, `sound-occlusion` |
 | Controls | (none) | the Controls tab's own rows (§4), then `button-style`, `aim-assist`, `aim-slowdown`, `aim-lock` |
 | NVF Features | Advanced Movement | `advanced-movement` (the Global Toggle), `movement-weight` (a dropdown, 25-100 %) |
 | NVF Features | Gameplay (after an empty line) | `movement-inertia`, `weapon-handling`, `advanced-recoil`, `sprint` (#3000; not greyed under the Global Toggle, as its neighbours; its binding at the end of Controls › Movement, unbound by default and greyed while off; Run keeps Left Shift, the maintainer's decision on #3002), `poker-tables`, `PipBoyGlance` (the owner's word, 2026-11-27) |
@@ -662,8 +666,8 @@ unavailable and game-GPU wording uses `lang/*.toml`.
 
 | Existing setting | Systems and scope [design: `perf_overlay/usage.rs`] |
 |---|---|
-| `fps-counter-cpu` | Windows PDH machine use and process time; Linux `/proc/stat` machine use and `/proc/self/stat` process time. Other systems show Not available. |
-| `fps-counter-gpu` | Windows PDH busiest engine over all programs. Linux tries runtime NVML, readable amdgpu `gpu_busy_percent`, then DRM client nanosecond counters. Unsupported telemetry shows Not available. |
+| `fps-counter-cpu` | Windows PDH machine use and process time; Linux `/proc/stat` machine use and `/proc/self/stat` process time; macOS `host_statistics(HOST_CPU_LOAD_INFO)` machine use and `getrusage` process time. Other systems show Not available. |
+| `fps-counter-gpu` | Windows PDH busiest engine over all programs. Linux tries runtime NVML, readable amdgpu `gpu_busy_percent`, then DRM client nanosecond counters. macOS reads the first `IOAccelerator`'s `PerformanceStatistics` → `Device Utilization %`, the whole GPU over all programs [observed: Apple M5 Pro, macOS 27.2, `ioreg -r -c IOAccelerator`]. Unsupported telemetry shows Not available. |
 
 [design, #2249] `usage::linux::GPU_SOURCE_ORDER` prefers NVML then amdgpu to keep
 whole-device use where available; DRM is the fallback and shows **game 71%**, for
