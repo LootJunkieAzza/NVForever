@@ -34,7 +34,7 @@ pub mod kind {
     /// 0x14 is the other players' shots' visuals (`Shot`, #6292). Both ways: an impact
     /// (a bullet's spark, decal, blood and sound) that took place in the sender's world
     /// ([`super::Impact`]).
-    pub const IMPACT: u8 = 0x15;
+    pub const IMPACT: u8 = 0x18;
 }
 
 /// The components of a reference.

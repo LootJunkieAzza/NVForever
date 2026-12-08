@@ -160,8 +160,8 @@ A refused action is dropped and counted (`Session::guard_stats`). A guest's stat
 ## Impacts (`nvf_coop::repl::Impact`, nvforever `coop/replication.rs`)
 
 - [design] Every player's game shows and sounds the impacts the others' shots made: the spark
-  or dust on a wall, the decal, the blood on an actor and the sound (item kind 0x15, net
-  `VERSION` 192). Damage is not part of it: it already reaches the host's world as hits.
+  or dust on a wall, the decal, the blood on an actor and the sound (item kind 0x18, net
+  `VERSION` 244). Damage is not part of it: it already reaches the host's world as hits.
 - The item: the IPCT form, the position, the surface normal (a unit vector, within a tenth;
   one that is not does not parse), the reference of the actor struck (0: a surface) and two
   flags (no spray, no decal). The way the shot went is taken as against the normal.
