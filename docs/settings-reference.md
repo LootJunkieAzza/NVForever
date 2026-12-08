@@ -251,8 +251,8 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
 
 ### `dialogue-look`: Turn to Each Other
 
-- On the page: On: at the start of a conversation the actor turns to the player and the view
-  turns to the actor. Off: the actor does not turn; the close-up still aims at the speaker.
+- On the page: On: in a conversation the actor faces the player and the view turns to the
+  actor. Off: no turning; the close-up still aims at the speaker.
 - In full: On: at the start of a conversation the actor turns its head (and, standing, its
   body) to the player, and the view turns to the actor's face. Off: the actor does not
   turn, and without "Close In on the Speaker" neither does the view. With the close-up on
@@ -1002,9 +1002,8 @@ crosshair's own rows the Cross, Dot or Cross and dot style.
 
 ### `fps-counter-gpu`: Counter: GPU use
 
-- On the page: GPU use, read once a second: on Windows the busiest engine across programs;
-  on Linux the whole device's, or the game's own where the driver tells; on macOS the whole
-  GPU's.
+- On the page: GPU use, once a second. Windows: busiest engine of all programs. Linux: whole
+  device, or the game alone if the driver tells. macOS: whole GPU.
 - In full: GPU use, read once a second while shown. Windows: busiest engine across programs.
   Linux: NVIDIA NVML, then amdgpu, then DRM client time. DRM reads game use and says game;
   the other Linux sources read whole-device use. macOS: the GPU driver's whole-GPU utilisation
