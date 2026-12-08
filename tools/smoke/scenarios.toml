@@ -37873,7 +37873,7 @@ args = ["--cell", "Lucky38ControlRoom", "--play", "--pos=1024,-2400,8010", "--he
 run_seconds = 72
 expect = [
   { re = 'idle: NVCRMrHouse01REF plays MrHouseOpen', label = "unseal idle starts" },
-  { re = 'anim object: 0014B095 holds .*hchamberfx\.nif on Bip01 \(hChamberFXAmin, idle 0013A23A\)', count = 1, label = "chamber ANIO attaches once" },
+  { re = 'anim object: 0014B095 holds .*hchamberfx\.nif on Bip01 NonAccum \(hChamberFXAmin, idle 0013A23A\)', count = 1, label = "chamber ANIO attaches once" },
   { re = 'playgroup: hChamberGroundFogREF (plays Forward \(once, 52\.\d+ s\), flag 1|drawn \(enabled at run time\), plays Forward from)', label = "enabled fog starts its Forward sequence" },
   { re = 'vertex morphs: .* GroundFog:0 plays Forward on rig clock', label = "fog geometry receives its Forward sample" },
   { re = 'particles: 0014B095 .*hchamberfx\.nif emits as its SpecialIdle_Wakeup says: 5 of 5 systems', label = "idle KF reaches all five ANIO particle systems" },
