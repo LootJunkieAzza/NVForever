@@ -126,7 +126,8 @@ mod tests {
         assert_eq!(check(&acts, 2, 0, &answer, now), Verdict::Drop(Reason::Rule("drink: no such contest")));
         // The contest queues its invitation; the pump notes the list it sends, whatever ran
         // before it this frame.
-        let mut tables = Tables { on: true, host: true, me: Some(0), ..Default::default() };
+        let mut tables = Tables::default();
+        (tables.on, tables.host, tables.me) = (true, true, Some(0));
         tables.actions_out.push((game::EVERYONE, game::DRINK, invite.encode()));
         note_own_in(&registry, &tables, secs(now));
         assert_eq!(check(&acts, 2, 0, &answer, now), Verdict::Accept);
