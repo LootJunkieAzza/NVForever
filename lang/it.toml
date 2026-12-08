@@ -6,7 +6,7 @@
 name = "Italiano"
 
 [words]
-"Battery: 30 FPS at 33% (SGSR 2 Ultra Performance). Balanced: 30 FPS at 50% (SGSR 2 Performance). Quality: 60 FPS at native resolution (100%). Menus stay at display resolution." = "Battery a 30 FPS e al 33% (SGSR 2 Ultra Performance). Bilanciato a 30 FPS e al 50% (SGSR 2 Performance). Qualità a 60 FPS alla risoluzione nativa (100%). I menu mantengono la risoluzione dello schermo."
+"Battery: 30 FPS, 33% (SGSR 2), Fast shadows. Balanced: 30 FPS, 50% (SGSR 2). Quality: 60 FPS, native (100%). Balanced and Quality use Smooth shadows. Menus stay at display resolution." = "Battery: 30 FPS, 33% (SGSR 2), ombre rapide. Balanced: 30 FPS, 50% (SGSR 2). Quality: 60 FPS, nativo (100%). Balanced e Quality usano ombre morbide. I menu mantengono la risoluzione dello schermo."
 # Load Game: original save import
 "Import original game save" = "Importa un salvataggio originale"
 "Browse for save file..." = "Scegli un file..."
@@ -238,7 +238,6 @@ name = "Italiano"
 "Anti-aliasing" = "Antialiasing"
 "Shadow filtering" = "Filtraggio delle ombre"
 "How the sun's shadow edges are softened: Fast (harder, cheapest), Smooth (as vanilla) or Temporal (grainy unless Anti-aliasing is TAA)." = "Come si ammorbidiscono i bordi delle ombre del sole: Veloce (più netti, il più economico), Morbido (come l'originale) o Temporale (granuloso se l'antialiasing non è TAA)."
-"Battery: 30 FPS, 50% world, Fast shadows. Balanced: 60 FPS, 67% world. Quality: 60 FPS, native. Balanced and Quality use Smooth shadows. Reduced resolutions require FSR." = "Battery: 30 FPS, mondo al 50%, ombre rapide. Balanced: 60 FPS, 67%. Quality: 60 FPS, nativo. Balanced e Quality usano ombre morbide. Le risoluzioni ridotte richiedono FSR."
 "Shadow resolution" = "Risoluzione delle ombre"
 "Size of the sun's and the flashlight's shadow maps: 4096 draws sharper shadows than 2048. It takes more video memory and a little frame rate." = "Dimensione delle mappe d'ombra del sole e della torcia: 4096 disegna ombre più nitide di 2048. Usa più memoria video e costa qualche fotogramma."
 "Ambient occlusion" = "Occlusione ambientale"
