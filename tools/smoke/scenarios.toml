@@ -2663,7 +2663,7 @@ paths = ["engine/nvforever/src/hdr.rs", "engine/nvforever/src/hdr_calibrate.rs",
 env = { NVF_HDR = "1", NVF_PLAY_TEST_SDR_SURFACE = "1" }
 args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12"]
 run_seconds = 12
-expect = ["hdr: this surface offers no Rgba16Float; staying SDR", "hdr: HDR asked for, but this screen offers no HDR (Windows HDR off?)"]
+expect = ["hdr: this surface offers no Rgba16Float; staying SDR", { re = 'hdr: HDR asked for, but (this screen|an X11 window) offers no HDR', label = "the corner text says HDR was asked for and the screen offers none (its reason by window system, #6667)" }]
 forbid = ["hdr: window surface Rgba16Float (scRGB)", "hdr: output on (scRGB)", "Caught rendering error"]
 
 [[scenario]]
