@@ -101,6 +101,12 @@ mimalloc = { version = "0.1", default-features = false, optional = true }
 # player reports (NVF_REPORTS=0) and does not link system OpenSSL.
 ureq = { version = "3", default-features = false, features = ["native-tls-no-default"] }
 
+[target.'cfg(target_os = "ios")'.dependencies]
+# MetalFX upscaling on iPad (metalfx.rs), the same crates and features as macOS's below.
+objc2 = "0.6"
+objc2-metal = { version = "0.3", default-features = false, features = ["std", "MTLDevice", "MTLTexture", "MTLPixelFormat", "MTLResource", "MTLCommandBuffer"] }
+objc2-metal-fx = { version = "0.3", default-features = false, features = ["std", "MTLFXSpatialScaler", "MTLFXTemporalScaler"] }
+
 [target.'cfg(not(target_os = "ios"))'.dependencies]
 # Player reports' CPU and memory lines (reports/mod.rs). [observed] sysinfo 0.39's Apple CPU
 # reader uses macOS-only libc symbols, so iOS builds leave it out and the iOS summary omits

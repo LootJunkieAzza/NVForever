@@ -286,7 +286,7 @@ mod ffx_api;
 mod fg_ui_layer;
 mod frame_gen;
 mod fsr;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 mod metalfx;
 mod upscaler;
 mod speech_look;

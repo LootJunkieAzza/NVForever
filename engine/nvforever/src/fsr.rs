@@ -137,9 +137,9 @@ pub fn metalfx_unavailable(pipeline: bool, support: Option<&MetalFxSupport>) -> 
 /// below 3.2). wgpu-hal asks Metal for 3.2 from macOS 15 on [documented: wgpu-hal
 /// `metal/adapter.rs`, `msl_version`], so this is the same test.
 fn metal_msl_3_2() -> bool {
-    #[cfg(target_os = "macos")]
-    return objc2::available!(macos = 15.0);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    return objc2::available!(macos = 15.0, ios = 18.0);
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     false
 }
 
@@ -208,7 +208,7 @@ impl Plugin for FsrPlugin {
         }
         app.insert_resource(FsrSupport(supported));
         app.insert_resource(FsrPortSupport(port));
-        app.insert_resource(MetalFxSupport(cfg!(target_os = "macos") && metal));
+        app.insert_resource(MetalFxSupport(cfg!(any(target_os = "macos", target_os = "ios")) && metal));
         if !supported {
             info!("FSR 3.1 unavailable: Vulkan native SPIR-V and the required storage/filterable texture formats are needed; using native rendering");
         }
@@ -277,7 +277,7 @@ enum Upscaler {
     /// textures the library has been given to write ([`Upscaler::first_output`]).
     Api { context: Mutex<crate::ffx_api::Upscaler>, depth: wgpu::Texture, failures: AtomicU32, outputs: Mutex<Vec<wgpu::Texture>> },
     /// Apple MetalFX, `NVF_METALFX=temporal|spatial`.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     MetalFx(crate::metalfx::Scaler),
 }
 
@@ -439,7 +439,7 @@ pub(crate) fn fsr_textures(render_size: UVec2, output_size: UVec2) -> [Allocatio
 /// Whether MetalFX should reconstruct the views now (no FidelityFX API library takes them):
 /// a prepared view made the other way is made again, so the setting switches at once.
 fn metalfx_asked(chosen: bool) -> bool {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     if crate::ffx_api::library().is_none() {
         return crate::metalfx::mode_for(chosen).is_some();
     }
@@ -468,9 +468,9 @@ impl PreparedFsr {
 
     /// Whether Apple MetalFX reconstructs the view (macOS).
     fn through_metalfx(&self) -> bool {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
         return matches!(self.upscaler, Upscaler::MetalFx(_));
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
         false
     }
 
@@ -495,7 +495,7 @@ impl PreparedFsr {
                 None
             }
         });
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
         let api = api.or_else(|| {
             let mode = crate::metalfx::mode_for(asked_metalfx).filter(|_| asked_metalfx)?;
             match crate::metalfx::Scaler::new(device, mode, render_size, output_size) {
@@ -711,7 +711,7 @@ pub(crate) fn fsr_pass(
             upscale_span.end(encoder);
             dispatched
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
         Upscaler::MetalFx(scaler) => {
             // The render rectangle of the colour and motion, into MetalFX's render-sized inputs.
             let rect = wgpu::Extent3d { width: prepared.render_size.x, height: prepared.render_size.y, depth_or_array_layers: 1 };
