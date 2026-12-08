@@ -1121,6 +1121,11 @@ pub fn extract_entities_that_need_specializations_removed<M>(
     }
 }
 
+/// Set by runners that execute multiple main-world updates before one extraction.
+/// An absent resource has the usual one-update-per-extraction behavior.
+#[derive(Resource)]
+pub struct FirstRenderSubstep(pub bool);
+
 /// Temporarily stores entities that were determined to either need their
 /// specialized pipelines updated or to have their specialized pipelines
 /// removed.
@@ -1256,11 +1261,15 @@ pub fn check_entities_needing_specialization<M>(
     mut entities_needing_specialization: ResMut<EntitiesNeedingSpecialization<M>>,
     mut removed_mesh_3d_components: RemovedComponents<Mesh3d>,
     mut removed_mesh_material_3d_components: RemovedComponents<MeshMaterial3d<M>>,
+    first_render_substep: Option<Res<FirstRenderSubstep>>,
 ) where
     M: Material,
 {
-    entities_needing_specialization.changed.clear();
-    entities_needing_specialization.removed.clear();
+    if first_render_substep.is_none_or(|step| step.0) {
+        entities_needing_specialization.changed.clear();
+        entities_needing_specialization.removed.clear();
+        seen.clear();
+    }
 
     if !index.initialized {
         index.initialized = true;
@@ -1274,6 +1283,7 @@ pub fn check_entities_needing_specialization<M>(
         }
         for (entity, mesh, mat) in &all_entities {
             index.upsert(entity, mesh.id(), mat.id());
+            seen.insert(entity);
             entities_needing_specialization.changed.push(entity);
         }
         return;
@@ -1290,7 +1300,6 @@ pub fn check_entities_needing_specialization<M>(
         entities_needing_specialization.removed.push(entity);
     }
 
-    seen.clear();
     // Component-level changes use pure `Changed<...>` so Bevy's archetype-table change
     // ticks skip untouched tables in O(1) [design].
     for (entity, mesh, mat) in &changed_only {
@@ -1649,6 +1658,29 @@ pub fn queue_material_meshes(
             alpha_mask_phase.remove(main_entity);
             transmissive_phase.remove(Entity::PLACEHOLDER, main_entity);
             transparent_phase.remove(Entity::PLACEHOLDER, main_entity);
+        }
+
+        // NVForever moving transparent sort (#5340, engine/vendor/README.md): a retained
+        // sorted item keeps the mesh centre it was queued with, and a mesh that only moves
+        // is not queued again, so its sort used where it was when last (re)queued. Every
+        // frame, each retained item's centre is taken again from its current transform.
+        for item in transparent_phase.items.values_mut() {
+            refresh_sort_center(
+                &mut item.sorting_info,
+                item.entity.1,
+                &render_mesh_instances,
+                &mesh_assets,
+                maybe_batched_instance_buffers.as_deref(),
+            );
+        }
+        for item in transmissive_phase.items.values_mut() {
+            refresh_sort_center(
+                &mut item.sorting_info,
+                item.entity.1,
+                &render_mesh_instances,
+                &mesh_assets,
+                maybe_batched_instance_buffers.as_deref(),
+            );
         }
 
         // Fetch the pending mesh material queues for this view.
@@ -2210,6 +2242,34 @@ where
     ) {
         render_material_bindings.unload_material(source_asset, bind_group_allocators);
     }
+}
+
+/// NVForever moving transparent sort (#5340): the sort centre of a retained sorted item
+/// from its mesh's current transform; an item without a mesh instance (not a material
+/// mesh) or one always on top keeps what it has.
+fn refresh_sort_center(
+    sorting_info: &mut TransparentSortingInfo3d,
+    main_entity: MainEntity,
+    render_mesh_instances: &RenderMeshInstances,
+    mesh_assets: &RenderAssets<RenderMesh>,
+    maybe_batched_instance_buffers: Option<&BatchedInstanceBuffers<MeshUniform, MeshInputUniform>>,
+) {
+    let TransparentSortingInfo3d::Sorted { mesh_center, .. } = sorting_info else {
+        return;
+    };
+    let Some(mesh_instance) = render_mesh_instances.render_mesh_queue_data(main_entity) else {
+        return;
+    };
+    let Some(mesh) = mesh_assets.get(mesh_instance.mesh_asset_id()) else {
+        return;
+    };
+    *mesh_center = get_mesh_instance_world_from_local(
+        main_entity,
+        mesh_instance.current_uniform_index,
+        render_mesh_instances,
+        maybe_batched_instance_buffers,
+    )
+    .transform_point3(mesh.aabb_center);
 }
 
 /// Returns the world-from-local transform for the given mesh instance.

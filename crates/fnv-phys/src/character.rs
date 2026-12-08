@@ -99,6 +99,13 @@ pub const CROUCH_HEIGHT_SCALE: f32 = 0.62;
 /// `npc_params` and the synthetic controller tests; not a measured original-game limit.
 pub const ACTOR_MAX_SLOPE_DEG: f32 = 56.0;
 
+/// Steepest slope the player walks up, the default for [`CharacterParams`]
+/// [hypothesis, inside an observed range]: the original's player walked up banks of
+/// 45.1-45.4 degrees and stood below 49.3 and 58.3 (physics.md §6.6, leaving the water),
+/// so its limit lies between 45.4 and 49.3; 47 is the middle. 45 stopped the player on
+/// Lonesome Road's false stair, whose treads are 45.5 degrees (#6041, physics.md §6.9.3).
+pub const PLAYER_MAX_SLOPE_DEG: f32 = 47.0;
+
 /// A dynamic body heavier than this (its Havok mass, as the model stores it) is not
 /// pushed by a character walking into it: the character stops at it as at a wall
 /// [design: the cars (MSTT `Car01`–`Car03`, Havok mass 600–1000) and the motorcycles
@@ -123,7 +130,7 @@ impl Default for CharacterParams {
             bottom_flat: 3.2,
             step_height: 24.0,
             step_width: 22.0,
-            max_slope_deg: 45.0,
+            max_slope_deg: PLAYER_MAX_SLOPE_DEG,
             jump_height: 61.6,
             skin: 0.5,
             max_fall_speed: None,
@@ -178,6 +185,9 @@ pub struct CharacterStep {
     /// Downward speed at touchdown, when this step landed: where the fall met the ground,
     /// not at the step's end, so the same at every physics rate.
     pub landed_speed: Option<f32>,
+    /// This step applied an upward jump impulse.
+    #[serde(skip)]
+    pub jump_started: bool,
     /// Gap kept from the support this step ([`CharacterParams::rest_gap`]).
     pub gap: f32,
     /// Swimming after the step.
@@ -454,8 +464,73 @@ impl PhysWorld {
         c
     }
 
+    /// Visit the solid surfaces at the controller's skin gap and corpse volumes
+    /// within one additional capsule radius. The latter is a proximity channel
+    /// and does not make corpses block the controller.
+    pub fn visit_character_contacts(
+        &self,
+        c: &Character,
+        interested: impl Fn(Owner) -> bool,
+        mut visit: impl FnMut(crate::contacts::ContactSide, bool),
+    ) {
+        let pos = Pose::from_translation(c.center(self.k));
+        let touch = (c.gap.max(c.params.skin) + 0.0625) * self.k;
+        let near_corpse = touch + c.params.radius * self.k;
+        let bounds = c.shape.compute_aabb(&pos).loosened(near_corpse);
+        let filter = QueryFilter::default().exclude_sensors().exclude_rigid_body(c.body);
+        let query = self.w.query_pipeline_with_filter(filter);
+        let mut manifolds: Vec<ContactManifold> = Vec::new();
+        for (handle, collider) in query.intersect_aabb_conservative(bounds) {
+            let Some(owner) = Owner::decode(collider.user_data) else { continue };
+            if !interested(owner) {
+                continue;
+            }
+            let corpse = matches!(owner, Owner::Actor { layer: crate::layers::DEAD_BIP, .. });
+            if !corpse && !solid_owner(Some(owner), c.ignore_layers, c.passes_characters) {
+                continue;
+            }
+            let distance = if corpse { near_corpse } else { touch };
+            manifolds.clear();
+            let _ = DefaultQueryDispatcher.contact_manifolds(
+                &pos.inv_mul(collider.position()), c.shape.as_ref(), collider.shape(),
+                distance, &mut manifolds, &mut None,
+            );
+            if manifolds.iter().any(|m| m.points.iter().any(|p| p.dist <= distance)) {
+                visit(self.contact_side(handle, owner, collider), corpse);
+            }
+        }
+    }
+
     pub fn remove_character(&mut self, c: Character) {
         self.remove_body(c.body);
+    }
+
+    /// Hand character `c` over from world `from` to this one (a seamless door's crossing,
+    /// #5771): its body is taken out of `from` and one with the same parameters put in here,
+    /// its feet at `feet`, moving at `velocity` (horizontal, then vertical, units/s, in this
+    /// world's frame: the caller maps it through the doorway). The rest of its state goes
+    /// with it as it was: on the ground or in the air (the air rules', the landing
+    /// profile's and swimming's state), its switches and counts; the heights it keeps (where
+    /// it walked off, its highest point in the air, a step-up run's base) move with the
+    /// feet. It is no longer held where it got stuck ([`Held`]): it was moved [design,
+    /// #5771].
+    pub fn move_character_to(&mut self, from: &mut PhysWorld, c: Character, feet: [f32; 3], velocity: [f32; 3]) -> Character {
+        from.remove_body(c.body);
+        let rise = feet[2] - c.feet[2];
+        let moved = |z: Option<f32>| z.map(|z| z + rise);
+        let added = self.add_character(c.id, c.params, feet);
+        Character {
+            body: added.body,
+            shape: added.shape,
+            feet,
+            velocity: [velocity[0], velocity[1]],
+            vertical_speed: velocity[2],
+            walked_off_z: moved(c.walked_off_z),
+            air_top_z: moved(c.air_top_z),
+            perch_base: moved(c.perch_base),
+            held: None,
+            ..c
+        }
     }
 
     /// Resize `c`'s capsule height (keeping `c.feet` fixed), for the optional
@@ -604,6 +679,7 @@ impl PhysWorld {
         let dt = self.params.dt;
         let g = self.params.gravity;
         let surface = self.water_surface_for(c.feet);
+        let mut jump_started = false;
         // Out of the water: no water here [hypothesis]. Feet above the surface do not end
         // swimming: placed 101 above an interior's water while swimming the game's player
         // sank at 12 units/s for 10 s, and at Lake Las Vegas it swam on 74 above the
@@ -618,6 +694,7 @@ impl PhysWorld {
             if input.jump && c.feet[2] > s - c.params.float_depth + FLOAT_TOLERANCE {
                 c.swimming = false;
                 c.vertical_speed = (2.0 * g * (c.params.jump_height * c.params.swim_jump_mult).max(0.0)).sqrt();
+                jump_started = c.vertical_speed > 0.0;
             } else {
                 c.vertical_speed = swim_vertical(&c.params, c.feet[2], s, input.vertical, dt);
             }
@@ -631,6 +708,7 @@ impl PhysWorld {
         } else {
             if jumping {
                 c.vertical_speed = (2.0 * g * c.params.jump_height.max(0.0)).sqrt();
+                jump_started |= c.vertical_speed > 0.0;
             }
             let start = c.vertical_speed;
             let (rise, end) = gravity_step(start, g, dt, c.params.max_fall_speed);
@@ -1021,6 +1099,7 @@ impl PhysWorld {
             grounded: c.grounded,
             sliding: moved.is_sliding_down_slope,
             landed_speed,
+            jump_started,
             gap: c.gap,
             swimming: c.swimming,
             touched,
@@ -1128,7 +1207,7 @@ impl PhysWorld {
             c.held_steps += 1;
         }
         let push = Push { kcc: c.controller(self.k), dt, ignore: c.ignore_layers, passes: c.passes_characters, collisions: Vec::new() };
-        let step = CharacterStep { feet: c.feet, grounded: true, sliding: false, landed_speed: None, gap: c.gap, swimming: false, touched };
+        let step = CharacterStep { feet: c.feet, grounded: true, sliding: false, landed_speed: None, jump_started: false, gap: c.gap, swimming: false, touched };
         Some((step, push))
     }
 
@@ -1172,7 +1251,11 @@ pub struct Push {
 /// characters unless it passes through them; never actor hit volumes (shots only,
 /// combat.md §5.2).
 fn solid_for(ignore: crate::layers::LayerSet, passes: bool) -> impl Fn(ColliderHandle, &Collider) -> bool {
-    move |_: ColliderHandle, co: &Collider| match Owner::decode(co.user_data) {
+    move |_: ColliderHandle, co: &Collider| solid_owner(Owner::decode(co.user_data), ignore, passes)
+}
+
+fn solid_owner(owner: Option<Owner>, ignore: crate::layers::LayerSet, passes: bool) -> bool {
+    match owner {
         Some(Owner::Ref { layer, .. }) => !ignore.contains(layer),
         Some(Owner::Actor { .. }) => false,
         Some(Owner::Character { .. }) => !passes,
@@ -1623,5 +1706,65 @@ mod tests {
         assert!(ch.feet[0] > 210.0, "should clear lintel, got x={}", ch.feet[0]);
         assert!(world.set_character_height(&mut ch, HEIGHT), "should stand back up once clear");
         assert!((ch.params.height - HEIGHT).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_character_handed_to_another_world_arrives_as_it_was_and_leaves_the_first() {
+        use crate::world::{Filter, Owner, PhysParams, PhysWorld, RefPose};
+        use fnv_collide::{CollisionObject, Iso, Motion, Shape};
+
+        // A wide static floor, its top at `top`.
+        let floor = |w: &mut PhysWorld, id: u32, top: f32| {
+            let object = CollisionObject {
+                node: None,
+                node_block: 0,
+                node_transform: Iso::IDENTITY,
+                body_transform: Iso::IDENTITY,
+                motion: Motion::Static,
+                layer: 1,
+                mass: 0.0,
+                friction: 0.5,
+                restitution: 0.0,
+                shape: Shape::Box { half_extents: [2000.0, 2000.0, 10.0] }.into(),
+                shell: 0.0,
+                material: None,
+                wind: false,
+            };
+            let pose = RefPose { form_id: id, position: [0.0, 0.0, top - 10.0], rotation: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], scale: 1.0 };
+            w.add_ref(&pose, &[object]);
+            w.step();
+        };
+        let (mut here, mut there) = (PhysWorld::new(PhysParams::default()), PhysWorld::new(PhysParams::default()));
+        floor(&mut here, 1, 0.0);
+        floor(&mut there, 2, 500.0);
+        // A crouched character walking on the first world's floor.
+        let mut ch = here.add_character(7, CharacterParams::default(), [0.0, 0.0, 1.0]);
+        assert!(here.set_character_height(&mut ch, HEIGHT * CROUCH_HEIGHT_SCALE));
+        ch.hold_when_stuck = true;
+        for _ in 0..30 {
+            here.move_character(&mut ch, CharacterInput { velocity: [150.0, 0.0], ..Default::default() });
+            here.step();
+        }
+        assert!(ch.grounded);
+        let left_at = ch.feet;
+        ch.walked_off_z = Some(left_at[2] - 4.0);
+        let params = ch.params;
+
+        let feet = [300.0, -200.0, 501.0];
+        let mut ch = there.move_character_to(&mut here, ch, feet, [0.0, -150.0, 0.0]);
+        assert_eq!(ch.params, params, "the same capsule, crouched");
+        assert_eq!((ch.feet, ch.velocity, ch.vertical_speed), (feet, [0.0, -150.0], 0.0));
+        assert!(ch.grounded && ch.hold_when_stuck);
+        assert_eq!(ch.walked_off_z, Some(feet[2] - 4.0), "the heights it keeps move with the feet");
+        // Gone from the first world: a ray down through where it stood meets the floor.
+        let down = [0.0, 0.0, -1.0];
+        let hit = here.queries().ray([left_at[0], left_at[1], left_at[2] + 300.0], down, 600.0, &Filter::default()).expect("the floor");
+        assert!(matches!(hit.owner, Owner::Ref { form_id: 1, .. }), "{hit:?}");
+        // In the second: the ray meets its capsule, and it walks on at the velocity it was given.
+        let hit = there.queries().ray([feet[0], feet[1], feet[2] + 300.0], down, 600.0, &Filter::default()).expect("the character");
+        assert_eq!(hit.owner, Owner::Character { id: 7 });
+        there.move_character(&mut ch, CharacterInput { velocity: [0.0, -150.0], ..Default::default() });
+        there.step();
+        assert!(ch.feet[1] < feet[1] - 1.0 && (ch.feet[2] - feet[2]).abs() < 5.0, "{:?}", ch.feet);
     }
 }

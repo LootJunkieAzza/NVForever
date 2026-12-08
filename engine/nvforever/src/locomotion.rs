@@ -229,18 +229,7 @@ impl ClipSet {
     pub fn with_replacements_for_stances(&self, ctx: &mut impl ClipSource, skel: &PreparedSkeleton, paths: &[String], stances: &[&str]) -> (ClipSet, usize) {
         let mut set = self.clone();
         let mut n = 0;
-        let stances: Vec<String> = stances.iter().map(|s| s.to_ascii_lowercase()).collect();
-        for p in paths {
-            let p = p.replace('/', "\\");
-            let stem = p.rsplit('\\').next().unwrap_or("").to_ascii_lowercase();
-            let stem = stem.strip_suffix(".kf").unwrap_or(&stem);
-            let Some(m) = Move::ALL.into_iter().find(|m| {
-                let group = m.group().to_ascii_lowercase();
-                stances.iter().any(|stance| stem == format!("{stance}{group}"))
-            }) else {
-                continue;
-            };
-            let path = format!("meshes\\{p}");
+        for (m, path) in replacement_files(paths, stances) {
             let Some(clip) = ctx.clip(&path) else { continue };
             let info = ClipInfo::from_parts(clip.start, clip.stop, &clip.text_keys, clip.accum_track());
             set.clips.insert(m, SetClip { bound: Arc::new(bind_move(skel, clip, m)), info, path });
@@ -396,6 +385,26 @@ impl ClipSet {
     }
 }
 
+/// The files among `paths` (script replacements, under meshes) that take a move of one of
+/// `stances` in [`ClipSet::with_replacements_for_stances`], with that move, as `meshes\…`
+/// paths: those it reads.
+pub fn replacement_files(paths: &[String], stances: &[&str]) -> Vec<(Move, String)> {
+    let stances: Vec<String> = stances.iter().map(|s| s.to_ascii_lowercase()).collect();
+    paths
+        .iter()
+        .filter_map(|p| {
+            let p = p.replace('/', "\\");
+            let stem = p.rsplit('\\').next().unwrap_or("").to_ascii_lowercase();
+            let stem = stem.strip_suffix(".kf").unwrap_or(&stem);
+            let m = Move::ALL.into_iter().find(|m| {
+                let group = m.group().to_ascii_lowercase();
+                stances.iter().any(|stance| stem == format!("{stance}{group}"))
+            })?;
+            Some((m, format!("meshes\\{p}")))
+        })
+        .collect()
+}
+
 /// Apply the in-place policy for the selected move, including script replacements
 /// and hurt/weapon sets (`ClipSet` loaders; animation.md §9.13).
 fn bind_move(skel: &PreparedSkeleton, clip: Arc<nvf_assets::anim_play::Clip>, mv: Move) -> BoundClip {
@@ -544,16 +553,22 @@ struct Under {
 
 /// [design, #2352] Root-free idle at UNDER_PRIORITY. The timing-only source and
 /// bound tracks stay allocated while this Idle plays; masks live beside playback.
-/// The pose-only slot isolates it from every non-pose consumer.
+/// The pose-only slot isolates it from every non-pose consumer but one: its material
+/// tracks, which fill the members of shapes no playing clip drives
+/// (`material_anim::actor_material_values`), so a Securitron's scrolling screen static
+/// and face glow (only `mtidle.kf` keys them) keep running while it moves, turns or
+/// plays a special idle [hypothesis, observer check 169: in the original the idle's
+/// controllers on shapes no other sequence drives go on playing].
 fn under_clip(idle: &BoundClip) -> BoundClip {
     let c = &idle.clip;
     BoundClip {
-        // [design, #2352] Copy timing only; all controller/event payloads start empty.
+        // [design, #2352] Copy timing and material tracks only; controller/event
+        // payloads start empty.
         clip: Arc::new(nvf_assets::anim_play::Clip {
             name: String::new(), start: c.start, stop: c.stop, frequency: c.frequency,
             cycle_type: c.cycle_type, tracks: Vec::new(), priorities: Vec::new(),
             skipped: 0, accum_root: None, text_keys: Vec::new(), visibility: Vec::new(),
-            emitters: Vec::new(), materials: Vec::new(), free: Vec::new(),
+            emitters: Vec::new(), materials: c.materials.clone(), free: Vec::new(),
             free_visibility: Vec::new(), lights: Vec::new(),
         }),
         tracks: idle.tracks.iter().filter(|(i, _, _)| Some(*i) != idle.root).map(|(i, t, _)| (*i, t.clone(), UNDER_PRIORITY)).collect(),
@@ -1990,19 +2005,22 @@ mod tests {
 
         // [design, #2352] Synthetic equal-priority materials compete while the special
         // idle omits the wing. No game tracks or material names are used.
-        let material = |alpha| MaterialTrack {
-            shape: "SyntheticPanel".into(),
+        let on = |shape: &str, alpha| MaterialTrack {
+            shape: shape.into(),
             target: MaterialTarget::Alpha,
             values: Arc::new(ValueTrack::Float(Channel::Static(Some([alpha])))),
             cycle: None,
             priority: 20,
         };
+        let material = |alpha| on("SyntheticPanel", alpha);
         let mut set = (*wing_idle_set()).clone();
         let idle = &mut set.clips.get_mut(&Move::Idle).unwrap().bound;
         let bound_idle = Arc::get_mut(idle).unwrap();
         let track = bound_idle.tracks[0].1.clone();
         let source = Arc::make_mut(&mut bound_idle.clip);
         source.materials.push(material(0.0));
+        // A shape only the idle drives, as a Securitron's screen static in `mtidle.kf`.
+        source.materials.push(on("SyntheticScreen", 0.5));
         // [design, #2352] Populate every non-pose payload with synthetic controllers
         // so a future clone-and-strip fallback cannot silently retain one.
         let shows = BoolTrack { value: Some(false), keys: Vec::new() };
@@ -2030,15 +2048,21 @@ mod tests {
                 let mut special = Arc::try_unwrap(death_clip(9.0)).unwrap();
                 Arc::make_mut(&mut special.clip).materials.push(material(1.0));
                 player.layers[slot] = Some(Layer { clip: Arc::new(special), phase: 0.0, weight: 1.0 });
+                let value = |materials: &[(&str, MaterialTarget, [f32; 3], f32)], shape: &str| materials.iter().find(|(s, ..)| *s == shape).map(|m| m.2[0]);
                 {
                     let mut materials = Vec::new();
                     actor_material_values(&player, &mut materials);
-                    assert_eq!(materials, [("SyntheticPanel", MaterialTarget::Alpha, [1.0; 3], 1.0)]);
+                    assert_eq!(value(&materials, "SyntheticPanel"), Some(1.0));
+                    // Moving, the idle is not among the layers: without the idle under
+                    // them nothing drives the screen (it froze).
+                    assert_eq!(value(&materials, "SyntheticScreen"), (!moving).then_some(0.5), "moving {moving}");
                 }
 
                 let under = lo.under_layer(&mut player).expect("idle fills the omitted wing");
                 let view = &under.clip.clip;
-                assert!(view.materials.is_empty());
+                // The idle's material tracks come along (the one payload kept); they fill
+                // only what no layer drives.
+                assert_eq!(view.materials.len(), 2);
                 assert!(view.text_keys.is_empty());
                 assert!(view.visibility.is_empty());
                 assert!(view.free_visibility.is_empty());
@@ -2050,8 +2074,11 @@ mod tests {
                 player.pose_only = Some(under);
                 let mut materials = Vec::new();
                 actor_material_values(&player, &mut materials);
-                assert_eq!(materials, [("SyntheticPanel", MaterialTarget::Alpha, [1.0; 3], 1.0)]);
-                assert_eq!(lo.set.clips[&Move::Idle].bound.clip.materials.len(), 1);
+                // The special idle still wins the panel; the screen runs on, moving or not.
+                assert_eq!(value(&materials, "SyntheticPanel"), Some(1.0));
+                assert_eq!(value(&materials, "SyntheticScreen"), Some(0.5), "moving {moving}");
+                assert_eq!(materials.len(), 2);
+                assert_eq!(lo.set.clips[&Move::Idle].bound.clip.materials.len(), 2);
                 assert_eq!(player.layers[slot].as_ref().unwrap().clip.clip.materials.len(), 1);
                 let mut bones = Vec::new();
                 player.sample(&mut bones);
