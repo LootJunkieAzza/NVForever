@@ -45,9 +45,9 @@
 //! - Both maps pan while the left button is held on them and the pointer moves (the
 //!   pointer's own movement, not Bevy's drag: the map's nodes are drawn again as the
 //!   highlight box follows the pointer, which ended a drag at once).
-//! - On a controller the right stick moves the highlight box — pushed past an edge it
-//!   pans the map ([`scroll_map`]) — and the left stick's up and down zooms in and out
-//!   smoothly while held ([`stick_cursor`], [`stick_zoom`]).
+//! - On a controller the left stick moves the highlight box — pushed past an edge it
+//!   pans the map ([`scroll_map`]) — and the right stick's up and down zooms in and out
+//!   smoothly while held ([`stick_cursor`], [`stick_zoom`]) (#6675).
 //! - The right pane's objectives (Quests) and note text (Misc) scroll as one
 //!   ([`scroll_pane`]): Page Up/Down (a controller's LB/RB) a window, the wheel over the
 //!   pane, and on a controller the right stick smoothly while held; a new quest or note
@@ -237,10 +237,10 @@ const RESET_CELL_ALPHA: f32 = 0.18;
 /// Each wheel step zooms a map by this factor, between 1 and 4 times [design].
 const ZOOM_STEP: f32 = 1.25;
 const ZOOM: (f32, f32) = (1.0, 4.0);
-/// The controller's right stick moves the map cursor this fast at a full push, canvas
+/// The controller's left stick moves the map cursor this fast at a full push, canvas
 /// units a second (the window is 855 wide) [design].
 const CURSOR_SPEED: f32 = 600.0;
-/// The controller's left stick zooms a map this fast at a full push, wheel steps a
+/// The controller's right stick zooms a map this fast at a full push, wheel steps a
 /// second (the wheel's 1.25 a step, from 1 to 4 times) [design: tuned by playtest to
 /// match the original's zoom feel, observed].
 const ZOOM_STICK_STEPS: f32 = 4.5;
@@ -1922,21 +1922,21 @@ fn take_input(st: &mut DataState, tab: usize, l: &Lists, game: &mut Game, input:
             }
         }
     }
-    // The controller's sticks drive the maps (docs/design/controller.md §3): the right
-    // stick moves the highlight box, the left stick's up and down zooms in and out
-    // smoothly while held [observed: the original].
+    // The controller's sticks drive the maps (docs/design/controller.md §3): the left
+    // stick moves the highlight box, the right stick's up and down zooms in and out
+    // smoothly while held [observed: a player's report of the original, #6675; the
+    // other way round was built first, from a claim with no source recorded].
     if input.bindings.as_ref().is_some_and(|b| b.device == InputDevice::Controller) && (tab == LOCAL || tab == WORLD) {
-        let right = crate::pad::stick(&input.pads, false);
-        let left = crate::pad::stick(&input.pads, true);
+        let (moves, zooms) = map_sticks(crate::pad::stick(&input.pads, true), crate::pad::stick(&input.pads, false));
         let dt = input.time.delta_secs();
-        if right != Vec2::ZERO {
+        if moves != Vec2::ZERO {
             let win = MapView::bare(map_window(st, tab));
-            let (cursor, overflow) = win.stick(st.cursor[tab].unwrap_or(win.mid()), right, dt, CURSOR_SPEED);
+            let (cursor, overflow) = win.stick(st.cursor[tab].unwrap_or(win.mid()), moves, dt, CURSOR_SPEED);
             st.cursor[tab] = Some(cursor);
             scroll_map(st, tab, game, overflow);
         }
-        if left.y != 0.0 {
-            st.magnify[tab] = stick_zoom(st.magnify[tab], left.y, dt);
+        if zooms != 0.0 {
+            st.magnify[tab] = stick_zoom(st.magnify[tab], zooms, dt);
         }
     }
     // On Quests and Misc the right stick's up and down scrolls the right pane smoothly
@@ -2771,7 +2771,13 @@ fn stick_cursor(at: Vec2, v: Vec2, dt: f32) -> (Vec2, Vec2) {
     MapView::bare(hand_built_window()).stick(at, v, dt, CURSOR_SPEED)
 }
 
-/// Zoom `mag` by the left stick's up and down `y` (up positive, in; down out) for `dt`
+/// What the two sticks do on a map: the left one moves the highlight box, the right
+/// one's up and down zooms (#6675).
+fn map_sticks(left: Vec2, right: Vec2) -> (Vec2, f32) {
+    (left, right.y)
+}
+
+/// Zoom `mag` by the right stick's up and down `y` (up positive, in; down out) for `dt`
 /// seconds, smoothly while held, between [`ZOOM`].
 fn stick_zoom(mag: f32, y: f32, dt: f32) -> f32 {
     (mag * ZOOM_STEP.powf(y * ZOOM_STICK_STEPS * dt)).clamp(ZOOM.0, ZOOM.1)
@@ -6371,7 +6377,13 @@ mod tests {
     }
 
     #[test]
-    fn the_left_stick_zooms_in_up_and_out_down() {
+    fn the_left_stick_moves_the_box_and_the_right_one_zooms() {
+        let (left, right) = (Vec2::new(0.5, -0.25), Vec2::new(0.9, 0.75));
+        assert_eq!(map_sticks(left, right), (left, 0.75));
+    }
+
+    #[test]
+    fn the_right_stick_zooms_in_up_and_out_down() {
         assert!(stick_zoom(1.0, 1.0, 1.0) > 1.0);
         assert!(stick_zoom(4.0, -1.0, 1.0) < 4.0);
         assert_eq!(stick_zoom(1.0, 0.0, 1.0), 1.0);
