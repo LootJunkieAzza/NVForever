@@ -101,7 +101,7 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// tables' views), which an older build would ignore without saying so.
 /// 198 adds the host's lobby settings, every row by key ([`crate::repl::Effect::Lobby`],
 /// tag 11), which an older guest cannot unpack.
-/// 222 adds shared loot (item kind 0x14, both ways, [`crate::loot::Loot`]): the host's one
+/// 222 adds shared loot (item kind 0x17, both ways, [`crate::loot::Loot`]): the host's one
 /// copy of every container and body, with the guests' takes and puts decided by the host; the
 /// host's row for it rides the lobby settings (198), and an older host or guest has no such
 /// item, so the two never meet.

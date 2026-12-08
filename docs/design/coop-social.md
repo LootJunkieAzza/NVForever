@@ -200,7 +200,7 @@ ends. Issue #6567.
      pickup the host refuses, or that someone else made first, is given back (`Loose::Refused`).
      The host's own pickup reaches the guests the same way.
   2. **Items on bodies** (NPC and creature corpses): the host's body is the one copy
-     (`nvf_coop::loot`, item kind 0x14, `nvforever`'s `coop::loot`).
+     (`nvf_coop::loot`, item kind 0x17, `nvforever`'s `coop::loot`).
   3. **Items in containers**: the same, the host's container is the one copy.
 - **Opening a container or a body.** A guest's game opens its menu on its own copy at once and tells
   the host (`Loot::Open`); the host checks it (a loaded container that is not locked, or an actor that
@@ -228,5 +228,5 @@ ends. Issue #6567.
   before; the host's world applies the move as a plain add and remove, so a script on the container is
   not run on the host for a guest's take. A guest's put is checked only for form, count and rate (the
   guest's own pockets are its game's).
-- **Wire.** One new reliable item, kind 0x14 (`nvf_coop::loot::Loot`); the setting itself needs no
+- **Wire.** One new reliable item, kind 0x17 (`nvf_coop::loot::Loot`); the setting itself needs no
   wire change. `nvf_coop::net::VERSION` 222.

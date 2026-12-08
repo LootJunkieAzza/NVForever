@@ -33,7 +33,7 @@ pub mod kind {
     pub const BLAST: u8 = 0x13;
     /// Both ways: shared loot, the host's one copy of every container and body
     /// ([`crate::loot::Loot`]).
-    pub const LOOT: u8 = 0x14;
+    pub const LOOT: u8 = 0x17;
 }
 
 /// The components of a reference.
