@@ -2333,6 +2333,69 @@ fn a_crime_against_the_disguise_faction_seen_by_a_member_ends_the_disguise() {
 }
 
 #[test]
+fn killing_a_soldier_outside_the_disguise_faction_seen_by_a_disguise_member_blows_it() {
+    // Owner report 2026-12-08: in NCR armour the player killed Sgt. Kilborn at the
+    // Mojave Outpost and no trooper turned. Kilborn is in NCRFactionNV but not in
+    // ArmorNCRFactionNV; the troopers are in both. A kill of one of the witness's own
+    // people (a shared faction) is a crime against the disguise's people all the same.
+    use fnv_game::crime::faction_flags::TRACK_CRIME;
+    let player = FormId::PLAYER_REF;
+    let (own, helper) = (FormId(OWN_REF), FormId(HELPER_REF));
+    let mut f = fixture();
+    f.data.faction_flags.insert(FormId(RATS), TRACK_CRIME);
+    let mut g = game(&f);
+    only_near(&mut g, &[OWN_REF, HELPER_REF]);
+    // Only the helper wears the disguise faction; Own (Kilborn) is in Rats alone.
+    call(&mut g, ADD_TO_FACTION, HELPER_REF, &[form(IDLERS), num(0.0)]);
+    call(&mut g, SET_ALLY, PLAYER, &[form(PLAYER_FACTION), form(IDLERS), num(1.0), num(1.0)]);
+    assert!(!g.would_attack(helper, player), "fooled");
+    sees_player(&mut g, HELPER_REF);
+    g.player_kills(own);
+    assert!(g.player.enemy_of.contains(&FormId(IDLERS)), "the disguise faction is flagged");
+    assert!(g.would_attack(helper, player), "the witness turns");
+}
+
+#[test]
+fn whoever_detects_the_player_just_after_a_kill_saw_it() {
+    // Owner report 2026-12-08: a sneak kill nobody had the player detected for, but the
+    // shot makes the troopers look; detected within a second of it, they saw it.
+    use fnv_game::crime::faction_flags::TRACK_CRIME;
+    use fnv_game::crime::LATE_WITNESS_SECONDS;
+    let player = FormId::PLAYER_REF;
+    let (own, helper) = (FormId(OWN_REF), FormId(HELPER_REF));
+    let mut f = fixture();
+    f.data.faction_flags.insert(FormId(RATS), TRACK_CRIME);
+    // Detected just after: the murder is seen, the witness turns, the disguise ends.
+    {
+        let mut g = game(&f);
+        only_near(&mut g, &[OWN_REF, HELPER_REF]);
+        call(&mut g, ADD_TO_FACTION, HELPER_REF, &[form(IDLERS), num(0.0)]);
+        call(&mut g, SET_ALLY, PLAYER, &[form(PLAYER_FACTION), form(IDLERS), num(1.0), num(1.0)]);
+        g.player_kills(own);
+        assert!(!g.would_attack(helper, player), "unseen yet");
+        g.time += 0.25;
+        sees_player(&mut g, HELPER_REF);
+        assert_eq!(g.crime_tick(), 1, "the late witness turns");
+        assert!(g.player.enemy_of.contains(&FormId(IDLERS)), "the disguise faction is flagged");
+        assert!(g.would_attack(helper, player));
+        assert_eq!(g.crime_tick(), 0, "once");
+    }
+    // Detected later than that: nobody saw it.
+    {
+        let mut g = game(&f);
+        only_near(&mut g, &[OWN_REF, HELPER_REF]);
+        call(&mut g, ADD_TO_FACTION, HELPER_REF, &[form(IDLERS), num(0.0)]);
+        call(&mut g, SET_ALLY, PLAYER, &[form(PLAYER_FACTION), form(IDLERS), num(1.0), num(1.0)]);
+        g.player_kills(own);
+        g.time += LATE_WITNESS_SECONDS + 0.25;
+        sees_player(&mut g, HELPER_REF);
+        assert_eq!(g.crime_tick(), 0);
+        assert!(!g.player.enemy_of.contains(&FormId(IDLERS)));
+        assert!(!g.would_attack(helper, player), "too late to have seen it");
+    }
+}
+
+#[test]
 fn set_combat_disabled_blocks_combat_entry_allows_being_attacked_and_resets_on_load() {
     use fnv_game::awareness::Change;
     use fnv_game::game::RunCtx;

@@ -110,6 +110,14 @@ reputation.md.
   it saw who hit it), a seen theft or forced lock of their goods, and a caught
   pickpocket. Unseen, the disguise holds. `Game::crime_blows_disguise` (crime.rs). The
   original not probed.
+- **Its own people, whatever they wear** [design: owner report 2026-12-08, #6699]: the
+  victim need not be in the disguise faction itself. A witness in the disguise faction
+  that shares a crime-tracking faction with the victim saw a crime against its own
+  people: Sgt. Kilborn (vMojaveKilbornREF) is in NCRFactionNV and ArmorNCRFactionNVEnemy,
+  not in ArmorNCRFactionNV, while the Mojave Outpost troopers and Ranger Ghost are in
+  NCRFactionNV and ArmorNCRFactionNV [observed: `fnvtool actor factions`]. Killing him in
+  NCR armour before them flags ArmorNCRFactionNV as well. Those who turn to look at the
+  shot count as witnesses (crime-karma.md §3.6, late witnesses).
 
 ## 4. Alarms and the disguise [design]
 

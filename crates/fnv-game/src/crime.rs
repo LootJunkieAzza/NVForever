@@ -277,6 +277,9 @@ pub enum Note {
     /// A seen theft or kill raised the player's infamy with `reputation`
     /// (`functions::crime_infamy`).
     Infamy { reputation: FormId, before: f64, after: f64 },
+    /// Actors that came to detect the player just after a kill or an assault
+    /// ([`LATE_WITNESS_SECONDS`]) saw it after all: `seen_by`, of whom `hostile` turned.
+    LateWitnesses { kind: Kind, victim: FormId, seen_by: Vec<FormId>, hostile: Vec<FormId> },
 }
 
 /// The settings of karma and crime (§1, §4) with the values FalloutNV.esm gives them
@@ -344,6 +347,26 @@ const EXPIRY_SLACK_DAYS: f64 = 1e-4;
 /// Murdering a Neutral NPC costs this share of `fKarmaModKillingEvilActor` [design].
 pub const NEUTRAL_MURDER_SHARE: f64 = 0.25;
 
+/// Seconds of game time after a kill or an assault in which an actor that comes to detect
+/// the player still counts as a witness of it ([`Game::crime_tick`]): the shot that made
+/// the crime is what makes those near look, and the detection it raises is measured
+/// after the crime is judged [design: owner report 2026-12-08 (#6699), Sgt. Kilborn shot at the
+/// Mojave Outpost in NCR armour while no trooper had the player detected beforehand;
+/// docs/spec-notes/crime-karma.md §3.8]. A silenced or unheard kill stays unseen.
+pub const LATE_WITNESS_SECONDS: f64 = 1.0;
+
+/// A kill or an assault of the last [`LATE_WITNESS_SECONDS`], for its late witnesses.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RecentCrime {
+    pub kind: Kind,
+    pub victim: FormId,
+    /// Whether it was a murder: late witnesses who care turn on the player.
+    pub murder: bool,
+    pub at: f64,
+    /// Who saw it already (the victim too).
+    pub seen: Vec<FormId>,
+}
+
 /// The karma for the player's kill of an actor of `alignment` (the kill's,
 /// [`Game::kill_alignment`]): an Evil NPC gives `fKarmaModKillingEvilActor` (+100), a
 /// Very Evil NPC gives `fKarmaModKillingVeryEvilActor` (+2 in FalloutNV.esm), a Very Good
@@ -388,6 +411,8 @@ pub struct Crimes {
     pub no_alarm_cell: Option<FormId>,
     /// The current crime victim (IsActorAVictim).
     pub victim: Option<FormId>,
+    /// Kills and assaults still taking late witnesses ([`LATE_WITNESS_SECONDS`]).
+    pub recent: Vec<RecentCrime>,
     itr_dispatching_witnesses: bool,
     itr_trespass_reported_at: BTreeMap<FormId, f64>,
     /// A drink from owned water has been counted as a crime in the hold of Activate that
@@ -578,7 +603,7 @@ impl Game<'_> {
     pub(crate) fn crime_turn(&mut self, actor: FormId, kind: Kind) -> bool {
         self.count_crime(actor, kind);
         let against = factions_of(self, actor);
-        self.crime_blows_disguise(&against, &[actor]);
+        self.crime_blows_disguise(actor, &against, &[actor]);
         self.turn_on_player(actor, kind)
     }
 
@@ -843,7 +868,7 @@ impl Game<'_> {
         // Seen by the owner's people, it ends a disguise as theirs (`crime_blows_disguise`):
         // an NPC owner's factions, or a faction owner's witnesses' own.
         let against: Vec<FormId> = if self.is_faction(o.owner) { owners.iter().flat_map(|&w| factions_of(self, w)).collect() } else { factions_of(self, o.owner) };
-        self.crime_blows_disguise(&against, &owners);
+        self.crime_blows_disguise(o.owner, &against, &owners);
         let seen = !seen_by.is_empty();
         self.itr_witnessed(kind, Some(o.owner), &seen_by);
         self.crimes.notes.push(Note::Crime { kind, victim: Some(o.owner), seen_by, hostile });
@@ -892,7 +917,13 @@ impl Game<'_> {
         if !aggressor {
             let seen_by: Vec<FormId> = self.crime_witnesses().into_iter().filter(|&w| w != victim).collect();
             let against = factions_of(self, victim);
-            self.crime_blows_disguise(&against, &seen_by);
+            self.crime_blows_disguise(victim, &against, &seen_by);
+            // Those who look round at the shot see it too (`crime_tick`).
+            let mut seen = seen_by;
+            seen.push(victim);
+            let at = self.time;
+            self.crimes.recent.retain(|r| r.victim != victim);
+            self.crimes.recent.push(RecentCrime { kind: Kind::Murder, victim, murder, at, seen });
         }
         let name = self.data.name(victim);
         // Karma by the victim's own record (§4.1): murder stays judged by its alignment
@@ -919,10 +950,20 @@ impl Game<'_> {
                 self.say_no_crime(w, Kind::Murder);
             }
         }
+        let hostile = self.murder_seen_by(victim, &seen_by);
+        self.itr_witnessed(Kind::Murder, Some(victim), &seen_by);
+        self.crimes.notes.push(Note::Crime { kind: Kind::Murder, victim: Some(victim), seen_by, hostile });
+        change
+    }
+
+    /// The murder of `victim` seen by `seen_by`: the witnesses who care (its allies and
+    /// friends) turn on the player, and the player becomes an enemy of its crime-tracking
+    /// factions. Returns those who turned.
+    fn murder_seen_by(&mut self, victim: FormId, seen_by: &[FormId]) -> Vec<FormId> {
         let mut hostile = Vec::new();
         // A witness who cares, turned now or a crime enemy already.
         let mut cared = false;
-        for &w in &seen_by {
+        for &w in seen_by {
             if matches!(self.reaction_to(w, victim), ALLY | FRIEND) {
                 cared = true;
                 if self.turn_on_player(w, Kind::Murder) {
@@ -942,9 +983,40 @@ impl Game<'_> {
                 }
             }
         }
-        self.itr_witnessed(Kind::Murder, Some(victim), &seen_by);
-        self.crimes.notes.push(Note::Crime { kind: Kind::Murder, victim: Some(victim), seen_by, hostile });
-        change
+        hostile
+    }
+
+    /// Late witnesses ([`LATE_WITNESS_SECONDS`]): each kill or assault of the last second
+    /// is seen by whoever detects the player now and had not seen it, as if there when
+    /// it happened: the disguise rule ([`Game::crime_blows_disguise`]) and, for a murder,
+    /// the witnesses who care. Older crimes are dropped. Returns how many turned.
+    fn late_witnesses(&mut self) -> usize {
+        if self.crimes.recent.is_empty() {
+            return 0;
+        }
+        let now = self.time;
+        self.crimes.recent.retain(|r| now >= r.at && now - r.at <= LATE_WITNESS_SECONDS);
+        if self.crimes.recent.is_empty() {
+            return 0;
+        }
+        let witnesses = self.crime_witnesses();
+        let mut turned = 0;
+        for i in 0..self.crimes.recent.len() {
+            let r = &self.crimes.recent[i];
+            let (kind, victim, murder) = (r.kind, r.victim, r.murder);
+            let new: Vec<FormId> = witnesses.iter().copied().filter(|w| !r.seen.contains(w)).collect();
+            if new.is_empty() {
+                continue;
+            }
+            self.crimes.recent[i].seen.extend(new.iter().copied());
+            let against = factions_of(self, victim);
+            self.crime_blows_disguise(victim, &against, &new);
+            let hostile = if murder { self.murder_seen_by(victim, &new) } else { Vec::new() };
+            turned += hostile.len();
+            self.itr_witnessed(kind, Some(victim), &new);
+            self.crimes.notes.push(Note::LateWitnesses { kind, victim, seen_by: new, hostile });
+        }
+        turned
     }
 
     /// A crime against the factions `against` seen by `seen_by` ends the player's disguise:
@@ -955,20 +1027,39 @@ impl Game<'_> {
     /// itself outranks its friendship (`player_enemy_of_factions`), so its members that
     /// are no friends of the player otherwise attack [design: owner 2026-12-02, "any crime
     /// against the faction the player is disguised as, seen by a member of the same
-    /// disguise, ends the disguise"; the original not probed]. The player's own factions
-    /// are left out. Returns how many factions it flagged.
-    pub(crate) fn crime_blows_disguise(&mut self, against: &[FormId], seen_by: &[FormId]) -> usize {
+    /// disguise, ends the disguise"; the original not probed]. The victim need not be in
+    /// the friendly faction itself: a witness in it that shares a crime-tracking faction
+    /// with the victim saw a crime against its own people (Sgt. Kilborn is in NCRFactionNV
+    /// and not in ArmorNCRFactionNV, the troopers in both; owner report 2026-12-08)
+    /// [design]. The player's own factions are left out. Returns how many factions it
+    /// flagged.
+    pub(crate) fn crime_blows_disguise(&mut self, victim: FormId, against: &[FormId], seen_by: &[FormId]) -> usize {
         if seen_by.is_empty() || against.is_empty() {
             return 0;
         }
         let mine = factions_of(self, FormId::PLAYER_REF);
-        let blown: Vec<FormId> = against
-            .iter()
-            .copied()
-            .filter(|f| !mine.contains(f) && !self.player.enemy_of.contains(f))
-            .filter(|&f| mine.iter().any(|&p| matches!(crate::functions::actor::reaction(self, f, p), ALLY | FRIEND)))
-            .filter(|&f| seen_by.iter().any(|&w| w != FormId::PLAYER_REF && factions_of(self, w).contains(&f)))
-            .collect();
+        // The victim's crime-tracking factions: its people, whoever wears what.
+        let people: Vec<FormId> = against.iter().copied().filter(|&f| !mine.contains(&f) && self.faction_flags(f) & faction_flags::TRACK_CRIME != 0).collect();
+        let mut blown: Vec<FormId> = Vec::new();
+        for &w in seen_by {
+            if w == FormId::PLAYER_REF {
+                continue;
+            }
+            let theirs = factions_of(self, w);
+            // One of the victim's own people, when not the victim itself.
+            let kin = w != victim && theirs.iter().any(|f| people.contains(f));
+            for &f in &theirs {
+                if blown.contains(&f) || mine.contains(&f) || self.player.enemy_of.contains(&f) {
+                    continue;
+                }
+                if !(against.contains(&f) || kin) {
+                    continue;
+                }
+                if mine.iter().any(|&p| matches!(crate::functions::actor::reaction(self, f, p), ALLY | FRIEND)) {
+                    blown.push(f);
+                }
+            }
+        }
         for &f in &blown {
             self.make_player_enemy_of(f);
         }
@@ -1164,8 +1255,12 @@ impl Game<'_> {
             seen_by.push(victim);
         }
         let against = factions_of(self, victim);
-        self.crime_blows_disguise(&against, &seen_by);
+        self.crime_blows_disguise(victim, &against, &seen_by);
         self.itr_witnessed(Kind::Assault, Some(victim), &seen_by);
+        // Those who look round at the blow see it too (`crime_tick`).
+        let at = self.time;
+        self.crimes.recent.retain(|r| r.victim != victim || r.kind != Kind::Assault);
+        self.crimes.recent.push(RecentCrime { kind: Kind::Assault, victim, murder: false, at, seen: seen_by });
     }
 
     /// The player ate `victim`'s corpse (Cannibal, `crate::activate_choices`): "a crime
@@ -1205,10 +1300,12 @@ impl Game<'_> {
         (!self.cell_public(cell) && !self.counts_as_owner(FormId::PLAYER_REF, &o)).then_some((cell, o))
     }
 
-    /// After a round of detection measurements: trespass warnings and attacks (module
-    /// notes). Returns how many actors turned on the player.
+    /// After a round of detection measurements: late witnesses of a kill or an assault
+    /// ([`LATE_WITNESS_SECONDS`]), trespass warnings and attacks (module notes). Returns
+    /// how many actors turned on the player.
     pub fn crime_tick(&mut self) -> usize {
         self.expire_crimes();
+        let late = self.late_witnesses();
         let s = self.crime_settings();
         let now = self.time;
         // The No Alarm door's excuse ends once the player is out of its cell.
@@ -1228,8 +1325,8 @@ impl Game<'_> {
             self.crimes.warnings.clear();
         }
         self.crimes.warning_now.clear();
-        let Some((_, o)) = here else { return 0 };
-        let mut turned = 0;
+        let Some((_, o)) = here else { return late };
+        let mut turned = late;
         // The owner's people that ignore crime say TrespassNoCrime, once per warning
         // interval (#974).
         for w in self.crime_ignorers() {

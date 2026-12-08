@@ -279,6 +279,13 @@ fn show_notes(
                 info!("crime: the player {what} {} (owned by {})", g.data.name(cell), g.data.name(owner));
             }
             Note::NoAlarm { door, cell } => info!("crime: the player came through {door}, a No Alarm door, into {}: no trespass alarm there", g.data.name(cell)),
+            // Those who looked round at the shot (`fnv_game::crime::LATE_WITNESS_SECONDS`).
+            Note::LateWitnesses { kind, victim, seen_by, hostile } => {
+                stats.turned += hostile.len();
+                let seen: Vec<String> = seen_by.iter().map(|&w| name(g, w)).collect();
+                let turned: Vec<String> = hostile.iter().map(|&w| name(g, w)).collect();
+                info!("crime: {} against {} seen just after by [{}]; turned on the player: [{}]", kind.name(), name(g, victim), seen.join(", "), turned.join(", "));
+            }
         }
     }
 }

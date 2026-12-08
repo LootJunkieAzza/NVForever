@@ -236,6 +236,16 @@ turn.
   last second, `fnv_game::detection`), alive, conscious, not the player's teammate, not
   ignoring crime [documented: Steal "if they notice you stealing", HelpCrime "sees";
   IgnoreCrime; hypothesis: "sees" is the band Detected].
+- **Late witnesses** [design: owner report 2026-12-08, #6699]: a kill (not in
+  self-defence) or an assault is also seen by whoever comes to detect the player within
+  `LATE_WITNESS_SECONDS` (1 s of game time) after it and had not seen it, as if there
+  when it happened: for a murder the ones who care turn and the victim's crime-tracking
+  factions flag the player (§3.4), and both crimes end a faction disguise
+  (disguises.md §3). The shot is what makes those near look: its noise counts in the
+  next detection round (four a second), after the crime was judged, so a sneak kill
+  with a loud gun was seen by nobody before this. A silenced or unheard kill stays
+  unseen. `Game::crime_tick` (`late_witnesses`); the log line reads "seen just after
+  by". The original not probed.
 - An actor that turns becomes a **crime enemy** (GetActorCrimePlayerEnemy): it attacks the
   player whatever its aggression and whatever the faction reactions say [design, as an
   assaulted actor's grudge]. Unaggressive owners fight too; fleeing for help is combat
