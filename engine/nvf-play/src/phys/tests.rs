@@ -796,7 +796,8 @@ fn a_followed_made_body_is_built_again_once_it_rests_not_every_frame() {
     }
     assert_eq!(p.reposes, 0, "no build while the host's pose moves");
     assert!(p.repose_waiting(id));
-    let rest = frames as f64 * dt + super::REPOSE_SETTLE;
+    // A little past the wait: the sum of the frame times is not exact.
+    let rest = frames as f64 * dt + super::REPOSE_SETTLE + 1e-6;
     p.flush_reposes(&LoadCtx { d: &d, sim: &sim, data: None }, rest);
     assert_eq!(p.reposes, 1, "built once where it rests");
     assert!(!p.repose_waiting(id));
