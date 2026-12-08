@@ -931,6 +931,14 @@ view-dependent factor once per fragment and reuses it across its direct lights.
 Skin, hair and transmissive shading use their own parameters through the
 shared diffuse BRDF and compute their dielectric transmission locally.
 
+Conservative clip-space depth projection for reflection occlusion ([design,
+#5864 / #5939]): `src/render/mesh_preprocess.wesl` projects OBB corners directly
+through `clip_from_world` (`previous_view_uniforms.clip_from_world` or
+`view.clip_from_world`) instead of assuming a standard view-space AABB projection,
+tracks near-plane crossings (`crosses_near`), and biases reverse-Z `max_depth_ndc`
+conservatively by six float steps across exponent boundaries so two-phase GPU
+occlusion culling works safely on oblique-clipped water reflection cameras.
+
 ## bevy_light 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
 Vendored 2026-11-18. The first (shadow caster candidates, for
