@@ -423,6 +423,12 @@ pub(in crate::pipboy) fn systems() -> bevy::ecs::schedule::ScheduleConfigs<bevy:
 }
 
 /// Resolve the linked arrival before offering the confirmed trip to ITR.
+///
+/// A trip to a co-op player's head goes straight on: its reference is that player's
+/// stand-in, not one of the map's markers and not a placed reference with an arrival, so
+/// there is no marker to offer; [`go`] works that trip out and refuses it by its own rules
+/// [design].
+#[allow(clippy::too_many_arguments)]
 fn approve_confirmed(
     mut confirmed: MessageReader<FastTravelConfirmed>,
     state: Option<Res<DataState>>,
@@ -431,8 +437,13 @@ fn approve_confirmed(
     location: Res<Location>,
     mut script: Option<ResMut<ScriptState>>,
     mut approved: MessageWriter<FastTravelGo>,
+    mates: Option<Res<crate::coop_mates::SocialMates>>,
 ) {
     let Some(&FastTravelConfirmed(marker)) = confirmed.read().last() else { return };
+    if mates.as_deref().is_some_and(|m| m.mates.iter().any(|x| x.reference == marker)) {
+        approved.write(FastTravelGo(marker));
+        return;
+    }
     let Some(st) = state.as_deref() else { return };
     if !st.markers.iter().flatten().any(|m| m.form == marker) {
         return;
@@ -618,6 +629,38 @@ pub fn depart(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What [`approve_confirmed`] passes on for a Yes to `marker`, with `mates` in the game.
+    fn approved_for(marker: u32, mates: Option<crate::coop_mates::SocialMates>) -> Vec<u32> {
+        #[derive(Resource, Default)]
+        struct Went(Vec<u32>);
+        let mut app = App::new();
+        app.add_message::<FastTravelConfirmed>()
+            .add_message::<FastTravelGo>()
+            .init_resource::<Went>()
+            .insert_resource(SimState::over_placed([]))
+            .init_resource::<PhysState>()
+            .insert_resource(Location { world: 0xDA726, interior: None })
+            .add_systems(Update, (approve_confirmed, |mut goes: MessageReader<FastTravelGo>, mut went: ResMut<Went>| went.0.extend(goes.read().map(|g| g.0))).chain());
+        if let Some(m) = mates {
+            app.insert_resource(m);
+        }
+        app.world_mut().write_message(FastTravelConfirmed(marker));
+        app.update();
+        std::mem::take(&mut app.world_mut().resource_mut::<Went>().0)
+    }
+
+    #[test]
+    fn a_confirmed_trip_to_a_players_head_goes_on() {
+        use crate::coop_mates::{Mate, SocialMates};
+        // The stand-in's reference is no map marker (no Pip-Boy data is even open here).
+        let mate = 0xFE00_C001;
+        let mates = SocialMates { me: Some(0), interior: false, mates: vec![Mate { id: 1, name: "Two".into(), reference: mate, ..Default::default() }] };
+        assert_eq!(approved_for(mate, Some(mates.clone())), vec![mate]);
+        // Any other reference that is no marker still stops here, in co-op or not.
+        assert_eq!(approved_for(0x1234, Some(mates)), Vec::<u32>::new());
+        assert_eq!(approved_for(mate, None), Vec::<u32>::new());
+    }
 
     #[test]
     fn a_trip_to_a_player_lands_to_its_right() {
