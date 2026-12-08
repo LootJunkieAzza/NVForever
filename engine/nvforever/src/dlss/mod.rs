@@ -76,12 +76,7 @@
 //! - **Evaluate** ([`dlss_pass`], DLSS's own pass, where `fsr::fsr_pass` sits for FSR: after the
 //!   ambient occlusion, before bloom, the bright pass and the other full-resolution effects): the
 //!   common corrected depth, one DLSS evaluate (`evaluate.rs` says the order), the scene's alpha
-//!   restored where a shape marks it, the depth expanded. No FSR state is made for it.
-//!   `eWarnOutOfVRAM` is not a failure: Streamline gives it only after an evaluate that
-//!   returned `eOk`, when its VRAM budget reads 0 bytes left [documented:
-//!   `source/plugins/sl.common/commonInterface.cpp`, `slEvaluateFeatureInternal`], so DLSS's
-//!   output is kept and the warning counted (#6612: taken as a failure, it turned DLSS off for
-//!   the session near a full GPU). Any other
+//!   restored where a shape marks it, the depth expanded. No FSR state is made for it. Any
 //!   failure: the common spatial fallback draws that frame and the history is invalidated;
 //!   [`FAILED_FRAMES`] frames running without DLSS's output and DLSS is unavailable for the
 //!   session ([`session_state`]): the status then draws the camera natively. FSR's frame

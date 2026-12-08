@@ -3570,7 +3570,7 @@ impl Vm<'_, '_> {
             // SetTextInputString `"text" values…`] (fnv_game::nvse_jip12).
             "settextinputstring" => Some(0),
             "showtextinputmenu" => Some(3),
-            "setuistringex" | "setuistringalt" | "injectuicomponent" | "attachuicomponent" | "modelhasblock" | "cccsetstring" => Some(1),
+            "setuistringex" | "setuistringalt" | "injectuicomponent" | "attachuicomponent" | "modelhasblock" => Some(1),
             _ => None,
         };
         if let Some(at) = format_at {
@@ -3950,9 +3950,7 @@ impl Vm<'_, '_> {
             // null/empty receiver continues safely without mutating anything or falling
             // back to implicit self; a non-CLAS or null class argument aborts the script
             // at runtime in both strict and default modes.
-            // [design, #5737] SpawnTempParticle reaches the host even with a null
-            // receiver so NVForever can report its own missing-caller diagnostic.
-            "setclass" | "spawntempparticle" => {
+            "setclass" => {
                 let on = match &c.on {
                     Some(e) => Some(self.xeval(e)?.value()?),
                     None => None,
@@ -3964,7 +3962,7 @@ impl Vm<'_, '_> {
                         other => self.xeval(other)?,
                     });
                 }
-                if lname == "setclass" && on.is_some_and(|v| v.as_form().is_none()) {
+                if on.is_some_and(|v| v.as_form().is_none()) {
                     self.host.no_reference_call(&lname, on, c);
                     return Ok(XVal::Num(0.0));
                 }

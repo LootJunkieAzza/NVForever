@@ -812,19 +812,6 @@ pub fn game_affine(e: Entity, transforms: &Query<&Transform>, parents: &Query<&C
     m
 }
 
-/// Whether `e` hangs under `root`.
-pub(crate) fn under(e: Entity, parents: &Query<&ChildOf>, root: Entity) -> bool {
-    let mut at = parents.get(e).ok().map(ChildOf::parent);
-    for _ in 0..256 {
-        match at {
-            Some(p) if p == root => return true,
-            Some(p) => at = parents.get(p).ok().map(ChildOf::parent),
-            None => return false,
-        }
-    }
-    false
-}
-
 #[allow(clippy::too_many_arguments)]
 fn systems_of<'a>(
     p: &'a mut Particles,
@@ -957,7 +944,6 @@ fn emit(
     transforms: Query<&Transform>,
     parents: Query<&ChildOf>,
     body: Option<Res<crate::player_body::PlayerBody>>,
-    staged_root: Query<Entity, (With<crate::world::StagedRoot>, With<Children>)>,
 ) {
     let world_root = root.single().ok();
     // The camera in game space: emitters nearest it are served first.
@@ -978,10 +964,6 @@ fn emit(
     // but makes nothing. Not in its first frame, before its visibility was worked out:
     // a muzzle flash lives one frame [design].
     let hidden = |age: f32, v: Option<&InheritedVisibility>| age > 0.0 && v.is_some_and(|v| !v.get());
-    // [design, #5771] The staged place's emitters (under the other world root, the far side
-    // of a seamless door) give birth to nothing until their place is the current one.
-    let staged_root = staged_root.single().ok();
-    let staged = |e: Entity| staged_root.is_some_and(|s| under(e, &parents, s));
     // [design: effect_shaders::player_addon] A player's hidden part suppresses births
     // immediately, including an emitter's first frame before visibility propagates.
     let part_seen = |part: Option<&crate::effect_shaders::PlayerEffectEmitter>| part.is_none_or(|part| body.as_deref().is_some_and(|b| b.sees_effect(part.0)));
@@ -990,7 +972,7 @@ fn emit(
             if let Some(r) = em.placed {
                 p.placed_seen.insert(r);
             }
-            if part_seen(part) && !hidden(em.age, v) && !staged(e) {
+            if part_seen(part) && !hidden(em.age, v) {
                 sources.push((e, Key { source: Source::Addon(em.index), instance: None }, em.age, em.placed, None, None, (1.0, false), None, None));
             }
             em.age += dt;
@@ -1036,7 +1018,7 @@ fn emit(
         }
         // A held model whose clips switch nothing on costs nothing.
         let idle = em.driven.as_ref().is_some_and(HashMap::is_empty);
-        if part_seen(part) && !hidden(em.age, v) && !idle && !(em.space_root.is_none() && staged(e)) {
+        if part_seen(part) && !hidden(em.age, v) && !idle {
             sources.push((e, Key { source: Source::Model(em.path.clone()), instance }, em.age, em.placed, drive, em.driven.clone(), (em.size.max(0.0), em.scale_radius_with_holder), em.layer.clone(), em.space_root));
         }
         em.age += dt;

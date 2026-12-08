@@ -160,3 +160,11 @@ A guest's save never makes the host write a save of its own (`Progress::Save`, h
 - A player who is lost (no packets for a while) does not count as in play, so a dropped connection cannot keep the world running or hold it paused.
 - The symbol: two bars at the top left, shown while the whole world is paused.
 - The in-menu state travels as `more_flag::IN_MENU` in a player's state (protocol version 156); an older build refuses the join.
+
+## A script's own death of the player (`[design]`, #6601)
+
+- In the original, a player's death is a reload, so a script that kills the player and then tears down its own state (stops its quest, zeroes its counters) never lives on in that state. In co-op the player comes back in the same game, by a revive or a respawn, and the script's work after the kill would stay done: the quest stopped for good.
+- **Rule [design]:** when a script of a quest, reference or item runs `KillActor` on the player in a co-op game, the game keeps what that script owns as it stood just before the kill: its quest's state (running, stages, objectives, delay) and its script's variables. When the player is brought back, by a revive or a respawn alike, that is put back (`fnv_game::resurrect`, `Game::restore_scripted_death`, called by `nvforever`'s `coop.rs` in both places), which is where a reload would leave the script. The restore comes before the resurrection and is given once; a death no script caused keeps nothing. Only the killing script's own quest and variables are put back: other quests, the world and the other players are not rolled back.
+- General: no quest or add-on is named. It covers any quest, object or item script of any plugin that ends the player and then clears up after itself.
+- **Why not "a scripted death is not revivable" [design]:** the respawn path would need the same restore to bring the quest back, so doing the restore once covers both ways back, and a down stays a down for every cause (no change to who may revive whom, no wire change).
+- Single player is unchanged: nothing is kept outside a co-op game.

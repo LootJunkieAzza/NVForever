@@ -70,7 +70,6 @@ def main() -> None:
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--gradle", default="gradle")
     parser.add_argument("--check", action="store_true")
-    parser.add_argument("--release", action="store_true", help="Use Cargo's release profile for the native library")
     parser.add_argument("--tests", action="store_true", help="Cross-check authored engine tests (does not execute them)")
     parser.add_argument("--gradle-build-dir", type=Path, help="Optional separate Gradle output/cache directory")
     args = parser.parse_args()
@@ -89,15 +88,12 @@ def main() -> None:
                "-p", package, "--lib", "--target", TARGET, "--locked"]
     if args.tests:
         command.append("--tests")
-    if args.release:
-        command.append("--release")
-    elif not args.check:
+    if not args.check:
         command.extend(["--profile", "android-dev"])
     subprocess.run(command, cwd=ROOT, env=env, check=True)
     if args.check:
         return
-    profile = "release" if args.release else "android-dev"
-    library = args.target_dir / TARGET / profile / "libnvf_android.so"
+    library = args.target_dir / TARGET / "android-dev/libnvf_android.so"
     libraries = ROOT / "native-libs/arm64-v8a"
     libraries.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(library, libraries / library.name)

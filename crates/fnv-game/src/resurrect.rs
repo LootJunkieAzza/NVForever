@@ -46,6 +46,15 @@
 //!   resurrect"]. (With 1 the original showed a torn body in the air for a second or two,
 //!   GetKnockedState 0, then the actor walking on [observed: rs1 screenshots]; not
 //!   copied.)
+//! - **A script's own death** [design: co-op only, #6601]: in the original the player's death
+//!   is a reload, so a script that kills the player and then tears down its own state (stops
+//!   its quest, zeroes its counters) never lives on in that state. A co-op revive or respawn
+//!   brings the player back in the same game, with the script's work after the kill done.
+//!   So when a script of a quest, reference or item runs `KillActor` on the player in a co-op
+//!   game, the state it owns (its quest's [`QuestState`], its instance's variables) is kept as
+//!   it stood just before the kill ([`Game::note_scripted_player_kill`]), and the co-op layer
+//!   gives it back when the player is brought back ([`Game::restore_scripted_death`]), which
+//!   is where a reload would leave it. General: no quest is named. Nothing else is rolled back.
 //! - **A living actor** (scripts call it from OnHit when Health is below 0, decompiled)
 //!   is only healed: nothing is rolled again [hypothesis: generating a living actor again
 //!   would strip a companion of its gear].
@@ -61,10 +70,22 @@
 //!   R-ZXBXX3C5, #6104]. [design: a body generated again starts with no death looks.]
 
 use crate::functions::base_of;
-use crate::game::Game;
+use crate::game::{Game, InstKey, Instance};
+use crate::quest::QuestState;
 use fnv_sim::leveled::roll_seed;
 use fnv_sim::FormId;
 use serde::Serialize;
+
+/// What the script that killed the player owned just before it did (module notes, "A script's
+/// own death"): kept by [`Game::note_scripted_player_kill`], given back by
+/// [`Game::restore_scripted_death`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScriptedDeath {
+    /// The quest whose script or stage result ran the kill, as it stood.
+    pub quest: Option<(FormId, QuestState)>,
+    /// The running script instance (its variables), as it stood.
+    pub instance: Option<(InstKey, Instance)>,
+}
 
 /// One ResurrectActor for the engine (`Game::take_resurrections`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -84,6 +105,9 @@ pub struct Resurrection {
 impl Game<'_> {
     /// `actor.ResurrectActor animate` (module notes).
     pub fn resurrect(&mut self, r: FormId, animate: bool) {
+        if r == FormId::PLAYER_REF {
+            self.scripted_death = None;
+        }
         let regenerated = self.is_dead(r);
         let e = self.extra.entry(r).or_default();
         e.dead = false;
@@ -191,5 +215,43 @@ impl Game<'_> {
     /// The resurrections since the last call (the engine stands the actors up).
     pub fn take_resurrections(&mut self) -> Vec<Resurrection> {
         std::mem::take(&mut self.resurrections)
+    }
+}
+
+impl Game<'_> {
+    /// A script is about to kill the player (`KillActor`): keep what that script owns
+    /// (module notes, "A script's own death"). Only in a co-op game.
+    pub fn note_scripted_player_kill(&mut self, quest: Option<FormId>, inst: Option<InstKey>) {
+        if !self.coop_game {
+            return;
+        }
+        let quest = quest.map(|q| (q, self.quest_state(q)));
+        let instance = inst.and_then(|k| self.instances.get(&k).map(|i| (k, i.clone())));
+        self.scripted_death = Some(ScriptedDeath { quest, instance });
+    }
+
+    /// The player is being brought back by the co-op layer (a revive or a respawn): put back
+    /// what the script that killed it owned, if a script did. Whether anything was. Call
+    /// before [`Game::resurrect`], which forgets it.
+    pub fn restore_scripted_death(&mut self) -> bool {
+        let Some(kept) = self.scripted_death.take() else { return false };
+        if let Some((q, state)) = kept.quest {
+            let was = self.quest_state(q);
+            *self.quest(q) = state;
+            if !was.running && self.quest_state(q).running {
+                // Running again, its clock starts now (as `Game::start_quest` does).
+                let now = crate::functions::clock_now(self.time);
+                if let Some(inst) = self.instances.get_mut(&InstKey::Quest { quest: q }) {
+                    inst.run_last = Some(now);
+                    (inst.run_prev, inst.page_last, inst.page_prev) = (None, None, None);
+                }
+            }
+            tracing::info!("resurrect: the player's death was a script's: quest {q} is back as it stood before the kill (running {} -> {})", was.running, self.quest_state(q).running);
+        }
+        if let Some((k, inst)) = kept.instance {
+            tracing::info!("resurrect: the player's death was a script's: its variables ({}) are back as they stood before the kill", k.label());
+            self.instances.insert(k, inst);
+        }
+        true
     }
 }
