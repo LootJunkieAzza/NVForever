@@ -78,9 +78,11 @@ pub enum Alignment {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Text {
     pub string: String,
-    /// The `zoom` trait as read, a fraction (1 without one): not applied to the text's
-    /// box or glyphs [hypothesis: menu-xml.md §3.1.3, the Hardcore words' zoom 75 left
-    /// them as tall and their tiles as wide as at 100 on the original, T12e].
+    /// The `zoom` trait as a scale factor (`zoom / 100`, defaulting to `1.0` when omitted,
+    /// non-positive, or non-finite) [hypothesis: GECK wiki `Zoom` documents numeric `<zoom>`
+    /// scaling for images, while `menu-xml.md` §3.1.3 records that vanilla Hardcore HUD words
+    /// read `zoom` 75 yet matched font 7 at 100 on the original; original-game probe needed to
+    /// confirm when `<text>` `<zoom>` scales glyphs and layout bounds].
     pub zoom: f64,
     pub font: f64,
     /// [design] Numeric view retained unchanged; named constants also set alignment.
@@ -286,9 +288,9 @@ fn place(tile: &Tile, kind: &Kind, parent: Context, measure: &Measure<'_>) -> Co
     };
     if let Kind::Text(text) = kind {
         if tile.get("width").is_none() || tile.get("height").is_none() {
-            let (w, h) = measure(text.font, &text.string, text.wrapwidth);
-            rect.width = number(tile, "width", w);
-            rect.height = number(tile, "height", h);
+            let (w, h) = measure(text.font, &text.string, text.wrapwidth.map(|w| w / text.zoom));
+            rect.width = number(tile, "width", w * text.zoom);
+            rect.height = number(tile, "height", h * text.zoom);
         }
         rect.left -= match text.alignment {
             Alignment::Left => 0.0,
@@ -975,5 +977,47 @@ mod tests {
         assert!(matches!(&at("PlainImg").kind, Kind::Image(img) if img.filename == r"Interface\Icons\PipboyImages\plain.dds"));
         assert!(matches!(&at("QuotedNif").kind, Kind::Nif(nif) if nif.filename == r"Meshes\Interface\sample.nif"));
         assert!(matches!(&at("PlainNif").kind, Kind::Nif(nif) if nif.filename == r"Meshes\Interface\plain.nif"));
+    }
+
+    #[test]
+    fn text_zoom_scales_measured_bounds_and_defaults_non_positive_to_one() {
+        let (ui, root) = tree(
+            r#"<menu name="M">
+                <text name="Plain"><string>25</string></text>
+                <text name="Zero"><string>25</string><zoom>0</zoom></text>
+                <text name="Negative"><string>25</string><zoom>-50</zoom></text>
+                <text name="Scaled"><string>22 (+4)</string><zoom>75</zoom><wrapwidth>60</wrapwidth></text>
+                <text name="SubPixel"><string>25</string><zoom>0.1</zoom></text>
+            </menu>"#,
+        );
+        let seen_wrap = std::cell::RefCell::new(Vec::new());
+        let measure = |_: f64, s: &str, wrap: Option<f64>| {
+            if let Some(w) = wrap {
+                seen_wrap.borrow_mut().push((s.to_owned(), w));
+            }
+            (s.len() as f64 * 10.0, 20.0)
+        };
+        let items = layout(&ui, root, &measure, true);
+        let at = |name: &str| items.iter().find(|i| ui.tile(i.tile).name == name).unwrap();
+        let zoom_of = |name: &str| match &at(name).kind {
+            Kind::Text(t) => t.zoom,
+            _ => panic!("expected text tile {name}"),
+        };
+        assert_eq!(zoom_of("Plain"), 1.0);
+        assert_eq!(zoom_of("Zero"), 1.0);
+        assert_eq!(zoom_of("Negative"), 1.0);
+        assert_eq!(zoom_of("Scaled"), 0.75);
+        assert!((zoom_of("SubPixel") - 0.001).abs() < 1e-9);
+
+        // Unscaled / non-positive fallback keeps unscaled bounds.
+        assert!((at("Plain").rect.width - 20.0).abs() < 1e-6);
+        assert!((at("Plain").rect.height - 20.0).abs() < 1e-6);
+        assert!((at("Zero").rect.width - 20.0).abs() < 1e-6);
+        assert!((at("Negative").rect.width - 20.0).abs() < 1e-6);
+
+        // Positive zoom scales measured width/height and divides wrapwidth by zoom before measuring.
+        assert!((at("Scaled").rect.width - 52.5).abs() < 1e-6);
+        assert!((at("Scaled").rect.height - 15.0).abs() < 1e-6);
+        assert_eq!(seen_wrap.borrow().as_slice(), &[("22 (+4)".to_owned(), 80.0)]);
     }
 }

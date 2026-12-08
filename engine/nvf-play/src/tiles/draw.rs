@@ -660,8 +660,8 @@ pub enum Look {
     Box,
     /// An `image`'s `filename`, read as `source` says, filling its box as `fit` says.
     Picture { name: String, source: Source, fit: Fit },
-    /// At the font's own size, whatever the tile's `zoom` ([`layout::Text::zoom`]).
-    Text { string: String, font: u8, wrap: Option<f64>, alignment: Alignment },
+    /// Drawn at the font's size multiplied by `scale` (`layout::Text::zoom`, defaulting to `1.0`).
+    Text { string: String, font: u8, wrap: Option<f64>, alignment: Alignment, scale: f32 },
     /// A `nif` tile's model, playing its `animation` (`super::model`), with the whole menu
     /// drawn only. Where it stands in its sequence is read by `super::model::animate`, so
     /// the piece stays the same as it plays.
@@ -807,7 +807,7 @@ pub fn text_lines(font: &Font, number: u8, string: &str, wrap: Option<f64>, alig
 /// ([`text_base`]); none for a piece that is not a text.
 pub fn piece_lines(piece: &Piece, font: &Font) -> Vec<(fnv_font::Line, f32, f32)> {
     match &piece.look {
-        Look::Text { string, font: number, wrap, alignment } => text_lines(font, *number, string, *wrap, *alignment, piece.rect.width),
+        Look::Text { string, font: number, wrap, alignment, .. } => text_lines(font, *number, string, *wrap, *alignment, piece.rect.width),
         _ => Vec::new(),
     }
 }
@@ -978,7 +978,7 @@ fn piece_from_item(ui: &Ui, item: &layout::DrawItem, whole: bool, strip: bool, r
             Look::Picture { name: image.filename.trim().to_string(), source, fit }
         }
         Kind::Text(text) if !text.string.is_empty() => {
-            Look::Text { string: text.string.clone(), font: resolve_font(text.font), wrap: text.wrapwidth.filter(|w| *w > 0.0), alignment: text.alignment }
+            Look::Text { string: text.string.clone(), font: resolve_font(text.font), wrap: text.wrapwidth.filter(|w| *w > 0.0), alignment: text.alignment, scale: text.zoom as f32 }
         }
         // A model with the whole menu drawn (T12 leftovers, `super::model`); the mods'
         // nif tiles with the switch off are not drawn, as in T5 [design].
@@ -1558,12 +1558,17 @@ fn spawn_unturned(p: &mut ChildSpawnerCommands, piece: &Piece, ctx: &Ctx<'_>, pi
             })
         }
         Look::Model { .. } => Some(model::spawn(p, node, piece.tile, model?, colour)),
-        Look::Text { string, font, wrap, alignment } => {
+        Look::Text { string, font, wrap, alignment, scale } => {
+            // [design] Skip sub-pixel text spawns (< 0.01x) to avoid zero-size glyph artifacts
+            // and division blowups when XML hides text via tiny `<zoom>` values (e.g. `0.1`).
+            let factor = ctx.text_scale * scale;
+            if factor < 0.01 {
+                return None;
+            }
             let face = ctx.fonts.faces.get(font)?;
             let id = p
                 .spawn((node, Pickable::IGNORE))
                 .with_children(|t| {
-                    let factor=ctx.text_scale;
                     let _units=interface::units_at(interface::unit_scale()*factor);
                     let wrap=wrap.map(|w|w/f64::from(factor));
                     let width=piece.rect.width/f64::from(factor);
@@ -2801,7 +2806,7 @@ mod tests {
         let hud = interface::hud_rgb().map(|c| f32::from(c) / 255.0);
         assert_eq!(drawn[1].look, Look::Picture { name: "solid.dds".into(), source: Source::Shared, fit: Fit::Stretch });
         assert_eq!(drawn[1].colour[..3], hud);
-        assert_eq!(drawn[2].look, Look::Text { string: "abc".into(), font: 1, wrap: None, alignment: Alignment::Right });
+        assert_eq!(drawn[2].look, Look::Text { string: "abc".into(), font: 1, wrap: None, alignment: Alignment::Right, scale: 1.0 });
         assert_eq!(drawn[2].rect, TileRect { left: 75.0, top: 56.0, width: 30.0, height: 20.0 });
         assert_eq!(drawn[2].colour, [0.0, 0.0, 0.0, 128.0 / 255.0]);
         // The HUD hidden hides them; a zero alpha too.
@@ -2870,7 +2875,7 @@ mod tests {
         assert_eq!(names, ["Back", "Clip", "Zero", "Front"]);
         assert_eq!(drawn[3].clip, Some(TileRect { left: 0.0, top: 0.0, width: 40.0, height: 40.0 }));
         assert_eq!(drawn[1].clip, None);
-        assert_eq!(drawn[2].look, Look::Text { string: "x".into(), font: 1, wrap: None, alignment: Alignment::Left });
+        assert_eq!(drawn[2].look, Look::Text { string: "x".into(), font: 1, wrap: None, alignment: Alignment::Left, scale: 1.0 });
     }
 
     #[test]
@@ -3019,9 +3024,11 @@ mod tests {
         }
         let red = system_colour(&Value::Num(2.0)).unwrap().map(|c| c * (175.0 / 255.0));
         assert_eq!(drawn[0].colour[..3], red);
-        // T12e: the text's zoom 75 neither shrinks its box nor its glyphs (the original's
-        // Hardcore words, hud.md §13); right-justified, its x is the box's right end.
-        assert_eq!(drawn[1].rect, TileRect { left: -30.0, top: 0.0, width: 30.0, height: 20.0 });
+        // [hypothesis: pending original-game probe] With numeric `<zoom>` applied to `<text>` tiles,
+        // `zoom 75` scales the right-justified box to 75% (22.5 x 15.0). Note that T12e /
+        // `menu-xml.md` §3.1.3 / `hud.md` §13 recorded vanilla Hardcore words (`zoom 75`) matching
+        // font 7 at 100 on the original; an original-game probe is required before Ready.
+        assert_eq!(drawn[1].rect, TileRect { left: -22.5, top: 0.0, width: 22.5, height: 15.0 });
         assert!(matches!(drawn[1].look, Look::Text { .. }));
         for name in ["EnemyHealth", "Info", "HardcoreMode", "XPMeter", "crippled_limb_indicator", "Messages", "QuestReminder", "Region_Location", "Subtitles"] {
             assert!(!KEPT_PIECES.contains(&name));
@@ -4042,6 +4049,42 @@ mod tests {
         let arrows = pieces.iter().filter(|p| matches!(&p.look, Look::Picture { name, .. } if name.contains("Arrow.dds"))).count();
         assert_eq!(texts.len(), 3, "expected 3 category titles, got {texts:?} (pieces={})", pieces.len());
         assert_eq!(arrows, 3, "expected 3 category arrows, got {arrows}");
+    }
+
+    #[test]
+    fn text_piece_carries_zoom_scale_and_skips_sub_pixel_spawn() {
+        let src = MemSource::default().with(
+            "z.xml",
+            r#"<menu name="Z">
+                <text name="Normal"><string>Hi</string><zoom>75</zoom></text>
+                <text name="SubPixel"><string>Hidden</string><zoom>0.1</zoom></text>
+            </menu>"#,
+        );
+        let mut ui = Ui::new();
+        let menu = ui.load_menu(&src, "z.xml").unwrap();
+        ui.update();
+
+        let (set, _) = pieces(&ui, menu, &plain, Select::Whole { kept: &[], strip: None }, true);
+        let normal = set.iter().find(|p| ui.tile(p.tile).name == "Normal").unwrap();
+        let sub_pixel = set.iter().find(|p| ui.tile(p.tile).name == "SubPixel").unwrap();
+        assert!(matches!(normal.look, Look::Text { scale, .. } if (scale - 0.75).abs() < 1e-6));
+        assert!(matches!(sub_pixel.look, Look::Text { scale, .. } if (scale - 0.001).abs() < 1e-6));
+
+        let mut app = App::new();
+        app.init_resource::<Assets<Image>>()
+            .init_resource::<TileFonts>()
+            .init_resource::<crate::pad::PadGlyphs>()
+            .init_resource::<super::super::runtime_images::RuntimeImages>()
+            .insert_resource(ScriptState::over_no_plugins())
+            .insert_resource(Painted(ui, menu))
+            .add_systems(Update, paint_painted);
+        app.update();
+
+        // Only the normal (0.75x) text tile ("Hi", 1 line -> 1 Ink::Drawn entity) should spawn;
+        // the 0.001x (< 0.01x) sub-pixel text tile ("Hidden") must be skipped by spawn_unturned.
+        let mut q = app.world_mut().query::<&Ink>();
+        let drawn_lines = q.iter(app.world()).filter(|ink| **ink == Ink::Drawn).count();
+        assert_eq!(drawn_lines, 1, "expected only the 1 line from Normal (0.75x), skipping SubPixel (0.001x)");
     }
 
 }
