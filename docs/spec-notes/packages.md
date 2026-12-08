@@ -656,8 +656,10 @@ normal package behavior"]:
 use?"; Combat Package Flags "travel behavior on the way to the fire location, then
 … the normal package behavior"]:
 - It chooses what to use: the target's reference; else the nearest object of the
-  target's base form or object type in the area around location 1 that no other actor
-  uses or is going to (with Sit Down, only furniture to sit on); a base form that is an
+  target's base form or object type in the area around location 1 (nearest to the
+  location, not to the actor; with an "in cell" location, nearest to the actor: #6936,
+  The King took a floor mattress a floor below the suite chair his package names) that
+  no other actor uses or is going to (with Sit Down, only furniture to sit on); a base form that is an
   ingestible (the Stealth Boys of Lonesome Road) it uses from its inventory where it
   stands, if it carries one. It goes there and uses it: furniture it sits or lies on (the
   engine's furniture code); anything else (a marker) it stands at, facing the way the
