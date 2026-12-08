@@ -2065,6 +2065,8 @@ mod tests {
         assert_eq!(folded(&prepass, bound, false), prepass);
         prepass.fragment = main.fragment.clone();
         assert_eq!(folded(&prepass, bound, false), prepass);
+    }
+
     /// #6502: the blended def goes to the fragment of a main-pass pipeline whose blend bits
     /// are alpha, premultiplied (added) or multiply and that writes nothing but its colour,
     /// once; never to an opaque or alpha-to-coverage pipeline, a prepass or shadow pass, a
