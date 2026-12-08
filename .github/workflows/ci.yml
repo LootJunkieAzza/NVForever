@@ -92,6 +92,10 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
+    env:
+      # Cap parallel rustc jobs to 3 on the 4-vCPU / 16 GB hosted runner so the Actions
+      # agent keeps CPU/RAM headroom during heavy LLVM codegen and linking (#6881) [design].
+      CARGO_BUILD_JOBS: "3"
     steps:
       - uses: actions/checkout@v7
       # The engine's release target dir is large (it filled the disk with the root's
