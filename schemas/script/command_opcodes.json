@@ -290,6 +290,7 @@
   "ClearMessageQueue": 10354,
   "ClearMLCOverride": 12839,
   "ClearModelAltTextures": 10426,
+  "ClearModNVSEVars": 10077,
   "ClearNoActivationSound": 4605,
   "ClearOwnership": 4492,
   "ClearRegionWeathers": 12593,

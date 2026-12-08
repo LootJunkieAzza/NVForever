@@ -224,6 +224,7 @@ fn every_test_file_is_built() {
 }
 
 mod callable_identity;
+mod clear_mod_nvse_vars;
 mod default_open;
 mod em_clearance;
 mod followers_and_detecting_actors;

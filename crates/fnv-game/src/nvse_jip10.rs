@@ -450,6 +450,14 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
             g.ext.jip.refmaps.retain(|k, _| keep(maps, k));
             zero
         }
+        // `ClearModNVSEVars [keepArrays]` (0x275D): legacy JIP LN helper taking an
+        // optional array-preservation argument for clearing mod-owned NVSE variables
+        // without touching JIP `AuxVar`s/`RefMap`s (`ClearJIPSavedData` handles those)
+        // [hypothesis: no standalone GECK Wiki page exists; no JIP DLL or source
+        // consulted]. NVForever implements this as a no-op returning 0.0 that preserves
+        // JIP `AuxVar`s/`RefMap`s (`ExtStore::sweep` reclaims unreachable NVSE arrays
+        // automatically) [design].
+        "clearmodnvsevars" => zero,
         // ---- scripts and their event blocks switched off: `scriptOrList disable`,
         // `script`; `formOrList "events" disable`, `form "event"` [documented].
         "setscriptdisabled" => {
