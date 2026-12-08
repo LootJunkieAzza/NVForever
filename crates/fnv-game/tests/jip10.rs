@@ -29,6 +29,12 @@ const FACT: u32 = 0x928;
 const ASCRIPT: u32 = 0x929;
 const ACTI: u32 = 0x92A;
 const ACTI_REF: u32 = 0x92B;
+/// #6018: an NPC base with an OnLoad script, placed once enabled and once initially
+/// disabled, to pin that a disabled actor runs no OnLoad at the cell load.
+const VET_NPC: u32 = 0x92C;
+const VET_SCRIPT: u32 = 0x92D;
+const VET_REF: u32 = 0x92E;
+const VET_DISABLED_REF: u32 = 0x92F;
 
 fn f32b(v: f32) -> Vec<u8> {
     v.to_le_bytes().to_vec()
@@ -37,6 +43,17 @@ fn f32b(v: f32) -> Vec<u8> {
 fn placed(sig: &[u8; 4], fid: u32, edid: &str, base: u32, pos: [f32; 3], extra: &[fnv_esm::raw::Subrecord]) -> Vec<u8> {
     let data = [f32b(pos[0]), f32b(pos[1]), f32b(pos[2]), vec![0; 12]].concat();
     record(sig, 0, fid, &[vec![sub(b"EDID", z(edid)), sub(b"NAME", base.to_le_bytes().to_vec())], extra.to_vec(), vec![sub(b"DATA", data)]].concat())
+}
+
+/// [`placed`] with the record flag "Initially Disabled" (0x800) set.
+fn placed_disabled(sig: &[u8; 4], fid: u32, edid: &str, base: u32, pos: [f32; 3]) -> Vec<u8> {
+    let data = [f32b(pos[0]), f32b(pos[1]), f32b(pos[2]), vec![0; 12]].concat();
+    record(sig, 0x800, fid, &[vec![sub(b"EDID", z(edid)), sub(b"NAME", base.to_le_bytes().to_vec())], vec![], vec![sub(b"DATA", data)]].concat())
+}
+
+/// `set var s<i> to var s<i> + 1`.
+fn bump(i: u16) -> Vec<u8> {
+    set(var(b's', i), ex(&[var(b's', i), a("1"), a("+")]))
 }
 
 /// A script compiled from its source at load (it declares a string variable).
@@ -55,12 +72,22 @@ fn plugin_bytes() -> Vec<u8> {
     let npcs = [
         record(b"NPC_", 0, 0x7, &[sub(b"EDID", z("Player"))]),
         record(b"NPC_", 0, NPC, &[sub(b"EDID", z("TestNpc")), sub(b"SNAM", [u32s(&[FACT]), vec![2, 0, 0, 0]].concat())]),
+        record(b"NPC_", 0, VET_NPC, &[sub(b"EDID", z("TestVeteran")), sub(b"SCRI", VET_SCRIPT.to_le_bytes().to_vec())]),
     ]
     .concat();
     let fact = record(b"FACT", 0, FACT, &[sub(b"EDID", z("TestFaction"))]);
     let perks = [perk(PERK, "TestPerk", 0), perk(HIDDEN_PERK, "TestHiddenPerk", 1)].concat();
     let scripts = [
         source_script(QSCRIPT, "TestQuestScript", "float fOwn\nstring_var sText\nbegin GameMode\nend\n"),
+        // Bytecode, not source: a script this simple is not picked for source recompile
+        // (`compile_picked` needs `calls_unknown`, `raw > 0` or extender vars), so its
+        // OnLoad block must be in the SCDA itself (as script_events' DOOR_SCRIPT is).
+        record(
+            b"SCPT",
+            0,
+            VET_SCRIPT,
+            &[vec![sub(b"EDID", z("TestVeteranScript"))], unit(0, &script(&[(fnv_game::game::event::ON_LOAD, None, bump(1))]), &[(1, "nLoads", 1)], &[])].concat(),
+        ),
         source_script(ASCRIPT, "TestActiScript", "short iHits\nstring_var sText\nbegin OnHit\nset iHits to iHits + 1\nend\nbegin OnLoad\nset iHits to iHits + 10\nend\nbegin OnTriggerEnter\nMarkRef.SetRefExtraData 2 -903.5\nMarkRef.SetRefExtraData 6 TestStatic\nMarkRef.SetRefExtraData 19 \"Girly\"\nMarkRef.SetRefExtraData 18 7\nend\nbegin OnTriggerLeave\nMarkRef.SetRefExtraData\nend\n"),
     ]
     .concat();
@@ -96,6 +123,10 @@ fn plugin_bytes() -> Vec<u8> {
         placed(b"REFR", TARGET2, "TargetTwoRef", STAT, [5.0, 0.0, 0.0], &[]),
         placed(b"REFR", CHILD, "ChildRef", STAT, [9.0, 0.0, 0.0], &[xlkr, xesp]),
         placed(b"REFR", ACTI_REF, "ActiRef", ACTI, [0.0, 9.0, 0.0], &[]),
+        placed(b"ACHR", VET_REF, "VeteranRef", VET_NPC, [3.0, 0.0, 0.0], &[]),
+        // Initially Disabled: record flag 0x800 [documented: GECK wiki, xEdit "Initially
+        // Disabled"], so the cell load must not run its OnLoad (#6018).
+        placed_disabled(b"ACHR", VET_DISABLED_REF, "VeteranDisabledRef", VET_NPC, [6.0, 0.0, 0.0]),
     ]
     .concat();
     let children = group(CELL.to_le_bytes(), 6, &group(CELL.to_le_bytes(), 9, &refs));
@@ -157,6 +188,12 @@ fn n(g: &mut Game, expr: &str) -> f64 {
         XVal::Ref(r) => f64::from(r),
         v => panic!("{expr}: {v:?}"),
     }
+}
+
+/// Call a function by opcode on `on`, panicking on a call error.
+fn call(g: &mut Game, op: u16, on: Option<u32>, args: &[fnv_script::vm::ArgValue]) -> f64 {
+    let ctx = fnv_game::functions::Ctx { unit: "test".into(), opcode: op, on: on.map(FormId), self_ref: None, action_ref: None, quest: None, inst: None, in_condition: false };
+    g.call_function(&ctx, args).num()
 }
 
 fn s(g: &mut Game, body: &str) -> String {
@@ -364,4 +401,22 @@ fn compound_bitwise_or_shift_with_cached_ini_runs_end_to_end() {
         q(&mut g, "int iINITemp\niINITemp = 1\niINITemp |= (Floor (Clamp (GetINIFloat_Cached \"Main:bVisible\" \"Widget.ini\" 1) 0 1)) << 1\nSetFunctionValue iINITemp"),
         XVal::Num(3.0),
     );
+}
+
+/// #6018: a disabled actor runs no `OnLoad` when its cell loads; an enabled one does, and
+/// enabling the disabled one runs its `OnLoad` then. The cell load is `Game::set_loaded`
+/// (`game()` enters the player, which loads the cell), so the enabled veteran's `nLoads` is
+/// already 1 here and the disabled one's is still 0.
+#[test]
+fn a_disabled_actor_runs_no_onload_at_the_cell_load() {
+    let f = fixture();
+    let mut g = game(&f);
+    // The enabled actor ran its OnLoad at the cell load.
+    assert_eq!(n(&mut g, "GetVariable \"nLoads\" VeteranRef"), 1.0, "the enabled actor runs OnLoad at the load");
+    // The initially disabled actor did not.
+    assert_eq!(n(&mut g, "GetVariable \"nLoads\" VeteranDisabledRef"), 0.0, "a disabled actor runs no OnLoad at the load");
+    // Enabling it runs the OnLoad it missed (Game::note_enabled queues it, the next tick runs it).
+    call(&mut g, 0x1021, Some(VET_DISABLED_REF), &[]);
+    g.tick();
+    assert_eq!(n(&mut g, "GetVariable \"nLoads\" VeteranDisabledRef"), 1.0, "Enable runs the missed OnLoad");
 }
