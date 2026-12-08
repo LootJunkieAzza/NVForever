@@ -298,12 +298,12 @@ fn the_physical_light_loop_scales_the_flashlight_on_first_person_shapes() {
         ("point", "lighting::point_light(light_id, &lighting_input, false, true)"),
         ("spot", "lighting::spot_light(light_id, &lighting_input, false)"),
     ] {
-        let plain = format!("        @if(!FIRST_PERSON_DEPTH)\n        direct_light += light_contrib * shadow; // nvf_physical_{kind}\n");
-        assert_eq!(patched.matches(&plain).count(), 1, "{kind}: other shapes keep the plain line");
+        let plain = format!("        @if(!FIRST_PERSON_DEPTH)\n        direct_light += light_contrib * max(shadow, 0.0); // nvf_physical_{kind}\n");
+        assert_eq!(patched.matches(&plain).count(), 1, "{kind}: other shapes keep the clamped line");
         let scaled = format!("nvf_fp_contrib = nvf_first_person_physical(light_id, light_contrib, {call});");
         assert_eq!(patched.matches(&scaled).count(), 1, "{kind}: the flashlight's share on first-person shapes");
-        let added = format!("        @if(FIRST_PERSON_DEPTH)\n        direct_light += nvf_fp_contrib * shadow; // nvf_physical_{kind}\n");
-        assert_eq!(patched.matches(&added).count(), 1, "{kind}: the scaled light is what is added");
+        let added = format!("        @if(FIRST_PERSON_DEPTH)\n        direct_light += nvf_fp_contrib * max(shadow, 0.0); // nvf_physical_{kind}\n");
+        assert_eq!(patched.matches(&added).count(), 1, "{kind}: the scaled light is clamped before adding");
     }
 
     let sss = support::production_sss_hook::hook_patched(&patched, true).expect("the subsurface hook applies");
@@ -394,6 +394,46 @@ fn count_calls_to(compiled: &Compiled, caller_part: &str, callee_part: &str) -> 
         .filter(|(_, f)| f.name.as_deref().is_some_and(|n| n.contains(caller_part)))
         .map(|(_, f)| walk(&f.body, &callees))
         .sum()
+}
+
+/// Physical directional PCSS (`nvf_sample_directional_pcss`) compiles and validates under
+/// Naga with point-sampled depth loads (`nvf_load_directional_depth`), receiver-plane bias,
+/// and all combinations of `PCSS_SAMPLERS_AVAILABLE`, `TEMPORAL_JITTER`,
+/// `SHADOW_FILTER_METHOD_TEMPORAL`, and `NO_ARRAY_TEXTURES_SUPPORT` (#6076).
+#[test]
+fn directional_pcss_compiles_across_temporal_and_array_variants() {
+    let mut compiler = Compiler::with_physical_pbr();
+    for pcss in [false, true] {
+        for temporal_jitter in [false, true] {
+            for shadow_temporal in [false, true] {
+                for no_array in [false, true] {
+                    let mut defs = vec!["NVF_PHYSICAL_PBR"];
+                    if pcss {
+                        defs.push("PCSS_SAMPLERS_AVAILABLE");
+                    }
+                    if temporal_jitter {
+                        defs.push("TEMPORAL_JITTER");
+                    }
+                    if shadow_temporal {
+                        defs.push("SHADOW_FILTER_METHOD_TEMPORAL");
+                    }
+                    if no_array {
+                        defs.push("NO_ARRAY_TEXTURES_SUPPORT");
+                    }
+                    let compiled = compiler.compile("bevy_pbr/render/pbr.wesl", &defs);
+                    assert!(
+                        has_fn(&compiled, "nvf_sample_directional_pcss"),
+                        "{defs:?}: nvf_sample_directional_pcss present"
+                    );
+                    assert_eq!(
+                        has_fn(&compiled, "nvf_load_directional_depth"),
+                        pcss,
+                        "{defs:?}: nvf_load_directional_depth called iff PCSS_SAMPLERS_AVAILABLE"
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[test]

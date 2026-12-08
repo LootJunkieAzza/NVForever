@@ -292,6 +292,32 @@ in closed form, ¼(−cos(2h − γ) + cos γ + 2h sin γ) for each horizon h.
   (NVF_PLAY_DEBUG_AO=post)` (`old estimate (12-sample spiral, NVF_PLAY_DEBUG_AO)` with the
   old estimate, until #5170; smoke scenarios `ambient-occlusion-gtao`, `ambient-occlusion-gtao-fsr`, both
   with `NVF_PLAY_DEBUG_AO=post` since stage b).
+- **Bent normal output** (Physical lighting only, #6076; its use in the lighting is in
+  §3.25, "Bent normals"): under the row the occlusion pass and both denoise stages run as
+  variants with a second colour target (`occlusion_bent`, `denoise_bent`,
+  `denoise_wide_bent`; ssao.rs `AoPhysicalBent`, `depth_pass_mrt_pipeline`), which write
+  the same occlusion texture as their plain versions plus a half-resolution `Rgba8Snorm`
+  texture: a world-space bent normal in xyz and a confidence in w (the occlusion's far
+  fade, 0 on the sky, beyond the fade and where no texel was usable). Three such textures
+  are made (`ssao_bent_raw`, `ssao_bent_mid`, `ssao_bent_denoised`, each the occlusion
+  texture's size), the last bound to the main pass as view binding 56
+  (`nvf_bent_normal_texture`, an unfilterable float texture beside the occlusion's 43 and
+  44; vendored mesh_view_bindings.rs `NvfAmbientOcclusionBindings::bent_normal`), and the
+  denoise stages read the previous one at the pass's own binding 6 (`bent_in`). Without the
+  row none of it is made or compiled and binding 56 holds the zero texture (as 44 does
+  while the occlusion is off); `FULLEST_VIEW_TEXTURES` (sun_visibility.rs) counts it, 15 (with
+  the aerial perspective LUT's 54) + the reflection cube's 2. The bent normal comes from the same horizon march as the visibility
+  (`gtao_visibility_and_bent`; `gtao_visibility` now returns its `.w`): in each slice the
+  direction halfway between the two horizons, put back together with the normal's part out
+  of the slice (exactly the normal where nothing is in the way), the slices summed weighted
+  by their visible arc (at least 0.02) and normalised [design: our own construction on the
+  horizon angles above, not taken from the paper's bent-normal formula]. Under overhangs it
+  is then tilted away from the view's up by 0.35 × (1 − macro sky visibility) [design].
+  The camera's world right and up go into the pass's uniform (`cam_right_world`,
+  `cam_up_world`; its w flags the bent output) to turn it from view to world space. The
+  denoise stages filter it with the occlusion's own weights (the soft pull at 0.65 of the
+  occlusion's) and normalise it again; a result shorter than 0.01 or with a confidence
+  under 0.01 is written as 0 [design].
 
 **Not done** (in this stage; stage b, §3.1.2, did the first):
 
@@ -299,7 +325,8 @@ in closed form, ¼(−cos(2h − γ) + cos γ + 2h sin γ) for each horizon h.
   picture (#2897 stage b): done in stage b (§3.1.2).
 - The paper's multi-bounce fit: it needs the surface colour, which a pass on the finished
   (tonemapped, or HDR before the upscaler) picture does not have.
-- A bent normal for the ambient lookup, a per-frame turn of the pattern accumulated by TAA or
+- A bent normal for the ambient lookup (done under Physical lighting only, #6076, above and
+  §3.25), a per-frame turn of the pattern accumulated by TAA or
   the upscalers (left fixed, see above), the paper's thickness heuristic of a slowly sinking
   horizon (the distance falloff stands in for it; stage b's `thin` remedy lets the horizon
   sink, §3.1.2).
@@ -1015,6 +1042,12 @@ carries no component at all) or **Temporal** (a rotated 8-tap pattern that chang
 soft but grainy unless TAA is the anti-aliasing, which it is meant for). Matters only with sun
 shadows on. The names are engineering choices; Bevy's PCSS is not offered (it needs the
 `experimental_pbr_pcss` feature).
+
+[design] Automatic play from the Android launcher starts with Smooth shadow filtering.
+A saved Shadow filtering choice takes precedence. Selecting the Battery mobile preset
+sets the same row to Fast, while Balanced and Quality set it to Smooth.
+Explicit graphics profiles, render captures and desktop launches use their
+existing defaults. Fast has harder shadow edges than Smooth.
 
 ### 3.10 Field of view, vertical sync, frame-rate limit (Display page)
 
@@ -1878,7 +1911,9 @@ weight fields, then the census (`stat-shapes`, `excluded-shapes`,
 `-bias`, `-decal`, `-mask`, `-alpha-cut`, then `scol-shapes`) and round 10a's ` detail=layers
 detail-quadrants=N` (the publication supplies layer detail) or ` detail=colour`, printed at
 each publication
-and refreshed at most once per 60 frames; `census-shape ref=... base=... model=... shape=...
+and refreshed at most once per 60 frames. With
+`RUST_LOG=info,nvforever::mesh_terrain_blend=debug`, the log also includes
+`census-shape ref=... base=... model=... shape=...
 status=eligible|excluded first-reason=... reasons=... base-type=STAT|SCOL`, one per distinct
 base, shape and reason mask, at most 2048 a run; `stop restored-shapes=... tracked-shapes=...
 released-cells=... kept-producer-materials=...` (`restored-shapes` counts every converted
@@ -2399,7 +2434,7 @@ one 1.25 times nearer, `near_set`) in the near one, the rest in the far one, eac
 static cache of its own (the patched bevy_pbr's `HoldLightShadowMaps::far_slots`, a third
 cube binding, 50, in the mesh views (45 at first; 45 and 46 went to the volumetric light, 47 to 49 are for the bounce light of #4442); a light's slot there is 128 + its slot, read in
 `shadow_sampling.wesl` `nvf_point_far`). Sides (`cube_sides`): Performance 512 for all
-(1024 with Shadow resolution 4096), no far texture; Quality 1024 and 512. A light that has to change texture does so in sight of
+(also with Shadow resolution 4096, #6218), no far texture; Quality 1024 and 512. A light that has to change texture does so in sight of
 the camera, two a frame at most, and draws all its faces with every caster in that frame
 (`LampState::reslot`), so its shadow does not leave the picture; its caches follow. Memory
 (logged): the player's living room, 9 lights, 453 MB on Quality (604 MB with all at 1024). Checked: a teleport every 2 s round the Prospector Saloon (24 lights)
@@ -3266,7 +3301,12 @@ too. Code: `night_sky.rs` and the night part of `sky.wesl`.
   layers (`params.w` 1) the moonlight. The moon disc takes nothing. The additions use the
   arithmetic of the sun's glare beside them: linear RGB added to the part's colour before
   `tony_inverse`, which is the identity under the game's clipping tonemapper (`lights.rs`;
-  the main view is HDR). The twinkle multiplies what a star adds.
+  the main view is HDR). The twinkle multiplies what a star adds. Under Physical lighting the
+  fragment takes its Physical branch (the clearness above 0) and returns before that path, so
+  the branch adds the same three terms itself, through the same two helpers
+  (`night_moon_part`, `night_star_factor`): linear light added to linear light, the same size
+  as on the other path, where `tony_inverse` is close to the identity at the terms' size
+  (0.1 or less) (#6478).
 - **How the values get there** [design]. `night_sky.rs` `update_detail` runs after
   `sky::update_night_sky` and works the detail out from the live `SkyState`, again only when
   the climate, the weather, the weather fading out, the fade, the hour, the days passed or
@@ -5393,6 +5433,74 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
   The bounce light volume (RTGI) still waits under the row: its hook is written for the
   display-value sum. Without the row the occlusion looks as before.
 
+- *Bent normals* (#6076; with Ambient occlusion on): the sky's image-based diffuse light is
+  looked up along the occlusion's bent normal (§3.1.1, "Bent normal output") instead of
+  the shading normal, so walls, overhangs, porches and boulders take the light of the open
+  part of the sky and ground (ssao_lighting/hook.rs `PHYSICAL_ENV_LIGHT_HOOKED`,
+  ssao_lighting.wesl `nvf_physical_bent_normal`; world views only, never first-person
+  shapes) [design]. The reflection vector R is left as it was, but the specular is not
+  wholly: the hook hands the bent normal to Bevy's whole environment lookup, whose specular
+  direction is the normal turned toward R by the smoothness (vendored environment_map.wesl
+  `radiance_sample_direction`), so rough reflections bend with it, the reflection cube's
+  on rough authored materials included; smooth ones keep R [documented: vendored bevy_pbr
+  light_probe/environment_map.wesl, `compute_radiances` and `radiance_sample_direction`].
+  Bending only the diffuse lookup needs a separate diffuse direction in that
+  lookup (not done). The
+  half-resolution texture is upsampled as the occlusion is (a 3 × 3 depth-aware tent with
+  the same near and soft depth tolerances, the soft one taken with distance and where few
+  texels share the surface); texels on the sky, beyond the distance cap or with a
+  confidence under 0.01 are left out. The normal is then turned toward the bent normal by
+  0.65 × confidence × alignment × occlusion, where confidence is the texel's own (the far
+  fade) times the share of the kernel that holds the surface (a smoothstep of the summed
+  weight up to 0.12), alignment is smoothstep(−0.15, 0.35) of the cosine between the two, so
+  a bent normal pointing away from the surface (a silhouette's depth mismatch) is not taken,
+  and occlusion is 1 − min(local occlusion, sky visibility) of the same texels (the
+  occlusion texture's .r and .b, already read there), upsampled with the bent normal's own
+  weights. An open surface (both 1) keeps its shading normal bit for bit, and so its normal
+  map in the sky's light; a closed one takes the whole 0.65 pull. The larger of the two
+  occlusions is taken because the bent normal leans for either: the local one is the
+  horizon march it is built from (creases, a rock's hollows), the sky one the macro horizon
+  that tilts it under overhangs and beside walls (and stays 1 where that horizon is off)
+  [design, #6076: the 0.65 keeps the normal map's fine relief in the light; the occlusion
+  weight answers #6128's review, where on open ground the shading normal was pulled about
+  65 % toward the depth normal; the numbers are look choices of ours]. Beyond the
+  occlusion's fade, or with the row off, the shading normal is used unchanged.
+- *Contact-hardening sun shadows* (#6076; with sun shadows on): under this row the sun's
+  and the moon's light outdoors carry a soft-shadow size (sky.rs `physical_sun_pcss_size`,
+  Bevy's `DirectionalLight::soft_shadow_size`, read by our shader as the tangent of the
+  light's angular radius): 0.032 with the light low, 0.018 high, a smoothstep of the
+  elevation's sine from 0.18 to 0.70, so noon shadows are crisp and golden-hour ones softer
+  [design]. Indoors the cell's directional light takes none, and without the row the size
+  stays unset, so the Default and Enhanced looks keep the shadow filter of §3.9. With a size
+  set, cascades 0 and 1 are sampled by `nvf_sample_directional_pcss` (vendored
+  shadow_sampling.wesl, called from shadows.wesl `sample_directional_cascade`), cascades 2
+  and on by the usual filter [design: cost; the far cascades' texels are too large for a
+  penumbra to read]. The Fast shadow filter (`shadow-filter-hardware`, Bevy's
+  `Hardware2x2`) keeps the usual filter on every cascade, size or not: the branch is
+  compiled out under that view's `SHADOW_FILTER_METHOD_HARDWARE_2X2` [design, #6076: the row
+  is the cheap choice; the soft path costs up to 25 taps a fragment]. The steps:
+  - *Blocker search*: a tap at the fragment and 8 on a Vogel disk (golden angle) turned by
+    the filter's interleaved gradient noise (per frame under temporal jitter or the Temporal
+    filter), point-sampled (`textureLoad`) with the uphill receiver-plane depth adjustment,
+    over a radius of 2.5 + 180 × size / texel size texels (a blocker 180
+    units away assumed), held to 2.5 up to the cascade's largest penumbra. A pixel whose
+    taps find no blocker takes the camera's plain filter (§3.9) at the fragment, as Bevy's
+    own PCSS still filters there: a thin caster (a wire, a fence rail, grass) falling between
+    the taps keeps its shadow instead of the pixel being lit at once [design, #6076].
+  - *Blocker distance in world units*: the cascade is an orthographic projection, so the
+    mean blocker depth's difference from the receiver's is divided by the projection's
+    depth change per world unit (the length of the depth row of the cascade's
+    `clip_from_world`), never by a view depth as a perspective light's estimate would.
+  - *Penumbra*: blocker distance × size / texel size, held to 0.75 texels up to 9.5 texels
+    on cascade 0 and 6 on cascade 1.
+  - *Filter*: a Vogel disk of 16 hardware-compared taps (12 under the Temporal filter):
+    tap i at radius √((i + 0.5) / n) of the penumbra and angle i × 2.39996 (the golden
+    angle), the whole disk turned by Bevy's interleaved gradient noise of the pixel (and of
+    the frame under the Temporal filter) [design].
+  The shader path needs Bevy's `experimental_pbr_pcss` feature (engine/Cargo.toml, on in
+  every build for the placed lights' soft shadows, §3.17); without its samplers the function
+  falls back to the plain filter.
+
 | Constant | Value | Tag and basis |
 |---|---|---|
 | `PHYSICAL_ATTENUATION` (display_shader.rs) | `w² · 0.22 / (u + 0.09)` | [design] core of 0.30 R, matched at 0.35 R |
@@ -5438,6 +5546,18 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
 | `MACRO_FADE_START`, `MACRO_FADE_END` | 3,200, 6,500 units | [design] |
 | `CONTACT_STEPS`, `CONTACT_LENGTH`, `CONTACT_FADE_START`, `CONTACT_FADE_END` | 12, 24 units (at most 24 px on screen), 160, 380 units | [design] |
 | sky visibility indoors (ssao.rs) | 0.25 | [design] |
+| bent normal texture (ssao.rs `BENT_NORMAL_FORMAT`) | `Rgba8Snorm`, the occlusion texture's half resolution, three of them (raw, between the stages, denoised); view binding 56 | [design, #6076] cost |
+| a slice's weight in the bent normal (ssao.wesl `gtao_visibility_and_bent`) | its visible arc, at least 0.02 | [design, #6076] built on §3.1.1's horizon integral [documented: Jimenez et al. 2016]; the bent-normal construction our own |
+| overhang tilt of the bent normal (ssao.wesl `occlusion_bent`) | 0.35 × (1 − macro sky visibility), away from the view's up | [design, #6076] |
+| the bent normal's soft pull in the first denoise stage (`denoise_bent`) | 0.65 of the occlusion's pull | [design, #6076] |
+| bent normal kept (both denoise stages, the lighting's upsample) | length over 0.01 and confidence over 0.01 | [design, #6076] |
+| the bent normal's upsample (ssao_lighting.wesl `nvf_physical_bent_normal`) | 3 × 3 tent; near tolerance (0.08 + 0.30 b) d + 10, soft 0.60 d + 110 units, b = smoothstep(110, 420, d); soft share at least 0.85 b, or as the near weights fall from 0.90 to 0.35 of the tent | [design, #6076] as `nvf_physical_occlusion`'s upsample |
+| the bent normal's blend into the shading normal | 0.65 × confidence × alignment × occlusion; confidence = the texel's × smoothstep(`NVF_AO_MIN_WEIGHT`, 0.12, summed weight); alignment = smoothstep(−0.15, 0.35, cos); occlusion = 1 − min(.r, .b) of the occlusion texture, upsampled with the bent normal's weights (0 open: normal untouched; 1 closed: the whole pull) | [design, #6076] the 0.65 keeps normal-map relief, the occlusion keeps it whole on open surfaces; R unchanged, but rough specular bends with it (Bevy's `radiance_sample_direction`) |
+| sun soft-shadow size (sky.rs `physical_sun_pcss_size`) | 0.032 (low) to 0.018 (high), smoothstep(0.18, 0.70) of the elevation's sine (its magnitude for the moon); outdoors and under this row only | [design, #6076] wider than the solar angular radius (~0.0047) for softer golden-hour penumbras |
+| cascades with contact-hardening shadows (shadows.wesl `sample_directional_cascade`) | 0 and 1; 2 and on the usual filter; none under the Fast shadow filter (`Hardware2x2`) | [design, #6076] cost |
+| blocker search (shadow_sampling.wesl `nvf_sample_directional_pcss`) | 1 centre tap + 8 rotated Vogel taps, point-sampled (`textureLoad`), with uphill receiver-plane depth adjustment (`max(n·l, 0.25)`); radius 2.5 + 180 × size / texel size texels, held to 2.5 up to the cascade's largest penumbra | [design, #6076] |
+| penumbra | blocker distance (world units, orthographic depth difference / depth per unit) × size / texel size, held to 0.75 up to the search radius (at most 9.5 texels on cascade 0, 6 on cascade 1) | [design, #6076] |
+| filter | Vogel disk, 16 hardware-compared taps (12 under temporal jitter or the Temporal filter), golden angle 2.39996, turned by interleaved gradient noise (per-frame seed under `TEMPORAL_JITTER` or Temporal filter, fixed otherwise), with uphill receiver-plane depth adjustment | [design, #6076]; the noise [documented: Jimenez 2014, "Next Generation Post Processing in Call of Duty: Advanced Warfare"] |
 
 - **Cost**: not measured yet (to be measured as in §5, the Goodsprings and Prospector
   Saloon frames, with the row on and off).
@@ -5464,8 +5584,13 @@ Community Shaders code was read or used (the clean-room rule of #1503).
   "Advanced Techniques for Realistic Real-Time Skin Rendering", GPU Gems 3 ch. 14; the
   variances 0.0064 to 7.41 mm² and their RGB weights]. The curvature is per vertex, from
   the mesh (`skin_curvature.rs`). Shadow edges take a warm penumbra, red scattering
-  farthest. Light through thin parts (ears, nostrils) comes from the shadow map's
-  thickness.
+  farthest. Under Physical lighting the sun's diffuse light takes the plain shadow with
+  only that penumbra's warmth over it, faded out inside the shadow
+  (`nvf_skin_shadow_physical`, #6466): the penumbra term sharpens the filtered shadow, and
+  taken whole it left red alone in the dark half of a filtered shadow, so a hat brim's or
+  an arm's shadow on skin drew a dark maroon where the plain shadow is a dim neutral. The
+  display-value path keeps the term whole. Light through thin parts (ears, nostrils) comes
+  from the shadow map's thickness.
 - **Skin, screen-space** (with Physical PBR and no multisampling; `NVF_SSSS=0` keeps the
   pre-integration): every diffuse light on the skin, the sky's and the ambient included,
   is blurred across the skin after the opaque pass by the same profile, in two
@@ -5544,6 +5669,7 @@ Community Shaders code was read or used (the clean-room rule of #1503).
 | `MM_PER_UNIT` (skin_curvature.rs, sss/screen.rs, sss_screen.wesl) | 14.3 mm | [hypothesis] 70 units per metre, as combat-rules.md |
 | `REACH_MM`, `TAPS`, `MAX_STEP_PX` (sss/screen.rs) | 8 mm, 17, 96 px | 8 mm: three σ of the widest Gaussian, under 1 % of red past it [checked: tests]; the rest [design] |
 | `NVF_SKIN_PENUMBRA_SIGMA` (sss.wesl) | (0.34, 0.11, 0.05) penumbra widths, warm side only | [hypothesis] red widest, blue narrowest, in the profile's order (2026-11-26; was 0.20, 0.10, 0.06, symmetric) |
+| physical penumbra fade (sss.wesl `nvf_skin_shadow_physical`) | smoothstep(0, 0.25) of the shadow | [engineering choice] 0.25 is where the term's sharpened ramp starts; below shadow 0.1 red is at most 11 % over the plain shadow (pre-integration alone), 0.1 % under the split [checked: tests, #6466] |
 | facial red lobe (sss.wesl `nvf_preintegrated_skin`) | w2.r 0.64, s2.r 1.95 | [hypothesis] facial blood volume (was the forearm fit, 0.549 and 1.55, [checked: tests] against the profile) |
 | `NVF_SKIN_NORMAL_SMOOTH` | (0.80, 0.50, 0.20) | [hypothesis] after Penner and Borshukov 2011 §2.4 (was 0.08, 0.04, 0) |
 | `NVF_SKIN_SPLIT_SHARE` | 0.55 | [hypothesis] |
