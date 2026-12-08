@@ -615,8 +615,6 @@ impl Plugin for CoopPlugin {
                     .after(nvf_play::PlaySet::Physics),
             )
             .add_systems(Update, hold_joining_world.before(nvf_play::PlaySet::Scripts))
-            // The host's own drinking contest messages, noted for its checks (drink.rs).
-            .add_systems(Update, drink::observe_own.before(social::pump))
             .add_systems(Update, hold_from_peers.before(nvf_play::PlaySet::Input))
             .add_systems(Update, (track_place, hand_over_on_load))
             .add_systems(Update, (replication::dismember_out.before(replication::replicate), replication::dismember_in.after(replication::replicate)))
