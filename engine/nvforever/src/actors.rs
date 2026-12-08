@@ -129,14 +129,9 @@ pub struct Anims {
 }
 
 impl ActorWorld {
-    #[allow(dead_code)]
     pub fn build(lo: &LoadOrder, schema: &Schema) -> ActorWorld {
-        Self::build_with_race_merge(lo, schema, fnv_actor::RaceHairEyeMerge::default())
-    }
-
-    pub fn build_with_race_merge(lo: &LoadOrder, schema: &Schema, race_merge: fnv_actor::RaceHairEyeMerge) -> ActorWorld {
         ActorWorld {
-            actors: ActorForms::build_with_race_merge(lo, schema, race_merge),
+            actors: ActorForms::build(lo, schema),
             forms: FormStore::build(lo, schema),
             facegen_enabled: true,
             facegen: Mutex::new(FaceGenCache::default()),

@@ -172,6 +172,7 @@ use std::sync::Arc;
 mod browse;
 mod connect;
 mod games;
+mod loot;
 pub(crate) mod net_settings;
 mod test_service;
 mod areas;
@@ -615,6 +616,7 @@ impl Plugin for CoopPlugin {
             .add_systems(Update, hold_joining_world.before(nvf_play::PlaySet::Scripts))
             .add_systems(Update, hold_from_peers.before(nvf_play::PlaySet::Input))
             .add_systems(Update, (track_place, hand_over_on_load))
+            .add_systems(Update, loot::tick.after(replication::replicate).before(follow_looks))
             .add_systems(Update, (replication::dismember_out.before(replication::replicate), replication::dismember_in.after(replication::replicate)))
             .add_systems(Update, (replication::blasts_out.before(replication::replicate), replication::blasts_in.after(replication::replicate)))
             .add_systems(Update, (replication::corpses_out.before(replication::replicate), replication::corpses_in.after(replication::replicate)))
@@ -2075,6 +2077,7 @@ fn take_events(
                 }
                 coop.state_logged.remove(&id);
                 coop.checks.forget(id);
+                coop.repl.loot.stream_restarted(id);
                 coop.progress.checks.left(id);
                 if id == 0 {
                     coop.host = None;

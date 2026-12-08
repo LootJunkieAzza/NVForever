@@ -1,8 +1,7 @@
 use crate::{
     collect_meshes_for_gpu_building,
     render::{PreprocessBindGroups, PreprocessPipelines},
-    set_mesh_motion_vector_flags, DrawMesh, FirstRenderSubstep, MeshPipeline, MeshPipelineKey,
-    MeshPipelineSystems,
+    set_mesh_motion_vector_flags, DrawMesh, MeshPipeline, MeshPipelineKey, MeshPipelineSystems,
     RenderLightmaps, RenderMeshInstanceFlags, RenderMeshInstances, SetMeshBindGroup,
     SetMeshViewBindGroup, SetMeshViewBindingArrayBindGroup, ViewKeyCache,
 };
@@ -1408,12 +1407,9 @@ pub fn check_wireframe_entities_needing_specialization(
     mut entities_needing_specialization: ResMut<WireframeEntitiesNeedingSpecialization>,
     mut removed_mesh_3d_components: RemovedComponents<Mesh3d>,
     mut removed_mesh_3d_wireframe_components: RemovedComponents<Mesh3dWireframe>,
-    first_render_substep: Option<Res<FirstRenderSubstep>>,
 ) {
-    if first_render_substep.is_none_or(|step| step.0) {
-        entities_needing_specialization.changed.clear();
-        entities_needing_specialization.removed.clear();
-    }
+    entities_needing_specialization.changed.clear();
+    entities_needing_specialization.removed.clear();
 
     // Gather all entities that need their specializations regenerated.
     for entity in &needs_specialization {

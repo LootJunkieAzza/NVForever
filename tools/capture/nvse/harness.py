@@ -373,25 +373,13 @@ def find_bare_editorids(script_lines: list[str]) -> list[str]:
     return hits
 
 
-STAGING_ONLY_WRITER_COMMANDS: frozenset[str] = frozenset({
-    "dumploadorder",
-})
-
-
-def find_forbidden_writer_commands(
-    script_lines: list[str],
-    *,
-    allow_isolated_staging_writers: bool = False,
-) -> list[str]:
+def find_forbidden_writer_commands(script_lines: list[str]) -> list[str]:
     """Return any forbidden game/Saves file-writing commands found in `script_lines`."""
     hits: list[str] = []
     for line in script_lines:
         code = strip_script_strings_and_comments(line)
         for m in _FORBIDDEN_WRITER_RE.finditer(code):
-            cmd = m.group(1)
-            if allow_isolated_staging_writers and cmd.lower() in STAGING_ONLY_WRITER_COMMANDS:
-                continue
-            hits.append(cmd)
+            hits.append(m.group(1))
     return hits
 
 
@@ -581,11 +569,7 @@ def validate_catalog_data(
                         if isinstance(hlines, list):
                             all_probe_lines.extend(hlines)
 
-                allow_staging_writers = bool(probe.get("requires_isolated_staging")) and bool(probe.get("mutates_state"))
-                writers = find_forbidden_writer_commands(
-                    all_probe_lines,
-                    allow_isolated_staging_writers=allow_staging_writers,
-                )
+                writers = find_forbidden_writer_commands(all_probe_lines)
                 if writers:
                     errors.append(
                         f"{p_prefix}: forbidden game/Saves file-writing command(s) in script_lines: {sorted(set(writers))} "
@@ -853,11 +837,7 @@ def emit_catalog(
                     raise ValueError(f"Unsafe helper script filename: {hname!r}")
                 if isinstance(hlines, list):
                     all_lines.extend(hlines)
-            allow_staging_writers = bool(probe.get("requires_isolated_staging")) and bool(probe.get("mutates_state"))
-            writers = find_forbidden_writer_commands(
-                all_lines,
-                allow_isolated_staging_writers=allow_staging_writers,
-            )
+            writers = find_forbidden_writer_commands(all_lines)
             if writers:
                 raise ReadOnlyBoundaryError(
                     f"Refusing to emit probe {pid!r} containing forbidden game/Saves file-writing "

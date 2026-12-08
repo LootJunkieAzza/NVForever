@@ -52,6 +52,5 @@ pub mod resolve;
 pub mod tri;
 pub mod weapon;
 
-pub use fnv_sim::race_merge::RaceHairEyeMerge;
 pub use records::ActorForms;
 pub use resolve::{Appearance, Change, CreatureAppearance, Look, Part, ResolveError, Resolver};

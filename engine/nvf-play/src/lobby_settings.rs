@@ -40,7 +40,7 @@
 //! One entry in the [`lobby_rows!`] table below, in the section it belongs to:
 //!
 //! ```text
-//! switch "shared-loot" {
+//! switch "my-row" {
 //!     label: "Shared loot",
 //!     note: "On: ...",
 //!     default: false,
@@ -167,6 +167,12 @@ lobby_rows! {
             label: "Ask before players join",
             note: "On: when you host, a player joining by online code waits until you let them in from the Co-op Lobby. Players on your network join at once.",
             default: true,
+            requires: []
+        },
+        switch "shared-loot" {
+            label: "Shared loot",
+            note: "On: items on the ground, on bodies and in containers are the same for every player: what one takes is gone for all, what one puts in is there for all. Off: each player loots their own copy.",
+            default: false,
             requires: []
         }
     }
@@ -745,7 +751,7 @@ mod tests {
         let heads: Vec<&str> = SECTIONS.iter().map(|(h, _)| *h).collect();
         assert_eq!(heads, ["Gameplay", "Progression", "Social"]);
         let keys = |h: &str| SECTIONS.iter().find(|(s, _)| *s == h).map(|(_, k)| k.to_vec()).unwrap();
-        assert_eq!(keys("Gameplay"), ["friendly-fire", "kill-in-conversation", "coop-ask"]);
+        assert_eq!(keys("Gameplay"), ["friendly-fire", "kill-in-conversation", "coop-ask", "shared-loot"]);
         assert_eq!(keys("Progression"), ["quest-sync"]);
         assert_eq!(keys("Social"), ["extra-coop-games"]);
         for r in ROWS {

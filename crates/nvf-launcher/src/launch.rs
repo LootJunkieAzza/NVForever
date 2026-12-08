@@ -163,8 +163,7 @@ pub fn exit_message(code: Option<i32>, success: bool, logs: Option<&Path>) -> Op
     })
 }
 
-/// Open a folder with the system's file browser: one of the launcher's own, or the game's
-/// `Data` for Open Origin on a plugin. Opening writes nothing.
+/// Open one of the launcher's own folders with the system's file browser.
 pub fn open_folder(dir: &Path) {
     open(&dir.display().to_string());
 }
