@@ -6,8 +6,9 @@
 //! [`nvf_play::drink_coop::Registry`] says of the contests it saw begin (its module notes: a
 //! nonce under the guest's own id, a bottle the game made, answers to the inviter, a start
 //! naming those who said yes, steering and getting up only from a seated drinker, snaps and the
-//! end only from the inviter). The registry is one for the process; [`observe_own`] tells it
-//! the host's own messages as they go out, so a contest the host started is known too.
+//! end only from the inviter). The registry is one for the process; [`note_own`] tells it
+//! the host's own messages as `social::pump` sends them, so a contest the host started is
+//! known before any answer to it can come back.
 
 use super::social::Open;
 use bevy::prelude::*;
@@ -18,7 +19,7 @@ use nvf_play::drink_coop::Registry;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
-/// The registry every host's rule and [`observe_own`] share.
+/// The registry every host's rule and [`note_own`] share.
 fn shared() -> Arc<Mutex<Registry>> {
     static REGISTRY: OnceLock<Arc<Mutex<Registry>>> = OnceLock::new();
     REGISTRY.get_or_init(Default::default).clone()
@@ -46,20 +47,28 @@ impl GameRule for Drink {
         let mut registry = self.registry.lock().unwrap_or_else(|e| e.into_inner());
         match registry.check(from, table, blob, secs(ctx.now), self.open.extra_on()) {
             Ok(()) => Verdict::Accept,
-            Err(why) => Verdict::Drop(Reason::Rule(why)),
+            Err(why) => {
+                info!("co-op: player {from}'s drinking contest message is dropped: {why}");
+                Verdict::Drop(Reason::Rule(why))
+            }
         }
     }
 }
 
-/// The host's own drinking messages, noted as they go out (before `social::pump` takes them).
-pub(super) fn observe_own(tables: Res<Tables>) {
+/// The host's own drinking messages, noted as they go out. `social::pump` calls it on the
+/// very list it is about to send: as a system of its own, ordered only before the pump, it
+/// could run ahead of the contest's systems, and an invitation queued after it in the same
+/// frame went out unknown to the registry, whose check then dropped every answer to it.
+pub(super) fn note_own(tables: &Tables) {
+    note_own_in(&shared(), tables, secs(Instant::now()));
+}
+
+fn note_own_in(registry: &Mutex<Registry>, tables: &Tables, now: f64) {
     if !tables.on || !tables.host || tables.actions_out.iter().all(|(_, g, _)| *g != game::DRINK) {
         return;
     }
     let me = tables.me.unwrap_or(0);
-    let now = secs(Instant::now());
-    let shared = shared();
-    let mut registry = shared.lock().unwrap_or_else(|e| e.into_inner());
+    let mut registry = registry.lock().unwrap_or_else(|e| e.into_inner());
     for (_, _, blob) in tables.actions_out.iter().filter(|(_, g, _)| *g == game::DRINK) {
         registry.note_own(me, blob, now);
     }
@@ -102,6 +111,30 @@ mod tests {
     fn check(acts: &Actions, from: u8, table: u32, m: &Msg, now: Instant) -> Verdict {
         let item = Action { game: game::DRINK, from: ANYONE, table, blob: m.encode() }.encode().unwrap();
         acts.check(&Ctx { from_id: Some(from), kind: Actions::kind(), now, last: None, forms: None }, &Subject::Item(&item))
+    }
+
+    #[test]
+    fn an_answer_to_an_invitation_queued_in_the_same_frame_is_taken() {
+        let open = Open::default();
+        open.set_extra(true);
+        let (acts, registry) = rules(&open);
+        let now = Instant::now();
+        let invite = Msg::Invite { nonce: nonce_for(0, 1), bottle: BOTTLE, stake: 0 };
+        let answer = Msg::Answer { nonce: nonce_for(0, 1), yes: true, caps: 0, endurance: 5 };
+        // Unknown to the registry, the answer is dropped: what the host did when its
+        // invitation went out unnoted.
+        assert_eq!(check(&acts, 2, 0, &answer, now), Verdict::Drop(Reason::Rule("drink: no such contest")));
+        // The contest queues its invitation; the pump notes the list it sends, whatever ran
+        // before it this frame.
+        let mut tables = Tables { on: true, host: true, me: Some(0), ..Default::default() };
+        tables.actions_out.push((game::EVERYONE, game::DRINK, invite.encode()));
+        note_own_in(&registry, &tables, secs(now));
+        assert_eq!(check(&acts, 2, 0, &answer, now), Verdict::Accept);
+        // A guest's game notes nothing: only the host judges.
+        let fresh = Arc::new(Mutex::new(Registry::default()));
+        tables.host = false;
+        note_own_in(&fresh, &tables, secs(now));
+        assert_eq!(fresh.lock().unwrap().open(), 0);
     }
 
     #[test]
