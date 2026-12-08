@@ -177,7 +177,8 @@ pub struct Session {
     pub cues: Vec<(f32, &'static str)>,
     /// Hands won by a person at the table, to show as highlights then.
     pub wins: Vec<(f32, String)>,
-    /// Hands played and won by the player, for the summary.
+    /// Hands dealt to the player and hands it won, for the summary. A hand counts when its
+    /// cards are dealt ([`Session::dealt_in`]), so one the player folds or leaves counts too.
     hands: u32,
     won: u32,
     /// The poker table in the world this was opened at: the engine
@@ -222,6 +223,12 @@ impl Session {
 
     pub fn player(&self) -> &Seat {
         &self.table.seats[PLAYER]
+    }
+
+    /// A hand's cards were dealt to the player: alone, each hand the table starts; at a
+    /// shared table, each hand the host deals this player into (not one it only watches).
+    fn dealt_in(&mut self) {
+        self.hands += 1;
     }
 
     /// The player's turn, with nothing in the way.
@@ -288,6 +295,17 @@ struct PokerStats {
     hands: u32,
     won: u32,
     settled: i64,
+}
+
+impl PokerStats {
+    /// A table closed: the hands it dealt the player, the hands the player won and the caps
+    /// settled go into the summary. The hands are taken here, from the table's own count,
+    /// so a shared table's hands (dealt by the host) are in it as a table's alone are.
+    fn closed(&mut self, s: &Session, delta: i64) {
+        self.hands += s.hands;
+        self.won += s.won;
+        self.settled += delta;
+    }
 }
 
 /// `NVF_PLAY_TEST_POKER`, and a request waiting for the player to be in the world (the
@@ -644,7 +662,6 @@ fn log_events(s: &mut Session, events: &[Event], now: f32) {
                 if s.table.showdown && s.player().in_hand() && !s.table.winners.iter().any(|w| w.0 == PLAYER) {
                     s.cues.push((now + 0.1, sound::LOSE));
                 }
-                s.hands += 1;
                 info!("poker: hand {} over: stacks {}", s.table.hand, s.table.seats.iter().map(|x| format!("{} {}", x.name, x.stack)).collect::<Vec<_>>().join(", "));
                 s.next_hand = Some(now + NEXT_HAND_SECONDS);
             }
@@ -708,6 +725,8 @@ fn follow(net: Res<PokerNet>, mut screen: ResMut<PokerScreen>, time: AidTime, ta
         s.next_choice = None;
         s.next_hand = None;
         (c.hand, c.played, c.seat, c.asked) = (start.hand, 0, seat, None);
+        // Seated in this hand (a hand it is not in returned above): it was dealt to it.
+        s.dealt_in();
         if live {
             log_events(s, &ev, now);
         } else {
@@ -800,7 +819,7 @@ fn apply(mut input: MessageReader<PokerInput>, mut screen: ResMut<PokerScreen>, 
 }
 
 /// The table's frame: opponents' choices, the next deal, the game's end, leaving.
-fn step(time: AidTime, mut screen: ResMut<PokerScreen>, mut next: ResMut<NextState<PlayState>>, mut stats: ResMut<PokerStats>, mut net: ResMut<PokerNet>) {
+fn step(time: AidTime, mut screen: ResMut<PokerScreen>, mut next: ResMut<NextState<PlayState>>, mut net: ResMut<PokerNet>) {
     let Some(s) = screen.0.as_mut() else { return };
     let now = time.elapsed_secs();
     if let Some(since) = s.leaving {
@@ -858,7 +877,7 @@ fn step(time: AidTime, mut screen: ResMut<PokerScreen>, mut next: ResMut<NextSta
         if s.next_hand.is_some_and(|t| now >= t) {
             s.next_hand = None;
             if let Some(ev) = s.table.start_hand() {
-                stats.hands += 1;
+                s.dealt_in();
                 s.raise_to = 2 * BIG_BLIND;
                 log_events(s, &ev, now);
             }
@@ -915,8 +934,7 @@ fn close(mut screen: ResMut<PokerScreen>, mut sim: ResMut<SimState>, mut stats: 
         Ok(()) => info!("poker: settled: left with {stack} of a {} buy-in, {delta:+} caps ({before} -> {}); {} hands, {} won", s.buy_in, caps(&mut sim), s.hands, s.won),
         Err(e) => warn!("poker: could not settle {delta:+} caps: {e}"),
     }
-    stats.won += s.won;
-    stats.settled += delta;
+    stats.closed(&s, delta);
 }
 
 fn report(mut exit: MessageReader<AppExit>, stats: Res<PokerStats>) {
@@ -984,6 +1002,21 @@ mod tests {
         assert_eq!(Casino::UltraLuxe.back_texture(), "textures\\terminals\\nv_playingcards\\decku\\cardu_back.dds");
         assert!(Casino::UltraLuxe.felt().ends_with("table02u.dds"));
         assert!(Casino::Lucky38.logo().is_none());
+    }
+
+    /// The summary counts the hands dealt to the player: one played to its end and one
+    /// that never reached its end on this screen (folded, then the player left) are two.
+    #[test]
+    fn the_summary_counts_the_hands_dealt_to_the_player() {
+        let table = Table::new(vec![Seat::new("Synthetic seat", 100, Style { tightness: 0.5, aggression: 0.5, bluff: 0.0 })], 1, 2, 7);
+        let mut s = new_session(table, Casino::Plain, 100, 0.0);
+        s.dealt_in();
+        log_events(&mut s, &[Event::HandOver], 1.0);
+        s.dealt_in();
+        assert_eq!(s.hands, 2, "a hand counts when it is dealt, not when it ends");
+        let mut stats = PokerStats::default();
+        stats.closed(&s, -10);
+        assert_eq!((stats.hands, stats.won, stats.settled), (2, 0, -10));
     }
 
     #[test]
