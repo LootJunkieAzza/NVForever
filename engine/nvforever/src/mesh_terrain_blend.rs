@@ -64,25 +64,6 @@ pub const DEFAULT_BAND: f32 = 8.0;
 pub const DEFAULT_SHAPE: ContactShape = ContactShape::Height;
 pub const DEFAULT_SHADING: Shading = Shading::Full;
 
-/// [design] Distance in game units where the forward shader starts fading the contact band.
-#[cfg(test)]
-pub const MESH_TERRAIN_BLEND_FADE_START: f32 = 2560.0;
-/// [design] Distance in game units where the forward shader finishes fading the contact band.
-#[cfg(test)]
-pub const MESH_TERRAIN_BLEND_FADE_END: f32 = 3072.0;
-
-/// CPU mirror of the forward shader's distance fade for the surface view.
-#[cfg(test)]
-pub fn mesh_terrain_blend_distance_fade(view_dist: f32) -> f32 {
-    if view_dist.is_nan() {
-        return 0.0;
-    }
-    let t = ((view_dist - MESH_TERRAIN_BLEND_FADE_START)
-        / (MESH_TERRAIN_BLEND_FADE_END - MESH_TERRAIN_BLEND_FADE_START))
-        .clamp(0.0, 1.0);
-    1.0 - t * t * (3.0 - 2.0 * t)
-}
-
 /// `flat` and `steep` are hybrid v2's widths (resolved: `band / 16` and `6 band` unless
 /// the value gives them); the other shapes do not read them.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1557,28 +1538,65 @@ mod tests {
     use nvf_assets::nif_material::NifSurface;
 
     #[test]
-    fn surface_distance_fade_matches_the_shader_curve() {
-        for (distance, expected) in [
+    fn surface_pixel_fade_follows_resolution_fov_scope_and_band() {
+        use nvf_assets::nif_surface_blend::{
+            max_contact_band, micro, pixel_fade, ContactShape, ContactWidths, PIXEL_FADE_FULL_E6,
+            PIXEL_FADE_NONE_E6,
+        };
+        assert_eq!((micro(PIXEL_FADE_NONE_E6), micro(PIXEL_FADE_FULL_E6)), (1.0, 1.5));
+        let band = max_contact_band(ContactShape::Height, ContactWidths::from_band(DEFAULT_BAND));
+        assert_eq!(band, DEFAULT_BAND);
+        assert_eq!(max_contact_band(ContactShape::Penetration, ContactWidths::from_band(DEFAULT_BAND)), 2.0);
+        assert_eq!(max_contact_band(ContactShape::Hybrid, ContactWidths::from_band(DEFAULT_BAND)), DEFAULT_BAND * 6.0);
+
+        // Exact curve endpoints, midpoint (1.25 px), degenerate zero derivative, and NaN.
+        let iso = |u: f32| (Vec3::new(u, 0.0, 0.0), Vec3::new(0.0, 0.0, u));
+        for (units_per_px, expected) in [
             (0.0, 1.0),
-            (2560.0, 1.0),
-            (2816.0, 0.5),
-            (3072.0, 0.0),
-            (6000.0, 0.0),
+            (2.0, 1.0),
+            (band / 1.5, 1.0),
+            (band / 1.25, 0.5),
+            (band / 1.0, 0.0),
+            (band * 2.0, 0.0),
             (f32::NAN, 0.0),
         ] {
-            assert_eq!(mesh_terrain_blend_distance_fade(distance), expected, "{distance}");
+            let (dx, dy) = iso(units_per_px);
+            let got = pixel_fade(band, dx, dy);
+            assert!((got - expected).abs() < 1e-6, "units_per_px={units_per_px}: got {got}, expected {expected}");
         }
+
+        // Resolution & FOV scaling: game units per screen pixel = dist * 2 * tan(vfov/2) / height.
+        let units_per_px = |dist: f32, vfov_rad: f32, height_px: f32| {
+            dist * 2.0 * (vfov_rad * 0.5).tan() / height_px
+        };
+        let vfov_75 = 75.0_f32.to_radians();
+        // At 4000 units (75 deg vFOV), an 8-unit band is sub-pixel at 720p (lookup skipped),
+        // mid-fade at 1080p, and still full strength at 4K (2160p).
+        let (dx720, dy720) = iso(units_per_px(4000.0, vfov_75, 720.0));
+        let (dx1080, dy1080) = iso(units_per_px(4000.0, vfov_75, 1080.0));
+        let (dx4k, dy4k) = iso(units_per_px(4000.0, vfov_75, 2160.0));
+        assert_eq!(pixel_fade(band, dx720, dy720), 0.0, "720p at 4000 units is sub-pixel and skips lookup");
+        let f1080 = pixel_fade(band, dx1080, dy1080);
+        assert!(f1080 > 0.0 && f1080 < 1.0, "1080p at 4000 units is mid-fade, got {f1080}");
+        assert_eq!(pixel_fade(band, dx4k, dy4k), 1.0, "4K at 4000 units stays at full blend");
+
+        // Sniper scope (0.1 rad vFOV) keeps full blend far past the old 3072-unit cutoff.
+        let (dx_scope, dy_scope) = iso(units_per_px(8000.0, 0.1, 720.0));
+        assert_eq!(pixel_fade(band, dx_scope, dy_scope), 1.0, "0.1 rad scope at 8000 units stays full");
+
+        // Grazing road: the shorter derivative preserves the un-foreshortened cross-road scale.
+        assert_eq!(pixel_fade(band, Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 12.0)), 1.0);
     }
 
     #[test]
-    fn shader_keeps_diagnostics_outside_the_surface_distance_fade() {
+    fn shader_keeps_diagnostics_outside_the_surface_pixel_fade() {
         let shader = include_str!("../../nvf-assets/src/nif_material.wesl");
-        assert!(shader.contains(&format!(
-            "let terrain_dist_fade = 1.0 - smoothstep({MESH_TERRAIN_BLEND_FADE_START:.1}, {MESH_TERRAIN_BLEND_FADE_END:.1}, terrain_view_dist);"
-        )));
+        assert!(shader.contains(
+            "let terrain_pixel_fade = mesh_terrain_pixel_fade(mesh_terrain_max_band(in.instance_index), terrain_wdx, terrain_wdy);"
+        ));
         let (_, lookup) = shader
-            .split_once("if terrain_unlit || terrain_view == 3u || terrain_dist_fade > 0.0 {")
-            .expect("diagnostics bypass the surface lookup cutoff");
+            .split_once("if terrain_unlit || terrain_view == 3u || terrain_pixel_fade > 0.0 {")
+            .expect("diagnostics bypass the sub-pixel surface lookup cutoff");
         let diagnostics = lookup
             .split_once("} else if terrain.status == LOOKUP_SUCCESS && terrain.weight > 0.0 {")
             .expect("the diagnostic branches precede the surface blend")
@@ -1587,7 +1605,7 @@ mod tests {
         assert!(diagnostics.contains("if terrain_unlit {"));
         assert!(diagnostics.contains("} else if terrain_view == 3u {"));
         assert_eq!(diagnostics.matches("mesh_terrain_diagnostic(").count(), 2);
-        assert!(!diagnostics.contains("terrain_dist_fade"));
+        assert!(!diagnostics.contains("terrain_pixel_fade"));
     }
 
     fn configured(mut conversion: Conversion) {

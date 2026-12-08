@@ -131,6 +131,12 @@ struct NifSurface {
 // weight is still whole (60 degrees) and from which it is 0 (80 degrees).
 @if(MESH_TERRAIN_BLEND) const STEEP_COS_FULL: f32 = f32(constants::MESH_TERRAIN_STEEP_COS_FULL_E6) / 1e6;
 @if(MESH_TERRAIN_BLEND) const STEEP_COS_NONE: f32 = f32(constants::MESH_TERRAIN_STEEP_COS_NONE_E6) / 1e6;
+// [design] Screen-space pixel-footprint fade limits (nif_surface_blend.rs PIXEL_FADE_NONE_E6,
+// PIXEL_FADE_FULL_E6): the surface blend stays whole when the contact band covers at least
+// PIXEL_FADE_FULL screen pixels, fades smoothly down to PIXEL_FADE_NONE pixels, and skips
+// mesh_terrain_lookup once sub-pixel (<= PIXEL_FADE_NONE).
+@if(MESH_TERRAIN_BLEND) const PIXEL_FADE_NONE: f32 = f32(constants::MESH_TERRAIN_PIXEL_FADE_NONE_E6) / 1e6;
+@if(MESH_TERRAIN_BLEND) const PIXEL_FADE_FULL: f32 = f32(constants::MESH_TERRAIN_PIXEL_FADE_FULL_E6) / 1e6;
 @if(MESH_TERRAIN_BLEND) const LAND_ROUGHNESS: f32 = f32(constants::MESH_TERRAIN_ROUGHNESS_E6) / 1e6;
 @if(MESH_TERRAIN_BLEND) const LAND_REFLECTANCE: f32 = f32(constants::MESH_TERRAIN_REFLECTANCE_E6) / 1e6;
 // [design] Round 10a's landscape detail layout and distances (nif_surface_blend.rs).
@@ -818,6 +824,28 @@ struct NifSurface {
 // contact shape's weight.
 @if(MESH_TERRAIN_BLEND) fn mesh_terrain_steepness(up: f32) -> f32 {
     return smoothstep(STEEP_COS_NONE, STEEP_COS_FULL, clamp(up, 0.0, 1.0));
+}
+
+// [design] nif_surface_blend.rs::max_contact_band: maximum vertical contact band width
+// in game units for this material's shape, used to compute its screen-space pixel height.
+@if(MESH_TERRAIN_BLEND) fn mesh_terrain_max_band(instance_index: u32) -> f32 {
+    let s = nif_surface(instance_index);
+    let shape = u32(s.mesh_terrain.z);
+    if shape == 1u { return PENETRATION; }
+    if shape == 2u { return max(max(s.mesh_terrain_widths.x, s.mesh_terrain.x), max(s.mesh_terrain_widths.y, PENETRATION)); }
+    return max(s.mesh_terrain.x, PENETRATION);
+}
+
+// [design] nif_surface_blend.rs::pixel_fade: screen-space pixel-footprint fade for the
+// surface view. `wdx` and `wdy` are the world-position screen derivatives (game units
+// per pixel) captured at the top of `nif_fragment`; taking the shorter derivative keeps
+// the un-foreshortened scale on grazing surfaces and stays positive on steep faces.
+// Fades smoothly from 1 at PIXEL_FADE_FULL px to 0 at PIXEL_FADE_NONE px so sub-pixel
+// contact bands skip `mesh_terrain_lookup` across resolutions, FOVs and scope zoom.
+@if(MESH_TERRAIN_BLEND) fn mesh_terrain_pixel_fade(band: f32, wdx: vec3<f32>, wdy: vec3<f32>) -> f32 {
+    let units_per_px = min(length(wdx), length(wdy));
+    if units_per_px <= 0.0 { return 1.0; }
+    return smoothstep(PIXEL_FADE_NONE, PIXEL_FADE_FULL, band / units_per_px);
 }
 
 // [design] nif_surface_blend.rs::blend_normal: exact at w <= 0, the ground normal where

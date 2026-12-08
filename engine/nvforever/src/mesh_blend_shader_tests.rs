@@ -228,12 +228,12 @@ fn composed_production_blend_module_validates_with_key_on_and_off() {
     assert_eq!(shared("dpdx(in.world_position.xyz)"), 1, "the world-position derivatives are taken once");
     assert_eq!(shared("dpdy(in.world_position.xyz)"), 1, "the world-position derivatives are taken once");
     assert!(at("mesh_terrain_face_up(terrain_wdx, terrain_wdy, pbr_input.world_normal)") > at("let terrain_inputs = MeshTerrainInputs("), "the face's steepness is one of the lookup's inputs");
-    let distance = at("let terrain_view_dist = distance(view.world_position, in.world_position.xyz);");
-    let gate = at("if terrain_unlit || terrain_view == 3u || terrain_dist_fade > 0.0 {");
-    let inputs = at("let terrain_inputs = MeshTerrainInputs(terrain_view_dist, terrain_dx, terrain_dy, view.mip_bias,");
-    assert!(distance < gate && gate < inputs && inputs < at("let terrain = mesh_terrain_lookup("));
+    let pixel_fade = at("let terrain_pixel_fade = mesh_terrain_pixel_fade(mesh_terrain_max_band(in.instance_index), terrain_wdx, terrain_wdy);");
+    let gate = at("if terrain_unlit || terrain_view == 3u || terrain_pixel_fade > 0.0 {");
+    let inputs = at("let terrain_inputs = MeshTerrainInputs(distance(view.world_position, in.world_position.xyz), terrain_dx, terrain_dy, view.mip_bias,");
+    assert!(pixel_fade < gate && gate < inputs && inputs < at("let terrain = mesh_terrain_lookup("));
     // Zero faded weight leaves every shading input as it was.
-    let weight = at("let w = terrain.weight * terrain_dist_fade;");
+    let weight = at("let w = terrain.weight * terrain_pixel_fade;");
     let branch = at("if w > 0.0 {");
     assert!(at("} else if terrain.status == LOOKUP_SUCCESS && terrain.weight > 0.0 {") < weight && weight < branch);
     for input in ["pbr_input.material.base_color = vec4(mix(pbr_input.material.base_color.rgb, mesh_terrain_target_colour(terrain), w)", "pbr_input.N = mesh_terrain_blend_normal(pbr_input.N, mesh_terrain_target_normal(terrain), w)", "pbr_input.material.perceptual_roughness = mix(", "pbr_input.material.emissive = vec4(pbr_input.material.emissive.rgb * (1.0 - w)"] {
@@ -401,7 +401,7 @@ fn shader_weight_matches_the_cpu_statement_of_hybrid_v2() {
     use nvf_assets::nif_surface_blend::ContactShape;
     assert_eq!([ContactShape::Height, ContactShape::Penetration, ContactShape::Hybrid, ContactShape::HybridV1].map(|s| s.number()), [0.0, 1.0, 2.0, 3.0]);
     let defs = nvf_assets::nif_surface_blend::blend_shader_defs(nvf_assets::nif_surface_blend::HeightLayout::STORED);
-    for name in ["MESH_TERRAIN_V2_COS_PARALLEL_E6", "MESH_TERRAIN_V2_COS_STEEP_E6", "MESH_TERRAIN_COS_FULL_E6", "MESH_TERRAIN_STEEP_COS_FULL_E6", "MESH_TERRAIN_STEEP_COS_NONE_E6"] {
+    for name in ["MESH_TERRAIN_V2_COS_PARALLEL_E6", "MESH_TERRAIN_V2_COS_STEEP_E6", "MESH_TERRAIN_COS_FULL_E6", "MESH_TERRAIN_STEEP_COS_FULL_E6", "MESH_TERRAIN_STEEP_COS_NONE_E6", "MESH_TERRAIN_PIXEL_FADE_NONE_E6", "MESH_TERRAIN_PIXEL_FADE_FULL_E6"] {
         assert!(defs.iter().any(|d| matches!(d, ShaderDefVal::UInt(n, _) if n == name)), "{name}");
         assert!(bindings.contains(&format!("constants::{name}")), "{name} reaches the shader");
     }

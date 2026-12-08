@@ -110,7 +110,7 @@ import nvf_assets::nif_surface_bindings::{NifSurface, nif_surface, standard_mate
 @if(NVF_PBR_VIEW_HEIGHT && !PREPASS_PIPELINE) import bevy_pbr::render::pbr_types::STANDARD_MATERIAL_FLAGS_DEPTH_MAP_BIT;
 @if((NVF_SKIN_SSS || NVF_OUTFIT) && !PREPASS_PIPELINE) import bevy_pbr::render::pbr_types::STANDARD_MATERIAL_FLAGS_SPECULAR_TEXTURE_BIT;
 @if(NVF_PBR_PARALLAX_MASK && !PREPASS_PIPELINE) import bevy_pbr::render::pbr_types as parallax_mask_types;
-@if(MESH_TERRAIN_BLEND) import nvf_assets::nif_surface_bindings::{mesh_terrain_lookup, mesh_terrain_view, mesh_terrain_shading, mesh_terrain_unlit_view, mesh_terrain_diagnostic, mesh_terrain_blend_normal, mesh_terrain_target_colour, mesh_terrain_target_normal, mesh_terrain_face_up, MeshTerrainInputs, LOOKUP_SUCCESS, LAND_ROUGHNESS, LAND_REFLECTANCE};
+@if(MESH_TERRAIN_BLEND) import nvf_assets::nif_surface_bindings::{mesh_terrain_lookup, mesh_terrain_view, mesh_terrain_shading, mesh_terrain_unlit_view, mesh_terrain_diagnostic, mesh_terrain_blend_normal, mesh_terrain_target_colour, mesh_terrain_target_normal, mesh_terrain_face_up, mesh_terrain_max_band, mesh_terrain_pixel_fade, MeshTerrainInputs, LOOKUP_SUCCESS, LAND_ROUGHNESS, LAND_REFLECTANCE};
 @if(!NIF_SURFACE_BLEND) import nvf_assets::nif_surface_bindings::{env_cube_texel, env_mask_texel, env_mask_alpha};
 // NVF_PBR_VIEW=reflection (nvf-assets authored.rs `PbrView::Reflection`): the view's cube,
 // read here only by this opted-in fragment (NVF_PBR_REFLECT) in a view that has one. The
@@ -1233,14 +1233,15 @@ fn nif_fragment(
     @if(!PREPASS_PIPELINE && NVF_PBR_REFLECT) var reflect_share = 1.0;
     @if(!PREPASS_PIPELINE && NVF_PBR_REFLECT && ENVIRONMENT_MAP) let reflect_occ = pbr_input.diffuse_occlusion.x;
     @if(MESH_TERRAIN_BLEND && !PREPASS_PIPELINE) {
-        let terrain_view_dist = distance(view.world_position, in.world_position.xyz);
-        // [design] Fade the sub-pixel contact band out before skipping the lookup.
-        let terrain_dist_fade = 1.0 - smoothstep(2560.0, 3072.0, terrain_view_dist);
-        if terrain_unlit || terrain_view == 3u || terrain_dist_fade > 0.0 {
+        // [design] Fade the contact band out as its screen-space height shrinks across
+        // PIXEL_FADE_FULL..PIXEL_FADE_NONE px, skipping mesh_terrain_lookup once sub-pixel
+        // while keeping diagnostic views active at every distance.
+        let terrain_pixel_fade = mesh_terrain_pixel_fade(mesh_terrain_max_band(in.instance_index), terrain_wdx, terrain_wdy);
+        if terrain_unlit || terrain_view == 3u || terrain_pixel_fade > 0.0 {
             // [design] Round 10a: the lookup's inputs, with the game-xy derivatives captured at the
             // top of nif_fragment (before any discard), passed in for the lookup's branches; #2661
             // review: the face's steepness from the world-position derivatives captured there.
-            let terrain_inputs = MeshTerrainInputs(terrain_view_dist, terrain_dx, terrain_dy, view.mip_bias, mesh_terrain_shading(in.instance_index), mesh_terrain_face_up(terrain_wdx, terrain_wdy, pbr_input.world_normal));
+            let terrain_inputs = MeshTerrainInputs(distance(view.world_position, in.world_position.xyz), terrain_dx, terrain_dy, view.mip_bias, mesh_terrain_shading(in.instance_index), mesh_terrain_face_up(terrain_wdx, terrain_wdy, pbr_input.world_normal));
             let terrain = mesh_terrain_lookup(in.instance_index, in.world_position.xyz, pbr_input.world_normal, terrain_inputs);
             if terrain_unlit {
                 pbr_input.material.base_color = vec4(mesh_terrain_diagnostic(terrain_view, terrain, pbr_input.material.base_color.rgb), pbr_input.material.base_color.a);
@@ -1248,7 +1249,7 @@ fn nif_fragment(
             } else if terrain_view == 3u {
                 pbr_input.material.base_color = vec4(mesh_terrain_diagnostic(terrain_view, terrain, pbr_input.material.base_color.rgb), pbr_input.material.base_color.a);
             } else if terrain.status == LOOKUP_SUCCESS && terrain.weight > 0.0 {
-                let w = terrain.weight * terrain_dist_fade;
+                let w = terrain.weight * terrain_pixel_fade;
                 if w > 0.0 {
                     pbr_input.material.base_color = vec4(mix(pbr_input.material.base_color.rgb, mesh_terrain_target_colour(terrain), w), pbr_input.material.base_color.a);
                     if mesh_terrain_shading(in.instance_index) == 1u {

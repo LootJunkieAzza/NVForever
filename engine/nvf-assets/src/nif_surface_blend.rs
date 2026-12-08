@@ -140,6 +140,13 @@ pub const V2_COS_STEEP_E6: u32 = 258_819; // cos 75 degrees
 /// ([`steepness_fade`]); the cosines of those angles against game up.
 pub const STEEP_COS_FULL_E6: u32 = 500_000; // cos 60 degrees
 pub const STEEP_COS_NONE_E6: u32 = 173_648; // cos 80 degrees
+/// [design] Screen-space pixel footprint over which the forward shader fades out the
+/// surface contact blend before skipping `mesh_terrain_lookup`: full blend when the
+/// contact band spans at least `PIXEL_FADE_FULL_E6` (1.5 px), faded smoothly to 0 at
+/// `PIXEL_FADE_NONE_E6` (1.0 px, sub-pixel). Passed to WESL via [`blend_shader_defs`]
+/// in millionths so Rust and the shader share one source of truth.
+pub const PIXEL_FADE_NONE_E6: u32 = 1_000_000; // 1.0 px
+pub const PIXEL_FADE_FULL_E6: u32 = 1_500_000; // 1.5 px
 /// The landscape's own material values (nvforever `terrain.rs::surface` uses these), the
 /// targets of the full shading blend.
 pub const LAND_PERCEPTUAL_ROUGHNESS: f32 = 0.95;
@@ -167,6 +174,8 @@ pub fn blend_shader_defs(layout: HeightLayout) -> Vec<ShaderDefVal> {
         ShaderDefVal::UInt("MESH_TERRAIN_V2_COS_STEEP_E6".into(), V2_COS_STEEP_E6),
         ShaderDefVal::UInt("MESH_TERRAIN_STEEP_COS_FULL_E6".into(), STEEP_COS_FULL_E6),
         ShaderDefVal::UInt("MESH_TERRAIN_STEEP_COS_NONE_E6".into(), STEEP_COS_NONE_E6),
+        ShaderDefVal::UInt("MESH_TERRAIN_PIXEL_FADE_NONE_E6".into(), PIXEL_FADE_NONE_E6),
+        ShaderDefVal::UInt("MESH_TERRAIN_PIXEL_FADE_FULL_E6".into(), PIXEL_FADE_FULL_E6),
         ShaderDefVal::UInt("MESH_TERRAIN_ROUGHNESS_E6".into(), to_micro(LAND_PERCEPTUAL_ROUGHNESS)),
         ShaderDefVal::UInt("MESH_TERRAIN_REFLECTANCE_E6".into(), to_micro(LAND_REFLECTANCE)),
         // Round 10a's landscape detail (the module notes; nvforever terrain_surface.rs packs it).
@@ -413,6 +422,32 @@ pub fn face_up(dx: Vec3, dy: Vec3, mesh_normal: Vec3) -> f32 {
 /// smooth between.
 pub fn steepness_fade(up: f32) -> f32 {
     smoothstep(micro(STEEP_COS_NONE_E6), micro(STEEP_COS_FULL_E6), up.clamp(0.0, 1.0))
+}
+/// [design] Maximum contact band width in game units for a blend shape, matching
+/// `nif_surface_bindings.wesl::mesh_terrain_max_band`: `Penetration` spans
+/// [`PENETRATION_E6`] (2 units), `Hybrid` v2 spans up to `max(flat, band, steep,
+/// penetration)`, and `Height`/`HybridV1` span `max(band, penetration)`.
+pub fn max_contact_band(shape: ContactShape, widths: ContactWidths) -> f32 {
+    let penetration = micro(PENETRATION_E6);
+    match shape {
+        ContactShape::Penetration => penetration,
+        ContactShape::Hybrid => widths.flat.max(widths.band).max(widths.steep).max(penetration),
+        ContactShape::Height | ContactShape::HybridV1 => widths.band.max(penetration),
+    }
+}
+/// [design] Screen-space pixel-footprint fade for the surface view, matching
+/// `nif_surface_bindings.wesl::mesh_terrain_pixel_fade`: `dx` and `dy` are the
+/// fragment's world-position screen derivatives (game units per pixel). Taking the
+/// shorter derivative preserves the un-foreshortened scale on grazing roads and stays
+/// positive on steep or vertical faces. The blend stays whole while the band spans at
+/// least `PIXEL_FADE_FULL_E6` (1.5 px), fades smoothly to 0 at `PIXEL_FADE_NONE_E6`
+/// (1.0 px), and skips `mesh_terrain_lookup` once sub-pixel. Degenerate zero
+/// derivatives keep the blend (`1.0`); non-finite inputs return `0.0`.
+pub fn pixel_fade(band: f32, dx: Vec3, dy: Vec3) -> f32 {
+    if !band.is_finite() || !dx.is_finite() || !dy.is_finite() { return 0.0; }
+    let units_per_px = dx.length().min(dy.length());
+    if units_per_px <= 0.0 { return 1.0; }
+    smoothstep(micro(PIXEL_FADE_NONE_E6), micro(PIXEL_FADE_FULL_E6), band / units_per_px)
 }
 /// [design] The geometric normal of a ground triangle in game space (x east, y north, z
 /// up) from its plane's per-square slopes (`terrain_surface.rs::height_planes`), the

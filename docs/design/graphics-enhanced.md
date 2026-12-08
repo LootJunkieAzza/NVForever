@@ -1460,6 +1460,14 @@ removed the effect or striped the road's lip. Rocks stay subtle with it; that wa
   (`nif_surface_blend.rs::face_up`, `steepness_fade`; `nif_surface_bindings.wesl`
   `mesh_terrain_face_up`, `mesh_terrain_steepness`). Faces steeper than 80 degrees get no
   blend, rock and cliff faces included.
+  *Sub-pixel cutoff* [design: `nif_surface_blend.rs::pixel_fade`,
+  `PIXEL_FADE_NONE_E6`/`PIXEL_FADE_FULL_E6`; `nif_surface_bindings.wesl`
+  `mesh_terrain_pixel_fade`]: in the surface view, the forward fragment estimates the
+  contact band's screen height as `band / min(|dpdx(world_pos)|, |dpdy(world_pos)|)` from
+  the world-position derivatives already taken at the top of `nif_fragment`, fades the
+  blend weight smoothly from 1 at 1.5 pixels to 0 at 1.0 pixel, and skips
+  `mesh_terrain_lookup` completely once sub-pixel so distant blends follow resolution, FOV
+  and scope zoom; diagnostic views bypass this fade at every distance.
   Where `w > 0` the forward fragment, after the existing coverage tests and normal mapping
   and before lighting, mixes the base colour towards the cached colour by `w`; full shading
   also bends the normal towards the ground triangle's geometric normal and moves roughness

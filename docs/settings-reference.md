@@ -1749,7 +1749,9 @@ graphics preset leaves the switch off. Enhanced turns it on.
 - In full: On: rigid outdoor statics and static collections (roads, rocks, cliffs) take the
   landscape's colour and shading over the lowest 8 units above the ground (fading out on
   faces steeper than 60 degrees, none on near-vertical ones), from a cache of the landscape
-  around the camera. Off by default and in both presets; switches at once, no restart.
+  around the camera; [design] once the contact band shrinks below 1.5 screen pixels it fades
+  out smoothly to 0 at 1 pixel and skips its lookup, following resolution, FOV and scope
+  zoom. Off by default and in both presets; switches at once, no restart.
   The test aid `NVF_PLAY_TEST_MESH_BLEND` overrides it.
 - Command-line switches: `--graphics-only` (`--graphics-only mesh-terrain-blend`)
 - More: docs/design/graphics-enhanced.md §3.14
