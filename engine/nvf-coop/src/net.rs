@@ -101,11 +101,11 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// tables' views), which an older build would ignore without saying so.
 /// 198 adds the host's lobby settings, every row by key ([`crate::repl::Effect::Lobby`],
 /// tag 11), which an older guest cannot unpack.
-/// 230: a blocking player or NPC is told ([`more_flag::BLOCKING`], [`npc_flag`]'s byte
+/// 241: a blocking player or NPC is told ([`more_flag::BLOCKING`], [`npc_flag`]'s byte
 /// [`NpcState::blocks`], [`ActorPose::blocks`]) with a count of the blows its block took
 /// ([`PlayerState::blocks`]), and a melee block no longer rides the aiming bit; each state
 /// is one byte longer, so no earlier game reads it.
-pub const VERSION: u8 = 230;
+pub const VERSION: u8 = 241;
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
 /// A peer that sends nothing for this long is lost (shown frozen, still in its slot).
