@@ -966,6 +966,18 @@ view-dependent factor once per fragment and reuses it across its direct lights.
 Skin, hair and transmissive shading use their own parameters through the
 shared diffuse BRDF and compute their dielectric transmission locally.
 
+Combined bindless material budget ([design, #5870 / #5936]):
+`src/render/mesh_view_bindings.rs` adds `MeshPipelineViewLayouts::material_binding_budget`,
+and `src/render/mesh.rs` (`init_mesh_pipeline`) computes the peak per-stage non-material
+binding budget across the view and mesh layouts and installs it on `RenderDevice` via
+`set_material_binding_budget`. `src/material.rs` orders
+`add_material_bind_group_allocator::<M>` after `MeshPipelineSystems` so the budget is
+present before material allocators initialize, and `src/extended_material.rs` delegates
+`ExtendedMaterial::bindless_supported` to `combined_bind_group::bindless_supported` and
+passes `!Self::bindless_supported(render_device)` into `force_no_bindless` so extended
+materials fall back cleanly to ordinary bindings when a device's stage limits cannot fit
+the merged bindless layout.
+
 ## bevy_light 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
 Vendored 2026-11-18. The first (shadow caster candidates, for
@@ -1499,6 +1511,14 @@ top-level, and sum matching GPU measurements per frame. The recorder reserves
 1024 timestamp queries, emits `zz:frame_gpu_wall`, and collects pipeline statistics
 only with `NVF_PLAY_TEST_PROFILE_STATS=1`. `src/gpu_readback.rs` completes failed
 maps and range reads so their staging buffers can be retired.
+
+Combined bindless pipeline limit gating ([design, #5870 / #5936]):
+`src/combined_bind_group.rs` adds `MaterialBindingBudget`, `CombinedBindlessState`, and
+cached `bindless_supported::<B, E>` to validate the merged bindless bind-group layout
+against the non-material stage budget and device limits (and `both_use_bindless` checks
+`material_uses_bindless_resources` on both sides on all platforms, not only Apple).
+`src/renderer/render_device.rs` stores `Arc<CombinedBindlessState>` on `RenderDevice` and
+exposes `set_material_binding_budget` so recovered devices get a fresh budget and cache.
 
 ## bevy_shader 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
