@@ -1651,8 +1651,9 @@ pub(super) fn dismember_in(mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf
     }
 }
 
-/// A blast this game's simulation makes (`shared`: any but a destructible's stage blast
-/// and a mine's) is shown and heard in the other players' games too, caused or not. A
+/// A blast this game's simulation makes (`shared`: any but a destructible's stage blast)
+/// is shown and heard in the other players' games too, caused or not, a placed mine's
+/// included (it goes off in the host's world alone). A
 /// projectile exists only in its shooter's game (the others see the muzzle flash alone), and
 /// a guest runs no world scripts, so the host's scripted blasts (an artillery barrage)
 /// exist only there: each such blast has one source and nothing is shown twice [design].
@@ -1660,7 +1661,7 @@ pub(super) fn dismember_in(mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf
 /// ([`Repl::blasts`]); a guest sends those its own player caused to the host, which shows
 /// them and passes them on to the other guests, never back to the sender. Their damage
 /// already reaches the host as hits, so only the look and the sound go. What each game
-/// sets off by itself as before (a mine, a destructible's stage blast, gas) does not go,
+/// sets off by itself as before (a destructible's stage blast, gas) does not go,
 /// and neither does a body part's own blast (`gore`: it goes as its part does,
 /// `Effect::Dismember`) or one [`blasts_in`] showed (`remote`).
 pub(super) fn blasts_out(mut coop: ResMut<Coop>, mut booms: MessageReader<nvf_play::combat::ExplosionFx>) {
