@@ -47,6 +47,20 @@ through. Party mode lifts the quest restriction and is a separate change.
   A doctor's script counts as a doctor's when its GameMode blocks (the procedure a guest's game runs)
   name only doctor quests; a quest named in its other blocks (the first town's doctor, base
   0x00104C0C, has a story quest of his own there) does not take it out [design].
+- **A clinic's doctor keeps her services under her own talk quest** [observed: `fnvtool dialogue
+  lines --quest vDialogueMedicalClinic`, `fnvtool script decompile --form` of the lines' INFO records
+  and of SCPT 0x001649E1 and 0x00176ACA, `fnvtool esm decode` of NPC_ 0x000EC7A3 and QUST 0x001474CB,
+  0x00176ACB; FalloutNV.esm alone, 2026-12-09]: Doctor Usanagi's (NPC_ 0x000EC7A3) greeting
+  INFO 0x0014B056 offers her topics, all held by her talk quest vDialogueMedicalClinic
+  (QUST 0x001474CB). Her heal topic's lines (INFO 0x0014CCCB, 0x0014CCCC, 0x0014CCCD, one per health
+  band) run no script and offer the paid heal lines (INFO 0x0014CCC0, 0x0014CCBB, 0x0014CCB9). Those
+  hold the player's controls, start the timer quest ImplantTimerQuest (QUST 0x00176ACB), set her
+  Variable01 to 1, take the caps and move the clock on. Her object script (SCPT 0x001649E1) then heals
+  through VDoctors' stage 10, as the generic doctors' scripts do. Her implant lines (INFO 0x0014C128 and
+  the others of that kind) give the player the implant's perk, take the caps, count the implant
+  in her talk quest's variables, hold the controls and start the same timer quest. The talk quest
+  has no stages and no objectives, and its script holds only variables. The timer quest has none either;
+  its script waits, fades the screen, gives the controls back and stops its own quest.
 
 ## 2. What a guest is offered [design]
 
@@ -54,8 +68,14 @@ through. Party mode lifts the quest restriction and is a separate change.
 
 1. lines whose begin or end script opens the barter, Caravan, repair or recipe menu, or
    exchanges chips;
-2. the doctor service lines (`Services::lines`: lines whose scripts only set a stage of a
-   doctor quest, set the speaker's actor value, take the payment, said by a doctor);
+2. the doctor service lines (`Services::lines`), decided by what the line does and not by
+   the quest that holds it: its scripts only take the payment, set a stage of a doctor
+   quest or (said by a doctor) set the speaker's actor value or give the player a perk (an
+   implant), hold the player's controls, start a procedure's timer quest
+   (`Services::procedures`: no stages, no objectives, a script that only waits, fades and
+   gives the controls back, and stops itself) and write the variables of a talk-state quest
+   (`Services::talk_state`: no stages, no objectives, a script of variables only). Any other
+   quest it names or starts makes it the host's;
 3. until nothing more is added, lines whose choices (TCLT) offer a topic holding such a
    line, or whose topic links ("add topics", NAME) add one. The second matters for shops:
    a keeper's first line reaches the barter line only by adding a topic that adds the

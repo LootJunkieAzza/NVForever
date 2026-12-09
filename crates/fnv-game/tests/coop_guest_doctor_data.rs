@@ -269,3 +269,26 @@ fn a_guest_is_offered_the_heal_of_a_doctor_with_a_story_of_his_own() {
     assert!(g.coop_services().lines.contains(&FormId(0x0016_74B0)), "his heal line is a service");
     assert!(g.guest_lines().contains(&FormId(0x0016_74B0)), "a guest is offered it");
 }
+
+/// The New Vegas clinic's doctor (NPC_ 0x000EC7A3) keeps her heal and implants under her own
+/// talk quest (QUST 0x001474CB), not a doctors' quest: her paid heal lines (INFO 0x0014CCC0,
+/// 0x0014CCBB, 0x0014CCB9) and an implant line (INFO 0x0014C128) are services, and the heal topic's
+/// lines that lead to them (INFO 0x0014CCCC at 33-66% health) are a guest's. Their timer quest
+/// (QUST 0x00176ACB) is a procedure's [observed: `fnvtool dialogue lines --quest vDialogueMedicalClinic`,
+/// `fnvtool script decompile --form` of those INFO and QUST records; pair runs n95k and n95h, 2026-12-09].
+#[test]
+fn a_guest_is_offered_a_clinic_doctors_heal_and_implants_under_her_own_quest() {
+    let Some(dir) = data_dir() else { return };
+    let l = load(&dir);
+    let g = guest(&l);
+    let s = g.coop_services();
+    assert!(s.doctors.contains(&FormId(0x000E_C7A3)), "the clinic's doctor is a doctor");
+    assert!(s.procedures.contains(&FormId(0x0017_6ACB)), "the timer quest: {:X?}", s.procedures);
+    assert!(s.talk_state.contains(&FormId(0x0014_74CB)), "her talk quest holds only her talk's state");
+    for i in [0x0014_CCC0, 0x0014_CCBB, 0x0014_CCB9, 0x0014_C128] {
+        assert!(s.lines.contains(&FormId(i)), "0x{i:08X} is a service");
+    }
+    for i in [0x0014_CCCB, 0x0014_CCCC, 0x0014_CCCD, 0x0014_CCC0, 0x0014_C128] {
+        assert!(g.guest_lines().contains(&FormId(i)), "0x{i:08X} is a guest's");
+    }
+}

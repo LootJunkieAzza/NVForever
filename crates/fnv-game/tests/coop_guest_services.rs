@@ -56,6 +56,26 @@ const I_STORE: u32 = 0xA09;
 /// A quest's reward line: it moves a story quest and also adds the shop's second topic.
 const T_REWARD: u32 = 0x939;
 const I_REWARD: u32 = 0xA0A;
+/// A clinic's doctor keeps her own services under her talk quest (module notes of
+/// `fnv_game::coop_services`): a heal topic whose line offers the paid heal, and an implant.
+const T_WOUNDED: u32 = 0x93A;
+const T_PAY_HEAL: u32 = 0x93B;
+const T_IMPLANT: u32 = 0x93C;
+/// Lines said by the doctor that look like services but are the story's: one starts a
+/// story quest, one writes a story quest's variable.
+const T_START_STORY: u32 = 0x93D;
+const T_STORY_VAR: u32 = 0x93E;
+const I_WOUNDED: u32 = 0xA0B;
+const I_PAY_HEAL: u32 = 0xA0C;
+const I_IMPLANT: u32 = 0xA0D;
+const I_START_STORY: u32 = 0xA0E;
+const I_STORY_VAR: u32 = 0xA0F;
+/// The procedure's timer quest: no stages, its script waits and gives the controls back.
+const TIMER_QUEST: u32 = 0x912;
+const TIMER_SCRIPT: u32 = 0x924;
+/// The talk quest's script: variables only.
+const TALK_SCRIPT: u32 = 0x925;
+const IMPLANT_PERK: u32 = 0x940;
 
 /// The doctor's own script, shaped like the masters' doctors': a line sets Variable01, and the
 /// script sets the quest's stage that heals. Every script here is written for the test.
@@ -90,6 +110,41 @@ const HEAL_STAGE_SRC: &str = "player.ResetHealth
 ";
 const RADS_STAGE_SRC: &str = "player.RestoreAV RadiationRads 500
 ";
+const TALK_SRC: &str = "scn TClinicTalkScript\nshort implants\n";
+const TIMER_SRC: &str = "scn TTimerScript
+short started
+float left
+begin GameMode
+  if started == 0
+    set left to 2
+    set started to 1
+  endif
+  set left to left - GetSecondsPassed
+  if left <= 0
+    EnablePlayerControls
+    set started to 0
+    StopQuest TTimerQ
+  endif
+end
+";
+const PAY_HEAL_SRC: &str = "DisablePlayerControls
+StartQuest TTimerQ
+SetActorValue Variable01 1
+player.RemoveItem TCash 50
+";
+const IMPLANT_SRC: &str = "player.AddPerk TImplant
+player.RemoveItem TCash 400
+set TClinicTalk.implants to TClinicTalk.implants + 1
+DisablePlayerControls
+StartQuest TTimerQ
+";
+const START_STORY_SRC: &str = "SetActorValue Variable01 1
+StartQuest TStoryQ
+";
+const STORY_VAR_SRC: &str = "player.RemoveItem TCash 10
+SetActorValue Variable01 1
+set TStoryQ.seen to 1
+";
 
 /// The names the scripts use.
 struct Names;
@@ -101,12 +156,16 @@ impl Env for Names {
             "tstoryq" => Some(FormInfo { form: STORY_QUEST, sig: *b"QUST" }),
             "tcash" => Some(FormInfo { form: CASH, sig: *b"MISC" }),
             "player" => Some(FormInfo { form: 0x14, sig: *b"REFR" }),
+            "tclinictalk" => Some(FormInfo { form: TALK_QUEST, sig: *b"QUST" }),
+            "ttimerq" => Some(FormInfo { form: TIMER_QUEST, sig: *b"QUST" }),
+            "timplant" => Some(FormInfo { form: IMPLANT_PERK, sig: *b"PERK" }),
             _ => None,
         }
     }
     fn info(&self, form: u32) -> Option<FormInfo> {
         match form {
-            DOC_QUEST | STORY_QUEST => Some(FormInfo { form, sig: *b"QUST" }),
+            DOC_QUEST | STORY_QUEST | TALK_QUEST | TIMER_QUEST => Some(FormInfo { form, sig: *b"QUST" }),
+            IMPLANT_PERK => Some(FormInfo { form, sig: *b"PERK" }),
             CASH => Some(FormInfo { form, sig: *b"MISC" }),
             0x14 => Some(FormInfo { form, sig: *b"REFR" }),
             _ => None,
@@ -116,6 +175,9 @@ impl Env for Names {
         match form {
             DOC_QUEST => Some("TDocQ".to_string()),
             STORY_QUEST => Some("TStoryQ".to_string()),
+            TALK_QUEST => Some("TClinicTalk".to_string()),
+            TIMER_QUEST => Some("TTimerQ".to_string()),
+            IMPLANT_PERK => Some("TImplant".to_string()),
             CASH => Some("TCash".to_string()),
             _ => None,
         }
@@ -124,7 +186,11 @@ impl Env for Names {
         Some(local)
     }
     fn script_vars(&self, form: u32) -> Option<Vec<VarDecl>> {
-        (form == STORY_QUEST).then(|| vec![VarDecl { index: 1, name: "seen".to_string(), ty: VarType::Int }])
+        match form {
+            STORY_QUEST => Some(vec![VarDecl { index: 1, name: "seen".to_string(), ty: VarType::Int }]),
+            TALK_QUEST => Some(vec![VarDecl { index: 1, name: "implants".to_string(), ty: VarType::Int }]),
+            _ => None,
+        }
     }
 }
 
@@ -199,28 +265,38 @@ fn quest(table: &FunctionTable, id: u32, edid: &str, stages: &[(i16, &str)]) -> 
     record(b"QUST", 0, id, &subs)
 }
 
+/// A quest with no stages run by script `script`, started with the game or not.
+fn scripted_quest(id: u32, edid: &str, script: u32, running: bool) -> Vec<u8> {
+    let subs = [sub(b"EDID", z(edid)), sub(b"SCRI", u32b(script)), sub(b"DATA", [vec![u8::from(running), 50, 0, 0], 5.0f32.to_le_bytes().to_vec()].concat())];
+    record(b"QUST", 0, id, &subs)
+}
+
 fn plugin(table: &FunctionTable) -> Vec<u8> {
     let misc = record(b"MISC", 0, CASH, &[sub(b"EDID", z("TCash")), sub(b"DATA", [1i32.to_le_bytes(), 0f32.to_le_bytes()].concat())]);
     let scpt = [record(b"SCPT", 0, DOCTOR_SCRIPT, &[vec![sub(b"EDID", z("TDoctorScript"))], unit(table, 0, DOCTOR_SRC)].concat()),
         record(b"SCPT", 0, MIXED_SCRIPT, &[vec![sub(b"EDID", z("TMixedScript"))], unit(table, 0, MIXED_SRC)].concat()),
         record(b"SCPT", 0, VARSET_SCRIPT, &[vec![sub(b"EDID", z("TVarSetScript"))], unit(table, 0, VARSET_SRC)].concat()),
+        record(b"SCPT", 0, TALK_SCRIPT, &[vec![sub(b"EDID", z("TClinicTalkScript"))], unit(table, 1, TALK_SRC)].concat()),
+        record(b"SCPT", 0, TIMER_SCRIPT, &[vec![sub(b"EDID", z("TTimerScript"))], unit(table, 1, TIMER_SRC)].concat()),
     ]
     .concat();
     let quests = [
         // The talking quest of the lines, a doctors' quest and a story quest.
-        quest(table, TALK_QUEST, "TClinicTalk", &[]),
+        scripted_quest(TALK_QUEST, "TClinicTalk", TALK_SCRIPT, true),
+        scripted_quest(TIMER_QUEST, "TTimerQ", TIMER_SCRIPT, false),
         quest(table, DOC_QUEST, "TDocQ", &[(10, HEAL_STAGE_SRC), (30, RADS_STAGE_SRC)]),
         quest(table, STORY_QUEST, "TStoryQ", &[(10, "")]),
     ]
     .concat();
     // The player's base form, whose reference carries the player's inventory, and the doctor.
+    let perk = record(b"PERK", 0, IMPLANT_PERK, &[sub(b"EDID", z("TImplant"))]);
     let npc = [
         record(b"NPC_", 0, 0x7, &[sub(b"EDID", z("Player"))]),
         record(b"NPC_", 0, DOCTOR, &[sub(b"EDID", z("TDoctor")), sub(b"SCRI", u32b(DOCTOR_SCRIPT))]),
     ]
     .concat();
     let dial = [
-        topic(GREETING, "GREETING", topic_type::TOPIC, 0, info(table, I_HELLO, 0, "Welcome", &[T_SELL, T_HEAL, T_RADS, T_REPAIR, T_STORY], None)),
+        topic(GREETING, "GREETING", topic_type::TOPIC, 0, info(table, I_HELLO, 0, "Welcome", &[T_SELL, T_HEAL, T_RADS, T_REPAIR, T_STORY, T_WOUNDED, T_IMPLANT, T_START_STORY, T_STORY_VAR], None)),
         topic(GOODBYE, "GOODBYE", topic_type::CONVERSATION, 0, info(table, I_BYE, info_flag::GOODBYE, "Take care", &[], None)),
         topic(T_HEAL, "TestHeal", topic_type::TOPIC, 0, info(table, I_HEAL, 0, "Hold still", &[], Some(HEAL_SRC))),
         topic(T_RADS, "TestRads", topic_type::TOPIC, 0, info(table, I_RADS, 0, "Drink this", &[], Some(RADS_SRC))),
@@ -231,6 +307,12 @@ fn plugin(table: &FunctionTable) -> Vec<u8> {
         topic(T_STORE, "TestStore", topic_type::TOPIC, 0, info(table, I_STORE, 0, "Have a look", &[], Some(STORE_SRC))),
         // A quest's reward: it sets a story stage and adds the shop's second topic.
         topic(T_REWARD, "TestReward", topic_type::TOPIC, 0, info_adding(table, I_REWARD, 0, "Your reward", &[], &[T_GUNS], Some(STORY_SRC))),
+        // The clinic's own heal: a topic whose line offers the paid heal, and an implant.
+        topic(T_WOUNDED, "TestWounded", topic_type::TOPIC, 0, info(table, I_WOUNDED, 0, "Let me look", &[T_PAY_HEAL], None)),
+        topic(T_PAY_HEAL, "TestPayHeal", topic_type::TOPIC, 0, info(table, I_PAY_HEAL, info_flag::GOODBYE, "Lie down", &[], Some(PAY_HEAL_SRC))),
+        topic(T_IMPLANT, "TestImplant", topic_type::TOPIC, 0, info(table, I_IMPLANT, info_flag::GOODBYE, "Count back from ten", &[], Some(IMPLANT_SRC))),
+        topic(T_START_STORY, "TestStartStory", topic_type::TOPIC, 0, info(table, I_START_STORY, 0, "Follow me", &[], Some(START_STORY_SRC))),
+        topic(T_STORY_VAR, "TestStoryVar", topic_type::TOPIC, 0, info(table, I_STORY_VAR, 0, "I heard", &[], Some(STORY_VAR_SRC))),
         // A line of the story, said by the same doctor.
         topic(T_STORY, "TestStory", topic_type::TOPIC, 0, info(table, I_STORY, 0, "About the boss", &[], Some(STORY_SRC))),
     ]
@@ -242,6 +324,7 @@ fn plugin(table: &FunctionTable) -> Vec<u8> {
         tes4(),
         top(b"MISC", &misc),
         top(b"SCPT", &scpt),
+        top(b"PERK", &perk),
         top(b"NPC_", &npc),
         top(b"QUST", &quests),
         top(b"DIAL", &dial),
@@ -353,13 +436,13 @@ fn a_guest_is_offered_the_doctors_services_and_repair_and_no_quest_topic() {
     // The host is offered all of it.
     let mut host = game(&f, false);
     open(&mut host);
-    assert_eq!(sorted(offered(&host)), sorted(vec![T_SELL, T_HEAL, T_RADS, T_REPAIR, T_STORY]));
+    assert_eq!(sorted(offered(&host)), sorted(vec![T_SELL, T_HEAL, T_RADS, T_REPAIR, T_STORY, T_WOUNDED, T_IMPLANT, T_START_STORY, T_STORY_VAR]));
     // A guest: the services, repair and Goodbye; not the story's.
     let mut g = game(&f, true);
     assert!(g.guest_can_talk(doctor()));
     open(&mut g);
     let seen: Vec<u32> = offered(&g).into_iter().filter(|t| *t != GOODBYE).collect();
-    assert_eq!(sorted(seen), sorted(vec![T_SELL, T_HEAL, T_RADS, T_REPAIR]));
+    assert_eq!(sorted(seen), sorted(vec![T_SELL, T_HEAL, T_RADS, T_REPAIR, T_WOUNDED, T_IMPLANT]));
 }
 
 #[test]
@@ -514,4 +597,98 @@ fn a_guest_cannot_talk_to_a_dead_vendor() {
     assert!(g.kill(doctor(), None));
     assert!(g.start_dialogue(doctor(), None).is_err(), "a dead doctor offers no barter, repair or heal");
     assert!(g.dialogue.is_none());
+}
+
+/// A clinic's doctor keeps her heal and implants under her own talk quest, not a doctors'
+/// quest: they are a guest's because of what they do (take the payment, set her actor value or
+/// give an implant's perk, hold the controls for the procedure's timer, count in the talk's own
+/// state). A line of hers that starts a story quest, or writes a story quest's variable, is not.
+#[test]
+fn a_doctors_services_under_her_own_talk_quest_are_a_guests() {
+    let f = fixture();
+    let g = game(&f, true);
+    let s = g.coop_services();
+    assert!(s.procedures.contains(&FormId(TIMER_QUEST)), "the timer quest: {:X?}", s.procedures);
+    assert!(s.talk_state.contains(&FormId(TALK_QUEST)), "the talk quest: {:X?}", s.talk_state);
+    for q in [STORY_QUEST, DOC_QUEST] {
+        assert!(!s.procedures.contains(&FormId(q)) && !s.talk_state.contains(&FormId(q)), "0x{q:X} has stages");
+    }
+    assert!(s.lines.contains(&FormId(I_PAY_HEAL)) && s.lines.contains(&FormId(I_IMPLANT)), "{:X?}", s.lines);
+    assert!(!s.lines.contains(&FormId(I_START_STORY)), "starting a story quest is the host's");
+    assert!(!s.lines.contains(&FormId(I_STORY_VAR)), "writing a story quest's variable is the host's");
+    let lines = g.guest_lines();
+    for i in [I_WOUNDED, I_PAY_HEAL, I_IMPLANT] {
+        assert!(lines.contains(&FormId(i)), "0x{i:X} is a guest's");
+    }
+    for i in [I_START_STORY, I_STORY_VAR] {
+        assert!(!lines.contains(&FormId(i)), "0x{i:X} is the host's");
+    }
+}
+
+/// Run the guest's game until the controls are back or the time runs out.
+fn until_controls_back(g: &mut Game) {
+    for _ in 0..60 * 10 {
+        if console(g, "GetPlayerControlsDisabled", &[]) == 0.0 {
+            return;
+        }
+        g.tick();
+    }
+}
+
+/// The clinic's heal, as a guest: its wounded topic leads to the paid heal; the guest pays, the
+/// doctor's own script heals it in its own game, and the procedure's timer gives its controls back.
+#[test]
+fn a_guest_is_healed_by_a_clinic_doctor_through_her_own_topics() {
+    let f = fixture();
+    let mut g = game(&f, true);
+    console(&mut g, "AddItem", &["TCash", "500"]);
+    console(&mut g, "SetAV", &["Health", "100"]);
+    let full = console(&mut g, "GetAV", &["Health"]);
+    console(&mut g, "DamageAV", &["Health", "40"]);
+    let before = caps(&mut g);
+    open(&mut g);
+    pick(&mut g, T_WOUNDED);
+    listen(&mut g);
+    pick(&mut g, T_PAY_HEAL);
+    for _ in 0..20_000 {
+        if g.dialogue.is_none() {
+            break;
+        }
+        g.tick();
+    }
+    g.end_dialogue();
+    assert_eq!(caps(&mut g), before - 50, "the guest paid from its own caps");
+    assert!(g.guest_own_quests.contains(&FormId(TIMER_QUEST)), "the timer runs in the guest's game");
+    for _ in 0..60 * 10 {
+        g.tick();
+        if console(&mut g, "GetAV", &["Health"]) >= full {
+            break;
+        }
+    }
+    assert_eq!(console(&mut g, "GetAV", &["Health"]), full, "the guest is healed");
+    until_controls_back(&mut g);
+    assert_eq!(console(&mut g, "GetPlayerControlsDisabled", &[]), 0.0, "the guest has its controls back");
+}
+
+/// The clinic's implant, as a guest: the guest pays, gets the implant's perk, the talk quest
+/// counts it, and the timer gives the controls back.
+#[test]
+fn a_guest_buys_a_clinic_doctors_implant() {
+    let f = fixture();
+    let mut g = game(&f, true);
+    console(&mut g, "AddItem", &["TCash", "500"]);
+    let before = caps(&mut g);
+    open(&mut g);
+    pick(&mut g, T_IMPLANT);
+    for _ in 0..20_000 {
+        if g.dialogue.is_none() {
+            break;
+        }
+        g.tick();
+    }
+    g.end_dialogue();
+    assert_eq!(caps(&mut g), before - 400);
+    assert_eq!(console(&mut g, "HasPerk", &["TImplant"]), 1.0, "the guest has the implant");
+    until_controls_back(&mut g);
+    assert_eq!(console(&mut g, "GetPlayerControlsDisabled", &[]), 0.0, "the guest has its controls back");
 }

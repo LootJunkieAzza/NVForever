@@ -18,9 +18,16 @@
 //! the guest's game set nothing going there, and the host's doctor never heard of it.
 //!
 //! **What a guest does now** [design]:
-//! - It is offered a doctor's service lines ([`Services::lines`]): lines whose scripts
-//!   only set a stage of a doctor quest ([`Services::quests`]), set the speaker's actor
-//!   value, and take the payment, said by a doctor ([`Services::doctors`]).
+//! - It is offered a doctor's service lines ([`Services::lines`]), decided by what a line
+//!   does, not by the quest that holds it: its scripts only set a stage of a doctor quest
+//!   ([`Services::quests`]), or, said by a doctor ([`Services::doctors`]), set the
+//!   speaker's actor value or give the player a perk (an implant); they take the payment,
+//!   may hold the controls and start the procedure's timer ([`Services::procedures`]) and
+//!   write their talk's own state ([`Services::talk_state`]). A clinic's doctor keeps her
+//!   heal and implants under her own talk quest (Doctor Usanagi, NPC_ 0x000EC7A3,
+//!   vDialogueMedicalClinic QUST 0x001474CB).
+//! - A timer quest the line started runs in the guest's game (`Game::guest_own_quests`):
+//!   it gives the guest's controls back when the procedure is over.
 //! - The line's scripts run in the guest's own game as before: `player` there is the
 //!   guest's character, so the guest pays and the stage's result acts on it.
 //! - The doctor's object script then runs in the guest's game for [`DOCTOR_RUN`] seconds
@@ -45,6 +52,14 @@ const REMOVE_SPELL: u16 = 0x101D;
 const SHOW_MESSAGE: u16 = 0x1059;
 const SET_AV: u16 = 0x100F;
 const REMOVE_ITEM: u16 = 0x1052;
+const ADD_PERK: u16 = 0x1176;
+const DISABLE_PLAYER_CONTROLS: u16 = 0x1061;
+const ENABLE_PLAYER_CONTROLS: u16 = 0x1060;
+const START_QUEST: u16 = 0x1036;
+const STOP_QUEST: u16 = 0x1037;
+const GET_SECONDS_PASSED: u16 = 0x100C;
+const APPLY_IMAGESPACE_MODIFIER: u16 = 0x1191;
+const IS_IMAGESPACE_ACTIVE: u16 = 0x1232;
 
 /// How long a doctor's script runs in a guest's game after the guest's line: its
 /// procedures take 8 s and 10 s and wait for the fade's end [observed: `fnvtool esm decode` of SCPT
@@ -67,6 +82,14 @@ pub struct Services {
     pub scripts: BTreeSet<FormId>,
     /// The base forms running one of [`Services::scripts`].
     pub doctors: BTreeSet<FormId>,
+    /// Quests with no stages and no objectives whose script only waits, fades the screen and
+    /// gives the player's controls back, then stops its own quest: the timer a doctor's line
+    /// starts for the time the procedure takes (ImplantTimerQuest 0x00176ACB).
+    pub procedures: BTreeSet<FormId>,
+    /// Quests with no stages and no objectives whose script runs nothing (only variables): where a
+    /// speaker's talk keeps what was said and bought (vDialogueMedicalClinic 0x001474CB, its
+    /// implant count). Writing their variables moves no story.
+    pub talk_state: BTreeSet<FormId>,
     /// The lines a guest may buy a doctor's service with.
     pub lines: BTreeSet<FormId>,
 }
@@ -226,6 +249,31 @@ pub fn game_mode_quests_named(data: &GameData, u: UnitId) -> Option<Vec<FormId>>
     Some(out)
 }
 
+/// The quests a unit's StartQuest statements start (`StartQuest Q`, also inside an `if`).
+/// `None` when one starts a quest held in a variable, or names no quest the unit's list
+/// holds: what it starts cannot be told.
+fn quests_started(data: &GameData, u: UnitId) -> Option<Vec<FormId>> {
+    fn walk(c: &crate::data::Compiled, body: &[Stmt], out: &mut Vec<FormId>) -> bool {
+        body.iter().all(|st| match st {
+            Stmt::Call { call } if call.opcode == START_QUEST => match call.args.first() {
+                Some(Arg::Ref(r)) => match c.unit.slot(*r) {
+                    Some(RefSlot::Form(f)) => {
+                        out.push(FormId(f));
+                        true
+                    }
+                    _ => false,
+                },
+                _ => false,
+            },
+            Stmt::If { arms, otherwise } => arms.iter().all(|a| walk(c, &a.body, out)) && otherwise.as_deref().is_none_or(|o| walk(c, o, out)),
+            _ => true,
+        })
+    }
+    let c = data.unit(u);
+    let mut out = Vec::new();
+    c.program.blocks.iter().all(|b| walk(c, &b.body, &mut out)).then_some(out)
+}
+
 /// Find the doctors (module notes).
 pub fn services(data: &GameData) -> Services {
     let cares = [RESET_HEALTH, RESTORE_AV, REMOVE_SPELL];
@@ -256,6 +304,27 @@ pub fn services(data: &GameData) -> Services {
         .map(|(s, _)| *s)
         .collect();
     let doctors: BTreeSet<FormId> = data.form_script.iter().filter(|(_, s)| scripts.contains(s)).map(|(b, _)| *b).collect();
+    // A quest of no story: no stages, no objectives. Its script decides what it is.
+    let storyless = |d: &crate::quest::QuestDef| d.stages.is_empty() && d.objectives.is_empty();
+    let script_of = |d: &crate::quest::QuestDef| d.script.and_then(|s| data.scripts.get(&s).copied());
+    let procedures: BTreeSet<FormId> = data
+        .quests
+        .iter()
+        .filter(|(_, d)| storyless(d))
+        .filter(|(q, d)| {
+            let Some(u) = script_of(d) else { return false };
+            let timer = [GET_SECONDS_PASSED, APPLY_IMAGESPACE_MODIFIER, IS_IMAGESPACE_ACTIVE, ENABLE_PLAYER_CONTROLS, DISABLE_PLAYER_CONTROLS, STOP_QUEST];
+            let n = calls(data, u);
+            n.contains_key(&ENABLE_PLAYER_CONTROLS) && n.keys().all(|k| timer.contains(k)) && quests_named(data, u).iter().all(|o| o == *q)
+        })
+        .map(|(q, _)| *q)
+        .collect();
+    let talk_state: BTreeSet<FormId> = data
+        .quests
+        .iter()
+        .filter(|(_, d)| storyless(d) && script_of(d).is_some_and(|u| data.unit(u).program.blocks.is_empty()))
+        .map(|(q, _)| *q)
+        .collect();
     let lines = data
         .infos
         .iter()
@@ -266,19 +335,35 @@ pub fn services(data: &GameData) -> Services {
             }
             let mut n: BTreeMap<u16, u64> = BTreeMap::new();
             let mut named = Vec::new();
+            let mut started = Vec::new();
             for &u in &units {
-                n.extend(calls(data, u));
+                for (k, c) in calls(data, u) {
+                    *n.entry(k).or_default() += c;
+                }
                 named.extend(quests_named(data, u));
+                let Some(s) = quests_started(data, u) else { return false };
+                started.extend(s);
             }
-            let only = n.keys().all(|k| [SET_STAGE, SET_AV, REMOVE_ITEM].contains(k));
-            let named_ok = named.iter().all(|q| quests.contains(q));
-            let stage = n.contains_key(&SET_STAGE) && !named.is_empty();
-            let doctor = n.contains_key(&SET_AV) && crate::coverage::line_actor(data, d).is_some_and(|a| doctors.contains(&a));
+            // The only quest it may start is a procedure's timer: starting any other (a talk
+            // quest's topics, a story) is the host's. Every StartQuest is one of those read.
+            if n.get(&START_QUEST).copied().unwrap_or(0) != started.len() as u64 || !started.iter().all(|q| procedures.contains(q)) {
+                return false;
+            }
+            // What the line does decides it, not the quest that holds it [design: a clinic's doctor
+            // keeps her heal and implants under her own talk quest]: it takes the payment, sets a
+            // doctor quest's stage or the doctor's actor value, gives the player a perk (an implant),
+            // holds the controls and starts the procedure's timer ([`Services::procedures`]), and
+            // writes only its talk's own state ([`Services::talk_state`]).
+            let does = [SET_STAGE, SET_AV, REMOVE_ITEM, ADD_PERK, DISABLE_PLAYER_CONTROLS, START_QUEST];
+            let only = n.keys().all(|k| does.contains(k));
+            let named_ok = named.iter().all(|q| quests.contains(q) || procedures.contains(q) || talk_state.contains(q));
+            let stage = n.contains_key(&SET_STAGE) && named.iter().any(|q| quests.contains(q));
+            let doctor = (n.contains_key(&SET_AV) || n.contains_key(&ADD_PERK)) && crate::coverage::line_actor(data, d).is_some_and(|a| doctors.contains(&a));
             only && named_ok && (stage || doctor)
         })
         .map(|(i, _)| *i)
         .collect();
-    Services { quests, scripts, doctors, lines }
+    Services { quests, scripts, doctors, procedures, talk_state, lines }
 }
 
 /// The actor a line belongs to (`crate::coverage::line_actor`): its fixed speaker, else
@@ -301,9 +386,22 @@ impl Game<'_> {
         if guest {
             self.guest_service += 1;
         }
+        let idle: Vec<FormId> = if guest { self.coop_services().procedures.iter().copied().filter(|q| !self.quests.get(q).is_some_and(|s| s.running)).collect() } else { Vec::new() };
         self.run_result(unit, crate::game::RunCtx { self_ref: Some(actor), action_ref: None, quest });
         if guest {
             self.guest_service -= 1;
+            // A procedure's timer the line started runs here, in the guest's own game: it gives the
+            // guest's controls back when the fade is over (`Game::guest_own_quests`).
+            let running = |g: &Self, q: &FormId| g.quests.get(q).is_some_and(|s| s.running);
+            let done: Vec<FormId> = self.guest_own_quests.iter().copied().filter(|q| !running(self, q)).collect();
+            for q in done {
+                self.guest_own_quest(q, false);
+            }
+            for q in idle.into_iter().filter(|q| running(self, q)) {
+                if self.guest_own_quest(q, true) {
+                    tracing::info!("co-op: this guest's line started {}, a procedure's timer: it runs here", self.data.name(q));
+                }
+            }
             let script = self.ref_script(actor);
             if script.is_some_and(|s| self.coop_services().scripts.contains(&s)) && !self.guest_own_refs.contains_key(&actor) {
                 tracing::info!("co-op: this guest's line set {}'s doctor script going: it runs here for {DOCTOR_RUN} s", self.data.name(actor));
