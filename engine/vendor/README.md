@@ -1184,6 +1184,11 @@ the tables above), and #6204 carries only #6125's numbers, so it takes none of i
 "today" column is what each pull request's diff uses; the next column is what it would take
 when it lands. These are proposals for those pull requests, not edits to them.
 
+The table is kept true by hand: the `slot_table` test catches a number used twice, not a
+row left behind. So a pull request that lands with a slot from this section, in the same
+change, moves its row's numbers into the tables above, takes its row out of this one and
+updates the "next free" numbers.
+
 | Pull request | What | Today | Takes | `FULLEST_VIEW_TEXTURES` after (plus the cube) |
 |---|---|---|---|---|
 | #5963 | screen-space sun shadows | view 53, key bit 32, layout bit 22 | view 57, key bit 33, layout bit 23 | 16 |

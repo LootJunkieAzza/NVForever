@@ -6333,7 +6333,7 @@ fn drive_body(
     // Nor while the classic VATS style chooses targets: the view is on the target alone
     // [observed: the owner's screenshots of the original's VATS, 2026-11-10, no arms or
     // weapon in the picture].
-    let targeting = vats.is_some_and(|v| v.selected().is_some());
+    let targeting = vats.is_some_and(|v| v.classic_target().is_some());
     // Nor the body drawn in first person in a conversation's close-up ([`TalkZoom::hides`]).
     let own_hidden = talk.hides(frame.upright);
     note_own_hidden(&mut state.own_hidden, own_hidden);

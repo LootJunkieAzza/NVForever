@@ -1351,6 +1351,10 @@ impl PhysWorld {
             self.mod_grabs.remove(&handle);
         }
     }
+    /// The form IDs of placed/created references currently carrying physics bodies.
+    pub fn ref_ids(&self) -> impl Iterator<Item = u32> + '_ {
+        self.refs.keys().copied()
+    }
 
     /// The mass of a reference's heaviest dynamic body; `None` without one.
     pub fn ref_mass(&self, form_id: u32) -> Option<f32> {
