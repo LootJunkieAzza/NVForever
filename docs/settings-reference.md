@@ -576,7 +576,7 @@ Co-op switch (the main menu's Co-op entry) is off, its value kept ("Needs Co-op.
 table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too).
 
 The host's choices for a lobby (friendly fire, extra co-op games, players killing NPCs in conversation, asking before
-players join, sharing quest progress) are not rows of this page or of the launcher: they are the Lobby menu's, on its
+players join, the difficulty lock, sharing quest progress) are not rows of this page or of the launcher: they are the Lobby menu's, on its
 Gameplay, Progression and Social tabs (the pause menu's Lobby entry, between Co-op and Photo Mode, with Co-op on), and are kept in `coop-lobby.ini` beside
 `NVForever.ini` (module notes of `engine/nvf-play/src/lobby_settings.rs`).
 
@@ -2676,3 +2676,12 @@ brightness, beam and shadows), on their body, and see it change as they change t
   is not known yet keep the picture.
 - Command-line switches: `--scope-3d`
 - Registered in `engine/nvforever/src/settings.rs`
+
+## Code Mods
+
+[design, M3b] The game shows this tab when it discovers code-mod packages. Each package
+shows its ID, version, author, declared permissions and on/off setting. The first enable
+asks for consent to the permission list. Load a game or start a new game to apply the
+selection. Config rows for enabled packages come from their `config.toml`. Values are
+saved to `codemods.ini` and delivered to running mods when changed. The tab does not add
+rows to the game-wide settings registry.
