@@ -326,24 +326,38 @@ fn guest_tick(link: &Link, st: &mut State, sim: &mut nvf_play::sim::SimState, mu
         Mode::Container(rf) if m.steal.is_none() => Some(rf.0),
         _ => None,
     });
+    for l in guest_reads(st, sim, current) {
+        send(link, None, &l);
+    }
+}
+
+/// A guest's words to the host for this frame, in the order they go out: `current` is the
+/// container whose menu is open (none: no container menu).
+///
+/// A container whose menu closed is read once more before its close is said: a Take All
+/// takes the items and closes the menu in one frame, and a close said first would leave that
+/// last take unread, the items in the guest's pockets and still in the host's container.
+/// The host answers a request before it hears the close, and the answer is still heard
+/// here after it (`nvf_coop::loot::Guest::close`).
+fn guest_reads(st: &mut State, sim: &mut nvf_play::sim::SimState, current: Option<u32>) -> Vec<Loot> {
+    let mut out = Vec::new();
     for reference in st.guest.open_ones().filter(|&r| Some(r) != current).collect::<Vec<_>>() {
-        if let Some(l) = st.guest.close(reference) {
-            send(link, None, &l);
-        }
+        let local = local_items(&mut sim.world, reference);
+        out.extend(st.guest.frame(reference, &local));
+        out.extend(st.guest.close(reference));
     }
     if let Some(reference) = current.filter(|&r| !st.watching(r)) {
         let local = local_items(&mut sim.world, reference);
         let l = st.guest.open(reference, local);
         info!("replication: this player looks into {} {reference:#010X}: the host's contents are asked for", sim.ref_name(None, reference).unwrap_or("?"));
-        send(link, None, &l);
+        out.push(l);
     }
     // What the player did since the last read.
     for reference in st.guest.open_ones().collect::<Vec<_>>() {
         let local = local_items(&mut sim.world, reference);
-        for l in st.guest.frame(reference, &local) {
-            send(link, None, &l);
-        }
+        out.extend(st.guest.frame(reference, &local));
     }
+    out
 }
 
 /// A guest, about to dress `reference` as the host has it: what its player did at the
@@ -582,6 +596,46 @@ mod tests {
         // The session ends: the guest's own row again.
         guest.set_host(None);
         assert!(is_on(Some(&guest)));
+    }
+
+    /// A guest's Take All closes the menu in the frame it takes the items: the take is read
+    /// and asked before the close is said, the host applies all of it, and nothing is left
+    /// in the host's container to be taken a second time.
+    #[test]
+    fn a_take_all_that_closes_the_menu_in_the_same_frame_reaches_the_host() {
+        for holder in [CAN, NPC_BODY, ANIMAL_BODY] {
+            let (mut host, mut guest) = (host_world(), host_world());
+            let (mut host_st, mut guest_st) = (State::default(), State::default());
+            // The guest opens the menu and hears the host's contents.
+            let opened = guest_reads(&mut guest_st, &mut guest, Some(holder));
+            assert_eq!(opened, vec![Loot::Open { reference: holder }]);
+            let out = decide(&mut host_st, &mut host, true, opened.into_iter().map(|l| (0, l)).collect());
+            for (_, l) in &out {
+                assert!(guest_st.guest.hear(l).is_empty(), "the copies already agree");
+            }
+            // Take All: everything leaves the guest's copy and the menu is closed, in one frame.
+            for (item, n) in held(&mut guest, holder) {
+                guest.world.remove_item(FormId(holder), FormId(item), n).unwrap();
+            }
+            let said = guest_reads(&mut guest_st, &mut guest, None);
+            assert_eq!(said, vec![Loot::Request { reference: holder, moves: vec![(CAPS, -100), (STIMPAK, -2)] }, Loot::Close { reference: holder }], "{holder:#x}: the take, then the close");
+            // The host applies all of it and holds nothing more.
+            let out = decide(&mut host_st, &mut host, true, said.into_iter().map(|l| (0, l)).collect());
+            assert_eq!(results_to(&out, 0), vec![(CAPS, -100, -100), (STIMPAK, -2, -2)], "{holder:#x}");
+            assert!(held(&mut host, holder).is_empty(), "{holder:#x}: nothing left to take twice");
+            // The answer comes after the close: nothing is given back, and the view is forgotten.
+            for (_, l) in &out {
+                assert!(guest_st.guest.hear(l).is_empty());
+            }
+            assert!(!guest_st.guest.knows(holder));
+            // Opened again: the host says it is empty, and the guest's copy has nothing to take.
+            let opened = guest_reads(&mut guest_st, &mut guest, Some(holder));
+            let out = decide(&mut host_st, &mut host, true, opened.into_iter().map(|l| (0, l)).collect());
+            for (_, l) in &out {
+                assert!(guest_st.guest.hear(l).is_empty());
+            }
+            assert!(held(&mut guest, holder).is_empty());
+        }
     }
 
     #[test]
