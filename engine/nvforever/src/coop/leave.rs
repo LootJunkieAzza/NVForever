@@ -108,9 +108,6 @@ pub(super) fn wait(since: f64, now: f64, loading: bool) -> (f64, bool) {
     }
 }
 
-/// A guest in the host's world that quits the game saves its own game first (module
-/// notes): the quit is held back here and given again by [`guest_leaves`] once the autosave
-/// is written. Every other quit, a host's included, goes as it did.
 /// Whether a quit or a load of another save waits for the guest's autosave: only a guest
 /// whose own game is kept (`SoloBase`) has one to save; a host, a game that is no guest and a
 /// guest with nothing kept go as they always did.
@@ -118,6 +115,9 @@ pub(super) fn waits_for_autosave(is_guest: bool, own_game_kept: bool) -> bool {
     is_guest && own_game_kept
 }
 
+/// A guest in the host's world that quits the game saves its own game first (module
+/// notes): the quit is held back here and given again by [`guest_leaves`] once the autosave
+/// is written. Every other quit, a host's included, goes as it did.
 pub(super) fn guest_exit_hold(
     real: Res<Time<Real>>,
     mut coop: ResMut<Coop>,

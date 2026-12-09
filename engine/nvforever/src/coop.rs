@@ -1131,11 +1131,11 @@ fn host_progress_rules(mut coop: ResMut<Coop>) {
     }
 }
 
-/// The lobby screens' asks, and what they show.
-#[allow(clippy::too_many_arguments)]
 /// The lobby screen's view of the player's progress: the shared story, the script runtime and the solo save base.
 type LobbyProgressParams<'a> = (Option<Res<'a, nvf_play::coop_progress::CoopProgress>>, Option<Res<'a, nvf_play::script::ScriptState>>, Option<Res<'a, nvf_play::save::SoloBase>>);
 
+/// The lobby screens' asks, and what they show.
+#[allow(clippy::too_many_arguments)]
 fn lobby(
     time: Res<Time<Real>>,
     mut coop: ResMut<Coop>,
