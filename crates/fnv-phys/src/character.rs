@@ -214,8 +214,6 @@ pub struct CharacterStep {
     pub gap: f32,
     /// Swimming after the step.
     pub swimming: bool,
-    /// True when a jump started during this step (land or swim jump).
-    pub jump_started: bool,
     /// Entities touched during the step, sorted.
     pub touched: Vec<Owner>,
 }
@@ -1835,7 +1833,6 @@ impl PhysWorld {
             jump_started,
             gap: c.gap,
             swimming: c.swimming,
-            jump_started,
             touched,
         };
         let stuck_npc = c.hold_when_stuck && sweeps >= CONTROLLER_SWEEPS && c.feet == start_feet && c.grounded && !c.swimming && !jumping;
