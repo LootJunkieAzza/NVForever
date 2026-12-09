@@ -262,7 +262,7 @@ impl<'a> Game<'a> {
             // pass. Check them directly because a schedule or target problem can
             // short-circuit check_package before it reaches the conditions (#3041).
             None => self.extra.get(&actor).and_then(|e| e.current_package).filter(|c| list.contains(c)).filter(|&c| {
-                !matches!(self.check_package(actor, c), PackageCheck::ConditionsFail | PackageCheck::Talked)
+                self.check_package(actor, c) != PackageCheck::ConditionsFail
                     && self.package_conditions_pass(actor, c)
             }),
         };
