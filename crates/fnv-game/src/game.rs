@@ -2232,6 +2232,10 @@ pub struct Game<'a> {
     /// What the script that killed the player owned before it did, for the co-op revive or
     /// respawn to give back (`crate::resurrect`, "A script's own death"). Not saved.
     pub scripted_death: Option<crate::resurrect::ScriptedDeath>,
+    /// The script instance held after the player came back from a death it caused, and the
+    /// game time its per-frame blocks run again (`crate::resurrect`, "A script's own death").
+    /// Not saved.
+    pub scripted_hold: Option<(InstKey, f64)>,
     /// A co-op game in which another player is still in play: a menu or conversation of this
     /// player does not stop game time or the GameMode blocks (`Game::time_held`). Set by the
     /// co-op layer each frame; single player never sets it.
@@ -3712,6 +3716,7 @@ impl<'a> Game<'a> {
             own_cells: BTreeSet::new(),
             coop_game: false,
             scripted_death: None,
+            scripted_hold: None,
             world_runs_in_menu: false,
             shot_for_player: None,
             coop_effects: None,
@@ -6170,6 +6175,10 @@ impl<'a> Game<'a> {
         let Some(unit) = data.script(script) else { return false };
         // SetScriptDisabled and SetScriptEventDisabled (`crate::nvse_jip10`).
         if self.script_blocked(key, script, event) {
+            return false;
+        }
+        // The script that killed the player, just after the player came back (`crate::resurrect`).
+        if self.scripted_death_holds(key, event) {
             return false;
         }
         let mut ran = false;
