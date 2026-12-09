@@ -101,8 +101,7 @@ impl Flight {
         let shooter = Some(shooter_actor(r.shooter));
         let mut p = Projectile::spawn(stats, None, r.origin, r.dir, shooter, gravity, tuning);
         // The flamer's PROJ is a Flame with the Hitscan flag: found at once it would leave
-        // no flight to draw, so it flies at its speed (12,000 a second) and stops where the
-        // trace would have.
+        // no flight to draw, so it flies at its speed and stops where the trace would have.
         if p.motion == Motion::Flame {
             p.hitscan = false;
         }
@@ -324,7 +323,7 @@ mod tests {
 
     #[test]
     fn the_flamer_flame_with_the_hitscan_flag_still_flies() {
-        let hitscan = ProjectileStats { flags: vec!["Hitscan".to_string()], ..stats("Flame", 12000.0, 640.0) };
+        let hitscan = ProjectileStats { flags: vec!["Hitscan".to_string()], ..stats("Flame", 8000.0, 500.0) };
         let mut f = Flight::new(1, &shot(1), &hitscan, 0.0, &CombatTuning::default()).unwrap();
         let room = Room { wall: Some(300.0), actor: None };
         assert!(f.alive());
