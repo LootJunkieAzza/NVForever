@@ -528,7 +528,7 @@ mod tests {
         w.things.insert(DROP, Thing { player_drop: true, ..thing(ThingKind::Item, [100.0, 0.0, 0.0]) });
         w.things.insert(BED, thing(ThingKind::Furniture, [100.0, 0.0, 0.0]));
         w.things.insert(CAN, thing(ThingKind::Item, [100.0, 0.0, 0.0]));
-        w.weapons.insert(PISTOL, Weapon { melee: false, reach: 1.0, range: 768.0, projectile_range: 5000.0, damage: 20.0, projectiles: 1.0, crit_mult: 2.0, limb_mult: 2.0 });
+        w.weapons.insert(PISTOL, Weapon { melee: false, reach: 1.0, range: 700.0, projectile_range: 5000.0, damage: 20.0, projectiles: 1.0, crit_mult: 2.0, limb_mult: 2.0 });
         w.weapons.insert(KNIFE, Weapon { melee: true, reach: 1.0, range: 0.0, projectile_range: 0.0, damage: 10.0, projectiles: 1.0, crit_mult: 1.0, limb_mult: 1.0 });
         w
     }
@@ -626,7 +626,7 @@ mod tests {
     #[test]
     fn a_gun_hits_out_to_its_projectiles_range_not_its_max_range() {
         let mut w = world();
-        // The pistol's Max Range is 768, its projectile flies 5000: a target 3000 away is
+        // The pistol's Max Range is 700, its projectile flies 5000: a target 3000 away is
         // an honest hit.
         w.things.insert(NPC, thing(ThingKind::Actor, [3000.0, 0.0, 0.0]));
         assert_eq!(hit(&w, &guest(), &shot(NPC, PISTOL, 10.0)), Ok(()));

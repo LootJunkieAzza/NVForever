@@ -35,8 +35,8 @@ Weapon Max Range Mult (docs/design/combat-ai.md §16).
 Max Range is the distance the AI fights from, not how far a shot travels: an ordinary gun
 fires out to its projectile's range (docs/design/combat-ai.md §16). The co-op host's check
 of a guest's gun hit therefore bounds it by the projectile's range (or the area-wide cap
-when the data gives neither), not by Max Range [design: a pistol's Max Range is under a
-thousand units, and a check on it refused honest hits on a target a guest could see].
+when the data gives neither), not by Max Range [design: Max Range can be far shorter than
+the projectile's range, and a check on it refused honest hits on a target a guest could see].
 
 ## 3. The damage type (DNAM Resist)
 
