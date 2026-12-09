@@ -130,7 +130,7 @@ pub const MOBILE_SECTIONS: &[Section] = &[
 /// The rows the NVF Features tab may hold: only what the owner named there [design: owner
 /// 2026-11-15]. Adding a key needs the owner's word; a bigger gameplay change is offered to
 /// the owner for this tab, never moved here unasked (docs/design/settings-page.md).
-pub const NVF_FEATURES_KEYS: [&str; 19] = [
+pub const NVF_FEATURES_KEYS: [&str; 28] = [
     "advanced-movement",
     "movement-weight",
     "movement-inertia",
@@ -142,9 +142,20 @@ pub const NVF_FEATURES_KEYS: [&str; 19] = [
     "weapon-inertia",
     "animation-smoothing",
     "camera-motion",
+    // Third-person body motion, in Visual Only after Camera Motion [owner 2026-12-07, #6536].
+    "third-person-motion",
+    "third-person-head-look",
+    "third-person-diagonal",
+    "third-person-lean",
+    "third-person-lag",
+    "third-person-turn-sway",
+    "third-person-head-bob",
+    "third-person-interior-drop",
     "grass-fire",
     // Lighting cold campfires (#4884) [owner 2026-11-28, #4885].
     "light-campfires",
+    // Seamless doors (#5771) [owner 2026-12-04; confirmed on its tab, owner 2026-12-06, #6118].
+    "seamless-doors",
     // The Quick Loot menu and its columns [design, #2933].
     "quick-loot",
     "quick-loot-scale",
@@ -346,8 +357,10 @@ pub const SECTIONS: &[Section] = &[
     section(NVF_FEATURES_TAB, Some("Advanced Movement"), &["advanced-movement", "movement-weight"]),
     // Sprint after Advanced Recoil (#3000).
     section(NVF_FEATURES_TAB, Some("Gameplay"), &["movement-inertia", "weapon-handling", "advanced-recoil", "sprint", "poker-tables", "PipBoyGlance"]),
-    section(NVF_FEATURES_TAB, Some("Visual Only"), &["weapon-inertia", "animation-smoothing", "camera-motion"]),
-    section(NVF_FEATURES_TAB, Some("World Interaction"), &["grass-fire", "light-campfires"]),
+    // Third-person body motion after Camera Motion: its main switch, the list, the switch,
+    // then the sliders [owner 2026-12-07, #6536].
+    section(NVF_FEATURES_TAB, Some("Visual Only"), &["weapon-inertia", "animation-smoothing", "camera-motion", "third-person-motion", "third-person-head-look", "third-person-diagonal", "third-person-lean", "third-person-lag", "third-person-turn-sway", "third-person-head-bob", "third-person-interior-drop"]),
+    section(NVF_FEATURES_TAB, Some("World Interaction"), &["grass-fire", "light-campfires", "seamless-doors"]),
     // The Quick Loot menu (docs/design/quick-loot.md) [design, #2933].
     section(NVF_FEATURES_TAB, Some("Quick Loot"), &["quick-loot", "quick-loot-scale", "quick-loot-background", "quick-loot-weight", "quick-loot-value", "quick-loot-value-per-weight"]),
     // The Tweaks tab (#1892), placed ahead of it: Stewie's Tweaks' groups, each in its
@@ -360,7 +373,9 @@ pub const SECTIONS: &[Section] = &[
             "tweak-perks-per-level",
             "tweak-free-wild-wasteland",
             "tweak-frenzy-kill-xp",
+            "tweak-merge-race-hairs-and-eyes",
             "tweak-no-skill-tags",
+            "tweak-share-playable-hairs-and-eyes",
             "tweak-custom-skill-points",
             "tweak-skill-point-base",
             "tweak-skill-points-per-int",
@@ -873,6 +888,7 @@ pub const SECTIONS: &[Section] = &[
             "tweak-show-poison-effects",
             "tweak-book-effects",
             "tweak-usable-ammo-first",
+            "menu-list-virtualization",
         ],
     ),
     group_section(
@@ -1173,6 +1189,11 @@ pub const NEEDS: &[(&str, &str, &str)] = &[
     ("tweak-breath-activate", "tweak-hold-breath", "Needs Hold Breath Through a Scope."),
     ("tweak-sync-categories-keep-empty", "tweak-sync-categories", "Needs Matching Categories."),
     ("tweak-revive-on-cell-change", "tweak-revive-companions", "Needs Revive Unconscious Companions."),
+    // The three Hardcore rules are read only with their master switch on
+    // (`teammates_unprotected` and the like); off, the Hardcore setting decides (#6328).
+    ("tweak-hardcore-ammo-weight", "tweak-hardcore-tweaks", "Needs Hardcore Rules One by One."),
+    ("tweak-hardcore-essential-companions", "tweak-hardcore-tweaks", "Needs Hardcore Rules One by One."),
+    ("tweak-hardcore-sleep-heals", "tweak-hardcore-tweaks", "Needs Hardcore Rules One by One."),
     ("tweak-no-self-explosion-non-hostiles", "tweak-no-self-explosion-damage", "Needs Own Blasts Spare the Player."),
     ("tweak-grabbing-is-theft-min-value", "tweak-grabbing-is-theft", "Needs Grabbing Is Stealing."),
     ("tweak-marker-name-units", "tweak-hud-marker-name", "Needs Place Name on the HUD."),
@@ -1201,6 +1222,14 @@ pub const NEEDS: &[(&str, &str, &str)] = &[
     ("touch-pipboy-dismiss-travel-v1", "touch-pipboy-dismiss-side-v2", "Needs Pip-Boy downward dismissal."),
     ("lockpick-touch-hints", "lockpick-touch", "Needs Touch lockpicking."),
     ("lockpick-touch-size", "lockpick-touch", "Needs Touch lockpicking."),
+    // Third-person body motion's parts apply only with its main switch on [owner 2026-12-07, #6536].
+    ("third-person-head-look", "third-person-motion", "Needs Third-person body motion."),
+    ("third-person-diagonal", "third-person-motion", "Needs Third-person body motion."),
+    ("third-person-lean", "third-person-motion", "Needs Third-person body motion."),
+    ("third-person-lag", "third-person-motion", "Needs Third-person body motion."),
+    ("third-person-turn-sway", "third-person-motion", "Needs Third-person body motion."),
+    ("third-person-head-bob", "third-person-motion", "Needs Third-person body motion."),
+    ("third-person-interior-drop", "third-person-motion", "Needs Third-person body motion."),
 ];
 
 /// The Controls tab's rows that are shown only while the input device is a controller
