@@ -41653,6 +41653,43 @@ order = [[
 ]]
 
 [[scenario]]
+name = "ai-jean-baptiste-marker-moveto"
+source = "#6806 (docs/spec-notes/packages.md §11.3): Jean-Baptiste's last package, VFSJeanBaptisteStandInPlacePackage, goes to VFSJeanBaptisteMarkerREF at (0, 0, 0) in FreesideSilverRush, off the navmesh; the data's own script (SCPT 0x001270A5, the final fight's state 7) puts him there with MoveTo, as the console does here at the player's wake-up marker 0x0017460D. Before the move he cannot reach it from his placement (the players' path_failure reports); after it he is at his package's place and stands there, without another failure"
+areas = ["ai"]
+paths = ["crates/fnv-ai/src/carry.rs", "crates/fnv-ai/src/goal.rs", "crates/fnv-nav/src/path.rs", "crates/fnv-game/src/functions/refs.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_CONSOLE = "4:0010D8E5.moveto 0012411E;0010D8E5.evaluatepackage;4.5:close;30:0010D8E5.getpos x;0010D8E5.getpos y;0010D8E5.getpos z;30.5:close" }
+args = ["--cell", "FreesideSilverRush", "--play", "--pos=3792,-2938,710", "--hour", "12", "--no-voice", "--no-messages", "--npc-packages", "all,VFSJeanBaptisteCuttingREF"]
+run_seconds = 60
+expect = [
+  { re = 'VFSJeanBaptisteCuttingREF: cannot reach the place of VFSJeanBaptisteStandInPlacePackage: no navmesh triangle near the goal \(0, 0, 0\) in FreesideSilverRush', count = 1, label = "from his placement the marker cannot be reached, once: not again after the move" },
+  { text = "console: GetPos on VFSJeanBaptisteCuttingREF >> 0.00", count = 3, label = "26 s after the move he is still at (0, 0, 0)" },
+]
+order = [[
+  { re = 'VFSJeanBaptisteCuttingREF: put at \(0, 0, 0\) in FreesideSilverRush by a script \(MoveTo\)', label = "the MoveTo puts him on his marker" },
+  { re = 'VFSJeanBaptisteCuttingREF: package VFSJeanBaptisteStandInPlacePackage', label = "his package taken up again there" },
+  { re = 'VFSJeanBaptisteCuttingREF: is where its package wants it', label = "he is at his package's place" },
+]]
+
+[[scenario]]
+name = "ai-follower-door-player-unlocked"
+source = "#6806 (docs/spec-notes/packages.md §11.3): Boone following the player in Vault 11's lower level; the player stands in the 282-triangle pocket that only the locked in-place door 0x000E6A7C (VDoor01, level 50, no key) joins to the rest of Vault11c, Boone on the other side of it. While it is locked his follow cannot reach the player, the players' reported line exactly; once it is unlocked (Unlock, as a picked lock or a key does) he opens it, walks through and catches up, without another failure"
+areas = ["ai"]
+paths = ["crates/fnv-ai/src/carry.rs", "crates/fnv-nav/src/path.rs", "crates/fnv-nav/src/graph.rs", "crates/fnv-nav/src/doors.rs", "crates/fnv-sim/src/world.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_CONSOLE = "4:00096BCE.moveto player -400 0 0;00096BCE.addscriptpackage 000B1609;4.5:close;15:000E6A7C.unlock;15.5:close;45:00096BCE.getdistance player;45.5:close" }
+args = ["--cell", "Vault11c", "--play", "--pos=-100,-3584,5390", "--hour", "12", "--no-voice", "--no-messages", "--npc-packages", "all,CraigBooneREF"]
+run_seconds = 60
+expect = [
+  { re = 'CraigBooneREF: cannot reach the place of FollowersBooneFollowPlayerDEFAULT: the goal cannot be reached \(\d+ triangles searched\); the way is closed by door 0x000E6A7C \(locked, level 50\)', count = 1, label = "locked, the door closes his way to the player (the reported line), once: not again after the unlock" },
+  { re = 'GetDistance on CraigBooneREF >> (\d+)', range = [0, 400], label = "30 s after the unlock he is near the player" },
+]
+order = [[
+  { text = "console: Unlock on 0x000E6A7C", label = "the door is unlocked" },
+  { re = 'CraigBooneREF: opens door 000E6A7C', label = "Boone opens it" },
+  { re = 'CraigBooneREF: walks through door 000E6A7C', label = "and walks through" },
+  { re = 'CraigBooneREF: has caught up with 0x00000014', label = "and catches up with the player" },
+]]
+
+[[scenario]]
 name = "meal-flat-on-table"
 source = "issue #6944 (player report: eating NPCs' food floats in Goodsprings), docs/spec-notes/idles.md §10: the table eating idles' meal (aogenericmeal.nif, Prn Bip01) hangs from Bip01 NonAccum, which the eating clip poses; under Bip01's bind (#3626) the plate stood tilted 50° and 70 units out, off the edge of Easy Pete's booth table in the Prospector Saloon"
 note = "At noon Easy Pete's EasyPeteEat12x2 seats him in his booth (00107D4A) and the furniture branch plays SitTableChairEatB. [observed 2026-12-08, these arguments with NVF_PLAY_TEST_GOTO 10:-420:-640:3460 and NVF_PLAY_TEST_LOOK 11:170:-25 and a shot at 14 s: the plate lies flat on the table in front of him; before, it stood on its edge at the far side of the table]"
