@@ -185,11 +185,19 @@ pub fn shown(ui: &Ui, t: TileId) -> bool {
 
 /// Whether a tile's own `target` is true.
 pub fn targets(ui: &Ui, t: TileId) -> bool {
-    // A <hotrect> is interactive by default: the files that mean "not this one" say so
-    // with an explicit <target> 0 (the vanilla backgrounds do), and a hotrect that omits
-    // the trait is a button the file meant to be clickable (#6529, MCM's Scale buttons;
-    // the same gap as #6496's _PCButton_ path). Every other kind still needs the trait.
-    if ui.tile(t).kind == "hotrect" && ui.tile(t).get("target").is_none() {
+    // A <hotrect> that omits <target> is a button the file meant to be clickable
+    // (#6529, MCM's Scale buttons; the same gap as #6496's _PCButton_ path): the files
+    // that mean "not this one" say so with an explicit <target> 0 (the vanilla
+    // backgrounds do). A <clipwindow> hotrect is the exception: it is a container the
+    // rows inside are read through, not a button in its own right (dialog_menu's
+    // DM_TopicList, a mod menu's window), and making it a target would swallow the
+    // clicks of the rows inside it (#6529 review: the container case). Every other
+    // kind still needs the trait.
+    let tile = ui.tile(t);
+    if tile.kind == "hotrect"
+        && tile.get("target").is_none()
+        && !tile.get("clipwindow").is_some_and(Value::truthy)
+    {
         return true;
     }
     flag(ui, t, "target")

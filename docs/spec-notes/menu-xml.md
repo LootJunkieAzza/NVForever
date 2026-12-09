@@ -733,10 +733,15 @@ Shiftclicked, Ref, Input, Hotrect, Wheelmoved pages and "Tutorial: Understanding
   `<_PCButton_X> WMMTrigger` bind to `<hotrect name="WMMCancel">` and
   `<hotrect name="WMMTrigger">`, which omit `<target>` entirely. So the omitted trait reads
   as a target; an explicit `target` 0 still reads as false, and non-`<hotrect>` tile kinds
-  still need the trait. A target hotrect's children stay targets of it however the hotrect
-  got its target (`event_tile` routes a child's click to the nearest target above it, so a
-  target child of a no-`target` hotrect is still clicked as itself). Not checked in the
-  original game: no game copy was run for this.
+  still need the trait. A `<clipwindow>` hotrect is the exception: it is a container the
+  rows inside are read through, not a button in its own right, so one that omits `target`
+  stays a non-target and does not swallow the clicks of the rows inside it [design: the
+  vanilla and mod menus wrap their rows in childless-target-less `<clipwindow>` hotrects —
+  dialog_menu's `DM_TopicList`, a mod menu's window — and making those targets would take
+  the pointer away from the rows; #6529 review]. A target hotrect's children stay targets
+  of it however the hotrect got its target (`event_tile` routes a child's click to the
+  nearest target above it, so a target child of a no-`target` hotrect is still clicked as
+  itself). Not checked in the original game: no game copy was run for this.
 - [hypothesis] Boxes are the layout's (§3.1.1): `x`/`y` added to the parent's top-left,
   `width`/`height`, a text measured when it has no size and moved by its `justify`,
   `clips` (or a `clipwindow` turned on, §3.1.1) cropping the children; `locus` is not
