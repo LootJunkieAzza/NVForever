@@ -11,8 +11,198 @@ use nvf_play::{codemods::Launch, control::Pov, script::fixtures};
 const CAPE_COMPONENT: &[u8] =
     include_bytes!("../../../../examples/codemods/cape/test-component.wasm");
 const CAPE_MANIFEST: &str = include_str!("../../../../examples/codemods/cape/codemod.toml");
-const CAPE_NIF: &[u8] = include_bytes!("../../../../examples/codemods/cape/cape.nif");
 const ANCHOR: &str = "Bip01 Spine2";
+
+/// Builds the synthetic cape NIF bytes (mirroring `examples/codemods/cape/make_fixture.py`).
+fn cape_nif() -> Vec<u8> {
+    const NONE: u32 = 0xFFFF_FFFF;
+    const IDENTITY: [f32; 9] = [1., 0., 0., 0., 1., 0., 0., 0., 1.];
+    const HANG: [f32; 3] = [0., -5., -15.];
+    const STRINGS: [&str; 13] = [
+        "Cape root",
+        "Bip01 Spine2",
+        "Cape1",
+        "Cape2",
+        "Cape3",
+        "Cape4",
+        "Cape mesh",
+        "stiffness",
+        "damping",
+        "gravity",
+        "material",
+        "cloth",
+        "segments",
+    ];
+
+    fn u32s(out: &mut Vec<u8>, values: &[u32]) {
+        for &v in values {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    fn u16s(out: &mut Vec<u8>, values: &[u16]) {
+        for &v in values {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    fn f32s(out: &mut Vec<u8>, values: &[f32]) {
+        for &v in values {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    fn text(out: &mut Vec<u8>, value: &str) {
+        u32s(out, &[value.len() as u32]);
+        out.extend_from_slice(value.as_bytes());
+    }
+    fn av_object(name: u32, position: [f32; 3], extras: &[u32]) -> Vec<u8> {
+        let mut out = Vec::new();
+        u32s(&mut out, &[name, extras.len() as u32]);
+        u32s(&mut out, extras);
+        u32s(&mut out, &[NONE, 14]);
+        f32s(&mut out, &position);
+        f32s(&mut out, &IDENTITY);
+        f32s(&mut out, &[1.0]);
+        u32s(&mut out, &[0, NONE]);
+        out
+    }
+    fn node(name: u32, children: &[u32], position: [f32; 3], extras: &[u32]) -> Vec<u8> {
+        let mut out = av_object(name, position, extras);
+        u32s(&mut out, &[children.len() as u32]);
+        u32s(&mut out, children);
+        u32s(&mut out, &[0]);
+        out
+    }
+    fn geometry() -> Vec<u8> {
+        let mut vertices = Vec::with_capacity(10);
+        for row in 0..5 {
+            for x in [-14.0_f32, 14.0] {
+                vertices.push([x, row as f32 * HANG[1], row as f32 * HANG[2]]);
+            }
+        }
+        let n = vertices.len() as u16;
+        let mut out = Vec::new();
+        u32s(&mut out, &[0]);
+        u16s(&mut out, &[n]);
+        out.extend_from_slice(&[0, 0, 1]);
+        for point in &vertices {
+            f32s(&mut out, point);
+        }
+        u16s(&mut out, &[0]);
+        out.push(1);
+        for _ in 0..vertices.len() {
+            f32s(&mut out, &[0.0, -1.0, 0.0]);
+        }
+        f32s(&mut out, &[0.0, -10.0, -30.0, 40.0]);
+        out.push(1);
+        for _ in 0..vertices.len() {
+            f32s(&mut out, &[0.28, 0.07, 0.55, 1.0]);
+        }
+        u16s(&mut out, &[0]);
+        u32s(&mut out, &[NONE]);
+        u16s(&mut out, &[n - 2, 1, n]);
+        out.push(1);
+        for idx in 0..n {
+            u16s(&mut out, &[idx]);
+        }
+        out
+    }
+    fn skin_data() -> Vec<u8> {
+        fn push_transform(out: &mut Vec<u8>, row: i32) {
+            f32s(out, &IDENTITY);
+            f32s(
+                out,
+                &[
+                    row as f32 * HANG[0],
+                    row as f32 * HANG[1],
+                    row as f32 * HANG[2],
+                ],
+            );
+            f32s(out, &[1.0]);
+        }
+        let mut out = Vec::new();
+        push_transform(&mut out, 0);
+        u32s(&mut out, &[5]);
+        out.push(1);
+        for row in 0..5_i32 {
+            push_transform(&mut out, -row);
+            f32s(&mut out, &[0.0, 0.0, 0.0, 15.0]);
+            u16s(&mut out, &[2, (row * 2) as u16]);
+            f32s(&mut out, &[1.0]);
+            u16s(&mut out, &[(row * 2 + 1) as u16]);
+            f32s(&mut out, &[1.0]);
+        }
+        out
+    }
+    fn float_extra(name: u32, value: f32) -> Vec<u8> {
+        let mut out = Vec::new();
+        u32s(&mut out, &[name]);
+        f32s(&mut out, &[value]);
+        out
+    }
+    fn u32_extra(a: u32, b: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        u32s(&mut out, &[a, b]);
+        out
+    }
+
+    let mut tri_strips = av_object(6, [0.0; 3], &[]);
+    u32s(&mut tri_strips, &[7, 8, 0, NONE]);
+    tri_strips.push(0);
+    let mut skin_inst = Vec::new();
+    u32s(&mut skin_inst, &[9, NONE, 0, 5, 1, 2, 3, 4, 5]);
+
+    let mut blocks: Vec<(&str, Vec<u8>)> = vec![
+        ("NiNode", node(0, &[1, 6], [0.0; 3], &[10, 11, 12, 13, 14])),
+        ("NiNode", node(1, &[2], [0.0; 3], &[])),
+    ];
+    for i in 2..6_u32 {
+        let children: &[u32] = if i < 5 { &[i + 1] } else { &[] };
+        blocks.push(("NiNode", node(i, children, HANG, &[])));
+    }
+    blocks.extend([
+        ("NiTriStrips", tri_strips),
+        ("NiTriStripsData", geometry()),
+        ("NiSkinInstance", skin_inst),
+        ("NiSkinData", skin_data()),
+        ("NiFloatExtraData", float_extra(7, 0.75)),
+        ("NiFloatExtraData", float_extra(8, 0.125)),
+        ("NiFloatExtraData", float_extra(9, 368.0)),
+        ("NiStringExtraData", u32_extra(10, 11)),
+        ("NiIntegerExtraData", u32_extra(12, 4)),
+    ]);
+
+    let mut types: Vec<&str> = blocks.iter().map(|(kind, _)| *kind).collect();
+    types.sort_unstable();
+    types.dedup();
+
+    let mut out = Vec::new();
+    out.extend_from_slice(b"Gamebryo File Format, Version 20.2.0.7\n");
+    u32s(&mut out, &[0x1402_0007]);
+    out.push(1);
+    u32s(&mut out, &[11, blocks.len() as u32, 34]);
+    out.extend_from_slice(&[1, 0, 1, 0, 1, 0]);
+    u16s(&mut out, &[types.len() as u16]);
+    for kind in &types {
+        text(&mut out, kind);
+    }
+    for (kind, _) in &blocks {
+        let idx = types.iter().position(|t| t == kind).unwrap() as u16;
+        u16s(&mut out, &[idx]);
+    }
+    for (_, payload) in &blocks {
+        u32s(&mut out, &[payload.len() as u32]);
+    }
+    let max_len = STRINGS.iter().map(|s| s.len()).max().unwrap() as u32;
+    u32s(&mut out, &[STRINGS.len() as u32, max_len]);
+    for s in STRINGS {
+        text(&mut out, s);
+    }
+    u32s(&mut out, &[0]);
+    for (_, payload) in &blocks {
+        out.extend_from_slice(payload);
+    }
+    u32s(&mut out, &[1, 0]);
+    out
+}
 
 fn spawn_rig(
     mut commands: Commands,
@@ -94,7 +284,7 @@ fn scene(app: &mut App, read: impl FnOnce(&mut fnv_game::nif_blocks::SceneMirror
 #[test]
 fn codemod_cape_runs_in_production_mirror_and_bone_override_schedule() {
     let (mut app, files) = crate::outfits::tests::asset_fixture_with(|data| {
-        std::fs::write(data.join("meshes/cape.nif"), CAPE_NIF).unwrap();
+        std::fs::write(data.join("meshes/cape.nif"), cape_nif()).unwrap();
     });
     app.add_plugins((
         MinimalPlugins,
