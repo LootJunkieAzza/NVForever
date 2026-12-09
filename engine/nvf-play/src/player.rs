@@ -1162,7 +1162,7 @@ const SMOOTH_LOOK_RATE: f32 = 8.0;
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn mouse_look(
     motion: Res<AccumulatedMouseMotion>,
-    (pads, time, vats): (crate::pad::ActionPads, Res<Time>, Option<Res<crate::vats_mode::VatsMode>>),
+    (pads, time, vats, real): (crate::pad::ActionPads, Res<Time>, Option<Res<crate::vats_mode::VatsMode>>, Option<Res<Time<Real>>>),
     state: Res<State<PlayState>>,
     bindings: Res<Bindings>,
     #[cfg(not(target_os = "ios"))]
@@ -1205,7 +1205,7 @@ pub(crate) fn mouse_look(
         return;
     }
     // The classic VATS style turns the view itself (`crate::vats_mode`, vats-classic.md §5).
-    if vats.is_some_and(|v| v.holds_view()) {
+    if vats.as_deref().is_some_and(|v| v.holds_view()) {
         return;
     }
     // The console's free camera takes the mouse (`crate::free_cam`), and so do photo mode
@@ -1236,7 +1236,11 @@ pub(crate) fn mouse_look(
         } else {
             1.0
         };
-        let dt = time.delta_secs() * assist.map_or(1.0, |a| a.look_scale) * bindings.stick_sensitivity * ads_scale;
+        // Aiming while VATS mode marks, the stick turns the view at its usual pace on the
+        // real clock, the world still slowed (#6873, vats-mode.md §11.5); the mouse's turn
+        // takes no clock.
+        let clock = if control.aiming { crate::vats_mode::aim_seconds_in(vats.as_deref(), time.delta_secs(), real.as_ref().map_or(0.0, |r| r.delta_secs())) } else { time.delta_secs() };
+        let dt = clock * assist.map_or(1.0, |a| a.look_scale) * bindings.stick_sensitivity * ads_scale;
         (Vec2::new(curve(v.x) * bindings.look_speed[0] * dt, -curve(v.y) * bindings.look_speed[1] * dt), STICK_LOOK_RADIANS)
     } else {
         // The axes ToggleMouseMovement left on (`crate::script_switches`).

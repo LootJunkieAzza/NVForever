@@ -124,6 +124,21 @@ needs no second press; until the weapon is out the mode waits, and a second V ca
   among them) keep their speed [hypothesis]. A script's SetGlobalTimeMultiplier still
   slows only the clock. The test aids' clock is the virtual one, so aids
   timed during marking stretch 20 times in real time (§13).
+- **The player's own aim runs on real time while marking** [design: owner, #6873:
+  "I don't want the aim down sight on the player to be slowed, allowing them to aim
+  effectively when marking. This is to help longer shots at range and scoped
+  weapons"]. `VatsMode::aim_on_real_time` (Marking, not the classic style, which does
+  not aim) and `vats_mode::aim_seconds`: the seconds these take a frame are the real
+  clock's, not the slowed one's: the aim and block clips' cross-overs in first and third
+  person (nvforever `player_body.rs`, `Frame::aim_dt`), the true iron sights' way to the
+  eye, the body squaring to the view, the arms' sway and breathing down the sights, the
+  scope's sway (`scope_view.rs`), the right stick's turn while aiming
+  (`player::mouse_look`; the mouse's turn takes no clock) and the zoom (`aim_zoom.rs`,
+  real time from the start). Everything else stays on the slowed clock: the world, the
+  NPCs, projectiles, sounds, the player's walk and the clips' own play. A held clock
+  (paused, a menu) holds the aim too, and the aim never runs slower than the game clock.
+  Firing keeps the aim as it is and runs on the firing clock. The AP a held breath costs
+  (the Hold Breath tweak) stays on the game clock.
 
 ## 5. The look
 
@@ -394,12 +409,16 @@ not overlap.
     third-person zoom and the walk while aiming follow as for a held Block. Log:
     `vats mode: third person, mark k N units away: aims down the sights (beyond 20 m)`
     or `… fires from the hip (within 20 m)`.
-  - The zoom runs on real time (`aim_zoom.rs`), so the sights come up at their usual
-    pace on the slowed clock; the arms' own aim clips run on the game clock and are
-    slowed with the world [observed in code; with true iron sights on, the gun is put
-    on the eye by the zoom's share, so the sight picture arrives at the usual pace].
+  - Marking, the whole of the player's aim down the sights runs on real time (§4,
+    #6873): the zoom, the arms' aim clips in first and third person, the true iron
+    sights, the sway and a scope's sway come up, settle and go down at their usual
+    pace, and the view turns at its usual speed while aiming (mouse and right stick),
+    while the world stays at 0.05 [design: owner, #6873]. Before #6873 only the zoom
+    did, and the aim clips came up 20 times slower. Releasing the hold lowers the
+    sights at the usual pace; a tap still unmarks (`UNMARK_TAP`). Log (a smoke check):
+    `vats mode: sights up while marking in R s real time (G s game time, first person)`.
 - Movement, looking and the camera (Toggle POV too) keep working, slowed with
-  the world; sneaking ends the mode since 2026-10-25 (§11.8). Ready Item's reload and Ammo Swap are held while the mode is on [design: no
+  the world (but for the aim while marking, above); sneaking ends the mode since 2026-10-25 (§11.8). Ready Item's reload and Ammo Swap are held while the mode is on [design: no
   reload or ammunition change mid-mode].
 - Controller: the same controls on their pad bindings (`Bindings::pad`), nothing extra.
 - `DisablePlayerControls` with the fighting group off refuses entering and ends the mode
@@ -515,7 +534,9 @@ each frame. The `in_vats` flag in `fnv_combat::damage::Attacker` is the hit side
 - Scenarios in `tools/smoke/scenarios.toml`: `vats-mode-two-marks` (the Goodsprings dogs,
   a .357: enter, mark both, accept, two shots, 52 AP), `vats-mode-unmark` (mark, unmark,
   right click again: off with nothing fired or spent) and `vats-mode-ammo-limit` (one
-  round loaded: the second mark is refused); for bursts, melee and throws §16.4.
+  round loaded: the second mark is refused), `vats-mode-aim-realtime` and
+  `vats-mode-aim-realtime-third` (a held right click while marking: the sights are up
+  within 1.5 s of real time, #6873); for bursts, melee and throws §16.4.
 
 ## 14. Not built, for later
 

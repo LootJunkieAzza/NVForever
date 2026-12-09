@@ -1743,6 +1743,9 @@ struct Motion {
     sights_eased: f32,
     /// The true iron sights could run last frame (the sway's raise follows their share).
     sights_ran: bool,
+    /// Aiming while VATS mode marks: the real and the game seconds since the aim was
+    /// taken, and whether the sights coming up has been reported (a smoke check, #6873).
+    marking_aim: Option<(f32, f32, bool)>,
     /// Down the sights while an attack's, reload's or jam's clip played: the most it turned
     /// the gun off the held gun's axis, and the most the sights' turn of the arms was off
     /// the held gun's (degrees; `SightsLine`, the exit summary, #4960).
@@ -1826,6 +1829,7 @@ impl Default for Motion {
             sights: nvf_play::ease::Settled::default(),
             sights_eased: 0.0,
             sights_ran: false,
+            marking_aim: None,
             sights_peak: [0.0; 2],
             steps: StepCount::default(),
             placed_seen: None,
@@ -3399,6 +3403,11 @@ struct Frame {
     /// `nvf_play::inertia::MovementInertia::hands`).
     hands_pace: Option<f32>,
     dt: f32,
+    /// The seconds the player's own aim moves this frame: `dt`, or the real clock's while
+    /// VATS mode marks (`nvf_play::vats_mode::aim_seconds`, #6873). The aim and block
+    /// clips' cross-overs take the difference on top, so the sights come up and go down
+    /// at their usual pace while the rest of the body stays slowed.
+    aim_dt: f32,
     stance: Stance,
     dirs: Option<[(Dir, f32); 2]>,
     fast: bool,
@@ -4076,6 +4085,11 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
     let carried = if matches!(f.prefix, "h2h" | "1hm" | "2hm") { a.layers.iter().rev().find(|l| l.tag == TAG_ATTACK && !l.finished()).map(|l| (l.clip.clone(), l.time)) } else { None };
     let carried = carried.filter(|(c, _)| c.root_reach() > nvf_assets::anim_play::CARRY_MIN);
     a.advance(f.dt, rate);
+    // Marking in VATS mode the aim's cross-overs run on the real clock (`Frame::aim_dt`).
+    let aim_extra = (f.aim_dt - f.dt).max(0.0);
+    if aim_extra > 0.0 {
+        a.advance_pose_blends(aim_extra, |l| is_aim(l.tag));
+    }
     if rig.view == View::First {
         let seq_extra = (sequence_dt - f.dt).max(0.0);
         a.advance_pose_blends(seq_extra, |layer| layer.tag & 0x4000_0000 != 0);
@@ -5027,10 +5041,19 @@ fn drive_weapon_emitters(state: Res<PlayerBody>, mut emitters: Query<&mut crate:
     }
 }
 
+/// The aim and block clips are all in and none is leaving (the arms' aim has crossed over).
+fn aim_layers_settled(a: &Animator) -> bool {
+    let aim = |tag: u32| (TAG_AIM..TAG_AIM + 3).contains(&tag);
+    a.layers.iter().any(|l| aim(l.tag)) && a.layers.iter().filter(|l| aim(l.tag)).all(|l| !l.is_leaving() && l.ease >= 1.0)
+}
+
+/// The game clock, and the real one (the player's aim runs on it while VATS mode marks).
+type TimeAndReal<'w> = (Res<'w, Time>, Option<Res<'w, Time<Real>>>);
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn drive_body(
     mut commands: Commands,
-    (time, play_clock, paused, turbo, sim, mut told_scale, sequences, mut trace, stance_motion): (Res<Time>, Option<Res<nvf_play::pause::PlayClock>>, Option<Res<nvf_play::pause::Paused>>, Option<Res<nvf_play::script::PlayerTimeScale>>, Option<Res<nvf_play::sim::SimState>>, Local<Option<f32>>, Res<crate::script_sequences::PlayerSequences>, Local<MotionTrace>, Option<Res<nvf_play::stance::StanceMotion>>),
+    (time, play_clock, paused, turbo, sim, mut told_scale, sequences, mut trace, stance_motion): (TimeAndReal, Option<Res<nvf_play::pause::PlayClock>>, Option<Res<nvf_play::pause::Paused>>, Option<Res<nvf_play::script::PlayerTimeScale>>, Option<Res<nvf_play::sim::SimState>>, Local<Option<f32>>, Res<crate::script_sequences::PlayerSequences>, Local<MotionTrace>, Option<Res<nvf_play::stance::StanceMotion>>),
     d: Res<PlayWorld>,
     intent: Res<MoveIntent>,
     control: Res<PlayerControl>,
@@ -5109,8 +5132,13 @@ fn drive_body(
         show_rigs(body, &mut commands, &mut visibility, Seen { body: true, head: death.third_person() || knock.ragdolled(), arms: true, weapon: true }, false, hidden);
         return;
     }
+    let (time, real) = time;
     // Turbo slows the world's clock, not the player's clips (magic-archetypes.md §2).
     let dt = time.delta_secs() * turbo.as_deref().map_or(1.0, |t| t.0);
+    // The player's own aim (the aim clips, the true iron sights, the body squaring to the
+    // view, the arms' sway down the sights): on the real clock while VATS mode marks, at
+    // its usual pace with the world slowed (#6873, vats-mode.md §4, §11.5).
+    let aim_dt = nvf_play::vats_mode::aim_seconds_in(vats.as_deref(), dt, real.as_ref().map_or(0.0, |r| r.delta_secs()));
     if !paused.as_deref().is_some_and(|p| p.0) {
         if let Some((_, clock)) = body.third.weapon_materials.as_mut() {
             *clock += dt;
@@ -5460,6 +5488,7 @@ fn drive_body(
         hands_pace: smooth_with.map(|i| i.hands()),
         equip_at,
         dt,
+        aim_dt,
         stance,
         dirs: direction_weights(forward, right),
         fast,
@@ -5574,8 +5603,8 @@ fn drive_body(
     }
     // Down the sights the upper body comes square to the view ([`turn_upper_body`]).
     let sights_up = f32::from(u8::from(control.aiming && m.hands.in_hand && !blocks(prefix)));
-    if dt > 0.0 {
-        m.third_square += (sights_up - m.third_square) * (1.0 - (-dt / SQUARE_SECONDS).exp());
+    if aim_dt > 0.0 {
+        m.third_square += (sights_up - m.third_square) * (1.0 - (-aim_dt / SQUARE_SECONDS).exp());
         if (sights_up - m.third_square).abs() < crate::third_motion::GAIN_FLOOR {
             m.third_square = sights_up;
         }
@@ -5640,7 +5669,8 @@ fn drive_body(
     let rig_dt = rig_dt(dt, pipboy_dt, pipboy.is_some() && !live);
     let sway = body.first.as_ref().map_or(SwayPose::NONE, |f| {
         m.sway.update(SwayInput {
-            dt: rig_dt,
+            // Down the sights while VATS mode marks, the sway and breathing at their usual pace.
+            dt: if control.aiming { rig_dt.max(aim_dt) } else { rig_dt },
             heading: player.heading,
             pitch: player.pitch,
             velocity: m.velocity,
@@ -5780,19 +5810,36 @@ fn drive_body(
             // Weapon Handling's pace, else the sights' own; the settling curve kept where
             // the gun is, so Animation Smoothing switched on part-way goes on from there.
             let s = match inertia.as_deref().filter(|i| i.handles()) {
-                Some(i) => crate::iron_sights::step_over(m.sights_share, aimed, dt, i.aim_seconds(true), i.aim_seconds(false)),
-                None => crate::iron_sights::step(m.sights_share, aimed, dt),
+                Some(i) => crate::iron_sights::step_over(m.sights_share, aimed, aim_dt, i.aim_seconds(true), i.aim_seconds(false)),
+                None => crate::iron_sights::step(m.sights_share, aimed, aim_dt),
             };
             let eased = crate::iron_sights::ease(s);
             m.sights.place(eased, aimed);
             (s, eased)
         }
         (true, Some(i)) => {
-            let v = m.sights.step(aimed, dt, i.aim_seconds(true), i.aim_seconds(false));
+            let v = m.sights.step(aimed, aim_dt, i.aim_seconds(true), i.aim_seconds(false));
             (if m.sights.is_up() { 1.0 } else if m.sights.is_down() { 0.0 } else { v.clamp(1e-4, 1.0 - 1e-4) }, v)
         }
     };
     m.sights_ran = sights_can;
+    // Marking in VATS mode with the aim taken: how long the sights take to come up, in real
+    // and in game seconds (the aim clips crossed over, the zoom full, the true iron sights
+    // on the eye) [smoke: vats-mode-aim-realtime, #6873].
+    if vats.as_deref().is_some_and(|v| v.aim_on_real_time()) && control.aiming && m.hands.in_hand {
+        let rig = if third_view { Some(&body.third.animator) } else { body.first.as_ref().map(|f| &f.animator) };
+        let up = rig.is_some_and(aim_layers_settled) && zoom.as_deref().is_none_or(|z| !z.aimed || z.blend >= 1.0) && (!sights_can || m.sights_share >= 1.0);
+        let t = m.marking_aim.get_or_insert((0.0, 0.0, false));
+        if !t.2 {
+            (t.0, t.1) = (t.0 + aim_dt, t.1 + dt);
+            if up {
+                t.2 = true;
+                info!("vats mode: sights up while marking in {:.2} s real time ({:.3} s game time, {})", t.0, t.1, if third_view { "third person" } else { "first person" });
+            }
+        }
+    } else {
+        m.marking_aim = None;
+    }
     let sights_in = (m.sights_share > 0.0).then_some(m.sights_eased);
     // The view's direction in the arms rig's own frame (turned by the heading only); a 3D
     // scope's sway turns the gun off it (`scope_view.rs`).

@@ -964,6 +964,16 @@ impl VatsMode {
         }
     }
 
+    /// The player's own aim down the sights runs on real time (§4, §11.5): marking in
+    /// this style (the classic style does not aim). The sights come up and go down, the
+    /// view turns and a scope sways at their usual pace while the world stays slowed
+    /// [design: owner, #6873, "I don't want the aim down sight on the player to be
+    /// slowed, allowing them to aim effectively when marking"]. Firing keeps the aim as
+    /// it is and runs on the firing clock.
+    pub fn aim_on_real_time(&self) -> bool {
+        self.phase == Phase::Marking && self.style != VatsStyle::Classic
+    }
+
     /// The look for the image-space pass (§5): the swipe's edge (a share of the screen
     /// width; graded to its left), the band on the edge, the wash over the screen, the
     /// grade's strength.
@@ -1098,6 +1108,23 @@ fn rechance(v: &mut VatsMode, combat: &Combat, eye: [f32; 3]) {
 fn smoothstep(x: f32) -> f32 {
     let x = x.clamp(0.0, 1.0);
     x * x * (3.0 - 2.0 * x)
+}
+
+/// The seconds the player's own aim moves this frame (#6873): the game clock's `game`,
+/// or the real clock's `real` while the mode keeps the aim on real time
+/// ([`VatsMode::aim_on_real_time`]). A held clock (paused, a menu: `game` 0) holds the
+/// aim too, and the aim never runs slower than the game clock.
+pub fn aim_seconds(game: f32, real: f32, real_time: bool) -> f32 {
+    if real_time && game > 0.0 {
+        real.max(game)
+    } else {
+        game
+    }
+}
+
+/// [`aim_seconds`] with the mode as it is (none: the game clock).
+pub fn aim_seconds_in(mode: Option<&VatsMode>, game: f32, real: f32) -> f32 {
+    aim_seconds(game, real, mode.is_some_and(VatsMode::aim_on_real_time))
 }
 
 /// The clock's speed `since` real seconds after entering: from 1 down to [`MARK_SCALE`]
@@ -3878,6 +3905,40 @@ mod tests {
         assert!(mid < 1.0 && mid > MARK_SCALE, "{mid}");
         assert!((time_scale_at(ENTER_SWIPE) - MARK_SCALE).abs() < 1e-6);
         assert!((time_scale_at(10.0) - MARK_SCALE).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_players_aim_runs_on_real_time_only_while_marking() {
+        // #6873: marking (VATS mode's own style) the aim takes the real clock's seconds.
+        let mode = |phase, style| VatsMode { phase, style, ..Default::default() };
+        let (real, game) = (1.0 / 60.0, MARK_SCALE / 60.0);
+        let marking = mode(Phase::Marking, VatsStyle::DeadEye);
+        assert!(marking.aim_on_real_time());
+        assert_eq!(aim_seconds_in(Some(&marking), game, real), real);
+        // Firing keeps the aim as it is, on the firing clock; drawing, off and the classic
+        // style (which does not aim) keep the game clock; so does no mode at all.
+        for other in [mode(Phase::Firing, VatsStyle::DeadEye), mode(Phase::Drawing, VatsStyle::DeadEye), mode(Phase::Off, VatsStyle::DeadEye), mode(Phase::Marking, VatsStyle::Classic)] {
+            assert!(!other.aim_on_real_time(), "{:?} {:?}", other.phase, other.style);
+            assert_eq!(aim_seconds_in(Some(&other), game, real), game);
+        }
+        assert_eq!(aim_seconds_in(None, game, real), game);
+        // The sights come up in the same real time as outside the mode: a 0.25 s raise
+        // over 15 frames of 60 fps, where the slowed clock would take 20 times as long.
+        let raise = 0.25;
+        let frames = (raise / real).ceil() as usize;
+        let up: f32 = (0..frames).map(|_| aim_seconds_in(Some(&marking), game, real)).sum();
+        assert!(up >= raise - 1e-4, "{up}");
+        let slowed: f32 = (0..frames).map(|_| game).sum();
+        assert!(slowed < raise / 10.0, "{slowed}");
+    }
+
+    #[test]
+    fn a_held_clock_holds_the_aim_and_it_never_runs_slower_than_the_game() {
+        // Paused or under a menu the game clock stands (0): the aim stands with it.
+        assert_eq!(aim_seconds(0.0, 1.0 / 60.0, true), 0.0);
+        // A game clock running faster than real (a script's multiplier above 1) wins.
+        assert_eq!(aim_seconds(0.05, 1.0 / 60.0, true), 0.05);
+        assert_eq!(aim_seconds(0.001, 1.0 / 60.0, false), 0.001);
     }
 
     #[test]

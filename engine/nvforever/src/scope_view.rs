@@ -1115,7 +1115,7 @@ struct SwayState {
 /// Sway the view while the scope is up (§5).
 #[allow(clippy::too_many_arguments)]
 fn sway(
-    time: Res<Time>,
+    (time, real, vats): (Res<Time>, Option<Res<Time<Real>>>, Option<Res<nvf_play::vats_mode::VatsMode>>),
     scope: Res<Scope>,
     combat: Res<Combat>,
     sim: Option<Res<nvf_play::sim::SimState>>,
@@ -1148,7 +1148,9 @@ fn sway(
             st.told = true;
             info!("scope sway: PSp {spread:.3}, radius {radius:.2}°");
         }
-        st.t += time.delta_secs();
+        // Marking in VATS mode the sway (and a held breath's) runs at its usual pace on the
+        // real clock, the world slowed (#6873, vats-mode.md §11.5).
+        st.t += nvf_play::vats_mode::aim_seconds_in(vats.as_deref(), time.delta_secs(), real.as_ref().map_or(0.0, |r| r.delta_secs()));
         let t = st.t;
         st.wobble.as_ref().and_then(Option::as_ref).map_or([0.0, 0.0], |w| w.turn(t, radius))
     } else {
