@@ -59,18 +59,17 @@ or off is followed while the game runs.
 
 - **The idle.** Every drinker's body plays the standing drink idle at each drink: this player,
   an NPC drinker, or another player's puppet [design]. The game's own record for it is the IDLE
-  `BeerDrinkingStanding` [observed: FalloutNV.esm IDLE records]. It sits in the idle tree under
+  `BeerDrinkingStanding` [observed: `fnvtool esm decode --edid BeerDrinkingStanding`, the IDLE record]. It sits in the idle tree under
   the group `EatIdles`, next to `SodaDrinkingStanding`, and both name the animation file
-  `DrinkingStandingA.kf` in the male idle animations [observed: their model path fields].
+  `DrinkingStandingA.kf` in the male idle animations [observed: `fnvtool esm decode --edid BeerDrinkingStanding` and `--edid SodaDrinkingStanding`, their MODL fields].
 - **Which of the two.** `BeerDrinkingStanding` carries one condition: the item being used is on
   the form list `AlchoholicDrinks`; `SodaDrinkingStanding` has none and follows it in the group
-  [observed: the two records' condition and sibling fields]. `Whiskey`, the contest's bottle, is
-  on that list [observed: the list's members], so the beer idle is the one the original chooses
+  [observed: `fnvtool esm decode --edid BeerDrinkingStanding` and `--edid SodaDrinkingStanding`, the CTDA condition and the ANAM sibling fields]. `Whiskey`, the contest's bottle, is
+  on that list [observed: `fnvtool esm decode --edid AlchoholicDrinks`, the FLST members, and `--edid Whiskey` for its FormID], so the beer idle is the one the original chooses
   for it. The soda idle is the choice for a drink that is not on the list.
 - **The name that is not an idle.** `DrinkingStandingA` is the animated object
   `aoDrinkingStandingA` (an ANIO record that puts a bottle in the hand) and the animation file's
-  name; no IDLE has that editor ID, so a lookup by it finds nothing [observed: the ANIO and IDLE
-  records]. A load order without `BeerDrinkingStanding` logs that once and shows no sip.
+  name; no IDLE has that editor ID, so a lookup by it finds nothing [observed: `fnvtool esm decode --edid aoDrinkingStandingA`, the ANIO record; `--edid DrinkingStandingA` finds no record]. A load order without `BeerDrinkingStanding` logs that once and shows no sip.
 
 ## Where it is [design]
 

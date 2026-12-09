@@ -22,9 +22,10 @@
 //!   the drinkers' backs but faces them, so everyone drinking is seen].
 //! - **A drink at each shrink**: this player's `Shrink` sends [`ContestDrink`] (the whiskey,
 //!   on the body only: nothing used up and no effect), and the same shrink of any slot sends
-//!   [`Sip`], which plays the standing drink idle (`DRINK_IDLE_EDID`: observed FalloutNV.esm
-//!   IDLE `BeerDrinkingStanding`; its animated objects `aoDrinkingStandingA`/`B` put the glass or
-//!   bottle in the hand while it plays, `fnv_actor::idle::AnimObject`) on that drinker's
+//!   [`Sip`], which plays the standing drink idle (`DRINK_IDLE_EDID`: observed with
+//!   `fnvtool esm decode --edid BeerDrinkingStanding`, the IDLE record; its animated objects
+//!   `aoDrinkingStandingA`/`B` put the glass or bottle
+//!   in the hand while it plays, `fnv_actor::idle::AnimObject`) on that drinker's
 //!   body: an NPC drinker, this player, or another player's puppet (nvforever's
 //!   `coop::drink::player_sips`). Every game runs the same contest, so each shows every
 //!   sip without a message of its own. First person never shows it: the contest holds the
@@ -113,9 +114,10 @@ pub enum SipTarget {
     Player(u8),
 }
 
-/// The idle a drinker at the counter plays at each sip [observed: FalloutNV.esm IDLE
-/// `BeerDrinkingStanding`, in the `EatIdles` group beside `SodaDrinkingStanding`; both play
-/// `DrinkingStandingA.kf` in the male idle animations. The beer one is the one whose
+/// The idle a drinker at the counter plays at each sip [observed: `fnvtool esm decode --edid
+/// BeerDrinkingStanding` and `--edid SodaDrinkingStanding`, the IDLE records: the first is in
+/// the `EatIdles` group beside the second; both play `DrinkingStandingA.kf` in the male idle
+/// animations. The beer one is the one whose
 /// condition (the item used is in the `AlchoholicDrinks` list) the contest's whiskey meets,
 /// `Whiskey` being on that list; the soda one has no condition and is the group's fallback
 /// for every other drink]. `DrinkingStandingA` alone is no IDLE: it is the animated
@@ -669,8 +671,9 @@ mod tests {
     use super::*;
 
     /// The sip idle is looked up by an editor id that is an IDLE record of FalloutNV.esm
-    /// [observed: `BeerDrinkingStanding` and `SodaDrinkingStanding` are the standing drink
-    /// IDLEs; `DrinkingStandingA` is an ANIO and the animation's file name, no IDLE].
+    /// [observed: `fnvtool esm decode --edid BeerDrinkingStanding` and `--edid SodaDrinkingStanding`
+    /// are the standing drink IDLEs; `--edid aoDrinkingStandingA` is the ANIO, and `--edid
+    /// DrinkingStandingA` finds no record].
     #[test]
     fn sip_idle_is_an_observed_idle_edid() {
         assert!(matches!(DRINK_IDLE_EDID, "BeerDrinkingStanding" | "SodaDrinkingStanding"));
