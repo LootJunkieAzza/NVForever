@@ -4,7 +4,6 @@ import argparse
 from pathlib import Path
 from struct import pack
 
-HERE = Path(__file__).resolve().parent
 MODEL = "nvf_smoke/cape.nif"
 PLUGIN = "NVFCapeSmoke.esp"
 NONE = 0xFFFFFFFF
@@ -145,9 +144,13 @@ def stage(home):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage-home", type=Path)
+    dest = parser.add_mutually_exclusive_group(required=True)
+    dest.add_argument("--stage-home", type=Path)
+    dest.add_argument("--out", type=Path)
     args = parser.parse_args()
     if args.stage_home:
         stage(args.stage_home.resolve())
     else:
-        (HERE / "cape.nif").write_bytes(cape_nif())
+        out = args.out.resolve()
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(cape_nif())
