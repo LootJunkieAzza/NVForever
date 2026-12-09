@@ -3955,6 +3955,24 @@ forbid = [
 ]
 
 [[scenario]]
+name = "light-shadows-travel-body"
+source = "#6597 (engine/nvforever/src/light_shadows.rs `moving_caster`, `skip_fixtures`): with lamp shadows on Quality, the player puts on the Vault 21 Jumpsuit (VaultSuit21 0x00104184) in Mick & Ralph's and at once travels into the Atomic Wrangler (coc), so the body is built anew under the travel's loading screen, where its shapes carry NoFrustumCulling (pipeline_prewarm.rs) and so have no bounds yet. The lamps pre-drawn under that screen keep those moving shapes out of their static caches (the performance line's count of them), so no unposed copy of the player's shadow (arms out) stays on a wall where nobody stands [observed 2026-12-09: before the fix the frames showed it, player report R-CFCVR8HZ]. Frames looking round the Wrangler are checked by hand"
+areas = ["renderer", "graphics"]
+paths = ["engine/nvforever/src/light_shadows.rs", "engine/nvforever/src/pipeline_prewarm.rs", "engine/nvforever/src/gpu_occlusion.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_GIVE = "00104184:1", NVF_PLAY_TEST_CONSOLE = "12:player.equipitem 00104184;12.05:coc FreesideAtomicWrangler;12.6:close", NVF_PLAY_TEST_LOOK = "28:180:-5,32:0:-5,38:180:-5", NVF_PLAY_TEST_MOVE = "33:1:0:walk,36:0:0", NVF_PLAY_TEST_SHOTS = "30:travel_body_door.png,40:travel_body_door_from_afar.png" }
+args = ["--cell", "FreesideMickandRalphs", "--play", "--hour", "22", "--no-voice", "--no-messages", "--light-shadows=quality"]
+run_seconds = 44
+expect = [
+  { re = 'light shadows: [1-9][0-9]* lights pre-drawn under the loading screen \([0-9]+ faces, [1-9][0-9]* into the static cache\)', label = "the lamps pre-drawn into their static caches under the travel's screen" },
+  { re = 'light shadows: performance pass over [0-9]+ frames: .*, [1-9][0-9]* moving casters without bounds kept out of the cache,', label = "the body built under the screen kept out of the lamps' static caches (#6597)" },
+]
+forbid = [
+  { re = 'static cache misses [1-9]', label = "a composite without its static layer" },
+  { text = "DeviceLost", label = "the GPU device was lost" },
+  { text = "Caught rendering error", label = "a rendering (validation) error with the lamp maps" },
+]
+
+[[scenario]]
 name = "terrain-shadows"
 source = "[design, #2671] docs/design/terrain-shadows.md, engine/nvforever/src/terrain_shadows.rs, sun_heightfield.rs and sun_visibility.rs: the Terrain shadows row (off by default) switched on while the game runs at Goodsprings 07:00 turns the sun visibility's terrain variant on once, the heightfield is built over the whole footprint, the shadow-height map is computed and published, and the receivers' patched lighting of what this view draws compiles with the unfilterable terrain binding, without a rendering or pipeline error. The receivers combine the cascades and the terrain as min(C, T) with no fade-out of object shadows (the maintainer's decision on #2920, 2026-11-18; engine unit test terrain_combine_is_the_darker_of_the_two). What it cannot show: the logs say a map was computed and published, not what it holds, nor how object shadows end, so the run passes with a uniformly neutral output (no terrain shadow anywhere); it neither enters an interior nor crosses the horizon, so 'on once' does not cover going dark; it does not watch a publication while the sun moves, travel between worldspaces or load a save. Whether valleys darken where they should and slopes stay free of speckle is checked in pictures by hand"
 areas = ["renderer", "graphics", "settings"]
