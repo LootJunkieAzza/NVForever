@@ -231,6 +231,7 @@ pub fn luck_tilt(luck: f64) -> f64 {
 }
 
 /// The player's Luck tilt now (the current value, buffs and drugs included [hypothesis]).
+/// Reads the player from `g.world`: the engine calls it with the play world swapped in.
 pub fn player_luck_tilt(g: &mut Game) -> f64 {
     let luck = crate::functions::actor::actor_value(g, FormId::PLAYER_REF, crate::actor_values::LUCK).unwrap_or(LUCK_NEUTRAL);
     luck_tilt(luck)

@@ -350,7 +350,7 @@ fn open(
     mut next: ResMut<NextState<PlayState>>,
     mut screen: ResMut<RouletteScreen>,
     paused: Res<Paused>,
-    sim: Res<SimState>,
+    mut sim: ResMut<SimState>,
     script: Option<ResMut<ScriptState>>,
     aid: Res<RouletteAid>,
     time: AidTime,
@@ -407,7 +407,7 @@ fn open(
         if help.is_some() { "; help message shown (first use)" } else { "" }
     );
     let bet = table.clamp_bet(5);
-    let luck_tilt = fnv_game::casino::player_luck_tilt(&mut rt.game);
+    let luck_tilt = crate::script::with_world(rt, &mut sim, |rt| fnv_game::casino::player_luck_tilt(&mut rt.game));
     info!("roulette: Luck tilt {luck_tilt:+.2} (casino-luck.md)");
     let table_ref = world_table(&sim, play.as_deref(), asked.table, def.roulette_model.as_deref(), "roulette");
     match table_ref {

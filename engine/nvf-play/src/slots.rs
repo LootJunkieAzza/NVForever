@@ -512,7 +512,7 @@ fn open(
     mut next: ResMut<NextState<PlayState>>,
     mut screen: ResMut<SlotsScreen>,
     paused: Res<Paused>,
-    sim: Res<SimState>,
+    mut sim: ResMut<SimState>,
     script: Option<ResMut<ScriptState>>,
     aid: Res<SlotsAid>,
     time: AidTime,
@@ -631,7 +631,7 @@ fn open(
     let mut rng = ChaCha8Rng::seed_from_u64(seed(&aid, asked.casino, now));
     let n = reel.len().max(1);
     let stops = std::array::from_fn(|_| (rand_core::RngCore::next_u32(&mut rng) as usize) % n);
-    let luck_tilt = fnv_game::casino::player_luck_tilt(&mut rt.game);
+    let luck_tilt = crate::script::with_world(rt, &mut sim, |rt| fnv_game::casino::player_luck_tilt(&mut rt.game));
     info!("slots: Luck tilt {luck_tilt:+.2} (casino-luck.md)");
     screen.0 = Some(Session {
         casino: asked.casino,

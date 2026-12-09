@@ -640,7 +640,7 @@ fn open(
     // The player's Luck (casino-luck.md §6); a shared table's dealer deals for every
     // seat, so it plays straight there.
     if !shared {
-        table.luck_tilt = fnv_game::casino::player_luck_tilt(&mut rt.game);
+        table.luck_tilt = with_world(rt, &mut sim, |rt| fnv_game::casino::player_luck_tilt(&mut rt.game));
     }
     info!("blackjack: Luck tilt {:+.2} (casino-luck.md)", table.luck_tilt);
     table.stack(&std::mem::take(&mut aid.stack));
