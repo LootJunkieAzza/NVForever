@@ -20,8 +20,12 @@
 //! - **Forcing a target.** Another system (a conversation, a script's `Look`) inserts
 //!   [`LookOverride`] on the actor's root: that target is looked at whatever its distance
 //!   and direction (the limits of the turn still hold), before the proximity choice.
-//!   [`NoHeadLook`] on the root switches an actor's tracking off (asleep, in a scene), and
-//!   so does its current package's "HeadTracking Off" flag unless a look is forced.
+//!   Tracking is off, a forced look too, while the actor lies down (in bed, on a
+//!   bedroll, on the ground): its chest as posed this frame leans past
+//!   `dialogue_look::LYING_TILT` (`dialogue_look::Posture::Lying`), as a conversation's
+//!   turn is (#7071) [design, #6134]. [`NoHeadLook`] on the root switches it off too (a
+//!   co-op puppet, `coop.rs`), and so does the current package's "HeadTracking Off" flag
+//!   unless a look is forced. Off, the head eases back to its animation.
 //! - **How.** After `locomotion::drive` has posed the skeleton and before transforms are
 //!   propagated, the head bone and the neck bones right above it that carry nothing else
 //!   (on the human skeleton `Bip01 Neck1`; `Bip01 Neck` carries the shoulders) are
@@ -309,6 +313,14 @@ impl ChainPose {
     pub fn angles_of(&self, dir: Vec3) -> (f32, f32) {
         yaw_pitch((self.frame.inverse() * dir).to_array())
     }
+
+    /// The actor lies down: the bone the turn is measured against leans past
+    /// `dialogue_look::LYING_TILT` from upright ([`crate::dialogue_look::posture`]). Its
+    /// head is not turned, as a conversation does not turn it (#7071) [design, #6134].
+    /// That bone is above the chain, so the turn never moves what this reads.
+    pub fn lies_down(&self) -> bool {
+        crate::dialogue_look::posture(self.frame, false) == crate::dialogue_look::Posture::Lying
+    }
 }
 
 /// New local rotations for the chain's bones (topmost neck bone first, the head last)
@@ -580,6 +592,9 @@ pub(crate) fn track(
             continue;
         }
         let pose = ChainPose::new(parent.normalize(), &locals[..n], h.frame_bind);
+        // Lying down (read from this frame's animated pose): nothing is looked at, a
+        // forced target neither, and a turned head eases back to its animation (#7071).
+        let active = active && !pose.lies_down();
         let from = pose.head_angles(h.head_bind);
         // How far the bone above the neck leans (a seated actor hunches forward): the
         // pitch limits are kept from the level (`limited_leaning`).
@@ -843,5 +858,34 @@ mod tests {
         let posed = Quat::from_rotation_x(0.31);
         assert_eq!(animated_rotation(posed, Some((base, wrote))), posed);
         assert_eq!(animated_rotation(posed, None), posed);
+    }
+
+    #[test]
+    fn a_lying_actor_does_not_track_and_its_head_eases_back() {
+        // #7071: the chain's parent as animated upright, hunched at a table, on its back
+        // and on its side.
+        let (parent, parent_bind, locals, _, _) = chain();
+        let upright = ChainPose::new(parent, &locals, parent_bind);
+        let hunched = ChainPose::new(Quat::from_rotation_x(-0.5) * parent_bind, &locals, parent_bind);
+        let back = ChainPose::new(Quat::from_rotation_x(FRAC_PI_2) * parent_bind, &locals, parent_bind);
+        let side = ChainPose::new(Quat::from_rotation_y(FRAC_PI_2) * Quat::from_rotation_x(-0.3) * parent_bind, &locals, parent_bind);
+        assert!(!upright.lies_down() && !hunched.lies_down());
+        assert!(back.lies_down() && side.lies_down());
+        // Off while lying (`track` wants no turn then, a forced look neither): a head
+        // turned onto someone eases back to its animation, it does not snap.
+        let mut ease = Ease::default();
+        for _ in 0..120 {
+            ease.step((0.9, 0.2), 1.0 / 60.0);
+        }
+        let before = ease.size();
+        assert!(before > 0.5, "{before}");
+        ease.step((0.0, 0.0), 1.0 / 60.0);
+        assert!(ease.size() > 0.8 * before, "a snap: {} from {before}", ease.size());
+        let mut frames = 0;
+        while !ease.at_rest() && frames < 600 {
+            ease.step((0.0, 0.0), 1.0 / 60.0);
+            frames += 1;
+        }
+        assert!(ease.at_rest(), "still turned {} after 10 s", ease.size());
     }
 }
