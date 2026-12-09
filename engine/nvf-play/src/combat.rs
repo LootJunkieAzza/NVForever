@@ -1124,17 +1124,27 @@ pub struct RemoteImpact {
 /// second of an automatic weapon's and a shotgun's pellets, with room].
 pub const SHARED_IMPACTS_MAX: usize = 64;
 
+/// An impact this game showed, kept for the other players' games ([`CombatStats::shared_impacts`]).
+#[derive(Clone, Copy, Debug)]
+pub struct SharedImpact {
+    pub fx: ImpactFx,
+    /// It is where a flight that co-op sends as a whole shot landed ([`launch_worth`]: a
+    /// flame, a beam, a flying missile): the other games draw that flight and its landing
+    /// themselves.
+    pub flown: bool,
+}
+
 impl CombatStats {
     /// The impacts this game showed since the last take, for the other players' games.
-    pub fn take_shared_impacts(&mut self) -> Vec<ImpactFx> {
+    pub fn take_shared_impacts(&mut self) -> Vec<SharedImpact> {
         self.shared_impacts.as_mut().map(std::mem::take).unwrap_or_default()
     }
 
     /// Keep `fx` for the other players' games ([`Self::shared_impacts`]), when in a co-op
-    /// session and the queue has room.
-    fn share_impact(&mut self, fx: ImpactFx) {
+    /// session and the queue has room; `flown`: see [`SharedImpact::flown`].
+    fn share_impact(&mut self, fx: ImpactFx, flown: bool) {
         if let Some(q) = self.shared_impacts.as_mut().filter(|q| q.len() < SHARED_IMPACTS_MAX) {
-            q.push(fx);
+            q.push(SharedImpact { fx, flown });
         }
     }
 }
@@ -1152,7 +1162,7 @@ pub struct CombatStats {
     /// A co-op game's: the impacts this game showed, for the other players' games to show
     /// too ([`CombatStats::take_shared_impacts`]); `None` outside a co-op session (nothing
     /// is kept). At most [`SHARED_IMPACTS_MAX`] wait here between two takes.
-    pub shared_impacts: Option<Vec<ImpactFx>>,
+    pub shared_impacts: Option<Vec<SharedImpact>>,
     /// The player's shots that rolled for their ammo's spent item (a case, hull or
     /// drained cell), and the items given, by item.
     pub spent_rolls: u32,
@@ -1354,6 +1364,8 @@ struct Pending {
     rref: Option<FormId>,
     since: f32,
     speed_mult: f32,
+    /// Its flight is one co-op sends whole ([`launch_worth`], [`SharedImpact::flown`]).
+    flown: bool,
 }
 
 /// What is drawn of a projectile whose hit was found at once: a bullet flying from the
@@ -6363,7 +6375,7 @@ fn melee(
                         stats.melee_impacts += 1;
                         debug!("combat: melee impact {impact} ({material}) at ({:.0}, {:.0}, {:.0})", h.point[0], h.point[1], h.point[2]);
                         let fx = ImpactFx { impact, shooter: FormId::PLAYER_REF, point: h.point, normal: h.normal, dir, actor: actor.map(|a| a as u32), no_spray: false, no_decal: false, splatter: false };
-                        stats.share_impact(fx);
+                        stats.share_impact(fx, false);
                         show_impact(s, script.as_deref(), &sim, fx, &mut sounds, &mut impacts);
                     }
                     None => debug!("combat: {} has no impact for {material}", w.edid.as_deref().unwrap_or("?")),
@@ -6975,7 +6987,7 @@ fn actor_attacks(
             if let (Some(impact), _) = picked {
                 stats.melee_impacts += 1;
                 let fx = ImpactFx { impact, shooter: b.attacker, point: b.point, normal: vec::scale(b.dir, -1.0), dir: b.dir, actor: Some(b.target.0), no_spray: false, no_decal: false, splatter: false };
-                stats.share_impact(fx);
+                stats.share_impact(fx, false);
                 show_impact(s, script.as_deref(), &sim, fx, &mut sounds, &mut impacts);
             }
         }
@@ -7582,7 +7594,7 @@ fn fly(
                         let d = vec::sub(point, from);
                         let dir = if vec::len(d) > 1e-3 { vec::scale(d, 1.0 / vec::len(d)) } else { [0.0; 3] };
                         let since = c.time - f.p.age;
-                        c.pending.push(Pending { due: c.time + delay, actor, part, object, point, dir, normal, material, projectiles: f.projectiles_per_shot, force: f.force, by: f.by, rref: f.rref.take(), since, speed_mult: f.speed_mult });
+                        c.pending.push(Pending { due: c.time + delay, actor, part, object, point, dir, normal, material, projectiles: f.projectiles_per_shot, force: f.force, by: f.by, rref: f.rref.take(), since, speed_mult: f.speed_mult, flown: launch_worth(&f.p) });
                         if let Some(weapon) = lands {
                             let struck = actor.map(|a| if a == PLAYER { FormId::PLAYER_REF } else { FormId(a as u32) });
                             c.landed.push(LandedThrow { weapon, proj: f.proj, point, normal: Some(normal), dir: f.dir, struck, by: f.by.actor });
@@ -7619,7 +7631,7 @@ fn fly(
                             let dir = if vec::len(d) > 1e-3 { vec::scale(d, 1.0 / vec::len(d)) } else { f.dir };
                             let normal = vec::scale(dir, -1.0);
                             let since = c.time - f.p.age;
-                            c.pending.push(Pending { due: c.time, actor: Some(aid), part: None, object: None, point: center, dir, normal, material: None, projectiles: f.projectiles_per_shot, force: f.force, by: f.by, rref: f.rref.take(), since, speed_mult: f.speed_mult });
+                            c.pending.push(Pending { due: c.time, actor: Some(aid), part: None, object: None, point: center, dir, normal, material: None, projectiles: f.projectiles_per_shot, force: f.force, by: f.by, rref: f.rref.take(), since, speed_mult: f.speed_mult, flown: launch_worth(&f.p) });
                             if let Some(weapon) = lands {
                                 c.landed.push(LandedThrow { weapon, proj: f.proj, point: center, normal: Some(normal), dir: f.dir, struck: f.by.sure, by: f.by.actor });
                             }
@@ -8079,7 +8091,7 @@ fn fly(
                 stats.water_splashes += 1;
                 debug!("combat: splash {impact} at ({:.0}, {:.0}, {:.0})", w.point[0], w.point[1], w.point[2]);
                 let fx = ImpactFx { impact, shooter: w.shooter, point: w.point, normal: [0.0, 0.0, 1.0], dir: w.dir, actor: None, no_spray: false, no_decal: true, splatter: false };
-                stats.share_impact(fx);
+                stats.share_impact(fx, false);
                 show_impact(s, script.as_deref(), &sim, fx, &mut effects.0, &mut effects.1);
             }
         }
@@ -8159,7 +8171,7 @@ fn fly(
             impact_material = Some(material);
             if let Some(impact) = impact {
                 let fx = ImpactFx { impact, shooter, point: p.point, normal: p.normal, dir: p.dir, actor: struck, no_spray: on_weapon, no_decal: stopped || on_weapon, splatter: false };
-                stats.share_impact(fx);
+                stats.share_impact(fx, p.flown);
                 show_impact(s, script.as_deref(), &sim, fx, &mut effects.0, &mut effects.1);
             }
             let hit = p.actor.map(|a| a as u32).or(p.object.map(|o| o as u32));

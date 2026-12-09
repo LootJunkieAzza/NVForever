@@ -187,17 +187,18 @@ fn shot(point: V3) -> ImpactFx {
 #[test]
 fn impacts_are_kept_for_the_other_games_only_in_a_session_and_within_a_bound() {
     let mut stats = CombatStats::default();
-    stats.share_impact(shot([0.0; 3]));
+    stats.share_impact(shot([0.0; 3]), false);
     assert!(stats.take_shared_impacts().is_empty(), "outside a session nothing is kept");
     stats.shared_impacts = Some(Vec::new());
     for i in 0..SHARED_IMPACTS_MAX + 10 {
-        stats.share_impact(shot([i as f32, 0.0, 0.0]));
+        stats.share_impact(shot([i as f32, 0.0, 0.0]), i == 1);
     }
     let taken = stats.take_shared_impacts();
     assert_eq!(taken.len(), SHARED_IMPACTS_MAX, "bounded");
-    assert_eq!(taken[0].point, [0.0; 3], "the oldest first");
+    assert_eq!(taken[0].fx.point, [0.0; 3], "the oldest first");
+    assert!(!taken[0].flown && taken[1].flown, "each keeps whether its flight is sent whole");
     assert!(stats.take_shared_impacts().is_empty(), "a take empties it");
-    stats.share_impact(shot([5.0; 3]));
+    stats.share_impact(shot([5.0; 3]), false);
     assert_eq!(stats.take_shared_impacts().len(), 1, "and it goes on");
 }
 

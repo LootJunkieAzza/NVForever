@@ -178,10 +178,14 @@ A refused action is dropped and counted (`Session::guard_stats`). A guest's stat
 - The item: the IPCT form, the position, the surface normal (a unit vector, within a tenth;
   one that is not does not parse), the reference of the actor struck (0: a surface) and two
   flags (no spray, no decal). The way the shot went is taken as against the normal.
-- Authority, as for explosions: the host sends every impact its own game showed (its
-  player's and its NPCs'); a guest sends only those its own player's shots made, to the host,
-  which shows them and passes them on to the other guests, never back to the sender. Each
-  impact has one source, so nothing is shown twice. A game that receives one shows it with no
+- Authority, as for explosions: the host sends the impacts its own game showed of its
+  player's and its NPCs' shots; a guest sends only those its own player's shots made, to the
+  host, which shows them and passes them on to the other guests, never back to the sender.
+  The host leaves out two kinds, which the guests already show: where a flame, beam or
+  flying missile landed (`launch_worth`; #6292 sends that flight whole as `Shot`, item kind
+  0x16, and the guest's copy lands with its own impact), and a guest's stand-in's shots (that
+  guest showed its own impact and sends it). Each impact has one source, so nothing is shown
+  twice. A game that receives one shows it with no
   shooter, so no detection event rises, and does not send it on.
 - Who sees it: the guests in the place of the sender and within `BLAST_SIGHT` (the replication
   reach) of the impact. Not stored: an impact that arrives while the game is not in play is
@@ -192,8 +196,9 @@ A refused action is dropped and counted (`Session::guard_stats`). A guest's stat
 - Not carried: the blood a shot leaves on the wall behind an actor (it shows no model and
   plays no sound; each game's own shot makes its own), and impacts the game makes outside the
   four places a shot, a blow or a splash is shown.
-- Overlap: #6292 sends the flame, beam and missile impacts host to guest as `Shot` (item
-  kind 0x16). Whichever of the two lands second skips those kinds from the host's impacts.
+- The stream: every impact goes on the reliable stream, so an automatic weapon sends many a
+  second [design: first version; the 64-impact bound and the guard's rate cap keep it
+  bounded]. A full stream refuses the item and that impact is not shown elsewhere.
 
 ## Settings
 

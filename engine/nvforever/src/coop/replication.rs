@@ -1721,9 +1721,11 @@ fn blast_goes(host: bool, gore: bool, remote: bool, shared: bool, own: bool) -> 
 /// The impacts this game showed ([`nvf_play::combat::CombatStats::shared_impacts`]) go to the
 /// other players' games, which show and sound them where they struck. Each game decides its
 /// own shots, so an impact has one source and nothing is shown twice [design]: the host
-/// sends every one it showed (its player's, its NPCs'); a guest sends those its own player's
+/// sends those it showed of its player's and its NPCs' shots, but not where a flight it sends
+/// whole landed ([`shots_out`]: the guests draw that landing themselves) nor a guest's
+/// stand-in's (that guest showed its own, and sends it); a guest sends those its own player's
 /// shots made, to the host, which shows them and passes them on to the other guests in sight
-/// of them, never back to the sender. Their damage already reaches the host as hits, so only
+/// of them, never back to the sender ([`impact_goes`]). Their damage already reaches the host as hits, so only
 /// the spark, decal, blood and sound go. The queue is kept only in a session that has
 /// someone to send to, and is bounded.
 pub(super) fn impacts_out(mut coop: ResMut<Coop>, mut stats: ResMut<nvf_play::combat::CombatStats>) {
@@ -1741,12 +1743,25 @@ pub(super) fn impacts_out(mut coop: ResMut<Coop>, mut stats: ResMut<nvf_play::co
         stats.shared_impacts = Some(Vec::new());
     }
     let host = host == Some(true);
-    for i in stats.take_shared_impacts().into_iter().filter(|fx| host || fx.shooter == FormId::PLAYER_REF).filter_map(wire_impact) {
+    let theirs: Vec<u32> = if host { coop.peers.values().filter_map(|p| p.actor.map(|a| a.0)).collect() } else { Vec::new() };
+    let shared = stats.take_shared_impacts();
+    for i in shared.into_iter().filter(|s| impact_goes(host, s.fx.shooter.0, s.flown, &theirs)).filter_map(|s| wire_impact(s.fx)) {
         if host {
             coop.repl.impacts.push((None, i));
         } else if let Some(link) = coop.link.as_ref() {
             let _ = link.send_reliable(None, repl::pack_impact(&i));
         }
+    }
+}
+
+/// Whether this game sends on an impact of `shooter`'s shot (see [`impacts_out`]); `flown`:
+/// it is where a flight sent whole landed ([`nvf_play::combat::SharedImpact::flown`]);
+/// `theirs`: the guests' stand-ins' references (the host's).
+fn impact_goes(host: bool, shooter: u32, flown: bool, theirs: &[u32]) -> bool {
+    if host {
+        !flown && !theirs.contains(&shooter)
+    } else {
+        shooter == FormId::PLAYER_REF.0
     }
 }
 
@@ -2201,6 +2216,19 @@ mod tests {
         assert_eq!(blast_place(None, None, Some(hosts), &guests), Some(hosts), "the host's own: the host's place");
         assert_eq!(blast_place(Some(2), None, Some(hosts), &guests), Some(elsewhere), "a guest's own: its place");
         assert_eq!(blast_place(None, Some(9), Some(hosts), &guests), None, "a guest gone: nobody");
+    }
+
+    #[test]
+    fn an_impact_goes_on_once_where_no_other_game_draws_it() {
+        let npc = 0x0010_0A01;
+        let stand_in = 0xFF00_0801;
+        let theirs = [stand_in];
+        assert!(impact_goes(true, FormId::PLAYER_REF.0, false, &theirs) && impact_goes(true, npc, false, &theirs), "the host sends its player's and its NPCs' bullets'");
+        assert!(!impact_goes(true, npc, true, &theirs), "...not where a flame, beam or missile it sends whole landed: the guests draw that landing");
+        assert!(!impact_goes(true, FormId::PLAYER_REF.0, true, &theirs), "its player's flight neither");
+        assert!(!impact_goes(true, stand_in, false, &theirs), "...nor a guest's stand-in's: that guest showed its own and sends it");
+        assert!(impact_goes(false, FormId::PLAYER_REF.0, false, &[]) && impact_goes(false, FormId::PLAYER_REF.0, true, &[]), "a guest sends its own player's, a flight's too (the host sends no stand-in's shot)");
+        assert!(!impact_goes(false, npc, false, &[]), "...and not another actor's");
     }
 
     #[test]
