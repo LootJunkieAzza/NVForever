@@ -7429,10 +7429,6 @@ impl<'a> Game<'a> {
         out
     }
 
-    /// Make `cells` the loaded set; scripted references now in newly loaded cells get
-    /// OnLoad, disabled ones included [hypothesis: OnLoad runs when the cell a reference
-    /// is in now is loaded; observed for a disabled one, below; a moved one was not seen
-    /// in the original].
     /// Whether `r` is an actor reference (`ACHR`/`ACRE`) that is disabled — by its own flag
     /// or through an enable parent ([`World::is_enabled`] walks both). Disabled actors do not
     /// run their `OnLoad` when their cell loads (#6018) [documented: GECK wiki `OnLoad`,
@@ -7454,6 +7450,10 @@ impl<'a> Game<'a> {
         is_actor && !self.world.is_enabled(r).unwrap_or(true)
     }
 
+    /// Make `cells` the loaded set; scripted references now in newly loaded cells get
+    /// OnLoad, disabled actors except (#6018) [hypothesis: OnLoad runs when the cell a
+    /// reference is in now is loaded; observed for a disabled non-actor, below; a moved one
+    /// was not seen in the original].
     pub fn set_loaded(&mut self, cells: BTreeSet<FormId>) {
         let new: Vec<FormId> = cells.difference(&self.loaded_cells).copied().collect();
         let left: Vec<FormId> = self.loaded_cells.difference(&cells).copied().collect();
