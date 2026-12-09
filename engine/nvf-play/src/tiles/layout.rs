@@ -350,10 +350,11 @@ fn children_context(tile: &Tile, is_rect: bool, mut context: Context, above: Con
     // any `<clipwindow> 1` activates `context.window` so descendant `<clips> 1` tiles
     // opt into the ancestor clipwindow (applied in `place` via `window_clip`) rather
     // than self-clipping their own children to a collapsed self-rect. Standard
-    // `Locus::Additive` menus and `Locus::ExplicitFalse` HUD overlays keep the
-    // existing `clips_children` rule unchanged.
+    // `Locus::Additive` menus and `Locus::ExplicitFalse` HUD overlays only activate
+    // `context.window` when marked `CLIP_WINDOW_BY_CLIPS` (`clips_window_by_clips`).
     let by_locus = matches!(context.locus, Locus::Full);
-    if by_locus && tile.get("clipwindow").is_some_and(Value::truthy) {
+    let sets_window = if by_locus { tile.get("clipwindow").is_some_and(Value::truthy) } else { fnv_ui::input::clips_window_by_clips(tile) };
+    if sets_window {
         context.window = Some(context.clip.map_or(context.rect, |clip| clip.intersect(context.rect)));
     }
     // `clips`, or a `clipwindow` its menu turned on: the same rule as under the pointer.
