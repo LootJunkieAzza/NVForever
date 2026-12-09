@@ -91,6 +91,44 @@ impl Compiled {
         self.program.blocks.iter().filter(|b| b.event == crate::game::event::GAME_MODE).any(|b| rec(&b.body))
     }
 
+    /// Whether a GameMode block of the script finishes a panel's work by activating the
+    /// reference it is linked to, with the player as the activator: a call of `Activate`
+    /// on a local reference variable, naming the player, in a script that reads its
+    /// `GetLinkedRef` (`<link>.Activate player`, Vault 3's control pad: its OnActivate
+    /// starts the animation, its GameMode then opens the door). Read from the program,
+    /// never from a name (`crate::coop_services`).
+    pub fn game_mode_activates_link_with_player(&self) -> bool {
+        use fnv_script::ir::{Arg, Stmt};
+        use fnv_script::unit::RefSlot;
+        const ACTIVATE: u16 = 0x100D;
+        const GET_LINKED_REF: u16 = 0x116B;
+        let mut calls = std::collections::BTreeMap::new();
+        crate::intro::calls(&self.program, &mut calls);
+        if !calls.contains_key(&GET_LINKED_REF) {
+            return false;
+        }
+        let player = fnv_sim::FormId::PLAYER_REF.0;
+        let hit = |st: &Stmt| match st {
+            Stmt::Call { call } if call.opcode == ACTIVATE => {
+                let on_local = call.on.is_some_and(|r| matches!(self.unit.slot(r), Some(RefSlot::Local(_))));
+                let names_player = matches!(call.args.first(), Some(Arg::Ref(r)) if self.unit.slot(*r) == Some(RefSlot::Form(player)));
+                on_local && names_player
+            }
+            _ => false,
+        };
+        fn rec(body: &[Stmt], hit: &dyn Fn(&Stmt) -> bool) -> bool {
+            body.iter().any(|st| {
+                hit(st)
+                    || match st {
+                        Stmt::If { arms, otherwise } => arms.iter().any(|a| rec(&a.body, hit)) || otherwise.as_deref().is_some_and(|o| rec(o, hit)),
+                        Stmt::While { body, .. } | Stmt::ForEach { body, .. } => rec(body, hit),
+                        _ => false,
+                    }
+            })
+        }
+        self.program.blocks.iter().filter(|b| b.event == crate::game::event::GAME_MODE).any(|b| rec(&b.body, &hit))
+    }
+
     /// Declared type of a local variable.
     pub fn var_type(&self, index: u16) -> Option<&VarType> {
         self.unit.var(index as u32).map(|v| &v.ty)
@@ -1259,6 +1297,10 @@ pub struct GameData {
     nif_block_scripts: OnceLock<bool>,
     /// [`GameData::story_reads`], found the first time it is asked.
     story_reads: OnceLock<crate::coop::StoryReads>,
+    /// [`GameData::camera_path_tree`], built once on first use.
+    camera_path_tree: OnceLock<crate::camera_paths::CameraPathTree>,
+    /// [`GameData::attached_models`], found the first time it is asked.
+    attached_models: OnceLock<Vec<String>>,
 }
 
 /// An idle animation (IDLE) as far as playing it goes: the file it names and how often
@@ -2224,6 +2266,8 @@ impl GameData {
             source_units: Vec::new(),
             nif_block_scripts: OnceLock::new(),
             story_reads: OnceLock::new(),
+            camera_path_tree: OnceLock::new(),
+            attached_models: OnceLock::new(),
         };
         // Decode every unit once.
         let mut all_units: Vec<ScriptUnit> = Vec::new();
@@ -2652,6 +2696,32 @@ impl GameData {
     /// first time it is asked.
     pub fn story_reads(&self) -> &crate::coop::StoryReads {
         self.story_reads.get_or_init(|| crate::coop::story_reads(self))
+    }
+
+    /// The camera path tree (`crate::camera_paths::CameraPathTree`), built once the first
+    /// time it is asked. Callers must not mutate `self.camera_paths` after the first call,
+    /// or the cached tree will be stale.
+    pub fn camera_path_tree(&self) -> &crate::camera_paths::CameraPathTree {
+        self.camera_path_tree.get_or_init(|| crate::camera_paths::CameraPathTree::build(&self.camera_paths))
+    }
+
+    /// The model files the load order's scripts attach with AttachModel by a literal
+    /// argument (`crate::nif_blocks::attach_model_literals`), for the engine to read
+    /// before the first attachment. Searched once, when the load order uses NIF block
+    /// functions at all [design].
+    pub fn attached_models(&self) -> &[String] {
+        self.attached_models.get_or_init(|| {
+            if !self.scripts_use_nif_blocks() {
+                return Vec::new();
+            }
+            let mut out = Vec::new();
+            for c in &self.units {
+                crate::nif_blocks::attach_model_literals(&self.table, &c.program, &mut out);
+            }
+            out.sort();
+            out.dedup();
+            out
+        })
     }
 
     /// The SCPT a base form or quest runs, if it is a compiled script.
