@@ -827,9 +827,15 @@ pub(super) fn keeps_file_brightness(ui: &Ui, tile: TileId) -> bool {
     ui.tile(tile).name.eq_ignore_ascii_case(MARKER_ROW)
 }
 
-/// Keep Local Map tiles and picture clipped below `MM_HeadlineRect` and above `MM_Tabline` when
-/// an overhaul UI layout (e.g. VUI+) extends `MM_LocalMap_ClipWindow` under the top date/place
-/// bar or bottom tab bar. Leaves non-overlapping (vanilla) layouts untouched.
+/// Temporary clipping policy [design, #7019]: keep Local Map tiles and picture
+/// clipped below `MM_HeadlineRect` and above `MM_Tabline` when an overhaul UI
+/// layout (e.g. VUI+) extends `MM_LocalMap_ClipWindow` under the top date/place
+/// bar or bottom tab bar. Stock geometry has no overlap at either edge
+/// (`MM_MainRect` y 50 h 650, headline spanning 50–100, clip 100–600, tab line
+/// at 650; installed `Fallout - Misc.bsa` `map_menu.xml`, pipboy.md §5.3), so
+/// stock layouts are untouched. Whether the original clips or orders chrome
+/// over crossing markers is unconfirmed pending the native capture matrix;
+/// this policy exists until that evidence lands.
 fn clip_local_map_against_chrome(ui: &Ui, pieces: &mut [Piece]) {
     let Some(local_clip) = ui.find_tile(LOCAL_CLIP).filter(|&t| shown_up(ui, t)) else { return };
     let (cx, cy) = origin(ui, local_clip);
@@ -4599,27 +4605,33 @@ mod tests {
     }
 
     #[test]
-    fn local_map_clips_below_overlapping_headline_and_above_tabline_without_changing_vanilla() {
+    fn local_map_clips_below_overlapping_headline_and_above_tabline_without_changing_stock() {
+        // Extracted stock geometry [documented: installed `Fallout - Misc.bsa`
+        // sha256 61a2fdcff07eda5a19ceea6bb9cf661b250d36a231818e33d3d23be94f9299c2,
+        // `map_menu.xml` via fnvtool; see pipboy.md §5.3]: `MM_MainRect` y=50
+        // height=650, headline height=50 with no own vertical offset (spans
+        // 50..100), Local Map clip y=50 relative to the main rect, height=500
+        // (100..600), tab line at y=650. No overlap at either edge.
         let make_ui = |clip_y: f32, clip_h: f32| {
             let mut ui = Ui::new();
             let xml = format!(
                 r#"<menu name="MapMenu">
                   <rect name="GLOW_BRANCH">
                     <rect name="MM_MainRect">
-                      <width>800</width><height>600</height>
+                      <x>0</x><y>50</y><width>855</width><height>650</height>
                       <rect name="MM_HeadlineRect">
-                        <x>0</x><y>0</y><width>800</width><height>60</height>
+                        <width>855</width><height>50</height>
                         <text name="MM_Headline_TimeDateInfo"><x>600</x><y>16</y><string>10.18.77, 14:45</string></text>
                       </rect>
                       <rect name="MM_LocalMap_ClipWindow">
-                        <clipwindow>1</clipwindow><x>0</x><y>{clip_y}</y><width>800</width><height>{clip_h}</height>
+                        <clipwindow>1</clipwindow><x>0</x><y>{clip_y}</y><width>855</width><height>{clip_h}</height>
                         <hotrect name="MM_LocalMap_ParentImage">
-                          <clips>1</clips><x>0</x><y>0</y><width>800</width><height>{clip_h}</height><filename>nvf:local_map</filename>
+                          <clips>1</clips><x>0</x><y>0</y><width>855</width><height>{clip_h}</height><filename>nvf:local_map</filename>
                         </hotrect>
                         <image name="LocalMarker"><clips>1</clips><x>620</x><y>10</y><width>24</width><height>24</height><filename>marker.dds</filename></image>
                       </rect>
                     </rect>
-                    <rect name="MM_Tabline"><x>0</x><y>580</y><width>800</width><height>50</height></rect>
+                    <rect name="MM_Tabline"><x>0</x><y>650</y><width>855</width><height>60</height></rect>
                   </rect>
                 </menu>"#
             );
@@ -4629,16 +4641,27 @@ mod tests {
             ui
         };
 
-        // VUI+ extends MM_LocalMap_ClipWindow up to y=4 (inside MM_HeadlineRect 0..60) and down over MM_Tabline (580).
-        let ui_overhaul = make_ui(4.0, 616.0);
+        // Stock (clip y=50 rel. main rect, height=500): shares a boundary with
+        // the headline (100) and ends 50 above the tab line (600 vs 650) —
+        // no overlap, so the piece clip is unchanged.
+        let ui_stock = make_ui(50.0, 500.0);
+        let mut stock_pieces = vec![map_picture_piece(&ui_stock, LOCAL_CLIP, LOCAL_PICTURE).unwrap()];
+        let before = stock_pieces[0].clip;
+        clip_local_map_against_chrome(&ui_stock, &mut stock_pieces);
+        assert_eq!(stock_pieces[0].clip, before, "stock geometry has no chrome overlap");
+
+        // Synthetic overhaul shape (not stock): the clip starts inside the
+        // headline (y=20 rel. main rect, absolute 70 within 50..100) and runs
+        // past the tab line (bottom 670 over y=650), so pieces clip to 100..650.
+        let ui_overhaul = make_ui(20.0, 600.0);
         let marker = ui_overhaul.find_tile(main_rect!("MM_LocalMap_ClipWindow/LocalMarker")).unwrap();
         let mut pieces = vec![
             map_picture_piece(&ui_overhaul, LOCAL_CLIP, LOCAL_PICTURE).unwrap(),
             Piece {
                 tile: marker,
                 look: Look::Picture { name: "marker.dds".into(), source: Source::Own, fit: Fit::Stretch },
-                rect: super::super::layout::Rect { left: 620.0, top: 14.0, width: 24.0, height: 24.0 },
-                clip: Some(super::super::layout::Rect { left: 0.0, top: 4.0, width: 800.0, height: 616.0 }),
+                rect: super::super::layout::Rect { left: 620.0, top: 80.0, width: 24.0, height: 24.0 },
+                clip: Some(super::super::layout::Rect { left: 0.0, top: 70.0, width: 855.0, height: 600.0 }),
                 colour: [1.0; 4],
                 depth: 0.0,
                 tex: None,
@@ -4649,15 +4672,8 @@ mod tests {
         clip_local_map_against_chrome(&ui_overhaul, &mut pieces);
         for piece in &pieces {
             let clip = piece.clip.expect("clipped");
-            assert_eq!(clip.top, 60.0, "clipped below MM_HeadlineRect bottom");
-            assert_eq!(clip.top + clip.height, 580.0, "clipped above MM_Tabline top");
+            assert_eq!(clip.top, 100.0, "clipped below MM_HeadlineRect bottom");
+            assert_eq!(clip.top + clip.height, 650.0, "clipped above MM_Tabline top");
         }
-
-        // Vanilla places MM_LocalMap_ClipWindow strictly between MM_HeadlineRect (60) and MM_Tabline (580): unchanged.
-        let ui_vanilla = make_ui(60.0, 520.0);
-        let mut vanilla_pieces = vec![map_picture_piece(&ui_vanilla, LOCAL_CLIP, LOCAL_PICTURE).unwrap()];
-        let before = vanilla_pieces[0].clip;
-        clip_local_map_against_chrome(&ui_vanilla, &mut vanilla_pieces);
-        assert_eq!(vanilla_pieces[0].clip, before);
     }
 }
