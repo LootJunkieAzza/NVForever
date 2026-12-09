@@ -1949,6 +1949,12 @@ fn step(
         }
         let s = p.world.move_character(c, CharacterInput { velocity: go, jump: intent.jump && i == 0, vertical: vz, view });
         jump_events.record(FormId::PLAYER_REF, &s);
+        if let Some(f) = c.freed.take() {
+            info!(
+                "physics: the player was pinned by the feet at ({:.0}, {:.0}, {:.0}) under an edge {:.1} units up; put at ({:.0}, {:.0}, {:.0})",
+                f.from[0], f.from[1], f.from[2], f.overhang, f.to[0], f.to[1], f.to[2]
+            );
+        }
         if inertia.ground() {
             // A landing lands into the inertia, not the game's landing speed profile; a
             // hard one takes speed out of it (Landing weight).
