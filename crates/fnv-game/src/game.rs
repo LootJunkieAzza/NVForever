@@ -2009,6 +2009,9 @@ pub struct Game<'a> {
     /// Knockouts and getting up since the engine last took them
     /// (`crate::unconscious::News`): actor, cause, `true` when it got up.
     pub knockout_news: Vec<crate::unconscious::News>,
+    /// The actors that died in play (`Game::kill`, a hit's death) since the engine last took
+    /// them ([`Game::take_deaths`]); not corpses laid out by a new game. Not saved.
+    pub deaths: Vec<FormId>,
     /// What the magic effect archetypes did since the engine last took it
     /// (`crate::magic_archetypes::MagicNews`). Not saved.
     pub magic_news: Vec<crate::magic_archetypes::MagicNews>,
@@ -3640,6 +3643,7 @@ impl<'a> Game<'a> {
             due_children: Vec::new(),
             swing_traps: Default::default(),
             knockout_news: Vec::new(),
+            deaths: Vec::new(),
             magic_news: Vec::new(),
             idle_requests: Vec::new(),
             waiting_script_idles: BTreeMap::new(),
@@ -8529,6 +8533,11 @@ impl<'a> Game<'a> {
                 // OnActivate set was read on the next line of the script that called
                 // `Activate player 1`, `L5.quest.ref_activation`].
                 let ran = self.ref_event(target, event::ON_ACTIVATE, Some(Value::Ref(actor.0)), Some(actor));
+                // A control panel's door opens from its GameMode block, which a guest's game
+                // does not run for a world reference (`crate::coop_services`).
+                if mode == ActMode::Hand && actor == FormId::PLAYER_REF {
+                    self.guest_panel_activated(target);
+                }
                 Ok(serde_json::json!({"result": "script", "ran": ran}))
             }
             ActMode::Hand | ActMode::Block | ActMode::Default => self.default_activation(actor, target, mode == ActMode::Hand),
