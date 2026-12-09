@@ -144,7 +144,7 @@ A refused action is dropped and counted (`Session::guard_stats`). A guest's stat
 
 - [design] A guest's game decides its player's hits and sends each to the host, which applies
   it to the one world's actor. A hit carries what it was beyond its damage (net `VERSION`
-  192): a flag byte (a sneak attack), the ammunition of a shot, the
+  243): a flag byte (a sneak attack), the ammunition of a shot, the
   explosion a blast's hit is, the weapon poison the hit gave, and where it struck with the way
   it was going. Nothing is carried that the host can read from its own records.
 - What the host does with it, as its own hit would: the weapon's object effect (or, for a blow
