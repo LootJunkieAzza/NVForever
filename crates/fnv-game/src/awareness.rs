@@ -494,7 +494,7 @@ impl Awareness {
         }
     }
 
-    fn hunts(&self, who: FormId) -> bool {
+    pub(crate) fn hunts(&self, who: FormId) -> bool {
         self.state.in_combat() && (self.targets.contains_key(&who) || self.alarms.iter().any(|x| x.owner == who))
     }
 
@@ -671,6 +671,11 @@ pub struct DetectionEvent {
     pub kind: EventType,
 }
 
+/// Seconds after the player hits a living actor during which `player.GetCombatTarget`
+/// still names that actor when nothing is under the reticle [hypothesis: matches
+/// `nvf_play::hud_target::HIT_SECONDS`; no source gives the original's exact window].
+pub const PLAYER_HIT_TARGET_SECONDS: f64 = 5.0;
+
 /// Every actor's [`Awareness`], the events not yet heard and the changes not yet told.
 /// Saves keep the actors in a fight and `forced` (#971); the rest the engine measures again.
 #[derive(Debug, Clone, Default)]
@@ -715,6 +720,11 @@ pub struct Awarenesses {
     /// indefinitely; `Band::Detected` clears the entry immediately so real sight enters
     /// `State::Combat` with no delay].
     pub unreachable_noticed: BTreeMap<(FormId, FormId), f64>,
+    /// Last living actor struck by the player and the `Game::time` of that hit, for
+    /// `player.GetCombatTarget` [documented: `schemas/script/notes.json` GetCombatTarget;
+    /// window [`PLAYER_HIT_TARGET_SECONDS`] is hypothesis]. Kept separate from
+    /// `jip.pc_target` so hits never fire spurious `pctargetchange` events [design].
+    pub(crate) player_hit_target: Option<(FormId, f64)>,
     rng: u64,
 }
 
@@ -851,8 +861,9 @@ impl Game<'_> {
         crate::functions::base_of(self, r).is_some_and(|b| self.base_is_ghost(b, r))
     }
 
-    /// Whether `base` (of the reference `r`) is flagged Is Ghost, through the definition
-    /// supplying its base data. For callers that know the base while the game's world
+    /// Whether `base` (of the reference `r`) is flagged Is Ghost on its own record, or
+    /// its leveled list's pick's, not an actor template's Base Data
+    /// (`GameData::own_flags_source_at_with`, actor-flags.md §3, #6518). For callers that know the base while the game's world
     /// does not hold the reference (the engine, outside `with_world`).
     pub fn base_is_ghost(&self, base: FormId, r: FormId) -> bool {
         // Only creatures carry the flag: an NPC base skips the template walk (detection
@@ -860,7 +871,7 @@ impl Game<'_> {
         if self.data.actors.get(&base).is_some_and(|d| &d.sig == b"NPC_") {
             return false;
         }
-        self.template_source(base, r, |d| d.template_base)
+        self.own_flags_source(base, r)
             .is_some_and(|(id, d)| &d.sig == b"CREA" && self.acbs_flag(id, d, crate::actor_values::acbs::IS_GHOST, |d| d.is_ghost))
     }
 
@@ -971,6 +982,27 @@ impl Game<'_> {
                 format!("its Aggression {aggression} against its relation {rel} ({relation}) to {}", name(self, other))
             }
         })
+    }
+
+    /// Why `actor` fights `other`, for the `hostility:` log line: [`Game::hostility_text`],
+    /// and when no rule of [`Game::hostility`] makes it hostile (so something else put it
+    /// in the fight: an ally's alarm, an order it kept, a rule that has since lapsed) a
+    /// line that says so, with its Aggression and the alarms it holds, so a fight nobody
+    /// can explain is still in the log [design, #6205].
+    pub fn combat_reason(&mut self, actor: FormId, other: FormId) -> String {
+        if let Some(text) = self.hostility_text(actor, other) {
+            return text;
+        }
+        let aggression = self.aggression_kept(actor);
+        let name = |g: &Game, r: FormId| if r == FormId::PLAYER_REF { "the player".to_string() } else { g.data.name(r) };
+        let mut held: Vec<String> = self
+            .awareness
+            .get(actor)
+            .map(|a| a.alarms.iter().map(|x| format!("{} ({})", name(self, x.owner), x.cause.describe())).collect())
+            .unwrap_or_default();
+        held.sort();
+        let held = if held.is_empty() { "none".to_string() } else { held.join(", ") };
+        format!("no rule makes it hostile to {} (Aggression {aggression}; no grudge, no StartCombat, no crime): it took the fight up some other way; alarms it holds: {held}", name(self, other))
     }
 
     /// Whether `r` is a fixture that never fights: a creature flagged Immobile whose AI
@@ -1936,6 +1968,10 @@ impl Game<'_> {
 /// npc-behaviour-compare.md §16.4, two allied GoodspringsFaction settlers stayed at
 /// IsInCombat 0]. Kept in the script wrapper so non-script callers (`ForceCombatTarget`,
 /// Find/Ambush packages) are not blocked.
+///
+/// Also ignored when the caller and the target are in different spaces (one indoors and
+/// the other outdoors, or in two different interiors): an order that cannot reach its
+/// target through a load door does nothing (#6937, [`crosses_spaces`]).
 pub fn start_combat(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
     let mut target = a.form(0)?;
@@ -1947,8 +1983,30 @@ pub fn start_combat(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> 
     if !g.is_frenzied(r) && !g.is_frenzied(target) && matches!(faction_relation(g, r, g.as_player(target)), 2 | 3) {
         return none();
     }
+    if crosses_spaces(g, r, target) {
+        return none();
+    }
     g.start_combat(r, target);
     none()
+}
+
+/// Whether a script's StartCombat from `actor` on `target` crosses spaces
+/// ([`Game::space_of`]: the worldspace outdoors, the cell indoors), so that it does nothing.
+/// Both must have a cell; a cell-less headless actor shares every space.
+///
+/// [documented: GECK wiki StartCombat, local export: a target the caller cannot see
+/// is searched for, and the search "will abort … if the target is too far away", the
+/// caller going back to non-hostile]. [hypothesis] A target behind a load door is past
+/// that reach at once, so the order has no lasting effect. The original was not watched
+/// doing this: observer check 6937-tabitha-booth-startcombat-across-spaces.
+/// BMDJBoothEntryScript (FalloutNV.esm SCPT 0x000EC069) has Tabitha start
+/// combat with the player, with no check of the quest. After the peaceful ending Tabitha walks off
+/// outdoors behind Rhonda. A player entering the booth upstairs in the broadcast
+/// building made her hostile from outside, and she came back to attack [observed: player
+/// report R-7H8PVR5G]. While she is still in the building, the order starts the fight as
+/// before.
+pub(crate) fn crosses_spaces(g: &Game, actor: FormId, target: FormId) -> bool {
+    matches!((g.space_of(actor), g.space_of(target)), (Some(a), Some(b)) if a != b)
 }
 
 /// `actor.StopCombat` ([`Game::stop_combat`]).
@@ -1984,10 +2042,12 @@ pub fn is_in_combat(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String>
     yes(g.awareness.state(r).in_combat())
 }
 
-/// `actor.GetCombatTarget`: the actor it fights ([`Game::combat_target_of`]): the
-/// detected target with the highest value [engineering choice: no source says how the
-/// original picks among several], kept while it is out of sight; 0 outside Combat and
-/// Lost.
+/// `actor.GetCombatTarget`: the actor it fights ([`Game::combat_target_of`]): for NPCs,
+/// the detected target with the highest value [engineering choice: no source says how the
+/// original picks among several], kept while it is out of sight, 0 outside Combat and
+/// Lost; for the player, the living actor under the reticle within `fAutoAimMaxDistance`
+/// or recently struck by the player [documented: `schemas/script/notes.json`
+/// GetCombatTarget].
 pub fn get_combat_target(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
     Ok(g.combat_target_of(r).map(|t| Value::Ref(t.0)).unwrap_or(Value::NONE))
@@ -2038,13 +2098,44 @@ impl Game<'_> {
     /// or is forgotten (dead, gone, no longer hostile, `Awareness::forget`, or off both
     /// lists by their timers), when it turns to another, at StopCombat and on going back
     /// to Normal; no timer of its own (how long the original keeps it: #2010).
+    /// For `FormId::PLAYER_REF`: ITR's `ForceCombatTarget` if set, else the living actor
+    /// under the player's reticle within `fAutoAimMaxDistance` (`current_pc_target`), else
+    /// the last living actor struck by the player within [`PLAYER_HIT_TARGET_SECONDS`]
+    /// [documented: `schemas/script/notes.json` GetCombatTarget; living/present-in-space
+    /// filtering and hit-target decay window are design/hypothesis matching the HUD target
+    /// health bar].
     pub fn combat_target_of(&self, r: FormId) -> Option<FormId> {
+        if r == FormId::PLAYER_REF {
+            if let Some(t) = self.itr_forced_target(r) {
+                return Some(t);
+            }
+            if let Some(t) = self.current_pc_target().filter(|&t| self.is_valid_player_combat_target(t)) {
+                return Some(t);
+            }
+            return self
+                .awareness
+                .player_hit_target
+                .filter(|&(t, at)| {
+                    self.time >= at
+                        && self.time - at <= PLAYER_HIT_TARGET_SECONDS
+                        && self.is_valid_player_combat_target(t)
+                })
+                .map(|(t, _)| t);
+        }
         let a = self.awareness.get(r).filter(|a| matches!(a.state, State::Combat | State::Lost))?;
         // ITR's ForceCombatTarget over the actor's own choice (`crate::nvse_itr2`).
         if let Some(t) = self.itr_forced_target(r) {
             return Some(t);
         }
         a.combat_target().map(|(t, _)| t).or_else(|| a.fighting.filter(|&f| !self.is_dead(f) && (a.targets.contains_key(&f) || a.alarms.iter().any(|x| x.owner == f))))
+    }
+
+    /// Whether `t` is a living non-player actor (`NPC_`/`CREA`) currently present in the
+    /// player's loaded space, eligible for `player.GetCombatTarget` [design].
+    pub(crate) fn is_valid_player_combat_target(&self, t: FormId) -> bool {
+        self.is_pc_target_actor(t)
+            && !self.is_dead(t)
+            && self.present_in_loaded_space(t, self.space_of(FormId::PLAYER_REF))
     }
 
     /// The actor `r` fights now, as its combat AI sees it: in Combat, ITR's
