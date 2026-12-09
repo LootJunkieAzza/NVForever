@@ -624,7 +624,7 @@ impl Game<'_> {
         if !lying {
             self.jip_event("ragdoll", Some(r), Vec::new());
         }
-        if let Some(b) = base_of(self, r) {
+        for b in self.dead_count_keys(r) {
             *self.player.dead_count.entry(b).or_default() += 1;
         }
         // The body gets its death item before OnDeath runs [hypothesis: the order]
@@ -646,6 +646,22 @@ impl Game<'_> {
             .collect();
         self.dispel(r, None, |e| !keep.contains(&e.id));
         self.death_line(r, killer);
+    }
+
+    /// The bases a death of `r` counts under for GetDeadCount (`PlayerState::dead_count`):
+    /// its base, and for an actor placed from a leveled list (LVLN, LVLC) the NPC_ or
+    /// CREA the list picked for it as well, read with its current pick seed, so after a
+    /// ResurrectActor re-roll the next death counts the new pick (#7073). `TPLT` is not
+    /// followed: a templated actor counts its own base [documented: GECK wiki
+    /// GetDeadCount, "the parameter is an actor base ID"; hypothesis: that the original
+    /// counts a leveled spawn under the picked base]. The list keeps its count too
+    /// [hypothesis: whether any shipped GetDeadCount names a list was not audited; counting
+    /// both keeps such a call reading as before]. Nothing sums the map, so a death is never
+    /// counted twice in one total.
+    pub(crate) fn dead_count_keys(&self, r: FormId) -> Vec<FormId> {
+        let Some(base) = base_of(self, r) else { return Vec::new() };
+        let picked = self.source_following(r, |_| false).map(|(id, _)| id).filter(|&id| id != base);
+        std::iter::once(base).chain(picked).collect()
     }
 
     /// The OnDeath of `r`: the extender's handlers, then the block. A death inside a

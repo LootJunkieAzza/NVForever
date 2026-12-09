@@ -106,6 +106,10 @@ const SET_ENEMY: u16 = 0x1078;
 const GET_CURRENT_AI_PACKAGE: u16 = 0x106E;
 const GET_CURRENT_AI_PROCEDURE: u16 = 0x108F;
 const GET_IS_ALERTED: u16 = 0x105B;
+const GET_DEAD_COUNT: u16 = 0x1054;
+const PLACE_AT_ME: u16 = 0x1025;
+const PLACE_LEVELED_ACTOR_AT_ME: u16 = 0x11D1;
+const RESURRECT_ACTOR: u16 = 0x108C;
 
 /// Template flags: Factions (bit 2), AI Data (bit 4) and AI Packages (bit 5).
 const FACTIONS: u16 = 0x4;
@@ -318,6 +322,11 @@ fn rank(g: &mut Game, on: u32, faction: u32) -> f64 {
     call(g, GET_FACTION_RANK, on, &[form(faction)])
 }
 
+/// `GetDeadCount base`.
+fn dead_count(g: &mut Game, base: u32) -> f64 {
+    call(g, GET_DEAD_COUNT, PLAYER, &[form(base)])
+}
+
 #[test]
 fn a_shared_ally_faction_wins_over_an_enemy_one() {
     // #2560: FortVulpesInculta is in VCaesarsLegionFaction (an Ally of itself) and in
@@ -469,6 +478,74 @@ fn a_resurrection_roll_moves_every_group_to_the_new_pick() {
         changed += 1;
     }
     assert!(changed > 0);
+}
+
+#[test]
+fn a_leveled_spawns_death_counts_under_its_picked_base_and_the_list() {
+    // #7073: GetDeadCount takes an actor base [documented: GECK wiki GetDeadCount]. An
+    // actor placed from a leveled list (PlaceLeveledActorAtMe, PlaceAtMe, or placed in a
+    // cell) counts under the entry picked for it, and under the list as before
+    // [hypothesis].
+    let f = fixture();
+    let mut g = game(&f);
+    let leveled = call(&mut g, PLACE_LEVELED_ACTOR_AT_ME, LEADER_REF, &[form(LIST_WOLF)]) as u32;
+    let placed = call(&mut g, PLACE_AT_ME, LEADER_REF, &[form(LIST_WOLF)]) as u32;
+    for r in [leveled, placed, LIST_REF] {
+        assert_eq!(g.world.peek(FormId(r)).map(|s| s.base), Some(FormId(LIST_WOLF)), "{r:#x}");
+        assert!(g.kill(FormId(r), None), "{r:#x}");
+    }
+    assert_eq!(dead_count(&mut g, WOLF), 3.0);
+    assert_eq!(dead_count(&mut g, LIST_WOLF), 3.0);
+    assert_eq!(dead_count(&mut g, RAT), 0.0);
+    // A co-op guest standing one up again takes its death back under both.
+    g.coop_revive(FormId(leveled));
+    assert_eq!(dead_count(&mut g, WOLF), 2.0);
+    assert_eq!(dead_count(&mut g, LIST_WOLF), 2.0);
+}
+
+#[test]
+fn a_templated_actors_death_counts_under_its_own_base() {
+    // #7073: a concrete actor counts once, under its own base, not its template's
+    // [documented: GECK wiki GetDeadCount notes; hypothesis: read as the record itself],
+    // nor under the entry its template list picks.
+    let f = fixture();
+    let mut g = game(&f);
+    let mixed = MIXED_REFS.start;
+    for r in [MEMBER_REF, SECOND_REF, mixed] {
+        assert!(g.kill(FormId(r), None), "{r:#x}");
+    }
+    assert_eq!(dead_count(&mut g, MEMBER), 1.0);
+    assert_eq!(dead_count(&mut g, SECOND), 1.0);
+    assert_eq!(dead_count(&mut g, LEADER), 0.0);
+    assert_eq!(dead_count(&mut g, SPAWN_MIXED), 1.0);
+    assert_eq!(dead_count(&mut g, WOLF) + dead_count(&mut g, RAT), 0.0);
+    assert_eq!(dead_count(&mut g, LIST_MIXED), 0.0);
+}
+
+#[test]
+fn a_leveled_spawns_death_after_resurrect_actor_counts_the_new_pick() {
+    // #7073: ResurrectActor rolls a leveled spawn's pick again (`roll_seed`); its next
+    // death counts the new pick, the first stays counted once.
+    let f = fixture();
+    let mut g = game(&f);
+    let pick = |seed: FormId| f.data.actor_base(FormId(LIST_MIXED), &mut Picks::new(seed));
+    // A spawn whose first re-roll picks the other entry.
+    let r = (0..32)
+        .map(|_| FormId(call(&mut g, PLACE_LEVELED_ACTOR_AT_ME, LEADER_REF, &[form(LIST_MIXED)]) as u32))
+        .find(|&r| pick(fnv_sim::leveled::roll_seed(r, 1)) != pick(r))
+        .expect("a spawn whose re-roll changes its pick");
+    let picked = |g: &Game| g.template_source(FormId(LIST_MIXED), r, |_| false).map(|(id, _)| id);
+    let first = picked(&g).unwrap();
+    assert!(g.kill(r, None));
+    assert_eq!(dead_count(&mut g, first.0), 1.0);
+    call(&mut g, RESURRECT_ACTOR, r.0, &[]);
+    assert_eq!(g.rolls(r), 1);
+    let second = picked(&g).unwrap();
+    assert_ne!(second, first);
+    assert!(g.kill(r, None));
+    assert_eq!(dead_count(&mut g, first.0), 1.0);
+    assert_eq!(dead_count(&mut g, second.0), 1.0);
+    assert_eq!(dead_count(&mut g, LIST_MIXED), 2.0);
 }
 
 #[test]
