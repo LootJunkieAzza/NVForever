@@ -5043,7 +5043,7 @@ fn drive_body(
     mut transforms: Query<&mut Transform>,
     mut visibility: Query<&mut Visibility>,
     mut anim: ResMut<WeaponAnim>,
-    (furniture, mut idles, mut seat, (mut pip, glance, mut check, glance_face), cams, first_fov, limbs, (death, knock), (zoom, combat, script, mut true_sights, scope, mut lens3d, lens_sway), (ahead, mut lunge, s1st, vats, inertia, mut blows, photo)): (
+    (furniture, mut idles, mut seat, (mut pip, glance, mut check, glance_face), cams, first_fov, limbs, (death, knock), (zoom, combat, script, mut true_sights, scope, scope_overlay, mut lens3d, lens_sway), (ahead, mut lunge, s1st, vats, inertia, mut blows, photo)): (
         Res<crate::furniture::BodyOverride>,
         ResMut<PlayerIdles>,
         ResMut<nvf_play::furniture::PlayerSeat>,
@@ -5052,7 +5052,7 @@ fn drive_body(
         (Option<Res<nvf_play::free_cam::FirstPersonFov>>, Option<Res<crate::Args>>, Option<Res<nvf_play::pipboy::touch_presentation::PipBoySize>>, Option<Res<crate::split::view::HalfAspect>>),
         Option<Res<nvf_play::combat::PlayerLimbs>>,
         (Res<crate::death_cam::DeathCam>, Res<crate::player_knockdown::PlayerKnockdown>),
-        (Option<Res<nvf_play::aim_zoom::AimZoom>>, Option<Res<nvf_play::combat::Combat>>, Option<Res<ScriptState>>, Option<ResMut<nvf_play::aim_zoom::TrueSights>>, Option<Res<nvf_play::aim_zoom::Scope>>, Option<ResMut<nvf_play::aim_zoom::Scope3d>>, Option<Res<nvf_play::aim_zoom::LensSway>>),
+        (Option<Res<nvf_play::aim_zoom::AimZoom>>, Option<Res<nvf_play::combat::Combat>>, Option<Res<ScriptState>>, Option<ResMut<nvf_play::aim_zoom::TrueSights>>, Option<Res<nvf_play::aim_zoom::Scope>>, Option<Res<crate::scope_view::ScopeCompositeTargets>>, Option<ResMut<nvf_play::aim_zoom::Scope3d>>, Option<Res<nvf_play::aim_zoom::LensSway>>),
         (Res<crate::weapon_lower::Ahead>, ResMut<nvf_play::player::Lunge>, Option<Res<nvf_play::console::ShowFirstPerson>>, Option<Res<nvf_play::vats_mode::VatsMode>>, Option<Res<nvf_play::inertia::MovementInertia>>, Option<ResMut<PlayerBlows>>, Option<Res<nvf_play::photo_mode::PhotoMode>>),
     ),
     (mut driven, parents, sighting_nodes, sighting_changed, mut toddler, inserted, script_edited, location): (ResMut<nvf_play::player::ViewDriven>, Query<&ChildOf>, Query<(Option<&Name>, Option<&Children>)>, SightingChangedQuery, Option<ResMut<nvf_play::player::PlayerToddler>>, Query<(), With<crate::nif_mirror::InsertedNode>>, ScriptEditedQuery, Option<Res<nvf_play::Location>>),
@@ -6039,8 +6039,9 @@ fn drive_body(
         Seen { body: third_view || !has_first, head: third_view || has_first, arms: true, weapon: !(m.hands.in_hand && check.0.hides_weapon()) }
     };
     // Through a scope the arms rig is not drawn (docs/spec-notes/weapon-scopes.md §2),
-    // unless the scope is shown in its lens (3D scopes).
-    let scoped = scope.as_deref().is_some_and(|s| s.on && !s.lens_3d);
+    // unless the scope is shown in its lens (3D scopes) or the active scope NIF has zero
+    // drawable shapes (no 2D mask drawn, e.g. scripted 3D PiP scopes) [design].
+    let scoped = should_suppress_first_person(scope.as_deref(), scope_overlay.as_deref());
     // The console's Show1stPerson shows it in third person too, at the eye.
     let s1st = s1st.is_some_and(|s| s.0);
     // Nor while the classic VATS style chooses targets: the view is on the target alone
@@ -6080,6 +6081,13 @@ fn drive_body(
             body.first.as_ref().map_or(String::new(), layers),
         );
     }
+}
+
+fn should_suppress_first_person(
+    scope: Option<&nvf_play::aim_zoom::Scope>,
+    scope_overlay: Option<&crate::scope_view::ScopeCompositeTargets>,
+) -> bool {
+    scope.is_some_and(|s| s.on && !s.lens_3d) && !scope_overlay.is_some_and(|c| c.empty_model)
 }
 
 #[cfg(test)]
@@ -7612,6 +7620,17 @@ mod tests {
             .unwrap();
         assert_eq!(gated_ent, None, "steady frame (rescan_missing=false) must not walk subtree");
         assert_eq!(rescanned_ent, Some(alt_sight), "dirty frame (rescan_missing=true) discovers new sighting node");
+    }
+
+    #[test]
+    fn empty_scope_overlay_keeps_first_person_rig_visible() {
+        let on_2d = nvf_play::aim_zoom::Scope { on: true, lens_3d: false, ..default() };
+        let on_3d = nvf_play::aim_zoom::Scope { on: true, lens_3d: true, ..default() };
+        let mut empty = crate::scope_view::ScopeCompositeTargets::default();
+        empty.empty_model = true;
+        assert!(should_suppress_first_person(Some(&on_2d), None));
+        assert!(!should_suppress_first_person(Some(&on_3d), None));
+        assert!(!should_suppress_first_person(Some(&on_2d), Some(&empty)));
     }
 }
 
