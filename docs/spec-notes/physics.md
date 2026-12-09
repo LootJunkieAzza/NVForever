@@ -617,6 +617,24 @@ So [design, #2753]:
 - Whether a shapeless `nvvoid` placeholder laid out dead should get a ragdoll at all is a
   question for the owner (owner-review.md).
 
+**Falling out of interiors (#6804).** Players' logs put the Bison Steve hotel
+(BisonSteve01/02), Silver Rush, the NCR prison and the REPCONN basement at the top of
+`dropped 0x… fell through the world` [observed: player reports, 0.8.1-0.9.2, issue #6804].
+A drop goes 50 units ahead of its holder and 30 over its feet (simulation.md §5) with no look at what
+is there. In an interior nothing lies under the far side of a wall: in BisonSteve01 a rifle
+dropped by the player facing a 40-unit wall from 25 units away was put inside the wall, pushed
+out on the far side and fell; one dropped from 5 units away was put beyond it and fell; both
+were put back where they were dropped and fell again on the next build of their collision
+[observed: smoke `interior-drop-against-wall`, 2026-12-09, before the fix]. So [design,
+#6804]: a drop records where it was dropped from (`RefState::dropped_from`: the holder's x, y
+at the item's height; cleared once physics moves the item), and before the item gets its
+collision a level ray from there to the item's box middle, ignoring actors, loose bodies and
+the layers a character passes through, looks for anything fixed up to the box's far side.
+One found pulls the item back along the way until its box clears it by 2 units, at most to
+the point it was dropped from (`collision of dropped 0x… pulled back N units towards where it
+was dropped from …`). This covers an NPC's death drop, a scripted drop and the player's hand
+drop (whose ring places may also lie behind the player).
+
 ### 4.3.1 Clutter at cell load: asleep, jointed objects held (`engine/nvf-play`, 2026-10-11)
 
 **The playtest.** Loading Chet's store (GSGeneralStore) threw the shelves' items about
