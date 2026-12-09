@@ -226,7 +226,11 @@ ends. Issue #6567.
 - **Switching it off during a session**: everyone's view of a container ends; each player keeps the
   copy they have.
 - **Limits.** Items carry their form and count only: a weapon's condition and mods are not carried, so
-  a shared container's guns come out of it at the guest's own full condition. What the original's
+  a shared container's guns come out of it at the guest's own full condition. The host applies a
+  guest's put by base and count (`Inventories::put`, `add_item`), so a weapon's condition and mods
+  are lost in the host's copy: a worn or modded gun a guest puts in is a plain one there, and another
+  player who takes it gets that plain one (known gap; #5996, items keep their condition and mods when
+  they move between players, is the related open PR). What the original's
   scripts see of a guest's take (an item-removed script, a theft's crime) is the guest's own game's, as
   before; the host's world applies the move as a plain add and remove, so a script on the container is
   not run on the host for a guest's take. A guest's put is checked only for form, count and rate (the
