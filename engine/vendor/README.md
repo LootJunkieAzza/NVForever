@@ -1184,6 +1184,11 @@ the tables above), and #6204 carries only #6125's numbers, so it takes none of i
 "today" column is what each pull request's diff uses; the next column is what it would take
 when it lands. These are proposals for those pull requests, not edits to them.
 
+The table is kept true by hand: the `slot_table` test catches a number used twice, not a
+row left behind. So a pull request that lands with a slot from this section, in the same
+change, moves its row's numbers into the tables above, takes its row out of this one and
+updates the "next free" numbers.
+
 | Pull request | What | Today | Takes | `FULLEST_VIEW_TEXTURES` after (plus the cube) |
 |---|---|---|---|---|
 | #5963 | screen-space sun shadows | view 53, key bit 32, layout bit 22 | view 57, key bit 33, layout bit 23 | 16 |
@@ -1590,6 +1595,15 @@ Review fixes (2026-11-09, h9x000/NVForever#6), marked `NVForever (2026-11-09)`:
   `prepare_windows` passed over (no camera draws to it) is not handed over a second time.
 
 Upstream Bevy has no way for a thread other than the render thread to present a window.
+
+Surface copies for a presenter thread (2026-12-03, the deferred presenter,
+docs/spec-notes/deferred-present.md), in `create_surfaces`, marked
+`NVForever (2026-12-03)`: the window's surface is configured with `COPY_DST` beside
+`RENDER_ATTACHMENT` where its capabilities offer it, so a thread of its own can copy the
+finished stand-in into the window's image (`copy_texture_to_texture`, same size and format,
+no sampling, alpha kept) instead of blitting. Where the surface does not offer `COPY_DST`
+the deferred presenter falls back to the 1:1 nearest-sampled blit through sRGB views
+(`frame_gen::Blit`), which needs no extra surface usage but costs a colour-space round trip.
 
 Window changes held for one frame (2026-11-13, the DLSS Frame Generation spike, #2317), in
 `src/view/window/mod.rs`, each part marked `NVForever (2026-11-13)`:
