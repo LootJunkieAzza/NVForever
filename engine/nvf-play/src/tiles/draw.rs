@@ -930,6 +930,10 @@ fn system_colour(v: &Value) -> Option<[f32; 3]> {
         Value::Num(n) if *n == 2.0 => Some(alt()),
         // [observed: FalloutNV.exe 1.4.0.525, 2026-12-08, menu-xml.md §3.1.2]
         Value::Num(n) if *n == 4.0 => Some(rgb(interface::pipboy_rgb())),
+        // Fixed colours, the same whatever `uHUDColor` / `uPipboyColor` say [observed:
+        // FalloutNV.exe 1.4.0.525, 2026-12-08, menu-xml.md §3.1.2]: 3 green, 5 amber.
+        Value::Num(n) if *n == 3.0 => Some(rgb([33, 231, 121])),
+        Value::Num(n) if *n == 5.0 => Some(rgb([255, 182, 66])),
         // Other nonzero IDs retain the HUD colour [hypothesis: menu-xml.md §3.1.2].
         Value::Num(n) if *n != 0.0 => Some(rgb(interface::hud_rgb())),
         _ => None,

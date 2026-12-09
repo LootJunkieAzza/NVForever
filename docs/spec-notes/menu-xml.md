@@ -534,7 +534,9 @@ NVForever's own HUD, from the layout of §3.1.1. What it takes the traits to mea
   no colour above it, white].
   `&hudmain;` is the HUD's colour (`interface::hud_rgb`, the settings'), `&pipboy;` the
   Pip-Boy's, `&nosystemcolor;` and `&uselocalcolor;` the tile's own, other names and
-  unknown non-zero numbers the HUD's [hypothesis]; numeric 1/2 map to hudmain/hudalt
+  unknown non-zero numbers the HUD's [hypothesis]; numeric 3 is a fixed green
+  (33, 231, 121) and 5 a fixed amber (255, 182, 66), whatever the HUD and Pip-Boy colours
+  [observed: the swatches below; #6926]; numeric 1/2 map to hudmain/hudalt
   [observed: private job hud_jip file_0032; hud_hardcore2 hc4-hc5], and numeric 4 maps to
   `interface::pipboy_rgb` [observed: `FalloutNV.exe 1.4.0.525`, 2026-12-08,
   `GSDocMitchellHouse`, `1280x720` windowed, `xNVSE 6.4.9`, `JIP LN 57.30`,
@@ -546,8 +548,7 @@ NVForever's own HUD, from the layout of §3.1.1. What it takes the traits to mea
   `uHUDColor=0xC7FFA5FF` / `uPipboyColor=0xC5FFFFFF` gave `0`: `(255, 255, 255)`, `1`:
   `(199, 255, 165)` (tracks `uHUDColor`), `2`: `(255, 67, 42)`, `3`: `(33, 231, 121)`
   (fixed green), `4`: `(197, 255, 255)` (independently tracks `uPipboyColor`), `5`:
-  `(255, 182, 66)` (fixed amber, not following `uHUDColor`); `3` and `5` remain follow-up
-  work while `4` is mapped here]. `&hudalt;` is 255 67 42 [observed: Fallout_default.ini
+  `(255, 182, 66)` (fixed amber, not following `uHUDColor`)]. `&hudalt;` is 255 67 42 [observed: Fallout_default.ini
   `iSystemColorHUDAlt*`, radiation.md §6]. `brightness` (clamped to 0–255) scales the
   colour, `alpha` (§3.1.1's product) is its opacity.
 - [hypothesis] Stacking: the pieces draw in order of their summed `depth`, ties in
