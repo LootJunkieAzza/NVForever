@@ -84,22 +84,68 @@ fn follows_topics(data: &GameData, d: &InfoDef) -> bool {
 
 /// [`Game::guest_lines`]: the lines that trade, deal Caravan, open the repair or crafting
 /// menu or exchange a casino's chips, and `services` (a doctor's heal, cure and rad
-/// removal, `crate::coop_services`), then, until nothing more is added, the lines whose
-/// choices (TCLT) offer a topic with such a line or whose topic links (NAME,
-/// "add topics") add one, if their own scripts call nothing or only open a trade menu
-/// ([`follows_topics`]): a shop's first line (INFO 0x0008D08E of the Novac gift shop's
-/// keeper) reaches its barter only by adding topics.
+/// removal, `crate::coop_services`), then ([`lines_leading_to`]) the lines that lead to one.
 fn guest_lines(data: &GameData, services: &BTreeSet<FormId>) -> BTreeSet<FormId> {
-    let calls = |u: crate::data::UnitId| {
+    let names = |u: crate::data::UnitId| {
         let mut n = BTreeMap::new();
         crate::intro::calls(&data.unit(u).program, &mut n);
+        n
+    };
+    let calls = |u: crate::data::UnitId| {
+        let n = names(u);
         [SHOW_BARTER_MENU, SHOW_CARAVAN_MENU, SHOW_REPAIR_MENU, SHOW_RECIPE_MENU].iter().any(|o| n.contains_key(o)) || exchanges_chips(data, data.unit(u))
     };
-    let mut out: BTreeSet<FormId> = data.infos.iter().filter(|(_, d)| d.begin.into_iter().chain(d.end).any(calls)).map(|(i, _)| *i).collect();
-    out.extend(services.iter().copied());
+    let mut seeds: BTreeSet<FormId> = data.infos.iter().filter(|(_, d)| d.begin.into_iter().chain(d.end).any(calls)).map(|(i, _)| *i).collect();
+    seeds.extend(services.iter().copied());
+    let links = data.infos.iter().map(|(i, d)| GuestLink {
+        info: *i,
+        topic: d.topic,
+        choices: &d.choices,
+        adds: &d.add_topics,
+        quiet: d.begin.into_iter().chain(d.end).all(|u| says_nothing(data.unit(u))) || follows_topics(data, d),
+    });
+    lines_leading_to(seeds, links.collect())
+}
+
+/// What [`lines_leading_to`] reads of a line.
+struct GuestLink<'a> {
+    info: FormId,
+    topic: Option<FormId>,
+    /// Its choices (TCLT).
+    choices: &'a [FormId],
+    /// The topics it adds to those the player knows (NAME, AddTopic).
+    adds: &'a [FormId],
+    /// It has no result script, or its scripts hold no statement, or they call nothing but
+    /// the trade menus and name no quest ([`follows_topics`]): saying it changes no story.
+    /// A script that names a quest is not quiet: a quest's variable can move its story as a
+    /// stage does.
+    quiet: bool,
+}
+
+/// A compiled result script with no statement in it (an empty begin or end script).
+fn says_nothing(c: &crate::data::Compiled) -> bool {
+    c.raw == 0 && c.program.top.is_empty() && c.program.blocks.is_empty()
+}
+
+/// The `seeds` (a guest's trade, game and chip lines) and, until nothing more is added,
+/// the lines that lead to a topic with one of them:
+/// - by their choices (TCLT): a vendor whose greeting offers its trade;
+/// - by the topics they add (AddTopic), when they run no script: a vendor whose
+///   trade topic is no top-level topic and is learned only by asking first. Cliff Briscoe's
+///   store opens on CliffBriscoeOpenStore, which only his top-level question about what he
+///   sells (adding CliffBriscoeHaveGuns) and CliffBriscoeHaveGuns (adding CliffBriscoeOpenStore)
+///   lead to, through their added topics, and neither has a script [observed:
+///   FalloutNV.esm INFO 0x0008D08E, 0x00090A73, 0x0008D08B (its begin script
+///   ShowBarterMenu)]. Without them a guest that had not learned that topic in its own game
+///   was never offered Cliff's store: Cliff showed only his name (#6942). A line that
+///   adds a topic and runs a script, even one that only sets variables, stays the host's
+///   [design: its script may move the story].
+fn lines_leading_to(seeds: BTreeSet<FormId>, links: Vec<GuestLink>) -> BTreeSet<FormId> {
+    let mut out = seeds;
     loop {
-        let topics: BTreeSet<FormId> = out.iter().filter_map(|i| data.infos.get(i)?.topic).collect();
-        let more: Vec<FormId> = data.infos.iter().filter(|(i, d)| !out.contains(i) && d.choices.iter().chain(&d.add_topics).any(|t| topics.contains(t)) && follows_topics(data, d)).map(|(i, _)| *i).collect();
+        let topics: BTreeSet<FormId> = links.iter().filter(|l| out.contains(&l.info)).filter_map(|l| l.topic).collect();
+        let leads = |l: &GuestLink| l.choices.iter().any(|t| topics.contains(t)) || (l.quiet && l.adds.iter().any(|t| topics.contains(t)));
+        let more: Vec<FormId> = links.iter().filter(|l| !out.contains(&l.info) && leads(l)).map(|l| l.info).collect();
         if more.is_empty() {
             return out;
         }
@@ -835,10 +881,10 @@ impl Game<'_> {
     /// The lines a co-op guest may choose ([`Game::coop_guest`]), found once: those whose
     /// result scripts open the barter, repair or crafting menu, deal a game of Caravan or
     /// exchange a casino's chips (a cashier, `exchanges_chips`), a doctor's service lines
-    /// ([`Game::coop_services`]), and those whose choices lead to one [design: a guest
-    /// trades, plays, repairs, crafts, is healed and buys or cashes in chips, and leaves
-    /// the quests to the host]. Each runs in the guest's own game, on the guest's own
-    /// inventory and character.
+    /// ([`Game::coop_services`]), and those whose choices, or added topics, lead to one
+    /// (`lines_leading_to`) [design: a guest trades, plays, repairs, crafts, is healed and
+    /// buys or cashes in chips, and leaves the quests to the host]. Each runs in the guest's
+    /// own game, on the guest's own inventory and character.
     pub fn guest_lines(&self) -> &BTreeSet<FormId> {
         self.guest_lines.get_or_init(|| guest_lines(self.data, &self.coop_services().lines))
     }
@@ -1475,6 +1521,59 @@ impl Game<'_> {
 
 #[cfg(test)]
 mod tests {
+    /// #6942: a vendor whose trade topic is learned only by AddTopic (Cliff Briscoe's
+    /// shape: a top-level question adds a topic, which adds the trade topic) is reached by
+    /// a guest through both; a line that adds the trade topic but runs a script, or leads
+    /// nowhere, is not offered.
+    #[test]
+    fn a_guest_reaches_a_trade_learned_by_added_topics() {
+        use super::{lines_leading_to, GuestLink};
+        use fnv_sim::FormId;
+        let (ask, guns, store, other) = (FormId(0x10), FormId(0x11), FormId(0x12), FormId(0x13));
+        let (ask_line, guns_line, store_line, scripted, idle, picked) = (FormId(0x20), FormId(0x21), FormId(0x22), FormId(0x23), FormId(0x24), FormId(0x25));
+        let link = |info, topic, choices: &'static [FormId], adds: &'static [FormId], quiet| GuestLink { info, topic: Some(topic), choices, adds, quiet };
+        const STORE: &[FormId] = &[FormId(0x12)];
+        const GUNS: &[FormId] = &[FormId(0x11)];
+        let links = vec![
+            link(ask_line, ask, &[], GUNS, true),
+            link(guns_line, guns, &[], STORE, true),
+            link(store_line, store, &[], &[], false),
+            // Adds the trade topic, but its script may move the story: the host's.
+            link(scripted, other, &[], STORE, false),
+            // Leads nowhere.
+            link(idle, other, &[], &[], true),
+            // Offers the trade as a choice: a guest's, script or not (as before).
+            link(picked, other, STORE, &[], false),
+        ];
+        let out = lines_leading_to([store_line].into_iter().collect(), links);
+        assert_eq!(out, [ask_line, guns_line, store_line, picked].into_iter().collect());
+    }
+
+    /// #6942 review: only a result script with no statement counts as quiet; one that
+    /// does anything (here a lone statement, as a script that only sets a quest variable
+    /// would be) stays the host's.
+    #[test]
+    fn only_an_empty_result_script_is_quiet() {
+        use crate::data::Compiled;
+        use fnv_script::{Program, ScriptKind, ScriptUnit, Stmt, UnitOwner};
+        let compiled = |top: Vec<Stmt>| {
+            let unit = ScriptUnit {
+                plugin: "Test.esp".into(),
+                owner: UnitOwner::Info { form: 0x20, end: false },
+                kind: ScriptKind::Object,
+                header: Default::default(),
+                variables: Vec::new(),
+                refs: Vec::new(),
+                has_scda: true,
+                bytes: Vec::new(),
+                source: None,
+            };
+            Compiled::new(unit, Program { script_name: false, blocks: Vec::new(), top }, 0)
+        };
+        assert!(super::says_nothing(&compiled(Vec::new())));
+        assert!(!super::says_nothing(&compiled(vec![Stmt::Return])));
+    }
+
     #[test]
     fn the_hosts_stages_done_are_read_from_what_came() {
         use super::{HostQuestState, HOST_STAGES_DONE};
