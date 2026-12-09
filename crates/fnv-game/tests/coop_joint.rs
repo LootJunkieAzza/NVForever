@@ -447,7 +447,7 @@ fn a_guests_quest_sync_choice_filters_per_line_and_saves_with_its_character() {
     assert_eq!(other.player.quest_sync, guest.player.quest_sync);
 }
 
-// The owner's rule (2026-12-06): a claimed stage reaches the solo save only when the
+// The rule (docs/spec-notes/coop-solo-save-prereqs.md): a claimed stage reaches the solo save only when the
 // quest's prerequisites are met there too, and what was claimed together counts as met.
 #[test]
 fn a_claim_needs_its_quests_prerequisites_met_by_the_own_game_or_by_what_was_claimed_together() {

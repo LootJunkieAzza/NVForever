@@ -304,7 +304,7 @@ mod tests {
         l.stages.entry(FormId(q)).or_default().push(crate::coop_joint::ClaimedStage { stage, line: None });
     }
 
-    /// The owner's rule: the solo save holds a claimed quest only when what the quest
+    /// The rule (module notes): the solo save holds a claimed quest only when what the quest
     /// needs is done there too, and what was claimed together counts as done there (it
     /// is replayed before the quest's own stages).
     #[test]
