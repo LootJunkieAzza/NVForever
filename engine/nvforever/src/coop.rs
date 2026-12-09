@@ -1880,8 +1880,6 @@ fn refused(coop: &mut Coop, id: u8, why: &'static str, now: f32) {
     refused_by(&mut coop.checks, id, why, now);
 }
 
-/// [`refused`] with only the checks' record at hand (`replication`). The guest is marked
-/// on the link for it at the frame's end ([`note_bad`]).
 /// A guest's hit the host refused: counted as [`refused`] does, and logged as a HIT REFUSED
 /// warning through the same once-a-second gate per reason (in place of the general line).
 fn refused_hit(coop: &mut Coop, id: u8, hit: &net::HitView, why: &'static str, now: f32) {
@@ -1891,6 +1889,8 @@ fn refused_hit(coop: &mut Coop, id: u8, hit: &net::HitView, why: &'static str, n
     }
 }
 
+/// [`refused`] with only the checks' record at hand (`replication`). The guest is marked
+/// on the link for it at the frame's end ([`note_bad`]).
 fn refused_by(checks: &mut checks::HostChecks, id: u8, why: &'static str, now: f32) {
     checks.bad.push(id);
     if checks.refuse(why, now) {
