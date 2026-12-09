@@ -4957,7 +4957,7 @@ run_seconds = 36
 expect = [
   "wait menu: open as sleep",
   { re = 'sleep: hour', count = 3 },
-  "on screen: You are now Well Rested!",
+  { re = 'on screen: .* \[message 00062747\]$', label = "the Well Rested message (AbilityWellRestedStartMsg)" },
   { re = 'wait summary.*\b1 sleeps told to a bed.s script' },
 ]
 
@@ -6595,11 +6595,11 @@ args = ["--cell", "GSHouseInterior03", "--play", "--no-voice"]
 messages = true  # its checks read message boxes: no --no-messages added (smoke/scenarios.py)
 run_seconds = 20
 order = [[
-  'corner message: "You are still dressed as a member of the NCR." for 2 s, icon glow_message_vaultboy_ncr.dds',
-  'corner message: "You are now Well Rested!" for 10 s, icon default',
+  { re = 'corner message: "[^"]+" for 2 s, icon glow_message_vaultboy_ncr\.dds \(\d+ waiting\) \[message 00173898\]$', label = "FactionReminderNCR, its icon and 2 s" },
+  { re = 'corner message: "[^"]+" for 10 s, icon default \(\d+ waiting\) \[message 00062747\]$', label = "AbilityWellRestedStartMsg, no icon and 10 s" },
 ]]
 expect = [
-  { gap = ['corner message: "You are still dressed', 'corner message: "You are now Well Rested!"'], range = [1.68, 2.82], label = "about 2.25 s apart" },
+  { gap = [{ re = 'corner message: .*\[message 00173898\]$' }, { re = 'corner message: .*\[message 00062747\]$' }], range = [1.68, 2.82], label = "about 2.25 s apart" },
 ]
 
 [[scenario]]
@@ -8294,7 +8294,7 @@ messages = true  # its checks read message boxes: no --no-messages added (smoke/
 run_seconds = 22
 expect = [
   { re = 'script: trigger 0x0015834D has 1 trigger volume\(s\) in its model', label = "the bear trap's model box is its trigger" },
-  { re = 'script: message .*"You have disarmed the trap\."', label = "the first trap is disarmed" },
+  { re = 'script: message TrapDisarmMsg ', label = "the first trap is disarmed (its disarmed message)" },
   { re = 'xp: \+2 XP from a script', label = "its script's RewardXP gives TrapXPRewardVeryEasy (requirement 0, below iLockLevelMaxEasy; playtest list 7 item 23)" },
   { text = "playgroup: 0x00165495 plays Forward", label = "the disarmed trap springs shut" },
   { text = "script: player entered trigger 0x0015834D", label = "the player steps into the second trap" },
@@ -8312,7 +8312,7 @@ env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST
 args = ["--play", "--world", "WastelandNV", "--pos=75252,58527,1320", "--hour", "12", "--no-voice", "--no-messages"]
 run_seconds = 25
 expect = [
-  { text = "on screen: Loyal's detonator begins to beep.", label = "the player is in the detonator spot with objective 45 shown" },
+  { re = 'on screen: .* \[message 0015897D\]$', label = "the player is in the detonator spot with objective 45 shown (vms15LoyalDetonatorBeep)" },
   { text = "world sounds: a script plays 0x00040D4F", min = 10, max = 60, label = "the beep comes about twice a second, not every frame" },
 ]
 
@@ -8327,7 +8327,7 @@ args = ["--cell", "NiptonHouse8Paranoid", "--play", "--hour", "12", "--no-voice"
 messages = true  # its checks read message boxes: no --no-messages added (smoke/scenarios.py)
 run_seconds = 29
 expect = [
-  { re = 'script: message .*"[^"]*disarm[^"]*"', label = "the second tripwire is disarmed" },
+  { re = 'script: message TrapTripwireDisarmMsg ', label = "the second tripwire is disarmed (its disarmed message)" },
   { re = 'xp: \+2 XP from a script', label = "its script's RewardXP gives TrapXPRewardVeryEasy (requirement 0, below iLockLevelMaxEasy; playtest list 7 item 23)" },
   { text = "script: player entered trigger 0x00139522", label = "the player walks into the armed tripwire" },
   { re = 'script: activate parent 0x00139522 sets off 0x0013951E after 0\.00 s', label = "the tripwire sets off its shotgun" },
@@ -10583,7 +10583,7 @@ args = ["--cell", "Goodsprings", "--play", "--no-voice", "--hour", "12", "--no-m
 run_seconds = 35
 order = [[
   "--no-messages: message boxes without a choice close at once; scripts' never open",
-  "message box shown: Classic Pack items added to inventory.",
+  { re = 'message box shown: .*\[message 00174777, buttons \[\]\]$', label = "the Classic Pack's items-added box (PreorderMessageInventoryClassic), no buttons" },
   "--no-messages: answered message box",
 ]]
 expect = [
@@ -11842,7 +11842,7 @@ messages = true  # its checks read message boxes: no --no-messages added (smoke/
 run_seconds = 12
 order = [[
   { re = 'script: message GSChemistrySetMsg .* \(hidden by their conditions: \[1, 2\]\)' },
-  { re = 'message box shown: .* \["Leave it alone\."\]$' },
+  { re = 'message box shown: .* \["[^"]+"\] \[message 00105237, buttons \[0\]\]$', label = "GSChemistrySetMsg drawn with its first button only" },
   { re = 'script: message GSBrokenSMGMsg .* \(hidden by their conditions: \[1\]\)' },
 ]]
 
@@ -18593,7 +18593,6 @@ args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hou
 run_seconds = 45
 order = [[
   { re = 'fast travel: to Primm \(0x000CDF46\) refused \(Script\); the box says "[^"]+"', label = "refused while a script blocks it" },
-  { text = 'the box says "Fast travel is blocked here for now."', count = 0, label = "in sNoFastTravelScriptBlock's words, FalloutNV.esm's, not NVForever's stand-in" },
   'fast travel: answered "OK"',
   { re = 'fast travel: asks "[^"]+" \(0x000CDF46\)', label = "travel to Primm's marker asked" },
   'fast travel: answered "Yes"',
@@ -18603,6 +18602,9 @@ order = [[
   { re = 'travel: memory before it: process private (\d+ MB|unknown), system commit (\d+ of \d+ MB|unknown), RAM (\d+ of \d+ MB free|unknown)', label = "the memory before the travel is in the log, its figures or 'unknown' where the platform has none (#5687)" },
   { re = 'travel to worldspace 000DA726 \(WastelandNV\): feet \(-564\d\d, -531\d\d', label = "the player stands at Primm's arrival marker" },
 ]]
+expect = [
+  { text = 'the box says "Fast travel is blocked here for now."', count = 0, label = "the refusal in sNoFastTravelScriptBlock's words, FalloutNV.esm's, not NVForever's stand-in" },
+]
 
 [[scenario]]
 name = "fast-travel-enemies-near"
@@ -20185,7 +20187,7 @@ args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice"]
 messages = true  # its checks read message boxes: no --no-messages added (smoke/scenarios.py)
 run_seconds = 22
 expect = [
-  { re = 'message box shown: You lack the specialized training needed to move in Power Armor', label = "the game's refusal message" },
+  { re = 'message box shown: .*\[message 00058FEF, buttons ', label = "the game's refusal message (PowerArmorMessage)" },
   { re = 'GetEquipped.*>> 0\.00', label = "not worn without the training" },
   { re = 'GetEquipped.*>> 1\.00', label = "worn with the training" },
 ]
@@ -29549,12 +29551,12 @@ args = ["--cell", "GSHouseInterior03", "--play", "--no-voice"]
 messages = true  # its checks read message boxes: no --no-messages added (smoke/scenarios.py)
 run_seconds = 45
 order = [[
-  'tiles: Messages text "You are still dressed as a member of the NCR."',
-  'tiles: Messages text "You are now Well Rested!"',
+  { re = 'tiles: Messages text "[^"]+" \[message 00173898\]$', label = "FactionReminderNCR" },
+  { re = 'tiles: Messages text "[^"]+" \[message 00062747\]$', label = "AbilityWellRestedStartMsg" },
 ]]
 expect = [
   { re = 'tiles: HUDMainMenu drawn from tiles \(\d+ file tiles, [1-9]\d* code tiles\); hand-built HUD hidden\s*$', label = "the messages, quest notices and subtitles are no longer kept hand-built" },
-  "corner message: \"You are now Well Rested!\" for 10 s, icon default",
+  { re = 'corner message: "[^"]+" for 10 s, icon default \(\d+ waiting\) \[message 00062747\]$', label = "AbilityWellRestedStartMsg, no icon and 10 s" },
   "tiles: QuestReminder banner Quest added: BACK IN THE SADDLE",
   { re = 'tiles: QuestReminder 1 objectives: (?!COMPLETED: )[^|]+', label = "VCG02's objective 3, open" },
   { re = 'tiles: QuestReminder 2 objectives: COMPLETED: [^|]+ \| (?!COMPLETED: )[^|]+', label = "objective 3 completed over objective 5" },
@@ -36219,7 +36221,7 @@ order = [[
   { re = 'target 0x00153FCE  \(Activate\)', label = "the nameless panel under the crosshair" },
   { re = 'reticle: prompt "Activate" on ""', label = "its prompt is the XATO, with no name" },
   { re = 'activate 0x00153FCE  \(Activate\): its script.s OnActivate ran', label = "E runs the panel's script" },
-  { text = 'message box shown: This control box is connected to the main computer banks at Hoover Dam. ["Leave it alone.", "Install the override chip."]', label = "the box offers to install the override chip" },
+  { re = 'message box shown: .* \["[^"]+", "[^"]+"\] \[message 001554E2, buttons \[0, 1\]\]$', label = "the box offers to install the override chip (VHDControlOverrideMsg, both buttons)" },
 ]]
 
 [[scenario]]
