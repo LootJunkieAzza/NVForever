@@ -49,7 +49,7 @@ pub(crate) fn fixture(init: &str, loaded: &str, tick: &str) -> Vec<u8> {
 }
 
 pub(crate) fn console(rt: &mut crate::script::Runtime, line: &str) -> String {
-    let reply = run_call(rt, &ConsoleCall { line: line.into(), selected: None, active_quest: None });
+    let reply = run_call(rt, &ConsoleCall::programmatic(line.into(), None));
     assert_eq!(reply.lines.len(), 1, "{:?}", reply.lines);
     reply.lines.into_iter().next().unwrap()
 }
