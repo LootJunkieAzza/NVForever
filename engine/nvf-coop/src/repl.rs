@@ -31,7 +31,7 @@ pub mod kind {
     pub const LOOSE: u8 = 0x12;
     /// Both ways: an explosion that went off in the sender's world ([`super::Blast`]).
     pub const BLAST: u8 = 0x13;
-    /// 0x14 is the other players' shots' visuals (`Shot`, #6292). Both ways: an impact
+    /// 0x16 is the other players' shots' visuals (`Shot`, #6292). Both ways: an impact
     /// (a bullet's spark, decal, blood and sound) that took place in the sender's world
     /// ([`super::Impact`]).
     pub const IMPACT: u8 = 0x18;

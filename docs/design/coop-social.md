@@ -193,7 +193,7 @@ A refused action is dropped and counted (`Session::guard_stats`). A guest's stat
   plays no sound; each game's own shot makes its own), and impacts the game makes outside the
   four places a shot, a blow or a splash is shown.
 - Overlap: #6292 sends the flame, beam and missile impacts host to guest as `Shot` (item
-  kind 0x14). Whichever of the two lands second skips those kinds from the host's impacts.
+  kind 0x16). Whichever of the two lands second skips those kinds from the host's impacts.
 
 ## Settings
 
