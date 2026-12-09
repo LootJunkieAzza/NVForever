@@ -104,6 +104,9 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// 199: the host's difficulty lock (`difficulty-lock`, and `difficulty-lock-custom` while it
 /// is Custom) is two more lobby rows; a 198 guest drops the keys it does not know, so a 198
 /// guest and a 199 host refuse each other.
+/// 240: the shot item (`repl::Shot`, item kind 0x16, host to guest): a guest draws the flame,
+/// spray, beam or flying round of a shot that left in the host's game; an older guest would
+/// meet an item kind it does not know.
 /// 243: a hit carries what it was beyond its damage ([`HitView::flags`], its ammunition,
 /// explosion and weapon poison, and where it struck: [`HitAt`]), so the game that applies
 /// it gives it its effects; a 199 game refuses it.
