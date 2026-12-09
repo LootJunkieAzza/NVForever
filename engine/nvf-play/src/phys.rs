@@ -84,6 +84,12 @@ pub struct PhysState {
     pub stepper: Stepper,
     /// The player's character, once placed.
     pub player: Option<Character>,
+    /// Where the game's own placement last put the player in this space: the start's or
+    /// the save's position once its cells are in (`crate::player`'s `place_initial`), a
+    /// travel's arrival ([`travel`]) or a seamless crossing's ([`PhysState::swap_place`]).
+    /// `None` until then: the character's position may still be a default, and the
+    /// fall-through rule waits for it (#6805).
+    pub placed_at: Option<[f32; 3]>,
     /// Characters of actors another system walks (`nvforever`'s residents), by
     /// reference: each is moved by its velocity at every fixed step, with the player.
     pub npcs: BTreeMap<u32, NpcBody>,
@@ -256,6 +262,7 @@ impl PhysState {
     fn with_world(world: PhysWorld) -> PhysState {
         PhysState {
             travel_serial: 0,
+            placed_at: None,
             world,
             stepper: Stepper::default(),
             player: None,
@@ -2376,6 +2383,7 @@ impl PhysState {
             None => "put down by the arrival rule, no floor found".to_string(),
         };
         self.stepper = clock;
+        self.placed_at = self.player.as_ref().map(|c| c.feet);
         for id in staged.npcs.keys().copied().collect::<Vec<_>>() {
             staged.remove_npc(id);
         }
@@ -2543,6 +2551,7 @@ fn travel(
     let feet = phys.player.as_ref().map_or(t.feet, |c| c.feet);
     player.feet = feet;
     player.placed = Some(feet);
+    phys.placed_at = Some(feet);
     phys.travel_serial = phys.travel_serial.wrapping_add(1);
     player.heading = t.heading_deg.to_radians();
     if let Some(p) = t.pitch_deg {
