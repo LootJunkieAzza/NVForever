@@ -83,7 +83,7 @@ fn guest_lines(data: &GameData) -> BTreeSet<FormId> {
         topic: d.topic,
         choices: &d.choices,
         adds: &d.add_topics,
-        quiet: d.begin.into_iter().chain(d.end).all(|u| names(u).is_empty()),
+        quiet: d.begin.into_iter().chain(d.end).all(|u| says_nothing(data.unit(u))),
     });
     lines_leading_to(seeds, links.collect())
 }
@@ -96,23 +96,30 @@ struct GuestLink<'a> {
     choices: &'a [FormId],
     /// The topics it adds to those the player knows (NAME, AddTopic).
     adds: &'a [FormId],
-    /// Its scripts call nothing (or it has none): saying it changes no story.
+    /// It has no result script, or its scripts hold no statement: saying it changes no
+    /// story. A script that only sets variables is not quiet: a quest's variable can move
+    /// its story as a stage does.
     quiet: bool,
+}
+
+/// A compiled result script with no statement in it (an empty begin or end script).
+fn says_nothing(c: &crate::data::Compiled) -> bool {
+    c.raw == 0 && c.program.top.is_empty() && c.program.blocks.is_empty()
 }
 
 /// The `seeds` (a guest's trade, game and chip lines) and, until nothing more is added,
 /// the lines that lead to a topic with one of them:
 /// - by their choices (TCLT): a vendor whose greeting offers its trade;
-/// - by the topics they add (AddTopic), when their scripts call nothing: a vendor whose
+/// - by the topics they add (AddTopic), when they run no script: a vendor whose
 ///   trade topic is no top-level topic and is learned only by asking first. Cliff Briscoe's
-///   store opens on CliffBriscoeOpenStore, which only "What do you sell?" (top-level,
-///   adding CliffBriscoeHaveGuns) and CliffBriscoeHaveGuns (adding CliffBriscoeOpenStore)
+///   store opens on CliffBriscoeOpenStore, which only his top-level question about what he
+///   sells (adding CliffBriscoeHaveGuns) and CliffBriscoeHaveGuns (adding CliffBriscoeOpenStore)
 ///   lead to, through their added topics, and neither has a script [observed:
 ///   FalloutNV.esm INFO 0x0008D08E, 0x00090A73, 0x0008D08B (its begin script
 ///   ShowBarterMenu)]. Without them a guest that had not learned that topic in its own game
 ///   was never offered Cliff's store: Cliff showed only his name (#6942). A line that
-///   adds a topic and runs a script stays the host's [design: its script may move the
-///   story].
+///   adds a topic and runs a script, even one that only sets variables, stays the host's
+///   [design: its script may move the story].
 fn lines_leading_to(seeds: BTreeSet<FormId>, links: Vec<GuestLink>) -> BTreeSet<FormId> {
     let mut out = seeds;
     loop {
@@ -1519,6 +1526,31 @@ mod tests {
         ];
         let out = lines_leading_to([store_line].into_iter().collect(), links);
         assert_eq!(out, [ask_line, guns_line, store_line, picked].into_iter().collect());
+    }
+
+    /// #6942 review: only a result script with no statement counts as quiet; one that
+    /// does anything (here a lone statement, as a script that only sets a quest variable
+    /// would be) stays the host's.
+    #[test]
+    fn only_an_empty_result_script_is_quiet() {
+        use crate::data::Compiled;
+        use fnv_script::{Program, ScriptKind, ScriptUnit, Stmt, UnitOwner};
+        let compiled = |top: Vec<Stmt>| {
+            let unit = ScriptUnit {
+                plugin: "Test.esp".into(),
+                owner: UnitOwner::Info { form: 0x20, end: false },
+                kind: ScriptKind::Object,
+                header: Default::default(),
+                variables: Vec::new(),
+                refs: Vec::new(),
+                has_scda: true,
+                bytes: Vec::new(),
+                source: None,
+            };
+            Compiled::new(unit, Program { script_name: false, blocks: Vec::new(), top }, 0)
+        };
+        assert!(super::says_nothing(&compiled(Vec::new())));
+        assert!(!super::says_nothing(&compiled(vec![Stmt::Return])));
     }
 
     #[test]

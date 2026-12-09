@@ -1,5 +1,5 @@
 //! A co-op guest trades with a vendor whose store topic is learned only by asking first
-//! (#6942), over FalloutNV.esm's Cliff Briscoe: "What do you sell?" (top-level) adds
+//! (#6942), over FalloutNV.esm's Cliff Briscoe: his top-level question about his stock adds
 //! CliffBriscoeHaveGuns, which adds CliffBriscoeOpenStore, whose line opens the barter
 //! menu [observed: FalloutNV.esm INFO 0x0008D08E, 0x00090A73, 0x0008D08B]. Before, a
 //! guest that had not learned the store topic in its own game was offered nothing: Cliff
@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 /// CliffBriscoeREF, in NovacGiftShop [observed: FalloutNV.esm ACHR 0x0008CD28].
 const CLIFF: FormId = FormId(0x0008_CD28);
-/// "What do you sell?", CliffBriscoeHaveGuns' line and CliffBriscoeOpenStore's
+/// The top-level question about his stock, CliffBriscoeHaveGuns' line and CliffBriscoeOpenStore's
 /// (ShowBarterMenu) [observed: FalloutNV.esm].
 const ASK: FormId = FormId(0x0008_D08E);
 const GUNS: FormId = FormId(0x0009_0A73);
