@@ -284,6 +284,26 @@ impl Mines {
         let Some(kinds) = self.kinds.as_ref() else { return 0 };
         sim.world.non_actor_created().filter(|(_, r)| !r.deleted() && r.enabled() && kinds.contains(&r.base) && r.extra.owner == Some(owner)).count()
     }
+
+    /// Live armed mines in the loaded cells and their positions (game space).
+    pub fn live_entries(&self) -> impl Iterator<Item = (FormId, V3)> + '_ {
+        self.live.iter().map(|(&id, &pos)| (id, pos))
+    }
+
+    /// Where live mine `mine` lies now (game space).
+    pub fn pos(&self, mine: FormId) -> Option<V3> {
+        self.live.get(&mine).copied()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn insert_test_live(&mut self, id: FormId, pos: V3) {
+        self.live.insert(id, pos);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn remove_test_live(&mut self, id: FormId) {
+        self.live.remove(&id);
+    }
 }
 
 /// A point's distance from an actor's upright body, feet to head.
