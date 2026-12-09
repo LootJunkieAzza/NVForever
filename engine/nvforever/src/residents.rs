@@ -3801,6 +3801,7 @@ impl Core {
                         | AiEvent::Resumed { .. }
                         | AiEvent::Approach { .. }
                         | AiEvent::Follow { .. }
+                        | AiEvent::FollowNoWay { .. }
                         | AiEvent::Talk { .. }
                         | AiEvent::NoTalk { .. }
                         | AiEvent::TalkUnseen { .. }
@@ -4123,6 +4124,7 @@ fn describe(data: &GameData, world: &WorldData, e: &AiEvent) -> String {
             doors.len()
         ),
         AiEvent::CaughtUp { target, away, stop_at, .. } => format!("has caught up with {}: {away:.0} units away, stops within {stop_at:.0}", n(target)),
+        AiEvent::FollowNoWay { package, target, why, retry } => format!("finds no way after {} ({}): {why}; stands, tries again in {retry:.0}s", n(target), n(package)),
         AiEvent::NoTalk { package, why } => format!("does not talk ({}): {why}", n(package)),
         AiEvent::LeadsPlayer { package, to, away } => format!("walks the player into its trigger location ({}): {away:.0} units away, to ({:.0}, {:.0}, {:.0})", n(package), to[0], to[1], to[2]),
         AiEvent::LeadStuck { package, left } => format!("stops walking the player into its trigger location ({}): no nearer for {} s, {left:.0} units short; talks where the player stands", n(package), fnv_ai::carry::LEAD_STUCK_SECONDS),
