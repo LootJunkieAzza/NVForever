@@ -1702,6 +1702,47 @@ area they stay and say so. Whether the original's actors climb onto islands that
 records do not join is the question of observer check 279 (#3473, the Sunset
 Sarsaparilla HQ's stairs); these follow its answer.
 
+### 11.3 Issue #6806: the same goals in 0.9.x, and two doors (2026-12-09)
+
+Players' reports of builds 0.8.1 to 0.9.2 named Jean-Baptiste and trooper 3 again, and
+Harland and Boone at locked doors [observed: `fnvtool ai show / ai run / nav path / esm
+decode / script decompile`, FalloutNV.esm; the game runs of smoke
+`ai-jean-baptiste-marker-moveto` and `ai-follower-door-player-unlocked`, 2026-12-09]:
+
+- **Jean-Baptiste**: #2756's change named the space only; the goal is still the data's
+  (0, 0, 0). A script does name the marker: VFSWarehouseGovernorScript (SCPT 0x001270A5,
+  at VMS29a's `finalfightstate` 7) runs `VFSJeanBaptisteCuttingREF.MoveTo VFSJeanBaptisteMarkerREF`,
+  and the player is put at 0x0017460D in the same cell. So the marker parks him, and his
+  last package, named "stand in place", keeps him there: after the MoveTo the game logs
+  him "where its package wants it" and he stays at (0, 0, 0) with no failure. The reports
+  come from before that: the quest's packages all fail their conditions, the fallback is
+  chosen at his placement (3414, −2933, 710) in the Silver Rush, cannot be reached, and is
+  tried again every game hour. His base has No Low Level Processing, so only while his
+  cell is loaded. What the original's actor does with a Travel to a place off the navmesh
+  (stays, or walks as near as it can) is observer check
+  6806-travel-to-a-place-off-the-navmesh; the engine keeps setting the package aside
+  until then.
+- **Trooper 3**: unchanged from §11.2, the data's own.
+- **Harland**: `REPCONStorageRoomDoor` (0x0007F39A, in place, level 25, key 0x00094BD1)
+  is the one way out of his room in RocketLabBasement (228 triangles; with that key the
+  path to `REPCONRocketHatch` is found). He never carries the key: Davison gives it to the
+  player (INFO 0x0007EA8E, 0x000CD172), and no script unlocks the door. The line that
+  sets VMS01 `nightkinquest` to 3 (INFO 0x0008D1B3, 0x000CE19F) calls
+  `HarlandREF.EvaluatePackage`, and `REPCONHarlandRocketWalkPackageDUPLICATE000` (VMS01
+  variable 25 = 3) sends him to the rocket hatch through that door. Picked or opened with
+  the key, the door is unlocked and his walk is planned again; left locked, he stays;
+  whether or not the original lets him through is observer check
+  6806-harland-behind-the-storage-room-door.
+- **Boone**: 0x000E6A7C is a VDoor01 that opens in place (level 50, no key, no XTEL, no
+  script names it), so the issue's guess about the linked teleport door's lock does not
+  apply. It alone joins a 282-triangle pocket of Vault11c (the quarters around
+  (−284 to 1600, −3584), with the upper floor by 0x000EA812) to the rest: no other door,
+  edge or ledge leads in. With the player in the pocket and the door still locked the
+  game logs the reported line exactly; unlocked (as a pick or a key leaves it), Boone
+  opens it, walks through and catches up (smoke `ai-follower-door-player-unlocked`). The
+  reported lock was still on when it was logged, so how those players got into the
+  pocket is not known: observer check 6806-vault-11-quarters-pocket.
+
 ## Wave 6D-8 Live Observations (2026-11-25)
 
 - **Non-`MustComplete` script package persistence & `RemoveScriptPackage` restoration** [observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging (read-only `PrintToConsole`; zero writes to game install or Saves), catalog `tools/capture/nvse/catalogs/wave6d8_ai_crime_followers_pickpocket.json`; no DLL, PDB, or third-party source consulted, probe `w6d8_01_script_package_evp_and_remove_lifecycle`: `PROBE|w6d8_01_script_package_evp_and_remove_lifecycle|is1=1 same1=1 stEq1=1 ai1=36 is2=1 same2=1 is3=1 is4=1 is5=0 rest=1 p0v=0`]: a non-`MustComplete` script package remains active across `EvaluatePackage` (`is2=1 same2=1`) and `RemoveScriptPackage` restores the actor's base package (`is5=0 rest=1`).
