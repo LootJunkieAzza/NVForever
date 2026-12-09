@@ -374,6 +374,11 @@ pub struct RefExtra {
     /// GameDaysPassed reaches the value ([`Game::block_package`]).
     #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
     pub package_blocked: BTreeMap<FormId, f32>,
+    /// A Dialogue package of the actor's list whose conversation with the player is over
+    /// ([`Game::let_go_talked_package`]): not chosen again until ResetAI, or until its
+    /// conditions fail (#6807).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub talked_package: Option<FormId>,
     /// The current package (first) ends when GameDaysPassed reaches the second
     /// ([`Game::end_timed_packages`]): set by SetPackDuration, or when a package with a
     /// duration and no starting hour is chosen (`Game::set_package`).
@@ -3598,7 +3603,13 @@ impl<'a> Game<'a> {
             small: Default::default(),
             // Created references' trees are told from the first frame when the load
             // order's scripts use NIF block functions (docs/design/nif-blocks.md, #5247).
-            scene: crate::nif_blocks::SceneMirror::for_load_order(data.scripts_use_nif_blocks()),
+            scene: {
+                let mut scene = crate::nif_blocks::SceneMirror::for_load_order(data.scripts_use_nif_blocks());
+                for m in data.attached_models() {
+                    scene.want_model(m);
+                }
+                scene
+            },
             input: Default::default(),
             event_names: Vec::new(),
             frenzy_handlers_running: BTreeSet::new(),

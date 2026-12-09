@@ -402,6 +402,9 @@ impl TargetPicker<'_,'_,'_>{
         let mut filter = p.player.as_ref().map_or_else(Filter::default, |c| Filter::excluding(c.key()));
         // Trigger volumes do not block the view [hypothesis].
         filter.exclude_layers.insert(layers::TRIGGER);
+        // Nor does what the player's grab holds in front of the eye: the crosshair names
+        // what is beyond it (#6943).
+        filter.exclude.extend(p.world.held_key());
         let far_hit = p.world.queries().ray(eye, dir, fnv_game::functions::senses::RETICLE_REACH, &filter);
         far = far_hit.as_ref().map(|h| h.distance);
         far_limb = far_hit.as_ref().and_then(|h| reticle_target_limb(h.owner, parts, combat));
@@ -1331,7 +1334,11 @@ pub(crate) fn activate(
     };
     let a = match done {
         Ok(crate::script::ByHand::Default(a)) => {
-            sounds.write(crate::world_sounds::Activated { reference: t.form_id });
+            // Locked: nothing opened, so no open or activation sound; the lock's own
+            // sound comes from the lockpicking menu (#6980).
+            if !matches!(a.outcome, Outcome::Locked { .. }) {
+                sounds.write(crate::world_sounds::Activated { reference: t.form_id });
+            }
             if t.action == Action::Drink {
                 info!("activate 0x{:08X} {}: the player drinks from it", t.form_id, t.name);
             }
