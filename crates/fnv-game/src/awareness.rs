@@ -1999,8 +1999,8 @@ pub fn start_combat(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> 
 /// caller going back to non-hostile]. [hypothesis] A target behind a load door is past
 /// that reach at once, so the order has no lasting effect. The original was not watched
 /// doing this: observer check 6937-tabitha-booth-startcombat-across-spaces.
-/// BMDJBoothEntryScript (FalloutNV.esm SCPT 0x000EC069) runs `TabithaREF.StartCombat
-/// player` with no check of the quest. After the peaceful ending Tabitha walks off
+/// BMDJBoothEntryScript (FalloutNV.esm SCPT 0x000EC069) has Tabitha start
+/// combat with the player, with no check of the quest. After the peaceful ending Tabitha walks off
 /// outdoors behind Rhonda. A player entering the booth upstairs in the broadcast
 /// building made her hostile from outside, and she came back to attack [observed: player
 /// report R-7H8PVR5G]. While she is still in the building, the order starts the fight as

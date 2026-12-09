@@ -2858,7 +2858,7 @@ fn start_combat_ignores_allies_and_friends_unless_frenzied() {
 
 #[test]
 fn start_combat_from_another_space_does_nothing() {
-    // #6937: BMDJBoothEntryScript's `TabithaREF.StartCombat player` ran with the player in
+    // #6937: BMDJBoothEntryScript had Tabitha start combat with the player while the player was in
     // the broadcast building and Tabitha outdoors after the peaceful ending, and she came
     // back to fight. An order across spaces is dropped; within the space it still works.
     const START_COMBAT: u16 = 0x1016;
