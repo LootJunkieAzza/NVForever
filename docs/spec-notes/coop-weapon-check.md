@@ -14,8 +14,14 @@ player's items of a form type into a container (`RemoveAllTypedItems`).
   scripts; the strip filter has no test against the data yet].
 - A guest's own weapons are kept in the checkpoint container and given back when the guest
   leaves the place or the host's story gives them back [design].
-- A guest that stops being a guest (it leaves the host, or the link is gone) inside Dead Money's
-  checkpoint gets its items back with the rest: the strip's own give-back is the host's story, which
-  a game that is no guest never plays. The items are missing only while the guest is in the add-on
-  with the host: the add-on's gear the host's story handed it (the collar, the jumpsuit) goes first [design].
+- A guest that really leaves a host's game (it leaves the lobby, goes to the main menu, quits,
+  loads another save, the host ends the lobby or the link is gone) inside Dead Money's checkpoint
+  gets its items back with the rest, before its leaving autosave is written: the strip's own
+  give-back is the host's story, which a game that is no guest never plays. The add-on's gear the
+  host's story handed it (the collar, the jumpsuit) goes first [design].
+- Only a real leave does that. A solo load of a guest's save made inside the Sierra Madre keeps
+  the strip and the collar: the items come back at the way out, as in the base game. The run a
+  load starts while its carried join is not answered yet, and a run whose join failed, are no
+  leave either; a run that was never in a host's game gets back only its casino weapons [design,
+  owner 2026-12-09].
 - Single player is unchanged: this runs only with the co-op effects set (the host in a session).

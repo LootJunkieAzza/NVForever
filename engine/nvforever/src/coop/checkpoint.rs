@@ -20,8 +20,11 @@
 //! the next frame that has one); a member that leaves on its own gets them at the door out: its
 //! game's place is outdoors again after being in (`fnv_game::Game::coop_checked` held
 //! something), also when the hand-over came while it was still outdoors. A player that
-//! stops being a guest (it left co-op, or the link is gone) gets everything back
-//! at once, and what a save holds is held again after loading ([`settle`], [`adopt`]).
+//! really leaves a host's game (it left the lobby, or the link is gone) gets everything back
+//! at once, Dead Money's strip too, before its leaving save ([`check_out_on_leave`]); a run
+//! that was never in a host's game (a solo load of a guest's save) gets back only its weapons,
+//! and one whose join is not answered yet nothing ([`not_guest_back`]). What a save holds is
+//! held again after loading ([`settle`], [`adopt`]).
 //!
 //! **Only weapon checks.** The party is for typed hand-overs (`RemoveAllTypedItems` with a
 //! type code); Dead Money's whole-gear strip (`RemoveAllItems`) is no weapon check and
@@ -175,22 +178,75 @@ pub(super) fn skip_host_part(held: bool, from_host: bool) -> bool {
     held && !from_host
 }
 
+/// What a game that is not a guest this frame gets back of what the checkpoints hold of its.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum NotGuestBack {
+    /// Nothing: this run handed its lobby to the run a load starts, or a join is on its way.
+    Nothing,
+    /// Only the weapon holds (a casino's): a run that was never in a host's game, as a solo
+    /// load of a guest's save. Dead Money's strip stays, collar and all: its items come back
+    /// at the way out, as in the base game [design, owner 2026-12-09].
+    Weapons,
+    /// Everything ([`fnv_game::Game::coop_check_out_all`]): a real leave from a host's game.
+    All,
+}
+
+/// [`NotGuestBack`] of a game that is not a guest this frame: `handed_off`, this run handed
+/// its lobby to the run a load starts; `join_pending`, a join (a load's carried one among
+/// them) has not been answered yet; `was_in_hosts_game`, the host welcomed this run (its own
+/// game is kept apart, `nvf_play::save::SoloBase`), so it is a guest that left.
+pub(super) fn not_guest_back(handed_off: bool, join_pending: bool, was_in_hosts_game: bool) -> NotGuestBack {
+    if handed_off || join_pending {
+        NotGuestBack::Nothing
+    } else if was_in_hosts_game {
+        NotGuestBack::All
+    } else {
+        NotGuestBack::Weapons
+    }
+}
+
+/// A real leave from a host's game: every checkpoint gives this player its own back (the
+/// add-on's gear the host's story handed it goes first), before anything saves the character
+/// ([`super::leave::guest_leaves`]) or the game plays on without the host.
+pub(super) fn check_out_on_leave(coop: &mut Coop, rt: &mut nvf_play::script::Runtime, sim: &mut nvf_play::sim::SimState) {
+    coop.repl.held_typed.clear();
+    coop.repl.host_held.clear();
+    if rt.game.coop_checked.is_empty() && rt.game.coop_checkpoint_gear.is_empty() {
+        return;
+    }
+    let n = nvf_play::script::with_world(rt, sim, |rt| rt.game.coop_check_out_all());
+    info!("co-op: this player leaves the host's game: every checkpoint gives its own back: {n} item(s)");
+}
+
 /// A guest: the weapons its game handed over at a casino's container come back at the door
 /// out, when its game is outdoors again after being in (a member who leaves before the host
-/// does); all of them when this player is not a guest any more.
-pub(super) fn guest_checkout(mut coop: ResMut<Coop>, loc: Option<Res<Location>>, mut script: Option<ResMut<ScriptState>>, sim: Option<ResMut<nvf_play::sim::SimState>>) {
+/// does); all of them when this player left a host's game ([`not_guest_back`]).
+pub(super) fn guest_checkout(
+    mut coop: ResMut<Coop>,
+    loc: Option<Res<Location>>,
+    mut script: Option<ResMut<ScriptState>>,
+    sim: Option<ResMut<nvf_play::sim::SimState>>,
+    solo: Option<Res<nvf_play::save::SoloBase>>,
+) {
     let (Some(loc), Some(rt), Some(mut sim)) = (loc, script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim) else { return };
     if !coop.is_guest() {
-        // A load that hands the lobby to the new run (or rejoins it) is no leaving.
-        if coop.handed_off {
-            return;
+        let join_pending = matches!(coop.joining, nvf_play::lobby::Joining::Finding | nvf_play::lobby::Joining::Found);
+        let was_in_hosts_game = solo.as_deref().is_some_and(|s| s.0.is_some());
+        match not_guest_back(coop.handed_off, join_pending, was_in_hosts_game) {
+            NotGuestBack::Nothing => {}
+            NotGuestBack::All => check_out_on_leave(&mut coop, rt, &mut sim),
+            NotGuestBack::Weapons => {
+                coop.repl.held_typed.clear();
+                coop.repl.host_held.clear();
+                if rt.game.coop_checked.is_empty() {
+                    return;
+                }
+                for container in rt.game.coop_weapon_holds() {
+                    let n = nvf_play::script::with_world(rt, &mut sim, |rt| rt.game.coop_check_out(container));
+                    info!("co-op: this game is no guest in a host's game: the weapon check {container} gives its own back: {n} item(s)");
+                }
+            }
         }
-        if !rt.game.coop_checked.is_empty() {
-            let n = nvf_play::script::with_world(rt, &mut sim, |rt| rt.game.coop_check_out_all());
-            info!("co-op: this player is not a guest any more: every checkpoint gives its own back: {n} item(s)");
-        }
-        coop.repl.held_typed.clear();
-        coop.repl.host_held.clear();
         return;
     }
     // Only weapon holds: Dead Money's strip containers give their own back (their story's).
@@ -276,6 +332,26 @@ mod tests {
 
     fn ids(v: &[(u8, Effect)]) -> Vec<u8> {
         v.iter().map(|(i, _)| *i).collect()
+    }
+
+    #[test]
+    fn a_load_whose_carried_join_is_not_answered_yet_gives_nothing_back() {
+        // The run a guest's load starts: its join is on its way, the host has not welcomed it.
+        assert_eq!(not_guest_back(false, true, false), NotGuestBack::Nothing);
+        // The run that handed its lobby to that one.
+        assert_eq!(not_guest_back(true, false, true), NotGuestBack::Nothing);
+    }
+
+    #[test]
+    fn a_solo_load_of_a_save_made_inside_the_sierra_madre_keeps_the_strip_and_the_collar() {
+        // No lobby, no join: only a casino's weapons come back; Dead Money's strip and the
+        // add-on's gear stay for the way out (`coop_check_out_all` is not called).
+        assert_eq!(not_guest_back(false, false, false), NotGuestBack::Weapons);
+    }
+
+    #[test]
+    fn only_a_real_leave_from_a_hosts_game_gives_everything_back() {
+        assert_eq!(not_guest_back(false, false, true), NotGuestBack::All);
     }
 
     #[test]

@@ -530,8 +530,18 @@ fn dead_moneys_gear_stays_in_the_sierra_madre() {
     assert_eq!(held(&mut loaded, pistol), 1, "loaded: the guest's own pistol is back");
     assert!(held(&mut loaded, jumpsuit) > 0, "loaded: the jumpsuit is the guest's now");
 
-    // A guest that leaves the host inside the Sierra Madre (no way out played): once it is
-    // no guest any more, everything every checkpoint holds, the strip's too, is given back.
+    // The same save loaded solo (no host, no join): a run that was never in a host's game
+    // gives back only its weapon checks' holds; the strip is none, so nothing changes: the
+    // pistol stays in the checkpoint and the collar on, for the way out [design, owner 2026-12-09].
+    let mut solo = Game::restore(&l.data, World::restore(&l.forms, &l.refs, &back.sim).unwrap(), saver.cfg, &back).unwrap();
+    assert!(!solo.coop_checked.is_empty(), "solo: the save holds the strip");
+    assert!(solo.coop_weapon_holds().is_empty(), "solo: the strip is no weapon hold, nothing to give back");
+    assert_eq!(held(&mut solo, pistol), 0, "solo: the pistol is still in the checkpoint");
+    assert!(held(&mut solo, collar) > 0, "solo: the collar is still on");
+    assert!(solo.coop_checked.contains_key(&DM_CHECKPOINT) && !solo.coop_checkpoint_gear.is_empty(), "solo: the checkpoint's records are kept");
+
+    // A guest that really leaves the host inside the Sierra Madre (no way out played): everything
+    // every checkpoint holds, the strip's too, is given back (before its leaving save).
     let mut leaver = Game::restore(&l.data, World::restore(&l.forms, &l.refs, &back.sim).unwrap(), saver.cfg, &back).unwrap();
     assert_eq!(held(&mut leaver, pistol), 0, "left: the pistol is in the checkpoint");
     assert!(held(&mut leaver, collar) > 0, "left: the collar is still on before");

@@ -700,7 +700,9 @@ impl crate::game::GameSnapshot {
         }
         Character::of(&now.player).put_on(&mut self.player);
         // The checkpoints' records go with the inventory they were taken from:
-        // a guest saved inside the Sierra Madre has its items back at the way out.
+        // a guest saved inside the Sierra Madre has its items back at the way out
+        // (a solo load of that save keeps them held; only a real leave from a host's
+        // game gives them back at once, before its save: `Game::coop_check_out_all`).
         self.coop_checked = now.coop_checked.clone();
         self.coop_checkpoint_gear = now.coop_checkpoint_gear.clone();
         // The player's effects as they are now, numbered after this game's own.
@@ -1413,8 +1415,10 @@ impl Game<'_> {
         took
     }
 
-    /// Give this player back everything every checkpoint holds of its (it left co-op, or the
-    /// link is gone: nobody else will); how many. Dead Money's whole-gear strip container
+    /// Give this player back everything every checkpoint holds of its; how many. Only for a
+    /// real leave from a host's game (it left the lobby, or the link to the host is gone:
+    /// nobody else will); a solo load of a guest's save does not call it, so a save made inside
+    /// the Sierra Madre keeps the strip and the collar [design, owner 2026-12-09]. Dead Money's whole-gear strip container
     /// is one of them: its own return is the host's story (SCPT 0x01013FB4), which a player
     /// that is no guest any more never plays, so what it holds comes back with the rest
     /// [design: a guest keeps its items when it leaves a host; they are missing only while
@@ -1435,7 +1439,9 @@ impl Game<'_> {
                 taken_off.push(format!("{} x{}", self.data.name(item), n.max(1)));
             }
         }
-        tracing::info!("co-op: the add-on's gear taken off this player as it leaves: {} item(s): {}", taken_off.len(), taken_off.join(", "));
+        if !taken_off.is_empty() {
+            tracing::info!("co-op: the add-on's gear taken off this player as it leaves: {} item(s): {}", taken_off.len(), taken_off.join(", "));
+        }
         let all: Vec<FormId> = self.coop_checked.keys().copied().collect();
         all.into_iter().map(|c| self.coop_check_out(c)).sum()
     }
