@@ -101,6 +101,9 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// tables' views), which an older build would ignore without saying so.
 /// 198 adds the host's lobby settings, every row by key ([`crate::repl::Effect::Lobby`],
 /// tag 11), which an older guest cannot unpack.
+/// 199: the host's difficulty lock (`difficulty-lock`, and `difficulty-lock-custom` while it
+/// is Custom) is two more lobby rows; a 198 guest drops the keys it does not know, so a 198
+/// guest and a 199 host refuse each other.
 /// 202: a player's dropped item carries what its inventory entry does (`repl::ItemData`:
 /// condition, mods, saved magazine, owner) in `Loose::Dropped`, `Loose::Refused` and
 /// `Value::Item`, and the trade's messages name the units they mean (condition, mods); a
