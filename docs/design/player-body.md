@@ -162,8 +162,8 @@ point].
   holstering moves the offset in a straight line between the two at most 25 units per
   1/60 s, so the move takes as long at any frame rate; it moves in first person too, so
   a change of view finds it in place.
-- Aiming spot (the switch "Closer camera while aiming", on for the owner's test; the owner
-  2026-12-08, #6536): in third person, Block held with a gun drawn brings the camera in
+- Aiming spot (the switch "Closer camera while aiming", off by default until the owner
+  decides, docs/owner-review.md; the owner 2026-12-08, #6536): in third person, Block held with a gun drawn brings the camera in
   close behind the right shoulder, looking past it: 35 right, 5 up and 70 behind by
   default (Aiming camera sideways, height and distance), never farther than the wheel's
   distance, the head and shoulder large at the lower left of the picture and the crosshair
