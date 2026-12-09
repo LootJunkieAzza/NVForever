@@ -848,6 +848,33 @@ fn an_alert_actor_that_never_fought_reads_search_and_no_target() {
     assert!(g.draws_weapon(raider) && g.alert_stance(raider), "it still draws its weapon");
 }
 
+/// GetPCDetectionState, as a script reads it.
+fn pc_detection_state(g: &mut Game) -> f64 {
+    match g.run_query("Begin Function { }\nSetFunctionValue (GetPCDetectionState)\nEnd\n", Default::default()).unwrap() {
+        fnv_script::vm::XVal::Num(x) => x,
+        other => panic!("GetPCDetectionState: {other:?}"),
+    }
+}
+
+#[test]
+fn get_pc_detection_state_reads_danger_when_a_friend_detects_the_player_more_surely_than_the_enemy() {
+    // #7052: the watchman (the player's faction, not fighting) is surer of the player than
+    // the raider fighting it; any detector fighting the player makes DANGER (3), not only
+    // the highest one.
+    let f = fixture();
+    let mut g = game(&f);
+    let (raider, watchman, player) = (FormId(RAIDER_REF), FormId(WATCHMAN_REF), FormId::PLAYER_REF);
+    let sure = Detection { value: 50.0, band: Band::Detected, ..Detection::default() };
+    g.detection.record(watchman, player, sure, g.time);
+    assert_eq!(pc_detection_state(&mut g), 2.0, "detected by a friend alone");
+    measured_fight(&mut g, raider, player);
+    g.detection.record(watchman, player, sure, g.time);
+    assert_eq!(g.combat_target_of(raider), Some(player));
+    assert_ne!(g.combat_target_of(watchman), Some(player));
+    assert_eq!(g.detection.highest(player).map(|(who, _)| who), Some(watchman), "the friend scores highest");
+    assert_eq!(pc_detection_state(&mut g), 3.0, "the raider fighting the player is danger");
+}
+
 // ---- targets the engine no longer measures (#3390) ---------------------------------------
 
 /// One engine round `dt` seconds on: `pairs` measured (detector, target, band), the other
