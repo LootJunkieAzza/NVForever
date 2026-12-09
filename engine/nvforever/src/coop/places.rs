@@ -460,6 +460,46 @@ mod tests {
     }
 
     #[test]
+    fn a_guest_behind_a_loading_screen_is_kept_in_a_cell_the_host_is_not_in() {
+        // The guest joins beside the host in the house and is kept there.
+        let (mut pl, mut saved) = (Places::default(), SavedPlaces::default());
+        let host = Some((HOUSE, [0.0, 0.0, 0.0]));
+        const SALOON: Place = Place::Interior(0x0010_6185);
+        pl.asks.push((1, 77, true));
+        host_step(&mut pl, &mut saved, &[seen(1, HOUSE, 40.0)], host, &ok, 0.0);
+        assert_eq!(saved.get(77).map(|s| (s.interior, s.cell)), Some((true, 0x0010_4C2B)));
+        // Behind its loading screen it still reports the house; out of it, it stands in
+        // another interior, which the host has not loaded: kept there at once.
+        host_step(&mut pl, &mut saved, &[seen(1, HOUSE, 40.0)], host, &ok, 26.0);
+        host_step(&mut pl, &mut saved, &[seen(1, SALOON, -4.0)], host, &ok, 28.0);
+        assert_eq!(saved.get(77), Some(saved_of(SALOON, [-4.0, 0.0, 10.0], 1.0)));
+    }
+
+    #[test]
+    fn a_guest_that_turned_sharing_off_in_the_lobby_is_kept_where_it_was_until_it_shares_again() {
+        let (mut pl, mut saved) = (Places::default(), SavedPlaces::default());
+        let host = Some((HOUSE, [0.0, 0.0, 0.0]));
+        const SALOON: Place = Place::Interior(0x0010_6185);
+        pl.asks.push((1, 77, true));
+        host_step(&mut pl, &mut saved, &[seen(1, HOUSE, 40.0)], host, &ok, 0.0);
+        // Six seconds on its lobby turns quest sync off, then it travels: the place kept
+        // stays the house, however long it stands elsewhere.
+        pl.asks.push((1, 77, false));
+        host_step(&mut pl, &mut saved, &[seen(1, HOUSE, 40.0)], host, &ok, 6.0);
+        host_step(&mut pl, &mut saved, &[seen(1, SALOON, -4.0)], host, &ok, 28.0);
+        host_step(&mut pl, &mut saved, &[seen(1, SALOON, -4.0)], host, &ok, 120.0);
+        assert_eq!(saved.get(77).map(|s| (s.interior, s.cell)), Some((true, 0x0010_4C2B)));
+        // Sharing again is a join choice like the first: answered with the place kept, and
+        // recorded on after the wait (it does not go back there by itself).
+        pl.asks.push((1, 77, true));
+        let out = host_step(&mut pl, &mut saved, &[seen(1, SALOON, -4.0)], host, &ok, 130.0);
+        assert_eq!(out.len(), 1);
+        assert_eq!(saved.get(77).map(|s| s.cell), Some(0x0010_4C2B));
+        host_step(&mut pl, &mut saved, &[seen(1, SALOON, -4.0)], host, &ok, 130.0 + ARM_MAX);
+        assert_eq!(saved.get(77).map(|s| (s.interior, s.cell)), Some((true, 0x0010_6185)));
+    }
+
+    #[test]
     fn a_guest_that_shares_nothing_is_neither_answered_nor_kept() {
         let (mut pl, mut saved) = (Places::default(), SavedPlaces::default());
         pl.asks.push((1, 3, false));
