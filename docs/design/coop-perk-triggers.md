@@ -11,8 +11,8 @@ another player's stand-in actor in the world.
 and the `--formid` or `--edid` named at each fact; `fnvtool esm inventory FalloutNV.esm`
 listed the records]
 
-- The Wild Wasteland perk is a trait: `--formid 000ED568` (PERK `WildWasteland`), DATA's
-  first byte is 1 [documented: the PERK DATA layout, [chargen](../spec-notes/chargen.md)].
+- The Wild Wasteland perk is a trait: `--formid 000ED568` (PERK `WildWasteland`), its DATA
+  marks it as a trait [documented: the PERK DATA layout, [chargen](../spec-notes/chargen.md)].
 - A quest script enables `WildWastelandEnabler`: `--edid PerkWildWasteland` (QUST
   0x000ED567) names the script 0x000ED510; `--edid WildWastelandQuestScript` has a GameMode
   block that asks `player.HasPerk` for the perk and enables or disables
