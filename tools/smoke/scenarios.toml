@@ -13291,12 +13291,13 @@ env = { NVFOREVER_HOME = "save-temp-clone-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700", "--no-voice"]
 run_seconds = 26
 expect = [
-  { re = 'console: PlaceAtMe on player >> 0x[0-9A-F]{8}', label = "the clone is placed at the player" },
+  { re = 'console: ref tc6808 = TempCloneForm XMarkerHeading 1 >> 0x00FE', label = "TempCloneForm makes the clone" },
+  { re = 'console: player\.placeatme tc6808 1 >> 0xFF[0-9A-F]{6}', label = "the clone is placed at the player" },
   { text = "save: left out 1 placed reference(s) of temporary cloned bases", label = "the save says it left the clone's reference out" },
   { re = 'save: wrote .*smoke-temp-clone\.nvfsave \(manual', label = "the save is written" },
   { text = "is not supported yet", count = 0, label = "no save refused over the clone" },
 ]
-order = [["console: PlaceAtMe on player", "save: left out 1 placed reference", "save: wrote"]]
+order = [["console: player.placeatme tc6808 1 >>", "save: left out 1 placed reference", "save: wrote"]]
 
 [[scenario]]
 name = "save-temp-clone-load"
