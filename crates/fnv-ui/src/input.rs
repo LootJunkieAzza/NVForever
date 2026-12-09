@@ -721,16 +721,12 @@ impl Pointer {
         self.over = new;
     }
 
-    /// Whether a key may act on this tile: shown and a target [hypothesis: as the pointer;
-    /// a disabled button's `target` is 0 (the button_basic prefab copies `_enabled`)].
-    fn takes_keys(ui: &Ui, t: TileId) -> bool {
-        ui.is_live(t) && shown(ui, t) && targets(ui, t)
-    }
-
     /// Whether a key may act on this tile: shown and a target, the rule of [`targets`] —
     /// a `<hotrect>` that omits `<target>` is a target too (#6529, #6496; the WMM
-    /// `WMMTrigger.xml` case), so the key path needs no rule of its own.
-    fn takes_pc_key(ui: &Ui, t: TileId) -> bool {
+    /// `WMMTrigger.xml` case), so the key path needs no rule of its own [hypothesis: as the
+    /// pointer; a disabled button has `target` 0 (the button_basic prefab copies
+    /// `_enabled`)].
+    fn takes_keys(ui: &Ui, t: TileId) -> bool {
         ui.is_live(t) && shown(ui, t) && targets(ui, t)
     }
 
@@ -742,7 +738,7 @@ impl Pointer {
         let Some(name) = ui.tile(menu).get(&pc_button_trait(key)).map(Value::text) else { return };
         let name = name.trim().to_string();
         match ui.resolve(menu, &crate::expr::Src::Named(name.clone())) {
-            Some(t) if t != menu && Self::takes_pc_key(ui, t) => {
+            Some(t) if t != menu && Self::takes_keys(ui, t) => {
                 let c = self.click(ui, t, shift, By::Key(key.to_string()));
                 report.clicks.push(c);
             }
