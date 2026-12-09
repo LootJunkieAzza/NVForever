@@ -92,6 +92,28 @@ impl Default for Frame {
     }
 }
 
+/// Marks any `<rect>` in a `code_copy`-instantiated template subtree whose XML omitted
+/// `<locus>` with [`fnv_ui::input::NO_ORIGIN`] [design] so `HUDMainMenu`'s additive
+/// layout does not double-apply the wrapper's `(x, y)` onto child elements that copy
+/// `parent` coordinates (for example, HUD mod templates that wrap `<image name="meter">`
+/// inside an omitted-locus `<rect name="meter">` whose child copies `parent` `x`/`y`,
+/// such as Vanilla UI Plus (ModDB) `menus\prefabs\hudtemplates.xml`; zero DLL/source
+/// consulted). Vanilla `<image name="meter">` templates, `<rect>` templates with
+/// explicit `<locus>1</locus>`, and engine-owned top-level HUD containers remain
+/// untouched.
+fn mark_non_locus_rects(ui: &mut Ui, root: TileId) {
+    let mut stack = vec![root];
+    while let Some(id) = stack.pop() {
+        let tile = ui.tile(id);
+        let mark = tile.kind == "rect" && tile.trait_index("locus").is_none();
+        let children = tile.children.clone();
+        if mark {
+            ui.set_trait(id, fnv_ui::input::NO_ORIGIN, Value::Num(1.0));
+        }
+        stack.extend(children);
+    }
+}
+
 /// All HUD code-copy creation goes here [design]. The copies are `Origin::Code`, so
 /// the tile renderer does not draw them as mod tiles.
 /// Includes are already expanded in loaded templates [documented:
@@ -100,6 +122,7 @@ fn code_copy(ui: &mut Ui, at: &str, template: &str, name: &str) -> Option<TileId
     let tile = ui.add_code_tile_from_template(&MemSource::default(), at, template, Some(name))?;
     // Keep separate pools even when templates are missing or share names [design].
     ui.set_trait(tile, "_NVFHudTemplate", Value::Str(template.into()));
+    mark_non_locus_rects(ui, tile);
     Some(tile)
 }
 

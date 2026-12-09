@@ -170,3 +170,7 @@ path = "tests/jg8_file_hashes.rs"
 [[test]]
 name = "pp_devkit_data"
 path = "tests/pp_devkit_data.rs"
+
+[[test]]
+name = "ui_hud_template_locus"
+path = "tests/ui_hud_template_locus.rs"
