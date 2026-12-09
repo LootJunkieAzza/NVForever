@@ -3198,7 +3198,12 @@ turn is made against (§12.3): yaw to either side of straight ahead, pitch up an
     the proximity choice and ignores distance, direction and the camera radius. Remove
     it to give the head back. When the target cannot be found (no player; the actor is
     dead, hidden or not drawn near the camera) the proximity choice applies.
-  - `NoHeadLook`: the actor's head is left to its animation (it eases back first).
+  - `NoHeadLook`: the actor's head is left to its animation (it eases back first); a
+    co-op puppet has it (`coop.rs`).
+  - Lying down: an actor whose bone above the turned neck leans past 60° from upright
+    as posed this frame (`dialogue_look::Posture::Lying`: a bed, a bedroll, the
+    ground) is not tracked, a forced look neither; its head eases back to its
+    animation and tracking resumes once it is upright (#7071) [design, #6134].
 - **Without `--play`** there is no player: only actor-to-actor tracking. The free camera
   is not looked at, unless the test aid `--head-track-camera` makes it stand in for
   the player.
@@ -3264,8 +3269,8 @@ turn is made against (§12.3): yaw to either side of straight ahead, pitch up an
   systems' limits and bone chains differ (the conversation also turns `Bip01 Neck`, which
   the clavicles hang from, §12.1). One system driving the head through
   `LookOverride(LookAt::Player)` would remove all three [open].
-- Sitting, sleeping and other furniture poses: nothing marks such actors yet;
-  `NoHeadLook` is there for it. The frame of §12.3 keeps the limits sensible in such a
+- Sitting and other furniture poses: nothing marks such actors yet (lying down is read
+  from the pose, §12.3, #7071). The frame of §12.3 keeps the limits sensible in such a
   pose, with the pitch limits widened by the lean [observed: smoke `head-look-seated`,
   Doc Mitchell seated in the opening: on "Whoa, easy there" (`VCG01DocWhoaThere`) his
   head stopped 31° below the player's eyes with the limits against the spine, 0° with
