@@ -76,6 +76,7 @@ macro_rules! main_rect {
 // The tiles the model writes and the input reads, by path [documented: map_menu.xml].
 const BACKGROUND: &str = glow!("MM_Background");
 const TABLINE: &str = glow!("MM_Tabline");
+const HEADLINE_RECT: &str = main_rect!("MM_HeadlineRect");
 const TITLE: &str = main_rect!("MM_HeadlineRect/MM_Headline_Title");
 const LINE: &str = main_rect!("MM_HeadlineRect/MM_Headline_h2");
 const PLACE: &str = main_rect!("MM_HeadlineRect/MM_Headline_LocationInfo");
@@ -824,6 +825,54 @@ fn map_picture_piece(ui: &Ui, clip: &str, picture: &str) -> Option<Piece> {
 /// `MapMarkerTemplate` resolves them [documented: map_menu.xml] (`super::draw::device_brightness`).
 pub(super) fn keeps_file_brightness(ui: &Ui, tile: TileId) -> bool {
     ui.tile(tile).name.eq_ignore_ascii_case(MARKER_ROW)
+}
+
+/// Keep Local Map tiles and picture clipped below `MM_HeadlineRect` and above `MM_Tabline` when
+/// an overhaul UI layout (e.g. VUI+) extends `MM_LocalMap_ClipWindow` under the top date/place
+/// bar or bottom tab bar. Leaves non-overlapping (vanilla) layouts untouched.
+fn clip_local_map_against_chrome(ui: &Ui, pieces: &mut [Piece]) {
+    let Some(local_clip) = ui.find_tile(LOCAL_CLIP).filter(|&t| shown_up(ui, t)) else { return };
+    let (cx, cy) = origin(ui, local_clip);
+    let (cw, ch) = (num(ui, local_clip, "width"), num(ui, local_clip, "height"));
+    if cw <= 0.0 || ch <= 0.0 {
+        return;
+    }
+    let (c_left, c_right, c_top, c_bottom) = (cx, cx + cw, cy, cy + ch);
+    let mut min_top = c_top;
+    if let Some(hl) = ui.find_tile(HEADLINE_RECT).filter(|&t| shown_up(ui, t)) {
+        let (hx, hy) = origin(ui, hl);
+        let (hw, hh) = (num(ui, hl, "width"), num(ui, hl, "height"));
+        let hl_bottom = hy + hh;
+        if hw > 0.0 && hh > 0.0 && hx < c_right && hx + hw > c_left && hy <= c_top && hl_bottom > min_top && hl_bottom < c_bottom {
+            min_top = hl_bottom;
+        }
+    }
+    let mut max_bottom = c_bottom;
+    if let Some(tl) = ui.find_tile(TABLINE).filter(|&t| shown_up(ui, t)) {
+        let (tx, ty) = origin(ui, tl);
+        let (tw, th) = (num(ui, tl, "width"), num(ui, tl, "height"));
+        if tw > 0.0 && th > 0.0 && tx < c_right && tx + tw > c_left && ty > min_top && ty < max_bottom && ty + th >= c_bottom {
+            max_bottom = ty;
+        }
+    }
+    if min_top == c_top && max_bottom == c_bottom {
+        return;
+    }
+    let band = super::layout::Rect { left: c_left, top: min_top, width: cw, height: (max_bottom - min_top).max(0.0) };
+    for piece in pieces.iter_mut() {
+        if piece.tile == local_clip || stats_menu::inside(ui, piece.tile, local_clip) {
+            piece.clip = Some(match piece.clip {
+                Some(prev) => {
+                    let left = prev.left.max(band.left);
+                    let top = prev.top.max(band.top);
+                    let right = (prev.left + prev.width).min(band.left + band.width);
+                    let bottom = (prev.top + prev.height).min(band.top + band.height);
+                    super::layout::Rect { left, top, width: (right - left).max(0.0), height: (bottom - top).max(0.0) }
+                }
+                None => band,
+            });
+        }
+    }
 }
 
 /// `pieces` (in drawing order, by depth) with the map's picture ([`map_picture_piece`]) among
@@ -1932,6 +1981,9 @@ pub(crate) fn page(ui: &mut Ui, new: Option<Shown>, late: bool, tiles: &mut MapT
             let paths = world.paths();
             pieces = with_map_picture(ui, pieces, map_picture_piece(ui, paths.clip, paths.picture));
             pieces = with_map_companions(ui, pieces, map_companion_pieces(ui, world));
+            if world.local {
+                clip_local_map_against_chrome(ui, &mut pieces);
+            }
         }
         let places = tab_places(ui, &w.tabs);
         if w.places_told.as_ref() != Some(&places) {
@@ -4544,5 +4596,68 @@ mod tests {
         let marker_in = list::child(&inboard, bar_in, list::MARKER).unwrap();
         assert_eq!(inboard.tile(bar_in).get(fnv_ui::input::OUTSIDE_CLIP), None);
         assert_eq!(inboard.tile(marker_in).get(fnv_ui::input::OUTSIDE_CLIP), None);
+    }
+
+    #[test]
+    fn local_map_clips_below_overlapping_headline_and_above_tabline_without_changing_vanilla() {
+        let make_ui = |clip_y: f32, clip_h: f32| {
+            let mut ui = Ui::new();
+            let xml = format!(
+                r#"<menu name="MapMenu">
+                  <rect name="GLOW_BRANCH">
+                    <rect name="MM_MainRect">
+                      <width>800</width><height>600</height>
+                      <rect name="MM_HeadlineRect">
+                        <x>0</x><y>0</y><width>800</width><height>60</height>
+                        <text name="MM_Headline_TimeDateInfo"><x>600</x><y>16</y><string>10.18.77, 14:45</string></text>
+                      </rect>
+                      <rect name="MM_LocalMap_ClipWindow">
+                        <clipwindow>1</clipwindow><x>0</x><y>{clip_y}</y><width>800</width><height>{clip_h}</height>
+                        <hotrect name="MM_LocalMap_ParentImage">
+                          <clips>1</clips><x>0</x><y>0</y><width>800</width><height>{clip_h}</height><filename>nvf:local_map</filename>
+                        </hotrect>
+                        <image name="LocalMarker"><clips>1</clips><x>620</x><y>10</y><width>24</width><height>24</height><filename>marker.dds</filename></image>
+                      </rect>
+                    </rect>
+                    <rect name="MM_Tabline"><x>0</x><y>580</y><width>800</width><height>50</height></rect>
+                  </rect>
+                </menu>"#
+            );
+            let src = fnv_ui::MemSource::default().with(r"menus\main\map_menu.xml", &xml);
+            ui.load_menu(&src, r"menus\main\map_menu.xml").unwrap();
+            ui.update();
+            ui
+        };
+
+        // VUI+ extends MM_LocalMap_ClipWindow up to y=4 (inside MM_HeadlineRect 0..60) and down over MM_Tabline (580).
+        let ui_overhaul = make_ui(4.0, 616.0);
+        let marker = ui_overhaul.find_tile(main_rect!("MM_LocalMap_ClipWindow/LocalMarker")).unwrap();
+        let mut pieces = vec![
+            map_picture_piece(&ui_overhaul, LOCAL_CLIP, LOCAL_PICTURE).unwrap(),
+            Piece {
+                tile: marker,
+                look: Look::Picture { name: "marker.dds".into(), source: Source::Own, fit: Fit::Stretch },
+                rect: super::super::layout::Rect { left: 620.0, top: 14.0, width: 24.0, height: 24.0 },
+                clip: Some(super::super::layout::Rect { left: 0.0, top: 4.0, width: 800.0, height: 616.0 }),
+                colour: [1.0; 4],
+                depth: 0.0,
+                tex: None,
+                turn: None,
+                crop: None,
+            },
+        ];
+        clip_local_map_against_chrome(&ui_overhaul, &mut pieces);
+        for piece in &pieces {
+            let clip = piece.clip.expect("clipped");
+            assert_eq!(clip.top, 60.0, "clipped below MM_HeadlineRect bottom");
+            assert_eq!(clip.top + clip.height, 580.0, "clipped above MM_Tabline top");
+        }
+
+        // Vanilla places MM_LocalMap_ClipWindow strictly between MM_HeadlineRect (60) and MM_Tabline (580): unchanged.
+        let ui_vanilla = make_ui(60.0, 520.0);
+        let mut vanilla_pieces = vec![map_picture_piece(&ui_vanilla, LOCAL_CLIP, LOCAL_PICTURE).unwrap()];
+        let before = vanilla_pieces[0].clip;
+        clip_local_map_against_chrome(&ui_vanilla, &mut vanilla_pieces);
+        assert_eq!(vanilla_pieces[0].clip, before);
     }
 }
