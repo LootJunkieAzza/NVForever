@@ -1012,6 +1012,9 @@ fn apply_given(g: &mut Game, gv: &Given) -> Result<(), String> {
             if let Some(t) = talked_to_pc {
                 g.extra.entry(r).or_default().talked_to_pc = *t;
             }
+            // As script Lock/Unlock do: Lock writes the reference's own lock, Unlock the
+            // source lock (`World::lock_source`) [hypothesis, #2538]; a package's lock
+            // flag locks the source instead (#7050), but this input stands for a script's.
             match locked {
                 Some(true) => g.world.lock(r, None).map_err(|e| e.to_string())?,
                 Some(false) => g.world.unlock(r).map_err(|e| e.to_string())?,
