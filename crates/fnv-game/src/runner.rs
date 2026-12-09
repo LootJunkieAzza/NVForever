@@ -1696,7 +1696,7 @@ fn step(g: &mut Game, st: &mut RunState, a: &Action) -> Result<Observed, String>
             let target = match def.target.map(|t| t.kind) {
                 Some(TargetKind::Reference(Some(r))) => r,
                 Some(TargetKind::LinkedReference) => {
-                    g.world.placed.get(a).and_then(|r| r.linked).ok_or_else(|| format!("{} has no linked reference to talk to", g.data.name(a)))?
+                    g.linked_ref(a).ok_or_else(|| format!("{} has no linked reference to talk to", g.data.name(a)))?
                 }
                 _ => return Err(format!("{} names no reference to talk to", g.data.name(p))),
             };

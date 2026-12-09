@@ -279,7 +279,8 @@ impl Game<'_> {
     /// when it names nobody to shoot.
     pub fn package_weapon_use(&self, actor: FormId, package: FormId) -> Option<WeaponUse> {
         let def = self.package_def(&package).filter(|d| d.ty == PackageType::UseWeapon)?;
-        let linked = || self.world.placed.get(actor).and_then(|r| r.linked);
+        // SetLinkedReference's link first, as for the package's other targets (#7058).
+        let linked = || self.linked_ref(actor);
         let target = match def.target2.map(|t| t.kind) {
             Some(TargetKind::Reference(Some(r))) => r,
             Some(TargetKind::LinkedReference) => linked()?,

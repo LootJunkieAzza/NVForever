@@ -720,7 +720,9 @@ in the 5C captures (layer5-captures.md §5) unless tagged:
   and `ptVATSValueParam` are integers; actor values, sex, axis, misc stats, menu modes and
   the other enumerations are codes [documented: xEdit types; the reading is ours].
 - Run on: Subject, Target, Reference (the stored reference), Combat Target (none until
-  Layer 6), Linked Reference (the subject's `XLKR`) [documented: xEdit].
+  Layer 6), Linked Reference (the subject's `XLKR`) [documented: xEdit]; a link
+  SetLinkedReference set comes first (`Game::linked_ref`) [hypothesis: as GetLinkedRef,
+  which jip-n7 observed reading that link; conditions were not probed] (#7058).
 - Chaining: a condition with the OR flag joins the next; the OR groups are joined with
   AND, so **OR binds tighter than AND** [observed: GoodspringsFleePackage's `A OR B, C`
   and SunnySmilesStayAtCurrentLocation's `D, Q, S45 OR S40 OR S20` chose as `(A OR B)

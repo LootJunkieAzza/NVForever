@@ -9547,7 +9547,8 @@ impl<'a> Game<'a> {
                 RunOn::Subject => subject,
                 RunOn::Target => target,
                 RunOn::Reference(r) => r.map(FormId),
-                RunOn::LinkedReference => subject.and_then(|s| self.world.placed.get(s)).and_then(|p| p.linked),
+                // SetLinkedReference's link first, as GetLinkedRef reads it (#7058).
+                RunOn::LinkedReference => subject.and_then(|s| self.linked_ref(s)),
                 RunOn::CombatTarget => subject.and_then(|s| self.combat_target_of(s)),
                 RunOn::Other(_) => None,
             };
