@@ -190,6 +190,16 @@ built-in fonts. Their taller lines, a 16-point news body and wider paragraph spa
 contributors' note that the news read "very squished together" (2026-11-15). egui has no
 line-height setting for Markdown text, so the room comes from the font and its size.
 
+## Themes
+
+Three looks, picked from a small dropdown under the top bar's "NVForever" title and switched
+live: **Classic** (the site's gold on dark blue, the default), **Mojave amber** and
+**Phosphor green** (square corners, capital headings, a soft glow and optional scanlines)
+[design: launcher-themes.md, #6749]. The same dropdown holds **Scanlines** (Off, Subtle,
+Strong), greyed in Classic. Both are kept in `NVForever.ini`: `[Launcher] Theme=classic|mojave|phosphor`
+(unknown or missing: Classic) and `[Launcher] Scanlines=0|1|2` (default 2). Every theme
+passes the same contrast tests (`src/theme.rs`); the Android launcher stays Classic.
+
 ## Rules it keeps
 
 - Writes only NVForever's own files (the INI, `plugins.txt`), through
