@@ -2536,6 +2536,11 @@ No NPC's own choice takes a weapon flagged Player Only or Not Used In Normal Com
   cleaver and 15 the war club instead of a tomahawk or poisoned throwing spear; Legion
   soldiers the machete (26), a gun (27) or another hand weapon instead of a throwing
   spear; one Old World Blues actor the Proton Inversal Axe instead of its thrown form.
+- **A broken weapon is never chosen** (issue #7054, `fnv_sim::World::equipment`): the
+  simulation's outfitting and AddItem review skip a weapon whose unit in use is at 0%
+  condition, as they skip broken armour (#4347), and take the best sound one [design: the
+  owner's rule of 2026-10-11 that NPCs never equip a broken weapon; what the original does
+  on review is not captured]. A weapon with no condition data counts as whole.
 - Type → prefix (`AnimType::prefix`). The ESM gives only the type (DNAM); no field names
   the clips, so the link is read from two kinds of evidence in the data [observed,
   2026-10-09]:
