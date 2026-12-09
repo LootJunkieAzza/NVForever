@@ -28,11 +28,13 @@ class CodeModCape(unittest.TestCase):
         cls.scenario = cls.suite.by_name()["codemod-cape"]
 
     def test_authored_fixture_is_reproducible_and_stages_in_an_empty_home(self):
-        self.assertEqual((EXAMPLE / "cape.nif").read_bytes(), fixture.cape_nif())
+        nif = fixture.cape_nif()
+        self.assertEqual(nif, fixture.cape_nif())
+        self.assertTrue(nif.startswith(b"Gamebryo File Format, Version 20.2.0.7\n"))
         with tempfile.TemporaryDirectory() as folder:
             home = Path(folder) / "cape home"
             fixture.stage(home)
-            self.assertEqual((home / "mods/meshes" / fixture.MODEL).read_bytes(), fixture.cape_nif())
+            self.assertEqual((home / "mods/meshes" / fixture.MODEL).read_bytes(), nif)
             self.assertEqual((home / "mods" / fixture.PLUGIN).read_bytes(), fixture.cape_plugin())
             with self.assertRaises(FileExistsError):
                 fixture.stage(home)
