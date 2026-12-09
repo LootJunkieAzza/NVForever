@@ -1591,6 +1591,15 @@ Review fixes (2026-11-09, h9x000/NVForever#6), marked `NVForever (2026-11-09)`:
 
 Upstream Bevy has no way for a thread other than the render thread to present a window.
 
+Surface copies for a presenter thread (2026-12-03, the deferred presenter,
+docs/spec-notes/deferred-present.md), in `create_surfaces`, marked
+`NVForever (2026-12-03)`: the window's surface is configured with `COPY_DST` beside
+`RENDER_ATTACHMENT` where its capabilities offer it, so a thread of its own can copy the
+finished stand-in into the window's image (`copy_texture_to_texture`, same size and format,
+no sampling, alpha kept) instead of blitting. Where the surface does not offer `COPY_DST`
+the deferred presenter falls back to the 1:1 nearest-sampled blit through sRGB views
+(`frame_gen::Blit`), which needs no extra surface usage but costs a colour-space round trip.
+
 Window changes held for one frame (2026-11-13, the DLSS Frame Generation spike, #2317), in
 `src/view/window/mod.rs`, each part marked `NVForever (2026-11-13)`:
 
