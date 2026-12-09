@@ -1290,9 +1290,11 @@ fn factions_now(g: &Game, r: FormId) -> Vec<FormId> {
     if let Some(e) = g.extra.get(&r) {
         out.extend(e.factions.keys().copied());
     }
-    out.sort();
-    out.dedup();
-    out.retain(|&f| faction_rank(g, r, f) >= 0);
+    // In the records' order (the NPC_/CREA SNAM list), the run-time additions after: the
+    // order decides a faction enemy flag against a friendly faction
+    // ([`player_enemy_of_factions`]).
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|&f| seen.insert(f) && faction_rank(g, r, f) >= 0);
     out
 }
 
@@ -1361,22 +1363,38 @@ pub fn factions_relation(g: &Game, mine: &[FormId], o: FormId) -> i64 {
     factions_between(g, mine, o, &factions_of(g, o))
 }
 
-/// Whether the player is an enemy of an actor in the factions `mine` by a faction enemy
-/// flag (SetPCEnemyOfFaction, a witnessed crime): one of `mine` is flagged, and none of
-/// the others is the player's ally or friend (`theirs`: the player's factions). A
-/// faction disguise makes such a faction the player's friend: the NCR armour's OnEquip
-/// makes PlayerFaction and ArmorNCRFactionNV friends, every NCR soldier is in
-/// ArmorNCRFactionNV too, and the disguise pulse takes sniffers near the player out of
-/// it, by its notes so that they may turn hostile to a player they think little of
-/// [observed: FalloutNV.esm's disguise scripts; hypothesis: the friendship outranks the
-/// flag, docs/spec-notes/disguises.md §3]. The flagged faction's own friendship does
-/// not count: a crime among the player's friends stays a crime.
+/// Whether the player is an enemy of an actor in the factions `mine` (in the actor's
+/// order, [`factions_of`]) by a faction enemy flag (SetPCEnemyOfFaction, a witnessed
+/// crime). The original reads it against the actor's other factions' reactions to the
+/// player's (`theirs`) [observed: the Mojave Outpost captures (#6699) and probes
+/// `w6d8_26_multifaction_precedence_and_disguise_override`, `w6d8p2_26_multifaction_swap_order`,
+/// disguises.md §3]:
+/// - another faction that is the player's **ally** keeps the peace, whatever the order;
+/// - else the **first** of the actor's factions that is either flagged or the player's
+///   friend decides: flagged first, an enemy; friend first, not. A disguised NCR trooper
+///   (NCRFactionNV before ArmorNCRFactionNV in its record) turns on the player flagged an
+///   enemy of NCRFactionNV, Ranger Ghost (ArmorNCRFactionNV first) stays a friend.
+///
+/// A flagged faction's own reaction does not count: a crime among the player's friends
+/// stays a crime.
 pub fn player_enemy_of_factions(g: &Game, mine: &[FormId], theirs: &[FormId]) -> bool {
     let enemy_of = &g.player.enemy_of;
     if enemy_of.is_empty() || !mine.iter().any(|f| enemy_of.contains(f)) {
         return false;
     }
-    !mine.iter().filter(|f| !enemy_of.contains(f)).any(|&x| theirs.iter().any(|&y| matches!(reaction(g, x, y), 2 | 3)))
+    let towards = |x: FormId, want: i64| theirs.iter().any(|&y| reaction(g, x, y) == want);
+    if mine.iter().any(|&x| !enemy_of.contains(&x) && towards(x, 2)) {
+        return false;
+    }
+    for &x in mine {
+        if enemy_of.contains(&x) {
+            return true;
+        }
+        if towards(x, 3) {
+            return false;
+        }
+    }
+    true
 }
 
 /// [`factions_relation`] with `o`'s factions given (`theirs`): reads no kept factions, so
@@ -1548,7 +1566,11 @@ flag!(set_ignore_friendly_hits, get_ignore_friendly_hits, ignore_friendly_hits);
 /// (with the level-to-player flag `level` is a thousandths multiplier of the player's
 /// level, `round(pc_level * level / 1000)`, kept within min and max when given)
 /// [observed 2026-11-25: `w6d7p2_11b_setlevel_pct_and_faction_rank_diff`]. On the player
-/// only the number changes, not the stats [documented: catalogue notes, "alters the
+/// the experience becomes the total for that level, (N − 1)((N − 2)/2 · `iXPBumpBase` +
+/// `iXPBase`) from the settings as they are now (550 at 3, 2500 at 6, 200 going down to
+/// 2; 6500 at 6 with `iXPBase` 1000), and no level-up menu opens; Max Health follows the
+/// level (5 a level, `combat`'s health formula) [observed: observer batch
+/// o37 on #6977]. Skills and other stats stay [documented: catalogue notes, "alters the
 /// level number but no stats"]. On another actor only the level changes too: its
 /// inventory is not rolled again [observed: capture ac1, 2026-10-18: three Stimpaks
 /// given to Easy Pete were still carried after SetLevel 7, and his item count stayed 8
@@ -1565,6 +1587,7 @@ pub fn set_level(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
             return none();
         }
         g.player.level = Some(level);
+        g.player.xp = crate::experience::xp_for_level(g, level);
         g.sync_player_level();
         return none();
     }
