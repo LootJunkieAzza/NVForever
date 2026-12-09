@@ -915,7 +915,12 @@ ours (§1), so where they fit in it is [design]. What they do comes from the rec
   queued mark whose actor lives, qualifies for them (the Stranger's `iVATSStrangerMaxHP`)
   and is in their sight: the marks still to play first, then those played
   (`helper_marks`, `helper_aim`); with none, they fire nothing and leave at once [design,
-  #6815: the player's "easier still" ask, kept to the marked targets]. The shot goes through combat's own
+  #6815: the player's "easier still" ask, kept to the marked targets]. A dead-eye helper's
+  shot strikes the mark it is aimed at whoever has stepped into the line (`ActorFire::sure`,
+  as an Always Hit weapon use), and their own mark needs no new sight test (they were placed
+  where they saw it) [observed: smoke `vats-helper-fires-first`, with a sight test on their
+  own mark two of three runs had the Stranger find no mark 0.3 s after he came, the dog
+  biting at the player; hypothesis: the dog's head had moved out of his line]. The shot goes through combat's own
   path: its sounds, projectile, hit, damage and the weapon's object effect, all the
   records'. The Stranger's 9,000 kills; Miss Fortune's 10 and her object effect do what
   its script rolls. They are the shooter, so the kill is not the player's (no XP, no

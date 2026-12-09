@@ -3061,11 +3061,12 @@ fn helper_spot(phys: &mut PhysState, feet: [f32; 3], point: [f32; 3], target: u3
     let flat = (dx * dx + dy * dy).sqrt().max(1e-3);
     let (fx, fy) = (dx / flat, dy / flat);
     let spots = [[feet[0] + fy * away, feet[1] - fx * away, feet[2]], [feet[0] - fy * away, feet[1] + fx * away, feet[2]], [feet[0] - fx * away, feet[1] - fy * away, feet[2]]];
-    spots.into_iter().find(|&at| helper_sees(phys, [at[0], at[1], at[2] + HELPER_EYE], point, target))
+    spots.into_iter().find(|&at| helper_sees(phys, [at[0], at[1], at[2] + HELPER_EYE], point, target, None))
 }
 
-/// Whether nothing but `target`'s actor stands between a helper's `eye` and `point`.
-fn helper_sees(phys: &mut PhysState, eye: [f32; 3], point: [f32; 3], target: u32) -> bool {
+/// Whether nothing but `target`'s actor stands between a helper's `eye` and `point`; the
+/// helper's own body (`me`, once they stand in the world) is looked through.
+fn helper_sees(phys: &mut PhysState, eye: [f32; 3], point: [f32; 3], target: u32, me: Option<u32>) -> bool {
     let to = [point[0] - eye[0], point[1] - eye[1], point[2] - eye[2]];
     let len = (to[0] * to[0] + to[1] * to[1] + to[2] * to[2]).sqrt();
     if len < 1.0 {
@@ -3074,10 +3075,22 @@ fn helper_sees(phys: &mut PhysState, eye: [f32; 3], point: [f32; 3], target: u32
     let dir = [to[0] / len, to[1] / len, to[2] / len];
     let mut filter = Filter { exclude_layers: layers::shot_ignores(), ..Default::default() };
     filter.exclude.extend(phys.npcs.values().map(|b| b.ch.key()));
-    match phys.ray(eye, dir, len + 30.0, filter) {
-        None => true,
-        Some(h) => matches!(h.owner, Owner::Actor { form_id, .. } if form_id == target) || h.distance >= len - 30.0,
+    let mut from = 0.0;
+    for _ in 0..4 {
+        let at = [eye[0] + dir[0] * from, eye[1] + dir[1] * from, eye[2] + dir[2] * from];
+        match phys.ray(at, dir, len + 30.0 - from, filter.clone()) {
+            None => return true,
+            Some(h) if matches!(h.owner, Owner::Actor { form_id, .. } if Some(form_id) == me) => from += h.distance + 1.0,
+            Some(h) => {
+                let seen = matches!(h.owner, Owner::Actor { form_id, .. } if form_id == target) || from + h.distance >= len - 30.0;
+                if !seen && me.is_some() {
+                    info!("vats mode: a helper's line to {target:08X} is blocked {:.0} units out by {:?}", from + h.distance, h.owner);
+                }
+                return seen;
+            }
+        }
     }
+    false
 }
 
 /// A helper's odds in `odds`.
@@ -3187,8 +3200,8 @@ fn call_helper(v: &mut VatsMode, i: usize, script: Option<&mut ScriptState>, sim
 }
 
 /// What a helper's shot aims at (§18.2): their own mark; called by the dead-eye style, the
-/// first of [`helper_marks`] whose actor lives, qualifies for them (the Stranger's health
-/// limit) and is in their sight. `None`: no living mark for them.
+/// first of [`helper_marks`] whose actor lives and qualifies for them (the Stranger's health
+/// limit), another mark only when in their sight. `None`: no living mark for them.
 fn helper_aim(v: &VatsMode, h: &ActiveHelper, script: Option<&mut ScriptState>, sim: &mut SimState, phys: &mut PhysState) -> Option<(FormId, [f32; 3])> {
     let own = (h.target, point_of(phys, h.target.0, h.part).unwrap_or(h.point));
     let Some(rt) = script.and_then(|s| s.rt.as_mut()).filter(|_| h.first) else { return Some(own) };
@@ -3204,10 +3217,13 @@ fn helper_aim(v: &VatsMode, h: &ActiveHelper, script: Option<&mut ScriptState>, 
     }
     tries.into_iter().find_map(|(target, part, fallback)| {
         if odds_of(with_world(rt, sim, |rt| rt.game.vats_helper_odds(target)), h.who) <= 0.0 {
+            info!("vats mode: {} passes over {target}: dead, or not one they act on", h.who.label());
             return None;
         }
         let point = point_of(phys, target.0, part).unwrap_or(fallback);
-        helper_sees(phys, eye, point, target.0).then_some((target, point))
+        // Their own mark they were placed to see; its shot strikes it whoever has stepped
+        // between (`ActorFire::sure`).
+        (target == h.target || helper_sees(phys, eye, point, target.0, Some(h.reference.0))).then_some((target, point))
     })
 }
 
@@ -3224,7 +3240,10 @@ fn tick_helper(v: &mut VatsMode, dt: f32, mut script: Option<&mut ScriptState>, 
                 let to = [point[0] - origin[0], point[1] - origin[1], point[2] - origin[2]];
                 let len = (to[0] * to[0] + to[1] * to[1] + to[2] * to[2]).sqrt().max(1e-3);
                 let aim = [to[0] / len, to[1] / len, to[2] / len];
-                sounds.fire.write(ActorFire { shooter: h.reference, weapon: h.weapon, origin, aim, cone: 0.0, muzzle: None, harmless: false, sure: None });
+                // A dead-eye helper's shot strikes the living mark it was aimed at, not
+                // whoever stands in the line (the player, beside whom a dog bites).
+                let sure = h.first.then_some(target);
+                sounds.fire.write(ActorFire { shooter: h.reference, weapon: h.weapon, origin, aim, cone: 0.0, muzzle: None, harmless: false, sure });
                 if target == h.target {
                     info!("vats mode: {} fires at {} from {len:.0} units", h.who.label(), target);
                 } else {
