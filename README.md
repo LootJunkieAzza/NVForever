@@ -15,6 +15,9 @@ Microsoft or Obsidian Entertainment. See [LEGAL.md](LEGAL.md).
 3. Run `nvforever.exe` (or `./nvforever.sh` on Linux) and point it at your game folder
    when asked.
 
+On Linux there is also `NVForever-x86_64.AppImage`, one file to start: see
+[docs/linux-appimage.md](docs/linux-appimage.md).
+
 NVForever never writes into the game folder. Its settings, saves and logs live in
 `Documents\My Games\NVForever`.
 

@@ -178,11 +178,55 @@ pub fn stale_staging(cache: &Path, current: &str) -> Vec<PathBuf> {
     rd.flatten().filter(|e| !news::is_newer(&e.file_name().to_string_lossy(), current)).map(|e| e.path()).collect()
 }
 
+/// How the launcher runs when it comes from the AppImage (docs/design/linux-appimage.md, #6630).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AppImage {
+    /// Started from the file (its path, the runtime's `APPIMAGE`): the tree is a read-only mount.
+    Mounted(PathBuf),
+    /// A tree unpacked with `--appimage-extract` and started as `squashfs-root/AppRun`.
+    Extracted,
+}
+
+impl AppImage {
+    /// Why the updater leaves this install alone, in words for the player; the update window's
+    /// Release page button is the way to the new version.
+    pub fn why_not(&self, game: Option<&GameInstall>) -> String {
+        match self {
+            AppImage::Mounted(f) if game.is_some_and(|g| g.contains(f)) => {
+                "The AppImage is inside the game folder, which NVForever never writes to: move it to a folder of its own.".into()
+            }
+            AppImage::Mounted(_) => {
+                "This is the AppImage, which the launcher does not replace yet: download NVForever-x86_64.AppImage from the release page and put it in place of this one.".into()
+            }
+            AppImage::Extracted => {
+                "This is an unpacked AppImage, which the launcher does not update: download the new AppImage, or the .tar.gz for a folder the launcher updates, from the release page.".into()
+            }
+        }
+    }
+}
+
+/// Whether the launcher folder `dir` is the AppImage's `usr/lib/nvforever` (the tree's root
+/// holds `AppRun`); `file` is the runtime's `APPIMAGE`, unset when the tree was unpacked.
+pub fn appimage_of(dir: &Path, file: Option<&Path>) -> Option<AppImage> {
+    let tree = dir.ends_with("usr/lib/nvforever") && dir.ancestors().nth(3).is_some_and(|root| root.join("AppRun").is_file());
+    tree.then(|| file.filter(|f| !f.as_os_str().is_empty()).map_or(AppImage::Extracted, |f| AppImage::Mounted(f.to_path_buf())))
+}
+
+/// [`appimage_of`] for this launcher.
+pub fn appimage() -> Option<AppImage> {
+    let exe = std::env::current_exe().ok()?;
+    appimage_of(exe.parent()?, std::env::var_os("APPIMAGE").map(PathBuf::from).as_deref())
+}
+
 /// Whether the launcher in `dir` runs from a release folder the updater may change: not a
 /// build of a source checkout (that one updates with git), the game program beside it,
 /// and not inside the game's folder (`game`, the one the INI names) or the original game's
 /// user folder ([`guard_write`]).
 pub fn check_install(dir: &Path, game: Option<&GameInstall>) -> Result<(), String> {
+    let file = std::env::var_os("APPIMAGE").map(PathBuf::from);
+    if let Some(a) = appimage_of(dir, file.as_deref()) {
+        return Err(a.why_not(game));
+    }
     if game.is_some_and(|g| g.contains(dir)) {
         return Err("NVForever is unpacked inside the game folder, which it never writes to: move it to a folder of its own to update it.".into());
     }
@@ -1227,6 +1271,31 @@ mod tests {
     /// [`install`] itself (with [`check_install`]: the fixture install has the game program).
     fn install_with_check(install_dir: &Path, ready: &Ready) -> Result<String, String> {
         install(install_dir, ready, "0.7.0", None)
+    }
+
+    /// The AppImage's tree (`AppRun` at the root, the programs in `usr/lib/nvforever`): never
+    /// a folder the updater changes; mounted or unpacked by what `APPIMAGE` says (#6630).
+    #[test]
+    fn appimage_trees_are_not_updated() {
+        let d = tmp("appimage");
+        let lib = d.join("usr").join("lib").join("nvforever");
+        put(&lib.join(&programs()[0]), "x");
+        assert_eq!(appimage_of(&lib, None), None, "no AppRun: an ordinary folder");
+        put(&d.join("AppRun"), "#!/bin/sh");
+        let file = d.join("NVForever-x86_64.AppImage");
+        assert_eq!(appimage_of(&lib, Some(&file)), Some(AppImage::Mounted(file.clone())));
+        assert_eq!(appimage_of(&lib, None), Some(AppImage::Extracted));
+        assert_eq!(appimage_of(&lib, Some(Path::new(""))), Some(AppImage::Extracted));
+        assert_eq!(appimage_of(&d, Some(&file)), None, "the tree's root is not the launcher's folder");
+        assert!(AppImage::Mounted(file.clone()).why_not(None).contains("download NVForever-x86_64.AppImage"));
+        assert!(AppImage::Extracted.why_not(None).contains("unpacked AppImage"));
+        put(&d.join("Data").join("FalloutNV.esm"), "TES4");
+        let game = GameInstall::open(&d).unwrap();
+        assert!(AppImage::Mounted(file).why_not(Some(&game)).contains("inside the game folder"));
+        if std::env::var_os("APPIMAGE").is_none() {
+            assert!(check_install(&lib, None).unwrap_err().contains("unpacked AppImage"));
+        }
+        let _ = fs::remove_dir_all(&d);
     }
 
     /// NVForever unpacked inside the game folder: the updater refuses before writing anything,
