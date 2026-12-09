@@ -5,15 +5,25 @@ the Wild Wasteland events. Single player is unchanged: every path below needs a 
 (a lobby hosted or joined, with or without another player in it yet; `Game::coop_game`) or
 another player's stand-in actor in the world.
 
-## What the plugin does [observed in the plugin's own records]
+## What the plugin does
 
-- The Wild Wasteland perk (`WildWasteland`, 0x000ED568) is a trait. A quest script enables
-  `WildWastelandEnabler`; the props (refrigerator, skeleton, Vegas set pieces, hats) follow
-  it through their enable parents (XESP).
-- The trigger scripts (`GenericWildWastelandTriggerSCRIPT`, the rat cave, Holy Frag,
-  Owen-Beru and Big Empty sound scripts) run on `OnTriggerEnter player` or `OnTrigger
-  player`, ask `player.HasPerk`, show a corner message and play a sound. The generic one
-  ends with `disable`; the others keep a `doonce` variable.
+[observed: FalloutNV.esm, read with `fnvtool esm decode FalloutNV.esm --schema schemas/fnv`
+and the `--formid` or `--edid` named at each fact; `fnvtool esm inventory FalloutNV.esm`
+listed the records]
+
+- The Wild Wasteland perk is a trait: `--formid 000ED568` (PERK `WildWasteland`), DATA's
+  first byte is 1 [documented: the PERK DATA layout, [chargen](../spec-notes/chargen.md)].
+- A quest script enables `WildWastelandEnabler`: `--edid PerkWildWasteland` (QUST
+  0x000ED567) names the script 0x000ED510; `--edid WildWastelandQuestScript` has a GameMode
+  block that asks `player.HasPerk` for the perk and enables or disables
+  `WildWastelandEnabler` (`--edid WildWastelandEnabler`, REFR 0x000ED563).
+- A prop follows the enabler through its enable parent: `--edid WWActivatorROUS` (REFR
+  0x00162B3F) has XESP 0x000ED563.
+- The trigger scripts run in an `OnTriggerEnter player` block, ask `player.HasPerk` for the
+  perk, call `ShowMessage` and `PlaySound`: `--edid GenericWildWastelandTriggerSCRIPT`
+  (SCPT 0x001718B8), `--edid WWRatCaveSoundScript` (0x00162B39), `--edid
+  WWHolyFragGrenadeSoundScript` (0x00162B38), `--edid WWOwenBeruSoundScript` (0x00162B37).
+  The generic one calls `Disable`; the other three keep a `doonce` variable.
 
 ## What NVForever does [design]
 
