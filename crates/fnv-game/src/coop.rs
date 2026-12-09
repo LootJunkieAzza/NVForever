@@ -156,14 +156,11 @@ struct EncounterFacts {
     controls: BTreeSet<FormId>,
     /// One of its blocks makes it a core.
     core: bool,
-<<<<<<< HEAD
     /// It calls something on the player (`player.AddItem`, `player.MoveTo`): what it does
     /// to a player is the host's own, whoever steps in.
     on_player: bool,
-=======
     /// A GameMode block asks the player's distance.
     near: bool,
->>>>>>> origin/main
 }
 
 /// One block's calls and its use of GameDaysPassed.

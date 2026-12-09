@@ -24,6 +24,7 @@ mod appearance;
 mod area_effects;
 mod armo_overrides;
 mod ash_piles;
+mod book_menu;
 mod build_identity;
 mod camera_paths;
 mod campfire;
@@ -51,11 +52,8 @@ mod dialogue_data;
 mod dialogue_hold_data;
 mod dialogue;
 mod coop_encounters;
-<<<<<<< HEAD
 mod coop_guest_first_setup;
-=======
 mod unaggressive_creatures_coop;
->>>>>>> origin/main
 mod coop_kills;
 mod difficulty;
 mod drivables_status_queries;
@@ -79,6 +77,7 @@ mod jip_remove_filters;
 mod itr_eligible_perks_ex;
 mod key_button_events;
 mod itr_jump_start;
+mod itr_weapon_events;
 mod hit_effects_data;
 mod hit_effects;
 mod idles_holstered;
