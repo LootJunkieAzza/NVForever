@@ -627,9 +627,10 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
             crate::functions::refs::put_ref(g, r, cell, pos, None);
             yes(true)
         }
-        // To the reticle's point within the range (10,000 by default) [observed]; an
-        // explicit range of 0 places the reference at the reticle ray's origin (the
-        // player camera, plus any offsets) and returns 1 [observed]; a negative finite
+        // To the reticle's point within the range (10,000 by default) [documented:
+        // GECK wiki MoveToReticle, rev. 31518]; an explicit range of 0 places the
+        // reference at the reticle ray's origin (the player camera), plus any offsets,
+        // and returns 1 [observed]; a negative finite
         // range casts backward (`-dir`) up to `|range|` units and places at the hit
         // point plus offsets (returning 1 on hit) [observed: FalloutNV.exe 1.4.0.525,
         // JIP LN 57.30, 2026-12-08, GSDocMitchellHouse, FalloutNV.esm only, probe
