@@ -268,11 +268,12 @@ an unprefixed entity is not a known numeric or menu-class constant (`sym_number`
 NVForever checks `Source::game_string` (load-order GMSTs first, then `BUILT_IN`, without
 case) for both lone entities and compound text; when found, it expands to that text and
 records the read in `game_strings_read` (and `built_in_label` for lone built-in labels).
-When not found, it stays a named constant `Value::Sym` (or literal `&name;` in compound
-text) without recording a missing game-string read [hypothesis: whether the original reads
-an unknown unprefixed `&sName;` as empty or literal text has not been observed; keeping
-unmatched unprefixed entities as symbols preserves unknown UI constants such as `&center;`
-and `&scale;`].
+When no setting matches, stock constants and numeric symbols keep their `Value::Sym`
+type. In an XML `<string>`, an unknown entity remains literal text with its original case,
+including when it is the entire value or a `copy` operand [design]. Non-string traits
+continue to interpret lone entities as symbols. Unknown unprefixed entities do not record
+a missing game-string read [hypothesis: whether the original reads
+an unknown unprefixed `&sName;` as empty or literal text has not been observed].
 
 The names with no record in the vanilla masters, by spelling:
 
@@ -363,6 +364,21 @@ docs/handoff/ui-tile-tree-tasks.md]: `x` `y` `width` `height` `depth` `alpha` `v
 - [hypothesis] `alpha` is 0–255, defaults to 255, and multiplies through ancestors as
   fractions of 255. [design] Clamp each local alpha to that range and retain fractional
   results without rounding.
+- [observed: FalloutNV.exe 1.4.0.525, 2026-12-08, GSDocMitchellHouse, pure-vanilla
+  FalloutNV.esm + BSAs, xNVSE 6.4.9, JIP LN 57.30, JohnnyGuitar 528, 1280x720 windowed,
+  isolated staging copy] In `HUDMainMenu`, injecting 5 `<rect>` rows over an opaque black
+  backdrop (`0 / 45,000` non-black control pixels) — `locus=1` uncolored `alpha=255`,
+  `locus=1` uncolored `alpha=0`, `locus=1` colored (`255,0,0`) `alpha=0`, `locus=0`
+  uncolored `alpha=255`, and `locus=0` uncolored `alpha=0` — rendered every row's child
+  `<text>` (`515` yellow px, `mean_rgb [39.76, 39.76, 0.0]`) and child `<image>` (`1260`
+  yellow px, `mean_rgb [157.29, 157.29, 0.0]`) identically (`GetUIFloat` confirmed
+  `alpha=0` on the three `alpha=0` parents). A parent `<rect>`'s `alpha` is not passed to
+  its children regardless of `locus` or color traits. [design] In
+  `nvf-play/src/tiles/layout.rs`, apply this `<rect>` non-propagation in
+  `layout_hud_overlay` (`Locus::ExplicitFalse`, fixing HUD overlays such as Loot Menu for
+  FNV, Nexus `#61723`, `menus\prefabs\lootmenu\text_box.xml`, no DLL or source consulted)
+  while leaving standard `layout()` (`Locus::Additive`) and `layout_by_locus()`
+  (`Locus::Full`) menus unchanged pending separate verification.
 - [hypothesis] A false `visible` hides the entire subtree; missing means true. A true
   child cannot override a hidden parent.
 - [hypothesis] True `clips` crops children to this tile's rectangle. Nested ancestor
@@ -389,6 +405,17 @@ docs/handoff/ui-tile-tree-tasks.md]: `x` `y` `width` `height` `depth` `alpha` `v
   (`fnv_ui::input::mark_clip_windows`, the private trait `_NVFClipWindow`): today the
   tutorial menu alone, while drawn from tiles. Off, every menu lays out and takes the
   pointer as before. Reading it everywhere is a follow-up, with the other menus' checks.
+  - [observed: FalloutNV.exe 1.4.0.525, 2026-12-08, GSDocMitchellHouse, pure-vanilla
+    FalloutNV.esm + BSAs, xNVSE 6.4.9, JIP LN 57.30, JohnnyGuitar 528, 1280x720 windowed,
+    isolated staging copy, zero third-party mods] Under a `<clipwindow>1</clipwindow>`
+    parent in `hud_main_menu.xml`, an in-bounds child (`IN_BOX`, white) and an
+    out-of-bounds child **without** `<clips>` (`OUT_NOCLIPS`, bright green `(0, 255, 0)`,
+    `1078` non-black text px / `1650` image px) both draw visibly, whereas an identical
+    out-of-bounds child **with** `<clips>1</clips>` (`OUT_CLIPS1`) is clipped (`0` image
+    px). This matches `Vanilla UI Plus (New Vegas)` v9.48
+    (`menus/Main/map_menu.xml:1039-1085`), where `MM_DataTextRect` sets
+    `<clipwindow>1</clipwindow>` and its outboard child `MM_TextScrollbar` omits
+    `<clips>1</clips>` and renders unclipped.
 - [design] `menu` and `hotrect` contribute layout to children but emit no drawing item;
   hotrect input is T8 (§3.2). `rect`, `image`, `text`, `nif`, `radial` and `window` retain
   distinct kinds; producing a layout item does not implement model or radial drawing.
@@ -508,7 +535,19 @@ NVForever's own HUD, from the layout of §3.1.1. What it takes the traits to mea
   `&hudmain;` is the HUD's colour (`interface::hud_rgb`, the settings'), `&pipboy;` the
   Pip-Boy's, `&nosystemcolor;` and `&uselocalcolor;` the tile's own, other names and
   unknown non-zero numbers the HUD's [hypothesis]; numeric 1/2 map to hudmain/hudalt
-  [observed: private job hud_jip file_0032; hud_hardcore2 hc4-hc5]. `&hudalt;` is 255 67 42 [observed: Fallout_default.ini
+  [observed: private job hud_jip file_0032; hud_hardcore2 hc4-hc5], and numeric 4 maps to
+  `interface::pipboy_rgb` [observed: `FalloutNV.exe 1.4.0.525`, 2026-12-08,
+  `GSDocMitchellHouse`, `1280x720` windowed, `xNVSE 6.4.9`, `JIP LN 57.30`,
+  `JohnnyGuitar 5.28`, no mods besides the script extenders; swatches with `<systemcolor>`
+  `0`–`5` added to `hud_main_menu.xml` in an isolated staging copy, sampling each swatch's
+  center pixel RGB across two `FalloutPrefs.ini` colour configurations — default amber
+  gave `0`: `(255, 255, 255)`, `1`: `(255, 182, 66)`, `2`: `(255, 67, 42)`, `3`:
+  `(33, 231, 121)`, `4`: `(255, 182, 66)`, `5`: `(255, 182, 66)`; custom
+  `uHUDColor=0xC7FFA5FF` / `uPipboyColor=0xC5FFFFFF` gave `0`: `(255, 255, 255)`, `1`:
+  `(199, 255, 165)` (tracks `uHUDColor`), `2`: `(255, 67, 42)`, `3`: `(33, 231, 121)`
+  (fixed green), `4`: `(197, 255, 255)` (independently tracks `uPipboyColor`), `5`:
+  `(255, 182, 66)` (fixed amber, not following `uHUDColor`); `3` and `5` remain follow-up
+  work while `4` is mapped here]. `&hudalt;` is 255 67 42 [observed: Fallout_default.ini
   `iSystemColorHUDAlt*`, radiation.md §6]. `brightness` (clamped to 0–255) scales the
   colour, `alpha` (§3.1.1's product) is its opacity.
 - [hypothesis] Stacking: the pieces draw in order of their summed `depth`, ties in
@@ -645,9 +684,16 @@ What the traits mean, as read:
   code writes it (the arrows by the player's heading, the lines by their direction
   [hypothesis: by what they show]). No file turns a text, a rect or a tile with children;
   none of the turned tiles has `target`.
-- [hypothesis] A positive angle turns clockwise on the screen (the view's y runs down):
-  the wiki gives no sense, and a heading runs clockwise from north. Without the axis
-  traits the point is the tile's top left (0, 0).
+- [observed: `FalloutNV.exe 1.4.0.525`, 2026-12-08, `GSDocMitchellHouse`, `1280x720`
+  windowed, `xNVSE 6.4.9`, `JIP LN 57.30`, `JohnnyGuitar 5.28`, no mods besides the script
+  extenders; `hud_main_menu.xml` edited in an isolated staging copy to add three horizontal
+  bars with `rotateangle` `0` (white), `+0.785398` rad (cyan), and `-0.785398` rad
+  (magenta), measuring the mean Y coordinate of matching-color pixels in the captured frame
+  with y running down: white `1784` px at centroid `y = 348.27`, cyan `+0.785398` rad
+  `1799` px at centroid `y = 287.5` (rotated up), magenta `-0.785398` rad `1783` px at
+  centroid `y = 397.34` (rotated down); consistent with `pipboy.md §5.3`] A positive angle
+  turns counter-clockwise on the screen (the view's y runs down). Without the axis traits
+  the point is the tile's top left (0, 0) [hypothesis: no file turns a tile without them].
 
 What the code does (`nvf-play/src/tiles/layout.rs` `Turn`, `tiles/draw.rs` `turned`):
 
@@ -735,7 +781,15 @@ Shiftclicked, Ref, Input, Hotrect, Wheelmoved pages and "Tutorial: Understanding
   [documented: the menus' key hints, e.g. lockpicking.md §2 "E is Exit"]; LStewieAl's
   Tweaks "extends vanilla XML keybindings" to digits, F1-F12, Caps, Tab and Alt
   [documented], so the unmodded game reads letters. [hypothesis] The tile is the first of
-  that name in the menu, and it must be shown and a target.
+  that name in the menu, and it must be shown and a target — or a `<hotrect>` that omits
+  `<target>` entirely [observed: The Weapon Mod Menu 1.2 (Nexus mod 44515),
+  `menus/prefabs/WMM/WMMTrigger.xml` binds `<_PCButton_E> WMMCancel </_PCButton_E>` and
+  `<_PCButton_X> WMMTrigger </_PCButton_X>` to `<hotrect name="WMMTrigger">` and
+  `<hotrect name="WMMCancel">` which omit `<target>` entirely]. [hypothesis; design]
+  Limiting the omitted-`<target>` fallback to `<hotrect>` reflects that `<hotrect>` tiles
+  exist solely as clickable hit regions (as in `WMMTrigger.xml`), while non-`<hotrect>`
+  (`<image>`/`<text>`) tiles without `<target>` stay rejected pending an original-game
+  probe, and explicit `<target>0</target>` or hidden tiles remain ignored.
 - [documented: Input] The controller's traits `xbuttona` `xbuttonb` `xbuttonx`
   `xbuttony` `xbuttonlt` `xbuttonrt` `xbuttonlb` `xbuttonrb` `xbuttonstart`, and `xup`
   `xdown` `xleft` `xright`, which the arrow keys press too; the stick buttons are
@@ -817,7 +871,50 @@ marked]:
 | `strings()` | 10 | interface strings (`_weapons`, `_apparel`, `_button`, …); which ones, and from where, is not known |
 | a bare name | ~1100 | the first tile of that name in the same menu, else the menu of that name (`StatsMenu`, `MM_Tabline`) |
 
-A trait that is not there reads 0 [hypothesis].
+A trait that is not there reads 0 [hypothesis], except omitted built-in `alpha`,
+`brightness`, and `visible` on real UI tiles (excluding `screen`, `strings`, and
+`globals`), which follow per-tile-kind defaults while preserving
+`StructDep::MissingTrait` invalidation and keeping `red`/`green`/`blue` at 0 for
+`<systemcolor>` inheritance (#6742). Applying the live `GetUIFloat` observations below
+to XML `<copy>` expression reads (`read_trait`) is [hypothesis]. Stock XML trait
+omissions were verified with `fnvtool bsa extract` on `Fallout - Misc.bsa`
+(`menus\main\hud_main_menu.xml`: `XPMeter`, `HitPoints`, and `RadiationMeter` `<rect>`
+tiles omit `<alpha>`, `<brightness>`, and `<visible>`; `XPAmount` `<text>` omits
+`<alpha>` and `<brightness>` and authors `<visible>`; `HUDMainMenu` `<menu>` omits
+`<brightness>` and authors `<alpha>` and `<visible>`; `menus\main\inventory_menu.xml`:
+`IM_HeadlineRect` `<rect>` omits `<alpha>`, `<brightness>`, and `<visible>`):
+- `<text>`: `alpha=255`, `brightness=255` [observed: Fallout: New Vegas 1.4.0.525
+  (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30 + JohnnyGuitarNVSE 528, 2026-12-08,
+  `GSDocMitchellHouse`, `FalloutNV.esm` only, isolated staging copy, read-only,
+  `tools/capture/nvse/catalogs/wave4_ui_trait_defaults.json`: `HUDMainMenu/XPMeter/XPAmount`
+  `alpha=255`, `brightness=255`], `visible=1` [design: `XPAmount` explicitly authors
+  `<visible>` in `menus\main\hud_main_menu.xml` so its live `0` reading is not an
+  omitted-trait default; `1.0` matches NVForever's existing visible-by-default
+  rendering for unauthored `<text>` tiles].
+- `<menu>`: `brightness` absent (`-999` -> `0`) [observed: same catalog: `HUDMainMenu`
+  `brightness=-999`]; omitted `alpha` and `visible` stay unchanged at `0` (absent)
+  until a live `<menu>` omitted-trait probe runs (`HUDMainMenu` authors `<alpha>` and
+  `<visible>` in stock XML).
+- `<rect>`: `visible=1`, `alpha`/`brightness` absent (`-999` -> `0`) [observed: same
+  catalog: `HitPoints`/`XPMeter`/`RadiationMeter` `alpha=-999`, `brightness=-999`;
+  `InventoryMenu/GLOW_BRANCH/IM_MainRect/IM_HeadlineRect` `visible=1`].
+- `<image>`: stays unchanged at `0` (omitted) until a live `<image>` omitted-trait
+  probe runs.
+- `screen`, `strings`, `globals`: all absent (`-999` -> `0`) [observed: same catalog].
+
+When `sibling(name)` names the tile's own case-insensitive name, NVForever searches only
+preceding siblings in reverse child order (so the first tile of that name resolves to
+`None` / `0`, and each later tile resolves to the nearest preceding sibling of the same
+name rather than forming a cycle with the next tile) [hypothesis]. Real mod case:
+`Modern Help Menu 1.0.6` (Nexus mod 94135),
+`Menus/Prefabs/Stentorious/ModernHelpMenu/StartMenu/Main.xml`
+(`HelpMenuCategoryTemplate` and `HelpMenuEntryTemplate`, dynamically instantiated as
+sibling tiles named `Entry` under `WindowEntry/ListBox`, computing `y` and
+`_total_height` from `sibling(Entry)` — without preceding-only resolution, `Entry[0]` and
+`Entry[1]` resolve to each other in a cycle). Vanilla count: `0` vanilla uses across all
+`121` menu XML files in `Fallout - Misc.bsa` (the only vanilla BSA containing `.xml`
+files, verified with `fnvtool bsa list` and `fnvtool bsa extract`), so unmodded vanilla
+XML menus are unaffected.
 
 [design] Named expression sources keep their existing precedence: the first
 descendant in file order, then a menu of that name, then a bare built-in source
@@ -886,6 +983,38 @@ pages]
 - With `*`, the first child that leads to a full match is taken [hypothesis].
 - GetUIFloat returns -999 when the trait is not found [documented: GetUIFloat];
   SetUIFloatAlt, ModUIFloat return 1 on a change and 0 otherwise [documented].
+- [design] An XML `<string>` can use player character codes from
+  [ext-format.md §6](ext-format.md). The text follows the current player,
+  including through a `copy` expression, and a script setter can still replace
+  the expression and write literal text.
+- [design] A script's numeric read of an omitted `visible` trait defaults to `1`
+  on a single complete tile match in an eligible menu, including template clones,
+  and a single script setter can materialize that slot. The lifetime check
+  requires a closable menu to be logically open even when its tiles stay
+  resident (such as Pip-Boy tabs), while `HUDMainMenu` remains eligible
+  throughout the run. Authored `visible` traits take precedence, including for
+  existing-slot reads and writes during a close callback. Bulk setters operate
+  only on existing slots, and template declarations and the three pseudo-tiles
+  have no default.
+- [observed: Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30
+  + JohnnyGuitarNVSE 528, 2026-12-08, `GSDocMitchellHouse`, `FalloutNV.esm` only,
+  isolated staging copy, `tools/capture/nvse/catalogs/wave4_ui_string_omitted_traits.json`;
+  stock XML omission verified via Python BSA inspection of `Fallout - Misc.bsa`
+  `menus\main\hud_main_menu.xml` (`<text name="XPAmount">` authors `<visible>` and omits
+  `<string>`, `<alpha>`, and `<brightness>`) and `menus\main\inventory_menu.xml`
+  (`<image name="IM_ItemIcon">` authors `<visible>` and omits `<filename>`, `<alpha>`,
+  and `<brightness>`): `<text>` omitted `string` `"" -> "probe_txt_1" -> "probe_txt_2"`,
+  `IM_ItemIcon/filename` `SetUIString`/`SetUIStringAlt` updates
+  `"Interface\\Shared\\empty.dds" -> "Interface\\Icons\\Glow_Pipboy_Icons\\Items\\items_caps.dds" -> "Interface\\Icons\\Glow_Pipboy_Icons\\Items\\items_stimpak.dds"`,
+  while omitted `texatlas`, `clicksound`, mismatched kinds, and unknown traits (`bogustrait`)
+  remain `""` (no-op); hypothesis: materializing omitted `<image>` `filename` when initially
+  absent (since `IM_ItemIcon/filename` already held a runtime value when probed), and
+  `SetUIStringEx` sharing the same setter path as `SetUIString` / `SetUIStringAlt`]
+  `SetUIString` / `SetUIStringAlt` (and `SetUIStringEx` [hypothesis]) materialize an
+  omitted `string` trait on `<text>` tiles and an omitted `filename` trait on `<image>`
+  tiles [hypothesis] on a single complete live tile match, while leaving omitted
+  `texatlas`, `clicksound`, mismatched tile kinds, and unknown trait names as no-ops
+  (`#6741`).
 - [documented: deployed plain text, [Barter Categories Icons 0.1.8](https://www.nexusmods.com/newvegas/mods/87508)]
   `BarterCategories/SetVariables.txt` calls `SetUIFloatAlt "ContainerMenu/_BC_CategoryIconSize" iconSize`
   and `SetUIFloatAlt "ContainerMenu/_ActiveCategoryID" defaultCategory`.
@@ -898,6 +1027,20 @@ pages]
   Explicit child indices retain each setter's counting rules. The new trait uses the
   ordinary tree write path so expressions that read it can reevaluate. The
   original-game single-setter creation rule remains open (item 4 below).
+- [design: #6345] `Ui` caches resolved trait paths in `crates/fnv-ui/src/tree.rs` with
+  scoped invalidation. The `Fixed` first-match path-cache guard relies on new tiles
+  being appended and leaf slot plus `traits_shape` catching removals, so any future tile
+  rename, reparent, or sibling reorder MUST call `bump_topology` to invalidate cached
+  paths.
+- [observed: Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30 +
+  JohnnyGuitarNVSE 528, 2026-12-08, GSDocMitchellHouse, FalloutNV.esm only, isolated
+  staging copy, read-only, `tools/capture/nvse/catalogs/wave4_inventory_row_id29.json`
+  (`w4_p6789_inventory_row_id29`), printed output
+  `PROBE|w4_p6789_inventory_row_id29|vis=1|list=4|row0=29|row1=29|idx0=0`] Opening
+  `InventoryMenu` via `TogglePipBoy 1002` yields `IM_InventoryList/id = 4` and
+  instantiated row tiles `IM_InventoryListTemplateRect:0` and `:1` with built-in tile
+  `id = 29` (even though the stock XML template omits `<id>`) and `listindex = 0` on
+  row 0.
 
 ## 6. Updates
 
@@ -939,10 +1082,13 @@ XML or displayed warning text is included here.
 tile, read the number of direct child tiles. Includes, injected tiles and
 instantiated templates contribute their actual children; template definitions,
 traits and grandchildren do not. Existing explicit XML or code traits take
-precedence, including zero. Keep `Tile::get` and trait-presence APIs unchanged:
-the pause-menu column uses an absent explicit `childcount` as its initialization
-sentinel. This fallback does not add a trait or implement structural
-`GetUIFloat` queries.
+precedence, including zero. Keep `Tile::get` and `Ui::get_float` absence
+semantics unchanged: the pause-menu column uses an absent explicit `childcount`
+as its initialization sentinel. Script `GetUIFloat` / `GetUIFloatAlt` /
+`GetUIFloatInherited` queries (`fnv_game::ui_functions`) also fall back to the
+direct child count on unique live tiles in open or always-available menus
+(`HUDMainMenu`) when no explicit `childcount` trait is present ([hypothesis;
+design]), without inventing a trait and while keeping closed menus at `-999`.
 
 [design] A per-tile value-generation stamp records actual child insertion and
 removal. Expression reads depend on that stamp as well as the existing tree
@@ -1062,6 +1208,13 @@ this change.
    following a valid entry, and unobserved 3rd-line tokens (such as `false`) still
    emit `malformed include/target` warnings [design].
 
+   - `[design]` **Omitted line-2 condition default:** A 1-line `<prefab>::<target>`
+     public entry with no condition line (at EOF or immediately followed by another
+     valid `<prefab>::<target>` entry) defaults its omitted condition to
+     `Condition::True` (unconditionally enabled) while retaining any following entry.
+     Malformed condition lines (including non-entry lines containing `:`) still emit a
+     warning and skip the entry.
+
    [design] `fnv_ui::uio::{Lists, Condition, Report}` parses forgivingly, records
    malformed lines with list/line locations, and evaluates against a `Source` plus
    an active-plugin predicate. `Source::list(dir)` defaults empty; `MemSource`, the
@@ -1073,7 +1226,11 @@ this change.
 
    [design] `Ui::configure_uio` runs before loading menus. Menu entries apply after
    the file's ordinary includes; prefab entries modify the fragment before expansion,
-   including template bodies. Named targets use the first matching tile in file order
+   including template bodies. When a named menu entry does not match a live tile in the
+   menu, NVForever falls back to the first matching tile inside the menu's `<template>`
+   bodies in tree pre-order (expanding includes before splicing so later template
+   instantiations inherit the injection, matching prefab template patching). Named
+   targets use the first matching tile in file order
    [hypothesis: duplicate-name selection is unmeasured]. An untargeted entry appends
    to the menu root or prefab fragment; a named one appends within that tile
    [hypothesis: UIO's insertion position is unmeasured; appending preserves existing

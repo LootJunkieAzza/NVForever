@@ -192,6 +192,7 @@ fn authored_rig(world: &mut World, view: View, root_x: f32) -> OwnedRig {
         casing: None,
         casing_entity: None,
         sighting: None,
+        sighting_entity: None,
         scope_eye: None,
         use_lens: false,
         sight_relief: None,
@@ -200,12 +201,13 @@ fn authored_rig(world: &mut World, view: View, root_x: f32) -> OwnedRig {
         spawned_forms: vec![],
         shown: None,
         seen: None,
-        furniture: None,
+        furniture: None, furniture_over: None,
         since_attack: f32::INFINITY,
         attack_loop: None,
         wound_up: None,
         wound_hit: None,
         sighting2: None,
+        sighting2_entity: None,
         attack_eject: None,
         ejected: false,
         carry: None,
@@ -294,9 +296,9 @@ fn pose_frame_with_pipboy_dt(
     pipboy: Option<f32>,
 ) {
     let mut state =
-        SystemState::<(ResMut<ActorParts>, ModelCtx, Query<&mut Transform>, Query<&ChildOf>)>::new(world);
+        SystemState::<(ResMut<ActorParts>, ModelCtx, Query<&mut Transform>, Query<&ChildOf>, ScriptEditedQuery)>::new(world);
     {
-        let (mut parts, mut models, mut transforms, parents) = state.get_mut(world).expect("authored fixture resources are installed");
+        let (mut parts, mut models, mut transforms, parents, script_edited) = state.get_mut(world).expect("authored fixture resources are installed");
         let mut ctx = ActorCtx {
             cache: &mut parts,
             models: &mut models,
@@ -319,9 +321,10 @@ fn pose_frame_with_pipboy_dt(
                 check: None,
                 sway: SwayPose::NONE,
                 sights: None,
+                motion: None,
             },
             &mut ctx,
-            (&mut transforms, &parents),
+            (&mut transforms, &parents, &script_edited),
         );
     }
     state.apply(world);
@@ -417,6 +420,7 @@ fn prepared_public_sequence_reaches_real_pose_and_releases_to_the_underlying_cli
         args.iter().any(|arg| arg == "--exact") && args.iter().any(|arg| arg == SELF_TEST),
         "Roots seam requires this exact fixture alone in its owned process"
     );
+    let _roots_lock = crate::MOD_FILE_ROOTS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _availability = Availability::install();
     for (cycle, end_sample) in [(0, 25.0), (1, 35.0), (2, 40.0)] {
         let (mut app, _files) = crate::outfits::tests::asset_fixture();
@@ -544,6 +548,7 @@ fn device_menu_sequence_moves_and_blends_with_holstered_or_drawn_hands_and_a_hel
     }
     let args: Vec<_> = std::env::args().collect();
     assert!(args.iter().any(|arg| arg == "--exact") && args.iter().any(|arg| arg == SELF_TEST));
+    let _roots_lock = crate::MOD_FILE_ROOTS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _availability = Availability::install();
     // The prepared-sample seam exercises the real tiered pose and fade consumer.
     // It does not load a weapon model, project a screen or execute installed mods.

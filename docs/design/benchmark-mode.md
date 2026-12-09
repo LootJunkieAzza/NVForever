@@ -902,6 +902,10 @@ is the travel time from the preceding key. The first key takes zero seconds. Cub
 smoothstep eases position and angles at every key and yaw follows the shorter arc.
 The camera uses the monotonic real clock. Author paths whose segments clear the
 terrain and structures. The camera has no collision or automatic waypoint correction.
+The key and the pose between keys are `engine/nvf-play/src/camera_path.rs`, one copy for
+these routes and for camera paths made in the game (#6182), which also have a second
+motion: one curve through the keys, eased at the two ends only. Routes here keep the
+motion described above.
 
 [design] Scene IDs start with a lowercase ASCII letter and contain up to 48 lowercase
 ASCII letters, digits or hyphens. A file can have 1–32 unique scenes and 2–128 keys per
@@ -1090,10 +1094,13 @@ p95 and p99 use nearest rank. Each low is the mean of the slowest
 reciprocal FPS. Hitch counts use strict cutoffs of 33.3 ms and 50 ms. Overall statistics
 pool the raw frame intervals for a preset.
 
-[design] Main and render wall times reuse the performance overlay's schedule spans.
-The render span includes surface wait, which is also given separately. A missing
-reading is null. Cell and entity counts are snapshots. GPU memory uses the latest
-engine-tracked VRAM reading in MiB, which can be reused across consecutive frames.
+[design] Main and render wall times reuse the performance overlay's schedule spans. The
+main thread's frame is its own schedule plus what comes between two runs of it: the
+pipelined-rendering handoff, the extraction, the window events, and a frame limit's wait
+where the anti-lag plugin moves it to the handoff; it is given separately as
+`extract_wait_ms`. The render span includes surface wait, which is also given separately.
+A missing reading is null. Cell and entity counts are snapshots. GPU memory uses the
+latest engine-tracked VRAM reading in MiB, which can be reused across consecutive frames.
 GPU samples are asynchronous and carry the encoder recording offset in nanoseconds
 from the measurement start. They include the encoder timestamp envelope and
 individual top-level pass intervals when supported. Benchmark mode enables timestamps

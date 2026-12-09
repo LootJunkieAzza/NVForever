@@ -45,9 +45,9 @@
 //! - Both maps pan while the left button is held on them and the pointer moves (the
 //!   pointer's own movement, not Bevy's drag: the map's nodes are drawn again as the
 //!   highlight box follows the pointer, which ended a drag at once).
-//! - On a controller the right stick moves the highlight box — pushed past an edge it
-//!   pans the map ([`scroll_map`]) — and the left stick's up and down zooms in and out
-//!   smoothly while held ([`stick_cursor`], [`stick_zoom`]).
+//! - On a controller the left stick moves the highlight box — pushed past an edge it
+//!   pans the map ([`scroll_map`]) — and the right stick's up and down zooms in and out
+//!   smoothly while held ([`stick_cursor`], [`stick_zoom`]) (#6675).
 //! - The right pane's objectives (Quests) and note text (Misc) scroll as one
 //!   ([`scroll_pane`]): Page Up/Down (a controller's LB/RB) a window, the wheel over the
 //!   pane, and on a controller the right stick smoothly while held; a new quest or note
@@ -96,7 +96,7 @@ use fnv_sim::FormId;
 use marker::{CustomMarker, LineTo, Piece};
 use model::{ObjectiveLine, QuestKey, WorldMap};
 use outline::Outline;
-use travel::{Ask, FastTravelAsk, FastTravelGo, Popup};
+use travel::{Ask, FastTravelAsk, FastTravelConfirmed, Popup};
 pub(crate) use view::MapView;
 use nvf_assets::GameData;
 use std::collections::hash_map::Entry;
@@ -237,10 +237,10 @@ const RESET_CELL_ALPHA: f32 = 0.18;
 /// Each wheel step zooms a map by this factor, between 1 and 4 times [design].
 const ZOOM_STEP: f32 = 1.25;
 const ZOOM: (f32, f32) = (1.0, 4.0);
-/// The controller's right stick moves the map cursor this fast at a full push, canvas
+/// The controller's left stick moves the map cursor this fast at a full push, canvas
 /// units a second (the window is 855 wide) [design].
 const CURSOR_SPEED: f32 = 600.0;
-/// The controller's left stick zooms a map this fast at a full push, wheel steps a
+/// The controller's right stick zooms a map this fast at a full push, wheel steps a
 /// second (the wheel's 1.25 a step, from 1 to 4 times) [design: tuned by playtest to
 /// match the original's zoom feel, observed].
 const ZOOM_STICK_STEPS: f32 = 4.5;
@@ -507,6 +507,9 @@ pub struct DataState {
     local_space: Option<(Option<u32>, u32)>,
     /// The Local Map's outline of the place, as far as it is made.
     outline: Option<Outline>,
+    /// Cached Local Map outline sample-density multiplier resolved from `HighResLocalMaps.ini`
+    /// (`1` when the INI is absent so vanilla behavior is unchanged) [design].
+    outline_res_scale: Option<u32>,
     /// The last outline finished of the same place and floor, shown while [`DataState::outline`]
     /// is made after a pan took the map off it (#3326: outdoors a grid takes several frames, and
     /// the map blinked empty each time a drag passed a quarter of it).
@@ -851,7 +854,7 @@ pub struct Input<'w, 's> {
     aid: ResMut<'w, PipBoyAid>,
     ask: MessageWriter<'w, FastTravelAsk>,
     summon: MessageWriter<'w, SummonCompanions>,
-    go: MessageWriter<'w, FastTravelGo>,
+    go: MessageWriter<'w, FastTravelConfirmed>,
     pads: crate::pad::ActionPads<'w, 's>,
     bindings: Option<Res<'w, Bindings>>,
 }
@@ -879,6 +882,7 @@ pub fn prepare(
     pip: Res<PipBoy>,
     screen: Option<Res<PipBoyScreen>>,
     state: Option<ResMut<DataState>>,
+    data: Option<Res<GameData>>,
     mut game: Game,
     mut input: Input,
     mut images: ResMut<Assets<Image>>,
@@ -893,6 +897,7 @@ pub fn prepare(
         commands.init_resource::<DataState>();
         return;
     };
+    let _ = resolve_outline_res_scale(&mut state, data.as_deref());
     let open = (pip.open() && pip.page == Page::Data).then(|| pip.tab());
     let early = Early {
         // The list the player saw last frame was the tile page's, on a tab it draws: the wheel
@@ -941,6 +946,7 @@ pub fn draw(
         commands.init_resource::<DataState>();
         return;
     };
+    let _ = resolve_outline_res_scale(&mut state, tools.data.as_deref());
     let st = &mut *state;
     let body = bodies.iter().find(|(_, b)| b.page == Page::Data && pip.open());
     let view = if prepares_early(switch.as_deref()) {
@@ -1922,21 +1928,21 @@ fn take_input(st: &mut DataState, tab: usize, l: &Lists, game: &mut Game, input:
             }
         }
     }
-    // The controller's sticks drive the maps (docs/design/controller.md §3): the right
-    // stick moves the highlight box, the left stick's up and down zooms in and out
-    // smoothly while held [observed: the original].
+    // The controller's sticks drive the maps (docs/design/controller.md §3): the left
+    // stick moves the highlight box, the right stick's up and down zooms in and out
+    // smoothly while held [observed: a player's report of the original, #6675; the
+    // other way round was built first, from a claim with no source recorded].
     if input.bindings.as_ref().is_some_and(|b| b.device == InputDevice::Controller) && (tab == LOCAL || tab == WORLD) {
-        let right = crate::pad::stick(&input.pads, false);
-        let left = crate::pad::stick(&input.pads, true);
+        let (moves, zooms) = map_sticks(crate::pad::stick(&input.pads, true), crate::pad::stick(&input.pads, false));
         let dt = input.time.delta_secs();
-        if right != Vec2::ZERO {
+        if moves != Vec2::ZERO {
             let win = MapView::bare(map_window(st, tab));
-            let (cursor, overflow) = win.stick(st.cursor[tab].unwrap_or(win.mid()), right, dt, CURSOR_SPEED);
+            let (cursor, overflow) = win.stick(st.cursor[tab].unwrap_or(win.mid()), moves, dt, CURSOR_SPEED);
             st.cursor[tab] = Some(cursor);
             scroll_map(st, tab, game, overflow);
         }
-        if left.y != 0.0 {
-            st.magnify[tab] = stick_zoom(st.magnify[tab], left.y, dt);
+        if zooms != 0.0 {
+            st.magnify[tab] = stick_zoom(st.magnify[tab], zooms, dt);
         }
     }
     // On Quests and Misc the right stick's up and down scrolls the right pane smoothly
@@ -2257,7 +2263,7 @@ fn popup_input(st: &mut DataState, input: &mut Input, game: &mut Game) {
         Ask::Travel(_) | Ask::Refused => {
             info!("fast travel: answered {word:?}");
             if let Some(m) = travel {
-                input.go.write(FastTravelGo(m));
+                input.go.write(FastTravelConfirmed(m));
             }
         }
     }
@@ -2771,7 +2777,13 @@ fn stick_cursor(at: Vec2, v: Vec2, dt: f32) -> (Vec2, Vec2) {
     MapView::bare(hand_built_window()).stick(at, v, dt, CURSOR_SPEED)
 }
 
-/// Zoom `mag` by the left stick's up and down `y` (up positive, in; down out) for `dt`
+/// What the two sticks do on a map: the left one moves the highlight box, the right
+/// one's up and down zooms (#6675).
+fn map_sticks(left: Vec2, right: Vec2) -> (Vec2, f32) {
+    (left, right.y)
+}
+
+/// Zoom `mag` by the right stick's up and down `y` (up positive, in; down out) for `dt`
 /// seconds, smoothly while held, between [`ZOOM`].
 fn stick_zoom(mag: f32, y: f32, dt: f32) -> f32 {
     (mag * ZOOM_STEP.powf(y * ZOOM_STICK_STEPS * dt)).clamp(ZOOM.0, ZOOM.1)
@@ -3258,6 +3270,19 @@ fn local_scale(interior: bool) -> f32 {
 const OUTLINE_BUDGET: std::time::Duration = std::time::Duration::from_millis(6);
 const OUTLINE_BATCH: usize = 256;
 
+/// Per-frame raycast budget for Local Map outline generation [design].
+/// Leaves vanilla (`res_scale == 1`) and warm refreshes (`!cold`) at [`OUTLINE_BUDGET`] (6 ms),
+/// and scales up while cold (no previous outline on screen yet) when `HighResLocalMaps`
+/// (`res_scale > 1`) multiplies the sample count by `res_scale²` so the map does not sit blank
+/// for dozens of frames.
+pub(crate) fn outline_budget(res_scale: u32, cold: bool) -> std::time::Duration {
+    if !cold || res_scale <= 1 {
+        return OUTLINE_BUDGET;
+    }
+    let mult = res_scale.saturating_mul(res_scale).clamp(1, 6);
+    OUTLINE_BUDGET * mult
+}
+
 fn outline_window(viewport: Rect, interior: Option<u32>) -> Vec2 {
     // [design] Cover the snapped centre's maximum offset with room for a pan while
     // the next grid is building. The image is still mapped in game coordinates.
@@ -3278,20 +3303,39 @@ impl DataState {
     }
 }
 
+fn resolve_outline_res_scale(st: &mut DataState, data: Option<&GameData>) -> u32 {
+    if let Some(scale) = st.outline_res_scale {
+        return scale;
+    }
+    let Some(data) = data else {
+        return 1;
+    };
+    let scale = match outline::HighResLocalMapsConfig::load_from_vfs(&data.vfs) {
+        Some(cfg) => {
+            info!("pipboy data: loaded {} (outline res_scale={}x)", outline::HIGH_RES_LOCAL_MAPS_INI_PATH, cfg.res_scale);
+            cfg.res_scale
+        }
+        None => 1,
+    };
+    st.outline_res_scale = Some(scale);
+    scale
+}
+
 /// Make the Local Map's outline of the place (a grid of rays down through the physics
 /// world, [`outline`]; outdoors a ray landing nowhere takes the cell's landscape height)
 /// a few hundred rays a frame, and its picture when it is done; a new one when the map is
 /// panned off it or the player is elsewhere.
 fn advance_outline(st: &mut DataState, game: &mut Game, images: &mut Assets<Image>) {
+    let res_scale = st.outline_res_scale.unwrap_or(1);
     let (Some(loc), Some(player)) = (game.location.as_ref(), game.player.as_ref()) else { return };
     let (interior, world, feet) = (loc.interior, loc.world, player.feet);
     let scale = local_scale(interior.is_some());
     let centre = st.centre[LOCAL].unwrap_or([feet[0], feet[1]]);
     let window = outline_window(map_window(st, LOCAL), interior);
-    let frame = Outline::sized(interior, world, centre, feet[2], window, scale);
+    let frame = Outline::sized_scaled(interior, world, centre, feet[2], window, scale, res_scale);
     // A layout resize can move or enlarge the grid without changing its anchor index.
-    if st.outline.as_ref().is_none_or(|o| o.key != frame.key || o.origin != frame.origin || o.size != frame.size) {
-        let next = Outline::new(interior, world, centre, feet[2], window, scale);
+    if st.outline.as_ref().is_none_or(|o| o.key != frame.key || o.origin != frame.origin || o.size != frame.size || o.step != frame.step) {
+        let next = Outline::new_scaled(interior, world, centre, feet[2], window, scale, res_scale);
         let east = next.origin[0] + next.size[0] as f32 * next.step;
         let south = next.origin[1] - next.size[1] as f32 * next.step;
         let west = next.origin[0];
@@ -3307,8 +3351,9 @@ fn advance_outline(st: &mut DataState, game: &mut Game, images: &mut Assets<Imag
         }
         st.outline_last = st.outline_last.take().filter(|o| same_place(&o.key, &frame.key));
     }
+    let cold = st.outline_last.is_none();
     let Some(o) = st.outline.as_mut().filter(|o| !o.done()) else { return };
-    cast_outline(o, &mut st.outline_land, game, OUTLINE_BUDGET);
+    cast_outline(o, &mut st.outline_land, game, outline_budget(res_scale, cold));
     if o.done() {
         o.image = Some(images.add(o.picture()));
         st.outline_last = None;
@@ -3421,9 +3466,10 @@ fn local_map(st: &mut DataState, game: &Game, pointer: Option<Vec2>) -> MapShown
     // The frame the picture covers: the shown outline's grid (made before this, `advance_outline`;
     // while a new one is made, the last one's), the one being made, or the one it would make.
     let viewport = map_window(st, LOCAL);
+    let res_scale = st.outline_res_scale.unwrap_or(1);
     let frame = match shown_outline(st).or(st.outline.as_ref()) {
         Some(o) => (o.origin, Vec2::new(o.size[0] as f32, o.size[1] as f32) * o.step),
-        None => Outline::frame_for(loc.interior, loc.world, centre, feet[2], outline_window(viewport, loc.interior), scale),
+        None => Outline::frame_for_scaled(loc.interior, loc.world, centre, feet[2], outline_window(viewport, loc.interior), scale, res_scale),
     };
     // The one viewport both drawings paint from and the pointer is read in.
     let view = MapView::local(viewport, view::LocalProjection { centre, mag, scale, origin: frame.0, extent: frame.1 });
@@ -4295,11 +4341,13 @@ pub struct TraceOverTiles;
 
 /// The trace over the Radio tab drawn from `map_menu.xml` (`crate::tiles::map_menu::MapTiles::wave`,
 /// published by the one decision): the hand-built trace inside `MM_WaveformRect`'s measured box,
-/// cut to it, over the file's frame (its tick meters and centre line), the way the hotkey panel is
-/// painted over ITEMS (`super::hotkey_panel::draw_over_tiles`) [design: the original's
+/// cut to it, over the file's frame (its tick meters; `MM_WaveformCenterLine` is hidden while the
+/// trace draws under `Pane::Wave { on: true }` so the trace is the single line), the way the hotkey
+/// panel is painted over ITEMS (`super::hotkey_panel::draw_over_tiles`) [design: the original's
 /// `MM_Waveform` is an image its code animates, which animation is not known, so it stays hidden].
-/// Nothing while the radio is off: the file's centre line is the flat line then. Spawned again only
-/// when the box or the radio's state changes; [`wave_moves`] moves its pieces.
+/// Nothing while the radio is off (`on: false`): the file's centre line is visible as the flat line
+/// then. Spawned again only when the box or the radio's state changes; [`wave_moves`] moves its
+/// pieces.
 pub fn trace_over_tiles(mut commands: Commands, screen: Option<Res<PipBoyScreen>>, tiles: Option<Res<crate::tiles::map_menu::MapTiles>>, roots: Query<Entity, With<TraceOverTiles>>, mut drawn: Local<Option<crate::tiles::map_menu::WaveShown>>) {
     // Laid out in the Pip-Boy's screen texture, at its size whatever the UI scale (#1631).
     let _canvas = crate::interface::original_units();
@@ -4802,7 +4850,7 @@ mod tests {
         w.init_resource::<Messages<PipBoyInput>>();
         w.init_resource::<Messages<FastTravelAsk>>();
         w.init_resource::<Messages<SummonCompanions>>();
-        w.init_resource::<Messages<FastTravelGo>>();
+        w.init_resource::<Messages<FastTravelConfirmed>>();
         w
     }
 
@@ -5951,7 +5999,7 @@ mod tests {
         let (mut app, pad) = playing_app(InputDevice::KeyboardMouse);
         app.insert_resource(DataState { cursor_marker: Some(7), ..default() })
             .init_resource::<PipBoyAid>().add_message::<MenuInput>().add_message::<PipBoyInput>()
-            .add_message::<FastTravelAsk>().add_message::<FastTravelGo>().add_message::<SummonCompanions>().add_systems(Update, read);
+            .add_message::<FastTravelAsk>().add_message::<FastTravelConfirmed>().add_message::<SummonCompanions>().add_systems(Update, read);
         let mouse = MouseButtonInput { button: MouseButton::Left, state: ButtonState::Pressed, window: Entity::PLACEHOLDER };
         app.world_mut().write_message(mouse);
         app.update();
@@ -6369,7 +6417,13 @@ mod tests {
     }
 
     #[test]
-    fn the_left_stick_zooms_in_up_and_out_down() {
+    fn the_left_stick_moves_the_box_and_the_right_one_zooms() {
+        let (left, right) = (Vec2::new(0.5, -0.25), Vec2::new(0.9, 0.75));
+        assert_eq!(map_sticks(left, right), (left, 0.75));
+    }
+
+    #[test]
+    fn the_right_stick_zooms_in_up_and_out_down() {
         assert!(stick_zoom(1.0, 1.0, 1.0) > 1.0);
         assert!(stick_zoom(4.0, -1.0, 1.0) < 4.0);
         assert_eq!(stick_zoom(1.0, 0.0, 1.0), 1.0);
@@ -7226,5 +7280,14 @@ mod tests {
             assert_eq!(names, vec!["Scout Alpha", "Scout Bravo", "Close Scout"]);
             assert_eq!(shown.world.as_ref().unwrap().companion_font, LOCATION_FONT as u8);
         }
+    }
+
+    #[test]
+    fn outline_budget_preserves_vanilla_and_scales_cold_high_res() {
+        assert_eq!(outline_budget(1, true), OUTLINE_BUDGET);
+        assert_eq!(outline_budget(1, false), OUTLINE_BUDGET);
+        assert_eq!(outline_budget(2, false), OUTLINE_BUDGET);
+        assert_eq!(outline_budget(2, true), OUTLINE_BUDGET * 4);
+        assert_eq!(outline_budget(4, true), OUTLINE_BUDGET * 6);
     }
 }

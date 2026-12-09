@@ -85,16 +85,24 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// [`flag::LIGHT`] is set). 156: a player's state carries whether it is in a menu
 /// ([`more_flag::IN_MENU`]); an older host drops it as an unknown bit, so 155 and 156 refuse
 /// each other.
+/// 150: the explosion item (`repl::Blast`, item kind 0x13, both ways). A game joins only a
+/// host of exactly its own version, so a build with the item and one without it never meet.
 /// 162: [`more_flag::MELTDOWN`], a state bit that says the player holds Meltdown.
-/// 150: the explosion item (`repl::Blast`, item kind 0x13, both ways).
-/// A game joins only a host of exactly its own version, so a build with the item and one
-/// without it never meet.
 /// 164: the story page gains a death count ([`crate::progress::StoryEntry::Dead`], tag 3),
 /// which a 162 guest cannot read and would drop the whole page for, quest states included.
 /// 171: the companions' action game (`nvf_play::coop_companions`, game 61 on the action
 /// item): a guest's requests to the host and the host's party, offers and answers; a 164
 /// host refuses it as an action of no known game.
-pub const VERSION: u8 = 171;
+/// 188 adds the host's extra-games choice to the reliable effects
+/// ([`crate::repl::Effect::Games`], tag 12), which an older guest cannot unpack.
+/// 189 adds the shared blackjack table (action game 1: its asks, tags 1-5, and its tells,
+/// tags 16-17), which an older host does not answer.
+/// 195 adds the co-op matches' actions (game bytes 20 to 23: darts, pool, fillet and the
+/// tables' views), which an older build would ignore without saying so.
+/// 198 adds the host's lobby settings, every row by key ([`crate::repl::Effect::Lobby`],
+/// tag 11), which an older guest cannot unpack.
+pub const VERSION: u8 = 198;
+
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
 /// A peer that sends nothing for this long is lost (shown frozen, still in its slot).
@@ -975,6 +983,45 @@ impl Session {
         *asked = true;
         *last_hello = None;
         true
+    }
+
+    /// A host's lobby that holds a loopback transport and its admission ([`crate::seam::Together`])
+    /// takes the network's beside them: its guests join over either. False (and nothing
+    /// changed) for a guest, or a session that cannot hold two.
+    pub fn open_network(&mut self, transport: Box<dyn Transport>, admission: Box<dyn Admission>) -> bool {
+        if !self.is_host() {
+            return false;
+        }
+        if self.transport.attach_network(transport).is_err() {
+            return false;
+        }
+        if self.admission.attach_network(admission).is_err() {
+            self.transport.detach_network();
+            return false;
+        }
+        true
+    }
+
+    /// The network's side of the lobby closed: its guests are told (kicked, without a
+    /// ban) and let go, the transport dropped (the service is told, [`crate::stack::Stack`]);
+    /// the loopback guests stay. False when none was open.
+    pub fn close_network(&mut self) -> bool {
+        let ids: Vec<u8> = self.peers.iter().filter(|p| p.addr.is_some_and(|a| self.transport.via_network(a))).map(|p| p.id).collect();
+        let addrs: Vec<SocketAddr> = self.peers.iter().filter(|p| ids.contains(&p.id)).filter_map(|p| p.addr).collect();
+        for id in ids {
+            self.kick(id, false);
+        }
+        // The kick went out in a burst; the rest of its copies follow, [`BYE_GAP`] apart as a
+        // goodbye's are, so one burst of loss does not leave a guest in a lobby that is gone.
+        for _ in 1..BYE_COPIES {
+            std::thread::sleep(BYE_GAP);
+            for a in &addrs {
+                self.sock_send(&Msg::Kicked { banned: false }, *a);
+            }
+        }
+        let had = self.transport.detach_network();
+        self.admission.detach_network();
+        had
     }
 
     /// The host's own name, for the guests ([`Msg::Names`]).
@@ -2105,6 +2152,16 @@ impl Link {
 
     pub fn set_lobby(&self, key: u32) {
         self.with(|s| s.set_lobby(key));
+    }
+
+    /// [`Session::open_network`].
+    pub fn open_network(&self, transport: Box<dyn Transport>, admission: Box<dyn Admission>) -> bool {
+        self.with(|s| s.open_network(transport, admission))
+    }
+
+    /// [`Session::close_network`].
+    pub fn close_network(&self) -> bool {
+        self.with(|s| s.close_network())
     }
 
     pub fn set_name(&self, name: &str) {
@@ -3369,6 +3426,84 @@ mod tests {
 
     fn addr(n: u8) -> SocketAddr {
         SocketAddr::from(([10, 0, 0, n], 47_960))
+    }
+
+    /// A network side's admission for the test: any key proved at the address (here, every
+    /// Hello) is let in, as [`crate::stack::KeyAdmission`] does for a proven key.
+    struct AnyKey;
+
+    impl Admission for AnyKey {
+        fn hello(&self) -> u64 {
+            1
+        }
+        fn admits(&self, _: u64) -> bool {
+            false
+        }
+        fn answer(&self, _: u64, _: Option<u8>) -> u64 {
+            1
+        }
+        fn answered(&self, _: u64, _: Option<u8>, _: u64) -> bool {
+            true
+        }
+        /// The key of 10.0.0.7 is not one it proved.
+        fn admits_from(&self, _: u64, _: u64, from: SocketAddr) -> crate::seam::Admit {
+            if from.ip() == std::net::Ipv4Addr::new(10, 0, 0, 7) {
+                crate::seam::Admit::No
+            } else {
+                crate::seam::Admit::Yes
+            }
+        }
+    }
+
+    /// Split screen's lobby: player 2 joins on the loopback side with the secret; once the
+    /// network's side is opened an online guest joins beside it; closing it again kicks
+    /// only the online guest, and player 2 stays. An online guest cannot use the secret to
+    /// get in from off this PC.
+    #[test]
+    fn a_split_screen_lobby_opens_to_the_network_and_closes_again() {
+        use crate::seam::{Together, TogetherAdmission};
+        let local_host: SocketAddr = "127.0.0.1:47960".parse().unwrap();
+        let p2: SocketAddr = "127.0.0.2:47961".parse().unwrap();
+        let net_host: SocketAddr = "10.0.0.1:47960".parse().unwrap();
+        let online: SocketAddr = "10.0.0.5:47961".parse().unwrap();
+        let (lan, net) = (Hub::new(), Hub::new());
+        let mut host = Session::host_on(Box::new(Together::new(Box::new(lan.endpoint(local_host)))), Box::new(TogetherAdmission::new(Box::new(secret()))));
+        let mut p2s = Session::join_on(Box::new(lan.endpoint(p2)), Box::new(secret()), &[local_host], 0, "Bruiser", 11);
+        let mut clock = Instant::now();
+        let step = Duration::from_millis(10);
+        run(&mut [&mut host, &mut p2s], &mut clock, step, |seen| welcomed(&seen[1]));
+        // Not open yet: an online guest finds nothing, and a second network side is refused.
+        let mut early = Session::join_on(Box::new(net.endpoint(online)), Box::new(AnyKey), &[net_host], 0, "Early", 21);
+        for _ in 0..20 {
+            clock += step;
+            host.tick(clock);
+            early.tick(clock);
+        }
+        assert!(early.take_events().iter().all(|e| !welcomed(std::slice::from_ref(e))), "nothing is open to the network yet");
+        assert!(host.open_network(Box::new(net.endpoint(net_host)), Box::new(AnyKey)));
+        assert!(!host.open_network(Box::new(Hub::new().endpoint(net_host)), Box::new(AnyKey)), "one network side");
+        let mut online_guest = Session::join_on(Box::new(net.endpoint("10.0.0.6:47961".parse().unwrap())), Box::new(AnyKey), &[net_host], 0, "Online", 22);
+        run(&mut [&mut host, &mut p2s, &mut online_guest], &mut clock, step, |seen| welcomed(&seen[2]));
+        assert_eq!(host.peers.len(), 2, "player 2 and the online guest");
+        // The secret does not let anyone in from off this PC.
+        let mut sneak = Session::join_on(Box::new(net.endpoint("10.0.0.7:47961".parse().unwrap())), Box::new(secret()), &[net_host], 0, "Sneak", 33);
+        sneak.set_state(state(1.0));
+        let mut sneak_seen = Vec::new();
+        for _ in 0..40 {
+            clock += step;
+            host.tick(clock);
+            sneak.tick(clock);
+            sneak_seen.extend(sneak.take_events());
+        }
+        assert!(!welcomed(&sneak_seen), "the secret is no way in from off this PC: {sneak_seen:?}");
+        assert_eq!(host.peers.len(), 2);
+        assert!(host.close_network());
+        let seen = settle(&mut [&mut host, &mut p2s, &mut online_guest], &mut clock, step);
+        assert!(seen[2].iter().any(|e| matches!(e, Event::Kicked { .. })), "the online guest is told: {:?}", seen[2]);
+        assert!(!seen[1].iter().any(|e| matches!(e, Event::Kicked { .. } | Event::HostGone)), "player 2 stays: {:?}", seen[1]);
+        assert_eq!(host.peers.len(), 1, "only player 2 is left");
+        assert!(!host.close_network(), "closed already");
+        assert!(p2s.id().is_some());
     }
 
     /// A host and a guest over the in-memory transport: the guest is welcomed, and each
