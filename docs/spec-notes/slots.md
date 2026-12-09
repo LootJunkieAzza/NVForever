@@ -62,7 +62,9 @@ observed: the five casinos]:
   are alike [hypothesis].
 - **A spin**: each reel stops at one of its 14 stops, each as likely [hypothesis: the
   stops being the weights, as the record's name says]. With 2 of each, each symbol shows
-  on a reel 1 time in 7.
+  on a reel 1 time in 7. Away from Luck 5 a line that pays nothing (high Luck) or one that
+  pays (low Luck) may be spun once more ([casino-luck.md](casino-luck.md) §5; the data
+  says Luck "slightly influences" gambling [observed: LSCR `LuckLoadScreen09`]).
 - **The payline**: the middle row of the three reels [hypothesis: the payout screen
   shows single rows].
 - **The payouts** [observed: the machine model's payout screen, `Payout_Screen` with the

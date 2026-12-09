@@ -209,9 +209,73 @@ pub fn closed_line(c: Closed, casino: &str) -> String {
     }
 }
 
+/// Luck at which the casino games play straight: no tilt either way (casino-luck.md §3)
+/// [design: the middle of the 1-10 range, so an average character sees the plain odds].
+pub const LUCK_NEUTRAL: f64 = 5.0;
+/// How much each point of Luck away from [`LUCK_NEUTRAL`] tilts a casino game: the chance
+/// that an outcome on the wrong side for the player's Luck is drawn once more
+/// (casino-luck.md §3). The data says only that Luck "slightly influences the outcome of
+/// gambling games" [observed: FalloutNV.esm LSCR `LuckLoadScreen09` 0x0002B39D]; how much
+/// is not in the data [hypothesis: 2% a point, 10% at Luck 10, 8% at Luck 1; observer
+/// check in docs/handoff/observer-checks.md].
+pub const LUCK_TILT_PER_POINT: f64 = 0.02;
+
+/// The tilt for a Luck: positive helps the player (a losing outcome may be drawn again),
+/// negative helps the house (a winning one may be). Luck is held to 1-10 (S.P.E.C.I.A.L.'s
+/// range the game calculates with [documented: GECK wiki GetThresholdedActorValue]).
+pub fn luck_tilt(luck: f64) -> f64 {
+    if !luck.is_finite() {
+        return 0.0;
+    }
+    (luck.clamp(1.0, 10.0) - LUCK_NEUTRAL) * LUCK_TILT_PER_POINT
+}
+
+/// The player's Luck tilt now (the current value, buffs and drugs included [hypothesis]).
+pub fn player_luck_tilt(g: &mut Game) -> f64 {
+    let luck = crate::functions::actor::actor_value(g, FormId::PLAYER_REF, crate::actor_values::LUCK).unwrap_or(LUCK_NEUTRAL);
+    luck_tilt(luck)
+}
+
+/// Whether an outcome is drawn once more for Luck: a loss (`good` false) with a positive
+/// tilt, or a win (`good` true) with a negative one, each with the tilt's chance. Rolls
+/// the generator only then, so at neutral Luck a game draws exactly as it did before.
+pub fn luck_redraws(tilt: f64, good: bool, rng: &mut rand_chacha::ChaCha8Rng) -> bool {
+    use rand_core::RngCore;
+    let chance = if good { -tilt } else { tilt };
+    if chance <= 0.0 {
+        return false;
+    }
+    (rng.next_u32() as f64 / (u32::MAX as f64 + 1.0)) < chance
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn luck_tilts_the_games_slightly_and_not_at_five() {
+        use rand_core::SeedableRng;
+        assert_eq!(luck_tilt(5.0), 0.0);
+        assert!((luck_tilt(10.0) - 0.10).abs() < 1e-9);
+        assert!((luck_tilt(1.0) + 0.08).abs() < 1e-9);
+        // Held to the 1-10 range; nonsense plays straight.
+        assert_eq!(luck_tilt(25.0), luck_tilt(10.0));
+        assert_eq!(luck_tilt(-3.0), luck_tilt(1.0));
+        assert_eq!(luck_tilt(f64::NAN), 0.0);
+        let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(9);
+        let before = rng.clone();
+        // No tilt, or a tilt on the outcome's own side: nothing drawn, the generator untouched.
+        assert!(!luck_redraws(0.0, false, &mut rng));
+        assert!(!luck_redraws(0.1, true, &mut rng));
+        assert!(!luck_redraws(-0.1, false, &mut rng));
+        assert_eq!(rng, before);
+        // A high Luck redraws about a tenth of the losses, a low one 8% of the wins.
+        let n = 100_000;
+        let high = (0..n).filter(|_| luck_redraws(luck_tilt(10.0), false, &mut rng)).count() as f64 / n as f64;
+        let low = (0..n).filter(|_| luck_redraws(luck_tilt(1.0), true, &mut rng)).count() as f64 / n as f64;
+        assert!((high - 0.10).abs() < 0.005, "{high}");
+        assert!((low - 0.08).abs() < 0.005, "{low}");
+    }
 
     #[test]
     fn winnings_levels_climb_by_quarters_to_the_ban() {
