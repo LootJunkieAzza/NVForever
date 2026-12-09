@@ -2391,6 +2391,10 @@ pub struct Game<'a> {
     /// The dead talking actor whose lines the conversation now running says through a
     /// talking activator ([`Game::open_dialogue`]), so its death is not what ends it.
     pub(crate) dead_through: Option<FormId>,
+    /// The actor that started the player's conversation now running by a force greet
+    /// ([`Game::force_greet`]: StartConversation or its Dialogue package); `None` when the
+    /// player started it (GetDialogueSubject, `crate::nvse_actor`, #7074). Saved.
+    pub(crate) force_greeter: Option<FormId>,
     /// Co-op kill credit: each player's hits on each target, and the guests' shares of
     /// kills waiting for the engine (`crate::coop_kills`). Not saved.
     pub coop_kills: crate::coop_kills::CoopKills,
@@ -2840,6 +2844,10 @@ pub struct GameSnapshot {
     pub said_day_days_clock: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dialogue: Option<crate::dialogue::Conversation>,
+    /// Who force-greeted the player into `dialogue` (`Game::force_greeter`, #7074).
+    /// Absent in older saves, whose conversation counts as the player's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub force_greeter: Option<FormId>,
     pub frame: u64,
     pub time: f64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -3759,6 +3767,7 @@ impl<'a> Game<'a> {
             coop_host_name: None,
             coop_rewards: crate::coop_rewards::RewardLedger::default(),
             dead_through: None,
+            force_greeter: None,
             coop_kills: crate::coop_kills::CoopKills::default(),
             form_lists: BTreeMap::new(),
             loaded_cells: BTreeSet::new(),
@@ -9877,6 +9886,7 @@ impl<'a> Game<'a> {
             said_day: self.said_day.clone(),
             said_day_days_clock: true,
             dialogue: self.dialogue.clone(),
+            force_greeter: self.force_greeter,
             frame: self.frame,
             time: self.time,
             pending_onload: self.pending_onload.clone(),
@@ -10012,6 +10022,7 @@ impl<'a> Game<'a> {
             g.said_day = s.said_day.clone();
         }
         g.dialogue = s.dialogue.clone();
+        g.force_greeter = s.force_greeter;
         g.frame = s.frame;
         g.time = s.time;
         g.pending_onload = s.pending_onload.clone();
