@@ -1112,10 +1112,13 @@ struct SwayState {
     told: bool,
 }
 
+/// The game and real clocks and VATS mode (the sway's clock while marking, #6873).
+type SwayClocks<'w> = (Res<'w, Time>, Option<Res<'w, Time<Real>>>, Option<Res<'w, nvf_play::vats_mode::VatsMode>>);
+
 /// Sway the view while the scope is up (§5).
 #[allow(clippy::too_many_arguments)]
 fn sway(
-    (time, real, vats): (Res<Time>, Option<Res<Time<Real>>>, Option<Res<nvf_play::vats_mode::VatsMode>>),
+    (time, real, vats): SwayClocks<'_>,
     scope: Res<Scope>,
     combat: Res<Combat>,
     sim: Option<Res<nvf_play::sim::SimState>>,
