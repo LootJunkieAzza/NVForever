@@ -467,7 +467,16 @@ impl Game<'_> {
             Some(fnv_script::vm::XVal::Num(x)) => *x,
             _ => d.attack_damage.unwrap_or(0) as f64,
         };
-        Some((damage, d.attack_reach.map(f64::from)))
+        // SetCreatureReach's change the same way (`crate::nvse_showoff2`, #7063), the value
+        // GetCreatureReach reads back. A reach set to 0 comes back as `Some(0.0)`; the
+        // engine's reach (`npc_combat::creature_reach`) treats 0 as no reach given and uses
+        // its default, as for a record whose RNAM is 0 [hypothesis: whether the original
+        // takes 0 as zero reach is not checked].
+        let reach = match self.field_overrides.get(&(id, "RNAM/".to_string())) {
+            Some(fnv_script::vm::XVal::Num(x)) => Some(*x),
+            _ => d.attack_reach.map(f64::from),
+        };
+        Some((damage, reach))
     }
 
     /// The actors that died in play since the last call ([`Game::deaths`]).
