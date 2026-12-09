@@ -1709,7 +1709,6 @@ impl Session {
             _ => false,
         };
         if let Some(a) = addr {
-            self.admission.kicked(a);
             for _ in 0..BYE_COPIES {
                 self.sock_send(&Msg::Kicked { banned }, a);
             }
