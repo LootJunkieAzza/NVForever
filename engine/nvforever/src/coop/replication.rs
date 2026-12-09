@@ -595,17 +595,17 @@ pub(super) fn replicate(
     for id in moved {
         repose.write(nvf_play::RefRepose { form_id: id });
     }
+    // A body the host's critical stage culled (or brought back) here: its drawing, hit
+    // volume and ragdoll follow (`nvf_play::activate::drawn`).
+    for r in std::mem::take(&mut coop.repl.culled) {
+        changed.write(nvf_play::RefChanged::new(r));
+    }
     // The host's enables and disables of what is not an actor (the actors' drawing
     // follows their flags itself): a wreck disabled on the host stayed drawn on a
     // guest whose world had it disabled otherwise [observed: buckallobill, in game, FNV 1.4.0.525].
     // Their enable children with them (bottles that follow a marker: the stream enabled
     // the marker, the bottles were drawn with no collision body, and a guest's shots went
     // through them [observed: buckallobill, in game, FNV 1.4.0.525]).
-    // A body the host's critical stage culled (or brought back) here: its drawing, hit
-    // volume and ragdoll follow (`nvf_play::activate::drawn`).
-    for r in std::mem::take(&mut coop.repl.culled) {
-        changed.write(nvf_play::RefChanged::new(r));
-    }
     let refreshed = std::mem::take(&mut coop.repl.refreshed);
     if !refreshed.is_empty() {
         for r in super::with_enable_children(sim.refs, refreshed.into_iter().map(FormId).collect()) {

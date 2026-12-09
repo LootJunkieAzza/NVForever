@@ -111,7 +111,7 @@ The host's world decides; every game holds the same result [design]:
   player (`nvf_play::combat::remote_hits`), after the damage checks of `checks::hit`. An
   On Death effect still needs the host's own kill.
 - The body's critical stage (§2) goes to every guest as a change of the actor
-  (`nvf_coop::repl::Value::Critical`, net `VERSION` 166), so GooEnd and DisintegrateEnd cull
+  (`nvf_coop::repl::Value::Critical`, net `VERSION` 233), so GooEnd and DisintegrateEnd cull
   the body on every screen (`Game::culled`), for a guest who is there and one who arrives
   later. The stage going back to none (ResurrectActor) goes too.
 - The pile goes as any created reference (`Value::Exists`) with its source actor
