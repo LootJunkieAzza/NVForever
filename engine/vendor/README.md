@@ -1039,6 +1039,16 @@ view-dependent factor once per fragment and reuses it across its direct lights.
 Skin, hair and transmissive shading use their own parameters through the
 shared diffuse BRDF and compute their dielectric transmission locally.
 
+Unified group 2 mesh bind-group layouts ([design, #5820 / #5927]):
+`src/render/mesh_bindings.rs` (`MeshLayouts::unified_layouts_enabled`,
+`from_limits`) and `src/render/mesh.rs` (`UnifiedBindGroupCache`) unify group 2
+mesh bind-group layouts on qualifying storage-buffer devices so compatible mesh
+draws avoid unnecessary bind-group layout churn, while keeping morph-target draws
+off the unified model bind-group fast path (selected from the mesh morph key and
+skipped while their morph groups are unavailable). Devices that do not meet the
+storage-buffer limits fall back to upstream's separate layouts unchanged.
+Note: morph `Skip` replaces upstream's `Failure` in `mesh.rs` when morph bind groups are unavailable.
+
 Per-view bind-group caches and cluster buffer reuse ([design, #5873 / #5969]):
 `src/render/mesh_view_bindings.rs` adds `MeshViewBindGroupCache` with a 4-slot
 `SmallLru4` per-view cache (`MESH_VIEW_BG_MAX_IDLE_FRAMES = 4`) and invalidation on
@@ -1741,6 +1751,14 @@ Per-frame render-phase and view-target map reuse ([design, #5873 / #5969]):
 `src/render_phase/mod.rs` iterates `&self.unbatchable_meshes` directly instead of cloning
 and rehashing each `(batch_set_key, bin_key)` key, and `src/view/mod.rs` reuses a `Local`
 `textures` map in `prepare_view_targets` (cleared at start and end of the system).
+
+Weak `GpuImage` sampler deduplication ([design, #5819 / #5926]):
+`src/render_resource/texture.rs` adds `WeakSampler` (`Sampler::downgrade`,
+`WeakSampler::upgrade`, `is_live`), and `src/texture/gpu_image.rs` adds
+`GpuImageSamplerCache` keyed by `SamplerCacheKey` (all wgpu sampler descriptor
+fields except `label`) so textures with identical sampler settings share one GPU
+sampler per device without retaining handles after the last owning `GpuImage`
+unloads, pruning dead entries on cache misses (covered by noop-renderer unit tests).
 
 ## bevy_shader 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
