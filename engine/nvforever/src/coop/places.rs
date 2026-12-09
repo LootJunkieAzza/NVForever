@@ -70,6 +70,8 @@ struct Follow {
     /// A new Hello came in this slot and no join choice since: a game started again will
     /// send one ([`HELLO_WAIT`]).
     hello: bool,
+    /// The last place of this guest the load order has no record of (logged once each).
+    refused: Option<Place>,
 }
 
 impl Places {
@@ -154,12 +156,15 @@ pub(super) fn host_step(
         if let Some(f) = places.follow.get_mut(&id) {
             f.target = saved.get(f.character).map(|s| (place_of_saved(&s), s.feet)).or(f.target);
             (f.since, f.armed, f.hello) = (now, false, true);
+            info!("co-op: place: player {} said Hello again: its place waits for its join choice ({HELLO_WAIT} s at most)", id + 1);
         }
     }
     for (id, character, on) in std::mem::take(&mut places.asks) {
         if !on {
             // Shares nothing: nothing is kept, nothing is answered.
-            places.follow.remove(&id);
+            if places.follow.remove(&id).is_some() {
+                info!("co-op: place: player {} shares no progress now: its place is no longer kept up", id + 1);
+            }
             continue;
         }
         let taken = places.follow.iter().any(|(other, f)| *other != id && f.character == character && guests.iter().any(|g| g.id == *other && g.heard));
@@ -181,7 +186,7 @@ pub(super) fn host_step(
         // on as it is, or a guest whose settings change now and then would never be kept.
         if places.follow.get(&id).is_none_or(|f| f.character != character || f.hello) {
             let target = place.map(|s| (place_of_saved(&s), s.feet)).or(host_here);
-            places.follow.insert(id, Follow { character, target, since: now, armed: false, hello: false });
+            places.follow.insert(id, Follow { character, target, since: now, armed: false, hello: false, refused: None });
         }
     }
     // Guests that left are not followed; a place already kept stays in the save. A guest that is
@@ -197,18 +202,34 @@ pub(super) fn host_step(
                 continue;
             }
         }
+        if !ok(g.place) {
+            if f.refused != Some(g.place) {
+                f.refused = Some(g.place);
+                info!("co-op: place: player {} is at {:?}, no record of this load order: not kept", id + 1, g.place);
+            }
+            continue;
+        }
         let s = saved_of(g.place, g.feet, g.yaw);
         let before = saved.get(f.character);
-        if ok(g.place) && before != Some(s) {
-            // One line when the place kept changes cell or worldspace (or is the first):
-            // not at every step the guest takes.
-            if before.is_none_or(|b| (b.interior, b.cell) != (s.interior, s.cell)) {
-                match before {
-                    Some(b) => info!("co-op: place: player {} (character {:016x}) recorded at {:?} {:?}, replacing {:?} {:?}", id + 1, f.character, g.place, s.feet, place_of_saved(&b), b.feet),
-                    None => info!("co-op: place: player {} (character {:016x}) recorded at {:?} {:?}, its first", id + 1, f.character, g.place, s.feet),
-                }
+        if before == Some(s) {
+            continue;
+        }
+        if !saved.remember(f.character, s) {
+            // Numbers out of range (`SavedPlace::sane`): the place kept stays.
+            if f.refused != Some(g.place) {
+                f.refused = Some(g.place);
+                info!("co-op: place: player {} is at {:?} {:?}, numbers no place holds: not kept", id + 1, g.place, s.feet);
             }
-            saved.remember(f.character, s);
+            continue;
+        }
+        f.refused = None;
+        // One line when the place kept changes cell or worldspace (or is the first): not at
+        // every step the guest takes.
+        if before.is_none_or(|b| (b.interior, b.cell) != (s.interior, s.cell)) {
+            match before {
+                Some(b) => info!("co-op: place: player {} (character {:016x}) recorded at {:?} {:?}, replacing {:?} {:?}", id + 1, f.character, g.place, s.feet, place_of_saved(&b), b.feet),
+                None => info!("co-op: place: player {} (character {:016x}) recorded at {:?} {:?}, its first", id + 1, f.character, g.place, s.feet),
+            }
         }
     }
     out
@@ -371,6 +392,31 @@ mod tests {
         assert_eq!(saved.get(77), Some(kept));
         host_step(&mut pl, &mut saved, &[seen(1, HOUSE, 55.0)], host, &ok, 66.0);
         assert_eq!(saved.get(77).map(|s| s.feet), Some([55.0, 0.0, 10.0]));
+    }
+
+    #[test]
+    fn a_new_characters_first_join_is_kept_on_when_its_hello_came_just_before_its_choice() {
+        // The order of a first join: the connection's Hello (nothing is followed yet), then
+        // the join choice of a character new to the save, standing beside the host.
+        let (mut pl, mut saved) = (Places::default(), SavedPlaces::default());
+        let host = Some((HOUSE, [0.0, 0.0, 0.0]));
+        pl.started_again(1);
+        host_step(&mut pl, &mut saved, &[seen(1, HOUSE, 30.0)], host, &ok, 0.0);
+        assert!(saved.is_empty() && pl.follow.is_empty(), "nothing to wait for before the choice");
+        pl.asks.push((1, 77, true));
+        let out = host_step(&mut pl, &mut saved, &[seen(1, HOUSE, 30.0)], host, &ok, 0.034);
+        assert_eq!(out, vec![(1, spawn_of(None))]);
+        assert_eq!(saved.get(77).map(|s| (s.interior, s.cell)), Some((true, 0x0010_4C2B)), "its first place");
+        // It goes to another cell half a minute later: the place kept is replaced at once.
+        host_step(&mut pl, &mut saved, &[seen(1, STRIP, 4000.0)], host, &ok, 28.0);
+        assert_eq!(saved.get(77), Some(SavedPlace { interior: false, cell: 0x0013_B308, feet: [4000.0, 0.0, 10.0], yaw: 1.0 }));
+        // A Hello in the same step as the choice (both heard in one frame) changes nothing.
+        let (mut pl, mut saved) = (Places::default(), SavedPlaces::default());
+        pl.started_again(1);
+        pl.asks.push((1, 78, true));
+        host_step(&mut pl, &mut saved, &[seen(1, HOUSE, 30.0)], host, &ok, 0.0);
+        host_step(&mut pl, &mut saved, &[seen(1, STRIP, 4000.0)], host, &ok, 1.0);
+        assert_eq!(saved.get(78).map(|s| s.interior), Some(false));
     }
 
     #[test]
