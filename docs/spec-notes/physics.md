@@ -3145,6 +3145,38 @@ Advanced Riot Gear in The Divide, at (7997, 7957, 18635), cell 0x04002FD8 of
   `crates/fnv-phys/scripts/lr_false_stair_walk.json` and `..._run.json` (the player's own
   parameters).
 
+### 6.9.4 Ranger Station Charlie's mobile home: the plank under the door header (issue #6053, 2026-12-09)
+
+In the mobile home `MobileHomeASNV` 0x000BB9A2 the plank `WoodPlanksGroup01` 0x000CD1B0 pokes
+into the doorway; its top end lies 19 units over the floor (6864 on 6845), right under the
+door's header, whose lower edge is about 6990 [observed: `fnvtool phys walk`, vertical rays].
+With the player's measured height (§ "Capsule height", 130 below a ceiling) the doorway is a
+few units too low once the plank lifts the player: NVForever's character gets out in 4 of 51
+walks [observed: `fnvtool phys walk`, 2026-12-05].
+
+**The original lets the player through** [observed: capture job `o37f_trailer_walk_6053`, save
+nvfstrip, `cow WastelandNV 1 -12`, the player set inside at z 6850 facing heading 135, forward
+held 3.5 s by `HoldControl 0`, GetPos every 3 loops; 2026-12-09]:
+
+- From the middle of the doorway, (4176, −49106) and (4188, −49121), the player got out every
+  time: running (the save's always-run), walking and sneaking (running). Along the walk the
+  feet stay at 6845.6 to about 50 units from the start, rise onto the plank to **6864–6870**
+  at 70–100 units (6865.1 at the highest sample walking, 6869.7 sneaking), then go down the
+  plank and the ground outside (6820 at 210 units). The rise is smooth, a few units a sample:
+  no stop and no dip under the header.
+- From 62 units to the side, (4146, −49164), the player stopped 56 units out at floor height
+  (6845.6) walking and running, and at 6861 sneaking, against the door frame, and stayed
+  there for the rest of the 3.5 s.
+- Walking in from outside (from (4296, −49226), heading 315) went up the plank (6863.9 at its
+  top) and down onto the floor inside.
+
+So the original's player passes under the header with the feet at 6865–6870, a head of
+about 130 units reaching 6995–7000, above the header's measured lower edge (about 6990).
+Either the header's collision lies higher than the vertical rays found, or the original's
+character leaves the head some give over a ledge it is stepping up [hypothesis; neither is
+measured]. NVForever should let a character through the middle of this doorway in every gait;
+the engine change is #6053.
+
 ### 6.8.1 Dead actors' characters, small actors' characters (playtest list 7 items 14 and 35, 2026-10-23)
 
 - **Item 14** [observed: owner, "bodies glide along the floor ... like they are still
