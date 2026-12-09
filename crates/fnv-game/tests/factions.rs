@@ -1105,6 +1105,47 @@ fn a_teammate_takes_up_only_the_fights_within_its_reach() {
 }
 
 #[test]
+fn two_teammates_of_unrelated_factions_are_allies() {
+    // #7068: the loafer (an idler) and the helper (a rat) share no faction and no base,
+    // so they are neutral to each other; as the player's teammates they are allies, and a
+    // stray hit of one on the other is let pass. A Frenzied one is no one's ally.
+    use fnv_game::provocation::{ALLY, NEUTRAL};
+    const SET_AV: u16 = 0x100F;
+    let f = fixture();
+    let mut g = game(&f);
+    let (loafer, helper) = (FormId(LOAFER_REF), FormId(HELPER_REF));
+    assert_eq!(g.reaction_to(loafer, helper), NEUTRAL);
+    for r in [loafer, helper] {
+        g.extra.entry(r).or_default().teammate = true;
+    }
+    assert_eq!(g.reaction_to(loafer, helper), ALLY);
+    assert_eq!(g.reaction_to(helper, loafer), ALLY);
+    assert!(g.comrades(loafer, helper));
+    assert!(!g.attacked_by(helper, loafer), "a stray hit by a fellow teammate");
+    call(&mut g, SET_AV, LOAFER_REF, &[ArgValue::Enum(av::AGGRESSION), ArgValue::Value(Value::Num(3.0))]);
+    assert_eq!(g.reaction_to(loafer, helper), NEUTRAL);
+    assert_eq!(g.reaction_to(helper, loafer), NEUTRAL);
+}
+
+#[test]
+fn a_teammate_takes_up_a_fight_against_another_teammate() {
+    // #7068: the bandit (a raider, the player's enemy) fights the helper, a teammate, and
+    // not yet the player; the loafer, another teammate that perceives the player, gets an
+    // alarm at the bandit, as `Game::fights_the_players_side` counts that fight.
+    let f = fixture();
+    let mut g = game(&f);
+    let (loafer, helper, bandit, player) = (FormId(LOAFER_REF), FormId(HELPER_REF), FormId(BANDIT_REF), FormId::PLAYER_REF);
+    for r in [loafer, helper] {
+        g.extra.entry(r).or_default().teammate = true;
+    }
+    fighting(&mut g, BANDIT_REF, HELPER_REF);
+    g.detection.pairs.insert((loafer, player), (Detection { value: 5.0, band: Band::Detected, ..Default::default() }, g.time));
+    assert_eq!(g.teammates_assist(), 1);
+    assert!(g.awareness.get(loafer).is_some_and(|a| a.alarms.iter().any(|x| x.owner == bandit && x.cause == Cause::Ally)));
+    assert_eq!(g.teammates_assist(), 0, "once");
+}
+
+#[test]
 fn a_teammate_does_not_go_for_a_foe_left_behind_for_good() {
     // #3390: the foe fighting the player is measured no more (its cell unloaded, here within
     // `ALARM_RADIUS` in the same space). It loses the player and calms down on the timers,

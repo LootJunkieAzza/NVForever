@@ -317,7 +317,8 @@ impl Game<'_> {
     }
 
     /// How `actor` stands to `other` for friendly fire and assistance: its faction combat
-    /// reaction, the player's teammates being allies of the player [hypothesis], and
+    /// reaction, the player's teammates being allies of the player and of each other
+    /// [hypothesis; #7068], and
     /// actors sharing a faction or a base form allies [engineering choice]. A Frenzied
     /// actor (`Aggression >= 3`) has no Friend or Ally relations [documented: GECK wiki
     /// AI Data Tab; observed: npc-behaviour-compare.md §16.7].
@@ -329,6 +330,12 @@ impl Game<'_> {
             return ALLY;
         }
         if !frenzied && actor == FormId::PLAYER_REF && self.extra.get(&other).is_some_and(|e| e.teammate) {
+            return ALLY;
+        }
+        // Two teammates are allies too: each stands "as if in the player faction"
+        // [documented: GECK wiki SetPlayerTeammate], and actors sharing a faction are
+        // allies (`Game::kin`) [hypothesis, #7068].
+        if !frenzied && self.is_teammate(actor) && self.is_teammate(other) {
             return ALLY;
         }
         let relation = faction_relation(self, actor, other);
