@@ -885,10 +885,18 @@ ours (§1), so where they fit in it is [design]. What they do comes from the rec
 
 ### 18.2 The helpers in VATS mode [design]
 
-- **When**: as each mark's attack starts (its AP spent: a shot's first round, a burst's,
-  a throw, a swing), if no helper is in the world already. One roll a mark
+- **When**: one roll a mark, if no helper is in the world already
   (`fnv_game::vats::pick_helper`): the Stranger on the first `odds.stranger` of the line,
-  Miss Fortune on the next `odds.fortune`, none after.
+  Miss Fortune on the next `odds.fortune`, none after. The classic style (vats-classic.md)
+  rolls as each mark's attack starts (its AP spent: a shot's first round, a burst's, a
+  throw), as before. The dead-eye style rolls a shot, burst or throw's helper *before* its
+  first round leaves (`helper_first`), and a helper who comes holds the player's rounds
+  until their own shot has left and `HELPER_LANDS` (0.1 game s) more, so it lands on a
+  living mark [design, #6815: a player found both helpers came only once the player's own
+  rounds had killed the mark, fired at a body and left; until then the roll came with the
+  round, and the helper fired `HELPER_DRAW` after it]. A mark whose target the helper
+  killed is dropped unspent, as any mark on a dead actor (§9.3). Swings roll at the swing
+  in both styles.
 - **Odds** (`Game::vats_helper_odds`): with Mysterious Stranger `fVATSStrangerOdds` when
   the mark's actor lives with at most `iVATSStrangerMaxHP` health; with Miss Fortune
   `fVATSFortuneOdds` when it lives [hypothesis: no limit is given for her]; each times the
@@ -902,7 +910,12 @@ ours (§1), so where they fit in it is [design]. What they do comes from the rec
   turned to the mark (`Game::summon_vats_helper`, made as PlaceAtMe makes them). The
   Stranger's music plays as he comes (A01 or A02).
 - **The shot**: `HELPER_DRAW` (0.3 game s) after appearing, one shot of their weapon from
-  their eye straight at the mark's point (an `ActorFire`, no spread), through combat's own
+  their eye straight at the mark's point (an `ActorFire`, no spread). A dead-eye helper
+  whose mark has died (or is out of their sight) by then fires instead at the first other
+  queued mark whose actor lives, qualifies for them (the Stranger's `iVATSStrangerMaxHP`)
+  and is in their sight: the marks still to play first, then those played
+  (`helper_marks`, `helper_aim`); with none, they fire nothing and leave at once [design,
+  #6815: the player's "easier still" ask, kept to the marked targets]. The shot goes through combat's own
   path: its sounds, projectile, hit, damage and the weapon's object effect, all the
   records'. The Stranger's 9,000 kills; Miss Fortune's 10 and her object effect do what
   its script rolls. They are the shooter, so the kill is not the player's (no XP, no
@@ -939,9 +952,15 @@ regenerates at <m> x (the Action Point Regen perks)` when the factor changes.
   whose odds for them are above 0 (the player still needs the perk), or none.
 - Logs: `vats mode: <helper> comes for mark <k> (<ref>), <d> units from the player (<o>%
   odds, rolled <r>)`, `vats mode: <helper> appears (<ref>)`, `… fires at <ref> from <d>
-  units`, `… leaves`; the summary's `<h> helpers, <a> AP rewarded`.
+  units`, `… fires at <ref> from <d> units, not their mark <ref> (dead or out of sight)`,
+  `… has no living mark in sight to fire at`, `… leaves`; the summary's `<h> helpers, <a>
+  AP rewarded`.
 - Unit: `fnv-game` `vats` `one_helper_a_roll_the_stranger_first`, `perk_combat`
-  `vats_helpers_and_ap_perks`. Smoke: `vats-mysterious-stranger`, `vats-miss-fortune`,
+  `vats_helpers_and_ap_perks`; `nvf-play` `vats_mode`
+  `a_dead_eye_helper_tries_their_mark_then_the_marks_to_come_then_the_played`,
+  `a_dead_eye_helper_fires_before_the_players_round`. Smoke: `vats-mysterious-stranger`,
+  `vats-miss-fortune`, `vats-helper-fires-first` (the player's forced hit on a dog of 1
+  health: the Stranger's shot kills it first and the player's round is dropped),
   `vats-grim-reaper-nerves`.
 
 ## 19. Kill cameras (2026-10-24)

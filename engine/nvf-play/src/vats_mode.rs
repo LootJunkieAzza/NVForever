@@ -218,6 +218,10 @@ pub const THROW_PATIENCE: f64 = 6.0;
 /// appearing (§18.2) [design].
 pub const HELPER_DRAW: f32 = 0.3;
 pub const HELPER_STAY: f32 = 1.2;
+/// The dead-eye style holds the player's next round this long (game seconds) after a
+/// helper's shot, so it lands first (§18.2) [design: a bullet crosses a helper's 164 units
+/// in far less].
+pub const HELPER_LANDS: f32 = 0.1;
 /// A helper's eye above its feet, units: where its shot leaves from [design: a person's].
 pub const HELPER_EYE: f32 = 110.0;
 /// A mark's "x": its size as a share of the screen width, and its colour: the interface's
@@ -337,12 +341,17 @@ struct ActiveHelper {
     weapon: FormId,
     /// Where they stand (feet), and the mark they came for.
     feet: [f32; 3],
+    /// The mark they came for: its place in the queue, its actor, part and point.
+    mark: usize,
     target: FormId,
     part: Option<u8>,
     point: [f32; 3],
     /// Game seconds since they appeared, and whether they have fired.
     age: f32,
     fired: bool,
+    /// Called by the dead-eye style (§18.2): their shot goes first and, their mark dead,
+    /// to another living mark. The classic style's helpers fire at their own mark.
+    first: bool,
 }
 
 /// How the marks are being spent (§9, §16).
@@ -450,6 +459,8 @@ pub struct VatsMode {
     blow_lands: bool,
     /// The helper in the world, if one came (§18.2).
     helper: Option<ActiveHelper>,
+    /// The dead-eye style: the marks whose helper roll has been made (the first this many).
+    helper_rolled: usize,
     /// The player's kills when the marks began to be fired.
     kills_at_fire: Option<f64>,
     /// A firing exit, possibly recorded by read_keys before update runs.
@@ -1635,8 +1646,11 @@ fn update(
             let held = v.throw_holds();
             // An explosive the marks sent holds the mode's end, not the next mark.
             let blast = v.blast_holds(combat.vats_blast) && matches!(&v.run, Some(Run::Volley(vo)) if vo.all_fired());
+            // The dead-eye style rolls the next mark's helper before its first round, and
+            // a helper who comes fires first (§18.2).
+            let helper = helper_first(v, script.as_deref_mut(), &mut sim, &mut phys, &player, &mut sounds);
             // The classic style's cameras hold the next attack while they play (§8 there).
-            let wait = held || classic_cameras(v, kill_cam.as_deref(), &player) || blast;
+            let wait = held || helper || classic_cameras(v, kill_cam.as_deref(), &player) || blast;
             // The marks' pace is the player's own (a camera shot's Player time multiplier).
             let pace = dt * v.player_rate();
             if let Some(since) = v.kill_end {
@@ -1668,7 +1682,7 @@ fn update(
             }
         }
     }
-    tick_helper(v, time.delta_secs(), script.as_deref_mut(), &mut sim, &phys, &mut sounds);
+    tick_helper(v, time.delta_secs(), script.as_deref_mut(), &mut sim, &mut phys, &mut sounds);
     let exit = v.firing_exit.take();
     if let Some(before) = exit.as_ref().and_then(|exit| exit.kill_baseline) {
         kill_reward(v, before, script.as_deref_mut(), &mut sim);
@@ -1757,6 +1771,7 @@ fn try_enter(v: &mut VatsMode, combat: &Combat, mut script: Option<&mut ScriptSt
     v.run = None;
     v.fired = 0;
     v.started = 0;
+    v.helper_rolled = 0;
     v.spent = 0.0;
     v.entered_at = Some(v.now);
     v.left_at = None;
@@ -2902,7 +2917,10 @@ fn shoot(v: &mut VatsMode, i: usize, round: u32, mut script: Option<&mut ScriptS
         return;
     }
     let cost = start_mark(v, i, script.as_deref_mut(), sim);
-    call_helper(v, i, script, sim, phys, player, sounds);
+    // The dead-eye style has rolled this mark's helper already ([`helper_first`]).
+    if v.style == VatsStyle::Classic {
+        call_helper(v, i, script, sim, phys, player, sounds);
+    }
     let (Some(m), Some(s)) = (v.queue.marks().get(i), v.spots.get(i)) else { return };
     let n = v.queue.len();
     match v.weapon.as_ref().map(|w| w.style) {
@@ -3043,21 +3061,73 @@ fn helper_spot(phys: &mut PhysState, feet: [f32; 3], point: [f32; 3], target: u3
     let flat = (dx * dx + dy * dy).sqrt().max(1e-3);
     let (fx, fy) = (dx / flat, dy / flat);
     let spots = [[feet[0] + fy * away, feet[1] - fx * away, feet[2]], [feet[0] - fy * away, feet[1] + fx * away, feet[2]], [feet[0] - fx * away, feet[1] - fy * away, feet[2]]];
-    spots.into_iter().find(|&at| {
-        let eye = [at[0], at[1], at[2] + HELPER_EYE];
-        let to = [point[0] - eye[0], point[1] - eye[1], point[2] - eye[2]];
-        let len = (to[0] * to[0] + to[1] * to[1] + to[2] * to[2]).sqrt();
-        if len < 1.0 {
-            return false;
-        }
-        let dir = [to[0] / len, to[1] / len, to[2] / len];
-        let mut filter = Filter { exclude_layers: layers::shot_ignores(), ..Default::default() };
-        filter.exclude.extend(phys.npcs.values().map(|b| b.ch.key()));
-        match phys.ray(eye, dir, len + 30.0, filter) {
-            None => true,
-            Some(h) => matches!(h.owner, Owner::Actor { form_id, .. } if form_id == target) || h.distance >= len - 30.0,
-        }
-    })
+    spots.into_iter().find(|&at| helper_sees(phys, [at[0], at[1], at[2] + HELPER_EYE], point, target))
+}
+
+/// Whether nothing but `target`'s actor stands between a helper's `eye` and `point`.
+fn helper_sees(phys: &mut PhysState, eye: [f32; 3], point: [f32; 3], target: u32) -> bool {
+    let to = [point[0] - eye[0], point[1] - eye[1], point[2] - eye[2]];
+    let len = (to[0] * to[0] + to[1] * to[1] + to[2] * to[2]).sqrt();
+    if len < 1.0 {
+        return false;
+    }
+    let dir = [to[0] / len, to[1] / len, to[2] / len];
+    let mut filter = Filter { exclude_layers: layers::shot_ignores(), ..Default::default() };
+    filter.exclude.extend(phys.npcs.values().map(|b| b.ch.key()));
+    match phys.ray(eye, dir, len + 30.0, filter) {
+        None => true,
+        Some(h) => matches!(h.owner, Owner::Actor { form_id, .. } if form_id == target) || h.distance >= len - 30.0,
+    }
+}
+
+/// A helper's odds in `odds`.
+fn odds_of(odds: fnv_game::vats::HelperOdds, who: Helper) -> f64 {
+    match who {
+        Helper::Stranger => odds.stranger,
+        Helper::Fortune => odds.fortune,
+    }
+}
+
+/// The queue's marks a dead-eye helper may fire at, in the order tried (§18.2): the one
+/// they came for (`own`), then the marks still to play (from `next`), then those played;
+/// each once. `own` past the queue (a helper outliving the stay) tries none of it.
+fn helper_marks(own: usize, next: usize, n: usize) -> Vec<usize> {
+    if own >= n {
+        return Vec::new();
+    }
+    let next = next.min(n);
+    std::iter::once(own).chain((next..n).chain(0..next).filter(|&k| k != own)).collect()
+}
+
+/// A helper in the world holds the dead-eye style's next round: until their shot has left
+/// and [`HELPER_LANDS`] more, unless they found nothing to fire at.
+fn helper_holds(h: &ActiveHelper) -> bool {
+    h.first && h.age < HELPER_STAY && (!h.fired || h.age < HELPER_DRAW + HELPER_LANDS)
+}
+
+/// The dead-eye style's helper roll (§18.2): the next mark's, made before its first round
+/// leaves; a helper in the world holds the player's rounds until their shot has left, so it
+/// lands on a living mark. Whether the volley waits this frame. The classic style rolls as
+/// each attack starts ([`shoot`]); melee rolls at the swing in both ([`melee_step`]).
+fn helper_first(v: &mut VatsMode, script: Option<&mut ScriptState>, sim: &mut SimState, phys: &mut PhysState, player: &Player, sounds: &mut Sounds) -> bool {
+    if v.style == VatsStyle::Classic {
+        return false;
+    }
+    if let Some(h) = &v.helper {
+        return helper_holds(h);
+    }
+    let Some(k) = v.run.as_ref().and_then(|r| match r {
+        Run::Volley(vo) => vo.next_mark(),
+        Run::Melee(_) => None,
+    }) else {
+        return false;
+    };
+    if k < v.helper_rolled {
+        return false;
+    }
+    v.helper_rolled = k + 1;
+    call_helper(v, k, script, sim, phys, player, sounds);
+    v.helper.is_some()
 }
 
 /// Mark `i`'s attack started: with Mysterious Stranger or Miss Fortune, one of them may come
@@ -3112,24 +3182,63 @@ fn call_helper(v: &mut VatsMode, i: usize, script: Option<&mut ScriptState>, sim
     if who == Helper::Stranger {
         sounds.play(v, if u < odds.stranger / 2.0 { "MUSMysteriousStrangerA01" } else { "MUSMysteriousStrangerA02" });
     }
-    v.helper = Some(ActiveHelper { who, reference, weapon, feet, target: m.target, part: m.part, point, age: 0.0, fired: false });
+    let first = v.style != VatsStyle::Classic;
+    v.helper = Some(ActiveHelper { who, reference, weapon, feet, mark: i, target: m.target, part: m.part, point, age: 0.0, fired: false, first });
+}
+
+/// What a helper's shot aims at (§18.2): their own mark; called by the dead-eye style, the
+/// first of [`helper_marks`] whose actor lives, qualifies for them (the Stranger's health
+/// limit) and is in their sight. `None`: no living mark for them.
+fn helper_aim(v: &VatsMode, h: &ActiveHelper, script: Option<&mut ScriptState>, sim: &mut SimState, phys: &mut PhysState) -> Option<(FormId, [f32; 3])> {
+    let own = (h.target, point_of(phys, h.target.0, h.part).unwrap_or(h.point));
+    let Some(rt) = script.and_then(|s| s.rt.as_mut()).filter(|_| h.first) else { return Some(own) };
+    let eye = [h.feet[0], h.feet[1], h.feet[2] + HELPER_EYE];
+    let n = v.queue.len();
+    let mut tries: Vec<(FormId, Option<u8>, [f32; 3])> = Vec::new();
+    if h.mark >= n || v.queue.marks()[h.mark].target != h.target {
+        tries.push((h.target, h.part, h.point));
+    }
+    for k in helper_marks(h.mark, v.started, n) {
+        let (m, fallback) = (v.queue.marks()[k], v.spots.get(k).map_or(h.point, |s| s.point));
+        tries.push((m.target, m.part, fallback));
+    }
+    tries.into_iter().find_map(|(target, part, fallback)| {
+        if odds_of(with_world(rt, sim, |rt| rt.game.vats_helper_odds(target)), h.who) <= 0.0 {
+            return None;
+        }
+        let point = point_of(phys, target.0, part).unwrap_or(fallback);
+        helper_sees(phys, eye, point, target.0).then_some((target, point))
+    })
 }
 
 /// The helper's frame (§18.2): their shot at the mark after [`HELPER_DRAW`], their leaving
 /// after [`HELPER_STAY`]. Runs whether the mode is on or not.
-fn tick_helper(v: &mut VatsMode, dt: f32, script: Option<&mut ScriptState>, sim: &mut SimState, phys: &PhysState, sounds: &mut Sounds) {
-    let Some(h) = v.helper.as_mut() else { return };
+fn tick_helper(v: &mut VatsMode, dt: f32, mut script: Option<&mut ScriptState>, sim: &mut SimState, phys: &mut PhysState, sounds: &mut Sounds) {
+    let Some(mut h) = v.helper.clone() else { return };
     h.age += dt.max(0.0);
     if !h.fired && h.age >= HELPER_DRAW {
         h.fired = true;
-        let point = point_of(phys, h.target.0, h.part).unwrap_or(h.point);
-        let origin = [h.feet[0], h.feet[1], h.feet[2] + HELPER_EYE];
-        let to = [point[0] - origin[0], point[1] - origin[1], point[2] - origin[2]];
-        let len = (to[0] * to[0] + to[1] * to[1] + to[2] * to[2]).sqrt().max(1e-3);
-        let aim = [to[0] / len, to[1] / len, to[2] / len];
-        sounds.fire.write(ActorFire { shooter: h.reference, weapon: h.weapon, origin, aim, cone: 0.0, muzzle: None, harmless: false, sure: None });
-        info!("vats mode: {} fires at {} from {len:.0} units", h.who.label(), h.target);
+        match helper_aim(v, &h, script.as_deref_mut(), sim, phys) {
+            Some((target, point)) => {
+                let origin = [h.feet[0], h.feet[1], h.feet[2] + HELPER_EYE];
+                let to = [point[0] - origin[0], point[1] - origin[1], point[2] - origin[2]];
+                let len = (to[0] * to[0] + to[1] * to[1] + to[2] * to[2]).sqrt().max(1e-3);
+                let aim = [to[0] / len, to[1] / len, to[2] / len];
+                sounds.fire.write(ActorFire { shooter: h.reference, weapon: h.weapon, origin, aim, cone: 0.0, muzzle: None, harmless: false, sure: None });
+                if target == h.target {
+                    info!("vats mode: {} fires at {} from {len:.0} units", h.who.label(), target);
+                } else {
+                    info!("vats mode: {} fires at {} from {len:.0} units, not their mark {} (dead or out of sight)", h.who.label(), target, h.target);
+                }
+            }
+            None => {
+                info!("vats mode: {} has no living mark in sight to fire at", h.who.label());
+                // Nothing to stay for.
+                h.age = h.age.max(HELPER_STAY);
+            }
+        }
     }
+    v.helper = Some(h.clone());
     if h.age >= HELPER_STAY {
         let (r, who) = (h.reference, h.who);
         v.helper = None;
@@ -4113,6 +4222,38 @@ mod tests {
         v.weapon.as_mut().unwrap().style = AttackStyle::Thrown;
         assert_eq!(v.melee_mark(), None, "a throw is no blow");
     }
+    #[test]
+    fn a_dead_eye_helper_tries_their_mark_then_the_marks_to_come_then_the_played() {
+        assert_eq!(helper_marks(1, 2, 4), vec![1, 2, 3, 0], "their own first, then 2 and 3 to come, then 0 played");
+        assert_eq!(helper_marks(0, 0, 3), vec![0, 1, 2]);
+        assert_eq!(helper_marks(2, 1, 3), vec![2, 1, 0], "their own is not tried twice");
+        assert_eq!(helper_marks(0, 9, 2), vec![0, 1], "next past the queue: the played ones");
+        assert!(helper_marks(3, 0, 3).is_empty(), "a helper outliving the stay's queue tries none of it");
+    }
+
+    #[test]
+    fn a_dead_eye_helper_fires_before_the_players_round() {
+        let helper = |age: f32, fired: bool, first: bool| ActiveHelper {
+            who: Helper::Stranger,
+            reference: FormId(0xFF00_0001),
+            weapon: FormId(2),
+            feet: [0.0; 3],
+            mark: 0,
+            target: FormId(7),
+            part: None,
+            point: [0.0; 3],
+            age,
+            fired,
+            first,
+        };
+        assert!(helper_holds(&helper(0.0, false, true)), "come, not fired: the round waits");
+        assert!(helper_holds(&helper(HELPER_DRAW, true, true)), "just fired: the round waits for the shot to land");
+        assert!(!helper_holds(&helper(HELPER_DRAW + HELPER_LANDS, true, true)), "landed: the round goes");
+        assert!(!helper_holds(&helper(HELPER_STAY, true, true)), "nothing to fire at: leaving, holds nothing");
+        assert!(!helper_holds(&helper(0.0, false, false)), "the classic style's helper holds nothing");
+
+    }
+
     #[test]
     fn touch_gesture_binding_pulse_uses_native_vats_draw_admission_and_all_locks() {
         use bevy::input::{keyboard::{Key, KeyboardInput}, ButtonState};
