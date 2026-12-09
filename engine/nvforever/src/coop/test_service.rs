@@ -18,8 +18,8 @@
 //!   circle of that radius round (x, y, z) in a lap of that many seconds, so its stand-in
 //!   moves in the host's world (a check of what holds a view while the world goes on).
 //! - `NVF_COOP_TEST_GUEST_RELOAD=<seconds>`: that long after it was let in, the test guest
-//!   restarts and joins again with the same key (a guest's load restarts its game): the host
-//!   must let it back in without asking again.
+//!   restarts with the same key (a guest's load restarts its game) and goes straight back
+//!   to the host's address, as the game does: it is in again with no second ask.
 //!
 //! Log: `co-op: test aid NVF_COOP_SIGNAL=local: the matchmaking service runs in this game at
 //! <url>`, `co-op test guest: <name> welcomed as player <n>[ again]`, `co-op test guest: <name> restarts, as a guest's load does`, `co-op test guest: <name>
@@ -41,7 +41,8 @@ const GUEST_ENV: &str = "NVF_COOP_TEST_GUEST";
 /// `NVF_COOP_TEST_GUEST_EMOTE`: where the test guest stands and which emote it plays.
 const GUEST_EMOTE_ENV: &str = "NVF_COOP_TEST_GUEST_EMOTE";
 /// `NVF_COOP_TEST_GUEST_RELOAD=<seconds>`: the test guest restarts that long after it was let in
-/// and joins again with the same key, as a guest whose load restarts its game does.
+/// and goes straight back to the host with the same key, as a guest whose load restarts its
+/// game does.
 const RELOAD_ENV: &str = "NVF_COOP_TEST_GUEST_RELOAD";
 /// How long the test guest tries to get in; once in, it stays for the rest of the run.
 const GUEST_TRIES_FOR: Duration = Duration::from_secs(60);
@@ -131,8 +132,17 @@ pub(super) fn join_as_test_guest(code: &str, password: &str, load_order: &str) {
         // A reload (`NVF_COOP_TEST_GUEST_RELOAD`): the game starts again after a while, as a
         // guest's load does, and joins the same lobby with the same key.
         let rounds = if reload_after.is_some() { 2 } else { 1 };
+        // The way straight back to the host, as the game hands it to the run a load starts.
+        let mut resume: Option<stack::Resume> = None;
         for round in 0..rounds {
-            let (st, control) = match Stack::join_online(&service, code, &name, &load_order, &password, me.clone()) {
+            let made = match resume.take() {
+                Some(r) => nvf_coop::sockets::Sockets::guest_on(&[r.host], r.v4.unwrap_or(0), r.v6.unwrap_or(0)).map(|socks| {
+                    info!("co-op test guest: {name} goes straight back to the host at {}", r.host);
+                    (Stack::guest_again(socks, me.clone(), r.host_key), r.host)
+                }),
+                None => Stack::join_online(&service, code, &name, &load_order, &password, me.clone()).map(|s| (s, stack::ONLINE_HOST)),
+            };
+            let ((st, control), host_at) = match made {
                 Ok(s) => s,
                 Err(e) => {
                     warn!("co-op test guest: cannot open a socket: {e}");
@@ -140,7 +150,7 @@ pub(super) fn join_as_test_guest(code: &str, password: &str, load_order: &str) {
                 }
             };
             let admission = st.admission();
-            let mut guest = Session::join_on(Box::new(st), Box::new(admission), &[stack::ONLINE_HOST], 0, &name, token);
+            let mut guest = Session::join_on(Box::new(st), Box::new(admission), &[host_at], 0, &name, token);
             let emote = std::env::var(GUEST_EMOTE_ENV).ok().and_then(|t| GuestEmote::parse(&t));
             let start = Instant::now();
             let mut welcomed: Option<Instant> = None;
@@ -208,6 +218,7 @@ pub(super) fn join_as_test_guest(code: &str, password: &str, load_order: &str) {
                     }
                     (Some(at), _) if round == 0 && reload_after.is_some_and(|r| now - at >= r) => {
                         info!("co-op test guest: {name} restarts, as a guest's load does");
+                        resume = control.resume();
                         break;
                     }
                     _ => {}
