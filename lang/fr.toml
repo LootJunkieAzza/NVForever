@@ -1192,6 +1192,8 @@ name = "Français"
 "Leave Lobby" = "Quitter le salon"
 "Players ({n} of {max}):" = "Joueurs ({n} sur {max}) :"
 "No answer from the host: check the code, and that their lobby is open." = "Pas de réponse de l'hôte : vérifiez le code, et que son salon est ouvert."
+# [design; engine/nvforever/src/coop/checkpoint.rs] The message shown to a guest whose weapons a casino's check holds.
+"Your weapons are held until you leave." = "Vos armes sont gardées jusqu'à votre départ."
 # [design; engine/nvf-play/src/lobby.rs] The pause menu's Lobby page: the emote wheel's slots, the progression notes and the host's session rule. {state}, {n} and {name} are filled in.
 "Emotes" = "Emotes"
 "Emotes: yours alone, kept in your settings." = "Emotes : les vôtres seuls, gardés dans vos réglages."
@@ -1524,6 +1526,3 @@ name = "Français"
 "Enter a name of up to 80 characters." = "Saisissez un nom de 80 caractères au plus."
 "The Visual Preset Editor cannot open right now." = "L'éditeur de préréglages visuels ne peut pas s'ouvrir maintenant."
 "Comparison with Default off: your edit shows." = "Comparaison avec Par défaut désactivée : votre modification s'affiche."
-
-# [design; engine/nvforever/src/coop/checkpoint.rs] The message shown to a guest whose weapons a casino's check holds.
-"Your weapons are held until you leave." = "Vos armes sont gardées jusqu'à votre départ."
