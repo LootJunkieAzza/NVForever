@@ -1599,6 +1599,22 @@ impl Combat {
         c.melee = false;
         c
     }
+
+    #[cfg(test)]
+    pub(crate) fn for_test_scoped_gun(weapon: FormId, sight_fov: f32) -> Self {
+        let mut forms = CombatForms::default();
+        forms.weapons.insert(weapon, WeaponStats {
+            sight_fov,
+            scope_nif: Some("fixture-scope.nif".into()),
+            flags: vec!["Has Scope".into()],
+            ..Default::default()
+        });
+        let mut c = Self::from_forms(forms);
+        c.weapon = Some(weapon);
+        c.equipped = Some(Some(weapon));
+        c.melee = false;
+        c
+    }
 }
 
 impl Combat {

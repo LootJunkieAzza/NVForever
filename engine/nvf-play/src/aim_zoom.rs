@@ -69,6 +69,9 @@ pub struct AimZoom {
     /// The wheel's share of a scope's Sight FOV under the Adjustable Scope Zoom tweak
     /// (0: none set, as 1); back to none when the scope goes down.
     scope_zoom: f32,
+    /// Whether a 3D scope lens is currently active (its magnification is `tan(base/2) /
+    /// tan(sight/2)` rather than the main camera's `LENS_MAIN_SHARE`).
+    lens_3d: bool,
 }
 
 /// With a 3D scope (`Scope3d`) the main view goes only this share of the way to the
@@ -90,6 +93,30 @@ impl AimZoom {
     /// Aim Sensitivity follows it (`crate::player::aim_scale`).
     pub fn share(&self) -> f32 {
         zoom_share(self.blend)
+    }
+
+    /// Angular sensitivity multiplier matching dead-center pixel velocity to unzoomed hipfire
+    /// (Monitor Distance 0%): `tan(current_vfov / 2) / tan(base_vfov / 2)`.
+    ///
+    /// Follows `applied` (which includes iron sights, 2D scopes, smooth/straight easing,
+    /// `no_sight_zoom`, and `scope_wheel_zoom`), and uses `sight` directly while a 3D scope
+    /// lens is active (`lens_3d`) so center pixel velocity inside the lens stays exact.
+    pub fn pixel_velocity_scale(&self) -> f32 {
+        if self.blend <= 0.0 {
+            return 1.0;
+        }
+        let Some(base) = self.base.filter(|&b| b.is_finite() && b > 1e-4 && b < std::f32::consts::PI - 1e-4) else {
+            return 1.0;
+        };
+        let current = if self.lens_3d {
+            self.sight
+        } else {
+            self.applied.or_else(|| self.sight.map(|s| zoomed_fov(base, s, self.blend)))
+        };
+        let Some(fov) = current.filter(|&f| f.is_finite() && f > 1e-4 && f < std::f32::consts::PI - 1e-4) else {
+            return 1.0;
+        };
+        (fov * 0.5).tan() / (base * 0.5).tan()
     }
 }
 
@@ -349,6 +376,7 @@ pub(crate) fn zoom(
         }
         *scope = scoped;
     }
+    z.lens_3d = scope.on && scope.lens_3d;
     if was == 0.0 && z.blend == 0.0 {
         return;
     }
@@ -372,6 +400,7 @@ pub(crate) fn zoom(
         z.told = false;
         z.sight = None;
         z.main = 1.0;
+        z.lens_3d = false;
         info!("aim zoom: back to the unzoomed view (vertical {:.1}°)", base.to_degrees());
     }
 }
@@ -458,5 +487,132 @@ mod tests {
         app.world_mut().resource_mut::<PlayerControl>().cinematic = true;
         app.update();
         assert!(!app.world().resource::<AimZoom>().aimed);
+    }
+
+    #[test]
+    fn pixel_velocity_scale_uses_monitor_distance_zero_across_fovs() {
+        assert_eq!(AimZoom::default().pixel_velocity_scale(), 1.0);
+        for base_deg in [75.0_f32, 90.0, 105.0] {
+            let base = vertical_fov(base_deg);
+            for sight_deg in [55.0_f32, 30.0, 15.0] {
+                let sight = vertical_fov(sight_deg);
+                let unzoomed = AimZoom { blend: 0.0, base: Some(base), sight: Some(sight), applied: Some(base), ..default() };
+                assert_eq!(unzoomed.pixel_velocity_scale(), 1.0);
+
+                let z = AimZoom::down_the_sights(base, sight);
+                let expected = (sight * 0.5).tan() / (base * 0.5).tan();
+                let got = z.pixel_velocity_scale();
+                assert!((got - expected).abs() < 1e-6, "base {base_deg} sight {sight_deg}: {got} vs {expected}");
+                // Dead-center pixel velocity: scale / tan(sight/2) == 1 / tan(base/2).
+                let hip_vel = 1.0 / (base * 0.5).tan();
+                let ads_vel = got / (sight * 0.5).tan();
+                assert!((ads_vel - hip_vel).abs() < 1e-5, "{ads_vel} vs {hip_vel}");
+            }
+        }
+    }
+
+    #[test]
+    fn pixel_velocity_scale_tracks_scope_wheel_zoom_and_no_sight_zoom_and_3d_lens() {
+        use bevy::input::mouse::AccumulatedMouseScroll;
+        let base = vertical_fov(75.0);
+        let base_sight_deg = 20.0;
+        let tweaks = crate::tweaks::TweakSettings { scope_wheel_zoom: true, ..default() };
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::state::app::StatesPlugin))
+            .insert_state(PlayState::Playing)
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::from_millis(50)))
+            .init_resource::<AimZoom>()
+            .init_resource::<Scope>()
+            .init_resource::<Scope3d>()
+            .init_resource::<AccumulatedMouseScroll>()
+            .insert_resource(tweaks)
+            .insert_resource(Combat::for_test_scoped_gun(FormId(5), base_sight_deg))
+            .insert_resource(WeaponAnim { ready: true, ..default() })
+            .insert_resource(PlayerControl { weapon_out: true, aiming: true, cinematic: false, ..default() })
+            .add_systems(Update, zoom);
+        let cam = app.world_mut().spawn((PlayerCamera, Projection::Perspective(PerspectiveProjection { fov: base, ..default() }))).id();
+
+        // Frame 1 initializes Bevy's clock; frame 2 steps 50 ms into the zoom transition.
+        app.update();
+        app.update();
+        {
+            let Projection::Perspective(p) = app.world().get::<Projection>(cam).unwrap() else { panic!() };
+            let z = app.world().resource::<AimZoom>();
+            assert!(z.blend > 0.0 && z.blend < 1.0, "blend={}", z.blend);
+            let expected = (p.fov * 0.5).tan() / (base * 0.5).tan();
+            assert!((z.pixel_velocity_scale() - expected).abs() < 1e-6);
+        }
+
+        // Reach full zoom so the scope comes up.
+        for _ in 0..8 {
+            app.update();
+        }
+        assert!(app.world().resource::<Scope>().on);
+        let full_fov = {
+            let Projection::Perspective(p) = app.world().get::<Projection>(cam).unwrap() else { panic!() };
+            p.fov
+        };
+        assert!((full_fov - vertical_fov(base_sight_deg)).abs() < 1e-5);
+
+        // Scroll up 3 notches: zoom further in; scale decreases proportionally.
+        app.world_mut().resource_mut::<AccumulatedMouseScroll>().delta.y = 3.0;
+        app.update();
+        app.world_mut().resource_mut::<AccumulatedMouseScroll>().delta.y = 0.0;
+        let in_fov = {
+            let Projection::Perspective(p) = app.world().get::<Projection>(cam).unwrap() else { panic!() };
+            let z = app.world().resource::<AimZoom>();
+            let expected = (p.fov * 0.5).tan() / (base * 0.5).tan();
+            assert!((z.pixel_velocity_scale() - expected).abs() < 1e-6);
+            assert!(z.pixel_velocity_scale() < (full_fov * 0.5).tan() / (base * 0.5).tan());
+            p.fov
+        };
+
+        // Clamp zoom in to 0.5x Sight FOV.
+        app.world_mut().resource_mut::<AccumulatedMouseScroll>().delta.y = 20.0;
+        app.update();
+        app.world_mut().resource_mut::<AccumulatedMouseScroll>().delta.y = 0.0;
+        {
+            let Projection::Perspective(p) = app.world().get::<Projection>(cam).unwrap() else { panic!() };
+            assert!((p.fov - vertical_fov(base_sight_deg * 0.5)).abs() < 1e-5);
+            let z = app.world().resource::<AimZoom>();
+            let expected = (p.fov * 0.5).tan() / (base * 0.5).tan();
+            assert!((z.pixel_velocity_scale() - expected).abs() < 1e-6);
+        }
+
+        // Scroll down to clamp 2.0x Sight FOV (wider than base scope FOV).
+        app.world_mut().resource_mut::<AccumulatedMouseScroll>().delta.y = -30.0;
+        app.update();
+        app.world_mut().resource_mut::<AccumulatedMouseScroll>().delta.y = 0.0;
+        {
+            let Projection::Perspective(p) = app.world().get::<Projection>(cam).unwrap() else { panic!() };
+            assert!((p.fov - vertical_fov(base_sight_deg * 2.0)).abs() < 1e-5);
+            let z = app.world().resource::<AimZoom>();
+            let expected = (p.fov * 0.5).tan() / (base * 0.5).tan();
+            assert!((z.pixel_velocity_scale() - expected).abs() < 1e-6);
+            assert!(p.fov > in_fov);
+        }
+
+        // 3D scope lens: main camera only zooms LENS_MAIN_SHARE, while pixel velocity matches
+        // the lens's sight FOV (including wheel zoom).
+        *app.world_mut().resource_mut::<Scope3d>() = Scope3d { on: true, lens: true };
+        app.update();
+        {
+            let z = app.world().resource::<AimZoom>();
+            assert!(z.lens_3d);
+            let expected = (vertical_fov(base_sight_deg * 2.0) * 0.5).tan() / (base * 0.5).tan();
+            assert!((z.pixel_velocity_scale() - expected).abs() < 1e-5);
+        }
+        *app.world_mut().resource_mut::<Scope3d>() = Scope3d::default();
+
+        // With `no_sight_zoom` on an iron-sighted gun, applied stays at base so scale stays 1.0.
+        *app.world_mut().resource_mut::<Combat>() = Combat::for_test_sighted_gun(FormId(6), 55.0);
+        app.world_mut().resource_mut::<crate::tweaks::TweakSettings>().no_sight_zoom = true;
+        app.update();
+        {
+            let z = app.world().resource::<AimZoom>();
+            assert!(!z.lens_3d);
+            assert!((z.pixel_velocity_scale() - 1.0).abs() < 1e-6);
+        }
     }
 }
