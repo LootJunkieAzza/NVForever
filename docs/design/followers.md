@@ -114,7 +114,10 @@ ignores a hit by the player: it ignores friendly hits`.
 - **OpenTeammateContainer** (26 calls, companions' "let's trade equipment" lines): the
   container menu on the companion's inventory, for teammates, or anyone with the flag 1
   [documented: GECK wiki]. The menu waits for the conversation to end [design]. Taking from
-  an actor's inventory is not theft (crime-karma.md).
+  an actor's inventory is not theft (crime-karma.md). What the player gives a teammate
+  stops at its Carry Weight, with its name and the load order's `sTeammateOverencumbered`
+  (#7067): One is refused whole, the whole stack and Store All give what fits, a
+  weightless item always fits [hypothesis] (`MenuModel::teammate_capacity`).
 - **The companion wheel** (built 2026-10-19, docs/spec-notes/companion-wheel.md): its
   commands say the companions' own VNPCFollowers command lines, whose scripts set Waiting,
   IsFollowingLong, FollowerSwitchAggressive and the combat style; a passive companion
