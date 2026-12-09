@@ -727,9 +727,6 @@ impl Pointer {
         ui.is_live(t) && shown(ui, t) && targets(ui, t)
     }
 
-    /// Whether a `_PCButton_<key>` shortcut may pulse `t`: shown and live, and either a
-    /// target (`target != 0`) or a `<hotrect>` that omits an explicit `target` trait
-    /// [observed: The Weapon Mod Menu 1.2 (Nexus mod 44515),
     /// Whether a key may act on this tile: shown and a target, the rule of [`targets`] —
     /// a `<hotrect>` that omits `<target>` is a target too (#6529, #6496; the WMM
     /// `WMMTrigger.xml` case), so the key path needs no rule of its own.
