@@ -19292,6 +19292,75 @@ forbid = [
 ]
 
 [[scenario]]
+name = "vats-classic-camera-model"
+source = "issue #6909 (VATS tier 2 parity): a classic attack's camera plays the base game's CAMS shot through its NIF model (CameraModel::sample, its child NiCamera and its fov_x, Start At Time Zero), the engine's own angles only when the path has no Shoot shot or the model does not load (docs/design/vats-classic.md, docs/spec-notes/camera.md §5)"
+note = "vats-classic-queue's setup and keys (two attacks on a Goodsprings dog with the .357, classic style). Which path and shot the camera path tree picks varies (GetRandomPercent), so any one of the two attacks standing at the model (angle camera model) is enough; a run of vats-classic-queue on this branch (2026-12-09) played VATSCameras\\DefaultShootRight04.NIF and VATSCameras\\FrontShootRight01.NIF for its two attacks [observed]. The model's NiCamera field of view is written over the view while the shot plays, logged once as it is applied; the two masters' models read so far are 75 degrees across [observed: docs/spec-notes/camera.md §5]; the view is held to 15-120 [design], and the log gives the model's own angle before it"
+areas = ["combat", "vats", "camera"]
+paths = ["engine/nvf-play/src/kill_cam.rs", "engine/nvf-assets/src/camera_shot.rs", "engine/nvf-play/src/vats_mode.rs", "engine/nvf-play/src/vats_classic.rs", "crates/fnv-game/src/camera_paths.rs", "engine/nvf-play/src/free_cam.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_SCRIPT = "3:combat:0x000F573F:player,3:combat:0x0013E5BB:player", NVF_PLAY_TEST_EQUIP = "0008F216", NVF_PLAY_TEST_GIVE = "0008ED02:24", NVF_PLAY_TEST_CONTROL = "3:weapon,4.5:reload,9.8:aimvats", NVF_PLAY_TEST_KEYS = "10:v,11:s,11.5:mouse-left,12:mouse-left,12.5:e", NVF_PLAY_TEST_VATS_STYLE = "classic" }
+args = ["--cell", "Goodsprings", "--pos=-45600,65000,7000", "--play", "--hour", "12", "--no-voice", "--no-messages", "--npc-packages", "000F573F,0013E5BB"]
+run_seconds = 20
+order = [[
+  "vats mode: firing 2 marked shots",
+  { re = 'vats camera: attack \d on .*, Shoot: angle camera model; path \S+ \(0x[0-9A-F]{8}\), shots \S', label = "an attack's camera stands at the shot's model, not at one of NVForever's angles" },
+  { re = 'vats camera: shot 1 of \d+ \S+: [^,]+(?i:\.nif), held by the ', label = "the shot plays through its NIF model (loaded, not 'not loaded, the view stays')" },
+  { text = "camera shot: the model's field of view, ", label = "the model's NiCamera field of view is put on the view" },
+]]
+expect = [
+  { re = "camera shot: the model's field of view, (?P<n>\\d+) degrees across \\(held to", range = [15, 120], all = true, label = "every model's own field of view (read from its NiCamera frustum, before the 15-120 hold) is a plausible angle" },
+  { text = "vats camera summary: 2 attack cameras shown", label = "an attack camera for each queued attack" },
+]
+forbid = [
+  { text = "not loaded, the view stays", label = "a shot's camera model did not load" },
+  { re = 'vats mode: classic: no camera answered', label = "the attacks played without cameras" },
+]
+
+[[scenario]]
+name = "kill-cam-outside-vats"
+source = "issue #6910 (VATS tier 2 parity): with the Tweaks tab's Kill Camera Outside V.A.T.S. on (off by default, the fork owner's choice), a real-time kill plays a kill camera from the masters' *KC paths, chosen by GetVATSValue 6 (VATS Action) 18, and fKillCameraCooldown starts only when a camera plays (docs/design/vats-mode.md §19.2, §19.3; docs/design/tweaks.md)"
+note = "the Goodsprings dogs set on the player (god mode, no spread, the .357), both at 1 health from 3.2 s; Violet, her two Fiends and the third Fiend dog (0x0013F85F, which hears shots and joins in) killed at 3 s. The switch is flipped on the settings page at 3.5 s (the pause menu open 3 to 5 s, as no-crosshair-reloading-only-while-reloading). Real-time shots, no VATS: the Fiend Guard Dog (000F573F) at 8.45 s while Violetta (0013E5BB) still fights, so the Kill camera setting's Last enemy rule skips its camera (no cooldown taken); Violetta at 9.45 s, the last enemy, so her camera plays from a path under a *KC path (DefaultHitsKC, CloseCameras' *KC children, MeleeWeaponAttackKC or MrHouseKC; perk-entry-points.md §4) and the cooldown is set to fKillCameraCooldown (20 s in FalloutNV.esm [observed]). Had the skipped kill taken the cooldown, the second would show no camera. The aids are on the world's clock, which the kill camera slows: the camera should end before the add-ons' message box at about 12.7 game s (vats-kill-cam's note), but its end is not checked"
+areas = ["combat", "vats", "settings"]
+paths = ["engine/nvf-play/src/kill_cam.rs", "engine/nvf-play/src/combat.rs", "engine/nvf-play/src/tweaks.rs", "engine/nvf-play/src/pause.rs", "crates/fnv-game/src/camera_paths.rs", "crates/fnv-game/src/vats.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_NO_SPREAD = "1", NVF_PLAY_TEST_SCRIPT = "3:kill:0x000F570B,3:kill:0x000F573C,3:kill:0x000F5741,3:kill:0x0013F85F,3:combat:0x000F573F:player,3:combat:0x0013E5BB:player,3.2:set_av:0x000F573F:Health:1,3.2:set_av:0x0013E5BB:Health:1", NVF_PLAY_TEST_EQUIP = "0008F216", NVF_PLAY_TEST_GIVE = "0008ED02:24", NVF_PLAY_TEST_PAUSE = "3:5", NVF_PLAY_TEST_SETTINGS = "3.5:tweak-kill-cam-outside-vats", NVF_PLAY_TEST_CONTROL = "5.3:weapon,6.5:reload,8.4:aimref=000F573F,8.45:fire,8.65:fire,9.4:aimref=0013E5BB,9.45:fire,9.65:fire" }
+args = ["--cell", "Goodsprings", "--pos=-45600,65000,7000", "--play", "--hour", "12", "--no-voice", "--no-messages", "--npc-packages", "000F573F,0013E5BB"]
+run_seconds = 28
+order = [[
+  { text = "settings: tweak-kill-cam-outside-vats on", label = "the tweak is switched on (it is off by default)" },
+  { re = 'combat: .*000F573F killed', label = "a real-time shot kills the Fiend Guard Dog" },
+  { re = 'kill camera: skipped, \d+ enemies still in combat \(.*0x0013E5BB', label = "Violetta still fights: no camera, and no cooldown taken" },
+  { re = 'combat: .*0013E5BB killed', label = "a real-time shot kills Violetta" },
+  { re = 'kill camera: a kill outside VATS mode \(tweak\), VATS Action 18: path [^;]*KC[^;]*; the next waits [1-9]\d* s \(fKillCameraCooldown\)', label = "her camera's path is under a *KC path (VATS Action 18), and only now the cooldown starts" },
+  { re = 'kill camera: .*0x0013E5BB killed by the last mark: path \S+ \(0x[0-9A-F]{8}\), shots \S', label = "the path has shots" },
+  { re = 'kill camera: shot 1 of \d+ \S+: ', label = "the first shot plays" },
+]]
+expect = [
+  { text = "kill camera: a kill outside VATS mode", count = 1, label = "one camera outside VATS mode" },
+  { re = 'kill camera summary: 1 shown, 1 skipped, 0 off', label = "one shown, one skipped" },
+]
+forbid = [
+  { re = 'vats mode: on \(', label = "VATS mode was entered: the kills must be real-time ones" },
+  { text = "no camera path chosen", label = "the tree gave no path for the kill" },
+]
+
+[[scenario]]
+name = "vats-classic-object-target"
+source = "issue #6911 (VATS tier 2 parity): the classic style finds non-actor targets as well, a destructible flagged VATS Targetable among them, and queues an attack on one (engine/nvf-play/src/vats_mode.rs classic_targets_for, docs/design/vats-classic.md)"
+note = "vats-mode-object's place (north of the Goodsprings motorcycle 00157C97, Motorcycle01, DEST flagged VATS Targetable) in the classic style, with no actor in reach: the view is turned onto the bike at 9.8 s, V at 10 s finds it among the targets and selects it (the nearest the crosshair), the left button at 11 s queues an attack on it, E at 12 s plays it. The 10mm pistol (0000434F), every roll a hit. The clock stops while targets are chosen (the aids then count real time, as in vats-classic-queue)"
+areas = ["combat", "vats", "destruction"]
+paths = ["engine/nvf-play/src/vats_mode.rs", "engine/nvf-play/src/vats_classic.rs", "crates/fnv-game/src/vats.rs", "crates/fnv-phys/src/world.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_VATS_ROLL = "hit", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_EQUIP = "0000434F", NVF_PLAY_TEST_GIVE = "00004241:30", NVF_PLAY_TEST_CONTROL = "3:weapon,4.5:reload,9.8:aimref=00157C97", NVF_PLAY_TEST_KEYS = "10:v,11:mouse-left,12:e", NVF_PLAY_TEST_VATS_STYLE = "classic" }
+args = ["--cell", "Goodsprings", "--pos=32990,17100,4700", "--heading", "180", "--pitch", "-10", "--play", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 20
+order = [[
+  { re = 'vats mode: classic: \d+ targets, 00157C97 selected', label = "V finds the bike as a target and selects it" },
+  { re = 'vats mode: preview .* 00157C97: ', label = "its preview is built" },
+  { re = 'vats mode: marked object .* 00157C97, mark 1; \d+ AP reserved', label = "the left button queues an attack on it" },
+  "vats mode: firing 1 marked shots",
+  { re = 'vats mode: shot 1 of 1 at .*00157C97 \(object\)', label = "and it is shot" },
+]]
+forbid = [{ text = "vats mode: refused: no target in sight (classic)", label = "the bike was not found as a target" }]
+
+[[scenario]]
 name = "vats-mysterious-stranger"
 source = "perk audit 2026-10-23 §3.1, owner 2026-10-24: Mysterious Stranger appears in VATS mode and finishes off the mark (docs/design/vats-mode.md §18)"
 note = "vats-mode-hit-chance's setup (the Goodsprings dogs set on the player, god mode, a .357) with the perk MysteriousStranger given at 3 s; the helper forced to the Stranger for every mark his odds allow (NVF_PLAY_TEST_VATS_HELPER=stranger: a dog has at most iVATSStrangerMaxHP 150 health) and the player's own roll forced to miss, so the kill is his: his .44 (MysteriousStranger44Magnum) does 9,000. Both dogs' health is set to 100 at 3.2 s, under iVATSStrangerMaxHP (150): the first run marked Violetta, whose health is above it, and the Stranger rightly did not come. One mark, E. Since #6815 the dead-eye style rolls the helper before the round and lets their shot go first (vats-helper-fires-first); this run is the classic style (the queue keys of vats-classic-queue, one attack), whose rule is unchanged: the roll comes with the round"
