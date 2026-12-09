@@ -101,9 +101,9 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// tables' views), which an older build would ignore without saying so.
 /// 198 adds the host's lobby settings, every row by key ([`crate::repl::Effect::Lobby`],
 /// tag 11), which an older guest cannot unpack.
-/// 251 adds the destroyed component to the host's changes ([`crate::repl::comp::DESTROYED`]),
+/// 213 adds the destroyed component to the host's changes ([`crate::repl::comp::DESTROYED`]),
 /// which an older guest cannot unpack and would drop the whole item for.
-pub const VERSION: u8 = 251;
+pub const VERSION: u8 = 213;
 
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
