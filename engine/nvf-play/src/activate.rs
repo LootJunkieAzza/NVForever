@@ -1331,7 +1331,11 @@ pub(crate) fn activate(
     };
     let a = match done {
         Ok(crate::script::ByHand::Default(a)) => {
-            sounds.write(crate::world_sounds::Activated { reference: t.form_id });
+            // Locked: nothing opened, so no open or activation sound; the lock's own
+            // sound comes from the lockpicking menu (#6980).
+            if !matches!(a.outcome, Outcome::Locked { .. }) {
+                sounds.write(crate::world_sounds::Activated { reference: t.form_id });
+            }
             if t.action == Action::Drink {
                 info!("activate 0x{:08X} {}: the player drinks from it", t.form_id, t.name);
             }
