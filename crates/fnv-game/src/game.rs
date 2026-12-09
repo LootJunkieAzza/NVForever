@@ -374,6 +374,11 @@ pub struct RefExtra {
     /// GameDaysPassed reaches the value ([`Game::block_package`]).
     #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
     pub package_blocked: BTreeMap<FormId, f32>,
+    /// A Dialogue package of the actor's list whose conversation with the player is over
+    /// ([`Game::let_go_talked_package`]): not chosen again until ResetAI, or until its
+    /// conditions fail (#6807).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub talked_package: Option<FormId>,
     /// The current package (first) ends when GameDaysPassed reaches the second
     /// ([`Game::end_timed_packages`]): set by SetPackDuration, or when a package with a
     /// duration and no starting hour is chosen (`Game::set_package`).

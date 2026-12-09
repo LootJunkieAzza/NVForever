@@ -1088,7 +1088,12 @@ packages, packages in no list, placed actors whose base lists packages).
   or does the conversation open from 343 units? Is the player held meanwhile ("Do Not
   Control Target Movement" off)? Also: what a stored distance of 0 means, how fast an
   actor goes up to its target, whether a package whose conversation is over starts
-  again while it stays valid, and whether "radius 0" tests the reference's box (the
+  again while it stays valid (NVForever: the actor chooses again as the conversation
+  ends and leaves that list package out while its conditions pass, until ResetAI,
+  `Game::let_go_talked_package` [hypothesis, from the data: Camp McCarran's
+  V22AngelaWilliamsTalkTrigger, SCPT 0x0017B776, takes the controls every frame
+  Angela's Dialogue package is current and only her greeting gives them back; REPCONN's
+  HarlandResetTrigger uses ResetAI to have Harland greet again; #6807]), and whether "radius 0" tests the reference's box (the
   data says so, §2; the documentation does not).
 - The sandbox and ambush settings' values in the game (capture with `GetGameSetting`).
 - Low-level processing: whether and how unloaded actors advance their packages (the
