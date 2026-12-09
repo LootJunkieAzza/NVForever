@@ -970,15 +970,11 @@ mod caret {
     /// follows it. Whether anything went in.
     pub fn insert(s: &mut String, at: &mut usize, text: &str, cap: usize) -> bool {
         *at = clamp(s, *at);
-        let mut count = s.chars().count();
+        let room = cap.saturating_sub(s.chars().count());
         let mut changed = false;
-        for c in text.chars() {
-            if count >= cap {
-                break;
-            }
+        for c in text.chars().take(room) {
             s.insert(*at, c);
             *at += c.len_utf8();
-            count += 1;
             changed = true;
         }
         changed
