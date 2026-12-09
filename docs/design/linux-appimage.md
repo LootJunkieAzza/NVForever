@@ -91,9 +91,16 @@ AppRun, and is not covered.
 
 ## The game
 
-`setup.rs` checks the game folder against `fnv_install::running_file`: the AppImage file
-when the program runs inside `$APPDIR`, so an AppImage kept inside the game folder is
-refused as an unpacked release there is (R7).
+`setup.rs`, `fnvtool paths` and `fnvtool install` check the game folder against
+`fnv_install::running_exe` (`running_file`): the AppImage file when the program runs
+inside `$APPDIR`, so an AppImage kept inside the game folder is refused as an unpacked
+release there is (R7). `fnvtool paths` reports that file as `executable`.
+
+Where it writes [observed 2026-12-09, v0.9.2 tarball and its AppImage, each with a fresh
+`XDG_DATA_HOME`: the launcher in screenshot mode, then the game for 15 s]: the same files,
+all in the home (`cache/gpu-budget.txt`, `cache/launcher-news.json`,
+`cache/pipelines/build.txt`, `logs/`), nothing beside the programs or elsewhere; and
+`fnvtool paths` gives the same home, INI, plugins, saves, logs, cache, mods and game.
 
 ## CI
 

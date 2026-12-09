@@ -337,6 +337,14 @@ pub fn running_file(exe: &Path, appdir: Option<&Path>, appimage: Option<&Path>) 
     }
 }
 
+/// [`running_file`] for this process: the AppImage file it was started from (the runtime's
+/// `APPDIR` and `APPIMAGE`), otherwise its own program.
+pub fn running_exe() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let (dir, file) = (std::env::var_os("APPDIR").map(PathBuf::from), std::env::var_os("APPIMAGE").map(PathBuf::from));
+    Some(running_file(&exe, dir.as_deref(), file.as_deref()))
+}
+
 /// All the ways the two installs could interact. Empty = cleanly separated.
 pub fn check_separation(home: &EngineHome, game: &GameInstall, exe: Option<&Path>) -> Vec<Violation> {
     let mut v = Vec::new();
