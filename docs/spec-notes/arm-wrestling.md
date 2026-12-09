@@ -38,7 +38,7 @@ by play; this page records the rules and what they stand on. It adds no game dat
   they go off is stood up; a host drops every message of the game from a guest; no view is sent
   [design].
 - **The opponent.** The Goodsprings Settler, who sits at the bar all day and sleeps from 22:00
-  for eight hours [observed: his NPC_ and PACK records]. He has no quest of his own, so a
+  for eight hours [observed: `fnvtool esm decode --edid GSSettlerCM` (NPC_), `--edid GoodspringsSettlerSaloonPackage` and `--edid GSSettler04SleepPackage22x8` (PACK)]. He has no quest of his own, so a
   minute at the table takes nothing from the game [design]. A player who sits on a chair with
   nobody across is joined by him when he is about; he walks to the chair on the navmesh and
   sits through his AI (`RefExtra::seat_override`, read by `fnv_ai`), stays where he stands up

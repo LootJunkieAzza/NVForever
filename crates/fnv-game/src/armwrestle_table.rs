@@ -80,12 +80,14 @@ use fnv_sim::FormId;
 
 /// The saloon's cell [observed: `fnvtool esm decode --edid GSProspectorSaloonInterior`, the CELL record].
 pub const SALOON_EDID: &str = "GSProspectorSaloonInterior";
-/// The Fort's plank workbench [observed: STAT NVGrinderWorkbench,
-/// architecture/TheFort/NV_Grinder-Workbench.NIF: a top 40 by 19 from its centre and 47
-/// above its origin on the floor; five references in FalloutNV.esm].
+/// The Fort's plank workbench [observed: `fnvtool esm decode --edid NVGrinderWorkbench`, the
+/// STAT record, whose MODL is architecture/TheFort/NV_Grinder-Workbench.NIF: a top 40 by 19
+/// from its centre and 47 above its origin on the floor; five references in FalloutNV.esm
+/// by `fnvtool world refs --interiors`].
 pub const TABLE_EDID: &str = "NVGrinderWorkbench";
-/// The two chairs, seat 0 and seat 1: the game's pair of diner chairs [observed: FURN
-/// Chair01TableR and Chair01TableL], kept from the diner-table layout
+/// The two chairs, seat 0 and seat 1: the game's pair of diner chairs [observed:
+/// `fnvtool esm decode --edid Chair01TableR` and `--edid Chair01TableL`, the FURN records],
+/// kept from the diner-table layout
 /// [design: the saloon's own kind of chair].
 pub const SEAT_EDIDS: [&str; 2] = ["Chair01TableR", "Chair01TableL"];
 
@@ -107,7 +109,8 @@ pub const TABLE_SCALE: f32 = 1.1;
 /// nv_grinder-workbench.nif, the top's vertices at 42 to 47].
 pub const TABLE_TOP: f32 = 47.0;
 /// The game z of the table's top surface (the clasped hands go above it, over the table's
-/// x and y) [observed: the floor and the mesh, times the scale].
+/// x and y) [observed: the floor by `fnvtool phys cell` and the mesh by `fnvtool nif decode`,
+/// times the scale].
 pub const TABLE_TOP_Z: f32 = FLOOR_Z + TABLE_TOP * TABLE_SCALE;
 /// The chairs' distance from the table's centre across its narrow side: as near as the
 /// seated body allows [design]. The game sets Chair01 at 57 to 60 from this table's
@@ -138,8 +141,10 @@ pub const REFS: [FormId; 3] = [FormId(0xFF7F_A000), FormId(0xFF7F_A001), FormId(
 /// How near its spot a created reference must be to be the table's (or a seat's) [design].
 const SAME_SPOT: f32 = 6.0;
 
-/// The Goodsprings Settler's base [observed: NPC_ GSSettlerCM, placed once in the saloon,
-/// Strength 5]. His reference is found in the saloon's cell by this editor ID
+/// The Goodsprings Settler's base [observed: `fnvtool esm decode --edid GSSettlerCM`, the NPC_
+/// record, with Strength 5 from its Stats template GSSettlerAAM (`--formid 0x00104F02`), and
+/// `fnvtool world refs --cell GSProspectorSaloonInterior` for its one placement in the
+/// saloon]. His reference is found in the saloon's cell by this editor ID
 /// ([`opponent`]), not by number.
 pub const OPPONENT_EDID: &str = "GSSettlerCM";
 /// How far from the table the opponent may be to be called over (the saloon is about 1000
