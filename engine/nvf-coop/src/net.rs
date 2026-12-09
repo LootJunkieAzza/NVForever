@@ -97,9 +97,6 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// ([`crate::repl::Effect::Games`], tag 12), which an older guest cannot unpack.
 /// 189 adds the shared blackjack table (action game 1: its asks, tags 1-5, and its tells,
 /// tags 16-17), which an older host does not answer.
-/// 192: a hit carries what it was beyond its damage ([`HitView::flags`], its ammunition,
-/// explosion and weapon poison, and where it struck: [`HitAt`]), so the game that applies
-/// it gives it its effects; a 189 game reads a hit's limb where these now are.
 /// 195 adds the co-op matches' actions (game bytes 20 to 23: darts, pool, fillet and the
 /// tables' views), which an older build would ignore without saying so.
 /// 198 adds the host's lobby settings, every row by key ([`crate::repl::Effect::Lobby`],
@@ -107,8 +104,9 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// 199: the host's difficulty lock (`difficulty-lock`, and `difficulty-lock-custom` while it
 /// is Custom) is two more lobby rows; a 198 guest drops the keys it does not know, so a 198
 /// guest and a 199 host refuse each other.
-/// 243 is the hit's effects (see 192 above), renumbered past main's 198: a hit carries what it was
-/// beyond its damage, which a 198 game refuses.
+/// 243: a hit carries what it was beyond its damage ([`HitView::flags`], its ammunition,
+/// explosion and weapon poison, and where it struck: [`HitAt`]), so the game that applies
+/// it gives it its effects; a 199 game refuses it.
 pub const VERSION: u8 = 243;
 
 pub const MAX_GUESTS: usize = 5;
