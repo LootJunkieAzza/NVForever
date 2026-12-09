@@ -15,8 +15,11 @@
 //!   numbers are finite and inside `SavedPlace::LIMIT`. A character already followed on
 //!   another connection that is heard is not followed on a second one. A guest whose game
 //!   started again in its slot (a new Hello: [`Places::started_again`]) is waited for the
-//!   same way, and so is every join choice: the spot a fresh game stands at before it has
-//!   travelled is not its place, and must not replace the one kept [design].
+//!   same way once its join choice comes: the spot a fresh game stands at before it has
+//!   travelled is not its place, and must not replace the one kept. A Hello with no join
+//!   choice within [`HELLO_WAIT`] was the same game (it lost its stream), and it is recorded
+//!   on. A join choice from a game already followed (the lobby changed what it shares) is
+//!   no new join and changes nothing here [design].
 //! - **What the host answers.** To each join choice that shares progress, the host answers
 //!   that guest alone with [`Progress::Spawn`]: its character's saved place when that place
 //!   still loads in this load order, else "none".
@@ -36,6 +39,10 @@ use nvf_coop::progress::Progress;
 pub(super) const ARM_NEAR: f32 = 1500.0;
 /// Recording starts after this long (seconds) whether it arrived or not.
 pub(super) const ARM_MAX: f32 = 30.0;
+/// After a new Hello in a followed slot: how long (seconds) the host waits for that game's
+/// join choice before taking it for the same game with its stream started again [design].
+/// A game started again sends its choice as soon as it is welcomed.
+pub(super) const HELLO_WAIT: f32 = 10.0;
 /// The most a joining guest waits for the host's answer (seconds) [design]: long enough for one
 /// round trip on a poor link, short enough not to hold a loading screen.
 pub(super) const SPAWN_WAIT: f32 = 5.0;
@@ -60,6 +67,9 @@ struct Follow {
     target: Option<(Place, [f32; 3])>,
     since: f32,
     armed: bool,
+    /// A new Hello came in this slot and no join choice since: a game started again will
+    /// send one ([`HELLO_WAIT`]).
+    hello: bool,
 }
 
 impl Places {
@@ -143,7 +153,7 @@ pub(super) fn host_step(
     for id in std::mem::take(&mut places.again) {
         if let Some(f) = places.follow.get_mut(&id) {
             f.target = saved.get(f.character).map(|s| (place_of_saved(&s), s.feet)).or(f.target);
-            (f.since, f.armed) = (now, false);
+            (f.since, f.armed, f.hello) = (now, false, true);
         }
     }
     for (id, character, on) in std::mem::take(&mut places.asks) {
@@ -165,10 +175,14 @@ pub(super) fn host_step(
             None => info!("co-op: place: player {} (character {character:016x}) is new to this save: beside the host", id + 1),
         }
         out.push((id, spawn_of(place)));
-        // Every answer starts the wait again, a known character's too: the guest goes to
-        // the place just told, and where it stands until then is not kept.
-        let target = place.map(|s| (place_of_saved(&s), s.feet)).or(host_here);
-        places.follow.insert(id, Follow { character, target, since: now, armed: false });
+        // A new join starts the wait: another character, or the same one after a new Hello
+        // (its game started again, and goes to the place just told). A choice sent again by
+        // a game already followed (its lobby settings changed) is no join: its follow goes
+        // on as it is, or a guest whose settings change now and then would never be kept.
+        if places.follow.get(&id).is_none_or(|f| f.character != character || f.hello) {
+            let target = place.map(|s| (place_of_saved(&s), s.feet)).or(host_here);
+            places.follow.insert(id, Follow { character, target, since: now, armed: false, hello: false });
+        }
     }
     // Guests that left are not followed; a place already kept stays in the save. A guest that is
     // connected but has sent no state yet stays followed (it is listed with `heard` false).
@@ -176,8 +190,9 @@ pub(super) fn host_step(
     for (id, f) in &mut places.follow {
         let Some(g) = guests.iter().find(|g| g.id == *id && g.heard) else { continue };
         if !f.armed {
-            if now - f.since >= ARM_MAX || f.target.is_some_and(|t| arrived(t, (g.place, g.feet))) {
-                f.armed = true;
+            let wait = if f.hello { HELLO_WAIT } else { ARM_MAX };
+            if now - f.since >= wait || f.target.is_some_and(|t| arrived(t, (g.place, g.feet))) {
+                (f.armed, f.hello) = (true, false);
             } else {
                 continue;
             }
@@ -359,24 +374,43 @@ mod tests {
     }
 
     #[test]
-    fn a_join_choice_alone_also_waits_for_the_guest_to_arrive() {
-        // No Hello was seen (the choice came first): the armed follow of the same character
-        // is still started over, so the spot shown before the trip is not kept.
+    fn a_choice_sent_again_by_a_followed_game_does_not_stop_the_recording() {
+        // The guest joins beside the host in the house and is kept there.
         let (mut pl, mut saved) = (Places::default(), SavedPlaces::default());
-        let host = Some((STRIP, [100.0, 0.0, 0.0]));
+        let host = Some((HOUSE, [0.0, 0.0, 0.0]));
         pl.asks.push((1, 77, true));
-        host_step(&mut pl, &mut saved, &[seen(1, STRIP, 150.0)], host, &ok, 0.0);
-        host_step(&mut pl, &mut saved, &[seen(1, HOUSE, 40.0)], host, &ok, 60.0);
-        let kept = saved.get(77).expect("kept in the house");
+        host_step(&mut pl, &mut saved, &[seen(1, HOUSE, 40.0)], host, &ok, 0.0);
+        assert_eq!(saved.get(77).map(|s| (s.interior, s.cell)), Some((true, 0x0010_4C2B)));
+        // Its lobby settings change, so the same game sends its choice again, and it walks
+        // out to the strip: it is kept there at once, not after another wait.
         pl.asks.push((1, 77, true));
-        let out = host_step(&mut pl, &mut saved, &[seen(1, STRIP, 9000.0)], host, &ok, 61.0);
-        assert_eq!(out, vec![(1, spawn_of(Some(kept)))]);
-        assert_eq!(saved.get(77), Some(kept));
-        // A stream that started again while the guest stands where it is kept changes nothing.
-        host_step(&mut pl, &mut saved, &[seen(1, HOUSE, 41.0)], host, &ok, 62.0);
+        host_step(&mut pl, &mut saved, &[seen(1, STRIP, 5000.0)], host, &ok, 20.0);
+        assert_eq!(saved.get(77).map(|s| (s.interior, s.cell)), Some((false, 0x0013_B308)), "kept where it went");
+        pl.asks.push((1, 77, true));
+        host_step(&mut pl, &mut saved, &[seen(1, STRIP, 5100.0)], host, &ok, 21.5);
+        assert_eq!(saved.get(77).map(|s| s.feet), Some([5100.0, 0.0, 10.0]));
+    }
+
+    #[test]
+    fn a_hello_with_no_join_choice_is_the_same_game_and_is_recorded_on() {
+        let (mut pl, mut saved) = (Places::default(), SavedPlaces::default());
+        let host = Some((HOUSE, [0.0, 0.0, 0.0]));
+        pl.asks.push((1, 77, true));
+        host_step(&mut pl, &mut saved, &[seen(1, HOUSE, 40.0)], host, &ok, 0.0);
+        // Behind a loading screen its stream starts again (a Hello), and it comes out far
+        // from where it was kept. No join choice follows: after the short wait it is the
+        // same game, and where it stands is kept.
         pl.started_again(1);
-        host_step(&mut pl, &mut saved, &[seen(1, HOUSE, 42.0)], host, &ok, 63.0);
-        assert_eq!(saved.get(77).map(|s| s.feet), Some([42.0, 0.0, 10.0]));
+        host_step(&mut pl, &mut saved, &[seen(1, STRIP, 5000.0)], host, &ok, 100.0);
+        assert_eq!(saved.get(77).map(|s| s.interior), Some(true), "not yet: a fresh game would send its choice");
+        host_step(&mut pl, &mut saved, &[seen(1, STRIP, 5000.0)], host, &ok, 100.0 + HELLO_WAIT - 0.5);
+        assert_eq!(saved.get(77).map(|s| s.interior), Some(true));
+        host_step(&mut pl, &mut saved, &[seen(1, STRIP, 5000.0)], host, &ok, 100.0 + HELLO_WAIT);
+        assert_eq!(saved.get(77).map(|s| (s.interior, s.cell)), Some((false, 0x0013_B308)));
+        // A stream that started again while it stands where it is kept changes nothing.
+        pl.started_again(1);
+        host_step(&mut pl, &mut saved, &[seen(1, STRIP, 5010.0)], host, &ok, 200.0);
+        assert_eq!(saved.get(77).map(|s| s.feet), Some([5010.0, 0.0, 10.0]));
     }
 
     #[test]
