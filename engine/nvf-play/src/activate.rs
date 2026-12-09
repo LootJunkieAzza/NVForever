@@ -705,6 +705,13 @@ fn actor_action(rt: Option<&mut crate::script::Runtime>, sim: &mut SimState, id:
     crate::script::with_world(rt, sim, |rt| actor_action_in(&mut rt.game, creature, id, talkers))
 }
 
+/// Whether `id`, shown by name only ([`Action::Name`]), is so because this co-op guest has
+/// nothing to trade, play or change with them ([`actor_action_in`]): a living person
+/// (not a creature, not another player) in a guest's game. Its E then says so.
+fn guest_cannot_talk(g: Option<&fnv_game::Game>, sim: &SimState, id: u32) -> bool {
+    g.is_some_and(|g| g.coop_guest && !g.is_coop_actor(FormId(id)) && !g.is_dead(FormId(id))) && sim.is_actor(id) && !sim.is_creature(id)
+}
+
 /// The player's Talk While Sneaking tweak: Shift held while sneaking talks instead of
 /// picking a pocket [design: docs/design/tweaks.md]. Set each frame by [`shift_talks`].
 static SHIFT_TALKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1221,6 +1228,13 @@ pub(crate) fn activate(
                 }
                 return;
             }
+        }
+        // A co-op guest's E on a person who has nothing for it (no trade, game or chips,
+        // `fnv_game::Game::guest_can_talk`) says why, rather than nothing (#6942).
+        if t.action == Action::Name && guest_cannot_talk(script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &rt.game), &sim, t.form_id) {
+            info!("activate 0x{:08X} {}: a co-op guest has nothing to trade or play with them; the host talks to them", t.form_id, t.name);
+            hud.show(trf("{name} has nothing to trade or play with you; the host talks to them", &[("name", &t.name)]));
+            return;
         }
         info!("activate 0x{:08X} {}: nothing to do ({})", t.form_id, t.name, if t.action == Action::Hostile { "hostile" } else { "name only" });
         return;
