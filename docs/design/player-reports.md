@@ -150,6 +150,13 @@ The summary's fields:
 Not in it: save names, character name, screenshots, typed console text (console
 *commands* are recorded by name and arguments' form IDs, not free text).
 
+[design: `engine/nvforever/src/main.rs`, `tools/ios/README.md`] On iPad, reports stay off:
+the app always sets `NVFOREVER_DATA` (its `Documents/Game/Data`), which counts as a
+scripted run (§1). Should they ever run there, the iOS summary leaves out the `system`
+fields read through sysinfo (OS name and build, CPU model, core count, RAM): iOS builds do
+not link it, since its Apple CPU reader calls macOS-only symbols [observed: building
+`aarch64-apple-ios`, 2026-11-20] (`reports/mod.rs` `base_summary`).
+
 ### 3.2 Crash report (automatic when opted in)
 
 [documented: `engine/nvforever/src/crash.rs`] Local panic reports keep the established
@@ -323,7 +330,9 @@ no install ID. Sending follows §8: never from a developer or test run without
 `NVF_REPORTS_ENDPOINT`, the project's server only from an official build. The screenshot
 is PNG, at most 1280 wide and halved until under 1.5 MiB; the save is written for the
 report under `<home>\reports\form\` and deleted once sent. Bevy's font draws the form
-[our choice: the player's text may be in any script].
+[our choice: the player's text may be in any script]. Both fields have a caret (#6975):
+arrows, Home/End (Ctrl: the whole field) and Delete move and edit at it, drawn as a lit
+block over the character it stands before.
 
 ### 3.4 Benchmark result (by hand, reports on)
 
