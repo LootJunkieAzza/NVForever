@@ -178,7 +178,7 @@ impl Named {
                         self.expr(c);
                     }
                 }
-                Stmt::Let { expr } | Stmt::Eval { expr } => self.x(expr),
+                Stmt::Let { expr } | Stmt::Eval { expr } | Stmt::GoToExpr { expr } => self.x(expr),
                 Stmt::While { cond, body } => {
                     self.x(cond);
                     self.stmts(body);
