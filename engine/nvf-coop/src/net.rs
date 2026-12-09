@@ -593,8 +593,10 @@ pub mod more_flag {
     /// player's Energy Weapons kills (its stand-in actor holds no perks of its own).
     pub const MELTDOWN: u8 = 0x10;
     /// The player holds a block (Block held with fists or a melee weapon out): the others
-    /// draw the block idle, and the host's NPCs' blows meet the guard [design].
-    pub const BLOCKING: u8 = 0x20;
+    /// draw the block idle, and the host's NPCs' blows meet the guard [design]. Not 0x20:
+    /// that bit is left to the "behind a loading screen" state proposed in #5393, so that
+    /// a held block is never read as a load, whichever of the two is merged first.
+    pub const BLOCKING: u8 = 0x40;
 }
 
 impl PlayerState {
@@ -3033,6 +3035,19 @@ mod tests {
 
     fn npc(reference: u32) -> NpcState {
         NpcState { reference, feet: [1.5, -2.0, 300.25], heading: 1.0, pitch: -0.25, flags: npc_flag::MOVING | npc_flag::DRAWN, weapon: 0x0E37, attacks: 200, blocks: npc_block::BLOCKING | 5, furniture: 0, base: 0x00AB_C104, level: 20, all_levels: true, rolls: 3, hostile: true, space: 0xDA726 }
+    }
+
+    #[test]
+    fn every_more_flag_is_a_bit_of_its_own() {
+        // Two states on one bit are read as each other (a held block as a loading screen).
+        let bits = [more_flag::SWIMMING, more_flag::COMBAT, more_flag::NO_TRAVEL, more_flag::IN_MENU, more_flag::MELTDOWN, more_flag::BLOCKING];
+        let mut seen = 0u8;
+        for b in bits {
+            assert_eq!(b.count_ones(), 1, "{b:#04x} is one bit");
+            assert_eq!(seen & b, 0, "{b:#04x} is taken twice");
+            seen |= b;
+        }
+        assert_eq!(seen & 0x20, 0, "0x20 is left to the loading state");
     }
 
     #[test]
