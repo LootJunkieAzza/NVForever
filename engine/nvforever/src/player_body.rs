@@ -2004,6 +2004,34 @@ impl PlayerBody {
         self.weapon_aim = aim;
     }
 
+    #[cfg(test)]
+    pub(crate) fn for_extra_camera_test(third_root: Entity, first_root: Entity, first_drawn: bool) -> Self {
+        let skel = Arc::new(PreparedSkeleton::default());
+        let make_rig = |root: Entity, view: View, shown: Option<bool>| Rig {
+            view, root, lens: None, folder: String::new(), skeleton: String::new(),
+            animator: Animator::new(skel.clone(), vec![root], None),
+            clips: HashMap::new(), clip_info_by_path: HashMap::new(), variants: HashMap::new(), overrides: Arc::default(), active_clip: None, head: None,
+            eye_local: Vec3::ZERO, looking: None, camera: None, script_turn: None, posed_root: None,
+            script_used: None, translate: None, weapon_node: None, weapon_parent: None, holstered_weapon: None, furniture_logged: None, attached: None,
+            weapon_model: None, weapon_emitter: None, weapon_materials: None, weapon_parts: Vec::new(), idle_logged: false,
+            sights_turned: None, muzzle: None, muzzle_entity: None, casing: None, casing_entity: None,
+            sighting: None, sighting_entity: None, scope_eye: None, use_lens: false, sight_relief: None, sights_line: SightsLine::default(), drawn: Vec::new(),
+            spawned_forms: Vec::new(), shown, seen: None, furniture: None, furniture_over: None,
+            since_attack: f32::INFINITY, attack_loop: None, wound_up: None, wound_hit: None,
+            sighting2: None, sighting2_entity: None, attack_eject: None, ejected: false, carry: None,
+        };
+        Self {
+            body: Some(Body {
+                worn: Vec::new(), biped_models: Default::default(), look: None, change: fnv_actor::Change::default(),
+                female: false, scale: 1.0,
+                third: make_rig(third_root, View::Third, Some(!first_drawn)),
+                first: Some(make_rig(first_root, View::First, Some(first_drawn))),
+                first_addons: Vec::new(),
+            }),
+            ..Default::default()
+        }
+    }
+
     /// The entity of the muzzle node (`ProjectileNode`) of the weapon in hand, in the
     /// rig in view; `None` without a body, a weapon in hand or such a node.
     pub fn muzzle_entity(&self) -> Option<Entity> {
