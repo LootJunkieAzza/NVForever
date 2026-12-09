@@ -140,14 +140,14 @@ fn activate(game: &mut Game<'_>, actor: FormId) -> Result<Called, String> {
 }
 
 #[test]
-fn console_activate_and_show_book_menu_keep_the_nested_count_failure_in_its_unit() {
+fn direct_and_console_activate_keep_the_nested_count_failure_in_its_unit() {
     let fixture = Fixture::new();
     let nested_error = SimError::NoInventory(OUTER).to_string();
-    for show_book_menu in [false, true] {
+    for via_console in [false, true] {
         let mut game = fixture.game();
         install_failing_count(&mut game);
-        if show_book_menu {
-            query(&mut game, Some(OUTER), r#"Console "ShowBookMenu""#);
+        if via_console {
+            query(&mut game, Some(OUTER), r#"Console "Activate PlayerREF""#);
             assert!(
                 game.console_out
                     .iter()
@@ -175,6 +175,29 @@ fn console_activate_and_show_book_menu_keep_the_nested_count_failure_in_its_unit
             [("0x102F", "GetItemCount", HANDLER, nested_error.as_str())]
         );
     }
+}
+
+#[test]
+fn show_book_menu_opens_standalone_menu_without_triggering_activate() {
+    let fixture = Fixture::new();
+    // `ShowBookMenu` opens standalone `BookMenu` (1026) cleanly without calling `Activate`
+    // or failing with `'Activate: <ref> has no inventory'`, and Take transfers the book.
+    let mut game = fixture.game();
+    install_failing_count(&mut game);
+    query(&mut game, Some(OUTER), r#"Console "ShowBookMenu""#);
+    assert!(
+        game.console_out
+            .iter()
+            .all(|line| !line.starts_with("Script error:")),
+        "{:?}",
+        game.console_out
+    );
+    assert_eq!(game.menu, Some(fnv_game::game::menus::BOOK));
+    assert_eq!(books(&mut game), 0);
+    assert!(failures(&game).is_empty());
+    assert!(game.take_open_book().unwrap());
+    assert_eq!(game.menu, None);
+    assert_eq!(books(&mut game), 1);
 }
 
 #[test]
@@ -306,7 +329,7 @@ fn console_stub_and_unhandled_command_keep_their_zero_result_and_traces() {
             if name == "ToggleWireframe" && unit == "Console" && traced == &opcode
     )));
     for _ in 0..2 {
-        let called = call_words(&mut game, None, "GetWindSpeed", &[], "Console").unwrap();
+        let called = call_words(&mut game, None, "GetAmountSoldStolen", &[], "Console").unwrap();
         assert_eq!(called.value, Value::ZERO);
         assert!(called.stub.is_none());
     }
@@ -316,7 +339,7 @@ fn console_stub_and_unhandled_command_keep_their_zero_result_and_traces() {
         .filter(|event| {
             matches!(&event.kind,
                 EventKind::Unhandled { name, unit, opcode }
-                    if name == "GetWindSpeed" && unit == "Console" && opcode == "0x1093"
+                    if name == "GetAmountSoldStolen" && unit == "Console" && opcode == "0x10BE"
             )
         })
         .count();

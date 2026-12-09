@@ -154,7 +154,27 @@ not visible in the data and stays **[hypothesis]** until the in-game captures of
   returns 0 and reads back; hypothesis: session-only lifetime, like `base_edits`]
   and are read by `World::reset_containers` (timed cell respawn and `ResetInterior`)
   as well as `World::restocks` (merchant container restocking) [hypothesis: live
-  container-respawn consumers read the updated `CONT` Respawns flag].
+  container-respawn consumers read the updated `CONT` Respawns flag]. `GetRespawn`
+  (`5388` / `0x150C`, built-in xNVSE / NVSE command, `nvse_gaps.rs`, not JIP LN) is
+  absent from JIP LN (`57.30`) and JohnnyGuitar (`5.28`) `RegisterCommand` lines in
+  `nvse.log`, compiles with zero or one optional `baseForm` argument, returns `1`
+  only on a placed actor reference (`ref.GetRespawn`) whose actor base has the Respawn
+  flag, and returns `0` for containers (both `CONT` Respawns `0`/`1` and after
+  `SetContainerRespawns 1`), base-form calls (`GetRespawn baseForm` even on a
+  respawning `CREA`), and non-actor forms (`MISC`/`WEAP`) [observed: FalloutNV.exe
+  `1.4.0.525` (`040020D0`) + `xNVSE 6.4.9` + `JIP LN 57.30` + `JohnnyGuitar 5.28`,
+  `2026-12-08`, `GSDocMitchellHouse`, pure vanilla `FalloutNV.esm` only, isolated
+  clean-room staging copy, committed probe `w4_p6850_get_respawn` in
+  `tools/capture/nvse/catalogs/wave4_get_respawn.json`: `GetRespawn_dec=5388
+  GetRespawn_hex=0x150C GetPaired_dec=5387 GetPaired_hex=0x150B GetPermanent_dec=5390
+  GetPermanent_hex=0x150E`, `cont0_base=0 cont0_ref=0`, `cont1_base=0 cont1_ref=0`,
+  `cont0_after_set1_base=0 cont0_after_set1_ref=0`, `npc_base=0 npc_ref=0`,
+  `crea_base=0 crea_ref=1`, `misc_caps_base=0 weap_9mm_base=0`; no DLL, PDB, or
+  third-party source consulted]. Unprobed cases — leveled/templated actor refs
+  (`LVLN`/`LVLC`), live `SetActorBaseFlagsLow` overrides, placed non-actor refs,
+  `ref.GetRespawn arg` with both a reference and an argument, and no calling target —
+  route through `Game::respawns(subject)` when `subject` is present, returning `0`
+  without a target [hypothesis / design].
 - **Respawn**: when a cell is loaded again after staying unloaded for at least the
   respawn delay, its containers whose base has the Respawns flag return to their
   authored state (new leveled roll, anything left inside lost; lock restored
@@ -735,6 +755,11 @@ average either way, but 60–140 in the original. A container's CNTO count is ta
   are one item; picked up from the ground, it is no longer listed (#1032) [hypothesis:
   the original's corpses list the weapon lying beside them, from the owner's report;
   not captured]. Such a drop gets its collision at once and falls (#1033).
+  In co-op the host's world makes the drop and shares the reference with every player; a
+  guest's game makes none and takes the unit out of its own copy of the body without
+  placing a reference (`World::take_death_weapon`), so the host's reference is the only
+  copy and the body's hand lets go [design]. A guest's corpse menu does not list that
+  reference beside the body yet: the shared item does not say which body dropped it.
 - **Crosshair activation in the game** (`engine/nvf-play/src/activate.rs`; values and
   rules to be captured, none observed yet):
   - **Reach**: 150 game units from the eye [hypothesis: placeholder, about two metres at
@@ -903,6 +928,11 @@ average either way, but 60–140 in the original. A container's CNTO count is ta
   28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 (GameMonth 9 = October); day 31 of month 11
   rolls to day 1, month 0 of the next year; **February 2280 has 28 days** — no leap days,
   although 2280 is a Gregorian leap year.
+- **Starting a play session** [design]: New Game keeps the calendar from the
+  load order and opening scripts. After the opening quest's initial scripts,
+  an explicit `--hour` or `--day` replaces its own value. The script startup
+  applies those values with or without NPC packages. A direct start uses the
+  launch clock, and a restored save keeps its calendar.
   While the player is in menus the clock keeps running at TimeScale (a first capture read
   GameHour 14.136 for 14), so fractional time is not compared
   (docs/spec-notes/xnvse-capture.md §5).

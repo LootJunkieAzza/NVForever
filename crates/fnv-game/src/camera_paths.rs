@@ -245,6 +245,19 @@ fn for_target(conds: &[Condition], target: FormId) -> std::borrow::Cow<'_, [Cond
     )
 }
 
+/// The ITR event for a kill-camera playback edge.
+pub fn itr_killcam_event(before: Option<FormId>, after: Option<FormId>) -> Option<(&'static str, &'static str)> {
+    match (before, after) {
+        (None, Some(_)) => Some(("itr:onkillcamstart", "ITR:OnKillCamStart")),
+        (Some(_), None) => Some(("itr:onkillcamend", "ITR:OnKillCamEnd")),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+#[path = "camera_paths/itr_killcam_tests.rs"]
+mod itr_killcam_tests;
+
 impl Game<'_> {
     /// How a shot that killed `target` came out, as far as the game knows (a kill
     /// camera's choice): fatal; critical when the killing hit was; a part exploded or
@@ -269,10 +282,10 @@ impl Game<'_> {
         if data.camera_paths.is_empty() {
             return None;
         }
-        let tree = CameraPathTree::build(&data.camera_paths);
+        let tree = data.camera_path_tree();
         let was = self.vats;
         self.vats = VatsState { mode: MODE_PLAYBACK, shot: Some(shot), outcome: Some(outcome), room: Some(room), player_damage_mult: self.vats.player_damage_mult };
-        let picked = self.walk_paths(&tree, &tree.roots.clone(), shot.target, 0);
+        let picked = self.walk_paths(tree, &tree.roots, shot.target, 0);
         self.vats = was;
         picked
     }
