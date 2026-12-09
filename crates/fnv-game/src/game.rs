@@ -9749,8 +9749,9 @@ impl<'a> Game<'a> {
     // ---- snapshots -----------------------------------------------------------------
 
     /// Build the save copy and refuse unsupported temporary scene references
-    /// before serializing or enqueueing it. Temporary MISC clones are omitted
-    /// from the save copy by the policy in docs/spec-notes/temporary-scene-bases.md.
+    /// before serializing or enqueueing it. Placed references of admitted
+    /// temporary scene clones (and carried temporary MISC items) are omitted from
+    /// the save copy by the policy in docs/spec-notes/temporary-scene-bases.md.
     pub fn checked_snapshot(&self) -> Result<GameSnapshot, String> {
         let snapshot = self.snapshot();
         let unsupported = snapshot
@@ -9764,9 +9765,11 @@ impl<'a> Game<'a> {
                     && (snapshot.sim.refs.contains_key(id) || !snapshot.retired_scene_bases.contains_key(base))
             });
         if let Some((reference, base)) = unsupported {
-            return Err(format!("saving reference {reference} of temporary cloned base {base} is not supported yet"));
+            let original = self.unclone(base);
+            return Err(format!("saving reference {reference} of temporary cloned base {base} (clone of {original}) is not supported yet"));
         }
         snapshot.check()?;
+        self.log_temporary_scene_omission(&snapshot);
         self.validate_retired_scene_bases(&snapshot)?;
         self.log_combat_style_snapshot_loss();
         Ok(snapshot)
@@ -9792,7 +9795,7 @@ impl<'a> Game<'a> {
                 };
             }
         }
-        let omitted_misc = self.omit_temporary_misc(&mut sim);
+        let omitted_misc = self.omit_temporary_scene_refs(&mut sim);
         let retired_scene_bases = self.retired_scene_snapshot(&sim);
         let clone_sequence_floor = (!retired_scene_bases.is_empty()).then_some(self.clone_seq);
         let mut queued = self.queued.clone();
