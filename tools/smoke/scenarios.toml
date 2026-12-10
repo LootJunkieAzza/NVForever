@@ -266,6 +266,48 @@ cmd = ["python", "-m", "unittest", "discover", "-s", "tools/release/tests"]
 # ------------------------------------------------------------------ renderer, sky, image space
 
 [[scenario]]
+name = "codemod-hello"
+source = "[design] Code-mod gameplay lifecycle and the SDK hello example (docs/design/code-mods.md §9.1, §10.3–10.4, §14–16)."
+note = "Build examples/codemods/hello in place with fnvtool codemod build, then set NVF_SMOKE_CODEMOD_HELLO=1. The handoff restores the save in a fresh game process using the same dev package."
+requires = ["NVF_SMOKE_CODEMOD_HELLO"]
+areas = ["codemod", "save", "console"]
+paths = ["crates/fnv-codemod/**", "engine/nvf-play/src/codemods.rs", "engine/nvf-play/src/console.rs", "engine/nvf-play/src/save.rs", "engine/nvf-play/src/script.rs", "engine/nvforever/src/main.rs", "examples/codemods/hello/**", "schemas/codemod/wit/**"]
+env = { NVFOREVER_HOME = "codemod-hello-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "16:Hello_Add 2 3;18:save codemod-hello;19:close;24:load codemod-hello", NVF_PLAY_TEST_HANDOFF_EXIT = "1" }
+args = ["--play", "--cell", "Goodsprings", "--pos=-68375,4800,8700", "--codemod", "{repo}/examples/codemods/hello"]
+run_seconds = 90
+ends = "test aid NVF_PLAY_TEST_HANDOFF_EXIT: the new run took over and its world is in"
+expect = [
+  { text = "codemod[hello]: Hello_Add >> 5", count = 1, label = "the registered function returns five" },
+  { text = "codemod[hello]: Hello_Add: saved calls 1, instance calls 1", count = 1, label = "one call updates storage" },
+  { text = "codemod[hello]: game-loaded: saved calls 1", count = 1, label = "a fresh instance reads the saved counter" },
+]
+forbid = ["codemod[hello]: gameplay stopped", "codemod[hello]: init failed", "codemod[hello]: game-loaded: saved calls 0"]
+order = [[
+  { text = "codemod[hello]: Hello from hello 0.1.0", label = "the guest initializes" },
+  { text = "codemod[hello]: Hello_Add >> 5", label = "the console calls it" },
+  { re = 'save: wrote .*codemod-hello\.nvfsave', label = "the save is written" },
+  { re = 'load: restored .*codemod-hello\.nvfsave', label = "the successor loads the save" },
+  { text = "codemod[hello]: game-loaded: saved calls 1", label = "the guest sees its restored storage" },
+]]
+
+[[scenario]]
+name = "codemod-cape"
+source = "[design] Code-mod visual tier and the authored SDK cape (docs/design/code-mods.md §8.11, §9.1, §14–16)."
+note = "Build examples/codemods/cape in place, then stage a new home with python examples/codemods/cape/make_fixture.py --stage-home DIR. Set NVF_SMOKE_CODEMOD_CAPE_HOME to that absolute path. Use a quick build with dev-aids. The probe samples the actual Bevy bone transforms after the visual tick."
+requires = ["NVF_SMOKE_CODEMOD_CAPE_HOME"]
+areas = ["codemod", "actors", "animation"]
+paths = ["engine/nvforever/src/codemod_visual*", "engine/nvforever/src/nif_mirror.rs", "engine/nvf-assets/src/bone_overrides.rs", "examples/codemods/cape/**", "tools/smoke/tests/test_codemod_cape.py"]
+env = { NVFOREVER_HOME = "{env:NVF_SMOKE_CODEMOD_CAPE_HOME}", NVF_PLAY_TEST_CODEMOD_CAPE = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "10:player.additem 01000800 1;11:player.equipitem 01000800;12:ToggleFirstPerson 0;12.5:close;22:ToggleFirstPerson 1;22.5:close" }
+args = ["--play", "--cell", "Goodsprings", "--pos=-68375,4800,8700", "--plugins", "FalloutNV.esm", "NVFCapeSmoke.esp", "--codemod", "{repo}/examples/codemods/cape"]
+run_seconds = 65
+order = [[
+  "codemod cape smoke: four bones changed across frames using authored NIF data",
+  "codemod cape smoke: four bones restored in first person",
+]]
+forbid = [{ re = 'codemod\[cape\]: .*?(stopped|init failed)' }]
+
+
+[[scenario]]
 name = "death-recovery-handoff"
 source = "original death reload observed in campaign o29_dmg (2026-11-08, #1858), docs/handoff/observer-checks.md item 89; bounded recovery policy in docs/spec-notes/player-death-recovery.md"
 note = "UNRUN: an isolated NVForever home saves a living player before KillActor; the existing load handoff must take over once, without overwriting that save. This is separate from the unchanged camera-only fade timing scenario."
@@ -365,9 +407,9 @@ name = "gpu-sheds-over-budget"
 source = "#2754 (an 8 GB card at 1440p held 7,037 of its 6,844 MB budget and stalled 1-2 s at a time; #3349 a lost device over budget): over 95 % of the GPU budget at two checks in a row the game gives memory back one step at a time, at most one every 10 s (shadow maps 4096 to 2048, then multisampling 8x to 4x, then 4x to 2x), logs the use before and after each step and tells the player (engine/nvforever/src/memory_budget.rs)"
 areas = ["renderer", "graphics"]
 paths = ["engine/nvforever/src/memory_budget.rs", "engine/nvforever/src/graphics.rs"]
-# Goodsprings on foot holds about 1,070 MB at 2048 maps and 4x (2026-11-25), under 95 % of the test aid's 1,150 MB, so nothing is lowered until the settings page sets 4096 maps and 8x (anti-aliasing 0.5 is the fourth of seven choices); those take it over, and each step follows while it stays over.
+# The run starts at 2048 maps and 2x (`--msaa 2`), where no step is left to take, so nothing is lowered until the settings page sets 4096 maps and 8x (anti-aliasing 0.5 is the fourth of seven choices); those take it over, and each step follows while it stays over. It started at 4x before (#7088): Goodsprings held about 1,070 MB then (2026-11-25), under 95 % of the test aid's 1,150 MB, but 1,262-1,332 MB on 2026-12-10, so the 4x-to-2x step was taken before the page changed anything; what 4x gives back is not returned at once (1,340-1,420 MB after that step), so no one budget fits both ends.
 env = { NVF_PLAY_TEST_VRAM_MB = "1150", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "3:4", NVF_PLAY_TEST_SETTINGS = "3.3:shadow-resolution=4096,3.6:anti-aliasing=0.5" }
-args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12", "--sun-shadows", "--size", "1920x1080"]
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12", "--sun-shadows", "--size", "1920x1080", "--msaa", "2"]
 run_seconds = 45
 expect = [
   { re = 'memory budget: over 95 % of the GPU budget \(\d+ of 1150 MB\) at 2 checks in a row: shadow resolution lowered to 2048 to give memory back', count = 1, label = "the shadow maps go to 2048 first" },
@@ -6104,6 +6146,28 @@ expect = [
 ]
 
 [[scenario]]
+name = "nipton-vulpes-recon-objective"
+source = "issue #7010 (player report): Keep Your Eyes on the Prize's objective 10, Recon the Nipton Town Hall, ticks as Vulpes greets the player. The data does so: every Vulpes GREETING line of VNipton (INFO 0x0014F02C and its siblings) completes it, and his greeting is forced only once the player is within 600 units of XMarker 0x0016B095, 326 units in front of the objective's own marker 0x00144B8A by the town hall (VNiptonCodeBox's script 0x0016B08D, package vNiptonVulpesDialogueForce 0x0016B119) [documented: FalloutNV.esm; docs/spec-notes/nipton-vulpes-greeting.md]"
+note = "Nipton at 12:00, base game only, god mode, Ranger Ghost's quest set to stage 10. At 5 s the player is put in the south road's vNiptonShowVulpesTrigger01 (0x0016B0AC, about 2,200 units short of the town hall): Vulpes and the Legion come out and Vulpes walks to VNiptonVulpesMeet01, but nobody greets the player and the objective stays open (checked at 30 s). At 32 s the player is put at 0x0016B095: Vulpes's Dialogue package starts the conversation with GREETING and objective 10 is completed, objective 20 shown"
+areas = ["quests", "dialogue-packages"]
+paths = ["docs/spec-notes/nipton-vulpes-greeting.md", "docs/handoff/observer-checks/7010-nipton-vulpes-greeting-objective.md"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_SCRIPT = "3:stage:vMojaveGhost:10,5:walk:0x0016B0AC,32:walk:0x0016B095", NVF_PLAY_TEST_CONSOLE = "30:getobjectivecompleted vMojaveGhost 10;30.5:close" }
+args = ["--play", "--plugins", "FalloutNV.esm", "--world", "WastelandNV", "--pos=-33170,-94400,6950", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 60
+order = [[
+  { re = 'test aid: script Walk\("0x0016B0AC"\)', label = "the player is in the south road's trigger, short of the town hall" },
+  { re = 'console: GetObjectiveCompleted.* >> 0\.00', label = "until then Vulpes has not greeted and objective 10 is open" },
+  { re = 'test aid: script Walk\("0x0016B095"\)', label = "the player is put in front of the town hall" },
+  { re = 'vLegionaryVulpesIncultaREF: starts a conversation with 0x00000014 from', label = "Vulpes's Dialogue package starts the conversation there" },
+  { text = "dialogue: conversation with vLegionaryVulpesIncultaREF started (topic GREETING)", label = "with his greeting" },
+  { text = "script: vMojaveGhost objective 10 completed true", label = "whose result script completes Recon the Nipton Town Hall" },
+]]
+expect = [
+  { text = "dialogue: conversation with vLegionaryVulpesIncultaREF started", count = 1, label = "Vulpes greets once, so not before the player is at the town hall either" },
+  { text = "script: vMojaveGhost objective 10 completed true", count = 1, label = "and the objective is completed once" },
+]
+
+[[scenario]]
 name = "new-game-walk-off"
 source = "#3046 (players' reports 0.8.0: player_stuck at the bed (2229, 2314) and the Vigor Tester (1857, 1858) in Doc Mitchell's house, 3 installs): a full new game, the opening's menus answered; VCG01 stage 55 gives back movement, the wake-up idle lets the player go beside the bed, and the movement keys walk the player off it (a --cell start runs the opening differently, PR #3195)"
 note = "the keys are held from 100 s, after stage 55 (about 70 s into the run on the owner's machine): forward 4 s, right 4 s, back 6 s; the player ends near (1703, 1977), about 620 units from the bed spot. Stage 55 and the let-go are timed independently: Doc's line takes about 9 s and the stand clip ends about 1.3 s after stage 50 (#5138)"
@@ -7785,6 +7849,46 @@ order = [[
 ]]
 
 [[scenario]]
+name = "dialogue-dof-beard-chomps"
+source = "#6598 (player report, 0.9.2): in dialogue with Chomps Lewis the depth of field blurred his beard with the background. The blur now reads the main passes' depth, where the blended beard and brows wrote their own, not the depth prepass's copy, which holds only opaque and alpha-tested shapes (docs/spec-notes/image-modifiers.md §8.5)"
+note = "Chomps Lewis (QJChompsLewis, ACHR 0x000E5A68) in Sloan at noon at 1280x720: the player is put in front of him at 5 s and talks to him at 7 s. Shot chomps_dof.png at full zoom: the beard past the jaw's outline as sharp as the face, the background behind him blurred"
+areas = ["dialogue", "imagespace"]
+paths = ["engine/nvforever/src/imagespace*"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_FACE = "5:000E5A68", NVF_PLAY_TEST_TALK = "7:0x000E5A68=", NVF_PLAY_TEST_TALK_DELAY = "6", NVF_PLAY_TEST_SHOTS = "11:chomps_dof.png" }
+args = ["--cell", "Goodsprings", "--pos=-27600,6650,6450", "--play", "--hour", "12", "--no-voice", "--no-messages", "--size", "1280x720", "--fov", "75"]
+run_seconds = 34
+order = [[
+  { text = "image space blur depth: the main passes' (blended shapes that write depth included)", label = "the blur reads the main passes' depth, where blended head parts wrote theirs" },
+], [
+  { re = 'dialogue zoom: in on \S+ \(its head as drawn\)', label = "the view narrows on Chomps Lewis's head" },
+  { re = 'dialogue: conversation with \S+ ended', label = "the conversation ends" },
+], [
+  { re = 'depth of field: strength 1\.0, distance 32, range 512, focus \d+, back \(dialogue\)', label = "what is behind him is out of focus at full zoom" },
+  { re = 'dialogue: conversation with \S+ ended', label = "the conversation ends, with the blur on" },
+]]
+manual = "chomps_dof.png: the beard (and its edge past the cheeks and jaw) as sharp as his face; the background behind him blurred"
+
+[[scenario]]
+name = "dialogue-dof-hat-easy-pete"
+source = "#6598: the speaker's whole head stays sharp in the dialogue's depth of field: hat, hair, beard and brows of an NPC with headgear"
+note = "Goodsprings' Easy Pete (EasyPeteRef 0x00104C80) at noon at 1280x720: his noon package walks him into the saloon, so he is held (SetRestrained) at 1 s and put 150 units in front of the player at 1.5 s; the player faces him at 5 s and talks to him at 7 s. Shot pete_dof.png at full zoom"
+areas = ["dialogue", "imagespace"]
+paths = ["engine/nvforever/src/imagespace*"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT = "1:call:EasyPeteRef:SetRestrained:1,1.5:moveto:EasyPeteRef:player:150:0:0", NVF_PLAY_TEST_FACE = "5:00104C80", NVF_PLAY_TEST_TALK = "7:EasyPeteRef=", NVF_PLAY_TEST_TALK_DELAY = "6", NVF_PLAY_TEST_SHOTS = "11:pete_dof.png" }
+args = ["--cell", "Goodsprings", "--pos=-68375,4800,8700", "--play", "--hour", "12", "--no-voice", "--no-messages", "--size", "1280x720", "--fov", "75"]
+run_seconds = 34
+order = [[
+  { text = "image space blur depth: the main passes' (blended shapes that write depth included)", label = "the blur reads the main passes' depth" },
+], [
+  { re = 'dialogue zoom: in on \S+ \(its head as drawn\)', label = "the view narrows on Easy Pete's head" },
+  { re = 'dialogue: conversation with EasyPeteRef ended', label = "the conversation ends" },
+], [
+  { re = 'depth of field: strength 1\.0, distance 32, range 512, focus \d+, back \(dialogue\)', label = "what is behind him is out of focus at full zoom" },
+  { re = 'dialogue: conversation with EasyPeteRef ended', label = "the conversation ends, with the blur on" },
+]]
+manual = "pete_dof.png: hat, hair, beard and brows as sharp as the face; what lies behind him blurred by its distance (the near wall only a little)"
+
+[[scenario]]
 name = "dialogue-zoom-victor"
 source = "docs/design/dialogue-play.md §8.8: a robot is framed by its drawn height, not a human's head: in the original the whole upper machine is in view, the screen about 0.25 of the height with its centre at 0.44"
 note = "Goodsprings' Victor (GSVictorRef 0x001073E8) is put 150 units in front of the player at 3 s, faced at 5 s and talked to at 7 s. Shot victor_settled.png to compare with the original's. The view's range is the rule's for his meshes, 187 tall in the bind pose: a run outside it first asks what the hit volume says (the 'drawn N tall' in the line)"
@@ -7843,6 +7947,23 @@ order = [[
   { re = 'dialogue: conversation with \S+ ended', label = "the conversation with House ends" },
   { re = 'dialogue zoom: out from \d+ units: the view is back at vertical (?P<n>[\d.]+)°', range = [59.8, 59.8], label = "the field of view is given back after House" },
 ]]
+
+[[scenario]]
+name = "dialogue-zoom-haversam"
+source = "#7007 (player report R-NC8YLA4T): talking to Chris Haversam in the REPCONN basement, the close-up framed above his head, his face's centre about 0.7 of the height from the top and not FACE_FROM_TOP (0.38). His root stands about 16 units over the floor there and the feet (foot_ik.rs) lower his body onto it; the face point the view aims at was taken from the skeleton before that, so it was 16 units over the face as drawn"
+note = "RocketLabBasement where the report has them: the player at (7916, -2957), Haversam (ChrisHaversamREF 0x000840C8) moved to the report's spot at 3 s, the player put in front of him at 5 s and talking to him at 7 s. Shots haversam_a.png and haversam_b.png: his face's centre about 0.38 from the top, as Chet's in dialogue-zoom's zoom_settled.png (before the fix about 0.65, his chest in view). [observed 2026-12-10: run with --no-foot-ik the face sat right before the fix]"
+areas = ["dialogue", "camera"]
+paths = ["engine/nvf-play/src/dialogue_zoom.rs", "engine/nvf-play/src/dialogue_look.rs", "engine/nvforever/src/dialogue_look.rs", "engine/nvforever/src/foot_ik.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_GOD = "1", NVF_TEST_ACTOR_FEET = "9:400", NVF_PLAY_TEST_SCRIPT = "3:moveto:0x000840C8:player:-110:-34:15", NVF_PLAY_TEST_FACE = "5:000840C8", NVF_PLAY_TEST_TALK = "7:0x000840C8=", NVF_PLAY_TEST_TALK_DELAY = "6", NVF_PLAY_TEST_SHOTS = "10:haversam_a.png,12:haversam_b.png" }
+args = ["--cell", "RocketLabBasement", "--pos=7916,-2957,7365", "--heading", "253", "--play", "--no-voice", "--no-messages", "--size", "1280x720", "--fov", "75"]
+run_seconds = 30
+order = [[
+  { re = 'dialogue zoom: in on ChrisHaversamREF \(its head as drawn\): \d+ units, .*; view 52 units tall \(a human-style actor\), the point 0\.38 from its top', label = "the view narrows on Haversam's drawn head as on any human's" },
+  { re = 'dialogue look: the face point given to the view for ChrisHaversamREF was at most (?P<n>[\d.]+) units from the face as drawn', range = [0, 4], label = "the point the view aims at is the face as drawn (1.0 after the fix, 16 units over it before #7007; Chet without the turning, a frame behind, 2.6)" },
+]]
+expect = [
+  { re = 'actor feet: 000840C8 ChrisHaversam at .*, root (?P<n>[\d.]+) above the drawn ground', range = [8, 28], label = "his root stands over the floor, so the feet lower his body (what #7007 needs; foot_ik.rs MAX_DROP 28)" },
+]
 
 [[scenario]]
 name = "dialogue-zoom-off"
@@ -8121,6 +8242,25 @@ expect = [
   { re = 'player body: .*first-person rig \d+ nodes from \S+, wearing \[[^\]]*000E5391[^\]]*\] with the addons \[[^\]]*"ARMABoxingGloves"[,\]]', label = "and the left glove" },
   { text = "player weapon model (First person): not drawn, its model is one of its own addons the arms wear", label = "the left glove's model is not hung from the forearm a second time" },
   { re = 'combat: WeapNVBoxingGloves swing ', label = "the gloves punch while worn" },
+]
+
+[[scenario]]
+name = "boxing-gloves-third-person"
+source = "issue #6595 (fnv_actor::first_person::is_own_addon_model, engine/nvforever/src/player_body.rs, engine/nvforever/src/actors.rs arm_weapon; docs/spec-notes/actors.md §9.2): in third person the boxing gloves' MODL boxingglovelt.NIF (the model of their own Left Hand addon ARMABoxingGloves) was drawn a second time under the Weapon node, a third glove about a metre from the hands; the body already wears both gloves. Neither the player's third-person rig nor an NPC draws it now"
+note = "in the Goodsprings general store (GSGeneralStore) at noon with every NPC's weapon out (--actor-weapons drawn): the player is given and equips the boxing gloves at 2-3 s, goes to third person at 3.5 s, draws at 4 s and punches at 7 and 8 s; Chet (GSChetRef) is given and equips them at 5-5.5 s. Shot third_boxing_gloves.png shows the player with a glove on each hand and none elsewhere"
+areas = ["actors", "weapons"]
+paths = ["crates/fnv-actor/src/first_person.rs", "engine/nvforever/src/player_body.rs", "engine/nvforever/src/actors.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_SCRIPT = "2:call:player:AddItem:WeapNVBoxingGloves:1,3:call:player:EquipItem:WeapNVBoxingGloves,5:call:GSChetRef:AddItem:WeapNVBoxingGloves:1,5.5:call:GSChetRef:EquipItem:WeapNVBoxingGloves", NVF_PLAY_TEST_CONTROL = "3.5:view,4:weapon,7:fire,8:fire", NVF_PLAY_TEST_SHOTS = "6:third_boxing_gloves.png" }
+args = ["--cell", "GSGeneralStore", "--play", "--hour", "12", "--no-voice", "--no-messages", "--actor-weapons", "drawn"]
+run_seconds = 14
+expect = [
+  { re = 'player body: armour drawn \[[^\]]*"ARMABoxingGlovesRT"[^\]]*"ARMABoxingGloves"', label = "the third-person body wears both gloves" },
+  { text = "player weapon model (Third person): not drawn, its model is one of its own addons the body wears", label = "the third-person rig does not hang the left glove's model from the forearm" },
+  { re = '(?i)player weapon model \(Third person\): \S*boxingglovelt\.nif', count = 0, label = "no third glove on the third-person rig" },
+  { re = 'combat: WeapNVBoxingGloves swing ', label = "the gloves punch while worn" },
+  { re = 'outfit: actor 00104C79: armour .*2 part\(s\) put on \(armor, armor\)', label = "Chet's body puts on the two gloves" },
+  { re = '(?i)actor weapons: 00104C79 \S*boxingglovelt\.nif: not drawn, its model is one of its own addons the body wears', label = "Chet (GSChet 0x00104C79) holds the gloves without a third glove in his hand" },
+  { re = '(?i)actor weapons: [0-9A-F]{8} \S*boxingglovelt\.nif: (worn with|\d+ shape)', count = 0, label = "no NPC draws the glove's model under its Weapon node" },
 ]
 
 # ------------------------------------------------------------------ objects' and actors' animation groups
@@ -10531,6 +10671,27 @@ order = [[
 manual = "the frame at 20 s shows the ITEMS page clearly on the screen, under the glare, while the arm around it refracts"
 
 [[scenario]]
+name = "stealth-boy-pipboy-glow"
+source = "#7151 (player report): under a Stealth Boy the Pip-Boy's lit tab buttons lost their glow, drawn refracting with the arm; the glows are drawn plain while the menus are on the screen, as the screen and glare are, and refract again once the Pip-Boy is down"
+note = "stealth-boy-pipboy's set-up: the Stealth Boy used at 8 s with the Pip-Boy down (so the glows refract first), up on ITEMS at 18 s, down at 21 s, up again at 23 s, down at 25 s; frame at 20 s"
+areas = ["aid", "pipboy"]
+paths = ["engine/nvforever/src/stealth_field.rs", "engine/nvforever/src/pipboy_arm.rs"]
+env = { NVF_PLAY_TEST_TILE_MENUS = "", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_GIVE = "00043E94:1", NVF_PLAY_TEST_DROP = "8:00043E94:use", NVF_PLAY_TEST_PIPBOY = "18:open,21:close,23:open,25:close", NVF_PLAY_TEST_SHOTS = "20:stealth_pipboy_glow.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--hour", "12", "--size", "1280x720"]
+run_seconds = 27
+expect = [
+  { re = 'stealth field: [1-9]\d* Pip-Boy button glows drawn plain while the menus are up', count = 2, label = "each time the Pip-Boy comes up, the button glows get their own materials back" },
+]
+order = [[
+  { re = 'stealth field: on \(Chameleon 75\): [1-9]\d* meshes see-through' },
+  "pipboy: up, page ITEMS tab Aid",
+  { re = 'stealth field: [1-9]\d* Pip-Boy button glows drawn plain while the menus are up' },
+  "pipboy: down",
+  { re = 'stealth field: [1-9]\d* Pip-Boy button glows drawn plain while the menus are up' },
+]]
+manual = "the frame at 20 s shows the ITEMS button glowing beside the screen while the arm around it refracts"
+
+[[scenario]]
 name = "no-messages"
 source = "engine/nvf-play/src/script.rs module doc: --no-messages answers message boxes that ask nothing with OK; a script's never opens (fnv_game GameConfig::answer_ok_boxes); the twelve add-on start-up boxes of a Goodsprings start are such boxes"
 note = "since 2026-11-14 the add-on boxes are answered as the scripts show them and never open (no MenuMode 1001 frame): the count moved from 'closed message box' to 'answered message box', and no box is left to close"
@@ -10624,6 +10785,43 @@ expect = [
   { re = 'console: GetInFaction on GSChetRef >> 1\.00', label = "Chet is in Goodsprings' faction" },
   { re = 'crime summary: 1 thefts \(1 seen\)', label = "crime summary: one theft, seen" },
 ]
+
+[[scenario]]
+name = "ringo-gas-station-calm"
+source = "issue #6692 (player report, 0.9.2): Ringo warned 'Not another step!' in his own gas station; the base game never owns GSGasStation (no CELL XOWN, no script, no owner in the original's saves: docs/spec-notes/crime-karma.md §3.3, observer check 297)"
+note = "the player meets Ringo as the game sends him: VMS16 started at 3 s, put about 300 units from Ringo at 8 s, standing there to the end; IsTrespassing is read at 20 s and 34 s. No trespass, no GuardTrespass warning"
+areas = ["crime"]
+paths = ["crates/fnv-game/src/crime.rs", "engine/nvf-play/src/crime.rs", "crates/fnv-game/src/data.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_GOTO = "8:512:-5950:7560", NVF_PLAY_TEST_SCRIPT = "3:start:VMS16", NVF_PLAY_TEST_CONSOLE = "20:player.IsTrespassing;20.4:close;34:player.IsTrespassing;34.4:close" }
+args = ["--cell", "GSGasStation", "--play", "--hour", "12", "--no-voice"]
+run_seconds = 40
+expect = [
+  { re = 'console: IsTrespassing on player >> 0\.00', count = 2, label = "the player is not trespassing, before and after 30 s" },
+  { re = 'crime summary: .* 0 trespasses, .* 0 trespass warnings', label = "crime summary: no trespass, no warning" },
+]
+forbid = [
+  { re = 'crime: the player trespasses in GSGasStation', label = "the gas station counts as trespass" },
+  { re = 'RingoRef .*warns the trespassing player', label = "Ringo warns the player off" },
+]
+
+[[scenario]]
+name = "ringo-gas-station-owned"
+source = "issue #6692: the player report's set-up rebuilt: GSGasStation given to GoodspringsRingoFaction (as that player's load order did) makes Ringo warn twice, 5 s apart, then attack (crime-karma.md §3.3; whether the original does is observer checks 10 and 297)"
+note = "ringo-gas-station-calm's set-up with SetCellOwnership GSGasStation GoodspringsRingoFaction at 5 s; the player stands about 300 units from Ringo from 8 s (GOD)"
+areas = ["crime"]
+paths = ["crates/fnv-game/src/crime.rs", "engine/nvf-play/src/crime.rs", "crates/fnv-game/src/functions/objects.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_GOTO = "8:512:-5950:7560", NVF_PLAY_TEST_SCRIPT = "3:start:VMS16,5:call:-:SetCellOwnership:GSGasStation:GoodspringsRingoFaction" }
+args = ["--cell", "GSGasStation", "--play", "--hour", "12", "--no-voice"]
+run_seconds = 40
+order = [[
+  { re = 'crime: the player trespasses in GSGasStation \(owned by GoodspringsRingoFaction\)', label = "the owned gas station is trespass" },
+  { re = 'RingoRef .*warns the trespassing player \(warning 1\)', label = "Ringo's first warning" },
+  { re = 'RingoRef .*warns the trespassing player \(warning 2\)', label = "Ringo's second warning" },
+]]
+expect = [
+  { re = 'crime: trespassing against GoodspringsRingoFaction .*turned on the player: \[RingoRef', label = "then Ringo turns on the player" },
+]
+forbid = [{ re = 'the player died', label = "the player dies" }]
 
 [[scenario]]
 name = "owned-water-valve"
@@ -16565,6 +16763,24 @@ forbid = [
 ]
 
 [[scenario]]
+name = "deferred-present-row"
+source = "#5635: the Deferred present row (Display > Frame Generation and Latency), flipped in the page as a player does while the game runs, starts the presenter; the row is off by default, so this is how a player turns it on"
+note = "The menu aid's direct flip skips a row the page has not drawn as usable; select + pick are the player's own keys (Enter on the row). The presenter's stop when the run ends is expected: `deferred present: off (the row or latency reduction)`. The rule that keeps the row usable while frame generation and latency reduction are off lives in `crates/nvf-settings-layout` (NEEDS_CHOICE with \"Off\"), so this scenario catches it if it is inverted again"
+areas = ["settings", "graphics"]
+paths = ["engine/nvforever/src/deferred_present.rs", "engine/nvforever/src/settings.rs", "crates/nvf-settings-layout/src/lib.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "10:26", NVF_PLAY_TEST_SETTINGS = "11:tab:Display,13:select:deferred-present", NVF_PLAY_TEST_PAUSE_MENU = "15:pick" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12"]
+run_seconds = 22
+expect = [
+  { text = "settings: deferred-present on", label = "the row flips in the page" },
+  { text = "deferred present: on (the window's image is taken off the render thread)", label = "the presenter starts from the row" },
+]
+forbid = [
+  { text = "deferred present: the presenter thread could not start", label = "the presenter thread starts" },
+  { re = 'NVF_PLAY_TEST_(SETTINGS|PAUSE_MENU): ("|no switch|\S+ is a (list|slider):)', label = "every aid step is understood" },
+]
+
+[[scenario]]
 name = "settings-headings"
 source = "#1953: headings inside a tab, chosen by Up/Down (the menu overhaul, owner 2026-11-15), jumped between with Page Up/Page Down (the aid's heading-down/heading-up press them); Tab the next tab (tab-down)"
 areas = ["settings"]
@@ -19030,10 +19246,10 @@ forbid = [
 [[scenario]]
 name = "vats-kill-cam-slowed-60"
 source = "owner 2026-11-11 (the physics rate work): the VATS kill camera's slow motion slows the ragdoll and the gore until it ends, at every physics rate: nothing stands still, rests or jumps before it is over (engine/nvf-play/src/kill_cam.rs `TargetMoved`, engine/nvf-play/src/phys.rs `paced_step`, docs/spec-notes/physics.md §5.4)"
-note = "vats-kill-cam's setup at the default 60 Hz. The kill camera logs how its target's drawn place moved over the camera (its path, the most in one frame, the frames it stood still while its ragdoll was awake) and in the frame after it. Under the slowed clock the step is never shorter than 1/240 s (`SHORTEST_STEP`): shorter ones left slow bodies standing still far from the worldspace's origin. The ranges are wide against a jump or a freeze, not tuned to one run: which camera path plays varies. The third Fiend dog (0x0013F85F) is killed at 3 s too, as in vats-kill-cam-others-fighting: it can hear the shot and enter combat, and the camera then plays for nobody"
+note = "vats-kill-cam's setup at the default 60 Hz. The kill camera logs how its target's drawn place moved over the camera (its path, the most in one frame, the frames it stood still while its ragdoll was awake) and in the frame after it. Under the slowed clock the step is never shorter than 1/240 s (`SHORTEST_STEP`): shorter ones left slow bodies standing still far from the worldspace's origin. The ranges are wide against a jump or a freeze, not tuned to one run. The dismemberment roll is pinned (NVF_PLAY_TEST_DISMEMBER_ROLL 0.5: the dog's head is severed, sever 75 %): without the sever the camera takes another path, a 9 s shot at half speed, under which the whole corpse calms and is held at rest as it lies by design (ragdoll.rs, slow motion), and the order check failed about half the runs (#7165). The third Fiend dog (0x0013F85F) is killed at 3 s too, as in vats-kill-cam-others-fighting: it can hear the shot and enter combat, and the camera then plays for nobody"
 areas = ["combat", "vats", "physics"]
 paths = ["engine/nvf-play/src/kill_cam.rs", "engine/nvf-play/src/phys_rate.rs", "engine/nvf-play/src/phys.rs", "engine/nvforever/src/ragdoll.rs", "engine/nvforever/src/dismember.rs", "engine/nvforever/src/wrecks.rs", "crates/fnv-phys/src/world.rs", "crates/fnv-phys/src/drawn.rs"]
-env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_VATS_ROLL = "hit", NVF_PLAY_TEST_SCRIPT = "3:set_av:0x000F573F:Health:1,3:set_av:0x0013E5BB:Health:1,3:kill:0x000F570B,3:kill:0x000F573C,3:kill:0x000F5741,3:kill:0x0013E5BB,3:kill:0x0013F85F", NVF_PLAY_TEST_EQUIP = "0008F216", NVF_PLAY_TEST_GIVE = "0008ED02:24", NVF_PLAY_TEST_CONTROL = "3:weapon,4.5:reload,7.3:aimvats", NVF_PLAY_TEST_KEYS = "7:v,7.32:mouse-left,7.36:e", NVF_PLAY_TEST_VATS_STYLE = "dead-eye" }
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_VATS_ROLL = "hit", NVF_PLAY_TEST_DISMEMBER_ROLL = "0.5", NVF_PLAY_TEST_SCRIPT = "3:set_av:0x000F573F:Health:1,3:set_av:0x0013E5BB:Health:1,3:kill:0x000F570B,3:kill:0x000F573C,3:kill:0x000F5741,3:kill:0x0013E5BB,3:kill:0x0013F85F", NVF_PLAY_TEST_EQUIP = "0008F216", NVF_PLAY_TEST_GIVE = "0008ED02:24", NVF_PLAY_TEST_CONTROL = "3:weapon,4.5:reload,7.3:aimvats", NVF_PLAY_TEST_KEYS = "7:v,7.32:mouse-left,7.36:e", NVF_PLAY_TEST_VATS_STYLE = "dead-eye" }
 args = ["--cell", "Goodsprings", "--pos=-45600,65000,7000", "--play", "--hour", "12", "--no-voice", "--no-messages", "--npc-packages", "000F573F,0013E5BB"]
 run_seconds = 28
 order = [[
@@ -19059,7 +19275,7 @@ source = "owner 2026-11-11 (the physics rate work): the VATS kill camera's slow 
 note = "vats-kill-cam-slowed-60 at 152 steps a second: under the camera's slowed clock (0.12 to 0.25 of full speed) 1/152 s times the clock is shorter than 1/240 s, so the step is 1/240 s (4.17 ms). The third Fiend dog (0x0013F85F) is killed at 3 s too, as in vats-kill-cam-others-fighting: it can hear the shot and enter combat, and the camera then plays for nobody"
 areas = ["combat", "vats", "physics"]
 paths = ["engine/nvf-play/src/kill_cam.rs", "engine/nvf-play/src/phys_rate.rs", "engine/nvf-play/src/phys.rs", "engine/nvforever/src/ragdoll.rs", "engine/nvforever/src/dismember.rs", "crates/fnv-phys/src/world.rs", "crates/fnv-phys/src/drawn.rs"]
-env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_VATS_ROLL = "hit", NVF_PLAY_TEST_SCRIPT = "3:set_av:0x000F573F:Health:1,3:set_av:0x0013E5BB:Health:1,3:kill:0x000F570B,3:kill:0x000F573C,3:kill:0x000F5741,3:kill:0x0013E5BB,3:kill:0x0013F85F", NVF_PLAY_TEST_EQUIP = "0008F216", NVF_PLAY_TEST_GIVE = "0008ED02:24", NVF_PLAY_TEST_CONTROL = "3:weapon,4.5:reload,7.3:aimvats", NVF_PLAY_TEST_KEYS = "7:v,7.32:mouse-left,7.36:e", NVF_PLAY_TEST_VATS_STYLE = "dead-eye" }
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_VATS_ROLL = "hit", NVF_PLAY_TEST_DISMEMBER_ROLL = "0.5", NVF_PLAY_TEST_SCRIPT = "3:set_av:0x000F573F:Health:1,3:set_av:0x0013E5BB:Health:1,3:kill:0x000F570B,3:kill:0x000F573C,3:kill:0x000F5741,3:kill:0x0013E5BB,3:kill:0x0013F85F", NVF_PLAY_TEST_EQUIP = "0008F216", NVF_PLAY_TEST_GIVE = "0008ED02:24", NVF_PLAY_TEST_CONTROL = "3:weapon,4.5:reload,7.3:aimvats", NVF_PLAY_TEST_KEYS = "7:v,7.32:mouse-left,7.36:e", NVF_PLAY_TEST_VATS_STYLE = "dead-eye" }
 args = ["--cell", "Goodsprings", "--pos=-45600,65000,7000", "--play", "--hour", "12", "--no-voice", "--no-messages", "--npc-packages", "000F573F,0013E5BB", "--physics-hz", "152"]
 run_seconds = 28
 order = [[
@@ -19087,7 +19303,7 @@ source = "owner 2026-11-11 (the physics rate work): the VATS kill camera's slow 
 note = "vats-kill-cam-slowed-60 with Match FPS: the rate is the machine's (60 to 160), so the step's length under the camera is not checked, only that the corpse moves, never jumps and nothing reacts to the slow motion. The third Fiend dog (0x0013F85F) is killed at 3 s too, as in vats-kill-cam-others-fighting: it can hear the shot and enter combat, and the camera then plays for nobody"
 areas = ["combat", "vats", "physics"]
 paths = ["engine/nvf-play/src/kill_cam.rs", "engine/nvf-play/src/phys_rate.rs", "engine/nvf-play/src/phys.rs", "engine/nvforever/src/frame_pace.rs"]
-env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_VATS_ROLL = "hit", NVF_PLAY_TEST_SCRIPT = "3:set_av:0x000F573F:Health:1,3:set_av:0x0013E5BB:Health:1,3:kill:0x000F570B,3:kill:0x000F573C,3:kill:0x000F5741,3:kill:0x0013E5BB,3:kill:0x0013F85F", NVF_PLAY_TEST_EQUIP = "0008F216", NVF_PLAY_TEST_GIVE = "0008ED02:24", NVF_PLAY_TEST_CONTROL = "3:weapon,4.5:reload,7.3:aimvats", NVF_PLAY_TEST_KEYS = "7:v,7.32:mouse-left,7.36:e", NVF_PLAY_TEST_VATS_STYLE = "dead-eye" }
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_VATS_ROLL = "hit", NVF_PLAY_TEST_DISMEMBER_ROLL = "0.5", NVF_PLAY_TEST_SCRIPT = "3:set_av:0x000F573F:Health:1,3:set_av:0x0013E5BB:Health:1,3:kill:0x000F570B,3:kill:0x000F573C,3:kill:0x000F5741,3:kill:0x0013E5BB,3:kill:0x0013F85F", NVF_PLAY_TEST_EQUIP = "0008F216", NVF_PLAY_TEST_GIVE = "0008ED02:24", NVF_PLAY_TEST_CONTROL = "3:weapon,4.5:reload,7.3:aimvats", NVF_PLAY_TEST_KEYS = "7:v,7.32:mouse-left,7.36:e", NVF_PLAY_TEST_VATS_STYLE = "dead-eye" }
 args = ["--cell", "Goodsprings", "--pos=-45600,65000,7000", "--play", "--hour", "12", "--no-voice", "--no-messages", "--npc-packages", "000F573F,0013E5BB", "--physics-hz", "display"]
 run_seconds = 28
 order = [[
@@ -19114,7 +19330,7 @@ source = "owner 2026-11-11 (the physics rate work): the VATS kill camera's slow 
 note = "vats-kill-cam-slowed-60 at 120 steps a second: under the camera's slowed clock (0.12 to 0.25 of full speed) 1/120 s times the clock is shorter than 1/240 s, so the step is 1/240 s (4.17 ms). The third Fiend dog (0x0013F85F) is killed at 3 s too, as in vats-kill-cam-others-fighting: it can hear the shot and enter combat, and the camera then plays for nobody"
 areas = ["combat", "vats", "physics"]
 paths = ["engine/nvf-play/src/kill_cam.rs", "engine/nvf-play/src/phys_rate.rs", "engine/nvf-play/src/phys.rs", "engine/nvforever/src/ragdoll.rs", "engine/nvforever/src/dismember.rs", "crates/fnv-phys/src/world.rs", "crates/fnv-phys/src/drawn.rs"]
-env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_VATS_ROLL = "hit", NVF_PLAY_TEST_SCRIPT = "3:set_av:0x000F573F:Health:1,3:set_av:0x0013E5BB:Health:1,3:kill:0x000F570B,3:kill:0x000F573C,3:kill:0x000F5741,3:kill:0x0013E5BB,3:kill:0x0013F85F", NVF_PLAY_TEST_EQUIP = "0008F216", NVF_PLAY_TEST_GIVE = "0008ED02:24", NVF_PLAY_TEST_CONTROL = "3:weapon,4.5:reload,7.3:aimvats", NVF_PLAY_TEST_KEYS = "7:v,7.32:mouse-left,7.36:e", NVF_PLAY_TEST_VATS_STYLE = "dead-eye" }
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_VATS_ROLL = "hit", NVF_PLAY_TEST_DISMEMBER_ROLL = "0.5", NVF_PLAY_TEST_SCRIPT = "3:set_av:0x000F573F:Health:1,3:set_av:0x0013E5BB:Health:1,3:kill:0x000F570B,3:kill:0x000F573C,3:kill:0x000F5741,3:kill:0x0013E5BB,3:kill:0x0013F85F", NVF_PLAY_TEST_EQUIP = "0008F216", NVF_PLAY_TEST_GIVE = "0008ED02:24", NVF_PLAY_TEST_CONTROL = "3:weapon,4.5:reload,7.3:aimvats", NVF_PLAY_TEST_KEYS = "7:v,7.32:mouse-left,7.36:e", NVF_PLAY_TEST_VATS_STYLE = "dead-eye" }
 args = ["--cell", "Goodsprings", "--pos=-45600,65000,7000", "--play", "--hour", "12", "--no-voice", "--no-messages", "--npc-packages", "000F573F,0013E5BB", "--physics-hz", "120"]
 run_seconds = 28
 order = [[
@@ -19142,7 +19358,7 @@ source = "owner 2026-11-11 (the physics rate work): the VATS kill camera's slow 
 note = "vats-kill-cam-slowed-60 at 144 steps a second: under the camera's slowed clock (0.12 to 0.25 of full speed) 1/144 s times the clock is shorter than 1/240 s, so the step is 1/240 s (4.17 ms). The third Fiend dog (0x0013F85F) is killed at 3 s too, as in vats-kill-cam-others-fighting: it can hear the shot and enter combat, and the camera then plays for nobody"
 areas = ["combat", "vats", "physics"]
 paths = ["engine/nvf-play/src/kill_cam.rs", "engine/nvf-play/src/phys_rate.rs", "engine/nvf-play/src/phys.rs", "engine/nvforever/src/ragdoll.rs", "engine/nvforever/src/dismember.rs", "crates/fnv-phys/src/world.rs", "crates/fnv-phys/src/drawn.rs"]
-env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_VATS_ROLL = "hit", NVF_PLAY_TEST_SCRIPT = "3:set_av:0x000F573F:Health:1,3:set_av:0x0013E5BB:Health:1,3:kill:0x000F570B,3:kill:0x000F573C,3:kill:0x000F5741,3:kill:0x0013E5BB,3:kill:0x0013F85F", NVF_PLAY_TEST_EQUIP = "0008F216", NVF_PLAY_TEST_GIVE = "0008ED02:24", NVF_PLAY_TEST_CONTROL = "3:weapon,4.5:reload,7.3:aimvats", NVF_PLAY_TEST_KEYS = "7:v,7.32:mouse-left,7.36:e", NVF_PLAY_TEST_VATS_STYLE = "dead-eye" }
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_VATS_ROLL = "hit", NVF_PLAY_TEST_DISMEMBER_ROLL = "0.5", NVF_PLAY_TEST_SCRIPT = "3:set_av:0x000F573F:Health:1,3:set_av:0x0013E5BB:Health:1,3:kill:0x000F570B,3:kill:0x000F573C,3:kill:0x000F5741,3:kill:0x0013E5BB,3:kill:0x0013F85F", NVF_PLAY_TEST_EQUIP = "0008F216", NVF_PLAY_TEST_GIVE = "0008ED02:24", NVF_PLAY_TEST_CONTROL = "3:weapon,4.5:reload,7.3:aimvats", NVF_PLAY_TEST_KEYS = "7:v,7.32:mouse-left,7.36:e", NVF_PLAY_TEST_VATS_STYLE = "dead-eye" }
 args = ["--cell", "Goodsprings", "--pos=-45600,65000,7000", "--play", "--hour", "12", "--no-voice", "--no-messages", "--npc-packages", "000F573F,0013E5BB", "--physics-hz", "144"]
 run_seconds = 28
 order = [[
@@ -19170,7 +19386,7 @@ source = "owner 2026-11-11 (the physics rate work): the VATS kill camera's slow 
 note = "vats-kill-cam-slowed-60 at 160 steps a second: under the camera's slowed clock (0.12 to 0.25 of full speed) 1/160 s times the clock is shorter than 1/240 s, so the step is 1/240 s (4.17 ms). The third Fiend dog (0x0013F85F) is killed at 3 s too, as in vats-kill-cam-others-fighting: it can hear the shot and enter combat, and the camera then plays for nobody"
 areas = ["combat", "vats", "physics"]
 paths = ["engine/nvf-play/src/kill_cam.rs", "engine/nvf-play/src/phys_rate.rs", "engine/nvf-play/src/phys.rs", "engine/nvforever/src/ragdoll.rs", "engine/nvforever/src/dismember.rs", "crates/fnv-phys/src/world.rs", "crates/fnv-phys/src/drawn.rs"]
-env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_VATS_ROLL = "hit", NVF_PLAY_TEST_SCRIPT = "3:set_av:0x000F573F:Health:1,3:set_av:0x0013E5BB:Health:1,3:kill:0x000F570B,3:kill:0x000F573C,3:kill:0x000F5741,3:kill:0x0013E5BB,3:kill:0x0013F85F", NVF_PLAY_TEST_EQUIP = "0008F216", NVF_PLAY_TEST_GIVE = "0008ED02:24", NVF_PLAY_TEST_CONTROL = "3:weapon,4.5:reload,7.3:aimvats", NVF_PLAY_TEST_KEYS = "7:v,7.32:mouse-left,7.36:e", NVF_PLAY_TEST_VATS_STYLE = "dead-eye" }
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_VATS_ROLL = "hit", NVF_PLAY_TEST_DISMEMBER_ROLL = "0.5", NVF_PLAY_TEST_SCRIPT = "3:set_av:0x000F573F:Health:1,3:set_av:0x0013E5BB:Health:1,3:kill:0x000F570B,3:kill:0x000F573C,3:kill:0x000F5741,3:kill:0x0013E5BB,3:kill:0x0013F85F", NVF_PLAY_TEST_EQUIP = "0008F216", NVF_PLAY_TEST_GIVE = "0008ED02:24", NVF_PLAY_TEST_CONTROL = "3:weapon,4.5:reload,7.3:aimvats", NVF_PLAY_TEST_KEYS = "7:v,7.32:mouse-left,7.36:e", NVF_PLAY_TEST_VATS_STYLE = "dead-eye" }
 args = ["--cell", "Goodsprings", "--pos=-45600,65000,7000", "--play", "--hour", "12", "--no-voice", "--no-messages", "--npc-packages", "000F573F,0013E5BB", "--physics-hz", "160"]
 run_seconds = 28
 order = [[
@@ -19230,6 +19446,75 @@ expect = [{ re = 'kill camera summary: 0 shown, 0 skipped, 1 off', label = "none
 forbid = [
   { re = 'kill camera: shot \d+ of', label = "a kill camera shot plays" },
 ]
+
+[[scenario]]
+name = "vats-classic-camera-model"
+source = "issue #6909 (VATS tier 2 parity): a classic attack's camera plays the base game's CAMS shot through its NIF model (CameraModel::sample, its child NiCamera and its fov_x, Start At Time Zero), the engine's own angles only when the path has no Shoot shot or the model does not load (docs/design/vats-classic.md, docs/spec-notes/camera.md §5)"
+note = "vats-classic-queue's setup and keys (two attacks on a Goodsprings dog with the .357, classic style). Which path and shot the camera path tree picks varies (GetRandomPercent), so any one of the two attacks standing at the model (angle camera model) is enough; a run of vats-classic-queue on this branch (2026-12-09) played VATSCameras\\DefaultShootRight04.NIF and VATSCameras\\FrontShootRight01.NIF for its two attacks [observed]. The model's NiCamera field of view is written over the view while the shot plays, logged once as it is applied; the two masters' models read so far are 75 degrees across [observed: docs/spec-notes/camera.md §5]; the view is held to 15-120 [design], and the log gives the model's own angle before it"
+areas = ["combat", "vats", "camera"]
+paths = ["engine/nvf-play/src/kill_cam.rs", "engine/nvf-assets/src/camera_shot.rs", "engine/nvf-play/src/vats_mode.rs", "engine/nvf-play/src/vats_classic.rs", "crates/fnv-game/src/camera_paths.rs", "engine/nvf-play/src/free_cam.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_SCRIPT = "3:combat:0x000F573F:player,3:combat:0x0013E5BB:player", NVF_PLAY_TEST_EQUIP = "0008F216", NVF_PLAY_TEST_GIVE = "0008ED02:24", NVF_PLAY_TEST_CONTROL = "3:weapon,4.5:reload,9.8:aimvats", NVF_PLAY_TEST_KEYS = "10:v,11:s,11.5:mouse-left,12:mouse-left,12.5:e", NVF_PLAY_TEST_VATS_STYLE = "classic" }
+args = ["--cell", "Goodsprings", "--pos=-45600,65000,7000", "--play", "--hour", "12", "--no-voice", "--no-messages", "--npc-packages", "000F573F,0013E5BB"]
+run_seconds = 20
+order = [[
+  "vats mode: firing 2 marked shots",
+  { re = 'vats camera: attack \d on .*, Shoot: angle camera model; path \S+ \(0x[0-9A-F]{8}\), shots \S', label = "an attack's camera stands at the shot's model, not at one of NVForever's angles" },
+  { re = 'vats camera: shot 1 of \d+ \S+: [^,]+(?i:\.nif), held by the ', label = "the shot plays through its NIF model (loaded, not 'not loaded, the view stays')" },
+  { text = "camera shot: the model's field of view, ", label = "the model's NiCamera field of view is put on the view" },
+]]
+expect = [
+  { re = "camera shot: the model's field of view, (?P<n>\\d+) degrees across \\(held to", range = [15, 120], all = true, label = "every model's own field of view (read from its NiCamera frustum, before the 15-120 hold) is a plausible angle" },
+  { text = "vats camera summary: 2 attack cameras shown", label = "an attack camera for each queued attack" },
+]
+forbid = [
+  { text = "not loaded, the view stays", label = "a shot's camera model did not load" },
+  { re = 'vats mode: classic: no camera answered', label = "the attacks played without cameras" },
+]
+
+[[scenario]]
+name = "kill-cam-outside-vats"
+source = "issue #6910 (VATS tier 2 parity): with the Tweaks tab's Kill Camera Outside V.A.T.S. on (off by default, the fork owner's choice), a real-time kill plays a kill camera from the masters' *KC paths, chosen by GetVATSValue 6 (VATS Action) 18, and fKillCameraCooldown starts only when a camera plays (docs/design/vats-mode.md §19.2, §19.3; docs/design/tweaks.md)"
+note = "the Goodsprings dogs set on the player (god mode, no spread, the .357), both at 1 health from 3.2 s; Violet, her two Fiends and the third Fiend dog (0x0013F85F, which hears shots and joins in) killed at 3 s. The switch is flipped on the settings page at 3.5 s (the pause menu open 3 to 5 s, as no-crosshair-reloading-only-while-reloading). Real-time shots, no VATS: the Fiend Guard Dog (000F573F) at 8.45 s while Violetta (0013E5BB) still fights, so the Kill camera setting's Last enemy rule skips its camera (no cooldown taken); Violetta at 9.45 s, the last enemy, so her camera plays from a path under a *KC path (DefaultHitsKC, CloseCameras' *KC children, MeleeWeaponAttackKC or MrHouseKC; perk-entry-points.md §4) and the cooldown is set to fKillCameraCooldown (20 s in FalloutNV.esm [observed]). Had the skipped kill taken the cooldown, the second would show no camera. The aids are on the world's clock, which the kill camera slows: the camera should end before the add-ons' message box at about 12.7 game s (vats-kill-cam's note), but its end is not checked"
+areas = ["combat", "vats", "settings"]
+paths = ["engine/nvf-play/src/kill_cam.rs", "engine/nvf-play/src/combat.rs", "engine/nvf-play/src/tweaks.rs", "engine/nvf-play/src/pause.rs", "crates/fnv-game/src/camera_paths.rs", "crates/fnv-game/src/vats.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_NO_SPREAD = "1", NVF_PLAY_TEST_SCRIPT = "3:kill:0x000F570B,3:kill:0x000F573C,3:kill:0x000F5741,3:kill:0x0013F85F,3:combat:0x000F573F:player,3:combat:0x0013E5BB:player,3.2:set_av:0x000F573F:Health:1,3.2:set_av:0x0013E5BB:Health:1", NVF_PLAY_TEST_EQUIP = "0008F216", NVF_PLAY_TEST_GIVE = "0008ED02:24", NVF_PLAY_TEST_PAUSE = "3:5", NVF_PLAY_TEST_SETTINGS = "3.5:tweak-kill-cam-outside-vats", NVF_PLAY_TEST_CONTROL = "5.3:weapon,6.5:reload,8.4:aimref=000F573F,8.45:fire,8.65:fire,9.4:aimref=0013E5BB,9.45:fire,9.65:fire" }
+args = ["--cell", "Goodsprings", "--pos=-45600,65000,7000", "--play", "--hour", "12", "--no-voice", "--no-messages", "--npc-packages", "000F573F,0013E5BB"]
+run_seconds = 28
+order = [[
+  { text = "settings: tweak-kill-cam-outside-vats on", label = "the tweak is switched on (it is off by default)" },
+  { re = 'combat: .*000F573F killed', label = "a real-time shot kills the Fiend Guard Dog" },
+  { re = 'kill camera: skipped, \d+ enemies still in combat \(.*0x0013E5BB', label = "Violetta still fights: no camera, and no cooldown taken" },
+  { re = 'combat: .*0013E5BB killed', label = "a real-time shot kills Violetta" },
+  { re = 'kill camera: a kill outside VATS mode \(tweak\), VATS Action 18: path [^;]*KC[^;]*; the next waits [1-9]\d* s \(fKillCameraCooldown\)', label = "her camera's path is under a *KC path (VATS Action 18), and only now the cooldown starts" },
+  { re = 'kill camera: .*0x0013E5BB killed by the last mark: path \S+ \(0x[0-9A-F]{8}\), shots \S', label = "the path has shots" },
+  { re = 'kill camera: shot 1 of \d+ \S+: ', label = "the first shot plays" },
+]]
+expect = [
+  { text = "kill camera: a kill outside VATS mode", count = 1, label = "one camera outside VATS mode" },
+  { re = 'kill camera summary: 1 shown, 1 skipped, 0 off', label = "one shown, one skipped" },
+]
+forbid = [
+  { re = 'vats mode: on \(', label = "VATS mode was entered: the kills must be real-time ones" },
+  { text = "no camera path chosen", label = "the tree gave no path for the kill" },
+]
+
+[[scenario]]
+name = "vats-classic-object-target"
+source = "issue #6911 (VATS tier 2 parity): the classic style finds non-actor targets as well, a destructible flagged VATS Targetable among them, and queues an attack on one (engine/nvf-play/src/vats_mode.rs classic_targets_for, docs/design/vats-classic.md)"
+note = "vats-mode-object's place (north of the Goodsprings motorcycle 00157C97, Motorcycle01, DEST flagged VATS Targetable) in the classic style, with no actor in reach: the view is turned onto the bike at 9.8 s, V at 10 s finds it among the targets and selects it (the nearest the crosshair), the left button at 11 s queues an attack on it, E at 12 s plays it. The 10mm pistol (0000434F), every roll a hit. The clock stops while targets are chosen (the aids then count real time, as in vats-classic-queue)"
+areas = ["combat", "vats", "destruction"]
+paths = ["engine/nvf-play/src/vats_mode.rs", "engine/nvf-play/src/vats_classic.rs", "crates/fnv-game/src/vats.rs", "crates/fnv-phys/src/world.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_VATS_ROLL = "hit", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_EQUIP = "0000434F", NVF_PLAY_TEST_GIVE = "00004241:30", NVF_PLAY_TEST_CONTROL = "3:weapon,4.5:reload,9.8:aimref=00157C97", NVF_PLAY_TEST_KEYS = "10:v,11:mouse-left,12:e", NVF_PLAY_TEST_VATS_STYLE = "classic" }
+args = ["--cell", "Goodsprings", "--pos=32990,17100,4700", "--heading", "180", "--pitch", "-10", "--play", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 20
+order = [[
+  { re = 'vats mode: classic: \d+ targets, 00157C97 selected', label = "V finds the bike as a target and selects it" },
+  { re = 'vats mode: preview .* 00157C97: ', label = "its preview is built" },
+  { re = 'vats mode: marked object .* 00157C97, mark 1; \d+ AP reserved', label = "the left button queues an attack on it" },
+  "vats mode: firing 1 marked shots",
+  { re = 'vats mode: shot 1 of 1 at .*00157C97 \(object\)', label = "and it is shot" },
+]]
+forbid = [{ text = "vats mode: refused: no target in sight (classic)", label = "the bike was not found as a target" }]
 
 [[scenario]]
 name = "vats-mysterious-stranger"
@@ -19325,6 +19610,25 @@ order = [[
   { re = 'vats mode: shot 1 of 2 at .*: hit', label = "the first mark is hit (forced)" },
   { re = 'vats mode: [12] killed: the Player Kill AP Reward perks give 20 AP back \(20 restored\)', label = "Grim Reaper's Sprint gives 20 AP back" },
   { re = 'vats mode: AP regenerates at 1\.20 x', label = "Nerves of Steel: the AP comes back 1.2 x as fast" },
+]]
+
+[[scenario]]
+name = "ap-regen-held-in-pipboy"
+source = "issue #7009 (player report): AP came back while the Pip-Boy was up; under --menu-pause living (the default) the virtual clock runs in menus, but game logic stands still, so the AP spent before it opened stays spent until it is down (crate::pause::game_logic_held)"
+note = "60 AP damaged at 3 s, the Pip-Boy up at 3.5 s and down at 12 s: at fActionPointsRestoreRate 0.06 of the maximum a second, half a second gives back about 2-3 AP before it opens, the eight and a half seconds in the menu would give back about 40, which would take the spent AP out of the range on its close"
+areas = ["vats", "pipboy"]
+paths = ["engine/nvf-play/src/vats_mode.rs", "engine/nvf-play/src/pause.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_SCRIPT = "3:damage:player:ActionPoints:60", NVF_PLAY_TEST_PIPBOY = "3.5:open,12:close" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--hour", "12", "--size", "1280x720"]
+run_seconds = 15
+expect = [
+  { re = 'vats mode: AP regeneration held \(game logic stands still\) at [\d.]+ of \d+ AP \((?P<n>[\d.]+) spent\)', range = [45, 60], label = "the Pip-Boy holds the AP's regeneration with most of the 60 AP still spent" },
+  { re = 'vats mode: AP regeneration goes on at [\d.]+ of \d+ AP \((?P<n>[\d.]+) spent\)', range = [45, 60], label = "on closing the Pip-Boy as much AP is spent as when it opened (#7009)" },
+]
+order = [[
+  "vats mode: AP regeneration held",
+  "menu: close",
+  "vats mode: AP regeneration goes on",
 ]]
 
 [[scenario]]
@@ -20540,6 +20844,23 @@ expect = [
 ]
 
 [[scenario]]
+name = "water-drink-holstered-rifle"
+source = "issue #7149 (player report R-8543PPDX): drinking from water with a Varmint Rifle holstered swung the rifle to the front of the body; 3rdPersonActWater takes the place of the holster clip, and the player's rig dropped the holster clip's Weapon place, so the Weapon node went back to its bind transform (under the right hand) under the holster bone, as on furniture before #3612"
+note = "the Varmint Rifle (0007EA24) equipped and left holstered, the view put in third person at 9 s, Doc Mitchell's sink (0x00103E58, as water-drink-idle) drunk from at 12 s; the frame drink_rifle.png is for a look by eye"
+areas = ["activation", "idles", "animation"]
+paths = ["engine/nvforever/src/player_body.rs", "engine/nvforever/src/idles.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_EQUIP = "0007EA24", NVF_PLAY_TEST_CONTROL = "9:view", NVF_PLAY_TEST_SCRIPT = "12:activate:0x00103E58", NVF_PLAY_TEST_SHOTS = "13.5:drink_rifle.png" }
+args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages", "--hour", "12"]
+run_seconds = 18
+order = [[
+  { re = 'idle: the player plays 3rdPersonActWater .* on the third-person rig \(Activate\)', label = "the drinking idle plays on the body" },
+  { text = "player Third rig: during an idle, the holstered weapon hangs from Bip01 Spine2 at the holster clip's place", label = "the holstered rifle keeps its place on the back" },
+]]
+forbid = [
+  { re = "during an idle, the holstered weapon hangs from .* at its bind transform", label = "the holstered weapon back at its bind transform (under the right hand)" },
+]
+
+[[scenario]]
 name = "interior-clip"
 source = "ESM audit group 7 (docs/spec-notes/world.md §6 Interior clip distance): indoors the camera's far plane is the cell's fog clip distance; Doc Mitchell's house stores one"
 areas = ["sky", "world"]
@@ -21618,6 +21939,25 @@ expect = [
 ]
 forbid = [
   { re = 'npc combat: \S+ 0x0014B0E3 fights the player with its own attack', label = "the super mutant fights with its own attack" },
+]
+
+[[scenario]]
+name = "dead-money-speakers-no-script-loop"
+source = "issue #6809: player reports of 0.8.1 and 0.9.1 named Dead Money's NVDLC01RadioSpeakerSCRIPT (DeadMoney.esm SCPT 0x01006E8E) in script_loop events (100 errors of one script); its GameMode block measures the player's distance and counts them into the Bomb Collar Quest's iNumRadii while the collar is on (NVDLC01Collars 1) and they stand within the speaker's radius"
+note = "Dead Money's NVDLC01Toolbox (the add-on's test cell): radio 0x01006E8B, ham radio 0x01010EE2, speakers 0x01006E9D (NVDLC01SpeakerDest, 330 units away, radius 768) and 0x01006EA0 (NVDLC01SpeakerINV); the collar global set by the console at 4 s (no collar quest set-up: the collar may go off, the run goes on); speaker 0x01006E9D's variables read at 9 s; no script error of the speakers' script in the run"
+areas = ["scripts"]
+paths = ["engine/nvforever/src/reports/anomaly.rs", "crates/fnv-game/src/game.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_CONSOLE = "4:set NVDLC01Collars to 1;4.3:close;9:prid 01006E9D;9.3:sv;9.6:close" }
+args = ["--cell", "NVDLC01Toolbox", "--play", "--pos=2800,2500,8120", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 30
+expect = [
+  { re = 'script: 0x01006E9D activated by 0x01006E9D: .*"script":"0x01006E8E"', label = "the speaker's GameMode set-up ran (it activates itself)" },
+  { re = 'console:   iSpeakerType = 3', label = "the speaker knows its kind" },
+  { re = 'console:   fDistance = 3[0-9]{2}\.', label = "it measured the player's distance" },
+  { re = 'console:   bInRadius = 1', label = "it counted the player in its radius" },
+]
+forbid = [
+  { re = 'script error in DeadMoney\.esm\|SCPT 0x01006E8E', label = "the speakers' script errors" },
 ]
 
 [[scenario]]
@@ -24117,6 +24457,9 @@ expect = [
   { json = "observations.?label=milestone: Tourist Trap done.stage", equals = 100, label = "milestone: Tourist Trap done: stage = 100" },
   { json = "observations.?label=milestone: Deliverer of Sorrows done.stage", equals = 100, label = "milestone: Deliverer of Sorrows done: stage = 100" },
   { json = "observations.?label=milestone: The Grand Staircase done.stage", equals = 100, label = "milestone: The Grand Staircase done: stage = 100" },
+  { json = "observations.?label=Flight from Zion timer ran (0).var.bruntimer", equals = 0, label = "#7008: Flight from Zion's timer ran" },
+  { json = "observations.?label=Joshua's force-greet package chosen.current", equals = true, label = "#7008: after the timer Joshua chooses NVDLC02JoshuaMQ05ForceGreet1PACKAGE" },
+  { json = "observations.?label=Joshua greets (Flight from Zion).info", equals = "0x0100F8BD", label = "#7008: his package greets the player with 0x0100F8BD" },
   { json = "observations.?label=milestone: The Advance Scouts done.found", equals = true, label = "milestone: The Advance Scouts done: found = true" },
   { json = "observations.?label=milestone: The Treacherous Road done.found", equals = true, label = "milestone: The Treacherous Road done: found = true" },
   { json = "observations.?label=milestone: River Monsters done.found", equals = true, label = "milestone: River Monsters done: found = true" },
@@ -37382,7 +37725,7 @@ expect = [
   { re = 'console: GetPlayerTeammate on EasyPeteRef >> 1\.00', label = "Easy Pete is the player's teammate" },
   { re = 'knockout: Easy Pete \S+ knocked out \(essential\)', label = "the killing hit knocks the teammate out" },
   { re = 'console: GetDead on EasyPeteRef >> 0\.00', label = "outside Hardcore the teammate is not dead" },
-  { re = 'console: IsEssential on EasyPeteRef >> 0\.00', label = "IsEssential still reads his flag" },
+  { re = 'console: IsEssential on EasyPeteRef >> 1\.00', label = "IsEssential reads 1 for a teammate outside Hardcore (observed: docs/spec-notes/unconscious.md, probe w6d7_41)" },
   { re = 'console: GetDead on EasyPeteRef >> 1\.00', label = "in Hardcore KillActor kills him" },
 ]
 
@@ -38147,6 +38490,51 @@ order = [[
 expect = [
   { text = "player controls: movement, Pip-Boy, fighting disabled by scripts", count = 1, label = "the trigger does not take the controls again after the conversation" },
 ]
+forbid = [{ re = 'softlock: controls_held', label = "the player is not left held" }]
+
+[[scenario]]
+name = "softlock-hh-daniel-side"
+source = "issue #7008 (players' reports 0.9.2: after siding with Daniel at the end of The Grand Staircase the controls stayed off and Flight from Zion stayed at 10): Daniel's line 0x010093AA (end script) turns the controls off and runs NVDLC02MQ05Timer for 30 s; its script (SCPT 0x0100EE65) then moves the player to NVDLC02MQ05PlayerMarkerREF and Joshua to NVDLC02MQ05WakingCloudMarkerREF, adds NVDLC02JoshuaMQ05ForceGreet1PACKAGE and calls ResetAI (which takes the script package off again, owner-decision-captures.md od_06); the package is in Joshua's own list (GetStage NVDLC02MQ05 >= 10, NVDLC02MQ06 < 10), so he chooses it, runs up and greets; his greeting 0x0100F8BD (end script) sets 20, whose stage script enables the controls [observed: fnvtool script decompile, ai show, esm decode]"
+note = "Zion Canyon near Joshua's camp; the console plays Daniel's line's end script at 3 s with the timer at 3 s instead of 30. The timer moves the player to the Pine Creek marker (a loading screen) and Joshua 674 units from it"
+areas = ["quests", "scripts", "dialogue", "ai"]
+paths = ["crates/fnv-game/src/ai.rs", "crates/fnv-game/src/functions/ai_state.rs", "crates/fnv-game/src/functions/actor.rs", "crates/fnv-ai/src/carry.rs", "engine/nvforever/src/residents.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_SOFTLOCK_SECS = "20", NVF_PLAY_TEST_CONSOLE = "3:startquest NVDLC02MQ05Timer;set NVDLC02MQ05Timer.ftimer to 3;set NVDLC02MQ05Timer.bruntimer to 1;disableplayercontrols;startquest NVDLC02MQ05;setstage NVDLC02MQ05 10;3.5:close" }
+args = ["--play", "--world", "NVDLC02ZionCanyon", "--pos=27700,-29000,5100", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 45
+order = [[
+  { text = "player controls: movement, Pip-Boy, fighting disabled by scripts", label = "Daniel's line turns the controls off" },
+  { re = 'NVDLC02JoshuaRef: runs up to 0x00000014 to talk \(NVDLC02JoshuaMQ05ForceGreet1PACKAGE\)', label = "after the timer Joshua takes up his force-greet package" },
+  { re = 'NVDLC02JoshuaRef: starts a conversation with 0x00000014 .*\(NVDLC02JoshuaMQ05ForceGreet1PACKAGE\), line 0x..00F8BD', label = "he greets the player with 0x0100F8BD" },
+  "NVDLC02MQ05 stage 20 set",
+  { text = "player controls: all enabled", label = "stage 20 gives the controls back" },
+]]
+forbid = [{ re = 'softlock: controls_held', label = "the player is not left held" }]
+
+[[scenario]]
+name = "softlock-hh-daniel-side-save"
+source = "issue #7008: the first half of a round trip; softlock-hh-daniel-side-load loads the save made during the 30 s wait after Daniel's line, so run them together"
+note = "the console plays Daniel's line's end script at 3 s with the timer's 30 s and saves at 6 s, the controls off; NVFOREVER_HOME keeps the run off the real saves"
+areas = ["quests", "save"]
+paths = ["crates/fnv-game/src/ai.rs", "crates/fnv-game/src/functions/ai_state.rs", "crates/fnv-game/src/functions/actor.rs", "crates/fnv-ai/src/carry.rs", "engine/nvforever/src/residents.rs"]
+env = { NVFOREVER_HOME = "hh-daniel-side-home", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_CONSOLE = "3:startquest NVDLC02MQ05Timer;set NVDLC02MQ05Timer.ftimer to 30;set NVDLC02MQ05Timer.bruntimer to 1;disableplayercontrols;startquest NVDLC02MQ05;setstage NVDLC02MQ05 10;6:save hh-daniel-side;7:close" }
+args = ["--play", "--world", "NVDLC02ZionCanyon", "--pos=27700,-29000,5100", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 10
+expect = [{ re = 'save: wrote .*hh-daniel-side\.nvfsave \(manual, ', label = "the save made during the wait is written" }]
+
+[[scenario]]
+name = "softlock-hh-daniel-side-load"
+source = "issue #7008 (\"including after loading a save made during that wait\"): the second half of softlock-hh-daniel-side-save's round trip: the timer goes on from the save and Joshua greets the player at the Pine Creek marker"
+areas = ["quests", "save"]
+paths = ["crates/fnv-game/src/ai.rs", "crates/fnv-game/src/functions/ai_state.rs", "crates/fnv-game/src/functions/actor.rs", "crates/fnv-ai/src/carry.rs", "engine/nvforever/src/residents.rs"]
+env = { NVFOREVER_HOME = "hh-daniel-side-home", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_SOFTLOCK_SECS = "20" }
+args = ["--play", "--load", "hh-daniel-side", "--no-voice", "--no-messages"]
+run_seconds = 70
+order = [[
+  { re = 'load: restored .*hh-daniel-side\.nvfsave', label = "the save made during the wait is loaded" },
+  { re = 'NVDLC02JoshuaRef: starts a conversation with 0x00000014 .*\(NVDLC02JoshuaMQ05ForceGreet1PACKAGE\), line 0x..00F8BD', label = "Joshua greets the player after the timer" },
+  "NVDLC02MQ05 stage 20 set",
+  { text = "player controls: all enabled", label = "stage 20 gives the controls back" },
+]]
 forbid = [{ re = 'softlock: controls_held', label = "the player is not left held" }]
 
 [[scenario]]
@@ -40930,6 +41318,40 @@ forbid = [
 ]
 
 [[scenario]]
+name = "split-screen-p2-stays-through-load"
+source = "#7090 (player report, 0.9.1): player 1 loads a save during split screen; player 2's game stays. Before, the old run's lobby said goodbye as it ended, so player 2's game took the lobby for ended and went to its main menu; now this PC's lobby ends without one on a load (engine/nvforever/src/coop.rs hand_over_on_load) and player 2's game waits for the new run's. The new run's main thread also stops 30 s, past player 2's 15 s wait for player 1's process: the run handing over names the new run's process in p1.txt as it starts it, and the new run names itself there from its first frames (engine/nvforever/src/split.rs name_in_p1_file), then takes player 2's game over instead of starting another"
+note = "Player 1's log (both runs) only. NVF_PLAY_TEST_HANDOFF_HOLD=30 stops the new run's main thread for 30 s once the old run has ended, past player 2's 15 s wait; before the fix player 2's game quit ('player 1's game is gone') and the new run started a second one. NVF_SPLIT_TEST_P2_CONSOLE gives player 2's game a console aid of its own, so it does not save and load too. Windows only"
+areas = ["coop", "split"]
+paths = ["engine/nvforever/src/split.rs", "engine/nvforever/src/split/**", "engine/nvforever/src/handoff.rs", "engine/nvforever/src/coop.rs", "engine/nvf-coop/src/net.rs"]
+platforms = ["windows"]
+env = { NVFOREVER_HOME = "split-screen-load-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "40:save split-load;41:close;44:load split-load", NVF_PLAY_TEST_HANDOFF_HOLD = "30", NVF_SPLIT_TEST_P2_CONSOLE = "500:close" }
+args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--split"]
+run_seconds = 130
+expect = [
+  { text = "split: split screen on", min = 2, label = "split screen is on in both runs of player 1's game" },
+  { re = '''split: player 2's game started \(pid \d+\)''', count = 1, label = "player 2's game is started once, not again after the load" },
+  { text = "load: handing over to a new run", label = "player 1 loads a save: a new run" },
+  { text = "split: player 2's game is told the new run's process", label = "the run handing over names the new run to player 2's game" },
+  { text = "co-op: a load restarts the game: this PC's lobby ends without a goodbye", label = "the old run's lobby goes without a goodbye, so player 2's game waits" },
+  { text = "co-op: Player 2 joined", min = 2, label = "player 2's game joins the new run's lobby too" },
+  { text = "test aid NVF_PLAY_TEST_HANDOFF_HOLD: the old run has ended; this run's main thread stops 30 s", label = "the new run stops for longer than player 2's 15 s wait" },
+  { re = '''split: player 2's game is already running \(pid \d+\): taking it over''', label = "the new run finds player 2's game still running and takes it over" },
+  { text = "split: the game quits: player 2's game is told to quit", label = "the exit tells player 2's game to quit" },
+]
+order = [[
+  { text = "load: handing over to a new run", label = "the load" },
+  { re = '''split: player 2's game is already running \(pid \d+\): taking it over''', label = "then the new run takes player 2's game over" },
+  { text = "split: the game quits: player 2's game is told to quit", label = "then the exit tells it to quit" },
+]]
+forbid = [
+  { text = "panicked", label = "no panic in player 1's game" },
+  { text = "split: player 2 left", label = "player 2 stays through the load (#7090)" },
+  { text = "split: player 2's game is gone", label = "player 2's game does not go during the load" },
+  { text = "split: split screen ended", label = "split screen is not ended before the exit" },
+  { re = '''split: player 2's game \(pid \d+\) did not quit in''', label = "player 2's game quits when told" },
+]
+
+[[scenario]]
 name = "nelson-explorers-stay"
 source = "#4919 (observer check 45 and its follow-up, 2026-11-28): Nelson's Legion explorers call StartConversation Player and then evp on their first GameMode (nvNelsonExplorerBarkSCRIPT); in the original the evp drops the walk-up, so with the player 1,200 units off nobody comes over. EvaluatePackage now drops a pending walk-up (crates/fnv-game/src/functions/actor.rs evaluate_package)"
 note = "a fresh game 1,200 units east of nvNelsonExplorer01REF (0x0014F408), VDeadSea below 10; before the change he walked over and stopped the player"
@@ -41841,6 +42263,38 @@ expect = [
   { re = 'stall: the main loop has drawn no frame for 1\d s \(after frame \d+\); the exit watcher is asked for a dump of the game \(crash-\d{8}-\d{6}-\d+\.dmp\)', label = "the stall logged, and a dump asked of the exit watcher" },
   { re = 'stall: frames again after 1[2-4]\.\d s without one', label = "frames again, with the stall's length" },
   "run log: the game exited normally",
+]
+
+[[scenario]]
+name = "coop-difficulty-lock-host"
+source = "[design, #5979 follow-up] the host's difficulty lock (docs/design/coop-social.md, Lobby settings): in a co-op session the lobby's level is applied to the player's game over their own Difficulty row"
+areas = ["coop", "settings"]
+paths = ["engine/nvf-play/src/lobby_settings.rs", "engine/nvf-play/src/difficulty.rs", "engine/nvforever/src/coop/games.rs"]
+note = "Goodsprings outside, hosting a co-op lobby (UDP port 27971, NVF_COOP_SIGNAL=local, no guest needed) with the lobby's difficulty lock at Hard (the NVF_COOP_DIFFICULTY_LOCK test aid sets the saved choice): the game's level becomes Hard and the log says it is locked by the lobby. coop-difficulty-lock-single-player shows the same lock doing nothing outside a lobby"
+env = { NVF_PLAY_TEST_COOP = "on", NVF_COOP_HOST = "27971", NVF_COOP_SIGNAL = "local", NVF_COOP_DIFFICULTY_LOCK = "Hard" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700", "--no-voice"]
+run_seconds = 25
+expect = [
+  { re = 'co-op: hosting on UDP port 27971 \(encrypted', label = "the lobby opens: a co-op session" },
+  { text = "difficulty: locked by the lobby (Hard)", label = "the lobby's lock is applied" },
+  { re = 'difficulty: Hard \(3\)', label = "the game plays at Hard" },
+]
+
+[[scenario]]
+name = "coop-difficulty-lock-single-player"
+source = "[design] the difficulty lock counts only in a co-op session; single player is unchanged (engine/nvf-play/src/lobby_settings.rs)"
+areas = ["coop", "settings"]
+paths = ["engine/nvf-play/src/lobby_settings.rs", "engine/nvf-play/src/difficulty.rs", "tools/smoke/fixtures/coop-difficulty-lock-home/"]
+note = "Goodsprings outside, single player (no lobby), with the saved lobby difficulty lock at Hard and an empty home (tools/smoke/fixtures/coop-difficulty-lock-home, not kept, so the game's own level is Normal): the game stays at Normal and nothing is locked"
+env = { NVFOREVER_HOME = "{repo}/tools/smoke/fixtures/coop-difficulty-lock-home", NVF_COOP_DIFFICULTY_LOCK = "Hard" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700", "--no-voice"]
+run_seconds = 20
+expect = [
+  { re = 'difficulty: playing at Normal \(2\)', label = "the game plays at its own level (Normal, a fresh home's), not the saved lock's Hard" },
+]
+forbid = [
+  { text = "difficulty: locked by the lobby", label = "no lock outside a lobby" },
+  { text = "co-op: hosting", label = "no lobby: single player" },
 ]
 
 [[scenario]]

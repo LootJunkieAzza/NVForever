@@ -756,7 +756,14 @@ playtest list 5 item 59]. The tumbleweeds roll with the weather's wind: [wind](w
   order the thread finishes in; its tests find the world bit-identical (state digest,
   loaded cells, stats) whether the loader finishes cells forwards or backwards, to loading
   every cell on the main thread, and between two runs [observed: tests in
-  `engine/nvf-play/src/phys/tests.rs`] (docs/design/layer4-play.md §6).
+  `engine/nvf-play/src/phys/tests.rs`] (docs/design/layer4-play.md §6). A panic while a
+  cell is prepared (#6655: one inside parry's BVH refit ended a 0.9.2 run, first on the
+  loader thread, then on the main thread preparing the same cell again [observed: crash
+  report]) skips that cell with a warning: it counts as loaded with nothing in it, on
+  either thread, and the loader thread keeps running. A panic building a smoothed
+  terrain mesh falls back to the LAND grid as stored, so the cell keeps its ground
+  [design; tests `a_panic_preparing_a_cell_skips_it_and_the_loader_lives_6655`,
+  `a_panic_building_smoothed_terrain_falls_back_to_the_stored_grid_6655`].
 - **Snapshots**: `PhysWorld::snapshot` copies the whole world (bodies, colliders, contact
   graph, islands, broad phase); stepping the copy and the original with the same inputs
   stays bit-identical, a character included [implementation evidence: test
@@ -3735,3 +3742,9 @@ on by default), `engine/nvf-play/src/collision_view.rs` (drawing, Bevy gizmos).
 [design] A crate-level landing damage calculation applies the actor's fall
 multiplier before `FallDamageInput { actor: u32, base: f64 }`, which returns
 `FallDamageOutput { damage: f64 }` in nonnegative health points.
+
+[design] Live landing damage invokes the hook after the fall rules and both the
+actor and power-armor multipliers, before the engine applies damage.
+`FallDamageInput` carries the landing actor's form ID and the resulting damage
+in health points. The output must be finite and within `0..=f32::MAX` health
+points.
