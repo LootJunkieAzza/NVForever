@@ -260,6 +260,10 @@ mod tests {
             .env("NO_PROXY", "127.0.0.1")
             .env_remove(connect::HOST_ENV)
             .env_remove(leave::NO_LOBBY_ENV)
+            // Tests in this process carry a join or a way back across a load in the
+            // environment for a moment; the child must not start with one.
+            .env_remove(crate::coop::JOIN_ENV)
+            .env_remove(crate::coop::RESUME_ENV)
             .output()
             .expect("run the local service test in isolation");
         let stdout = String::from_utf8_lossy(&output.stdout);
