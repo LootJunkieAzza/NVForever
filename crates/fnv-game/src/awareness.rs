@@ -1165,7 +1165,8 @@ impl Game<'_> {
     /// Whether `foe` is a harmless scripted foe of the player's: it fights the player only
     /// because a script told it to (StartCombat), the player has neither hit it nor given
     /// it a grudge, its records and the player's crimes leave the player alone, and it
-    /// flees from every fight (Cowardly, not frenzied: [`Game::always_flees`]). The
+    /// flees from every fight (its own Confidence Cowardly, not frenzied; a cornered
+    /// coward that turns to fight stays one, [`Game::flees_every_fight`]). The
     /// player's teammates leave such an actor alone, and its fight is not set on them
     /// either (`Game::hostility`), so its allies have no fight against a teammate to take
     /// up [design, #6091: the Silver Rush intro's `startcombat player` on its Cowardly
@@ -1195,8 +1196,13 @@ impl Game<'_> {
         Some(!self.hostility_as(foe, player, aggression, false)?.is())
     }
 
-    /// [`Game::always_flees`] without `&mut`: the Confidence read as
-    /// [`Game::aggression_of`] reads Aggression, with this fight's boosts.
+    /// Whether `actor`'s own Confidence is Cowardly (read as [`Game::aggression_of`] reads
+    /// Aggression) and it is not frenzied: [`Game::always_flees`] without `&mut` and
+    /// without this fight's boosts. A coward cornered at its flee spot turns to fight
+    /// (its rating raised), but it stays a coward a script set on the player: with the
+    /// boost, the Silver Rush customer, cornered by the companions crowding the door,
+    /// drew them on him again in a loaded smoke run [observed: smoke
+    /// companion-silver-rush-intro-calm, #6091].
     fn flees_every_fight(&self, actor: FormId) -> bool {
         let code = crate::actor_values::CONFIDENCE;
         let e = self.extra.get(&actor);
@@ -1207,8 +1213,7 @@ impl Game<'_> {
         let perm = e.and_then(|e| e.av_permanent.get(&code)).copied().unwrap_or(0.0);
         let temp = e.and_then(|e| e.av_temporary.get(&code)).copied().unwrap_or(0.0);
         let dmg = e.and_then(|e| e.av_damage.get(&code)).copied().unwrap_or(0.0);
-        let rating = (base + perm + temp - dmg).round() as i64 + self.awareness.tactics.boosts.get(&actor).copied().unwrap_or(0) as i64;
-        rating <= 0 && !self.is_frenzied(actor)
+        (base + perm + temp - dmg).round() as i64 <= 0 && !self.is_frenzied(actor)
     }
 
     /// Whether `actor`'s current package keeps it out of Alert: the package flag "No

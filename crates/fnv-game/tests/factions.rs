@@ -1402,6 +1402,12 @@ fn a_teammate_leaves_a_cowards_scripted_fight_alone() {
     g.observe_threat(own, player, &Detection { value: 50.0, band: Band::Detected, ..Default::default() }, [500.0, 0.0, 0.0]);
     g.detection.pairs.insert((loafer, player), (Detection { value: 5.0, band: Band::Detected, ..Default::default() }, g.time));
     assert_eq!(g.teammates_assist(), 0);
+    // Cornered at its flee spot it turns to fight (its rating raised in this fight): still
+    // a coward a script set on the player (smoke companion-silver-rush-intro-calm).
+    g.awareness.tactics.boosts.insert(own, 1);
+    assert!(!g.always_flees(own) && g.harmless_scripted_foe(own));
+    assert!(!g.would_attack(loafer, own));
+    g.awareness.tactics.boosts.remove(&own);
     // A brave one a script set on the player is fought (General Oliver, #2794).
     confidence(&mut g, 2.0);
     assert!(!g.harmless_scripted_foe(own));
