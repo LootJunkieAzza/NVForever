@@ -32,7 +32,7 @@ fn poll_navigation(s: &mut Sim<'_>, enabled: bool) {
     }
     s.ai.apply_door_presence(&mut s.game, &mut s.nav);
     s.ai.apply_door_locks(&mut s.game, &mut s.nav);
-    s.ai.apply_obstacles(&s.game, &mut s.nav);
+    s.ai.apply_obstacles(&mut s.game, &mut s.nav);
     assert_eq!(!s.nav.disabled_doors.contains(&DOOR_A), enabled, "door presence");
     assert_eq!(s.nav.door_locks.contains_key(&DOOR_A), enabled, "door lock");
     assert_eq!(s.nav.obstacles[&M3].enabled, enabled, "obstacle presence");

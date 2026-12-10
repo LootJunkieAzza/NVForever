@@ -1055,7 +1055,7 @@ fn the_obstacle_poll_is_skipped_only_while_nothing_changed() {
         }
         skip
     };
-    let changed = |s: &mut Sim| s.ai.apply_obstacles(&s.game, &mut s.nav).map(|(c, _)| c);
+    let changed = |s: &mut Sim| s.ai.apply_obstacles(&mut s.game, &mut s.nav).map(|(c, _)| c);
     assert!(!in_line(&s), "never polled");
     // M3 stands enabled in the game: the first poll brings it in and cuts.
     assert_eq!(changed(&mut s), Some(vec![M3]));
@@ -1091,6 +1091,32 @@ fn the_obstacle_poll_is_skipped_only_while_nothing_changed() {
     // Another AI has polled nothing yet.
     let fresh = Ai::new(AiConfig::default());
     assert!(!fresh.obstacles_in_line(&s.game, &s.nav));
+}
+
+/// An obstacle disabled frees the navmesh under it: the packages set aside as out of
+/// reach are chosen again at once, as for a door unlocked; one enabled lifts no block
+/// (#7051).
+#[test]
+fn an_obstacle_gone_lets_packages_set_aside_be_chosen_again() {
+    let f = fixture();
+    let mut s = sim(&f, &[R_TRAVEL]);
+    let actor = FormId(R_TRAVEL);
+    let ob = FormId(M3);
+    s.nav.set_obstacles(vec![fnv_nav::obstacles::Obstacle { reference: M3, space: A, position: [150.0, 150.0, 0.0], rotation: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], scale: 1.0, bounds: ([-40.0, -40.0, 0.0], [40.0, 40.0, 90.0]), initially_enabled: false }], |_| false);
+    // M3 stands enabled: the first poll cuts, and lifts nothing.
+    let block = |s: &mut Sim| {
+        s.game.extra.entry(actor).or_default().package_blocked.insert(FormId(P_TRAVEL_B), 1.0e9);
+    };
+    block(&mut s);
+    let polled = s.ai.apply_obstacles(&mut s.game, &mut s.nav).expect("polled");
+    assert_eq!(polled.0, vec![M3]);
+    assert!(!polled.1.contains(&actor), "{polled:?}");
+    assert!(!s.game.extra[&actor].package_blocked.is_empty(), "an obstacle back lifts no block");
+    // Disabled: the block goes and the actor chooses again.
+    s.game.world.set_enabled(ob, false).unwrap();
+    let polled = s.ai.apply_obstacles(&mut s.game, &mut s.nav).expect("polled");
+    assert_eq!(polled, (vec![M3], vec![actor]));
+    assert!(s.game.extra[&actor].package_blocked.is_empty(), "the obstacle gone lifts the block");
 }
 
 /// A door the game locks (a script's Lock) shuts the way: the actor sets its package
@@ -4707,11 +4733,12 @@ fn a_navmesh_disabled_under_a_walk_sends_the_actor_to_plan_again() {
     assert!(s.events(R_TRAVEL).iter().any(|e| matches!(e, AiEvent::Unreachable { package, .. } if package.0 == P_TRAVEL_B)), "{:?}", s.events(R_TRAVEL));
     s.run(30.0);
     assert_ne!(s.game.world.peek(actor).unwrap().cell, Some(FormId(CELL_B)));
-    // Enabled again: chosen afresh, it gets there.
+    assert!(s.game.extra[&actor].package_blocked.contains_key(&FormId(P_TRAVEL_B)), "set aside");
+    // Enabled again: the package set aside is chosen again at once (#7051), and it gets
+    // there.
     s.game.nav_switches.navmeshes.insert(FormId(2), true);
-    s.ai.apply_navmesh_switches(&mut s.game, &mut s.nav);
-    s.game.extra.get_mut(&actor).unwrap().package_blocked.clear();
-    s.game.choose_packages_now();
+    assert_eq!(s.ai.apply_navmesh_switches(&mut s.game, &mut s.nav), Some(vec![actor]));
+    assert!(s.game.extra[&actor].package_blocked.is_empty(), "the navmesh back lifts the block");
     s.run(40.0);
     assert!(dist(s.feet(R_TRAVEL), [5250.0, 5250.0, 50.0]) < 5.0);
     assert!(s.game.extra[&actor].package_goal_met);

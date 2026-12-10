@@ -3116,7 +3116,8 @@ impl Core {
             info!("nav: a door that closed a way is open; {} actors choose their package again [{}]", again.len(), who.join(", "));
         }
         // Obstacles enabled or disabled since cut or free the navmesh under them
-        // (`fnv_ai::Ai::apply_obstacles`, docs/spec-notes/navmesh.md §7).
+        // (`fnv_ai::Ai::apply_obstacles`, docs/spec-notes/navmesh.md §7); one gone lets
+        // the packages set aside as out of reach be chosen again (#7051).
         ai_count(AiCount::ObstaclesPolled, nav.graph.obstacles.len());
         let span = info_span!("ai::obstacles").entered();
         let obstacles = self.ai.apply_obstacles(game, &mut nav.graph);
