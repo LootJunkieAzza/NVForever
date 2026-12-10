@@ -4593,8 +4593,8 @@ impl App {
             return;
         }
         let tool = self.tools.remove(index);
-        // The rows below the removed one move up by one: the editor and an open path box for a
-        // tool follow theirs, and close when it is the removed one.
+        // The rows below the removed one move up by one: the editor and an open path box or file
+        // dialog for a tool follow theirs, and close when it is the removed one.
         self.tool_edit = self.tool_edit.and_then(|i| row_after_remove(i, index));
         let path_row = match self.path_box.as_mut().map(|b| &mut b.purpose) {
             Some(PathFor::LocateTool(i, _) | PathFor::ToolEditPath(i) | PathFor::ToolEditWorkdir(i)) => Some(i),
@@ -4604,6 +4604,16 @@ impl App {
             match row_after_remove(*i, index) {
                 Some(moved) => *i = moved,
                 None => self.path_box = None,
+            }
+        }
+        let dialog_row = match self.path_dialog.as_mut().map(|(_, b)| &mut b.purpose) {
+            Some(PathFor::LocateTool(i, _) | PathFor::ToolEditPath(i) | PathFor::ToolEditWorkdir(i)) => Some(i),
+            _ => None,
+        };
+        if let Some(i) = dialog_row {
+            match row_after_remove(*i, index) {
+                Some(moved) => *i = moved,
+                None => self.path_dialog = None,
             }
         }
         self.after_tools(format!("Removed {}. The program was not deleted.", tool.name));
