@@ -54,10 +54,18 @@ past a thin wall only when the player stands within that reach of it.
 reference's frame)] `SetPos` moves the reference on the specified world
 axis, and the world-flag translation composes the node's parent chain with
 the reference's position and rotation; with no pcModel argument the active
-first/third-person tree is read. On that route NVForever places the proxy
-where the command puts it, so no placement difference from the command's
-semantics was found and the clamp above stays. A live proxy-next-to-player
-position log line from a full hotkey throw remains outstanding.
+first/third-person tree is read. On that route the placement math matches
+the command. Live in NVForever (2026-12-09, 351-plugin TTW profile, Doc
+Mitchell house interior): the player logged at (2351.98, 1603.60, 7360.70);
+`Bip01 Head` world reads succeeded in both views (third-person X 2347.28,
+first-person X 2375.93) while `Bip01 Weapon2QT` returned the missing-node
+null in both views. The skeletons resolved for that profile therefore lack
+the node (for third person a later-loaded skeleton mod without it wins;
+the mod's readme requires Quickthrow installed last), so the script's
+bone branch takes its missing-bone path there. That is a
+skeleton-resolution/load-order difference, not a placement-math
+difference; the clamp above stays [design] for launches that do start
+past cover.
 [hypothesis] Whether the original engine rotates `MoveTo` offsets by the
 marker heading is not established here; it cannot affect this launch
 because the weapon-bone `SetPos` overwrites the staging `MoveTo` before
