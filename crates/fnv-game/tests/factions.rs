@@ -11,7 +11,7 @@ use fnv_esm::{LoadOrder, Plugin, Schema};
 use fnv_game::actor_values as av;
 use fnv_game::awareness::{Cause, State, Timers};
 use fnv_game::detection::{Band, Detection};
-use fnv_game::provocation::Note;
+use fnv_game::provocation::{Grudge, Note, Why};
 use fnv_game::functions::Ctx;
 use fnv_game::game::{Game, GameConfig};
 use fnv_game::templates::Picks;
@@ -622,6 +622,36 @@ fn a_neutral_hit_by_the_player_fights_and_accepts_one_yield() {
     assert!(g.attacked_by(own, player));
     fighting(&mut g, OWN_REF, 0x14);
     assert_eq!(g.player_yields(), 1);
+}
+
+#[test]
+fn a_yield_is_accepted_only_by_actors_the_player_attacked() {
+    // #7065: an actor that attacked the player first, from its aggro radius or an Ambush
+    // package, ignores the yield and keeps fighting; one the player hit, or one helping
+    // it, accepts within fCombatYieldTime.
+    let f = fixture();
+    let mut g = game(&f);
+    let player = FormId::PLAYER_REF;
+    let (own, helper, lurker, ambusher) = (FormId(OWN_REF), FormId(HELPER_REF), FormId(LURKER_REF), FormId(LOAFER_REF));
+    assert!(g.attacked_by(own, player));
+    let since = g.time;
+    g.provocations.grudges.insert((helper, player), Grudge { why: Why::Assist { victim: own }, since });
+    g.provocations.grudges.insert((lurker, player), Grudge { why: Why::Aggro, since });
+    g.provocations.grudges.insert((ambusher, player), Grudge { why: Why::Ambush, since });
+    for r in [OWN_REF, HELPER_REF, LURKER_REF, LOAFER_REF] {
+        fighting(&mut g, r, PLAYER);
+    }
+    g.time += 3.0;
+    g.provocations.take_notes();
+    assert_eq!(g.player_yields(), 2);
+    assert!(!g.provocations.holds(own, player) && !g.provocations.holds(helper, player));
+    assert_eq!(g.awareness.state(own), State::Normal);
+    for actor in [lurker, ambusher] {
+        assert!(g.provocations.holds(actor, player) && g.would_attack(actor, player), "{actor}");
+        assert_eq!(g.awareness.state(actor), State::Combat, "{actor}");
+    }
+    let refused = g.provocations.take_notes().into_iter().filter(|n| matches!(n, Note::Refuses { why: "it did not fight because the player attacked it", .. })).count();
+    assert_eq!(refused, 2);
 }
 
 #[test]
