@@ -845,7 +845,7 @@ mod tests {
         let keys = |h: &str| SECTIONS.iter().find(|(s, _)| *s == h).map(|(_, k)| k.to_vec()).unwrap();
         assert_eq!(keys("Gameplay"), ["friendly-fire", "kill-in-conversation", "difficulty-lock", "coop-ask"]);
         assert_eq!(keys("Progression"), ["quest-sync"]);
-        assert_eq!(keys("Social"), ["extra-coop-games", "party-mode"]);
+        assert_eq!(keys("Social"), ["username", "extra-coop-games", "party-mode"]);
         for r in ROWS {
             assert!(SECTIONS.iter().any(|(h, k)| *h == r.section && k.contains(&r.key)), "{} is under its own section", r.key);
         }
@@ -879,7 +879,9 @@ mod tests {
         let s = LobbySettings::default();
         for v in views(&s, true) {
             let r = &ROWS[v.row];
-            assert_eq!(v.locked, if r.personal { Some(GUEST_ONLY) } else { None }, "{}", r.key);
+            // The username is the host's own name too: only the guest's switch is greyed.
+            let guest_only = r.personal && !matches!(r.kind, Kind::Text { .. });
+            assert_eq!(v.locked, if guest_only { Some(GUEST_ONLY) } else { None }, "{}", r.key);
         }
         assert!(views(&s, false).iter().all(|v| v.locked.is_none()), "before a lobby is open every row is editable");
     }
