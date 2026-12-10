@@ -80,8 +80,8 @@ come from MO2; its code does not. Only this page changes.
 
     `tools.txt` (in the launcher home) holds one tool a line,
     `name<TAB>path<TAB>arguments<TAB>folder`. A tool with the close box set takes a fifth
-    field, `…<TAB>1`; a tool without it keeps the four-field line, so a list stays readable by
-    older launchers `[design]`. A line with more than five fields is skipped.
+    field, `…<TAB>1`; a tool without it keeps the four-field line, which older launchers still read; they skip a
+    five-field line, so a tool with the close box set is missing from their list `[design]`. A line with more than five fields is skipped.
   - Profile: the name box and Add profile, then the profiles as a list: a left click picks
     one, a double click loads it, and Load, Open folder, Duplicate, Rename and Delete act on
     the picked one (right-click a profile for the same menu).
