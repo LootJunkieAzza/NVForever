@@ -155,7 +155,8 @@ pub(super) fn guest_leaves(
     (mut to_menu, mut hold): (MessageReader<nvf_play::pause::MainMenuRequest>, ResMut<HoldLeave>),
     (mut saves, mut done): (MessageWriter<nvf_play::save::SaveRequest>, MessageReader<nvf_play::save::SaveDone>),
     solo: Option<Res<nvf_play::save::SoloBase>>,
-    (loading, mut loads, mut exit, menu): (Option<Res<nvf_play::loading::Loading>>, ResMut<Messages<nvf_play::save::LoadRequest>>, MessageWriter<AppExit>, Option<Res<nvf_play::main_menu::MainMenu>>),
+    (loading, mut loads, mut exit): (Option<Res<nvf_play::loading::Loading>>, ResMut<Messages<nvf_play::save::LoadRequest>>, MessageWriter<AppExit>),
+    menu: Option<Res<nvf_play::main_menu::MainMenu>>,
 ) {
     let now = real.elapsed_secs_f64();
     let quit = to_menu.read().last().is_some();
