@@ -1371,9 +1371,13 @@ Directional shadow cascade sharing and CPU culling ([design, #5885 / #5966]): in
 `NvfSkipDirLightShadowView` (`views`, `held_mask`) and `NvfDirLightSliceHulls`
 (`NvfDirLightSliceHull`). Views listed in `NvfSkipDirLightShadowView` and cascades masked
 by `held_mask` skip redundant CPU caster culling, while active orthographic cascades
-pre-filter casters with a light-space bounding sphere check
-(`ActiveOrthoEnvelope::intersects_sphere`) and optional per-cascade slice hulls before
-full per-cascade frustum tests. Without those resources, upstream's culling runs unchanged.
+pre-filter casters using the view-wide light-space sphere envelope
+(`ActiveOrthoEnvelope::intersects_sphere`) and the per-cascade orthographic X/Y
+check. The full per-cascade OBB/frustum test runs next, followed by the
+optional injected slice hull check. Without `NvfSkipDirLightShadowView` no view or held
+skip runs and without `NvfDirLightSliceHulls` no injected slice hulls are applied, but
+active orthographic cascades still pre-filter casters with the light-space sphere
+envelope (`build_active_ortho_envelope`) when they support it.
 
 ## bevy_render 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
