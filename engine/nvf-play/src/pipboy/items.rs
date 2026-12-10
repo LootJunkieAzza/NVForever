@@ -392,10 +392,10 @@ pub fn info_of(r: &Row, combat: Option<&crate::combat::Combat>, sim: &mut SimSta
                 // The player's skill for a weapon and Critical Chance, as combat reads them
                 // (`crate::combat::attacker`); the defaults without a script runtime.
                 let d = fnv_combat::damage::Attacker::default();
-                let mut skill_of = |w: &fnv_combat::data::WeaponStats| {
-                    w.skill.as_deref().and_then(fnv_game::functions::av_by_name).map_or(d.skill, |code| crate::combat::actor_av(script.as_deref_mut(), sim, FormId::PLAYER_REF, code).unwrap_or(d.skill))
+                let skill_of = |w: &fnv_combat::data::WeaponStats, script: Option<&mut crate::script::ScriptState>, sim: &mut SimState| {
+                    w.skill.as_deref().and_then(fnv_game::functions::av_by_name).map_or(d.skill, |code| crate::combat::actor_av(script, sim, FormId::PLAYER_REF, code).unwrap_or(d.skill))
                 };
-                let skill = skill_of(w);
+                let skill = skill_of(w, script.as_deref_mut(), sim);
                 let crit_chance = crate::combat::actor_av(script.as_deref_mut(), sim, FormId::PLAYER_REF, fnv_game::actor_values::CRITICAL_CHANCE).unwrap_or(rules.crit_luck_base + rules.crit_luck_mult * d.luck);
                 let condition = r.condition.unwrap_or(1.0);
                 i.first = (w.base_damage > 0).then(|| (FirstStat::Damage, built_in_label("sInventoryDamage"), format!("{:.0}", card_damage(rules, w, condition, skill))));
@@ -410,7 +410,7 @@ pub fn info_of(r: &Row, combat: Option<&crate::combat::Combat>, sim: &mut SimSta
                 if tweaks.compare_weapons && w.base_damage > 0 {
                     let held = sim.world.equipment(FormId::PLAYER_REF).unwrap_or_default().into_iter().find(|&e| sim.forms.item(e).is_some_and(|it| it.kind == ItemKind::Weapon));
                     if let Some(cur) = held.filter(|&e| e != r.item).and_then(|e| cf.and_then(|f| f.weapons.get(&e))) {
-                        let cur_skill = skill_of(cur);
+                        let cur_skill = skill_of(cur, script.as_deref_mut(), sim);
                         let dam = card_damage(rules, w, 1.0, skill).round() as i64 - card_damage(rules, cur, 1.0, cur_skill).round() as i64;
                         let dps = card_dps(rules, w, 1.0, skill, crit_chance) - card_dps(rules, cur, 1.0, cur_skill, crit_chance);
                         if let Some((_, _, v)) = i.first.as_mut() {
