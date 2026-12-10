@@ -1797,9 +1797,14 @@ impl Game<'_> {
         // target (`Game::is_fixture`, `Game::combat_disabled`, issue #2431; SetRestrained 1
         // blocked StartCombat Player with IsInCombat=0, GetLifeState=5 [observed:
         // 2026-11-25, FNV 1.4.0.525, w6d8_09_set_restrained_lifestate_and_combat]). An
-        // unconscious actor (SetUnconscious 1, or knocked out) takes no combat target either,
-        // matching Game::hostility (which already checks e.out_cold()) and the GECK wiki
+        // unconscious actor (SetUnconscious 1) takes no combat target either, matching
+        // Game::hostility (which already checks e.out_cold()) and the GECK wiki
         // SetUnconscious ("Actors that are unconscious will not use AI behavior") (#7048).
+        // out_cold() also covers a knockout: §3 rule 7 of unconscious.md [design, owner
+        // request] already has the engine forget a knocked-out target as a dead one ("while
+        // knocked out an actor does not fight...and nobody targets it"), so dropping a
+        // StartCombat on one is consistent with that, not a new behaviour [hypothesis: the
+        // original has not been seen to drop StartCombat on a knocked-out actor either].
         if actor == FormId::PLAYER_REF
             || actor == target
             || self.is_dead(actor)
