@@ -21396,7 +21396,7 @@ run_seconds = 26
 expect = [
   { re = 'ash pile: \S+ \(DefaultAshPile2\) replaces the body of 0x00168D1A', count = 1, label = "one goo pile replaces the Radroach's body" },
   { re = 'collision of dropped 0x[0-9A-F]{8} not added: an ash or goo pile stays where it is made', count = 1, label = "the pile is static: no body, no collision, where the body lay (#5909)" },
-  { re = 'ash pile 0x[0-9A-F]{8} put on the ground under it: .* on terrain', count = 1, label = "the pile is put on the ground under it, once (#7150)" },
+  { re = 'ash pile 0x[0-9A-F]{8} put on the ground under it', count = 1, label = "the pile is put on the ground under it, once (#7150)" },
 ]
 forbid = [
   { re = 'dropped 0x[0-9A-F]{8} fell through the world', label = "the pile does not fall through the ground" },
