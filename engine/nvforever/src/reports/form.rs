@@ -664,6 +664,11 @@ fn start_sending(form: &mut Form) {
         ("category", CATEGORIES[form.category].0.to_string()),
         ("build", env!("CARGO_PKG_VERSION").to_string()),
     ];
+    // A nightly says which one (docs/design/nightly-channel.md §8); a stable report is as before.
+    if let Some(b) = nvf_build::nightly_describe() {
+        fields.push(("channel", "nightly".to_string()));
+        fields.push(("build_id", b.to_string()));
+    }
     if form.ticked(Tick::Contact) && !form.contact.trim().is_empty() {
         fields.push(("contact", form.contact.trim().to_string()));
     }
