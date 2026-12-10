@@ -52,8 +52,8 @@ pub(crate) const SWITCHES: &str = "--graphics-only";
 /// The rows' notes (within the page's budget, `nvf_play::settings::NOTE_BUDGET`).
 /// The bounce and outdoors notes hold in both lightings: the exterior window is not made under
 /// Physical lighting (rtgi_window.rs `wanted_of`), which they say.
-pub(crate) const BOUNCE_NOTE: &str = "On: lamp and Pip-Boy light bounce around rooms; outdoors, sheltered spots get less sky light (not with Physical lighting yet). Needs ray tracing. Takes effect at the next start.";
-pub(crate) const OUTDOORS_NOTE: &str = "On: alleys, porches and spots under roofs get less of the sky's light. Off: the bounce light acts indoors only. Not with Physical lighting yet. Takes effect at the next start.";
+pub(crate) const BOUNCE_NOTE: &str = "On: light bounces around rooms; outdoors, sheltered spots get less sky (not with Physical lighting yet). Needs ray tracing. Takes effect at the next start.";
+pub(crate) const OUTDOORS_NOTE: &str = "On: alleys, porches and spots under roofs get less of the sky's light. Not with Physical lighting yet. Takes effect at the next start.";
 pub(crate) const LOOK_NOTE: &str = "Faithful keeps each room's balance. Softer and Pronounced deepen the shade under ledges, Pronounced most; with Physical lighting they make the bounce stronger instead. Takes effect at the next start.";
 pub(crate) const LAMP_SHADOWS_NOTE: &str = "On: up to four lamps in view cast sharp shadows indoors, traced on the GPU. Actors do not cast them yet. Takes effect at the next start. Not in the original.";
 
