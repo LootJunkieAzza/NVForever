@@ -4607,8 +4607,18 @@ impl App {
             return;
         }
         let tool = self.tools.remove(index);
-        if self.tool_edit.is_some_and(|i| i == index) {
-            self.tool_edit = None;
+        // The rows below the removed one move up by one: the editor and an open path box for a
+        // tool follow theirs, and close when it is the removed one.
+        self.tool_edit = self.tool_edit.and_then(|i| row_after_remove(i, index));
+        let path_row = match self.path_box.as_mut().map(|b| &mut b.purpose) {
+            Some(PathFor::LocateTool(i, _) | PathFor::ToolEditPath(i) | PathFor::ToolEditWorkdir(i)) => Some(i),
+            _ => None,
+        };
+        if let Some(i) = path_row {
+            match row_after_remove(*i, index) {
+                Some(moved) => *i = moved,
+                None => self.path_box = None,
+            }
         }
         self.after_tools(format!("Removed {}. The program was not deleted.", tool.name));
     }
@@ -9301,9 +9311,27 @@ fn preview(body: &str, open: bool) -> (&str, bool) {
     }
 }
 
+/// Where row `row` of a list is after row `removed` was taken out: one up when it was below,
+/// gone when it was that row.
+fn row_after_remove(row: usize, removed: usize) -> Option<usize> {
+    match row.cmp(&removed) {
+        std::cmp::Ordering::Less => Some(row),
+        std::cmp::Ordering::Equal => None,
+        std::cmp::Ordering::Greater => Some(row - 1),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_removed_tool_row_moves_the_rows_below_it_up() {
+        assert_eq!(row_after_remove(0, 2), Some(0));
+        assert_eq!(row_after_remove(2, 2), None);
+        assert_eq!(row_after_remove(3, 2), Some(2));
+        assert_eq!(row_after_remove(1, 0), Some(0));
+    }
 
     #[test]
     fn a_dot_folder_in_the_mods_folder_is_not_searched_for_mods() {
