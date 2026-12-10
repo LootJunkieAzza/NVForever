@@ -461,6 +461,21 @@ fn remove_all_typed_items_now(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value
     let to = a.opt_form(0);
     let code = a.num(3).map(|c| c as i32).unwrap_or(-1);
     let except_list = a.opt_form(4);
+    // A co-op guest's own checkpoint (a casino's weapon check it was put through by its own
+    // line, `crate::coop_services::Services::checkpoints`): its items are held as the host's
+    // checkpoint holds them (`Game::coop_check_in`) and come back with the host's
+    // (`Game::coop_check_out`). The host's people (its companions) are the host's: untouched.
+    if g.coop_guest && g.guest_service > 0 {
+        match to {
+            Some(to) if from == FormId::PLAYER_REF && to != FormId::PLAYER_REF => {
+                let took = g.coop_check_in(to, code, except_list);
+                tracing::info!("co-op: this guest's checkpoint {to} holds {took} of its items");
+                return none();
+            }
+            _ if from != FormId::PLAYER_REF && to != Some(FormId::PLAYER_REF) => return none(),
+            _ => {}
+        }
+    }
     if code != 0 {
         // Co-op: the player's things put away by type (a checkpoint's container) are put
         // away for the guests too.

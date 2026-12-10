@@ -76,7 +76,19 @@ through. Party mode lifts the quest restriction and is a separate change.
    gives the controls back, and stops itself) and write the variables of a talk-state quest
    (`Services::talk_state`: no stages, no objectives, a script of variables only). Any other
    quest it names or starts makes it the host's;
-3. until nothing more is added, lines whose choices (TCLT) offer a topic holding such a
+3. a casino's weapon check, decided by what the line does in the same way: its scripts only
+   activate a checkpoint (`Services::checkpoints`: an object script that puts the player's
+   items of a type into a container and gives them back from it, and writes no quest but a
+   talk-state quest), turn the speaker to its next package, hold the controls a moment, start
+   the casino's watch (`Services::watches`: no stages, no objectives, a script that only
+   watches the player's weapon and sends a trespass alarm) and write only a talk-state quest
+   [observed: `fnvtool script decompile --form` of the Tops greeter's INFO 0x00128585,
+   0x0012857F and 0x0016230D, the frisking triggers' SCPT 0x001287E2 and 0x001287E3 and
+   QUST 0x001292AC; pair run n95l2, where a guest was told the greeter had nothing for it].
+   In the guest's game the checkpoint holds the guest's own items as the host's checkpoint
+   does (`Game::coop_check_in`) and gives them back with the host's (`Game::coop_check_out`);
+   what the trigger's script does to the host's companions is left to the host's world;
+4. until nothing more is added, lines whose choices (TCLT) offer a topic holding such a
    line, or whose topic links ("add topics", NAME) add one. The second matters for shops:
    a keeper's first line reaches the barter line only by adding a topic that adds the
    barter topic, with no choice between them [observed: `fnvtool esm decode`, the Novac gift

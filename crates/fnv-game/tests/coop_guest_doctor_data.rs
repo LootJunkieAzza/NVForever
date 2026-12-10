@@ -292,3 +292,39 @@ fn a_guest_is_offered_a_clinic_doctors_heal_and_implants_under_her_own_quest() {
         assert!(g.guest_lines().contains(&FormId(i)), "0x{i:08X} is a guest's");
     }
 }
+
+/// The Tops casino's greeter (VTopsGreeter1REF, 0x00128594) checks the player's weapons by her
+/// lines' end scripts (INFO 0x00128585, 0x0012857F, 0x0016230D): each activates a frisking
+/// trigger (REFR 0x001287E8 or 0x001287E9) whose script puts the player's weapons into a
+/// container (0x00127D84) and gives them back from it (SCPT 0x001287E2, 0x001287E3), writes
+/// only her talk quest's state (VDialogueTops, QUST 0x00128588) and starts the casino's watch
+/// (QUST 0x001292AC) [observed: `fnvtool dialogue lines --quest VDialogueTops`, `fnvtool script
+/// decompile --form` of those records; pair run n95l2, 2026-12-10, where a guest got "nothing
+/// to trade or play"]. A guest is offered them, and its own weapons are held by the checkpoint
+/// until it gives them back (`Game::coop_check_in`, `Game::coop_check_out`).
+#[test]
+fn a_guest_is_checked_by_a_casinos_greeter_and_gets_its_weapons_back() {
+    let Some(dir) = data_dir() else { return };
+    let l = load(&dir);
+    let mut g = guest(&l);
+    let s = g.coop_services();
+    for c in [0x0012_87E2, 0x0012_87E3] {
+        assert!(s.checkpoints.contains(&FormId(c)), "0x{c:08X} is a checkpoint: {:X?}", s.checkpoints);
+    }
+    assert!(s.watches.contains(&FormId(0x0012_92AC)), "the casino's watch: {:X?}", s.watches);
+    assert!(s.talk_state.contains(&FormId(0x0012_8588)), "the greeter's talk quest holds only her talk's state");
+    for i in [0x0012_8585, 0x0012_857F, 0x0016_230D] {
+        assert!(s.lines.contains(&FormId(i)), "0x{i:08X} is a service");
+    }
+    for i in [0x0012_8585, 0x0012_857F, 0x0016_230D, 0x0012_8580, 0x0012_8582] {
+        assert!(g.guest_lines().contains(&FormId(i)), "0x{i:08X} is a guest's");
+    }
+    let (greeter, container) = (FormId(0x0012_8594), FormId(0x0012_7D84));
+    let pistol = l.data.edids["weapnv9mmpistol"];
+    g.world.add_item(FormId::PLAYER_REF, pistol, 1).unwrap();
+    say(&mut g, greeter, FormId(0x0012_8585));
+    assert_eq!(g.world.item_count(FormId::PLAYER_REF, pistol).unwrap_or(0), 0, "the guest hands its pistol over");
+    assert!(g.coop_checked.get(&container).is_some_and(|h| h.iter().any(|(i, ..)| *i == pistol)), "the checkpoint holds it: {:X?}", g.coop_checked.keys());
+    assert!(g.coop_check_out(container) > 0);
+    assert_eq!(g.world.item_count(FormId::PLAYER_REF, pistol).unwrap_or(0), 1, "and gives it back");
+}

@@ -60,6 +60,18 @@ const STOP_QUEST: u16 = 0x1037;
 const GET_SECONDS_PASSED: u16 = 0x100C;
 const APPLY_IMAGESPACE_MODIFIER: u16 = 0x1191;
 const IS_IMAGESPACE_ACTIVE: u16 = 0x1232;
+const ACTIVATE: u16 = 0x100D;
+const EVALUATE_PACKAGE: u16 = 0x105E;
+const REMOVE_ALL_TYPED_ITEMS: u16 = 0x1249;
+const REMOVE_ALL_ITEMS: u16 = 0x10AD;
+const GET_AV: u16 = 0x100E;
+const IS_ACTION_REF: u16 = 0x1069;
+const GET_DISABLED: u16 = 0x1023;
+const GET_IN_CELL: u16 = 0x1043;
+const GET_EQUIPPED: u16 = 0x10B6;
+const SEND_TRESPASS_ALARM: u16 = 0x115C;
+const IS_WEAPON_OUT: u16 = 0x1065;
+const GET_WEAPON_ANIM_TYPE: u16 = 0x106C;
 
 /// How long a doctor's script runs in a guest's game after the guest's line: its
 /// procedures take 8 s and 10 s and wait for the fade's end [observed: `fnvtool esm decode` of SCPT
@@ -90,8 +102,52 @@ pub struct Services {
     /// speaker's talk keeps what was said and bought (vDialogueMedicalClinic 0x001474CB, its
     /// implant count). Writing their variables moves no story.
     pub talk_state: BTreeSet<FormId>,
-    /// The lines a guest may buy a doctor's service with.
+    /// Object scripts of a checkpoint: they put the player's items of a type into a container
+    /// and give them back from it (`RemoveAllTypedItems` on the player, the container's
+    /// `RemoveAllItems`), and write no quest but a talk's own state ([`Services::talk_state`]): a
+    /// Strip casino's weapon check (the Tops' frisking triggers, SCPT 0x001287E2 and 0x001287E3).
+    pub checkpoints: BTreeSet<FormId>,
+    /// Quests with no stages and no objectives whose script only watches the player's weapon and
+    /// sends a trespass alarm: a casino's security once the player is checked (VTopsSecurity
+    /// 0x001292AC, SCPT 0x00129292). Starting one moves no story.
+    pub watches: BTreeSet<FormId>,
+    /// The lines a guest may buy a doctor's service with, or be checked at a casino's door with.
     pub lines: BTreeSet<FormId>,
+}
+
+/// The quests a unit's `set` statements write a variable of.
+fn quests_written(data: &GameData, u: UnitId) -> Vec<FormId> {
+    let c = data.unit(u);
+    let mut out = Vec::new();
+    c.program.walk(&mut |st| {
+        if let Stmt::Set { target, .. } = st {
+            if let Some(RefSlot::Form(f)) = target.on.and_then(|r| c.unit.slot(r)) {
+                if data.is_quest(FormId(f)) {
+                    out.push(FormId(f));
+                }
+            }
+        }
+    });
+    out
+}
+
+/// The references a unit's `Activate` statements run on (`None`: one runs on a reference held
+/// in a variable, or on none, and what it activates cannot be told).
+fn activated(data: &GameData, u: UnitId) -> Option<Vec<FormId>> {
+    let c = data.unit(u);
+    let mut out = Vec::new();
+    let mut known = true;
+    c.program.walk(&mut |st| {
+        if let Stmt::Call { call } = st {
+            if call.opcode == ACTIVATE {
+                match call.on.and_then(|r| c.unit.slot(r)) {
+                    Some(RefSlot::Form(f)) => out.push(FormId(f)),
+                    _ => known = false,
+                }
+            }
+        }
+    });
+    known.then_some(out)
 }
 
 fn calls(data: &GameData, u: UnitId) -> BTreeMap<u16, u64> {
@@ -270,7 +326,10 @@ fn quests_started(data: &GameData, u: UnitId) -> Option<Vec<FormId>> {
 }
 
 /// Find the doctors (module notes).
-pub fn services(data: &GameData) -> Services {
+///
+/// `ref_script` gives a placed reference's object script (a line's `Activate` names the
+/// reference, not its base).
+pub fn services(data: &GameData, ref_script: &dyn Fn(FormId) -> Option<FormId>) -> Services {
     let cares = [RESET_HEALTH, RESTORE_AV, REMOVE_SPELL];
     let quests: BTreeSet<FormId> = data
         .quests
@@ -320,6 +379,30 @@ pub fn services(data: &GameData) -> Services {
         .filter(|(_, d)| storyless(d) && script_of(d).is_some_and(|u| data.unit(u).program.blocks.is_empty() && data.unit(u).program.top.is_empty()))
         .map(|(q, _)| *q)
         .collect();
+    // A checkpoint's script: it reads what it likes (the followers' flags, the player's Sneak),
+    // and writes only its talk's own state.
+    let checkpoints: BTreeSet<FormId> = data
+        .scripts
+        .iter()
+        .filter(|(_, &u)| {
+            let check = [REMOVE_ALL_TYPED_ITEMS, REMOVE_ALL_ITEMS, EVALUATE_PACKAGE, GET_AV, IS_ACTION_REF, GET_DISABLED];
+            let n = calls(data, u);
+            n.contains_key(&REMOVE_ALL_TYPED_ITEMS) && n.contains_key(&REMOVE_ALL_ITEMS) && n.keys().all(|k| check.contains(k)) && quests_written(data, u).iter().all(|q| talk_state.contains(q))
+        })
+        .map(|(s, _)| *s)
+        .collect();
+    let watches: BTreeSet<FormId> = data
+        .quests
+        .iter()
+        .filter(|(_, d)| storyless(d))
+        .filter(|(_, d)| {
+            let Some(u) = script_of(d) else { return false };
+            let watch = [GET_IN_CELL, IS_WEAPON_OUT, GET_WEAPON_ANIM_TYPE, GET_EQUIPPED, SEND_TRESPASS_ALARM];
+            let n = calls(data, u);
+            n.contains_key(&SEND_TRESPASS_ALARM) && n.keys().all(|k| watch.contains(k)) && quests_named(data, u).is_empty()
+        })
+        .map(|(q, _)| *q)
+        .collect();
     let lines = data
         .infos
         .iter()
@@ -341,8 +424,26 @@ pub fn services(data: &GameData) -> Services {
             }
             // The only quest it may start is a procedure's timer: starting any other (a talk
             // quest's topics, a story) is the host's. Every StartQuest is one of those read.
-            if n.get(&START_QUEST).copied().unwrap_or(0) != started.len() as u64 || !started.iter().all(|q| procedures.contains(q)) {
+            if n.get(&START_QUEST).copied().unwrap_or(0) != started.len() as u64 || !started.iter().all(|q| procedures.contains(q) || watches.contains(q)) {
                 return false;
+            }
+            // A casino's weapon check [design: judged by what it does, as a doctor's line]: it
+            // activates a checkpoint ([`Services::checkpoints`]), turns the speaker to its next
+            // package, holds the controls a moment, starts the casino's watch
+            // ([`Services::watches`]) and writes only its talk's own state (the Tops greeter's
+            // INFO 0x00128585, 0x0012857F, 0x0016230D).
+            let mut targets = Vec::new();
+            for &u in &units {
+                let Some(t) = activated(data, u) else { return false };
+                targets.extend(t);
+            }
+            let check = [ACTIVATE, EVALUATE_PACKAGE, DISABLE_PLAYER_CONTROLS, ENABLE_PLAYER_CONTROLS, START_QUEST];
+            if !targets.is_empty() {
+                let written: Vec<FormId> = units.iter().flat_map(|&u| quests_written(data, u)).collect();
+                return n.keys().all(|k| check.contains(k))
+                    && targets.iter().all(|&t| ref_script(t).is_some_and(|s| checkpoints.contains(&s)))
+                    && written.iter().all(|q| talk_state.contains(q))
+                    && named.iter().all(|q| talk_state.contains(q) || watches.contains(q));
             }
             // What the line does decides it, not the quest that holds it [design: a clinic's doctor
             // keeps her heal and implants under her own talk quest]: it takes the payment, sets a
@@ -358,7 +459,7 @@ pub fn services(data: &GameData) -> Services {
         })
         .map(|(i, _)| *i)
         .collect();
-    Services { quests, scripts, doctors, procedures, talk_state, lines }
+    Services { quests, scripts, doctors, procedures, talk_state, checkpoints, watches, lines }
 }
 
 /// The actor a line belongs to (`crate::coverage::line_actor`): its fixed speaker, else
@@ -370,7 +471,11 @@ pub fn line_speaker(data: &GameData, info: &crate::data::InfoDef) -> Option<Form
 impl Game<'_> {
     /// The doctors of the load order ([`services`]), found once.
     pub fn coop_services(&self) -> &Services {
-        self.coop_services.get_or_init(|| services(self.data))
+        self.coop_services.get_or_init(|| {
+            let data = self.data;
+            let placed = &self.world.placed;
+            services(data, &|r| placed.get(r).and_then(|p| data.form_script.get(&p.base).copied()))
+        })
     }
 
     /// Run a dialogue line's result script `unit`, said by `actor`. In a co-op guest's
