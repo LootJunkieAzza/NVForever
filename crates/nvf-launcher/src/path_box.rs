@@ -1,6 +1,7 @@
 //! The path box: a small window where a path is typed or pasted, for the buttons that open the
-//! system's file picker on Windows. Off Windows the launcher has no picker (Cargo.toml: rfd's
-//! Linux backend is not used), so those buttons open this box instead.
+//! system's file picker on Windows. Off Windows those buttons start the desktop's own file dialog
+//! program (`system_dialog.rs`; Cargo.toml: rfd's Linux backend is not used) and open this box
+//! instead when none is installed or it fails.
 
 use crate::theme;
 use eframe::egui::{self, RichText, Vec2};

@@ -28,6 +28,8 @@ mod readable;
 #[cfg(feature = "desktop")]
 mod reports;
 pub mod start;
+#[cfg(feature = "desktop")]
+mod system_dialog;
 mod theme;
 #[cfg(feature = "desktop")]
 mod tools;
