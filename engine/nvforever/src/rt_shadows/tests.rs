@@ -499,7 +499,7 @@ mod list {
 
 mod hard {
     use super::super::pass::{half_contact_at, half_shader_text, half_size, lamp_words, nearer_neighbour, params_words, shader_text, texel_at, LampIn, RoomIn, ViewIn, END_GAP, LIFT, PARAMS_BYTES};
-    use super::super::render::{drawn_fits, next_sample, rt_pipelines, sample_rates, PipeState, RtPipelines, SampleStep};
+    use super::super::render::{drawn_fits, may_count, next_sample, rt_pipelines, sample_rates, PipeState, RtPipelines, SampleStep};
     use crate::rtgi_volume::Place;
     use super::super::spike::paired_sizes;
     use super::super::{arm_of, Arm, Mode};
@@ -601,6 +601,42 @@ mod hard {
         }
     }
 
+    /// The pass's aid (rt_shadows.rs `PASS_AID`): its values, and each kernel it asks for valid for
+    /// either depth and either distances format, the real kernel's text untouched by it.
+    #[test]
+    fn the_pass_aid_parses_and_its_kernels_validate() {
+        use super::super::pass::{inline_shader_text, kernel_text};
+        use super::super::{pass_aid_of, PassAid};
+        use wgpu::naga;
+        assert_eq!(pass_aid_of(None), Ok(PassAid::Real));
+        assert_eq!(pass_aid_of(Some(" ")), Ok(PassAid::Real));
+        for (text, aid) in [("create", PassAid::Create), ("stub", PassAid::Stub), ("inline", PassAid::Inline), ("norebuild", PassAid::NoRebuild)] {
+            assert_eq!(pass_aid_of(Some(text)), Ok(aid));
+        }
+        assert!(pass_aid_of(Some("hard")).is_err());
+        for multisampled in [true, false] {
+            for aid in [PassAid::Real, PassAid::Create, PassAid::NoRebuild] {
+                assert_eq!(kernel_text(multisampled, false, aid), shader_text(multisampled), "{aid:?}");
+                assert_eq!(kernel_text(multisampled, true, aid), half_shader_text(multisampled), "{aid:?}");
+            }
+            let inline = inline_shader_text(multisampled);
+            assert!(!inline.contains("for (var k = 0u; k < K;") && inline.matches("rayQueryInitialize").count() == 1, "the lamp loop replaced by one query");
+            for half in [false, true] {
+                for aid in [PassAid::Stub, PassAid::Inline] {
+                    let source = kernel_text(multisampled, half, aid);
+                    let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{aid:?}: {}", e.emit_to_string(&source)));
+                    naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::default() | naga::valid::Capabilities::RAY_QUERY)
+                        .validate(&module)
+                        .unwrap_or_else(|e| panic!("{aid:?}: {}", e.emit_to_string(&source)));
+                    assert!(module.entry_points.iter().any(|e| e.name == "visibility_pass" && e.stage == naga::ShaderStage::Compute));
+                    let format = if half { "texture_storage_2d<rg32float, write>" } else { "texture_storage_2d<r32float, write>" };
+                    assert!(source.contains(format), "{aid:?} {half}");
+                    assert_eq!(source.contains("ray_query"), aid == PassAid::Inline, "{aid:?}: the stub has no ray query");
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_jittered_projection_is_inverted_as_the_prepass_drew_with_it() {
         // Bevy jitters clip_from_view (TemporalJitter::jitter_projection: a sub-pixel offset in its
@@ -674,6 +710,19 @@ mod hard {
         assert_eq!(next_sample(Some((doc, big)), Some((doc, s)), doc, s), SampleStep::Drop);
         assert_eq!(sample_rates(1200, 60, 120), Some((10.0, 0.5)));
         assert_eq!(sample_rates(1, 1, 0), None);
+    }
+
+    /// The contact line follows the entry's admitted line of its visit (rt-bounce-look-pronounced):
+    /// a frame with contact rays counts only once that line was said for the same visit.
+    #[test]
+    fn contact_frames_count_only_after_the_visits_admitted_line() {
+        let doc = Place { cell: 1, travels: 0, game: Some(1) };
+        let saloon = Place { cell: 2, travels: 1, game: Some(1) };
+        assert!(!may_count(true, || Some(None), saloon), "not yet admitted");
+        assert!(!may_count(true, || Some(Some(doc)), saloon), "the last visit's line, not this one's");
+        assert!(may_count(true, || Some(Some(saloon)), saloon), "admitted");
+        assert!(may_count(false, || panic!("no lock without contact rays"), saloon), "no contact rays: the lamp shadows' count as before, the word not asked");
+        assert!(may_count(true, || None, saloon), "no entry: as before");
     }
 
     #[test]
