@@ -42,35 +42,44 @@ consulted] The throw stages its proxy with a `MoveTo` to the player with
 offsets `1024 0 0` (a second helper `512 0 0`), then reads the player's
 `Bip01 Weapon2QT` node translation with the world flag set into
 PosX/PosY/PosZ, then places the proxy with `SetPos X PosX`, `SetPos Y PosY`,
-`SetPos Z PosZ` immediately before `FireWeapon`. The staging `MoveTo` is
-overwritten by that `SetPos`; it is not the launch placement.
+`SetPos Z PosZ` before the conditional `FireWeapon` call. When a node
+position is obtained, those `SetPos` calls overwrite the staging `MoveTo`.
 [observed: installed mod skeleton bind pose, 2026-12-09] That node's
 bind-pose offset from the skeleton root is about 98 game units (about 51
 lateral), so a correct placement puts the launch origin player-adjacent,
 past a thin wall only when the player stands within that reach of it.
-[documented: authored `crates/fnv-game/src/nif_blocks.rs`
-(`node_place_for`, the `GetNifBlockTranslation` world branch) and
-`engine/nvforever/src/nif_mirror.rs` (animated player rigs told in the
-reference's frame)] `SetPos` moves the reference on the specified world
-axis, and the world-flag translation composes the node's parent chain with
-the reference's position and rotation; with no pcModel argument the active
-first/third-person tree is read. On that route the placement math matches
-the command. Live in NVForever (2026-12-09, 351-plugin TTW profile, Doc
-Mitchell house interior): the player logged at (2351.98, 1603.60, 7360.70);
+[design] NVForever's `GetNifBlockTranslation` world branch composes the
+node's parent chain with the reference pose. The active first- or third-person
+tree is read when `pcModel` is omitted. See `crates/fnv-game/src/nif_blocks.rs`
+and `engine/nvforever/src/nif_mirror.rs` for NVForever's own implementation.
+
+[observed: NVForever, 2026-12-09, 351-plugin TTW profile, Doc Mitchell house
+interior] The player logged at (2351.98, 1603.60, 7360.70).
 `Bip01 Head` world reads succeeded in both views (third-person X 2347.28,
-first-person X 2375.93) while `Bip01 Weapon2QT` returned the missing-node
-null in both views. The skeletons resolved for that profile therefore lack
-the node (for third person a later-loaded skeleton mod without it wins;
-the mod's readme requires Quickthrow installed last), so the script's
-bone branch takes its missing-bone path there. That is a
-skeleton-resolution/load-order difference, not a placement-math
-difference; the clamp above stays [design] for launches that do start
-past cover.
+first-person X 2375.93). `Bip01 Weapon2QT` returned the missing-node null
+in both views. This checks the world transform on Head. The requested throw
+bone and proxy position at `FireWeapon` were not observed in that run.
+
+[observed: read-only inspection of installed B42 Quickthrow 3.1b
+`Quickthrow.esp`, authored `xlrQTs` script, 2026-12-10] In the
+`iFired == 3` block, a null weapon-bone lookup displays the incorrect
+skeleton message and sets `iFullStop = 1`. That block later sets
+`iFired = 4`. The later `iFired == 4` block sets the proxy's
+position and calls `FireWeapon` conditionally. This source read leaves
+the order and position of any live missing-node launch open.
+
+[observed: read-only NIF decode of the 2026-12-10 Blade17 Vortex deployment
+identified by its deployment manifest] The deployed first-person NVCS
+Installer and third-person Reactive Ragdolls skeletons both contain
+`Bip01 Weapon2QT`. This readback concerns that deployment. The
+skeleton selected by NVForever during the earlier null result and MO2
+file priority have not been established.
+
 [hypothesis] Whether the original engine rotates `MoveTo` offsets by the
-marker heading is not established here; it cannot affect this launch
-because the weapon-bone `SetPos` overwrites the staging `MoveTo` before
-`FireWeapon`. How the original engine keeps a grenade launched from a bone
-position past a thin wall inside the room likewise remains open (above).
+marker heading is open. Successful weapon-bone `SetPos` replaces the staging
+position on its path. To identify the missing-node behavior and determine
+whether the clamp addresses the reported cause, observe file priority and
+the proxy immediately at the actual `FireWeapon` call.
 
 [design] The 256-unit bound is over twice the ~98-unit bind reach above, so
 every correctly placed weapon-bone launch is inside it while farther
