@@ -574,13 +574,13 @@ mod tests {
     #[test]
     fn a_base_meshs_dangling_texture_is_the_games_own() {
         let event = |file: &str| json!({ "what": "texture", "file": file });
-        nvf_assets::texture_namers::note(["architecture\r6069\memorial_em.dds", "r6069\broken.dds"], true);
-        nvf_assets::texture_namers::note(["textures\r6069\gun_n.dds"], false);
+        nvf_assets::texture_namers::note(["architecture\\r6069\\memorial_em.dds", "r6069\\broken.dds"], true);
+        nvf_assets::texture_namers::note(["textures\\r6069\\gun_n.dds"], false);
         let own = Sourced::GamesOwn("the base game's meshes".into());
-        assert_eq!(sourced("missing_asset", &event("textures\architecture\r6069\memorial_em.dds: not in any archive"), None, true, 0), own, "no wait for the model list");
-        assert_eq!(sourced("missing_asset", &event("textures\r6069\gun_n.dds: not in any archive"), None, true, 0), Sourced::Plain, "a mod's mesh");
-        assert_eq!(sourced("missing_asset", &event("textures\r6069\broken.dds: bad header"), None, true, 0), Sourced::Plain, "in an archive, broken");
-        assert_eq!(sourced("missing_asset", &event("textures\r6069\unseen.dds: not in any archive"), None, true, 0), Sourced::Plain, "no mesh seen naming it");
+        assert_eq!(sourced("missing_asset", &event("textures\\architecture\\r6069\\memorial_em.dds: not in any archive"), None, true, 0), own, "no wait for the model list");
+        assert_eq!(sourced("missing_asset", &event("textures\\r6069\\gun_n.dds: not in any archive"), None, true, 0), Sourced::Plain, "a mod's mesh");
+        assert_eq!(sourced("missing_asset", &event("textures\\r6069\\broken.dds: bad header"), None, true, 0), Sourced::Plain, "in an archive, broken");
+        assert_eq!(sourced("missing_asset", &event("textures\\r6069\\unseen.dds: not in any archive"), None, true, 0), Sourced::Plain, "no mesh seen naming it");
         assert_eq!(kind("WARN", "save: failed: disk full"), Some("save_trouble"));
         assert_eq!(classify("WARN", "softlock: controls_held for 30 s: scripts hold the controls (movement)"), Some(Found::Now("softlock", json!({ "what": "controls_held", "line": "for 30 s: scripts hold the controls (movement)" }))));
         assert_eq!(kind("WARN", "load: C:\\s.nvfsave: bad header; starting again on the main menu"), Some("save_trouble"));
