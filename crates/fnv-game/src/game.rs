@@ -7423,7 +7423,9 @@ impl<'a> Game<'a> {
         let Some(reference) = self.open_book.as_ref().filter(|b| b.can_take).and_then(|b| b.reference) else {
             return Ok(false);
         };
-        let picked = self.run_default_activation(FormId::PLAYER_REF, reference, true, false, false)?;
+        let Some(picked) = self.run_default_activation(FormId::PLAYER_REF, reference, true, false, false)? else {
+            return Ok(false);
+        };
         let taken = matches!(picked.activation.outcome, Outcome::PickedUp { .. });
         if taken {
             self.close_menu();

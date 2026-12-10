@@ -188,6 +188,22 @@ fn show_book_menu_opens_menu_1026_with_show_take_0_and_1() {
 }
 
 #[test]
+fn take_open_book_keeps_menu_and_item_on_pre_pickup_veto() {
+    let f = Fixture::new();
+    let mut g = f.game();
+    assert_eq!(query(&mut g, Some(LORE_REF), "SetFunctionValue (ShowBookMenu 1)"), XVal::Num(1.0));
+    g.run_source(r#"SetEventHandler "ITR:OnPrePickUp" (Begin Function {}
+SetFunctionValue 0
+End)"#, Default::default()).unwrap();
+
+    assert!(!g.take_open_book().unwrap());
+    assert_eq!(g.menu, Some(menus::BOOK));
+    assert_eq!(g.open_book.as_ref().unwrap().reference, Some(LORE_REF));
+    assert_eq!(g.world.item_count(FormId::PLAYER_REF, LORE_BOOK).unwrap(), 0);
+    assert!(!g.world.get(LORE_REF).unwrap().deleted());
+}
+
+#[test]
 fn show_book_menu_supports_explicit_base_form_cant_be_taken_and_rejects_non_books() {
     let f = Fixture::new();
     let mut g = f.game();
