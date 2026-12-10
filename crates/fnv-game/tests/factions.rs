@@ -1407,13 +1407,16 @@ fn a_teammate_leaves_a_cowards_scripted_fight_alone() {
     assert!(!g.harmless_scripted_foe(own));
     assert!(g.would_attack(loafer, own));
     assert_eq!(g.hostility_reason(loafer, own), Some(fnv_game::awareness::Hostile::DefendsThePlayer));
-    // The coward the player hit holds a grudge: the teammate fights it.
+    // The coward the player hit (as in unprovoked_scripted_fights_draw_no_allies): the
+    // teammate fights it.
     let mut g = game(&f);
     only_near(&mut g, &[OWN_REF, LOAFER_REF]);
     g.extra.entry(loafer).or_default().teammate = true;
     confidence(&mut g, 0.0);
     g.start_combat(own, player);
-    assert!(g.attacked_by(own, player));
+    assert!(g.harmless_scripted_foe(own));
+    g.attacked_by(own, player);
+    assert!(g.hurt_by(own, player, [500.0, 0.0, 0.0]));
     assert!(!g.harmless_scripted_foe(own));
     assert!(g.would_attack(loafer, own));
 }
