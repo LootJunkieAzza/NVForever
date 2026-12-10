@@ -1345,6 +1345,7 @@ mod tests {
 
     /// In-memory loopback `nvf_coop::seam::Transport` connecting host & client sessions.
     #[derive(Clone, Default)]
+    #[allow(clippy::type_complexity)]
     struct LoopbackHub {
         queues: Arc<StdMutex<HashMap<SocketAddr, VecDeque<(Vec<u8>, SocketAddr)>>>>,
     }
@@ -1403,6 +1404,7 @@ mod tests {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn pump_sessions(
         host: &mut Session,
         client: &mut Session,

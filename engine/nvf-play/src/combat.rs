@@ -7078,7 +7078,7 @@ fn sync_live_projectile_edits(c: &mut Combat, game: &mut fnv_game::game::Game<'_
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn fly(
     time: Res<Time>,
     mut c: ResMut<Combat>,
