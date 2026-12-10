@@ -432,9 +432,13 @@ pub struct SkyDisplay {
     #[texture(101)]
     #[sampler(102)]
     pub sun_texture: Option<Handle<Image>>,
-    /// The climate's sun glare texture (dome and clouds).
+    /// The climate's sun glare texture (dome and clouds). No sampler of its own: sky.wesl reads
+    /// it with the sun texture's (102), so the material keeps within 16 fragment samplers with
+    /// the view's (Metal's and WebGPU's limit) [design]. On the dome that is the same descriptor
+    /// (`TextureCache::get` with clamp: linear, clamp-to-edge). The cloud layers carry no sun
+    /// texture, so theirs is the fallback image's (linear, repeat); `sun_texel` reads at level 0
+    /// inside [0, 1], so only the bilinear taps at the outermost texels differ [observed].
     #[texture(103)]
-    #[sampler(104)]
     pub glare_texture: Option<Handle<Image>>,
     /// Packed 256×96 Rgba16Float Hillaire 2020 transmittance + multi-scattering LUT (atmo_luts.rs).
     #[texture(105)]
@@ -1905,11 +1909,14 @@ impl SkyState {
 }
 
 /// Sample weather regions at cell entry or placement, using the camera point
-/// [design: `SkyState::place_outdoors`, #2531]. Indoors keep the list [hypothesis].
+/// [design: `SkyState::place_outdoors`, #2531]. Indoors (checked via [`indoors`] so
+/// interior cells without XCLL/template lighting do not sample exterior regions with
+/// interior coordinates [design, #5483]) keep the list [hypothesis].
 pub fn weather_region(
     world: Res<WorldData>,
     cam: Query<&Transform, With<FlyCam>>,
     mut sky: ResMut<SkyState>,
+    streamer: Option<Res<crate::world::Streamer>>,
     start_sky: Option<Res<crate::pilot::batch::StartSky>>,
 ) {
     // A reused worker has restored the destination sky while the old world is
@@ -1918,7 +1925,7 @@ pub fn weather_region(
         return;
     }
     let Ok(t) = cam.single() else { return };
-    if sky.interior.is_some() {
+    if indoors(streamer.as_deref(), Some(&sky)) {
         if !sky.placed {
             sky.place(None, true);
         }
