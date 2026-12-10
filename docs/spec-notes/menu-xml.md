@@ -761,7 +761,7 @@ Shiftclicked, Ref, Input, Hotrect, Wheelmoved pages and "Tutorial: Understanding
   [documented], so the unmodded game reads letters. [hypothesis] The tile is the first of
   that name in the menu, and it must be shown and a target — the omitted-`<target>`
   `<hotrect>` case is the rule above, not a special case of the key path (`fnv_ui::input`
-  reads it through `targets()`, so `takes_pc_key` adds nothing of its own).
+  reads it through `targets()`, so the key path adds nothing of its own).
 - [documented: Input] The controller's traits `xbuttona` `xbuttonb` `xbuttonx`
   `xbuttony` `xbuttonlt` `xbuttonrt` `xbuttonlb` `xbuttonrb` `xbuttonstart`, and `xup`
   `xdown` `xleft` `xright`, which the arrow keys press too; the stick buttons are
