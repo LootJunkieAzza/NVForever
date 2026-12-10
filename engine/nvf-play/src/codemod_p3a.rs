@@ -1343,10 +1343,12 @@ mod tests {
     use std::sync::Mutex as StdMutex;
     use std::time::{Duration, Instant};
 
+    type LoopbackQueues = HashMap<SocketAddr, VecDeque<(Vec<u8>, SocketAddr)>>;
+
     /// In-memory loopback `nvf_coop::seam::Transport` connecting host & client sessions.
     #[derive(Clone, Default)]
     struct LoopbackHub {
-        queues: Arc<StdMutex<HashMap<SocketAddr, VecDeque<(Vec<u8>, SocketAddr)>>>>,
+        queues: Arc<StdMutex<LoopbackQueues>>,
     }
 
     struct LoopbackSocket {
@@ -1403,6 +1405,7 @@ mod tests {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn pump_sessions(
         host: &mut Session,
         client: &mut Session,
