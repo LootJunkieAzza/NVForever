@@ -455,14 +455,14 @@ of the models [observed, private scripts, not committed]:
 - **The entries below the root** are local transforms as in §5.1: all 118 hanging lights
   repeat `c_Link02`'s and `HanginPartMesh`'s file translations exactly, unturned (the
   file's own pose); 77 of 84 globes repeat `Globe01b`'s; five globes turn the ball about
-  its axis (z angles −0.02 to −1.30 rad, the rest equal: 0x00103B28 in `SSHQ01` −1.30).
+  its axis (by up to about 75°, the rest equal; the most on 0x00103B28 in `SSHQ01`).
 - **One body with more entries** (125 references, every one with its body on the root):
   the extra entries are another model's, naming nodes this model does not have. 95 repeat
   the hanging light's two below-root nodes exactly (unlit office lights, a pipe, a rubble
-  pile) and 4 more a posed variant of them (`c_Link02` at (−110.22, −0.42, 33.82));
+  pile) and 4 more a posed variant of them (`c_Link02` moved about 110 units aside);
   13 repeat the globe's ball (whetstone, microscope, clipboards, books, a camera…); 9
-  carry (0, 0, 13.22) unturned and 3 (11.2, 0, 0) turned 0.51 rad about z, not traced to
-  a model; one car hulk carries four. Their entry 0 equals the reference's `DATA` on 61
+  carry one unturned entry a little above the root and 3 one a little aside and turned
+  about 30° about z, neither traced to a model; one car hulk carries four. Their entry 0 equals the reference's `DATA` on 61
   of 75 `offrmlightoff01` and is stale on the rest (up to 825 units off).
 - [hypothesis] The editor stores every body's place when the pose is captured, the root
   body's in world space; references swapped to another base keep the old base's entries.

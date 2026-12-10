@@ -13,8 +13,8 @@ take their entries [design]. Two things are not known:
 
 1. **A stale root entry.** The Whetstone 0x001062BB in `GSDocMitchellHouse` (Doc Mitchell's
    house, Goodsprings) has its first entry about 3 units from its reference's position and
-   turned about 45° from it about the vertical [observed: entry (952.0, 1970.0, 7402.27),
-   z 2.705 rad; reference (949.33, 1971.32, 7402.27), z 3.491 rad]. Before touching it,
+   turned about 45° from it about the vertical [observed: its `XRGD` entry 0 against its
+   `DATA`, fnvtool esm decode]. Before touching it,
    screenshot it from above and note where it lies and which way its long side points
    (`GetPos X/Y/Z`, `GetAngle Z` on it from the console). Does the drawing match the
    reference's position and angle, or the entry's?
