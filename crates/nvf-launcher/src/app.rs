@@ -303,17 +303,16 @@ pub struct App {
     tools: Vec<Tool>,
     /// The name typed for a new tool.
     tool_name: String,
-    /// The tool whose name, path, arguments, folder, Steam app ID and close box are being
+    /// The tool whose name, path, arguments, folder and close box are being
     /// edited in the tool editor window (`tool_edit_window`).
     tool_edit: Option<usize>,
     tool_edit_name: String,
     tool_edit_path: String,
     tool_edit_args: String,
     tool_edit_work: String,
-    tool_edit_app_id: String,
     tool_edit_close: bool,
-    /// Why the editor's last Save was refused, shown in the window until the next Save or a
-    /// change to the Steam app ID box.
+    /// Why the editor's last Save was refused, shown in the window until the next Save or the
+    /// editor is opened again.
     tool_edit_error: Option<String>,
     /// The programs already started once after the notice that they may change `Data`, by stored
     /// path (`tools-ack.txt`).
@@ -957,7 +956,6 @@ impl App {
             tool_edit_path: String::new(),
             tool_edit_args: String::new(),
             tool_edit_work: String::new(),
-            tool_edit_app_id: String::new(),
             tool_edit_close: false,
             tool_edit_error: None,
             tool_acks: Default::default(),
@@ -4421,9 +4419,6 @@ impl App {
                 if !tool.workdir.trim().is_empty() {
                     parts.push(format!("in {}", tool.workdir.trim()));
                 }
-                if !tool.app_id.trim().is_empty() {
-                    parts.push(format!("Steam app {}", tool.app_id.trim()));
-                }
                 if tool.close {
                     parts.push("closes the launcher".to_string());
                 }
@@ -4453,7 +4448,7 @@ impl App {
     }
 
     /// The tool editor, its own window while a tool's Edit… is open: Name, Program, Arguments,
-    /// Start in, Steam app ID and the close box, with Save and Cancel at the bottom. Escape or
+    /// Start in and the close box, with Save and Cancel at the bottom. Escape or
     /// the close button is Cancel (Escape only while no path box is open over it).
     fn tool_edit_window(&mut self, ctx: &egui::Context) {
         let Some(index) = self.tool_edit else { return };
@@ -4516,15 +4511,6 @@ impl App {
                         }
                     });
                     ui.end_row();
-
-                    ui.label(RichText::new("Steam app ID").small().color(theme::p().weak));
-                    let edit = ui
-                        .add(egui::TextEdit::singleline(&mut self.tool_edit_app_id).hint_text("none").desired_width(120.0))
-                        .on_hover_text("For a program Steam sells on its own (such as an editor); most tools leave this empty.");
-                    if edit.changed() {
-                        self.tool_edit_error = None;
-                    }
-                    ui.end_row();
                 });
                 ui.add_space(4.0);
                 ui.checkbox(&mut self.tool_edit_close, "Close the launcher when it starts");
@@ -4570,7 +4556,6 @@ impl App {
         self.tool_edit_path = tool.path;
         self.tool_edit_args = tool.args;
         self.tool_edit_work = tool.workdir;
-        self.tool_edit_app_id = tool.app_id;
         self.tool_edit_close = tool.close;
         self.tool_edit_error = None;
         self.tool_edit = Some(index);
@@ -4584,11 +4569,6 @@ impl App {
             self.tool_edit_error = Some("A tool needs a name and a program.".into());
             return;
         }
-        let app_id = self.tool_edit_app_id.trim().to_string();
-        if !app_id.is_empty() && !tools::valid_app_id(&app_id) {
-            self.tool_edit_error = Some("A Steam app ID is digits only; leave it empty for none.".into());
-            return;
-        }
         let Some(tool) = self.tools.get_mut(index) else {
             self.tool_edit = None;
             return;
@@ -4597,7 +4577,6 @@ impl App {
         tool.path = path;
         tool.args = self.tool_edit_args.trim().to_string();
         tool.workdir = self.tool_edit_work.trim().to_string();
-        tool.app_id = app_id;
         tool.close = self.tool_edit_close;
         self.tool_edit = None;
         self.after_tools(format!("Saved {name}."));
@@ -4703,9 +4682,8 @@ impl App {
     }
 
     /// Starts a tool with its arguments, in its folder or its own. Nothing waits on it: it keeps
-    /// running beside the launcher, and a thread reaps it when it ends. A tool with a Steam app ID
-    /// gets the Steam variables (`tools::tool_env`); one with its close box ticked closes the
-    /// launcher once it started, as Play does with CloseOnPlay. Says whether it started.
+    /// running beside the launcher, and a thread reaps it when it ends. A tool with its close box
+    /// ticked closes the launcher once it started, as Play does with CloseOnPlay. Says whether it started.
     fn run_tool(&mut self, ctx: &egui::Context, index: usize) -> bool {
         let Some(tool) = self.tools.get(index).cloned() else { return false };
         let game_root = self.game().map(|g| g.root);
