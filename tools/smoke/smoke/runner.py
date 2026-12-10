@@ -612,6 +612,27 @@ def expand_game_value(value: str) -> str | None:
     return "".join(parts) + value
 
 
+FIXTURES = Path("tools") / "smoke" / "fixtures"
+
+
+def fresh_home(home: str, repo: Path, out: Path, name: str) -> str:
+    """A game launch's NVFOREVER_HOME: a home kept in the repository's fixtures
+    (`{repo}/tools/smoke/fixtures/...`) is copied afresh to `out/homes/<launch name>` and the
+    launch runs there, so a run never writes into the checked-in fixture and every run
+    starts from the fixture as committed (#7260). Any other home is used as it is."""
+    src = Path(home)
+    try:
+        src.resolve().relative_to((repo / FIXTURES).resolve())
+    except ValueError:
+        return home
+    if not src.is_dir():
+        return home
+    dst = out / "homes" / name
+    shutil.rmtree(dst, ignore_errors=True)
+    shutil.copytree(src, dst)
+    return str(dst)
+
+
 def launch_serve(launch: Launch) -> dict:
     """The `serve` table of a launch's members (load_text checked they agree), or {}."""
     return next((s.serve for s in launch.scenarios if s.serve), {})
@@ -677,6 +698,8 @@ def run_launch(launch: Launch, env: Env, locks: Locks | None) -> tuple[int | Non
             if expanded is None:
                 return None, f"{key}: needs {value}", 0.0
             aids[key] = expanded.replace("{repo}", str(env.repo))
+        if "NVFOREVER_HOME" in aids:
+            aids["NVFOREVER_HOME"] = fresh_home(aids["NVFOREVER_HOME"], env.repo, env.out, launch.name)
         with serving(launch_serve(launch)) as served:
             # `{repo}` in an argument: the repository (a fixture's path).
             args = [a.replace("{repo}", str(env.repo)) for a in launch.args]

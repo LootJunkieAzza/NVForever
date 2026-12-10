@@ -116,6 +116,29 @@ print("child receipt " + json.dumps({
         # Expansion reads the parent's opt-in before inherited test aids are stripped.
         self.assertIsNone(receipt["source_home_optin"])
 
+    def test_fixture_home_is_copied_and_left_as_committed(self):
+        # #7260: a home under {repo}/tools/smoke/fixtures runs from a fresh copy in the out
+        # folder, so the run never writes into the checked-in fixture.
+        fixture = self.repo / "tools" / "smoke" / "fixtures" / "owned-home"
+        udf = fixture / UDF
+        udf.parent.mkdir(parents=True)
+        udf.write_text(OWNED_UDF, encoding="utf-8")
+        stale = self.out / "homes" / "game-env" / "left-over.ini"
+        stale.parent.mkdir(parents=True)
+        stale.write_text("from an earlier run", encoding="utf-8")
+        launch = self.launch({"NVFOREVER_HOME": "{repo}/tools/smoke/fixtures/owned-home"})
+        receipt = self.run_child(launch)
+        self.assertEqual(Path(receipt["home"]), self.out / "homes" / "game-env")
+        self.assertEqual(receipt["udf"], OWNED_UDF)
+        self.assertFalse(stale.exists(), "each run starts from the fixture, not the last run's copy")
+        self.assertEqual(sorted(p.name for p in fixture.iterdir()), ["mods"])
+
+    def test_home_outside_fixtures_is_used_as_is(self):
+        home = self.root / "player home"
+        home.mkdir()
+        self.assertEqual(runner.fresh_home(str(home), self.repo, self.out, "x"), str(home))
+        self.assertFalse((self.out / "homes").exists())
+
     def assert_refused(self, name, value):
         with mock.patch.dict(os.environ):
             if value is None:
