@@ -1835,10 +1835,10 @@ below cover them all.
 
 ### `rt-bounce-light`: Ray-traced bounce light
 
-- On the page: On: lamp and Pip-Boy light bounce around rooms; outdoors, sheltered spots get
-  less sky light (not with Physical lighting yet). Needs ray tracing. Takes effect at the next
-  start.
-- In full: Indoors, each room's bounce light is solved on the GPU by ray tracing under its
+- On the page: On: light bounces around rooms; outdoors, sheltered spots get less sky (not
+  with Physical lighting yet). Needs ray tracing. Takes effect at the next start.
+- In full: Lamp and Pip-Boy light bounce around rooms. Indoors, each room's bounce light is
+  solved on the GPU by ray tracing under its
   loading screen (the screen waits for it up to 1.5 s, else the visit keeps the stock
   light), and a lamp switched, moved or recoloured, or the Pip-Boy light, lights the room
   again in play. Outdoors, with Bounce light outdoors on, a grid around the camera measures
@@ -1857,14 +1857,13 @@ below cover them all.
 
 ### `rt-bounce-light-outdoors`: Bounce light outdoors
 
-- On the page: On: alleys, porches and spots under roofs get less of the sky's light. Off:
-  the bounce light acts indoors only. Not with Physical lighting yet. Takes effect at the next
-  start.
+- On the page: On: alleys, porches and spots under roofs get less of the sky's light. Not
+  with Physical lighting yet. Takes effect at the next start.
 - In full: The exterior part of Ray-traced bounce light, on by default with it so it can be
-  turned off while it is new. Greyed while Ray-traced bounce light is off, while Physical
-  lighting is on (its light loop keeps the sky's own light outdoors, so the grid is not run
-  there), and with the reason when the device refused it in this run (while off: an On row
-  can still be turned off). Read at the start.
+  turned off while it is new; off, the bounce light acts indoors only. Greyed while Ray-traced
+  bounce light is off, while Physical lighting is on (its light loop keeps the sky's own light
+  outdoors, so the grid is not run there), and with the reason when the device refused it in
+  this run (while off: an On row can still be turned off). Read at the start.
 - Command-line switches: `--graphics-only` (`no-rt-bounce-light-outdoors` turns it off)
 - More: docs/design/rtgi-volume.md "The exterior window"
 - Registered in `engine/nvforever/src/rt_settings.rs`
