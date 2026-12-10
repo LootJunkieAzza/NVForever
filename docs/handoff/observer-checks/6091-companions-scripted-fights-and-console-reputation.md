@@ -10,7 +10,8 @@ the player, its records and the player's crimes leave the player alone) and that
 from every fight (Cowardly). That fight is not extended to the teammates either
 [design: the Silver Rush intro's customer, given `startcombat player` by INFO 0x0012423E
 only so that he runs out (#2520); before, Boone and ED-E shot him and then fought the Van
-Graffs who took up his fight, observed in a player report]. A brave actor a script sets
+Graffs who took up his fight, observed in a player report and reproduced on main by the
+smoke scenario `companion-silver-rush-intro-calm`]. A brave actor a script sets
 on the player (General Oliver, observer-checks.md question 217) is still fought.
 
 The Powder Gangers [observed: FalloutNV.esm, `fnvtool script decompile`]:

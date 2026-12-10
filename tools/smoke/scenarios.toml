@@ -37380,7 +37380,7 @@ expect = [
 ]
 forbid = [
   { re = 'provocation: (CraigBooneREF|EDE1Ref|Boone|ED-E)\S* .*helps the player against', label = "a companion takes up the customer's scripted fight" },
-  { re = 'npc combat: (Boone|ED-E) \S+ fights', label = "a companion fights in the Silver Rush" },
+  { re = 'npc combat: (CraigBooneREF|EDE1Ref) \S+ fights', label = "a companion fights in the Silver Rush" },
   { re = 'script: VMS29a stage 200 set', label = "Birds of a Feather is not failed" },
 ]
 
