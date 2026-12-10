@@ -36,6 +36,44 @@ start (the same clearance magnitude used by the lobber's contact nudge). The
 proximity bound leaves unrelated distant NPC grenade throws in large interiors
 unchanged, while normal flight handles wall and floor contacts and the existing
 fuse.
+[observed: installed B42 Quickthrow 3.1b plugin bytes, quest script record
+inspection of the installed plugin (`xlrQTs`), 2026-12-09; no DLL or source
+consulted] The throw stages its proxy with a `MoveTo` to the player with
+offsets `1024 0 0` (a second helper `512 0 0`), then reads the player's
+`Bip01 Weapon2QT` node translation with the world flag set into
+PosX/PosY/PosZ, then places the proxy with `SetPos X PosX`, `SetPos Y PosY`,
+`SetPos Z PosZ` immediately before `FireWeapon`. The staging `MoveTo` is
+overwritten by that `SetPos`; it is not the launch placement.
+[observed: installed mod skeleton bind pose, 2026-12-09] That node's
+bind-pose offset from the skeleton root is about 98 game units (about 51
+lateral), so a correct placement puts the launch origin player-adjacent,
+past a thin wall only when the player stands within that reach of it.
+[documented: authored `crates/fnv-game/src/nif_blocks.rs`
+(`node_place_for`, the `GetNifBlockTranslation` world branch) and
+`engine/nvforever/src/nif_mirror.rs` (animated player rigs told in the
+reference's frame)] `SetPos` moves the reference on the specified world
+axis, and the world-flag translation composes the node's parent chain with
+the reference's position and rotation; with no pcModel argument the active
+first/third-person tree is read. On that route NVForever places the proxy
+where the command puts it, so no placement difference from the command's
+semantics was found and the clamp above stays. A live proxy-next-to-player
+position log line from a full hotkey throw remains outstanding.
+[hypothesis] Whether the original engine rotates `MoveTo` offsets by the
+marker heading is not established here; it cannot affect this launch
+because the weapon-bone `SetPos` overwrites the staging `MoveTo` before
+`FireWeapon`. How the original engine keeps a grenade launched from a bone
+position past a thin wall inside the room likewise remains open (above).
+
+[design] The 256-unit bound is over twice the ~98-unit bind reach above, so
+every correctly placed weapon-bone launch is inside it while farther
+scripted launches keep their origin. It only engages for scripted
+`FireWeapon` grenade shots; ordinary AI-held grenade throws take the
+unscripted path and are unchanged. A scripted grenade from a placed
+reference behind a thin wall within 256 lateral units of the player has its
+origin pulled to just before the wall on the player's side, aim unchanged:
+the flight then meets the wall from the player's side instead of starting
+past it and expiring outside the room without ever crossing the wall. That
+near-side wall contact is the accepted tradeoff for that behind-wall case.
 
 [design] A successful canonical SetPos on an active engine shot queues its complete
 position for the actual flight consumer. Consume the latest queued position once
