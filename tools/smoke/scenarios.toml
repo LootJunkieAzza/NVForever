@@ -17084,10 +17084,10 @@ args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
 run_seconds = 19
 expect = [
   { text = "controls: mouse aim pixel velocity match on", label = "Pixel Velocity Match turns on for keyboard and mouse" },
-  { text = "test aid NVF_PLAY_TEST_SETTINGS: aim-sensitivity is greyed now (Pixel Velocity Match is on.): not changed", label = "Aim Sensitivity is greyed out and unchanged while Pixel Velocity Match is on" },
+  { text = "test aid NVF_PLAY_TEST_SETTINGS: aim-sensitivity is greyed now (Match Hip-Fire Speed is on.): not changed", label = "Aim Sensitivity is greyed out and unchanged while Match Hip-Fire Speed is on" },
   { text = "controls: stick aim pixel velocity match on", label = "Pixel Velocity Match turns on independently for controller" },
 ]
-order = [["controls: mouse aim pixel velocity match on", "test aid NVF_PLAY_TEST_SETTINGS: aim-sensitivity is greyed now (Pixel Velocity Match is on.): not changed", "controls: input device Controller", "controls: stick aim pixel velocity match on"]]
+order = [["controls: mouse aim pixel velocity match on", "test aid NVF_PLAY_TEST_SETTINGS: aim-sensitivity is greyed now (Match Hip-Fire Speed is on.): not changed", "controls: input device Controller", "controls: stick aim pixel velocity match on"]]
 
 [[scenario]]
 name = "aim-pixel-velocity-read"

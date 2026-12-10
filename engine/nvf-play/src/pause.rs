@@ -1192,11 +1192,10 @@ const INVERT_ROW: &str = "Invert Y";
 const SENSITIVITY_ROWS: [&str; 2] = ["Mouse Sensitivity", "Stick Sensitivity"];
 /// The Controls tab's slider under the sensitivity, each device's own (#2201).
 const VERTICAL_ROW: &str = "Vertical Sensitivity";
-/// The Controls tab's tick box above Aim Sensitivity, each device's own: Monitor Distance 0%
-/// pixel velocity matching while aiming down the sights or through a scope.
-const AIM_PIXEL_VELOCITY_ROW: &str = "Pixel Velocity Match";
-const AIM_PIXEL_VELOCITY_GREYED: &str = "Pixel Velocity Match is on.";
-const CHECKBOX_SIZE: f32 = 26.0;
+/// The Controls tab's On/Off switch above Aim Sensitivity, each device's own: Monitor
+/// Distance 0% pixel velocity matching while aiming down the sights or through a scope.
+const AIM_PIXEL_VELOCITY_ROW: &str = "Match Hip-Fire Speed";
+const AIM_PIXEL_VELOCITY_GREYED: &str = "Match Hip-Fire Speed is on.";
 /// The Controls tab's slider under Pixel Velocity Match, each device's own: the look
 /// while aiming down the sights or through a scope [design: owner 2026-11-15].
 const AIM_ROW: &str = "Aim Sensitivity";
@@ -2759,12 +2758,6 @@ fn row_line(root: &mut ChildSpawnerCommands, d: &Drawn, look: &PauseLook, list: 
                     slider_row(r, look, &parts, id, crate::bindings::sensitivity_part(m), &value, value_shade, greyed.is_none(), d.touch);
                     return;
                 }
-                if let ControlRow::AimPixelVelocity(_) = c {
-                    let parts = parts(ValueKind::Centred(CHECKBOX_SIZE));
-                    sm_text(r, &f.entry, &fit_text(width, name, parts.label_room()), parts.label.0, BASE + 2.0, shade);
-                    checkbox_row(r, look, &parts, id, d.aim_pixel_velocity, &value);
-                    return;
-                }
                 let vw = crate::pad::button_width(&f.entry, &value, glyphs);
                 let parts = parts(ValueKind::Binding(vw));
                 // Draw unavailable bindings dim; the state below retains the reason.
@@ -3284,21 +3277,6 @@ fn slider_row(r: &mut ChildSpawnerCommands, look: &PauseLook, parts: &RowParts, 
     let font = &look.faces.entry.font;
     let value = fit_text(|t| font.width(t), &on_page(value), parts.text_room());
     sm_text(r, &look.faces.entry, &value, parts.text_x(font.width(&value)), BASE + 2.0, bright);
-}
-
-/// A tick box centred in the value cell (`parts.centre`), with its glow and checkmark.
-fn checkbox_row(r: &mut ChildSpawnerCommands, look: &PauseLook, parts: &RowParts, id: RowId, checked: bool, value: &str) {
-    let bright = color(Shade::Bright);
-    let (line, fill) = highlight_colors();
-    let left = parts.centre - CHECKBOX_SIZE / 2.0;
-    let top = (OPTION_ROW - CHECKBOX_SIZE) / 2.0;
-    let border = if checked { bright } else { line.with_alpha(0.75) };
-    let bg = if checked { fill } else { Color::NONE };
-    r.spawn((at(left, top, CHECKBOX_SIZE, CHECKBOX_SIZE), Pickable::IGNORE)).with_children(|c| crate::menu_shapes::framed(c, border, bg, LINE));
-    if checked {
-        crate::menu_shapes::shape(r, look.shapes.as_ref(), Kind::Check, Dir::Right, Vec2::new(parts.centre, OPTION_ROW / 2.0), Vec2::splat(CHECKBOX_SIZE - 8.0), bright);
-    }
-    r.spawn((SwitchState(id), Text::new(value), Node { display: Display::None, ..default() }));
 }
 
 /// The load page: the chosen save's thumbnail and details over the saves' rows (a window
@@ -7296,7 +7274,7 @@ mod tests {
         assert!(control_words(ControlRow::Sensitivity(InputDevice::Controller)).contains("stick sensitivity"));
         for device in [InputDevice::KeyboardMouse, InputDevice::Controller] {
             let pvm = control_words(ControlRow::AimPixelVelocity(device));
-            assert!(pvm.contains("pixel velocity match") && pvm.contains("monitor distance"), "{pvm}");
+            assert!(pvm.contains("match hip-fire speed") && pvm.contains("monitor distance"), "{pvm}");
             let aim = control_words(ControlRow::AimSensitivity(device));
             assert!(aim.contains("aim sensitivity") && aim.contains("scope") && aim.contains("sights"), "{aim}");
         }
@@ -8302,7 +8280,7 @@ mod tests {
         assert_eq!(value_of(&mut app, is_aim).as_deref(), Some("100%"), "the stick's own");
         crate::bindings::set_device(app.world_mut(), InputDevice::KeyboardMouse);
         assert_eq!(value_of(&mut app, is_aim).as_deref(), Some("50%"), "the mouse's kept");
-        // Pixel Velocity Match tick box: toggles on, disables Aim Sensitivity slider, kept per device.
+        // Match Hip-Fire Speed switch: toggles on, disables Aim Sensitivity slider, kept per device.
         let is_pvm = |r: &RowId| matches!(r, RowId::Control(ControlRow::AimPixelVelocity(_)));
         choose_row(&mut app, ControlRow::AimPixelVelocity(InputDevice::KeyboardMouse));
         assert_eq!(value_of(&mut app, is_pvm).as_deref(), Some("Off"));
@@ -8378,7 +8356,7 @@ mod tests {
             app.update();
         };
 
-        // Activate Pixel Velocity Match tick box -> turns on.
+        // Activate Match Hip-Fire Speed switch -> turns on.
         run_act(&mut app, RowId::Control(ControlRow::AimPixelVelocity(InputDevice::KeyboardMouse)), RowAction::Activate);
         assert!(app.world().resource::<Bindings>().aim_pixel_velocity());
 

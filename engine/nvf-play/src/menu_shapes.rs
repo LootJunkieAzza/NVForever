@@ -30,16 +30,15 @@ pub enum Dir {
     Right,
 }
 
-/// A filled triangle (the arrows), an open chevron (the scroll bar's), or a checkmark (a tick box).
+/// A filled triangle (the arrows) or an open chevron (the scroll bar's).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Triangle,
     Chevron,
-    Check,
 }
 
 const DIRS: [Dir; 4] = [Dir::Up, Dir::Down, Dir::Left, Dir::Right];
-const KINDS: [Kind; 3] = [Kind::Triangle, Kind::Chevron, Kind::Check];
+const KINDS: [Kind; 2] = [Kind::Triangle, Kind::Chevron];
 
 /// A shape's picture, in texels each way: the shape fills its middle half, its glow the rest.
 pub const CANVAS: u32 = 128;
@@ -47,9 +46,8 @@ pub const CANVAS: u32 = 128;
 /// the shape's edge (the letters' glow, `crate::interface::GLOW_REACH`, by eye).
 const GLOW_OUT: f32 = 0.24;
 const GLOW_DARK: f32 = 0.5;
-/// A chevron's and a checkmark's stroke, as a part of its box.
+/// A chevron's stroke, as a part of its box.
 const CHEVRON_STROKE: f32 = 0.28;
-const CHECK_STROKE: f32 = 0.18;
 
 /// Signed distance from `p` to the triangle `a b c` (negative inside).
 fn sd_triangle(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> f32 {
@@ -88,10 +86,6 @@ pub fn distance(kind: Kind, dir: Dir, p: Vec2) -> f32 {
         Kind::Chevron => {
             let (a, b, c) = (Vec2::new(0.2, 0.0), Vec2::new(0.8, 0.5), Vec2::new(0.2, 1.0));
             sd_segment(q, a, b).min(sd_segment(q, b, c)) - CHEVRON_STROKE / 2.0
-        }
-        Kind::Check => {
-            let (a, b, c) = (Vec2::new(0.14, 0.52), Vec2::new(0.40, 0.82), Vec2::new(0.88, 0.20));
-            sd_segment(q, a, b).min(sd_segment(q, b, c)) - CHECK_STROKE / 2.0
         }
     }
 }
@@ -135,8 +129,7 @@ impl Shapes {
     pub fn make(images: &mut Assets<Image>) -> Shapes {
         let mut pics = Vec::new();
         for kind in KINDS {
-            let dirs: &[Dir] = if kind == Kind::Check { &[Dir::Right] } else { &DIRS };
-            for &dir in dirs {
+            for dir in DIRS {
                 pics.push((kind, dir, images.add(picture(kind, dir, false)), images.add(picture(kind, dir, true))));
             }
         }
@@ -246,11 +239,6 @@ mod tests {
         // A chevron is open: its inside corner is clear, its stroke is not.
         assert!(distance(Kind::Chevron, Dir::Up, Vec2::new(0.5, 0.75)) > 0.0);
         assert!(distance(Kind::Chevron, Dir::Up, Vec2::new(0.5, 0.2)) < 0.0);
-        // A checkmark is solid along both strokes and clear outside.
-        assert!(distance(Kind::Check, Dir::Right, Vec2::new(0.40, 0.82)) < 0.0);
-        assert!(distance(Kind::Check, Dir::Right, Vec2::new(0.64, 0.51)) < 0.0);
-        assert!(distance(Kind::Check, Dir::Right, Vec2::new(0.50, 0.15)) > 0.0);
-        assert!(distance(Kind::Check, Dir::Right, Vec2::new(0.85, 0.85)) > 0.0);
         // Distances keep their size each way (a mirror or a swap of the axes).
         let p = Vec2::new(0.3, 0.8);
         let r = distance(Kind::Triangle, Dir::Right, p);

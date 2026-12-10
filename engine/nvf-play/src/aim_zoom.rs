@@ -69,9 +69,11 @@ pub struct AimZoom {
     /// The wheel's share of a scope's Sight FOV under the Adjustable Scope Zoom tweak
     /// (0: none set, as 1); back to none when the scope goes down.
     scope_zoom: f32,
-    /// Whether a 3D scope lens is currently active (its magnification is `tan(base/2) /
-    /// tan(sight/2)` rather than the main camera's `LENS_MAIN_SHARE`).
-    lens_3d: bool,
+    /// The vertical field of view (radians) that [`AimZoom::pixel_velocity_scale`] tracks:
+    /// identical to `applied` for iron sights, 2D scopes, and `no_sight_zoom`, while for 3D
+    /// scopes it blends smoothly toward the lens's full `sight` FOV over the zoom so
+    /// sensitivity does not jump when the lens comes up (including across Scope Delay).
+    sensitivity_fov: Option<f32>,
 }
 
 /// With a 3D scope (`Scope3d`) the main view goes only this share of the way to the
@@ -98,9 +100,9 @@ impl AimZoom {
     /// Angular sensitivity multiplier matching dead-center pixel velocity to unzoomed hipfire
     /// (Monitor Distance 0%): `tan(current_vfov / 2) / tan(base_vfov / 2)`.
     ///
-    /// Follows `applied` (which includes iron sights, 2D scopes, smooth/straight easing,
-    /// `no_sight_zoom`, and `scope_wheel_zoom`), and uses `sight` directly while a 3D scope
-    /// lens is active (`lens_3d`) so center pixel velocity inside the lens stays exact.
+    /// Follows `sensitivity_fov` (which matches `applied` for iron sights, 2D scopes,
+    /// `no_sight_zoom`, and `scope_wheel_zoom`, and blends smoothly toward the lens's full
+    /// `sight` FOV across the zoom for 3D scopes).
     pub fn pixel_velocity_scale(&self) -> f32 {
         if self.blend <= 0.0 {
             return 1.0;
@@ -108,11 +110,7 @@ impl AimZoom {
         let Some(base) = self.base.filter(|&b| b.is_finite() && b > 1e-4 && b < std::f32::consts::PI - 1e-4) else {
             return 1.0;
         };
-        let current = if self.lens_3d {
-            self.sight
-        } else {
-            self.applied.or_else(|| self.sight.map(|s| zoomed_fov(base, s, self.blend)))
-        };
+        let current = self.sensitivity_fov.or(self.applied).or_else(|| self.sight.map(|s| zoomed_fov(base, s, self.blend)));
         let Some(fov) = current.filter(|&f| f.is_finite() && f > 1e-4 && f < std::f32::consts::PI - 1e-4) else {
             return 1.0;
         };
@@ -376,7 +374,6 @@ pub(crate) fn zoom(
         }
         *scope = scoped;
     }
-    z.lens_3d = scope.on && scope.lens_3d;
     if was == 0.0 && z.blend == 0.0 {
         return;
     }
@@ -390,6 +387,16 @@ pub(crate) fn zoom(
         p.fov = fov;
     }
     z.applied = Some(fov);
+    z.sensitivity_fov = Some(if z.main == 0.0 {
+        base
+    } else if z.main == 1.0 {
+        fov
+    } else {
+        match settled {
+            Some(v) => base + (target - base) * v,
+            None => zoomed_fov(base, target, z.blend),
+        }
+    });
     if z.blend == 1.0 && !z.told {
         z.told = true;
         if let Some((w, deg)) = sight {
@@ -400,7 +407,7 @@ pub(crate) fn zoom(
         z.told = false;
         z.sight = None;
         z.main = 1.0;
-        z.lens_3d = false;
+        z.sensitivity_fov = None;
         info!("aim zoom: back to the unzoomed view (vertical {:.1}°)", base.to_degrees());
     }
 }
@@ -598,8 +605,8 @@ mod tests {
         *app.world_mut().resource_mut::<Scope3d>() = Scope3d { on: true, lens: true };
         app.update();
         {
+            assert!(app.world().resource::<Scope>().lens_3d);
             let z = app.world().resource::<AimZoom>();
-            assert!(z.lens_3d);
             let expected = (vertical_fov(base_sight_deg * 2.0) * 0.5).tan() / (base * 0.5).tan();
             assert!((z.pixel_velocity_scale() - expected).abs() < 1e-5);
         }
@@ -611,8 +618,61 @@ mod tests {
         app.update();
         {
             let z = app.world().resource::<AimZoom>();
-            assert!(!z.lens_3d);
             assert!((z.pixel_velocity_scale() - 1.0).abs() < 1e-6);
         }
+    }
+
+    #[test]
+    fn pixel_velocity_scale_blends_smoothly_into_3d_scope_across_delay() {
+        let base = vertical_fov(75.0);
+        let sight_deg = 20.0;
+        let sight = vertical_fov(sight_deg);
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::state::app::StatesPlugin))
+            .insert_state(PlayState::Playing)
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::from_millis(50)))
+            .init_resource::<AimZoom>()
+            .init_resource::<Scope>()
+            .insert_resource(Scope3d { on: true, lens: true })
+            .insert_resource(crate::tweaks::TweakSettings { scope_delay_ms: 150.0, ..default() })
+            .insert_resource(Combat::for_test_scoped_gun(FormId(5), sight_deg))
+            .insert_resource(WeaponAnim { ready: true, ..default() })
+            .insert_resource(PlayerControl { weapon_out: true, aiming: true, cinematic: false, ..default() })
+            .add_systems(Update, zoom);
+        let cam = app.world_mut().spawn((PlayerCamera, Projection::Perspective(PerspectiveProjection { fov: base, ..default() }))).id();
+
+        // Frame 1 initializes clock; frame 2 is mid-zoom before the 3D lens comes up.
+        app.update();
+        app.update();
+        {
+            let Projection::Perspective(p) = app.world().get::<Projection>(cam).unwrap() else { panic!() };
+            let z = app.world().resource::<AimZoom>();
+            assert!(!app.world().resource::<Scope>().on);
+            assert!(z.blend > 0.0 && z.blend < 1.0, "blend={}", z.blend);
+            // Main camera only zoomed LENS_MAIN_SHARE of the way, but sensitivity blends
+            // toward the full lens sight FOV so there is no step when the lens appears.
+            let main_scale = (p.fov * 0.5).tan() / (base * 0.5).tan();
+            let expected = (zoomed_fov(base, sight, z.blend) * 0.5).tan() / (base * 0.5).tan();
+            assert!((z.pixel_velocity_scale() - expected).abs() < 1e-6);
+            assert!(z.pixel_velocity_scale() < main_scale);
+        }
+
+        // Reach full zoom while still inside Scope Delay (lens not yet up).
+        while app.world().resource::<AimZoom>().blend < 1.0 {
+            app.update();
+        }
+        assert!(!app.world().resource::<Scope>().on, "Scope Delay still holds the lens back");
+        let scale_during_delay = app.world().resource::<AimZoom>().pixel_velocity_scale();
+        let full_expected = (sight * 0.5).tan() / (base * 0.5).tan();
+        assert!((scale_during_delay - full_expected).abs() < 1e-6);
+
+        // Advance past Scope Delay so the 3D lens comes up: no jump in sensitivity.
+        for _ in 0..5 {
+            app.update();
+        }
+        assert!(app.world().resource::<Scope>().lens_3d);
+        let scale_with_lens = app.world().resource::<AimZoom>().pixel_velocity_scale();
+        assert!((scale_with_lens - scale_during_delay).abs() < 1e-6);
     }
 }
