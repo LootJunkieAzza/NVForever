@@ -312,7 +312,8 @@ pub struct App {
     tool_edit_work: String,
     tool_edit_app_id: String,
     tool_edit_close: bool,
-    /// Why the editor's last Save was refused, shown in the window until the next Save.
+    /// Why the editor's last Save was refused, shown in the window until the next Save or a
+    /// change to the Steam app ID box.
     tool_edit_error: Option<String>,
     /// The programs already started once after the notice that they may change `Data`, by stored
     /// path (`tools-ack.txt`).
