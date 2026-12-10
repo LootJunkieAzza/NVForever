@@ -400,6 +400,9 @@ pub(crate) enum Answer {
     NoRayTracing = 2,
     /// A limit, the layout or a format short (or a test aid's refusal).
     Short = 3,
+    /// The graphics driver is not trusted with the feature's pass (rt_shadows/admit.rs
+    /// `untrusted_driver`, or the test aid's `driver`).
+    Driver = 4,
 }
 
 impl Answer {
@@ -408,6 +411,7 @@ impl Answer {
             1 => Answer::Admitted,
             2 => Answer::NoRayTracing,
             3 => Answer::Short,
+            4 => Answer::Driver,
             _ => Answer::Unknown,
         }
     }
@@ -450,6 +454,7 @@ pub(crate) fn status_of(answer: Answer) -> Option<&'static str> {
     match answer {
         Answer::NoRayTracing => Some("No ray tracing on this GPU"),
         Answer::Short => Some("Not supported on this GPU"),
+        Answer::Driver => Some("Unstable on this graphics driver"),
         Answer::Unknown | Answer::Admitted => None,
     }
 }
@@ -766,7 +771,8 @@ mod tests {
         assert_eq!(status_of(Answer::of_result(&Err::<(), _>("no"), false)), Some("No ray tracing on this GPU"));
         assert_eq!(status_of(Answer::of_result(&Err::<(), _>("no"), true)), Some("Not supported on this GPU"));
         assert_eq!(Answer::of_result(&Ok::<(), ()>(()), false), Answer::Admitted);
-        for a in [Answer::Unknown, Answer::Admitted, Answer::NoRayTracing, Answer::Short] {
+        assert_eq!(status_of(Answer::Driver), Some("Unstable on this graphics driver"));
+        for a in [Answer::Unknown, Answer::Admitted, Answer::NoRayTracing, Answer::Short, Answer::Driver] {
             assert_eq!(Answer::of(a as u8), a);
         }
     }
@@ -779,7 +785,7 @@ mod tests {
     /// note, so it can be turned off and then not on again.
     #[test]
     fn a_refused_row_can_always_be_turned_off() {
-        for a in [Answer::NoRayTracing, Answer::Short] {
+        for a in [Answer::NoRayTracing, Answer::Short, Answer::Driver] {
             assert_eq!(refused_status(a, false), status_of(a), "{a:?}: off, greyed with the reason");
             assert_eq!(refused_status(a, true), None, "{a:?}: on, live");
             let note = refused_note(a, true).expect("a note while on");
