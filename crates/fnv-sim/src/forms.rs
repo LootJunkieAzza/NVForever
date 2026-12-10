@@ -447,7 +447,7 @@ pub const BASE_SIGS: &[&[u8; 4]] = &[
 /// holds runtime-defined `BaseForm`s, layered form patches, signatures,
 /// Editor IDs, and additive leveled-item injections with zero overhead when empty.
 #[derive(Default)]
-struct RuntimeFormOverlay {
+pub struct RuntimeFormOverlay {
     /// Owned active runtime or layered-patched `BaseForm`s. Replaced/removed versions are
     /// parked in `retired` and reclaimed at frame boundaries (zero `Box::leak`).
     bases: HashMap<FormId, Box<BaseForm>>,
@@ -478,8 +478,8 @@ pub struct FormStore {
     pub zones: HashMap<FormId, ZoneDef>,
     pub issues: Issues,
     /// Fast-path guard: `false` when no Code Mods 0.2 runtime forms/patches/injections exist.
-    has_runtime_overlay: AtomicBool,
-    runtime_overlay: RwLock<RuntimeFormOverlay>,
+    pub has_runtime_overlay: AtomicBool,
+    pub runtime_overlay: RwLock<RuntimeFormOverlay>,
 }
 
 impl FormStore {
