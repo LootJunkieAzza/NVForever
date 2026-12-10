@@ -123,7 +123,8 @@ the bullet and note the ruling in the spec it links to.
     ([camera §4.1](spec-notes/camera.md))
 11. **Scope sway.** Sways by `scopewobble.nif`, at most half of spread × 5.955°, halved
     unless you fired in the last 0.5 s (about 1° for a new character's sniper rifle).
-    The scope comes up 0.25 s after Block. ([weapon-scopes](spec-notes/weapon-scopes.md))
+    The scope comes up as Block is pressed, the zoom running behind it (#6972; was 0.25 s
+    later, at full zoom). ([weapon-scopes](spec-notes/weapon-scopes.md))
 12. **Blood on the screen when hurt.** ceil(lost/max × 25) splats for 20 s, at most 25,
     and it can cover the view in fights. Less? ([screen-splatter §4](spec-notes/screen-splatter.md))
 27. **NPCs use their stimpaks.** A hurt NPC (in a fight, or hit within the last 15 s) uses
@@ -193,6 +194,13 @@ the bullet and note the ruling in the spec it links to.
   searches, and survives everything shorter; then the two tests of 36771e3f5 change.
 
 ## Tier 2: movement and controls feel
+
+- **The closer aiming camera and how fast the camera moves between spots (#6799).**
+  [design, #6799] Gameplay › Camera's `aim-shoulder-camera` (the third-person camera
+  coming in over the shoulder while you aim) is a choice to make: ship it on or off?
+  And the camera's move between its spots (behind you, over the shoulder, the aiming
+  spot) now takes about 2 frames, close to a cut; about 0.4 s would glide instead, but
+  lag behind a quick aim. Which do you want?
 
 - **Harmless authored drops without Allow Falls (#2532).** [design, #2532]
   Use `fJumpFallHeightMin` (`SAFE_DROP_HEIGHT` fallback 600) as the per-link safety
@@ -875,15 +883,20 @@ the bullet and note the ruling in the spec it links to.
     In NCR armour on the Legion route, every NCR soldier at Hoover Dam attacked: the
     player's enemy flag with NCRFactionNV (a crime, SetPCEnemyOfFaction) won over the
     friendship the armour's script sets up with ArmorNCRFactionNV, so nobody was fooled.
-    Ours now: such a flag does not count while the actor is also in a faction that is
-    the player's ally or friend (the disguise faction); only sniffers (the rangers, MPs,
+    Ours now, as the original showed at the Mojave Outpost (#6699): the first of an
+    actor's factions in its record's order that is flagged or the player's friend
+    decides. The dam soldiers the smoke test reads list ArmorNCRFactionNV first and are fooled; the Mojave
+    Outpost's gate troopers list NCRFactionNV first and attack a disguised murderer,
+    as they did in the original; only sniffers (the rangers, MPs,
     Captain Graham) within the disguise pulse's 25 ft, about 533 units, and in sight see
     through it, and then a fight they start blows the cover for the dam. A flag on the
     disguise faction itself (a murder seen while disguised) still counts. The soldiers
     it fools take the player for a friend, so a sniffer's alarm (a glimpse or a fight)
-    no longer turns them on the player. If the disguise now seems too
-    forgiving (it fools after any crime but one done in disguise), say so. Observer
-    check 173 asks the original. ([disguises §3, §4](spec-notes/disguises.md))
+    no longer turns them on the player. That answered check 173's question. The
+    dam's pre-battle engineers list NCRFactionNV first, so with smoke `ncr-disguise-dam`'s
+    stand-in flag (SetPCEnemyOfFaction NCRFactionNV) one now turns on the disguised
+    player (marked known there). Whether the Legion route sets that flag, or only lowers
+    the reputation, decides whether that happens in play: say if you have seen it. ([disguises §3, §4](spec-notes/disguises.md))
 
 80. **Scripts cannot disable the player (#2617).** On the Legion route the intake tower
     trigger VHDIntakeTowerLegionaryDespawnScript disables whoever walks in once the
