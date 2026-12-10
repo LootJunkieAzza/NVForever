@@ -111,6 +111,10 @@ pub fn inspect_actor_value_base(g: &Game, actor: FormId, code: u16) -> Result<f6
     }
 }
 
+fn damage_signed(code: u16, d: f64) -> f64 {
+    if crate::aid::grows(code) { d } else { -d }
+}
+
 pub fn inspect_actor_value(g: &Game, actor: FormId, code: u16) -> Result<f64, String> {
     if let Some(v) = acting_value(g, actor, code) {
         return Ok(v);
@@ -119,7 +123,7 @@ pub fn inspect_actor_value(g: &Game, actor: FormId, code: u16) -> Result<f64, St
         return Ok(g.player.xp);
     }
     Ok(inspect_actor_value_base(g, actor, code)? + modifier(g, actor, code)
-        + temporary(g, actor, code) - damage(g, actor, code))
+        + temporary(g, actor, code) + damage_signed(code, damage(g, actor, code)))
 }
 
 /// The permanent value of an actor value (GetPermanentActorValue): base plus permanent
@@ -227,8 +231,11 @@ pub(crate) fn god_keeps_whole(g: &Game, actor: FormId, code: u16) -> bool {
 }
 
 fn set_damage_untold(g: &mut Game, actor: FormId, code: u16, d: f64) {
-    // God mode: the player's Action Points are not spent (their damage never grows).
-    if code == crate::actor_values::ACTION_POINTS && god_spares(g, actor, code) && d > damage(g, actor, code) {
+    // God mode: the player's Action Points are not spent and rads do not rise.
+    if matches!(code, crate::actor_values::ACTION_POINTS | crate::aid::RAD_LEVEL)
+        && god_spares(g, actor, code)
+        && d > damage(g, actor, code)
+    {
         return;
     }
     let e = g.extra.entry(actor).or_default();
@@ -309,7 +316,7 @@ pub fn actor_value(g: &mut Game, actor: FormId, code: u16) -> Result<f64, String
     if actor == FormId::PLAYER_REF && code == crate::actor_values::XP {
         return Ok(g.player.xp);
     }
-    Ok(permanent(g, actor, code)? + temporary(g, actor, code) - damage(g, actor, code))
+    Ok(permanent(g, actor, code)? + temporary(g, actor, code) + damage_signed(code, damage(g, actor, code)))
 }
 
 /// The current value within the range the game calculates with (S.P.E.C.I.A.L. 1–10,
@@ -382,13 +389,19 @@ pub(crate) fn shift_base(g: &mut Game, actor: FormId, code: u16, d: f64) -> Resu
     set_base(g, actor, code, v)
 }
 
-/// Make the current value exactly `v` with no modifier and no damage (the state a
-/// capture save reports: the runner's `given` of kind `actor_value`).
+/// Make the current value exactly `v` with no modifier and no damage (for growing meters
+/// such as rads and Hardcore needs, `v` sits in the damage pool with `base` at 0, matching
+/// vanilla save AV3 state).
 pub fn set_current(g: &mut Game, actor: FormId, code: u16, v: f64) -> Result<(), String> {
-    set_damage(g, actor, code, 0.0);
     if let Some(e) = g.extra.get_mut(&actor) {
         e.av_permanent.remove(&code);
     }
+    if crate::aid::grows(code) {
+        set_base(g, actor, code, 0.0)?;
+        set_damage(g, actor, code, v.max(0.0));
+        return Ok(());
+    }
+    set_damage(g, actor, code, 0.0);
     set_base(g, actor, code, v)
 }
 
@@ -589,7 +602,7 @@ pub fn restore_actor_value(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, S
     let r = ctx.subject()?;
     let code = a.code(0)?;
     if crate::aid::grows(code) {
-        shift_growing(g, r, code, -a.num(1)?.max(0.0))?;
+        shift_growing_or_base(g, r, code, -a.num(1)?.max(0.0))?;
         return none();
     }
     // Negative amounts restore by their magnitude [observed 2026-11-25:
@@ -599,11 +612,41 @@ pub fn restore_actor_value(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, S
     none()
 }
 
-/// Move a value that grows (rads, needs) by `by`, never below 0.
+/// Move a value that grows (rads, needs) through its damage modifier pool, never below 0
+/// and leaving the base actor value untouched [observed: vanilla 1.4.0.525 A/B save pairs
+/// record natural growing rads/needs meters in AV3 (`av_damage`),
+/// docs/spec-notes/save-files.md].
 pub(crate) fn shift_growing(g: &mut Game, r: FormId, code: u16, by: f64) -> Result<(), String> {
-    let now = actor_value(g, r, code)?;
-    let to = (now + by).max(0.0);
-    shift_base(g, r, code, to - now)
+    if code == crate::aid::RAD_LEVEL && by > 0.0 && god_spares(g, r, code) {
+        return Ok(());
+    }
+    let next = (damage(g, r, code) + by).max(0.0);
+    set_damage(g, r, code, next);
+    Ok(())
+}
+
+/// Move a growing value (rads, needs) for `RestoreActorValue` and aid/need ticks:
+/// positive deltas raise the damage pool (leaving `base` at 0), while negative deltas
+/// drain the damage pool first and only reduce a non-zero `base` (e.g. from `SetAV`,
+/// `.fos` AV2, or older pre-fix saves) if the damage pool is already empty.
+pub(crate) fn shift_growing_or_base(g: &mut Game, r: FormId, code: u16, by: f64) -> Result<(), String> {
+    if by >= 0.0 {
+        return shift_growing(g, r, code, by);
+    }
+    let cur_dmg = damage(g, r, code);
+    let take_dmg = (-by).min(cur_dmg);
+    if take_dmg > 0.0 {
+        set_damage(g, r, code, cur_dmg - take_dmg);
+    }
+    let rem = (-by) - take_dmg;
+    if rem > 0.0 {
+        let now = actor_value(g, r, code)?;
+        let drop = rem.min(now.max(0.0));
+        if drop > 0.0 {
+            shift_base(g, r, code, -drop)?;
+        }
+    }
+    Ok(())
 }
 
 pub fn get_dead(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
@@ -1247,9 +1290,11 @@ fn factions_now(g: &Game, r: FormId) -> Vec<FormId> {
     if let Some(e) = g.extra.get(&r) {
         out.extend(e.factions.keys().copied());
     }
-    out.sort();
-    out.dedup();
-    out.retain(|&f| faction_rank(g, r, f) >= 0);
+    // In the records' order (the NPC_/CREA SNAM list), the run-time additions after: the
+    // order decides a faction enemy flag against a friendly faction
+    // ([`player_enemy_of_factions`]).
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|&f| seen.insert(f) && faction_rank(g, r, f) >= 0);
     out
 }
 
@@ -1318,22 +1363,38 @@ pub fn factions_relation(g: &Game, mine: &[FormId], o: FormId) -> i64 {
     factions_between(g, mine, o, &factions_of(g, o))
 }
 
-/// Whether the player is an enemy of an actor in the factions `mine` by a faction enemy
-/// flag (SetPCEnemyOfFaction, a witnessed crime): one of `mine` is flagged, and none of
-/// the others is the player's ally or friend (`theirs`: the player's factions). A
-/// faction disguise makes such a faction the player's friend: the NCR armour's OnEquip
-/// makes PlayerFaction and ArmorNCRFactionNV friends, every NCR soldier is in
-/// ArmorNCRFactionNV too, and the disguise pulse takes sniffers near the player out of
-/// it, by its notes so that they may turn hostile to a player they think little of
-/// [observed: FalloutNV.esm's disguise scripts; hypothesis: the friendship outranks the
-/// flag, docs/spec-notes/disguises.md §3]. The flagged faction's own friendship does
-/// not count: a crime among the player's friends stays a crime.
+/// Whether the player is an enemy of an actor in the factions `mine` (in the actor's
+/// order, [`factions_of`]) by a faction enemy flag (SetPCEnemyOfFaction, a witnessed
+/// crime). The original reads it against the actor's other factions' reactions to the
+/// player's (`theirs`) [observed: the Mojave Outpost captures (#6699) and probes
+/// `w6d8_26_multifaction_precedence_and_disguise_override`, `w6d8p2_26_multifaction_swap_order`,
+/// disguises.md §3]:
+/// - another faction that is the player's **ally** keeps the peace, whatever the order;
+/// - else the **first** of the actor's factions that is either flagged or the player's
+///   friend decides: flagged first, an enemy; friend first, not. A disguised NCR trooper
+///   (NCRFactionNV before ArmorNCRFactionNV in its record) turns on the player flagged an
+///   enemy of NCRFactionNV, Ranger Ghost (ArmorNCRFactionNV first) stays a friend.
+///
+/// A flagged faction's own reaction does not count: a crime among the player's friends
+/// stays a crime.
 pub fn player_enemy_of_factions(g: &Game, mine: &[FormId], theirs: &[FormId]) -> bool {
     let enemy_of = &g.player.enemy_of;
     if enemy_of.is_empty() || !mine.iter().any(|f| enemy_of.contains(f)) {
         return false;
     }
-    !mine.iter().filter(|f| !enemy_of.contains(f)).any(|&x| theirs.iter().any(|&y| matches!(reaction(g, x, y), 2 | 3)))
+    let towards = |x: FormId, want: i64| theirs.iter().any(|&y| reaction(g, x, y) == want);
+    if mine.iter().any(|&x| !enemy_of.contains(&x) && towards(x, 2)) {
+        return false;
+    }
+    for &x in mine {
+        if enemy_of.contains(&x) {
+            return true;
+        }
+        if towards(x, 3) {
+            return false;
+        }
+    }
+    true
 }
 
 /// [`factions_relation`] with `o`'s factions given (`theirs`): reads no kept factions, so
@@ -1505,7 +1566,11 @@ flag!(set_ignore_friendly_hits, get_ignore_friendly_hits, ignore_friendly_hits);
 /// (with the level-to-player flag `level` is a thousandths multiplier of the player's
 /// level, `round(pc_level * level / 1000)`, kept within min and max when given)
 /// [observed 2026-11-25: `w6d7p2_11b_setlevel_pct_and_faction_rank_diff`]. On the player
-/// only the number changes, not the stats [documented: catalogue notes, "alters the
+/// the experience becomes the total for that level, (N − 1)((N − 2)/2 · `iXPBumpBase` +
+/// `iXPBase`) from the settings as they are now (550 at 3, 2500 at 6, 200 going down to
+/// 2; 6500 at 6 with `iXPBase` 1000), and no level-up menu opens; Max Health follows the
+/// level (5 a level, `combat`'s health formula) [observed: observer batch
+/// o37 on #6977]. Skills and other stats stay [documented: catalogue notes, "alters the
 /// level number but no stats"]. On another actor only the level changes too: its
 /// inventory is not rolled again [observed: capture ac1, 2026-10-18: three Stimpaks
 /// given to Easy Pete were still carried after SetLevel 7, and his item count stayed 8
@@ -1522,6 +1587,7 @@ pub fn set_level(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
             return none();
         }
         g.player.level = Some(level);
+        g.player.xp = crate::experience::xp_for_level(g, level);
         g.sync_player_level();
         return none();
     }
