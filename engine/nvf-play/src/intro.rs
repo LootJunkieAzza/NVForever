@@ -539,6 +539,10 @@ fn open_film(data: Option<&GameData>, file: &str) -> Result<(std::path::PathBuf,
     Ok((path, d))
 }
 
+/// What [`start`] reads besides the film: the state, the loading screen, the frame and the real clock.
+#[cfg(feature = "intro-video")]
+type StartClock<'w> = (Res<'w, State<PlayState>>, Res<'w, Loading>, Res<'w, bevy::diagnostic::FrameCount>, Res<'w, Time<Real>>);
+
 #[cfg(feature = "intro-video")]
 #[allow(clippy::too_many_arguments)]
 fn start(
@@ -549,7 +553,7 @@ fn start(
     mut commands: Commands,
     mut paused: ResMut<Paused>,
     mut next: ResMut<NextState<PlayState>>,
-    (state, loading, frame, real): (Res<State<PlayState>>, Res<crate::loading::Loading>, Res<bevy::diagnostic::FrameCount>, Res<Time<Real>>),
+    (state, loading, frame, real): StartClock,
 ) {
     if intro.playing.is_some() || intro.opening.is_some() {
         return;
