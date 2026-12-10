@@ -2513,7 +2513,9 @@ already talking takes over at once, same topic or another; nothing is queued or 
      500 units, in sight) and note whether it attacks and the others follow. Nobody
      attacking until the ranger is near agrees with ours; everyone attacking at once
      says the flag beats the disguise (then the disguise works only through the
-     reputation reset, reputation.md §4).
+     reputation reset, reputation.md §4). **Answered at the Mojave Outpost** (#6699,
+     2026-12-08): neither; the order of the actor's factions decides (disguises.md §3,
+     "The Mojave Outpost captures").
 
 ## Added 2026-11-14 (a murder's faction enemies, #2456)
 
@@ -4254,9 +4256,9 @@ capture setup, so every part of a check that needs an interior is still open.
 ## Added 2026-11-23 (the meal on the table eating idles, #3610)
 
 290. **Where is the plate of a table eating idle?** (P3; #3610, idles.md §10 "Objects
-     hung from the accumulation root".) Ours [hypothesis]: `aogenericmeal.nif` hangs from
-     `Bip01` in its bind pose, so the plate sits about 70 units in front of the seated
-     actor and 71 above the floor. In Primm's NCR tent (cell PrimmTentsHayes), when Lt.
+     hung from the accumulation root".) Ours [hypothesis, #6944]: `aogenericmeal.nif`
+     hangs from `Bip01 NonAccum` as the eating clip poses it, so the plate lies flat about
+     41 units in front of the seated actor and 92 above the floor. In Primm's NCR tent (cell PrimmTentsHayes), when Lt.
      Hayes (PrimmHayesREF) sits at the table and plays `SitTableChairEatB` (or
      `PrimmHayesREF.PlayIdle SitTableChairEatB` once he is seated), say whether a plate
      of food appears on the table in front of him, and roughly where it sits relative to
