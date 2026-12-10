@@ -2968,3 +2968,32 @@ fn a_guests_death_weapon_leaves_the_body_without_a_reference() {
     assert!(w.take_death_weapon(holder, id(PISTOL)).unwrap());
     assert!(!w.take_death_weapon(holder, id(PISTOL)).unwrap(), "nothing left to take");
 }
+
+/// A moveable static (MSTT) with a display name is a base form the crosshair can name
+/// (`BaseData::Static`, #7011: FalloutNV.esm's WWSkeletonOwen 0x0016192C carries FULL
+/// "Owen"); one without a name, or with a blank one, stays out of the base forms as
+/// before, and a static (STAT) keeps only its Editor ID.
+#[test]
+fn only_a_named_moveable_static_is_a_base_form() {
+    const OWEN: u32 = 0x9A0;
+    const NAMELESS: u32 = 0x9A1;
+    const BLANK: u32 = 0x9A2;
+    const ROCK: u32 = 0x9A3;
+    let mstt = [
+        record(b"MSTT", 0, OWEN, &[sub(b"EDID", z("WWSkeletonOwen")), sub(b"FULL", z("Owen")), sub(b"DATA", vec![0])]),
+        record(b"MSTT", 0, NAMELESS, &[sub(b"EDID", z("SkeletonNoName")), sub(b"DATA", vec![0])]),
+        record(b"MSTT", 0, BLANK, &[sub(b"EDID", z("SkeletonBlank")), sub(b"FULL", z(" ")), sub(b"DATA", vec![0])]),
+    ]
+    .concat();
+    let stat = record(b"STAT", 0, ROCK, &[sub(b"EDID", z("RockPile01"))]);
+    let bytes = [tes4(), top(b"STAT", &stat), top(b"MSTT", &mstt)].concat();
+    let plugins = vec![Plugin::parse(&bytes, "mstt.esm".into()).unwrap()];
+    let lo = LoadOrder::new(&plugins).unwrap();
+    let forms = FormStore::build(&lo, &schema());
+    let owen = forms.get(id(OWEN)).expect("a named moveable static is a base form");
+    assert_eq!((owen.name.as_deref(), &owen.data, &owen.sig), (Some("Owen"), &BaseData::Static, b"MSTT"));
+    assert!(forms.get(id(NAMELESS)).is_none(), "a moveable static without a name is not");
+    assert!(forms.get(id(BLANK)).is_none(), "nor one with a blank name");
+    assert!(forms.get(id(ROCK)).is_none(), "a static is never a base form");
+    assert_eq!(forms.sig(id(NAMELESS)), Some(*b"MSTT"), "its type is still known");
+}

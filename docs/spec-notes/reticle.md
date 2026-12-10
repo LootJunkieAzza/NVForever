@@ -235,3 +235,26 @@ and unverified native/persistence limits. Other action labels retain their own r
 - Log: `reticle: gun dot`, `reticle: gun cross and dot`, `reticle: dot`, `reticle: no
   crosshair` and `…, fixed` beside §7's lines when what shows changes; `settings:
   crosshair preview <style>: …` when the preview shows or the look changes.
+
+## 9. Named moveable statics (#7011)
+
+- [documented: FalloutNV.esm] 16 of the 241 moveable statics (MSTT) carry a display name
+  (FULL); none of the 6785 statics (STAT) does. Among them the Wild Wasteland skeletons
+  outside Nipton, WWSkeletonOwen (0x0016192C, "Owen") and WWSkeletonBeru (0x0016192D,
+  "Beru"), placed as 0x00161989 and 0x00161988 under the enable parent 0x0016192E (an
+  XMarker whose own parent is WildWastelandEnabler 0x000ED563); the others are stools,
+  dining chairs, shovels, welding guns, a truck trailer door, a dust cloud
+  (RepConFXDustMyst, "RepCon Dust Myst"), vertibirds and MQ04's cups and bottles. An
+  MSTT's only other field is the "On Local Map" flag (DATA): nothing in it says what
+  activating one does.
+- [hypothesis: the player's report R-XMG6RJ8K, "the Skeletons should have names that
+  light up when looking at them"; not captured] The original shows a named moveable
+  static's name under the crosshair with no action, as it does a creature with nothing to
+  say. Observer check 7011-named-moveable-statics asks.
+- Built: a named MSTT is a base form (`fnv_sim::forms::BaseData::Static`; a nameless one,
+  or one with a blank name, is not, as before) and the crosshair shows its name alone
+  (`Action::Name`); E does nothing (`activate …: nothing to do (name only)`), and a
+  script's Activate on one has no default action (`NoDefault`), as before.
+- [design] Only the collision ray names one: its render box is no candidate, so a dust
+  cloud drawn without collision takes no crosshair, and a stool's box does not take it from
+  an item lying on the stool. Log: `target 0x00161989 Owen () by Collision at …`.

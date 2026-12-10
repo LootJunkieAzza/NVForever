@@ -18,6 +18,7 @@ mod crosshair_bars_tests;
 mod crosshair_bed_item_tests;
 mod crosshair_prompt_tests;
 mod crosshair_sleeper_tests;
+mod crosshair_static_name_tests;
 mod crosshair_water_tests;
 mod perk_choice_tests;
 mod recipe_activation_tests;
@@ -37,6 +38,7 @@ const BED: u32 = 0x152;
 const SETTLER: u32 = 0x170; // an NPC
 const NPC: u32 = 0x171; // a living NPC behind bars (#3233)
 const ROBOT: u32 = 0x172; // a creature with nothing to say (#3479)
+const SKELETON: u32 = 0x180; // a named moveable static, as WWSkeletonOwen (#7011)
 const CELL_EXT: u32 = 0x200;
 const CELL_INT: u32 = 0x201;
 const WORLD: u32 = 0x3C;
@@ -53,6 +55,7 @@ const BED_REF: u32 = 0x30A;
 const SETTLER_REF: u32 = 0x30B; // ACHR of SETTLER
 const NPC_REF: u32 = 0x30C; // a living NPC (ACHR of NPC)
 const ROBOT_REF: u32 = 0x30D; // ACRE of ROBOT
+const SKELETON_REF: u32 = 0x30E; // REFR of SKELETON
 
 fn base(id: u32, name: Option<&str>, data: BaseData) -> BaseForm {
     BaseForm { id: FormId(id), sig: *b"MISC", edid: Some(format!("Edid{id:X}")), name: name.map(Into::into), script: None, prompt: None, voice_filter: false, data }
@@ -118,6 +121,7 @@ fn sim() -> SimState {
         base(CHAIR, Some("Chair"), BaseData::Furniture),
         base(LEVER, Some("Lever"), BaseData::Activator),
         base(BED, Some("Bed"), BaseData::Furniture),
+        BaseForm { sig: *b"MSTT", ..base(SKELETON, Some("Owen"), BaseData::Static) },
         BaseForm { sig: *b"NPC_", ..base(SETTLER, Some("Settler"), BaseData::Actor(ActorBase { entries: Vec::new(), attributes: None })) },
         BaseForm { sig: *b"NPC_", ..base(NPC, Some("Rick Lancer"), BaseData::Actor(ActorBase { entries: Vec::new(), attributes: None })) },
         BaseForm { sig: *b"CREA", ..base(ROBOT, Some("Robot"), BaseData::Actor(ActorBase { entries: Vec::new(), attributes: None })) },
@@ -150,7 +154,7 @@ fn sim() -> SimState {
     let box_trigger = PlacedRef { primitive: Some(fnv_sim::refs::Primitive { sphere: false, bounds: [30.0, 25.0, 31.0] }), ..placed(LEVER_TRIGGER_REF, LEVER, CELL_EXT) };
     refs.refs.insert(FormId(ROBOT_REF), PlacedRef { sig: *b"ACRE", ..placed(ROBOT_REF, ROBOT, CELL_EXT) });
     refs.refs.insert(FormId(NPC_REF), PlacedRef { sig: *b"ACHR", ..placed(NPC_REF, NPC, CELL_EXT) });
-    for r in [stim, safe, door, sealed, prompted, hidden, hidden_travel, hidden_prompted, box_trigger, placed(LEVER_REF, LEVER, CELL_EXT), placed(CHEST_REF, CHEST, CELL_EXT), placed(DOOR_DEST, DOOR, CELL_INT), placed(TRIGGER_REF, TRIGGER, CELL_EXT), placed(CHAIR_REF, CHAIR, CELL_EXT), placed(BED_REF, BED, CELL_EXT)] {
+    for r in [stim, safe, door, sealed, prompted, hidden, hidden_travel, hidden_prompted, box_trigger, placed(LEVER_REF, LEVER, CELL_EXT), placed(CHEST_REF, CHEST, CELL_EXT), placed(DOOR_DEST, DOOR, CELL_INT), placed(TRIGGER_REF, TRIGGER, CELL_EXT), placed(CHAIR_REF, CHAIR, CELL_EXT), placed(BED_REF, BED, CELL_EXT), placed(SKELETON_REF, SKELETON, CELL_EXT)] {
         refs.refs.insert(r.id, r);
     }
     let forms: &'static FormStore = Box::leak(Box::new(forms));
