@@ -1892,6 +1892,17 @@ its blows), `crippled-torso-arms` (the player is held).
   style's hold timer (0.5–1.5 s): the "awkward delay". Log `npc combat: … attacks … on the
   run from … units (a lunge, closing at …)`; style summary counts. Smoke
   `combat-ghoul-lunge`.
+- **No lunge at a target backing out of reach** (`npc_combat::lunge_reaches`, #6101)
+  [design]: a lunge's clip carries the creature no nearer than its target's body
+  (`attack_anims::clamp_lunge`) and its legs wait for the clip, so a target moving away
+  gains `speed away × hit time` on it before the `Hit` key. A creature lunges (on the run
+  or within reach) only when that stays within the room between the bodies touching and
+  its strike distance; otherwise it keeps running and strikes with ordinary blows, whose
+  clips do not stop its legs. Before, a feral ghoul lunged from 223 units at a player
+  running backwards (273 units/s), stopped at the body in the clip's first frames, missed,
+  and needed about 3 s to catch up [observed in NVForever: smoke
+  `melee-chases-backing-player`, 5 of 8 blows landed, 2026-12-10]. A standing target, or
+  one coming at it or moving across, is lunged at as before.
 
 ### 18.4 Creatures' weapons (item 39, the nightkin's rebar club)
 
