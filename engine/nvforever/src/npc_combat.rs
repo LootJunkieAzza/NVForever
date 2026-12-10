@@ -1725,6 +1725,11 @@ pub(crate) fn fight(
             if g.ai_off(me) {
                 continue;
             }
+            // SetUnconscious 1 (or knocked out): it does not fight (#7048), as
+            // Game::begin_combat and Game::hostility already treat it as a non-combatant.
+            if g.is_out_cold(me) {
+                continue;
+            }
             // A weapon use being carried out fires instead (`use_weapon`), while the
             // shooter acts on it (`weapon_use_holds_fight`).
             let landing = g.weapon_use(me).is_some_and(|w| shooters.as_deref().is_some_and(|s| s.landing(id, w.seq)));
