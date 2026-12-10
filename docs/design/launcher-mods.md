@@ -82,7 +82,7 @@ come from MO2; its code does not. Only this page changes.
     only `[hypothesis]` (that Steam reads these two names is not checked against a cited
     source here). With the close box ticked, a successful start closes the launcher the way
     Play does when "Close the launcher when the game starts" is on `[design]`. A tool's row
-    shows its arguments, its folder, "Steam app <id>" and "closes the launcher" on its second
+    shows its arguments, its folder, `Steam app <id>` and "closes the launcher" on its second
     line when set.
 
     `tools.txt` (in the launcher home) holds one tool a line,
