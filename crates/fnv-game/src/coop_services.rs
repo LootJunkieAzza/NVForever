@@ -249,29 +249,24 @@ pub fn game_mode_quests_named(data: &GameData, u: UnitId) -> Option<Vec<FormId>>
     Some(out)
 }
 
-/// The quests a unit's StartQuest statements start (`StartQuest Q`, also inside an `if`).
-/// `None` when one starts a quest held in a variable, or names no quest the unit's list
-/// holds: what it starts cannot be told.
+/// The quests a unit's StartQuest statements start (a result script's body and its blocks, also
+/// inside an `if`). `None` when one starts a quest held in a variable, or names no quest the
+/// unit's list holds: what it starts cannot be told.
 fn quests_started(data: &GameData, u: UnitId) -> Option<Vec<FormId>> {
-    fn walk(c: &crate::data::Compiled, body: &[Stmt], out: &mut Vec<FormId>) -> bool {
-        body.iter().all(|st| match st {
-            Stmt::Call { call } if call.opcode == START_QUEST => match call.args.first() {
-                Some(Arg::Ref(r)) => match c.unit.slot(*r) {
-                    Some(RefSlot::Form(f)) => {
-                        out.push(FormId(f));
-                        true
-                    }
-                    _ => false,
-                },
-                _ => false,
-            },
-            Stmt::If { arms, otherwise } => arms.iter().all(|a| walk(c, &a.body, out)) && otherwise.as_deref().is_none_or(|o| walk(c, o, out)),
-            _ => true,
-        })
-    }
     let c = data.unit(u);
     let mut out = Vec::new();
-    c.program.blocks.iter().all(|b| walk(c, &b.body, &mut out)).then_some(out)
+    let mut known = true;
+    c.program.walk(&mut |st| {
+        if let Stmt::Call { call } = st {
+            if call.opcode == START_QUEST {
+                match call.args.first().and_then(|a| if let Arg::Ref(r) = a { c.unit.slot(*r) } else { None }) {
+                    Some(RefSlot::Form(f)) => out.push(FormId(f)),
+                    _ => known = false,
+                }
+            }
+        }
+    });
+    known.then_some(out)
 }
 
 /// Find the doctors (module notes).
@@ -322,7 +317,7 @@ pub fn services(data: &GameData) -> Services {
     let talk_state: BTreeSet<FormId> = data
         .quests
         .iter()
-        .filter(|(_, d)| storyless(d) && script_of(d).is_some_and(|u| data.unit(u).program.blocks.is_empty()))
+        .filter(|(_, d)| storyless(d) && script_of(d).is_some_and(|u| data.unit(u).program.blocks.is_empty() && data.unit(u).program.top.is_empty()))
         .map(|(q, _)| *q)
         .collect();
     let lines = data
