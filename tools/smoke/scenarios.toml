@@ -21374,6 +21374,7 @@ expect = [
   { re = '(?i)dropped reference 0x[0-9A-F]{8} drawn: .*ashpile01\.nif', label = "the pile is drawn" },
   { re = 'script: GSChetRef culled by its critical stage', label = "the body is culled (DisintegrateEnd)" },
   { re = 'collision of dropped 0x[0-9A-F]{8} not added: an ash or goo pile stays where it is made', count = 1, label = "the pile is static: no body, no collision, where it was made (#5909)" },
+  { re = 'ash pile 0x[0-9A-F]{8} put on the ground under it', count = 1, label = "the pile is put on the floor under it, once (#7150)" },
   { text = "grab: nothing under the crosshair to pick up", label = "the grab key, the view on the pile, finds nothing to pick up (#5909)" },
 ]
 forbid = [
@@ -21395,6 +21396,7 @@ run_seconds = 26
 expect = [
   { re = 'ash pile: \S+ \(DefaultAshPile2\) replaces the body of 0x00168D1A', count = 1, label = "one goo pile replaces the Radroach's body" },
   { re = 'collision of dropped 0x[0-9A-F]{8} not added: an ash or goo pile stays where it is made', count = 1, label = "the pile is static: no body, no collision, where the body lay (#5909)" },
+  { re = 'ash pile 0x[0-9A-F]{8} put on the ground under it: .* on terrain', count = 1, label = "the pile is put on the ground under it, once (#7150)" },
 ]
 forbid = [
   { re = 'dropped 0x[0-9A-F]{8} fell through the world', label = "the pile does not fall through the ground" },
