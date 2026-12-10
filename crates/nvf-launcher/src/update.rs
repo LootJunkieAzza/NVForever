@@ -183,8 +183,9 @@ pub fn stale_staging(cache: &Path, current: &str) -> Vec<PathBuf> {
 pub enum AppImage {
     /// Started from the file (its path, the runtime's `APPIMAGE`): the tree is a read-only mount.
     Mounted(PathBuf),
-    /// A tree unpacked with `--appimage-extract` and started as `squashfs-root/AppRun`.
-    Extracted,
+    /// A tree unpacked with `--appimage-extract` and started as `squashfs-root/AppRun` (the
+    /// tree's root, the folder that holds `AppRun`).
+    Extracted(PathBuf),
 }
 
 impl AppImage {
@@ -198,7 +199,10 @@ impl AppImage {
             AppImage::Mounted(_) => {
                 "This is the AppImage, which the launcher does not replace yet: download NVForever-x86_64.AppImage from the release page and put it in place of this one.".into()
             }
-            AppImage::Extracted => {
+            AppImage::Extracted(root) if game.is_some_and(|g| g.contains(root)) => {
+                "This unpacked AppImage is inside the game folder, which NVForever never writes to: unpack the new AppImage, or the .tar.gz, into a folder of its own.".into()
+            }
+            AppImage::Extracted(_) => {
                 "This is an unpacked AppImage, which the launcher does not update: download the new AppImage, or the .tar.gz for a folder the launcher updates, from the release page.".into()
             }
         }
@@ -206,16 +210,41 @@ impl AppImage {
 }
 
 /// Whether the launcher folder `dir` is the AppImage's `usr/lib/nvforever` (the tree's root
-/// holds `AppRun`); `file` is the runtime's `APPIMAGE`, unset when the tree was unpacked.
-pub fn appimage_of(dir: &Path, file: Option<&Path>) -> Option<AppImage> {
-    let tree = dir.ends_with("usr/lib/nvforever") && dir.ancestors().nth(3).is_some_and(|root| root.join("AppRun").is_file());
-    tree.then(|| file.filter(|f| !f.as_os_str().is_empty()).map_or(AppImage::Extracted, |f| AppImage::Mounted(f.to_path_buf())))
+/// holds `AppRun`). `appdir` and `file` are the runtime's `APPDIR` and `APPIMAGE`: the tree is
+/// the mounted file only when `APPDIR` is this tree's root (compared resolved) and `APPIMAGE`
+/// is set; an `APPIMAGE` inherited from another AppImage leaves an unpacked tree unpacked.
+pub fn appimage_of(dir: &Path, appdir: Option<&Path>, file: Option<&Path>) -> Option<AppImage> {
+    let root = dir.ancestors().nth(3).filter(|root| dir.ends_with("usr/lib/nvforever") && root.join("AppRun").is_file())?;
+    let resolved = |p: &Path| fs::canonicalize(p).ok();
+    let ours = appdir.filter(|a| !a.as_os_str().is_empty()).and_then(resolved).is_some_and(|a| Some(a) == resolved(root));
+    Some(match file.filter(|f| ours && !f.as_os_str().is_empty()) {
+        Some(f) => AppImage::Mounted(f.to_path_buf()),
+        None => AppImage::Extracted(root.to_path_buf()),
+    })
 }
 
-/// [`appimage_of`] for this launcher.
+/// A path from the environment variable `name`, when it is set.
+fn env_path(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name).map(PathBuf::from)
+}
+
+/// [`appimage_of`] for the launcher folder `dir` and this process's `APPDIR` and `APPIMAGE`.
+fn appimage_at(dir: &Path) -> Option<AppImage> {
+    appimage_of(dir, env_path("APPDIR").as_deref(), env_path("APPIMAGE").as_deref())
+}
+
+/// [`appimage_of`] for this launcher. It looks at the disk: call it once, at the start.
 pub fn appimage() -> Option<AppImage> {
     let exe = std::env::current_exe().ok()?;
-    appimage_of(exe.parent()?, std::env::var_os("APPIMAGE").map(PathBuf::from).as_deref())
+    appimage_at(exe.parent()?)
+}
+
+/// The mounted tree (the folder holding `AppRun`) this launcher runs from, when it runs from
+/// the AppImage file; `None` for an unpacked tree or any other folder.
+pub fn appimage_mount() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    matches!(appimage_at(dir), Some(AppImage::Mounted(_))).then(|| dir.ancestors().nth(3).map(Path::to_path_buf)).flatten()
 }
 
 /// Whether the launcher in `dir` runs from a release folder the updater may change: not a
@@ -223,8 +252,7 @@ pub fn appimage() -> Option<AppImage> {
 /// and not inside the game's folder (`game`, the one the INI names) or the original game's
 /// user folder ([`guard_write`]).
 pub fn check_install(dir: &Path, game: Option<&GameInstall>) -> Result<(), String> {
-    let file = std::env::var_os("APPIMAGE").map(PathBuf::from);
-    if let Some(a) = appimage_of(dir, file.as_deref()) {
+    if let Some(a) = appimage_at(dir) {
         return Err(a.why_not(game));
     }
     if game.is_some_and(|g| g.contains(dir)) {
@@ -721,7 +749,11 @@ fn finish_pending(install: &Path, game: Option<&GameInstall>) -> Result<Option<S
 /// whole), and the version it installed is returned. With no journal, in a release folder,
 /// the leftovers of a swap cut short before its renames (`*.nvf-new`) and the old running
 /// program moved aside (`*.nvf-old`) are removed.
+/// An AppImage's tree is never touched, journal or not: the gate comes before the journal (#6630).
 pub fn resume_interrupted(install: &Path, game: Option<&GameInstall>) -> Option<Result<String, String>> {
+    if appimage_at(install).is_some() {
+        return None;
+    }
     match pending_journal(install, game) {
         Some(Ok(j)) => Some(commit(install, &j, game).map(|()| j.version.clone())),
         Some(Err(e)) => Some(Err(e)),
@@ -1280,20 +1312,29 @@ mod tests {
         let d = tmp("appimage");
         let lib = d.join("usr").join("lib").join("nvforever");
         put(&lib.join(&programs()[0]), "x");
-        assert_eq!(appimage_of(&lib, None), None, "no AppRun: an ordinary folder");
+        assert_eq!(appimage_of(&lib, Some(&d), None), None, "no AppRun: an ordinary folder");
         put(&d.join("AppRun"), "#!/bin/sh");
         let file = d.join("NVForever-x86_64.AppImage");
-        assert_eq!(appimage_of(&lib, Some(&file)), Some(AppImage::Mounted(file.clone())));
-        assert_eq!(appimage_of(&lib, None), Some(AppImage::Extracted));
-        assert_eq!(appimage_of(&lib, Some(Path::new(""))), Some(AppImage::Extracted));
-        assert_eq!(appimage_of(&d, Some(&file)), None, "the tree's root is not the launcher's folder");
+        let unpacked = Some(AppImage::Extracted(d.clone()));
+        assert_eq!(appimage_of(&lib, Some(&d), Some(&file)), Some(AppImage::Mounted(file.clone())));
+        assert_eq!(appimage_of(&lib, None, None), unpacked);
+        assert_eq!(appimage_of(&lib, Some(&d), Some(Path::new(""))), unpacked);
+        // APPDIR and APPIMAGE inherited from another AppImage: still the unpacked tree.
+        assert_eq!(appimage_of(&lib, Some(&d.join("other")), Some(&file)), unpacked);
+        assert_eq!(appimage_of(&lib, None, Some(&file)), unpacked);
+        assert_eq!(appimage_of(&d, Some(&d), Some(&file)), None, "the tree's root is not the launcher's folder");
         assert!(AppImage::Mounted(file.clone()).why_not(None).contains("download NVForever-x86_64.AppImage"));
-        assert!(AppImage::Extracted.why_not(None).contains("unpacked AppImage"));
+        assert!(AppImage::Extracted(d.clone()).why_not(None).contains("unpacked AppImage"));
         put(&d.join("Data").join("FalloutNV.esm"), "TES4");
         let game = GameInstall::open(&d).unwrap();
         assert!(AppImage::Mounted(file).why_not(Some(&game)).contains("inside the game folder"));
+        assert!(AppImage::Extracted(d.clone()).why_not(Some(&game)).contains("inside the game folder"));
         if std::env::var_os("APPIMAGE").is_none() {
             assert!(check_install(&lib, None).unwrap_err().contains("unpacked AppImage"));
+            // A journal in the tree is left alone: the AppImage gate comes first (B1).
+            put(&journal_path(&lib), "not a journal");
+            assert_eq!(resume_interrupted(&lib, None), None);
+            assert!(journal_path(&lib).exists());
         }
         let _ = fs::remove_dir_all(&d);
     }

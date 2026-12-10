@@ -36,9 +36,8 @@ fn validate(dir: &Path, home: &EngineHome) -> Result<GameInstall, String> {
         e => e.to_string(),
     })?;
     game.check_files().map_err(|e| format!("{e}\n\nVerify the game's files (Steam: Properties, Installed Files) or reinstall the game."))?;
-    // An AppImage's file, not the program inside its mounted tree (fnv_install::running_file).
-    let exe = fnv_install::running_exe();
-    let overlap = check_separation(home, &game, exe.as_deref());
+    // The program, and an AppImage's file beside it (fnv_install::running_files).
+    let overlap = check_separation(home, &game, &fnv_install::running_exes());
     if !overlap.is_empty() {
         return Err(InstallError::Overlap(overlap).to_string());
     }

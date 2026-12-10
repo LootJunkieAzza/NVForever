@@ -62,6 +62,12 @@ struct IniForm {
     close: bool,
 }
 
+/// Whether `path` lies in `tree`, as typed or resolved (the runtime's mount path keeps `TMPDIR`
+/// as given, while the launcher's own path is resolved).
+fn in_tree(path: &Path, tree: &Path) -> bool {
+    path.starts_with(tree) || std::fs::canonicalize(path).is_ok_and(|p| std::fs::canonicalize(tree).is_ok_and(|t| p.starts_with(t)))
+}
+
 impl IniForm {
     /// The form as the INI `text` has it, with the launcher's defaults for keys it lacks.
     fn read(text: &str) -> IniForm {
@@ -81,11 +87,16 @@ impl IniForm {
 
     /// Why this form cannot be saved over `was` (the INI as read), if it cannot. Only a
     /// changed program is checked, so a saved one that went missing (an unplugged drive) does
-    /// not stop the other keys being saved. An empty program clears `Exe`.
-    fn check(&self, was: &IniForm, is_file: impl Fn(&str) -> bool) -> Result<(), String> {
+    /// not stop the other keys being saved. An empty program clears `Exe`. `mount` is the
+    /// running AppImage's mounted tree: a program there goes away when the AppImage closes, and
+    /// another local user could put a file at that path later, so it is refused (#6630).
+    fn check(&self, was: &IniForm, is_file: impl Fn(&str) -> bool, mount: Option<&Path>) -> Result<(), String> {
         let now = self.trimmed();
         if now.exe != was.exe && !now.exe.is_empty() && !is_file(&now.exe) {
             return Err(format!("{} is not a file.", now.exe));
+        }
+        if now.exe != was.exe && mount.is_some_and(|m| in_tree(Path::new(&now.exe), m)) {
+            return Err(format!("{} is inside the running AppImage, which goes away when it closes: leave the box empty to start the AppImage's own game.", now.exe));
         }
         Ok(())
     }
@@ -457,6 +468,10 @@ pub struct App {
     /// Started from the AppImage, the INI's `[Launcher] Exe` names a program outside it: another
     /// NVForever build (a tarball's) starts instead of this AppImage's game (#6630).
     exe_outside_appimage: bool,
+    /// How this launcher runs from the AppImage, looked up once at the start (#6630).
+    appimage: Option<update::AppImage>,
+    /// The AppImage's mounted tree this launcher runs from (the folder holding `AppRun`).
+    appimage_mount: Option<PathBuf>,
     child: Option<Child>,
     // The Benchmark page (#5085, src/bench.rs).
     /// A press of Run while its runs go; `None` when no benchmark runs.
@@ -1004,6 +1019,8 @@ impl App {
             exe: None,
             exe_in_game_folder: false,
             exe_outside_appimage: false,
+            appimage: update::appimage(),
+            appimage_mount: update::appimage_mount(),
             child: None,
             bench: None,
             bench_mine: false,
@@ -1159,7 +1176,7 @@ impl App {
         self.exe_in_game_folder = configured.as_deref().is_some_and(|p| launch::in_game_folder(p, game.as_ref()));
         self.exe = launch::find_game(configured.as_deref(), game.as_ref());
         let here = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf));
-        self.exe_outside_appimage = update::appimage().is_some() && configured.is_some() && self.exe == configured && !here.is_some_and(|h| self.exe.as_deref().is_some_and(|e| e.starts_with(&h)));
+        self.exe_outside_appimage = self.appimage.is_some() && configured.is_some() && self.exe == configured && !here.is_some_and(|h| self.exe.as_deref().is_some_and(|e| e.starts_with(&h)));
         // The game folder may have changed: the Benchmark page looks for its quality presets again.
         self.bench_tiers = None;
         // The DLSS folder is beside the game this INI starts (crate::dlss::folder_for).
@@ -3036,7 +3053,7 @@ impl App {
     fn save_ini_form(&mut self, ctx: &egui::Context) {
         let was = IniForm::read(&self.ini_text);
         let form = self.ini.trimmed();
-        if let Err(e) = form.check(&was, |f| PathBuf::from(f).is_file()) {
+        if let Err(e) = form.check(&was, |f| PathBuf::from(f).is_file(), self.appimage_mount.as_deref()) {
             self.message = Some((e, true));
             return;
         }
@@ -3340,7 +3357,7 @@ impl App {
                 }
                 // Not from the AppImage: its folder is a read-only mount, so the folder could
                 // not be made there (docs/design/install-layout.md).
-                if let Some(f) = s.folder.as_ref().ok().filter(|_| update::appimage().is_none()) {
+                if let Some(f) = s.folder.as_ref().ok().filter(|_| self.appimage.is_none()) {
                     if ui.button("Open dlss folder").on_hover_text("To copy the files in by hand (docs/dlss.md).").clicked() {
                         match nvf_dlss_files::create_dlss_folder(f) {
                             Ok(()) => launch::open_folder(f),
@@ -8609,7 +8626,11 @@ impl App {
         card(ui, |ui| {
             ui.set_width(ui.available_width());
             match &self.exe {
-                Some(p) => ui.label(format!("Starts {}", p.display())),
+                // The mount path goes away at exit: name the AppImage file instead (#6630).
+                Some(p) => match (&self.appimage, &self.appimage_mount) {
+                    (Some(update::AppImage::Mounted(f)), Some(m)) if p.starts_with(m) => ui.label(format!("Starts the game inside {}", f.display())),
+                    _ => ui.label(format!("Starts {}", p.display())),
+                },
                 None => ui.label(RichText::new(format!("{} was not found beside the launcher.", launch::GAME_EXE)).color(BAD)),
             };
             if cfg!(windows) && ui.button("Choose the game program…").clicked() {
@@ -9134,23 +9155,29 @@ mod tests {
         let no = |_: &str| false;
         let yes = |_: &str| true;
         // Nothing changed: nothing checked, the text as it was.
-        assert!(was.check(&was, no).is_ok());
+        assert!(was.check(&was, no, None).is_ok());
         assert_eq!(was.apply(&was, text), text);
         // CloseOnPlay alone, though the saved program is not there now.
         let close = IniForm { close: true, ..was.clone() };
-        assert!(close.check(&was, no).is_ok());
+        assert!(close.check(&was, no, None).is_ok());
         assert_eq!(
             close.apply(&was, text),
             "; mine\n[Game]\nPath=F:\\FNV\n\n[Launcher]\nExe=D:\\gone\\nvforever.exe\nCloseOnPlay=1\n\n[Settings]\nhud-colour=Amber\n"
         );
         // A changed program must be a file; an empty one clears the key.
         let exe = IniForm { exe: " C:\\NVF\\nvforever.exe ".into(), ..was.clone() };
-        assert!(exe.check(&was, no).is_err());
-        assert!(exe.check(&was, yes).is_ok());
+        assert!(exe.check(&was, no, None).is_err());
+        assert!(exe.check(&was, yes, None).is_ok());
         assert!(exe.apply(&was, text).contains("\nExe=C:\\NVF\\nvforever.exe\n"));
         let cleared = IniForm { exe: String::new(), ..was.clone() };
-        assert!(cleared.check(&was, no).is_ok());
+        assert!(cleared.check(&was, no, None).is_ok());
         assert!(cleared.apply(&was, text).contains("\nExe=\n"));
+        // A program inside the running AppImage's mount is refused; elsewhere it is not (#6630).
+        let mount = Path::new("/tmp/.mount_NVForeABC");
+        let mounted = IniForm { exe: "/tmp/.mount_NVForeABC/usr/lib/nvforever/nvforever".into(), ..was.clone() };
+        assert!(mounted.check(&was, yes, Some(mount)).unwrap_err().contains("inside the running AppImage"));
+        assert!(mounted.check(&was, yes, None).is_ok());
+        assert!(exe.check(&was, yes, Some(mount)).is_ok());
         // A file without a [Launcher] section gets one at the end.
         let bare = "[Game]\nPath=F:\\FNV\n";
         let was = IniForm::read(bare);
@@ -9255,7 +9282,7 @@ mod tests {
         assert!(was.start.is_ttw());
         // TTW off: the base game's two lines, nothing else changed.
         let off = IniForm { start: Fields::original(), ..was.clone() };
-        assert!(off.check(&was, |_| false).is_ok());
+        assert!(off.check(&was, |_| false, None).is_ok());
         assert_eq!(off.apply(&was, text), "[General]\nsCharGenQuest=00102037\nsIntroMovie=FNVIntro.bik\n\n[Launcher]\nNews=0\n\n[Settings]\nhud-colour=Amber\n");
         assert_eq!(IniForm::read(&off.apply(&was, text)), off);
         // Another mod's start, from the Custom… window.
