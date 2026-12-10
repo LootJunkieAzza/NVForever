@@ -488,3 +488,73 @@ fn ash_and_goo_piles_are_static_whatever_their_model_says() {
     }
     assert!(!is_static_pile(None));
 }
+
+/// The up axis of a reference at angles `rot`.
+fn up_of(rot: [f32; 3]) -> [f32; 3] {
+    let m = ref_rotation(rot);
+    [m[2], m[5], m[8]]
+}
+
+/// A pile is tilted so its up axis is the ground's normal, at most `PILE_MOST_TILT`, and
+/// keeps its heading; level ground leaves it as it was made (#7150).
+#[test]
+fn a_pile_tilts_to_the_ground_it_lies_on() {
+    use crate::phys::{pile_tilt, PILE_MOST_TILT};
+    let made = [0.0, 0.0, 1.2];
+    assert_eq!(pile_tilt(made, [0.0, 0.0, 1.0]), made);
+    assert_eq!(pile_tilt(made, [0.0, 0.0, 0.0]), made);
+    assert_eq!(pile_tilt(made, [0.3, 0.0, -0.9]), made);
+    // 20 degrees, sloping down towards -x and -y.
+    let a = 20f32.to_radians();
+    let n = [a.sin() * 0.6, a.sin() * 0.8, a.cos()];
+    let up = up_of(pile_tilt(made, n));
+    for i in 0..3 {
+        assert!((up[i] - n[i]).abs() < 1e-4, "{up:?} {n:?}");
+    }
+    // Its forward axis, seen from above, still points the way it was made.
+    let (m0, m1) = (ref_rotation(made), ref_rotation(pile_tilt(made, n)));
+    let (f0, f1) = ([m0[1], m0[4]], [m1[1], m1[4]]);
+    let cross = f0[0] * f1[1] - f0[1] * f1[0];
+    assert!(cross.abs() < 0.05, "heading kept: {f0:?} {f1:?}");
+    // A near wall under its middle tilts it only `PILE_MOST_TILT`.
+    let up = up_of(pile_tilt(made, [0.98, 0.0, 0.2]));
+    assert!((up[2].acos() - PILE_MOST_TILT).abs() < 1e-4, "{up:?}");
+    assert!(up[0] > 0.0 && up[1].abs() < 1e-4, "{up:?}");
+}
+
+/// An ash or goo pile is put on the ground under it, on the bare surface and tilted to
+/// it, and given back to the simulation; with nothing under it, it stays (#7150).
+#[test]
+fn a_pile_is_put_on_the_ground_under_it() {
+    use crate::phys::{PILE_GROUND_BELOW, PILE_MOST_TILT};
+    let mut phys = PhysState::default();
+    // A slab 100 thick, its middle at (100, 100, 0), tilted: its top a slope through (100, 100, 50 / cos).
+    let slab_rot = [0.25, -0.1, 0.0];
+    let slab = RefPose { form_id: 0x500, position: [100.0, 100.0, 0.0], rotation: ref_rotation(slab_rot), scale: 1.0 };
+    phys.world.add_ref(&slab, &[object(Motion::Static, 50.0, Iso::IDENTITY)]);
+    phys.world.update_queries();
+    let n = up_of(slab_rot);
+    let top = 50.0 / n[2];
+    // Made in the air above the slope, and made with its feet a little into it.
+    for z in [top + 40.0, top - 5.0] {
+        let (pos, rot) = phys.pile_on_ground(DROPPED, [100.0, 100.0, z], [0.0, 0.0, 0.7]).expect("ground under it");
+        assert!((pos[2] - top).abs() < 0.05 && pos[0] == 100.0 && pos[1] == 100.0, "{pos:?}, the top at {top}");
+        let up = up_of(rot);
+        assert!(n[2].acos() < PILE_MOST_TILT);
+        for i in 0..3 {
+            assert!((up[i] - n[i]).abs() < 1e-3, "{up:?} {n:?}");
+        }
+    }
+    // Nothing under it within reach: none.
+    assert_eq!(phys.pile_on_ground(DROPPED, [100.0, 100.0, top + PILE_GROUND_BELOW + 50.0], [0.0; 3]), None);
+    assert_eq!(phys.pile_on_ground(DROPPED, [5000.0, 100.0, 0.0], [0.0; 3]), None);
+    // The simulation takes the place.
+    let mut sim = world_with(state(Some(CELL_00), [100.0, 100.0, top + 40.0]));
+    let (pos, rot) = phys.pile_on_ground(DROPPED, [100.0, 100.0, top + 40.0], [0.0; 3]).unwrap();
+    phys.pile_grounds.push((DROPPED, pos, rot));
+    assert_eq!(phys.write_pile_grounds(&mut sim), vec![DROPPED]);
+    let s = sim.peek(FormId(DROPPED)).unwrap();
+    assert_eq!((s.pos, s.rot), (pos, rot));
+    assert!(phys.pile_grounds.is_empty());
+    assert!(phys.write_pile_grounds(&mut sim).is_empty());
+}
