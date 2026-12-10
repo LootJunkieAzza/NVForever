@@ -1803,6 +1803,9 @@ pub fn loading_gate(
     if loading.pipelines_busy != pipelines {
         loading.pipelines_busy = pipelines;
     }
+    if loading.pipelines_waiting != busy_now {
+        loading.pipelines_waiting = busy_now;
+    }
     if std::mem::take(&mut loading.pipeline_cap_note) {
         gate.list_busy();
     }
