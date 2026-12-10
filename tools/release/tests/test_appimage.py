@@ -215,6 +215,30 @@ class MetadataTest(unittest.TestCase):
         for name, pin in pins:
             self.assertEqual(len(pin), 64, name)
 
+    def test_the_tag_rule_takes_every_release_tag_and_nothing_else(self):
+        # The tag goes into sed and appimagetool's VERSION (D3): the repo's tags v0.1.0..v0.9.2
+        # pass, anything with sed or shell syntax does not. Bash's =~ is POSIX ERE, which this
+        # pattern writes the same way as Python's re.
+        script = (ROOT / "tools" / "release" / "appimage.sh").read_text()
+        rule = re.search(r"^TAG_RE='(.*)'$", script, re.M).group(1)
+        good = ["v0.1.0", "v0.2.0", "v0.3.0", "v0.4.0", "v0.5.0", "v0.5.1", "v0.6.0", "v0.7.0", "v0.8.0",
+                "v0.8.1", "v0.9.0", "v0.9.1", "v0.9.2", "v1.0.0-rc.1", "0.0.1"]
+        for tag in good:
+            self.assertRegex(tag, rule)
+        for tag in ["v1/e", "v1.0;id", "v1.0.0/x/e", "v1 0", "", "v1.0-", "vx"]:
+            self.assertNotRegex(tag, rule)
+
+    @unittest.skipUnless(LINUX and shutil.which("bash"), "appimage.sh is a bash script")
+    def test_a_bad_tag_stops_the_build_first(self):
+        with tempfile.TemporaryDirectory() as t:
+            tarball = Path(t) / "x.tar.gz"
+            tarball.write_bytes(b"")
+            r = subprocess.run([str(ROOT / "tools" / "release" / "appimage.sh"), str(tarball), str(Path(t) / "out"), "v1.0/e"],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("is not a release tag", r.stderr)
+            self.assertEqual(list((Path(t) / "out").iterdir()), [])
+
 
 @unittest.skipUnless(LINUX and os.environ.get("NVF_APPIMAGE_BUILD") == "1", "set NVF_APPIMAGE_BUILD=1 (downloads the pinned tools)")
 class BuildTest(unittest.TestCase):

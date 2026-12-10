@@ -8,8 +8,9 @@
 #
 # Downloads appimagetool and the type-2 runtime at pinned releases and checks them by sha256
 # (fails closed: a re-uploaded file stops the build), into $NVF_APPIMAGE_TOOLS (default: a
-# folder under the out dir). appimagetool runs as its own AppImage, extracted, so the build
-# needs no FUSE; it brings its own mksquashfs and desktop-file-validate. The host needs `file`
+# folder under the out dir). appimagetool runs as its own AppImage, extracted afresh into the
+# scratch folder on every run, so the build needs no FUSE; it brings its own mksquashfs and
+# desktop-file-validate. The host needs `file`
 # and, for the AppStream check this script runs itself, `appstreamcli`.
 set -euo pipefail
 
@@ -21,6 +22,9 @@ ID=io.github.lootjunkieazza.NVForever
 # The libraries the programs may take from the system (readelf NEEDED). Anything else is a
 # new host requirement: add it here and to docs/linux-appimage.md, or link it in.
 ALLOWED_NEEDED='^(libc|libm|libdl|libpthread|librt|libgcc_s|ld-linux-x86-64|libasound|libudev|libwayland-client|libssl|libcrypto)\.so'
+# A release tag (v0.1.0, v0.9.2, v1.0.0-rc.1): it goes into sed, the metainfo and appimagetool's
+# VERSION, so nothing else is let through.
+TAG_RE='^v?[0-9]+(\.[0-9]+)*(-[A-Za-z0-9.]+)?$'
 
 die() { echo "appimage.sh: $*" >&2; exit 1; }
 
@@ -30,6 +34,7 @@ mkdir -p "$2"
 out=$(realpath "$2")
 tag=${3:-$(basename "$tarball" | sed -n 's/^NVForever-\(v[^-]*\(-[^x][^-]*\)*\)-x86_64-unknown-linux-gnu\.tar\.gz$/\1/p')}
 [ -n "$tag" ] || die "no tag: pass it as the third argument"
+[[ $tag =~ $TAG_RE ]] || die "the tag \"$tag\" is not a release tag (TAG_RE)"
 here=$(cd "$(dirname "$0")" && pwd)
 tools=${NVF_APPIMAGE_TOOLS:-$out/appimage-tools}
 command -v file >/dev/null || die "the host needs file (appimagetool calls it)"
@@ -45,16 +50,18 @@ fetch() { # url sha256 dest
 mkdir -p "$tools"
 fetch "$APPIMAGETOOL_URL" "$APPIMAGETOOL_SHA256" "$tools/appimagetool-x86_64.AppImage"
 fetch "$RUNTIME_URL" "$RUNTIME_SHA256" "$tools/runtime-x86_64"
-if [ ! -x "$tools/appimagetool/AppRun" ]; then
-    rm -rf "$tools/appimagetool" "$tools/squashfs-root"
-    chmod +x "$tools/appimagetool-x86_64.AppImage"
-    (cd "$tools" && ./appimagetool-x86_64.AppImage --appimage-extract >/dev/null)
-    mv "$tools/squashfs-root" "$tools/appimagetool"
-fi
+# A tree an older version of this script unpacked there is never used again.
+rm -rf "$tools/appimagetool" "$tools/squashfs-root"
 
 # The AppDir, made fresh in a scratch folder: appimagetool rewrites its desktop file.
 work=$(mktemp -d "$out/appdir.XXXXXX")
 trap 'rm -rf "$work"' EXIT
+# appimagetool unpacked each run from the file just checked by sha256, so a changed pin (or a
+# tree changed since) never runs an older tool.
+chmod +x "$tools/appimagetool-x86_64.AppImage"
+(cd "$work" && "$tools/appimagetool-x86_64.AppImage" --appimage-extract >/dev/null)
+mv "$work/squashfs-root" "$work/appimagetool"
+tool="$work/appimagetool"
 appdir="$work/NVForever.AppDir"
 lib="$appdir/usr/lib/nvforever"
 mkdir -p "$lib" "$appdir/usr/share/applications" "$appdir/usr/share/metainfo" \
@@ -102,15 +109,30 @@ for p in nvforever nvforever-launcher nvf-viewer fnvtool; do
     done < <(readelf -d "$lib/$p" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p')
 done
 [ $bad = 0 ] || die "a program needs a library the AppImage does not allow (ALLOWED_NEEDED)"
+# No shipped ELF file may look for libraries outside its own folder tree: every RUNPATH or
+# RPATH entry starts with $ORIGIN (none is set today).
+while IFS= read -r -d '' f; do
+    readelf -h "$f" >/dev/null 2>&1 || continue
+    while read -r paths; do
+        IFS=: read -r -a entries <<<"$paths"
+        for e in "${entries[@]}"; do
+            case $e in
+                '$ORIGIN' | '$ORIGIN/'* | '${ORIGIN}' | '${ORIGIN}/'*) ;;
+                *) echo "appimage.sh: ${f#"$lib/"} has the RUNPATH/RPATH entry \"$e\", outside \$ORIGIN" >&2; bad=1 ;;
+            esac
+        done
+    done < <(readelf -d "$f" | sed -n 's/.*(\(RUNPATH\|RPATH\)).*\[\(.*\)\]/\2/p')
+done < <(find "$lib" -type f -print0)
+[ $bad = 0 ] || die "a shipped program looks for libraries outside the AppImage (RUNPATH/RPATH)"
 
 # The metadata, checked here and not by appimagetool (-n): any warning fails the build, and
 # no network is used. The metainfo file must be named after the desktop file.
 [ -f "$appdir/usr/share/metainfo/$(basename "$appdir/$ID.desktop" .desktop).appdata.xml" ] || die "the metainfo file is not named after the desktop file"
 appstreamcli validate-tree --no-net --explain "$appdir"
-"$tools/appimagetool/usr/bin/desktop-file-validate" "$appdir/$ID.desktop"
+"$tool/usr/bin/desktop-file-validate" "$appdir/$ID.desktop"
 
 dest="$out/NVForever-x86_64.AppImage"
 rm -f "$dest"
-ARCH=x86_64 VERSION="$version" "$tools/appimagetool/AppRun" -n --comp zstd --runtime-file "$tools/runtime-x86_64" "$appdir" "$dest"
+ARCH=x86_64 VERSION="$version" "$tool/AppRun" -n --comp zstd --runtime-file "$tools/runtime-x86_64" "$appdir" "$dest"
 chmod +x "$dest"
 echo "appimage.sh: $dest ($(du -h "$dest" | cut -f1)), version $version"

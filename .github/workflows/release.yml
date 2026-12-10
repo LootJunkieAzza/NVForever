@@ -264,11 +264,18 @@ jobs:
           pattern: archive-*
           path: dist
           merge-multiple: true
+      # Into a folder of its own, then exactly the one file into dist: nothing else the
+      # artifact might hold gets a checksum the updater trusts.
       - uses: actions/download-artifact@v8
         if: needs.appimage.result == 'success'
         with:
           name: appimage-x86_64
-          path: dist
+          path: appimage
+      - name: The AppImage
+        if: needs.appimage.result == 'success'
+        run: |
+          test -f appimage/NVForever-x86_64.AppImage
+          cp appimage/NVForever-x86_64.AppImage dist/
       - name: No AppImage
         if: needs.appimage.result != 'success'
         run: echo "::warning file=.github/workflows/release.yml::The AppImage job ${{ needs.appimage.result }}; this release ships without NVForever-x86_64.AppImage."
