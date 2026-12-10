@@ -3,6 +3,11 @@
 //! game folder is stored relative to it, so a copied home still finds the program. A tool is
 //! started with its arguments as typed; nothing is downloaded or bundled.
 //!
+//! A tool with a Steam app ID or "close the launcher when it starts" set takes two more fields,
+//! `name<TAB>path<TAB>arguments<TAB>folder<TAB>app id<TAB>close`, the last `1` or empty. A tool
+//! with neither keeps the four-field line, so a list stays readable by a launcher that only
+//! knows four fields.
+//!
 //! `<home>/tools-ack.txt` lists, one stored path a line, the programs the player has been told
 //! may change files in the game's `Data` folder: the first Run of each asks first.
 
@@ -10,18 +15,54 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// One outside program: its name on the page, its path, the arguments it is started with and
-/// the folder it starts in (empty: the program's own folder).
+/// the folder it starts in (empty: the program's own folder), the Steam app ID it is started
+/// with (digits, empty: none) and whether starting it closes the launcher.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Tool {
     pub name: String,
     pub path: String,
     pub args: String,
     pub workdir: String,
+    pub app_id: String,
+    pub close: bool,
+}
+
+/// Whether `text` is a Steam app ID a tool can keep: one or more ASCII digits.
+pub fn valid_app_id(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The environment variables a tool is started with: `SteamAppId` and `SteamGameId` set to its
+/// app ID when it has one, none otherwise.
+pub fn tool_env(tool: &Tool) -> Vec<(&'static str, String)> {
+    let id = tool.app_id.trim();
+    if valid_app_id(id) {
+        vec![("SteamAppId", id.to_string()), ("SteamGameId", id.to_string())]
+    } else {
+        Vec::new()
+    }
+}
+
+/// The command that starts `tool`, its program at `path`: its arguments split as `split_args`
+/// does, its folder (`workdir`, already resolved) or else the program's own, and `tool_env`'s
+/// variables. Nothing is started.
+pub fn tool_command(tool: &Tool, path: &Path, workdir: Option<&Path>) -> std::process::Command {
+    let mut command = std::process::Command::new(path);
+    command.args(split_args(&tool.args));
+    if let Some(dir) = workdir {
+        command.current_dir(dir);
+    } else if let Some(parent) = path.parent() {
+        command.current_dir(parent);
+    }
+    for (key, value) in tool_env(tool) {
+        command.env(key, value);
+    }
+    command
 }
 
 /// The tools a `tools.txt` holds, in its order. A missing file is no tools. Lines with a
-/// comment, an empty name or path, or more fields than a line holds are skipped, never guessed
-/// at.
+/// comment, an empty name or path, or more fields than a line holds (six) are skipped, never
+/// guessed at. An app ID that is not digits is read as none.
 pub fn read_tools(text: &str) -> Vec<Tool> {
     let mut out = Vec::new();
     for line in text.lines() {
@@ -30,7 +71,7 @@ pub fn read_tools(text: &str) -> Vec<Tool> {
             continue;
         }
         let fields: Vec<&str> = line.split('\t').collect();
-        if fields.len() > 4 {
+        if fields.len() > 6 {
             continue;
         }
         let name = fields[0].trim();
@@ -43,6 +84,8 @@ pub fn read_tools(text: &str) -> Vec<Tool> {
             path: path.to_string(),
             args: fields.get(2).map_or("", |f| *f).to_string(),
             workdir: fields.get(3).map_or("", |f| f.trim()).to_string(),
+            app_id: fields.get(4).map(|f| f.trim()).filter(|f| valid_app_id(f)).unwrap_or("").to_string(),
+            close: fields.get(5).is_some_and(|f| f.trim() == "1"),
         });
     }
     out
@@ -50,7 +93,7 @@ pub fn read_tools(text: &str) -> Vec<Tool> {
 
 /// `tools` as `tools.txt` writes them, one line each, in the order given. A tool whose name,
 /// path, arguments or folder holds a tab or a line break cannot go on a line: it is left out
-/// rather than written wrong.
+/// rather than written wrong. An app ID that is not digits is written as none.
 pub fn tools_text(tools: &[Tool]) -> String {
     let one_line = |s: &str| !s.contains(['\t', '\n', '\r']);
     let mut out = String::new();
@@ -59,7 +102,12 @@ pub fn tools_text(tools: &[Tool]) -> String {
         if name.is_empty() || path.is_empty() || !one_line(name) || !one_line(path) || !one_line(&tool.args) || !one_line(&tool.workdir) {
             continue;
         }
-        out.push_str(&format!("{}\t{}\t{}\t{}\n", name, path, tool.args.trim(), tool.workdir.trim()));
+        out.push_str(&format!("{}\t{}\t{}\t{}", name, path, tool.args.trim(), tool.workdir.trim()));
+        let app_id = if valid_app_id(tool.app_id.trim()) { tool.app_id.trim() } else { "" };
+        if !app_id.is_empty() || tool.close {
+            out.push_str(&format!("\t{}\t{}", app_id, if tool.close { "1" } else { "" }));
+        }
+        out.push('\n');
     }
     out
 }
@@ -152,7 +200,65 @@ mod tests {
     }
 
     fn tool(name: &str, path: &str, args: &str, workdir: &str) -> Tool {
-        Tool { name: name.into(), path: path.into(), args: args.into(), workdir: workdir.into() }
+        Tool { name: name.into(), path: path.into(), args: args.into(), workdir: workdir.into(), ..Tool::default() }
+    }
+
+    /// A tool with an app ID or the close box set writes six fields; one with neither keeps
+    /// four, as before, and both read back as written.
+    #[test]
+    fn the_steam_id_and_close_fields_round_trip() {
+        let plain = tool("FNVEdit", "FNVEdit.exe", "-FNV", "");
+        let steam = Tool { app_id: "22490".into(), ..tool("GECK", "GECK.exe", "", "") };
+        let closes = Tool { close: true, ..tool("Wrye", "/opt/wrye", "", "Data") };
+        let both = Tool { app_id: "22490".into(), close: true, ..tool("Both", "b.exe", "-x", "") };
+        let tools = vec![plain, steam, closes, both];
+        let text = tools_text(&tools);
+        assert_eq!(text, "FNVEdit\tFNVEdit.exe\t-FNV\t\nGECK\tGECK.exe\t\t\t22490\t\nWrye\t/opt/wrye\t\tData\t\t1\nBoth\tb.exe\t-x\t\t22490\t1\n");
+        assert_eq!(read_tools(&text), tools);
+        // An app ID that is not digits is not written.
+        assert_eq!(tools_text(&[Tool { app_id: "22a".into(), ..tool("A", "a.exe", "", "") }]), "A\ta.exe\t\t\n");
+    }
+
+    #[test]
+    fn four_five_and_six_field_lines_read() {
+        // An older list: four fields, no app ID, no close.
+        assert_eq!(read_tools("A\ta.exe\t-x\tData\n"), [tool("A", "a.exe", "-x", "Data")]);
+        assert_eq!(read_tools("A\ta.exe\t\t\t22490\n"), [Tool { app_id: "22490".into(), ..tool("A", "a.exe", "", "") }]);
+        assert_eq!(read_tools("A\ta.exe\t\t\t\t1\n"), [Tool { close: true, ..tool("A", "a.exe", "", "") }]);
+        // Seven fields is more than a line holds: skipped.
+        assert!(read_tools("A\ta.exe\t\t\t22490\t1\textra\n").is_empty());
+        // An app ID that is not digits reads as none; the rest of the line still reads.
+        assert_eq!(read_tools("A\ta.exe\t\t\t22a90\t1\n"), [Tool { close: true, ..tool("A", "a.exe", "", "") }]);
+        assert_eq!(read_tools("A\ta.exe\t\t\t-1\t\n"), [tool("A", "a.exe", "", "")]);
+    }
+
+    #[test]
+    fn app_ids_are_digits_only() {
+        assert!(valid_app_id("22490"));
+        assert!(!valid_app_id(""));
+        assert!(!valid_app_id("22 490"));
+        assert!(!valid_app_id("+22490"));
+        assert!(!valid_app_id("２２"));
+    }
+
+    /// The built command carries the arguments, the folder and, with an app ID, both Steam
+    /// variables; without one it sets none. Nothing is started.
+    #[test]
+    fn the_tool_command_gets_its_folder_arguments_and_steam_variables() {
+        let path = Path::new("/opt/tools/edit");
+        let with = Tool { app_id: "22490".into(), ..tool("E", "/opt/tools/edit", "-a \"b c\"", "") };
+        let command = tool_command(&with, path, Some(Path::new("/srv/work")));
+        assert_eq!(command.get_program(), path.as_os_str());
+        assert_eq!(command.get_args().collect::<Vec<_>>(), ["-a", "b c"]);
+        assert_eq!(command.get_current_dir(), Some(Path::new("/srv/work")));
+        let envs: Vec<_> = command.get_envs().map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|v| v.to_string_lossy().into_owned()))).collect();
+        assert_eq!(envs.len(), 2);
+        assert!(envs.contains(&("SteamAppId".into(), Some("22490".into()))));
+        assert!(envs.contains(&("SteamGameId".into(), Some("22490".into()))));
+        // No app ID: no variables, and the program's own folder.
+        let without = tool_command(&tool("E", "/opt/tools/edit", "", ""), path, None);
+        assert_eq!(without.get_envs().count(), 0);
+        assert_eq!(without.get_current_dir(), Some(Path::new("/opt/tools")));
     }
 
     #[test]
@@ -169,7 +275,7 @@ mod tests {
     #[test]
     fn what_a_line_cannot_hold_is_skipped() {
         // A comment, a blank line, a line with no path and one with too many fields.
-        assert!(read_tools("# Tools.\n\nFNVEdit\nFNVEdit\ta\tb\tc\td\n").is_empty());
+        assert!(read_tools("# Tools.\n\nFNVEdit\nFNVEdit\ta\tb\tc\td\te\tf\n").is_empty());
         // A tab in a field would split the tool in two: it is left out.
         assert!(tools_text(&[tool("A\tB", "a.exe", "", "")]).is_empty());
         assert!(tools_text(&[tool("A", "a.exe", "x\ty", "")]).is_empty());
