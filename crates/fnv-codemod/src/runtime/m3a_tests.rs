@@ -8,7 +8,7 @@ use fnv_game::{
     code_mod::{Event, MAX_QUEUED_GAMEPLAY_EVENTS},
     combat::HitInfo,
     experience,
-    vats::VatsShot,
+    vats::{VatsShot, VATS_ACTION_ATTACK},
 };
 use fnv_sim::FormId;
 use std::{fs, path::Path};
@@ -219,6 +219,7 @@ fn m3a_wasm_permissions_events_hooks_config_and_ui() {
         condition: None,
         success: false,
         height: 0.0,
+        action: VATS_ACTION_ATTACK,
     };
     let mut control = fixture.game();
     assert_eq!(
