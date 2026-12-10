@@ -10,7 +10,9 @@
 //!   the glows `StatsGlow:0`, `ItemsGlow:0` and `DataGlow:0` (the same places, a little
 //!   above them): STATS, ITEMS, DATA from the elbow out.
 //! - The screen's texture coordinates run from 0 to about 0.75 both ways (u −0.010 to
-//!   0.753, v 0.002 to 0.762) over a 4:3 shape [observed]. The canvas fills 0.8 of the
+//!   0.753, v 0.002 to 0.762) over a 4:3 shape [observed: Blade17 staged Fallout -
+//!   Meshes.bsa, read-only extraction and fnvtool NIF decode of pipboyarm.nif and
+//!   pipboyarmfemale.nif, 56 screen UVs each; common bounds]. The canvas fills 0.8 of the
 //!   texture each way, as a 1024 × 768 canvas in the top left of a 1280 × 960 image
 //!   [observed: fitted to the owner's ITEMS screenshot, where the menus are 1.07 times
 //!   as wide and 1.10 times as high as a fill of 0.75 gave]; so the screen shows the
@@ -18,9 +20,8 @@
 //!   (`nvf_play::pipboy::TARGET`) is laid out the same way.
 //!   A screen mesh whose texture-coordinate span falls outside that stock span is not
 //!   the game's own model (the bounds test `pipboy_controls.rs` makes, at the same
-//!   tolerance): only then does the canvas instead fit the inner glass at origin
-//!   (0.04, 0.03) and extent 0.72 [design], with the same transform for picking. The
-//!   stock fit above is unchanged.
+//!   tolerance): only then does the canvas fit the UV bounds with a 5% inset on
+//!   each edge [design], with the same transform for picking. The stock fit is unchanged.
 //! - The screen with the menus is drawn unlit, as a lit display [hypothesis], in the
 //!   original's amber (`SCREEN_TINT`, fitted). The game's `fBrightenPipboy=1.3`
 //!   [documented: `Fallout_default.ini` `[InterfaceFX]`] is not applied as such: what it
@@ -75,14 +76,12 @@ pub const UV_EXTENT: f32 = 0.8;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct ScreenFit {
     origin: Vec2,
-    extent: f32,
+    extent: Vec2,
 }
 
 impl ScreenFit {
     /// The game's own model: the fitted 0.8 fill from the texture origin [observed, module docs].
-    pub const STOCK: Self = Self { origin: Vec2::ZERO, extent: UV_EXTENT };
-    /// A modded screen mesh: fit within the inner glass [design].
-    const MODDED: Self = Self { origin: Vec2::new(0.04, 0.03), extent: 0.72 };
+    pub const STOCK: Self = Self { origin: Vec2::ZERO, extent: Vec2::splat(UV_EXTENT) };
     /// The stock screen's UV span, least and most corner [observed, module docs].
     const STOCK_UV: [Vec2; 2] = [Vec2::new(-0.010, 0.002), Vec2::new(0.753, 0.762)];
     /// How far a mesh's UV span may stray from the stock one (`pipboy_controls.rs`).
@@ -98,14 +97,28 @@ impl ScreenFit {
 
     /// The fit for a screen mesh's texture coordinates: stock unless their span is not the stock span.
     pub fn from_uvs(uvs: &[Vec2]) -> Self {
-        if uvs.is_empty() {
+        if uvs.is_empty() || uvs.iter().any(|uv| !uv.is_finite()) {
             return Self::STOCK;
         }
         let (lo, hi) = uvs.iter().fold((Vec2::INFINITY, Vec2::NEG_INFINITY), |(lo, hi), u| (lo.min(*u), hi.max(*u)));
-        if (lo - Self::STOCK_UV[0]).abs().max_element() > Self::STOCK_UV_WITHIN || (hi - Self::STOCK_UV[1]).abs().max_element() > Self::STOCK_UV_WITHIN {
-            Self::MODDED
-        } else {
+        let span = hi - lo;
+        // [design] Reject unusable or numerically unstable bounds before division.
+        if !span.is_finite() || span.min_element() <= 1e-5 {
+            return Self::STOCK;
+        }
+        if (lo - Self::STOCK_UV[0]).abs().max_element() <= Self::STOCK_UV_WITHIN && (hi - Self::STOCK_UV[1]).abs().max_element() <= Self::STOCK_UV_WITHIN {
+            return Self::STOCK;
+        }
+        // [design] Leave five percent of each axis on each side for the bezel.
+        let fit = Self { origin: lo + span * 0.05, extent: span * 0.9 };
+        // [design] Bound float cancellation: reserve at least 4096 distinguishable
+        // steps across each axis, including at large translated UV offsets.
+        if (fit.origin.abs() / fit.extent).max_element() > 2048.0 { return Self::STOCK; }
+        let scale = (CANVAS / TARGET.as_vec2()) / fit.extent;
+        if !fit.origin.is_finite() || !fit.extent.is_finite() || !scale.is_finite() || !(fit.origin * scale).is_finite() || !((fit.origin + fit.extent).cmpgt(fit.origin)).all() {
             Self::STOCK
+        } else {
+            fit
         }
     }
 
@@ -124,6 +137,23 @@ impl ScreenFit {
     fn uv_transform(self) -> bevy::math::Affine2 {
         let scale = (CANVAS / TARGET.as_vec2()) / self.extent;
         bevy::math::Affine2::from_scale_angle_translation(scale, 0.0, -self.origin * scale)
+    }
+}
+
+/// Cache immutable CPU mesh allocations; a replacement Arc gets a fresh fit.
+/// Retention is bounded even across repeated rig replacements.
+#[derive(Default)]
+pub(crate) struct FitCache(Vec<(Arc<Mesh>, ScreenFit)>);
+
+impl FitCache {
+    fn get(&mut self, mesh: &Arc<Mesh>) -> ScreenFit {
+        if let Some((_, fit)) = self.0.iter().find(|(old, _)| Arc::ptr_eq(old, mesh)) {
+            return *fit;
+        }
+        let fit = ScreenFit::from_mesh(mesh);
+        if self.0.len() == 8 { self.0.remove(0); }
+        self.0.push((mesh.clone(), fit));
+        fit
     }
 }
 
@@ -621,14 +651,27 @@ pub(crate) fn show_screen(
     mut materials: ResMut<Assets<NifMaterial>>,
     mut swapped: Local<Swapped>,
     worn: Option<ResMut<MenusWorn>>,
-    meshes: Query<(&PipBoyPart, &PartMesh)>,
+    meshes: Query<&PartMesh>,
+    inherited: Query<&InheritedVisibility>,
+    mut fit_cache: Local<FitCache>,
 ) {
     let Some(screen) = screen else { return };
     let model_has_screen = parts.iter().any(|(_, p, _)| *p == PipBoyPart::Screen);
     let mask = mask.as_deref().map_or(0, |mask| mask.0);
-    let eligible = |e| mask == 0 || !visibility.get(e).ok().and_then(|(_, shape, _, _)| shape).is_some_and(|shape| shape.hidden(mask));
+    let eligible = |e| {
+        let Ok((v, shape, _, _)) = visibility.get(e) else { return true };
+        if shape.is_some_and(|shape| shape.hidden(mask)) { return false; }
+        match shape.and_then(BipedShape::unmasked_visibility) {
+            Some(Visibility::Hidden) => false,
+            Some(Visibility::Visible) => true,
+            Some(Visibility::Inherited) => parents.get(e).ok().and_then(|(parent, _)| parent)
+                .and_then(|parent| inherited.get(parent.parent()).ok()).is_none_or(|v| v.get()),
+            None => *v != Visibility::Hidden && inherited.get(e).ok().is_none_or(|v| v.get()),
+        }
+    };
     // [design: this file] Compare Copied.source after resolving any Stealth Boy copy.
-    let fit = meshes.iter().find(|(p, _)| **p == PipBoyPart::Screen).map_or(ScreenFit::STOCK, |(_, m)| ScreenFit::from_mesh(&m.0));
+    let fit = parts.iter().find(|(e, p, _)| **p == PipBoyPart::Screen && eligible(*e))
+        .and_then(|(e, _, _)| meshes.get(e).ok()).map_or(ScreenFit::STOCK, |m| fit_cache.get(&m.0));
     if wear_materials((screen.on_model, eligible, fit), pip.warming.is_none(), &screen.image, &mut parts, &mut field, &mut materials, &mut swapped) {
         pip.invalidate_warm();
     }
@@ -889,12 +932,12 @@ pub(crate) fn pointer_pose(mesh: &Mesh, joints: Option<&[Mat4]>, world: Mat4) ->
     shape.points.iter().all(|p|p.is_finite()).then_some(shape)
 }
 
-fn touch_canvas(cam:&Camera,at:&GlobalTransform,posed:&[(PipBoyPart,Posed,bool)],position:Vec2)->Option<Vec2> {
+fn touch_canvas(cam:&Camera,at:&GlobalTransform,posed:&[(PipBoyPart,Posed,bool,ScreenFit)],position:Vec2)->Option<Vec2> {
     let ray=cam.viewport_to_world(at,position).ok()?;
-    let hit=posed.iter().filter(|(_,_,visible)|*visible).filter_map(|(part,mesh,_)|
-        mesh.hit(ray.origin,Vec3::from(ray.direction)).map(|(distance,uv)|(distance,*part,uv)))
+    let hit=posed.iter().filter(|(_,_,visible,_)|*visible).filter_map(|(part,mesh,_,fit)|
+        mesh.hit(ray.origin,Vec3::from(ray.direction)).map(|(distance,uv)|(distance,*part,uv,*fit)))
         .min_by(|a,b|a.0.total_cmp(&b.0));
-    match hit {Some((_,PipBoyPart::Screen,uv))=>posed.iter().find(|(p,_,_)|*p==PipBoyPart::Screen).map_or(ScreenFit::STOCK,|s|ScreenFit::from_uvs(&s.1.uvs)).canvas_point(uv),_=>None}
+    match hit {Some((_,PipBoyPart::Screen,uv,fit))=>fit.canvas_point(uv),_=>None}
 }
 #[cfg(any(target_os="android",test))]
 type MapPublication<'w,'s> = (
@@ -1000,7 +1043,7 @@ fn follow_pointer(
     binds: Res<Assets<SkinnedMeshInverseBindposes>>,
     mouse: nvf_play::pad::ActionButtons<MouseButton>,
     mut aid: ResMut<PipBoyAid>,
-    (mut aid_over, mut settle): (Local<Option<Page>>, Local<FaceSettle>),
+    (mut aid_over, mut settle, mut fit_cache): (Local<Option<Page>>, Local<FaceSettle>, Local<FitCache>),
     mut out: MessageWriter<PipBoyInput>,
     (changed, pad_pointer, mut touch, overlay): TouchPointerInput<'_>,
     #[cfg(any(target_os = "android", test))] mut geometry: Option<ResMut<crate::touch::pipboy_model::Geometry>>,
@@ -1040,7 +1083,7 @@ fn follow_pointer(
     #[cfg(any(target_os = "android", test))]
     let model_presented = map_windows.single().ok().is_some_and(|primary|
         crate::touch::pipboy_model::Geometry::camera_presented(cam, _map_target, primary));
-    let posed: Vec<(PipBoyPart, Posed, bool)> = parts
+    let posed: Vec<(PipBoyPart, Posed, bool, ScreenFit)> = parts
         .iter()
         .filter(|(_, p, ..)| matches!(p, PipBoyPart::Screen | PipBoyPart::Button(_)) || (cfg!(any(target_os = "android", test)) && matches!(p, PipBoyPart::ScrollKnob)))
         .filter(|(_, _, _, _, _, shape)| !slot_hidden(*shape))
@@ -1081,7 +1124,8 @@ fn follow_pointer(
             }
             #[cfg(not(any(target_os = "android", test)))]
             let _ = camera_entity;
-            Some((*p, shape, touch_visible))
+            let fit = if *p == PipBoyPart::Screen { fit_cache.get(&mesh.0) } else { ScreenFit::STOCK };
+            Some((*p, shape, touch_visible, fit))
         })
         .collect();
     // The live Pip-Boy's arm is turned until its screen faces the eye (`GlanceFace`): the screen's posed normal
@@ -1090,7 +1134,7 @@ fn follow_pointer(
         // It turns while the arm comes up too, so that the screen already faces the eye when the arm is in view.
         let up = pip.phase == nvf_play::pipboy::Phase::Up;
         let turning = pip.live && (up || pip.phase == nvf_play::pipboy::Phase::Raising);
-        let screen_shape = posed.iter().find(|(p, ..)| *p == PipBoyPart::Screen).map(|(_, s, _)| s);
+        let screen_shape = posed.iter().find(|(p, ..)| *p == PipBoyPart::Screen).map(|(_, s, _, _)| s);
         // A screen spawned since the last look (the arm rebuilt for a change of clothes, `player_body::ensure_body`)
         // has not been placed yet: its transform and its bones' are the identity until the frame's propagation, so
         // its triangles lie about the world's origin. It is not measured until it is posed (`FaceSettle`).
@@ -1146,8 +1190,8 @@ fn follow_pointer(
     // Where the pointer is: the test aid's target, else the window's pointer.
     let target = aid.target.and_then(|t| {
         let world = match t {
-            AidTarget::Button(page) => posed.iter().find(|(p, ..)| *p == PipBoyPart::Button(page)).and_then(|(_, s, _)| s.middle()),
-            AidTarget::Canvas(c) => posed.iter().find(|(p, ..)| *p == PipBoyPart::Screen).and_then(|(_, s, _)| s.at_uv(ScreenFit::from_uvs(&s.uvs).screen_uv(c))),
+            AidTarget::Button(page) => posed.iter().find(|(p, _, visible, _)| *visible && *p == PipBoyPart::Button(page)).and_then(|(_, s, _, _)| s.middle()),
+            AidTarget::Canvas(c) => posed.iter().find(|(p, _, visible, _)| *visible && *p == PipBoyPart::Screen).and_then(|(_, s, _, fit)| s.at_uv(fit.screen_uv(c))),
         }?;
         cam.world_to_viewport(at, world).ok()
     });
@@ -1162,12 +1206,12 @@ fn follow_pointer(
         else if aid.target.is_some() { target } else { window.cursor_position().filter(|_| !sleeping) };
     if let Some(ray) = cursor.and_then(|c| cam.viewport_to_world(at, c).ok()) {
     let (origin, dir) = (ray.origin, Vec3::from(ray.direction));
-    let hit = posed.iter().filter_map(|(p, s, _)| s.hit(origin, dir).map(|(t, uv)| (t, *p, uv))).min_by(|a, b| a.0.total_cmp(&b.0));
+    let hit = posed.iter().filter(|(_, _, visible, _)| *visible).filter_map(|(p, s, _, fit)| s.hit(origin, dir).map(|(t, uv)| (t, *p, uv, *fit))).min_by(|a, b| a.0.total_cmp(&b.0));
     let clicked = !changed.as_ref().is_some_and(|changed| changed.0)
         && (mouse.just_pressed(MouseButton::Left) || (aid.click == 3 && matches!(aid.target, Some(AidTarget::Button(_)))));
     match hit {
-        Some((_, PipBoyPart::Screen, uv)) => screen.pointer = posed.iter().find(|(p, ..)| *p == PipBoyPart::Screen).map_or(ScreenFit::STOCK, |(_, s, _)| ScreenFit::from_uvs(&s.uvs)).canvas_point(uv),
-        Some((_, PipBoyPart::Button(page), _)) => {
+        Some((_, PipBoyPart::Screen, uv, fit)) => screen.pointer = fit.canvas_point(uv),
+        Some((_, PipBoyPart::Button(page), _, _)) => {
             if aid.target.is_some() {
                 // What the hover-only smoke step needs said: the pointer did reach it.
                 if was_over != Some(page) {
@@ -1191,7 +1235,7 @@ fn follow_pointer(
         use nvf_play::pipboy::data::touch_map::{Presentation,Projection,ProjectionStamp};
         let projection=(|| {
             if pip.phase!=nvf_play::pipboy::Phase::Up || pip.page!=Page::Data || pip.tab()>1
-                || !posed.iter().any(|(part,_,visible)|*part==PipBoyPart::Screen && *visible) {return None;}
+                || !posed.iter().any(|(part,_,visible,_)|*part==PipBoyPart::Screen && *visible) {return None;}
             let live=geometry.as_deref()?;
             if live.screen.is_none() || map_parts.iter().any(|(entity,part)|
                 matches!(part,PipBoyPart::Screen|PipBoyPart::Button(_)|PipBoyPart::ScrollKnob)
@@ -1354,7 +1398,8 @@ pub(crate) mod tests {
         assert_eq!(ScreenFit::from_uvs(&[]), ScreenFit::STOCK);
         // A modded mesh, its UV span outside the stock one: the inner-glass fit, an exact inverse.
         let fit = ScreenFit::from_uvs(&[Vec2::ZERO, Vec2::ONE]);
-        assert_eq!(fit, ScreenFit::MODDED);
+        assert!((fit.origin - Vec2::splat(0.05)).length() < 1e-6);
+        assert!((fit.extent - Vec2::splat(0.9)).length() < 1e-6);
         assert_eq!(fit.canvas_point(fit.origin), Some(Vec2::ZERO));
         assert_eq!(fit.canvas_point(Vec2::ZERO), None);
         let frame = nvf_play::pipboy::frame::MAIN;
@@ -1364,6 +1409,49 @@ pub(crate) mod tests {
             assert!(fit.canvas_point(uv).unwrap().distance(point) < 0.001);
             assert!(material.base.uv_transform.transform_point2(uv).distance(point / TARGET.as_vec2()) < 0.001);
         }
+    }
+
+    #[test]
+    fn screen_fit_uses_each_axis_and_rejects_bad_bounds() {
+        // Both stock arms have these measured bounds; exercise the mesh entry point too.
+        let stock = [[-0.010453255, 0.0019693971], [0.75292575, 0.7624793]];
+        { // The source measurement is common to both stock arms.
+            let mut mesh = Mesh::new(bevy::render::render_resource::PrimitiveTopology::TriangleList, default());
+            mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, stock.to_vec());
+            assert_eq!(ScreenFit::from_mesh(&mesh), ScreenFit::STOCK);
+            assert_eq!(menus_material(&NifMaterial::default(), Handle::default(), ScreenFit::from_mesh(&mesh)).base.uv_transform, ScreenFit::STOCK.uv_transform());
+        }
+        for (lo, hi) in [(Vec2::new(-0.3, 0.2), Vec2::new(1.7, 0.7)), (Vec2::new(0.2, -0.6), Vec2::new(0.7, 1.4))] {
+            let fit = ScreenFit::from_uvs(&[lo, hi]);
+            let span = hi - lo;
+            assert!(fit.origin.distance(lo + span * 0.05) < 1e-6);
+            assert!(fit.extent.distance(span * 0.9) < 1e-6);
+            let material = menus_material(&NifMaterial::default(), Handle::default(), fit);
+            for point in [Vec2::ZERO, CANVAS * 0.25, CANVAS * 0.8] {
+                let uv = fit.screen_uv(point);
+                assert!(fit.canvas_point(uv).unwrap().distance(point) < 0.001);
+                assert!(material.base.uv_transform.transform_point2(uv).distance(point / TARGET.as_vec2()) < 0.001);
+            }
+        }
+        for bad in [vec![], vec![Vec2::ZERO, Vec2::new(f32::NAN, 1.0)], vec![Vec2::ZERO, Vec2::new(f32::INFINITY, 1.0)], vec![Vec2::ZERO, Vec2::new(0.0, 1.0)], vec![Vec2::splat(-f32::MAX), Vec2::splat(f32::MAX)], vec![Vec2::new(10_000_000.0, 0.0), Vec2::new(10_000_002.0, 1.0)]] {
+            assert_eq!(ScreenFit::from_uvs(&bad), ScreenFit::STOCK);
+        }
+    }
+
+    #[test]
+    fn screen_fit_cache_refreshes_when_the_cpu_mesh_is_replaced() {
+        let mesh = |lo: [f32; 2], hi: [f32; 2]| {
+            let mut m = Mesh::new(bevy::render::render_resource::PrimitiveTopology::TriangleList, default());
+            m.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![lo, hi]);
+            Arc::new(m)
+        };
+        let first = mesh([0.0, 0.0], [1.0, 1.0]);
+        let second = mesh([0.2, 0.3], [0.7, 1.3]);
+        let mut cache = FitCache::default();
+        let original = cache.get(&first);
+        assert_eq!(cache.get(&first), original);
+        assert_ne!(cache.get(&second), original);
+        assert_eq!(cache.get(&second), ScreenFit::from_mesh(&second));
     }
 
     fn surface(colour: Color) -> NifMaterial {
@@ -1675,7 +1763,7 @@ pub(crate) mod tests {
         let mesh = square();
         let glows = Page::ALL.map(|page| {
             let x = page.index() as f32 * 3.0 - 3.0;
-            world.spawn((PipBoyPart::Button(page), PartMesh(mesh.clone()), GlobalTransform::from_translation(Vec3::new(x, 0.0, -10.0))));
+            world.spawn((PipBoyPart::Button(page), PartMesh(mesh.clone()), GlobalTransform::from_translation(Vec3::new(x, 0.0, -10.0)), Visibility::Visible, InheritedVisibility::VISIBLE));
             world.spawn((PipBoyPart::Glow(page), MeshMaterial3d::<NifMaterial>::default(), Visibility::Inherited)).id()
         });
         world.resource_mut::<PipBoy>().page = Page::Items;
@@ -1712,6 +1800,61 @@ pub(crate) mod tests {
         }
         app.world_mut().spawn((PipBoyPart::Screen,PartMesh(square()),GlobalTransform::from(Transform::from_xyz(0.0,2.0,-10.0).with_scale(Vec3::new(3.0,2.0,1.0))),Visibility::Visible,InheritedVisibility::VISIBLE));
         app
+    }
+
+    #[test]
+    fn screen_fit_follows_visible_rendered_and_hit_meshes() {
+        let (mut app, _) = pointer_app();
+        app.insert_resource(FrameBipedMask(1));
+        app.world_mut().resource_mut::<PipBoy>().frame = Frame::Device;
+        let mut moved = (*square()).clone();
+        moved.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.2f32, -0.3], [0.7, -0.3], [0.7, 1.7], [0.2, 1.7]]);
+        let moved = Arc::new(moved);
+        let own = app.world_mut().resource_mut::<Assets<NifMaterial>>().add(surface(Color::WHITE));
+        let hidden = app.world_mut().spawn((PipBoyPart::Screen, PartMesh(square()), MeshMaterial3d(own.clone()), BipedShape::new(1), Visibility::Visible, InheritedVisibility::VISIBLE, GlobalTransform::from_xyz(0.0, 0.0, -8.0))).id();
+        let visible = app.world_mut().spawn((PipBoyPart::Screen, PartMesh(moved.clone()), MeshMaterial3d(own.clone()), BipedShape::new(2), Visibility::Visible, InheritedVisibility::VISIBLE, GlobalTransform::from_xyz(0.0, 0.0, -10.0))).id();
+        let canvas = CANVAS * 0.4;
+        app.world_mut().resource_mut::<PipBoyAid>().target = Some(AidTarget::Canvas(canvas));
+        frame(&mut app);
+        let material = app.world().get::<MeshMaterial3d<NifMaterial>>(visible).unwrap().0.clone();
+        let fit = ScreenFit::from_mesh(&moved);
+        assert_eq!(app.world().resource::<Assets<NifMaterial>>().get(&material).unwrap().base.uv_transform, fit.uv_transform());
+        assert_eq!(app.world().get::<MeshMaterial3d<NifMaterial>>(hidden).unwrap().0, own);
+        assert!(app.world().resource::<PipBoyScreen>().pointer.unwrap().distance(canvas) < 0.01);
+        // Replacing the mesh while open must update material and input together.
+        app.world_mut().entity_mut(visible).insert(PartMesh(square()));
+        frame(&mut app);
+        let material = app.world().get::<MeshMaterial3d<NifMaterial>>(visible).unwrap().0.clone();
+        assert_eq!(app.world().resource::<Assets<NifMaterial>>().get(&material).unwrap().base.uv_transform, ScreenFit::from_mesh(&square()).uv_transform());
+        assert!(app.world().resource::<PipBoyScreen>().pointer.unwrap().distance(canvas) < 0.01);
+        app.world_mut().entity_mut(visible).insert(Visibility::Hidden);
+        frame(&mut app);
+        assert!(app.world().resource::<PipBoyScreen>().pointer.is_none());
+        assert_eq!(app.world().get::<MeshMaterial3d<NifMaterial>>(visible).unwrap().0, own);
+    }
+
+    #[test]
+    fn nearest_visible_screen_keeps_its_own_fit_for_touch() {
+        let mut camera = Camera::default();
+        camera.computed.clip_from_view = bevy::camera::CameraProjection::get_clip_from_view(&PerspectiveProjection::default());
+        camera.computed.target_info = Some(bevy::camera::RenderTargetInfo { physical_size: UVec2::new(1280, 960), scale_factor: 1.0 });
+        let at = GlobalTransform::IDENTITY;
+        let far = square();
+        let mut near = (*square()).clone();
+        near.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.2f32, -0.3], [0.7, -0.3], [0.7, 1.7], [0.2, 1.7]]);
+        let fit_far = ScreenFit::from_mesh(&far);
+        let fit_near = ScreenFit::from_mesh(&near);
+        let far_pose = Posed::new(&far, None, Mat4::from_translation(Vec3::new(0.0, 0.0, -10.0))).unwrap();
+        let near_pose = Posed::new(&near, None, Mat4::from_translation(Vec3::new(0.0, 0.0, -5.0))).unwrap();
+        let position = camera.world_to_viewport(&at, Vec3::new(0.0, 0.0, -5.0)).unwrap();
+        let mut posed = vec![(PipBoyPart::Screen, far_pose, true, fit_far), (PipBoyPart::Screen, near_pose, true, fit_near)];
+        let near_expected = fit_near.canvas_point(Vec2::new(0.45, 0.7)).unwrap();
+        assert!(touch_canvas(&camera, &at, &posed, position).unwrap().distance(near_expected) < 0.01);
+        posed[1].2 = false;
+        let far_expected = fit_far.canvas_point(Vec2::splat(0.5)).unwrap();
+        assert!(touch_canvas(&camera, &at, &posed, position).unwrap().distance(far_expected) < 0.01);
+        posed[0].2 = false;
+        assert!(touch_canvas(&camera, &at, &posed, position).is_none());
     }
 
     fn lit(app: &App, glows: [Entity; 3]) -> [bool; 3] {
