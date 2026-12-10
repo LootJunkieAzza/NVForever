@@ -37,7 +37,8 @@ launcher, put `--game` in its launch options.
 - These libraries from the system, as for the `.tar.gz`: ALSA (`libasound.so.2`), udev
   (`libudev.so.1`), Wayland's client library (`libwayland-client.so.0`) and OpenSSL 3
   (`libssl.so.3`, `libcrypto.so.3`). When one is missing, or glibc is too old, the AppImage
-  says which (a desktop notice, and a line in `~/.local/share/nvforever/logs/apprun.log`).
+  says which (a desktop notice, and a line in `~/.local/state/nvforever/apprun.log`, or
+  `$XDG_STATE_HOME/nvforever/apprun.log`).
 - FUSE, to open the file in place: most desktops have it. The AppImage brings its own FUSE
   library (it does not need `libfuse2`); it needs `fusermount3` (or `fusermount`), installed
   setuid, which is in the `fuse3` package. The usual AppImage advice to install `libfuse2`
@@ -45,11 +46,20 @@ launcher, put `--game` in its launch options.
   statically, tools/release/appimage.sh].
 
 **Without FUSE** (some containers, or Steam installed as a Flatpak [hypothesis, untested]):
-use the `.tar.gz`. Or set `APPIMAGE_EXTRACT_AND_RUN=1`. The AppImage then unpacks itself
-to a temporary folder (`$TMPDIR`, by default `/tmp`) at every start and deletes it when the
-program it started exits. If the launcher exits while the game runs, the game's files go
-with it, so keep the launcher open: turn **Close the launcher when the game starts** off. That folder must
-allow running programs: `/tmp` mounted `noexec` breaks this way; set `TMPDIR=$HOME/.cache`.
+use the `.tar.gz`, which also updates itself from the launcher. Or unpack the AppImage once
+into a folder of your own and start it from there:
+
+```
+mkdir -p ~/Apps/NVForever && cd ~/Apps/NVForever
+/path/to/NVForever-x86_64.AppImage --appimage-extract    # makes squashfs-root here
+./squashfs-root/AppRun                                  # the launcher; --game etc. as above
+```
+
+The launcher does not update an unpacked tree: unpack the new AppImage the same way. Do not
+use the runtime's `APPIMAGE_EXTRACT_AND_RUN=1` on a machine others log in to: it unpacks to a
+folder in the shared `/tmp` named after the file's checksum, and reuses that folder (and the
+files in it) when it already exists, whoever made it, so another user could put a program
+there that then runs as you [documented: type2-runtime 20251108 `runtime.c`].
 
 ## Updates
 

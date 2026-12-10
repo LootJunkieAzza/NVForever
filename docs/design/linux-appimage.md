@@ -38,13 +38,19 @@ metadata for tools that integrate AppImages (R1).
   [observed, GitHub API]), so the pin fails closed: the `appimage` job fails and the release
   goes out without the AppImage, with a warning in the run (R4). The pinned appimagetool
   reports git commit 8c8c91f [observed, `--version`].
-- appimagetool runs as its own AppImage, unpacked (no FUSE on the build machine), and so
-  with its own `mksquashfs` and `desktop-file-validate`. The host needs `file` and
+- appimagetool runs as its own AppImage, unpacked afresh into the scratch folder from the
+  sha256-checked file on every run (a tree left by an earlier run is never used, so a new pin
+  never runs the old tool), no FUSE on the build machine, and so with its own `mksquashfs`
+  and `desktop-file-validate`. The host needs `file` and
   `appstreamcli` (the job installs `file appstream`).
 - `-n`: appimagetool's own AppStream check is off; the script runs
   `appstreamcli validate-tree --no-net` itself (any warning fails) and checks that the
   metainfo file is named after the desktop file, a rule `-n` also switches off.
-- `--comp zstd`, `--runtime-file` the pinned runtime, `VERSION` from the tag (no `v`).
+- `--comp zstd`, `--runtime-file` the pinned runtime, `VERSION` from the tag (no `v`). The
+  tag is checked first against `TAG_RE` (`v0.1.0` … `v0.9.2`, `v1.0.0-rc.1`), since it goes
+  into `sed`, the metainfo and the desktop file.
+- Besides `NEEDED`, no shipped ELF file may carry a `RUNPATH` or `RPATH` entry outside
+  `$ORIGIN` (none does today [observed: no crate sets an rpath]).
 - No update information is embedded: the launcher is the one updater (R3).
 - The runtime is built into the file, so its notices go into the AppImage's
   `THIRD-PARTY-LICENSES.txt`: MIT, with static musl, libfuse3 (LGPL-2.1), squashfuse, zstd,
@@ -52,14 +58,20 @@ metadata for tools that integrate AppImages (R1).
 
 ## AppRun
 
-POSIX `sh`. The tree is `$APPDIR` (set by the runtime) or, unset after `--appimage-extract`,
-the script's own folder. Which program starts (R14):
+POSIX `sh`. The tree is always the script's own folder (`readlink -f "$0"`; AppRun stops with
+a message when it cannot be found). The runtime runs `<mount>/AppRun`, so a normal start's
+`$APPDIR` is that folder [documented: type2-runtime runtime.c @20251108]. `APPDIR`,
+`APPIMAGE` and `ARGV0` are kept only when `APPDIR` resolves to it; otherwise they were
+inherited (a shell started from another AppImage) and are dropped. AppRun then exports
+`APPDIR` resolved, so the programs' checks compare like with like. `wrapper` is cleared
+first, so nothing in the environment picks the program run, and a program missing from the
+tree stops AppRun with a message. Which program starts (R14):
 
 | Opened as | Starts |
 |---|---|
 | `--launcher` / `--game` / `--viewer` / `--fnvtool` first | that program; the flag is dropped |
-| the file itself under any name (`basename $ARGV0` = `basename $APPIMAGE`), or no `APPIMAGE` | the launcher |
-| a link named `nvforever-launcher` / `nvforever-game` / `nvf-viewer` / `fnvtool` | that program |
+| the file itself under any name (`basename $ARGV0` = `basename $APPIMAGE`), or `AppRun` (an unpacked tree's) | the launcher |
+| a link (to the file, or to an unpacked tree's `AppRun`) named `nvforever-launcher` / `nvforever-game` / `nvf-viewer` / `fnvtool` | that program |
 | any other link name | a message, exit 2 |
 
 The game and the viewer go through `nvforever.sh` / `nvf-viewer.sh`, which pass the shipped
@@ -69,14 +81,24 @@ are best effort there and the flags are the documented way.
 
 Before it starts a program AppRun compares `getconf GNU_LIBC_VERSION` with 2.39 and asks
 `ldd` for missing libraries; a failure is written to stderr, to
-`<home>/logs/apprun.log`, and, when stderr is not a terminal, shown with `notify-send`,
-`zenity` or `kdialog`, whichever exists (R8). A FUSE failure happens in the runtime, before
-AppRun, and is not covered.
+`$XDG_STATE_HOME/nvforever/apprun.log` (`~/.local/state/nvforever/apprun.log` when that is
+unset or not absolute), and, when stderr is not a terminal, shown with `notify-send`,
+`zenity` (`--no-markup`) or `kdialog`, whichever exists (R8); `<`, `>` and `&` are left out of
+the notice text, as a notice may read markup [hypothesis: notification servers and kdialog
+may]. The log is never in `NVFOREVER_HOME`, which no separation check has looked at when
+AppRun runs (it may lie in the game folder), and none is written when `HOME` is unset or
+relative, or is the runtime's portable home (`<file>.home`, which may lie beside an AppImage
+in the game folder). A FUSE failure happens in the runtime, before AppRun, and is not
+covered.
 
 ## The launcher under the AppImage
 
-- `update::appimage()`: the launcher's folder is `usr/lib/nvforever` under a tree with
-  `AppRun`; mounted when `APPIMAGE` is set, otherwise unpacked. `check_install` refuses both,
+- `update::appimage()`, looked up once at the launcher's start: the launcher's folder is
+  `usr/lib/nvforever` under a tree with `AppRun`; mounted when `APPIMAGE` is set and
+  `APPDIR` resolves to that tree, otherwise unpacked (an `APPIMAGE` inherited from another
+  AppImage leaves an unpacked tree unpacked). `check_install` refuses both (an unpacked tree
+  inside the game folder says so), and the start's `resume_interrupted` leaves the tree
+  alone before it reads any update journal,
   so every updater entry point (the update window, Roll back) is off and the update window
   says to download the new file from its Release page button (R2). The page is the
   release's own (`html_url` from the release list), never `/releases/latest`, which leaves
@@ -84,7 +106,11 @@ AppRun, and is not covered.
 - The DLSS card's **Open dlss folder** is hidden: the folder would be in the read-only mount
   (install-layout.md).
 - `[Launcher] Exe=` naming a program outside the AppImage: the launcher's NVForever.ini card
-  says another NVForever build starts (R15).
+  says another NVForever build starts (R15). Saving a program inside the running AppImage's
+  mount is refused: the mount path goes away when the AppImage closes, and is readable in
+  `/proc/mounts`, so another local user could later put a file there [documented: the runtime
+  `rmdir`s the mount point after unmounting, runtime.c @20251108]. The PROGRAM card names the
+  AppImage file, not the mount path.
 - The window's app id is the desktop id (`with_app_id`); eframe's x11 feature writes it as
   X11's `WM_CLASS` class too, so `StartupWMClass` is the id [hypothesis from the winit and
   egui-winit sources; check with `xprop WM_CLASS`].
@@ -92,9 +118,12 @@ AppRun, and is not covered.
 ## The game
 
 `setup.rs`, `fnvtool paths` and `fnvtool install` check the game folder against
-`fnv_install::running_exe` (`running_file`): the AppImage file when the program runs
-inside `$APPDIR`, so an AppImage kept inside the game folder is refused as an unpacked
-release there is (R7). `fnvtool paths` reports that file as `executable`.
+`fnv_install::running_exes` (`running_files`): the program itself always, and the AppImage
+file as well when the program runs inside `$APPDIR` (compared resolved: the runtime builds
+`APPDIR` from `TMPDIR` as given [documented: runtime.c @20251108]) and `APPIMAGE` is an
+absolute path to a regular file. A stray `APPDIR` or `APPIMAGE` only adds a check, never hides
+the program; an AppImage kept inside the game folder is refused as an unpacked release there
+is (R7). `fnvtool paths` reports the program as `executable`.
 
 Where it writes [observed 2026-12-09, v0.9.2 tarball and its AppImage, each with a fresh
 `XDG_DATA_HOME`: the launcher in screenshot mode, then the game for 15 s]: the same files,
