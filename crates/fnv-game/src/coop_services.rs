@@ -397,7 +397,8 @@ impl Game<'_> {
             for q in done {
                 self.guest_own_quest(q, false);
             }
-            for q in idle.into_iter().filter(|q| running(self, q)) {
+            let started: Vec<FormId> = idle.into_iter().filter(|q| running(self, q)).collect();
+            for q in started {
                 if self.guest_own_quest(q, true) {
                     tracing::info!("co-op: this guest's line started {}, a procedure's timer: it runs here", self.data.name(q));
                 }
