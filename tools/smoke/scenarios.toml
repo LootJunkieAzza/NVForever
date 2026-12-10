@@ -42134,10 +42134,11 @@ expect = [
   { text = "AtomicWranglerDealerREF: package VWranglerBlackjackDealerDealPackage", label = "the blackjack dealer's deal package" },
   { text = "AtomicWranglerDealer2REF: is to use furniture 0x00161507", label = "the roulette dealer takes his dealer marker" },
   { text = "AtomicWranglerDealerREF: is to use furniture 0x00161504", label = "the blackjack dealer takes his dealer marker" },
+  { text = "furniture: 0011A4EC is on 00161504", label = "the blackjack dealer deals from it" },
 ]
 forbid = [
-  { text = "AtomicWranglerDealer2REF: leaves its furniture", label = "the roulette dealer stays on it" },
-  { text = "AtomicWranglerDealerREF: leaves its furniture", label = "the blackjack dealer stays on it" },
+  { re = 'AtomicWranglerDealer2REF: walks to .*\(patrol point 0x00119E7E\)', label = "the roulette dealer does not walk on to the table point (his marker script's RouletteDealerPackage0/1 come and go, so he leaves and retakes the marker; he cannot get on it yet: no clip for marker 22)" },
+  { text = "AtomicWranglerDealerREF: leaves its furniture", label = "the blackjack dealer stays on his marker" },
   { text = "panicked", label = "no panic" },
 ]
 
