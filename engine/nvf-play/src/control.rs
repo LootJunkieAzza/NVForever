@@ -1578,7 +1578,7 @@ pub fn place_camera(
         *arrived = Some(spot);
     }
     *at = Some(now);
-    let (shoulder, distance) = ([now[0], now[1]], now[2]);
+    let (shoulder, _distance) = ([now[0], now[1]], now[2]);
     let (Some(p), Ok(mut t)) = (player, cams.single_mut()) else { return };
     let eye = p.eye();
     control.crosshair = None;
