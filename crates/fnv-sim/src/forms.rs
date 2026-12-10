@@ -478,8 +478,8 @@ pub struct FormStore {
     pub zones: HashMap<FormId, ZoneDef>,
     pub issues: Issues,
     /// Fast-path guard: `false` when no Code Mods 0.2 runtime forms/patches/injections exist.
-    pub has_runtime_overlay: AtomicBool,
-    pub runtime_overlay: RwLock<RuntimeFormOverlay>,
+    has_runtime_overlay: AtomicBool,
+    runtime_overlay: RwLock<RuntimeFormOverlay>,
 }
 
 impl FormStore {
