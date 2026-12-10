@@ -50,7 +50,7 @@ class AppRunTest(unittest.TestCase):
         # a notice on the desktop it runs on.
         self.bin = self.tmp / "bin"
         self.bin.mkdir()
-        for tool in ["sh", "dirname", "basename", "sed", "sort", "head", "getconf", "ldd", "tr", "date", "mkdir", "cat"]:
+        for tool in ["sh", "dirname", "basename", "sed", "sort", "head", "getconf", "ldd", "tr", "date", "mkdir", "cat", "readlink"]:
             found = shutil.which(tool)
             if found:
                 (self.bin / tool).symlink_to(found)
@@ -58,17 +58,34 @@ class AppRunTest(unittest.TestCase):
     def tearDown(self) -> None:
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def run_apprun(self, *args: str, argv0: str | None = None, appimage: str | None = None, appdir: bool = True):
+    def run_apprun(self, *args: str, argv0: str | None = None, appimage: str | None = None, appdir: bool | str = True,
+                   script: Path | None = None, **extra: str | None):
+        """AppRun with the runtime's variables as given; `extra` sets (or, as None, removes)
+        more. The log goes to an absolute XDG_STATE_HOME in the temp folder, never the
+        developer's own (self.log)."""
         env = {k: v for k, v in os.environ.items() if k not in ("APPDIR", "APPIMAGE", "ARGV0")}
         env["NVFOREVER_HOME"] = str(self.home)
+        env["XDG_STATE_HOME"] = str(self.tmp / "state")
         env["PATH"] = str(self.bin)
-        if appdir:
+        if appdir is True:
             env["APPDIR"] = str(self.tree)
+        elif appdir:
+            env["APPDIR"] = appdir
         if appimage is not None:
             env["APPIMAGE"] = appimage
         if argv0 is not None:
             env["ARGV0"] = argv0
-        return subprocess.run([str(self.tree / "AppRun"), *args], env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        for k, v in extra.items():
+            if v is None:
+                env.pop(k, None)
+            else:
+                env[k] = v
+        return subprocess.run([str(script or self.tree / "AppRun"), *args], env=env, capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL, cwd=self.tmp)
+
+    @property
+    def log(self) -> Path:
+        return self.tmp / "state" / "nvforever" / "apprun.log"
 
     def first_word(self, r) -> str:
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -105,7 +122,33 @@ class AppRunTest(unittest.TestCase):
         self.assertEqual(r.returncode, 2)
         self.assertEqual(r.stdout, "")
         self.assertIn('Unknown name "nvforever"', r.stderr)
-        self.assertIn('Unknown name "nvforever"', (self.home / "logs" / "apprun.log").read_text())
+        self.assertIn('Unknown name "nvforever"', self.log.read_text())
+        # Never in NVFOREVER_HOME, which no separation check has looked at yet (C5).
+        self.assertFalse(self.home.exists())
+
+    def test_the_log_falls_back_to_home_and_is_skipped_without_one(self):
+        fake_home = self.tmp / "player"
+        r = self.run_apprun(argv0="/b/nvforever", appimage="/b/x.AppImage", XDG_STATE_HOME=None, HOME=str(fake_home))
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("Unknown name", (fake_home / ".local" / "state" / "nvforever" / "apprun.log").read_text())
+        # A relative XDG_STATE_HOME is ignored (the spec's rule) for HOME's folder.
+        shutil.rmtree(fake_home)
+        r = self.run_apprun(argv0="/b/nvforever", appimage="/b/x.AppImage", XDG_STATE_HOME="rel", HOME=str(fake_home))
+        self.assertTrue((fake_home / ".local" / "state" / "nvforever" / "apprun.log").is_file())
+        self.assertFalse((self.tmp / "rel").exists())
+        # No HOME and no XDG_STATE_HOME: the message, and no file anywhere (C4).
+        r = self.run_apprun(argv0="/b/nvforever", appimage="/b/x.AppImage", XDG_STATE_HOME=None, HOME=None)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("Unknown name", r.stderr)
+        self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), ["bin", "player", "tree"])
+
+    def test_no_log_in_the_portable_home(self):
+        # The runtime's <file>.home as HOME may lie in the game folder: no log there (F8).
+        file = self.tmp / "game" / "NVForever-x86_64.AppImage"
+        portable = Path(f"{file}.home")
+        r = self.run_apprun(argv0="/x/bad", appimage=str(file), XDG_STATE_HOME=None, HOME=str(portable))
+        self.assertEqual(r.returncode, 2)
+        self.assertFalse(portable.exists())
 
     def test_unpacked_tree_without_appdir_opens_the_launcher(self):
         # squashfs-root/AppRun after --appimage-extract: no APPDIR, APPIMAGE or ARGV0.
@@ -113,6 +156,45 @@ class AppRunTest(unittest.TestCase):
         self.assertEqual(r.stdout.strip(), "nvforever-launcher a")
         r = self.run_apprun("--fnvtool", "b", appdir=False)
         self.assertEqual(r.stdout.strip(), "fnvtool b")
+
+    def test_links_into_an_unpacked_tree_open_their_program(self):
+        # No APPIMAGE in an unpacked tree: a link's own name still chooses (F1).
+        links = self.tmp / "links"
+        links.mkdir()
+        for link, prog in [("fnvtool", "fnvtool"), ("nvforever-game", "nvforever"), ("AppRun", "nvforever-launcher")]:
+            (links / link).symlink_to(self.tree / "AppRun")
+            r = self.run_apprun("x", appdir=False, script=links / link)
+            self.assertEqual(self.first_word(r), prog, link)
+        (links / "other").symlink_to(self.tree / "AppRun")
+        self.assertEqual(self.run_apprun(appdir=False, script=links / "other").returncode, 2)
+
+    def test_inherited_runtime_variables_are_dropped(self):
+        # A shell started inside another AppImage passes its APPDIR, APPIMAGE and ARGV0 on: this
+        # tree's AppRun still runs its own launcher, and the programs see APPDIR as this tree,
+        # with no APPIMAGE (C2).
+        other = self.tmp / "other"
+        stub_programs(other / "usr" / "lib" / "nvforever")
+        lib = self.tree / "usr" / "lib" / "nvforever"
+        (lib / "nvforever-launcher").write_text('#!/bin/sh\necho "nvforever-launcher APPDIR=$APPDIR APPIMAGE=${APPIMAGE-unset} ARGV0=${ARGV0-unset}"\n')
+        r = self.run_apprun(appdir=str(other), appimage="/o/Other.AppImage", argv0="/o/bin/fnvtool")
+        self.assertEqual(r.stdout.strip(), f"nvforever-launcher APPDIR={self.tree.resolve()} APPIMAGE=unset ARGV0=unset", r.stderr)
+        # This tree's own APPDIR, given through a symlinked path, is kept and exported resolved.
+        link = self.tmp / "via"
+        link.symlink_to(self.tree)
+        r = self.run_apprun(appdir=str(link), appimage="/a/NVForever-x86_64.AppImage", argv0="/a/NVForever-x86_64.AppImage")
+        self.assertEqual(r.stdout.strip(), f"nvforever-launcher APPDIR={self.tree.resolve()} APPIMAGE=/a/NVForever-x86_64.AppImage ARGV0=/a/NVForever-x86_64.AppImage")
+
+    def test_an_exported_wrapper_is_ignored(self):
+        # `wrapper` from the environment never replaces the program run (C1).
+        r = self.run_apprun("--fnvtool", "z", appdir=False, wrapper=str(self.bin / "cat"))
+        self.assertEqual(r.stdout.strip(), "fnvtool z")
+
+    def test_a_missing_program_stops_with_a_message(self):
+        (self.tree / "usr" / "lib" / "nvforever" / "fnvtool").unlink()
+        r = self.run_apprun("--fnvtool", appdir=False)
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(r.stdout, "")
+        self.assertIn("fnvtool is missing", r.stderr)
 
 
 class MetadataTest(unittest.TestCase):
@@ -155,7 +237,10 @@ class BuildTest(unittest.TestCase):
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
     def start(self, *args: str, mount: bool):
-        env = dict(os.environ, NVFOREVER_HOME=str(self.tmp / "home"), NVF_REPORTS="0")
+        # The log and the extract-and-run folder stay in the temp folder (a private TMPDIR, not
+        # the shared /tmp: docs/linux-appimage.md).
+        env = dict(os.environ, NVFOREVER_HOME=str(self.tmp / "home"), NVF_REPORTS="0",
+                   XDG_STATE_HOME=str(self.tmp / "state"), TMPDIR=str(self.tmp))
         if not mount:
             env["APPIMAGE_EXTRACT_AND_RUN"] = "1"
         return subprocess.run([str(self.appimage), *args], env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120)
