@@ -3796,6 +3796,24 @@ impl Ai {
                 self.use_patrol_furniture(game, actor, point);
                 return;
             }
+            // A patrol that goes round (repeatable, or a chain that loops) and comes to
+            // furniture with no idle time stays on it: the patrol ends there rather than
+            // stepping on and off the furniture at every round. The Atomic Wrangler's
+            // dealers (VWranglerRouletteDealerDealPackage and
+            // VWranglerBlackjackDealerDealPackage: Patrol, repeatable, to a dealer marker
+            // FURN with no XPRD linked to or from one other point) otherwise shuttled
+            // between their two points forever (#7147) [observed: the packages and
+            // references in FalloutNV.esm, `fnvtool esm decode`; hypothesis: that the
+            // original keeps them on their marker, as a dealer deals from it; observer
+            // check 7147-wrangler-dealers-stand-at-marker]. A patrol that
+            // goes once still walks past such furniture to its end (#5912's rule, in
+            // `patrol_on`).
+            let goes_round = route.as_ref().is_some_and(|(r, _)| (r.repeatable || r.loops_to.is_some()) && r.points.len() > 1);
+            if goes_round && self.use_patrol_furniture(game, actor, point) {
+                self.agents.get_mut(&actor).expect("listed").activity = Activity::There;
+                game.package_goal_met(actor);
+                return;
+            }
             self.patrol_on(game, nav, actor);
             return;
         }
@@ -3844,12 +3862,14 @@ impl Ai {
     }
 
     /// Use the patrol point `point` when it is furniture that is free (or kept for
-    /// `actor`) and fits it (`crate::furniture`).
-    fn use_patrol_furniture(&mut self, game: &Game, actor: FormId, point: FormId) {
+    /// `actor`) and fits it (`crate::furniture`); whether it does.
+    fn use_patrol_furniture(&mut self, game: &Game, actor: FormId, point: FormId) -> bool {
         let furniture = game.world.placed.get(point).is_some_and(|p| game.data.furniture.contains_key(&p.base));
-        if furniture && self.taken.get(&point).is_none_or(|u| *u == actor) && self.furniture.fits_assigned(game, actor, point) {
+        let usable = furniture && self.taken.get(&point).is_none_or(|u| *u == actor) && self.furniture.fits_assigned(game, actor, point);
+        if usable {
             self.set_using(game, actor, Some(point));
         }
+        usable
     }
 }
 

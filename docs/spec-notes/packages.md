@@ -370,7 +370,16 @@ location, in cell (radius ignored), near reference; the radius is editable.
   patrol to her linked VBench01 0x000FC46F at Camp McCarran, #5912) [observed: capture
   o36d_morales_5912, 2026-12-06, `coc CampMCTermInt01` at 11:00: her package
   DefaultPatrolWeaponDrawn 0x00023619 within 10 s, `GetSitting` 2 then 3 from 20 s on and
-  for the whole minute after, 53.7 units from the bench's reference point].
+  for the whole minute after, 53.7 units from the bench's reference point]. A patrol
+  that goes round (repeatable, or a looping chain) and reaches furniture with no idle
+  time also uses it and stays, its patrol over (#7147) [hypothesis; observer check
+  7147-wrangler-dealers-stand-at-marker]: the Atomic Wrangler's dealers run repeatable
+  Patrol packages of two points, one a dealer marker FURN without XPRD
+  (VWranglerRouletteDealerDealPackage 0x0017B41C from NVRouletteDealerMarker01 reference
+  0x00161507 linked to the Roulette Table 0x00119E7E; VWranglerBlackjackDealerDealPackage
+  0x00173988 from XMarkerHeading 0x00173987 linked to DealerMarker01 reference
+  0x00161504) [observed: FalloutNV.esm, `fnvtool esm decode`, #7147]; stepping round
+  made them shuttle between the two for ever.
 - **Sleep**: find a bed within the location radius and sleep for the duration.
 - **Eat**: travel to the eat location and eat (sitting if furniture is free), search for
   food if allowed, else wander there.

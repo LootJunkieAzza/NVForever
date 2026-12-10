@@ -1975,6 +1975,41 @@ fn a_patrol_ending_at_furniture_sits_there() {
     assert_eq!(s.ai.agents[&actor].using, Some(FormId(M3)));
 }
 
+/// #7147: a patrol that goes round and comes to furniture with no idle time stays on it
+/// instead of walking on to the next point and back for ever (the Atomic Wrangler's
+/// dealers, each on a repeatable patrol of two points, one a dealer marker).
+#[test]
+fn a_patrol_going_round_stays_on_furniture_without_idle_time() {
+    let arrivals = |s: &Sim| -> Vec<u32> {
+        s.events(R_LOOP).iter().filter_map(|e| match e {
+            AiEvent::Arrived { patrol_point: Some(p), .. } => Some(p.0),
+            _ => None,
+        }).collect()
+    };
+    let actor = FormId(R_LOOP);
+    // A chain that loops (L1 -> L2 -> L3 -> L1), L1 a chair: the sentry starts at L3,
+    // the nearest, and sits on L1's chair.
+    // A repeatable chain that ends (L1 -> L2, the dealers' case), L1 a chair: from L2,
+    // the nearest, it starts over at L1 and sits there, rather than shuttling.
+    for (cut, want) in [(false, vec![L3, L1]), (true, vec![L2, L1])] {
+        let mut f = fixture();
+        f.refs.refs.get_mut(&FormId(L1)).unwrap().base = FormId(CHAIR);
+        if cut {
+            f.refs.refs.get_mut(&FormId(L2)).unwrap().linked = None;
+        }
+        let mut s = sim(&f, &[R_LOOP]);
+        s.run(60.0);
+        assert_eq!(arrivals(&s), want, "cut={cut}");
+        assert_eq!(s.ai.agents[&actor].using, Some(FormId(L1)), "cut={cut}");
+        assert_eq!(s.ai.agents[&actor].activity, Activity::There, "cut={cut}");
+        assert!(s.game.extra[&actor].package_goal_met, "cut={cut}");
+        // It stays there.
+        s.run(60.0);
+        assert_eq!(arrivals(&s), want, "cut={cut}");
+        assert_eq!(s.ai.agents[&actor].using, Some(FormId(L1)), "cut={cut}");
+    }
+}
+
 #[test]
 fn a_patrol_without_allow_falls_takes_only_harmless_authored_drops() {
     use fnv_nav::record::{link_kind, EdgeLink};

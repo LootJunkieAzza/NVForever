@@ -42121,3 +42121,23 @@ expect = [
   { re = 'anim object: 00104C80 holds meshes\\animobjects\\aoeatingtablespork\.nif on Bip01 R Hand', label = "the spork in his right hand" },
 ]
 
+[[scenario]]
+name = "wrangler-dealers-stay-at-markers"
+source = "#7147 (reports R-X6LQ6R98, R-4SNSC5CU): the Atomic Wrangler's dealers run repeatable Patrol packages of two points, one a dealer marker FURN with no patrol idle time: AtomicWranglerDealer2REF (0x00161506) on VWranglerRouletteDealerDealPackage from NVRouletteDealerMarker01 0x00161507 to the Roulette Table 0x00119E7E, AtomicWranglerDealerREF (0x0011A4EC) on VWranglerBlackjackDealerDealPackage from XMarkerHeading 0x00173987 to DealerMarker01 0x00161504 [observed: FalloutNV.esm]; a patrol that goes round stays on furniture without idle time (fnv_ai::carry::Ai::arrived) [hypothesis; observer check 7147-wrangler-dealers-stand-at-marker]"
+note = "Before the fix each dealer walked between its two points for ever (`walks to ... (patrol point 0x00161507)`, then `(patrol point 0x00119E7E)`) and never used its marker."
+areas = ["ai", "packages"]
+paths = ["crates/fnv-ai/src/carry.rs"]
+args = ["--cell", "FreesideAtomicWrangler", "--play", "--npc-packages", "AtomicWranglerDealer2REF,AtomicWranglerDealerREF", "--hour", "20", "--no-voice", "--no-messages"]
+run_seconds = 45
+expect = [
+  { text = "AtomicWranglerDealer2REF: package VWranglerRouletteDealerDealPackage", label = "the roulette dealer's deal package" },
+  { text = "AtomicWranglerDealerREF: package VWranglerBlackjackDealerDealPackage", label = "the blackjack dealer's deal package" },
+  { text = "AtomicWranglerDealer2REF: is to use furniture 0x00161507", label = "the roulette dealer takes his dealer marker" },
+  { text = "AtomicWranglerDealerREF: is to use furniture 0x00161504", label = "the blackjack dealer takes his dealer marker" },
+]
+forbid = [
+  { text = "AtomicWranglerDealer2REF: leaves its furniture", label = "the roulette dealer stays on it" },
+  { text = "AtomicWranglerDealerREF: leaves its furniture", label = "the blackjack dealer stays on it" },
+  { text = "panicked", label = "no panic" },
+]
+
