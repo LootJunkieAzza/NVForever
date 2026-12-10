@@ -263,7 +263,21 @@ fn hold_seconds(hold: (f32, f32), u: f32) -> f32 {
 /// attack chance is rolled after it [design: the attack chance alone never stops a style
 /// whose Attack % reaches 100, CSSupermutantMelee and CSDeathclaw in FalloutNV.esm].
 fn owes_recovery(recover: bool, swing: Option<&NpcSwing>) -> bool {
-    recover && !swing.is_some_and(|s| s.run < MAX_COMBO_BLOWS && s.next().is_some())
+    recover && !in_combo_window(swing)
+}
+
+/// Whether a blow decided now goes on its last swing's combo: the clip's `a:` window is
+/// open and the run is shorter than [`MAX_COMBO_BLOWS`]. Such a blow is never a power
+/// attack (#6083: a power attack cut in at the key began a new run without a recovery).
+fn in_combo_window(swing: Option<&NpcSwing>) -> bool {
+    swing.is_some_and(|s| !s.power && s.run < MAX_COMBO_BLOWS && s.next().is_some())
+}
+
+/// Seconds of its last swing still to play before its recovery begins (#6083): to the
+/// clip's end, and at least to the base pace ([`STRIKE_SECONDS`] over its attack speed),
+/// so a run cut off at a creature's early `a:` key does not recover from mid-swing.
+fn swing_rest(swing: Option<&NpcSwing>) -> f32 {
+    swing.map_or(0.0, |s| (s.ends_at() - s.t).max(STRIKE_SECONDS / if s.speed > 0.0 { s.speed } else { 1.0 } - s.t).max(0.0))
 }
 /// A gun's engage distance: its max range (WEAP DNAM) times this, within these bounds;
 /// without a max range the upper bound [design].
@@ -3217,11 +3231,12 @@ pub(crate) fn fight(
                     let decides_near = ready && near && (feet[2] - tfeet[2]).abs() < 128.0;
                     let recovering = fighter.strike_in <= 0.0 && owes_recovery(fighter.recover, fighter.swing.as_ref());
                     if recovering && !decides_near {
-                        fighter.strike_in = hold_seconds(style.map_or(DEFAULT_HOLD, |s| s.hold_timer), next_unit(&mut f.rng));
+                        let (rest, held) = (swing_rest(fighter.swing.as_ref()), hold_seconds(style.map_or(DEFAULT_HOLD, |s| s.hold_timer), next_unit(&mut f.rng)));
+                        fighter.strike_in = rest + held;
                         fighter.recover = false;
                         fighter.swing = None;
                         f.stats.recoveries += 1;
-                        info!("npc combat: {me_name} recovers from its blows for {:.2} s (its target out of reach)", fighter.strike_in);
+                        info!("npc combat: {me_name} recovers from its blows for {held:.2} s after its swing's last {rest:.2} s (its target out of reach)");
                     }
                     let recovering = recovering && decides_near;
                     // The melee decision: block (against close combat, §14.3), attack, or
@@ -3326,10 +3341,13 @@ pub(crate) fn fight(
                         fighter.rush = Some(false);
                     }
                     if decide && !blocks && !attack {
-                        fighter.strike_in = hold_seconds(style.map_or(DEFAULT_HOLD, |s| s.hold_timer), next_unit(&mut f.rng));
+                        let held = hold_seconds(style.map_or(DEFAULT_HOLD, |s| s.hold_timer), next_unit(&mut f.rng));
+                        fighter.strike_in = held;
                         if recovering {
+                            let rest = swing_rest(fighter.swing.as_ref());
+                            fighter.strike_in += rest;
                             f.stats.recoveries += 1;
-                            info!("npc combat: {me_name} recovers from its blows for {:.2} s", fighter.strike_in);
+                            info!("npc combat: {me_name} recovers from its blows for {held:.2} s after its swing's last {rest:.2} s");
                         } else {
                             f.stats.holds += 1;
                         }
@@ -3384,8 +3402,10 @@ pub(crate) fn fight(
                         // With a crippled leg it does not leap: no forward power attack
                         // (crippled-limbs.md §4).
                         let lame = g.is_crippled(me, fnv_game::combat::LEFT_MOBILITY) || g.is_crippled(me, fnv_game::combat::RIGHT_MOBILITY);
+                        // A blow on a combo is never a power attack (`in_combo_window`).
+                        let combo = early.is_none() && in_combo_window(fighter.swing.as_ref());
                         let power = match (&arm, times.powers.get(&id)) {
-                            (Arm::Creature(..), Some(have)) if !have.is_empty() => {
+                            (Arm::Creature(..), Some(have)) if !have.is_empty() && !combo => {
                                 let (u, v) = (next_unit(&mut f.power_rng), next_unit(&mut f.power_rng));
                                 // On the run: a lunge or nothing of the power attacks; a lunge
                                 // alone was rolled already.
@@ -3408,7 +3428,7 @@ pub(crate) fn fight(
                         };
                         // A person's power attack (docs/spec-notes/combat-rules.md §10.1).
                         let people = match (&arm, times.people_powers.get(&id)) {
-                            (Arm::Melee(w), Some((had, have))) if had == w => {
+                            (Arm::Melee(w), Some((had, have))) if had == w && !combo => {
                                 let rolls = [next_unit(&mut f.people_power_rng), next_unit(&mut f.people_power_rng)];
                                 let moving = local_motion(fighter.velocity, heading(global));
                                 let both_lame = g.is_crippled(me, fnv_game::combat::LEFT_MOBILITY) && g.is_crippled(me, fnv_game::combat::RIGHT_MOBILITY);
@@ -4297,6 +4317,22 @@ mod tests {
         assert!(owes_recovery(true, Some(&swing(0.5, 1))));
         let keyless = NpcSwing { clip: Some(crate::attack_anims::SwingClip { chain: None, ..clip }), ..swing(1.2, 1) };
         assert!(owes_recovery(true, Some(&keyless)));
+        // A blow on a combo is never a power attack; a power swing has no combo window.
+        assert!(in_combo_window(Some(&swing(1.2, 1))));
+        assert!(!in_combo_window(Some(&NpcSwing { power: true, ..swing(1.2, 1) })));
+        // The recovery starts once the swing has played out: a creature's run cut at its
+        // `a:` key at 0.63 s waits for the clip's end (1.43) and the base 1.2 s first.
+        let creature = NpcSwing { creature: true, ..swing(0.63, MAX_COMBO_BLOWS) };
+        assert!((swing_rest(Some(&creature)) - 0.80).abs() < 1e-5);
+        // A person deciding at the base 1.2 s, its clip ended at 1.0: nothing left.
+        let short = NpcSwing { clip: Some(crate::attack_anims::SwingClip { len: 1.0, ..clip }), ..swing(1.2, 1) };
+        assert_eq!(swing_rest(Some(&short)), 0.0);
+        // A person at its early key (0.63), a clip of 1.43: the rest of the clip.
+        assert!((swing_rest(Some(&swing(0.63, MAX_COMBO_BLOWS))) - 0.80).abs() < 1e-5);
+        // At attack speed 2 a keyless person's base is 0.6 s.
+        let fast = NpcSwing { speed: 2.0, clip: Some(crate::attack_anims::SwingClip { chain: None, len: 0.5, ..clip }), ..swing(0.3, 1) };
+        assert!((swing_rest(Some(&fast)) - 0.3).abs() < 1e-5);
+        assert_eq!(swing_rest(None), 0.0);
     }
 
     /// #6083: the recovery and the hold last the combat style's Hold Timer, so a style
@@ -4305,7 +4341,7 @@ mod tests {
     fn the_recovery_lasts_the_styles_hold_timer() {
         // CSSupermutantMelee: Attack 100 %, Hold Timer 0.5-0.75 [observed: FalloutNV.esm,
         // fnvtool esm decode]. Its blows come 1.2 s apart at attack speed 1, the runs
-        // 1.7-1.95 s apart with the recovery.
+        // at least 1.7 s apart with the recovery (2.2-2.4 with its swing played out).
         let mutant = (0.5, 0.75);
         assert_eq!(hold_seconds(mutant, 0.0), 0.5);
         assert_eq!(hold_seconds(mutant, 1.0), 0.75);

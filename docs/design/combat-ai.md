@@ -1570,17 +1570,21 @@ its own style's Hold Timer before its next melee decision (`npc_combat::owes_rec
 `hold_seconds`). The recovery is a hold: in reach it makes the maneuver decision (§17.1:
 a dodge or an idle, by the style's dodge chance), and the attack chance (§10.4) is rolled
 after it as before; out of reach (a chase) it runs at once, so a chase counts towards it.
-A blow decided in its clip's `a:` window still goes on the combo without one; a hold, a
-block or a recoil clears it. So the pace comes from the records: a super mutant (Hold
-0.5-0.75) begins a new run 1.7-1.95 s after its last blow at attack speed 1; a deathclaw
+A blow decided in its clip's `a:` window still goes on the combo without one, and is never
+a power attack (`in_combo_window`; a power attack cut in at the key began a new run
+without a recovery); a hold, a block or a recoil clears it. The recovery begins once the
+swing has played out (`swing_rest`: the rest of its clip, and at least the base 1.2 s ÷
+attack speed), so a run cut off at a creature's early `a:` key (a gecko's at about 0.5 s)
+does not recover from mid-swing. So the pace comes from the records: a super mutant (Hold
+0.5-0.75) begins a new run once its 1.65 s swing has played out plus 0.5-0.75 s, 2.2-2.4 s after its last blow [observed: smoke melee-pace-recovery, CrSuperMutant3MeleeA, 2026-12-10]; a deathclaw
 (0.2-0.4) its clip's end plus 0.2-0.4 s; a gecko (0.1-0.35, a quick biter by its data);
 a molerat (0.5-2.0, attack 40 %) much slower. The original's pause after a radscorpion's
 attack (observer check 244: 0.1-2.1 s after its follow-through) fits a Hold-Timer pause
 [hypothesis]; observer check 6083-melee-attack-pace asks the four creatures of the
-report. Log: `npc combat: … recovers from its blows for … s`, the swing line's `…; N s
+report. Log: `npc combat: … recovers from its blows for … s after its swing's last … s`, the swing line's `…; N s
 after its last blow`, and the summary `npc melee pace: N blows began a new run (median …,
 least …), M went on a combo (…); K recoveries after a run of blows`. Smoke scenario
-`melee-pace-recovery` (a super mutant and a gecko on a standing god-mode player).
+`melee-pace-recovery` (a super mutant on a standing god-mode player) and `melee-pace-recovery-gecko`.
 
 ## 16. A gun's reach and the distance it fights from (owner request 2026-10-18)
 

@@ -10,7 +10,7 @@ Ours (since #6083): after a run of blows (one blow, or a combo of up to 3) a mel
 fighter recovers for its combat style's Hold Timer before its next decision, then rolls
 its attack chance as before [design]. So a super mutant with a Super Sledge
 (CSSupermutantMelee: Attack 100 %, Hold Timer 0.5-0.75 s [observed: FalloutNV.esm])
-starts a new run 1.7-1.95 s after its last blow instead of every 1.2 s; a deathclaw
+starts a new run 2.2-2.4 s after its last blow (its swing played out, then the hold) instead of every 1.2 s; a deathclaw
 (CSDeathclaw: 100 %, 0.2-0.4 s) after its clip plus 0.2-0.4 s; a gecko (CSNVGecko: 60 %,
 0.1-0.35 s) and a molerat (CSMolerat: 40 %, 0.5-2.0 s) likewise. Before, every melee
 fighter in reach decided every 1.2 s, and a style of 100 % never held [observed: player

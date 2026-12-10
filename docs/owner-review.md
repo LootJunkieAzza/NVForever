@@ -43,12 +43,12 @@ the bullet and note the ruling in the spec it links to.
   reach struck each 1.2 s, and the super mutant's and deathclaw's styles (Attack 100 %)
   never held back. Now after a blow, or a combo of up to 3, each recovers for its own
   combat style's Hold Timer (and may dodge) before rolling its attack chance again: a
-  super mutant's new runs come 1.7-1.95 s apart, a deathclaw's after its clip plus
+  super mutant's new runs come 2.2-2.4 s apart (its swing now plays out), a deathclaw's after its clip plus
   0.2-0.4 s, a gecko's about 0.1-0.35 s later than before (its data makes it quick), a
   molerat's 0.5-2.0 s later. Fewer blows land on a player who stands and trades
-  (smokes `combat-dogs` and `melee-chases-walking-player` count fewer). Alternatives: no
-  new blow until the attack clip has played out for people too (the open #2971 pace
-  question), or a fixed longer base pace for all melee. Observer check
+  (smokes `combat-dogs` and `melee-chases-walking-player` count fewer). Alternatives: the
+  pause without waiting for the swing to end (a super mutant about 1.7-1.95 s), the
+  pause only for styles of Attack 100 %, or a fixed longer base pace for all melee. Observer check
   6083-melee-attack-pace asks the original ([combat AI §15.1](design/combat-ai.md)).
 - **Automatic device switching (#2200).** [design, #2200] Switch the saved two-device
   choice on fresh use, default ON with a Controls/INI opt-out; ignore only the switching
