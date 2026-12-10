@@ -476,6 +476,8 @@ of the models [observed, private scripts, not committed]:
   the rest (`xrgd::matching`'s `lone_on_root`); with every body on the root nothing
   moves, so it is drawn and collided as the file has it (not counted as posed). A lone
   body below the root with extra entries stays refused (none in the masters).
-  `fnvtool world posed-clutter` puts such references on a `root_only` branch.
+  `fnvtool world posed-clutter` puts such references on a `root_only` branch. Over
+  FalloutNV.esm alone [observed: `--summary`, before → after]: posed 1,017 → 1,222,
+  refused 353 → 10 (all "the model has no bodies"), `root_only` 138.
 - Smoke: `posed-clutter-root-body` (the Sunset Sarsaparilla factory floor, `SSHQ01`:
   the turned globe and the hanging lights posed, no refusal logged).
