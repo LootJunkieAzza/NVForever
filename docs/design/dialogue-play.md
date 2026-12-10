@@ -831,6 +831,15 @@ there, which could leave the speaker out of the picture.
   turn it and the cursor stays free; there is no timed hold expiry and no free look
   while zoomed [owner decision 2026-11-13, #2254, §8.2]. With `dialogue-look` off the
   zoom still locks, on the face: the actor does not turn, the view does.
+- **The face point is the face as drawn** (2026-12-10) [design, #7007]. `nvforever`
+  `dialogue_look.rs` works it out from the skeleton after the feet are put on the ground
+  (`foot_ik.rs`), which lowers the body of an actor whose root stands over the floor by
+  up to 28 units. Until then the two ran in no set order: Chris Haversam in the REPCONN
+  basement, his root 16 units over the floor, had his face drawn 16 units under the
+  point the view aimed at, its centre about 0.65 of the height from the top and his chest
+  in view [observed: smoke `dialogue-zoom-haversam`, 2026-12-10; player report in #7007].
+  Log at a conversation's end: `dialogue look: the face point given to the view for
+  <actor> was at most <n> units from the face as drawn (<frames> frames)`.
 - **Looking around as the zoom eases out** (after the conversation) is scaled by the zoom
   (`tan(v/2)` against the unzoomed view's), mouse and stick, so the picture moves as far
   as it does unzoomed, and is back to the usual rate as the zoom goes [design].
