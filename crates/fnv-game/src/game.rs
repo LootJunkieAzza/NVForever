@@ -18,6 +18,14 @@ use rand_core::SeedableRng;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+/// Result of attempting to take the book currently displayed in BookMenu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TakeOpenBook {
+    Taken,
+    Refused,
+    Vetoed,
+}
+
 /// The last hit an actor took (`crate::combat`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct LastHit {
@@ -7417,20 +7425,26 @@ impl<'a> Game<'a> {
     /// Take the placed world book currently shown in `BookMenu` into the player's inventory
     /// (without re-triggering its `OnActivate` block) and close `BookMenu`.
     pub fn take_open_book(&mut self) -> Result<bool, String> {
+        Ok(matches!(self.take_open_book_result()?, TakeOpenBook::Taken))
+    }
+
+    /// Distinguish an ITR veto from an ordinary refusal for the engine's menu handling.
+    pub fn take_open_book_result(&mut self) -> Result<TakeOpenBook, String> {
         if self.menu != Some(menus::BOOK) {
-            return Ok(false);
+            return Ok(TakeOpenBook::Refused);
         }
         let Some(reference) = self.open_book.as_ref().filter(|b| b.can_take).and_then(|b| b.reference) else {
-            return Ok(false);
+            return Ok(TakeOpenBook::Refused);
         };
         let Some(picked) = self.run_default_activation(FormId::PLAYER_REF, reference, true, false, false)? else {
-            return Ok(false);
+            return Ok(TakeOpenBook::Vetoed);
         };
-        let taken = matches!(picked.activation.outcome, Outcome::PickedUp { .. });
-        if taken {
+        if matches!(picked.activation.outcome, Outcome::PickedUp { .. }) {
             self.close_menu();
+            Ok(TakeOpenBook::Taken)
+        } else {
+            Ok(TakeOpenBook::Refused)
         }
-        Ok(taken)
     }
 
     /// The engine closed one of its menus (the Pip-Boy, a container…): it is no longer
