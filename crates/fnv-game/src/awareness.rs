@@ -1056,6 +1056,12 @@ impl Game<'_> {
     /// Aggression; `None` when it gives none for an actor the rule asks about. Another
     /// player's actor (co-op) is never hostile by this rule.
     fn hostility(&self, actor: FormId, other: FormId, aggression: &dyn Fn(FormId) -> Option<i64>) -> Option<Hostile> {
+        self.hostility_as(actor, other, aggression, true)
+    }
+
+    /// [`Game::hostility`], with `forced` false leaving StartCombat's orders out: what the
+    /// records, grudges and crimes alone say.
+    fn hostility_as(&self, actor: FormId, other: FormId, aggression: &dyn Fn(FormId) -> Option<i64>, forced: bool) -> Option<Hostile> {
         if actor == other || actor == FormId::PLAYER_REF || self.is_coop_actor(actor) || !self.world.is_enabled(actor).unwrap_or(false) {
             return Some(Hostile::No);
         }
@@ -1070,7 +1076,7 @@ impl Game<'_> {
         if out(self, actor) || restrained(actor) || (out(self, other) && !player_down) || self.is_dead(other) {
             return Some(Hostile::No);
         }
-        if self.awareness.forced.contains(&(actor, other)) {
+        if forced && self.awareness.forced.contains(&(actor, other)) {
             return Some(Hostile::Forced);
         }
         if restrained(other) {
@@ -1095,8 +1101,14 @@ impl Game<'_> {
         if mate && (other_mate || other == FormId::PLAYER_REF) {
             return Some(Hostile::No);
         }
+        // A coward a script set on a player it would leave alone is no teammate's foe, and
+        // its fight is the player's alone ([`Game::harmless_scripted_foe`], #6091).
         if other_mate {
-            return Some(Hostile::of(self.hostility(actor, FormId::PLAYER_REF, aggression)?.is(), Hostile::AsAgainstThePlayer));
+            let against = self.hostility(actor, FormId::PLAYER_REF, aggression)?.is() && !self.harmless_scripted(actor, aggression)?;
+            return Some(Hostile::of(against, Hostile::AsAgainstThePlayer));
+        }
+        if mate && self.harmless_scripted(other, aggression)? {
+            return Some(Hostile::No);
         }
         // A companion set passive on the wheel (`FollowerSwitchAggressive` 0) leaves alone
         // whoever does not fight the player's side, its own enmities too; a grudge (a hit)
@@ -1148,6 +1160,55 @@ impl Game<'_> {
             _ => false,
         };
         Some(Hostile::of(hostile, Hostile::Aggression { aggression, relation }))
+    }
+
+    /// Whether `foe` is a harmless scripted foe of the player's: it fights the player only
+    /// because a script told it to (StartCombat), the player has neither hit it nor given
+    /// it a grudge, its records and the player's crimes leave the player alone, and it
+    /// flees from every fight (Cowardly, not frenzied: [`Game::always_flees`]). The
+    /// player's teammates leave such an actor alone, and its fight is not set on them
+    /// either (`Game::hostility`), so its allies have no fight against a teammate to take
+    /// up [design, #6091: the Silver Rush intro's `startcombat player` on its Cowardly
+    /// customer (INFO 0x0012423E), which only makes him run out (#2520), drew Boone and
+    /// ED-E on him and the Van Graffs on them, and failed Birds of a Feather (observed:
+    /// smoke companion-silver-rush-intro-calm before the fix); whether the original's
+    /// companions shoot him is observer check
+    /// 6091-companions-scripted-fights-and-console-reputation]. A brave actor a script
+    /// sets on the player is fought as before (General Oliver, observer-checks.md 217).
+    pub fn harmless_scripted_foe(&mut self, foe: FormId) -> bool {
+        let of_foe = self.aggression_kept(foe);
+        self.harmless_scripted(foe, &|r| (r == foe).then_some(of_foe)).unwrap_or(false)
+    }
+
+    /// [`Game::harmless_scripted_foe`], read-only: `aggression` as for [`Game::hostility`].
+    fn harmless_scripted(&self, foe: FormId, aggression: &dyn Fn(FormId) -> Option<i64>) -> Option<bool> {
+        let player = FormId::PLAYER_REF;
+        if foe == player || self.is_teammate(foe) || !self.awareness.forced.contains(&(foe, player)) || self.provocations.holds(foe, player) {
+            return Some(false);
+        }
+        if self.awareness.get(foe).is_some_and(|a| a.alarms.iter().any(|x| x.cause == Cause::Hurt && x.owner == player)) {
+            return Some(false);
+        }
+        if !self.flees_every_fight(foe) {
+            return Some(false);
+        }
+        Some(!self.hostility_as(foe, player, aggression, false)?.is())
+    }
+
+    /// [`Game::always_flees`] without `&mut`: the Confidence read as
+    /// [`Game::aggression_of`] reads Aggression, with this fight's boosts.
+    fn flees_every_fight(&self, actor: FormId) -> bool {
+        let code = crate::actor_values::CONFIDENCE;
+        let e = self.extra.get(&actor);
+        let base = e
+            .and_then(|e| e.actor_values.get(&code))
+            .copied()
+            .unwrap_or_else(|| self.def_following(actor, |d| d.template_ai).and_then(|d| d.confidence).unwrap_or(2) as f64);
+        let perm = e.and_then(|e| e.av_permanent.get(&code)).copied().unwrap_or(0.0);
+        let temp = e.and_then(|e| e.av_temporary.get(&code)).copied().unwrap_or(0.0);
+        let dmg = e.and_then(|e| e.av_damage.get(&code)).copied().unwrap_or(0.0);
+        let rating = (base + perm + temp - dmg).round() as i64 + self.awareness.tactics.boosts.get(&actor).copied().unwrap_or(0) as i64;
+        rating <= 0 && !self.is_frenzied(actor)
     }
 
     /// Whether `actor`'s current package keeps it out of Alert: the package flag "No
