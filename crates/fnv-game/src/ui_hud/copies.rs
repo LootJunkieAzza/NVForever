@@ -133,6 +133,18 @@ pub fn build(ui: &mut Ui) {
 /// NVForever's own word): the load order's setting when it defines one, else ours in the
 /// language shown, as `crate::ui_loading::load` does it (#5956) [design].
 pub fn build_named(ui: &mut Ui, word: &dyn Fn(&str, &'static str) -> String) {
+    // Seed engine-owned `x`/`y` layout traits on `Info`, `InfoWrap`, and `ReticleCenter`
+    // when omitted from `hud_main_menu.xml`, so startup scripts
+    // (`SetUIFloatMultiple "HUDMainMenu/Info" "x" -5000`) running before the first HUD
+    // write find and override them cleanly [design].
+    if let Some(root) = ui.find_tile("HUDMainMenu") {
+        for name in ["Info", "InfoWrap", "ReticleCenter"] {
+            if let Some(tile) = ui.find_child_path(root, name) {
+                ui.seed_code_trait(tile, "x", Value::Num(0.0));
+                ui.seed_code_trait(tile, "y", Value::Num(0.0));
+            }
+        }
+    }
     // [observed: private jobs hud_jip file_0032, hud_prompt2 p0-p8,
     // hud_enemy2 e5] Last created is *:0; same-name indices also run backwards.
     // [hypothesis] The name copy retains the template name; it was not read by name.
