@@ -54,7 +54,7 @@ pub(crate) const SWITCHES: &str = "--graphics-only";
 /// Physical lighting (rtgi_window.rs `wanted_of`), which they say.
 pub(crate) const BOUNCE_NOTE: &str = "On: light bounces around rooms; outdoors, sheltered spots get less sky (not with Physical lighting yet). Needs ray tracing. Takes effect at the next start.";
 pub(crate) const OUTDOORS_NOTE: &str = "On: alleys, porches and spots under roofs get less of the sky's light. Not with Physical lighting yet. Takes effect at the next start.";
-pub(crate) const LOOK_NOTE: &str = "Faithful keeps each room's balance. Softer and Pronounced deepen the shade under ledges, Pronounced most; with Physical lighting they make the bounce stronger instead. Takes effect at the next start.";
+pub(crate) const LOOK_NOTE: &str = "Softer and Pronounced deepen the shade under ledges; with Physical lighting they make the bounce stronger instead. Takes effect at the next start.";
 pub(crate) const LAMP_SHADOWS_NOTE: &str = "On: up to four lamps in view cast sharp shadows indoors, traced on the GPU. Actors do not cast them yet. Takes effect at the next start. Not in the original.";
 
 /// The bounce light's look (the Bounce light look row).
