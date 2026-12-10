@@ -24,10 +24,10 @@ mod map_projection_controls {
                 camera.computed.target_info=Some(bevy::camera::RenderTargetInfo{physical_size:UVec2::new((1280.*density) as u32,(960.*density) as u32),scale_factor:density});}
             // Keep the complete authored mesh inside both real lens frusta;
             // clipped source geometry is deliberately unavailable in production.
-            let screen={let world=app.world_mut();let mut q=world.query::<(Entity,&PipBoyPart)>();q.iter(world).find_map(|(e,p)|(*p==PipBoyPart::Screen).then_some(e)).unwrap()};
+            let (screen,fit)={let world=app.world_mut();let mut q=world.query::<(Entity,&PipBoyPart,&PartMesh)>();q.iter(world).find_map(|(e,p,m)|(*p==PipBoyPart::Screen).then_some((e,ScreenFit::from_mesh(&m.0)))).unwrap()};
             app.world_mut().entity_mut(screen).insert(GlobalTransform::from(Transform::from_xyz(0.,1.,-10.).with_scale(Vec3::new(2.,1.5,1.))));
             frame(&mut app);let uv=Vec2::splat(0.4);let raw=point(&mut app,uv);
-            let want=canvas_point(uv).unwrap();let actual=app.world().resource::<TouchMap>().projected_point(raw).unwrap();
+            let want=fit.canvas_point(uv).unwrap();let actual=app.world().resource::<TouchMap>().projected_point(raw).unwrap();
             assert!((actual-want).length()<0.01,"published mapper must match the actual posed screen UV at each lens/density");
             let camera={let world=app.world_mut();let mut q=world.query_filtered::<(&Camera,&GlobalTransform),With<PlayerCamera>>();let (c,t)=q.single(world).unwrap();(c.clone(),*t)};
             let ray=camera.0.viewport_to_world(&camera.1,raw).unwrap();let front=ray.origin+Vec3::from(ray.direction)*5.0;
@@ -59,6 +59,6 @@ pub(crate) fn attach_map_pointer_fixture(app:&mut App) {
 pub(crate) fn map_pointer_fixture_raw(app:&mut App,canvas:Vec2)->Vec2 {
     let world=app.world_mut();let mut parts=world.query::<(&PipBoyPart,&PartMesh,&GlobalTransform)>();
     let (_,mesh,global)=parts.iter(world).find(|(p,_,_)|**p==PipBoyPart::Screen).unwrap();
-    let shape=pointer_pose(&mesh.0,None,global.to_matrix()).unwrap();let world_point=shape.at_uv(canvas/CANVAS*UV_EXTENT).unwrap();
+    let shape=pointer_pose(&mesh.0,None,global.to_matrix()).unwrap();let world_point=shape.at_uv(ScreenFit::from_uvs(&shape.uvs).screen_uv(canvas)).unwrap();
     let mut q=world.query_filtered::<(&Camera,&GlobalTransform),With<PlayerCamera>>();let (c,g)=q.single(world).unwrap();c.world_to_viewport(g,world_point).unwrap()
 }
