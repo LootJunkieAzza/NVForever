@@ -1792,6 +1792,27 @@ fn say_once_lines_are_said_once_per_actor() {
     assert_eq!(g.start_dialogue(actor(), None), Ok(FormId(A_LATER)));
 }
 
+/// A conversation the world breaks off (co-op: this player down, a loading screen, the
+/// player and the speaker apart) before the player answered the Say Once line's choices
+/// leaves the line unspent: the next talk says it again and offers its choices (#7170:
+/// Sunny Smiles' stage-65 greeting is the one way to stage 70). The player leaving keeps
+/// spending it (`say_once_lines_are_said_once_per_actor`).
+#[test]
+fn a_say_once_line_the_world_breaks_off_unanswered_may_be_said_again() {
+    let f = fixture();
+    let mut g = game(&f);
+    assert_eq!(g.start_dialogue(actor(), None), Ok(FormId(A_FIRST)));
+    listen(&mut g);
+    assert!(g.break_off_dialogue());
+    assert!(g.events.iter().any(|e| matches!(e.kind, EventKind::DialogueEnded { reason: "broken", .. })));
+    assert_eq!(g.start_dialogue(actor(), None), Ok(FormId(A_FIRST)));
+    // Answered, then broken off: the line was answered, so it stays spent.
+    listen(&mut g);
+    assert_eq!(pick(&mut g, T_ASK), FormId(B_ASK));
+    assert!(g.break_off_dialogue());
+    assert_eq!(g.start_dialogue(actor(), None), Ok(FormId(A_LATER)));
+}
+
 /// A Say Once line another actor said is not said again (observer check 31: the Yes Man
 /// mainframe did not repeat the Tops Yes Man's first-meeting greeting; #1113).
 #[test]
@@ -3048,6 +3069,43 @@ fn a_speech_check_counts_a_success_or_a_failure() {
     listen(&mut g);
     pick(&mut g, T_SKILL);
     assert_eq!((g.misc_stat(SPEECH_SUCCESSES), g.misc_stat(SPEECH_FAILURES)), (0.0, 0.0));
+}
+
+/// A skill check whose condition runs on Reference PlayerREF instead of the target gives
+/// its level and counts as a Speech check too (#7218: Bill Ronte's Speech 50 showed a bare
+/// `[Speech]`); one run on the subject tests the speaker and gives none.
+#[test]
+fn a_skill_check_run_on_the_player_reference_gives_its_level() {
+    use fnv_game::cond::RunOn;
+    use fnv_game::misc_stats::SPEECH_SUCCESSES;
+    let mut f = fixture();
+    let set_run_on = |f: &mut Fixture, run_on: RunOn| {
+        for id in [H_PASS, H_FAIL] {
+            f.data.infos.get_mut(&FormId(id)).unwrap().conditions[0].run_on = run_on;
+        }
+    };
+    set_run_on(&mut f, RunOn::Reference(Some(FormId::PLAYER_REF.0)));
+    let mut g = at_topic_list(&f);
+    fnv_game::functions::set_actor_value_current(&mut g, FormId::PLAYER_REF, SPEECH as u16, 20.0).unwrap();
+    pick(&mut g, T_TOP2);
+    listen(&mut g);
+    let c = g.dialogue_choices().iter().find(|c| c.topic == FormId(T_SKILL)).cloned().unwrap();
+    let ch = c.challenge.unwrap();
+    assert_eq!((ch.needed, ch.have, ch.skill), (Some(35.0), Some(20.0), Some(SPEECH as u16)));
+    assert_eq!(c.info, FormId(H_FAIL));
+    fnv_game::functions::set_actor_value_current(&mut g, FormId::PLAYER_REF, SPEECH as u16, 50.0).unwrap();
+    pick(&mut g, T_TOP2);
+    listen(&mut g);
+    assert_eq!(pick(&mut g, T_SKILL), FormId(H_PASS));
+    assert_eq!(g.misc_stat(SPEECH_SUCCESSES), 1.0);
+    // Run on the subject: no level.
+    set_run_on(&mut f, RunOn::Subject);
+    let mut g = at_topic_list(&f);
+    pick(&mut g, T_TOP2);
+    listen(&mut g);
+    if let Some(c) = g.dialogue_choices().iter().find(|c| c.topic == FormId(T_SKILL)) {
+        assert_eq!(c.challenge.as_ref().unwrap().needed, None);
+    }
 }
 
 /// Issue #4919: a StartConversation from far off leaves the speaker to walk up to the
@@ -4493,6 +4551,31 @@ fn fo3_speech_challenge_formula_matches_documented_terms() {
     set_av(&mut g, FormId::PLAYER_REF, KARMA, 0.0);
     set_av(&mut g, FormId::PLAYER_REF, SPEECH, 50.0);
     approx(g.speech_challenge_chance(actor(), 1), 0.945);
+}
+
+/// #7059: the speech challenge's disposition starts from the Disposition Base of the
+/// actor supplying the traits (template flag "Traits"), not of the one supplying the base
+/// data.
+#[test]
+fn fo3_speech_challenge_disposition_base_follows_the_traits_template() {
+    use fnv_game::actor_values::{CHARISMA, KARMA, SPEECH};
+    // Talker (own base 0) templated on Chatter (base 35). Hard (0.30) at Speech 50,
+    // Charisma 5, Karma 0: disposition 35 -> 1.05 x 0.30, disposition 0 -> 0.70 x 0.30.
+    for (traits, base_data, want) in [(true, false, 1.05 * 0.30), (false, true, 0.70 * 0.30)] {
+        let mut f = fixture();
+        f.data.actors.get_mut(&FormId(NPC2)).unwrap().disposition_base = 35;
+        let npc = f.data.actors.get_mut(&FormId(NPC1)).unwrap();
+        npc.disposition_base = 0;
+        npc.template = Some(FormId(NPC2));
+        npc.template_traits = traits;
+        npc.template_base = base_data;
+        let mut g = game(&f);
+        fnv_game::functions::set_actor_value_current(&mut g, FormId::PLAYER_REF, SPEECH, 50.0).unwrap();
+        fnv_game::functions::set_actor_value_current(&mut g, FormId::PLAYER_REF, KARMA, 0.0).unwrap();
+        g.extra.entry(FormId::PLAYER_REF).or_default().actor_values.insert(CHARISMA, 5.0);
+        let chance = g.speech_challenge_chance(actor(), 4);
+        assert!((chance - want).abs() < 1e-6, "traits {traits}, base data {base_data}: got {chance}, expected {want}");
+    }
 }
 
 /// #3406: A Fallout 3 speech challenge (`SPEECH_CHALLENGE` flag + DNAM, even with no KNAM)
