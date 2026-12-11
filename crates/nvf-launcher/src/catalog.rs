@@ -422,8 +422,9 @@ const OLDER_SCENE_REFLECTIONS_KEY: &str = "scene-reflections";
 /// Scene from it too; a choice picked is written by its name, which the rule leaves alone.
 pub fn stored_rows(text: &str) -> std::collections::BTreeMap<String, String> {
     let mut rows: std::collections::BTreeMap<String, String> = fnv_install::ini_pairs(text, "Settings").into_iter().collect();
-    // As the game reads them (nvf_play settings.rs `parse_switch`, `ini_get`: the first line).
-    let on = |key: &str| fnv_install::ini_get(text, "Settings", key).is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "on" | "yes"));
+    // As the game reads them (`ini_get`: the first line; `nvf_settings_layout::parse_switch`,
+    // the game's own reader of a switch's words, which nvf_play's `parse_switch` hands on to).
+    let on = |key: &str| fnv_install::ini_get(text, "Settings", key).as_deref().and_then(nvf_settings_layout::parse_switch) == Some(true);
     let absent = |key: &str| fnv_install::ini_get(text, "Settings", key).is_none();
     if (on("authored-reflections") || absent("authored-reflections")) && on(OLDER_SCENE_REFLECTIONS_KEY) {
         rows.insert("authored-reflections".to_string(), "Scene".to_string());
@@ -750,7 +751,7 @@ mod tests {
         ] {
             assert!(settings.contains(line), "the game's with_older_scene_row changed (engine/nvforever/src/settings.rs): update stored_rows to match; missing {line}");
         }
-        assert!(read("nvf-play/src/settings.rs").contains("\"1\" | \"true\" | \"on\" | \"yes\" => Some(true),"), "the game's parse_switch takes other words for on");
+        assert!(read("nvf-play/src/settings.rs").contains("nvf_settings_layout::parse_switch(v)"), "the game's parse_switch no longer hands on to nvf_settings_layout's, which stored_rows uses");
         let graphics = read("nvforever/src/graphics.rs");
         assert!(graphics.contains("pub const AUTHORED_REFLECTIONS_KEY: &str = \"authored-reflections\";") && graphics.contains("Reflections::Scene => \"Scene\""));
     }
