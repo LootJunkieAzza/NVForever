@@ -111,10 +111,10 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// lobby settings, carried by [`crate::repl::Effect::Lobby`] (tag 11), not an effect of its own.
 /// 201: the voice lane, an unreliable kind 32 packet ([`crate::voice`]) beside the reliable
 /// stream; an older host drops it as an unknown kind.
-/// 242: a player's state carries the item it last used and a use counter
+/// 212: a player's state carries the item it last used and a use counter
 /// ([`PlayerState::use_kind`], [`PlayerState::uses`]), for the others' stand-ins to eat,
 /// drink or inject.
-pub const VERSION: u8 = 242;
+pub const VERSION: u8 = 212;
 
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
