@@ -47,6 +47,7 @@ Each phase is its own issue and pull request.
 1. Custom colours, the editor, revert and the update popup.
 2. A background picture behind the whole window.
 3. Pictures on buttons and the window icon (after #6646, which touches the same buttons).
+4. Full stylized launcher skins (`[design]`, #6949): nine-slice and picture skins for the top/side/bottom bars, content and card frames, text boxes, buttons and tabs, page icons, heading ornaments, and warning plates, with readability backing plates and a `Skin=0` off switch.
 
 ## Design
 
