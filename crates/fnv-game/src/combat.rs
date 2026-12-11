@@ -697,6 +697,10 @@ impl Game<'_> {
         if let Some(e) = self.extra.get_mut(&r) {
             e.teammate = false;
         }
+        let had_mod_companion = self.companions.mod_companions.remove(&r).is_some();
+        if had_mod_companion || self.code_mod_events.is_some() {
+            self.codemod_companion_deaths.insert(r);
+        }
     }
 
     /// The share (0–1) of a harmful effect's magnitude the target resists: its value of

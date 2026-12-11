@@ -50,9 +50,9 @@ pub const BESIDE: f32 = 160.0;
 pub const FOLLOW_REACH: f32 = 4096.0;
 
 impl Game<'_> {
-    /// Whether `r` is the player's teammate now (SetPlayerTeammate 1, alive).
+    /// Whether `r` is the player's teammate now (SetPlayerTeammate 1 or mod companion, alive).
     pub fn is_teammate(&self, r: FormId) -> bool {
-        r != FormId::PLAYER_REF && self.extra.get(&r).is_some_and(|e| e.teammate && !e.dead)
+        self.has_teammate_flag(r) && !self.extra.get(&r).is_some_and(|e| e.dead)
     }
 
     /// Whether `actor` resolves to an `NPC_` record (including placed `LVLN` leveled NPCs,
@@ -82,7 +82,21 @@ impl Game<'_> {
 
     /// The player's teammates, sorted by FormID.
     pub fn teammates(&self) -> Vec<FormId> {
-        let mut out: Vec<FormId> = self.extra.iter().filter(|(r, e)| e.teammate && !e.dead && **r != FormId::PLAYER_REF).map(|(r, _)| *r).collect();
+        let mut out: Vec<FormId> = self
+            .extra
+            .iter()
+            .filter(|(r, e)| {
+                !e.dead
+                    && **r != FormId::PLAYER_REF
+                    && (e.teammate || self.companions.mod_companions.contains_key(*r))
+            })
+            .map(|(r, _)| *r)
+            .collect();
+        for &r in self.companions.mod_companions.keys() {
+            if r != FormId::PLAYER_REF && !self.extra.contains_key(&r) {
+                out.push(r);
+            }
+        }
         out.sort_unstable();
         out
     }
@@ -172,7 +186,7 @@ impl Game<'_> {
             let candidates: Vec<FormId> = self
                 .extra
                 .iter()
-                .filter(|(r, e)| **r != FormId::PLAYER_REF && e.current_package.is_some() && !e.dead && !e.teammate && !self.coop_led(**r))
+                .filter(|(r, e)| **r != FormId::PLAYER_REF && e.current_package.is_some() && !e.dead && !self.has_teammate_flag(**r) && !self.coop_led(**r))
                 .map(|(r, _)| *r)
                 .collect();
             for r in candidates {

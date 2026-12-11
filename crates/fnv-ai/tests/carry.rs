@@ -1975,6 +1975,65 @@ fn a_patrol_ending_at_furniture_sits_there() {
     assert_eq!(s.ai.agents[&actor].using, Some(FormId(M3)));
 }
 
+/// #7147: a patrol that goes round and comes to furniture with no idle time holds there
+/// for `PATROL_FURNITURE_STAY_HOURS` (0.32 game hours, 38.4 s at TimeScale 30) and then
+/// goes on round; it gets on the furniture only when that is the chain's last point
+/// (the Atomic Wrangler's blackjack dealer, observer run o38), and stands at its point
+/// otherwise (the roulette dealer, whose marker is his chain's first point).
+#[test]
+fn a_patrol_going_round_holds_at_furniture_without_idle_time() {
+    let arrivals = |s: &Sim| -> Vec<u32> {
+        s.events(R_LOOP).iter().filter_map(|e| match e {
+            AiEvent::Arrived { patrol_point: Some(p), .. } => Some(p.0),
+            _ => None,
+        }).collect()
+    };
+    let seats = |s: &Sim| -> Vec<Option<u32>> {
+        s.events(R_LOOP).iter().filter_map(|e| match e {
+            AiEvent::Furniture { furniture } => Some(furniture.map(|f| f.0)),
+            _ => None,
+        }).collect()
+    };
+    let actor = FormId(R_LOOP);
+    // (the chain cut to L1 -> L2, repeatable, as the dealers' are; the chair's point;
+    // arrivals after 30 s; after 60 s; the seats taken and left by then). The sentry
+    // starts at the nearest point: L3 on the loop (L1 -> L2 -> L3 -> L1), L2 on the
+    // cut chain. Each chain's last point: L3 on the loop, L2 on the cut chain.
+    let cases = [
+        // The blackjack dealer's case: the chair is the last point. It sits, holds,
+        // goes round and sits again.
+        (true, L2, vec![L2], vec![L2, L1, L2], vec![Some(L2), None, Some(L2)]),
+        (false, L3, vec![L3], vec![L3, L1, L2, L3], vec![Some(L3), None, Some(L3)]),
+        // The roulette dealer's case: the chair is not the last point. It holds there
+        // standing, then goes round.
+        (true, L1, vec![L2, L1], vec![L2, L1, L2, L1], vec![]),
+        (false, L1, vec![L3, L1], vec![L3, L1, L2, L3, L1], vec![]),
+    ];
+    for (cut, chair, at_30, at_60, seated) in cases {
+        let mut f = fixture();
+        f.refs.refs.get_mut(&FormId(chair)).unwrap().base = FormId(CHAIR);
+        if cut {
+            f.refs.refs.get_mut(&FormId(L2)).unwrap().linked = None;
+        }
+        let mut s = sim(&f, &[R_LOOP]);
+        s.run(30.0);
+        assert_eq!(arrivals(&s), at_30, "cut={cut} chair={chair:X}: it holds at the chair's point");
+        assert_eq!(s.ai.agents[&actor].activity, Activity::There, "cut={cut} chair={chair:X}");
+        let wait = s.events(R_LOOP).iter().find_map(|e| match e {
+            AiEvent::PatrolWait { patrol_point, seconds } if patrol_point.0 == chair => Some(*seconds),
+            _ => None,
+        });
+        assert!(wait.is_some_and(|w| (w - 38.4).abs() < 0.01), "cut={cut} chair={chair:X}: {wait:?}");
+        assert!(s.game.extra.get(&actor).is_none_or(|e| !e.package_goal_met), "cut={cut} chair={chair:X}: the patrol is not over");
+        s.run(30.0);
+        assert_eq!(arrivals(&s), at_60, "cut={cut} chair={chair:X}: then it goes round");
+        assert_eq!(seats(&s), seated, "cut={cut} chair={chair:X}");
+        let last = *at_60.last().unwrap();
+        assert_eq!(s.ai.agents[&actor].using, seated.last().copied().flatten().map(FormId), "cut={cut} chair={chair:X}");
+        assert_eq!(last, chair, "cut={cut} chair={chair:X}: back at the chair");
+    }
+}
+
 #[test]
 fn a_patrol_without_allow_falls_takes_only_harmless_authored_drops() {
     use fnv_nav::record::{link_kind, EdgeLink};
