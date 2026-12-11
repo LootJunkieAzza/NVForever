@@ -2802,6 +2802,15 @@ culls, extracts and queues every face view every frame.
 - **What casts.**
   - A casting light takes the sun's layers (0, `sky::SHADOW_LAYER`, `sky::BODY_LAYER`), so
     the player's body casts in both views. The first-person arms do not.
+  - **Not the player's body while scripts lock POV** (#6596, `body_casts`). With the
+    POV control off (`DisablePlayerControls`' fourth flag forces first person,
+    docs/spec-notes/controls.md §5.1) the body's layers are left out of every casting
+    light's maps, and every light draws again in full when the lock comes and goes.
+    The slide rooms of Old World Blues, Honest Hearts and Lonesome Road light their
+    screens from a lamp at (2796, 156, 10237), about 100 units behind the viewer's head on
+    the `XMarkerHeading` at (2804, 252) or (2802, 257) [documented: `fnvtool world refs --cell
+    NVDLC03Slideshow` / `NVDLC02SlideShow` / `NVDLC04SlideShow`], so the head and shoulders
+    threw their shadow over the slides (smoke `owb-intro-slides-view`).
   - Everything `NotShadowCaster` stays out, as for the sun.
   - **Light fixtures cast no shadows from their own lights** (`LightFixture`, `skip_fixtures`; the sun's
     they still cast). A playtest (2026-11-18, [design, #3074]): a hanging box lamp in the Goodsprings
@@ -3030,6 +3039,15 @@ measured in game yet.**
   is in are drawn again without it [engineering choice: one rule for every way a thing can
   move, instead of a marker at each place that moves things]. Shown, hidden, new or gone, a
   static shape stays static (a cell loading, Primm's scripted mass enable and disable).
+  A shape with no bounds yet (`NoFrustumCulling` from its first frame: what is spawned under
+  a loading screen, `pipeline_prewarm.rs`, and the player's body on its first-person layers;
+  Bevy's `calculate_bounds` gives it no `Aabb` then) is told the same way, skinned or marked
+  (`moving_caster`); a marked fixture (`LightFixture`) is left out whether it has bounds or
+  not, since only the gap test needs them. Until #6597 every such shape went into the caches [observed: smoke
+  `light-shadows-travel-body` counts about 23,000 such entries under the start's screen and
+  145 under the travel's], which is taken to be how a player's unposed shadow, arms out,
+  stayed on a wall after a travel with an armour change (player report on #6597)
+  [hypothesis: the smoke run's frames did not show the copy on main].
 - **Bookkeeping per face.** `dirty` as before (the sampled map is out of date) and
   `static_dirty` within it (the cache is): a static shape's change, the light's first draw,
   a new texture, a refresh, a finer step, a removal of static shapes and a light chosen
@@ -3053,7 +3071,8 @@ measured in game yet.**
   25 MB a lamp. The start line says `static shadow cache on (<n> MB)`.
 - **Log**: the performance line ends `static cache (on) <s> static redraws (faces) a frame,
   <c> dynamic recomposites a frame, <k> layer copies a frame, <p> faces put back after a
-  static redraw, <d> shapes became dynamic`; the renderer line's events add `static cache
+  static redraw, <d> shapes became dynamic, <u> moving casters without bounds kept out of the
+  cache`; the renderer line's events add `static cache
   draws`, `static cache composites` and `static cache misses` (a composite whose cache layer
   held no map of its light: drawn with the dynamic casters only; expected 0).
 - **Aid** `NVF_LIGHT_SHADOW_STATIC_CACHE=0`: no cache, every face drawn with every caster,

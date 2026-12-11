@@ -166,7 +166,7 @@ fn ask_for_pickups(link: &Link, r: &mut replication::Repl, sim: &nvf_play::sim::
             continue;
         }
         r.loose += 1;
-        info!("replication: this player took {} {k:#010X} from the world: asked of the host (shared loot)", sim.ref_name(None, k).unwrap_or("?"));
+        info!("replication: this player took {} {k:#010X} from the world: asked of the host (shared loot)", sim.ref_name(None, k).as_deref().unwrap_or("?"));
         // A full stream refuses it; the stream starts again and resends the whole state.
         let _ = link.send_reliable(None, nvf_coop::repl::pack_loose(&nvf_coop::repl::Loose::Took { reference: k }));
     }
@@ -206,7 +206,7 @@ fn host_decide(st: &mut State, checks: &mut checks::HostChecks, guests: &[(u8, P
                 match verdict {
                     Ok(()) => {
                         out.extend(st.shared.open(&mut Inventories(&mut sim.world), id, reference));
-                        info!("replication: player {} looks into {} {reference:#010X}: it sees the host's contents", id + 1, sim.ref_name(None, reference).unwrap_or("?"));
+                        info!("replication: player {} looks into {} {reference:#010X}: it sees the host's contents", id + 1, sim.ref_name(None, reference).as_deref().unwrap_or("?"));
                     }
                     Err(why) => {
                         super::refused_by(checks, id, why, now);
@@ -257,8 +257,8 @@ fn note_moves(st: &mut State, sim: &nvf_play::sim::SimState, id: u8, reference: 
             continue;
         }
         for &(base, asked, applied) in moves {
-            let what = sim.name(FormId(base)).unwrap_or("?");
-            let from = sim.ref_name(None, reference).unwrap_or("?");
+            let what = sim.name(FormId(base)).as_deref().unwrap_or("?");
+            let from = sim.ref_name(None, reference).as_deref().unwrap_or("?");
             let verb = if asked < 0 { "took" } else { "put" };
             if applied == 0 {
                 st.refused += 1;
@@ -306,7 +306,7 @@ fn guest_tick(link: &Link, st: &mut State, sim: &mut nvf_play::sim::SimState, mu
                         let _ = sim.world.add_item(FormId::PLAYER_REF, b, delta);
                     } else if delta < 0 {
                         let back = sim.world.remove_item(FormId::PLAYER_REF, b, -delta).unwrap_or(0);
-                        info!("replication: the host refused a take of {} x{}: {back} given back", sim.name(b).unwrap_or("?"), -delta);
+                        info!("replication: the host refused a take of {} x{}: {back} given back", sim.name(b).as_deref().unwrap_or("?"), -delta);
                     }
                 }
             }
@@ -349,7 +349,7 @@ fn guest_reads(st: &mut State, sim: &mut nvf_play::sim::SimState, current: Optio
     if let Some(reference) = current.filter(|&r| !st.watching(r)) {
         let local = local_items(&mut sim.world, reference);
         let l = st.guest.open(reference, local);
-        info!("replication: this player looks into {} {reference:#010X}: the host's contents are asked for", sim.ref_name(None, reference).unwrap_or("?"));
+        info!("replication: this player looks into {} {reference:#010X}: the host's contents are asked for", sim.ref_name(None, reference).as_deref().unwrap_or("?"));
         out.push(l);
     }
     // What the player did since the last read.

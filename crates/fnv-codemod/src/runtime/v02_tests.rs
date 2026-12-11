@@ -65,7 +65,7 @@ fn manifest_api_version_gates_capability_tokens() {
     ))
     .unwrap();
     assert_eq!(v02.api_version().unwrap(), ApiVersion::V02);
-    assert_eq!(v02.permissions.len(), 11);
+    assert_eq!(v02.permissions.len(), 23);
     for capability in crate::capabilities::CAPABILITIES
         .iter()
         .filter(|c| c.interfaces.is_empty())
