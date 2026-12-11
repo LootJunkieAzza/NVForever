@@ -57,8 +57,8 @@ As blackjack.md §2, and [observed: all five casinos]:
   the felt].
 - **Each pocket as likely** [hypothesis], but for the player's Luck: away from 5 a losing
   (or, at low Luck, a winning) spin may be spun once more ([casino-luck.md](casino-luck.md)
-  §4; the data says Luck "slightly influences" gambling [observed: LSCR
-  `LuckLoadScreen09`]).
+  §4; the Luck loading screen gives Luck a small effect on gambling [observed:
+  `fnvtool esm decode --edid LuckLoadScreen09`, LSCR 0x0002B39D]).
 - **The bet points**: `nv_roulette-points.nif` has 144 nodes `A01`–`F24` in a grid
   (columns 2 apart along X from −24 to 22, rows 2.67 apart along Y from −2.67 to 10.67)
   and 15 nodes `S01`–`S15` around it [observed: the file's nodes]. Read against the

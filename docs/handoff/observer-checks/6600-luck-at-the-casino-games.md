@@ -6,8 +6,9 @@ Strip with casino chips (`nvfstrip`); `player.SetAV Luck` between runs; many rou
 unattended with a script or a long attended run
 Spec: #6600, [casino-luck.md](../../spec-notes/casino-luck.md)
 
-The data says only that Luck "slightly influences the outcome of gambling games"
-[observed: FalloutNV.esm LSCR `LuckLoadScreen09` 0x0002B39D]; no GMST, casino record field
+The data says only that Luck has a small effect on how gambling games turn out
+[observed: `fnvtool esm decode --edid LuckLoadScreen09`, FalloutNV.esm LSCR 0x0002B39D,
+its DESC]; no GMST, casino record field
 or script says how. Ours since #6600 [design]: a tilt of (Luck − 5) × 2%: at Luck 10 a
 losing roulette spin or slot line is spun again 10% of the time and a card that would bust
 the player's blackjack hand is drawn again 10% of the time; at Luck 1 a winning spin or

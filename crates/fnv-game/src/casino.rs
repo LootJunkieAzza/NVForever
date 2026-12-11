@@ -214,8 +214,9 @@ pub fn closed_line(c: Closed, casino: &str) -> String {
 pub const LUCK_NEUTRAL: f64 = 5.0;
 /// How much each point of Luck away from [`LUCK_NEUTRAL`] tilts a casino game: the chance
 /// that an outcome on the wrong side for the player's Luck is drawn once more
-/// (casino-luck.md §3). The data says only that Luck "slightly influences the outcome of
-/// gambling games" [observed: FalloutNV.esm LSCR `LuckLoadScreen09` 0x0002B39D]; how much
+/// (casino-luck.md §3). The data says only that Luck has a small effect on how gambling
+/// games turn out [observed: `fnvtool esm decode --edid LuckLoadScreen09`, FalloutNV.esm
+/// LSCR 0x0002B39D, its DESC]; how much
 /// is not in the data [hypothesis: 2% a point, 10% at Luck 10, 8% at Luck 1; observer
 /// check in docs/handoff/observer-checks.md].
 pub const LUCK_TILT_PER_POINT: f64 = 0.02;

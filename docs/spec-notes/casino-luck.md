@@ -14,16 +14,19 @@ export). Nothing here comes from the executable.
 
 ## 1. What the data says
 
-- **Luck influences the games, slightly.** The loading screen `LuckLoadScreen09`
-  (LSCR 0x0002B39D) reads: "Raising your Luck raises all of your skill values and improves
-  your Critical Chance with all weapons. It also slightly influences the outcome of gambling
-  games." [observed: FalloutNV.esm, its DESC]. It is the only text in the ten base masters
-  that ties Luck to gambling [observed: a search of their strings for Luck beside
-  gambl/casino/blackjack/roulette/slot/odds]. A second loading screen, `CasinoLoadScreen01`
-  (0x00166D7B), says the casinos do not tolerate "gamblers who are too lucky at the tables"
-  [observed], which is the ban at the max winnings (blackjack.md §4), not a rule of play.
-- **The Luck description does not mention it.** AVIF `AVLuck` (0x000003EE) DESC: Luck
-  raises the skills and the critical chance [observed].
+- **Luck influences the games, slightly.** The Luck loading screen (LSCR
+  `LuckLoadScreen09` 0x0002B39D) says that Luck raises the skills and the critical chance,
+  and that it also has a small effect on how gambling games turn out [observed:
+  `fnvtool esm decode --edid LuckLoadScreen09`, FalloutNV.esm LSCR 0x0002B39D, its DESC].
+  It is the only text in the ten base masters that ties Luck to gambling [observed: a
+  search of their strings for Luck beside gambl/casino/blackjack/roulette/slot/odds]. A
+  second loading screen, `CasinoLoadScreen01` (LSCR 0x00166D7B), says the casinos turn
+  away players who win too much at the tables [observed: `fnvtool esm decode --edid
+  CasinoLoadScreen01`, FalloutNV.esm LSCR 0x00166D7B, its DESC], which is the ban at the
+  max winnings (blackjack.md §4), not a rule of play.
+- **The Luck description does not mention it.** AVIF `AVLuck` (0x000003EE) describes
+  Luck as raising the skills and the critical chance, and nothing more [observed:
+  `fnvtool esm decode --edid AVLuck`, FalloutNV.esm AVIF 0x000003EE, its DESC].
 - **No game setting.** No GMST of FalloutNV.esm names Luck with the casino games, and none
   names casino, gambling, blackjack, roulette, slots, chips, decks, bets or payouts; the
   only Luck GMSTs are the skill and critical ones (`fAVDCritLuckBase`, …) [observed:
@@ -38,9 +41,10 @@ export). Nothing here comes from the executable.
   Luck` once, `SetActorValue Luck` three times) [observed: `fnvtool script decompile`]; the tables' and machines'
   scripts only open the menus (blackjack.md §1, roulette.md §1, slots.md §1).
 - **The help messages say nothing of Luck.** `HelpBlackjack`, `HelpRoulette` and
-  `HelpSlots` explain the rules; blackjack's says the dealer "has no decision-making
-  process and will always follow the listed rule", slots' that each reel "randomly stops"
-  [observed: MESG 0x00172094-96].
+  `HelpSlots` explain the rules; blackjack's says the dealer makes no choices of its own
+  and always plays by the rule shown on the table, slots' that each reel stops at random
+  [observed: `fnvtool esm decode --formid`, FalloutNV.esm MESG 0x00172094-0x00172096, their
+  DESC].
 - **The GECK wiki** export has no page on Luck and no casino page mentions it
   [observed: a search of the owner's export, 2026-12-09].
 
@@ -56,8 +60,8 @@ code on main at b80afca31]. Luck had no effect, against §1.
 
 - One number per Luck, the **tilt**: (Luck − 5) × 0.02, Luck held to 1-10 (the range the
   game calculates S.P.E.C.I.A.L. with [documented: GECK wiki GetThresholdedActorValue]).
-  Luck 10: +0.10, Luck 5: 0, Luck 1: −0.08 [design: "slightly" read as at most about a
-  tenth; a hypothesis about the original until §7 measures it].
+  Luck 10: +0.10, Luck 5: 0, Luck 1: −0.08 [design: we read the loading screen's small
+  effect as at most about a tenth; a hypothesis about the original until §7 measures it].
 - A positive tilt is the chance that an outcome **against** the player is drawn once more;
   a negative tilt the chance that one **for** the player is. The second draw stands, good
   or bad [design].

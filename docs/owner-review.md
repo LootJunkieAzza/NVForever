@@ -974,7 +974,8 @@ the bullet and note the ruling in the spec it links to.
   fall-through warnings from them) ([physics §4.3](spec-notes/physics.md),
   [dead-on-spawn §3](spec-notes/dead-on-spawn.md))
 - **How strongly Luck tilts the casino games (#6600).** The data says only that Luck
-  "slightly influences the outcome of gambling games" (loading screen `LuckLoadScreen09`).
+  has a small effect on how gambling games turn out (loading screen `LuckLoadScreen09`,
+  LSCR 0x0002B39D).
   Ours [design]: (Luck − 5) × 2% chance that an outcome against the player (high Luck) or
   for them (low Luck) is drawn once more: roulette red 47.4% becomes 49.9% at Luck 10 and
   45.4% at Luck 1; at blackjack only bust cards are drawn again. Luck 5 plays as before.
