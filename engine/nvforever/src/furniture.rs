@@ -15,10 +15,9 @@
 //! - The player uses furniture by activating it (`nvf_play::furniture`) and gets up by
 //!   pressing a movement control or activating it again. Its third-person body plays the
 //!   clips ([`BodyOverride`], read by `player_body.rs`); in first person the view is that
-//!   body's eye and the body is not drawn [design]. Beds, with Lie Down in Beds on, are
-//!   used the same way: the player lies down as a sleeping actor does [owner request
-//!   2026-10-10], and once lying the Sleep menu opens. With it off (the default) a bed
-//!   opens the Sleep menu at once and the player stays standing (#7423).
+//!   body's eye and the body is not drawn [design]. With Lie Down in Beds on, beds are
+//!   used the same way [owner request 2026-10-10]; off (the default), a bed opens the
+//!   Sleep menu at once (#7423).
 //!
 //! While a clip plays, `GetSitting` / `GetSleeping` and the other furniture functions of
 //! the script runtime answer for the user (`nvf_play::furniture::set_use`).
@@ -1024,18 +1023,15 @@ pub fn drive_player(
             // Doesn't Stand Up tweak, docs/design/tweaks.md).
             Some(u) if u.plan.furniture == reference => seat.leave |= !nvf_play::tweaks::SEAT_KEEPS_ON_ACTIVATE.load(std::sync::atomic::Ordering::Relaxed),
             Some(_) => {}
-            // A bed with Lie Down in Beds off: the Sleep menu opens at once for a sleep in
-            // it and the player stays standing, as in the original [hypothesis:
-            // wait-menu.md §8; a contributor's request 2026-12-11, #7423]. A bed someone else is in is
-            // still refused as in use, by the plan below.
+            // Lie Down in Beds off: the Sleep menu opens at once (#7423). A bed someone
+            // else is in falls through to the plan, which refuses it as in use.
             None if !lie_down.0 && f.free_bed(&world, reference, who.reference) => {
                 info!("furniture: the player activated the bed {reference:08X}; the Sleep menu opens without lying down (Lie Down in Beds off)");
                 rest.write(nvf_play::wait::OpenWait { bed: Some(reference), ..Default::default() });
             }
             None => match f.plan(&world, &mut ctx, reference, player.feet, who, &|func, p| game.value(func, p)) {
                 // Beds as seats (Lie Down in Beds on): the player lies down as a sleeping
-                // actor does [owner request 2026-10-10], and once lying the Sleep menu
-                // opens (below).
+                // actor does [owner request 2026-10-10]; the Sleep menu opens once lying.
                 Ok(plan) => {
                     info!(
                         "furniture: the player {} {reference:08X} by marker {} (ID {}); clips {} / {}",

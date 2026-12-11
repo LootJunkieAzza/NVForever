@@ -233,9 +233,8 @@ in the engine: §7.
     not lie down [hypothesis from how the game is played]. Here the player lies down on
     a bed as a sleeping actor does [owner request 2026-10-10; not the original's]: the
     same markers, clips and frames as an actor on that bed, by the rules of a seat (§7).
-    Once lying, the Sleep menu opens (wait-menu.md §8). This is an option, Lie down in
-    beds (`bed-lie-down`), off by default: off, a bed opens the Sleep menu at once and
-    the player stays standing, as in the original [a contributor's request 2026-12-11, #7423; the default is for the owner, docs/owner-review.md].
+    Once lying, the Sleep menu opens (wait-menu.md §8). Only with Lie down in beds
+    (`bed-lie-down`) on; it is off by default (#7423, §7).
 
 A capture can answer 1, 3 and 4: an NPC sent to `Chair01F`, `Chair01L` and a bench from
 different sides with the observer logging GetSitting and GetFurnitureMarkerID per frame.
@@ -346,11 +345,10 @@ Code: `engine/nvforever/src/furniture.rs` (actors and the player), `nvf_play::fu
   entry point. In first person the view is the body's eye and the body is not drawn
   (with `--first-person-body` it is, and the view is held to a neck's reach:
   docs/design/player-body.md §1.5).
-- **A bed with Lie down in beds off** (the default) [a contributor's request 2026-12-11, #7423; the default is for the owner, docs/owner-review.md]: activating
-  furniture whose base sets marker-flag bit 31 ("sleep", §1), by hand or by a script's
-  `Activate`, opens the Sleep menu at once for a sleep in that bed
-  (`nvf_play::wait::OpenWait::bed`; wait-menu.md §8) and the player stays standing. A
-  bed someone else uses goes on to the use below, which refuses it as in use.
+- **A bed with Lie down in beds off** (the default) [a contributor's request 2026-12-11,
+  #7423; the default is for the owner, docs/owner-review.md]: furniture whose base sets
+  marker-flag bit 31 ("sleep", §1) opens the Sleep menu at once for a sleep in that bed
+  (`OpenWait::bed`) and the player stays standing. A bed in use is still refused.
 - **The player on a bed** (Lie down in beds on) [owner request 2026-10-10; engineering
   choices, the original's player never lies down]. Activating a bed is a use like any other: the entry point is
   the nearest enabled marker (IDs 1–6), the clips are the ones the IDLE tree names under
