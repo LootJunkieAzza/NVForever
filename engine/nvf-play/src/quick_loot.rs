@@ -902,11 +902,11 @@ pub(crate) fn follow(
         const MANY: usize = 4;
         if a.taken.len() >= MANY {
             let total: i32 = a.taken.iter().map(|(_, n)| n).sum();
-            c.push(format!("{} items added ({total} in all)", a.taken.len()).into());
+            c.push(fnv_util::words::trf("{count} items added ({total} in all)", &[("count", &a.taken.len()), ("total", &total)]).into());
         } else {
             for (item, n) in &a.taken {
                 let name = crate::menu::model::display_name(forms, *item);
-                c.push(if *n > 1 { format!("{name} ({n}) added") } else { format!("{name} added") }.into());
+                c.push(if *n > 1 { fnv_util::words::trf("{name} ({count}) added", &[("name", &name), ("count", n)]) } else { fnv_util::words::trf("{name} added", &[("name", &name)]) }.into());
             }
         }
     }
