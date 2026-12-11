@@ -369,6 +369,19 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
 - Command-line switches: `--no-true-iron-sights`
 - Registered in `engine/nvforever/src/settings.rs`
 
+### `aim-down-sights`: Aim down sights
+
+- On the page: Hold: aim while the Block control is held, as in the original. Toggle: with a
+  gun out, a press aims and the next stops; blocking stays held.
+- In full: Hold (the default): you aim down the sights while Block (right mouse button, left
+  trigger) is held, as in the original. Toggle: with a gun drawn, a press of Block aims and
+  the next press stops. The aim also stops by itself when the weapon is put away or swapped,
+  when you sprint, open the weapon wheel or V.A.T.S., a menu, a conversation or the Pip-Boy,
+  or a script takes your controls; a reload keeps it. Blocking with a melee weapon or your
+  fists stays held either way. A controller's own Toggle row on the mobile port toggles its
+  aim already, so this one leaves a controller's aim alone there.
+- Registered in `engine/nvf-play/src/control.rs`
+
 ### `first-person-body`: Body in first person
 
 - On the page: On: in first person you see your own body and legs when you look down. Off:
@@ -2136,6 +2149,22 @@ graphics preset leaves the switch off. Enhanced turns it on.
 - More: docs/spec-notes/pbr-materials.md "Terrain layers: parallax"
 - Registered in `engine/nvforever/src/settings.rs`
 
+### `terrain-parallax-depth`: Terrain parallax depth
+
+- On the page: How deep ground relief looks: 100% is each height map's own depth, 0% flat.
+  Above 100% costs more GPU time; Terrain parallax off costs none.
+- In full: [design, #7342] 0 % to 200 % in steps of 10 %, 100 % by default; kept in the INI
+  as the slider's part (the factor / 2: `0.5` is 100 %). It scales the depth of every
+  landscape height map Terrain parallax draws: an authored set's `_p` at its `.toml` depth,
+  a lone `_p` at the default 0.03, a ground pack's diffuse-alpha height at 0.03. At 100 %
+  the picture is the one without the row; the self-shadow under Physical lighting reaches
+  as far as the relief does. Applies at once, no restart. Above 100 % the march takes more
+  steps (up to twice as many at 200 %); at 0 % the ground is flat but the parallax pipeline
+  still draws, so Terrain parallax off is the free choice. Greyed while Terrain parallax is
+  off or greyed (Authored materials, Terrain anti-tiling), in the game and in the launcher.
+- More: docs/spec-notes/pbr-materials.md "Terrain layers: parallax" ("Depth control")
+- Registered in `engine/nvforever/src/settings.rs`
+
 ### `mesh-terrain-blend`: Blend meshes into ground
 
 - On the page: On: softens where outdoor roads, rocks and cliffs meet the landscape, giving
@@ -2260,11 +2289,12 @@ graphics preset leaves the switch off. Enhanced turns it on.
   and fade away as the sun rises. A lamp that is switched off, or disabled by the game,
   shows none. Sprites only: nothing is lit and no shadow is cast. Off in both presets; not
   in the original. Outdoors only. Under Physical lighting (`physical-pbr`) the reach is
-  24 cells and at most 600 glows are drawn, with a core peak of 1.95 in place of 1.0, added
-  to the picture as linear light so bright cores feed the bloom, and far glows (35,000 to
-  82,000 units) drawn wider and softer [design: look and budget choices of ours,
-  `distant_lights.rs` `Limits::PHYSICAL`]. Twice the reach is about four times the cells
-  read and drawn from.
+  24 cells and at most 1,400 glows are drawn, with a core peak of 4.8 in place of 1.0, added
+  to the picture as linear light so bright cores feed the bloom: each glow a tight core
+  with a glare skirt that widens in haze, towns under a wide soft dome, brighter models
+  brighter, flickering lights crackling and far ones twinkling a little [design: look and
+  budget choices of ours, `distant_lights.rs` `Limits::PHYSICAL`]. Twice the reach is about
+  four times the cells read and drawn from.
 - Command-line switches: `--graphics`, `--graphics-only`
 - More: docs/design/graphics-enhanced.md §3.22
 - Registered in `engine/nvforever/src/settings.rs`

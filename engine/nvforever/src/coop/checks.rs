@@ -95,6 +95,7 @@ pub mod why {
     pub const LOOT_TARGET: &str = "shared loot of nothing lootable";
     pub const LOOT_LOCKED: &str = "shared loot of a locked container";
     pub const LOOT_REACH: &str = "shared loot out of reach";
+    pub const DISARM_REACH: &str = "disarm out of reach";
     pub const CARRY_TARGET: &str = "carry of nothing loaded";
     pub const CARRY_KIND: &str = "carry of a thing that cannot be carried";
     pub const CARRY_STEP: &str = "carry moved too far at once";
@@ -325,6 +326,17 @@ pub fn loot(w: &dyn HostWorld, g: &Guest, reference: u32, dead: bool) -> Verdict
     }
     if !near(g, &t, LOOT_REACH) {
         return Err(why::LOOT_REACH);
+    }
+    Ok(())
+}
+
+/// A guest's disarm of a mine of the host's world (`Loose::Took` on a live mine,
+/// `super::replication`): the mine loaded in the guest's space, within
+/// [`ACTIVATE_REACH`] (a disarm is an activation). The caller knows it is a mine.
+pub fn disarmed(w: &dyn HostWorld, g: &Guest, reference: u32) -> Verdict {
+    let t = w.thing(reference).ok_or(why::TAKE_TARGET)?;
+    if !near(g, &t, ACTIVATE_REACH) {
+        return Err(why::DISARM_REACH);
     }
     Ok(())
 }

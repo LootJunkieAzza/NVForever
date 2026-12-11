@@ -59,6 +59,7 @@ import bevy_pbr::{
     render::pbr_types::{StandardMaterial, STANDARD_MATERIAL_FLAGS_TWO_COMPONENT_NORMAL_MAP},
 };
 @if(SURFACE_BAKE) import nvforever::terrain_surface::surface_bake;
+@if(NVF_PHYSICAL_PBR && !SURFACE_BAKE) import nvf_assets::terrain_macro::terrain_macro_apply;
 @if(VISIBILITY_RANGE_DITHER) import bevy_pbr::render::pbr_functions::visibility_range_dither;
 @if(BINDLESS) import bevy_render::bindless::{bindless_textures_2d, bindless_samplers_filtering};
 @if(BINDLESS) import bevy_pbr::render::pbr_bindings::{material_indices, material_array};
@@ -89,12 +90,16 @@ struct TerrainLayers {
     tile: vec4<f32>,
     // Start-up comparison parameters: depth, gain, source (global 0 / local 1), reserved.
     height: vec4<f32>,
-    // Parallax: the march's scale (terrain.rs PARALLAX_SCALE, the same for every material
-    // with a height map, so every quadrant marches on one step grid; 0 without one), its
-    // most steps, the distances its fade starts and ends at (terrain.rs PARALLAX_FADE).
+    // Parallax: the march's scale (terrain.rs PARALLAX_SCALE x max(1, k), k the Terrain
+    // parallax depth row's factor, 0 to 2; the same for every material with a height map,
+    // as each is given the row's factor, so every quadrant marches on one step grid; 0
+    // without one), its most steps (terrain.rs PARALLAX_LAYERS x max(1, k)), the distances
+    // its fade starts and ends at (terrain.rs PARALLAX_FADE). Below 100 % the scale and
+    // steps are the ones without the row; above it they grow with k, so the deepest depth
+    // stays within the scale and the steps keep their size.
     parallax: vec4<f32>,
-    // Each layer's own depth (0 without a height map): layers 0 to 3, then 4 and 5, and the
-    // base's in depths_high.z.
+    // Each layer's own depth x k (0 without a height map): layers 0 to 3, then 4 and 5, and
+    // the base's in depths_high.z.
     depths_low: vec4<f32>,
     depths_high: vec4<f32>,
 }
@@ -1040,6 +1045,18 @@ fn fragment(
         pbr_input.material.base_color = vec4(pbr_input.material.base_color.rgb * mix(1.0, SCORCHED, s), 1.0);
     }
     pbr_input.material.base_color.a = 1.0;
+    @if(NVF_PHYSICAL_PBR) {
+        let tm = terrain_macro_apply(
+            in.world_position.xyz,
+            view.world_position.xyz,
+            pbr_input.material.base_color.rgb,
+            pbr_input.N,
+            pbr_input.material.perceptual_roughness,
+        );
+        pbr_input.material.base_color = vec4(tm.albedo, 1.0);
+        pbr_input.N = tm.normal;
+        pbr_input.material.perceptual_roughness = tm.roughness;
+    }
 
     // Kaplanyan & Hill (2016) Specular AA on desert terrain under Physical lighting so
     // normal-mapped rocky slopes do not glint like wet stone at low grazing sun angles.
