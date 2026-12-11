@@ -658,7 +658,7 @@ fn the_trade_is_not_added_inside_a_lines_own_choices_and_goodbye_stays_last() {
 fn an_npc_with_no_line_for_the_guest_still_trades_with_it() {
     // The greeting is for whoever carries the key; the guest does not, so the host's own
     // game has no greeting for it. Without Party mode the guest is offered the trade.
-    let f = fixture_opts(Opts { trade: true, hello_needs_key: true, no_repair: true, ..Opts::default() });
+    let f = fixture_opts(Opts { trade: true, hello_needs_key: true, ..Opts::default() });
     let mut default_guest = game(&f, true);
     assert!(default_guest.start_dialogue(clerk(), None).is_ok());
     let (mut host, guest) = host_with_guest(&f, 100.0);
@@ -666,8 +666,8 @@ fn an_npc_with_no_line_for_the_guest_still_trades_with_it() {
     let offered = choices(&r);
     assert!(offered.contains(&FormId(I_TRADE)) && offered.contains(&FormId(I_BYE)), "{offered:?}");
     assert!(!offered.contains(&FormId(I_CHAT)), "no quest topics without a greeting: {offered:?}");
-    // A NPC with nothing to trade still has nothing to say.
-    let f = fixture_opts(Opts { hello_needs_key: true, ..Opts::default() });
+    // A NPC with nothing to trade or repair still has nothing to say.
+    let f = fixture_opts(Opts { hello_needs_key: true, no_repair: true, ..Opts::default() });
     let (mut host, guest) = host_with_guest(&f, 100.0);
     assert_eq!(open(&mut host, guest, &[]).then, Then::Refused(Refusal::NothingToSay));
 }
