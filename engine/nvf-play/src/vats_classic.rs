@@ -10,26 +10,27 @@
 //! ([`ease_angle`]), and the two rows of the settings page ([`register`]). The frame's
 //! work is `crate::vats_mode`'s, which asks here.
 //!
-//! Test aids: `NVF_PLAY_TEST_VATS_STYLE` (`classic` or `dead-eye`) and
+//! Test aids: `NVF_PLAY_TEST_VATS_STYLE` (`classic`, `dead-eye` or `realtime`) and
 //! `NVF_PLAY_TEST_VATS_SLOWDOWN` (0.5 to 1) set the two rows for an unattended run, which
 //! reads no INI (`crate::settings`); every VATS scenario pins its style with the first.
 
 use bevy::prelude::*;
 
 /// What V starts: the settings page's "V.A.T.S. style" (`vats-style` in NVForever.ini).
-/// Classic is the default [design: the owner's ruling of 2026-11-24 on owner-review item
-/// 31a; Dead Eye was the default until then].
+/// Real Time is the default [design: the fork owner 2026-12-11, "a settings row to pick
+/// Real-time or Classic VATS (default Real-time)"; Classic was the default from the
+/// owner's ruling of 2026-11-24 on owner-review item 31a, Dead Eye before that].
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum VatsStyle {
     /// The original's flow: the world stopped or slowed, a target and its parts chosen
     /// from a list (docs/design/vats-classic.md).
-    #[default]
     Classic,
     /// NVForever's own slow-time mark and fire (docs/design/vats-mode.md).
     DeadEye,
     /// Real-time V.A.T.S.: the world runs on and the player moves; the limb nearest the
-    /// crosshair is lit with its chance, and a pull of the trigger auto-aims at it on that
-    /// chance (docs/design/vats-mode.md §22) [design: the fork owner 2026-12-10].
+    /// crosshair is lit with its chance, and the rounds the trigger sends auto-aim at it
+    /// on that chance (docs/design/vats-mode.md §22) [design: the fork owner 2026-12-10].
+    #[default]
     RealTime,
 }
 
@@ -273,7 +274,7 @@ fn from_env() -> (Option<VatsStyle>, Option<f32>) {
     let style = std::env::var("NVF_PLAY_TEST_VATS_STYLE").ok().and_then(|v| {
         let s = VatsStyle::by_name(&v);
         if s.is_none() {
-            warn!("vats: NVF_PLAY_TEST_VATS_STYLE={v}: not classic or dead-eye");
+            warn!("vats: NVF_PLAY_TEST_VATS_STYLE={v}: not classic, dead-eye or realtime");
         }
         s
     });
@@ -316,7 +317,7 @@ pub fn register(app: &mut App) {
             // (0000017D) and `HelpVATS2`, whose names are "V.A.T.S." and "V.A.T.S. --
             // Advanced" (`fnvtool esm inventory`); #1740, LEGAL.md]; "style" is ours.
             label: "V.A.T.S. style",
-            note: "What the V.A.T.S. key starts. Classic: the world stops and you pick body parts to hit. Mark and Fire: time runs very slowly while you mark targets. Real Time: time runs on and you move; the limb nearest your crosshair shows its chance, and a shot auto-aims at it.",
+            note: "What the V.A.T.S. key starts. Classic: the world stops while you pick body parts. Mark and Fire: time runs very slowly while you mark. Real Time: you move and your attacks auto-aim at the lit part.",
             switches: "",
             get: |_| false,
             set: |_, _| {},
@@ -402,7 +403,7 @@ mod tests {
 
     #[test]
     fn styles_go_by_name() {
-        assert_eq!(VatsStyle::default(), VatsStyle::Classic, "Classic, the owner's ruling of 2026-11-24");
+        assert_eq!(VatsStyle::default(), VatsStyle::RealTime, "Real Time, the fork owner's answer of 2026-12-11");
         for s in VatsStyle::ALL {
             assert_eq!(VatsStyle::by_name(s.name()), Some(s));
         }

@@ -519,6 +519,9 @@ pub struct VatsMode {
     /// or off this frame (`update` asks, `realtime::frame` answers).
     rt: Option<realtime::Rt>,
     rt_ask: bool,
+    /// Real-time V.A.T.S.'s point for the rounds `crate::combat::fire` fires this frame
+    /// with the trigger held (`take_rt_aim`), set each frame by `realtime::frame`.
+    rt_aim: Option<[f32; 3]>,
     /// The style this stay was entered in, and the classic style's state
     /// (docs/design/vats-classic.md).
     style: VatsStyle,
@@ -1091,6 +1094,27 @@ impl VatsMode {
         std::mem::take(&mut self.downed)
     }
 
+    /// Real-time V.A.T.S.'s point for this frame's rounds (`crate::combat::fire`): only
+    /// those the weapon fires on its own cycle go at it (vats-mode.md §22).
+    pub fn take_rt_aim(&mut self) -> Option<[f32; 3]> {
+        self.rt_aim.take()
+    }
+
+    /// `crate::combat::fire`: `rounds` left at real-time V.A.T.S.'s point; the mode spends
+    /// their AP next frame and rolls afresh for the next round.
+    pub fn rt_fired(&mut self, rounds: u32) {
+        if let Some(rt) = self.rt.as_mut() {
+            rt.fired(rounds);
+        }
+    }
+
+    /// `crate::combat::melee`: a real-time V.A.T.S. blow was struck (landed or missed).
+    pub fn rt_blow_out(&mut self) {
+        if let Some(rt) = self.rt.as_mut() {
+            rt.fired(1);
+        }
+    }
+
     /// `crate::combat`: the throw it was handed has left the hand, or cannot.
     pub fn throw_left(&mut self) {
         self.throw_held = None;
@@ -1151,6 +1175,10 @@ impl VatsMode {
     /// ground it must be for the blow to land on it (the weapon's reach plus
     /// [`CLOSE_SLACK`]) (§16.2), and whether the hit roll lets it land (§17.4).
     pub fn melee_mark(&self) -> Option<(u32, [f32; 3], f32, bool)> {
+        // Real time: the lit part, when it is within the swing's reach (vats-mode.md §22).
+        if let Some(rt) = self.rt.as_ref() {
+            return rt.blow;
+        }
         if self.phase != Phase::Firing {
             return None;
         }
@@ -1894,7 +1922,9 @@ fn update(
                     info!("vats mode: AP regeneration {what} at {now:.1} of {max:.0} AP ({damage:.1} spent)");
                 }
             }
-            if let Some(m) = regenerate(script.as_deref_mut(), &mut sim, combat.rules.ap_restore_rate, regen_seconds(sprinting, logic_held, time.delta_secs())) {
+            // Nor in real-time V.A.T.S., whose AP drain instead (`realtime`, §22).
+            let regen_dt = if v.rt.is_some() { 0.0 } else { regen_seconds(sprinting, logic_held, time.delta_secs()) };
+            if let Some(m) = regenerate(script.as_deref_mut(), &mut sim, combat.rules.ap_restore_rate, regen_dt) {
                 if v.regen_mult != Some(m) && (v.regen_mult.is_some() || m != 1.0) {
                     info!("vats mode: AP regenerates at {m:.2} x (the Action Point Regen perks)");
                 }
