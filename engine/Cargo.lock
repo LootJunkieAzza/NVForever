@@ -5983,6 +5983,7 @@ dependencies = [
  "fnv-vfs",
  "fnv-voice",
  "fnv-world",
+ "gilrs",
  "half",
  "jni 0.21.1",
  "libc",
