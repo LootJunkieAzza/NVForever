@@ -2352,6 +2352,15 @@ graphics preset leaves the switch off. Enhanced turns it on.
   part; once on, its key is still unbound until you bind it. Not in the original.
 - Registered in `engine/nvf-play/src/pipboy/glance.rs`
 
+### `PipBoyGlanceDistance`: Glance distance
+
+- On the page: How far from your eye the glanced Pip-Boy is held (50-150%): lower brings it nearer and bigger, higher farther and smaller. 100% is the default.
+- In full: The glanced Pip-Boy is drawn as if held this far from the eye, a part of its
+  default hold: 50% is half as far (twice as big), 150% half again as far, in steps of 5%.
+  Its place in the lower left corner stays. 100%, the default, is the hold the glance always
+  had. Needs Pip-Boy Glance. Not in the original.
+- Registered in `engine/nvf-play/src/pipboy/glance.rs`
+
 ## NVF Features › Visual Only
 
 ### `weapon-inertia`: Weapon Inertia
