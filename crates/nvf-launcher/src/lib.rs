@@ -18,6 +18,8 @@ mod fonts;
 pub mod launch;
 #[cfg(feature = "desktop")]
 mod modlist;
+#[cfg(feature = "desktop")]
+mod mods_bench;
 #[cfg(any(feature = "mobile", test))]
 pub mod mobile;
 pub mod news;
