@@ -184,7 +184,9 @@ pub struct GameConfig {
     /// [decision: test runs only; boxes with a choice still wait for the player].
     #[serde(default)]
     pub answer_ok_boxes: bool,
-    /// The host resolves vetoed KillActor limb requests against posed body data.
+    /// The host resolves dismemberment against posed body data after the hit: vetoed
+    /// KillActor limb requests, and the roll of a killing hit, before whose result the
+    /// victim's OnDeath waits ([`Game::run_held_deaths`], #7230).
     #[serde(default)]
     pub resolve_scripted_dismemberment: bool,
 }
@@ -2194,6 +2196,8 @@ pub struct Game<'a> {
     /// quests, so this player talks only to trade, to play and to change chips at a casino's
     /// cashier ([`Game::guest_lines`]) and no script starts a conversation with it.
     pub coop_guest: bool,
+    /// Party mode's state (`crate::coop_party`): empty unless the lobby has it on.
+    pub party: crate::coop_party::PartyState,
     /// A co-op replication guest's: the host's actors hostile to the players in the
     /// host's world (fighting one or ready to attack one), which this game's compass marks
     /// hostile as its own would be; this game runs none of the scripts that turned them.
@@ -2570,11 +2574,6 @@ pub struct Game<'a> {
     /// the activator (IsActorTalkingThroughActivator, `crate::talking_activators`). Not
     /// saved.
     pub talking_through: Option<(FormId, FormId)>,
-    /// An actor's Dialogue package walks the player to its trigger location before it
-    /// talks ("Do Not Control Target Movement" off, `fnv_ai`): where to, set again by
-    /// every AI update that needs it. The engine walks the player there while it is
-    /// fresh ([`PlayerLead::fresh`]). Not saved.
-    pub player_lead: Option<PlayerLead>,
     /// A farewell's end result script is running ([`Speech::farewell`], `Game::end_line`).
     /// Not saved: a save never lands inside a script.
     pub(crate) farewell_ending: bool,
@@ -2645,6 +2644,10 @@ pub struct Game<'a> {
     /// Deaths during a script run (KillActor, a script's damage) whose OnDeath blocks wait
     /// for the outermost script to finish, with their killers ([`Game::kill`]).
     deferred_deaths: Vec<(FormId, Option<FormId>)>,
+    /// Deaths from a hit whose OnDeath blocks wait for the host to roll the killing hit's
+    /// dismemberment ([`Game::run_held_deaths`]; only with
+    /// `GameConfig::resolve_scripted_dismemberment`).
+    held_deaths: Vec<(FormId, Option<FormId>)>,
     /// An NPC or creature leveled list changed during a script run, and the placed actors'
     /// inventory sources have not been worked out again since
     /// ([`Game::refresh_actor_inventory_sources`]). The refresh walks every placed actor,
@@ -3098,28 +3101,6 @@ impl GameSnapshot {
 
 pub const SNAPSHOT_FORMAT: &str = "fnv.game.state/1";
 pub(crate) const LAMBDA_SNAPSHOT_FORMAT: &str = "fnv.game.state/2-lambda-handles";
-
-/// The player led by an actor's Dialogue package to its trigger location
-/// ([`Game::player_lead`]).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct PlayerLead {
-    /// The actor whose package leads.
-    pub by: FormId,
-    /// The point to walk to, in the player's space.
-    pub to: [f32; 3],
-    /// When it was last set ([`Game::time`]).
-    pub at: f64,
-}
-
-impl PlayerLead {
-    /// How long a lead holds without being set again [our choice: a few AI updates].
-    pub const HOLD_SECONDS: f64 = 0.5;
-
-    /// Whether the lead still holds at game time `now`.
-    pub fn fresh(&self, now: f64) -> bool {
-        now - self.at <= Self::HOLD_SECONDS
-    }
-}
 
 /// The fields of this crate whose value is a tuple of form IDs alone
 /// (`Option<(FormId, FormId)>`, `Option<(FormId, Option<FormId>)>`), by name, for
@@ -3704,6 +3685,7 @@ impl<'a> Game<'a> {
             coop: Vec::new(),
             coop_actors: BTreeMap::new(),
             coop_guest: false,
+            party: Default::default(),
             coop_hostile: BTreeSet::new(),
             coop_deaths_taken_back: BTreeMap::new(),
             world_logic_off: false,
@@ -3815,7 +3797,6 @@ impl<'a> Game<'a> {
             said_day: BTreeMap::new(),
             dialogue: None,
             talking_through: None,
-            player_lead: None,
             farewell_ending: false,
             line_after_menu: None,
             farewell_then: None,
@@ -3834,6 +3815,7 @@ impl<'a> Game<'a> {
             queued_ref_events: Vec::new(),
             action_refs: Default::default(),
             deferred_deaths: Vec::new(),
+            held_deaths: Vec::new(),
             actor_sources_stale: false,
             #[cfg(test)]
             actor_source_walks: 0,
@@ -3888,8 +3870,10 @@ impl<'a> Game<'a> {
                 self.queue_code_mod_event(event);
             }
         }
+        // The items a party-mode talk gives or takes are one guest's, not the party's
+        // hand-outs nor the host's acquisitions (`crate::coop_party`).
         let acquired = match kind {
-            EventKind::ItemAdded { to: FormId::PLAYER_REF, item, count, .. } => Some((item, count)),
+            EventKind::ItemAdded { to: FormId::PLAYER_REF, item, count, .. } if self.party.acting.is_none() => Some((item, count)),
             _ => None,
         };
         // A script run's quest and exchanges, for its co-op hand-outs.
@@ -5194,7 +5178,9 @@ impl<'a> Game<'a> {
     }
 
     /// An extender handler or queued call (`unit` says which: "delayed call", "JIP
-    /// main-loop callback", "JohnnyGuitar event handler" ...) failed with `error`. One
+    /// main-loop callback (Mod.esp|SCPT 0x01001234)", "JohnnyGuitar Dying handler (...)":
+    /// the handler and the function it runs, [`Game::handler_unit`], #6809 ...) failed
+    /// with `error`. One
     /// whose function cannot run at all (no function script, no Function block) is
     /// reported once per handler kind and error, not on every frame it fires (#2280: up
     /// to 47,000 times a session in the player reports); other errors every time.
@@ -5227,6 +5213,30 @@ impl<'a> Game<'a> {
             }
         }
         self.emit(EventKind::ScriptError { unit, error });
+    }
+
+    /// The function a handler or callback runs, as its errors name it (#6809): a
+    /// function script's unit key (`Mod.esp|SCPT 0x01001234`), the script a lambda was
+    /// made in, a code mod's function, or the number of a handle that is no function.
+    pub(crate) fn callable_name(&self, f: &fnv_script::vm::XVal) -> String {
+        use fnv_script::vm::XVal;
+        let id = match f {
+            // A name as given: cut and escaped, as it goes into a log line.
+            XVal::Str(name) => return format!("code mod function {}", name.chars().take(64).flat_map(char::escape_debug).collect::<String>()),
+            XVal::Array(id) => return format!("array {id}"),
+            XVal::Ref(id) => *id,
+            XVal::Num(x) => *x as u32,
+        };
+        if let Some(&i) = self.lambda_slots.get(&id) {
+            return format!("a lambda in {}", self.lambdas[i].key);
+        }
+        self.callable_script(id).map_or_else(|| format!("0x{id:08X}"), |unit| unit.key())
+    }
+
+    /// The unit an extender handler's error names: the handler (`kind`, such as "JIP hit
+    /// handler") and the function it runs (#6809).
+    pub(crate) fn handler_unit(&self, kind: &str, f: &fnv_script::vm::XVal) -> String {
+        format!("{kind} ({})", self.callable_name(f))
     }
 
     /// Exact record/owned-handle identity, shared by dispatch and arity admission.
@@ -5985,6 +5995,7 @@ impl<'a> Game<'a> {
             });
         }
         self.jippp.nodes = s.jippp_nodes;
+        self.jippp.lists_replaced();
     }
 
     /// Entry point handlers may query the same perk-derived value again.
@@ -6319,6 +6330,29 @@ impl<'a> Game<'a> {
         self.deferred_deaths.push((r, killer));
     }
 
+    /// `r` died of a hit while the host rolls dismemberment after hits: its OnDeath runs
+    /// once the roll is recorded ([`Game::run_held_deaths`]).
+    pub(crate) fn hold_death(&mut self, r: FormId, killer: Option<FormId>) {
+        self.held_deaths.push((r, killer));
+    }
+
+    /// The OnDeath blocks of the deaths from hits held for their dismemberment roll
+    /// ([`Game::hold_death`]): the host calls this once it has rolled the frame's hits, so
+    /// an OnDeath block's `IsLimbGone` sees the part the killing hit took. The three bounty
+    /// Fiends' OnDeath blocks pick the mangled head by `IsLimbGone 1` [observed:
+    /// FalloutNV.esm, CookCookScript 0x000F81BB, FiendVioletScript 0x000F81B9,
+    /// FiendDriverNephiScript 0x000F81BA; #7230]. In the original the OnDeath event came
+    /// fDyingTimer (2 s) after the death (npc-behaviour-compare.md §16.3), long after the
+    /// hit's dismemberment [hypothesis: that the roll comes before OnDeath; the 2 s
+    /// delay itself is not made here]. The next frame's [`Game::tick`] runs any left.
+    pub fn run_held_deaths(&mut self) {
+        while !self.held_deaths.is_empty() {
+            for (r, killer) in std::mem::take(&mut self.held_deaths) {
+                self.on_death(r, killer);
+            }
+        }
+    }
+
     /// The OnDeath blocks of deaths during the script run that just ended; deaths in those
     /// blocks run theirs after them.
     fn run_deferred_deaths(&mut self) {
@@ -6411,6 +6445,8 @@ impl<'a> Game<'a> {
     /// ran, each after the previous one was closed, layer5-captures.md §10.1–10.2].
     pub fn tick(&mut self) {
         self.frame += 1;
+        // A death from a hit whose dismemberment roll did not come in its frame.
+        self.run_held_deaths();
         self.sync_knvse_ini();
         self.expire_temp_refs();
         self.sync_player_level();
@@ -7671,6 +7707,22 @@ impl<'a> Game<'a> {
             self.say_to_unsaid.push((speaker, topic));
             return None;
         }
+        // A speaker the next frame would cut ([`Game::may_speak`]: disabled, deleted, or
+        // dead for any topic but Death) says nothing: no Say Once spent, no LineStarted, no
+        // result script run for a line that never plays. A SayTo still ends, as one that
+        // found no line [hypothesis, #7075]. The speaker is the talking actor a talking
+        // activator says its lines for ([`Game::talker`], which passes a dead one over),
+        // the place the activator. An actor's own OnDeath runs after it is dead
+        // (`Game::record_death`): its Say there of any topic but Death was cut before it
+        // was heard (by its death bark or the next frame), and is refused now; of the
+        // Death topic it is said as before.
+        let (actor, _) = self.talker(speaker);
+        if !self.may_speak(actor, speaker, topic, self.data.by_edid("Death")) {
+            if say_to {
+                self.say_to_unsaid.push((speaker, topic));
+            }
+            return None;
+        }
         // A line said through a talking activator is the activator's here ([`Game::say`]).
         if let Some(s) = self.speech.iter().find(|s| s.place() == speaker && s.topic == topic && s.said_by_script()) {
             return Some(s.info);
@@ -8021,12 +8073,12 @@ impl<'a> Game<'a> {
         // A Death line goes on after its speaker died (`crate::combat_lines`).
         let death = self.data.by_edid("Death");
         // The host's lines (co-op) end when the host says so (`Game::set_remote_speech`).
+        let mut lines = Vec::new();
         for s in self.speech.iter_mut().filter(|s| !s.remote && only.is_none_or(|o| o == s.speaker)) {
             s.remaining -= dt;
-            // Through a talking activator the activator must be there, the actor need not
-            // be (`crate::talking_activators`); the actor's death still cuts the line.
-            let place = s.place();
-            let here = self.world.peek(place).is_none_or(|w| !w.deleted()) && self.world.is_enabled(place).unwrap_or(false);
+            lines.push((s.speaker, s.info, s.place(), s.topic, s.remaining <= 1e-9, s.goodbye_at_player()));
+        }
+        for (speaker, info, place, topic, over, goodbye) in lines {
             // A Goodbye greeting at the player whose speaker is drawn into a fight
             // (`State::Combat`, #883) ends at once as if said to the end (`Game::cut_line`,
             // `Game::greets_player`) [owner statement 2026-10-27: "skip to the end of the
@@ -8035,11 +8087,11 @@ impl<'a> Game<'a> {
             // (`State::Alert` / `State::Lost`, #3663) do not end the line prematurely so a
             // Goodbye greeting started while searching is heard rather than discarded in
             // the same frame [hypothesis: a searching NPC can be talked to].
-            let fights = s.goodbye_at_player() && self.awareness.state(s.speaker) == crate::awareness::State::Combat;
-            if !here || (self.extra.get(&s.speaker).is_some_and(|e| e.dead) && Some(s.topic) != death) {
-                cut.push(s.speaker);
-            } else if s.remaining <= 1e-9 || fights {
-                ended.push((s.speaker, s.info));
+            let fights = goodbye && self.awareness.state(speaker) == crate::awareness::State::Combat;
+            if !self.may_speak(speaker, place, topic, death) {
+                cut.push(speaker);
+            } else if over || fights {
+                ended.push((speaker, info));
             }
         }
         for sp in cut {
@@ -8052,9 +8104,22 @@ impl<'a> Game<'a> {
         }
     }
 
+    /// Whether `speaker` may say a line of `topic` heard at `place` (the talking activator
+    /// it says it through, else itself; `death` is the Death topic): `place` is enabled and
+    /// not deleted, and the speaker lives, save for a Death line, which goes on after its
+    /// speaker died (`crate::combat_lines`). Through a talking activator the activator
+    /// must be there, the actor need not be (`crate::talking_activators`); the actor's
+    /// death still counts. A line that fails this is cut ([`Game::update_speech_of`]), and
+    /// a script's Say or SayTo that would fail it is refused before a line is chosen
+    /// ([`Game::say_by_script`], #7075) [hypothesis].
+    pub(crate) fn may_speak(&self, speaker: FormId, place: FormId, topic: FormId, death: Option<FormId>) -> bool {
+        let here = self.world.peek(place).is_none_or(|w| !w.deleted()) && self.world.is_enabled(place).unwrap_or(false);
+        here && !(self.is_dead(speaker) && Some(topic) != death)
+    }
+
     /// The line `self.speech[k]` is over, said to the end: its end result script runs on
     /// its speaker, then what follows the kind of line ([`Game::update_speech`]).
-    fn end_line(&mut self, k: usize) {
+    pub(crate) fn end_line(&mut self, k: usize) {
         let dv = self.dialogue_view();
         let s = self.speech.remove(k);
         let (speaker, info) = (s.speaker, s.info);
@@ -9560,7 +9625,8 @@ impl<'a> Game<'a> {
                 RunOn::Subject => subject,
                 RunOn::Target => target,
                 RunOn::Reference(r) => r.map(FormId),
-                RunOn::LinkedReference => subject.and_then(|s| self.world.placed.get(s)).and_then(|p| p.linked),
+                // SetLinkedReference's link first, as GetLinkedRef reads it (#7058).
+                RunOn::LinkedReference => subject.and_then(|s| self.linked_ref(s)),
                 RunOn::CombatTarget => subject.and_then(|s| self.combat_target_of(s)),
                 RunOn::Other(_) => None,
             };
