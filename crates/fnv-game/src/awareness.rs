@@ -1169,9 +1169,10 @@ impl Game<'_> {
     /// coward that turns to fight stays one, [`Game::flees_every_fight`]). The
     /// player's teammates leave such an actor alone, and its fight is not set on them
     /// either (`Game::hostility`), so its allies have no fight against a teammate to take
-    /// up [design, #6091: the Silver Rush intro's `startcombat player` on its Cowardly
-    /// customer (INFO 0x0012423E), which only makes him run out (#2520), drew Boone and
-    /// ED-E on him and the Van Graffs on them, and failed Birds of a Feather (observed:
+    /// up [design, #6091: the StartCombat on the player that the Silver Rush intro gives
+    /// its Cowardly customer (INFO 0x0012423E), which only makes him run out (#2520),
+    /// drew Boone and ED-E on him and the Van Graffs on them, and failed Birds of a
+    /// Feather (observed:
     /// smoke companion-silver-rush-intro-calm before the fix); whether the original's
     /// companions shoot him is observer check
     /// 6091-companions-scripted-fights-and-console-reputation]. A brave actor a script

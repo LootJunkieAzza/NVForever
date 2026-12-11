@@ -8,18 +8,18 @@ NVForever now (since #6091): a teammate leaves alone an actor whose only fight w
 player is a StartCombat on a player it would otherwise leave alone (no grudge, no hit by
 the player, its records and the player's crimes leave the player alone) and that flees
 from every fight (Cowardly). That fight is not extended to the teammates either
-[design: the Silver Rush intro's customer, given `startcombat player` by INFO 0x0012423E
-only so that he runs out (#2520); before, Boone and ED-E shot him and then fought the Van
+[design: the Silver Rush intro's customer, given a StartCombat on the player by INFO
+0x0012423E only so that he runs out (#2520); before, Boone and ED-E shot him and then fought the Van
 Graffs who took up his fight, observed in a player report and reproduced on main by the
 smoke scenario `companion-silver-rush-intro-calm`]. A brave actor a script sets
 on the player (General Oliver, observer-checks.md question 217) is still fought.
 
 The Powder Gangers [observed: FalloutNV.esm, `fnvtool script decompile`]:
-VFreeformNCRCFScript (SCPT 0x000D704B) runs `SetEnemy NCRCFPowderGangerFaction
-PlayerFaction` and `SetEnemy PowderGangerFactionNV PlayerFaction` once, when
-`GetReputationThreshold RepNVPowderGanger 2` reads 6 (Vilified), and never undoes it
-(`bPlayerIsEnemy`); Ghost Town Gunfight's stage 70 runs `SetEnemy
-GoodspringsPowderGangFaction PlayerFaction`. Nothing in the masters turns either back
+VFreeformNCRCFScript (SCPT 0x000D704B) makes the NCRCF and Powder Ganger factions
+(NCRCFPowderGangerFaction, PowderGangerFactionNV) enemies of the player once, when the
+Powder Ganger reputation (RepNVPowderGanger) reaches Vilified, and never undoes it (a
+script variable remembers it was done); Ghost Town Gunfight's (VMS16) stage 70 does the
+same for the Goodsprings gang (GoodspringsPowderGangFaction). Nothing in the masters turns either back
 when the reputation rises, so NVForever keeps both enmities after a console
 `SetReputation`, and ED-E (Unaggressive; EyebotFaction, DontTazeMeBroFaction) fights the
 gangers only because they would attack the player. Whether the original does more is

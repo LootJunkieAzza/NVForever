@@ -357,7 +357,7 @@ the bullet and note the ruling in the spec it links to.
   ([audio §14.8](spec-notes/audio.md)).
 
 - **Companions leave alone a coward a script set on you (#6091).** [design] When a
-  script gives a Cowardly actor `StartCombat player` and you did nothing to it (the Silver
+  script starts a Cowardly actor's fight with you and you did nothing to it (the Silver
   Rush intro's customer, made to run out that way), Boone, ED-E and the others no longer
   shoot it, and it is not set on them either, so its friends (the Van Graffs) are not
   drawn into a fight with your companions. A brave actor a script sets on you (General

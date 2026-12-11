@@ -1376,7 +1376,8 @@ fn allies_do_not_take_up_a_disabled_actors_scripted_fight() {
 
 #[test]
 fn a_teammate_leaves_a_cowards_scripted_fight_alone() {
-    // #6091: the Silver Rush intro's `startcombat player` on the Cowardly customer drew
+    // #6091: the Silver Rush intro's StartCombat on the player (INFO 0x0012423E), given
+    // to the Cowardly customer, drew
     // Boone and ED-E on him, then on the Van Graffs who took up his fight. A teammate
     // leaves alone an actor whose only fight with the player is a StartCombat on a player
     // it would leave alone, and that flees from every fight; a brave one, or one the
