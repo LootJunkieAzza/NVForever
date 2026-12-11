@@ -109,7 +109,9 @@ view keeps its bindings as above. A removal is only for the visit it was left fo
 and leaving the visit drops it. The request is shared with the exterior window, so the entry
 takes away, or replaces with the empty texture, only a request of its own visit's place, looked at
 as the command is applied (entry.rs `take_away`, `empty_again`; the window's rule, rtgi_window/driver.rs
-`writes`); the window's is never touched. [hypothesis] Before this, that case took the request away with
+`writes`); the window's is never taken away or replaced with the empty texture, while the
+entry's own warm and solved requests still go in over it (the window gives way, and its `end`
+then removes nothing). [hypothesis] Before this, that case took the request away with
 the screen down, so the view lost its bindings in play and the room's pipelines were specialised
 again in front of the player; not measured (a log of the pipelines asked after such a screen would
 show it). A travel that
