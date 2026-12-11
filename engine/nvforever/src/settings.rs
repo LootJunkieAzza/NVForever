@@ -1996,6 +1996,9 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
     for key in [crate::graphics::AUTHORED_MATERIALS_KEY, crate::graphics::AUTHORED_REFLECTIONS_KEY, "physical-pbr", "subsurface-scattering"] {
         nvf_play::settings::set_applies_at_start(app, key);
     }
+    // An INI from while Reflect the scene was a row of its own reads as the reflections row's
+    // Scene (#6035; main.rs's start reads it alike, `reflections_after_ini`).
+    nvf_play::settings::add_ini_migration(app, crate::graphics::AUTHORED_REFLECTIONS_KEY, with_older_scene_row);
     // Read once at the start like Authored materials; the row keeps the next start's choice
     // (gpu_occlusion.rs).
     crate::gpu_occlusion::add_row(app, GROUP_GRAPHICS);
@@ -2188,7 +2191,35 @@ fn take_reflections(world: &mut World, text: &str) -> bool {
 /// Sky and room), then the INI's stored row ([`reflections_of`]: a stored On is Sky and room).
 pub(crate) fn reflections_after_ini(command_line: graphics::Reflections, given: Option<&nvf_play::settings::GivenSwitches>) -> graphics::Reflections {
     let Some(given) = given else { return command_line };
-    reflections_after_stored(command_line, stored_at_start(crate::graphics::AUTHORED_REFLECTIONS_KEY).as_deref(), given)
+    reflections_after_stored(command_line, settings_text_at_start().and_then(|text| reflections_stored(&text)).as_deref(), given)
+}
+
+/// The INI key of the row Reflect the scene, which this row's Scene took over from (#6035,
+/// graphics-enhanced.md §8.9). No row has it now, so it is never written again; an older
+/// line is left in the file as it is, as other older keys are (`set_older_key`).
+const OLDER_SCENE_REFLECTIONS_KEY: &str = "scene-reflections";
+
+/// The Reflections on authored materials row's stored text in the INI `text`, as the page
+/// reads it ([`with_older_scene_row`] first).
+fn reflections_stored(text: &str) -> Option<String> {
+    fnv_install::ini_get(&with_older_scene_row(text), nvf_play::settings::SECTION, crate::graphics::AUTHORED_REFLECTIONS_KEY)
+}
+
+/// An INI migration (`nvf_play::settings::add_ini_migration`; the start's reading too,
+/// [`reflections_stored`]): an INI written while Reflect the scene was a row of its own holds
+/// `scene-reflections` on beside `authored-reflections` on (the row's older on/off), the pair
+/// that captured the scene then; it reads as the row's Scene. `scene-reflections` off or
+/// absent, or `authored-reflections` a choice's name or off, leaves the text as it is, so an
+/// older on still reads as Sky and room ([`reflections_of`]). Only the text read changes, not
+/// the file; once the row is saved it holds a name, and this changes nothing more.
+fn with_older_scene_row(text: &str) -> String {
+    let section = nvf_play::settings::SECTION;
+    let on = |key: &str| fnv_install::ini_get(text, section, key).as_deref().and_then(nvf_play::settings::parse_switch) == Some(true);
+    if on(crate::graphics::AUTHORED_REFLECTIONS_KEY) && on(OLDER_SCENE_REFLECTIONS_KEY) {
+        fnv_install::ini_set(text, section, crate::graphics::AUTHORED_REFLECTIONS_KEY, graphics::Reflections::Scene.name())
+    } else {
+        text.to_string()
+    }
 }
 
 /// [`reflections_after_ini`] with the INI's stored text given.
@@ -4279,6 +4310,73 @@ dlss-model=Preset K
         let keep = GivenSwitches { given: vec!["--graphics-only".into()], win: true };
         assert_eq!(reflections_after_stored(Reflections::Scene, Some("1"), &keep), Reflections::Scene, "a given --graphics-only keeps its own");
         assert_eq!(reflections_after_stored(Reflections::Off, Some("Scene"), &keep), Reflections::Off);
+    }
+
+    /// #6035: an INI from while Reflect the scene was a row of its own. `scene-reflections`
+    /// on beside `authored-reflections` on loads as Scene, on the page and at the start;
+    /// `scene-reflections` off or absent leaves the stored on as Sky and room; a saved name
+    /// wins over the older line; the older key is not written back.
+    #[test]
+    fn an_ini_with_the_older_scene_row_loads_as_scene() {
+        use crate::graphics::{Reflections, AUTHORED_REFLECTIONS_KEY};
+        let _offer_probe = crate::dlss_download::TestOfferProbe::new(Some(false));
+        let dir = std::env::temp_dir().join(format!("nvf-older-scene-row-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("NVForever.ini");
+        let given = GivenSwitches::default();
+        for (ini, want) in [
+            ("[Settings]
+authored-reflections=1
+scene-reflections=1
+", Reflections::Scene),
+            ("[Settings]
+scene-reflections=on
+authored-reflections=true
+", Reflections::Scene),
+            ("[Settings]
+authored-reflections=1
+scene-reflections=0
+", Reflections::SkyAndRoom),
+            ("[Settings]
+authored-reflections=1
+", Reflections::SkyAndRoom),
+            ("[Settings]
+authored-reflections=0
+scene-reflections=1
+", Reflections::Off),
+            ("[Settings]
+authored-reflections=Sky and room
+scene-reflections=1
+", Reflections::SkyAndRoom),
+            ("[Settings]
+authored-reflections=Off
+scene-reflections=1
+", Reflections::Off),
+        ] {
+            let app = ini_app(&path, ini, UpscalerChoice::Off, GivenSwitches::default());
+            assert_eq!(app.world().resource::<Graphics>().reflections(), want, "the page: {ini}");
+            assert_eq!(reflections_after_stored(Reflections::SkyAndRoom, reflections_stored(ini).as_deref(), &given), want, "the start agrees: {ini}");
+        }
+        assert_eq!(with_older_scene_row("[Settings]
+authored-reflections=Scene
+scene-reflections=1
+"), "[Settings]
+authored-reflections=Scene
+scene-reflections=1
+", "a saved name: nothing to change");
+        // A save after the older pair loaded writes the row's Scene and never the older key.
+        let mut app = ini_app(&path, "[Settings]
+authored-reflections=1
+scene-reflections=1
+", UpscalerChoice::Off, GivenSwitches::default());
+        let bloom = row(&app, "bloom");
+        nvf_play::settings::flip(app.world_mut(), bloom);
+        let ini = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(fnv_install::ini_get(&ini, nvf_play::settings::SECTION, AUTHORED_REFLECTIONS_KEY), Some("Scene".to_string()), "{ini}");
+        assert!(app.world().resource::<Settings>().index(OLDER_SCENE_REFLECTIONS_KEY).is_none(), "no row writes the older key");
+        assert_eq!(ini.matches("scene-reflections=").count(), 1, "the older line left as it was: {ini}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A settings page with the INI at `path` holding `text`, `apply_stored` run once.
