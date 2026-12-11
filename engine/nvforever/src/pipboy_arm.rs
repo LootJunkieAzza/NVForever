@@ -1866,7 +1866,13 @@ pub(crate) mod tests {
 
     #[test]
     fn screen_fit_follows_visible_rendered_and_hit_meshes() {
+        use bevy::ecs::system::RunSystemOnce;
+
         let (mut app, _) = pointer_app();
+        let third_root = app.world_mut().spawn_empty().id();
+        let first_root = app.world_mut().spawn_empty().id();
+        app.insert_resource(PlayerBody::for_extra_camera_test(third_root, first_root, true));
+        app.init_resource::<ModelScreenClaim>();
         // Put the page controls below the screen. The centered Items button in
         // pointer_app otherwise overlaps the screen at the same ray distance.
         let world = app.world_mut();
@@ -1886,21 +1892,37 @@ pub(crate) mod tests {
         let visible = app.world_mut().spawn((PipBoyPart::Screen, PartMesh(moved.clone()), MeshMaterial3d(own.clone()), BipedShape::new(2), Visibility::Visible, InheritedVisibility::VISIBLE, GlobalTransform::from_xyz(0.0, 0.0, -10.0))).id();
         let canvas = CANVAS * 0.4;
         app.world_mut().resource_mut::<PipBoyAid>().target = Some(AidTarget::Canvas(canvas));
-        frame(&mut app);
+        app.world_mut().run_system_once(claim_screen).unwrap();
+        assert_eq!(app.world().resource::<ModelScreenClaim>().0, Some(visible));
+        app.update();
         let material = app.world().get::<MeshMaterial3d<NifMaterial>>(visible).unwrap().0.clone();
         let fit = ScreenFit::from_mesh(&moved);
         assert_eq!(app.world().resource::<Assets<NifMaterial>>().get(&material).unwrap().base.uv_transform, fit.uv_transform());
         assert_eq!(app.world().get::<MeshMaterial3d<NifMaterial>>(hidden).unwrap().0, own);
         assert!(app.world().resource::<PipBoyScreen>().pointer.unwrap().distance(canvas) < 0.01);
+        // A nearer visible screen with its own material must not steal input
+        // from the screen selected by the display claim.
+        app.world_mut().resource_mut::<FrameBipedMask>().0 = 0;
+        frame(&mut app);
+        assert_eq!(app.world().get::<MeshMaterial3d<NifMaterial>>(hidden).unwrap().0, own);
+        assert!(app.world().resource::<PipBoyScreen>().pointer.unwrap().distance(canvas) < 0.01);
         // Replacing the mesh while open must update material and input together.
-        app.world_mut().entity_mut(visible).insert(PartMesh(square()));
+        let mut wide = (*square()).clone();
+        wide.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0f32, 0.0], [1e20, 0.0], [1e20, 1e20], [0.0, 1e20]]);
+        let wide = Arc::new(wide);
+        app.world_mut().entity_mut(visible).insert(PartMesh(wide.clone()));
         frame(&mut app);
         let material = app.world().get::<MeshMaterial3d<NifMaterial>>(visible).unwrap().0.clone();
-        assert_eq!(app.world().resource::<Assets<NifMaterial>>().get(&material).unwrap().base.uv_transform, ScreenFit::from_mesh(&square()).uv_transform());
+        assert_eq!(app.world().resource::<Assets<NifMaterial>>().get(&material).unwrap().base.uv_transform, ScreenFit::from_mesh(&wide).uv_transform());
         assert!(app.world().resource::<PipBoyScreen>().pointer.unwrap().distance(canvas) < 0.01);
         app.world_mut().entity_mut(visible).insert(Visibility::Hidden);
-        frame(&mut app);
-        assert!(app.world().resource::<PipBoyScreen>().pointer.is_none());
+        app.world_mut().entity_mut(hidden).insert(Visibility::Hidden);
+        app.world_mut().run_system_once(claim_screen).unwrap();
+        app.update();
+        let screen = app.world().resource::<PipBoyScreen>();
+        assert_eq!(app.world().resource::<ModelScreenClaim>().0, None);
+        assert!(!screen.on_model);
+        assert!(screen.pointer.is_none());
         assert_eq!(app.world().get::<MeshMaterial3d<NifMaterial>>(visible).unwrap().0, own);
     }
 
