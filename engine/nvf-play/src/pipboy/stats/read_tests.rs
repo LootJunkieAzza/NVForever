@@ -380,6 +380,14 @@ fn spel(fid: u32, edid: &str, full: &str, kind: u32, effects: Vec<Vec<Subrecord>
     record(b"SPEL", fid, &subs)
 }
 
+/// EFID + EFIT as [`effect`], lasting `duration` seconds (a cast spell's effect of
+/// duration 0 is over at once).
+fn lasting(base: u32, magnitude: u32, duration: u32, av: i32, conds: Vec<Subrecord>) -> Vec<Subrecord> {
+    let mut v = vec![sub(b"EFID", base.to_le_bytes().to_vec()), sub(b"EFIT", [u32s(&[magnitude, 0, duration, 0]), av.to_le_bytes().to_vec()].concat())];
+    v.extend(conds);
+    v
+}
+
 const XP_NOTE: u32 = 0x940;
 const SILENT_SCRIPT: u32 = 0x941;
 const REDUCE_END: u32 = 0x942;
@@ -403,10 +411,10 @@ fn spells_game(luck: f64) -> (Forms, SimState, ScriptState) {
     ]
     .concat();
     let spels = [
-        spel(WELL_RESTED, "WellRestedSpell", "Well Rested", 0, vec![effect(XP_NOTE, 0, -1, vec![])]),
-        spel(RAD_POISONING, "RadPoisoning", "Radiation Poisoning", 1, vec![effect(REDUCE_END, 2, ENDURANCE as i32, vec![]), effect(MOD_PER, 4, 6, vec![luck_at_least(7.0)])]),
-        spel(UNNAMED, "HelperSpell", "", 0, vec![effect(MOD_PER, 1, 6, vec![])]),
-        spel(SCRIPT_ONLY, "ScriptOnlySpell", "Script Only", 0, vec![effect(SILENT_SCRIPT, 0, -1, vec![])]),
+        spel(WELL_RESTED, "WellRestedSpell", "Well Rested", 0, vec![lasting(XP_NOTE, 0, 600, -1, vec![])]),
+        spel(RAD_POISONING, "RadPoisoning", "Radiation Poisoning", 1, vec![lasting(REDUCE_END, 2, 600, ENDURANCE as i32, vec![]), lasting(MOD_PER, 4, 600, 6, vec![luck_at_least(7.0)])]),
+        spel(UNNAMED, "HelperSpell", "", 0, vec![lasting(MOD_PER, 1, 600, 6, vec![])]),
+        spel(SCRIPT_ONLY, "ScriptOnlySpell", "Script Only", 0, vec![lasting(SILENT_SCRIPT, 0, 600, -1, vec![])]),
     ]
     .concat();
     let player = record(b"NPC_", 0x7, &[sub(b"EDID", z("Player")), sub(b"DATA", [100i32.to_le_bytes().to_vec(), vec![5; 7]].concat())]);
@@ -426,6 +434,8 @@ fn spells_game(luck: f64) -> (Forms, SimState, ScriptState) {
         for spell in [WELL_RESTED, RAD_POISONING, UNNAMED, SCRIPT_ONLY] {
             g.apply_magic_item(P, FormId(spell), Some(P), false);
         }
+        assert_eq!(g.data.sig(FormId(WELL_RESTED)), Some(*b"SPEL"));
+        assert!(g.effects.iter().any(|e| e.target == P && e.source == FormId(WELL_RESTED)), "Well Rested is on the player: {:?}", g.effects);
     }
     (forms, sim, script)
 }
