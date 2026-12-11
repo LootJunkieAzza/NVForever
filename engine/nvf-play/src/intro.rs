@@ -19,7 +19,7 @@
 //! `world::loading_gate`): while any is still compiling a loading screen
 //! (`crate::loading::CoverRequest`, a picture for anywhere) covers the wait. It goes on once
 //! none is waited for ([`SETTLE_SECS`] and [`SETTLE_FRAMES`] later, as a screen settles),
-//! or without them once their count has not fallen for [`PIPELINE_CAP_SECS`], or after
+//! or without them once their count has not fallen for [`OPENING_STALL_SECS`], or after
 //! [`TIMEOUT_SECS`] in all, so a pipeline that never comes cannot hold the game. Log:
 //! `intro: pipeline gate passed (none waited for)`, `intro: <n> pipelines still compiling;
 //! the opening waits behind a loading screen`, `intro: pipeline gate passed after <s> s`,
@@ -81,7 +81,7 @@
 //! one), in the working folder; `NVF_PLAY_TEST_FILMS=1` plays scripted films in an
 //! unattended run.
 
-use crate::loading::{CoverRequest, Loading, Uncover, PIPELINE_CAP_SECS, SETTLE_FRAMES, SETTLE_SECS, TIMEOUT_SECS};
+use crate::loading::{CoverRequest, Loading, Uncover, SETTLE_FRAMES, SETTLE_SECS, TIMEOUT_SECS};
 use crate::pause::Paused;
 use crate::{PlaySet, PlayState};
 #[cfg(feature = "intro-video")]
@@ -181,6 +181,16 @@ impl Film {
 /// more].
 pub const OPENING_GATE_FRAMES: u32 = 6;
 
+/// Real seconds the opening waits without one more pipeline ready before it goes on without
+/// them. Not the loading screens' [`crate::loading::PIPELINE_CAP_SECS`] (15 s): on DX12 with
+/// FXC one mesh pipeline took 14.9 s to create, and the cheap ones queued behind such
+/// compiles another 15.4 s, so no pipeline came for 15.3 s while all were compiling
+/// [observed 2026-12-10, smoke new-game-pipeline-gate-dx12 with NVF_PLAY_TEST_PIPELINE_LOG,
+/// RTX 4070, `pbr_multiply_mesh_pipeline`]. Pipelines Bevy keeps retrying are dropped by the
+/// gate itself (nvforever `pipeline_gate`), so this guards only a compile that never returns
+/// [engineering choice: four such compiles].
+pub const OPENING_STALL_SECS: f64 = 60.0;
+
 /// What the opening does this frame while it waits for the world's pipelines.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum OpeningStep {
@@ -231,7 +241,7 @@ impl OpeningWait {
                 self.least = Some(waiting);
                 self.progress_at = now;
             }
-            if now - self.progress_at >= PIPELINE_CAP_SECS || now - self.since >= TIMEOUT_SECS {
+            if now - self.progress_at >= OPENING_STALL_SECS || now - self.since >= TIMEOUT_SECS {
                 return OpeningStep::Begin { capped: true };
             }
             return OpeningStep::Cover;
@@ -823,8 +833,8 @@ mod tests {
     fn the_opening_never_hangs_on_pipelines_that_do_not_come() {
         let mut w = OpeningWait::new(0, 0.0, None);
         assert_eq!(w.step(10, 1.0, true, 3), OpeningStep::Cover);
-        assert_eq!(w.step(11, 1.0 + PIPELINE_CAP_SECS - 0.1, true, 3), OpeningStep::Cover);
-        assert_eq!(w.step(12, 1.0 + PIPELINE_CAP_SECS, true, 3), OpeningStep::Begin { capped: true }, "no progress for the cap");
+        assert_eq!(w.step(11, 1.0 + OPENING_STALL_SECS - 0.1, true, 3), OpeningStep::Cover);
+        assert_eq!(w.step(12, 1.0 + OPENING_STALL_SECS, true, 3), OpeningStep::Begin { capped: true }, "no progress for the cap");
         // Progress all along still ends at the screen's timeout.
         let mut w = OpeningWait::new(0, 0.0, None);
         let mut n = 10_000;
