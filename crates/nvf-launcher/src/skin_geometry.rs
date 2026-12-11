@@ -953,7 +953,11 @@ pub fn nine_slice(
     let end_y_px = (dest.max.y * ppp).round();
     let w_px = end_x_px - ox_px;
     let h_px = end_y_px - oy_px;
-    if w_px <= 0.0 || h_px <= 0.0 {
+    if !(ox_px.is_finite() && oy_px.is_finite() && end_x_px.is_finite() && end_y_px.is_finite())
+        || !(w_px.is_finite() && h_px.is_finite())
+        || w_px <= 0.0
+        || h_px <= 0.0
+    {
         return Vec::new();
     }
 
@@ -964,6 +968,10 @@ pub fn nine_slice(
 
     // Scale insets by decoder shrink factor, then clamp to texture bounds preserving ratio.
     let [mut tl, mut tt, mut tr, mut tb] = insets.scale_for_shrink(shrink.0, shrink.1);
+    // Extreme finite shrink factors can overflow to infinity; reject instead of producing NaN.
+    if ![tl, tt, tr, tb].iter().all(|v| v.is_finite()) || !(tl + tr).is_finite() || !(tt + tb).is_finite() {
+        return Vec::new();
+    }
     if tl + tr > tex_w && (tl + tr) > 0.0 {
         let s = tex_w / (tl + tr);
         tl *= s;
@@ -987,6 +995,11 @@ pub fn nine_slice(
 
     let mut dt_px = tt * px_per_texel;
     let mut db_px = tb * px_per_texel;
+    if !(dl_px.is_finite() && dr_px.is_finite() && dt_px.is_finite() && db_px.is_finite())
+        || !(sum_x.is_finite() && (dt_px + db_px).is_finite())
+    {
+        return Vec::new();
+    }
     let sum_y = dt_px + db_px;
     if sum_y > h_px && sum_y > 0.0 {
         let s = h_px / sum_y;
@@ -1152,7 +1165,11 @@ pub fn tiles(
     let y0_px = (dest.min.y * ppp).round();
     let x1_px = (dest.max.x * ppp).round();
     let y1_px = (dest.max.y * ppp).round();
-    if x1_px <= x0_px || y1_px <= y0_px {
+    if !(x0_px.is_finite() && y0_px.is_finite() && x1_px.is_finite() && y1_px.is_finite())
+        || !((x1_px - x0_px).is_finite() && (y1_px - y0_px).is_finite())
+        || x1_px <= x0_px
+        || y1_px <= y0_px
+    {
         return Vec::new();
     }
 
@@ -1228,6 +1245,9 @@ fn segment_uv(
         return (raw_min, raw_max);
     }
     let half = 0.5 / tex_dim;
+    // Only cuts strictly inside (0, 1) are interior; outer texture borders keep their UV.
+    let interior_min = interior_min && raw_min > 0.0 && raw_min < 1.0;
+    let interior_max = interior_max && raw_max > 0.0 && raw_max < 1.0;
     let a = if interior_min {
         (raw_min + half).min(1.0)
     } else {
@@ -1875,5 +1895,36 @@ mod tests {
         assert_eq!(decisions[2].outcome, BudgetOutcome::OverTextureBudget);
         assert_eq!(decisions[3].outcome, BudgetOutcome::OverDiskCap);
         assert_eq!(decisions[4].outcome, BudgetOutcome::Admitted);
+    }
+
+    #[test]
+    fn nine_slice_zero_insets_keep_outer_uv_edges() {
+        let dest = Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 80.0));
+        let quads = nine_slice(dest, [64, 64], Insets::ZERO, (1.0, 1.0), 1, 1.0, EdgeMode::Stretch);
+        assert_eq!(quads.len(), 1);
+        assert_eq!(quads[0].uv, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)));
+    }
+
+    #[test]
+    fn nine_slice_three_slice_zero_vertical_insets_keep_outer_v() {
+        let dest = Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 48.0));
+        let quads = nine_slice(dest, [64, 32], Insets::new(8, 0, 8, 0), (1.0, 1.0), 1, 1.0, EdgeMode::Stretch);
+        assert_eq!(quads.len(), 3);
+        for q in &quads {
+            assert_eq!(q.uv.min.y, 0.0);
+            assert_eq!(q.uv.max.y, 1.0);
+        }
+        assert_eq!(quads[0].uv.min.x, 0.0);
+        assert_eq!(quads[2].uv.max.x, 1.0);
+    }
+
+    #[test]
+    fn nine_slice_overflowing_inputs_return_empty_without_nan() {
+        let dest = Rect::from_min_size(pos2(0.0, 0.0), vec2(100.0, 40.0));
+        let q = nine_slice(dest, [64, 64], Insets::new(u32::MAX, 0, 0, 0), (1e30, 1.0), 1, 1.0, EdgeMode::Stretch);
+        assert!(q.is_empty());
+        let huge = Rect::from_min_max(pos2(-1e38, 0.0), pos2(1e38, 10.0));
+        assert!(nine_slice(huge, [64, 64], Insets::new(8, 8, 8, 8), (1.0, 1.0), 1, 2.0, EdgeMode::Tile).is_empty());
+        assert!(tiles(huge, [64, 64], 1, 2.0).is_empty());
     }
 }
