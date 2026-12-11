@@ -4410,8 +4410,8 @@ capture setup, so every part of a check that needs an interior is still open.
      (P2; #5470, `docs/spec-notes/scripts.md` §7.6, `crates/fnv-game/src/functions/magic.rs`
      `cast_immediate_on_self`.) Ours `[hypothesis]`: player self-casts made directly
      from a quest's `GameMode` block are deferred until that `GameMode` block returns
-     (before the next `GameMode` block runs), while `MenuMode` and other callers apply
-     synchronously during the call. In the original game with a minimal test plugin
+     (before the next `GameMode` block runs). Quest `MenuMode` player self-casts
+     under an open message box wait for gameplay to resume. In the original game with a minimal test plugin
      containing a running quest script and a self-cast script-archetype spell: in
      `Begin GameMode`, set a global `Marker` to 1, call `player.CastImmediateOnSelf TestSpell`,
      then set `Marker` to 2 on the next line; in `TestSpell`'s `Begin ScriptEffectStart`,
@@ -4420,3 +4420,8 @@ capture setup, so every part of a check that needs an interior is still open.
      `NextTickSaw`. Record whether `EffectSawMarker` is 1 (synchronous inside the call)
      or 2 (deferred until after the `GameMode` block returns), and whether `MenuMode`
      matches or differs.
+
+     Two [recorded runs](https://github.com/jojokengly/NVForever/tree/432bda03eaf0c6fd5b683e8e87eda45eff7b0b88)
+     found marker 2 by the next GameMode tick; the second block's readout stayed at its
+     sentinel. The MenuMode effect started after dismissing the message box and read
+     marker 4. See `docs/spec-notes/scripts.md` §7.6 for the capture setup and values.

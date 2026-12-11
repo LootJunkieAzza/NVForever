@@ -1147,13 +1147,23 @@ archetypes are Layer 6. In the intro walk-through the concussion spell (PlayerCo
 CastImmediateOnSelf) now starts its Concussion effect; its second effect's condition
 (PerceptionCondition ≤ 0) fails, so it does not start.
 
-[hypothesis, #5470; observer-checks.md #300] When a quest's GameMode block calls
-`CastImmediateOnSelf` directly on the player, apply the cast after that
-block returns. A `ScriptEffectStart` can then read POV and quest state written
-later in the same block. Other callers, including MenuMode, apply the cast
-during the call. Observer check #299 verifies in the original game whether a
-marker written after `CastImmediateOnSelf` in the same `GameMode` block is
-already visible inside `ScriptEffectStart`.
+[observed: observer #300, Fallout: New Vegas 1.4.0.525, xNVSE 6.4.9, JIP LN 57.30;
+two runs on 2026-12-11 from a staged vanilla test save in Doc Mitchell's house
+with only FalloutNV.esm and the authored observer fixture active] In quest
+`GameMode`, the effect did not start on the line after the cast. It read
+marker 2 and had started by the next quest tick. The second block's readout
+stayed at its -1 sentinel, leaving its execution boundary unresolved.
+In quest `MenuMode` with a message box open, the start count stayed at 0
+through 120 capture loops. After dismissal and return to gameplay the count
+was 1 and the effect read the marker 4 written after the cast.
+[Capture job, fixture sources and recorded results](https://github.com/jojokengly/NVForever/tree/432bda03eaf0c6fd5b683e8e87eda45eff7b0b88).
+
+[hypothesis, #5470] NVForever applies direct quest `GameMode` player self-casts
+when the calling block returns, before running any later block in the same
+pass. [design] For direct quest `MenuMode` player self-casts made under a
+message box, queue the casts in call order and apply them on the first gameplay
+frame that can accept them. The queue belongs to the running game. Other
+call sites apply the cast during the call.
 
 **Objects.** PlaceAtMe creates references with fnv-sim's `World::place` at the caller's
 cell and position with its angles [documented: catalogue notes; the distance and

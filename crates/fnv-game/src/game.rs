@@ -2692,8 +2692,11 @@ pub struct Game<'a> {
     pub next_effect: u32,
     /// Player self-casts queued until the calling quest GameMode block returns.
     pub(crate) quest_self_casts: Vec<FormId>,
-    /// VM depth of the active quest GameMode block whose casts are deferred.
-    pub(crate) quest_self_cast_depth: Option<u32>,
+    /// VM depth and event of the quest block whose direct casts can be deferred.
+    pub(crate) quest_self_cast_block: Option<(u32, u16)>,
+    /// Player self-casts from quest MenuMode under a message box. Pending casts
+    /// belong to this game and are applied when gameplay resumes.
+    pub(crate) message_menu_self_casts: VecDeque<FormId>,
     /// Bringing an actor's abilities and worn enchantments up to date
     /// (`crate::abilities`): not again inside. Not saved.
     pub(crate) syncing_effects: bool,
@@ -3839,7 +3842,8 @@ impl<'a> Game<'a> {
             effects: Vec::new(),
             next_effect: 1,
             quest_self_casts: Vec::new(),
-            quest_self_cast_depth: None,
+            quest_self_cast_block: None,
+            message_menu_self_casts: VecDeque::new(),
             syncing_effects: false,
             condition_check_due: 0.0,
             idle_rad_stage_check_due: 0.0,
@@ -6190,7 +6194,10 @@ impl<'a> Game<'a> {
             return false;
         }
         let mut ran = false;
-        let defer_self_cast = event == event::GAME_MODE && matches!(key, InstKey::Quest { .. });
+        let message_mode = event == event::MENU_MODE
+            && matches!(subject, Some(Value::Num(code)) if code == f64::from(menus::MESSAGE));
+        let defer_self_cast = matches!(key, InstKey::Quest { .. })
+            && (event == event::GAME_MODE || message_mode);
         let coded = |b: &&Block| !coded_only || b.params.as_ref().is_some_and(|p| !p.is_empty());
         for (i, b) in unit.program.blocks.iter().enumerate().filter(|(_, b)| b.event == event && coded(b)) {
             if !self.block_accepts(unit, key, b, subject) {
@@ -6217,11 +6224,11 @@ impl<'a> Game<'a> {
             }
             let outer = self.jip.wait_depth.replace(self.depth + 1);
             let queued_casts = self.quest_self_casts.len();
-            let cast_depth = defer_self_cast.then_some(self.depth + 1);
-            let outer_cast_depth = std::mem::replace(&mut self.quest_self_cast_depth, cast_depth);
+            let cast_block = defer_self_cast.then_some((self.depth + 1, event));
+            let outer_cast_block = std::mem::replace(&mut self.quest_self_cast_block, cast_block);
             let (returned, wait) = self.exec_at(unit, &b.body, Locals::Instance(key), ctx, resume.as_deref());
             self.jip.wait_depth = outer;
-            self.quest_self_cast_depth = outer_cast_depth;
+            self.quest_self_cast_block = outer_cast_block;
             // One waiting block per script: a new wait ends the old one [documented].
             if let Some((n, at)) = wait {
                 self.jip.waits.insert(key, crate::jip_events::Waiting { script, block: i, left: n.max(1), at });
@@ -6528,6 +6535,12 @@ impl<'a> Game<'a> {
         }
         // In menu mode too: a note taken in the container menu files at once.
         self.file_carried_notes();
+        // A queued cast's effect script can open another menu. Finish draining
+        // on a later gameplay frame in that case.
+        while !self.loading && !self.in_menu() {
+            let Some(spell) = self.message_menu_self_casts.pop_front() else { break };
+            self.cast_on_self(FormId::PLAYER_REF, spell);
+        }
         if self.loading {
             self.side_blocks(menus::LOADING);
             self.run_code_mod_stage(None);
