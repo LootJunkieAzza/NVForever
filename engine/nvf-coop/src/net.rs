@@ -111,10 +111,10 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// lobby settings, carried by [`crate::repl::Effect::Lobby`] (tag 11), not an effect of its own.
 /// 201: the voice lane, an unreliable kind 32 packet ([`crate::voice`]) beside the reliable
 /// stream; an older host drops it as an unknown kind.
-/// 245: the host's V.A.T.S. style lock (`vats-style-lock`, `nvf_play::vats_classic::in_use`)
+/// 249: the host's V.A.T.S. style lock (`vats-style-lock`, `nvf_play::vats_classic::in_use`)
 /// is one more lobby row; an older guest drops the key it does not know and would keep its
-/// own style, so an older guest and a 245 host refuse each other.
-pub const VERSION: u8 = 245;
+/// own style, so an older guest and a 249 host refuse each other.
+pub const VERSION: u8 = 249;
 
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
