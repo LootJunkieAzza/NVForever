@@ -717,10 +717,11 @@ struct Args {
     /// Instead of --graphics: exactly these improvements on, by the settings page's keys
     /// (ambient-occlusion, fine-shadows, bloom, sharpen, anisotropic, light-shafts,
     /// water-reflections, water-effects, terrain-height-blend, terrain-anti-tiling, terrain-parallax, cloud-shadows, terrain-shadows, heat-haze, desert-haze, volumetric-clouds, volumetric-light, aerial-perspective, night-sky-detail, distant-lights, physical-pbr,
-    /// subsurface-scattering, ssgi, scene-reflections (needs authored-reflections), and mesh-terrain-blend, which no look turns on) and choices (fxaa, smaa or taa instead of --msaa;
+    /// subsurface-scattering, ssgi, and mesh-terrain-blend, which no look turns on) and choices (fxaa, smaa or taa instead of --msaa;
     /// shadow-filter-hardware or shadow-filter-temporal; full-detail-7x7 or full-detail-9x9;
     /// distant-objects-8 or distant-objects-12; volumetric-clouds-performance or
-    /// volumetric-clouds-high instead of volumetric-clouds, which is Normal), for comparing them one at a time.
+    /// volumetric-clouds-high instead of volumetric-clouds, which is Normal; authored-reflections-scene,
+    /// the Reflections on authored materials row's Scene, instead of its Sky and room), for comparing them one at a time.
     /// The switches on in vanilla are left on unless named off: no-glow, no-eye-adaptation,
     /// no-neon-glow, no-water-mirror, no-authored-materials, no-authored-reflections.
     #[arg(long, value_delimiter = ',', conflicts_with = "graphics")]
@@ -2404,7 +2405,10 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // (reflection_sky.rs `run_switch`, the predicate its `decide` asks too; #5131).
     // The mount's set index is then built here, before the log is set up, so its line is
     // logged at the start in its place.
-    let reflections = settings::reflections_after_ini(graphics.authored_reflections, start_given.as_ref());
+    // The row is a list since #6035 (Off, Sky and room, Scene: graphics-enhanced.md §8.9);
+    // every rule below that asks for it on takes Sky and room and Scene alike.
+    let reflection_choice = settings::reflections_after_ini(graphics.reflections(), start_given.as_ref());
+    let reflections = reflection_choice != graphics::Reflections::Off;
     let mut index_line = None;
     let reflection_run = reflection_sky::run_switch(reflections, authored, physical_pbr, || {
         index_line = Some(game.pbr_index().summary());
@@ -2430,15 +2434,15 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         )
     });
     app.add_plugins(reflection_sky::ReflectionSkyPlugin { row: reflections, authored });
-    // Reflect the scene (#6035, scene_cube.rs): the world camera's cube captured from the
-    // scene, by the same rule, fixed at the start; it needs the two rows above. Off, nothing
-    // of it is added. The developer aid NVF_PLAY_DEBUG_SCENE_CUBE overrides the row.
-    let scene_row = settings::scene_reflections_after_ini(graphics.scene_reflections, start_given.as_ref());
+    // The row's Scene (#6035, scene_cube.rs): the world camera's cube captured from the
+    // scene, fixed at the start with the row; it needs Authored materials too. Otherwise
+    // nothing of it is added. The developer aid NVF_PLAY_DEBUG_SCENE_CUBE overrides the row.
+    let scene_row = reflection_choice == graphics::Reflections::Scene;
     let scene_aid = dev_aids::var(scene_cube::ENV);
     let scene_mode = scene_cube::run_mode(scene_row, reflections, authored, scene_aid.as_deref());
-    let scene_source = scene_aid.as_ref().map_or_else(|| "the Reflect the scene row".to_string(), |v| format!("{}={v}", scene_cube::ENV));
+    let scene_source = scene_aid.as_ref().map_or_else(|| "the Scene choice of Reflections on authored materials".to_string(), |v| format!("{}={v}", scene_cube::ENV));
     if scene_aid.is_none() && scene_row && scene_mode.is_none() {
-        app.add_systems(Startup, || info!("scene cube: off (Reflect the scene needs Reflections on authored materials and Authored materials)"));
+        app.add_systems(Startup, || info!("scene cube: off (the Scene choice of Reflections on authored materials needs Authored materials)"));
     }
     scene_cube::install(&mut app, scene_mode, &scene_source);
     let start_upscaler = {

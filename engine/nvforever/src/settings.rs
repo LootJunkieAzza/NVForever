@@ -1735,7 +1735,7 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
         Setting { key: CLOUDS_KEY, group: GROUP_GRAPHICS, label: "Volumetric clouds (experimental)", note: CLOUDS_NOTE, switches: "--graphics-only", get: |_| false, set: |_, _| {}, slider: None },
         ChoiceList { names: |_| CLOUD_CHOICES.iter().map(|c| (*c).to_string()).collect(), chosen: clouds_chosen, pick: take_clouds, save: clouds_chosen, load: take_clouds, ask_keep: false },
     );
-    let switches: [Switch; 29] = [
+    let switches: [Switch; 27] = [
         (
             "fine-shadows",
             "Longer sun shadows",
@@ -1822,26 +1822,6 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
             AUTHORED_MATERIALS_SWITCHES,
             |w| w.resource::<Graphics>().authored_materials,
             |w, on| w.resource_mut::<Graphics>().authored_materials = on,
-        ),
-        // #2981 reflections: read once at the start like Authored materials (main.rs,
-        // nvf_assets `reflection_cube::set_enabled`); the row keeps the next start's choice.
-        (
-            crate::graphics::AUTHORED_REFLECTIONS_KEY,
-            "Reflections on authored materials",
-            AUTHORED_REFLECTIONS_NOTE,
-            AUTHORED_MATERIALS_SWITCHES,
-            |w| w.resource::<Graphics>().authored_reflections,
-            |w, on| w.resource_mut::<Graphics>().authored_reflections = on,
-        ),
-        // #6035: read once at the start like the row above it, which it needs (main.rs,
-        // scene_cube.rs); the row keeps the next start's choice.
-        (
-            crate::graphics::SCENE_REFLECTIONS_KEY,
-            "Reflect the scene",
-            SCENE_REFLECTIONS_NOTE,
-            AUTHORED_MATERIALS_SWITCHES,
-            |w| w.resource::<Graphics>().scene_reflections,
-            |w, on| w.resource_mut::<Graphics>().scene_reflections = on,
         ),
         (
             "terrain-height-blend",
@@ -1989,10 +1969,31 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
     ];
     for (key, label, note, switches, get, set) in switches {
         add_setting(app, Setting { key, group: GROUP_GRAPHICS, label, note, switches, get, set, slider: None });
+        if key == crate::graphics::AUTHORED_MATERIALS_KEY {
+            // #2981 reflections, right after Authored materials: a list of Off, Sky and room
+            // and Scene (#6035, graphics-enhanced.md §8.9: one row, since one cube fits a
+            // view). Read once at the start like Authored materials (main.rs, nvf_assets
+            // `reflection_cube::set_enabled`, scene_cube.rs); the row keeps the next start's
+            // choice. The INI's older on/off still loads, as Sky and room and Off.
+            add_choice_list(
+                app,
+                Setting {
+                    key: crate::graphics::AUTHORED_REFLECTIONS_KEY,
+                    group: GROUP_GRAPHICS,
+                    label: "Reflections on authored materials",
+                    note: AUTHORED_REFLECTIONS_NOTE,
+                    switches: AUTHORED_MATERIALS_SWITCHES,
+                    get: |_| false,
+                    set: |_, _| {},
+                    slider: None,
+                },
+                ChoiceList { names: |_| graphics::Reflections::ALL.iter().map(|r| r.name().to_string()).collect(), chosen: reflections_chosen, pick: take_reflections, save: reflections_chosen, load: take_reflections, ask_keep: false },
+            );
+        }
     }
     // Read once at the start, before the first material or shader hook (main.rs
     // `authored_after_ini` and its siblings): a change takes effect at the next start.
-    for key in [crate::graphics::AUTHORED_MATERIALS_KEY, crate::graphics::AUTHORED_REFLECTIONS_KEY, crate::graphics::SCENE_REFLECTIONS_KEY, "physical-pbr", "subsurface-scattering"] {
+    for key in [crate::graphics::AUTHORED_MATERIALS_KEY, crate::graphics::AUTHORED_REFLECTIONS_KEY, "physical-pbr", "subsurface-scattering"] {
         nvf_play::settings::set_applies_at_start(app, key);
     }
     // Read once at the start like Authored materials; the row keeps the next start's choice
@@ -2153,29 +2154,46 @@ pub(crate) fn sss_after_ini(command_line: bool, given: Option<&nvf_play::setting
     nvf_play::settings::switch_after_ini(command_line, stored, given, "--graphics-only")
 }
 
-/// The Reflections on authored materials row's note (#2981 reflections): it needs a pack and
-/// Authored materials, and takes effect at the next start (main.rs).
-pub(crate) const AUTHORED_REFLECTIONS_NOTE: &str = "On: pack materials reflect the sky outside and nearby lights inside. Needs Authored materials on. Takes effect at the next start.";
+/// The Reflections on authored materials row's note (#2981 reflections, #6035): its three
+/// choices, and that it takes effect at the next start (main.rs). That it needs Authored
+/// materials the greyed row says (nvf-settings-layout `NEEDS`).
+pub(crate) const AUTHORED_REFLECTIONS_NOTE: &str = "Pack materials reflect: Off, Sky and room (the sky outside, lights inside) or Scene (the world around them, at a cost). Takes effect at the next start.";
 
-/// The run's Reflections on authored materials state (#2981 reflections), decided before the
-/// first NIF pipeline by [`authored_after_ini`]'s rule: the command line's
-/// (`--graphics-only no-authored-reflections`, else on), then the INI's stored row.
-pub(crate) fn reflections_after_ini(command_line: bool, given: Option<&nvf_play::settings::GivenSwitches>) -> bool {
-    let Some(given) = given else { return command_line };
-    let stored = stored_at_start(crate::graphics::AUTHORED_REFLECTIONS_KEY).and_then(|v| nvf_play::settings::parse_switch(&v));
-    nvf_play::settings::switch_after_ini(command_line, stored, given, AUTHORED_MATERIALS_SWITCHES)
+/// The Reflections on authored materials row's choice now (graphics.rs `Reflections`).
+fn reflections_chosen(world: &World) -> String {
+    world.resource::<Graphics>().reflections().name().to_string()
 }
 
-/// The Reflect the scene row's note (#6035): it needs Reflections on authored materials and
-/// takes effect at the next start (main.rs).
-pub(crate) const SCENE_REFLECTIONS_NOTE: &str = "On: pack materials reflect the world around them, at a cost. Needs Reflections on authored materials. Takes effect at the next start.";
+/// The row's choice that `text` stands for: one of [`graphics::Reflections`]'s names (any
+/// case), or the row's older on/off (`1`/`0`, true/false, on/off, yes/no) as Sky and room,
+/// its behaviour while it was a switch, and Off. It was never a slider, so no other number
+/// is read.
+fn reflections_of(text: &str) -> Option<graphics::Reflections> {
+    graphics::Reflections::of_name(text).or_else(|| nvf_play::settings::parse_switch(text).map(|on| if on { graphics::Reflections::SkyAndRoom } else { graphics::Reflections::Off }))
+}
 
-/// The run's Reflect the scene state (#6035), by [`reflections_after_ini`]'s rule: the
-/// command line's (`--graphics-only scene-reflections`, else off), then the INI's stored row.
-pub(crate) fn scene_reflections_after_ini(command_line: bool, given: Option<&nvf_play::settings::GivenSwitches>) -> bool {
+/// The page's, the INI's and the test aids' Reflections on authored materials
+/// ([`reflections_of`]); false for text that is none of them.
+fn take_reflections(world: &mut World, text: &str) -> bool {
+    let Some(choice) = reflections_of(text) else { return false };
+    if world.resource::<Graphics>().reflections() != choice {
+        world.resource_mut::<Graphics>().set_reflections(choice);
+    }
+    true
+}
+
+/// The run's Reflections on authored materials choice (#2981 reflections, #6035), decided
+/// before the first NIF pipeline by [`authored_after_ini`]'s rule: the command line's
+/// (`--graphics-only no-authored-reflections` Off, `authored-reflections-scene` Scene, else
+/// Sky and room), then the INI's stored row ([`reflections_of`]: a stored On is Sky and room).
+pub(crate) fn reflections_after_ini(command_line: graphics::Reflections, given: Option<&nvf_play::settings::GivenSwitches>) -> graphics::Reflections {
     let Some(given) = given else { return command_line };
-    let stored = stored_at_start(crate::graphics::SCENE_REFLECTIONS_KEY).and_then(|v| nvf_play::settings::parse_switch(&v));
-    nvf_play::settings::switch_after_ini(command_line, stored, given, AUTHORED_MATERIALS_SWITCHES)
+    reflections_after_stored(command_line, stored_at_start(crate::graphics::AUTHORED_REFLECTIONS_KEY).as_deref(), given)
+}
+
+/// [`reflections_after_ini`] with the INI's stored text given.
+fn reflections_after_stored(command_line: graphics::Reflections, stored: Option<&str>, given: &nvf_play::settings::GivenSwitches) -> graphics::Reflections {
+    nvf_play::settings::after_ini(command_line, stored.and_then(reflections_of), given, AUTHORED_MATERIALS_SWITCHES)
 }
 
 /// The Ambient occlusion row's key and note (ssao.rs `AoLevel`).
@@ -3965,7 +3983,6 @@ dlss-model=Preset K
             ("anisotropic", &["--graphics", "--graphics-only"]),
             (crate::graphics::AUTHORED_MATERIALS_KEY, &["--graphics-only"]),
             (crate::graphics::AUTHORED_REFLECTIONS_KEY, &["--graphics-only"]),
-            (crate::graphics::SCENE_REFLECTIONS_KEY, &["--graphics-only"]),
             ("terrain-height-blend", &["--graphics", "--graphics-only"]),
             ("terrain-anti-tiling", &["--graphics", "--graphics-only"]),
             ("terrain-parallax", &["--graphics-only"]),
@@ -4189,40 +4206,79 @@ dlss-model=Preset K
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// #2981 reflections: the Reflections on authored materials row follows Authored
-    /// materials, on in a vanilla start, switches `Graphics::authored_reflections` and is
-    /// start-only (no pipeline wait: the run's state is fixed in main.rs).
+    /// #2981 reflections, #6035 (graphics-enhanced.md §8.9): the Reflections on authored
+    /// materials row follows Authored materials, is a list of Off, Sky and room and Scene,
+    /// Sky and room in a vanilla start, start-only (no pipeline wait: the run's choice is
+    /// fixed in main.rs), greyed while Authored materials is off, and its note fits.
     #[test]
-    fn the_reflections_row_follows_authored_materials_and_switches_the_next_start() {
+    fn the_reflections_row_is_a_list_after_authored_materials_for_the_next_start() {
+        use crate::graphics::Reflections;
         let mut app = rows_app();
         let i = row(&app, crate::graphics::AUTHORED_REFLECTIONS_KEY);
         assert_eq!(i, row(&app, crate::graphics::AUTHORED_MATERIALS_KEY) + 1, "right after Authored materials");
         let s = app.world().resource::<Settings>().list()[i];
         assert_eq!((s.group, s.label, s.note, s.switches), (GROUP_GRAPHICS, "Reflections on authored materials", AUTHORED_REFLECTIONS_NOTE, "--graphics-only"));
         assert_eq!(nvf_play::settings::note_over_budget(s.note), None);
-        assert!((s.get)(app.world()), "on in a vanilla start");
-        assert_eq!(nvf_play::settings::flip(app.world_mut(), i), Some(false));
-        assert!(!app.world().resource::<Graphics>().authored_reflections);
+        assert!(s.note.chars().count() <= 155, "two lines on the page: {} characters", s.note.chars().count());
+        assert!(app.world().resource::<Settings>().applies_at_start(s.key), "read at the start");
+        assert_eq!(nvf_play::settings_layout::needs(s.key).iter().map(|r| r.parent).collect::<Vec<_>>(), [crate::graphics::AUTHORED_MATERIALS_KEY], "greyed without Authored materials");
+        let list = app.world().resource::<Settings>().choices(i).expect("a list");
+        assert_eq!((list.names)(app.world()), ["Off", "Sky and room", "Scene"]);
+        assert_eq!((list.chosen)(app.world()), "Sky and room", "a vanilla start");
+        assert_eq!(nvf_play::settings::flip(app.world_mut(), i), None, "not a switch any more");
+        for (name, want) in [("Scene", Reflections::Scene), ("Off", Reflections::Off), ("Sky and room", Reflections::SkyAndRoom), ("Scene", Reflections::Scene)] {
+            assert!(nvf_play::settings::pick(app.world_mut(), i, name), "{name}");
+            assert_eq!((app.world().resource::<Graphics>().reflections(), (list.save)(app.world()).as_str()), (want, name));
+        }
         assert!(app.world().resource::<Graphics>().authored_materials, "the materials row is its own");
+        // The INI: the names in any case, the switch's older values (on as Sky and room).
+        for (text, want) in [
+            ("scene", Reflections::Scene),
+            ("0", Reflections::Off),
+            ("1", Reflections::SkyAndRoom),
+            (" SKY AND ROOM ", Reflections::SkyAndRoom),
+            ("off", Reflections::Off),
+            ("true", Reflections::SkyAndRoom),
+            ("false", Reflections::Off),
+            ("on", Reflections::SkyAndRoom),
+            ("Scene", Reflections::Scene),
+            ("no", Reflections::Off),
+            ("yes", Reflections::SkyAndRoom),
+        ] {
+            assert!(take_reflections(app.world_mut(), text), "{text}");
+            assert_eq!(app.world().resource::<Graphics>().reflections(), want, "{text}");
+        }
+        assert!(!app.world().resource::<Graphics>().scene_reflections, "Off and Sky and room clear Scene");
+        for text in ["sky", "2", "0.5", ""] {
+            assert!(!take_reflections(app.world_mut(), text), "{text}");
+        }
+        assert_eq!(app.world().resource::<Graphics>().reflections(), Reflections::SkyAndRoom, "a value not taken changes nothing");
     }
 
-    /// #6035: the Reflect the scene row comes right after Reflections on authored materials,
-    /// is off in a vanilla start, switches `Graphics::scene_reflections` for the next start
-    /// and is greyed while the row above it is off (`settings_layout::NEEDS`).
+    /// #6035: the run's reflections choice from the INI as main.rs reads it at the start: a
+    /// row stored while it was a switch reads as Sky and room (1) or Off (0), the names as
+    /// themselves, text that is none of them leaves the command line's, and a
+    /// `--graphics-only` given keeps the command line's choice.
     #[test]
-    fn the_scene_row_follows_the_reflections_row_and_is_off_by_default() {
-        let mut app = rows_app();
-        let i = row(&app, crate::graphics::SCENE_REFLECTIONS_KEY);
-        assert_eq!(i, row(&app, crate::graphics::AUTHORED_REFLECTIONS_KEY) + 1, "right after Reflections on authored materials");
-        let s = app.world().resource::<Settings>().list()[i];
-        assert_eq!((s.group, s.label, s.note, s.switches), (GROUP_GRAPHICS, "Reflect the scene", SCENE_REFLECTIONS_NOTE, "--graphics-only"));
-        assert_eq!(nvf_play::settings::note_over_budget(s.note), None);
-        assert!(!(s.get)(app.world()), "off in a vanilla start");
-        assert!(app.world().resource::<Settings>().applies_at_start(s.key), "read at the start");
-        assert_eq!(nvf_play::settings::flip(app.world_mut(), i), Some(true));
-        assert!(app.world().resource::<Graphics>().scene_reflections);
-        assert!(app.world().resource::<Graphics>().authored_reflections, "the reflections row is its own");
-        assert_eq!(nvf_play::settings_layout::needs(crate::graphics::SCENE_REFLECTIONS_KEY).iter().map(|r| r.parent).collect::<Vec<_>>(), [crate::graphics::AUTHORED_REFLECTIONS_KEY], "greyed without the row above");
+    fn the_reflections_choice_at_the_start_reads_the_older_switch() {
+        use crate::graphics::Reflections;
+        let given = GivenSwitches::default();
+        assert_eq!(reflections_after_ini(Reflections::Scene, None), Reflections::Scene, "no INI read: the command line's");
+        for (stored, want) in [
+            (Some("1"), Reflections::SkyAndRoom),
+            (Some("on"), Reflections::SkyAndRoom),
+            (Some("0"), Reflections::Off),
+            (Some("Scene"), Reflections::Scene),
+            (Some(" sky and room "), Reflections::SkyAndRoom),
+            (Some("Off"), Reflections::Off),
+            (Some("nonsense"), Reflections::Scene),
+            (None, Reflections::Scene),
+        ] {
+            assert_eq!(reflections_after_stored(Reflections::Scene, stored, &given), want, "{stored:?}");
+        }
+        let keep = GivenSwitches { given: vec!["--graphics-only".into()], win: true };
+        assert_eq!(reflections_after_stored(Reflections::Scene, Some("1"), &keep), Reflections::Scene, "a given --graphics-only keeps its own");
+        assert_eq!(reflections_after_stored(Reflections::Off, Some("Scene"), &keep), Reflections::Off);
     }
 
     /// A settings page with the INI at `path` holding `text`, `apply_stored` run once.
@@ -4856,7 +4912,7 @@ mod benchmark_tests {
             }
         }
         marked.sort_unstable();
-        assert_eq!(marked, ["authored-materials", "authored-reflections", "occlusion-culling", "physical-pbr", "scene-reflections", "smooth-terrain", "subsurface-scattering"]);
+        assert_eq!(marked, ["authored-materials", "authored-reflections", "occlusion-culling", "physical-pbr", "smooth-terrain", "subsurface-scattering"]);
     }
 
     /// Only the rows a benchmark reads, and the Upscaler row's older key, reach the rows from

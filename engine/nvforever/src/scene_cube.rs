@@ -1,22 +1,26 @@
-//! Reflect the scene (#6035; docs/spec-notes/pbr-materials.md "The captured scene"): the
-//! world camera's reflection cube captured from the scene around it instead of the synthetic
-//! sky and room of Reflections on authored materials [design]. NVForever's own rendering:
-//! the original draws no ambient reflection.
+//! The scene cube (#6035; docs/spec-notes/pbr-materials.md "The captured scene"): the world
+//! camera's reflection cube captured from the scene around it instead of the synthetic sky
+//! and room of Reflections on authored materials [design]. NVForever's own rendering: the
+//! original draws no ambient reflection.
 //!
-//! - **Switch** ([`run_mode`]): the settings row Reflect the scene (`scene-reflections`, off
-//!   in both looks, greyed without Reflections on authored materials), read once at the start
-//!   (main.rs); main.rs adds [`SceneCubePlugin`] only when it is on with Reflections on
-//!   authored materials and Authored materials, so off there is no camera, texture or render
-//!   system. In a build with the developer aids `NVF_PLAY_DEBUG_SCENE_CUBE` overrides the
-//!   row: `always` captures back to back (for measuring the cost), `0` or `off` turns it
-//!   off, any other value on.
+//! - **Switch** ([`run_mode`]): the Scene choice of the settings row Reflections on authored
+//!   materials (`authored-reflections`, a list Off / Sky and room / Scene; Sky and room in
+//!   both looks; the maintainer's decision, docs/design/graphics-enhanced.md §8.9: one row,
+//!   since one cube fits a view), read once at the start (main.rs); main.rs adds
+//!   [`SceneCubePlugin`] only for Scene with Authored materials on, so otherwise there is no
+//!   camera, texture or render system. In a build with the developer aids
+//!   `NVF_PLAY_DEBUG_SCENE_CUBE` overrides the row: `always` captures back to back (for
+//!   measuring the cost), `0` or `off` turns it off, any other value on.
 //! - **Where it acts** [design]: only once the world camera (`FlyCam`) shows its synthetic
 //!   cube (nvf_assets `reflection_cube.rs`): its `ReflectionCube` filled and on the GPU and
 //!   its `EnvironmentMapLight` that cube's. That is the case only with Reflections on
 //!   authored materials and Authored materials on, a mount with an `_orm` set and the
 //!   reflection gate installed (reflection_sky.rs `decide`). Under Physical lighting it does
-//!   not act (the sky's image-based light and the cube share the environment map there,
-//!   #5367; that path is left as it is). Until a full capture is filtered the synthetic cube
+//!   not act, and Scene reflects as Sky and room does: there the world camera's environment
+//!   map is the sky's diffuse image-based light paired with the synthetic cube's specular
+//!   (#5367, #6124: physical_ibl.rs `select_specular_map`, nvf_assets reflection_cube.rs
+//!   `attach_one`), which would replace a bound capture's specular; pairing the capture with
+//!   the sky's light is a later step. Until a full capture is filtered the synthetic cube
 //!   stays bound, so a view never draws with an empty cube.
 //! - **Capture** [design]: one extra `Camera3d` ([`SceneCubeCamera`], order
 //!   [`CAPTURE_ORDER`], before the water mirror and the main camera) draws one face per frame
@@ -28,7 +32,9 @@
 //!   mirror, reflection.rs), not decals, not the volumetric clouds' layer. It opts out of the
 //!   sun's shadow cascades (`NoDirectionalLightCascades`, minimap_render.rs's precedent), so
 //!   the reflected world is sunlit without sun shadows and the main camera's held-cascade
-//!   schedule (shadow_rate.rs) is not disturbed [design, #6035 asks the maintainer]. It has
+//!   schedule (shadow_rate.rs) is not disturbed [design; the maintainer's decision,
+//!   graphics-enhanced.md §8.9 item 2: left out in the first pull request, the main camera's
+//!   cascades shared only if a picture pair shows the difference matters]. It has
 //!   no `EnvironmentMapLight`, so authored materials it draws read no cube (no feedback;
 //!   their metallic is held at 0 there, as in any view without a cube). World streaming does
 //!   not count it as another camera beside the main view (world.rs `note_other_cameras`).
@@ -121,7 +127,8 @@ pub const SIDE: u32 = 128;
 pub const CAPTURE_ORDER: isize = -7;
 /// Distance the world camera moves from the last capture's eye before the next capture,
 /// game units (Bevy's are the same, world.rs `game_to_bevy`) [design: about a room's width;
-/// not tuned].
+/// a constant by the maintainer's decision, graphics-enhanced.md §8.9 item 3: a quality step
+/// only if a measurement on an integrated GPU shows the capture's cost matters].
 pub const MOVE_REFRESH: f32 = 256.0;
 /// Real seconds after a room's first capture starts before it is captured once more: models,
 /// actors and pipelines that came in after the first capture are then in it [design].
@@ -182,8 +189,8 @@ impl Mode {
 }
 
 /// Whether the run captures the scene, and how: the developer aid's value if this build reads
-/// it (`dev_aids::var`; `aid` is that value), else the row `row` (Reflect the scene), which
-/// needs `reflections` (the run's Reflections on authored materials) and `authored` (its
+/// it (`dev_aids::var`; `aid` is that value), else `row` (the run's Reflections on authored
+/// materials is Scene), which needs `reflections` (that row not Off) and `authored` (its
 /// Authored materials) [design]. With the aid on, the rows below are not asked: the run
 /// still waits for the synthetic cube, which needs them.
 pub fn run_mode(row: bool, reflections: bool, authored: bool, aid: Option<&str>) -> Option<Mode> {
@@ -739,8 +746,8 @@ fn drive(
             debug!("scene cube: waiting: {} world camera(s) match, cube {:?}, filter state {}", world.iter().count(), synthetic.map(|(c, attached)| (c.ready(), c.generation(), attached)), state.shared.filter.load(Ordering::Acquire));
         }
         if nvf_assets::authored::physical_pbr() {
-            state.phase = Phase::Off("Physical lighting: its sky light and the cube share the environment map, #5367; left as it is");
-            info!("scene cube: falls back to the synthetic cube (Physical lighting: left as it is, #5367); nothing is captured");
+            state.phase = Phase::Off("Physical lighting: the sky's diffuse light is paired with the synthetic cube's specular, #5367, #6124");
+            info!("scene cube: falls back to the synthetic cube (Physical lighting pairs the sky's diffuse light with the synthetic cube's specular, #5367, #6124); nothing is captured");
             return;
         }
         match state.shared.filter.load(Ordering::Acquire) {
@@ -1404,9 +1411,10 @@ mod tests {
     }
 
     #[test]
-    fn the_row_is_off_by_default_and_needs_the_reflections_row() {
-        assert!(!crate::graphics::Graphics::preset(crate::graphics::Preset::Vanilla).scene_reflections);
-        assert!(!crate::graphics::Graphics::preset(crate::graphics::Preset::Enhanced).scene_reflections);
+    fn scene_is_not_chosen_by_default_and_needs_the_reflections_row() {
+        use crate::graphics::{Graphics, Preset, Reflections};
+        assert_eq!(Graphics::preset(Preset::Vanilla).reflections(), Reflections::SkyAndRoom);
+        assert_eq!(Graphics::preset(Preset::Enhanced).reflections(), Reflections::SkyAndRoom);
         assert_eq!(run_mode(false, true, true, None), None, "off by default");
         assert_eq!(run_mode(true, true, true, None), Some(Mode::Moved));
         assert_eq!(run_mode(true, false, true, None), None, "needs Reflections on authored materials");

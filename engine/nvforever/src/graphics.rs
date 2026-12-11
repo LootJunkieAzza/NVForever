@@ -250,14 +250,15 @@ pub struct Graphics {
     /// Authored materials reflect the sky or the room around them (#2981 reflections,
     /// reflection_sky.rs; docs/spec-notes/pbr-materials.md "Reflections on authored
     /// materials"; on in both looks: without a pack, or with Authored materials off, nothing
-    /// changes). Read once at the start (nvf_assets `reflection_cube::set_enabled`, main.rs);
-    /// this field is the settings row's value for the next start.
+    /// changes): the row's Sky and room or Scene, not Off ([`Reflections`]). Read once at the
+    /// start (nvf_assets `reflection_cube::set_enabled`, main.rs); this field is the settings
+    /// row's value for the next start.
     pub authored_reflections: bool,
-    /// The world camera's reflection cube is captured from the scene around it instead of the
-    /// synthetic sky and room (scene_cube.rs, #6035; docs/spec-notes/pbr-materials.md "The
-    /// captured scene"; off in both looks: an addition of our own, and it costs a camera).
-    /// Needs `authored_reflections`. Read once at the start (main.rs); this field is the
-    /// settings row's value for the next start.
+    /// The same row's Scene: the world camera's reflection cube is captured from the scene
+    /// around it instead of the synthetic sky and room (scene_cube.rs, #6035;
+    /// docs/spec-notes/pbr-materials.md "The captured scene"; off in both looks: an addition
+    /// of our own, and it costs a camera). Counts only with `authored_reflections`
+    /// ([`Graphics::reflections`]); the row's Off clears it ([`Graphics::set_reflections`]).
     pub scene_reflections: bool,
     /// Glows of placed lights beyond the loaded cells at night (distant_lights.rs; off in
     /// both presets) [design, #3013].
@@ -297,12 +298,45 @@ pub const AUTHORED_MATERIALS_KEY: &str = "authored-materials";
 /// The settings key of the Reflections on authored materials row (#2981).
 pub const AUTHORED_REFLECTIONS_KEY: &str = "authored-reflections";
 
-/// The settings key of the Reflect the scene row (#6035).
-pub const SCENE_REFLECTIONS_KEY: &str = "scene-reflections";
+/// The Reflections on authored materials row's choices (#2981 reflections; #6035, the
+/// maintainer's decision in docs/design/graphics-enhanced.md §8.9: one row with a choice,
+/// not a second row, since one cube fits a view). The INI keeps each by its [`name`]; the
+/// row's older on/off still loads, on as Sky and room (its behaviour then) and off as Off.
+///
+/// [`name`]: Reflections::name
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reflections {
+    /// No cube, metallic held at 0.
+    Off,
+    /// The synthetic cube: the sky outdoors, the lit room box indoors (reflection_sky.rs).
+    SkyAndRoom,
+    /// The cube captured from the scene (scene_cube.rs).
+    Scene,
+}
+
+impl Reflections {
+    /// The row's choices in its order.
+    pub const ALL: [Reflections; 3] = [Reflections::Off, Reflections::SkyAndRoom, Reflections::Scene];
+
+    /// The choice's name, as the page lists it and the INI keeps it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Reflections::Off => "Off",
+            Reflections::SkyAndRoom => "Sky and room",
+            Reflections::Scene => "Scene",
+        }
+    }
+
+    /// The choice of this name, in any case; `None` otherwise.
+    pub fn of_name(text: &str) -> Option<Reflections> {
+        let t = text.trim();
+        Reflections::ALL.into_iter().find(|r| r.name().eq_ignore_ascii_case(t))
+    }
+}
 
 /// The keys of `--graphics-only`: the settings page's switches and the anti-aliasing,
-/// shadow-filter, full-detail, distant-object and cloud-level choices that are not vanilla's, in the
-/// order of [`Graphics::describe`].
+/// shadow-filter, full-detail, distant-object, cloud-level and reflection choices that are not
+/// vanilla's, in the order of [`Graphics::describe`].
 pub const KEYS: [&str; 36] = [
     "ambient-occlusion",
     "fine-shadows",
@@ -339,7 +373,7 @@ pub const KEYS: [&str; 36] = [
     "subsurface-scattering",
     "ssgi",
     "distant-lights",
-    "scene-reflections",
+    "authored-reflections-scene",
 ];
 
 impl Graphics {
@@ -431,7 +465,24 @@ impl Graphics {
         }
     }
 
-    /// The switch with this settings key.
+    /// The Reflections on authored materials row's choice (#6035).
+    pub fn reflections(&self) -> Reflections {
+        match (self.authored_reflections, self.scene_reflections) {
+            (false, _) => Reflections::Off,
+            (true, false) => Reflections::SkyAndRoom,
+            (true, true) => Reflections::Scene,
+        }
+    }
+
+    /// Take the Reflections on authored materials row's choice: Off clears Scene too, so
+    /// `scene_reflections` is never left on without the row.
+    pub fn set_reflections(&mut self, r: Reflections) {
+        self.authored_reflections = r != Reflections::Off;
+        self.scene_reflections = r == Reflections::Scene;
+    }
+
+    /// The switch with this settings key (`authored-reflections`: on is Sky and room or
+    /// Scene, as [`Graphics::reflections`] reads it).
     pub fn switch(&mut self, key: &str) -> Option<&mut bool> {
         Some(match key {
             "ambient-occlusion" => &mut self.ambient_occlusion,
@@ -462,7 +513,6 @@ impl Graphics {
             "ssgi" => &mut self.ssgi,
             AUTHORED_MATERIALS_KEY => &mut self.authored_materials,
             AUTHORED_REFLECTIONS_KEY => &mut self.authored_reflections,
-            SCENE_REFLECTIONS_KEY => &mut self.scene_reflections,
             "distant-lights" => &mut self.distant_lights,
             "volumetric-light" => &mut self.volumetric_light,
             _ => return None,
@@ -471,7 +521,8 @@ impl Graphics {
 
     /// Exactly the improvements named ([`KEYS`]) on (`--graphics-only`); of the
     /// anti-aliasings, of the shadow filters, of the full-detail sizes, of the
-    /// distant-object reaches and of the clouds' levels the last named wins.
+    /// distant-object reaches, of the clouds' levels and of the reflections' choices the
+    /// last named wins.
     pub fn only(keys: &[String]) -> Result<Self, String> {
         let mut g = Graphics::preset(Preset::Vanilla);
         for k in keys.iter().map(|k| k.trim()).filter(|k| !k.is_empty()) {
@@ -500,7 +551,11 @@ impl Graphics {
                 "no-neon-glow" => g.neon_glow = false,
                 "no-water-mirror" => g.water_mirror = false,
                 "no-authored-materials" => g.authored_materials = false,
-                "no-authored-reflections" => g.authored_reflections = false,
+                // The Reflections on authored materials row's three choices (#6035); the
+                // last named wins, as of the clouds' levels.
+                "no-authored-reflections" => g.set_reflections(Reflections::Off),
+                AUTHORED_REFLECTIONS_KEY => g.set_reflections(Reflections::SkyAndRoom),
+                "authored-reflections-scene" => g.set_reflections(Reflections::Scene),
                 _ => match g.switch(k) {
                     Some(on) => *on = true,
                     None => return Err(format!("--graphics-only {k}: expected one of {}, no-glow, no-eye-adaptation, no-neon-glow, no-water-mirror, no-authored-materials, no-authored-reflections", KEYS.join(", "))),
@@ -540,7 +595,7 @@ impl Graphics {
             (self.desert_haze, "desert haze"),
             (!self.authored_materials, "no authored materials"),
             (!self.authored_reflections, "no authored reflections"),
-            (self.scene_reflections, "scene reflections"),
+            (self.reflections() == Reflections::Scene, "scene reflections"),
             (self.full_detail != crate::full_detail::FullDetail::Off, self.full_detail.describe()),
             (self.distant_objects != crate::distant_objects::DistantObjects::Off, self.distant_objects.describe()),
             (self.volumetric_clouds, "volumetric clouds"),
@@ -1828,16 +1883,36 @@ mod tests {
         assert!(!g.authored_reflections);
     }
 
+    /// #6035 (graphics-enhanced.md §8.9): Reflections on authored materials is one row of
+    /// three choices; Scene is off in both looks and has its own `--graphics-only` word, the
+    /// row's key alone is Sky and room, and the last named wins.
     #[test]
-    fn scene_reflections_are_off_in_both_looks_and_have_their_own_key() {
-        assert!(!Graphics::preset(Preset::Vanilla).scene_reflections && !Graphics::preset(Preset::Enhanced).scene_reflections);
-        let on = Graphics::only(&[SCENE_REFLECTIONS_KEY.into()]).expect("scene-reflections");
-        assert!(on.scene_reflections && on.authored_reflections && on.authored_materials, "the rows it needs stay on");
+    fn reflections_are_sky_and_room_in_both_looks_and_scene_has_its_own_word() {
+        for preset in [Preset::Vanilla, Preset::Enhanced] {
+            assert_eq!(Graphics::preset(preset).reflections(), Reflections::SkyAndRoom, "{preset:?}");
+        }
+        let on = Graphics::only(&["authored-reflections-scene".into()]).expect("authored-reflections-scene");
+        assert_eq!(on.reflections(), Reflections::Scene);
+        assert!(on.authored_reflections && on.scene_reflections && on.authored_materials, "every place that asks for the reflections row on sees it on");
         assert_eq!(on.describe(), "light glow, scene reflections");
-        let mut g = Graphics::preset(Preset::Vanilla);
-        *g.switch(SCENE_REFLECTIONS_KEY).expect("settings key") = true;
-        assert_eq!(g, on);
-        assert!(KEYS.contains(&SCENE_REFLECTIONS_KEY));
+        assert!(KEYS.contains(&"authored-reflections-scene"));
+        let words = |w: &[&str]| Graphics::only(&w.iter().map(|k| k.to_string()).collect::<Vec<_>>()).unwrap().reflections();
+        assert_eq!(words(&[AUTHORED_REFLECTIONS_KEY]), Reflections::SkyAndRoom);
+        assert_eq!(words(&["authored-reflections-scene", AUTHORED_REFLECTIONS_KEY]), Reflections::SkyAndRoom, "the last named wins");
+        assert_eq!(words(&[AUTHORED_REFLECTIONS_KEY, "authored-reflections-scene"]), Reflections::Scene);
+        assert_eq!(words(&["authored-reflections-scene", "no-authored-reflections"]), Reflections::Off);
+        let off = Graphics::only(&["authored-reflections-scene".into(), "no-authored-reflections".into()]).unwrap();
+        assert!(!off.scene_reflections, "Off clears Scene");
+        assert_eq!(off.describe(), "light glow, no authored reflections");
+        // The choices and their names, in the page's order; the names read in any case.
+        assert_eq!(Reflections::ALL.map(Reflections::name), ["Off", "Sky and room", "Scene"]);
+        for r in Reflections::ALL {
+            assert_eq!(Reflections::of_name(&format!(" {} ", r.name().to_uppercase())), Some(r));
+            let mut g = Graphics::preset(Preset::Vanilla);
+            g.set_reflections(r);
+            assert_eq!(g.reflections(), r);
+        }
+        assert_eq!(Reflections::of_name("on"), None, "the older on/off is the settings row's to read");
     }
 
     #[test]
