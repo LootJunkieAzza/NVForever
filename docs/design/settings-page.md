@@ -210,7 +210,9 @@ after `resolution`: a list, so before the switch `borderless`), #3783's `occlusi
 `physical-pbr`; read at the next start), `ssgi` (after `subsurface-scattering`), #3009's ray-traced rows
 `rt-bounce-light`, `rt-bounce-light-outdoors`, `rt-bounce-look` and `rt-lamp-shadows`
 (after `ssgi`, before `tonemap-preset`, read at the next start).
-Every preset starts with bounce light and lamp shadows off, outdoors on and the look set to Faithful.
+Every preset starts with bounce light, outdoors and lamp shadows off and the look set to Faithful.
+Outdoors is opt-in: turning the bounce light on leaves it off until the player turns it on (owner
+decision 2026-12-11 on #4992).
 The last three rows are greyed while the bounce light is off. The outdoors row and lamp shadows
 also require Physical lighting to be `Off`. Under Physical lighting the look sets the bounce gain.
 If the device refuses a feature, its row explains why for the rest of the run. A switch that is

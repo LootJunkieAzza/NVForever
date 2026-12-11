@@ -1566,7 +1566,7 @@ source = "[design, #3009] docs/design/rtgi-volume.md: the overhead lights at the
 areas = ["renderer", "graphics"]
 paths = ["engine/nvforever/src/rtgi_window*", "engine/nvforever/src/rtgi_window/**", "engine/nvforever/src/rtgi_collect/capture.rs", "engine/nvf-rtgi-live/src/**"]
 env = { RUST_LOG = "info" }
-args = ["--play", "--cell", "Goodsprings", "--pos=-67200,3000,8600", "--heading", "300", "--pitch", "-5", "--hour", "16", "--time-scale", "0.18", "--weather", "NVWastelandClearNight", "--no-actors", "--no-voice", "--no-messages", "--graphics-only", "rt-bounce-light"]
+args = ["--play", "--cell", "Goodsprings", "--pos=-67200,3000,8600", "--heading", "300", "--pitch", "-5", "--hour", "16", "--time-scale", "0.18", "--weather", "NVWastelandClearNight", "--no-actors", "--no-voice", "--no-messages", "--graphics-only", "rt-bounce-light,rt-bounce-light-outdoors"]
 run_seconds = 37
 order = [[
   { re = 'rtgi window: [0-9A-F]{8} visit \d+: scene 1 around', label = "the daytime scene is installed" },
@@ -43091,7 +43091,7 @@ forbid = ["Caught rendering error"]
 
 [[scenario]]
 name = "rt-bounce-light-row"
-source = "[design, #3009] engine/nvforever/src/rt_settings.rs, docs/design/rtgi-entry.md: the Ray-traced bounce light row from the command line (--graphics-only rt-bounce-light), no developer aid: in the Prospector Saloon the run's choice says the bounce light on, the entry and its live updates are on with the Pip-Boy light's full lane from the row, the window on from its outdoors row, the device admits the entry, and the visit is admitted and bound before the loading screen lifts; no look, no RT effects"
+source = "[design, #3009] engine/nvforever/src/rt_settings.rs, docs/design/rtgi-entry.md: the Ray-traced bounce light row from the command line with the Bounce light outdoors row named too, as it is opt-in (--graphics-only rt-bounce-light,rt-bounce-light-outdoors; owner decision 2026-12-11 on #4992), no developer aid: in the Prospector Saloon the run's choice says the bounce light on, the entry and its live updates are on with the Pip-Boy light's full lane from the row, the window on from its outdoors row, the device admits the entry, and the visit is admitted and bound before the loading screen lifts; no look, no RT effects"
 note = "needs a GPU with ray queries. No developer aid: it runs on a build with or without --features dev-aids. The line's times are said, not judged."
 areas = ["renderer", "graphics"]
 paths = [
@@ -43099,7 +43099,7 @@ paths = [
   "engine/nvforever/src/rtgi_window.rs", "engine/nvforever/src/rtgi_window/**", "crates/nvf-settings-layout/src/lib.rs",
 ]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
-args = ["--cell", "GSProspectorSaloonInterior", "--play", "--size", "1280x720", "--no-voice", "--no-messages", "--graphics-only", "rt-bounce-light"]
+args = ["--cell", "GSProspectorSaloonInterior", "--play", "--size", "1280x720", "--no-voice", "--no-messages", "--graphics-only", "rt-bounce-light,rt-bounce-light-outdoors"]
 run_seconds = 16
 order = [[
   "rtgi entry: on, each interior lit under its loading screen",
@@ -43110,6 +43110,7 @@ order = [[
 expect = [
   { text = "ray-traced lighting: bounce light on, look Faithful, lamp shadows off", count = 1, label = "the run's choice from the command line (rt-bounce-light-row)" },
   { re = 'graphics: .*ray-traced bounce light', label = "the graphics line names it (rt-bounce-light-row)" },
+  { re = 'graphics: .*ray-traced bounce light outdoors', label = "the graphics line names the outdoors row, named on the command line (rt-bounce-light-row)" },
   { text = "rtgi live: the Ray-traced bounce light row: the full transient lane on", count = 1, label = "the Pip-Boy light's full lane from the row (rt-bounce-light-row)" },
   { text = "rtgi window: on (the Bounce light outdoors row)", count = 1, label = "the exterior window from its row (rt-bounce-light-row)" },
   { re = 'rtgi entry: [0-9A-F]{8} visit \d+: (admitted|refused)', count = 1, label = "one line for the visit (rt-bounce-light-row)" },
@@ -43126,7 +43127,7 @@ forbid = [
 
 [[scenario]]
 name = "rt-bounce-look-pronounced"
-source = "[design, #3009] engine/nvforever/src/rt_settings.rs `LOOKS`, docs/design/rt-shadows.md \"The settings rows\": the Pronounced look from the command line (--graphics-only rt-bounce-light,rt-bounce-look-pronounced), no developer aid and the lamp shadows row off: in the Prospector Saloon the contact rays and the fit take the tested launcher's values (strength 0.630, spread 23 degrees, range 47 units, 5 rays at half resolution; share 0.950, least 0.800, pull 0.150), the Pip-Boy bounce x 1.4, the RT effects' hard arm runs with its mode off (no lamp shadows, no visibility pass line, no F6 change) and the visit's contact rays are counted"
+source = "[design, #3009] engine/nvforever/src/rt_settings.rs `LOOKS`, docs/design/rt-shadows.md \"The settings rows\": the Pronounced look from the command line (--graphics-only rt-bounce-light,rt-bounce-look-pronounced), no developer aid and the lamp shadows row off (the Bounce light outdoors row not named, so off: it is opt-in, owner decision 2026-12-11 on #4992, and no exterior window is made): in the Prospector Saloon the contact rays and the fit take the tested launcher's values (strength 0.630, spread 23 degrees, range 47 units, 5 rays at half resolution; share 0.950, least 0.800, pull 0.150), the Pip-Boy bounce x 1.4, the RT effects' hard arm runs with its mode off (no lamp shadows, no visibility pass line, no F6 change) and the visit's contact rays are counted"
 note = "needs a GPU with ray queries. No developer aid: it runs on a build with or without --features dev-aids. The contact line is the one the play test's Pronounced launcher logged on 2026-11-28."
 areas = ["renderer", "graphics"]
 paths = [
@@ -43143,7 +43144,7 @@ order = [[
   { re = 'rtgi contact: [0-9A-F]{8} visit 0: effects scene, (?P<n>\d+) contact rays a frame over 120 active frames', range = [1, 1000000000], label = "the visit's contact rays counted (rt-bounce-look-pronounced)" },
 ]]
 expect = [
-  { text = "ray-traced lighting: bounce light on, look Pronounced, lamp shadows off", count = 1, label = "the run's choice from the command line (rt-bounce-look-pronounced)" },
+  { text = "ray-traced lighting: bounce light on (indoors only), look Pronounced, lamp shadows off", count = 1, label = "the run's choice from the command line, the outdoors row off as it is opt-in (rt-bounce-look-pronounced)" },
   { re = 'graphics: .*pronounced bounce light look', label = "the graphics line names the look (rt-bounce-look-pronounced)" },
   { text = "rt shadows: on for the bounce light look's contact rays alone", count = 1, label = "the hard arm with its mode off (rt-bounce-look-pronounced)" },
   { text = "rtgi live: the bounce light look: the Pip-Boy light's bounce x 1.4", count = 1, label = "the look's Pip-Boy gain (rt-bounce-look-pronounced)" },
@@ -43154,6 +43155,7 @@ forbid = [
   { re = 'rtgi entry: [0-9A-F]{8} visit \d+: refused', label = "the saloon falls back to the stock light (rt-bounce-look-pronounced)" },
   { text = "rt shadows: the visibility pass runs:", label = "the lamp shadows' pass line with the row off (rt-bounce-look-pronounced)" },
   { text = "rt shadows: F6", label = "a mode change nobody asked for (rt-bounce-look-pronounced)" },
+  { text = "rtgi window: on", label = "the exterior window made with only the bounce light row on: the outdoors row is opt-in (rt-bounce-look-pronounced)" },
   { text = "keeping direct shadows without contact", label = "the contact rays dropped (rt-bounce-look-pronounced)" },
   { text = "rt shadows: off for the world view: the device", label = "the device refused (rt-bounce-look-pronounced)" },
   { text = "failed and will not be tried again", label = "a pipeline that failed for good (rt-bounce-look-pronounced)" },
@@ -43163,7 +43165,7 @@ forbid = [
 
 [[scenario]]
 name = "rt-bounce-look-physical"
-source = "[design, #3009] engine/nvforever/src/rt_settings.rs `LOOKS` (the physical column), docs/design/rtgi-volume.md \"Under Physical lighting\": the Pronounced look under Physical lighting from the command line (--graphics-only physical-pbr,no-authored-reflections,rt-bounce-light,rt-bounce-look-pronounced), no developer aid: in the Prospector Saloon the room is solved in the physical source mode and admitted under the start's screen, the run says the bounce's gain once (4.00, the look's, floor 0.10), and none of the display look acts (no contact rays, no RT effects started for them, no display fit, no Pip-Boy gain of its own)"
+source = "[design, #3009] engine/nvforever/src/rt_settings.rs `LOOKS` (the physical column), docs/design/rtgi-volume.md \"Under Physical lighting\": the Pronounced look under Physical lighting from the command line (--graphics-only physical-pbr,no-authored-reflections,rt-bounce-light,rt-bounce-light-outdoors,rt-bounce-look-pronounced; the opt-in outdoors row named so that its window is shown not made), no developer aid: in the Prospector Saloon the room is solved in the physical source mode and admitted under the start's screen, the run says the bounce's gain once (4.00, the look's, floor 0.10), and none of the display look acts (no contact rays, no RT effects started for them, no display fit, no Pip-Boy gain of its own)"
 note = "needs a GPU with ray queries. No developer aid: it runs on a build with or without --features dev-aids. Whether the stronger bounce looks right is checked in pictures by hand."
 areas = ["renderer", "graphics"]
 paths = [
@@ -43171,7 +43173,7 @@ paths = [
   "engine/nvforever/src/rtgi_volume/entry.rs", "engine/nvforever/src/rtgi_volume/entry/live.rs", "engine/nvforever/src/lights.rs", "engine/nvforever/src/rtgi_window.rs",
 ]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
-args = ["--cell", "GSProspectorSaloonInterior", "--play", "--size", "1280x720", "--no-voice", "--no-messages", "--graphics-only", "physical-pbr,no-authored-reflections,rt-bounce-light,rt-bounce-look-pronounced"]
+args = ["--cell", "GSProspectorSaloonInterior", "--play", "--size", "1280x720", "--no-voice", "--no-messages", "--graphics-only", "physical-pbr,no-authored-reflections,rt-bounce-light,rt-bounce-light-outdoors,rt-bounce-look-pronounced"]
 run_seconds = 20
 order = [[
   "lights: physical RTGI volume hook installed",
@@ -43182,7 +43184,7 @@ expect = [
   { text = "physical PBR: on", count = 1, label = "the run's switch is on (rt-bounce-look-physical)" },
   { text = "ray-traced lighting: bounce light on, look Pronounced, lamp shadows off", count = 1, label = "the run's choice from the command line (rt-bounce-look-physical)" },
   { text = "rtgi: under Physical lighting the bounce's gain is 4.00 (look Pronounced), floor 0.10", count = 1, label = "the look's physical gain, said once (rt-bounce-look-physical)" },
-  { text = "rtgi window: not under Physical lighting yet", count = 1, label = "the outdoors row left on, the window not made (rt-bounce-look-physical)" },
+  { text = "rtgi window: not under Physical lighting yet", count = 1, label = "the outdoors row named on, the window not made (rt-bounce-look-physical)" },
   { re = 'rtgi entry: [0-9A-F]{8} visit \d+: solved in physical mode', count = 1, label = "one physical-mode line for the visit (rt-bounce-look-physical)" },
 ]
 forbid = [
@@ -43202,7 +43204,7 @@ forbid = [
 
 [[scenario]]
 name = "rt-bounce-physical-default"
-source = "[design, #3009] docs/design/rtgi-volume.md \"Under Physical lighting\", engine/nvforever/src/rtgi_volume/hook.rs `PHYSICAL_HOOK_EDITS` (no reflection gate goes into the physical loop since #5367): Physical lighting and the bounce light from the command line with every other row as it comes (--graphics-only physical-pbr,rt-bounce-light: Reflections on authored materials stays on, but the smoke data has no authored set that reads a cube, so since the image-based light was parted from the cube on main no reflection gate is made), no developer aid: the physical RTGI hook is installed in its form without the gate, and in the Prospector Saloon the room is solved in the physical source mode and admitted under the start's screen"
+source = "[design, #3009] docs/design/rtgi-volume.md \"Under Physical lighting\", engine/nvforever/src/rtgi_volume/hook.rs `PHYSICAL_HOOK_EDITS` (no reflection gate goes into the physical loop since #5367): Physical lighting and the bounce light from the command line with every other row as it comes (--graphics-only physical-pbr,rt-bounce-light,rt-bounce-light-outdoors, the opt-in outdoors row named so that its window is shown not made: Reflections on authored materials stays on, but the smoke data has no authored set that reads a cube, so since the image-based light was parted from the cube on main no reflection gate is made), no developer aid: the physical RTGI hook is installed in its form without the gate, and in the Prospector Saloon the room is solved in the physical source mode and admitted under the start's screen"
 note = "needs a GPU with ray queries. No developer aid: it runs on a build with or without --features dev-aids. Whether a mount with authored sets gets the bounce on its authored materials (the sky's diffuse cube with the volume's bounce, as on every surface; the reflection pairing edits only their specular) is checked in pictures by hand; the smoke data may have none."
 areas = ["renderer", "graphics"]
 paths = [
@@ -43211,7 +43213,7 @@ paths = [
   "engine/nvf-assets/src/reflection_cube.rs", "engine/nvforever/src/rt_settings.rs", "engine/nvforever/src/rtgi_window.rs",
 ]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
-args = ["--cell", "GSProspectorSaloonInterior", "--play", "--size", "1280x720", "--no-voice", "--no-messages", "--graphics-only", "physical-pbr,rt-bounce-light"]
+args = ["--cell", "GSProspectorSaloonInterior", "--play", "--size", "1280x720", "--no-voice", "--no-messages", "--graphics-only", "physical-pbr,rt-bounce-light,rt-bounce-light-outdoors"]
 run_seconds = 20
 order = [[
   "lights: physical PBR linear lighting installed",
@@ -43224,7 +43226,7 @@ expect = [
   { text = "authored reflections: on, but no authored set in the mount reads a cube", count = 1, label = "authored reflections left on, nothing in the mount to gate (rt-bounce-physical-default)" },
   { text = "ray-traced lighting: bounce light on, look Faithful, lamp shadows off", count = 1, label = "the run's choice from the command line (rt-bounce-physical-default)" },
   { text = "rtgi: under Physical lighting the bounce's gain is 1.00 (look Faithful), floor 0.10", count = 1, label = "the look's physical gain, said once (rt-bounce-physical-default)" },
-  { text = "rtgi window: not under Physical lighting yet", count = 1, label = "the outdoors row left on, the window not made (rt-bounce-physical-default)" },
+  { text = "rtgi window: not under Physical lighting yet", count = 1, label = "the outdoors row named on, the window not made (rt-bounce-physical-default)" },
   { re = 'rtgi entry: [0-9A-F]{8} visit \d+: solved in physical mode', count = 1, label = "one physical-mode line for the visit (rt-bounce-physical-default)" },
 ]
 forbid = [
@@ -43251,7 +43253,7 @@ paths = [
 ]
 # Let scripts read the game clock. Fixed sky and accelerated time can leave GameHour at noon.
 env = { RUST_LOG = "info,nvforever::rtgi_collect::assemble::translucent=debug" }
-args = ["--play", "--world", "FreesideNorthWorld", "--pos=6750,9300,1700", "--heading", "164", "--pitch", "10", "--hour", "22", "--weather", "NVWastelandClearNight", "--no-voice", "--no-messages", "--graphics-only", "rt-bounce-light"]
+args = ["--play", "--world", "FreesideNorthWorld", "--pos=6750,9300,1700", "--heading", "164", "--pitch", "10", "--hour", "22", "--weather", "NVWastelandClearNight", "--no-voice", "--no-messages", "--graphics-only", "rt-bounce-light,rt-bounce-light-outdoors"]
 run_seconds = 45
 order = [
   [

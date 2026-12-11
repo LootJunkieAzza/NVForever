@@ -6419,6 +6419,10 @@ No re-cut into smaller slices; #6471 (the re-cut plan) closes as not needed.
   main's reflection pairing (#5367) in place of its gated Physical hook. Its physical hook
   is the one without a gate in every run, and the pairing, where the run makes it, comes
   after the hook and edits only the specular block [design: spooknik, 2026-12-10].
+- Outdoor bounce light is opt-in: the row Bounce light outdoors (`rt-bounce-light-outdoors`)
+  is off in every preset and stays off when a player turns on Ray-traced bounce light, until
+  they turn it on themselves [design: owner decision 2026-12-11 on #4992: outdoor bounce light
+  is opt-in].
 
 ### 8.3 Lighting hooks move into vendored conditional blocks (#6219), right after the stack
 
