@@ -837,7 +837,7 @@ declare world_builder: {
     clear_terrain_sculpt_layer: (layer: string) -> (boolean?, HostError?),
 }
 
---- API 0.3 Pillar 3 (render.shader): Naga-Validated Post-Process Shaders, RTT Cameras & PBR Material Overrides ---
+--- API 0.3 Render FX: render.rtt cameras and render.material overrides; render.shader is reserved/refused. ---
 
 export type RenderFxOwnedHandle = typeof(newproxy())
 
@@ -887,6 +887,7 @@ type MaterialOverrideSpec = {
 }
 
 declare render_fx: {
+    -- These legacy post-shader calls always return denied; mod WGSL is unavailable.
     register_post_shader: (spec: PostShaderSpec) -> (RenderFxOwnedHandle?, HostError?),
     update_post_shader_uniforms: (handle: RenderFxOwnedHandle, params: { number }, enabled: boolean) -> (boolean?, HostError?),
     remove_post_shader: (handle: RenderFxOwnedHandle) -> (boolean?, HostError?),

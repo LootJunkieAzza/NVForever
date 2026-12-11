@@ -1,7 +1,7 @@
 //! Code-mod API 0.3 Pillar 3 (Phase 3C) domain types, validation, budgets,
-//! and host-bridge traits: Render FX (`render-fx` / `render.shader`) —
-//! Naga-Validated Sandboxed WGSL Post-Process Shaders, Secondary Render-to-Texture
-//! (RTT) Cameras, and Layered PBR Material Overrides.
+//! and host-bridge traits: Render FX (`render.rtt` / `render.material`).
+//! The post-shader ABI remains reserved and refused; only RTT cameras and
+//! layered PBR material overrides are available.
 
 use crate::modifiers::{LayerName, OwnerScope};
 use crate::owned_handles::HandleToken;

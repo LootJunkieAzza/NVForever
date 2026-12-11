@@ -136,7 +136,17 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
     ),
     v03(
         "render.shader",
-        "Add custom post-process shaders, render-to-texture cameras, and material overrides",
+        "Reserved: custom post-process shaders are not available",
+        &[],
+    ),
+    v03(
+        "render.rtt",
+        "Create render-to-texture cameras and bind their images",
+        &["render-fx"],
+    ),
+    v03(
+        "render.material",
+        "Override material properties",
         &["render-fx"],
     ),
     v03(
@@ -346,7 +356,15 @@ pub(crate) fn import_permission(interface: &str, function: Option<&str>) -> Opti
         "vehicles" => Some("vehicles.control"),
         "coop-net" => Some("net.sync"),
         "world-builder" => Some("world.build"),
-        "render-fx" => Some("render.shader"),
+        "render-fx" => match function {
+            Some("register-post-shader" | "update-post-shader-uniforms" | "remove-post-shader") => {
+                Some("render.shader")
+            }
+            Some("set-material-override-layer" | "clear-material-override-layer") => {
+                Some("render.material")
+            }
+            _ => Some("render.rtt"),
+        },
         "mod-interop" => match function {
             Some("export-function" | "unexport-function" | "publish-topic") => {
                 Some("interop.export")
@@ -393,7 +411,8 @@ mod tests {
             [
                 "net.sync",
                 "world.build",
-                "render.shader",
+                "render.rtt",
+                "render.material",
                 "interop.export",
                 "interop.call",
                 "anim.rig",
@@ -401,7 +420,7 @@ mod tests {
                 "world.sim",
             ]
         );
-        assert_eq!(tokens(ApiVersion::V03).count(), 31);
+        assert_eq!(tokens(ApiVersion::V03).count(), 32);
         let mut unique: Vec<_> = CAPABILITIES.iter().map(|c| c.token).collect();
         unique.sort_unstable();
         unique.dedup();
@@ -413,7 +432,7 @@ mod tests {
         validate_permission(ApiVersion::V01, "game.read").unwrap();
         validate_permission(ApiVersion::V02, "game.read").unwrap();
         for token in CAPABILITIES.iter().filter(|c| c.interfaces.is_empty()) {
-            assert!(validate_permission(ApiVersion::V02, token.token)
+            assert!(validate_permission(token.since, token.token)
                 .unwrap_err()
                 .to_string()
                 .contains("reserved"));
@@ -428,7 +447,10 @@ mod tests {
         validate_permission(ApiVersion::V03, "world.build").unwrap();
         let rf_err = validate_permission(ApiVersion::V02, "render.shader").unwrap_err();
         assert!(rf_err.to_string().contains("requires api = \"0.3\""));
-        validate_permission(ApiVersion::V03, "render.shader").unwrap();
+        assert!(validate_permission(ApiVersion::V03, "render.shader")
+            .unwrap_err().to_string().contains("reserved"));
+        validate_permission(ApiVersion::V03, "render.rtt").unwrap();
+        validate_permission(ApiVersion::V03, "render.material").unwrap();
         let ie_err = validate_permission(ApiVersion::V02, "interop.export").unwrap_err();
         assert!(ie_err.to_string().contains("requires api = \"0.3\""));
         validate_permission(ApiVersion::V03, "interop.export").unwrap();

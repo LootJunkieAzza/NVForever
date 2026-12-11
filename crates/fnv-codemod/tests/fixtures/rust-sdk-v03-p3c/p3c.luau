@@ -1,20 +1,4 @@
-local CRT_WGSL = [[
-fn mod_post(uv: vec2<f32>, scene: vec4<f32>, u: ModPostUniforms) -> vec4<f32> {
-    let s = clamp(u.params[0].x, 0.0, 1.0);
-    return vec4<f32>(mix(scene.rgb, scene.rgb * vec3<f32>(0.9, 1.1, 0.95), s), scene.a);
-}
-]]
-
 function on_init()
-    local shader, err = render_fx.register_post_shader({
-        shader_key = "crt_grade",
-        wgsl_source = CRT_WGSL,
-        priority = 10,
-        params = { 0.65, 1.0 },
-    })
-    assert(shader ~= nil, err and err.message or "register_post_shader failed")
-    assert(render_fx.update_post_shader_uniforms(shader, { 0.8, 0.5 }, true))
-
     local cam, cerr = render_fx.create_render_camera({
         camera_key = "drone_01",
         pos = { x = 100.0, y = 200.0, z = 300.0 },
@@ -72,14 +56,6 @@ function on_init()
         hologram_dissolve = 0.5,
     }))
     assert(render_fx.clear_material_override_layer("tmp_wet"))
-
-    local tmp_shader = assert(render_fx.register_post_shader({
-        shader_key = "tmp_grade",
-        wgsl_source = CRT_WGSL,
-        priority = 20,
-        params = { 0.2 },
-    }))
-    assert(render_fx.remove_post_shader(tmp_shader))
 
     local tmp_cam = assert(render_fx.create_render_camera({
         camera_key = "tmp_cam",

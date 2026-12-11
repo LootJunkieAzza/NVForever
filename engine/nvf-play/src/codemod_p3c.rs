@@ -1,14 +1,14 @@
-//! Code Mods 0.3 Pillar 3 (`render-fx` / `render.shader`) engine bridge (`nvf-play`).
+//! Code Mods 0.3 Render FX (`render.rtt` / `render.material`) engine bridge.
 //!
 //! Thread-safe `Arc<Mutex<Inner>>` bridge between `fnv-codemod`'s `Phase3cHost`
 //! and `engine/nvforever`'s `CodemodRenderFxPlugin`:
-//! - Tracks active post-process shaders, secondary RTT cameras, HUD/mesh RTT
-//!   bindings, and layered PBR material overrides per `OwnerScope`.
+//! - Tracks secondary RTT cameras, HUD/mesh RTT bindings and PBR material layers.
+//!   Legacy post-shader commands are refused and reclaimed by the engine.
 //! - Queues `Phase3cEngineOp`s for the Bevy main/render worlds.
 //! - Supports `report_finished_handle` -> `drain_finished_handles()` reclamation
-//!   when a shader fails Naga validation or a resource fails on the engine side.
+//!   when a reserved shader command is refused or another resource fails.
 //! - Retires every resource cleanly on `HandlesReleased`, `LayersCleared`, and
-//!   `OwnerRetired` with zero vanilla impact when no `render.shader` mod is active.
+//!   `OwnerRetired` with zero vanilla impact when no render mod is active.
 
 use bevy::prelude::Resource;
 use fnv_codemod::modifiers::{LayerName, OwnerScope};

@@ -71,7 +71,7 @@ fn manifest_api_version_gates_capability_tokens() {
         .filter(|c| c.interfaces.is_empty())
     {
         let manifest = with_permissions(
-            &MANIFEST.replace("api = \"0.1\"", "api = \"0.2\""),
+            &MANIFEST.replace("api = \"0.1\"", &format!("api = \"{}\"", capability.since.as_str())),
             &format!("\"{}\"", capability.token),
         );
         let error = Manifest::parse(&manifest).unwrap_err();

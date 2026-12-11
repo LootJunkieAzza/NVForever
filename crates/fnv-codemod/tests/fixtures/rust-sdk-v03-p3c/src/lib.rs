@@ -2,31 +2,16 @@
 use nvforever_codemod::types::{Quat as TypesQuat, Transform, Vec3};
 use nvforever_codemod::v02::{vfx_render, MeshInstanceSpec, Quat, Rgba};
 use nvforever_codemod::v03::{
-    render_fx, CodeModV03, HudRttSpec, MaterialOverrideSpec, MaterialTarget, PostShaderSpec,
+    render_fx, CodeModV03, HudRttSpec, MaterialOverrideSpec, MaterialTarget,
     RenderCameraSpec,
 };
 use nvforever_codemod::{export_codemod_v03, log};
 
 struct P3cFixture;
 
-const CRT_WGSL: &str = r#"
-fn mod_post(uv: vec2<f32>, scene: vec4<f32>, u: ModPostUniforms) -> vec4<f32> {
-    let s = clamp(u.params[0].x, 0.0, 1.0);
-    return vec4<f32>(mix(scene.rgb, scene.rgb * vec3<f32>(0.9, 1.1, 0.95), s), scene.a);
-}
-"#;
 
 impl CodeModV03 for P3cFixture {
     fn init() -> Result<(), String> {
-        let shader = render_fx::register_post_shader(&PostShaderSpec {
-            shader_key: "crt_grade".into(),
-            wgsl_source: CRT_WGSL.into(),
-            priority: 10,
-            params: vec![0.65, 1.0],
-        })
-        .map_err(|e| e.message)?;
-        render_fx::update_post_shader_uniforms(shader, &[0.8, 0.5], true)
-            .map_err(|e| e.message)?;
 
         let cam = render_fx::create_render_camera(&RenderCameraSpec {
             camera_key: "drone_01".into(),
@@ -146,14 +131,6 @@ impl CodeModV03 for P3cFixture {
 
         render_fx::clear_material_override_layer("tmp_wet").map_err(|e| e.message)?;
 
-        let tmp_shader = render_fx::register_post_shader(&PostShaderSpec {
-            shader_key: "tmp_grade".into(),
-            wgsl_source: CRT_WGSL.into(),
-            priority: 20,
-            params: vec![0.2],
-        })
-        .map_err(|e| e.message)?;
-        render_fx::remove_post_shader(tmp_shader).map_err(|e| e.message)?;
 
         let tmp_cam = render_fx::create_render_camera(&RenderCameraSpec {
             camera_key: "tmp_cam".into(),

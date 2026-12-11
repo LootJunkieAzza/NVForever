@@ -18,7 +18,7 @@ use crate::phase3b::{
     SpawnPoint, TerrainBrushKind, TerrainSculptSpec,
 };
 use crate::phase3c::{
-    self, HudRttSpec, MaterialOverrideSpec, MaterialTarget, Phase3cCommand, PostShaderSpec,
+    self, HudRttSpec, MaterialOverrideSpec, MaterialTarget, Phase3cCommand,
     RenderCameraSpec, MATERIAL_LAYER_TARGET_PREFIX,
 };
 use crate::phase3d;
@@ -1061,116 +1061,29 @@ impl world_builder::Host for Data {
 impl render_fx::Host for Data {
     fn register_post_shader(
         &mut self,
-        spec: render_fx::PostShaderSpec,
+        _spec: render_fx::PostShaderSpec,
     ) -> Result<render_fx::OwnedHandle, types::Error> {
-        self.v03_stage("render-fx", "render.shader", true)?;
-        let domain = PostShaderSpec {
-            shader_key: spec.shader_key,
-            wgsl_source: spec.wgsl_source,
-            priority: spec.priority,
-            params: spec.params,
-        };
-        let validated = phase3c::validate_post_shader_spec(&domain).map_err(invalid_arg)?;
-        let owner = self.scope.owner.clone();
-        let mut state = self.scope.state();
-        state.drain_finished_phase2a_handles();
-        if state.has_effective_post_shader(&owner, &self.id, &validated.shader_key) {
-            return Err(invalid_arg(format!(
-                "post-shader {:?} is already registered",
-                validated.shader_key
-            )));
-        }
-        let owner_count = state
-            .handles()
-            .owner_kind_len(&owner, owned_handles::HandleKind::PostShader);
-        if owner_count >= phase3c::MAX_POST_SHADERS_PER_MOD {
-            return Err(failed(format!(
-                "post-shader quota exceeded (max {} per mod)",
-                phase3c::MAX_POST_SHADERS_PER_MOD
-            )));
-        }
-        let global_count = state
-            .handles()
-            .kind_len(owned_handles::HandleKind::PostShader);
-        if global_count >= phase3c::MAX_GLOBAL_POST_SHADERS {
-            return Err(failed(format!(
-                "global post-shader quota exceeded (max {})",
-                phase3c::MAX_GLOBAL_POST_SHADERS
-            )));
-        }
-        let token = state
-            .insert_handle(
-                &owner,
-                OwnedResource::new(owned_handles::HandleKind::PostShader, 0),
-                std::collections::BTreeSet::new(),
-            )
-            .map_err(scope_error)?;
-        state.record_phase3c_command(
-            &owner,
-            Phase3cCommand::RegisterPostShader {
-                token,
-                spec: validated,
-            },
-        );
-        Ok(render_fx::OwnedHandle {
-            token: token.get(),
-            kind: render_fx::RenderFxHandleKind::PostShader,
-        })
+        Err(denied("render.shader is reserved and not yet available"))
     }
 
     fn update_post_shader_uniforms(
         &mut self,
-        handle: render_fx::OwnedHandle,
-        params: Vec<f32>,
-        enabled: bool,
+        _handle: render_fx::OwnedHandle,
+        _params: Vec<f32>,
+        _enabled: bool,
     ) -> Result<(), types::Error> {
-        self.v03_stage("render-fx", "render.shader", true)?;
-        if handle.kind != render_fx::RenderFxHandleKind::PostShader {
-            return Err(invalid_arg("handle is not a render-fx post-shader handle"));
-        }
-        let token = HandleToken::new(handle.token)
-            .ok_or_else(|| invalid_arg("handle token cannot be 0"))?;
-        let validated = phase3c::validate_params(&params).map_err(invalid_arg)?;
-        let owner = self.scope.owner.clone();
-        let mut state = self.scope.state();
-        state.drain_finished_phase2a_handles();
-        state
-            .handles()
-            .get(&owner, token, owned_handles::HandleKind::PostShader)
-            .map_err(|e| scope_error(ScopeError::Handle(e)))?;
-        state.record_phase3c_command(
-            &owner,
-            Phase3cCommand::UpdatePostShaderUniforms {
-                token,
-                params: validated,
-                enabled,
-            },
-        );
-        Ok(())
+        Err(denied("render.shader is reserved and not yet available"))
     }
 
-    fn remove_post_shader(&mut self, handle: render_fx::OwnedHandle) -> Result<(), types::Error> {
-        self.v03_stage("render-fx", "render.shader", true)?;
-        if handle.kind != render_fx::RenderFxHandleKind::PostShader {
-            return Err(invalid_arg("handle is not a render-fx post-shader handle"));
-        }
-        let token = HandleToken::new(handle.token)
-            .ok_or_else(|| invalid_arg("handle token cannot be 0"))?;
-        let owner = self.scope.owner.clone();
-        let mut state = self.scope.state();
-        state.drain_finished_phase2a_handles();
-        state
-            .release_handle(&owner, token, owned_handles::HandleKind::PostShader)
-            .map_err(|e| scope_error(ScopeError::Handle(e)))?;
-        state.record_phase3c_command(&owner, Phase3cCommand::RemovePostShader { token });
-        Ok(())
+    fn remove_post_shader(&mut self, _handle: render_fx::OwnedHandle) -> Result<(), types::Error> {
+        Err(denied("render.shader is reserved and not yet available"))
     }
 
     fn create_render_camera(
         &mut self,
         spec: render_fx::RenderCameraSpec,
     ) -> Result<render_fx::OwnedHandle, types::Error> {
-        self.v03_stage("render-fx", "render.shader", true)?;
+        self.v03_stage("render-fx", "render.rtt", true)?;
         let domain = RenderCameraSpec {
             camera_key: spec.camera_key,
             pos: from_wit_vec3(spec.pos),
@@ -1236,7 +1149,7 @@ impl render_fx::Host for Data {
         fov_deg: f32,
         enabled: bool,
     ) -> Result<(), types::Error> {
-        self.v03_stage("render-fx", "render.shader", true)?;
+        self.v03_stage("render-fx", "render.rtt", true)?;
         if handle.kind != render_fx::RenderFxHandleKind::RenderCamera {
             return Err(invalid_arg("handle is not a render-fx render-camera handle"));
         }
@@ -1279,7 +1192,7 @@ impl render_fx::Host for Data {
         cam_handle: render_fx::OwnedHandle,
         rect: render_fx::HudRttSpec,
     ) -> Result<render_fx::OwnedHandle, types::Error> {
-        self.v03_stage("render-fx", "render.shader", true)?;
+        self.v03_stage("render-fx", "render.rtt", true)?;
         if cam_handle.kind != render_fx::RenderFxHandleKind::RenderCamera {
             return Err(invalid_arg(
                 "cam-handle is not a render-fx render-camera handle",
@@ -1343,7 +1256,7 @@ impl render_fx::Host for Data {
         mesh_handle: v02::modifier_types::OwnedHandle,
         part_name: Option<String>,
     ) -> Result<(), types::Error> {
-        self.v03_stage("render-fx", "render.shader", true)?;
+        self.v03_stage("render-fx", "render.rtt", true)?;
         if cam_handle.kind != render_fx::RenderFxHandleKind::RenderCamera {
             return Err(invalid_arg(
                 "cam-handle is not a render-fx render-camera handle",
@@ -1383,7 +1296,7 @@ impl render_fx::Host for Data {
         &mut self,
         handle: render_fx::OwnedHandle,
     ) -> Result<(), types::Error> {
-        self.v03_stage("render-fx", "render.shader", true)?;
+        self.v03_stage("render-fx", "render.rtt", true)?;
         if handle.kind != render_fx::RenderFxHandleKind::RenderCamera {
             return Err(invalid_arg("handle is not a render-fx render-camera handle"));
         }
@@ -1404,7 +1317,7 @@ impl render_fx::Host for Data {
         layer: String,
         spec: render_fx::MaterialOverrideSpec,
     ) -> Result<(), types::Error> {
-        self.v03_stage("render-fx", "render.shader", true)?;
+        self.v03_stage("render-fx", "render.material", true)?;
         let layer_name = LayerName::new(&layer).map_err(|e| invalid_arg(e.to_string()))?;
         let owner = self.scope.owner.clone();
         let mut state = self.scope.state();
@@ -1473,7 +1386,7 @@ impl render_fx::Host for Data {
     }
 
     fn clear_material_override_layer(&mut self, layer: String) -> Result<(), types::Error> {
-        self.v03_stage("render-fx", "render.shader", true)?;
+        self.v03_stage("render-fx", "render.material", true)?;
         let layer_name = LayerName::new(&layer).map_err(|e| invalid_arg(e.to_string()))?;
         let owner = self.scope.owner.clone();
         let mut state = self.scope.state();
