@@ -89,12 +89,16 @@ struct TerrainLayers {
     tile: vec4<f32>,
     // Start-up comparison parameters: depth, gain, source (global 0 / local 1), reserved.
     height: vec4<f32>,
-    // Parallax: the march's scale (terrain.rs PARALLAX_SCALE, the same for every material
-    // with a height map, so every quadrant marches on one step grid; 0 without one), its
-    // most steps, the distances its fade starts and ends at (terrain.rs PARALLAX_FADE).
+    // Parallax: the march's scale (terrain.rs PARALLAX_SCALE x max(1, k), k the Terrain
+    // parallax depth row's factor, 0 to 2; the same for every material with a height map,
+    // as each is given the row's factor, so every quadrant marches on one step grid; 0
+    // without one), its most steps (terrain.rs PARALLAX_LAYERS x max(1, k)), the distances
+    // its fade starts and ends at (terrain.rs PARALLAX_FADE). Below 100 % the scale and
+    // steps are the ones without the row; above it they grow with k, so the deepest depth
+    // stays within the scale and the steps keep their size.
     parallax: vec4<f32>,
-    // Each layer's own depth (0 without a height map): layers 0 to 3, then 4 and 5, and the
-    // base's in depths_high.z.
+    // Each layer's own depth x k (0 without a height map): layers 0 to 3, then 4 and 5, and
+    // the base's in depths_high.z.
     depths_low: vec4<f32>,
     depths_high: vec4<f32>,
 }
