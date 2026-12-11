@@ -921,7 +921,8 @@ start that asked for it and has none says why in one line, `scene cube: off (...
   the feature.
 - **Checking it.** The smoke scenario `scene-reflections-capture` (the generated sets of
   `authored-reflections-sky`, Authored materials and the reflections' Scene pinned on): the capture's start, its binding
-  (once: a fade does not bind again) and the exit summary, no fall-back. Unit tests in
+  (logged once: each completed fade puts the shown cube on the world camera again, `bind`,
+  but only the first says so) and the exit summary, no fall-back. Unit tests in
   `scene_cube.rs`: each face's camera looks where Bevy reads that face's texels (against
   `reflection_cube::world_direction`), the start rules and their rate (no move captures
   indoors, a new box, the light's steps and interval, the outdoor rules), the indoor
