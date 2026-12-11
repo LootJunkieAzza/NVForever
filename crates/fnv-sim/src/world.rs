@@ -20,7 +20,7 @@ use crate::form::{FormId, FormMap};
 use crate::forms::{BaseData, BaseForm, FormStore, ItemKind, LeveledEntry, SPECIAL};
 use crate::inventory::{unequipped, Extra, Inventory, Pick};
 use crate::leveled::{self, LeveledError};
-use crate::refs::{PlacedRef, RefTable};
+use crate::refs::{EnableParent, PlacedHot, PlacedRef, RefTable};
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct SimConfig {
@@ -50,8 +50,17 @@ pub const DEFAULT_RESPAWN_HOURS: f32 = 72.0;
 /// game answers `GetGameSetting iHoursToRespawnCell`].
 pub const RESPAWN_SETTING: &str = "iHoursToRespawnCell";
 
-/// Whether merchant containers restock at the midnight that starts GameDaysPassed `day`:
-/// days that are 0 or 3 modulo 7, i.e. twice a week, 3 and 4 days apart.
+/// The game settings naming the two weekdays merchants restock on (GetDayOfWeek's
+/// numbering, 0 Sunday): `iMerchantRespawnDay1` and `iMerchantRespawnDay2`, by default 0
+/// and 3; "setting both of these values below 0 or above 6 will prevent merchants from
+/// ever restocking" [documented: GECK wiki Merchant Restocking; no master defines them
+/// [observed], so the built-in defaults hold, `crate::settings::builtin_default`] (#7070).
+pub const MERCHANT_RESTOCK_SETTINGS: [&str; 2] = ["iMerchantRespawnDay1", "iMerchantRespawnDay2"];
+
+/// Whether merchant containers restock at the midnight that starts GameDaysPassed `day`,
+/// given the two restock weekdays (`days`, [`MERCHANT_RESTOCK_SETTINGS`]; one outside
+/// 0..=6 is never a restock day): by default days that are 0 or 3 modulo 7, i.e. twice a
+/// week, 3 and 4 days apart.
 /// [observed in game, Ringo's cash box 0x001629C0 in two saves
 /// (docs/spec-notes/simulation.md §3): refills only ever came just after midnights 7, 10,
 /// 14, 17, 21, 24 and 28, and an emptied box was passed over at midnights 8, 9, 13, 15,
@@ -59,8 +68,9 @@ pub const RESPAWN_SETTING: &str = "iHoursToRespawnCell";
 /// emptied and whatever its last restock. That the schedule is global (GameDaysPassed
 /// modulo 7, the same for every merchant) rather than per container is hypothesis: both
 /// saves agree, other merchants are not captured]
-pub fn is_merchant_restock_day(day: i64) -> bool {
-    matches!(day.rem_euclid(7), 0 | 3)
+pub fn is_merchant_restock_day(day: i64, days: [i64; 2]) -> bool {
+    let weekday = day.rem_euclid(7);
+    days.iter().any(|&d| (0..=6).contains(&d) && d == weekday)
 }
 
 impl Default for SimConfig {
@@ -1318,9 +1328,18 @@ impl<'a> World<'a> {
             }
         }
         // A weapon held in the hands before one thrown or laid, then the highest damage.
+        // A 0%-condition broken weapon is skipped as broken armour is (#7054): outfitting
+        // sets it equipped without `World::equip`'s broken check, and a review would pick
+        // it, have `equip` refuse it and try nothing else [design: the owner's rule,
+        // 2026-10-11, at `World::equip`: NPCs never equip a broken weapon]. The unit in use
+        // is judged (the one held, else the one `set_equipped` takes, sound units first),
+        // so a stack with a sound unit stays a choice and one with no condition is whole.
         let mut weapon: Option<((bool, f32), FormId)> = None;
         for &i in &carried {
             let Some(it) = self.forms.item(i).filter(|it| it.kind == ItemKind::Weapon && it.drawable && !it.not_for_npcs) else { continue };
+            if inv.condition_in_use(i).is_none_or(|c| c <= 0.0) {
+                continue;
+            }
             let key = (!it.thrown, it.weapon_damage.unwrap_or(0.0));
             if weapon.is_none_or(|(best, _)| (key.0 && !best.0) || (key.0 == best.0 && key.1 > best.1)) {
                 weapon = Some((key, i));
@@ -1349,7 +1368,8 @@ impl<'a> World<'a> {
     /// cause them to review their inventory and equip the best armor and weapon they
     /// have" [documented: GECK wiki AddItem notes]. Best is the outfitting's own choice
     /// ([`World::equip_default`]); each chosen item not yet equipped is equipped, taking
-    /// off what shares its slot (a weapon replaces the weapon held). A broken weapon or a
+    /// off what shares its slot (a weapon replaces the weapon held). A broken weapon is
+    /// never the choice, so a sound one replaces one that broke in the hands (#7054); a
     /// locked slot keeps what is there. Before the actor's first outfitting nothing happens
     /// (that outfitting chooses from everything it then carries). Returns each item put
     /// on with what came off for it (the caller runs OnEquip and OnUnequip).
@@ -1468,7 +1488,8 @@ impl<'a> World<'a> {
     /// and GameHour (12) disagree by half a day, while saves keep them together]
     fn restock_merchants(&mut self, from: f64, to: f64) -> Result<(), SimError> {
         let (first, last) = (from.floor() as i64 + 1, to.floor() as i64);
-        let Some(day) = (first..=last).rev().take(7).find(|&d| is_merchant_restock_day(d)) else {
+        let days = self.merchant_restock_days();
+        let Some(day) = (first..=last).rev().take(7).find(|&d| is_merchant_restock_day(d, days)) else {
             return Ok(());
         };
         let due: Vec<(FormId, FormId)> = self
@@ -2392,49 +2413,93 @@ impl<'a> World<'a> {
     /// [hypothesis: GECK wiki "Enable Parent"; to be captured] Does not materialise
     /// anything, so it never consumes randomness.
     pub fn is_enabled(&self, id: FormId) -> Result<bool, SimError> {
-        let own = |w: &World, id: FormId| -> Option<bool> {
-            match w.refs.get(&id) {
-                Some(s) => Some(s.enabled()),
-                None => w.placed.get(id).map(|p| !p.initially_disabled()),
-            }
-        };
-        let start = own(self, id).ok_or(SimError::UnknownRef(id))?;
-        let first_parent = if !self.own_enable.is_empty() && self.own_enable.contains(&id) {
-            None
+        self.enabled_inner(id, false)
+    }
+
+    /// Whether the reference exists, has not been deleted, and is effectively enabled.
+    pub fn present(&self, id: FormId) -> bool {
+        self.present_or(id, false)
+    }
+
+    /// Use the caller's presence policy for reference kinds absent from the simulation.
+    pub fn present_or(&self, id: FormId, untracked: bool) -> bool {
+        self.enabled_inner(id, true).unwrap_or(untracked)
+    }
+
+    fn enabled_inner(&self, id: FormId, require_present: bool) -> Result<bool, SimError> {
+        let state = self.refs.get(&id);
+        if require_present && state.is_some_and(RefState::deleted) {
+            return Ok(false);
+        }
+        let own_override = !self.own_enable.is_empty() && self.own_enable.contains(&id);
+        let edit = self.enable_parent_edits.get(&id);
+        let placed = if state.is_none() || (!own_override && edit.is_none()) {
+            self.placed.hot(id).map(|(_, row)| row)
         } else {
-            self.enable_parent(id)
+            None
         };
-        let Some(mut ep) = first_parent else {
+        let start = state
+            .map(RefState::enabled)
+            .or_else(|| placed.map(|p| p.flags & PlacedHot::DISABLED == 0))
+            .ok_or(SimError::UnknownRef(id))?;
+        let Some(mut parent) = Self::effective_parent(placed, own_override, edit) else {
             return Ok(start);
         };
         let mut invert = false;
         let mut seen_inline = [FormId(0); 8];
         seen_inline[0] = id;
-        let mut seen_len = 1usize;
-        let mut seen_overflow: Vec<FormId> = Vec::new();
+        let mut seen_len = 1;
+        let mut seen_overflow = Vec::new();
         loop {
-            let already_seen = seen_inline[..seen_len].contains(&ep.reference)
-                || (!seen_overflow.is_empty() && seen_overflow.contains(&ep.reference));
-            if already_seen || own(self, ep.reference).is_none() {
+            let (cur, slot, opposite) = parent;
+            if seen_inline[..seen_len].contains(&cur) || seen_overflow.contains(&cur) {
                 return Ok(start);
             }
-            invert ^= ep.opposite;
             if seen_len < seen_inline.len() {
-                seen_inline[seen_len] = ep.reference;
+                seen_inline[seen_len] = cur;
                 seen_len += 1;
             } else {
-                seen_overflow.push(ep.reference);
+                seen_overflow.push(cur);
             }
-            let cur = ep.reference;
-            let parent = if !self.own_enable.is_empty() && self.own_enable.contains(&cur) {
-                None
+
+            let state = self.refs.get(&cur);
+            let own_override = !self.own_enable.is_empty() && self.own_enable.contains(&cur);
+            let edit = self.enable_parent_edits.get(&cur);
+            let placed = if state.is_none() || (!own_override && edit.is_none()) {
+                if slot != PlacedHot::NO_SLOT {
+                    Some(self.placed.hot_at(slot))
+                } else {
+                    self.placed.hot(cur).map(|(_, row)| row)
+                }
             } else {
-                self.enable_parent(cur)
+                None
             };
-            match parent {
-                Some(next) => ep = next,
-                None => return Ok(own(self, cur).unwrap_or(start) ^ invert),
+            let Some(enabled) = state
+                .map(RefState::enabled)
+                .or_else(|| placed.map(|p| p.flags & PlacedHot::DISABLED == 0))
+            else {
+                return Ok(start);
+            };
+            invert ^= opposite;
+            match Self::effective_parent(placed, own_override, edit) {
+                Some(next) => parent = next,
+                None => return Ok(enabled ^ invert),
             }
+        }
+    }
+
+    fn effective_parent(
+        placed: Option<PlacedHot>,
+        own_override: bool,
+        edit: Option<&Option<EnableParent>>,
+    ) -> Option<(FormId, u32, bool)> {
+        if own_override {
+            None
+        } else if let Some(edit) = edit {
+            edit.map(|p| (p.reference, PlacedHot::NO_SLOT, p.opposite))
+        } else {
+            let row = placed.filter(|row| row.flags & PlacedHot::HAS_PARENT != 0)?;
+            Some((row.parent_id, row.parent_slot, row.flags & PlacedHot::OPPOSITE != 0))
         }
     }
 
@@ -2446,7 +2511,12 @@ impl<'a> World<'a> {
                 return *e;
             }
         }
-        self.placed.get(id).and_then(|p| p.enable_parent)
+        let (_, row) = self.placed.hot(id)?;
+        (row.flags & PlacedHot::HAS_PARENT != 0).then_some(EnableParent {
+            reference: row.parent_id,
+            opposite: row.flags & PlacedHot::OPPOSITE != 0,
+            pop_in: row.flags & PlacedHot::POP_IN != 0,
+        })
     }
 
     /// SetEnableParent: `parent` (none: no parent) in place of the record's, not
@@ -2578,6 +2648,12 @@ impl<'a> World<'a> {
     pub fn advance_real_seconds(&mut self, seconds: f64) -> Result<Calendar, SimError> {
         let scale = self.time_global(clock::TIME_SCALE)?.1 as f64;
         self.advance_hours(seconds * scale / 3600.0)
+    }
+
+    /// The two weekdays merchants restock on ([`MERCHANT_RESTOCK_SETTINGS`]), as the
+    /// settings hold them now (a plugin's or a run-time change, else the built-in 0 and 3).
+    pub fn merchant_restock_days(&self) -> [i64; 2] {
+        MERCHANT_RESTOCK_SETTINGS.map(|s| self.setting_f32(s).map_or(-1, |v| v as i64))
     }
 
     /// The respawn delay in game hours: the config's, else the `iHoursToRespawnCell`
@@ -3393,6 +3469,10 @@ impl<'a> World<'a> {
 #[cfg(test)]
 #[path = "non_actor_created_tests.rs"]
 mod non_actor_created_tests;
+
+#[cfg(test)]
+#[path = "placed_hot_tests.rs"]
+mod placed_hot_tests;
 
 #[cfg(test)]
 #[path = "activate_tests.rs"]
