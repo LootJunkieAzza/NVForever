@@ -2435,14 +2435,21 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     });
     app.add_plugins(reflection_sky::ReflectionSkyPlugin { row: reflections, authored });
     // The row's Scene (#6035, scene_cube.rs): the world camera's cube captured from the
-    // scene, fixed at the start with the row; it needs Authored materials too. Otherwise
-    // nothing of it is added. The developer aid NVF_PLAY_DEBUG_SCENE_CUBE overrides the row.
+    // scene, fixed at the start with the row; it needs Authored materials too, and under
+    // Physical lighting it is not added (the materials reflect the synthetic cube there, as
+    // with Sky and room). Otherwise nothing of it is added; a start that asked for it says
+    // why in one line. The developer aid NVF_PLAY_DEBUG_SCENE_CUBE overrides the row.
     let scene_row = reflection_choice == graphics::Reflections::Scene;
     let scene_aid = dev_aids::var(scene_cube::ENV);
-    let scene_mode = scene_cube::run_mode(scene_row, reflections, authored, scene_aid.as_deref());
-    let scene_source = scene_aid.as_ref().map_or_else(|| "the Scene choice of Reflections on authored materials".to_string(), |v| format!("{}={v}", scene_cube::ENV));
-    if scene_aid.is_none() && scene_row && scene_mode.is_none() {
-        app.add_systems(Startup, || info!("scene cube: off (the Scene choice of Reflections on authored materials needs Authored materials)"));
+    let scene_mode = scene_cube::run_mode(scene_row, reflections, authored, physical_pbr, scene_aid.as_deref());
+    // The start's line names the choice in effect: the row's Scene, or the row's choice the
+    // developer aid overrides.
+    let scene_source = scene_aid.as_ref().map_or_else(
+        || format!("the {} choice of Reflections on authored materials", reflection_choice.name()),
+        |v| format!("{}={v} over the {} choice of Reflections on authored materials", scene_cube::ENV, reflection_choice.name()),
+    );
+    if let Some(why) = scene_cube::off_reason(scene_row, reflections, authored, physical_pbr, scene_aid.as_deref()) {
+        app.add_systems(Startup, move || info!("scene cube: off ({why})"));
     }
     scene_cube::install(&mut app, scene_mode, &scene_source);
     let start_upscaler = {

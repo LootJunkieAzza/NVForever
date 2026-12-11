@@ -7,20 +7,22 @@
 //!   materials (`authored-reflections`, a list Off / Sky and room / Scene; Sky and room in
 //!   both looks; the maintainer's decision, docs/design/graphics-enhanced.md §8.9: one row,
 //!   since one cube fits a view), read once at the start (main.rs); main.rs adds
-//!   [`SceneCubePlugin`] only for Scene with Authored materials on, so otherwise there is no
-//!   camera, texture or render system. In a build with the developer aids
+//!   [`SceneCubePlugin`] only for Scene with Authored materials on and Physical lighting off,
+//!   so otherwise there is no camera, texture or render system, and a start that asked for
+//!   it logs one line saying why not ([`off_reason`]). In a build with the developer aids
 //!   `NVF_PLAY_DEBUG_SCENE_CUBE` overrides the row: `always` captures back to back (for
-//!   measuring the cost), `0` or `off` turns it off, any other value on.
+//!   measuring the cost), `0` or `off` turns it off, any other value on; not under Physical
+//!   lighting.
 //! - **Where it acts** [design]: only once the world camera (`FlyCam`) shows its synthetic
 //!   cube (nvf_assets `reflection_cube.rs`): its `ReflectionCube` filled and on the GPU and
 //!   its `EnvironmentMapLight` that cube's. That is the case only with Reflections on
 //!   authored materials and Authored materials on, a mount with an `_orm` set and the
-//!   reflection gate installed (reflection_sky.rs `decide`). Under Physical lighting it does
-//!   not act, and Scene reflects as Sky and room does: there the world camera's environment
-//!   map is the sky's diffuse image-based light paired with the synthetic cube's specular
-//!   (#5367, #6124: physical_ibl.rs `select_specular_map`, nvf_assets reflection_cube.rs
-//!   `attach_one`), which would replace a bound capture's specular; pairing the capture with
-//!   the sky's light is a later step. Until a full capture is filtered the synthetic cube
+//!   reflection gate installed (reflection_sky.rs `decide`). Under Physical lighting it is
+//!   not added at all ([`run_mode`]), and Scene reflects as Sky and room does: there the
+//!   world camera's environment map is the sky's diffuse image-based light paired with the
+//!   synthetic cube's specular (#5367, #6124: physical_ibl.rs `select_specular_map`,
+//!   nvf_assets reflection_cube.rs `attach_one`), which would replace a bound capture's
+//!   specular; pairing the capture with the sky's light is a later step. Until a full capture is filtered the synthetic cube
 //!   stays bound, so a view never draws with an empty cube.
 //! - **Capture** [design]: one extra `Camera3d` ([`SceneCubeCamera`], order
 //!   [`CAPTURE_ORDER`], before the water mirror and the main camera) draws one face per frame
@@ -188,17 +190,45 @@ impl Mode {
     }
 }
 
-/// Whether the run captures the scene, and how: the developer aid's value if this build reads
-/// it (`dev_aids::var`; `aid` is that value), else `row` (the run's Reflections on authored
-/// materials is Scene), which needs `reflections` (that row not Off) and `authored` (its
-/// Authored materials) [design]. With the aid on, the rows below are not asked: the run
-/// still waits for the synthetic cube, which needs them.
-pub fn run_mode(row: bool, reflections: bool, authored: bool, aid: Option<&str>) -> Option<Mode> {
+/// Whether the run captures the scene, and how: never under `physical` (the run's Physical
+/// lighting: the sky's diffuse light is paired with the synthetic cube's specular there, module
+/// notes), else the developer aid's value if this build reads it (`dev_aids::var`; `aid` is
+/// that value), else `row` (the run's Reflections on authored materials is Scene), which needs
+/// `reflections` (that row not Off) and `authored` (its Authored materials) [design]. With the
+/// aid on, the rows below are not asked: the run still waits for the synthetic cube, which
+/// needs them.
+pub fn run_mode(row: bool, reflections: bool, authored: bool, physical: bool, aid: Option<&str>) -> Option<Mode> {
+    if physical {
+        return None;
+    }
     match aid {
         Some(v) => Mode::parse(Some(v)),
         None => (row && reflections && authored).then_some(Mode::Moved),
     }
 }
+
+/// Why a run that asked for the capture (the row's Scene, or the developer aid on) has none
+/// ([`run_mode`]), for the start's one line `scene cube: off (...)`; `None` when it captures or
+/// did not ask [design]. Without the aid, Authored materials off is named before Physical
+/// lighting: without it nothing reflects at all.
+pub fn off_reason(row: bool, reflections: bool, authored: bool, physical: bool, aid: Option<&str>) -> Option<&'static str> {
+    let asked = match aid {
+        Some(v) => Mode::parse(Some(v)).is_some(),
+        None => row && reflections,
+    };
+    if !asked || run_mode(row, reflections, authored, physical, aid).is_some() {
+        None
+    } else if aid.is_none() && !authored {
+        Some(OFF_NEEDS_AUTHORED)
+    } else {
+        Some(OFF_PHYSICAL)
+    }
+}
+
+/// [`off_reason`] for the row's Scene with Authored materials off.
+pub const OFF_NEEDS_AUTHORED: &str = "the Scene choice of Reflections on authored materials needs Authored materials";
+/// [`off_reason`] under Physical lighting (module notes, "Where it acts").
+pub const OFF_PHYSICAL: &str = "Physical lighting pairs the sky's diffuse light with the synthetic cube's specular, #5367, #6124: Scene reflects as Sky and room; nothing is captured";
 
 /// Add the plugin when `mode` is some (main.rs; [`run_mode`]); `source` says what turned it
 /// on, for the start's log line. With none nothing is registered.
@@ -744,11 +774,6 @@ fn drive(
     if state.phase == Phase::Waiting {
         if frame % 120 == 1 {
             debug!("scene cube: waiting: {} world camera(s) match, cube {:?}, filter state {}", world.iter().count(), synthetic.map(|(c, attached)| (c.ready(), c.generation(), attached)), state.shared.filter.load(Ordering::Acquire));
-        }
-        if nvf_assets::authored::physical_pbr() {
-            state.phase = Phase::Off("Physical lighting: the sky's diffuse light is paired with the synthetic cube's specular, #5367, #6124");
-            info!("scene cube: falls back to the synthetic cube (Physical lighting pairs the sky's diffuse light with the synthetic cube's specular, #5367, #6124); nothing is captured");
-            return;
         }
         match state.shared.filter.load(Ordering::Acquire) {
             2 => {
@@ -1415,14 +1440,41 @@ mod tests {
         use crate::graphics::{Graphics, Preset, Reflections};
         assert_eq!(Graphics::preset(Preset::Vanilla).reflections(), Reflections::SkyAndRoom);
         assert_eq!(Graphics::preset(Preset::Enhanced).reflections(), Reflections::SkyAndRoom);
-        assert_eq!(run_mode(false, true, true, None), None, "off by default");
-        assert_eq!(run_mode(true, true, true, None), Some(Mode::Moved));
-        assert_eq!(run_mode(true, false, true, None), None, "needs Reflections on authored materials");
-        assert_eq!(run_mode(true, true, false, None), None, "and Authored materials");
+        assert_eq!(run_mode(false, true, true, false, None), None, "off by default");
+        assert_eq!(run_mode(true, true, true, false, None), Some(Mode::Moved));
+        assert_eq!(run_mode(true, false, true, false, None), None, "needs Reflections on authored materials");
+        assert_eq!(run_mode(true, true, false, false, None), None, "and Authored materials");
         // The developer aid overrides the row both ways.
-        assert_eq!(run_mode(false, true, true, Some("always")), Some(Mode::Always));
-        assert_eq!(run_mode(false, false, false, Some("1")), Some(Mode::Moved));
-        assert_eq!(run_mode(true, true, true, Some("off")), None);
+        assert_eq!(run_mode(false, true, true, false, Some("always")), Some(Mode::Always));
+        assert_eq!(run_mode(false, false, false, false, Some("1")), Some(Mode::Moved));
+        assert_eq!(run_mode(true, true, true, false, Some("off")), None);
+    }
+
+    /// Under Physical lighting nothing of the capture is added, not even by the developer aid
+    /// (the sky's light and the synthetic cube share the world camera's environment map
+    /// there); the materials still reflect the synthetic cube (main.rs, reflection_sky.rs).
+    #[test]
+    fn physical_lighting_adds_no_capture() {
+        assert_eq!(run_mode(true, true, true, true, None), None, "the row's Scene");
+        assert_eq!(run_mode(false, true, true, true, Some("always")), None, "the developer aid");
+        assert_eq!(run_mode(false, true, true, true, Some("1")), None);
+    }
+
+    /// One start line says why a run that asked for the capture has none, and only then.
+    #[test]
+    fn a_start_that_asked_for_the_capture_says_why_it_has_none() {
+        // Captures, or did not ask: no line.
+        assert_eq!(off_reason(true, true, true, false, None), None, "Scene captures");
+        assert_eq!(off_reason(false, true, true, true, None), None, "Sky and room under Physical lighting did not ask");
+        assert_eq!(off_reason(false, false, false, true, None), None, "Off did not ask");
+        assert_eq!(off_reason(true, true, true, true, Some("off")), None, "the aid turned it off");
+        assert_eq!(off_reason(false, true, true, false, Some("1")), None, "the aid captures");
+        // Asked and not captured.
+        assert_eq!(off_reason(true, true, true, true, None), Some(OFF_PHYSICAL));
+        assert_eq!(off_reason(true, true, false, false, None), Some(OFF_NEEDS_AUTHORED));
+        assert_eq!(off_reason(true, true, false, true, None), Some(OFF_NEEDS_AUTHORED), "Authored materials first: without it nothing reflects");
+        assert_eq!(off_reason(false, true, true, true, Some("always")), Some(OFF_PHYSICAL), "the aid under Physical lighting");
+        assert!(OFF_PHYSICAL.starts_with("Physical lighting "), "the line reads scene cube: off (Physical lighting ...)");
     }
 
     #[test]
