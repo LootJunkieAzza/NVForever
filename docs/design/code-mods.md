@@ -812,10 +812,14 @@ another reload. The console lists time from the last completed script frame.
 
 ## 11. Versioning
 
-- The WIT package is semver. During `0.x`, a mod's `api = "0.1"` loads only on a `0.1.*`
-  engine. From `1.0`, a mod built for `1.n` loads on any `1.m` with `m >= n`. Additions
-  (new functions, new event kinds, new hooks) are minor releases. Changing or removing
-  anything is a major release.
+- **ZeroVer [design]** (owner decision 2026-12-11, #7401; https://0ver.org/). The API
+  stays on `0.x`; no `1.0` is planned. Each `0.n` line is its own API, picked by the
+  manifest's `api = "0.n"`, and a new line may change or remove anything. Inside a frozen line,
+  releases (`0.n.m`, the WIT package's patch number) only add or fix: they never break a
+  mod built for that line. The engine lists the lines it still loads
+  (`fnv_codemod::API_VERSIONS`); a line is dropped only after the release notes of the
+  release before say so. A mod's own `version` is its author's business (semver is
+  suggested, §4.3).
 - **Deliberate `0.1` + `0.2` compatibility window [design].** The host accepts both
   `api = "0.1"` and `api = "0.2"` for `runtime = "wasm"`, `runtime = "luau"`, and
   `runtime = "script-host"`.
@@ -835,7 +839,7 @@ another reload. The console lists time from the last completed script frame.
 - **API stability [design]:** APIs `0.2` and `0.3` are unstable until a named
   release freezes them. Mods built against them may need changes between
   releases; only `0.1` carries the frozen compatibility window above.
-- Deprecations stay for one major version and log once per mod.
+- Deprecations stay for one `0.n` line and log once per mod.
 
 ## 12. SDK and authoring
 

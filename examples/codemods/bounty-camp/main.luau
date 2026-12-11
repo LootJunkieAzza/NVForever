@@ -37,7 +37,7 @@ end
 local function open_bounty_root_page()
     local h, err = rpg_economy.open_terminal({
         page_id = "root",
-        title = "ROBCO INDUSTRIES UNIFIED OPERATING SYSTEM",
+        title = "FRONTIER RELAY TERMINAL OS",
         header = "MOJAVE BOUNTY CONTRACT NETWORK // GOODSPRINGS OUTPOST",
         body = "Welcome, Courier. Select a bounty service below to review active contracts, trade with the Camp Quartermaster, or engage Mojave Overdrive combat stims.",
         entries = {
