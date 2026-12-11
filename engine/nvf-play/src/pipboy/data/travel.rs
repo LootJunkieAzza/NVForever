@@ -86,13 +86,13 @@ impl Refusal {
     }
 
     /// NVForever's own text where no plugin sets the setting [design: our own words,
-    /// #2984]; the script one is FalloutNV.esm's `sNoFastTravelScriptBlock` [observed].
+    /// #2984]; the script one stands in for `sNoFastTravelScriptBlock`, which FalloutNV.esm sets [observed].
     fn own_text(self) -> &'static str {
         match self {
             Refusal::Undiscovered => "That place has not been found yet.",
             Refusal::PlayerAway => "That player cannot be reached right now.",
             Refusal::PlayerBusy => "That player is busy: try again in a moment.",
-            Refusal::Script => "Fast travel is currently unavailable from this location.",
+            Refusal::Script => "Fast travel is blocked here for now.",
             Refusal::Place => "Fast travel cannot start from here.",
             Refusal::InAir => "Fast travel needs ground under your feet.",
             Refusal::Combat => "Fast travel waits until the fight is over.",
