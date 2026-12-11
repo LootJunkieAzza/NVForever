@@ -6447,7 +6447,8 @@ comparison, is #7061.
 
 1. Wanted. The existing row "Reflections on authored materials" becomes a choice (Off /
    Sky and room / Scene) instead of gaining a second row: one cube fits a view.
-2. Sun shadows are left out of the capture in the first pull request, with a picture pair;
+2. Sun shadows are left out of the capture in the first pull request; the picture pair (Scene
+   against Sky and room, a metal surface in the sun) follows it and is not part of it;
    the main camera's cascades are shared only if the pictures show the difference matters.
 3. The refresh distance of 256 units is a constant [design]; it becomes a quality step
    only if a measurement on an integrated GPU shows the capture's cost matters.

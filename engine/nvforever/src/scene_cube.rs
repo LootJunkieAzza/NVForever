@@ -5,7 +5,7 @@
 //!
 //! - **Switch** ([`run_mode`]): the Scene choice of the settings row Reflections on authored
 //!   materials (`authored-reflections`, a list Off / Sky and room / Scene; Sky and room in
-//!   both looks; the maintainer's decision, docs/design/graphics-enhanced.md §8.9: one row,
+//!   both looks; the roadmap's decision, docs/design/graphics-enhanced.md §8.9: one row,
 //!   since one cube fits a view), read once at the start (main.rs); main.rs adds
 //!   [`SceneCubePlugin`] only for Scene with Authored materials on and Physical lighting off,
 //!   so otherwise there is no camera, texture or render system, and a start that asked for
@@ -129,7 +129,7 @@ pub const SIDE: u32 = 128;
 pub const CAPTURE_ORDER: isize = -7;
 /// Distance the world camera moves from the last capture's eye before the next capture,
 /// game units (Bevy's are the same, world.rs `game_to_bevy`) [design: about a room's width;
-/// a constant by the maintainer's decision, graphics-enhanced.md §8.9 item 3: a quality step
+/// a constant by the roadmap's decision, graphics-enhanced.md §8.9 item 3: a quality step
 /// only if a measurement on an integrated GPU shows the capture's cost matters].
 pub const MOVE_REFRESH: f32 = 256.0;
 /// Real seconds after a room's first capture starts before it is captured once more: models,

@@ -299,7 +299,7 @@ pub const AUTHORED_MATERIALS_KEY: &str = "authored-materials";
 pub const AUTHORED_REFLECTIONS_KEY: &str = "authored-reflections";
 
 /// The Reflections on authored materials row's choices (#2981 reflections; #6035, the
-/// maintainer's decision in docs/design/graphics-enhanced.md §8.9: one row with a choice,
+/// roadmap's decision in docs/design/graphics-enhanced.md §8.9: one row with a choice,
 /// not a second row, since one cube fits a view). The INI keeps each by its [`name`]; the
 /// row's older on/off still loads, on as Sky and room (its behaviour then) and off as Off.
 ///

@@ -788,7 +788,7 @@ scene on (`scene-reflections=1`) as Scene: `with_older_scene_row`, which changes
 text read; no row writes `scene-reflections` again; the launcher reads the pair the same way,
 `crates/nvf-launcher/src/catalog.rs` `stored_rows`, so it shows Scene and a save of another
 row keeps the pair), the world camera's cube holds the scene around
-the camera instead of the synthetic sky and room above. The maintainer's decisions
+the camera instead of the synthetic sky and room above. The roadmap's decisions
 (docs/design/graphics-enhanced.md §8.9): one row with a choice rather than a second row,
 since one cube fits a view; the sun's shadows left out of the capture in the first pull
 request, the main camera's cascades shared only if a picture pair shows the difference
