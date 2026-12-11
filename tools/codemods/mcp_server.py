@@ -56,7 +56,8 @@ CAPABILITIES_BY_API: dict[str, set[str]] = {
     "0.3": {
         "net.sync",
         "world.build",
-        "render.shader",
+        "render.rtt",
+        "render.material",
         "interop.export",
         "interop.call",
         "anim.rig",
@@ -64,6 +65,9 @@ CAPABILITIES_BY_API: dict[str, set[str]] = {
         "world.sim",
     },
 }
+
+# The 0.3 shader token is known, but cannot be granted.
+RESERVED_CAPABILITIES = {"render.shader"}
 
 # Disallowed game-data & binary extensions (grounded in .github/workflows/game-data-guard.yml).
 FORBIDDEN_EXTENSIONS: set[str] = {
@@ -104,7 +108,6 @@ ALLOWED_DOC_EXACT = {
     "docs/design/code-mods-0.3.md",
 }
 
-MAX_WGSL_BYTES = 16 * 1024
 MOD_ID_RE = re.compile(r"^[a-z0-9-]{3,40}$")
 SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
 FN_PREFIX_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -306,11 +309,13 @@ def tool_validate_mod_manifest(args: dict[str, Any]) -> dict[str, Any]:
         all_known = (
             CAPABILITIES_BY_API["0.1"]
             | CAPABILITIES_BY_API["0.2"]
-            | CAPABILITIES_BY_API["0.3"]
+            | CAPABILITIES_BY_API["0.3"] | RESERVED_CAPABILITIES
         )
         allowed = capabilities_for_api(api)
         for token in perms:
-            if token not in all_known:
+            if token in RESERVED_CAPABILITIES and api == "0.3":
+                errors.append(f"capability token {token!r} is reserved and not available")
+            elif token not in all_known:
                 errors.append(f"unknown capability token {token!r}")
             elif token not in allowed:
                 errors.append(
@@ -327,12 +332,14 @@ def tool_validate_mod_manifest(args: dict[str, Any]) -> dict[str, Any]:
             all_known = (
                 CAPABILITIES_BY_API["0.1"]
                 | CAPABILITIES_BY_API["0.2"]
-                | CAPABILITIES_BY_API["0.3"]
+                | CAPABILITIES_BY_API["0.3"] | RESERVED_CAPABILITIES
             )
             allowed = capabilities_for_api(api)
             granted = set(perms) if isinstance(perms, list) else set()
             for token in script_perms:
-                if token not in all_known:
+                if token in RESERVED_CAPABILITIES and api == "0.3":
+                    errors.append(f"script-permissions token {token!r} is reserved and not available")
+                elif token not in all_known:
                     errors.append(f"unknown script-permissions token {token!r}")
                 elif token not in allowed:
                     errors.append(
@@ -378,49 +385,6 @@ def tool_validate_mod_manifest(args: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def tool_validate_post_wgsl(args: dict[str, Any]) -> dict[str, Any]:
-    src = args.get("wgsl_source")
-    if not isinstance(src, str) or not src.strip():
-        return {"valid": False, "errors": ["wgsl_source must be a non-empty string"], "warnings": []}
-
-    errors: list[str] = []
-    warnings: list[str] = []
-    raw_bytes = len(src.encode("utf-8"))
-    if raw_bytes > MAX_WGSL_BYTES:
-        errors.append(f"wgsl_source exceeds 16 KiB cap ({raw_bytes} bytes > {MAX_WGSL_BYTES})")
-
-    # Strip line and block comments before static token checks.
-    no_comments = re.sub(r"/\*.*?\*/", "", src, flags=re.DOTALL)
-    no_comments = re.sub(r"//[^\n]*", "", no_comments)
-
-    if not re.search(r"\bfn\s+mod_post\s*\(", no_comments):
-        errors.append(
-            "missing required entry function 'fn mod_post(uv: vec2<f32>, scene: vec4<f32>, u: ModPostUniforms) -> vec4<f32>'"
-        )
-
-    forbidden_patterns = [
-        (r"@group\s*\(|@binding\s*\(", "mod shaders must not declare @group or @binding (engine owns bindings 0..4)"),
-        (r"@(?:fragment|vertex|compute)\b", "mod shaders must not declare pipeline entry points (@fragment/@vertex/@compute)"),
-        (r"\b(?:loop|for|while)\b", "loops (loop/for/while) are forbidden in mod post-process shaders to prevent GPU TDR"),
-        (r"\bdiscard\b", "'discard' is forbidden in fullscreen mod post-process shaders"),
-        (r"\boverride\b", "pipeline 'override' constants are forbidden in mod post-process shaders"),
-        (r"\bvar\s*<\s*(?:storage|workgroup|push_constant)\b", "storage, workgroup, and push_constant globals are forbidden"),
-        (r"\batomic\s*<", "atomic types are forbidden in mod post-process shaders"),
-    ]
-    for pattern, message in forbidden_patterns:
-        if re.search(pattern, no_comments):
-            errors.append(message)
-
-    uses_depth = bool(re.search(r"\bmod_depth\s*\(", no_comments))
-    uses_view_ray = bool(re.search(r"\bmod_view_ray\s*\(", no_comments))
-    return {
-        "valid": len(errors) == 0,
-        "byte_length": raw_bytes,
-        "uses_mod_depth": uses_depth,
-        "uses_mod_view_ray": uses_view_ray,
-        "errors": errors,
-        "warnings": warnings,
-    }
 
 
 def tool_scaffold_codemod(args: dict[str, Any]) -> dict[str, Any]:
@@ -590,17 +554,6 @@ TOOLS_SPEC: list[dict[str, Any]] = [
         },
     },
     {
-        "name": "validate_post_wgsl",
-        "description": "Static sanity check for Code Mods 0.3 render-fx WGSL post-process shaders.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "wgsl_source": {"type": "string", "description": "WGSL snippet defining fn mod_post(...)."},
-            },
-            "required": ["wgsl_source"],
-        },
-    },
-    {
         "name": "scaffold_codemod",
         "description": "Return clean-room starter files for a Luau or Rust NVForever code mod (read-only JSON).",
         "inputSchema": {
@@ -673,8 +626,6 @@ def handle_request(
                 payload = tool_read_codemod_doc(arguments, repo_root)
             elif name == "validate_mod_manifest":
                 payload = tool_validate_mod_manifest(arguments)
-            elif name == "validate_post_wgsl":
-                payload = tool_validate_post_wgsl(arguments)
             elif name == "scaffold_codemod":
                 payload = tool_scaffold_codemod(arguments)
             else:
@@ -810,18 +761,6 @@ def run_self_test(repo_root: pathlib.Path = REPO_ROOT) -> int:
     scaf = tool_scaffold_codemod({"id": "demo-mod", "api": "0.3", "lang": "luau"})
     val = tool_validate_mod_manifest({"manifest_toml": scaf["files"]["codemod.toml"]})
     assert val["valid"], f"scaffold manifest invalid: {val}"
-    wgsl = tool_validate_post_wgsl(
-        {
-            "wgsl_source": (
-                "fn mod_post(uv: vec2<f32>, scene: vec4<f32>, u: ModPostUniforms) -> vec4<f32> {\n"
-                "    let d = mod_depth(uv);\n"
-                "    let ray = mod_view_ray(uv);\n"
-                "    return vec4<f32>(scene.rgb * (0.5 + 0.5 * d) + ray * 0.01, scene.a);\n"
-                "}\n"
-            )
-        }
-    )
-    assert wgsl["valid"] and wgsl["uses_mod_depth"] and wgsl["uses_mod_view_ray"]
     res = list_resources(repo_root)
     assert any(r["uri"].endswith("llms.txt") for r in res)
     print(

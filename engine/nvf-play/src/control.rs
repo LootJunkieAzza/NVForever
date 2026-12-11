@@ -2390,6 +2390,41 @@ mod tests {
     }
 
     #[test]
+    fn code_mod_modal_and_devtools_drop_aim_and_require_a_new_fire_press() {
+        for devtools in [false, true] {
+            let mut app = app();
+            app.init_resource::<crate::codemod_p3f::Phase3fBridge>()
+                .init_resource::<crate::codemod_p3g::Phase3gBridge>();
+            app.world_mut().resource_mut::<PlayerControl>().weapon_out = true;
+            app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+            app.update();
+            assert!(control(&app).trigger);
+            app.world_mut().resource_mut::<ButtonInput<MouseButton>>().clear();
+            {
+                let mut c = app.world_mut().resource_mut::<PlayerControl>();
+                c.aiming = true;
+                c.aim_latched = true;
+            }
+            if devtools {
+                app.world().resource::<crate::codemod_p3g::Phase3gBridge>().set_devtools_open(true);
+            } else {
+                app.world().resource::<crate::codemod_p3f::Phase3fBridge>().set_modal_open(true);
+            }
+            app.update();
+            let c = control(&app);
+            assert!(!c.trigger && !c.aiming && !c.aim_latched, "devtools={devtools}");
+            app.world().resource::<crate::codemod_p3f::Phase3fBridge>().set_modal_open(false);
+            app.world().resource::<crate::codemod_p3g::Phase3gBridge>().set_devtools_open(false);
+            app.update();
+            assert!(!control(&app).trigger, "held fire must not resume on close");
+            app.world_mut().resource_mut::<ButtonInput<MouseButton>>().reset_all();
+            app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+            app.update();
+            assert!(control(&app).trigger, "a new fire press must work");
+        }
+    }
+
+    #[test]
     fn momentary_sneak_keeps_the_independent_native_toggle_base() {
         let mut app=app();app.init_resource::<HeldSneakInput>();
         app.world_mut().resource_mut::<HeldSneakInput>().active=true;app.update();assert!(control(&app).sneak);

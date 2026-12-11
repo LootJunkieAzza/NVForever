@@ -18,9 +18,9 @@ All responses are grounded directly in the live repository files
 - **`validate_mod_manifest`**: parses `codemod.toml` with `tomllib`, validates
   required fields, API-versioned capability tokens, `[dependencies]`, and
   `game-data-guard.yml` forbidden file extensions.
-- **`validate_post_wgsl`**: runs static safety checks for Code Mods `0.3`
-  `render-fx` WGSL shaders (`fn mod_post(...)`, `mod_depth(uv)`,
-  `mod_view_ray(uv)`, disallowed bindings/loops/entry points, 16 KiB cap).
+- `render.shader` is reserved/refused. Mod WGSL and shader-validation tools are
+  not available. Use `render.rtt` for cameras/bindings and `render.material` for
+  material overrides.
 - **`scaffold_codemod`**: returns clean-room starter files (`codemod.toml` +
   Luau or Rust sources) as structured JSON without writing to disk.
 - **Resources (`nvf:///...`)**: exposes `docs/codemods/llms.txt`,

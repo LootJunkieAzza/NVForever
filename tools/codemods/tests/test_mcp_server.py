@@ -33,7 +33,6 @@ class McpServerTests(unittest.TestCase):
                 "list_wit_interfaces",
                 "read_codemod_doc",
                 "validate_mod_manifest",
-                "validate_post_wgsl",
                 "scaffold_codemod",
             },
         )
@@ -86,7 +85,7 @@ class McpServerTests(unittest.TestCase):
             'license = "MIT OR Apache-2.0"\n'
             'description = "Example"\n'
             'function-prefix = "CleanHud_"\n'
-            'permissions = ["events", "ui.menus", "render.shader"]\n'
+            'permissions = ["events", "ui.menus", "render.rtt", "render.material"]\n'
         )
         ok = mcp_server.tool_validate_mod_manifest(
             {"manifest_toml": valid_toml, "files": ["codemod.toml", "main.luau", "assets/mesh.glb"]}
@@ -162,41 +161,48 @@ class McpServerTests(unittest.TestCase):
             )
             self.assertTrue(ok["valid"], f"expected valid for {mod_id!r}/{prefix!r}: {ok}")
 
-    def test_validate_post_wgsl_valid_and_invalid(self) -> None:
-        good = mcp_server.tool_validate_post_wgsl(
-            {
-                "wgsl_source": (
-                    "fn mod_post(uv: vec2<f32>, scene: vec4<f32>, u: ModPostUniforms) -> vec4<f32> {\n"
-                    "    let d = mod_depth(uv);\n"
-                    "    let r = mod_view_ray(uv);\n"
-                    "    return vec4<f32>(scene.rgb * d + r * 0.0, scene.a);\n"
-                    "}\n"
-                )
-            }
-        )
-        self.assertTrue(good["valid"], good)
-        self.assertTrue(good["uses_mod_depth"])
-        self.assertTrue(good["uses_mod_view_ray"])
+    def test_reserved_shader_and_split_render_capabilities(self) -> None:
+        def manifest(api: str, tokens: list[str]) -> str:
+            return (
+                'id = "render-mod"\nname = "Render Mod"\nversion = "1.0.0"\n'
+                f'api = "{api}"\nruntime = "luau"\nscripts = ["main.luau"]\n'
+                'authors = ["Test"]\nlicense = "MIT"\ndescription = "Synthetic"\n'
+                'function-prefix = "Render_"\n'
+                f'permissions = {json.dumps(tokens)}\n'
+                f'script-permissions = {json.dumps(tokens)}\n'
+            )
 
-        bad = mcp_server.tool_validate_post_wgsl(
-            {
-                "wgsl_source": (
-                    "@group(0) @binding(9) var<storage> buf: array<f32>;\n"
-                    "override gain: f32 = 1.0;\n"
-                    "@fragment fn fs() -> @location(0) vec4<f32> {\n"
-                    "    loop { break; }\n"
-                    "    discard;\n"
-                    "}\n"
+        for api in ("0.1", "0.2", "0.3"):
+            with self.subTest(api=api):
+                rejected = mcp_server.tool_validate_mod_manifest(
+                    {"manifest_toml": manifest(api, ["render.shader"])}
                 )
-            }
-        )
-        self.assertFalse(bad["valid"])
-        joined = "\n".join(bad["errors"])
-        self.assertIn("mod_post", joined)
-        self.assertIn("@group", joined)
-        self.assertIn("loops", joined)
-        self.assertIn("discard", joined)
-        self.assertIn("override", joined)
+                self.assertFalse(rejected["valid"], rejected)
+                errors = "\n".join(rejected["errors"])
+                self.assertIn("render.shader", errors)
+                self.assertIn("reserved" if api == "0.3" else "not available", errors)
+                for token in ("render.rtt", "render.material"):
+                    result = mcp_server.tool_validate_mod_manifest(
+                        {"manifest_toml": manifest(api, [token])}
+                    )
+                    self.assertEqual(result["valid"], api == "0.3", result)
+
+        unavailable = mcp_server.handle_request({
+            "jsonrpc": "2.0", "id": 11, "method": "tools/call",
+            "params": {"name": "validate_post_wgsl", "arguments": {"wgsl_source": "anything"}},
+        })
+        self.assertEqual(unavailable["error"]["code"], -32601)
+
+    def test_reserved_shader_declaration_is_refused_without_a_grant(self) -> None:
+        package = mcp_server.tool_scaffold_codemod({"id": "reserved-mod", "api": "0.3", "lang": "luau"})
+        lines = [
+            line for line in package["files"]["codemod.toml"].splitlines()
+            if not line.startswith("script-permissions")
+        ]
+        text = "\n".join(lines) + '\nscript-permissions = ["render.shader"]\n'
+        rejected = mcp_server.tool_validate_mod_manifest({"manifest_toml": text})
+        self.assertFalse(rejected["valid"], rejected)
+        self.assertTrue(any("render.shader" in e and "reserved" in e for e in rejected["errors"]))
 
     def test_scaffold_codemod_all_languages_and_versions_validate(self) -> None:
         expected_rust_imports = {

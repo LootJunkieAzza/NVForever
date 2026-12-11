@@ -23,7 +23,8 @@ capability token:
 | --- | --- | --- |
 | `net.sync` | `coop-net` | Co-op messaging, host-authoritative KV state, replicated entities |
 | `world.build` | `world-builder` | Zero-ESP interior cells, door portals, runtime navmesh, terrain sculpts |
-| `render.shader` | `render-fx` | Sandboxed WGSL post-process shaders, RTT cameras, PBR material layers |
+| `render.rtt` | `render-fx` camera members | RTT cameras and HUD/mesh image bindings |
+| `render.material` | `render-fx` material members | PBR material layers |
 | `interop.export` | `mod-interop` | Export RPC functions and publish pub-sub topics |
 | `interop.call` | `mod-interop` | Call other mods' exported functions and subscribe to topics |
 | `anim.rig` | `anim-ik` | Skinned glTF 2.0 rigs, 2-bone/FABRIK IK, active ragdoll blends |
@@ -104,25 +105,18 @@ API `0.3` adds two guest exports:
   `flatten`, `smooth`) folds deterministically and auto-reverts on clear or
   mod retire.
 
-### 3. Render FX (`render-fx`, `render.shader`)
-- **Sandboxed WGSL post-process shaders:** `register-post-shader`
-  (`<= 4`/mod, `<= 4` global, `wgsl-source <= 16 KiB`),
-  `update-post-shader-uniforms`, and `remove-post-shader`.
-  - Write `fn mod_post(uv: vec2<f32>, scene: vec4<f32>, u: ModPostUniforms) -> vec4<f32>`.
-  - The engine prelude exposes `ModPostUniforms` (`time`, `dt`, `resolution`,
-    `params: array<vec4<f32>, 8>`), `ModPostCamera` (`forward`, `right`, `up`,
-    `position`), `mod_depth(uv) -> f32` (scene depth over single-sample or MSAA
-    `ViewPrepassTextures` with 1x1 fallback, normalizing sky pixels to `0.0`),
-    and `mod_view_ray(uv) -> vec3<f32>` (normalized game Z-up view ray)
-    [design, #6713].
-  - Naga static validation rejects loops, recursion, `discard`, `override`,
-    storage/workgroup/push-constant/atomic globals, and mod-declared
-    `@group`/`@binding` or entry points.
-- **Secondary RTT cameras:** `create-render-camera` (`64..=512` px, `1..=60` Hz,
+### 3. Render FX (`render-fx`, `render.rtt` and `render.material`)
+
+`render.shader` is reserved and refused at load. Mod WGSL is not compiled.
+The legacy post-shader WIT members return `denied`; neither RTT nor material
+permission enables them. This follows the
+[owner decision](https://github.com/LootJunkieAzza/NVForever/pull/7284#issuecomment-7629697594).
+Shader support requires a separate issue and PR.
+- **Secondary RTT cameras (`render.rtt`):** `create-render-camera` (`64..=512` px, `1..=60` Hz,
   `<= 4`/mod, `<= 6` global), `update-render-camera`,
   `bind-render-camera-to-hud`, `bind-render-camera-to-mesh`, and
   `destroy-render-camera`.
-- **Layered PBR material overrides:** `set-material-override-layer` /
+- **Layered PBR material overrides (`render.material`):** `set-material-override-layer` /
   `clear-material-override-layer` (`<= 32` layers/mod) targeting `world-ref`,
   `mesh-handle`, `form`, or `global-wetness`, always folding from the unpatched
   baseline snapshot.

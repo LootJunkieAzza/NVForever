@@ -18,10 +18,10 @@
 ## Local MCP Server (Zero-Dependency Python 3.11+ stdlib)
 - tools/codemods/mcp_server.py: stdio JSON-RPC 2.0 MCP server (`python tools/codemods/mcp_server.py`).
 - tools/codemods/README.md: MCP client setup and `--self-test` instructions.
-- Tools: list_wit_interfaces, read_codemod_doc, validate_mod_manifest, validate_post_wgsl, scaffold_codemod.
+- Tools: list_wit_interfaces, read_codemod_doc, validate_mod_manifest, scaffold_codemod.
 
 ## Mandatory Clean-Room & Safety Rules
 - Never redistribute original game archives, plugins, meshes, textures, or audio (.esm, .esp, .bsa, .nif, .dds, .wav, .ogg).
-- Use only original code, shaders, and original/appropriately licensed assets (.glb/.gltf).
+- Use only original code and original/appropriately licensed assets (.glb/.gltf).
 - Request only the minimum capability tokens required in codemod.toml.
-- Keep render-fx WGSL post-process shaders <= 16 KiB, loop-free, without @group/@binding or entry points, using fn mod_post(uv, scene, u), mod_depth(uv), and mod_view_ray(uv).
+- render.shader is reserved/refused; mod WGSL and shader validation tools are not available. Use render.rtt for cameras/bindings and render.material for PBR overrides.
