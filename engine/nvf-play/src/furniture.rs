@@ -5,6 +5,11 @@
 //! control asks to get up [design: how the original game ends sitting is not captured;
 //! moving is what its players know], and so does Activate with nothing under the
 //! crosshair [design: lying on a bed the furniture itself is out of view].
+//!
+//! **Beds** ([`LieDownInBeds`], the `bed-lie-down` row, off by default): off, a bed's
+//! activation opens the Sleep menu at once and the player stays standing, as in the
+//! original [hypothesis from how the game is played; furniture.md §5 item 10]; on, the
+//! player lies down on it first [owner request 2026-10-10] (#7423).
 
 use bevy::prelude::*;
 
@@ -12,6 +17,30 @@ use bevy::prelude::*;
 #[derive(Message, Clone, Copy, Debug)]
 pub struct UseFurniture {
     pub reference: u32,
+}
+
+/// The `bed-lie-down` row: activating a bed lays the player down on it before the Sleep
+/// menu opens. Off (the default): the Sleep menu opens at once [a contributor's request
+/// 2026-12-11, #7423; the default is for the owner, docs/owner-review.md].
+#[derive(Resource, Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LieDownInBeds(pub bool);
+
+/// Register [`LieDownInBeds`] and its settings row.
+pub fn register(app: &mut App) {
+    app.init_resource::<LieDownInBeds>();
+    crate::settings::add_setting(
+        app,
+        crate::settings::Setting {
+            key: "bed-lie-down",
+            group: crate::pause::GROUP_MENUS,
+            label: "Lie down in beds",
+            note: "On: using a bed lays you down on it before the Sleep menu opens. Off: the Sleep menu opens at once, as in the original.",
+            switches: "",
+            get: |w| w.resource::<LieDownInBeds>().0,
+            set: |w, on| w.resource_mut::<LieDownInBeds>().0 = on,
+            slider: None,
+        },
+    );
 }
 
 /// Furniture holding the player.

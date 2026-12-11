@@ -15,9 +15,10 @@
 //! - The player uses furniture by activating it (`nvf_play::furniture`) and gets up by
 //!   pressing a movement control or activating it again. Its third-person body plays the
 //!   clips ([`BodyOverride`], read by `player_body.rs`); in first person the view is that
-//!   body's eye and the body is not drawn [design]. Beds are used the same way: the
-//!   player lies down as a sleeping actor does [owner request 2026-10-10]. No game time
-//!   passes and there is no sleep menu (not built).
+//!   body's eye and the body is not drawn [design]. Beds, with Lie Down in Beds on, are
+//!   used the same way: the player lies down as a sleeping actor does [owner request
+//!   2026-10-10], and once lying the Sleep menu opens. With it off (the default) a bed
+//!   opens the Sleep menu at once and the player stays standing (#7423).
 //!
 //! While a clip plays, `GetSitting` / `GetSleeping` and the other furniture functions of
 //! the script runtime answer for the user (`nvf_play::furniture::set_use`).
@@ -374,6 +375,13 @@ impl Furnishings {
         let frames = UseFrames::new(&entry, &ends, loop_yaw);
         let travel = Vec3::from_array(ends.stop.bip01) - Vec3::from_array(ends.start.bip01);
         Ok(Plan { furniture, base, entry, get_on, get_on_path: on.clip, stay, stay_path, frames, travel: Vec3::new(travel.x, travel.y, 0.0), standing_yaw })
+    }
+
+    /// Whether `furniture` is a bed by its base's marker flags (bit 31, "sleep":
+    /// furniture.md §1) that nobody but `who` uses.
+    fn free_bed(&self, world: &WorldData, furniture: u32, who: u32) -> bool {
+        let Some(base) = world.index.placement(world.lo, world.schema, furniture).and_then(|p| p.base) else { return false };
+        self.bases.get(&base).is_some_and(Furniture::sleep) && self.users.get(&furniture).is_none_or(|us| us.iter().all(|(_, u)| *u == who))
     }
 
     /// The clip that gets `who` off again, and its VFS path.
@@ -1002,7 +1010,7 @@ pub fn drive_player(
     mut parts: ResMut<ActorParts>,
     mut models: ModelCtx,
     mut script: Option<ResMut<ScriptState>>,
-    (mut hud, mut rest): (ResMut<nvf_play::activate::HudMessage>, MessageWriter<nvf_play::wait::OpenWait>),
+    (mut hud, mut rest, lie_down): (ResMut<nvf_play::activate::HudMessage>, MessageWriter<nvf_play::wait::OpenWait>, Res<nvf_play::furniture::LieDownInBeds>),
 ) {
     let Some(mut f) = f else { return };
     let dt = time.delta_secs().min(0.1);
@@ -1016,9 +1024,18 @@ pub fn drive_player(
             // Doesn't Stand Up tweak, docs/design/tweaks.md).
             Some(u) if u.plan.furniture == reference => seat.leave |= !nvf_play::tweaks::SEAT_KEEPS_ON_ACTIVATE.load(std::sync::atomic::Ordering::Relaxed),
             Some(_) => {}
+            // A bed with Lie Down in Beds off: the Sleep menu opens at once for a sleep in
+            // it and the player stays standing, as in the original [hypothesis:
+            // wait-menu.md §8; a contributor's request 2026-12-11, #7423]. A bed someone else is in is
+            // still refused as in use, by the plan below.
+            None if !lie_down.0 && f.free_bed(&world, reference, who.reference) => {
+                info!("furniture: the player activated the bed {reference:08X}; the Sleep menu opens without lying down (Lie Down in Beds off)");
+                rest.write(nvf_play::wait::OpenWait { bed: Some(reference), ..Default::default() });
+            }
             None => match f.plan(&world, &mut ctx, reference, player.feet, who, &|func, p| game.value(func, p)) {
-                // Beds as seats: the player lies down as a sleeping actor does [owner
-                // request 2026-10-10], and once lying the Sleep menu opens (below).
+                // Beds as seats (Lie Down in Beds on): the player lies down as a sleeping
+                // actor does [owner request 2026-10-10], and once lying the Sleep menu
+                // opens (below).
                 Ok(plan) => {
                     info!(
                         "furniture: the player {} {reference:08X} by marker {} (ID {}); clips {} / {}",

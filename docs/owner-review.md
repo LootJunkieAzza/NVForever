@@ -193,6 +193,16 @@ the bullet and note the ruling in the spec it links to.
   the order to survive short gaps only. Recommendation: the order ends with the finished
   searches, and survives everything shorter; then the two tests of 36771e3f5 change.
 
+- **Lying down in beds is a setting now; which is the default (#7423)?** Your request of
+  2026-10-10 (#177) made every bed lay the player down before the Sleep menu, with no way
+  out; the original opens the menu at once. A player asked (2026-12-11) for the original's
+  way back. Gameplay › Game "Lie down in beds" (`bed-lie-down`) now chooses, and it is
+  **off by default**: activating a bed opens the Sleep menu and the player stays standing
+  (Well Rested, the owned-bed refusal and the rest still apply). If you want your lying
+  down as the default, the row's default turns on (`nvf_play::furniture::LieDownInBeds`)
+  and the smoke scenarios sleep-bed-standing and sleep-goodsprings-24h swap their homes
+  ([furniture](spec-notes/furniture.md) §7, [wait menu](spec-notes/wait-menu.md) §8).
+
 ## Tier 2: movement and controls feel
 
 - **The closer aiming camera and how fast the camera moves between spots (#6799).**

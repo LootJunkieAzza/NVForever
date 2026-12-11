@@ -132,6 +132,20 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
   (`docs/spec-notes/sneak-bounding-box.md`, #3845).
 - Registered in `engine/nvf-play/src/player.rs`
 
+### `bed-lie-down`: Lie down in beds
+
+- On the page: On: using a bed lays you down on it before the Sleep menu opens. Off: the
+  Sleep menu opens at once, as in the original.
+- In full: Off by default [a contributor's request 2026-12-11, #7423; the default is for the owner, docs/owner-review.md]. Off: activating furniture that is
+  for sleeping (a bed or a bedroll, by hand or by a script's `Activate`) opens the Sleep
+  menu at once and the player stays standing, as in the original. The sleep is still a
+  sleep in that bed: its script hears of it (Well Rested) and the refusals apply
+  (someone else's bed, hostiles near). A bed someone else lies in is still in use. On:
+  the player lies down on the bed as a sleeping NPC does, with the view lying down too,
+  and the Sleep menu opens once they lie; a movement control or Activate gets them up
+  (`docs/spec-notes/furniture.md` §7, `docs/spec-notes/wait-menu.md` §8).
+- Registered in `engine/nvf-play/src/furniture.rs`
+
 ## Gameplay › V.A.T.S.
 
 ### `vats-style`: V.A.T.S. style

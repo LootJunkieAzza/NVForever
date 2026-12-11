@@ -292,7 +292,13 @@ activation and the menu would clear the variable, so in the original the menu mu
 come up with the activation [hypothesis: the default activation of a bed opens the
 Sleep menu at once; no capture].
 
-NVForever [engineering choice, put to the owner in docs/owner-review.md]: the player
+NVForever, with Lie down in beds off (`bed-lie-down`, the default) [a contributor's request 2026-12-11,
+#7423]: the bed's activation opens the Sleep menu at once, the player standing
+(`nvf_play::wait::OpenWait::bed`), and the menu is for a sleep in that bed as below
+(its owner's refusal, §9; its script told of the sleep). The menu comes a frame or two
+after the activation, not in it, so the script is told again here too.
+
+With it on [engineering choice, put to the owner in docs/owner-review.md]: the player
 lies down first [owner request 2026-10-10], and the Sleep menu opens by itself once
 they lie. Cancel leaves them lying; the Wait control opens the menu again; a movement
 control or Activate gets them up, as before. Because seconds of play pass between the
