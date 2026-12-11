@@ -2152,6 +2152,26 @@ graphics preset leaves the switch off. Enhanced turns it on.
 - More: docs/spec-notes/pbr-materials.md "Terrain layers: parallax" ("Depth control")
 - Registered in `engine/nvforever/src/settings.rs`
 
+### `terrain-parallax-contrast`: Terrain parallax contrast
+
+- On the page: How sharp ground relief looks: higher keeps the tops at the surface and makes
+  the cracks narrower and steeper. 0% is each height map as made.
+- In full: [design, #7403] 0 % to 100 % in steps of 10 %, 0 % by default; kept in the INI as
+  the slider's part (`0.5` is 50 %), taken to its nearest step when read. It reshapes every
+  height the terrain march reads: a height h (1 the top, 0 the deepest) is drawn as
+  1 - (1 - h)^(1 + 2 x the part), so the tops widen at the surface and the cracks keep their
+  full depth over a narrower floor with steeper walls (at 100 % a place halfway down is drawn
+  at an eighth of the depth). No place is drawn deeper than at 0 %: the deepest point keeps
+  the depth Terrain parallax depth gives it, so the row does not reduce the floating of
+  shapes standing on low ground, and a height map of only tops and floors looks the same. At
+  0 % the picture is the one without the row. The self-shadow under Physical lighting reads
+  the same reshaped heights; height blending is not changed. Applies at once, no restart; it
+  costs a little arithmetic on heights already read, no texture read. Greyed while Terrain
+  parallax is off or greyed (Authored materials, Terrain anti-tiling), in the game and in the
+  launcher.
+- More: docs/spec-notes/pbr-materials.md "Terrain layers: parallax" ("Contrast control")
+- Registered in `engine/nvforever/src/settings.rs`
+
 ### `mesh-terrain-blend`: Blend meshes into ground
 
 - On the page: On: softens where outdoor roads, rocks and cliffs meet the landscape, giving
