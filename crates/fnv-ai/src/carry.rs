@@ -434,6 +434,14 @@ pub enum AiEvent {
     RangeFists { weapon: FormId, distance: f32 },
     /// It has nowhere to flee to and stays where it is; whether it hides there crouched.
     Cornered { from: FormId, hides: bool },
+    /// In Combat its chase found `target` out of its reach on two tries in a row (`why`):
+    /// it no longer closes in, and the combat AI has it hide (`crate::alert`,
+    /// docs/design/combat-ai.md §24).
+    /// `end`: where its way ended (none without a way); `at`: where it aimed (the target's place, led).
+    OutOfReach { target: FormId, why: crate::alert::ReachWhy, away: f32, end: Option<[f32; 3]>, at: [f32; 3] },
+    /// A way to `target` that ends within the distance it attacks from is there again: it
+    /// closes in (`crate::alert`, §24).
+    Reachable { target: FormId, away: f32 },
     /// It stops searching or holding (`why`).
     SearchOver { why: &'static str },
     /// In a combat state, its package's Continue During Combat flag now holds it on the
@@ -698,6 +706,10 @@ pub struct Agent {
     /// how long it waited this time: until then it holds its ground without a new search
     /// (#3785).
     pub(crate) no_way_to: Option<(FormId, f64, f64)>,
+    /// A target its chase found out of its reach on its last tries in a row, and how many
+    /// (`Ai::close_in`; `fnv_game::combat_group::OutOfReach` at
+    /// [`crate::alert::REACH_TRIES`]).
+    pub(crate) reach_fails: Option<(FormId, u8)>,
     /// It cannot walk (a creature without movement animations, a raven): it stays where
     /// it is, whatever its packages say ([`Ai::root`]).
     pub rooted: bool,
@@ -744,10 +756,59 @@ pub struct Agent {
     pub(crate) held: bool,
 }
 
+/// Movement pace for a Code Mods 0.2 `ai-patrols` directive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodemodMoveSpeed {
+    Walk,
+    Jog,
+    Run,
+}
+
+/// Active session-owned AI directive from Code Mods 0.2 (`ai-patrols`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum CodemodDirectiveKind {
+    Follow {
+        target: FormId,
+        distance: f32,
+    },
+    Patrol {
+        waypoints: Vec<[f32; 3]>,
+        loop_route: bool,
+        speed: CodemodMoveSpeed,
+        wait_secs: f32,
+        current_wp: usize,
+        wait_remaining: f32,
+    },
+    Guard {
+        pos: [f32; 3],
+        radius: f32,
+    },
+    MoveTo {
+        pos: [f32; 3],
+        speed: CodemodMoveSpeed,
+    },
+    Sandbox {
+        pos: [f32; 3],
+        radius: f32,
+    },
+    Attack {
+        target: FormId,
+    },
+}
+
+/// Session-owned AI directive arbitrated ahead of authored `PACK` resolution
+/// while preserving `Agent::package` / `Agent::goal` progress.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CodemodDirective {
+    pub handle_token: u64,
+    pub kind: CodemodDirectiveKind,
+}
 #[derive(Default)]
 pub struct Ai {
     pub cfg: AiConfig,
     pub agents: BTreeMap<FormId, Agent>,
+    /// Session-owned Code Mods 0.2 `ai-patrols` directives keyed by actor FormID.
+    pub codemod_directives: BTreeMap<FormId, CodemodDirective>,
     pub events: Vec<Logged>,
     /// Furniture in use: the reference and its user.
     taken: BTreeMap<FormId, FormId>,
@@ -1001,7 +1062,7 @@ fn usable_bearing(from: [f32; 3], to: [f32; 3]) -> bool {
 
 impl Ai {
     pub fn new(cfg: AiConfig) -> Ai {
-        Ai { cfg, agents: BTreeMap::new(), events: Vec::new(), taken: BTreeMap::new(), markers: BTreeMap::new(), furniture: Default::default(), social: Default::default(), low: BTreeMap::new(), process_stats: Default::default(), far: Default::default(), coming: Default::default(), loaded: None, speeds: BTreeMap::new(), paces: BTreeMap::new(), applied_switches: None, applied_locks: None, withheld_locks: Vec::new(), applied_obstacles: None, applied_presence: None, presence_index: None, closing_doors: Vec::new(), locked_doors: Vec::new(), unseen_greets: Default::default(), awaiting_trigger: Default::default(), talk_ended: BTreeMap::new(), restrained: Default::default(), woken: Default::default(), columns: BTreeMap::new(), script_moved: BTreeMap::new(), restored: BTreeMap::new(), stalled: BTreeMap::new() }
+        Ai { cfg, agents: BTreeMap::new(), codemod_directives: BTreeMap::new(), events: Vec::new(), taken: BTreeMap::new(), markers: BTreeMap::new(), furniture: Default::default(), social: Default::default(), low: BTreeMap::new(), process_stats: Default::default(), far: Default::default(), coming: Default::default(), loaded: None, speeds: BTreeMap::new(), paces: BTreeMap::new(), applied_switches: None, applied_locks: None, withheld_locks: Vec::new(), applied_obstacles: None, applied_presence: None, presence_index: None, closing_doors: Vec::new(), locked_doors: Vec::new(), unseen_greets: Default::default(), awaiting_trigger: Default::default(), talk_ended: BTreeMap::new(), restrained: Default::default(), woken: Default::default(), columns: BTreeMap::new(), script_moved: BTreeMap::new(), restored: BTreeMap::new(), stalled: BTreeMap::new() }
     }
 
     /// Give the AI what the assets say about furniture and skeletons ([`crate::furniture`]),
@@ -1488,7 +1549,7 @@ impl Ai {
             own_turning(&mut walker, s);
         }
         walker.pace = self.paces.get(&actor).copied().unwrap_or(1.0);
-        self.agents.insert(actor, Agent { walker, activity: Activity::None, package: None, goal: None, route_at: 0, trip_started: 0.0, trip_from: 0.0, waiting_at: None, using: None, held_seat: None, sandbox: None, wait_until: None, talk: None, pushed_at: None, chat: None, search: None, no_way_to: None, face_to: None, following: None, rooted: false, fixed: false, asked_door: None, weapon_order: None, errand: None, backing: None, walk_up: None, walk_pace: None, restarts: 0, calm_at: None, held: false });
+        self.agents.insert(actor, Agent { walker, activity: Activity::None, package: None, goal: None, route_at: 0, trip_started: 0.0, trip_from: 0.0, waiting_at: None, using: None, held_seat: None, sandbox: None, wait_until: None, talk: None, pushed_at: None, chat: None, search: None, no_way_to: None, reach_fails: None, face_to: None, following: None, rooted: false, fixed: false, asked_door: None, weapon_order: None, errand: None, backing: None, walk_up: None, walk_pace: None, restarts: 0, calm_at: None, held: false });
         Ok(())
     }
 
@@ -2021,6 +2082,10 @@ impl Ai {
             self.restored.remove(&actor);
             let a = self.agents.get_mut(&actor).expect("listed");
             a.restarts = a.restarts.wrapping_add(1);
+        }
+        if !restrained && self.codemod_directives.contains_key(&actor) {
+            self.step_codemod_directive(game, nav, actor, dt, open);
+            return;
         }
         let current = game.current_package(actor);
         if reset || self.agents[&actor].package != current {
@@ -3978,6 +4043,212 @@ fn same_space(game: &Game, a: FormId, b: FormId) -> bool {
     match (cell(a), cell(b)) {
         (Some(x), Some(y)) => x == y || game.world.placed.world_of(x).is_some_and(|w| game.world.placed.world_of(y) == Some(w)),
         _ => true,
+    }
+}
+
+impl Ai {
+    /// Install or replace a session-owned Code Mods 0.2 directive on `actor`.
+    pub fn set_codemod_directive(&mut self, actor: FormId, directive: CodemodDirective) {
+        self.codemod_directives.insert(actor, directive);
+    }
+
+    /// Clear any active Code Mods 0.2 directive on `actor`, resuming authored `PACK` progress.
+    pub fn clear_codemod_directive(&mut self, actor: FormId) -> bool {
+        self.codemod_directives.remove(&actor).is_some()
+    }
+
+    /// Clear a Code Mods 0.2 directive by its owning handle token.
+    pub fn clear_codemod_directive_by_token(&mut self, token: u64) -> bool {
+        let before = self.codemod_directives.len();
+        self.codemod_directives.retain(|_, d| d.handle_token != token);
+        self.codemod_directives.len() != before
+    }
+
+    /// Clear all active Code Mods 0.2 directives.
+    pub fn clear_all_codemod_directives(&mut self) {
+        self.codemod_directives.clear();
+    }
+
+    fn step_codemod_directive(
+        &mut self,
+        game: &mut Game,
+        nav: &NavGraph,
+        actor: FormId,
+        dt: f32,
+        open: &mut dyn Mover,
+    ) {
+        let Some(mut directive) = self.codemod_directives.remove(&actor) else {
+            return;
+        };
+        let Some(agent_space) = self.agents.get(&actor).map(|a| a.walker.space) else {
+            self.codemod_directives.insert(actor, directive);
+            return;
+        };
+        let Ok(state) = game.world.get(actor) else {
+            self.codemod_directives.insert(actor, directive);
+            return;
+        };
+        let pos = state.pos;
+        let mut rot = state.rot;
+        let walk_speed = self.speeds.get(&actor).map_or(self.cfg.walk_speed, |s| s.calm.walk);
+        let run_speed = self.speeds.get(&actor).map_or(self.cfg.run_speed, |s| s.calm.run);
+        let pace = self.paces.get(&actor).copied().unwrap_or(1.0).clamp(0.1, 2.0);
+        let speed_for = |m: CodemodMoveSpeed| -> f32 {
+            let base = match m {
+                CodemodMoveSpeed::Walk => walk_speed,
+                CodemodMoveSpeed::Jog => (walk_speed + run_speed) * 0.5,
+                CodemodMoveSpeed::Run => run_speed,
+            };
+            (base * pace).max(10.0)
+        };
+        let mut keep = true;
+        let mut move_target: Option<(Place, f32, f32)> = None;
+        match &mut directive.kind {
+            CodemodDirectiveKind::Follow { target, distance } => {
+                if let Some(target_place) = goal::place_of_ref(game, *target)
+                    .filter(|_| game.present(*target) && !game.extra.get(target).is_some_and(|e| e.dead))
+                {
+                    let dx = target_place.pos[0] - pos[0];
+                    let dy = target_place.pos[1] - pos[1];
+                    let dist = (dx * dx + dy * dy).sqrt();
+                    let spd = if dist > *distance * 2.0 { run_speed } else { walk_speed };
+                    move_target = Some((target_place, *distance, (spd * pace).max(10.0)));
+                }
+            }
+            CodemodDirectiveKind::Patrol {
+                waypoints,
+                loop_route,
+                speed,
+                wait_secs,
+                current_wp,
+                wait_remaining,
+            } => {
+                if waypoints.is_empty() {
+                    keep = false;
+                } else {
+                    if *current_wp >= waypoints.len() {
+                        *current_wp = 0;
+                    }
+                    if *wait_remaining > 0.0 {
+                        *wait_remaining = (*wait_remaining - dt).max(0.0);
+                    } else {
+                        let wp = waypoints[*current_wp];
+                        let dx = wp[0] - pos[0];
+                        let dy = wp[1] - pos[1];
+                        let dist = (dx * dx + dy * dy).sqrt();
+                        if dist <= 32.0 {
+                            *wait_remaining = *wait_secs;
+                            if *current_wp + 1 < waypoints.len() {
+                                *current_wp += 1;
+                            } else if *loop_route {
+                                *current_wp = 0;
+                            } else {
+                                keep = false;
+                            }
+                        } else {
+                            move_target = Some((
+                                Place { space: agent_space, pos: wp },
+                                24.0,
+                                speed_for(*speed),
+                            ));
+                        }
+                    }
+                }
+            }
+            CodemodDirectiveKind::Guard { pos: anchor, radius }
+            | CodemodDirectiveKind::Sandbox { pos: anchor, radius } => {
+                let dx = anchor[0] - pos[0];
+                let dy = anchor[1] - pos[1];
+                let dist = (dx * dx + dy * dy).sqrt();
+                if dist > (*radius).max(32.0) {
+                    move_target = Some((
+                        Place { space: agent_space, pos: *anchor },
+                        (*radius * 0.5).max(24.0),
+                        (walk_speed * pace).max(10.0),
+                    ));
+                }
+            }
+            CodemodDirectiveKind::MoveTo { pos: dest, speed } => {
+                let dx = dest[0] - pos[0];
+                let dy = dest[1] - pos[1];
+                let dist = (dx * dx + dy * dy).sqrt();
+                if dist <= 28.0 {
+                    keep = false;
+                } else {
+                    move_target = Some((
+                        Place { space: agent_space, pos: *dest },
+                        24.0,
+                        speed_for(*speed),
+                    ));
+                }
+            }
+            CodemodDirectiveKind::Attack { target } => {
+                if let Some(target_place) = goal::place_of_ref(game, *target)
+                    .filter(|_| game.present(*target) && !game.extra.get(target).is_some_and(|e| e.dead))
+                {
+                    game.start_combat(actor, *target);
+                    move_target = Some((target_place, 96.0, (run_speed * pace).max(10.0)));
+                } else {
+                    keep = false;
+                }
+            }
+        }
+        if let Some((dest, stop_dist, speed)) = move_target {
+            let dx = dest.pos[0] - pos[0];
+            let dy = dest.pos[1] - pos[1];
+            let dist_xy = (dx * dx + dy * dy).sqrt();
+            if dist_xy > 1e-3 {
+                rot[2] = dx.atan2(dy);
+            }
+            if dist_xy > stop_dist && dt > 0.0 {
+                let params = self.path_params(game, actor);
+                let a = self.agents.get_mut(&actor).expect("listed");
+                a.walker.speed = speed;
+                a.walk_pace = None;
+                let needs_replan = a.walker.follower.is_none()
+                    || a.walker.trip.as_ref().is_none_or(|t| {
+                        t.to.space != dest.space
+                            || (t.to.pos[0] - dest.pos[0]).hypot(t.to.pos[1] - dest.pos[1]) > 24.0
+                    });
+                let has_path = if needs_replan {
+                    a.walker.go_to(nav, dest, &params).is_ok()
+                } else {
+                    true
+                };
+                if has_path {
+                    a.activity = Activity::Travelling;
+                    let _ev = match open.walk(actor, &mut a.walker, nav, dt) {
+                        Some(ev) => ev,
+                        None => a.walker.update_with(nav, dt, &mut |door| open.open(actor, door)),
+                    };
+                    let feet = Place { space: a.walker.space, pos: a.walker.feet };
+                    let heading = a.walker.heading;
+                    let cell = goal::cell_of_place(game.world.placed, &feet);
+                    let _ = game.set_actor_place(actor, cell, feet.pos, heading);
+                } else {
+                    // No navmesh path connects the actor to `dest`: never phase
+                    // through walls or terrain.
+                    a.walker.follower = None;
+                    a.walker.moving = false;
+                    a.activity = Activity::Staying;
+                }
+            } else if let Some(a) = self.agents.get_mut(&actor) {
+                a.walker.follower = None;
+                a.walker.moving = false;
+                a.walker.heading = rot[2];
+                a.activity = Activity::Staying;
+                let feet = Place { space: a.walker.space, pos: a.walker.feet };
+                let cell = goal::cell_of_place(game.world.placed, &feet);
+                let _ = game.set_actor_place(actor, cell, feet.pos, rot[2]);
+            }
+        } else if let Some(a) = self.agents.get_mut(&actor) {
+            a.walker.follower = None;
+            a.walker.moving = false;
+            a.activity = Activity::Staying;
+        }
+        if keep {
+            self.codemod_directives.insert(actor, directive);
+        }
     }
 }
 
