@@ -1489,6 +1489,27 @@ mod tests {
         assert!(on.is_plugin_added::<SceneCubePlugin>() && on.world().contains_resource::<SceneCube>());
     }
 
+    /// The eye's room is left without a room probe (reflection_sky.rs `wanted_probes`) only when
+    /// the capture is installed, as main.rs sets the reflection sky's plugin from `run_mode`: not
+    /// under Physical lighting, without Authored materials or with Sky and room, where the
+    /// synthetic cube and every near room's probe stay as they were.
+    #[test]
+    fn the_eyes_room_is_left_to_the_capture_only_when_it_is_installed() {
+        use crate::reflection_sky::{ReflectionSky, ReflectionSkyPlugin};
+        for (row, authored, physical, aid, installed, what) in [
+            (true, true, false, None, true, "Scene"),
+            (true, true, true, None, false, "Scene under Physical lighting"),
+            (true, false, false, None, false, "Scene without Authored materials"),
+            (false, true, false, None, false, "Sky and room"),
+            (true, true, false, Some("off"), false, "the aid turned it off"),
+            (false, true, false, Some("1"), true, "the aid over Sky and room"),
+        ] {
+            let mut app = App::new();
+            app.add_plugins(ReflectionSkyPlugin { row: true, authored, scene: run_mode(row, true, authored, physical, aid).is_some() });
+            assert_eq!(app.world().resource::<ReflectionSky>().scene, installed, "{what}");
+        }
+    }
+
     /// A room's first capture, shown: the shown cube holds filtered cube 0.
     fn shown_once() -> Shown {
         let mut s = Shown::default();

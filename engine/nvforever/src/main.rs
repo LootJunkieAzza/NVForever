@@ -2433,7 +2433,6 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             }
         )
     });
-    app.add_plugins(reflection_sky::ReflectionSkyPlugin { row: reflections, authored });
     // The row's Scene (#6035, scene_cube.rs): the world camera's cube captured from the
     // scene, fixed at the start with the row; it needs Authored materials too, and under
     // Physical lighting it is not added (the materials reflect the synthetic cube there, as
@@ -2442,6 +2441,9 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     let scene_row = reflection_choice == graphics::Reflections::Scene;
     let scene_aid = dev_aids::var(scene_cube::ENV);
     let scene_mode = scene_cube::run_mode(scene_row, reflections, authored, physical_pbr, scene_aid.as_deref());
+    // Only with the capture installed is the eye's room left without a room probe (the
+    // capture serves it, reflection_sky.rs `wanted_probes`); otherwise every near room keeps one.
+    app.add_plugins(reflection_sky::ReflectionSkyPlugin { row: reflections, authored, scene: scene_mode.is_some() });
     // The start's line names the choice in effect: the row's Scene, or the row's choice the
     // developer aid overrides.
     let scene_source = scene_aid.as_ref().map_or_else(

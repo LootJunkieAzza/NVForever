@@ -901,6 +901,29 @@ start that asked for it and has none says why in one line, `scene cube: off (...
   between the eye and the point, and a room marker's box can hold a pillar the line of sight
   misses: the point may then sit inside a mesh, whose inner side Bevy culls, so the capture
   sees through it.
+- **With the room probes.** [design; documented: `engine/nvforever/src/reflection_sky.rs`
+  `wanted_probes`, `engine/nvforever/src/reflection_sky/room_probes.rs`] In an interior with
+  room markers each room near the eye has a probe of its own synthetic box (below,
+  "Reflections indoors: the analytic room"), and Bevy reads a probe's cube for every
+  fragment inside its box, the camera's cube only where no box holds the fragment
+  [documented: `engine/vendor/bevy_pbr/src/light_probe/environment_map.wesl`]. With the
+  capture installed (`run_mode`; main.rs hands that to the reflection sky), the room marker
+  the eye is in gets no probe, so that room shows the capture anchored to it; the other
+  near rooms keep their probes of their own boxes, so a room seen through a portal still
+  reflects its own room, as with Sky and room. Up to 7 such probes then (the 8 nearest
+  rooms less the eye's). While no capture is bound (before the first, after a change of
+  interior or a door's travel, after a fall-back) the camera's cube is the synthetic one,
+  which for the eye's room holds what its probe would. A captured room and a synthetic
+  neighbour seen through a portal can differ in brightness: the capture holds what the
+  main view drew, unclipped, the probe the analytic room. Crossing a portal from room A
+  into room B: at once (the change of room marker skips the check's wait) B's probe is
+  dropped and A gets one, filled on the worker (until it is on the GPU, A's fragments read
+  the camera's cube, still A's capture); B then shows A's capture until B is captured,
+  which is once the eye is more than 64 units outside A's box (`room_left`) and the
+  capture gap is over, the six faces and the filter done, then faded in over 0.5 s. That
+  stretch is a known limit. The set's log line names the room left out: `reflection sky:
+  room probes in <cell>: <n> rooms (<ids>); the eye's room <id> has none, the captured
+  scene serves it`.
 - **Not there.** One cube for the whole view: no parallax. Outdoors it is captured at the
   eye, so near things reflect as if far away. Indoors it is captured at the room's point
   and read without a projection onto the room's box, so it is placed approximately (as the
@@ -929,7 +952,9 @@ start that asked for it and has none says why in one line, `scene cube: off (...
   capture point (eye height, inside the box, short of a hit), the fade (a room's
   first capture at once, start, progress, completion only once the render world wrote it,
   no capture during a fade, a room change during one, the cost mode at once), the default
-  choice and Scene's needs, and that without it nothing is registered. In `settings.rs` and
+  choice and Scene's needs, that without it nothing is registered, and that the eye's room
+  is left without a room probe only when the capture is installed (`reflection_sky/tests.rs`:
+  the room left out and the others kept, main's list without it). In `settings.rs` and
   `graphics.rs`: the row's three choices, the older on/off read as Sky and room and Off at
   the start too, and the command line's words.
 
@@ -1037,7 +1062,10 @@ reflection); computed on the CPU from what the renderer already lights the room 
   reads that probe's cube, any other the camera's. Same refill steps, worker fills and fades
   as the camera's cube; chosen by distance, not by view, so turning around makes none.
   Not under Physical lighting, where the camera's cube is paired with the sky's diffuse cube
-  (`engine/nvforever/src/reflection_sky/room_probes.rs`).
+  (`engine/nvforever/src/reflection_sky/room_probes.rs`). Under Reflections on authored
+  materials: Scene, with the capture installed, the room the eye is in gets no probe and
+  shows the captured scene; the other near rooms keep theirs [design; documented:
+  `reflection_sky.rs` `wanted_probes`; above, "The captured scene", "With the room probes"].
 - **When it is written.** With a room or ground lamps, besides stage 1's steps: the eye moved
   64 units from the last fill, a box moved 32, another set of lamps, a lamp's colour past
   1/128 or its place or radius past 8. Indoors against outdoors, another interior cell,

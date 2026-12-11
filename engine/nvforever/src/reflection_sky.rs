@@ -47,7 +47,9 @@
 //!   rooms nearest the eye also gets a light probe with a cube of its own box and lamps, seen
 //!   from the eye moved into that box, so a room seen through a portal reflects its own room
 //!   rather than the one the eye stands in. The camera's cube serves what lies in no probe's
-//!   box. Not under Physical lighting.
+//!   box. Not under Physical lighting. With the scene cube installed (the row's Scene,
+//!   scene_cube.rs) the room marker the eye is in gets none, so the camera's cube, the
+//!   capture anchored to that room, serves it ([`wanted_probes`]).
 //! - **Outdoors near lamps** ([`Content::SkyAndGround`]): stage 1's content plus what the
 //!   placed lamps whose sphere reaches the ground near the eye add to level ground under it,
 //!   and their lobes (nvf_assets `reflection_room::GroundLamps`).
@@ -1189,8 +1191,12 @@ pub struct ReflectionSky {
     probe_fills: u64,
     /// The most room probes at once.
     probes_most: usize,
-    /// The interior and the rooms of the probe set last logged.
-    probe_set_logged: Option<(Option<u32>, Vec<u32>)>,
+    /// The interior, the rooms of the probe set and the eye's room left to the captured scene,
+    /// last logged.
+    probe_set_logged: Option<(Option<u32>, Vec<u32>, Option<u32>)>,
+    /// The scene cube is installed (main.rs, scene_cube.rs `run_mode`): the eye's room gets no
+    /// room probe ([`wanted_probes`]).
+    pub(crate) scene: bool,
 }
 
 impl ReflectionSky {
@@ -1388,6 +1394,23 @@ type ReflectionCamera<'w, 's> = Query<
     With<FlyCam>,
 >;
 
+/// The room probes wanted now (room_probes.rs): the rooms' (reference, box in Bevy space),
+/// nearest first, from the eye (Bevy space). With `scene` (the scene cube is installed,
+/// scene_cube.rs) the room marker the eye is in ([`marker_box`]) is left out and returned
+/// second: the world camera's cube, the capture anchored to that room, serves it, and
+/// while no capture is bound the camera's synthetic cube holds that room as its probe
+/// would [design]. The others stay, so up to [`room_probes::MAX_ROOM_PROBES`] - 1 then.
+pub fn wanted_probes(rooms: &crate::rooms::Rooms, cell: Option<u32>, eye: Vec3, scene: bool) -> (Vec<(u32, RoomBox)>, Option<u32>) {
+    let served = if scene { marker_box(Some(rooms), cell, eye).map(|(id, _)| id) } else { None };
+    let wanted = room_probes::probe_rooms(&rooms.rooms, crate::world::bevy_to_game(eye))
+        .into_iter()
+        .map(|i| &rooms.rooms[i])
+        .filter(|r| Some(r.id) != served)
+        .map(|r| (r.id, box_from_game(r.center, r.rot, r.half)))
+        .collect();
+    (wanted, served)
+}
+
 /// Make the world camera's cube when [`decide`] allows, then rewrite it when its inputs
 /// moved (module notes).
 #[allow(clippy::too_many_arguments)]
@@ -1469,14 +1492,12 @@ pub fn produce(
     // The rooms' probes (room_probes.rs): their own boxes and lamps, whichever room the eye
     // is in.
     let light = interior_light(&sky, sun.single().ok(), cell, no_interior_fog);
-    let wanted: Vec<(u32, RoomBox)> = match (&light, rooms.as_deref()) {
-        (Some(_), Some(r)) if r.cell.is_some() && r.cell == cell && !nvf_assets::authored::physical_pbr() => {
-            room_probes::probe_rooms(&r.rooms, crate::world::bevy_to_game(eye)).into_iter().map(|i| (r.rooms[i].id, box_from_game(r.rooms[i].center, r.rooms[i].rot, r.rooms[i].half))).collect()
-        }
-        _ => Vec::new(),
+    let (wanted, served) = match (&light, rooms.as_deref()) {
+        (Some(_), Some(r)) if r.cell.is_some() && r.cell == cell && !nvf_assets::authored::physical_pbr() => wanted_probes(r, cell, eye, state.scene),
+        _ => (Vec::new(), None),
     };
     let fallback = DomeProfile::fallback();
-    room_probes::update(&mut state, &mut commands, &mut probes, light.as_ref(), &wanted, eye, &lamps, profile.as_deref().unwrap_or(&fallback));
+    room_probes::update(&mut state, &mut commands, &mut probes, light.as_ref(), &wanted, served, eye, &lamps, profile.as_deref().unwrap_or(&fallback));
     let surroundings = Surroundings { eye, cell, rooms: rooms.as_deref(), phys: phys.as_deref_mut(), lamps, no_interior_fog };
     let inputs = gather(&sky, sun.single().ok(), surroundings);
     let reason = state.last.as_ref()
@@ -1599,15 +1620,16 @@ pub fn report(mut exit: MessageReader<AppExit>, state: Res<ReflectionSky>) {
 }
 
 /// The producer and its summary; `row` and `authored` are the run's two rows, fixed at the
-/// start (main.rs).
+/// start (main.rs); `scene`: the scene cube is installed ([`wanted_probes`]).
 pub struct ReflectionSkyPlugin {
     pub row: bool,
     pub authored: bool,
+    pub scene: bool,
 }
 
 impl Plugin for ReflectionSkyPlugin {
     fn build(&self, app: &mut App) {
-        app.insert_resource(ReflectionSky::new(self.row, self.authored))
+        app.insert_resource(ReflectionSky { scene: self.scene, ..ReflectionSky::new(self.row, self.authored) })
             .add_systems(Update, (produce.after(crate::sky::update_sky), room_probes::apply.after(produce)))
             .add_systems(Last, report);
     }
