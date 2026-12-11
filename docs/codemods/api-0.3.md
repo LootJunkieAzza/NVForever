@@ -181,7 +181,7 @@ Shader support requires a separate issue and PR.
 
 - **In-game live enable/disable (`sync_live_session`):** toggling a code mod on
   or off in Settings while a game is running immediately tears down the prior
-  session (releasing shaders, layers, HUD panels, audio, and handles while
+  session (releasing cameras, layers, HUD panels, audio, and handles while
   preserving saved storage) and starts the updated session without requiring a
   save reload [design, #6714].
 - **Vehicle & override-camera movement axes (`snapshot_dynamic_input`):**
@@ -192,7 +192,7 @@ Shader support requires a separate issue and PR.
 
 ## Clean-room & packaging rules
 
-- Ship only original code, shaders, and original/appropriately licensed assets
+- Ship only original code and original/appropriately licensed assets
   (such as `.glb` models created from scratch — see
   [Blender `.glb` workflow](blender-glb-workflow.md)).
 - Never redistribute vanilla game archives, plugins, meshes, textures, or audio

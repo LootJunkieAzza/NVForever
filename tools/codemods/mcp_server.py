@@ -385,8 +385,6 @@ def tool_validate_mod_manifest(args: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-
-
 def tool_scaffold_codemod(args: dict[str, Any]) -> dict[str, Any]:
     mod_id = args.get("id", "sample-mod")
     name = args.get("name", "Sample Code Mod")
