@@ -2347,12 +2347,12 @@ mod tests {
         assert!(!host_disarms(&mut host.world, mine), "once");
         // Its gone state goes to the other guests (a mine is no per-player loot).
         let mut shadow = Shadow::default();
-        let sent = guest_changes(&mut shadow, &[mine], &BTreeSet::new(), |rf| world_values(&host.world, rf), |_, _| false);
+        let sent = guest_changes(&mut shadow, &[mine], &BTreeSet::new(), |rf| world_values(&host.world, rf, false), |_, _| false);
         let (mut queue, bevy_world) = (bevy::ecs::world::CommandQueue::default(), bevy::ecs::world::World::default());
         let mut commands = Commands::new(&mut queue, &bevy_world);
         let mut slow = HashMap::new();
         for c in &sent {
-            super::apply(&mut other, &mut slow, c, None, &mut commands);
+            super::apply(&mut other, &mut slow, c, None, &mut commands, false);
         }
         assert!(!live_mine(&other.world, mine), "gone for the other guest too");
     }
