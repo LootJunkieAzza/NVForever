@@ -5644,9 +5644,10 @@ mod tests {
             assert_eq!(app.world().resource::<PlayerControl>().weapon_out, barrier == 0);
             assert_eq!(app.world().resource::<VatsMode>().stats.shots, 0, "gesture does not invent a shot/AP action");
         }
-        // In Classic VATS (the default style when VatsStyle is absent), read_keys alone
-        // defers drawing until update confirms a target is in sight.
+        // In Classic VATS, read_keys alone defers drawing until update confirms a
+        // target is in sight.
         let (mut classic_app, _) = menu_key_app(crate::bindings::InputDevice::KeyboardMouse, VatsMode::default());
+        classic_app.insert_resource(VatsStyle::Classic);
         classic_app.world_mut().resource_mut::<Bindings>().rebind(Control::Vats, crate::bindings::Input::Key(KeyCode::F9));
         classic_app.world_mut().write_message(KeyboardInput { key_code: KeyCode::F9, logical_key: Key::Character("VATS gesture fixture".into()),
             state: ButtonState::Pressed, repeat: false, text: None, window: Entity::PLACEHOLDER });

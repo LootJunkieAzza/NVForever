@@ -189,7 +189,7 @@ fn take_ap(script: Option<&mut ScriptState>, sim: &mut SimState, amount: f32) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn frame(
     (real, time, state, locks): (Res<Time<Real>>, Res<Time>, Res<State<PlayState>>, Res<ControlLocks>),
     mut vats: ResMut<VatsMode>,
