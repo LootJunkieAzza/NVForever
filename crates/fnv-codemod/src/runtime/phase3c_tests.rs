@@ -379,7 +379,7 @@ end
             .expect("camera command recorded");
         p3c.push_finished(owner, token, None);
         let reclaimed = ownership::lock(&host.scope).drain_finished_phase2a_handles();
-        assert_eq!(reclaimed, 1, "failed camera handle must be reclaimed");
+        assert_eq!(reclaimed, 2, "failed camera and its dependent HUD handle must be reclaimed");
     }
 
     // 4. Trap rollback: mid-call error leaves 0 committed actions.
