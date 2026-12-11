@@ -481,8 +481,9 @@ impl Graphics {
         self.scene_reflections = r == Reflections::Scene;
     }
 
-    /// The switch with this settings key (`authored-reflections`: on is Sky and room or
-    /// Scene, as [`Graphics::reflections`] reads it).
+    /// The switch with this settings key. Not `authored-reflections`: that row is a list of
+    /// three choices since #6035, taken only through [`Graphics::set_reflections`], so a bare
+    /// `bool` written here can never leave `scene_reflections` on without the row.
     pub fn switch(&mut self, key: &str) -> Option<&mut bool> {
         Some(match key {
             "ambient-occlusion" => &mut self.ambient_occlusion,
@@ -512,7 +513,6 @@ impl Graphics {
             "subsurface-scattering" => &mut self.subsurface_scattering,
             "ssgi" => &mut self.ssgi,
             AUTHORED_MATERIALS_KEY => &mut self.authored_materials,
-            AUTHORED_REFLECTIONS_KEY => &mut self.authored_reflections,
             "distant-lights" => &mut self.distant_lights,
             "volumetric-light" => &mut self.volumetric_light,
             _ => return None,
@@ -1879,7 +1879,8 @@ mod tests {
         let only = Graphics::only(&["authored-materials".into()]).unwrap();
         assert!(only.authored_reflections, "--graphics-only leaves it on unless told");
         let mut g = Graphics::preset(Preset::Vanilla);
-        *g.switch(AUTHORED_REFLECTIONS_KEY).unwrap() = false;
+        assert!(g.switch(AUTHORED_REFLECTIONS_KEY).is_none(), "a list since #6035, not a switch");
+        g.set_reflections(Reflections::Off);
         assert!(!g.authored_reflections);
     }
 
