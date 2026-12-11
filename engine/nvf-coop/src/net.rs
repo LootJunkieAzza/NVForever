@@ -111,7 +111,9 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// lobby settings, carried by [`crate::repl::Effect::Lobby`] (tag 11), not an effect of its own.
 /// 201: the voice lane, an unreliable kind 32 packet ([`crate::voice`]) beside the reliable
 /// stream; an older host drops it as an unknown kind.
-pub const VERSION: u8 = 201;
+/// 204: a hurt actor's health goes to the guests ([`repl::Value::Health`], component 10), for
+/// their enemy health bar.
+pub const VERSION: u8 = 204;
 
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
