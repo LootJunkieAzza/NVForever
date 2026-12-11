@@ -3284,6 +3284,9 @@ impl<'a> World<'a> {
                 Outcome::Disarmed { item: *item, placed: Some(placed) }
             }
             BaseData::Projectile { item: None, .. } => Outcome::NoDefault { sig: "PROJ".into() },
+            // A named moveable static has no default action, as when it was no base form
+            // (docs/spec-notes/reticle.md §9).
+            BaseData::Static => Outcome::NoDefault { sig: "MSTT".into() },
         };
         Ok(done(outcome, unlocked_with))
     }
