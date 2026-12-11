@@ -202,6 +202,7 @@ pub struct PipBoyArmPlugin;
 
 fn install_screen_and_pointer(app: &mut App) {
     app.init_resource::<FrameBipedMask>()
+        .init_resource::<ModelScreenClaim>()
         .init_resource::<nvf_play::pipboy::PointerPresentationChanged>();
     let snapshot = snapshot_biped_mask.before(nvf_play::pipboy::TouchPointerSet);
     #[cfg(any(target_os = "android", test))]
@@ -529,8 +530,8 @@ fn put_look(menus: &Handle<NifMaterial>, look: &ScreenLook, materials: &mut Asse
 /// give the shapes their own materials back otherwise, or when the rig was rebuilt. A copy
 /// is made once for each source, and no shared source material is touched.
 /// Returns whether an existing copy changed source [design: this file, #1803].
-fn wear_materials((on, eligible, fit, projected): (bool, impl Fn(Entity) -> bool, ScreenFit, Option<&crate::ui_project::BoundSurfaces>), announce: bool, image: &Handle<Image>, parts: &mut Query<(Entity, &PipBoyPart, &mut MeshMaterial3d<NifMaterial>)>, field: &mut StealthField, materials: &mut Assets<NifMaterial>, swapped: &mut Swapped) -> bool {
-    let find = |parts: &Query<(Entity, &PipBoyPart, &mut MeshMaterial3d<NifMaterial>)>, part: PipBoyPart| parts.iter().find(|(e, p, _)| **p == part && eligible(*e)).map(|(e, _, m)| (e, m.0.clone()));
+fn wear_materials((on, eligible, fit, projected): (bool, impl Fn(Entity, PipBoyPart) -> bool, ScreenFit, Option<&crate::ui_project::BoundSurfaces>), announce: bool, image: &Handle<Image>, parts: &mut Query<(Entity, &PipBoyPart, &mut MeshMaterial3d<NifMaterial>)>, field: &mut StealthField, materials: &mut Assets<NifMaterial>, swapped: &mut Swapped) -> bool {
+    let find = |parts: &Query<(Entity, &PipBoyPart, &mut MeshMaterial3d<NifMaterial>)>, part: PipBoyPart| parts.iter().find(|(e, p, _)| **p == part && eligible(*e, part)).map(|(e, _, m)| (e, m.0.clone()));
     let model_screen = find(parts, PipBoyPart::Screen);
     let model_glare = find(parts, PipBoyPart::Glare);
     for (slot, now) in [(&mut swapped.screen, model_screen.as_ref()), (&mut swapped.glare, model_glare.as_ref())] {
@@ -614,22 +615,33 @@ fn snapshot_biped_mask(
     mask.set_if_neq(FrameBipedMask(next));
 }
 
+#[derive(Resource, Default, PartialEq)]
+pub(crate) struct ModelScreenClaim(Option<Entity>);
+
 /// Publish the display claim before either pointer producer runs.
 fn claim_screen(
     pip: Res<PipBoy>,
     glance: Option<Res<nvf_play::pipboy::glance::Glance>>,
     screen: Option<ResMut<PipBoyScreen>>,
     body: Res<PlayerBody>,
-    mask: Res<FrameBipedMask>,
-    parts: Query<(&PipBoyPart, Option<&BipedShape>), With<MeshMaterial3d<NifMaterial>>>,
+    parts: Query<(Entity, &PipBoyPart), With<MeshMaterial3d<NifMaterial>>>,
+    visibility: DeviceVisibility,
+    mut claim: ResMut<ModelScreenClaim>,
 ) {
-    let Some(mut screen) = screen else { return };
+    let Some(mut screen) = screen else {
+        claim.set_if_neq(ModelScreenClaim(None));
+        return;
+    };
     let shown = (pip.on_arm() || glance.as_deref().is_some_and(|g| g.shown()))
         && (body.first_person_drawn() || (pip.warming.is_some() && body.first_person_root().is_some()));
-    let on_model = shown && parts.iter().any(|(part, shape)| {
-        *part == PipBoyPart::Screen && !shape.is_some_and(|shape| shape.hidden(mask.0))
-    });
-    if screen.on_model != on_model {
+    let selected = shown.then(|| {
+        parts.iter().find(|(entity, part)| **part == PipBoyPart::Screen && visibility.visible(*entity))
+            .map(|(entity, _)| entity)
+    }).flatten();
+    let on_model = selected.is_some();
+    let changed = claim.0 != selected;
+    claim.set_if_neq(ModelScreenClaim(selected));
+    if changed || screen.on_model != on_model {
         screen.on_model = on_model;
         screen.pointer = None;
     }
@@ -659,12 +671,17 @@ pub(crate) fn show_screen(
     meshes: Query<&PartMesh>,
     inherited: Query<&InheritedVisibility>,
     mut fit_cache: Local<FitCache>,
-    projected: Option<Res<crate::ui_project::BoundSurfaces>>,
+    (projected, claim): (Option<Res<crate::ui_project::BoundSurfaces>>, Option<Res<ModelScreenClaim>>),
 ) {
     let Some(screen) = screen else { return };
     let model_has_screen = parts.iter().any(|(_, p, _)| *p == PipBoyPart::Screen);
     let mask = mask.as_deref().map_or(0, |mask| mask.0);
-    let eligible = |e| {
+    let eligible = |e, part| {
+        if part == PipBoyPart::Screen {
+            if let Some(claim) = &claim {
+                return claim.0 == Some(e);
+            }
+        }
         let Ok((v, shape, _, _)) = visibility.get(e) else { return true };
         if shape.is_some_and(|shape| shape.hidden(mask)) { return false; }
         match shape.and_then(BipedShape::unmasked_visibility) {
@@ -676,7 +693,7 @@ pub(crate) fn show_screen(
         }
     };
     // [design: this file] Compare Copied.source after resolving any Stealth Boy copy.
-    let fit = parts.iter().find(|(e, p, _)| **p == PipBoyPart::Screen && eligible(*e))
+    let fit = parts.iter().find(|(e, p, _)| **p == PipBoyPart::Screen && eligible(*e, PipBoyPart::Screen))
         .and_then(|(e, _, _)| meshes.get(e).ok()).map_or(ScreenFit::STOCK, |m| fit_cache.get(&m.0));
     if wear_materials((screen.on_model, eligible, fit, projected.as_deref()), pip.warming.is_none(), &screen.image, &mut parts, &mut field, &mut materials, &mut swapped) {
         pip.invalidate_warm();
@@ -888,15 +905,18 @@ impl Posed {
     /// The point of the shape at texture coordinates `uv`, if some triangle covers them.
     pub fn at_uv(&self, uv: Vec2) -> Option<Vec3> {
         self.triangles.iter().find_map(|&[a, b, c]| {
-            let (ta, tb, tc) = (self.uvs[a], self.uvs[b], self.uvs[c]);
-            let (e1, e2, p) = (tb - ta, tc - ta, uv - ta);
+            // Widen before subtracting or multiplying finite UVs from mod meshes.
+            let (ta, tb, tc) = (self.uvs[a].as_dvec2(), self.uvs[b].as_dvec2(), self.uvs[c].as_dvec2());
+            let (e1, e2, p) = (tb - ta, tc - ta, uv.as_dvec2() - ta);
             let det = e1.perp_dot(e2);
             if det.abs() < 1e-12 {
                 return None;
             }
             let u = p.perp_dot(e2) / det;
             let v = e1.perp_dot(p) / det;
-            (u >= 0.0 && v >= 0.0 && u + v <= 1.0).then(|| self.points[a] * (1.0 - u - v) + self.points[b] * u + self.points[c] * v)
+            (u >= 0.0 && v >= 0.0 && u + v <= 1.0).then(|| {
+                self.points[a] * (1.0 - u - v) as f32 + self.points[b] * u as f32 + self.points[c] * v as f32
+            })
         })
     }
 
@@ -1116,6 +1136,7 @@ fn follow_pointer(
     mouse: nvf_play::pad::ActionButtons<MouseButton>,
     mut aid: ResMut<PipBoyAid>,
     (mut aid_over, mut fit_cache): (Local<Option<Page>>, Local<FitCache>),
+    claim: Option<Res<ModelScreenClaim>>,
     mut out: MessageWriter<PipBoyInput>,
     (changed, pad_pointer, mut touch, overlay): TouchPointerInput<'_>,
     #[cfg(any(target_os = "android", test))] mut geometry: Option<ResMut<crate::touch::pipboy_model::Geometry>>,
@@ -1155,10 +1176,13 @@ fn follow_pointer(
     #[cfg(any(target_os = "android", test))]
     let model_presented = map_windows.single().ok().is_some_and(|primary|
         crate::touch::pipboy_model::Geometry::camera_presented(cam, _map_target, primary));
+    let owns_screen = |entity| claim.as_ref().is_none_or(|claim| claim.0 == Some(entity));
     let posed: Vec<(PipBoyPart, Posed, bool, ScreenFit)> = parts
         .iter()
         .filter(|(_, p, ..)| matches!(p, PipBoyPart::Screen | PipBoyPart::Button(_)) || (cfg!(any(target_os = "android", test)) && matches!(p, PipBoyPart::ScrollKnob)))
-        .filter(|(_, _, _, _, _, shape)| !slot_hidden(*shape))
+        .filter(|(entity, part, _, _, _, shape)| {
+            !slot_hidden(*shape) && (**part != PipBoyPart::Screen || owns_screen(*entity))
+        })
         .filter_map(|(entity, p, mesh, gt, skin, _)| {
             #[cfg(any(target_os = "android", test))]
             let shape = {
@@ -1276,6 +1300,7 @@ fn follow_pointer(
             let live=geometry.as_deref()?;
             if live.screen.is_none() || map_parts.iter().any(|(entity,part)|
                 matches!(part,PipBoyPart::Screen|PipBoyPart::Button(_)|PipBoyPart::ScrollKnob)
+                && (*part != PipBoyPart::Screen || owns_screen(entity))
                 && visibility.visible(entity) && !live.entities.contains(&entity)) {return None;}
             let stamp=ProjectionStamp::new(map_windows.single().ok()?,window,&screen,true,Presentation {
                 safe:map_safe.as_deref().copied().unwrap_or_default(),menu:nvf_play::interface::unit_scale(),
@@ -1583,7 +1608,7 @@ pub(crate) mod tests {
         app.init_resource::<StealthField>().init_resource::<Assets<NifMaterial>>().init_resource::<Reported>().insert_resource(Announce(true)).insert_resource(On(false, Handle::default())).add_systems(
             Update,
             |on: Res<On>, announce: Res<Announce>, mut reported: ResMut<Reported>, mut parts: Query<(Entity, &PipBoyPart, &mut MeshMaterial3d<NifMaterial>)>, mut field: ResMut<StealthField>, mut materials: ResMut<Assets<NifMaterial>>, mut swapped: Local<Swapped>| {
-                wear_materials((on.0, |_| true, ScreenFit::STOCK, None), announce.0, &on.1, &mut parts, &mut field, &mut materials, &mut swapped);
+                wear_materials((on.0, |_, _| true, ScreenFit::STOCK, None), announce.0, &on.1, &mut parts, &mut field, &mut materials, &mut swapped);
                 reported.0 = swapped.reported;
             },
         );
@@ -1842,6 +1867,15 @@ pub(crate) mod tests {
     #[test]
     fn screen_fit_follows_visible_rendered_and_hit_meshes() {
         let (mut app, _) = pointer_app();
+        // Put the page controls below the screen. The centered Items button in
+        // pointer_app otherwise overlaps the screen at the same ray distance.
+        let world = app.world_mut();
+        let mut buttons = world.query::<(&PipBoyPart, &mut GlobalTransform)>();
+        for (part, mut pose) in buttons.iter_mut(world) {
+            if matches!(part, PipBoyPart::Button(_)) {
+                *pose = GlobalTransform::from_translation(pose.translation() - 3.0 * Vec3::Y);
+            }
+        }
         app.insert_resource(FrameBipedMask(1));
         app.world_mut().resource_mut::<PipBoy>().frame = Frame::Device;
         let mut moved = (*square()).clone();
