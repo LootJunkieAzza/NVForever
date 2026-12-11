@@ -357,7 +357,9 @@ on the player as soon as the player attacks one. Built as `Game::evil_area_alert
   one faction's name]. FiendsFactionNV is flagged Hidden, Evil and Track Crime
   [observed: FalloutNV.esm]. The player's teammates are left out.
 - **The attack**: a hit by the player (`Game::attacked_by`, before the friendly-hit
-  allowance: an ally's first hits no longer pass) or the player's kill of it
+  allowance: an ally's first hits no longer pass, but after a script's
+  SetIgnoreFriendlyHits 1 on a friend or ally, which still lets every hit pass and
+  raises no alert [design, #7368]) or the player's kill of it
   (`Game::player_kills`, so a Fiend killed in one blow counts). Not a stray hit on a
   victim already fighting someone else, as the owner's exception of §10.1.
 - **The area**: the loaded cells. Indoors the victim's own cell (Vault 3 is three
