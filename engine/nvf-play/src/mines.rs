@@ -716,7 +716,8 @@ pub(crate) fn tick(
                 .map(|&(a, feet, h)| (a, body_distance(pos, feet, h)))
                 .filter(|&(_, d)| d <= radius)
                 .filter(|&(a, _)| match rt {
-                    Some(rt) => !rt.game.is_dead(a) && !spares(&rt.game, owner, a, m.friendly_fire_off),
+                    // Not the dead, flying creatures (#7360) or the owner's side.
+                    Some(rt) => fnv_game::functions::sets_off_mine(&rt.game, owner, a) && !spares(&rt.game, owner, a, m.friendly_fire_off),
                     None => owner != Some(a),
                 })
                 .collect();
