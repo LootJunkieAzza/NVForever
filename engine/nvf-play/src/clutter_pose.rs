@@ -252,7 +252,7 @@ mod tests {
         // world place, which must not move anything; entry 1 spins the ball a quarter turn.
         let nodes = vec![node("Globe01b", None, Vec3::new(0.0, 0.0, 17.0)), node("Axis", Some(0), Vec3::new(5.0, 0.0, 0.0))];
         let bodies = vec![BodyNode::Root, BodyNode::named("Globe01b")];
-        let world = Bone { position: [3333.6, -2712.3, 15639.2], angles: [0.0, 0.0, -1.309] };
+        let world = Bone { position: [1000.0, -2000.0, 500.0], angles: [0.0, 0.0, 0.7] };
         let spun = Bone { position: [0.0, 0.0, 17.0], angles: [0.0, 0.0, -std::f32::consts::FRAC_PI_2] };
         let w = pose(&nodes, &bodies, &[world, spun]).unwrap();
         assert!((Vec3::from(w[0].translation) - Vec3::new(0.0, 0.0, 17.0)).length() < 1e-4, "{:?}", w[0]);
@@ -261,7 +261,7 @@ mod tests {
         // A lone body on the root with another model's extra entries (the unlit office light
         // carrying the hanging light's three): accepted, nothing moves.
         let light = vec![node("Lamp", None, Vec3::new(0.0, 0.0, -4.0))];
-        let three = [world, Bone { position: [-55.1, -0.3, 2.8], angles: [0.0; 3] }, Bone { position: [0.9, 0.06, -25.5], angles: [0.0; 3] }];
+        let three = [world, Bone { position: [-40.0, 0.0, 5.0], angles: [0.0; 3] }, Bone { position: [2.0, 0.0, -30.0], angles: [0.0; 3] }];
         let w = pose(&light, &[BodyNode::Root], &three).unwrap();
         assert_eq!(w, vec![light[0].local]);
     }

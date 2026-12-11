@@ -436,12 +436,13 @@ of every refused reference in FalloutNV.esm (343 with bodies) and `fnvtool nif d
 of the models [observed, private scripts, not committed]:
 
 - **The models**: `clutter\school\globe01.nif` has two bodies, the first on the root
-  `BSFadeNode` `Globe01`, the second on the ball's `NiNode` `Globe01b` (translation
-  (0.04, 0.30, 17.02), turned 30° about x), joined by a `bhkHingeConstraint`.
+  `BSFadeNode` `Globe01`, the second on the ball's `NiNode` `Globe01b` (about 17 units
+  above the root, turned 30° about x), joined by a `bhkHingeConstraint`.
   `dungeons\office\lights\offrmlighthanging01.nif` has three, the first on the root (the
-  ceiling plate, `bhkRigidBodyT`, motion system 7), then `c_Link02` (−55.13, −0.33, 2.78)
-  and `HanginPartMesh` (0.90, 0.06, −25.48), joined by a `bhkRagdollConstraint` and a
-  `bhkLimitedHingeConstraint`. `offrmlightoff01.nif`, `offrmlighthangingoff01.nif` and
+  ceiling plate, `bhkRigidBodyT`, motion system 7), then `c_Link02` and
+  `HanginPartMesh`, two nodes below the plate (each placed from its parent: the link
+  about 55 units out to the side, the hanging part about 25 units down), joined by a
+  `bhkRagdollConstraint` and a `bhkLimitedHingeConstraint`. `offrmlightoff01.nif`, `offrmlighthangingoff01.nif` and
   `whetstone.nif` have one body, on the root.
 - **The root body's entry** (entry 0, the first body in block order) holds the
   reference's own world place, not a transform under it: equal to the reference's `DATA`

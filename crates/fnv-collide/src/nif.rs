@@ -908,7 +908,7 @@ mod tests {
         let tree = NodeTree::from_nodes([(0, None, Similarity::IDENTITY), (1, Some(0), sim([0.0, 0.0, 17.0]))]);
         assert!(tree.is_root(0) && !tree.is_root(1) && !tree.is_root(9));
         let mut objs = vec![object(0, [0.0; 3]), object(1, [0.0, 0.0, 17.0])];
-        let world = Iso { translation: [3333.0, -2712.0, 15639.0], rotation: Iso::IDENTITY.rotation };
+        let world = Iso { translation: [1000.0, -2000.0, 500.0], rotation: Iso::IDENTITY.rotation };
         let quarter = Iso { translation: [0.0, 0.0, 17.0], rotation: [0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0] };
         assert!(tree.pose_objects(&mut objs, &[world, quarter]));
         assert_eq!(objs[0].node_transform, Iso::IDENTITY, "the root body keeps the reference's place");

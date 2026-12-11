@@ -19,7 +19,7 @@ take their entries [design]. Two things are not known:
    (`GetPos X/Y/Z`, `GetAngle Z` on it from the console). Does the drawing match the
    reference's position and angle, or the entry's?
 2. **A turned globe.** In `SSHQ01` (the Sunset Sarsaparilla factory floor) the globe
-   0x00103B28's second entry turns its ball about 75° about the ball's axis (z −1.30 rad),
+   0x00103B28's second entry turns its ball about 75° about the ball's axis,
    while most globes store the file's own ball (z 0). Screenshot that globe and one of the
    two globes in `GSDocMitchellHouse` (0x00105C95, 0x001241A5, which store z 0) from the
    side, the same distance, and compare where the continents face relative to the stand.

@@ -869,7 +869,7 @@ fn a_body_on_the_root_stays_with_the_reference() {
     let tree = NodeTree::from_nodes([(0, None, Similarity::IDENTITY), (1, Some(0), at([0.0, 0.0, 17.0]))]);
     let body = |block: usize, z: f32| CollisionObject { node: Some(format!("n{block}")), node_block: block, node_transform: Iso { translation: [0.0, 0.0, z], rotation: Iso::IDENTITY.rotation }, ..object(4.0, Motion::Dynamic) };
     let file = vec![body(0, 0.0), body(1, 17.0)];
-    let world = Bone { position: [3333.6, -2712.3, 15639.2], angles: [0.0, 0.0, -1.309] };
+    let world = Bone { position: [1000.0, -2000.0, 500.0], angles: [0.0, 0.0, 0.7] };
     let tilted = Bone { position: [0.0, 0.0, 17.0], angles: [0.5, 0.0, 0.0] };
     let mut objects = file.clone();
     assert!(prepare::pose_stored(&tree, &[world, tilted], &mut objects));
