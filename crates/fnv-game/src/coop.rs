@@ -1419,7 +1419,7 @@ impl Game<'_> {
     /// Give this player back everything every checkpoint holds of its; how many. Only for a
     /// real leave from a host's game (it left the lobby, or the link to the host is gone:
     /// nobody else will), and on a solo load of a guest's save made inside the Sierra Madre
-    /// unless [`Game::coop_strip_kept_on_solo_load`] [design, owner 2026-12-09]. Dead Money's whole-gear strip container
+    /// unless [`Game::coop_strip_kept_on_solo_load`] [design, owner 2026-12-09: strip kept on a solo load only with shared progression at that quest state, so nobody is soft-locked]. Dead Money's whole-gear strip container
     /// is one of them: its own return is the host's story (SCPT 0x01013FB4), which a player
     /// that is no guest any more never plays, so what it holds comes back with the rest
     /// [design: a guest keeps its items when it leaves a host; they are missing only while
@@ -1454,7 +1454,7 @@ impl Game<'_> {
     /// stage 5 done, where the bunker takes the items and hands the collar; NVDLC01MQ03 stage
     /// 100, the way out, not done) [observed: DeadMoney.esm QUST and SCPT records]. Otherwise
     /// its own world has no way out to play, so the load gives everything back
-    /// ([`Game::coop_check_out_all`]) and nobody is soft-locked [design, owner 2026-12-09].
+    /// ([`Game::coop_check_out_all`]) and nobody is soft-locked [design, owner 2026-12-09: strip kept on a solo load only with shared progression at that quest state, so nobody is soft-locked].
     pub fn coop_strip_kept_on_solo_load(&self) -> bool {
         let (Some(bunker), Some(way_out)) = (self.data.by_edid("NVDLC01MQ01"), self.data.by_edid("NVDLC01MQ03")) else { return false };
         let claims = &self.player.claims;

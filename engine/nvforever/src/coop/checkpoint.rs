@@ -188,7 +188,7 @@ pub(super) enum NotGuestBack {
     /// holds (a casino's) come back. Dead Money's strip stays, collar and all, for the way out
     /// only with shared progression at that quest state
     /// (`fnv_game::Game::coop_strip_kept_on_solo_load`); otherwise everything comes back, so
-    /// nobody is soft-locked [design, owner 2026-12-09].
+    /// nobody is soft-locked [design, owner 2026-12-09: strip kept on a solo load only with shared progression at that quest state, so nobody is soft-locked].
     Weapons,
     /// Everything ([`fnv_game::Game::coop_check_out_all`]): a real leave from a host's game.
     All,

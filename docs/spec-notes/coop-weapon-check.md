@@ -23,7 +23,7 @@ player's items of a form type into a container (`RemoveAllTypedItems`).
   (the items come back at the way out, as in the base game) only when the character shared quest
   progress there and its own world is at that state: NVDLC01MQ01 stage 5 done, NVDLC01MQ03
   stage 100 not done. Otherwise its own world has no way out to play, so that load gives
-  everything back, the add-on's gear off, and nobody is soft-locked [design, owner 2026-12-09].
+  everything back, the add-on's gear off, and nobody is soft-locked [design, owner 2026-12-09: strip kept on a solo load only with shared progression at that quest state, so nobody is soft-locked].
 - The run a load starts while its carried join is not answered yet gets nothing back, and the run
   that handed its lobby to it neither; a run whose join failed is treated as a solo load
   [design].
