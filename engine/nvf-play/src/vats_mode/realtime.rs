@@ -170,11 +170,10 @@ pub fn lit_part(under: Option<usize>, from: [f32; 3], dir: [f32; 3], points: &[[
     under.or_else(|| nearest(from, dir, points))
 }
 
-fn leave(v: &mut VatsMode, why: &str, hold: &mut ControlHold, sounds: &mut Sounds) {
+fn leave(v: &mut VatsMode, why: &str, sounds: &mut Sounds) {
     if v.rt.take().is_some() {
         v.preview = Preview::default();
         v.rt_aim = None;
-        hold.pad_back = false;
         sounds.play(v, "UIVATSExit");
         info!("vats realtime: off ({why})");
     }
@@ -211,7 +210,11 @@ pub(super) fn frame(
     let Some(combat) = combat else { return };
     let playing = *state.get() == PlayState::Playing;
     if v.rt.is_none() {
-        if hold.pad_back {
+        // The controls on B stay held back until the B that left is let go: one that acts
+        // on its release (the Pip-Boy) must not follow it [design: as the classic screen's B,
+        // issue #2311].
+        let b_down = input.pads.iter().any(|g| g.pressed(GamepadButton::East));
+        if hold.pad_back && !b_down {
             hold.pad_back = false;
         }
         if !ask || v.phase != Phase::Off {
@@ -307,7 +310,7 @@ pub(super) fn frame(
             hud.show(Refusal::ActionPoints.message().to_string());
             sounds.play(v, "UIVATSInsufficientAP");
         }
-        return leave(v, why, &mut hold, &mut sounds);
+        return leave(v, why, &mut sounds);
     }
     // The part lit: Mark and Fire's preview of the actor at the crosshair, one part of it.
     preview(v, &combat, &parts, None, script.as_deref_mut(), &mut sim, &mut phys, &player, &control, None);
