@@ -179,11 +179,13 @@ pub(crate) struct Props {
     /// BSShaderFlags2 bit 2 "LOD_Building" [documented: nif.xml]: object LOD block
     /// geometry, cut out by its atlas's alpha (`shape_alpha_mode`).
     lod_building: bool,
-    /// A sequence of the model drives the shape's emissive colour or multiplier
-    /// (`crate::material_anim`): its glow map is loaded even when the stored colour is
+    /// A controller or model sequence drives the shape's emissive colour or multiplier
+    /// (`crate::material_anim`): its glow map is bound even when the stored colour is
     /// black, as the radios' dials store black and light up by their "Open" sequence
     /// (docs/spec-notes/activators.md §2).
     pub(crate) animated_emissive: bool,
+    /// Named actor shape. External clips are resolved after this shared material is built.
+    pub(crate) actor_clip_target: bool,
     /// A clip of the model drives the shape's material alpha ([`shape_alpha_mode`]).
     pub(crate) animated_alpha: bool,
     /// The environment-map inputs of a lit shader property that sets Environment_Mapping
@@ -695,15 +697,34 @@ fn vertex_alpha_below_one(dec: &Decoded, shape: usize) -> bool {
 /// controller of that type on it [documented: nif.xml ControlledBlock "Node Name",
 /// "Property Type", "Controller Type"]).
 pub(crate) fn material_alpha_controlled(file: &NifFile, dec: &Decoded, shape: usize) -> bool {
+    material_controller(file, dec, shape, false, |kind, _| kind == "NiAlphaController")
+}
+
+/// Whether a material or shader property carries a controller for emissive color or strength.
+pub(crate) fn material_emissive_controlled(file: &NifFile, dec: &Decoded, shape: usize) -> bool {
+    material_controller(file, dec, shape, true, |kind, block| {
+        kind == "BSMaterialEmittanceMultController"
+            || (kind == "NiMaterialColorController" && dec.get(block).and_then(|c| c.int("target_color")) == Some(3))
+    })
+}
+
+fn material_controller(
+    file: &NifFile,
+    dec: &Decoded,
+    shape: usize,
+    include_shaders: bool,
+    matches: impl Fn(&str, i32) -> bool,
+) -> bool {
     let Some(s) = dec.blocks.get(shape).and_then(|b| b.as_ref().ok()) else { return false };
     s.refs("properties").unwrap_or_default().iter().any(|&r| {
-        if !file.blocks.get(r as usize).is_some_and(|p| p.type_name == "NiMaterialProperty") {
+        let Some(property) = file.blocks.get(r as usize) else { return false };
+        if property.type_name != "NiMaterialProperty" && !(include_shaders && dec.is_a(r as usize, "BSShaderProperty")) {
             return false;
         }
         let mut c = dec.get(r).and_then(|m| m.block_ref("controller"));
         for _ in 0..64 {
             let Some(cr) = c.filter(|&x| x >= 0) else { return false };
-            if file.blocks.get(cr as usize).is_some_and(|b| b.type_name == "NiAlphaController") {
+            if file.blocks.get(cr as usize).is_some_and(|b| matches(&b.type_name, cr)) {
                 return true;
             }
             c = dec.get(cr).and_then(|b| b.block_ref("next_controller"));
@@ -814,6 +835,56 @@ pub(crate) fn baked_shadow_patch(props: &Props, dec: &Decoded, shape: usize) -> 
 /// size follows glossiness as a Phong exponent].
 pub fn gloss_roughness(gloss: f32) -> f32 {
     (2.0 / (gloss.max(0.0) + 2.0)).sqrt().sqrt()
+}
+
+/// Physical-lighting roughness calibration for un-authored vanilla NIF surfaces [design].
+/// Display-value lighting continues to call [`gloss_roughness`] directly and is untouched.
+/// Under Physical lighting, Fallout: New Vegas's legacy Blinn-Phong `glossiness = 10` maps to
+/// `gloss_roughness(10) = 0.639`, making dry Mojave asphalt, concrete, rock, adobe, and weathered
+/// wood catch wet-looking grazing sun glints. Authored PBR sets overwrite this in
+/// `crate::authored::apply`; eyes, skin, hair, outfits, env-mapped metals, glass, water, and
+/// unlit/refracting shapes are excluded.
+pub(crate) fn physical_unauthored_roughness(
+    props: &Props,
+    diffuse: Option<&str>,
+    alpha_mode: AlphaMode,
+    has_env: bool,
+    gloss: f32,
+) -> f32 {
+    let base = gloss_roughness(gloss);
+    if has_env
+        || props.unlit
+        || props.refraction.is_some()
+        || !matches!(alpha_mode, AlphaMode::Opaque | AlphaMode::Mask(_))
+        || classify_outfit_shape(props, diffuse, alpha_mode, false, has_env) != OUTFIT_NONE
+    {
+        return base;
+    }
+    if let Some(path) = diffuse {
+        let lower = path.to_ascii_lowercase();
+        let is_shiny = [
+            "metal", "steel", "iron", "chrome", "brass", "copper", "gold", "silver",
+            "glass", "window", "water", "ice", "neon", "lamp", "light", "glow",
+        ]
+        .iter()
+        .any(|k| lower.contains(k));
+        if !is_shiny {
+            let is_dry_mineral = [
+                "landscape", "rock", "cliff", "stone", "canyon", "dirt", "sand", "mud",
+                "gravel", "road", "asphalt", "concrete", "brick", "plaster", "stucco",
+                "adobe", "wood", "plank", "bark", "ruin", "rubble", "debris", "desert",
+            ]
+            .iter()
+            .any(|k| lower.contains(k));
+            if is_dry_mineral {
+                return base.max(0.84);
+            }
+        }
+    }
+    if gloss <= 15.0 {
+        return base.max(0.76);
+    }
+    base
 }
 
 /// Clean a shape's vertex colours: non-finite values become 1 and the rest are clamped
@@ -1154,6 +1225,13 @@ pub(crate) trait TextureSource {
     /// (`texture::alpha_all_opaque`), read from the archives once per file: asked only
     /// for the shapes [`blend_is_opaque`] concerns.
     fn alpha_is_opaque(&self, raw_path: &str) -> bool;
+    /// How solid the texture at a NIF texture path is (`texture::alpha_solidity`), read from
+    /// the archives once per file (`texture::WorkerTextures::solid_texels`): asked only for
+    /// the shapes [`blend_writes_depth`] concerns. Every production source answers; the
+    /// default (no solid texel) is for test doubles that have no textures.
+    fn solid_texels(&self, _raw_path: &str) -> crate::texture::SolidTexels {
+        crate::texture::SolidTexels::None
+    }
     /// The key a NIF texture path loads under (`texture::resolved_path` over this source's
     /// VFS): the diffuse's key is what an authored set is looked up by.
     fn resolve(&self, raw_path: &str) -> String;
@@ -1196,6 +1274,9 @@ impl TextureSource for StoreTextures<'_> {
     }
     fn alpha_is_opaque(&self, raw_path: &str) -> bool {
         self.textures.workers.alpha_is_opaque(raw_path, self.data)
+    }
+    fn solid_texels(&self, raw_path: &str) -> crate::texture::SolidTexels {
+        self.textures.workers.solid_texels(raw_path, self.data)
     }
 
     fn resolve(&self, raw_path: &str) -> String {
@@ -1304,13 +1385,16 @@ pub struct BlendSurveyShape {
     pub tested: bool,
     /// Everything holds but the window environment map, which keeps the blend.
     pub only_window_env: bool,
+    /// Kept blended, it writes its depth in the main pass ([`blend_writes_depth`], #6174).
+    pub writes_depth: bool,
 }
 
 /// The shapes of one model that are drawn blended by their NiAlphaProperty, with whether
 /// [`blend_is_opaque`] draws each opaque, `opaque` telling whether a texture path is opaque
-/// in every texel. The rule's own test, not a copy: a survey that counts what the engine
-/// does (#3230 asked for every world model).
-pub fn blend_opaque_survey(bytes: &[u8], schema: &fnv_nif::Schema, opaque: impl Fn(&str) -> bool) -> Vec<BlendSurveyShape> {
+/// in every texel and `solid` how solid it is (`texture::alpha_solidity`), for
+/// [`blend_writes_depth`]. The rules' own tests, not copies: a survey that counts what the
+/// engine does (#3230 asked for every world model, #6174 for the depth-writing blends).
+pub fn blend_opaque_survey(bytes: &[u8], schema: &fnv_nif::Schema, opaque: impl Fn(&str) -> bool, solid: impl Fn(&str) -> crate::texture::SolidTexels) -> Vec<BlendSurveyShape> {
     let Ok(file) = NifFile::parse(bytes, Some(schema)) else { return Vec::new() };
     let dec = Decoded::new(&file, bytes, schema);
     let objects = fnv_nif::scene::scene_objects(&file, &dec);
@@ -1332,7 +1416,8 @@ pub fn blend_opaque_survey(bytes: &[u8], schema: &fnv_nif::Schema, opaque: impl 
             p.env = None;
             blend_is_opaque(&p, None, mode, tex_opaque)
         };
-        out.push(BlendSurveyShape { shape: o.name.clone().unwrap_or_else(|| "?".into()), texture, drawn_opaque, tested: flags & 0x200 != 0, only_window_env });
+        let writes_depth = !drawn_opaque && blend_writes_depth(&props, None, mode, || solid(&texture));
+        out.push(BlendSurveyShape { shape: o.name.clone().unwrap_or_else(|| "?".into()), texture, drawn_opaque, tested: flags & 0x200 != 0, only_window_env, writes_depth });
     }
     out
 }
@@ -1382,6 +1467,33 @@ pub(crate) fn solid_core_rules(props: &Props, cut: Option<f32>, alpha_mode: Alph
         && !props.env.is_some_and(|e| e.window)
 }
 
+/// The alpha from which a blended shape that writes depth by [`blend_writes_depth`] draws
+/// and writes depth; fainter fragments are dropped, so the clear texels of its texture leave
+/// no invisible depth over its own far side [engineering choice: a dropped fragment would
+/// have let at least 95 % of what lies behind it through, so the colour barely changes].
+pub const BLEND_DEPTH_CUT: f32 = 0.05;
+
+/// Whether a blended shape writes its depth in the main pass, as hair does
+/// ([`NifSurface::depth_write`](crate::nif_material::NifSurface::depth_write), above
+/// [`BLEND_DEPTH_CUT`]): a shape the solid core's rules take ([`solid_core_rules`]: lit,
+/// SRC_ALPHA / INV_SRC_ALPHA, its shader's `ZBuffer_Write` set [documented: nif.xml
+/// BSShaderFlags2 bit 0], nothing but its base texture setting its alpha) that has an
+/// environment map (not a window's: the rules refuse that) and whose texture is nearly all
+/// solid (`texture::SolidTexels::Whole`, asked last). Without depth, a blended mesh's
+/// triangles paint in their stored order, so its far side drew over its near side: the AER14
+/// Prototype (`weapons\2handrifle\laserrifleUnique.nif`, shape `LaserRifle:0`, flags 4333,
+/// `ZBuffer_Write`, an environment map, `laserrifleUnique.dds` with about 0.7 % of its texels
+/// below 224 of 255) drew see-through in first and third person [observed: player report,
+/// #6174; fnvtool nif decode]. That the original writes depth there is a hypothesis (its
+/// shader asks for it). Such a shape without an environment map has its solid core at all
+/// times where it is placed (nvforever `solid_cores.rs`, #4290), which fixes the same order;
+/// one with an environment map has no such core, and an actor's parts (a weapon in the hands,
+/// first-person ones) have none at all, so this rule holds for the environment-mapped ones
+/// wherever they are drawn. Survey: docs/spec-notes/nif.md "Solid shapes that blend".
+pub(crate) fn blend_writes_depth(props: &Props, cut: Option<f32>, alpha_mode: AlphaMode, solid: impl FnOnce() -> crate::texture::SolidTexels) -> bool {
+    solid_core_rules(props, cut, alpha_mode) && props.env.is_some() && solid() == crate::texture::SolidTexels::Whole
+}
+
 /// The solid core of a blended material as it stands now: a copy drawn as a cut-out at
 /// [`SOLID_CORE_CUT`], so its solid texels are in the depth prepass, or `None` where it has
 /// none. The blended shape goes on being drawn over it: at the core's own depth the main
@@ -1406,7 +1518,9 @@ pub fn solid_core(m: &NifMaterial, cut: f32) -> Option<NifMaterial> {
         && b.depth_map.is_none()
         && b.specular_transmission == 0.0
         && b.diffuse_transmission == 0.0
-        && s.alpha_cut <= 0.0
+        // No cut, or the one of a blend that writes its depth by [`blend_writes_depth`] (hair's
+        // is refused by the rules before, `solid_core_rules`).
+        && (s.alpha_cut <= 0.0 && !s.depth_write || s.depth_write && s.alpha_cut == BLEND_DEPTH_CUT)
         && s.falloff == Falloff::NONE.params
         && s.holes == crate::nif_material::NO_HOLES
         && s.holes_texture.is_none()
@@ -1414,18 +1528,35 @@ pub fn solid_core(m: &NifMaterial, cut: f32) -> Option<NifMaterial> {
         && s.soft == Vec4::ZERO
         && s.terrain_repeat == 0.0
         && s.env_how.z == 0.0
-        && !(s.refract || s.decal || s.shade_light || s.depth_write || s.first_person || s.add_linear || s.pipboy_screen);
+        && !(s.refract || s.decal || s.shade_light || s.first_person || s.add_linear || s.pipboy_screen);
     if !plain {
         return None;
     }
     let mut core = m.clone();
     core.base.alpha_mode = AlphaMode::Mask(cut);
     core.extension.hard_edges = true;
+    // A cut-out writes its depth anyway; the blend's own cut is not the core's.
+    core.extension.alpha_cut = 0.0;
+    core.extension.depth_write = false;
     // The core is no source of anything: no FSR switch, no core of its own, no texture swap.
     core.extension.blended_cutout = None;
     core.extension.solid_core = None;
     core.extension.legacy = None;
     Some(core)
+}
+
+/// The base textures of the materials [`blend_writes_depth`] took this run, each logged once
+/// (the smoke scenario `aer14-blend-writes-depth` reads the line).
+static BLEND_WRITES_DEPTH: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn note_blend_writes_depth(texture: &str) {
+    let t = texture.to_ascii_lowercase();
+    if let Ok(mut seen) = BLEND_WRITES_DEPTH.lock() {
+        if !seen.contains(&t) {
+            info!("blended shape writes its depth (#6174): {t}");
+            seen.push(t);
+        }
+    }
 }
 
 /// How many materials [`blend_is_opaque`] turned opaque this run, and the first few
@@ -1615,9 +1746,9 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
     // Emitted light × glow map, or uniform without a glow map. Not scaled by the camera
     // exposure (Bevy's default emissive_exposure_weight 0).
     let emissive = shape_emissive(props, alpha_mode);
-    let glow = (emissive.is_some() || props.animated_emissive)
-        .then_some(props.glow.as_deref())
-        .flatten()
+    let bind_glow = emissive.is_some() || props.animated_emissive;
+    let glow = props.glow.as_deref()
+        .filter(|_| bind_glow)
         .and_then(|t| textures.texture(t, true));
     let (reflectance, masked) = specular(props, normal.is_some(), unmasked);
     let physical = crate::authored::physical_pbr();
@@ -1639,6 +1770,8 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
         gloss_roughness(gloss).clamp(HAIR_ROUGHNESS.0, HAIR_ROUGHNESS.1)
     } else if physical && !props.specular && !props.hair {
         gloss_roughness(gloss).max(0.86)
+    } else if physical {
+        physical_unauthored_roughness(props, diffuse.map(String::as_str), alpha_mode, env.is_some(), gloss)
     } else {
         gloss_roughness(gloss)
     };
@@ -1663,6 +1796,9 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
         ..default()
     };
     let mut material = nif_material(material);
+    if !bind_glow && props.actor_clip_target {
+        material.extension.actor_clip_glow_path = props.glow.as_deref().map(std::sync::Arc::from);
+    }
     if let Some(f) = shape_falloff(props, alpha_mode) {
         material.extension.falloff = f.params;
     }
@@ -1677,9 +1813,17 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
         material.extension.alpha_cut = HAIR_DEPTH_CUT;
         material.extension.depth_write = true;
     }
+    if blend_writes_depth(props, cut, alpha_mode, || props.textures.first().map_or(crate::texture::SolidTexels::None, |t| textures.solid_texels(t))) {
+        material.extension.alpha_cut = BLEND_DEPTH_CUT;
+        material.extension.depth_write = true;
+        note_blend_writes_depth(props.textures.first().map_or("", String::as_str));
+    }
     material.extension.add_whole = if adds_whole(props) { 1.0 } else { 0.0 };
     if let Some((e, cube, mask, mode)) = env {
-        (material.extension.env, material.extension.env_how) = crate::env_map::env_uniforms(&e, mode, aids);
+        // Light by the final alpha mode: only a blended window shape (glass) keeps #2462's
+        // unscaled term (`EnvAids::light_for`, #6255).
+        let blended = matches!(alpha_mode, AlphaMode::Blend | AlphaMode::Premultiplied);
+        (material.extension.env, material.extension.env_how) = crate::env_map::env_uniforms(&e, mode, blended, aids);
         material.extension.env_cube = Some(cube);
         material.extension.env_mask = mask;
     }
@@ -2540,6 +2684,82 @@ mod tests {
         }
     }
 
+    /// Every texture loads; its solidity is told by its path: "whole", "mostly", "some".
+    struct SolidityTextures;
+    impl TextureSource for SolidityTextures {
+        fn texture(&mut self, _: &str, _: bool) -> Option<Handle<Image>> {
+            Some(Handle::default())
+        }
+        fn lacks_alpha(&self, _: &Handle<Image>) -> bool {
+            false
+        }
+        fn alpha_is_mask(&self, _: &str) -> bool {
+            false
+        }
+        fn alpha_is_opaque(&self, _: &str) -> bool {
+            false
+        }
+        fn solid_texels(&self, raw_path: &str) -> crate::texture::SolidTexels {
+            use crate::texture::SolidTexels;
+            [("whole", SolidTexels::Whole), ("mostly", SolidTexels::Mostly), ("some", SolidTexels::Some)]
+                .into_iter()
+                .find_map(|(k, v)| raw_path.contains(k).then_some(v))
+                .unwrap_or(SolidTexels::None)
+        }
+        fn resolve(&self, raw_path: &str) -> String {
+            fnv_vfs::texture_path(raw_path)
+        }
+        fn pbr_set(&mut self, _: &str) -> Option<crate::authored::PbrSet> {
+            None
+        }
+        fn authored_on(&self) -> bool {
+            false
+        }
+    }
+
+    /// #6174: a shape like the AER14 Prototype's `LaserRifle:0` (NiAlphaProperty flags 4333,
+    /// threshold 128, `ZBuffer_Write`, an environment map, a texture with a few texels that
+    /// are not opaque) stays blended and writes its depth above [`BLEND_DEPTH_CUT`], so its
+    /// near side hides its far side; nothing else about it changes, and its solid core (under
+    /// the light in the air) is still a plain cut-out.
+    #[test]
+    fn a_nearly_solid_environment_mapped_blend_that_asks_for_depth_writes_it() {
+        let mut tri = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+        tri.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]);
+        tri.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0f32, 0.0], [1.0, 0.0], [0.0, 1.0]]);
+        let env = crate::env_map::EnvFlags { scale: 1.0, window: false, light_fade: false };
+        let rifle = Props { alpha: Some((4333, 128)), z_write: true, env: Some(env), textures: vec!["laserrifleunique_whole.dds".into()], ..Default::default() };
+        let build = |p: &Props| shape_material_with(p, &mut tri.clone(), &mut SolidityTextures, Tangents::Generate).0;
+
+        let m = build(&rifle);
+        assert_eq!(m.base.alpha_mode, AlphaMode::Blend, "kept blended: its texture is not opaque in every texel");
+        assert!(m.extension.depth_write);
+        assert_eq!(m.extension.alpha_cut, BLEND_DEPTH_CUT);
+        assert!(crate::nif_material::see_through(&m), "still see-through: no shadow of its own");
+        assert!(m.extension.blended_cutout.is_none());
+        let core = solid_core(&m, SOLID_CORE_CUT).expect("a core under the light in the air");
+        assert_eq!(core.base.alpha_mode, AlphaMode::Mask(SOLID_CORE_CUT));
+        assert!(!core.extension.depth_write && core.extension.alpha_cut == 0.0);
+
+        // Not for a texture less than nearly all solid, a shape without an environment map
+        // (placed, it has its core at all times), one whose shader writes no depth, a window
+        // reflection, hair or a vertex-alpha cut.
+        let plain = |p: &Props| {
+            let m = build(p);
+            !m.extension.depth_write && m.extension.alpha_cut <= 0.0
+        };
+        for texture in ["laserrifleunique_mostly.dds", "laserrifleunique_some.dds", "laserrifleunique.dds"] {
+            assert!(plain(&Props { textures: vec![texture.into()], ..rifle.clone() }), "{texture}");
+        }
+        assert!(plain(&Props { env: None, ..rifle.clone() }));
+        assert!(plain(&Props { z_write: false, ..rifle.clone() }));
+        assert!(plain(&Props { env: Some(crate::env_map::EnvFlags { window: true, ..env }), ..rifle.clone() }));
+        assert!(!blend_writes_depth(&rifle, Some(0.5), AlphaMode::Blend, || crate::texture::SolidTexels::Whole), "a vertex-alpha cut");
+        assert!(!blend_writes_depth(&rifle, None, AlphaMode::Opaque, || crate::texture::SolidTexels::Whole), "drawn opaque");
+        let hair = build(&Props { hair: true, ..rifle.clone() });
+        assert_eq!(hair.extension.alpha_cut, HAIR_DEPTH_CUT, "hair keeps its own cut");
+    }
+
     /// The built material names its core's texture only for such a shape, and the core is a
     /// hard cut-out copy of it; every run-time change of the blend takes the core away.
     #[test]
@@ -3208,6 +3428,185 @@ mod tests {
         shape_props(&file, &dec, shape, &by_block)
     }
 
+    #[derive(Default)]
+    struct ActorGlowAssets {
+        glow_requests: Vec<String>,
+        images: Assets<Image>,
+        materials: Assets<NifMaterial>,
+        mask: Handle<Image>,
+    }
+
+    impl TextureSource for ActorGlowAssets {
+        fn texture(&mut self, name: &str, srgb: bool) -> Option<Handle<Image>> {
+            if name.ends_with("_g.dds") {
+                assert!(srgb);
+                self.glow_requests.push(name.into());
+                return Some(self.mask.clone());
+            }
+            Some(self.images.add(Image::default()))
+        }
+
+        fn lacks_alpha(&self, _: &Handle<Image>) -> bool { true }
+        fn alpha_is_mask(&self, _: &str) -> bool { false }
+        fn alpha_is_opaque(&self, _: &str) -> bool { false }
+        fn resolve(&self, name: &str) -> String { fnv_vfs::texture_path(name) }
+        fn pbr_set(&mut self, _: &str) -> Option<crate::authored::PbrSet> { None }
+        fn authored_on(&self) -> bool { false }
+    }
+
+    impl crate::model::ModelSink for ActorGlowAssets {
+        fn data(&self) -> &crate::data::GameData { unreachable!("the fixture provides the decoded NIF") }
+        fn mesh(&mut self, _: Mesh) -> Handle<Mesh> { Handle::default() }
+        fn material(&mut self, material: NifMaterial) -> Handle<NifMaterial> { self.materials.add(material) }
+        fn bindposes(&mut self, _: bevy::mesh::skinning::SkinnedMeshInverseBindposes) -> Handle<bevy::mesh::skinning::SkinnedMeshInverseBindposes> {
+            unreachable!("the fixture is rigid")
+        }
+        fn morph(&mut self, _: AssetId<Mesh>, _: std::sync::Arc<crate::morph::ShapeMorph>) {
+            unreachable!("the fixture has no morphs")
+        }
+    }
+
+    #[test]
+    fn actor_emissive_glow_mask_binds_for_a_lit_clip_frame() {
+        use crate::anim_play::{BlendPlayer, BoundClip, Clip, Layer, MaterialTarget, MaterialTrack};
+        use crate::material_anim::{actor_material_values, pose_actor_material, Driven};
+        use bevy::pbr::{StandardMaterialFlags, StandardMaterialUniform};
+        use bevy::render::render_resource::{AsBindGroupShaderType, Extent3d, TextureDimension, TextureFormat};
+        use fnv_nif::anim::{Channel, ValueTrack};
+        use std::sync::Arc;
+
+        let schema = fnv_nif::Schema::load_dir(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/nif")).unwrap();
+        let bytes = nif(
+            &[
+                ("BSFadeNode", node(0, &[1, 2, 3])),
+                ("NiTriStrips", strips(1, &[4, 5], 7)),
+                ("NiTriStrips", strips(2, &[4, 8], 7)),
+                ("NiTriStrips", strips(u32::MAX, &[4, 5], 7)),
+                ("NiMaterialProperty", black_material(u32::MAX)),
+                ("BSShaderPPLightingProperty", lit_shader_env(1 << 22, 1.0, 6)),
+                ("BSShaderTextureSet", texture_set_block(&["body.dds", "", "lamp_g.dds"])),
+                ("NiTriStripsData", square(0.0)),
+                ("BSShaderPPLightingProperty", lit_shader_env(1 << 22, 1.0, 9)),
+                ("BSShaderTextureSet", texture_set_block(&["body.dds", "", "body_g.dds"])),
+            ],
+            &["Root", "Lamp", "Body"],
+        );
+        let file = NifFile::parse(&bytes, Some(&schema)).unwrap();
+        let dec = Decoded::new(&file, &bytes, &schema);
+        let mut sink = ActorGlowAssets::default();
+        let mask = sink.images.add(Image::new(
+            Extent3d { width: 2, height: 1, depth_or_array_layers: 1 },
+            TextureDimension::D2,
+            vec![0, 0, 0, 255, 255, 255, 255, 255],
+            TextureFormat::Rgba8UnormSrgb,
+            RenderAssetUsages::default(),
+        ));
+        sink.mask = mask.clone();
+        let part = crate::actor::prepare_part_into(&mut sink, "actor.nif", Ok((file, bytes, dec)), &mut Vec::new()).unwrap();
+        assert_eq!(part.shapes.len(), 3);
+        assert!(sink.glow_requests.is_empty());
+        let track = MaterialTrack {
+            shape: "LAMP".into(),
+            target: MaterialTarget::SelfIllum,
+            values: Arc::new(ValueTrack::Point3(Channel::Static(Some([0.75, 0.5, 0.25])))),
+            cycle: None,
+            priority: 0,
+        };
+        let clip = Arc::new(Clip::from_controllers(vec![track], Vec::new(), Vec::new()));
+        let mut player = BlendPlayer::new(Vec::new(), Arc::new(Vec::new()));
+        player.layers[0] = Some(Layer { clip: Arc::new(BoundClip::bind(clip, |_| None)), phase: 0.5, weight: 1.0 });
+        let mut values = Vec::new();
+        actor_material_values(&player, &mut values);
+        assert_eq!(values.len(), 1);
+
+        for shape in &part.shapes {
+            let mut material = sink.materials.get(&shape.material).unwrap().clone();
+            assert_eq!(material.base.emissive, LinearRgba::BLACK);
+            assert!(material.base.emissive_texture.is_none());
+            let mut look = shape.stored_look().0;
+            let mut driven = Driven::default();
+            for &(target_shape, target, value, _) in &values {
+                if shape.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(target_shape)) {
+                    look.take(target, value);
+                    driven = driven.or(Driven::of(target));
+                }
+            }
+            pose_actor_material(&mut material, &look, shape.stored_look().0.mult, driven, driven, |path| sink.texture(path, true));
+            if shape.name.as_deref() == Some("Lamp") {
+                assert!(!material.base.unlit);
+                assert_eq!(sink.glow_requests, ["lamp_g.dds"]);
+                assert_eq!(material.extension.actor_clip_glow_image, Some(mask.id()));
+                pose_actor_material(&mut material, &look, shape.stored_look().0.mult, driven, driven, |_| panic!("reload on a lit frame"));
+                assert_eq!(material.base.emissive_texture.as_ref(), Some(&mask));
+                let gpu: StandardMaterialUniform = material.base.as_bind_group_shader_type(&default());
+                assert_ne!(gpu.flags & StandardMaterialFlags::EMISSIVE_TEXTURE.bits(), 0);
+                assert_eq!(gpu.emissive.truncate(), Vec3::new(0.75, 0.5, 0.25));
+                // The PBR fragment multiplies this uniform by the bound mask's RGB.
+                let pixels = sink.images.get(&mask).unwrap().data.as_deref().unwrap();
+                let emission = |offset| gpu.emissive.truncate() * (f32::from(pixels[offset]) / 255.0);
+                assert_eq!(emission(0), Vec3::ZERO);
+                assert_eq!(emission(4), Vec3::new(0.75, 0.5, 0.25));
+                pose_actor_material(&mut material, &shape.stored_look().0, shape.stored_look().0.mult, driven, Driven::default(), |_| panic!("load while restoring"));
+            }
+            assert_eq!(material.base.emissive, LinearRgba::BLACK);
+            assert!(material.base.emissive_texture.is_none());
+            assert!(material.extension.actor_clip_glow_image.is_none());
+        }
+        assert_eq!(sink.glow_requests, ["lamp_g.dds"]);
+    }
+
+    fn black_material(controller: u32) -> Vec<u8> {
+        let mut material = vec![];
+        words(&mut material, &[u32::MAX, 0, controller]);
+        floats(&mut material, &[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 10.0, 1.0, 1.0]);
+        material
+    }
+
+    #[test]
+    fn actor_emissive_property_and_shader_controllers_keep_the_rest_black_glow_mask() {
+        let schema = fnv_nif::Schema::load_dir(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/nif")).unwrap();
+        for (property_chain, shader_chain, linked_emittance) in
+            [(true, false, true), (true, false, false), (false, true, false), (false, false, false)]
+        {
+            let target = if property_chain { 2 } else { 3 };
+            let controller = |next: u32| {
+                let mut out = next.to_le_bytes().to_vec();
+                out.extend(0u16.to_le_bytes());
+                floats(&mut out, &[1.0, 0.0, 0.0, 1.0]);
+                words(&mut out, &[target, u32::MAX]);
+                out
+            };
+            let mut colour_controller = controller(if linked_emittance { 7 } else { u32::MAX });
+            let target_colour = if shader_chain { 3u16 } else { 0 };
+            colour_controller.extend(target_colour.to_le_bytes());
+            let material = black_material(if property_chain { 6 } else { u32::MAX });
+            let mut shader = lit_shader_env(1 << 22, 1.0, 4);
+            if shader_chain {
+                shader[8..12].copy_from_slice(&6u32.to_le_bytes());
+            }
+            let bytes = nif(
+                &[
+                    ("BSFadeNode", node(0, &[1])),
+                    ("NiTriStrips", strips(1, &[2, 3], 5)),
+                    ("NiMaterialProperty", material),
+                    ("BSShaderPPLightingProperty", shader),
+                    ("BSShaderTextureSet", texture_set_block(&["body.dds", "", "lamp_g.dds"])),
+                    ("NiTriStripsData", square(0.0)),
+                    ("NiMaterialColorController", colour_controller),
+                    ("BSMaterialEmittanceMultController", controller(u32::MAX)),
+                ],
+                &["Root", "Torso"],
+            );
+            let file = NifFile::parse(&bytes, Some(&schema)).unwrap();
+            let dec = Decoded::new(&file, &bytes, &schema);
+            let mut sink = ActorGlowAssets::default();
+            let part = crate::actor::prepare_part_into(&mut sink, "actor.nif", Ok((file, bytes, dec)), &mut Vec::new()).unwrap();
+            let material = sink.materials.get(&part.shapes[0].material).unwrap();
+            assert_eq!(material.base.emissive, LinearRgba::BLACK);
+            assert_eq!(material.base.emissive_texture.is_some(), linked_emittance || shader_chain);
+        }
+    }
+
     /// #2841's gate end to end: a lit shader property with Environment_Mapping (bit 7)
     /// alone, decoded from a file, gives a material that binds the slot-4 cube and the
     /// slot-5 mask at the property's scale; with the window flag too it is a window shape;
@@ -3784,15 +4183,16 @@ mod bc5_material_tests {
         assert_eq!(material.base.reflectance, UNMASKED_SPECULAR);
         let base = material.base.base_color_texture.as_ref().unwrap();
         assert_eq!(images.get(base).unwrap().texture_descriptor.format, TextureFormat::Bc3RgbaUnormSrgb);
-        // The same ordinary DXT5 retains its mask, native bytes and normal convention.
-        let old = Props { textures: vec!["old.dds".into(), "old.dds".into()], specular: true, ..Default::default() };
+        // An ordinary DXT5 with a painted mask retains it, its native bytes and its normal
+        // convention (old.dds's all-255 alpha is no mask: `texture::FULL_MASK_MEAN`).
+        let old = Props { textures: vec!["old.dds".into(), "painted.dds".into()], specular: true, ..Default::default() };
         let (old_material, missing) = shape_material(&old, &mut triangle(), &mut cache, &owned.data, &mut images, None);
         assert!(missing.is_none());
         let old_normal = old_material.base.normal_map_texture.as_ref().unwrap();
         assert_eq!(old_material.base.specular_texture.as_ref(), Some(old_normal));
         assert_eq!(old_material.base.reflectance, 2.0);
         assert_eq!(images.get(old_normal).unwrap().texture_descriptor.format, TextureFormat::Bc3RgbaUnorm);
-        assert_eq!(images.get(old_normal).unwrap().data.as_deref(), Some([255; 16].as_slice()));
+        assert_eq!(images.get(old_normal).unwrap().data.as_deref(), Some(crate::texture::bc5_tests::PAINTED.as_slice()));
         // Tangent/UV admission remains in force even though decoding succeeded.
         let mut no_uv = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::MAIN_WORLD);
         no_uv.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]; 3]);
@@ -3893,5 +4293,46 @@ mod bc5_material_tests {
         assert!(!is_body_skin_shape(&Props { skin: true, ..Default::default() }, Some(r"textures\characters\male\headhuman.dds")));
         assert!(!is_body_skin_shape(&Props { skin: true, ..Default::default() }, Some(r"textures\characters\head\earshuman.dds")));
         assert!(!is_body_skin_shape(&Props::default(), Some(r"textures\characters\female\upperbodyfemale.dds")));
+    }
+
+    #[test]
+    fn physical_unauthored_roughness_calibrates_dry_desert_surfaces_and_spares_shiny() {
+        let base = Props { specular: true, ..Default::default() };
+        // Dry desert mineral/road/rock/wood surfaces floor at 0.84 even with legacy gloss=10.
+        assert_eq!(
+            physical_unauthored_roughness(&base, Some(r"textures\landscape\roads\asphalt01.dds"), AlphaMode::Opaque, false, 10.0),
+            0.84
+        );
+        assert_eq!(
+            physical_unauthored_roughness(&base, Some(r"textures\landscape\rocks\canyonrock02.dds"), AlphaMode::Opaque, false, 20.0),
+            0.84
+        );
+        assert_eq!(
+            physical_unauthored_roughness(&base, Some(r"textures\architecture\goodsprings\wood01.dds"), AlphaMode::Opaque, false, 10.0),
+            0.84
+        );
+        // General low-gloss opaque props floor at 0.76.
+        assert_eq!(
+            physical_unauthored_roughness(&base, Some(r"textures\clutter\crate01.dds"), AlphaMode::Opaque, false, 10.0),
+            0.76
+        );
+        // High-gloss metal, glass, env-mapped, blended, and unlit surfaces keep gloss_roughness.
+        let raw_30 = gloss_roughness(30.0);
+        assert_eq!(
+            physical_unauthored_roughness(&base, Some(r"textures\architecture\strip\metaltrim.dds"), AlphaMode::Opaque, false, 30.0),
+            raw_30
+        );
+        assert_eq!(
+            physical_unauthored_roughness(&base, Some(r"textures\landscape\roads\asphalt01.dds"), AlphaMode::Opaque, true, 10.0),
+            gloss_roughness(10.0)
+        );
+        assert_eq!(
+            physical_unauthored_roughness(&base, Some(r"textures\architecture\windowglass.dds"), AlphaMode::Blend, false, 10.0),
+            gloss_roughness(10.0)
+        );
+        assert_eq!(
+            physical_unauthored_roughness(&Props { unlit: true, ..base }, Some(r"textures\landscape\rocks\canyonrock02.dds"), AlphaMode::Opaque, false, 10.0),
+            gloss_roughness(10.0)
+        );
     }
 }

@@ -22,6 +22,9 @@ use std::sync::Arc;
 #[path = "carry/nav_presence.rs"]
 mod nav_presence;
 
+#[path = "carry/use_weapon_heading.rs"]
+mod use_weapon_heading;
+
 // ---- plugin builders ---------------------------------------------------------------
 
 fn sub(sig: &[u8; 4], data: Vec<u8>) -> Subrecord {
@@ -188,6 +191,11 @@ const R_SB_ALL: u32 = 0x894;
 const R_SB_WANDER: u32 = 0x895;
 const R_SB_OBJECTS: u32 = 0x896;
 const R_SB_OBJECTS_2: u32 = 0x897;
+// Two sandboxers near C whose only choice is an idle marker (IdleC; #5499).
+const P_SB_MARKERS: u32 = 0xF30;
+const N_SB_MARKERS: u32 = 0xF31;
+const R_SB_MARKERS_1: u32 = 0xF32;
+const R_SB_MARKERS_2: u32 = 0xF33;
 const R_SB_NOTHING: u32 = 0x898;
 const R_TO_CHAIR: u32 = 0x899;
 const R_SLEEP_C: u32 = 0x89A;
@@ -309,6 +317,7 @@ fn plugin_bytes() -> Vec<u8> {
         pack_with(P_SB_OBJECTS, "SandboxObjects", 0, SANDBOX, type_flags::NO_WANDERING | type_flags::NO_EATING | type_flags::NO_SLEEPING, (0, MARK_C, 450), None),
         pack_with(P_SB_NOTHING, "SandboxNothing", 0, SANDBOX, NO_OBJECTS | type_flags::NO_WANDERING, (0, MARK_C, 450), None),
         pack(P_TO_CHAIR, "TravelToChair", 0, TRAVEL, (0, CHAIR_C, 0), None),
+        pack_with(P_SB_MARKERS, "SandboxMarkersOnly", 0, SANDBOX, type_flags::NO_WANDERING | type_flags::NO_EATING | type_flags::NO_SLEEPING | type_flags::NO_FURNITURE | type_flags::NO_CONVERSATION, (0, MARK_C, 450), None),
         pack(P_SLEEP_C, "SleepInC", 0, SLEEP, (1, CELL_C, 0), None),
         pack(P_STEADY, "TravelToBInCombat", flags::MUST_REACH_LOCATION | flags::CONTINUE_DURING_COMBAT, TRAVEL, (0, MARK_B, 0), None),
         pack(P_SB_D, "SandboxInD", 0, SANDBOX, (0, MARK_D, 450), None),
@@ -350,6 +359,7 @@ fn plugin_bytes() -> Vec<u8> {
         npc(N_SB_ALL, "Idler", &[P_SB_ALL]),
         npc(N_SB_WANDER, "Wanderer", &[P_SB_WANDER]),
         npc(N_SB_OBJECTS, "Sitter", &[P_SB_OBJECTS]),
+        npc(N_SB_MARKERS, "Idler", &[P_SB_MARKERS]),
         npc(N_SB_NOTHING, "Statue", &[P_SB_NOTHING]),
         npc(N_TO_CHAIR, "ChairUser", &[P_TO_CHAIR]),
         npc(N_SLEEP_C, "Sleeper", &[P_SLEEP_C]),
@@ -454,6 +464,8 @@ fn plugin_bytes() -> Vec<u8> {
         placed(b"ACHR", R_SB_WANDER, "WandererRef", N_SB_WANDER, [10480.0, 10520.0, 0.0], None),
         placed(b"ACHR", R_SB_OBJECTS, "SitterRef", N_SB_OBJECTS, [10520.0, 10480.0, 0.0], None),
         placed(b"ACHR", R_SB_OBJECTS_2, "Sitter2Ref", N_SB_OBJECTS, [10520.0, 10520.0, 0.0], None),
+        placed(b"ACHR", R_SB_MARKERS_1, "Idler1Ref", N_SB_MARKERS, [10480.0, 10480.0, 0.0], None),
+        placed(b"ACHR", R_SB_MARKERS_2, "Idler2Ref", N_SB_MARKERS, [10560.0, 10480.0, 0.0], None),
         placed(b"ACHR", R_SB_NOTHING, "StatueRef", N_SB_NOTHING, [10450.0, 10450.0, 0.0], None),
         placed(b"ACHR", R_TO_CHAIR, "ChairUserRef", N_TO_CHAIR, [10050.0, 10050.0, 0.0], None),
         placed(b"ACHR", R_SLEEP_C, "SleeperRef", N_SLEEP_C, [10050.0, 10950.0, 0.0], None),
@@ -824,6 +836,55 @@ fn a_restrained_actor_stays_in_place_until_released() {
     assert!(dist(s.feet(R_TRAVEL), [5250.0, 5250.0, 50.0]) < 5.0);
 }
 
+/// A conversation with `actor`, open and between lines.
+fn open_conversation(s: &mut Sim, actor: u32) {
+    s.game.dialogue = Some(fnv_game::dialogue::Conversation { actor: FormId(actor), through: None, line: None, choices: Vec::new(), topic_list: false, lines: 0, then: None, ending: false });
+}
+
+/// Co-op: the world runs on behind a conversation, but its speaker stays where it is until the
+/// conversation closes, then goes on with its package (the reported bug: Sunny walked off in
+/// the middle of her own line).
+#[test]
+fn a_co_op_speaker_stays_in_place_until_the_conversation_closes() {
+    let f = fixture();
+    let mut s = sim(&f, &[R_TRAVEL]);
+    let start = s.feet(R_TRAVEL);
+    s.game.coop_game = true;
+    open_conversation(&mut s, R_TRAVEL);
+    s.run(30.0);
+    assert!(dist(s.feet(R_TRAVEL), start) < 1.0, "the speaker walked off in the middle of its conversation");
+    s.game.dialogue = None;
+    s.run(30.0);
+    assert!(dist(s.feet(R_TRAVEL), [5250.0, 5250.0, 50.0]) < 5.0, "and it goes on once the conversation closed");
+}
+
+/// Co-op: nobody pushes the speaker of a conversation: neither another actor's crowding
+/// (`Ai::keep_apart`) nor the player's push (`Ai::push`).
+#[test]
+fn a_co_op_speaker_is_not_pushed_apart_or_aside() {
+    let f = fixture();
+    let mut s = sim(&f, &[R_RADIUS, R_TO_CHAIR]);
+    s.run(30.0);
+    let actor = FormId(R_RADIUS);
+    s.game.coop_game = true;
+    assert!(s.ai.stands(&s.game, actor));
+    // Another actor on top of it.
+    let at = s.feet(R_RADIUS);
+    let other = FormId(R_TO_CHAIR);
+    s.ai.agents.get_mut(&other).unwrap().using = None;
+    s.ai.agents.get_mut(&other).unwrap().walker.space = s.ai.agents[&actor].walker.space;
+    // In a conversation the speaker stays, the other is moved all the way.
+    s.ai.agents.get_mut(&actor).unwrap().walker.feet = at;
+    s.ai.agents.get_mut(&other).unwrap().walker.feet = [at[0] + 1.0, at[1], at[2]];
+    open_conversation(&mut s, R_RADIUS);
+    for _ in 0..20 {
+        s.ai.keep_apart(&s.game, &s.nav, 0.5, &std::collections::HashSet::new());
+    }
+    assert_eq!(s.feet(R_RADIUS), at, "the speaker was pushed apart");
+    assert!(!s.ai.stands(&s.game, actor));
+    assert_eq!(s.ai.push(&mut s.game, &s.nav, actor, [6.0, 8.0]), 0.0, "the player's push does not move it");
+}
+
 /// A caller whose character movement carries an actor straight on along its heading
 /// (as the engine's character controller does on open ground).
 struct StraightOn;
@@ -996,7 +1057,7 @@ fn the_obstacle_poll_is_skipped_only_while_nothing_changed() {
         }
         skip
     };
-    let changed = |s: &mut Sim| s.ai.apply_obstacles(&s.game, &mut s.nav).map(|(c, _)| c);
+    let changed = |s: &mut Sim| s.ai.apply_obstacles(&mut s.game, &mut s.nav).map(|(c, _)| c);
     assert!(!in_line(&s), "never polled");
     // M3 stands enabled in the game: the first poll brings it in and cuts.
     assert_eq!(changed(&mut s), Some(vec![M3]));
@@ -1887,6 +1948,35 @@ fn a_patrol_walks_its_linked_references_in_order_once() {
     assert!(s.game.extra[&actor].package_goal_met);
 }
 
+/// #5912: a patrol that does not repeat and ends at furniture with no idle time sits there
+/// (Pvt. Morales and her bench at Camp McCarran) and stays; furniture at a point it walks
+/// on from without an idle time is passed by.
+#[test]
+fn a_patrol_ending_at_furniture_sits_there() {
+    let mut f = fixture();
+    for m in [M1, M3] {
+        f.refs.refs.get_mut(&FormId(m)).unwrap().base = FormId(CHAIR);
+    }
+    let mut s = sim(&f, &[R_PATROL]);
+    s.run(60.0);
+    let points: Vec<u32> = s.events(R_PATROL).iter().filter_map(|e| match e {
+        AiEvent::Arrived { patrol_point: Some(p), .. } => Some(p.0),
+        _ => None,
+    }).collect();
+    assert_eq!(points, vec![M1, M2, M3], "on past M1's chair");
+    let seats: Vec<Option<u32>> = s.events(R_PATROL).iter().filter_map(|e| match e {
+        AiEvent::Furniture { furniture } => Some(furniture.map(|f| f.0)),
+        _ => None,
+    }).collect();
+    assert_eq!(seats, vec![Some(M3)], "only the last point's chair");
+    let actor = FormId(R_PATROL);
+    assert_eq!(s.ai.agents[&actor].using, Some(FormId(M3)));
+    assert!(s.game.extra[&actor].package_goal_met);
+    // It stays seated.
+    s.run(60.0);
+    assert_eq!(s.ai.agents[&actor].using, Some(FormId(M3)));
+}
+
 #[test]
 fn a_patrol_without_allow_falls_takes_only_harmless_authored_drops() {
     use fnv_nav::record::{link_kind, EdgeLink};
@@ -2764,6 +2854,34 @@ fn a_sandboxer_sleeps_at_night_and_eats_at_mealtimes() {
     assert_eq!(s.ai.agents[&actor].sandbox.as_ref().unwrap().seatless_meal_choices(), 0);
 }
 
+#[test]
+fn scheduled_meals_keep_their_configured_duration_bounds() {
+    use fnv_ai::furniture::Eligibility;
+    use fnv_sim::settings::Setting;
+
+    let actor = FormId(R_SB_ALL);
+    for (hours, casual_scale) in [(0.51, 0.01), (1.99, 50.0)] {
+        let mut f = fixture();
+        for name in ["fsandboxmealdurationmin", "fsandboxmealdurationmax"] {
+            f.forms.settings.insert(name.into(), Setting::Float(hours));
+        }
+        let mut s = sim(&f, &[R_SB_ALL]);
+        s.game.world.change_setting("fSandboxDurationMultEating", Setting::Float(casual_scale)).unwrap();
+        set_clock(&mut s, 16.5, 5.7);
+        s.run(0.5);
+        let at = Place { space: C, pos: s.feet(R_SB_ALL) };
+        let mut sandbox = s.ai.agents.get_mut(&actor).unwrap().sandbox.take().unwrap();
+        let (start, rolled) = sandbox.times().1[1];
+        assert_eq!(rolled, hours);
+        let mut choose = |hour| {
+            set_clock(&mut s, hour, 5.7);
+            sandbox.next(&s.game, &s.nav, &BTreeMap::new(), actor, at, &mut Eligibility::default()).doing
+        };
+        assert_eq!(choose(start + hours - 0.01), Doing::Eating(Some(FormId(CHAIR_C))));
+        assert!(!matches!(choose(start + hours + 0.01), Doing::Eating(_)));
+    }
+}
+
 /// Run `seconds` of a meal window in which `actor` has no seat to eat on, checking each
 /// second that it is not eating (#2011); the choices it made meanwhile. Each of them is
 /// counted as a choice in a meal window with no free seat (`seatless_meal_choices`, what
@@ -3319,7 +3437,7 @@ fn a_fleeing_actor_runs_away_and_stays_at_its_spot() {
     s.game.awareness.tactics.settings = Some(GroupSettings { flee_normal: 400.0, ..GroupSettings::default() });
     fighting(&mut s, R_SB_NOTHING, threat);
     let now = s.game.time;
-    s.game.awareness.tactics.flights.insert(FormId(R_SB_NOTHING), Flight { from: FormId::PLAYER_REF, from_at: threat, since: now, spot: None, arrived: None });
+    s.game.awareness.tactics.flights.insert(FormId(R_SB_NOTHING), Flight { from: FormId::PLAYER_REF, from_at: threat, since: now, spot: None, arrived: None, forced: false });
     let before = dist(s.feet(R_SB_NOTHING), threat);
     s.run(4.0);
     let ev = s.events(R_SB_NOTHING);
@@ -3344,7 +3462,7 @@ fn a_fleeing_actor_takes_a_door_near_it() {
     let threat = [0.0, 0.0, 0.0];
     fighting(&mut s, R_TRAVEL, threat);
     let now = s.game.time;
-    s.game.awareness.tactics.flights.insert(FormId(R_TRAVEL), Flight { from: FormId::PLAYER_REF, from_at: threat, since: now, spot: None, arrived: None });
+    s.game.awareness.tactics.flights.insert(FormId(R_TRAVEL), Flight { from: FormId::PLAYER_REF, from_at: threat, since: now, spot: None, arrived: None, forced: false });
     s.run(1.0);
     let ev = s.events(R_TRAVEL);
     assert!(ev.iter().any(|e| matches!(e, AiEvent::Flee { how: FleeBy::Door { door }, .. } if door.0 == DOOR_A)), "{ev:?}");
@@ -4537,6 +4655,100 @@ fn use_weapon_sends_the_actor_to_its_place_and_back_to_its_package_after() {
     assert!(ev.iter().any(|e| matches!(e, AiEvent::WeaponUseOver)), "{ev:?}");
 }
 
+/// #7057: an actor put somewhere by a script (MoveTo, `Ai::relocate`) while a
+/// UseWeapon is still walking it to its stand sets off for the stand again from where it
+/// was put and gets there, rather than standing where it was put, held by the use.
+#[test]
+fn use_weapon_walks_to_its_stand_again_after_a_relocate_on_the_way() {
+    use fnv_script::vm::{ArgValue, Value};
+    let f = fixture();
+    let mut s = sim(&f, &[R_LONER]);
+    s.run(1.0);
+    let actor = FormId(R_LONER);
+    let opcode = s.game.data.table.by_name("UseWeapon").unwrap();
+    let ctx = fnv_game::functions::Ctx { unit: "test".into(), opcode, on: Some(actor), self_ref: Some(actor), action_ref: None, quest: None, inst: None, in_condition: false };
+    let r = |x: u32| ArgValue::Value(Value::Ref(x));
+    let n = |x: f64| ArgValue::Value(Value::Num(x));
+    s.game.call_function(&ctx, &[r(STAT), r(MARK_A), r(R_HERE), n(4.0), n(1.0), n(0.0), n(1.0)]);
+    s.run(1.0);
+    // On its way to MarkA, not there yet.
+    assert_eq!(s.ai.agents[&actor].activity, Activity::Travelling);
+    assert!(!s.game.weapon_use(actor).unwrap().in_place);
+    // MoveTo elsewhere in the cell, 300 units from MarkA.
+    s.game.set_actor_place(actor, Some(FormId(CELL_A)), [50.0, 350.0, 0.0], 0.0).unwrap();
+    s.ai.relocate(&mut s.game, actor);
+    s.run(10.0);
+    let ev = s.events(R_LONER);
+    let planned = ev.iter().filter(|e| matches!(e, AiEvent::WeaponUse { target, .. } if target.0 == R_HERE)).count();
+    assert_eq!(planned, 2, "the walk to the stand is planned again from where it was put: {ev:?}");
+    assert!(dist(s.feet(R_LONER), [350.0, 350.0, 0.0]) < 40.0, "{:?}", s.feet(R_LONER));
+    assert!(s.game.weapon_use(actor).unwrap().in_place, "in place at its stand, not stalled");
+    // Put elsewhere once in place, it is out of place until it has walked back.
+    s.game.set_actor_place(actor, Some(FormId(CELL_A)), [50.0, 350.0, 0.0], 0.0).unwrap();
+    s.ai.relocate(&mut s.game, actor);
+    s.run(1.0);
+    if let Some(w) = s.game.weapon_use(actor) {
+        assert!(!w.in_place, "walking back to its stand, it holds its shots");
+    }
+}
+
+/// #7057, the package-change path: an AI reset that keeps a script's UseWeapon
+/// (AddScriptPackage taking a finished package up again, an errand's reevaluation; not
+/// ResetAI, which ends the use) while it walks to its stand
+/// clears the walk; the walk to the stand is planned again and the actor gets there,
+/// rather than standing where the reset found it, held by the use.
+#[test]
+fn use_weapon_walks_to_its_stand_again_after_an_ai_reset_on_the_way() {
+    use fnv_script::vm::{ArgValue, Value};
+    let f = fixture();
+    let mut s = sim(&f, &[R_LONER]);
+    s.run(1.0);
+    let actor = FormId(R_LONER);
+    let opcode = s.game.data.table.by_name("UseWeapon").unwrap();
+    let ctx = fnv_game::functions::Ctx { unit: "test".into(), opcode, on: Some(actor), self_ref: Some(actor), action_ref: None, quest: None, inst: None, in_condition: false };
+    let r = |x: u32| ArgValue::Value(Value::Ref(x));
+    let n = |x: f64| ArgValue::Value(Value::Num(x));
+    s.game.call_function(&ctx, &[r(STAT), r(MARK_A), r(R_HERE), n(4.0), n(1.0), n(0.0), n(1.0)]);
+    s.run(1.0);
+    assert_eq!(s.ai.agents[&actor].activity, Activity::Travelling);
+    assert!(!s.game.weapon_use(actor).unwrap().in_place);
+    // The reset with no package to take up: the walk is cleared, the use stays.
+    s.game.extra.entry(actor).or_default().ai_reset = true;
+    s.run(10.0);
+    let ev = s.events(R_LONER);
+    let planned = ev.iter().filter(|e| matches!(e, AiEvent::WeaponUse { target, .. } if target.0 == R_HERE)).count();
+    assert_eq!(planned, 2, "the walk to the stand is planned again after the reset: {ev:?}");
+    assert!(dist(s.feet(R_LONER), [350.0, 350.0, 0.0]) < 40.0, "{:?}", s.feet(R_LONER));
+    assert!(s.game.weapon_use(actor).unwrap().in_place, "in place at its stand, not stalled");
+}
+
+/// #7057, the package-change path: a new package chosen while a script's UseWeapon walks
+/// the actor to its stand does not take the stand's place. The actor walks to the stand,
+/// not to the package's place, and only there is the use in place.
+#[test]
+fn use_weapon_keeps_its_stand_when_the_package_changes_on_the_way() {
+    use fnv_script::vm::{ArgValue, Value};
+    let f = fixture();
+    let mut s = sim(&f, &[R_LONER]);
+    s.run(1.0);
+    let actor = FormId(R_LONER);
+    let opcode = s.game.data.table.by_name("UseWeapon").unwrap();
+    let ctx = fnv_game::functions::Ctx { unit: "test".into(), opcode, on: Some(actor), self_ref: Some(actor), action_ref: None, quest: None, inst: None, in_condition: false };
+    let r = |x: u32| ArgValue::Value(Value::Ref(x));
+    let n = |x: f64| ArgValue::Value(Value::Num(x));
+    s.game.call_function(&ctx, &[r(STAT), r(MARK_A), r(R_HERE), n(4.0), n(1.0), n(0.0), n(1.0)]);
+    s.run(0.5);
+    assert_eq!(s.ai.agents[&actor].activity, Activity::Travelling);
+    // A package to the teacher's marker, (300, 200), off the way's end at MarkA.
+    s.game.extra.entry(actor).or_default().script_package = Some(FormId(P_TO_HEADING));
+    assert_eq!(s.game.evaluate_package(actor), Some(FormId(P_TO_HEADING)));
+    s.run(10.0);
+    let ev = s.events(R_LONER);
+    assert!(ev.iter().any(|e| matches!(e, AiEvent::Package { package: Some(p) } if p.0 == P_TO_HEADING)), "{ev:?}");
+    assert!(dist(s.feet(R_LONER), [350.0, 350.0, 0.0]) < 40.0, "at its stand, not the package's place: {:?}", s.feet(R_LONER));
+    assert!(s.game.weapon_use(actor).unwrap().in_place);
+}
+
 /// A melee use of UseWeapon (docs/design/use-weapon.md §3.1): standing on its own
 /// reference, the actor closes in on its target within the reach the engine set, stops
 /// there, and gives the closing in up when the use is over.
@@ -4600,6 +4812,27 @@ fn a_navmesh_disabled_under_a_walk_sends_the_actor_to_plan_again() {
     assert!(dist(s.feet(R_TRAVEL), [5250.0, 5250.0, 50.0]) < 5.0);
     assert!(s.game.extra[&actor].package_goal_met);
     assert_eq!(s.game.extra[&actor].ai_phase, Some(AiPhase::There));
+}
+
+/// EnableNavMesh on the navmesh that left a package out of reach: the package set aside
+/// may be chosen again at once, as after a door unlocked, not when its hour is up (#7051).
+#[test]
+fn a_navmesh_enabled_again_brings_back_the_package_set_aside() {
+    let f = fixture();
+    let mut s = sim(&f, &[R_TRAVEL]);
+    let actor = FormId(R_TRAVEL);
+    s.run(1.0);
+    assert_eq!(s.ai.agents[&actor].activity, Activity::Travelling);
+    s.game.nav_switches.navmeshes.insert(FormId(2), false);
+    assert_eq!(s.ai.apply_navmesh_switches(&mut s.game, &mut s.nav), Some(vec![actor]));
+    s.run(5.0);
+    assert!(s.game.extra.get(&actor).is_some_and(|e| e.package_blocked.contains_key(&FormId(P_TRAVEL_B))), "set aside");
+    // Enabled again: no longer set aside, the actor takes its package up afresh.
+    s.game.nav_switches.navmeshes.insert(FormId(2), true);
+    assert_eq!(s.ai.apply_navmesh_switches(&mut s.game, &mut s.nav), Some(vec![actor]));
+    assert!(s.game.extra[&actor].package_blocked.is_empty());
+    s.run(40.0);
+    assert!(dist(s.feet(R_TRAVEL), [5250.0, 5250.0, 50.0]) < 5.0, "{:?}", s.feet(R_TRAVEL));
 }
 
 /// What a sandboxer does is told to the game for GetCurrentAIProcedure
@@ -5301,6 +5534,27 @@ fn an_arriving_sandboxer_is_already_at_what_it_chose() {
     assert_eq!(a.using.is_some(), matches!(did[0], Doing::Sitting(_)));
 }
 
+/// One idle marker is one actor's: of two sandboxers put at their choice on the player's
+/// arrival, only one is on it (#5499: four of Vikki and Vance's residents put on one
+/// DefaultHumanIdleMarker), and it is kept for that one while it stands there.
+#[test]
+fn arriving_sandboxers_do_not_share_an_idle_marker() {
+    let f = fixture();
+    let mut s = sim(&f, &[R_SB_MARKERS_1, R_SB_MARKERS_2]);
+    let marker = [10500.0, 10250.0, 0.0];
+    let first = s.ai.arrive(&mut s.game, &s.nav, FormId(R_SB_MARKERS_1), &|_| true);
+    let second = s.ai.arrive(&mut s.game, &s.nav, FormId(R_SB_MARKERS_2), &|_| true);
+    let on = |s: &Sim, r: u32| dist(s.feet(r), marker) < 5.0;
+    assert!(on(&s, R_SB_MARKERS_1), "{first:?} {:?}", s.feet(R_SB_MARKERS_1));
+    assert!(!on(&s, R_SB_MARKERS_2), "both on the marker: {second:?}");
+    assert!(!doings(&s, R_SB_MARKERS_2).iter().any(|d| matches!(d, Doing::AtIdleMarker(_))), "{:?}", doings(&s, R_SB_MARKERS_2));
+    // Over the next minutes they never stand on it together.
+    for _ in 0..240 {
+        s.run(1.0);
+        assert!(!(on(&s, R_SB_MARKERS_1) && on(&s, R_SB_MARKERS_2)), "both on the marker");
+    }
+}
+
 #[test]
 fn an_arriving_patrol_that_goes_once_is_at_its_last_point() {
     let f = fixture();
@@ -5346,6 +5600,24 @@ fn an_actor_whose_walk_starts_away_from_the_player_is_left_to_the_low_process() 
     assert_eq!(s.ai.agents[&actor].walker.travelled, 0.0);
     // A near too (a room behind a door of the loaded cells): put there.
     assert!(s.ai.arrive(&mut s.game, &s.nav, actor, &|p| p.space == A || p.space == B).is_some());
+    assert!(dist(s.feet(R_TRAVEL), [5250.0, 5250.0, 50.0]) < 5.0);
+}
+
+/// #5771: an actor of a place loaded ahead behind a seamless door, the player still on
+/// this side, is put at its package's place only when its walk ends out of the player's
+/// sight: one whose walk ends where the player can see walks it, so nobody appears there.
+#[test]
+fn ahead_of_the_player_a_walk_ending_in_sight_is_walked_not_skipped() {
+    let f = fixture();
+    let mut s = sim(&f, &[R_TRAVEL]);
+    let actor = FormId(R_TRAVEL);
+    // In A, walking to B, where the player is: left where it is.
+    assert_eq!(s.ai.arrive_unseen(&mut s.game, &s.nav, actor, &|p| p.space == A, &|p| p.space != B), None);
+    assert!(dist(s.feet(R_TRAVEL), START) < 1.0);
+    assert_eq!(s.ai.agents[&actor].walker.travelled, 0.0);
+    // B out of sight: put there, as on arrival.
+    let arr = s.ai.arrive_unseen(&mut s.game, &s.nav, actor, &|p| p.space == A, &|p| p.space == B).expect("put at its place");
+    assert_eq!((arr.from.space, arr.to.space, arr.walks), (A, B, 1));
     assert!(dist(s.feet(R_TRAVEL), [5250.0, 5250.0, 50.0]) < 5.0);
 }
 
@@ -5632,7 +5904,7 @@ fn sandbox_interrupt_post_flee_and_search_do_not_complete_the_old_choice() {
                 s.game.awareness.tactics.posts.insert(actor, Post { at: [10200.0, 10600.0, 0.0], kind: PostKind::Flank, run: true });
             } else {
                 s.game.awareness.tactics.settings = Some(GroupSettings { flee_normal: 300.0, ..GroupSettings::default() });
-                s.game.awareness.tactics.flights.insert(actor, Flight { from: FormId::PLAYER_REF, from_at: threat, since: s.game.time, spot: None, arrived: None });
+                s.game.awareness.tactics.flights.insert(actor, Flight { from: FormId::PLAYER_REF, from_at: threat, since: s.game.time, spot: None, arrived: None, forced: false });
             }
         }
         let before = doings(&s, R_SB_OBJECTS).len();
@@ -6400,7 +6672,7 @@ fn lone_sandboxer(second_chair: bool) -> Fixture {
     }
     let cell = [record(b"CELL", CELL_C, &[sub(b"EDID", z("CellC"))]), group(CELL_C.to_le_bytes(), 6, &group(CELL_C.to_le_bytes(), 9, &refs))].concat();
     let top = |sig: &[u8; 4], body: &[u8]| group(*sig, 0, body);
-    fixture_of(
+    let mut fixture = fixture_of(
         [
             tes4(),
             top(b"GLOB", &globs),
@@ -6411,7 +6683,13 @@ fn lone_sandboxer(second_chair: bool) -> Fixture {
             top(b"CELL", &group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &cell))),
         ]
         .concat(),
-    )
+    );
+    // Keep rescan intervals fixed in the backoff tests so only object retries
+    // and their stages determine when another choice consumes randomness.
+    for name in ["iminsandboxrescanseconds", "imaxsandboxrescanseconds"] {
+        fixture.forms.settings.insert(name.into(), fnv_sim::settings::Setting::Int(10));
+    }
+    fixture
 }
 
 /// Cell C as squares of 100 with nothing between them.
@@ -6437,7 +6715,7 @@ fn way_to(s: &Sim, to: [f32; 3]) -> bool {
 }
 
 /// Run `seconds` and say when the sandbox's random numbers moved. In these fixtures the
-/// day never changes and a choice with nothing open draws none, so each time is one object
+/// day never changes and rescans use a fixed delay without a draw, so each time is one object
 /// chosen: a failed search for a way to it unless a walk or a use follows. This needs no
 /// count from the process-wide path probe.
 fn run_noting_choices(s: &mut Sim, seconds: f64) -> Vec<f64> {

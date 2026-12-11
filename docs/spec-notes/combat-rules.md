@@ -419,6 +419,21 @@ between them in the original [observed: owner playtest, #2739].
     takes a multiplier of 1.0 (`ProjectileStats::fall`, the same rule as Bouncy Mult's
     0). Its flight, its reach in VATS, an NPC's throw choice and the aim of the low arc
     all use it. A Missile of 0 still flies straight.
+  - **An NPC's lobbed shot.** A Securitron's grenade launcher (`WeapNVSecuritronLauncher`,
+    max range 2,000, spread 2) fires `SecuritronGrenadeProjectile`: a Missile of speed
+    2,000, gravity 1.5, range 10,000 [observed: FalloutNV.esm WEAP/PROJ DATA]. Fired along
+    the line to its target, it falls 0.5 × 1,030 × t² below it: about 130 units at 1,000
+    units out, 500 at 2,000, so it lands well short; in the original it lands on its
+    target [observed: player report, Freeside's Securitrons in both games]. A gunman whose
+    round gravity bends (not hitscan, not a beam, PROJ gravity × the world's above 0)
+    now launches it on the low arc through its aim point: for speed v, flat distance d,
+    height h above the launch point and gravity g, tan θ = (v² − √(v⁴ − g(g d² + 2 h
+    v²))) / (g d); beyond that reach (no root), at 45° towards it. Its spread is then
+    drawn around that direction as before [design: the same solution as a scripted weapon
+    use and an NPC's grenade throw; how the original chooses its angle is not known,
+    hypothesis: the low arc]. The flight's gravity is constant and its step averages the
+    velocity over each frame, so the solved arc is the arc flown, with no drag to match.
+    Other shots still go straight along the line.
 - **Explosions.**
   - Without Alt. Trigger, the explosion goes off on impact.
   - With it, a lobber bounces (× its bouncy multiplier, else `default_bounce`) and
@@ -757,6 +772,23 @@ Examples [observed, seed 1, skill 50, 100 HP target]:
   don't use the gun cycle.
   - A tap of Use swings on release (`fnv_combat::melee`). Holding Use for `power_hold`
     (0.4 s) starts a power attack [design].
+  - An **Automatic** melee weapon (WEAP flags: the Ripper, the Chainsaw, the Thermic
+    Lance) swings on the press. Their attack clips have an internal loop: the Ripper's
+    and the Chainsaw's `AttackSpin`, the Lance's `AttackSpin2` (`1hmattackspin.kf`:
+    `Fire` 0.433 s, `Loop` 0.600, end 0.867; `2hmattackspin.kf` and `2hmattackspin2.kf`:
+    `Fire` 0.267, `Loop` 1.0, end 1.533, both rigs) [observed: fnvtool combat form,
+    FalloutNV.esm; fnvtool nif decode, Fallout - Meshes.bsa]. `Fire` works like `Hit` and
+    starts the loop, `Loop` jumps back to it [documented: GECK wiki NiTextKeyExtraData].
+    So while Use is held the one swing keeps the blade out, its clip going round from
+    `Fire` to `Loop`, with a blow at `Fire` and then every 1 ÷ Fire Rate (1 s for all
+    three) [documented: GECK wiki, Weapons, Automatic: "Holding the attack button down
+    will cause the weapon to fire continuously", at Fire Rate shots a second; hypothesis:
+    that a melee weapon's blows follow Fire Rate, not each pass of the loop]. Let go, the
+    clip plays out from where it is (the pull back) with no further blow (#5805). An
+    automatic weapon whose clip has no such loop swings again each time the swing before
+    allows (its clip's next-attack key, else its end) (#5684). Its hold is never a power
+    attack [hypothesis, issue #5684: the hold is taken by the sustained attack; Power
+    Attack If Blocking still gives one].
   - **Combos.** An attack clip's `a:` text key names the attack group to play next,
     and its time is when the clip may be interrupted for it [documented: GECK wiki
     NiTextKeyExtraData: `a:R` plays AttackRight, `a:7` Attack7, a blank key a random
@@ -1228,6 +1260,10 @@ the player puts down. Code: `fnv_combat::mine` (rules), `nvf_play::mines` (in pl
   player's own mines never go off for the player. They spare the player's teammates too,
   which is a hypothesis: they are the player's side. `iProjectileMineShooterCanTrigger` is
   1 in the data, which the owner's rule overrides; what the setting does is open.
+  A creature flagged "Flies" never sets one off [documented: GECK wiki Animation Tab,
+  "floor projectiles like mines do not get triggered"]: cazadors, bloatflies, eyebots and
+  Mister Gutsies, ED-E among them, the flag read through a leveled list's pick or a "Use
+  Model/Animation" template (`Game::flies`; `functions::sets_off_mine`, #7360).
 - **Fuse** [owner 2026-10-19: the player's Explosives skill sets how long you have, about
   3 s nominal]: the PROJ timer × (0.35 + 0.65 × the Explosives of whoever set it off ÷
   100), never below `fMinesDelayMin` [design, #1659]. For the frag mine (timer 3) that is
@@ -1514,7 +1550,15 @@ bottles (quest `VCG02`, "Back in the Saddle"), which a shot neither counted nor 
     every shot that lands on a placed object.
   - [hypothesis] OnHit's subject is the attacking actor. That page gives a projectile
     reference for a ranged hit on a non-actor; we have no projectile references.
-  - Melee blows only strike actors so far (§10), so they run no object's blocks.
+  - A melee blow that meets no actor but strikes a placed object within its reach (the
+    ray straight ahead that shows the blow's impact) runs the object's OnHit blocks with
+    the attacker, its OnHitWith blocks with the weapon and the `OnHit` event handlers,
+    then its OnMagicEffectHit blocks for the weapon's object effect, and a destructible
+    object takes the blow's damage with no armour, as a shot's does [documented: GECK
+    wiki OnHit, on an object that is not a weapon the block runs when an actor hits it;
+    design: the shot's path]. Such a blow pushes nothing and does not wear the weapon
+    [design]. Only the player's blows do this; other actors' blows strike actors only
+    (§10). Mods rely on it: Forced Entry damages locks from `SetEventHandler "OnHit"`.
 - **`IsWeaponOut`** [documented: catalogue]: 1 while the actor has a weapon out; the
   value changes when the weapon is attached to the weapon node. The engine reports the
   player's (`WeaponAnim::ready`: drawn and in hand). No one reports other actors yet:
@@ -2204,3 +2248,9 @@ PROBE|w6d6p2_09_ammo_effects_equipped|dmg(std,hp,jhp)=0.00,0.00,0.00|spr(std,hp,
 PROBE|w6d6p2_11_explosion_perks_radius_and_defenses|n=6|b0=0.00|d0=0.00|tgh=75.00|htd=75.00|d100=75.00
 PROBE|w6d6_43_limb_damage_formula_and_small_frame|torso(loc=0,h=16.50,l=0.37,ec=99.6)|sf(h=16.50,l=0.37,ec=99.6)|head(loc=0,h=16.50,l=0.37,pc=100.0)
 ```
+
+
+### Code mod damage hook
+[design] After difficulty, immunity and conversation checks, before health and hit
+processing, `DamageInput { target: u32, attacker: option<u32>, weapon: option<u32>,
+base: f64 }` yields `DamageOutput { damage: f64 }`. Damage is nonnegative health points.

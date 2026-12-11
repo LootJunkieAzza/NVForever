@@ -142,6 +142,15 @@ them correctly.
   `_p` is judged by its header before it is loaded, so a refused one is never decoded or
   uploaded; one in an archive is judged by its own format once decoded [documented:
   `authored.rs` `orm_refusal`, `header_source`].
+- What the engine does with uncompressed members today, uncompressed 24-bit (`R8G8B8`)
+  among them [documented: nvf-assets `texture.rs` `dds_image_unguarded`, test
+  `uncompressed_24_bit_files_load_in_every_role_at_any_size`; `authored/tests.rs`
+  `uncompressed_24_bit_orm_and_normal_maps_apply_and_a_24_bit_height_map_is_refused`]: an
+  `_orm` in one of the colour layouts is drawn (above), at any size; an `_n` in one loads
+  as a three-channel normal map (X, Y, Z in red, green, blue, as BC7, BC1 and BC3 do) with
+  no warning, though the check refuses it; a `_p` in one is refused with one warning, as
+  the check refuses it. The rows of an uncompressed file are packed tight, whatever its
+  width (docs/spec-notes/dds.md §3).
 - [design] `_p` must be **unsigned**: signed BC4 (`BC4_SNORM`, FourCC `BC4S`) is refused,
   by `fnvtool pbr check` (an error) and by the engine (one warning; the rest of an authored
   set still applies). A height runs from 0 (lowest) to 1 (highest); a signed sample below 0
@@ -645,10 +654,15 @@ it acts only with Authored materials on, and changes no picture without a pack.
   component goes on once the first fill is on the GPU. The water mirror, the scope, the
   minigame views and the terminal have none. Under Physical lighting the run's state itself
   is on only where the mount has such a set (`engine/nvforever/src/reflection_sky.rs`
-  `run_switch`), since there the cube takes the world camera's environment map from the
-  sky's image-based light: every surface, authored or not, then takes the flat ambient and
-  authored materials alone the cube's reflection; without a pack the sky's light reaches
-  every surface (`docs/design/graphics-enhanced.md` §3.25, #5131).
+  `run_switch`), since there the cube takes the specular slot of the world camera's
+  environment map from the sky's image-based light, whose diffuse cube stays [design,
+  #5367]: every surface, authored or not, keeps the sky's diffuse light; authored materials
+  alone read the cube's reflection; every other surface (terrain and NIF materials that are
+  not authored, whose weight is 0 as above) takes the sky's linear diffuse cube along its
+  reflection as a blurred stand-in for the sky's specular light, never the cube's (the
+  physical light loop's pairing, `engine/nvforever/src/lights/reflection_gate.rs`
+  `PHYSICAL_PAIR_EDITS`). Without a pack the sky's light, diffuse and specular, reaches every
+  surface (`docs/design/graphics-enhanced.md` §3.25, #5131, #5367).
 - **Metallic.** [design] With the setting on, authored materials are built with metallic 1, so the
   ORM's blue acts, but the NIF fragment holds it at 0 in any view without a cube of its own
   on the GPU: the shader def `ENVIRONMENT_MAP` that Bevy sets from the view, and the view's
@@ -847,11 +861,37 @@ reflection); computed on the CPU from what the renderer already lights the room 
   the sun.
 - **Falls back** to stage 1's interior content exactly when no lamp reaches the box and the
   box is the default one.
+- **A probe for each room near the eye** [design, #6108]. With the camera's cube alone, every
+  authored surface reflected the room the eye stood in: looking from Hidden Valley's small,
+  lamp-lit corridor (room marker 000E3498) through the door into McNamara's large command
+  room (000E3499), the command room's metal floor and pillars showed the corridor's bright
+  box, and one step in they showed the command room's own dimmer one [observed 2026-12-11,
+  a local metallic set on the war room's textures; the player report of #6108]. In an
+  interior with room markers, the 8 room boxes nearest the eye (0 for a box holding it,
+  within 4096 units; Bevy's reflection probes per view) each get a light probe whose cube
+  is that room's analytic room: its own box, the lamps reaching it, seen from the eye moved
+  into the box (the nearest point of it from outside, the eye itself inside), so a room's
+  reflection does not jump when the eye crosses into it. A fragment inside a probe's box
+  reads that probe's cube, any other the camera's. Same refill steps, worker fills and fades
+  as the camera's cube; chosen by distance, not by view, so turning around makes none.
+  Not under Physical lighting, where the camera's cube is paired with the sky's diffuse cube
+  (`engine/nvforever/src/reflection_sky/room_probes.rs`).
 - **When it is written.** With a room or ground lamps, besides stage 1's steps: the eye moved
   64 units from the last fill, a box moved 32, another set of lamps, a lamp's colour past
   1/128 or its place or radius past 8. Indoors against outdoors, another interior cell,
   another room marker and a new sky dome profile refill at once, without the quarter-second
   wait. A room fill takes 6,144 level-0 texels x the lamps plus the filter.
+- **How a refill shows** [design, #6954]. A refill of the same place (the eye's 64-unit
+  step, the lamps, the box, the light) blends in from what the cube shows over half a
+  second of real time (smoothstep), the blend written each frame; a first fill, a new
+  camera or cube, indoors against outdoors, another interior cell and a new or lost dome
+  profile are shown at once. A view that pairs the cube under Physical lighting keeps it while a
+  refill is written (the texture shows the previous fill until then). Before, each refill
+  was shown in one frame and the pairing dropped for that frame, so authored surfaces'
+  reflections jumped and flashed the sky's specular as the eye moved [observed: the
+  owner's playtest 2026-12-08, a PBR maps pack, DLSS Performance, Physical lighting:
+  shimmer in motion, gone with Reflections on authored materials off; 25 fills in 90 s,
+  17 for the eye's step and 7 for the lamps].
 - **Where the fill runs** [design, owner 2026-11-22, #3238: the maintainer asked for the
   fill off the main thread, since on the main thread it took up to 4.89 ms (9 lamps, Doc
   Mitchell's house) up to four times a second while walking indoors]. The main thread
@@ -1253,3 +1293,11 @@ such as a model's clips driving a material's alpha. Its counts are per NIF shape
 engine's exit summary ("game height maps: N material builds draw a NIF's own height map")
 counts material builds, one per shape each time a model is built, so the two differ in
 size.
+
+### Mesh-terrain blend diagnostics
+
+[design] The ready summary counts every tracked shape even when per-shape
+diagnostics are disabled. Per-shape census rows and their cap notice are DEBUG
+events. Deduplication and formatting run only when DEBUG is enabled for the
+mesh-terrain blend module. The smoke scenarios that inspect these rows enable
+that module's DEBUG events explicitly.
