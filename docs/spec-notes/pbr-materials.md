@@ -39,7 +39,7 @@ These choices are settled; pack authors and later versions can rely on them.
 | Height maps (`_p`, parallax) | **implemented** (stage 4, below: "Height maps"). The game's own height slot (#2979) is drawn too, and a set's `_p` replaces it (below: "The game's own height maps") |
 | Height maps on the landscape's texture layers | **implemented** in source, off by default (#3322 stage 1, below: "Terrain layers: parallax"); seen running with the generated ground pack (test aid, 2026-11-22), not yet with a real pack |
 | Metallic | read with the ORM; acts where the view has a reflection cube while the setting Reflections on authored materials is on (`authored-reflections`, on by default, read at the start; `--graphics-only no-authored-reflections`), **held at 0** otherwise (section "Reflections on authored materials") |
-| The reflection cube captured from the scene (Reflect the scene) | **implemented** in source, off by default (#6035; below: "The captured scene"); seen running with the developer aid [observed: the main session's runs of 2026-12-05] |
+| The reflection cube captured from the scene (Reflections on authored materials: Scene) | **implemented** in source, not chosen by default (#6035; below: "The captured scene"); seen running with the developer aid [observed: the main session's runs of 2026-12-05] |
 | A pack validator (`fnvtool pbr check`, `fnvtool pbr selftest`) | **implemented** (`crates/fnvtool/src/pbr_check.rs`, docs/cli-contract.md `fnv.pbr.check/1`) |
 | A survey of an existing texture pack (`fnvtool pbr survey`) | **implemented** (`crates/fnvtool/src/pbr_survey.rs`, docs/cli-contract.md `fnv.pbr.survey/1`; below: "Surveying a pack") |
 
@@ -626,7 +626,9 @@ the cube's direct contribution, not a pixel comparison with the build before the
 which has not been made (water's own screen trace, for one, shows the authored pixels it
 reflects as they are now drawn). The setting Reflections on authored
 materials (`authored-reflections`, Graphics > Detail and Distance after Authored materials,
-on in both looks [design, owner 2026-11-21, #3237], `--graphics-only no-authored-reflections`) is read once at the start
+on in both looks [design, owner 2026-11-21, #3237], `--graphics-only no-authored-reflections`;
+since #6035 a list Off / Sky and room / Scene, on being Sky and room, the cube this section
+describes, and Scene the captured cube below) is read once at the start
 (`engine/nvforever/src/main.rs`, `engine/nvf-assets/src/reflection_cube.rs` `set_enabled`);
 it acts only with Authored materials on, and changes no picture without a pack.
 
@@ -763,28 +765,36 @@ it acts only with Authored materials on, and changes no picture without a pack.
   fragment, terrain, grass and tree leaves in a view with a cube: only the opted-in NIF
   fragment reads the cube, and only it compiles the metal base colour's lift.
 
-### The captured scene (Reflect the scene, #6035)
+### The captured scene (Reflections on authored materials: Scene, #6035)
 
-[design] With the setting Reflect the scene (`scene-reflections`, Graphics > Detail and
-Distance right after Reflections on authored materials, off in both looks, greyed while
-that row is off, `--graphics-only scene-reflections`, read once at the start like the rows
-above it: `engine/nvforever/src/main.rs`, `engine/nvforever/src/settings.rs`
-`scene_reflections_after_ini`), the world camera's cube holds the scene around the camera
-instead of the synthetic sky and room above. A second settings row rather than a change of
-Reflections on authored materials, the sun's shadows left out of the capture and the
-256-unit move are working choices that #6035 asks the maintainer about [design]. In a
-build with the developer aids `NVF_PLAY_DEBUG_SCENE_CUBE` overrides the row (`always`
-captures back to back, to measure the cost; `0` or `off` turns it off; any other value on)
-[documented: `engine/nvforever/src/scene_cube.rs` `run_mode`]. Without the row nothing of
-it is made: no camera, texture, render pass or changed shader [documented: `scene_cube.rs`
-`install`, which adds the plugin only when the row is on with both rows above it].
+[design] With the setting Reflections on authored materials on Scene (`authored-reflections`,
+a list Off / Sky and room / Scene; Sky and room in both looks, Scene chosen by none;
+`--graphics-only authored-reflections-scene`; read once at the start: `engine/nvforever/src/main.rs`,
+`engine/nvforever/src/settings.rs` `reflections_after_ini`, where an INI written while the
+row was a switch reads 1 as Sky and room), the world camera's cube holds the scene around
+the camera instead of the synthetic sky and room above. The maintainer's decisions
+(docs/design/graphics-enhanced.md §8.9): one row with a choice rather than a second row,
+since one cube fits a view; the sun's shadows left out of the capture in the first pull
+request, the main camera's cascades shared only if a picture pair shows the difference
+matters; the 256-unit move a constant, a quality step only if a measurement on an
+integrated GPU shows the capture's cost matters; projecting the cube onto the room indoors
+and anything screen-space later issues. In a build with the developer aids
+`NVF_PLAY_DEBUG_SCENE_CUBE` overrides the row (`always` captures back to back, to measure
+the cost; `0` or `off` turns it off; any other value on) [documented:
+`engine/nvforever/src/scene_cube.rs` `run_mode`]. Without Scene nothing of it is made: no
+camera, texture, render pass or changed shader [documented: `scene_cube.rs` `install`,
+which adds the plugin only for Scene with Authored materials on].
 
 - **Where.** [documented: `scene_cube.rs`] Only once the synthetic cube is filled and
   attached to the world camera, so only with a mount that has an `_orm` set and the
   reflection gate installed; until the first capture is filtered the synthetic cube stays
   bound, and a change of room shows it again until the new room is captured. Under
-  Physical lighting nothing is captured (one log line): there the cube and the sky's
-  image-based light share the environment map (#5367), and that path is left as it is.
+  Physical lighting nothing is captured (one log line) and Scene reflects as Sky and room
+  does: there the world camera's environment map is the sky's diffuse image-based light
+  paired with the synthetic cube's specular (#5367, #6124; `engine/nvforever/src/physical_ibl.rs`
+  `select_specular_map`, `engine/nvf-assets/src/reflection_cube.rs` `attach_one`), which
+  would replace a bound capture's specular. Pairing the capture with the sky's light instead
+  is a later step [design].
 - **What is captured.** [documented: `scene_cube.rs`] A camera of its own at the world
   camera's position draws the six faces of a 128 x 128 cube, one face a frame, into an HDR
   picture (no tone mapping, no dither, no multisampling, no post effects) that the render
@@ -877,7 +887,7 @@ it is made: no camera, texture, render pass or changed shader [documented: `scen
   the later step. The left-out things above; the original's own environment-mapped shapes
   are drawn as the main view draws them.
 - **What the runs showed.** [observed: the main session's runs of 2026-12-05, with the
-  developer aid before the row existed, a pack mounted] In Goodsprings and in the Vault 21
+  developer aid before the setting existed, a pack mounted] In Goodsprings and in the Vault 21
   gift shop the first capture finished 9 frames after it started, the cube was bound, the
   settle capture followed, with no errors in the log. With test metals made perfect mirrors
   the reflection showed the room, the ground and the sky at about the scene's own
@@ -889,15 +899,17 @@ it is made: no camera, texture, render pass or changed shader [documented: `scen
   (authored, no cube) and mirrors then show orange: an artefact of the debug view, not of
   the feature.
 - **Checking it.** The smoke scenario `scene-reflections-capture` (the generated sets of
-  `authored-reflections-sky`, the three rows pinned on): the capture's start, its binding
+  `authored-reflections-sky`, Authored materials and the reflections' Scene pinned on): the capture's start, its binding
   (once: a fade does not bind again) and the exit summary, no fall-back. Unit tests in
   `scene_cube.rs`: each face's camera looks where Bevy reads that face's texels (against
   `reflection_cube::world_direction`), the start rules and their rate (no move captures
   indoors, a new box, the light's steps and interval, the outdoor rules), the indoor
   capture point (eye height, inside the box, short of a hit), the fade (a room's
   first capture at once, start, progress, completion only once the render world wrote it,
-  no capture during a fade, a room change during one, the cost mode at once), the row's
-  default and its needs, and that off nothing is registered.
+  no capture during a fade, a room change during one, the cost mode at once), the default
+  choice and Scene's needs, and that without it nothing is registered. In `settings.rs` and
+  `graphics.rs`: the row's three choices, the older on/off read as Sky and room and Off at
+  the start too, and the command line's words.
 
 ## Metal base colour
 
