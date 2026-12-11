@@ -1496,7 +1496,8 @@ pub fn strip_containers_of(data: &GameData) -> BTreeSet<FormId> {
 /// One weapon check in the data: a script result that puts the player's items of a form type
 /// into a container (`player.RemoveAllTypedItems <container> .. <type> <exception list>`),
 /// as the Strip casinos' guards do. `parts` are its calls in source order: calls of one type
-/// are alternatives (the guard's `if Sneak >= 50` list first, the other list last), calls of
+/// are alternatives (the list picked when the player's Sneak is high first, the other list
+/// last), calls of
 /// different types all apply [hypothesis: read from the load order's scripts by
 /// `weapon_checks_of`, not checked in play; docs/spec-notes/coop-weapon-check.md].
 #[derive(Debug, Clone, PartialEq, Eq)]
