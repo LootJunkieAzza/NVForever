@@ -5572,7 +5572,9 @@ fn drive_body(
     }
 
     let script_scale = sim.as_deref().and_then(|s| s.script_scale(FormId::PLAYER_REF.0)).unwrap_or(1.0).max(nvf_play::sim::MIN_DRAWN_SCALE);
-    let third_view = control.third_person_view();
+    // From outside in a co-op revive too, the view held in first person meanwhile
+    // (`PlayerKnockdown::camera_outside`): no first-person arms at the eye.
+    let third_view = knock.third_person_view(&control);
     if seat.seated && furniture.0.is_none() {
         // Vehicle-mounted seat without a furniture animation clip: suppress the headless
         // first-person own-body rig so it never stands awkwardly on the vehicle chassis.
