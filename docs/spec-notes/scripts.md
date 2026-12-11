@@ -1156,7 +1156,9 @@ stayed at its -1 sentinel, leaving its execution boundary unresolved.
 In quest `MenuMode` with a message box open, the start count stayed at 0
 through 120 capture loops. After dismissal and return to gameplay the count
 was 1 and the effect read the marker 4 written after the cast.
-[Capture job, fixture sources and recorded results](https://github.com/jojokengly/NVForever/tree/432bda03eaf0c6fd5b683e8e87eda45eff7b0b88).
+The capture job is
+[`quest_self_cast_timing.steps.json`](../../tools/capture/jobs/v11/quest_self_cast_timing.steps.json).
+See the [fixture sources and recorded results](https://github.com/jojokengly/NVForever/tree/432bda03eaf0c6fd5b683e8e87eda45eff7b0b88).
 
 [hypothesis, #5470] NVForever applies direct quest `GameMode` player self-casts
 when the calling block returns, before running any later block in the same
