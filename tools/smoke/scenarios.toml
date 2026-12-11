@@ -42663,6 +42663,24 @@ forbid = [
 ]
 
 [[scenario]]
+name = "ultra-luxe-comps-each-level"
+source = "issue #7219 (player report: the Ultra-Luxe floor manager gave no winnings comps), docs/spec-notes/blackjack.md §4 \"The winnings quest\": each comp line's end script stops VCasinoCompsUltraLuxe (0x00160301) and no script starts it again, so the engine starts the casino's winnings quest (CSNO DATA casino_winnings_quest) while the winnings level is 1 or more (fnv_game::casino::start_winnings_quest): the White Glove floor manager comes with Small Fry at 3,750 net chips and again with Big Winner at 7,500"
+note = "SetCasinoWinnings (JohnnyGuitar) on UltraLuxeCasinoData (max winnings 15000) sets the level as a round would: 3750 is level 1, 7500 level 2. The quest script (SCPT 0x001614D4) gives the floor manager (VMS18WhiteGloveFloorManagerREF) his Dialogue package UltraLuxeFloorManagerDialoguePackage at each level; the comp lines are GREETING INFOs 001602FB (Small Fry) and 001602FC (Big Winner)"
+areas = ["casino", "dialogue", "quests", "scripts"]
+paths = ["crates/fnv-game/src/casino.rs", "crates/fnv-game/src/nvse_itr1.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "6:setcasinowinnings UltraLuxeCasinoData 3750;6.3:close;70:setcasinowinnings UltraLuxeCasinoData 7500;70.3:close" }
+args = ["--cell", "ULCasino", "--play", "--hour", "21", "--no-voice", "--no-messages"]
+run_seconds = 140
+expect = [
+  { re = 'VMS18WhiteGloveFloorManagerREF says \[GREETING\] 0x001602FB ', label = "the floor manager comes with the Small Fry comp at level 1" },
+  { re = 'casino: UltraLuxeCasinoData at winnings level 2: its winnings quest VCasinoCompsUltraLuxe starts', label = "level 2 starts the winnings quest again after the Small Fry line stopped it" },
+  { re = 'VMS18WhiteGloveFloorManagerREF says \[GREETING\] 0x001602FC ', label = "he comes again with the Big Winner comp at level 2" },
+]
+forbid = [
+  { text = "panicked", label = "a panic" },
+]
+
+[[scenario]]
 name = "wrangler-dealers-stay-at-markers"
 source = "#7147 (reports R-X6LQ6R98, R-4SNSC5CU): the Atomic Wrangler's dealers run repeatable Patrol packages of two points, one a dealer marker FURN with no patrol idle time: AtomicWranglerDealer2REF (0x00161506) on VWranglerRouletteDealerDealPackage from NVRouletteDealerMarker01 0x00161507 to the Roulette Table 0x00119E7E, AtomicWranglerDealerREF (0x0011A4EC) on VWranglerBlackjackDealerDealPackage from XMarkerHeading 0x00173987 to DealerMarker01 0x00161504 [observed: FalloutNV.esm]; a patrol that goes round stays on furniture without idle time (fnv_ai::carry::Ai::arrived) [hypothesis; observer check 7147-wrangler-dealers-stand-at-marker]"
 note = "Before the fix each dealer walked between its two points for ever (`walks to ... (patrol point 0x00161507)`, then `(patrol point 0x00119E7E)`) and never used its marker."
