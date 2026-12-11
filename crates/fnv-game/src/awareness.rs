@@ -1531,8 +1531,11 @@ impl Game<'_> {
         // Knockout and other temporary attack restrictions can empty the target list.
         // A script's order lives separately so a later detection can resume the fight.
         let mut forced = std::mem::take(&mut self.awareness.forced);
+        // A restrained actor's own orders go (#7362); one against a restrained target stays
+        // (StartCombat may target it, #4990).
+        let restrained = |g: &Self, r: FormId| g.extra.get(&r).is_some_and(|e| e.restrained);
         forced.retain(|&(actor, target)| {
-            self.present(actor) && !self.is_dead(actor) && !self.is_fixture(actor) && !self.combat_disabled(actor)
+            self.present(actor) && !self.is_dead(actor) && !self.is_fixture(actor) && !self.combat_disabled(actor) && !restrained(self, actor)
                 && (target == FormId::PLAYER_REF || self.present(target)) && !self.is_dead(target)
         });
         self.awareness.forced = forced;
@@ -1549,8 +1552,11 @@ impl Game<'_> {
             }
             // A fixture or combat-disabled actor keeps no targets or alarms, from whatever
             // gave them (an ally's call, a hit, a crime): it stays Normal
-            // (`Game::is_fixture`, `Game::combat_disabled`, issue #2431).
-            if self.is_fixture(id) || self.combat_disabled(id) {
+            // (`Game::is_fixture`, `Game::combat_disabled`, issue #2431). So does a
+            // restrained one: SetRestrained 1 on a combatant ended its combat, IsInCombat 0
+            // from the next sample [observed: captures run15b_t1 and run15b_t2,
+            // actor-behaviour.md] (#7362).
+            if self.is_fixture(id) || self.combat_disabled(id) || restrained(self, id) {
                 if let Some(a) = self.awareness.actors.remove(&id).filter(|a| a.state != State::Normal) {
                     self.awareness.changes.push(Change { actor: id, from: a.state, to: State::Normal, time: now, about: None, cause: None, at: None, value: None });
                 }
