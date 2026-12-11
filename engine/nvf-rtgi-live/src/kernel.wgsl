@@ -695,6 +695,18 @@ fn clear_from_lift(start: vec3<f32>, l: f32, to: vec3<f32>) -> bool {
     return clear_window(start, d, begin, last);
 }
 
+// A directional's shadow ray from `start`, lifted `l` off a surface, along `toward` to no end (FAR, past every corner;
+// trace.rs `sees_towards`): stopped from `past_half_lift` on, as a lamp's. Of a length of 1e-6 at least and half a
+// lift of 0.2 at most (100,000, the corners' limit) the window starts by 2e5, before FAR; a `near` past FAR, for
+// looking into differences, traces nothing rather than a window that starts past its end. The solver has no FAR there.
+fn clear_towards_from_lift(start: vec3<f32>, l: f32, toward: vec3<f32>) -> bool {
+    let begin = past_half_lift(l, max(length(toward), 1e-6));
+    if begin > FAR {
+        return true;
+    }
+    return clear_window(start, toward, begin, FAR);
+}
+
 // Whether a triangle is one of a list's.
 fn listed(tri: u32, list: vec2<u32>) -> bool {
     for (var k = 0u; k < list.y; k++) {
@@ -905,16 +917,7 @@ fn gather(at: vec3<f32>, first: u32, step: u32, list: vec2<u32>, shade: bool) ->
                         continue;
                     }
                     shadows += 1u;
-                    rayQueryInitialize(&sq, scene, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, 0xffu, p.near, FAR, start, as_rays_go(toward)));
-                    while rayQueryProceed(&sq) {
-                        let c = rayQueryGetCandidateIntersection(&sq);
-                        if c.kind == RAY_QUERY_INTERSECTION_TRIANGLE {
-                            if solid(number(c.geometry_index, c.primitive_index), weights(c.barycentrics)) {
-                                rayQueryConfirmIntersection(&sq);
-                            }
-                        }
-                    }
-                    if rayQueryGetCommittedIntersection(&sq).kind == RAY_QUERY_INTERSECTION_NONE {
+                    if clear_towards_from_lift(start, l, toward) {
                         sunlit += add;
                     }
                 }

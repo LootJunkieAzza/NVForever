@@ -438,26 +438,34 @@ impl PreparedScene {
         self.bvh.any(r, 0.0, far, |m| self.solid(m))
     }
 
-    /// Whether the open segment from a hit (leaving on the side of `n`) to `to` is free; both
-    /// ends are drawn in by [`lift`]. Nor is it stopped within half the lift of its start: where
-    /// the hit was rounded onto an edge or a corner, a neighbouring surface's plane passes through
-    /// the start, and the sign of its distance there, about 0, is a rounding's that another tracer
-    /// (the GPU kernel's triangle test) may take the other way. The surface left is a whole lift
-    /// off, or more along a segment that goes back through it, and still stops it.
-    pub fn sees(&self, p: V3, n: V3, to: V3) -> bool {
+    /// Whether a shadow ray from a hit at `p`, leaving on the side of `n` from `p + n lift(p)` along `d`, is free up to
+    /// `far` in units of `d`. It is not stopped within half the lift of its start (#7336): where the hit was rounded
+    /// onto an edge or a corner, a neighbouring surface's plane passes through the start, and the sign of its distance
+    /// there, about 0, is a rounding's that another tracer (the GPU kernel's triangle test) may take the other way. The
+    /// surface left is a whole lift off, or more along a ray that goes back through it, and still stops it. The rule
+    /// of both kinds of shadow ray, [`PreparedScene::sees`] and [`PreparedScene::sees_towards`] (kernel.wgsl
+    /// `past_half_lift`).
+    fn free_from_lift(&self, p: V3, n: V3, d: impl FnOnce(V3) -> V3, far: impl FnOnce(f32) -> f32) -> bool {
         let l = lift(p);
         let from = p + n * l;
-        let d = to - from;
+        let d = d(from);
         let length = d.length().max(1e-6);
-        !self.bvh.any(&Ray::new(from, d), 0.5 * l / length, 1.0 - lift(to) / length, |m| self.solid(m))
+        !self.bvh.any(&Ray::new(from, d), 0.5 * l / length, far(length), |m| self.solid(m))
+    }
+
+    /// Whether the open segment from a hit (leaving on the side of `n`) to `to` is free; both
+    /// ends are drawn in by [`lift`]. Nor is it stopped within half the lift of its start
+    /// ([`PreparedScene::free_from_lift`]).
+    pub fn sees(&self, p: V3, n: V3, to: V3) -> bool {
+        self.free_from_lift(p, n, |from| to - from, |length| 1.0 - lift(to) / length)
     }
 
     /// Whether nothing is in the way from a hit (leaving on the side of `n`) towards a source at no distance along
     /// `to_source`: a directional's shadow ray (the exterior window's sun, [design] #3009), drawn out by [`lift`] at
-    /// the hit as [`PreparedScene::sees`] is, to no end. Any surface stops it, either side, as a lamp's.
+    /// the hit as [`PreparedScene::sees`] is, to no end. Any surface stops it, either side, as a lamp's, but none within
+    /// half the lift of its start ([`PreparedScene::free_from_lift`]).
     pub fn sees_towards(&self, p: V3, n: V3, to_source: V3) -> bool {
-        let from = p + n * lift(p);
-        !self.blocked(&Ray::new(from, to_source), f32::INFINITY)
+        self.free_from_lift(p, n, |_| to_source, |_| f32::INFINITY)
     }
 
     /// Whether nothing is on the segment, its ends included: both are drawn out by [`lift`]. Two equal ends
@@ -626,6 +634,36 @@ pub mod tests {
         assert!(seen_from_0(&w, inside, n, lamp) && w.sees(inside, n, lamp));
         let on = V3::new(60100.0, 2090.0, -40011.79);
         assert!(w.sees(on, n, lamp));
+    }
+
+    /// A directional's shadow ray as it was before half the lift of its start was left out (#7336): from 0.
+    fn towards_from_0(w: &PreparedScene, p: V3, n: V3, to_source: V3) -> bool {
+        !w.blocked(&Ray::new(p + n * lift(p), to_source), f32::INFINITY)
+    }
+
+    /// The same edge of a ceiling and a wall as above, with a directional's shadow ray instead of a lamp's segment
+    /// (`sees_towards`, the window's sun). Of the hit a step of f32 (1/256 at 60,100) past the wall's plane the start
+    /// is (60,100.0039, 2,089.7596, -40,011.79), lift(p) = 4e-6 x 60,100.0039 = 0.2404. Towards (-0.6, -0.8, 0), about
+    /// 1 long, the ray crosses the wall's plane after 0.00390625 / 0.6 = 0.00651 at y = 2,089.7596 - 0.8 x 0.00651 =
+    /// 2,089.7544, inside the wall (y 1,910..2,090, z -40,120..-39,880): from 0 that stops it; half the lift, 0.1202 /
+    /// 1 = 0.1202, leaves it out, and the ray goes on down and away from both, to no end. A step inside the wall it
+    /// never crosses the plane, and on it the answer is free whatever the triangle test's sign. Up and away, towards
+    /// (0.6, 0.8, 0), the ceiling the hit is on is met after 0.2404 / 0.8 = 0.3005 (at x = 60,100.0039 + 0.6 x 0.3005
+    /// = 60,100.18, on it), beyond 0.1202, and still stops it.
+    #[test]
+    fn a_neighbour_through_or_a_step_past_the_start_does_not_stop_a_suns_ray() {
+        let rectangle = |corners: [[f32; 3]; 4]| (Mesh { positions: corners.to_vec(), indices: vec![0, 1, 2, 0, 2, 3], ..Mesh::default() }, SAME, Material::default());
+        let ceiling = rectangle([[59900.0, 2090.0, -40120.0], [60200.0, 2090.0, -40120.0], [60200.0, 2090.0, -39880.0], [59900.0, 2090.0, -39880.0]]);
+        let wall = rectangle([[60100.0, 1910.0, -40120.0], [60100.0, 1910.0, -39880.0], [60100.0, 2090.0, -39880.0], [60100.0, 2090.0, -40120.0]]);
+        let w = prepared(scene(vec![ceiling, wall], Vec::new()), 1);
+        let (p, n, sun) = (V3::new(60100.0 + 1.0 / 256.0, 2090.0, -40011.79), V3::new(0.0, -1.0, 0.0), V3::new(-0.6, -0.8, 0.0));
+        assert!(p[0] > 60100.0 && lift(p) > 0.24 && lift(p) < 0.2405 && (sun.length() - 1.0).abs() < 1e-6);
+        assert!(!towards_from_0(&w, p, n, sun) && w.sees_towards(p, n, sun));
+        let inside = V3::new(60100.0 - 1.0 / 256.0, 2090.0, -40011.79);
+        assert!(towards_from_0(&w, inside, n, sun) && w.sees_towards(inside, n, sun));
+        assert!(w.sees_towards(V3::new(60100.0, 2090.0, -40011.79), n, sun));
+        let up = V3::new(0.6, 0.8, 0.0);
+        assert!(!towards_from_0(&w, p, n, up) && !w.sees_towards(p, n, up));
     }
 
     /// A lamp a lift and a quarter from the start: of a start and a lamp lift of 0.01 the segment is 0.0125 long, its
