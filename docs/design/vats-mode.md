@@ -1265,3 +1265,24 @@ ends it where it is, its explosion going off there as the player's (`Combat::sho
 With Mines Too, an armed mine lying in the world is marked as a placed object (§20) and
 the shot sets it off as any destructible. The classic style's target list still holds
 actors only.
+
+## 22. Real time (2026-12-10, a first version for review)
+
+A third V.A.T.S. style, "Real Time" on the settings page (`vats-style = Real Time`, test aid
+`NVF_PLAY_TEST_VATS_STYLE=realtime`) [design: the fork owner 2026-12-10: the classic limb
+highlight, aiming with the mouse or right stick, no marking, a percentage based auto aim,
+movement enabled]. `nvf_play::vats_mode::realtime` holds it.
+
+- V with a gun in hand turns it on, V again or B on a controller off (and putting the gun
+  away, another weapon, a menu, a script's lock on fighting, death). The mode stays off
+  meanwhile: the world runs at its own speed, the player moves and aims as always, and no
+  control is held back.
+- The actor under the crosshair, else the nearest within `PREVIEW_CONE` (§17.5's preview),
+  has one part lit: the one under the crosshair, else the one nearest the crosshair's line.
+  It is lit with the classic style's highlight (nvforever `vats_highlight`) and its chance
+  (§17) is drawn on it as the one label. Other co-op players are never lit.
+- A fresh pull of the trigger with a part lit, the weapon ready to fire and the attack's AP
+  (`Combat::vats_weapon`'s cost after the Action Point Cost perks) is rolled on the shown
+  chance (§17.4) and goes out as a marked shot does: straight at the part on a hit, wide of
+  it on a miss; the AP are spent. Without a part lit, or without the AP, the pull is an
+  ordinary shot. Guns only (single shots and bursts) in this first version.

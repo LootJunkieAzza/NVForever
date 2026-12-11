@@ -27,10 +27,14 @@ pub enum VatsStyle {
     Classic,
     /// NVForever's own slow-time mark and fire (docs/design/vats-mode.md).
     DeadEye,
+    /// Real-time V.A.T.S.: the world runs on and the player moves; the limb nearest the
+    /// crosshair is lit with its chance, and a pull of the trigger auto-aims at it on that
+    /// chance (docs/design/vats-mode.md §22) [design: the fork owner 2026-12-10].
+    RealTime,
 }
 
 impl VatsStyle {
-    pub const ALL: [VatsStyle; 2] = [VatsStyle::Classic, VatsStyle::DeadEye];
+    pub const ALL: [VatsStyle; 3] = [VatsStyle::Classic, VatsStyle::DeadEye, VatsStyle::RealTime];
 
     /// The style's name on the settings page and in NVForever.ini [design: NVForever's own
     /// words. The slow-time style's is not the name of the mechanic it is modelled on,
@@ -40,6 +44,7 @@ impl VatsStyle {
         match self {
             VatsStyle::Classic => "Classic",
             VatsStyle::DeadEye => "Mark and Fire",
+            VatsStyle::RealTime => "Real Time",
         }
     }
 
@@ -50,6 +55,7 @@ impl VatsStyle {
         match n.as_str() {
             "classic" => Some(VatsStyle::Classic),
             "markandfire" | "deadeye" => Some(VatsStyle::DeadEye),
+            "realtime" | "rtvats" => Some(VatsStyle::RealTime),
             _ => None,
         }
     }
@@ -310,7 +316,7 @@ pub fn register(app: &mut App) {
             // (0000017D) and `HelpVATS2`, whose names are "V.A.T.S." and "V.A.T.S. --
             // Advanced" (`fnvtool esm inventory`); #1740, LEGAL.md]; "style" is ours.
             label: "V.A.T.S. style",
-            note: "What the V.A.T.S. key starts. Classic: the world stops and you pick body parts to hit. Mark and Fire: time runs very slowly while you mark targets.",
+            note: "What the V.A.T.S. key starts. Classic: the world stops and you pick body parts to hit. Mark and Fire: time runs very slowly while you mark targets. Real Time: time runs on and you move; the limb nearest your crosshair shows its chance, and a shot auto-aims at it.",
             switches: "",
             get: |_| false,
             set: |_, _| {},
