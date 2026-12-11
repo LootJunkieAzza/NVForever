@@ -369,6 +369,19 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
 - Command-line switches: `--no-true-iron-sights`
 - Registered in `engine/nvforever/src/settings.rs`
 
+### `aim-down-sights`: Aim down sights
+
+- On the page: Hold: aim while the Block control is held, as in the original. Toggle: with a
+  gun out, a press aims and the next stops; blocking stays held.
+- In full: Hold (the default): you aim down the sights while Block (right mouse button, left
+  trigger) is held, as in the original. Toggle: with a gun drawn, a press of Block aims and
+  the next press stops. The aim also stops by itself when the weapon is put away or swapped,
+  when you sprint, open the weapon wheel or V.A.T.S., a menu, a conversation or the Pip-Boy,
+  or a script takes your controls; a reload keeps it. Blocking with a melee weapon or your
+  fists stays held either way. A controller's own Toggle row on the mobile port toggles its
+  aim already, so this one leaves a controller's aim alone there.
+- Registered in `engine/nvf-play/src/control.rs`
+
 ### `first-person-body`: Body in first person
 
 - On the page: On: in first person you see your own body and legs when you look down. Off:
@@ -2276,11 +2289,12 @@ graphics preset leaves the switch off. Enhanced turns it on.
   and fade away as the sun rises. A lamp that is switched off, or disabled by the game,
   shows none. Sprites only: nothing is lit and no shadow is cast. Off in both presets; not
   in the original. Outdoors only. Under Physical lighting (`physical-pbr`) the reach is
-  24 cells and at most 600 glows are drawn, with a core peak of 1.95 in place of 1.0, added
-  to the picture as linear light so bright cores feed the bloom, and far glows (35,000 to
-  82,000 units) drawn wider and softer [design: look and budget choices of ours,
-  `distant_lights.rs` `Limits::PHYSICAL`]. Twice the reach is about four times the cells
-  read and drawn from.
+  24 cells and at most 1,400 glows are drawn, with a core peak of 4.8 in place of 1.0, added
+  to the picture as linear light so bright cores feed the bloom: each glow a tight core
+  with a glare skirt that widens in haze, towns under a wide soft dome, brighter models
+  brighter, flickering lights crackling and far ones twinkling a little [design: look and
+  budget choices of ours, `distant_lights.rs` `Limits::PHYSICAL`]. Twice the reach is about
+  four times the cells read and drawn from.
 - Command-line switches: `--graphics`, `--graphics-only`
 - More: docs/design/graphics-enhanced.md §3.22
 - Registered in `engine/nvforever/src/settings.rs`
