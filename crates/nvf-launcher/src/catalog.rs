@@ -153,7 +153,7 @@ impl Catalog {
                         tab: t.name.clone(),
                         heading: heading.clone(),
                         note: r.note.clone(),
-                        kind: Some(r.kind.clone()),
+                        kind: game_kind(&r.key, &r.kind),
                         default: (!r.default.is_empty()).then(|| r.default.clone()),
                         unlisted: false,
                         shown_with,
@@ -209,7 +209,7 @@ impl Catalog {
             if !game.note.trim().is_empty() {
                 row.note = game.note.clone();
             }
-            row.kind = Some(game.kind.clone());
+            row.kind = game_kind(&row.key, &game.kind);
             if !game.default.is_empty() {
                 row.default = Some(game.default.clone());
             }
@@ -229,6 +229,16 @@ impl Catalog {
     pub fn tab_names(&self) -> Vec<String> {
         self.tabs.iter().map(|(n, _)| n.clone()).collect()
     }
+}
+
+/// The game menu's control for row `key`, unless this launcher knows the row as a list
+/// ([`list_choices`]) and the file's is not one: a menu written by a game from before the row
+/// became a list (Reflections on authored materials' switch of before #6035, Ambient
+/// occlusion's of before 2026-11-19). The layout stamp does not cover a row's control, so a
+/// dev build's file of the same version passes it. `None`: the launcher's list
+/// ([`list_value`] reads the older 1/0).
+fn game_kind(key: &str, kind: &menu::Kind) -> Option<menu::Kind> {
+    (matches!(kind, menu::Kind::List { .. }) || !list_choices().contains_key(key)).then(|| kind.clone())
 }
 
 /// A Tweaks key the reference does not name, as words in sentence case, as the reference
@@ -567,6 +577,30 @@ mod tests {
         assert_eq!((row.label.as_str(), row.note.as_str()), ("Hardcore Mode", "Needs food and sleep."));
         assert!(row.kind.is_some());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A menu from a game from before a row became a list (Reflections on authored materials'
+    /// switch of before #6035) does not lend its switch: the launcher's list instead, in both
+    /// paths (this build's table, another build's words). The game's own list is kept.
+    #[test]
+    fn a_stale_switch_for_a_list_row_gives_the_launchers_list() {
+        let key = "authored-reflections";
+        let with = |version: &str, kind: menu::Kind| {
+            let mut m = game_menu(version);
+            let mut r = m.tabs[0].categories[0].rows[0].clone();
+            (r.key, r.label, r.kind) = (key.into(), "Reflections on authored materials".into(), kind);
+            m.tabs[0].categories[0].rows.push(r);
+            m
+        };
+        let list = menu::Kind::List { choices: vec![menu::Choice { name: "Scene".into(), label: "Scene".into() }] };
+        let v = env!("CARGO_PKG_VERSION");
+        let kind = |c: &Catalog| c.rows.iter().find(|r| r.key == key).unwrap().kind.clone();
+        let this_build = Catalog::from_menu(&with(v, menu::Kind::Switch), v).unwrap();
+        assert_eq!(kind(&this_build), None, "this build's table");
+        assert_eq!(this_build.rows[0].kind, Some(menu::Kind::Switch), "a row with no launcher list keeps the file's switch");
+        assert_eq!(kind(&Catalog::from_menu(&with(v, list.clone()), v).unwrap()), Some(list.clone()));
+        assert_eq!(kind(&Catalog::built_in().with_game_words(&with("0.0.1", menu::Kind::Switch))), None, "another build's words");
+        assert_eq!(kind(&Catalog::built_in().with_game_words(&with("0.0.1", list.clone()))), Some(list));
     }
 
     #[test]
