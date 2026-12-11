@@ -2817,7 +2817,7 @@ fn stand_ins(
     // The guests holding a block, for the host's NPCs' blows (`Combat::coop_guards`), and the
     // players whose blocks stopped a blow since, for the other players' copies of them.
     if let Some(c) = combat.as_deref_mut() {
-        let want = if host { guest_guards(coop.peers.values().map(|p| (p.actor, p.samples.back().map(|(_, s)| *s)))) } else { HashMap::new() };
+        let want = if host { guest_guards(actor_world.as_deref(), coop.peers.values().map(|p| (p.actor, p.samples.back().map(|(_, s)| *s)))) } else { HashMap::new() };
         if c.coop_guards.guests != want {
             c.coop_guards.guests = want;
         }
@@ -2934,10 +2934,12 @@ fn block_pulse(seen: &mut Option<u8>, count: u8, mask: u8) -> bool {
 /// The guests blocking now, by their stand-in actors, each with the way it faces (horizontal,
 /// game space, as the host's own player's guard has it): a guest holds a block while its state
 /// says so and it is not down.
-fn guest_guards(peers: impl Iterator<Item = (Option<FormId>, Option<PlayerState>)>) -> HashMap<FormId, [f32; 2]> {
+fn guest_guards(world: Option<&ActorWorld>, peers: impl Iterator<Item = (Option<FormId>, Option<PlayerState>)>) -> HashMap<FormId, [f32; 2]> {
     peers
         .filter_map(|(actor, state)| Some((actor?, state?)))
-        .filter(|(_, s)| s.more & net::more_flag::BLOCKING != 0 && s.has(flag::DRAWN) && !s.has(flag::DOWN))
+        // As the host's own player (`Combat::player_blocks`): a block only with a melee weapon or
+        // fists in hand, whatever bit the guest sends.
+        .filter(|(_, s)| s.more & net::more_flag::BLOCKING != 0 && s.has(flag::DRAWN) && !s.has(flag::DOWN) && is_melee(world, (s.weapon != 0).then_some(FormId(s.weapon))))
         .map(|(actor, s)| (actor, [s.yaw.sin(), s.yaw.cos()]))
         .collect()
 }
@@ -4740,14 +4742,36 @@ mod tests {
             s.more = more;
             (Some(stand_in), Some(s))
         };
-        let want = |p| guest_guards(std::iter::once(p));
+        let want = |p| guest_guards(None, std::iter::once(p));
         let g = want(at(std::f32::consts::FRAC_PI_2, flag::DRAWN, net::more_flag::BLOCKING));
         let face = g[&stand_in];
         assert!((face[0] - 1.0).abs() < 1e-5 && face[1].abs() < 1e-5, "facing east: {face:?}");
         assert!(want(at(0.0, flag::DRAWN, 0)).is_empty(), "not blocking");
         assert!(want(at(0.0, 0, net::more_flag::BLOCKING)).is_empty(), "weapon not out");
         assert!(want(at(0.0, flag::DRAWN | flag::DOWN, net::more_flag::BLOCKING)).is_empty(), "down");
-        assert!(guest_guards([(None, None), (Some(stand_in), None)].into_iter()).is_empty());
+        assert!(guest_guards(None, [(None, None), (Some(stand_in), None)].into_iter()).is_empty());
+    }
+
+    #[test]
+    fn a_guest_holding_a_gun_gets_no_guard_whatever_bit_it_sends() {
+        let stand_in = FormId(0xFF00_0812);
+        let (gun, blade) = (FormId(0x0A01), FormId(0x0A02));
+        let mut world = crate::outfits::tests::appearance_world();
+        let mut w = world.actors.weapons.values().next().unwrap().clone();
+        w.anim_type = Some("Pistol - Ballistic (1 Hand)".into());
+        world.actors.weapons.insert(gun, w.clone());
+        w.anim_type = Some("Melee (1 Hand)".into());
+        world.actors.weapons.insert(blade, w);
+        let holding = |weapon: u32| {
+            let mut s = PlayerState::at(Place::Exterior(0xA001), [0.0; 3], 0.0);
+            s.flags = flag::DRAWN;
+            s.more = net::more_flag::BLOCKING;
+            s.weapon = weapon;
+            guest_guards(Some(&world), std::iter::once((Some(stand_in), Some(s))))
+        };
+        assert!(holding(gun.0).is_empty(), "a gun drawn: no melee guard");
+        assert!(holding(blade.0).contains_key(&stand_in), "a melee weapon blocks");
+        assert!(holding(0).contains_key(&stand_in), "fists block");
     }
 
     #[test]

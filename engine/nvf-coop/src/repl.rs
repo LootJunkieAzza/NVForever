@@ -739,7 +739,7 @@ impl Shadow {
 
 // ---- the compact actor stream ---------------------------------------------------------
 
-/// One moving actor's pose, [`ACTOR_BYTES`] on the wire (against 45 for
+/// One moving actor's pose, [`ACTOR_BYTES`] on the wire (against 46 for
 /// `crate::net::NpcState`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ActorPose {
@@ -1093,7 +1093,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pose_is_18_bytes_and_close_enough() {
+    fn a_pose_is_19_bytes_and_close_enough() {
         let p = ActorPose { reference: 0x0010_2030, feet: [-123_456.3, 98_765.6, -1_234.9], heading: 5.0, pitch: -0.4, flags: 0x15, attacks: 200, blocks: 0x83 };
         let mut b = Vec::new();
         p.write(&mut b);

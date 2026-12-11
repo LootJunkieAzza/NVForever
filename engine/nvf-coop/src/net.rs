@@ -201,8 +201,8 @@ pub struct NpcState {
     /// Attacks begun (wrapping), counted as [`PlayerState::attacks`] are.
     pub attacks: u8,
     /// Whether it blocks ([`npc_block::BLOCKING`]) and, in the low bits, a count of the blows
-    /// its block took (wrapping at [`npc_block::COUNT`] + 1): a guest's copy plays its block hit
-    /// once for each the count goes up by.
+    /// its block took (wrapping at [`npc_block::COUNT`] + 1): a guest's copy plays one block hit
+    /// whenever the count goes up, however far.
     pub blocks: u8,
     /// The furniture reference it is using or walking up to (a chair, a bed), 0 for
     /// none; [`npc_flag::SEATED`] once it is on it.
@@ -514,7 +514,7 @@ pub struct PlayerState {
     /// Reloads begun so far.
     pub reloads: u16,
     /// Blows this player's block took, wrapping, counted as [`Self::attacks`] are: the others'
-    /// copy plays its block hit once for each the count goes up by. The host counts them (a
+    /// copy plays one block hit whenever the count goes up, however far. The host counts them (a
     /// guest's own count is not used: the host gives its own in what it passes on).
     pub blocks: u8,
     /// Worn armour and clothing (ARMO FormIDs), the first `worn_len`.
