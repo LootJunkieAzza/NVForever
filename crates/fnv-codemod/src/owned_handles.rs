@@ -71,10 +71,12 @@ pub enum HandleKind {
     RenderCamera,
     HudRtt,
     SkinnedRig,
+    UiPanel,
+    SimAgent,
 }
 
 impl HandleKind {
-    pub const ALL: [Self; 37] = [
+    pub const ALL: [Self; 39] = [
         Self::Light,
         Self::Beam,
         Self::Rope,
@@ -112,6 +114,8 @@ impl HandleKind {
         Self::RenderCamera,
         Self::HudRtt,
         Self::SkinnedRig,
+        Self::UiPanel,
+        Self::SimAgent,
     ];
 
     /// WIT spelling.
@@ -154,6 +158,8 @@ impl HandleKind {
             Self::RenderCamera => "render-camera",
             Self::HudRtt => "hud-rtt",
             Self::SkinnedRig => "skinned-rig",
+            Self::UiPanel => "ui-panel",
+            Self::SimAgent => "sim-agent",
         }
     }
 
@@ -182,12 +188,13 @@ impl HandleKind {
             Self::AiOrder | Self::EncounterSpawner => CleanupDomain::Ai,
             Self::DialogueTree | Self::ActivatorPrompt => CleanupDomain::Dialogue,
             Self::Vehicle | Self::VehicleJoint => CleanupDomain::Vehicle,
-            Self::HudElement | Self::Terminal => CleanupDomain::Ui,
+            Self::HudElement | Self::Terminal | Self::UiPanel => CleanupDomain::Ui,
             Self::Projectile => CleanupDomain::Combat,
             Self::ReplicatedEntity => CleanupDomain::CoopNet,
             Self::InteriorCell | Self::DoorPortal | Self::NavmeshRegion => {
                 CleanupDomain::WorldBuilder
             }
+            Self::SimAgent => CleanupDomain::Gameplay,
         }
     }
 }
@@ -214,6 +221,7 @@ pub enum CleanupDomain {
     Combat,
     CoopNet,
     WorldBuilder,
+    Gameplay,
 }
 
 /// A backend registration behind a token. `backend` is private to the
@@ -357,6 +365,17 @@ impl OwnedHandleRegistry {
             .values()
             .filter(|e| e.resource.kind == kind)
             .count()
+    }
+
+    /// Aggregated live handle counts grouped by `(mod_id, HandleKind)` in deterministic order.
+    pub fn counts_by_owner_kind(&self) -> BTreeMap<(String, HandleKind), usize> {
+        let mut counts = BTreeMap::new();
+        for entry in self.by_token.values() {
+            *counts
+                .entry((entry.owner.mod_id.to_string(), entry.resource.kind))
+                .or_insert(0) += 1;
+        }
+        counts
     }
 
     /// Register a resource that depends on existing handles of the same owner.
@@ -762,7 +781,7 @@ mod tests {
 
     #[test]
     fn every_kind_has_a_cleanup_domain_and_round_trips_its_name() {
-        assert_eq!(HandleKind::ALL.len(), 37);
+        assert_eq!(HandleKind::ALL.len(), 39);
         for kind in HandleKind::ALL {
             assert_eq!(HandleKind::from_name(kind.name()), Some(kind));
             assert_eq!(OwnedResource::new(kind, 0).domain, kind.domain());

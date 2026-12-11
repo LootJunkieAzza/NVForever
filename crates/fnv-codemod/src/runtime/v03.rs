@@ -26,6 +26,17 @@ use crate::phase3e::{
     self, ActiveRagdollSpec, IkLimb, IkSolver, IkSubject, IkTargetSpec, Phase3eCommand,
     RagdollBoneGroup, SkinnedRigSpec, IK_LAYER_TARGET_PREFIX, RAGDOLL_LAYER_TARGET_PREFIX,
 };
+use crate::phase3f::{
+    self, Phase3fCommand, UiButtonSpec, UiGridSlot, UiInventoryGridSpec, UiLabelSpec,
+    UiLayoutMode, UiListItem, UiMenuEventKind, UiPanelSpec, UiPreview3dSpec, UiPreviewAngles,
+    UiScrollListSpec, UiSliderSpec, UiTabsSpec, UiTextInputSpec, UiToggleSpec, UiWidgetKind,
+    UiWidgetSpec, UiWidgetValue,
+};
+use crate::phase3h::{
+    self, ActiveReverbInfo, Phase3hCommand, ReverbPreset, ReverbZoneShape, ReverbZoneSpec,
+    SimAgentEvent, SimAgentKind, SimAgentSnapshot, SimAgentSpec, SimAgentState,
+    REVERB_LAYER_TARGET_PREFIX,
+};
 
 #[allow(
     ambiguous_associated_items,
@@ -84,7 +95,7 @@ mod wit_v03 {
 }
 pub(super) use wit_v03::{CodeModHostV03, CodeModHostV03Pre};
 pub(super) use wit_v03::nvforever::api0_3_0::{
-    anim_ik, coop_net, events_v03, mod_interop, render_fx, world_builder,
+    anim_ik, coop_net, events_v03, mod_interop, render_fx, ui_menus, world_builder, world_sim,
 };
 
 fn invalid_arg(message: impl Into<String>) -> types::Error {
@@ -276,6 +287,29 @@ pub(super) fn to_wit_event_v03(event: &EventV03) -> events_v03::EventV03 {
             topic: topic.clone(),
             payload: payload.clone(),
         }),
+        EventV03::UiMenu(ev) => events_v03::EventV03::UiMenu(ui_menus::UiMenuEvent {
+            panel: ui_menus::OwnedHandle {
+                token: ev.panel_token,
+                kind: ui_menus::UiHandleKind::UiPanel,
+            },
+            panel_key: ev.panel_key.clone(),
+            widget_id: ev.widget_id.clone(),
+            kind: to_wit_ui_menu_event_kind(ev.kind),
+            int_value: ev.int_value,
+            float_value: ev.float_value,
+            text_value: ev.text_value.clone(),
+            from_slot: ev.from_slot,
+            to_slot: ev.to_slot,
+        }),
+        EventV03::SimAgentTick(ev) => {
+            events_v03::EventV03::SimAgentTick(to_wit_sim_agent_event(ev))
+        }
+        EventV03::SimAgentMaterialized(ev) => {
+            events_v03::EventV03::SimAgentMaterialized(to_wit_sim_agent_event(ev))
+        }
+        EventV03::SimAgentDematerialized(ev) => {
+            events_v03::EventV03::SimAgentDematerialized(to_wit_sim_agent_event(ev))
+        }
     }
 }
 
@@ -1461,6 +1495,10 @@ fn from_wit_event_kind_v03(kind: events_v03::EventKindV03) -> EventKindV03 {
         events_v03::EventKindV03::PeerLeft => EventKindV03::PeerLeft,
         events_v03::EventKindV03::PortalTraversed => EventKindV03::PortalTraversed,
         events_v03::EventKindV03::InteropTopic => EventKindV03::InteropTopic,
+        events_v03::EventKindV03::UiMenu => EventKindV03::UiMenu,
+        events_v03::EventKindV03::SimAgentTick => EventKindV03::SimAgentTick,
+        events_v03::EventKindV03::SimAgentMaterialized => EventKindV03::SimAgentMaterialized,
+        events_v03::EventKindV03::SimAgentDematerialized => EventKindV03::SimAgentDematerialized,
     }
 }
 
@@ -2113,5 +2151,689 @@ impl anim_ik::Host for Data {
             Phase3eCommand::ClearActiveRagdoll { layer: layer_name },
         );
         Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pillar 6 (3F): Full Interactive UI Framework (`ui-menus` / `ui.menus`)
+// ---------------------------------------------------------------------------
+
+fn to_wit_ui_menu_event_kind(kind: UiMenuEventKind) -> ui_menus::UiMenuEventKind {
+    match kind {
+        UiMenuEventKind::Clicked => ui_menus::UiMenuEventKind::Clicked,
+        UiMenuEventKind::TabChanged => ui_menus::UiMenuEventKind::TabChanged,
+        UiMenuEventKind::SliderChanged => ui_menus::UiMenuEventKind::SliderChanged,
+        UiMenuEventKind::ToggleChanged => ui_menus::UiMenuEventKind::ToggleChanged,
+        UiMenuEventKind::TextChanged => ui_menus::UiMenuEventKind::TextChanged,
+        UiMenuEventKind::TextSubmitted => ui_menus::UiMenuEventKind::TextSubmitted,
+        UiMenuEventKind::ListSelected => ui_menus::UiMenuEventKind::ListSelected,
+        UiMenuEventKind::GridDropped => ui_menus::UiMenuEventKind::GridDropped,
+        UiMenuEventKind::PanelClosed => ui_menus::UiMenuEventKind::PanelClosed,
+    }
+}
+
+fn from_wit_ui_layout_mode(m: ui_menus::UiLayoutMode) -> UiLayoutMode {
+    match m {
+        ui_menus::UiLayoutMode::FlexColumn => UiLayoutMode::FlexColumn,
+        ui_menus::UiLayoutMode::FlexRow => UiLayoutMode::FlexRow,
+        ui_menus::UiLayoutMode::Grid => UiLayoutMode::Grid,
+    }
+}
+
+fn from_wit_text_align(a: v02::hud_overlay::TextAlign) -> crate::phase2b1::TextAlign {
+    match a {
+        v02::hud_overlay::TextAlign::Left => crate::phase2b1::TextAlign::Left,
+        v02::hud_overlay::TextAlign::Center => crate::phase2b1::TextAlign::Center,
+        v02::hud_overlay::TextAlign::Right => crate::phase2b1::TextAlign::Right,
+    }
+}
+
+fn from_wit_grid_slot(s: ui_menus::UiGridSlot) -> UiGridSlot {
+    UiGridSlot {
+        index: s.index,
+        item_id: s.item_id,
+        label: s.label,
+        count: s.count,
+        icon_path: s.icon_path,
+        tint: s.tint.map(from_wit_rgba),
+    }
+}
+
+fn ui_panel_token(handle: ui_menus::OwnedHandle) -> Result<HandleToken, types::Error> {
+    if handle.kind != ui_menus::UiHandleKind::UiPanel {
+        return Err(invalid_arg("expected a ui-panel handle"));
+    }
+    HandleToken::new(handle.token).ok_or_else(|| invalid_arg("invalid ui-panel handle token 0"))
+}
+
+impl ui_menus::Host for Data {
+    fn create_panel(
+        &mut self,
+        spec: ui_menus::UiPanelSpec,
+    ) -> Result<ui_menus::OwnedHandle, types::Error> {
+        self.v03_stage("ui-menus", "ui.menus", true)?;
+        let domain = UiPanelSpec {
+            panel_key: spec.panel_key,
+            title: spec.title,
+            x: spec.x,
+            y: spec.y,
+            w: spec.w,
+            h: spec.h,
+            modal: spec.modal,
+            layout: from_wit_ui_layout_mode(spec.layout),
+            grid_columns: spec.grid_columns,
+            bg_color: from_wit_rgba(spec.bg_color),
+            border_color: from_wit_rgba(spec.border_color),
+            accent_color: from_wit_rgba(spec.accent_color),
+            visible: spec.visible,
+        };
+        let validated = phase3f::validate_panel_spec(&domain).map_err(invalid_arg)?;
+        let owner = self.scope.owner.clone();
+        let mut state = self.scope.state();
+        let owner_count = state
+            .handles()
+            .owner_kind_len(&owner, owned_handles::HandleKind::UiPanel);
+        if owner_count >= phase3f::MAX_UI_PANELS_PER_MOD {
+            return Err(failed(format!(
+                "ui-panel per-mod quota exceeded (max {})",
+                phase3f::MAX_UI_PANELS_PER_MOD
+            )));
+        }
+        let global_count = state
+            .handles()
+            .kind_len(owned_handles::HandleKind::UiPanel);
+        if global_count >= phase3f::MAX_GLOBAL_UI_PANELS {
+            return Err(failed(format!(
+                "ui-panel global quota exceeded (max {})",
+                phase3f::MAX_GLOBAL_UI_PANELS
+            )));
+        }
+        let token = state
+            .insert_handle(
+                &owner,
+                OwnedResource::new(owned_handles::HandleKind::UiPanel, 0),
+                std::collections::BTreeSet::new(),
+            )
+            .map_err(scope_error)?;
+        state.record_phase3f_command(
+            &owner,
+            Phase3fCommand::CreatePanel {
+                token,
+                spec: validated,
+            },
+        );
+        Ok(ui_menus::OwnedHandle {
+            token: token.get(),
+            kind: ui_menus::UiHandleKind::UiPanel,
+        })
+    }
+
+    fn set_panel_visible(
+        &mut self,
+        panel: ui_menus::OwnedHandle,
+        visible: bool,
+    ) -> Result<(), types::Error> {
+        self.v03_stage("ui-menus", "ui.menus", true)?;
+        let token = ui_panel_token(panel)?;
+        let owner = self.scope.owner.clone();
+        let mut state = self.scope.state();
+        state
+            .handles()
+            .get(&owner, token, owned_handles::HandleKind::UiPanel)
+            .map_err(|e| scope_error(ScopeError::Handle(e)))?;
+        state.record_phase3f_command(&owner, Phase3fCommand::SetPanelVisible { token, visible });
+        Ok(())
+    }
+
+    fn upsert_widget(
+        &mut self,
+        panel: ui_menus::OwnedHandle,
+        widget: ui_menus::UiWidgetSpec,
+    ) -> Result<(), types::Error> {
+        self.v03_stage("ui-menus", "ui.menus", true)?;
+        let token = ui_panel_token(panel)?;
+        let kind = match widget.kind {
+            ui_menus::UiWidgetKind::Label(l) => UiWidgetKind::Label(UiLabelSpec {
+                text: l.text,
+                font_size: l.font_size,
+                color: from_wit_rgba(l.color),
+                align: from_wit_text_align(l.align),
+            }),
+            ui_menus::UiWidgetKind::Tabs(t) => UiWidgetKind::Tabs(UiTabsSpec {
+                labels: t.labels,
+                active_index: t.active_index,
+            }),
+            ui_menus::UiWidgetKind::Button(b) => UiWidgetKind::Button(UiButtonSpec {
+                label: b.label,
+                enabled: b.enabled,
+                accent: b.accent,
+            }),
+            ui_menus::UiWidgetKind::Slider(s) => UiWidgetKind::Slider(UiSliderSpec {
+                label: s.label,
+                min: s.min,
+                max: s.max,
+                step: s.step,
+                value: s.value,
+            }),
+            ui_menus::UiWidgetKind::Toggle(t) => UiWidgetKind::Toggle(UiToggleSpec {
+                label: t.label,
+                checked: t.checked,
+            }),
+            ui_menus::UiWidgetKind::TextInput(ti) => UiWidgetKind::TextInput(UiTextInputSpec {
+                label: ti.label,
+                placeholder: ti.placeholder,
+                text: ti.text,
+                max_len: ti.max_len,
+            }),
+            ui_menus::UiWidgetKind::ScrollList(sl) => UiWidgetKind::ScrollList(UiScrollListSpec {
+                items: sl
+                    .items
+                    .into_iter()
+                    .map(|i| UiListItem {
+                        id: i.id,
+                        label: i.label,
+                        sublabel: i.sublabel,
+                        badge: i.badge,
+                    })
+                    .collect(),
+                selected_id: sl.selected_id,
+                max_height_px: sl.max_height_px,
+            }),
+            ui_menus::UiWidgetKind::InventoryGrid(g) => {
+                UiWidgetKind::InventoryGrid(UiInventoryGridSpec {
+                    cols: g.cols,
+                    rows: g.rows,
+                    slots: g.slots.into_iter().map(from_wit_grid_slot).collect(),
+                })
+            }
+            ui_menus::UiWidgetKind::Preview3d(p) => UiWidgetKind::Preview3d(UiPreview3dSpec {
+                asset_path: p.asset_path,
+                width_px: p.width_px,
+                height_px: p.height_px,
+                yaw_deg: p.yaw_deg,
+                pitch_deg: p.pitch_deg,
+                zoom: p.zoom,
+                auto_spin_deg_per_sec: p.auto_spin_deg_per_sec,
+                bg_color: from_wit_rgba(p.bg_color),
+            }),
+        };
+        let domain = UiWidgetSpec {
+            widget_id: widget.widget_id,
+            kind,
+            parent_tab: widget.parent_tab,
+            order: widget.order,
+            grid_span: widget.grid_span,
+        };
+        let validated = phase3f::validate_widget_spec(&domain).map_err(invalid_arg)?;
+        let owner = self.scope.owner.clone();
+        let mut state = self.scope.state();
+        state
+            .handles()
+            .get(&owner, token, owned_handles::HandleKind::UiPanel)
+            .map_err(|e| scope_error(ScopeError::Handle(e)))?;
+        state
+            .check_ui_widget_quotas(
+                &owner,
+                token,
+                &validated.widget_id,
+                validated.kind.is_preview_3d(),
+            )
+            .map_err(failed)?;
+        state.record_phase3f_command(
+            &owner,
+            Phase3fCommand::UpsertWidget {
+                token,
+                widget: validated,
+            },
+        );
+        Ok(())
+    }
+
+    fn remove_widget(
+        &mut self,
+        panel: ui_menus::OwnedHandle,
+        widget_id: String,
+    ) -> Result<(), types::Error> {
+        self.v03_stage("ui-menus", "ui.menus", true)?;
+        let token = ui_panel_token(panel)?;
+        let widget_id = phase3f::validate_key("widget-id", &widget_id).map_err(invalid_arg)?;
+        let owner = self.scope.owner.clone();
+        let mut state = self.scope.state();
+        state
+            .handles()
+            .get(&owner, token, owned_handles::HandleKind::UiPanel)
+            .map_err(|e| scope_error(ScopeError::Handle(e)))?;
+        state.record_phase3f_command(&owner, Phase3fCommand::RemoveWidget { token, widget_id });
+        Ok(())
+    }
+
+    fn set_widget_value(
+        &mut self,
+        panel: ui_menus::OwnedHandle,
+        widget_id: String,
+        value: ui_menus::UiWidgetValue,
+    ) -> Result<(), types::Error> {
+        self.v03_stage("ui-menus", "ui.menus", true)?;
+        let token = ui_panel_token(panel)?;
+        let widget_id = phase3f::validate_key("widget-id", &widget_id).map_err(invalid_arg)?;
+        let domain_val = match value {
+            ui_menus::UiWidgetValue::Text(s) => UiWidgetValue::Text(s),
+            ui_menus::UiWidgetValue::Slider(v) => UiWidgetValue::Slider(v),
+            ui_menus::UiWidgetValue::Toggle(b) => UiWidgetValue::Toggle(b),
+            ui_menus::UiWidgetValue::ActiveTab(i) => UiWidgetValue::ActiveTab(i),
+            ui_menus::UiWidgetValue::ListSelection(s) => UiWidgetValue::ListSelection(s),
+            ui_menus::UiWidgetValue::GridSlots(slots) => {
+                UiWidgetValue::GridSlots(slots.into_iter().map(from_wit_grid_slot).collect())
+            }
+            ui_menus::UiWidgetValue::PreviewAngles(a) => {
+                UiWidgetValue::PreviewAngles(UiPreviewAngles {
+                    yaw_deg: a.yaw_deg,
+                    pitch_deg: a.pitch_deg,
+                    zoom: a.zoom,
+                })
+            }
+        };
+        let validated = phase3f::validate_widget_value(&domain_val).map_err(invalid_arg)?;
+        let owner = self.scope.owner.clone();
+        let mut state = self.scope.state();
+        state
+            .handles()
+            .get(&owner, token, owned_handles::HandleKind::UiPanel)
+            .map_err(|e| scope_error(ScopeError::Handle(e)))?;
+        state.record_phase3f_command(
+            &owner,
+            Phase3fCommand::SetWidgetValue {
+                token,
+                widget_id,
+                value: validated,
+            },
+        );
+        Ok(())
+    }
+
+    fn destroy_panel(&mut self, panel: ui_menus::OwnedHandle) -> Result<(), types::Error> {
+        self.v03_stage("ui-menus", "ui.menus", true)?;
+        let token = ui_panel_token(panel)?;
+        let owner = self.scope.owner.clone();
+        let mut state = self.scope.state();
+        state
+            .release_handle(&owner, token, owned_handles::HandleKind::UiPanel)
+            .map_err(|e| scope_error(ScopeError::Handle(e)))?;
+        state.record_phase3f_command(&owner, Phase3fCommand::DestroyPanel { token });
+        Ok(())
+    }
+}
+
+fn from_wit_sim_agent_kind(k: world_sim::SimAgentKind) -> SimAgentKind {
+    match k {
+        world_sim::SimAgentKind::Caravan => SimAgentKind::Caravan,
+        world_sim::SimAgentKind::Squad => SimAgentKind::Squad,
+        world_sim::SimAgentKind::Creature => SimAgentKind::Creature,
+        world_sim::SimAgentKind::Vehicle => SimAgentKind::Vehicle,
+        world_sim::SimAgentKind::EconomyNode => SimAgentKind::EconomyNode,
+    }
+}
+
+fn to_wit_sim_agent_kind(k: SimAgentKind) -> world_sim::SimAgentKind {
+    match k {
+        SimAgentKind::Caravan => world_sim::SimAgentKind::Caravan,
+        SimAgentKind::Squad => world_sim::SimAgentKind::Squad,
+        SimAgentKind::Creature => world_sim::SimAgentKind::Creature,
+        SimAgentKind::Vehicle => world_sim::SimAgentKind::Vehicle,
+        SimAgentKind::EconomyNode => world_sim::SimAgentKind::EconomyNode,
+    }
+}
+
+fn to_wit_sim_agent_state(s: SimAgentState) -> world_sim::SimAgentState {
+    match s {
+        SimAgentState::VirtualOffscreen => world_sim::SimAgentState::VirtualOffscreen,
+        SimAgentState::MaterializedOnline => world_sim::SimAgentState::MaterializedOnline,
+    }
+}
+
+fn from_wit_reverb_zone_shape(s: world_sim::ReverbZoneShape) -> ReverbZoneShape {
+    match s {
+        world_sim::ReverbZoneShape::Box => ReverbZoneShape::Box,
+        world_sim::ReverbZoneShape::Sphere => ReverbZoneShape::Sphere,
+    }
+}
+
+fn from_wit_reverb_preset(p: world_sim::ReverbPreset) -> ReverbPreset {
+    match p {
+        world_sim::ReverbPreset::None => ReverbPreset::None,
+        world_sim::ReverbPreset::Cave => ReverbPreset::Cave,
+        world_sim::ReverbPreset::Canyon => ReverbPreset::Canyon,
+        world_sim::ReverbPreset::MetalVault => ReverbPreset::MetalVault,
+        world_sim::ReverbPreset::StoneCorridor => ReverbPreset::StoneCorridor,
+        world_sim::ReverbPreset::SewerPipe => ReverbPreset::SewerPipe,
+        world_sim::ReverbPreset::Auditorium => ReverbPreset::Auditorium,
+        world_sim::ReverbPreset::Hangar => ReverbPreset::Hangar,
+        world_sim::ReverbPreset::Underwater => ReverbPreset::Underwater,
+        world_sim::ReverbPreset::Mountains => ReverbPreset::Mountains,
+        world_sim::ReverbPreset::City => ReverbPreset::City,
+        world_sim::ReverbPreset::SmallRoom => ReverbPreset::SmallRoom,
+        world_sim::ReverbPreset::LargeRoom => ReverbPreset::LargeRoom,
+    }
+}
+
+fn to_wit_reverb_preset(p: ReverbPreset) -> world_sim::ReverbPreset {
+    match p {
+        ReverbPreset::None => world_sim::ReverbPreset::None,
+        ReverbPreset::Cave => world_sim::ReverbPreset::Cave,
+        ReverbPreset::Canyon => world_sim::ReverbPreset::Canyon,
+        ReverbPreset::MetalVault => world_sim::ReverbPreset::MetalVault,
+        ReverbPreset::StoneCorridor => world_sim::ReverbPreset::StoneCorridor,
+        ReverbPreset::SewerPipe => world_sim::ReverbPreset::SewerPipe,
+        ReverbPreset::Auditorium => world_sim::ReverbPreset::Auditorium,
+        ReverbPreset::Hangar => world_sim::ReverbPreset::Hangar,
+        ReverbPreset::Underwater => world_sim::ReverbPreset::Underwater,
+        ReverbPreset::Mountains => world_sim::ReverbPreset::Mountains,
+        ReverbPreset::City => world_sim::ReverbPreset::City,
+        ReverbPreset::SmallRoom => world_sim::ReverbPreset::SmallRoom,
+        ReverbPreset::LargeRoom => world_sim::ReverbPreset::LargeRoom,
+    }
+}
+
+fn to_wit_sim_agent_snapshot(s: SimAgentSnapshot) -> world_sim::SimAgentSnapshot {
+    world_sim::SimAgentSnapshot {
+        handle: world_sim::OwnedHandle {
+            token: s.token.get(),
+            kind: world_sim::WorldSimHandleKind::SimAgent,
+        },
+        agent_key: s.agent_key,
+        kind: to_wit_sim_agent_kind(s.kind),
+        state: to_wit_sim_agent_state(s.state),
+        world_id: s.world_id,
+        pos: to_wit_vec3(s.pos),
+        yaw: s.yaw,
+        waypoint_index: s.waypoint_index,
+        materialized_ref: s.materialized_ref,
+        payload: s.payload,
+    }
+}
+
+fn to_wit_sim_agent_event(ev: &SimAgentEvent) -> world_sim::SimAgentEvent {
+    world_sim::SimAgentEvent {
+        handle: world_sim::OwnedHandle {
+            token: ev.token.get(),
+            kind: world_sim::WorldSimHandleKind::SimAgent,
+        },
+        agent_key: ev.agent_key.clone(),
+        kind: to_wit_sim_agent_kind(ev.kind),
+        state: to_wit_sim_agent_state(ev.state),
+        pos: to_wit_vec3(ev.pos),
+        yaw: ev.yaw,
+        waypoint_index: ev.waypoint_index,
+        materialized_ref: ev.materialized_ref,
+        payload: ev.payload.clone(),
+    }
+}
+
+fn to_wit_active_reverb(info: ActiveReverbInfo) -> world_sim::ActiveReverbInfo {
+    world_sim::ActiveReverbInfo {
+        mod_id: info.mod_id,
+        layer: info.layer,
+        preset: to_wit_reverb_preset(info.preset),
+        wet_scale: info.wet_scale,
+        occlusion_boost: info.occlusion_boost,
+        blend_factor: info.blend_factor,
+    }
+}
+
+fn sim_agent_token(handle: world_sim::OwnedHandle) -> Result<HandleToken, types::Error> {
+    if handle.kind != world_sim::WorldSimHandleKind::SimAgent {
+        return Err(invalid_arg("expected sim-agent handle"));
+    }
+    HandleToken::new(handle.token).ok_or_else(|| invalid_arg("invalid zero handle token"))
+}
+
+impl world_sim::Host for Data {
+    fn register_sim_agent(
+        &mut self,
+        spec: world_sim::SimAgentSpec,
+    ) -> Result<world_sim::OwnedHandle, types::Error> {
+        self.v03_stage("world-sim", "world.sim", true)?;
+        let domain = SimAgentSpec {
+            agent_key: spec.agent_key,
+            kind: from_wit_sim_agent_kind(spec.kind),
+            world_id: spec.world_id,
+            pos: from_wit_vec3(spec.pos),
+            route: spec.route.into_iter().map(from_wit_vec3).collect(),
+            speed: spec.speed,
+            stream_in_radius: spec.stream_in_radius,
+            stream_out_radius: spec.stream_out_radius,
+            tick_interval_secs: spec.tick_interval_secs,
+            faction_id: spec.faction_id,
+            actor_form: spec.actor_form,
+            payload: spec.payload,
+        };
+        let validated = phase3h::validate_sim_agent_spec(&domain).map_err(invalid_arg)?;
+        let owner = self.scope.owner.clone();
+        let mut state = self.scope.state();
+        state.drain_finished_phase2a_handles();
+        if state.has_sim_agent_key(&owner, &validated.agent_key) {
+            return Err(failed(format!(
+                "duplicate sim-agent key {:?}",
+                validated.agent_key
+            )));
+        }
+        let owner_count = state
+            .handles()
+            .owner_kind_len(&owner, owned_handles::HandleKind::SimAgent);
+        if owner_count >= phase3h::MAX_SIM_AGENTS_PER_MOD {
+            return Err(failed(format!(
+                "sim-agent quota exceeded (max {} per mod)",
+                phase3h::MAX_SIM_AGENTS_PER_MOD
+            )));
+        }
+        let global_count = state
+            .handles()
+            .kind_len(owned_handles::HandleKind::SimAgent);
+        if global_count >= phase3h::MAX_GLOBAL_SIM_AGENTS {
+            return Err(failed(format!(
+                "global sim-agent quota exceeded (max {} total)",
+                phase3h::MAX_GLOBAL_SIM_AGENTS
+            )));
+        }
+        let token = state
+            .insert_handle(
+                &owner,
+                OwnedResource::new(owned_handles::HandleKind::SimAgent, 0),
+                std::collections::BTreeSet::new(),
+            )
+            .map_err(scope_error)?;
+        state.record_phase3h_command(
+            &owner,
+            Phase3hCommand::RegisterSimAgent {
+                token,
+                spec: validated,
+            },
+        );
+        Ok(world_sim::OwnedHandle {
+            token: token.get(),
+            kind: world_sim::WorldSimHandleKind::SimAgent,
+        })
+    }
+
+    fn update_sim_agent(
+        &mut self,
+        handle: world_sim::OwnedHandle,
+        pos: Option<types::Vec3>,
+        route: Option<Vec<types::Vec3>>,
+        speed: Option<f32>,
+        payload: Option<Vec<u8>>,
+    ) -> Result<(), types::Error> {
+        self.v03_stage("world-sim", "world.sim", true)?;
+        let token = sim_agent_token(handle)?;
+        let pos = match pos {
+            Some(p) => {
+                let v = from_wit_vec3(p);
+                crate::phase2a::validate_vec3(v, "pos").map_err(invalid_arg)?;
+                Some(v)
+            }
+            None => None,
+        };
+        let route = match route {
+            Some(r) => {
+                let pts: Vec<[f32; 3]> = r.into_iter().map(from_wit_vec3).collect();
+                Some(phase3h::validate_route(&pts).map_err(invalid_arg)?)
+            }
+            None => None,
+        };
+        let speed = match speed {
+            Some(s) => Some(phase3h::validate_speed(s).map_err(invalid_arg)?),
+            None => None,
+        };
+        let payload = match payload {
+            Some(pl) => Some(phase3h::validate_payload(&pl).map_err(invalid_arg)?),
+            None => None,
+        };
+        let owner = self.scope.owner.clone();
+        let mut state = self.scope.state();
+        state.drain_finished_phase2a_handles();
+        state
+            .handles()
+            .get(&owner, token, owned_handles::HandleKind::SimAgent)
+            .map_err(|e| scope_error(ScopeError::Handle(e)))?;
+        state.record_phase3h_command(
+            &owner,
+            Phase3hCommand::UpdateSimAgent {
+                token,
+                pos,
+                route,
+                speed,
+                payload,
+            },
+        );
+        Ok(())
+    }
+
+    fn get_sim_agent(
+        &mut self,
+        handle: world_sim::OwnedHandle,
+    ) -> Option<world_sim::SimAgentSnapshot> {
+        if self.v03_stage("world-sim", "world.sim", false).is_err() {
+            return None;
+        }
+        let token = sim_agent_token(handle).ok()?;
+        let owner = self.scope.owner.clone();
+        let state = self.scope.state();
+        state
+            .handles()
+            .get(&owner, token, owned_handles::HandleKind::SimAgent)
+            .ok()?;
+        state
+            .get_sim_agent_effective(&owner, token)
+            .map(to_wit_sim_agent_snapshot)
+    }
+
+    fn list_sim_agents(&mut self) -> Vec<world_sim::SimAgentSnapshot> {
+        if self.v03_stage("world-sim", "world.sim", false).is_err() {
+            return Vec::new();
+        }
+        let owner = self.scope.owner.clone();
+        let state = self.scope.state();
+        state
+            .list_sim_agents_effective(&owner)
+            .into_iter()
+            .map(to_wit_sim_agent_snapshot)
+            .collect()
+    }
+
+    fn unregister_sim_agent(
+        &mut self,
+        handle: world_sim::OwnedHandle,
+    ) -> Result<(), types::Error> {
+        self.v03_stage("world-sim", "world.sim", true)?;
+        let token = sim_agent_token(handle)?;
+        let owner = self.scope.owner.clone();
+        let mut state = self.scope.state();
+        state.drain_finished_phase2a_handles();
+        state
+            .release_handle(&owner, token, owned_handles::HandleKind::SimAgent)
+            .map_err(|e| scope_error(ScopeError::Handle(e)))?;
+        state.record_phase3h_command(&owner, Phase3hCommand::UnregisterSimAgent { token });
+        Ok(())
+    }
+
+    fn set_reverb_zone(
+        &mut self,
+        layer: String,
+        spec: world_sim::ReverbZoneSpec,
+    ) -> Result<(), types::Error> {
+        self.v03_stage("world-sim", "world.sim", true)?;
+        let layer_name = LayerName::new(&layer).map_err(|e| invalid_arg(e.to_string()))?;
+        let domain = ReverbZoneSpec {
+            world_id: spec.world_id,
+            cell_id: spec.cell_id,
+            center: from_wit_vec3(spec.center),
+            half_extents: from_wit_vec3(spec.half_extents),
+            shape: from_wit_reverb_zone_shape(spec.shape),
+            preset: from_wit_reverb_preset(spec.preset),
+            wet_scale: spec.wet_scale,
+            occlusion_boost: spec.occlusion_boost,
+            priority: spec.priority,
+            fade_distance: spec.fade_distance,
+        };
+        let validated = phase3h::validate_reverb_zone_spec(&domain).map_err(invalid_arg)?;
+        let owner = self.scope.owner.clone();
+        let mut state = self.scope.state();
+        state
+            .can_insert_reverb_layer(&owner, layer_name.as_str())
+            .map_err(failed)?;
+        let target = format!("{REVERB_LAYER_TARGET_PREFIX}.{}", layer_name.as_str());
+        state
+            .upsert_layers(
+                &owner,
+                0,
+                vec![crate::modifiers::LayerRow {
+                    target,
+                    name: layer_name.clone(),
+                    layer: crate::modifiers::Layer {
+                        priority: validated.priority,
+                        weight: 1.0,
+                        mode: crate::modifiers::BlendMode::Override,
+                        value: f64::from(validated.wet_scale),
+                    },
+                }],
+            )
+            .map_err(scope_error)?;
+        state.record_phase3h_command(
+            &owner,
+            Phase3hCommand::SetReverbZone {
+                layer: layer_name,
+                spec: validated,
+            },
+        );
+        Ok(())
+    }
+
+    fn clear_reverb_zone(&mut self, layer: String) -> Result<(), types::Error> {
+        self.v03_stage("world-sim", "world.sim", true)?;
+        let layer_name = LayerName::new(&layer).map_err(|e| invalid_arg(e.to_string()))?;
+        let owner = self.scope.owner.clone();
+        let mut state = self.scope.state();
+        state.clear_layer_prefix(&owner, REVERB_LAYER_TARGET_PREFIX, &layer_name);
+        state.record_phase3h_command(&owner, Phase3hCommand::ClearReverbZone { layer: layer_name });
+        Ok(())
+    }
+
+    fn clear_all_reverb_zones(&mut self) -> Result<(), types::Error> {
+        self.v03_stage("world-sim", "world.sim", true)?;
+        let owner = self.scope.owner.clone();
+        let mut state = self.scope.state();
+        state.clear_all_layers_prefix(&owner, REVERB_LAYER_TARGET_PREFIX);
+        state.record_phase3h_command(&owner, Phase3hCommand::ClearAllReverbZones);
+        Ok(())
+    }
+
+    fn get_active_reverb_zone(&mut self) -> Option<world_sim::ActiveReverbInfo> {
+        if self.v03_stage("world-sim", "world.sim", false).is_err() {
+            return None;
+        }
+        self.scope
+            .state()
+            .get_active_reverb_zone()
+            .map(to_wit_active_reverb)
     }
 }

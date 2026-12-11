@@ -158,3 +158,69 @@ Code Mods `0.3` (`api = "0.3"`) extends NVForever's sandboxed WebAssembly Compon
   - `set-active-ragdoll`, `impulse-active-ragdoll`, `clear-active-ragdoll` driving per-actor, per-bone-group (`upper-body`, `head`, `left-arm`, `right-arm`, `torso`, `full-body`) substepped semi-implicit Euler spring-damper deflections excited by both explicit impulses and combat `ActorPush` hits, blended via `BoneOverrides` without disturbing vanilla death `ragdoll.rs` (`Without<Corpse>`).
   - Full `OwnerRetired` / `RetireReason::Restore` cleanup reverts all rigs, IK layers, and active ragdoll overrides with zero residual drift.
 - **Showcase:** `examples/codemods/automaton-rig-showcase/` (`assets/automaton.glb`, 9-joint skinned & animated robot blending `idle_sway` + `arm_wave`, live 2-bone IK right arm reaching toward a glowing beacon, active ragdoll spring-damper, and 2D HUD telemetry).
+
+## 7. Pillar 6 (`3F`): Full Interactive UI Framework (`ui-menus`)
+
+### Capability & Handle Isolation
+- **Permission token:** `ui.menus` (requires `api = "0.3"`).
+  - Approval label: `"Open interactive custom UI panels, controls, inventory grids, and 3D model previews"`.
+  - Unlocks `nvforever:api/ui-menus@0.3.0`.
+- **Owned handle kind (`OwnedHandleRegistry`, `CleanupDomain::Ui`):**
+  - `HandleKind::UiPanel` (`<= 8`/mod, `<= 16` global), with `<= 128` retained widgets/panel (idempotent `upsert-widget` updates never double-count) and `<= 2` `preview-3d` viewports/panel (`<= 4` global).
+  - Frozen `0.1` and `0.2` WIT contracts remain untouched; `ui_menus` / `nvforever.uiMenus` never leak to `api = "0.1"` or `api = "0.2"` guests.
+
+### WIT `0.3.0` Surface (`ui-menus` & `events-v03::ui-menu`)
+- **Panel & Widget Lifecycle:** `create-panel`, `set-panel-visible`, `upsert-widget`, `remove-widget`, `set-widget-value`, `destroy-panel`.
+- **Retained Widget Set:** `label`, `tabs` (automatically filtering child widgets carrying `parent-tab: Some(i)`), `button`, `slider`, `toggle`, `text-input` (keyboard editing with `max-len` clamp), `scroll-list` (mouse wheel & keyboard scrollable), `inventory-grid` (mouse click-drag-drop and gamepad pick/move/drop), and `preview-3d` (sandboxed `.glb`/`.gltf` turntable viewport).
+- **Events (`events-v03::ui-menu`):** delivers `clicked`, `tab-changed`, `slider-changed`, `toggle-changed`, `text-changed`, `text-submitted`, `list-selected`, `grid-dropped`, and `panel-closed` strictly to the owning `mod_id` (gated by `events` + `ui.menus` + `api == "0.3"` + `events_v03_mask`).
+
+### Engine Renderer, Modal Input Capture & Isolated 3D Previews (`codemod_ui_menus.rs`)
+- **Pure Bevy UI Flex/Grid Renderer:** renders responsive `FlexColumn`, `FlexRow`, and `Grid` panels on `GlobalZIndex(260)` with mouse, keyboard (`Tab`/`Arrow`/`Enter`/`Space`/`Escape`), and gamepad (`D-Pad`/`South`/`East`/`LB`/`RB`) navigation and focus outlines.
+- **Safe Modal Cursor & Input Capture:** `CodemodUiMenusState::has_modal_open()` syncs lock-free into `Phase3fBridge::has_modal_open()`, unlocking cursor grab and blocking gameplay movement/look in `player.rs` while a modal panel is visible, and 100% restoring cursor grab and controls on close, hide, destroy, or `OwnerRetired`.
+- **Isolated `preview-3d` Viewports:** each active 3D preview allocates a dedicated unused `RenderLayers` layer (`5`, `6`, `24`, `27`) with off-world turntable stage, bounding-box auto-framing, dedicated preview studio lights, and an `Rgba8UnormSrgb` `ImageRenderTarget` displayed via `ImageNode` (full entity/camera/light/image cleanup on remove/destroy/`OwnerRetired`).
+- **Showcase:** `examples/codemods/cyberware-loadout-ui/` (`assets/cyberware_core.glb` metallic titanium/cyan/amber neuro-core turntable, `Loadout | Implants | Diagnostics` tabs, live slider, toggle, text input, scrollable implant list, and `4x2` drag-and-drop inventory grid).
+
+## 8. Pillar 8 (`3H`): Off-Screen World Simulation (`A-Life`) & Spatial Acoustic Reverb (`world-sim`)
+
+### Capability & Handle Isolation
+- **Permission token:** `world.sim` (requires `api = "0.3"`).
+  - Approval label: `"Run off-screen A-Life simulation agents and spatial audio reverb/occlusion zones"`.
+  - Unlocks `nvforever:api/world-sim@0.3.0`.
+- **Owned handle kind (`OwnedHandleRegistry`, `CleanupDomain::Gameplay`):**
+  - `HandleKind::SimAgent` (`<= 64`/mod, `<= 256` global), strict owner isolation, unique ASCII `agent-key` per mod (same-tick unregister + re-register safe), `drain_finished_handles()`, trap rollback, and full `OwnerRetired` / `RetireReason::Restore` cleanup.
+- **Prefix-scoped Reverb Zones (`REVERB_LAYER_TARGET_PREFIX = "world_sim.reverb"`):**
+  - `<= 32` zones/mod, `<= 64` global (idempotent layer updates do not double-count), staged in `ScopeState` with trap rollback and automatic vanilla restoration on clear or `OwnerRetired`.
+- Frozen `0.1` and `0.2` WIT contracts remain untouched; `world_sim` / `nvforever.worldSim` never leak to `api = "0.1"` or `api = "0.2"` guests.
+
+### Off-Screen A-Life Simulation Scheduler (`codemod_p3h.rs` + `codemod_world_sim.rs`)
+- **WIT surface:** `register-sim-agent`, `update-sim-agent`, `get-sim-agent`, `list-sim-agents`, `unregister-sim-agent` (`caravan | squad | creature | vehicle | economy-node`; `virtual-offscreen | materialized-online`).
+- **Deterministic Off-Screen Stepping:** advances agents along waypoint routes (`<= 32` finite `vec3`s, `speed` `0..=2000`, `dt.min(0.25)` clamped) even in unloaded exterior cells miles from the player, emitting `events-v03::sim-agent-tick` on `tick-interval-secs` (`0.1..=60.0`) under per-mod (`<= 16`/frame) and global (`<= 64`/frame) event budgets.
+- **Streaming Hysteresis:** requires `stream-out-radius >= stream-in-radius + 128.0`. Entering `stream-in-radius` in the matching worldspace transitions `virtual-offscreen -> materialized-online`, spawns a grounded in-world visual entity, and emits `events-v03::sim-agent-materialized`; leaving `stream-out-radius` (or entering an interior) cleanly despawns the visual entity, preserves exact position/waypoint/payload state, and emits `events-v03::sim-agent-dematerialized`.
+- **Events (`events-v03`):** `sim-agent-tick`, `sim-agent-materialized`, `sim-agent-dematerialized` are routed strictly to the owning `mod_id` when `api == "0.3"` + `events` + `world.sim` + `events_v03_mask` bit set.
+
+### Spatial Acoustic Reverb & Occlusion Zones (`reverb.rs` + `sound_cover.rs`)
+- **WIT surface:** `set-reverb-zone`, `clear-reverb-zone`, `clear-all-reverb-zones`, `get-active-reverb-zone` (`box | sphere`; 13 I3DL2 presets mapped directly onto `nvf_play::reverb::PRESETS`).
+- **Real Engine Audio Integration:** evaluates listener eye position each frame across box/sphere zones with smooth `fade-distance` (`0..=1024`) blending and deterministic `(priority DESC, mod_id ASC, layer ASC)` tie-breaking, applying the winning I3DL2 `Preset` + `wet_scale * blend_factor` gain scaling to `RoomReverb` / `Sfx` (in both interiors and exteriors) and blending `occlusion_boost * blend_factor` into `SoundCover`.
+- **Exact Vanilla Restoration:** leaving all zones, clearing zones, or retiring the owning mod restores the exact vanilla `XCAS` `RoomReverb` preset, `room_reverb_wet_scale = 1.0`, and `SoundCover::mod_occlusion_boost = 0.0` (zero change when no mod reverb zones exist).
+- **Showcase:** `examples/codemods/mojave-alife-caravan/` (3 live A-Life agents with an auto-materializing Merchant Convoy on the starting road, off-screen Ridge Scout Patrol & Supply Runner Convoy, live `canyon_basin` I3DL2 reverb zone, and real-time HUD telemetry).
+
+## 9. Pillar 7 (`3G`): Live Mod DevTools, `bevy_egui` `F8` Inspector & `<100 ms` Hot-Reload (`dev-tools`)
+
+### Engine Dev Mode (`--codemod-dev`) & `<100 ms` Hot-Reload Preserving Session + Storage
+- **CLI & Env Flags:** `--codemod-dev` (`NVF_CODEMOD_DEV=1`) enables live file-watching hot-reload and the sandboxed REPL; `--codemod-dev-open` (`NVF_CODEMOD_DEV_OPEN=1`) and `NVF_CODEMOD_DEV_GIZMOS=all` provide automated live-capture aids when developer mode is enabled.
+- **Zero-Dep File Watcher (`CodemodDevWatcher`):** polls active loaded mod folders (`codemod.toml`, `.luau`, `.lua`, `.wasm`) every `40 ms` with `50 ms` debounce on `(mtime, size)` changes.
+- **Session- & Storage-Preserving Reload (`reload_in_game_timed` + `reload_with_dependents`):**
+  - Reloads the modified mod (plus any `3D` dependent mods in deterministic topological load order) without restarting the game or reloading a save.
+  - Snapshots persistent `ModStorage` KV entries & RNG state before retiring the old generation (`RetireReason::Reload`) and restores them directly into the new generation, ensuring zero duplicate handles, modifier layers, HUD panels, or sim agents.
+  - **Fault-safe recovery:** syntax or init errors are reported cleanly in red in the DevTools panel and log ring buffer without crashing the game, and saving a valid edit automatically recovers with storage intact.
+
+### In-Game Code Mod Inspector (`tool_panel.rs` + `codemod_devtools.rs`)
+- **Developer shortcut [design]:** DevTools registers only in developer mode. `F8` toggles the panel when no game control is bound to that key.
+- **Built directly on `tool_panel.rs` (`bevy_egui 0.43.1`, `"nvf"` bundled font):** extends `ToolPanel` with multi-owner coordination (`open` + `spike_open` + `devtools_open` via `any_open()`) and `is_ready()`, preserving the zero-cost-when-closed `PrimaryEguiContext` invariant and `drop_stale_view` render-world cleanup (`0` stale `EguiCameraView` warnings) while sharing the toolkit with the Visual Preset Editor.
+- **Safe Modal Input Isolation (`Phase3gBridge::is_devtools_open()`):** unlocks cursor grab and isolates movement, mouse look, weapon fire/aim, Pip-Boy (`flashlight.rs`), and vanilla Pause (`Escape` closes `F8` DevTools first without opening Pause); closing DevTools 100% restores gameplay controls.
+- **5 Live Inspector Tabs inside `Code Mod DevTools`:**
+  1. **`Profiler`:** real-time per-mod table (`mod_id`, `version`, `api`, `runtime`, `ACTIVE`/`FAULTED`/`DISABLED` status, rolling 64-sample `avg_us` & `peak_us`, frame fuel vs `FRAME_FUEL` progress bar, `ticks`, `events`, `faults`, inline `Reload` button) plus top toolbar (`--codemod-dev` status, `Reload All`, last reload latency badge).
+  2. **`Registries`:** live read-only inspector for `LayeredModifierRegistry`, `OwnedHandleRegistry` (grouped by `mod_id`, `HandleKind`, `CleanupDomain`), `3D` `ModInterop` exports/subscriptions, and `3H` A-Life sim agents & reverb zones.
+  3. **`REPL`:** interactive sandboxed Luau (`mlua`) console via the script-host internal `eval-repl` export (zero changes to the `0.1`/`0.2`/`0.3` WIT contracts). Strictly gated to `--codemod-dev`, bounded by `REPL_FUEL_BUDGET = 500_000` (infinite loops trap cleanly in milliseconds) and `REPL_MAX_OUTPUT_BYTES = 4096`.
+  4. **`Gizmos`:** 5 independent 3D wireframe debug overlays via Bevy `Gizmos` (all `false` by default -> `0` runtime cost when disabled): `Raycasts`, `Capsules & Agents`, `Tethers & Joints`, `Navmesh Regions`, and `Triggers & Reverb Zones`.
+  5. **`Logs`:** bounded ring buffer (`<= 256` entries) of codemod logs, hot-reload timings, and fault diagnostics with severity filter & `Clear`.

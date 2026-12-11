@@ -452,6 +452,7 @@ pub struct Host {
     scope: ownership::SharedScope,
     session: SessionEpoch,
     generations: BTreeMap<String, InstanceGeneration>,
+    dev_mode: bool,
 }
 
 /// Owns the host borrow while a store runs. The active frame always ends
@@ -622,7 +623,18 @@ impl Host {
             scope: Arc::default(),
             session: SessionEpoch::FIRST,
             generations: BTreeMap::new(),
+            dev_mode: false,
         })
+    }
+
+    /// Enable or disable Code Mods 0.3 Pillar 7 (`--codemod-dev`) mode.
+    /// Gates the interactive sandboxed REPL and live hot-reload tooling.
+    pub fn set_dev_mode(&mut self, enabled: bool) {
+        self.dev_mode = enabled;
+    }
+
+    pub fn dev_mode(&self) -> bool {
+        self.dev_mode
     }
 
     /// Install the API 0.2 scope adapter before loading any guest instances.
@@ -762,6 +774,59 @@ impl Host {
         );
         ownership::lock(&self.scope).set_phase3e(adapter);
         Ok(())
+    }
+
+    /// Install the API 0.3 Pillar 6 (Phase 3F) engine bridge (`ui-menus`).
+    pub fn set_phase3f_host(
+        &mut self,
+        adapter: Arc<dyn crate::phase3f::Phase3fHost>,
+    ) -> Result<()> {
+        ensure!(
+            self.mods.is_empty(),
+            "phase 3F host must be configured before loading mods"
+        );
+        ownership::lock(&self.scope).set_phase3f(adapter);
+        Ok(())
+    }
+
+    /// Drain queued Phase 3F `ui-menu` events and deliver each to its owning API 0.3 mod.
+    pub fn drain_phase3f_events(&mut self, mut game: Option<&mut Game<'_>>) {
+        let events = ownership::lock(&self.scope).drain_phase3f_events();
+        for ev in events {
+            self.dispatch_event_v03(game.as_deref_mut(), crate::phase3a::EventV03::UiMenu(ev));
+        }
+    }
+
+    /// Install the API 0.3 Pillar 8 (Phase 3H) engine bridge (`world-sim`).
+    pub fn set_phase3h_host(
+        &mut self,
+        adapter: Arc<dyn crate::phase3h::Phase3hHost>,
+    ) -> Result<()> {
+        ensure!(
+            self.mods.is_empty(),
+            "phase 3H host must be configured before loading mods"
+        );
+        ownership::lock(&self.scope).set_phase3h(adapter);
+        Ok(())
+    }
+
+    /// Drain queued Phase 3H `sim-agent-*` events and deliver each to its owning API 0.3 mod.
+    pub fn drain_phase3h_events(&mut self, mut game: Option<&mut Game<'_>>) {
+        let events = ownership::lock(&self.scope).drain_phase3h_events();
+        for ev in events {
+            let wrapped = match ev.event_kind {
+                crate::phase3h::SimAgentEventKind::Tick => {
+                    crate::phase3a::EventV03::SimAgentTick(ev)
+                }
+                crate::phase3h::SimAgentEventKind::Materialized => {
+                    crate::phase3a::EventV03::SimAgentMaterialized(ev)
+                }
+                crate::phase3h::SimAgentEventKind::Dematerialized => {
+                    crate::phase3a::EventV03::SimAgentDematerialized(ev)
+                }
+            };
+            self.dispatch_event_v03(game.as_deref_mut(), wrapped);
+        }
     }
 
     /// Install the render adapter before loading any guest instances.
@@ -1252,16 +1317,22 @@ impl Host {
                  run without a visual tier, so bone animation is not applied"
             );
         }
+        let mut telemetry = existing
+            .map(|i| self.mods[i].telemetry.clone())
+            .unwrap_or_default();
+        telemetry.fault_reason = None;
         let module = RunningMod {
             id: id.clone(),
             name: manifest.name.clone(),
             version: manifest.version.to_string(),
+            api: api_version,
             runtime: manifest.runtime,
             gameplay: Some(gameplay),
             visual,
             frame_fuel: existing.map_or(FRAME_FUEL, |i| self.mods[i].frame_fuel),
             frame_time: existing.map_or(Duration::ZERO, |i| self.mods[i].frame_time),
             last_frame_time: existing.map_or(Duration::ZERO, |i| self.mods[i].last_frame_time),
+            telemetry,
         };
         if let Some(index) = existing {
             self.mods[index] = module;
@@ -1406,6 +1477,10 @@ impl Host {
             .get_func(&mut store, "on-tick")
             .map(|f| f.typed::<(), ()>(&store))
             .transpose()?;
+        let eval_repl = instance
+            .get_func(&mut store, "eval-repl")
+            .map(|f| f.typed(&store))
+            .transpose()?;
         store.data_mut().init = true;
         store.data().scope.begin();
         let outcome = {
@@ -1457,7 +1532,327 @@ impl Host {
             on_config,
             game_loaded,
             tick,
+            eval_repl,
         })
+    }
+
+    /// Replace a dev instance in its original load position, measuring exact
+    /// wall-clock reload latency in milliseconds and updating DevTools telemetry.
+    pub fn reload_in_game_timed(
+        &mut self,
+        package: &Package,
+        game: &mut Game<'_>,
+    ) -> Result<f64> {
+        let start = Instant::now();
+        match self.reload_in_game(package, game) {
+            Ok(()) => {
+                let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+                if let Some(module) = self.mods.iter_mut().find(|m| m.id == package.manifest.id) {
+                    module.telemetry.record_reload(elapsed_ms);
+                }
+                Ok(elapsed_ms)
+            }
+            Err(err) => {
+                if let Some(module) = self.mods.iter_mut().find(|m| m.id == package.manifest.id) {
+                    module.telemetry.record_fault(format!("{err:#}"));
+                }
+                Err(err)
+            }
+        }
+    }
+
+    /// Build a complete read-only Pillar 7 (`3G`) DevTools inspector snapshot:
+    /// per-mod CPU µs & fuel telemetry, `LayeredModifierRegistry` layers,
+    /// `OwnedHandleRegistry` counts, and `3D` `ModInterop` exports/subscriptions.
+    pub fn devtools_snapshot(&self) -> crate::phase3g::DevToolsSnapshot {
+        let mods = self
+            .mods
+            .iter()
+            .map(|module| {
+                let status = if let Some(reason) = &module.telemetry.fault_reason {
+                    crate::phase3g::ModRuntimeStatus::Faulted(reason.clone())
+                } else if module.gameplay.is_some() {
+                    crate::phase3g::ModRuntimeStatus::Active
+                } else {
+                    crate::phase3g::ModRuntimeStatus::Faulted("stopped".into())
+                };
+                let storage_keys = module
+                    .gameplay
+                    .as_ref()
+                    .map(|tier| tier.store.data().storage.len())
+                    .or_else(|| self.saved.get(&module.id).map(|s| s.storage.len()))
+                    .unwrap_or(0);
+                crate::phase3g::PerModTelemetry {
+                    mod_id: module.id.clone(),
+                    name: module.name.clone(),
+                    version: module.version.clone(),
+                    api: module.api,
+                    runtime: module.runtime,
+                    status,
+                    last_us: module.telemetry.last_us,
+                    avg_us: module.telemetry.avg_us(),
+                    peak_us: module.telemetry.peak_us,
+                    last_fuel_used: module.telemetry.last_fuel_used,
+                    frame_fuel_used: module.telemetry.display_frame_fuel(),
+                    fuel_budget: FRAME_FUEL,
+                    total_ticks: module.telemetry.total_ticks,
+                    total_events: module.telemetry.total_events,
+                    total_faults: module.telemetry.total_faults,
+                    reloads: module.telemetry.reloads,
+                    last_reload_ms: module.telemetry.last_reload_ms,
+                    storage_keys,
+                }
+            })
+            .collect();
+        let scope = ownership::lock(&self.scope);
+        let modifier_layers = scope.inspect_modifiers();
+        let (handle_counts, total_handles) = scope.inspect_handles();
+        let interop = scope.inspect_interop();
+        crate::phase3g::DevToolsSnapshot {
+            dev_mode: self.dev_mode,
+            mods,
+            modifier_layers,
+            handle_counts,
+            total_handles,
+            interop,
+        }
+    }
+
+    /// Evaluate a sandboxed Luau snippet in the DevTools REPL.
+    ///
+    /// Strictly gated to `self.dev_mode` (`--codemod-dev`), bounded by
+    /// `REPL_FUEL_BUDGET` (`500_000` fuel) and `REPL_MAX_OUTPUT_BYTES` (`4096` B).
+    pub fn eval_repl(
+        &mut self,
+        runtime: crate::phase3g::ReplRuntime,
+        target_mod: Option<&str>,
+        source: &str,
+        mut game: Option<&mut Game<'_>>,
+    ) -> std::result::Result<crate::phase3g::ReplResult, String> {
+        use crate::phase3g::{
+            truncate_repl_output, ReplResult, REPL_FUEL_BUDGET, REPL_MAX_SOURCE_BYTES,
+        };
+        if !self.dev_mode {
+            return Err("REPL is disabled (launch with --codemod-dev to enable)".into());
+        }
+        if source.trim().is_empty() {
+            return Err("REPL input is empty".into());
+        }
+        if source.len() > REPL_MAX_SOURCE_BYTES {
+            return Err(format!(
+                "REPL input exceeds {} byte limit",
+                REPL_MAX_SOURCE_BYTES
+            ));
+        }
+
+        // Targeted mod context: execute inside an active Luau mod's store.
+        if let Some(target_id) = target_mod {
+            let index = self
+                .mods
+                .iter()
+                .position(|m| m.id == target_id)
+                .ok_or_else(|| format!("mod '{target_id}' is not loaded"))?;
+            if !matches!(
+                self.mods[index].runtime,
+                Runtime::Luau | Runtime::ScriptHost
+            ) {
+                return Err(format!(
+                    "mod '{target_id}' uses {:?}, not {}",
+                    self.mods[index].runtime,
+                    runtime.label()
+                ));
+            }
+            let Some(mut tier) = self.mods[index].gameplay.take() else {
+                return Err(format!("mod '{target_id}' gameplay instance is not active"));
+            };
+            if tier.eval_repl.is_none() {
+                self.mods[index].gameplay = Some(tier);
+                return Err("bundled script host does not export eval-repl".into());
+            }
+            tier.set_time(self.time);
+            let mut running = GameplayStore {
+                frame: CallFrame::new(self, index),
+                index,
+                tier: Some(tier),
+            };
+            let tier = running.tier.as_mut().expect("running tier");
+            let fuel_budget = REPL_FUEL_BUDGET;
+            let start = Instant::now();
+            let result = contain_host_panic(|| {
+                tier.store.set_fuel(fuel_budget)?;
+                let bridge = tier.store.data().bridge.clone();
+                let func = tier
+                    .eval_repl
+                    .as_ref()
+                    .context("eval-repl export missing")?;
+                tier.store.data_mut().in_hook = false;
+                tier.store.data_mut().in_shutdown = false;
+                tier.store.data().scope.begin();
+                let res = bridge.drive(
+                    running.frame.host,
+                    game.as_deref_mut(),
+                    func.call_async(&mut tier.store, (source.to_owned(),)),
+                )?;
+                if res.0.is_ok() {
+                    tier.store.data().scope.commit();
+                } else {
+                    tier.store.data().scope.rollback();
+                }
+                Ok(res.0)
+            });
+            let elapsed_us = start.elapsed().as_secs_f64() * 1_000_000.0;
+            let fuel_used = fuel_budget.saturating_sub(tier.store.get_fuel().unwrap_or(0));
+            return match result {
+                Ok(Ok(output)) => {
+                    running.frame.host.mods[index].gameplay = running.tier.take();
+                    Ok(ReplResult {
+                        ok: true,
+                        output: truncate_repl_output(output),
+                        elapsed_us,
+                        fuel_used,
+                    })
+                }
+                Ok(Err(err_text)) => {
+                    running.frame.host.mods[index].gameplay = running.tier.take();
+                    Ok(ReplResult {
+                        ok: false,
+                        output: truncate_repl_output(err_text),
+                        elapsed_us,
+                        fuel_used,
+                    })
+                }
+                Err(trap) => {
+                    let msg = format!(
+                        "REPL trapped (fuel budget {REPL_FUEL_BUDGET} / fault): {trap}"
+                    );
+                    running.frame.host.mods[index]
+                        .telemetry
+                        .record_fault(msg.clone());
+                    drop(running);
+                    self.purge_faulted_boxes(game);
+                    Ok(ReplResult {
+                        ok: false,
+                        output: truncate_repl_output(msg),
+                        elapsed_us,
+                        fuel_used,
+                    })
+                }
+            };
+        }
+
+        // Standalone isolated scratch sandbox (zero impact on loaded mods even on OOF trap).
+        let _ = runtime;
+        let component = script_host::component(self.script_engine)
+            .map_err(|e| format!("failed to load {} REPL host: {e:#}", runtime.label()))?;
+        let pre = self
+            .script_linker_v03
+            .instantiate_pre(&component)
+            .map_err(|e| format!("failed to link {} REPL host: {e:#}", runtime.label()))?;
+        let scratch_id = format!("__devtools_repl_{}", runtime.label().to_ascii_lowercase());
+        let initial = initial_rngs(self.save_seed, &scratch_id, Runtime::ScriptHost, false);
+        let rng = Arc::new(Mutex::new(initial.guest));
+        let wasi_rng = initial
+            .wasi
+            .map_or_else(|| Arc::clone(&rng), |r| Arc::new(Mutex::new(r)));
+        let wasi = wasi::State::new(
+            &scratch_id,
+            self.start_time,
+            wasi_rng,
+            initial.wasi_seed,
+            None,
+        );
+        let total = Arc::new(MemoryBudget {
+            used: AtomicUsize::new(0),
+            cap: 32 * 1024 * 1024,
+        });
+        let bridge = Bridge::default();
+        let mut store = Store::new(
+            self.script_engine,
+            Data {
+                id: scratch_id.clone(),
+                api: ApiVersion::V03,
+                scope: ownership::TierScope::new(
+                    Arc::new(Mutex::new(ScopeState::default())),
+                    OwnerScope::new(
+                        self.session,
+                        scratch_id.as_str(),
+                        InstanceGeneration(1),
+                        TierKind::Gameplay,
+                    ),
+                ),
+                time: self.time,
+                wasi,
+                visual_log: None,
+                visual_state: None,
+                rng,
+                loaded: Arc::clone(&self.loaded),
+                loaded_api: Arc::clone(&self.loaded_api),
+                bridge: bridge.clone(),
+                permissions: Default::default(),
+                prefix: String::new(),
+                mod_index: usize::MAX,
+                instance_id: 0,
+                init: true,
+                storage: BTreeMap::new(),
+                extensions: extensions::State::default(),
+                in_hook: false,
+                in_shutdown: false,
+                limits: Limits {
+                    used: 0,
+                    total,
+                    reclaim: None,
+                },
+            },
+        );
+        store.limiter(|data| &mut data.limits);
+        store.set_epoch_deadline(u64::MAX / 2);
+        store.set_hostcall_fuel(GAMEPLAY_HOSTCALL_FUEL);
+        store.set_fuel(INIT_FUEL).map_err(|e| e.to_string())?;
+        let instance = bridge
+            .drive(self, None, pre.instantiate_async(&mut store))
+            .map_err(|e| format!("failed to instantiate {} REPL host: {e:#}", runtime.label()))?;
+        let prep = bridge
+            .drive(self, None, script_host::prepare(&instance, &mut store, &[]))
+            .map_err(|e| format!("failed to prepare {} REPL host: {e:#}", runtime.label()))?;
+        if let Err(err_text) = prep {
+            return Err(format!("failed to prepare {} REPL host: {err_text}", runtime.label()));
+        }
+
+        let start = Instant::now();
+        store
+            .set_fuel(REPL_FUEL_BUDGET)
+            .map_err(|e| e.to_string())?;
+        let eval_res = contain_host_panic(|| {
+            Ok(bridge.drive(
+                self,
+                None,
+                script_host::eval_repl(&instance, &mut store, source),
+            )?)
+        });
+        let elapsed_us = start.elapsed().as_secs_f64() * 1_000_000.0;
+        let fuel_used = REPL_FUEL_BUDGET.saturating_sub(store.get_fuel().unwrap_or(0));
+        match eval_res {
+            Ok(Ok(output)) => Ok(ReplResult {
+                ok: true,
+                output: truncate_repl_output(output),
+                elapsed_us,
+                fuel_used,
+            }),
+            Ok(Err(err_text)) => Ok(ReplResult {
+                ok: false,
+                output: truncate_repl_output(err_text),
+                elapsed_us,
+                fuel_used,
+            }),
+            Err(trap) => Ok(ReplResult {
+                ok: false,
+                output: truncate_repl_output(format!(
+                    "REPL trapped (fuel limit {REPL_FUEL_BUDGET} exceeded): {trap}"
+                )),
+                elapsed_us,
+                fuel_used,
+            }),
+        }
     }
 
     /// Replace a dev instance in its original load position. Preparation errors
@@ -1606,7 +2001,20 @@ impl Host {
             if data.api < ApiVersion::V03 || !data.permissions.contains("events") {
                 continue;
             }
+            let is_ui_menu = matches!(event, crate::phase3a::EventV03::UiMenu(_));
+            let is_world_sim = matches!(
+                event,
+                crate::phase3a::EventV03::SimAgentTick(_)
+                    | crate::phase3a::EventV03::SimAgentMaterialized(_)
+                    | crate::phase3a::EventV03::SimAgentDematerialized(_)
+            );
             if is_interop_topic && !data.permissions.contains("interop.call") {
+                continue;
+            }
+            if is_ui_menu && !data.permissions.contains("ui.menus") {
+                continue;
+            }
+            if is_world_sim && !data.permissions.contains("world.sim") {
                 continue;
             }
             if let Some(ref owner_mod) = target_mod_id {
@@ -1817,6 +2225,7 @@ impl Host {
         if time.frame != self.time.frame {
             for module in &mut self.mods {
                 module.frame_fuel = FRAME_FUEL;
+                module.telemetry.begin_frame();
                 if self.engine_frame.is_none() {
                     module.last_frame_time = std::mem::take(&mut module.frame_time);
                 }
@@ -2199,9 +2608,13 @@ impl Host {
             Ok(output)
         });
         let used = budget.saturating_sub(tier.store.get_fuel().unwrap_or(0));
+        let elapsed = start.elapsed();
         let module = &mut running.frame.host.mods[index];
         module.frame_fuel = module.frame_fuel.saturating_sub(used);
-        module.frame_time += start.elapsed();
+        module.frame_time += elapsed;
+        module
+            .telemetry
+            .record_call(elapsed.as_secs_f64() * 1_000_000.0, used, false, false);
         match result {
             Ok(bridge::GuestOutput::InteropCall(Ok(bytes))) => {
                 if let Err(msg) =
@@ -2232,6 +2645,7 @@ impl Host {
                 )
             }
             Err(e) => {
+                module.telemetry.record_fault(format!("{e:?}"));
                 tracing::error!(
                     "codemod[{}]: interop callee stopped after {used} fuel: {e:?}",
                     module.id
@@ -2274,6 +2688,15 @@ impl Host {
             tier: Some(tier),
         };
         let tier = running.tier.as_mut().expect("running tier");
+        let is_tick = matches!(
+            call,
+            GuestCall::Tick | GuestCall::Event(nvforever::api::events::Event::Tick(_))
+        );
+        let is_event = !is_tick
+            && matches!(
+                call,
+                GuestCall::Event(_) | GuestCall::EventV02(_) | GuestCall::EventV03(_)
+            );
         let start = Instant::now();
         let result = contain_host_panic(|| {
             tier.store.set_fuel(budget)?;
@@ -2290,15 +2713,23 @@ impl Host {
             Ok(result)
         });
         let used = budget - tier.store.get_fuel()?;
+        let elapsed = start.elapsed();
         let module = &mut running.frame.host.mods[index];
         module.frame_fuel -= used;
-        module.frame_time += start.elapsed();
+        module.frame_time += elapsed;
+        module.telemetry.record_call(
+            elapsed.as_secs_f64() * 1_000_000.0,
+            used,
+            is_tick,
+            is_event,
+        );
         match result {
             Ok(value) => {
                 module.gameplay = running.tier.take();
                 Ok((value, used))
             }
             Err(e) => {
+                module.telemetry.record_fault(format!("{e:?}"));
                 tracing::error!(
                     "codemod[{}]: gameplay stopped after {used} fuel: {e:?}",
                     module.id
@@ -2366,6 +2797,7 @@ impl Host {
 
 type InteropCallFunc =
     TypedFunc<(String, String, Vec<u8>), (std::result::Result<Vec<u8>, types::Error>,)>;
+type EvalReplFunc = TypedFunc<(String,), (std::result::Result<String, String>,)>;
 
 struct Tier {
     store: Store<Data>,
@@ -2393,6 +2825,7 @@ struct Tier {
         Option<TypedFunc<bridge::FunctionArgs, (std::result::Result<types::Value, String>,)>>,
     game_loaded: Option<TypedFunc<(), ()>>,
     tick: Option<TypedFunc<(), ()>>,
+    eval_repl: Option<EvalReplFunc>,
 }
 
 impl Tier {
@@ -2424,12 +2857,14 @@ struct RunningMod {
     id: String,
     name: String,
     version: String,
+    api: ApiVersion,
     runtime: Runtime,
     gameplay: Option<Tier>,
     visual: Arc<VisualSlot>,
     frame_fuel: u64,
     frame_time: Duration,
     last_frame_time: Duration,
+    telemetry: crate::phase3g::ModTelemetryTracker,
 }
 
 impl RunningMod {
@@ -2472,6 +2907,12 @@ mod phase3c_tests;
 mod phase3d_tests;
 #[cfg(test)]
 mod phase3e_tests;
+#[cfg(test)]
+mod phase3f_tests;
+#[cfg(test)]
+mod phase3g_tests;
+#[cfg(test)]
+mod phase3h_tests;
 
 #[cfg(test)]
 mod tests;

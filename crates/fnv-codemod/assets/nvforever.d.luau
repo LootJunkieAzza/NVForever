@@ -702,6 +702,10 @@ type EventKindV03 =
     | "peer-left"
     | "portal-traversed"
     | "interop-topic"
+    | "ui-menu"
+    | "sim-agent-tick"
+    | "sim-agent-materialized"
+    | "sim-agent-dematerialized"
 
 type PeerInfo = {
     peer_id: number,
@@ -977,4 +981,196 @@ declare anim_ik: {
     set_active_ragdoll: (layer: string, spec: ActiveRagdollSpec) -> (boolean?, HostError?),
     impulse_active_ragdoll: (actor: number, bone_group: RagdollBoneGroup, impulse: Vec3, duration_secs: number) -> (boolean?, HostError?),
     clear_active_ragdoll: (layer: string) -> (boolean?, HostError?),
+}
+
+--- API 0.3 Pillar 6 (ui.menus): Full Interactive UI Framework ---
+
+type UiMenuOwnedHandle = any
+type UiLayoutMode = "flex-column" | "flex-row" | "grid"
+type UiMenuEventKind =
+    | "clicked"
+    | "tab-changed"
+    | "slider-changed"
+    | "toggle-changed"
+    | "text-changed"
+    | "text-submitted"
+    | "list-selected"
+    | "grid-dropped"
+    | "panel-closed"
+
+type UiPanelSpec = {
+    panel_key: string,
+    title: string?,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    modal: boolean?,
+    layout: UiLayoutMode?,
+    grid_columns: number?,
+    bg_color: Rgba?,
+    border_color: Rgba?,
+    accent_color: Rgba?,
+    visible: boolean?,
+}
+
+type UiListItem = {
+    id: string,
+    label: string,
+    sublabel: string?,
+    badge: string?,
+}
+
+type UiGridSlot = {
+    index: number,
+    item_id: string,
+    label: string?,
+    count: number?,
+    icon_path: string?,
+    tint: Rgba?,
+}
+
+type UiWidgetSpec = {
+    widget_id: string,
+    kind: "label" | "tabs" | "button" | "slider" | "toggle" | "text-input" | "scroll-list" | "inventory-grid" | "preview-3d",
+    parent_tab: number?,
+    order: number?,
+    grid_span: number?,
+    text: string?,
+    font_size: number?,
+    color: Rgba?,
+    align: TextAlign?,
+    labels: { string }?,
+    active_index: number?,
+    label: string?,
+    enabled: boolean?,
+    accent: boolean?,
+    min: number?,
+    max: number?,
+    step: number?,
+    value: number?,
+    checked: boolean?,
+    placeholder: string?,
+    max_len: number?,
+    items: { UiListItem }?,
+    selected_id: string?,
+    max_height_px: number?,
+    cols: number?,
+    rows: number?,
+    slots: { UiGridSlot }?,
+    asset_path: string?,
+    width_px: number?,
+    height_px: number?,
+    yaw_deg: number?,
+    pitch_deg: number?,
+    zoom: number?,
+    auto_spin_deg_per_sec: number?,
+    bg_color: Rgba?,
+}
+
+type UiWidgetValue =
+    | { kind: "text", value: string }
+    | { kind: "slider", value: number }
+    | { kind: "toggle", value: boolean }
+    | { kind: "active-tab", value: number }
+    | { kind: "list-selection", value: string? }
+    | { kind: "grid-slots", slots: { UiGridSlot } }
+    | { kind: "preview-angles", yaw_deg: number, pitch_deg: number, zoom: number }
+
+declare ui_menus: {
+    create_panel: (spec: UiPanelSpec) -> (UiMenuOwnedHandle?, HostError?),
+    set_panel_visible: (panel: UiMenuOwnedHandle, visible: boolean) -> (boolean?, HostError?),
+    upsert_widget: (panel: UiMenuOwnedHandle, widget: UiWidgetSpec) -> (boolean?, HostError?),
+    remove_widget: (panel: UiMenuOwnedHandle, widget_id: string) -> (boolean?, HostError?),
+    set_widget_value: (panel: UiMenuOwnedHandle, widget_id: string, value: UiWidgetValue) -> (boolean?, HostError?),
+    destroy_panel: (panel: UiMenuOwnedHandle) -> (boolean?, HostError?),
+}
+
+-- API 0.3 Pillar 8 (world.sim): Off-Screen A-Life Simulation & Spatial Acoustic Reverb Zones
+type WorldSimOwnedHandle = { _brand: "WorldSimOwnedHandle" }
+type SimAgentKind = "caravan" | "squad" | "creature" | "vehicle" | "economy-node"
+type SimAgentState = "virtual-offscreen" | "materialized-online"
+type ReverbZoneShape = "box" | "sphere"
+type ReverbPreset =
+    | "none"
+    | "cave"
+    | "canyon"
+    | "metal-vault"
+    | "stone-corridor"
+    | "sewer-pipe"
+    | "auditorium"
+    | "hangar"
+    | "underwater"
+    | "mountains"
+    | "city"
+    | "small-room"
+    | "large-room"
+
+type SimAgentSpec = {
+    agent_key: string,
+    kind: SimAgentKind,
+    world_id: number?,
+    pos: Vec3,
+    route: { Vec3 }?,
+    speed: number?,
+    stream_in_radius: number?,
+    stream_out_radius: number?,
+    tick_interval_secs: number?,
+    faction_id: number?,
+    actor_form: number?,
+    payload: string?,
+}
+
+type SimAgentPatch = {
+    pos: Vec3?,
+    route: { Vec3 }?,
+    speed: number?,
+    payload: string?,
+}
+
+type SimAgentSnapshot = {
+    handle: WorldSimOwnedHandle,
+    agent_key: string,
+    kind: SimAgentKind,
+    state: SimAgentState,
+    world_id: number,
+    pos: Vec3,
+    yaw: number,
+    waypoint_index: number,
+    materialized_ref: number?,
+    payload: string,
+}
+
+type ReverbZoneSpec = {
+    world_id: number?,
+    cell_id: number?,
+    center: Vec3,
+    half_extents: Vec3,
+    shape: ReverbZoneShape?,
+    preset: ReverbPreset,
+    wet_scale: number?,
+    occlusion_boost: number?,
+    priority: number?,
+    fade_distance: number?,
+}
+
+type ActiveReverbInfo = {
+    mod_id: string,
+    layer: string,
+    preset: ReverbPreset,
+    wet_scale: number,
+    occlusion_boost: number,
+    blend_factor: number,
+}
+
+declare world_sim: {
+    register_sim_agent: (spec: SimAgentSpec) -> (WorldSimOwnedHandle?, HostError?),
+    update_sim_agent: (handle: WorldSimOwnedHandle, patch: SimAgentPatch) -> (boolean?, HostError?),
+    get_sim_agent: (handle: WorldSimOwnedHandle) -> SimAgentSnapshot?,
+    list_sim_agents: () -> { SimAgentSnapshot },
+    unregister_sim_agent: (handle: WorldSimOwnedHandle) -> (boolean?, HostError?),
+    set_reverb_zone: (layer: string, spec: ReverbZoneSpec) -> (boolean?, HostError?),
+    clear_reverb_zone: (layer: string) -> (boolean?, HostError?),
+    clear_all_reverb_zones: () -> (boolean?, HostError?),
+    get_active_reverb_zone: () -> ActiveReverbInfo?,
 }
