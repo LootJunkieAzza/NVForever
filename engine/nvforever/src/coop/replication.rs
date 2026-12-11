@@ -2253,7 +2253,7 @@ mod tests {
         let heard = Change { reference: hosts.0, value: Value::Item { base: base.0, count: 1, cell: 0, pos: [1.0, 2.0, 3.0], rot: [0.0; 3] } };
         let (mut queue, bevy_world) = (bevy::ecs::world::CommandQueue::default(), bevy::ecs::world::World::default());
         let mut commands = Commands::new(&mut queue, &bevy_world);
-        assert!(super::apply(&mut guest, &mut HashMap::new(), &heard, None, &mut commands));
+        assert!(super::apply(&mut guest, &mut HashMap::new(), &heard, None, &mut commands, false));
         let host_items = BTreeSet::from([hosts.0]);
         // The guest's own drop.
         let own = guest.world.place(base, None, [5.0; 3], [0.0; 3], 1).unwrap();
