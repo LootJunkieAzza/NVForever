@@ -3342,10 +3342,11 @@ pub(crate) fn fight(
                     }
                     if decide && !blocks && !attack {
                         let held = hold_seconds(style.map_or(DEFAULT_HOLD, |s| s.hold_timer), next_unit(&mut f.rng));
-                        fighter.strike_in = held;
+                        // A hold decided in the combo window (its attack roll failed) also
+                        // ends the run: it too waits for the swing to play out (#6083).
+                        let rest = swing_rest(fighter.swing.as_ref());
+                        fighter.strike_in = rest + held;
                         if recovering {
-                            let rest = swing_rest(fighter.swing.as_ref());
-                            fighter.strike_in += rest;
                             f.stats.recoveries += 1;
                             info!("npc combat: {me_name} recovers from its blows for {held:.2} s after its swing's last {rest:.2} s");
                         } else {

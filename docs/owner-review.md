@@ -46,7 +46,8 @@ the bullet and note the ruling in the spec it links to.
   super mutant's new runs come 2.2-2.4 s apart (its swing now plays out), a deathclaw's after its clip plus
   0.2-0.4 s, a gecko's about 0.1-0.35 s later than before (its data makes it quick), a
   molerat's 0.5-2.0 s later. Fewer blows land on a player who stands and trades
-  (smokes `combat-dogs` and `melee-chases-walking-player` count fewer). Alternatives: the
+  (the blow ranges of smokes `combat-dogs`, `melee-chases-walking-player` and
+  `melee-chases-backing-player` were set for the old pace and now fail some runs). Alternatives: the
   pause without waiting for the swing to end (a super mutant about 1.7-1.95 s), the
   pause only for styles of Attack 100 %, or a fixed longer base pace for all melee. Observer check
   6083-melee-attack-pace asks the original ([combat AI §15.1](design/combat-ai.md)).

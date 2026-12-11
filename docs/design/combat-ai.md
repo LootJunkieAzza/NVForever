@@ -1575,7 +1575,8 @@ a power attack (`in_combo_window`; a power attack cut in at the key began a new 
 without a recovery); a hold, a block or a recoil clears it. The recovery begins once the
 swing has played out (`swing_rest`: the rest of its clip, and at least the base 1.2 s ÷
 attack speed), so a run cut off at a creature's early `a:` key (a gecko's at about 0.5 s)
-does not recover from mid-swing. So the pace comes from the records: a super mutant (Hold
+does not recover from mid-swing; a hold decided in the window (a failed attack roll) ends
+the run the same way, after the swing. So the pace comes from the records: a super mutant (Hold
 0.5-0.75) begins a new run once its 1.65 s swing has played out plus 0.5-0.75 s, 2.2-2.4 s after its last blow [observed: smoke melee-pace-recovery, CrSuperMutant3MeleeA, 2026-12-10]; a deathclaw
 (0.2-0.4) its clip's end plus 0.2-0.4 s; a gecko (0.1-0.35, a quick biter by its data);
 a molerat (0.5-2.0, attack 40 %) much slower. The original's pause after a radscorpion's
