@@ -299,7 +299,9 @@ before, and a skin without `metrics` leaves every widget's rect unchanged.
 
 - **Schema (`skin` in `theme.json`, `src/skin_geometry.rs`):** `skin` is a JSON map preserving unknown
   keys and values on round-trip, stamped with `skin.format` (starting at `1`; a `skin.format` above the
-  launcher's own shows the plain look, keeps `skin` untouched, and shows a read-only editor note).
+  launcher's own shows the plain look, keeps `skin` untouched, and shows a read-only editor note) and
+  optional `skin.author` (one line, up to 60 characters — matching `theme.json`'s `author`, shown alongside
+  selectable skins so a skin's artist is credited separately from the palette's author).
   - Single parts (`skin.<part>`): `top_bar`, `side_bar`, `bottom_bar`, `top_bar_centre`,
     `bottom_bar_strip`, `message_frame`, `content_frame`, `content_decoration`, `card_frame`,
     `text_box_frame`, `selected_marker`, `heading_ornament`, `warning_plate`.
@@ -352,6 +354,9 @@ before, and a skin without `metrics` leaves every widget's rect unchanged.
   `theme_picture.rs`. Steps 2–5 (drawing wrappers, plates, `Skin=0` toggle/crash switch, editor section,
   and screenshots) wait for Phase 3 (`#7210` / `#7134`) to merge first so they build on Phase 3's button
   wrappers and keyed picture coordinator without conflicts.
+- **Style references:** The Phase 4 skin parts and looks were motivated by three style-reference mockups
+  by **Certified Unlucky** (from Discord): *Riveted Metal*, *Atomic Radio*, and *Desert Dusk*. These are
+  style references only and are never shipped in the repository; player-made skins use players' own art.
 
 ### Tests
 

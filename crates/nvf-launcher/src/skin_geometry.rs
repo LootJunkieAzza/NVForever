@@ -11,6 +11,8 @@ use std::collections::BTreeSet;
 
 /// Current `skin.format` version written by this launcher (`[design]`).
 pub const SKIN_FORMAT: u64 = 1;
+/// Maximum character length for optional `skin.author`, matching `custom_theme::MAX_AUTHOR` (`[design]`).
+pub const MAX_SKIN_AUTHOR: usize = 60;
 
 /// Recognised `skin.icons.<key>` names matching the launcher's navigation pages and links (`[design]`).
 pub const ICON_KEYS: [&str; 9] = [
@@ -653,6 +655,16 @@ fn clamp_or(val: Option<f32>, default: f32, min: f32, max: f32) -> f32 {
         .clamp(min, max)
 }
 
+fn one_line(s: &str, max: usize) -> String {
+    s.lines()
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .chars()
+        .take(max)
+        .collect()
+}
+
 /// `theme.json`'s `skin` object, preserving unknown keys and values on JSON round-trip (`[design]`).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Skin(pub Map<String, Value>);
@@ -673,6 +685,29 @@ impl Skin {
     /// Returns `true` when `skin.format` is newer than [`SKIN_FORMAT`].
     pub fn is_newer_format(&self) -> bool {
         self.format() > SKIN_FORMAT
+    }
+
+    /// Reads optional `skin.author` (one line, up to [`MAX_SKIN_AUTHOR`] characters),
+    /// matching `theme.json`'s `author` field so selectable skins can credit their author (`[design]`).
+    pub fn author(&self) -> Option<String> {
+        let raw = self.0.get("author").and_then(Value::as_str)?;
+        let clean = one_line(raw, MAX_SKIN_AUTHOR);
+        (!clean.is_empty()).then_some(clean)
+    }
+
+    /// Sets or removes `skin.author` (sanitized to one line, up to [`MAX_SKIN_AUTHOR`] characters) (`[design]`).
+    pub fn set_author(&mut self, author: Option<&str>) {
+        match author
+            .map(|s| one_line(s, MAX_SKIN_AUTHOR))
+            .filter(|s| !s.is_empty())
+        {
+            Some(clean) => {
+                self.0.insert("author".into(), Value::String(clean));
+            }
+            None => {
+                self.0.remove("author");
+            }
+        }
     }
 
     /// Reads `skin.metrics` when present as a JSON object.
@@ -1926,5 +1961,29 @@ mod tests {
         let huge = Rect::from_min_max(pos2(-1e38, 0.0), pos2(1e38, 10.0));
         assert!(nine_slice(huge, [64, 64], Insets::new(8, 8, 8, 8), (1.0, 1.0), 1, 2.0, EdgeMode::Tile).is_empty());
         assert!(tiles(huge, [64, 64], 1, 2.0).is_empty());
+    }
+
+    #[test]
+    fn skin_author_sanitizes_and_round_trips() {
+        let mut skin = Skin::new();
+        assert_eq!(skin.author(), None);
+
+        skin.set_author(Some("  Certified Unlucky\nsecond line  "));
+        assert_eq!(skin.author().as_deref(), Some("Certified Unlucky"));
+
+        let long = "a".repeat(MAX_SKIN_AUTHOR + 15);
+        skin.set_author(Some(&long));
+        assert_eq!(skin.author().as_deref().map(|s| s.chars().count()), Some(MAX_SKIN_AUTHOR));
+
+        let json = serde_json::to_string(&Value::Object(skin.0.clone())).unwrap();
+        let parsed = match serde_json::from_str::<Value>(&json).unwrap() {
+            Value::Object(m) => Skin(m),
+            _ => unreachable!(),
+        };
+        assert_eq!(parsed.author(), skin.author());
+
+        skin.set_author(Some("   \n  "));
+        assert_eq!(skin.author(), None);
+        assert!(!skin.0.contains_key("author"));
     }
 }
