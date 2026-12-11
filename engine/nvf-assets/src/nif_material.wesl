@@ -80,6 +80,7 @@ import bevy_pbr::{
 @if(VISIBILITY_RANGE_DITHER) import bevy_pbr::render::pbr_functions::visibility_range_dither;
 @if(PREPASS_COVERAGE) import nvf_assets::coverage::{edge_share, sample_mask};
 @if(TERRAIN_ANTI_TILING) import nvf_assets::terrain_pbr::{terrain_footprint, terrain_pbr_standard};
+@if(NVF_TERRAIN_MACRO && !PREPASS_PIPELINE) import nvf_assets::terrain_macro::terrain_macro_apply;
 
 @if(PREPASS_PIPELINE) import bevy_pbr::{
     prepass::io::{VertexOutput, FragmentOutput},
@@ -129,6 +130,29 @@ import nvf_assets::nif_surface_bindings::{NifSurface, nif_surface, standard_mate
 @if(NVF_PBR_VIEW_REFLECTION && ENVIRONMENT_MAP && NVF_PBR_REFLECT && !PREPASS_PIPELINE) import bevy_pbr::render::mesh_view_bindings::environment_map_sampler;
 @if(NVF_PBR_VIEW_REFLECTION && ENVIRONMENT_MAP && NVF_PBR_REFLECT && !PREPASS_PIPELINE && !MULTIPLE_LIGHT_PROBES_IN_ARRAY) import bevy_pbr::render::mesh_view_bindings::specular_environment_map;
 @if(NVF_PBR_VIEW_REFLECTION && ENVIRONMENT_MAP && NVF_PBR_REFLECT && !PREPASS_PIPELINE && MULTIPLE_LIGHT_PROBES_IN_ARRAY) import bevy_pbr::render::mesh_view_bindings::specular_environment_maps;
+// The spike's structure, binding 58: declared once, in nvforever rt_shadows.wesl.
+@if(NVF_RT_SPIKE && !PREPASS_PIPELINE) import nvforever::rt_shadows::nvf_contact_scene;
+
+// The RT effects' pipeline-cache spike (nif_material.rs `RT_SPIKE_DEF`; nvforever rt_shadows,
+// slice S1a of the RT lamp shadows): ray queries and the view's top level structure (binding
+// 58 of the mesh view group, vendored bevy_pbr `NvfRtEffectsBindings`), only under the def.
+@if(NVF_RT_SPIKE && !PREPASS_PIPELINE) enable wgpu_ray_query;
+
+// [design] The spike's colour (nif_material.rs `RT_SPIKE_HIT`, `RT_SPIKE_MISS`): a ray from the
+// origin along +z where it is aimed at the spike's one triangle (z = 1, nvforever
+// rt_shadows/spike.rs), along -z where it is aimed away, by 64-pixel squares of the screen, so
+// that both colours show wherever NIF surfaces are drawn: green for a hit, magenta for a miss.
+@if(NVF_RT_SPIKE && !PREPASS_PIPELINE) fn nvf_rt_spike(frag: vec2<f32>) -> vec3<f32> {
+    let square = vec2<u32>(frag) / 64u;
+    let toward = select(-1.0, 1.0, ((square.x + square.y) & 1u) == 0u);
+    var rq: ray_query;
+    rayQueryInitialize(&rq, nvf_contact_scene, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, 0xffu, 0.001, 10.0, vec3(0.0, 0.0, 0.0), vec3(0.0, 0.0, toward)));
+    while rayQueryProceed(&rq) {
+        rayQueryConfirmIntersection(&rq);
+    }
+    let hit = rayQueryGetCommittedIntersection(&rq).kind != RAY_QUERY_INTERSECTION_NONE;
+    return select(vec3(1.0, 0.0, 1.0), vec3(0.0, 1.0, 0.0), hit);
+}
 
 // [design] Whether the drawing view has a cube of its own. ENVIRONMENT_MAP alone does not say
 // so: bevy_pbr also sets it for a view that sees a light-probe volume, and then leaves
@@ -1462,6 +1486,18 @@ fn nif_fragment(
         // Hot light source (hot_light): the emitted light is added after the lighting.
         @if(!PREPASS_PIPELINE && !TONEMAP_IN_SHADER && !BLEND_MULTIPLY) let hot_e = pbr_input.material.emissive.rgb;
         @if(!PREPASS_PIPELINE && !TONEMAP_IN_SHADER && !BLEND_MULTIPLY) pbr_input.material.emissive = vec4(vec3(0.0), pbr_input.material.emissive.a);
+        @if(!PREPASS_PIPELINE && NVF_TERRAIN_MACRO) {
+            let tm = terrain_macro_apply(
+                in.world_position.xyz,
+                view.world_position.xyz,
+                pbr_input.material.base_color.rgb,
+                pbr_input.N,
+                pbr_input.material.perceptual_roughness,
+            );
+            pbr_input.material.base_color = vec4(tm.albedo, pbr_input.material.base_color.a);
+            pbr_input.N = tm.normal;
+            pbr_input.material.perceptual_roughness = tm.roughness;
+        }
         @if(!PREPASS_PIPELINE && SHADE_LIGHT) pbr_input = apply_shade_light(pbr_input);
         out.color = apply_pbr_lighting(pbr_input);
         // Bevy's ambient specular, with the same inputs as in apply_pbr_lighting and
@@ -1704,5 +1740,7 @@ fn nif_fragment(
     @if(NVF_PBR_VIEW && !PREPASS_PIPELINE && !BLEND_MULTIPLY && !BLEND_PREMULTIPLIED_ALPHA) out.color = vec4(pbr_view, out.color.a);
     @if(NVF_PBR_VIEW && !PREPASS_PIPELINE && !BLEND_MULTIPLY && BLEND_PREMULTIPLIED_ALPHA) out.color = vec4(pbr_view * out.color.a, out.color.a);
     @if(NVF_PBR_VIEW && !PREPASS_PIPELINE && BLEND_MULTIPLY) out.color = vec4(vec3(out.color.a), out.color.a);
+    // The RT effects' spike (above): the ray's answer in place of the surface's colour.
+    @if(NVF_RT_SPIKE && !PREPASS_PIPELINE) out.color = vec4(nvf_rt_spike(in.position.xy), out.color.a);
     return out;
 }
