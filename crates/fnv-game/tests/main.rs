@@ -54,6 +54,7 @@ mod dialogue;
 mod coop_encounters;
 mod unaggressive_creatures_coop;
 mod coop_kills;
+mod coop_scripted_death;
 mod difficulty;
 mod drivables_status_queries;
 mod effect_updates;

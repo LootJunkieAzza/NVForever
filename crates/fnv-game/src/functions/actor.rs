@@ -674,10 +674,19 @@ pub fn kill_actor(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     // BodyPart::location and GECK KillActor use indices 0 (torso) through 14 (weapon).
     let limb = a.int(1).ok().filter(|location| (0..=14).contains(location) && r != FormId::PLAYER_REF);
     let cause = a.int(2).ok();
+    // A script killing the player: keep what it owns for the co-op revive (crate::resurrect).
+    let was_alive = r == FormId::PLAYER_REF && !g.is_dead(r);
+    if was_alive {
+        g.note_scripted_player_kill(ctx.quest, ctx.inst);
+    }
     if g.kill_scripted(r, killer, limb, cause) {
         if let Some(cause) = cause {
             g.extra.entry(r).or_default().death_cause = Some(cause);
         }
+    }
+    // The kill did not happen (vetoed): nothing to give back.
+    if was_alive && !g.is_dead(r) {
+        g.scripted_death = None;
     }
     if let Some(location) = limb.filter(|_| g.is_dead(r)) {
         g.combat_requests.push(crate::combat::CombatRequest::Dismember { actor: r, location, by: killer, explode: None });

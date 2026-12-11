@@ -2398,6 +2398,7 @@ fn take_events(
                     }
                 }
                 if let Some(rt) = rt.as_deref_mut().filter(|rt| rt.game.is_dead(FormId::PLAYER_REF)) {
+                    rt.game.restore_scripted_death();
                     rt.game.resurrect(FormId::PLAYER_REF, false);
                     // The reviver's co-op perks are the progress side's (piece 3): none
                     // here yet.
@@ -4441,6 +4442,7 @@ fn downed_body(
         }
         *shown = Some(nvf_play::coop_downed::Downed::Ready { by: target.as_ref().map(|(n, _)| n.clone()) });
         if pressed {
+            g.restore_scripted_death();
             g.resurrect(FormId::PLAYER_REF, false);
             if let Some((name, q)) = target {
                 let (world, interior) = match q.place {

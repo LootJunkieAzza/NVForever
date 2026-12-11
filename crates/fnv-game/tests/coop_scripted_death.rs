@@ -1,0 +1,275 @@
+//! A script's own death of the player in co-op (`fnv_game::resurrect`, "A script's own
+//! death", #6601), with made-up records only: a quest whose script counts a fuse down while
+//! the player is near, kills the player when it runs out, then zeroes its counter and stops
+//! its own quest, as a quest that expects a reload does. After a co-op revive or respawn the
+//! quest runs again with its state from before the kill, and the script is held for a while,
+//! so the fuse that ran out does not kill the revived player again at once; a death no
+//! script caused leaves everything as the game has it. Every name here is made up.
+
+use crate::common::*;
+use fnv_esm::{LoadOrder, Plugin, Schema};
+use fnv_game::game::InstKey;
+use fnv_game::resurrect::SCRIPTED_DEATH_HOLD;
+use fnv_game::{Game, GameConfig, GameData};
+use fnv_script::vm::Value;
+use fnv_script::{FunctionTable, VarType};
+use fnv_sim::{FormId, FormStore, RefTable, SimConfig, World};
+
+const QUEST: FormId = FormId(0x900);
+const SCRIPT: FormId = FormId(0x901);
+const BEEPS: FormId = FormId(0x801);
+const NEAR: FormId = FormId(0x802);
+/// The fuse's length, seconds.
+const FUSE: f64 = 2.0;
+
+/// The made-up quest script: sets up a counter and a fuse; while the player is near, the fuse
+/// counts down and the quest beeps; when it runs out the script kills the player and tears
+/// its own state down; away from it the fuse is set again. The kill condition (the fuse at
+/// zero) lives in the script's own variables.
+const SOURCE: &str = "scn SynthFuseScript\nint left\nfloat fuse\nint done\nint ready\nBegin GameMode\n\
+if ready == 0\nset ready to 1\nset left to 3\nset fuse to 2\nendif\n\
+if SynthNear == 1 && done == 0\n\
+if fuse > 0\nset fuse to fuse - GetSecondsPassed\nset SynthBeeps to SynthBeeps + 1\n\
+else\nplayer.KillActor\nset done to 1\nset left to 0\nStopQuest SynthFuseQuest\nendif\n\
+elseif SynthNear == 0\nset fuse to 2\nendif\nEnd\n";
+
+struct Env;
+impl fnv_script::compile::Env for Env {
+    fn form(&self, name: &str) -> Option<fnv_script::compile::FormInfo> {
+        let (form, sig) = match name.to_ascii_lowercase().as_str() {
+            "synthfusequest" => (QUEST.0, *b"QUST"),
+            "synthbeeps" => (BEEPS.0, *b"GLOB"),
+            "synthnear" => (NEAR.0, *b"GLOB"),
+            _ => return None,
+        };
+        Some(fnv_script::compile::FormInfo { form, sig })
+    }
+    fn info(&self, _: u32) -> Option<fnv_script::compile::FormInfo> {
+        None
+    }
+    fn editor_id(&self, _: u32) -> Option<String> {
+        None
+    }
+    fn local_form(&self, _: u32) -> Option<u32> {
+        None
+    }
+    fn script_vars(&self, _: u32) -> Option<Vec<fnv_script::VarDecl>> {
+        None
+    }
+}
+
+fn script_record(table: &FunctionTable) -> Vec<u8> {
+    let c = fnv_script::compile::compile(SOURCE, table, &Env, None);
+    assert!(c.errors().next().is_none(), "{:?}", c.diags);
+    let vars: Vec<_> = c.variables.iter().map(|v| (v.index, v.name.as_str(), u8::from(matches!(v.ty, VarType::Int)))).collect();
+    let mut u = unit(1, &c.bytes, &vars, &[]);
+    u[0].data[4..8].copy_from_slice(&(c.refs.len() as u32).to_le_bytes());
+    let mut sr = vec![sub(b"EDID", z("SynthFuseScript"))];
+    sr.extend(u);
+    for r in &c.refs {
+        sr.push(match r {
+            fnv_script::unit::RefSlot::Form(f) | fnv_script::unit::RefSlot::Unmapped(f) => sub(b"SCRO", f.to_le_bytes().to_vec()),
+            fnv_script::unit::RefSlot::Local(v) => sub(b"SCRV", v.to_le_bytes().to_vec()),
+        });
+    }
+    sr.push(sub(b"SCTX", SOURCE.as_bytes().to_vec()));
+    record(b"SCPT", 0, SCRIPT.0, &sr)
+}
+
+struct Fixture {
+    data: GameData,
+    forms: FormStore,
+    refs: RefTable,
+}
+
+fn fixture() -> Fixture {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
+    let path = root.join("script/functions.json");
+    let table = FunctionTable::load(&path).unwrap();
+    let json = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let globals: Vec<u8> = [(BEEPS, "SynthBeeps"), (NEAR, "SynthNear")]
+        .into_iter()
+        .flat_map(|(id, name)| record(b"GLOB", 0, id.0, &[sub(b"EDID", z(name)), sub(b"FNAM", vec![b'f']), sub(b"FLTV", 0f32.to_le_bytes().to_vec())]))
+        .collect();
+    let player = record(b"NPC_", 0, FormId::PLAYER_BASE.0, &[sub(b"EDID", z("Player")), sub(b"DATA", [500i32.to_le_bytes().to_vec(), vec![5; 7]].concat())]);
+    // Flags 1 (start game enabled), priority 50, quest delay 0.5 s.
+    let data8 = [vec![1u8, 50, 0, 0], 0.5f32.to_le_bytes().to_vec()].concat();
+    let quest = record(b"QUST", 0, QUEST.0, &[sub(b"EDID", z("SynthFuseQuest")), sub(b"SCRI", SCRIPT.0.to_le_bytes().to_vec()), sub(b"DATA", data8)]);
+    let bytes = [tes4(), top(b"GLOB", &globals), top(b"NPC_", &player), top(b"SCPT", &script_record(&table)), top(b"QUST", &quest)].concat();
+    let plugins = vec![Plugin::parse(&bytes, "SyntheticScriptedDeath.esm".into()).unwrap()];
+    let lo = LoadOrder::new(&plugins).unwrap();
+    let schema = Schema::load_dir(root.join("fnv")).unwrap();
+    let forms = FormStore::build(&lo, &schema);
+    let refs = RefTable::build(&lo, &schema);
+    let data = GameData::build(&lo, &schema, table, &json, &refs);
+    Fixture { data, forms, refs }
+}
+
+fn game(f: &Fixture, coop: bool) -> Game<'_> {
+    let mut g = Game::new(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig::default());
+    g.new_game();
+    g.coop_game = coop;
+    g.start_quest(QUEST);
+    g
+}
+
+fn glob(g: &Game<'_>, id: FormId) -> f32 {
+    g.world.global(id).unwrap()
+}
+
+fn var(g: &Game<'_>, index: u16) -> f64 {
+    let Value::Num(n) = g.var(InstKey::Quest { quest: QUEST }, index) else { panic!("not a number") };
+    n
+}
+
+/// The script's counter (`left`, its first variable: index 1).
+fn left(g: &Game<'_>) -> f64 {
+    var(g, 1)
+}
+
+/// The script's fuse (`fuse`, its second variable).
+fn fuse(g: &Game<'_>) -> f64 {
+    var(g, 2)
+}
+
+fn play(g: &mut Game<'_>, seconds: f64) {
+    let end = g.time + seconds;
+    while g.time < end {
+        g.frames(1);
+    }
+}
+
+/// Play near the quest's source until its fuse has run out and it has killed the player.
+fn play_to_the_blast(g: &mut Game<'_>) {
+    g.world.set_global(NEAR, 1.0).unwrap();
+    play(g, 1.0);
+    assert!(glob(g, BEEPS) > 0.0, "the quest beeps while the player is near");
+    assert_eq!(left(g), 3.0);
+    play(g, FUSE + 2.0);
+    assert!(g.is_dead(FormId::PLAYER_REF), "the script killed the player");
+    assert!(!g.quest_state(QUEST).running, "and stopped its own quest");
+    assert_eq!(left(g), 0.0);
+}
+
+fn beeps_again(g: &mut Game<'_>) -> bool {
+    let before = glob(g, BEEPS);
+    play(g, 1.5);
+    glob(g, BEEPS) > before
+}
+
+/// The co-op layer's revive: restore, then resurrect.
+fn revive(g: &mut Game<'_>) {
+    assert!(g.restore_scripted_death());
+    g.resurrect(FormId::PLAYER_REF, false);
+    assert!(g.quest_state(QUEST).running, "the quest runs again");
+    assert_eq!(left(g), 3.0, "its counter is as before the kill");
+    assert!(fuse(g) <= 0.0, "and so is its fuse: the kill condition is back with it");
+}
+
+#[test]
+fn a_player_revived_in_place_is_not_killed_again_at_once_and_the_quest_runs_on() {
+    let f = fixture();
+    let mut g = game(&f, true);
+    play_to_the_blast(&mut g);
+    // Revived where it fell, still near: the script is held, so the fuse at zero does not kill.
+    revive(&mut g);
+    play(&mut g, 3.0);
+    assert!(!g.is_dead(FormId::PLAYER_REF), "no second death right after the revive");
+    // The player walks away while the hold lasts. After it the script runs on and sets its
+    // own fuse again, as it does for any player in the clear.
+    g.world.set_global(NEAR, 0.0).unwrap();
+    play(&mut g, SCRIPTED_DEATH_HOLD);
+    assert!(!g.is_dead(FormId::PLAYER_REF));
+    assert!(g.scripted_hold.is_none(), "the hold is over");
+    assert_eq!(fuse(&g), FUSE);
+    // Near again it beeps again, and it can go off a second time.
+    g.world.set_global(NEAR, 1.0).unwrap();
+    assert!(beeps_again(&mut g), "the quest beeps again");
+    play(&mut g, FUSE + 2.0);
+    assert!(g.is_dead(FormId::PLAYER_REF), "the fuse kills again when it runs out again");
+}
+
+#[test]
+fn a_player_that_stays_where_the_script_kills_dies_again_only_after_the_hold() {
+    let f = fixture();
+    let mut g = game(&f, true);
+    play_to_the_blast(&mut g);
+    revive(&mut g);
+    play(&mut g, SCRIPTED_DEATH_HOLD - 1.0);
+    assert!(!g.is_dead(FormId::PLAYER_REF), "held for the whole time");
+    play(&mut g, 3.0);
+    assert!(g.is_dead(FormId::PLAYER_REF), "the condition still holds: the script kills, as after a reload");
+    // And that death can be come back from the same way.
+    assert!(g.restore_scripted_death());
+}
+
+#[test]
+fn without_the_hold_the_state_given_back_kills_in_the_scripts_next_run() {
+    // Why the hold is there: the state before the kill is the state that decided to kill.
+    let f = fixture();
+    let mut g = game(&f, true);
+    play_to_the_blast(&mut g);
+    revive(&mut g);
+    g.scripted_hold = None;
+    play(&mut g, 1.5);
+    assert!(g.is_dead(FormId::PLAYER_REF), "a death loop");
+}
+
+#[test]
+fn the_hold_stops_only_the_script_that_killed() {
+    let f = fixture();
+    let mut g = game(&f, true);
+    play_to_the_blast(&mut g);
+    revive(&mut g);
+    let held = g.scripted_hold.map(|(k, _)| k);
+    assert_eq!(held, Some(InstKey::Quest { quest: QUEST }));
+    // A death no script caused during the hold changes nothing about it.
+    g.kill(FormId::PLAYER_REF, None);
+    assert!(g.scripted_death.is_none());
+}
+
+#[test]
+fn a_respawn_does_the_same_and_it_is_given_back_once() {
+    let f = fixture();
+    let mut g = game(&f, true);
+    play_to_the_blast(&mut g);
+    assert!(g.restore_scripted_death());
+    g.resurrect(FormId::PLAYER_REF, false);
+    // Nothing is kept for a second return.
+    assert!(!g.restore_scripted_death());
+    assert!(g.scripted_death.is_none());
+}
+
+#[test]
+fn without_the_restore_the_quest_stays_off() {
+    // The bug itself: the old revive (resurrect alone).
+    let f = fixture();
+    let mut g = game(&f, true);
+    play_to_the_blast(&mut g);
+    g.resurrect(FormId::PLAYER_REF, false);
+    assert!(!beeps_again(&mut g), "a stopped quest never beeps");
+    assert!(g.scripted_death.is_none(), "a stale record is not kept for a later death");
+    assert!(g.scripted_hold.is_none());
+}
+
+#[test]
+fn single_player_keeps_nothing() {
+    let f = fixture();
+    let mut g = game(&f, false);
+    play_to_the_blast(&mut g);
+    assert!(g.scripted_death.is_none());
+    assert!(!g.restore_scripted_death());
+    assert!(g.scripted_hold.is_none());
+}
+
+#[test]
+fn a_death_no_script_caused_restores_nothing() {
+    let f = fixture();
+    let mut g = game(&f, true);
+    play(&mut g, 1.5);
+    assert_eq!(left(&g), 3.0);
+    g.kill(FormId::PLAYER_REF, None);
+    assert!(g.scripted_death.is_none());
+    assert!(!g.restore_scripted_death());
+    assert!(g.scripted_hold.is_none());
+}
