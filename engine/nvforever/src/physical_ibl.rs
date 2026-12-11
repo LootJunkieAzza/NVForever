@@ -1422,7 +1422,7 @@ impl PhysicalIblState {
         Some(
             cubemap_subresources(SPECULAR_SIZE, SPECULAR_MIPS)
                 .filter(|sub| sub.mip == 0)
-                .flat_map(|sub| self.spec_bytes[sub.offset..sub.offset + sub.len].chunks_exact(BYTES_PER_TEXEL as usize).map(texel))
+                .flat_map(|sub| self.spec_bytes[sub.offset..sub.offset + sub.len].as_chunks::<{ BYTES_PER_TEXEL as usize }>().0.iter().map(|b| texel(&b[..])))
                 .collect(),
         )
     }

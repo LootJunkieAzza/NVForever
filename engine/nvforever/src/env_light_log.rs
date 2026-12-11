@@ -115,7 +115,9 @@ pub(crate) fn cosine_mean(texels: &[Vec3], side: usize, n: Vec3) -> Option<Vec3>
 /// RGBA16F bytes as linear RGB texels (alpha dropped).
 fn decode_rgba16f(bytes: &[u8]) -> Vec<Vec3> {
     bytes
-        .chunks_exact(8)
+        .as_chunks::<8>()
+        .0
+        .iter()
         .map(|b| {
             let channel = |i: usize| half::f16::from_le_bytes([b[i], b[i + 1]]).to_f32();
             Vec3::new(channel(0), channel(2), channel(4))
