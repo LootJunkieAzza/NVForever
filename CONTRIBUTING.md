@@ -132,6 +132,7 @@ people building the same thing:
    python -m unittest discover -s tools/smoke/tests
    python -m unittest discover -s tools/stress/tests
    python -m unittest discover -s tools/profile/tests
+   python -m unittest discover -s tools/codemods/tests
    python -m unittest discover -s tools/release/tests
    ```
 

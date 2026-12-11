@@ -52,7 +52,15 @@ mod stall_watch;
 mod native_crash_unix;
 mod camera_overlay;
 mod nif_mirror;
+mod codemod_anim;
+mod codemod_gltf;
+mod codemod_content;
+mod codemod_hud;
+mod codemod_projectiles;
+mod codemod_vfx;
+mod codemod_vehicles;
 mod codemod_visual;
+mod codemod_weather;
 mod view_hold;
 mod nif_attachments;
 mod extra_camera;
@@ -2696,8 +2704,48 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         msaa,
     })
     .insert_resource(args.clone())
+    .init_resource::<codemod_weather::CodemodWeather>()
+    .init_resource::<codemod_vfx::CodemodVfxState>()
+    .init_resource::<codemod_vehicles::CodemodVehiclesRenderState>()
+    .init_resource::<codemod_hud::CodemodHudState>()
+    .init_resource::<codemod_projectiles::CodemodProjectileState>()
+    .init_resource::<codemod_content::CodemodContentState>()
     .add_systems(Startup, (world::setup_root, setup, sky::setup_sky))
     .add_systems(Update, sky::tell_sky_colors.after(sky::update_sky))
+    .add_systems(
+        Update,
+        codemod_weather::sync_and_fold
+            .after(sky::weather_region)
+            .before(sky::update_sky)
+            .run_if(nvf_play::codemods::host_active),
+    )
+    .add_systems(
+        Update,
+        codemod_vfx::drive_vfx
+            .after(nvf_play::PlaySet::Scripts)
+            .before(imagespace::update_grade)
+            .run_if(nvf_play::codemods::host_active),
+    )
+    .add_systems(
+        Update,
+        (
+            codemod_hud::drive_codemod_hud,
+            codemod_projectiles::drive_codemod_projectiles,
+            codemod_content::drive_codemod_content,
+            codemod_vehicles::drive_vehicles,
+        )
+            .after(nvf_play::PlaySet::Scripts)
+            .run_if(nvf_play::codemods::host_active),
+    )
+    .add_systems(
+        PostUpdate,
+        (
+            codemod_vfx::update_ropes_post_propagate,
+            codemod_hud::publish_camera_projection,
+        )
+            .after(bevy::transform::TransformSystems::Propagate)
+            .run_if(nvf_play::codemods::host_active),
+    )
     .add_systems(Update, sky::tell_grade_sources.after(sky::update_sky))
     .add_systems(Update, (fly::fly.run_if(move || play.is_none() && !benchmarking), sky::sky_keys.run_if(move || play.is_none() && !benchmarking), sky::weather_region.after(nvf_play::PlaySet::Physics), sky::update_sky, sky::interior_clip, sky::update_clouds, sky::update_night_sky, world::stream.run_if(world::world_not_held).run_if(move || !synthetic_benchmark), imposters::update, fade::fade_cells, world::face_billboards, lod::update_lod, treelod::update_distant_trees, overlay, keys.run_if(move || !benchmarking)).chain())
     .add_systems(Update, world::note_other_cameras.after(world::stream))
@@ -2864,6 +2912,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             .configure_sets(Update, nvf_play::PlaySet::Physics.before(world::stream));
         // Animation groups scripts play on objects (object_anims.rs).
         app.add_plugins(object_anims::ObjectAnimsPlugin);
+        // Owned Code Mods 0.2 Phase 2B animation clip layers, bone-attached props, and weather-tick observer.
+        app.add_plugins(codemod_anim::CodemodAnimPlugin);
         // The flashlight's light on the front of the player's body (flashlight.rs).
         app.add_plugins(flashlight::FlashlightPlugin);
         // A room as the bounce light's solver takes it: only with its developer aid (rtgi_collect.rs).
@@ -3050,7 +3100,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     #[cfg(any(test, debug_assertions, feature = "dev-aids"))]
     room_beam_census::install(&mut app);
     if play.is_some() {
-        app.add_systems(Update, (script_weather, worldspace::script_sky, sky::fade_cadence, sky_follows_game, sky::sync_weather_fog, sky::sync_weather_visuals).chain().before(sky::update_sky));
+        app.add_systems(Update, (script_weather, worldspace::script_sky, sky::fade_cadence, sky_follows_game, sky::sync_weather_fog, sky::sync_weather_visuals).chain().before(codemod_weather::sync_and_fold).before(sky::update_sky));
         #[cfg(any(test, debug_assertions, feature = "dev-aids"))]
         if let Some(target) = &args.preview_weather {
             weather_preview::install(&mut app, target);
@@ -3095,6 +3145,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     }
     if let Some(n) = nav_state {
         let follow = n.follow;
+        let has_residents = residents.is_some();
         app.insert_resource(n).add_systems(Startup, nav::log_startup).add_systems(
             Update,
             // After the read-ahead, which sets its loading-screen rule (`ReadAhead::unseen`) for this frame.
@@ -3103,6 +3154,29 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             Last,
             nav::report,
         );
+        if play.is_some() {
+            app.init_resource::<nav::Phase2bNavSlot>()
+                .add_systems(Startup, nav::install_phase2b_nav_provider)
+                .add_systems(
+                    Update,
+                    nav::publish_phase2b_nav_graph
+                        .after(nvf_play::PlaySet::Activation)
+                        .before(nvf_play::PlaySet::Scripts),
+                );
+            if has_residents {
+                app.add_systems(
+                    Update,
+                    nav::clear_phase2b_nav_graph
+                        .after(nvf_play::PlaySet::Scripts)
+                        .before(residents::drive),
+                );
+            } else {
+                app.add_systems(
+                    Update,
+                    nav::clear_phase2b_nav_graph.after(nvf_play::PlaySet::Scripts),
+                );
+            }
+        }
         if let Some(r) = residents {
             app.insert_resource(r)
                 .add_systems(Startup, residents::log_startup)
@@ -3495,6 +3569,48 @@ fn install_code_mods(
     if let Some(mut launch) = nvf_play::codemods::Launch::discover(
         home().as_ref(), vfs, &args.plugins, args.codemod.as_deref(),
     ) {
+        let bridge = app
+            .world()
+            .get_resource::<nvf_play::codemod_p2a::Phase2aBridge>()
+            .cloned()
+            .unwrap_or_default();
+        launch.set_phase2a_bridge(bridge.clone());
+        app.insert_resource(bridge);
+        let bridge2b = app
+            .world()
+            .get_resource::<nvf_play::codemod_p2b::Phase2bBridge>()
+            .cloned()
+            .unwrap_or_default();
+        launch.set_phase2b_bridge(bridge2b.clone());
+        app.insert_resource(bridge2b);
+        let bridge2b1 = app
+            .world()
+            .get_resource::<nvf_play::codemod_p2b1::Phase2b1Bridge>()
+            .cloned()
+            .unwrap_or_default();
+        launch.set_phase2b1_bridge(bridge2b1.clone());
+        app.insert_resource(bridge2b1);
+        let bridge2c = app
+            .world()
+            .get_resource::<nvf_play::codemod_p2c::Phase2cBridge>()
+            .cloned()
+            .unwrap_or_default();
+        launch.set_phase2c_bridge(bridge2c.clone());
+        app.insert_resource(bridge2c);
+        let bridge2c1 = app
+            .world()
+            .get_resource::<nvf_play::codemod_p2c1::Phase2c1Bridge>()
+            .cloned()
+            .unwrap_or_default();
+        launch.set_phase2c1_bridge(bridge2c1.clone());
+        app.insert_resource(bridge2c1);
+        let bridge2d = app
+            .world()
+            .get_resource::<nvf_play::codemod_p2d::Phase2dBridge>()
+            .cloned()
+            .unwrap_or_default();
+        launch.set_phase2d_bridge(bridge2d.clone());
+        app.insert_resource(bridge2d);
         codemod_visual::install(app, &mut launch);
         app.insert_resource(launch);
     }

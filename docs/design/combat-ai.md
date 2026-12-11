@@ -1896,6 +1896,28 @@ its blows), `crippled-torso-arms` (the player is held).
   style's hold timer (0.5–1.5 s): the "awkward delay". Log `npc combat: … attacks … on the
   run from … units (a lunge, closing at …)`; style summary counts. Smoke
   `combat-ghoul-lunge`.
+- **No lunge at a target backing out of reach** (`npc_combat::lunge_reaches`, #6101)
+  [design]: a lunge's clip carries the creature no nearer than its target's body
+  (`attack_anims::clamp_lunge`) and its legs wait for the clip, so a target moving away
+  gains `speed away × hit time` on it before the `Hit` key. A creature lunges (on the run
+  or within reach) only when that stays within the room between the bodies touching and
+  its strike distance; otherwise it keeps running and strikes with ordinary blows, whose
+  clips do not stop its legs. Before, a feral ghoul lunged from 223 units at a player
+  running backwards (273 units/s), stopped at the body in the clip's first frames, missed,
+  and needed about 3 s to catch up [observed in NVForever: smoke
+  `melee-chases-backing-player`, 5 of 8 blows landed, 2026-12-10]. A standing target, or
+  one coming at it or moving across, is lunged at as before.
+- **A target backing away is chased to its body** (`npc_combat::chase_stop`, #6101)
+  [design]: a creature whose target moves away from it at 40 units/s or more
+  (`fnv_ai::alert::CHASE_LEAD_MIN_SPEED`) closes in to `MELEE_STOP_GAP` from the target's
+  body, not to its strike distance, so a blow begun within reach still finds the target
+  there at its `Hit` key. A standing target, or one coming at it, sets the usual stop. Before,
+  the feral ghoul stopped about 120-138 units behind a player running backwards, began its
+  combo blows from 125-141 units (reach 138) and 4 of 9 missed [observed in NVForever:
+  smoke `melee-chases-backing-player`, 2026-12-11]; with the change 0 of 9 missed, the
+  player hit 8 times. An ordinary blow's hit time (`attack_anims::AttackTimes::hit`) is no longer taken
+  from a power attack's clip: after the ghoul's lunge (hit at 0.67 s) its blow on the run
+  had begun 232 units out by the lunge's time and missed.
 
 ### 18.4 Creatures' weapons (item 39, the nightkin's rebar club)
 
