@@ -582,12 +582,20 @@ impl Plugin for CoopPlugin {
             .add_plugins(nvf_play::coop_progress::CoopProgressPlugin)
             .add_systems(
                 PostStartup,
-                (move |mut s: ResMut<CoopSwitch>| {
-                    if on && !s.on {
-                        s.on = true;
-                    }
-                })
-                .after(nvf_play::lobby::load_switch),
+                (
+                    (move |mut s: ResMut<CoopSwitch>| {
+                        if on && !s.on {
+                            s.on = true;
+                        }
+                    })
+                    .after(nvf_play::lobby::load_switch),
+                    // This player's co-op name: the username row (#7289), resolved after the
+                    // lobby settings load. An empty username stays the command line's name
+                    // (`name`: "Courier" / split screen's P2); a set one replaces it. The
+                    // command line's P2 name and the `--host`/`--join` name both keep working:
+                    // only an explicit username from coop-lobby.ini overrides the guess.
+                    resolve_coop_name.after(nvf_play::lobby_settings::load),
+                ),
             )
             .add_systems(
                 Update,
@@ -1775,6 +1783,24 @@ fn hold_from_peers(coop: Res<Coop>, state: Option<Res<State<PlayState>>>, doing:
     }
 }
 
+/// Set this player's co-op name from the username row (#7289), after the lobby settings
+/// load. The username is each player's own, read from this player's `coop-lobby.ini`; it
+/// replaces the generic command-line name ("Courier") that a `--host`/`--join` run starts
+/// with. Split screen's player 2 (its own process, `NVF_SPLIT_P2`) keeps the engine's
+/// "Player 2" — a local second player shares this machine's one `coop-lobby.ini`, so a
+/// username there is ambiguous. An empty username leaves the name it has. The guest's own
+/// row is what [`LobbySettings::username`] reads; the host sends no username.
+fn resolve_coop_name(mut coop: ResMut<Coop>, settings: Res<nvf_play::lobby_settings::LobbySettings>) {
+    // A split-screen player 2 keeps its engine-chosen name; the rest take the username.
+    let split_p2 = std::env::var_os(crate::split::P2_ENV).is_some_and(|v| v == "1");
+    if !split_p2 && (settings.is_changed() || coop.name.is_empty()) {
+        let name = settings.username();
+        if !name.is_empty() {
+            coop.name = name;
+        }
+    }
+}
+
 /// This player's state, for the others: where it is, what it holds and wears, what it
 /// does, and its look.
 fn send(coop: Res<Coop>, player: Option<Res<Player>>, loc: Option<Res<Location>>, state: Option<Res<State<PlayState>>>, main_menu: Option<Res<nvf_play::main_menu::MainMenu>>, doing: Doing, mut was_lying: Local<bool>) {
@@ -1854,8 +1880,15 @@ fn send(coop: Res<Coop>, player: Option<Res<Player>>, loc: Option<Res<Location>>
     // The link sends it again only when it changes (and now and then).
     let rt = doing.script.as_deref().and_then(|s| s.rt.as_ref());
     let look = rt.and_then(|rt| rt.game.player.look.as_ref());
-    // The character's own name (the name menu's), for the others to call this player by.
-    let name = rt.and_then(|rt| rt.game.player.name.as_deref()).unwrap_or_default();
+    // The name over this player's head (#7289): the co-op name (the Username row, resolved
+    // at startup) when one is set, so the others know this player whatever the character is
+    // called; else the character's own name (the name menu's). The co-op name is also what
+    // the player joined with, so the overhead name and the join name agree.
+    let name = if coop.name.is_empty() {
+        rt.and_then(|rt| rt.game.player.name.as_deref()).unwrap_or_default()
+    } else {
+        coop.name.as_str()
+    };
     link.set_look(encode_look(look, name));
 }
 

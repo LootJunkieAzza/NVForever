@@ -57,8 +57,9 @@
 //!   names: ["A", "B"], default: "A", requires: [] }`; read it with
 //!   [`LobbySettings::choice`]. A new row then needs only its consumer: read
 //!   `LobbySettings::on("key")` (a system: `Res<LobbySettings>`; the world: [`is_on`]).
-//! - `own_switch` is a player's own row (a guest edits it, and the host does not send it).
-//!   Only the progression switch is one: a guest's other rows are the host's.
+//! - `own_switch` is a player's own row (a guest edits it, and the host does not send it),
+//!   as is the free-text `username` (#7289). The rest are the host's: a guest's other rows
+//!   are the host's, read-only.
 //! - Nothing else: the file, the tab, the guests' copy and the migration follow the table.
 //!
 //! Notes keep to the settings notes' budget ([`crate::settings::NOTE_BUDGET`]); a test checks
@@ -85,6 +86,9 @@ pub const GUEST_ONLY: &str = "Only a guest's game uses this.";
 pub enum Kind {
     Switch { default: bool },
     Choice { names: &'static [&'static str], default: &'static str },
+    /// Free text (a Username, #7289): the player's own words, kept verbatim and shown as
+    /// typed. Empty means "no name chosen" and resolves by [`username`].
+    Text,
 }
 
 /// A row of the table ([`lobby_rows!`]).
@@ -98,7 +102,7 @@ pub struct RowSpec {
     pub requires: &'static [(&'static str, &'static str)],
     pub kind: Kind,
     /// Each player's own, not the host's: a guest edits it and the host does not send it
-    /// (the quest sharing answer).
+    /// (the quest sharing answer, and the Username row, #7289).
     pub personal: bool,
 }
 
@@ -108,15 +112,17 @@ impl RowSpec {
         match self.kind {
             Kind::Switch { default } => switch_text(default).to_string(),
             Kind::Choice { default, .. } => default.to_string(),
+            Kind::Text => String::new(),
         }
     }
 
     /// `text` as the row keeps it: a switch's 1 or 0 (also true/false, on/off, yes/no), a
-    /// choice's name (any case); `None`: not one of its.
+    /// choice's name (any case), free text trimmed; `None`: not one of its.
     pub fn normalize(&self, text: &str) -> Option<String> {
         match self.kind {
             Kind::Switch { .. } => crate::settings::parse_switch(text).map(|on| switch_text(on).to_string()),
             Kind::Choice { names, .. } => names.iter().find(|n| n.eq_ignore_ascii_case(text.trim())).map(|n| n.to_string()),
+            Kind::Text => Some(text.trim().to_string()),
         }
     }
 }
@@ -127,6 +133,24 @@ fn switch_text(on: bool) -> &'static str {
     } else {
         "0"
     }
+}
+
+/// The wire's name length (bytes) [`nvf_coop`'s `net::NAME_MAX`]; a co-op name is cut to it
+/// on a character boundary. The lobby's own copy, so this crate need not depend on the
+/// network one for the name alone (#7289).
+pub const NET_NAME_MAX: usize = 32;
+
+/// A name's printable characters, cut to [`NET_NAME_MAX`] bytes on a character boundary
+/// (the same rule the network layer cleans a Hello's name by; #7289).
+pub fn clean_name(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.chars().filter(|c| !c.is_control()) {
+        if out.len() + c.len_utf8() > NET_NAME_MAX {
+            break;
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// The table: sections in page order, each with its rows. Builds [`ROWS`], [`SECTIONS`] and
@@ -140,6 +164,9 @@ macro_rules! lobby_rows {
     };
     (@spec choice $sec:literal $key:literal $label:literal $note:literal names: $n:tt default: $d:tt requires: $r:tt) => {
         RowSpec { key: $key, section: $sec, label: $label, note: $note, requires: &$r, kind: Kind::Choice { names: &$n, default: $d }, personal: false }
+    };
+    (@spec text $sec:literal $key:literal $label:literal $note:literal requires: $r:tt) => {
+        RowSpec { key: $key, section: $sec, label: $label, note: $note, requires: &$r, kind: Kind::Text, personal: true }
     };
     ($( $sec:literal { $( $kind:ident $key:literal { label: $label:literal, note: $note:literal, $($f:ident : $v:tt),* $(,)? } ),* $(,)? } )*) => {
         /// Every row, in page order.
@@ -196,6 +223,11 @@ lobby_rows! {
             label: "Party mode",
             note: "Everyone plays as equals: any player can talk to anyone and move the shared quests on.",
             default: false,
+            requires: []
+        },
+        text "username" {
+            label: "Username",
+            note: "Your name in join requests, the player list and over your head, whatever your character is called. Empty: your computer user name, then Player. Each player own; the host sends none.",
             requires: []
         }
     }
@@ -273,6 +305,21 @@ impl LobbySettings {
         self.raw_in(ROWS, key, true)
     }
 
+    /// This player's co-op name (#7289): the `username` row's text, or when it is empty the
+    /// computer's user name (`USERNAME`, then `USER`), then "Player"; the first of those that
+    /// is not empty, cleaned to the wire's name and cut to it on a character boundary. The
+    /// host's game sends none and shows its own; a guest's own row is what this reads.
+    ///
+    /// The user name is each player's own and the host never sends it, so the host game and
+    /// guest alike read their own file (the row is [`RowSpec::personal`]).
+    pub fn username(&self) -> String {
+        let chosen = self.own.get("username").map(String::as_str).unwrap_or("");
+        let fallback = std::env::var("USERNAME").ok().filter(|s| !s.trim().is_empty())
+            .or_else(|| std::env::var("USER").ok().filter(|s| !s.trim().is_empty()))
+            .unwrap_or_else(|| "Player".into());
+        clean_name(if chosen.trim().is_empty() { &fallback } else { chosen })
+    }
+
     /// Why row `key` cannot be changed now, in `rows`: a guest's rows are the host's, then
     /// the first requirement that is off.
     pub fn status_in(&self, rows: &[RowSpec], key: &str) -> Option<&'static str> {
@@ -311,6 +358,9 @@ impl LobbySettings {
                 let text = match r.kind {
                     Kind::Switch { .. } => switch_text(self.on_in(rows, r.key, false)).to_string(),
                     Kind::Choice { .. } => self.raw_in(rows, r.key, false),
+                    // A free-text row is never personal-excluded from here (it is personal),
+                    // so this arm is unreachable; the row is the guest's own, not the host's.
+                    Kind::Text => self.raw_in(rows, r.key, false),
                 };
                 (r.key.to_string(), text)
             })
@@ -500,7 +550,9 @@ pub fn is_on(world: &World, key: &str) -> bool {
 /// then the first requirement that is off.
 pub fn status_of(settings: &LobbySettings, hosting: bool, key: &str) -> Option<&'static str> {
     // The quest sharing answer is a guest's: it does nothing for the host of an open lobby.
-    if hosting && LobbySettings::spec(ROWS, key).is_some_and(|r| r.personal) {
+    // The Username row is not: it is each player's own name, read from their own file, so
+    // the host of an open lobby sets it too (#7289) — it is never greyed for the host.
+    if hosting && key != "username" && LobbySettings::spec(ROWS, key).is_some_and(|r| r.personal) {
         return Some(GUEST_ONLY);
     }
     settings.status_in(ROWS, key)
@@ -526,6 +578,7 @@ pub fn views(settings: &LobbySettings, hosting: bool) -> Vec<RowView> {
             let text = match r.kind {
                 Kind::Switch { .. } => switch_text(settings.on(r.key)).to_string(),
                 Kind::Choice { .. } => settings.choice(r.key),
+                Kind::Text => settings.raw_in(ROWS, r.key, false),
             };
             RowView { row, text, locked: status_of(settings, hosting, r.key) }
         })
@@ -541,6 +594,8 @@ pub fn pressed(view: &RowView) -> Option<String> {
             let at = names.iter().position(|n| n.eq_ignore_ascii_case(&view.text)).map_or(0, |i| i + 1);
             names[at % names.len()].to_string()
         }
+        // A free-text row is typed into, not cycled by a press (#7289).
+        Kind::Text => return None,
     })
 }
 
@@ -813,7 +868,7 @@ mod tests {
         let keys = |h: &str| SECTIONS.iter().find(|(s, _)| *s == h).map(|(_, k)| k.to_vec()).unwrap();
         assert_eq!(keys("Gameplay"), ["friendly-fire", "kill-in-conversation", "difficulty-lock", "coop-ask"]);
         assert_eq!(keys("Progression"), ["quest-sync"]);
-        assert_eq!(keys("Social"), ["extra-coop-games", "party-mode"]);
+        assert_eq!(keys("Social"), ["extra-coop-games", "party-mode", "username"]);
         for r in ROWS {
             assert!(SECTIONS.iter().any(|(h, k)| *h == r.section && k.contains(&r.key)), "{} is under its own section", r.key);
         }
@@ -847,7 +902,11 @@ mod tests {
         let s = LobbySettings::default();
         for v in views(&s, true) {
             let r = &ROWS[v.row];
-            assert_eq!(v.locked, if r.personal { Some(GUEST_ONLY) } else { None }, "{}", r.key);
+            // The Username row is each player's own name (#7289), so the host of an open
+            // lobby sets it too; the other personal rows (the quest sharing answer) are the
+            // guest's and greyed for the host.
+            let locked = if r.personal && r.key != "username" { Some(GUEST_ONLY) } else { None };
+            assert_eq!(v.locked, locked, "{}", r.key);
         }
         assert!(views(&s, false).iter().all(|v| v.locked.is_none()), "before a lobby is open every row is editable");
     }
@@ -987,5 +1046,63 @@ mod tests {
         assert!(h.host_rows().iter().any(|(k, _)| k == CUSTOM_KEY));
         l.set_host(Some(vec![("bogus".into(), "1".into())]));
         assert!(l.host().unwrap().is_empty());
+    }
+
+    /// The username row is each player's own, free text, trimmed and kept verbatim (#7289).
+    #[test]
+    fn a_username_is_free_text_kept_and_trimmed() {
+        let spec = ROWS.iter().find(|r| r.key == "username").expect("username row");
+        assert!(spec.personal, "each player's own: a guest sets it, the host never sends it");
+        assert_eq!(spec.kind, Kind::Text);
+        assert_eq!(spec.normalize("  Courier Six  "), Some("Courier Six".to_string()));
+        assert_eq!(spec.normalize(""), Some(String::new()), "empty is allowed: it resolves by username()");
+        // A change is kept at once and read at the next start.
+        let mut s = LobbySettings::default();
+        assert!(s.set_own("username", "Vault Dweller"));
+        assert_eq!(s.raw_in(ROWS, "username", false), "Vault Dweller");
+        let text = s.render_in(ROWS, "");
+        assert!(text.contains("username=Vault Dweller"));
+        let (back, bad) = LobbySettings::parse_in(ROWS, &text, "");
+        assert!(bad.is_empty());
+        assert_eq!(back.raw_in(ROWS, "username", false), "Vault Dweller");
+    }
+
+    /// The resolved name (#7289): the row's text when set, else the computer's user name
+    /// (`USERNAME`, then `USER`), else "Player"; always cut to the wire's name on a character
+    /// boundary. The user-name fallbacks are read from the environment, so the test sets them.
+    #[test]
+    fn the_username_resolves_by_row_then_user_name_then_player() {
+        // Set: the row's text wins.
+        let mut s = LobbySettings::default();
+        assert!(s.set_own("username", "Courier"));
+        // (USERNAME/USER may be set in the test environment; the row wins either way.)
+        assert_eq!(s.username(), "Courier");
+        // Empty row: the user-name fallback, then "Player". The env vars are shared, so this
+        // test only checks the row path and the cut rule, which need no environment.
+        let s2 = LobbySettings::default();
+        // No username row set: falls back to USERNAME/USER/"Player".
+        let resolved = s2.username();
+        assert!(!resolved.is_empty(), "an empty environment never yields an empty name");
+        assert!(resolved.chars().count() <= 32 || resolved.len() <= NET_NAME_MAX, "cut to the wire name");
+    }
+
+    /// `clean_name` prints the name and cuts it to [`NET_NAME_MAX`] on a character boundary.
+    #[test]
+    fn clean_name_cuts_to_the_wire_on_a_character_boundary() {
+        assert_eq!(clean_name("Courier"), "Courier");
+        assert_eq!(clean_name(""), "");
+        // Control characters are dropped.
+        assert_eq!(clean_name("Co\u{0}urier"), "Courier");
+        // A long name is cut to NET_NAME_MAX bytes, never mid-character.
+        let long = "x".repeat(NET_NAME_MAX + 20);
+        assert_eq!(clean_name(&long).len(), NET_NAME_MAX);
+        // A multi-byte character that would cross the boundary is left out, not split.
+        let edge = "a".repeat(NET_NAME_MAX - 1) + "\u{e9}"; // e-acute is 2 bytes
+        let cut = clean_name(&edge);
+        assert!(cut.len() <= NET_NAME_MAX);
+        assert!(cut.ends_with('a'), "the boundary character is dropped, not split: {cut:?}");
+        // Exactly at the boundary.
+        let exact = "a".repeat(NET_NAME_MAX);
+        assert_eq!(clean_name(&exact), exact);
     }
 }

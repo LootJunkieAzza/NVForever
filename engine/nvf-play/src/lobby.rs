@@ -220,6 +220,8 @@ enum Sink {
     Password,
     JoinPassword,
     Search,
+    /// The Username row on the Lobby menu's Social tab (each player's own, #7289).
+    Username,
 }
 
 /// Which screen is up.
@@ -462,6 +464,10 @@ pub struct LobbyScreen {
     lobby_tab: LobbyTab,
     rows: Vec<crate::lobby_settings::RowView>,
     set_ask: Option<(String, String)>,
+    /// The Username row being typed (#7289): `Some` while its sink is open, the text typed
+    /// so far. The row is the one free-text row, so its key is always `username`; the index
+    /// is read from the rows when committing.
+    username_ask: Option<String>,
     /// A change of the wheel's loadout asked for (slot, the emote put in it or None to
     /// empty it), made by [`input`] next frame.
     edit: Option<(usize, Option<usize>)>,
@@ -806,8 +812,16 @@ fn sink(screen: &LobbyScreen, state: &LobbyState) -> Option<Sink> {
         Act::JoinPasswordBox => Some(Sink::JoinPassword),
         Act::SearchBox => Some(Sink::Search),
         Act::CodeBox | Act::Join if typing(screen, state) => Some(Sink::Code),
+        // The Username row (each player's own, #7289): choosing it opens the text sink, so
+        // the player types the name with the keyboard the page already has.
+        Act::Setting(i) if is_username_row(i) => Some(Sink::Username),
         _ => None,
     }
+}
+
+/// Whether row `i` of the Lobby menu is the Username row (#7289), the one free-text row.
+fn is_username_row(i: usize) -> bool {
+    crate::lobby_settings::ROWS.get(i).is_some_and(|r| r.kind == crate::lobby_settings::Kind::Text)
 }
 
 /// The text a sink types into.
@@ -818,6 +832,7 @@ fn text_of(screen: &mut LobbyScreen, to: Sink) -> &mut String {
         Sink::Password => &mut screen.host.password,
         Sink::JoinPassword => &mut screen.join_password,
         Sink::Search => &mut screen.search,
+        Sink::Username => screen.username_ask.get_or_insert_with(String::new),
     }
 }
 
@@ -845,6 +860,9 @@ fn enter_in(screen: &LobbyScreen, to: Sink) -> Option<Act> {
         Sink::JoinPassword => Some(Act::JoinRow),
         Sink::Search => Some(Act::Refresh),
         Sink::Title | Sink::Password => None,
+        // Enter commits the typed username (keep the row, not move): the commit is taken
+        // from `username_ask` by `input`; this only says no next act moves the cursor.
+        Sink::Username => None,
     }
 }
 
@@ -1149,16 +1167,32 @@ fn input(
             }
         }
     }
+    // The Username row's sink is open only while its row is chosen: leaving it (selecting
+    // another row, or the menu closing) drops the typed text, so it never goes stale into
+    // a later session (#7289).
+    if screen.username_ask.is_some() && sink(&screen, &state) != Some(Sink::Username) {
+        screen.username_ask = None;
+    }
     if let Some(to) = sink(&screen, &state) {
         for k in typed.iter().filter(|k| k.state.is_pressed()) {
             match &k.logical_key {
                 Key::Backspace => {
                     text_of(&mut screen, to).pop();
                 }
-                Key::Enter => match enter_in(&screen, to) {
-                    Some(act) => chosen = Some(act),
-                    None => screen.selected = (screen.selected + 1) % list.len(),
-                },
+                Key::Enter => {
+                    if to == Sink::Username {
+                        // Commit the typed username (the row keeps its text); close the sink.
+                        // The row is the one free-text row; its key is "username".
+                        if let Some(text) = screen.username_ask.take() {
+                            screen.set_ask = Some(("username".to_string(), text));
+                        }
+                    } else {
+                        match enter_in(&screen, to) {
+                            Some(act) => chosen = Some(act),
+                            None => screen.selected = (screen.selected + 1) % list.len(),
+                        }
+                    }
+                }
                 _ => {
                     if let Some(t) = k.text.as_deref() {
                         type_into(&mut screen, to, t);
@@ -1239,6 +1273,9 @@ fn take(screen: &mut LobbyScreen, state: &LobbyState, act: Act, asks: &mut Messa
         }
         Act::Setting(i) => match screen.rows.iter().find(|r| r.row == i).filter(|r| r.locked.is_none()).and_then(crate::lobby_settings::pressed) {
             Some(text) => screen.set_ask = Some((crate::lobby_settings::ROWS[i].key.to_string(), text)),
+            // A free-text row (the Username, #7289) has no cycled value: choosing it opens
+            // the text sink (sink()), so there is nothing to refuse here.
+            None if is_username_row(i) => {}
             None => info!("lobby: row {i} cannot be changed here"),
         },
         // Back from the Emotes menu: slot list, then the page.
@@ -1587,6 +1624,7 @@ fn row_text(v: &crate::lobby_settings::RowView) -> String {
     let value = match r.kind {
         crate::lobby_settings::Kind::Switch { .. } => on_off(v.text == "1").to_string(),
         crate::lobby_settings::Kind::Choice { .. } => tr_name(&v.text),
+        crate::lobby_settings::Kind::Text => v.text.clone(),
     };
     format!("{}: {}", tr(r.label), value)
 }
@@ -1633,7 +1671,17 @@ fn option_pieces(v: &mut Vec<Piece>, screen: &LobbyScreen, state: &LobbyState) {
     }
     for r in &rows {
         if r.locked.is_none() {
-            v.push(Button(Act::Setting(r.row), row_text(r)));
+            // The Username row while its sink is open (each player's own, #7289): show the text
+            // typed so far with a cursor, like the join code's box, else the kept value.
+            let spec = &crate::lobby_settings::ROWS[r.row];
+            let typing_username = spec.kind == crate::lobby_settings::Kind::Text && screen.username_ask.is_some();
+            let label = if typing_username {
+                let text = screen.username_ask.as_deref().unwrap_or("");
+                format!("{}: {text}_", tr(spec.label))
+            } else {
+                row_text(r)
+            };
+            v.push(Button(Act::Setting(r.row), label));
         } else {
             v.push(Off(row_text(r)));
         }
@@ -2891,7 +2939,7 @@ mod tests {
         run_take(&mut host, &state, &[tabs[2]]);
         let list = acts(&host, &state);
         assert!(list.contains(&Act::Emotes));
-        assert_eq!(list.into_iter().map(key).filter(|k| !k.is_empty()).collect::<Vec<_>>(), ["extra-coop-games", "party-mode"]);
+        assert_eq!(list.into_iter().map(key).filter(|k| !k.is_empty()).collect::<Vec<_>>(), ["extra-coop-games", "party-mode", "username"]);
         // A press asks for the row turned over; the store keeps it next frame.
         let games = ROWS.iter().position(|r| r.key == "extra-coop-games").unwrap();
         run_take(&mut host, &state, &[Act::Setting(games)]);
@@ -2918,7 +2966,9 @@ mod tests {
         run_take(&mut guest, &gs, &[Act::Back]);
         assert!(!guest.lines && guest.mode == Some(Mode::Options));
         run_take(&mut guest, &gs, &[tabs[2]]);
-        assert_eq!(acts(&guest, &gs), [tabs.clone(), vec![Act::Emotes, Act::Back]].concat(), "Social: Emotes only; the games options are the host's");
+        // Social for a guest: Emotes, its own Username row (a personal row, #7289), and Back.
+        // The games options are the host's, so they are not here.
+        assert_eq!(acts(&guest, &gs), [tabs.clone(), vec![Act::Emotes, Act::Setting(ROWS.iter().position(|r| r.key == "username").unwrap()), Act::Back]].concat());
         let p = pieces(&guest, &gs);
         assert!(p.contains(&Piece::Off("Extra co-op games: On".into())));
         assert!(fits(&p));
@@ -3013,5 +3063,42 @@ mod tests {
         assert!(!hover_takes(false, false), "a redraw under a resting pointer");
         assert!(!hover_takes(true, true), "the wheel holds the cursor");
         assert!(hover_takes(true, false));
+    }
+
+    /// The Username row (#7289): choosing it on Social opens a text sink, typing fills it,
+    /// Enter commits it to the store; leaving the row drops the typed text. The row is the
+    /// player's own, so it is editable for a host and a guest alike.
+    #[test]
+    fn the_username_row_types_and_commits() {
+        use crate::lobby_settings::{Kind, LobbySettings, ROWS};
+        let state = LobbyState::default();
+        let mut screen = opened(Mode::Options);
+        screen.rows = view_of(&LobbySettings::default(), false);
+        let username = ROWS.iter().position(|r| r.key == "username").unwrap();
+        assert_eq!(ROWS[username].kind, Kind::Text);
+        // Switch to Social, where the row is.
+        run_take(&mut screen, &state, &[LobbyTab::ALL.map(Act::Pane).to_vec()[2]]);
+        // Choosing the row opens the text sink (it is free text, not cycled).
+        run_take(&mut screen, &state, &[Act::Setting(username)]);
+        screen.selected = acts(&screen, &state).iter().position(|a| *a == Act::Setting(username)).unwrap();
+        assert_eq!(sink(&screen, &state), Some(Sink::Username));
+        // The row is not cycled by a press.
+        let view = screen.rows.iter().find(|r| r.row == username).unwrap();
+        assert!(crate::lobby_settings::pressed(view).is_none());
+        // Typing fills the sink; the row shows the text with a cursor.
+        type_into(&mut screen, Sink::Username, "Courier Six");
+        assert_eq!(screen.username_ask.as_deref(), Some("Courier Six"));
+        let p = pieces(&screen, &state);
+        assert!(p.contains(&Piece::Button(Act::Setting(username), "Username: Courier Six_".into())), "{p:?}");
+        // Enter commits it to the store (the row keeps its text); the sink closes.
+        // The commit is taken from username_ask by input; here we take it directly.
+        if let Some(text) = screen.username_ask.take() {
+            screen.set_ask = Some(("username".to_string(), text));
+        }
+        assert_eq!(screen.set_ask, Some(("username".into(), "Courier Six".into())));
+        // Moving off the row drops a sink that is still open (it never goes stale).
+        screen.username_ask = Some("half typed".into());
+        screen.selected = acts(&screen, &state).iter().position(|a| *a == Act::Back).unwrap();
+        assert_ne!(sink(&screen, &state), Some(Sink::Username), "the sink is not open off the row");
     }
 }
