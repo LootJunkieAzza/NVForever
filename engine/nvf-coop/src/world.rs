@@ -29,10 +29,10 @@
 //!   [`BLAST_REACH`] of the guest's feet by its last accepted state, and, when the host
 //!   knows its forms, an explosion record. The rate is the
 //!   guard's (a burst of 24, 12 a second).
-//! - **Trap** ([`check_trap`]): a guest's skills, the mine it threw (`Trap::Lay`: the pose
-//!   finite and within [`DROP_REACH`] of the guest's feet) and its disarm are the only
-//!   mine items a guest sends; the host's answers (`Trap::Verdict`, `Trap::Fuse`) are the
-//!   host's only. Whether a mine is there, armed and within reach is the game side's.
+//! - **Trap** ([`check_trap`]): a guest's skills and the mine it threw (`Trap::Lay`: the
+//!   pose finite and within [`DROP_REACH`] of the guest's feet) are the only mine items a
+//!   guest sends; `Trap::Returned` and `Trap::Fuse` are the host's only. A guest's disarm
+//!   is a `Loose::Took` on a live mine.
 //! - **Effects**: a guest's effects item holds the syncing screen's ask
 //!   (`Effect::Sync { done: false }`) alone; any other effect is the host's only. The
 //!   ask's rate is the guard's (one per 5 seconds).
@@ -210,7 +210,7 @@ pub fn check_blast(ctx: &Ctx, b: &Blast) -> Verdict {
 /// A guest's mine messages (module notes).
 pub fn check_trap(ctx: &Ctx, t: &Trap) -> Verdict {
     match *t {
-        Trap::Skills { .. } | Trap::Disarm { .. } => Verdict::Accept,
+        Trap::Skills { .. } => Verdict::Accept,
         Trap::Lay { proj, pos, heading, .. } => {
             if proj == 0 || !finite(&pos) || !heading.is_finite() {
                 return Verdict::Drop(Reason::Bounds);
@@ -221,7 +221,7 @@ pub fn check_trap(ctx: &Ctx, t: &Trap) -> Verdict {
             }
             Verdict::Accept
         }
-        Trap::Verdict { .. } | Trap::Fuse { .. } => Verdict::Drop(Reason::HostOnly),
+        Trap::Returned { .. } | Trap::Fuse { .. } => Verdict::Drop(Reason::HostOnly),
     }
 }
 
@@ -498,10 +498,9 @@ mod tests {
         assert_eq!(check_trap(&c, &Trap::Lay { proj: 1, cell: 0, pos: [0.0; 3], heading: f32::INFINITY }), Verdict::Drop(Reason::Bounds));
         assert_eq!(check_trap(&c, &Trap::Lay { proj: 0, cell: 0, pos: [0.0; 3], heading: 0.0 }), Verdict::Drop(Reason::Bounds), "no projectile");
         assert_eq!(check_trap(&ctx(Kind::Item(kind::TRAP), None, now, None), &lay([0.0; 3])), refused(why::NO_STATE));
-        assert_eq!(check_trap(&c, &Trap::Disarm { reference: 0x0017_2DB5 }), Verdict::Accept);
-        assert_eq!(check_trap(&c, &Trap::Skills { explosives: 255, perception: 255, luck: 255, light_step: true }), Verdict::Accept, "clamped by the host's game side");
-        // Only the host answers or counts a fuse down.
-        assert_eq!(check_trap(&c, &Trap::Verdict { reference: 1, item: 2, result: repl::verdict::DISARMED }), Verdict::Drop(Reason::HostOnly));
+        assert_eq!(check_trap(&c, &Trap::Skills { explosives: 255, light_step: true }), Verdict::Accept, "clamped by the host's game side");
+        // Only the host gives a mine back or counts a fuse down.
+        assert_eq!(check_trap(&c, &Trap::Returned { item: 2 }), Verdict::Drop(Reason::HostOnly));
         assert_eq!(check_trap(&c, &Trap::Fuse { reference: 1, millis: 1000 }), Verdict::Drop(Reason::HostOnly));
     }
 
@@ -750,7 +749,7 @@ mod tests {
             tick(&mut host, &mut a, &mut seen);
         }
         let items: Vec<Vec<u8>> = seen.iter().filter_map(|e| if let Event::Reliable { id: 1, item } = e { Some(item.clone()) } else { None }).collect();
-        let back = repl::pack_trap(&Trap::Verdict { reference: 0, item: 0x4301, result: repl::verdict::RETURNED });
+        let back = repl::pack_trap(&Trap::Returned { item: 0x4301 });
         assert_eq!(items, vec![near, back], "the lay in reach goes on; the one from too far off is told as dropped");
     }
 }

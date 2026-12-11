@@ -111,8 +111,9 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// lobby settings, carried by [`crate::repl::Effect::Lobby`] (tag 11), not an effect of its own.
 /// 201: the voice lane, an unreliable kind 32 packet ([`crate::voice`]) beside the reliable
 /// stream; an older host drops it as an unknown kind.
-/// 238: the mine and trap item (`repl::Trap`, item kind 0x14, both ways): a guest's disarm and
-/// thrown mine, and the host's answer; an older host refuses it as an item of no known kind.
+/// 238: the mine and trap item (`repl::Trap`, item kind 0x14, both ways): a guest's thrown
+/// mine and skills, the host's fuses and a refused mine given back; an older host refuses it
+/// as an item of no known kind.
 pub const VERSION: u8 = 238;
 
 pub const MAX_GUESTS: usize = 5;
@@ -1811,7 +1812,7 @@ impl Session {
                         // guest's mine lost: the game side is told which, to give it back.
                         Verdict::Drop(reason) if reason != Reason::Bounds => {
                             if let Some(crate::repl::Trap::Lay { proj, .. }) = crate::repl::unpack_trap(&item) {
-                                self.push_event(Event::Reliable { id, item: crate::repl::pack_trap(&crate::repl::Trap::Verdict { reference: 0, item: proj, result: crate::repl::verdict::RETURNED }) });
+                                self.push_event(Event::Reliable { id, item: crate::repl::pack_trap(&crate::repl::Trap::Returned { item: proj }) });
                             }
                         }
                         Verdict::Drop(_) => {}
