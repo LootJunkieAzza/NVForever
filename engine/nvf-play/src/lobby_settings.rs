@@ -837,7 +837,7 @@ mod tests {
         let heads: Vec<&str> = SECTIONS.iter().map(|(h, _)| *h).collect();
         assert_eq!(heads, ["Gameplay", "Progression", "Social"]);
         let keys = |h: &str| SECTIONS.iter().find(|(s, _)| *s == h).map(|(_, k)| k.to_vec()).unwrap();
-        assert_eq!(keys("Gameplay"), ["friendly-fire", "kill-in-conversation", "difficulty-lock", "coop-ask", "coop-voice-range"]);
+        assert_eq!(keys("Gameplay"), ["friendly-fire", "kill-in-conversation", "difficulty-lock", "vats-style-lock", "coop-ask", "coop-voice-range"]);
         assert_eq!(keys("Progression"), ["quest-sync"]);
         assert_eq!(keys("Social"), ["extra-coop-games", "party-mode"]);
         for r in ROWS {
