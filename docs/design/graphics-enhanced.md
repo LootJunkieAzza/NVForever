@@ -2802,6 +2802,15 @@ culls, extracts and queues every face view every frame.
 - **What casts.**
   - A casting light takes the sun's layers (0, `sky::SHADOW_LAYER`, `sky::BODY_LAYER`), so
     the player's body casts in both views. The first-person arms do not.
+  - **Not the player's body while scripts lock POV** (#6596, `body_casts`). With the
+    POV control off (`DisablePlayerControls`' fourth flag forces first person,
+    docs/spec-notes/controls.md §5.1) the body's layers are left out of every casting
+    light's maps, and every light draws again in full when the lock comes and goes.
+    The slide rooms of Old World Blues, Honest Hearts and Lonesome Road light their
+    screens from a lamp at (2796, 156, 10237), about 100 units behind the viewer's head on
+    the `XMarkerHeading` at (2804, 252) or (2802, 257) [documented: `fnvtool world refs --cell
+    NVDLC03Slideshow` / `NVDLC02SlideShow` / `NVDLC04SlideShow`], so the head and shoulders
+    threw their shadow over the slides (smoke `owb-intro-slides-view`).
   - Everything `NotShadowCaster` stays out, as for the sun.
   - **Light fixtures cast no shadows from their own lights** (`LightFixture`, `skip_fixtures`; the sun's
     they still cast). A playtest (2026-11-18, [design, #3074]): a hanging box lamp in the Goodsprings

@@ -85,6 +85,19 @@
 //!   the first-person arms do not. A light of a seamless doors place in slot B or C casts
 //!   from that place's layer instead of 0 and goes back to it when it stops casting
 //!   ([`set_casting`], `place_layers.rs`) [design, #5771].
+//! - **Not the player's body while scripts hold the view** ([`body_casts`],
+//!   [`watch_body_casting`], #6596). With the POV control off (`DisablePlayerControls`'
+//!   fourth flag: "a third-person view is forced into first person", docs/spec-notes/controls.md
+//!   §5.1) the body's shapes (`sky::SHADOW_LAYER`, `sky::BODY_LAYER`) are taken out of every
+//!   casting light's maps, and every light draws again in full when the lock comes and
+//!   goes. The add-ons' slide rooms light their screen from a lamp right behind the
+//!   viewer's head: Old World Blues' `NVDLC03SlideShowLight` (0x0100C6E6, radius 300) stands
+//!   at (2796, 156, 10237), 96 units behind the slideshow trigger's `XMarkerHeading` (2804,
+//!   252, floor 10112) where the player stands facing the screen at y 370 [documented:
+//!   OldWorldBlues.esm, `fnvtool world refs --cell NVDLC03Slideshow`], so the head and
+//!   shoulders threw a shadow twice their size over the middle of the slide [observed:
+//!   smoke `owb-intro-slides-view` with ALCS on, before the fix]. The original casts no
+//!   placed light's shadow at all (above) and draws no body in first person.
 //! - **Light fixtures cast none** ([`LightFixture`], [`skip_fixtures`]): the shapes of a
 //!   model named as a lamp, and of a light's own model, are taken out of every casting
 //!   light's maps, as is a small shape a light sits in or against. The game hangs its
@@ -945,6 +958,7 @@ impl Plugin for LightShadowsPlugin {
             .add_plugins(ExtractResourcePlugin::<HoldLightShadowMaps>::default())
             .add_systems(PostUpdate, watch_map_textures.before(shadow_lights).run_if(live))
             .add_systems(PostUpdate, classify_casters.before(shadow_lights).run_if(live))
+            .add_systems(PostUpdate, watch_body_casting.before(shadow_lights).run_if(live))
             .add_systems(
                 PostUpdate,
                 // Before Bevy resets this frame's view visibility, so the lights' and the
@@ -1802,6 +1816,32 @@ type NewRigs = Or<(Added<crate::limbs::ActorRig>, Added<crate::ragdoll::PlayerRi
 /// The layers only the player's body is on (sky.rs): its shapes are dynamic.
 fn body_layers() -> RenderLayers {
     RenderLayers::from_layers(&[crate::sky::SHADOW_LAYER, crate::sky::BODY_LAYER])
+}
+
+/// Whether the player's body casts the placed lights' shadows: not while scripts have the
+/// POV control off, which holds the view in first person (#6596; module docs, "Not the
+/// player's body while scripts hold the view").
+pub fn body_casts(locks: Option<&nvf_play::control::ControlLocks>) -> bool {
+    !locks.is_some_and(|l| l.pov)
+}
+
+/// When [`body_casts`] changes, every light's maps are drawn again in full: they hold the
+/// body, or lack it, as they were last drawn ([`skip_fixtures`] takes it out of the lists).
+fn watch_body_casting(locks: Option<Res<nvf_play::control::ControlLocks>>, mut state: ResMut<LampShadowState>, mut was: Local<Option<bool>>) {
+    let now = body_casts(locks.as_deref());
+    let before = was.replace(now);
+    if before.is_none_or(|b| b == now) {
+        return;
+    }
+    for lamp in state.lamps.values_mut() {
+        lamp.dirty_all_maps();
+    }
+    let n = state.lamps.len();
+    if now {
+        info!("light shadows: the player's body casts the lights' shadows again ({n} lights drawn again)");
+    } else {
+        info!("light shadows: the player's body casts no light's shadow while scripts hold the view (POV control off; {n} lights drawn again)");
+    }
 }
 
 /// Mark the shapes that move as [`ShadowDynamic`] from the start: skinned shapes, the
@@ -2869,7 +2909,7 @@ type CasterLists<'a> = (
     Option<&'a SpotLight>,
 );
 
-type Shapes<'a> = (&'a GlobalTransform, Option<&'a Aabb>, Has<LightFixture>, Option<&'a nvf_play::RefVisual>, Has<ShadowDynamic>, Has<SkinnedMesh>);
+type Shapes<'a> = (&'a GlobalTransform, Option<&'a Aabb>, Has<LightFixture>, Option<&'a nvf_play::RefVisual>, Has<ShadowDynamic>, Has<SkinnedMesh>, Option<&'a RenderLayers>);
 
 /// Whether a caster in a light's list is a moving one ([`keeps_caster`]): marked
 /// [`ShadowDynamic`] or skinned. A shape with no bounds yet (`NoFrustumCulling` from its
@@ -2899,9 +2939,13 @@ fn skip_fixtures(
     shown: Res<NvfShadowLightsShown>,
     mut state: ResMut<LampShadowState>,
     mut logged: Local<bevy::ecs::entity::EntityHashSet>,
+    locks: Option<Res<nvf_play::control::ControlLocks>>,
 ) {
     let _timed = Timed::start(1);
     let log = log_fixtures();
+    // While scripts hold the view, the player's body is left out ([`body_casts`]).
+    let body_out = !body_casts(locks.as_deref());
+    let body = body_layers();
     let state = &mut *state;
     for (light, t, seen, cube, spot, point_light, spot_light) in &mut lights {
         if !point_light.is_some_and(|p| p.shadow_maps_enabled) && !spot_light.is_some_and(|s| s.shadow_maps_enabled) {
@@ -2950,7 +2994,13 @@ fn skip_fixtures(
             let bit = 1u8 << face.min(7);
             let (into_cache, over_cache) = (to_static & bit != 0, composite & bit != 0);
             list.retain(|e| {
-                let Ok((st, aabb, marked, _, dynamic, skinned)) = shapes.get(*e) else { return true };
+                let Ok((st, aabb, marked, _, dynamic, skinned, layers)) = shapes.get(*e) else { return true };
+                // The body test comes first: it needs no bounds, and the body's first-person
+                // layers carry `NoFrustumCulling` (no `Aabb`) under occlusion culling and a
+                // loading screen.
+                if body_out && layers.is_some_and(|l| l.intersects(&body)) {
+                    return false;
+                }
                 let dynamic = moving_caster(dynamic, skinned);
                 // A marked fixture is out whether it has bounds or not: a lamp's own model
                 // built under a loading screen has none yet, and would otherwise go into the
@@ -4133,5 +4183,87 @@ mod tests {
         let lamps = &app.world().resource::<LampShadowState>().lamps;
         assert!(lamps.contains_key(&here), "the current place's lamp casts");
         assert!(!lamps.contains_key(&there), "the staged place's, nearer, does not");
+    }
+
+    /// #6596: with the POV control off (the Old World Blues intro's DisablePlayerControls
+    /// 1 1 1 1 1 1 1) the player's body casts no placed light's shadow; with it on, or with
+    /// no locks at all, it does.
+    #[test]
+    fn the_body_casts_no_light_shadow_while_scripts_hold_the_view() {
+        use nvf_play::control::ControlLocks;
+        assert!(body_casts(None));
+        assert!(body_casts(Some(&ControlLocks::default())));
+        assert!(body_casts(Some(&ControlLocks { movement: true, looking: true, ..Default::default() })));
+        assert!(!body_casts(Some(&ControlLocks { pov: true, ..Default::default() })));
+        assert!(!body_casts(Some(&ControlLocks::ALL)));
+    }
+
+    /// #6596 with #6597: while the POV control is off, `skip_fixtures` leaves the body's
+    /// shapes out of a light's list whether they have bounds or not (with the Occlusion
+    /// culling row on, or under a loading screen, the body's first-person meshes carry
+    /// `NoFrustumCulling` and no `Aabb`); with the control on they are kept, and other
+    /// shapes are kept either way.
+    #[test]
+    fn skip_fixtures_leaves_the_body_out_with_or_without_bounds() {
+        use nvf_play::control::ControlLocks;
+        for pov in [true, false] {
+            let mut app = App::new();
+            app.init_resource::<NvfShadowLightsShown>()
+                .init_resource::<LampShadowState>()
+                .insert_resource(ControlLocks { pov, ..Default::default() })
+                .add_systems(Update, skip_fixtures);
+            let world = app.world_mut();
+            let at = GlobalTransform::from_translation(Vec3::new(0.0, 0.0, -200.0));
+            // Large enough to be no fixture, so the gap test keeps it.
+            let large = Aabb::from_min_max(Vec3::splat(-200.0), Vec3::splat(200.0));
+            let body = RenderLayers::layer(crate::sky::BODY_LAYER);
+            let body_bounded = world.spawn((at, large, body.clone())).id();
+            let body_unbounded = world.spawn((at, body)).id();
+            let shadow_unbounded = world.spawn((at, RenderLayers::layer(crate::sky::SHADOW_LAYER))).id();
+            let wall = world.spawn((at, large)).id();
+            let wall_unbounded = world.spawn(at).id();
+            let all = vec![body_bounded, body_unbounded, shadow_unbounded, wall, wall_unbounded];
+            let light = world
+                .spawn((
+                    GlobalTransform::IDENTITY,
+                    ViewVisibility::VISIBLE,
+                    VisibleMeshEntities { entities: all.clone() },
+                    SpotLight { shadow_maps_enabled: true, ..default() },
+                    CastingLight,
+                ))
+                .id();
+            world.resource_mut::<LampShadowState>().lamps.insert(light, test_state(false, 1));
+            app.update();
+            let kept = &app.world().get::<VisibleMeshEntities>(light).unwrap().entities;
+            if pov {
+                assert_eq!(kept, &vec![wall, wall_unbounded], "locked: the body is out, bounds or not");
+            } else {
+                assert_eq!(kept, &all, "unlocked: the body casts");
+            }
+        }
+    }
+
+    /// The lock coming and going draws every light's maps again in full (they hold the body,
+    /// or lack it, as last drawn); frames with no change mark nothing.
+    #[test]
+    fn the_pov_lock_coming_and_going_draws_every_light_again() {
+        use nvf_play::control::ControlLocks;
+        let mut app = App::new();
+        app.init_resource::<LampShadowState>().init_resource::<ControlLocks>().add_systems(Update, watch_body_casting);
+        let lamp = Entity::from_raw_u32(7).unwrap();
+        app.world_mut().resource_mut::<LampShadowState>().lamps.insert(lamp, test_state(false, 0));
+        let dirty = |app: &App| app.world().resource::<LampShadowState>().lamps[&lamp].dirty;
+        let clean = |app: &mut App| app.world_mut().resource_mut::<LampShadowState>().lamps.get_mut(&lamp).unwrap().dirty = 0;
+        app.update();
+        assert_eq!(dirty(&app), 0, "the first frame only notes the state");
+        app.world_mut().resource_mut::<ControlLocks>().pov = true;
+        app.update();
+        assert_eq!(dirty(&app), ALL_FACES, "locked: drawn again without the body");
+        clean(&mut app);
+        app.update();
+        assert_eq!(dirty(&app), 0, "still locked: nothing new");
+        app.world_mut().resource_mut::<ControlLocks>().pov = false;
+        app.update();
+        assert_eq!(dirty(&app), ALL_FACES, "unlocked: drawn again with the body");
     }
 }
