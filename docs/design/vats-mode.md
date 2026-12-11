@@ -1323,6 +1323,9 @@ Real-time by default]. `nvf_play::vats_mode::realtime` holds it.
   drain at `realtime::DRAIN` (2 a second) besides [design: 2026-12-11, "a slow drain the
   whole time you're in VATS"]. Below one round's AP the style ends with "Not enough action
   points." and the insufficient-AP sound; the player keeps shooting and swinging as always.
+- Co-op: the host's lobby setting "Lock V.A.T.S. style" (`vats-style-lock`) makes one style what
+  every player's V.A.T.S. key starts, and greys each player's own row (`vats_classic::in_use`,
+  docs/design/coop-social.md) [design: the fork owner 2026-12-11].
 - Log: `vats realtime: on (<weapon>, <n> AP a round|blow (<n> an attack), <n> AP)`,
   `vats realtime: shot|blow at <name> <part>: <c>% to hit: hit|missed (rolled <r>)[, <n>
   rounds], <n> AP`, `vats realtime: off (<why>)`.

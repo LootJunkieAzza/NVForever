@@ -170,6 +170,13 @@ lobby_rows! {
             default: "Off",
             requires: []
         },
+        choice "vats-style-lock" {
+            label: "Lock V.A.T.S. style",
+            note: "Off: each player keeps their own V.A.T.S. style. Any other style is what the V.A.T.S. key starts for every player in the lobby, the host too; their own rows are greyed.",
+            names: ["Off", "Classic", "Mark and Fire", "Real Time"],
+            default: "Off",
+            requires: []
+        },
         switch "coop-ask" {
             label: "Ask before players join",
             note: "On: when you host, a player joining by online code waits until you let them in from the Co-op Lobby. Players on your network join at once.",
@@ -340,6 +347,18 @@ impl LobbySettings {
     /// Say whether this game is in a co-op session (hosting or a guest).
     pub fn set_session(&mut self, session: bool) {
         self.session = session;
+    }
+
+    /// The host's V.A.T.S. style lock (`vats-style-lock`) in a co-op session: the style the
+    /// V.A.T.S. key starts for every player, the host too; `None` while it is Off or out of
+    /// a session (`crate::vats_classic::in_use`) [design: the fork owner 2026-12-11, "the
+    /// host can also lock it: a lobby setting that forces one mode for every player"].
+    pub fn vats_style_lock(&self) -> Option<crate::vats_classic::VatsStyle> {
+        if !self.session {
+            return None;
+        }
+        let name = self.choice("vats-style-lock");
+        crate::vats_classic::VatsStyle::ALL.into_iter().find(|s| s.name() == name)
     }
 
     /// The difficulty every player plays at while the lock is on, and the Custom

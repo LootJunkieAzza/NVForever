@@ -1532,7 +1532,7 @@ static SHIFT_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 fn read_keys(
     input: ControlInput,
     real: Res<Time<Real>>,
-    (state, style): (Res<State<PlayState>>, Option<Res<VatsStyle>>),
+    (state, style, lobby): (Res<State<PlayState>>, Option<Res<VatsStyle>>, Option<Res<crate::lobby_settings::LobbySettings>>),
     locks: Res<ControlLocks>,
     mut vats: ResMut<VatsMode>,
     mut control: ResMut<PlayerControl>,
@@ -1753,7 +1753,7 @@ fn read_keys(
     // Classic VATS checks for a target in `update` before drawing a holstered weapon
     // (`vats.draw_weapon`); Dead Eye draws at once.
     let requested_draw = std::mem::take(&mut vats.draw_weapon);
-    let draw_now = requested_draw || (vats.keys.toggle && style.as_deref().copied().unwrap_or_default() != VatsStyle::Classic);
+    let draw_now = requested_draw || (vats.keys.toggle && classic::in_use(style.as_deref().copied().unwrap_or_default(), lobby.as_deref()) != VatsStyle::Classic);
     if vats.phase == Phase::Off && playing && draw_now && !control.weapon_out && !locks.fighting {
         control.weapon_out = true;
         vats.drew_weapon = true;
@@ -1819,6 +1819,8 @@ fn read_keys(
 #[derive(SystemParam)]
 struct ClassicIn<'w, 's> {
     style: Res<'w, VatsStyle>,
+    /// The host's V.A.T.S. style lock in a co-op session beats `style` ([`classic::in_use`]).
+    lobby: Option<Res<'w, crate::lobby_settings::LobbySettings>>,
     slowdown: Res<'w, VatsSlowdown>,
     kill_cam: Option<Res<'w, crate::kill_cam::KillCam>>,
     cameras: Query<'w, 's, (&'static Camera, &'static GlobalTransform), With<PlayerCamera>>,
@@ -1846,7 +1848,8 @@ fn update(
     mut sounds: Sounds,
     mut touch: touch::Consumer,
 ) {
-    let ClassicIn { style, slowdown, kill_cam, cameras } = settings;
+    let ClassicIn { style, lobby, slowdown, kill_cam, cameras } = settings;
+    let style = &classic::in_use(*style, lobby.as_deref());
     let frustum = cameras.single().ok().and_then(|(c, t)| EntryFrustum::from_camera(c, t));
     let v = &mut *vats;
     let was_firing = v.phase == Phase::Firing;

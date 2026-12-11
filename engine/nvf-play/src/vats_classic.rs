@@ -288,6 +288,21 @@ fn from_env() -> (Option<VatsStyle>, Option<f32>) {
     (style, slow)
 }
 
+/// Why the player's own "V.A.T.S. style" row cannot be changed while the host's lock is on.
+const LOCKED: &str = "The lobby's V.A.T.S. style lock is on.";
+
+/// The style the V.A.T.S. key starts: the host's lock in a co-op session
+/// (`LobbySettings::vats_style_lock`), else the player's own `chosen`, which is kept as it
+/// is for single player and the next session.
+pub fn in_use(chosen: VatsStyle, lobby: Option<&crate::lobby_settings::LobbySettings>) -> VatsStyle {
+    lobby.and_then(|l| l.vats_style_lock()).unwrap_or(chosen)
+}
+
+/// The "V.A.T.S. style" row's greyed reason while the host's lock is on.
+fn locked(w: &World) -> Option<&'static str> {
+    w.get_resource::<crate::lobby_settings::LobbySettings>()?.vats_style_lock().map(|_| LOCKED)
+}
+
 fn style_pick(w: &mut World, name: &str) -> bool {
     match VatsStyle::by_name(name) {
         Some(s) => {
@@ -332,6 +347,7 @@ pub fn register(app: &mut App) {
             ask_keep: false,
         },
     );
+    crate::settings::set_disabled_status(app, "vats-style", locked);
     crate::settings::add_choice_list(
         app,
         crate::settings::Setting {
@@ -399,6 +415,29 @@ mod tests {
         assert_eq!(slowdown_text(0.5), "50%");
         assert_eq!(slowdown_text(0.85), "85%");
         assert_eq!(slowdown_text(1.0), "100% (full stop)");
+    }
+
+    #[test]
+    fn the_hosts_lock_beats_the_players_own_style_only_in_a_session() {
+        use crate::lobby_settings::LobbySettings;
+        let mut l = LobbySettings::default();
+        assert!(l.set_own("vats-style-lock", "Classic"));
+        assert_eq!(in_use(VatsStyle::RealTime, Some(&l)), VatsStyle::RealTime, "no session, no lock");
+        l.set_session(true);
+        assert_eq!(in_use(VatsStyle::RealTime, Some(&l)), VatsStyle::Classic, "the host's own lock");
+        assert!(l.set_own("vats-style-lock", "Off"));
+        assert_eq!(in_use(VatsStyle::DeadEye, Some(&l)), VatsStyle::DeadEye, "Off: each player's own");
+        // A guest reads the host's word; one naming no style is not a lock.
+        l.set_host(Some(vec![("vats-style-lock".into(), "Real Time".into())]));
+        assert_eq!(in_use(VatsStyle::Classic, Some(&l)), VatsStyle::RealTime);
+        l.set_host(Some(vec![("vats-style-lock".into(), "Slow Motion".into())]));
+        assert_eq!(in_use(VatsStyle::Classic, Some(&l)), VatsStyle::Classic);
+        assert_eq!(in_use(VatsStyle::Classic, None), VatsStyle::Classic);
+        let mut world = World::new();
+        assert_eq!(locked(&world), None);
+        l.set_host(Some(vec![("vats-style-lock".into(), "Mark and Fire".into())]));
+        world.insert_resource(l);
+        assert_eq!(locked(&world), Some(LOCKED), "the player's own row is greyed");
     }
 
     #[test]
