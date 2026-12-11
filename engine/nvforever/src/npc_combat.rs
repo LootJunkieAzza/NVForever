@@ -1104,6 +1104,22 @@ pub fn target_away(target: [f32; 2], to: [f32; 2]) -> f32 {
     (target[0] * to[0] + target[1] * to[1]) / len
 }
 
+/// Where a creature stops closing in on its target (`stop`, [`creature_spacing`]'s), given
+/// the two bodies' distance (`bodies`, centre to centre) and how fast the target moves away
+/// from it (`retreat`, [`target_away`]): a target backing away at [`fnv_ai::alert::CHASE_LEAD_MIN_SPEED`]
+/// or more is chased to its body, [`MELEE_STOP_GAP`] short of it [design, #6101: a feral
+/// ghoul that stopped at its strike distance behind a player running backwards at 273
+/// units/s began its blows from 125-141 units with a reach of 138 and stood while they
+/// played; the player was out of reach at the blows' `Hit` key 0.5 s later, and 4 of 9
+/// missed (smoke `melee-chases-backing-player`)]. Bodies not known, or a target standing
+/// or coming at it: `stop` as it is.
+pub fn chase_stop(stop: f32, bodies: Option<f32>, retreat: f32) -> f32 {
+    match bodies {
+        Some(b) if retreat >= fnv_ai::alert::CHASE_LEAD_MIN_SPEED => (b + MELEE_STOP_GAP).min(stop),
+        _ => stop,
+    }
+}
+
 /// The alert walking speed of an actor the AI does not run, units/s (`fnv_ai::AiConfig`'s
 /// default).
 pub const DEFAULT_WALK: f32 = fnv_ai::NPC_WALK;
@@ -2157,7 +2173,14 @@ pub(crate) fn fight(
                     let bodies = gap.map_or(PEOPLE_RADII, |gap| away - gap);
                     melee_spacing(bodies, radii.unwrap_or(bodies), reach)
                 }
-                (Arm::Creature(..), gap) => creature_spacing(gap.map(|gap| away - gap), reach),
+                // A creature whose target backs away chases it to its body
+                // (`chase_stop`).
+                (Arm::Creature(..), gap) => {
+                    let bodies = gap.map(|gap| away - gap);
+                    let (stop, strike) = creature_spacing(bodies, reach);
+                    let to = [tfeet[0] - feet[0], tfeet[1] - feet[1]];
+                    (chase_stop(stop, bodies, target_away(fighter.target_velocity, to)), strike)
+                }
                 _ => engage((!matches!(arm, Arm::Gun(_))).then_some(reach), gun),
             };
             g.awareness.engage.insert(me, want);
@@ -4400,6 +4423,26 @@ mod tests {
         // its legs keep running.
         let closing = closing_speed([384.0, 0.0], [272.8, 0.0], east, 384.0 * 1.1);
         assert!((lunge_band(closing, 0.4) - 44.48).abs() < 1e-2);
+    }
+
+    /// #6101: a creature chases a target backing away to its body, so its blows begun
+    /// within reach still find it there at their `Hit` key.
+    #[test]
+    fn a_creature_chases_a_target_backing_away_to_its_body() {
+        // melee-chases-backing-player: the feral ghoul (reach 138) and the player, bodies
+        // 63 apart centre to centre.
+        let (stop, strike) = creature_spacing(Some(63.0), 138.0);
+        assert_eq!((stop, strike), (132.0, 138.0));
+        assert_eq!(chase_stop(stop, Some(63.0), 272.8), 63.0 + MELEE_STOP_GAP);
+        // Walking backwards too (melee-chases-walking-player, 69 units/s).
+        assert_eq!(chase_stop(stop, Some(63.0), 69.0), 63.0 + MELEE_STOP_GAP);
+        // Standing, drifting or coming at it: its strike distance as before.
+        assert_eq!(chase_stop(stop, Some(63.0), 0.0), stop);
+        assert_eq!(chase_stop(stop, Some(63.0), 30.0), stop);
+        assert_eq!(chase_stop(stop, Some(63.0), -250.0), stop);
+        // Bodies unknown: as before. Never farther than its stop.
+        assert_eq!(chase_stop(stop, None, 272.8), stop);
+        assert_eq!(chase_stop(50.0, Some(63.0), 272.8), 50.0);
     }
 
     #[test]
