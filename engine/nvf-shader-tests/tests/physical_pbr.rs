@@ -396,6 +396,49 @@ fn count_calls_to(compiled: &Compiled, caller_part: &str, callee_part: &str) -> 
         .sum()
 }
 
+#[test]
+fn terrain_macro_strata_validates_on_loaded_and_lod_terrain_under_physical_pbr() {
+    let mut compiler = Compiler::with_physical_pbr();
+    let nif_lod = compiler.compile("nvf_assets/nif_material.wesl", &["NVF_PHYSICAL_PBR", "NVF_TERRAIN_MACRO"]);
+    assert!(
+        nif_lod.module.entry_points.iter().any(|e| e.stage == naga::ShaderStage::Fragment),
+        "nif_material.wesl with NVF_TERRAIN_MACRO validates"
+    );
+    assert!(
+        nif_lod.module.functions.iter().any(|(_, f)| f.name.as_deref().is_some_and(|n| n.contains("terrain_macro_apply"))),
+        "terrain_macro_apply linked into LOD/single-layer terrain fragment shader"
+    );
+
+    let terrain = compiler.compile("nvforever/terrain.wesl", &["NVF_PHYSICAL_PBR"]);
+    assert!(
+        terrain.module.entry_points.iter().any(|e| e.stage == naga::ShaderStage::Fragment),
+        "terrain.wesl with NVF_PHYSICAL_PBR validates"
+    );
+    assert!(
+        terrain.module.functions.iter().any(|(_, f)| f.name.as_deref().is_some_and(|n| n.contains("terrain_macro_apply"))),
+        "terrain_macro_apply linked into multi-layer terrain fragment shader"
+    );
+
+    // Negative / interaction checks: plain NIFs under Physical, display-value terrain, and
+    // SURFACE_BAKE never link terrain_macro_apply.
+    let nif_plain = compiler.compile("nvf_assets/nif_material.wesl", &["NVF_PHYSICAL_PBR"]);
+    assert!(
+        !nif_plain.module.functions.iter().any(|(_, f)| f.name.as_deref().is_some_and(|n| n.contains("terrain_macro_apply"))),
+        "non-terrain NIF must not link terrain_macro_apply"
+    );
+    let terrain_bake = compiler.compile("nvforever/terrain.wesl", &["NVF_PHYSICAL_PBR", "SURFACE_BAKE"]);
+    assert!(
+        !terrain_bake.module.functions.iter().any(|(_, f)| f.name.as_deref().is_some_and(|n| n.contains("terrain_macro_apply"))),
+        "SURFACE_BAKE must not link terrain_macro_apply"
+    );
+    let mut display_compiler = Compiler::with_ambient_occlusion_hook();
+    let terrain_disp = display_compiler.compile("nvforever/terrain.wesl", &[]);
+    assert!(
+        !terrain_disp.module.functions.iter().any(|(_, f)| f.name.as_deref().is_some_and(|n| n.contains("terrain_macro_apply"))),
+        "display-value terrain must not link terrain_macro_apply"
+    );
+}
+
 /// Physical directional PCSS (`nvf_sample_directional_pcss`) compiles and validates under
 /// Naga with point-sampled depth loads (`nvf_load_directional_depth`), receiver-plane bias,
 /// and all combinations of `PCSS_SAMPLERS_AVAILABLE`, `TEMPORAL_JITTER`,
@@ -473,6 +516,71 @@ fn every_world_material_compiles_with_physical_aerial_lut() {
                     .any(|e| e.stage == naga::ShaderStage::Fragment),
                 "{shader} {defs:?}: a fragment entry point"
             );
+        }
+    }
+}
+
+/// Distant lights shader (`distant_lights.wesl`): compiles and validates across Display and
+/// Physical modes, aerial LUT on/off, depth prepass on/off and fog on/off;
+/// binds `nvf_aerial` (53) only under `NVF_PHYSICAL_PBR && NVF_AERIAL_LUT`, omits
+/// `view_transmission_texture` (24) under `NVF_PHYSICAL_PBR`, and never references
+/// fragment-only bindings (13, 20, 24–25, 53–55) from the vertex entry point.
+#[test]
+fn distant_lights_shader_compiles_all_permutations() {
+    let mut compiler = Compiler::with_physical_pbr();
+    let fragment_only: &[u32] = &[13, 20, 24, 25, 53, 54, 55];
+    for physical in [false, true] {
+        for aerial in [false, true] {
+            for depth in [false, true] {
+                for fog in [false, true] {
+                    let mut defs: Vec<&'static str> = vec!["VIEW_TRANSMISSION_TEXTURE"];
+                    if physical {
+                        defs.push("NVF_PHYSICAL_PBR");
+                    }
+                    if aerial {
+                        defs.push("NVF_AERIAL_LUT");
+                    }
+                    if depth {
+                        defs.push("DEPTH_PREPASS");
+                    }
+                    if fog {
+                        defs.push("DISTANCE_FOG");
+                    }
+                    let compiled = compiler.compile("nvforever/distant_lights.wesl", &defs);
+                    // `nvf_aerial` binding 53 is declared iff `NVF_AERIAL_LUT` is active and
+                    // either `NVF_PHYSICAL_PBR` reads it directly or `DISTANCE_FOG` invokes
+                    // `nvf_apply_physical_aerial`.
+                    let expects_aerial = aerial && (physical || fog);
+                    assert_eq!(
+                        binds(&compiled, 53),
+                        expects_aerial,
+                        "distant_lights.wesl {defs:?}: binding 53"
+                    );
+                    assert_eq!(
+                        binds(&compiled, 24),
+                        !physical,
+                        "distant_lights.wesl {defs:?}: view_transmission_texture only in display mode"
+                    );
+                    let vert_idx = compiled
+                        .module
+                        .entry_points
+                        .iter()
+                        .position(|e| e.stage == naga::ShaderStage::Vertex)
+                        .expect("vertex entry point");
+                    let vert_info = compiled.info.get_entry_point(vert_idx);
+                    for (handle, global) in compiled.module.global_variables.iter() {
+                        if let Some(b) = global.binding.as_ref() {
+                            if b.group == 0 && fragment_only.contains(&b.binding) {
+                                assert!(
+                                    vert_info[handle].is_empty(),
+                                    "distant_lights.wesl {defs:?}: vertex entry point must not use fragment-only group 0 binding {}",
+                                    b.binding
+                                );
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
