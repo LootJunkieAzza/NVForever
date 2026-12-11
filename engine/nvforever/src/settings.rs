@@ -4272,18 +4272,31 @@ dlss-model=Preset K
             ("true", Reflections::SkyAndRoom),
             ("false", Reflections::Off),
             ("on", Reflections::SkyAndRoom),
-            ("Scene", Reflections::Scene),
             ("no", Reflections::Off),
+            ("Scene", Reflections::Scene),
             ("yes", Reflections::SkyAndRoom),
         ] {
             assert!(take_reflections(app.world_mut(), text), "{text}");
             assert_eq!(app.world().resource::<Graphics>().reflections(), want, "{text}");
+            // Off and Sky and room clear Scene ("0" and "yes" each follow a Scene).
+            assert_eq!(app.world().resource::<Graphics>().scene_reflections, want == Reflections::Scene, "{text}");
         }
-        assert!(!app.world().resource::<Graphics>().scene_reflections, "Off and Sky and room clear Scene");
         for text in ["sky", "2", "0.5", ""] {
             assert!(!take_reflections(app.world_mut(), text), "{text}");
         }
         assert_eq!(app.world().resource::<Graphics>().reflections(), Reflections::SkyAndRoom, "a value not taken changes nothing");
+        // No pipeline wait: a pick on the paused menu leaves Continue free, where a row that
+        // waits (Ambient occlusion) latches it.
+        use nvf_play::{graphics_resume::GraphicsResume, pause::Paused, PlayState};
+        app.init_resource::<GraphicsResume>().insert_resource(Paused(true)).insert_resource(State::new(PlayState::Menu));
+        register_pipeline_waits(&mut app);
+        for name in ["Scene", "Off", "Sky and room"] {
+            assert!(nvf_play::settings::pick(app.world_mut(), i, name), "{name}");
+            assert!(app.world_mut().resource_mut::<GraphicsResume>().request(0.0), "{name}: no pipeline wait");
+        }
+        let ao = row(&app, AO_KEY);
+        assert!(nvf_play::settings::pick(app.world_mut(), ao, "Quality"));
+        assert!(!app.world_mut().resource_mut::<GraphicsResume>().request(0.0), "the check sees a row that waits");
     }
 
     /// #6035: the run's reflections choice from the INI as main.rs reads it at the start: a
