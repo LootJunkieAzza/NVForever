@@ -550,6 +550,18 @@ fn dead_moneys_gear_stays_in_the_sierra_madre() {
     // and the collar stay for the way out, as in the base game.
     solo.quest(mq01).stages_done.insert(5);
     assert!(solo.coop_strip_kept_on_solo_load(), "solo: shared and at that quest state: the strip is kept");
+    // Kept, its own world plays the way out: NVDLC01MQ03 stage 100 takes the collar, and the
+    // return trigger (SCPT 0x01013FB4) gives back what the guest handed over in the host's
+    // game too (held by the game, not in its own world's container), so nothing is lost.
+    let mut kept = Game::restore(&l.data, World::restore(&l.forms, &l.refs, &back.sim).unwrap(), saver.cfg, &back).unwrap();
+    kept.player.claims.done.entry(mq01).or_default().insert(5);
+    kept.quest(mq01).stages_done.insert(5);
+    assert!(kept.coop_strip_kept_on_solo_load(), "kept: shared and at that quest state");
+    kept.set_stage(FormId(0x0100_0FC1), 100);
+    let ctx = RunCtx { self_ref: Some(FormId(0x0101_3FB3)), action_ref: Some(FormId::PLAYER_REF), quest: None };
+    kept.run_event(fnv_game::game::InstKey::Ref { reference: FormId(0x0101_3FB3) }, FormId(0x0101_3FB4), fnv_game::game::event::ON_TRIGGER, Some(fnv_script::vm::Value::Ref(FormId::PLAYER_REF.0)), ctx);
+    assert_eq!(held(&mut kept, pistol), 1, "kept: its own way out gives the guest's own pistol back");
+    assert!(!kept.coop_checked.contains_key(&DM_CHECKPOINT), "kept: the strip holds nothing any more");
     // Its own world already past the way out: nothing would give it back, so it is given back now.
     let way_out = l.data.by_edid("NVDLC01MQ03").expect("Dead Money's way-out quest");
     solo.quest(way_out).stages_done.insert(100);
