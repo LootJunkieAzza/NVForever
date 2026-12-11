@@ -1654,10 +1654,20 @@ fn replay_claims(world: &mut World) {
     if world.get_resource::<crate::coop_progress::CoopProgress>().is_some_and(|p| p.role == crate::coop_progress::Role::Guest) {
         return;
     }
-    let lines = match world.get_resource_mut::<ScriptState>().and_then(|s| s.into_inner().rt.as_mut()) {
-        Some(rt) => rt.game.replay_claims(),
-        None => return,
-    };
+    // On the played world (`crate::script::with_world`): between turns the game holds a
+    // stand-in, and what a replayed stage's script does to the world (a reference enabled,
+    // moved, given an item) would be made there and lost.
+    if !world.contains_resource::<SimState>() || !world.contains_resource::<ScriptState>() {
+        // Never so in a running game: said, so that a skipped replay is not silent.
+        warn!("co-op: claimed stages not replayed on this load: no simulation or no script state");
+        return;
+    }
+    let lines = world.resource_scope(|world, mut sim: Mut<SimState>| {
+        let mut st = world.resource_mut::<ScriptState>();
+        let rt = st.rt.as_mut()?;
+        Some(crate::script::with_world(rt, &mut sim, |rt| rt.game.replay_claims()))
+    });
+    let Some(lines) = lines else { return };
     if let Some(mut corner) = world.get_resource_mut::<crate::corner_messages::CornerMessages>() {
         for l in lines {
             corner.push(l.into());
@@ -1673,6 +1683,10 @@ fn replay_claims(world: &mut World) {
         crate::pipboy::data::DataState::restore_discovered(world, found);
     }
 }
+
+#[cfg(test)]
+#[path = "save/coop_replay_tests.rs"]
+mod coop_replay_tests;
 
 #[cfg(test)]
 #[path = "save/retired_scene_tests.rs"]
