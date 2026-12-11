@@ -29,7 +29,7 @@ use crate::combat_group::ALARM_RADIUS;
 use crate::detection::Band;
 use crate::functions::{Args, Ctx};
 use crate::game::Game;
-use crate::package::{PackageType, TargetKind};
+use crate::package::{PackageDef, PackageType};
 use crate::provocation::Note;
 
 /// Companion Nerve per point of the player's Charisma ([`Game::companion_nerve`]).
@@ -90,9 +90,15 @@ impl Game<'_> {
     /// Whether `actor`'s current package is a Follow or Accompany package with the player
     /// as its target (a companion that is not told to wait).
     pub fn follows_player(&mut self, actor: FormId) -> bool {
-        self.current_package(actor).and_then(|p| self.package_def(&p)).is_some_and(|d| {
-            matches!(d.ty, PackageType::Follow | PackageType::Accompany) && matches!(d.target.map(|t| t.kind), Some(TargetKind::Reference(Some(r))) if r == FormId::PLAYER_REF)
-        })
+        self.current_package(actor).and_then(|p| self.package_def(&p)).is_some_and(|d| self.package_def_follows_player(actor, d))
+    }
+
+    /// Whether `def`, run by `actor`, is a Follow or Accompany package whose target is the
+    /// player: named, or `actor`'s linked reference when that is the player
+    /// ([`Game::package_target`], as [`Game::followers_of`] and the AI's follow read it,
+    /// #7369).
+    pub(crate) fn package_def_follows_player(&self, actor: FormId, def: &PackageDef) -> bool {
+        matches!(def.ty, PackageType::Follow | PackageType::Accompany) && self.package_target(actor, def) == Some(FormId::PLAYER_REF)
     }
 
     /// Living, present actors whose currently chosen package is `Follow` or `Accompany`
@@ -273,8 +279,8 @@ impl Game<'_> {
     }
 
     /// The player's teammates take up the player's fights: a teammate that perceives the
-    /// player (band Detected) gets an alarm at each actor that has the player on its
-    /// target list and that it has neither on its own list nor as an alarm already, so it
+    /// player (band Detected) gets an alarm at each actor that has the player or another
+    /// teammate on its target list (#7068) and that it has neither on its own list nor as an alarm already, so it
     /// goes Alert and fights once it detects that actor (`Game::would_attack`: whoever
     /// fights the player is a teammate's enemy) [documented: a teammate acts "as if he is
     /// in the player faction for the purposes of combat"; design: the alarm, as for an
@@ -309,9 +315,12 @@ impl Game<'_> {
             .actors
             .iter()
             .filter(|(id, a)| {
+                // A foe of another teammate's counts as one of the player's, as in
+                // `Game::fights_the_players_side` (#7068).
                 a.state.in_combat()
                     && (a.targets.contains_key(&FormId::PLAYER_REF)
-                        || self.coop_actors.keys().any(|p| a.targets.contains_key(p)))
+                        || self.coop_actors.keys().any(|p| a.targets.contains_key(p))
+                        || a.targets.keys().any(|t| self.is_teammate(*t)))
                     && self.present(**id)
                     && !self.is_teammate(**id)
             })

@@ -346,6 +346,17 @@ the bullet and note the ruling in the spec it links to.
 
 ## Tier 3: rules where we chose to differ, or that the original has no answer for
 
+- **A companion's stray shots are forgiven like your own in a fight, Neutrals included
+  (#6310).** [design] A companion's hit on someone it is not fighting counts as your
+  friendly fire, judged by how that actor stands to you, always with the in-combat
+  allowances: an ally of yours never turns, a friend or a neutral bystander only after
+  more than 4 hits (iFriendHitCombatAllowed in FalloutNV.esm) within fFriendHitTimer, and then on
+  the companion alone. Companions also hold fire or step aside when anyone who would not
+  attack you is in the way. Your own hits still turn a neutral at once. Choices: (a) keep
+  it; (b) a neutral turns at a companion's first stray hit, as at yours. Observer check
+  6310-companion-stray-hits asks the original
+  ([provocation module notes](../crates/fnv-game/src/provocation.rs)).
+
 - **Sound occlusion: off by default, on the Sound tab, and voices muffled too (#6028).**
   [design] Physics rays muffle placed sounds behind walls, floors and closed doors: up to
   10.5 dB quieter through a 1 kHz low-pass. It is a new Sound tab row, Sound occlusion,
@@ -1123,3 +1134,13 @@ Not a gameplay decision, and not needed before phase M5. The script host (an aut
 route with no compiler) runs either Lua or GECK/xNVSE-style script compiled by
 NVForever's own compiler. Hooks for ESP scripts are a third option.
 [code-mods](design/code-mods.md) §12.1, §17 item 8.
+
+## Launcher: the mod list on the game's command line (2026-12-10)
+
+Not a gameplay decision. The launcher gives the game its mod list as one `--mod-layer
+<folder>` per enabled mod. Windows caps a command line at 32,767 characters, which a list of
+roughly 300 to 400 mods under a usual path fills [hypothesis: estimated, not measured]. The launcher
+now refuses such a start with a message (#7248). The lasting fix is an engine change: a
+launch option that names a file holding the list (say `--mod-layers-file <path>`), written by
+the launcher before each start. Yes, or keep the refusal and the per-mod arguments?
+[launcher-mods](design/launcher-mods.md), umbrella #7235.

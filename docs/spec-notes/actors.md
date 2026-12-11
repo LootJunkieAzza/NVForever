@@ -229,6 +229,31 @@ actor meshes`]:
   The third-person body drawn in first person (`--first-person-body`, off by default)
   still hides only the shapes the arms rig draws by name, so with such an outfit it keeps
   its own arm partitions while its arms are hidden [open].
+  A model with `Arms…` shapes can still keep a sleeve in a shape named for something
+  else. Leather Armor, Reinforced (`leatherarmor\m\mark2leather.nif`) [observed:
+  `fnvtool nif decode`, each partition's heaviest bones and extent]: `Arms01:0` holds a
+  collar (0: Spine2, clavicles, Neck1; x −9.5…9.5, z 101…111) and a wrist cuff (5: R
+  ForeTwist; x 39…45); `body:0` the left sleeve (3000, 3; #5442); `Armor:0` the right sleeve
+  (5: R UpperArm to R ForeTwist, 484 vertices; x 18…47), both shoulder pads (5000: x 11…22,
+  3000: x −24…−12) and 7 torso vertices (0). Plain Leather Armor's `outfitm.nif` names the
+  same right sleeve `Arms` (5000, 5) and keeps its pads in `Upperbody`. Drawn by name the
+  reinforced armour had a cuff and no right sleeve in first person, and with the body in
+  first person on the body kept all of `Armor:0`, sleeve and pads, before the eye (#5839).
+  Rule since #5839 (`fnv_actor::first_person::limb_in_other_shape`): of a worn shape not
+  named `Arms…` or for a forearm sleeve, that has an arm partition itself (3–6) beside
+  others, the arms rig draws those arm partitions alone, for each arm no shape drawn by
+  name sleeves (some vertex of its partition hangs most on the upper arm or forearm, not
+  all on the twist bone or hand: `Arms01:0`'s 5 is a cuff), and the body keeps the rest;
+  the pads (the arms' torso sections 3000–6000) stay on the body as plain Leather Armor's
+  do [hypothesis: the original shows the sleeve and no pads; observer check
+  5839-reinforced-leather-first-person-sleeve]. Over the upper-body models of the base game
+  and its DLC, 18 shapes have such a partition (`fnvtool actor meshes`,
+  `upper_body_limb_in_other_shapes`); in 11 it doubles an arm already sleeved by name (the
+  radiation suit, the Enclave scientist, the Vault suit, Boone's, the Powder Gangers' and
+  others), so the arms take only the right sleeve of this armour and of the centurion
+  armour (`centbattlearmor.nif` `upperbody:1`), and both sleeves of the four NCR civilian
+  shirts (`NCR_Shirt:0`, whose `Arms01:0` is only a collar) and of Dead Money's hologram
+  outfit [observed 2026-12-10].
 - Hair-shader shapes (BSShaderFlags bit 18) carry a mask in their vertex colours, not a
   colour: red 0.04–0.39 with green and blue at 1 in `hairbase.nif` and
   `beardmustachecurly.nif` [observed]; multiplied in, hair turns cyan. They are not
@@ -315,14 +340,14 @@ actor.
 
 | Flag | What NVForever takes from the source | Where | Verdict |
 |---|---|---|---|
-| Traits | race, sex, class, karma, death item (`INAM`), combat style (`ZNAM`), voice type | `Game::traits_def` (appearance, GetIsSex, GetIsClass, GetIsVoiceType, death items, combat style, dialogue), crime alignment, `fnv_actor::resolve` | right in `fnv-game`. Voice files: `fnv_voice::VoiceIndex::voice_of` follows `TPLT` only to an actor and the engine passes the placed base, so a list-templated actor speaks with the record's own `VTCK` (#1051, fixed separately) |
+| Traits | race, sex, class, karma, disposition base, death item (`INAM`), combat style (`ZNAM`), voice type | `Game::traits_def` (appearance, GetIsSex, GetIsClass, GetIsVoiceType, GetDisposition and the speech challenge's disposition (read through Base Data until #7059), death items, combat style, dialogue), crime alignment, `fnv_actor::resolve` | right in `fnv-game`. Voice files: `fnv_voice::VoiceIndex::voice_of` follows `TPLT` only to an actor and the engine passes the placed base, so a list-templated actor speaks with the record's own `VTCK` (#1051, fixed separately) |
 | Stats | level, attributes, skills, health, speed mult, creature type, combat skill, base scale | `Game::stats_def`, `creature_pace`, `fnv_actor::resolve` | right |
 | Factions | `SNAM` list | `GameData::base_factions_at` | right; NVSE GetBaseNumFactions / GetBaseNthFaction / GetBaseNthRank / GetBaseFactions follow an NPC template chain whenever the flag is set (`GameData::base_template_source`, #1057) |
 | Actor Effect List | `SPLO` abilities | `abilities.rs`, `combat.rs` | right; NVSE GetBaseSpellListSpells follows an NPC template chain whenever the flag is set (#1057) |
 | AI Data | aggression, confidence, …, services, aggro radius | `def_following(template_ai)` | right; the combat style was read from here until #2138, but the GECK wiki puts it on the Traits tab (Traits Tab - NPC, Traits Tab - Creatures; AI Data Tab has none) [documented] |
 | AI Packages | `PKID` list | `GameData::base_package_list_at` | right; NVSE GetPackageCount / GetNthPackage / GetBasePackages follow an NPC template chain whenever the flag is set (`GameData::base_template_source`, #1057) |
 | Model/Animation | skeleton, head parts, FaceGen, creature models and animations, No Blood flags, movement flags, impact material, creature impact data set, creature sounds | `fnv_actor::resolve`, `GameData::no_blood`, `movement_def`, `GameData::model_base_at` | was wrong: impact material and impact data set read from the placed base (#1053), creature sounds took the picked creature's own list first (#1054); fixed |
-| Base Data | name, Essential, Respawn, No Low Level Processing, Invulnerable, Is Ghost, Not Pushable, head and limb flags, Can't Open Doors, Allow PC Dialogue | `base_data_def`, `display_base`, `minor_flags` | right; No VATS Melee is read from the record's own flags, as documented |
+| Base Data | name, Essential, Respawn, No Low Level Processing, Invulnerable, Is Ghost, Not Pushable, head and limb flags, Can't Open Doors, Allow PC Dialogue | `base_data_source`, `display_base`, `minor_flags` | right; No VATS Melee is read from the record's own flags, as documented |
 | Inventory | `CNTO` | `inventory_sources_at`, `fnv_actor::resolve` | right (the engine's start-up and restore used level 1, #1055; fixed) |
 | Script | `SCRI` | `Game::ref_script` | right (the `script` an `Activation` of a corpse reports is the placed base's; informational only) |
 
@@ -1019,7 +1044,10 @@ and VNovacDoctorMerc2 to distinguish those alternatives [design, #2714].
   `on only`, `off only`), `armor_light_effect` (models with the Pip-Boy light's glow).
   Over the worn models of the ARMO covering Upper Body: `upper_body_first_person` (how
   the arms rig draws them, §1.2: `Arms shapes`, `arm partitions`, `neither`) and
-  `upper_body_by_partition` (the models drawn by their arm partitions).
+  `upper_body_by_partition` (the models drawn by their arm partitions) and
+  `upper_body_limb_in_other_shapes` (of models with `Arms…` shapes, each shape not named
+  for the arms that has an arm partition beside others: `model`, `shape`, `body_parts`;
+  §1.2, #5839).
 
 ## 6. Captures wanted
 
@@ -2559,6 +2587,11 @@ No NPC's own choice takes a weapon flagged Player Only or Not Used In Normal Com
   cleaver and 15 the war club instead of a tomahawk or poisoned throwing spear; Legion
   soldiers the machete (26), a gun (27) or another hand weapon instead of a throwing
   spear; one Old World Blues actor the Proton Inversal Axe instead of its thrown form.
+- **A broken weapon is never chosen** (issue #7054, `fnv_sim::World::equipment`): the
+  simulation's outfitting and AddItem review skip a weapon whose unit in use is at 0%
+  condition, as they skip broken armour (#4347), and take the best sound one [design: the
+  owner's rule of 2026-10-11 that NPCs never equip a broken weapon; what the original does
+  on review is not captured]. A weapon with no condition data counts as whole.
 - Type → prefix (`AnimType::prefix`). The ESM gives only the type (DNAM); no field names
   the clips, so the link is read from two kinds of evidence in the data [observed,
   2026-10-09]:
