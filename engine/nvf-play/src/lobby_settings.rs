@@ -195,6 +195,13 @@ lobby_rows! {
             note: "On: when you host, a player joining by online code waits until you let them in from the Co-op Lobby. Players on your network join at once.",
             default: true,
             requires: []
+        },
+        choice "coop-voice-range" {
+            label: "Voice range",
+            note: "The host's rule: how far a voice carries. It fades with distance and is gone at the range.",
+            names: ["Short", "Normal", "Long", "Far"],
+            default: "Normal",
+            requires: []
         }
     }
     "Progression" {
@@ -843,7 +850,7 @@ mod tests {
         let heads: Vec<&str> = SECTIONS.iter().map(|(h, _)| *h).collect();
         assert_eq!(heads, ["Gameplay", "Progression", "Social"]);
         let keys = |h: &str| SECTIONS.iter().find(|(s, _)| *s == h).map(|(_, k)| k.to_vec()).unwrap();
-        assert_eq!(keys("Gameplay"), ["friendly-fire", "kill-in-conversation", "difficulty-lock", "coop-ask"]);
+        assert_eq!(keys("Gameplay"), ["friendly-fire", "kill-in-conversation", "difficulty-lock", "coop-ask", "coop-voice-range"]);
         assert_eq!(keys("Progression"), ["quest-sync"]);
         assert_eq!(keys("Social"), ["username", "extra-coop-games", "party-mode"]);
         for r in ROWS {
@@ -893,6 +900,16 @@ mod tests {
         assert_eq!(pressed(&v("1")).as_deref(), Some("0"));
     }
 
+    /// A value other than the row's default: a switch's opposite, a choice's last name, a
+    /// typed name.
+    fn changed(r: &RowSpec) -> String {
+        match r.kind {
+            Kind::Switch { default } => switch_text(!default).to_string(),
+            Kind::Choice { names, default } => names.iter().find(|n| **n != default).map(|n| n.to_string()).unwrap_or_default(),
+            Kind::Text { .. } => "Courier Six".to_string(),
+        }
+    }
+
     #[test]
     fn the_username_row_is_typed_text_kept_per_player() {
         let r = ROWS.iter().find(|r| r.key == "username").unwrap();
@@ -920,12 +937,7 @@ mod tests {
         let mut app = app_with_file(Some(ini.clone()));
         for r in ROWS {
             // The opposite of each default, and again from a fresh start.
-            let flipped = match r.kind {
-                Kind::Choice { names, default } => names.iter().find(|n| **n != default).unwrap().to_string(),
-                Kind::Text { .. } => "Courier Six".to_string(),
-                _ => switch_text(r.default_text() != "1").to_string(),
-            };
-            assert!(set_text(app.world_mut(), r.key, &flipped));
+            assert!(set_text(app.world_mut(), r.key, &changed(r)));
         }
         let want = views(app.world().resource::<LobbySettings>(), false);
         let app = app_with_file(Some(ini));
@@ -933,12 +945,7 @@ mod tests {
         let s = app.world().resource::<LobbySettings>();
         assert!(ROWS.iter().all(|r| s.is_set(r.key)), "every row came back from the file");
         for r in ROWS {
-            let changed = match r.kind {
-                Kind::Choice { names, default } => names.iter().find(|n| **n != default).unwrap().to_string(),
-                Kind::Text { .. } => "Courier Six".to_string(),
-                _ => switch_text(r.default_text() != "1").to_string(),
-            };
-            assert_eq!(s.raw_in(ROWS, r.key, false), changed, "{} kept at its changed value", r.key);
+            assert_eq!(s.raw_in(ROWS, r.key, false), changed(r), "{} kept at its changed value", r.key);
         }
         let _ = std::fs::remove_dir_all(dir);
     }

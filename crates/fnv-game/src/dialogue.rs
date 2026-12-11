@@ -995,7 +995,9 @@ impl<'a> Game<'a> {
     /// line are said one after another, in
     /// stored order ([`crate::data::InfoDef::response_order`], #6461); when the last is
     /// over the line ends ([`Game::finish_line`]). An actor that died, was disabled or
-    /// deleted ends the conversation [hypothesis].
+    /// deleted ends the conversation [hypothesis]: between lines at once; while a line is
+    /// being said, after that line, which finishes first with its end script
+    /// ([`Game::speaker_gone`], issue #7220).
     pub(crate) fn update_dialogue(&mut self, dt: f64) {
         /// What is left of a response the No Auto Continue Dialog tweak holds: next to
         /// nothing, so a click ends it at once.
@@ -1007,8 +1009,17 @@ impl<'a> Game<'a> {
         let actor = c.actor;
         // A conversation opened with the talking actor already dead (`Game::open_dialogue`)
         // goes on through the activator, which is what is there; one whose actor dies while
-        // it runs ends, as it always did.
-        if !self.present(c.through.unwrap_or(actor)) || (self.dead_through != Some(actor) && self.extra.get(&actor).is_some_and(|e| e.dead)) {
+        // it runs ends: between lines at once, as it always did; a line being said is said to
+        // its end first and its end script runs ([`Game::finish_line`] closes the
+        // conversation after it). The lines whose own begin script kills or disables their
+        // speaker count on that end script: Benny's in the Tops suite (INFO 0x0014785A,
+        // `BennyREF.KillActor` as it begins) is the only place that sets
+        // `vBennySexTimer.bSexSceneDone`, without which the quest never takes the
+        // MQ08AllBlackedOutISFX blackout off nor gives the controls back [documented:
+        // FalloutNV.esm, the line's result scripts and SCPT vBennySexTimerScript; hypothesis:
+        // the original runs it, or the scene would black out for good there too; whether it
+        // also says the line to its end is observer check 7220-speaker-killed-by-own-line].
+        if self.speaker_gone(c) && (c.line.is_none() || c.ending) {
             self.end_dialogue_as(ended::ACTOR_GONE);
             return;
         }
@@ -1060,6 +1071,13 @@ impl<'a> Game<'a> {
             }
         }
         self.dialogue_transition();
+    }
+
+    /// Whether the player's conversation `c` has lost its speaker: the reference it goes
+    /// through (the talking activator, else the actor) is disabled or deleted, or the actor
+    /// died (not one already dead when it opened, which talks through its activator).
+    fn speaker_gone(&self, c: &Conversation) -> bool {
+        !self.present(c.through.unwrap_or(c.actor)) || (self.dead_through != Some(c.actor) && self.extra.get(&c.actor).is_some_and(|e| e.dead))
     }
 
     /// Tell [`Game::ui_dialogue_hook`] of a conversation that has moved on: the line or
@@ -1136,6 +1154,12 @@ impl<'a> Game<'a> {
             self.end_dialogue_as(ended::GOODBYE);
             return;
         }
+        // A speaker that died or went while the line was said: the line is over, its end
+        // script ran, and the conversation goes no further ([`Game::update_dialogue`]).
+        if self.dialogue.as_ref().is_some_and(|c| self.speaker_gone(c)) {
+            self.end_dialogue_as(ended::ACTOR_GONE);
+            return;
+        }
         // Co-op: a fight breaks the conversation off after the line, before anything is held
         // for a menu (the menu stays up on its own, as after a Goodbye line).
         if self.break_off_for_combat(actor) {
@@ -1201,16 +1225,34 @@ impl<'a> Game<'a> {
         if !self.coop_game {
             return false;
         }
-        // The speaker is in a combat state, or something fights the player.
-        let me = FormId::PLAYER_REF;
-        let fight = self.awareness.state(actor).in_combat()
-            || self.awareness.actors.iter().any(|(r, a)| a.state == crate::awareness::State::Combat && self.combat_target_of(*r) == Some(me));
-        if !fight {
-            return false;
-        }
+        let Some(by) = self.talk_fight(actor) else { return false };
         let after = self.last_line_said.unwrap_or(FormId(0));
-        tracing::info!("co-op: dialogue interrupted after {after} by combat");
+        tracing::info!("co-op: dialogue interrupted after {after} by combat: a fight with {by}");
         self.end_dialogue_as(ended::COMBAT)
+    }
+
+    /// The fight that breaks off a co-op conversation with `actor`
+    /// ([`Game::break_off_for_combat`]), named by the actor in it: the speaker itself in a
+    /// combat state, or an actor in Combat with the player that stands in the player's own
+    /// cells. An actor left in Combat in a cell that is not loaded, or loaded only around a
+    /// guest (the host's [`Game::coop_cells`]), cannot reach the talk: before, one such
+    /// fight hours old ended every conversation the host began on its first frame (#6143)
+    /// [design].
+    pub fn talk_fight(&self, actor: FormId) -> Option<FormId> {
+        if self.awareness.state(actor).in_combat() {
+            return Some(actor);
+        }
+        let me = FormId::PLAYER_REF;
+        // The player's own cells, as fast travel reads them: with no guest away
+        // ([`Game::coop_cells`] empty) the loaded cells are the player's; with one away the
+        // loaded cells hold the guest's area too, so only [`Game::own_cells`] count.
+        let own = if self.coop_cells.is_empty() { &self.loaded_cells } else { &self.own_cells };
+        self.awareness
+            .actors
+            .iter()
+            .filter(|(r, a)| a.state == crate::awareness::State::Combat && self.combat_target_of(**r) == Some(me))
+            .map(|(r, _)| *r)
+            .find(|&r| self.cell_of(r).is_some_and(|c| own.contains(&c)) && self.present(r) && !self.is_dead(r))
     }
 
     /// The follow-up of `def` the actor says next in the player's conversation: the first
@@ -1524,9 +1566,19 @@ impl<'a> Game<'a> {
     }
 
     /// The needed and current level of a KNAM line and the actor value its condition
-    /// tests ([`Challenge::needed`], [`Challenge::skill`]).
+    /// tests ([`Challenge::needed`], [`Challenge::skill`]). The condition tests the player:
+    /// run on the target (the player in the player's conversation), or on Reference
+    /// PlayerREF, a condition on the target first. FalloutNV.esm has 113 KNAM lines whose
+    /// skill check runs on Reference PlayerREF only, Bill Ronte's Speech 50 (INFO
+    /// 0x0011C0D9) among them [observed: `fnvtool dialogue lines --all`, #7218]; they showed
+    /// a bare `[Speech]` and counted no Speech success or failure. A check run on the
+    /// subject (18 lines) tests the speaker, not the player, and gives no level
+    /// [hypothesis: data mistakes; what the original shows for them is not known].
     fn challenge_levels(&mut self, def: &InfoDef) -> (Option<f64>, Option<f64>, Option<u16>) {
-        let Some(c) = def.conditions.iter().find(|c| c.run_on == RunOn::Target && ACTOR_VALUE_OPCODES.contains(&c.opcode())) else {
+        let tests_av = |c: &&crate::cond::Condition| ACTOR_VALUE_OPCODES.contains(&c.opcode());
+        let on_player = RunOn::Reference(Some(FormId::PLAYER_REF.0));
+        let found = def.conditions.iter().filter(tests_av).find(|c| c.run_on == RunOn::Target).or_else(|| def.conditions.iter().filter(tests_av).find(|c| c.run_on == on_player));
+        let Some(c) = found else {
             return (None, None, None);
         };
         let skill = match c.params.first() {
