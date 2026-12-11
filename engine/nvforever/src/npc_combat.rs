@@ -2641,11 +2641,10 @@ pub(crate) fn fight(
             // Locked on its target (owner 2026-10-25: "if they have a target in sight they
             // should be locked on them"; "she still breaks focus to take cover"): a person
             // that sees its target faces it whatever it does, strafing on its way to cover
-            // or a post and fleeing to cover as well [design]. The original's gunmen held
-            // within about 1.5° of their target through every phase of the attack
-            // [observed 2026-10-25, observer campaign fiend_facing]. Not while it runs from
-            // its target away or by a door.
-            let running_off = flight.is_some_and(|fl| !matches!(fl.spot, Some((_, fnv_game::combat_group::FleeBy::Cover))));
+            // or a post [design]. The original's gunmen held within about 1.5° of their
+            // target through every phase of the attack [observed 2026-10-25, observer
+            // campaign fiend_facing]. Not while it flees ([`runs_off`]).
+            let running_off = runs_off(flight);
             // Who the AI does not run stands as it was put (and fires as it stands, above).
             if person && sees && !running_off && !reacting && residents.as_deref().is_some_and(|r| r.runs(id)) {
                 f.locks.insert(id, (target.0, tfeet));
@@ -3481,6 +3480,19 @@ fn describe(c: &Combat, arm: &Arm) -> String {
     }
 }
 
+/// Whether a fleeing actor is on its way and so not locked on its target: it turns to its
+/// way and runs forward, its body drawn at its walker's heading (`residents`: no lock and
+/// no aim, so no strafe and no backward clip). A fleeing actor in the original turned to its
+/// path and ran forward [observed: in the original game, by the player, 2026-12-10]; locked
+/// on the attacker it chased, a Freeside thug fleeing to cover ran backwards, facing his
+/// pursuer [observed in NVForever 2026-12-10, `flees from 0x4E000EC3 to cover`]. Arrived at
+/// a cover flee spot it waits facing the attacker, locked on it as before (combat-ai.md
+/// §12.2, "At the flee spot") [design]; a spot reached away or by a door, or none (cornered),
+/// keeps no lock, as before.
+pub(crate) fn runs_off(flight: Option<fnv_game::combat_group::Flight>) -> bool {
+    flight.is_some_and(|fl| fl.arrived.is_none() || !matches!(fl.spot, Some((_, fnv_game::combat_group::FleeBy::Cover))))
+}
+
 impl Fighters {
     /// Whom the person `reference` is locked on this frame, and where that target's feet
     /// are drawn, while it sees that target and does not run from it.
@@ -3615,6 +3627,27 @@ fn log_room(phys: Option<&mut PhysState>, name: &str, what: &str, feet: [f32; 3]
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A fleeing actor on its way is never locked on its attacker, whatever its flee spot
+    /// (a Freeside thug fleeing to cover ran backwards facing his pursuer, 2026-12-10); at a
+    /// cover spot it is locked again, facing the attacker as it waits (combat-ai.md §12.2).
+    #[test]
+    fn a_fleeing_actor_on_its_way_is_not_locked_on_its_attacker() {
+        use fnv_game::combat_group::{FleeBy, Flight};
+        let flight = |spot: Option<FleeBy>, arrived: Option<f64>| Flight { from: FormId(0x4E00_0EC3), from_at: [0.0; 3], since: 1.0, spot: spot.map(|by| ([0.0, -1700.0, 0.0], by)), arrived, forced: false };
+        // Not fleeing: the lock is free to hold.
+        assert!(!runs_off(None));
+        // On its way, whatever it flees to (and before its way is planned): no lock.
+        for spot in [None, Some(FleeBy::Cover), Some(FleeBy::Away), Some(FleeBy::Door { door: FormId(0x10) })] {
+            assert!(runs_off(Some(flight(spot, None))), "on its way, {spot:?}");
+        }
+        // At a cover flee spot it waits facing the attacker.
+        assert!(!runs_off(Some(flight(Some(FleeBy::Cover), Some(5.0)))));
+        // Away, by a door, or cornered (no spot) it keeps no lock, as before.
+        for spot in [None, Some(FleeBy::Away), Some(FleeBy::Door { door: FormId(0x10) })] {
+            assert!(runs_off(Some(flight(spot, Some(5.0)))), "arrived, {spot:?}");
+        }
+    }
 
     fn ranged_cycle(ws: &WeaponStats) -> Cycle {
         Cycle::new(ws, Timing { interval: 0.1, fire_delay: 0.2, reload: 1.0, spin_up: 0.0, rounds: None, attach: None }, false, 2)

@@ -1254,7 +1254,7 @@ mod area_tests {
                 200 => Some((100, [210.0, 10.0, 0.0], 0.0, outside)),
                 _ => None,
             });
-            g.obstacles.insert(300, ObstacleCut { tris: vec![1], enabled: false, placed_enabled: false });
+            g.obstacles.insert(300, ObstacleCut { tris: vec![1], enabled: false, placed_enabled: false, cover: 0.0, spread: 0.0 });
             g
         };
         let (mut partial, mut full) = (build(), build());

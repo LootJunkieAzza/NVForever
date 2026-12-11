@@ -674,7 +674,11 @@ a way that stops short.
   threshold, scaled by this fight's confidence modifier (§10.5), and, for a style with
   "Flee Based on Personal Survival", its **personal ratio** ((its health / the foes'
   average DPS) over (the foes' average health / its group's average DPS)) below it.
-  Frenzied actors (Aggression 3) never flee. Each fighter's strength goes to
+  Frenzied actors (Aggression 3) never flee on the ratios; a frenzied **coward** still
+  flees once hurt [observed: #7033, Frenzied with Confidence 0 hurt to 20 % ran from 400 to
+  2,315 units within 1 s in procedure 16, Frenzied with Confidence 1 to 4 fought on]
+  (`Game::flee_check`); whether it also flees unhurt from the start, as other cowards do,
+  is not measured, so `Game::always_flees` leaves it out [hypothesis]. Each fighter's strength goes to
   `Tactics::strengths` every frame. Health does not count armour yet (the gap row stays
   partial).
 - **Where to**: in the wiki's order, a door within fCombatFleeMaxDoorDistance (FalloutNV.esm
@@ -717,7 +721,10 @@ hide, crouching down when they stop, to hide from their enemies".
   the unarmed run, with the cower idle's arms and head laid over it (its hands over its
   head) [owner 2026-10-17: "they'll cower whilst running but they only crouch when
   stopped"; the clips' priorities make it so, idles.md §13.2]. It draws again when it
-  fights again.
+  fights again. On its way it faces its way and runs forward, whatever it flees to: no
+  lock on the attacker (`npc_combat::runs_off`) [observed: in the original a fleeing
+  actor turns to its path; before, one fleeing to cover stayed locked on the attacker it
+  saw and ran backwards, 2026-12-10]. At a cover flee spot it is locked on it again.
 - **Where it runs**: the wiki's order (above) already prefers a door, then cover the
   attacker is beyond (a navmesh cover edge), and only then open ground.
 - **At its flee spot, or cornered, a person hides crouched** [design: owner
@@ -1109,7 +1116,7 @@ Smoke scenarios (`tools/smoke/scenarios.toml`), observed on this branch 2026-10-
 | StartCombat | Target in combat: the attacker targets its combat group | missing (groups exist now; StartCombat still names one target) |
 | Confidence | Group threat ratio; the personal survival check | have (§12.2) |
 | Confidence | Alarms by Alarm Confidence | have (§12.3) |
-| Confidence | Frenzied actors never flee | have (§12.2) |
+| Confidence | Frenzied actors never flee (a frenzied coward does, once hurt) | have (§12.2) |
 | Confidence | Health counts armour | partial (not counted) |
 | Combat Flee | Door, cover or run away; at the flee spot wait, more confident when hurt or cornered | have (§12.2); healing not built |
 | Combat Style | Flee Based on Personal Survival | have (§12.2) |

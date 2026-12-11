@@ -2773,13 +2773,46 @@ fn leaving_cuts_the_line_without_its_end_script() {
     assert_eq!(out(&g), 1.0);
     assert!(g.events.iter().any(|e| matches!(e.kind, EventKind::LineEnded { cut: true, .. })));
     assert!(g.events.iter().any(|e| matches!(e.kind, EventKind::DialogueEnded { reason: "left", .. })));
-    // An actor that is gone ends it as well.
+    // An actor that is gone ends it as well: between lines at once (with a line being said,
+    // after it: `a_speaker_killed_by_its_own_line_finishes_the_line_with_its_end_script`).
     let mut h = game(&f);
     h.start_dialogue(actor(), None).unwrap();
+    listen(&mut h);
+    assert!(h.dialogue.as_ref().is_some_and(|c| c.line.is_none() && !c.choices.is_empty()));
     h.extra.entry(actor()).or_default().dead = true;
     h.tick();
     assert!(h.dialogue.is_none());
+    assert!(h.events.iter().any(|e| matches!(e.kind, EventKind::DialogueEnded { reason: "actor_gone", .. })));
     assert!(h.start_dialogue(actor(), None).is_err());
+}
+
+/// Issue #7220: a line whose begin script kills its own speaker (Benny's in the Tops
+/// suite, INFO 0x0014785A, `BennyREF.KillActor`) is still said to its end and its end
+/// script runs (there it is the only thing that lets the scene's blackout lift); then the
+/// conversation ends, with no choices or follow-up for the dead actor. Disabled the same.
+#[test]
+fn a_speaker_killed_by_its_own_line_finishes_the_line_with_its_end_script() {
+    let f = fixture();
+    for disabled in [false, true] {
+        let mut g = game(&f);
+        // The greeting's begin script ran (TestOut 1); the speaker goes as it starts.
+        g.start_dialogue(actor(), None).unwrap();
+        assert_eq!(out(&g), 1.0);
+        if disabled {
+            g.world.set_enabled(actor(), false).unwrap();
+        } else {
+            g.extra.entry(actor()).or_default().dead = true;
+        }
+        g.tick();
+        let ctx = if disabled { "disabled" } else { "killed" };
+        assert!(g.dialogue.as_ref().is_some_and(|c| c.line.is_some()), "{ctx}: the line goes on being said");
+        listen(&mut g);
+        assert!(g.dialogue.is_none(), "{ctx}: the conversation ends after the line");
+        assert_eq!(out(&g), 2.0, "{ctx}: the line's end script ran");
+        assert!(g.events.iter().any(|e| matches!(e.kind, EventKind::LineEnded { cut: false, .. })), "{ctx}: the line was not cut");
+        assert!(!g.events.iter().any(|e| matches!(e.kind, EventKind::ChoicesOffered { .. })), "{ctx}: nothing offered to a speaker that is gone");
+        assert!(g.events.iter().any(|e| matches!(e.kind, EventKind::DialogueEnded { reason: "actor_gone", .. })), "{ctx}");
+    }
 }
 
 #[test]
@@ -3531,6 +3564,52 @@ fn the_runners_wait_talk_hears_a_goodbye_greeting_out_and_end_talk_after_the_end
     assert_eq!(obs("after")["value"], 4.0);
     assert_eq!(obs("still")["value"], 4.0);
     assert!(all.iter().all(|o| o.get("errors").is_none()), "{all:?}");
+}
+
+/// Issue #7324: the runner's `wait_talk` after a line whose end script opened a menu stops
+/// once the line is over, with the conversation held for the menu (#6331: the follow-up or
+/// the choices wait until it closes), instead of failing on the open menu; the input closes
+/// the menu and the conversation goes on. The Sink Jukebox's samples line in Old World
+/// Blues (INFO 0x010137DD, four message boxes from its end script) stalled the chain so.
+#[test]
+fn the_runners_wait_talk_stops_at_a_menu_the_lines_end_script_opened() {
+    use fnv_game::game::menus;
+    let extra = topic(0x982, "MenuTopic", "Menu", topic_type::TOPIC, 0, 50.0, vec![L {
+        id: 0xF82, quest: QA, end_raw: Some(unit(0, &st(0x1173, &le16(0)), &[], &[])), ..L::default()
+    }]);
+    let mut f = fixture_bytes(&[plugin_bytes(), top(b"DIAL", &extra)].concat());
+    let end = f.data.infos[&FormId(0xF82)].end;
+    // B_ASK, which has the follow-up B_FOLLOW, ends in the barter menu.
+    f.data.infos.get_mut(&FormId(B_ASK)).unwrap().end = end;
+    let input: fnv_game::runner::Input = serde_json::from_value(json!({
+        "format": "fnv.dialogue.actions/1",
+        "actions": [
+            {"op": "talk", "actor": "TalkerREF"},
+            {"op": "wait_talk"},
+            {"op": "choose", "prompt": "tell me", "label": "asked"},
+            {"op": "wait_talk", "label": "held"},
+            {"op": "close_menus"},
+            {"op": "wait_talk", "label": "after"}
+        ]
+    }))
+    .unwrap();
+    let t = fnv_game::runner::run_dialogue(&f.data, &f.forms, &f.refs, &input, false).unwrap();
+    let all = t["observations"].as_array().unwrap();
+    let obs = |label: &str| all.iter().find(|o| o["label"] == label).cloned().unwrap();
+    assert!(all.iter().all(|o| o.get("errors").is_none()), "{all:?}");
+    assert_eq!(obs("asked")["info"], FormId(B_ASK).to_string());
+    // Held: the line is over and its end script ran, the menu is open, nothing offered yet.
+    let held = obs("held");
+    assert_eq!((held["state"].as_str(), held["choices"].as_u64(), held["held_by_menu"].as_u64()), (Some("choosing"), Some(0), Some(u64::from(menus::BARTER))));
+    let events = t["events"].as_array().unwrap();
+    let ended_ask = events.iter().position(|e| e["kind"] == "line_ended" && e["info"] == FormId(B_ASK).to_string()).expect("the line ended");
+    let follow = events.iter().position(|e| e["kind"] == "line_started" && e["info"] == FormId(B_FOLLOW).to_string()).expect("the follow-up was said");
+    let closed = events.iter().position(|e| e["kind"] == "menu_closed").expect("the menu closed");
+    assert!(ended_ask < closed && closed < follow, "the follow-up waited for the menu: {ended_ask} {closed} {follow}");
+    // Closed: the follow-up was said and the choices are offered.
+    let after = obs("after");
+    assert_eq!(after["state"], "choosing");
+    assert!(after["choices"].as_u64().unwrap() > 0 && after.get("held_by_menu").is_none(), "{after:?}");
 }
 
 /// The runner's `player_activate` of an actor ends in the default action of talking
