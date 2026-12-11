@@ -2316,13 +2316,11 @@ pub(crate) fn fight(
             // standing in the open, moves on when hurt or seen there, moves away with
             // nowhere to hide, and attacks again once a way reaches it.
             let unreachable = !fleeing && g.awareness.tactics.out_of_reach.get(&me).is_some_and(|o| o.target == target);
-            if !unreachable {
-                if fighter.reach_hide.take().is_some() {
-                    f.stats.reach_again += 1;
-                    info!("npc combat: {me_name} can reach {target_name} again ({away:.0} units away): it leaves its hiding place to attack");
-                    if g.awareness.tactics.posts.get(&me).is_some_and(|p| matches!(p.kind, PostKind::Hide | PostKind::Withdraw)) {
-                        g.awareness.tactics.posts.remove(&me);
-                    }
+            if !unreachable && fighter.reach_hide.take().is_some() {
+                f.stats.reach_again += 1;
+                info!("npc combat: {me_name} can reach {target_name} again ({away:.0} units away): it leaves its hiding place to attack");
+                if g.awareness.tactics.posts.get(&me).is_some_and(|p| matches!(p.kind, PostKind::Hide | PostKind::Withdraw)) {
+                    g.awareness.tactics.posts.remove(&me);
                 }
             }
             if unreachable {
