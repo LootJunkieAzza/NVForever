@@ -54,11 +54,13 @@ impl VoiceBank {
     }
 
     /// Whether the install holds a file of a response in any voice type's folder. Some
-    /// lines were never recorded: responses whose text is only a stage direction
-    /// (`{Do Not Record}`, the second response of most Old World Blues intro slides),
-    /// a description (`[You hear static.]` on Hidden Valley's intercom) or a sound
-    /// (`<whuff>`, Snuffles at Sloan, whose voice type is `VoiceDoNotRecordF`, a folder no
-    /// archive has) [observed: base-game and add-on archives, #6810]. Such a response is
+    /// lines were never recorded: responses whose text is only a stage direction (the
+    /// second response of most Old World Blues intro slides, e.g. INFO 0x0300372F, marked
+    /// not to be recorded), a bracketed description of what the player hears (Ramos's
+    /// lines through Hidden Valley's intercom, e.g. INFO 0x000A3D0D, 0x00164E24) or a
+    /// written sound (Snuffles' GREETING at Sloan, INFO 0x00140E1F, whose voice type is
+    /// `VoiceDoNotRecordF`, a folder no archive has) [observed: base-game and add-on
+    /// archives, #6810]. Such a response is
     /// no file the engine failed to find; the original has none to play either
     /// [hypothesis: it shows the text without a sound].
     pub fn recorded(&self, info: u32, response: usize) -> bool {
@@ -220,8 +222,8 @@ mod tests {
     }
 
     /// #6810: a response is recorded when any voice type's folder has its file; a
-    /// response no folder has (a `{Do Not Record}` second response, Snuffles' `<whuff>`)
-    /// is not, whoever says it.
+    /// response no folder has (an intro slide's second response marked not to be
+    /// recorded, Snuffles' written sound, INFO 0x00140E1F) is not, whoever says it.
     #[test]
     fn recorded_means_a_file_in_any_voice() {
         use crate::index::{Line, Response};
