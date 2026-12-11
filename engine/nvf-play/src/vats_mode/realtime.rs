@@ -132,7 +132,7 @@ pub fn stays(ap: f32, cost: f32) -> bool {
 /// line from `eye` does not meet the target (`meets`), then the same drawn wider
 /// ([`WIDER`]); the widest last draw if every one does. A miss does not land on the
 /// target it missed [observed: the first version, a miss that still struck].
-pub fn wide_point(eye: [f32; 3], point: [f32; 3], draws: &[(f32, f32)], meets: impl Fn([f32; 3]) -> bool) -> [f32; 3] {
+pub fn wide_point(eye: [f32; 3], point: [f32; 3], draws: &[(f32, f32)], mut meets: impl FnMut([f32; 3]) -> bool) -> [f32; 3] {
     let mut last = point;
     for k in WIDER {
         for &(u1, u2) in draws {
