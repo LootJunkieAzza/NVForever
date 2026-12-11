@@ -2745,7 +2745,7 @@ mod tests {
         guest.world.number_created_from(GUEST_CREATED + 0x1000);
         // The host's dropped item, numbered in the guest's range by the host's own counter.
         let hosts = FormId(GUEST_CREATED + 0x300);
-        let heard = Change { reference: hosts.0, value: Value::Item { base: base.0, count: 1, cell: 0, pos: [1.0, 2.0, 3.0], rot: [0.0; 3] } };
+        let heard = Change { reference: hosts.0, value: Value::Item { base: base.0, count: 1, cell: 0, pos: [1.0, 2.0, 3.0], rot: [0.0; 3], data: ItemData::default() } };
         let (mut queue, bevy_world) = (bevy::ecs::world::CommandQueue::default(), bevy::ecs::world::World::default());
         let mut commands = Commands::new(&mut queue, &bevy_world);
         assert!(super::apply(&mut guest, &mut HashMap::new(), &heard, None, &mut commands));
