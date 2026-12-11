@@ -2330,15 +2330,29 @@ fighter or a creature had no answer at all.
   Two such tries in a row (`REACH_TRIES`: a failed way is tried again after
   `NO_WAY_RETRY_SECONDS`, a way that ends short is walked first) and the target is out of
   reach: `fnv_game::combat_group::Tactics::out_of_reach`, log `cannot reach …: no way to
-  it` / `its way ends beyond its reach, twice; it closes in no more`. A way that reaches
-  resets the count, so a target running about on the same ground never counts.
+  it` / `its way ends beyond its reach, twice; it closes in no more (aimed at …, its way
+  ends at …)`. A way that reaches resets the count, so a target running about on the same
+  ground never counts. A way that ends short of where it aimed (the target's place, led
+  ahead of a running target) is tried once more to where the target stands now, unled
+  (`reaches_unled`, searched without walking it): a lead past a wall or off the navmesh is
+  no reason to count a target on open ground out of reach (a gecko chasing a running
+  trooper on Goodsprings' street was counted out of reach twice before, #7316).
 - **While out of reach** the AI closes in no more: it goes to the post the combat AI gives
   it, or stands facing its target. Every `REACH_PROBE_SECONDS` (2) it looks for a way that
   reaches (the chase's own aim, `chase_goal`, searched with `NavGraph::can_reach`, not
   walked). With one it drops its hiding post, logs `can reach … again: it closes in`, and
   chases as before. Another target ends it too.
+- **A gunman whose gun still reaches** (`npc_combat::hides_out_of_reach`): no path is no
+  reason to stop shooting. A gunman so marked hides only when its gun cannot reach the
+  target from where it stands: beyond its gun's reach (`GunReach::holds` says `Far`), or no
+  line of fire on it (it does not see it, or a wall stops its shot with no step aside) for
+  `GUN_BLIND_HIDE` (1 s). In range with a line of fire (a player on a rock across a river)
+  it stays where the AI holds it and shoots, with its cover and other gun tactics as usual.
+  A gunman that was hiding and has a line of fire again logs `… has a line of fire on … out
+  of its reach …: it leaves its hiding place to shoot`.
 - **Hiding** (nvforever `npc_combat`, `combat_tactics::find_hide`): every fighter so marked,
-  gunman, melee fighter or creature alike (no Take Cover Chance roll), looks within
+  melee fighter or creature alike, and a gunman whose gun cannot reach (no Take Cover
+  Chance roll), looks within
   `HIDE_RADIUS` (1,024) for a navmesh cover edge (`fnv_nav::CoverEdge`) that faces its
   target, nearest first, and takes the place `COVER_STANDOFF` behind it where it has room
   (`spot_with_room`) and its target's eyes have no line of fire on its chest
@@ -2368,5 +2382,8 @@ fighter or a creature had no answer at all.
   walked to, a new one taken, attacked once it comes down; a target running about on the
   ground is never out of reach), `combat_tactics` (hiding places behind a rock on a
   synthetic navmesh, a move away where there is none) and `npc_combat` (when a hiding place
-  is given up). A smoke scenario needs a spot in the game the hostiles cannot reach; not
-  yet chosen.
+  is given up; `hides_out_of_reach`: a gunman in range with a line of fire does not hide).
+  Smoke `combat-out-of-reach-roof-melee` (the player on the roof of Goodsprings' general
+  store: a gecko finds the player out of reach, hides, and attacks once the player is back
+  on the ground) and `combat-out-of-reach-roof-gunman` (a nightkin's rifle reaches the roof:
+  it keeps shooting and never hides).

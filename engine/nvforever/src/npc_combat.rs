@@ -372,6 +372,29 @@ pub struct ReachHide {
 /// Hiding places given up that a fighter keeps away from (§24) [design].
 pub const REACH_GIVEN_UP: usize = 8;
 
+/// A gunman whose target is out of its reach hides once it has had no line of fire on it
+/// (it does not see it, or a wall stops its shot with no step aside) this long, seconds
+/// (§24) [design: a glimpse lost is no reason to run, as [`tactics::HIDE_SEEN_FOR`]].
+pub const GUN_BLIND_HIDE: f32 = 1.0;
+
+/// Whether a gunman's weapon reaches its target from where it stands (§24): within its
+/// gun's reach ([`GunReach::holds`] not `Far`) and for how long it has had no line of fire.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GunShot {
+    pub in_range: bool,
+    pub blind_for: f32,
+}
+
+/// Whether a fighter hides from its target out of its reach (§24, #5260) [design]: one
+/// whose chase found it out of reach (`marked`, `fnv_ai::alert`). A melee fighter or a
+/// creature always; a gunman (`gun`) only when its weapon cannot reach the target from
+/// where it stands: beyond its gun's reach, or with no line of fire on it for
+/// [`GUN_BLIND_HIDE`]. A gunman in range with a line of fire stands and shoots (the issue:
+/// "gunmen whose weapon cannot reach the player's spot").
+pub fn hides_out_of_reach(marked: bool, gun: Option<GunShot>) -> bool {
+    marked && gun.is_none_or(|g| !g.in_range || g.blind_for >= GUN_BLIND_HIDE)
+}
+
 /// Why a fighter left its hiding place from a target out of its reach (§24).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LeaveWhy {
@@ -614,6 +637,8 @@ struct Fighter {
     hide_moves: u8,
     /// Hiding from a target out of its reach (docs/design/combat-ai.md §24, #5260).
     reach_hide: Option<ReachHide>,
+    /// How long a gunman has had no line of fire on its target, seconds ([`GunShot`]).
+    gun_blind_for: f32,
     /// Its last melee blow's swing, for a combo (module notes).
     swing: Option<NpcSwing>,
     /// Its feet last frame and its horizontal velocity (units/s, game space), for a power
@@ -2050,6 +2075,7 @@ pub(crate) fn fight(
                         hide_seen: 0.0,
                         hide_moves: 0,
                         reach_hide: None,
+                        gun_blind_for: 0.0,
                         range_held: None,
                         opened_fire: false,
                         maneuver_until: 0.0,
@@ -2315,10 +2341,21 @@ pub(crate) fn fight(
             // fighter, gunman, melee fighter or creature, hides from it instead of
             // standing in the open, moves on when hurt or seen there, moves away with
             // nowhere to hide, and attacks again once a way reaches it.
-            let unreachable = !fleeing && g.awareness.tactics.out_of_reach.get(&me).is_some_and(|o| o.target == target);
+            // A gunman's weapon reaches from where it stands: it hides only from a target
+            // beyond its gun's reach or with no line of fire on it a while (§24, #5260
+            // review): no path to a player on a rock in range is no reason to stop shooting.
+            let marked = !fleeing && g.awareness.tactics.out_of_reach.get(&me).is_some_and(|o| o.target == target);
+            let no_line = !sees || fighter.tactic.wall.is_some_and(|w| w.step.is_none());
+            fighter.gun_blind_for = if no_line { fighter.gun_blind_for + dt } else { 0.0 };
+            let gun_reaches = matches!(arm, Arm::Gun(_)).then(|| GunShot { in_range: range_hold != Some(RangeHold::Far), blind_for: fighter.gun_blind_for });
+            let unreachable = hides_out_of_reach(marked, gun_reaches);
             if !unreachable && fighter.reach_hide.take().is_some() {
                 f.stats.reach_again += 1;
-                info!("npc combat: {me_name} can reach {target_name} again ({away:.0} units away): it leaves its hiding place to attack");
+                if marked {
+                    info!("npc combat: {me_name} has a line of fire on {target_name} out of its reach ({away:.0} units away): it leaves its hiding place to shoot");
+                } else {
+                    info!("npc combat: {me_name} can reach {target_name} again ({away:.0} units away): it leaves its hiding place to attack");
+                }
                 if g.awareness.tactics.posts.get(&me).is_some_and(|p| matches!(p.kind, PostKind::Hide | PostKind::Withdraw)) {
                     g.awareness.tactics.posts.remove(&me);
                 }
@@ -4478,6 +4515,25 @@ mod tests {
 
     /// Out of reach (combat-ai.md §24, #5260): a fighter leaves its hiding place when hurt
     /// there or seen there a while, or when the AI found no way to it; not at every hit.
+    /// Out of reach (§24, #5260 review): a melee fighter or a creature hides; a gunman
+    /// only when its gun cannot reach the target from where it stands.
+    #[test]
+    fn a_gunman_hides_from_a_target_out_of_reach_only_when_its_gun_cannot_reach_it() {
+        // Not marked out of reach: nobody hides.
+        assert!(!hides_out_of_reach(false, None));
+        assert!(!hides_out_of_reach(false, Some(GunShot { in_range: false, blind_for: 10.0 })));
+        // A melee fighter or a creature out of reach hides.
+        assert!(hides_out_of_reach(true, None));
+        // A gunman in range with a line of fire (a player on a rock across a river, no
+        // path to it) stands and shoots; a line lost a moment is no reason to run.
+        assert!(!hides_out_of_reach(true, Some(GunShot { in_range: true, blind_for: 0.0 })));
+        assert!(!hides_out_of_reach(true, Some(GunShot { in_range: true, blind_for: GUN_BLIND_HIDE * 0.5 })));
+        // In range but no line of fire a while: it hides.
+        assert!(hides_out_of_reach(true, Some(GunShot { in_range: true, blind_for: GUN_BLIND_HIDE })));
+        // Beyond its gun's reach: it hides at once, line of fire or not.
+        assert!(hides_out_of_reach(true, Some(GunShot { in_range: false, blind_for: 0.0 })));
+    }
+
     #[test]
     fn a_fighter_hiding_from_a_target_out_of_reach_moves_on_when_hurt_or_seen() {
         let post = Post { at: [100.0, 0.0, 0.0], kind: PostKind::Hide, run: true };
@@ -4781,6 +4837,7 @@ mod tests {
             hide_seen: 0.0,
             hide_moves: 0,
             reach_hide: None,
+            gun_blind_for: 0.0,
             range_held: None,
             opened_fire: true,
             maneuver_until: 0.0,

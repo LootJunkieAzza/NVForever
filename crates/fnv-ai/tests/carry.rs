@@ -7863,6 +7863,25 @@ fn a_way_reaches_its_target_within_the_fighters_distance_and_height() {
     assert!(g[0].abs() < 1e-3, "{g:?}");
 }
 
+/// A way that ended short of a running target's led place is tried to where it stands now
+/// (#7316 review: a gecko chasing a running trooper on open ground was counted out of
+/// reach twice): on the same ground it reaches; on a roof, or off the navmesh, it does not.
+#[test]
+fn a_target_on_the_ground_is_reached_unled_and_one_on_a_roof_is_not() {
+    use fnv_ai::alert::reaches_unled;
+    let f = fixture();
+    let s = sim(&f, &[R_SB_NOTHING]);
+    let params = fnv_nav::PathParams::default();
+    let feet = [10450.0, 10450.0, 0.0];
+    // At the navmesh's edge, where a lead would have put it past the edge.
+    assert!(reaches_unled(&s.nav, C, feet, [10990.0, 10500.0, 0.0], 100.0, &params));
+    // 400 units up (a roof over the navmesh): a blow does not reach; a gun's distance does.
+    assert!(!reaches_unled(&s.nav, C, feet, [10500.0, 10900.0, 400.0], 100.0, &params));
+    assert!(reaches_unled(&s.nav, C, feet, [10500.0, 10900.0, 400.0], 600.0, &params));
+    // Far off the navmesh: no way.
+    assert!(!reaches_unled(&s.nav, C, feet, [20000.0, 20000.0, 0.0], 100.0, &params));
+}
+
 #[test]
 fn a_target_with_no_way_to_it_is_out_of_reach_only_on_the_second_try() {
     let f = fixture();

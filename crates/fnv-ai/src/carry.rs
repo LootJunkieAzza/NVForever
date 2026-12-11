@@ -440,7 +440,8 @@ pub enum AiEvent {
     /// In Combat its chase found `target` out of its reach on two tries in a row (`why`):
     /// it no longer closes in, and the combat AI has it hide (`crate::alert`,
     /// docs/design/combat-ai.md §24).
-    OutOfReach { target: FormId, why: crate::alert::ReachWhy, away: f32 },
+    /// `end`: where its way ended (none without a way); `at`: where it aimed (the target's place, led).
+    OutOfReach { target: FormId, why: crate::alert::ReachWhy, away: f32, end: Option<[f32; 3]>, at: [f32; 3] },
     /// A way to `target` that ends within the distance it attacks from is there again: it
     /// closes in (`crate::alert`, §24).
     Reachable { target: FormId, away: f32 },

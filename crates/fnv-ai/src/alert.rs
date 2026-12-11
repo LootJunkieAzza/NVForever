@@ -279,6 +279,15 @@ pub fn chase_goal(feet: [f32; 3], ahead: [f32; 3], stop: f32) -> [f32; 3] {
     [ahead[0] + back[0] / len * short, ahead[1] + back[1] / len * short, ahead[2]]
 }
 
+/// Whether a fighter at `feet` that attacks from `stop` units has a way to a target
+/// standing at `at` (not led) that reaches it (docs/design/combat-ai.md §24): to the
+/// navmesh point nearest its chase's aim ([`chase_goal`]), ending within reach
+/// ([`way_reaches`]), searched without walking it.
+pub fn reaches_unled(nav: &NavGraph, space: Space, feet: [f32; 3], at: [f32; 3], stop: f32, params: &fnv_nav::PathParams) -> bool {
+    let Some((_, p)) = nav.nearest(space, chase_goal(feet, at, stop), 512.0) else { return false };
+    way_reaches(p, at, stop) && nav.can_reach(Place { space, pos: feet }, Place { space, pos: p }, params)
+}
+
 /// Whether a planned combat post route is acceptable: stays in the fighter's current space
 /// (`legs == 1`, no load doors) and does not exceed the detour cap [design, #3224].
 pub fn post_route_allowed(away: f32, length: f32, legs: usize) -> bool {
@@ -857,6 +866,11 @@ impl Ai {
                 // Measured from where it aimed (the target's place, led), so a target
                 // on the move does not count as out of reach.
                 (Some(p), Some(_)) if way_reaches(p, [ahead[0], ahead[1], at[2]], stop) => None,
+                // Led off the navmesh (a target running past a wall or a rock): the way
+                // to where the target stands now, unled, may still reach it (a gecko
+                // chasing a running trooper on open ground counted it out of reach
+                // twice, smoke combat-out-of-reach-roof's first run, #7316 review).
+                (Some(_), Some(_)) if reaches_unled(nav, space, a.walker.feet, at, stop, &params) => None,
                 (Some(_), Some(_)) => Some(ReachWhy::WayEndsShort),
                 _ => Some(ReachWhy::NoWay),
             };
@@ -873,7 +887,8 @@ impl Ai {
                     a.activity = Activity::There;
                     a.search = Some(Search::Holding { target });
                     game.awareness.tactics.out_of_reach.insert(actor, OutOfReach { target, since: now, probe_at: now + REACH_PROBE_SECONDS });
-                    self.log(game, actor, AiEvent::OutOfReach { target, why, away });
+                    let end = if why == ReachWhy::WayEndsShort { point } else { None };
+                    self.log(game, actor, AiEvent::OutOfReach { target, why, away, end, at: [ahead[0], ahead[1], at[2]] });
                     return;
                 }
             }
@@ -908,9 +923,7 @@ impl Ai {
         let Some((stop, _)) = game.awareness.engage.get(&actor).copied() else { return false };
         let params = self.path_params(game, actor);
         let a = &self.agents[&actor];
-        let (space, feet) = (a.walker.space, a.walker.feet);
-        let Some((_, p)) = nav.nearest(space, chase_goal(feet, at, stop), 512.0) else { return false };
-        way_reaches(p, at, stop) && nav.can_reach(Place { space, pos: feet }, Place { space, pos: p }, &params)
+        reaches_unled(nav, a.walker.space, a.walker.feet, at, stop, &params)
     }
 
     /// How fast `actor` goes to `post`: running if the post asks for it, walking while

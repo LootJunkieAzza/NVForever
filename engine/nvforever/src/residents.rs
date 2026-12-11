@@ -4228,10 +4228,14 @@ fn describe(data: &GameData, world: &WorldData, e: &AiEvent) -> String {
             if *from == FormId::PLAYER_REF { "the player".to_string() } else { n(from) },
             if *hides { "hides where it is, crouched" } else { "stands" }
         ),
-        AiEvent::OutOfReach { target, why, away } => format!(
-            "cannot reach {}, {away:.0} units away: {}, twice; it closes in no more",
+        AiEvent::OutOfReach { target, why, away, end, at } => format!(
+            "cannot reach {}, {away:.0} units away: {}, twice; it closes in no more (aimed at ({:.0}, {:.0}, {:.0}){})",
             if *target == FormId::PLAYER_REF { "the player".to_string() } else { n(target) },
-            why.text()
+            why.text(),
+            at[0],
+            at[1],
+            at[2],
+            end.map_or(String::new(), |e| format!(", its way ends at ({:.0}, {:.0}, {:.0})", e[0], e[1], e[2]))
         ),
         AiEvent::Reachable { target, away } => format!(
             "can reach {} again, {away:.0} units away: it closes in",
