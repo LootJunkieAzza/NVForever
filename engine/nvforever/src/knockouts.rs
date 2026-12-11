@@ -250,10 +250,18 @@ fn show_knockouts(
                         // (#5331: Calvert Mansion's last wave is knocked out above the hole
                         // in the ceiling for 3 seconds, to drop into the room; they stood
                         // up again in the ceiling). Its ragdoll has left the physics world
-                        // by now, so the ray meets the floor.
-                        if let Some(z) = phys.as_deref_mut().and_then(|p| got_up_height(p, nvf_play::space::to_game(pelvis), t.translation.z)) {
-                            info!("knockout: {:08X} fell {:.0} units while it lay: it gets up at z {:.0}, not {:.0}", r.0, t.translation.z - z, z, t.translation.z);
-                            t.translation.z = z;
+                        // by now, so the ray meets the floor. A body still on its way down
+                        // when its time is up (pushed over a cliff, it can be hundreds of
+                        // units above the slope) gets up at the ground under it too
+                        // ([`GROUND_LOOK_DOWN`]).
+                        let lying = nvf_play::space::to_game(pelvis);
+                        let ground = phys.as_deref_mut().and_then(|p| p.ground_below(lying, GROUND_LOOK_UP, GROUND_LOOK_DOWN)).map(|h| h.point[2]);
+                        match ground {
+                            Some(z) if got_up_elsewhere(z, t.translation.z) => {
+                                info!("knockout: {:08X} fell {:.0} units while it lay: it gets up at z {:.0}, not {:.0}", r.0, t.translation.z - z, z, t.translation.z);
+                                t.translation.z = z;
+                            }
+                            _ => info!("knockout: {:08X} gets up at the height it stood at, z {:.0} (pelvis at z {:.0}, ground under it {})", r.0, t.translation.z, lying[2], ground.map_or("not found".to_string(), |z| format!("at z {z:.0}"))),
                         }
                         // A resident is drawn where its walker is, or its physics character
                         // when it has one: the walker comes along, and the character is made
@@ -287,14 +295,18 @@ fn show_knockouts(
 /// slope or a step differs by, under a storey].
 const GOT_UP_ELSEWHERE: f32 = 48.0;
 
-/// The height a body gets up at when its ragdoll's pelvis lies at `pelvis` (game space)
-/// and it stood at height `stood`: the ground under the pelvis, when that is another
-/// level ([`GOT_UP_ELSEWHERE`]); `None` to keep the height it stood at.
-fn got_up_height(phys: &mut PhysState, pelvis: [f32; 3], stood: f32) -> Option<f32> {
-    let ground = phys.ground_below(pelvis, 8.0, 256.0)?.point[2];
-    got_up_elsewhere(ground, stood).then_some(ground)
-}
+/// How far above and below the lying pelvis the ground under a body getting up is looked
+/// for, game units [engineering choice: above, a little, as a ray started higher meets
+/// what the body lies against (32 units put Chet, pushed against the General Store's
+/// counter, on its top 78 units up: smoke ragdoll-killed-getting-up); below, more than
+/// any drop seen to be still under way when the body gets up: knockdown-off-a-ledge's
+/// push over a cliff east of Goodsprings left the pelvis several hundred units above the
+/// slope].
+const GROUND_LOOK_UP: f32 = 8.0;
+const GROUND_LOOK_DOWN: f32 = 4096.0;
 
+/// Whether a body whose ground lies at `ground` gets up there rather than at the height
+/// it stood at, `stood`: when that is another level ([`GOT_UP_ELSEWHERE`]).
 fn got_up_elsewhere(ground: f32, stood: f32) -> bool {
     (ground - stood).abs() >= GOT_UP_ELSEWHERE
 }
