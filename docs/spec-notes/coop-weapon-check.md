@@ -19,9 +19,12 @@ player's items of a form type into a container (`RemoveAllTypedItems`).
   gets its items back with the rest, before its leaving autosave is written: the strip's own
   give-back is the host's story, which a game that is no guest never plays. The add-on's gear the
   host's story handed it (the collar, the jumpsuit) goes first [design].
-- Only a real leave does that. A solo load of a guest's save made inside the Sierra Madre keeps
-  the strip and the collar: the items come back at the way out, as in the base game. The run a
-  load starts while its carried join is not answered yet, and a run whose join failed, are no
-  leave either; a run that was never in a host's game gets back only its casino weapons [design,
-  owner 2026-12-09].
+- A solo load of a guest's save made inside the Sierra Madre keeps the strip and the collar
+  (the items come back at the way out, as in the base game) only when the character shared quest
+  progress there and its own world is at that state: NVDLC01MQ01 stage 5 done, NVDLC01MQ03
+  stage 100 not done. Otherwise its own world has no way out to play, so that load gives
+  everything back, the add-on's gear off, and nobody is soft-locked [design, owner 2026-12-09].
+- The run a load starts while its carried join is not answered yet gets nothing back, and the run
+  that handed its lobby to it neither; a run whose join failed is treated as a solo load
+  [design].
 - Single player is unchanged: this runs only with the co-op effects set (the host in a session).

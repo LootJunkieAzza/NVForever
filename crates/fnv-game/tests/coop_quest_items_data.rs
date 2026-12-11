@@ -530,15 +530,30 @@ fn dead_moneys_gear_stays_in_the_sierra_madre() {
     assert_eq!(held(&mut loaded, pistol), 1, "loaded: the guest's own pistol is back");
     assert!(held(&mut loaded, jumpsuit) > 0, "loaded: the jumpsuit is the guest's now");
 
-    // The same save loaded solo (no host, no join): a run that was never in a host's game
-    // gives back only its weapon checks' holds; the strip is none, so nothing changes: the
-    // pistol stays in the checkpoint and the collar on, for the way out [design, owner 2026-12-09].
+    // The same save loaded solo (no host, no join): the strip is no weapon hold, and the
+    // load keeps it only with shared progression at that quest state. This save shared
+    // nothing (no claim of NVDLC01MQ01) and its own world never reached the bunker, so the
+    // engine gives everything back (`coop_check_out_all`, below); before that, nothing else
+    // moved [design, owner 2026-12-09].
     let mut solo = Game::restore(&l.data, World::restore(&l.forms, &l.refs, &back.sim).unwrap(), saver.cfg, &back).unwrap();
     assert!(!solo.coop_checked.is_empty(), "solo: the save holds the strip");
     assert!(solo.coop_weapon_holds().is_empty(), "solo: the strip is no weapon hold, nothing to give back");
     assert_eq!(held(&mut solo, pistol), 0, "solo: the pistol is still in the checkpoint");
     assert!(held(&mut solo, collar) > 0, "solo: the collar is still on");
     assert!(solo.coop_checked.contains_key(&DM_CHECKPOINT) && !solo.coop_checkpoint_gear.is_empty(), "solo: the checkpoint's records are kept");
+    assert!(!solo.coop_strip_kept_on_solo_load(), "solo: no shared progression, not at that state: given back");
+    // Shared progression (a claim of the bunker quest) but an own world not at that state:
+    // still given back, nobody soft-locked.
+    solo.player.claims.done.entry(mq01).or_default().insert(5);
+    assert!(!solo.coop_strip_kept_on_solo_load(), "solo: shared, but its own world never reached the bunker: given back");
+    // Shared progression and its own world between the bunker and the way out: the strip
+    // and the collar stay for the way out, as in the base game.
+    solo.quest(mq01).stages_done.insert(5);
+    assert!(solo.coop_strip_kept_on_solo_load(), "solo: shared and at that quest state: the strip is kept");
+    // Its own world already past the way out: nothing would give it back, so it is given back now.
+    let way_out = l.data.by_edid("NVDLC01MQ03").expect("Dead Money's way-out quest");
+    solo.quest(way_out).stages_done.insert(100);
+    assert!(!solo.coop_strip_kept_on_solo_load(), "solo: shared, but past the way out: given back");
 
     // A guest that really leaves the host inside the Sierra Madre (no way out played): everything
     // every checkpoint holds, the strip's too, is given back (before its leaving save).

@@ -701,8 +701,9 @@ impl crate::game::GameSnapshot {
         Character::of(&now.player).put_on(&mut self.player);
         // The checkpoints' records go with the inventory they were taken from:
         // a guest saved inside the Sierra Madre has its items back at the way out
-        // (a solo load of that save keeps them held; only a real leave from a host's
-        // game gives them back at once, before its save: `Game::coop_check_out_all`).
+        // (a solo load of that save keeps them held only with shared progression at that
+        // quest state, `Game::coop_strip_kept_on_solo_load`, else gives them back; a real
+        // leave from a host's game gives them back before its save: `Game::coop_check_out_all`).
         self.coop_checked = now.coop_checked.clone();
         self.coop_checkpoint_gear = now.coop_checkpoint_gear.clone();
         // The player's effects as they are now, numbered after this game's own.
@@ -1417,8 +1418,8 @@ impl Game<'_> {
 
     /// Give this player back everything every checkpoint holds of its; how many. Only for a
     /// real leave from a host's game (it left the lobby, or the link to the host is gone:
-    /// nobody else will); a solo load of a guest's save does not call it, so a save made inside
-    /// the Sierra Madre keeps the strip and the collar [design, owner 2026-12-09]. Dead Money's whole-gear strip container
+    /// nobody else will), and on a solo load of a guest's save made inside the Sierra Madre
+    /// unless [`Game::coop_strip_kept_on_solo_load`] [design, owner 2026-12-09]. Dead Money's whole-gear strip container
     /// is one of them: its own return is the host's story (SCPT 0x01013FB4), which a player
     /// that is no guest any more never plays, so what it holds comes back with the rest
     /// [design: a guest keeps its items when it leaves a host; they are missing only while
@@ -1444,6 +1445,22 @@ impl Game<'_> {
         }
         let all: Vec<FormId> = self.coop_checked.keys().copied().collect();
         all.into_iter().map(|c| self.coop_check_out(c)).sum()
+    }
+
+    /// Whether a solo load of a guest's save made inside the Sierra Madre keeps Dead Money's
+    /// strip and the add-on's gear (the items come back at the way out): only when the
+    /// character shared quest progress there (its claim ledger, `coop_joint::ClaimLedger`,
+    /// has the bunker quest NVDLC01MQ01) and its own world is at that state now (NVDLC01MQ01
+    /// stage 5 done, where the bunker takes the items and hands the collar; NVDLC01MQ03 stage
+    /// 100, the way out, not done) [observed: DeadMoney.esm QUST and SCPT records]. Otherwise
+    /// its own world has no way out to play, so the load gives everything back
+    /// ([`Game::coop_check_out_all`]) and nobody is soft-locked [design, owner 2026-12-09].
+    pub fn coop_strip_kept_on_solo_load(&self) -> bool {
+        let (Some(bunker), Some(way_out)) = (self.data.by_edid("NVDLC01MQ01"), self.data.by_edid("NVDLC01MQ03")) else { return false };
+        let claims = &self.player.claims;
+        let shared = claims.done.contains_key(&bunker) || claims.stages.contains_key(&bunker);
+        let done = |q: FormId, stage: i32| self.quests.get(&q).is_some_and(|st| st.stages_done.contains(&stage));
+        strip_kept_on_solo_load(shared, done(bunker, 5), done(way_out, 100))
     }
 
     /// The checkpoints that hold this player's weapons: not Dead Money's whole-gear strip
@@ -1491,6 +1508,12 @@ pub enum CheckpointGear {
     In(FormId),
     /// An add-on checkpoint's, and this player's items are not in it: it does not go.
     Out,
+}
+
+/// [`Game::coop_strip_kept_on_solo_load`] (pure): the strip stays only with shared progression
+/// in the add-on and the own world between the bunker and the way out.
+pub fn strip_kept_on_solo_load(shared: bool, bunker_done: bool, way_out_done: bool) -> bool {
+    shared && bunker_done && !way_out_done
 }
 
 /// The containers the load order's scripts put the player's whole inventory in: a
@@ -1636,6 +1659,23 @@ impl Game<'_> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_solo_load_with_shared_progression_at_the_add_ons_state_keeps_the_strip() {
+        assert!(super::strip_kept_on_solo_load(true, true, false));
+    }
+
+    #[test]
+    fn a_solo_load_without_shared_progression_gives_everything_back() {
+        assert!(!super::strip_kept_on_solo_load(false, true, false), "its own world went through the bunker on its own: no claims");
+        assert!(!super::strip_kept_on_solo_load(false, false, false));
+    }
+
+    #[test]
+    fn a_solo_load_whose_own_world_is_not_at_that_state_gives_everything_back() {
+        assert!(!super::strip_kept_on_solo_load(true, false, false), "shared, but its own world never reached the bunker");
+        assert!(!super::strip_kept_on_solo_load(true, true, true), "shared, but its own world is past the way out");
+    }
+
     /// #6942: a vendor whose trade topic is learned only by AddTopic (Cliff Briscoe's
     /// shape: a top-level question adds a topic, which adds the trade topic) is reached by
     /// a guest through both; a line that adds the trade topic but runs a script, or leads
