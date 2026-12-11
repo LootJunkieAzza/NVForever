@@ -3045,6 +3045,7 @@ mod tests {
                 tex: None,
                 turn: None,
                 crop: None,
+                head: false,
             };
             assert!(piece_lines(&piece, &font).is_empty(), "scale={bad_scale}");
         }
