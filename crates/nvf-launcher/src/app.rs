@@ -15,7 +15,7 @@ mod themes;
 use nvf_settings_layout::menu;
 use eframe::egui::{self, load::Bytes, Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Sense, Stroke, Vec2};
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
-use fnv_install::{guard_write, ini_get, ini_pairs, ini_set, plugins, write_whole, Config, EngineHome, GameInstall};
+use fnv_install::{guard_write, ini_get, ini_set, plugins, write_whole, Config, EngineHome, GameInstall};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -1180,7 +1180,8 @@ impl App {
 
     fn reload_ini(&mut self) {
         self.ini_text = self.ini_path().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
-        self.stored = ini_pairs(&self.ini_text, "Settings").into_iter().collect();
+        // As the game reads them: an older pair as the row that took it over (catalog::stored_rows).
+        self.stored = catalog::stored_rows(&self.ini_text);
         self.edits.clear();
         // The game writes its menu at each start (src/catalog.rs): the page follows it, on the
         // same tab.

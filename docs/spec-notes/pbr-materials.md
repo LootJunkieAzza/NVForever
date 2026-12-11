@@ -776,7 +776,9 @@ a list Off / Sky and room / Scene; Sky and room in both looks, Scene chosen by n
 `engine/nvforever/src/settings.rs` `reflections_after_ini`, where an INI written while the
 row was a switch reads 1 as Sky and room, and 1 beside the branch's former row Reflect the
 scene on (`scene-reflections=1`) as Scene: `with_older_scene_row`, which changes only the
-text read; no row writes `scene-reflections` again), the world camera's cube holds the scene around
+text read; no row writes `scene-reflections` again; the launcher reads the pair the same way,
+`crates/nvf-launcher/src/catalog.rs` `stored_rows`, so it shows Scene and a save of another
+row keeps the pair), the world camera's cube holds the scene around
 the camera instead of the synthetic sky and room above. The maintainer's decisions
 (docs/design/graphics-enhanced.md §8.9): one row with a choice rather than a second row,
 since one cube fits a view; the sun's shadows left out of the capture in the first pull

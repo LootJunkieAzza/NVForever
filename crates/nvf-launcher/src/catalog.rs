@@ -387,6 +387,27 @@ pub fn list_value(key: &str, value: &str) -> String {
     }
 }
 
+/// The INI key of the game's former row Reflect the scene, which the Reflections on authored
+/// materials row's Scene took over from (#6035). No row has it; the launcher only reads it.
+const OLDER_SCENE_REFLECTIONS_KEY: &str = "scene-reflections";
+
+/// The `[Settings]` rows of the INI `text` as the game reads them, by key: an INI written while
+/// Reflect the scene was a row of its own, with `scene-reflections` on beside
+/// `authored-reflections` on, reads as `authored-reflections=Scene`. The same rule as the
+/// game's INI migration `with_older_scene_row` (engine/nvforever/src/settings.rs; a test here
+/// fails when it changes). Only what is read changes: a save writes only the rows the player
+/// changed ([`with_edits`]), so a row left alone keeps the pair in the file and the game reads
+/// Scene from it too; a choice picked is written by its name, which the rule leaves alone.
+pub fn stored_rows(text: &str) -> std::collections::BTreeMap<String, String> {
+    let mut rows: std::collections::BTreeMap<String, String> = fnv_install::ini_pairs(text, "Settings").into_iter().collect();
+    // As the game reads them (nvf_play settings.rs `parse_switch`, `ini_get`: the first line).
+    let on = |key: &str| fnv_install::ini_get(text, "Settings", key).is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "on" | "yes"));
+    if on("authored-reflections") && on(OLDER_SCENE_REFLECTIONS_KEY) {
+        rows.insert("authored-reflections".to_string(), "Scene".to_string());
+    }
+    rows
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -630,5 +651,56 @@ mod tests {
         assert_eq!(Kind::of_value("0.50"), Kind::Slider);
         assert_eq!(Kind::of_value("1920x1080;desktop"), Kind::Text);
         assert_eq!(Kind::of_value("2"), Kind::Text);
+    }
+
+    /// #6035: an INI from while Reflect the scene was a row of its own reads as the game reads
+    /// it (the game's `an_ini_with_the_older_scene_row_loads_as_scene`, the same INIs):
+    /// `scene-reflections` on beside the row's older on is Scene; off or absent leaves the on
+    /// as Sky and room; a stored name or off is left alone. A save of another row keeps the
+    /// pair; a choice picked is written by its name.
+    #[test]
+    fn an_ini_with_the_older_scene_row_reads_as_scene() {
+        let key = "authored-reflections";
+        for (rows, want) in [
+            ("authored-reflections=1\nscene-reflections=1\n", "Scene"),
+            ("scene-reflections=on\nauthored-reflections=true\n", "Scene"),
+            ("authored-reflections=1\nscene-reflections=0\n", "Sky and room"),
+            ("authored-reflections=1\n", "Sky and room"),
+            ("authored-reflections=0\nscene-reflections=1\n", "Off"),
+            ("authored-reflections=Sky and room\nscene-reflections=1\n", "Sky and room"),
+            ("authored-reflections=Off\nscene-reflections=1\n", "Off"),
+            ("authored-reflections=Scene\nscene-reflections=1\n", "Scene"),
+        ] {
+            let ini = format!("[Settings]\n{rows}");
+            let stored = stored_rows(&ini);
+            assert_eq!(list_value(key, &stored[key]), want, "{ini}");
+            assert_eq!(stored.get(OLDER_SCENE_REFLECTIONS_KEY), fnv_install::ini_get(&ini, "Settings", OLDER_SCENE_REFLECTIONS_KEY).as_ref(), "the older line read as it is: {ini}");
+        }
+        // Only `[Settings]` counts.
+        assert_eq!(stored_rows("[Settings]\nauthored-reflections=1\n[Other]\nscene-reflections=1\n")[key], "1");
+        // A save of another row leaves the pair, which still reads as Scene; Sky and room
+        // picked is written by its name and reads as it.
+        let old = "[Settings]\nauthored-reflections=1\nscene-reflections=1\n".to_string();
+        let saved = with_edits(old.clone(), &std::collections::BTreeMap::from([("bloom".to_string(), "0".to_string())]));
+        assert_eq!(stored_rows(&saved)[key], "Scene", "{saved}");
+        let saved = with_edits(old, &std::collections::BTreeMap::from([(key.to_string(), "Sky and room".to_string())]));
+        assert_eq!(stored_rows(&saved)[key], "Sky and room", "{saved}");
+        // The game's rule, as this mirrors it: its migration on the same row, the older key,
+        // the words it takes for on, and the name it writes.
+        let engine = concat!(env!("CARGO_MANIFEST_DIR"), "/../../engine/");
+        let read = |p: &str| std::fs::read_to_string(format!("{engine}{p}")).unwrap_or_else(|e| panic!("{p}: {e}")).replace("\r\n", "\n");
+        let settings = read("nvforever/src/settings.rs");
+        for line in [
+            "add_ini_migration(app, crate::graphics::AUTHORED_REFLECTIONS_KEY, with_older_scene_row);",
+            "const OLDER_SCENE_REFLECTIONS_KEY: &str = \"scene-reflections\";",
+            "let on = |key: &str| fnv_install::ini_get(text, section, key).as_deref().and_then(nvf_play::settings::parse_switch) == Some(true);",
+            "if on(crate::graphics::AUTHORED_REFLECTIONS_KEY) && on(OLDER_SCENE_REFLECTIONS_KEY) {",
+            "fnv_install::ini_set(text, section, crate::graphics::AUTHORED_REFLECTIONS_KEY, graphics::Reflections::Scene.name())",
+        ] {
+            assert!(settings.contains(line), "the game's with_older_scene_row changed (engine/nvforever/src/settings.rs): update stored_rows to match; missing {line}");
+        }
+        assert!(read("nvf-play/src/settings.rs").contains("\"1\" | \"true\" | \"on\" | \"yes\" => Some(true),"), "the game's parse_switch takes other words for on");
+        let graphics = read("nvforever/src/graphics.rs");
+        assert!(graphics.contains("pub const AUTHORED_REFLECTIONS_KEY: &str = \"authored-reflections\";") && graphics.contains("Reflections::Scene => \"Scene\""));
     }
 }
