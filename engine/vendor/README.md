@@ -491,7 +491,11 @@ shadows, nvforever light_shadows.rs, docs/design/graphics-enhanced.md §3.17), m
 - `src/render/shadow_sampling.wesl`: `nvf_point_shadow_cube` turns a light's id into its
   cube (its slot from the flags' bits 16..23, else its id, as before), in the two point
   shadow lookups; `nvf_spot_shadow_layer` turns a spot light's id into its layer (from the
-  same bits, else Bevy's `light_id + spot_light_shadowmap_offset`).
+  same bits, else Bevy's `light_id + spot_light_shadowmap_offset`). In
+  `calculate_uv_offset_scale_jimenez_fourteen` (#6216), world views (`ambient_color.a < 0`)
+  on directional cascades (`abs(texel_size - SPOT_SHADOW_TEXEL_SIZE) > 1e-6`) divide
+  `texel_size` by 70 (game units per metre) clamped to `>= 0.00390625` m before applying
+  Bevy's metre-calibrated fudge factor, leaving spot lights and non-world views unchanged.
 - `src/render/shadows.wesl`: Bevy's `fetch_point_shadow` and `fetch_spot_shadow` are renamed
   `nvf_fetch_point_shadow_unfaded` and `nvf_fetch_spot_shadow_unfaded` (the spot one takes
   its layer from `nvf_spot_shadow_layer`); new `fetch_point_shadow` and `fetch_spot_shadow`
@@ -1922,7 +1926,10 @@ Test aid (marked `NVForever (2026-11-19)`, `src/vulkan/mod.rs` `spirv_salt` and
 `src/vulkan/device.rs` `create_shader_module_impl`): `NVF_PLAY_TEST_SPIRV_SALT=<n>` XORs `n`
 into each shader module's SPIR-V generator word, which names only the tool that wrote it, so
 a driver's own shader cache sees new code: a first launch after a driver update, on demand,
-for measuring (perf/pipeline-cache). Without it nothing changes.
+for measuring (perf/pipeline-cache). `NVF_PLAY_TEST_SPIRV_SALT=run` (marked `NVForever
+(2026-12-11)`, `parse_spirv_salt`, #7331) takes the number from the clock, so a smoke
+scenario, whose environment is fixed text, starts with a cold driver cache every run.
+Without it nothing changes.
 
 Older Vulkan drivers (marked `NVForever (2026-11-28)`, `src/vulkan/descriptor.rs`
 `create_descriptor_pool`, #4951): a descriptor pool for a layout with no descriptors gets one

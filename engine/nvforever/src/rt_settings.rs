@@ -9,9 +9,10 @@
 //!   loading screen with live updates and the Pip-Boy light's bounce (rtgi_volume/entry.rs, the
 //!   full transient lane), and outdoors the sky-visibility window (rtgi_window.rs) while its own
 //!   row is on.
-//! - **Bounce light outdoors** (`rt-bounce-light-outdoors`): the exterior part alone, on with the
-//!   bounce light unless turned off while it is new. Not under Physical lighting (greyed there,
-//!   the window not made: rtgi_window.rs `wanted_of`).
+//! - **Bounce light outdoors** (`rt-bounce-light-outdoors`): the exterior part alone, opt-in: off
+//!   in every preset and left off when the bounce light is turned on, until the player turns it on
+//!   [owner decision 2026-12-11 on #4992: outdoor bounce light is opt-in]. Not under Physical
+//!   lighting (greyed there, the window not made: rtgi_window.rs `wanted_of`).
 //! - **Bounce light look** (`rt-bounce-look`): Faithful (the fit and look as tuned first), Softer or
 //!   Pronounced, the two tested presets of [`LOOKS`]' display column. Their contact rays need the
 //!   RT effects' structure and visibility pass (rt_shadows.rs), which then run without lamp
@@ -52,7 +53,7 @@ pub(crate) const SWITCHES: &str = "--graphics-only";
 /// The rows' notes (within the page's budget, `nvf_play::settings::NOTE_BUDGET`).
 /// The bounce and outdoors notes hold in both lightings: the exterior window is not made under
 /// Physical lighting (rtgi_window.rs `wanted_of`), which they say.
-pub(crate) const BOUNCE_NOTE: &str = "On: light bounces around rooms; outdoors, sheltered spots get less sky (not with Physical lighting yet). Needs ray tracing. Takes effect at the next start.";
+pub(crate) const BOUNCE_NOTE: &str = "On: light bounces around rooms; outdoors only with its own row on (not with Physical lighting yet). Needs ray tracing. Takes effect at the next start.";
 pub(crate) const OUTDOORS_NOTE: &str = "On: alleys, porches and spots under roofs get less of the sky's light. Not with Physical lighting yet. Takes effect at the next start.";
 pub(crate) const LOOK_NOTE: &str = "Softer and Pronounced deepen the shade under ledges; with Physical lighting they make the bounce stronger instead. Takes effect at the next start.";
 pub(crate) const LAMP_SHADOWS_NOTE: &str = "On: up to four lamps in view cast sharp shadows indoors, traced on the GPU. Actors do not cast them yet. Takes effect at the next start. Not in the original.";
@@ -218,9 +219,9 @@ pub(crate) struct Choice {
 }
 
 impl Default for Choice {
-    /// Every preset's: nothing ray-traced (the outdoors row on, which alone does nothing).
+    /// Every preset's: nothing ray-traced, the outdoors row off too (opt-in).
     fn default() -> Self {
-        Choice { bounce: false, outdoors: true, look: Look::Faithful, lamp_shadows: false }
+        Choice { bounce: false, outdoors: false, look: Look::Faithful, lamp_shadows: false }
     }
 }
 
@@ -689,18 +690,18 @@ mod tests {
         }
     }
 
-    /// No preset turns anything ray-traced on: the bounce light, its look, the lamp shadows (and
-    /// the outdoors row does nothing alone).
+    /// No preset turns anything ray-traced on: the bounce light, its outdoors part, its look, the
+    /// lamp shadows (the outdoors row is opt-in: owner decision 2026-12-11 on #4992).
     #[test]
     fn every_preset_keeps_the_rows_off() {
         for p in [Preset::Vanilla, Preset::Enhanced] {
             let g = Graphics::preset(p);
             let c = Choice::of(&g);
             assert!(!c.bounce && !c.lamp_shadows && c.look == Look::Faithful, "{p:?}");
-            assert!(!(c.bounce && c.outdoors), "{p:?}: nothing outdoors");
+            assert!(!c.outdoors, "{p:?}: the outdoors row off, opt-in");
             assert!(!c.any(), "{p:?}");
             assert_eq!(c, Choice::default(), "{p:?}");
-            for key in [BOUNCE_KEY, LAMP_SHADOWS_KEY] {
+            for key in [BOUNCE_KEY, OUTDOORS_KEY, LAMP_SHADOWS_KEY] {
                 assert_eq!(Graphics::preset(p).switch(key).map(|b| *b), Some(false), "{p:?} {key}");
             }
         }
@@ -717,8 +718,15 @@ mod tests {
 
     #[test]
     fn the_command_line_names_each_row() {
+        // The bounce light named alone leaves the outdoors row off (opt-in: owner decision
+        // 2026-12-11 on #4992).
         let g = Graphics::only(&["rt-bounce-light".into(), "rt-bounce-look-pronounced".into(), "rt-lamp-shadows".into()]).expect("keys");
-        assert_eq!(Choice::of(&g), Choice { bounce: true, outdoors: true, look: Look::Pronounced, lamp_shadows: true });
+        assert_eq!(Choice::of(&g), Choice { bounce: true, outdoors: false, look: Look::Pronounced, lamp_shadows: true });
+        assert!(!g.describe().contains("bounce light outdoors"), "{}", g.describe());
+        let g = Graphics::only(&["rt-bounce-light".into(), "rt-bounce-light-outdoors".into()]).expect("keys");
+        assert_eq!(Choice::of(&g), Choice { bounce: true, outdoors: true, look: Look::Faithful, lamp_shadows: false }, "named, the outdoors row on");
+        assert!(g.describe().contains("ray-traced bounce light outdoors"), "{}", g.describe());
+        // The older word for off is still taken, and changes nothing.
         let g = Graphics::only(&["rt-bounce-light".into(), "no-rt-bounce-light-outdoors".into(), "rt-bounce-look-pronounced".into(), "rt-bounce-look-softer".into()]).expect("keys");
         assert_eq!(Choice::of(&g), Choice { bounce: true, outdoors: false, look: Look::Softer, lamp_shadows: false }, "the last look named wins");
         assert!(g.describe().contains("ray-traced bounce light") && g.describe().contains("softer bounce light look"));
@@ -918,11 +926,14 @@ mod tests {
         for key in [OUTDOORS_KEY, LOOK_KEY, LAMP_SHADOWS_KEY] {
             assert_eq!(status(&app, key), needs, "{key}");
         }
-        // The bounce light on: all live.
-        app.world_mut().resource_mut::<Graphics>().rt_bounce_light = true;
+        // The bounce light turned on from the page: all live, the outdoors row still off until
+        // the player turns it on (opt-in: owner decision 2026-12-11 on #4992).
+        let bounce = app.world().resource::<nvf_play::settings::Settings>().index(BOUNCE_KEY).unwrap();
+        assert_eq!(nvf_play::settings::flip(app.world_mut(), bounce), Some(true), "the bounce light turned on");
         for key in [BOUNCE_KEY, OUTDOORS_KEY, LOOK_KEY, LAMP_SHADOWS_KEY] {
             assert_eq!(status(&app, key), None, "{key}");
         }
+        assert!(!app.world().resource::<Graphics>().rt_bounce_outdoors, "the outdoors row left off");
         // Physical lighting on as well: the outdoors part and the lamp shadows greyed, the look
         // live (it sets the bounce's gain there).
         app.world_mut().resource_mut::<Graphics>().physical_pbr = true;

@@ -98,6 +98,9 @@ mod anim_sounds;
 mod dev_aids;
 mod cpu_placement;
 mod crash;
+/// The process end the `nvforever` bin uses: `_exit(2)` on Linux, past the driver's teardown
+/// that faults on NVIDIA (#3065, #1825).
+pub use crash::exit_now;
 mod events_log;
 mod creature_pace;
 mod creature_stance;
@@ -179,6 +182,8 @@ mod gpu_poll;
 mod pilot;
 mod pilot_frame;
 mod pipeline_gate;
+// Why the renderer is not on Vulkan, said once at start (#7294).
+mod backend_note;
 mod pipeline_disk_cache;
 mod pipeline_prewarm;
 mod lockpick_view;
@@ -720,14 +725,15 @@ struct Args {
     /// Instead of --graphics: exactly these improvements on, by the settings page's keys
     /// (ambient-occlusion, fine-shadows, bloom, sharpen, anisotropic, light-shafts,
     /// water-reflections, water-effects, terrain-height-blend, terrain-anti-tiling, terrain-parallax, cloud-shadows, terrain-shadows, heat-haze, desert-haze, volumetric-clouds, volumetric-light, aerial-perspective, night-sky-detail, distant-lights, physical-pbr,
-    /// subsurface-scattering, ssgi, rt-bounce-light, rt-lamp-shadows, and mesh-terrain-blend, which no look turns on) and choices (fxaa, smaa or taa instead of --msaa;
+    /// subsurface-scattering, ssgi, rt-bounce-light, rt-bounce-light-outdoors, rt-lamp-shadows, and mesh-terrain-blend, which no look turns on) and choices (fxaa, smaa or taa instead of --msaa;
     /// shadow-filter-hardware or shadow-filter-temporal; full-detail-7x7 or full-detail-9x9;
     /// distant-objects-8 or distant-objects-12; volumetric-clouds-performance or
     /// volumetric-clouds-high instead of volumetric-clouds, which is Normal; rt-bounce-look-softer or
     /// rt-bounce-look-pronounced instead of the bounce light's Faithful look), for comparing them one at a time.
     /// The switches on in vanilla are left on unless named off: no-glow, no-eye-adaptation,
-    /// no-neon-glow, no-water-mirror, no-authored-materials, no-authored-reflections; the bounce
-    /// light's outdoor part, on in every preset, likewise: no-rt-bounce-light-outdoors.
+    /// no-neon-glow, no-water-mirror, no-authored-materials, no-authored-reflections. The bounce
+    /// light's outdoor part is off unless named (rt-bounce-light-outdoors, with rt-bounce-light);
+    /// no-rt-bounce-light-outdoors is still taken and changes nothing.
     #[arg(long, value_delimiter = ',', conflicts_with = "graphics")]
     graphics_only: Option<Vec<String>>,
     /// Ambient occlusion on at this level whatever the look (--graphics, --graphics-only)
@@ -1474,6 +1480,9 @@ fn report_mo2_folders(args: &Args) -> Vec<(std::path::PathBuf, &'static str)> {
 }
 
 /// Start the engine from the desktop command line.
+///
+/// The process ends through [`exit_now`] (the `nvforever` bin), not with this value: on Linux
+/// the C runtime's exit path is the driver's teardown, which faults (#3065, #1825).
 pub fn run() -> AppExit {
     // The opt-in mimalloc build's purge delay (crash.rs); nothing in a default build.
     crash::tune_allocator();
@@ -2851,6 +2860,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             // Seamless doors' render side: the staged place, its swap (#5771).
             .add_plugins(world::SeamlessWorldPlugin)
             .add_plugins(pipeline_gate::PipelineGatePlugin)
+            .add_plugins(backend_note::BackendNotePlugin)
             // Meshes drawn unculled under the loading screen (pipeline_prewarm.rs).
             .add_plugins(pipeline_prewarm::PipelinePrewarmPlugin)
             .add_systems(Update, world::loading_gate.after(world::stream))

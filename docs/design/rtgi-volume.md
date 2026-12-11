@@ -401,9 +401,11 @@ checks a window instead). Smoke scenario `rtgi-made-sky`.
 (`rt-bounce-light` with `rt-bounce-light-outdoors`, off in every preset, read at the start:
 engine/nvforever/src/rt_settings.rs), or in builds with the developer aids
 `NVF_PLAY_DEBUG_RTGI_WINDOW=1`, which wins where it is set (engine/nvforever/src/rtgi_window/:
-driver.rs, jobs.rs, link.rs, render.rs, schedule.rs). Off, no resource, system, thread or request
-exists and nothing changes. A refusal of the device greys the outdoors row for the run while it
-is off (an On row stays switchable off, rt_settings.rs `refused_status`). Not beside `NVF_PLAY_DEBUG_RTGI_MADE`.
+driver.rs, jobs.rs, link.rs, render.rs, schedule.rs). The outdoors row is opt-in: turning the
+bounce light on leaves it off until the player turns it on, so the bounce light alone acts indoors
+only [design: owner decision 2026-12-11 on #4992: outdoor bounce light is opt-in]. Off, no
+resource, system, thread or request exists and nothing changes. A refusal of the device greys the
+outdoors row for the run while it is off (an On row stays switchable off, rt_settings.rs `refused_status`). Not beside `NVF_PLAY_DEBUG_RTGI_MADE`.
 Under Physical lighting the rows do not make the window (`rtgi_window.rs` `wanted_of`) and the
 outdoors row is greyed (`nvf_settings_layout::NEEDS_CHOICE`): the physical hook gives the cube's
 light exactly wherever the window is bound ("Under Physical lighting"), so the window would cost
