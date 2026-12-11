@@ -711,10 +711,12 @@ pub const CLOUD_VOLUME_ROOM_MARGIN: u32 = 4;
 /// shadow maps (5), the depth, normal and motion prepasses (20, 21, 22), the view transmission
 /// texture every 3D camera has (24, nvf-assets nif_material.rs), the sun visibility's cloud and
 /// terrain maps (40, 41), the ambient occlusion (44), the light volume's arrays (45, 46), the RTGI
-/// volume (48) and, on a device without binding arrays, [`REFLECTION_CUBE_TEXTURES`]. The skin
+/// volume (48), Physical lighting's aerial perspective LUT (54, sky.rs; its uniform 53 and
+/// sampler 55 are no textures), the bent-normal map (56, ssao.rs) and, on a device without
+/// binding arrays, [`REFLECTION_CUBE_TEXTURES`]. The skin
 /// colour's bindings (51, 52) are storage textures, counted against another limit
 /// [verified against the code: the test `fullest_view_textures_are_the_layouts`].
-pub const FULLEST_VIEW_TEXTURES: u32 = 14 + REFLECTION_CUBE_TEXTURES;
+pub const FULLEST_VIEW_TEXTURES: u32 = 15 + REFLECTION_CUBE_TEXTURES;
 /// A view's reflection cube (nvf-assets reflection_cube.rs: Bevy's `ENVIRONMENT_MAP`) without
 /// binding arrays: the diffuse and the specular cube (bevy_pbr environment_map.rs
 /// `get_bind_group_layout_entries`; with them they are arrays, counted against another limit).
@@ -1837,19 +1839,19 @@ pub(crate) mod tests {
         let sky = standard + textures(&unix_lines(include_str!("sky.rs")), "pub struct SkyDisplay {", "\n}\n");
         assert_eq!((standard, nif, folded, sky), (8, 12, 28, 11));
         // Not bindless: the folded terrain is not drawn; with a reflection cube (no binding arrays)
-        // 27 with the arrays, 31 with the margin.
+        // 29 with the arrays, 33 with the margin.
         let others = [nif, standard + 2, standard, sky];
         let material = most_textures((folded, false), &others);
-        assert_eq!((FULLEST_VIEW_TEXTURES, material), (16, 12));
+        assert_eq!((FULLEST_VIEW_TEXTURES, material), (17, 12));
         assert!(!CloudVolumeRoom::new(16, FULLEST_VIEW_TEXTURES, material, false).fits, "WebGPU's default 16");
-        assert!(!CloudVolumeRoom::new(31, FULLEST_VIEW_TEXTURES, material, false).fits, "one short of the margin");
-        assert!(CloudVolumeRoom::new(32, FULLEST_VIEW_TEXTURES, material, false).fits);
-        assert!(CloudVolumeRoom::new(30, FULLEST_VIEW_TEXTURES - REFLECTION_CUBE_TEXTURES, material, false).fits, "the cube takes two of them");
-        // Bindless, the cubes in binding arrays: 25 with the arrays, 29 with the margin. A bindless
+        assert!(!CloudVolumeRoom::new(32, FULLEST_VIEW_TEXTURES, material, false).fits, "one short of the margin");
+        assert!(CloudVolumeRoom::new(33, FULLEST_VIEW_TEXTURES, material, false).fits);
+        assert!(CloudVolumeRoom::new(31, FULLEST_VIEW_TEXTURES - REFLECTION_CUBE_TEXTURES, material, false).fits, "the cube takes two of them");
+        // Bindless, the cubes in binding arrays: 26 with the arrays, 30 with the margin. A bindless
         // terrain counts with what it keeps outside them.
         assert_eq!((most_textures((0, true), &[0, 0, 0, sky]), most_textures((folded, true), &others)), (11, 28));
         let view = FULLEST_VIEW_TEXTURES - REFLECTION_CUBE_TEXTURES;
-        assert!(!CloudVolumeRoom::new(28, view, sky, true).fits && CloudVolumeRoom::new(29, view, sky, true).fits);
+        assert!(!CloudVolumeRoom::new(29, view, sky, true).fits && CloudVolumeRoom::new(30, view, sky, true).fits);
         assert!(CloudVolumeRoom::new(1 << 20, FULLEST_VIEW_TEXTURES, 28, false).fits, "a desktop adapter's limit");
         // The views that take the arrays are HDR, so none tonemaps in the shader; the cube is
         // counted with the others.
@@ -1939,7 +1941,8 @@ pub(crate) mod tests {
         assert_eq!(textures(full) - cube + REFLECTION_CUBE_TEXTURES, FULLEST_VIEW_TEXTURES, "the fallback is the layout's count");
         // The three bits #5077 added: the normal prepass and the RTGI volume one sampled texture
         // each, the skin colour none (storage textures, another limit).
-        for (bit, more) in [(K::NORMAL_PREPASS, 1), (K::NVF_RTGI_VOLUME, 1), (K::NVF_SKIN_ALBEDO, 0), (K::NVF_AERIAL_LUT, 1)] {
+        // The aerial LUT (#6125) one (54), the ambient occlusion two (44 and the bent normal's 56).
+        for (bit, more) in [(K::NORMAL_PREPASS, 1), (K::NVF_RTGI_VOLUME, 1), (K::NVF_SKIN_ALBEDO, 0), (K::NVF_AERIAL_LUT, 1), (K::NVF_AMBIENT_OCCLUSION, 2)] {
             assert!(full.contains(bit), "{bit:?}");
             assert_eq!(textures(full) - textures(full.difference(bit)), more, "{bit:?}");
         }
@@ -1949,6 +1952,49 @@ pub(crate) mod tests {
             assert!(textures(full | bit) == textures(full) || left_out.contains(bit), "{bit:?} adds a sampled texture the fullest key leaves out");
         }
         assert!(textures(full | K::TONEMAP_IN_SHADER) > textures(full), "the left-out list holds a bit that does add one");
+    }
+
+    /// The sky's pipelines on a 16-sampler device (Metal, WebGPU's default): the sky material stays
+    /// non-bindless (`SkyDisplay` has no binding arrays), so its samplers add to the view's.
+    /// [observed 2026-12-09, M5 Pro] With the atmosphere LUT's sampler (#6125's sky part) the
+    /// default Graphics' main view (depth and motion prepasses, fog, transmission, sun visibility,
+    /// ambient occlusion: shadows 3, 4, 6, 7, transmission 25, sun visibility 42) plus the sky's
+    /// 8 + 3 came to 17, and `create_pipeline_layout` refused every sky pipeline. The glare texture
+    /// reads with the sun texture's sampler, so the sky has 8 + 2 and that view fits.
+    #[test]
+    fn sky_pipeline_fits_sixteen_fragment_samplers() {
+        use bevy::render::renderer::RenderAdapter;
+        use bevy::tasks::block_on;
+        type K = MeshPipelineViewLayoutKey;
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::NOOP,
+            flags: wgpu::InstanceFlags::default(),
+            memory_budget_thresholds: default(),
+            display: None,
+            backend_options: wgpu::BackendOptions { noop: wgpu::NoopBackendOptions { enable: true, ..default() }, ..default() },
+        });
+        let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).expect("the no-op adapter");
+        let (device, _queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_limits: adapter.limits(), ..default() })).expect("the no-op device");
+        let mut world = World::new();
+        world.insert_resource(RenderDevice::from(device));
+        world.insert_resource(RenderAdapter::new(adapter));
+        world.run_system_cached(bevy::pbr::init_mesh_pipeline_view_layouts).expect("the layouts");
+        let device = world.resource::<RenderDevice>().clone();
+        let layouts = world.resource::<MeshPipelineViewLayouts>();
+        let (sky, bindless) = material_counts::<crate::sky::SkyMaterial>(&device);
+        assert!(!bindless, "a bindless sky would keep its samplers in binding arrays: this test can go");
+        assert_eq!(sky.samplers, 10, "StandardMaterial's 8, the sun's and the atmosphere LUT's");
+        let default_view = K::from(
+            MeshPipelineKey::DEPTH_PREPASS
+                | MeshPipelineKey::MOTION_VECTOR_PREPASS
+                | MeshPipelineKey::DISTANCE_FOG
+                | MeshPipelineKey::VIEW_TRANSMISSION_TEXTURE
+                | MeshPipelineKey::NVF_SUN_VISIBILITY
+                | MeshPipelineKey::NVF_AMBIENT_OCCLUSION,
+        );
+        let view = view_counts(layouts, default_view);
+        assert_eq!(view.samplers, 6);
+        assert!(view.samplers + sky.samplers <= 16, "{} + {}", view.samplers, sky.samplers);
     }
 
     /// The automatic source's gate when the volumetric sky is shown.
