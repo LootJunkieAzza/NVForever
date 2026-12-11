@@ -1560,6 +1560,40 @@ animation combos". The player's swings already follow the attack clips' `a:` tex
   creature's chained clip first); smoke scenario `combat-melee-combo` (the `combat-block`
   fist fight: blows go on combos, `attackleft` clips play).
 
+### 15.1 The recovery after a run of blows (#6083, player report)
+
+A player found melee enemies relentless: a melee super mutant with a Super Sledge swung
+14 times 1.14-1.35 s apart, never holding back while in reach [observed: player report
+R-6U2SY7BV, 0.9.1, quoted in #6083]. The cause: every fighter in reach made the melee
+decision each 1.2 s (÷ attack speed; a creature's at its clip's key or end), and the
+Hold Timer came only after a failed attack roll. CSSupermutantMelee and CSDeathclaw have
+Attack 100 % [observed: FalloutNV.esm, `fnvtool esm decode`], so with the skill modifier
+the roll never fails; CSNVGecko's 60 % (+5 hand to hand, + the skill modifier) seldom does,
+and its Hold Timer is 0.1-0.35 s.
+
+Now [design; combat is not a parity target, combat.md]: after a **run of blows** (a blow,
+or a combo of up to `MAX_COMBO_BLOWS`, 3) the fighter **recovers** for a time drawn from
+its own style's Hold Timer before its next melee decision (`npc_combat::owes_recovery`,
+`hold_seconds`). The recovery is a hold: in reach it makes the maneuver decision (§17.1:
+a dodge or an idle, by the style's dodge chance), and the attack chance (§10.4) is rolled
+after it as before; out of reach (a chase) it runs at once, so a chase counts towards it.
+A blow decided in its clip's `a:` window still goes on the combo without one, and is never
+a power attack (`in_combo_window`; a power attack cut in at the key began a new run
+without a recovery); a hold, a block or a recoil clears it. The recovery begins once the
+swing has played out (`swing_rest`: the rest of its clip, and at least the base 1.2 s ÷
+attack speed), so a run cut off at a creature's early `a:` key (a gecko's at about 0.5 s)
+does not recover from mid-swing; a hold decided in the window (a failed attack roll) ends
+the run the same way, after the swing. So the pace comes from the records: a super mutant (Hold
+0.5-0.75) begins a new run once its 1.65 s swing has played out plus 0.5-0.75 s, 2.2-2.4 s after its last blow [observed: smoke melee-pace-recovery, CrSuperMutant3MeleeA, 2026-12-10]; a deathclaw
+(0.2-0.4) its clip's end plus 0.2-0.4 s; a gecko (0.1-0.35, a quick biter by its data);
+a molerat (0.5-2.0, attack 40 %) much slower. The original's pause after a radscorpion's
+attack (observer check 244: 0.1-2.1 s after its follow-through) fits a Hold-Timer pause
+[hypothesis]; observer check 6083-melee-attack-pace asks the four creatures of the
+report. Log: `npc combat: … recovers from its blows for … s after its swing's last … s`, the swing line's `…; N s
+after its last blow`, and the summary `npc melee pace: N blows began a new run (median …,
+least …), M went on a combo (…); K recoveries after a run of blows`. Smoke scenario
+`melee-pace-recovery` (a super mutant on a standing god-mode player) and `melee-pace-recovery-gecko`.
+
 ## 16. A gun's reach and the distance it fights from (owner request 2026-10-18)
 
 Owner: "npc's are firing their weapons out of range noticed cook cook will try and fire

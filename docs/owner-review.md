@@ -38,6 +38,19 @@ the bullet and note the ruling in the spec it links to.
   ordinary blow; (c) leave it, if the original is the same. Observer check 253 asks the
   original. Until you rule, nothing changes
   ([combat rules](spec-notes/combat-rules.md), "Knockback").
+- **Melee enemies pause after each run of blows (#6083).** [design, #6083] A player
+  found melee super mutants, geckos, molerats and deathclaws relentless: every one in
+  reach struck each 1.2 s, and the super mutant's and deathclaw's styles (Attack 100 %)
+  never held back. Now after a blow, or a combo of up to 3, each recovers for its own
+  combat style's Hold Timer (and may dodge) before rolling its attack chance again: a
+  super mutant's new runs come 2.2-2.4 s apart (its swing now plays out), a deathclaw's after its clip plus
+  0.2-0.4 s, a gecko's about 0.1-0.35 s later than before (its data makes it quick), a
+  molerat's 0.5-2.0 s later. Fewer blows land on a player who stands and trades
+  (the blow ranges of smokes `combat-dogs`, `melee-chases-walking-player` and
+  `melee-chases-backing-player` were set for the old pace and now fail some runs). Alternatives: the
+  pause without waiting for the swing to end (a super mutant about 1.7-1.95 s), the
+  pause only for styles of Attack 100 %, or a fixed longer base pace for all melee. Observer check
+  6083-melee-attack-pace asks the original ([combat AI §15.1](design/combat-ai.md)).
 - **Automatic device switching (#2200).** [design, #2200] Switch the saved two-device
   choice on fresh use, default ON with a Controls/INI opt-out; ignore only the switching
   press edge, preserve all releases, and require the old device idle at frame start with

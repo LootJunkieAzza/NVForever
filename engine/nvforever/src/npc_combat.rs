@@ -130,6 +130,11 @@
 //!   on this until their pace is measured in the original (observer check 244). A
 //!   creature's key, combo window and clip end are divided by its blow's attack speed (1
 //!   today), in the manner of the guns' `a:` key (#2739) [design, #2535 review].
+//! - **The recovery after a run of blows** (docs/design/combat-ai.md §15.1, #6083): after
+//!   a blow, or a combo of [`MAX_COMBO_BLOWS`], its next melee decision first waits a
+//!   time drawn from its style's Hold Timer, as a hold (with the maneuver decision);
+//!   a blow decided in its clip's `a:` window goes on the combo without one [design: a
+//!   style whose Attack % reaches 100 otherwise struck every 1.2 s while in reach].
 //!
 //! - **Its combat style** (CSTY, `fnv_game::combat_style`; docs/design/combat-ai.md
 //!   §10.4) [documented: GECK wiki Combat Style]: Weapon Restrictions "Melee Only" has
@@ -238,6 +243,44 @@ pub const SETTLE_DEGREES: f32 = 4.0;
 pub const SETTLE_SECONDS: f32 = 3.0;
 /// Seconds between two blows at attack speed 1 [design].
 pub const STRIKE_SECONDS: f32 = 1.2;
+/// The most blows in one combo: a run this long ends, and the fighter recovers before
+/// its next melee decision ([`owes_recovery`], #6083) [design: right, left, right; the
+/// original's rule for how long an NPC chains is not documented].
+pub const MAX_COMBO_BLOWS: u32 = 3;
+/// The hold and the recovery of a fighter without a combat style, seconds [design].
+const DEFAULT_HOLD: (f32, f32) = (0.5, 1.5);
+
+/// Seconds a melee hold or recovery lasts: within the combat style's Hold Timer (min,
+/// max) at `u` (0..1), at least 0.1 s [documented: GECK wiki Combat Style, Hold Timer;
+/// the floor design].
+fn hold_seconds(hold: (f32, f32), u: f32) -> f32 {
+    (hold.0 + (hold.1 - hold.0).max(0.0) * u).max(0.1)
+}
+
+/// Whether the melee decision due now first waits out the fighter's recovery (#6083,
+/// docs/design/combat-ai.md §15.1): it has struck since its last hold, block or recoil
+/// (`recover`), and its blow does not go on a combo now (its swing's `a:` window is shut,
+/// or its run has [`MAX_COMBO_BLOWS`]). The recovery lasts the style's Hold Timer
+/// ([`hold_seconds`]) and is a hold: the maneuver decision is made with it, and the
+/// attack chance is rolled after it [design: the attack chance alone never stops a style
+/// whose Attack % reaches 100, CSSupermutantMelee and CSDeathclaw in FalloutNV.esm].
+fn owes_recovery(recover: bool, swing: Option<&NpcSwing>) -> bool {
+    recover && !in_combo_window(swing)
+}
+
+/// Whether a blow decided now goes on its last swing's combo: the clip's `a:` window is
+/// open and the run is shorter than [`MAX_COMBO_BLOWS`]. Such a blow is never a power
+/// attack (#6083: a power attack cut in at the key began a new run without a recovery).
+fn in_combo_window(swing: Option<&NpcSwing>) -> bool {
+    swing.is_some_and(|s| !s.power && s.run < MAX_COMBO_BLOWS && s.next().is_some())
+}
+
+/// Seconds of its last swing still to play before its recovery begins (#6083): to the
+/// clip's end, and at least to the base pace ([`STRIKE_SECONDS`] over its attack speed),
+/// so a run cut off at a creature's early `a:` key does not recover from mid-swing.
+fn swing_rest(swing: Option<&NpcSwing>) -> f32 {
+    swing.map_or(0.0, |s| (s.ends_at() - s.t).max(STRIKE_SECONDS / if s.speed > 0.0 { s.speed } else { 1.0 } - s.t).max(0.0))
+}
 /// A gun's engage distance: its max range (WEAP DNAM) times this, within these bounds;
 /// without a max range the upper bound [design].
 pub const GUN_RANGE_SHARE: f32 = 0.8;
@@ -533,6 +576,11 @@ struct Fighter {
     hide_moves: u8,
     /// Its last melee blow's swing, for a combo (module notes).
     swing: Option<NpcSwing>,
+    /// It has struck since its last hold, block or recoil: its next melee decision that
+    /// does not go on a combo first waits out its recovery ([`owes_recovery`], #6083).
+    recover: bool,
+    /// When (clock) its last melee blow began, for the pace summary.
+    last_blow_at: Option<f32>,
     /// Its feet last frame and its horizontal velocity (units/s, game space), for a power
     /// attack chosen by movement (docs/spec-notes/combat-rules.md §10.1).
     walk_feet: Option<V3>,
@@ -843,6 +891,11 @@ struct Stats {
     /// Blows that went on a combo, and the longest combo.
     chained: usize,
     longest_combo: u32,
+    /// Recoveries waited out after a run of blows (#6083); seconds between a fighter's
+    /// blows that began a new run and that went on a combo.
+    recoveries: usize,
+    run_gaps: Vec<f32>,
+    combo_gaps: Vec<f32>,
     /// Feet-to-feet distances (2D, centre to centre) to the target when each melee blow
     /// began, and the closest a melee fighter came to its target: to compare with the AI
     /// observer's melee spacing in the original (docs/spec-notes/npc-behaviour-compare.md).
@@ -1588,6 +1641,7 @@ fn keep_fighter_while_target_absent(fighter: &mut Fighter, state: State, target_
 fn hold_for_use(x: &mut Fighter) {
     x.blows.clear();
     x.swing = None;
+    x.recover = false;
     x.block = None;
     x.react = None;
     x.opp_blows_unseen = true;
@@ -1731,6 +1785,7 @@ pub(crate) fn fight(
                 x.recoil_until = clock + stance::RECOIL_SECONDS;
                 x.blows.clear();
                 x.swing = None;
+                x.recover = false;
                 f.stats.recoils += 1;
                 info!("npc combat: {} recoils: its blow was blocked by {}", tactics::who(g, b.attacker), tactics::who(g, b.blocker));
                 anims.write(PlayAttack { actor: b.attacker.0, weapon: weapons.get(&b.attacker.0).copied(), melee: true, sights: false, kind: Move::Recoil, power: None, swing: None });
@@ -1954,6 +2009,8 @@ pub(crate) fn fight(
                         recoil_until: 0.0,
                         approach,
                         swing: None,
+                        recover: false,
+                        last_blow_at: None,
                         walk_feet: None,
                         velocity: [0.0, 0.0],
                         hiding: false,
@@ -3197,6 +3254,20 @@ pub(crate) fn fight(
                             f.stats.missed += 1;
                         }
                     }
+                    // The recovery after a run of blows (#6083, `owes_recovery`): out of
+                    // reach it is waited out at once (a chase counts towards it); in reach
+                    // it is the decision's hold, below.
+                    let decides_near = ready && near && (feet[2] - tfeet[2]).abs() < 128.0;
+                    let recovering = fighter.strike_in <= 0.0 && owes_recovery(fighter.recover, fighter.swing.as_ref());
+                    if recovering && !decides_near {
+                        let (rest, held) = (swing_rest(fighter.swing.as_ref()), hold_seconds(style.map_or(DEFAULT_HOLD, |s| s.hold_timer), next_unit(&mut f.rng)));
+                        fighter.strike_in = rest + held;
+                        fighter.recover = false;
+                        fighter.swing = None;
+                        f.stats.recoveries += 1;
+                        info!("npc combat: {me_name} recovers from its blows for {held:.2} s after its swing's last {rest:.2} s (its target out of reach)");
+                    }
+                    let recovering = recovering && decides_near;
                     // The melee decision: block (against close combat, §14.3), attack, or
                     // hold for the style's hold timer [documented: the order].
                     // A rushing attack (§17.2): rolled once as its target comes within the
@@ -3268,13 +3339,14 @@ pub(crate) fn fight(
                     }
                     let decide = ready && (near || early.is_some()) && (feet[2] - tfeet[2]).abs() < 128.0 && fighter.strike_in <= 0.0;
                     let mut blocks = false;
-                    if decide && can_block && !rushing {
+                    if decide && can_block && !rushing && !recovering {
                         let chance = style.map_or(0.0, |s| melee_block_chance(s, under_attack));
                         if next_unit(&mut f.stance_rng) * 100.0 < chance {
                             let held = stance::between(style.map_or((0.5, 1.5), |s| s.hold_timer), next_unit(&mut f.stance_rng)).max(stance::BLOCK_MIN);
                             fighter.block = Some((clock + held, false));
                             fighter.strike_in = held;
                             fighter.swing = None;
+                            fighter.recover = false;
                             blocks = true;
                             f.stats.blocks += 1;
                             info!("npc combat: {me_name} blocks {target_name}'s blow (decided, {held:.1} s; {chance:.0} %)");
@@ -3284,6 +3356,7 @@ pub(crate) fn fight(
                     let opponent = Opponent { attacking: under_attack, recoiling: opp_recoiling, blocking: opp_blocking, unconscious: g.is_out_cold(target) };
                     let attack = decide
                         && !blocks
+                        && !recovering
                         && (early.is_some() || rushing || style.is_none_or(|s| {
                             let (skill_name, h2h) = match &arm {
                                 Arm::Melee(Some(w)) => (c.forms.weapons.get(w).and_then(|ws| ws.skill.clone()).unwrap_or_else(|| "Melee Weapons".into()), false),
@@ -3293,13 +3366,22 @@ pub(crate) fn fight(
                             let skill = fnv_game::functions::av_by_name(&skill_name).map_or(50.0, |code| fnv_game::functions::actor_value_capped(g, me, code)) as f32;
                             next_unit(&mut f.rng) * 100.0 < melee_attack_chance(s, skill, h2h, opponent)
                         }));
-                    if decide && rushing {
+                    if decide && rushing && !recovering {
                         fighter.rush = Some(false);
                     }
                     if decide && !blocks && !attack {
-                        let (lo, hi) = style.map_or((0.5, 1.5), |s| s.hold_timer);
-                        fighter.strike_in = (lo + (hi - lo).max(0.0) * next_unit(&mut f.rng)).max(0.1);
-                        f.stats.holds += 1;
+                        let held = hold_seconds(style.map_or(DEFAULT_HOLD, |s| s.hold_timer), next_unit(&mut f.rng));
+                        // A hold decided in the combo window (its attack roll failed) also
+                        // ends the run: it too waits for the swing to play out (#6083).
+                        let rest = swing_rest(fighter.swing.as_ref());
+                        fighter.strike_in = rest + held;
+                        if recovering {
+                            f.stats.recoveries += 1;
+                            info!("npc combat: {me_name} recovers from its blows for {held:.2} s after its swing's last {rest:.2} s");
+                        } else {
+                            f.stats.holds += 1;
+                        }
+                        fighter.recover = false;
                         fighter.swing = None;
                         // The maneuver decision (§17.1): dodge or idle, unless the last one
                         // still runs.
@@ -3350,8 +3432,10 @@ pub(crate) fn fight(
                         // With a crippled leg it does not leap: no forward power attack
                         // (crippled-limbs.md §4).
                         let lame = g.is_crippled(me, fnv_game::combat::LEFT_MOBILITY) || g.is_crippled(me, fnv_game::combat::RIGHT_MOBILITY);
+                        // A blow on a combo is never a power attack (`in_combo_window`).
+                        let combo = early.is_none() && in_combo_window(fighter.swing.as_ref());
                         let power = match (&arm, times.powers.get(&id)) {
-                            (Arm::Creature(..), Some(have)) if !have.is_empty() => {
+                            (Arm::Creature(..), Some(have)) if !have.is_empty() && !combo => {
                                 let (u, v) = (next_unit(&mut f.power_rng), next_unit(&mut f.power_rng));
                                 // On the run: a lunge or nothing of the power attacks; a lunge
                                 // alone was rolled already.
@@ -3374,7 +3458,7 @@ pub(crate) fn fight(
                         };
                         // A person's power attack (docs/spec-notes/combat-rules.md §10.1).
                         let people = match (&arm, times.people_powers.get(&id)) {
-                            (Arm::Melee(w), Some((had, have))) if had == w => {
+                            (Arm::Melee(w), Some((had, have))) if had == w && !combo => {
                                 let rolls = [next_unit(&mut f.people_power_rng), next_unit(&mut f.people_power_rng)];
                                 let moving = local_motion(fighter.velocity, heading(global));
                                 let both_lame = g.is_crippled(me, fnv_game::combat::LEFT_MOBILITY) && g.is_crippled(me, fnv_game::combat::RIGHT_MOBILITY);
@@ -3404,7 +3488,7 @@ pub(crate) fn fight(
                         fighter.blows.push((delay, ActorStrike { attacker: me, target, weapon, creature_damage, point: tchest, dir, anim }));
                         // Going on a combo, or the first swing of one (module notes); a power attack
                         // plays its own clip and starts a new run [design].
-                        let next = fighter.swing.filter(|_| power.is_none()).and_then(|s| s.next());
+                        let next = fighter.swing.filter(|s| power.is_none() && s.run < MAX_COMBO_BLOWS).and_then(|s| s.next());
                         let run = next.map_or(1, |_| fighter.swing.map_or(0, |s| s.run) + 1);
                         if let Some(n) = next {
                             f.stats.chained += 1;
@@ -3414,12 +3498,18 @@ pub(crate) fn fight(
                         times.swings.remove(&id);
                         let creature = matches!(arm, Arm::Creature(..));
                         fighter.swing = Some(NpcSwing { t: 0.0, clip: None, run, power: power.is_some(), speed, creature });
+                        fighter.recover = true;
+                        let since = fighter.last_blow_at.replace(clock).map(|at| clock - at);
+                        if let Some(gap) = since {
+                            (if next.is_some() { &mut f.stats.combo_gaps } else { &mut f.stats.run_gaps }).push(gap);
+                        }
                         let swing = SwingPick { next, rolls: [next_unit(&mut f.swing_rng), next_unit(&mut f.swing_rng)] };
                         anims.write(PlayAttack { actor: id, weapon, melee: true, sights: false, kind: Move::Attack, power: power.map(|p| p.0), swing: power.is_none().then_some(swing) });
                         f.stats.strikes += 1;
                         f.stats.swing_distances.push(away);
-                        info!("npc combat: {me_name} swings at {target_name} from {away:.0} units (feet to feet, {})",
-                              gap.map_or_else(|| format!("reach {reach:.0}"), |x| format!("bodies' gap {x:.0}, reach {reach:.0}")));
+                        info!("npc combat: {me_name} swings at {target_name} from {away:.0} units (feet to feet, {}){}",
+                              gap.map_or_else(|| format!("reach {reach:.0}"), |x| format!("bodies' gap {x:.0}, reach {reach:.0}")),
+                              since.map_or(String::new(), |t| format!("; {t:.2} s after its last blow")));
                         fighter.blows_begun += 1;
                         g.attack_line(me, Some(target), people.is_some(), false);
                     }
@@ -3555,6 +3645,24 @@ fn report(mut exit: MessageReader<AppExit>, fighters: Res<Fighters>, stats: Opti
             d[d.len() - 1],
             d[d.len() / 2],
             s.melee_closest.unwrap_or(0.0),
+        );
+    }
+    let pace = |v: &[f32]| {
+        let mut v = v.to_vec();
+        v.sort_by(f32::total_cmp);
+        match v.len() {
+            0 => "none".to_string(),
+            n => format!("median {:.2} s, least {:.2} s", v[n / 2], v[0]),
+        }
+    };
+    if !s.run_gaps.is_empty() || !s.combo_gaps.is_empty() || s.recoveries > 0 {
+        info!(
+            "npc melee pace: {} blows began a new run ({}), {} went on a combo ({}); {} recoveries after a run of blows",
+            s.run_gaps.len(),
+            pace(&s.run_gaps),
+            s.combo_gaps.len(),
+            pace(&s.combo_gaps),
+            s.recoveries,
         );
     }
     info!(
@@ -4252,6 +4360,65 @@ mod tests {
         assert_eq!(power.ready_in(0.5), 0.0);
     }
 
+    /// #6083: a fighter that has struck recovers before a decision that does not go on a
+    /// combo, and a combo ends after [`MAX_COMBO_BLOWS`].
+    #[test]
+    fn a_run_of_blows_ends_in_a_recovery() {
+        use fnv_combat::melee::NextAttack;
+        let clip = crate::attack_anims::SwingClip { hit: 0.30, chain: Some((0.63, NextAttack::Left)), len: 1.43 };
+        let swing = |t, run| NpcSwing { t, clip: Some(clip), run, power: false, speed: 1.0, creature: false };
+        // Nothing struck since the last hold: no recovery.
+        assert!(!owes_recovery(false, None));
+        assert!(!owes_recovery(false, Some(&swing(1.2, 1))));
+        // Struck, the swing over (or none kept): it recovers.
+        assert!(owes_recovery(true, None));
+        // Struck, at 1.2 s, within the clip's `a:` window: the decision goes on the combo.
+        assert!(!owes_recovery(true, Some(&swing(1.2, 1))));
+        assert!(!owes_recovery(true, Some(&swing(1.2, MAX_COMBO_BLOWS - 1))));
+        // The combo has its most blows: it recovers, even in the window.
+        assert!(owes_recovery(true, Some(&swing(1.2, MAX_COMBO_BLOWS))));
+        // Before the key (a keyless clip, a person's 1.2 s base before a late key): it recovers.
+        assert!(owes_recovery(true, Some(&swing(0.5, 1))));
+        let keyless = NpcSwing { clip: Some(crate::attack_anims::SwingClip { chain: None, ..clip }), ..swing(1.2, 1) };
+        assert!(owes_recovery(true, Some(&keyless)));
+        // A blow on a combo is never a power attack; a power swing has no combo window.
+        assert!(in_combo_window(Some(&swing(1.2, 1))));
+        assert!(!in_combo_window(Some(&NpcSwing { power: true, ..swing(1.2, 1) })));
+        // The recovery starts once the swing has played out: a creature's run cut at its
+        // `a:` key at 0.63 s waits for the clip's end (1.43) and the base 1.2 s first.
+        let creature = NpcSwing { creature: true, ..swing(0.63, MAX_COMBO_BLOWS) };
+        assert!((swing_rest(Some(&creature)) - 0.80).abs() < 1e-5);
+        // A person deciding at the base 1.2 s, its clip ended at 1.0: nothing left.
+        let short = NpcSwing { clip: Some(crate::attack_anims::SwingClip { len: 1.0, ..clip }), ..swing(1.2, 1) };
+        assert_eq!(swing_rest(Some(&short)), 0.0);
+        // A person at its early key (0.63), a clip of 1.43: the rest of the clip.
+        assert!((swing_rest(Some(&swing(0.63, MAX_COMBO_BLOWS))) - 0.80).abs() < 1e-5);
+        // At attack speed 2 a keyless person's base is 0.6 s.
+        let fast = NpcSwing { speed: 2.0, clip: Some(crate::attack_anims::SwingClip { chain: None, len: 0.5, ..clip }), ..swing(0.3, 1) };
+        assert!((swing_rest(Some(&fast)) - 0.3).abs() < 1e-5);
+        assert_eq!(swing_rest(None), 0.0);
+    }
+
+    /// #6083: the recovery and the hold last the combat style's Hold Timer, so a style
+    /// whose Attack % reaches 100 still spaces its runs of blows.
+    #[test]
+    fn the_recovery_lasts_the_styles_hold_timer() {
+        // CSSupermutantMelee: Attack 100 %, Hold Timer 0.5-0.75 [observed: FalloutNV.esm,
+        // fnvtool esm decode]. Its blows come 1.2 s apart at attack speed 1, the runs
+        // at least 1.7 s apart with the recovery (2.2-2.4 with its swing played out).
+        let mutant = (0.5, 0.75);
+        assert_eq!(hold_seconds(mutant, 0.0), 0.5);
+        assert_eq!(hold_seconds(mutant, 1.0), 0.75);
+        assert!((STRIKE_SECONDS + hold_seconds(mutant, 0.5) - 1.825).abs() < 1e-5);
+        // CSNVGecko 0.1-0.35, CSDeathclaw 0.2-0.4, CSMolerat 0.5-2.0 [observed: as above].
+        assert!((hold_seconds((0.1, 0.35), 1.0) - 0.35).abs() < 1e-6);
+        assert!((hold_seconds((0.5, 2.0), 0.5) - 1.25).abs() < 1e-6);
+        // A reversed or zero timer: its minimum, never under 0.1 s.
+        assert_eq!(hold_seconds((0.8, 0.2), 0.7), 0.8);
+        assert_eq!(hold_seconds((0.0, 0.0), 0.5), 0.1);
+        assert_eq!(hold_seconds(DEFAULT_HOLD, 0.0), 0.5);
+    }
+
     #[test]
     fn two_handed_weapons_slow() {
         assert_eq!(pace(false, 0.1), 1.0);
@@ -4556,6 +4723,8 @@ mod tests {
             recoil_until: 0.0,
             approach: Default::default(),
             swing: None,
+            recover: false,
+            last_blow_at: None,
             walk_feet: None,
             velocity: [0.0, 0.0],
             hiding: false,
