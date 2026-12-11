@@ -253,6 +253,7 @@ struct Data {
     storage: BTreeMap<String, Vec<u8>>,
     extensions: extensions::State,
     in_hook: bool,
+    in_shutdown: bool,
     api: ApiVersion,
     scope: ownership::TierScope,
 }
@@ -595,6 +596,82 @@ impl Host {
         Ok(())
     }
 
+    /// Install the API 0.2 Phase 2A (`weather-sky`, `vfx-render`, `audio-3d`)
+    /// engine bridge before loading any guest instances.
+    pub fn set_phase2a_host(&mut self, adapter: Arc<dyn crate::phase2a::Phase2aHost>) -> Result<()> {
+        ensure!(
+            self.mods.is_empty(),
+            "attach the Phase 2A host before loading code mods"
+        );
+        ownership::lock(&self.scope).set_phase2a(adapter);
+        Ok(())
+    }
+
+    /// Install the API 0.2 Phase 2B (`physics-movement`, `input-camera`,
+    /// `animations`, `spatial-query`, `events-v02`) engine bridge before loading
+    /// any guest instances.
+    pub fn set_phase2b_host(&mut self, adapter: Arc<dyn crate::phase2b::Phase2bHost>) -> Result<()> {
+        ensure!(
+            self.mods.is_empty(),
+            "attach the Phase 2B host before loading code mods"
+        );
+        ownership::lock(&self.scope).set_phase2b(adapter);
+        Ok(())
+    }
+
+    /// Install the API 0.2 Phase 2B.1 (`hud-overlay`, `combat-pipeline`) engine
+    /// bridge before loading any guest instances.
+    pub fn set_phase2b1_host(
+        &mut self,
+        adapter: Arc<dyn crate::phase2b1::Phase2b1Host>,
+    ) -> Result<()> {
+        ensure!(
+            self.mods.is_empty(),
+            "attach the Phase 2B.1 host before loading code mods"
+        );
+        ownership::lock(&self.scope).set_phase2b1(adapter);
+        Ok(())
+    }
+
+    /// Install the Phase 2C engine bridge (`content`, `ai-patrols`, `dialogue-audio`).
+    pub fn set_phase2c_host(
+        &mut self,
+        adapter: Arc<dyn crate::phase2c::Phase2cHost>,
+    ) -> Result<()> {
+        ensure!(
+            self.mods.is_empty(),
+            "phase 2C host must be configured before loading mods"
+        );
+        ownership::lock(&self.scope).set_phase2c(adapter);
+        Ok(())
+    }
+
+    /// Install the Phase 2C.1 engine bridge (`quests-world`, `rpg-economy`, `status-effects`).
+    pub fn set_phase2c1_host(
+        &mut self,
+        adapter: Arc<dyn crate::phase2c1::Phase2c1Host>,
+    ) -> Result<()> {
+        ensure!(
+            self.mods.is_empty(),
+            "phase 2C.1 host must be configured before loading mods"
+        );
+        ownership::lock(&self.scope).set_phase2c1(adapter);
+        Ok(())
+    }
+
+    /// Install the Phase 2D engine bridge (`vehicles`).
+    pub fn set_phase2d_host(
+        &mut self,
+        adapter: Arc<dyn crate::phase2d::Phase2dHost>,
+    ) -> Result<()> {
+        ensure!(
+            self.mods.is_empty(),
+            "phase 2D host must be configured before loading mods"
+        );
+        ownership::lock(&self.scope).set_phase2d(adapter);
+        Ok(())
+    }
+
     /// Install the render adapter before loading any guest instances.
     pub fn set_visual_host(&mut self, adapter: Arc<dyn VisualHost>) -> Result<()> {
         ensure!(
@@ -867,12 +944,13 @@ impl Host {
                     ensure!(valid, "requirement {} {} did not load", r.id, r.version);
                 }
                 let source = script_host::PackageSource::read(package, vfs)?;
+                let reactivate = self.mods.iter().any(|module| module.id == *id && module.gameplay.is_none());
                 self.load_impl(
                     &package.manifest,
                     source.borrow(),
                     game.as_deref_mut(),
                     extensions::State::from_package(package, &ini)?,
-                    false,
+                    reactivate,
                     |engine| TICKERS.acquire(engine),
                 )
             })();
@@ -1151,6 +1229,7 @@ impl Host {
                 storage,
                 extensions,
                 in_hook: false,
+                in_shutdown: false,
                 limits,
             },
         );
@@ -1178,6 +1257,18 @@ impl Host {
             .transpose()?;
         let on_event = instance
             .get_func(&mut store, "on-event")
+            .map(|f| f.typed(&store))
+            .transpose()?;
+        let on_event_v02 = instance
+            .get_func(&mut store, "on-event-v02")
+            .map(|f| f.typed(&store))
+            .transpose()?;
+        let on_pre_damage = instance
+            .get_func(&mut store, "on-pre-damage")
+            .map(|f| f.typed(&store))
+            .transpose()?;
+        let on_dialogue_choice = instance
+            .get_func(&mut store, "on-dialogue-choice")
             .map(|f| f.typed(&store))
             .transpose()?;
         let on_hook = instance
@@ -1239,6 +1330,9 @@ impl Host {
             on_visual_tick,
             call_function,
             on_event,
+            on_event_v02,
+            on_pre_damage,
+            on_dialogue_choice,
             on_hook,
             on_config,
             game_loaded,
@@ -1277,12 +1371,224 @@ impl Host {
         )
     }
 
+    /// Reconcile a live plan without restarting guests that remain enabled.
+    /// Returns `None` if preserving existing store indices would change the plan order;
+    /// the caller must defer that selection until a normal game load.
+    pub fn sync_plan_in_game(
+        &mut self,
+        discovery: &Discovery,
+        plan: &Plan,
+        vfs: Option<&Vfs>,
+        game: &mut Game<'_>,
+    ) -> Option<BTreeMap<String, String>> {
+        let desired: std::collections::BTreeSet<_> = plan.order.iter().cloned().collect();
+        let mut projected: Vec<_> = self.mods.iter().filter(|m| desired.contains(&m.id)).map(|m| m.id.clone()).collect();
+        for id in &plan.order {
+            if !projected.contains(id) {
+                projected.push(id.clone());
+            }
+        }
+        if projected != plan.order {
+            return None;
+        }
+        let removed: Vec<_> = self.mods.iter().rev().filter(|m| m.gameplay.is_some() && !desired.contains(&m.id)).map(|m| m.id.clone()).collect();
+        for id in removed {
+            let _ = self.unload_in_game(&id, game);
+        }
+        let added: Vec<_> = plan.order.iter().filter(|id| !self.gameplay_active(id)).cloned().collect();
+        let selected = Plan { order: added.clone(), disabled: BTreeMap::new(), warnings: Vec::new() };
+        let failed = self.load_plan_in_game(discovery, &selected, vfs, game);
+        for id in added.iter().filter(|id| !failed.contains_key(*id)) {
+            if self.mods.iter().find(|m| m.id == *id).and_then(|m| m.gameplay.as_ref())
+                .is_some_and(|tier| GuestCall::GameLoaded.is_exported(tier))
+            {
+                let _ = self.lifecycle_call(id, Some(game), GuestCall::GameLoaded);
+            }
+            self.deliver_game_loaded_to(game, id);
+        }
+        Some(failed)
+    }
+
     /// Deliver the restored game's lifecycle notification in load order.
     pub fn game_loaded(&mut self, game: &mut Game<'_>) {
         self.run_stage(game, || GuestCall::GameLoaded);
     }
 
     /// Deliver the gameplay tick after the VM has finished its frame.
+    /// Deliver one Phase 2B (`events-v02`) event to subscribed API 0.2 mods.
+    pub fn dispatch_event_v02(
+        &mut self,
+        game: Option<&mut Game<'_>>,
+        event: crate::phase2b::EventV02,
+    ) {
+        if !self.call_stack.is_empty() {
+            return;
+        }
+        let kind_bit = event.kind().bit();
+        let target_mod_id = match &event {
+            crate::phase2b::EventV02::InputAction { owner_mod_id, .. }
+            | crate::phase2b::EventV02::RadialSelect { owner_mod_id, .. }
+            | crate::phase2b::EventV02::CustomActivate { owner_mod_id, .. }
+            | crate::phase2b::EventV02::TerminalChoice { owner_mod_id, .. }
+            | crate::phase2b::EventV02::EffectTick { owner_mod_id, .. }
+            | crate::phase2b::EventV02::EffectEnd { owner_mod_id, .. }
+            | crate::phase2b::EventV02::VehicleImpact { owner_mod_id, .. }
+            | crate::phase2b::EventV02::VehicleAiArrived { owner_mod_id, .. }
+            | crate::phase2b::EventV02::VehicleJointBroken { owner_mod_id, .. } => owner_mod_id.clone(),
+            _ => None,
+        };
+        let wit_event = v02::to_wit_event_v02(&event);
+        let mut game = game;
+        for index in 0..self.mods.len() {
+            let Some(tier) = self.mods[index].gameplay.as_ref() else {
+                continue;
+            };
+            if tier.on_event_v02.is_none() {
+                continue;
+            }
+            let data = tier.store.data();
+            if data.api < ApiVersion::V02 || !data.permissions.contains("events") {
+                continue;
+            }
+            if let Some(ref owner_mod) = target_mod_id {
+                if &data.id != owner_mod {
+                    continue;
+                }
+            }
+            if (data.extensions.events_v02_mask & kind_bit) == 0 {
+                continue;
+            }
+            let _ = self.run_gameplay(
+                index,
+                game.as_deref_mut(),
+                GuestCall::EventV02(wit_event.clone()),
+            );
+        }
+    }
+
+    /// Drain queued Phase 2B events from the attached [`crate::phase2b::Phase2bHost`]
+    /// and radial-select events from [`crate::phase2b1::Phase2b1Host`] and deliver
+    /// each to subscribed API 0.2 mods.
+    pub fn drain_phase2b_events(&mut self, mut game: Option<&mut Game<'_>>) {
+        let events = ownership::lock(&self.scope)
+            .phase2b()
+            .map(|host| host.drain_events())
+            .unwrap_or_default();
+        for event in events {
+            self.dispatch_event_v02(game.as_deref_mut(), event);
+        }
+        let radial_events = ownership::lock(&self.scope)
+            .phase2b1()
+            .map(|host| host.drain_radial_events())
+            .unwrap_or_default();
+        for (owner_mod_id, handle, entry_id) in radial_events {
+            self.dispatch_event_v02(
+                game.as_deref_mut(),
+                crate::phase2b::EventV02::RadialSelect {
+                    owner_mod_id: Some(owner_mod_id),
+                    handle,
+                    entry_id,
+                },
+            );
+        }
+    }
+
+    /// Whether any loaded API 0.2 mod is currently subscribed to `on-pre-damage`.
+    pub fn has_pre_damage_subscribers(&self) -> bool {
+        self.mods.iter().any(|m| {
+            m.gameplay.as_ref().is_some_and(|tier| {
+                tier.on_pre_damage.is_some()
+                    && tier.store.data().api >= ApiVersion::V02
+                    && tier.store.data().permissions.contains("combat.write")
+                    && tier.store.data().extensions.pre_damage_subscribed
+            })
+        })
+    }
+
+    /// Run `on-pre-damage` across all subscribed API 0.2 mods in deterministic
+    /// ascending mod load order and fold their decisions.
+    ///
+    /// Returns `None` when zero mods subscribe or when called re-entrantly (e.g.
+    /// from reflected damage or nested combat calls), leaving vanilla damage
+    /// completely untouched.
+    pub fn run_pre_damage(
+        &mut self,
+        mut game: Option<&mut Game<'_>>,
+        event: &crate::phase2b1::PreDamageEvent,
+    ) -> Option<crate::phase2b1::FoldedDamageDecision> {
+        if !self.call_stack.is_empty() || !self.has_pre_damage_subscribers() {
+            return None;
+        }
+        let wit_event = v02::to_wit_pre_damage_event(event);
+        let mut decisions = Vec::new();
+        for index in 0..self.mods.len() {
+            let Some(tier) = self.mods[index].gameplay.as_ref() else {
+                continue;
+            };
+            if tier.on_pre_damage.is_none() {
+                continue;
+            }
+            let data = tier.store.data();
+            if data.api < ApiVersion::V02
+                || !data.permissions.contains("combat.write")
+                || !data.extensions.pre_damage_subscribed
+            {
+                continue;
+            }
+            if let Ok((bridge::GuestOutput::PreDamage(decision), _)) = self.run_gameplay(
+                index,
+                game.as_deref_mut(),
+                GuestCall::PreDamage(wit_event),
+            ) {
+                decisions.push(v02::from_wit_damage_decision(decision));
+            }
+        }
+        if decisions.is_empty() {
+            return None;
+        }
+        Some(crate::phase2b1::fold_damage_decisions(
+            event.base_damage,
+            decisions,
+        ))
+    }
+
+    /// Invoke `on-dialogue-choice` on the owning API 0.2 mod for a programmatic
+    /// dialogue tree. Returns `None` if the mod is absent, lacks `dialogue.write`,
+    /// does not export `on-dialogue-choice`, or traps.
+    pub fn run_dialogue_choice(
+        &mut self,
+        owner_mod_id: &str,
+        game: Option<&mut Game<'_>>,
+        event: &crate::phase2c::DialogueChoiceEvent,
+    ) -> Option<crate::phase2c::DialogueResponse> {
+        if !self.call_stack.is_empty() {
+            return None;
+        }
+        let index = self.mods.iter().position(|m| m.id == owner_mod_id)?;
+        let tier = self.mods[index].gameplay.as_ref()?;
+        tier.on_dialogue_choice?;
+        let data = tier.store.data();
+        if data.api < ApiVersion::V02 || !data.permissions.contains("dialogue.write") {
+            return None;
+        }
+        let wit_event = v02::to_wit_dialogue_choice_event(event);
+        match self.run_gameplay(
+            index,
+            game,
+            GuestCall::DialogueChoice(wit_event),
+        ) {
+            Ok((bridge::GuestOutput::DialogueChoice(resp), _)) => {
+                let domain = v02::from_wit_dialogue_response(resp);
+                if crate::phase2c::validate_dialogue_response(&domain).is_ok() {
+                    Some(domain)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
     pub fn gameplay_frame(&mut self, game: &mut Game<'_>) {
         self.run_stage(game, || GuestCall::Tick);
     }
@@ -1312,7 +1618,14 @@ impl Host {
             .map(|module| (module.id.as_str(), module.last_frame_time))
     }
 
+    /// Drain finished transient Phase 2A handles (one-shot sounds, expired decals)
+    /// reported by the engine adapter so per-mod handle quotas stay recycled.
+    pub fn drain_finished_phase2a_handles(&self) -> usize {
+        ownership::lock(&self.scope).drain_finished_phase2a_handles()
+    }
+
     pub fn begin_frame(&mut self, time: GameTime) {
+        self.drain_finished_phase2a_handles();
         if time.frame != self.time.frame {
             for module in &mut self.mods {
                 module.frame_fuel = FRAME_FUEL;
@@ -1327,6 +1640,7 @@ impl Host {
     /// The engine samples host time once per render frame. The game's inline
     /// stages still update simulation time and reset their own fuel budget.
     pub fn begin_engine_frame(&mut self, time: GameTime, frame: u32) {
+        self.drain_finished_phase2a_handles();
         if self.engine_frame != Some(frame) {
             for module in &mut self.mods {
                 module.last_frame_time = std::mem::take(&mut module.frame_time);
@@ -1561,9 +1875,11 @@ impl Host {
             ensure!(budget != 0, "gameplay frame fuel exhausted");
             let bridge = tier.store.data().bridge.clone();
             tier.store.data_mut().in_hook = matches!(call, GuestCall::Hook(..));
+            tier.store.data_mut().in_shutdown = matches!(call, GuestCall::Shutdown);
             tier.store.data().scope.begin();
             let result = bridge.drive(running.frame.host, game.as_deref_mut(), call.run(tier));
             tier.store.data_mut().in_hook = false;
+            tier.store.data_mut().in_shutdown = false;
             let result = result?;
             tier.store.data().scope.commit();
             Ok(result)
@@ -1648,6 +1964,19 @@ struct Tier {
     bindings: CodeModHost,
     on_visual_tick: Option<TypedFunc<(f32,), ()>>,
     on_event: Option<TypedFunc<(nvforever::api::events::Event,), ()>>,
+    on_event_v02: Option<TypedFunc<(v02::events_v02::EventV02,), ()>>,
+    on_pre_damage: Option<
+        TypedFunc<
+            (v02::combat_pipeline::PreDamageEvent,),
+            (v02::combat_pipeline::DamageDecision,),
+        >,
+    >,
+    on_dialogue_choice: Option<
+        TypedFunc<
+            (v02::dialogue_audio::DialogueChoiceEvent,),
+            (v02::dialogue_audio::DialogueResponse,),
+        >,
+    >,
     on_hook: Option<extensions::HookFunc>,
     on_config: Option<TypedFunc<(String,), ()>>,
     call_function:
@@ -1707,6 +2036,20 @@ impl RunningMod {
 
 #[cfg(test)]
 mod v02_tests;
+
+#[cfg(test)]
+mod phase2a_tests;
+
+#[cfg(test)]
+mod phase2b_tests;
+#[cfg(test)]
+mod phase2b1_tests;
+#[cfg(test)]
+mod phase2c_tests;
+#[cfg(test)]
+mod phase2c1_tests;
+#[cfg(test)]
+mod phase2d_tests;
 
 #[cfg(test)]
 mod tests;
