@@ -111,10 +111,10 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// lobby settings, carried by [`crate::repl::Effect::Lobby`] (tag 11), not an effect of its own.
 /// 201: the voice lane, an unreliable kind 32 packet ([`crate::voice`]) beside the reliable
 /// stream; an older host drops it as an unknown kind.
-/// 212 adds Code Mod unreliable tag 45 and reliable item kind 0x60; peers
+/// 214 adds Code Mod unreliable tag 45 and reliable item kind 0x60; peers
 /// using the older wire version cannot exchange these messages. Versions
-/// 202-211 are reserved for the open co-op PRs ahead of #7284 in merge order.
-pub const VERSION: u8 = 212;
+/// 202-213 are held by earlier co-op PRs, including 212 (#6434) and 213 (#6737).
+pub const VERSION: u8 = 214;
 
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
@@ -3228,7 +3228,7 @@ mod tests {
     fn codemod_wire_rejects_the_previous_version() {
         let msg = Msg::CodemodUnreliable { payload: vec![1, 2, 3] };
         let bytes = encode(&msg);
-        assert_eq!(bytes[4], 212);
+        assert_eq!(bytes[4], 214);
         assert_eq!(decode(&bytes), Some(msg));
         let mut old = bytes;
         old[4] = 200;

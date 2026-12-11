@@ -879,6 +879,7 @@ impl Host {
                     .chain((functions.is_empty() && !type_only).then_some(None))
                 {
                     if let Some(permission) = capabilities::import_permission(interface, function) {
+                        capabilities::validate_permission(api, permission)?;
                         ensure!(
                             manifest.permissions.contains(permission),
                             "interface {interface} requires permission {permission}"

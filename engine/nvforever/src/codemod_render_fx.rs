@@ -1,17 +1,14 @@
-//! Code Mods 0.3 Pillar 3 (`render-fx` / `render.shader`) engine adapter (`engine/nvforever`).
+//! Code Mods 0.3 render-to-texture and material adapter.
+//!
+//! `render.shader` is reserved (owner decision 2026-12-11): mod WGSL is never
+//! compiled. The standalone validator below is not an admission path.
 //!
 //! Implements:
-//! 1. **Naga-validated sandboxed WGSL post-process shaders** executed in a real Bevy
-//!    `Core3dSystems::PostProcess` render pass on the main gameplay camera ONLY (never
-//!    recursively on RTT cameras), with strict IR safety validation (rejecting loops,
-//!    recursion, storage/workgroup/push_constant/atomic globals, extra bindings/entry
-//!    points, and excessive IR complexity) and `report_finished_handle` reclamation on
-//!    validation failure.
-//! 2. **Secondary Render-to-Texture (RTT) `Camera3d`s** rendering into bounded
+//! 1. **Secondary Render-to-Texture (RTT) `Camera3d`s** rendering into bounded
 //!    `64..=512` `Rgba8UnormSrgb` `Image`s throttled at `update-hz`, wired live to both
 //!    2D PiP HUD frames (`bind-render-camera-to-hud`) and in-world `.glb`/`procedural:*`
 //!    mesh materials (`bind-render-camera-to-mesh`).
-//! 3. **Layered PBR Material Overrides** folding deterministically from per-entity
+//! 2. **Layered PBR Material Overrides** folding deterministically from per-entity
 //!    unpatched `StandardMaterial` snapshots (never compounding across frames/re-folds)
 //!    and restoring exact original materials on clear or `OwnerRetired`.
 
@@ -1428,39 +1425,11 @@ fn sync_render_fx(
     for op in ops {
         match op {
             Phase3cEngineOp::RegisterPostShader { owner, token, spec } => {
-                match validate_and_sandbox_mod_post_wgsl(&spec.wgsl_source) {
-                    Ok(sandboxed) => {
-                        let path = format!("codemod://{}/{}", owner.mod_id, spec.shader_key);
-                        let path_msaa =
-                            format!("codemod://{}/{}_msaa", owner.mod_id, spec.shader_key);
-                        let shader_handle =
-                            shaders.add(Shader::from_wgsl(sandboxed.single, path));
-                        let shader_handle_msaa =
-                            shaders.add(Shader::from_wgsl(sandboxed.msaa, path_msaa));
-                        info!(
-                            "render-fx[{}]: registered Naga-sandboxed post-shader {:?} (priority {})",
-                            owner.mod_id, spec.shader_key, spec.priority
-                        );
-                        state.post_shaders.insert(
-                            (owner, token),
-                            LivePostShader {
-                                shader_key: spec.shader_key,
-                                priority: spec.priority,
-                                shader_handle,
-                                shader_handle_msaa,
-                                params: fill_params(&spec.params),
-                                enabled: true,
-                            },
-                        );
-                    }
-                    Err(err) => {
-                        warn!(
-                            "render-fx[{}]: rejected post-shader {:?}: {err}",
-                            owner.mod_id, spec.shader_key
-                        );
-                        bridge.report_finished_handle(owner, token);
-                    }
-                }
+                warn!(
+                    "render-fx[{}]: refused post-shader {:?}: render.shader is reserved",
+                    owner.mod_id, spec.shader_key
+                );
+                bridge.report_finished_handle(owner, token);
             }
             Phase3cEngineOp::UpdatePostShaderUniforms {
                 owner,
@@ -2503,5 +2472,39 @@ fn mod_post(uv: vec2<f32>, scene: vec4<f32>, u: ModPostUniforms) -> vec4<f32> {
                 .is_none(),
             "despawned entity's cloned StandardMaterial must be removed from Assets"
         );
+    }
+
+    #[test]
+    fn reserved_shader_engine_command_never_creates_shader_assets_and_reclaims_handle() {
+        use fnv_codemod::modifiers::{InstanceGeneration, SessionEpoch, TierKind};
+        use fnv_codemod::phase3c::{Phase3cAction, Phase3cCommand, Phase3cHost, PostShaderSpec};
+
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .init_resource::<Assets<Shader>>()
+            .init_resource::<Assets<Image>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<CodemodRenderFxState>();
+        let bridge = Phase3cBridge::new();
+        let owner = OwnerScope::new(SessionEpoch::FIRST, "refused", InstanceGeneration(1), TierKind::Gameplay);
+        let token = HandleToken::new(1).unwrap();
+        bridge.apply_actions(&[Phase3cAction::Command {
+            owner: owner.clone(),
+            command: Phase3cCommand::RegisterPostShader {
+                token,
+                spec: PostShaderSpec {
+                    shader_key: "never-compiled".into(),
+                    wgsl_source: VALID_CRT_SHADER.into(),
+                    priority: 0,
+                    params: vec![],
+                },
+            },
+        }]);
+        app.insert_resource(bridge.clone());
+        app.add_systems(Update, sync_render_fx);
+        app.update();
+        assert!(app.world().resource::<Assets<Shader>>().is_empty());
+        assert!(app.world().resource::<CodemodRenderFxState>().post_shaders.is_empty());
+        assert_eq!(bridge.drain_finished_handles(), vec![(owner, token)]);
     }
 }

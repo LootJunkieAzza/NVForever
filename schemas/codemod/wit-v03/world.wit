@@ -183,7 +183,8 @@ interface world-builder {
     clear-terrain-sculpt-layer: func(layer: string) -> result<_, error>;
 }
 
-// Gated by `render.shader` (api = "0.3").
+// Per-member gates: render.rtt for cameras, render.material for materials.
+// Post-shader members retain their ABI but render.shader is reserved/refused.
 interface render-fx {
     use nvforever:api/types@0.1.0.{vec3, error};
     use nvforever:api/modifier-types@0.2.0.{owned-handle as mesh-owned-handle};

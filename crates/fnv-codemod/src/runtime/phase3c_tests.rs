@@ -1,5 +1,5 @@
 //! API 0.3 Pillar 3 (Phase 3C) runtime verification:
-//! 2-way `Rust == Luau` parity for `render-fx` (`render.shader`),
+//! 2-way `Rust == Luau` parity for `render-fx` (`render.rtt` / `render.material`),
 //! `api = "0.1"` / `api = "0.2"` non-leak in Luau, permission
 //! denial, handle subkind isolation, trap rollback, `drain_finished_handles()`
 //! reclamation, prefix-scoped material layer clearing, and `wit-v03` mirror check.
@@ -178,7 +178,7 @@ fn run_p3c_parity(kind: GuestKind) -> Vec<String> {
         tmp.path(),
         "p3c-demo",
         "0.3",
-        r#""render.shader", "vfx.draw""#,
+        r#""render.rtt", "render.material", "vfx.draw""#,
         kind,
         None,
     );
@@ -247,8 +247,6 @@ fn p3c_two_way_rust_luau_parity() {
     assert_eq!(
         rust,
         vec![
-            "reg_shader:crt_grade:p10:n2",
-            "upd_shader:n2:true",
             "create_cam:drone_01:256x256:30",
             "upd_cam:70:true",
             "bind_hud:Some(\"CCTV-01\")",
@@ -256,8 +254,6 @@ fn p3c_two_way_rust_luau_parity() {
             "mat_set:tmp_wet",
             "mat_set:holo_prop",
             "mat_clear:tmp_wet",
-            "reg_shader:tmp_grade:p20:n1",
-            "rem_shader",
             "create_cam:tmp_cam:128x128:15",
             "destroy_cam",
         ]
@@ -290,7 +286,7 @@ fn p3c_render_fx_does_not_leak_to_v01_or_v02_in_luau() {
 
 #[test]
 fn p3c_permission_denial_handle_isolation_trap_rollback_and_finished_reclaim() {
-    // 1. Missing render.shader permission -> denied.
+    // 1. Material changes require their own grant.
     {
         let tmp = tempdir().unwrap();
         let pkg = write_p3c_package(
@@ -306,7 +302,7 @@ function on_init()
         target = { kind = "global-wetness" },
         wetness = 0.5,
     })
-    assert(ok == nil and err.code == "denied", "expected denied without render.shader")
+    assert(ok == nil and err.code == "denied", "expected denied without render.material")
 end
 "#,
             ),
@@ -318,22 +314,18 @@ end
             .unwrap();
     }
 
-    // 2. Handle subkind isolation (PostShader != RenderCamera != HudRtt) & prefix-scoped layer clear.
+    // 2. Camera/HUD handle isolation and prefix-scoped material clearing.
     {
         let tmp = tempdir().unwrap();
         let pkg = write_p3c_package(
             tmp.path(),
             "iso-mod",
             "0.3",
-            r#""render.shader", "weather.write""#,
+            r#""render.rtt", "render.material", "weather.write""#,
             GuestKind::Luau,
             Some(
                 r#"
 function on_init()
-    local s = assert(render_fx.register_post_shader({
-        shader_key = "s1",
-        wgsl_source = "fn mod_post(uv: vec2<f32>, scene: vec4<f32>, u: ModPostUniforms) -> vec4<f32> { return scene; }",
-    }))
     local c = assert(render_fx.create_render_camera({
         camera_key = "c1",
         pos = { x = 0, y = 0, z = 0 },
@@ -344,10 +336,6 @@ function on_init()
         update_hz = 10,
     }))
     local h = assert(render_fx.bind_render_camera_to_hud(c, { x = 0.1, y = 0.1, w = 0.2, h = 0.2 }))
-    local ok1, err1 = render_fx.destroy_render_camera(s)
-    assert(ok1 == nil and err1.code == "invalid-arg", "PostShader accepted as RenderCamera!")
-    local ok2, err2 = render_fx.remove_post_shader(c)
-    assert(ok2 == nil and err2.code == "invalid-arg", "RenderCamera accepted as PostShader!")
     local ok3, err3 = render_fx.destroy_render_camera(h)
     assert(ok3 == nil and err3.code == "invalid-arg", "HudRtt accepted as RenderCamera!")
 
@@ -384,14 +372,14 @@ end
             .find_map(|a| match a {
                 Phase3cAction::Command {
                     owner,
-                    command: Phase3cCommand::RegisterPostShader { token, .. },
+                    command: Phase3cCommand::CreateRenderCamera { token, .. },
                 } => Some((owner, token)),
                 _ => None,
             })
-            .expect("shader command recorded");
-        p3c.push_finished(owner, token, Some("s1"));
+            .expect("camera command recorded");
+        p3c.push_finished(owner, token, None);
         let reclaimed = ownership::lock(&host.scope).drain_finished_phase2a_handles();
-        assert_eq!(reclaimed, 1, "failed post-shader handle must be reclaimed");
+        assert_eq!(reclaimed, 1, "failed camera handle must be reclaimed");
     }
 
     // 4. Trap rollback: mid-call error leaves 0 committed actions.
@@ -401,14 +389,16 @@ end
             tmp.path(),
             "trap-mod",
             "0.3",
-            r#""render.shader""#,
+            r#""render.rtt""#,
             GuestKind::Luau,
             Some(
                 r#"
 function on_init()
-    assert(render_fx.register_post_shader({
-        shader_key = "rolled_back",
-        wgsl_source = "fn mod_post(uv: vec2<f32>, scene: vec4<f32>, u: ModPostUniforms) -> vec4<f32> { return scene; }",
+    assert(render_fx.create_render_camera({
+        camera_key = "rolled_back",
+        pos = { x = 0, y = 0, z = 0 },
+        rot = { x = 0, y = 0, z = 0, w = 1 },
+        fov_deg = 60, width = 128, height = 128, update_hz = 15,
     }))
     error("intentional_trap")
 end
@@ -421,8 +411,8 @@ end
         let mut host = Host::new(None, 7, Duration::ZERO).unwrap();
         host.set_phase3c_host(Arc::clone(&p3c) as Arc<dyn Phase3cHost>)
             .unwrap();
-        let err = host.load_package_in_game(&pkg, tmp.path(), None, &mut game);
-        assert!(err.is_err(), "expected trap error");
+        let err = host.load_package_in_game(&pkg, tmp.path(), None, &mut game).unwrap_err();
+        assert!(format!("{err:#}").contains("intentional_trap"), "{err:#}");
         let cmds: Vec<_> = p3c
             .snapshot()
             .into_iter()
@@ -444,27 +434,20 @@ fn wit_v03_sdk_mirror_is_byte_identical_after_p3c() {
 }
 
 #[test]
-fn p3c_same_tick_remove_and_reregister_committed_shader_and_camera_keys() {
+fn p3c_same_tick_remove_and_reregister_committed_camera_keys() {
     let tmp = tempdir().unwrap();
     let pkg = write_p3c_package(
         tmp.path(),
         "hotswap-mod",
         "0.3",
-        r#""render.shader", "events""#,
+        r#""render.rtt", "events""#,
         GuestKind::Luau,
         Some(
             r#"
-local shader_h = nil
 local cam_h = nil
 
 function on_init()
     events_v03.subscribe("peer-left")
-    shader_h = assert(render_fx.register_post_shader({
-        shader_key = "visor",
-        wgsl_source = "fn mod_post(uv: vec2<f32>, scene: vec4<f32>, u: ModPostUniforms) -> vec4<f32> { return scene; }",
-        priority = 1,
-        params = { 0.5 },
-    }))
     cam_h = assert(render_fx.create_render_camera({
         camera_key = "drone",
         pos = { x = 0, y = 0, z = 100 },
@@ -477,15 +460,8 @@ function on_init()
 end
 
 function on_event_v03(ev)
-    if ev.kind == "peer-left" and shader_h ~= nil then
-        -- Same-tick remove + immediate re-register of previously committed keys must succeed!
-        assert(render_fx.remove_post_shader(shader_h))
-        shader_h = assert(render_fx.register_post_shader({
-            shader_key = "visor",
-            wgsl_source = "fn mod_post(uv: vec2<f32>, scene: vec4<f32>, u: ModPostUniforms) -> vec4<f32> { return scene; }",
-            priority = 2,
-            params = { 0.8 },
-        }))
+    if ev.kind == "peer-left" and cam_h ~= nil then
+        -- Same-tick destroy + re-register of a committed camera key must succeed.
         assert(render_fx.destroy_render_camera(cam_h))
         cam_h = assert(render_fx.create_render_camera({
             camera_key = "drone",
@@ -514,19 +490,6 @@ end
         ..GameTime::default()
     });
     host.dispatch_event_v03(Some(&mut game), crate::phase3a::EventV03::PeerLeft { peer_id: 1 });
-    let reg_shaders = p3c
-        .snapshot()
-        .into_iter()
-        .filter(|a| {
-            matches!(
-                a,
-                Phase3cAction::Command {
-                    command: Phase3cCommand::RegisterPostShader { .. },
-                    ..
-                }
-            )
-        })
-        .count();
     let create_cams = p3c
         .snapshot()
         .into_iter()
@@ -540,6 +503,119 @@ end
             )
         })
         .count();
-    assert_eq!(reg_shaders, 2, "expected initial + same-tick re-registered post-shader");
     assert_eq!(create_cams, 2, "expected initial + same-tick re-registered render-camera");
+}
+
+#[test]
+fn p3c_reserved_shader_manifest_and_component_imports_fail_before_init() {
+    for entry in [
+        "component = \"mod.wasm\"",
+        "runtime = \"luau\"\nscripts = [\"mod.luau\"]",
+    ] {
+        let text = super::tests::MANIFEST
+            .replace("api = \"0.1\"", "api = \"0.3\"")
+            .replace("component = \"mod.wasm\"", entry);
+        let error = Manifest::parse(&format!("{text}\npermissions = [\"render.shader\"]"))
+            .unwrap_err();
+        assert!(error.to_string().contains("render.shader"), "{error:#}");
+        assert!(error.to_string().contains("reserved"), "{error:#}");
+    }
+
+    for member in ["register-post-shader", "update-post-shader-uniforms", "remove-post-shader"] {
+        let component = super::tests::fixture(
+            &format!(r#"(import "nvforever:api/render-fx@0.3.0"
+                (instance (export "{member}" (func))))"#),
+            "", "", "", "",
+        );
+        let manifest = Manifest::parse(&format!(
+            "{}\npermissions = [\"render.rtt\", \"render.material\"]",
+            super::tests::MANIFEST.replace("api = \"0.1\"", "api = \"0.3\"")
+        )).unwrap();
+        let mut host = Host::new(None, 7, Duration::ZERO).unwrap();
+        let error = host.load(&manifest, &component).unwrap_err();
+        assert!(error.to_string().contains("render.shader"), "{member}: {error:#}");
+        assert!(!host.gameplay_active("hello"));
+    }
+}
+
+#[test]
+fn p3c_luau_shader_calls_are_denied_with_rtt_and_material_grants() {
+    let tmp = tempdir().unwrap();
+    let pkg = write_p3c_package(
+        tmp.path(), "shader-denied", "0.3",
+        r#""render.rtt", "render.material""#, GuestKind::Luau,
+        Some(r#"
+function on_init()
+    local h, err = render_fx.register_post_shader({
+        shader_key = "refused", wgsl_source = "not WGSL",
+    })
+    assert(h == nil and err.code == "denied" and string.find(err.message, "reserved"))
+    local camera = assert(render_fx.create_render_camera({
+        camera_key = "allowed", pos = { x = 0, y = 0, z = 0 },
+        rot = { x = 0, y = 0, z = 0, w = 1 },
+        fov_deg = 60, width = 128, height = 128, update_hz = 15,
+    }))
+    local ok, update_err = render_fx.update_post_shader_uniforms(camera, {}, true)
+    assert(ok == nil and update_err.code == "denied")
+    local removed, remove_err = render_fx.remove_post_shader(camera)
+    assert(removed == nil and remove_err.code == "denied")
+    assert(render_fx.set_material_override_layer("wet", {
+        target = { kind = "global-wetness" }, wetness = 0.4,
+    }))
+end
+"#),
+    );
+    let fixture = WorldFixture::new();
+    let mut game = fixture.game();
+    let p3c = RecordingPhase3cHost::new();
+    let mut host = Host::new(None, 7, Duration::ZERO).unwrap();
+    host.set_phase3c_host(Arc::clone(&p3c) as Arc<dyn Phase3cHost>).unwrap();
+    host.load_package_in_game(&pkg, tmp.path(), None, &mut game).unwrap();
+    let commands = p3c.snapshot();
+    assert!(commands.iter().any(|a| matches!(a, Phase3cAction::Command {
+        command: Phase3cCommand::CreateRenderCamera { .. }, ..
+    })));
+    assert!(commands.iter().any(|a| matches!(a, Phase3cAction::Command {
+        command: Phase3cCommand::SetMaterialOverrideLayer { .. }, ..
+    })));
+    assert!(!commands.iter().any(|a| matches!(a, Phase3cAction::Command {
+        command: Phase3cCommand::RegisterPostShader { .. }
+            | Phase3cCommand::UpdatePostShaderUniforms { .. }
+            | Phase3cCommand::RemovePostShader { .. }, ..
+    })));
+}
+
+#[test]
+fn p3c_camera_and_material_permissions_are_independent() {
+    for (permission, source) in [
+        ("render.rtt", r#"
+function on_init()
+    local ok, err = render_fx.set_material_override_layer("refused", {
+        target = { kind = "global-wetness" }, wetness = 0.4,
+    })
+    assert(ok == nil and err.code == "denied")
+end
+"#),
+        ("render.material", r#"
+function on_init()
+    local camera, err = render_fx.create_render_camera({
+        camera_key = "refused", pos = { x = 0, y = 0, z = 0 },
+        rot = { x = 0, y = 0, z = 0, w = 1 },
+        fov_deg = 60, width = 128, height = 128, update_hz = 15,
+    })
+    assert(camera == nil and err.code == "denied")
+end
+"#),
+    ] {
+        let tmp = tempdir().unwrap();
+        let pkg = write_p3c_package(tmp.path(), "isolated", "0.3",
+            &format!("\"{permission}\""), GuestKind::Luau, Some(source));
+        let fixture = WorldFixture::new();
+        let mut game = fixture.game();
+        let bridge = RecordingPhase3cHost::new();
+        let mut host = Host::new(None, 7, Duration::ZERO).unwrap();
+        host.set_phase3c_host(Arc::clone(&bridge) as Arc<dyn Phase3cHost>).unwrap();
+        host.load_package_in_game(&pkg, tmp.path(), None, &mut game).unwrap();
+        assert!(!bridge.snapshot().iter().any(|a| matches!(a, Phase3cAction::Command { .. })));
+    }
 }

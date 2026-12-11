@@ -86,20 +86,22 @@ Code Mods `0.3` (`api = "0.3"`) extends NVForever's sandboxed WebAssembly Compon
 ## 4. Pillar 3 (`3C`): Render FX (`render-fx`)
 
 ### Capability & Handle Isolation
-- **Permission token:** `render.shader` (requires `api = "0.3"`).
-  - Approval label: `"Add custom post-process shaders, render-to-texture cameras, and material overrides"`.
-  - Unlocks `nvforever:api/render-fx@0.3.0`.
+- **Permission tokens [design]:** `render.rtt` for RTT cameras and bindings;
+  `render.material` for material overrides (both require `api = "0.3"`).
+- **Reserved token:** `render.shader` is refused at load, per the owner decision
+  of 2026-12-11. Shader imports are refused even if RTT/material permissions are granted.
 - **Owned handle kinds (`OwnedHandleRegistry`, `CleanupDomain::Render`):**
-  - `HandleKind::PostShader` (`<= 4`/mod, `<= 4` global)
   - `HandleKind::RenderCamera` (`<= 4`/mod, `<= 6` global)
   - `HandleKind::HudRtt` (`<= 4`/mod; registered with a dependency on its parent `RenderCamera` so `destroy-render-camera` cascades HUD cleanup automatically)
-  - Cross-subkind and cross-owner handle misuse is rejected deterministically; engine-side failures (such as Naga WGSL validation rejection) reclaim handles via `report_finished_handle` -> `drain_finished_handles()`.
+  - Cross-subkind and cross-owner handle misuse is rejected deterministically; engine-side failures reclaim handles via `report_finished_handle` -> `drain_finished_handles()`.
 
 ### WIT `0.3.0` Surface (`render-fx`)
-- **Naga-Sandboxed WGSL Post-Process Shaders:**
-  - `register-post-shader(spec)` (`shader-key`, `wgsl-source <= 16 KiB` defining `fn mod_post(uv: vec2<f32>, scene: vec4<f32>, uniforms: ModPostUniforms) -> vec4<f32>`, `priority`, up to `32` finite `f32` `params`), `update-post-shader-uniforms(handle, params, enabled)`, `remove-post-shader(handle)`.
-  - Wrapped in BOTH engine-owned fullscreen-triangle templates (single-sample and MSAA, exposing `scene_tex`, `scene_sampler`, `ModPostUniforms`, `ModPostCamera`, `mod_depth(uv)`, and `mod_view_ray(uv)`) with a NaN/Inf-clamping output epilogue, and statically validated on **both** variants via `naga::front::wgsl::parse_str`, `naga::valid::Validator::new(ValidationFlags::all(), Capabilities::empty())`, and a default-deny IR sandbox audit that blocks `#` preprocessor directives (including `naga_oil` `#import`/`#ifdef` escapes inside comments), control characters, direct `depth_tex` access, loops, `discard`, barriers, atomics, image stores, ray queries, subgroup ops, overrides, recursion/call depth `> 8`, oversized module/local arrays or structs, and excessive static or DAG-expanded statements (`<= 1024`), expressions (`<= 2048`), or texture operations (`<= 64`).
-  - Runs in Bevy `Core3dSystems::PostProcess` (after tonemapping & `ImageSpaceGrade`) on the **main gameplay camera ONLY** (never recursively on RTT cameras), with runtime GPU pipeline error quarantine (`faulted_shaders`) and hot-removal on remove/reload/retire.
+- **Mod WGSL is unavailable.** The legacy post-shader WIT members return `denied`
+  and raw components importing them fail preflight. No mod source is passed to
+  `Shader::from_wgsl`. RTT and material grants do not enable shaders.
+- A separate, issue-first shader PR needs re-emitted WGSL from validated Naga IR,
+  focused validator review and hostile-input fuzz/property tests. Relaxing limits
+  requires a new maintainer decision each time (owner decision 2026-12-11).
 - **Secondary Render-to-Texture (RTT) Cameras:**
   - `create-render-camera(spec)` (`camera-key`, `pos`, `rot`, `fov-deg` `15..=120`, `width`/`height` `64..=512`, `update-hz` `1..=60`), `update-render-camera(...)`, `bind-render-camera-to-hud(cam, rect)`, `bind-render-camera-to-mesh(cam, mesh-handle, part-name)`, `destroy-render-camera(handle)`.
   - Spawns a real Bevy `Camera3d` targeting an `Rgba8UnormSrgb` `Image` (`RENDER_ATTACHMENT | TEXTURE_BINDING | COPY_SRC`), throttled at `update-hz`, wired live to both 2D PiP HUD frames (`CodemodHudRttRoot`) and `.glb`/`procedural:*` mesh materials (restoring original materials on unbind/destroy/retire).
