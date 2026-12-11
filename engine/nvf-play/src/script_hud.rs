@@ -74,8 +74,17 @@ pub struct ScriptHud {
 impl ScriptHud {
     /// A message box was shown: remember its text for when it reaches the front.
     pub fn message_box(&mut self, b: BoxMessage) {
-        // One log line: the text's CR LF line ends (MESG DESC) would split it.
-        info!("message box shown: {} {:?}", b.text.replace("\r\n", "\n").replace(['\r', '\n'], " / "), b.shown().iter().map(|(_, t)| *t).collect::<Vec<_>>());
+        // One log line: the text's CR LF line ends (MESG DESC) would split it. The record and
+        // the buttons drawn (their indices in the record) close it, so that smoke matches
+        // on those rather than on the game's words (#6546).
+        let shown = b.shown();
+        info!(
+            "message box shown: {} {:?} [message {:08X}, buttons {:?}]",
+            b.text.replace("\r\n", "\n").replace(['\r', '\n'], " / "),
+            shown.iter().map(|(_, t)| *t).collect::<Vec<_>>(),
+            b.message,
+            shown.iter().map(|(i, _)| *i).collect::<Vec<_>>()
+        );
         if b.message == 0 {
             self.formless.push(b);
             let extra = self.formless.len().saturating_sub(FORMLESS_KEPT);
@@ -153,6 +162,7 @@ pub fn menu_name(code: u16) -> String {
         menus::LOVE_TESTER => "S.P.E.C.I.A.L. (Vit-o-matic Vigor Tester)".into(),
         menus::TAG_SKILLS => "Tag skills".into(),
         menus::TRAITS => "Traits".into(),
+        menus::BOOK => "BookMenu".into(),
         c => format!("Menu {c}"),
     }
 }
@@ -285,8 +295,8 @@ fn view(hud: &ScriptHud, script: &ScriptState, sim: &SimState, player: Option<&c
         }),
         // The name, S.P.E.C.I.A.L., tag-skill, trait and level-up menus draw themselves,
         // and the race menu with the creator's data (`crate::creator`).
-        // The tutorial menu draws itself (`crate::tutorial_menu`).
-        Some(code) if crate::script::is_script_menu(code) && code != menus::TUTORIAL && !crate::chargen::has_own_menu(code) && !crate::levelup::draws(code) && !crate::script_quantity::draws(code) && !crate::creator::draws(code, creator) => {
+        // The tutorial and book menus draw themselves (`crate::tutorial_menu`, `crate::book_menu`).
+        Some(code) if crate::script::is_script_menu(code) && code != menus::TUTORIAL && code != menus::BOOK && !crate::chargen::has_own_menu(code) && !crate::levelup::draws(code) && !crate::script_quantity::draws(code) && !crate::creator::draws(code, creator) => {
             Some(menu_panel(code))
         }
         _ => None,
@@ -463,7 +473,7 @@ pub fn menu_keys(
     }
     let clicked = clicks.iter().find(|(i, _)| **i == PointerState::Pressed).map(|(_, b)| b.0).or(tile_click);
     let enter = keys.any_just_pressed([Enter, NumpadEnter]);
-    if code == menus::TUTORIAL || crate::chargen::has_own_menu(code) || crate::levelup::draws(code) || crate::script_quantity::draws(code) || crate::creator::draws(code, creator.is_some()) {
+    if code == menus::TUTORIAL || code == menus::BOOK || crate::chargen::has_own_menu(code) || crate::levelup::draws(code) || crate::script_quantity::draws(code) || crate::creator::draws(code, creator.is_some()) {
         return;
     }
     if code != MENU_MESSAGE {

@@ -283,6 +283,13 @@ pub struct Graphics {
     /// The sun's light in the air (medium_air_demand.rs; a prototype, off in every preset)
     /// [design, #3032 stage 3].
     pub volumetric_light: bool,
+    /// The ray-traced bounce light (rt_settings.rs; off in every preset, fixed at the start)
+    /// [design, #3009].
+    pub rt_bounce_light: bool,
+    /// Its look (Faithful in every preset) [design, #3009].
+    pub rt_bounce_look: crate::rt_settings::Look,
+    /// The ray-traced lamp shadows (off in every preset) [design, #3009].
+    pub rt_lamp_shadows: bool,
 }
 
 /// The settings key of the Authored materials row (#2981).
@@ -292,9 +299,9 @@ pub const AUTHORED_MATERIALS_KEY: &str = "authored-materials";
 pub const AUTHORED_REFLECTIONS_KEY: &str = "authored-reflections";
 
 /// The keys of `--graphics-only`: the settings page's switches and the anti-aliasing,
-/// shadow-filter, full-detail, distant-object and cloud-level choices that are not vanilla's, in the
-/// order of [`Graphics::describe`].
-pub const KEYS: [&str; 35] = [
+/// shadow-filter, full-detail, distant-object, cloud-level and bounce-look choices that are not
+/// vanilla's, in the order of [`Graphics::describe`].
+pub const KEYS: [&str; 39] = [
     "ambient-occlusion",
     "fine-shadows",
     "bloom",
@@ -330,6 +337,10 @@ pub const KEYS: [&str; 35] = [
     "subsurface-scattering",
     "ssgi",
     "distant-lights",
+    "rt-bounce-light",
+    "rt-bounce-look-softer",
+    "rt-bounce-look-pronounced",
+    "rt-lamp-shadows",
 ];
 
 impl Graphics {
@@ -415,6 +426,10 @@ impl Graphics {
             ssgi: false,
             // Off in every preset: a prototype of our own [design, #3032 stage 3].
             volumetric_light: false,
+            // Off in every preset: additions of our own that need ray tracing [design, #3009].
+            rt_bounce_light: false,
+            rt_bounce_look: crate::rt_settings::Look::Faithful,
+            rt_lamp_shadows: false,
         }
     }
 
@@ -451,6 +466,8 @@ impl Graphics {
             AUTHORED_REFLECTIONS_KEY => &mut self.authored_reflections,
             "distant-lights" => &mut self.distant_lights,
             "volumetric-light" => &mut self.volumetric_light,
+            crate::rt_settings::BOUNCE_KEY => &mut self.rt_bounce_light,
+            crate::rt_settings::LAMP_SHADOWS_KEY => &mut self.rt_lamp_shadows,
             _ => return None,
         })
     }
@@ -487,6 +504,8 @@ impl Graphics {
                 "no-water-mirror" => g.water_mirror = false,
                 "no-authored-materials" => g.authored_materials = false,
                 "no-authored-reflections" => g.authored_reflections = false,
+                "rt-bounce-look-softer" => g.rt_bounce_look = crate::rt_settings::Look::Softer,
+                "rt-bounce-look-pronounced" => g.rt_bounce_look = crate::rt_settings::Look::Pronounced,
                 _ => match g.switch(k) {
                     Some(on) => *on = true,
                     None => return Err(format!("--graphics-only {k}: expected one of {}, no-glow, no-eye-adaptation, no-neon-glow, no-water-mirror, no-authored-materials, no-authored-reflections", KEYS.join(", "))),
@@ -536,6 +555,10 @@ impl Graphics {
             (self.subsurface_scattering, "subsurface scattering"),
             (self.ssgi, "screen-space global illumination"),
             (self.distant_lights, "distant lights"),
+            (self.rt_bounce_light, "ray-traced bounce light"),
+            // The look and the lamp shadows need the bounce light (rt_settings.rs `Choice::any`).
+            (self.rt_bounce_light && self.rt_bounce_look != crate::rt_settings::Look::Faithful, self.rt_bounce_look.describe()),
+            (self.rt_bounce_light && self.rt_lamp_shadows, "ray-traced lamp shadows"),
         ];
         let mut on: Vec<&str> = names.iter().filter(|(on, _)| *on).map(|(_, n)| *n).collect();
         if self.fsr().is_some() {
@@ -1363,6 +1386,9 @@ fn apply(
 mod tests {
     use super::*;
 
+    /// `apply` reads the process-wide HDR flag (`crate::hdr::on`), so every test built on this
+    /// app holds `crate::hdr::test_lock()`: another test flipping the flag mid-test would
+    /// make `apply` run in full again and move change ticks (#6814).
     fn aa_app(screen_aa: ScreenAa, supported: bool) -> (App, Entity) {
         let mut app = App::new();
         let mut graphics = Graphics::preset(Preset::Vanilla);
@@ -1394,6 +1420,7 @@ mod tests {
 
     #[test]
     fn fsr_exclusively_owns_aa_and_off_restores_the_saved_native_choice() {
+        let _hdr = crate::hdr::test_lock();
         for selected in [ScreenAa::Off, ScreenAa::Taa, ScreenAa::Fxaa, ScreenAa::Smaa] {
             for quality in FSR_CHOICES.into_iter().filter_map(|(_, m)| m.quality()) {
                 let (mut app, camera) = aa_app(selected, true);
@@ -1468,6 +1495,7 @@ mod tests {
 
     #[test]
     fn dlss_owns_aa_like_fsr_without_fsr_components_and_off_restores_the_saved_native_choice() {
+        let _hdr = crate::hdr::test_lock();
         use crate::upscaler::{DlssState, Session, UpscaleQuality};
         let ready = Session { streamline_loaded: true, dlss: DlssState::Ready, fsr: None, sgsr2: None, metalfx: None };
         for selected in [ScreenAa::Off, ScreenAa::Taa, ScreenAa::Fxaa, ScreenAa::Smaa] {
@@ -1521,6 +1549,7 @@ mod tests {
     /// frame generation's question stays yes) until the restart.
     #[test]
     fn fsr_keeps_drawing_while_dlss_waits_for_a_restart() {
+        let _hdr = crate::hdr::test_lock();
         use crate::upscaler::{DlssState, Session, UpscaleQuality};
         let (mut app, camera) = aa_app(ScreenAa::Smaa, true);
         let stock = Session { streamline_loaded: false, dlss: DlssState::NotLoaded, fsr: None, sgsr2: None, metalfx: None };
@@ -1548,6 +1577,7 @@ mod tests {
     /// pass gives up (`EvaluateFailed`) the camera draws natively, not with FSR.
     #[test]
     fn a_dlss_camera_from_the_setting_gets_dlsss_policy_and_no_fsr_and_draws_natively_once_dlss_fails() {
+        let _hdr = crate::hdr::test_lock();
         use crate::upscaler::prep::{self, UpscaleSettings};
         use crate::upscaler::{DlssState, Session, Unavailable};
         let (mut app, camera) = aa_app(ScreenAa::Fxaa, true);
@@ -1593,6 +1623,7 @@ mod tests {
 
     #[test]
     fn fsr_aa_is_applied_without_a_sun_to_replacement_cameras_and_repairs_conflicting_components() {
+        let _hdr = crate::hdr::test_lock();
         let (mut app, old) = aa_app(ScreenAa::Off, true);
         let suns: Vec<Entity> = app.world_mut().query_filtered::<Entity, With<Sun>>().iter(app.world()).collect();
         for sun in suns { app.world_mut().despawn(sun); }
@@ -1626,6 +1657,7 @@ mod tests {
 
     #[test]
     fn unsupported_fsr_keeps_native_aa_active() {
+        let _hdr = crate::hdr::test_lock();
         for selected in [ScreenAa::Off, ScreenAa::Taa, ScreenAa::Fxaa, ScreenAa::Smaa] {
             let (mut app, camera) = aa_app(selected, false);
             app.world_mut().resource_mut::<Graphics>().set_fsr(Some(FsrQuality::Quality));
@@ -1848,8 +1880,9 @@ mod tests {
     fn every_key_is_a_switch_and_enhanced_leaves_taa_off() {
         let all = Graphics::only(&KEYS.map(String::from)).expect("keys");
         // Of the three anti-aliasings, the two shadow filters, the two full-detail sizes, the
-        // two distant-object reaches and the clouds' three levels the last named is on.
-        assert_eq!(all.describe().split(", ").count(), KEYS.len() + 1 - 7);
+        // two distant-object reaches, the clouds' three levels and the bounce light's two looks
+        // the last named is on.
+        assert_eq!(all.describe().split(", ").count(), KEYS.len() + 1 - 8);
         assert_eq!(all.volumetric_clouds_level, crate::volumetric_clouds::CloudLevel::High);
         assert_eq!(all.full_detail, crate::full_detail::FullDetail::Nine);
         assert_eq!(all.distant_objects, crate::distant_objects::DistantObjects::Twelve);

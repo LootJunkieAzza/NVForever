@@ -38,7 +38,6 @@ use fnv_sim::FormId;
 use serde::Serialize;
 
 use crate::game::Game;
-use crate::package::{PackageType, TargetKind};
 
 /// The creature type Robot [documented: xEdit wbCreatureTypeEnum, 6].
 pub(crate) const ROBOT: i64 = 6;
@@ -272,8 +271,8 @@ impl Game<'_> {
     /// Whether a line `speaker` says goes on while the menus hold the game: the wheel's
     /// companion's while its wheel is open [design: its reply is heard and read in the
     /// wheel, as the conversation's own lines go on], and its Open Inventory line while
-    /// its inventory is open [owner, 2026-10-27: Boone's "Fine by me" is said as the
-    /// inventory comes up, not after it closes].
+    /// its inventory is open [owner, 2026-10-27: Boone's Open Inventory line is said as
+    /// the inventory comes up, not after it closes].
     pub fn line_goes_on_in_menu(&self, speaker: FormId) -> bool {
         self.wheel_companion() == Some(speaker) || (self.companions.trading == Some(speaker) && self.menu == Some(crate::runner::CONTAINER_MENU))
     }
@@ -583,9 +582,7 @@ Stimpak {}", now.max(0.0).ceil(), full, carried.map_or(0, |(_, n)| n)));
 
     /// Whether `actor`'s current package (as last chosen) follows the player.
     pub fn package_follows_player(&self, actor: FormId) -> bool {
-        self.extra.get(&actor).and_then(|e| e.current_package).and_then(|p| self.package_def(&p)).is_some_and(|d| {
-            matches!(d.ty, PackageType::Follow | PackageType::Accompany) && matches!(d.target.map(|t| t.kind), Some(TargetKind::Reference(Some(r))) if r == FormId::PLAYER_REF)
-        })
+        self.extra.get(&actor).and_then(|e| e.current_package).and_then(|p| self.package_def(&p)).is_some_and(|d| self.package_def_follows_player(actor, d))
     }
 
     /// The player sneaks, as the engine last told (`functions::senses`).
