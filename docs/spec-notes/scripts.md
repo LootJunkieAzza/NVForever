@@ -1161,7 +1161,8 @@ through 120 capture loops. After dismissal and return to gameplay the count
 was 1 and the effect read the marker 4 written after the cast.
 The capture job is
 [`quest_self_cast_timing.steps.json`](../../tools/capture/jobs/v11/quest_self_cast_timing.steps.json).
-See the [fixture sources and recorded results](https://github.com/jojokengly/NVForever/tree/432bda03eaf0c6fd5b683e8e87eda45eff7b0b88).
+See the [fixture build and replay instructions](../../tools/capture/jobs/v11/quest_self_cast_observer.md)
+and the [recorded results](https://github.com/jojokengly/NVForever/tree/432bda03eaf0c6fd5b683e8e87eda45eff7b0b88).
 
 [design, #5470] NVForever applies direct quest `GameMode` player self-casts
 after the quest finishes its `GameMode` pass. For direct quest `MenuMode` player self-casts made under a

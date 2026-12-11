@@ -4427,8 +4427,7 @@ capture setup, so every part of a check that needs an interior is still open.
      marker 4. See `docs/spec-notes/scripts.md` §7.6 for the capture setup and values.
 
      The follow-up makes the second block record the start count and write marker 5.
-     Use the same generator, effect scripts and capture job as the recorded runs,
-     replacing the fixture's `quest.gek` with
-     `tools/capture/jobs/v11/quest_game_mode_boundary.gek`.
+     The fixture generator, shared capture job and NVForever replay are in the
+     [observer instructions](../../tools/capture/jobs/v11/quest_self_cast_observer.md).
      Both original runs recorded zero starts in the second block, one effect start
      reading marker 5, and the same marker on the next quest tick.
