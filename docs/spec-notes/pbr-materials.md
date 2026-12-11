@@ -38,7 +38,7 @@ These choices are settled; pack authors and later versions can rely on them.
 | Drawing a surface with its set (ORM, normal) | **implemented** in source (stage 3) [documented: `engine/nvf-assets/src/nif_spawn.rs` `shape_material`, `authored.rs` `retexture`]; the setting Authored materials (`authored-materials`, on by default, read at the start; `--graphics-only no-authored-materials`). Its check is the field test `pbr-authored-field` (below). A sample pack was drawn in the game with the setting off and on by the main session as of head `bebd7841a` (pictures not committed; they show the pack's own values, and no reference look exists to judge them by); those pictures are owed again after the fixes that followed that head |
 | Height maps (`_p`, parallax) | **implemented** (stage 4, below: "Height maps"). The game's own height slot (#2979) is drawn too, and a set's `_p` replaces it (below: "The game's own height maps") |
 | Height maps on the landscape's texture layers | **implemented** in source, off by default (#3322 stage 1, below: "Terrain layers: parallax"); seen running with the generated ground pack (test aid, 2026-11-22), not yet with a real pack |
-| Metallic | read with the ORM; acts where the view has a reflection cube while the setting Reflections on authored materials is on (`authored-reflections`, on by default, read at the start; `--graphics-only no-authored-reflections`), **held at 0** otherwise (section "Reflections on authored materials") |
+| Metallic | read with the ORM; acts where the view has a reflection cube while the setting Reflections on authored materials is Sky and room or Scene (`authored-reflections`, one row of three choices Off / Sky and room / Scene, Sky and room by default, read at the start; `--graphics-only no-authored-reflections` for Off, `authored-reflections-scene` for Scene), **held at 0** with Off and wherever the view has no cube (section "Reflections on authored materials") |
 | The reflection cube captured from the scene (Reflections on authored materials: Scene) | **implemented** in source, not chosen by default (#6035; below: "The captured scene"); seen running with the developer aid [observed: the main session's runs of 2026-12-05] |
 | A pack validator (`fnvtool pbr check`, `fnvtool pbr selftest`) | **implemented** (`crates/fnvtool/src/pbr_check.rs`, docs/cli-contract.md `fnv.pbr.check/1`) |
 | A survey of an existing texture pack (`fnvtool pbr survey`) | **implemented** (`crates/fnvtool/src/pbr_survey.rs`, docs/cli-contract.md `fnv.pbr.survey/1`; below: "Surveying a pack") |
@@ -250,9 +250,9 @@ Maps tuned for other renderers need these notes:
   so a product below 0.089 draws a highlight as narrow as 0.089's. A raw green below 0.089
   can still end above that floor with a scale above 1.
 - **Metallic** acts only where the surface has something to reflect: with the setting
-  Reflections on authored materials on and a reflection cube on the view (the world camera
-  where the mount has authored sets). Elsewhere, and with the setting off, it is **held at
-  0**: a metal surface draws as a dielectric of its diffuse colour with the authored
+  Reflections on authored materials on Sky and room or Scene and a reflection cube on the
+  view (the world camera where the mount has authored sets). Elsewhere, and with the setting
+  on Off, it is **held at 0**: a metal surface draws as a dielectric of its diffuse colour with the authored
   roughness, since without a reflection source it would draw black except for lamp
   highlights. See "Reflections on authored materials".
 
@@ -321,7 +321,8 @@ beyond the field test below):
   neutral, so effects fade out of it; depth and coverage are unchanged.
   `NVF_PBR_METALLIC=1` builds authored materials metallic by the ORM's blue channel and keeps
   a metal's ambient highlight, a preview of a later metallic stage [design]; retired while
-  Reflections on authored materials is on (below), and working as before while it is off.
+  Reflections on authored materials is Sky and room or Scene (below), and working as before
+  while it is Off.
 - On the app's exit the log has one line `authored materials summary: ...` (or
   `authored materials summary: off (setting)`): counts of build events, not of visible
   shapes: material builds that applied an ORM set, the distinct ORM set stems seen at those
@@ -625,10 +626,12 @@ shaders) [documented: `engine/nvforever/src/lights/reflection_gate.rs`]; that is
 the cube's direct contribution, not a pixel comparison with the build before the feature,
 which has not been made (water's own screen trace, for one, shows the authored pixels it
 reflects as they are now drawn). The setting Reflections on authored
-materials (`authored-reflections`, Graphics > Detail and Distance after Authored materials,
-on in both looks [design, owner 2026-11-21, #3237], `--graphics-only no-authored-reflections`;
-since #6035 a list Off / Sky and room / Scene, on being Sky and room, the cube this section
-describes, and Scene the captured cube below) is read once at the start
+materials (`authored-reflections`, Graphics > Detail and Distance after Authored materials)
+is one row of three choices since #6035 (docs/design/graphics-enhanced.md §8.9): Off (no
+cube, metallic held at 0; `--graphics-only no-authored-reflections`), Sky and room (the cube
+this section describes; the row's former on, chosen in both looks [design, owner 2026-11-21,
+#3237]) and Scene (the captured cube below; `--graphics-only authored-reflections-scene`).
+It is read once at the start
 (`engine/nvforever/src/main.rs`, `engine/nvf-assets/src/reflection_cube.rs` `set_enabled`);
 it acts only with Authored materials on, and changes no picture without a pack.
 
@@ -771,7 +774,9 @@ it acts only with Authored materials on, and changes no picture without a pack.
 a list Off / Sky and room / Scene; Sky and room in both looks, Scene chosen by none;
 `--graphics-only authored-reflections-scene`; read once at the start: `engine/nvforever/src/main.rs`,
 `engine/nvforever/src/settings.rs` `reflections_after_ini`, where an INI written while the
-row was a switch reads 1 as Sky and room), the world camera's cube holds the scene around
+row was a switch reads 1 as Sky and room, and 1 beside the branch's former row Reflect the
+scene on (`scene-reflections=1`) as Scene: `with_older_scene_row`, which changes only the
+text read; no row writes `scene-reflections` again), the world camera's cube holds the scene around
 the camera instead of the synthetic sky and room above. The maintainer's decisions
 (docs/design/graphics-enhanced.md §8.9): one row with a choice rather than a second row,
 since one cube fits a view; the sun's shadows left out of the capture in the first pull
@@ -780,17 +785,22 @@ matters; the 256-unit move a constant, a quality step only if a measurement on a
 integrated GPU shows the capture's cost matters; projecting the cube onto the room indoors
 and anything screen-space later issues. In a build with the developer aids
 `NVF_PLAY_DEBUG_SCENE_CUBE` overrides the row (`always` captures back to back, to measure
-the cost; `0` or `off` turns it off; any other value on) [documented:
-`engine/nvforever/src/scene_cube.rs` `run_mode`]. Without Scene nothing of it is made: no
-camera, texture, render pass or changed shader [documented: `scene_cube.rs` `install`,
-which adds the plugin only for Scene with Authored materials on].
+the cost; `0` or `off` turns it off; any other value on), but not Physical lighting
+[documented: `engine/nvforever/src/scene_cube.rs` `run_mode`]. Without Scene nothing of it
+is made: no camera, texture, render pass or changed shader [documented: `scene_cube.rs`
+`install` and `run_mode`, which add the plugin only for Scene with Authored materials on and
+Physical lighting off]. Its start line names the choice that turned it on (`scene cube:
+switched on by the Scene choice of Reflections on authored materials (...)`, or with the
+developer aid `... by NVF_PLAY_DEBUG_SCENE_CUBE=<value> over the <choice> choice of ...`); a
+start that asked for it and has none says why in one line, `scene cube: off (...)`
+(`scene_cube.rs` `off_reason`: Authored materials off, or Physical lighting).
 
 - **Where.** [documented: `scene_cube.rs`] Only once the synthetic cube is filled and
   attached to the world camera, so only with a mount that has an `_orm` set and the
   reflection gate installed; until the first capture is filtered the synthetic cube stays
   bound, and a change of room shows it again until the new room is captured. Under
-  Physical lighting nothing is captured (one log line) and Scene reflects as Sky and room
-  does: there the world camera's environment map is the sky's diffuse image-based light
+  Physical lighting the capture is not added at all (`run_mode`; the start line `scene
+  cube: off (Physical lighting ...)`) and Scene reflects as Sky and room does: there the world camera's environment map is the sky's diffuse image-based light
   paired with the synthetic cube's specular (#5367, #6124; `engine/nvforever/src/physical_ibl.rs`
   `select_specular_map`, `engine/nvf-assets/src/reflection_cube.rs` `attach_one`), which
   would replace a bound capture's specular. Pairing the capture with the sky's light instead
