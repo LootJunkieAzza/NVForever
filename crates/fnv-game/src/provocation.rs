@@ -342,10 +342,10 @@ impl Game<'_> {
         // Another co-op player's actor stands where the player does (`Game::as_player`).
         let (actor, other) = (self.as_player(actor), self.as_player(other));
         let frenzied = self.is_frenzied(actor) || self.is_frenzied(other);
-        if !frenzied && other == FormId::PLAYER_REF && self.extra.get(&actor).is_some_and(|e| e.teammate) {
+        if !frenzied && other == FormId::PLAYER_REF && self.has_teammate_flag(actor) {
             return ALLY;
         }
-        if !frenzied && actor == FormId::PLAYER_REF && self.extra.get(&other).is_some_and(|e| e.teammate) {
+        if !frenzied && actor == FormId::PLAYER_REF && self.has_teammate_flag(other) {
             return ALLY;
         }
         // Two teammates are allies too: each stands "as if in the player faction"
