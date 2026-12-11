@@ -746,6 +746,17 @@ fn msaa_name(m: Msaa) -> &'static str {
 /// out of the figures). A set may also change the sun's shadows: `no-sun-shadows`,
 /// `shadow-distance=<units>`, `cascades=<n>` (n cascades in the spacing of before #2843:
 /// [`apply_shadow_step`]), `shadow-thin=<ratio>` (otherwise as at the start).
+///
+/// Each period also logs processor time a frame: `cpu time: main thread <m> ms a frame,
+/// process <p> ms a frame` (Windows; `profile::thread_cpu_secs` of the thread running this
+/// system, `profile::process_cpu_secs`) and `cpu time by thread: main <ms>, render <ms>,
+/// read pool <ms>, compute <ms>, async compute <ms>, io <ms>, pipelines <ms>, other <ms>
+/// ms a frame (<n> threads; <a> new, <g> gone)` (Windows, Linux and Android: every
+/// thread's time summed by its name, `profile::threads_cpu` and `profile::threads_line`;
+/// its `main` is the process's first thread; terrain bake, clouds, physics, scripts, audio
+/// and present are listed before `other` when not zero, the new and gone threads when
+/// any). Both are read at the same moments, the end of each period, and divided by the
+/// same frames; the first period only takes the first reading.
 #[derive(Clone, Default)]
 pub struct FrameTimes {
     pub every: f32,
@@ -860,7 +871,7 @@ impl Plugin for GraphicsPlugin {
             }
             // (time in this period, time counted, slowest, frames counted, cycle index)
             #[allow(clippy::type_complexity)]
-            app.add_systems(Update, move |mut commands: Commands, time: Res<Time<Real>>, mut g: ResMut<Graphics>, sky: Res<SkyState>, store: Res<bevy::diagnostic::DiagnosticsStore>, lights: Query<(Option<&Name>, &DirectionalLight, &bevy::camera::visibility::CascadesVisibleEntities)>, views: Query<Option<&Name>, With<Camera>>, mut acc: Local<(f32, f32, f32, u32, usize)>, mut cpu_at: Local<Option<(f64, f64)>>, mut start_shadows: Local<Option<(bool, f32, crate::sky::CascadeLayout, f32)>>, thin: Res<crate::shadow_thin::ShadowThin>, refs: Query<&nvf_play::RefVisual>, mut phys_load: ResMut<nvf_play::phys_load::PhysLoad>| {
+            app.add_systems(Update, move |mut commands: Commands, time: Res<Time<Real>>, mut g: ResMut<Graphics>, sky: Res<SkyState>, store: Res<bevy::diagnostic::DiagnosticsStore>, lights: Query<(Option<&Name>, &DirectionalLight, &bevy::camera::visibility::CascadesVisibleEntities)>, views: Query<Option<&Name>, With<Camera>>, mut acc: Local<(f32, f32, f32, u32, usize)>, mut cpu_at: Local<Option<(f64, f64)>>, mut threads_at: Local<Option<Vec<crate::profile::ThreadCpu>>>, mut start_shadows: Local<Option<(bool, f32, crate::sky::CascadeLayout, f32)>>, thin: Res<crate::shadow_thin::ShadowThin>, refs: Query<&nvf_play::RefVisual>, mut phys_load: ResMut<nvf_play::phys_load::PhysLoad>| {
                 let first = start_shadows.is_none();
                 let start = *start_shadows.get_or_insert((sky.shadows, sky.shadow_distance, sky.shadow_layout, thin.ratio));
                 if first {
@@ -885,6 +896,16 @@ impl Plugin for GraphicsPlugin {
                             let n = f64::from(acc.3.max(1));
                             info!("cpu time: main thread {:.2} ms a frame, process {:.2} ms a frame", (main - m0) * 1e3 / n, (all - a0) * 1e3 / n);
                         }
+                    }
+                    // Where the process's time went: each thread's processor time over the
+                    // same period, summed by the thread's name into groups (render thread,
+                    // read pool, Bevy's pools, ...: `profile::threads_line`). Read only here,
+                    // once a period; no line where the threads cannot be read.
+                    if let Some(now) = crate::profile::threads_cpu() {
+                        if let Some(before) = threads_at.as_deref() {
+                            info!("{}", crate::profile::threads_line(before, &now, acc.3));
+                        }
+                        *threads_at = Some(now);
                     }
                     // The GPU's time in the passes that cost the most (ms, about the last
                     // second's average).
