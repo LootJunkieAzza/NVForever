@@ -571,7 +571,7 @@ impl Ai {
                 // Another target now: the chase finds out about this one afresh.
                 game.awareness.tactics.out_of_reach.remove(&actor);
             } else if let Some(o) = out_of_reach {
-                if now >= o.probe_at && self.reaches_again(game, nav, actor, at) {
+                if now >= o.probe_at && self.reaches_again(game, nav, actor, target, at) {
                     game.awareness.tactics.out_of_reach.remove(&actor);
                     if game.awareness.tactics.posts.get(&actor).is_some_and(|p| matches!(p.kind, PostKind::Hide | PostKind::Withdraw)) {
                         game.awareness.tactics.posts.remove(&actor);
@@ -834,6 +834,13 @@ impl Ai {
         let own = self.alert_speeds(actor);
         let speed = if aiming { own.walk } else { own.run * game.awareness.pace_of(actor) };
         let now = game.time;
+        // A way that ends short of an actor the AI walks does not count it out of reach,
+        // only no way at all (§24): such an actor stands on the navmesh or where a script
+        // put it, and its place in the game can keep the height a script gave it while
+        // it stood. NCR troopers MoveTo'd beside a player still falling into the fight
+        // (smoke `ncr-fiends`) kept theirs about 190 units above the rock they stood on,
+        // and a fiend counted them out of its reach on open ground (#7316).
+        let target_walks = self.agents.contains_key(&target);
         let a = self.agents.get_mut(&actor).expect("listed");
         let space = a.walker.space;
         // A target on the move: where it will be shortly (`lead`).
@@ -865,7 +872,7 @@ impl Ai {
             let why = match (point, path) {
                 // Measured from where it aimed (the target's place, led), so a target
                 // on the move does not count as out of reach.
-                (Some(p), Some(_)) if way_reaches(p, [ahead[0], ahead[1], at[2]], stop) => None,
+                (Some(p), Some(_)) if target_walks || way_reaches(p, [ahead[0], ahead[1], at[2]], stop) => None,
                 // Led off the navmesh (a target running past a wall or a rock): the way
                 // to where the target stands now, unled, may still reach it (a gecko
                 // chasing a running trooper on open ground counted it out of reach
@@ -919,10 +926,16 @@ impl Ai {
     /// that ends within the distance it attacks from (docs/design/combat-ai.md §24): the
     /// way its chase would take ([`chase_goal`], [`way_reaches`]), searched without
     /// walking it.
-    fn reaches_again(&self, game: &mut Game, nav: &NavGraph, actor: FormId, at: [f32; 3]) -> bool {
+    fn reaches_again(&self, game: &mut Game, nav: &NavGraph, actor: FormId, target: FormId, at: [f32; 3]) -> bool {
         let Some((stop, _)) = game.awareness.engage.get(&actor).copied() else { return false };
         let params = self.path_params(game, actor);
         let a = &self.agents[&actor];
+        if self.agents.contains_key(&target) {
+            // An actor out of reach only for want of any way ([`Ai::close_in`]): any way
+            // to it will do.
+            let (space, feet) = (a.walker.space, a.walker.feet);
+            return nav.nearest(space, chase_goal(feet, at, stop), 512.0).is_some_and(|(_, p)| nav.can_reach(Place { space, pos: feet }, Place { space, pos: p }, &params));
+        }
         reaches_unled(nav, a.walker.space, a.walker.feet, at, stop, &params)
     }
 

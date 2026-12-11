@@ -7883,6 +7883,34 @@ fn a_target_on_the_ground_is_reached_unled_and_one_on_a_roof_is_not() {
 }
 
 #[test]
+fn an_actor_the_ai_walks_is_out_of_reach_only_with_no_way_to_it() {
+    // Its place in the game 400 units above where it stands (a height a script's MoveTo
+    // left it with; NCR troopers beside a falling player, #7316): the way ends below that
+    // place, and it is still reached. A player there would be out of reach (the roof test).
+    let f = fixture();
+    let mut s = sim(&f, &[R_SB_NOTHING, R_SB_WANDER]);
+    s.run(1.0);
+    // (Its own feet are put there too: an agent standing tells the game its place.)
+    let (other, place) = (FormId(R_SB_WANDER), [10500.0, 10900.0, 400.0]);
+    for _ in 0..16 {
+        s.game.tick();
+        s.ai.agents.get_mut(&other).unwrap().walker.feet = place;
+        let cell = s.game.world.peek(other).and_then(|p| p.cell);
+        s.game.set_actor_place(other, cell, place, 0.0).unwrap();
+        let (now, t) = (s.game.time, Timers::default());
+        let a = s.game.awareness.actors.entry(FormId(R_SB_NOTHING)).or_default();
+        a.observe(other, &Detection { value: 5.0, band: Band::Detected, ..Default::default() }, place, now, &t);
+        a.settle(FormId(R_SB_NOTHING), now, &t, true);
+        a.combat_began = Some(now - fnv_ai::alert::COMBAT_REACTION_SECONDS - 1.0);
+        s.game.awareness.engage.insert(FormId(R_SB_NOTHING), (100.0, 150.0));
+        s.ai.update_moved(&mut s.game, &s.nav, 0.5, &mut OnFoot);
+    }
+    assert!(s.events(R_SB_NOTHING).iter().any(|e| matches!(e, AiEvent::Close { .. })), "it closes in: {:?}", s.events(R_SB_NOTHING));
+    assert!(out_of_reach(&s).is_none(), "{:?}", s.events(R_SB_NOTHING));
+    assert!(reach_events(&s).is_empty());
+}
+
+#[test]
 fn a_target_with_no_way_to_it_is_out_of_reach_only_on_the_second_try() {
     let f = fixture();
     let mut s = sim(&f, &[R_SB_NOTHING]);

@@ -2336,7 +2336,13 @@ fighter or a creature had no answer at all.
   ahead of a running target) is tried once more to where the target stands now, unled
   (`reaches_unled`, searched without walking it): a lead past a wall or off the navmesh is
   no reason to count a target on open ground out of reach (a gecko chasing a running
-  trooper on Goodsprings' street was counted out of reach twice before, #7316).
+  trooper on Goodsprings' street was counted out of reach twice before, #7316). A way
+  that ends short of an actor the AI walks (an NPC or a creature, not the player) never
+  counts; only no way at all does. Such an actor stands on the navmesh or where a script
+  put it, and its place in the game can keep the height a script gave it: NCR troopers
+  MoveTo'd beside a player still falling into a fight (smoke `ncr-fiends` and the combat
+  scenarios on its save) kept theirs about 190 units above the rock they stood on, and
+  a fiend counted them out of its reach on open ground (#7316).
 - **While out of reach** the AI closes in no more: it goes to the post the combat AI gives
   it, or stands facing its target. Every `REACH_PROBE_SECONDS` (2) it looks for a way that
   reaches (the chase's own aim, `chase_goal`, searched with `NavGraph::can_reach`, not
