@@ -4070,6 +4070,28 @@ fn blast_entry_ops(g: &mut fnv_game::Game, cause: Option<Cause>, target: FormId)
     (a, t)
 }
 
+/// The damage threshold `target` shows when no hit is under way (the Pip-Boy ITEMS page's
+/// heading, #7385): its armour and DT actor value (`armour_dt`, [`target_armor`]) with its
+/// own Modify Damage Threshold (defender) entries applied by the code a hit uses
+/// (`damage::PerkHooks::dt_defender`), as [`blast_entry_ops`] gathers them for a blast with no
+/// cause: no attacker and no weapon on the entries' tabs, so an entry with no condition on
+/// them counts (Toughness, Sub-Dermal Armor), one with a condition on them does not (Hit the
+/// Deck, which needs an explosive) [design; hypothesis: that the original's Pip-Boy DT counts
+/// the same entries; observed in the record: Sub-Dermal Armor's one entry, point 56, Add 4,
+/// has no condition, #7385].
+fn shown_dt_of(g: &mut fnv_game::Game, target: FormId, armour_dt: f32) -> f32 {
+    use damage::PerkHooks;
+    blast_entry_ops(g, None, target).1.dt_defender(armour_dt)
+}
+
+/// [`shown_dt_of`] in the played world: the DT the Pip-Boy shows for `target`. Without a
+/// script runtime, its armour and DT actor value alone.
+pub(crate) fn shown_dt(c: &Combat, mut script: Option<&mut ScriptState>, sim: &mut SimState, target: FormId) -> f32 {
+    let dt = target_armor(c, script.as_deref_mut(), sim, target).0;
+    let Some(rt) = script.and_then(|s| s.rt.as_mut()) else { return dt };
+    with_world(rt, sim, |rt| shown_dt_of(&mut rt.game, target, dt))
+}
+
 /// [`blast_entry_ops`] in the played world; without a script runtime, none.
 fn blast_perks(script: Option<&mut ScriptState>, sim: &mut SimState, cause: Option<Cause>, target: FormId) -> (damage::EntryOps, damage::EntryOps) {
     let Some(rt) = script.and_then(|s| s.rt.as_mut()) else { return Default::default() };
@@ -9503,6 +9525,21 @@ mod tests {
             assert!(a.is_empty(), "no attacker's perks");
             assert_eq!(t.names(), ["Toughness"]);
             assert!(close(blast_on(&mut g, None, FormId::PLAYER_REF).dealt, 94.0));
+        }
+
+        /// The Pip-Boy's DT (#7385): an unconditioned defender DT entry adds to the armour's,
+        /// one conditioned on the attacker's weapon does not, and a hit with no cause meets
+        /// the same figure.
+        #[test]
+        fn the_shown_dt_counts_the_unconditioned_defender_entries() {
+            let f = fixture();
+            let mut g = game(&f, &[]);
+            assert!(close(shown_dt_of(&mut g, FormId::PLAYER_REF, 3.0), 3.0), "no perks: the armour's DT");
+            let mut g = game(&f, &[DECK, TOUGHNESS]);
+            let shown = shown_dt_of(&mut g, FormId::PLAYER_REF, 0.0);
+            assert!(close(shown, 6.0), "Toughness alone, not Hit the Deck: {shown}");
+            assert!(close(shown_dt_of(&mut g, FormId::PLAYER_REF, 3.0), 9.0));
+            assert!(close(blast_on(&mut g, None, FormId::PLAYER_REF).dt, shown));
         }
 
         #[test]
