@@ -36,6 +36,7 @@ mod ownership;
 mod persistence;
 mod script_host;
 mod v02;
+mod v03;
 use bridge::{Bridge, GuestCall};
 pub use ownership::{
     NullScopeAdapter, RecordingScopeAdapter, RetireReason, ScopeAdapter, ScopeError, ScopeEvent,
@@ -101,6 +102,7 @@ pub struct GameTime {
 pub type RandomState = ChaCha8Rng;
 type SharedRng = Arc<Mutex<RandomState>>;
 type Loaded = Arc<RwLock<BTreeMap<String, String>>>;
+type LoadedApi = Arc<RwLock<BTreeMap<String, ApiVersion>>>;
 static NEXT_INSTANCE_ID: AtomicU64 = AtomicU64::new(1);
 
 fn next_instance_id() -> Result<u64> {
@@ -240,6 +242,7 @@ struct Data {
     time: GameTime,
     rng: SharedRng,
     loaded: Loaded,
+    loaded_api: LoadedApi,
     limits: Limits,
     wasi: wasi::State,
     visual_log: Option<SharedLog>,
@@ -369,12 +372,35 @@ fn v02_linker(engine: &Engine) -> Result<Linker<Data>> {
     Ok(linker)
 }
 
+fn v03_linker(engine: &Engine) -> Result<Linker<Data>> {
+    let mut linker = Linker::new(engine);
+    v03::CodeModHostV03::add_to_linker::<_, HasSelf<_>>(&mut linker, |data| data)?;
+    linker.allow_shadowing(true);
+    linker
+        .instance("nvforever:api/mod-interop@0.3.0")?
+        .func_wrap_async(
+            "call-mod",
+            |mut store: wasmtime::StoreContextMut<'_, Data>,
+             (target_mod_id, fn_name, payload): (String, String, Vec<u8>)| {
+                Box::new(async move {
+                    let result =
+                        v03::call_mod_with_fuel(&mut store, target_mod_id, fn_name, payload).await;
+                    Ok((result,))
+                })
+            },
+        )?;
+    linker.allow_shadowing(false);
+    wasi::link(&mut linker)?;
+    Ok(linker)
+}
+
 /// A linked, export-checked component for one manifest API version.
 /// Each variant comes from its own linker; the 0.1 legacy void
 /// `storage.remove` shim exists only on the `V01` path.
 enum Prepared {
     V01(CodeModHostPre<Data>),
     V02(v02::CodeModHostV02Pre<Data>),
+    V03(v03::CodeModHostV03Pre<Data>),
 }
 
 impl Prepared {
@@ -382,6 +408,7 @@ impl Prepared {
         match self {
             Self::V01(pre) => pre.instance_pre(),
             Self::V02(pre) => pre.instance_pre(),
+            Self::V03(pre) => pre.instance_pre(),
         }
     }
 }
@@ -399,9 +426,11 @@ pub struct Host {
     script_engine: &'static Engine,
     linker: Linker<Data>,
     linker_v02: Linker<Data>,
-    script_linker_v02: Linker<Data>,
+    linker_v03: Linker<Data>,
+    script_linker_v03: Linker<Data>,
     cache: Option<Cache>,
     loaded: Loaded,
+    loaded_api: LoadedApi,
     save_seed: u64,
     start_time: Duration,
     time: GameTime,
@@ -410,6 +439,8 @@ pub struct Host {
     pending_box_purges: Vec<InstanceIdentity>,
     registry: Registry,
     call_stack: Vec<usize>,
+    interop_call_stack: Vec<String>,
+    interop_root_caller: Option<String>,
     saved: BTreeMap<String, CodeModSaveState>,
     visual_start: usize,
     /// Epochs a visual tick may run ([`VISUAL_EPOCHS`]); a test that checks something
@@ -475,6 +506,10 @@ impl Drop for GameplayStore<'_> {
             );
             *module.visual.lock().unwrap_or_else(|e| e.into_inner()) = None;
             host.loaded
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&module.id);
+            host.loaded_api
                 .write()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&module.id);
@@ -548,8 +583,9 @@ impl Host {
         CodeModHost::add_to_linker::<_, HasSelf<_>>(&mut linker, |data| data)?;
         wasi::link(&mut linker)?;
         let linker_v02 = v02_linker(engine)?;
+        let linker_v03 = v03_linker(engine)?;
         let script_engine = script_host_engine()?;
-        let script_linker_v02 = v02_linker(script_engine)?;
+        let script_linker_v03 = v03_linker(script_engine)?;
         let cache = cache_trust.and_then(|trust| match Cache::open(trust) {
             Ok(cache) => Some(cache),
             Err(e) => {
@@ -563,17 +599,21 @@ impl Host {
             script_engine,
             linker,
             linker_v02,
-            script_linker_v02,
+            linker_v03,
+            script_linker_v03,
             cache,
             save_seed,
             start_time,
             loaded: Loaded::default(),
+            loaded_api: LoadedApi::default(),
             time: GameTime::default(),
             engine_frame: None,
             mods: Vec::new(),
             pending_box_purges: Vec::new(),
             registry: Registry::default(),
             call_stack: Vec::new(),
+            interop_call_stack: Vec::new(),
+            interop_root_caller: None,
             saved: BTreeMap::new(),
             visual_start: 0,
             visual_epochs: VISUAL_EPOCHS,
@@ -672,6 +712,58 @@ impl Host {
         Ok(())
     }
 
+    /// Install the API 0.3 Pillar 1 (Phase 3A) engine bridge (`coop-net`).
+    pub fn set_phase3a_host(
+        &mut self,
+        adapter: Arc<dyn crate::phase3a::Phase3aHost>,
+    ) -> Result<()> {
+        ensure!(
+            self.mods.is_empty(),
+            "phase 3A host must be configured before loading mods"
+        );
+        ownership::lock(&self.scope).set_phase3a(adapter);
+        Ok(())
+    }
+
+    /// Install the API 0.3 Pillar 2 (Phase 3B) engine bridge (`world-builder`).
+    pub fn set_phase3b_host(
+        &mut self,
+        adapter: Arc<dyn crate::phase3b::Phase3bHost>,
+    ) -> Result<()> {
+        ensure!(
+            self.mods.is_empty(),
+            "phase 3B host must be configured before loading mods"
+        );
+        ownership::lock(&self.scope).set_phase3b(adapter);
+        Ok(())
+    }
+
+    /// Install the API 0.3 Pillar 3 (Phase 3C) engine bridge (`render-fx`).
+    pub fn set_phase3c_host(
+        &mut self,
+        adapter: Arc<dyn crate::phase3c::Phase3cHost>,
+    ) -> Result<()> {
+        ensure!(
+            self.mods.is_empty(),
+            "phase 3C host must be configured before loading mods"
+        );
+        ownership::lock(&self.scope).set_phase3c(adapter);
+        Ok(())
+    }
+
+    /// Install the API 0.3 Pillar 5 (Phase 3E) engine bridge (`anim-ik`).
+    pub fn set_phase3e_host(
+        &mut self,
+        adapter: Arc<dyn crate::phase3e::Phase3eHost>,
+    ) -> Result<()> {
+        ensure!(
+            self.mods.is_empty(),
+            "phase 3E host must be configured before loading mods"
+        );
+        ownership::lock(&self.scope).set_phase3e(adapter);
+        Ok(())
+    }
+
     /// Install the render adapter before loading any guest instances.
     pub fn set_visual_host(&mut self, adapter: Arc<dyn VisualHost>) -> Result<()> {
         ensure!(
@@ -722,10 +814,10 @@ impl Host {
             None if is_script_host => (script_host::component(engine)?, false),
             None => (Component::new(engine, bytes)?, false),
         };
-        // Trusted bundled script hosts import the unified 0.2 world and gate 0.2
+        // Trusted bundled script hosts import the unified 0.3 world and gate 0.2/0.3
         // APIs at runtime on `codemod.api-version()` (with host defense-in-depth).
         // Untrusted Wasm components are strictly checked against their manifest API.
-        let import_api = if is_script_host { ApiVersion::V02 } else { api };
+        let import_api = if is_script_host { ApiVersion::V03 } else { api };
         let ty = component.component_type();
         let mut imports = Vec::new();
         let mut legacy_remove = false;
@@ -834,17 +926,27 @@ impl Host {
                         .map_err(|e| e.context("validate code-mod lifecycle exports"))?,
                 )
             }
-            (ApiVersion::V02, false) | (_, true) => {
-                let linker = if is_script_host {
-                    &self.script_linker_v02
-                } else {
-                    &self.linker_v02
-                };
-                let pre = linker
+            (ApiVersion::V02, false) => {
+                let pre = self
+                    .linker_v02
                     .instantiate_pre(&component)
                     .map_err(|e| e.context("link component imports"))?;
                 Prepared::V02(
                     v02::CodeModHostV02Pre::new(pre)
+                        .map_err(|e| e.context("validate code-mod lifecycle exports"))?,
+                )
+            }
+            (ApiVersion::V03, _) | (ApiVersion::V01 | ApiVersion::V02, true) => {
+                let linker = if is_script_host {
+                    &self.script_linker_v03
+                } else {
+                    &self.linker_v03
+                };
+                let pre = linker
+                    .instantiate_pre(&component)
+                    .map_err(|e| e.context("link component imports"))?;
+                Prepared::V03(
+                    v03::CodeModHostV03Pre::new(pre)
                         .map_err(|e| e.context("validate code-mod lifecycle exports"))?,
                 )
             }
@@ -935,13 +1037,13 @@ impl Host {
                     .packages
                     .get(id)
                     .context("package missing from discovery")?;
-                for r in &package.manifest.load.requires {
+                for (dep_id, dep_req) in package.manifest.required_dependencies() {
                     let loaded = self.loaded.read().unwrap();
                     let valid = loaded
-                        .get(&r.id)
+                        .get(dep_id)
                         .and_then(|s| Version::parse(s).ok())
-                        .is_some_and(|v| r.version.matches(&v));
-                    ensure!(valid, "requirement {} {} did not load", r.id, r.version);
+                        .is_some_and(|v| dep_req.matches(&v));
+                    ensure!(valid, "requirement {dep_id} {dep_req} did not load");
                 }
                 let source = script_host::PackageSource::read(package, vfs)?;
                 let reactivate = self.mods.iter().any(|module| module.id == *id && module.gameplay.is_none());
@@ -1056,6 +1158,7 @@ impl Host {
             }
             drop(old_visual);
             self.loaded.write().unwrap().remove(id);
+            self.loaded_api.write().unwrap().remove(id);
             self.registry.remove_mod(index);
         }
         let total = Arc::new(MemoryBudget {
@@ -1063,10 +1166,15 @@ impl Host {
             cap: manifest.limits.memory_bytes(),
         });
         let visual = Arc::new(VisualSlot::default());
+        let api_version = manifest.api_version()?;
         self.loaded
             .write()
             .unwrap()
             .insert(id.clone(), manifest.version.to_string());
+        self.loaded_api
+            .write()
+            .unwrap()
+            .insert(id.clone(), api_version);
         let gameplay = contain_host_panic(|| {
             self.instantiate(
                 &pre,
@@ -1093,6 +1201,7 @@ impl Host {
             Ok(gameplay) => gameplay,
             Err(e) => {
                 self.loaded.write().unwrap().remove(id);
+                self.loaded_api.write().unwrap().remove(id);
                 self.registry.remove_mod(index);
                 if let Some(game) = game {
                     game.code_mod_purge_boxes(instance_id);
@@ -1220,6 +1329,7 @@ impl Host {
                     .then(|| visual::State::new(self.visual_host.clone(), id.clone())),
                 rng,
                 loaded: Arc::clone(&self.loaded),
+                loaded_api: Arc::clone(&self.loaded_api),
                 bridge: bridge.clone(),
                 permissions: manifest.permissions.clone(),
                 prefix: manifest.function_prefix.clone(),
@@ -1261,6 +1371,14 @@ impl Host {
             .transpose()?;
         let on_event_v02 = instance
             .get_func(&mut store, "on-event-v02")
+            .map(|f| f.typed(&store))
+            .transpose()?;
+        let on_event_v03 = instance
+            .get_func(&mut store, "on-event-v03")
+            .map(|f| f.typed(&store))
+            .transpose()?;
+        let on_interop_call = instance
+            .get_func(&mut store, "on-interop-call")
             .map(|f| f.typed(&store))
             .transpose()?;
         let on_pre_damage = instance
@@ -1331,6 +1449,8 @@ impl Host {
             call_function,
             on_event,
             on_event_v02,
+            on_event_v03,
+            on_interop_call,
             on_pre_damage,
             on_dialogue_choice,
             on_hook,
@@ -1346,18 +1466,13 @@ impl Host {
     pub fn reload_in_game(&mut self, package: &Package, game: &mut Game<'_>) -> Result<()> {
         self.purge_faulted_boxes(Some(game));
         let manifest = &package.manifest;
-        for requirement in &manifest.load.requires {
+        for (dep_id, dep_req) in manifest.required_dependencies() {
             let loaded = self.loaded.read().unwrap();
             let valid = loaded
-                .get(&requirement.id)
+                .get(dep_id)
                 .and_then(|version| Version::parse(version).ok())
-                .is_some_and(|version| requirement.version.matches(&version));
-            ensure!(
-                valid,
-                "requirement {} {} did not load",
-                requirement.id,
-                requirement.version
-            );
+                .is_some_and(|version| dep_req.matches(&version));
+            ensure!(valid, "requirement {dep_id} {dep_req} did not load");
         }
         let ini = self.config_home.as_deref().map(crate::config::overrides).unwrap_or_default();
         let source = script_host::PackageSource::read(package, None)?;
@@ -1462,6 +1577,78 @@ impl Host {
                 index,
                 game.as_deref_mut(),
                 GuestCall::EventV02(wit_event.clone()),
+            );
+        }
+    }
+
+    /// Deliver one API 0.3 (`events-v03`) event to subscribed API 0.3 mods.
+    pub fn dispatch_event_v03(
+        &mut self,
+        game: Option<&mut Game<'_>>,
+        event: crate::phase3a::EventV03,
+    ) {
+        if !self.call_stack.is_empty() {
+            return;
+        }
+        let kind_bit = event.kind().bit();
+        let is_interop_topic = matches!(event, crate::phase3a::EventV03::InteropTopic { .. });
+        let target_mod_id = event.target_mod_id().map(str::to_owned);
+        let wit_event = v03::to_wit_event_v03(&event);
+        let mut game = game;
+        for index in 0..self.mods.len() {
+            let Some(tier) = self.mods[index].gameplay.as_ref() else {
+                continue;
+            };
+            if tier.on_event_v03.is_none() {
+                continue;
+            }
+            let data = tier.store.data();
+            if data.api < ApiVersion::V03 || !data.permissions.contains("events") {
+                continue;
+            }
+            if is_interop_topic && !data.permissions.contains("interop.call") {
+                continue;
+            }
+            if let Some(ref owner_mod) = target_mod_id {
+                if &data.id != owner_mod {
+                    continue;
+                }
+            }
+            if (data.extensions.events_v03_mask & kind_bit) == 0 {
+                continue;
+            }
+            let _ = self.run_gameplay(
+                index,
+                game.as_deref_mut(),
+                GuestCall::EventV03(wit_event.clone()),
+            );
+        }
+    }
+
+    /// Drain committed interop pub-sub topic deliveries and deliver each to its
+    /// subscribed API 0.3 mod (`events` + `interop.call`).
+    pub fn drain_interop_topic_events(&mut self, mut game: Option<&mut Game<'_>>) {
+        if !self.call_stack.is_empty() {
+            return;
+        }
+        let deliveries = ownership::lock(&self.scope).drain_interop_topics();
+        for delivery in deliveries {
+            let still_subscribed = ownership::lock(&self.scope).interop().is_subscribed(
+                &delivery.subscriber_mod_id,
+                &delivery.publisher_mod_id,
+                &delivery.topic,
+            );
+            if !still_subscribed {
+                continue;
+            }
+            self.dispatch_event_v03(
+                game.as_deref_mut(),
+                crate::phase3a::EventV03::InteropTopic {
+                    subscriber_mod_id: delivery.subscriber_mod_id,
+                    publisher_mod_id: delivery.publisher_mod_id,
+                    topic: delivery.topic,
+                    payload: delivery.payload,
+                },
             );
         }
     }
@@ -1591,6 +1778,7 @@ impl Host {
 
     pub fn gameplay_frame(&mut self, game: &mut Game<'_>) {
         self.run_stage(game, || GuestCall::Tick);
+        self.drain_interop_topic_events(Some(game));
     }
 
     fn run_stage(&mut self, game: &mut Game<'_>, call: impl Fn() -> GuestCall<'static>) {
@@ -1720,6 +1908,7 @@ impl Host {
         self.registry = Registry::default();
         self.ticker = None;
         self.loaded.write().unwrap().clear();
+        self.loaded_api.write().unwrap().clear();
     }
 
     fn lifecycle_call(
@@ -1850,6 +2039,222 @@ impl Host {
         }
     }
 
+    /// Synchronous re-entrant cross-mod RPC (`mod-interop.call-mod`).
+    /// Enforces call-stack cycle rejection, max depth (`<= 8`), fuel carving,
+    /// and transactional rollback / trap containment on the callee.
+    pub(super) fn invoke_interop_call(
+        &mut self,
+        caller_mod_id: String,
+        target_mod_id: String,
+        fn_name: String,
+        payload: Vec<u8>,
+        callee_fuel_budget: u64,
+        game: Option<&mut Game<'_>>,
+    ) -> (std::result::Result<Vec<u8>, types::Error>, u64) {
+        if caller_mod_id == target_mod_id {
+            return (
+                Err(gameplay::error(
+                    ErrorCode::Denied,
+                    "interop call-mod cannot call itself",
+                )),
+                0,
+            );
+        }
+        if self.interop_call_stack.len() >= crate::phase3d::MAX_INTEROP_CALL_DEPTH {
+            return (
+                Err(gameplay::error(
+                    ErrorCode::Denied,
+                    format!(
+                        "interop call depth limit ({}) exceeded",
+                        crate::phase3d::MAX_INTEROP_CALL_DEPTH
+                    ),
+                )),
+                0,
+            );
+        }
+        if self.interop_root_caller.as_deref() == Some(target_mod_id.as_str())
+            || self.interop_call_stack.iter().any(|id| id == &target_mod_id)
+        {
+            return (
+                Err(gameplay::error(
+                    ErrorCode::Denied,
+                    format!("interop call cycle detected involving {target_mod_id:?}"),
+                )),
+                0,
+            );
+        }
+        let Some(target_index) = self.mods.iter().position(|m| m.id == target_mod_id) else {
+            return (
+                Err(gameplay::error(
+                    ErrorCode::NotFound,
+                    format!("target mod {target_mod_id:?} is not loaded"),
+                )),
+                0,
+            );
+        };
+        if self.call_stack.contains(&target_index) {
+            return (
+                Err(gameplay::error(
+                    ErrorCode::Denied,
+                    format!("interop call cycle detected involving {target_mod_id:?}"),
+                )),
+                0,
+            );
+        }
+        let has_export = ownership::lock(&self.scope)
+            .interop()
+            .has_export(&target_mod_id, &fn_name);
+        if !has_export {
+            return (
+                Err(gameplay::error(
+                    ErrorCode::NotFound,
+                    format!("mod {target_mod_id:?} does not export {fn_name:?}"),
+                )),
+                0,
+            );
+        }
+        let Some(tier_ref) = self.mods[target_index].gameplay.as_ref() else {
+            return (
+                Err(gameplay::error(
+                    ErrorCode::NotFound,
+                    format!("target mod {target_mod_id:?} gameplay store is unavailable"),
+                )),
+                0,
+            );
+        };
+        if tier_ref.store.data().api < ApiVersion::V03 || tier_ref.on_interop_call.is_none() {
+            return (
+                Err(gameplay::error(
+                    ErrorCode::NotFound,
+                    format!("target mod {target_mod_id:?} does not export on-interop-call"),
+                )),
+                0,
+            );
+        }
+        if !tier_ref.store.data().permissions.contains("interop.export") {
+            return (
+                Err(gameplay::error(
+                    ErrorCode::Denied,
+                    format!("target mod {target_mod_id:?} lacks interop.export permission"),
+                )),
+                0,
+            );
+        }
+        let set_root = if self.interop_call_stack.is_empty() {
+            self.interop_root_caller = Some(caller_mod_id.clone());
+            true
+        } else {
+            false
+        };
+        self.interop_call_stack.push(target_mod_id.clone());
+        let outcome = self.run_interop_callee(
+            target_index,
+            game,
+            GuestCall::InteropCall {
+                caller_mod_id,
+                fn_name,
+                payload,
+            },
+            callee_fuel_budget,
+        );
+        self.interop_call_stack.pop();
+        if set_root {
+            self.interop_root_caller = None;
+        }
+        outcome
+    }
+
+    fn run_interop_callee(
+        &mut self,
+        index: usize,
+        mut game: Option<&mut Game<'_>>,
+        call: GuestCall<'_>,
+        budget: u64,
+    ) -> (std::result::Result<Vec<u8>, types::Error>, u64) {
+        let Some(mut tier) = self.mods[index].gameplay.take() else {
+            return (
+                Err(gameplay::error(
+                    ErrorCode::NotFound,
+                    "callee gameplay instance is unavailable",
+                )),
+                0,
+            );
+        };
+        tier.set_time(self.time);
+        let mut running = GameplayStore {
+            frame: CallFrame::new(self, index),
+            index,
+            tier: Some(tier),
+        };
+        let tier = running.tier.as_mut().expect("running tier");
+        let start = Instant::now();
+        let result = contain_host_panic(|| {
+            tier.store.set_fuel(budget)?;
+            ensure!(budget != 0, "interop callee fuel exhausted");
+            let bridge = tier.store.data().bridge.clone();
+            tier.store.data_mut().in_hook = false;
+            tier.store.data_mut().in_shutdown = false;
+            tier.store.data().scope.begin();
+            let output = bridge.drive(running.frame.host, game.as_deref_mut(), call.run(tier))?;
+            Ok(output)
+        });
+        let used = budget.saturating_sub(tier.store.get_fuel().unwrap_or(0));
+        let module = &mut running.frame.host.mods[index];
+        module.frame_fuel = module.frame_fuel.saturating_sub(used);
+        module.frame_time += start.elapsed();
+        match result {
+            Ok(bridge::GuestOutput::InteropCall(Ok(bytes))) => {
+                if let Err(msg) =
+                    crate::phase3d::validate_interop_payload("call-mod return", &bytes)
+                {
+                    tier.store.data().scope.rollback();
+                    module.gameplay = running.tier.take();
+                    return (Err(gameplay::error(ErrorCode::Failed, msg)), used);
+                }
+                tier.store.data().scope.commit();
+                module.gameplay = running.tier.take();
+                (Ok(bytes), used)
+            }
+            Ok(bridge::GuestOutput::InteropCall(Err(guest_err))) => {
+                tier.store.data().scope.rollback();
+                module.gameplay = running.tier.take();
+                (Err(guest_err), used)
+            }
+            Ok(_) => {
+                tier.store.data().scope.rollback();
+                module.gameplay = running.tier.take();
+                (
+                    Err(gameplay::error(
+                        ErrorCode::Failed,
+                        "unexpected output from on-interop-call",
+                    )),
+                    used,
+                )
+            }
+            Err(e) => {
+                tracing::error!(
+                    "codemod[{}]: interop callee stopped after {used} fuel: {e:?}",
+                    module.id
+                );
+                let message = game.as_ref().map(|_| {
+                    format!("Code mod {} stopped. See the log.", module.name)
+                });
+                drop(running);
+                self.purge_faulted_boxes(game.as_deref_mut());
+                if let (Some(game), Some(message)) = (game, message) {
+                    game.code_mod_show_message(message);
+                }
+                (
+                    Err(gameplay::error(
+                        ErrorCode::Failed,
+                        format!("interop callee trapped: {e}"),
+                    )),
+                    used,
+                )
+            }
+        }
+    }
+
     fn run_gameplay(
         &mut self,
         index: usize,
@@ -1959,12 +2364,17 @@ impl Host {
     }
 }
 
+type InteropCallFunc =
+    TypedFunc<(String, String, Vec<u8>), (std::result::Result<Vec<u8>, types::Error>,)>;
+
 struct Tier {
     store: Store<Data>,
     bindings: CodeModHost,
     on_visual_tick: Option<TypedFunc<(f32,), ()>>,
     on_event: Option<TypedFunc<(nvforever::api::events::Event,), ()>>,
     on_event_v02: Option<TypedFunc<(v02::events_v02::EventV02,), ()>>,
+    on_event_v03: Option<TypedFunc<(v03::events_v03::EventV03,), ()>>,
+    on_interop_call: Option<InteropCallFunc>,
     on_pre_damage: Option<
         TypedFunc<
             (v02::combat_pipeline::PreDamageEvent,),
@@ -2050,6 +2460,18 @@ mod phase2c_tests;
 mod phase2c1_tests;
 #[cfg(test)]
 mod phase2d_tests;
+
+#[cfg(test)]
+mod phase3a_tests;
+#[cfg(test)]
+mod phase3b_tests;
+#[cfg(test)]
+mod phase3c_tests;
+
+#[cfg(test)]
+mod phase3d_tests;
+#[cfg(test)]
+mod phase3e_tests;
 
 #[cfg(test)]
 mod tests;
