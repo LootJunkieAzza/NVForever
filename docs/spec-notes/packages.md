@@ -429,20 +429,21 @@ location, in cell (radius ignored), near reference; the radius is editable.
   - **Do Not Control Target Movement** off: with a trigger location the target "will
     walk towards that location when the dialogue package starts", without one it "will
     stand still and wait for the actor to reach the activation distance". NVForever
-    walks the player for case 2 (a wait location of radius 0) with the flag off and
-    the player as the target: once the player is within the activate distance and in
-    the actor's sight but outside the trigger location (a box or a radius), the player
-    walks, at walking pace and with the movement keys set aside, to the nearest point
-    48 units inside the box (or within three quarters of the radius), and the
-    conversation opens there (`fnv_ai` `lead_player`, `Game::player_lead`, nvf-play
-    `dialogue_lead_walks`) [hypothesis: when the walk starts, its pace and where it
-    ends; observer check 186]. A walk that gets no nearer its point (8 units) for 1.5 s,
-    something solid in the way, ends and the actor talks where the player stands
-    (`fnv_ai::carry::LEAD_STUCK_SECONDS`) [our choice: the player is never held walking
-    into a wall]. A trigger location that is a cell, or a reference with
-    neither radius nor box, keeps the plain case 2. Within `LEAD_AGAIN_SECONDS` (30 s) of a conversation
-    from its Dialogue package the same actor does not walk the player in again; it
-    talks where the player stands [our choice, #3464; observer check 280]. Harland in
+    never walks the player [design: owner decision 2026-12-10, #7293: the flag is read
+    as moving an NPC target only; before, the player was walked into the trigger
+    location (#2465), and once took the player's controls for a 1,000-unit walk after
+    a fight]. For case 2 (a wait location of radius 0) with the flag off and the
+    player as the target, the actor waits instead: a player within the activate
+    distance but outside the trigger location (a box or a radius) is not greeted
+    until they step into it, and the conversation opens there; the wait is logged
+    once (`fnv_ai` `AiEvent::AwaitsTrigger`) [documented: the trigger location is
+    "where the target must be to trigger the actor to begin moving towards the target
+    to initiate dialogue"; hypothesis: that the original does not greet at the
+    activate distance first; observer check 186]. A trigger location that is a cell,
+    or a reference with neither radius nor box, keeps the plain case 2. Within
+    `TRIGGER_AGAIN_SECONDS` (30 s) of a conversation from its Dialogue package the
+    same actor does not wait for the trigger location again; it talks where the player
+    stands [our choice, #3464; observer check 280]. Harland in
     the REPCONN basement (REPCONHarlandDialogPackage 0x00080773: wait location the
     XMarker 0x0008F0C2 radius 0, trigger location the doorway trigger 0x00080775,
     activate distance 1200, its end script sets the trigger's `HarlandTalked` to 2) has
@@ -450,8 +451,8 @@ location, in cell (radius ignored), near reference; the radius is editable.
     the doorway: `OnTriggerEnter player` calls `HarlandREF.ResetAI` and sets
     `HarlandTalked` to 0 [observed: `fnvtool script decompile --form 0x0008F6FE`]. The
     package taken up afresh found the leaving player within 1200 units and outside the
-    doorway box, walked them back into it, greeted, and so on for every try: the player
-    could not leave. Scripts count on it: Paladin Ramos's "Follow me" (INFO
+    doorway box, walked them back into it (the walk of #2465, since removed), greeted,
+    and so on for every try: the player could not leave. Scripts count on it: Paladin Ramos's "Follow me" (INFO
     000A3CE0, HVRamosEntryDialogPackage, activate distance 300) disables the controls
     and leaves the escort to the OnTrigger block of HVRamosTargetDialogTrigger, which
     moves Ramos and the player to HiddenValley02 and gives the controls back only
@@ -598,6 +599,11 @@ normal package behavior"]:
     CMNY): it picks it up (the default activation); flora: it harvests it; furniture: it
     sits (or lies) on it; an actor, a container or anything else: it goes up to it (for a
     specific reference, within the target's distance);
+  - the player is looked for only by a package naming them (§10); one looking for NPCs or
+    "Actors: Any" (object types 14 / 28), or anything else, passes them over [hypothesis,
+    #7076: open. Whether the masters' four NPC and one Actors: Any Find packages mean the
+    player too is not recorded; an observer check settles it: run one with the player the
+    only living NPC in its search area and see whether the actor goes up to the player];
   - furniture another actor sits on, or is on its way to, is passed over, and the
     furniture it sets off to is kept for it, as for Use Item At (since 2026-11-08)
     [hypothesis, from an owner report: in Tale of Two Wastelands nobody looked to sit at
@@ -1256,7 +1262,12 @@ PLAYERLAYMINE 56; the other PLAYER… topics have none.
   actor within 1000 units [stand-in] with a line says PLAYERFIREWEAPON,
   PLAYERTHROWGRENADE or PLAYERLAYMINE, at most once per `fCommentOnPlayerActionsTimer`
   (60 s) for the area [hypothesis: the setting's meaning]. Walking actors react too. Log
-  `… comments on the player (<topic>, <d> units away)`.
+  `… comments on the player (<topic>, <d> units away)`. PLAYERINIRONSITES ("used when
+  the player has an actor in their iron sights" [documented: Topics Tab, spelled
+  PLAYERIRONSITES there]; 13 quests have lines for it [observed: FalloutNV.esm, #6981]):
+  when the player aims down a gun's sights and the crosshair's first reference at any
+  range is a new actor, that actor (not the nearest) says it if it is within 1000 units
+  and has a line, on the same timer [hypothesis: who speaks and the timer].
 - **Observe Combat Behavior** (the ObserveCombat topic: "actors in 'spectator' mode --
   watching a combat but not joining in" [documented: Misc Tab]): an actor within 1000
   units of the player and 1500 of a fighter (a resident in Combat, or the player while
