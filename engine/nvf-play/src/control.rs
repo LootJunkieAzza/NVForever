@@ -1026,9 +1026,17 @@ pub fn read_controls(
         _ => AimMode::Hold,
     };
     let weapon = combat.as_deref().and_then(crate::combat::Combat::player_weapon);
-    let gun = c.weapon_out && weapon.is_some() && !combat.as_deref().is_some_and(crate::combat::Combat::player_weapon_blocks);
-    let swapped = std::mem::replace(&mut *aim_weapon, weapon) != weapon;
-    let can_hold = c.weapon_out && !swapping && !swapped && !c.sprint_held && !c.wheel && !vats.as_deref().is_some_and(crate::vats_mode::VatsMode::holds_input);
+    // The player's tweak "aiming draws the weapon" draws it below on this frame's aim, so a
+    // weapon a new press of Block will draw counts as out: that press is the toggling press.
+    // Only a new press: a weapon put away drops a toggled aim, it is not drawn again.
+    let draws = held && !c.aim_held && !c.weapon_out && !swapping && tweaks.as_ref().is_some_and(|t| t.aiming_draws_weapon);
+    let out = c.weapon_out || draws;
+    let gun = out && weapon.is_some() && !combat.as_deref().is_some_and(crate::combat::Combat::player_weapon_blocks);
+    // A weapon put in the hands from none (the fists, or the first frame) is no swap: there
+    // was no gun's aim to drop.
+    let before = std::mem::replace(&mut *aim_weapon, weapon);
+    let swapped = before.is_some() && before != weapon;
+    let can_hold = out && !swapping && !swapped && !c.sprint_held && !c.wheel && !vats.as_deref().is_some_and(crate::vats_mode::VatsMode::holds_input);
     let was_latched = c.aim_latched;
     (c.aiming, c.aim_latched) = aim_step(mode, held, c.aim_held, c.aim_latched, gun, can_hold);
     c.aim_held = held;
@@ -1824,6 +1832,54 @@ mod tests {
         let mut c = PlayerControl { aiming: true, aim_latched: true, ..default() };
         c.cancel_input_holds();
         assert!(!c.aiming && !c.aim_latched && c.aim_held);
+    }
+
+    /// #5952 (review): with Toggle and the tweak "aiming draws the weapon", the press of Block
+    /// that draws a gun is the toggling press: the aim stays up while Block is held, after it
+    /// is let go, and the next press stops it. A toggled aim dropped by holstering is not drawn
+    /// again.
+    #[test]
+    fn the_press_that_draws_a_gun_through_the_tweak_toggles_the_aim() {
+        let mut app = app();
+        app.insert_resource(AimMode::Toggle)
+            .insert_resource(crate::combat::Combat::for_test_sighted_gun(fnv_sim::FormId(5), 55.0))
+            .insert_resource(crate::tweaks::TweakSettings { aiming_draws_weapon: true, ..default() });
+        app.update();
+        assert!(!control(&app).weapon_out && !control(&app).aiming);
+        let set_block = |app: &mut App, down: bool| {
+            let mut m = app.world_mut().resource_mut::<ButtonInput<MouseButton>>();
+            m.clear();
+            if down { m.press(MouseButton::Right) } else { m.release(MouseButton::Right) }
+        };
+        // The press draws the gun and aims; Block held on: the aim stays up.
+        set_block(&mut app, true);
+        for frame in 0..4 {
+            app.update();
+            let c = control(&app);
+            assert!(c.weapon_out && c.aiming && c.aim_latched, "frame {frame} of the hold: {c:?}");
+            app.world_mut().resource_mut::<ButtonInput<MouseButton>>().clear();
+        }
+        // Let go: still aiming (toggled).
+        set_block(&mut app, false);
+        app.update();
+        assert!(control(&app).aiming && control(&app).aim_latched);
+        // The next press stops it.
+        set_block(&mut app, true);
+        app.update();
+        assert!(!control(&app).aiming && !control(&app).aim_latched);
+        set_block(&mut app, false);
+        app.update();
+        assert!(!control(&app).aiming);
+        // Toggled on again, then the weapon put away: the aim drops and the gun stays away.
+        set_block(&mut app, true);
+        app.update();
+        set_block(&mut app, false);
+        app.update();
+        assert!(control(&app).aiming);
+        app.world_mut().resource_mut::<PlayerControl>().weapon_out = false;
+        app.update();
+        let c = control(&app);
+        assert!(!c.weapon_out && !c.aiming && !c.aim_latched, "{c:?}");
     }
     include!("control/toggle_pov_tests.rs");
     use std::f32::consts::FRAC_PI_2;
