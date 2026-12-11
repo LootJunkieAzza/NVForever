@@ -17447,8 +17447,8 @@ env = { NVFOREVER_HOME = "controls-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
 run_seconds = 12
 expect = [
-  # 158 lines: the Vanity Camera control adds two INI lines (#6799).
-  { re = 'controls: 158 of 158 line\(s\) read from .*NVForever\.ini, 3 changed: Activate E -> F, Jump Space -> J, Toggle POV F, Middle Mouse -> E, Middle Mouse; input device Keyboard and Mouse', label = "the stored keys are bound at the start (the INI also lists the input device and the controller's buttons)" },
+  # 160 lines: Pixel Velocity Match adds two INI lines (on top of Vanity Camera #6799).
+  { re = 'controls: 160 of 160 line\(s\) read from .*NVForever\.ini, 3 changed: Activate E -> F, Jump Space -> J, Toggle POV F, Middle Mouse -> E, Middle Mouse; input device Keyboard and Mouse', label = "the stored keys are bound at the start (the INI also lists the input device and the controller's buttons)" },
 ]
 
 [[scenario]]
@@ -18110,8 +18110,8 @@ env = { NVFOREVER_HOME = "controller-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
 run_seconds = 12
 expect = [
-  # 158 lines: the Vanity Camera control adds two INI lines (#6799).
-  { re = 'controls: 158 of 158 line\(s\) read from .*NVForever\.ini, 4 changed: Input Device Controller, \[Controller\] Jump Y -> RB, \[Controller\] Vats RB -> Y, \[Controller\] Rumble 0; input device Controller', label = "the stored device, buttons and Rumble off are taken at the start" },
+  # 160 lines: Pixel Velocity Match adds two INI lines (on top of Vanity Camera #6799).
+  { re = 'controls: 160 of 160 line\(s\) read from .*NVForever\.ini, 4 changed: Input Device Controller, \[Controller\] Jump Y -> RB, \[Controller\] Vats RB -> Y, \[Controller\] Rumble 0; input device Controller', label = "the stored device, buttons and Rumble off are taken at the start" },
 ]
 
 [[scenario]]
@@ -18185,8 +18185,35 @@ env = { NVFOREVER_HOME = "look-sensitivity-home", NVF_PLAY_TEST_SCRIPT_MENUS = "
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
 run_seconds = 12
 expect = [
-  # 158 lines: the Vanity Camera control adds two INI lines (#6799).
-  { re = 'controls: 158 of 158 line\(s\) read from .*NVForever\.ini, 8 changed: Invert Y 1, Mouse Sensitivity 0\.003, Input Device Controller, \[Controller\] Stick Sensitivity 0\.5, Mouse Vertical Sensitivity 0\.8, \[Controller\] Stick Vertical Sensitivity 1\.2, Mouse Aim Sensitivity 0\.6, \[Controller\] Stick Aim Sensitivity 1\.5; input device Controller', label = "the stored Invert Y, the two sensitivities, the two vertical sensitivities (#2201) and the two aim sensitivities are taken at the start" },
+  # 160 lines: Pixel Velocity Match adds two INI lines (on top of Vanity Camera #6799).
+  { re = 'controls: 160 of 160 line\(s\) read from .*NVForever\.ini, 8 changed: Invert Y 1, Mouse Sensitivity 0\.003, Input Device Controller, \[Controller\] Stick Sensitivity 0\.5, Mouse Vertical Sensitivity 0\.8, \[Controller\] Stick Vertical Sensitivity 1\.2, Mouse Aim Sensitivity 0\.6, \[Controller\] Stick Aim Sensitivity 1\.5; input device Controller', label = "the stored Invert Y, the two sensitivities, the two vertical sensitivities (#2201) and the two aim sensitivities are taken at the start" },
+]
+
+[[scenario]]
+name = "aim-pixel-velocity-write"
+source = "Pixel Velocity Match (Monitor Distance 0% dead-center pixel velocity scaling while aiming, engine/nvf-play/src/aim_zoom.rs, bindings.rs, pause.rs, player.rs): toggling Pixel Velocity Match on disables Aim Sensitivity for that device and keeps mouse and stick toggles apart; first half of a round trip (aim-pixel-velocity-read starts in the same home)"
+areas = ["main-menu", "save"]
+paths = ["engine/nvf-play/src/aim_zoom.rs", "engine/nvf-play/src/bindings.rs", "engine/nvf-play/src/pause.rs", "engine/nvf-play/src/player.rs", "engine/nvf-play/src/settings_view.rs", "crates/nvf-settings-layout/src/lib.rs"]
+env = { NVFOREVER_HOME = "aim-pixel-velocity-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "10:17", NVF_PLAY_TEST_SETTINGS = "10.5:controls,11:device:Keyboard and Mouse,11.5:aim-pixel-velocity:1,12.5:aim-sensitivity:60,13.5:device:Controller,14.5:aim-pixel-velocity:1" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
+run_seconds = 19
+expect = [
+  { text = "controls: mouse aim pixel velocity match on", label = "Pixel Velocity Match turns on for keyboard and mouse" },
+  { text = "test aid NVF_PLAY_TEST_SETTINGS: aim-sensitivity is greyed now (Match Hip-Fire Speed is on.): not changed", label = "Aim Sensitivity is greyed out and unchanged while Match Hip-Fire Speed is on" },
+  { text = "controls: stick aim pixel velocity match on", label = "Pixel Velocity Match turns on independently for controller" },
+]
+order = [["controls: mouse aim pixel velocity match on", "test aid NVF_PLAY_TEST_SETTINGS: aim-sensitivity is greyed now (Match Hip-Fire Speed is on.): not changed", "controls: input device Controller", "controls: stick aim pixel velocity match on"]]
+
+[[scenario]]
+name = "aim-pixel-velocity-read"
+source = "second half of the Pixel Velocity Match round trip: a new start in aim-pixel-velocity-write's home loads both stored Pixel Velocity Match toggles from NVForever.ini"
+areas = ["main-menu", "save"]
+paths = ["engine/nvf-play/src/bindings.rs"]
+env = { NVFOREVER_HOME = "aim-pixel-velocity-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
+run_seconds = 12
+expect = [
+  { re = 'controls: 160 of 160 line\(s\) read from .*NVForever\.ini, 3 changed: Input Device Controller, Mouse Aim Pixel Velocity Match 1, \[Controller\] Stick Aim Pixel Velocity Match 1; input device Controller', label = "both stored Pixel Velocity Match toggles are read back at start" },
 ]
 
 [[scenario]]
