@@ -522,6 +522,31 @@ fn a_pile_tilts_to_the_ground_it_lies_on() {
     assert!(up[0] > 0.0 && up[1].abs() < 1e-4, "{up:?}");
 }
 
+/// Only a pile's heading counts: tilting a tilted pile to the same ground gives the same
+/// pose, so a grounded pile saved and loaded is not tilted further; a tilted pile on level
+/// ground lies level (#7150).
+#[test]
+fn tilting_a_pile_again_gives_the_same_pose() {
+    use crate::phys::pile_tilt;
+    let same = |a: [f32; 3], b: [f32; 3]| max_diff(&ref_rotation(a), &ref_rotation(b)) < 1e-4;
+    let a = 20f32.to_radians();
+    for n in [[a.sin() * 0.6, a.sin() * 0.8, a.cos()], [0.98, 0.0, 0.2], [0.0, -0.3, 0.95]] {
+        for made in [[0.0, 0.0, 1.2], [0.0, 0.0, -2.9], [0.2, -0.1, 0.4]] {
+            let once = pile_tilt(made, n);
+            let twice = pile_tilt(once, n);
+            assert!(same(once, twice), "{made:?} on {n:?}: {once:?} then {twice:?}");
+            assert!(same(pile_tilt(twice, n), once));
+        }
+    }
+    // Made leaning, on level ground: level, its heading kept.
+    let level = pile_tilt([0.2, -0.1, 0.4], [0.0, 0.0, 1.0]);
+    let up = up_of(level);
+    assert!(up[2] > 1.0 - 1e-5, "{up:?}");
+    let (m0, m1) = (ref_rotation([0.2, -0.1, 0.4]), ref_rotation(level));
+    let (f0, f1) = ([m0[1], m0[4]], [m1[1], m1[4]]);
+    assert!((f0[0] * f1[1] - f0[1] * f1[0]).abs() < 0.05 && f0[0] * f1[0] + f0[1] * f1[1] > 0.0, "heading kept: {f0:?} {f1:?}");
+}
+
 /// An ash or goo pile is put on the ground under it, on the bare surface and tilted to
 /// it, and given back to the simulation; with nothing under it, it stays (#7150).
 #[test]
@@ -548,6 +573,11 @@ fn a_pile_is_put_on_the_ground_under_it() {
     // Nothing under it within reach: none.
     assert_eq!(phys.pile_on_ground(DROPPED, [100.0, 100.0, top + PILE_GROUND_BELOW + 50.0], [0.0; 3]), None);
     assert_eq!(phys.pile_on_ground(DROPPED, [5000.0, 100.0, 0.0], [0.0; 3]), None);
+    // Grounded again (a save loaded: a new physics state sees the saved pose): the same pose.
+    let (pos, rot) = phys.pile_on_ground(DROPPED, [100.0, 100.0, top + 40.0], [0.0, 0.0, 0.7]).unwrap();
+    let (pos2, rot2) = phys.pile_on_ground(DROPPED, pos, rot).unwrap();
+    assert!((pos2[2] - pos[2]).abs() < 0.05 && pos2[0] == pos[0] && pos2[1] == pos[1], "{pos:?} then {pos2:?}");
+    assert!(max_diff(&ref_rotation(rot), &ref_rotation(rot2)) < 1e-4, "{rot:?} then {rot2:?}");
     // The simulation takes the place.
     let mut sim = world_with(state(Some(CELL_00), [100.0, 100.0, top + 40.0]));
     let (pos, rot) = phys.pile_on_ground(DROPPED, [100.0, 100.0, top + 40.0], [0.0; 3]).unwrap();

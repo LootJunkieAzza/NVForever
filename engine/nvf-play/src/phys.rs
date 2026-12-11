@@ -533,26 +533,44 @@ pub const PILE_MOST_TILT: f32 = 0.70;
 
 /// The angles of a pile made at angles `rot` that lies on ground whose surface normal is
 /// `normal`: turned so its up axis is the normal (tilted at most [`PILE_MOST_TILT`]),
-/// keeping its heading. Level or unusable ground (a normal pointing down, or none) leaves
-/// `rot` as it is.
+/// keeping its heading. Only the heading of `rot` counts: a tilt it already has (a pile
+/// grounded before, its pose saved and loaded again) is taken off first, so grounding a
+/// pile again gives the same pose (#7150). Unusable ground (a normal pointing down, or
+/// none) leaves `rot` as it is; level ground leaves a level pile as it is.
 pub fn pile_tilt(rot: [f32; 3], normal: [f32; 3]) -> [f32; 3] {
     let len = normal.iter().map(|v| v * v).sum::<f32>().sqrt();
     if !len.is_finite() || len < 1e-6 || normal[2] <= 0.0 {
         return rot;
     }
     let n = normal.map(|v| v / len);
-    // The axis turning straight up onto the normal: up × n.
+    let made = ref_rotation(rot);
+    // The turn taking its up axis back to straight up: the heading alone is left.
+    let level = up_onto([made[2], made[5], made[8]], f32::INFINITY).map(|t| fnv_world::transform::transpose(&t));
+    let tilt = up_onto(n, PILE_MOST_TILT);
+    if level.is_none() && tilt.is_none() {
+        return rot;
+    }
+    let heading = level.map_or(made, |l| fnv_world::transform::mul(&l, &made));
+    ref_angles(&tilt.map_or(heading, |t| fnv_world::transform::mul(&t, &heading)))
+}
+
+/// The turn about a level axis taking straight up onto the unit vector `n`, at most `most`
+/// radians; `None` when `n` is (about) straight up or points down.
+fn up_onto(n: [f32; 3], most: f32) -> Option<fnv_world::transform::Mat3> {
+    if n[2] <= 0.0 {
+        return None;
+    }
+    // The axis turning straight up onto n: up × n.
     let k = [-n[1], n[0]];
     let s = (k[0] * k[0] + k[1] * k[1]).sqrt();
     if s < 1e-6 {
-        return rot;
+        return None;
     }
     let k = [k[0] / s, k[1] / s];
-    let (st, ct) = s.atan2(n[2]).min(PILE_MOST_TILT).sin_cos();
+    let (st, ct) = s.atan2(n[2]).min(most).sin_cos();
     let c = 1.0 - ct;
     // Rodrigues' formula for the axis (k0, k1, 0), row-major, rotating column vectors.
-    let tilt = [ct + c * k[0] * k[0], c * k[0] * k[1], st * k[1], c * k[0] * k[1], ct + c * k[1] * k[1], -st * k[0], -st * k[1], st * k[0], ct];
-    ref_angles(&fnv_world::transform::mul(&tilt, &ref_rotation(rot)))
+    Some([ct + c * k[0] * k[0], c * k[0] * k[1], st * k[1], c * k[0] * k[1], ct + c * k[1] * k[1], -st * k[0], -st * k[1], st * k[0], ct])
 }
 
 /// How far a dropped item's box is kept from a wall between it and where it was dropped
