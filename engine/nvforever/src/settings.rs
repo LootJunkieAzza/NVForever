@@ -4306,7 +4306,7 @@ dlss-model=Preset K
     }
 
     /// #7403: the contrast is kept in the INI by its key (the slider's part) and read back at
-    /// the start, taken to its step.
+    /// the start (0.7 is a step; the snapping of an off-step value is tested in terrain.rs).
     #[test]
     fn the_terrain_parallax_contrast_is_kept_in_the_ini() {
         use crate::terrain::TerrainParallaxContrast;

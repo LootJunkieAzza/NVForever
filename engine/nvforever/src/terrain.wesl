@@ -477,7 +477,7 @@ const PARALLAX_CONTRAST_GAIN: f32 = 2.0;
 
 // The height `h` (1 the top, 0 the deepest) as the march reads it at the contrast row's part
 // `s`: 1 - (1 - h)^(1 + PARALLAX_CONTRAST_GAIN x s). 0 and 1 stay; every height between is
-// raised, the more the lower it is, so the tops widen at the surface and the cracks keep their
+// raised (most around the middle), so the tops widen at the surface and the cracks keep their
 // full depth over a narrower floor with steeper walls; nothing is drawn deeper than at 0. At
 // s = 0 the select returns `h` itself, bit for bit (terrain.rs `parallax_contrast_height`, its
 // CPU statement). Arithmetic on a height already read: no texture read of its own.

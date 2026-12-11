@@ -605,7 +605,7 @@ impl TerrainParallaxDepth {
 /// 100 % in steps of 10 %), 0 by default: each height read as it is, the picture without the
 /// row. Above 0 the march reads a height h (1 the top, 0 the deepest) as
 /// 1 - (1 - h)^(1 + [`PARALLAX_CONTRAST_GAIN`] x s) (terrain.wesl `parallax_contrast_height`):
-/// 0 and 1 stay where they are, every height between is raised, the more the lower it is, so
+/// 0 and 1 stay where they are, every height between is raised (most around the middle of the range), so
 /// the tops widen at the surface and the cracks keep their full depth over a narrower floor
 /// with steeper walls; nothing is drawn deeper than at 0 %. Kept apart from `Graphics` as
 /// [`TerrainParallaxDepth`] is; each folded material keeps its own copy
@@ -871,7 +871,7 @@ fn add_switch_systems(app: &mut App) {
         .add_systems(Last, (|mut edits: ResMut<ParallaxEdits>| edits.0.clear(), release_terrain_materials));
 }
 
-/// The folded materials [`sync_parallax`] (and [`sync_parallax_depth`], [`sync_alpha_heights`])
+/// The folded materials [`sync_parallax`] (and [`sync_parallax_depth`], [`sync_parallax_contrast`], [`sync_alpha_heights`])
 /// edited this frame, one count per edit. The mesh
 /// terrain blend's capture refresh passes over a material's Modified events only when they
 /// are no more than these and the capture's inputs compare equal (terrain_surface.rs
