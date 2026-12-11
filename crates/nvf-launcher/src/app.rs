@@ -276,6 +276,9 @@ pub struct App {
     mod_notes: HashMap<String, String>,
     /// Each mod's install source line, from the last folder scan: the row's tooltip.
     mod_sources: HashMap<String, String>,
+    /// The `mod-order.txt` lines already logged as not a mod this run, so a reload does not
+    /// write the same line into `mods.log` again.
+    not_mods_logged: HashSet<String>,
     /// The mod table's optional columns: priority and plugin count. Both start hidden.
     mod_col_priority: bool,
     mod_col_plugins: bool,
@@ -942,6 +945,7 @@ impl App {
             folder_types: HashMap::new(),
             mod_notes: HashMap::new(),
             mod_sources: HashMap::new(),
+            not_mods_logged: HashSet::new(),
             mod_col_priority: false,
             mod_col_plugins: false,
             clashes: HashMap::new(),
@@ -2245,7 +2249,10 @@ fn mod_file_keys(folder: &Path) -> Vec<String> {
             }
             let Ok(rel) = path.strip_prefix(&root) else { continue };
             let key = rel.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
-            if !key.is_empty() {
+            // MO2's record of the mod at its top (`meta.ini`) is not a file for the game, so two
+            // mods installed by MO2 do not conflict over it [observed: an MO2-installed mod's
+            // folder holds one, docs/spec-notes/ext-jg-nif-camera.md]. One deeper down is kept.
+            if !key.is_empty() && !crate::modlist::is_mo2_meta(&key) {
                 out.push(key);
             }
         }
@@ -3726,6 +3733,12 @@ impl App {
         self.mods = std::fs::read_to_string(home.plugins_file()).ok().map(|t| plugins::PluginList::parse(&t));
         self.drop_gone_plugins();
         self.mod_rows = load_mod_rows(&home);
+        let listed = std::fs::read_to_string(home.root.join("mod-order.txt")).unwrap_or_default();
+        for row in fnv_install::mod_order::read_mod_order(&listed) {
+            if !row.separator && fnv_install::plugins::not_a_mod_folder(&row.name) && self.not_mods_logged.insert(row.name.to_ascii_lowercase()) {
+                self.log_mod(&format!("left {} out of the mod list: a folder the game writes or an asset folder, not a mod", row.name));
+            }
+        }
         self.mod_tags = std::fs::read_to_string(home.root.join(MOD_TAGS)).ok().map(|text| fnv_install::mod_tags::read_tags(&text)).unwrap_or_default();
         self.tools = std::fs::read_to_string(home.root.join(TOOLS)).ok().map(|text| tools::read_tools(&text)).unwrap_or_default();
         self.tool_acks = std::fs::read_to_string(home.root.join(TOOL_ACKS)).ok().map(|text| tools::read_acks(&text)).unwrap_or_default();
@@ -4319,7 +4332,7 @@ impl App {
         let files = self.overwrite_list.clone().unwrap_or_default();
         let total: u64 = files.iter().map(|(_, size)| *size).sum();
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Overwrite").small().color(theme::p().accent_text)).on_hover_text("Files the game or a tool wrote outside every mod. They beat the files of every mod in the list.");
+            ui.label(RichText::new("Overwrite").small().color(theme::p().accent_text)).on_hover_text("The launcher's overwrite folder. The game does not load it, so these files win over no mod until you make a mod from them.");
             let count = if files.len() == 1 { "1 file".to_string() } else { format!("{} files", files.len()) };
             ui.label(RichText::new(count).small().color(theme::p().weak));
             if total > 0 {
@@ -4337,19 +4350,19 @@ impl App {
             let can_make = !running && !files.is_empty();
             let make = ui.add_enabled(can_make, egui::Button::new("Make a mod from it"));
             let make = if can_make {
-                make.on_hover_text("Moves everything here into a new mod at the top of the list, where these files keep winning.")
+                make.on_hover_text("Moves everything here into a new mod at the bottom of the list, where its files win.")
             } else if running {
                 make.on_disabled_hover_text("The game is running.")
             } else {
                 make.on_disabled_hover_text("Nothing to move yet: Overwrite is empty.")
             };
             if make.clicked() {
-                self.make_mod_from_overwrite(0);
+                self.make_mod_from_overwrite(None);
             }
         });
         egui::ScrollArea::both().id_salt("overwrite-files").auto_shrink([false, false]).show(ui, |ui| {
             if files.is_empty() {
-                ui.label(RichText::new("Nothing here. Files a tool writes while the game runs show up here.").small().color(theme::p().weak));
+                ui.label(RichText::new("Nothing here. The game and tools do not write here yet: a file put in this folder can be made into a mod.").small().color(theme::p().weak));
                 return;
             }
             egui::Grid::new("overwrite-grid").striped(true).num_columns(2).spacing([16.0, 2.0]).show(ui, |ui| {
@@ -5366,8 +5379,7 @@ impl App {
                                 });
                                 if self.mod_col_priority {
                                     let real_at = self.mod_rows.iter().take(i + 1).filter(|r| !r.separator).count();
-                                    let real_n = self.mod_rows.iter().filter(|r| !r.separator).count();
-                                    let prio = crate::modlist::priority(real_at.saturating_sub(1), real_n);
+                                    let prio = crate::modlist::priority(real_at.saturating_sub(1));
                                     mod_cell(ui, MOD_COL_PRIORITY, |ui| {
                                         ui.label(RichText::new(prio.to_string()).small().monospace().color(theme::p().weak)).on_hover_text("Priority. A higher number sits lower and wins a loose-file conflict.");
                                     });
@@ -5553,6 +5565,21 @@ impl App {
         let find = self.plugin_find.trim().to_ascii_lowercase();
         let present = self.mods_present.clone();
         let is_esm: Vec<bool> = list.entries.iter().map(|e| e.name.to_ascii_lowercase().ends_with(".esm")).collect();
+        // Not loading: a master problem, no file the game can open (checked once the files are
+        // known), or a header that cannot be read [hypothesis: the engine fails to open it too].
+        let files_known = self.master_files_key.is_some();
+        let left_out: Vec<bool> = list
+            .entries
+            .iter()
+            .map(|e| {
+                let key = e.name.to_ascii_lowercase();
+                matches!(self.master_checks.get(&key), Some(crate::modlist::MasterCheck::Problems(_)))
+                    || (files_known && !self.plugin_files.contains(&key))
+                    || matches!(self.plugin_masters.get(&key), Some(plugins::Masters::Unreadable))
+            })
+            .collect();
+        let active: Vec<bool> = list.entries.iter().map(|e| e.active).collect();
+        let load_index = crate::modlist::load_indices(&active, &left_out);
         let n = list.entries.len();
         let is_base: Vec<bool> = list.entries.iter().map(|e| e.name.eq_ignore_ascii_case("FalloutNV.esm")).collect();
         let fixed = is_base.iter().take_while(|b| **b).count();
@@ -5603,7 +5630,10 @@ impl App {
                             }
                             let place = if sorted { "Load position. A higher number loads later." } else { "Priority. A plugin lower in this list loads later." };
                             ui.label(RichText::new(format!("{i:02}")).small().monospace().color(theme::p().weak)).on_hover_text(place);
-                            ui.label(RichText::new(format!("{:02X}", i)).monospace().color(theme::p().weak)).on_hover_text("Mod index.");
+                            match load_index.get(i).copied().flatten() {
+                                Some(index) => ui.label(RichText::new(format!("{index:02X}")).monospace().color(theme::p().weak)).on_hover_text("Mod index: the plugin's place among the plugins that load, the first two digits of its form IDs in a save."),
+                                None => ui.label(RichText::new("—").monospace().color(theme::p().weak)).on_hover_text("No mod index: this plugin does not load (it is off, its file is not found or cannot be read, it is left out for its masters, or it is past the 255th)."),
+                            };
                             if ui.add_enabled(!base, egui::Checkbox::without_text(&mut e.active)).changed() {
                                 self.mods_dirty = true;
                                 toggled = true;
@@ -6771,14 +6801,6 @@ impl App {
             *act = Some(ModAct::Separator(index, false));
             ui.close();
         }
-        if ui.button("Rename…").clicked() {
-            *act = Some(ModAct::Rename(index));
-            ui.close();
-        }
-        if ui.button("Remove…").clicked() {
-            *act = Some(ModAct::Recycle(index));
-            ui.close();
-        }
     }
 
     fn apply_mod_act(&mut self, act: ModAct) {
@@ -6977,6 +6999,11 @@ impl App {
                 return;
             }
         };
+        // A folder by such a name is not listed as a mod, so the renamed mod would vanish.
+        if fnv_install::plugins::not_a_mod_folder(&to) {
+            self.message = Some((format!("{to} is a name the game uses for its own folders in the mods folder. Pick another name."), true));
+            return;
+        }
         let Some(home) = self.home.clone() else { return };
         match Self::rename_mod_dir(&home.mods(), &from, &to) {
             Ok(()) => {
@@ -8219,12 +8246,12 @@ impl App {
         if index >= self.mod_rows.len() {
             return;
         }
-        self.make_mod_from_overwrite(index.saturating_add(1));
+        self.make_mod_from_overwrite(Some(index));
     }
 
-    /// Moves the overwrite folder into a new mod at `at` in the list (0 is the top, where these
-    /// files go on beating every mod they share a file with).
-    fn make_mod_from_overwrite(&mut self, at: usize) {
+    /// Moves the overwrite folder into a new mod under the row `below`, or at the bottom of the
+    /// list (the highest priority, where its files win) when `below` is `None`.
+    fn make_mod_from_overwrite(&mut self, below: Option<usize>) {
         let Some(dir) = self.overwrite_dir() else {
             self.message = Some(("Overwrite is not available.".into(), true));
             return;
@@ -8248,12 +8275,13 @@ impl App {
         match std::fs::rename(&dir, &dest) {
             Ok(()) => {
                 let _ = std::fs::create_dir_all(&dir);
-                let at = at.min(self.mod_rows.len());
+                let at = crate::modlist::new_mod_position(self.mod_rows.len(), below);
+                let bottom = at == self.mod_rows.len();
                 self.mod_rows.insert(at, ModRow::module(name.clone(), true));
                 self.overwrite_list = None;
                 self.adopt_new_plugins();
                 self.log_mod(&format!("installed {name} from overwrite"));
-                let where_ = if at == 0 { "at the top of the list" } else { "under this row" };
+                let where_ = if bottom { "at the bottom of the list" } else { "under this row" };
                 self.message = Some((format!("Made {name} {where_}. The game folder was not used. Rename it from the menu if you want another name."), false));
             }
             Err(e) => self.message = Some((format!("{}: {e}", dir.display()), true)),
@@ -9369,6 +9397,20 @@ mod tests {
         assert_eq!(row_after_remove(2, 2), None);
         assert_eq!(row_after_remove(3, 2), Some(2));
         assert_eq!(row_after_remove(1, 0), Some(0));
+    }
+
+    #[test]
+    fn mo2s_meta_ini_at_the_top_is_not_a_mod_file() {
+        let t = std::env::temp_dir().join(format!("nvf-app-metaini-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        std::fs::create_dir_all(t.join("sound").join("fx")).unwrap();
+        std::fs::create_dir_all(t.join("fomod")).unwrap();
+        std::fs::write(t.join("meta.ini"), "[General]\n").unwrap();
+        std::fs::write(t.join("sound").join("fx").join("meta.ini"), "").unwrap();
+        std::fs::write(t.join("fomod").join("info.xml"), "").unwrap();
+        std::fs::write(t.join("readme.txt"), "").unwrap();
+        assert_eq!(mod_file_keys(&t), ["fomod/info.xml", "readme.txt", "sound/fx/meta.ini"]);
+        std::fs::remove_dir_all(&t).ok();
     }
 
     #[test]
