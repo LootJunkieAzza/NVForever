@@ -521,8 +521,11 @@ pub mod tests {
     /// the wall's plane, as the GPU's triangle test may take it: the start, 0.2404 below the ceiling, is that step
     /// beyond the wall, which crosses the segment to the lamp 0.0062 from it (t 6.51e-5 of a length of 94.9). From 0
     /// that wall stops it; half the lift of the start (0.1202, t 1.27e-3) leaves it out. Nothing else is in the way.
+    /// On the wall's plane itself (x = 60,100) the wall is met at 0 but for the triangle test's roundings, a few
+    /// millionths at most of t here; from 0 their sign decides, which is what another tracer may take the other way, so
+    /// only the answer within half the lift is held: free, whatever that sign.
     #[test]
-    fn a_neighbour_through_the_start_does_not_stop_it() {
+    fn a_neighbour_through_or_a_step_past_the_start_does_not_stop_it() {
         let rectangle = |corners: [[f32; 3]; 4]| (Mesh { positions: corners.to_vec(), indices: vec![0, 1, 2, 0, 2, 3], ..Mesh::default() }, SAME, Material::default());
         let ceiling = rectangle([[59900.0, 2090.0, -40120.0], [60200.0, 2090.0, -40120.0], [60200.0, 2090.0, -39880.0], [59900.0, 2090.0, -39880.0]]);
         let wall = rectangle([[60100.0, 1910.0, -40120.0], [60100.0, 1910.0, -39880.0], [60100.0, 2090.0, -39880.0], [60100.0, 2090.0, -40120.0]]);
@@ -533,6 +536,24 @@ pub mod tests {
         // A step inside the wall it is free either way.
         let inside = V3::new(60100.0 - 1.0 / 256.0, 2090.0, -40011.79);
         assert!(seen_from_0(&w, inside, n, lamp) && w.sees(inside, n, lamp));
+        let on = V3::new(60100.0, 2090.0, -40011.79);
+        assert!(w.sees(on, n, lamp));
+    }
+
+    /// A lamp a lift and a quarter from the start: of a start and a lamp lift of 0.01 the segment is 0.0125 long, its
+    /// end 1 - 0.01 / 0.0125 = 0.2 of it and half the lift of its start 0.005 / 0.0125 = 0.4, so the window (0.4, 0.2)
+    /// is empty though the end is above 0 (so of any lamp with lift(to) < length <= lift(to) + lift(p) / 2). Nothing is
+    /// traced and it is free: with a sheet 0.002 above the start too (t 0.16), which from 0 stopped it.
+    #[test]
+    fn a_window_emptied_by_half_the_lift_is_free() {
+        let (p, lamp) = (V3::new(0.2, 0.1, 0.0), V3::new(0.2, 0.1, 0.0225));
+        let length = (lamp - (p + UP * lift(p))).length();
+        let (skip, end) = (0.5 * lift(p) / length, 1.0 - lift(lamp) / length);
+        assert!(end > 1e-20 && skip >= end, "{skip} {end}");
+        let floor = (0.0, Material::default());
+        let [free, sheet] = [vec![floor], vec![floor, (0.012, Material::default())]].map(|q| world(&q, Vec::new()));
+        assert!(free.sees(p, UP, lamp) && seen_from_0(&free, p, UP, lamp));
+        assert!(sheet.sees(p, UP, lamp) && !seen_from_0(&sheet, p, UP, lamp));
     }
 
     /// Of a start 0.01 above a floor, half the lift is 0.005: a sheet 0.004 above the start does not stop the segment, one

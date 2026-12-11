@@ -146,8 +146,10 @@ pub struct Config {
     /// As [`nvf_rtgi::GatherConfig::emission`]: 0..=1.
     pub emission: f32,
     /// Where the structure's queries start: of a ray in units of its direction, of a shadow ray of its segment. The
-    /// solver's is an open 0, which the least positive numbers are: a triangle at a computed 0 is not met whether the
-    /// driver takes the near end as open or not. Above that it is for looking into differences, and it is the
+    /// solver's is an open 0 for a ray, which the least positive numbers are: a triangle at a computed 0 is not met
+    /// whether the driver takes the near end as open or not. A lamp's shadow ray starts at the further of this and the
+    /// number above half the lift of its start over its length, the solver's open start there (trace.rs `sees`,
+    /// #7336). Above the least numbers it is for looking into differences, and it is the
     /// structure's alone: the solver's own test, which decides a point's listed triangles and those in the place of
     /// the structure's nearest, meets above 0 whatever it is, as on the CPU.
     pub near: f32,

@@ -91,11 +91,24 @@ point. What a ray brings depends on what it meets:
   the lamp's own lift, and **nothing within half the lift of its start stops it** (#7336), in the
   solver (`trace.rs` `sees`) and in the GPU kernel (`kernel.wgsl`, the lamps' shadow rays) alike.
   Where a hit is rounded onto an edge or a corner, a neighbouring surface's plane passes through the
-  start; that surface meets the segment at a distance of about 0 whose sign is a rounding's, which
-  the solver's triangle test and a GPU's hardware one may take either way. The surface the ray
-  leaves is a whole lift away, or more along a segment that goes back through it, and still stops
-  it. A thing thinner than half the lift right at the start lets the lamp through: 0.005 units near
-  the origin, 0.12 at 60,000.
+  start or a float step off it; that surface meets the segment at a distance of about 0 whose sign is
+  a rounding's, which the solver's triangle test and a GPU's hardware one may take either way. What
+  is met within half the lift along the segment no longer stops it: a plane through the start
+  always, one a float step off it unless the segment grazes it at less than asin(2 x step / lift),
+  where it is met further than half the lift and a rounding can still decide. At |p| = 60,100 that
+  is asin(2 x 2^-8 / 0.2404) = asin(0.0325) = 1.86 degrees. The surface the ray leaves is a whole
+  lift away, or more along a segment that goes back through it, and still stops it.
+  - [design] What this leaves out: whatever the segment meets within half the lift of its start
+    does not stop it, a single sheet there, or a thing drawn on both sides that the start abuts and
+    that is no thicker than that along the segment (a sheet parallel to the surface counts at a
+    lower height the more the segment slants). Half the lift is half of max(0.01, 4e-6 x the hit's
+    largest coordinate): 0.005 units where no coordinate is past 2,500, 0.016 at 8,000, 0.12 at
+    60,000, 0.20 at 100,000 (the corners' limit, `tables.rs`). At 70 units a metre ([observed],
+    `combat-ai.md`), 1 unit is about 14.3 mm, so that is 0.07 mm near the origin, 0.23 mm at
+    8,000, 1.7 mm at 60,000 and 2.9 mm at the limit. In the game's scenes that is paper on a
+    surface, a decal-like sheet laid on it, or the foot of a thin panel where it meets the surface:
+    at a hit that close, a lamp behind such a thing counts as seen. What is lost is a contact
+    shadow of that width.
   - [observed, reported on #3009] Before this rule, on an RX 9070 XT (Vulkan, AMD 26.11.2), one ray
     of 1,024 of the checker's fixture "outgoing light, far from the origin" was in shadow on the GPU
     and lit on the CPU, the same hit [60100, 2090, -40011.79] and start [60100, 2089.7595,
@@ -360,7 +373,7 @@ All are ours, none is a claim about the original game.
 |---|---|---|
 | alpha and colour mips (`levels_read`) | the largest level of at most 256 and of at most 64 texels a side, else the smallest there is | [design] one fixed level a lookup: a ray has no pixel to choose it by |
 | rays' lift | 0.01 units, or 4e-6 of the largest coordinate | [design] a ray does not meet the surface it leaves |
-| a shadow ray's start | half its lift left out along the segment | [design] a neighbouring surface whose plane passes through the start does not stop it by a rounding (#7336); the surface left, a whole lift away, still does |
+| a shadow ray's start | half its lift left out along the segment | [design] a neighbouring surface whose plane passes through the start, or within half the lift of it along the ray, does not stop it by a rounding (#7336); one a float step off, met at a graze (below 1.86 degrees at 60,100) beyond half the lift, still can. Nor does a single sheet, or a thing on both sides no thicker than that, within half the lift of the start (0.005 units up to 2,500, 0.12 at 60,000). The surface left, a whole lift away, still stops it |
 | roundings | a box's far side 6e-7 of itself further, boxes kept 4e-6 of it past the nearest hit | [design] without the first, rays aimed at edges and corners slip out of a closed room; without the second a nearer hit can be passed over. A test fails without either |
 | tree | 16 bins, leaves of at most 8, halves by count below depth 48 | [design] the stack of a walk is bounded |
 | limit of a scene | 2,097,152 triangles of all instances together (`SceneLimits`) | [design] a budget for play: about 288 bytes each while they are prepared, 576 MiB for the triangles alone by their sizes, not measured (the input and its textures come on top), refused before any is made |
