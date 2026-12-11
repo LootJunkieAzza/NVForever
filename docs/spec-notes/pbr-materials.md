@@ -40,6 +40,7 @@ These choices are settled; pack authors and later versions can rely on them.
 | Height maps on the landscape's texture layers | **implemented** in source, off by default (#3322 stage 1, below: "Terrain layers: parallax"); seen running with the generated ground pack (test aid, 2026-11-22), not yet with a real pack |
 | Metallic | read with the ORM; acts where the view has a reflection cube while the setting Reflections on authored materials is on (`authored-reflections`, on by default, read at the start; `--graphics-only no-authored-reflections`), **held at 0** otherwise (section "Reflections on authored materials") |
 | A pack validator (`fnvtool pbr check`, `fnvtool pbr selftest`) | **implemented** (`crates/fnvtool/src/pbr_check.rs`, docs/cli-contract.md `fnv.pbr.check/1`) |
+| A survey of an existing texture pack (`fnvtool pbr survey`) | **implemented** (`crates/fnvtool/src/pbr_survey.rs`, docs/cli-contract.md `fnv.pbr.survey/1`; below: "Surveying a pack") |
 
 Sections marked "planned" describe how the engine will use a set once those stages land.
 Wherever this note says a member "will be read" or "will be accepted", stage 3 does so for
@@ -141,6 +142,15 @@ them correctly.
   `_p` is judged by its header before it is loaded, so a refused one is never decoded or
   uploaded; one in an archive is judged by its own format once decoded [documented:
   `authored.rs` `orm_refusal`, `header_source`].
+- What the engine does with uncompressed members today, uncompressed 24-bit (`R8G8B8`)
+  among them [documented: nvf-assets `texture.rs` `dds_image_unguarded`, test
+  `uncompressed_24_bit_files_load_in_every_role_at_any_size`; `authored/tests.rs`
+  `uncompressed_24_bit_orm_and_normal_maps_apply_and_a_24_bit_height_map_is_refused`]: an
+  `_orm` in one of the colour layouts is drawn (above), at any size; an `_n` in one loads
+  as a three-channel normal map (X, Y, Z in red, green, blue, as BC7, BC1 and BC3 do) with
+  no warning, though the check refuses it; a `_p` in one is refused with one warning, as
+  the check refuses it. The rows of an uncompressed file are packed tight, whatever its
+  width (docs/spec-notes/dds.md §3).
 - [design] `_p` must be **unsigned**: signed BC4 (`BC4_SNORM`, FourCC `BC4S`) is refused,
   by `fnvtool pbr check` (an error) and by the engine (one warning; the rest of an authored
   set still applies). A height runs from 0 (lowest) to 1 (highest); a signed sample below 0
@@ -391,7 +401,8 @@ game beyond the field test below [documented: `engine/nvf-assets/src/authored.rs
   `NVF_GAME_PARALLAX_DEPTH=<0..0.08>`, 0 draws none and loads none). It takes the same
   shapes as a set's height map (the gate above: by default **opaque only**; alpha-tested
   shapes only under `NVF_PBR_PARALLAX_MASK=1`), but never skin, eyes or hair, whose shading
-  reads its maps at the unshifted coordinates (#5134), with tangents on the **drawn** mesh: a copy
+  reads its maps at the unshifted coordinates (#5134; `fnv_pbr::height::game_height_part`,
+  shared with `fnvtool pbr survey`), with tangents on the **drawn** mesh: a copy
   made from an actor part's kept mesh for a texture swap or a record's texture set
   (`Tangents::Keep`) takes a height map, the game's or a set's, only when that mesh already
   has tangents, since the actor draws the original mesh and tangents made on the copy never
@@ -474,7 +485,8 @@ game beyond the field test below [documented: `engine/nvf-assets/src/authored.rs
     outline, and the colour, normal and ORM inside it are the shifted texels'. The outline
     does not move with the relief: near the cut, the shifted colour may come from texels the
     cut leaves transparent (drawn opaque). A multisampled view whose prepass writes the soft
-    edge (`PREPASS_COVERAGE`) does no alpha test in the main pass at all and agrees already.
+    edge (`PREPASS_COVERAGE`) tests in the main pass only whether the prepass covered any
+    sample (#5823), from the same unshifted alpha, and agrees as well.
 - Checking it: `NVF_PBR_VIEW=height` draws the height as stored (white high, the original
   height, not the inverted depth), read at the unshifted coordinates, and dark blue on shapes
   without a depth map. The exit summary line adds the builds that applied a height-only
@@ -643,10 +655,15 @@ it acts only with Authored materials on, and changes no picture without a pack.
   component goes on once the first fill is on the GPU. The water mirror, the scope, the
   minigame views and the terminal have none. Under Physical lighting the run's state itself
   is on only where the mount has such a set (`engine/nvforever/src/reflection_sky.rs`
-  `run_switch`), since there the cube takes the world camera's environment map from the
-  sky's image-based light: every surface, authored or not, then takes the flat ambient and
-  authored materials alone the cube's reflection; without a pack the sky's light reaches
-  every surface (`docs/design/graphics-enhanced.md` §3.25, #5131).
+  `run_switch`), since there the cube takes the specular slot of the world camera's
+  environment map from the sky's image-based light, whose diffuse cube stays [design,
+  #5367]: every surface, authored or not, keeps the sky's diffuse light; authored materials
+  alone read the cube's reflection; every other surface (terrain and NIF materials that are
+  not authored, whose weight is 0 as above) takes the sky's linear diffuse cube along its
+  reflection as a blurred stand-in for the sky's specular light, never the cube's (the
+  physical light loop's pairing, `engine/nvforever/src/lights/reflection_gate.rs`
+  `PHYSICAL_PAIR_EDITS`). Without a pack the sky's light, diffuse and specular, reaches every
+  surface (`docs/design/graphics-enhanced.md` §3.25, #5131, #5367).
 - **Metallic.** [design] With the setting on, authored materials are built with metallic 1, so the
   ORM's blue acts, but the NIF fragment holds it at 0 in any view without a cube of its own
   on the GPU: the shader def `ENVIRONMENT_MAP` that Bevy sets from the view, and the view's
@@ -845,11 +862,37 @@ reflection); computed on the CPU from what the renderer already lights the room 
   the sun.
 - **Falls back** to stage 1's interior content exactly when no lamp reaches the box and the
   box is the default one.
+- **A probe for each room near the eye** [design, #6108]. With the camera's cube alone, every
+  authored surface reflected the room the eye stood in: looking from Hidden Valley's small,
+  lamp-lit corridor (room marker 000E3498) through the door into McNamara's large command
+  room (000E3499), the command room's metal floor and pillars showed the corridor's bright
+  box, and one step in they showed the command room's own dimmer one [observed 2026-12-11,
+  a local metallic set on the war room's textures; the player report of #6108]. In an
+  interior with room markers, the 8 room boxes nearest the eye (0 for a box holding it,
+  within 4096 units; Bevy's reflection probes per view) each get a light probe whose cube
+  is that room's analytic room: its own box, the lamps reaching it, seen from the eye moved
+  into the box (the nearest point of it from outside, the eye itself inside), so a room's
+  reflection does not jump when the eye crosses into it. A fragment inside a probe's box
+  reads that probe's cube, any other the camera's. Same refill steps, worker fills and fades
+  as the camera's cube; chosen by distance, not by view, so turning around makes none.
+  Not under Physical lighting, where the camera's cube is paired with the sky's diffuse cube
+  (`engine/nvforever/src/reflection_sky/room_probes.rs`).
 - **When it is written.** With a room or ground lamps, besides stage 1's steps: the eye moved
   64 units from the last fill, a box moved 32, another set of lamps, a lamp's colour past
   1/128 or its place or radius past 8. Indoors against outdoors, another interior cell,
   another room marker and a new sky dome profile refill at once, without the quarter-second
   wait. A room fill takes 6,144 level-0 texels x the lamps plus the filter.
+- **How a refill shows** [design, #6954]. A refill of the same place (the eye's 64-unit
+  step, the lamps, the box, the light) blends in from what the cube shows over half a
+  second of real time (smoothstep), the blend written each frame; a first fill, a new
+  camera or cube, indoors against outdoors, another interior cell and a new or lost dome
+  profile are shown at once. A view that pairs the cube under Physical lighting keeps it while a
+  refill is written (the texture shows the previous fill until then). Before, each refill
+  was shown in one frame and the pairing dropped for that frame, so authored surfaces'
+  reflections jumped and flashed the sky's specular as the eye moved [observed: the
+  owner's playtest 2026-12-08, a PBR maps pack, DLSS Performance, Physical lighting:
+  shimmer in motion, gone with Reflections on authored materials off; 25 fills in 90 s,
+  17 for the eye's step and 7 for the lamps].
 - **Where the fill runs** [design, owner 2026-11-22, #3238: the maintainer asked for the
   fill off the main thread, since on the main thread it took up to 4.89 ms (9 lamps, Doc
   Mitchell's house) up to four times a second while walking indoors]. The main thread
@@ -1007,6 +1050,40 @@ and is off by default and in both presets [design].
   (about 56 texels of a 256 map, 225 of a 1024 texture). The height maps are read at the
   level their screen footprint asks for (not the top level, as the shapes' march reads),
   with the base texture's sampler.
+- [design] **Depth control** (#7342). The settings row Terrain parallax depth
+  (`terrain-parallax-depth`, right after the switch: 0 % to 200 % in steps of 10 %, 100 % by
+  default) multiplies every height source's depth by its factor k: an authored set's `_p` at
+  its scalars' depth, a lone `_p` at the default 0.03, a ground pack's diffuse-alpha height at
+  0.03 (`nvf_assets::ALPHA_HEIGHT_DEPTH`). It is done on the CPU where the folded material's
+  GPU values are made (terrain.rs `TerrainLayersUniform::from`): each layer's and the base's
+  depth x k, and the march's scale and most layers x max(1, k), so the depths over the scale
+  stay at most 1, every quadrant keeps the one step grid (k is one value for all), and above
+  100 % the march takes more steps rather than longer ones (at 200 % a step is 1.6 % longer
+  than at 100 % at a view 20 degrees above the ground, 7 % at 45; longer only toward head-on,
+  where the whole shift is short, as the shader mixes the step count with the view's
+  steepness). terrain.wesl's code is not changed (only its comment on the values): the drawn shift is the depth over the scale x the
+  scale, so it grows with k alone, and the self-shadow's reach (the scale x the depth over the
+  scale) follows the relief by itself; its darkness, worked from the depths over the scale,
+  lightens below 100 % and stays as at 100 % above it [documented: terrain.wesl
+  `parallax_self_shadow`; the look is not judged in pictures]. So above 100 % the
+  self-shadowed area grows with the depth too: the shadow march reads the same scaled values
+  as the drawn march (the scale x max(1, k), the depths x k), and its samples toward the sun
+  lie the scale x the depth over the scale away, so a ridge's shadow reaches k times as far
+  across the ground as at 100 %, at the 100 % darkness [documented: terrain.rs
+  `TerrainLayersUniform::from`, terrain.wesl `parallax_self_shadow`; not seen in pictures].
+  At k = 1 the uniform is the one without the row, field
+  for field (the test `the_uniform_at_the_depth_rows_default_is_the_one_without_it`); a sunk
+  layer moves k times as far at k = 0.5 and 2, and the ridge test holds at 200 %
+  (`a_sunk_layer_moves_k_times_as_far_at_the_depth_row`,
+  `the_march_meets_the_ground_packs_ridges_at_200_percent`, CPU copies of the march). The
+  factor is kept apart from `Graphics` (as Volumetric light strength's is) and written into
+  each folded material that holds a height map when the row moves (`sync_parallax_depth`),
+  noted in `ParallaxEdits` and dropped by the bake copy, so the mesh terrain blend does not
+  recapture for it; a new material, or one given an alpha height later, takes the factor
+  then. At 0 % no layer has a depth and the march stops before reading a height map, but the
+  parallax pipeline still draws, so the switch off is the free choice. Above 100 % the march
+  reads up to twice as many steps' height maps at 200 % (its frame cost is not measured).
+  Greyed while Terrain parallax is off or greyed (Authored materials, Terrain anti-tiling).
 - [design] **The march** (round 2 of #3322, after the main session's pictures of the
   generated ground pack, 2026-11-22: vertical streaks, doubled and stair-stepped stripes,
   smeared texture and seams with the switch on). Round 1 marched at most 8 layers and
@@ -1104,7 +1181,9 @@ and is off by default and in both presets [design].
     The diffuses FalloutNV.esm's LTEX records name are opaque DXT1 in the base game's archives
     [observed: jojokengly, #3486; world.md §3], so nothing is read from them. Other layouts with alpha
     (DXT3, BC7, uncompressed) are left out and stay flat, one log line for the first. An alpha
-    that means something else would be read wrongly [hypothesis: none seen].
+    that means something else would be read wrongly [hypothesis: none seen]. The verdict is
+    `fnv_pbr::ground::ground_alpha`, which the engine and `fnvtool pbr survey` ("Surveying a
+    pack" below) share.
   - *Only while Terrain parallax is on* (and the run's Authored materials state is), and
     anti-tiling does not apply (on, with a texture repeat that places its reads: the march
     never runs then; #5135): the textures are made when both hold, so a player who leaves
@@ -1209,3 +1288,51 @@ The first time the index is asked for, the engine logs one line, e.g.
 `fnvtool pbr list --data <Data> [plugins…] [--mods <folder> | --mo2 <instance>]` prints
 every set with its state and, per member, the archive or loose folder that wins
 (`fnv.pbr.listing/1`, docs/cli-contract.md).
+
+## Surveying a pack
+
+[design] `fnvtool pbr survey <folder>… [--data <Data>] [--json <file>]` (docs/cli-contract.md,
+`fnv.pbr.survey/1`) reports what the engine will do with an existing texture pack's files,
+loose or in its `.bsa` archives, without running the game. It repeats for any pack the
+check #3486 made by hand, by the conventions that issue settled: a NIF's own slot-3 height
+map with the parallax flag is drawn when the height gate allows ("Height maps" above) and
+the shape is no skin, eye or hair (#5134); a
+loose `_p` that no NIF of the pack names is not read; a landscape diffuse's DXT5 alpha is a
+terrain height when no set covers the layer ("Heights from a ground pack's diffuse alpha"
+above), and a layer is never faded by that alpha (#3820). The survey cannot know the
+player's settings, so its ground section counts the heights as Terrain parallax would read
+them and adds that with terrain anti-tiling on, these heights are not loaded (#5135: the
+march never runs under it). Five groups: the pack's textures
+(replacers of the game's own told apart with `--data`) and whether the texture loader takes
+them; per NIF shape with slot 3, drawn, flat (with the reason: `skin`, `eye` or `hair`
+first, then the gate's) or not loaded; the
+ground diffuses (with `--data`, those the LTEX records name, `fnv_world::land::ltex_diffuses`)
+and the verdict on their alpha; the sets under `textures\pbr\` (`pbr check`
+summarised, plus the `_orm` files the engine refuses); and the files nothing reads, counted
+by name suffix (`_p`, `_m`, `_rmaos`...).
+
+The survey and the engine share most decisions, and the shared ones cannot drift: the
+height gate (`fnv_pbr::height::height_gate`, which nvf-assets `authored::height_gate` and the
+material build's early test ask), the rule that keeps the game's height map off skin, eyes
+and hair (`fnv_pbr::height::game_height_part`, asked beside the gate by the material build),
+the alpha rules and the shader-flag readers (`fnv_pbr::shape`: the NiAlphaProperty mode and
+the LOD rule, the vertex-alpha cut, the opaque-blend rule, slot 3, the glow slot, the skin
+shader type, the hair flag and the eye rule), the texture loader's rules by shape, format and
+role (fnv-dds `flat_shape_refusal`, `loader_refusal`), the ground-alpha verdict
+(`fnv_pbr::ground::ground_alpha`) and the `_orm` format rule (`fnv_pbr::orm_refusal`). What the
+engine decides on its own types (the walk of a model's properties, the mesh facts, the order
+in which a shape's height map is built, which slots a material reads) the survey follows in
+`crates/fnvtool/src/pbr_survey.rs`, each place naming the engine function it mirrors; those
+copies can drift, and the survey's limits (docs/cli-contract.md) name what it does not see,
+such as a model's clips driving a material's alpha. Its counts are per NIF shape; the
+engine's exit summary ("game height maps: N material builds draw a NIF's own height map")
+counts material builds, one per shape each time a model is built, so the two differ in
+size.
+
+### Mesh-terrain blend diagnostics
+
+[design] The ready summary counts every tracked shape even when per-shape
+diagnostics are disabled. Per-shape census rows and their cap notice are DEBUG
+events. Deduplication and formatting run only when DEBUG is enabled for the
+mesh-terrain blend module. The smoke scenarios that inspect these rows enable
+that module's DEBUG events explicitly.

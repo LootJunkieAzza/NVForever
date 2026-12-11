@@ -47,9 +47,16 @@ use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::prelude::*;
 use fnv_nif::scene::{scene_objects, Decoded, SceneObject};
 use fnv_nif::{NifFile, Value};
-use bevy::tasks::{futures::check_ready, Task};
-use std::collections::HashMap;
+use bevy::tasks::{block_on, futures::check_ready, Task};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+
+mod skin_attachment;
+pub use skin_attachment::{LiveBone, LiveSkeleton, PreparedSkinNode};
+use skin_attachment::SkinAttachment;
+
+#[cfg(test)]
+mod clip_read_tests;
 
 /// The bone a rigid part without `Prn` hangs from [hypothesis, actors.md §1.2].
 pub const DEFAULT_RIGID_BONE: &str = "Bip01 Head";
@@ -85,6 +92,8 @@ pub struct PartShape {
     pub cpu: Arc<Mesh>,
     /// Inverse bind poses and the names of the bones, for skinned shapes.
     pub skin: Option<(Handle<SkinnedMeshInverseBindposes>, Vec<String>)>,
+    /// Part-local NIF block indices in skin joint order. Empty for synthetic shapes.
+    pub(crate) skin_blocks: Vec<usize>,
     /// Shape transform below the part's root node (the root's own transform excluded,
     /// see [`PreparedPart::root`]), NIF space; used for rigid shapes.
     pub transform: Affine3A,
@@ -118,7 +127,7 @@ impl PartShape {
     }
 
     /// The shape is skin: its shader property has the skin shader type
-    /// (`nif_spawn::SHADER_SKIN`).
+    /// (`fnv_pbr::shape::SHADER_SKIN`).
     pub fn is_skin(&self) -> bool {
         self.props.skin
     }
@@ -162,6 +171,10 @@ pub fn skin_normal_map(skin: bool, texture: &str, exists: impl Fn(&str) -> bool)
 #[derive(Debug, Clone, Default)]
 pub struct PreparedPart {
     pub shapes: Vec<PartShape>,
+    /// Skin joints and their ancestors by NIF block index, in the part's local space.
+    pub skin_nodes: Arc<HashMap<usize, PreparedSkinNode>>,
+    /// Typed extras from the source NIF, shared between prepared variants.
+    pub extra_data: Arc<crate::NifExtraData>,
     /// `Prn`: the bone rigid shapes hang from.
     pub prn: Option<String>,
     /// The root node's own transform (NIF space).
@@ -178,8 +191,9 @@ pub struct PreparedPart {
     /// worker thread, for the same reason as `projectile_nodes` (#3057: 28-30 ms of the
     /// frame an armed NPC was drawn in [observed 2026-11-20, `profile hitch` spans]).
     pub muzzle: Option<Affine3A>,
-    /// The `UPB` string of each node that has one, by node name: the bone a weapon's
-    /// part hangs from (nvforever `weapons::spawn_model`). Read here for the same reason.
+    /// The `UPB` strings of each node that has any, by node name, one a line
+    /// ([`add_node_string`]): the bone a weapon's part hangs from is among them
+    /// ([`upb_bone`]; nvforever `weapons::spawn_model`). Read here for the same reason.
     pub upb: Arc<HashMap<String, String>>,
     /// No shape is skinned and the file has controllers of its own (not driven by a
     /// sequence) that move a node, drive a material or show and hide a node: a creature
@@ -432,6 +446,35 @@ impl ActorParts {
         self.clip_reads.insert(key, task);
     }
 
+    /// Whether a previously requested clip has settled, including a missing or invalid file.
+    /// Polling never waits for the worker or starts a second read.
+    pub fn prefetched_clip_ready(&mut self, path: &str) -> bool {
+        self.poll_clip(&fnv_vfs::normalize(path))
+    }
+
+    fn poll_clip(&mut self, key: &str) -> bool {
+        if self.clips.contains_key(key) {
+            return true;
+        }
+        let Some(read) = self.clip_reads.get_mut(key).and_then(check_ready) else { return false };
+        self.clip_reads.remove(key);
+        self.store_clip(key.to_owned(), read);
+        true
+    }
+
+    /// Synchronous callers join an existing read. Frame-sensitive callers check
+    /// readiness first so an unfinished read can complete between frames.
+    fn resolve_clip(&mut self, key: String, read: impl FnOnce(&str) -> Result<Clip, String>) -> Option<Arc<Clip>> {
+        if let Some(cached) = self.clips.get(&key) {
+            return cached.clone();
+        }
+        let result = match self.clip_reads.remove(&key) {
+            Some(task) => block_on(task),
+            None => read(&key),
+        };
+        self.store_clip(key, result)
+    }
+
     /// Keep a clip read (or its failure) under `key`. A KF file the game does not have is
     /// no failure: callers ask for clips an actor may or may not have (#2277).
     fn store_clip(&mut self, key: String, read: Result<Clip, String>) -> Option<Arc<Clip>> {
@@ -513,6 +556,8 @@ fn decode(data: &GameData, path: &str) -> Result<(NifFile, Vec<u8>, Decoded), St
         let schema = data.schema.clone();
         let file = NifFile::parse(&bytes, Some(&schema)).map_err(|e| e.to_string())?;
         let dec = Decoded::new(&file, &bytes, &schema);
+        // Which textures this part names, by its archive (#6069: the reports' missing textures).
+        crate::texture_namers::note_mesh(data, path, &file, &dec);
         Ok((file, bytes, dec))
     })
 }
@@ -847,38 +892,18 @@ impl ActorCtx<'_, '_> {
     /// frames for it instead of reading it in this frame (#1429).
     pub fn clip_ready(&mut self, path: &str) -> bool {
         let key = fnv_vfs::normalize(path);
-        if self.cache.clips.contains_key(&key) {
-            return true;
+        let ready = self.cache.poll_clip(&key);
+        if !ready && !self.cache.clip_reads.contains_key(&key) {
+            let (data, job) = ((*self.models.data).clone(), key.clone());
+            let task = crate::read_pool::read_pool().spawn(async move { read_clip(&data, &job) });
+            self.cache.clip_reads.insert(key, task);
         }
-        if let Some(task) = self.cache.clip_reads.get_mut(&key) {
-            let Some(read) = check_ready(task) else { return false };
-            self.cache.clip_reads.remove(&key);
-            self.cache.store_clip(key, read);
-            return true;
-        }
-        let (data, job) = ((*self.models.data).clone(), key.clone());
-        let task = crate::read_pool::read_pool().spawn(async move { read_clip(&data, &job) });
-        self.cache.clip_reads.insert(key, task);
-        false
+        ready
     }
 
     /// The first controller sequence of the KF file at `path` (loaded on first use).
     pub fn clip(&mut self, path: &str) -> Option<Arc<Clip>> {
-        let key = fnv_vfs::normalize(path);
-        if let Some(c) = self.cache.clips.get(&key) {
-            return c.clone();
-        }
-        // Harvest an already-finished background read before falling back to main-thread I/O.
-        if let Some(task) = self.cache.clip_reads.get_mut(&key) {
-            if let Some(read) = check_ready(task) {
-                self.cache.clip_reads.remove(&key);
-                return self.cache.store_clip(key, read);
-            }
-        }
-        // Still in flight on a worker thread: drop it and read synchronously now.
-        self.cache.clip_reads.remove(&key);
-        let read = read_clip(&self.models.data, &key);
-        self.cache.store_clip(key, read)
+        self.cache.resolve_clip(fnv_vfs::normalize(path), |key| read_clip(&self.models.data, key))
     }
 
     /// The material of shape `i` of the part at `path` with its base texture replaced by
@@ -965,7 +990,7 @@ impl ActorCtx<'_, '_> {
 /// Prepare the part at `path` from its file `nif` into `sink`: the main thread's stores
 /// ([`ActorCtx::part`]) or a worker thread's ([`ActorCtx::parts_ready`], #3072). Textures
 /// that could not be loaded are added to `failures`.
-fn prepare_part_into(sink: &mut impl ModelSink, path: &str, nif: Nif, failures: &mut Vec<String>) -> Result<PreparedPart, String> {
+pub(crate) fn prepare_part_into(sink: &mut impl ModelSink, path: &str, nif: Nif, failures: &mut Vec<String>) -> Result<PreparedPart, String> {
     let (file, _bytes, dec) = nif?;
     let objects = scene_objects(&file, &dec);
     let by_block: HashMap<usize, &SceneObject> = objects.iter().map(|o| (o.block, o)).collect();
@@ -974,7 +999,12 @@ fn prepare_part_into(sink: &mut impl ModelSink, path: &str, nif: Nif, failures: 
         dec.blocks[b].as_ref().ok().and_then(|s| s.int("flags")).unwrap_or(0) & 1 != 0
             || is_editor_marker(by_block.get(&b).and_then(|o| o.name.as_deref()))
     };
-    let mut out = PreparedPart::default();
+    let mut out = PreparedPart {
+        extra_data: Arc::new(crate::NifExtraData::from_decoded(&file, &dec)),
+        ..default()
+    };
+    let mut skin_nodes = HashMap::new();
+    let mut visited_skin_nodes = HashSet::new();
     let mut rejected = NumericRejections::default();
     // `Prn` on the root node (actors.md §1.2).
     if let Some(r) = objects.iter().find(|o| o.parent.is_none()) {
@@ -1011,7 +1041,9 @@ fn prepare_part_into(sink: &mut impl ModelSink, path: &str, nif: Nif, failures: 
         let (Some(name), Some(Ok(node))) = (&o.name, dec.blocks.get(o.block)) else { continue };
         for &e in node.refs("extra_data").unwrap_or_default() {
             if let Some(x) = dec.get(e).filter(|x| x.text("name").is_some_and(|n| n.eq_ignore_ascii_case("UPB"))) {
-                upb.extend(x.text("string_data").map(|s| (name.clone(), s.to_string())));
+                if let Some(s) = x.text("string_data") {
+                    add_node_string(&mut upb, name, s);
+                }
             }
         }
     }
@@ -1049,6 +1081,10 @@ fn prepare_part_into(sink: &mut impl ModelSink, path: &str, nif: Nif, failures: 
         }
         // The actor's clips may fade this shape's material alpha (Mr. House's screens).
         props.alpha_gated = crate::nif_spawn::material_alpha_controlled(&file, &dec, o.block);
+        props.animated_emissive = crate::nif_spawn::material_emissive_controlled(&file, &dec, o.block);
+        // External clips are sampled after shared actor parts are prepared.
+        // Keep a path for named shapes so playback can request the mask on demand.
+        props.actor_clip_target = o.name.as_deref().is_some_and(|name| !name.is_empty());
         let Some(AdmittedShape { mut mesh, skin, .. }) = rejected.admit(o.block, &dec, shape, data) else { continue };
         // Hair-shader shapes (hair, beards, eyebrows) carry a mask in their vertex
         // colours, not a colour [observed: red 0.04–0.39 with green and blue at 1 in
@@ -1085,9 +1121,35 @@ fn prepare_part_into(sink: &mut impl ModelSink, path: &str, nif: Nif, failures: 
         if !cap && caps > 0 && first_mixed_report(path, o.block) {
             info!("actor parts: {path}: shape {:?} hides {caps} cap partitions beside {} drawn", o.name.as_deref().unwrap_or(""), partitions.len() - caps);
         }
-        let skin = skin.and_then(|skin| {
+        let mut skin_blocks = Vec::new();
+        let skin = skin.and_then(|mut skin| {
             let names: Option<Vec<String>> = skin.bones.iter().map(|b| by_block.get(b).and_then(|o| o.name.clone())).collect();
             let names = names?;
+            for &bone in &skin.bones {
+                let mut next = Some(bone);
+                while let Some(node) = next.and_then(|b| by_block.get(&b)).filter(|o| o.is_node && visited_skin_nodes.insert(o.block)) {
+                    next = node.parent;
+                    let transform = &node.transform;
+                    let rotation = Mat3::from_cols_array(&transform.rotation).transpose();
+                    // Check the source basis before quaternion conversion. A small
+                    // determinant tolerance allows roundoff in a stored rigid basis.
+                    let local = (transform.scale.is_normal()
+                        && transform.translation.iter().all(|v| v.is_finite())
+                        && rotation.is_finite()
+                        && rotation.x_axis.is_normalized()
+                        && rotation.y_axis.is_normalized()
+                        && rotation.z_axis.is_normalized()
+                        && (rotation.determinant() - 1.0).abs() <= 1e-3)
+                        .then(|| to_bevy(transform))
+                        .filter(|local| local.rotation.is_normalized());
+                    skin_nodes.insert(node.block, PreparedSkinNode {
+                        name: node.name.clone().filter(|name| !name.is_empty()),
+                        parent_block: next,
+                        local,
+                    });
+                }
+            }
+            skin_blocks = std::mem::take(&mut skin.bones);
             let binds = skin.insert_into(&mut mesh);
             Some((sink.bindposes(binds.into()), names))
         });
@@ -1108,6 +1170,7 @@ fn prepare_part_into(sink: &mut impl ModelSink, path: &str, nif: Nif, failures: 
             props,
             cpu,
             skin,
+            skin_blocks,
             transform: t,
             cap,
             partitions,
@@ -1116,6 +1179,7 @@ fn prepare_part_into(sink: &mut impl ModelSink, path: &str, nif: Nif, failures: 
             geometry_index: order.get(&o.block).copied().unwrap_or(usize::MAX),
         });
     }
+    out.skin_nodes = Arc::new(skin_nodes);
     // Controllers that run by themselves, on a part with no skin: the part moves by
     // itself (Mister Handy's jet, `fxmrhandyjetaddon.nif`: scrolling flames,
     // refraction clouds, billboards; #2228), so a creature draws it as a playing model
@@ -1370,6 +1434,7 @@ pub fn spawn_actor(commands: &mut Commands, parent: Entity, transform: Transform
         commands.entity(nodes[p.unwrap_or(0)]).add_child(nodes[i]);
     }
     let mut out = SpawnedActor { root: nodes[0], nodes, drawn: Vec::new(), part_of: Vec::new(), shape_of: Vec::new(), unbound: 0, part_nodes: Vec::new() };
+    commands.entity(out.root).insert(LiveSkeleton::new(skel, &out.nodes));
     spawn_parts(commands, skel, parts, &mut out);
     out
 }
@@ -1491,17 +1556,20 @@ pub fn spawn_parts(commands: &mut Commands, skel: &PreparedSkeleton, parts: &[Pa
     // to them, so that a part's shapes under one node share it.
     let mut chains: HashMap<(usize, Vec<Option<String>>), Entity> = HashMap::new();
     for (pi, u) in parts.iter().enumerate() {
+        let mut skin_attachment = SkinAttachment::default();
         let bone = skel.by_name.get(u.part.attach_bone()).copied();
         let rigid_frame = bone.filter(|_| !u.by_ancestor).map(|b| rigid_part_frame(skel, b, &u.part));
         for (i, s) in u.part.shapes.iter().enumerate() {
             if s.name.as_ref().is_some_and(|n| u.hidden_shapes.iter().any(|h| h.eq_ignore_ascii_case(n))) {
                 continue;
             }
+            let binding = skin_attachment.bind(commands, skel, &nodes, &u.part, s, false);
             // Caps are spawned with no triangles (`PartShape::cap`); a cap that cannot
-            // bind to the skeleton is left out.
-            if s.cap && s.skin.as_ref().is_none_or(|(_, names)| names.iter().any(|n| !skel.by_name.contains_key(n))) {
+            // bind all its joints is left out.
+            if s.cap && binding.is_none() {
                 continue;
             }
+            let (joints, uses_extra) = binding.map_or((None, false), |(joints, extra)| (Some(joints), extra));
             let bones = match &s.skin {
                 Some((_, names)) => names.clone(),
                 None => vec![u.part.attach_bone().to_string()],
@@ -1509,8 +1577,6 @@ pub fn spawn_parts(commands: &mut Commands, skel: &PreparedSkeleton, parts: &[Pa
             let limb = LimbShape { cap: s.cap, partitions: s.partitions.clone(), cpu: s.cpu.clone(), bones, binds: s.skin.as_ref().map(|(b, _)| b.clone()) };
             let mesh = u.meshes.get(i).cloned().flatten().unwrap_or_else(|| s.mesh.clone());
             let material = u.materials.get(i).cloned().unwrap_or_else(|| s.material.clone());
-            let joints: Option<Vec<Entity>> =
-                s.skin.as_ref().and_then(|(_, names)| names.iter().map(|n| skel.by_name.get(n).map(|&j| nodes[j])).collect());
             if matches!((&s.skin, &joints), (Some(_), None)) {
                 out.unbound += 1;
             }
@@ -1575,11 +1641,15 @@ pub fn spawn_parts(commands: &mut Commands, skel: &PreparedSkeleton, parts: &[Pa
                 if u.no_shadow {
                     commands.entity(e).insert(bevy::light::NotShadowCaster);
                 }
+                if uses_extra {
+                    skin_attachment.owners.push(e);
+                }
                 out.drawn.push(e);
                 out.part_of.push(pi);
                 out.shape_of.push(i);
             }
         }
+        skin_attachment.finish(commands, out.root, skel, &nodes);
     }
 }
 
@@ -1628,7 +1698,7 @@ mod tests {
         mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vertices);
         PartShape {
             name: Some("fixture cap".into()), mesh: Handle::default(), material: Handle::default(),
-            props: Props::default(), cpu: Arc::new(mesh), skin: None,
+            props: Props::default(), cpu: Arc::new(mesh), skin: None, skin_blocks: Vec::new(),
             transform: Affine3A::IDENTITY, cap: false, partitions: Arc::default(),
             ancestors: Vec::new(), own: Affine3A::IDENTITY, geometry_index: 0,
         }
@@ -1956,6 +2026,7 @@ mod tests {
             props: Props::default(),
             cpu: Arc::new(Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)),
             skin: None,
+            skin_blocks: Vec::new(),
             transform: ancestors.iter().rev().fold(Affine3A::IDENTITY, |acc, a| acc * a.1) * own,
             cap: false,
             partitions: Arc::default(),
@@ -2000,6 +2071,7 @@ mod tests {
             props: Props::default(),
             cpu: Arc::new(Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)),
             skin: None,
+            skin_blocks: Vec::new(),
             transform: ancestors.iter().rev().fold(Affine3A::IDENTITY, |acc, a| acc * a.1) * own,
             cap: false,
             partitions: Arc::default(),
@@ -2065,6 +2137,7 @@ mod tests {
             props: Props::default(),
             cpu: Arc::new(Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)),
             skin: None,
+            skin_blocks: Vec::new(),
             transform: Affine3A::IDENTITY,
             cap: false,
             partitions: Arc::default(),
@@ -2160,5 +2233,48 @@ mod tests {
         app.world_mut().flush();
         let casts: Vec<bool> = spawned.drawn.iter().map(|&e| !app.world().entity(e).contains::<bevy::light::NotShadowCaster>()).collect();
         assert_eq!(casts, [false, true, false, true]);
+    }
+}
+
+/// Keep one more string of a node: a node can carry several extra-data strings of one
+/// name, each on a line of its entry [observed 2026-12-02, `fnvtool nif decode` of
+/// `meshes\weapons\2handhandle\minigun.nif` in Fallout - Meshes.bsa: its `Backpack` node has two
+/// `UPB` strings, `Bip01 Spine2` and then its collision properties (`ColGroupInfo = ...`);
+/// keeping only the last lost the bone, and the pack was drawn at the weapon node, beside
+/// the hand (#5327)].
+pub fn add_node_string(strings: &mut HashMap<String, String>, node: &str, value: &str) {
+    match strings.get_mut(node) {
+        Some(had) => {
+            had.push('\n');
+            had.push_str(value);
+        }
+        None => {
+            strings.insert(node.to_string(), value.to_string());
+        }
+    }
+}
+
+/// The skeleton bone node `node`'s `UPB` strings name, if any line of them is a bone's
+/// name ([`add_node_string`]; the other lines are property lists).
+pub fn upb_bone(strings: &HashMap<String, String>, node: &str, by_name: &HashMap<String, usize>) -> Option<usize> {
+    strings.get(node)?.lines().find_map(|l| by_name.get(l.trim()).copied())
+}
+
+#[cfg(test)]
+mod upb_tests {
+    use super::*;
+
+    /// The minigun's `Backpack` node as the file has it: the bone, then the collision
+    /// properties (two lines of their own).
+    #[test]
+    fn the_bone_is_found_among_a_nodes_strings() {
+        let mut strings = HashMap::new();
+        add_node_string(&mut strings, "Backpack", "Bip01 Spine2");
+        add_node_string(&mut strings, "Backpack", "ColGroupInfo = 720901\r\nUnyielding = 0\r\n");
+        add_node_string(&mut strings, "Minigun", "ColGroupInfo = 720901\r\nUnyielding = 0\r\n");
+        let by_name: HashMap<String, usize> = [("Bip01 Spine2".to_string(), 7)].into();
+        assert_eq!(upb_bone(&strings, "Backpack", &by_name), Some(7));
+        assert_eq!(upb_bone(&strings, "Minigun", &by_name), None);
+        assert_eq!(upb_bone(&strings, "Barrel", &by_name), None);
     }
 }

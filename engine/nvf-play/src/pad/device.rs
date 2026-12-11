@@ -301,6 +301,44 @@ impl<T: ActionButton> ActionButtons<'_, T> {
     pub fn get_just_released(&self) -> impl Iterator<Item = &T> { self.raw.get_just_released().filter(|b| !self.platform_blocked(**b)) }
 }
 
+/// The keys the live Pip-Boy (`crate::pipboy::glance`) leaves to the game: the walking keys
+/// and the glance's own tab keys, as the player bound them. The Pip-Boy's pages read their keys
+/// through [`PageKeys`], which does not see these, so W/A/S/D walk and are not rows and tabs
+/// while the game goes on under the pages [design]. Empty unless the live Pip-Boy is up.
+#[derive(Resource, Default, Debug, Clone, PartialEq, Eq)]
+pub struct LiveKeys(pub Vec<KeyCode>);
+
+/// [`ActionButtons`] for the Pip-Boy's pages and menus: the same view, but without the keys
+/// of [`LiveKeys`].
+#[derive(SystemParam)]
+pub struct PageKeys<'w> {
+    keys: ActionButtons<'w, KeyCode>,
+    live: Option<Res<'w, LiveKeys>>,
+}
+impl PageKeys<'_> {
+    fn masked(&self, key: KeyCode) -> bool {
+        self.live.as_ref().is_some_and(|l| l.0.contains(&key))
+    }
+    pub fn snapshot(&self) -> Cow<'_, ButtonInput<KeyCode>> {
+        let view = self.keys.snapshot();
+        match self.live.as_ref().filter(|l| !l.0.is_empty()) {
+            None => view,
+            Some(l) => {
+                let mut own = view.into_owned();
+                for &k in &l.0 {
+                    own.reset(k);
+                }
+                Cow::Owned(own)
+            }
+        }
+    }
+    pub fn pressed(&self, key: KeyCode) -> bool { !self.masked(key) && self.keys.pressed(key) }
+    pub fn just_pressed(&self, key: KeyCode) -> bool { !self.masked(key) && self.keys.just_pressed(key) }
+    pub fn just_released(&self, key: KeyCode) -> bool { !self.masked(key) && self.keys.just_released(key) }
+    pub fn any_pressed(&self, keys: impl IntoIterator<Item = KeyCode>) -> bool { keys.into_iter().any(|k| self.pressed(k)) }
+    pub fn any_just_pressed(&self, keys: impl IntoIterator<Item = KeyCode>) -> bool { keys.into_iter().any(|k| self.just_pressed(k)) }
+}
+
 /// Pad action view, using the same filter as keys/mouse [design, #2200].
 #[derive(SystemParam)]
 pub struct ActionPads<'w, 's> {
@@ -311,10 +349,10 @@ pub struct ActionPads<'w, 's> {
 }
 impl ActionPads<'_, '_> {
     /// Explicit per-stick Tweaks override the saved generic preference only while on.
-    /// Disabling restores that preference without rewriting either setting.
+    /// Disabling restores that preference without rewriting either setting. Without one
+    /// (a desktop run), each stick's own default (`super::chosen_dead_zone`).
     pub(crate) fn dead_zone(&self, left: bool) -> f32 {
-        super::custom_dead_zone(left)
-            .unwrap_or_else(||self.aim.as_deref().map_or(super::STICK_DEAD, |o|o.dead_zone))
+        super::chosen_dead_zone(super::custom_dead_zone(left), self.aim.as_deref().map(|o| o.dead_zone), left)
     }
     /// Filter current stick activity while retaining physical previous edges
     /// [design, #2200; super::update_stick_buttons].
@@ -712,7 +750,7 @@ pub(crate) mod tests {
         use crate::control::{Orbit, PlayerControl};
         let (mut app, _) = playing_app(InputDevice::KeyboardMouse);
         let before = PlayerControl {
-            orbit: Orbit { held: true, moved: true, yaw: 0.7, pitch: 0.2, free: true },
+            orbit: Orbit { held: true, moved: true, yaw: 0.7, pitch: 0.2, free: true, ..default() },
             ready_held: Some(0.2), aiming: true, trigger: true, sneak: true, auto_move: true,
             ..default()
         };
@@ -722,7 +760,8 @@ pub(crate) mod tests {
         crate::bindings::set_device(app.world_mut(), InputDevice::Controller);
         assert_eq!(*app.world().resource::<PlayerControl>(), PlayerControl {
             orbit: Orbit { held: false, moved: false, ..before.orbit },
-            ready_held: None, aiming: false, trigger: false, ..before
+            // A toggled aim drops too, and waits for Block to be let go (#5952).
+            ready_held: None, aiming: false, aim_held: true, trigger: false, ..before
         });
     }
 
@@ -853,6 +892,8 @@ pub(crate) mod tests {
     fn alt_release_after_two_switches_leaves_plain_enter_for_the_menu() {
         let (mut app, pad) = observed_app(InputDevice::KeyboardMouse);
         app.init_resource::<crate::full_screen_key::Alts>().init_resource::<crate::full_screen_key::Asked>();
+        // `read` watches the window's focus (#5520).
+        app.add_message::<bevy::window::WindowFocused>().add_message::<bevy::input::keyboard::KeyboardFocusLost>();
         app.add_systems(PreUpdate, crate::full_screen_key::read.after(automatic).before(super::super::menu_keys));
         for alt in [KeyCode::AltLeft, KeyCode::AltRight] {
             keyboard(&mut app, alt, true, false);

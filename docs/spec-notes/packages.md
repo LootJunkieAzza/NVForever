@@ -257,7 +257,15 @@ Day package chosen within the last 24 hours, and whose conditions pass (the acto
 the subject, the package's target as the target); with none valid the actor keeps its
 current list package (§4). `EvaluatePackage` always chooses; the periodic choice leaves
 a Must Complete / Must Reach Location package that has not met its goal, and a Continue
-If PC Near package while the player is in the actor's cell.
+If PC Near package while the player is in the actor's cell. For a type with no done state
+(Guard, Sandbox, Sleep, Eat, Wander, Follow, Accompany: its goal is never met, #2012),
+Must Complete holds for good, but Must Reach Location ends once the actor reaches the
+package's location [design, from the flag's name and the wiki's "Must Complete" wording
+above; issue #6045: TrudyRef's gunfight Guard package `GSTrudyGunfightPackage`, Must Reach
+Location, held her at her post after stage 100 of VMS16 cleared `bGunFightStart`, until a
+script ran EvaluatePackage. FalloutNV.esm has 276 such packages: Guard 34, Sandbox 60,
+Sleep 70, Eat 100, Follow 11, Wander 1, observed with `fnvtool ai packages` by the issue's
+analysis].
 
 **Locations** ("Standard Location"): near editor location (default), near current
 location, in cell (radius ignored), near reference; the radius is editable.
@@ -357,7 +365,12 @@ location, in cell (radius ignored), near reference; the radius is editable.
   and forth) and start at the nearest point; non-repeatable ones start at the first point
   and are done at the last; data on the points (Idle Markers, XMarkerHeading: idle time,
   topic, result script, facing). In New Vegas a patrolling actor never re-evaluates its
-  package list.
+  package list. A point that is furniture is used for its idle time; a non-repeatable
+  patrol that ends at furniture with no idle time uses it and stays (Pvt. Morales's
+  patrol to her linked VBench01 0x000FC46F at Camp McCarran, #5912) [observed: capture
+  o36d_morales_5912, 2026-12-06, `coc CampMCTermInt01` at 11:00: her package
+  DefaultPatrolWeaponDrawn 0x00023619 within 10 s, `GetSitting` 2 then 3 from 20 s on and
+  for the whole minute after, 53.7 units from the bench's reference point].
 - **Sleep**: find a bed within the location radius and sleep for the duration.
 - **Eat**: travel to the eat location and eat (sitting if furniture is free), search for
   food if allowed, else wander there.
@@ -416,20 +429,21 @@ location, in cell (radius ignored), near reference; the radius is editable.
   - **Do Not Control Target Movement** off: with a trigger location the target "will
     walk towards that location when the dialogue package starts", without one it "will
     stand still and wait for the actor to reach the activation distance". NVForever
-    walks the player for case 2 (a wait location of radius 0) with the flag off and
-    the player as the target: once the player is within the activate distance and in
-    the actor's sight but outside the trigger location (a box or a radius), the player
-    walks, at walking pace and with the movement keys set aside, to the nearest point
-    48 units inside the box (or within three quarters of the radius), and the
-    conversation opens there (`fnv_ai` `lead_player`, `Game::player_lead`, nvf-play
-    `dialogue_lead_walks`) [hypothesis: when the walk starts, its pace and where it
-    ends; observer check 186]. A walk that gets no nearer its point (8 units) for 1.5 s,
-    something solid in the way, ends and the actor talks where the player stands
-    (`fnv_ai::carry::LEAD_STUCK_SECONDS`) [our choice: the player is never held walking
-    into a wall]. A trigger location that is a cell, or a reference with
-    neither radius nor box, keeps the plain case 2. Within `LEAD_AGAIN_SECONDS` (30 s) of a conversation
-    from its Dialogue package the same actor does not walk the player in again; it
-    talks where the player stands [our choice, #3464; observer check 280]. Harland in
+    never walks the player [design: owner decision 2026-12-10, #7293: the flag is read
+    as moving an NPC target only; before, the player was walked into the trigger
+    location (#2465), and once took the player's controls for a 1,000-unit walk after
+    a fight]. For case 2 (a wait location of radius 0) with the flag off and the
+    player as the target, the actor waits instead: a player within the activate
+    distance but outside the trigger location (a box or a radius) is not greeted
+    until they step into it, and the conversation opens there; the wait is logged
+    once (`fnv_ai` `AiEvent::AwaitsTrigger`) [documented: the trigger location is
+    "where the target must be to trigger the actor to begin moving towards the target
+    to initiate dialogue"; hypothesis: that the original does not greet at the
+    activate distance first; observer check 186]. A trigger location that is a cell,
+    or a reference with neither radius nor box, keeps the plain case 2. Within
+    `TRIGGER_AGAIN_SECONDS` (30 s) of a conversation from its Dialogue package the
+    same actor does not wait for the trigger location again; it talks where the player
+    stands [our choice, #3464; observer check 280]. Harland in
     the REPCONN basement (REPCONHarlandDialogPackage 0x00080773: wait location the
     XMarker 0x0008F0C2 radius 0, trigger location the doorway trigger 0x00080775,
     activate distance 1200, its end script sets the trigger's `HarlandTalked` to 2) has
@@ -437,8 +451,8 @@ location, in cell (radius ignored), near reference; the radius is editable.
     the doorway: `OnTriggerEnter player` calls `HarlandREF.ResetAI` and sets
     `HarlandTalked` to 0 [observed: `fnvtool script decompile --form 0x0008F6FE`]. The
     package taken up afresh found the leaving player within 1200 units and outside the
-    doorway box, walked them back into it, greeted, and so on for every try: the player
-    could not leave. Scripts count on it: Paladin Ramos's "Follow me" (INFO
+    doorway box, walked them back into it (the walk of #2465, since removed), greeted,
+    and so on for every try: the player could not leave. Scripts count on it: Paladin Ramos's "Follow me" (INFO
     000A3CE0, HVRamosEntryDialogPackage, activate distance 300) disables the controls
     and leaves the escort to the OnTrigger block of HVRamosTargetDialogTrigger, which
     moves Ramos and the player to HiddenValley02 and gives the controls back only
@@ -585,6 +599,11 @@ normal package behavior"]:
     CMNY): it picks it up (the default activation); flora: it harvests it; furniture: it
     sits (or lies) on it; an actor, a container or anything else: it goes up to it (for a
     specific reference, within the target's distance);
+  - the player is looked for only by a package naming them (§10); one looking for NPCs or
+    "Actors: Any" (object types 14 / 28), or anything else, passes them over [hypothesis,
+    #7076: open. Whether the masters' four NPC and one Actors: Any Find packages mean the
+    player too is not recorded; an observer check settles it: run one with the player the
+    only living NPC in its search area and see whether the actor goes up to the player];
   - furniture another actor sits on, or is on its way to, is passed over, and the
     furniture it sets off to is kept for it, as for Use Item At (since 2026-11-08)
     [hypothesis, from an owner report: in Tale of Two Wastelands nobody looked to sit at
@@ -643,8 +662,10 @@ normal package behavior"]:
 use?"; Combat Package Flags "travel behavior on the way to the fire location, then
 … the normal package behavior"]:
 - It chooses what to use: the target's reference; else the nearest object of the
-  target's base form or object type in the area around location 1 that no other actor
-  uses or is going to (with Sit Down, only furniture to sit on); a base form that is an
+  target's base form or object type in the area around location 1 (nearest to the
+  location, not to the actor; with an "in cell" location, nearest to the actor: #6936,
+  The King took a floor mattress a floor below the suite chair his package names) that
+  no other actor uses or is going to (with Sit Down, only furniture to sit on); a base form that is an
   ingestible (the Stealth Boys of Lonesome Road) it uses from its inventory where it
   stands, if it carries one. It goes there and uses it: furniture it sits or lies on (the
   engine's furniture code); anything else (a marker) it stands at, facing the way the
@@ -658,16 +679,20 @@ use?"; Combat Package Flags "travel behavior on the way to the fire location, th
 another" (§3); the Patrol and Ambush packages located near a linked reference need one
 (§3); Combat Package Flags "The actor will perform the travel behavior on the way to the
 ambush location, then will drop out of combat and perform the normal package behavior"]:
-- It goes to location 1 and lies in wait there; the first enemy inside location 2 (the
+- It goes to location 1 and lies in wait there. A detected enemy inside location 2 (the
   trigger location, read as a Dialogue package's: `Trigger`, §3) sets it off: it starts
-  combat with it and its goal is met [hypothesis]. An enemy is the package's target (a
-  reference, always; a base form or faction: its members) or, with no target, an actor it
+  combat with it and its goal is met. NVForever checks that both the measured and current
+  positions are inside the trigger, that the trigger is in the same place and orientation
+  as when the enemy was detected, and that player detection is enabled for a player
+  target. Ordinary detection outside the trigger and noise leave the actor waiting, while a
+  hit can interrupt the package [design]. An enemy is the package's target (a reference,
+  always; a base form or faction: its members) or, with no target, an actor it
   would attack (`Game::would_attack`) [hypothesis]. Without a location 2, within 1,024 of
   where it waits [our choice; every master Ambush has one].
 - In the original an ambusher on QJDeathclawAmbushPackage did not spring on the player
   hidden inside its ambush location, nor on the player detected outside it; it sprang
   when the player was both detected and inside [observed: npc-behaviour-compare.md
-  §16.2]. The rule above has no detection test.
+  §16.2].
 - **Hide While Ambushing** does not make it sneak [observed: §4, IsSneaking 0 in every
   sample of GoodspringsSettler04Ref waiting under GSSettlerAmbushPackage, which sets
   it]; what it does is not known, and here it is only reported.
@@ -1071,7 +1096,12 @@ packages, packages in no list, placed actors whose base lists packages).
   or does the conversation open from 343 units? Is the player held meanwhile ("Do Not
   Control Target Movement" off)? Also: what a stored distance of 0 means, how fast an
   actor goes up to its target, whether a package whose conversation is over starts
-  again while it stays valid, and whether "radius 0" tests the reference's box (the
+  again while it stays valid (NVForever: the actor chooses again as the conversation
+  ends and leaves that list package out while its conditions pass, until ResetAI,
+  `Game::let_go_talked_package` [hypothesis, from the data: Camp McCarran's
+  V22AngelaWilliamsTalkTrigger, SCPT 0x0017B776, takes the controls every frame
+  Angela's Dialogue package is current and only her greeting gives them back; REPCONN's
+  HarlandResetTrigger uses ResetAI to have Harland greet again; #6807]), and whether "radius 0" tests the reference's box (the
   data says so, §2; the documentation does not).
 - The sandbox and ambush settings' values in the game (capture with `GetGameSetting`).
 - Low-level processing: whether and how unloaded actors advance their packages (the
@@ -1232,7 +1262,12 @@ PLAYERLAYMINE 56; the other PLAYER… topics have none.
   actor within 1000 units [stand-in] with a line says PLAYERFIREWEAPON,
   PLAYERTHROWGRENADE or PLAYERLAYMINE, at most once per `fCommentOnPlayerActionsTimer`
   (60 s) for the area [hypothesis: the setting's meaning]. Walking actors react too. Log
-  `… comments on the player (<topic>, <d> units away)`.
+  `… comments on the player (<topic>, <d> units away)`. PLAYERINIRONSITES ("used when
+  the player has an actor in their iron sights" [documented: Topics Tab, spelled
+  PLAYERIRONSITES there]; 13 quests have lines for it [observed: FalloutNV.esm, #6981]):
+  when the player aims down a gun's sights and the crosshair's first reference at any
+  range is a new actor, that actor (not the nearest) says it if it is within 1000 units
+  and has a line, on the same timer [hypothesis: who speaks and the timer].
 - **Observe Combat Behavior** (the ObserveCombat topic: "actors in 'spectator' mode --
   watching a combat but not joining in" [documented: Misc Tab]): an actor within 1000
   units of the player and 1500 of a fighter (a resident in Combat, or the player while
@@ -1350,6 +1385,14 @@ PLAYERLAYMINE 56; the other PLAYER… topics have none.
   at once per trip, after the cells around the player have loaded; those put somewhere
   join the AI and are drawn under the loading screen, so the screen waits for their
   bodies.
+- **Behind a seamless door** (the Seamless doors row, #5771) [design]: the far side of the
+  door near the player is loaded ahead, out of sight, and gets this arrival once it has
+  loaded, not at the crossing: its residents and those of the interiors behind its doors
+  that the player did not see in the last game hour are put at their package's place by
+  the same rules, except that a walk ending in the place the player is in is walked, not
+  skipped, so nobody appears in sight (`fnv_ai::Ai::arrive_unseen`, engine `residents.rs`
+  `Core::arrive_staged`). The crossing moves nobody; meanwhile the place's residents go on
+  in the high process (observer check 5771-npc-followed-through-a-door).
 - **Open** (docs/handoff/observer-checks.md, check 68): whether the original puts the
   actor exactly at the walk's end or somewhere part-way / within the package's radius;
   whether a short fast travel inside the loaded area moves anybody (ours: nobody,
@@ -1676,6 +1719,47 @@ Out of sight such an island gets them put there (§11, the no-door rule); in the
 area they stay and say so. Whether the original's actors climb onto islands that the
 records do not join is the question of observer check 279 (#3473, the Sunset
 Sarsaparilla HQ's stairs); these follow its answer.
+
+### 11.3 Issue #6806: the same goals in 0.9.x, and two doors (2026-12-09)
+
+Players' reports of builds 0.8.1 to 0.9.2 named Jean-Baptiste and trooper 3 again, and
+Harland and Boone at locked doors [observed: `fnvtool ai show / ai run / nav path / esm
+decode / script decompile`, FalloutNV.esm; the game runs of smoke
+`ai-jean-baptiste-marker-moveto` and `ai-follower-door-player-unlocked`, 2026-12-09]:
+
+- **Jean-Baptiste**: #2756's change named the space only; the goal is still the data's
+  (0, 0, 0). A script does name the marker: VFSWarehouseGovernorScript (SCPT 0x001270A5,
+  at VMS29a's `finalfightstate` 7) runs `VFSJeanBaptisteCuttingREF.MoveTo VFSJeanBaptisteMarkerREF`,
+  and the player is put at 0x0017460D in the same cell. So the marker parks him, and his
+  last package, named "stand in place", keeps him there: after the MoveTo the game logs
+  him "where its package wants it" and he stays at (0, 0, 0) with no failure. The reports
+  come from before that: the quest's packages all fail their conditions, the fallback is
+  chosen at his placement (3414, −2933, 710) in the Silver Rush, cannot be reached, and is
+  tried again every game hour. His base has No Low Level Processing, so only while his
+  cell is loaded. What the original's actor does with a Travel to a place off the navmesh
+  (stays, or walks as near as it can) is observer check
+  6806-travel-to-a-place-off-the-navmesh; the engine keeps setting the package aside
+  until then.
+- **Trooper 3**: unchanged from §11.2, the data's own.
+- **Harland**: `REPCONStorageRoomDoor` (0x0007F39A, in place, level 25, key 0x00094BD1)
+  is the one way out of his room in RocketLabBasement (228 triangles; with that key the
+  path to `REPCONRocketHatch` is found). He never carries the key: Davison gives it to the
+  player (INFO 0x0007EA8E, 0x000CD172), and no script unlocks the door. The line that
+  sets VMS01 `nightkinquest` to 3 (INFO 0x0008D1B3, 0x000CE19F) calls
+  `HarlandREF.EvaluatePackage`, and `REPCONHarlandRocketWalkPackageDUPLICATE000` (VMS01
+  variable 25 = 3) sends him to the rocket hatch through that door. Picked or opened with
+  the key, the door is unlocked and his walk is planned again; left locked, he stays;
+  whether or not the original lets him through is observer check
+  6806-harland-behind-the-storage-room-door.
+- **Boone**: 0x000E6A7C is a VDoor01 that opens in place (level 50, no key, no XTEL, no
+  script names it), so the issue's guess about the linked teleport door's lock does not
+  apply. It alone joins a 282-triangle pocket of Vault11c (the quarters around
+  (−284 to 1600, −3584), with the upper floor by 0x000EA812) to the rest: no other door,
+  edge or ledge leads in. With the player in the pocket and the door still locked the
+  game logs the reported line exactly; unlocked (as a pick or a key leaves it), Boone
+  opens it, walks through and catches up (smoke `ai-follower-door-player-unlocked`). The
+  reported lock was still on when it was logged, so how those players got into the
+  pocket is not known: observer check 6806-vault-11-quarters-pocket.
 
 ## Wave 6D-8 Live Observations (2026-11-25)
 

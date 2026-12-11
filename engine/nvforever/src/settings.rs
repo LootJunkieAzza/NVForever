@@ -26,6 +26,7 @@ use crate::head_look::HeadLookSettings;
 use crate::lips::LipState;
 use crate::lod::LodState;
 use crate::nav::NavState;
+use crate::npc_diagonal::NpcDiagonalSettings;
 use crate::perf_overlay::{FpsCounter, Low};
 use crate::player_body::PlayerBody;
 use crate::sky::SkyState;
@@ -58,7 +59,7 @@ pub(crate) fn given_switches(args: &Args, line: &[String]) -> nvf_play::settings
         .map(|a| a.split('=').next().unwrap_or(a).to_string())
         .filter(|a| !(handoff && a == "--size"))
         .collect();
-    let win = args.run_seconds.is_some() || args.log_frame_times.is_some() || args.screenshot.is_some() || args.timelapse.is_some() || args.frame_json.is_some();
+    let win = args.run_seconds.is_some() || args.pilot_batch.is_some() || args.log_frame_times.is_some() || args.screenshot.is_some() || args.timelapse.is_some() || args.frame_json.is_some();
     nvf_play::settings::GivenSwitches { given, win }
 }
 
@@ -69,6 +70,7 @@ pub fn register(app: &mut App) {
     let has_lips = app.world().contains_resource::<LipState>();
     let has_heads = app.world().contains_resource::<HeadLookSettings>();
     let has_feet = app.world().contains_resource::<FootIkSettings>();
+    let has_npc_diagonal = app.world().contains_resource::<NpcDiagonalSettings>();
     let has_nav = app.world().contains_resource::<NavState>();
     let has_body = app.world().contains_resource::<PlayerBody>();
     if has_lips {
@@ -112,6 +114,21 @@ pub fn register(app: &mut App) {
                 switches: "--no-foot-ik",
                 get: |w| w.resource::<FootIkSettings>().enabled,
                 set: |w, on| w.resource_mut::<FootIkSettings>().enabled = on,
+                slider: None,
+            },
+        );
+    }
+    if has_npc_diagonal {
+        add_setting(
+            app,
+            Setting {
+                key: "npc-diagonal-movement",
+                group: GROUP_WORLD,
+                label: "NPC diagonal movement",
+                note: "On: NPCs going at an angle while facing a target turn their legs toward where they go; the upper body stays on the target. Off: their feet slide.",
+                switches: "--npc-diagonal-movement --no-npc-diagonal-movement",
+                get: |w| w.resource::<NpcDiagonalSettings>().on,
+                set: |w, on| w.resource_mut::<NpcDiagonalSettings>().on = on,
                 slider: None,
             },
         );
@@ -178,6 +195,7 @@ pub fn register(app: &mut App) {
         );
         nvf_play::settings::set_older_key(app, "camera-motion", "head-bob");
         nvf_play::settings::set_older_split(app, "head-bob", |v| vec![("camera-motion", v.to_string())]);
+        register_third_motion(app);
         add_setting(
             app,
             Setting {
@@ -218,6 +236,84 @@ pub fn register(app: &mut App) {
             },
         );
     }
+    register_picture_rows(app);
+    register_display(app);
+    register_distances(app);
+    register_graphics(app);
+    if crate::mobile_performance::enabled() {
+        crate::mobile_performance::register(app);
+    }
+    // The Quality and Enhanced effects rows over the rows above (#1966).
+    crate::quality::register(app, GROUP_GRAPHICS);
+    // Renderer edits are latched by the shared settings setters, including Defaults.
+    // Draw-distance streaming has no resume readiness contract yet (#1820) [design].
+    register_pipeline_waits(app);
+    // The volumes after the picture's rows (shown on the Audio tab: nvf_play::settings_layout).
+    nvf_play::audio_out::register_settings(app);
+    add_setting(
+        app,
+        Setting {
+            key: "overlay",
+            group: GROUP_DEVELOPER,
+            label: "Text overlay",
+            note: "On: the position, loading counts and key help are written over the picture. Off by default in the game.",
+            switches: "--overlay, --no-overlay",
+            get: |w| !w.resource::<Args>().no_overlay,
+            set: set_overlay,
+            slider: None,
+        },
+    );
+    add_setting(
+        app,
+        Setting {
+            key: "hit-markers",
+            group: GROUP_DEVELOPER,
+            label: "Shot markers",
+            note: "On: a cross is drawn at each impact and a line from the muzzle along each hitscan shot.",
+            switches: "--hit-markers",
+            get: |w| w.resource::<nvf_play::combat::HitMarks>().show,
+            set: |w, on| w.resource_mut::<nvf_play::combat::HitMarks>().show = on,
+            slider: None,
+        },
+    );
+    add_setting(
+        app,
+        Setting {
+            key: "god-mode",
+            group: GROUP_DEVELOPER,
+            label: "God mode",
+            note: "On: the player takes no damage from hits and cannot be killed by them.",
+            switches: "--god",
+            get: |_| nvf_play::combat::god_mode(),
+            set: |_, on| nvf_play::combat::set_god_mode(on),
+            slider: None,
+        },
+    );
+    if has_nav {
+        add_setting(
+            app,
+            Setting {
+                key: "navmesh",
+                group: GROUP_DEVELOPER,
+                label: "Draw the navmesh",
+                note: "On: the navmesh near the camera and the walking NPCs' paths are drawn.",
+                switches: "--show-navmesh",
+                get: |w| w.resource::<NavState>().show,
+                set: |w, on| w.resource_mut::<NavState>().show = on,
+                slider: None,
+            },
+        );
+    }
+    register_terrain_wireframe(app);
+    if app.world().contains_resource::<FlashlightLook>() {
+        register_flashlight(app);
+    }
+}
+
+/// The rows of the picture the world is drawn with that are not in a registrar of their own
+/// (Sun shadows, Grass, Distant terrain and objects, Smooth terrain, Colour grade): in
+/// `register`'s order, and in a benchmark run's ([`register_for_benchmark`]).
+fn register_picture_rows(app: &mut App) {
     {
         use crate::shadow_rate::{set_sun_shadow_choice, sun_shadow_choice, SUN_SHADOW_CHOICES};
         // A list of its three choices [design: the menu overhaul, owner 2026-11-15: 7 or
@@ -307,6 +403,7 @@ pub fn register(app: &mut App) {
         },
     );
     nvf_play::settings::set_choice_labels(app, nvf_play::smooth_terrain::KEY, |_, name| fnv_util::words::tr_str(name).to_string());
+    nvf_play::settings::set_applies_at_start(app, nvf_play::smooth_terrain::KEY);
     add_setting(
         app,
         Setting {
@@ -320,77 +417,146 @@ pub fn register(app: &mut App) {
             slider: None,
         },
     );
-    register_display(app);
-    register_distances(app);
-    register_graphics(app);
-    if crate::mobile_performance::enabled() {
-        crate::mobile_performance::register(app);
+}
+
+/// The third-person body motion rows (`crate::third_motion::ThirdMotionSettings`, kept in
+/// `PlayerBody::third_motion`): the main switch, the head's list, the diagonal switch, then
+/// the sliders, in NVF Features › Visual Only after Camera Motion; every row but the main
+/// switch greyed while it is off (`nvf_settings_layout::NEEDS`) [design: owner 2026-12-07, #6536:
+/// that place, the main switch off by default]. A strength slider's part 0..1 is 0-200%
+/// (100% the default); Lower camera indoors' is 0-16 units. Then the Detached camera's lean
+/// into starts, stops and turns, which the motion draws but which sits with that camera.
+fn register_third_motion(app: &mut App) {
+    use crate::third_motion::{HeadLook, ThirdMotionSettings};
+    fn motion(w: &World) -> &ThirdMotionSettings {
+        &w.resource::<PlayerBody>().third_motion
     }
-    // The Quality and Enhanced effects rows over the rows above (#1966).
-    crate::quality::register(app, GROUP_GRAPHICS);
-    // Renderer edits are latched by the shared settings setters, including Defaults.
-    // Draw-distance streaming has no resume readiness contract yet (#1820) [design].
-    register_pipeline_waits(app);
-    // The volumes after the picture's rows (shown on the Audio tab: nvf_play::settings_layout).
-    nvf_play::audio_out::register_settings(app);
+    fn motion_mut(w: &mut World) -> Mut<'_, PlayerBody> {
+        w.resource_mut::<PlayerBody>()
+    }
+    fn head_look_names() -> Vec<String> {
+        HeadLook::ALL.iter().map(|h| h.name().to_string()).collect()
+    }
+    fn take_head_look(w: &mut World, text: &str) -> bool {
+        match nvf_play::settings::choice_of(text, &head_look_names(), |v| choice_index(v, HeadLook::ALL.len())) {
+            Some(i) => {
+                motion_mut(w).third_motion.head_look = HeadLook::from_index(i);
+                true
+            }
+            None => false,
+        }
+    }
+    /// A strength: the part `p` is the multiplier `2p`, shown as 0-200% in 10% steps.
+    fn strength(get: fn(&World) -> f32, set: fn(&mut World, f32)) -> Slider {
+        Slider { get, set, min: 0.0, step: 0.05, shown: Some(|v| format!("{:.0}%", v * 200.0)) }
+    }
     add_setting(
         app,
         Setting {
-            key: "overlay",
-            group: GROUP_DEVELOPER,
-            label: "Text overlay",
-            note: "On: the position, loading counts and key help are written over the picture. Off by default in the game.",
-            switches: "--overlay, --no-overlay",
-            get: |w| !w.resource::<Args>().no_overlay,
-            set: set_overlay,
+            key: "third-person-motion",
+            group: GROUP_PICTURE,
+            label: "Third-person body motion",
+            note: "On: in third person your body leans into a run, trails its movement, turns into diagonals and sways on quick turns; the camera follows softly.",
+            switches: "--third-person-motion --no-third-person-motion",
+            get: |w| motion(w).on,
+            set: |w, on| motion_mut(w).third_motion.on = on,
             slider: None,
+        },
+    );
+    add_choice_list(
+        app,
+        Setting {
+            key: "third-person-head-look",
+            group: GROUP_PICTURE,
+            label: "Head follows the view",
+            note: "Where your head turns while your weapon is away: Off, Always (to where the camera looks), or While moving (only as you move).",
+            switches: "",
+            get: |_| false,
+            set: |_, _| {},
+            slider: None,
+        },
+        ChoiceList {
+            names: |_| head_look_names(),
+            chosen: |w| motion(w).head_look.name().to_string(),
+            pick: take_head_look,
+            save: |w| motion(w).head_look.name().to_string(),
+            load: take_head_look,
+            ask_keep: false,
         },
     );
     add_setting(
         app,
         Setting {
-            key: "hit-markers",
-            group: GROUP_DEVELOPER,
-            label: "Shot markers",
-            note: "On: a cross is drawn at each impact and a line from the muzzle along each hitscan shot.",
-            switches: "--hit-markers",
-            get: |w| w.resource::<nvf_play::combat::HitMarks>().show,
-            set: |w, on| w.resource_mut::<nvf_play::combat::HitMarks>().show = on,
+            key: "third-person-diagonal",
+            group: GROUP_PICTURE,
+            label: "Diagonal body turn",
+            note: "On: running forward at an angle turns your legs toward where you go while your upper body keeps facing your aim. Off: the body stays square to the view.",
+            switches: "",
+            get: |w| motion(w).diagonal,
+            set: |w, on| motion_mut(w).third_motion.diagonal = on,
             slider: None,
         },
     );
-    add_setting(
-        app,
-        Setting {
-            key: "god-mode",
-            group: GROUP_DEVELOPER,
-            label: "God mode",
-            note: "On: the player takes no damage from hits and cannot be killed by them.",
-            switches: "--god",
-            get: |_| nvf_play::combat::god_mode(),
-            set: |_, on| nvf_play::combat::set_god_mode(on),
-            slider: None,
-        },
-    );
-    if has_nav {
-        add_setting(
-            app,
-            Setting {
-                key: "navmesh",
-                group: GROUP_DEVELOPER,
-                label: "Draw the navmesh",
-                note: "On: the navmesh near the camera and the walking NPCs' paths are drawn.",
-                switches: "--show-navmesh",
-                get: |w| w.resource::<NavState>().show,
-                set: |w, on| w.resource_mut::<NavState>().show = on,
-                slider: None,
+    for (key, label, note, slider) in [
+        (
+            "third-person-lean",
+            "Body lean",
+            "How far your body tilts into the way you run, forward and to the sides; at 100% about 6 degrees at a full run.",
+            strength(|w| motion(w).lean, |w, v| motion_mut(w).third_motion.lean = v),
+        ),
+        (
+            "third-person-lag",
+            "Movement lag",
+            "How far your body trails behind as you start, stop and turn your run, and how far the camera trails a climb or a fall.",
+            strength(|w| motion(w).lag, |w, v| motion_mut(w).third_motion.lag = v),
+        ),
+        (
+            "third-person-turn-sway",
+            "Turn sway",
+            "How far your body sways against a quick turn of the view, less while aiming; your head keeps facing the view.",
+            strength(|w| motion(w).turn_sway, |w, v| motion_mut(w).third_motion.turn_sway = v),
+        ),
+        (
+            "third-person-head-bob",
+            "Third-person head bob",
+            "How far the third-person camera rises and falls with your steps as you move.",
+            strength(|w| motion(w).head_bob, |w, v| motion_mut(w).third_motion.head_bob = v),
+        ),
+        (
+            "third-person-interior-drop",
+            "Lower camera indoors",
+            "How far the third-person camera comes down indoors, so rooms are seen from nearer your shoulder.",
+            Slider {
+                get: |w| motion(w).interior_drop,
+                set: |w, v| motion_mut(w).third_motion.interior_drop = v,
+                min: 0.0,
+                step: 1.0 / 16.0,
+                shown: Some(|v| match (v * 16.0).round() as i32 {
+                    1 => "1 unit".to_owned(),
+                    n => format!("{n} units"),
+                }),
             },
-        );
+        ),
+    ] {
+        add_setting(app, Setting::slider(key, GROUP_PICTURE, label, note, slider));
     }
-    register_terrain_wireframe(app);
-    if app.world().contains_resource::<FlashlightLook>() {
-        register_flashlight(app);
-    }
+    // The Detached camera's lean into starts, stops and turns: in Gameplay › Camera after
+    // `detached-camera-idles`, greyed while `detached-camera` is off
+    // (`nvf_settings_layout::NEEDS`), on by default; kept with the body motion it is drawn
+    // with, but needing none of its rows [design: owner 2026-12-08, #6536].
+    add_setting(
+        app,
+        Setting {
+            key: "detached-camera-lean",
+            group: GROUP_MENUS,
+            label: "Lean into starts, stops and turns",
+            note: "On: with 360-degree movement your body leans forward as you set off at a run, back as you stop, and into your turns, with your weapon away.",
+            switches: "",
+            get: |w| motion(w).accel_lean,
+            set: |w, on| motion_mut(w).third_motion.accel_lean = on,
+            slider: None,
+        },
+    );
 }
 
 /// The group the flashlight's rows register with (Tweaks › Quality of Life › Flashlight,
@@ -844,7 +1010,7 @@ fn register_counter_rows(app: &mut App) {
         row(
             "fps-counter-gpu",
             "Counter: GPU use",
-            "GPU use, read once a second: on Windows the busiest engine across programs; on Linux the whole device's, or the game's own where the driver tells.",
+            "GPU use, once a second. Windows: busiest engine of all programs. Linux: whole device, or the game alone if the driver tells. macOS: whole GPU.",
             |w| w.resource::<FpsCounter>().rows.gpu,
             |w, on| w.resource_mut::<FpsCounter>().rows.gpu = on,
         ),
@@ -858,7 +1024,7 @@ fn register_counter_rows(app: &mut App) {
         row(
             "fps-counter-ram",
             "Counter: RAM",
-            "The game's RAM and the machine's RAM in use. Marked ! while under a tenth is free and the game keeps fewer unused assets. Windows only.",
+            "The game's RAM and the machine's RAM in use. Marked ! while under a tenth is free and the game keeps fewer unused assets. Windows, Linux and macOS.",
             |w| w.resource::<FpsCounter>().rows.ram,
             |w, on| w.resource_mut::<FpsCounter>().rows.ram = on,
         ),
@@ -904,10 +1070,170 @@ pub(crate) fn stored_at_start(key: &str) -> Option<String> {
 /// it: for the upscaler's rows, read before the renderer exists (`UpscalerIni`). None without
 /// the INI.
 pub(crate) fn settings_text_at_start() -> Option<String> {
-    // Unattended: a test aid drives this run (as nvf_play's test_aid::Unattended).
-    let unattended = std::env::vars_os().any(|(k, _)| k.to_str().is_some_and(nvf_play::drives_run));
+    // Unattended: a test aid drives this run (as nvf_play's test_aid::Unattended); a benchmark
+    // reading the stored rows is not, though its driver sets a measuring aid in it.
+    let unattended = !BENCHMARK_READS_INI.load(std::sync::atomic::Ordering::Relaxed) && std::env::vars_os().any(|(k, _)| k.to_str().is_some_and(nvf_play::drives_run));
     let path = nvf_play::settings::SettingsFile::for_run(unattended).0?;
     std::fs::read_to_string(path).ok()
+}
+
+/// Set for a benchmark run with `--benchmark-settings stored` ([`read_ini_in_benchmark`]): its
+/// start reads the INI of the player's home (or `NVFOREVER_HOME`'s) as a `--play` run does.
+static BENCHMARK_READS_INI: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// From now on [`settings_text_at_start`] reads the INI in this benchmark run: `main` calls it
+/// before the renderer's start-time rows are decided (`authored_after_ini`, the upscaler),
+/// after the CPU placement, which keeps the command line's in a benchmark.
+pub(crate) fn read_ini_in_benchmark() {
+    BENCHMARK_READS_INI.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The rows of the settings page's Graphics and Display tabs a benchmark run with
+/// `--benchmark-settings stored` does not read, and why (docs/design/benchmark-mode.md,
+/// "Stored settings"). Every other row of those two tabs it registers and reads.
+pub(crate) const BENCHMARK_ABSENT: &[(&str, &str)] = &[
+    ("quality", "it reads the rows it covers and sets none at the start; its Steam Deck first start writes the INI"),
+    ("head-tracking", "actors' animation, not the picture"),
+    ("foot-ik", "actors' animation, not the picture"),
+    ("npc-diagonal-movement", "actors' animation, not the picture"),
+    ("sky-clock", "a benchmark's clock stands still"),
+    ("monitor", "the window is the benchmark's own (--size)"),
+    ("resolution", "the window is the benchmark's own (--size)"),
+    ("borderless", "the window is the benchmark's own (--size)"),
+    ("split-layout", "the window is the benchmark's own (--size)"),
+    ("hdr-output", "the window's output is the benchmark's own"),
+    ("display-sync", "every benchmark presents its frames uncapped"),
+    ("frame-cap", "every benchmark presents its frames uncapped"),
+    ("physics-rate", "the play mode's physics, which a benchmark does not run"),
+    (FRAME_GENERATION_KEY, "every benchmark draws without generated frames"),
+    (FRAMES_KEY, "every benchmark draws without generated frames"),
+    ("language", "the game's interface, which a benchmark does not draw"),
+    ("menu-font", "the game's interface, which a benchmark does not draw"),
+    ("sneak-gauges", "the game's interface, which a benchmark does not draw"),
+    ("caravan-tips", "the game's interface, which a benchmark does not draw"),
+    ("dynamic-crosshair", "the game's interface, which a benchmark does not draw"),
+    ("crosshair-style", "the game's interface, which a benchmark does not draw"),
+    ("crosshair-size", "the game's interface, which a benchmark does not draw"),
+    ("crosshair-thickness", "the game's interface, which a benchmark does not draw"),
+    ("crosshair-gap", "the game's interface, which a benchmark does not draw"),
+    ("crosshair-colour", "the game's interface, which a benchmark does not draw"),
+    ("crosshair-own-opacity", "the game's interface, which a benchmark does not draw"),
+    ("crosshair-opacity", "the game's interface, which a benchmark does not draw"),
+    ("crosshair-first-person", "the game's interface, which a benchmark does not draw"),
+    ("crosshair-third-person", "the game's interface, which a benchmark does not draw"),
+    ("crosshair-aim-first-person", "the game's interface, which a benchmark does not draw"),
+    ("crosshair-aim-third-person", "the game's interface, which a benchmark does not draw"),
+    ("crosshair-scoped", "the game's interface, which a benchmark does not draw"),
+    ("crosshair-no-gun", "the game's interface, which a benchmark does not draw"),
+    ("crosshair-spread-shows", "the game's interface, which a benchmark does not draw"),
+    ("crosshair-spread-limit", "the game's interface, which a benchmark does not draw"),
+    ("crosshair-spread-speed", "the game's interface, which a benchmark does not draw"),
+    ("crosshair-spread-scale", "the game's interface, which a benchmark does not draw"),
+    ("crosshair-shotguns", "the game's interface, which a benchmark does not draw"),
+    ("crosshair-shotgun-style", "the game's interface, which a benchmark does not draw"),
+    ("crosshair-outline", "the game's interface, which a benchmark does not draw"),
+    ("crosshair-aim-no-sights", "the game's interface, which a benchmark does not draw"),
+    ("location-load-screens", "the game's interface, which a benchmark does not draw"),
+    ("ui-scale", "the game's interface, which a benchmark does not draw"),
+    ("menu-scale", "the game's interface, which a benchmark does not draw"),
+    ("hud-colour", "the game's interface, which a benchmark does not draw"),
+    ("hud-red", "the game's interface, which a benchmark does not draw"),
+    ("hud-green", "the game's interface, which a benchmark does not draw"),
+    ("hud-blue", "the game's interface, which a benchmark does not draw"),
+    ("pipboy-colour", "the game's interface, which a benchmark does not draw"),
+    ("pipboy-red", "the game's interface, which a benchmark does not draw"),
+    ("pipboy-green", "the game's interface, which a benchmark does not draw"),
+    ("pipboy-blue", "the game's interface, which a benchmark does not draw"),
+    ("fps-counter", "a benchmark draws its own performance overlay, whatever this row says"),
+    ("fps-counter-fps", "a benchmark draws its own performance overlay, whatever this row says"),
+    ("fps-counter-graph", "a benchmark draws its own performance overlay, whatever this row says"),
+    ("fps-counter-split", "a benchmark draws its own performance overlay, whatever this row says"),
+    ("fps-counter-cpu", "a benchmark draws its own performance overlay, whatever this row says"),
+    ("fps-counter-gpu", "a benchmark draws its own performance overlay, whatever this row says"),
+    ("fps-counter-vram", "a benchmark draws its own performance overlay, whatever this row says"),
+    ("fps-counter-ram", "a benchmark draws its own performance overlay, whatever this row says"),
+    ("fps-counter-loaded", "a benchmark draws its own performance overlay, whatever this row says"),
+    ("fps-counter-upscaling", "a benchmark draws its own performance overlay, whatever this row says"),
+    ("fps-counter-low", "a benchmark draws its own performance overlay, whatever this row says"),
+];
+
+/// Whether a benchmark run with stored settings reads the row `key` (any case): a row the
+/// settings page shows on its Graphics or Display tab (`nvf_play::settings_layout::SECTIONS`)
+/// and not one of [`BENCHMARK_ABSENT`].
+pub(crate) fn benchmark_reads(key: &str) -> bool {
+    let tab = nvf_play::settings_layout::SECTIONS.iter().find(|s| s.keys.iter().any(|k| k.eq_ignore_ascii_case(key))).map(|s| s.placement.tab);
+    matches!(tab, Some("Graphics" | "Display")) && !BENCHMARK_ABSENT.iter().any(|(k, _)| k.eq_ignore_ascii_case(key))
+}
+
+/// How many of the rows a benchmark run reads ([`benchmark_rows_only`]'s lines) `text` holds:
+/// 0 for no file (empty text), an empty one, or one without them, as a fresh install's.
+pub(crate) fn benchmark_rows_stored(text: &str) -> usize {
+    fnv_install::ini_pairs(&benchmark_rows_only(text), nvf_play::settings::SECTION).len()
+}
+
+/// The INI's text as a benchmark run reads it (an INI migration, run before the rows read
+/// it): `[Settings]`'s lines of the rows it reads ([`benchmark_reads`]) and of the Upscaler
+/// row's older key, in the file's order; nothing else, so no other row registered in the
+/// run (the player reports' own, HDR output) takes a stored value.
+fn benchmark_rows_only(text: &str) -> String {
+    use std::fmt::Write as _;
+    let section = nvf_play::settings::SECTION;
+    fnv_install::ini_pairs(text, section).into_iter().filter(|(k, _)| k.eq_ignore_ascii_case(LEGACY_KEY) || benchmark_reads(k)).fold(format!("[{section}]\n"), |mut out, (k, v)| {
+        let _ = writeln!(out, "{k}={v}");
+        out
+    })
+}
+
+/// The switches a benchmark run was given: they keep their state over the INI's, as in any
+/// measured run (`given_switches`, #1382).
+pub(crate) fn benchmark_given(args: &Args, line: &[String]) -> nvf_play::settings::GivenSwitches {
+    let mut given = given_switches(args, line);
+    given.win = true;
+    given
+}
+
+/// The rows a benchmark run with `--benchmark-settings stored` reads (`benchmark/`;
+/// docs/design/benchmark-mode.md, "Stored settings"): the renderer's Graphics and Display
+/// rows but those of [`BENCHMARK_ABSENT`] (the Tonemapping preset's row its plugin registers
+/// in every run), from the INI of the player's home, or `NVFOREVER_HOME`'s, read once at
+/// `PostStartup` and never written (`nvf_play::settings::setup_rows_only`). A switch given on
+/// the command line keeps its state ([`benchmark_given`]). `reads_ini` false (a settings
+/// sweep from a fresh install's values, `benchmark/sweep.rs`): the rows are registered and
+/// no INI is read, so every row stands at its start state.
+pub(crate) fn register_for_benchmark(app: &mut App, reads_ini: bool) {
+    let given = benchmark_given(app.world().resource::<Args>(), &crate::command_line());
+    app.insert_resource(given);
+    register_benchmark_rows(app);
+    nvf_play::settings::add_ini_migration(app, "benchmark", benchmark_rows_only);
+    let file = if reads_ini { nvf_play::settings::SettingsFile::for_run(false) } else { nvf_play::settings::SettingsFile(None) };
+    nvf_play::settings::setup_rows_only(app, file);
+}
+
+/// The rows a benchmark run with `--benchmark-quality` registers (`benchmark/`;
+/// docs/design/benchmark-mode.md, "Quality presets"): the same rows as with stored settings,
+/// with no INI at all, so none is read or written (`nvf_play::settings::setup_rows_only` with
+/// `SettingsFile(None)`); the quality preset then sets its rows over the look's
+/// (`benchmark::runtime::apply_quality`), but those whose switch the command line gives
+/// ([`benchmark_given`]) [design: #5085].
+pub(crate) fn register_for_benchmark_quality(app: &mut App) {
+    let given = benchmark_given(app.world().resource::<Args>(), &crate::command_line());
+    app.insert_resource(given);
+    register_benchmark_rows(app);
+    nvf_play::settings::setup_rows_only(app, nvf_play::settings::SettingsFile(None));
+}
+
+/// [`register_for_benchmark`]'s rows, in `register`'s order: no row of the play mode's.
+fn register_benchmark_rows(app: &mut App) {
+    register_picture_rows(app);
+    register_distances(app);
+    register_graphics_rows(app, false);
+    register_pipeline_waits(app);
+}
+
+/// The rows a benchmark run read ([`benchmark_reads`]) as the INI keeps them now, for its
+/// report: key and text.
+pub(crate) fn benchmark_texts(world: &World) -> std::collections::BTreeMap<String, String> {
+    nvf_play::settings::texts_now(world).into_iter().filter(|(k, _)| benchmark_reads(k)).map(|(k, v)| (k.to_string(), v)).collect()
 }
 
 /// The display sync of this name (or INI text, `DisplaySync::parse`); false: not one.
@@ -966,6 +1292,7 @@ fn set_fov(world: &mut World, v: f32) {
     world.resource_mut::<Args>().fov = deg;
     if let Some(rt) = world.get_resource_mut::<nvf_play::script::ScriptState>().and_then(|s| s.into_inner().rt.as_mut()) {
         rt.game.ui.camera.fov_set.0 = None;
+        rt.game.ui.camera.ini_fov.0 = None;
     }
     let mut cams = world.query_filtered::<&mut Projection, With<FlyCam>>();
     for mut p in cams.iter_mut(world) {
@@ -988,6 +1315,13 @@ fn viewmodel_fov_part(deg: f32) -> f32 {
 /// A new viewmodel field of view: kept in `Args`, where `player_body` reads it each frame.
 fn set_viewmodel_fov(world: &mut World, v: f32) {
     world.resource_mut::<Args>().viewmodel_fov = viewmodel_fov_degrees(v);
+    if let Some(rt) = world.get_resource_mut::<nvf_play::script::ScriptState>().and_then(|s| s.into_inner().rt.as_mut()) {
+        rt.game.ui.camera.fov_set.1 = None;
+        rt.game.ui.camera.ini_fov.1 = None;
+    }
+    if let Some(mut first) = world.get_resource_mut::<nvf_play::free_cam::FirstPersonFov>() {
+        first.0 = None;
+    }
 }
 
 /// The two fields of view as the player set them (`--fov`, `--viewmodel-fov` and their
@@ -1125,6 +1459,12 @@ pub(crate) const MESH_BLEND_NOTE: &str = "On: softens where outdoor roads, rocks
 /// The engine-level improvements of `graphics.rs` (`--graphics enhanced` starts with all
 /// of them on, `vanilla` with none).
 fn register_graphics(app: &mut App) {
+    register_graphics_rows(app, true);
+}
+
+/// [`register_graphics`]; `frame_generation`: with the Frame generation and Generated frames
+/// rows (a benchmark run has neither: it draws no generated frames).
+fn register_graphics_rows(app: &mut App, frame_generation: bool) {
     // Key, label, note, command-line switches, get, set.
     type Switch = (&'static str, &'static str, &'static str, &'static str, fn(&World) -> bool, fn(&mut World, bool));
     // Two rows for the one temporal upscaler request (#2198): which upscaler, then its
@@ -1235,7 +1575,7 @@ fn register_graphics(app: &mut App) {
             group: GROUP_GRAPHICS,
             label: "Shadow filtering",
             note: "How the sun's shadow edges are softened: Fast (harder, cheapest), Smooth (as vanilla) or Temporal (grainy unless Anti-aliasing is TAA).",
-            switches: "",
+            switches: "--graphics-only",
             get: |_| false,
             set: |_, _| {},
             slider: None,
@@ -1323,29 +1663,31 @@ fn register_graphics(app: &mut App) {
     nvf_play::settings::set_disabled_status(app, "anti-aliasing", |w| crate::upscaler::temporal_active(w).then_some("Off (upscaling active)"));
     // Frame generation: Off, FSR 3.1 or DLSS (#2317), each choice dimmed with its reason; the
     // INI's old on/off still reads. Then DLSS's frames per real frame.
-    add_choice_list(
-        app,
-        Setting { key: FRAME_GENERATION_KEY, group: GROUP_GRAPHICS, label: "Frame generation", note: FRAME_GENERATION_NOTE, switches: FRAME_GENERATION_SWITCHES, get: |_| false, set: |_, _| {}, slider: None },
-        ChoiceList {
-            names: |_| crate::frame_gen::FrameGenKind::ALL.iter().map(|k| k.name().to_string()).collect(),
-            chosen: frame_generation_chosen,
-            pick: pick_frame_generation,
-            save: frame_generation_saved,
-            load: pick_frame_generation,
-            ask_keep: false,
-        },
-    );
-    nvf_play::settings::set_choice_labels(app, FRAME_GENERATION_KEY, |_, name| fnv_util::words::tr_str(name).to_string());
-    nvf_play::settings::set_choice_unavailable(app, FRAME_GENERATION_KEY, frame_generation_unavailable);
-    add_choice_list(
-        app,
-        Setting { key: FRAMES_KEY, group: GROUP_GRAPHICS, label: "Generated frames", note: FRAMES_NOTE, switches: "", get: |_| false, set: |_, _| {}, slider: None },
-        ChoiceList { names: |_| FRAMES_CHOICES.iter().map(|c| (*c).to_string()).collect(), chosen: frames_chosen, pick: pick_frames, save: frames_chosen, load: pick_frames, ask_keep: false },
-    );
-    nvf_play::settings::set_choice_unavailable(app, FRAMES_KEY, frames_unavailable);
-    nvf_play::settings::set_disabled_status(app, FRAMES_KEY, frames_dimmed);
-    // Only DLSS makes more than one frame (FSR 3.1: 2x) [design: owner 2026-11-15].
-    nvf_play::settings::set_note_now(app, FRAMES_KEY, frames_note_now);
+    if frame_generation {
+        add_choice_list(
+            app,
+            Setting { key: FRAME_GENERATION_KEY, group: GROUP_GRAPHICS, label: "Frame generation", note: FRAME_GENERATION_NOTE, switches: FRAME_GENERATION_SWITCHES, get: |_| false, set: |_, _| {}, slider: None },
+            ChoiceList {
+                names: |_| crate::frame_gen::FrameGenKind::ALL.iter().map(|k| k.name().to_string()).collect(),
+                chosen: frame_generation_chosen,
+                pick: pick_frame_generation,
+                save: frame_generation_saved,
+                load: pick_frame_generation,
+                ask_keep: false,
+            },
+        );
+        nvf_play::settings::set_choice_labels(app, FRAME_GENERATION_KEY, |_, name| fnv_util::words::tr_str(name).to_string());
+        nvf_play::settings::set_choice_unavailable(app, FRAME_GENERATION_KEY, frame_generation_unavailable);
+        add_choice_list(
+            app,
+            Setting { key: FRAMES_KEY, group: GROUP_GRAPHICS, label: "Generated frames", note: FRAMES_NOTE, switches: "", get: |_| false, set: |_, _| {}, slider: None },
+            ChoiceList { names: |_| FRAMES_CHOICES.iter().map(|c| (*c).to_string()).collect(), chosen: frames_chosen, pick: pick_frames, save: frames_chosen, load: pick_frames, ask_keep: false },
+        );
+        nvf_play::settings::set_choice_unavailable(app, FRAMES_KEY, frames_unavailable);
+        nvf_play::settings::set_disabled_status(app, FRAMES_KEY, frames_dimmed);
+        // Only DLSS makes more than one frame (FSR 3.1: 2x) [design: owner 2026-11-15].
+        nvf_play::settings::set_note_now(app, FRAMES_KEY, frames_note_now);
+    }
     add_setting(
         app,
         Setting {
@@ -1360,12 +1702,30 @@ fn register_graphics(app: &mut App) {
         },
     );
     nvf_play::settings::set_disabled_status(app, "latency-reduction", |w| (!crate::anti_lag::available(w)).then_some("Not on this GPU"));
+    // Deferred present (deferred_present.rs, Neon plan item 5), off by default [design: the
+    // owner, 2026-12-06: an experimental row, so the frame of input delay is the player's
+    // choice]; greyed while frame generation or latency reduction owns the present
+    // (nvf-settings-layout `NEEDS_CHOICE`/`NEEDS`), and off for those whatever the row says.
+    #[cfg(not(target_os = "android"))]
+    add_setting(
+        app,
+        Setting {
+            key: DEFERRED_PRESENT_KEY,
+            group: GROUP_GRAPHICS,
+            label: "Deferred present (experimental)",
+            note: DEFERRED_PRESENT_NOTE,
+            switches: "",
+            get: |w| w.get_resource::<crate::deferred_present::DeferredPresent>().is_some_and(|present| present.on),
+            set: |w, on| w.get_resource_or_init::<crate::deferred_present::DeferredPresent>().on = on,
+            slider: None,
+        },
+    );
     // Ambient occlusion: a list of its three choices like Sun shadows' [design, #3075:
     // \"AO's row to match ALC shadows' Off/Performance/Quality"]; the INI's older
     // on/off (1/0, true/false, on/off, yes/no) still loads, as Quality and Off.
     add_choice_list(
         app,
-        Setting { key: AO_KEY, group: GROUP_GRAPHICS, label: "Ambient occlusion", note: AO_NOTE, switches: "--graphics, --ambient-occlusion", get: |_| false, set: |_, _| {}, slider: None },
+        Setting { key: AO_KEY, group: GROUP_GRAPHICS, label: "Ambient occlusion", note: AO_NOTE, switches: "--graphics, --ambient-occlusion, --graphics-only", get: |_| false, set: |_, _| {}, slider: None },
         ChoiceList { names: |_| AO_CHOICES.iter().map(|c| (*c).to_string()).collect(), chosen: ao_chosen, pick: take_ao, save: ao_chosen, load: take_ao, ask_keep: false },
     );
     // Volumetric clouds: a list of Off and its levels [design, 2026-11-23: 7
@@ -1380,7 +1740,7 @@ fn register_graphics(app: &mut App) {
             "fine-shadows",
             "Longer sun shadows",
             "On: the sun's shadows reach half as far again as the shadow distance. Costs a little frame rate.",
-            "--shadow-distance, --graphics",
+            "--shadow-distance, --graphics, --graphics-only",
             |w| w.resource::<Graphics>().fine_shadows,
             |w, on| w.resource_mut::<Graphics>().fine_shadows = on,
         ),
@@ -1404,7 +1764,7 @@ fn register_graphics(app: &mut App) {
             "bloom",
             "Bloom",
             "On: light brighter than a sunlit white wall (the sun, lamps, windows) glows into its surroundings, on top of the game's own image space.",
-            "--graphics",
+            "--graphics, --graphics-only",
             |w| w.resource::<Graphics>().bloom,
             |w, on| w.resource_mut::<Graphics>().bloom = on,
         ),
@@ -1438,7 +1798,7 @@ fn register_graphics(app: &mut App) {
             "sharpen",
             "Sharpening",
             "On: the final picture is sharpened where it has little contrast (contrast-adaptive sharpening).",
-            "--graphics",
+            "--graphics, --graphics-only",
             |w| w.resource::<Graphics>().sharpen,
             |w, on| w.resource_mut::<Graphics>().sharpen = on,
         ),
@@ -1446,7 +1806,7 @@ fn register_graphics(app: &mut App) {
             "anisotropic",
             "Anisotropic filtering 16x",
             "On: textures seen at a slant stay sharp further (16x instead of 8x). For textures loaded from now on (the cells loaded next).",
-            "--graphics",
+            "--graphics, --graphics-only",
             |w| w.resource::<Graphics>().anisotropic,
             |w, on| {
                 w.resource_mut::<Graphics>().anisotropic = on;
@@ -1505,7 +1865,7 @@ fn register_graphics(app: &mut App) {
             "light-shafts",
             "Sun shafts",
             "On: sunlight streams past what stands in front of the sun, stronger the hazier the weather's fog. Not in the original.",
-            "--graphics",
+            "--graphics, --graphics-only",
             |w| w.resource::<Graphics>().light_shafts,
             |w, on| w.resource_mut::<Graphics>().light_shafts = on,
         ),
@@ -1585,7 +1945,7 @@ fn register_graphics(app: &mut App) {
             "water-reflections",
             "Screen-space reflections",
             "On: water the mirrored reflection does not reach (another height, interiors) reflects what is on the screen instead of only the sky.",
-            "--graphics",
+            "--graphics, --graphics-only",
             |w| w.resource::<Graphics>().water_reflections,
             |w, on| w.resource_mut::<Graphics>().water_reflections = on,
         ),
@@ -1620,6 +1980,11 @@ fn register_graphics(app: &mut App) {
     for (key, label, note, switches, get, set) in switches {
         add_setting(app, Setting { key, group: GROUP_GRAPHICS, label, note, switches, get, set, slider: None });
     }
+    // Read once at the start, before the first material or shader hook (main.rs
+    // `authored_after_ini` and its siblings): a change takes effect at the next start.
+    for key in [crate::graphics::AUTHORED_MATERIALS_KEY, crate::graphics::AUTHORED_REFLECTIONS_KEY, "physical-pbr", "subsurface-scattering"] {
+        nvf_play::settings::set_applies_at_start(app, key);
+    }
     // Read once at the start like Authored materials; the row keeps the next start's choice
     // (gpu_occlusion.rs).
     crate::gpu_occlusion::add_row(app, GROUP_GRAPHICS);
@@ -1635,6 +2000,15 @@ fn register_graphics(app: &mut App) {
         // By the anti-tiling switch alone: it differs from where anti-tiling applies only with the test argument `--terrain-tile 0`.
         parallax_status(nvf_assets::authored::enabled(), g.is_some_and(|g| g.authored_materials), g.is_some_and(|g| g.terrain_anti_tiling))
     });
+    // #7342: the terrain parallax's depth, 0 to 200 % in steps of 10 (terrain.rs
+    // `TerrainParallaxDepth`, applied at once by `sync_parallax_depth`); greyed in the game
+    // while Terrain parallax is off or greyed (`parallax_depth_status`), in the launcher by the
+    // shared rules, which name the same three rows.
+    nvf_play::settings::set_needs_in_game(app, TERRAIN_PARALLAX_DEPTH_KEY, |w| {
+        let g = w.get_resource::<Graphics>();
+        parallax_depth_status(nvf_assets::authored::enabled(), g.is_some_and(|g| g.authored_materials), g.is_some_and(|g| g.terrain_parallax), g.is_some_and(|g| g.terrain_anti_tiling))
+    });
+    add_setting(app, Setting::slider(TERRAIN_PARALLAX_DEPTH_KEY, GROUP_GRAPHICS, "Terrain parallax depth", TERRAIN_PARALLAX_DEPTH_NOTE, parallax_depth_slider()));
     // #3032 stage 3: the light in the air's strength, 0 to 200 % in steps of 10 (greyed while
     // its switch is off: `settings_layout::NEEDS`); Sun shafts are greyed while the light is
     // wanted at a strength above 0 (they yield to it where it draws, shafts.rs): the game's page
@@ -1704,6 +2078,54 @@ pub(crate) fn parallax_status(session: bool, row: bool, anti_tiling: bool) -> Op
         (true, _) => anti_tiling.then_some(PARALLAX_ANTI_TILING),
         (false, true) => Some(PARALLAX_RESTART),
         (false, false) => Some(PARALLAX_NEEDS),
+    }
+}
+
+/// The Terrain parallax depth row's key (#7342; terrain.rs `TerrainParallaxDepth`).
+pub(crate) const TERRAIN_PARALLAX_DEPTH_KEY: &str = "terrain-parallax-depth";
+
+/// The Terrain parallax depth row's note [design, #7342]: what 100 % and 0 % are, and where
+/// the cost is: above 100 % the march takes up to twice the steps; at 0 % the materials keep
+/// the parallax pipeline, though its march stops before reading a height map (terrain.wesl
+/// `parallax_shift`: no layer with a depth), so the switch off is the free choice.
+pub(crate) const TERRAIN_PARALLAX_DEPTH_NOTE: &str = "How deep ground relief looks: 100% is each height map's own depth, 0% flat. Above 100% costs more GPU time; Terrain parallax off costs none.";
+
+/// The NEEDS words of the Terrain parallax depth row while Terrain parallax is off
+/// (nvf_settings_layout `NEEDS`).
+pub(crate) const PARALLAX_DEPTH_NEEDS: &str = "Needs Terrain Parallax.";
+
+/// The Terrain parallax depth row's availability in the game: greyed as Terrain parallax is
+/// greyed for the run's Authored materials ([`parallax_status`]'s words), then while that row
+/// is off (`parallax`), then while Terrain anti-tiling is on, in the shared rules' order
+/// (NEEDS before NEEDS_CHOICE): nothing it sets is drawn then [design, #7342].
+pub(crate) fn parallax_depth_status(session: bool, authored: bool, parallax: bool, anti_tiling: bool) -> Option<&'static str> {
+    match parallax_status(session, authored, false) {
+        Some(why) => Some(why),
+        None if !parallax => Some(PARALLAX_DEPTH_NEEDS),
+        None => anti_tiling.then_some(PARALLAX_ANTI_TILING),
+    }
+}
+
+/// The Terrain parallax depth's slider: the part factor / 2 (0..=1) in steps of 0.05 (10 %),
+/// shown as 0 to 200 %; read from and written to `TerrainParallaxDepth` (made when it is not
+/// there yet: the INI is read before every plugin's resource may exist), as
+/// [`air_strength_slider`] is [design, #7342].
+fn parallax_depth_slider() -> Slider {
+    use crate::terrain::TerrainParallaxDepth;
+    Slider {
+        get: |w| w.get_resource::<TerrainParallaxDepth>().copied().unwrap_or_default().part(),
+        set: |w, v| {
+            let next = TerrainParallaxDepth::from_part(v);
+            match w.get_resource_mut::<TerrainParallaxDepth>() {
+                Some(mut s) => {
+                    s.set_if_neq(next);
+                }
+                None => w.insert_resource(next),
+            }
+        },
+        min: 0.0,
+        step: 0.05,
+        shown: Some(TerrainParallaxDepth::shown),
     }
 }
 
@@ -1947,7 +2369,9 @@ fn model_dimmed(world: &World) -> Option<&'static str> {
 
 /// The Upscaler row's choices by the names the INI, the log and the test aids use (the page
 /// shows them by [`upscaler_label`]).
-const UPSCALERS: [(&str, Upscaler); 4] = [("Off", Upscaler::Off), ("FSR 3.1", Upscaler::Fsr), ("DLSS", Upscaler::Dlss), ("SGSR 2", Upscaler::Sgsr2)];
+/// MetalFX is listed last on every platform; off macOS or off the Metal renderer it is held out of
+/// reach with its reason ([`upscaler_unavailable`]), as DLSS and SGSR 2 are, and a Mac's INI still loads.
+const UPSCALERS: [(&str, Upscaler); 5] = [("Off", Upscaler::Off), ("FSR 3.1", Upscaler::Fsr), ("DLSS", Upscaler::Dlss), ("SGSR 2", Upscaler::Sgsr2), ("MetalFX", Upscaler::MetalFx)];
 
 /// The quality the Upscaling mode row holds while the upscaler is Off, when the request
 /// (`Graphics::upscaler`) has none: an upscaler chosen again takes it up.
@@ -1988,7 +2412,7 @@ fn with_choice(state: RowsState, choice: UpscalerChoice) -> RowsState {
 }
 
 /// The Upscaler row's choice of this name (any case).
-fn upscaler_named(name: &str) -> Option<Upscaler> {
+pub(crate) fn upscaler_named(name: &str) -> Option<Upscaler> {
     UPSCALERS.iter().find(|(n, _)| n.eq_ignore_ascii_case(name.trim())).map(|(_, u)| *u)
 }
 
@@ -2183,10 +2607,13 @@ fn upscaler_chosen(world: &World) -> String {
     UPSCALERS.iter().find(|(_, u)| *u == upscaler).map_or("Off", |(name, _)| *name).to_string()
 }
 
-/// The Upscaler row's choices: Off, FSR 3.1, DLSS, SGSR 2, and Download DLSS… while DLSS's files are
-/// missing (`dlss_download`: picking it opens its dialog; #2250).
+/// The Upscaler row's choices: Off, FSR 3.1, DLSS, SGSR 2, MetalFX, and Download DLSS… while DLSS's
+/// files are missing (`dlss_download`: picking it opens its dialog; #2250).
 fn upscaler_names(world: &World) -> Vec<String> {
-    let mut names: Vec<String> = UPSCALERS.iter().map(|(name, _)| (*name).to_string()).collect();
+    let mut names: Vec<String> = UPSCALERS
+        .iter()
+        .map(|(name, _)| (*name).to_string())
+        .collect();
     if dlss_download_offered(world) {
         names.push(crate::dlss_download::CHOICE.to_string());
     }
@@ -2237,7 +2664,8 @@ fn load_quality(world: &mut World, value: &str) -> bool {
 fn render_share(upscaler: Upscaler, mode: UpscaleQuality) -> Option<u32> {
     match upscaler {
         Upscaler::Off => None,
-        Upscaler::Fsr | Upscaler::Sgsr2 => Some((100.0 / mode.ratio()).round() as u32),
+        // MetalFX draws at FSR's render sizes (it shares FSR's preparation).
+        Upscaler::Fsr | Upscaler::Sgsr2 | Upscaler::MetalFx => Some((100.0 / mode.ratio()).round() as u32),
         Upscaler::Dlss => Some(match mode {
             UpscaleQuality::NativeAa => 100,
             UpscaleQuality::Quality => 67,
@@ -2280,7 +2708,7 @@ fn upscaler_label(world: &World, name: &str) -> String {
                 "DLSS".to_string()
             }
         }
-        Some(Upscaler::Fsr | Upscaler::Sgsr2) | None => name.to_string(),
+        Some(Upscaler::Fsr | Upscaler::Sgsr2 | Upscaler::MetalFx) | None => name.to_string(),
     }
 }
 
@@ -2314,7 +2742,22 @@ fn upscaler_unavailable(world: &World, name: &str) -> Option<String> {
         Upscaler::Sgsr2 if world.get_resource::<crate::upscaler::sgsr2::Support>().is_some_and(|support| !support.0) => {
             Some(crate::upscaler::Unavailable::Sgsr2Unsupported.words().to_string())
         }
+        Upscaler::MetalFx => metalfx_unavailable(world).map(|why| why.words().to_string()),
         _ => None,
+    }
+}
+
+/// Why MetalFX is out of reach: off macOS, or on a Mac whose session cannot run it (another
+/// renderer, or its scaler failed: `UpscalerStatus`'s session, `fsr::metalfx_unavailable`).
+/// FSR's preparation missing is said as MetalFX's own reason on its row.
+fn metalfx_unavailable(world: &World) -> Option<crate::upscaler::Unavailable> {
+    use crate::upscaler::Unavailable;
+    if !crate::upscaler::metalfx_platform() {
+        return Some(Unavailable::MetalFxUnsupported);
+    }
+    match world.get_resource::<crate::upscaler::UpscalerStatus>()?.session.metalfx? {
+        Unavailable::MetalFxFailed => Some(Unavailable::MetalFxFailed),
+        _ => Some(Unavailable::MetalFxUnsupported),
     }
 }
 
@@ -2379,6 +2822,15 @@ pub(crate) const FRAME_GENERATION_NOTE: &str = "Frames made between the real one
 /// The Frame generation row's command-line switch: a test run that gives it keeps the row at
 /// the command line's choice over the INI.
 pub(crate) const FRAME_GENERATION_SWITCHES: &str = "--frame-generation";
+
+/// The Deferred present row (`deferred_present.rs`), off by default [design: the owner,
+/// 2026-12-06: an experimental row, so the frame of input delay is the player's choice]: a
+/// thread of its own hands the finished frame to the window. Desktop only (the Android loading
+/// screen presents the window itself and would not draw while it is deferred).
+#[cfg(not(target_os = "android"))]
+pub(crate) const DEFERRED_PRESENT_KEY: &str = "deferred-present";
+#[cfg(not(target_os = "android"))]
+pub(crate) const DEFERRED_PRESENT_NOTE: &str = "On: a thread of its own hands each finished frame to the window, so the renderer does not wait for a free image. Up to one frame of delay.";
 
 /// The Generated frames row (#2317): DLSS Frame Generation's frames per real frame
 /// (`frame_gen::DlssgFrames`), dimmed unless DLSS is the Frame generation choice; 3x and 4x only
@@ -2537,8 +2989,10 @@ mod fsr_settings_tests {
     fn the_shared_rules_name_real_choices() {
         let upscalers: Vec<&str> = UPSCALERS.iter().map(|(n, _)| *n).collect();
         let frame_gen: Vec<&str> = crate::frame_gen::FrameGenKind::ALL.iter().map(|k| k.name()).collect();
+        let voice_modes = vec!["Push to Talk", "Open Mic"];
         for (row, parent, choices) in nvf_play::settings_layout::SHOWN_WITH {
             let names = match *parent {
+                "coop-voice-mode" => &voice_modes,
                 UPSCALER_KEY => &upscalers,
                 FRAME_GENERATION_KEY => &frame_gen,
                 other => panic!("{row}: a rule on {other}; name its choices here"),
@@ -2698,8 +3152,11 @@ mod fsr_settings_tests {
             .insert_resource(crate::fsr::FsrSupport(true));
         register_graphics(&mut app);
         let row = app.world().resource::<nvf_play::settings::Settings>().index("anti-aliasing").unwrap();
-        let ready = Session { streamline_loaded: true, dlss: DlssState::Ready, fsr: None, sgsr2: None };
-        app.insert_resource(UpscalerStatus::new(ready));
+        let ready = Session { streamline_loaded: true, dlss: DlssState::Ready, fsr: None, sgsr2: None, metalfx: None };
+        let mut status = UpscalerStatus::new(ready);
+        status.update(UpscalerChoice::Dlss(UpscaleQuality::Quality));
+        app.insert_resource(status);
+        app.world_mut().resource_mut::<Graphics>().upscaler = UpscalerChoice::Dlss(UpscaleQuality::Quality);
         let locked = |app: &App| app.world().resource::<nvf_play::settings::Settings>().disabled_status(app.world(), row);
         for choice in [
             UpscalerChoice::Dlss(UpscaleQuality::Quality),
@@ -2718,7 +3175,7 @@ mod fsr_settings_tests {
         }
         // DLSS asked for in a session that started without Streamline (the files there now):
         // what drew, native, stays until the restart, so the row stays editable.
-        let stock = Session { streamline_loaded: false, dlss: DlssState::NotLoaded, fsr: None, sgsr2: None };
+        let stock = Session { streamline_loaded: false, dlss: DlssState::NotLoaded, fsr: None, sgsr2: None, metalfx: None };
         let mut status = UpscalerStatus::new(stock);
         status.update(UpscalerChoice::Off);
         status.update(UpscalerChoice::Dlss(UpscaleQuality::Quality));
@@ -2798,8 +3255,8 @@ mod fsr_settings_tests {
         (upscaler_chosen(app.world()), quality_chosen(app.world()))
     }
 
-    const READY: Session = Session { streamline_loaded: true, dlss: DlssState::Ready, fsr: None, sgsr2: None };
-    const STOCK: Session = Session { streamline_loaded: false, dlss: DlssState::NotLoaded, fsr: None, sgsr2: None };
+    const READY: Session = Session { streamline_loaded: true, dlss: DlssState::Ready, fsr: None, sgsr2: None, metalfx: None };
+    const STOCK: Session = Session { streamline_loaded: false, dlss: DlssState::NotLoaded, fsr: None, sgsr2: None, metalfx: None };
 
     #[test]
     fn the_upscaler_and_its_quality_are_two_named_dropdowns_that_round_trip_every_choice() {
@@ -2813,14 +3270,19 @@ mod fsr_settings_tests {
         assert!(settings.index(LEGACY_KEY).is_none(), "the older row is no row of its own");
         let upscalers = settings.choices(u).expect("a native dropdown");
         let qualities = settings.choices(q).expect("a native dropdown");
-        assert_eq!((upscalers.names)(app.world()), ["Off", "FSR 3.1", "DLSS", "SGSR 2"]);
+        assert_eq!((upscalers.names)(app.world()), ["Off", "FSR 3.1", "DLSS", "SGSR 2", "MetalFX"]);
         assert_eq!((qualities.names)(app.world()), ["Native AA", "Quality", "Balanced", "Performance", "Ultra Performance"]);
         assert_eq!(settings.older_key(u), Some(LEGACY_KEY));
         assert_eq!(chosen(&app), ("Off".to_string(), "Quality".to_string()), "off, the quality kept at Quality");
         let aa = row(&app, "anti-aliasing");
         let aa_hidden = |app: &App| app.world().resource::<Settings>().hidden(app.world()).contains(&(aa, u));
         assert!(!aa_hidden(&app), "AA is shown while Off");
-        for upscaler in [Upscaler::Fsr, Upscaler::Dlss, Upscaler::Sgsr2] {
+        // Off macOS MetalFX is listed but out of reach (`metalfx_listed_with_its_reason`).
+        let kinds: &[Upscaler] = if crate::upscaler::metalfx_platform() { &[Upscaler::Fsr, Upscaler::Dlss, Upscaler::Sgsr2, Upscaler::MetalFx] } else { &[Upscaler::Fsr, Upscaler::Dlss, Upscaler::Sgsr2] };
+        if !crate::upscaler::metalfx_platform() {
+            assert!(!nvf_play::settings::pick(app.world_mut(), u, "MetalFX"), "greyed out off macOS");
+        }
+        for &upscaler in kinds {
             let name = upscaler.name();
             assert!(nvf_play::settings::pick(app.world_mut(), u, name), "{name}");
             assert!(aa_hidden(&app), "AA is hidden with {name}");
@@ -2931,6 +3393,54 @@ mod fsr_settings_tests {
         assert_eq!(label(&app, u, "DLSS"), "DLSS");
     }
 
+    /// MetalFX in the Upscaler row: its quality row shows FSR's shares, it saves and loads by
+    /// name, and it is a whole request of its own (not FSR's).
+    #[test]
+    fn metalfx_is_an_upscaler_choice_with_fsrs_render_shares() {
+        let _offer_probe = crate::dlss_download::TestOfferProbe::new(Some(false));
+        let mut app = rows_app();
+        app.insert_resource(UpscalerStatus::new(READY));
+        let u = row(&app, UPSCALER_KEY);
+        assert_eq!(upscaler_named("metalfx"), Some(Upscaler::MetalFx), "the INI's name, any case");
+        assert_eq!(render_share(Upscaler::MetalFx, UpscaleQuality::Balanced), render_share(Upscaler::Fsr, UpscaleQuality::Balanced));
+        if !crate::upscaler::metalfx_platform() {
+            // Out of reach in the row, but a Mac's INI still loads the request.
+            assert!(!nvf_play::settings::pick(app.world_mut(), u, "MetalFX"), "greyed out off macOS");
+            assert!(load_upscaler(app.world_mut(), "MetalFX"));
+            assert_eq!(requested(&app).upscaler(), Upscaler::MetalFx);
+            return;
+        }
+        assert!(nvf_play::settings::pick(app.world_mut(), u, "MetalFX"));
+        assert_eq!(requested(&app), UpscalerChoice::MetalFx(UpscaleQuality::Quality));
+        assert_eq!(requested(&app).fsr(), None, "not FSR's own request");
+        assert_eq!(requested(&app).fsr_pipeline(), Some(UpscaleQuality::Quality), "drawn in FSR's pass");
+        assert_eq!(upscaler_chosen(app.world()), "MetalFX");
+    }
+
+    /// MetalFX is listed last everywhere and held out of reach with its reason where it cannot
+    /// run: off macOS, on a Mac on another renderer, or once its scaler failed.
+    #[test]
+    fn metalfx_listed_with_its_reason() {
+        let _offer_probe = crate::dlss_download::TestOfferProbe::new(Some(false));
+        let reason = |session: Session| {
+            let mut app = rows_app();
+            app.insert_resource(UpscalerStatus::new(session));
+            let u = row(&app, UPSCALER_KEY);
+            let settings = app.world().resource::<Settings>();
+            assert_eq!((settings.choices(u).unwrap().names)(app.world()).last().map(String::as_str), Some("MetalFX"));
+            settings.choice_unavailable(app.world(), u, "MetalFX")
+        };
+        let unsupported = Some(Unavailable::MetalFxUnsupported.words().to_string());
+        if !cfg!(target_os = "macos") {
+            assert_eq!(reason(READY), unsupported, "off macOS");
+            return;
+        }
+        assert_eq!(reason(READY), None, "in reach on a Mac that can run it");
+        assert_eq!(reason(Session { metalfx: Some(Unavailable::MetalFxUnsupported), ..READY }), unsupported, "another renderer");
+        assert_eq!(reason(Session { metalfx: Some(Unavailable::FsrUnsupported), ..READY }), unsupported, "FSR's preparation missing");
+        assert_eq!(reason(Session { metalfx: Some(Unavailable::MetalFxFailed), ..READY }), Some(Unavailable::MetalFxFailed.words().to_string()));
+    }
+
     /// Download DLSS… (#2250) is a choice of the Upscaler row only while DLSS's files are what is
     /// missing (on Windows, where that reason arises): picking it asks for its dialog and leaves
     /// the request as it is.
@@ -2938,17 +3448,17 @@ mod fsr_settings_tests {
     fn download_dlss_is_a_choice_only_while_the_files_are_missing() {
         let _offer_probe = crate::dlss_download::TestOfferProbe::new(Some(true));
         use crate::dlss_download::{Asked, CHOICE};
-        let missing = Session { streamline_loaded: false, dlss: DlssState::Unavailable(Unavailable::FilesMissing), fsr: None, sgsr2: None };
+        let missing = Session { streamline_loaded: false, dlss: DlssState::Unavailable(Unavailable::FilesMissing), fsr: None, sgsr2: None, metalfx: None };
         let mut app = rows_app();
         app.insert_resource(UpscalerStatus::new(missing));
         let u = row(&app, UPSCALER_KEY);
         let names = |app: &App| (app.world().resource::<Settings>().choices(u).unwrap().names)(app.world());
         if !cfg!(windows) {
-            assert_eq!(names(&app), ["Off", "FSR 3.1", "DLSS", "SGSR 2"], "DLSS, and its download, are Windows only");
+            assert_eq!(names(&app), ["Off", "FSR 3.1", "DLSS", "SGSR 2", "MetalFX"], "DLSS, and its download, are Windows only");
             assert!(!pick_upscaler(app.world_mut(), CHOICE));
             return;
         }
-        assert_eq!(names(&app), ["Off", "FSR 3.1", "DLSS", "SGSR 2", CHOICE]);
+        assert_eq!(names(&app), ["Off", "FSR 3.1", "DLSS", "SGSR 2", "MetalFX", CHOICE]);
         let settings = app.world().resource::<Settings>();
         assert_eq!(settings.choice_unavailable(app.world(), u, CHOICE), None, "in reach while DLSS is not");
         assert_eq!(settings.choice_unavailable(app.world(), u, "DLSS").as_deref(), Some(Unavailable::FilesMissing.words()));
@@ -2959,13 +3469,13 @@ mod fsr_settings_tests {
         assert_eq!(upscaler_chosen(app.world()), "Off");
         // Other refusals: no download offered. Ready/restart can still lack frame generation.
         for session in [
-            Session { streamline_loaded: false, dlss: DlssState::Unavailable(Unavailable::NotVulkan), fsr: None, sgsr2: None },
-            Session { streamline_loaded: false, dlss: DlssState::Unavailable(Unavailable::UpdaterInFolder), fsr: None, sgsr2: None },
-            Session { streamline_loaded: false, dlss: DlssState::Unavailable(Unavailable::GpuNotSupported), fsr: None, sgsr2: None },
+            Session { streamline_loaded: false, dlss: DlssState::Unavailable(Unavailable::NotVulkan), fsr: None, sgsr2: None, metalfx: None },
+            Session { streamline_loaded: false, dlss: DlssState::Unavailable(Unavailable::UpdaterInFolder), fsr: None, sgsr2: None, metalfx: None },
+            Session { streamline_loaded: false, dlss: DlssState::Unavailable(Unavailable::GpuNotSupported), fsr: None, sgsr2: None, metalfx: None },
         ] {
             let mut app = rows_app();
             app.insert_resource(UpscalerStatus::new(session));
-            assert_eq!(names(&app), ["Off", "FSR 3.1", "DLSS", "SGSR 2"], "{session:?}");
+            assert_eq!(names(&app), ["Off", "FSR 3.1", "DLSS", "SGSR 2", "MetalFX"], "{session:?}");
             assert!(!pick_upscaler(app.world_mut(), CHOICE), "{session:?}");
             assert!(!app.world().contains_resource::<Asked>());
         }
@@ -2996,7 +3506,7 @@ mod fsr_settings_tests {
     #[test]
     fn download_choice_and_frame_generation_hint_follow_the_probe() {
         use crate::dlss_download::{Asked, CHOICE, TestOfferProbe};
-        let missing = Session { streamline_loaded: false, dlss: DlssState::Unavailable(Unavailable::FilesMissing), fsr: None, sgsr2: None };
+        let missing = Session { streamline_loaded: false, dlss: DlssState::Unavailable(Unavailable::FilesMissing), fsr: None, sgsr2: None, metalfx: None };
         for probe in [Some(true), Some(false), None] {
             let _offer_probe = TestOfferProbe::new(probe);
             for session in [READY, STOCK, missing, READY] {
@@ -3026,7 +3536,7 @@ mod fsr_settings_tests {
         let _offer_probe = crate::dlss_download::TestOfferProbe::new(Some(false));
         for why in [Unavailable::FilesMissing, Unavailable::NotWindows, Unavailable::NotVulkan, Unavailable::GpuNotSupported, Unavailable::UpdaterInFolder, Unavailable::EvaluateFailed] {
             let mut app = rows_app();
-            app.insert_resource(UpscalerStatus::new(Session { streamline_loaded: false, dlss: DlssState::Unavailable(why), fsr: None, sgsr2: None }));
+            app.insert_resource(UpscalerStatus::new(Session { streamline_loaded: false, dlss: DlssState::Unavailable(why), fsr: None, sgsr2: None, metalfx: None }));
             let (u, q) = (row(&app, UPSCALER_KEY), row(&app, QUALITY_KEY));
             let settings = app.world().resource::<Settings>();
             assert_eq!(settings.choice_unavailable(app.world(), u, "DLSS").as_deref(), Some(why.words()), "{why:?}");
@@ -3268,7 +3778,7 @@ mod fsr_settings_tests {
         ask(&mut app, UpscalerChoice::Dlss(Quality));
         assert!(app.world().resource::<UpscalerStatus>().restart_pending());
         assert_eq!(dimmed(&app), Some("DLSS only"), "DLSS asked for, not drawing yet");
-        app.insert_resource(UpscalerStatus::new(Session { streamline_loaded: true, dlss: DlssState::Unavailable(Unavailable::EvaluateFailed), fsr: None, sgsr2: None }));
+        app.insert_resource(UpscalerStatus::new(Session { streamline_loaded: true, dlss: DlssState::Unavailable(Unavailable::EvaluateFailed), fsr: None, sgsr2: None, metalfx: None }));
         ask(&mut app, UpscalerChoice::Dlss(Quality));
         assert_eq!(dimmed(&app), Some("DLSS only"), "DLSS given up on: native draws");
     }
@@ -3474,28 +3984,29 @@ dlss-model=Preset K
             (MODEL_KEY, &["--dlss-model"]),
             ("fsr-library", &[]),
             ("anti-aliasing", &["--msaa", "--graphics-only"]),
-            ("shadow-filter", &[]),
+            ("shadow-filter", &["--graphics-only"]),
             ("shadow-resolution", &[]),
             ("light-shadows", &["--light-shadows"]),
             (FRAME_GENERATION_KEY, &["--frame-generation"]),
             (FRAMES_KEY, &[]),
             ("latency-reduction", &["--latency-reduction"]),
-            ("ambient-occlusion", &["--graphics", "--ambient-occlusion"]),
-            ("fine-shadows", &["--shadow-distance", "--graphics"]),
+            ("ambient-occlusion", &["--graphics", "--ambient-occlusion", "--graphics-only"]),
+            ("fine-shadows", &["--shadow-distance", "--graphics", "--graphics-only"]),
             ("cloud-shadows", &["--graphics", "--graphics-only"]),
             ("terrain-shadows", &["--graphics", "--graphics-only"]),
-            ("bloom", &["--graphics"]),
+            ("bloom", &["--graphics", "--graphics-only"]),
             ("glow", &["--graphics-only"]),
             ("eye-adaptation", &["--graphics-only"]),
             ("neon-glow", &["--graphics-only"]),
-            ("sharpen", &["--graphics"]),
-            ("anisotropic", &["--graphics"]),
+            ("sharpen", &["--graphics", "--graphics-only"]),
+            ("anisotropic", &["--graphics", "--graphics-only"]),
             (crate::graphics::AUTHORED_MATERIALS_KEY, &["--graphics-only"]),
             (crate::graphics::AUTHORED_REFLECTIONS_KEY, &["--graphics-only"]),
             ("terrain-height-blend", &["--graphics", "--graphics-only"]),
             ("terrain-anti-tiling", &["--graphics", "--graphics-only"]),
             ("terrain-parallax", &["--graphics-only"]),
-            ("light-shafts", &["--graphics"]),
+            (TERRAIN_PARALLAX_DEPTH_KEY, &[]),
+            ("light-shafts", &["--graphics", "--graphics-only"]),
             ("heat-haze", &["--graphics-only"]),
             ("desert-haze", &["--graphics", "--graphics-only"]),
             ("volumetric-clouds", &["--graphics-only"]),
@@ -3507,7 +4018,7 @@ dlss-model=Preset K
             ("distant-lights", &["--graphics", "--graphics-only"]),
             (VOLUMETRIC_LIGHT_KEY, &["--graphics-only"]),
             (VOLUMETRIC_LIGHT_STRENGTH_KEY, &[]),
-            ("water-reflections", &["--graphics"]),
+            ("water-reflections", &["--graphics", "--graphics-only"]),
             ("water-effects", &["--graphics", "--graphics-only"]),
             ("water-mirror", &["--graphics-only"]),
             (MESH_BLEND_KEY, &["--graphics-only"]),
@@ -3522,6 +4033,50 @@ dlss-model=Preset K
         assert!(settings.list().iter().all(|s| !s.note.contains("--")), "no Graphics row's note names a switch");
         assert_eq!(nvf_play::settings::note_switches(FPS_COUNTER_SWITCHES), ["--fps"]);
         assert!(nvf_play::settings::note_switches(FPS_SPLIT_SWITCHES).is_empty());
+    }
+
+    /// #5650: every row a `--graphics-only` name sets names `--graphics-only` in its switches,
+    /// so a test run keeps what the command line asked for over the home's INI
+    /// (`GivenSwitches::keeping`). A name sets the row of the same key, or the row whose key
+    /// it extends (`shadow-filter-temporal`, `full-detail-7x7`, `volumetric-clouds-high`);
+    /// FXAA, SMAA and TAA are anti-aliasing's choices.
+    #[test]
+    fn every_row_graphics_only_sets_keeps_it_over_the_ini() {
+        let _offer_probe = crate::dlss_download::TestOfferProbe::new(Some(false));
+        let app = rows_app();
+        let settings = app.world().resource::<Settings>();
+        let keys: Vec<&str> = settings.list().iter().map(|s| s.key).collect();
+        for name in crate::graphics::KEYS {
+            let row = if matches!(name, "fxaa" | "smaa" | "taa") {
+                "anti-aliasing"
+            } else if keys.contains(&name) {
+                name
+            } else {
+                keys.iter().copied().filter(|k| name.starts_with(&format!("{k}-"))).max_by_key(|k| k.len()).unwrap_or_else(|| panic!("{name}: no row"))
+            };
+            let s = settings.list()[settings.index(row).unwrap()];
+            assert!(nvf_play::settings::note_switches(s.switches).contains(&"--graphics-only"), "{name} sets {row}, whose switches ({:?}) do not name --graphics-only", s.switches);
+        }
+    }
+
+    /// The Deferred present row: off at the start [design: the owner, 2026-12-06: an
+    /// experimental row, so the frame of input delay is the player's choice], a switch of its
+    /// resource, and its note within the page's limit.
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn deferred_present_is_off_by_default_and_switches_its_resource() {
+        let _offer_probe = crate::dlss_download::TestOfferProbe::new(Some(false));
+        let mut app = rows_app();
+        let i = row(&app, DEFERRED_PRESENT_KEY);
+        let s = app.world().resource::<Settings>().list()[i];
+        assert_eq!((s.group, s.label, s.switches), (GROUP_GRAPHICS, "Deferred present (experimental)", ""));
+        assert!(DEFERRED_PRESENT_NOTE.chars().count() <= 200);
+        assert!(!(s.get)(app.world()), "off at the start");
+        (s.set)(app.world_mut(), true);
+        assert!(app.world().resource::<crate::deferred_present::DeferredPresent>().on);
+        assert!((s.get)(app.world()));
+        (s.set)(app.world_mut(), false);
+        assert!(!(s.get)(app.world()));
     }
 
     /// #3032 stage 3: the Volumetric light switch is off in a vanilla start and switches
@@ -3622,6 +4177,70 @@ dlss-model=Preset K
         assert!(note.contains("anti-tiling") && note.contains("diffuse alpha"), "{note}");
     }
 
+    /// #7342: the Terrain parallax depth row is a slider of 0 to 200 % in steps of 10 from
+    /// 100 %, with no command-line switch and a note of two lines' worth; it sets
+    /// `TerrainParallaxDepth`; in the game it is greyed while Terrain parallax is greyed (by
+    /// this run's Authored materials, or anti-tiling) or off, with the shared rules' words in
+    /// their order, and a greyed slider is not moved.
+    #[test]
+    fn the_terrain_parallax_depth_row_scales_and_greys_with_terrain_parallax() {
+        use crate::terrain::TerrainParallaxDepth;
+        assert_eq!(parallax_depth_status(true, true, true, false), None);
+        assert_eq!(parallax_depth_status(true, false, true, false), None, "as Terrain parallax: this run's Authored materials decide");
+        assert_eq!(parallax_depth_status(true, true, false, false), Some(PARALLAX_DEPTH_NEEDS));
+        assert_eq!(parallax_depth_status(true, true, true, true), Some(PARALLAX_ANTI_TILING));
+        assert_eq!(parallax_depth_status(true, true, false, true), Some(PARALLAX_DEPTH_NEEDS), "the NEEDS words before the NEEDS_CHOICE ones");
+        assert_eq!(parallax_depth_status(false, false, true, true), Some(PARALLAX_NEEDS), "the Authored materials words first");
+        assert_eq!(parallax_depth_status(false, true, false, false), Some(PARALLAX_RESTART));
+        let shared: Vec<_> = nvf_play::settings_layout::needs(TERRAIN_PARALLAX_DEPTH_KEY).iter().map(|r| (r.parent, r.choices, r.why)).collect();
+        assert_eq!(
+            shared,
+            [("authored-materials", &[][..], PARALLAX_NEEDS), ("terrain-parallax", &[][..], PARALLAX_DEPTH_NEEDS), ("terrain-anti-tiling", &["Off"][..], PARALLAX_ANTI_TILING)],
+            "the same words and order as the shared rules"
+        );
+        assert!(TERRAIN_PARALLAX_DEPTH_NOTE.chars().count() <= 150, "two lines' worth");
+        let mut app = rows_app();
+        let (switch, i) = (row(&app, "terrain-parallax"), row(&app, TERRAIN_PARALLAX_DEPTH_KEY));
+        let s = app.world().resource::<Settings>().list()[i];
+        assert_eq!((s.group, s.label, s.note, s.switches), (GROUP_GRAPHICS, "Terrain parallax depth", TERRAIN_PARALLAX_DEPTH_NOTE, ""));
+        let slider = s.slider.expect("a slider");
+        assert_eq!(nvf_play::settings::slider_values(&slider), 21, "0 % to 200 % in steps of 10 %");
+        assert_eq!((slider.text(0.0), slider.text(slider.step), slider.text(1.0)), ("0%".to_string(), "10%".to_string(), "200%".to_string()));
+        assert_eq!((slider.get)(app.world()), 0.5, "100 % by default (no resource yet: the default)");
+        let status = |app: &App| app.world().resource::<Settings>().disabled_status(app.world(), i);
+        assert!(!app.world().resource::<Graphics>().terrain_parallax);
+        assert_eq!(status(&app), Some(PARALLAX_DEPTH_NEEDS), "Terrain parallax off");
+        assert_eq!(nvf_play::settings::set_slider(app.world_mut(), i, 1.0), None, "greyed: not moved");
+        assert_eq!(nvf_play::settings::flip(app.world_mut(), switch), Some(true));
+        assert_eq!(status(&app), None);
+        assert_eq!(nvf_play::settings::set_slider(app.world_mut(), i, 1.0), Some(1.0));
+        assert_eq!(*app.world().resource::<TerrainParallaxDepth>(), TerrainParallaxDepth(2.0), "200 %");
+        assert_eq!(nvf_play::settings::set_slider(app.world_mut(), i, 0.25), Some(0.25));
+        assert_eq!(*app.world().resource::<TerrainParallaxDepth>(), TerrainParallaxDepth(0.5), "50 %");
+        app.world_mut().resource_mut::<Graphics>().terrain_anti_tiling = true;
+        assert_eq!(status(&app), Some(PARALLAX_ANTI_TILING), "greyed as Terrain parallax is");
+    }
+
+    /// #7342: the depth is kept in the INI by its key (the slider's part) and read back at the
+    /// start.
+    #[test]
+    fn the_terrain_parallax_depth_is_kept_in_the_ini() {
+        use crate::terrain::TerrainParallaxDepth;
+        let dir = std::env::temp_dir().join(format!("nvf-terrain-parallax-depth-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("NVForever.ini");
+        let mut app = ini_app(&path, "[Settings]\nterrain-parallax=1\nterrain-parallax-depth=0.75\n", UpscalerChoice::Off, GivenSwitches::default());
+        assert_eq!(*app.world().resource::<TerrainParallaxDepth>(), TerrainParallaxDepth(1.5), "the stored 150 %");
+        let i = row(&app, TERRAIN_PARALLAX_DEPTH_KEY);
+        nvf_play::settings::set_slider(app.world_mut(), i, 0.25);
+        let ini = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(fnv_install::ini_get(&ini, nvf_play::settings::SECTION, TERRAIN_PARALLAX_DEPTH_KEY), Some("0.25".to_string()), "{ini}");
+        let again = ini_app(&path, &ini, UpscalerChoice::Off, GivenSwitches::default());
+        assert_eq!(*again.world().resource::<TerrainParallaxDepth>(), TerrainParallaxDepth(0.5), "50 % at the next start");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// #5135: the Eye adaptation row is greyed in the game only while neither the light glow
     /// nor this run's Physical lighting is on (it runs under either, graphics.rs `apply`),
     /// with the shared NEEDS words; its note says so in two lines' worth.
@@ -3709,6 +4328,23 @@ dlss-model=Preset K
         app.add_systems(PostStartup, apply_stored);
         app.update();
         app
+    }
+
+    #[test]
+    fn android_launcher_smooth_default_yields_to_saved_fast() {
+        use bevy::light::ShadowFilteringMethod::{Gaussian, Hardware2x2};
+        use clap::Parser;
+
+        let _offer_probe = crate::dlss_download::TestOfferProbe::new(Some(false));
+        let path = std::env::temp_dir().join(format!("nvf-android-shadow-{}.ini", uuid::Uuid::new_v4()));
+        let line = crate::android_startup_line(Vec::new());
+        let args = Args::try_parse_from(&line).unwrap();
+        let mut app = ini_app(&path, "[Settings]\nshadow-filter=Fast\n", UpscalerChoice::Off, given_switches(&args, &line));
+        app.insert_resource(Graphics::preset(crate::graphics_preset(&args)));
+        assert_eq!(app.world().resource::<Graphics>().shadow_filter, Gaussian);
+        apply_stored(app.world_mut());
+        assert_eq!(app.world().resource::<Graphics>().shadow_filter, Hardware2x2);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -4120,6 +4756,14 @@ mod display_precedence_tests {
         out
     }
 
+    #[test]
+    fn pilot_batch_keeps_cli_size_over_saved_borderless() {
+        let cli = ["nvforever", "--play", "--pilot-batch", "batch.json", "--size", "320x180"];
+        let ini = "[Settings]\nborderless=1\nresolution=1920x1080;desktop\n";
+        let worker = run_with_ini(&cli, ini, "pilot-batch-sized");
+        assert_eq!((worker.window, worker.size.as_str()), (WindowChoice::Windowed, "320x180"));
+    }
+
     /// #3884: in a timed/test run (`--run-seconds`), an explicit `--size` keeps the run
     /// windowed at that size instead of letting a saved `borderless=1` in `NVForever.ini`
     /// switch the window to borderless full screen (which ignores `--size`). Interactive
@@ -4143,5 +4787,241 @@ mod display_precedence_tests {
         let interactive = run_with_ini(&["nvforever", "--play"], ini, "interactive");
         assert_eq!(interactive.window, WindowChoice::Borderless);
         assert_eq!(interactive.size, "1920x1080");
+    }
+}
+
+#[cfg(test)]
+mod benchmark_tests {
+    use super::*;
+    use clap::Parser;
+    use nvf_play::settings::{Settings, SettingsFile};
+
+    /// The rows its plugin registers in every run, a benchmark's too (tone_presets.rs).
+    const BY_PLUGIN: [&str; 1] = ["tonemap-preset"];
+
+    /// An app with the resources the explorer has when a benchmark registers its rows, and the
+    /// rows registered.
+    fn explorer_app() -> App {
+        let args = Args::try_parse_from(crate::with_default_mode(vec!["nvforever".to_string()])).unwrap();
+        let mut app = App::new();
+        app.insert_resource(DrawDistances::new(&args))
+            .insert_resource(GrassConfig { enabled: true, fade_start: 0.0, fade_range: 0.0, light: (1.0, 1.0), generate: Default::default() })
+            .insert_resource(args)
+            .insert_resource(Graphics::preset(graphics::Preset::Vanilla))
+            .insert_resource(graphics::MsaaSetting(Msaa::Sample4))
+            .insert_resource(crate::anti_lag::LatencyReduction { on: false, by_frame_generation: false })
+            .insert_resource(SkyState::default())
+            .init_resource::<crate::shadow_rate::PerformanceShadows>();
+        register_benchmark_rows(&mut app);
+        app
+    }
+
+    fn keys(app: &App) -> Vec<&'static str> {
+        app.world().resource::<Settings>().list().iter().map(|s| s.key).collect()
+    }
+
+    /// Every row of the Graphics and Display tabs is read by a benchmark with stored settings
+    /// or left out for a reason; the rows it registers are those it reads, none of the play
+    /// mode's, and every one of them reads its state from the explorer's resources.
+    #[test]
+    fn every_graphics_and_display_row_is_read_or_left_out_for_a_reason() {
+        let _offer_probe = crate::dlss_download::TestOfferProbe::new(Some(false));
+        let app = explorer_app();
+        let registered = keys(&app);
+        let tabs: Vec<&str> = nvf_play::settings_layout::SECTIONS.iter().filter(|s| matches!(s.placement.tab, "Graphics" | "Display")).flat_map(|s| s.keys.iter().copied()).collect();
+        for (key, why) in BENCHMARK_ABSENT {
+            assert!(tabs.contains(key), "{key}: left out, but on neither tab");
+            assert!(!why.is_empty() && !registered.contains(key), "{key}: left out, but registered");
+        }
+        for key in &tabs {
+            if benchmark_reads(key) {
+                assert!(registered.contains(key) || BY_PLUGIN.contains(key), "{key}: read, but no benchmark registers it");
+            }
+        }
+        for key in &registered {
+            assert!(benchmark_reads(key), "{key}: registered in a benchmark, but not one of the rows it reads");
+        }
+        // Each row's state reads (as `apply_stored` notes them before the INI) without a
+        // resource of the play mode's.
+        let values = app.world().resource::<Settings>().values(app.world());
+        assert_eq!(values.len(), registered.len());
+        assert_eq!(benchmark_texts(app.world()).len(), registered.len());
+    }
+
+    /// Every row the settings sweep takes (the Graphics tab, Display's swept headings) ends in
+    /// the plan exactly once, swept or left out with one reason (benchmark/sweep.rs). A new
+    /// Graphics row is swept by default, so this test does not fail for one; what it guards:
+    /// a new Display heading without a decision in `DISPLAY_HEADINGS`, a stale entry there, a
+    /// layout row that no benchmark registers (other than the plugin's), a row both swept and
+    /// left out.
+    #[test]
+    fn every_sweep_row_ends_in_the_plan_once_and_every_display_heading_is_decided() {
+        use crate::benchmark::sweep;
+        let _offer_probe = crate::dlss_download::TestOfferProbe::new(Some(false));
+        let app = explorer_app();
+        let rows = sweep::describe(app.world());
+        assert_eq!(rows.len(), keys(&app).len());
+        let sections = nvf_play::settings_layout::SECTIONS;
+        let display: Vec<&str> = sections.iter().filter(|s| s.placement.tab == "Display").filter_map(|s| s.placement.heading).collect();
+        for (heading, why) in sweep::DISPLAY_HEADINGS {
+            assert!(display.contains(heading), "{heading}: in the sweep's table, but no Display heading");
+            assert!(why.is_none_or(|why| !why.is_empty()), "{heading}: left out without a reason");
+        }
+        for mode in [sweep::Mode::Short, sweep::Mode::Long] {
+            let plan = sweep::plan(sections, &rows, mode);
+            for heading in &display {
+                let decided = sweep::DISPLAY_HEADINGS.iter().find(|entry| entry.0 == *heading);
+                assert!(decided.is_some(), "Display > {heading}: a heading the sweep has no rule for (sweep.rs DISPLAY_HEADINGS)");
+            }
+            assert!(plan.headings.iter().all(|(_, why)| why != sweep::UNDECIDED_HEADING));
+            let swept_display = |heading: Option<&str>| sweep::DISPLAY_HEADINGS.iter().any(|entry| Some(entry.0) == heading && entry.1.is_none());
+            let in_scope = sections.iter().filter(|s| s.placement.tab == "Graphics" || (s.placement.tab == "Display" && swept_display(s.placement.heading)));
+            for key in in_scope.flat_map(|s| s.keys.iter().copied()) {
+                let own = plan.variants.iter().any(|v| !v.reference_only && v.row().key == key);
+                let reasons: Vec<&str> = plan.skipped.iter().filter(|s| s.key == key && s.choice.is_none()).map(|s| s.reason.as_str()).collect();
+                assert_eq!(own, reasons.is_empty(), "{key} ({mode:?}): swept {own}, left out for {reasons:?}: one or the other");
+                assert!(reasons.len() <= 1 && reasons.iter().all(|why| !why.is_empty()), "{key}: {reasons:?}");
+                if reasons.first() == Some(&sweep::NOT_REGISTERED) {
+                    assert!(BY_PLUGIN.contains(&key), "{key}: on the sweep's tabs, but no benchmark registers it");
+                }
+            }
+        }
+        // A switch every look has, and the Quality row with its reason.
+        let short = sweep::plan(sections, &rows, sweep::Mode::Short);
+        assert!(short.variants.iter().any(|v| v.row().key == "bloom"));
+        assert!(short.skipped.iter().any(|s| s.key == "quality" && s.reason == "it sets other rows"));
+        assert!(short.skipped.iter().any(|s| s.key == "authored-materials" && s.reason == sweep::RESTART));
+        let long = sweep::plan(sections, &rows, sweep::Mode::Long);
+        assert!(long.variants.iter().any(|v| v.row().key == "authored-materials" && v.fresh_process));
+    }
+
+    /// The sweep's own tables name rows that exist where the sweep looks: each key of
+    /// `SWEEP_ABSENT` and `SWEEP_FRESH` is a row of a swept tab or heading, registered in a
+    /// benchmark or left out of one by `BENCHMARK_ABSENT`, so a renamed row cannot slip out of
+    /// them unnoticed.
+    #[test]
+    fn the_sweeps_own_tables_name_rows_it_takes() {
+        use crate::benchmark::sweep;
+        let _offer_probe = crate::dlss_download::TestOfferProbe::new(Some(false));
+        let app = explorer_app();
+        let registered = keys(&app);
+        let swept_display = |heading: Option<&str>| sweep::DISPLAY_HEADINGS.iter().any(|entry| Some(entry.0) == heading && entry.1.is_none());
+        let in_scope: Vec<&str> = nvf_play::settings_layout::SECTIONS
+            .iter()
+            .filter(|s| s.placement.tab == "Graphics" || (s.placement.tab == "Display" && swept_display(s.placement.heading)))
+            .flat_map(|s| s.keys.iter().copied())
+            .collect();
+        for (key, why) in sweep::SWEEP_ABSENT.iter().chain(sweep::SWEEP_FRESH) {
+            assert!(!why.is_empty(), "{key}: no reason");
+            assert!(in_scope.contains(key), "{key}: in the sweep's tables, but on no tab or heading it sweeps");
+            let absent = BENCHMARK_ABSENT.iter().any(|(k, _)| k == key);
+            assert!(registered.contains(key) || absent, "{key}: in the sweep's tables, but no benchmark registers it");
+        }
+    }
+
+    /// A row whose note says it takes effect at the next start (or after a restart) is marked
+    /// so in the registry (`set_applies_at_start`), and a marked row's note says so: for the
+    /// rows a benchmark registers. The HUD and menu scale rows are checked by nvf-play's
+    /// interface tests; the reports' Send row is marked but checked by none (its registry
+    /// needs the reports plugin).
+    #[test]
+    fn rows_that_apply_at_the_next_start_are_marked_and_say_so() {
+        let _offer_probe = crate::dlss_download::TestOfferProbe::new(Some(false));
+        let app = explorer_app();
+        let settings = app.world().resource::<Settings>();
+        let mut marked = Vec::new();
+        for s in settings.list() {
+            let says = nvf_play::settings::note_says_next_start(s.note);
+            assert_eq!(settings.applies_at_start(s.key), says, "{}: marked or not as its note says: {:?}", s.key, s.note);
+            if says {
+                marked.push(s.key);
+            }
+        }
+        marked.sort_unstable();
+        assert_eq!(marked, ["authored-materials", "authored-reflections", "occlusion-culling", "physical-pbr", "smooth-terrain", "subsurface-scattering"]);
+    }
+
+    /// Only the rows a benchmark reads, and the Upscaler row's older key, reach the rows from
+    /// the INI: not the reports' rows, HDR output, the frame rate limit or frame generation.
+    #[test]
+    fn a_fresh_installs_ini_holds_none_of_the_benchmarks_rows() {
+        for text in ["", "[Game]\nPath=\nFirstStart=0\n", "[Settings]\n", "[Settings]\nsend-reports=1\nfps-counter=1\n"] {
+            assert_eq!(benchmark_rows_stored(text), 0, "{text:?}");
+        }
+        assert_eq!(benchmark_rows_stored("[Settings]\nbloom=1\n"), 1);
+        assert_eq!(benchmark_rows_stored("[Settings]\nfsr-upscaling=Quality\nhdr-output=On\n"), 1, "the Upscaler row's older key counts");
+    }
+
+    #[test]
+    fn the_ini_is_read_for_the_benchmarks_rows_only() {
+        let text = "[Game]
+FirstStart=0
+[Settings]
+send-reports=1
+ANTI-ALIASING=Off
+hdr-output=On
+frame-cap=30
+frame-generation=dlss
+fsr-upscaling=Quality
+bloom=0
+anti-aliasing=8x
+";
+        assert_eq!(benchmark_rows_only(text), "[Settings]
+ANTI-ALIASING=Off
+fsr-upscaling=Quality
+bloom=0
+anti-aliasing=8x
+");
+        assert_eq!(benchmark_rows_only(""), "[Settings]
+");
+        assert!(benchmark_reads("anti-aliasing") && benchmark_reads("tonemap-preset") && benchmark_reads("sun-shadows"));
+        assert!(!benchmark_reads("send-reports") && !benchmark_reads("field-of-view") && !benchmark_reads("no-such-row"));
+        let line: Vec<String> = ["--benchmark", "all", "--msaa", "8"].iter().map(|s| s.to_string()).collect();
+        let args = Args::try_parse_from(std::iter::once("nvforever".to_string()).chain(line.iter().cloned())).unwrap();
+        let given = benchmark_given(&args, &line);
+        assert!(given.win && given.given.contains(&"--msaa".to_string()), "a benchmark's switches keep their state: {given:?}");
+    }
+
+    /// A benchmark with stored settings applies the INI's rows once, records them as the INI
+    /// keeps them, leaves a row it does not read alone, and writes nothing, not even after a
+    /// change through the registry.
+    #[test]
+    fn the_benchmark_applies_its_stored_rows_and_never_writes_the_ini() {
+        let _offer_probe = crate::dlss_download::TestOfferProbe::new(Some(false));
+        let dir = std::env::temp_dir().join(format!("nvf-benchmark-settings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("NVForever.ini");
+        let text = "[Settings]
+anti-aliasing=Off
+bloom=1
+hdr-output=On
+fps-counter=1
+";
+        std::fs::write(&path, text).unwrap();
+        let mut app = explorer_app();
+        // A row of the Display tab a benchmark leaves out, registered by another module.
+        #[derive(Resource)]
+        struct Shown(bool);
+        app.insert_resource(Shown(false));
+        add_setting(&mut app, Setting { key: "fps-counter", group: GROUP_PICTURE, label: "Counter", note: "", switches: "", get: |w| w.resource::<Shown>().0, set: |w, on| w.resource_mut::<Shown>().0 = on, slider: None });
+        app.insert_resource(nvf_play::settings::GivenSwitches { given: Vec::new(), win: true });
+        nvf_play::settings::add_ini_migration(&mut app, "benchmark", benchmark_rows_only);
+        nvf_play::settings::setup_rows_only(&mut app, SettingsFile(Some(path.clone())));
+        app.update();
+        assert_eq!(graphics::aa_choice(app.world()), 0, "anti-aliasing Off from the INI");
+        assert_eq!(app.world().resource::<graphics::MsaaSetting>().0, Msaa::Off);
+        assert!(app.world().resource::<Graphics>().bloom, "bloom on from the INI over the vanilla look");
+        assert!(!app.world().resource::<Shown>().0, "a row the benchmark does not read keeps its state");
+        let texts = benchmark_texts(app.world());
+        assert_eq!(texts.get("anti-aliasing").map(String::as_str), Some("Off"));
+        assert_eq!(texts.get("bloom").map(String::as_str), Some("1"));
+        assert!(!texts.contains_key("fps-counter"), "only the rows it reads are recorded");
+        assert!(app.world().resource::<SettingsFile>().0.is_none());
+        let bloom = app.world().resource::<Settings>().index("bloom").unwrap();
+        assert_eq!(nvf_play::settings::flip(app.world_mut(), bloom), Some(false));
+        app.update();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text, "the INI is never written");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

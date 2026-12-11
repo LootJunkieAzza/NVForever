@@ -93,9 +93,11 @@ const SKIN_SPEC_TEXT: &str = "    @if(NVF_SKIN_SSS && NVF_SKIN_SPLIT)
 ";
 
 /// Physical PBR: the skin's mark in the picture's alpha, which the screen-space scattering
-/// reads and puts back to 1 (sss/screen.rs `SKIN_MARK`): -1.0 for skin; the full HDR RGB
-/// specular light is written to binding 52 (`nvf_skin_spec_buf`), and the diffuse share is
-/// written to the main target divided by its post-scatter colour (`nvf_skin_post_scatter`).
+/// reads and puts back to 1 (sss_screen.wesl `SKIN_MARK`): -1.0 for skin; the diffuse share is
+/// written to the main target divided by its post-scatter colour (`nvf_skin_post_scatter`,
+/// which keeps that colour and the full HDR RGB specular light for the fog). The material's
+/// post-lighting step then fogs the recombined colour and the specular light, and writes the
+/// fogged specular light to binding 52 (`nvf_skin_split_fogged`, nif_material.wesl; #6854).
 const TOTAL_ANCHOR: &str = "    output_color = vec4<f32>(
         (view_bindings::view.exposure * (transmitted_light + direct_light + indirect_light)) + emissive_light,
         output_color.a
@@ -104,8 +106,9 @@ const TOTAL_ANCHOR: &str = "    output_color = vec4<f32>(
 const SKIN_MARK_TEXT: &str = "    @if(NVF_SKIN_SSS && NVF_SKIN_SPLIT)
     let nvf_skin_spec_hdr = view_bindings::view.exposure * nvf_skin_spec;
     // The diffuse share leaves with the colour's post-scatter part divided out, which the
-    // pass multiplies back in, while the exact HDR RGB specular goes to binding 52
-    // (sss.wesl `nvf_skin_post_scatter`).
+    // pass multiplies back in; the exact HDR RGB specular is kept for the fog, which
+    // nif_material.wesl applies to both before the specular goes to binding 52
+    // (sss.wesl `nvf_skin_post_scatter`, `nvf_skin_split_fogged`).
     @if(NVF_SKIN_SSS && NVF_SKIN_SPLIT)
     let nvf_skin_post = nvf_skin_post_scatter(in.frag_coord, diffuse_color, in.material.ior, nvf_skin_spec_hdr);
     @if(NVF_SKIN_SSS && NVF_SKIN_SPLIT)
@@ -119,6 +122,12 @@ const POINT_ANCHOR: &str = "        let light_contrib = lighting::point_light(li
 const SPOT_ANCHOR: &str = "        let light_contrib = lighting::spot_light(light_id, &lighting_input, enable_diffuse);\n";
 const DIR_ANCHOR: &str = "        var light_contrib = lighting::directional_light(i, &lighting_input, enable_diffuse);\n";
 
+/// Clustered-light AO factor matching `ssao_lighting/hook.rs` (`POINT_LINE_HOOKED` /
+/// `SPOT_LINE_HOOKED`): smoothly fades between `nvf_ao_lamps` and `nvf_ao_shadowed` by
+/// `shadows::nvf_shadow_fade(light_id)` for shadow-casting lamps, in world views (`nvf_display`).
+/// The game installs this hook only under Physical lighting (`sss_enabled`), where the other
+/// lamps (`PHYSICAL_POINT_LINE_HOOKED`) switch to the shadowed share without the fade.
+const CLUSTERED_AO_FADE: &str = "select(vec3(1.0), mix(nvf_ao_lamps, nvf_ao_shadowed, select(0.0, shadows::nvf_shadow_fade(light_id), (in.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u && (view_bindings::clustered_lights.data[light_id].flags & mesh_view_types::POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u)), nvf_display)";
 /// Under Physical lighting the player's flashlight takes the display sum's first-person share
 /// on these terms too (#5133): `nvf_first_person_diffuse` (lights/display_shader.rs, put in
 /// `PHYSICAL_HELPERS` by `physical_patched`), 0.15 on `FIRST_PERSON_DEPTH` shapes and 1
@@ -134,7 +143,7 @@ fn clustered_sss_text(kind: &str, ao_var: &str, physical: bool) -> String {
     let outfit = if physical { clustered_outfit_text(kind, ao_var) } else { String::new() };
     format!(
         "        @if(NVF_SKIN_SSS && NVF_AMBIENT_OCCLUSION)
-        let nvf_skin_{ao_var}_ao = select(nvf_ao_lamps, vec3(1.0), !nvf_display || ((in.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u && (view_bindings::clustered_lights.data[light_id].flags & mesh_view_types::POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u));
+        let nvf_skin_{ao_var}_ao = {CLUSTERED_AO_FADE};
         @if(NVF_SKIN_SSS && !NVF_AMBIENT_OCCLUSION)
         let nvf_skin_{ao_var}_ao = vec3(1.0);
         @if(NVF_SKIN_SSS)
@@ -144,7 +153,7 @@ fn clustered_sss_text(kind: &str, ao_var: &str, physical: bool) -> String {
             nvf_skin_d_direct += nvf_skin_last_diffuse * nvf_skin_{ao_var}_ao{fp};
         }}
         @if(NVF_FOLIAGE_SSS && NVF_AMBIENT_OCCLUSION)
-        let nvf_foliage_{ao_var}_ao = select(nvf_ao_lamps, vec3(1.0), !nvf_display || ((in.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u && (view_bindings::clustered_lights.data[light_id].flags & mesh_view_types::POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u));
+        let nvf_foliage_{ao_var}_ao = {CLUSTERED_AO_FADE};
         @if(NVF_FOLIAGE_SSS && !NVF_AMBIENT_OCCLUSION)
         let nvf_foliage_{ao_var}_ao = vec3(1.0);
         @if(NVF_FOLIAGE_SSS)
@@ -160,7 +169,7 @@ fn clustered_sss_text(kind: &str, ao_var: &str, physical: bool) -> String {
 fn clustered_hair_text(kind: &str, ao_var: &str) -> String {
     format!(
         "        @if(NVF_HAIR && NVF_AMBIENT_OCCLUSION)
-        let nvf_hair_{ao_var}_ao = select(nvf_ao_lamps, vec3(1.0), !nvf_display || ((in.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u && (view_bindings::clustered_lights.data[light_id].flags & mesh_view_types::POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u));
+        let nvf_hair_{ao_var}_ao = {CLUSTERED_AO_FADE};
         @if(NVF_HAIR && !NVF_AMBIENT_OCCLUSION)
         let nvf_hair_{ao_var}_ao = vec3(1.0);
         @if(NVF_HAIR)
@@ -176,7 +185,7 @@ fn clustered_hair_text(kind: &str, ao_var: &str) -> String {
 fn clustered_outfit_text(kind: &str, ao_var: &str) -> String {
     format!(
         "        @if(NVF_OUTFIT && NVF_AMBIENT_OCCLUSION)
-        let nvf_outfit_{ao_var}_ao = select(nvf_ao_lamps, vec3(1.0), !nvf_display || ((in.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u && (view_bindings::clustered_lights.data[light_id].flags & mesh_view_types::POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u));
+        let nvf_outfit_{ao_var}_ao = {CLUSTERED_AO_FADE};
         @if(NVF_OUTFIT && !NVF_AMBIENT_OCCLUSION)
         let nvf_outfit_{ao_var}_ao = vec3(1.0);
         @if(NVF_OUTFIT)
@@ -221,7 +230,7 @@ fn directional_sss_text(physical: bool) -> String {
             nvf_skin_d_direct += nvf_skin_last_diffuse;
         }}
         @if(NVF_FOLIAGE_SSS)
-        let nvf_fol_has_shadow = (in.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u && (view_bindings::lights.directional_lights[i].flags & mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u && (in.flags & NVF_MESH_FLAGS_NO_DIRECTIONAL_SHADOWS_BIT) == 0u;
+        let nvf_fol_has_shadow = (in.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u && (view_bindings::lights.directional_lights[i].flags & mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u;
         @if(NVF_FOLIAGE_SSS)
         var nvf_fol_shadow = shadow;
         @if(NVF_FOLIAGE_SSS)

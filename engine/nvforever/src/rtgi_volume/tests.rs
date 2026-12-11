@@ -59,9 +59,9 @@ const LAYOUT_BIT: MeshPipelineViewLayoutKey = MeshPipelineViewLayoutKey::NVF_RTG
 #[test]
 fn the_bit_is_the_last_flag_and_the_packed_fields_hold() {
     assert_eq!((BIT.bits(), LAYOUT_BIT.bits()), (1 << 30, 1 << 20));
-    // The skin's colour (sss/screen.rs) takes the next bit, the last flag.
-    assert_eq!(MeshPipelineKey::LAST_FLAG.bits(), BIT.bits() << 1);
-    assert_eq!(MeshPipelineKey::LAST_FLAG, MeshPipelineKey::NVF_SKIN_ALBEDO);
+    // The skin's colour (sss/screen.rs) takes bit 31 and physical aerial LUT takes bit 32, the last flag.
+    assert_eq!(MeshPipelineKey::LAST_FLAG.bits(), BIT.bits() << 2);
+    assert_eq!(MeshPipelineKey::LAST_FLAG, MeshPipelineKey::NVF_AERIAL_LUT);
     assert_eq!(((MeshPipelineKey::LAST_FLAG.bits() << 1) - 1) & MeshPipelineKey::ALL_RESERVED_BITS.bits(), 0, "flags below the fields");
     assert_eq!((BIT | MeshPipelineKey::ALL_RESERVED_BITS).bits() & BaseMeshPipelineKey::all().bits(), 0, "the mesh's own bits");
     assert_eq!(MeshPipelineKey::all().bits() & BaseMeshPipelineKey::all().bits(), MeshPipelineKey::MORPH_TARGETS.bits());
@@ -285,6 +285,7 @@ fn which_surfaces_read() {
             anti_tiling: on(10),
             soft: on(11),
             hdr: on(12),
+            shadow_both_sides: false,
             skin: false,
             foliage: false,
             eye: false,
@@ -394,7 +395,7 @@ fn the_hook_undone_is_the_input_and_each_variant_resolves() {
             assert_eq!(lighting.matches("direct_light += nvf_display_to_linear(min(nvf_linear_to_display(diffuse_color) * ").count(), 1, "ao {ao} sun {sun}: one diffuse line");
             assert_eq!(lighting.matches("nvf_rtgi_light(nvf_weights.x * nvf_ambient, nvf_sum, nvf_rtgi_occlusion, in.world_position.xyz, in.N, in.V)").count(), 1);
             assert_eq!(lighting.matches("let nvf_rtgi_occlusion = diffuse_occlusion;").count(), usize::from(!ao));
-            assert_eq!(lighting.matches("let nvf_rtgi_occlusion = diffuse_occlusion * nvf_ao_multibounce(nvf_ao_ambient, diffuse_color);").count(), usize::from(ao));
+            assert_eq!(lighting.matches("let nvf_rtgi_occlusion = diffuse_occlusion * nvf_ao_multibounce_linear(nvf_ao_ambient, diffuse_color);").count(), usize::from(ao));
             assert_eq!(lighting.matches("nvf_ambient_visibility(").count(), usize::from(ao), "the texels are still read once");
             let at = |s: &str| lighting.find(s).unwrap_or_else(|| panic!("{s}"));
             assert!(at("let nvf_sum = ") < at("let nvf_rtgi_occlusion = ") && at("let nvf_rtgi_occlusion = ") < at("nvf_rtgi_light("));
@@ -483,7 +484,8 @@ fn without_the_def_the_composed_shaders_are_what_they_were() {
         &["BINDLESS", "ALPHA_TO_COVERAGE", "MULTISAMPLED"],
         &["MAY_DISCARD"],
         &["MAY_DISCARD", "SOFT_EDGES", "MULTISAMPLED"],
-        &["MAY_DISCARD", "PREPASS_COVERAGE", "DEPTH_PREPASS"],
+        // The main pass of prepass coverage carries the prepass's sample count (#5823).
+        &["MAY_DISCARD", "PREPASS_COVERAGE", "COVERAGE_SAMPLES_4", "DEPTH_PREPASS"],
         &["DEPTH_PREPASS", "NORMAL_PREPASS", "LOAD_PREPASS_NORMALS", "MOTION_VECTOR_PREPASS"],
         &["NVF_AMBIENT_OCCLUSION", "DEPTH_PREPASS"],
         &SUN[..3],
@@ -538,7 +540,7 @@ fn with_the_def_the_nif_fragment_reads_the_volume() {
         assert_eq!(*span, 80);
         assert_eq!(members.iter().map(|m| (m.name.as_deref().unwrap_or(""), m.offset)).collect::<Vec<_>>(), [("origin", 0), ("dimensions", 16), ("atlas", 32), ("fit", 48), ("light", 64)]);
     };
-    let coverage: [&[&'static str]; 4] = [&[], &["MAY_DISCARD"], &["MAY_DISCARD", "SOFT_EDGES", "DEPTH_PREPASS"], &["MAY_DISCARD", "PREPASS_COVERAGE", "DEPTH_PREPASS"]];
+    let coverage: [&[&'static str]; 4] = [&[], &["MAY_DISCARD"], &["MAY_DISCARD", "SOFT_EDGES", "DEPTH_PREPASS"], &["MAY_DISCARD", "PREPASS_COVERAGE", "COVERAGE_SAMPLES_4", "DEPTH_PREPASS"]];
     for i in 0..8 {
         let mut extra: Vec<&'static str> = Vec::new();
         for (bit, set) in [&["MULTISAMPLED"][..], &["NVF_AMBIENT_OCCLUSION"], &SUN].into_iter().enumerate() {

@@ -53,6 +53,16 @@
 //!   when its cell is [observed: rs1: Chet killed and raised in the unloaded general
 //!   store, GetDead 0, position unchanged, standing when the player arrived].
 //! - It leaves combat (`Game::stop_combat`) [hypothesis: a new actor starts calm].
+//! - A roll that gives a pick with another record or race swaps the abilities the old
+//!   pick's record and race gave it (SPLO) for the new pick's, their effects with them
+//!   (`Game::regive_pick_abilities`, #7044) [hypothesis: as the roll itself, observed: owner 2026-10-17, "generated
+//!   again"]; an ability a script added stays, unless the old pick listed it too.
+//! - A dead actor's effect shaders played by script stop (`ScriptLooks::stop_all`): a
+//!   plasma or laser death plays its goo or ash until stopped, ending with the body
+//!   dissolved (GooificationEffect's script 0x000C7691: two `PlayMagicShaderVisuals`
+//!   without a duration [observed: decompiled 2026-12-06]), and a spore carrier its own
+//!   script got up again was drawn dissolved, fighting unseen [observed: player report
+//!   R-ZXBXX3C5, #6104]. [design: a body generated again starts with no death looks.]
 
 use crate::functions::base_of;
 use crate::game::Game;
@@ -79,6 +89,8 @@ impl Game<'_> {
     /// `actor.ResurrectActor animate` (module notes).
     pub fn resurrect(&mut self, r: FormId, animate: bool) {
         let regenerated = self.is_dead(r);
+        // The abilities its pick gave it, read before the pick is rolled again (#7044).
+        let old_abilities = if regenerated { self.given_pick_abilities(r) } else { Vec::new() };
         let e = self.extra.entry(r).or_default();
         e.dead = false;
         e.unconscious = false;
@@ -99,6 +111,7 @@ impl Game<'_> {
         // from that note].
         if !animate {
             e.limbs_gone.clear();
+            e.dismembered_limb_velocity.clear();
         }
         if regenerated {
             e.rolls += 1;
@@ -108,10 +121,17 @@ impl Game<'_> {
             self.script_looks.critical_changed.push(r);
         }
         self.remove_ash_pile(r);
+        // A dead actor's shaders played by script stop: the death's goo or ash plays
+        // until stopped and ends with the body dissolved, and the body drawn alive again
+        // took it back on and stood there invisible (#6104).
+        if regenerated && self.script_looks.stop_all(r) {
+            tracing::info!("resurrect: {r}: the effect shaders scripts played on its body stop");
+        }
         let mut restocked = 0;
         if regenerated {
             restocked = self.roll_again(r, rolls);
             self.stop_combat(r);
+            self.regive_pick_abilities(r, &old_abilities);
         }
         self.resurrections.push(Resurrection { actor: r, animate, regenerated, rolls, restocked });
     }

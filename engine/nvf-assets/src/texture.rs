@@ -14,7 +14,7 @@ use bevy::image::{
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension};
 use bevy::asset::AssetHandleProvider;
-use fnv_dds::{to_rgba8, Dds, Format};
+use fnv_dds::{block_alpha, to_rgba8, Dds, Format};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -26,8 +26,8 @@ pub enum TextureUsage {
     Color,
     #[default]
     Linear,
-    /// The game's normal maps: BC5 is expanded to RGBA on the CPU (dds-bc5.md), so every
-    /// result is a three-channel map whose alpha may be a specular mask.
+    /// Material normal maps. Unsigned BC5 keeps its two channels when the device can
+    /// sample its blocks. Signed BC5 and the unsigned fallback expand to RGBA [design].
     Normal,
     /// An authored set's `_n` (#2981, docs/spec-notes/pbr-materials.md): unsigned BC5 on the
     /// block grid goes to the GPU as it is (`Bc5RgUnorm`), so Bevy rebuilds Z from the two
@@ -45,6 +45,18 @@ pub enum TextureUsage {
 impl TextureUsage {
     fn from_srgb(srgb: bool) -> Self {
         if srgb { Self::Color } else { Self::Linear }
+    }
+
+    /// The role fnv-dds' `loader_refusal` judges. [`TextureUsage::AlphaHeight`] never decodes a
+    /// picture here (alpha heights read their file on their own); were it asked, it is judged
+    /// as before the rule moved: neither colour nor linear data.
+    fn loader_usage(self) -> fnv_dds::Usage {
+        match self {
+            Self::Color => fnv_dds::Usage::Color,
+            Self::Linear => fnv_dds::Usage::Linear,
+            Self::Normal | Self::AlphaHeight => fnv_dds::Usage::Normal,
+            Self::NormalTwoChannel => fnv_dds::Usage::NormalTwoChannel,
+        }
     }
 }
 
@@ -70,7 +82,8 @@ impl From<Image> for DecodedTexture {
     }
 }
 
-type CachedTextures = HashMap<(String, TextureUsage), Option<(Handle<Image>, bool)>>;
+type CachedTexture = (Handle<Image>, TextureFormat, bool);
+type CachedTextures = HashMap<(String, TextureUsage), Option<CachedTexture>>;
 
 /// Loaded textures by (VFS path, usage); `None` remembers a failure.
 /// Each loaded handle retains its source's alpha classification.
@@ -144,7 +157,7 @@ struct WorkerTexture {
 const WORKER_KEEP_SECS: f64 = 30.0;
 
 /// The textures the cache holds, with their formats, as a worker thread sees them.
-pub type TextureSnapshot = HashMap<(String, TextureUsage), (Handle<Image>, TextureFormat, bool)>;
+pub type TextureSnapshot = HashMap<(String, TextureUsage), CachedTexture>;
 
 /// A texture for a worker thread: from the cache's list, from another worker, or read and
 /// decoded here under a handle reserved from `images` (the image store's handle provider).
@@ -158,8 +171,7 @@ pub(crate) fn worker_texture(
     images: &AssetHandleProvider,
     bc_supported: bool,
 ) -> Option<(Handle<Image>, TextureFormat, bool)> {
-    let (raw, cube) = split_cube(raw_path);
-    let key = (cube_key(resolved_path(raw, |p| data.vfs.exists(p)), cube), usage);
+    let key = (resolved_texture_key(raw_path, |p| data.vfs.exists(p)), usage);
     worker_texture_key(key, data, cached, workers, images, bc_supported)
 }
 
@@ -199,6 +211,95 @@ fn worker_texture_key(
         crate::authored::note_source(&workers.authored, path, decoded.source, (size.width, size.height));
         Ok(decoded)
     })
+}
+
+/// [design] Decodes textures on a read-pool thread ahead of their first use on the main
+/// thread, into the same worker list models prepared there use ([`WorkerTextures`]): the
+/// main thread's first [`TextureCache::get`] or [`TextureCache::normal`] of one then takes
+/// the decoded image under its reserved handle instead of opening and reading the file
+/// (`TextureCache::load_key`). For the textures a cell draws outside its models (its
+/// landscape layers and its water), read ahead with the cell (`nvforever::world`).
+/// The main thread's own load stays the fallback: a texture not warmed yet is loaded there
+/// as before, and a warm that loses that race leaves the main thread's copy in the cache
+/// ([`TextureCache::take_workers`] keeps an entry already there).
+#[derive(Clone)]
+pub struct TextureWarmer {
+    data: GameData,
+    cached: Arc<TextureSnapshot>,
+    workers: Arc<WorkerTextures>,
+    images: AssetHandleProvider,
+    bc_supported: bool,
+}
+
+impl TextureWarmer {
+    pub(crate) fn new(data: GameData, cached: Arc<TextureSnapshot>, workers: Arc<WorkerTextures>, images: AssetHandleProvider, bc_supported: bool) -> Self {
+        Self { data, cached, workers, images, bc_supported }
+    }
+
+    /// Decode the colour texture at a NIF texture path as [`TextureCache::get`] with
+    /// `srgb` set loads it; whether it is (or already was) decoded.
+    pub fn colour(&self, raw_path: &str) -> bool {
+        self.warm(raw_path, TextureUsage::Color)
+    }
+
+    /// As [`Self::colour`], for linear data ([`TextureCache::get`] with `srgb` unset).
+    pub fn linear(&self, raw_path: &str) -> bool {
+        self.warm(raw_path, TextureUsage::Linear)
+    }
+
+    /// As [`Self::colour`], for a material normal slot ([`TextureCache::normal`]).
+    pub fn normal(&self, raw_path: &str) -> bool {
+        self.warm(raw_path, TextureUsage::Normal)
+    }
+
+    /// [design] Decode any terrain height map (`authored_height` `_p` or DXT5
+    /// `alpha_height`) for a landscape diffuse path on the read pool when Authored
+    /// materials are on, so `TerrainCtx::folded_material` finds it without reading disk.
+    pub fn terrain_heights(&self, raw_path: &str) {
+        self.terrain_heights_with(crate::authored::enabled(), raw_path);
+    }
+
+    pub(crate) fn terrain_heights_with(&self, enabled: bool, raw_path: &str) {
+        if !enabled {
+            return;
+        }
+        let key = resolved_path(raw_path, |p| self.data.vfs.exists(p));
+        if !crate::authored::key_eligible(&key) {
+            return;
+        }
+        if self.data.pbr_index().lookup(&key).is_some() {
+            let (data, cached, workers, images, bc) = (&self.data, &self.cached, &self.workers, &self.images, self.bc_supported);
+            let _ = crate::authored::find_height(data, true, &key, &workers.authored, |path, usage| {
+                let (h, format, _) = worker_texture_exact(path, usage, data, cached, workers, images, bc)?;
+                Some((h, Some(format)))
+            });
+            return;
+        }
+        if !self.bc_supported {
+            return;
+        }
+        let ah_key = (key, TextureUsage::AlphaHeight);
+        if self.cached.contains_key(&ah_key) {
+            return;
+        }
+        let _ = self.workers.load_once(ah_key, &self.images, |path| {
+            let Some(bytes) = self.data.read(path) else {
+                return Err(String::new());
+            };
+            match crate::guard::guarded(|| alpha_height_image(&bytes)) {
+                Ok(Some(mut image)) => {
+                    image.texture_descriptor.label = Some(folder_label(path));
+                    Ok(DecodedTexture { image, lacks_alpha: true, srgb_code: false, source: None })
+                }
+                Ok(None) => Err(String::new()),
+                Err(e) => Err(e),
+            }
+        });
+    }
+
+    fn warm(&self, raw_path: &str, usage: TextureUsage) -> bool {
+        worker_texture(raw_path, usage, &self.data, &self.cached, &self.workers, &self.images, self.bc_supported).is_some()
+    }
 }
 
 impl WorkerTextures {
@@ -268,6 +369,20 @@ pub fn resolved_path(raw_path: &str, exists: impl Fn(&str) -> bool) -> String {
     pc_texture(&path, exists).unwrap_or(path)
 }
 
+fn resolved_texture_key(raw_path: &str, exists: impl Fn(&str) -> bool) -> String {
+    let (raw, cube) = split_cube(raw_path);
+    let path = resolved_path(raw, &exists);
+    // [design] Prefer the exact path. For an extensionless cube-map request,
+    // fall back to the same filename with the DDS extension.
+    if cube && !path.rsplit('\\').next().is_some_and(|name| name.contains('.')) && !exists(&path) {
+        let dds = resolved_path(&format!("{path}.dds"), &exists);
+        if exists(&dds) {
+            return cube_key(dds, cube);
+        }
+    }
+    cube_key(path, cube)
+}
+
 /// Anisotropic filtering of the game's textures made from now on (8 unless the
 /// renderer's graphics settings say otherwise: nvforever `graphics.rs`).
 static ANISOTROPY: AtomicU16 = AtomicU16::new(8);
@@ -308,14 +423,54 @@ fn dds_texture(bytes: &[u8], usage: TextureUsage, bc_supported: bool, top_only: 
     crate::guard::guarded(|| dds_image_unguarded(bytes, usage, bc_supported, top_only))
 }
 
+/// The mean alpha (of 255) from which a normal map's alpha is not read as a specular mask:
+/// the shape gets the specular of a normal map without alpha (`nif_spawn::UNMASKED_SPECULAR`)
+/// [hypothesis: an alpha left white, not a painted mask. Of the 2,998 normal maps with an
+/// alpha channel, 16 have a mean of 250 or more and the next has 245.6; among the 16 are
+/// three distant (LOD) building maps, a dumpster, a cafeteria tray and the gore caps
+/// `gore\meatcapgore01_n.dds` (254.8, no texel below 226) and `gore\fxbasegore_n.dds`
+/// (254.4), while authored masks have quartiles 21 / 35 / 58 [observed:
+/// `crates/fnv-nif/examples/normal_mask_survey.rs`]. Read as a full mask, the reflectance
+/// gave the caps' dark red meat an F0 of 0.16, 50 times the median mask's, and they drew
+/// as silvery foil (#6232)].
+pub const FULL_MASK_MEAN: f64 = 250.0;
+
+/// Whether a normal map's alpha is all but full ([`FULL_MASK_MEAN`]), measured on its
+/// smallest level of at least 4 × 4 texels (a mip level keeps the top level's mean).
+/// Formats this cannot decode on the CPU (BC7) count as painted.
+fn alpha_unpainted(dds: &Dds) -> bool {
+    let Some(levels) = dds.levels.first() else { return false };
+    let Some(m) = (0..levels.len()).rev().find(|&m| {
+        let (w, h) = dds.header.level_dims(m as u32);
+        w >= 4 && h >= 4
+    }) else {
+        return false;
+    };
+    let (w, h) = dds.header.level_dims(m as u32);
+    let rgba = match dds.format {
+        Format::Dxt3 | Format::Dxt5 => fnv_dds::decode_blocks(dds.format, w, h, levels[m]),
+        Format::Dxt1 | Format::Bc4U | Format::Bc4S | Format::Bc5U | Format::Bc5S | Format::Bc7 => None,
+        other => to_rgba8(other, levels[m]),
+    };
+    let Some(rgba) = rgba.filter(|p| p.len() >= 4) else { return false };
+    let px = rgba.as_chunks::<4>().0;
+    px.iter().map(|p| f64::from(p[3])).sum::<f64>() / px.len() as f64 >= FULL_MASK_MEAN
+}
+
 fn dds_image_unguarded(bytes: &[u8], usage: TextureUsage, bc_supported: bool, top_only: bool) -> Result<DecodedTexture, String> {
     let srgb = usage == TextureUsage::Color;
-    let dds = Dds::parse(bytes).map_err(|e| e.to_string())?;
+    let bytes = fnv_dds::normalize_dds(bytes).map_err(|e| e.to_string())?;
+    let dds = Dds::parse(&bytes).map_err(|e| e.to_string())?;
     let levels = if top_only { &dds.levels[0][..1] } else { &dds.levels[0][..] };
     colour_shape_ok(&dds, levels.len() as u32)?;
+    // The refusals by format and role: fnv-dds `loader_refusal`, shared with `fnvtool pbr
+    // survey`. What follows decodes only what it lets through.
+    if let Some(why) = fnv_dds::loader_refusal(&dds.header, dds.format, usage.loader_usage(), bc_supported) {
+        return Err(why);
+    }
     let (w, h) = (dds.header.width, dds.header.height);
     // The GPU takes block formats only when the top level's sides are multiples of 4.
-    let aligned = w % 4 == 0 && h % 4 == 0;
+    let aligned = w >= 4 && h >= 4 && w.is_multiple_of(4) && h.is_multiple_of(4);
     // The colour space follows the role, never a DX10 header's `_SRGB` code (#2981,
     // dds.md §6): legacy files state none, and the hint is only reported.
     let (format, data) = match dds.format {
@@ -342,21 +497,13 @@ fn dds_image_unguarded(bytes: &[u8], usage: TextureUsage, bc_supported: bool, to
                 (f, levels.concat())
             }
         }
-        // BC7 has no CPU decoder in the tree: it goes to the GPU as it is or not at all.
+        // BC7 has no CPU decoder in the tree: it goes to the GPU as it is or not at all (off
+        // the grid or without BC support it was refused above).
         Format::Bc7 => {
-            if !aligned {
-                return Err(format!("BC7 needs sides that are multiples of 4 ({w}x{h}); it is not decoded on the CPU"));
-            }
-            if !bc_supported {
-                return Err("GPU lacks BC texture support (BC7 is not decoded on the CPU)".into());
-            }
             (if srgb { TextureFormat::Bc7RgbaUnormSrgb } else { TextureFormat::Bc7RgbaUnorm }, levels.concat())
         }
         // One channel: linear data only (a height or a mask), never a colour or a normal.
         Format::Bc4U | Format::Bc4S => {
-            if usage != TextureUsage::Linear {
-                return Err(format!("BC4 has one channel and no {} layout; request linear data", if srgb { "sRGB color" } else { "normal-map" }));
-            }
             let signed = dds.format == Format::Bc4S;
             if bc_supported && aligned {
                 (if signed { TextureFormat::Bc4RSnorm } else { TextureFormat::Bc4RUnorm }, levels.concat())
@@ -375,9 +522,6 @@ fn dds_image_unguarded(bytes: &[u8], usage: TextureUsage, bc_supported: bool, to
             }
         }
         Format::Bc5U | Format::Bc5S => {
-            if srgb {
-                return Err("BC5 has no sRGB color layout; request linear data or a normal map".into());
-            }
             let signed = dds.format == Format::Bc5S;
             if usage == TextureUsage::NormalTwoChannel {
                 if !signed && bc_supported && aligned {
@@ -395,6 +539,10 @@ fn dds_image_unguarded(bytes: &[u8], usage: TextureUsage, bc_supported: bool, to
                     }
                     (TextureFormat::Rg8Unorm, out)
                 }
+            } else if !signed && usage == TextureUsage::Normal && bc_supported && aligned {
+                // Only the base level needs aligned dimensions. DDS and wgpu both
+                // store the smaller mips in full blocks; preserve the entire chain.
+                (TextureFormat::Bc5RgUnorm, levels.concat())
             } else if usage != TextureUsage::Normal && bc_supported && aligned {
                 (if signed { TextureFormat::Bc5RgSnorm } else { TextureFormat::Bc5RgUnorm }, levels.concat())
             } else {
@@ -437,8 +585,10 @@ fn dds_image_unguarded(bytes: &[u8], usage: TextureUsage, bc_supported: bool, to
     // successful path, the CPU-decoded DXT one included, ends here. A DX10 BC1 keeps its
     // source's classification when decoded to RGBA8 off the block grid, as it has when
     // uploaded as blocks; a legacy odd-sized DXT1 keeps main's classification (alpha
-    // read as a mask) unchanged.
-    let lacks_alpha = dds.alpha_opaque()
+    // read as a mask) unchanged. A normal map whose alpha is all but full holds no mask
+    // either ([`FULL_MASK_MEAN`]).
+    let lacks_alpha = (usage == TextureUsage::Normal && alpha_unpainted(&dds))
+        || dds.alpha_opaque()
         || matches!(dds.format, Format::Bc5U | Format::Bc5S | Format::Bc4U | Format::Bc4S)
         || (dds.format == Format::Dxt1 && dds.header.dx10.is_some())
         || crate::nif_spawn::format_lacks_alpha(format);
@@ -454,18 +604,10 @@ fn normal_byte(value: f32) -> u8 {
 /// sides within [`MAX_TEXTURE_SIDE`]; no more of its `mips` levels than its size allows (as
 /// [`checked_image`] checks them, before anything is decoded).
 pub fn colour_shape_ok(dds: &Dds, mips: u32) -> Result<(), String> {
-    if dds.header.is_cubemap() {
-        return Err("cube map (not used by the viewer)".into());
-    }
-    let (w, h) = (dds.header.width, dds.header.height);
-    if w == 0 || h == 0 || w > MAX_TEXTURE_SIDE || h > MAX_TEXTURE_SIDE {
-        return Err(format!("size {w}x{h} out of range (1 to {MAX_TEXTURE_SIDE})"));
-    }
-    let most = 32 - w.max(h).leading_zeros();
-    if mips == 0 || mips > most {
-        return Err(format!("{mips} mip levels for a {w}x{h} texture (at most {most})"));
-    }
-    Ok(())
+    // fnv-dds `flat_shape_refusal`, shared with `fnvtool pbr survey`; its side limit is this
+    // loader's.
+    const _: () = assert!(MAX_TEXTURE_SIDE == fnv_dds::MAX_SIDE);
+    fnv_dds::flat_shape_refusal(&dds.header, mips).map_or(Ok(()), Err)
 }
 
 /// The end of a texture path that asks for the file as a cube map ([`cube_path`]): the
@@ -677,7 +819,7 @@ impl TextureCache {
     /// holds its image (it waits out its keep time).
     pub fn share(&self) -> crate::release::CacheShare {
         let mut s = crate::release::CacheShare::default();
-        for (h, _) in self.map.values().chain(self.clamped.values()).flatten() {
+        for (h, _, _) in self.map.values().chain(self.clamped.values()).flatten() {
             s.entries += 1;
             s.idle += usize::from(!crate::release::held_beyond(h, 1));
             s.images.insert(h.id());
@@ -693,7 +835,7 @@ impl TextureCache {
         let mut ids = HashMap::new();
         let entries: Vec<_> = [(false, &self.map), (true, &self.clamped)]
             .into_iter()
-            .flat_map(|(clamp, map)| map.iter().filter_map(move |((p, usage), h)| h.as_ref().map(|(h, _)| ((p.clone(), *usage, clamp), h))))
+            .flat_map(|(clamp, map)| map.iter().filter_map(move |((p, usage), h)| h.as_ref().map(|(h, _, _)| ((p.clone(), *usage, clamp), h))))
             .map(|(k, h)| {
                 ids.insert(k.clone(), h.id());
                 (k, held_beyond(h, 1))
@@ -726,7 +868,7 @@ impl TextureCache {
             let Some(mut image) = w.image.take() else { continue };
             filtering::publish(&mut image);
             if images.insert(w.handle.id(), image).is_ok() {
-                self.map.entry(key.clone()).or_insert_with(|| Some((w.handle.clone(), w.lacks_alpha)));
+                self.map.entry(key.clone()).or_insert_with(|| Some((w.handle.clone(), w.format, w.lacks_alpha)));
                 n += 1;
             }
             w.stored_at = Some(now);
@@ -734,7 +876,13 @@ impl TextureCache {
         drop(entries);
         for (key, error) in self.workers.failed.lock().expect("worker textures").iter_mut() {
             let Some(e) = error.take() else { continue };
-            texture_failed(&mut self.failures, &key.0, &e);
+            if key.1 == TextureUsage::AlphaHeight {
+                if !e.is_empty() {
+                    bevy::log::info_once!("landscape heights: {} {e}; such textures stay flat (the only one said)", key.0);
+                }
+            } else {
+                texture_failed(&mut self.failures, &key.0, &e);
+            }
             self.map.entry(key.clone()).or_insert(None);
         }
         self.generation += u64::from(n > 0);
@@ -747,7 +895,7 @@ impl TextureCache {
         self.map
             .iter()
             .filter_map(|(k, h)| {
-                let (h, lacks_alpha) = h.as_ref()?;
+                let (h, _, lacks_alpha) = h.as_ref()?;
                 Some((k.clone(), (h.clone(), images.get(h)?.texture_descriptor.format, *lacks_alpha)))
             })
             .collect()
@@ -795,7 +943,7 @@ impl TextureCache {
         images: &mut Assets<Image>,
         formats: Option<&CompressedImageFormatSupport>,
     ) -> Option<Handle<Image>> {
-        self.load(raw_path, TextureUsage::from_srgb(srgb), false, data, images, formats).map(|(h, _)| h)
+        self.load(raw_path, TextureUsage::from_srgb(srgb), false, data, images, formats).map(|(h, _, _)| h)
     }
 
     /// Like [`Self::get`], a copy of the texture whose sampler clamps at its edges
@@ -808,7 +956,7 @@ impl TextureCache {
         images: &mut Assets<Image>,
         formats: Option<&CompressedImageFormatSupport>,
     ) -> Option<Handle<Image>> {
-        self.load(raw_path, TextureUsage::from_srgb(srgb), true, data, images, formats).map(|(h, _)| h)
+        self.load(raw_path, TextureUsage::from_srgb(srgb), true, data, images, formats).map(|(h, _, _)| h)
     }
 
     /// Load for a material normal slot, returning the source's no-alpha flag.
@@ -820,6 +968,19 @@ impl TextureCache {
         images: &mut Assets<Image>,
         formats: Option<&CompressedImageFormatSupport>,
     ) -> Option<(Handle<Image>, bool)> {
+        self.normal_with_format(raw_path, data, images, formats)
+            .map(|(image, _, lacks_alpha)| (image, lacks_alpha))
+    }
+
+    /// Like `Self::normal`, with the loaded format retained after render extraction takes
+    /// the image out of the main-world asset store.
+    pub fn normal_with_format(
+        &mut self,
+        raw_path: &str,
+        data: &GameData,
+        images: &mut Assets<Image>,
+        formats: Option<&CompressedImageFormatSupport>,
+    ) -> Option<(Handle<Image>, TextureFormat, bool)> {
         self.load(raw_path, TextureUsage::Normal, false, data, images, formats)
     }
 
@@ -835,6 +996,7 @@ impl TextureCache {
         formats: Option<&CompressedImageFormatSupport>,
     ) -> Option<(Handle<Image>, bool)> {
         self.load_key(fnv_vfs::normalize(path), usage, false, data, images, formats)
+            .map(|(image, _, lacks_alpha)| (image, lacks_alpha))
     }
 
     /// The deepest an authored set's height map may be drawn, in texture-coordinate units: the
@@ -913,14 +1075,43 @@ impl TextureCache {
         }
         let key = (path, TextureUsage::AlphaHeight);
         if let Some(h) = self.map.get(&key) {
-            return h.clone().map(|(h, _)| (h, ALPHA_HEIGHT_DEPTH));
+            return h.clone().map(|(h, _, _)| (h, ALPHA_HEIGHT_DEPTH));
+        }
+        // Decoded or checked on a worker thread ([`TextureWarmer::terrain_heights`]).
+        {
+            let mut entries = self.workers.entries.lock().expect("worker textures");
+            if let Some(w) = entries.get_mut(&key) {
+                if let Some(mut image) = w.image.take() {
+                    filtering::publish(&mut image);
+                    let _ = images.insert(w.handle.id(), image);
+                    w.stored_at = Some(0.0);
+                }
+                let h = (w.handle.clone(), w.format, w.lacks_alpha);
+                drop(entries);
+                self.map.insert(key, Some(h.clone()));
+                self.generation += 1;
+                return Some((h.0, ALPHA_HEIGHT_DEPTH));
+            }
+            drop(entries);
+            let mut failed = self.workers.failed.lock().expect("worker textures");
+            if let Some(err) = failed.get_mut(&key) {
+                let err = err.take();
+                drop(failed);
+                if let Some(e) = err.filter(|e| !e.is_empty()) {
+                    bevy::log::info_once!("landscape heights: {} {e}; such textures stay flat (the only one said)", key.0);
+                }
+                self.map.insert(key, None);
+                self.generation += 1;
+                return None;
+            }
         }
         // The file may be read ahead for its picture: looked at, not taken.
         let bytes = self.ahead.get(&key.0).map(|(b, _)| std::borrow::Cow::Borrowed(b.as_slice())).or_else(|| data.read(&key.0).map(std::borrow::Cow::Owned));
         let found = match bytes.as_deref().map_or(Ok(None), |b| crate::guard::guarded(|| alpha_height_image(b))) {
             Ok(image) => image.map(|mut image| {
                 image.texture_descriptor.label = Some(folder_label(&key.0));
-                (images.add(image), true)
+                let format = image.texture_descriptor.format;
+                (images.add(image), format, true)
             }),
             // A layout left out: said once.
             Err(e) => {
@@ -930,7 +1121,7 @@ impl TextureCache {
         };
         self.map.insert(key, found.clone());
         self.generation += 1;
-        found.map(|(h, _)| (h, ALPHA_HEIGHT_DEPTH))
+        found.map(|(h, _, _)| (h, ALPHA_HEIGHT_DEPTH))
     }
 
     fn load(
@@ -941,9 +1132,8 @@ impl TextureCache {
         data: &GameData,
         images: &mut Assets<Image>,
         formats: Option<&CompressedImageFormatSupport>,
-    ) -> Option<(Handle<Image>, bool)> {
-        let (raw, cube) = split_cube(raw_path);
-        let path = cube_key(resolved_path(raw, |p| data.vfs.exists(p)), cube);
+    ) -> Option<CachedTexture> {
+        let path = resolved_texture_key(raw_path, |p| data.vfs.exists(p));
         self.load_key(path, usage, clamp, data, images, formats)
     }
 
@@ -955,7 +1145,7 @@ impl TextureCache {
         data: &GameData,
         images: &mut Assets<Image>,
         formats: Option<&CompressedImageFormatSupport>,
-    ) -> Option<(Handle<Image>, bool)> {
+    ) -> Option<CachedTexture> {
         if let Some(h) = (if clamp { &self.clamped } else { &self.map }).get(&(path.clone(), usage)) {
             return h.clone();
         }
@@ -968,7 +1158,7 @@ impl TextureCache {
                     let _ = images.insert(w.handle.id(), image);
                     w.stored_at = Some(0.0);
                 }
-                let h = (w.handle.clone(), w.lacks_alpha);
+                let h = (w.handle.clone(), w.format, w.lacks_alpha);
                 drop(entries);
                 self.map.insert((path, usage), Some(h.clone()));
                 self.generation += 1;
@@ -1013,7 +1203,8 @@ impl TextureCache {
                         d.address_mode_v = ImageAddressMode::ClampToEdge;
                     }
                 }
-                Some((images.add(image), lacks_alpha))
+                let format = image.texture_descriptor.format;
+                Some((images.add(image), format, lacks_alpha))
             }
             Err(e) => {
                 texture_failed(&mut self.failures, &path, &e);
@@ -1058,7 +1249,8 @@ pub const MASK_MAX_PARTIAL: f32 = 0.13;
 /// texels' blocks spread over it. `None` for files that do not parse and for layouts
 /// without alpha.
 pub fn alpha_shares(bytes: &[u8]) -> Option<AlphaShares> {
-    let dds = Dds::parse(bytes).ok()?;
+    let bytes = fnv_dds::normalize_dds(bytes).ok()?;
+    let dds = Dds::parse(&bytes).ok()?;
     let top = *dds.levels.first()?.first()?;
     let (w, h) = (dds.header.width as usize, dds.header.height as usize);
     let mut counts = [0usize; 3];
@@ -1095,10 +1287,6 @@ pub fn alpha_shares(bytes: &[u8]) -> Option<AlphaShares> {
 /// far at 0.08 on Sandstone Desert, jojokengly's measurements].
 pub const ALPHA_HEIGHT_DEPTH: f32 = 0.03;
 
-/// The least an alpha must vary by, in levels of 255, to be a height: an opaque or constant
-/// one is none [design].
-const ALPHA_HEIGHT_RANGE: u8 = 16;
-
 /// The alpha of a DXT5 file as a BC4 image of the same size and levels, its blocks copied
 /// without decoding: a DXT5 (BC3) block's first 8 bytes are laid out as a BC4 block
 /// [documented: Microsoft, "Texture Block Compression in Direct3D 11", BC3 and BC4]. `None`
@@ -1106,35 +1294,18 @@ const ALPHA_HEIGHT_RANGE: u8 = 16;
 /// file that does not parse (its own load as a picture reports it); an error for a layout whose
 /// alpha is not read (the first version reads DXT5 only; a BC7 is not looked into).
 fn alpha_height_image(bytes: &[u8]) -> Result<Option<Image>, String> {
+    // Whether the alpha is a height: the shared rule ([`fnv_pbr::ground::ground_alpha`], which
+    // `fnvtool pbr survey` reports): a DXT5 whose alpha varies, judged on the largest level of
+    // at most 256 texels a side; another format with a real alpha is refused with a reason.
+    use fnv_pbr::ground::GroundAlpha;
+    match fnv_pbr::ground::ground_alpha(bytes) {
+        GroundAlpha::Height { .. } => {}
+        GroundAlpha::Refused(why) => return Err(why),
+        GroundAlpha::Unreadable | GroundAlpha::NoAlpha | GroundAlpha::Opaque | GroundAlpha::Flat { .. } => return Ok(None),
+    }
     let Ok(dds) = Dds::parse(bytes) else { return Ok(None) };
     let (w, h) = (dds.header.width, dds.header.height);
-    match dds.format {
-        Format::Dxt5 if dds.header.is_cubemap() || w % 4 != 0 || h % 4 != 0 => return Err(format!("is a DXT5 of {w}x{h} whose alpha is not read as a height (no cube, sides in multiples of 4)")),
-        Format::Dxt5 => {}
-        Format::Dxt3 | Format::Bc7 | Format::A8R8G8B8 | Format::A8B8G8R8 | Format::A4R4G4B4 | Format::A8L8 => {
-            if dds.alpha_opaque() || alpha_all_opaque(bytes) == Some(true) {
-                return Ok(None);
-            }
-            return Err(format!("is {:?}, whose alpha is not read as a height (DXT5 is)", dds.format));
-        }
-        _ => return Ok(None),
-    }
-    if dds.alpha_opaque() {
-        return Ok(None);
-    }
     let levels = &dds.levels[0];
-    // Judged on the largest level of at most 256 texels a side (the smallest one if none is).
-    let at = (0..levels.len()).find(|&i| { let (lw, lh) = dds.header.level_dims(i as u32); lw.max(lh) <= 256 }).unwrap_or(levels.len() - 1);
-    let (mut least, mut most) = (255u8, 0u8);
-    for b in levels[at].as_chunks::<16>().0 {
-        for a in block_alpha(Format::Dxt5, b) {
-            least = least.min(a);
-            most = most.max(a);
-        }
-    }
-    if most.saturating_sub(least) < ALPHA_HEIGHT_RANGE {
-        return Ok(None);
-    }
     let mut data = Vec::with_capacity(levels.iter().map(|l| l.len() / 2).sum());
     for l in levels {
         for b in l.as_chunks::<16>().0 {
@@ -1146,33 +1317,9 @@ fn alpha_height_image(bytes: &[u8]) -> Result<Option<Image>, String> {
     Ok(Some(image))
 }
 
-/// Whether every texel of a DDS file's top level is opaque (alpha 255), all of them
-/// looked at: a layout without alpha is, a DX10 header stating opaque alpha is, and one
-/// with alpha is when no texel has less. `None` for a file that does not parse and for
-/// BC7 without that statement (no CPU decoder). Unlike [`alpha_shares`] nothing is
-/// sampled: one clear texel in a large texture is a hole someone drew.
-pub fn alpha_all_opaque(bytes: &[u8]) -> Option<bool> {
-    let dds = Dds::parse(bytes).ok()?;
-    if dds.alpha_opaque() {
-        return Some(true);
-    }
-    let top = *dds.levels.first()?.first()?;
-    let (w, h) = (dds.header.width as usize, dds.header.height as usize);
-    match dds.format {
-        Format::Dxt1 | Format::Dxt3 | Format::Dxt5 => {
-            let size = dds.format.block_bytes()?;
-            let blocks = (w.div_ceil(4) * h.div_ceil(4)).min(top.len() / size);
-            Some(top.chunks_exact(size).take(blocks).all(|b| block_alpha(dds.format, b).iter().all(|&a| a == 255)))
-        }
-        Format::A8R8G8B8 | Format::A4R4G4B4 | Format::A8B8G8R8 | Format::A1R5G5B5 | Format::A8L8 => {
-            let rgba = to_rgba8(dds.format, top)?;
-            Some(rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255))
-        }
-        Format::R8G8B8 | Format::X8R8G8B8 | Format::X8B8G8R8 | Format::R5G6B5 | Format::X1R5G5B5 | Format::L8
-        | Format::Bc5U | Format::Bc5S | Format::Bc4U | Format::Bc4S => Some(true),
-        Format::Bc7 => None,
-    }
-}
+/// Whether every texel of a DDS file's top level is opaque ([`fnv_dds::alpha_all_opaque`],
+/// moved there so `fnvtool pbr survey` reads alpha as the engine does).
+pub use fnv_dds::alpha_all_opaque;
 
 /// The least alpha (of 255) of a solid texel (250 / 255 = 0.98, engineering choice).
 pub const SOLID_ALPHA: u8 = 250;
@@ -1219,7 +1366,8 @@ impl SolidTexels {
 /// solid (a shape with one is drawn opaque already: `nif_spawn::blend_is_opaque`). BC7 cannot be
 /// told here (no CPU decoder). `None` for a file that does not parse.
 pub fn alpha_solidity(bytes: &[u8]) -> Option<SolidTexels> {
-    let dds = Dds::parse(bytes).ok()?;
+    let bytes = fnv_dds::normalize_dds(bytes).ok()?;
+    let dds = Dds::parse(&bytes).ok()?;
     if dds.alpha_opaque() {
         return Some(SolidTexels::Mostly);
     }
@@ -1269,7 +1417,8 @@ pub struct AlphaMap {
 /// The top-level alpha of a DDS file. `None` for files that do not parse and for layouts
 /// without alpha.
 pub fn alpha_map(bytes: &[u8]) -> Option<AlphaMap> {
-    alpha_map_of(&Dds::parse(bytes).ok()?)
+    let bytes = fnv_dds::normalize_dds(bytes).ok()?;
+    alpha_map_of(&Dds::parse(&bytes).ok()?)
 }
 
 /// [`alpha_map`] of a texture already parsed (one parse for the reader and its checks).
@@ -1353,29 +1502,6 @@ impl AlphaMap {
             let (ps, pt) = ((0.5 + pad) / s_texels, (0.5 + pad) / t_texels);
             [(s0 - ps).max(0.0), (s1 + ps).min(1.0), (t0 - pt).max(0.0), (t1 + pt).min(1.0)]
         })
-    }
-}
-
-/// The 16 alphas of one DXT block [documented: the DXT1/3/5 block layouts; fnv-dds].
-fn block_alpha(format: Format, b: &[u8]) -> [u8; 16] {
-    match format {
-        // Colour 0 not above colour 1: the fourth index is transparent black.
-        Format::Dxt1 => {
-            let (c0, c1) = (u16::from_le_bytes([b[0], b[1]]), u16::from_le_bytes([b[2], b[3]]));
-            let bits = u32::from_le_bytes([b[4], b[5], b[6], b[7]]);
-            std::array::from_fn(|i| if c0 <= c1 && (bits >> (2 * i)) & 3 == 3 { 0 } else { 255 })
-        }
-        Format::Dxt3 => std::array::from_fn(|i| ((b[i / 2] >> (4 * (i % 2))) & 15) * 17),
-        _ => {
-            let (a0, a1) = (b[0] as u32, b[1] as u32);
-            let pal: [u32; 8] = if a0 > a1 {
-                std::array::from_fn(|k| match k { 0 => a0, 1 => a1, k => ((8 - k as u32) * a0 + (k as u32 - 1) * a1) / 7 })
-            } else {
-                std::array::from_fn(|k| match k { 0 => a0, 1 => a1, 6 => 0, 7 => 255, k => ((6 - k as u32) * a0 + (k as u32 - 1) * a1) / 5 })
-            };
-            let bits = b[2..8].iter().rev().fold(0u64, |acc, &x| (acc << 8) | u64::from(x));
-            std::array::from_fn(|i| pal[((bits >> (3 * i)) & 7) as usize] as u8)
-        }
     }
 }
 
@@ -1650,6 +1776,25 @@ mod tests {
         blk
     }
 
+    /// #6232: a normal map whose alpha is all but full (the gore caps' `meatcapgore01_n.dds`,
+    /// mean 254.8) holds no specular mask; one at the median authored mask (35) does, and so
+    /// does one just under the line. A colour map's alpha is not judged.
+    #[test]
+    fn a_normal_map_with_an_all_but_full_alpha_holds_no_mask() {
+        let map = |alphas: [u8; 4]| {
+            let payload: Vec<u8> = alphas.iter().flat_map(|&a| dxt5_block(a)).collect();
+            dds(b"DXT5", 8, 8, &payload)
+        };
+        // Mean (255 + 255 + 255 + 240) / 4 = 251.25: unpainted, as blocks or decoded.
+        for bc in [true, false] {
+            assert!(super::dds_texture(&map([255, 255, 255, 240]), super::TextureUsage::Normal, bc, false).unwrap().lacks_alpha);
+        }
+        // Mean (255 + 255 + 255 + 230) / 4 = 248.75: a mask.
+        assert!(!super::dds_texture(&map([255, 255, 255, 230]), super::TextureUsage::Normal, true, false).unwrap().lacks_alpha);
+        assert!(!super::dds_texture(&map([35; 4]), super::TextureUsage::Normal, true, false).unwrap().lacks_alpha);
+        assert!(!super::dds_texture(&map([255; 4]), super::TextureUsage::Color, true, false).unwrap().lacks_alpha);
+    }
+
     /// A cube map (DDS caps2 0xFE00, six faces: `textures\effects\shinybright_e.dds`)
     /// loads only as a cube: six layers viewed as a cube, the faces' blocks as they are or
     /// decoded for a GPU without BC formats; a flat texture is no cube, and a cube map is
@@ -1681,6 +1826,20 @@ mod tests {
         assert_eq!(failures.len(), 1, "a flat slot-4 texture is not");
         assert_eq!(super::split_cube(&super::cube_path("textures\\a_e.dds")), ("textures\\a_e.dds", true));
         assert_eq!(super::split_cube("textures\\a.dds"), ("textures\\a.dds", false));
+    }
+
+    #[test]
+    fn extensionless_cube_requests_resolve_the_existing_dds() {
+        let lookup = |p: &str| matches!(p, "textures\\effects\\sample.dds" | "textures\\effects\\exact" | "textures\\effects\\exact.dds");
+        for (request, expected) in [
+            ("effects/Sample#cube", "textures\\effects\\sample.dds#cube"),
+            ("effects/Sample.dds#cube", "textures\\effects\\sample.dds#cube"),
+            ("effects/Exact#cube", "textures\\effects\\exact#cube"),
+            ("effects/Missing#cube", "textures\\effects\\missing#cube"),
+            ("effects/Sample", "textures\\effects\\sample"),
+        ] {
+            assert_eq!(super::resolved_texture_key(request, lookup), expected);
+        }
     }
 
     /// A block texture whose sides are not multiples of 4 becomes an RGBA image of its
@@ -2027,6 +2186,10 @@ pub(crate) mod bc5_tests {
         bytes
     }
 
+    /// The DXT5 block of `painted.dds`: alpha 35 on every texel (both endpoints, index 0),
+    /// colour bytes 255.
+    pub(crate) const PAINTED: [u8; 16] = [35, 35, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255];
+
     pub(crate) struct OwnedData {
         root: std::path::PathBuf,
         pub(crate) data: GameData,
@@ -2044,15 +2207,22 @@ pub(crate) mod bc5_tests {
             std::fs::write(root.join("textures/signed.dds"), dds(b"BC5S", 4, 4, 1, &signed)).unwrap();
             std::fs::write(root.join("textures/unsigned.dds"), dds(b"ATI2", 4, 4, 1, &signed)).unwrap();
             std::fs::write(root.join("textures/old.dds"), dds(b"DXT5", 4, 4, 1, &[255; 16])).unwrap();
+            // A DXT5 whose alpha is a painted mask (35, the median), where old.dds's all-255
+            // alpha holds none as a normal map (`FULL_MASK_MEAN`).
+            std::fs::write(root.join("textures/painted.dds"), dds(b"DXT5", 4, 4, 1, &PAINTED)).unwrap();
             let data = GameData::new(Arc::new(fnv_vfs::Vfs::open(&root, &[]).unwrap()), Arc::new(fnv_nif::Schema::default()));
             Self { root, data }
+        }
+
+        pub(crate) fn root(&self) -> &std::path::Path {
+            &self.root
         }
     }
 
     impl Drop for OwnedData {
         fn drop(&mut self) {
             // Only these authored files and the two directories we created, no recursion.
-            for name in ["signed.dds", "unsigned.dds", "old.dds"] {
+            for name in ["signed.dds", "unsigned.dds", "old.dds", "painted.dds"] {
                 let _ = std::fs::remove_file(self.root.join("textures").join(name));
             }
             let _ = std::fs::remove_dir(self.root.join("textures"));
@@ -2114,10 +2284,17 @@ pub(crate) mod bc5_tests {
                 }
             }
         }
-        // Unsigned XY uses its own unbias, not signed byte reinterpretation.
+        // Unsigned XY: native `Bc5RgUnorm` when BC-supported and block-aligned, or CPU-expanded
+        // with its own unbias (not signed byte reinterpretation) when BC support is unavailable.
         let mut block = [0; 16]; block[0] = 255;
-        let normal = dds_texture(&dds(b"ATI2", 4, 4, 1, &block), TextureUsage::Normal, true, false).unwrap();
-        assert_eq!(normal.image.data.as_deref(), Some([255, 0, 128, 255].repeat(16).as_slice()));
+        let ati2 = dds(b"ATI2", 4, 4, 1, &block);
+        let native = dds_texture(&ati2, TextureUsage::Normal, true, false).unwrap();
+        assert_eq!(native.image.texture_descriptor.format, TextureFormat::Bc5RgUnorm);
+        assert_eq!(native.image.data.as_deref(), Some(block.as_slice()));
+        assert!(native.lacks_alpha, "native BC5 normal map carries no specular mask");
+        let fallback = dds_texture(&ati2, TextureUsage::Normal, false, false).unwrap();
+        assert_eq!(fallback.image.texture_descriptor.format, TextureFormat::Rgba8Unorm);
+        assert_eq!(fallback.image.data.as_deref(), Some([255, 0, 128, 255].repeat(16).as_slice()));
     }
 
     #[test]
@@ -2156,7 +2333,8 @@ pub(crate) mod bc5_tests {
         assert_ne!(old_color, old_linear);
         assert_ne!(old_linear, old_normal.0);
         assert_ne!(old_color, old_normal.0);
-        assert!(!old_normal.1);
+        // Its alpha is all 255: no specular mask as a normal map (`FULL_MASK_MEAN`, #6232).
+        assert!(old_normal.1);
         assert_eq!(images.get(&old_color).unwrap().texture_descriptor.format, TextureFormat::Bc3RgbaUnormSrgb);
         assert_eq!(images.get(&old_normal.0).unwrap().texture_descriptor.format, TextureFormat::Bc3RgbaUnorm);
         assert_eq!(images.get(&old_linear).unwrap().data, images.get(&old_normal.0).unwrap().data);
@@ -2207,6 +2385,48 @@ pub(crate) mod bc5_tests {
         assert_eq!(cache.normal("signed.dds", &owned.data, &mut images, None).unwrap(), normal);
     }
 
+    #[test]
+    fn unsigned_normal_upload_covers_full_chain_capability_and_partial_blocks() {
+        let data: Vec<u8> = (0..7).flat_map(|block| [block; 16]).collect();
+        let bytes = dds(b"ATI2", 8, 8, 4, &data);
+        // 8x8, 4x4, 2x2, 1x1. Even the final two mips occupy a full BC5 block.
+        let native = dds_texture(&bytes, TextureUsage::Normal, true, false).unwrap();
+        assert_eq!(native.image.texture_descriptor.format, TextureFormat::Bc5RgUnorm);
+        assert_eq!(native.image.texture_descriptor.mip_level_count, 4);
+        assert_eq!(native.image.data.as_deref(), Some(data.as_slice()));
+        assert!(native.lacks_alpha);
+
+        let fallback = dds_texture(&bytes, TextureUsage::Normal, false, false).unwrap();
+        assert_eq!(fallback.image.texture_descriptor.format, TextureFormat::Rgba8Unorm);
+        assert_eq!(fallback.image.texture_descriptor.mip_level_count, 4);
+        assert_eq!(fallback.image.data.as_ref().unwrap().len(), (64 + 16 + 4 + 1) * 4);
+        for (w, h) in [(6_u32, 4_u32), (4, 6), (2, 4), (4, 2), (1, 1)] {
+            let blocks = vec![0; (w.div_ceil(4) * h.div_ceil(4) * 16) as usize];
+            let partial = dds_texture(&dds(b"ATI2", w, h, 1, &blocks), TextureUsage::Normal, true, false).unwrap();
+            assert_eq!(partial.image.texture_descriptor.format, TextureFormat::Rgba8Unorm);
+            assert_eq!(partial.image.data.as_ref().unwrap().len(), (w * h * 4) as usize);
+        }
+        assert!(dds_texture(&bytes[..bytes.len() - 1], TextureUsage::Normal, true, false).is_err());
+    }
+
+    #[test]
+    fn unsigned_normal_cache_uses_the_reported_bc_capability() {
+        let owned = OwnedData::new();
+        for (formats, expected) in [
+            (CompressedImageFormats::empty(), TextureFormat::Rgba8Unorm),
+            (CompressedImageFormats::BC, TextureFormat::Bc5RgUnorm),
+        ] {
+            let mut cache = TextureCache::default();
+            let mut images = Assets::<Image>::default();
+            let formats = CompressedImageFormatSupport(formats);
+            let loaded = cache.normal_with_format("unsigned.dds", &owned.data, &mut images, Some(&formats)).unwrap();
+            assert_eq!(loaded.1, expected);
+            assert!(loaded.2);
+            images.remove(loaded.0.id()).unwrap();
+            assert_eq!(cache.normal_with_format("unsigned.dds", &owned.data, &mut images, Some(&formats)), Some(loaded));
+        }
+    }
+
     /// The authored `_n` role (#2981): unsigned BC5 on the block grid goes up natively,
     /// otherwise its channels are stored as they are; signed BC5 is moved to 0..1. Both
     /// fall back to `Rg8Unorm`, which Bevy reads as a two-channel normal map too.
@@ -2245,6 +2465,64 @@ pub(crate) mod bc5_tests {
         assert!(dds_texture(&dds(b"BC4U", 4, 4, 1, &[0; 8]), usage, true, false).err().unwrap().contains("BC4"));
     }
 
+    /// A legacy uncompressed 24-bit `R8G8B8` file (`DDPF_RGB`, 24 bits, masks 0xFF0000 /
+    /// 0xFF00 / 0xFF [documented: MS "Programming Guide for DDS", common formats table]) of
+    /// `w`x`h` with `mips` levels, then `payload`.
+    pub(crate) fn r8g8b8(w: u32, h: u32, mips: u32, payload: &[u8]) -> Vec<u8> {
+        rgb_masks(w, h, mips, 24, [0xFF_0000, 0xFF00, 0xFF, 0], payload)
+    }
+
+    /// A legacy uncompressed file of `bits` per texel with the R, G, B and A `masks`
+    /// (`DDPF_RGB`, with `DDPF_ALPHAPIXELS` when the alpha mask is not 0; the rows of the
+    /// layouts table of dds.md §2 and §2.1) of `w`x`h` with `mips` levels, then `payload`.
+    pub(crate) fn rgb_masks(w: u32, h: u32, mips: u32, bits: u32, masks: [u32; 4], payload: &[u8]) -> Vec<u8> {
+        let mut bytes = vec![0; 128];
+        bytes[..4].copy_from_slice(b"DDS ");
+        let flags = if masks[3] == 0 { 0x40 } else { 0x41 };
+        for (offset, value) in [(4, 124), (8, 0x2100F), (12, h), (16, w), (20, w * bits / 8), (28, mips), (76, 32), (80, flags), (88, bits), (92, masks[0]), (96, masks[1]), (100, masks[2]), (104, masks[3]), (108, 0x1000)] {
+            bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        bytes.extend_from_slice(payload);
+        bytes
+    }
+
+    /// Uncompressed 24-bit files load in every role a pack's file can have, at any size: the
+    /// rows are packed tight (`(width * 24 + 7) / 8` bytes, [documented: MS "Programming
+    /// Guide for DDS", DDS File Layout]), so a 5x3 file of three levels (5x3, 2x1, 1x1) is
+    /// 54 bytes, each texel stored B, G, R and read as opaque RGBA8; the colour space follows
+    /// the role. As a normal map, whether its made-up alpha (255) counts as a specular mask
+    /// goes by the mean-alpha rule ([`FULL_MASK_MEAN`]), which looks only at levels of at
+    /// least 4x4: a 5x3 file has none, so it keeps a full mask; an 8x4 file holds none.
+    #[test]
+    fn uncompressed_24_bit_files_load_in_every_role_at_any_size() {
+        let payload: Vec<u8> = (0..54u8).collect();
+        let bytes = r8g8b8(5, 3, 3, &payload);
+        let want: Vec<u8> = payload.chunks(3).flat_map(|p| [p[2], p[1], p[0], 255]).collect();
+        for usage in [TextureUsage::Color, TextureUsage::Linear, TextureUsage::Normal, TextureUsage::NormalTwoChannel] {
+            for bc in [true, false] {
+                let t = dds_texture(&bytes, usage, bc, false).unwrap_or_else(|e| panic!("{usage:?}, bc {bc}: {e}"));
+                let srgb = usage == TextureUsage::Color;
+                assert_eq!(t.image.texture_descriptor.format, if srgb { TextureFormat::Rgba8UnormSrgb } else { TextureFormat::Rgba8Unorm }, "{usage:?}");
+                assert_eq!((t.image.width(), t.image.height(), t.image.texture_descriptor.mip_level_count), (5, 3, 3));
+                assert_eq!(t.image.data.as_deref(), Some(want.as_slice()), "{usage:?}: tight rows, B G R to R G B A");
+                assert_eq!(t.source, Some(fnv_dds::Format::R8G8B8));
+                if usage == TextureUsage::Normal {
+                    // Known gap, not changed here: a layout without alpha used as a normal map
+                    // with a side under 4 texels gets its made-up alpha of 255 read as a full
+                    // specular mask (the tiny-map case of #6232; pbr-loader-gaps handoff).
+                    assert!(!t.lacks_alpha, "5x3: no level of 4x4 or more, so the mean-alpha rule does not apply");
+                }
+            }
+        }
+        // Every side of level 0 at least 4: the made-up alpha is all but full, so no mask.
+        let wide = r8g8b8(8, 4, 1, &[0x80; 96]);
+        for bc in [true, false] {
+            assert!(dds_texture(&wide, TextureUsage::Normal, bc, false).unwrap().lacks_alpha, "8x4, bc {bc}: no specular mask");
+        }
+        // One byte short of the tight layout: refused as cut off, never read with padded rows.
+        assert!(dds_texture(&bytes[..bytes.len() - 1], TextureUsage::Color, true, false).is_err());
+    }
+
     /// The two-channel role has handles of its own beside the Normal and Linear roles of the
     /// same file, and is among the roles a read-ahead offer and `has_or_ahead` look at.
     #[test]
@@ -2258,7 +2536,7 @@ pub(crate) mod bc5_tests {
         let normal = worker_texture("unsigned.dds", TextureUsage::Normal, &owned.data, &empty, &cache.workers, &provider, true).unwrap();
         let linear = worker_texture("unsigned.dds", TextureUsage::Linear, &owned.data, &empty, &cache.workers, &provider, true).unwrap();
         assert!(two.0 != normal.0 && two.0 != linear.0);
-        assert_eq!((two.1, normal.1, linear.1), (TextureFormat::Bc5RgUnorm, TextureFormat::Rgba8Unorm, TextureFormat::Bc5RgUnorm));
+        assert_eq!((two.1, normal.1, linear.1), (TextureFormat::Bc5RgUnorm, TextureFormat::Bc5RgUnorm, TextureFormat::Bc5RgUnorm));
         assert!(TEXTURE_USAGES.contains(&TextureUsage::NormalTwoChannel));
         let only_two = TextureCache::default();
         let _ = worker_texture("unsigned.dds", TextureUsage::NormalTwoChannel, &owned.data, &empty, &only_two.workers, &provider, true).unwrap();
@@ -2416,7 +2694,9 @@ mod dx10_tests {
     /// off the block grid included.
     #[test]
     fn opaque_alpha_mode_holds_on_every_path() {
-        let odd_payload: Vec<u8> = (0..4).flat_map(|_| { let mut b = [0u8; 16]; b[0] = 255; b[1] = 255; b }).collect();
+        // Alpha 35, a painted mask: an all-but-full alpha holds none whatever the alpha mode
+        // (`FULL_MASK_MEAN`).
+        let odd_payload: Vec<u8> = (0..4).flat_map(|_| { let mut b = [0u8; 16]; b[0] = 35; b[1] = 35; b }).collect();
         for (flags2, opaque) in [(0, false), (1, false), (OPAQUE, true)] {
             // 6×5 BC3 through DX10: decoded to RGBA8 here.
             let odd = dx10(77, 0, flags2, 6, 5, 1, &odd_payload);
@@ -2456,6 +2736,67 @@ mod dx10_tests {
         let dx10_even = dds_texture(&dx10(71, 0, 0, 8, 8, 1, &blocks), TextureUsage::Normal, true, false).unwrap();
         let legacy_even = dds_texture(&bc5_tests::dds(b"DXT1", 8, 8, 1, &blocks), TextureUsage::Normal, true, false).unwrap();
         assert!(dx10_even.lacks_alpha && legacy_even.lacks_alpha);
+    }
+
+    /// The DX10 codes of the legacy uncompressed layouts (dds.md §6.2: B8G8R8X8 and its sRGB
+    /// twin, B5G6R5, B5G5R5A1, B4G4R4A4) load as those layouts do, in every role: the same
+    /// texel bytes under the DX10 header and under the legacy masks decode to the same RGBA8
+    /// in the role's colour space, and to the values worked out from the DXGI names. The
+    /// channels of every texel hold distinct non-zero values (B5G5R5A1 also has a texel with
+    /// its alpha bit clear), so two codes or two channels swapped fail. Byte order [documented: MS "DXGI_FORMAT enumeration", Remarks, "Byte
+    /// Order (LSB/MSB)"]: whole-byte components lie in name order (B8G8R8X8 is stored B, G,
+    /// R, X); in B5G6R5 and B5G5R5A1 the first-named component, blue, is in the least
+    /// significant bits, so B5G5R5A1's alpha is the top bit. B4G4R4A4 is the legacy A4R4G4B4
+    /// (the mapping cited at fnv-dds `DXGI_FORMATS`): blue in the low nibble, alpha in the
+    /// top one. B8G8R8X8's fourth byte reads as opaque; as a 4x4 normal map it then holds no
+    /// specular mask by the mean-alpha rule ([`FULL_MASK_MEAN`], levels of 4x4 and up only),
+    /// not because the layout has no alpha.
+    #[test]
+    fn dx10_codes_of_the_legacy_uncompressed_layouts_load_as_those_layouts() {
+        let le = |v: u16| v.to_le_bytes().to_vec();
+        // Per code: the legacy bits and masks (R, G, B, A) it equals, then two texels as
+        // stored and as RGBA8. Widening: 5 bits (c << 3) | (c >> 2), 6 bits (c << 2) | (c >> 4),
+        // 4 bits c * 17.
+        let bgrx = [(vec![0x30, 0x60, 0x90, 0x00], [0x90, 0x60, 0x30, 255]), (vec![0x0A, 0x0B, 0x0C, 0x7F], [0x0C, 0x0B, 0x0A, 255])];
+        let cases = [
+            // r 8, g 48, b 28: 0x4000 | 0x0600 | 0x1C = 0x461C -> 66, 195, 231.
+            // r 31, g 1, b 16: 0xF800 | 0x0020 | 0x10 = 0xF830 -> 255, 4, 132.
+            (85u32, 16u32, [0xF800, 0x07E0, 0x001F, 0], [(le(0x461C), [66, 195, 231, 255]), (le(0xF830), [255, 4, 132, 255])]),
+            // r 6, g 17, b 27: 0x1800 | 0x0220 | 0x1B = 0x1A3B -> 49, 140, 222; alpha bit 0, then 1.
+            (86, 16, [0x7C00, 0x03E0, 0x001F, 0x8000], [(le(0x1A3B), [49, 140, 222, 0]), (le(0x9A3B), [49, 140, 222, 255])]),
+            (88, 32, [0xFF_0000, 0xFF00, 0xFF, 0], bgrx.clone()),
+            (93, 32, [0xFF_0000, 0xFF00, 0xFF, 0], bgrx),
+            // a 3, r 12, g 5, b 9: 0x3C59 -> 204, 85, 153, 51; a 14, r 2, g 10, b 7: 0xE2A7 -> 34, 170, 119, 238.
+            (115, 16, [0x0F00, 0x00F0, 0x000F, 0xF000], [(le(0x3C59), [204, 85, 153, 51]), (le(0xE2A7), [34, 170, 119, 238])]),
+        ];
+        for (code, bits, masks, texels) in cases {
+            // 5x3 with two levels (5x3, 2x1), rows packed tight: 17 texels, the two in turn.
+            let payload: Vec<u8> = (0..17).flat_map(|i| texels[i % 2].0.clone()).collect();
+            let want: Vec<u8> = (0..17).flat_map(|i| texels[i % 2].1).collect();
+            let bytes = dx10(code, 0, 0, 5, 3, 2, &payload);
+            let legacy = bc5_tests::rgb_masks(5, 3, 2, bits, masks, &payload);
+            for usage in [TextureUsage::Color, TextureUsage::Linear, TextureUsage::Normal, TextureUsage::NormalTwoChannel] {
+                for bc in [true, false] {
+                    let at = format!("dxgi {code}, {usage:?}, bc {bc}");
+                    let t = dds_texture(&bytes, usage, bc, false).unwrap_or_else(|e| panic!("{at}: {e}"));
+                    let l = dds_texture(&legacy, usage, bc, false).unwrap_or_else(|e| panic!("{at}, legacy masks: {e}"));
+                    let srgb = usage == TextureUsage::Color;
+                    assert_eq!(t.image.texture_descriptor.format, if srgb { TextureFormat::Rgba8UnormSrgb } else { TextureFormat::Rgba8Unorm }, "{at}");
+                    assert_eq!(t.image.data.as_deref(), Some(want.as_slice()), "{at}: the texels as the DXGI name lays them out");
+                    assert_eq!(t.image.data, l.image.data, "{at}: as the legacy masks decode the same bytes");
+                    assert_eq!((t.image.texture_descriptor.format, t.source, t.lacks_alpha), (l.image.texture_descriptor.format, l.source, l.lacks_alpha), "{at}");
+                    assert_eq!(t.srgb_code, code == 93, "{at}: the sRGB hint, reported whatever the role");
+                    assert!(!l.srgb_code, "{at}: a legacy header states no colour space");
+                }
+            }
+        }
+        // The fourth byte of B8G8R8X8 and of its sRGB twin reads as opaque.
+        for code in [88, 93] {
+            let bytes = dx10(code, 0, 0, 4, 4, 1, &[0x30, 0x60, 0x90, 0x10].repeat(16));
+            let normal = dds_texture(&bytes, TextureUsage::Normal, true, false).unwrap();
+            assert!(normal.image.data.as_ref().unwrap().chunks(4).all(|p| p == [0x90, 0x60, 0x30, 255]), "dxgi {code}: the unused byte reads as opaque");
+            assert!(normal.lacks_alpha, "dxgi {code}: 4x4, all-but-full alpha, so no specular mask");
+        }
     }
 
     #[test]
@@ -2510,5 +2851,72 @@ mod dx10_tests {
         assert_eq!(cache.generation, gen_before + 1);
         assert_eq!(cache.map.get(&key), Some(&None));
         assert_eq!(cache.failures.len(), 1);
+    }
+
+    /// A texture warmed on a read-pool thread ([`TextureWarmer`]) is taken by the
+    /// main thread's first load under the warmed handle, without opening the file again
+    /// (it is gone from disk by then), in the role it was warmed for only; a texture the
+    /// cache held when the warmer was made is not decoded again.
+    #[test]
+    fn a_warmed_texture_is_taken_by_the_main_thread_without_reading_its_file() {
+        let owned = bc5_tests::OwnedData::new();
+        let mut cache = TextureCache::default();
+        let mut images = Assets::<Image>::default();
+        let warmer = TextureWarmer::new(owned.data.clone(), Arc::new(TextureSnapshot::new()), cache.workers.clone(), images.get_handle_provider(), true);
+        let w = warmer.clone();
+        let warmed = bevy::tasks::block_on(crate::read_pool::read_pool().spawn(async move { (w.colour("old.dds"), w.linear("missing.dds")) }));
+        assert_eq!(warmed, (true, false), "the colour role decoded; a missing file is remembered, not decoded");
+        assert_eq!(cache.workers.entries_len(), 1);
+        let warmed_handle = cache.workers.entries.lock().unwrap().get(&("textures\\old.dds".to_string(), TextureUsage::Color)).map(|w| w.handle.clone()).unwrap();
+        // The main thread reads nothing from here on: the file is gone.
+        std::fs::remove_file(owned.root().join("textures/old.dds")).unwrap();
+        let got = cache.get("old.dds", true, &owned.data, &mut images, None).expect("taken from the warmed list");
+        assert_eq!(got, warmed_handle);
+        assert!(images.contains(&got), "the decoded image went into the store under its reserved handle");
+        // Another role of the same file was not warmed: the main thread would read it (and,
+        // the file being gone, fails), as before the warm.
+        assert!(cache.get("old.dds", false, &owned.data, &mut images, None).is_none());
+        // A missing file warmed is a remembered failure the main thread does not look up again.
+        assert!(cache.get("missing.dds", false, &owned.data, &mut images, None).is_none());
+        // A warmer made once the cache holds the texture finds it in its snapshot.
+        let snapshot = Arc::new(cache.snapshot(&images));
+        let again = TextureWarmer::new(owned.data.clone(), snapshot, cache.workers.clone(), images.get_handle_provider(), true);
+        assert!(again.colour("old.dds"));
+        assert_eq!(cache.workers.entries_len(), 1, "no second decode of a held texture");
+    }
+
+    /// Terrain alpha heights warmed via [`TextureWarmer::terrain_heights_with`] are
+    /// reused by [`TextureCache::alpha_height_with`] without reading disk, and flat-alpha
+    /// diffuses remember their negative result without logging a texture failure.
+    #[test]
+    fn warmed_terrain_alpha_height_reuses_worker_result_without_rereading() {
+        let owned = bc5_tests::OwnedData::new();
+        // Write a DXT5 with varying alpha (block byte 0 = 0, byte 1 = 255) under landscape\.
+        let land_dir = owned.root().join("textures/landscape");
+        std::fs::create_dir_all(&land_dir).unwrap();
+        let mut varied = [0u8; 16];
+        varied[0] = 0;
+        varied[1] = 255;
+        varied[2] = 0b10_000_001; // mixes endpoints 0 and 255 across texels
+        let varied_path = land_dir.join("varied.dds");
+        let flat_path = land_dir.join("flat.dds");
+        std::fs::write(&varied_path, bc5_tests::dds(b"DXT5", 4, 4, 1, &varied)).unwrap();
+        std::fs::write(&flat_path, bc5_tests::dds(b"DXT5", 4, 4, 1, &[255u8; 16])).unwrap();
+        let data = GameData::new(Arc::new(fnv_vfs::Vfs::open(owned.root(), &[]).unwrap()), Arc::new(fnv_nif::Schema::default()));
+        let mut cache = TextureCache::default();
+        let mut images = Assets::<Image>::default();
+        let warmer = TextureWarmer::new(data.clone(), Arc::new(TextureSnapshot::new()), cache.workers.clone(), images.get_handle_provider(), true);
+        warmer.terrain_heights_with(true, "landscape\\varied.dds");
+        warmer.terrain_heights_with(true, "landscape\\flat.dds");
+        // Delete both files so any main-thread disk read would fail or miss.
+        std::fs::remove_file(&varied_path).unwrap();
+        std::fs::remove_file(&flat_path).unwrap();
+        let _ = std::fs::remove_dir(&land_dir);
+
+        let (h, depth) = cache.alpha_height_with(true, "landscape\\varied.dds", &data, &mut images, None).expect("warmed alpha height reused");
+        assert_eq!(depth, ALPHA_HEIGHT_DEPTH);
+        assert!(images.contains(&h));
+        assert!(cache.alpha_height_with(true, "landscape\\flat.dds", &data, &mut images, None).is_none());
+        assert_eq!(cache.failures.len(), 0, "flat alpha is not a texture failure");
     }
 }
