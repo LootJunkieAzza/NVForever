@@ -1821,6 +1821,9 @@ pub fn loading_gate(
     if loading.pipelines_busy != pipelines {
         loading.pipelines_busy = pipelines;
     }
+    if loading.pipelines_waiting != busy_now {
+        loading.pipelines_waiting = busy_now;
+    }
     if std::mem::take(&mut loading.pipeline_cap_note) {
         gate.list_busy();
     }
@@ -3213,7 +3216,7 @@ pub(crate) fn spawn_emitters(commands: &mut Commands, parent: Entity, r: u32, mo
 }
 
 /// Whether a base record type is an item a reference can pick up.
-fn is_item(sig: &[u8; 4]) -> bool {
+pub(crate) fn is_item(sig: &[u8; 4]) -> bool {
     matches!(sig, b"WEAP" | b"ARMO" | b"AMMO" | b"MISC" | b"ALCH" | b"BOOK" | b"KEYM" | b"NOTE" | b"IMOD" | b"CHIP" | b"CMNY" | b"CCRD")
 }
 
