@@ -354,9 +354,11 @@ before, and a skin without `metrics` leaves every widget's rect unchanged.
   `theme_picture.rs`. Steps 2–5 (drawing wrappers, plates, `Skin=0` toggle/crash switch, editor section,
   and screenshots) wait for Phase 3 (`#7210` / `#7134`) to merge first so they build on Phase 3's button
   wrappers and keyed picture coordinator without conflicts.
-- **Style references:** The Phase 4 skin parts and looks were motivated by three style-reference mockups
-  by **Certified Unlucky** (from Discord): *Riveted Metal*, *Atomic Radio*, and *Desert Dusk*. These are
-  style references only and are never shipped in the repository; player-made skins use players' own art.
+- **Planned selectable skins:** The Phase 4 skin parts and looks are designed around three mockups by
+  **Certified Unlucky** (from Discord): *Riveted Metal*, *Atomic Radio*, and *Desert Dusk*. If possible
+  (pending maintainer approval on `#6949` and clean-room, project-licensed / CC0 assets with no game
+  art), the goal is to make these three selectable skins once Phase 4 is complete, crediting Certified
+  Unlucky via `skin.author`. No picture assets are committed in Step 1.
 
 ### Tests
 
