@@ -702,12 +702,20 @@ fn gather(at: vec3<f32>, first: u32, step: u32, list: vec2<u32>, shade: bool) ->
                 }
                 shadows += 1u;
                 let d = lf3(lamp) - start;
-                let end = 1.0 - lift(lf3(lamp)) / max(length(d), 1e-6);
+                let len = max(length(d), 1e-6);
+                let end = 1.0 - lift(lf3(lamp)) / len;
+                // Nothing within half the lift of the start stops it (trace.rs `sees`): a neighbouring surface's plane
+                // through the start, where the hit was rounded onto an edge, is met at a distance of about 0 whose sign
+                // is the rounding's of the triangle test, the hardware's here and the solver's there.
+                let skip = times(0.5, l) / len;
+                let begin = max(p.near, bitcast<f32>(bitcast<u32>(skip) + 1u));
+                // Of an end at 1e-20 or below nothing is traced: no number below it is taken, nor one that is none.
+                let last = bitcast<f32>(bitcast<u32>(max(end, 1e-20)) - 1u);
                 var free = true;
-                // Stopped in the open (0, end) alone: after `near` and up to the last number below the end.
-                if end > 1e-20 {
-                    let last = bitcast<f32>(bitcast<u32>(end) - 1u);
-                    rayQueryInitialize(&sq, scene, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, 0xffu, min(p.near, last), last, start, as_rays_go(d)));
+                // Stopped in the open (skip, end) alone: from the number above `skip` (after `near`) up to the last
+                // number below the end. None is in it where the two meet.
+                if end > 1e-20 && begin <= last {
+                    rayQueryInitialize(&sq, scene, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, 0xffu, begin, last, start, as_rays_go(d)));
                     while rayQueryProceed(&sq) {
                         let c = rayQueryGetCandidateIntersection(&sq);
                         if c.kind == RAY_QUERY_INTERSECTION_TRIANGLE {

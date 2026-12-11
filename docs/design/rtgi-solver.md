@@ -87,6 +87,26 @@ point. What a ray brings depends on what it meets:
   and with a brighter ambient the same lamp adds more, up to the clip.
 - [design] A lamp counts where a shadow ray finds it. The directional part is taken without one,
   on both sides of the difference.
+- [design] A shadow ray starts off the surface by the lift (Numbers) and ends short of the lamp by
+  the lamp's own lift, and **nothing within half the lift of its start stops it** (#7336), in the
+  solver (`trace.rs` `sees`) and in the GPU kernel (`kernel.wgsl`, the lamps' shadow rays) alike.
+  Where a hit is rounded onto an edge or a corner, a neighbouring surface's plane passes through the
+  start; that surface meets the segment at a distance of about 0 whose sign is a rounding's, which
+  the solver's triangle test and a GPU's hardware one may take either way. The surface the ray
+  leaves is a whole lift away, or more along a segment that goes back through it, and still stops
+  it. A thing thinner than half the lift right at the start lets the lamp through: 0.005 units near
+  the origin, 0.12 at 60,000.
+  - [observed, reported on #3009] Before this rule, on an RX 9070 XT (Vulkan, AMD 26.11.2), one ray
+    of 1,024 of the checker's fixture "outgoing light, far from the origin" was in shadow on the GPU
+    and lit on the CPU, the same hit [60100, 2090, -40011.79] and start [60100, 2089.7595,
+    -40011.79] on both; the RTX 5070 Ti agreed with the CPU.
+  - [documented: the fixture in `examples/rtgi-live-check/corpus.rs`, the solver's f32 arithmetic
+    worked by hand, not run] That ray crosses the ceiling's plane at x = 60099.9974, 0.0026 inside
+    the +x wall and less than an f32 step there (1/256), so the hit's x is the wall's plane, and so
+    is the start's. The solver's test gives the wall t = -2e-10 and -0 along the two shadow rays,
+    which it does not count (t > 0).
+  - [hypothesis] The hardware's test gave the wall a t at or just above 0, which a query from 1e-30
+    counts. The rule takes the wall out on both sides; it has not been run on that card yet.
 - [design] A single-sided surface's back is black. A double-sided one is lit on the side that is met,
   by the interpolated normal turned round, and its rays leave from that side.
 - [design] A surface drawn on both sides without being double-sided keeps its front's normal. A lamp
@@ -340,6 +360,7 @@ All are ours, none is a claim about the original game.
 |---|---|---|
 | alpha and colour mips (`levels_read`) | the largest level of at most 256 and of at most 64 texels a side, else the smallest there is | [design] one fixed level a lookup: a ray has no pixel to choose it by |
 | rays' lift | 0.01 units, or 4e-6 of the largest coordinate | [design] a ray does not meet the surface it leaves |
+| a shadow ray's start | half its lift left out along the segment | [design] a neighbouring surface whose plane passes through the start does not stop it by a rounding (#7336); the surface left, a whole lift away, still does |
 | roundings | a box's far side 6e-7 of itself further, boxes kept 4e-6 of it past the nearest hit | [design] without the first, rays aimed at edges and corners slip out of a closed room; without the second a nearer hit can be passed over. A test fails without either |
 | tree | 16 bins, leaves of at most 8, halves by count below depth 48 | [design] the stack of a walk is bounded |
 | limit of a scene | 2,097,152 triangles of all instances together (`SceneLimits`) | [design] a budget for play: about 288 bytes each while they are prepared, 576 MiB for the triangles alone by their sizes, not measured (the input and its textures come on top), refused before any is made |

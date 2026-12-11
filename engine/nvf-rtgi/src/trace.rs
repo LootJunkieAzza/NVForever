@@ -373,11 +373,17 @@ impl PreparedScene {
     }
 
     /// Whether the open segment from a hit (leaving on the side of `n`) to `to` is free; both
-    /// ends are drawn in by [`lift`].
+    /// ends are drawn in by [`lift`]. Nor is it stopped within half the lift of its start: where
+    /// the hit was rounded onto an edge or a corner, a neighbouring surface's plane passes through
+    /// the start, and the sign of its distance there, about 0, is a rounding's that another tracer
+    /// (the GPU kernel's triangle test) may take the other way. The surface left is a whole lift
+    /// off, or more along a segment that goes back through it, and still stops it.
     pub fn sees(&self, p: V3, n: V3, to: V3) -> bool {
-        let from = p + n * lift(p);
+        let l = lift(p);
+        let from = p + n * l;
         let d = to - from;
-        !self.blocked(&Ray::new(from, d), 1.0 - lift(to) / d.length().max(1e-6))
+        let length = d.length().max(1e-6);
+        !self.bvh.any(&Ray::new(from, d), 0.5 * l / length, 1.0 - lift(to) / length, |m| self.solid(m))
     }
 
     /// Whether nothing is on the segment, its ends included: both are drawn out by [`lift`]. Two equal ends
@@ -502,6 +508,45 @@ pub mod tests {
         assert!(!w.sees(V3::new(0.2, 0.1, 0.0), UP, V3::new(-0.3, 0.2, 3.2)));
         let at = |z: f32| V3::new(0.2, 0.1, z);
         assert!(w.open(at(0.5), at(2.5)) && !w.open(at(0.5), at(3.0)) && !w.open(at(0.0), at(2.5)) && w.open(at(0.0), at(0.0)));
+    }
+
+    /// The segment as it was before half the lift of its start was left out (#7336): from 0.
+    fn seen_from_0(w: &PreparedScene, p: V3, n: V3, to: V3) -> bool {
+        let from = p + n * lift(p);
+        let d = to - from;
+        !w.blocked(&Ray::new(from, d), 1.0 - lift(to) / d.length().max(1e-6))
+    }
+
+    /// A hit rounded onto the edge of a ceiling and a wall far from the origin, a step of f32 (1/256 at 60,100) past
+    /// the wall's plane, as the GPU's triangle test may take it: the start, 0.2404 below the ceiling, is that step
+    /// beyond the wall, which crosses the segment to the lamp 0.0062 from it (t 6.51e-5 of a length of 94.9). From 0
+    /// that wall stops it; half the lift of the start (0.1202, t 1.27e-3) leaves it out. Nothing else is in the way.
+    #[test]
+    fn a_neighbour_through_the_start_does_not_stop_it() {
+        let rectangle = |corners: [[f32; 3]; 4]| (Mesh { positions: corners.to_vec(), indices: vec![0, 1, 2, 0, 2, 3], ..Mesh::default() }, SAME, Material::default());
+        let ceiling = rectangle([[59900.0, 2090.0, -40120.0], [60200.0, 2090.0, -40120.0], [60200.0, 2090.0, -39880.0], [59900.0, 2090.0, -39880.0]]);
+        let wall = rectangle([[60100.0, 1910.0, -40120.0], [60100.0, 1910.0, -39880.0], [60100.0, 2090.0, -39880.0], [60100.0, 2090.0, -40120.0]]);
+        let w = prepared(scene(vec![ceiling, wall], Vec::new()), 1);
+        let (p, n, lamp) = (V3::new(60100.0 + 1.0 / 256.0, 2090.0, -40011.79), V3::new(0.0, -1.0, 0.0), V3::new(60040.0, 2020.0, -40035.0));
+        assert!(p[0] > 60100.0 && lift(p) > 0.24 && lift(p) < 0.2405);
+        assert!(!seen_from_0(&w, p, n, lamp) && w.sees(p, n, lamp));
+        // A step inside the wall it is free either way.
+        let inside = V3::new(60100.0 - 1.0 / 256.0, 2090.0, -40011.79);
+        assert!(seen_from_0(&w, inside, n, lamp) && w.sees(inside, n, lamp));
+    }
+
+    /// Of a start 0.01 above a floor, half the lift is 0.005: a sheet 0.004 above the start does not stop the segment, one
+    /// 0.006 above it does, as it did before; nothing in the way is free as before. The surface left stops a segment
+    /// that goes straight back through it: it is a whole lift from the start, twice half of it.
+    #[test]
+    fn half_the_lift_of_the_start_is_left_out() {
+        let (p, lamp) = (V3::new(0.2, 0.1, 0.0), V3::new(0.2, 0.1, 5.0));
+        let floor = (0.0, Material::default());
+        let [free, within, beyond] = [vec![floor], vec![floor, (0.014, Material::default())], vec![floor, (0.016, Material::default())]].map(|q| world(&q, Vec::new()));
+        assert!(free.sees(p, UP, lamp) && seen_from_0(&free, p, UP, lamp));
+        assert!(within.sees(p, UP, lamp) && !seen_from_0(&within, p, UP, lamp));
+        assert!(!beyond.sees(p, UP, lamp) && !seen_from_0(&beyond, p, UP, lamp));
+        assert!(!free.sees(p, -UP, lamp) && !seen_from_0(&free, p, -UP, lamp));
     }
 
     #[test]

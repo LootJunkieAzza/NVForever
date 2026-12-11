@@ -118,8 +118,9 @@ fn shadows(out: &mut Vec<Fixture>) {
     let cut = Material { texture: Some(0), cutoff: 0.5, cull: Cull::None, ..Material::default() };
     let plain = Material { cull: Cull::None, ..Material::default() };
     for (kind, material) in [("opaque", plain), ("cutout", cut)] {
-        // The lamp at 100 is drawn in by 0.01, the floor's end starts at 0.01.
-        for (y, edge, shows) in [(99.98, false, dark as Shows), (99.99, true, any), (99.995, false, lit), (100.0, false, lit), (100.5, false, lit), (0.02, false, dark), (0.01, true, any), (0.005, false, lit)] {
+        // The lamp at 100 is drawn in by 0.01. The floor's end starts at 0.01, and what is within half that lift of it
+        // stops nothing (#7336): the end is at 0.015, and a thing through the start itself is passed by.
+        for (y, edge, shows) in [(99.98, false, dark as Shows), (99.99, true, any), (99.995, false, lit), (100.0, false, lit), (100.5, false, lit), (0.02, false, dark), (0.015, true, any), (0.01, false, lit), (0.005, false, lit)] {
             // The ray comes down at 45 degrees from +x, and meets what is above the floor at x = y: past its end.
             let with = |y: f32| {
                 let middle = if y > 50.0 { v(0.0, y, 0.0) } else { v(y / 2.0 - 20.0, y, 0.0) };
