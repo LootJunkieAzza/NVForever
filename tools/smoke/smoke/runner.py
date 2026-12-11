@@ -531,6 +531,9 @@ class Env:
     masters: list[str] = field(default_factory=list)
     # `run --audible`: the games are heard (no MUTE).
     audible: bool = False
+    # The fixture homes this run copied (`fresh_home`): the fixture's path under the
+    # fixtures -> its copy, shared by every launch of the run that uses it.
+    homes: dict = field(default_factory=dict, repr=False, compare=False)
 
 
 LOCKED_NOTE = ("the Windows session was locked (LogonUI.exe running): frames wait 300-500 ms to be shown "
@@ -615,21 +618,32 @@ def expand_game_value(value: str) -> str | None:
 FIXTURES = Path("tools") / "smoke" / "fixtures"
 
 
-def fresh_home(home: str, repo: Path, out: Path, name: str) -> str:
+_HOMES_LOCK = threading.Lock()
+
+
+def fresh_home(home: str, env: Env) -> str:
     """A game launch's NVFOREVER_HOME: a home kept in the repository's fixtures
-    (`{repo}/tools/smoke/fixtures/...`) is copied afresh to `out/homes/<launch name>` and the
-    launch runs there, so a run never writes into the checked-in fixture and every run
-    starts from the fixture as committed (#7260). Any other home is used as it is."""
+    (`{repo}/tools/smoke/fixtures/<home>`) is copied to `out/homes/<home>` once per run,
+    before the first launch that uses it, and every launch of the run with that home runs in
+    the one copy (#7260). So a run never writes into the checked-in fixture, every run starts
+    from the fixture as committed, and a launch still reads what an earlier launch of the run
+    wrote there (pickpocket-save-write's save, which pickpocket-save-load loads: the runner
+    keeps launches sharing a home in order, `cli.chains`). Any other home is used as it is."""
     src = Path(home)
+    fixtures = (env.repo / FIXTURES).resolve()
     try:
-        src.resolve().relative_to((repo / FIXTURES).resolve())
+        rel = src.resolve().relative_to(fixtures)
     except ValueError:
         return home
-    if not src.is_dir():
+    if not src.is_dir() or not rel.parts:
         return home
-    dst = out / "homes" / name
-    shutil.rmtree(dst, ignore_errors=True)
-    shutil.copytree(src, dst)
+    with _HOMES_LOCK:
+        dst = env.homes.get(str(rel))
+        if dst is None:
+            dst = env.out / "homes" / rel
+            shutil.rmtree(dst, ignore_errors=True)
+            shutil.copytree(src, dst)
+            env.homes[str(rel)] = dst
     return str(dst)
 
 
@@ -699,7 +713,7 @@ def run_launch(launch: Launch, env: Env, locks: Locks | None) -> tuple[int | Non
                 return None, f"{key}: needs {value}", 0.0
             aids[key] = expanded.replace("{repo}", str(env.repo))
         if "NVFOREVER_HOME" in aids:
-            aids["NVFOREVER_HOME"] = fresh_home(aids["NVFOREVER_HOME"], env.repo, env.out, launch.name)
+            aids["NVFOREVER_HOME"] = fresh_home(aids["NVFOREVER_HOME"], env)
         with serving(launch_serve(launch)) as served:
             # `{repo}` in an argument: the repository (a fixture's path).
             args = [a.replace("{repo}", str(env.repo)) for a in launch.args]
