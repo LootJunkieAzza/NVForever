@@ -38,7 +38,8 @@
 // only for a material that holds a height map, and never with TERRAIN_ANTI_TILING,
 // whose taps the march does not share): before the surface is set up, one march over the
 // blended depth, each layer's share (ordered shares of the painted opacity) x its own
-// set's depth x (1 - its height) on one fixed step grid, the base likewise (#3846), one
+// set's depth x (1 - its height, as the Terrain parallax contrast row reshapes it, #7403) on
+// one fixed step grid, the base likewise (#3846), one
 // without a height map adding no depth, moves the texture coordinate; then every texture (the
 // base's and the layers',
 // diffuse and normal map) is read at the one moved coordinate with the plain coordinate's
@@ -86,6 +87,8 @@ struct TerrainLayers {
     // x: world units per texture repeat when the texture coordinate is worked out here and
     // the mesh's holds the fifth and sixth opacities; 0 when the mesh's is the coordinate.
     // y: world units per texture repeat, always (anti-tiling's coordinate).
+    // z: the Terrain parallax contrast row's part (terrain.rs TerrainParallaxContrast, 0 to
+    // 1, 0 by default), read by the march only (parallax_contrast).
     tile: vec4<f32>,
     // Start-up comparison parameters: depth, gain, source (global 0 / local 1), reserved.
     height: vec4<f32>,
@@ -461,19 +464,43 @@ fn layer_normal_grad(k: u32, instance_index: u32, uv: vec2<f32>, dx: vec2<f32>, 
     }
 }
 
+// The Terrain parallax contrast row's part s (the uniform's tile.z: terrain.rs
+// TerrainParallaxContrast, 0 to 1, 0 by default) [design, #7403].
+@if(TERRAIN_PARALLAX) fn parallax_contrast(instance_index: u32) -> f32 {
+    @if(BINDLESS) return terrain_layers[terrain_indices[material_slot(instance_index)].layers].tile.z;
+    @if(!BINDLESS) return terrain_layer_values.tile.z;
+}
+
+// How much the contrast curve's power grows over the row's range (terrain.rs
+// PARALLAX_CONTRAST_GAIN, whose tests read this line): 2 at 50 %, 3 at 100 %.
+const PARALLAX_CONTRAST_GAIN: f32 = 2.0;
+
+// The height `h` (1 the top, 0 the deepest) as the march reads it at the contrast row's part
+// `s`: 1 - (1 - h)^(1 + PARALLAX_CONTRAST_GAIN x s). 0 and 1 stay; every height between is
+// raised, the more the lower it is, so the tops widen at the surface and the cracks keep their
+// full depth over a narrower floor with steeper walls; nothing is drawn deeper than at 0. At
+// s = 0 the select returns `h` itself, bit for bit (terrain.rs `parallax_contrast_height`, its
+// CPU statement). Arithmetic on a height already read: no texture read of its own.
+@if(TERRAIN_PARALLAX) fn parallax_contrast_height(h: f32, s: f32) -> f32 {
+    return select(1.0 - pow(max(1.0 - h, 0.0), 1.0 + PARALLAX_CONTRAST_GAIN * s), h, s <= 0.0);
+}
+
 // The march's depth of the blended surface at `uv`, on the march's scale: each of the `n`
 // layers' share (index k + 1) and the base's (index 0, its scale at 6, #3846) x its scale x
-// (1 - its height map's height). One without a height map (scale 0) adds none: flat at the
-// surface, so the shift falls to nothing as those with height maps fade out, with no jump at
-// their edges (terrain.rs "Parallax").
+// (1 - its height map's height, reshaped by the contrast row: parallax_contrast_height). One
+// without a height map (scale 0) adds none: flat at the surface, so the shift falls to nothing
+// as those with height maps fade out, with no jump at their edges (terrain.rs "Parallax"). The
+// one reader of the height maps: the drawn march, its relief search and the self-shadow all
+// take their heights here.
 @if(TERRAIN_PARALLAX) fn parallax_depth_at(instance_index: u32, uv: vec2<f32>, w: array<f32, 7>, n: u32, scale: array<f32, 7>, footprint: f32) -> f32 {
     var depth = 0.0;
+    let contrast = parallax_contrast(instance_index);
     if w[0] > 0.0 && scale[6] > 0.0 {
-        depth += w[0] * scale[6] * (1.0 - layer_height(6u, instance_index, uv, footprint));
+        depth += w[0] * scale[6] * (1.0 - parallax_contrast_height(layer_height(6u, instance_index, uv, footprint), contrast));
     }
     for (var k = 0u; k < n; k += 1u) {
         if w[k + 1u] > 0.0 && scale[k] > 0.0 {
-            depth += w[k + 1u] * scale[k] * (1.0 - layer_height(k, instance_index, uv, footprint));
+            depth += w[k + 1u] * scale[k] * (1.0 - parallax_contrast_height(layer_height(k, instance_index, uv, footprint), contrast));
         }
     }
     return depth;
