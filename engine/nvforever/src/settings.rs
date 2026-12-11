@@ -2207,15 +2207,17 @@ fn reflections_stored(text: &str) -> Option<String> {
 
 /// An INI migration (`nvf_play::settings::add_ini_migration`; the start's reading too,
 /// [`reflections_stored`]): an INI written while Reflect the scene was a row of its own holds
-/// `scene-reflections` on beside `authored-reflections` on (the row's older on/off), the pair
-/// that captured the scene then; it reads as the row's Scene. `scene-reflections` off or
-/// absent, or `authored-reflections` a choice's name or off, leaves the text as it is, so an
-/// older on still reads as Sky and room ([`reflections_of`]). Only the text read changes, not
-/// the file; once the row is saved it holds a name, and this changes nothing more.
+/// `scene-reflections` on beside `authored-reflections` on (the row's older on/off) or absent
+/// (its default then, on), the pair that captured the scene then; it reads as the row's Scene.
+/// `scene-reflections` off or absent, or `authored-reflections` a choice's name or off, leaves
+/// the text as it is, so an older on still reads as Sky and room ([`reflections_of`]). Only
+/// the text read changes, not the file; once the row is saved it holds a name, and this
+/// changes nothing more.
 fn with_older_scene_row(text: &str) -> String {
     let section = nvf_play::settings::SECTION;
     let on = |key: &str| fnv_install::ini_get(text, section, key).as_deref().and_then(nvf_play::settings::parse_switch) == Some(true);
-    if on(crate::graphics::AUTHORED_REFLECTIONS_KEY) && on(OLDER_SCENE_REFLECTIONS_KEY) {
+    let absent = |key: &str| fnv_install::ini_get(text, section, key).is_none();
+    if (on(crate::graphics::AUTHORED_REFLECTIONS_KEY) || absent(crate::graphics::AUTHORED_REFLECTIONS_KEY)) && on(OLDER_SCENE_REFLECTIONS_KEY) {
         fnv_install::ini_set(text, section, crate::graphics::AUTHORED_REFLECTIONS_KEY, graphics::Reflections::Scene.name())
     } else {
         text.to_string()
@@ -4326,9 +4328,10 @@ dlss-model=Preset K
     }
 
     /// #6035: an INI from while Reflect the scene was a row of its own. `scene-reflections`
-    /// on beside `authored-reflections` on loads as Scene, on the page and at the start;
-    /// `scene-reflections` off or absent leaves the stored on as Sky and room; a saved name
-    /// wins over the older line; the older key is not written back.
+    /// on beside `authored-reflections` on, or with no `authored-reflections` line (its
+    /// default then, on), loads as Scene, on the page and at the start; `scene-reflections`
+    /// off or absent leaves the stored on as Sky and room; a stored off stays Off; a saved
+    /// name wins over the older line; the older key is not written back.
     #[test]
     fn an_ini_with_the_older_scene_row_loads_as_scene() {
         use crate::graphics::{Reflections, AUTHORED_REFLECTIONS_KEY};
@@ -4358,6 +4361,12 @@ authored-reflections=1
 authored-reflections=0
 scene-reflections=1
 ", Reflections::Off),
+            ("[Settings]
+scene-reflections=1
+", Reflections::Scene),
+            ("[Settings]
+scene-reflections=0
+", Reflections::SkyAndRoom),
             ("[Settings]
 authored-reflections=Sky and room
 scene-reflections=1
