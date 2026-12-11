@@ -121,7 +121,8 @@ const GREY_BLOOD_TEXTURES: &[(&str, u8)] = &[("decals\\fxbloodsplatterdecals01.d
 /// No blood is lighter than the human blood: the brightest texel's strongest channel is
 /// at most [`BLOOD_PEAK`], the hue and saturation stay the DODT colour's. The insects'
 /// colours are near white (`BloodSpoutBugData` (241, 255, 193), `BloodSpoutAntData`
-/// (255, 245, 176) [observed: FalloutNV.esm]); shown at full strength they came out a
+/// (255, 245, 176) [observed: `fnvtool esm decode`, FalloutNV.esm IPCT 0x000B549D and
+/// 0x00031DE6, each one's own DODT colour]); shown at full strength they came out a
 /// pale grey-white under the sun, next to the bugs' pale green spray [design, #6976:
 /// player report R-AJLWGHB8]. Darkened to the human blood's lightness they read as an
 /// olive or khaki goo. The original's look is observer checks 5447-blood-decal-colour
@@ -147,7 +148,8 @@ fn decal_tint(color: [u8; 3], diffuse: &str, world: bool) -> Color {
 }
 
 /// The strongest channel of the human blood's DODT colour, `BloodSpoutRedData`
-/// (0x0002ED48) (170, 0, 4) [observed: FalloutNV.esm]: the lightest any blood splatter on
+/// (0x0002ED48) (170, 0, 4) [observed: `fnvtool esm decode`, FalloutNV.esm IPCT
+/// 0x0002ED48, its own DODT colour]: the lightest any blood splatter on
 /// the grey blood texture is drawn ([`decal_tint`]) [design, #6976].
 const BLOOD_PEAK: u8 = 170;
 

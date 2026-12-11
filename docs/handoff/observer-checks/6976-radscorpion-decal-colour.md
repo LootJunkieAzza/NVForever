@@ -10,8 +10,12 @@ Bug blood uses `BloodSpoutBugData` (IPCT 0x000B549D), ant blood `BloodSpoutAntDa
 grey 38 to 74 where opaque, median 49), with the DODT colours (241, 255, 193) and
 (255, 245, 176). Their sprays (`Gore\BloodSprayLimbBug01.NIF`, `MPS\MPSBloodBugSplat01.NIF`)
 are unlit particles of colour (244, 255, 184) over white or mid-grey textures
-[observed: FalloutNV.esm, the meshes and textures via fnvtool]. So the data gives the decal and
-the spray nearly the same pale lime colour; how pale the original draws the decal is unknown.
+[observed: `fnvtool esm decode` of the two IPCTs (their own DODT colours) and of the
+TXST `DecalBloodSplatter01`; the texture's greys as in observer check
+5447-blood-decal-colour; the two spray meshes and their textures read out of the game's
+archives with fnvtool, the command not recorded by the session that read them]. So the
+data gives the decal and the spray nearly the same pale lime colour; how pale the
+original draws the decal is unknown.
 
 Ours since #6976: the decal keeps the DODT colour's hue but is no lighter than the human blood
 (its strongest channel at most 170 at the texture's brightest texel), so bug blood reads as an
