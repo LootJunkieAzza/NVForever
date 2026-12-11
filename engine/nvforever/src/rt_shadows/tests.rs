@@ -946,14 +946,15 @@ fn the_door_check_counts_the_opened_leaves() {
     assert!(away(None), "gone");
 }
 
-/// The bounce light's results are not changed by slice S2: its kernel's four ray queries (the
-/// gather, the near triangles', the lamps' shadow rays and the library's window mode's towards the sun)
+/// The bounce light's results are not changed by slice S2: its kernel's three ray queries (the
+/// gather, the near triangles', and the one shadow-ray window that the lamps' shadow rays and the
+/// library's window mode's rays towards the sun share since #7336, `clear_window`)
 /// still meet every instance (mask 0xff) of
 /// its own one-instance structure, which the effects never build into or mask.
 #[test]
 fn the_bounce_kernels_ray_masks_stay_whole() {
     let inits: Vec<&str> = nvf_rtgi_live::WGSL.lines().filter(|l| l.contains("rayQueryInitialize(")).collect();
-    assert_eq!(inits.len(), 4, "{inits:?}");
+    assert_eq!(inits.len(), 3, "{inits:?}");
     assert!(inits.iter().all(|l| l.contains("RayDesc(") && l.contains(", 0xffu,")), "{inits:?}");
 }
 
