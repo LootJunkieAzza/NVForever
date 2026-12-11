@@ -102,6 +102,16 @@ and its right stick is on `ABS_RX`/`ABS_RY` (a joystick-style pad's right stick 
 ([documented: Linux `Documentation/input/gamepad.rst`]), which upstream left as the
 `LeftZ`/`RightZ` axes, so a pad missing from the database had no triggers.
 
+Fifth change (#6303), in `src/gamepad.rs` (marked `NVForever patch`) and `src/lib.rs`:
+`Gamepad::mapping_source` answers upstream's "TODO: check if it's Driver or None". A pad
+with no SDL mapping is `Driver` when its driver gives the layout (Windows Gaming Input's own
+`Gamepad` class and XInput, which report the nil UUID, and Linux evdev, whose default
+mapping reads the kernel's gamepad codes), else `None`. Such a device is noted by name,
+vendor and product, and `gilrs::connected_without_mapping` says whether one connected:
+split screen does not deal it to player 2 unasked (`engine/nvforever/src/split.rs`).
+Why: a keyboard's extra HID interface that called itself a game controller was dealt to
+player 2 ahead of a real pad (player report on #6303).
+
 The crate ships no licence files of its own; its `Cargo.toml` names Apache-2.0/MIT. The
 bundled `SDL_GameControllerDB` keeps its LICENSE. `Cargo.lock` and `Cargo.toml.orig` from
 the archive are left out.

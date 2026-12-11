@@ -1197,6 +1197,44 @@ pub fn lunge_band(closing: f32, hit: f32) -> f32 {
     }
 }
 
+/// Whether a lunge (a forward power attack, whose clip carries the creature) begun now
+/// still finds its target within reach at its `Hit` key `hit` seconds on, against a target
+/// moving away from it at `retreat` units/s (`target_away`): the clip carries the creature
+/// no nearer than the target's body (`attack_anims::clamp_lunge`) and its legs wait for
+/// the clip, so in the worst case it stands at the body from the clip's first frames and
+/// the target gains `retreat × hit` on it; the lunge goes only when that stays within the
+/// `room` between the body and its strike distance [design, #6101: a feral ghoul lunged
+/// from 223 units at a player running backwards at 273 units/s, stopped at the body in
+/// the clip's first frames and missed, then needed about 3 s to catch up; a creature at a
+/// target backing away keeps running and strikes with ordinary blows on the run, whose
+/// clips do not stop its legs]. A standing target or one coming at it: always.
+pub fn lunge_reaches(retreat: f32, hit: f32, room: f32) -> bool {
+    retreat.max(0.0) * hit.max(0.0) <= room.max(0.0)
+}
+
+/// How fast a target moves away from its attacker along the line to it (`to`, attacker to
+/// target), units/s; negative when it comes at it ([`closing_speed`]'s target part).
+pub fn target_away(target: [f32; 2], to: [f32; 2]) -> f32 {
+    let len = to[0].hypot(to[1]).max(1e-3);
+    (target[0] * to[0] + target[1] * to[1]) / len
+}
+
+/// Where a creature stops closing in on its target (`stop`, [`creature_spacing`]'s), given
+/// the two bodies' distance (`bodies`, centre to centre) and how fast the target moves away
+/// from it (`retreat`, [`target_away`]): a target backing away at [`fnv_ai::alert::CHASE_LEAD_MIN_SPEED`]
+/// or more is chased to its body, [`MELEE_STOP_GAP`] short of it [design, #6101: a feral
+/// ghoul that stopped at its strike distance behind a player running backwards at 273
+/// units/s began its blows from 125-141 units with a reach of 138 and stood while they
+/// played; the player was out of reach at the blows' `Hit` key 0.5 s later, and 4 of 9
+/// missed (smoke `melee-chases-backing-player`)]. Bodies not known, or a target standing
+/// or coming at it: `stop` as it is.
+pub fn chase_stop(stop: f32, bodies: Option<f32>, retreat: f32) -> f32 {
+    match bodies {
+        Some(b) if retreat >= fnv_ai::alert::CHASE_LEAD_MIN_SPEED => (b + MELEE_STOP_GAP).min(stop),
+        _ => stop,
+    }
+}
+
 /// The alert walking speed of an actor the AI does not run, units/s (`fnv_ai::AiConfig`'s
 /// default).
 pub const DEFAULT_WALK: f32 = fnv_ai::NPC_WALK;
@@ -2252,7 +2290,14 @@ pub(crate) fn fight(
                     let bodies = gap.map_or(PEOPLE_RADII, |gap| away - gap);
                     melee_spacing(bodies, radii.unwrap_or(bodies), reach)
                 }
-                (Arm::Creature(..), gap) => creature_spacing(gap.map(|gap| away - gap), reach),
+                // A creature whose target backs away chases it to its body
+                // (`chase_stop`).
+                (Arm::Creature(..), gap) => {
+                    let bodies = gap.map(|gap| away - gap);
+                    let (stop, strike) = creature_spacing(bodies, reach);
+                    let to = [tfeet[0] - feet[0], tfeet[1] - feet[1]];
+                    (chase_stop(stop, bodies, target_away(fighter.target_velocity, to)), strike)
+                }
                 _ => engage((!matches!(arm, Arm::Gun(_))).then_some(reach), gun),
             };
             g.awareness.engage.insert(me, want);
@@ -3419,13 +3464,29 @@ pub(crate) fn fight(
                     let lame = g.is_crippled(me, fnv_game::combat::LEFT_MOBILITY) || g.is_crippled(me, fnv_game::combat::RIGHT_MOBILITY);
                     // (the lunges it may make, whether only a lunge goes)
                     let mut early: Option<(Vec<(Power, f32)>, bool)> = None;
+                    // Whether a lunge would still find the target within reach at its
+                    // `Hit` key (`lunge_reaches`); within reach as on the run.
+                    let mut lunge_lands = true;
                     if let Arm::Creature(..) = &arm {
-                        let strike_at = creature_spacing(gap.map(|gap| away - gap), reach).1;
+                        let (stop_at, strike_at) = creature_spacing(gap.map(|gap| away - gap), reach);
                         let to = [tfeet[0] - feet[0], tfeet[1] - feet[1]];
+                        // Where a lunge stops: the bodies touching (`Fighters::lunge_room`).
+                        let contact = gap.map_or(stop_at, |gp| away - gp);
+                        let retreat = target_away(fighter.target_velocity, to);
                         let run = residents.as_deref().map_or(f32::INFINITY, |r| r.alert_speeds(me).run * g.awareness.pace_of(me));
                         let closing = closing_speed(fighter.velocity, fighter.target_velocity, to, run * 1.1);
                         let hit_normal = times.hit.get(&id).copied().unwrap_or(DEFAULT_HIT);
-                        let forward = times.powers.get(&id).and_then(|have| have.iter().copied().find(|p| p.0 == Power::Forward)).filter(|_| !lame);
+                        // No lunge at a target that would be out of its reach by the
+                        // lunge's `Hit` key (`lunge_reaches`).
+                        let forward = times
+                            .powers
+                            .get(&id)
+                            .and_then(|have| have.iter().copied().find(|p| p.0 == Power::Forward))
+                            .filter(|_| !lame)
+                            .filter(|p| {
+                                lunge_lands = lunge_reaches(retreat, p.1, strike_at - contact);
+                                lunge_lands
+                            });
                         let band_normal = lunge_band(closing, hit_normal);
                         let band_forward = forward.map_or(0.0, |p| lunge_band(closing, p.1));
                         let band = band_normal.max(band_forward);
@@ -3555,7 +3616,7 @@ pub(crate) fn fight(
                                 let (p, fallback) = match &early {
                                     Some((lunge, true)) => (lunge.first().copied(), false),
                                     Some((lunge, false)) => pick_power(style, lunge, fatigue, u, v),
-                                    None => pick_power(style, &no_leaps(have, lame), fatigue, u, v),
+                                    None => pick_power(style, &no_leaps(have, lame || !lunge_lands), fatigue, u, v),
                                 };
                                 if p.is_some_and(|p| p.0 == Power::Forward) && early.is_some() {
                                     f.stats.lunges += 1;
@@ -4606,6 +4667,57 @@ mod tests {
         assert_eq!(closing_speed([5000.0, 0.0], [200.0, 0.0], east, 1050.0), 850.0);
         // A person as fast as its target gains nothing: no blow begins short of its reach.
         assert_eq!(lunge_band(closing_speed([272.8, 0.0], [272.8, 0.0], east, 300.0), 0.4), 0.0);
+    }
+
+    /// #6101: a lunge's clip stops at its target's body and the creature's legs wait for
+    /// the clip, so a target backing away gets out of reach before the `Hit` key; the
+    /// creature then keeps running and strikes with ordinary blows on the run.
+    #[test]
+    fn no_lunge_at_a_target_that_backs_out_of_reach_before_the_hit() {
+        let east = [223.0, 0.0];
+        // melee-chases-backing-player: a feral ghoul (strikes within 24 units of the
+        // player's body, `MELEE_HIT_GAP`) at a player running backwards at 272.8 units/s.
+        let retreat = target_away([272.8, 0.0], east);
+        assert!((retreat - 272.8).abs() < 1e-3);
+        let room = MELEE_HIT_GAP;
+        assert!(!lunge_reaches(retreat, 0.4, room));
+        // Even a short clip is too slow for it: 0.1 s gives it 27 units.
+        assert!(!lunge_reaches(retreat, 0.1, room));
+        // A standing target or one coming at it is lunged at as before.
+        assert!(lunge_reaches(target_away([0.0, 0.0], east), 0.6, room));
+        assert!(lunge_reaches(target_away([-200.0, 0.0], east), 0.6, room));
+        // Moving across the line, it gets no further away.
+        assert!(target_away([0.0, 250.0], east).abs() < 1e-3);
+        assert!(lunge_reaches(target_away([0.0, 250.0], east), 0.6, room));
+        // A slow drift within the room still allows it: 30 units/s for 0.5 s is 15 units.
+        assert!(lunge_reaches(30.0, 0.5, room));
+        // With no room (the strike distance at the body) only a target holding still.
+        assert!(lunge_reaches(0.0, 0.5, 0.0) && !lunge_reaches(1.0, 0.5, 0.0));
+        // The band then falls back to the ordinary blow's: the ghoul's run closes at
+        // 384 - 272.8 units/s, and its ordinary blow (0.4 s) begins 44 units out, where
+        // its legs keep running.
+        let closing = closing_speed([384.0, 0.0], [272.8, 0.0], east, 384.0 * 1.1);
+        assert!((lunge_band(closing, 0.4) - 44.48).abs() < 1e-2);
+    }
+
+    /// #6101: a creature chases a target backing away to its body, so its blows begun
+    /// within reach still find it there at their `Hit` key.
+    #[test]
+    fn a_creature_chases_a_target_backing_away_to_its_body() {
+        // melee-chases-backing-player: the feral ghoul (reach 138) and the player, bodies
+        // 63 apart centre to centre.
+        let (stop, strike) = creature_spacing(Some(63.0), 138.0);
+        assert_eq!((stop, strike), (132.0, 138.0));
+        assert_eq!(chase_stop(stop, Some(63.0), 272.8), 63.0 + MELEE_STOP_GAP);
+        // Walking backwards too (melee-chases-walking-player, 69 units/s).
+        assert_eq!(chase_stop(stop, Some(63.0), 69.0), 63.0 + MELEE_STOP_GAP);
+        // Standing, drifting or coming at it: its strike distance as before.
+        assert_eq!(chase_stop(stop, Some(63.0), 0.0), stop);
+        assert_eq!(chase_stop(stop, Some(63.0), 30.0), stop);
+        assert_eq!(chase_stop(stop, Some(63.0), -250.0), stop);
+        // Bodies unknown: as before. Never farther than its stop.
+        assert_eq!(chase_stop(stop, None, 272.8), stop);
+        assert_eq!(chase_stop(50.0, Some(63.0), 272.8), 50.0);
     }
 
     #[test]

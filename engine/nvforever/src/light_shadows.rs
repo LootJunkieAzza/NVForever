@@ -849,6 +849,9 @@ pub struct Pass {
     pub put_back: u64,
     /// Shapes that moved after they were in the static caches and became dynamic.
     pub promoted: u64,
+    /// Moving casters with no bounds yet left out of faces drawn into the static cache
+    /// ([`moving_caster`]), each once for each such face.
+    pub unbounded: u64,
     /// Faces drawn into the cache quietly (not copied out; composited next).
     pub quiet: u64,
     /// Lights told to draw that the camera lost sight of in the same frame: marked again.
@@ -1284,7 +1287,7 @@ pub fn pass_summary(p: &Pass, frames: u64) -> String {
     let on = |b: bool| if b { "on" } else { "OFF" };
     let [served, candidates, filed, everywhere] = p.grid;
     format!(
-        "light shadows: performance pass over {frames} frames: lights at steps near/mid/far {:.1}/{:.1}/{:.1} a frame; small-caster cut-off ({}) casters cut {:.1} a frame, marks skipped {:.2} a frame, redraws for a finer step {}; caster grid ({}) {:.2} lamps served a frame, {:.0} candidates each, {filed} meshes filed ({everywhere} for every light); distance fade ({}) {:.1} lights fading a frame; face culling ({}) {:.2} marked faces held out of view a frame; static cache ({}) {:.2} static redraws (faces) a frame, {:.2} dynamic recomposites a frame, {:.2} layer copies a frame, {} faces put back after a static redraw, {} of them drawn quietly, {} shapes became dynamic, {} draws lost out of view; {:.2} marked lights waited a frame for a draw, the longest {} frames; {} redraws for casters not ready ({} views drawn with casters missing, {} while a pipeline was built); {} lights changed cube texture; loading-screen pre-draw ({}) {} lights",
+        "light shadows: performance pass over {frames} frames: lights at steps near/mid/far {:.1}/{:.1}/{:.1} a frame; small-caster cut-off ({}) casters cut {:.1} a frame, marks skipped {:.2} a frame, redraws for a finer step {}; caster grid ({}) {:.2} lamps served a frame, {:.0} candidates each, {filed} meshes filed ({everywhere} for every light); distance fade ({}) {:.1} lights fading a frame; face culling ({}) {:.2} marked faces held out of view a frame; static cache ({}) {:.2} static redraws (faces) a frame, {:.2} dynamic recomposites a frame, {:.2} layer copies a frame, {} faces put back after a static redraw, {} of them drawn quietly, {} shapes became dynamic, {} moving casters without bounds kept out of the cache, {} draws lost out of view; {:.2} marked lights waited a frame for a draw, the longest {} frames; {} redraws for casters not ready ({} views drawn with casters missing, {} while a pipeline was built); {} lights changed cube texture; loading-screen pre-draw ({}) {} lights",
         per(p.steps[0]),
         per(p.steps[1]),
         per(p.steps[2]),
@@ -1307,6 +1310,7 @@ pub fn pass_summary(p: &Pass, frames: u64) -> String {
         p.put_back,
         p.quiet,
         p.promoted,
+        p.unbounded,
         p.lost,
         per(p.waited),
         p.waited_longest,
@@ -2865,7 +2869,22 @@ type CasterLists<'a> = (
     Option<&'a SpotLight>,
 );
 
-type Shapes<'a> = (&'a GlobalTransform, &'a Aabb, Has<LightFixture>, Option<&'a nvf_play::RefVisual>, Has<ShadowDynamic>, Has<SkinnedMesh>);
+type Shapes<'a> = (&'a GlobalTransform, Option<&'a Aabb>, Has<LightFixture>, Option<&'a nvf_play::RefVisual>, Has<ShadowDynamic>, Has<SkinnedMesh>);
+
+/// Whether a caster in a light's list is a moving one ([`keeps_caster`]): marked
+/// [`ShadowDynamic`] or skinned. A shape with no bounds yet (`NoFrustumCulling` from its
+/// first frame: the meshes spawned under a loading screen, `pipeline_prewarm.rs`, and the
+/// player's body on its first-person layers, `gpu_occlusion.rs`, so Bevy's
+/// `calculate_bounds` gives it no `Aabb` until the mark comes off) is told the same way.
+/// Until #6597 such a shape was kept in every list, the static cache's too [observed
+/// 2026-12-09: smoke `light-shadows-travel-body` counts about 23,000 such entries under the
+/// start's screen and 145 under the travel into the Atomic Wrangler]. That is taken to be
+/// how a player's unposed shadow, arms out, stayed on a wall after a travel with an armour
+/// change until the light's next full redraw (player report on #6597) [hypothesis: the
+/// smoke run's frames did not show the copy on main].
+pub fn moving_caster(dynamic: bool, skinned: bool) -> bool {
+    dynamic || skinned
+}
 
 /// Take the light fixtures out of the shapes Bevy found for each casting light's maps this
 /// frame: every shape marked [`LightFixture`], and a small shape the light sits in or
@@ -2915,6 +2934,7 @@ fn skip_fixtures(
         let (to_static, composite) = state.lamps.get(&light).map_or((0, 0), |s| (s.to_static, s.composite));
         let mut dynamic_in = 0u8;
         let mut cuts = 0u64;
+        let mut unbounded = 0u64;
         let at = t.translation();
         let mut lists: Vec<&mut Vec<Entity>> = Vec::with_capacity(6);
         if let Some(cube) = cube {
@@ -2931,8 +2951,27 @@ fn skip_fixtures(
             let (into_cache, over_cache) = (to_static & bit != 0, composite & bit != 0);
             list.retain(|e| {
                 let Ok((st, aabb, marked, _, dynamic, skinned)) = shapes.get(*e) else { return true };
-                let gap = if marked { None } else { fixture_gap(at, &st.affine(), aabb) };
-                let skip = marked || gap.is_some_and(|g| g <= FIXTURE_MARGIN);
+                let dynamic = moving_caster(dynamic, skinned);
+                // A marked fixture is out whether it has bounds or not: a lamp's own model
+                // built under a loading screen has none yet, and would otherwise go into the
+                // lamp's static cache in the pre-draw. Only the gap test needs bounds.
+                if marked {
+                    if log && !skipped.contains(e) {
+                        skipped.push(*e);
+                    }
+                    return false;
+                }
+                // No bounds yet: no gap test and no cut-off, but a moving one is kept out of
+                // the static cache all the same.
+                let Some(aabb) = aabb else {
+                    if dynamic {
+                        dynamic_in |= bit;
+                        unbounded += u64::from(into_cache);
+                    }
+                    return keeps_caster(into_cache, over_cache, dynamic);
+                };
+                let gap = fixture_gap(at, &st.affine(), aabb);
+                let skip = gap.is_some_and(|g| g <= FIXTURE_MARGIN);
                 if log {
                     if skip && !skipped.contains(e) {
                         skipped.push(*e);
@@ -2951,13 +2990,13 @@ fn skip_fixtures(
                 if small {
                     return false;
                 }
-                let dynamic = dynamic || skinned;
                 if dynamic {
                     dynamic_in |= bit;
                 }
                 keeps_caster(into_cache, over_cache, dynamic)
             });
         }
+        state.pass.unbounded += unbounded;
         if cuts > 0 {
             state.pass.cut_casters += cuts;
             if let Some(s) = state.lamps.get_mut(&light) {
@@ -2977,7 +3016,8 @@ fn skip_fixtures(
                 let all: Vec<String> = v
                     .iter()
                     .filter_map(|e| shapes.get(*e).ok())
-                    .map(|(st, aabb, marked, r, ..)| {
+                    .filter_map(|(st, aabb, marked, r, ..)| aabb.map(|aabb| (st, aabb, marked, r)))
+                    .map(|(st, aabb, marked, r)| {
                         let size = Vec3::from(aabb.half_extents) * 2.0 * st.compute_transform().scale.abs();
                         let gap = fixture_gap(at, &st.affine(), aabb).map_or("large".to_string(), |g| format!("{g:.0}"));
                         format!("{:08X}{} {:.0}x{:.0}x{:.0} gap {gap}", r.map_or(0, |r| r.0), if marked { " fixture" } else { "" }, size.x, size.y, size.z)
@@ -3749,6 +3789,7 @@ mod tests {
             composited: 40,
             put_back: 5,
             promoted: 2,
+            unbounded: 8,
             quiet: 4,
             lost: 1,
             waited: 25,
@@ -3765,7 +3806,7 @@ mod tests {
         assert!(s.contains("distance fade (on) 2.5 lights fading a frame"), "{s}");
         assert!(s.contains("face culling (on) 0.30 marked faces held out of view a frame;"), "{s}");
         assert!(
-            s.contains("static cache (on) 0.12 static redraws (faces) a frame, 0.40 dynamic recomposites a frame, 0.52 layer copies a frame, 5 faces put back after a static redraw, 4 of them drawn quietly, 2 shapes became dynamic, 1 draws lost out of view; 0.25 marked lights waited a frame for a draw, the longest 3 frames; 6 redraws for casters not ready (9 views drawn with casters missing, 2 while a pipeline was built); 5 lights changed cube texture;"),
+            s.contains("static cache (on) 0.12 static redraws (faces) a frame, 0.40 dynamic recomposites a frame, 0.52 layer copies a frame, 5 faces put back after a static redraw, 4 of them drawn quietly, 2 shapes became dynamic, 8 moving casters without bounds kept out of the cache, 1 draws lost out of view; 0.25 marked lights waited a frame for a draw, the longest 3 frames; 6 redraws for casters not ready (9 views drawn with casters missing, 2 while a pipeline was built); 5 lights changed cube texture;"),
             "{s}"
         );
         assert!(s.ends_with("loading-screen pre-draw (on) 7 lights"), "{s}");
@@ -3819,6 +3860,54 @@ mod tests {
         // face composited with no dynamic caster left is the cache copied back, done.
         assert_eq!(put_back(0b0011, 0b0110), 0b0010);
         assert_eq!(put_back(0, ALL_FACES), 0, "composites are not put back");
+    }
+
+    /// #6597: a moving caster with no bounds yet (spawned with `NoFrustumCulling` under a
+    /// loading screen) stays out of a face drawn into the static cache, and is drawn over it;
+    /// a lamp's fixture model with no bounds yet is out of both (#7101 review).
+    #[test]
+    fn a_moving_caster_without_bounds_stays_out_of_the_static_cache() {
+        assert!(moving_caster(true, false) && moving_caster(false, true) && !moving_caster(false, false));
+        // Into the cache (`into` true), then composited over it.
+        for into in [true, false] {
+            let mut app = App::new();
+            app.init_resource::<NvfShadowLightsShown>().init_resource::<LampShadowState>().add_systems(Update, skip_fixtures);
+            let skin = SkinnedMesh { inverse_bindposes: Handle::default(), joints: Vec::new() };
+            let world = app.world_mut();
+            let at = GlobalTransform::from_translation(Vec3::new(0.0, 0.0, -200.0));
+            // The player's body built under the screen: skinned, no Aabb.
+            let body = world.spawn((at, skin)).id();
+            // One of its rigid parts, marked dynamic, no Aabb.
+            let hat = world.spawn((at, ShadowDynamic)).id();
+            // A static shape of the cell, no Aabb: the cache keeps it.
+            let wall = world.spawn(at).id();
+            // The lamp's own fixture model built under the screen, no Aabb: out of every
+            // face, the cache's and the composite's.
+            let fixture = world.spawn((at, LightFixture)).id();
+            let light = world
+                .spawn((
+                    GlobalTransform::IDENTITY,
+                    ViewVisibility::VISIBLE,
+                    VisibleMeshEntities { entities: vec![body, hat, wall, fixture] },
+                    SpotLight { shadow_maps_enabled: true, ..default() },
+                    CastingLight,
+                ))
+                .id();
+            let mut lamp = test_state(false, 1);
+            (lamp.to_static, lamp.composite) = if into { (1, 0) } else { (0, 1) };
+            world.resource_mut::<LampShadowState>().lamps.insert(light, lamp);
+            app.update();
+            let kept = &app.world().get::<VisibleMeshEntities>(light).unwrap().entities;
+            let state = app.world().resource::<LampShadowState>();
+            if into {
+                assert_eq!(kept, &vec![wall], "only the static shape goes into the cache");
+                assert_eq!(state.pass.unbounded, 2);
+                assert_eq!(state.lamps[&light].dynamic_faces, 1, "the face is composited next, the body put back");
+            } else {
+                assert_eq!(kept, &vec![body, hat], "the moving ones are drawn over the cache");
+                assert_eq!(state.pass.unbounded, 0);
+            }
+        }
     }
 
     #[test]

@@ -3030,6 +3030,15 @@ measured in game yet.**
   is in are drawn again without it [engineering choice: one rule for every way a thing can
   move, instead of a marker at each place that moves things]. Shown, hidden, new or gone, a
   static shape stays static (a cell loading, Primm's scripted mass enable and disable).
+  A shape with no bounds yet (`NoFrustumCulling` from its first frame: what is spawned under
+  a loading screen, `pipeline_prewarm.rs`, and the player's body on its first-person layers;
+  Bevy's `calculate_bounds` gives it no `Aabb` then) is told the same way, skinned or marked
+  (`moving_caster`); a marked fixture (`LightFixture`) is left out whether it has bounds or
+  not, since only the gap test needs them. Until #6597 every such shape went into the caches [observed: smoke
+  `light-shadows-travel-body` counts about 23,000 such entries under the start's screen and
+  145 under the travel's], which is taken to be how a player's unposed shadow, arms out,
+  stayed on a wall after a travel with an armour change (player report on #6597)
+  [hypothesis: the smoke run's frames did not show the copy on main].
 - **Bookkeeping per face.** `dirty` as before (the sampled map is out of date) and
   `static_dirty` within it (the cache is): a static shape's change, the light's first draw,
   a new texture, a refresh, a finer step, a removal of static shapes and a light chosen
@@ -3053,7 +3062,8 @@ measured in game yet.**
   25 MB a lamp. The start line says `static shadow cache on (<n> MB)`.
 - **Log**: the performance line ends `static cache (on) <s> static redraws (faces) a frame,
   <c> dynamic recomposites a frame, <k> layer copies a frame, <p> faces put back after a
-  static redraw, <d> shapes became dynamic`; the renderer line's events add `static cache
+  static redraw, <d> shapes became dynamic, <u> moving casters without bounds kept out of the
+  cache`; the renderer line's events add `static cache
   draws`, `static cache composites` and `static cache misses` (a composite whose cache layer
   held no map of its light: drawn with the dynamic casters only; expected 0).
 - **Aid** `NVF_LIGHT_SHADOW_STATIC_CACHE=0`: no cache, every face drawn with every caster,

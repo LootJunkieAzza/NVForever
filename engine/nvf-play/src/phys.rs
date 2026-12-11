@@ -108,6 +108,10 @@ pub struct PhysState {
     /// Ash and goo piles left without collision ([`dropped::is_static_pile`], #5909),
     /// each logged once.
     pub static_piles: HashSet<u32>,
+    /// Ash and goo piles put on the ground under them when first seen
+    /// ([`PhysState::pile_on_ground`], #7150): (reference, position, angles) for the
+    /// settle write-back to give the simulation.
+    pub pile_grounds: Vec<(u32, [f32; 3], [f32; 3])>,
     /// Monotonic revision bumped whenever `ref_cell` or `created` changes membership so
     /// caches keyed on loaded physics refs (e.g. `crate::mines`) never alias equal-length
     /// cell swaps [design].
@@ -275,6 +279,7 @@ impl PhysState {
             ref_cell: HashMap::new(),
             created: BTreeMap::new(),
             static_piles: HashSet::new(),
+            pile_grounds: Vec::new(),
             ref_cell_or_created_rev: 0,
             placed_dynamic: BTreeMap::new(),
             moved_now: Vec::new(),
@@ -517,6 +522,59 @@ pub struct CreatedBody {
 /// lifted onto it ([`PhysState::lift_onto_support`]), game units [design: twice the
 /// terrain's shell].
 pub const LIFT_ONTO_SUPPORT_MOST: f32 = 7.0;
+
+/// How far above an ash or goo pile's made place the ground under it is looked for, game
+/// units: the actor's feet can stand a little into a slope or a step it died on [design].
+pub const PILE_GROUND_ABOVE: f32 = 24.0;
+/// How far below an ash or goo pile's made place the ground under it is looked for, game
+/// units: an actor that died in a stagger, a jump or a fall left its pile in the air
+/// [design].
+pub const PILE_GROUND_BELOW: f32 = 512.0;
+/// The most an ash or goo pile is tilted to the ground it lies on, radians (40°): a
+/// steeper face under its middle (a kerb, the edge of a step) tilts it no further [design].
+pub const PILE_MOST_TILT: f32 = 0.70;
+
+/// The angles of a pile made at angles `rot` that lies on ground whose surface normal is
+/// `normal`: turned so its up axis is the normal (tilted at most [`PILE_MOST_TILT`]),
+/// keeping its heading. Only the heading of `rot` counts: a tilt it already has (a pile
+/// grounded before, its pose saved and loaded again) is taken off first, so grounding a
+/// pile again gives the same pose (#7150). Unusable ground (a normal pointing down, or
+/// none) leaves `rot` as it is; level ground leaves a level pile as it is.
+pub fn pile_tilt(rot: [f32; 3], normal: [f32; 3]) -> [f32; 3] {
+    let len = normal.iter().map(|v| v * v).sum::<f32>().sqrt();
+    if !len.is_finite() || len < 1e-6 || normal[2] <= 0.0 {
+        return rot;
+    }
+    let n = normal.map(|v| v / len);
+    let made = ref_rotation(rot);
+    // The turn taking its up axis back to straight up: the heading alone is left.
+    let level = up_onto([made[2], made[5], made[8]], f32::INFINITY).map(|t| fnv_world::transform::transpose(&t));
+    let tilt = up_onto(n, PILE_MOST_TILT);
+    if level.is_none() && tilt.is_none() {
+        return rot;
+    }
+    let heading = level.map_or(made, |l| fnv_world::transform::mul(&l, &made));
+    ref_angles(&tilt.map_or(heading, |t| fnv_world::transform::mul(&t, &heading)))
+}
+
+/// The turn about a level axis taking straight up onto the unit vector `n`, at most `most`
+/// radians; `None` when `n` is (about) straight up or points down.
+fn up_onto(n: [f32; 3], most: f32) -> Option<fnv_world::transform::Mat3> {
+    if n[2] <= 0.0 {
+        return None;
+    }
+    // The axis turning straight up onto n: up × n.
+    let k = [-n[1], n[0]];
+    let s = (k[0] * k[0] + k[1] * k[1]).sqrt();
+    if s < 1e-6 {
+        return None;
+    }
+    let k = [k[0] / s, k[1] / s];
+    let (st, ct) = s.atan2(n[2]).min(most).sin_cos();
+    let c = 1.0 - ct;
+    // Rodrigues' formula for the axis (k0, k1, 0), row-major, rotating column vectors.
+    Some([ct + c * k[0] * k[0], c * k[0] * k[1], st * k[1], c * k[0] * k[1], ct + c * k[1] * k[1], -st * k[0], -st * k[1], st * k[0], ct])
+}
 
 /// How far a dropped item's box is kept from a wall between it and where it was dropped
 /// from ([`PhysState::pull_back_from_wall`]), game units [design, #6804: past a mesh's
@@ -2115,6 +2173,9 @@ impl PhysState {
             if !self.static_piles.contains(&id) {
                 self.static_piles.insert(id);
                 info!("collision of dropped 0x{id:08X} not added: an ash or goo pile stays where it is made, at ({:.1}, {:.1}, {:.1})", s.pos[0], s.pos[1], s.pos[2]);
+                if let Some((pos, rot)) = self.pile_on_ground(id, s.pos, s.rot) {
+                    self.pile_grounds.push((id, pos, rot));
+                }
             }
             return false;
         }
@@ -2246,6 +2307,52 @@ impl PhysState {
             self.world.lift_ref(id, reach);
             info!("collision of dropped 0x{id:08X} lifted {reach:.1} units onto the contact shell of what it rests on (made reaching into it)");
         }
+    }
+
+    /// Where an ash or goo pile made at `pos`, `rot` lies (#7150): on the bare surface of
+    /// the ground under its middle, tilted to that ground ([`pile_tilt`]). A pile is static,
+    /// with no body to settle it (#5909), and it is made at its actor's feet, which stand on
+    /// the ground's contact shell, on a slope or a step only at one point, or in the air
+    /// when the actor died in a stagger or a fall: it stood off the ground [observed: player
+    /// report R-9MBF9HGG, piles lying level at the sloping edge of the Goodsprings road].
+    /// The pile models stand on their origin [observed: `fnvtool nif scene`,
+    /// `effects\goopile01.nif` and `ashpile01.nif`, their geometry from about z 0 up]. The
+    /// ground is looked for from [`PILE_GROUND_ABOVE`] above it to [`PILE_GROUND_BELOW`]
+    /// below, past actors, ragdolls, loose bodies and the layers a character passes
+    /// through. `None` when nothing is found there, or the ray starts inside something.
+    pub(crate) fn pile_on_ground(&mut self, id: u32, pos: [f32; 3], rot: [f32; 3]) -> Option<([f32; 3], [f32; 3])> {
+        let filter = Filter { exclude: vec![fnv_phys::Key::Ref(id)], no_actors: true, no_dynamic: true, exclude_layers: fnv_phys::layers::character_ignores(), ..Default::default() };
+        let hit = self.ray([pos[0], pos[1], pos[2] + PILE_GROUND_ABOVE], [0.0, 0.0, -1.0], PILE_GROUND_ABOVE + PILE_GROUND_BELOW, filter)?;
+        if hit.distance < 1e-3 {
+            return None;
+        }
+        let at = [pos[0], pos[1], hit.point[2]];
+        let angles = pile_tilt(rot, hit.normal);
+        info!(
+            "ash pile 0x{id:08X} put on the ground under it: {:.1} units {}, tilted {:.1} degrees, on {} at ({:.1}, {:.1}, {:.1})",
+            (pos[2] - at[2]).abs(),
+            if at[2] <= pos[2] { "down" } else { "up" },
+            hit.normal[2].clamp(-1.0, 1.0).acos().min(PILE_MOST_TILT).to_degrees(),
+            trace::owner_name(Some(hit.owner)),
+            at[0],
+            at[1],
+            at[2]
+        );
+        Some((at, angles))
+    }
+
+    /// Give the simulation the places [`PhysState::pile_on_ground`] found for ash and goo
+    /// piles (their position and angles). Returns the piles moved.
+    pub fn write_pile_grounds(&mut self, sim: &mut World) -> Vec<u32> {
+        let mut moved = Vec::new();
+        for (id, pos, rot) in std::mem::take(&mut self.pile_grounds) {
+            if let Ok(s) = sim.get(FormId(id)) {
+                s.pos = pos;
+                s.rot = rot;
+                moved.push(id);
+            }
+        }
+        moved
     }
 
     /// Write the poses of moving dynamic created references back to the simulation (and,
@@ -3188,6 +3295,9 @@ pub(crate) fn settle_created(d: Res<PlayWorld>, mut sim: ResMut<SimState>, mut p
     // What is drawn between the steps this frame (after `settle_placed`, which marks
     // clutter moved).
     phys.update_between();
+    if !phys.pile_grounds.is_empty() {
+        phys.write_pile_grounds(&mut sim.world);
+    }
     if phys.created.is_empty() {
         return;
     }
