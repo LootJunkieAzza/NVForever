@@ -1023,7 +1023,7 @@ fn trade_heard(s: &mut Social, m: Msg, sim: &SimState, now: f32, out: &mut Vec<(
 }
 
 fn item_name(sim: &SimState, item: u32) -> String {
-    sim.name(FormId(item)).map_or_else(|| FormId(item).to_string(), str::to_string)
+    sim.name(FormId(item)).map_or_else(|| FormId(item).to_string(), std::borrow::Cow::into_owned)
 }
 
 /// Take a sale's units out of the seller's inventory: `count` of `item`'s `units` with their
