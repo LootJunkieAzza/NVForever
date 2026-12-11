@@ -18,7 +18,8 @@ fn path_str(p: &std::path::Path) -> Value {
 }
 
 fn report(home: &EngineHome, game: Option<&GameInstall>) -> Value {
-    let exe = std::env::current_exe().ok();
+    // The AppImage file when started from one (fnv_install::running_exe), as the game checks.
+    let exe = fnv_install::running_exe();
     let mut v = json!({
         "schema": "nvforever.paths/1",
         "home": path_str(&home.root),
@@ -63,7 +64,7 @@ pub fn setup(game_dir: &Path, args: &HomeArg) -> anyhow::Result<Value> {
     let home = home_from(args)?;
     let game = GameInstall::open(game_dir)?;
     game.check_files()?;
-    let viol = check_separation(&home, &game, std::env::current_exe().ok().as_deref());
+    let viol = check_separation(&home, &game, fnv_install::running_exe().as_deref());
     if !viol.is_empty() {
         bail!(fnv_install::InstallError::Overlap(viol));
     }

@@ -474,6 +474,9 @@ pub struct App {
     /// The INI's `[Launcher] Exe` is inside the game folder and so not used
     /// ([`launch::find_game`]).
     exe_in_game_folder: bool,
+    /// Started from the AppImage, the INI's `[Launcher] Exe` names a program outside it: another
+    /// NVForever build (a tarball's) starts instead of this AppImage's game (#6630).
+    exe_outside_appimage: bool,
     child: Option<Child>,
     // The Benchmark page (#5085, src/bench.rs).
     /// A press of Run while its runs go; `None` when no benchmark runs.
@@ -1044,6 +1047,7 @@ impl App {
             saves: Vec::new(),
             exe: None,
             exe_in_game_folder: false,
+            exe_outside_appimage: false,
             child: None,
             bench: None,
             bench_mine: false,
@@ -1206,6 +1210,8 @@ impl App {
         let game = self.game();
         self.exe_in_game_folder = configured.as_deref().is_some_and(|p| launch::in_game_folder(p, game.as_ref()));
         self.exe = launch::find_game(configured.as_deref(), game.as_ref());
+        let here = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf));
+        self.exe_outside_appimage = update::appimage().is_some() && configured.is_some() && self.exe == configured && !here.is_some_and(|h| self.exe.as_deref().is_some_and(|e| e.starts_with(&h)));
         // The game folder may have changed: the Benchmark page looks for its quality presets again.
         self.bench_tiers = None;
         // The DLSS folder is beside the game this INI starts (crate::dlss::folder_for).
@@ -3087,6 +3093,9 @@ impl App {
         if self.exe_in_game_folder {
             ui.label(RichText::new("This program is inside the game folder: it is the original game's, which Steam refuses to start this way. The program beside the launcher starts instead; empty the box and Save.").small().color(theme::p().bad));
         }
+        if self.exe_outside_appimage {
+            ui.label(RichText::new("This program is not the AppImage's own game: another NVForever build starts. To play this AppImage's version, empty the box and Save.").small().color(BAD));
+        }
     }
 
     /// The Game folder page's NVForever.ini card: the new game's start (#4313), the `[Launcher]`
@@ -3481,7 +3490,9 @@ impl App {
                 if s.windows && s.folder.is_ok() && !s.complete() && ui.add(gold_button("Download DLSS…", true)).on_hover_text("Shows NVIDIA's licence first; nothing is downloaded before you accept it.").clicked() {
                     self.dlss_licence = true;
                 }
-                if let Ok(f) = &s.folder {
+                // Not from the AppImage: its folder is a read-only mount, so the folder could
+                // not be made there (docs/design/install-layout.md).
+                if let Some(f) = s.folder.as_ref().ok().filter(|_| update::appimage().is_none()) {
                     if ui.button("Open dlss folder").on_hover_text("To copy the files in by hand (docs/dlss.md).").clicked() {
                         match nvf_dlss_files::create_dlss_folder(f) {
                             Ok(()) => launch::open_folder(f),

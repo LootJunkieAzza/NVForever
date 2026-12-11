@@ -326,6 +326,25 @@ pub fn first_unused(dir: &Path, stem: &str, ext: &str) -> PathBuf {
         .expect("a free number")
 }
 
+/// The file a program runs as: the AppImage file itself when `exe` lies inside the
+/// AppImage's mounted tree (the runtime sets `APPDIR` to that tree and `APPIMAGE` to the file,
+/// docs/design/linux-appimage.md), otherwise `exe`. Separation checks look at this file, so an
+/// AppImage kept inside the game folder is refused as an unpacked release there is (#6630).
+pub fn running_file(exe: &Path, appdir: Option<&Path>, appimage: Option<&Path>) -> PathBuf {
+    match (appdir, appimage) {
+        (Some(dir), Some(file)) if !dir.as_os_str().is_empty() && exe.starts_with(dir) => file.to_path_buf(),
+        _ => exe.to_path_buf(),
+    }
+}
+
+/// [`running_file`] for this process: the AppImage file it was started from (the runtime's
+/// `APPDIR` and `APPIMAGE`), otherwise its own program.
+pub fn running_exe() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let (dir, file) = (std::env::var_os("APPDIR").map(PathBuf::from), std::env::var_os("APPIMAGE").map(PathBuf::from));
+    Some(running_file(&exe, dir.as_deref(), file.as_deref()))
+}
+
 /// All the ways the two installs could interact. Empty = cleanly separated.
 pub fn check_separation(home: &EngineHome, game: &GameInstall, exe: Option<&Path>) -> Vec<Violation> {
     let mut v = Vec::new();
@@ -722,6 +741,19 @@ pub fn is_within(inner: &Path, outer: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn running_file_is_the_appimage_inside_its_tree() {
+        let dir = Path::new("/tmp/.mount_NVForeABC");
+        let file = Path::new("/home/p/Apps/NVForever-x86_64.AppImage");
+        let exe = dir.join("usr/lib/nvforever/nvforever");
+        assert_eq!(running_file(&exe, Some(dir), Some(file)), file);
+        // Not under the tree (a tarball started from an AppImage's child), no APPDIR, or an
+        // empty one: the program itself.
+        assert_eq!(running_file(Path::new("/opt/nvf/nvforever"), Some(dir), Some(file)), Path::new("/opt/nvf/nvforever"));
+        assert_eq!(running_file(&exe, None, Some(file)), exe);
+        assert_eq!(running_file(&exe, Some(Path::new("")), Some(file)), exe);
+    }
 
     fn tmp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("nvf-install-{}-{name}", std::process::id()));

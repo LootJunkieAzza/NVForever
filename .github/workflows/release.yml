@@ -15,6 +15,14 @@ on:
       tag:
         description: "Tag to publish (e.g. v0.1.0); created at the branch head if new"
         required: true
+      # A test of the workflow (a fork's, say): every build job runs and the archives and the
+      # AppImage are kept as the run's artifacts, but nothing is published and no tag is made.
+      # A published test release would be offered to every player's launcher (news.rs reads
+      # pre-releases too), so a test run never publishes.
+      dry_run:
+        description: "Build only: no release, no tag"
+        type: boolean
+        default: false
 
 # Read only for every job; the publish job alone may write (it creates the release and
 # uploads its files). The build jobs run every dependency's build script, so they hold no
@@ -202,8 +210,49 @@ jobs:
           path: dist/*.${{ matrix.archive }}
           if-no-files-found: error
 
-  publish:
+  # NVForever-x86_64.AppImage, from the Linux tarball's programs, unchanged
+  # (tools/release/appimage.sh, docs/design/linux-appimage.md, #6630). A job of its own: when
+  # it fails (an upstream tool re-uploaded, so its pinned sha256 no longer matches), the
+  # release still goes out without the AppImage and the run shows a warning.
+  appimage:
     needs: package
+    runs-on: ubuntu-24.04
+    steps:
+      # The job runs two downloaded programs (appimagetool, its runtime); no token stays in
+      # the checkout for them.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: archive-x86_64-unknown-linux-gnu
+          path: dist
+      # `file` for appimagetool, appstreamcli for the metadata check the script runs.
+      - name: Tools
+        run: |
+          sudo apt-get update && sudo apt-get install -y file appstream
+          appstreamcli --version
+      - name: Build the AppImage
+        run: tools/release/appimage.sh "dist/NVForever-${TAG}-x86_64-unknown-linux-gnu.tar.gz" appimage "${TAG}"
+      # Started unpacked (no FUSE needed): the four programs answer.
+      - name: Run it
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+          NVF_REPORTS: "0"
+        run: |
+          ./appimage/NVForever-x86_64.AppImage --fnvtool --help > /dev/null
+          ./appimage/NVForever-x86_64.AppImage --viewer --help > /dev/null
+          ./appimage/NVForever-x86_64.AppImage --game --version
+      - uses: actions/upload-artifact@v7
+        with:
+          name: appimage-x86_64
+          path: appimage/NVForever-x86_64.AppImage
+          if-no-files-found: error
+
+  publish:
+    needs: [package, appimage]
+    # Also when the AppImage failed (above); never on a dry run.
+    if: ${{ !cancelled() && needs.package.result == 'success' && !inputs.dry_run }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -215,6 +264,14 @@ jobs:
           pattern: archive-*
           path: dist
           merge-multiple: true
+      - uses: actions/download-artifact@v8
+        if: needs.appimage.result == 'success'
+        with:
+          name: appimage-x86_64
+          path: dist
+      - name: No AppImage
+        if: needs.appimage.result != 'success'
+        run: echo "::warning file=.github/workflows/release.yml::The AppImage job ${{ needs.appimage.result }}; this release ships without NVForever-x86_64.AppImage."
       - name: Checksums
         run: cd dist && sha256sum * > SHA256SUMS.txt
       - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3
