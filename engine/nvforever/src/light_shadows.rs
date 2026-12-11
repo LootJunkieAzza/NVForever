@@ -2939,8 +2939,17 @@ fn skip_fixtures(
             list.retain(|e| {
                 let Ok((st, aabb, marked, _, dynamic, skinned)) = shapes.get(*e) else { return true };
                 let dynamic = moving_caster(dynamic, skinned);
-                // No bounds yet: no fixture test and no cut-off, but a moving one is kept out
-                // of the static cache all the same.
+                // A marked fixture is out whether it has bounds or not: a lamp's own model
+                // built under a loading screen has none yet, and would otherwise go into the
+                // lamp's static cache in the pre-draw. Only the gap test needs bounds.
+                if marked {
+                    if log && !skipped.contains(e) {
+                        skipped.push(*e);
+                    }
+                    return false;
+                }
+                // No bounds yet: no gap test and no cut-off, but a moving one is kept out of
+                // the static cache all the same.
                 let Some(aabb) = aabb else {
                     if dynamic {
                         dynamic_in |= bit;
@@ -2948,8 +2957,8 @@ fn skip_fixtures(
                     }
                     return keeps_caster(into_cache, over_cache, dynamic);
                 };
-                let gap = if marked { None } else { fixture_gap(at, &st.affine(), aabb) };
-                let skip = marked || gap.is_some_and(|g| g <= FIXTURE_MARGIN);
+                let gap = fixture_gap(at, &st.affine(), aabb);
+                let skip = gap.is_some_and(|g| g <= FIXTURE_MARGIN);
                 if log {
                     if skip && !skipped.contains(e) {
                         skipped.push(*e);
@@ -3841,7 +3850,8 @@ mod tests {
     }
 
     /// #6597: a moving caster with no bounds yet (spawned with `NoFrustumCulling` under a
-    /// loading screen) stays out of a face drawn into the static cache, and is drawn over it.
+    /// loading screen) stays out of a face drawn into the static cache, and is drawn over it;
+    /// a lamp's fixture model with no bounds yet is out of both (#7101 review).
     #[test]
     fn a_moving_caster_without_bounds_stays_out_of_the_static_cache() {
         assert!(moving_caster(true, false) && moving_caster(false, true) && !moving_caster(false, false));
@@ -3858,11 +3868,14 @@ mod tests {
             let hat = world.spawn((at, ShadowDynamic)).id();
             // A static shape of the cell, no Aabb: the cache keeps it.
             let wall = world.spawn(at).id();
+            // The lamp's own fixture model built under the screen, no Aabb: out of every
+            // face, the cache's and the composite's.
+            let fixture = world.spawn((at, LightFixture)).id();
             let light = world
                 .spawn((
                     GlobalTransform::IDENTITY,
                     ViewVisibility::VISIBLE,
-                    VisibleMeshEntities { entities: vec![body, hat, wall] },
+                    VisibleMeshEntities { entities: vec![body, hat, wall, fixture] },
                     SpotLight { shadow_maps_enabled: true, ..default() },
                     CastingLight,
                 ))

@@ -3020,7 +3020,8 @@ measured in game yet.**
   A shape with no bounds yet (`NoFrustumCulling` from its first frame: what is spawned under
   a loading screen, `pipeline_prewarm.rs`, and the player's body on its first-person layers;
   Bevy's `calculate_bounds` gives it no `Aabb` then) is told the same way, skinned or marked
-  (`moving_caster`). Until #6597 every such shape went into the caches [observed: smoke
+  (`moving_caster`); a marked fixture (`LightFixture`) is left out whether it has bounds or
+  not, since only the gap test needs them. Until #6597 every such shape went into the caches [observed: smoke
   `light-shadows-travel-body` counts about 23,000 such entries under the start's screen and
   145 under the travel's], which is taken to be how a player's unposed shadow, arms out,
   stayed on a wall after a travel with an armour change (player report on #6597)
