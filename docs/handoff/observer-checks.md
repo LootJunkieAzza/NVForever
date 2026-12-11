@@ -4408,9 +4408,9 @@ capture setup, so every part of a check that needs an interior is still open.
 
 300. **When a quest `GameMode` block calls `player.CastImmediateOnSelf`, does `ScriptEffectStart` run immediately or after the block returns?**
      (P2; #5470, `docs/spec-notes/scripts.md` §7.6, `crates/fnv-game/src/functions/magic.rs`
-     `cast_immediate_on_self`.) Ours `[hypothesis]`: player self-casts made directly
-     from a quest's `GameMode` block are deferred until that `GameMode` block returns
-     (before the next `GameMode` block runs). Quest `MenuMode` player self-casts
+     `cast_immediate_on_self`.) Ours `[design]`: player self-casts made directly
+     from a quest's `GameMode` block are deferred until its `GameMode` pass ends.
+     Quest `MenuMode` player self-casts
      under an open message box wait for gameplay to resume. In the original game with a minimal test plugin
      containing a running quest script and a self-cast script-archetype spell: in
      `Begin GameMode`, set a global `Marker` to 1, call `player.CastImmediateOnSelf TestSpell`,
@@ -4425,3 +4425,10 @@ capture setup, so every part of a check that needs an interior is still open.
      found marker 2 by the next GameMode tick; the second block's readout stayed at its
      sentinel. The MenuMode effect started after dismissing the message box and read
      marker 4. See `docs/spec-notes/scripts.md` §7.6 for the capture setup and values.
+
+     The follow-up makes the second block record the start count and write marker 5.
+     Use the same generator, effect scripts and capture job as the recorded runs,
+     replacing the fixture's `quest.gek` with
+     `tools/capture/jobs/v11/quest_game_mode_boundary.gek`.
+     Both original runs recorded zero starts in the second block, one effect start
+     reading marker 5, and the same marker on the next quest tick.

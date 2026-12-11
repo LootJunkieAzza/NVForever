@@ -64,7 +64,7 @@ fn scpt(table: &FunctionTable, id: u32, kind: u16, name: &str, source: &str) -> 
 fn plugin(table: &FunctionTable, item: &str) -> Vec<u8> {
     let cast = format!("PlayerRef.CastImmediateOnSelf {item}\nset QuestPov to IsPC1stPerson");
     let quest_script = scpt(table, QUEST_SCRIPT.0, 1, "QScript",
-        &format!("scn QScript\nBegin GameMode\n{cast}\nEnd\nBegin GameMode\nset NextBlockPov to EffectPov\nEnd\nBegin MenuMode 1013\n{cast}\nEnd\nBegin MenuMode 1001\nif QuestPov == 0\n{cast}\nendif\nEnd"));
+        &format!("scn QScript\nBegin GameMode\n{cast}\nEnd\nBegin GameMode\nset NextBlockPov to EffectPov\nset QuestPov to QuestPov + 2\nEnd\nBegin MenuMode 1013\n{cast}\nEnd\nBegin MenuMode 1001\nif QuestPov == 0\n{cast}\nendif\nEnd"));
     let effect_script = scpt(table, EFFECT_SCRIPT, 0x100, "EffectScript",
         "scn EffectScript\nBegin ScriptEffectStart\nset EffectPov to QuestPov\nEnd");
     let mut magic_data = vec![0; 72];
@@ -96,11 +96,11 @@ fn plugin(table: &FunctionTable, item: &str) -> Vec<u8> {
 }
 
 #[test]
-fn player_self_cast_effect_observes_quest_state_before_the_next_game_mode_block() {
-    check_cast("FixtureQuests.esp", "FixtureSelfSpell", true, false, 1.0);
-    check_cast("FixtureQuests.esp", "FixtureSelfSpell", false, false, 0.0);
+fn player_self_cast_effect_waits_until_both_game_mode_blocks_finish() {
+    check_cast("FixtureQuests.esp", "FixtureSelfSpell", true, false, 3.0);
+    check_cast("FixtureQuests.esp", "FixtureSelfSpell", false, false, 2.0);
     for item in ["TestSpell", "TestPoison", "TestChem"] {
-        check_cast("MoreFixtureQuests.esp", item, true, false, 1.0);
+        check_cast("MoreFixtureQuests.esp", item, true, false, 3.0);
     }
 }
 
@@ -158,7 +158,7 @@ fn with_cast_fixture(name: &str, item: &str, run: impl FnOnce(&mut Game<'_>)) {
 fn check_cast(name: &str, item: &str, first_person: bool, side_menu: bool, expected: f64) {
     with_cast_fixture(name, item, |game| {
         game.set_first_person(first_person);
-        game.run_query("Begin Function {}\nset QuestPov to 1 - IsPC1stPerson\nset NextBlockPov to -1\nEnd", Default::default()).unwrap();
+        game.run_query("Begin Function {}\nset QuestPov to 1 - IsPC1stPerson\nset EffectPov to -1\nEnd", Default::default()).unwrap();
         if side_menu {
             game.quest(QUEST).running = true;
             game.page_tick(menus::START);
@@ -166,11 +166,11 @@ fn check_cast(name: &str, item: &str, first_person: bool, side_menu: bool, expec
             assert!(game.run_event(InstKey::Quest { quest: QUEST }, QUEST_SCRIPT, event::GAME_MODE, None,
                 RunCtx { quest: Some(QUEST), ..Default::default() }));
         }
-        assert_eq!(game.run_query("Begin Function {}\nSetFunctionValue EffectPov\nEnd", Default::default()).unwrap(), XVal::Num(expected), "{name} first-person={first_person}");
         if !side_menu {
             assert_eq!(game.run_query("Begin Function {}\nSetFunctionValue NextBlockPov\nEnd", Default::default()).unwrap(),
-                XVal::Num(expected), "the next GameMode block must see the completed effect");
+                XVal::Num(-1.0), "the second GameMode block must run before the queued cast");
         }
+        assert_eq!(game.run_query("Begin Function {}\nSetFunctionValue EffectPov\nEnd", Default::default()).unwrap(), XVal::Num(expected), "{name} first-person={first_person}");
         assert_eq!(game.effects.len(), 1, "{name} {item} side-menu={side_menu}");
     });
 }
