@@ -822,6 +822,29 @@ Shiftclicked, Ref, Input, Hotrect, Wheelmoved pages and "Tutorial: Understanding
   the save list's rows and the scrollbars are target hotrects at alpha 0 too.
   [hypothesis] `alpha` therefore does not stop the pointer; a hit on a child the hotrect
   made a target goes to the nearest tile above it whose own `target` is true.
+- [observed: MCM 1.5 (Nexus mod 11996), `menus/prefabs/MCM/Scale.xml`: `Scale_Accept`,
+  `Scale_Cancel`, `Scale_Default`, `Meter1_ArrowL` and the `Meter*_Drag` meters are
+  `<hotrect>`s without `target`; The Weapon Mod Menu 1.2 (Nexus mod 44515),
+  `menus/prefabs/WMM/WMMTrigger.xml`: `<_PCButton_E> WMMCancel` and
+  `<_PCButton_X> WMMTrigger` bind to `<hotrect name="WMMCancel">` and
+  `<hotrect name="WMMTrigger">`, which omit `<target>` entirely] — and both mods' buttons
+  work for players of the original game. [hypothesis] So a `<hotrect>` that omits `target`
+  is a target too, for the pointer, the keys and a controller alike (#6529, #6496): the
+  files that mean "not this one" say so with an explicit `target` 0 (the vanilla backgrounds
+  do), and a hotrect that leaves the trait out is a button the file meant to be clickable.
+  An explicit `target` 0 still reads as false, and non-`<hotrect>` tile kinds still need the
+  trait. A `<clipwindow>` hotrect is the exception: it is a container the rows inside are
+  read through, not a button in its own right, so one that omits `target` stays a non-target
+  and does not swallow the clicks of the rows inside it [design: the vanilla and mod menus
+  wrap their rows in `<clipwindow>` hotrects without `target` — dialog_menu's `DM_TopicList`
+  (dialogue-menu.md, by fnvtool), a mod menu's window — and making those targets would take
+  the pointer away from the rows; #6529 review]. One behaviour this changes: on main a
+  `_PCButton_<key>` could pulse any `<hotrect>` without `target`; now a `<clipwindow>`
+  hotrect without `target` cannot be pulsed. No known menu binds a key to a window, so this
+  only matters if one does. A target hotrect's children stay targets of it however the
+  hotrect got its target (`event_tile` routes a child's click to the nearest target above
+  it, so a target child of a no-`target` hotrect is still clicked as itself). Not checked in
+  the original game: no game copy was run for this.
 - [hypothesis] Boxes are the layout's (§3.1.1): `x`/`y` added to the parent's top-left,
   `width`/`height`, a text measured when it has no size and moved by its `justify`,
   `clips` (or a `clipwindow` turned on, §3.1.1) cropping the children; `locus` is not
@@ -836,15 +859,9 @@ Shiftclicked, Ref, Input, Hotrect, Wheelmoved pages and "Tutorial: Understanding
   [documented: the menus' key hints, e.g. lockpicking.md §2 "E is Exit"]; LStewieAl's
   Tweaks "extends vanilla XML keybindings" to digits, F1-F12, Caps, Tab and Alt
   [documented], so the unmodded game reads letters. [hypothesis] The tile is the first of
-  that name in the menu, and it must be shown and a target — or a `<hotrect>` that omits
-  `<target>` entirely [observed: The Weapon Mod Menu 1.2 (Nexus mod 44515),
-  `menus/prefabs/WMM/WMMTrigger.xml` binds `<_PCButton_E> WMMCancel </_PCButton_E>` and
-  `<_PCButton_X> WMMTrigger </_PCButton_X>` to `<hotrect name="WMMTrigger">` and
-  `<hotrect name="WMMCancel">` which omit `<target>` entirely]. [hypothesis; design]
-  Limiting the omitted-`<target>` fallback to `<hotrect>` reflects that `<hotrect>` tiles
-  exist solely as clickable hit regions (as in `WMMTrigger.xml`), while non-`<hotrect>`
-  (`<image>`/`<text>`) tiles without `<target>` stay rejected pending an original-game
-  probe, and explicit `<target>0</target>` or hidden tiles remain ignored.
+  that name in the menu, and it must be shown and a target — the omitted-`<target>`
+  `<hotrect>` case is the rule above, not a special case of the key path (`fnv_ui::input`
+  reads it through `targets()`, so the key path adds nothing of its own).
 - [documented: Input] The controller's traits `xbuttona` `xbuttonb` `xbuttonx`
   `xbuttony` `xbuttonlt` `xbuttonrt` `xbuttonlb` `xbuttonrb` `xbuttonstart`, and `xup`
   `xdown` `xleft` `xright`, which the arrow keys press too; the stick buttons are
