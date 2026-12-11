@@ -372,7 +372,7 @@ pub struct App {
     plugin_ticks: HashMap<String, HashSet<String>>,
     /// The mod list before the last drag.
     drag_undo: Option<Vec<ModRow>>,
-    /// Mods in the multi-select. Ctrl-click adds one.
+    /// Mods in the multi-select and the anchor a Shift+click range grows from (click, Ctrl+click, Shift+click).
     mod_selected: crate::mod_select::ModSelection,
     /// Plugins in the multi-select. Ctrl-click adds one.
     plugin_selected: HashSet<String>,
@@ -4236,9 +4236,7 @@ impl App {
         let mut winners: Vec<&String> = self.clashes.iter().filter(|(_, notes)| notes.iter().any(|n| n.wins)).map(|(name, _)| name).collect();
         winners.sort_by_key(|m| place(m));
         let only: Option<HashSet<String>> = self.conflicts_selected_only.then(|| {
-            let mut picked = self.mod_selected.selected.clone();
-            picked.extend(self.plugin_only_folder.clone());
-            picked
+            self.mod_selected.selected.clone()
         });
         let mut copied: Option<String> = None;
         egui::ScrollArea::both().id_salt("conflict-rows").auto_shrink([false, false]).show(ui, |ui| {

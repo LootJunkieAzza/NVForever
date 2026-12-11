@@ -1,6 +1,6 @@
 //! The Mods page's selection model: what a click, a Ctrl/Cmd+click, a Shift+click and a
 //! right-click do to the selected mods and the anchor a range grows from. `[design]` The rules
-//! follow the usual list selection of file managers and Mod Organizer 2's mod list.
+//! follow the usual list selection of file managers.
 
 use std::collections::HashSet;
 
