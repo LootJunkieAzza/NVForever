@@ -142,6 +142,15 @@ them correctly.
   `_p` is judged by its header before it is loaded, so a refused one is never decoded or
   uploaded; one in an archive is judged by its own format once decoded [documented:
   `authored.rs` `orm_refusal`, `header_source`].
+- What the engine does with uncompressed members today, uncompressed 24-bit (`R8G8B8`)
+  among them [documented: nvf-assets `texture.rs` `dds_image_unguarded`, test
+  `uncompressed_24_bit_files_load_in_every_role_at_any_size`; `authored/tests.rs`
+  `uncompressed_24_bit_orm_and_normal_maps_apply_and_a_24_bit_height_map_is_refused`]: an
+  `_orm` in one of the colour layouts is drawn (above), at any size; an `_n` in one loads
+  as a three-channel normal map (X, Y, Z in red, green, blue, as BC7, BC1 and BC3 do) with
+  no warning, though the check refuses it; a `_p` in one is refused with one warning, as
+  the check refuses it. The rows of an uncompressed file are packed tight, whatever its
+  width (docs/spec-notes/dds.md §3).
 - [design] `_p` must be **unsigned**: signed BC4 (`BC4_SNORM`, FourCC `BC4S`) is refused,
   by `fnvtool pbr check` (an error) and by the engine (one warning; the rest of an authored
   set still applies). A height runs from 0 (lowest) to 1 (highest); a signed sample below 0
@@ -852,6 +861,21 @@ reflection); computed on the CPU from what the renderer already lights the room 
   the sun.
 - **Falls back** to stage 1's interior content exactly when no lamp reaches the box and the
   box is the default one.
+- **A probe for each room near the eye** [design, #6108]. With the camera's cube alone, every
+  authored surface reflected the room the eye stood in: looking from Hidden Valley's small,
+  lamp-lit corridor (room marker 000E3498) through the door into McNamara's large command
+  room (000E3499), the command room's metal floor and pillars showed the corridor's bright
+  box, and one step in they showed the command room's own dimmer one [observed 2026-12-11,
+  a local metallic set on the war room's textures; the player report of #6108]. In an
+  interior with room markers, the 8 room boxes nearest the eye (0 for a box holding it,
+  within 4096 units; Bevy's reflection probes per view) each get a light probe whose cube
+  is that room's analytic room: its own box, the lamps reaching it, seen from the eye moved
+  into the box (the nearest point of it from outside, the eye itself inside), so a room's
+  reflection does not jump when the eye crosses into it. A fragment inside a probe's box
+  reads that probe's cube, any other the camera's. Same refill steps, worker fills and fades
+  as the camera's cube; chosen by distance, not by view, so turning around makes none.
+  Not under Physical lighting, where the camera's cube is paired with the sky's diffuse cube
+  (`engine/nvforever/src/reflection_sky/room_probes.rs`).
 - **When it is written.** With a room or ground lamps, besides stage 1's steps: the eye moved
   64 units from the last fill, a box moved 32, another set of lamps, a lamp's colour past
   1/128 or its place or radius past 8. Indoors against outdoors, another interior cell,
