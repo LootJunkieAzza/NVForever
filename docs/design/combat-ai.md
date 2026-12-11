@@ -1806,7 +1806,10 @@ its target's chest and its explosion's radius:
 - **Spectators**: anyone else within the blast it would not attack (the player when not
   its target, bystanders) holds its fire, unless Ignore Damaging Spectators or its
   Responsibility is below iAvoidHurtingNonTargetsResponsibility. The setting is in no
-  master; we use 30 [hypothesis].
+  master; the engine's own default is 50 [observed: 2026-12-11, Fallout: New Vegas
+  1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30, unmodified `FalloutNV.esm`,
+  `GetNumericGameSetting iAvoidHurtingNonTargetsResponsibility` = 50.0; #7389], so an
+  actor with the default Responsibility (50) holds its fire around bystanders.
 
 It holds its fire until they are clear and keeps its post. Log: `npc combat: … holds
 fire: … would be caught in its blast at …`.
