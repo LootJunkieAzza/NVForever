@@ -1010,6 +1010,29 @@ provisionally; no hair resolution or morphing change is justified yet.
 Observer check [210](../handoff/observer-checks.md) compares Roy from behind
 and VNovacDoctorMerc2 to distinguish those alternatives [design, #2714].
 
+[observed: 2026-12-12 on main 3ccc21dfd, the model files from `Fallout - Meshes.bsa`
+measured with a throwaway script, nothing kept] Seating plays no part. `headold.nif`
+is skinned to five bones, but the 918 vertices above the head bone's origin (the scalp
+the hair covers) all but 0.7 % take Bip01 Head with a weight of 0.99 or more (the lowest
+0.76), and the hair hangs rigidly from Bip01 Head, so the chair pose and Roy's 40° lean
+move both alike. The difference is in the shapes. Morphed by Roy's FGGS/FGGA, and placed
+at the head bone (hair) and the head shape's own translation (head), the hair's
+vertices stand off the nearest head vertex as follows:
+
+| Head | Hair (NoHat shape, own EGM) | Most standoff | Under the scalp (< -0.1) |
+|---|---|---|---|
+| `headold.nif` (Roy) | `hairbase.nif` (his record's) | 1.01 | 16 % of vertices |
+| `headold.nif` (Roy) | `hairbaseold.nif` | 0.30 | 3.7 % |
+| `headhuman.nif` (Roy's face values) | `hairbase.nif` | 0.30 | 0 % |
+| `headhuman.nif` (Arcade Gannon) | `hairbase.nif` | 0.30 | 0 % |
+
+So `hairbase.nif` is fitted to `headhuman.nif` and `hairbaseold.nif` to `headold.nif`.
+Worn on the old head, the young hair sinks into the scalp in places and stands proud of it
+in others. In the game this looks like a raised cap with scalp showing at its back edge
+(smoke `roy-hair-seated`, frames `roy_hair_front.png` / `roy_hair_talk.png`, with Arcade
+Gannon, seated in the same fort, as the control). The engine draws what the records
+name. Whether the original does the same is still observer check 210.
+
 ## 5. CLI contract
 
 - `fnvtool actor forms <Data> <plugins…> --schema <dir>` → `fnv.actor.forms/1`:
