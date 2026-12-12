@@ -136,8 +136,14 @@ fn sky_shader_validates_with_and_without_premultiply_alpha() {
     for defs in [&[][..], &["PREMULTIPLY_ALPHA", "BLEND_PREMULTIPLIED_ALPHA"][..]] {
         let compiled = compiler.compile("nvforever/sky.wesl", defs);
         assert!(
-            has_fn(&compiled, "tony_inverse_rgb"),
-            "nvforever/sky.wesl {defs:?}: tony_inverse_rgb present in Naga module"
+            has_fn(&compiled, "curve_inverse_rgb"),
+            "nvforever/sky.wesl {defs:?}: curve_inverse_rgb present in Naga module"
+        );
+        assert!(
+            has_fn(&compiled, "is_tone_clipped")
+                && has_fn(&compiled, "agx_inverse")
+                && has_fn(&compiled, "filmic_inverse"),
+            "nvforever/sky.wesl {defs:?}: AgX/Filmic inverse helpers present in Naga module"
         );
         assert!(
             has_fn(&compiled, "eval_physical_sky"),

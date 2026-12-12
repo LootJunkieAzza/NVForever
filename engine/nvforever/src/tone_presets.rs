@@ -789,13 +789,13 @@ impl TonePreset {
     }
 
     /// Built-in opt-in preset: Bevy's AgX curve with neutral grading, for AgX's highlight
-    /// roll-off on the sun and bright light under Physical lighting [design]. The sky's
-    /// display-value colours keep Tony McMapface's inverse under it (lights.rs `ToneCurve`),
-    /// so they shift with the curve (docs/design/tonemapping-presets.md).
+    /// roll-off on the sun and bright light under Physical lighting [design]. Display-value
+    /// sky layers use AgX's matching inverse curve (`lights.rs::active_tone_curve`,
+    /// `tone_input.wesl`) so weather colours stay faithful [design, #7524].
     pub fn agx_neutral_preset() -> Self {
         Self {
             name: AGX_NEUTRAL_NAME.into(),
-            description: Some("AgX curve with neutral grading: softer highlight roll-off. Sky colours shift with the curve.".into()),
+            description: Some("AgX curve with neutral grading: softer highlight roll-off.".into()),
             curve: PresetCurve::AgX,
             ..Self::default_preset()
         }
