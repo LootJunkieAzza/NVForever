@@ -29,6 +29,8 @@
 //! - **Paralysis** ([`Cause::Paralyzed`], `crate::magic_archetypes`): down while a
 //!   Paralysis effect lasts on the actor, the player too; GetKnockedState 1
 //!   (docs/spec-notes/magic-archetypes.md §2).
+//! - An actor flagged No Knockdowns and an Immobile creature are knocked down by nothing,
+//!   and out neither by fatigue nor by paralysis ([`Game::knockout_flags_allow`], #7393).
 //! - SetUnconscious holds a lying actor down until it is cleared (§5).
 //! - The player is knocked down like anyone (§5.4) but never knocked out; enemies may
 //!   still attack it while it lies (`Game::would_attack`).
@@ -313,6 +315,18 @@ impl Game<'_> {
             }
             return self.furniture_use(r).is_none() && self.dialogue.is_none();
         }
+        self.knockout_flags_allow(r)
+    }
+
+    /// Whether `r`'s base flags let it be knocked down or out: no "No Knockdowns" flag
+    /// (its own record's, never a template's) and not an "Immobile" creature
+    /// [documented: GECK wiki PushActorAway notes, Category:NPC Template Data]. A fatigue
+    /// or Paralysis knockout follows them too: in the original a turret flagged Immobile,
+    /// a turret flagged both and a creature flagged No Knockdowns stayed at
+    /// GetKnockedState 0 through Fatigue -30 and through Paralysis 1, where a plain NPC
+    /// went down [observed: #7393's 2026-12-11 capture, FNV 1.4.0.525]. An essential's
+    /// knockout does not ask (not measured) (#7393).
+    pub fn knockout_flags_allow(&self, r: FormId) -> bool {
         self.source_following(r, |_| false).is_some_and(|(id, d)| {
             let no_knockdowns = self.acbs_flag(id, d, crate::actor_values::acbs::NO_KNOCKDOWNS, |d| d.no_knockdowns);
             let immobile = &d.sig == b"CREA" && self.acbs_flag(id, d, crate::actor_values::acbs::IMMOBILE, |d| d.immobile);
@@ -362,9 +376,10 @@ impl Game<'_> {
         crate::functions::actor::damage_fatigue(self, r, amount);
     }
 
-    /// The actor's Fatigue was lowered: at 0 or less it is knocked out (cause fatigue).
+    /// The actor's Fatigue was lowered: at 0 or less it is knocked out (cause fatigue),
+    /// unless its flags spare it ([`Game::knockout_flags_allow`]).
     pub fn fatigue_changed(&mut self, r: FormId) {
-        if self.knockout(r).is_some() || r == FormId::PLAYER_REF || self.is_dead(r) {
+        if self.knockout(r).is_some() || r == FormId::PLAYER_REF || self.is_dead(r) || !self.knockout_flags_allow(r) {
             return;
         }
         // Only actors have a Fatigue to run out of.
