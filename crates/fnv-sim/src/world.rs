@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::clock::{self, Calendar};
 use crate::form::{FormId, FormMap};
-use crate::forms::{BaseData, BaseForm, FormStore, ItemKind, LeveledEntry, SPECIAL};
+use crate::forms::{BaseData, FormStore, ItemKind, LeveledEntry, SPECIAL};
 use crate::inventory::{unequipped, Extra, Inventory, Pick};
 use crate::leveled::{self, LeveledError};
 use crate::refs::{EnableParent, PlacedHot, PlacedRef, RefTable};
@@ -745,6 +745,9 @@ pub struct World<'a> {
     /// answers [`SimError::Deleted`]; their FormIDs are never given again
     /// (`next_dynamic` only goes up).
     deleted_created: BTreeMap<FormId, FormId>,
+    /// Created references whose state is persisted by an owning subsystem instead.
+    /// Retired IDs stay here until this world is dropped, so tombstones are excluded too.
+    transient_refs: BTreeSet<FormId>,
     /// Counts lock changes ([`World::lock`], [`World::unlock`]) so the AI can bring its
     /// nav graph's door locks in line when one changed ([`World::lock_serial`]). Not
     /// saved: every world made (a new or a restored one) starts from a number no other
@@ -850,6 +853,7 @@ impl<'a> World<'a> {
             ref_levels: BTreeMap::new(),
             death_items: BTreeMap::new(),
             deleted_created: BTreeMap::new(),
+            transient_refs: BTreeSet::new(),
             lock_serial: serial,
             presence_serial: serial,
             presence_epoch: serial,
@@ -1294,7 +1298,7 @@ impl<'a> World<'a> {
     /// The items [`World::equip_default`] equips from `inv` (armour, then the weapon);
     /// `None` when `inventory_source` is no actor base.
     fn default_choice(&self, inventory_source: FormId, inv: &Inventory) -> Option<Vec<FormId>> {
-        if !matches!(self.forms.get(inventory_source).map(|b| &b.data), Some(BaseData::Actor(_))) {
+        if !matches!(self.forms.get(inventory_source).as_deref().map(|b| &b.data), Some(BaseData::Actor(_))) {
             return None;
         }
         // Carried order is the inventory's order (FormID order here; the engine uses the
@@ -1451,7 +1455,10 @@ impl<'a> World<'a> {
     /// session `SetContainerRespawns` overrides before the authored `CONT` record; `false`
     /// for non-containers.
     pub fn container_respawns(&self, base: FormId) -> bool {
-        let Some(BaseData::Container(c)) = self.forms.get(base).map(|b| &b.data) else {
+        let Some(form) = self.forms.get(base) else {
+            return false;
+        };
+        let BaseData::Container(c) = &form.data else {
             return false;
         };
         self.container_respawns.get(&base).copied().unwrap_or(c.respawns)
@@ -1460,7 +1467,7 @@ impl<'a> World<'a> {
     /// `SetContainerRespawns flag [container]`: override `base`'s Respawns flag for the
     /// current session when `base` is a `CONT` record; ignored for non-containers.
     pub fn set_container_respawns(&mut self, base: FormId, respawns: bool) {
-        if matches!(self.forms.get(base).map(|b| &b.data), Some(BaseData::Container(_))) {
+        if matches!(self.forms.get(base).as_deref().map(|b| &b.data), Some(BaseData::Container(_))) {
             self.container_respawns.insert(base, respawns);
         }
     }
@@ -1532,7 +1539,7 @@ impl<'a> World<'a> {
 
     /// Resolve `item` to its authored [`crate::forms::Item`] record, following
     /// `TempCloneForm` item aliases registered with [`World::add_clone_item`].
-    pub fn resolve_item(&self, item: FormId) -> Option<&crate::forms::Item> {
+    pub fn resolve_item(&self, item: FormId) -> Option<crate::forms::ItemRef<'_>> {
         self.forms.item(item).or_else(|| self.clone_items.get(&item).and_then(|o| self.forms.item(*o)))
     }
 
@@ -1867,7 +1874,7 @@ impl<'a> World<'a> {
     pub fn base_entries(&self, base: FormId) -> Option<Vec<crate::forms::Entry>> {
         match self.base_edits.get(&base) {
             Some(e) => Some(e.clone()),
-            None => self.forms.entries(base).map(<[_]>::to_vec),
+            None => self.forms.entries(base).as_deref().map(<[_]>::to_vec),
         }
     }
 
@@ -2249,7 +2256,7 @@ impl<'a> World<'a> {
             }
             None => self.initial_base(actor)?,
         };
-        match self.forms.get(base).map(|b| &b.data) {
+        match self.forms.get(base).as_deref().map(|b| &b.data) {
             Some(BaseData::Actor(a)) => a.attributes.map(|a| a[idx] as f32).ok_or(SimError::NoActorValues(actor)),
             _ => Err(SimError::NoActorValues(actor)),
         }
@@ -2953,6 +2960,20 @@ impl<'a> World<'a> {
         self.put_new(id, base, cell, pos, rot, count)
     }
 
+    /// Exclude a created reference from generic snapshots when its owner saves it separately.
+    pub fn mark_transient_reference(&mut self, id: FormId) -> Result<(), SimError> {
+        if !id.is_dynamic() || !self.refs.contains_key(&id) {
+            return Err(SimError::UnknownRef(id));
+        }
+        self.transient_refs.insert(id);
+        Ok(())
+    }
+
+    /// Whether this world owns the marked transient reference.
+    pub fn is_transient_reference(&self, id: FormId) -> bool {
+        self.transient_refs.contains(&id)
+    }
+
     /// [`World::place`] under a dynamic FormID the caller chooses, which no reference
     /// has: a co-op guest's copy of a reference the host's game created, under the host's
     /// number, so the two games name it alike [design]. The dynamic counter is left as it
@@ -3035,7 +3056,7 @@ impl<'a> World<'a> {
 
     /// Definition used for activation and targeting. An admitted MISC alias borrows
     /// its original's item metadata while the reference keeps the alias as its base.
-    pub fn activation_base(&self, base: FormId) -> Option<&BaseForm> {
+    pub fn activation_base(&self, base: FormId) -> Option<crate::forms::FormRef<'_>> {
         self.forms.get(self.activation_base_id(base))
     }
 
@@ -3215,7 +3236,7 @@ impl<'a> World<'a> {
         self.get(actor)?;
         let t = self.get(target)?.clone();
         let base = self.forms.get(self.activation_base_id(t.base));
-        let script = base.and_then(|b| b.script);
+        let script = base.as_ref().and_then(|b| b.script);
         let done = |outcome, unlocked_with| Activation { outcome, unlocked_with, script };
         // Scripted activation of an item gives its stack on every call, whether the
         // reference was already taken or is disabled, and leaves the reference's enabled
@@ -3223,12 +3244,12 @@ impl<'a> World<'a> {
         // reference activated three times gave 1, 2, 3 stimpaks; a hand-taken one gave
         // another; a never-taken cap disabled with `Disable` still gave a cap and stayed
         // disabled; GetDisabled and GetParentCell do not change after a pick-up]
-        if let Some(BaseData::Item(it)) = base.map(|b| &b.data) {
+        if let Some(BaseData::Item(it)) = base.as_deref().map(|b| &b.data) {
             // A non-playable weapon or ammo lying in the world cannot be picked up
             // [documented: GECK wiki "Unplayable Items"; scripted activation is not
             // covered there and still gives it, hypothesis].
             if !scripted && self.effective_non_playable(t.base) && matches!(it.kind, ItemKind::Weapon | ItemKind::Ammo) {
-                return Ok(done(Outcome::NoDefault { sig: base.map(|b| String::from_utf8_lossy(&b.sig).into_owned()).unwrap_or_default() }, None));
+                return Ok(done(Outcome::NoDefault { sig: base.as_ref().map(|b| String::from_utf8_lossy(&b.sig).into_owned()).unwrap_or_default() }, None));
             }
             // A placed book flagged "Can't be Taken" stays where it is (skill-books.md
             // §4) [hypothesis: by the flag's name; the GECK wiki Book page calls the flag
@@ -3356,15 +3377,16 @@ impl<'a> World<'a> {
     pub fn snapshot(&self) -> Snapshot {
         let gone = |id: &FormId, s: &RefState| id.is_dynamic() && s.deleted();
         let mut deleted_created = self.deleted_created.clone();
-        deleted_created.extend(self.created().filter(|(id, s)| gone(id, s)).map(|(id, s)| (id, s.base)));
-        let kept = |id: &FormId| !deleted_created.contains_key(id);
+        deleted_created.retain(|id, _| !self.transient_refs.contains(id));
+        deleted_created.extend(self.created().filter(|(id, s)| !self.transient_refs.contains(id) && gone(id, s)).map(|(id, s)| (id, s.base)));
+        let kept = |id: &FormId| !self.transient_refs.contains(id) && !deleted_created.contains_key(id);
         let (clock_hour, clock_days_passed) = self.fine_clock.saved();
         Snapshot {
             format: SNAPSHOT_FORMAT.into(),
             config: self.cfg,
             rng_word_pos: self.rng.get_word_pos().to_string(),
             next_dynamic: self.next_dynamic,
-            refs: self.refs.iter().filter(|(id, s)| !gone(id, s)).map(|(&k, v)| (k, v.clone())).collect(),
+            refs: self.refs.iter().filter(|(id, s)| !self.transient_refs.contains(id) && !gone(id, s)).map(|(&k, v)| (k, v.clone())).collect(),
             globals: self.globals.clone(),
             clock_hour,
             clock_days_passed,
@@ -3378,8 +3400,8 @@ impl<'a> World<'a> {
             // The same `kept` set as the references: a pruned one keeps no source.
             created_inventory_sources: self.created_inventory_sources.iter().filter(|(id, _)| kept(id) && self.refs.contains_key(id)).map(|(&k, &v)| (k, v)).collect(),
             power_armor_training: self.power_armor_training,
-            carry_bonus: self.carry_bonus.clone(),
-            weight_rules: self.weight_rules.clone(),
+            carry_bonus: self.carry_bonus.iter().filter(|(id, _)| !self.transient_refs.contains(id)).map(|(&k, &v)| (k, v)).collect(),
+            weight_rules: self.weight_rules.iter().filter(|(id, _)| !self.transient_refs.contains(id)).map(|(&k, &v)| (k, v)).collect(),
             default_open: self.default_open.iter().filter(|(id, _)| kept(id)).map(|(&k, &v)| (k, v)).collect(),
             deleted_created,
         }

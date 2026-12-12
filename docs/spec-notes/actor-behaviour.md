@@ -227,6 +227,9 @@ reading and the Fallout Wiki's 0.8 / 1.2 table are reversed (§2.1).
 
 [observed: captures run15b_t1 and run15b_t2, 2026-11-15] `SetRestrained 1` on a
 combatant ended combat (IsInCombat 0 from the next sample), as `tcai` did.
+NVForever ends it at the next settling (`Game::settle_awareness`, as for a
+combat-disabled actor): its targets, alarms and its own StartCombat orders go; an
+order against a restrained target stays (#7362).
 GetDetectionValue read -100 for a detector in combat without line of sight.
 These captures did not time detection loss or the search after breaking sight.
 

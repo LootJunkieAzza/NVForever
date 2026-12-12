@@ -361,7 +361,7 @@ pub const SECTIONS: &[Section] = &[
     section("Graphics", Some("Shadows"), &["sun-shadows", "shadow-filter", "shadow-resolution", "shadow-distance", "fine-shadows", "cloud-shadows", "terrain-shadows", "light-shadows"]),
     section("Graphics", Some("Lighting and Effects"), &["ambient-occlusion", "volumetric-clouds", "light-shafts", "heat-haze", "desert-haze", "volumetric-light", "volumetric-light-strength", "aerial-perspective", "night-sky-detail", "physical-pbr", "subsurface-scattering", "ssgi", "rt-bounce-light", "rt-bounce-look", "rt-lamp-shadows", "tonemap-preset", "bloom", "grade", "glow", "eye-adaptation", "neon-glow"]),
     section("Graphics", Some("Water"), &["water-reflections", "water-mirror", "water-effects"]),
-    section("Graphics", Some("Detail and Distance"), &["distant-lod", "full-detail", "distant-objects", "grass", "anisotropic", "authored-materials", "authored-reflections", "terrain-height-blend", "terrain-anti-tiling", "terrain-parallax", "terrain-parallax-depth", "mesh-terrain-blend", "occlusion-culling", "smooth-terrain", "decal-limit", "object-distance", "actor-distance", "item-distance", "grass-distance", "tree-distance", "distant-lights"]),
+    section("Graphics", Some("Detail and Distance"), &["distant-lod", "full-detail", "distant-objects", "grass", "anisotropic", "authored-materials", "authored-reflections", "terrain-height-blend", "terrain-anti-tiling", "terrain-parallax", "terrain-parallax-depth", "terrain-parallax-contrast", "mesh-terrain-blend", "occlusion-culling", "smooth-terrain", "decal-limit", "object-distance", "actor-distance", "item-distance", "grass-distance", "tree-distance", "distant-lights"]),
     // NPC diagonal movement beside the other actors' animation rows (#6536).
     section("Graphics", Some("World and Animation"), &["head-tracking", "foot-ik", "npc-diagonal-movement", "sky-clock"]),
     // The owner's own layout of the movement work (tech/movement-inertia, 2026-11-15).
@@ -1192,6 +1192,10 @@ pub const NEEDS: &[(&str, &str, &str)] = &[
     // `parallax_depth_status`).
     ("terrain-parallax-depth", "authored-materials", "Needs Authored Materials."),
     ("terrain-parallax-depth", "terrain-parallax", "Needs Terrain Parallax."),
+    // #7403: the contrast of the terrain parallax likewise (nvforever settings.rs uses
+    // `parallax_depth_status` for it too).
+    ("terrain-parallax-contrast", "authored-materials", "Needs Authored Materials."),
+    ("terrain-parallax-contrast", "terrain-parallax", "Needs Terrain Parallax."),
     // #3014: the distant objects stand where the distant LOD's blocks leave gaps.
     ("distant-objects", "distant-lod", "Needs Distant terrain and objects."),
     ("tree-distance", "distant-lod", "Needs Distant terrain and objects."),
@@ -1354,6 +1358,7 @@ pub const NEEDS_CHOICE: &[(&str, &str, &[&str], &str)] = &[
     // its own rule, nvforever settings.rs `parallax_status`).
     ("terrain-parallax", "terrain-anti-tiling", &["Off"], "Not with Terrain anti-tiling."),
     ("terrain-parallax-depth", "terrain-anti-tiling", &["Off"], "Not with Terrain anti-tiling."),
+    ("terrain-parallax-contrast", "terrain-anti-tiling", &["Off"], "Not with Terrain anti-tiling."),
     // The presenter cannot run with frame generation (its presenter owns the stand-ins) or
     // latency reduction (whose markers describe the render thread's own present);
     // deferred_present.rs keeps both off whatever the row says. "Off" here is the parent's
