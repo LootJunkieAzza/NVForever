@@ -104,6 +104,14 @@ pub struct ImageSpaceGrade {
     /// Photo mode's lens blur (`crate::bokeh`): the aperture (0 off, to 1), the focus
     /// (game units along the view), the largest disc (a part of the screen height).
     pub bokeh: Vec4,
+    /// Code Mods 0.2 post-process overrides: x chromatic aberration (0..1),
+    /// y night-vision grade intensity (0..1), z/w reserved (all 0 when inactive).
+    pub codemod: Vec4,
+    /// The part of the scene depth's width and height the main passes drew into (x, y):
+    /// 1 without an upscaler, the render size over the picture's with one, where the depth
+    /// texture has the picture's size and only its top-left part is drawn. Set in the render
+    /// world ([`depth_part`]); the blur passes read the depth through it.
+    pub depth_part: Vec4,
 }
 
 /// VATS mode's grade for the interface's colour `rgb` (the settings page's HUD colour):
@@ -144,6 +152,8 @@ impl Default for ImageSpaceGrade {
             reproject: Mat4::IDENTITY,
             photo: Vec4::ZERO,
             bokeh: Vec4::ZERO,
+            codemod: Vec4::ZERO,
+            depth_part: Vec4::ONE,
         }
     }
 }
@@ -198,6 +208,9 @@ pub struct ScreenModifiers {
     dof_shown: String,
     /// The motion blur logged last.
     motion_shown: String,
+    /// What held the screen black when it was logged last ([`black_text`]); `None` while
+    /// the picture is not black.
+    black_shown: Option<String>,
     /// The HDR values on the screen now: the image space's (with the weather's adapters)
     /// and the same with the modifiers on it ([`ScreenModifiers::hdr_ratio`]).
     hdr: Option<(Hdr, Hdr)>,
@@ -336,6 +349,7 @@ impl Plugin for ImageSpacePlugin {
         render_app
             .add_systems(RenderStartup, init_blur)
             .add_systems(Render, prepare_blur.in_set(RenderSystems::Prepare))
+            .add_systems(Render, depth_part.in_set(RenderSystems::PrepareViews))
             .add_systems(Core3d, blur_pass.in_set(Core3dSystems::PostProcess).after(tonemapping).after(bevy::anti_alias::fxaa::fxaa).after(bevy::anti_alias::smaa::smaa).before(fullscreen_material_system::<ImageSpaceGrade>));
     }
 }
@@ -631,6 +645,38 @@ pub(crate) fn black_over(fade: [f32; 4], f: f32) -> [f32; 4] {
     [fade[0] * keep, fade[1] * keep, fade[2] * keep, covered]
 }
 
+/// How near the grade must come to black to count as a black screen in [`black_text`].
+const BLACK_WITHIN: f32 = 0.01;
+
+/// What holds the screen black, for the log line "screen black: …" (issue #7220: a player
+/// reported a black screen that a log could not explain): `None` when the picture is not
+/// black, that is the fade (`ImageSpaceGrade::fade`) does not cover it in black and the
+/// grade's brightness is above nothing. Otherwise the sources it knows that are on: the
+/// modifiers on the screen (`modifiers`, asked only when black; their own fade or
+/// brightness, as MQ08AllBlackedOutISFX's Cinematic Brightness Mult 0), the sleep fade, the
+/// death camera's black, and with none of them the image space's own brightness.
+fn black_text(fade: [f32; 4], brightness: f32, modifiers: impl FnOnce() -> Vec<String>, sleep: f32, death: f32) -> Option<String> {
+    // The picture goes towards the fade colour by the fade's amount: black when that colour
+    // adds nothing and either the fade covers it all or the picture under it is dark.
+    let faded = fade[3] >= 1.0 - BLACK_WITHIN;
+    let dark = brightness <= BLACK_WITHIN;
+    let colour = fade[..3].iter().fold(0.0f32, |m, c| m.max(*c)) * fade[3].clamp(0.0, 1.0);
+    if colour > BLACK_WITHIN || (!faded && !dark) {
+        return None;
+    }
+    let mut held: Vec<String> = modifiers().into_iter().map(|m| format!("image space modifier {m}")).collect();
+    if sleep > 0.0 {
+        held.push(format!("the sleep fade ({sleep:.2})"));
+    }
+    if death > 0.0 {
+        held.push(format!("the death camera ({death:.2})"));
+    }
+    if held.is_empty() {
+        held.push(if dark { format!("the image space's own brightness ({brightness:.2})") } else { "a fade with no source known".to_string() });
+    }
+    Some(format!("held by {}", held.join(", ")))
+}
+
 /// Base cinematic grade used before applying active `IMAD` modifiers. Under Physical
 /// lighting outdoors the weather's brightness is set aside: the physical sun, sky and
 /// exposure already set how bright the scene is, and the clear weather's 1.30 on top of
@@ -680,7 +726,7 @@ pub(crate) fn update_grade(
         Option<Res<crate::death_cam::DeathCam>>,
         Option<Res<nvf_play::vats_mode::VatsMode>>,
     ),
-    (sim, aim, wheel, talk, creator, photo, tone_presets): (
+    (sim, aim, wheel, talk, creator, photo, tone_presets, codemod_vfx): (
         Option<Res<nvf_play::sim::SimState>>,
         Option<Res<nvf_play::aim_zoom::AimZoom>>,
         Option<Res<nvf_play::weapon_wheel::WeaponWheel>>,
@@ -688,6 +734,7 @@ pub(crate) fn update_grade(
         Option<Res<nvf_play::creator::CreatorMenu>>,
         Option<Res<nvf_play::photo_mode::PhotoMode>>,
         Option<Res<crate::tone_presets::TonePresets>>,
+        Option<Res<crate::codemod_vfx::CodemodVfxState>>,
     ),
     mut mods: ResMut<ScreenModifiers>,
     mut grades: Query<(&mut ImageSpaceGrade, Has<LensGrade>)>,
@@ -716,11 +763,13 @@ pub(crate) fn update_grade(
     // Sleeping fades the world to black under the menu (`nvf_play::wait`), and the dead
     // player's screen goes black (`death_cam.rs`): black over whatever fade is on the
     // screen already.
-    if let Some(f) = sleep.map(|s| s.0).filter(|f| *f > 0.0) {
-        effect.fade = black_over(effect.fade, f);
+    let sleep_black = sleep.map_or(0.0, |s| s.0);
+    let death_black = death.as_deref().map_or(0.0, |d| d.black());
+    if sleep_black > 0.0 {
+        effect.fade = black_over(effect.fade, sleep_black);
     }
-    if let Some(f) = death.as_deref().map(|d| d.black()).filter(|f| *f > 0.0) {
-        effect.fade = black_over(effect.fade, f);
+    if death_black > 0.0 {
+        effect.fade = black_over(effect.fade, death_black);
     }
     if forms != mods.shown {
         if let Some(w) = &world {
@@ -822,7 +871,55 @@ pub(crate) fn update_grade(
             photo.as_deref().map_or([0.0; 4], |p| p.finish()),
         ),
         bokeh,
+        codemod: Vec4::ZERO,
+        depth_part: Vec4::ONE,
     };
+    let g = if let Some(p) = codemod_vfx.as_deref().and_then(|v| v.resolved_post) {
+        let mut g = g;
+        if let Some(vig) = p.vignette_intensity {
+            g.photo.y = (g.photo.y + vig).clamp(0.0, 1.0);
+        }
+        if let Some(ca) = p.chromatic_aberration {
+            g.codemod.x = ca.clamp(0.0, 1.0);
+        }
+        if let Some(rb) = p.radial_blur_intensity {
+            g.radial.x = g.radial.x.max(rb * 5.0);
+            if g.radial.y == 0.0 {
+                g.radial.y = 0.5;
+            }
+            if g.radial.z == 0.0 {
+                g.radial.z = 0.25;
+            }
+        }
+        if let Some(tint) = p.grade_tint {
+            g.tint = Vec4::new(tint[0], tint[1], tint[2], g.tint.w.max(0.35));
+        }
+        if let Some(sat) = p.saturation {
+            g.saturation *= sat;
+        }
+        if let Some(con) = p.contrast {
+            g.contrast *= con;
+        }
+        if let Some(nv) = p.night_vision_intensity {
+            g.codemod.y = nv.clamp(0.0, 1.0);
+        }
+        g
+    } else {
+        g
+    };
+    // A black screen says what holds it (issue #7220), once as it goes black, again when
+    // that changes, and once as it clears.
+    let held = black_text(g.fade.to_array(), g.brightness, || match &world {
+        Some(w) => forms.iter().map(|&f| mods.record(w, f).map_or_else(|| format!("{f:#010x}"), |m| m.edid.clone())).collect(),
+        None => Vec::new(),
+    }, sleep_black, death_black);
+    if held != mods.black_shown {
+        match &held {
+            Some(t) => info!("screen black: {t}"),
+            None => info!("screen black: no longer"),
+        }
+        mods.black_shown = held;
+    }
     // A 3D scope's lens: a neutral grade with only the lens's modifiers on it.
     let lens = match &world {
         Some(w) if !mods.lens_held.is_empty() => {
@@ -942,6 +1039,29 @@ fn init_blur(mut commands: Commands, device: Res<RenderDevice>, assets: Res<Asse
         ..default()
     };
     commands.insert_resource(BlurPipelines { layouts: [single, multi], sampler, base, by_format: HashMap::default() });
+}
+
+/// The share of the picture the main passes draw ([`ImageSpaceGrade::depth_part`]): the
+/// upscaler's render size over the picture's size, each way; 1 where either is unknown.
+fn depth_share(render: Option<UVec2>, picture: Option<UVec2>) -> Vec2 {
+    match (render, picture) {
+        (Some(r), Some(p)) if p.x > 0 && p.y > 0 => (r.as_vec2() / p.as_vec2()).clamp(Vec2::splat(1.0 / 64.0), Vec2::ONE),
+        _ => Vec2::ONE,
+    }
+}
+
+/// Tells each graded view's blur passes which part of the scene depth is drawn. With an
+/// upscaler the main passes draw at the render size into the top-left of a depth texture
+/// that has the picture's size, and the blur runs on the upscaled picture: reading the depth
+/// across the whole texture kept sharp only what lay in that part of the screen, so the
+/// Pip-Boy's screen was blurred outside a rectangle from the top-left corner
+/// [observed: FSR Quality, the sharp rectangle two thirds of the screen each way]. Before
+/// the uniforms are written.
+fn depth_part(mut views: Query<(&mut ImageSpaceGrade, &bevy::render::camera::ExtractedCamera, Option<&bevy::camera::MainPassResolutionOverride>)>) {
+    for (mut grade, camera, render) in &mut views {
+        let share = depth_share(render.map(|r| r.0), camera.physical_target_size);
+        grade.depth_part = Vec4::new(share.x, share.y, 0.0, 0.0);
+    }
 }
 
 fn prepare_blur(
@@ -1068,8 +1188,23 @@ pub(crate) fn blur_pass(
 
 #[cfg(test)]
 mod tests {
-    use super::{black_over, bokeh_text, dof_text, effective_grade_base, engine_dof, motion_blur, motion_frames, tile_menu_blur, tile_menu_blur_text, DofSettings, Hdr, ImageSpaceGrade, LensGrade, TileMenuBlur, MOTION_EXPOSURE, PIPBOY_BLUR, TALK_DOF_DISTANCE, TALK_DOF_RANGE, TALK_DOF_STRENGTH, WAIT_MENU_BLUR};
+    use super::{black_over, black_text, bokeh_text, dof_text, effective_grade_base, engine_dof, motion_blur, motion_frames, tile_menu_blur, tile_menu_blur_text, DofSettings, Hdr, ImageSpaceGrade, LensGrade, TileMenuBlur, MOTION_EXPOSURE, PIPBOY_BLUR, TALK_DOF_DISTANCE, TALK_DOF_RANGE, TALK_DOF_STRENGTH, WAIT_MENU_BLUR};
     use bevy::prelude::*;
+
+    /// The blur passes read the depth from the part the main passes drew: all of it without an
+    /// upscaler, the render size's share of the picture with one (FSR Quality: two thirds).
+    #[test]
+    fn the_scene_depth_is_read_from_the_part_the_upscaler_draws() {
+        use super::depth_share;
+        assert_eq!(depth_share(None, Some(UVec2::new(2560, 1440))), Vec2::ONE);
+        assert_eq!(depth_share(Some(UVec2::new(1280, 720)), None), Vec2::ONE);
+        assert_eq!(depth_share(Some(UVec2::new(1280, 720)), Some(UVec2::ZERO)), Vec2::ONE);
+        let quality = depth_share(Some(UVec2::new(1707, 960)), Some(UVec2::new(2560, 1440)));
+        assert!((quality.x - 1707.0 / 2560.0).abs() < 1e-6 && (quality.y - 2.0 / 3.0).abs() < 1e-6, "{quality}");
+        // Never more than the whole texture.
+        assert_eq!(depth_share(Some(UVec2::new(4000, 3000)), Some(UVec2::new(2560, 1440))), Vec2::ONE);
+        assert_eq!(ImageSpaceGrade::default().depth_part, Vec4::ONE);
+    }
 
     /// What `update_grade` writes this frame: the screen's own blur and what stays sharp.
     /// (`update_grade` itself needs a `SkyState`, which only `WorldData` builds; the smoke
@@ -1285,6 +1420,26 @@ mod tests {
         // Half black over a half white fade: three quarters covered, a third of it white.
         let [r, _, _, a] = black_over([1.0, 1.0, 1.0, 0.5], 0.5);
         assert!((a - 0.75).abs() < 1e-6 && (r - 1.0 / 3.0).abs() < 1e-6, "{r} {a}");
+    }
+
+    #[test]
+    fn a_black_screen_names_what_holds_it() {
+        let none = || -> Vec<String> { panic!("the modifiers are asked only when the screen is black") };
+        // Not black: a half fade, a white fade, a dim grade.
+        assert_eq!(black_text([0.0, 0.0, 0.0, 0.5], 1.0, none, 0.0, 0.0), None);
+        assert_eq!(black_text([1.0, 1.0, 1.0, 1.0], 1.0, none, 0.0, 0.0), None);
+        assert_eq!(black_text([0.0; 4], 0.2, none, 0.0, 0.0), None);
+        // A new game's opening: WhiteISFX's white fade over MQ08AllBlackedOutISFX's dark.
+        assert_eq!(black_text([1.0, 1.0, 1.0, 1.0], 0.0, none, 0.0, 0.0), None);
+        // MQ08AllBlackedOutISFX: no fade, Cinematic Brightness Mult 0.
+        let mq08 = || vec!["MQ08AllBlackedOutISFX".to_string()];
+        assert_eq!(black_text([0.0; 4], 0.0, mq08, 0.0, 0.0).as_deref(), Some("held by image space modifier MQ08AllBlackedOutISFX"));
+        // A fade to black with the sleep fade on it, and the death camera's black alone.
+        assert_eq!(black_text([0.0, 0.0, 0.0, 1.0], 1.0, Vec::new, 1.0, 0.0).as_deref(), Some("held by the sleep fade (1.00)"));
+        assert_eq!(black_text([0.0, 0.0, 0.0, 1.0], 1.0, Vec::new, 0.0, 1.0).as_deref(), Some("held by the death camera (1.00)"));
+        // Nothing known on: the grade's own brightness, or a fade from nowhere.
+        assert_eq!(black_text([0.0; 4], 0.0, Vec::new, 0.0, 0.0).as_deref(), Some("held by the image space's own brightness (0.00)"));
+        assert_eq!(black_text([0.0, 0.0, 0.0, 1.0], 1.0, Vec::new, 0.0, 0.0).as_deref(), Some("held by a fade with no source known"));
     }
 
     #[test]
