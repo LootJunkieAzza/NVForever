@@ -183,7 +183,9 @@ the unknown opcode 0x127C) decodes with values only [observed]. The functions an
   carry these codes in source order; no shipped unit names them]; 44 Attack4, 47
   Attack4IS, 50 Attack5, 62 Attack7, 201 JamB, 223 Stagger [observed: the PlayGroup calls
   of Project Nevada 2.5's and Unofficial Patch NVSE Plus 1.7.3's compiled scripts beside
-  their source, each name with one code in every unit that has it]).
+  their source, each name with one code in every unit that has it]; 167 PipBoy, 178
+  PipBoyChild [documented: xEdit wbDefinitionsCommon.pas wbAttackAnimationEnum], matching
+  `schemas/fnv/gameplay.json`'s `AttackAnimation`).
 - **enum, form type**: GetIsObjectType's parameter, stored as an animation group is
   (xEdit's `ptFormType`). 27 Container [observed: Project Nevada - Core.esm 2.5,
   `obj.GetIsObjectType Container` compiled to `B1 11 04 00 01 00 1B 00`; no shipped unit
@@ -650,9 +652,21 @@ in the 5C captures (layer5-captures.md §5) unless tagged:
   ```
 
   Applying the observed result to other Start Game Enabled quests, including the
-  installed MCM quest in #3916, remains [hypothesis]. NVForever leaves a stopped Start
-  Game Enabled quest stopped on reset [design]. Original-game behavior for that case
-  remains open in the
+  installed MCM quest in #3916, remains [hypothesis]. A stopped Start Game Enabled quest
+  runs again after an external reset, in NVForever (`functions::quest::reset_quest`) as in
+  the original
+  [observed: capture o36e_reset_stopped_3916, 2026-12-06, from `coc
+  GSProspectorSaloonInterior`]: `StopQuest` on `VDeadSea` and `VFreeformGoodsprings`
+  read 0 at once, 2 and 62 loops later; an external `ResetQuest` on each then read 1
+  immediately, and 2, 62 and 362 loops later.
+
+  ```text
+  PROBE|r1_stopped_f62|vdeadsea=0 vffgs=0
+  PROBE|r2_reset_imm|vdeadsea=1 vffgs=1
+  PROBE|r3_after_f362|vdeadsea=1 vffgs=1
+  ```
+
+  The MCM case stays open in the
   [external reset observer check](../handoff/observer-checks/3916-external-reset-quest.md).
   MCM Extender's
   `OnPauseMenuClose.gek` resets the Start Game Enabled quest `MCM` (`docs/spec-notes/mcm.md`
@@ -706,7 +720,9 @@ in the 5C captures (layer5-captures.md §5) unless tagged:
   and `ptVATSValueParam` are integers; actor values, sex, axis, misc stats, menu modes and
   the other enumerations are codes [documented: xEdit types; the reading is ours].
 - Run on: Subject, Target, Reference (the stored reference), Combat Target (none until
-  Layer 6), Linked Reference (the subject's `XLKR`) [documented: xEdit].
+  Layer 6), Linked Reference (the subject's `XLKR`) [documented: xEdit]; a link
+  SetLinkedReference set comes first (`Game::linked_ref`) [hypothesis: as GetLinkedRef,
+  which jip-n7 observed reading that link; conditions were not probed] (#7058).
 - Chaining: a condition with the OR flag joins the next; the OR groups are joined with
   AND, so **OR binds tighter than AND** [observed: GoodspringsFleePackage's `A OR B, C`
   and SunnySmilesStayAtCurrentLocation's `D, Q, S45 OR S40 OR S20` chose as `(A OR B)
@@ -1131,6 +1147,29 @@ archetypes are Layer 6. In the intro walk-through the concussion spell (PlayerCo
 CastImmediateOnSelf) now starts its Concussion effect; its second effect's condition
 (PerceptionCondition ≤ 0) fails, so it does not start.
 
+[observed: `quest_self_cast_timing.steps.json`, Fallout: New Vegas 1.4.0.525, xNVSE 6.4.9, JIP LN 57.30;
+two runs on 2026-12-11 from a staged vanilla test save in Doc Mitchell's house
+with only FalloutNV.esm and the authored observer fixture active] In quest
+`GameMode`, the effect did not start on the line after the cast. It read
+marker 2 and had started by the next quest tick. The second block's readout
+stayed at its -1 sentinel. In two follow-up runs with the same staged save,
+the second block recorded zero starts and wrote marker 5. The effect started
+once and read marker 5, which the next quest tick also read. The follow-up uses
+the same capture job with [`quest_game_mode_boundary.gek`](../../tools/capture/jobs/v11/quest_game_mode_boundary.gek).
+In quest `MenuMode` with a message box open, the start count stayed at 0
+through 120 capture loops. After dismissal and return to gameplay the count
+was 1 and the effect read the marker 4 written after the cast.
+The capture job is
+[`quest_self_cast_timing.steps.json`](../../tools/capture/jobs/v11/quest_self_cast_timing.steps.json).
+See the [fixture build and replay instructions](../../tools/capture/jobs/v11/quest_self_cast_observer.md)
+and the [recorded results](https://github.com/jojokengly/NVForever/tree/432bda03eaf0c6fd5b683e8e87eda45eff7b0b88).
+
+[design, #5470] NVForever applies direct quest `GameMode` player self-casts
+after the quest finishes its `GameMode` pass. For direct quest `MenuMode` player self-casts made under a
+message box, queue the casts in call order and apply them on the first gameplay
+frame that can accept them. The queue belongs to the running game. Other
+call sites apply the cast during the call.
+
 **Objects.** PlaceAtMe creates references with fnv-sim's `World::place` at the caller's
 cell and position with its angles [documented: catalogue notes; the distance and
 direction arguments do nothing, documented bug]: an inventory item as one reference
@@ -1281,7 +1320,10 @@ at random, Say Once a Day), and a response is timed in one place
   so a chain of SayTo of one topic from end scripts says a new line each time. A
   difference: o30 saw IsTalking stay on about 4.9 s after a line's file ended; here it
   ends with the line. A speaker that is disabled,
-  deleted or dead stops its line [hypothesis]. IsTalking is 1 while a line is said.
+  deleted or dead stops its line [hypothesis]; a script's Say or SayTo on such a speaker
+  (a Death line of a dead one aside) starts no line, spends no Say Once and runs no result
+  script, and a refused SayTo's SayToDone still runs (#7075) [hypothesis]. IsTalking is 1
+  while a line is said.
 - A Say or SayTo on a speaker already talking takes over at once, for the same topic or
   another: nothing is queued and the call is not ignored [observed: campaigns o30_say,
   o30b_say, 2026-11-14 (#1858 batch o30), the Strip Gatekeeper VFSSecuritronGreeterREF with
@@ -1613,3 +1655,7 @@ and Trudy's lines in the VCG02 / VCG03 part are still `say_info` / `say_first` i
 - **Calendar globals, `GetCurrentTime` & `GetDayOfWeek`:** verified start calendar (`2281/9/18, h=12.02, dp=5.50, ts=30.0`), `GetCurrentTime` tracks `GameHour` (`12.02 -> 15.50`), and `GetDayOfWeek` advances modulo 7 (`5, +1=6, +7=5`) [observed: Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30 (5730), 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, read-only console probe `w6d10_19_time_globals_current_time_weekday_and_days_passed` (`tools/capture/nvse/catalogs/wave6d10_world_weather_water_map.json`): `PROBE|w6d10_19_time_globals_current_time_weekday_and_days_passed|gl(2281/9/18,h=12.02,dp=5.50,ts=30.0)|ct=12.02->15.50|dow(5,+1=6,+7=5)|gdp(0=5.501,oct13=5.501,oct19=-0.499,y82=289.501,h15=5.646)`; zero DLL, PDB, or third-party source consulted].
 - **`GetGlobalTimeMultiplier` / `SetGlobalTimeMultiplier` & `RefreshCurrentClimate`:** `GetGlobalTimeMultiplier`/`SetGlobalTimeMultiplier` round-trip (`1.00, 0.50, 2.00`), and `RefreshCurrentClimate` returns `0` (`ref=0`) [observed: Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30 (5730) + JohnnyGuitarNVSE 528, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, read-only console probe `w6d10_20_global_time_mult_session_time_and_moon_phase_edges` (`tools/capture/nvse/catalogs/wave6d10_world_weather_water_map.json`): `PROBE|w6d10_20_global_time_mult_session_time_and_moon_phase_edges|tm(1.00,0.50,2.00)|ref=0|mp(0=2,+3=2,+12=2,inv=2,trq=2)|sess(dt=0.547,gt=1)`; zero DLL, PDB, or third-party source consulted].
 - **`IsInList` / `ListGetFormIndex` / `ListAddForm` / `ListRemoveForm`:** `IsInList` matches a placed `Weap10mmPistol` (`00434F`) reference via its base form in `Repair10mmPistol` (`034232`, `in=1`), whereas `ListGetFormIndex` matches only exact stored forms (`idxB=0, idxR=-1`); calling `ListAddForm` with placed actor ref `DocMitchellREF` (`104C0F`) on `NVLegionBannedList` (`177EDE`) leaves `docIn=0`, `idxD=-1`, and `rem=-1` after `ListRemoveForm` (`doc=0`) [observed: Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, read-only console probe `w6d10_43_isinlist_base_vs_placed_ref_and_listgetformindex` (`tools/capture/nvse/catalogs/wave6d10_world_weather_water_map.json`): `PROBE|w6d10_43_isinlist_base_vs_placed_ref_and_listgetformindex|rep(in=1,idxB=0,idxR=-1)|ban(in0=0,docIn=0,idxD=-1,rem=-1)|doc=0`; zero DLL, PDB, or third-party source consulted].
+
+## Masterless plugin visibility of engine-reserved base forms
+
+- [design] During script compilation in `fnv-script`, plugin 0 definitions with FormIDs below `0x0000_0800` (the engine-reserved range below `fnv_esm::edit::FIRST_OBJECT_ID`, including engine globals such as `GameHour` `0x0000_0038`) remain visible to masterless plugins (plugins with zero `TES4` `MAST` entries) through `LoadOrderIndex::def` and `PluginEnv::local_form`, while plugin 0 forms at or above `0x0000_0800` stay isolated unless declared as a master.

@@ -929,6 +929,13 @@ about 0.1 ms.
    - A first try without the sample mask (depth equality with the old prepass) lost the
      soft edges: grass thinned out and fence wires broke up. That is why the prepass writes
      them.
+   - The equality alone let a cut-out's clear texels through where another surface lies
+     in its plane (its depth in the prepass equals the cut-out's): the Tops' grime drips
+     drew as a black panel (#5823). The main pass now drops a fragment the prepass's mask
+     gives no sample; that fragment's depth test could only pass on such a surface, so the
+     early depth test (no depth is written) still rejects the rest before shading
+     [hypothesis: not measured; observed 2026-12-10: the Tops at night drawn whole, the
+     Prospector Saloon at noon the same to the pixel with and without the drop].
    - On Vulkan it needs the vendored naga's fix (engine/vendor/README.md, "naga"; #2413):
      upstream naga declares the sample mask output as a scalar, which Vulkan forbids, and
      Intel's shader compiler crashed on it.
@@ -1397,7 +1404,12 @@ said. The bench made an INI from the owner's with those values and kept the game
   Novac measured 6.25 ms a frame whatever changed. The GPU's own time (the `gpu time` line:
   the sum of the top-level passes' timestamps) and processor time show a change instead:
   `--log-frame-times` now also logs `cpu time: main thread <m> ms a frame, process <p> ms a
-  frame` (graphics.rs; `profile::thread_cpu_secs`).
+  frame` (graphics.rs; `profile::thread_cpu_secs`), and beside it `cpu time by thread:
+  main <ms>, render <ms>, read pool <ms>, compute <ms>, async compute <ms>, io <ms>,
+  pipelines <ms>, …, other <ms> ms a frame (<n> threads)`: every thread's processor time
+  over the same period, summed by the thread's name (the table is `profile::THREAD_PREFIXES`;
+  Windows through a Toolhelp snapshot, `GetThreadTimes` and `GetThreadDescription`, Linux
+  and Android through `/proc/self/task/*/stat`).
 - **Novac at noon is the one view that is not held**: 7.1-7.7 ms a frame with the GPU at
   5.0-5.5 ms and the main thread at 4.4-4.9 ms of processor time a frame. A `profile` build
   (spans summed over threads, slower than release) put the render thread's
@@ -1685,3 +1697,50 @@ access violation before the first frame (#4951); with it all 29 ran. Frames a se
   on Low at 720p without MSAA, and a loading screen that waits for the world's own pipelines
   longer than 15 s on a slow GPU, would decide whether the game looks broken there.
 - **The GPU device lost above** (once in two launches).
+
+## 15. Blended fragments that draw nothing (#6502, 2026-12-07)
+
+The transparent pass lit, fogged and blended every fragment of a particle, mist, smoke or
+fire quad, its empty corners too (the Strip's fountain spray `ul_fountainnewfx.nif`,
+Gomorrah's roof fires `nvfiregomorrah01.nif`): full lighting, the post-lighting step twice
+for an added shape, a read of the frame behind and the display sum's `pow`s, for nothing.
+Two changes, each the same picture [design, #6502; nvf-assets nif_material.rs, "Blended
+fragments that draw nothing"]:
+
+- **The drop.** The main pass of a blended, added or multiplied shape that writes nothing but
+  its colour (no depth: hair, which writes it, is left out; no alpha to coverage, no stencil)
+  gets the shader def `NVF_BLENDED`, told by the key's blend bits and the pipeline as built
+  (no key bit, no view binding). Only that pipeline variant can drop a fragment: a runtime
+  test in every variant had cost the opaque pass 0.4-0.9 ms on an Intel N150 (its early depth
+  test) [observed, #6502]. The rules are exactly nothing under each blend equation, not
+  thresholds: alpha blend and multiply at alpha exactly 0; an added shape where the alpha it
+  adds by is 0 or below, or an unlit one exactly black outside a holes edge band; again after
+  the lighting, an added fragment whose lit colour came out exactly black. The issue's draft
+  thresholds (alpha 0.001, colour 0.0001) were not exact: a neon colour of 25 at alpha 0.001
+  adds 0.025 of linear light to an HDR frame, and the display-value add turns a colour of
+  0.0001 into about 0.015 of display value, some 4 levels over a mid-grey wall. Texture alpha
+  and colour are 8-bit, so the empty texels of a quad's corners are exactly 0, and so are the
+  falloff and the soft fade where they reach their ends; the fringe where filtering or vertex
+  colours leave a tiny non-zero value is still drawn.
+- **One post-lighting run.** An added shape ran the post-lighting step on its colour and on
+  black and added the difference (nif.md §6 "Fog on added light"). Where black through the
+  step stays exactly black (the shape's fog flag clear, no tonemapping in the shader, no
+  occlusion debug view) the run on black is skipped.
+
+What does not change: blended shapes write no depth and are in no prepass, so no motion
+vector, ambient occlusion or soft intersection reads them; the frame behind (the view
+transmission texture) is copied before they are drawn; the scope's picture is its own view.
+The drop sits after every screen derivative and implicit-level texture read the fragment's
+quad needs.
+
+Measured with the exact rules [observed, #6502, base 1766e394f against head 2e8fccd7f, three
+alternated runs a side]:
+- Intel N150 (24-EU Xe-LP, Vulkan, 1920×1080 borderless, `--msaa 1`, Low preset, 15–30 s steady
+  state): the Strip at 22:00, `main_transparent_pass_3d` 55.94 → 38.97 ms (-16.97 ms, -30.3 %),
+  total GPU 94.18 → 77.74 ms (-17.5 %), frame time 94.94 → 79.98 ms (-15.8 %); Goodsprings at
+  12:00, `main_transparent_pass_3d` 12.59 → 9.19 ms (-3.40 ms, -27.0 %), total GPU 62.82 →
+  59.22 ms (-5.7 %), frame time 65.79 → 61.86 ms (-6.0 %); `main_opaque_pass_3d` unchanged
+  (+0.01 / -0.07 ms).
+- RTX 4080 SUPER (VM, Vulkan, default rows, 75 s medians): `main_transparent_pass_3d` moves
+  0.08 → 0.07 ms at 1920×1080 and 0.11 → 0.10 ms at 3840×2160 on the Strip, and 0.11 → 0.10 ms in
+  Goodsprings; `main_opaque_pass_3d` unchanged.

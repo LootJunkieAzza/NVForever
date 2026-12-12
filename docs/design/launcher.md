@@ -65,11 +65,30 @@ home's `logs/` folder. See [Windows launch console](../spec-notes/windows-launch
   `[Settings]` key the game's menu does not place (an older build's) is not shown. A slider the player
   moves is fitted onto its steps as the game fits it (from 0, to the thousandth); one only
   drawn keeps the INI's value, so opening a tab changes nothing. Save writes only the changed keys over the file as it is on disk then.
-- **Mods**: NVForever's own `plugins.txt` (turn on/off with the box or a click on the name; drag a row anywhere but its box to move it, with a gold line where it lands; FalloutNV.esm stays first). The new game's start is on the Game folder page (#4313). Opening the page runs
+- **Mods**: two panes, the mod list on the left and tabs on the right, with a splitter between
+  them (`[Launcher] ModsSplit`: the list's share of the width in percent, written when the drag
+  ends and put back by a double-click; a value that is not a finite number is read as the
+  default, 55; it is the launcher's own key, not a row of the
+  NVForever.ini card). Above the list: the profile switch, Save, Apply (after a confirm),
+  Refresh and a menu with Open mods folder… and Profiles…; under the lists: Install mod…,
+  Add staged mod… and Catch new files (the last two not built yet). Ctrl+F focuses the search
+  box, and the list beside it filters All, On, Off, Conflicts and Has plugin. Drag a row
+  anywhere but its box to move it, with a gold line where it lands. The tabs are **Plugins**
+  (NVForever's own `plugins.txt`: turn a plugin on and off with the box or a click on the name;
+  FalloutNV.esm stays first; the plugin backup row sits above the list), **Conflicts** (each
+  loose file two enabled mods both have, winner and losers, for every mod or the selected ones
+  only, a line expanded to its paths), **Overwrite**, **Downloads**, **Saves**, **Tools**,
+  **Profile** (the profiles as a list a left click picks from, with add, load, duplicate,
+  rename and delete),
+  **FAQ**, **Resources** and **Log**
+  (`mods.log`'s newest lines, with Reload and Open logs folder); a tab whose feature has not
+  landed yet says so. The new game's start is in the Game folder page's NVForever.ini card
+  (#4313). Opening the page runs
   `fnv_install::plugins::sync`, as the game's start does, so new plugins get their lines.
 - **Game folder**: `[Game] Path` with the required-files check, the program to start
-  (`[Launcher] Exe`, else `nvforever(.exe)` beside the launcher, else this checkout's
-  `engine/target/release`), and buttons that open the saves, logs, screenshots and settings
+  (`[Launcher] Exe` unless it is inside the game folder, where it can only be the original
+  game's program, which the page then says; else `nvforever(.exe)` beside the launcher, else
+  this checkout's `engine/target/release`), and buttons that open the saves, logs, screenshots and settings
   folders. With no usable game folder (none in the INI that holds the game, no Mod
   Organizer 2 start, no `NVFOREVER_DATA`) the launcher opens on this page and says so
   (#2938). The box then starts on the game's usual place when the game is there (Steam's
@@ -86,8 +105,19 @@ home's `logs/` folder. See [Windows launch console](../spec-notes/windows-launch
   other keys being saved. Each Save on the page (the folder's, the card's) keeps the other's
   unsaved change. The file is in `Documents\My Games\NVForever` on Windows,
   `~/Library/Application Support/NVForever` on macOS and `~/.local/share/nvforever` (or
-  `$XDG_DATA_HOME/nvforever`) on Linux; `NVFOREVER_HOME` overrides all three
-  (`fnv_install::EngineHome::default_root`).
+  `$XDG_DATA_HOME/nvforever`) on Linux, unless the Home folder row below moved it;
+  `NVFOREVER_HOME` overrides all of them (`fnv_install::EngineHome::default_root`).
+  A **Home folder** card (#6080, `src/home_folder.rs`) shows where the home is and where
+  that comes from: "the default", "chosen here" or the `NVFOREVER_HOME` variable (then
+  nothing on the card can change it). **Change…** picks a folder, then asks to copy the
+  settings, load order, saves and mods there (the default; files already there are kept,
+  the old folder is left as it is) or to start empty there; **Move** checks the folder
+  (refused inside or around the game install, `My Games\FalloutNV`, or the current home,
+  and while the game, a benchmark or an install runs; the reason is said), copies off the
+  UI thread, then writes `home-location.txt` and starts the launcher again on the new
+  home. **Reset to default** is the same move back to the default folder; when the chosen
+  folder is gone (an unplugged drive: the card says so in red and the default is in use) it
+  only forgets the choice. The rules: install-layout.md, Moving the home.
   The start's row (`src/start.rs`, #2945; on the Mods page until #4313) is `[General]
   sCharGenQuest` and `sIntroMovie`, written by the card's Save only when it changed (an empty
   field takes its line out, the game's default; "No intro film" writes `sIntroMovie=`). A
@@ -171,6 +201,24 @@ built-in fonts. Their taller lines, a 16-point news body and wider paragraph spa
 contributors' note that the news read "very squished together" (2026-11-15). egui has no
 line-height setting for Markdown text, so the room comes from the font and its size.
 
+## Themes
+
+Three looks, picked from a small dropdown under the top bar's "NVForever" title and switched
+live: **Classic** (the site's gold on dark blue, the default), **Mojave amber** and
+**Phosphor green** (square corners, capital headings, a soft glow and optional scanlines)
+[design: launcher-themes.md, #6749]. The same dropdown holds **Scanlines** (Off, Subtle,
+Strong), greyed in Classic. Both are kept in `NVForever.ini`: `[Launcher] Theme=classic|mojave|phosphor`
+(unknown or missing: Classic) and `[Launcher] Scanlines=0|1|2` (default 2). Every theme
+passes the same contrast tests (`src/theme.rs`); the Android launcher stays Classic.
+
+**Customise…** in the same dropdown makes a player's own theme from the one in use and opens the
+theme editor: **Simple** (a Background and an Accent; the rest is worked out to stay readable) or
+**Advanced** (every colour and the look switches), **Show** to see the edits across the launcher,
+**Save & Apply** to keep them. Player themes live in `<home>\themes\<name>\theme.json`, are listed
+in the dropdown and kept across updates; `[Launcher] Theme=custom:<name>`. While one is in use a
+**Reset** button beside the dropdown goes back to the built-in it was made from
+[design: launcher-custom-themes.md, #6949]. The player page is `docs/launcher-themes.md`.
+
 ## Rules it keeps
 
 - Writes only NVForever's own files (the INI, `plugins.txt`), through
@@ -183,6 +231,21 @@ line-height setting for Markdown text, so the room comes from the font and its s
   saved but the news cache, and nothing is run. An update adds two more (the release's
   `SHA256SUMS.txt` and its archive, `https://` only), only when the player presses Update now;
   the archive is saved in the cache and run only after its checksum matched.
+- Off Windows, where it has no file picker library, every button that opens one on Windows starts
+  the desktop's own file dialog as an outside program on a thread of its own (`src/system_dialog.rs`;
+  KDE's kdialog first on KDE, else zenity, then the other, then yad), and opens a path box
+  (`src/path_box.rs`) only when none of them is installed or the one started fails; macOS goes
+  straight to the box [design]. zenity's and yad's options are from their own `--help`
+  [observed: `zenity --help-file-selection` and `--help-general`, `yad --help-file`, `--help-general` and `--help-all`]; kdialog's
+  (`--getopenfilename`, `--getexistingdirectory`, `--title`) are [hypothesis] (not installed
+  where this was written). Exit 0 with a path is a pick, 1 a cancel, and for yad 252 too (Escape
+  or the window closed) [documented: zenity's help, "Exit Codes"; yad(1), "EXIT STATUS"];
+  kdialog's codes are [hypothesis]. A dialog still open when the launcher closes is closed
+  with it [design]. In the path box the path is typed or pasted (`~` is the home folder),
+  checked, and taken as a pick would be. The buttons: the Mods page's Install mod…; the Tools
+  tab's Add a tool…, a row's Locate… and the tool editor's Locate…; the NVForever.ini card's
+  Choose… beside Game program; and the Game folder page's Browse… (the game folder) and Choose
+  the game program… [design].
 - Opens only `https://` pages in the browser (`launch::open_url`): the news, release and
   update links come from the network, and the system's opener would also run a program, a
   `\\host\share` path or a `file:` link; only URL characters pass (no spaces, quotes,
@@ -190,7 +253,7 @@ line-height setting for Markdown text, so the room comes from the font and its s
   them out of egui's output (eframe is built without its own link opener). Its own
   folders open through `launch::open_folder`.
 - Test aid: `NVF_LAUNCHER_SHOT=<file.png>` saves the window once the news has arrived and
-  closes; `NVF_LAUNCHER_PAGE=home|settings|mods|game|coop|benchmark` opens that page first (`settings:<tab>`: that tab; `delete-reports`: the reports question, open; `dlss-licence`: NVIDIA's licence before Download DLSS, open; `mods-notice`: the Mods page's work-in-progress notice, open (`mods` opens the page without it); `update`: the
+  closes; `NVF_LAUNCHER_PAGE=home|settings|mods|game|coop|benchmark` opens that page first (`settings:<tab>`: that tab; `delete-reports`: the reports question, open; `dlss-licence`: NVIDIA's licence before Download DLSS, open; `update`: the
   update dialog over Home, once a newer release is known); `NVF_LAUNCHER_ZOOM=0.6` draws everything smaller (a whole page in one shot).
   Only in debug builds and tests (`update::test_aids`, never in a release's launcher):
   `NVF_LAUNCHER_RELEASES=<url>` reads the release list from that address instead of GitHub (a
@@ -290,7 +353,9 @@ on fixture folders and a fixture zip/tar.gz (no real release is downloaded by an
   stray `.nvf-new` (a swap cut short while staging; the old release runs as before) and
   `.nvf-old` files. While the swap runs the window does not close (the close is cancelled with
   a word) and Play waits. Afterwards only the one previous version is kept under
-  `update/previous/`; the staging folder is deleted.
+  `update/previous/`: older ones are removed, and one that cannot be removed (a file in use)
+  stays, with a `warning:` line on stderr naming it, and is tried again at the next update
+  (#4593). The staging folder is deleted.
 - **Not while it runs.** The game, the viewer and fnvtool of the install must not be running:
   the launcher waits while the game it started runs ("installs as soon as the game is
   closed"), and before the swap opens each program for writing, which Windows (sharing

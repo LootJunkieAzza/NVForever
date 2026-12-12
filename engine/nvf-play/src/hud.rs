@@ -268,7 +268,7 @@ pub struct HudView {
     pub weapon: HudWeapon,
     /// The sneak word, while the player sneaks (§9).
     pub sneak: Option<Sneak>,
-    /// `[SPOTTED]` with who detects the player, under the Detected by Whom tweak.
+    /// `[DETECTED]` with who detects the player, under the Detected by Whom tweak.
     pub detected_by: Option<String>,
     /// The body armour's condition, 0 to 1, under the Armor Condition tweak.
     pub armor: Option<f32>,
@@ -314,13 +314,13 @@ pub enum Sneak {
 }
 
 impl Sneak {
-    /// [design: NVForever's own words, #2984.]
+    /// [observed: docs/spec-notes/screen-strings-observed.md, sneak words; the original's own, #5566.]
     pub fn word(self) -> &'static str {
         match self {
-            Sneak::Hidden => "[UNSEEN]",
-            Sneak::Detected => "[SPOTTED]",
-            Sneak::Caution => "[ALERT]",
-            Sneak::Danger => "[COMBAT]",
+            Sneak::Hidden => "[HIDDEN]",
+            Sneak::Detected => "[DETECTED]",
+            Sneak::Caution => "[CAUTION]",
+            Sneak::Danger => "[DANGER]",
         }
     }
 
@@ -346,7 +346,7 @@ impl Sneak {
     }
 }
 
-/// `[SPOTTED]` naming who detects the player, under the player's Detected by Whom tweak:
+/// `[DETECTED]` naming who detects the player, under the player's Detected by Whom tweak:
 /// the first `max` names, then how many more; with `max` 0 only how many [design: our
 /// own words, docs/design/tweaks.md].
 pub fn detected_word(names: &[String], max: usize) -> String {
@@ -354,7 +354,7 @@ pub fn detected_word(names: &[String], max: usize) -> String {
         return Sneak::Detected.word().to_string();
     }
     if max == 0 {
-        return format!("[SPOTTED BY {}]", names.len());
+        return format!("[DETECTED BY {}]", names.len());
     }
     let shown = &names[..names.len().min(max)];
     let rest = names.len() - shown.len();
@@ -364,22 +364,22 @@ pub fn detected_word(names: &[String], max: usize) -> String {
         (some, 1) => format!("{} and 1 other", some.join(", ")),
         (some, n) => format!("{} and {n} others", some.join(", ")),
     };
-    format!("[SPOTTED BY {list}]")
+    format!("[DETECTED BY {list}]")
 }
 
 /// The sneak word from the game's detection states (`fnv_game::awareness`) and the
 /// latest detection values (`Game::detection`) [design: shared by drawing and tree].
 /// Teammates and actors following the player (`Game::with_player`) count for neither
-/// `[ALERT]` nor `[SPOTTED]` (#1159); one in Combat with the player still means
-/// `[COMBAT]` [design: a fight is a fight].
+/// `[CAUTION]` nor `[DETECTED]` (#1159); one in Combat with the player still means
+/// `[DANGER]` [design: a fight is a fight].
 pub(crate) fn sneak_now(g: &fnv_game::Game) -> Sneak {
     sneak_why(g).0
 }
 
-/// [`sneak_now`] and an actor behind the word: one fighting the player for `[COMBAT]`,
-/// searching for the player for `[ALERT]`, the most sure detector for `[SPOTTED]`; none
-/// for `[UNSEEN]` (the HUD's log names it, #6106: a report's `[COMBAT]` with no enemy
-/// about, which the log could not explain).
+/// [`sneak_now`] and an actor behind the word: one fighting the player for `[DANGER]`,
+/// searching for the player for `[CAUTION]`, the most sure detector for `[DETECTED]`; none
+/// for `[HIDDEN]` (the HUD's log names it, #6106: a report's `[DANGER]` (then `[COMBAT]`)
+/// with no enemy about, which the log could not explain).
 pub(crate) fn sneak_why(g: &fnv_game::Game) -> (Sneak, Option<FormId>) {
     let me = FormId::PLAYER_REF;
     let (mut fighting, mut searching) = (None, None);
@@ -602,7 +602,8 @@ fn gather(
     // Nor while a kill camera plays (`crate::kill_cam`) [owner's playtest request #1034].
     // Nor while the classic VATS style plays its queued attacks (`VatsMode::playing_back`).
     let playback = vats.as_ref().is_some_and(|v| v.playing_back());
-    let camera = kill_cam.is_some_and(|k| k.active());
+    let camera = kill_cam.as_deref().is_some_and(|k| k.active());
+    let kill_playing = kill_cam.as_deref().is_some_and(|k| k.kill_playing());
     let killcam = camera || playback;
     if killcam != view.kill_cam {
         let why = if camera { "the kill camera has the view" } else { "the VATS attacks play" };
@@ -626,9 +627,9 @@ fn gather(
     let mut now = HudView { shown: hidden.is_none(), kill_cam: killcam, hidden, ..view.clone() };
     let mut sneak_who: Option<String> = None;
     // [design, #2659] Only the classic enemy piece survives playback, including its
-    // attack camera. All other HUD visibility rules keep using `shown`.
+    // attack camera, but not a kill camera. All other HUD visibility rules keep using `shown`.
     now.enemy_shown = *state.get() == PlayState::Playing && !held && !creating && !posed && !wheel_open
-        && (!killcam || vats.as_ref().is_some_and(|v| v.style() == crate::vats_classic::VatsStyle::Classic && v.active()));
+        && (!killcam || (!kill_playing && vats.as_ref().is_some_and(|v| v.style() == crate::vats_classic::VatsStyle::Classic && v.active())));
     if let Some(p) = &player {
         // Where the camera looks, not where the character faces (third person).
         now.heading = control.as_deref().map_or(p.heading, |c| c.view_heading(p.heading)).to_degrees();
@@ -668,7 +669,7 @@ fn gather(
         });
         // The player's tweak names who detects the player [design: docs/design/tweaks.md].
         now.detected_by = tweaks.as_ref().filter(|t| t.detected_by_whom && now.sneak == Some(Sneak::Detected)).map(|t| {
-            let names: Vec<String> = rt.game.player_detectors_for_sneak().into_iter().filter_map(|d| sim.ref_name(Some(&rt.game), d.0).map(str::to_string)).collect();
+            let names: Vec<String> = rt.game.player_detectors_for_sneak().into_iter().filter_map(|d| sim.ref_name(Some(&rt.game), d.0).map(std::borrow::Cow::into_owned)).collect();
             detected_word(&names, t.detected_names as usize)
         });
         (now.health, now.action_points) = with_world(rt, &mut sim, |rt| {
@@ -2039,13 +2040,13 @@ mod tests {
     #[test]
     fn detected_names_the_first_detectors_then_counts_the_rest() {
         let n = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(detected_word(&[], 2), "[SPOTTED]");
-        assert_eq!(detected_word(&n(&["Easy Pete"]), 2), "[SPOTTED BY Easy Pete]");
-        assert_eq!(detected_word(&n(&["Easy Pete", "Sunny"]), 2), "[SPOTTED BY Easy Pete and Sunny]");
-        assert_eq!(detected_word(&n(&["A", "B", "C"]), 3), "[SPOTTED BY A, B and C]");
-        assert_eq!(detected_word(&n(&["A", "B", "C"]), 2), "[SPOTTED BY A, B and 1 other]");
-        assert_eq!(detected_word(&n(&["A", "B", "C", "D"]), 1), "[SPOTTED BY A and 3 others]");
-        assert_eq!(detected_word(&n(&["A", "B"]), 0), "[SPOTTED BY 2]");
+        assert_eq!(detected_word(&[], 2), "[DETECTED]");
+        assert_eq!(detected_word(&n(&["Easy Pete"]), 2), "[DETECTED BY Easy Pete]");
+        assert_eq!(detected_word(&n(&["Easy Pete", "Sunny"]), 2), "[DETECTED BY Easy Pete and Sunny]");
+        assert_eq!(detected_word(&n(&["A", "B", "C"]), 3), "[DETECTED BY A, B and C]");
+        assert_eq!(detected_word(&n(&["A", "B", "C"]), 2), "[DETECTED BY A, B and 1 other]");
+        assert_eq!(detected_word(&n(&["A", "B", "C", "D"]), 1), "[DETECTED BY A and 3 others]");
+        assert_eq!(detected_word(&n(&["A", "B"]), 0), "[DETECTED BY 2]");
     }
 
     #[test]
@@ -2284,7 +2285,7 @@ mod tests {
         assert_eq!(Sneak::of(false, true, true), Sneak::Caution);
         assert_eq!(Sneak::of(true, true, true), Sneak::Danger);
         assert!(Sneak::Danger.warning() && Sneak::Caution.warning() && !Sneak::Detected.warning());
-        assert_eq!(Sneak::Hidden.word(), "[UNSEEN]");
+        assert_eq!(Sneak::Hidden.word(), "[HIDDEN]");
     }
 
     #[test]
