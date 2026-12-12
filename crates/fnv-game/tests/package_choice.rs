@@ -624,14 +624,13 @@ fn a_script_package_whose_goal_was_met_is_removed_at_the_next_choice() {
     g.package_goal_met(a);
     assert_eq!((call(&mut g, package, &[]), call(&mut g, procedure, &[])), (14.0, 17.0));
     // The next choice once the hold is over: back to the noon sandbox of the list.
-    let days = g.world.calendar().unwrap().days_passed;
-    set(&mut g, G_DAYS_PASSED, days + fnv_game::ai::FINISHED_SCRIPT_PACKAGE_HOLD as f32 * 1.01);
+    g.time += fnv_game::ai::FINISHED_SCRIPT_PACKAGE_HOLD + 0.1;
     g.evaluate_package(a);
     assert!(g.extra[&a].script_package.is_none());
     assert_eq!((call(&mut g, package, &[]), call(&mut g, procedure, &[])), (36.0, 45.0));
 }
 
-/// A finished script package stays current, reading DONE, for 0.12 game hours: choices
+/// A finished script package stays current, reading DONE, for 14.4 s: choices
 /// in that time keep it (issue #5175: Jeannie May left Boone's sniper target a couple
 /// of seconds after reaching it, before his script's 10 s check could see her there).
 /// ResetAI still takes it off at once.
@@ -647,20 +646,19 @@ fn a_finished_script_package_stays_current_for_its_hold() {
         let ctx = Ctx { unit: "test".into(), opcode: op, on: Some(a), self_ref: None, action_ref: None, quest: None, inst: None, in_condition: false };
         g.call_function(&ctx, args).num()
     };
-    assert!((FINISHED_SCRIPT_PACKAGE_HOLD * 24.0 - 0.12).abs() < 1e-9);
+    // 0.12 game hours at TimeScale 30.
+    assert!((FINISHED_SCRIPT_PACKAGE_HOLD - 0.12 * 3600.0 / 30.0).abs() < 1e-9);
     call(&mut g, 0x1097, &[ArgValue::Value(Value::Ref(P_MORNING))]);
     assert_eq!(g.evaluate_package(a), Some(id(P_MORNING)));
-    let start = g.world.calendar().unwrap().days_passed;
+    let start = g.time;
     g.package_goal_met(a);
-    // Ten seconds of TimeScale 30 (five game minutes) later, and just before the hold
-    // ends: still the finished script package.
-    for minutes in [0.0, 5.0, 7.0] {
-        set(&mut g, G_DAYS_PASSED, start + minutes / (24.0 * 60.0));
-        assert_eq!(g.evaluate_package(a), Some(id(P_MORNING)), "{minutes} game minutes after the goal");
+    // Boone's 10 s count, and just before the hold ends: still the finished package.
+    for after in [0.0, 10.0, 14.3] {
+        g.time = start + after;
+        assert_eq!(g.evaluate_package(a), Some(id(P_MORNING)), "{after} s after the goal");
         assert_eq!(g.extra[&a].script_package, Some(id(P_MORNING)));
     }
-    // 0.12 h = 7.2 game minutes: gone at the next choice.
-    set(&mut g, G_DAYS_PASSED, start + 7.3 / (24.0 * 60.0));
+    g.time = start + 14.5;
     assert_eq!(g.evaluate_package(a), Some(id(P_DEFAULT)));
     assert!(g.extra[&a].script_package.is_none());
     // ResetAI does not wait for the hold.

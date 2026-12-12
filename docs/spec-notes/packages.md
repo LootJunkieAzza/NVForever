@@ -1087,7 +1087,7 @@ packages, packages in no list, placed actors whose base lists packages).
   DONE for at least 600 game loops and his list package 1,500 loops after it was given,
   with no ResetAI (od_06, owner-decision-captures.md §7), as the Use Item At package
   above did after 0.12 game hours [observed]. The runtime drops it at the first choice
-  once it has read DONE for 0.12 game hours (`ai::FINISHED_SCRIPT_PACKAGE_HOLD`,
+  once it has read DONE for 14.4 s, 0.12 game hours at TimeScale 30 (`ai::FINISHED_SCRIPT_PACKAGE_HOLD`,
   `Game::select_package`; issue #5175) [observed: both packages have no schedule
   duration; Ringo's 600 loops are about 10 s, which a drop at the next choice, 0 to 10 s
   after the goal, could undercut; the Use Item At package's 0.12 h is the one length

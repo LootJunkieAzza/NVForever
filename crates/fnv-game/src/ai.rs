@@ -29,18 +29,18 @@ use std::collections::BTreeSet;
 /// window].
 pub const SCRIPT_HOUR_JUMP: f32 = 1.0;
 
-/// How long, in game days, a script package whose goal was met stays the actor's current
-/// package (reading DONE) before a choice lets it go: 0.12 game hours, 14.4 real seconds
-/// at TimeScale 30 [observed: packages.md §4, GoodspringsSettler04Ref's script-added Use
-/// Item At package read DONE for 0.12 game hours, then his own package came back;
-/// od_06_reset_ai, owner-decision-captures.md §7, RingoRef's finished
-/// DefaultStayAtEditorLocation read DONE for at least 600 game loops (about 10 s at 60
-/// frames a second) and his list package was back 1,500 loops after it was given, walk
-/// included, which 0.12 h fits]. The data leans on it: Novac's VFreeformNovac has
-/// Jeannie May's MoveToSniperTarget end script tell Boone she waits, and Boone's script
-/// then counts 10 s before it checks that she is still in the victim's trigger (issue
-/// #5175); dropping the package at the very next choice (0 to 10 s) walked her off first.
-pub const FINISHED_SCRIPT_PACKAGE_HOLD: f64 = 0.12 / 24.0;
+/// How long, in seconds of [`Game::time`] (the clock GetSecondsPassed reads), a script
+/// package whose goal was met stays the actor's current package (reading DONE) before a
+/// choice lets it go: 14.4 s, 0.12 game hours at TimeScale 30 [observed: packages.md §4,
+/// GoodspringsSettler04Ref's script-added Use Item At package read DONE for 0.12 game
+/// hours, then his own package came back; od_06_reset_ai, owner-decision-captures.md §7,
+/// RingoRef's finished DefaultStayAtEditorLocation read DONE for at least 600 game loops
+/// (about 10 s at 60 frames a second) and his list package was back 1,500 loops after it
+/// was given, walk included, which 14.4 s fits; neither package has a schedule duration.
+/// design: counted on the running clock rather than the calendar, which only the engine
+/// moves]. Dropping it at the very next choice (0 to 10 s after the goal) could undercut
+/// Ringo's 600 loops (issue #5175).
+pub const FINISHED_SCRIPT_PACKAGE_HOLD: f64 = 14.4;
 
 /// How far apart two hours of the day are on the clock face, 0 to 12: 23:00 and 01:00
 /// are two hours apart, whichever way the clock went.
@@ -244,6 +244,7 @@ impl<'a> Game<'a> {
     ///   alike) has Burke shoot him only once Burke's GetSitting reads 0; issue #2235].
     pub fn select_package(&mut self, actor: FormId) -> Option<FormId> {
         let now = self.world.calendar().map(|c| c.days_passed as f64).unwrap_or(0.0);
+        let clock = self.time;
         if let Some(e) = self.extra.get_mut(&actor) {
             // A script package whose goal was met is removed at the first choice once it
             // has stayed current, done, for `FINISHED_SCRIPT_PACKAGE_HOLD`
@@ -259,7 +260,7 @@ impl<'a> Game<'a> {
             // trooper arrived, 0.7 h for the latter until the next script package;
             // hypothesis: that the duration is what holds them].
             let timed = e.package_ends.is_some_and(|(p, until)| e.package_ends_by_schedule && Some(p) == e.script_package && now < until);
-            let held = e.package_goal_met_at.is_some_and(|t| now - t < FINISHED_SCRIPT_PACKAGE_HOLD);
+            let held = e.package_goal_met_at.is_some_and(|t| clock - t < FINISHED_SCRIPT_PACKAGE_HOLD);
             if e.script_package.is_some() && e.script_package == e.current_package && e.package_goal_met && !timed && !held {
                 e.script_package = None;
             }
@@ -537,10 +538,10 @@ impl<'a> Game<'a> {
             }
             return;
         }
-        let now = self.world.calendar().map(|c| c.days_passed as f64).ok();
+        let now = self.time;
         let Some(e) = self.extra.get_mut(&actor) else { return };
         e.package_goal_met = true;
-        e.package_goal_met_at = now;
+        e.package_goal_met_at = Some(now);
         if self.runs_packages() {
             self.run_package_event(actor, p, 1);
         }
@@ -551,6 +552,10 @@ impl<'a> Game<'a> {
         let Some(e) = self.extra.get_mut(&actor).filter(|e| e.current_package == Some(package)) else { return };
         e.package_invalidated = true;
         self.package_goal_met(actor);
+        // Given up rather than done: no hold ([`FINISHED_SCRIPT_PACKAGE_HOLD`]) [design].
+        if let Some(e) = self.extra.get_mut(&actor) {
+            e.package_goal_met_at = None;
+        }
     }
 
     /// Whether `package`'s type has a done state (`PackageType::has_done_state`); a
@@ -717,6 +722,9 @@ impl<'a> Game<'a> {
             }
             let e = self.extra.entry(a).or_default();
             e.package_ends = None;
+            // Its time is up: the duration ends it, with no further hold
+            // ([`FINISHED_SCRIPT_PACKAGE_HOLD`] is for one with no duration).
+            e.package_goal_met_at = None;
             if !done_state && e.script_package == p {
                 e.script_package = None;
             }
