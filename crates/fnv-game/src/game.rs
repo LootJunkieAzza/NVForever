@@ -1727,6 +1727,17 @@ impl ExtraIndex {
     }
 }
 
+/// The scripted references the data places in a set of cells
+/// ([`GameData::scripted_by_cell`]), in FormID order without repeats, with the data and
+/// the cells they were read for ([`Game::active_refs`]). They depend on nothing else, so
+/// they hold while the data and the cells are the same [design].
+#[derive(Default)]
+pub(crate) struct PlacedScripted<'a> {
+    data: Option<&'a GameData>,
+    cells: BTreeSet<FormId>,
+    refs: Vec<FormId>,
+}
+
 pub struct Game<'a> {
     pub data: &'a GameData,
     pub(crate) code_mod_events: Option<crate::code_mod::State>,
@@ -2413,6 +2424,10 @@ pub struct Game<'a> {
     pub(crate) placed_effect_actors: Option<crate::abilities::PlacedEffectActors<'a>>,
     /// Scripted references a script moved (they may have left their authored cell).
     pub moved: BTreeSet<FormId>,
+    /// The data's scripted references in [`Game::loaded_cells`], read again only when the
+    /// loaded cells or the data are not those they were read for ([`Game::active_refs`]).
+    /// Not saved.
+    pub(crate) placed_scripted: PlacedScripted<'a>,
     /// References other than the player that a script put somewhere (MoveTo or a door) since the
     /// layer that moves actors last took them ([`Game::take_teleported`]): it has to
     /// start them again from where they are now. Not saved.
@@ -3773,6 +3788,7 @@ impl<'a> Game<'a> {
             loaded_cells: BTreeSet::new(),
             placed_effect_actors: None,
             moved: BTreeSet::new(),
+            placed_scripted: PlacedScripted::default(),
             teleported: BTreeSet::new(),
             rotations: BTreeMap::new(),
             turned: BTreeSet::new(),
@@ -6698,7 +6714,7 @@ impl<'a> Game<'a> {
         let scripts = !self.toggles.scripts_off;
         // A replication guest leaves the story's quests to the host (`Game::story_plugins`),
         // except those its own scripts started (`Game::guest_own_quests`).
-        let story = if self.world_logic_off { self.story_plugins.clone() } else { Vec::new() };
+        let story: &[u8] = if self.world_logic_off { &self.story_plugins } else { &[] };
         let due: Vec<(FormId, FormId)> = self
             .quests
             .iter_mut()
@@ -6735,8 +6751,10 @@ impl<'a> Game<'a> {
         let mut active = if scripts && world_logic { self.active_refs() } else { Vec::new() };
         // A guest's doctor runs here while it sees to the guest (`crate::coop_services`).
         let own = if scripts && guest_timers { self.guest_own_refs_due(dt) } else { Vec::new() };
+        // `active` is in FormID order up to here; the guest's own ones follow it in their order.
+        let sorted = active.len();
         for r in &own {
-            if !active.contains(r) {
+            if active[..sorted].binary_search(r).is_err() && !active[sorted..].contains(r) {
                 active.push(*r);
             }
         }
@@ -8332,8 +8350,34 @@ impl<'a> Game<'a> {
     /// export: object scripts run even for disabled references; observed: capture job
     /// `od_09a_disabled_ref_script`, a disabled skull's timer kept falling]. OnLoad at a cell
     /// load runs for disabled references too (`Game::set_loaded`).
-    fn active_refs(&self) -> Vec<FormId> {
-        self.scripted_refs_in(&self.loaded_cells)
+    ///
+    /// The same list as `scripted_refs_in(&loaded_cells)`, in the same order. Only the
+    /// data's references placed in the loaded cells are kept between calls
+    /// ([`Game::placed_scripted`]), read again when the loaded cells or the data changed;
+    /// the moved references and every reference's cell and deleted flag are read on each
+    /// call, as `scripted_refs_in` reads them [design].
+    fn active_refs(&mut self) -> Vec<FormId> {
+        let fresh = self.placed_scripted.data.is_some_and(|d| std::ptr::eq(d, self.data)) && self.placed_scripted.cells == self.loaded_cells;
+        if !fresh {
+            let mut refs: Vec<FormId> = self.loaded_cells.iter().filter_map(|c| self.data.scripted_by_cell.get(c)).flatten().copied().collect();
+            refs.sort_unstable();
+            refs.dedup();
+            self.placed_scripted = PlacedScripted { data: Some(self.data), cells: self.loaded_cells.clone(), refs };
+        }
+        let cells = &self.loaded_cells;
+        let mut out: Vec<FormId> = self
+            .placed_scripted
+            .refs
+            .iter()
+            .chain(self.moved.iter())
+            .copied()
+            .filter(|&r| self.cell_of(r).is_some_and(|c| cells.contains(&c)) && self.world.peek(r).is_none_or(|s| !s.deleted()))
+            .collect();
+        // Two runs in FormID order (the placed ones, the moved ones): a stable sort merges
+        // them, and a reference in both is kept once.
+        out.sort();
+        out.dedup();
+        out
     }
 
     /// Whether `r` is an actor scripted only through its template: its base has no script
@@ -11450,6 +11494,10 @@ mod callable_allocation_tests;
 #[cfg(test)]
 #[path = "game/udf_hot_path_tests.rs"]
 mod udf_hot_path_tests;
+
+#[cfg(test)]
+#[path = "game/active_refs_tests.rs"]
+mod active_refs_tests;
 
 #[cfg(test)]
 mod save_event_name_tests {
