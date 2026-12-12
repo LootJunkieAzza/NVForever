@@ -4464,7 +4464,7 @@ mod tests {
         let raw = DecodedRawRgba {
             width: 5,
             height: 3,
-            rgba: vec![128, 200, 255, 255].repeat(15),
+            rgba: [128, 200, 255, 255].repeat(15),
         };
         let norm_img =
             build_mipmapped_gltf_image(&raw, false, MipKind::NormalMap, GltfSamplerKey::default())
