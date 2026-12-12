@@ -17631,7 +17631,7 @@ forbid = [
 
 [[scenario]]
 name = "settings-layout"
-source = "#1953 and the menu overhaul (owner 2026-11-15): the settings page's eight tabs, the original's four first, and each row's tab and category from one table (engine/nvf-play/src/settings_layout.rs; docs/design/settings-page.md); the Tweaks tab opens on its Category row (#1892's rows in groups)"
+source = "#1953 and #7445: the settings page's nine tabs, the original's four first, and each row's tab and category from one table (engine/nvf-play/src/settings_layout.rs; docs/design/settings-page.md); the Tweaks tab opens on its Category row (#1892's rows in groups)"
 note = "the placements checked are of rows registered in every --play run; `0 not in the table` says every row this run registers has its place"
 areas = ["settings"]
 paths = ["engine/nvf-play/src/pause.rs", "engine/nvf-play/src/settings_layout.rs", "engine/nvf-play/src/settings_view.rs", "engine/nvf-play/src/settings.rs", "engine/nvforever/src/settings.rs", "engine/nvf-play/src/tweaks.rs"]
@@ -17639,8 +17639,9 @@ env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "10:16", NVF_P
 args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages"]
 run_seconds = 18
 expect = [
-  { text = "settings layout: tabs Gameplay, Display, Audio, Controls, Graphics, NVF Features, Tweaks, Debug", count = 1, label = "eight tabs, the original's four first" },
-  { re = 'settings layout: \d+ row\(s\) in 8 tab\(s\), 0 not in the table', label = "every registered row has its place in the table, no tab of its own" },
+  { text = "settings layout: tabs Gameplay, Display, Audio, Controls, Graphics, NVF Features, Tweaks, Debug, Code Mods", count = 1, label = "nine tabs, the original's four first" },
+  { re = 'settings layout: \d+ row\(s\) in 9 tab\(s\), 0 not in the table', label = "every registered row has its place in the table, no tab of its own" },
+  "settings layout: codemod-asset-budget -> Code Mods > Asset budget",
   "settings layout: difficulty -> Gameplay > Game",
   "settings layout: autosave-travel -> Gameplay > Saving",
   "settings layout: menu-pause -> Gameplay > Dialogue",
@@ -17735,7 +17736,7 @@ env = { NVFOREVER_HOME = "settings-launcher-menu-home" }
 args = ["--cell", "GSDocMitchellHouse", "--play", "--no-messages"]
 run_seconds = 10
 expect = [
-  { re = 'settings: menu for the launcher (written|unchanged): \S.*settings-menu\.json \(8 tabs, \d{3,} rows\)', count = 1, label = "the page written beside the INI: the eight tabs, every row" },
+  { re = 'settings: menu for the launcher (written|unchanged): \S.*settings-menu\.json \(9 tabs, \d{3,} rows\)', count = 1, label = "the page written beside the INI: the nine tabs, every row" },
 ]
 forbid = [
   { re = 'settings: menu for the launcher not written', label = "the file can be written" },
@@ -18079,7 +18080,7 @@ args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages"]
 run_seconds = 17
 expect = [
   { re = 'quality presets: none of low\.ini, medium\.ini, high\.ini, VeryHigh\.ini in .*quality-presets-none: the Quality row is not shown', count = 1, label = "said once" },
-  { re = 'settings layout: \d+ row\(s\) in 8 tab\(s\), 0 not in the table', label = "every row still has its place" },
+  { re = 'settings layout: \d+ row\(s\) in 9 tab\(s\), 0 not in the table', label = "every row still has its place" },
   { re = 'NVF_PLAY_TEST_SETTINGS: no switch "quality"', label = "there is no Quality row to take a preset" },
 ]
 forbid = [
