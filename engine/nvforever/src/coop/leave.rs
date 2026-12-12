@@ -24,7 +24,10 @@
 //! - **A guest that quits the game, or loads another save**, autosaves the same way first
 //!   ([`guest_exit_hold`] holds the quit, `guest_leaves` holds the load), then quits or loads
 //!   that save [design]. A host's quit, and every game that is not a guest in the host's world,
-//!   goes as before.
+//!   goes as before. A load is no leave for a guest the host let in by a lobby's code: the
+//!   lobby goes on after its autosave, and the run the load starts goes straight back to the
+//!   host (`hand_over_on_load`, [`ends_lobby`]) [design: #5974, a quickload returns to the
+//!   host's session].
 //! - **The autosave is not held up** by a Pip-Boy or a message box left open, a conversation
 //!   or a script that turned saving off ([`nvf_play::save::LeaveSave`]): those would hold a
 //!   leaving guest's save for the whole of [`SAVE_WAIT`] and the experience it earned would
@@ -116,6 +119,15 @@ pub(super) fn wait(since: f64, now: f64, loading: bool) -> (f64, bool) {
 /// guest with nothing kept go as they always did.
 pub(super) fn waits_for_autosave(is_guest: bool, own_game_kept: bool) -> bool {
     is_guest && own_game_kept
+}
+
+/// Whether a leaving guest's lobby ends once its autosave is written (`leaving`, before it
+/// is taken): every way out but a load by a guest that joined by a lobby's code (`joined`),
+/// whose new run joins the same lobby again (`hand_over_on_load`), so the host does not see
+/// it leave and it is not sent to a run with no lobby. A real leave still autosaves and
+/// checks out [design: #5990].
+pub(super) fn ends_lobby(leaving: &Leaving, joined: bool) -> bool {
+    !(matches!(leaving, Leaving::Load { .. }) && joined)
 }
 
 /// A guest in the host's world that quits the game saves its own game first (module
@@ -210,8 +222,9 @@ pub(super) fn guest_leaves(
         None => warn!("co-op: no autosave after {SAVE_WAIT} s: to the main menu without it"),
     }
     commands.remove_resource::<nvf_play::save::LeaveSave>();
+    let ends = ends_lobby(&coop.leaving, coop.joined_code.is_some());
     // Still in the host's world until the main menu is up (`follow_npcs`).
-    coop.parting = true;
+    coop.parting = ends;
     match std::mem::take(&mut coop.leaving) {
         Leaving::Left { .. } => {
             std::env::set_var(NO_LOBBY_ENV, "1");
@@ -234,8 +247,12 @@ pub(super) fn guest_leaves(
             exit.write(AppExit::Success);
         }
         Leaving::Load { path, .. } => {
-            std::env::set_var(NO_LOBBY_ENV, "1");
-            coop.stop_joining();
+            if ends {
+                std::env::set_var(NO_LOBBY_ENV, "1");
+                coop.stop_joining();
+            } else {
+                info!("co-op: loading {} keeps the lobby: the new run goes back to the host", path.display());
+            }
             loads.write(nvf_play::save::LoadRequest { path });
         }
         Leaving::Ended { .. } => {
@@ -292,6 +309,21 @@ mod tests {
         assert!(!waits_for_autosave(true, false), "nothing of its own to save");
         assert!(!waits_for_autosave(false, true), "a host, or a game that is no guest, quits as before");
         assert!(!waits_for_autosave(false, false));
+    }
+
+    #[test]
+    fn a_guests_load_keeps_the_lobby_and_a_real_leave_ends_it() {
+        let load = Leaving::Load { since: 0.0, asked: true, path: "quicksave.fos".into() };
+        assert!(!ends_lobby(&load, true), "a guest let in by a code goes back to its host after a load (#5974)");
+        assert!(ends_lobby(&load, false), "with no code to join again the load leaves the lobby");
+        for real in [
+            Leaving::Left { since: 0.0, asked: true },
+            Leaving::Quit { since: 0.0, asked: true },
+            Leaving::Exit { since: 0.0, asked: true },
+            Leaving::Ended { since: 0.0, asked: true },
+        ] {
+            assert!(ends_lobby(&real, true), "a real leave autosaves and checks out (#5990)");
+        }
     }
 
     #[test]
