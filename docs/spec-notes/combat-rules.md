@@ -1984,6 +1984,17 @@ Owner's request, 2026-10-11. Code: `fnv_combat::condition`, `fnv_sim::inventory`
 - **Armour wear.** A hit takes `fDamageToArmorPercentage` of its damage before armour
   from the armour it lands on, as health points (`condition::armor_wear`)
   [hypothesis: the setting's role, from its name].
+  - Players report a full-condition armour worn to nothing within one fight (#6157). How
+    the original uses the setting, and whether the loss follows the damage before or
+    after armour, is not documented anywhere we can cite: observer check
+    6157-armour-wear-rate asks the original.
+  - **The JIP cap** [documented: GECK wiki SetDamageToArmorMaxPercent, "the maximum
+    condition damage a single attack hit can inflict to any worn armor item, as a
+    percentage of the armor base health"]. Each piece struck loses at most that share of
+    its base health to one hit (`condition::armor_wear_capped`, `Rules::damage_to_armor_max`,
+    synced from `Game`'s `damage_to_armor_max` each frame). It is 1 until a script sets
+    it [observed: jip-records-7.md §5], so unmodded it caps nothing; a mod's call to
+    SetDamageToArmorMaxPercent now changes the wear (#6157).
   - Where it lands [design: the owner's rule]: a hit on a head part (Head 1, Head 2,
     Brain) wears what is worn on the head, any other hit what is worn on the upper
     body, an explosion both (`condition::Zone`, `CombatForms::armor_struck`).
