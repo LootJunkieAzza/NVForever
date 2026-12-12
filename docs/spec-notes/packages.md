@@ -515,7 +515,7 @@ at the destination; Fallout behaviour can start a procedure without changing the
 
 ### 3.1 Escort, Find, Use Item At, Ambush and Flee Not Combat
 
-- **`ForceFlee` outside combat vs `FleeNotCombat` package** [observed: 2026-11-25, Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30 (5730) + JohnnyGuitarNVSE 528 + ShowOffNVSE 184, 10 official base masters, GSDocMitchellHouse (0x00103DF9), isolated clean-room staging (read-only PrintToConsole; zero writes to game install or Saves), committed catalog `tools/capture/nvse/catalogs/wave6d8_ai_crime_followers_pickpocket.json`, `w6d8_21_forceflee_and_isfleeing_fleenotcombat`: `PROBE|w6d8_21_forceflee_and_isfleeing_fleenotcombat|fl0=0 flP=0 aiP=1 prP=11 flF1=1 prF1=16 flF2=0 prF2=4`; no DLL, PDB, or third-party source consulted]: a `FleeNotCombat` script package (`0x107480`) leaves JIP `IsFleeing == 0` (`flP=0`), whereas `ForceFlee` outside combat sets `IsFleeing == 1` and `GetCurrentAIProcedure == 16` (`FLEE`) (`flF1=1 prF1=16`).
+- **`ForceFlee` outside combat vs `FleeNotCombat` package** [observed: 2026-11-25, Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30 (5730) + JohnnyGuitarNVSE 528 + ShowOffNVSE 184, 10 official base masters, GSDocMitchellHouse (0x00103DF9), isolated clean-room staging (read-only PrintToConsole; zero writes to game install or Saves), committed catalog `tools/capture/nvse/catalogs/wave6d8_ai_crime_followers_pickpocket.json`, `w6d8_21_forceflee_and_isfleeing_fleenotcombat`: `PROBE|w6d8_21_forceflee_and_isfleeing_fleenotcombat|fl0=0 flP=0 aiP=1 prP=11 flF1=1 prF1=16 flF2=0 prF2=4`; no DLL, PDB, or third-party source consulted]: `ForceFlee` outside combat sets `IsFleeing == 1` and `GetCurrentAIProcedure == 16` (`FLEE`) (`flF1=1 prF1=16`). The probe's `flP=0` says nothing of a running Flee Not Combat package: its `aiP=1 prP=11` is FOLLOW / FOLLOW, so the script package (`GoodspringsFleePackage`, `0x107480`) was not current (#7392). A Flee Not Combat package that runs from a threat reads `IsFleeing == 1`, package 10 FLEE and procedure 16 FLEE [observed: issue #7392's capture, below and §4].
 
 The owner's GECK wiki export has no page of its own for these five types (the links of
 Category:Packages, "Escort Package", "Find Package" and so on, lead to pages that are not
@@ -718,15 +718,29 @@ destination"; IsFleeing (JIP) "Returns whether the calling actor is either fleei
 combat, or is running a Flee-type AI package"; Combat Flee (the combat AI's flight, a
 different thing: `fnv_ai::alert`); ForceFlee]:
 - Its threat is the package's target within the target's count / distance (2,048 when
-  0 [our choice: fCombatFleeNormalDistance's default]), else the nearest actor within that
-  distance, and either only when it is an enemy: one of the two would attack the other
-  [observed: a settler 200 units from the player, who was no enemy, did not run, §4;
-  hypothesis: that an enemy makes it run]. While it has one it runs: to location 1
+  0 [our choice: fCombatFleeNormalDistance's default]), whoever it is, enemy or not
+  [observed: 2026-12-11, Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + JIP LN 57.30,
+  issue #7392: in Freeside VMS49StaceyREF (0x0014EB3B) on VMS49ChaseePackage (0x0014EB37,
+  target VMS49MaxREF 0x0014EB3A) ran continuously, over 5,000 units of path across 160
+  samples, chased by Max on VMS49ChaserPackage, with GetFactionRelation 0 both ways and
+  IsInCombat 0; the Goodsprings settler of §4 read FLEE against the player, no enemy,
+  standing at his "near current location" destination]. With no target named, the
+  nearest actor within that distance that is an enemy: one of the two would attack the
+  other [observed: Easy Pete, below; hypothesis: that an enemy makes it run]. While it
+  has one it runs: to location 1
   when the package has one, else to a spot the flee distance plus 256 beyond the threat,
   straight away from it (turning up to 90° when the navmesh ends) [our choice: as the
   combat flight's third try]. Arrived, or out of reach of the threat, its goal is met and
   it stands; a threat that comes near again sends it off again. It never starts combat.
 - Nothing threatens it: it stands and its goal is met [observed: §4, Easy Pete].
+- What scripts read: while it has a threat (running, or standing at location 1 facing
+  it) the original runs a flee package of its own (a run-time form, 0xFF…): IsFleeing 1,
+  GetCurrentAIPackage 10 FLEE, GetCurrentAIProcedure 16 FLEE, IsInCombat 0 [observed:
+  issue #7392's capture, Stacey on 160 of 160 samples, run-time package 0xFF00130B; the
+  settler of §4, 0xFF00131F, 10 / 16]. With no threat: 18 FLEE_NON_COMBAT, procedure 17
+  DONE (34 FLEE_NON_COMBAT on the way, §4), IsFleeing 0 [observed: Easy Pete, §4;
+  hypothesis: IsFleeing]. Here `fnv_ai` tells the game `AiPhase::Fleeing` while it has a
+  threat (`Game::flees_by_package`, `functions::ai_state`).
 
 **Flags these packages bring up** (`fnv_ai::carry`, `fnv_game`):
 - **Pretend In Combat** (on 4 Find and 1 Dialogue package of the masters): "The Pretend
@@ -887,7 +901,9 @@ different thing: `fnv_ai::alert`); ForceFlee]:
   - **Flee Not Combat**: VTerrifyingPresencePackage (flee the player, 768; near the current
     location, 2,000) on GoodspringsSettler03Ref 200 units from the player: the game ran a
     run-time package (0xFF00131F, type 10 FLEE, procedure 16 FLEE, target the player) and
-    he did not move in 0.4 game hours; the player was no enemy of his.
+    he did not move in 0.4 game hours; the player was no enemy of his. He was already
+    inside his destination ("near the current location"), which is why he stood: the
+    player, no enemy, was still his threat (#7392, §3.1).
     EasyPeteHideInSaloonPackage (in the saloon's cell, no target) on EasyPeteRef outside,
     nothing threatening him: type 18 FLEE_NON_COMBAT, procedure 17 DONE at once, and he
     stayed (as in the three gunfight runs, until the fight came to him and he fought).
@@ -1060,7 +1076,7 @@ packages, packages in no list, placed actors whose base lists packages).
   searches (the original's dog wandered and did not go to meat 300 units away) and when
   it finds; why DefaultUseNearbyFurniturePackage left its actor standing, DONE, next to
   a stool; what Hide While Ambushing does (not sneaking); whether a Flee package runs from
-  a target that is an enemy (the case not captured) and how far; what an Escort's
+  a target that is an enemy (a neutral one was captured, #7392) and how far; what an Escort's
   target count / distance means; whether AddScriptPackage checks a package's
   conditions. Captures to make: a Find package for an item in plain sight, watched for
   longer; an Ambush package given to a creature the player is an enemy of; a Flee

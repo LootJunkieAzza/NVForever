@@ -854,16 +854,17 @@ fn a_kept_combat_target_gives_way_to_a_new_one_death_and_stop_combat_and_itr_com
 }
 
 #[test]
-fn an_alert_actor_that_never_fought_reads_search_and_no_target() {
-    // Alert alone is left as it was until a capture shows what it reads (#2121).
+fn an_alert_actor_that_never_fought_reads_combat_and_no_target() {
+    // A never-detected Alert reads COMBAT 5 / 13, as Combat and Lost do, never SEARCH 36 /
+    // SEARCH_FOR_ATTACKER 29 [observed: #7391's capture, a LvlFiendGun in Caution].
     let f = fixture();
     let mut g = game(&f);
     let raider = FormId(RAIDER_REF);
     g.observe_threat(raider, FormId::PLAYER_REF, &Detection { value: -10.0, band: Band::Noticed, ..Detection::default() }, [800.0, 0.0, 0.0]);
     g.settle_awareness();
     assert_eq!(g.awareness.state(raider), State::Alert);
-    assert_eq!(call(&mut g, GET_CURRENT_AI_PROCEDURE, raider, &[]), 36.0);
-    assert_eq!(call(&mut g, GET_CURRENT_AI_PACKAGE, raider, &[]), 29.0);
+    assert_eq!(call(&mut g, GET_CURRENT_AI_PROCEDURE, raider, &[]), 13.0);
+    assert_eq!(call(&mut g, GET_CURRENT_AI_PACKAGE, raider, &[]), 5.0);
     assert_eq!(target(&mut g, raider), 0.0);
     assert_eq!(call(&mut g, IS_IN_COMBAT, raider, &[]), 1.0);
     assert!(g.draws_weapon(raider) && g.alert_stance(raider), "it still draws its weapon");

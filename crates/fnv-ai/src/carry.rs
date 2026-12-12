@@ -1976,13 +1976,16 @@ impl Ai {
     /// Tell the game what `actor` does within its package (`fnv_game::ai::AiPhase`), for
     /// GetCurrentAIProcedure: nothing for an actor out of the high process (the original
     /// reads its package's main procedure there, 45 for a Sandbox; docs/spec-notes/packages.md
-    /// §4, procedure codes), its sandbox's doing in a sandbox, else on its way or there.
+    /// §4, procedure codes), its sandbox's doing in a sandbox, fleeing while a Flee Not
+    /// Combat package has a threat, else on its way or there.
     pub(crate) fn publish_phase(&self, game: &mut Game, actor: FormId) {
         let Some(a) = self.agents.get(&actor) else { return };
         let phase = if self.low.contains_key(&actor) || a.package.is_none() {
             None
         } else if let Some(sb) = &a.sandbox {
             Some(AiPhase::Sandbox(sb.phase()))
+        } else if matches!(a.errand, Some(crate::errand::Errand::Flee { from: Some(_), .. })) {
+            Some(AiPhase::Fleeing)
         } else if a.activity == Activity::Travelling {
             Some(AiPhase::Travelling)
         } else {
