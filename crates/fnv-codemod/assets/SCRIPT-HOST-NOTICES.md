@@ -27,10 +27,13 @@ that must not be conflated:
 The Luau C++ sources were compiled for the target by the target compiler
 and archive commands in the verified build logs, against the SDK sysroot.
 
-The bundled API 0.3.1 `luau_host.wasm` is a Windows build for `wasm32-wasip2`
-with Rust 1.100.1 and WASI SDK 34.0. It contains 2,174,900 bytes (SHA-256
-`ef5b7be6a91442635f6031bb36d9b0241aeb548acd2e22b1a61194bd0c3efa01`). The locked dependency graph is unchanged. The link-map
-and byte-reproduction observations below apply to the split API 0.3 baseline.
+The bundled API 0.3.1 `luau_host.wasm` was built on Linux for `wasm32-wasip2`
+with Rust 1.100.1 and WASI SDK 34.0. It contains 2,175,093 bytes (SHA-256
+`44c90609cf64b85ba5a4b776cfff01af224fdabaad76fe995dd110df7bab7084`). Two independent builds produced identical bytes.
+See <https://github.com/jojokengly/NVForever/actions/runs/49015129199> and
+<https://github.com/jojokengly/NVForever/actions/runs/49015126280>.
+The locked dependency graph is unchanged. The earlier link-map observations
+below apply to the split API 0.3 baseline.
 
 The split API 0.3 baseline `luau_host.wasm` was built for `wasm32-wasip2` with Rust
 1.100.1 and WASI SDK 34.0. It contains 2,175,019 bytes (SHA-256
