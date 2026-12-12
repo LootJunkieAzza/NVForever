@@ -257,8 +257,10 @@ fn note_moves(st: &mut State, sim: &nvf_play::sim::SimState, id: u8, reference: 
             continue;
         }
         for &(base, asked, applied) in moves {
-            let what = sim.name(FormId(base)).as_deref().unwrap_or("?");
-            let from = sim.ref_name(None, reference).as_deref().unwrap_or("?");
+            let what = sim.name(FormId(base));
+            let what = what.as_deref().unwrap_or("?");
+            let from = sim.ref_name(None, reference);
+            let from = from.as_deref().unwrap_or("?");
             let verb = if asked < 0 { "took" } else { "put" };
             if applied == 0 {
                 st.refused += 1;
