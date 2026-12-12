@@ -227,8 +227,11 @@ impl Game<'_> {
 
     /// A script's Look ends once its target leaves the loaded area [documented: GECK wiki
     /// Look, "until StopLook or the target leaves the loaded area"] (#7056): every frame
-    /// ([`Game::tick`]) the looks whose target is not in the world (disabled, deleted) or
-    /// not in a loaded cell are let go, as StopLook lets one go. "In the loaded area" is
+    /// ([`Game::tick`]) the looks whose target is not in a loaded cell are let go, as
+    /// StopLook lets one go. A target that is disabled or deleted is let go the same way
+    /// [hypothesis: the wiki line names only leaving the loaded area; a script that
+    /// disables the target and enables it again would have to call Look again]. "In the
+    /// loaded area" is
     /// [`Game::present_in_loaded_space`] in any space: a target moved from one loaded cell
     /// to another keeps the look, and a run with no cells loaded (headless) keeps every
     /// look. The player is always in the loaded area. Checked after the frame's scripts: a
