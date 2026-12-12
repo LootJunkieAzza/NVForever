@@ -93,7 +93,9 @@ list takes over; any other package may be chosen again at once and starts afresh
 package (Must Complete or Must Reach Location before its goal, Continue If PC Near with
 the player in the cell) does not end by its duration [documented]. With nothing else
 valid the ended package goes on [hypothesis], as one it never left: no end doors, change
-script or OnPackageChange (#7046). Packages with a starting hour end with
+script or OnPackageChange (#7046). Its goal is forgotten and the AI works it again from
+the start (no begin script), so a Travel walks to (or finds itself at) its place and meets
+its goal again, and a Must Complete package does not hold for good [design]. Packages with a starting hour end with
 their window, as before; script packages are left alone [our choice]. The game data is
 built for this [observed]: the Goodsprings geckos' list is VCrGeckoFindFood (Once Per Day,
 2 h), VCrGeckoPatrolRunningLinkedRef (3 h), VCrGeckoFindFood02 (2 h),

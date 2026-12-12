@@ -696,7 +696,8 @@ impl<'a> Game<'a> {
     /// [documented: the flags "will not terminate" until then]. With no other valid
     /// package the actor keeps the ended one [hypothesis, as the keep rule of
     /// [`Game::select_package`]], as a package it never left: no end doors, change script
-    /// or OnPackageChange (#7046). A package changed in the meantime drops the timer.
+    /// or OnPackageChange (#7046); its goal is forgotten and the AI works it again
+    /// (`ai_reset`) [design]. A package changed in the meantime drops the timer.
     pub fn end_timed_packages(&mut self) {
         self.extra.refresh_index();
         if self.extra.index.package_ends.is_empty() {
@@ -763,12 +764,16 @@ impl<'a> Game<'a> {
             }
             let Some(next) = next else {
                 // Nothing else is valid: the ended package goes on (no begin script),
-                // its goal forgotten as when it was let go and taken back.
+                // its goal forgotten as when it was let go and taken back. The AI takes it
+                // up afresh (`ai_reset`), as the let-go and choice did: otherwise it would
+                // stay done at the old goal, never report it met again, and a Must
+                // Complete package would hold for good [design].
                 let e = self.extra.entry(a).or_default();
                 e.package_invalidated = false;
                 e.package_goal_met = false;
                 e.package_relocated = false;
                 e.package_reached = false;
+                e.ai_reset = true;
                 continue;
             };
             if list_package.is_some() {
