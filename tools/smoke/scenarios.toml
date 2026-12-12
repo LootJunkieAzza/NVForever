@@ -18155,6 +18155,24 @@ order = [[
 forbid = [{ re = 'NVF_PLAY_TEST_(SETTINGS|PAUSE_MENU): ("|no switch|\S+ is a (list|slider):)', label = "every aid step is understood" }]
 
 [[scenario]]
+name = "settings-views"
+source = "#7674: the settings page's Simple and Advanced views; Simple lists the rows of nvf_settings_layout::SIMPLE and leaves off the rail the tabs with none, F2 switches to Advanced, the rows stand in two columns at 16:9 with the pause column folded away"
+areas = ["settings"]
+paths = ["engine/nvf-play/src/pause.rs", "engine/nvf-play/src/settings_view.rs", "crates/nvf-settings-layout/src/lib.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "10:17", NVF_PLAY_TEST_SETTINGS = "11:page,12:tab:Gameplay", NVF_PLAY_TEST_PAUSE_MENU = "13:inspect,14:view,15:inspect" }
+args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages"]
+run_seconds = 19
+expect = [
+  { text = "pause menu: settings list in 2 column(s)", label = "two columns at 16:9" },
+  { re = 'pause menu: settings window of \d+ lines in 2 columns', label = "the window counts a column's lines" },
+  { re = 'pause menu: inspect: words Search \| Changed \| Gameplay \| Display \| Audio \| Controls \| Graphics \| NVF Features \| Advanced View', label = "Simple: no Tweaks or Debug tab, the View line names Advanced" },
+  { text = "pause menu: Advanced view", count = 1, label = "F2 switches" },
+  { re = 'pause menu: inspect: words Search \| Changed \| Gameplay \| Display \| Audio \| Controls \| Graphics \| NVF Features \| Tweaks \| Debug \| Simple View', label = "Advanced: every tab, the View line names Simple" },
+]
+order = [["pause menu: inspect: words Search | Changed | Gameplay | Display | Audio | Controls | Graphics | NVF Features | Advanced View", "pause menu: Advanced view", "Tweaks | Debug | Simple View"]]
+forbid = [{ re = 'NVF_PLAY_TEST_(SETTINGS|PAUSE_MENU): ("|no switch|\S+ is a (list|slider):)', label = "every aid step is understood" }]
+
+[[scenario]]
 name = "settings-layout-ultrawide"
 source = "#2377: at 3440x1440 (a view 2293 units wide) the settings list is as wide as it may be (1300 units), centred in the room left of the rail, the window twelve lines"
 note = "the window must open at 3440x1440 (a monitor that size); a smaller one gives a narrower view and list, which the second line then misses. Opt-in: runs only with NVF_SMOKE_ULTRAWIDE set (any value) on a machine with such a monitor; elsewhere the unit test `the_settings_page_fits_the_view` covers the 2293-unit view"

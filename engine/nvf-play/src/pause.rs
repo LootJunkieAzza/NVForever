@@ -2705,7 +2705,7 @@ fn settings_page(root: &mut ChildSpawnerCommands, d: &Drawn, look: &PauseLook, l
     }
     let first = if cols > 1 { d.scroll.min(entries.len()) } else { d.scroll.min(entries.len().saturating_sub(lines)) };
     let drawn = crate::settings_view::drawn_slots(entries, first, lines);
-    scroll_bar(root, look, entries.len(), first, top, lb, lines, cols);
+    scroll_bar(root, look, entries.len(), first, top, lb, settings_window_in(lines, cols));
     // Line `k`'s column and its top.
     let place = |k: usize| {
         let n = k - first;
@@ -3433,8 +3433,7 @@ fn fit_row(width_of: impl Fn(&str) -> f32 + Copy, parts: &RowParts, label: &str,
 }
 
 /// The settings page's scroll bar, right of its window of `lines` rows.
-fn scroll_bar(root: &mut ChildSpawnerCommands, look: &PauseLook, rows: usize, first: usize, top: f32, lb: ListBox, lines: usize, cols: usize) {
-    let w = settings_window_in(lines, cols);
+fn scroll_bar(root: &mut ChildSpawnerCommands, look: &PauseLook, rows: usize, first: usize, top: f32, lb: ListBox, w: Window) {
     let bar = from_middle(lb.left + lb.width + BAR_GAP, top, BAR_W, w.shown as f32 * w.row);
     window_bar(root, look, rows, first, w, bar);
 }
@@ -6378,7 +6377,7 @@ fn settings_now(world: &mut World, list: &[Setting], selected: Option<RowId>) ->
 /// `at` kept in the window, the window never further than the list's last column needs.
 fn settle_columns(first: usize, before: usize, at: Option<usize>, per: usize, lines: usize, len: usize) -> usize {
     let per = per.max(1);
-    let mut first = if first % per == 0 {
+    let mut first = if first.is_multiple_of(per) {
         first
     } else if first > before {
         first.div_ceil(per) * per
@@ -7513,7 +7512,7 @@ mod tests {
         for (key, group) in rows {
             add_setting(&mut app, Setting { key, group, label: key, note: "", switches: "", get: |w| w.resource::<Lamp>().0, set: |w, on| w.resource_mut::<Lamp>().0 = on, slider: None });
         }
-        app.init_resource::<PauseView>().init_resource::<LoadList>().init_resource::<PauseStatus>().init_resource::<crate::pad::PadGlyphs>().insert_resource(PauseLook::plain());
+        app.insert_resource(PauseView { view_mode: CLASSIC_VIEW, ..default() }).init_resource::<LoadList>().init_resource::<PauseStatus>().init_resource::<crate::pad::PadGlyphs>().insert_resource(PauseLook::plain());
         app.world_mut().resource_mut::<Paused>().0 = true;
         app.add_systems(Update, draw);
         app
@@ -7575,6 +7574,39 @@ mod tests {
         assert!(buttons.contains(&PauseButton::HeadingStep(-1)) && buttons.contains(&PauseButton::HeadingStep(1)));
         // Three rows, two headings and the empty line after the open Game: six lines.
         assert_eq!(world.resource::<PauseView>().drawn.as_ref().unwrap().entries.len(), 6);
+    }
+
+    /// The Settings View row's Off (#7674): the single list beside the pause column, the
+    /// page these fixtures describe.
+    pub(super) const CLASSIC_VIEW: usize = 2;
+
+    /// #7674: with the views the settings page folds the pause column (and Report a Bug, the
+    /// version) away, the rail at the right edge keeps a View line, and the Simple view
+    /// leaves Debug's tab off it; Advanced brings it back.
+    #[test]
+    fn the_views_fold_the_column_and_switch_on_the_rail() {
+        let rows = [("difficulty", "Gameplay"), ("menu-pause", "Gameplay"), ("god-mode", "Debug")];
+        let mut app = settings_app(&rows, Page::Settings { selected: None });
+        app.insert_resource(ReportEntry { shown: true, asked: false });
+        {
+            let mut v = app.world_mut().resource_mut::<PauseView>();
+            v.view_mode = 0;
+            v.simple_view = true;
+        }
+        app.update();
+        let world = app.world_mut();
+        let buttons: Vec<PauseButton> = world.query::<&PauseButton>().iter(world).copied().collect();
+        assert!(!buttons.contains(&PauseButton::Report), "{buttons:?}");
+        assert!(!world.query::<&Text>().iter(world).any(|t| t.0.starts_with("NVForever")), "the version folds away with the column");
+        let rail: Vec<RailItem> = buttons.iter().filter_map(|b| if let PauseButton::Rail(r) = b { Some(*r) } else { None }).collect();
+        assert!(rail.contains(&RailItem::View(true)) && !rail.contains(&RailItem::Tab("Debug")), "{rail:?}");
+        let rows_drawn: Vec<RowId> = buttons.iter().filter_map(|b| if let PauseButton::Row(RowId::Setting(i)) = b { Some(RowId::Setting(*i)) } else { None }).collect();
+        assert_eq!(rows_drawn, [RowId::Setting(0)], "Simple: difficulty, not the dialogue pause");
+        app.world_mut().resource_mut::<PauseView>().simple_view = false;
+        app.update();
+        let world = app.world_mut();
+        let rail: Vec<RailItem> = world.query::<&PauseButton>().iter(world).filter_map(|b| if let PauseButton::Rail(r) = b { Some(*r) } else { None }).collect();
+        assert!(rail.contains(&RailItem::View(false)) && rail.contains(&RailItem::Tab("Debug")), "{rail:?}");
     }
 
     #[test]
