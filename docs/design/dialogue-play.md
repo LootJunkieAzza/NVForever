@@ -94,7 +94,7 @@ original unless it carries a tag.
 | | Up / Down, W / S, mouse wheel | move the selection |
 | | Enter, Space, Activate (E) | pick the selected choice |
 | | left click on a choice (hovering selects it) | picks it |
-| | Tab | says goodbye: picks the offered Goodbye choice; the actor says its goodbye line and the conversation ends when it is over (§1 item 4); at a topic list (the top level) without one, leaves it (#1595); refused at a line's own choices without one; refused when no Goodbye choice is offered |
+| | Tab | says goodbye: picks the offered Goodbye choice; the actor says its goodbye line and the conversation ends when it is over (§1 item 4); at a topic list (the top level) without one that only leaves, leaves it (#1595, #6090); refused at a line's own choices without one that only leaves, so the player chooses and the chosen line's scripts run (#7006: Doc Mitchell's last choices) |
 | Any time | Esc | the pause menu (Resume goes back to the conversation) |
 
 - The original leaves a conversation with Tab [hypothesis: the coordinator's brief of
@@ -179,8 +179,9 @@ a third state beside `Playing` and `Menu`.
   - a topic's Editor ID or hex FormID: that topic's choice;
   - any other text: the choice that reads so, ignoring case; a part of it if exactly one
     choice contains it; quotes force text (`"3"`, `'leave'`);
-  - `leave`: as Tab; `skip`: skips the response being said (taken while the actor
-    speaks).
+  - `leave`: as Tab, breaking off where Tab is refused; `tab`: Tab as the player
+    presses it, refused where the player's is (#7006; the next step then chooses);
+    `skip`: skips the response being said (taken while the actor speaks).
 - When the steps run out, or a step names nothing that is offered (a warning), the aid
   leaves: by the Goodbye choice if one is offered, else by breaking off (this safety net
   exists only in aid-driven runs and does not need the debug switch below).
