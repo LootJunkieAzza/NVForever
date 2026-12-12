@@ -903,8 +903,8 @@ Examples [observed, seed 1, skill 50, 100 HP target]:
     directional `fDamagePowerAttackStandBonus` (3.0), `…ForwardBonus`, `…BackBonus` and
     `…SideBonus` (2.0 each) are not read [documented: GECK wiki Unused Game Settings,
     "confirmed to be unused by the game in Fallout: New Vegas"], so a standing power
-    attack dropped from 3.0× to 2.0× (an observer check against a fixed target would
-    settle it). A power attack cannot be cut by a combo; a press during it
+    attack dropped from 3.0× to 2.0× (observer check 7064-standing-power-attack-damage,
+    against a fixed target, settles it). A power attack cannot be cut by a combo; a press during it
     waits for its end.
   - The swing takes its own clip's length ÷ (attack × animation multiplier), or
     1 ÷ "Attack Shots/Sec" without a clip (× `power_time`, 1.3, for a power attack). It
