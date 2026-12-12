@@ -22310,6 +22310,19 @@ expect = [
 forbid = [{ text = "player: stops swimming", label = "swims on over the deepening bed" }]
 
 [[scenario]]
+name = "swimming-melee-slowed"
+source = "[design, #7535] fnv_combat::swim_melee: a melee NPC whose character swims makes no power attack and waits 2.5 times as long between blows (3 s at the base pace), until it wades or stands again; npc_combat.rs logs each such blow"
+note = "the player swims out from the Boulder Beach shore as wade-in-swim and waits there (god mode) for the beach's attackers that follow it in. Not run yet (written in a cloud session without game data); whether a melee attacker swims within reach of the player there is untested, so the expectation may need another place (Vault 34's flooded halls, the report's)"
+areas = ["combat", "actors", "physics"]
+paths = ["crates/fnv-combat/src/swim_melee.rs", "engine/nvforever/src/npc_combat.rs", "engine/nvforever/src/swimming.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_MOVE = "10:1:0,17:0:0" }
+args = ["--play", "--pos=56992,37536,2745", "--heading", "90", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 45
+expect = [
+  { re = 'npc combat: .* swims: an ordinary blow, the next in (?P<n>\d+\.\d) s', range = [2.5, 10], label = "a swimming melee attacker strikes only ordinary blows, at least 2.5 s apart" },
+]
+
+[[scenario]]
 name = "lakelurk-idle-pose"
 source = "issue #2980 (a lakelurk stands in a T-pose until it fights): the placed lakelurks of Boulder Beach, calm and idle, play the mirelurk king's standing idle (mtidle.kf) alone on their base layer; the pose watch (NVF_PLAY_TEST_POSE_WATCH, swimming.rs) says what each plays, its idle layers and whether it has a character; no lakelurk has a base layer fault (locomotion.rs base_fault)"
 note = "Boulder Beach shore (as wade-in-swim), the lakelurks kept unaware (NVF_PLAY_TEST_UNSEEN); the player walks east to the waterline at 6-8 s and the watch starts at 9 s, so every pose-watch line is from after the approach. No lakelurk reference is named in the docs, so any placed one (not a created FF reference) counts; a reference near the shore (fnvtool world refs) would pin it. Not run yet. The lines are the evidence for #2980's cause: an idle lakelurk on mtidle.kf alone at weight 1 rules out its base layer, and its idle layers name any idle laid over it"

@@ -131,6 +131,15 @@
 //!   creature's key, combo window and clip end are divided by its blow's attack speed (1
 //!   today), in the manner of the guns' `a:` key (#2739) [design, #2535 review].
 //!
+//! - **Swimming** (#7535): a melee fighter whose character swims makes no power attack
+//!   (a creature's, a person's or a lunge) and waits [`fnv_combat::swim_melee::
+//!   SWIM_STRIKE_SLOWDOWN`] times as long between its blows, not brought forward by a
+//!   combo key, until it wades or stands again [design, #7535: combat may use modern
+//!   design; observer check 7535-melee-while-swimming]. It reads the same
+//!   swimming as the No Combat in Water hold below (`Motion::swimming`, its physics
+//!   character's), so a fighter without a character this frame fights as on land
+//!   [hypothesis: rare in deep water, as a swimmer keeps its character while it moves].
+//!
 //! - **Its combat style** (CSTY, `fnv_game::combat_style`; docs/design/combat-ai.md
 //!   §10.4) [documented: GECK wiki Combat Style]: Weapon Restrictions "Melee Only" has
 //!   it fight a gun-holder with its fists; the Ranged Weapon Max Range Mult scales the
@@ -3447,7 +3456,8 @@ pub(crate) fn fight(
                             if let Some(b) = fighter.blows.last_mut() {
                                 b.0 = (clip.hit - sw.t + dt).max(0.0);
                             }
-                            fighter.strike_in = sw.ready_in(fighter.strike_in);
+                            // A swimmer's wait is not brought forward (#7535).
+                            fighter.strike_in = fnv_combat::swim_melee::ready_wait(sw.ready_in(fighter.strike_in), fighter.strike_in, g.motion(me).swimming);
                         }
                         if sw.t > sw.ends_at() {
                             fighter.swing = None;
@@ -3490,6 +3500,10 @@ pub(crate) fn fight(
                     // power attack (a lunge) where it has the clip, else an ordinary blow
                     // (`lunge_band`). Rolled once a band, by its style's chances.
                     let lame = g.is_crippled(me, fnv_game::combat::LEFT_MOBILITY) || g.is_crippled(me, fnv_game::combat::RIGHT_MOBILITY);
+                    // Swimming, it makes no power attack (no lunge either) and waits
+                    // longer between blows (`fnv_combat::swim_melee`) [design, #7535].
+                    let swims = g.motion(me).swimming;
+                    let water = fnv_combat::swim_melee::melee_in_water(swims);
                     // (the lunges it may make, whether only a lunge goes)
                     let mut early: Option<(Vec<(Power, f32)>, bool)> = None;
                     // Whether a lunge would still find the target within reach at its
@@ -3510,7 +3524,7 @@ pub(crate) fn fight(
                             .powers
                             .get(&id)
                             .and_then(|have| have.iter().copied().find(|p| p.0 == Power::Forward))
-                            .filter(|_| !lame)
+                            .filter(|_| !lame && water.power_attacks)
                             .filter(|p| {
                                 lunge_lands = lunge_reaches(retreat, p.1, strike_at - contact);
                                 lunge_lands
@@ -3625,7 +3639,10 @@ pub(crate) fn fight(
                             }
                             _ => 1.0,
                         };
-                        fighter.strike_in = STRIKE_SECONDS / speed;
+                        fighter.strike_in = fnv_combat::swim_melee::strike_wait(STRIKE_SECONDS / speed, swims);
+                        if swims {
+                            info!("npc combat: {me_name} swims: an ordinary blow, the next in {:.1} s (no power attacks in deep water, #7535)", fighter.strike_in);
+                        }
                         let dir = vec::normalize(vec::sub(tchest, eyes));
                         let (weapon, creature_damage) = match &arm {
                             Arm::Melee(w) => (*w, None),
@@ -3637,7 +3654,7 @@ pub(crate) fn fight(
                         // (crippled-limbs.md §4).
                         let lame = g.is_crippled(me, fnv_game::combat::LEFT_MOBILITY) || g.is_crippled(me, fnv_game::combat::RIGHT_MOBILITY);
                         let power = match (&arm, times.powers.get(&id)) {
-                            (Arm::Creature(..), Some(have)) if !have.is_empty() => {
+                            (Arm::Creature(..), Some(have)) if !have.is_empty() && water.power_attacks => {
                                 let (u, v) = (next_unit(&mut f.power_rng), next_unit(&mut f.power_rng));
                                 // On the run: a lunge or nothing of the power attacks; a lunge
                                 // alone was rolled already.
@@ -3660,7 +3677,7 @@ pub(crate) fn fight(
                         };
                         // A person's power attack (docs/spec-notes/combat-rules.md §10.1).
                         let people = match (&arm, times.people_powers.get(&id)) {
-                            (Arm::Melee(w), Some((had, have))) if had == w => {
+                            (Arm::Melee(w), Some((had, have))) if had == w && water.power_attacks => {
                                 let rolls = [next_unit(&mut f.people_power_rng), next_unit(&mut f.people_power_rng)];
                                 let moving = local_motion(fighter.velocity, heading(global));
                                 let both_lame = g.is_crippled(me, fnv_game::combat::LEFT_MOBILITY) && g.is_crippled(me, fnv_game::combat::RIGHT_MOBILITY);
