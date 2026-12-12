@@ -27,11 +27,21 @@ that must not be conflated:
 The Luau C++ sources were compiled for the target by the target compiler
 and archive commands in the verified build logs, against the SDK sysroot.
 
-The shipped `luau_host.wasm` was built locally for `wasm32-wasip2` using Rust
-1.100.1 and WASI SDK 34.0. It contains 2,311,223 bytes (SHA-256
-`b04778e91ade5e40ea5f8621975011b658452089d324305a9aa667b0cabe641b`).
-Hosted `codemod-wasm` byte comparison for this Luau component is pending. The
-retained object-section observations below describe the earlier verified build.
+Byte-match evidence: clean hosted CI jobs (`codemod-wasm`, pinned Rust 1.100.1
+and WASI SDK 34.0) reproduced byte-identical outputs for Cut 3 —
+`luau_host.wasm` (2,220,457 bytes, SHA-256
+`76ee53a2e8ff11dae58d37f5530e511b36a09d5e807637a61b57db03d0356654`) and the
+scope fixture (75,539 bytes, SHA-256
+`023cead42683ea4a4c02d891ccbeea77e95ae814df00066ca03e912e3c9127bd`) — matching
+the checked-in bytes for both blobs. The optional `codemod-wasm` job runs
+independently of the required `ci` aggregate whenever guest inputs change.
+A byte match proves which build is shipped; retained object-section coverage
+is bounded by the link-map evidence below.
+
+The multiplayer branch uses the unchanged Cut 4 Luau guest sources and
+bundles the previously verified Cut 4 component from hosted run 48873567584
+(2,358,265 bytes, SHA-256 `babc20a84d058f62b14a15e47fe02d50a4618b70efbf65ac2f106a64c3334773`). This comparison covers the guest;
+the multiplayer capability and backend checks are native host changes.
 
 The [Apache-2.0 text](../../nvforever-codemod/LICENSE-APACHE) and the
 [MIT text](../../nvforever-codemod/LICENSE-MIT) accompany the SDK and are
