@@ -3,7 +3,7 @@
 Choose the [Script Host](script-host.md) to write Luau/Lua with
 a text editor and the shipped tools. Use the [Rust SDK](rust-sdk.md) to build a
 WebAssembly component with typed access to API `0.1`, `0.2`, `0.3`, or `0.3.1`,
-including the visual tier. API `0.1` is frozen; APIs `0.2` and `0.3` are
+including the visual tier. API `0.1` is frozen; APIs `0.2`, `0.3` and `0.3.1` are
 unstable until a named release freezes them and may change between releases.
 See the [API 0.3 authoring guide](api-0.3.md) for world building, render effects,
 mod interop, skinned rigs and IK, interactive UI menus, opt-in Code Mod DevTools,

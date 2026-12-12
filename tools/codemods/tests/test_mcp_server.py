@@ -197,6 +197,10 @@ class McpServerTests(unittest.TestCase):
                     )
                     self.assertEqual(result["valid"], api in ("0.3", "0.3.1"), result)
 
+        self.assertEqual(
+            mcp_server.capabilities_for_api("0.3.1"),
+            mcp_server.capabilities_for_api("0.3") | {"render.shader"},
+        )
         unavailable = mcp_server.handle_request({
             "jsonrpc": "2.0", "id": 11, "method": "tools/call",
             "params": {"name": "validate_post_wgsl", "arguments": {"wgsl_source": "anything"}},

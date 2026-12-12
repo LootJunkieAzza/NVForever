@@ -422,7 +422,12 @@ mod tests {
                 "world.sim",
             ]
         );
-        assert_eq!(tokens(ApiVersion::V03).count(), 31);
+        let v03: Vec<_> = tokens(ApiVersion::V03).collect();
+        assert_eq!(v03.len(), 31);
+        assert!(tokens(ApiVersion::V031).take(v03.len()).eq(v03.iter().copied()));
+        for token in v03 {
+            validate_permission(ApiVersion::V031, token).unwrap();
+        }
         assert_eq!(tokens(ApiVersion::V031).skip(31).collect::<Vec<_>>(), ["render.shader"]);
         let mut unique: Vec<_> = CAPABILITIES.iter().map(|c| c.token).collect();
         unique.sort_unstable();
