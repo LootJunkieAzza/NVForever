@@ -889,9 +889,11 @@ impl Game<'_> {
     /// see the host's quest objectives on them as done, as objectives conditioned on
     /// GetDeadCount of a base being 0 are [observed: FalloutNV.esm QUST conditions;
     /// design]. The count itself stays, for the guest's own game. A script's
-    /// ResurrectActor keeps the count [hypothesis].
+    /// ResurrectActor keeps the count [hypothesis]. Every base the death counted under is
+    /// taken back (`Game::dead_count_keys`: a leveled spawn's list and its pick, #7073),
+    /// read before the actor stands up again.
     pub fn coop_revive(&mut self, actor: FormId) {
-        if let Some(b) = crate::functions::base_of(self, actor) {
+        for b in self.dead_count_keys(actor) {
             let counted = self.player.dead_count.get(&b).copied().unwrap_or(0);
             let back = self.coop_deaths_taken_back.entry(b).or_default();
             if *back < counted {
@@ -1070,7 +1072,8 @@ impl Game<'_> {
         if self.would_attack(actor, guest) {
             return Some(self.combat_reason(actor, guest));
         }
-        let out = self.extra.get(&actor).is_some_and(|e| e.dead || e.out_cold() || e.restrained || e.teammate);
+        let out = self.has_teammate_flag(actor)
+            || self.extra.get(&actor).is_some_and(|e| e.dead || e.out_cold() || e.restrained);
         let radius = self.aggro_radius(actor)?;
         (!out
             && f64::from(distance) <= radius * crate::aggro::AGGRO_ATTACK_SHARE
