@@ -5103,7 +5103,7 @@ mod tests {
         let branch = &body[no_blocker..];
         let branch = &branch[..branch.find('}').expect("the branch's end")];
         assert!(
-            branch.contains("return sample_shadow_map(light_local, depth, array_index, frag_coord_xy, texel_size);"),
+            branch.contains("return sample_shadow_map(light_local, depth, array_index, frag_coord_xy, texel_size, false);"),
             "the no-blocker branch filters: {branch}"
         );
         assert!(!branch.contains("return 1.0"), "never lit at once: {branch}");
@@ -5173,26 +5173,64 @@ mod tests {
         }
         // A Rust copy of the maths of `calculate_uv_offset_scale_jimenez_fourteen` in
         // engine/vendor/bevy_pbr/src/render/shadow_sampling.wesl (#6216), with `blur_size` 1
-        // and the result in texels (not divided by the map's side). The shader itself is not
-        // read, compiled or run here, so this test does not notice a change to the WGSL: a
-        // change to that function (or to `SPOT_SHADOW_TEXEL_SIZE` there, copied above) must
-        // be repeated in this closure by hand.
-        let temporal_texels = |texel_size: f32, world_view: bool| {
-            let is_world_dir = world_view && (texel_size - SPOT_SHADOW_TEXEL_SIZE).abs() > 1e-6;
+        // and the result in texels (not divided by the map's side). The maths is not compiled
+        // or run from the shader here, so a change to that function must be repeated in this
+        // closure by hand; `the_temporal_filter_takes_the_light_kind_from_its_caller` below
+        // reads the shader's source for the flag. Since #7061 the caller passes `is_spot`.
+        let temporal_texels = |texel_size: f32, world_view: bool, is_spot: bool| {
+            let is_world_dir = world_view && !is_spot;
             let texel_m = if is_world_dir { (texel_size / crate::flashlight::UNITS_PER_METRE).max(0.00390625) } else { texel_size };
             let f = 0.015 + (texel_m - 0.00390625) / (0.022949219 - 0.00390625) * (0.035 - 0.015);
             f / texel_m
         };
         // Cascade 0 @ 2048 (~0.7 u/texel): restores Bevy's ~2.1 texel radius instead of ~1.05.
-        let c0 = temporal_texels(0.7, true);
+        let c0 = temporal_texels(0.7, true, false);
         assert!(c0 > 1.8 && c0 < 2.5, "C0 temporal radius: {c0}");
         // Fine cascades (ArmsShade @ 4096 ~0.11 u/texel, zoomed ~0.05 u/texel) stay capped at ~3.84 texels.
         for fine in [0.22, 0.11, 0.05] {
-            let r = temporal_texels(fine, true);
+            let r = temporal_texels(fine, true, false);
             assert!((r - 3.84).abs() < 0.01, "fine cascade {fine} capped at Bevy max: {r}");
         }
-        // Spot light (`SPOT_SHADOW_TEXEL_SIZE`) and non-world views stay unchanged.
-        assert!((temporal_texels(SPOT_SHADOW_TEXEL_SIZE, true) - temporal_texels(SPOT_SHADOW_TEXEL_SIZE, false)).abs() < 1e-6);
+        // Spot light and non-world views stay unchanged.
+        assert!(
+            (temporal_texels(SPOT_SHADOW_TEXEL_SIZE, true, true) - temporal_texels(SPOT_SHADOW_TEXEL_SIZE, false, true)).abs()
+                < 1e-6
+        );
+        // #7061: a cascade 55 units across on a 4096 map has the spot constant's texel size
+        // bit for bit [checked by arithmetic: 55/4096 = 0.013427734375]; it is filtered as a
+        // directional cascade (metres, clamped: ~3.84 texels), not as a spot light (~1.9).
+        let cascade_55 = 55.0_f32 / 4096.0;
+        assert_eq!(cascade_55, SPOT_SHADOW_TEXEL_SIZE);
+        let as_cascade = temporal_texels(cascade_55, true, false);
+        let as_spot = temporal_texels(cascade_55, true, true);
+        assert!((as_cascade - 3.84).abs() < 0.01, "55-unit cascade filtered as a cascade: {as_cascade}");
+        assert!(as_spot < 2.0, "the spot light's radius stays Bevy's: {as_spot}");
+    }
+
+    /// #7061: `calculate_uv_offset_scale_jimenez_fourteen` takes the light's kind from its
+    /// caller (`is_spot`), never from comparing `texel_size` with `SPOT_SHADOW_TEXEL_SIZE`,
+    /// and every spot call site passes `true`, every cascade call site `false`.
+    #[test]
+    fn the_temporal_filter_takes_the_light_kind_from_its_caller() {
+        let sampling = include_str!("../../vendor/bevy_pbr/src/render/shadow_sampling.wesl");
+        let start = sampling.find("fn calculate_uv_offset_scale_jimenez_fourteen(").expect("the function");
+        let body = &sampling[start..];
+        let body = &body[..body.find("\nfn ").unwrap_or(body.len())];
+        assert!(body.contains("is_spot: bool"), "{body}");
+        assert!(body.contains("&& !is_spot;"), "{body}");
+        assert!(!body.contains("abs(texel_size - SPOT_SHADOW_TEXEL_SIZE)"), "{body}");
+
+        let shadows = include_str!("../../vendor/bevy_pbr/src/render/shadows.wesl");
+        let fog = include_str!("../../vendor/bevy_pbr/src/volumetric_fog/volumetric_fog.wesl");
+        let nif = include_str!("../../nvf-assets/src/nif_material.wesl");
+        // Spot lights: both of `shadows.wesl`'s spot calls and the volumetric fog's.
+        assert_eq!(shadows.matches("SPOT_SHADOW_TEXEL_SIZE,\n            (*light).soft_shadow_size,\n            true,").count(), 1);
+        assert_eq!(shadows.matches("SPOT_SHADOW_TEXEL_SIZE,\n        true,\n    );").count(), 1);
+        assert_eq!(fog.matches("SPOT_SHADOW_TEXEL_SIZE,\n        true,\n    );").count(), 1);
+        // Directional cascades.
+        assert_eq!(shadows.matches("        texel_size,\n        false,\n    );").count(), 1);
+        assert_eq!(nif.matches("(*cascade).texel_size, false);").count(), 1);
+        assert_eq!(sampling.matches("frag_coord_xy, texel_size, false);").count(), 2);
     }
 
     #[test]
