@@ -419,6 +419,18 @@ one roll decides, with these odds [observed, §4.1, unless tagged]:
    Dismember/Explode, the torso).
 5. The part and every severable or explodable part sharing its actor value are gone (§2.2).
    Only the Explodable ones among them explode; the others are severed.
+6. **An exploded torso takes the whole body** (#7231) [design]: NVForever draws none of an
+   actor whose torso exploded (§6), so every other severable or explodable part, one per
+   location, is recorded exploded with it, and IsLimbGone agrees with the picture. The
+   others throw no gore of their own: the torso's explosion is the one seen. Whether the
+   original's IsLimbGone also reads the head and limbs as gone, and whether it draws them,
+   is not measured [hypothesis: observer check 7231-torso-explosion-head-gone]. The report
+   behind it: Cook-Cook killed by a torso explosion with Bloody Mess showed no head, but
+   `IsLimbGone 1` read 0, so his OnDeath gave the intact head, and taking it ran
+   `HeadCookCookScript`'s `KillActor player 1`, which exploded the undrawn head a second
+   time (sound included) [observed: player log, #7231]. Now the head is gone with the
+   torso, the bounty script gives the mangled head, and the later KillActor finds the head
+   already gone and does nothing (§4.2, "a part that is already gone").
 
 The masters' settings of §3 are not read: iCombatExplodePartChance 75 equals the measured
 chance and iMess* names fit Bloody Mess, but no reading of them gives every measured rate
@@ -456,7 +468,8 @@ and whether each was severed or exploded (`RefExtra::limbs_gone`).
   (`RefExtra::last_hit`) [design: `crates/fnv-game/src/combat.rs`]. A save from before the
   record reads −1: what killed is unknown and is not taken from the last hit [design].
 - **Dismembered Limbs** misc stat (36): +1 per part gone by the player's hit
-  [hypothesis: counted per part, the player's kills only].
+  [hypothesis: counted per part, the player's kills only]; a torso explosion counts each
+  part it takes with it (§4.2 step 6) [hypothesis].
 - **OnDeath after the killing hit's roll** (#7230): in the game, where the engine rolls a
   hit's dismemberment later in the frame (`nvf-play` `dismember::resolve`), a death from a
   hit holds its OnDeath blocks and handlers until the frame's rolls are recorded
@@ -561,7 +574,8 @@ The engine (`engine/nvforever/src/dismember.rs`) [design]:
   under it. Each box is the bounds of its shapes. Debris models are picked in proportion to
   their percentages [hypothesis].
 - Exploding the **torso** draws none of the body. The invisible ragdoll stays, so the corpse is
-  still searched where it lies.
+  still searched where it lies. The head and limbs are gone with it (§4.2 step 6, #7231),
+  and only the torso's gore is thrown.
 - An exploded part's ragdoll bodies stay jointed and undrawn. The body's skin partly weighted to
   them keeps its shape, and the stump and its torso cap follow them.
 
