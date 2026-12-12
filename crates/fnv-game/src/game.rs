@@ -2699,6 +2699,13 @@ pub struct Game<'a> {
     /// Magic effects active on actors, in the order they started.
     pub effects: Vec<ActiveEffect>,
     pub next_effect: u32,
+    /// Player self-casts queued until the calling quest's GameMode pass ends.
+    pub(crate) quest_self_casts: Vec<FormId>,
+    /// VM depth and event of the quest block whose direct casts can be deferred.
+    pub(crate) quest_self_cast_block: Option<(u32, u16)>,
+    /// Player self-casts from quest MenuMode under a message box. Pending casts
+    /// belong to this game and are applied when gameplay resumes.
+    pub(crate) message_menu_self_casts: VecDeque<FormId>,
     /// Bringing an actor's abilities and worn enchantments up to date
     /// (`crate::abilities`): not again inside. Not saved.
     pub(crate) syncing_effects: bool,
@@ -3854,6 +3861,9 @@ impl<'a> Game<'a> {
             forms: FormChanges::default(),
             effects: Vec::new(),
             next_effect: 1,
+            quest_self_casts: Vec::new(),
+            quest_self_cast_block: None,
+            message_menu_self_casts: VecDeque::new(),
             syncing_effects: false,
             condition_check_due: 0.0,
             idle_rad_stage_check_due: 0.0,
@@ -6204,6 +6214,11 @@ impl<'a> Game<'a> {
             return false;
         }
         let mut ran = false;
+        let message_mode = event == event::MENU_MODE
+            && matches!(subject, Some(Value::Num(code)) if code == f64::from(menus::MESSAGE));
+        let defer_self_cast = matches!(key, InstKey::Quest { .. })
+            && (event == event::GAME_MODE || message_mode);
+        let queued_casts = self.quest_self_casts.len();
         let coded = |b: &&Block| !coded_only || b.params.as_ref().is_some_and(|p| !p.is_empty());
         for (i, b) in unit.program.blocks.iter().enumerate().filter(|(_, b)| b.event == event && coded(b)) {
             if !self.block_accepts(unit, key, b, subject) {
@@ -6229,8 +6244,11 @@ impl<'a> Game<'a> {
                 self.onload_runs += 1;
             }
             let outer = self.jip.wait_depth.replace(self.depth + 1);
+            let cast_block = defer_self_cast.then_some((self.depth + 1, event));
+            let outer_cast_block = std::mem::replace(&mut self.quest_self_cast_block, cast_block);
             let (returned, wait) = self.exec_at(unit, &b.body, Locals::Instance(key), ctx, resume.as_deref());
             self.jip.wait_depth = outer;
+            self.quest_self_cast_block = outer_cast_block;
             // One waiting block per script: a new wait ends the old one [documented].
             if let Some((n, at)) = wait {
                 self.jip.waits.insert(key, crate::jip_events::Waiting { script, block: i, left: n.max(1), at });
@@ -6240,6 +6258,13 @@ impl<'a> Game<'a> {
             // Menu, owner export; docs/spec-notes/script-language.md §7.3 row 2].
             if returned {
                 break;
+            }
+        }
+        // All matching GameMode blocks in the quest have finished. Nested runs
+        // drain only the casts they added.
+        if self.quest_self_casts.len() > queued_casts {
+            for spell in self.quest_self_casts.split_off(queued_casts) {
+                self.cast_on_self(FormId::PLAYER_REF, spell);
             }
         }
         ran
@@ -6532,6 +6557,12 @@ impl<'a> Game<'a> {
         }
         // In menu mode too: a note taken in the container menu files at once.
         self.file_carried_notes();
+        // A queued cast's effect script can open another menu. Finish draining
+        // on a later gameplay frame in that case.
+        while !self.loading && !self.in_menu() {
+            let Some(spell) = self.message_menu_self_casts.pop_front() else { break };
+            self.cast_on_self(FormId::PLAYER_REF, spell);
+        }
         if self.loading {
             self.side_blocks(menus::LOADING);
             self.run_code_mod_stage(None);
@@ -9146,6 +9177,11 @@ impl<'a> Game<'a> {
     // AI package choice: crate::ai.
 
     // ---- magic effects (docs/spec-notes/scripts.md §7.6) --------------------------
+
+    pub(crate) fn cast_on_self(&mut self, actor: FormId, spell: FormId) {
+        self.apply_magic_item(actor, spell, Some(actor), false);
+        self.spread_area(actor, spell, Some(actor), false);
+    }
 
     /// Apply the effects of a magic item (an ingestible the actor consumes, a spell
     /// cast on it, an ability added to it) to `target`. Each effect whose conditions
