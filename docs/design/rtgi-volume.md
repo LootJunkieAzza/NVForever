@@ -532,7 +532,8 @@ kernel bounces the directionals (the sun by day; by night the same slot carries 
 - at each lit surface a ray hits, a shadow ray towards each directional that faces it (N.L > 0 of the
   shading normal), from where the lamps' shadow rays leave (the hit lifted off its face on the side
   met), to no end (`FAR`, past every corner of the scene), stopped by the first solid surface of
-  either side as a lamp's is (the alpha test of a cut-out, the landscape and the shapes alike);
+  either side beyond half the lift of its start as a lamp's is (#7336, rtgi-solver.md; kernel.wgsl
+  `clear_towards_from_lift`) (the alpha test of a cut-out, the landscape and the shapes alike);
 - the directionals it finds free join the lamps' side of the difference, and the base is the ambient
   alone (the directional taken out of it: bounced, it is not ambient):
 
