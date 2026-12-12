@@ -371,7 +371,7 @@ fn watch_foe(time: AidTime, mut screen: ResMut<ArmScreen>, mut script: Option<Re
         (state, strength, Some(npc))
     });
     if a.foe_name.is_empty() {
-        a.foe_name = npc.and_then(|n| sim.ref_name(Some(&rt.game), n.0)).map(str::to_string).unwrap_or_else(|| tr("The Settler").into());
+        a.foe_name = npc.and_then(|n| sim.ref_name(Some(&rt.game), n.0)).map(std::borrow::Cow::into_owned).unwrap_or_else(|| tr("The Settler").into());
     }
     if state == a.foe_state && (state != Foe::Seated || a.foe.is_some()) {
         return;
@@ -499,7 +499,7 @@ fn step(time: AidTime, mut screen: ResMut<ArmScreen>, mut flourish: MessageWrite
             a.npc = None;
             a.foe_name = match who[1 - side as usize] {
                 Wrestler::Player(p) => tables.as_deref().map_or_else(|| trf("Player {n}", &[("n", &p)]), |t| t.name(p)),
-                Wrestler::Npc(r) => sim.ref_name(None, r).map(str::to_string).filter(|n| !n.is_empty()).unwrap_or_else(|| a.foe_name.clone()),
+                Wrestler::Npc(r) => sim.ref_name(None, r).map(std::borrow::Cow::into_owned).filter(|n| !n.is_empty()).unwrap_or_else(|| a.foe_name.clone()),
             };
             a.foe_strength = b.strength[1 - side as usize];
             a.foe_player = match who[1 - side as usize] {

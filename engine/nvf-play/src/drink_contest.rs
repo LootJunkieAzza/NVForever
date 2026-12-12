@@ -300,7 +300,7 @@ pub fn near_with_fit(g: &fnv_game::Game) -> Vec<(FormId, [f32; 3], Fit)> {
 /// An NPC drinker: its name and Endurance from its record.
 pub fn npc_drinker(rt: &mut crate::script::Runtime, sim: &mut SimState, r: FormId) -> Drinker {
     let endurance = with_world(rt, sim, |rt| fnv_game::functions::actor_value(&mut rt.game, r, fnv_game::actor_values::ENDURANCE).unwrap_or(5.0));
-    let name = sim.ref_name(Some(&rt.game), r.0).map(str::to_string).filter(|n| !n.is_empty()).unwrap_or_else(|| format!("{:08X}", r.0));
+    let name = sim.ref_name(Some(&rt.game), r.0).map(std::borrow::Cow::into_owned).filter(|n| !n.is_empty()).unwrap_or_else(|| format!("{:08X}", r.0));
     Drinker { who: Who::Npc(r.0), name, endurance: endurance.round().clamp(1.0, 10.0) as u8 }
 }
 
