@@ -2036,8 +2036,27 @@ impl Ai {
         // package begins again and takes it back there, as for an actor the player woke
         // (below) [design, #7043]; else it would stand by its seat until its package
         // changed.
+        //
+        // Begun again here, only this layer's start runs: the game's begin script, start
+        // doors and OnPackageStart run from `Game::set_package`, which the package
+        // staying the same does not reach, and the goal met before keeps its end script
+        // from running twice (`Game::package_goal_met`). Not a patrol, though: begun
+        // again it starts over at its nearest or first point and runs the arrival
+        // script of every point it walks to again (as after a restraint, #3458). It
+        // goes on from the point it sat at instead: back on that point's furniture while
+        // the point's wait (or the patrol's end) holds it there, else on to the next
+        // point once the wait is over (`patrol_on`) [design, furniture.md].
         if self.unseated.remove(&actor) {
-            self.agents.get_mut(&actor).expect("listed").package = None;
+            let a = &self.agents[&actor];
+            let patrol = match (&a.goal, a.package) {
+                (Some(Goal::Route(route)), Some(_)) => Some(route.points.get(a.route_at).map(|p| p.0).filter(|_| a.wait_until.is_none_or(|t| t > game.time))),
+                _ => None,
+            };
+            match patrol {
+                Some(Some(point)) => self.use_patrol_furniture(game, actor, point),
+                Some(None) => {}
+                None => self.agents.get_mut(&actor).expect("listed").package = None,
+            }
         }
         if self.agents[&actor].rooted {
             // A rooted actor's weapon use (a script's UseWeapon, or its Use Weapon

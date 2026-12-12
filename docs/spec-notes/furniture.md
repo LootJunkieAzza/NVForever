@@ -309,7 +309,20 @@ Code: `engine/nvforever/src/furniture.rs` (actors and the player), `nvf_play::fu
   (`Game::lets_go_of_furniture`), and the AI lets go of the furniture it kept for it,
   also while it is disabled or deleted, and at once for one out of the high process (not
   at its next low-process update); up or enabled again, its package begins again and takes
-  it back there. SetUnconscious alone does none of this: the scheduled sleepers set it while
+  it back there. Only the AI's own start runs again (the goal worked out, the walk, the
+  furniture taken): the package stays the actor's current one, so its begin script, its
+  door flags at start and OnPackageStart do not run a second time, and a goal met before
+  stays met, so its end script and OnPackageDone do not either (`Game::package_goal_met`)
+  [design]. Three exceptions: a Dialogue package that has already talked from its seat is
+  not begun again (it would greet a second time; it stands by its seat), a sandbox
+  chooses afresh as after combat, and a patrol goes on from the point it sat at instead
+  of starting over at its nearest or first point, which would run each point's arrival
+  script again (as after a restraint, #3458): it is put back on that point's furniture
+  while the point's idle time (or the patrol's end) still holds it there, and walks on
+  to the next point once that time is over [design; whether the original keeps a
+  package's progress across a knockout is not observed, hypothesis]. A Use Weapon
+  package whose place is furniture would start its weapon use afresh; no such package
+  is known [hypothesis]. SetUnconscious alone does none of this: the scheduled sleepers set it while
   lying in bed (unconscious.md §5.1) [hypothesis].
 - **A refused resident** [design, #1506; an NVForever choice, not checked against the
   original game]. `Furnishings::plan` says why it refuses (`furniture_retry::Refusal`);

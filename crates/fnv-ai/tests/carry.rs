@@ -1975,6 +1975,43 @@ fn a_patrol_ending_at_furniture_sits_there() {
     assert_eq!(s.ai.agents[&actor].using, Some(FormId(M3)));
 }
 
+/// #7043 review: a patroller knocked out or disabled on its last point's chair sits
+/// there again once up or enabled, without walking its patrol again from the first
+/// point (which would run each point's arrival script a second time, as #3458 did
+/// after a restraint).
+#[test]
+fn a_patroller_knocked_off_its_last_points_chair_sits_again_without_walking_the_patrol_again() {
+    use fnv_game::unconscious::Cause;
+    let mut f = fixture();
+    f.refs.refs.get_mut(&FormId(M3)).unwrap().base = FormId(CHAIR);
+    let actor = FormId(R_PATROL);
+    let arrivals = |s: &Sim| s.events(R_PATROL).iter().filter(|e| matches!(e, AiEvent::Arrived { patrol_point: Some(_), .. })).count();
+    for disable in [false, true] {
+        let mut s = sim(&f, &[R_PATROL]);
+        s.run(60.0);
+        assert_eq!(s.ai.agents[&actor].using, Some(FormId(M3)), "disable={disable}");
+        assert_eq!(arrivals(&s), 3, "disable={disable}");
+        if disable {
+            s.game.world.set_enabled(actor, false).unwrap();
+        } else {
+            assert!(s.game.knock_out(actor, Cause::Essential, None));
+        }
+        s.run(1.0);
+        assert_eq!(s.ai.agents[&actor].using, None, "disable={disable}");
+        if disable {
+            s.game.world.set_enabled(actor, true).unwrap();
+            s.run(5.0);
+        } else {
+            s.run(30.0);
+            assert!(s.game.knockout(actor).is_none(), "up again");
+        }
+        assert_eq!(s.ai.agents[&actor].using, Some(FormId(M3)), "disable={disable}: {:?}", s.events(R_PATROL));
+        s.run(30.0);
+        assert_eq!(arrivals(&s), 3, "disable={disable}: no point reached again: {:?}", s.events(R_PATROL));
+        assert_eq!(s.ai.agents[&actor].using, Some(FormId(M3)), "disable={disable}");
+    }
+}
+
 /// #7147: a patrol that goes round and comes to furniture with no idle time holds there
 /// for `PATROL_FURNITURE_STAY_HOURS` (0.32 game hours, 38.4 s at TimeScale 30) and then
 /// goes on round; it gets on the furniture only when that is the chain's last point
