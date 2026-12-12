@@ -19,6 +19,8 @@ mod fonts;
 mod home_folder;
 pub mod launch;
 #[cfg(feature = "desktop")]
+mod mod_select;
+#[cfg(feature = "desktop")]
 mod modlist;
 #[cfg(any(feature = "mobile", test))]
 pub mod mobile;
