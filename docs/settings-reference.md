@@ -2152,21 +2152,33 @@ graphics preset leaves the switch off. Enhanced turns it on.
 
 ### `authored-reflections`: Reflections on authored materials
 
-- On the page: On: pack materials reflect the sky outside and nearby lights inside. Needs
-  Authored materials on. Takes effect at the next start.
+- On the page: Pack materials reflect: Off, Sky and room (the sky outside, lights inside) or
+  Scene (the world around them, at a cost). Takes effect at the next start.
 - In full: [design, #2981] Surfaces shaded from an authored set reflect a small cube of the
   world camera's surroundings, blurred by their roughness, and the `_orm`'s metallic channel
-  takes effect. Outdoors it reflects the sky, ground and a broad glow toward the sun or
-  moon. Nearby lamps can light the ground in the cube at night. Indoors it approximates
-  the room with a box lit by the cell's ambient light and nearby lamps. The cube omits
-  cloud shapes, the sun disc and nearby objects. A metal's base colour
-  is lifted by its set's metal gain (12 by default) so it reflects
-  as a metal. Only authored materials reflect: the game's own materials, terrain, trees, grass and water are
-  unchanged. Nothing changes without a pack, or with Authored materials off. Off: metallic
-  stays held at 0 and no cube is made. Read once at the start, so a change applies at the
-  next start. Not in the original.
-- Command-line switches: `--graphics-only` (`--graphics-only no-authored-reflections`)
-- More: docs/spec-notes/pbr-materials.md
+  takes effect. With Sky and room (the default in both looks) the cube is drawn from the
+  weather and the cell: outdoors it reflects the sky, ground and a broad glow toward the sun
+  or moon, and nearby lamps can light the ground in it at night; indoors it approximates the
+  room with a box lit by the cell's ambient light and nearby lamps. That cube omits cloud
+  shapes, the sun disc and nearby objects. With Scene [design, #6035] the cube is captured
+  from the scene around the camera instead: a second camera draws the six sides of a small
+  cube, one a frame, after a place is loaded, when the camera has moved some way, and when
+  the hour, weather or room light changed the reflections; the cube is then blurred for
+  rough surfaces. Water, the player, decals and sun shadows are left out of it, and
+  everything in it reflects as if far away. Until the first capture is ready the Sky and
+  room cube is shown; under Physical lighting Scene captures nothing and reflects as Sky and
+  room does. Scene costs frame rate and is chosen in no look. A metal's base colour is lifted
+  by its set's metal gain (12 by default) so it reflects as a metal. Only authored materials
+  reflect: the game's own materials, terrain, trees, grass and water are unchanged. Nothing
+  changes without a pack, or with Authored materials off. Off: metallic stays held at 0 and
+  no cube is made. Read once at the start, so a change applies at the next start. Not in the
+  original.
+- Shown as a list since #6035 (it was an on/off switch); an INI written while it was a
+  switch (`1`/`0`, true/false, on/off, yes/no) still loads as Sky and room or Off.
+- Command-line switches: `--graphics-only` (`no-authored-reflections` is Off,
+  `authored-reflections` Sky and room, `authored-reflections-scene` Scene)
+- More: docs/spec-notes/pbr-materials.md ("Reflections on authored materials", "The
+  captured scene"), docs/design/graphics-enhanced.md §8.9
 - Registered in `engine/nvforever/src/settings.rs`
 
 ### `terrain-height-blend`: Terrain height blending
