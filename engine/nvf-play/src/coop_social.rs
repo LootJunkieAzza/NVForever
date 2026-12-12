@@ -581,7 +581,7 @@ fn units_of(sim: &SimState, item: FormId, extra: &fnv_sim::inventory::Extra) -> 
 /// The mod slots a weapon has, as the flag bits of `Extra::mods` (WMI1 to WMI3, bits 1, 2,
 /// 4; none for anything that is not a weapon with mods).
 pub fn mod_slots(forms: &fnv_sim::forms::FormStore, item: FormId) -> u8 {
-    forms.item(item).and_then(|i| i.weapon_traits.as_ref()).map_or(0, |t| t.mods.iter().enumerate().map(|(n, m)| u8::from(m.is_some()) << n).sum::<u8>())
+    forms.item(item).as_ref().and_then(|i| i.weapon_traits.as_ref()).map_or(0, |t| t.mods.iter().enumerate().map(|(n, m)| u8::from(m.is_some()) << n).sum::<u8>())
 }
 
 /// Whether the host's rule lets this sale through (`nvforever`'s social rule for
