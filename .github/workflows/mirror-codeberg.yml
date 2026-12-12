@@ -1,0 +1,41 @@
+name: mirror-codeberg
+
+# Keeps codeberg.org/LootJunkieAzza/NVForever a copy of this repository (#7702). Codeberg
+# no longer offers pull mirrors for new repositories, so this side pushes instead: every
+# branch and tag, with branches and tags deleted here deleted there too. Only git data
+# moves; issues and pull requests stay on GitHub. Needs the CODEBERG_TOKEN repository
+# secret: a Codeberg access token with repository read and write.
+on:
+  push:
+  delete:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One push at a time, in order; a newer run waits rather than cancelling an older one.
+concurrency:
+  group: mirror-codeberg
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    # Forks have no token and no Codeberg copy of their own.
+    if: github.repository == 'LootJunkieAzza/NVForever'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Push every branch and tag to Codeberg
+        env:
+          CODEBERG_TOKEN: ${{ secrets.CODEBERG_TOKEN }}
+        run: |
+          if [ -z "$CODEBERG_TOKEN" ]; then
+            echo "::error::The CODEBERG_TOKEN secret is not set"
+            exit 1
+          fi
+          # A bare clone holds only branches and tags (not GitHub's refs/pull/*, which
+          # Codeberg refuses), so the push below sends exactly those.
+          git clone --bare --quiet "https://github.com/${GITHUB_REPOSITORY}.git" repo.git
+          cd repo.git
+          git push --prune \
+            "https://LootJunkieAzza:${CODEBERG_TOKEN}@codeberg.org/LootJunkieAzza/NVForever.git" \
+            '+refs/heads/*:refs/heads/*' '+refs/tags/*:refs/tags/*'
