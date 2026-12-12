@@ -83,7 +83,7 @@ the rest of the view [documented: `engine/nvforever/src/main.rs`, the world came
 
 ## Built-in opt-in presets
 
-Beside **Default**, two built-in opt-in presets ship in the `tonemap-preset` list (never
+Beside **Default**, four built-in opt-in presets ship in the `tonemap-preset` list (never
 active by default; selecting one is strictly opt-in) [design]:
 
 - **Default**: unchanged mode curve, neutral `ColorGrading::default()`, neutral bloom and
@@ -93,6 +93,11 @@ active by default; selecting one is strictly opt-in) [design]:
   with it, as with any curve override (the sky under a curve override, above).
 - **Mojave Filmic**: `curve = "agx"` with subtle warm golden highlight roll-off, dusty
   desert shadow warmth, and gentle solar halation.
+- **Mojave Clarity**: `curve = "agx"` with a crisper, cooler desert white balance, lighter
+  fog and haze, restrained bloom, and subtle sharpening (#7524).
+- **Desert Noir**: `curve = "blender_filmic"` with a moody desaturated western palette,
+  subtle lens vignette and fine film grain, richer night/interior contrast, and stronger
+  light shafts (#7524).
 
 ## The values (`format = 1`)
 
@@ -101,10 +106,10 @@ All fields beyond `format` are optional; omitted keys take Default's values.
 **Files of 0.9.0 and files for 0.9.0.** The released stage 1 (0.9.0) wrote and read only
 `format`, `name` and three flat top-level keys, `exposure`, `contrast` and `highlights`
 [documented: `tone_presets.rs` at tag v0.9.0, `from_toml` / `to_toml`]. Such a file loads
-here unchanged, with one exception: a file named `AgX Neutral` or `Mojave Filmic` (any
-case), which 0.9.0 accepted, is now left out because those names became built-ins; its log
-line says so, and a saved pick of that name in `NVForever.ini` now gets the built-in. This
-build writes those three keys at the top level too, and the newer keys in their tables, so
+here unchanged, with one exception: a file named like an opt-in built-in (`AgX Neutral`,
+`Mojave Filmic`, `Mojave Clarity`, or `Desert Noir`, any case), which 0.9.0 accepted, is
+now left out because those names became built-ins; its log line says so, and a saved pick
+of that name in `NVForever.ini` now gets the built-in. This build writes those three keys at the top level too, and the newer keys in their tables, so
 a file made here still gives its exposure, contrast and highlights on 0.9.0; 0.9.0 ignores
 the other sections (curve, white balance, `[grade.*]`, `[bloom]`, `[post]`). This build
 reads the three keys in either place (`[tonemapping]` wins when both have one).
@@ -271,9 +276,9 @@ film_grain = 0.03
 - `format` is 1; a file of a newer format is listed as unreadable, not guessed at.
 - A value out of its range is held to it; a missing value takes Default's.
 - A file that does not parse is left out of the list, with a log line naming it and why.
-- Built-in names (`Default`, `AgX Neutral`, `Mojave Filmic`) are reserved; a file using a
-  built-in name is left out with a log line. For `AgX Neutral` and `Mojave Filmic`, which
-  became built-ins after 0.9.0, the line says the name is now a built-in's and that the
+- Built-in names (`Default`, `AgX Neutral`, `Mojave Filmic`, `Mojave Clarity`, `Desert Noir`)
+  are reserved; a file using a built-in name is left out with a log line. For opt-in
+  built-ins added after 0.9.0, the line says the name is now a built-in's and that the
   built-in is used for it.
 - Keys and tables this build does not read are ignored with one warning per load naming
   them (the values, above).
@@ -330,4 +335,7 @@ longer on disk falls back to Default.
 An in-game preset editor (live sliders over the game, duplicate/save/cancel) together with
 single-file preset import and export is a later, separate piece, not part of these stages.
 The editor now exists (`engine/nvforever/src/preset_editor/`, #5831), drawn with the tool
-kit (docs/design/live-tools.md); single-file import and export are still to come.
+kit (docs/design/live-tools.md), including an outdoor **Preview Hour** override (#7524)
+that temporarily scrubs the sky and time-of-day lighting without mutating the game
+simulation clock or rolling weather and restores the saved clock on reset, interior entry,
+or close; single-file import and export are still to come.

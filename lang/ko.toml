@@ -3161,3 +3161,9 @@ name = "한국어"
 "No microphone found" = "마이크를 찾을 수 없음"
 "No microphone: {why}" = "마이크 사용 불가: {why}"
 "Mute {name}: {state}" = "{name} 음소거: {state}"
+
+# [design, #7524; engine/nvforever/src/preset_editor/] Visual preset editor preview hour.
+"Available outdoors only." = "야외에서만 사용할 수 있습니다."
+"Preview Hour" = "미리보기 시간"
+"Previewing {time} (resets on close)" = "{time} 미리보기 중 (닫으면 복원)"
+"Reset Time" = "시간 복원"

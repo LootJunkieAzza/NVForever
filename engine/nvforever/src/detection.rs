@@ -1057,7 +1057,7 @@ fn measure(
     // Another player's Pip-Boy light, on their puppet's chest, for that puppet alone.
     let own_light = |p: &Person| puppet_light(pip, lit_puppets, p.id, p.chest());
     // Outdoors with the sun up, whether something shades each one from it.
-    let sun = sky.as_deref().filter(|s| s.interior.is_none()).map(SkyState::sun_dir_game).filter(|d| d[2] > 0.0);
+    let sun = sky.as_deref().filter(|s| s.interior.is_none()).map(SkyState::real_sun_dir_game).filter(|d| d[2] > 0.0);
     let mut sunlit = vec![true; people.len()];
     if let Some(d) = sun {
         // Who stands in the loaded collision is lit when nothing is between it and the

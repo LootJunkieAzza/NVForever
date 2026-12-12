@@ -780,6 +780,18 @@ pub struct SkyState {
     pub display_lights: DisplayLights,
     /// Active Code Mods 0.2 `weather-sky` folded override (`None` = empty-layer fast path).
     pub codemod_override: Option<Box<crate::codemod_weather::CodemodSkyOverride>>,
+    /// Saved game clock while a live tool (the Visual Preset Editor) previews another time
+    /// of day (`set_preview_hour` / `clear_preview_hour`) [design, #7524]. Never written back
+    /// to the game simulation (`sky_follows_game`) or saves.
+    preview_clock: Option<PreviewClock>,
+}
+
+/// Saved clock state during a live tool's temporary time-of-day preview [design, #7524].
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PreviewClock {
+    hour: f32,
+    sun_hour: Option<f32>,
+    clock_running: bool,
 }
 
 /// An overriding weather region of the worldspace and its weathers.
@@ -1008,6 +1020,7 @@ impl SkyState {
             cloud_upgrade: None,
             display_lights: DisplayLights::default(),
             codemod_override: None,
+            preview_clock: None,
         })
     }
 
@@ -1018,7 +1031,7 @@ impl SkyState {
     /// including an unfinished fade, without importing the old climate's roll lists.
     pub(crate) fn carry_weather_from(&mut self, from: &SkyState) {
         // The clock goes on in the same step: what it has read of it, and given the fade.
-        if self.hour == from.hour {
+        if self.hour == from.real_hour() {
             (self.clock_ahead, self.fade_given) = (from.clock_ahead, from.fade_given);
         }
         // A script's weather not held is the weather system's to change: into a worldspace
@@ -1100,7 +1113,8 @@ impl SkyState {
         self.placed = true;
         // Said here, not in `new`, which runs before the log is set up.
         if first {
-            info!("weather: the sky starts on day {:.0} at {:02}:{:02}", self.days_passed, self.hour as u32 % 24, (self.hour.fract() * 60.0) as u32);
+            let real_hour = self.real_hour();
+            info!("weather: the sky starts on day {:.0} at {:02}:{:02}", self.days_passed, real_hour as u32 % 24, (real_hour.fract() * 60.0) as u32);
         }
         if first && !self.regions.is_empty() {
             let names: Vec<String> = self
@@ -1191,7 +1205,7 @@ impl SkyState {
     /// The entries of the list followed that a roll draws from now.
     fn eligible_now(&self) -> Vec<WeatherChoice> {
         let (list, _) = self.list();
-        let h = self.hour;
+        let h = self.real_hour();
         let entries: Vec<WeatherChoice> = list.iter().map(Choice::entry).collect();
         eligible(&entries, |g| {
             let gate = list.iter().find_map(|c| c.global.as_ref().filter(|x| x.id == g))?;
@@ -1207,6 +1221,7 @@ impl SkyState {
         if self.pinned || !self.placed {
             return;
         }
+        let real_hour = self.real_hour();
         let src = self.source.map(|i| self.regions[i].region.form_id);
         let el = self.eligible_now();
         let key = (src, el.iter().map(|w| w.weather).collect::<Vec<u32>>());
@@ -1216,7 +1231,7 @@ impl SkyState {
         if self.keep_once && self.clock_seen {
             self.keep_once = false;
             self.rolled_for = Some(key);
-            self.hour_index = Some((self.days_passed as f64 * 24.0 + self.hour as f64).floor() as i64);
+            self.hour_index = Some((self.days_passed as f64 * 24.0 + real_hour as f64).floor() as i64);
             self.pick = self.weather.form_id;
             info!("weather: kept through a short fast travel (tweak)");
             return;
@@ -1236,7 +1251,7 @@ impl SkyState {
                 info!("weather: {} kept from the saved game ({})", self.name_of(p), self.list().1);
             }
         }
-        let idx = (self.days_passed as f64 * 24.0 + self.hour as f64).floor() as i64;
+        let idx = (self.days_passed as f64 * 24.0 + real_hour as f64).floor() as i64;
         if why.is_none() && self.climate.volatility > 0 {
             if let Some(prev) = self.hour_index.filter(|&p| idx > p) {
                 for _ in prev..idx.min(prev + 24) {
@@ -1260,8 +1275,8 @@ impl SkyState {
                     self.name_of(p),
                     el.len(),
                     self.list().1,
-                    self.hour as u32 % 24,
-                    (self.hour.fract() * 60.0) as u32
+                    real_hour as u32 % 24,
+                    (real_hour.fract() * 60.0) as u32
                 );
             }
             self.rolled_for = Some(key);
@@ -1303,7 +1318,7 @@ impl SkyState {
     /// turns round where it stands; to a third one, it fades from whichever of the two
     /// shows more (crossing a region's edge and back mid-fade jumped the whole way).
     fn switch_to(&mut self, w: Weather, instant: bool) {
-        let h = self.hour;
+        let h = self.real_hour();
         self.fade_to(w, instant);
         info!("weather: {} at {:02}:{:02}", self.weather.edid.as_deref().unwrap_or("?"), h as u32, (h.fract() * 60.0) as u32);
         self.changed = true;
@@ -1394,6 +1409,61 @@ impl SkyState {
         (self.clock_ahead, self.fade_given) = (0.0, 0.0);
         self.follow_climate(instant);
         self.changed = true;
+    }
+
+    /// Whether a temporary live-tool time-of-day preview override is active [design, #7524].
+    pub fn is_previewing_hour(&self) -> bool {
+        self.preview_clock.is_some()
+    }
+
+    /// The original outdoor hour saved when the active temporary preview began, if any.
+    pub fn preview_saved_hour(&self) -> Option<f32> {
+        self.preview_clock.map(|c| c.hour)
+    }
+
+    /// The real (non-preview) game hour: the saved clock hour while a live tool previews
+    /// another time of day, or [`Self::hour`] otherwise [design, #7524]. Non-visual
+    /// observers (Code Mods weather ticks, cloud atmosphere jump tracking, worldspace
+    /// rebuilds) read this so preview scrubbing never perturbs simulation state.
+    pub fn real_hour(&self) -> f32 {
+        self.preview_clock.map_or(self.hour, |c| c.hour)
+    }
+
+    /// Carry the real (non-preview) clock state from `from` onto a rebuilt [`SkyState`]
+    /// (`worldspace.rs::carry_sky`) [design, #7524].
+    pub(crate) fn carry_clock_from(&mut self, from: &SkyState) {
+        self.clock_running = from.preview_clock.map_or(from.clock_running, |c| c.clock_running);
+        if self.hour == from.real_hour() {
+            self.sun_hour = from.preview_clock.map_or(from.sun_hour, |c| c.sun_hour);
+        }
+    }
+
+    /// Temporarily preview `hour` outdoors without rolling weather, advancing `days_passed`,
+    /// or mutating the game simulation clock (`sky_follows_game` skips syncing while active)
+    /// [design, #7524]. Returns `false` indoors or on non-finite input.
+    pub fn set_preview_hour(&mut self, hour: f32) -> bool {
+        if self.interior.is_some() || !hour.is_finite() {
+            return false;
+        }
+        if self.preview_clock.is_none() {
+            self.preview_clock = Some(PreviewClock { hour: self.hour, sun_hour: self.sun_hour, clock_running: self.clock_running });
+            self.clock_running = false;
+        }
+        self.hour = hour.rem_euclid(24.0);
+        self.sun_hour = None;
+        self.changed = true;
+        true
+    }
+
+    /// End any temporary time-of-day preview and restore the saved `(hour, sun_hour,
+    /// clock_running)` [design, #7524]. Returns the restored hour if a preview was active.
+    pub fn clear_preview_hour(&mut self) -> Option<f32> {
+        let saved = self.preview_clock.take()?;
+        self.hour = saved.hour;
+        self.sun_hour = saved.sun_hour;
+        self.clock_running = saved.clock_running;
+        self.changed = true;
+        Some(saved.hour)
     }
 
     /// Keep the weather through the next change the sky would make (the Improved Weather
@@ -1530,9 +1600,12 @@ impl SkyState {
 
     /// A colour type now as stored (0..255 per channel, blended on the bytes;
     /// `fnv_world::sky::Weather::color_bytes`), blended across a weather fade, with any
-    /// live session `SetWeatherRGBColor` overrides applied.
+    /// live session `SetWeatherRGBColor` overrides applied. Reads [`Self::real_hour`] so
+    /// gameplay stealth detection and script `GetCurrentSkyColor` queries stay isolated from
+    /// a live tool's temporary time-of-day preview [design, #7524].
     pub fn color_bytes(&self, ty: ColorType) -> [f32; 3] {
-        let of = |w: &Weather| w.color_bytes_with(&self.climate, ty, self.hour, self.weather_visual_overrides.colors.get(&w.form_id));
+        let hour = self.real_hour();
+        let of = |w: &Weather| w.color_bytes_with(&self.climate, ty, hour, self.weather_visual_overrides.colors.get(&w.form_id));
         let cur = of(&self.weather);
         match &self.prev {
             Some(p) => {
@@ -1686,6 +1759,9 @@ impl SkyState {
 
     /// Switch between interior lighting (`Some`) and the worldspace's sky (`None`).
     pub fn set_interior(&mut self, lighting: Option<fnv_world::lighting::CellLighting>) {
+        if lighting.is_some() {
+            self.clear_preview_hour();
+        }
         self.interior = lighting;
         // Every Travel calls this, including same-cell exterior moves [design, #2531;
         // world.rs::travel]. Recheck the destination without repeating startup logs.
@@ -1944,6 +2020,16 @@ impl SkyState {
             return dir;
         }
         sun_direction(&self.climate, self.hour, SUN_SOUTH)
+    }
+
+    /// Direction towards the sun at [`Self::real_hour`], in game axes, so non-visual
+    /// gameplay checks (`detection.rs`) stay isolated from a live tool's temporary
+    /// time-of-day preview [design, #7524].
+    pub fn real_sun_dir_game(&self) -> [f32; 3] {
+        if let Some(dir) = self.codemod_override.as_deref().and_then(|o| o.sun_direction_game) {
+            return dir;
+        }
+        sun_direction(&self.climate, self.real_hour(), SUN_SOUTH)
     }
 
     /// Compass heading of the sun in degrees (0 north, 90 east).
@@ -3335,7 +3421,7 @@ pub fn update_sky(
     let cam_pos = cam_t.translation;
     let to_bevy = game_to_bevy();
     let unit = light_unit();
-    if sky.time_scale > 0.0 && sky.clock_running && sky.interior.is_none() {
+    if sky.time_scale > 0.0 && sky.clock_running && sky.interior.is_none() && !sky.is_previewing_hour() {
         sky.clock_seen = true;
         let dt = time.delta_secs() * sky.time_scale;
         let h = sky.hour + dt;
@@ -3875,6 +3961,7 @@ mod tests {
             cloud_upgrade: None,
             display_lights: DisplayLights::default(),
             codemod_override: None,
+            preview_clock: None,
         };
         sky.place(Some(None), false);
         assert_eq!((sky.rolls, sky.pick), (0, SAVED), "the first look keeps the saved weather");
@@ -3953,6 +4040,7 @@ mod tests {
             cloud_upgrade: None,
             display_lights: DisplayLights::default(),
             codemod_override: None,
+            preview_clock: None,
         }
     }
 
@@ -5386,5 +5474,104 @@ mod tests {
         assert!(line.starts_with("twilight glow x0.00 (gate 0.") && line.ends_with(", dawn hold 0.00, sunrise begins 06:00)"), "{line}");
         let dusk = mojave_dawn_sky(20.17).twilight_line();
         assert!(dusk.contains(", dawn hold 1.00, sunrise begins 06:00)") && !dusk.contains("(gate 0.00"), "{dusk}");
+    }
+
+    #[test]
+    fn preview_hour_saves_and_restores_without_rolling_weather() {
+        let mut sky = SkyState {
+            climate: Climate { volatility: 255, ..Default::default() },
+            hour: 12.25,
+            sun_hour: Some(12.26),
+            clock_running: true,
+            days_passed: 7.0,
+            rng: DEFAULT_WEATHER_SEED,
+            ..Default::default()
+        };
+        assert!(!sky.is_previewing_hour());
+        assert_eq!(sky.clear_preview_hour(), None);
+
+        // Non-finite input is rejected without entering preview mode.
+        assert!(!sky.set_preview_hour(f32::NAN));
+        assert!(!sky.is_previewing_hour());
+
+        // Outdoors preview scrubs live without rolling weather or mutating days_passed/rng.
+        assert!(sky.set_preview_hour(18.5));
+        assert!(sky.is_previewing_hour());
+        assert_eq!(sky.preview_saved_hour(), Some(12.25));
+        assert_eq!(sky.hour, 18.5);
+        assert_eq!(sky.sun_light_hour(), 18.5);
+        assert!(!sky.clock_running);
+        assert_eq!((sky.days_passed, sky.rolls, sky.rng), (7.0, 0, DEFAULT_WEATHER_SEED));
+
+        // Second scrub updates hour while preserving the original saved hour.
+        assert!(sky.set_preview_hour(23.25));
+        assert_eq!(sky.preview_saved_hour(), Some(12.25));
+        assert_eq!(sky.hour, 23.25);
+
+        // Clearing restores exact saved (hour, sun_hour, clock_running).
+        assert_eq!(sky.clear_preview_hour(), Some(12.25));
+        assert!(!sky.is_previewing_hour());
+        assert_eq!((sky.hour, sky.sun_hour, sky.clock_running), (12.25, Some(12.26), true));
+
+        // Rebuilding a sky mid-preview (`worldspace.rs::carry_sky`) keeps the real clock,
+        // sub-step `sun_hour`, and `(clock_ahead, fade_given)` intact.
+        sky.clock_ahead = 0.004;
+        sky.fade_given = 0.002;
+        assert!(sky.set_preview_hour(19.0));
+        assert_eq!(sky.real_hour(), 12.25);
+        let mut rebuilt = SkyState { hour: sky.real_hour(), ..Default::default() };
+        rebuilt.carry_weather_from(&sky);
+        rebuilt.carry_clock_from(&sky);
+        assert_eq!((rebuilt.clock_running, rebuilt.sun_hour, rebuilt.clock_ahead, rebuilt.fade_given), (true, Some(12.26), 0.004, 0.002));
+        assert!(rebuilt.set_preview_hour(sky.hour));
+        assert_eq!(rebuilt.clear_preview_hour(), Some(12.25));
+        assert_eq!((rebuilt.hour, rebuilt.sun_hour, rebuilt.clock_running), (12.25, Some(12.26), true));
+
+        // Entering an interior clears any active preview and refuses new ones.
+        assert!(sky.set_preview_hour(6.5));
+        sky.set_interior(Some(fnv_world::lighting::CellLighting::default()));
+        assert!(!sky.is_previewing_hour());
+        assert_eq!(sky.hour, 12.25);
+        assert!(!sky.set_preview_hour(20.0));
+        assert_eq!(sky.hour, 12.25);
+
+        // `follow_climate` / `eligible_now` read `real_hour()` during preview, so scrubbing
+        // daytime -> night never flips `VNight`-gated weathers or triggers volatility rolls.
+        let mut gated = SkyState {
+            climate: Climate { volatility: 255, ..Default::default() },
+            weather: Weather { form_id: 1, ..Default::default() },
+            hour: 12.25,
+            days_passed: 7.0,
+            choices: vec![
+                Choice { weather: Weather { form_id: 1, ..Default::default() }, chance: 100, global: None },
+                Choice {
+                    weather: Weather { form_id: 2, ..Default::default() },
+                    chance: 100,
+                    global: Some(Gate { id: 99, edid: Some("VNight".into()), stored: Some(0.0) }),
+                },
+            ],
+            pick: 1,
+            rng: DEFAULT_WEATHER_SEED,
+            ..Default::default()
+        };
+        gated.place(Some(None), true);
+        let (rolls_before, rng_before, idx_before) = (gated.rolls, gated.rng, gated.hour_index);
+        assert!(gated.set_preview_hour(23.0));
+        gated.set_live_global(100, 1.0);
+        gated.release_script_weather();
+        assert_eq!(
+            (gated.rolls, gated.rng, gated.hour_index, gated.pick),
+            (rolls_before, rng_before, idx_before, 1),
+            "previewing night must not flip VNight gates or advance volatility hour_index"
+        );
+
+        // Gameplay stealth detection & `GetCurrentSkyColor` read `real_hour()` during preview.
+        let mut lit = mojave_dawn_sky(12.25);
+        let day_sun_dir = lit.real_sun_dir_game();
+        let day_fog = lit.color_bytes(ColorType::Fog);
+        assert!(lit.set_preview_hour(23.0));
+        assert_eq!(lit.real_sun_dir_game(), day_sun_dir, "real_sun_dir_game stays at real hour");
+        assert_ne!(lit.sun_dir_game(), day_sun_dir, "visual sun_dir_game moves to preview hour");
+        assert_eq!(lit.color_bytes(ColorType::Fog), day_fog, "color_bytes stays at real hour");
     }
 }
