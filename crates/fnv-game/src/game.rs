@@ -2297,6 +2297,8 @@ pub struct Game<'a> {
     pub coop_replay_depth: u8,
     /// Which characters were there for each stage the host set (`crate::coop_joint`).
     pub coop_presence: crate::coop_joint::SessionPresence,
+    /// Where each guest character last was in this host's world (`crate::coop_joint::SavedPlaces`).
+    pub coop_places: crate::coop_joint::SavedPlaces,
     /// The companions co-op guests lead, with each leader's own copy of the party's limit
     /// variables (`crate::coop_companions`): the host's; saved with its game.
     pub coop_party: crate::coop_companions::Roster,
@@ -3024,6 +3026,10 @@ pub struct GameSnapshot {
     /// a solo save and older saves.
     #[serde(default, skip_serializing_if = "crate::coop_joint::SessionPresence::is_empty")]
     pub coop_presence: crate::coop_joint::SessionPresence,
+    /// A co-op host's record of where each guest character last was
+    /// (`crate::coop_joint::SavedPlaces`); absent in a solo save and older saves.
+    #[serde(default, skip_serializing_if = "crate::coop_joint::SavedPlaces::is_empty")]
+    pub coop_places: crate::coop_joint::SavedPlaces,
     /// The companions co-op guests lead (`crate::coop_companions::Roster`); absent in a solo
     /// save and older saves.
     #[serde(
@@ -3756,6 +3762,7 @@ impl<'a> Game<'a> {
             coop_replaying: false,
             coop_replay_depth: 0,
             coop_presence: Default::default(),
+            coop_places: Default::default(),
             coop_party: Default::default(),
             coop_view: Default::default(),
             coop_companion_cache: std::sync::OnceLock::new(),
@@ -10119,6 +10126,7 @@ impl<'a> Game<'a> {
             script_worn: self.script_worn.clone(),
             coop_checked: self.coop_checked.clone(),
             coop_presence: self.coop_presence.clone(),
+            coop_places: self.coop_places.clone(),
             coop_party: self.coop_party.clone(),
             coop_checkpoint_gear: self.coop_checkpoint_gear.clone(),
         }
@@ -10200,6 +10208,7 @@ impl<'a> Game<'a> {
         g.script_worn = s.script_worn.clone();
         g.coop_checked = s.coop_checked.clone();
         g.coop_presence = s.coop_presence.clone();
+        g.coop_places = s.coop_places.clone();
         g.coop_party = s.coop_party.clone();
         g.coop_party.session_ended();
         g.coop_checkpoint_gear = s.coop_checkpoint_gear.clone();
