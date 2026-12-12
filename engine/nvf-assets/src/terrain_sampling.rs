@@ -377,7 +377,7 @@ mod tests {
     /// The bound: the stand-in texture's slope is at most about 11.2 a unit of uv, a read moves
     /// by the step's length (2.4e-4 in the sweep, 2e-4 across an edge), and the weights move by
     /// about 1e-4 or much less, so a jump of more than 0.01 (0.003 across an edge) would be a
-    /// seam. The shifts reach past the march's longest (0.08 x 2 / 0.15, about 1.07 repeats at
+    /// seam. The shifts reach past the march's longest (0.08 x 2 / 0.25, 0.64 of a repeat at
     /// the depth row's 200 %).
     #[test]
     fn a_march_over_moved_taps_is_continuous_across_lattice_edges() {

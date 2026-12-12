@@ -4118,7 +4118,7 @@ mod tests {
     /// #7343: terrain.wesl's march under anti-tiling (`parallax_shift_taps`) is
     /// `parallax_shift` line for line but for its three depth reads, which go over the frozen
     /// taps (`parallax_depth_at_taps` at the shift, which is 0 at the first read): a change to
-    /// one march (PR #6403's grazing attenuation, say) fails here until it is made to both. The
+    /// one march fails here until it is made to both (#6403's grazing attenuation is in both). The
     /// anti-tiled path marches over the plain taps with the drawn blend's weights once they are
     /// final, moves every tap by its rotation x the shift, and under Physical lighting (the one
     /// lighting the self-shadow is compiled for, as on the plain path) gives the self-shadow the
@@ -4140,6 +4140,7 @@ mod tests {
         let taps = body("parallax_shift_taps");
         assert_eq!(taps, want, "parallax_shift_taps must be parallax_shift with its depth reads over the taps");
         assert_eq!(taps.matches("parallax_depth_at_taps(instance_index, taps, shift, w, n, scale, footprint)").count(), 3, "the first read, the layers', the relief search's");
+        assert_eq!(terrain.matches("    let grazing_fade = smoothstep(PARALLAX_GRAZING_FADE_LO, PARALLAX_GRAZING_FADE_HI, steepness);\n    var delta = values.x * fade * grazing_fade * layer_depth * Vt.xy * vec2(1.0, -1.0) / max(steepness, PARALLAX_GRAZING);").count(), 2, "#6403's grazing attenuation on the step: once in the plain march, once in the march over the taps");
         assert!(terrain.contains("@if(TERRAIN_PARALLAX && TERRAIN_ANTI_TILING) fn parallax_shift_taps(instance_index: u32, taps: TerrainTaps, world: vec4<f32>, tbn: mat3x3<f32>, w: array<f32, 7>, n: u32, footprint: f32) -> vec2<f32> {"), "only with both defs");
         assert!(terrain.contains("            depth += tap.weight * parallax_depth_at(instance_index, tap.uv + tap.rotation * shift, w, n, scale, footprint);"), "each tap moved by its own rotation x the shift");
         for line in [

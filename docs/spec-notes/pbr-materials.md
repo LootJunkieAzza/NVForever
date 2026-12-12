@@ -1199,7 +1199,9 @@ and is off by default and in both presets [design].
   field (`parallax_shift_taps`: `parallax_shift` line for line but for its depth reads, which
   go through `parallax_depth_at_taps`; the test
   `the_anti_tiled_march_is_the_plain_march_over_the_frozen_taps` keeps the two in step, so a
-  change to one march, such as #6403's grazing attenuation, has to be made to both). The taps
+  change to one march has to be made to both: #6403's grazing attenuation, the smoothstep
+  `grazing_fade` over the view's steepness from 0.08 to 0.34 on every step and the divisor held
+  at 0.25, is in both). The taps
   and their weights are taken once at the plain place and kept for the whole march, and so
   are the layers' weights (the anti-tiled path's: its ordered shares, or height blending's
   from the plain taps' texels with its global reference; "Weights, once" above). Then every
@@ -1217,7 +1219,8 @@ and is off by default and in both presets [design].
   path is not touched (below), and the plain march's `in.uv` shift is fenced off from the
   anti-tiled path, where it moved nothing.
   - *The frozen taps.* At a shifted place the lattice weights would differ a little; the shift
-    stays under about 6.7 x the depth (0.54 of a repeat at 0.08 and 100 %, 1.07 at 200 %)
+    stays under 4 x the depth since #6403's divisor of 0.25 (0.32 of a repeat at 0.08 and
+    100 %, 0.64 at 200 %)
     against a lattice 4 repeats on a side, and the weights are continuous, so freezing them
     leaves no seam [hypothesis on the look; on the CPU: one turned tap gives the turned plain
     shift (terrain.rs `one_turned_tap_gives_the_turned_plain_shift`), a tap fading to 0 fades
