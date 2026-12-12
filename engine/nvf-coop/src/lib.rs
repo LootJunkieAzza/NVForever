@@ -21,6 +21,7 @@
 pub mod action;
 pub mod code;
 pub mod guard;
+pub mod loot;
 pub mod net;
 pub mod noise;
 pub mod online;

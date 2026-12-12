@@ -111,7 +111,11 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// lobby settings, carried by [`crate::repl::Effect::Lobby`] (tag 11), not an effect of its own.
 /// 201: the voice lane, an unreliable kind 32 packet ([`crate::voice`]) beside the reliable
 /// stream; an older host drops it as an unknown kind.
-pub const VERSION: u8 = 201;
+/// 222 adds shared loot (item kind 0x17, both ways, [`crate::loot::Loot`]): the host's one
+/// copy of every container and body, with the guests' takes and puts decided by the host; the
+/// host's row for it rides the lobby settings (198), and an older host or guest has no such
+/// item, so the two never meet.
+pub const VERSION: u8 = 222;
 
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;

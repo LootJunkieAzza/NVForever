@@ -19,9 +19,12 @@
 //! - **Actors (phase 3).** The moving actors go on the compact stream, 18 bytes each,
 //!   at 20, 10 or 3 Hz by distance and view, only when their pose changed (and once a
 //!   second while they stand), in place of the old `Npcs` message.
-//! - **Loot stays per-player [design].** Container and corpse contents are not
+//! - **Loot stays per-player [design], unless the host turns Shared loot on** (the Lobby row
+//!   `shared-loot`, [`Repl::shared_items`]). Container and corpse contents are not
 //!   sent, and a loose item one player takes stays for the others (its `deleted` flag is
-//!   not replicated nor compared).
+//!   not replicated nor compared). With Shared loot on, an item of the world is the host's
+//!   one copy like a player's drop: its `deleted` flag goes to everyone, and a guest's pickup
+//!   of it is asked of the host ([`Loose::Took`]); containers and bodies are `super::loot`.
 //! - **Players' drops are shared [design].** An item a player
 //!   drops (`RefState::player_drop`) has one copy, in the host's world: every player sees
 //!   it ([`Value::Item`]) and its `deleted` flag goes to all, so whoever takes it takes it
@@ -136,6 +139,13 @@ pub(super) struct Repl {
     games_sent: Option<bool>,
     /// The lobby settings last sent to the guests (`games::sync_lobby_settings`).
     lobby_sent: Option<Vec<(String, String)>>,
+    /// Shared loot is on in this session (`loot::tick`): the items lying in the world are the
+    /// host's one copy ([`world_values`], [`apply`], [`host_loose`]).
+    pub(super) shared_items: bool,
+    /// Shared loot's messages heard this frame (the sender; 0 for the host's), and what the
+    /// host and this guest keep of it.
+    pub(super) loot_in: Vec<(u8, nvf_coop::loot::Loot)>,
+    pub(super) loot: super::loot::State,
     /// The host's: guests whose stream started again, to be told the animation group
     /// each reference was last asked to play (a rocket bay a script opened before they
     /// joined stays open for them).
@@ -241,7 +251,7 @@ pub(super) struct Repl {
     drops_sent: BTreeSet<u32>,
     /// A guest's copies of the players' dropped items in the host's world (base, count),
     /// and those the host's world took away (its own pickup or another player's).
-    shared: HashMap<u32, (u32, i32)>,
+    pub(super) shared: HashMap<u32, (u32, i32)>,
     host_took: BTreeSet<u32>,
     /// A guest's: the host world's live mines this player activated, since when: once
     /// gone here (disarmed) each is asked of the host ([`mines_out`], [`guest_drops`]).
@@ -251,7 +261,7 @@ pub(super) struct Repl {
     /// them is this player's own drop to send ([`own_drops`]), whatever its number (#6098).
     host_items: BTreeSet<u32>,
     /// Players' drops made, taken and refused (both sides).
-    loose: u64,
+    pub(super) loose: u64,
     /// The object this guest's physics moves (held, or falling after it let go), the
     /// time it was let go, and when its pose last went to the host.
     carrying: Option<(u32, Option<f32>)>,
@@ -324,7 +334,7 @@ fn average(v: &[f32]) -> f32 {
 /// The values of reference `r` that every game must agree on (no actor's Look, Life or
 /// Anim: those come from the drawn actors): from its state, or its placement when it has
 /// none. `None` for a reference neither has.
-fn world_values(world: &fnv_sim::World, r: FormId) -> Option<Vec<Value>> {
+fn world_values(world: &fnv_sim::World, r: FormId, shared_items: bool) -> Option<Vec<Value>> {
     let placed = world.placed.get(r);
     let (base, st) = match world.peek(r) {
         Some(st) => (st.base, Some(st)),
@@ -345,8 +355,8 @@ fn world_values(world: &fnv_sim::World, r: FormId) -> Option<Vec<Value>> {
         out.push(Value::Item { base: base.0, count: s.count, cell: s.cell.map_or(0, |c| c.0), pos: s.pos, rot: s.rot });
     }
     // A loose item one player took is still there for the others (per-player loot), but
-    // not one a player dropped.
-    out.push(Value::Enabled { enabled, deleted: deleted && (!item || shared) });
+    // not one a player dropped, nor any while shared loot is on.
+    out.push(Value::Enabled { enabled, deleted: deleted && (!item || shared || shared_items) });
     if !actor {
         let (cell, pos, rot, scale) = match st {
             Some(s) => (s.cell, s.pos, s.rot, s.scale),
@@ -659,6 +669,7 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
     let mut moved = Vec::new();
     let Some(link) = coop.link.as_ref() else { return moved };
     let r = &mut coop.repl;
+    let shared_items = r.shared_items;
     let host_checks = &mut coop.checks;
     let guests: Vec<(u8, Place, [f32; 3], f32)> = coop.peers.iter().filter(|(_, p)| !p.lost).filter_map(|(&id, p)| p.samples.back().map(|(_, s)| (id, s.place, s.feet, s.yaw))).collect();
     // For a script's move of the host: where each guest is, or is going.
@@ -813,12 +824,13 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
             None => Place::Interior(c.0),
         }, s.pos))
     });
-    drain_start_backlog(r, host_checks, now, |rf| world_values(&sim.world, rf), |rf| sim.ref_name(None, rf).as_deref().unwrap_or("?").to_string());
+    drain_start_backlog(r, host_checks, now, |rf| world_values(&sim.world, rf, shared_items), |rf| sim.ref_name(None, rf).as_deref().unwrap_or("?").to_string());
     for e in std::mem::take(&mut r.inbox) {
         match e {
             Event::RelReset { id } => {
                 r.rules_sent = None;
                 r.games_sent = None;
+                r.loot.stream_restarted(id);
                 r.lobby_sent = None;
                 if !r.anims_for.contains(&id) {
                     r.anims_for.push(id);
@@ -859,7 +871,7 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                     if c.done {
                         info!("replication: player {} put {} {rf} down at {:?}", id + 1, sim.ref_name(None, rf.0).as_deref().unwrap_or("?"), c.pos);
                     }
-                    if let Some(values) = world_values(&sim.world, rf) {
+                    if let Some(values) = world_values(&sim.world, rf, shared_items) {
                         let shadow = r.shadows.entry(id).or_default();
                         for v in values.iter().filter(|v| v.comp() == comp::PLACE) {
                             shadow.take(rf.0, v);
@@ -867,6 +879,9 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                     }
                 } else if let Some(l) = repl::unpack_loose(&item) {
                     host_loose(link, r, (host_checks, guest.as_ref(), phys), sim, id, l, now);
+                } else if let Some(l) = nvf_coop::loot::unpack_loot(&item) {
+                    // Shared loot (`super::loot::tick` decides it after the checks there).
+                    r.loot_in.push((id, l));
                 } else if let Some(b) = repl::unpack_blast(&item) {
                     // A guest's explosion: it goes to the other guests in sight of it and
                     // shows here when the host is (its damage came as hits).
@@ -890,7 +905,7 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                         }
                     }
                 } else if let Some(d) = repl::unpack_digest(&item) {
-                    host_digest(r, host_checks, id, &d, now, |rf| world_values(&sim.world, rf), |rf| sim.ref_name(None, rf).as_deref().unwrap_or("?").to_string());
+                    host_digest(r, host_checks, id, &d, now, |rf| world_values(&sim.world, rf, shared_items), |rf| sim.ref_name(None, rf).as_deref().unwrap_or("?").to_string());
                 }
             }
             _ => {}
@@ -932,7 +947,7 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
         } else {
             r.dirty.iter().copied().filter(|&k| k != FormId::PLAYER_REF && in_area(&sim.world, k, place, feet)).collect()
         };
-        let mut changes = guest_changes(shadow, &area, &forced, |rf| world_values(&sim.world, rf), |rf, v| is_authored(&sim.world, rf, v));
+        let mut changes = guest_changes(shadow, &area, &forced, |rf| world_values(&sim.world, rf, shared_items), |rf, v| is_authored(&sim.world, rf, v));
         // The actors the host draws: Life and Anim each tick, Look on a sweep.
         for n in &r.host_npcs {
             let rf = FormId(n.reference);
@@ -1020,10 +1035,12 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
     let mut moved = Vec::new();
     let Some(link) = coop.link.as_ref() else { return moved };
     let r = &mut coop.repl;
+    let shared_items = r.shared_items;
     for e in std::mem::take(&mut r.inbox) {
         match e {
             Event::RelReset { .. } => {
                 info!("replication: the host's stream starts again");
+                r.loot.host_restarted();
                 // A host started again counts its clock from zero: the lag is measured over
                 // the new run's lowest (124204 ms read after a load's handoff, 2-6 ms
                 // before, otherwise [observed: buckallobill, in game, FNV 1.4.0.525]). Only the perf line reads it.
@@ -1059,7 +1076,17 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                         if matches!(c.value, Value::Place { .. }) {
                             r.heard_place.insert(c.reference, c.value.clone());
                         }
-                        if apply(sim, &mut r.slow, &c, residents.as_deref_mut(), commands) {
+                        // A look dresses this game's copy of an actor, adding a worn item it
+                        // lacks: not a put into a body the player has open (`loot::flush`).
+                        let dressing = matches!(c.value, Value::Look { .. }) && r.loot.watching(c.reference);
+                        if dressing {
+                            super::loot::flush(link, &mut r.loot, sim, c.reference);
+                        }
+                        let applied = apply(sim, &mut r.slow, &c, residents.as_deref_mut(), commands, shared_items);
+                        if dressing {
+                            super::loot::resync(&mut r.loot, sim, c.reference);
+                        }
+                        if applied {
                             if matches!(c.value, Value::Enabled { .. }) && !sim.is_actor(c.reference) {
                                 r.refreshed.push(c.reference);
                             }
@@ -1114,6 +1141,8 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                     }
                 } else if let Some(l) = repl::unpack_loose(&item) {
                     guest_loose(link, r, sim, l, &mut moved);
+                } else if let Some(l) = nvf_coop::loot::unpack_loot(&item) {
+                    r.loot_in.push((0, l));
                 } else if let Some(b) = repl::unpack_blast(&item) {
                     r.blasts_in.push(b);
                 } else if let Some(effects) = repl::unpack_effects(&item) {
@@ -1223,7 +1252,7 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
         let mut d = Digest { refs: Vec::new() };
         for rf in refs {
             if in_area(&sim.world, rf, place, feet) {
-                if let Some(v) = world_values(&sim.world, rf) {
+                if let Some(v) = world_values(&sim.world, rf, shared_items) {
                     d.refs.push((rf.0, repl::digest_of(&v)));
                 }
             }
@@ -1250,7 +1279,7 @@ fn followed_place(heard: &HashMap<u32, Value>, sim: &nvf_play::sim::SimState, c:
 }
 
 /// Apply one of the host's changes here; whether it changed anything.
-fn apply(sim: &mut nvf_play::sim::SimState, slow: &mut HashMap<u32, Slow>, c: &Change, residents: Option<&mut Residents>, commands: &mut Commands) -> bool {
+fn apply(sim: &mut nvf_play::sim::SimState, slow: &mut HashMap<u32, Slow>, c: &Change, residents: Option<&mut Residents>, commands: &mut Commands, shared_items: bool) -> bool {
     let rf = FormId(c.reference);
     let w = &mut sim.world;
     match &c.value {
@@ -1261,8 +1290,8 @@ fn apply(sim: &mut nvf_play::sim::SimState, slow: &mut HashMap<u32, Slow>, c: &C
             let was = (st.enabled(), st.deleted());
             let _ = w.set_enabled(rf, *enabled);
             // A loose item this player took stays taken here (per-player loot); a player's
-            // dropped item is the host's world's.
-            if !item || shared {
+            // dropped item is the host's world's, and so is every item while shared loot is on.
+            if !item || shared || shared_items {
                 let _ = w.set_deleted(rf, *deleted);
             }
             w.peek(rf).is_some_and(|s| (s.enabled(), s.deleted()) != was)
@@ -1367,6 +1396,42 @@ fn apply(sim: &mut nvf_play::sim::SimState, slow: &mut HashMap<u32, Slow>, c: &C
 const DROP_REST: f32 = 0.5;
 const DROP_STILL: f32 = 1.0;
 
+/// What the host makes of a guest's pickup (`Loose::Took`).
+#[derive(Debug, PartialEq, Eq)]
+enum Took {
+    /// Lying and in reach: taken away for every player.
+    Gone { count: i32 },
+    /// Given back to the guest: not where it can take it (`why`), or already taken (`None`).
+    Refused { base: u32, count: i32, why: Option<&'static str> },
+    /// No player's drop here, and no item of the world while shared loot is off.
+    Nothing,
+}
+
+/// The host's decision on a guest's pickup of `reference` (`Loose::Took`): a player's dropped
+/// item, and with shared loot on (`shared_items`) any item of the world, first come first
+/// served, taken away for every player, or given back to the guest.
+fn decide_took(sim: &mut nvf_play::sim::SimState, shared_items: bool, guest: Option<&checks::Guest>, phys: Option<&nvf_play::phys::PhysState>, reference: u32) -> Took {
+    let rf = FormId(reference);
+    // An item the plugins place counts like a player's drop, whoever took it first having taken
+    // it for everyone. One nobody has touched has no state yet.
+    if shared_items && sim.world.peek(rf).is_none() && sim.world.placed.get(rf).is_some_and(|p| sim.forms.item(p.base).is_some()) {
+        let _ = sim.world.get(rf);
+    }
+    let lying = sim.world.peek(rf).filter(|s| s.player_drop || (shared_items && sim.forms.item(s.base).is_some())).map(|s| (s.base.0, s.count, !s.deleted() && s.enabled()));
+    let verdict = match guest {
+        Some(g) => checks::took(&checks::SimWorld { sim, combat: None, phys }, g, reference, shared_items),
+        None => Err(checks::why::TAKE_TARGET),
+    };
+    match lying {
+        Some((base, count, true)) => match verdict {
+            Err(why) => Took::Refused { base, count, why: Some(why) },
+            Ok(()) => Took::Gone { count },
+        },
+        Some((base, count, false)) => Took::Refused { base, count, why: None },
+        None => Took::Nothing,
+    }
+}
+
 /// The host: a guest's dropped item or pickup (module notes), checked first
 /// (`checks::dropped`, `checks::took`): `guest` is where the guest's newest state put it.
 #[allow(clippy::type_complexity)]
@@ -1418,30 +1483,25 @@ fn host_loose(link: &Link, r: &mut Repl, (host_checks, guest, phys): (&mut check
         }
         Loose::Took { reference } => {
             let rf = FormId(reference);
-            let lying = sim.world.peek(rf).filter(|s| s.player_drop).map(|s| (s.base.0, s.count, !s.deleted() && s.enabled()));
             r.loose += 1;
-            // Lying, but not where this guest can take it: given back as a late one is.
-            let verdict = match guest {
-                Some(g) => checks::took(&checks::SimWorld { sim, combat: None, phys }, g, reference),
-                None => Err(checks::why::TAKE_TARGET),
-            };
-            match lying {
-                Some((base, count, true)) if verdict.is_err() => {
-                    super::refused_by(host_checks, id, verdict.err().unwrap_or(checks::why::TAKE_TARGET), now);
+            match decide_took(sim, r.shared_items, guest, phys, reference) {
+                // Lying, but not where this guest can take it: given back as a late one is.
+                Took::Refused { base, count, why: Some(why) } => {
+                    super::refused_by(host_checks, id, why, now);
                     // A full stream refuses it; the stream starts again and resends the whole state.
                     let _ = link.send_reliable(Some(id), repl::pack_loose(&Loose::Refused { reference, base, count }));
                 }
-                Some((_, count, true)) => {
+                Took::Gone { count } => {
                     let _ = sim.world.set_deleted(rf, true);
                     host_checks.taken(reference);
                     info!("replication: player {} took {} x{count} {rf}: gone for every player", id + 1, sim.ref_name(None, reference).as_deref().unwrap_or("?"));
                 }
-                Some((base, count, false)) => {
+                Took::Refused { base, count, why: None } => {
                     info!("replication: player {} took {} {rf}, but it was already taken: it gives it back", id + 1, sim.ref_name(None, reference).as_deref().unwrap_or("?"));
                     // A full stream refuses it; the stream starts again and resends the whole state.
                     let _ = link.send_reliable(Some(id), repl::pack_loose(&Loose::Refused { reference, base, count }));
                 }
-                None => warn!("replication: player {} took {rf}, which is no player's dropped item here", id + 1),
+                Took::Nothing => warn!("replication: player {} took {rf}, which is no player's dropped item here{}", id + 1, if r.shared_items { " nor an item of the world" } else { "" }),
             }
         }
         Loose::Made { .. } | Loose::Refused { .. } => {}
@@ -1604,7 +1664,8 @@ fn perf_line(coop: &mut Coop, now: f32) {
                 t.resent
             );
         }
-        line += &format!("; desyncs {} (first digests' corrections {}), effects {}, players' drops {}", r.desyncs, r.start_fixes, r.effects_sent, r.loose);
+        let (moves_applied, moves_refused) = super::loot::counts(&r.loot);
+        line += &format!("; desyncs {} (first digests' corrections {}), effects {}, players' drops {}, shared loot moves {moves_applied} applied {moves_refused} refused", r.desyncs, r.start_fixes, r.effects_sent, r.loose);
     } else if let Some(t) = traffic.first() {
         line += &format!(
             "; from host: heard {:.2} KB/s sent {:.2} KB/s, changes {} (corrections {}), poses {:.0}/s, snapshot lag avg {:.0} ms p95 {:.0} ms (over the lowest seen), effects {}, players' drops {}",
@@ -2077,6 +2138,98 @@ mod tests {
         assert_eq!(wire_look(ExplosionLook::Own), Blast::OWN);
     }
 
+    const WORLD_CELL: u32 = 0x0010_C000;
+    const PLATE: u32 = 0x0010_0010;
+    const SHELF_BOX: u32 = 0x0010_0011;
+    const CRATE_REF: u32 = 0x0010_0012;
+
+    fn shared_world() -> nvf_play::sim::SimState {
+        let mut forms = fnv_sim::forms::FormStore::default();
+        let item = fnv_sim::forms::BaseData::Item(fnv_sim::forms::Item { kind: fnv_sim::forms::ItemKind::Misc, value: Some(1), money: None, weight: Some(0.5), slots: None, projectile: None, health: None, non_playable: false, cant_drop: false, armor_class: Default::default(), power_armor: false, armor_dr: None, armor_dt: None, weapon_damage: None, weight_mods: [0.0; 3], drawable: false, not_for_npcs: false, thrown: false, quest_item: false, icon: None, placed_count: None, teaches: None, cant_be_taken: false, modulates_voice: false, weapon_traits: None });
+        for (id, sig, data) in [(0x30u32, *b"MISC", item), (0x31, *b"ACTI", fnv_sim::forms::BaseData::Activator)] {
+            forms.bases.insert(FormId(id), fnv_sim::forms::BaseForm { id: FormId(id), sig, edid: None, name: None, script: None, prompt: None, voice_filter: false, data });
+            forms.sigs.insert(FormId(id), sig);
+        }
+        let mut refs = fnv_sim::RefTable::default();
+        for (id, base, x) in [(PLATE, 0x30, 100.0), (SHELF_BOX, 0x30, 120.0), (CRATE_REF, 0x31, 100.0)] {
+            refs.refs.insert(
+                FormId(id),
+                fnv_sim::refs::PlacedRef {
+                    id: FormId(id), sig: *b"REFR", edid: None, base: FormId(base), cell: Some(FormId(WORLD_CELL)), stored_in: None, plugin: 0, flags: 0,
+                    in_persistent_group: false, pos: [x, 0.0, 0.0], rot: [0.0; 3], scale: None, count: None, ammo: None,
+                    health: None, owner: None, lock: None, teleport: None, enable_parent: None, linked: None,
+                    patrol_idle: None, patrol_topic: None, merchant_container: None, marker_reputation: None,
+                    open_by_default: false, primitive: None, activate_parents: Vec::new(), parent_activate_only: false,
+                    prompt: None, radiation: None, radius: None, encounter_zone: None, level_modifier: None, map_marker: None, radio: None,
+                },
+            );
+        }
+        let (forms, refs) = (Box::leak(Box::new(forms)), Box::leak(Box::new(refs)));
+        nvf_play::sim::SimState { forms, refs, world: fnv_sim::World::new(forms, refs, fnv_sim::SimConfig::default()) }
+    }
+
+    /// What the host sends of an item a player took, as the guest's game applies it.
+    fn taken_there(host: &mut nvf_play::sim::SimState, guest: &mut nvf_play::sim::SimState, reference: u32, shared_items: bool) -> bool {
+        let values = world_values(&host.world, FormId(reference), shared_items).unwrap();
+        let mut bevy_world = bevy::ecs::world::World::new();
+        let mut queue = bevy::ecs::world::CommandQueue::default();
+        let mut commands = Commands::new(&mut queue, &bevy_world);
+        let mut slow = HashMap::new();
+        for value in values {
+            super::apply(guest, &mut slow, &Change { reference, value }, None, &mut commands, shared_items);
+        }
+        queue.apply(&mut bevy_world);
+        guest.world.peek(FormId(reference)).is_some_and(|s| s.deleted())
+    }
+
+    /// Items lying in the world, shared loot on: what one player took is gone for every other
+    /// player; off, it stays for them (per-player loot); a thing that is no item is not affected.
+    #[test]
+    fn an_item_of_the_world_one_player_took_is_gone_for_everyone_only_with_shared_loot() {
+        for shared in [false, true] {
+            let (mut host, mut guest) = (shared_world(), shared_world());
+            host.world.set_deleted(FormId(PLATE), true).unwrap();
+            assert_eq!(taken_there(&mut host, &mut guest, PLATE, shared), shared, "shared loot {shared}: gone for the other player");
+            // The other item is untouched on both.
+            assert!(!guest.world.peek(FormId(SHELF_BOX)).is_some_and(|s| s.deleted()));
+        }
+        // The guest's pickup first (the host decided it: deleted there too) reaches the guest's own
+        // other copy the same way, and a host's disable of a thing that is no item goes either way.
+        for shared in [false, true] {
+            let (mut host, mut guest) = (shared_world(), shared_world());
+            host.world.set_deleted(FormId(CRATE_REF), true).unwrap();
+            assert!(taken_there(&mut host, &mut guest, CRATE_REF, shared), "a thing that is no item: the host's word as before");
+        }
+    }
+
+    fn near() -> checks::Guest {
+        checks::Guest { space: WORLD_CELL, feet: [0.0; 3] }
+    }
+
+    /// The host's decision on a guest's pickup of an item of the world.
+    #[test]
+    fn the_host_decides_a_guests_pickup_of_a_world_item_first_come_first_served() {
+        let mut host = shared_world();
+        // Off: an item of the world is the guest's own business.
+        assert_eq!(decide_took(&mut host, false, Some(&near()), None, PLATE), Took::Nothing);
+        assert!(!host.world.peek(FormId(PLATE)).is_some_and(|s| s.deleted()));
+        // On: the first pickup is taken for everyone (the caller deletes it), the second finds it gone.
+        assert_eq!(decide_took(&mut host, true, Some(&near()), None, PLATE), Took::Gone { count: 1 });
+        host.world.set_deleted(FormId(PLATE), true).unwrap();
+        assert_eq!(decide_took(&mut host, true, Some(&near()), None, PLATE), Took::Refused { base: 0x30, count: 1, why: None }, "already taken: given back");
+        // Out of reach, or in another space: given back, and the item stays.
+        let far = checks::Guest { feet: [4000.0, 0.0, 0.0], ..near() };
+        assert_eq!(decide_took(&mut host, true, Some(&far), None, SHELF_BOX), Took::Refused { base: 0x30, count: 1, why: Some(checks::why::TAKE_REACH) });
+        let elsewhere = checks::Guest { space: WORLD_CELL + 1, ..near() };
+        assert!(matches!(decide_took(&mut host, true, Some(&elsewhere), None, SHELF_BOX), Took::Refused { why: Some(_), .. }));
+        // Not an item, nor a guest the host knows.
+        assert_eq!(decide_took(&mut host, true, Some(&near()), None, CRATE_REF), Took::Nothing);
+        assert_eq!(decide_took(&mut host, true, None, None, SHELF_BOX), Took::Refused { base: 0x30, count: 1, why: Some(checks::why::TAKE_TARGET) });
+        // A player's drop is the guests' own as before, shared loot or not.
+        host.world.get(FormId(SHELF_BOX)).unwrap().player_drop = true;
+        assert_eq!(decide_took(&mut host, false, Some(&near()), None, SHELF_BOX), Took::Gone { count: 1 });
+    }
+
     /// A host's object moving (#5002, the tumbleweeds) is followed, not corrected: a new
     /// place counts as a correction only when this game's copy is not where the host last
     /// put it.
@@ -2127,7 +2280,7 @@ mod tests {
         host.world.place_as(lying, base, None, [100.0, 50.0, 12.0], [0.0; 3]).unwrap();
         host.world.get(lying).unwrap().player_drop = true;
         host.world.place_as(ours, base, None, [0.0; 3], [0.0; 3]).unwrap();
-        let values = |sim: &nvf_play::sim::SimState, rf: FormId| world_values(&sim.world, rf);
+        let values = |sim: &nvf_play::sim::SimState, rf: FormId| world_values(&sim.world, rf, false);
         assert!(values(&host, ours).unwrap().iter().all(|v| !matches!(v, Value::Item { .. })), "an unshared drop is the game's own: it never goes");
         let mut shadow = Shadow::default();
         let area = [lying, ours];
@@ -2141,7 +2294,7 @@ mod tests {
         let mut commands = Commands::new(&mut queue, &bevy_world);
         let mut slow = HashMap::new();
         for c in &sent {
-            super::apply(&mut guest, &mut slow, c, None, &mut commands);
+            super::apply(&mut guest, &mut slow, c, None, &mut commands, false);
         }
         let there = guest.world.peek(lying).expect("made on the guest as the same reference");
         assert_eq!((there.base, there.pos, there.player_drop, there.deleted()), (base, [100.0, 50.0, 12.0], true, false), "resting at the host's spot, shared");
@@ -2150,7 +2303,7 @@ mod tests {
         host.world.set_deleted(lying, true).unwrap();
         let sent = guest_changes(&mut shadow, &area, &BTreeSet::new(), |rf| values(&host, rf), |_, _| false);
         for c in &sent {
-            super::apply(&mut guest, &mut slow, c, None, &mut commands);
+            super::apply(&mut guest, &mut slow, c, None, &mut commands, false);
         }
         assert!(guest.world.peek(lying).is_some_and(|s| s.deleted()), "gone for the guest too");
     }
@@ -2195,12 +2348,12 @@ mod tests {
         assert!(!host_disarms(&mut host.world, mine), "once");
         // Its gone state goes to the other guests (a mine is no per-player loot).
         let mut shadow = Shadow::default();
-        let sent = guest_changes(&mut shadow, &[mine], &BTreeSet::new(), |rf| world_values(&host.world, rf), |_, _| false);
+        let sent = guest_changes(&mut shadow, &[mine], &BTreeSet::new(), |rf| world_values(&host.world, rf, false), |_, _| false);
         let (mut queue, bevy_world) = (bevy::ecs::world::CommandQueue::default(), bevy::ecs::world::World::default());
         let mut commands = Commands::new(&mut queue, &bevy_world);
         let mut slow = HashMap::new();
         for c in &sent {
-            super::apply(&mut other, &mut slow, c, None, &mut commands);
+            super::apply(&mut other, &mut slow, c, None, &mut commands, false);
         }
         assert!(!live_mine(&other.world, mine), "gone for the other guest too");
     }
@@ -2231,7 +2384,7 @@ mod tests {
         let heard = Change { reference: hosts.0, value: Value::Item { base: base.0, count: 1, cell: 0, pos: [1.0, 2.0, 3.0], rot: [0.0; 3] } };
         let (mut queue, bevy_world) = (bevy::ecs::world::CommandQueue::default(), bevy::ecs::world::World::default());
         let mut commands = Commands::new(&mut queue, &bevy_world);
-        assert!(super::apply(&mut guest, &mut HashMap::new(), &heard, None, &mut commands));
+        assert!(super::apply(&mut guest, &mut HashMap::new(), &heard, None, &mut commands, false));
         let host_items = BTreeSet::from([hosts.0]);
         // The guest's own drop.
         let own = guest.world.place(base, None, [5.0; 3], [0.0; 3], 1).unwrap();

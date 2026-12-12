@@ -40,7 +40,7 @@
 //! One entry in the [`lobby_rows!`] table below, in the section it belongs to:
 //!
 //! ```text
-//! switch "shared-loot" {
+//! switch "my-row" {
 //!     label: "Shared loot",
 //!     note: "On: ...",
 //!     default: false,
@@ -181,6 +181,12 @@ lobby_rows! {
             note: "The host's rule: how far a voice carries. It fades with distance and is gone at the range.",
             names: ["Short", "Normal", "Long", "Far"],
             default: "Normal",
+            requires: []
+        },
+        switch "shared-loot" {
+            label: "Shared loot",
+            note: "On: items on the ground, on bodies and in containers are the same for every player: what one takes is gone for all, what one puts in is there for all. Off: each player loots their own copy.",
+            default: false,
             requires: []
         }
     }
@@ -818,7 +824,7 @@ mod tests {
         let heads: Vec<&str> = SECTIONS.iter().map(|(h, _)| *h).collect();
         assert_eq!(heads, ["Gameplay", "Progression", "Social"]);
         let keys = |h: &str| SECTIONS.iter().find(|(s, _)| *s == h).map(|(_, k)| k.to_vec()).unwrap();
-        assert_eq!(keys("Gameplay"), ["friendly-fire", "kill-in-conversation", "difficulty-lock", "coop-ask", "coop-voice-range"]);
+        assert_eq!(keys("Gameplay"), ["friendly-fire", "kill-in-conversation", "difficulty-lock", "coop-ask", "coop-voice-range", "shared-loot"]);
         assert_eq!(keys("Progression"), ["quest-sync"]);
         assert_eq!(keys("Social"), ["extra-coop-games", "party-mode"]);
         for r in ROWS {

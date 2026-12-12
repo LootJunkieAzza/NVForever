@@ -31,6 +31,9 @@ pub mod kind {
     pub const LOOSE: u8 = 0x12;
     /// Both ways: an explosion that went off in the sender's world ([`super::Blast`]).
     pub const BLAST: u8 = 0x13;
+    /// Both ways: shared loot, the host's one copy of every container and body
+    /// ([`crate::loot::Loot`]).
+    pub const LOOT: u8 = 0x17;
 }
 
 /// The components of a reference.
