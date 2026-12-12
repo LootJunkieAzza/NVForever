@@ -6,7 +6,10 @@ Needs: Fallout: New Vegas 1.4.0.525 and a separate Tale of Two Wastelands 3.4 pr
 
 Spec: [#3052](https://github.com/LootJunkieAzza/NVForever/issues/3052), actor-behaviour §5.9.
 
-PR #4286 proposes giving persistent actors in child worldspaces behind load doors and persistent package targets in never-loaded interiors access to Low AI. The matching behavior in the original is `[hypothesis]`.
+PR #4286 proposes handing persistent actors behind child-worldspace doors to AI
+[design]. The matching original-game rule remains [hypothesis]. The separate
+[unvisited interior check](3052-nellis-school-schedule.md) covers the deferred
+package-target proposal.
 
 1. Start outside Oasis. Read `MS10BirchRef` in `Fallout3.esm` before approaching the gate. Record the actor's worldspace, current cell, position and stable package.
 2. Move only the player to the Capital Wasteland side of `WastelandDoorToOasis`. Keep the player outside. Observe the actor during the first few frames and then over several game hours. Record the clock, player location and any open menus alongside the actor's state.

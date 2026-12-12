@@ -116,7 +116,7 @@ impl Game<'_> {
     fn set_generic_list(&mut self, code: i64, target: FormId, list: Vec<FormId>) {
         match code {
             5 => {
-                self.set_package_list(target, list);
+                self.other.package_lists.insert(target, list);
             }
             13 => {
                 *self.edited_list(target) = list;

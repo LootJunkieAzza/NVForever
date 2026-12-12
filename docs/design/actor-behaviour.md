@@ -1015,7 +1015,7 @@ in `crates/fnv-ai/tests/carry.rs` ("process levels") and `cell_buffer.rs`.
   and the package is set aside (§5.2); Holmes's own package also needs the player in
   WastelandNV.
 
-- **Persistent actors behind worldspace doors and targeting loaded cells (#3052)**
+- **Persistent actors behind child-worldspace doors (#3052)**
   [design, #3052]:
   - Load doors from loaded cells into a child worldspace (one with a parent worldspace,
     such as Oasis behind `WastelandDoorToOasis`, Freeside, or the Strip) hand over that
@@ -1032,28 +1032,23 @@ in `crates/fnv-ai/tests/carry.rs` ("process levels") and `cell_buffer.rs`.
     `Wasteland`) are excluded in both places so exit doors from child worldspaces never
     dump the entire wasteland's persistent cell into AI or pin the whole wasteland
     buffered against `EXTERIOR_CELLS`.
-  - Persistent actors placed anywhere in the load order (including never-loaded interiors
-    not adjacent by a door, such as TTW's Shorty in `BigTownCommonHouse1` targeting
-    `GermPoliceHQ02`) without `No Low Level Processing` are indexed by their packages'
-    static target cells (`Core::take_persistent_targeting`). Script packages, runtime
-    package edits and linked-reference changes update the index, including targets
-    already loaded. Moving a marker by script refreshes the entries of actors whose
-    `NearReference` or `NearLinked` packages target it. A newly handed-off actor outside the loaded area enters low
-    process before its first update. Its reference ID phases the first update
-    across 18 seconds, then the process level's usual interval applies [design].
-    This gives far actors an 18-second first interval before their ordinary 120-second
-    interval. TTW Strip-gate tail frame-time effects still need a matched rerun.
-    The first-update flag belongs to the agent and clears on update or promotion to High.
-    Both drive paths process hour jumps and load-door arrivals with the current navigation
-    graph before applying queued navmesh switches to ordinary AI.
-    On a load-door or fast-travel `Trip`,
-    such a never-loaded actor whose active package targets a newly loaded cell is also
-    eligible for `Core::arrive` (and Low-level `Ai::low_update` / `Ai::pass_time` evaluate
-    the initial package when `current_package` is still `None`). The corresponding
-    original-game behavior for Shorty's never-loaded interior is [hypothesis].
-  - Still not done: persistent actors in never-loaded cells whose packages do not target
-    any loaded cell (and are not behind a door from the loaded cells) are still left out
-    until their cell or a target cell loads (or a script moves them with `MoveTo`).
+  - The [Freeside check](../handoff/observer-checks/3052-freeside-north-schedule.md)
+    records a package and position change at level 3 while the player stayed outside.
+    The same resident moved during a distant run. Door proximity as the trigger and
+    the choice of processing tier in the original remain [hypothesis].
+  - Newly admitted offscreen child residents enter low processing before their first
+    update. The first interval is spread over 18 seconds by reference ID [design].
+    Far actors subsequently use the ordinary 120-second interval. The flag belongs
+    to the agent and clears on update or promotion to High. Arrival placement still
+    precedes the frame's script navmesh switches. TTW tail frame times on this
+    narrower change remain unmeasured.
+  - A package targeting an already loaded area adds no new admission path here.
+    The existing check for an active package leading into a newly loaded cell
+    (#5452), ordinary source loading and script moves (§5.2) still apply.
+    The [Nellis check](../handoff/observer-checks/3052-nellis-school-schedule.md)
+    recorded no teacher arrival in two runs without a school visit or in the
+    prior-visit control. Only player visits were tracked. Internal loading and
+    the original rule for Shorty's never-loaded interior remain [hypothesis].
 
 ### 5.10 Escort, Find, Use Item At, Ambush, Flee Not Combat (2026-10-17)
 

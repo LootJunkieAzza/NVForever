@@ -1680,7 +1680,7 @@ pub fn add_script_package(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, St
         e.package_reached = false;
         e.ai_reset = true;
     }
-    g.set_script_package(r, Some(p));
+    e.script_package = Some(p);
     if g.hold_for_talk(r, Some(p)) {
         // The speaker of a co-op conversation takes it up once the conversation closes.
     } else if g.runs_packages() {
@@ -1704,11 +1704,10 @@ pub fn remove_script_package(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value
     if ended_flee {
         g.end_flight(r);
     }
-    if let Some(prev) = g.extra.get(&r).map(|e| e.script_package) {
-        if let Some(p) = prev {
+    if let Some(e) = g.extra.get_mut(&r) {
+        if let Some(p) = e.script_package.take() {
             g.package_idle_stops.push((r, p));
         }
-        g.set_script_package(r, None);
         // Chosen only for a held speaker: the choice draws a random roll, so single player must not make it.
         let asked = if g.in_player_conversation(r) { g.select_package(r) } else { None };
         if g.hold_for_talk(r, asked) {

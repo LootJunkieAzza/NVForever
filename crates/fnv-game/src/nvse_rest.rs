@@ -120,7 +120,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             match idx {
                 Some(i) => {
                     let old = std::mem::replace(&mut list[i], p);
-                    g.set_package_list(b, list);
+                    g.other.package_lists.insert(b, list);
                     XVal::Ref(old.0)
                 }
                 None => XVal::Ref(0),
