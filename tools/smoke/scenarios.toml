@@ -30849,13 +30849,41 @@ note = "Sunny's line as speech-look's first; the shot one second into it"
 areas = ["ui", "hud", "dialogue"]
 paths = ["engine/nvf-play/src/tiles/notices.rs", "engine/nvf-play/src/tiles/mod.rs", "engine/nvf-play/src/script_hud.rs"]
 env = { NVF_PLAY_TEST_TILE_MENUS = "HUDMainMenu", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_SCRIPT = "14:say_to:SunnyRef:0x0010588E:GREETING", NVF_PLAY_TEST_SHOTS = "15:tiles_hud_subtitles.png" }
-args = ["--cell", "GSProspectorSaloonInterior", "--play", "--no-voice", "--size", "1280x720"]
+args = ["--cell", "GSProspectorSaloonInterior", "--play", "--no-voice", "--size", "1280x720", "--general-subtitles"]
 run_seconds = 18
 expect = [
   { re = 'subtitle: Sunny Smiles: \S', label = "Sunny's line is said and selected for the screen" },
   { re = 'tiles: Subtitles text "\S.*"', label = "the tile HUD's subtitle text holds it" },
 ]
 manual = "tiles_hud_subtitles.png: Sunny's line once, centred near the bottom (Subtitles at y 660 before any prompt, 610 or 572 after one), in the HUD's colour"
+
+[[scenario]]
+name = "overheard-subtitles-off"
+source = "#7519 (player report R-DRXR2LCX, \"No subtitles options??\"): with Overheard subtitles off (the default, the original's bGeneralSubtitles) a line said to another actor is heard and logged, not drawn"
+note = "tiles-hud-subtitles' line without --general-subtitles"
+areas = ["ui", "hud", "dialogue"]
+paths = ["engine/nvf-play/src/voice.rs", "engine/nvf-play/src/script_hud.rs"]
+env = { NVF_PLAY_TEST_TILE_MENUS = "HUDMainMenu", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_SCRIPT = "14:say_to:SunnyRef:0x0010588E:GREETING" }
+args = ["--cell", "GSProspectorSaloonInterior", "--play", "--no-voice", "--size", "1280x720"]
+run_seconds = 18
+expect = [
+  { re = 'subtitle: Sunny Smiles: \S.*\(not drawn: overheard subtitles off\)', label = "Sunny's line is logged, held back by the switch" },
+]
+forbid = [{ re = 'tiles: Subtitles text "\S', label = "an overheard subtitle drawn with the switch off" }]
+
+[[scenario]]
+name = "talk-subtitles-off"
+source = "#7519 (player report R-DRXR2LCX): with Talk subtitles off (--no-dialogue-subtitles, the original's bDialogueSubtitles) the conversation's response is heard and logged, and the dialogue menu leaves it out"
+note = "hud-dialogue's conversation with Sunny, without Trudy's lines"
+areas = ["hud", "dialogue"]
+paths = ["engine/nvf-play/src/voice.rs", "engine/nvf-play/src/dialogue.rs", "engine/nvf-play/src/script_hud.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_SCRIPT = "14:activate:ProspectorSaloonDoor" }
+args = ["--cell", "Goodsprings", "--play", "--npc-packages", "SunnyRef", "--no-voice", "--no-dialogue-subtitles"]
+run_seconds = 30
+expect = [
+  "dialogue: conversation with SunnyRef started (topic GREETING)",
+  { re = 'subtitle: .*\(not drawn: talk subtitles off\)', label = "the response is logged, held back by the switch" },
+]
 
 [[scenario]]
 name = "tiles-hud-breath"
