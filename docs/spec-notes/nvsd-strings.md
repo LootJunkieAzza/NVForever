@@ -1,16 +1,32 @@
 # NVSD string files (`Data/Strings/<plugin>.<TYPE>.json`)
 
-NVForever reads the string files made for the String Distributor (NVSD) extender plugin
-natively, without its DLL (`crates/fnv-esm/src/nvsd.rs`, wired in
+NVForever reads the string files made for String Distributor (NVSD) natively, without
+NVSD itself (`crates/fnv-esm/src/nvsd.rs`, wired in
 `engine/nvforever/src/main.rs` `apply_nvsd_strings`). Their main use is translations: a
 translation mod ships the text of every shown string of a load order in another language.
 
-**Provenance.** Every format fact below comes from read-only inspection of one installed
-translation (a Brazilian Portuguese NVSD translation covering the base game, its add-ons
-and Tale of Two Wastelands: 474 files) compared with the records of the owner's
-`FalloutNV.esm` through `fnvtool esm decode`. NVSD's DLL and source were not opened. What
-the DLL does at run time beyond what the files show is not known here; NVForever's own
-choices are tagged `[design]`.
+**Provenance.** Every `[observed]` fact below comes from read-only inspection of one
+installed translation, compared with the records of the owner's `FalloutNV.esm` through
+`fnvtool esm decode`:
+
+- **NVSD** (String Distributor), the mod whose file layout this follows: Nexus Mods,
+  Fallout: New Vegas mod 95753, <https://www.nexusmods.com/newvegas/mods/95753>, whose
+  main file is "NVSD - String Distributor (ESP Version)", version 1.8 (uploaded
+  2026-01-23). NVSD itself was not downloaded, opened or run, and was not used to make or
+  install the translation: only the layout its translation files show is described here.
+- **The translation**: the Brazilian community translation of Fallout: New Vegas by
+  TheDoctorDev and DarkVinniK9 (Nexus Mods mod 96075,
+  <https://www.nexusmods.com/newvegas/mods/96075>, page dated 2026-01-29), ported to NVSD
+  string files in mod 100423 (<https://www.nexusmods.com/newvegas/mods/100423>), file
+  version 5, downloaded 2026-12-10. It covers the base game, its add-ons and Tale of Two
+  Wastelands: 474 files.
+- **How it was read**: Python 3's standard `json` module (structure, keys, editor IDs and
+  FormIDs) and NVForever's own reader (`crates/fnv-esm/src/nvsd.rs`), last re-checked on
+  2026-12-12. No translation text is committed; the tests use made-up records and
+  strings.
+
+What NVSD does at run time beyond what the files show is not known here; NVForever's
+own choices are tagged `[design]`.
 
 ## 1. Files
 
@@ -19,7 +35,9 @@ choices are tagged `[design]`.
   stands for `Data` (it carries an MO2 `meta.ini`).
 - `[observed]` UTF-8 JSON: an object whose one key is the record type, holding an array
   of entries. One file of the translation (`FalloutNV.esp.GMST.json`) is not valid UTF-8
-  (its accented letters are single Windows-1252 bytes).
+  (its accented letters are single Windows-1252 bytes). What NVSD does with such a
+  file (reads it as Windows-1252, skips it, or shows broken letters) is not known: the
+  mod was not run or opened.
 - `[design]` NVForever finds the files through the VFS (loose layers and archives),
   `strings\<name>.(esm|esp|esl).<4 letters>.json`, only for plugins in the load order;
   they are read in sorted path order, and a later file's text for the same field wins. A

@@ -1,7 +1,7 @@
 //! NVSD string files (`Strings/<plugin>.<TYPE>.json`): text that replaces the shown
-//! strings of records, the way a translation installed for the String Distributor
-//! extender plugin does, applied natively to the plugins as they are opened, without
-//! the DLL (docs/spec-notes/nvsd-strings.md).
+//! strings of records, the way a translation installed for String Distributor (NVSD)
+//! does, applied natively to the plugins as they are opened, without NVSD itself
+//! (docs/spec-notes/nvsd-strings.md).
 //!
 //! The files are read into a [`Translations`] table ([`Translations::add_file`]), then
 //! [`apply`] rewrites the matching records of the opened plugins in memory, before the
