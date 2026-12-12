@@ -1136,6 +1136,7 @@ mod wet_tests {
         let mut sky = crate::sky::authored_session_sky();
         sky.climate.sunrise = (5.0, 7.0);
         sky.climate.sunset = (18.0, 20.0);
+        sky.weather.colors = vec![vec![[220, 200, 180]; 4]; 10];
         sky.hour = 12.0;
         let base = caustic_sun(&sky);
         assert!(base.w > 0.0, "midday exterior sun should light caustics");
