@@ -53,7 +53,13 @@ mod native_crash_unix;
 mod camera_overlay;
 mod nif_mirror;
 mod codemod_anim;
+mod codemod_anim_ik;
+mod codemod_ui_menus;
+mod codemod_devtools;
+mod codemod_world_sim;
 mod codemod_gltf;
+mod codemod_gltf_pbr;
+mod codemod_gltf_prep;
 mod codemod_content;
 mod codemod_hud;
 mod codemod_projectiles;
@@ -61,6 +67,8 @@ mod codemod_vfx;
 mod codemod_vehicles;
 mod codemod_visual;
 mod codemod_weather;
+mod codemod_world_builder;
+mod codemod_render_fx;
 mod view_hold;
 mod nif_attachments;
 mod extra_camera;
@@ -418,6 +426,12 @@ struct Args {
     /// Load an extra code-mod folder and allow reloading that folder from the console.
     #[arg(long, value_name = "FOLDER")]
     codemod: Option<PathBuf>,
+    /// Enable Code Mods 0.3 live dev mode (file-watcher hot-reload & sandboxed REPL).
+    #[arg(long)]
+    codemod_dev: bool,
+    /// Open Code Mod DevTools on boot when developer mode is enabled (test aid).
+    #[arg(long)]
+    codemod_dev_open: bool,
     /// Record schema directory.
     #[arg(long, default_value = concat!(env!("CARGO_MANIFEST_DIR"), "/../../schemas/fnv"))]
     esm_schema: PathBuf,
@@ -1518,6 +1532,19 @@ pub fn run_android() {
             android::stopped(if exit == AppExit::Success { "" } else { "The engine stopped. Check the NVForever log for details." });
         }
         Err(e) => { eprintln!("Android startup failed: {e}"); android::stopped(&e); }
+    }
+}
+
+fn register_codemod_devtools(app: &mut App, dev_cfg: codemod_devtools::CodemodDevToolsConfig) {
+    let bridge3g = app
+        .world()
+        .get_resource::<nvf_play::codemod_p3g::Phase3gBridge>()
+        .cloned()
+        .unwrap_or_default();
+    bridge3g.set_dev_mode(dev_cfg.dev_mode);
+    app.insert_resource(bridge3g);
+    if dev_cfg.dev_mode {
+        app.add_plugins(codemod_devtools::CodemodDevToolsPlugin { config: dev_cfg });
     }
 }
 
@@ -2901,6 +2928,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             install_code_mods(&mut app, &args, fnv_install::EngineHome::user);
         }
         app.add_plugins(nvf_play::PlayPlugin(data))
+            .init_resource::<world::ZeroEspClimateBackup>()
             .add_systems(Update, (worldspace::switch, world::travel, world::cell_image_space, world::cell_lighting).chain().after(nvf_play::PlaySet::Input).before(world::stream).before(sky::weather_region))
             // Seamless doors' render side: the staged place, its swap (#5771).
             .add_plugins(world::SeamlessWorldPlugin)
@@ -2913,6 +2941,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         // Animation groups scripts play on objects (object_anims.rs).
         app.add_plugins(object_anims::ObjectAnimsPlugin);
         // Owned Code Mods 0.2 Phase 2B animation clip layers, bone-attached props, and weather-tick observer.
+        app.add_plugins(codemod_gltf_pbr::CodemodPbrPlugin);
         app.add_plugins(codemod_anim::CodemodAnimPlugin);
         // The flashlight's light on the front of the player's body (flashlight.rs).
         app.add_plugins(flashlight::FlashlightPlugin);
@@ -3166,14 +3195,23 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             if has_residents {
                 app.add_systems(
                     Update,
-                    nav::clear_phase2b_nav_graph
+                    (
+                        nav::clear_phase2b_nav_graph,
+                        codemod_world_builder::sync_runtime_navmesh_regions,
+                    )
+                        .chain()
                         .after(nvf_play::PlaySet::Scripts)
                         .before(residents::drive),
                 );
             } else {
                 app.add_systems(
                     Update,
-                    nav::clear_phase2b_nav_graph.after(nvf_play::PlaySet::Scripts),
+                    (
+                        nav::clear_phase2b_nav_graph,
+                        codemod_world_builder::sync_runtime_navmesh_regions,
+                    )
+                        .chain()
+                        .after(nvf_play::PlaySet::Scripts),
                 );
             }
         }
@@ -3328,7 +3366,13 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         app.add_plugins(tool_panel::ToolPanelPlugin);
         // The visual preset editor (#5831) on that panel; closed until its binding.
         app.add_plugins(preset_editor::PresetEditorPlugin);
+        let dev_cfg = codemod_devtools::CodemodDevToolsConfig::from_args_and_env(
+            args.codemod_dev,
+            args.codemod_dev_open,
+        );
+        register_codemod_devtools(&mut app, dev_cfg);
     }
+
     if play_settings {
         settings::register(&mut app);
         dlss_download::add(&mut app);
@@ -3611,6 +3655,79 @@ fn install_code_mods(
             .unwrap_or_default();
         launch.set_phase2d_bridge(bridge2d.clone());
         app.insert_resource(bridge2d);
+        let bridge3a = app
+            .world()
+            .get_resource::<nvf_play::codemod_p3a::Phase3aBridge>()
+            .cloned()
+            .unwrap_or_default();
+        launch.set_phase3a_bridge(bridge3a.clone());
+        app.insert_resource(bridge3a);
+        let bridge3b = app
+            .world()
+            .get_resource::<nvf_play::codemod_p3b::Phase3bBridge>()
+            .cloned()
+            .unwrap_or_default();
+        launch.set_phase3b_bridge(bridge3b.clone());
+        {
+            let b3 = bridge3b.clone();
+            if let Some(b2b) = app.world().get_resource::<nvf_play::codemod_p2b::Phase2bBridge>() {
+                b2b.set_terrain_sculpt_provider(Some(std::sync::Arc::new(move |x, y, base_z| {
+                    b3.evaluate_terrain_sculpt(x, y, base_z)
+                })));
+            }
+        }
+        app.insert_resource(bridge3b);
+        let bridge3_1_assets = app
+            .world()
+            .get_resource::<nvf_play::codemod_p3_1_assets::Phase3_1AssetsBridge>()
+            .cloned()
+            .unwrap_or_default();
+        launch.set_phase3_1_assets_bridge(bridge3_1_assets.clone());
+        app.insert_resource(bridge3_1_assets);
+        app.add_plugins(codemod_gltf_prep::CodemodAssetPrepPlugin);
+        app.add_plugins(codemod_world_builder::WorldBuilderPlugin);
+        let bridge3c = app
+            .world()
+            .get_resource::<nvf_play::codemod_p3c::Phase3cBridge>()
+            .cloned()
+            .unwrap_or_default();
+        launch.set_phase3c_bridge(bridge3c.clone());
+        app.insert_resource(bridge3c);
+        app.add_plugins(codemod_render_fx::CodemodRenderFxPlugin);
+        let bridge3e = app
+            .world()
+            .get_resource::<nvf_play::codemod_p3e::Phase3eBridge>()
+            .cloned()
+            .unwrap_or_default();
+        launch.set_phase3e_bridge(bridge3e.clone());
+        app.insert_resource(bridge3e);
+        app.add_plugins(codemod_anim_ik::CodemodAnimIkPlugin);
+        let bridge3f = app
+            .world()
+            .get_resource::<nvf_play::codemod_p3f::Phase3fBridge>()
+            .cloned()
+            .unwrap_or_default();
+        launch.set_phase3f_bridge(bridge3f.clone());
+        app.insert_resource(bridge3f);
+        app.add_plugins(codemod_ui_menus::CodemodUiMenusPlugin);
+        let bridge3g = app
+            .world()
+            .get_resource::<nvf_play::codemod_p3g::Phase3gBridge>()
+            .cloned()
+            .unwrap_or_default();
+        if let Some(b2b) = app.world().get_resource::<nvf_play::codemod_p2b::Phase2bBridge>() {
+            b2b.set_phase3g_bridge(bridge3g.clone());
+        }
+        launch.set_phase3g_bridge(bridge3g.clone());
+        app.insert_resource(bridge3g);
+        let bridge3h = app
+            .world()
+            .get_resource::<nvf_play::codemod_p3h::Phase3hBridge>()
+            .cloned()
+            .unwrap_or_default();
+        launch.set_phase3h_bridge(bridge3h.clone());
+        app.insert_resource(bridge3h);
+        app.add_plugins(codemod_world_sim::CodemodWorldSimPlugin);
         codemod_visual::install(app, &mut launch);
         app.insert_resource(launch);
     }

@@ -2,7 +2,7 @@
 
 The pause menu's settings page (`engine/nvf-play/src/pause.rs`) shows every registered
 setting (`engine/nvf-play/src/settings.rs`) and the controls of
-`engine/nvf-play/src/bindings.rs`. Since #1953 it shows them in eight tabs (seven until NVF Features, 2026-11-15) with headings,
+`engine/nvf-play/src/bindings.rs`. It shows them in nine tabs (eight before #7445) with headings,
 from a table that only says where each row is drawn. This note is the page's model; the
 code's module notes say the same at their own level.
 
@@ -25,8 +25,8 @@ one is broken. Read §1–§4 for how the page works.
    category (heading) and its position. A row the table does not name falls to its group's
    tab with no heading (and a Tweaks row to the group Other); the layout tests list every
    row there is (`KNOWN`), so a new row fails them until it is placed.
-2. **Tabs**: Gameplay, Display, Audio, Controls, Graphics, NVF Features, Tweaks, Debug.
-   [design, M3b] The game adds Code Mods after Debug when packages are discovered.
+2. **Tabs**: Gameplay, Display, Audio, Controls, Graphics, NVF Features, Tweaks, Debug, Code Mods.
+   [design, #7445] Code Mods lists player-wide asset and shader limits first, then discovered packages.
    Its package-driven rows use `config.toml` and `codemods.ini` (§5 and §8.9 of
    [code-mods.md](code-mods.md)), outside the game-wide settings registry and export.
    Display holds the screen, the frame rate, upscaling, anti-aliasing, frame generation and
@@ -111,7 +111,7 @@ say [design: #5086] (benchmark-mode.md, "Overlay").
 **Since the menu overhaul (2026-11-15)** the table is `SECTIONS` (`crates/nvf-settings-layout`
 since 2026-11-16, shared with the launcher) and the
 tables below are its earlier state, kept for #1953's history. Eight tabs: **Gameplay,
-Display, Audio, Controls, Graphics, NVF Features, Tweaks, Debug**, each a run of categories
+Display, Audio, Controls, Graphics, NVF Features, Tweaks, Debug, Code Mods**, each a run of categories
 in the owner's order (`dev` plan of 2026-11-15; `docs/settings-reference.md` lists every row
 in it). What a category is on the page:
 
@@ -151,7 +151,7 @@ the scroll bar have the glow too (fourth build).
 The earlier tables (#1953):
 
 Seven tabs, the original's four categories first: **Gameplay, Display, Audio, Controls,
-Graphics, Tweaks, Debug** [design: #1953; the original's Settings opens Gameplay, Display,
+Graphics, Tweaks, Debug, Code Mods** [design: #1953; the original's Settings opens Gameplay, Display,
 Audio and Controls, observed in the original's pause menu, 2026-11-09].
 
 | Tab | Heading | Rows (keys), in order |
@@ -177,6 +177,8 @@ Audio and Controls, observed in the original's pause menu, 2026-11-09].
 | Graphics | World | `head-tracking`, `foot-ik`, `npc-diagonal-movement` (#6536, owner 2026-12-08: off by default; under World and Animation with the other actors' animation rows), `sky-clock` |
 | Tweaks | (none) | none named yet |
 | Debug | (none) | `overlay`, `hit-markers`, `god-mode`, `navmesh`, `terrain-wireframe` (#2149), `scope-3d` |
+| Code Mods | Asset budget | `codemod-asset-budget`, `codemod-legacy-gltf-import`, `codemod-gltf-max-texture-dim`, `codemod-gltf-max-file-mb`, `codemod-gltf-max-texture-mb`, `codemod-gltf-max-textures`, `codemod-gltf-max-nodes`, `codemod-gltf-max-vertices`, `codemod-gltf-max-keyframes` |
+| Code Mods | Shader budget | `codemod-shader-max-loops`, `codemod-shader-max-textures`, `codemod-shader-max-statements`, `codemod-shader-max-expressions` |
 
 The Smooth terrain row is a list, Off, 2 x 2, 4 x 4 (the default) and 4 x 4 near, and
 applies at the next start. Its recipe is detail, bound 8, thresholds 2:6: smooth height
@@ -233,10 +235,10 @@ each other (a rebind swaps them, whatever the Duplicate Binds tweak says) [desig
 1. Each section takes the rows of its keys that are registered; a missing optional row
    (lip sync without lip data, the draw distances without `DrawDistances`, …) is left
    out, a section left with none is dropped.
-2. All eight tabs are there, an empty one too (Tweaks today).
+2. All nine tabs are there, an empty one too (Tweaks today).
 3. **A row the table does not name** keeps the group it registered with as its tab, with
    no heading, after the tab's named rows, in registry order. A group that is none of the
-   eight becomes a tab of its own after Debug, in the order such groups first appear in
+   nine becomes a tab of its own after Code Mods, in the order such groups first appear in
    the registry. No group is renamed: an unnamed `Sound` row shows under a `Sound` tab,
    not under Audio.
 4. Every registered row is listed exactly once.
@@ -254,7 +256,7 @@ registrations nor `resolve_layout`'s interface change for it.
 ### Android mobile organization
 
 [design] Android uses the same dynamic settings page, adding **Mobile** after Controls.
-Desktop keeps its eight tabs and existing placements. This changes presentation only:
+Desktop keeps its nine tabs and existing placements. This changes presentation only:
 the settings retain their registration order, keys, callbacks, saved values and defaults.
 Missing optional rows and empty headings stay omitted. Search, Changed,
 keyboard/controller navigation and row identity use the existing page implementation.
