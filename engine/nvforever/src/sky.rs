@@ -1113,7 +1113,8 @@ impl SkyState {
         self.placed = true;
         // Said here, not in `new`, which runs before the log is set up.
         if first {
-            info!("weather: the sky starts on day {:.0} at {:02}:{:02}", self.days_passed, self.hour as u32 % 24, (self.hour.fract() * 60.0) as u32);
+            let real_hour = self.real_hour();
+            info!("weather: the sky starts on day {:.0} at {:02}:{:02}", self.days_passed, real_hour as u32 % 24, (real_hour.fract() * 60.0) as u32);
         }
         if first && !self.regions.is_empty() {
             let names: Vec<String> = self
@@ -1204,7 +1205,7 @@ impl SkyState {
     /// The entries of the list followed that a roll draws from now.
     fn eligible_now(&self) -> Vec<WeatherChoice> {
         let (list, _) = self.list();
-        let h = self.hour;
+        let h = self.real_hour();
         let entries: Vec<WeatherChoice> = list.iter().map(Choice::entry).collect();
         eligible(&entries, |g| {
             let gate = list.iter().find_map(|c| c.global.as_ref().filter(|x| x.id == g))?;
@@ -1220,6 +1221,7 @@ impl SkyState {
         if self.pinned || !self.placed {
             return;
         }
+        let real_hour = self.real_hour();
         let src = self.source.map(|i| self.regions[i].region.form_id);
         let el = self.eligible_now();
         let key = (src, el.iter().map(|w| w.weather).collect::<Vec<u32>>());
@@ -1229,7 +1231,7 @@ impl SkyState {
         if self.keep_once && self.clock_seen {
             self.keep_once = false;
             self.rolled_for = Some(key);
-            self.hour_index = Some((self.days_passed as f64 * 24.0 + self.hour as f64).floor() as i64);
+            self.hour_index = Some((self.days_passed as f64 * 24.0 + real_hour as f64).floor() as i64);
             self.pick = self.weather.form_id;
             info!("weather: kept through a short fast travel (tweak)");
             return;
@@ -1249,7 +1251,7 @@ impl SkyState {
                 info!("weather: {} kept from the saved game ({})", self.name_of(p), self.list().1);
             }
         }
-        let idx = (self.days_passed as f64 * 24.0 + self.hour as f64).floor() as i64;
+        let idx = (self.days_passed as f64 * 24.0 + real_hour as f64).floor() as i64;
         if why.is_none() && self.climate.volatility > 0 {
             if let Some(prev) = self.hour_index.filter(|&p| idx > p) {
                 for _ in prev..idx.min(prev + 24) {
@@ -1273,8 +1275,8 @@ impl SkyState {
                     self.name_of(p),
                     el.len(),
                     self.list().1,
-                    self.hour as u32 % 24,
-                    (self.hour.fract() * 60.0) as u32
+                    real_hour as u32 % 24,
+                    (real_hour.fract() * 60.0) as u32
                 );
             }
             self.rolled_for = Some(key);
@@ -1316,7 +1318,7 @@ impl SkyState {
     /// turns round where it stands; to a third one, it fades from whichever of the two
     /// shows more (crossing a region's edge and back mid-fade jumped the whole way).
     fn switch_to(&mut self, w: Weather, instant: bool) {
-        let h = self.hour;
+        let h = self.real_hour();
         self.fade_to(w, instant);
         info!("weather: {} at {:02}:{:02}", self.weather.edid.as_deref().unwrap_or("?"), h as u32, (h.fract() * 60.0) as u32);
         self.changed = true;
@@ -5481,5 +5483,35 @@ mod tests {
         assert_eq!(sky.hour, 12.25);
         assert!(!sky.set_preview_hour(20.0));
         assert_eq!(sky.hour, 12.25);
+
+        // `follow_climate` / `eligible_now` read `real_hour()` during preview, so scrubbing
+        // daytime -> night never flips `VNight`-gated weathers or triggers volatility rolls.
+        let mut gated = SkyState {
+            climate: Climate { volatility: 255, ..Default::default() },
+            weather: Weather { form_id: 1, ..Default::default() },
+            hour: 12.25,
+            days_passed: 7.0,
+            choices: vec![
+                Choice { weather: Weather { form_id: 1, ..Default::default() }, chance: 100, global: None },
+                Choice {
+                    weather: Weather { form_id: 2, ..Default::default() },
+                    chance: 100,
+                    global: Some(Gate { id: 99, edid: Some("VNight".into()), stored: Some(0.0) }),
+                },
+            ],
+            pick: 1,
+            rng: DEFAULT_WEATHER_SEED,
+            ..Default::default()
+        };
+        gated.place(Some(None), true);
+        let (rolls_before, rng_before, idx_before) = (gated.rolls, gated.rng, gated.hour_index);
+        assert!(gated.set_preview_hour(23.0));
+        gated.set_live_global(100, 1.0);
+        gated.release_script_weather();
+        assert_eq!(
+            (gated.rolls, gated.rng, gated.hour_index, gated.pick),
+            (rolls_before, rng_before, idx_before, 1),
+            "previewing night must not flip VNight gates or advance volatility hour_index"
+        );
     }
 }

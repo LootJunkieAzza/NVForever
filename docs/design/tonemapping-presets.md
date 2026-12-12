@@ -106,10 +106,10 @@ All fields beyond `format` are optional; omitted keys take Default's values.
 **Files of 0.9.0 and files for 0.9.0.** The released stage 1 (0.9.0) wrote and read only
 `format`, `name` and three flat top-level keys, `exposure`, `contrast` and `highlights`
 [documented: `tone_presets.rs` at tag v0.9.0, `from_toml` / `to_toml`]. Such a file loads
-here unchanged, with one exception: a file named `AgX Neutral` or `Mojave Filmic` (any
-case), which 0.9.0 accepted, is now left out because those names became built-ins; its log
-line says so, and a saved pick of that name in `NVForever.ini` now gets the built-in. This
-build writes those three keys at the top level too, and the newer keys in their tables, so
+here unchanged, with one exception: a file named like an opt-in built-in (`AgX Neutral`,
+`Mojave Filmic`, `Mojave Clarity`, or `Desert Noir`, any case), which 0.9.0 accepted, is
+now left out because those names became built-ins; its log line says so, and a saved pick
+of that name in `NVForever.ini` now gets the built-in. This build writes those three keys at the top level too, and the newer keys in their tables, so
 a file made here still gives its exposure, contrast and highlights on 0.9.0; 0.9.0 ignores
 the other sections (curve, white balance, `[grade.*]`, `[bloom]`, `[post]`). This build
 reads the three keys in either place (`[tonemapping]` wins when both have one).
