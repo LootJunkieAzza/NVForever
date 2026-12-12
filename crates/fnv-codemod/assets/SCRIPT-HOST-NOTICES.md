@@ -28,11 +28,11 @@ The Luau C++ sources were compiled for the target by the target compiler
 and archive commands in the verified build logs, against the SDK sysroot.
 
 The shipped `luau_host.wasm` was built for `wasm32-wasip2` with Rust
-1.100.1 and WASI SDK 34.0. It contains 2,175,019 bytes (SHA-256
-`048db91687d0abab1ab5ada12943492ef795c4cd1c7057fd79506fa7ca015961`).
+1.100.1 and WASI SDK 34.0. It contains 2,311,491 bytes (SHA-256
+`a9c211793156545839f8e17cc19d4e23b216ef7e4aae59ba8a8aaf06d9805e98`).
 Two independent Linux builds produced identical bytes. See the upstream run
-<https://github.com/LootJunkieAzza/NVForever/actions/runs/48993906327> and the fork reproduction
-<https://github.com/jojokengly/NVForever/actions/runs/48994933324>.
+<https://github.com/LootJunkieAzza/NVForever/actions/runs/48993907585> and the fork reproduction
+<https://github.com/jojokengly/NVForever/actions/runs/48995193639>.
 The object-section observations below describe the earlier verified build.
 
 The [Apache-2.0 text](../../nvforever-codemod/LICENSE-APACHE) and the
