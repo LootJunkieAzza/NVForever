@@ -171,11 +171,13 @@ fn a_second_confirmation_before_play_resumes_cannot_replace_the_paid_trip() {
         .add_message::<TravelRequest>().add_message::<HourPassed>()
         .add_systems(Update, crate::pipboy::follow_menu.before(super::super::draw))
         .add_systems(Update, systems().after(super::super::draw));
-    let bottles = |app: &App| app.world().resource::<SimState>().world.item_count(FormId::PLAYER_REF, FormId(BOTTLE)).unwrap();
+    let bottles = |app: &mut App| app.world_mut().resource_mut::<SimState>().world.item_count(FormId::PLAYER_REF, FormId(BOTTLE)).unwrap();
     let goes = |app: &mut App| app.world_mut().resource_mut::<Messages<FastTravelGo>>().drain().count();
+    // The marker's place on the screen, read once: a question box over the map hides it from
+    // `ui::shown`, and the player's finger stays where it was.
+    let centre = ui::shown(&app).window.center();
+    let point = ui::raw_point(&mut app, centre);
     let tap = |app: &mut App| {
-        let centre = ui::shown(app).window.center();
-        let point = ui::raw_point(app, centre);
         ui::edge(app, window, 50, TouchPhase::Started, point);
         ui::edge(app, window, 50, TouchPhase::Ended, point);
     };
@@ -186,7 +188,7 @@ fn a_second_confirmation_before_play_resumes_cannot_replace_the_paid_trip() {
     assert!(matches!(app.world().resource::<DataState>().popup.as_ref().unwrap().ask, Ask::Travel(MARKER)));
     app.world_mut().write_message(MenuInput(Command::One));
     app.update();
-    assert_eq!((goes(&mut app), bottles(&app)), (1, 1), "one confirmation, one bottle");
+    assert_eq!((goes(&mut app), bottles(&mut app)), (1, 1), "one confirmation, one bottle");
     assert!(app.world().resource::<Pending>().0.is_some());
     assert!(app.world().resource::<DataState>().popup.is_none(), "the Yes took the box away");
 
@@ -196,7 +198,7 @@ fn a_second_confirmation_before_play_resumes_cannot_replace_the_paid_trip() {
     app.world_mut().write_message(MenuInput(Command::One));
     app.update();
     assert!(app.world().resource::<DataState>().popup.is_some(), "the second ask was admitted");
-    assert_eq!((goes(&mut app), bottles(&app)), (0, 1), "but not yet answerable");
+    assert_eq!((goes(&mut app), bottles(&mut app)), (0, 1), "but not yet answerable");
 
     // The next frame: `Playing`, the menu let go (`menu::close_menu`); the Pip-Boy goes down
     // before the map reads the Yes for the second box, and the paid trip departs.
@@ -208,7 +210,7 @@ fn a_second_confirmation_before_play_resumes_cannot_replace_the_paid_trip() {
     assert!(!app.world().resource::<crate::pipboy::PipBoy>().open());
     assert!(app.world().resource::<DataState>().popup.is_none(), "the second box went with the Pip-Boy");
     let travels = app.world_mut().resource_mut::<Messages<TravelRequest>>().drain().count();
-    assert_eq!((goes(&mut app), travels, bottles(&app)), (0, 1, 1), "one bottle, one trip");
+    assert_eq!((goes(&mut app), travels, bottles(&mut app)), (0, 1, 1), "one bottle, one trip");
     assert!(app.world().resource::<Pending>().0.is_none());
     let sim = app.world().resource::<SimState>();
     let player = sim.world.peek(FormId::PLAYER_REF).unwrap();
@@ -220,5 +222,5 @@ fn a_second_confirmation_before_play_resumes_cannot_replace_the_paid_trip() {
         app.update();
     }
     let travels = app.world_mut().resource_mut::<Messages<TravelRequest>>().drain().count();
-    assert_eq!((goes(&mut app), travels, bottles(&app)), (0, 0, 1));
+    assert_eq!((goes(&mut app), travels, bottles(&mut app)), (0, 0, 1));
 }

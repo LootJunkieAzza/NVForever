@@ -749,7 +749,7 @@ fn an_equal_size_refresh_only_touches_a_bound_name_that_still_has_its_entry() {
     let mut images = Assets::<Image>::default();
     let epoch = SessionEpoch { load_epoch: 0, tree: ui.screen() };
 
-    let mut bound = |service: &mut LocalMapService, ui: &mut Ui, runtime: &mut RuntimeImages, images: &mut Assets<Image>, provider: &mut SyntheticProvider, epoch: SessionEpoch, after: u64| {
+    let bound = |service: &mut LocalMapService, ui: &mut Ui, runtime: &mut RuntimeImages, images: &mut Assets<Image>, provider: &mut SyntheticProvider, epoch: SessionEpoch, after: u64| {
         for _ in 0..64 {
             service.tick(epoch, ui, provider, runtime, images);
             if let RecipientDiagnostic::Bound { image_name, revision, .. } = service.diagnostic(&id) {
@@ -793,9 +793,11 @@ fn an_equal_size_refresh_only_touches_a_bound_name_that_still_has_its_entry() {
     assert!(matches!(service.diagnostic(&id), RecipientDiagnostic::CompletedUnbound { reason: BindFailure::SinkChanged, .. }));
     assert!(runtime.get(&name).is_none());
     let removed_at = runtime.revision();
+    // The next session binds again (the external write stays the script's).
     ui.set_float("OwnedHud/Panel/_ForceUpdate", 1.0);
     ui.update();
-    let (fresh, revision) = bound(&mut service, &mut ui, &mut runtime, &mut images, &mut floor_0, epoch, removed_at);
+    let next = SessionEpoch { load_epoch: 1, tree: ui.screen() };
+    let (fresh, revision) = bound(&mut service, &mut ui, &mut runtime, &mut images, &mut floor_0, next, removed_at);
     assert_ne!(fresh, name);
     assert!(runtime.get(&name).is_none() && runtime.get(&fresh).is_some());
     assert_eq!(runtime.revision(), revision);
