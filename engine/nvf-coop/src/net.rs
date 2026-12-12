@@ -111,7 +111,9 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// lobby settings, carried by [`crate::repl::Effect::Lobby`] (tag 11), not an effect of its own.
 /// 201: the voice lane, an unreliable kind 32 packet ([`crate::voice`]) beside the reliable
 /// stream; an older host drops it as an unknown kind.
-pub const VERSION: u8 = 201;
+/// 209 adds the shared roulette wheel, slot machines and poker table (action games 2, 3 and 6:
+/// their asks and tells), which an older host does not answer.
+pub const VERSION: u8 = 209;
 
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;

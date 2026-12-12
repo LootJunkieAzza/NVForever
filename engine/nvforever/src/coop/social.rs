@@ -341,6 +341,8 @@ pub(super) fn host_rules(open: Open) -> Actions {
     );
     // The shared blackjack table's asks (`super::tables`).
     super::tables::register(&mut a);
+    // The shared roulette, slots and poker tables' asks (`super::casino_tables`).
+    super::casino_tables::register(&mut a);
     // [design: a request is a few messages (its items, then the ask); a talk's picks come a
     // few seconds apart.]
     a.register(game::PARTY, Rate { burst: 16.0, per_sec: 8.0 }, Box::new(Party));
