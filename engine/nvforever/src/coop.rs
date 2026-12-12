@@ -3782,11 +3782,10 @@ fn presence_of(world: &fnv_sim::World, flag: Flag) -> Vec<(u32, bool)> {
     world.changed().filter(|(r, st)| flag.authored(world, *r).is_some_and(|a| a != flag.of(st))).map(|(r, st)| (r.0, flag.of(st))).collect()
 }
 
-/// `refs` and every reference that follows one of them as its enable parent, or follows
-/// one of those in turn: what an Enable or Disable of `refs` changes.
-/// The parents' children are read once from the game's table (it is the same all run);
-/// a test's own table is read each time.
-fn with_enable_children(placed: &fnv_sim::refs::RefTable, refs: Vec<FormId>) -> Vec<FormId> {
+/// Each enable parent's children (the references naming it as their enable parent).
+/// The game's table is read once (it is the same all run); a test's own table is read
+/// each time.
+fn enable_children(placed: &fnv_sim::refs::RefTable) -> std::borrow::Cow<'static, HashMap<FormId, Vec<FormId>>> {
     fn children_of(placed: &fnv_sim::refs::RefTable) -> HashMap<FormId, Vec<FormId>> {
         let mut children: HashMap<FormId, Vec<FormId>> = HashMap::new();
         for (id, p) in &placed.refs {
@@ -3798,14 +3797,16 @@ fn with_enable_children(placed: &fnv_sim::refs::RefTable, refs: Vec<FormId>) -> 
     }
     static GAME: std::sync::OnceLock<(usize, HashMap<FormId, Vec<FormId>>)> = std::sync::OnceLock::new();
     let key = placed as *const _ as usize;
-    let mine;
-    let children = match GAME.get_or_init(|| (key, children_of(placed))) {
-        (k, c) if *k == key => c,
-        _ => {
-            mine = children_of(placed);
-            &mine
-        }
-    };
+    match GAME.get_or_init(|| (key, children_of(placed))) {
+        (k, c) if *k == key => std::borrow::Cow::Borrowed(c),
+        _ => std::borrow::Cow::Owned(children_of(placed)),
+    }
+}
+
+/// `refs` and every reference that follows one of them as its enable parent, or follows
+/// one of those in turn: what an Enable or Disable of `refs` changes ([`enable_children`]).
+fn with_enable_children(placed: &fnv_sim::refs::RefTable, refs: Vec<FormId>) -> Vec<FormId> {
+    let children = enable_children(placed);
     let mut seen: HashSet<FormId> = refs.iter().copied().collect();
     let mut out = refs.clone();
     let mut todo = refs;

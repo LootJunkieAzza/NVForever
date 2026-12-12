@@ -398,6 +398,43 @@ fn in_area(world: &fnv_sim::World, r: FormId, place: Place, feet: [f32; 3]) -> b
     }
 }
 
+/// The references of `candidates` a player at `place`, `feet` has to hear of: those in
+/// its area ([`in_area`]), and every enable parent (or a parent's parent) of a reference
+/// in its area wherever the parent lies. A parent's flag shows or hides its children, but
+/// it is often a persistent marker far from them: Broc Flower Cave's rats and Rodents of
+/// Unusual Size (RatCaveINT 0x00103F5E) follow the cave's marker 0x00162B3F, which
+/// follows `WildWastelandEnabler` 0x000ED563, a persistent marker of another cell that
+/// `WildWastelandQuestScript` enables for a player with the Wild Wasteland trait. Left
+/// out by the area, it never reached a guest, whose game kept the plain Giant Rats and
+/// never drew the host's Rodents (#7652, docs/spec-notes/coop-far-enable-parents.md).
+fn hears_of(world: &fnv_sim::World, placed: &fnv_sim::refs::RefTable, candidates: impl Iterator<Item = FormId>, place: Place, feet: [f32; 3]) -> Vec<FormId> {
+    let children = super::enable_children(placed);
+    candidates
+        .filter(|&k| k != FormId::PLAYER_REF)
+        .filter(|&k| {
+            if in_area(world, k, place, feet) {
+                return true;
+            }
+            if !children.contains_key(&k) {
+                return false;
+            }
+            let mut seen = HashSet::from([k]);
+            let mut todo = vec![k];
+            while let Some(p) = todo.pop() {
+                for &c in children.get(&p).map_or(&[][..], |v| v.as_slice()) {
+                    if seen.insert(c) {
+                        if in_area(world, c, place, feet) {
+                            return true;
+                        }
+                        todo.push(c);
+                    }
+                }
+            }
+            false
+        })
+        .collect()
+}
+
 /// One guest's changes this tick: each reference of `area` (on a sweep, the host's
 /// changed references in the guest's area; else those touched since the last tick) whose
 /// values the guest was not sent, and, whole, every reference a digest found out of step
@@ -926,11 +963,11 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
         let shadow = r.shadows.entry(id).or_default();
         let forced = r.forced.remove(&id).unwrap_or_default();
         let area: Vec<FormId> = if sweep {
-            let refs: Vec<FormId> = sim.world.changed().map(|(k, _)| k).filter(|&k| k != FormId::PLAYER_REF && in_area(&sim.world, k, place, feet)).collect();
+            let refs = hears_of(&sim.world, sim.refs, sim.world.changed().map(|(k, _)| k), place, feet);
             r.interest.insert(id, refs.len());
             refs
         } else {
-            r.dirty.iter().copied().filter(|&k| k != FormId::PLAYER_REF && in_area(&sim.world, k, place, feet)).collect()
+            hears_of(&sim.world, sim.refs, r.dirty.iter().copied(), place, feet)
         };
         let mut changes = guest_changes(shadow, &area, &forced, |rf| world_values(&sim.world, rf), |rf, v| is_authored(&sim.world, rf, v));
         // The actors the host draws: Life and Anim each tick, Look on a sweep.
@@ -1219,13 +1256,13 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
         // Not this game's own created references, nor its actors hidden as not in the
         // host's world here (`not_in_hosts_world`).
         let hidden = &coop.hidden;
-        let refs: Vec<FormId> = sim.world.changed().map(|(k, _)| k).filter(|&k| k != FormId::PLAYER_REF && k.0 < GUEST_CREATED && !hidden.contains(&k)).collect();
+        // An enable parent outside the area goes too ([`hears_of`]): this game's own
+        // script changing it (a quest script run against this game's player) is put back.
+        let own = sim.world.changed().map(|(k, _)| k).filter(|&k| k.0 < GUEST_CREATED && !hidden.contains(&k));
         let mut d = Digest { refs: Vec::new() };
-        for rf in refs {
-            if in_area(&sim.world, rf, place, feet) {
-                if let Some(v) = world_values(&sim.world, rf) {
-                    d.refs.push((rf.0, repl::digest_of(&v)));
-                }
+        for rf in hears_of(&sim.world, sim.refs, own, place, feet) {
+            if let Some(v) = world_values(&sim.world, rf) {
+                d.refs.push((rf.0, repl::digest_of(&v)));
             }
         }
         for item in repl::pack_digest(&d, ITEM) {
@@ -2153,6 +2190,95 @@ mod tests {
             super::apply(&mut guest, &mut slow, c, None, &mut commands);
         }
         assert!(guest.world.peek(lying).is_some_and(|s| s.deleted()), "gone for the guest too");
+    }
+
+    /// #7652: Broc Flower Cave with a host who took Wild Wasteland. The cave's rats
+    /// (RatCaveINT 0x00103F5E) follow its marker 0x00162B3F as their opposite enable
+    /// parent, its Rodents of Unusual Size follow it straight, and the marker follows
+    /// `WildWastelandEnabler` 0x000ED563, a persistent marker of another cell that the
+    /// host's `WildWastelandQuestScript` enabled. The enabler reaches a guest in the cave
+    /// though it lies far outside the guest's area, so the guest shows the host's Rodents
+    /// and not its own rats; once this game's own script disables it again (run against a
+    /// guest without the trait), the guest's digest carries it and the host puts it back;
+    /// the same puts back a guest's own enable when only the guest has the trait.
+    /// Something far away with no child in the area still stays out.
+    #[test]
+    fn a_far_enable_parent_of_the_guests_area_reaches_the_guest() {
+        const CAVE: u32 = 0x0010_3F5E;
+        const ELSEWHERE: u32 = 0x0000_DEAD;
+        const ENABLER: u32 = 0x000E_D563;
+        const MARKER: u32 = 0x0016_2B3F;
+        const RAT: u32 = 0x0010_4011;
+        const ROUS: u32 = 0x0016_2B41;
+        const CRATE: u32 = 0x0010_0001;
+        let placed = |id: u32, cell: u32, disabled: bool, parent: Option<(u32, bool)>| fnv_sim::refs::PlacedRef {
+            id: FormId(id), sig: if id == RAT || id == ROUS { *b"ACRE" } else { *b"REFR" }, edid: None, base: FormId(0x3B), cell: Some(FormId(cell)), stored_in: None, plugin: 0,
+            flags: if disabled { fnv_sim::refs::FLAG_INITIALLY_DISABLED } else { 0 },
+            in_persistent_group: false, pos: [0.0; 3], rot: [0.0; 3], scale: None, count: None, ammo: None,
+            health: None, owner: None, lock: None, teleport: None,
+            enable_parent: parent.map(|(p, opposite)| fnv_sim::refs::EnableParent { reference: FormId(p), opposite, pop_in: false }), linked: None,
+            patrol_idle: None, patrol_topic: None, merchant_container: None, marker_reputation: None,
+            open_by_default: false, primitive: None, activate_parents: Vec::new(), parent_activate_only: false,
+            prompt: None, radiation: None, radius: None, encounter_zone: None, level_modifier: None, map_marker: None, radio: None,
+        };
+        let mut table = fnv_sim::RefTable::default();
+        for p in [
+            placed(ENABLER, ELSEWHERE, true, None),
+            placed(MARKER, CAVE, true, Some((ENABLER, false))),
+            placed(RAT, CAVE, false, Some((MARKER, true))),
+            placed(ROUS, CAVE, false, Some((MARKER, false))),
+            placed(CRATE, ELSEWHERE, false, None),
+        ] {
+            table.refs.insert(p.id, p);
+        }
+        let forms: &'static fnv_sim::FormStore = Box::leak(Box::default());
+        let refs: &'static fnv_sim::RefTable = Box::leak(Box::new(table));
+        let make = || nvf_play::sim::SimState { forms, refs, world: fnv_sim::World::new(forms, refs, fnv_sim::SimConfig::default()) };
+        let (mut host, mut guest) = (make(), make());
+        let shown = |sim: &nvf_play::sim::SimState| (sim.world.is_enabled(FormId(RAT)).unwrap(), sim.world.is_enabled(FormId(ROUS)).unwrap());
+        assert_eq!(shown(&guest), (true, false), "without the trait: the rats");
+        // The host's quest script, for a host with the trait; and an unrelated change far away.
+        host.world.set_enabled(FormId(ENABLER), true).unwrap();
+        host.world.set_enabled(FormId(CRATE), false).unwrap();
+        assert_eq!(shown(&host), (false, true), "the host's Rodents");
+        let in_cave = Place::Interior(CAVE);
+        let area = hears_of(&host.world, refs, host.world.changed().map(|(k, _)| k), in_cave, [0.0; 3]);
+        assert_eq!(area, vec![FormId(ENABLER)], "the enabler of the cave's marker, not the far crate");
+        let values = |sim: &nvf_play::sim::SimState, rf: FormId| world_values(&sim.world, rf);
+        let mut shadow = Shadow::default();
+        let sent = guest_changes(&mut shadow, &area, &BTreeSet::new(), |rf| values(&host, rf), |rf, v| is_authored(&host.world, rf, v));
+        let (mut queue, bevy_world) = (bevy::ecs::world::CommandQueue::default(), bevy::ecs::world::World::default());
+        let mut commands = Commands::new(&mut queue, &bevy_world);
+        let mut slow = HashMap::new();
+        for c in &sent {
+            super::apply(&mut guest, &mut slow, c, None, &mut commands);
+        }
+        assert_eq!(shown(&guest), (false, true), "the guest shows the host's Rodents, not its own rats");
+        // The guest's own quest script takes it back: its digest carries the enabler, which
+        // the host finds out of step and sends again.
+        guest.world.set_enabled(FormId(ENABLER), false).unwrap();
+        let own = hears_of(&guest.world, refs, guest.world.changed().map(|(k, _)| k), in_cave, [0.0; 3]);
+        assert!(own.contains(&FormId(ENABLER)), "in the guest's digest");
+        let digest: Vec<(u32, u32)> = own.iter().filter_map(|&rf| values(&guest, rf).map(|v| (rf.0, repl::digest_of(&v)))).collect();
+        let wrong = out_of_step(&digest, &HashMap::new(), 100.0, |rf| values(&host, rf));
+        assert!(wrong.iter().any(|(r, _)| *r == ENABLER), "the host sends it again");
+        // The other way round: a host without the trait and a guest with it. The guest's own
+        // script enables the enabler; the host's world has it as the plugin places it, so
+        // it is never among the host's changes, but the guest's digest carries it and the
+        // host puts it back: the guest keeps the host's rats, not its own Rodents.
+        let (lone_host, mut trait_guest) = (make(), make());
+        trait_guest.world.set_enabled(FormId(ENABLER), true).unwrap();
+        assert!(hears_of(&lone_host.world, refs, lone_host.world.changed().map(|(k, _)| k), in_cave, [0.0; 3]).is_empty(), "nothing changed on the host");
+        let own = hears_of(&trait_guest.world, refs, trait_guest.world.changed().map(|(k, _)| k), in_cave, [0.0; 3]);
+        let digest: Vec<(u32, u32)> = own.iter().filter_map(|&rf| values(&trait_guest, rf).map(|v| (rf.0, repl::digest_of(&v)))).collect();
+        let wrong = out_of_step(&digest, &HashMap::new(), 100.0, |rf| values(&lone_host, rf));
+        let mut shadow = Shadow::default();
+        let forced: BTreeSet<u32> = wrong.iter().map(|(r, _)| *r).collect();
+        assert_eq!(forced, BTreeSet::from([ENABLER]));
+        for c in guest_changes(&mut shadow, &[], &forced, |rf| values(&lone_host, rf), |rf, v| is_authored(&lone_host.world, rf, v)) {
+            super::apply(&mut trait_guest, &mut slow, &c, None, &mut commands);
+        }
+        assert_eq!(shown(&trait_guest), (true, false), "the host's rats, not the guest's own Rodents");
     }
 
     /// #6100: a mine of the host's world a guest disarms (and then picks up) is gone in the
