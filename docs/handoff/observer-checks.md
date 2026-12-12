@@ -4403,3 +4403,20 @@ capture setup, so every part of a check that needs an interior is still open.
      10 % health (`SetEquippedCurrentHealth <points> 5`): the card's DAM and DPS. Ours
      moves the card to the heading's figure if (a) shows the card falling below half
      condition [hypothesis: the issue's "done when"].
+
+## Added 2026-12-12 (MoveTo of a disabled actor, Operation Anchorage's Montgomery, #7636)
+
+300. **Does MoveTo show a disabled actor again?** (P2; #7636.) In Operation Anchorage
+     (TTW), `DLC02MontgomeryInitiallyLeaves`' end script disables Sergeant Montgomery
+     after the briefing, and nothing in Anchorage.esm or TTW enables him again: the quest
+     script and the vent trigger only `MoveTo` him and `PlayIdle` him, yet he drops out of
+     the vent in the original [observed: decompiled scripts, TTW load order]. Ours keeps a
+     disabled reference disabled through MoveTo (`functions/refs.rs`). In the original, on
+     any save, with an unimportant NPC in view (e.g. a Goodsprings settler): (a)
+     `<ref>.Disable`, read `<ref>.GetDisabled`; (b) `<ref>.MoveTo player 200 0 0`, then
+     at once and after 1 s read `GetDisabled` and say whether it is drawn there; (c) the
+     same, but `<ref>.PlayIdle` any idle right after the MoveTo (as the vent trigger does),
+     and read `<ref>.IsAnimPlaying SpecialIdle` while it should play; (d) on an enabled NPC,
+     `PlayIdle` an idle and read `IsAnimPlaying SpecialIdle` during it and after it ends
+     (ours: 1 then 0, since #7636). If MoveTo enables in (b), a follow-up issue makes ours
+     do the same.
