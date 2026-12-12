@@ -266,6 +266,17 @@ pub enum SocketAsk {
     Close { owner: PeerNo, keep: Option<(u16, SocketAddr)> },
 }
 
+/// What a joining guest is told when the host's game speaks another co-op protocol
+/// (pure): both versions when the builds differ, else the protocol numbers (two builds
+/// of one version, such as test builds).
+fn version_mismatch_why(host_build: &str, host_protocol: u32, my_build: &str) -> String {
+    if !host_build.is_empty() && host_build != my_build {
+        format!("The host is on v{host_build}, you are on v{my_build}: update to match.")
+    } else {
+        format!("The host's game speaks co-op protocol {host_protocol}, this one {}: update both games to the same build.", crate::net::VERSION)
+    }
+}
+
 impl Online {
     /// A host making its lobby, for the sockets at `locals`.
     pub fn host(service: &str, info: HostInfo, key: &[u8; 32], locals: Vec<SocketAddr>) -> Self {
@@ -480,7 +491,7 @@ impl Online {
             FromIo::LookedUp(info) => {
                 if let Side::Guest { load_order_hash, .. } = &self.side {
                     if info.protocol != crate::net::VERSION as u32 {
-                        return self.fail(format!("The host runs another version of NVForever ({}): update both games to the same one.", info.build));
+                        return self.fail(version_mismatch_why(&info.build, info.protocol, env!("CARGO_PKG_VERSION")));
                     }
                     if !info.load_order_hash.is_empty() && !load_order_hash.is_empty() && info.load_order_hash != *load_order_hash {
                         return self.fail("The host runs a different load order: both games need the same plugins in the same order.".into());
@@ -1425,6 +1436,15 @@ mod tests {
         let client = GuestClient::new("G", &"cd".repeat(32), &[]);
         let side = Side::Guest { name: "G".into(), client: Some(client), me: Some(me), host_key: Some([7; 32]), remotes: Vec::new(), agent: None, load_order_hash: String::new(), connected };
         Online::new("http://127.0.0.1:1", None, side, vec![at.parse().unwrap()])
+    }
+
+    /// Another version: both are named; the same version with another protocol says so.
+    #[test]
+    fn version_mismatch_names_both() {
+        assert_eq!(version_mismatch_why("0.10.0", 1, "0.9.2"), "The host is on v0.10.0, you are on v0.9.2: update to match.");
+        let same = version_mismatch_why("0.9.2", 7, "0.9.2");
+        assert!(same.starts_with("The host's game speaks co-op protocol 7, this one "), "{same}");
+        assert!(version_mismatch_why("", 7, "0.9.2").contains("protocol 7"));
     }
 
     /// A wrong password: the decline is what the player sees, not the socket's close after it.
