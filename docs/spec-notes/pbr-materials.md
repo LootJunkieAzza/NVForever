@@ -1083,7 +1083,9 @@ and is off by default and in both presets [design].
   then. At 0 % no layer has a depth and the march stops before reading a height map, but the
   parallax pipeline still draws, so the switch off is the free choice. Above 100 % the march
   reads up to twice as many steps' height maps at 200 % (its frame cost is not measured).
-  Greyed while Terrain parallax is off or greyed (Authored materials, Terrain anti-tiling).
+  Greyed while Terrain parallax is off or greyed (Authored materials); not by Terrain
+  anti-tiling since #7343 ("With anti-tiling" below), under which it scales the march over
+  the anti-tiling taps the same way (the same uniform values).
 - [design] **Contrast control** (#7403). The settings row Terrain parallax contrast
   (`terrain-parallax-contrast`, right after Terrain parallax depth: 0 % to 100 % in steps of
   10 %, 0 % by default, kept in the INI as the part 0 to 1 and taken to its nearest step on
@@ -1116,7 +1118,9 @@ and is off by default and in both presets [design].
   `select` returns the height as read, so 0 % is today's picture exactly. `parallax_depth_at`
   is the one reader of the height maps: the drawn march's linear search, its relief search
   and, under Physical lighting, the self-shadow (`parallax_self_shadow`, through
-  `parallax_depth_at_taps`) read the same reshaped heights; so the self-shadow follows the
+  `parallax_depth_at_taps`) read the same reshaped heights, and so does the march under
+  Terrain anti-tiling (`parallax_shift_taps`, each tap through `parallax_depth_at_taps`,
+  #7343) with its self-shadow; so the self-shadow follows the
   reshaped relief [documented: terrain.wesl; the look is not judged in pictures]. Height
   blending's weights are not reshaped: they come from the diffuses' colours (terrain_weights.wesl
   `terrain_height`), not from the height maps. The cost is one uniform read for each call of
@@ -1181,13 +1185,83 @@ and is off by default and in both presets [design].
   and the layers past the folded ones when the texture repeat does not divide the cell
   (none at the game's 256). A layer drawn on its own over a shifted folded base does not
   follow the base's shift: a seam that only those configurations show.
-- [design] **Not with anti-tiling.** While Terrain anti-tiling is on, a quadrant draws no
-  parallax (its pipeline key leaves it off): anti-tiling reads every texture at two or three
-  offset and turned places taken from the world, and a march at the plain coordinate would
-  measure other texels than the ones drawn. Sharing the taps would multiply every march
-  step's reads by the taps' count; left for a later stage. So the Terrain parallax row is
-  greyed while anti-tiling is on, in the game and in the launcher, and no height is read
-  from a diffuse's alpha meanwhile (#5135; below).
+- [design] **With anti-tiling** (#7343; from #5135 until then the two never met: the row was
+  greyed under anti-tiling and no alpha height was read there). Anti-tiling reads every
+  texture at up to three offset and turned places (Hex3 taps) taken from the world, not at
+  the texture coordinate, so a shift of that coordinate moves nothing drawn, and a march at
+  it would measure other texels than the ones drawn. Within a lattice triangle each tap's
+  place is a rotation of the surface coordinate plus an offset, `R_j (uv - corner_j) +
+  offset_j` [documented: nvf-assets terrain_sampling.wesl `terrain_lattice`, `terrain_hex3`],
+  so a surface shift s moves tap j by R_j s, and the taps' blend of the layers' depths,
+  sum_j w_j sum_k share_k d_k (1 - h_k(tap_j + R_j s)), is one height field in the surface's
+  own frame: the one the drawn colour blends. With both switches on, the folded material's
+  pipeline carries `TERRAIN_ANTI_TILING` and `TERRAIN_PARALLAX` and terrain.wesl marches that
+  field (`parallax_shift_taps`: `parallax_shift` line for line but for its depth reads, which
+  go through `parallax_depth_at_taps`; the test
+  `the_anti_tiled_march_is_the_plain_march_over_the_frozen_taps` keeps the two in step, so a
+  change to one march, such as #6403's grazing attenuation, has to be made to both). The taps
+  and their weights are taken once at the plain place and kept for the whole march, and so
+  are the layers' weights (the anti-tiled path's: its ordered shares, or height blending's
+  from the plain taps' texels with its global reference; "Weights, once" above). Then every
+  tap moves by its rotation x the shift, the diffuses that contribute are read again at the
+  moved taps (only where the march moved them) and the normal maps are read there. The
+  march's footprint is the drawn reads' own (log2 of anti-tiling coordinate units per pixel,
+  the view's mip bias in it, as the plain march's is of its coordinate), so its height reads
+  take the level the drawn reads take. The depth row and the contrast row act through the
+  same uniform values as on the plain path: each tap's depth is `parallax_depth_at`, the one
+  reader, so every height the tap march reads is scaled by the depth row and reshaped by the
+  contrast curve ("Depth control", "Contrast control" above). The self-shadow is the plain
+  path's, unchanged and under Physical lighting only, as on the plain path: it starts from
+  the moved taps with the same weights and that footprint, where the plain path hands it its
+  one moved tap; under Display lighting nothing of it is compiled on either path. The plain
+  path is not touched (below), and the plain march's `in.uv` shift is fenced off from the
+  anti-tiled path, where it moved nothing.
+  - *The frozen taps.* At a shifted place the lattice weights would differ a little; the shift
+    stays under about 6.7 x the depth (0.54 of a repeat at 0.08 and 100 %, 1.07 at 200 %)
+    against a lattice 4 repeats on a side, and the weights are continuous, so freezing them
+    leaves no seam [hypothesis on the look; on the CPU: one turned tap gives the turned plain
+    shift (terrain.rs `one_turned_tap_gives_the_turned_plain_shift`), a tap fading to 0 fades
+    out of the march (`a_tap_fading_to_nothing_fades_out_of_the_march`), and the field the
+    march reads is continuous across lattice edges for every shift (nvf-assets
+    terrain_sampling.rs `a_march_over_moved_taps_is_continuous_across_lattice_edges`)].
+    Rejected [design, from the plan of 2026-12-11]: marching the strongest tap alone (its
+    shift jumps where the strongest tap changes: seams along the lattice), marching each tap
+    on its own (no one surface: the blended relief ghosts), marching the unturned height (it
+    does not match the turned texture).
+  - *Cost* [documented: the shader's loops; the time is to be measured]. Every depth read of
+    the march and, under Physical lighting, of the self-shadow costs the live taps' count (1
+    to 3: the taps above anti-tiling's 1/256 cut) x the plain march's height reads (one per
+    layer with a share and a height map, the base's included: at most 7; each with the
+    contrast curve's `pow`, whose select keeps the height as read at 0 %). A march reads the
+    depth at most 1 + (most layers + 1) + 4 times: 22 at 100 % (16 layers), 38 at 200 % (32),
+    fewer as the view steepens or the ray meets the surface early; the self-shadow 6 times.
+    Worst case, a pixel at 200 % with seven height-mapped textures and three live taps: plain
+    38 x 7 = 266 height reads for the march and 6 x 7 = 42 for the shadow; anti-tiled 3 x
+    that, 798 and 126, and up to 7 x 3 = 21 diffuse reads again at the moved taps beyond
+    anti-tiling alone (the normal maps are read once either way). Near a lattice corner, where
+    one tap lives, it costs the plain march's reads. How many taps live on average over the
+    ground, and the ground pass's GPU time with both rows on against each alone: *to be
+    measured* (#7343; table to come). If the cost is too high, the issue offers the
+    maintainer a distance split instead (parallax fading out by about 1024 units, anti-tiling
+    fading in beyond, so no pixel has both).
+  - *Unchanged without both.* Without anti-tiling the plain path is as it was: its march's
+    block only gained `!TERRAIN_ANTI_TILING`, the new march is `@if(TERRAIN_PARALLAX &&
+    TERRAIN_ANTI_TILING)`, and the anti-tiled path's new lines need `TERRAIN_PARALLAX`; the key
+    and the uniform are the ones before wherever anti-tiling does not apply (terrain.rs
+    `without_anti_tiling_the_key_and_the_uniform_are_as_before`), and every variant without
+    both defs composes to the shader before, declaration for declaration (nvforever
+    mesh_blend_shader_tests
+    `terrain_without_both_parallax_and_anti_tiling_composes_as_before_the_tap_march`). No new
+    def, key bit or uniform field: the key's two switches choose the variant, and
+    `counts.w` records both feature bits.
+  - *Rows.* Terrain parallax, Terrain parallax depth and Terrain parallax contrast are no
+    longer greyed under anti-tiling, in the game and in the launcher, and heights from a
+    diffuse's alpha are read under it too (below). Smoke: `terrain-parallax-anti-tiling` (the
+    pipeline with both defs ready, the depth and contrast rows moved under anti-tiling),
+    `terrain-parallax-anti-tiling-ab` (the readback: grazing changed, head-on still),
+    `terrain-alpha-height-anti-tiling`.
+  - *Pictures* with both rows on (the ground pack's readback pose, Goodsprings): *to be
+    taken* (#7343).
 - [design] **The switch.** Settings row Terrain parallax (`terrain-parallax`, Graphics ›
   Detail and Distance), off by default and in both presets until its cost is measured
   (whether a look turns it on is the maintainer's call). In the game its availability follows
@@ -1231,21 +1305,20 @@ and is off by default and in both presets [design].
     that means something else would be read wrongly [hypothesis: none seen]. The verdict is
     `fnv_pbr::ground::ground_alpha`, which the engine and `fnvtool pbr survey` ("Surveying a
     pack" below) share.
-  - *Only while Terrain parallax is on* (and the run's Authored materials state is), and
-    anti-tiling does not apply (on, with a texture repeat that places its reads: the march
-    never runs then; #5135): the textures are made when both hold, so a player who leaves
-    parallax off, or anti-tiling on, pays nothing. Switched on (or anti-tiling off) in a
+  - *Only while Terrain parallax is on* (and the run's Authored materials state is), with
+    anti-tiling on or off (#7343: the march runs over the anti-tiling taps; from #5135 until
+    then they were not read while anti-tiling applied, when no march ran there): the textures
+    are made when it holds, so a player who leaves parallax off pays nothing. Switched on in a
     game, the loaded materials take theirs over some frames
     (`terrain::sync_alpha_heights`: each file is read on the main thread, a few a frame);
-    switched off (or anti-tiling on), they let go at once, keeping the parallax switch's
-    own state so they march again when anti-tiling goes off, and the images leave graphics memory with the texture
+    switched off, they let go at once, and the images leave graphics memory with the texture
     cache's usual grace (five minutes, sooner when memory runs short). On, each such layer
     costs half a byte a texel of graphics memory and a third more for the mips (a 2048 square
     one 2.7 MiB), and its file is read once more (not when it was read ahead).
   - *Not read:* a loose `textures\landscape\<name>_p.dds` beside the diffuse (most belong to
     rock and rubble meshes [observed: jojokengly, #3486]).
   - *Log:* `terrain: first folded material with heights from diffuse alphas: n of m layers`,
-    the count of materials and textures at each doubling, and at each switch how many of both. Smoke: `terrain-alpha-height`.
+    the count of materials and textures at each doubling, and at each switch how many of both. Smoke: `terrain-alpha-height`, `terrain-alpha-height-anti-tiling` (read under anti-tiling, #7343).
 - [design] **Checking it without a pack.** (`NVF_PLAY_TEST_PBR_GROUND_PACK=alpha` adds a flat
   diffuse with a checkerboard alpha for each texture, for #3789: world.md §3.) No data set has
   ground height maps, so two test
@@ -1348,8 +1421,8 @@ loose `_p` that no NIF of the pack names is not read; a landscape diffuse's DXT5
 terrain height when no set covers the layer ("Heights from a ground pack's diffuse alpha"
 above), and a layer is never faded by that alpha (#3820). The survey cannot know the
 player's settings, so its ground section counts the heights as Terrain parallax would read
-them and adds that with terrain anti-tiling on, these heights are not loaded (#5135: the
-march never runs under it). Five groups: the pack's textures
+them, with terrain anti-tiling on or off (#7343; until then it added that they were not
+loaded under anti-tiling, #5135). Five groups: the pack's textures
 (replacers of the game's own told apart with `--data`) and whether the texture loader takes
 them; per NIF shape with slot 3, drawn, flat (with the reason: `skin`, `eye` or `hair`
 first, then the gate's) or not loaded; the
