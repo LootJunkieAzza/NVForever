@@ -684,13 +684,86 @@ impl Game<'_> {
     /// the accused (`nAccusedIndex`) when `bGotRevenge` is still 0; run at once, every
     /// revenge kill would clear it and Boone's line about finding the bill of sale, which
     /// needs it, would never show].
+    ///
+    /// The actor is dying first: JohnnyGuitar's OnDying handlers run here, and OnDeath
+    /// only once fDyingTimer has run out and a SayTo line the actor was saying is over
+    /// ([`Game::tick_dying`]) [observed: npc-behaviour-compare.md §16.3, the xNVSE OnDeath
+    /// event 2.0 s after the death for KillActor and a shot; documented: GECK wiki OnDeath,
+    /// "will only trigger after fDyingTimer elapses" and "triggers AFTER sayto is done";
+    /// SetJohnnyOnDyingEventHandler, at the death] (#7372). A load order that sets no
+    /// fDyingTimer has no dying time: OnDeath runs at once [design: FalloutNV.esm sets
+    /// 2; a world built without the setting, as in tests, keeps the old timing]. The
+    /// player's own OnDeath does not wait [hypothesis: only NPC deaths were captured].
     pub(crate) fn on_death(&mut self, r: FormId, killer: Option<FormId>) {
+        self.jg_event(crate::nvse_jip3::JgEvent::Dying, Some(r));
+        let wait = self.dying_seconds(r);
+        if wait > 0.0 {
+            self.dying.retain(|d| d.0 != r);
+            self.dying.push((r, killer, wait));
+        } else {
+            self.died(r, killer);
+        }
+    }
+
+    /// The seconds `r` lies dying before its OnDeath ([`Game::on_death`]): the load
+    /// order's fDyingTimer, none for the player or where no plugin sets it.
+    pub(crate) fn dying_seconds(&self, r: FormId) -> f64 {
+        if r == FormId::PLAYER_REF {
+            return 0.0;
+        }
+        setting(self, "fDyingTimer", 0.0).max(0.0)
+    }
+
+    /// `r` is dead and still dying: its OnDeath has not run yet (GetLifeState 1).
+    pub fn is_dying(&self, r: FormId) -> bool {
+        self.dying.iter().any(|d| d.0 == r)
+    }
+
+    /// A SayTo line of `speaker` goes on after it died, its OnDeath waiting for the line
+    /// [documented: GECK wiki OnDeath, "if a script calls SayTo and the actor dies while
+    /// talking, ondeath triggers AFTER sayto is done"]: wherever the speaker has a dying
+    /// time ([`Game::dying_seconds`]) and its OnDeath has not run.
+    pub(crate) fn keeps_saying(&self, speaker: FormId) -> bool {
+        self.dying_seconds(speaker) > 0.0
+            && (self.is_dying(speaker) || self.extra.get(&speaker).is_some_and(|e| e.dead))
+            && self.speech.iter().any(|s| s.speaker == speaker && s.say_to)
+    }
+
+    /// `seconds` of dying go by: the actors whose fDyingTimer has run out and who say no
+    /// SayTo line any more get their OnDeath ([`Game::on_death`]). One resurrected
+    /// meanwhile gets none [hypothesis].
+    pub(crate) fn tick_dying(&mut self, seconds: f64) {
+        if self.dying.is_empty() {
+            return;
+        }
+        let mut over = Vec::new();
+        let mut left = Vec::new();
+        for (r, killer, t) in std::mem::take(&mut self.dying) {
+            if !self.is_dead(r) {
+                continue;
+            }
+            let t = t - seconds;
+            if t <= 1e-9 && !self.speech.iter().any(|s| s.speaker == r && s.say_to) {
+                over.push((r, killer));
+            } else {
+                left.push((r, killer, t.max(0.0)));
+            }
+        }
+        // Deaths during the frame's earlier OnDeath blocks were pushed meanwhile.
+        left.append(&mut self.dying);
+        self.dying = left;
+        for (r, killer) in over {
+            self.died(r, killer);
+        }
+    }
+
+    /// `r`'s dying is over: the extender's OnDeath handlers, then its OnDeath block.
+    pub(crate) fn died(&mut self, r: FormId, killer: Option<FormId>) {
         // The extender's OnDeath handlers, before the block [hypothesis on the order;
         // docs/spec-notes/ext-events.md].
         let killer_val = fnv_script::vm::XVal::Ref(killer.map_or(0, |k| k.0));
         self.dispatch_event("OnDeath", vec![fnv_script::vm::XVal::Ref(r.0), killer_val], Some(r));
         self.queue_code_mod_event(crate::code_mod::Event::Death { actor: r, killer });
-        self.jg_event(crate::nvse_jip3::JgEvent::Dying, Some(r));
         self.ref_event(r, event::ON_DEATH, killer.map(|k| Value::Ref(k.0)), killer);
         // "Teammate state is cleared on death of the actor" [documented: GECK wiki
         // SetPlayerTeammate]; after OnDeath, which may still ask [hypothesis: the order].
