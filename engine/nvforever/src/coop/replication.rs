@@ -406,7 +406,7 @@ fn in_area(world: &fnv_sim::World, r: FormId, place: Place, feet: [f32; 3]) -> b
 /// follows `WildWastelandEnabler` 0x000ED563, a persistent marker of another cell that
 /// `WildWastelandQuestScript` enables for a player with the Wild Wasteland trait. Left
 /// out by the area, it never reached a guest, whose game kept the plain Giant Rats and
-/// never drew the host's Rodents (bug 228) [observed: the owner, in game, 12-12 playtest].
+/// never drew the host's Rodents (#7652, docs/spec-notes/coop-far-enable-parents.md).
 fn hears_of(world: &fnv_sim::World, placed: &fnv_sim::refs::RefTable, candidates: impl Iterator<Item = FormId>, place: Place, feet: [f32; 3]) -> Vec<FormId> {
     let children = super::enable_children(placed);
     candidates
@@ -2192,7 +2192,7 @@ mod tests {
         assert!(guest.world.peek(lying).is_some_and(|s| s.deleted()), "gone for the guest too");
     }
 
-    /// Bug 228: Broc Flower Cave with a host who took Wild Wasteland. The cave's rats
+    /// #7652: Broc Flower Cave with a host who took Wild Wasteland. The cave's rats
     /// (RatCaveINT 0x00103F5E) follow its marker 0x00162B3F as their opposite enable
     /// parent, its Rodents of Unusual Size follow it straight, and the marker follows
     /// `WildWastelandEnabler` 0x000ED563, a persistent marker of another cell that the
