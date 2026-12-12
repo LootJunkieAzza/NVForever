@@ -467,7 +467,21 @@ impl Game<'_> {
             Some(fnv_script::vm::XVal::Num(x)) => *x,
             _ => d.attack_damage.unwrap_or(0) as f64,
         };
-        Some((damage, d.attack_reach.map(f64::from)))
+        // SetCreatureReach's change the same way (`crate::nvse_showoff2`, #7063), the value
+        // GetCreatureReach reads back. A reach set to 0 comes back as `Some(0.0)`; the
+        // engine's reach (`npc_combat::creature_reach`) treats 0 as no reach given and uses
+        // its default, as for a record whose RNAM is 0 [hypothesis: whether the original
+        // takes 0 as zero reach is not checked].
+        let reach = match self.field_overrides.get(&(id, "RNAM/".to_string())) {
+            Some(fnv_script::vm::XVal::Num(x)) => Some(*x),
+            _ => d.attack_reach.map(f64::from),
+        };
+        Some((damage, reach))
+    }
+
+    /// The actors that died in play since the last call ([`Game::deaths`]).
+    pub fn take_deaths(&mut self) -> Vec<FormId> {
+        std::mem::take(&mut self.deaths)
     }
 
     /// Run the ITR health-loss hooks before committing a positive amount of damage.
@@ -610,6 +624,7 @@ impl Game<'_> {
         e.died_day = day;
         e.killer = killer;
         e.killing_hit = fatal;
+        self.deaths.push(r);
         // A dead actor immediately stops detecting on the same tick
         // [observed: w4g_05_isactordetected_and_setclass_invalid].
         self.detection.forget_detector(r);
@@ -618,15 +633,19 @@ impl Game<'_> {
         if !lying {
             self.jip_event("ragdoll", Some(r), Vec::new());
         }
-        if let Some(b) = base_of(self, r) {
+        for b in self.dead_count_keys(r) {
             *self.player.dead_count.entry(b).or_default() += 1;
         }
         // The body gets its death item before OnDeath runs [hypothesis: the order]
         // (`crate::death_items`).
         self.give_death_items(r, killer);
-        // OnDeath waits for the script that killed to finish (`Game::on_death`).
+        // OnDeath waits for the script that killed to finish (`Game::on_death`), and a
+        // killing hit's waits for its dismemberment roll where the host rolls it
+        // (`Game::run_held_deaths`, #7230).
         if self.in_script() {
             self.defer_death(r, killer);
+        } else if fatal.is_some() && self.cfg.resolve_scripted_dismemberment {
+            self.hold_death(r, killer);
         } else {
             self.on_death(r, killer);
         }
@@ -640,6 +659,22 @@ impl Game<'_> {
             .collect();
         self.dispel(r, None, |e| !keep.contains(&e.id));
         self.death_line(r, killer);
+    }
+
+    /// The bases a death of `r` counts under for GetDeadCount (`PlayerState::dead_count`):
+    /// its base, and for an actor placed from a leveled list (LVLN, LVLC) the NPC_ or
+    /// CREA the list picked for it as well, read with its current pick seed, so after a
+    /// ResurrectActor re-roll the next death counts the new pick (#7073). `TPLT` is not
+    /// followed: a templated actor counts its own base [documented: GECK wiki
+    /// GetDeadCount, "the parameter is an actor base ID"; hypothesis: that the original
+    /// counts a leveled spawn under the picked base]. The list keeps its count too
+    /// [hypothesis: whether any shipped GetDeadCount names a list was not audited; counting
+    /// both keeps such a call reading as before]. Nothing sums the map, so a death is never
+    /// counted twice in one total.
+    pub(crate) fn dead_count_keys(&self, r: FormId) -> Vec<FormId> {
+        let Some(base) = base_of(self, r) else { return Vec::new() };
+        let picked = self.source_following(r, |_| false).map(|(id, _)| id).filter(|&id| id != base);
+        std::iter::once(base).chain(picked).collect()
     }
 
     /// The OnDeath of `r`: the extender's handlers, then the block. A death inside a
@@ -661,6 +696,10 @@ impl Game<'_> {
         // SetPlayerTeammate]; after OnDeath, which may still ask [hypothesis: the order].
         if let Some(e) = self.extra.get_mut(&r) {
             e.teammate = false;
+        }
+        let had_mod_companion = self.companions.mod_companions.remove(&r).is_some();
+        if had_mod_companion || self.code_mod_events.is_some() {
+            self.codemod_companion_deaths.insert(r);
         }
     }
 
@@ -803,13 +842,21 @@ impl Game<'_> {
     }
 
     /// The result of a hit whose target cannot take damage.
-    fn inactive_hit(&mut self, target: FormId, damage: f64, max_health: f64) -> Option<HitResult> {
+    fn inactive_hit(&mut self, target: FormId, damage: f64, max_health: f64, limb: Option<LimbHit>) -> Option<HitResult> {
         if !self.is_dead(target) && !self.is_immune(target) {
             return None;
         }
         let health = actor::actor_value(self, target, HEALTH).unwrap_or(0.0);
         let corpse = self.is_dead(target);
-        Some(HitResult { health, max_health, immune: true, corpse, overkill: if corpse { damage.max(0.0) } else { 0.0 }, ..HitResult::default() })
+        // [design] Reuse condition bookkeeping without live hit events or credit.
+        // Corpse wear is observed independently of loss (dismemberment.md §4.2).
+        let (limb, crippled) = if let Some(l) = limb.filter(|_| corpse) {
+            let (condition, crippled) = self.damage_limb(target, l, max_health);
+            (Some((l.condition, condition)), crippled)
+        } else {
+            (None, false)
+        };
+        Some(HitResult { health, max_health, immune: true, corpse, overkill: if corpse { damage.max(0.0) } else { 0.0 }, limb, crippled, ..HitResult::default() })
     }
 
     /// Apply `damage` health damage to `target` (see the module notes).
@@ -823,7 +870,7 @@ impl Game<'_> {
             l.damage *= mult;
         }
         let max_health = actor::actor_value_base(self, target, HEALTH);
-        if let Some(result) = self.inactive_hit(target, damage, max_health) {
+        if let Some(result) = self.inactive_hit(target, damage, max_health, info.limb) {
             return result;
         }
         // In a conversation with a player (co-op): only the players' hits land, or
@@ -856,7 +903,7 @@ impl Game<'_> {
             && (target != FormId::PLAYER_REF || self.immortal_mode() != 2)
         {
             damage = self.pre_hit_health_damage(target, &info, damage);
-            if let Some(result) = self.inactive_hit(target, damage, max_health) {
+            if let Some(result) = self.inactive_hit(target, damage, max_health, info.limb) {
                 return result;
             }
         }

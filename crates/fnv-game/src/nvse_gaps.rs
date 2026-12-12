@@ -283,7 +283,8 @@ impl Game<'_> {
         for f in hs {
             let args = if gained { vec![XVal::Ref(perk.0), XVal::Num(f64::from(before)), XVal::Num(f64::from(after))] } else { vec![XVal::Ref(perk.0)] };
             if let Err(error) = self.run_function(&f, None, args, None, RunCtx::default()) {
-                self.handler_failed("JohnnyGuitar perk handler".into(), error);
+                let kind = if gained { "JohnnyGuitar perk added handler" } else { "JohnnyGuitar perk removed handler" };
+                self.handler_failed(self.handler_unit(kind, &f), error);
             }
         }
     }
@@ -303,7 +304,7 @@ impl Game<'_> {
             }
             let args = vec![XVal::Num(f64::from(code)), XVal::Num(o), XVal::Num(n)];
             if let Err(error) = self.run_function(&f, None, args, None, RunCtx::default()) {
-                self.handler_failed("JohnnyGuitar actor value handler".into(), error);
+                self.handler_failed(self.handler_unit("JohnnyGuitar actor value handler", &f), error);
             }
         }
         self.gaps.av_telling = was;
@@ -321,7 +322,8 @@ impl Game<'_> {
             .collect();
         for f in hs {
             if let Err(error) = self.run_function(&f, None, vec![XVal::Ref(quest.0)], None, RunCtx::default()) {
-                self.handler_failed("JohnnyGuitar quest handler".into(), error);
+                let kind = if started { "JohnnyGuitar start quest handler" } else { "JohnnyGuitar stop quest handler" };
+                self.handler_failed(self.handler_unit(kind, &f), error);
             }
         }
     }
@@ -1380,6 +1382,19 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             }
             zero
         }
+        // `[ref.]GetRespawn [baseForm]` (5388 / 0x150C, built-in NVSE/xNVSE command):
+        // returns 1 only on a placed actor reference (`ref.GetRespawn`) whose actor base
+        // has the Respawn flag, and 0 for containers (both `CONT` Respawns and after
+        // `SetContainerRespawns 1`), base-form calls (`GetRespawn baseForm`), non-actor
+        // base forms (`MISC`/`WEAP`), or no target [observed: FalloutNV.exe 1.4.0.525,
+        // xNVSE 6.4.9, JIP LN 57.30, JohnnyGuitar 5.28, 2026-12-08, GSDocMitchellHouse,
+        // FalloutNV.esm only, isolated clean-room staging, committed probe
+        // `w4_p6850_get_respawn` in `tools/capture/nvse/catalogs/wave4_get_respawn.json`;
+        // unprobed edge cases: leveled/templated actor refs (`LVLN`/`LVLC`), live
+        // `SetActorBaseFlagsLow` overrides, placed non-actor refs, and `ref.GetRespawn arg`
+        // passed both a calling ref and an argument -> routed via `Game::respawns(subject)`
+        // when `subject` is present [hypothesis / design]].
+        "getrespawn" => yes(subject.is_some_and(|r| g.respawns(r))),
         // On the reference, not its base [observed: gaps8, Doc 0 then 1 then 0, the base
         // 0].
         "getinteractiondisabled" => yes(subject.is_some_and(|r| g.gaps.interaction_disabled.contains(&r))),
