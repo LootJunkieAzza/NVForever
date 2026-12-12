@@ -701,25 +701,31 @@ fn effective_grade_base(base: fnv_world::imagespace::Cinematic, physical: bool, 
 
 /// Scales the base `IMGS` image-space colour tint amount by a visual preset's
 /// `[post] imagespace_tint` (`0..=1`, `1` unchanged) before gameplay `IMAD` modifiers
-/// compose on top [design, #7524]. Exact no-op at `1.0` so Default is bit-identical.
+/// compose on top [design, #7524]. Exact no-op at `1.0` (or non-finite input) so Default is
+/// bit-identical.
 fn apply_preset_tint(base: fnv_world::imagespace::Cinematic, imagespace_tint: f32) -> fnv_world::imagespace::Cinematic {
-    if imagespace_tint == 1.0 {
+    if !imagespace_tint.is_finite() || imagespace_tint == 1.0 {
         return base;
     }
     fnv_world::imagespace::Cinematic { tint_amount: base.tint_amount * imagespace_tint.clamp(0.0, 1.0), ..base }
 }
 
 /// Packs a visual preset's `[split_tone]` into `(split_shadows, split_highlights,
-/// split_params)` shader uniforms [design, #7524]. Exact zeros when inactive so Default
-/// skips the split-tone branch on the GPU.
+/// split_params)` shader uniforms [design, #7524], clamping values for defense in depth
+/// against direct callers. Exact zeros when inactive so Default skips the split-tone branch
+/// on the GPU.
 fn split_tone_uniforms(split: crate::tone_presets::SplitTonePreset) -> (Vec4, Vec4, Vec4) {
-    if !split.is_active() {
+    let unit = |v: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
+    let sh_str = unit(split.shadows_strength);
+    let hi_str = unit(split.highlights_strength);
+    if sh_str == 0.0 && hi_str == 0.0 {
         return (Vec4::ZERO, Vec4::ZERO, Vec4::ZERO);
     }
+    let bal = if split.balance.is_finite() { split.balance.clamp(-1.0, 1.0) } else { 0.0 };
     (
-        Vec4::new(split.shadows[0], split.shadows[1], split.shadows[2], split.shadows_strength),
-        Vec4::new(split.highlights[0], split.highlights[1], split.highlights[2], split.highlights_strength),
-        Vec4::new(split.balance, 0.0, 0.0, 0.0),
+        Vec4::new(unit(split.shadows[0]), unit(split.shadows[1]), unit(split.shadows[2]), sh_str),
+        Vec4::new(unit(split.highlights[0]), unit(split.highlights[1]), unit(split.highlights[2]), hi_str),
+        Vec4::new(bal, 0.0, 0.0, 0.0),
     )
 }
 
@@ -779,7 +785,8 @@ pub(crate) fn update_grade(
     // Wastelands' birth scene, where CG00BirthBaseISFX (Bright Scale x2, Bright Clamp
     // x0.2) and the eye adaptation it drives left the player a silhouette on black]. The
     // cell's own grade stays.
-    if creator.as_deref().is_some_and(nvf_play::creator::CreatorMenu::in_studio) {
+    let in_studio = creator.as_deref().is_some_and(nvf_play::creator::CreatorMenu::in_studio);
+    if in_studio {
         effect = ScreenEffect::default();
     }
     // A new game shows nothing of the world before its opening runs: until the scripts
@@ -853,7 +860,6 @@ pub(crate) fn update_grade(
         Some(n) if pipboy > 0.0 => (PIPBOY_BLUR * pipboy, n / PIPBOY_SHARP),
         _ => (0.0, 0.0),
     };
-    let in_studio = creator.as_deref().is_some_and(nvf_play::creator::CreatorMenu::in_studio);
     let preset_vals = tone_presets.as_deref().map_or_else(crate::tone_presets::SceneVisualValues::default, |t| t.effective_values(in_studio));
     let base = sky.cinematic();
     let c_hdr = graded(&base, &effect);
@@ -871,6 +877,7 @@ pub(crate) fn update_grade(
     // while its camera moves for the shot [design].
     let (photo_b, photo_s, photo_c) = photo.as_deref().and_then(|p| p.look()).unwrap_or((1.0, 1.0, 1.0));
     let motion = if photo.as_deref().is_some_and(|p| p.on) { 0.0 } else { motion };
+    let (split_shadows, split_highlights, split_params) = split_tone_uniforms(preset_vals.split_tone);
     let g = ImageSpaceGrade {
         tint: Vec4::new(c.tint[0], c.tint[1], c.tint[2], c.tint_amount),
         fade: Vec4::from_array(effect.fade),
@@ -900,9 +907,9 @@ pub(crate) fn update_grade(
         photo: combine_post_look(preset_vals.post.finish(), photo.as_deref().map_or([0.0; 4], |p| p.finish())),
         bokeh,
         codemod: Vec4::ZERO,
-        split_shadows: split_tone_uniforms(preset_vals.split_tone).0,
-        split_highlights: split_tone_uniforms(preset_vals.split_tone).1,
-        split_params: split_tone_uniforms(preset_vals.split_tone).2,
+        split_shadows,
+        split_highlights,
+        split_params,
     };
     let g = if let Some(p) = codemod_vfx.as_deref().and_then(|v| v.resolved_post) {
         let mut g = g;
@@ -1195,7 +1202,11 @@ pub(crate) fn blur_pass(
 
 #[cfg(test)]
 mod tests {
-    use super::{black_over, black_text, bokeh_text, dof_text, effective_grade_base, engine_dof, motion_blur, motion_frames, tile_menu_blur, tile_menu_blur_text, DofSettings, Hdr, ImageSpaceGrade, LensGrade, TileMenuBlur, MOTION_EXPOSURE, PIPBOY_BLUR, TALK_DOF_DISTANCE, TALK_DOF_RANGE, TALK_DOF_STRENGTH, WAIT_MENU_BLUR};
+    use super::{
+        apply_preset_tint, black_over, black_text, bokeh_text, dof_text, effective_grade_base, engine_dof, graded, motion_blur, motion_frames, split_tone_uniforms,
+        tile_menu_blur, tile_menu_blur_text, DofSettings, Hdr, ImageSpaceGrade, LensGrade, ScreenEffect, TileMenuBlur, MOTION_EXPOSURE, PIPBOY_BLUR, TALK_DOF_DISTANCE,
+        TALK_DOF_RANGE, TALK_DOF_STRENGTH, WAIT_MENU_BLUR,
+    };
     use bevy::prelude::*;
 
     /// What `update_grade` writes this frame: the screen's own blur and what stays sharp.

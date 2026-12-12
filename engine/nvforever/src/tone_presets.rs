@@ -1611,7 +1611,8 @@ impl Plugin for TonePresetsPlugin {
 
 /// The smoke tests' preset (test aid `NVF_PLAY_TEST_TONE_PRESET=1` writes `"Smoke Dusk"`,
 /// `=2` writes `"Smoke Stage 2"` with `[lighting]`/`[adaptation]`/`[atmosphere]`, `=3` writes
-/// `"Smoke Stage 3"` with a `[lut]` and its `smoke-warm.cube`, only under an explicit
+/// `"Smoke Stage 3"` with a `[lut]` and its `smoke-warm.cube`, `=4` writes `"Smoke Stage 4"`
+/// with `[post] imagespace_tint` and `[split_tone]`, only under an explicit
 /// `NVFOREVER_HOME`, as the ground pack's aid: never into a player's home).
 pub const TEST_PRESET_NAME: &str = "Smoke Dusk";
 
@@ -1621,7 +1622,7 @@ const TEST_LUT_FILE: &str = "smoke-warm.cube";
 fn seed_test_preset(dir: &Path) {
     let mode = std::env::var("NVF_PLAY_TEST_TONE_PRESET").ok();
     let mode = mode.as_deref().map(str::trim);
-    if !matches!(mode, Some("1" | "2" | "3")) {
+    if !matches!(mode, Some("1" | "2" | "3" | "4")) {
         return;
     }
     if !explicit_home(std::env::var_os("NVFOREVER_HOME")) {
@@ -1850,6 +1851,7 @@ mod tests {
         assert_eq!(d.effective_tonemapping(false), Tonemapping::TonyMcMapface);
         assert!(d.bloom.is_default());
         assert!(d.post.is_default());
+        assert!(d.split_tone.is_default());
         assert_eq!(TonePresets::default().active, DEFAULT_NAME);
         assert!(!TonePresets::default().bypassed);
     }
@@ -2246,6 +2248,7 @@ mod tests {
                 let fast = s.effective_values(in_studio);
                 assert_eq!(fast.bloom, full.bloom, "{name} studio={in_studio}");
                 assert_eq!(fast.post, full.post, "{name} studio={in_studio}");
+                assert_eq!(fast.split_tone, full.split_tone, "{name} studio={in_studio}");
                 assert_eq!(fast.lighting, full.lighting, "{name} studio={in_studio}");
                 assert_eq!(fast.adaptation, full.adaptation, "{name} studio={in_studio}");
                 assert_eq!(fast.atmosphere, full.atmosphere, "{name} studio={in_studio}");
