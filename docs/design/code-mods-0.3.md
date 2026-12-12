@@ -87,21 +87,24 @@ Code Mods `0.3` (`api = "0.3"`) extends NVForever's sandboxed WebAssembly Compon
 
 ### Capability & Handle Isolation
 - **Permission tokens [design]:** `render.rtt` for RTT cameras and bindings;
-  `render.material` for material overrides (both require `api = "0.3"`).
-- **Reserved token:** `render.shader` is refused at load, per the owner decision
-  of 2026-12-11. Shader imports are refused even if RTT/material permissions are granted.
+  `render.material` for material overrides (both require at least `api = "0.3"`).
+- [design, #7469] `render.shader` requires `api = "0.3.1"` and explicit consent.
+  Neither camera nor material access implies it. The WIT ABI stays at 0.3.0.
 - **Owned handle kinds (`OwnedHandleRegistry`, `CleanupDomain::Render`):**
   - `HandleKind::RenderCamera` (`<= 4`/mod, `<= 6` global)
   - `HandleKind::HudRtt` (`<= 4`/mod; registered with a dependency on its parent `RenderCamera` so `destroy-render-camera` cascades HUD cleanup automatically)
   - Cross-subkind and cross-owner handle misuse is rejected deterministically; engine-side failures reclaim handles via `report_finished_handle` -> `drain_finished_handles()`.
 
 ### WIT `0.3.0` Surface (`render-fx`)
-- **Mod WGSL is unavailable.** The legacy post-shader WIT members return `denied`
-  and raw components importing them fail preflight. No mod source is passed to
-  `Shader::from_wgsl`. RTT and material grants do not enable shaders.
-- A separate, issue-first shader PR needs re-emitted WGSL from validated Naga IR,
-  focused validator review and hostile-input fuzz/property tests. Relaxing limits
-  requires a new maintainer decision each time (owner decision 2026-12-11).
+- [design, #7469] Register a fragment function `mod_post(uv: vec2f, scene: vec4f, u: ModPostUniforms) -> vec4f`.
+  See `examples/codemods/depth-visor` for the Luau API, depth and view-ray helpers.
+  Registration checks both depth variants and returns an error before reserving a key or handle
+  if either fails. Only Naga writer output reaches the main camera. Update up to 32 finite
+  parameters or disable the pass by handle; remove it to release the slot (four globally).
+- [design] Use literal integer loops like `for (var i=0u; i<16u; i++)`. Calls and loops
+  multiply cost; each depth helper counts as two texture operations. Settings → Code Mods →
+  Shader budget controls new admissions (defaults: 64 trips, 64 texture operations, 1024
+  statements, 2048 expressions). Structural limits and permissions do not scale.
 - **Secondary Render-to-Texture (RTT) Cameras:**
   - `create-render-camera(spec)` (`camera-key`, `pos`, `rot`, `fov-deg` `15..=120`, `width`/`height` `64..=512`, `update-hz` `1..=60`), `update-render-camera(...)`, `bind-render-camera-to-hud(cam, rect)`, `bind-render-camera-to-mesh(cam, mesh-handle, part-name)`, `destroy-render-camera(handle)`.
   - Spawns a real Bevy `Camera3d` targeting an `Rgba8UnormSrgb` `Image` (`RENDER_ATTACHMENT | TEXTURE_BINDING | COPY_SRC`), throttled at `update-hz`, wired live to both 2D PiP HUD frames (`CodemodHudRttRoot`) and `.glb`/`procedural:*` mesh materials (restoring original materials on unbind/destroy/retire).

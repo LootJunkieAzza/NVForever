@@ -3,10 +3,10 @@
 //! Thread-safe `Arc<Mutex<Inner>>` bridge between `fnv-codemod`'s `Phase3cHost`
 //! and `engine/nvforever`'s `CodemodRenderFxPlugin`:
 //! - Tracks secondary RTT cameras, HUD/mesh RTT bindings and PBR material layers.
-//!   Legacy post-shader commands are refused and reclaimed by the engine.
+//! - Carries validated shader pairs and player-selected admission limits.
 //! - Queues `Phase3cEngineOp`s for the Bevy main/render worlds.
 //! - Supports `report_finished_handle` -> `drain_finished_handles()` reclamation
-//!   when a reserved shader command is refused or another resource fails.
+//!   when a resource fails.
 //! - Retires every resource cleanly on `HandlesReleased`, `LayersCleared`, and
 //!   `OwnerRetired` with zero vanilla impact when no render mod is active.
 

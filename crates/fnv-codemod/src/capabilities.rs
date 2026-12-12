@@ -135,11 +135,6 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
         &["world-builder"],
     ),
     v03(
-        "render.shader",
-        "Reserved: custom post-process shaders are not available",
-        &[],
-    ),
-    v03(
         "render.rtt",
         "Create render-to-texture cameras and bind their images",
         &["render-fx"],
@@ -164,6 +159,12 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
         "Load skinned glTF rigs, procedural IK targets, and active physics ragdoll blends",
         &["anim-ik"],
     ),
+    CapabilityDescriptor {
+        token: "render.shader",
+        since: ApiVersion::V031,
+        label: "Run bounded fullscreen post-processing on the main camera",
+        interfaces: &["render-fx"],
+    },
 ];
 
 /// Look up a token regardless of API version.
@@ -429,10 +430,11 @@ mod tests {
         let wb_err = validate_permission(ApiVersion::V02, "world.build").unwrap_err();
         assert!(wb_err.to_string().contains("requires api = \"0.3\""));
         validate_permission(ApiVersion::V03, "world.build").unwrap();
-        let rf_err = validate_permission(ApiVersion::V02, "render.shader").unwrap_err();
-        assert!(rf_err.to_string().contains("requires api = \"0.3\""));
-        assert!(validate_permission(ApiVersion::V03, "render.shader")
-            .unwrap_err().to_string().contains("reserved"));
+        for api in [ApiVersion::V02, ApiVersion::V03] {
+            let error = validate_permission(api, "render.shader").unwrap_err();
+            assert!(error.to_string().contains("requires api = \"0.3.1\""));
+        }
+        validate_permission(ApiVersion::V031, "render.shader").unwrap();
         validate_permission(ApiVersion::V03, "render.rtt").unwrap();
         validate_permission(ApiVersion::V03, "render.material").unwrap();
         let ie_err = validate_permission(ApiVersion::V02, "interop.export").unwrap_err();
