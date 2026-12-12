@@ -164,11 +164,17 @@ impl Game<'_> {
     /// The actor base an `AddSpell` on `r` lands on: a reference's own base form, or `r`
     /// when it is an actor base itself; never the record its "Actor Effect List" template
     /// flag names [documented: `schemas/script/notes.json` `AddSpell`, "the effect lands on
-    /// the base object"; observed: with the mod Securitrons On Alert, whose script calls
-    /// `AddSpell` on Victor (base `Victor`, the flag set, template `VSecuritronMk1TEMPLATE`),
-    /// only Victor shows the spell's face in the original, while landing on the template
-    /// gave it to every Securitron reading its effects from that template]. A base that is
-    /// no actor record of its own (a leveled pick) keeps `resolve_spells_source`'s answer.
+    /// the base object"; hypothesis: the original keeps it with the reference's own base.
+    /// The case behind it is the mod Securitrons On Alert, whose script calls `AddSpell` on
+    /// Victor (base `Victor`, the flag set, template `VSecuritronMk1TEMPLATE`): landing on
+    /// the template gave the spell's face to every Securitron reading its effects from that
+    /// template, and the mod is written for only Victor to show it]. A base that is no
+    /// actor record of its own (a leveled pick, or a clone not in `data.actors`) keeps
+    /// `resolve_spells_source`'s answer, so a clone still uses the template.
+    ///
+    /// Known gap: with a two-step chain (A takes its list from B, B from C), a spell added
+    /// on a B reference is saved on B, and A's actors read only A and C, so they miss it
+    /// (before, every addition went to C). Rare in the shipped data.
     /// `None` for the player and for forms that are no actors.
     pub(crate) fn own_spells_base(&self, r: FormId) -> Option<FormId> {
         if r == FormId::PLAYER_REF || r == FormId::PLAYER_BASE {
