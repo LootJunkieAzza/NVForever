@@ -223,6 +223,8 @@ struct Stats {
 #[derive(Resource, Default)]
 pub struct DetectionState {
     settings: Option<Settings>,
+    /// The `fnv_sim::World::settings_generation` `settings` were read at.
+    settings_generation: u64,
     next: f32,
     /// Whether the player's noise was under the sound cover at the last measurement
     /// (#2688): told in the log when it changes.
@@ -392,6 +394,30 @@ pub(crate) fn eyes_of(phys: Option<&PhysState>, id: u32, feet: [f32; 3], eye: f3
 /// [design: the ceiling turret's starts 47 up; feet and a crouch start at 0].
 const LIFTED: f32 = 16.0;
 
+/// The detection settings: read once, and again after a game setting changed at run time
+/// (SetNumericGameSetting, `setgs`; `fnv_sim::World::settings_generation`, #7365).
+fn current_settings(state: &mut DetectionState, g: &fnv_game::game::Game) -> Settings {
+    let generation = g.world.settings_generation();
+    if state.settings_generation != generation {
+        state.settings_generation = generation;
+        state.settings = None;
+    }
+    *state.settings.get_or_insert_with(|| {
+        let s = Settings::read(g);
+        info!(
+            "detection: base {}, skill × {}, reach {} ({} outdoors), noticed above {}, detected above {}, view ±{}°",
+            s.base_value,
+            s.skill_mult,
+            s.max_distance(false),
+            s.max_distance(true),
+            s.noticed_min,
+            s.seen_min,
+            s.view_cone_half
+        );
+        s
+    })
+}
+
 /// Where the player's camera looks for a dead or dying actor, game space: its ragdoll's
 /// trunk (the heaviest body's mass centre) where it has one, else the middle of its hit
 /// volume as drawn (its widest part: a body lying in its death pose is low), else
@@ -408,14 +434,15 @@ fn body_point(phys: Option<&PhysState>, id: u32, feet: [f32; 3]) -> [f32; 3] {
 const BODY_LIFT: f32 = 12.0;
 
 /// The bodies (`(reference, point)`) the player's camera sees, for GetLineOfSight
-/// (#3232): within the camera's ±95° about where it looks and with nothing solid
+/// (#3232): within the camera's ±`half_field`° about where it looks (half of
+/// fDetectionViewCone, ±95° by default) and with nothing solid
 /// between it and the point (`clear`, which answers each (from, [point, point]) at once
 /// as [`sights`] does; actors and the corpses' own ragdolls do not block). Bodies are in
 /// no detection pair, so this is their only measurement; the player sees drawn actors at
 /// any distance, bodies too (the module notes). Without a camera nothing is seen.
-fn bodies_seen(camera: Option<([f32; 3], [f32; 2])>, bodies: &[(u32, [f32; 3])], clear: impl FnOnce(&[([f32; 3], [[f32; 3]; 2])]) -> Vec<bool>) -> Vec<FormId> {
+fn bodies_seen(camera: Option<([f32; 3], [f32; 2])>, half_field: f32, bodies: &[(u32, [f32; 3])], clear: impl FnOnce(&[([f32; 3], [[f32; 3]; 2])]) -> Vec<bool>) -> Vec<FormId> {
     let Some((at, ahead)) = camera else { return Vec::new() };
-    let asked: Vec<(u32, [f32; 3])> = bodies.iter().copied().filter(|&(_, p)| in_view(at, ahead, p)).collect();
+    let asked: Vec<(u32, [f32; 3])> = bodies.iter().copied().filter(|&(_, p)| in_view(at, ahead, p, half_field)).collect();
     if asked.is_empty() {
         return Vec::new();
     }
@@ -871,18 +898,8 @@ fn measure(
     state.next = now + INTERVAL;
     let (Some(player), Some(sim)) = (player, sim.as_deref_mut()) else { return };
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
-    let settings = *state.settings.get_or_insert_with(|| {
-        let s = Settings::read(&rt.game);
-        info!(
-            "detection: base {}, skill × {}, reach {} ({} outdoors), noticed above {}, detected above 0",
-            s.base_value,
-            s.skill_mult,
-            s.max_distance(false),
-            s.max_distance(true),
-            s.noticed_min
-        );
-        s
-    });
+    let settings = current_settings(&mut state, &rt.game);
+    let half_field = settings.view_cone_half as f32;
     let exterior = location.as_deref().is_none_or(|l| l.interior.is_none());
     let reach = settings.max_distance(exterior) as f32;
 
@@ -1228,13 +1245,13 @@ fn measure(
         let camera_asks: Vec<_> = (0..ordered.len())
             .filter_map(|k| {
                 let (d, t) = (&people[ordered[k].0], &people[ordered[k].1]);
-                d.camera.filter(|&(at, ahead)| in_view(at, ahead, t.chest())).map(|(at, _)| (k, at, true))
+                d.camera.filter(|&(at, ahead)| in_view(at, ahead, t.chest(), half_field)).map(|(at, _)| (k, at, true))
             })
             .collect();
         let mut camera_sight = vec![false; ordered.len()];
         look(camera_asks, &mut camera_sight);
         // The bodies the camera sees: player.GetLineOfSight on a dead actor (#3232).
-        let seen = bodies_seen(people[0].camera, &bodies, |asks| sights(phys.as_deref_mut(), land, world, exterior, asks, &mut counts));
+        let seen = bodies_seen(people[0].camera, half_field, &bodies, |asks| sights(phys.as_deref_mut(), land, world, exterior, asks, &mut counts));
         g.set_camera_sights(seen);
         for (k, &(i, j)) in ordered.iter().enumerate() {
             let (d, t) = (&people[i], &people[j]);
@@ -1248,7 +1265,7 @@ fn measure(
                 distance: dist as f64,
                 exterior,
                 line_of_sight: eye_sight[k],
-                in_view: in_view(d.view, d.forward, target),
+                in_view: in_view(d.view, d.forward, target, half_field),
                 light: light[j],
                 moving: t.moving,
                 running: t.running,
@@ -1592,6 +1609,22 @@ fn report(mut exit: MessageReader<AppExit>, state: Res<DetectionState>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fnv_game::sight::HALF_FIELD_OF_VIEW;
+
+    #[test]
+    fn a_setting_changed_at_run_time_is_read_on_the_next_round() {
+        // #7365: the settings are kept between rounds, and read again after a change.
+        let forms: &'static fnv_sim::FormStore = Box::leak(Box::default());
+        let refs: &'static fnv_sim::RefTable = Box::leak(Box::default());
+        let mut g = crate::outfits::tests::game(fnv_sim::World::new(forms, refs, Default::default()));
+        let mut state = DetectionState::default();
+        // fSneakSoundsMult's built-in default (`fnv_sim::settings::BUILTIN_DEFAULTS`).
+        assert_eq!(current_settings(&mut state, &g).sounds_mult, 1.6f32 as f64);
+        g.run_source("SetNumericGameSetting \"fSneakSoundsMult\" 3.5", Default::default()).unwrap();
+        assert_eq!(current_settings(&mut state, &g).sounds_mult, 3.5);
+        g.run_source("SetNumericGameSetting \"fSneakSoundsMult\" 0.5", Default::default()).unwrap();
+        assert_eq!(current_settings(&mut state, &g).sounds_mult, 0.5);
+    }
 
     #[test]
     fn a_big_battle_casts_only_each_fighters_target_whatever_the_budget() {
@@ -1717,7 +1750,7 @@ mod tests {
         let behind = (2, [1964.0, -1200.0, 460.0]);
         let walled = (3, [2100.0, -1600.0, 460.0]);
         let mut asked = Vec::new();
-        let seen = bodies_seen(camera, &[fred, behind, walled], |asks| {
+        let seen = bodies_seen(camera, HALF_FIELD_OF_VIEW, &[fred, behind, walled], |asks| {
             asked = asks.to_vec();
             asks.iter().map(|(_, [p, _])| *p != walled.1).collect()
         });
@@ -1725,7 +1758,7 @@ mod tests {
         // The line is cast from the camera to where the body lies, not to a standing
         // actor's chest; the body behind the camera is never asked.
         assert_eq!(asked, vec![(eye, [fred.1, fred.1]), (eye, [walled.1, walled.1])]);
-        assert!(bodies_seen(None, &[fred], |_| panic!("no camera, no rays")).is_empty());
+        assert!(bodies_seen(None, HALF_FIELD_OF_VIEW, &[fred], |_| panic!("no camera, no rays")).is_empty());
         // Where the physics knows nothing of the body: a little above its origin.
         assert_eq!(body_point(None, 7, [10.0, 20.0, 30.0]), [10.0, 20.0, 30.0 + BODY_LIFT]);
     }

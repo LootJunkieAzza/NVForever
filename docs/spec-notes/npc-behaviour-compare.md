@@ -1205,6 +1205,11 @@ the time from the hide to the combat target being cleared.
   of the others or an interaction]. What the extra seconds are was not isolated.
 - No SEARCH (36) procedure appeared at any sample in any run. After combat the Fiend
   wandered (procedure 7) in the runs where that was read (§15.6, `lost_detect_only`).
+- **Ours.** The settings here were changed in the running game and the original followed
+  them. NVForever's kept timers (`Awarenesses::timers`) and its other kept settings
+  (detection, combat groups, provocations) are read again after any run-time change
+  (SetNumericGameSetting, `setgs`), at their next use [design, #7365:
+  `World::settings_generation`].
 
 ### 16.2 Ambush (`ambush_hidden_inside`, `ambush_detected_outside`)
 

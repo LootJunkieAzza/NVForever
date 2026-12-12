@@ -100,8 +100,12 @@ camp's first shares, and the party searched without him [observed: smoke
 
 [observed: issue #2010 capture; npc-behaviour-compare.md sections 15.6, 16.1] All four
 settings exist as built-in values in the running original (`15 / 30 / 10 / 20`, not
-FalloutNV.esm overrides). `Timers::read` caches them once from the load order for the
-session (`Awarenesses::timers`). The `lost` / `forget_target` mapping is our design, not a
+FalloutNV.esm overrides). `Timers::read` reads them from the load order and keeps them
+(`Awarenesses::timers`) until a game setting changes at run time (SetNumericGameSetting,
+`setgs`): the next read takes the new values (`World::settings_generation`) [design, #7365;
+observed: the original follows a run-time change of fCombatDetectionLostTime,
+npc-behaviour-compare.md §15.6]. The combat-group settings (`Tactics::settings`), the
+provocation settings and the engine's detection settings are kept the same way. The `lost` / `forget_target` mapping is our design, not a
 claim of matching the original's Lost timing. Noticed, hurt, ally and heard-event alarms
 otherwise retain our existing 20 s expiry [design: `Awareness::alarm`]. For a never-detected
 target noticed directly (`Band::Noticed` via `Awareness::observe`) in Alert, if it becomes
