@@ -545,6 +545,7 @@ mod shared_table_tests {
         ("terrain-anti-tiling", "Graphics"),
         ("terrain-parallax", "Graphics"),
         ("terrain-parallax-depth", "Graphics"),
+        ("terrain-parallax-contrast", "Graphics"),
         ("mesh-terrain-blend", "Graphics"),
         ("occlusion-culling", "Graphics"),
         ("full-detail", "Graphics"),
@@ -907,6 +908,10 @@ mod shared_table_tests {
             ],
             "greyed whenever Terrain parallax is greyed or off"
         );
+        // #7403: the contrast right after the depth, greyed by the depth row's rules.
+        assert_eq!(at("terrain-parallax-contrast"), "Graphics > Detail and Distance", "right after Terrain parallax depth (#7403)");
+        assert_eq!(detail.iter().position(|k| *k == "terrain-parallax-contrast"), detail.iter().position(|k| *k == "terrain-parallax-depth").map(|i| i + 1));
+        assert_eq!(needs("terrain-parallax-contrast"), needs("terrain-parallax-depth"), "greyed exactly as the depth row is");
         assert_eq!(at("cloud-shadows"), "Graphics > Shadows", "after Longer sun shadows (#2670)");
         assert_eq!(at("terrain-shadows"), "Graphics > Shadows", "after Cloud shadows (#2671)");
         assert_eq!(at("light-shadows"), "Graphics > Shadows", "after Terrain shadows (light_shadows.rs)");

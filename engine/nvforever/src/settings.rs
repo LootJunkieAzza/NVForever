@@ -2012,6 +2012,15 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
         parallax_depth_status(nvf_assets::authored::enabled(), g.is_some_and(|g| g.authored_materials), g.is_some_and(|g| g.terrain_parallax), g.is_some_and(|g| g.terrain_anti_tiling))
     });
     add_setting(app, Setting::slider(TERRAIN_PARALLAX_DEPTH_KEY, GROUP_GRAPHICS, "Terrain parallax depth", TERRAIN_PARALLAX_DEPTH_NOTE, parallax_depth_slider()));
+    // #7403: the terrain parallax's contrast, 0 to 100 % in steps of 10 (terrain.rs
+    // `TerrainParallaxContrast`, applied at once by `sync_parallax_contrast`), right after the
+    // depth; greyed as the depth row is, by the same rule in the game and the same three rows
+    // in the shared rules.
+    nvf_play::settings::set_needs_in_game(app, TERRAIN_PARALLAX_CONTRAST_KEY, |w| {
+        let g = w.get_resource::<Graphics>();
+        parallax_depth_status(nvf_assets::authored::enabled(), g.is_some_and(|g| g.authored_materials), g.is_some_and(|g| g.terrain_parallax), g.is_some_and(|g| g.terrain_anti_tiling))
+    });
+    add_setting(app, Setting::slider(TERRAIN_PARALLAX_CONTRAST_KEY, GROUP_GRAPHICS, "Terrain parallax contrast", TERRAIN_PARALLAX_CONTRAST_NOTE, parallax_contrast_slider()));
     // #3032 stage 3: the light in the air's strength, 0 to 200 % in steps of 10 (greyed while
     // its switch is off: `settings_layout::NEEDS`); Sun shafts are greyed while the light is
     // wanted at a strength above 0 (they yield to it where it draws, shafts.rs): the game's page
@@ -2100,7 +2109,8 @@ pub(crate) const PARALLAX_DEPTH_NEEDS: &str = "Needs Terrain Parallax.";
 /// The Terrain parallax depth row's availability in the game: greyed as Terrain parallax is
 /// greyed for the run's Authored materials ([`parallax_status`]'s words), then while that row
 /// is off (`parallax`), then while Terrain anti-tiling is on, in the shared rules' order
-/// (NEEDS before NEEDS_CHOICE): nothing it sets is drawn then [design, #7342].
+/// (NEEDS before NEEDS_CHOICE): nothing it sets is drawn then [design, #7342]. The Terrain
+/// parallax contrast row's too, for the same reason [design, #7403].
 pub(crate) fn parallax_depth_status(session: bool, authored: bool, parallax: bool, anti_tiling: bool) -> Option<&'static str> {
     match parallax_status(session, authored, false) {
         Some(why) => Some(why),
@@ -2129,6 +2139,37 @@ fn parallax_depth_slider() -> Slider {
         min: 0.0,
         step: 0.05,
         shown: Some(TerrainParallaxDepth::shown),
+    }
+}
+
+/// The Terrain parallax contrast row's key (#7403; terrain.rs `TerrainParallaxContrast`).
+pub(crate) const TERRAIN_PARALLAX_CONTRAST_KEY: &str = "terrain-parallax-contrast";
+
+/// The Terrain parallax contrast row's note [design, #7403]: what higher values and 0 % are.
+/// Its cost is arithmetic on heights the march reads already (terrain.wesl
+/// `parallax_contrast_height`: no texture read of its own), so the note names none.
+pub(crate) const TERRAIN_PARALLAX_CONTRAST_NOTE: &str = "How sharp ground relief looks: higher keeps the tops at the surface and makes the cracks narrower and steeper. 0% is each height map as made.";
+
+/// The Terrain parallax contrast's slider: the part (0..=1) in steps of 0.1 (10 %), shown as
+/// 0 to 100 %, taken to its nearest step on reading (`TerrainParallaxContrast::from_part`);
+/// read from and written to `TerrainParallaxContrast` (made when it is not there yet), as
+/// [`parallax_depth_slider`] is [design, #7403].
+fn parallax_contrast_slider() -> Slider {
+    use crate::terrain::TerrainParallaxContrast;
+    Slider {
+        get: |w| w.get_resource::<TerrainParallaxContrast>().copied().unwrap_or_default().part(),
+        set: |w, v| {
+            let next = TerrainParallaxContrast::from_part(v);
+            match w.get_resource_mut::<TerrainParallaxContrast>() {
+                Some(mut s) => {
+                    s.set_if_neq(next);
+                }
+                None => w.insert_resource(next),
+            }
+        },
+        min: 0.0,
+        step: 0.1,
+        shown: Some(TerrainParallaxContrast::shown),
     }
 }
 
@@ -4009,6 +4050,7 @@ dlss-model=Preset K
             ("terrain-anti-tiling", &["--graphics", "--graphics-only"]),
             ("terrain-parallax", &["--graphics-only"]),
             (TERRAIN_PARALLAX_DEPTH_KEY, &[]),
+            (TERRAIN_PARALLAX_CONTRAST_KEY, &[]),
             ("light-shafts", &["--graphics", "--graphics-only"]),
             ("heat-haze", &["--graphics-only"]),
             ("desert-haze", &["--graphics", "--graphics-only"]),
@@ -4226,6 +4268,68 @@ dlss-model=Preset K
         assert_eq!(*app.world().resource::<TerrainParallaxDepth>(), TerrainParallaxDepth(0.5), "50 %");
         app.world_mut().resource_mut::<Graphics>().terrain_anti_tiling = true;
         assert_eq!(status(&app), Some(PARALLAX_ANTI_TILING), "greyed as Terrain parallax is");
+    }
+
+    /// #7403: the Terrain parallax contrast row is a slider of 0 to 100 % in steps of 10 from
+    /// 0 %, right after the depth row, with no command-line switch and a note of two lines'
+    /// worth; it sets `TerrainParallaxContrast`; it is greyed exactly as the depth row is, by
+    /// the same rule in the game and the same shared rules, and a greyed slider is not moved.
+    #[test]
+    fn the_terrain_parallax_contrast_row_greys_as_the_depth_row() {
+        use crate::terrain::TerrainParallaxContrast;
+        let shared = |key: &'static str| nvf_play::settings_layout::needs(key).iter().map(|r| (r.parent, r.choices, r.why)).collect::<Vec<_>>();
+        assert_eq!(shared(TERRAIN_PARALLAX_CONTRAST_KEY), shared(TERRAIN_PARALLAX_DEPTH_KEY), "the depth row's rules, word for word");
+        assert_eq!(shared(TERRAIN_PARALLAX_CONTRAST_KEY).len(), 3);
+        let note = TERRAIN_PARALLAX_CONTRAST_NOTE;
+        assert!(note.chars().count() <= 150, "two lines' worth: {}", note.chars().count());
+        assert!(nvf_play::settings::note_over_budget(note).is_none());
+        let mut app = rows_app();
+        let (switch, depth, i) = (row(&app, "terrain-parallax"), row(&app, TERRAIN_PARALLAX_DEPTH_KEY), row(&app, TERRAIN_PARALLAX_CONTRAST_KEY));
+        assert_eq!(i, depth + 1, "registered right after the depth row");
+        let s = app.world().resource::<Settings>().list()[i];
+        assert_eq!((s.group, s.label, s.note, s.switches), (GROUP_GRAPHICS, "Terrain parallax contrast", TERRAIN_PARALLAX_CONTRAST_NOTE, ""));
+        assert!(!nvf_play::settings::few_step_slider(&s), "more than 7 values: a slider, not a list");
+        let slider = s.slider.expect("a slider");
+        assert_eq!(nvf_play::settings::slider_values(&slider), 11, "0 % to 100 % in steps of 10 %");
+        assert_eq!((slider.text(0.0), slider.text(slider.step), slider.text(0.5), slider.text(1.0)), ("0%".to_string(), "10%".to_string(), "50%".to_string(), "100%".to_string()));
+        assert_eq!((slider.get)(app.world()), 0.0, "0 % by default (no resource yet: the default)");
+        let status = |app: &App, i: usize| app.world().resource::<Settings>().disabled_status(app.world(), i);
+        assert!(!app.world().resource::<Graphics>().terrain_parallax);
+        assert_eq!(status(&app, i), Some(PARALLAX_DEPTH_NEEDS), "Terrain parallax off");
+        assert_eq!(nvf_play::settings::set_slider(app.world_mut(), i, 1.0), None, "greyed: not moved");
+        assert_eq!(nvf_play::settings::flip(app.world_mut(), switch), Some(true));
+        assert_eq!(status(&app, i), None);
+        assert_eq!(nvf_play::settings::set_slider(app.world_mut(), i, 1.0), Some(1.0));
+        assert_eq!(*app.world().resource::<TerrainParallaxContrast>(), TerrainParallaxContrast(1.0), "100 %");
+        assert_eq!(nvf_play::settings::set_slider(app.world_mut(), i, 0.3), Some(0.3));
+        assert_eq!(*app.world().resource::<TerrainParallaxContrast>(), TerrainParallaxContrast(0.3), "30 %");
+        assert_eq!(nvf_play::settings::set_slider(app.world_mut(), i, 0.0), Some(0.0));
+        assert_eq!(app.world().resource::<TerrainParallaxContrast>().0.to_bits(), 0, "back at 0 %: +0, the default");
+        app.world_mut().resource_mut::<Graphics>().terrain_anti_tiling = true;
+        assert_eq!((status(&app, i), status(&app, depth)), (Some(PARALLAX_ANTI_TILING), Some(PARALLAX_ANTI_TILING)), "greyed as the depth row is");
+        app.world_mut().resource_mut::<Graphics>().terrain_anti_tiling = false;
+        app.world_mut().resource_mut::<Graphics>().terrain_parallax = false;
+        assert_eq!((status(&app, i), status(&app, depth)), (Some(PARALLAX_DEPTH_NEEDS), Some(PARALLAX_DEPTH_NEEDS)));
+    }
+
+    /// #7403: the contrast is kept in the INI by its key (the slider's part) and read back at
+    /// the start (0.7 is a step; the snapping of an off-step value is tested in terrain.rs).
+    #[test]
+    fn the_terrain_parallax_contrast_is_kept_in_the_ini() {
+        use crate::terrain::TerrainParallaxContrast;
+        let dir = std::env::temp_dir().join(format!("nvf-terrain-parallax-contrast-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("NVForever.ini");
+        let mut app = ini_app(&path, "[Settings]\nterrain-parallax=1\nterrain-parallax-contrast=0.7\n", UpscalerChoice::Off, GivenSwitches::default());
+        assert_eq!(*app.world().resource::<TerrainParallaxContrast>(), TerrainParallaxContrast(0.7), "the stored 70 %");
+        let i = row(&app, TERRAIN_PARALLAX_CONTRAST_KEY);
+        nvf_play::settings::set_slider(app.world_mut(), i, 0.3);
+        let ini = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(fnv_install::ini_get(&ini, nvf_play::settings::SECTION, TERRAIN_PARALLAX_CONTRAST_KEY), Some("0.30".to_string()), "{ini}");
+        let again = ini_app(&path, &ini, UpscalerChoice::Off, GivenSwitches::default());
+        assert_eq!(*again.world().resource::<TerrainParallaxContrast>(), TerrainParallaxContrast(0.3), "30 % at the next start");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// #7342: the depth is kept in the INI by its key (the slider's part) and read back at the

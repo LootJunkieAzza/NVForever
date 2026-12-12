@@ -724,6 +724,39 @@ fn grass_scrub_translucency_reads_the_combined_sun_visibility() {
     }
 }
 
+/// #7403: the folded terrain's march with the Terrain parallax contrast curve composes and
+/// validates under Display lighting and Physical lighting (where the self-shadow reads the
+/// same reshaped heights), beside height blending; without TERRAIN_PARALLAX neither the curve
+/// nor the march is in the module.
+#[test]
+fn folded_terrain_parallax_contrast_composes_under_both_lightings() {
+    for physical in [false, true] {
+        let mut compiler = if physical { Compiler::with_physical_pbr() } else { Compiler::with_ambient_occlusion_hook() };
+        for height in [false, true] {
+            for parallax in [false, true] {
+                let mut defs = vec!["DISTANCE_FOG"];
+                if physical {
+                    defs.push("NVF_PHYSICAL_PBR");
+                }
+                if height {
+                    defs.push("TERRAIN_HEIGHT_BLEND");
+                }
+                if parallax {
+                    defs.push("TERRAIN_PARALLAX");
+                }
+                let shader = compiler.compile("nvforever/terrain.wesl", &defs);
+                assert_eq!(has_fn(&shader, "parallax_contrast_height"), parallax, "{defs:?}: the contrast curve");
+                assert_eq!(has_fn(&shader, "parallax_depth_at"), parallax, "{defs:?}: the march's one height reader");
+                assert_eq!(has_fn(&shader, "parallax_self_shadow"), parallax && physical, "{defs:?}: the self-shadow only under Physical lighting");
+                assert!(
+                    shader.module.entry_points.iter().any(|e| e.stage == naga::ShaderStage::Fragment),
+                    "{defs:?}: a fragment entry point"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn folded_terrain_selects_each_layer_normal_format() {
     let mut compiler = Compiler::with_ambient_occlusion_hook();
