@@ -7,6 +7,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+naga = { version = "30.0.1", default-features = false, features = ["wgsl-in", "wgsl-out"] }
 anyhow = "1"
 async-trait = "0.1"
 bytes = "1"
