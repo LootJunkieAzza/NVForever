@@ -15,7 +15,7 @@ Code Mods `0.3` (`api = "0.3"`) extends NVForever's sandboxed WebAssembly Compon
 
 ## 2. Reserved multiplayer sync
 
-`net.sync` and `coop-net` are reserved for #6661. The host rejects grants, requirements and component imports for multiplayer sync. The WIT retains reserved entries for ABI compatibility. Local `events-v03` remains available through the `events` capability.
+`net.sync` and `coop-net` are reserved for #6661. The host rejects grants, requirements and callable component imports for multiplayer sync. The WIT retains reserved entries for ABI compatibility. Local `events-v03` remains available through the `events` capability.
 
 ## 3. Pillar 2 (`3B`): World Builder (`world-builder`)
 
