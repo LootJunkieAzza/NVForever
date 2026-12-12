@@ -2209,21 +2209,23 @@ graphics preset leaves the switch off. Enhanced turns it on.
 ### `terrain-parallax`: Terrain parallax
 
 - On the page: On: ground with height maps (textures\pbr\ sets or a ground pack's diffuse
-  alpha) shows depth near you, for some GPU time. Not with anti-tiling.
+  alpha) shows depth near you, for some GPU time, more with anti-tiling.
 - In full: [design, #3322] On: where a texture pack gives a landscape layer's texture a
   height map (`_p` in its set under `textures\pbr\`, the format of
   docs/spec-notes/pbr-materials.md), the ground near the camera shows that relief: one
   march over the layers' heights, blended as the layers are, moves the texture coordinate
   every ground texture is read at, fading out by 2048 units; each layer moves as far as its
   own set's depth asks, and so does the base texture of a quadrant (#3846). A base or layer
-  without a height map counts as flat. Not drawn while Terrain anti-tiling is on, so the
-  row is greyed then, in the game and in the launcher (#5135). The shadows, the depth prepass, the
+  without a height map counts as flat. With Terrain anti-tiling on too (#7343; greyed under
+  it before, #5135), the march runs over anti-tiling's turned and offset reads, so the relief
+  follows the anti-tiled texture; that costs up to three times the march's height reads
+  where three reads blend (the GPU time is to be measured). The shadows, the depth prepass, the
   collision, the mesh terrain blend and the distant landscape keep the plain surface, and
   so do layers drawn on their own (GPUs without bindless textures; a texture repeat that
   does not divide the cell). A layer or base whose texture has no set takes the height from its
   diffuse's alpha where that is a varying DXT5 alpha, as the ground packs for the original's
-  terrain parallax shaders have it (depth 0.03; read only while the switch is on and
-  anti-tiling is off, over some frames when either is switched in a game). Needs
+  terrain parallax shaders have it (depth 0.03; read only while the switch is on, with
+  anti-tiling or without, over some frames when it is switched on in a game). Needs
   Authored materials: in the game, as this run has it
   (greyed until a restart when it was off at the start; still available after turning it
   off for the next start); in the launcher, as saved. The original draws no relief on its
@@ -2247,7 +2249,8 @@ graphics preset leaves the switch off. Enhanced turns it on.
   as far as the relief does. Applies at once, no restart. Above 100 % the march takes more
   steps (up to twice as many at 200 %); at 0 % the ground is flat but the parallax pipeline
   still draws, so Terrain parallax off is the free choice. Greyed while Terrain parallax is
-  off or greyed (Authored materials, Terrain anti-tiling), in the game and in the launcher.
+  off or greyed (Authored materials), in the game and in the launcher; not by Terrain
+  anti-tiling (#7343).
 - More: docs/spec-notes/pbr-materials.md "Terrain layers: parallax" ("Depth control")
 - Registered in `engine/nvforever/src/settings.rs`
 
@@ -2266,8 +2269,8 @@ graphics preset leaves the switch off. Enhanced turns it on.
   0 % the picture is the one without the row. The self-shadow under Physical lighting reads
   the same reshaped heights; height blending is not changed. Applies at once, no restart; it
   costs a little arithmetic on heights already read, no texture read. Greyed while Terrain
-  parallax is off or greyed (Authored materials, Terrain anti-tiling), in the game and in the
-  launcher.
+  parallax is off or greyed (Authored materials), in the game and in the launcher; not by
+  Terrain anti-tiling (#7343).
 - More: docs/spec-notes/pbr-materials.md "Terrain layers: parallax" ("Contrast control")
 - Registered in `engine/nvforever/src/settings.rs`
 
