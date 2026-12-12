@@ -248,9 +248,10 @@ jobs:
     needs: [gate, package]
     runs-on: ubuntu-latest
     steps:
+      # This workflow's own commit, not the one built: publish needs only
+      # tools/release/nightly.py, which the built commit may predate (the gate can build an
+      # older green commit; the first nightly, 20261212.1, failed its prune that way).
       - uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.gate.outputs.head }}
       - uses: actions/download-artifact@v8
         with:
           pattern: archive-*

@@ -160,6 +160,11 @@ class Workflow(unittest.TestCase):
         holders = [j.split(":", 1)[0] for j in jobs if "NIGHTLY_PUBLISH_TOKEN" in j]
         self.assertEqual(holders, ["publish"])
 
+    def test_publish_runs_this_workflows_scripts(self):
+        # The built commit may predate tools/release/nightly.py; publish checks out its own.
+        publish = self.TEXT.split("\n  publish:\n", 1)[1]
+        self.assertNotIn("ref:", publish)
+
     def test_builds_carry_the_nightly_identity(self):
         self.assertEqual(self.TEXT.count("NVF_CHANNEL: nightly"), 2)
         self.assertEqual(self.TEXT.count("NVF_BUILD_ID: ${{ needs.gate.outputs.build_id }}"), 2)
