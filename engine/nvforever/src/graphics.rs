@@ -286,6 +286,9 @@ pub struct Graphics {
     /// The ray-traced bounce light (rt_settings.rs; off in every preset, fixed at the start)
     /// [design, #3009].
     pub rt_bounce_light: bool,
+    /// Its exterior part (off in every preset, and not turned on with the bounce light: opt-in)
+    /// [design, #3009; owner decision 2026-12-11 on #4992: outdoor bounce light is opt-in].
+    pub rt_bounce_outdoors: bool,
     /// Its look (Faithful in every preset) [design, #3009].
     pub rt_bounce_look: crate::rt_settings::Look,
     /// The ray-traced lamp shadows (off in every preset) [design, #3009].
@@ -301,7 +304,7 @@ pub const AUTHORED_REFLECTIONS_KEY: &str = "authored-reflections";
 /// The keys of `--graphics-only`: the settings page's switches and the anti-aliasing,
 /// shadow-filter, full-detail, distant-object, cloud-level and bounce-look choices that are not
 /// vanilla's, in the order of [`Graphics::describe`].
-pub const KEYS: [&str; 39] = [
+pub const KEYS: [&str; 40] = [
     "ambient-occlusion",
     "fine-shadows",
     "bloom",
@@ -338,6 +341,7 @@ pub const KEYS: [&str; 39] = [
     "ssgi",
     "distant-lights",
     "rt-bounce-light",
+    "rt-bounce-light-outdoors",
     "rt-bounce-look-softer",
     "rt-bounce-look-pronounced",
     "rt-lamp-shadows",
@@ -427,7 +431,11 @@ impl Graphics {
             // Off in every preset: a prototype of our own [design, #3032 stage 3].
             volumetric_light: false,
             // Off in every preset: additions of our own that need ray tracing [design, #3009].
+            // The outdoors row too, and turning the bounce light on leaves it off until the
+            // player turns it on [owner decision 2026-12-11 on #4992: outdoor bounce light is
+            // opt-in].
             rt_bounce_light: false,
+            rt_bounce_outdoors: false,
             rt_bounce_look: crate::rt_settings::Look::Faithful,
             rt_lamp_shadows: false,
         }
@@ -467,6 +475,7 @@ impl Graphics {
             "distant-lights" => &mut self.distant_lights,
             "volumetric-light" => &mut self.volumetric_light,
             crate::rt_settings::BOUNCE_KEY => &mut self.rt_bounce_light,
+            crate::rt_settings::OUTDOORS_KEY => &mut self.rt_bounce_outdoors,
             crate::rt_settings::LAMP_SHADOWS_KEY => &mut self.rt_lamp_shadows,
             _ => return None,
         })
@@ -504,11 +513,13 @@ impl Graphics {
                 "no-water-mirror" => g.water_mirror = false,
                 "no-authored-materials" => g.authored_materials = false,
                 "no-authored-reflections" => g.authored_reflections = false,
+                // Off already (opt-in since 2026-12-11); still taken, so older command lines run.
+                "no-rt-bounce-light-outdoors" => g.rt_bounce_outdoors = false,
                 "rt-bounce-look-softer" => g.rt_bounce_look = crate::rt_settings::Look::Softer,
                 "rt-bounce-look-pronounced" => g.rt_bounce_look = crate::rt_settings::Look::Pronounced,
                 _ => match g.switch(k) {
                     Some(on) => *on = true,
-                    None => return Err(format!("--graphics-only {k}: expected one of {}, no-glow, no-eye-adaptation, no-neon-glow, no-water-mirror, no-authored-materials, no-authored-reflections", KEYS.join(", "))),
+                    None => return Err(format!("--graphics-only {k}: expected one of {}, no-glow, no-eye-adaptation, no-neon-glow, no-water-mirror, no-authored-materials, no-authored-reflections, no-rt-bounce-light-outdoors", KEYS.join(", "))),
                 },
             }
         }
@@ -556,6 +567,7 @@ impl Graphics {
             (self.ssgi, "screen-space global illumination"),
             (self.distant_lights, "distant lights"),
             (self.rt_bounce_light, "ray-traced bounce light"),
+            (self.rt_bounce_light && self.rt_bounce_outdoors, "ray-traced bounce light outdoors"),
             // The look and the lamp shadows need the bounce light (rt_settings.rs `Choice::any`).
             (self.rt_bounce_light && self.rt_bounce_look != crate::rt_settings::Look::Faithful, self.rt_bounce_look.describe()),
             (self.rt_bounce_light && self.rt_lamp_shadows, "ray-traced lamp shadows"),
@@ -746,6 +758,17 @@ fn msaa_name(m: Msaa) -> &'static str {
 /// out of the figures). A set may also change the sun's shadows: `no-sun-shadows`,
 /// `shadow-distance=<units>`, `cascades=<n>` (n cascades in the spacing of before #2843:
 /// [`apply_shadow_step`]), `shadow-thin=<ratio>` (otherwise as at the start).
+///
+/// Each period also logs processor time a frame: `cpu time: main thread <m> ms a frame,
+/// process <p> ms a frame` (Windows; `profile::thread_cpu_secs` of the thread running this
+/// system, `profile::process_cpu_secs`) and `cpu time by thread: main <ms>, render <ms>,
+/// read pool <ms>, compute <ms>, async compute <ms>, io <ms>, pipelines <ms>, other <ms>
+/// ms a frame (<n> threads; <a> new, <g> gone)` (Windows, Linux and Android: every
+/// thread's time summed by its name, `profile::threads_cpu` and `profile::threads_line`;
+/// its `main` is the process's first thread; terrain bake, clouds, physics, scripts, audio
+/// and present are listed before `other` when not zero, the new and gone threads when
+/// any). Both are read at the same moments, the end of each period, and divided by the
+/// same frames; the first period only takes the first reading.
 #[derive(Clone, Default)]
 pub struct FrameTimes {
     pub every: f32,
@@ -860,7 +883,7 @@ impl Plugin for GraphicsPlugin {
             }
             // (time in this period, time counted, slowest, frames counted, cycle index)
             #[allow(clippy::type_complexity)]
-            app.add_systems(Update, move |mut commands: Commands, time: Res<Time<Real>>, mut g: ResMut<Graphics>, sky: Res<SkyState>, store: Res<bevy::diagnostic::DiagnosticsStore>, lights: Query<(Option<&Name>, &DirectionalLight, &bevy::camera::visibility::CascadesVisibleEntities)>, views: Query<Option<&Name>, With<Camera>>, mut acc: Local<(f32, f32, f32, u32, usize)>, mut cpu_at: Local<Option<(f64, f64)>>, mut start_shadows: Local<Option<(bool, f32, crate::sky::CascadeLayout, f32)>>, thin: Res<crate::shadow_thin::ShadowThin>, refs: Query<&nvf_play::RefVisual>, mut phys_load: ResMut<nvf_play::phys_load::PhysLoad>| {
+            app.add_systems(Update, move |mut commands: Commands, time: Res<Time<Real>>, mut g: ResMut<Graphics>, sky: Res<SkyState>, store: Res<bevy::diagnostic::DiagnosticsStore>, lights: Query<(Option<&Name>, &DirectionalLight, &bevy::camera::visibility::CascadesVisibleEntities)>, views: Query<Option<&Name>, With<Camera>>, mut acc: Local<(f32, f32, f32, u32, usize)>, mut cpu_at: Local<Option<(f64, f64)>>, mut threads_at: Local<Option<Vec<crate::profile::ThreadCpu>>>, mut start_shadows: Local<Option<(bool, f32, crate::sky::CascadeLayout, f32)>>, thin: Res<crate::shadow_thin::ShadowThin>, refs: Query<&nvf_play::RefVisual>, mut phys_load: ResMut<nvf_play::phys_load::PhysLoad>| {
                 let first = start_shadows.is_none();
                 let start = *start_shadows.get_or_insert((sky.shadows, sky.shadow_distance, sky.shadow_layout, thin.ratio));
                 if first {
@@ -885,6 +908,16 @@ impl Plugin for GraphicsPlugin {
                             let n = f64::from(acc.3.max(1));
                             info!("cpu time: main thread {:.2} ms a frame, process {:.2} ms a frame", (main - m0) * 1e3 / n, (all - a0) * 1e3 / n);
                         }
+                    }
+                    // Where the process's time went: each thread's processor time over the
+                    // same period, summed by the thread's name into groups (render thread,
+                    // read pool, Bevy's pools, ...: `profile::threads_line`). Read only here,
+                    // once a period; no line where the threads cannot be read.
+                    if let Some(now) = crate::profile::threads_cpu() {
+                        if let Some(before) = threads_at.as_deref() {
+                            info!("{}", crate::profile::threads_line(before, &now, acc.3));
+                        }
+                        *threads_at = Some(now);
                     }
                     // The GPU's time in the passes that cost the most (ms, about the last
                     // second's average).
