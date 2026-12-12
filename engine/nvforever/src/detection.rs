@@ -85,8 +85,9 @@
 //! - **Turning** (IsTurning): the heading changed by more than [`TURN_RATE`] per second
 //!   since the last measurement, left or right [hypothesis: the game's threshold is not
 //!   documented].
-//! - **AI off** (SetActorsAI 0): the actor does not detect anyone [documented: GECK wiki
-//!   SetActorsAI, "will not process … detection"]; it can still be detected.
+//! - **AI off** (SetActorsAI 0): the actor does not detect anyone nor hear events
+//!   [documented: GECK wiki SetActorsAI, "will not process … detection"]; it can still be
+//!   detected.
 //! - **Action sound**: an actor's (or the player's) loudest shot since the last
 //!   measurement, at the
 //!   weapon's sound level (WEAP VNAM: iSoundLevelLoud, Normal, Silent) [documented:
@@ -1323,12 +1324,13 @@ fn measure(
             raised[2] += 1;
         }
         let evs: Vec<DetectionEvent> = g.take_detection_events().into_iter().filter(|ev| !((unseen() || g.toggles.detection_off) && ev.owner == FormId::PLAYER_REF)).collect();
-        // Actors hear events; the player (first) does not take part.
+        // Actors hear events; the player (first) does not take part, nor actors with
+        // their AI off (SetActorsAI 0: no detection [documented: GECK wiki SetActorsAI]).
         let mut hearers: Vec<(usize, usize, f32)> = Vec::new();
         for (e, ev) in evs.iter().enumerate() {
             for (i, d) in people.iter().enumerate().skip(1) {
                 let dist = distance(d.feet, ev.at);
-                if FormId(d.id) != ev.owner && dist <= reach {
+                if !ai_off[i] && FormId(d.id) != ev.owner && dist <= reach {
                     hearers.push((e, i, dist));
                 }
             }
@@ -1345,7 +1347,8 @@ fn measure(
                     line_of_sight: clear,
                     // An event is heard, not seen [hypothesis].
                     in_view: false,
-                    sneaking: ev.owner == FormId::PLAYER_REF && people[0].sneaking,
+                    // The owner's own sneak state, the player's or an NPC's (#7363) [design].
+                    sneaking: g.event_owner_sneaks(ev.owner, people[0].sneaking),
                     action_sound: ev.level,
                     detector_alert: g.awareness.state(FormId(d.id)).in_combat(),
                     detector_asleep: g.asleep(FormId(d.id)),
