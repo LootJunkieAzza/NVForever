@@ -7737,7 +7737,7 @@ fn fly(
         // A blast whose object effect burns sets the grass under it alight
         // (`crate::grass_fire`); not one that threw up water.
         if let (Some(item), Some(g), None) = (x.enchantment, ground.as_ref(), water) {
-            c.fire_landed.push(crate::grass_fire::Landed { point: g.point, item, by: cause.map(|k| k.actor) });
+            c.fire_landed.push(crate::grass_fire::Landed { point: g.point, item: Some(item), by: cause.map(|k| k.actor) });
         }
         if let Some(e) = sfx.as_deref().and_then(|s| s.forms.explosions.get(&id)) {
             for sound in e.sound_1.into_iter().chain(e.sound_2) {
@@ -8031,9 +8031,10 @@ fn fly(
         let shooter = p.by.actor;
         c.marks.push(Mark::at(p.point, 0.3, MarkKind::Impact));
         // A shot that lands on the ground (not on an actor) with a weapon whose object
-        // effect burns sets the grass there alight (`crate::grass_fire`).
-        if let Some(item) = w.enchantment.filter(|_| p.actor.is_none() && !p.by.harmless) {
-            c.fire_landed.push(crate::grass_fire::Landed { point: p.point, item, by: (shooter != FormId(0)).then_some(shooter) });
+        // effect burns sets the grass there alight (`crate::grass_fire`); so does one with
+        // no object effect whose damage Fire Resistance resists (TTW's Flamer).
+        if p.actor.is_none() && !p.by.harmless && (w.enchantment.is_some() || crate::grass_fire::fire_weapon(w.resist.as_deref())) {
+            c.fire_landed.push(crate::grass_fire::Landed { point: p.point, item: w.enchantment, by: (shooter != FormId(0)).then_some(shooter) });
         }
         let bp = p.actor.and_then(|a| body_part(c, &parts, a, p.part)).or_else(|| {
             (p.actor == Some(PLAYER)).then(|| player_body_part(c, &phys, player.as_deref(), p.point)).flatten()
