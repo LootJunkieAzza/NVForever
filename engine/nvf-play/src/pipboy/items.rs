@@ -869,12 +869,14 @@ pub(crate) fn hp_text(hp: Option<(f64, f64)>) -> String {
 type Heading = (String, String);
 
 /// The heading's HP and DT figures: the STATS page's health, and the damage threshold a hit
-/// on the player meets (worn armour at its condition and the DT actor value,
-/// `crate::combat::target_armor`) [observed: "HP 205/205", "DT 8.0" on the owner's
-/// screenshots; hypothesis: the figure is the one combat uses].
+/// on the player meets (worn armour at its condition and the DT actor value, with the
+/// player's unconditioned Modify Damage Threshold (defender) perk entries such as
+/// Sub-Dermal Armor and Toughness, `crate::combat::shown_dt`, #7385) [observed: "HP
+/// 205/205", "DT 8.0" on the owner's screenshots; hypothesis: the figure is the one combat
+/// uses].
 pub(crate) fn heading(sim: &mut SimState, mut script: Option<&mut crate::script::ScriptState>, combat: Option<&crate::combat::Combat>) -> Heading {
     let hp = super::stats::read::player_hp(sim, script.as_deref_mut());
-    let dt = combat.map(|c| crate::combat::target_armor(c, script, sim, FormId::PLAYER_REF).0);
+    let dt = combat.map(|c| crate::combat::shown_dt(c, script, sim, FormId::PLAYER_REF));
     (hp_text(hp), dt_text(dt))
 }
 
@@ -1070,6 +1072,7 @@ mod tests {
             folder: None,
             reference: None,
             live: false,
+            source: None,
             ysi: None,
         };
         assert_eq!(row_text(&r), "Stimpak (9)");
@@ -1081,7 +1084,7 @@ mod tests {
     }
 
     fn row(kind: Option<fnv_sim::forms::ItemKind>) -> Row {
-        Row { item: FormId(1), at: None, name: "Thing".into(), count: 1, weight: None, value: None, kind, equipped: false, quest: false, condition: None, icon: None, price: None, bartered: false, loaded: false, dim: false, mods: 0, mods_value: 0, folder: None, reference: None, live: false, ysi: None }
+        Row { item: FormId(1), at: None, name: "Thing".into(), count: 1, weight: None, value: None, kind, equipped: false, quest: false, condition: None, icon: None, price: None, bartered: false, loaded: false, dim: false, mods: 0, mods_value: 0, folder: None, reference: None, live: false, source: None, ysi: None }
     }
 
     #[test]

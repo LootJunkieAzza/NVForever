@@ -283,6 +283,13 @@ pub struct Graphics {
     /// The sun's light in the air (medium_air_demand.rs; a prototype, off in every preset)
     /// [design, #3032 stage 3].
     pub volumetric_light: bool,
+    /// The ray-traced bounce light (rt_settings.rs; off in every preset, fixed at the start)
+    /// [design, #3009].
+    pub rt_bounce_light: bool,
+    /// Its look (Faithful in every preset) [design, #3009].
+    pub rt_bounce_look: crate::rt_settings::Look,
+    /// The ray-traced lamp shadows (off in every preset) [design, #3009].
+    pub rt_lamp_shadows: bool,
 }
 
 /// The settings key of the Authored materials row (#2981).
@@ -292,9 +299,9 @@ pub const AUTHORED_MATERIALS_KEY: &str = "authored-materials";
 pub const AUTHORED_REFLECTIONS_KEY: &str = "authored-reflections";
 
 /// The keys of `--graphics-only`: the settings page's switches and the anti-aliasing,
-/// shadow-filter, full-detail, distant-object and cloud-level choices that are not vanilla's, in the
-/// order of [`Graphics::describe`].
-pub const KEYS: [&str; 35] = [
+/// shadow-filter, full-detail, distant-object, cloud-level and bounce-look choices that are not
+/// vanilla's, in the order of [`Graphics::describe`].
+pub const KEYS: [&str; 39] = [
     "ambient-occlusion",
     "fine-shadows",
     "bloom",
@@ -330,6 +337,10 @@ pub const KEYS: [&str; 35] = [
     "subsurface-scattering",
     "ssgi",
     "distant-lights",
+    "rt-bounce-light",
+    "rt-bounce-look-softer",
+    "rt-bounce-look-pronounced",
+    "rt-lamp-shadows",
 ];
 
 impl Graphics {
@@ -415,6 +426,10 @@ impl Graphics {
             ssgi: false,
             // Off in every preset: a prototype of our own [design, #3032 stage 3].
             volumetric_light: false,
+            // Off in every preset: additions of our own that need ray tracing [design, #3009].
+            rt_bounce_light: false,
+            rt_bounce_look: crate::rt_settings::Look::Faithful,
+            rt_lamp_shadows: false,
         }
     }
 
@@ -451,6 +466,8 @@ impl Graphics {
             AUTHORED_REFLECTIONS_KEY => &mut self.authored_reflections,
             "distant-lights" => &mut self.distant_lights,
             "volumetric-light" => &mut self.volumetric_light,
+            crate::rt_settings::BOUNCE_KEY => &mut self.rt_bounce_light,
+            crate::rt_settings::LAMP_SHADOWS_KEY => &mut self.rt_lamp_shadows,
             _ => return None,
         })
     }
@@ -487,6 +504,8 @@ impl Graphics {
                 "no-water-mirror" => g.water_mirror = false,
                 "no-authored-materials" => g.authored_materials = false,
                 "no-authored-reflections" => g.authored_reflections = false,
+                "rt-bounce-look-softer" => g.rt_bounce_look = crate::rt_settings::Look::Softer,
+                "rt-bounce-look-pronounced" => g.rt_bounce_look = crate::rt_settings::Look::Pronounced,
                 _ => match g.switch(k) {
                     Some(on) => *on = true,
                     None => return Err(format!("--graphics-only {k}: expected one of {}, no-glow, no-eye-adaptation, no-neon-glow, no-water-mirror, no-authored-materials, no-authored-reflections", KEYS.join(", "))),
@@ -536,11 +555,18 @@ impl Graphics {
             (self.subsurface_scattering, "subsurface scattering"),
             (self.ssgi, "screen-space global illumination"),
             (self.distant_lights, "distant lights"),
+            (self.rt_bounce_light, "ray-traced bounce light"),
+            // The look and the lamp shadows need the bounce light (rt_settings.rs `Choice::any`).
+            (self.rt_bounce_light && self.rt_bounce_look != crate::rt_settings::Look::Faithful, self.rt_bounce_look.describe()),
+            (self.rt_bounce_light && self.rt_lamp_shadows, "ray-traced lamp shadows"),
         ];
         let mut on: Vec<&str> = names.iter().filter(|(on, _)| *on).map(|(_, n)| *n).collect();
         if self.fsr().is_some() {
             on.retain(|n| !matches!(*n, "FXAA" | "SMAA" | "temporal anti-aliasing"));
             on.push("FSR 3.1 upscaling");
+        } else if self.upscaler.metalfx().is_some() {
+            on.retain(|n| !matches!(*n, "FXAA" | "SMAA" | "temporal anti-aliasing"));
+            on.push("MetalFX upscaling");
         } else if self.upscaler.is_dlss() {
             on.retain(|n| !matches!(*n, "FXAA" | "SMAA" | "temporal anti-aliasing"));
             on.push("DLSS upscaling");
@@ -801,7 +827,7 @@ impl Plugin for GraphicsPlugin {
         app.insert_resource(g)
             .insert_resource(MsaaSetting(self.1))
             .insert_resource(DirectionalLightShadowMap { size: SHADOW_MAP })
-            .add_plugins((crate::ssao::SsaoPlugin, crate::ssgi::SsgiPlugin, crate::post::PostPlugin, crate::taa::TaaPlugin, crate::shafts::ShaftsPlugin, crate::heat_haze::HeatHazePlugin, crate::upscaler::prep::PrepPlugin, crate::fsr::FsrPlugin, crate::dlss::DlssPassPlugin, crate::upscaler::sgsr2::Sgsr2Plugin))
+            .add_plugins((crate::ssao::SsaoPlugin, crate::ssgi::SsgiPlugin, crate::post::PostPlugin, crate::taa::TaaPlugin, crate::shafts::ShaftsPlugin, crate::heat_haze::HeatHazePlugin, crate::upscaler::prep::PrepPlugin, crate::fsr::FsrPlugin, crate::dlss::DlssPassPlugin, crate::upscaler::sgsr2::Sgsr2Plugin, crate::upscaler::scale::ScalePlugin))
             .add_systems(Startup, |g: Res<Graphics>| info!("graphics: {}", g.describe()))
             .add_systems(Update, (crate::upscaler::follow_request, apply, sun_shadow_key.pipe(sun_shadow_quality).after(crate::sky::update_sky)).chain())
             .add_systems(PostUpdate, log_shadow_map.before(bevy::light::SimulationLightSystems::UpdateDirectionalLightCascades));
@@ -1108,6 +1134,12 @@ fn sun_shadow_quality(
 /// alpha-tested, multisampling and the other anti-aliasing replaced); FSR's own sharpening and
 /// component follow FSR alone, and DLSS's component DLSS alone
 /// (`upscaler::effective_temporal`).
+/// The render scale `apply` last put on the cameras (its `done` state's last field).
+#[allow(clippy::type_complexity)]
+fn done_scale(done: &Option<(Graphics, Msaa, bool, UpscalerChoice, Vec<Entity>, bool, bool, Option<UVec2>)>) -> Option<UVec2> {
+    done.as_ref().and_then(|d| d.7)
+}
+
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn apply(
     mut commands: Commands,
@@ -1121,7 +1153,9 @@ fn apply(
     eye: Res<crate::eye_adapt::EyeCurve>,
     cutouts: Option<ResMut<nvf_assets::nif_material::BlendedCutouts>>,
     map: Option<Res<DirectionalLightShadowMap>>,
-    mut done: Local<Option<(Graphics, Msaa, bool, UpscalerChoice, Vec<Entity>, bool, bool)>>,
+    mut done: Local<Option<(Graphics, Msaa, bool, UpscalerChoice, Vec<Entity>, bool, bool, Option<UVec2>)>>,
+    scale_wanted: Option<Res<crate::upscaler::scale::RenderScaleWanted>>,
+    scaled: Query<&crate::upscaler::scale::RenderScale, With<FlyCam>>,
     work: Option<ResMut<crate::quality_probe::Work>>,
     air: Option<Res<crate::medium_air_demand::AirWanted>>,
 ) {
@@ -1130,21 +1164,45 @@ fn apply(
         return;
     }
     let upscaler = crate::upscaler::effective_temporal(g.upscaler, fsr_support.0, status.as_deref());
-    let (fsr, dlss, sgsr2) = (upscaler.fsr(), upscaler.dlss(), upscaler.sgsr2());
+    // FSR's preparation and pass draw FSR and MetalFX alike (`metalfx` picks the reconstruction).
+    let (fsr, dlss, sgsr2, metalfx) = (upscaler.fsr_pipeline(), upscaler.dlss(), upscaler.sgsr2(), upscaler.metalfx().is_some());
     let temporal = upscaler != UpscalerChoice::Off;
+    // A plain render scale (upscaler/scale.rs, macOS full screen below the display's size):
+    // only without a temporal upscaler, which already draws below the window's size. It needs
+    // the single-sampled HDR view the upscalers' common preparation needs.
+    let asked_scale = scale_wanted.and_then(|w| w.0);
+    let scale = asked_scale.filter(|_| !temporal);
+    // Said when a temporal upscaler takes the render scale's place, since `window_mode`
+    // announced the scale without knowing the upscaler.
+    // (A static: `apply` is at Bevy's limit of system parameters.)
+    static SET_ASIDE: std::sync::Mutex<Option<(UVec2, UpscalerChoice)>> = std::sync::Mutex::new(None);
+    let aside = asked_scale.filter(|_| temporal).map(|s| (s, upscaler));
+    if let Ok(mut said) = SET_ASIDE.lock() {
+        if *said != aside {
+            if let Some((s, u)) = aside {
+                info!("graphics: render scale {}x{} set aside: {} draws below the window's size instead", s.x, s.y, u.upscaler().name());
+            }
+            *said = aside;
+        }
+    }
+    let single_sampled = temporal || scale.is_some();
+    // TAA steps aside under the render scale as under an upscaler: its jitter and mip bias
+    // would be the scale's zeros (`scale::policy`), and it would resolve the stretched picture.
+    let taa_on = g.screen_aa == ScreenAa::Taa && !single_sampled;
     // Blended shapes that draw the same as cut-outs (the corn rows) are cut-outs for a
     // temporal upscaler, which needs their depth and motion (nif_material::BlendedCutouts).
     if let Some(mut cutouts) = cutouts {
         cutouts.set_if_neq(nvf_assets::nif_material::BlendedCutouts(temporal));
     }
-    let want_msaa = if g.screen_aa == ScreenAa::Off && !temporal { msaa.0 } else { Msaa::Off };
+    let want_msaa = if g.screen_aa == ScreenAa::Off && !single_sampled { msaa.0 } else { Msaa::Off };
     let aa_matches = cams.iter().all(|(_, actual_msaa, actual_fsr, actual_dlss, actual_sgsr2, taa, fxaa, smaa)| {
-        *actual_msaa == want_msaa && actual_fsr.map(|f| f.quality) == fsr && actual_dlss.map(|d| d.quality) == dlss
+        *actual_msaa == want_msaa && actual_fsr.map(|f| (f.quality, f.metalfx)) == fsr.map(|q| (q, metalfx)) && actual_dlss.map(|d| d.quality) == dlss
             && actual_sgsr2.map(|s| s.0) == sgsr2
-            && taa == (g.screen_aa == ScreenAa::Taa && !temporal)
+            && taa == taa_on
             && fxaa == (g.screen_aa == ScreenAa::Fxaa && !temporal)
             && smaa == (g.screen_aa == ScreenAa::Smaa && !temporal)
-    });
+    }) && (scaled.iter().count() == if scale.is_some() { cam_count } else { 0 })
+        && scaled.iter().all(|s| Some(s.0) == scale);
     let mut entities: Vec<Entity> = cams.iter().map(|c| c.0).chain(suns.iter().map(|s| s.0)).collect();
     entities.sort_unstable();
     // The light in the air (medium_air_demand.rs) and live HDR output (hdr.rs) keep the main
@@ -1152,18 +1210,18 @@ fn apply(
     // counts as off. Track `hdr` so live Display-page HDR switches re-apply `Hdr` (#5065).
     let air = air.is_some_and(|a| a.0);
     let hdr = crate::hdr::on();
-    if aa_matches && done.as_ref().is_some_and(|(d, m, supported, effective, previous, was_air, was_hdr)| *d == *g && *m == msaa.0 && *supported == fsr_support.0 && *effective == upscaler && *previous == entities && *was_air == air && *was_hdr == hdr) {
+    if aa_matches && done.as_ref().is_some_and(|(d, m, supported, effective, previous, was_air, was_hdr, _)| *d == *g && *m == msaa.0 && *supported == fsr_support.0 && *effective == upscaler && *previous == entities && *was_air == air && *was_hdr == hdr && done_scale(&done) == scale) {
         return;
     }
     let first = done.is_none();
-    let msaa_changed = done.as_ref().is_some_and(|(previous, saved, _, effective, ..)| {
-        let previous_effective = if previous.screen_aa == ScreenAa::Off && *effective == UpscalerChoice::Off { *saved } else { Msaa::Off };
+    let msaa_changed = done.as_ref().is_some_and(|(previous, saved, _, effective, .., previous_scale)| {
+        let previous_effective = if previous.screen_aa == ScreenAa::Off && *effective == UpscalerChoice::Off && previous_scale.is_none() { *saved } else { Msaa::Off };
         previous_effective != want_msaa || *saved != msaa.0
     });
     let sgsr2_changed = done.as_ref().is_none_or(|(_, _, _, effective, ..)| effective.sgsr2() != sgsr2);
-    let fsr_changed = done.as_ref().is_none_or(|(_, _, _, effective, ..)| effective.fsr() != fsr);
+    let fsr_changed = done.as_ref().is_none_or(|(_, _, _, effective, ..)| effective.fsr_pipeline() != fsr);
     let dlss_changed = done.as_ref().is_none_or(|(_, _, _, effective, ..)| effective.dlss() != dlss);
-    *done = Some((*g, msaa.0, fsr_support.0, upscaler, entities, air, hdr));
+    *done = Some((*g, msaa.0, fsr_support.0, upscaler, entities, air, hdr, scale));
     if let Some(mut work) = work {
         work.graphics += 1;
     }
@@ -1174,9 +1232,12 @@ fn apply(
         } else {
             e.remove::<AmbientOcclusion>();
         }
-        // FSR already runs its own RCAS sharpening; do not sharpen the picture twice.
-        if g.bloom || (g.sharpen && fsr.is_none()) {
-            let fx = PostEffects::new_with_hdr_glow(g.bloom, g.sharpen && fsr.is_none(), nvf_assets::authored::physical_pbr() && g.glow);
+        // FSR already runs its own RCAS sharpening; do not sharpen the picture twice. MetalFX
+        // has no sharpening of its own here, so the separate pass runs for it as it does natively
+        // [design].
+        let post_sharpen = g.sharpen && upscaler.fsr().is_none();
+        if g.bloom || post_sharpen {
+            let fx = PostEffects::new_with_hdr_glow(g.bloom, post_sharpen, nvf_assets::authored::physical_pbr() && g.glow);
             e.insert((fx, crate::post::PostEffectsBase(fx.params)));
         } else {
             e.remove::<(PostEffects, crate::post::PostEffectsBase)>();
@@ -1198,7 +1259,7 @@ fn apply(
         // the glow and the upscaler say [design, #3032 decision 10]; the light in the air of
         // stage 3 likewise.
         // Physical lighting works on linear light up to the tonemapper (§3.25).
-        if temporal || g.volumetric_clouds || hdr || air || nvf_assets::authored::physical_pbr() || crate::ssgi::effective_enabled(g.ssgi) {
+        if temporal || g.volumetric_clouds || scale.is_some() || hdr || air || nvf_assets::authored::physical_pbr() || crate::ssgi::effective_enabled(g.ssgi) {
             e.insert(bevy::camera::Hdr);
         }
         // Eye adaptation (eye_adapt.rs) and the bright pass need the HDR view; each has
@@ -1217,14 +1278,14 @@ fn apply(
         if *cam_msaa != want_msaa {
             e.insert(want_msaa);
         }
-        if g.screen_aa == ScreenAa::Taa && !temporal {
+        if taa_on {
             e.insert(crate::taa::components());
         } else {
             e.remove::<(crate::taa::TemporalAa, TemporalJitter, MipBias)>();
         }
         if let Some(quality) = fsr {
             e.insert((
-                FsrUpscaling { quality, sharpness: if g.sharpen { 0.2 } else { 0.0 } },
+                FsrUpscaling { quality, sharpness: if g.sharpen && !metalfx { 0.2 } else { 0.0 }, metalfx },
                 bevy::core_pipeline::prepass::DepthPrepass,
                 bevy::core_pipeline::prepass::MotionVectorPrepass,
                 TemporalJitter::default(),
@@ -1251,6 +1312,16 @@ fn apply(
         }
         if !temporal {
             e.remove::<bevy::core_pipeline::prepass::MotionVectorPrepass>();
+        }
+        match scale {
+            Some(asked) => {
+                // The common preparation's view query needs the jitter and mip bias (zero
+                // here: `scale::policy`), which the anti-aliasing above removes without TAA.
+                e.insert((crate::upscaler::scale::RenderScale(asked), TemporalJitter::default(), MipBias(0.0)));
+            }
+            None => {
+                e.remove::<crate::upscaler::scale::RenderScale>();
+            }
         }
         if g.screen_aa == ScreenAa::Fxaa && !temporal {
             e.insert(Fxaa::default());
@@ -1315,6 +1386,9 @@ fn apply(
 mod tests {
     use super::*;
 
+    /// `apply` reads the process-wide HDR flag (`crate::hdr::on`), so every test built on this
+    /// app holds `crate::hdr::test_lock()`: another test flipping the flag mid-test would
+    /// make `apply` run in full again and move change ticks (#6814).
     fn aa_app(screen_aa: ScreenAa, supported: bool) -> (App, Entity) {
         let mut app = App::new();
         let mut graphics = Graphics::preset(Preset::Vanilla);
@@ -1346,6 +1420,7 @@ mod tests {
 
     #[test]
     fn fsr_exclusively_owns_aa_and_off_restores_the_saved_native_choice() {
+        let _hdr = crate::hdr::test_lock();
         for selected in [ScreenAa::Off, ScreenAa::Taa, ScreenAa::Fxaa, ScreenAa::Smaa] {
             for quality in FSR_CHOICES.into_iter().filter_map(|(_, m)| m.quality()) {
                 let (mut app, camera) = aa_app(selected, true);
@@ -1372,10 +1447,57 @@ mod tests {
         }
     }
 
+    /// The render scale (upscaler/scale.rs): single-sampled and HDR with its zero jitter while
+    /// on, TAA set aside like under an upscaler, and off leaves the native choice exactly as
+    /// before it, with no jitter or mip bias left behind (#5424 review).
+    #[test]
+    fn the_render_scale_single_samples_and_off_restores_the_native_choice() {
+        use crate::upscaler::scale::{RenderScale, RenderScaleWanted};
+        let asked = UVec2::new(1920, 1080);
+        for selected in [ScreenAa::Off, ScreenAa::Taa, ScreenAa::Fxaa, ScreenAa::Smaa] {
+            let (mut app, camera) = aa_app(selected, true);
+            app.insert_resource(RenderScaleWanted(None));
+            app.update();
+            assert_native_aa(&app, camera, selected);
+
+            app.insert_resource(RenderScaleWanted(Some(asked)));
+            app.update();
+            let entity = app.world().entity(camera);
+            assert_eq!(entity.get::<RenderScale>(), Some(&RenderScale(asked)), "{selected:?}");
+            assert_eq!(*entity.get::<Msaa>().unwrap(), Msaa::Off);
+            assert!(entity.contains::<bevy::camera::Hdr>());
+            assert!(!entity.contains::<crate::taa::TemporalAa>(), "TAA steps aside under the scale");
+            assert_eq!(entity.get::<MipBias>().map(|m| m.0), Some(0.0));
+            assert!(entity.contains::<TemporalJitter>());
+            assert_eq!(entity.contains::<Fxaa>(), selected == ScreenAa::Fxaa);
+            assert_eq!(entity.contains::<Smaa>(), selected == ScreenAa::Smaa);
+            assert_eq!(app.world().resource::<Graphics>().screen_aa, selected, "the scale keeps the saved native AA choice");
+
+            app.insert_resource(RenderScaleWanted(None));
+            app.update();
+            assert!(!app.world().entity(camera).contains::<RenderScale>());
+            assert_native_aa(&app, camera, selected);
+        }
+    }
+
+    /// A temporal upscaler wins over the render scale: no `RenderScale` while FSR draws.
+    #[test]
+    fn a_temporal_upscaler_sets_the_render_scale_aside() {
+        use crate::upscaler::scale::{RenderScale, RenderScaleWanted};
+        let (mut app, camera) = aa_app(ScreenAa::Off, true);
+        app.insert_resource(RenderScaleWanted(Some(UVec2::new(1920, 1080))));
+        app.world_mut().resource_mut::<Graphics>().set_fsr(Some(FsrQuality::Quality));
+        app.update();
+        let entity = app.world().entity(camera);
+        assert!(entity.contains::<FsrUpscaling>());
+        assert!(!entity.contains::<RenderScale>());
+    }
+
     #[test]
     fn dlss_owns_aa_like_fsr_without_fsr_components_and_off_restores_the_saved_native_choice() {
+        let _hdr = crate::hdr::test_lock();
         use crate::upscaler::{DlssState, Session, UpscaleQuality};
-        let ready = Session { streamline_loaded: true, dlss: DlssState::Ready, fsr: None, sgsr2: None };
+        let ready = Session { streamline_loaded: true, dlss: DlssState::Ready, fsr: None, sgsr2: None, metalfx: None };
         for selected in [ScreenAa::Off, ScreenAa::Taa, ScreenAa::Fxaa, ScreenAa::Smaa] {
             let (mut app, camera) = aa_app(selected, true);
             app.update();
@@ -1427,9 +1549,10 @@ mod tests {
     /// frame generation's question stays yes) until the restart.
     #[test]
     fn fsr_keeps_drawing_while_dlss_waits_for_a_restart() {
+        let _hdr = crate::hdr::test_lock();
         use crate::upscaler::{DlssState, Session, UpscaleQuality};
         let (mut app, camera) = aa_app(ScreenAa::Smaa, true);
-        let stock = Session { streamline_loaded: false, dlss: DlssState::NotLoaded, fsr: None, sgsr2: None };
+        let stock = Session { streamline_loaded: false, dlss: DlssState::NotLoaded, fsr: None, sgsr2: None, metalfx: None };
         let mut status = UpscalerStatus::new(stock);
         status.update(UpscalerChoice::Fsr(UpscaleQuality::Balanced));
         app.insert_resource(status);
@@ -1454,6 +1577,7 @@ mod tests {
     /// pass gives up (`EvaluateFailed`) the camera draws natively, not with FSR.
     #[test]
     fn a_dlss_camera_from_the_setting_gets_dlsss_policy_and_no_fsr_and_draws_natively_once_dlss_fails() {
+        let _hdr = crate::hdr::test_lock();
         use crate::upscaler::prep::{self, UpscaleSettings};
         use crate::upscaler::{DlssState, Session, Unavailable};
         let (mut app, camera) = aa_app(ScreenAa::Fxaa, true);
@@ -1463,7 +1587,7 @@ mod tests {
             g.sharpen = true;
             g.upscaler = requested;
         }
-        let ready = Session { streamline_loaded: true, dlss: DlssState::Ready, fsr: None, sgsr2: None };
+        let ready = Session { streamline_loaded: true, dlss: DlssState::Ready, fsr: None, sgsr2: None, metalfx: None };
         let mut status = UpscalerStatus::new(ready);
         status.update(requested);
         app.insert_resource(status);
@@ -1499,6 +1623,7 @@ mod tests {
 
     #[test]
     fn fsr_aa_is_applied_without_a_sun_to_replacement_cameras_and_repairs_conflicting_components() {
+        let _hdr = crate::hdr::test_lock();
         let (mut app, old) = aa_app(ScreenAa::Off, true);
         let suns: Vec<Entity> = app.world_mut().query_filtered::<Entity, With<Sun>>().iter(app.world()).collect();
         for sun in suns { app.world_mut().despawn(sun); }
@@ -1532,6 +1657,7 @@ mod tests {
 
     #[test]
     fn unsupported_fsr_keeps_native_aa_active() {
+        let _hdr = crate::hdr::test_lock();
         for selected in [ScreenAa::Off, ScreenAa::Taa, ScreenAa::Fxaa, ScreenAa::Smaa] {
             let (mut app, camera) = aa_app(selected, false);
             app.world_mut().resource_mut::<Graphics>().set_fsr(Some(FsrQuality::Quality));
@@ -1754,8 +1880,9 @@ mod tests {
     fn every_key_is_a_switch_and_enhanced_leaves_taa_off() {
         let all = Graphics::only(&KEYS.map(String::from)).expect("keys");
         // Of the three anti-aliasings, the two shadow filters, the two full-detail sizes, the
-        // two distant-object reaches and the clouds' three levels the last named is on.
-        assert_eq!(all.describe().split(", ").count(), KEYS.len() + 1 - 7);
+        // two distant-object reaches, the clouds' three levels and the bounce light's two looks
+        // the last named is on.
+        assert_eq!(all.describe().split(", ").count(), KEYS.len() + 1 - 8);
         assert_eq!(all.volumetric_clouds_level, crate::volumetric_clouds::CloudLevel::High);
         assert_eq!(all.full_detail, crate::full_detail::FullDetail::Nine);
         assert_eq!(all.distant_objects, crate::distant_objects::DistantObjects::Twelve);

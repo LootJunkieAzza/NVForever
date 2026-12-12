@@ -969,6 +969,26 @@ fn set_hook() {
         // frame cannot be finished, and the threads still drawing would only panic too).
         if lost.is_some() && !LOST_ENDING.swap(true, std::sync::atomic::Ordering::SeqCst) {
             tell_player_at_start(DEVICE_LOST_TEXT, false);
+            // On Linux the process ends without the C runtime's exit path (#5282): `exit` runs
+            // the libraries' destructors with every other thread still going, and NVIDIA's
+            // driver tore its state down under the `gpu poll` thread's poll [observed: smoke
+            // `device-lost-report`, RTX 4060, driver 615.78.08, 2026-12-01: the poll thread
+            // polled the lost device for 2 s without fault, then SIGSEGV at fault address
+            // 0xa0 in `libnvidia-glcore`, `get_fence_value`, in the second the panic arrived
+            // here]: the #1825 fault on this route, which `main`'s `gpu_poll::stop` never
+            // reaches. The logs are flushed above and the console is unbuffered; the kernel
+            // frees the rest. Elsewhere `exit` stays: Windows ends the other threads before
+            // any DLL detaches (gpu_poll.rs), and `libc` is a Linux-only dependency. A real
+            // loss reaches here by the same gate (wgpu's loss callback logs Bevy's line before
+            // any panic); the smoke scenario covers the test aid's route, which logs it itself.
+            // A loss with no panic first takes `render_error` below instead (#2934): it sends
+            // `AppExit`, so `main` returns and stops the poll thread (`gpu_poll::stop`) first.
+            #[cfg(target_os = "linux")]
+            // SAFETY: libc's `_exit` ends the process at once with status 1; nothing after it runs.
+            unsafe {
+                libc::_exit(1)
+            }
+            #[cfg(not(target_os = "linux"))]
             std::process::exit(1);
         }
     }));
@@ -1097,6 +1117,41 @@ pub fn report_exit(mut exit: MessageReader<AppExit>) {
         info!("{CLEAN_EXIT}");
         crate::events_log::flush();
     }
+}
+
+/// Ends the process without the C runtime's exit path on Linux (#1825): the NVIDIA driver's
+/// own exit handlers fault at shutdown (SIGSEGV in `libnvidia-glcore`, after every summary
+/// has been written), and on a handoff that is the old run's window left up, with its audio
+/// stream, while the player sees two windows and the sound stops (#3065) [hypothesis: the
+/// fault is in the driver's `atexit`/teardown, which `_exit(2)` skips; the module, fault
+/// address and frame offsets in #3065's and #1825's logs are the same]. Nothing is lost by
+/// skipping it: the kernel frees the process's memory, fds and GPU objects at once, and the
+/// summaries are on disk before this runs. `_exit` also skips the C runtime's flush of
+/// stdout and stderr: this crate writes no stdout, and its console lines and run log lines
+/// are queued (`log_queue.rs`) rather than written on the logging thread, so they are drained
+/// here by hand ([`flush_logs`], the events log through [`crate::events_log::flush`]) before
+/// the process ends. Every other target keeps the normal exit:
+/// Windows, where its driver, Streamline (dlss) and the exit watcher all tear down there,
+/// and Android and macOS, where `libc` is not a dependency.
+pub fn exit_now(exit: AppExit) -> ! {
+    let code = match exit {
+        AppExit::Success => 0,
+        AppExit::Error(n) => i32::from(n.get()),
+    };
+    // The summaries have been written; the events log's count is already in the run log
+    // when an `AppExit` went by (crash::report_exit), so this flush only closes it.
+    let _ = crate::events_log::flush();
+    // The run log and the console are queued `Lines` (log_queue.rs); their writer threads end
+    // with the process, so drain them here: `_exit` runs no destructor.
+    flush_logs();
+    // `libc` is a Linux-only dependency (`engine/nvforever/Cargo.toml`), so this branch is
+    // gated on Linux, not on `unix`: Android and macOS are unix too and would fail to build.
+    #[cfg(target_os = "linux")]
+    unsafe {
+        libc::_exit(code)
+    }
+    #[cfg(not(target_os = "linux"))]
+    std::process::exit(code)
 }
 
 #[cfg(test)]
