@@ -255,6 +255,7 @@ mod talk_clips;
 mod readahead;
 mod reflection;
 mod reflection_sky;
+mod scene_cube;
 mod rtgi_collect;
 mod rtgi_volume;
 mod rtgi_window;
@@ -736,7 +737,8 @@ struct Args {
     /// subsurface-scattering, ssgi, rt-bounce-light, rt-bounce-light-outdoors, rt-lamp-shadows, and mesh-terrain-blend, which no look turns on) and choices (fxaa, smaa or taa instead of --msaa;
     /// shadow-filter-hardware or shadow-filter-temporal; full-detail-7x7 or full-detail-9x9;
     /// distant-objects-8 or distant-objects-12; volumetric-clouds-performance or
-    /// volumetric-clouds-high instead of volumetric-clouds, which is Normal; rt-bounce-look-softer or
+    /// volumetric-clouds-high instead of volumetric-clouds, which is Normal; authored-reflections-scene,
+    /// the Reflections on authored materials row's Scene, instead of its Sky and room; rt-bounce-look-softer or
     /// rt-bounce-look-pronounced instead of the bounce light's Faithful look), for comparing them one at a time.
     /// The switches on in vanilla are left on unless named off: no-glow, no-eye-adaptation,
     /// no-neon-glow, no-water-mirror, no-authored-materials, no-authored-reflections. The bounce
@@ -2432,7 +2434,10 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // (reflection_sky.rs `run_switch`, the predicate its `decide` asks too; #5131).
     // The mount's set index is then built here, before the log is set up, so its line is
     // logged at the start in its place.
-    let reflections = settings::reflections_after_ini(graphics.authored_reflections, start_given.as_ref());
+    // The row is a list since #6035 (Off, Sky and room, Scene: graphics-enhanced.md §8.9);
+    // every rule below that asks for it on takes Sky and room and Scene alike.
+    let reflection_choice = settings::reflections_after_ini(graphics.reflections(), start_given.as_ref());
+    let reflections = reflection_choice != graphics::Reflections::Off;
     let mut index_line = None;
     let reflection_run = reflection_sky::run_switch(reflections, authored, physical_pbr, || {
         index_line = Some(game.pbr_index().summary());
@@ -2457,7 +2462,27 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             }
         )
     });
-    app.add_plugins(reflection_sky::ReflectionSkyPlugin { row: reflections, authored });
+    // The row's Scene (#6035, scene_cube.rs): the world camera's cube captured from the
+    // scene, fixed at the start with the row; it needs Authored materials too, and under
+    // Physical lighting it is not added (the materials reflect the synthetic cube there, as
+    // with Sky and room). Otherwise nothing of it is added; a start that asked for it says
+    // why in one line. The developer aid NVF_PLAY_DEBUG_SCENE_CUBE overrides the row.
+    let scene_row = reflection_choice == graphics::Reflections::Scene;
+    let scene_aid = dev_aids::var(scene_cube::ENV);
+    let scene_mode = scene_cube::run_mode(scene_row, reflections, authored, physical_pbr, scene_aid.as_deref());
+    // Only with the capture installed is the eye's room left without a room probe (the
+    // capture serves it, reflection_sky.rs `wanted_probes`); otherwise every near room keeps one.
+    app.add_plugins(reflection_sky::ReflectionSkyPlugin { row: reflections, authored, scene: scene_mode.is_some() });
+    // The start's line names the choice in effect: the row's Scene, or the row's choice the
+    // developer aid overrides.
+    let scene_source = scene_aid.as_ref().map_or_else(
+        || format!("the {} choice of Reflections on authored materials", reflection_choice.name()),
+        |v| format!("{}={v} over the {} choice of Reflections on authored materials", scene_cube::ENV, reflection_choice.name()),
+    );
+    if let Some(why) = scene_cube::off_reason(scene_row, reflections, authored, physical_pbr, scene_aid.as_deref()) {
+        app.add_systems(Startup, move || info!("scene cube: off ({why})"));
+    }
+    scene_cube::install(&mut app, scene_mode, &scene_source);
     let start_upscaler = {
         let ini = start_given.as_ref().and_then(|_| settings::settings_text_at_start()).map(|text| settings::UpscalerIni::read(&text));
         settings::upscaler_after_ini(graphics.upscaler, ini.as_ref(), start_given.as_ref())
