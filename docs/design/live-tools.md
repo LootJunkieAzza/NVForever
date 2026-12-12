@@ -39,7 +39,7 @@ The kit shares one colour/font/scale language in two surfaces (`Surface::Soft` a
 |---|---|---|
 | Sheet | four stepped blurred dark rectangles (`TOP_MENU_SHADE`), ~160-unit fade, no frame [design] | bounded dark rectangle (`0.88`), 1-unit HUD hairline border, 4 bright corner ticks, tinted header band [design] |
 | Values and buttons | bare drag-or-type values (2–4 decimals) and frameless text buttons [design] | recessed dark value boxes (1-unit border, bright on hover/focus) and 1-unit-bordered buttons [design] |
-| Brightness | 255 title, chosen tab, hovered/focused row; 170 rest; 120 dim; 70 disabled [observed: photo_mode.rs] | same HUD tones and alphas on the crisp dark surface [design] |
+| Brightness | 255 title, chosen tab, hovered/focused row; 170 rest; 120 dim; 70 disabled [observed: photo_mode.rs] | same HUD tones plus 225 emphasis (section headings, resting slider thumb) and 170 inactive tabs on the crisp dark surface [design] |
 | Rows | `>` marker + faint bar; `< value >`; 2-unit rail / 4-unit fill / 6×18 tick [observed: photo_mode.rs] | 2-unit left accent bar + `>` + faint bar; bordered `<` / value / `>`; 6-unit recessed slider slot + 6×16 tick; section headings with trailing rule [design] |
 | Tabs | spread with ≥16-unit gaps, chosen underlined, rule under strip [observed: photo_mode.rs] | bordered active tab cell with HUD tint + bottom accent bar across a 1-unit rule; widens for long translations [design] |
 | Type | Roboto Condensed: 31 rows, 24 small, 36 bold title [documented: vector_font.rs] | Roboto Condensed: 25 compact rows, 21 small, 28 bold title [design] |
@@ -71,13 +71,14 @@ The kit shares one colour/font/scale language in two surfaces (`Surface::Soft` a
 
 ## The shell and the rows
 
-- **The window** (`tool_kit/window.rs`): anchored at the view's top right as Photo Mode's
-  panel (70 units from the right, 210 from the top unless the tool asks for another),
-  not movable; the title, an optional subtitle, tabs, bodies of rows, notice lines and help
-  lines. A body taller than the view scrolls, and the window keeps the height of its
-  tallest body while open so switching tabs does not make it jump (forgotten when it
-  opens again). Dialogs (`modal`) are centred, over a darkened screen, on the same sheet
-  [design].
+- **The window** (`tool_kit/window.rs`): anchored at the view's top right (70 units from
+  the right on `Surface::Soft` as Photo Mode's panel, 28 on `Surface::Framed`; 210 from
+  the top unless the tool asks for another), not movable; the title, an optional subtitle,
+  tabs, bodies of rows, dividers (`rule`), notice lines and help lines. A body taller than
+  the view scrolls, and the window keeps the height of its tallest body while open so
+  switching tabs does not make it jump (forgotten when it opens again). Dialogs
+  (`ToolModal`, or the `modal` shorthand for `Surface::Soft`) are centred, over a darkened
+  screen, on the chosen surface with an optional title bar [design].
 - **The rows** (`tool_kit/rows.rs`): heading, line, rule, choice, slider, toggle ("On"
   and "Off", already in the language files), button, a bar of buttons, a list and a text
   field, in two densities (Photo Mode's roomy rows, or compact rows with the label, track and value on

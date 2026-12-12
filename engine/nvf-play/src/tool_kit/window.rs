@@ -1,14 +1,15 @@
-//! A tool's window ([`ToolWindow`]) and dialog ([`modal`]): the soft sheet, the title, the
-//! tabs, the body and the notice lines, in that order.
+//! A tool's window ([`ToolWindow`]) and dialog ([`ToolModal`], [`modal`]): the backdrop
+//! ([`Surface::Soft`] or [`Surface::Framed`]), the title, the tabs, the body and the notice
+//! lines, in that order.
 //!
-//! - **An egui `Area`, not an egui `Window`** [design]: no title bar, frame, resize or
-//!   collapse to strip; anchored at the view's top right as Photo Mode's panel (70 units
-//!   from the right, 210 from the top unless the tool asks for another top) and not
-//!   movable. It is placed from the width known before it is laid out: its own width
-//!   (widened to fit its tabs) or, when its content ran wider in the last pass, that width;
-//!   a pass whose content comes out wider or narrower than it was placed for is laid out
-//!   again (egui's own anchor places an area from its last pass's size, a pass late when
-//!   the width changes [documented: egui 0.36.2 `containers/area.rs`]).
+//! - **An egui `Area`, not an egui `Window`** [design]: no title bar, resize or collapse to
+//!   strip; anchored at the view's top right (70 units from the right on [`Surface::Soft`]
+//!   as Photo Mode's panel, 28 on [`Surface::Framed`]; 210 from the top unless the tool asks
+//!   for another top) and not movable. It is placed from the width known before it is laid
+//!   out: its own width (widened to fit its tabs) or, when its content ran wider in the last
+//!   pass, that width; a pass whose content comes out wider or narrower than it was placed
+//!   for is laid out again (egui's own anchor places an area from its last pass's size, a
+//!   pass late when the width changes [documented: egui 0.36.2 `containers/area.rs`]).
 //! - **The sheet is a few blurred rectangles** [design]: drawn behind the content through a
 //!   placeholder shape set once the content is laid out, so it fits this frame's content;
 //!   no texture to make, upload or free. egui's blur is a straight ramp and at most the
@@ -477,6 +478,8 @@ impl Shell<'_> {
             let extra = (self.width - total - gaps * min_gap).max(0.0) / n;
             let mut x = strip.left();
             let base_y = strip.bottom() - 1.0;
+            // Draw the baseline rule before the active tab so its bright accent bar sits cleanly on top.
+            self.ui.painter().hline(strip.x_range(), base_y, Stroke::new(1.0, faint(self.rgb, FRAMED_BORDER_ALPHA)));
             for (k, (label, min_w)) in labels.iter().zip(&cell_min).enumerate() {
                 let cw = min_w + extra;
                 let rect = Rect::from_min_max(egui::pos2(x, strip.top()), egui::pos2(x + cw, base_y));
@@ -489,7 +492,7 @@ impl Shell<'_> {
                     self.ui.painter().line_segment([rect.left_bottom(), rect.left_top()], edge);
                     self.ui.painter().line_segment([rect.left_top(), rect.right_top()], edge);
                     self.ui.painter().line_segment([rect.right_top(), rect.right_bottom()], edge);
-                    let bar = Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - UNDERLINE), rect.max);
+                    let bar = Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - UNDERLINE + 0.5), egui::pos2(rect.right(), rect.bottom() + 0.5));
                     self.ui.painter().rect_filled(bar, 0.0, shade(self.rgb, BRIGHT));
                 } else if hovered {
                     self.ui.painter().rect_filled(rect, 0.0, faint(self.rgb, HOVER_ALPHA));
@@ -502,7 +505,6 @@ impl Shell<'_> {
                 parts.push(rect);
                 x += cw + min_gap;
             }
-            self.ui.painter().hline(strip.x_range(), base_y, Stroke::new(1.0, faint(self.rgb, FRAMED_BORDER_ALPHA)));
             self.ui.add_space(4.0);
         } else {
             let gap = if gaps > 0.0 { ((self.width - total) / gaps).max(TAB_GAP) } else { 0.0 };

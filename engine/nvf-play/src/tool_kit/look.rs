@@ -14,6 +14,10 @@ use bevy_egui::egui::{Color32, Vec2};
 /// The title, the chosen tab, a hovered or focused row, the chosen list item: Photo Mode's
 /// chosen row [observed: photo_mode.rs, the chosen row at full brightness].
 pub const BRIGHT: f32 = 255.0;
+/// Section headings and resting slider thumbs on [`super::Surface::Framed`]: brighter than
+/// resting rows so structure reads at a glance without competing with the active row
+/// [design].
+pub const EMPHASIS: f32 = 225.0;
 /// Rows at rest and body lines: Photo Mode's usable rows in its list tabs, `DIM + 50`
 /// [observed: photo_mode.rs].
 pub const NORMAL: f32 = 170.0;

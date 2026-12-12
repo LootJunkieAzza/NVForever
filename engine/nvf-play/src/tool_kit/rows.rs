@@ -268,20 +268,22 @@ impl Rows<'_> {
     }
 
     /// A heading over a group of rows: the bold weight, a gap above; on [`Surface::Framed`],
-    /// a crisp section label with a trailing 1-unit rule to the right edge.
+    /// a crisp section label with a trailing 1-unit rule to the right edge (wrapping cleanly
+    /// if a translated heading is wider than the panel).
     pub fn heading(&mut self, text: &str) {
         let (i, _) = self.nav.begin(RowKind::Heading, text, self.ui.is_enabled());
         if self.framed() {
             self.ui.add_space(6.0);
             let font = bold(FRAMED_SMALL_EM);
-            let c = self.color(225.0);
-            let galley = self.ui.painter().layout_no_wrap(text.to_string(), font, c);
+            let c = self.color(EMPHASIS);
+            let galley = self.ui.painter().layout(text.to_string(), font, c, self.width);
+            let single_line = galley.rows.len() <= 1;
+            let label_w = galley.size().x;
             let h = (galley.size().y + 4.0).max(24.0);
             let (rect, _) = self.ui.allocate_exact_size(egui::vec2(self.width, h), Sense::hover());
-            let label_w = galley.size().x;
             self.ui.painter().galley(egui::pos2(rect.left(), rect.center().y - galley.size().y / 2.0), galley, c);
             let line_x = rect.left() + label_w + GAP;
-            if line_x < rect.right() {
+            if single_line && line_x < rect.right() {
                 self.ui.painter().hline(line_x..=rect.right(), rect.center().y, Stroke::new(1.0, faint(self.rgb, RULE_ALPHA)));
             }
             self.nav.end(i, rect, Vec::new(), false);
@@ -340,13 +342,16 @@ impl Rows<'_> {
         if framed {
             apply_framed_control_visuals(&mut right, self.rgb, CONTROL_FILL_ALPHA, CONTROL_BORDER_ALPHA);
             right.spacing_mut().item_spacing.x = 4.0;
+            // Tight button padding keeps framed choice boxes cleanly inside ROW_FRAMED so
+            // top/bottom borders never clip against a ScrollArea's edge.
+            right.spacing_mut().button_padding = egui::vec2(6.0, 0.0);
         } else {
             // `< value >` spaced as Photo Mode's (a space's width between the arrows and the
             // value) [observed: photo_mode.rs, its choices drawn as "< value >"].
             right.spacing_mut().item_spacing.x = GAP;
         }
         right.visuals_mut().override_text_color = Some(c);
-        let box_h = row_h - 8.0;
+        let box_h = row_h - 6.0;
         let step = |ui: &mut Ui, s: &str| {
             if framed {
                 ui.add(Button::new(RichText::new(s)).frame(true).min_size(egui::vec2(24.0, box_h)))
@@ -363,8 +368,7 @@ impl Rows<'_> {
         let value = right
             .allocate_ui(egui::vec2(cap, row.rect.height()), |ui| {
                 if framed {
-                    let text = if shown.is_empty() { "" } else { shown };
-                    ui.add(Button::new(RichText::new(text)).frame(true).truncate().min_size(egui::vec2(value_w.max(cap * 0.55), box_h)))
+                    ui.add(Button::new(RichText::new(shown)).frame(true).truncate().min_size(egui::vec2(value_w.max(cap * 0.55), box_h)))
                 } else if shown.is_empty() {
                     ui.add(Button::new("").frame(false).min_size(egui::vec2(value_w, 0.0)))
                 } else {
@@ -373,7 +377,8 @@ impl Rows<'_> {
             })
             .inner;
         let full_w = right.painter().layout_no_wrap(shown.to_string(), FontId::proportional(font_em), c).size().x;
-        let value = if full_w > value.rect.width() + 0.5 { value.on_hover_text(shown) } else { value };
+        let inner_value_w = value.rect.width() - if framed { 2.0 * right.spacing().button_padding.x } else { 0.0 };
+        let value = if full_w > inner_value_w + 0.5 { value.on_hover_text(shown) } else { value };
         let lt = step(&mut right, "<");
         // The label in what is left, cut short when long (egui shows all of it on hover).
         let label_rect = Rect::from_min_max(egui::pos2(row.rect.left() + marker_w, row.rect.top()), egui::pos2((lt.rect.left() - GAP).max(row.rect.left() + marker_w), row.rect.bottom()));
@@ -492,9 +497,10 @@ impl Rows<'_> {
         // The value box, made before the colours are chosen so its keys count: egui's
         // drag-or-type box, at the speed egui's slider gives its own (value per point along
         // the rail). On [`Surface::Framed`], backed by a crisp recessed box with a 1-unit
-        // HUD hairline border so typing/dragging is immediately obvious.
+        // HUD hairline border that spans the full click/drag target (no inner duplicate
+        // border while typing).
         let value_inner = if framed {
-            Rect::from_min_max(egui::pos2(value_rect.left() + 4.0, value_rect.top()), egui::pos2(value_rect.right() - 5.0, value_rect.bottom()))
+            Rect::from_min_max(egui::pos2(value_rect.left() + 2.0, value_rect.top() + 2.0), egui::pos2(value_rect.right() - 2.0, value_rect.bottom() - 2.0))
         } else {
             value_rect
         };
@@ -505,14 +511,8 @@ impl Rows<'_> {
         let lit = row.lit || slid.dragged() || slid.has_focus() || typing;
         let c = self.row_color(lit);
         if framed {
-            let box_rect = Rect::from_min_max(egui::pos2(value_rect.left(), value_rect.top() + 3.0), egui::pos2(value_rect.right(), value_rect.bottom() - 3.0));
-            let border_a = if !usable {
-                CONTROL_BORDER_ALPHA * 0.45
-            } else if lit || typing {
-                0.85
-            } else {
-                CONTROL_BORDER_ALPHA
-            };
+            let box_rect = Rect::from_min_max(egui::pos2(value_rect.left(), value_rect.top() + 2.0), egui::pos2(value_rect.right(), value_rect.bottom() - 2.0));
+            let border_a = if lit { 0.85 } else { CONTROL_BORDER_ALPHA };
             let fill = Color32::from_black_alpha((CONTROL_FILL_ALPHA * 255.0).round() as u8);
             self.ui.painter().rect_filled(box_rect, 0.0, fill);
             self.ui.painter().rect_stroke(box_rect, 0.0, Stroke::new(1.0, faint(self.rgb, border_a)), StrokeKind::Inside);
@@ -523,6 +523,18 @@ impl Rows<'_> {
                 let mut s = (**self.ui.style()).clone();
                 s.visuals.button_frame = false;
                 s.visuals.override_text_color = Some(c);
+                if framed {
+                    // Fill the whole framed value box so there is no dead zone on its left,
+                    // and drop TextEdit's own frame so box_rect stays the single border while
+                    // typing.
+                    s.spacing.interact_size = egui::vec2(value_inner.width(), value_inner.height());
+                    s.spacing.button_padding = egui::vec2(2.0, 0.0);
+                    s.visuals.text_edit_bg_color = Some(Color32::TRANSPARENT);
+                    s.visuals.selection.stroke = Stroke::NONE;
+                    for w in [&mut s.visuals.widgets.inactive, &mut s.visuals.widgets.hovered, &mut s.visuals.widgets.active] {
+                        w.bg_stroke = Stroke::NONE;
+                    }
+                }
                 let s = std::sync::Arc::new(s);
                 self.value_styles.push((c, s.clone()));
                 s
@@ -561,7 +573,7 @@ impl Rows<'_> {
                 let fill_r = Rect::from_min_max(egui::pos2(rr.left() + 1.0, slot.top() + 1.0), egui::pos2(x.min(rr.right() - 1.0), slot.bottom() - 1.0));
                 p.rect_filled(fill_r, 0.0, c);
             }
-            let thumb_c = if lit { c } else { self.color(225.0) };
+            let thumb_c = if lit { c } else { self.color(EMPHASIS) };
             p.rect_filled(Rect::from_center_size(egui::pos2(x, cy), tick), 0.0, thumb_c);
         } else {
             p.rect_filled(Rect::from_min_max(egui::pos2(rr.left(), cy - RAIL / 2.0), egui::pos2(rr.right(), cy + RAIL / 2.0)), 0.0, self.color(DIM));
@@ -605,7 +617,7 @@ impl Rows<'_> {
         let bar = self.ui.horizontal_wrapped(|ui| {
             if framed {
                 apply_framed_control_visuals(ui, rgb, BUTTON_FILL_ALPHA, BUTTON_BORDER_ALPHA);
-                ui.spacing_mut().item_spacing.x = GAP;
+                ui.spacing_mut().item_spacing = egui::vec2(GAP, GAP);
                 ui.spacing_mut().button_padding = egui::vec2(12.0, 4.0);
                 for (k, (text, on)) in items.iter().enumerate() {
                     let b = ui.add_enabled(*on, Button::new(RichText::new(*text)).frame(true));
@@ -669,7 +681,8 @@ impl Rows<'_> {
         let left = (row.rect.left() + marker_w + label_w + 2.0 * GAP).min(row.rect.right() - value_w);
         let field = Rect::from_min_max(egui::pos2(left, row.rect.top()), row.rect.max);
         let mut at = self.inside(field, Layout::left_to_right(Align::Center));
-        let resp = at.add(TextEdit::singleline(text).desired_width(field.width()).font(TextStyle::Body));
+        let desired_w = if self.framed() { (field.width() - 8.0).max(value_w) } else { field.width() };
+        let resp = at.add(TextEdit::singleline(text).desired_width(desired_w).font(TextStyle::Body));
         let lit = row.lit || resp.has_focus();
         let label_rect = Rect::from_min_max(egui::pos2(row.rect.left() + marker_w, row.rect.top()), egui::pos2(left - GAP, row.rect.bottom()));
         let c = self.row_color(lit);
@@ -1088,5 +1101,30 @@ mod tests {
         let rect = row(&h.settle(&mut draw), "Curve").rect;
         let shown = h.pass(vec![egui::Event::PointerMoved(rect.left_center() + egui::vec2(4.0, 0.0))], &mut draw);
         assert!(row(&shown, "Curve").lit && !row(&shown, "Exposure").lit);
+    }
+
+    #[test]
+    fn framed_controls_fit_their_rows_and_fill_the_value_box() {
+        let h = Headless::new();
+        let mut v = 0.5_f32;
+        let mut text = String::from("Look");
+        let shown = h.settle(|ctx| {
+            ToolWindow::new("framed-rows", "Tool").surface(Surface::Framed).density(Density::Compact).width(460.0).show(ctx, |s| {
+                s.rows(|r| {
+                    r.choice("Presets", &["Default", "Smoke Dusk"], 1);
+                    r.slider("Exposure", &mut v, -1.0..=1.0);
+                    r.text_field("Name", &mut text);
+                })
+            })
+        });
+        let choice = &shown.rows[0];
+        for p in &choice.parts[..3] {
+            assert!(p.top() >= choice.rect.top() - 0.5 && p.bottom() <= choice.rect.bottom() + 0.5, "choice button fits inside ROW_FRAMED: {p:?} in {:?}", choice.rect);
+        }
+        let slider = &shown.rows[1];
+        let val_rect = slider.parts[1];
+        assert!(val_rect.width() >= FRAMED_VALUE_W - 6.0, "framed value box is clickable across its width: {val_rect:?}");
+        let field = &shown.rows[2];
+        assert!(field.parts[0].right() <= field.rect.right() + 0.5, "framed text field keeps inside the right margin: {:?} in {:?}", field.parts[0], field.rect);
     }
 }

@@ -1,7 +1,8 @@
-//! The tool kit (#6016, slice 1): one egui toolkit and one look for the live in-game tools
+//! The tool kit (#6016, slice 1): one egui toolkit for the live in-game tools
 //! (`crate::live_tool`; the first is nvforever's visual preset editor). A tool asks for a
-//! [`ToolWindow`] and fills it with rows ([`Rows`]); the kit draws them in Photo Mode's look
-//! and egui does the interaction. Design notes: docs/design/live-tools.md.
+//! [`ToolWindow`] (on [`Surface::Soft`] or [`Surface::Framed`]) and fills it with rows
+//! ([`Rows`]); the kit draws them in the HUD colour and egui does the interaction. Design
+//! notes: docs/design/live-tools.md.
 //!
 //! - **Two surfaces, one language** [design]: [`Surface::Soft`] keeps Photo Mode's
 //!   borderless, wide-feathered dark sheet (`crate::photo_mode`'s panel, whose sizes
