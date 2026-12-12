@@ -2471,6 +2471,11 @@ pub struct Game<'a> {
     /// Actors ResurrectActor brought back since the engine last took them
     /// ([`Game::take_resurrections`], `crate::resurrect`). Not saved.
     pub resurrections: Vec<crate::resurrect::Resurrection>,
+    /// Bumped whenever an actor's Immobile or Flies flag may have changed at runtime
+    /// (SetActorBaseFlagsLow/High, a leveled pick rolled again by ResurrectActor, a
+    /// load), so the engine re-reads them only then ([`Game::actor_flags_generation`],
+    /// #7419) [design]. Not saved.
+    pub(crate) actor_flags_gen: u64,
     /// Actors whose race or sex changed since the engine last took them
     /// ([`Game::take_appearance_changes`], `crate::appearance`). Not saved.
     pub appearance_changes: Vec<crate::appearance::AppearanceChange>,
@@ -3818,6 +3823,7 @@ impl<'a> Game<'a> {
             cell_resets: Vec::new(),
             level_news: Vec::new(),
             resurrections: Vec::new(),
+            actor_flags_gen: 0,
             appearance_changes: Vec::new(),
             face_from_base: std::collections::BTreeMap::new(),
             start_frames: false,
@@ -6025,6 +6031,7 @@ impl<'a> Game<'a> {
         self.other.zone_changes = s.zone_changes;
         self.other.drivables.restore_session(s.drivables_specs, s.drivables_references, &self.world);
         self.other.acbs_flags = s.acbs_flags;
+        self.actor_flags_gen += 1;
         self.other.power_armor = s.power_armor;
         for ((form, key), val) in s.base_field_overrides {
             match (key.as_str(), &val) {

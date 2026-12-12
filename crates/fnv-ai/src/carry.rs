@@ -1647,6 +1647,16 @@ impl Ai {
         self.release(actor);
     }
 
+    /// Undo [`Ai::root`] and [`Ai::fix_heading`]: `actor` may walk and turn again, its
+    /// packages choosing anew (the engine decides who: a creature whose Immobile flag
+    /// was cleared at runtime, #7419).
+    pub fn unroot(&mut self, actor: FormId) {
+        if let Some(a) = self.agents.get_mut(&actor) {
+            a.rooted = false;
+            a.fixed = false;
+        }
+    }
+
     /// A rooted actor that never turns either: no conversation, spoken line, script Look
     /// or combat target changes its heading from now on ([`Ai::face`], the Look turn of
     /// `crate::social`). The engine decides who: an Immobile creature whose Turning Speed
