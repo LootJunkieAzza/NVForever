@@ -1074,6 +1074,7 @@ pub fn update_water_sky(
     creator: Option<Res<nvf_play::creator::CreatorMenu>>,
     cache: Res<WaterCache>,
     mut materials: ResMut<Assets<WaterMaterial>>,
+    mut last_preset_sun: Local<Option<f32>>,
 ) {
     let in_studio = creator.as_deref().is_some_and(nvf_play::creator::CreatorMenu::in_studio);
     let (preset_sun, preset_sky, preset_sat) = match presets.as_deref() {
@@ -1084,6 +1085,10 @@ pub fn update_water_sky(
         }
         _ => (1.0, 1.0, 1.0),
     };
+    let preset_sun_changed = *last_preset_sun != Some(preset_sun);
+    if preset_sun_changed {
+        *last_preset_sun = Some(preset_sun);
+    }
     let (upper, horizon) = match sky.interior {
         Some(l) => {
             let f = linear(l.fog_color);
@@ -1101,7 +1106,12 @@ pub fn update_water_sky(
     for h in cache.materials.values() {
         let stale = materials.get(h).is_some_and(|m| {
             let layers = if effects { m.current_layers } else { m.wind_layers };
-            m.params.sky_upper != upper || m.params.sky_horizon != horizon || !m.params.water_sun.abs_diff_eq(sun, SUN_STEP) || (m.params.water_sun == Vec4::ZERO) != (sun == Vec4::ZERO)
+            let sun_stale = if preset_sun_changed {
+                m.params.water_sun != sun
+            } else {
+                !m.params.water_sun.abs_diff_eq(sun, SUN_STEP) || (m.params.water_sun.w == 0.0) != (sun.w == 0.0)
+            };
+            m.params.sky_upper != upper || m.params.sky_horizon != horizon || sun_stale
                 || m.params.layers != layers || m.params.under_fog.w != f32::from(effects)
         });
         if stale {
