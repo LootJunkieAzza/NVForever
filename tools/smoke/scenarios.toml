@@ -44813,10 +44813,10 @@ expect = [
 
 [[scenario]]
 name = "surface-buffer-off"
-source = "[design, #6151] docs/design/graphics-enhanced.md §3.28: slice S1 of the thin surface buffer is off without its developer aid (engine/nvforever/src/surface_buffer.rs): one start line says so and nothing of it is made"
-note = "Runs in a release build too (the aid is not read there). Written 2026-12-12 for #6151 S1, not yet run."
+source = "[design, #6151] docs/design/graphics-enhanced.md §3.28: the thin surface buffer is off without its developer aids (engine/nvforever/src/surface_buffer.rs): one start line says so and nothing of it is made, the developer view included"
+note = "Runs in a release build too (the aids are not read there). Written 2026-12-12 for #6151 S1, S2's view added to the forbidden lines; not yet run."
 areas = ["renderer", "graphics"]
-paths = ["engine/nvforever/src/surface_buffer.rs", "engine/vendor/bevy_core_pipeline/src/core_3d/main_opaque_pass_3d_node.rs", "engine/vendor/bevy_pbr/src/material.rs", "engine/vendor/bevy_pbr/src/render/mesh.rs", "engine/vendor/bevy_pbr/src/render/forward_io.wesl", "engine/vendor/bevy_pbr/src/wireframe.rs"]
+paths = ["engine/nvforever/src/surface_buffer.rs", "engine/nvforever/src/surface_buffer/", "engine/nvforever/src/surface_buffer_resolve.wesl", "engine/nvforever/src/surface_buffer_view.wesl", "engine/nvforever/src/surface_buffer_count.wesl", "engine/nvf-assets/src/surface_buffer.wesl", "engine/nvf-assets/src/nif_material.wesl", "engine/vendor/bevy_core_pipeline/src/core_3d/main_opaque_pass_3d_node.rs", "engine/vendor/bevy_pbr/src/material.rs", "engine/vendor/bevy_pbr/src/render/mesh.rs", "engine/vendor/bevy_pbr/src/render/forward_io.wesl", "engine/vendor/bevy_pbr/src/wireframe.rs"]
 args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages"]
 run_seconds = 12
 expect = [
@@ -44824,6 +44824,8 @@ expect = [
 ]
 forbid = [
   { text = "surface buffer: on", label = "never on without the aid" },
+  { text = "surface buffer view:", label = "no developer view without its aid" },
+  { text = "surface buffer stats:", label = "no count without the view's aid" },
   { text = "Caught rendering error", label = "a rendering (validation) error" },
   { text = "panicked", label = "no panic" },
 ]
@@ -44831,16 +44833,16 @@ forbid = [
 [[scenario]]
 name = "surface-buffer-on-single-sample"
 source = "[design, #6151] docs/design/graphics-enhanced.md §3.28: with NVF_PLAY_DEBUG_SURFACE_BUFFER=1 and one sample, the world camera's opaque pass writes the buffer's targets (engine/nvforever/src/surface_buffer.rs, vendored bevy_core_pipeline main_opaque_pass_3d_node.rs, bevy_pbr mesh.rs and material.rs): every opaque and alpha-tested material compiles with NVF_SURFACE_BUFFER and draws without a validation error, the landscape, grass and trees of Goodsprings at noon among them; the picture is checked against a run without the aid by hand"
-note = "needs NVF_SMOKE_DEV_AIDS: an nvforever built with --features dev-aids (a release build does not read the aid). Written 2026-12-12 for #6151 S1, not yet run. Run it with the Vulkan validation layers on as well (plan of #6151, risk 2)."
+note = "needs NVF_SMOKE_DEV_AIDS: an nvforever built with --features dev-aids (a release build does not read the aid). Written 2026-12-12 for #6151 S1; S2's second target and NIF writer, not yet run. Run it with the Vulkan validation layers on as well (plan of #6151, risk 2)."
 requires = ["NVF_SMOKE_DEV_AIDS"]
 areas = ["renderer", "graphics"]
-paths = ["engine/nvforever/src/surface_buffer.rs", "engine/vendor/bevy_core_pipeline/src/core_3d/main_opaque_pass_3d_node.rs", "engine/vendor/bevy_pbr/src/material.rs", "engine/vendor/bevy_pbr/src/render/mesh.rs", "engine/vendor/bevy_pbr/src/render/forward_io.wesl", "engine/vendor/bevy_pbr/src/wireframe.rs"]
+paths = ["engine/nvforever/src/surface_buffer.rs", "engine/nvforever/src/surface_buffer/", "engine/nvforever/src/surface_buffer_resolve.wesl", "engine/nvforever/src/surface_buffer_view.wesl", "engine/nvforever/src/surface_buffer_count.wesl", "engine/nvf-assets/src/surface_buffer.wesl", "engine/nvf-assets/src/nif_material.wesl", "engine/vendor/bevy_core_pipeline/src/core_3d/main_opaque_pass_3d_node.rs", "engine/vendor/bevy_pbr/src/material.rs", "engine/vendor/bevy_pbr/src/render/mesh.rs", "engine/vendor/bevy_pbr/src/render/forward_io.wesl", "engine/vendor/bevy_pbr/src/wireframe.rs"]
 env = { NVF_PLAY_DEBUG_SURFACE_BUFFER = "1", NVF_PLAY_TEST_SHOTS = "10:surface_buffer_on.png" }
 args = ["--cell", "Goodsprings", "--play", "--size", "1280x720", "--hour", "12", "--msaa", "1", "--no-voice", "--no-messages"]
 run_seconds = 15
-manual = "surface_buffer_on.png in the run's folder: the same picture as a run without NVF_PLAY_DEBUG_SURFACE_BUFFER (nothing reads the buffer in slice S1)"
+manual = "surface_buffer_on.png in the run's folder: the same picture as a run without NVF_PLAY_DEBUG_SURFACE_BUFFER (nothing but the developer view reads the buffer)"
 expect = [
-  { re = 'surface buffer: on \(single-sample; targets Rgb10a2Unorm; [0-9.]+ MB at \d+x\d+;', count = 1, label = "said on once, with its size" },
+  { re = 'surface buffer: on \(single-sample; targets Rgb10a2Unorm, Rgba8Unorm; [0-9.]+ MB at \d+x\d+;', count = 1, label = "said on once, with its two targets and its size" },
 ]
 forbid = [
   { text = "surface buffer: a view's opaque pass drew nothing", label = "the buffer's textures fit the main texture every frame" },
@@ -44855,16 +44857,16 @@ forbid = [
 [[scenario]]
 name = "surface-buffer-on-msaa"
 source = "[design, #6151] docs/design/graphics-enhanced.md §3.28: with NVF_PLAY_DEBUG_SURFACE_BUFFER=1 a view with 4x multisampling (the presets' kind) gets the buffer too: its targets drawn with 4 samples and resolved into single-sample textures at the end of the opaque pass (engine/nvforever/src/surface_buffer.rs, vendored bevy_core_pipeline main_opaque_pass_3d_node.rs); every opaque and alpha-tested material compiles and draws with them without a validation error, the landscape, grass and trees of Goodsprings at noon among them; the picture is checked against a run without the aid by hand"
-note = "needs NVF_SMOKE_DEV_AIDS: an nvforever built with --features dev-aids (a release build does not read the aid). Written 2026-12-12 for #6151 S1, not yet run. Run it with the Vulkan validation layers on as well (plan of #6151, risk 2)."
+note = "needs NVF_SMOKE_DEV_AIDS: an nvforever built with --features dev-aids (a release build does not read the aid). Written 2026-12-12 for #6151 S1; S2's second target and NIF writer, not yet run. Run it with the Vulkan validation layers on as well (plan of #6151, risk 2)."
 requires = ["NVF_SMOKE_DEV_AIDS"]
 areas = ["renderer", "graphics"]
-paths = ["engine/nvforever/src/surface_buffer.rs", "engine/vendor/bevy_core_pipeline/src/core_3d/main_opaque_pass_3d_node.rs", "engine/vendor/bevy_pbr/src/material.rs", "engine/vendor/bevy_pbr/src/render/mesh.rs", "engine/vendor/bevy_pbr/src/render/forward_io.wesl", "engine/vendor/bevy_pbr/src/wireframe.rs"]
+paths = ["engine/nvforever/src/surface_buffer.rs", "engine/nvforever/src/surface_buffer/", "engine/nvforever/src/surface_buffer_resolve.wesl", "engine/nvforever/src/surface_buffer_view.wesl", "engine/nvforever/src/surface_buffer_count.wesl", "engine/nvf-assets/src/surface_buffer.wesl", "engine/nvf-assets/src/nif_material.wesl", "engine/vendor/bevy_core_pipeline/src/core_3d/main_opaque_pass_3d_node.rs", "engine/vendor/bevy_pbr/src/material.rs", "engine/vendor/bevy_pbr/src/render/mesh.rs", "engine/vendor/bevy_pbr/src/render/forward_io.wesl", "engine/vendor/bevy_pbr/src/wireframe.rs"]
 env = { NVF_PLAY_DEBUG_SURFACE_BUFFER = "1", NVF_PLAY_TEST_SHOTS = "10:surface_buffer_on_msaa.png" }
 args = ["--cell", "Goodsprings", "--play", "--size", "1280x720", "--hour", "12", "--msaa", "4", "--no-voice", "--no-messages"]
 run_seconds = 15
-manual = "surface_buffer_on_msaa.png in the run's folder: the same picture as a run without NVF_PLAY_DEBUG_SURFACE_BUFFER (nothing reads the buffer in slice S1)"
+manual = "surface_buffer_on_msaa.png in the run's folder: the same picture as a run without NVF_PLAY_DEBUG_SURFACE_BUFFER (nothing but the developer view reads the buffer)"
 expect = [
-  { re = 'surface buffer: on \(MSAA 4x with resolve; targets Rgb10a2Unorm; [0-9.]+ MB at \d+x\d+;', count = 1, label = "said on once, multisampled, with its size" },
+  { re = 'surface buffer: on \(MSAA 4x with resolve; targets Rgb10a2Unorm, Rgba8Unorm; [0-9.]+ MB at \d+x\d+;', count = 1, label = "said on once, multisampled, with its two targets and its size" },
 ]
 forbid = [
   { text = "surface buffer: off", label = "not off with multisampling" },
@@ -44875,4 +44877,60 @@ forbid = [
   { text = "failed and will not be tried again", label = "a pipeline that failed for good with multisampled targets" },
   { text = "DeviceLost", label = "the GPU device was lost with multisampled targets" },
   { text = "panicked", label = "no panic with multisampled targets" },
+]
+
+[[scenario]]
+name = "surface-buffer-view-msaa"
+source = "[design, #6151] docs/design/graphics-enhanced.md §3.28: the surface buffer's developer view (NVF_PLAY_DEBUG_SURFACE_BUFFER_VIEW, engine/nvforever/src/surface_buffer/view.rs) on a 4x view: the first-sample resolve (surface_buffer/resolve.rs) and the count run every frame and the count is said every 3 s; the roughness channel drawn over the screen; with the generated authored sets mounted and the reflections row on, the NIF writer (nvf-assets nif_material.wesl) compiles with the gate and the cube"
+note = "needs NVF_SMOKE_DEV_AIDS: an nvforever built with --features dev-aids. Written 2026-12-12 for #6151 S2, not yet run. Nothing in Goodsprings is authored with the generated sets, so the count's data share is expected near 0 here; a real pack (--mod-layer) is the main session's. Run it with the Vulkan validation layers on as well."
+requires = ["NVF_SMOKE_DEV_AIDS"]
+areas = ["renderer", "graphics"]
+paths = ["engine/nvforever/src/surface_buffer.rs", "engine/nvforever/src/surface_buffer/", "engine/nvforever/src/surface_buffer_resolve.wesl", "engine/nvforever/src/surface_buffer_view.wesl", "engine/nvforever/src/surface_buffer_count.wesl", "engine/nvf-assets/src/surface_buffer.wesl", "engine/nvf-assets/src/nif_material.wesl", "engine/vendor/bevy_core_pipeline/src/core_3d/main_opaque_pass_3d_node.rs", "engine/vendor/bevy_pbr/src/material.rs", "engine/vendor/bevy_pbr/src/render/mesh.rs", "engine/vendor/bevy_pbr/src/render/forward_io.wesl", "engine/vendor/bevy_pbr/src/wireframe.rs"]
+env = { NVF_PLAY_DEBUG_SURFACE_BUFFER_VIEW = "roughness", NVF_PLAY_TEST_PBR_MOUNT_PACK = "1", NVFOREVER_HOME = "surface-buffer-home", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SHOTS = "12:surface_buffer_view_msaa.png" }
+args = ["--cell", "Goodsprings", "--play", "--size", "1280x720", "--hour", "12", "--msaa", "4", "--no-voice", "--no-messages", "--graphics-only", "authored-materials,authored-reflections"]
+run_seconds = 20
+timeout = 180
+manual = "surface_buffer_view_msaa.png in the run's folder: dark purple wherever nothing authored is drawn (all of Goodsprings with the generated sets), the HUD over it"
+expect = [
+  { text = "surface buffer view: roughness (developer aid NVF_PLAY_DEBUG_SURFACE_BUFFER_VIEW); stats every 3 s", count = 1, label = "the view says which channel" },
+  { re = 'surface buffer: on \(MSAA 4x with resolve; targets Rgb10a2Unorm, Rgba8Unorm; [0-9.]+ MB at \d+x\d+;', count = 1, label = "the view puts the buffer on, multisampled" },
+  { re = 'surface buffer stats: [0-9.]+% of [1-9]\d* pixels with data; roughness under 0\.3: [0-9.]+%, under 0\.45: [0-9.]+%', label = "the count is read back and said" },
+  { text = "authored reflections: on (", count = 1, label = "the reflections row on, so the NIF writer compiles with the gate" },
+]
+forbid = [
+  { text = "surface buffer: off", label = "the view keeps the buffer on with multisampling" },
+  { text = "surface buffer: a view's opaque pass drew nothing", label = "the buffer's textures fit the 4x view under the developer view" },
+  { text = "surface buffer stats: a readback of", label = "the count's readback has its 16 bytes" },
+  { text = "Caught rendering error", label = "a rendering (validation) error in the resolve, count or view" },
+  { text = "GPU validation error", label = "a validation error in the resolve, count or view" },
+  { text = "Shader validation error", label = "a shader of the buffer that does not compile" },
+  { re = '(?i)failed to process shader|failed to create shader module|wgpu error|validation error', label = "no shader or validation error" },
+  { text = "failed and will not be tried again", label = "a pipeline that failed for good" },
+  { text = "DeviceLost", label = "the GPU device was lost" },
+  { text = "panicked", label = "no panic" },
+]
+
+[[scenario]]
+name = "surface-buffer-view-single-sample"
+source = "[design, #6151] docs/design/graphics-enhanced.md §3.28: the surface buffer's developer view in its count-only form (stats) on a single-sample view, where no resolve pass runs, with the weight channel's pipeline left out; the count is said every 3 s"
+note = "needs NVF_SMOKE_DEV_AIDS: an nvforever built with --features dev-aids. Written 2026-12-12 for #6151 S2, not yet run."
+requires = ["NVF_SMOKE_DEV_AIDS"]
+areas = ["renderer", "graphics"]
+paths = ["engine/nvforever/src/surface_buffer.rs", "engine/nvforever/src/surface_buffer/", "engine/nvforever/src/surface_buffer_resolve.wesl", "engine/nvforever/src/surface_buffer_view.wesl", "engine/nvforever/src/surface_buffer_count.wesl", "engine/nvf-assets/src/surface_buffer.wesl", "engine/nvf-assets/src/nif_material.wesl", "engine/vendor/bevy_core_pipeline/src/core_3d/main_opaque_pass_3d_node.rs", "engine/vendor/bevy_pbr/src/material.rs", "engine/vendor/bevy_pbr/src/render/mesh.rs", "engine/vendor/bevy_pbr/src/render/forward_io.wesl", "engine/vendor/bevy_pbr/src/wireframe.rs"]
+env = { NVF_PLAY_DEBUG_SURFACE_BUFFER_VIEW = "stats" }
+args = ["--cell", "Goodsprings", "--play", "--size", "1280x720", "--hour", "12", "--msaa", "1", "--no-voice", "--no-messages"]
+run_seconds = 15
+expect = [
+  { text = "surface buffer view: stats (developer aid NVF_PLAY_DEBUG_SURFACE_BUFFER_VIEW); stats every 3 s", count = 1, label = "the count alone" },
+  { re = 'surface buffer: on \(single-sample; targets Rgb10a2Unorm, Rgba8Unorm; [0-9.]+ MB at \d+x\d+;', count = 1, label = "the view puts the buffer on" },
+  { re = 'surface buffer stats: [0-9.]+% of [1-9]\d* pixels with data', label = "the count is read back and said" },
+]
+forbid = [
+  { text = "surface buffer: a view's opaque pass drew nothing", label = "the buffer's textures fit the view every frame" },
+  { text = "surface buffer stats: a readback of", label = "the count's readback has its 16 bytes" },
+  { text = "Caught rendering error", label = "a rendering (validation) error in the count" },
+  { text = "GPU validation error", label = "a validation error in the count" },
+  { text = "Shader validation error", label = "a shader of the buffer that does not compile" },
+  { text = "failed and will not be tried again", label = "a pipeline that failed for good" },
+  { text = "panicked", label = "no panic" },
 ]
