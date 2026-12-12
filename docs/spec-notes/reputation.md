@@ -53,16 +53,11 @@ are in scripts.md §7.6 and layer5-captures.md §9.3 a. This note is what play a
 - **The box** [observed: the screenshots]: when a reputation's title changes the game's
   message box opens (it stops the game as message boxes do, queued with the others),
   titled with the reputation's name; the text is the new title, then its description
-  (the setting `sRepTitlePos<n>Neg<m>Desc` where the load order has it, else NVForever's
-  own); a Vault Boy face 100 × 100 at the left (the message menu file's icon place); one
-  button, the setting `sOk`. The title is the setting `sRepTitlePos<n>Neg<m>` where the
-  load order has it (a localized master holds them), else NVForever's own word in the
-  chosen language (`nvf-play` reputation.rs `TITLES`, `DESCRIPTIONS`) [design, #2982].
-  The levels' words in those names are `None`, `One`, `Two`, `Three` [observed: a
-  Brazilian Portuguese translation's game-setting list (NVSD string files, read-only)
-  names all sixteen titles and sixteen descriptions so, at the built-in settings'
-  FormIDs 000C06 to 000C23; `sRepTitlePosTwoNegThreeDesc` is the one FalloutNV.esm
-  holds]. The face is
+  (the setting `sRepTitlePos<n>Neg<m>Desc` where the load order has it [hypothesis: the
+  pattern of the one setting], else NVForever's own); a Vault Boy face 100 × 100 at the
+  left (the message menu file's icon place); one button, the setting `sOk`. The titles
+  and the other descriptions are NVForever's own words (`nvf-play` reputation.rs
+  `TITLES`, `DESCRIPTIONS`) [design, #2982]. The face is
   `glow_message_vaultboy_very_happy` when fame's level is above infamy's and
   `glow_message_vaultboy_sad` when below [observed: fame 2 alone, infamy 3 alone];
   `glow_message_vaultboy_neutral` when equal [hypothesis]. `UIRepGood` plays when fame

@@ -205,6 +205,8 @@ pub fn for_steam_language(name: &str) -> Option<(CodePage, Option<&'static str>)
         "french" => (CodePage::Windows1252, Some("fr")),
         "italian" => (CodePage::Windows1252, Some("it")),
         "spanish" | "latam" => (CodePage::Windows1252, Some("es")),
+        // [documented: Steamworks "Languages Supported on Steam", API code `brazilian`,
+        // https://partner.steamgames.com/doc/store/localization/languages]
         "brazilian" => (CodePage::Windows1252, Some("pt-br")),
         "russian" => (CodePage::Windows1251, Some("ru")),
         "polish" | "czech" | "hungarian" => (CodePage::Windows1250, None),
