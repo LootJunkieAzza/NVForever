@@ -437,7 +437,7 @@ trait overrides read back by `GetWaterTrait`.
   look input (mouse, right stick) turns the view, NVForever writes that input's turn in
   the engine's last frame: the first variable the turn about Z (growing to the right), the
   second the turn about X (growing looking down), in radians; a script's own SetAngle is
-  not in it [hypothesis: no capture of a moving camera yet. The order and the signs are
+  not in it [hypothesis: no capture of a moving camera yet (observer check 7494-get-camera-movement-while-turning). The order and the signs are
   read from a recoil mod's script, which adds the first value up against its horizontal
   recoil and the second against its vertical one, and takes a turn of the recoil's own
   sign as the player "following" it; the unit from its thresholds, 0.008 and 0.011 summed
