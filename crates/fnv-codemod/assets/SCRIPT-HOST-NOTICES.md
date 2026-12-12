@@ -30,9 +30,9 @@ and archive commands in the verified build logs, against the SDK sysroot.
 The shipped `luau_host.wasm` was built for `wasm32-wasip2` with Rust
 1.100.1 and WASI SDK 34.0. It contains 2,175,019 bytes (SHA-256
 `048db91687d0abab1ab5ada12943492ef795c4cd1c7057fd79506fa7ca015961`).
-Two independent Linux builds produced these same bytes, the
-[upstream PR run](https://github.com/LootJunkieAzza/NVForever/actions/runs/48993906327) and the
-[fork reproduction](https://github.com/jojokengly/NVForever/actions/runs/48994933324).
+Two independent Linux builds produced identical bytes. See the upstream run
+<https://github.com/LootJunkieAzza/NVForever/actions/runs/48993906327> and the fork reproduction
+<https://github.com/jojokengly/NVForever/actions/runs/48994933324>.
 The object-section observations below describe the earlier verified build.
 
 The [Apache-2.0 text](../../nvforever-codemod/LICENSE-APACHE) and the
