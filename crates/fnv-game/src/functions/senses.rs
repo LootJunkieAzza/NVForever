@@ -458,6 +458,18 @@ impl Game<'_> {
     /// to fight unless its package goes on during combat ("Continue During Combat")
     /// [hypothesis]. A teammate following the player sneaks while the player does
     /// [documented: GECK wiki SetPlayerTeammate].
+    /// Whether the owner of a detection event sneaks, for those who hear it: the player
+    /// by its own sneak state (`player_sneaking`, which [`Game::sneaks`] does not answer),
+    /// any other actor by [`Game::sneaks`] [design, #7363: an NPC's event is measured as
+    /// the player's is].
+    pub fn event_owner_sneaks(&self, owner: FormId, player_sneaking: bool) -> bool {
+        if owner == FormId::PLAYER_REF {
+            player_sneaking
+        } else {
+            self.sneaks(owner)
+        }
+    }
+
     pub fn sneaks(&self, actor: FormId) -> bool {
         if actor == FormId::PLAYER_REF || self.extra.get(&actor).is_some_and(|e| e.dead) {
             return false;

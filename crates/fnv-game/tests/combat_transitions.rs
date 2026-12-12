@@ -675,6 +675,42 @@ fn an_alarmer_that_heard_an_event_stays_in_its_partys_search_past_the_event_sett
 }
 
 #[test]
+fn an_actor_with_its_ai_off_hears_no_event() {
+    // #7363: SetActorsAI 0, "will not process packages, detection, Havok or animation"
+    // [documented: GECK wiki SetActorsAI]: a shot it would hear leaves it Normal.
+    use fnv_game::awareness::{DetectionEvent, EventType};
+    let f = fixture_with_gmsts(&[]);
+    let mut g = game(&f);
+    let (actor, player) = (FormId(RAIDER_REF), FormId::PLAYER_REF);
+    let shot = DetectionEvent { owner: player, at: [2000.0, 0.0, 0.0], level: 50.0, kind: EventType::Bullet };
+    let heard = Detection { value: -10.0, band: Band::Noticed, ..Detection::default() };
+    g.extra.entry(actor).or_default().ai_off = true;
+    assert!(!g.hear_event(actor, &shot, &heard));
+    g.settle_awareness();
+    assert_eq!(g.awareness.state(actor), State::Normal);
+    // AI back on: it hears it.
+    g.extra.entry(actor).or_default().ai_off = false;
+    assert!(g.hear_event(actor, &shot, &heard));
+    // ToggleActorsAI (`tai`) turns everyone's off.
+    g.toggles.actors_ai_off = true;
+    assert!(!g.hear_event(actor, &shot, &heard));
+}
+
+#[test]
+fn an_events_owner_sneaks_by_its_own_state() {
+    // #7363 [design]: a sneaking NPC's event is measured as sneaking, as the player's is;
+    // the player by its own sneak state (`Game::sneaks` does not answer for it).
+    let f = fixture_with_gmsts(&[]);
+    let mut g = game(&f);
+    let npc = FormId(RAIDER_REF);
+    assert!(g.event_owner_sneaks(FormId::PLAYER_REF, true));
+    assert!(!g.event_owner_sneaks(FormId::PLAYER_REF, false));
+    assert!(!g.event_owner_sneaks(npc, true), "the player's sneaking is not the NPC's");
+    g.extra.entry(npc).or_default().force_sneak = true;
+    assert!(g.event_owner_sneaks(npc, false));
+}
+
+#[test]
 fn alert_quick_drop_reads_gmsts_and_leaves_lost_searches_alone() {
     use fnv_game::awareness::Timers;
     let (actor, player) = (FormId(RAIDER_REF), FormId::PLAYER_REF);

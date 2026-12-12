@@ -263,6 +263,15 @@ watcher 91 in all five pairs (FAIL).
   would not act aggressively toward its owner, or if they are already in Combat; one that
   detects it (above −20) becomes Alert, and an Alert one adds the owner to its target list
   [documented: Category:Detection].
+- An actor whose AI is off (SetActorsAI 0) "will not process packages, detection, Havok
+  or animation" [documented: GECK wiki SetActorsAI]: it hears no event either.
+- The event is measured with its owner's sneak state, an NPC's as the player's
+  [hypothesis: the pages name no exception for NPC owners].
+- Where the search goes [documented: GECK wiki Combat Search]: an event only almost
+  detected (−20..0) is searched for midway between the actor and the event, and every new
+  event re-centres that search; an event detected above 0 is searched for at the event
+  itself, and only a new event also detected above 0 re-centres it (an almost-detected one
+  is ignored meanwhile).
 - Without an event, an Alert actor re-centres its search on an enemy that stays within
   the alert band after each full search, and an actor hit by an unseen enemy searches
   anyway and finishes one full search before leaving combat [documented].

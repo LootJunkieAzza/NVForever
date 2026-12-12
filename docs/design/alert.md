@@ -166,7 +166,14 @@ docs/spec-notes/crime-karma.md); the player's reputation does not.
   owner's Pair (its sneak when it sneaks), the distance to the event, the line of sight
   to it (for the sound's falloff), no visual term [hypothesis: an event is heard]. Above
   −20 an actor that would attack the owner and is not in Combat is alarmed at the
-  event's place [documented].
+  event's place [documented]. Actors with their AI off (SetActorsAI 0, `tai`) hear none
+  (`Game::hear_event` and the engine's hearer loop) [documented: GECK wiki SetActorsAI].
+  The owner's sneak is its own: the player's sneak state, an NPC's `Game::sneaks`
+  (`Game::event_owner_sneaks`, #7363) [design]. The search about an event detected −20..0
+  goes midway between the actor and it, about one above 0 to the event
+  (`fnv_ai` alert.rs `search_centre`); while an event alarm above 0 is active, a −20..0
+  event of any owner or kind is ignored (`Awareness::alarm`) [documented: GECK wiki Combat
+  Search].
 - Raised by: CreateDetectionEvent (at the calling reference); every impact, at its IPCT's
   sound level, else the firing weapon's (100 / 50 / 10); every projectile in flight, once
   a measurement where it is, at its PROJ's level; every explosion with a known cause, at
