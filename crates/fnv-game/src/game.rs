@@ -2675,6 +2675,11 @@ pub struct Game<'a> {
     /// dismemberment ([`Game::run_held_deaths`]; only with
     /// `GameConfig::resolve_scripted_dismemberment`).
     held_deaths: Vec<(FormId, Option<FormId>)>,
+    /// Actors dying: dead, their OnDeath waiting for fDyingTimer to run out and for a
+    /// SayTo line they were saying to end, with their killers and the seconds left
+    /// ([`Game::on_death`], [`Game::tick_dying`]; #7372). Saved
+    /// (`GameSnapshot::dying`).
+    pub(crate) dying: Vec<(FormId, Option<FormId>, f64)>,
     /// An NPC or creature leveled list changed during a script run, and the placed actors'
     /// inventory sources have not been worked out again since
     /// ([`Game::refresh_actor_inventory_sources`]). The refresh walks every placed actor,
@@ -2967,6 +2972,10 @@ pub struct GameSnapshot {
     pub say_to_unsaid: Vec<(FormId, FormId)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub queued_ref_events: Vec<(FormId, u16, Option<FormId>)>,
+    /// Actors still dying, their OnDeath to come: with their killers and the seconds of
+    /// fDyingTimer left ([`Game::is_dying`], #7372).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dying: Vec<(FormId, Option<FormId>, f64)>,
     /// Scripted doors whose open flag changed since [`Game::watch_doors`] last saw them:
     /// the flag it saw. Doors it saw as they stand are left out (a door first seen after
     /// a load is taken as it stands, which is the same).
@@ -3862,6 +3871,7 @@ impl<'a> Game<'a> {
             action_refs: Default::default(),
             deferred_deaths: Vec::new(),
             held_deaths: Vec::new(),
+            dying: Vec::new(),
             actor_sources_stale: false,
             #[cfg(test)]
             actor_source_walks: 0,
@@ -6407,8 +6417,9 @@ impl<'a> Game<'a> {
     /// FalloutNV.esm, CookCookScript 0x000F81BB, FiendVioletScript 0x000F81B9,
     /// FiendDriverNephiScript 0x000F81BA; #7230]. In the original the OnDeath event came
     /// fDyingTimer (2 s) after the death (npc-behaviour-compare.md §16.3), long after the
-    /// hit's dismemberment [hypothesis: that the roll comes before OnDeath; the 2 s
-    /// delay itself is not made here]. The next frame's [`Game::tick`] runs any left.
+    /// hit's dismemberment [hypothesis: that the roll comes before OnDeath]; with a dying
+    /// timer, [`Game::on_death`] starts it here and the block runs when it is over
+    /// ([`Game::tick_dying`], #7372). The next frame's [`Game::tick`] runs any left.
     pub fn run_held_deaths(&mut self) {
         while !self.held_deaths.is_empty() {
             for (r, killer) in std::mem::take(&mut self.held_deaths) {
@@ -6511,6 +6522,8 @@ impl<'a> Game<'a> {
         self.frame += 1;
         // A death from a hit whose dismemberment roll did not come in its frame.
         self.run_held_deaths();
+        // OnDeath of the actors whose dying is over (#7372).
+        self.tick_dying(self.cfg.frame_seconds);
         self.sync_knvse_ini();
         self.expire_temp_refs();
         self.sync_player_level();
@@ -8133,9 +8146,9 @@ impl<'a> Game<'a> {
         let mut lines = Vec::new();
         for s in self.speech.iter_mut().filter(|s| !s.remote && only.is_none_or(|o| o == s.speaker)) {
             s.remaining -= dt;
-            lines.push((s.speaker, s.info, s.place(), s.topic, s.remaining <= 1e-9, s.goodbye_at_player()));
+            lines.push((s.speaker, s.info, s.place(), s.topic, s.remaining <= 1e-9, s.goodbye_at_player(), s.say_to));
         }
-        for (speaker, info, place, topic, over, goodbye) in lines {
+        for (speaker, info, place, topic, over, goodbye, say_to) in lines {
             // A Goodbye greeting at the player whose speaker is drawn into a fight
             // (`State::Combat`, #883) ends at once as if said to the end (`Game::cut_line`,
             // `Game::greets_player`) [owner statement 2026-10-27: "skip to the end of the
@@ -8145,7 +8158,8 @@ impl<'a> Game<'a> {
             // Goodbye greeting started while searching is heard rather than discarded in
             // the same frame [hypothesis: a searching NPC can be talked to].
             let fights = goodbye && self.awareness.state(speaker) == crate::awareness::State::Combat;
-            if !self.may_speak(speaker, place, topic, death) {
+            // A SayTo line goes on while its speaker is dying (`Game::keeps_saying`, #7372).
+            if !self.may_speak(speaker, place, topic, death) && !(say_to && self.keeps_saying(speaker)) {
                 cut.push(speaker);
             } else if over || fights {
                 ended.push((speaker, info));
@@ -10129,6 +10143,7 @@ impl<'a> Game<'a> {
             tutorial: self.tutorial.clone(),
             say_to_unsaid: self.say_to_unsaid.clone(),
             queued_ref_events: self.queued_ref_events.clone(),
+            dying: self.dying.clone(),
             door_open_seen: self.door_open_seen.iter().filter(|&(&r, &seen)| self.world.peek(r).is_some_and(|s| s.open != seen)).map(|(&r, &seen)| (r, seen)).collect(),
             awareness: self.awareness.actors.iter().filter(|(_, a)| a.state.in_combat() || !a.targets.is_empty() || !a.alarms.is_empty() || a.fighting.is_some()).map(|(&r, a)| {
                 // `scripted` is kept as `scripted_combat` below.
@@ -10260,6 +10275,7 @@ impl<'a> Game<'a> {
         g.tutorial = s.tutorial.clone();
         g.say_to_unsaid = s.say_to_unsaid.clone();
         g.queued_ref_events = s.queued_ref_events.clone();
+        g.dying = s.dying.clone();
         g.door_open_seen = s.door_open_seen.clone();
         g.pp_restore_instances(&s.form_instances);
         g.anims.restore_asked(s.object_groups.clone());
