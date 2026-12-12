@@ -6482,7 +6482,7 @@ pub(crate) mod tests {
         });
         graph.place_doors(|door| refs.get(FormId(door)).map(|p| p.pos));
         let mut nav = NavState::build(&empty_world_data(), &[], 100.0, false, false, false).unwrap();
-        nav.graph = graph;
+        nav.graph = graph.into();
 
         let mut streamer = Streamer {
             radius: 2, loaded: default(), fades: default(), fade_secs: 0.0,
