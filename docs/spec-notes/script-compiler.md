@@ -30,30 +30,11 @@ grammar.
   as written [observed: scripts.md §2.3].
 - Lines over 512 characters get a warning [documented: Inline Expression]. The editor's
   behaviour on them is not observed.
-- Wrapped double-quoted strings are an NVForever repair, not an observed
-  editor rule [design: `lex::lines` joins a still-open `"…"` over a line
-  break, up to eight following lines, and keeps the embedded `\n` in the
-  `Str` token that `tokens`/`xtokens` then read; whether the original
-  editor or game compiler admits, truncates or rewrites such a literal is
-  unverified [hypothesis: see the capture plan for #6758]]. The join is
-  attempted only when the opening physical line (after `/* … */` removal)
-  contains no `;` anywhere and its comment-stripped, trimmed text has an
-  odd `"` count. Scanning stops without joining at the first following
-  line whose comment-stripped text has an even, non-zero `"` count, at a
-  following line containing `;` when that line does not already close the
-  string, or at a following line whose first word is `end`, `endif`,
-  `else` or `elseif` (case-insensitive). A following line with an odd
-  `"` count closes the join; each joined physical line contributes `\n`
-  plus its comment-stripped text with trailing whitespace removed (the
-  opening line is also trimmed at the start), and the joined unit keeps
-  the opening line's number. If no closing line is found within eight
-  following lines, the opening line is emitted unchanged, so an
-  unterminated string still runs to end-of-line in the tokenizer and the
-  existing `mismatched_quotes` error still applies on the extender-
-  grammar lines that check for it (`gen.rs`); joined continuation lines
-  are consumed by the opening unit and are not separately checked against
-  the 512-character line warning above. No shipped source is claimed to
-  use this form.
+
+- The regression in `tests/compile/quoted_lines.rs` covers the physical line
+  boundary for `SetUIString` (#6746). A later quote cannot repair a missing
+  quote on the call line. The test checks the existing `mismatched_quotes`
+  diagnostic for both LF and CRLF input.
 
 ## 2. Statements (`parse`, `gen`)
 

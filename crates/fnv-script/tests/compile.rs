@@ -6,6 +6,8 @@
 mod inline_surplus_operands;
 #[path = "compile/extender_params.rs"]
 mod extender_params;
+#[path = "compile/quoted_lines.rs"]
+mod quoted_lines;
 
 use fnv_script::compile::{compile, Compiled, Env, FormInfo, Seed, PLAYER};
 use fnv_script::unit::RefSlot;
@@ -2561,36 +2563,6 @@ fn aim_anim_group_names_have_documented_codes() {
         let Stmt::Eval { expr: XExpr::Call { call } } = &body(&p)[0] else { panic!("{:?}", body(&p)[0]) };
         assert_eq!(x(&call.args[3]), format!("#{code}"), "{group}");
     }
-}
-
-#[test]
-fn multiline_quoted_string_joins_closing_line_without_hiding_unclosed_quotes() {
-    let t = table();
-    // Valid multi-line string (closing quote on next line) compiles cleanly and keeps the newline.
-    let ok = compile(
-        "scn ExampleScript\nbegin Function {}\nSetUIString \"ExampleMenu/Panel/*:9/string\" \"Line one.\n\"\nend",
-        &t,
-        &World,
-        None,
-    );
-    assert_eq!(ok.errors().count(), 0, "{:?}", ok.diags);
-    let (_, p) = build("begin Function {}\nSetUIString \"ExampleMenu/Panel/*:9/string\" \"Line one.\n\"\nend");
-    let Stmt::Eval { expr: XExpr::Call { call } } = &body(&p)[0] else { panic!("{:?}", body(&p)[0]) };
-    assert_eq!(x(&call.args[1]), "\"Line one.\\n\"");
-
-    // Genuinely unclosed quote before `end` or another quoted statement still fails.
-    let bad_end = compile("scn ExampleScript\nstring_var s\nbegin GameMode\nlet s := \"unclosed\nend", &t, &World, None);
-    let kinds_end: Vec<&str> = bad_end.errors().map(|d| d.kind).collect();
-    assert!(kinds_end.contains(&"mismatched_quotes"), "{kinds_end:?}");
-
-    let bad_next = compile(
-        "scn ExampleScript\nstring_var s\nbegin GameMode\nlet s := \"unclosed\nSetUIString \"a\" \"b\"\nend",
-        &t,
-        &World,
-        None,
-    );
-    let kinds_next: Vec<&str> = bad_next.errors().map(|d| d.kind).collect();
-    assert!(kinds_next.contains(&"mismatched_quotes"), "{kinds_next:?}");
 }
 
 #[test]
