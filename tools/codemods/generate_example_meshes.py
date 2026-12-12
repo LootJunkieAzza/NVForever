@@ -344,6 +344,188 @@ def make_automaton():
     glb.extend(bin_buf)
     return bytes(glb)
 
+# --- Cyberware core showcase mesh (original procedural generator). ---
+def make_cyberware():
+
+
+    def _cyberware_box(cx, cy, cz, sx, sy, sz):
+        hx, hy, hz = sx*0.5, sy*0.5, sz*0.5
+        faces = [
+            ((0,0,1),  [(-hx,-hy,hz),(hx,-hy,hz),(hx,hy,hz),(-hx,hy,hz)]),
+            ((0,0,-1), [(hx,-hy,-hz),(-hx,-hy,-hz),(-hx,hy,-hz),(hx,hy,-hz)]),
+            ((1,0,0),  [(hx,-hy,hz),(hx,-hy,-hz),(hx,hy,-hz),(hx,hy,hz)]),
+            ((-1,0,0), [(-hx,-hy,-hz),(-hx,-hy,hz),(-hx,hy,hz),(-hx,hy,-hz)]),
+            ((0,1,0),  [(-hx,hy,hz),(hx,hy,hz),(hx,hy,-hz),(-hx,hy,-hz)]),
+            ((0,-1,0), [(-hx,-hy,-hz),(hx,-hy,-hz),(hx,-hy,hz),(-hx,-hy,hz)]),
+        ]
+        pos, nrm, idx = [], [], []
+        for n, verts in faces:
+            base = len(pos)
+            for vx, vy, vz in verts:
+                pos.append((cx+vx, cy+vy, cz+vz))
+                nrm.append(n)
+            idx.extend([base, base+1, base+2, base, base+2, base+3])
+        return pos, nrm, idx
+
+    def _cyberware_octa_prism(cx, cy, cz, r_bot, r_top, h, segs=12):
+        pos, nrm, idx = [], [], []
+        y0, y1 = cy - h*0.5, cy + h*0.5
+        for i in range(segs):
+            a0 = 2*math.pi*i/segs
+            a1 = 2*math.pi*(i+1)/segs
+            am = 0.5*(a0+a1)
+            nx, nz = math.cos(am), math.sin(am)
+            base = len(pos)
+            verts = [
+                (cx + r_bot*math.cos(a0), y0, cz + r_bot*math.sin(a0)),
+                (cx + r_bot*math.cos(a1), y0, cz + r_bot*math.sin(a1)),
+                (cx + r_top*math.cos(a1), y1, cz + r_top*math.sin(a1)),
+                (cx + r_top*math.cos(a0), y1, cz + r_top*math.sin(a0)),
+            ]
+            for v in verts:
+                pos.append(v); nrm.append((nx, 0.0, nz))
+            idx.extend([base, base+1, base+2, base, base+2, base+3])
+        # Top & bottom caps
+        for cap_y, cap_r, ny, rev in [(y1, r_top, 1.0, False), (y0, r_bot, -1.0, True)]:
+            c_idx = len(pos)
+            pos.append((cx, cap_y, cz)); nrm.append((0.0, ny, 0.0))
+            ring_start = len(pos)
+            for i in range(segs):
+                a = 2*math.pi*i/segs
+                pos.append((cx + cap_r*math.cos(a), cap_y, cz + cap_r*math.sin(a)))
+                nrm.append((0.0, ny, 0.0))
+            for i in range(segs):
+                j = (i+1)%segs
+                if rev:
+                    idx.extend([c_idx, ring_start+i, ring_start+j])
+                else:
+                    idx.extend([c_idx, ring_start+j, ring_start+i])
+        return pos, nrm, idx
+
+    def _cyberware_sphere(cx, cy, cz, r, rings=10, segs=16):
+        pos, nrm, idx = [], [], []
+        for iy in range(rings+1):
+            v = iy / rings
+            phi = math.pi * v
+            for ix in range(segs+1):
+                u = ix / segs
+                theta = 2*math.pi * u
+                nx = math.sin(phi)*math.cos(theta)
+                ny = math.cos(phi)
+                nz = math.sin(phi)*math.sin(theta)
+                pos.append((cx+r*nx, cy+r*ny, cz+r*nz))
+                nrm.append((nx, ny, nz))
+        stride = segs + 1
+        for iy in range(rings):
+            for ix in range(segs):
+                a = iy*stride + ix
+                b = a + 1
+                c = a + stride
+                d = c + 1
+                idx.extend([a, c, b, b, c, d])
+        return pos, nrm, idx
+
+    def _cyberware_merge(parts):
+        pos, nrm, idx = [], [], []
+        for p, n, i in parts:
+            base = len(pos)
+            pos.extend(p); nrm.extend(n)
+            idx.extend([x+base for x in i])
+        return pos, nrm, idx
+
+    # Material 0: Brushed Titanium Chassis
+    titanium = _cyberware_merge([
+        _cyberware_octa_prism(0, -0.78, 0, 0.72, 0.62, 0.16, 12),   # Pedestal base
+        _cyberware_octa_prism(0, -0.58, 0, 0.48, 0.56, 0.28, 8),    # Lower torso mount
+        _cyberware_box(0, -0.18, 0, 0.92, 0.52, 0.46),              # Armored chest
+        _cyberware_box(-0.56, -0.12, 0, 0.26, 0.36, 0.42),          # Left pauldron
+        _cyberware_box( 0.56, -0.12, 0, 0.26, 0.36, 0.42),          # Right pauldron
+        _cyberware_octa_prism(0, 0.22, 0, 0.22, 0.20, 0.26, 10),    # Neck column
+        _cyberware_box(0, 0.56, 0, 0.44, 0.46, 0.48),               # Cybernetic head
+        _cyberware_box(0, 0.82, -0.04, 0.14, 0.14, 0.36),           # Crest fin
+    ])
+
+    # Material 1: Glowing Cyan Neuro-Core & Visor
+    cyan_glow = _cyberware_merge([
+        _cyberware_sphere(0, -0.12, 0.22, 0.16, 10, 16),            # Chest neuro core orb
+        _cyberware_box(0, 0.58, 0.24, 0.38, 0.10, 0.06),            # Optical visor strip
+        _cyberware_octa_prism(0, -0.70, 0, 0.66, 0.66, 0.04, 16),   # Base cyan light ring
+    ])
+
+    # Material 2: Amber Gold Trim & Accent Rings
+    amber_gold = _cyberware_merge([
+        _cyberware_octa_prism(0, -0.12, 0.22, 0.22, 0.22, 0.06, 12), # Core housing bezel
+        _cyberware_box(-0.56, 0.08, 0.0, 0.28, 0.05, 0.44),          # Left shoulder amber trim
+        _cyberware_box( 0.56, 0.08, 0.0, 0.28, 0.05, 0.44),          # Right shoulder amber trim
+        _cyberware_box(-0.24, 0.56, 0.0, 0.06, 0.16, 0.16),          # Left ear sensor
+        _cyberware_box( 0.24, 0.56, 0.0, 0.06, 0.16, 0.16),          # Right ear sensor
+    ])
+
+    bin_buf = bytearray()
+    buffer_views = []
+    accessors = []
+    primitives = []
+
+    def _cyberware_add_chunk(data, target=None):
+        while len(bin_buf) % 4 != 0:
+            bin_buf.append(0)
+        offset = len(bin_buf)
+        bin_buf.extend(data)
+        bv = {"buffer": 0, "byteOffset": offset, "byteLength": len(data)}
+        if target is not None:
+            bv["target"] = target
+        idx = len(buffer_views)
+        buffer_views.append(bv)
+        return idx
+
+    for mat_idx, (pos, nrm, idx) in enumerate([titanium, cyan_glow, amber_gold]):
+        p_bytes = b"".join(struct.pack("<fff", *v) for v in pos)
+        n_bytes = b"".join(struct.pack("<fff", *v) for v in nrm)
+        i_bytes = b"".join(struct.pack("<H", x) for x in idx)
+        p_bv = _cyberware_add_chunk(p_bytes, 34962)
+        n_bv = _cyberware_add_chunk(n_bytes, 34962)
+        i_bv = _cyberware_add_chunk(i_bytes, 34963)
+        pmin = [min(v[k] for v in pos) for k in range(3)]
+        pmax = [max(v[k] for v in pos) for k in range(3)]
+        p_acc = len(accessors)
+        accessors.append({"bufferView": p_bv, "componentType": 5126, "count": len(pos), "type": "VEC3", "min": pmin, "max": pmax})
+        n_acc = len(accessors)
+        accessors.append({"bufferView": n_bv, "componentType": 5126, "count": len(nrm), "type": "VEC3"})
+        i_acc = len(accessors)
+        accessors.append({"bufferView": i_bv, "componentType": 5123, "count": len(idx), "type": "SCALAR"})
+        primitives.append({"attributes": {"POSITION": p_acc, "NORMAL": n_acc}, "indices": i_acc, "material": mat_idx})
+
+    gltf = {
+        "asset": {"version": "2.0", "generator": "NVForever Cyberware Core"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"name": "CyberwareCore", "mesh": 0}],
+        "meshes": [{"name": "CyberwareCoreMesh", "primitives": primitives}],
+        "materials": [
+            {"name": "TitaniumChassis", "pbrMetallicRoughness": {"baseColorFactor": [0.36, 0.42, 0.50, 1.0], "metallicFactor": 0.78, "roughnessFactor": 0.28}},
+            {"name": "CyanNeuroCore", "pbrMetallicRoughness": {"baseColorFactor": [0.18, 0.90, 1.0, 1.0], "metallicFactor": 0.2, "roughnessFactor": 0.2}, "emissiveFactor": [0.15, 0.85, 1.0]},
+            {"name": "AmberTrim", "pbrMetallicRoughness": {"baseColorFactor": [0.96, 0.68, 0.20, 1.0], "metallicFactor": 0.85, "roughnessFactor": 0.25}, "emissiveFactor": [0.45, 0.26, 0.04]},
+        ],
+        "buffers": [{"byteLength": len(bin_buf)}],
+        "bufferViews": buffer_views,
+        "accessors": accessors,
+    }
+
+    jb_bytes = json.dumps(gltf, separators=(",", ":")).encode("utf-8")
+    while len(jb_bytes) % 4 != 0:
+        jb_bytes += b" "
+    while len(bin_buf) % 4 != 0:
+        bin_buf.append(0)
+
+    total_len = 12 + 8 + len(jb_bytes) + 8 + len(bin_buf)
+    glb = bytearray()
+    glb.extend(struct.pack("<3I", 0x46546C67, 2, total_len))
+    glb.extend(struct.pack("<2I", len(jb_bytes), 0x4E4F534A))
+    glb.extend(jb_bytes)
+    glb.extend(struct.pack("<2I", len(bin_buf), 0x004E4942))
+    glb.extend(bin_buf)
+    return bytes(glb)
+
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--output-root',type=Path,required=True);args=parser.parse_args()
     assets={
@@ -354,6 +536,7 @@ def main():
         path=args.output_root/relative;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(make(parts,color))
     special = {
       'automaton-rig-showcase/assets/automaton.glb': make_automaton(),
+      'cyberware-loadout-ui/assets/cyberware_core.glb': make_cyberware(),
     }
     for relative, data in special.items():
         path=args.output_root/relative;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(data)

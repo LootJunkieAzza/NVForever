@@ -164,6 +164,16 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
         "Load skinned glTF rigs, procedural IK targets, and active physics ragdoll blends",
         &["anim-ik"],
     ),
+    v03(
+        "ui.menus",
+        "Open interactive custom UI panels, controls, inventory grids, and 3D model previews",
+        &["ui-menus"],
+    ),
+    v03(
+        "world.sim",
+        "Run off-screen A-Life simulation agents and spatial audio reverb/occlusion zones",
+        &["world-sim"],
+    ),
 ];
 
 /// Look up a token regardless of API version.
@@ -248,6 +258,8 @@ const V03_GATED: &[&str] = &[
     "render-fx",
     "mod-interop",
     "anim-ik",
+    "ui-menus",
+    "world-sim",
     "events-v03",
 ];
 
@@ -362,6 +374,8 @@ pub(crate) fn import_permission(interface: &str, function: Option<&str>) -> Opti
             _ => Some("interop.call"),
         },
         "anim-ik" => Some("anim.rig"),
+        "ui-menus" => Some("ui.menus"),
+        "world-sim" => Some("world.sim"),
         "events-v03" => Some("events"),
         _ => None,
     }
@@ -403,9 +417,11 @@ mod tests {
                 "interop.export",
                 "interop.call",
                 "anim.rig",
+                "ui.menus",
+                "world.sim",
             ]
         );
-        assert_eq!(tokens(ApiVersion::V03).count(), 29);
+        assert_eq!(tokens(ApiVersion::V03).count(), 31);
         let mut unique: Vec<_> = CAPABILITIES.iter().map(|c| c.token).collect();
         unique.sort_unstable();
         unique.dedup();
@@ -446,6 +462,12 @@ mod tests {
         let ar_err = validate_permission(ApiVersion::V02, "anim.rig").unwrap_err();
         assert!(ar_err.to_string().contains("requires api = \"0.3\""));
         validate_permission(ApiVersion::V03, "anim.rig").unwrap();
+        let um_err = validate_permission(ApiVersion::V02, "ui.menus").unwrap_err();
+        assert!(um_err.to_string().contains("requires api = \"0.3\""));
+        validate_permission(ApiVersion::V03, "ui.menus").unwrap();
+        let ws_err = validate_permission(ApiVersion::V02, "world.sim").unwrap_err();
+        assert!(ws_err.to_string().contains("requires api = \"0.3\""));
+        validate_permission(ApiVersion::V03, "world.sim").unwrap();
         assert!(validate_permission(ApiVersion::V03, "net.http")
             .unwrap_err()
             .to_string()
