@@ -199,14 +199,9 @@ fn remove_all_items_now(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, Stri
             if to == FormId::PLAYER_REF && !g.coop_guest && g.coop_checkpoint_holds.remove(&from) {
                 g.coop_checkpoints.push((from, -1, None, true));
             }
-            // Co-op: the player's whole gear put away (Dead Money's bunker trap, SCPT
-            // 0x0100C59E `player.RemoveAllItems` into 0x0100EFCC): every guest
-            // hands over its own the same, and gets it back when the container gives the
-            // host's back (above) [design: the script names the player only; each player].
-            if from == FormId::PLAYER_REF && to != FormId::PLAYER_REF && !g.coop_guest && g.coop_effects.is_some() {
-                g.coop_checkpoints.push((to, -1, None, false));
-                g.coop_checkpoint_holds.insert(to);
-            }
+            // Dead Money's whole-gear strip (the bunker trap's script, `player.RemoveAllItems`
+            // into a container found by scanning the data) is not a weapon check: it makes no party and no
+            // guest hand-over (`fnv_game::coop::is_typed_weapon_check`); the guests' gear is their own story's.
             let moved = g.world.transfer_all_owned(from, to, keep_owner).map_err(|e| e.to_string())?;
             for &(item, count) in &moved {
                 g.emit(EventKind::ItemAdded { to, item, count, silent });
@@ -222,6 +217,7 @@ fn remove_all_items_now(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, Stri
     for (to, item) in added {
         g.item_event(to, item, event::ON_ADD, Some(Value::Ref(to.0)));
     }
+    own_checkpoint_back(g, from, a.opt_form(0));
     none()
 }
 
@@ -464,7 +460,7 @@ fn remove_all_typed_items_now(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value
     if code != 0 {
         // Co-op: the player's things put away by type (a checkpoint's container) are put
         // away for the guests too.
-        if let Some(to) = to.filter(|_| from == FormId::PLAYER_REF && !g.coop_guest) {
+        if let Some(to) = to.filter(|_| from == FormId::PLAYER_REF && !g.coop_guest && crate::coop::is_typed_weapon_check(code)) {
             g.coop_checkpoints.push((to, code, except_list, false));
             g.coop_checkpoint_holds.insert(to);
         }
@@ -478,7 +474,21 @@ fn remove_all_typed_items_now(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value
     let except = except_list.map(|l| super::refs::list_members(g, l)).unwrap_or_default();
     let how = RemoveAll { to, retain: a.num_or(1, 0.0) != 0.0, silent: hide_flag(a, 2), code, except, quest_items: false, unplayable: false };
     remove_all(g, from, &how)?;
+    own_checkpoint_back(g, from, to);
     none()
+}
+
+/// A checkpoint giving the player's things back in a game that is no guest's (its own world's
+/// way out, as Dead Money's return trigger, SCPT 0x01013FB4, after a solo load that kept the
+/// strip, `Game::coop_strip_kept_on_solo_load`): what this player handed over to it as a guest
+/// is held by the game, not in the container, so it comes back with the container's own, and
+/// nobody is soft-locked without their gear [design, owner 2026-12-09: strip kept on a solo
+/// load only with shared progression at that quest state, so nobody is soft-locked].
+fn own_checkpoint_back(g: &mut Game, from: FormId, to: Option<FormId>) {
+    if to == Some(FormId::PLAYER_REF) && !g.coop_guest && g.coop_checked.contains_key(&from) {
+        let n = g.coop_check_out(from);
+        tracing::info!("co-op: the checkpoint {from} gives this player's own back at its way out: {n} item(s)");
+    }
 }
 
 /// What RemoveAllTypedItems and ShowOff's RemoveAllItemsShowOff take: the target, the

@@ -700,7 +700,10 @@ impl crate::game::GameSnapshot {
         }
         Character::of(&now.player).put_on(&mut self.player);
         // The checkpoints' records go with the inventory they were taken from:
-        // a guest saved inside the Sierra Madre has its items back at the way out.
+        // a guest saved inside the Sierra Madre has its items back at the way out
+        // (a solo load of that save keeps them held only with shared progression at that
+        // quest state, `Game::coop_strip_kept_on_solo_load`, else gives them back; a real
+        // leave from a host's game gives them back before its save: `Game::coop_check_out_all`).
         self.coop_checked = now.coop_checked.clone();
         self.coop_checkpoint_gear = now.coop_checkpoint_gear.clone();
         // The player's effects as they are now, numbered after this game's own.
@@ -1359,6 +1362,16 @@ fn story_speakers(data: &GameData) -> std::collections::HashMap<FormId, Vec<Form
     out
 }
 
+/// The form-type code of a weapon (the casinos' and the Fort's weapon checks).
+pub const WEAPON_TYPE: i32 = 40;
+
+/// Whether a `RemoveAllTypedItems` type code is a weapon check's hand-over, the only kind
+/// the guests answer with the host: weapons. Not -1 (everything: Dead Money's whole-gear
+/// strip), 0, nor another type (a mod's ammo or aid sorter).
+pub fn is_typed_weapon_check(code: i32) -> bool {
+    code == WEAPON_TYPE
+}
+
 /// A co-op guest at the host's checkpoint (observed: buckallobill, in game, FNV 1.4.0.525; `Game::coop_checked`):
 /// a Strip casino's weapon check took the host's player's weapons into a container, all
 /// but those in an exception list (the guard's dialogue result, `RemoveAllTypedItems`
@@ -1382,12 +1395,16 @@ impl Game<'_> {
         let forms = self.world.forms;
         let stacks: Vec<(FormId, i32)> = self.world.peek(FormId::PLAYER_REF).and_then(|s| s.inventory.as_ref()).map(|i| i.iter().collect()).unwrap_or_default();
         let mut took = 0;
+        let carried = stacks.len();
+        let (mut other_type, mut kept) = (0, 0);
         for (item, n) in stacks {
             let Some(it) = forms.item(item) else { continue };
             if it.non_playable_biped() || except.contains(&item) || self.world.is_quest_item(item) {
+                kept += 1;
                 continue;
             }
             if code != -1 && forms.sig(item).as_ref().and_then(crate::functions::items::form_type_code) != Some(code) {
+                other_type += 1;
                 continue;
             }
             let Ok(inv) = self.world.inventory_mut(FormId::PLAYER_REF) else { continue };
@@ -1398,7 +1415,63 @@ impl Game<'_> {
                 held.push((item, c, extra));
             }
         }
+        tracing::info!("co-op: checkpoint {container}: {carried} stack(s) carried, {took} item(s) handed over (type {code}); {other_type} of another type, {kept} kept (excepted, quest or unplayable armour)");
         took
+    }
+
+    /// Give this player back everything every checkpoint holds of its; how many. Only for a
+    /// real leave from a host's game (it left the lobby, or the link to the host is gone:
+    /// nobody else will), and on a solo load of a guest's save made inside the Sierra Madre
+    /// unless [`Game::coop_strip_kept_on_solo_load`] [design, owner 2026-12-09: strip kept on a solo load only with shared progression at that quest state, so nobody is soft-locked]. Dead Money's whole-gear strip container
+    /// is one of them: its own return is the host's story (SCPT 0x01013FB4), which a player
+    /// that is no guest any more never plays, so what it holds comes back with the rest
+    /// [design: a guest keeps its items when it leaves a host; they are missing only while
+    /// it is in the add-on].
+    pub fn coop_check_out_all(&mut self) -> i32 {
+        // The add-on's gear the host's story handed this player stays in the add-on: with the
+        // host gone, nothing takes it off, so it goes before the items come back
+        // (what the way out's NVDLC01MQ03 stage 100 and the story gear do for a guest that
+        // stays) [design].
+        let me = FormId::PLAYER_REF;
+        let mut taken_off: Vec<String> = Vec::new();
+        for (_, gear) in std::mem::take(&mut self.coop_checkpoint_gear) {
+            for (item, n) in gear {
+                self.coop_story_gear.remove(&item);
+                let _ = self.world.lock_equip(me, item, None);
+                let _ = self.world.unequip(me, item);
+                let _ = self.world.remove_item(me, item, n.max(1));
+                taken_off.push(format!("{} x{}", self.data.name(item), n.max(1)));
+            }
+        }
+        if !taken_off.is_empty() {
+            tracing::info!("co-op: the add-on's gear taken off this player as it leaves: {} item(s): {}", taken_off.len(), taken_off.join(", "));
+        }
+        let all: Vec<FormId> = self.coop_checked.keys().copied().collect();
+        all.into_iter().map(|c| self.coop_check_out(c)).sum()
+    }
+
+    /// Whether a solo load of a guest's save made inside the Sierra Madre keeps Dead Money's
+    /// strip and the add-on's gear (the items come back at the way out): only when the
+    /// character shared quest progress there (its claim ledger, `coop_joint::ClaimLedger`,
+    /// has the bunker quest NVDLC01MQ01) and its own world is at that state now (NVDLC01MQ01
+    /// stage 5 done, where the bunker takes the items and hands the collar; NVDLC01MQ03 stage
+    /// 100, the way out, not done) [observed: DeadMoney.esm QUST and SCPT records]. Otherwise
+    /// its own world has no way out to play, so the load gives everything back
+    /// ([`Game::coop_check_out_all`]) and nobody is soft-locked [design, owner 2026-12-09: strip kept on a solo load only with shared progression at that quest state, so nobody is soft-locked].
+    pub fn coop_strip_kept_on_solo_load(&self) -> bool {
+        let (Some(bunker), Some(way_out)) = (self.data.by_edid("NVDLC01MQ01"), self.data.by_edid("NVDLC01MQ03")) else { return false };
+        let claims = &self.player.claims;
+        let shared = claims.done.contains_key(&bunker) || claims.stages.contains_key(&bunker);
+        let done = |q: FormId, stage: i32| self.quests.get(&q).is_some_and(|st| st.stages_done.contains(&stage));
+        strip_kept_on_solo_load(shared, done(bunker, 5), done(way_out, 100))
+    }
+
+    /// The checkpoints that hold this player's weapons: not Dead Money's whole-gear strip
+    /// containers ([`strip_containers_of`]), whose story gives its own back.
+    pub fn coop_weapon_holds(&mut self) -> Vec<FormId> {
+        let data = self.data;
+        let strip = self.strip_containers.get_or_insert_with(|| strip_containers_of(data));
+        self.coop_checked.keys().copied().filter(|c| !strip.contains(c)).collect()
     }
 
     /// Give this player back what checkpoint `container` holds of its; how many. The
@@ -1440,6 +1513,12 @@ pub enum CheckpointGear {
     Out,
 }
 
+/// [`Game::coop_strip_kept_on_solo_load`] (pure): the strip stays only with shared progression
+/// in the add-on and the own world between the bunker and the way out.
+pub fn strip_kept_on_solo_load(shared: bool, bunker_done: bool, way_out_done: bool) -> bool {
+    shared && bunker_done && !way_out_done
+}
+
 /// The containers the load order's scripts put the player's whole inventory in: a
 /// `player.RemoveAllItems <container>` call (Dead Money's bunker, SCPT 0x0100C59E into
 /// NVDLC01PlayerEquipmentContainerRef 0x0100EFCC; FalloutNV.esm SCPT 0x0015E57A and INFO
@@ -1463,6 +1542,86 @@ pub fn strip_containers_of(data: &GameData) -> BTreeSet<FormId> {
         });
     }
     out
+}
+
+/// One weapon check in the data: a script result that puts the player's items of a form type
+/// into a container (`player.RemoveAllTypedItems <container> .. <type> <exception list>`),
+/// as the Strip casinos' guards do. `parts` are its calls in source order: calls of one type
+/// are alternatives (the guard's `if Sneak >= 50` list first, the other list last), calls of
+/// different types all apply [hypothesis: read from the load order's scripts by
+/// `weapon_checks_of`, not checked in play; docs/spec-notes/coop-weapon-check.md].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WeaponCheck {
+    pub container: FormId,
+    pub parts: Vec<(i32, Option<FormId>)>,
+}
+
+impl WeaponCheck {
+    /// What a player hands over: per type the first alternative with high Sneak, else the last.
+    pub fn plan(&self, high_sneak: bool) -> Vec<(i32, Option<FormId>)> {
+        let mut codes: Vec<i32> = Vec::new();
+        for (c, _) in &self.parts {
+            if !codes.contains(c) {
+                codes.push(*c);
+            }
+        }
+        codes
+            .into_iter()
+            .filter_map(|code| {
+                let mut alts = self.parts.iter().filter(|(c, _)| *c == code);
+                if high_sneak { alts.next() } else { alts.next_back() }.copied()
+            })
+            .collect()
+    }
+}
+
+/// Every weapon check the load order's scripts make on the player ([`WeaponCheck`]), by container.
+pub fn weapon_checks_of(data: &GameData) -> Vec<WeaponCheck> {
+    use fnv_script::ir::Stmt;
+    let typed = data.table.by_name("RemoveAllTypedItems");
+    let mut out: Vec<WeaponCheck> = Vec::new();
+    for c in &data.units {
+        let mut calls: Vec<(FormId, i32, Option<FormId>)> = Vec::new();
+        c.program.walk(&mut |s| {
+            let Stmt::Call { call } = s else { return };
+            if Some(call.opcode) != typed || !matches!(call.on.and_then(|r| c.unit.slot(r)), Some(RefSlot::Form(f)) if f == FormId::PLAYER_REF.0) {
+                return;
+            }
+            let form = |a: Option<&Arg>| match a {
+                Some(Arg::Ref(r)) => match c.unit.slot(*r) {
+                    Some(RefSlot::Form(f)) if f != 0 => Some(FormId(f)),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let num = |a: Option<&Arg>| match a {
+                Some(Arg::Int(i)) => Some(*i),
+                Some(Arg::Float(f)) => Some(*f as i32),
+                _ => None,
+            };
+            // Weapons only (type 40): the casinos' check; a mod's sorting of other types into a container is not one.
+            if let (Some(container), Some(code @ 40)) = (form(call.args.first()), num(call.args.get(3))) {
+                calls.push((container, code, form(call.args.get(4))));
+            }
+        });
+        for (container, ..) in calls.clone() {
+            let parts: Vec<(i32, Option<FormId>)> = calls.iter().filter(|c| c.0 == container).map(|c| (c.1, c.2)).collect();
+            let check = WeaponCheck { container, parts };
+            if !out.contains(&check) {
+                out.push(check);
+            }
+        }
+    }
+    out
+}
+
+impl Game<'_> {
+    /// This player's own hand-over for `check` (its Sneak picks the exception list): how many
+    /// items it handed over.
+    pub fn coop_weapon_check_in(&mut self, check: &WeaponCheck) -> i32 {
+        let high = crate::functions::actor::actor_value(self, FormId::PLAYER_REF, crate::actor_values::SNEAK).unwrap_or(0.0) >= 50.0;
+        check.plan(high).into_iter().map(|(code, except)| self.coop_check_in(check.container, code, except)).sum()
+    }
 }
 
 /// An add-on whose story takes the player's whole inventory into a container (Dead
@@ -1503,6 +1662,23 @@ impl Game<'_> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_solo_load_with_shared_progression_at_the_add_ons_state_keeps_the_strip() {
+        assert!(super::strip_kept_on_solo_load(true, true, false));
+    }
+
+    #[test]
+    fn a_solo_load_without_shared_progression_gives_everything_back() {
+        assert!(!super::strip_kept_on_solo_load(false, true, false), "its own world went through the bunker on its own: no claims");
+        assert!(!super::strip_kept_on_solo_load(false, false, false));
+    }
+
+    #[test]
+    fn a_solo_load_whose_own_world_is_not_at_that_state_gives_everything_back() {
+        assert!(!super::strip_kept_on_solo_load(true, false, false), "shared, but its own world never reached the bunker");
+        assert!(!super::strip_kept_on_solo_load(true, true, true), "shared, but its own world is past the way out");
+    }
+
     /// #6942: a vendor whose trade topic is learned only by AddTopic (Cliff Briscoe's
     /// shape: a top-level question adds a topic, which adds the trade topic) is reached by
     /// a guest through both; a line that adds the trade topic but runs a script, or leads
@@ -1554,6 +1730,29 @@ mod tests {
         };
         assert!(super::says_nothing(&compiled(Vec::new())));
         assert!(!super::says_nothing(&compiled(vec![Stmt::Return])));
+    }
+
+    #[test]
+    fn only_a_typed_hand_over_is_a_weapon_check_not_the_whole_gear_strip() {
+        assert!(super::is_typed_weapon_check(40));
+        assert!(!super::is_typed_weapon_check(47), "a mod's ammo sorter is no weapon check");
+        assert!(!super::is_typed_weapon_check(-1), "Dead Money's RemoveAllItems");
+        assert!(!super::is_typed_weapon_check(0));
+    }
+
+    #[test]
+    fn a_weapon_check_hands_over_the_list_its_sneak_picks_per_type() {
+        use super::WeaponCheck;
+        use fnv_sim::FormId;
+        let c = FormId(1);
+        let (a, b) = (Some(FormId(2)), Some(FormId(3)));
+        // Made-up forms (the test needs no data): two alternatives of one type.
+        let gate = WeaponCheck { container: c, parts: vec![(40, a), (40, b)] };
+        assert_eq!(gate.plan(true), vec![(40, a)]);
+        assert_eq!(gate.plan(false), vec![(40, b)]);
+        // Different types all apply.
+        let fort = WeaponCheck { container: c, parts: vec![(40, None), (47, None)] };
+        assert_eq!(fort.plan(false), vec![(40, None), (47, None)]);
     }
 
     #[test]

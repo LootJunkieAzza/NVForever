@@ -1198,6 +1198,8 @@ name = "Español"
 "Leave Lobby" = "Salir de la sala"
 "Players ({n} of {max}):" = "Jugadores ({n} de {max}):"
 "No answer from the host: check the code, and that their lobby is open." = "El anfitrión no responde: comprueba el código y que su sala esté abierta."
+# [design; engine/nvforever/src/coop/checkpoint.rs] The message shown to a guest whose weapons a casino's check holds.
+"Your weapons are held until you leave." = "Tus armas se guardan hasta que te vayas."
 # [design; engine/nvf-play/src/lobby.rs] The pause menu's Lobby page: the emote wheel's slots, the progression notes and the host's session rule. {state}, {n} and {name} are filled in.
 "Emotes" = "Emotes"
 "Emotes: yours alone, kept in your settings." = "Emotes: solo tuyos, guardados en tus ajustes."

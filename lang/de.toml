@@ -1197,6 +1197,8 @@ name = "Deutsch"
 "Leave Lobby" = "Lobby verlassen"
 "Players ({n} of {max}):" = "Spieler ({n} von {max}):"
 "No answer from the host: check the code, and that their lobby is open." = "Keine Antwort vom Gastgeber: Prüfe den Code und ob seine Lobby offen ist."
+# [design; engine/nvforever/src/coop/checkpoint.rs] The message shown to a guest whose weapons a casino's check holds.
+"Your weapons are held until you leave." = "Ihre Waffen werden einbehalten, bis Sie gehen."
 # [design; engine/nvf-play/src/lobby.rs] The pause menu's Lobby page: the emote wheel's slots, the progression notes and the host's session rule. {state}, {n} and {name} are filled in.
 "Emotes" = "Emotes"
 "Emotes: yours alone, kept in your settings." = "Emotes: nur deine, in deinen Einstellungen gespeichert."
