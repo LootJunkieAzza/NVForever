@@ -161,6 +161,18 @@
 //! short, as the step count's mix with the view's steepness has it; terrain.wesl's code unchanged).
 //! At 100 % the uniform is the one without the row, field for field. The self-shadow under
 //! Physical lighting reaches as far as the scaled relief, by the same values.
+//!
+//! [design, #7403] The settings row Terrain parallax contrast ([`TerrainParallaxContrast`], 0
+//! to 100 %, 0 % by default) reshapes every height the march reads before its depth is taken:
+//! a height h (1 the top, 0 the deepest) is read as 1 - (1 - h)^(1 + 2 s), s the row's part,
+//! so the tops widen and stay at the surface, the cracks reach their full depth over a shorter
+//! distance, and no place is drawn deeper than at 0 % (the curve never lowers a height). The
+//! materials that hold a height map take it in place ([`sync_parallax_contrast`], as the
+//! depth's), sent in the uniform's `tile.z`, 0 at the default, so the uniform at 0 % is the one
+//! without the row and terrain.wesl's `parallax_contrast_height` returns the height as read.
+//! The drawn march, its relief search and the self-shadow read the same reshaped heights
+//! (terrain.wesl `parallax_depth_at` is their one reader); height blending's weights, worked
+//! from the diffuses' colours, do not.
 
 use crate::world::WorldData;
 use fnv_esm::{LoadOrder, Schema as EsmSchema};
@@ -336,6 +348,11 @@ pub struct TerrainLayers {
     /// ([`TerrainLayersUniform::from`]); 1, the default, draws each source's own depth
     /// [design, #7342].
     pub parallax_depth: TerrainParallaxDepth,
+    /// The Terrain parallax contrast row's part ([`TerrainParallaxContrast`]) as this material
+    /// was made with or last given it ([`sync_parallax_contrast`]): every height the march
+    /// reads is reshaped by it (the uniform's `tile.z`); 0, the default, reads each height as
+    /// it is [design, #7403].
+    pub parallax_contrast: TerrainParallaxContrast,
     /// Bit k set when layer k's height map, bit [`BASE_HEIGHT`] when the base's, is its
     /// diffuse's alpha (module notes, "Heights from
     /// a diffuse's alpha"); none while the switch is off ([`sync_alpha_heights`]).
@@ -481,7 +498,9 @@ impl TerrainLayers {
 /// march works on) stay at most 1, every material keeps the one step grid (k is the same for
 /// all), and above 100 % the march takes more steps rather than longer ones (#3322 round 2's
 /// stepped-over ridges; module notes, "Parallax"); at k = 1 every field is what it was
-/// without the row [design, #7342].
+/// without the row [design, #7342]. `tile.z` is the Terrain parallax contrast row's part
+/// ([`TerrainParallaxContrast::strength`], 0 at its default, so the uniform is then the one
+/// without that row too) [design, #7403].
 #[derive(Clone, Default, ShaderType)]
 pub struct TerrainLayersUniform {
     pub counts: UVec4,
@@ -508,13 +527,16 @@ pub const TWO_COMP_NORMAL_BITS_SHIFT: u32 = 16;
 /// the height maps of each layer with a share there, so its frame cost is still to measure].
 pub const PARALLAX_LAYERS: f32 = 16.0;
 
-/// The terrain march's grazing clamp: the step's divisor is the view's steepness (the view
-/// vector's normal part) held at least at this, as on NIF shapes (vendored
-/// parallax_mapping.wesl "NVForever grazing clamp", #2979), so the full-depth shift stays
-/// under about 6.7 x the depth and a view along the ground gives finite coordinates
-/// [design, #3322 round 2; terrain.wesl's `PARALLAX_GRAZING`, the tests read it].
+/// The terrain march's grazing clamp and smooth fade window: keeps exact ray-cast parallax at
+/// 20 degrees elevation and above while capping the divisor at 0.25 and fading smoothly to zero
+/// at shallow cliff/horizon angles so silhouettes never stretch
+/// [design, #3322 round 2, #6375; terrain.wesl's `PARALLAX_GRAZING*`, the tests read them].
 #[cfg(test)]
-pub const PARALLAX_GRAZING: f32 = 0.15;
+pub const PARALLAX_GRAZING: f32 = 0.25;
+#[cfg(test)]
+pub const PARALLAX_GRAZING_FADE_LO: f32 = 0.08;
+#[cfg(test)]
+pub const PARALLAX_GRAZING_FADE_HI: f32 = 0.34;
 
 /// The relief search's halvings after the linear search (Policarpo, Oliveira and Comba,
 /// "Real-Time Relief Mapping on Arbitrary Polygonal Surfaces", I3D 2005; Bevy's relief
@@ -580,6 +602,60 @@ impl TerrainParallaxDepth {
     pub fn shown(part: f32) -> String {
         format!("{:.0}%", part * PARALLAX_DEPTH_MOST * 100.0)
     }
+}
+
+/// The Terrain parallax contrast row's value (#7403): the part s (0..=1, the slider's 0 to
+/// 100 % in steps of 10 %), 0 by default: each height read as it is, the picture without the
+/// row. Above 0 the march reads a height h (1 the top, 0 the deepest) as
+/// 1 - (1 - h)^(1 + [`PARALLAX_CONTRAST_GAIN`] x s) (terrain.wesl `parallax_contrast_height`):
+/// 0 and 1 stay where they are, every height between is raised (most around the middle of the range), so
+/// the tops widen at the surface and the cracks keep their full depth over a narrower floor
+/// with steeper walls; nothing is drawn deeper than at 0 %. Kept apart from `Graphics` as
+/// [`TerrainParallaxDepth`] is; each folded material keeps its own copy
+/// ([`TerrainLayers::parallax_contrast`], [`sync_parallax_contrast`]) [design].
+#[derive(Resource, Reflect, Clone, Copy, PartialEq, Debug, Default)]
+pub struct TerrainParallaxContrast(pub f32);
+
+/// The Terrain parallax contrast row's steps over its range: 10, one a 10 % step [design,
+/// #7403: 11 values, more than a list's 7].
+pub const PARALLAX_CONTRAST_STEPS: f32 = 10.0;
+
+/// How much the curve's power grows over the row's range: 1 + this x s, so 2 at 50 % and 3 at
+/// 100 % [design, #7403; terrain.wesl's `PARALLAX_CONTRAST_GAIN`, the tests read it].
+#[cfg(test)]
+pub const PARALLAX_CONTRAST_GAIN: f32 = 2.0;
+
+impl TerrainParallaxContrast {
+    /// The part drawn: the value held to 0..=1 and taken to its nearest 10 % step, so every
+    /// step is exactly the f32 nearest n / 10 and 0 % is exactly +0 (NaN: 0).
+    pub fn strength(self) -> f32 {
+        let s = if self.0.is_nan() { 0.0 } else { (self.0.clamp(0.0, 1.0) * PARALLAX_CONTRAST_STEPS).round() / PARALLAX_CONTRAST_STEPS };
+        if s > 0.0 { s } else { 0.0 }
+    }
+
+    /// The slider's part (0..=1) for this value: the part drawn.
+    pub fn part(self) -> f32 {
+        self.strength()
+    }
+
+    /// The value for a slider part (0..=1, taken to its nearest step; NaN the default).
+    pub fn from_part(part: f32) -> TerrainParallaxContrast {
+        TerrainParallaxContrast(TerrainParallaxContrast(part).strength())
+    }
+
+    /// The row's value as the page shows it: the part in percent (0 to 100 %).
+    pub fn shown(part: f32) -> String {
+        format!("{:.0}%", TerrainParallaxContrast(part).strength() * 100.0)
+    }
+}
+
+/// A CPU statement of terrain.wesl's `parallax_contrast_height`: the height `h` the march
+/// reads at the contrast row's part `s` (the uniform's `tile.z`): `h` itself at 0, else
+/// 1 - (1 - h)^(1 + [`PARALLAX_CONTRAST_GAIN`] x s) [design, #7403; the test
+/// `the_contrast_curves_shader_and_cpu_statements_agree` reads the shader's line].
+#[cfg(test)]
+pub fn parallax_contrast_height(h: f32, s: f32) -> f32 {
+    if s <= 0.0 { h } else { 1.0 - (1.0 - h).max(0.0).powf(1.0 + PARALLAX_CONTRAST_GAIN * s) }
 }
 
 /// Start-up comparison parameters [design, #2550], independent of the on/off key.
@@ -674,7 +750,7 @@ impl From<&TerrainLayers> for TerrainLayersUniform {
         let d = l.layer_depths().map(|d| d * k);
         TerrainLayersUniform {
             counts: UVec4::new(l.count.min(most as u32), bits, u32::from(l.burn.is_some()), features),
-            tile: Vec4::new(l.tile.max(0.0), repeat, 0.0, 0.0),
+            tile: Vec4::new(l.tile.max(0.0), repeat, l.parallax_contrast.strength(), 0.0),
             height: height_blend_params().uniform(),
             parallax,
             depths_low: Vec4::new(d[0], d[1], d[2], d[3]),
@@ -758,6 +834,9 @@ impl MaterialExtension for TerrainLayers {
                 fragment.shader_defs.push("NVF_PHYSICAL_PBR".into());
             }
         }
+        // The exterior window's bounce volume (rtgi_volume.rs, #3009 exterior S3), in a view that
+        // has one: the ground beside a porch as the porch.
+        nvf_assets::nif_material::rtgi_ground_opt_in(descriptor, key.mesh_key, key.bind_group_data.surface_bake);
         Ok(())
     }
 }
@@ -787,16 +866,18 @@ impl Plugin for TerrainPlugin {
 /// without the order Bevy may run them either way round, a different way per build, and the
 /// smoke scenario `terrain-alpha-height-anti-tiling` checks the heights come after the flip.
 /// The parallax depth follows the parallax switch, and the alpha heights take the depth's
-/// factor as they come (#7342).
+/// factor as they come (#7342); the contrast follows the depth, and the alpha heights take
+/// it too (#7403).
 fn add_switch_systems(app: &mut App) {
     app.init_resource::<ParallaxEdits>()
         .init_resource::<AlphaHeightSync>()
         .init_resource::<TerrainParallaxDepth>()
-        .add_systems(PostUpdate, (sync_height_blend, (sync_anti_tiling, sync_parallax, sync_parallax_depth, alpha_heights_system()).chain()).before(bevy::asset::AssetEventSystems))
+        .init_resource::<TerrainParallaxContrast>()
+        .add_systems(PostUpdate, (sync_height_blend, (sync_anti_tiling, sync_parallax, sync_parallax_depth, sync_parallax_contrast, alpha_heights_system()).chain()).before(bevy::asset::AssetEventSystems))
         .add_systems(Last, (|mut edits: ResMut<ParallaxEdits>| edits.0.clear(), release_terrain_materials));
 }
 
-/// The folded materials [`sync_parallax`] (and [`sync_parallax_depth`], [`sync_alpha_heights`])
+/// The folded materials [`sync_parallax`] (and [`sync_parallax_depth`], [`sync_parallax_contrast`], [`sync_alpha_heights`])
 /// edited this frame, one count per edit. The mesh
 /// terrain blend's capture refresh passes over a material's Modified events only when they
 /// are no more than these and the capture's inputs compare equal (terrain_surface.rs
@@ -907,6 +988,37 @@ pub fn sync_parallax_depth(depth: Option<Res<TerrainParallaxDepth>>, mut materia
     *last = Some(want);
 }
 
+/// The Terrain parallax contrast row moved ([`TerrainParallaxContrast`]): as
+/// [`sync_parallax_depth`], the folded materials that hold a height map take the new part in
+/// place (their uniform's `tile.z` follows; their pipeline key does not change), each edit
+/// noted in [`ParallaxEdits`] (the bake copy drops the part, so the mesh terrain blend does
+/// not recapture for these edits alone), logged with how many hold a height map and how many
+/// changed; one without a height map is not touched (the march never reads its heights), one
+/// given an alpha height later takes the part then ([`sync_alpha_heights`]), and a new one
+/// when it is made ([`TerrainCtx::folded_material`]). Values are compared, and given, as the
+/// part drawn ([`TerrainParallaxContrast::strength`]), so values on one step (0.31 and 0.3,
+/// NaN and 0) stamp no material again [design, #7403].
+pub fn sync_parallax_contrast(contrast: Option<Res<TerrainParallaxContrast>>, mut materials: ResMut<Assets<TerrainMaterial>>, mut edits: Option<ResMut<ParallaxEdits>>, mut last: Local<Option<TerrainParallaxContrast>>) {
+    let want = TerrainParallaxContrast(contrast.as_deref().copied().unwrap_or_default().strength());
+    if *last == Some(want) {
+        return;
+    }
+    let stale: Vec<AssetId<TerrainMaterial>> = materials.iter().filter(|(_, m)| m.extension.parallax_contrast.strength() != want.0 && m.extension.holds_heights()).map(|(id, _)| id).collect();
+    for id in &stale {
+        if let Some(mut m) = materials.get_mut(*id) {
+            m.extension.parallax_contrast = want;
+            if let Some(edits) = edits.as_deref_mut() {
+                *edits.0.entry(*id).or_default() += 1;
+            }
+        }
+    }
+    if last.is_some() || want != TerrainParallaxContrast::default() {
+        let heights = materials.iter().filter(|(_, m)| m.extension.holds_heights()).count();
+        info!("terrain: parallax contrast {:.0}% ({heights} folded quadrant materials with height maps, {} changed)", want.strength() * 100.0, stale.len());
+    }
+    *last = Some(want);
+}
+
 /// A layer's height map and its depth.
 type HeightMap = (Handle<Image>, f32);
 
@@ -962,8 +1074,8 @@ fn alpha_heights_system() -> bevy::ecs::schedule::ScheduleConfigs<bevy::ecs::sys
 /// file), so the relief comes in over some frames; not, the materials let go of them at once.
 /// A material given its first height is flipped with it (after [`sync_parallax`] has been) to
 /// the parallax switch's own state, so turning anti-tiling off again brings the march back,
-/// and given the Terrain parallax depth's factor ([`sync_parallax_depth`] passes over a
-/// material without a height map);
+/// and given the Terrain parallax depth's factor and contrast's part ([`sync_parallax_depth`]
+/// and [`sync_parallax_contrast`] pass over a material without a height map);
 /// the edits are noted in [`ParallaxEdits`] as that one's are (the mesh terrain blend's
 /// captures hold no height maps). New materials ask when they are made
 /// ([`TerrainCtx::folded_material`]).
@@ -971,6 +1083,7 @@ pub fn sync_alpha_heights(mut sync: ResMut<AlphaHeightSync>, mut tm: TerrainMate
     let want = alpha_heights_now(tm.graphics.as_deref(), Some(&tm.settings));
     let parallax = parallax_wanted(tm.graphics.as_deref());
     let depth = tm.parallax_depth.as_deref().copied().unwrap_or_default();
+    let contrast = tm.parallax_contrast.as_deref().copied().unwrap_or_default();
     let sync = &mut *sync;
     if sync.last != Some(want) {
         sync.last = Some(want);
@@ -1005,6 +1118,7 @@ pub fn sync_alpha_heights(mut sync: ResMut<AlphaHeightSync>, mut tm: TerrainMate
                 }
                 m.extension.parallax = parallax;
                 m.extension.parallax_depth = depth;
+                m.extension.parallax_contrast = contrast;
                 sync.changed += 1;
                 if let Some(edits) = edits.as_deref_mut() {
                     *edits.0.entry(handle.id()).or_default() += 1;
@@ -1290,6 +1404,7 @@ pub struct TerrainMaterials<'w> {
     burn: Option<Res<'w, crate::grass::GrassBurn>>,
     graphics: Option<Res<'w, crate::graphics::Graphics>>,
     parallax_depth: Option<Res<'w, TerrainParallaxDepth>>,
+    parallax_contrast: Option<Res<'w, TerrainParallaxContrast>>,
 }
 
 impl TerrainMaterials<'_> {
@@ -1473,8 +1588,9 @@ impl TerrainCtx<'_, '_, '_> {
         let texture_repeat = self.tm.settings.tile;
         let parallax = parallax_wanted(self.tm.graphics.as_deref());
         let parallax_depth = self.tm.parallax_depth.as_deref().copied().unwrap_or_default();
+        let parallax_contrast = self.tm.parallax_contrast.as_deref().copied().unwrap_or_default();
         let extension = TerrainLayers {
-            count: layers.len() as u32, tile, height_blend, anti_tiling, texture_repeat, parallax, parallax_depths, base_depth, parallax_depth, alpha_heights, two_comp_normals,
+            count: layers.len() as u32, tile, height_blend, anti_tiling, texture_repeat, parallax, parallax_depths, base_depth, parallax_depth, parallax_contrast, alpha_heights, two_comp_normals,
             diffuse0, normal0, diffuse1, normal1, diffuse2, normal2, diffuse3, normal3, diffuse4, normal4, diffuse5, normal5, burn,
             height0, height1, height2, height3, height4, height5, height_base, ..default()
         };
@@ -3133,7 +3249,13 @@ mod tests {
         let layer_count = layers + (1.0 - layers) * steepness;
         let layer_depth = 1.0 / layer_count;
         let divisor = if relief { steepness.max(PARALLAX_GRAZING) } else { steepness };
-        let mut delta = scale * layer_depth * Vec2::new(vt.x, -vt.y) / divisor;
+        let grazing_fade = if relief {
+            let t = ((steepness - PARALLAX_GRAZING_FADE_LO) / (PARALLAX_GRAZING_FADE_HI - PARALLAX_GRAZING_FADE_LO)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        } else {
+            1.0
+        };
+        let mut delta = scale * grazing_fade * layer_depth * Vec2::new(vt.x, -vt.y) / divisor;
         let (mut shift, mut current, mut depth) = (Vec2::ZERO, 0.0, depth_at(Vec2::ZERO));
         if relief && depth <= 0.0 {
             return Vec2::ZERO;
@@ -3221,7 +3343,10 @@ mod tests {
         assert!(unclamped.length() > 1.0, "round 1 at 3 degrees: {unclamped}");
         let shader = include_str!("terrain.wesl").replace("\r\n", "\n");
         assert!(shader.contains(&format!("const PARALLAX_GRAZING: f32 = {PARALLAX_GRAZING};")));
+        assert!(shader.contains(&format!("const PARALLAX_GRAZING_FADE_LO: f32 = {PARALLAX_GRAZING_FADE_LO};")));
+        assert!(shader.contains(&format!("const PARALLAX_GRAZING_FADE_HI: f32 = {PARALLAX_GRAZING_FADE_HI};")));
         assert!(shader.contains(&format!("const PARALLAX_RELIEF_STEPS: u32 = {PARALLAX_RELIEF_STEPS}u;")));
+        assert_eq!(parallax_march(&floor, view_at(0.0), PARALLAX_SCALE), Vec2::ZERO, "silhouette fades cleanly to zero");
     }
 
     /// Where along +u from `u0` the ray (seen `elevation` degrees above the ground) first goes
@@ -3235,7 +3360,10 @@ mod tests {
     /// between them sunk to `sunk` of that scale (its depth over the scale) [#7342].
     fn first_crossing_at(u0: f32, elevation: f32, scale: f32, sunk: f32) -> Option<f32> {
         let e = elevation.to_radians();
-        let full = scale * e.cos() / e.sin().max(PARALLAX_GRAZING);
+        let steepness = e.sin();
+        let t = ((steepness - PARALLAX_GRAZING_FADE_LO) / (PARALLAX_GRAZING_FADE_HI - PARALLAX_GRAZING_FADE_LO)).clamp(0.0, 1.0);
+        let grazing_fade = t * t * (3.0 - 2.0 * t);
+        let full = scale * grazing_fade * e.cos() / steepness.max(PARALLAX_GRAZING);
         (0..=4000).map(|k| k as f32 / 4000.0 * full).find(|&s| ground_pack_depth(Vec2::new(u0 + s, 0.5 / 256.0 + 16.0 / 256.0)) * sunk <= s / full + 1e-6)
     }
 
@@ -3267,11 +3395,12 @@ mod tests {
     }
 
     /// The blended depth on the march's scale, as `parallax_depth_at` adds it from a
-    /// material's uniform: each layer's share x its depth over the scale x (1 - height), and the
-    /// base's after them (#3846).
+    /// material's uniform: each layer's share x its depth over the scale x (1 - height, the
+    /// height reshaped by the contrast row's part in `tile.z`, #7403), and the base's after
+    /// them (#3846).
     fn parallax_depth_from(u: &TerrainLayersUniform, shares: [f32; 7], heights: [f32; 7]) -> f32 {
         let depths = [u.depths_low.x, u.depths_low.y, u.depths_low.z, u.depths_low.w, u.depths_high.x, u.depths_high.y, u.depths_high.z];
-        (0..7).filter(|&k| shares[k] > 0.0 && depths[k] > 0.0).map(|k| shares[k] * depths[k] / u.parallax.x * (1.0 - heights[k])).sum()
+        (0..7).filter(|&k| shares[k] > 0.0 && depths[k] > 0.0).map(|k| shares[k] * depths[k] / u.parallax.x * (1.0 - parallax_contrast_height(heights[k], u.tile.z))).sum()
     }
 
     /// #3846: a base marches by its own share and depth as a layer of the same height map would.
@@ -3290,7 +3419,7 @@ mod tests {
             assert_ne!(b, Vec2::ZERO);
         }
         let terrain = include_str!("terrain.wesl").replace("\r\n", "\n");
-        assert!(terrain.contains("    if w[0] > 0.0 && scale[6] > 0.0 {\n        depth += w[0] * scale[6] * (1.0 - layer_height(6u, instance_index, uv, footprint));\n    }\n"));
+        assert!(terrain.contains("    if w[0] > 0.0 && scale[6] > 0.0 {\n        depth += w[0] * scale[6] * (1.0 - parallax_contrast_height(layer_height(6u, instance_index, uv, footprint), contrast));\n    }\n"));
         assert!(terrain.contains("    var relief = w[0] > 0.0 && scale[6] > 0.0;\n"));
     }
 
@@ -3402,6 +3531,172 @@ mod tests {
         assert_eq!(TerrainParallaxDepth::from_part(f32::NAN), TerrainParallaxDepth::default());
         assert_eq!(TerrainParallaxDepth(3.0).part(), 1.0);
         assert_eq!([0.0, 0.05, 0.25, 0.5, 1.0].map(TerrainParallaxDepth::shown), ["0%", "10%", "50%", "100%", "200%"]);
+    }
+
+    /// #7403 (the issue's "Done when"): at the Terrain parallax contrast row's default (0 %,
+    /// also as the slider gives it, and for every value held to that step) a folded material's
+    /// uniform is the one `From` gave before the row, bit for bit: `tile` as (tile, repeat, 0,
+    /// 0), +0 in `tile.z`. At any other step only `tile.z` differs, holding the step's part;
+    /// the pipeline key never follows the row.
+    #[test]
+    fn the_uniform_at_the_contrast_rows_default_is_the_one_without_it() {
+        assert_eq!(TerrainLayers::default().parallax_contrast, TerrainParallaxContrast(0.0));
+        let image = Handle::<Image>::default();
+        let materials = [
+            TerrainLayers { count: 4, tile: 256.0, texture_repeat: 256.0, parallax: true, height1: Some(image.clone()), height3: Some(image.clone()), parallax_depths: [0.0, 0.02, 0.0, 0.05, 0.0, 0.0], ..default() },
+            TerrainLayers {
+                count: 6, tile: 256.0, parallax: true, height_blend: true, burn: Some(image.clone()), normal2: Some(image.clone()),
+                height0: Some(image.clone()), height5: Some(image.clone()), height_base: Some(image.clone()),
+                parallax_depths: [nvf_assets::ALPHA_HEIGHT_DEPTH, 0.0, 0.0, 0.0, 0.0, 0.08], base_depth: 0.03, alpha_heights: 1 | 1 << BASE_HEIGHT, parallax_depth: TerrainParallaxDepth(2.0), ..default()
+            },
+            TerrainLayers { parallax: true, height_base: Some(image.clone()), base_depth: 0.2, ..default() },
+            TerrainLayers { count: 2, tile: 256.0, parallax: true, ..default() },
+        ];
+        let bits = |v: Vec4| v.to_array().map(f32::to_bits);
+        for (i, l) in materials.iter().enumerate() {
+            let u = TerrainLayersUniform::from(l);
+            // 33885c5791's `From`: the tile's last two fields 0.
+            let repeat = if nvf_assets::terrain_sampling::repeat_valid(l.texture_repeat) { l.texture_repeat } else { 0.0 };
+            assert_eq!(bits(u.tile), bits(Vec4::new(l.tile.max(0.0), repeat, 0.0, 0.0)), "material {i}");
+            assert_eq!(u.tile.z.to_bits(), 0, "material {i}: +0, not -0");
+            for at in [TerrainParallaxContrast::from_part(0.0), TerrainParallaxContrast::from_part(-0.0), TerrainParallaxContrast(-1.0), TerrainParallaxContrast(0.04), TerrainParallaxContrast(f32::NAN)] {
+                let given = TerrainLayersUniform::from(&TerrainLayers { parallax_contrast: at, ..l.clone() });
+                assert_eq!(uniform_bits(&given), uniform_bits(&u), "material {i} at {at:?}: the default's step");
+            }
+            for n in 1..=10 {
+                let s = n as f32 / 10.0;
+                let at = TerrainLayers { parallax_contrast: TerrainParallaxContrast::from_part(s), ..l.clone() };
+                let other = TerrainLayersUniform::from(&at);
+                assert_eq!((other.counts, bits(other.height), bits(other.parallax), bits(other.depths_low), bits(other.depths_high)), (u.counts, bits(u.height), bits(u.parallax), bits(u.depths_low), bits(u.depths_high)), "material {i} at {s}");
+                assert_eq!(bits(other.tile), bits(Vec4::new(u.tile.x, u.tile.y, s, 0.0)), "material {i} at {s}: the step's part in tile.z");
+                assert_eq!(TerrainLayersKey::from(&at), TerrainLayersKey::from(l), "material {i} at {s}: the pipeline whatever the part");
+            }
+        }
+    }
+
+    /// #7403: the row's part is the slider's (0 to 100 % in steps of 10 %), taken to its
+    /// nearest step on reading, so every step is exactly the f32 nearest n / 10 and 0 % is +0.
+    #[test]
+    fn the_contrast_row_maps_its_part_to_0_to_100_percent() {
+        assert_eq!(TerrainParallaxContrast::default().part(), 0.0);
+        for n in 0..=10 {
+            let s = n as f32 / 10.0;
+            assert_eq!(TerrainParallaxContrast::from_part(s), TerrainParallaxContrast(s), "{n}0 %");
+            assert_eq!(TerrainParallaxContrast(s).part().to_bits(), s.to_bits(), "{n}0 %");
+        }
+        assert_eq!([0.34, 0.36, 2.0, -1.0].map(|p| TerrainParallaxContrast::from_part(p).0), [0.3, 0.4, 1.0, 0.0]);
+        assert_eq!(TerrainParallaxContrast::from_part(-1.0).0.to_bits(), 0);
+        assert_eq!(TerrainParallaxContrast::from_part(f32::NAN), TerrainParallaxContrast::default());
+        assert_eq!([0.0, 0.1, 0.3, 0.5, 1.0].map(TerrainParallaxContrast::shown), ["0%", "10%", "30%", "50%", "100%"]);
+        // The curve's powers at the steps the docs' table names: exactly 2 and 3.
+        assert_eq!([0.5f32, 1.0].map(|p| 1.0 + PARALLAX_CONTRAST_GAIN * TerrainParallaxContrast::from_part(p).strength()), [2.0, 3.0]);
+    }
+
+    /// #7403 (the issue's "Done when"): at every step of the row the curve keeps 0 (the
+    /// deepest) and 1 (the top) exactly, rises with the height over 0..=1, never lowers a
+    /// height (nothing is drawn deeper than at 0 %), and at 0 % is the identity bit for bit;
+    /// the table of the docs (pbr-materials.md "Contrast control") at 50 % and 100 %.
+    #[test]
+    fn the_contrast_curve_keeps_its_ends_rises_and_is_the_identity_at_0_percent() {
+        let grid: Vec<f32> = (0..=1000).map(|i| i as f32 / 1000.0).collect();
+        for n in 0..=10 {
+            let s = TerrainParallaxContrast::from_part(n as f32 / 10.0).strength();
+            assert_eq!((parallax_contrast_height(0.0, s), parallax_contrast_height(1.0, s)), (0.0, 1.0), "{n}0 %: the ends stay");
+            let mut previous = -1.0;
+            for &h in &grid {
+                let c = parallax_contrast_height(h, s);
+                assert!(c >= previous, "{n}0 %: {h} reads {c}, below {previous} a step lower");
+                assert!(c >= h - 1e-6 && c <= 1.0, "{n}0 %: {h} reads {c}: never lowered, never above the top");
+                previous = c;
+            }
+        }
+        for &h in &grid {
+            assert_eq!(parallax_contrast_height(h, 0.0).to_bits(), h.to_bits(), "0 %: {h} as read");
+            assert_eq!(parallax_contrast_height(h, TerrainParallaxContrast::default().strength()).to_bits(), h.to_bits());
+        }
+        // h -> c(h): at 50 % (power 2) 1 - (1 - h)^2, at 100 % (power 3) 1 - (1 - h)^3.
+        let table: [(f32, f32, f32); 7] = [
+            (0.0, 0.0, 0.0),
+            (0.1, 0.19, 0.271),
+            (0.25, 0.4375, 0.578125),
+            (0.5, 0.75, 0.875),
+            (0.75, 0.9375, 0.984375),
+            (0.9, 0.99, 0.999),
+            (1.0, 1.0, 1.0),
+        ];
+        for (h, half, full) in table {
+            assert_eq!(parallax_contrast_height(h, 0.0), h);
+            assert!((parallax_contrast_height(h, 0.5) - half).abs() < 1e-6, "50 %: {h} reads {} against {half}", parallax_contrast_height(h, 0.5));
+            assert!((parallax_contrast_height(h, 1.0) - full).abs() < 1e-6, "100 %: {h} reads {} against {full}", parallax_contrast_height(h, 1.0));
+        }
+    }
+
+    /// #7403: the curve's CPU statement and terrain.wesl's cannot drift: the shader holds the
+    /// same gain and the one expression, reads the part from `tile.z` in both bindings, and
+    /// every height-map read of the march goes through the curve (`layer_height` is called
+    /// twice, both inside `parallax_contrast_height`, both in `parallax_depth_at`, the one
+    /// reader the drawn march, its relief search and the self-shadow share).
+    #[test]
+    fn the_contrast_curves_shader_and_cpu_statements_agree() {
+        let shader = include_str!("terrain.wesl").replace("\r\n", "\n");
+        assert!(shader.contains(&format!("const PARALLAX_CONTRAST_GAIN: f32 = {PARALLAX_CONTRAST_GAIN:?};")));
+        assert!(shader.contains("    return select(1.0 - pow(max(1.0 - h, 0.0), 1.0 + PARALLAX_CONTRAST_GAIN * s), h, s <= 0.0);\n"));
+        assert!(shader.contains("    @if(BINDLESS) return terrain_layers[terrain_indices[material_slot(instance_index)].layers].tile.z;\n    @if(!BINDLESS) return terrain_layer_values.tile.z;\n"));
+        assert_eq!(shader.matches("layer_height(").count(), 3, "its definition and the two reads");
+        assert_eq!(shader.matches("parallax_contrast_height(layer_height(").count(), 2, "both reads reshaped");
+        assert!(!shader.contains("(1.0 - layer_height("), "no read left as it was");
+        let reader = &shader[shader.find("fn parallax_depth_at(").unwrap()..];
+        let reader = &reader[..reader.find("\n}\n").unwrap()];
+        assert!(reader.contains("    let contrast = parallax_contrast(instance_index);\n"));
+        assert_eq!(reader.matches("parallax_contrast_height(layer_height(").count(), 2, "both in the one reader");
+        for caller in ["fn parallax_shift(", "fn parallax_self_shadow("] {
+            let body = &shader[shader.find(caller).unwrap_or_else(|| panic!("{caller}"))..];
+            let body = &body[..body.find("\n}\n").unwrap()];
+            assert!(body.contains("parallax_depth_at") && !body.contains("layer_height("), "{caller}: its heights through parallax_depth_at");
+        }
+        // The CPU statement at the shader's literal values: s = 0 returns h; above it the power.
+        assert_eq!(parallax_contrast_height(0.3, 0.0), 0.3);
+        assert!((parallax_contrast_height(0.3, 1.0) - (1.0 - 0.7f32.powf(3.0))).abs() < 1e-7);
+    }
+
+    /// #7403: over a sunk floor (height 0) the march moves as far at every contrast step as at
+    /// 0 %, bit for bit, and a top (height 1) not at all; a middle height (0.5) is raised, so it
+    /// moves (1 - c(0.5)) of a sunk layer's shift: a quarter at 50 %, an eighth at 100 %. Over the
+    /// ground pack's ridges (heights 0 and 1 only) the march is the 0 % one; over a smooth relief
+    /// the shift never grows (no place is deeper).
+    #[test]
+    fn the_contrast_keeps_the_deepest_and_the_tops_and_raises_the_rest() {
+        let image = Handle::<Image>::default();
+        let l = TerrainLayers { count: 1, tile: 256.0, parallax: true, height0: Some(image.clone()), parallax_depths: [PARALLAX_SCALE, 0.0, 0.0, 0.0, 0.0, 0.0], ..default() };
+        let shares = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let at = |s: f32| TerrainLayersUniform::from(&TerrainLayers { parallax_contrast: TerrainParallaxContrast(s), ..l.clone() });
+        let flat = |u: &TerrainLayersUniform, h: f32| march_of(u, &|_| parallax_depth_from(u, shares, [h; 7]), view_at(20.0));
+        let plain = at(0.0);
+        let floor = flat(&plain, 0.0);
+        let tan = 20f32.to_radians().tan();
+        assert!((floor.x - PARALLAX_SCALE / tan).abs() < 2e-3);
+        let ridges = |p: Vec2| 0.5 + 0.5 * (p.x * 900.0).sin();
+        let v = 0.5 / 256.0 + 16.0 / 256.0;
+        for n in 1..=10 {
+            let s = n as f32 / 10.0;
+            let u = at(s);
+            assert_eq!(flat(&u, 0.0), floor, "{s}: the deepest moves as far");
+            assert_eq!(flat(&u, 1.0), Vec2::ZERO, "{s}: a top stays");
+            for k in 0..64 {
+                let p = Vec2::new(k as f32 / 128.0, v);
+                let a = march_of(&u, &|d| parallax_depth_from(&u, shares, [1.0 - ground_pack_depth(p + d); 7]), view_at(20.0));
+                let b = march_of(&plain, &|d| parallax_depth_from(&plain, shares, [1.0 - ground_pack_depth(p + d); 7]), view_at(20.0));
+                assert_eq!(a, b, "{s} at {p}: the ground pack's 0 and 1 heights are kept");
+                let c = march_of(&u, &|d| parallax_depth_from(&u, shares, [ridges(p + d); 7]), view_at(20.0));
+                let e = march_of(&plain, &|d| parallax_depth_from(&plain, shares, [ridges(p + d); 7]), view_at(20.0));
+                assert!(c.x <= e.x + 1e-3, "{s} at {p}: {c} beyond the 0 % march's {e}");
+            }
+        }
+        for (s, part) in [(0.5, 0.25), (1.0, 0.125)] {
+            let mid = flat(&at(s), 0.5);
+            let want = PARALLAX_SCALE * part / tan;
+            assert!((mid.x - want).abs() < 2e-3 && mid.y == 0.0, "{s}: {mid} against {want}");
+        }
     }
 
     /// #7342 (the issue's "Done when"): a sunk layer (the floor of its height map) seen 20
@@ -3703,9 +3998,12 @@ mod tests {
         // #7342: a material given its alpha heights takes the Terrain parallax depth's factor
         // with them (the depth's own sync, not run here, passes over one without a height map).
         app.insert_resource(TerrainParallaxDepth(1.5));
+        // #7403: and the contrast's part, likewise.
+        app.insert_resource(TerrainParallaxContrast(0.5));
         anti_tiling(&mut app, false);
         assert_eq!(state(&app, &alone), (0b010, 0b010, true));
         assert_eq!(app.world().resource::<Assets<TerrainMaterial>>().get(&alone).unwrap().extension.parallax_depth, TerrainParallaxDepth(1.5));
+        assert_eq!(app.world().resource::<Assets<TerrainMaterial>>().get(&alone).unwrap().extension.parallax_contrast, TerrainParallaxContrast(0.5));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3774,10 +4072,11 @@ mod tests {
         assert!(terrain.contains("    @if(!TERRAIN_ANTI_TILING && !TERRAIN_PARALLAX) var pbr_input = pbr_input_from_standard_material(in, is_front);"), "Bevy's set-up without it");
         assert!(!terrain.contains("fp.uv +="), "the anti-tiled place is not moved: the two never meet");
         assert!(terrain.contains("    @if(TERRAIN_ANTI_TILING) let fp = terrain_footprint("));
-        assert!(terrain.contains("    var delta = values.x * fade * layer_depth * Vt.xy * vec2(1.0, -1.0) / max(steepness, PARALLAX_GRAZING);"));
+        assert!(terrain.contains("    let grazing_fade = smoothstep(PARALLAX_GRAZING_FADE_LO, PARALLAX_GRAZING_FADE_HI, steepness);"));
+        assert!(terrain.contains("    var delta = values.x * fade * grazing_fade * layer_depth * Vt.xy * vec2(1.0, -1.0) / max(steepness, PARALLAX_GRAZING);"));
         assert!(terrain.contains("    for (var i = 0u; i < PARALLAX_RELIEF_STEPS; i += 1u) {"), "the relief search after the layers");
         assert!(terrain.contains("    let V = calculate_view(world, view.clip_from_view[3].w == 1.0);"), "the view's own ray (orthographic views too)");
-        assert!(terrain.contains("            depth += w[k + 1u] * scale[k] * (1.0 - layer_height(k, instance_index, uv, footprint));"));
+        assert!(terrain.contains("            depth += w[k + 1u] * scale[k] * (1.0 - parallax_contrast_height(layer_height(k, instance_index, uv, footprint), contrast));"));
         assert!(terrain.contains("    let scale = parallax_scales(instance_index, values.x);"));
         // One set of weights, worked out at the plain place before the shift.
         for line in [
@@ -3937,6 +4236,55 @@ mod tests {
             app.update();
         }
         assert_eq!(stamped(&app), (TerrainParallaxDepth(1.0), Some(2)), "NaN: 100 %, stamped once");
+    }
+
+    /// #7403: the Terrain parallax contrast row's edits, as the depth row's, reach the
+    /// materials that hold a height map and leave the mesh terrain blend's capture alone
+    /// (noted in `ParallaxEdits`, dropped by the bake copy). Back at 0 % the material is as it
+    /// was made.
+    #[test]
+    fn the_contrast_rows_edits_leave_the_capture_alone() {
+        let (mut app, entity, folded) = capture_world();
+        let before = cell_changed(&app, entity);
+        let contrast = |app: &App| app.world().resource::<Assets<TerrainMaterial>>().get(&folded).unwrap().extension.parallax_contrast;
+        assert_eq!(contrast(&app), TerrainParallaxContrast::default(), "made at 0 %");
+        app.insert_resource(TerrainParallaxContrast(1.0));
+        app.update();
+        app.update();
+        assert_eq!(contrast(&app), TerrainParallaxContrast(1.0), "the material took the part");
+        assert_eq!(cell_changed(&app, entity), before, "the contrast alone: the capture untouched");
+        app.insert_resource(TerrainParallaxContrast::from_part(0.0));
+        app.update();
+        app.update();
+        assert_eq!(contrast(&app), TerrainParallaxContrast::default());
+        assert_eq!(cell_changed(&app, entity), before);
+    }
+
+    /// #7403: the contrast's sync gives the row's part, as its step, to the folded materials
+    /// that hold a height map, each edit noted, and passes over one without; values on one
+    /// step stamp once (0.31 then 0.3, both 30 %), and NaN (0 %) once, not every frame.
+    #[test]
+    fn the_contrast_row_stamps_materials_with_height_maps_once_per_step() {
+        let mut app = App::new();
+        app.insert_resource(Assets::<TerrainMaterial>::default()).insert_resource(TerrainParallaxContrast(0.31)).init_resource::<ParallaxEdits>();
+        app.add_systems(Update, sync_parallax_contrast);
+        let mapped = TerrainMaterial { base: StandardMaterial::default(), extension: TerrainLayers { count: 1, tile: 256.0, height0: Some(Handle::<Image>::default()), parallax_depths: [0.04; 6], ..default() } };
+        let plain = TerrainMaterial { base: StandardMaterial::default(), extension: TerrainLayers { count: 1, tile: 256.0, ..default() } };
+        let a = app.world_mut().resource_mut::<Assets<TerrainMaterial>>().add(mapped);
+        let b = app.world_mut().resource_mut::<Assets<TerrainMaterial>>().add(plain);
+        let stamped = |app: &App, h: &Handle<TerrainMaterial>| (app.world().resource::<Assets<TerrainMaterial>>().get(h).unwrap().extension.parallax_contrast, app.world().resource::<ParallaxEdits>().0.get(&h.id()).copied());
+        app.update();
+        assert_eq!(stamped(&app, &a), (TerrainParallaxContrast(0.3), Some(1)), "0.31 is given as its step, 30 %");
+        assert_eq!(stamped(&app, &b), (TerrainParallaxContrast::default(), None), "no height map: not touched");
+        app.insert_resource(TerrainParallaxContrast(0.3));
+        app.update();
+        assert_eq!(stamped(&app, &a), (TerrainParallaxContrast(0.3), Some(1)), "0.3 after 0.31: the same step, no stamp");
+        app.insert_resource(TerrainParallaxContrast(f32::NAN));
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(stamped(&app, &a), (TerrainParallaxContrast(0.0), Some(2)), "NaN: 0 %, stamped once");
+        assert_eq!(stamped(&app, &b), (TerrainParallaxContrast::default(), None));
     }
 
     /// #3322 review: an edit the parallax switch did not make remakes the capture even when

@@ -39,6 +39,9 @@ texpresso.workspace = true
 fnv-spt.workspace = true
 fnv-font.workspace = true
 nvf-play.workspace = true
+# Split screen asks which controllers connected with no mapping (split.rs, #6303); the
+# vendored gilrs bevy_gilrs already builds (engine/vendor/README.md). Apache-2.0/MIT.
+gilrs = "0.11"
 # The bounce light volume the lighting reads, and its read on the CPU (rtgi_volume.rs, #3009).
 nvf-rtgi.workspace = true
 # The bounce light solved on the GPU with ray queries as a room is entered (rtgi_volume/entry.rs, #3009).
