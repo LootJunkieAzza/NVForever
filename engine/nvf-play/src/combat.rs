@@ -900,6 +900,9 @@ fn crit_gib(c: &Combat, parts: &ActorParts, script: Option<&ScriptState>, critic
     }
 }
 
+#[cfg(test)]
+mod corpse_limb_depletion_tests;
+
 /// A hit that may dismember (`crate::dismember`): one that killed the actor, or landed on
 /// its corpse, on a body part. The player is not dismembered.
 pub(crate) fn dismember_check(target: FormId, part: Option<u8>, w: &WeaponStats, r: &HitResult, by: Option<FormId>, point: V3, dir: V3) -> Option<crate::dismember::Check> {
@@ -5782,6 +5785,10 @@ fn hit_actor_inner(
     let span = info_span!("combat::game_hit").entered();
     let mut r = with_world(rt, sim, |rt| rt.game.hit(target, dealt as f64, info));
     drop(span);
+    if r.corpse {
+        // Keep the result for selection without live events, disarms or HUD feedback.
+        return Some((r, None));
+    }
     let blasted = blast_limbs(rt, sim, target, info, blast, &r);
     r.crippled |= !blasted.is_empty();
     let name = sim.ref_name(Some(&rt.game), target.0).map_or_else(|| target.to_string(), std::borrow::Cow::into_owned);
@@ -5933,6 +5940,9 @@ fn hit_player(rt: &mut crate::script::Runtime, sim: &mut SimState, dealt: f32, i
     stats.player_hits += 1;
     if god_mode() {
         info!("combat: {by} hits the player for {dealt:.1} (god mode: no damage taken)");
+        if rt.game.is_dead(FormId::PLAYER_REF) {
+            return Some(HitResult { immune: true, corpse: true, ..HitResult::default() });
+        }
         // Still a hit: a crippled torso flinches (`player_flinch`).
         let torso_crippled = with_world(rt, sim, |rt| rt.game.is_crippled(FormId::PLAYER_REF, fnv_game::combat::TORSO));
         feedback.player_hits.push(PlayerHit { crippled: false, part_crippled: false, torso_crippled });
@@ -5942,6 +5952,9 @@ fn hit_player(rt: &mut crate::script::Runtime, sim: &mut SimState, dealt: f32, i
     with_world(rt, sim, |rt| hit_effects::apply(&mut rt.game, &mut stats.hit_effects, FormId::PLAYER_REF, effects, info.attacker));
     let limb_before = info.limb.and_then(|l| with_world(rt, sim, |rt| fnv_game::functions::actor_value(&mut rt.game, FormId::PLAYER_REF, l.condition).ok()));
     let mut r = with_world(rt, sim, |rt| rt.game.hit(FormId::PLAYER_REF, dealt as f64, info));
+    if r.corpse {
+        return Some(r);
+    }
     if let Some((before, (code, condition))) = limb_before.zip(r.limb).filter(|(before, (_, after))| before > after) {
         info!("combat: the player's {} takes {:.1}, condition {condition:.1}", limb_name(code), before - condition);
     }
