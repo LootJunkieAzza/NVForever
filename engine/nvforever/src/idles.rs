@@ -1076,8 +1076,8 @@ pub fn drive(
     held: Query<&HeldWeapon>,
     mut holds: ResMut<IdleHolds>,
     kill_cam: Option<Res<nvf_play::kill_cam::KillCam>>,
-    fallen: Query<(), crate::furniture::Fallen>,
-    mut scratch: Local<DriveScratch>,
+    // One parameter for two: a system takes at most 16.
+    (fallen, mut scratch): (Query<(), crate::furniture::Fallen>, Local<DriveScratch>),
 ) {
     let dt = time.delta_secs().min(0.1);
     let st = &mut *st;
