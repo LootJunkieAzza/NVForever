@@ -349,6 +349,9 @@ impl Plugin for ProfilePlugin {
         );
         // The particle builds count into it when it is there (`profile particles:`).
         app.insert_resource(ParticleCull { every, ..default() }).add_systems(Last, report_particles);
+        // #7556: the mesh change sync and the occlusion layer pass count into these.
+        app.insert_resource(MeshSyncCounts { every, ..default() }).add_systems(Last, report_mesh_sync);
+        app.insert_resource(OcclusionLayerCounts { every, ..default() }).add_systems(Last, report_occlusion_layers);
         if let Some(render) = app.get_sub_app_mut(bevy::render::RenderApp) {
             render.add_systems(bevy::render::Render, pipeline_counts.in_set(bevy::render::RenderSystems::Render));
             render.add_systems(bevy::render::Render, (move |mut last: Local<Option<Instant>>, shadow: Res<ViewBinnedRenderPhases<bevy::pbr::Shadow>>, opaque: Res<ViewBinnedRenderPhases<Opaque3d>>, mask: Res<ViewBinnedRenderPhases<AlphaMask3d>>, prepass: Res<ViewBinnedRenderPhases<Opaque3dPrepass>>, mask_prepass: Res<ViewBinnedRenderPhases<AlphaMask3dPrepass>>, transparent: Res<bevy::render::render_phase::ViewSortedRenderPhases<bevy::core_pipeline::core_3d::Transparent3d>>| {
@@ -481,9 +484,29 @@ pub struct ParticleCull {
     /// particles whose mesh was rebuilt, and those left out (no camera could see them).
     published: [u64; 2],
     culled: [u64; 2],
+    /// Per kind, summed over the window: squares built, bytes the build allocated (fresh
+    /// buffers, or growth of reused ones), seconds building, and squares built whose own
+    /// particle no camera could see (a burst seen only in part, #7556).
+    quads: [u64; 2],
+    bytes: [u64; 2],
+    secs: [f64; 2],
+    unseen_quads: [u64; 2],
+    /// The largest square count of one system in the window.
+    most_quads: [u64; 2],
 }
 
 impl ParticleCull {
+    /// A system's mesh built this frame: `quads` squares, `bytes` allocated, `secs` spent,
+    /// `unseen` of the squares outside every view.
+    pub fn built(&mut self, kind: ParticleKind, quads: usize, bytes: usize, secs: f64, unseen: usize) {
+        let k = kind as usize;
+        self.quads[k] += quads as u64;
+        self.bytes[k] += bytes as u64;
+        self.secs[k] += secs;
+        self.unseen_quads[k] += unseen as u64;
+        self.most_quads[k] = self.most_quads[k].max(quads as u64);
+    }
+
     /// A system with live particles this frame: rebuilt when `seen`, else left out.
     pub fn count(&mut self, kind: ParticleKind, seen: bool) {
         let n = if seen { &mut self.published } else { &mut self.culled };
@@ -519,7 +542,109 @@ fn report_particles(time: Res<Time<Real>>, mut c: ResMut<ParticleCull>) {
         return;
     }
     info!("{}", particles_line(c.frames, c.published, c.culled));
+    info!("{}", particle_build_line(&c));
     *c = ParticleCull { every: c.every, ..default() };
+}
+
+/// `profile particle builds: per frame: regular <q> squares (<u> unseen), <b> bytes,
+/// <t> ms, most <m>; effect …` (#7556).
+fn particle_build_line(c: &ParticleCull) -> String {
+    let per = |n: f64| n / f64::from(c.frames.max(1));
+    let kind = |k: usize| {
+        format!(
+            "{:.1} squares ({:.1} unseen), {:.0} bytes, {:.4} ms, most {}",
+            per(c.quads[k] as f64),
+            per(c.unseen_quads[k] as f64),
+            per(c.bytes[k] as f64),
+            per(c.secs[k] * 1000.0),
+            c.most_quads[k]
+        )
+    };
+    format!("profile particle builds: {} frames; per frame: regular {}; effect {}", c.frames, kind(0), kind(1))
+}
+
+/// The mesh change sync's counts of a window (`mesh_asset_sync`, #7556): Modified mesh
+/// events, distinct meshes among them, entities marked changed, the largest frame's batch,
+/// and the seconds the de-duplication took as written (a list) and with a set, timed
+/// side by side on the same events. Present only while the profile aid runs.
+#[derive(Resource, Default)]
+pub struct MeshSyncCounts {
+    every: f32,
+    since: f32,
+    frames: u32,
+    events: u64,
+    distinct: u64,
+    entities: u64,
+    most: u64,
+    list_secs: f64,
+    set_secs: f64,
+}
+
+impl MeshSyncCounts {
+    /// One frame's sync: `events` Modified events of `distinct` meshes, `entities` marked.
+    pub fn frame(&mut self, events: usize, distinct: usize, entities: usize, list_secs: f64, set_secs: f64) {
+        self.events += events as u64;
+        self.distinct += distinct as u64;
+        self.entities += entities as u64;
+        self.most = self.most.max(events as u64);
+        self.list_secs += list_secs;
+        self.set_secs += set_secs;
+    }
+}
+
+fn report_mesh_sync(time: Res<Time<Real>>, mut c: ResMut<MeshSyncCounts>) {
+    c.since += time.delta_secs();
+    c.frames += 1;
+    if c.since < c.every {
+        return;
+    }
+    let per = |n: f64| n / f64::from(c.frames.max(1));
+    info!(
+        "profile mesh sync: {} frames; per frame: {:.1} modified events, {:.1} distinct meshes, {:.1} entities marked; most events in a frame {}; de-duplication {:.4} ms (list), {:.4} ms (set)",
+        c.frames,
+        per(c.events as f64),
+        per(c.distinct as f64),
+        per(c.entities as f64),
+        c.most,
+        per(c.list_secs * 1000.0),
+        per(c.set_secs * 1000.0)
+    );
+    *c = MeshSyncCounts { every: c.every, ..default() };
+}
+
+/// The first-person layer pass of the occlusion culling (`gpu_occlusion`, #7556): meshes
+/// the query matched, those on a first-person layer, and the inserts issued. Present only
+/// while the profile aid runs.
+#[derive(Resource, Default)]
+pub struct OcclusionLayerCounts {
+    every: f32,
+    since: f32,
+    frames: u32,
+    matched: u64,
+    first_person: u64,
+}
+
+impl OcclusionLayerCounts {
+    pub fn frame(&mut self, matched: usize, first_person: usize) {
+        self.matched += matched as u64;
+        self.first_person += first_person as u64;
+    }
+}
+
+fn report_occlusion_layers(time: Res<Time<Real>>, mut c: ResMut<OcclusionLayerCounts>) {
+    c.since += time.delta_secs();
+    c.frames += 1;
+    if c.since < c.every {
+        return;
+    }
+    let per = |n: f64| n / f64::from(c.frames.max(1));
+    info!(
+        "profile occlusion layers: {} frames; per frame: {:.1} meshes matched, {:.1} on a first-person layer (an insert each)",
+        c.frames,
+        per(c.matched as f64),
+        per(c.first_person as f64)
+    );
+    *c = OcclusionLayerCounts { every: c.every, ..default() };
 }
 
 /// The changed (modified) meshes and game materials of a window, by the source holding
