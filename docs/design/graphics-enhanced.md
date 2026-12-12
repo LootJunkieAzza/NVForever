@@ -4262,9 +4262,27 @@ and names its functions `vc_m2_*`); a run draws with it and nothing else.
     image stays byte for byte what it was, with its own due rule and game-clock interval; the cover
     recomposes on the real clock. With Cloud shadows off no relative image is made or published; with
     this row off nothing of the volume's is made.
-  - *A weather with an active layer whose texture cannot give plain 2D alpha* (an RGB, L8 or 565 cloud
-    texture of a mod, a cube map, a cut-off file, one in no archive: `volume_alpha_ok`, from the DDS
-    header alone) gets no absolute cover at all, also while it is one side of a fade, and is shown flat.
+  - *An active layer whose texture cannot give plain 2D alpha* (an RGB, L8 or 565 cloud texture of a
+    mod, an opaque BC1 file, a cube map, a cut-off file, one in no archive: `volume_alpha_ok`, from the
+    DDS header alone) [design, 2026-12-12]: when every layer naming that texture has a layer of its own
+    weather in front of it (a higher WTHR layer, drawn over it on the dome) whose texture the volume can
+    read, it is a backdrop: it is left out of the cover, the rest of the weather is composed as usual,
+    and its flat layer stays in the main view while the volume draws (`cover_verdict`,
+    `CloudCoverOutput::left_out`, volumetric_clouds.rs `hide_flat_layers`); the volume's proxy sorts
+    after every flat layer, so it draws over the backdrop. The base game's case is the clear night
+    (NVWastelandClearNight: layer 0 `sky\NVWastelandStarfieldSky.dds`, in no archive, under three
+    `sky\alpha.dds` placeholders [observed: fnvtool esm decode and bsa list, 2026-12-12]), which before
+    this rule showed every night flat and made the volume vanish at the start of each evening fade, with
+    the day's clouds still in the sky. The placeholders' alpha is not quite zero: the night's own cover
+    composes to 0.03 [observed: smoke run volumetric-clouds-clear-night, 2026-12-12, `volumetric clouds:
+    on, ... amount 0.03`], above the volume's empty mark, so at full night the volume draws that thin
+    cover where the flat placeholders stood (a nearly clear sky). Six of Lonesome Road's weathers put the opaque BC1
+    overcast on layer 0 under clouds on layer 3, so they now draw the volume over a flat overcast
+    (volumetric-medium.md, Known limits). Any other such layer (one drawn over its weather's readable
+    layers, or a weather with no readable layer of its own) gives no absolute cover at all, also while
+    its weather is one side of a fade, and the weather is shown flat. Cloud shadows' own image keeps a
+    backdrop's alpha (it is still drawn on the sky); the volume's shadows (the light volume, the
+    archetype ground map) come from the cover, without it.
   - **What a mod can change**: the amount (its cloud textures' alpha and the layers' weights), the
     colours (the layers' PNAM colours, the sunlight, the sky's colours and level), the drift (the layers'
     ONAM speeds and the wind). **What it cannot**: where the clouds stand and their shapes (a mod whose
@@ -4836,7 +4854,7 @@ and names its functions `vc_m2_*`); a run draws with it and nothing else.
     is first drawn.
   - `none (<reason>)` once per reason nothing is drawn (`no cloud cover` until the first composition,
     `a weather without cloud layers`, `indoors`, `a clear sky: the cover is empty`, `the camera is under water`, `a cloud texture without plain
-    2D alpha: the weather is shown flat`, `a weather value the volume cannot use (not a finite number): the
+    2D alpha that is no backdrop: the weather is shown flat`, `a weather value the volume cannot use (not a finite number): the
     weather is shown flat`); `cover <mean> (<weather>)` when the mean moves by a tenth or the weather
     changes; `off`, then `idle, materials released`.
   - `light volume on (<levels>; near 128x128x25 at 500 across, far ...; <MB> MB in R16Float (two sets a
@@ -5112,8 +5130,9 @@ and names its functions `vc_m2_*`); a run draws with it and nothing else.
   flash (under Physical lighting the archetype clouds take it, above) and the sun's glare on the clouds (the flat layers drew the glare; the dome still does). Which
   layer is a cloud: every drawn cloud layer (a texture that loaded and a shape). The base game's one
   starfield layer (`sky\NVWastelandStarfieldSky.dds`, the night weather's layer 0) is in no archive and
-  so never drawn (docs/spec-notes/world.md §6), but a mod that ships a starfield on a cloud layer would
-  be taken for cloud; no classifier was invented. The visible shares order the layers by the dome's sort
+  so never drawn (docs/spec-notes/world.md §6); the volume's cover leaves it out as a backdrop (§3.23,
+  the layer rule). A mod that ships a starfield with alpha on a cloud layer would be taken for cloud;
+  one without alpha under its weather's other layers is a backdrop; no classifier was invented. The visible shares order the layers by the dome's sort
   ranks (`2 x layer + set`) alone, while Bevy's transparent sort also takes each shape's bounding-box
   centre, so with some camera pitches two overlapping flat layers can be drawn the other way round than
   the shares assume (a wrong tint and drift share where two opaque layers overlap). The absolute
