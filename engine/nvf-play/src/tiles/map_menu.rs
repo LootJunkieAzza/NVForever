@@ -827,57 +827,50 @@ pub(super) fn keeps_file_brightness(ui: &Ui, tile: TileId) -> bool {
     ui.tile(tile).name.eq_ignore_ascii_case(MARKER_ROW)
 }
 
-/// Temporary clipping policy [design, #7019]: keep Local Map tiles and picture
-/// clipped below `MM_HeadlineRect` and above `MM_Tabline` when an overhaul UI
-/// layout (e.g. VUI+) extends `MM_LocalMap_ClipWindow` under the top date/place
-/// bar or bottom tab bar. Stock geometry has no overlap at either edge
-/// (`MM_MainRect` y 50 h 650, headline spanning 50–100, clip 100–600, tab line
-/// at 650; installed `Fallout - Misc.bsa` `map_menu.xml`, pipboy.md §5.3), so
-/// stock layouts are untouched. Whether the original clips or orders chrome
-/// over crossing markers is unconfirmed pending the native capture matrix;
-/// this policy exists until that evidence lands.
-fn clip_local_map_against_chrome(ui: &Ui, pieces: &mut [Piece]) {
-    let Some(local_clip) = ui.find_tile(LOCAL_CLIP).filter(|&t| shown_up(ui, t)) else { return };
-    let (cx, cy) = origin(ui, local_clip);
-    let (cw, ch) = (num(ui, local_clip, "width"), num(ui, local_clip, "height"));
-    if cw <= 0.0 || ch <= 0.0 {
+/// [design, #7019] Draw the overlapping headline or tabs over the Local Map.
+/// The renderer uses the final piece index for ZIndex. Keep the file's clips
+/// (including nested ones) so terrain and markers still show through gaps.
+fn order_local_map(ui: &Ui, local: bool, pieces: &mut [Piece]) {
+    if !local {
         return;
     }
-    let (c_left, c_right, c_top, c_bottom) = (cx, cx + cw, cy, cy + ch);
-    let mut min_top = c_top;
-    if let Some(hl) = ui.find_tile(HEADLINE_RECT).filter(|&t| shown_up(ui, t)) {
-        let (hx, hy) = origin(ui, hl);
-        let (hw, hh) = (num(ui, hl, "width"), num(ui, hl, "height"));
-        let hl_bottom = hy + hh;
-        if hw > 0.0 && hh > 0.0 && hx < c_right && hx + hw > c_left && hy <= c_top && hl_bottom > min_top && hl_bottom < c_bottom {
-            min_top = hl_bottom;
-        }
-    }
-    let mut max_bottom = c_bottom;
-    if let Some(tl) = ui.find_tile(TABLINE).filter(|&t| shown_up(ui, t)) {
-        let (tx, ty) = origin(ui, tl);
-        let (tw, th) = (num(ui, tl, "width"), num(ui, tl, "height"));
-        if tw > 0.0 && th > 0.0 && tx < c_right && tx + tw > c_left && ty > min_top && ty < max_bottom && ty + th >= c_bottom {
-            max_bottom = ty;
-        }
-    }
-    if min_top == c_top && max_bottom == c_bottom {
+    let Some(window) = ui.find_tile(LOCAL_CLIP).filter(|&t| shown_up(ui, t)) else { return };
+    let (x, y) = origin(ui, window);
+    let (w, h) = (num(ui, window, "width"), num(ui, window, "height"));
+    if w <= 0.0 || h <= 0.0 {
         return;
     }
-    let band = super::layout::Rect { left: c_left, top: min_top, width: cw, height: (max_bottom - min_top).max(0.0) };
-    for piece in pieces.iter_mut() {
-        if piece.tile == local_clip || stats_menu::inside(ui, piece.tile, local_clip) {
-            piece.clip = Some(match piece.clip {
-                Some(prev) => {
-                    let left = prev.left.max(band.left);
-                    let top = prev.top.max(band.top);
-                    let right = (prev.left + prev.width).min(band.left + band.width);
-                    let bottom = (prev.top + prev.height).min(band.top + band.height);
-                    super::layout::Rect { left, top, width: (right - left).max(0.0), height: (bottom - top).max(0.0) }
-                }
-                None => band,
-            });
+    let overlaps = |path, top: bool| {
+        ui.find_tile(path).filter(|&t| {
+            let (left, upper) = origin(ui, t);
+            let (width, height) = (num(ui, t, "width"), num(ui, t, "height"));
+            let lower = upper + height;
+            let crosses = if top { upper <= y && lower > y } else { upper < y + h && lower >= y + h };
+            crosses && width > 0.0 && height > 0.0 && left < x + w && left + width > x && shown_up(ui, t)
+        })
+    };
+    let headline = overlaps(HEADLINE_RECT, true);
+    let tabs = overlaps(TABLINE, false);
+    if headline.is_none() && tabs.is_none() {
+        return;
+    }
+
+    // Walk backwards so each bar piece crosses only map pieces. Leave
+    // unrelated slots fixed and preserve both groups' internal order.
+    let map = |p: &Piece| stats_menu::inside(ui, p.tile, window);
+    let Some(mut end) = pieces.iter().rposition(map) else { return };
+    for i in (0..end).rev() {
+        if ![headline, tabs].into_iter().flatten().any(|root| stats_menu::inside(ui, pieces[i].tile, root)) {
+            continue;
         }
+        let mut at = i;
+        for j in i + 1..=end {
+            if map(&pieces[j]) {
+                pieces.swap(at, j);
+                at = j;
+            }
+        }
+        end = at;
     }
 }
 
@@ -1987,9 +1980,7 @@ pub(crate) fn page(ui: &mut Ui, new: Option<Shown>, late: bool, tiles: &mut MapT
             let paths = world.paths();
             pieces = with_map_picture(ui, pieces, map_picture_piece(ui, paths.clip, paths.picture));
             pieces = with_map_companions(ui, pieces, map_companion_pieces(ui, world));
-            if world.local {
-                clip_local_map_against_chrome(ui, &mut pieces);
-            }
+            order_local_map(ui, world.local, &mut pieces);
         }
         let places = tab_places(ui, &w.tabs);
         if w.places_told.as_ref() != Some(&places) {
@@ -4605,7 +4596,7 @@ mod tests {
     }
 
     #[test]
-    fn local_map_clips_below_overlapping_headline_and_above_tabline_without_changing_stock() {
+    fn local_map_orders_only_overlapping_bars_and_preserves_clips() {
         // Extracted stock geometry [documented: installed `Fallout - Misc.bsa`
         // sha256 61a2fdcff07eda5a19ceea6bb9cf661b250d36a231818e33d3d23be94f9299c2,
         // `map_menu.xml` via fnvtool; see pipboy.md §5.3]: `MM_MainRect` y=50
@@ -4641,39 +4632,40 @@ mod tests {
             ui
         };
 
-        // Stock (clip y=50 rel. main rect, height=500): shares a boundary with
-        // the headline (100) and ends 50 above the tab line (600 vs 650) —
-        // no overlap, so the piece clip is unchanged.
-        let ui_stock = make_ui(50.0, 500.0);
-        let mut stock_pieces = vec![map_picture_piece(&ui_stock, LOCAL_CLIP, LOCAL_PICTURE).unwrap()];
-        let before = stock_pieces[0].clip;
-        clip_local_map_against_chrome(&ui_stock, &mut stock_pieces);
-        assert_eq!(stock_pieces[0].clip, before, "stock geometry has no chrome overlap");
-
-        // Synthetic overhaul shape (not stock): the clip starts inside the
-        // headline (y=20 rel. main rect, absolute 70 within 50..100) and runs
-        // past the tab line (bottom 670 over y=650), so pieces clip to 100..650.
-        let ui_overhaul = make_ui(20.0, 600.0);
-        let marker = ui_overhaul.find_tile(main_rect!("MM_LocalMap_ClipWindow/LocalMarker")).unwrap();
-        let mut pieces = vec![
-            map_picture_piece(&ui_overhaul, LOCAL_CLIP, LOCAL_PICTURE).unwrap(),
-            Piece {
-                tile: marker,
-                look: Look::Picture { name: "marker.dds".into(), source: Source::Own, fit: Fit::Stretch },
-                rect: super::super::layout::Rect { left: 620.0, top: 80.0, width: 24.0, height: 24.0 },
-                clip: Some(super::super::layout::Rect { left: 0.0, top: 70.0, width: 855.0, height: 600.0 }),
-                colour: [1.0; 4],
-                depth: 0.0,
-                tex: None,
-                turn: None,
-                crop: None,
-            },
-        ];
-        clip_local_map_against_chrome(&ui_overhaul, &mut pieces);
-        for piece in &pieces {
-            let clip = piece.clip.expect("clipped");
-            assert_eq!(clip.top, 100.0, "clipped below MM_HeadlineRect bottom");
-            assert_eq!(clip.top + clip.height, 650.0, "clipped above MM_Tabline top");
-        }
+        let check = |y, h, local, hidden: Option<&str>, expected: [usize; 6]| {
+            let mut ui = make_ui(y, h);
+            if let Some(path) = hidden {
+                let tile = ui.find_tile(path).unwrap();
+                ui.write_changed(tile, "visible", on(false));
+                ui.update();
+            }
+            let picture = map_picture_piece(&ui, LOCAL_CLIP, LOCAL_PICTURE).unwrap();
+            let piece = |path: &str| Piece { tile: ui.find_tile(path).unwrap(), ..picture.clone() };
+            let mut marker = piece(main_rect!("MM_LocalMap_ClipWindow/LocalMarker"));
+            marker.clip = Some(super::super::layout::Rect { left: 620.0, top: 80.0, width: 24.0, height: 24.0 });
+            let original = [
+                piece(HEADLINE_RECT),
+                piece(main_rect!("MM_HeadlineRect/MM_Headline_TimeDateInfo")),
+                piece(glow!("MM_MainRect")),
+                picture.clone(),
+                piece(TABLINE),
+                marker,
+            ];
+            let mut pieces = original.clone();
+            order_local_map(&ui, local, &mut pieces);
+            assert_eq!(pieces, expected.map(|i| original[i].clone()));
+            order_local_map(&ui, local, &mut pieces);
+            assert_eq!(pieces, expected.map(|i| original[i].clone()));
+        };
+        let unchanged = [0, 1, 2, 3, 4, 5];
+        let top = [3, 5, 2, 0, 4, 1];
+        let bottom = [0, 1, 2, 3, 5, 4];
+        check(50.0, 500.0, true, None, unchanged); // stock
+        check(20.0, 600.0, false, None, unchanged); // World Map
+        check(20.0, 600.0, true, None, [3, 5, 2, 0, 1, 4]);
+        check(20.0, 500.0, true, None, top);
+        check(50.0, 570.0, true, None, bottom);
+        check(20.0, 600.0, true, Some(HEADLINE_RECT), bottom);
+        check(20.0, 600.0, true, Some(TABLINE), top);
     }
 }
