@@ -350,7 +350,7 @@ mod shared_table_tests {
     /// full-detail scenery row; #3014's distant objects row; #2993's aerial perspective row;
     /// #2995's night sky detail row; #3013's distant lights row; #3322's terrain parallax row;
     /// #2991's volumetric clouds row; #3348's HDR output row; #3783's occlusion culling row;
-    /// #3032's volumetric light row and its strength; #3776's world decal limit row;
+    /// #3032's volumetric light row and its strength; #3776's world decal limit row; #3780's texture size row;
     /// #3843's localized armor DT/DR row; the casino screens' poker tables and Caravan tips
     /// rows; the physical lighting, subsurface scattering and screen-space bounce light rows; the Light campfires row;
     /// #4690's tonemapping preset row; the Pip-Boy glance row; the third-person body motion
@@ -548,6 +548,8 @@ mod shared_table_tests {
         ("terrain-parallax-contrast", "Graphics"),
         ("mesh-terrain-blend", "Graphics"),
         ("occlusion-culling", "Graphics"),
+        ("texture-size", "Graphics"),
+        ("texture-streaming", "Graphics"),
         ("full-detail", "Graphics"),
         ("distant-objects", "Graphics"),
         ("smooth-terrain", "Graphics"),
@@ -893,6 +895,9 @@ mod shared_table_tests {
         assert_eq!(at("authored-reflections"), "Graphics > Detail and Distance", "right after Authored materials (#2981 reflections)");
         assert_eq!(at("mesh-terrain-blend"), "Graphics > Detail and Distance", "beside the terrain rows (#2661)");
         assert_eq!(at("terrain-parallax"), "Graphics > Detail and Distance", "after terrain anti-tiling (#3322)");
+        assert_eq!(at("texture-streaming"), "Graphics > Detail and Distance", "beside Texture size");
+        let after = |k: &str| list[l.ordered_settings().skip_while(|&i| list[i].key != k).nth(1).unwrap()].key;
+        assert_eq!(after("texture-size"), "texture-streaming", "right after Texture size");
         assert_eq!(nvf_settings_layout::needs("terrain-parallax").iter().map(|r| r.parent).collect::<Vec<_>>(), ["authored-materials", "terrain-anti-tiling"], "it draws the authored height maps, and never marches under anti-tiling (#5135)");
         assert!(needs("terrain-parallax").iter().any(|r| r.parent == "terrain-anti-tiling" && r.choices == ["Off"]), "greyed while anti-tiling is on");
         assert_eq!(at("terrain-parallax-depth"), "Graphics > Detail and Distance", "right after Terrain parallax (#7342)");

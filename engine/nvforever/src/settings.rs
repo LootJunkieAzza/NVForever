@@ -1096,6 +1096,7 @@ pub(crate) const BENCHMARK_ABSENT: &[(&str, &str)] = &[
     ("head-tracking", "actors' animation, not the picture"),
     ("foot-ik", "actors' animation, not the picture"),
     ("npc-diagonal-movement", "actors' animation, not the picture"),
+    (crate::texture_streaming::KEY, "a benchmark measures fixed settings, and streaming changes the textures loaded while it measures"),
     ("sky-clock", "a benchmark's clock stands still"),
     ("monitor", "the window is the benchmark's own (--size)"),
     ("resolution", "the window is the benchmark's own (--size)"),
@@ -1460,6 +1461,9 @@ pub(crate) const MESH_BLEND_NOTE: &str = "On: softens where outdoor roads, rocks
 /// of them on, `vanilla` with none).
 fn register_graphics(app: &mut App) {
     register_graphics_rows(app, true);
+    // Texture streaming (texture_streaming.rs): read once at the start, as Texture size; the
+    // play mode's, not a benchmark's (`BENCHMARK_ABSENT`).
+    crate::texture_streaming::add_row(app, GROUP_GRAPHICS);
 }
 
 /// [`register_graphics`]; `frame_generation`: with the Frame generation and Generated frames
@@ -1991,6 +1995,8 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
     // The ray-traced lighting rows (#3009): read once at the start like Physical lighting, off in
     // every preset, greyed while the device refused their feature in this run (rt_settings.rs).
     crate::rt_settings::add_rows(app, GROUP_GRAPHICS);
+    // Texture size (#3780; texture_size.rs): read once at the start too.
+    crate::texture_size::add_row(app, GROUP_GRAPHICS);
     // World decal limit (#3776; decals.rs).
     crate::decals::add_row(app, GROUP_GRAPHICS);
     // #5135: eye adaptation runs under the run's Physical lighting even with the light glow
@@ -5048,7 +5054,7 @@ mod benchmark_tests {
             }
         }
         marked.sort_unstable();
-        assert_eq!(marked, ["authored-materials", "authored-reflections", "occlusion-culling", "physical-pbr", "rt-bounce-light", "rt-bounce-look", "rt-lamp-shadows", "smooth-terrain", "subsurface-scattering"]);
+        assert_eq!(marked, ["authored-materials", "authored-reflections", "occlusion-culling", "physical-pbr", "rt-bounce-light", "rt-bounce-look", "rt-lamp-shadows", "smooth-terrain", "subsurface-scattering", "texture-size"]);
     }
 
     /// Only the rows a benchmark reads, and the Upscaler row's older key, reach the rows from
