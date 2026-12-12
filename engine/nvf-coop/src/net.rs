@@ -111,7 +111,10 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// lobby settings, carried by [`crate::repl::Effect::Lobby`] (tag 11), not an effect of its own.
 /// 201: the voice lane, an unreliable kind 32 packet ([`crate::voice`]) beside the reliable
 /// stream; an older host drops it as an unknown kind.
-pub const VERSION: u8 = 201;
+/// 205 adds the Caravan's social messages (social kind 3 and message tags 30-32: the deck pages,
+/// the moves and the stake), so two players can play Caravan against each other; an older host
+/// refuses or drops them.
+pub const VERSION: u8 = 205;
 
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
