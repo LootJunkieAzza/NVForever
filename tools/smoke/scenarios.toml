@@ -41885,10 +41885,13 @@ expect = [
 order = [[
   { text = "NVF_PLAY_TEST_TONE_PRESET: wrote", label = "the stage 4 slice 2 test preset is written into the run's home" },
   { text = "settings: tonemap-preset Smoke Stage 4 Periods", label = "the settings row picks Smoke Stage 4 Periods" },
-  { text = "tonemapping presets: Smoke Stage 4 Periods (exposure +0.00 EV, exposure overrides", label = "the preset with per-period overrides applies live" },
   { text = "preset +0.25 EV", label = "the [adaptation.interior] EV bias applies live indoors" },
+  { text = "eye adaptation: speed 4.20 EV/s", label = "the [adaptation.interior] speed multiplier (1.4x) applies live indoors" },
+  { text = "tonemapping presets: Smoke Stage 4 Periods (exposure +0.00 EV, exposure overrides", label = "the preset with per-period overrides applies live" },
   { text = "tonemapping presets: Smoke Stage 4 Periods bypassed (showing Default)", label = "Toggle Visual Preset bypasses to Default" },
+  { text = "eye adaptation: speed 3.00 EV/s", label = "bypass restores base interior adaptation speed" },
   { text = "tonemapping presets: Smoke Stage 4 Periods restored", label = "the second press restores the preset" },
+  { text = "preset +0.25 EV", label = "restore re-applies the [adaptation.interior] EV bias" },
 ]]
 forbid = [
   { re = 'tonemapping presets: .* left out: ', label = "the stage 4 slice 2 preset file refused" },
