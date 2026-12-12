@@ -220,6 +220,7 @@ impl LoopFrame {
 
 struct Ctx<'t> {
     table: &'t FunctionTable,
+    from_source: bool,
     report: Report,
     stmt: usize,
 }
@@ -340,7 +341,7 @@ fn params_from(
         out.truncate(save.1);
         return false;
     }
-    let enc = opcode.map(|o| table.param_enc(o, k)).unwrap_or(ParamEnc::Value);
+    let enc = opcode.map(|o| table.classic_param_enc(o, k)).unwrap_or(ParamEnc::Value);
     let tries: &[bool] = if enc == ParamEnc::Value && r.peek() == Some(b'r') && matches!(r.peek_at(3), Some(b's' | b'f'))
     {
         &[true, false]
@@ -384,7 +385,7 @@ fn params(c: &mut Ctx<'_>, blob: &[u8], opcode: Option<u16>) -> Option<Vec<Arg>>
     r.i = 2;
     let mut out = Vec::new();
     for k in 0..count as usize {
-        let enc = opcode.map(|o| c.table.param_enc(o, k)).unwrap_or(ParamEnc::Value);
+        let enc = opcode.map(|o| c.table.classic_param_enc(o, k)).unwrap_or(ParamEnc::Value);
         match one_param(&mut r, &enc, false) {
             Some(a) => out.push(a),
             None => break,
@@ -400,8 +401,21 @@ fn params(c: &mut Ctx<'_>, blob: &[u8], opcode: Option<u16>) -> Option<Vec<Arg>>
 
 fn call(c: &mut Ctx<'_>, on: Option<RefIndex>, opcode: u16, blob: &[u8]) -> Call {
     c.report.calls += 1;
-    if c.table.get(opcode).is_none() {
-        c.issue("unknown_opcode", format!("0x{opcode:04X}"));
+    match c.table.get(opcode) {
+        Some(function) if !c.from_source && function.native_decode_deferred => {
+            c.issue("native_decode_deferred", format!("{} (0x{opcode:04X})", function.name));
+            c.report.raw_args += 1;
+            return Call { on, opcode, has_params: true, args: vec![Arg::Raw(blob.to_vec())] };
+        }
+        None if c.table.classic_extender(opcode).is_none() => {
+            c.issue("unknown_opcode", format!("0x{opcode:04X}"));
+            if opcode == 0x40DE || c.table.ext_name(opcode).is_some() {
+                // Preserve known extender payloads whose classic encoding is deferred.
+                c.report.raw_args += usize::from(!blob.is_empty());
+                return Call { on, opcode, has_params: !blob.is_empty(), args: (!blob.is_empty()).then(|| Arg::Raw(blob.to_vec())).into_iter().collect() };
+            }
+        }
+        _ => {}
     }
     let args = params(c, blob, Some(opcode));
     Call { on, opcode, has_params: args.is_some(), args: args.unwrap_or_default() }
@@ -614,8 +628,16 @@ impl Frame {
 
 /// Decode compiled script bytes.
 pub fn decode(bytes: &[u8], table: &FunctionTable) -> Decoded {
+    decode_bytes(bytes, table, false)
+}
+
+pub(crate) fn decode_source(bytes: &[u8], table: &FunctionTable) -> Decoded {
+    decode_bytes(bytes, table, true)
+}
+
+fn decode_bytes(bytes: &[u8], table: &FunctionTable, from_source: bool) -> Decoded {
     let flats = split(bytes);
-    let mut c = Ctx { table, report: Report::default(), stmt: 0 };
+    let mut c = Ctx { table, from_source, report: Report::default(), stmt: 0 };
     let mut prog = Program::default();
     let mut block: Option<(Block, usize, u32, usize)> = None; // block, start stmt, stored len, byte offset after Begin
     let mut stack: Vec<Frame> = Vec::new();

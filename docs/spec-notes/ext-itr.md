@@ -304,6 +304,25 @@ itr-nvse.dll and plugin implementation source code were not consulted.
 | GetItemModFlags, SetItemModFlags `[flags]` | on an inventory reference: the weapon's mod bits 1, 2, 4; the setter defaults to 1, 0 takes them off [documented]; as GetWeaponRefModFlags; the setter returns 1 when the item was changed, else 0 [hypothesis] |
 | SetWeaponEmissiveColor `r g b mult`, ClearWeaponEmissiveColor | kept for the engine's first-person weapon materials (follow-up); 0 with no weapon in the player's hand [documented: "no first-person weapon node"; hypothesis: the weapon in hand stands for the node], or for a value that is not a finite number [decision]; Clear returns 0 when nothing was set [documented; observed] |
 
+### ITR weapon slot events
+
+- [documented] The Nexus #96922 v2.1.0 changelog lists the event in “Added ITR:OnPreFastTravel, ITR:OnPreWeaponSwitch, …”.
+  The GECK OnWeaponDrop example declares “begin Function {ref rActor, ref rWeapon}”.
+  GECK places the callback before the equipped weapon is dropped. This review
+  could not confirm a public OnPreWeaponSwitch parameter or return contract.
+  [Nexus changelog](https://www.nexusmods.com/newvegas/mods/96922?tab=logs)
+  [GECK OnWeaponDrop](https://geckwiki.com/index.php?title=ITR:OnWeaponDrop)
+  [GECK OnPreWeaponSwitch](https://geckwiki.com/index.php?title=ITR:OnPreWeaponSwitch)
+- [observed, operator report] On 2026-12-04, SetEventHandler returned 1.0 for both OnPreWeaponSwitch and OnWeaponDrop on Fallout: New Vegas 1.4.0.525 (0x040020D0), xNVSE 6.4.9 (0x06040090), and itr-nvse 20300 after a fresh coc GSProspectorSaloonInterior. Probe: tools/capture/jip-probes/itr230.steps.json (PR #5742).
+- [design] Report actor, old and new weapon base forms before an eligible
+  equip or explicit unequip, using zero for an empty slot. Same-form selection,
+  draw/holster, load/outfit reconstruction and refused equips stay silent.
+  These are observer callbacks. Handler-driven changes still go through the
+  normal item rules, and nested weapon callbacks are suppressed.
+- [design] A drop of the held weapon is a drop callback. Dropping spare copies
+  of the same base form does not emit. Combat drop attempts choose their
+  physical path once, even when falling back to another inventory removal.
+
 ## 7. The dialogue menu, speech, gestures (batch 2)
 
 | Function | NVForever |
@@ -335,6 +354,24 @@ Neither `itr-nvse.dll` nor any C++ source code was consulted for this change.
   Immediately result scripts. Another actor, a choice list, and ambient
   speech return an empty string. Missing and null callers raise the
   required-calling-reference runtime error [observed].
+
+### ITR:OnDialogueText
+
+- [documented] The GECK Wiki example takes five arguments: speaker, topic,
+  INFO, subtitle text, and voice path. The Nexus #96922 v1.1.0 changelog says
+  “Added the spoken line's duration in seconds to the ITR:OnDialogueText event (consumed by Floating Subtitles)”.
+  [GECK Wiki](https://geckwiki.com/index.php?title=ITR:OnDialogueText)
+  [Nexus changelog](https://www.nexusmods.com/newvegas/mods/96922?tab=logs)
+- [observed, operator report] On 2026-12-04, `SetEventHandler` returned 1.0 for OnDialogueText on Fallout: New Vegas 1.4.0.525 (0x040020D0), xNVSE 6.4.9 (0x06040090), and itr-nvse 20300 after a fresh coc GSProspectorSaloonInterior. Probe: `tools/capture/jip-probes/itr230.steps.json` (PR #5742).
+- [design] Keep the five arguments from the GECK Wiki example. The
+  v1.1.0 duration field is unimplemented. Pass the resolved Data-relative voice
+  path, or an empty string without a dialogue voice. Publish each active
+  response before dispatch so callbacks can read its emotion.
+- [hypothesis] Dispatch once for each response that starts, including greetings,
+  chosen topics, and local world speech such as Say and SayTo. Skipped
+  responses, co-op playback received from another peer, and radio playback
+  do not dispatch. A talking activator using another actor's voice reports
+  the speaking actor.
 
 ## 8. Combat (batch 2)
 
@@ -396,6 +433,33 @@ itr-nvse.dll and plugin implementation source code were not consulted.
   the actor's current posed BPTD. If the part is unavailable, the veto holds.
   Player death, fatal explosions, and VATS playback hits are observer-only.
   Other combat dismemberment and finisher exceptions remain unmodeled.
+
+### Actor cover queries (#5724)
+
+No plugin DLL or C++ source code was consulted.
+
+- [observed] In GSProspectorSaloonInterior on 2026-12-04 (FNV 1.4.0.525,
+  xNVSE 6.4.9, ITR NVSE 20300/2.3.0), GetCommandOpcode returned 0x40DC
+  (16604) for GetActorCoverState and 0x40DD (16605) for GetActorCoverInfo.
+  The session's `nvse.log` identified their registration calls as
+  RegisterCommand and RegTypedCommand, respectively. #5722's
+  [itr230.steps.json](../../tools/capture/jip-probes/itr230.steps.json)
+  records both opcode queries and returns the full five-key StringMap
+  for PlayerREF and Trudy via SetFunctionValue.
+- [observed] Both reference-called getters reported state -1 for PlayerREF
+  and Trudy (00104E85). GetActorCoverInfo returned a StringMap with numeric
+  hasCover and hasProcedure (both 0), numeric state, a reference-valued
+  navmesh (0010A1DA for both), and a numeric triangle (42 for the player,
+  107 for Trudy).
+- [design] Resolve position against winning enabled NAVM triangles in the
+  actor's loaded cell. If the NAVM DATA cell is zero or cannot resolve to a
+  CELL record, use the containing cell subgroup as the navigation loader does.
+  Pick the containing triangle with the nearest surface
+  within 64 game units vertically and use its zero-based record index.
+  With no matching triangle, return a null navmesh and triangle -1.
+- [design] NVForever does not keep an ITR-compatible cover procedure state.
+  Report no cover and no procedure with state -1. A missing or non-actor
+  caller returns state -1 and an empty StringMap.
 
 ## 9. Paths, navmeshes, ground, doors, references (batch 2)
 
@@ -486,6 +550,41 @@ Neither `itr-nvse.dll` nor any C++ source code was consulted for this change.
   “maxed”, set eligible to 0, and clamp nextRank to maxRank. Missing or
   unreadable requirements follow the existing eligibility evaluator.
 
+### ITR:OnEntryPoint (#5705)
+
+Neither `itr-nvse.dll` nor any C++ source code was consulted for this change.
+
+- [documented] The public description lists “ref perk, int entryPointID,
+  ref actor, ref filterForm”. The GECK page says the filter can be
+  “0 when the entry point has no filter” and dates the event to 1.0.0.
+  [Nexus Mods #96922](https://www.nexusmods.com/newvegas/mods/96922?tab=description)
+  · [GECK OnEntryPoint](https://geckwiki.com/index.php?title=ITR%3AOnEntryPoint)
+
+- [observed] On 2026-12-04, after a fresh `coc GSProspectorSaloonInterior`
+  in Fallout: New Vegas 1.4.0.525 (`0x040020D0`), xNVSE 6.4.9
+  (`0x06040090`), and `itr-nvse` 20300 (2.3.0),
+  `SetEventHandler "ITR:OnEntryPoint"` returned 1.0. PR #5742 contains
+  the `itr230.register.ITR:OnEntryPoint` step in
+  `tools/capture/jip-probes/itr230.steps.json`.
+  Callback timing, arguments and Jury Rigging dispatch remain unprobed.
+
+- [design] Dispatch once per matching, condition-passing entry in evaluation
+  order, after selection and before the caller uses the result. Unowned ranks,
+  failed conditions and ownership-only checks emit no notification. Activate
+  choices report each eligible choice when evaluated.
+- [design] Use the first supplied nonzero argument-tab form as the filter,
+  with the activation target as the filter for activate choices. The actor is
+  the calling reference and the owner-condition target is separate.
+- [design] Leave the current selection intact if a callback edits perks. A
+  nested entry-point evaluation while one of these callbacks is running
+  evaluates normally and suppresses the nested notification. Build event
+  arguments only when a handler is registered.
+
+- [design] The shared Pip-Boy repair-list query reports its first matching
+  owned Has Jury Rigging perk on the next game tick, with the item being
+  repaired as the filter. It uses the same listener and recursion checks
+  as other entry points, and the existing admission rule remains in effect.
+
 ## 11. Recipes, containers, references, menus (batch 2)
 
 | Function | NVForever |
@@ -512,6 +611,40 @@ itr-nvse.dll and plugin implementation source code were not consulted.
   uses the same veto dispatch. Nested travel attempts are refused.
 - [hypothesis] The wiki's handler example alone includes fDistance. It
   receives the horizontal distance in game units computed for the trip.
+
+### Console lifecycle events
+
+Sources: [Nexus Mods #96922](https://www.nexusmods.com/newvegas/mods/96922),
+[ITR:OnConsoleOpen](https://geckwiki.com/index.php?title=ITR:OnConsoleOpen),
+[ITR:OnConsoleClose](https://geckwiki.com/index.php?title=ITR:OnConsoleClose),
+and [ITR:OnConsoleCommand](https://geckwiki.com/index.php?title=ITR:OnConsoleCommand).
+No itr-nvse.dll or C++ source code was consulted for these events.
+
+- [documented] The [Nexus Mods #96922 changelog, v1.1.0](https://www.nexusmods.com/newvegas/mods/96922?tab=logs)
+  lists the command event as running “whenever a user enters a given console command.”
+- [observed, operator report] `tools/capture/jip-probes/itr230.steps.json`, 2026-12-04, Fallout: New Vegas 1.4.0.525 (`0x040020D0`), xNVSE 6.4.9 (`0x06040090`), ITR NVSE 2.3.0 (`20300`), in GSProspectorSaloonInterior:
+  registration returned 1.0 for Open, Close, and Command. Programmatic
+  RunScriptLine/ConsoleStep executions produced zero Command callbacks.
+  [PR #5742](https://github.com/LootJunkieAzza/NVForever/pull/5742/files) includes the [registration steps](https://github.com/LootJunkieAzza/NVForever/blob/a175c2456/tools/capture/jip-probes/itr230.steps.json#L711-L726) and [programmatic counter steps](https://github.com/LootJunkieAzza/NVForever/blob/a175c2456/tools/capture/jip-probes/itr230.steps.json#L649-L670).
+- [hypothesis] Open and Close have no arguments and follow the overlay's
+  actual visibility edges, including closure caused by a state change.
+- [hypothesis] Deliver Command before each submitted console statement runs,
+  including overlay commands, the batch invocation and the statements loaded
+  from that batch. Preserve the submitted statement text after the existing
+  console trimming and splitting. Empty statements emit nothing. A submitted
+  command can still fail after dispatch.
+- [design] Wait for each queued script-frame command and its reply before starting
+  the next console statement. A mixed batch's overlay callbacks see script
+  commands that ran on earlier lines.
+- [design] Calling `set_console_open(false)` when a statement closes the console
+  (for example `ConsoleRequest::CloseMenus` or opening lockpick) clears any
+  remaining queued statements in `Console::runs` so trailing commands from that
+  line do not keep executing after the console has closed.
+- [hypothesis] Send the ASCII-lowercase command word with a calling-reference
+  prefix removed, the full statement, and the explicit reference, selected
+  reference when unprefixed, or reference zero when unavailable. A dotted
+  overlay command name remains whole. All three events are global, without
+  an implicit calling reference.
 
 ## 12. Follow-ups for the engine
 
@@ -610,3 +743,37 @@ No plugin DLL or C++ source code was consulted.
   the limb. Accept the optional integer arguments and leave their effects
   undefined in NVForever. The session record is available to a physics
   consumer. This patch does not apply it to rendered debris.
+
+## SpawnTempParticle (#5737)
+
+- [observed, operator report] The 2026-12-04 opcode query registered
+  SpawnTempParticle at 0x40DE (16606) in Fallout: New Vegas 1.4.0.525,
+  xNVSE 6.4.9 and ITR NVSE 2.3.0 (20300).
+  See `tools/capture/jip-probes/itr230.steps.json` (PR #5742).
+- [documented] The ITR author describes placing “a temporary particle NIF
+  at a world position aligned to a surface normal”.
+  [Nexus Mods changelog](https://www.nexusmods.com/newvegas/mods/96922?tab=logs)
+- [hypothesis] Pending a live call probe, the parameter list
+  `nifPath x y z nx ny nz scale duration [opt]` is a hypothesis (only opcode
+  `0x40DE` is observed in `tools/capture/jip-probes/itr230.steps.json` and the
+  Nexus changelog states only “a temporary particle NIF at a world position
+  aligned to a surface normal”). Specifically, `scale`, `duration`, and the
+  optional 10th numeric argument (and parameter order) are our own guess
+  (`[hypothesis]`) awaiting a live call probe. The calling-reference
+  requirement, parameter order, unresolved-path result (`0`), optional
+  argument's native type, and native operand encoding all await a live call
+  probe.
+- [design] Compile `ref.SpawnTempParticle nifPath x y z nx ny nz scale duration [opt]`
+  by name. Accept an optional numeric argument with no rendering effect.
+  Defer native opcode argument decoding pending capture evidence.
+- [design] Validate the caller (reporting `"SpawnTempParticle: missing or null
+  calling reference"` on missing/null/deleted callers), mesh path, and finite
+  required numbers. Return 0 for an unresolved NIF path and 1 for an accepted
+  request. Queue
+  up to 64 requests, dropping the oldest when full. Pending requests carry
+  over with the live session. The renderer spawns a temporary NIF and
+  emitters at the game-space position and uniform scale. It rotates local
+  +Z toward the normal by the shortest arc and keeps the effect upright for
+  an unnormalizable normal. An absolute game-clock deadline caps the holder
+  and emitters at 86,400 seconds. Zero or negative lifetimes end on the next
+  update. Already emitted particles keep their authored lifetimes.

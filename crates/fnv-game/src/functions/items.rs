@@ -244,6 +244,7 @@ pub fn equip_item(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     if g.world.equip_lock(actor, item) == Some(EquipLock::NoEquip) {
         g.world.lock_equip(actor, item, None).map_err(|e| e.to_string())?;
     }
+    g.itr_before_weapon_equip(actor, item, fnv_sim::inventory::Pick::ANY, true);
     let e = match g.world.equip_scripted(actor, item) {
         Ok(e) => e,
         // These scripted EquipItem refusals continue the calling script [observed 2026-11-25:
@@ -271,7 +272,7 @@ pub fn equip_item(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     }
     // The actor's own OnActorEquip runs before the item counts as equipped, for an aid
     // item used up too (`Game::equip_events`).
-    g.ref_event(actor, event::ON_ACTOR_EQUIP, Some(Value::Ref(item.0)), Some(actor));
+    g.equip_events(actor, item, e.consumed);
     if e.consumed {
         // An aid item is consumed: it is used as from the inventory (Game::consume), with
         // potency and the addiction roll [documented: GECK wiki EquipItem, "the item is
@@ -282,8 +283,6 @@ pub fn equip_item(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
         if g.read_book(actor, item).is_none() {
             g.ingest(actor, item);
         }
-    } else {
-        g.item_event(actor, item, event::ON_EQUIP, Some(Value::Ref(actor.0)));
     }
     // A worn enchantment takes hold at once (`crate::abilities`).
     g.sync_actor_effects(actor);
@@ -322,8 +321,10 @@ pub fn unequip_item(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> 
     if was_equipped {
         g.dispatch_event("onactorunequip", vec![fnv_script::vm::XVal::Ref(actor.0), fnv_script::vm::XVal::Ref(item.0)], None);
     }
+    g.itr_before_weapon_unequip(actor, item);
     if g.world.unequip(actor, item).map_err(|e| e.to_string())? {
         g.item_block_only(actor, item, event::ON_UNEQUIP, Some(Value::Ref(actor.0)));
+        g.queue_code_mod_event(crate::code_mod::Event::Equip { actor, item, equipped: false });
     }
     if actor == FormId::PLAYER_REF {
         g.script_worn.remove(&item);
@@ -541,6 +542,11 @@ pub fn remove_all(g: &mut Game, from: FormId, how: &RemoveAll) -> Result<(), Str
 /// silent no-op [hypothesis: matching RemoveItem count 0, #1113]; negative counts still
 /// fail with `BadCount`.
 pub fn add_item_health_percent(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
+    // Muted while co-op replays claimed stages, as [`add_item`] is: given live already
+    // (`crate::coop_joint`) [design].
+    if g.coop_replaying && ctx.subject() == Ok(FormId::PLAYER_REF) {
+        return none();
+    }
     story_items(g, ctx, |g| add_item_health_percent_now(g, ctx, a))
 }
 

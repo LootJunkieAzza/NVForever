@@ -34,6 +34,13 @@ pub mod combat;
 pub mod compass;
 pub mod compass_strip;
 pub mod clipboard;
+pub mod codemod_p2a;
+pub mod codemods;
+pub mod codemod_p2b;
+pub mod codemod_p2b1;
+pub mod codemod_p2c;
+pub mod codemod_p2c1;
+pub mod codemod_p2d;
 pub mod console;
 pub mod soft_keyboard;
 pub mod editor;
@@ -47,6 +54,7 @@ pub mod coop_mates;
 pub mod coop_subtitles;
 pub mod coop_social;
 pub mod coop_tables;
+pub mod coop_party;
 pub mod darts_foes;
 pub mod match_lobby;
 pub mod minigames;
@@ -91,7 +99,9 @@ pub mod script_camera;
 pub mod camera_path;
 pub mod photo_lights;
 pub mod photo_path;
+pub mod photo_path_tab;
 pub mod photo_mode;
+pub mod live_tool;
 pub mod shake;
 pub mod sprint;
 pub mod game_start;
@@ -150,6 +160,8 @@ pub mod perk_marks;
 pub mod message_menu;
 pub mod moved;
 pub mod music;
+pub mod occlusion;
+pub mod os_key_layout;
 pub mod pad;
 pub mod full_screen_key;
 pub mod pause;
@@ -174,6 +186,7 @@ pub mod reticle;
 pub mod rumble;
 pub mod safe_zone;
 pub mod save;
+pub mod seamless;
 pub mod screen_splatter;
 pub mod script;
 pub mod script_input;
@@ -199,6 +212,7 @@ pub mod space;
 pub mod stance;
 pub mod terminal;
 pub mod tiles;
+pub mod book_menu;
 pub mod tutorial_menu;
 pub mod tweaks;
 pub mod ui_pointer;
@@ -219,6 +233,7 @@ pub mod vats_classic;
 pub mod vats_mode;
 pub mod kill_cam;
 pub mod weapon_wheel;
+pub mod coop_voice;
 pub mod voice;
 pub mod voice_filter;
 pub mod wait;
@@ -385,7 +400,7 @@ pub enum RenderCell {
 /// Where the player is now: the worldspace, and the interior cell when inside one. Set
 /// from [`PlayData`] at the start; physics changes it when it applies a [`Travel`]
 /// (PlaySet::Physics), so later sets of the same frame see the destination.
-#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Location {
     /// The worldspace (FormID): the one being played, or, inside an interior, the one
     /// the player last walked in.
@@ -554,14 +569,15 @@ impl Plugin for PlayPlugin {
             .init_resource::<furniture::PlayerSeat>()
             .configure_sets(Update, (PlaySet::Input, PlaySet::Physics, PlaySet::Activation, PlaySet::Scripts, PlaySet::Ui, PlaySet::Sync).chain())
             .add_plugins((sim::SimPlugin, phys::PhysPlugin, player::PlayerPlugin, activate::ActivatePlugin, menu::MenuPlugin, dropped::DroppedPlugin, moved::MovedPlugin, pause::PausePlugin, wait::WaitPlugin, flashlight::FlashlightPlugin))
-            .add_plugins((script::ScriptPlugin, hitvol::HitVolumePlugin, combat::CombatPlugin, bullet_snap::BulletSnapPlugin, sfx::SfxPlugin, music::MusicPlugin, ambient::AmbientPlugin, radio::RadioPlugin, voice::VoicePlugin, holotape::HolotapePlugin, loading::LoadingPlugin, dialogue_look::DialogueLookPlugin, hud::HudPlugin, compass::CompassPlugin))
+            .add_plugins((script::ScriptPlugin, codemod_p2a::CodemodPhase2aPlugin, hitvol::HitVolumePlugin, combat::CombatPlugin, bullet_snap::BulletSnapPlugin, sfx::SfxPlugin, music::MusicPlugin, ambient::AmbientPlugin, radio::RadioPlugin, voice::VoicePlugin, holotape::HolotapePlugin, loading::LoadingPlugin, dialogue_look::DialogueLookPlugin, hud::HudPlugin, compass::CompassPlugin))
+            .add_plugins(coop_voice::CoopVoicePlugin)
             .add_plugins((world_sounds::WorldSoundsPlugin, effect_sounds::EffectSoundsPlugin, reticle::ReticlePlugin, quick_loot::QuickLootPlugin, xp_meter::XpMeterPlugin, radiation::RadiationPlugin, borders::BordersPlugin))
             .add_plugins((ui_sounds::UiSoundsPlugin, pad::PadPlugin, key_repeat::KeyRepeatPlugin, rumble::RumblePlugin, shake::ShakePlugin, script_input::ScriptInputPlugin, aim_assist::AimAssistPlugin))
             .add_plugins(script_switches::ScriptSwitchesPlugin)
             .add_plugins(script_texture_filter::ScriptTextureFilterPlugin)
             .add_plugins((chargen::ChargenPlugin, creator::CreatorPlugin, fade::FadePlugin))
             .add_plugins((levelup::LevelUpPlugin, sneak_gauges::SneakGaugesPlugin, sound_cover::SoundCoverPlugin))
-            .add_plugins(campfire::CampfirePlugin)
+            .add_plugins((campfire::CampfirePlugin, seamless::SeamlessPlugin))
             .add_plugins(perk_marks::PerkMarksPlugin)
             .add_plugins(softlock::SoftlockPlugin)
             .add_plugins(sup_screen::SupScreenPlugin)
@@ -571,6 +587,7 @@ impl Plugin for PlayPlugin {
             .add_plugins(terminal::TerminalPlugin)
             .add_plugins((coop_hold::CoopHoldPlugin, coop_downed::CoopDownedPlugin, coop_mates::CoopMatesPlugin, coop_subtitles::CoopSubtitlesPlugin))
             .add_plugins(tutorial_menu::TutorialMenuPlugin)
+            .add_plugins(book_menu::BookMenuPlugin)
             .add_plugins(credits::CreditsPlugin)
             .add_plugins(lockpick::LockpickPlugin)
             .add_plugins(roulette::RoulettePlugin)
@@ -587,13 +604,16 @@ impl Plugin for PlayPlugin {
             .add_plugins(free_cam::FreeCamPlugin)
             .add_plugins(script_camera::ScriptCameraPlugin)
             .add_plugins(photo_mode::PhotoModePlugin)
+            // Which live in-game tool (nvforever's visual preset editor) has the screen.
+            .init_resource::<live_tool::LiveTool>()
+            .add_systems(PreUpdate, live_tool::settle)
             .add_plugins(aim_zoom::AimZoomPlugin)
             .add_plugins(save::SavePlugin)
             .add_plugins(main_menu::MainMenuPlugin)
             .add_plugins(lobby::LobbyPlugin)
             // Co-op's social layer: the interaction wheel, one conversation per NPC, name
             // tags and pings, emotes (nothing runs outside a session but the emote wheel).
-            .add_plugins((coop_social::CoopSocialPlugin, coop_companions::CoopCompanionsPlugin, coop_talk::CoopTalkPlugin, extra_games::ExtraGamesPlugin, lobby_settings::LobbySettingsPlugin, world_marks::WorldMarksPlugin, emotes::EmotesPlugin, safe_zone::SafeZonePlugin))
+            .add_plugins((coop_social::CoopSocialPlugin, coop_companions::CoopCompanionsPlugin, coop_talk::CoopTalkPlugin, extra_games::ExtraGamesPlugin, coop_party::CoopPartyPlugin, lobby_settings::LobbySettingsPlugin, world_marks::WorldMarksPlugin, emotes::EmotesPlugin, safe_zone::SafeZonePlugin))
             // Co-op matches: darts, pool, Five Finger Fillet (extra games, sessions only).
             .add_plugins((coop_tables::matches::MatchViewsPlugin, minigames::MinigamesPlugin, pool::PoolPlugin, match_lobby::MatchLobbyPlugin, table_spots::TableSpotsPlugin))
 
@@ -621,7 +641,12 @@ impl Plugin for PlayPlugin {
             .add_plugins(tweaks::TweaksPlugin)
             .add_plugins(hardcore::HardcorePlugin)
             .add_plugins((ui_colour::UiColourPlugin, language::LanguagePlugin))
-            .add_plugins((casino_hud::CasinoHudPlugin, flourish::FlourishPlugin, poker_tables::PokerTablesPlugin));
+            .add_plugins((casino_hud::CasinoHudPlugin, flourish::FlourishPlugin, poker_tables::PokerTablesPlugin))
+            .add_plugins(codemod_p2b::CodemodPhase2bPlugin)
+            .add_plugins(codemod_p2b1::CodemodPhase2b1Plugin)
+            .add_plugins(codemod_p2c::Phase2cPlugin)
+            .add_plugins(codemod_p2c1::CodemodPhase2c1Plugin)
+            .add_plugins(codemod_p2d::CodemodPhase2dPlugin);
         test_aid::setup(app);
         stress::setup(app);
         if benchmark {

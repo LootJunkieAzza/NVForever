@@ -445,8 +445,8 @@ impl Game<'_> {
     /// ghosted player is still hurt: "Though NPCs and creatures can not be damaged in this
     /// state, the player can" [documented: GECK wiki SetGhost notes].
     pub fn is_immune(&self, r: FormId) -> bool {
-        let invulnerable = self
-            .base_data_source(r)
+        let invulnerable = base_of(self, r)
+            .and_then(|b| self.own_flags_source(b, r))
             .is_some_and(|(id, d)| &d.sig == b"CREA" && self.acbs_flag(id, d, crate::actor_values::acbs::INVULNERABLE, |d| d.invulnerable));
         let ghost = r != FormId::PLAYER_REF && self.is_ghost(r);
         invulnerable || ghost || self.actor_race(r).is_some_and(|race| self.data.child_races.contains(&race))
@@ -467,7 +467,21 @@ impl Game<'_> {
             Some(fnv_script::vm::XVal::Num(x)) => *x,
             _ => d.attack_damage.unwrap_or(0) as f64,
         };
-        Some((damage, d.attack_reach.map(f64::from)))
+        // SetCreatureReach's change the same way (`crate::nvse_showoff2`, #7063), the value
+        // GetCreatureReach reads back. A reach set to 0 comes back as `Some(0.0)`; the
+        // engine's reach (`npc_combat::creature_reach`) treats 0 as no reach given and uses
+        // its default, as for a record whose RNAM is 0 [hypothesis: whether the original
+        // takes 0 as zero reach is not checked].
+        let reach = match self.field_overrides.get(&(id, "RNAM/".to_string())) {
+            Some(fnv_script::vm::XVal::Num(x)) => Some(*x),
+            _ => d.attack_reach.map(f64::from),
+        };
+        Some((damage, reach))
+    }
+
+    /// The actors that died in play since the last call ([`Game::deaths`]).
+    pub fn take_deaths(&mut self) -> Vec<FormId> {
+        std::mem::take(&mut self.deaths)
     }
 
     /// Run the ITR health-loss hooks before committing a positive amount of damage.
@@ -610,6 +624,7 @@ impl Game<'_> {
         e.died_day = day;
         e.killer = killer;
         e.killing_hit = fatal;
+        self.deaths.push(r);
         // A dead actor immediately stops detecting on the same tick
         // [observed: w4g_05_isactordetected_and_setclass_invalid].
         self.detection.forget_detector(r);
@@ -618,15 +633,19 @@ impl Game<'_> {
         if !lying {
             self.jip_event("ragdoll", Some(r), Vec::new());
         }
-        if let Some(b) = base_of(self, r) {
+        for b in self.dead_count_keys(r) {
             *self.player.dead_count.entry(b).or_default() += 1;
         }
         // The body gets its death item before OnDeath runs [hypothesis: the order]
         // (`crate::death_items`).
         self.give_death_items(r, killer);
-        // OnDeath waits for the script that killed to finish (`Game::on_death`).
+        // OnDeath waits for the script that killed to finish (`Game::on_death`), and a
+        // killing hit's waits for its dismemberment roll where the host rolls it
+        // (`Game::run_held_deaths`, #7230).
         if self.in_script() {
             self.defer_death(r, killer);
+        } else if fatal.is_some() && self.cfg.resolve_scripted_dismemberment {
+            self.hold_death(r, killer);
         } else {
             self.on_death(r, killer);
         }
@@ -642,24 +661,45 @@ impl Game<'_> {
         self.death_line(r, killer);
     }
 
+    /// The bases a death of `r` counts under for GetDeadCount (`PlayerState::dead_count`):
+    /// its base, and for an actor placed from a leveled list (LVLN, LVLC) the NPC_ or
+    /// CREA the list picked for it as well, read with its current pick seed, so after a
+    /// ResurrectActor re-roll the next death counts the new pick (#7073). `TPLT` is not
+    /// followed: a templated actor counts its own base [documented: GECK wiki
+    /// GetDeadCount, "the parameter is an actor base ID"; hypothesis: that the original
+    /// counts a leveled spawn under the picked base]. The list keeps its count too
+    /// [hypothesis: whether any shipped GetDeadCount names a list was not audited; counting
+    /// both keeps such a call reading as before]. Nothing sums the map, so a death is never
+    /// counted twice in one total.
+    pub(crate) fn dead_count_keys(&self, r: FormId) -> Vec<FormId> {
+        let Some(base) = base_of(self, r) else { return Vec::new() };
+        let picked = self.source_following(r, |_| false).map(|(id, _)| id).filter(|&id| id != base);
+        std::iter::once(base).chain(picked).collect()
+    }
+
     /// The OnDeath of `r`: the extender's handlers, then the block. A death inside a
     /// script run (KillActor) runs it once the outermost script has finished, not in the
     /// middle of the killing script [hypothesis: One for My Baby's victim scripts call
     /// `KillActor` and only then set Boone's `bGotRevenge`, while their OnDeath clears
     /// the accused (`nAccusedIndex`) when `bGotRevenge` is still 0; run at once, every
-    /// revenge kill would clear it and Boone's "I found the bill of sale" line, which
+    /// revenge kill would clear it and Boone's line about finding the bill of sale, which
     /// needs it, would never show].
     pub(crate) fn on_death(&mut self, r: FormId, killer: Option<FormId>) {
         // The extender's OnDeath handlers, before the block [hypothesis on the order;
         // docs/spec-notes/ext-events.md].
         let killer_val = fnv_script::vm::XVal::Ref(killer.map_or(0, |k| k.0));
         self.dispatch_event("OnDeath", vec![fnv_script::vm::XVal::Ref(r.0), killer_val], Some(r));
+        self.queue_code_mod_event(crate::code_mod::Event::Death { actor: r, killer });
         self.jg_event(crate::nvse_jip3::JgEvent::Dying, Some(r));
         self.ref_event(r, event::ON_DEATH, killer.map(|k| Value::Ref(k.0)), killer);
         // "Teammate state is cleared on death of the actor" [documented: GECK wiki
         // SetPlayerTeammate]; after OnDeath, which may still ask [hypothesis: the order].
         if let Some(e) = self.extra.get_mut(&r) {
             e.teammate = false;
+        }
+        let had_mod_companion = self.companions.mod_companions.remove(&r).is_some();
+        if had_mod_companion || self.code_mod_events.is_some() {
+            self.codemod_companion_deaths.insert(r);
         }
     }
 
@@ -767,8 +807,8 @@ impl Game<'_> {
     /// dmg0(d=1,hp=0.0,dNeg=1)|ghost(g=1,d=1,hp=-400.0)|chdD=0|essD=0]; Invulnerable
     /// creatures remain spared [hypothesis].
     fn is_damageav_immune(&self, r: FormId) -> bool {
-        let invulnerable = self
-            .base_data_source(r)
+        let invulnerable = base_of(self, r)
+            .and_then(|b| self.own_flags_source(b, r))
             .is_some_and(|(id, d)| &d.sig == b"CREA" && self.acbs_flag(id, d, crate::actor_values::acbs::INVULNERABLE, |d| d.invulnerable));
         invulnerable || self.actor_race(r).is_some_and(|race| self.data.child_races.contains(&race))
     }
@@ -859,6 +899,7 @@ impl Game<'_> {
                 return result;
             }
         }
+        let damage = self.code_mod_hook(crate::code_mod::Hook::Damage { target, attacker: info.attacker, weapon: info.weapon }, damage);
         // ToggleImmortalMode [documented]: 1 keeps the player's Health at 1 or more, as an
         // essential actor's; 2 takes no Health or limb damage at all (`crate::nvse_jip9`).
         let immortal = if target == FormId::PLAYER_REF { self.immortal_mode() } else { 0 };
@@ -946,6 +987,22 @@ impl Game<'_> {
         // docs/spec-notes/unconscious.md §2.9) [hypothesis: after the target's blocks].
         if let (Some(a), Some(w)) = (info.attacker, info.weapon) {
             self.item_event(a, w, event::ON_HIT, Some(Value::Ref(target.0)));
+        }
+        if self.code_mod_events.is_some() {
+            let part = crate::challenges::body_part(info.limb.map(|l| l.condition), info.location);
+            let body_part = part.and_then(|part| match part {
+                1 => Some("head"), 2 => Some("torso"), 3 => Some("left-arm"),
+                4 => Some("right-arm"), 5 => Some("left-leg"), 6 => Some("right-leg"),
+                _ => None,
+            });
+            self.queue_code_mod_event(crate::code_mod::Event::Hit {
+                target,
+                info: crate::code_mod::Hit {
+                    attacker: info.attacker, weapon: info.weapon, projectile: info.projectile,
+                    damage: dealt.min(f64::from(f32::MAX)) as f32, body_part,
+                    critical: info.critical, sneak: info.sneak_attack,
+                },
+            });
         }
         let health = actor::actor_value(self, target, HEALTH).unwrap_or(before - dealt);
         self.hits_running.pop();
