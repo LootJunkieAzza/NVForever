@@ -195,6 +195,7 @@ mod tests {
                 .collect(),
             selected: 0,
             scroll: 0,
+            text_scroll: 0,
             icon: Some("test.dds".into()),
             info: info.into(),
             counter: "unused counter".into(),
