@@ -29,6 +29,19 @@ use std::collections::BTreeSet;
 /// window].
 pub const SCRIPT_HOUR_JUMP: f32 = 1.0;
 
+/// How long, in game days, a script package whose goal was met stays the actor's current
+/// package (reading DONE) before a choice lets it go: 0.12 game hours, 14.4 real seconds
+/// at TimeScale 30 [observed: packages.md §4, GoodspringsSettler04Ref's script-added Use
+/// Item At package read DONE for 0.12 game hours, then his own package came back;
+/// od_06_reset_ai, owner-decision-captures.md §7, RingoRef's finished
+/// DefaultStayAtEditorLocation read DONE for at least 600 game loops (about 10 s at 60
+/// frames a second) and his list package was back 1,500 loops after it was given, walk
+/// included, which 0.12 h fits]. The data leans on it: Novac's VFreeformNovac has
+/// Jeannie May's MoveToSniperTarget end script tell Boone she waits, and Boone's script
+/// then counts 10 s before it checks that she is still in the victim's trigger (issue
+/// #5175); dropping the package at the very next choice (0 to 10 s) walked her off first.
+pub const FINISHED_SCRIPT_PACKAGE_HOLD: f64 = 0.12 / 24.0;
+
 /// How far apart two hours of the day are on the clock face, 0 to 12: 23:00 and 01:00
 /// are two hours apart, whichever way the clock went.
 pub fn clock_face_hours(from: f32, to: f32) -> f32 {
@@ -232,11 +245,13 @@ impl<'a> Game<'a> {
     pub fn select_package(&mut self, actor: FormId) -> Option<FormId> {
         let now = self.world.calendar().map(|c| c.days_passed as f64).unwrap_or(0.0);
         if let Some(e) = self.extra.get_mut(&actor) {
-            // A script package whose goal was met is removed at the next choice
+            // A script package whose goal was met is removed at the first choice once it
+            // has stayed current, done, for `FINISHED_SCRIPT_PACKAGE_HOLD`
             // [documented: GECK wiki AddScriptPackage, "takes precedence over all other
             // packages until it is done"; observed: od_06_reset_ai 2026-10-19, RingoRef's
             // DefaultStayAtEditorLocation read DONE (17) for at least 600 game loops and
-            // his list package by 900 loops later, with no ResetAI], unless it has a
+            // his list package by 900 loops later, with no ResetAI; see the constant for
+            // the hold, issue #5175], unless it has a
             // schedule duration still running ([`Game::start_schedule_duration`]): then
             // it stays until that runs out [observed: the Strip's SS2 scene,
             // npc-behaviour-compare.md §10.1, the 3 h Must Complete travels
@@ -244,7 +259,8 @@ impl<'a> Game<'a> {
             // trooper arrived, 0.7 h for the latter until the next script package;
             // hypothesis: that the duration is what holds them].
             let timed = e.package_ends.is_some_and(|(p, until)| e.package_ends_by_schedule && Some(p) == e.script_package && now < until);
-            if e.script_package.is_some() && e.script_package == e.current_package && e.package_goal_met && !timed {
+            let held = e.package_goal_met_at.is_some_and(|t| now - t < FINISHED_SCRIPT_PACKAGE_HOLD);
+            if e.script_package.is_some() && e.script_package == e.current_package && e.package_goal_met && !timed && !held {
                 e.script_package = None;
             }
         }
@@ -521,8 +537,10 @@ impl<'a> Game<'a> {
             }
             return;
         }
+        let now = self.world.calendar().map(|c| c.days_passed as f64).ok();
         let Some(e) = self.extra.get_mut(&actor) else { return };
         e.package_goal_met = true;
+        e.package_goal_met_at = now;
         if self.runs_packages() {
             self.run_package_event(actor, p, 1);
         }

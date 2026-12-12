@@ -602,9 +602,10 @@ fn reset_ai_drops_the_script_package_and_the_codes_follow_the_package() {
     assert_eq!(call(&mut g, procedure, &[]), 13.0);
 }
 
-/// A script package stays chosen until its goal is met; the next choice after that
-/// removes it and goes back to the list (owner-decision-captures.md §7, od_06: Ringo's
-/// DefaultStayAtEditorLocation read DONE, then his list package with no ResetAI).
+/// A script package stays chosen until its goal is met; the first choice once it has
+/// read DONE for `FINISHED_SCRIPT_PACKAGE_HOLD` removes it and goes back to the list
+/// (owner-decision-captures.md §7, od_06: Ringo's DefaultStayAtEditorLocation read DONE,
+/// then his list package with no ResetAI).
 #[test]
 fn a_script_package_whose_goal_was_met_is_removed_at_the_next_choice() {
     use fnv_game::functions::Ctx;
@@ -622,10 +623,52 @@ fn a_script_package_whose_goal_was_met_is_removed_at_the_next_choice() {
     assert_eq!(g.evaluate_package(a), Some(id(P_MORNING)));
     g.package_goal_met(a);
     assert_eq!((call(&mut g, package, &[]), call(&mut g, procedure, &[])), (14.0, 17.0));
-    // The next choice: back to the noon sandbox of the list.
+    // The next choice once the hold is over: back to the noon sandbox of the list.
+    let days = g.world.calendar().unwrap().days_passed;
+    set(&mut g, G_DAYS_PASSED, days + fnv_game::ai::FINISHED_SCRIPT_PACKAGE_HOLD as f32 * 1.01);
     g.evaluate_package(a);
     assert!(g.extra[&a].script_package.is_none());
     assert_eq!((call(&mut g, package, &[]), call(&mut g, procedure, &[])), (36.0, 45.0));
+}
+
+/// A finished script package stays current, reading DONE, for 0.12 game hours: choices
+/// in that time keep it (issue #5175: Jeannie May left Boone's sniper target a couple
+/// of seconds after reaching it, before his script's 10 s check could see her there).
+/// ResetAI still takes it off at once.
+#[test]
+fn a_finished_script_package_stays_current_for_its_hold() {
+    use fnv_game::ai::FINISHED_SCRIPT_PACKAGE_HOLD;
+    use fnv_game::functions::Ctx;
+    use fnv_script::vm::{ArgValue, Value};
+    let f = fixture();
+    let mut g = game(&f, Some(10.0));
+    let a = id(REF_A);
+    let call = |g: &mut Game, op: u16, args: &[ArgValue]| -> f64 {
+        let ctx = Ctx { unit: "test".into(), opcode: op, on: Some(a), self_ref: None, action_ref: None, quest: None, inst: None, in_condition: false };
+        g.call_function(&ctx, args).num()
+    };
+    assert!((FINISHED_SCRIPT_PACKAGE_HOLD * 24.0 - 0.12).abs() < 1e-9);
+    call(&mut g, 0x1097, &[ArgValue::Value(Value::Ref(P_MORNING))]);
+    assert_eq!(g.evaluate_package(a), Some(id(P_MORNING)));
+    let start = g.world.calendar().unwrap().days_passed;
+    g.package_goal_met(a);
+    // Ten seconds of TimeScale 30 (five game minutes) later, and just before the hold
+    // ends: still the finished script package.
+    for minutes in [0.0, 5.0, 7.0] {
+        set(&mut g, G_DAYS_PASSED, start + minutes / (24.0 * 60.0));
+        assert_eq!(g.evaluate_package(a), Some(id(P_MORNING)), "{minutes} game minutes after the goal");
+        assert_eq!(g.extra[&a].script_package, Some(id(P_MORNING)));
+    }
+    // 0.12 h = 7.2 game minutes: gone at the next choice.
+    set(&mut g, G_DAYS_PASSED, start + 7.3 / (24.0 * 60.0));
+    assert_eq!(g.evaluate_package(a), Some(id(P_DEFAULT)));
+    assert!(g.extra[&a].script_package.is_none());
+    // ResetAI does not wait for the hold.
+    call(&mut g, 0x1097, &[ArgValue::Value(Value::Ref(P_MORNING))]);
+    assert_eq!(g.evaluate_package(a), Some(id(P_MORNING)));
+    g.package_goal_met(a);
+    call(&mut g, 0x11FA, &[]);
+    assert!(g.extra[&a].script_package.is_none());
 }
 
 /// The same script package added again after its goal was met, before any choice dropped
