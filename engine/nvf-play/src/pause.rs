@@ -2119,7 +2119,7 @@ impl Plugin for PausePlugin {
                 key: "menu-font",
                 group: "Interface",
                 label: "Menu font",
-                note: "Letters of the menus, HUD and minigames (not the Pip-Boy or terminals). Original: the game's font (Sharp for a language it lacks). Sharp: Roboto Condensed and vector HUD lines, sharp at any size.",
+                note: "Menus, HUD and minigames, not the Pip-Boy or terminals. Original: the game's font (Sharp for a language it lacks). Sharp: Roboto Condensed, vector lines.",
                 switches: "",
                 get: |_| false,
                 set: |_, _| {},

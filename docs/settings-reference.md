@@ -936,9 +936,8 @@ Gameplay, Progression and Social tabs (the pause menu's Lobby entry, between Co-
 
 ### `menu-font`: Menu font
 
-- On the page: Letters of the menus, HUD and minigames (not the Pip-Boy or terminals).
-  Original: the game's font (Sharp for a language it lacks). Sharp: Roboto Condensed and vector
-  lines, sharp at any size.
+- On the page: Menus, HUD and minigames, not the Pip-Boy or terminals. Original: the game's font
+  (Sharp for a language it lacks). Sharp: Roboto Condensed, vector lines.
 - In full: Sharp draws the main menu's entries and the pause menu's text (the column, the
   settings page, the load page) with Roboto Condensed (SIL Open Font License 1.1, Fallout 4's
   own interface font), laid out by Bevy's text at the screen's resolution, without kerning or
