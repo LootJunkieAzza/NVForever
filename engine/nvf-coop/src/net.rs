@@ -111,7 +111,10 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// lobby settings, carried by [`crate::repl::Effect::Lobby`] (tag 11), not an effect of its own.
 /// 201: the voice lane, an unreliable kind 32 packet ([`crate::voice`]) beside the reliable
 /// stream; an older host drops it as an unknown kind.
-pub const VERSION: u8 = 201;
+/// 207: the co-op radio's audio messages (`nvf_play::coop_audio`, the AUDIO action game: a
+/// guest's station and heard stations, the host's clock and lines), which an older host does
+/// not answer.
+pub const VERSION: u8 = 207;
 
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;

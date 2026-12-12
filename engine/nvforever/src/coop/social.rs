@@ -228,6 +228,19 @@ impl GameRule for Talk {
     }
 }
 
+/// A guest's audio message: its Pip-Boy station or the stations it hears, table 0, within
+/// the layout's bounds. The clock and the stations' lines are the host's to say.
+struct Audio;
+
+impl GameRule for Audio {
+    fn check(&self, _: &Ctx, _: u8, table: u32, blob: &[u8]) -> Verdict {
+        if table != 0 || !nvf_play::coop_audio::guest_may_send(blob) {
+            return Verdict::Drop(Reason::Rule("audio: not a guest's station message"));
+        }
+        Verdict::Accept
+    }
+}
+
 /// A guest's party-mode request (`nvf_play::coop_party`): table 0, a message that parses, one
 /// the guest sends (its items and its three requests; the host's answers are never a guest's),
 /// and an opened actor a placed one. The reach, who else is talking and the choice are the host's
@@ -339,6 +352,9 @@ pub(super) fn host_rules(open: Open) -> Actions {
         },
         Box::new(Companions),
     );
+    // [design: the guest's own Pip-Boy station on a change and every few seconds, its heard
+    // stations every few seconds; the clock and the lines are the host's only.]
+    a.register(game::AUDIO, Rate { burst: 8.0, per_sec: 2.0 }, Box::new(Audio));
     // The shared blackjack table's asks (`super::tables`).
     super::tables::register(&mut a);
     // [design: a request is a few messages (its items, then the ask); a talk's picks come a

@@ -30,6 +30,9 @@ pub mod game {
     /// The interaction wheel's messages between two players (`crate::coop_social::wire`;
     /// their table the player they are for).
     pub const SOCIAL: u8 = 7;
+    /// Music and radio on one timeline (`crate::coop_audio`): the host's clock and line
+    /// per station, the stations a guest hears, a player's Pip-Boy station (table 0).
+    pub const AUDIO: u8 = 13;
     /// A ping (`crate::world_marks`; table [`EVERYONE`]).
     pub const PING: u8 = 10;
     /// A pool table (`crate::pool::PoolView`; the table the placed table).
