@@ -1092,6 +1092,14 @@ struct Args {
     /// the log still names each file).
     #[arg(long)]
     no_voice: bool,
+    /// With --play: no talk subtitles: the dialogue menu leaves out the response being
+    /// said (the settings page's row `dialogue-subtitles`, #7519).
+    #[arg(long)]
+    no_dialogue_subtitles: bool,
+    /// With --play: overheard subtitles on: lines said outside the player's conversation
+    /// show at the bottom of the screen (the row `general-subtitles`, off by default, #7519).
+    #[arg(long)]
+    general_subtitles: bool,
     /// With --play: do not play sound effects (weapons, impacts, explosions, placed
     /// sounds and the cells' background loops).
     #[arg(long)]
@@ -2853,6 +2861,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     if args.no_messages {
         app.insert_resource(nvf_play::script::NoMessages);
     }
+    nvf_play::voice::set_dialogue_subtitles(!args.no_dialogue_subtitles);
+    nvf_play::voice::set_general_subtitles(args.general_subtitles);
     app.insert_resource(nvf_play::voice::VoiceSettings { play: !args.no_voice, volume: args.voice_volume, fast_silent: args.pilot_fast_voice, ..Default::default() });
     app.insert_resource(nvf_play::sfx::SfxSettings { play: !args.no_sound, reverb: !args.no_reverb, occlusion: args.sound_occlusion, ..Default::default() });
     app.insert_resource(nvf_play::combat::HitMarks { show: args.hit_markers });
