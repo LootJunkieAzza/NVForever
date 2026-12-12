@@ -713,6 +713,16 @@ pub struct Agent {
     /// It cannot walk (a creature without movement animations, a raven): it stays where
     /// it is, whatever its packages say ([`Ai::root`]).
     pub rooted: bool,
+    /// Undo [`Ai::root`] and [`Ai::fix_heading`]: `actor` may walk and turn again, its
+    /// packages choosing anew (the engine decides who: a creature whose Immobile flag
+    /// was cleared at runtime, #7419).
+    pub fn unroot(&mut self, actor: FormId) {
+        if let Some(a) = self.agents.get_mut(&actor) {
+            a.rooted = false;
+            a.fixed = false;
+        }
+    }
+
     /// A rooted actor that never turns either ([`Ai::fix_heading`]): nothing changes its
     /// heading, in or out of combat.
     pub fixed: bool,

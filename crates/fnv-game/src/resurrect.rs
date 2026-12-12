@@ -115,6 +115,8 @@ impl Game<'_> {
         }
         if regenerated {
             e.rolls += 1;
+            // A new pick may bring other movement flags (#7419).
+            self.actor_flags_gen += 1;
         }
         let rolls = e.rolls;
         if was_culled {
