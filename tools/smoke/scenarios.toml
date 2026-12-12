@@ -45216,3 +45216,41 @@ expect = [
   { text = 'voice: no file for', count = 0, label = "no line without the file its voice has" },
   { re = 'voice summary: \d+ responses started with a file, 0 without one, .* (?P<n>\d+) with no recording in any voice', range = [1, 100], label = "counted apart at exit" },
 ]
+
+[[scenario]]
+name = "nipton-captives-death-stops-vnipton"
+source = "issue #7356 (player report R-YP57BE9P): Vulpes Inculta force-greets in Nipton but has no GREETING line, as VNipton (Booted, 0x00131E7C, Start Game Enabled) is not running. Its stage 35 runs `StopQuest VNipton`, and only the OnDeath blocks of the two Powder Ganger captives at the Legion camp east of Nipton set it (vNiptonSurvivorCaptive02REF 0x001349B9, SCPT 0x001547BA; vNiptonSurvivorCaptive01REF 0x00164755, SCPT 0x00164753); every Vulpes GREETING line at that point is VNipton's [documented: FalloutNV.esm; GECK wiki StopQuest: a stopped quest's dialogue is disabled]. The player's previous reports show both captives killed before Nipton (docs/spec-notes/nipton-vulpes-greeting.md §3)"
+note = "Base game only, god mode, at the Legion camp (cell 1,-18) at 12:00. VNipton runs at 5 s; the hit aid kills both captives at 6 and 7 s; at 10 s VNipton is stopped at stage 35. At 14 s the player is put in Nipton's south-road trigger, at 40 s at the greeting marker 0x0016B095: Vulpes comes to talk and has no line, as in the report. Whether the original does the same is observer check 7356"
+areas = ["quests", "dialogue-packages"]
+paths = ["docs/spec-notes/nipton-vulpes-greeting.md", "docs/handoff/observer-checks/7356-nipton-captives-stop-vnipton.md"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_SCRIPT = "6:kill:0x001349B9,7:kill:0x00164755,14:walk:0x0016B0AC,40:walk:0x0016B095", NVF_PLAY_TEST_CONSOLE = "5:GetQuestRunning VNipton;5.5:close;10:GetQuestRunning VNipton;10.3:GetStage VNipton;10.6:close" }
+args = ["--play", "--plugins", "FalloutNV.esm", "--world", "WastelandNV", "--pos=6000,-72600,9400", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 70
+order = [[
+  { text = "console: GetQuestRunning >> 1.00", label = "VNipton runs on a new game" },
+  { re = 'test aid: script Kill\("0x001349B9"\)', label = "the first captive is killed" },
+  { re = 'test aid: script Kill\("0x00164755"\)', label = "the second captive is killed" },
+  { text = "console: GetQuestRunning >> 0.00", label = "a captive's OnDeath set stage 35, which stopped VNipton" },
+  { text = "console: GetStage >> 35.00", label = "at stage 35" },
+  { re = 'test aid: script Walk\("0x0016B095"\)', label = "the player is put in front of Nipton's town hall" },
+  { re = 'vLegionaryVulpesIncultaREF: does not talk \(vNiptonVulpesDialogueForce\): vLegionaryVulpesIncultaREF has no line of GREETING to say', label = "Vulpes comes to talk and has nothing to say, as in the report" },
+]]
+expect = [
+  { text = "dialogue: conversation with vLegionaryVulpesIncultaREF started", count = 0, label = "no conversation opens" },
+]
+
+[[scenario]]
+name = "nipton-crucified-death-keeps-vnipton"
+source = "issue #7356: the crucified Powder Gangers of Nipton (vNiptonSurvivorCrucifix and its siblings, SCPT 0x001547B9) have no OnDeath block, so killing them leaves VNipton (Booted) running and Vulpes greets the player [documented: FalloutNV.esm]; the player of R-YP57BE9P killed four of them before Vulpes came, which was not the cause"
+note = "Base game only, god mode, Nipton at 12:00. The hit aid kills two crucified men (0x00139FDE, 0x0013BF6E) at 3 and 4 s; at 8 s VNipton still runs. At 10 s the player is put in the south road's trigger, at 36 s at the greeting marker 0x0016B095, where Vulpes greets (as nipton-vulpes-recon-objective)"
+areas = ["quests", "dialogue-packages"]
+paths = ["docs/spec-notes/nipton-vulpes-greeting.md"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_SCRIPT = "3:kill:0x00139FDE,4:kill:0x0013BF6E,10:walk:0x0016B0AC,36:walk:0x0016B095", NVF_PLAY_TEST_CONSOLE = "8:GetQuestRunning VNipton;8.5:close" }
+args = ["--play", "--plugins", "FalloutNV.esm", "--world", "WastelandNV", "--pos=-33170,-94400,6950", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 60
+order = [[
+  { re = 'test aid: script Kill\("0x0013BF6E"\)', label = "two crucified men are killed" },
+  { text = "console: GetQuestRunning >> 1.00", label = "VNipton still runs" },
+  { re = 'test aid: script Walk\("0x0016B095"\)', label = "the player is put in front of the town hall" },
+  { text = "dialogue: conversation with vLegionaryVulpesIncultaREF started (topic GREETING)", label = "Vulpes greets the player" },
+]]
