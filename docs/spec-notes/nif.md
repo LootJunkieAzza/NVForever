@@ -1397,7 +1397,8 @@ quaternions [documented: nif.xml hkQuaternion vs Quaternion].
   follow the frame above is a [hypothesis]: the sample above holds no `characters`,
   `armor` or `creatures` models. A run logs the actor parts' counts apart
   (`actor parts: normal-map tangents of …`). That the original's shader reads its normal
-  maps in this stored frame is a [hypothesis]; it is the frame the files carry. The models whose vertices differ most from the generator's (to look at
+  maps in this stored frame is a [hypothesis]; it is the frame the files carry. The
+  models whose vertices differ most from the generator's (to look at
   in game): Novac's `novac_home04burned.nif` (18 %), `novac_bungalow*.nif` (13-14 %),
   `novac_dino.nif` (10 %), `novac_motel02.nif`; Goodsprings' `scol\scolgshouse02.nif` and
   `06` (14 %, `NVRanchHouse01`), `noso\nv_noso_ranchhouse0*.nif`, the Nellis AFB sign, the
