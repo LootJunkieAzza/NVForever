@@ -2232,10 +2232,24 @@ impl CloudLayer {
         self.layer
     }
 
+    /// The texture this shape shows now: set 0 the current weather's layer, set 1 the layer of
+    /// the weather fading out, as [`update_clouds`] picks them (volumetric_clouds.rs keeps a
+    /// backdrop the volume's cover left out on the main view by it).
+    pub(crate) fn texture<'a>(&self, sky: &'a SkyState) -> Option<&'a str> {
+        let w = if self.set == 0 { Some(&sky.weather) } else { sky.prev.as_ref() }?;
+        w.cloud_textures.get(self.layer)?.as_deref()
+    }
+
     /// A layer of set 0 showing nothing yet, for other modules' tests.
     #[cfg(test)]
     pub(crate) fn for_test(layer: usize) -> Self {
         CloudLayer { layer, set: 0, shows: None }
+    }
+
+    /// A layer of the given set showing nothing yet, for other modules' tests.
+    #[cfg(test)]
+    pub(crate) fn for_test_in(layer: usize, set: usize) -> Self {
+        CloudLayer { layer, set, shows: None }
     }
 }
 

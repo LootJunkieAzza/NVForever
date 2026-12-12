@@ -385,7 +385,7 @@ fn rig_quota_and_finished_handle_reclamation() {
         Some(
             r#"
 function on_init()
-    events_v03.subscribe("peer-left")
+    events_v03.subscribe("portal-traversed")
     for i = 1, 16 do
         local h, err = anim_ik.spawn_skinned_rig({
             asset_path = "assets/a.glb",
@@ -400,7 +400,7 @@ function on_init()
     assert(h17 == nil and err17 ~= nil and err17.code == "failed", "17th rig must fail quota")
 end
 function on_event_v03(ev)
-    if ev.kind == "peer-left" then
+    if ev.kind == "portal-traversed" then
         local h, err = anim_ik.spawn_skinned_rig({
             asset_path = "assets/a.glb",
             pos = { x = 99, y = 0, z = 0 },
@@ -428,7 +428,7 @@ end
     });
     host.dispatch_event_v03(
         Some(&mut game),
-        crate::phase3a::EventV03::PeerLeft { peer_id: 1 },
+        crate::phase3a::EventV03::PortalTraversed { target_mod_id: None, portal_handle: 1, actor: 1, dst_cell: None },
     );
     assert_eq!(rec.commands().len(), 17, "reclaimed slot should allow 17th spawn");
 }

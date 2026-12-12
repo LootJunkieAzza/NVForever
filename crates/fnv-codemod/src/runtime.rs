@@ -712,19 +712,6 @@ impl Host {
         Ok(())
     }
 
-    /// Install the API 0.3 Pillar 1 (Phase 3A) engine bridge (`coop-net`).
-    pub fn set_phase3a_host(
-        &mut self,
-        adapter: Arc<dyn crate::phase3a::Phase3aHost>,
-    ) -> Result<()> {
-        ensure!(
-            self.mods.is_empty(),
-            "phase 3A host must be configured before loading mods"
-        );
-        ownership::lock(&self.scope).set_phase3a(adapter);
-        Ok(())
-    }
-
     /// Install the API 0.3 Pillar 2 (Phase 3B) engine bridge (`world-builder`).
     pub fn set_phase3b_host(
         &mut self,
@@ -834,9 +821,8 @@ impl Host {
                 version.pre.is_empty(),
                 "{name} is incompatible with code-mod API {api}"
             );
-            if capabilities::import_rule(import_api, (version.major, version.minor), interface)?
-                == ImportRule::Ungated
-            {
+            let rule = capabilities::import_rule(import_api, (version.major, version.minor), interface)?;
+            if rule == ImportRule::Ungated {
                 continue;
             }
             let (functions, type_only): (Vec<_>, _) = match item.ty {
@@ -868,6 +854,12 @@ impl Host {
                 }
                 _ => (Vec::new(), false),
             };
+            // Local events share reserved WIT types with coop-net. Type-only
+            // imports preserve the ABI without granting access to networking.
+            ensure!(
+                rule != ImportRule::TypesOnly || type_only,
+                "interface {interface} is reserved and unavailable"
+            );
             // The bundled interpreter imports APIs for every script mod, so its
             // shared superset is not per-package declarations. Script packages check
             // declared `script-permissions` against `manifest.permissions` above, and
@@ -2463,7 +2455,7 @@ mod phase2c1_tests;
 mod phase2d_tests;
 
 #[cfg(test)]
-mod phase3a_tests;
+mod reserved_net_tests;
 #[cfg(test)]
 mod phase3b_tests;
 #[cfg(test)]
