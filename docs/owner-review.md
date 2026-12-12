@@ -367,6 +367,17 @@ the bullet and note the ruling in the spec it links to.
   The strength (10.5 dB, 1 kHz) is a first guess to tune by ear
   ([audio §14.8](spec-notes/audio.md)).
 
+- **Companions leave alone a coward a script set on you (#6091).** [design] When a
+  script starts a Cowardly actor's fight with you and you did nothing to it (the Silver
+  Rush intro's customer, made to run out that way), Boone, ED-E and the others no longer
+  shoot it, and it is not set on them either, so its friends (the Van Graffs) are not
+  drawn into a fight with your companions. A brave actor a script sets on you (General
+  Oliver) is still fought, and one you hit is fair game. Choices: (a) keep it; (b)
+  companions fight anyone a script sets on you, as before. Powder Gangers stay hostile
+  after a console reputation change: their enmity is the game's own one-shot script
+  (Vilified), not ours. Observer check 6091-companions-scripted-fights-and-console-reputation
+  asks the original ([followers §3](design/followers.md)).
+
 - **Quick Loot says "X added" in the corner for every take (#5498).** [design] A take
   through the Quick Loot box is said as a script's AddItem says it: "Stimpak added" for
   each stack, or "N items added (M in all)" for four stacks or more in one take. Two

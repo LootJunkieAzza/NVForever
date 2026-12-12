@@ -27,16 +27,13 @@ that must not be conflated:
 The Luau C++ sources were compiled for the target by the target compiler
 and archive commands in the verified build logs, against the SDK sysroot.
 
-Byte-match evidence: clean hosted CI jobs (`codemod-wasm`, pinned Rust 1.100.1
-and WASI SDK 34.0) reproduced byte-identical outputs for Cut 3 —
-`luau_host.wasm` (2,220,457 bytes, SHA-256
-`76ee53a2e8ff11dae58d37f5530e511b36a09d5e807637a61b57db03d0356654`) and the
-scope fixture (75,539 bytes, SHA-256
-`023cead42683ea4a4c02d891ccbeea77e95ae814df00066ca03e912e3c9127bd`) — matching
-the checked-in bytes for both blobs. The optional `codemod-wasm` job runs
-independently of the required `ci` aggregate whenever guest inputs change.
-A byte match proves which build is shipped; retained object-section coverage
-is bounded by the link-map evidence below.
+The shipped `luau_host.wasm` was built for `wasm32-wasip2` with Rust
+1.100.1 and WASI SDK 34.0. It contains 2,175,019 bytes (SHA-256
+`048db91687d0abab1ab5ada12943492ef795c4cd1c7057fd79506fa7ca015961`).
+Two independent Linux builds produced identical bytes. See the upstream run
+<https://github.com/LootJunkieAzza/NVForever/actions/runs/48993906327> and the fork reproduction
+<https://github.com/jojokengly/NVForever/actions/runs/48994933324>.
+The object-section observations below describe the earlier verified build.
 
 The [Apache-2.0 text](../../nvforever-codemod/LICENSE-APACHE) and the
 [MIT text](../../nvforever-codemod/LICENSE-MIT) accompany the SDK and are
