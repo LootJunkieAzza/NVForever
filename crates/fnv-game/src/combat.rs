@@ -639,9 +639,13 @@ impl Game<'_> {
         // The body gets its death item before OnDeath runs [hypothesis: the order]
         // (`crate::death_items`).
         self.give_death_items(r, killer);
-        // OnDeath waits for the script that killed to finish (`Game::on_death`).
+        // OnDeath waits for the script that killed to finish (`Game::on_death`), and a
+        // killing hit's waits for its dismemberment roll where the host rolls it
+        // (`Game::run_held_deaths`, #7230).
         if self.in_script() {
             self.defer_death(r, killer);
+        } else if fatal.is_some() && self.cfg.resolve_scripted_dismemberment {
+            self.hold_death(r, killer);
         } else {
             self.on_death(r, killer);
         }
@@ -692,6 +696,10 @@ impl Game<'_> {
         // SetPlayerTeammate]; after OnDeath, which may still ask [hypothesis: the order].
         if let Some(e) = self.extra.get_mut(&r) {
             e.teammate = false;
+        }
+        let had_mod_companion = self.companions.mod_companions.remove(&r).is_some();
+        if had_mod_companion || self.code_mod_events.is_some() {
+            self.codemod_companion_deaths.insert(r);
         }
     }
 

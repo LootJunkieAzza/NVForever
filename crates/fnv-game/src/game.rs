@@ -192,7 +192,9 @@ pub struct GameConfig {
     /// [decision: test runs only; boxes with a choice still wait for the player].
     #[serde(default)]
     pub answer_ok_boxes: bool,
-    /// The host resolves vetoed KillActor limb requests against posed body data.
+    /// The host resolves dismemberment against posed body data after the hit: vetoed
+    /// KillActor limb requests, and the roll of a killing hit, before whose result the
+    /// victim's OnDeath waits ([`Game::run_held_deaths`], #7230).
     #[serde(default)]
     pub resolve_scripted_dismemberment: bool,
 }
@@ -1736,7 +1738,16 @@ impl ExtraIndex {
 pub struct Game<'a> {
     pub data: &'a GameData,
     pub(crate) code_mod_events: Option<crate::code_mod::State>,
+    pub(crate) codemod_companion_deaths: BTreeSet<FormId>,
     pub(crate) code_mod_runtime: Option<std::sync::Arc<dyn functions::codemod::Runtime>>,
+    /// Non-serialized Code Mods 0.2 Phase 2C.1 status-effect temporary AV deltas
+    /// folded additively into `temporary()` / `actor_value()` / `aggression_of()`
+    /// without polluting serialized `RefExtra::av_temporary`.
+    pub codemod_av_temporary: BTreeMap<(FormId, u16), f64>,
+    /// Non-serialized Code Mods 0.2 Phase 2C layered actor-value overrides (such as
+    /// `AGGRESSION` and `CONFIDENCE`), folded over live vanilla state at read time
+    /// so saved state and later vanilla writes remain intact [design].
+    pub codemod_av_layers: BTreeMap<(FormId, u16), Vec<crate::code_mod::AvLayer>>,
     /// The script extender's strings and arrays by id (fnv_script::vm::ExtStore;
     /// docs/spec-notes/ext-values.md), saved with the game (`GameSnapshot::ext`).
     pub ext: fnv_script::vm::ExtStore,
@@ -2580,11 +2591,6 @@ pub struct Game<'a> {
     /// the activator (IsActorTalkingThroughActivator, `crate::talking_activators`). Not
     /// saved.
     pub talking_through: Option<(FormId, FormId)>,
-    /// An actor's Dialogue package walks the player to its trigger location before it
-    /// talks ("Do Not Control Target Movement" off, `fnv_ai`): where to, set again by
-    /// every AI update that needs it. The engine walks the player there while it is
-    /// fresh ([`PlayerLead::fresh`]). Not saved.
-    pub player_lead: Option<PlayerLead>,
     /// A farewell's end result script is running ([`Speech::farewell`], `Game::end_line`).
     /// Not saved: a save never lands inside a script.
     pub(crate) farewell_ending: bool,
@@ -2655,6 +2661,10 @@ pub struct Game<'a> {
     /// Deaths during a script run (KillActor, a script's damage) whose OnDeath blocks wait
     /// for the outermost script to finish, with their killers ([`Game::kill`]).
     deferred_deaths: Vec<(FormId, Option<FormId>)>,
+    /// Deaths from a hit whose OnDeath blocks wait for the host to roll the killing hit's
+    /// dismemberment ([`Game::run_held_deaths`]; only with
+    /// `GameConfig::resolve_scripted_dismemberment`).
+    held_deaths: Vec<(FormId, Option<FormId>)>,
     /// An NPC or creature leveled list changed during a script run, and the placed actors'
     /// inventory sources have not been worked out again since
     /// ([`Game::refresh_actor_inventory_sources`]). The refresh walks every placed actor,
@@ -3109,28 +3119,6 @@ impl GameSnapshot {
 pub const SNAPSHOT_FORMAT: &str = "fnv.game.state/1";
 pub(crate) const LAMBDA_SNAPSHOT_FORMAT: &str = "fnv.game.state/2-lambda-handles";
 
-/// The player led by an actor's Dialogue package to its trigger location
-/// ([`Game::player_lead`]).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct PlayerLead {
-    /// The actor whose package leads.
-    pub by: FormId,
-    /// The point to walk to, in the player's space.
-    pub to: [f32; 3],
-    /// When it was last set ([`Game::time`]).
-    pub at: f64,
-}
-
-impl PlayerLead {
-    /// How long a lead holds without being set again [our choice: a few AI updates].
-    pub const HOLD_SECONDS: f64 = 0.5;
-
-    /// Whether the lead still holds at game time `now`.
-    pub fn fresh(&self, now: f64) -> bool {
-        now - self.at <= Self::HOLD_SECONDS
-    }
-}
-
 /// The fields of this crate whose value is a tuple of form IDs alone
 /// (`Option<(FormId, FormId)>`, `Option<(FormId, Option<FormId>)>`), by name, for
 /// `fnv_save::remap_json_with`: in a save's JSON such a tuple looks like a list of form
@@ -3394,6 +3382,14 @@ pub const BULLET_SNAP_SOUND_BASE: u32 = 0xFE7E_0000;
 /// references), carved out in `[CAMERA_OVERLAY_BASE, LAMBDA_BASE)` above
 /// [`BULLET_SNAP_SOUND_BASE`] and below lambdas [design].
 pub const CAMERA_OVERLAY_BASE: u32 = 0xFE7F_0000;
+/// Dedicated engine-local FormID range for Code Mods 0.2 runtime-defined forms
+/// (`[CODEMOD_RUNTIME_FORM_BASE, CODEMOD_RUNTIME_FORM_END)` = 32,768 IDs),
+/// disjoint from plugin indices `0x00..=0xFD`, `CLONE_BASE`, `COMPILED_BASE`,
+/// `TEMP_REF_BASE`, `BULLET_SNAP_SOUND_BASE`, `CAMERA_OVERLAY_BASE` low slots,
+/// `LAMBDA_BASE`, and `FormId::FIRST_DYNAMIC` [design].
+pub const CODEMOD_RUNTIME_FORM_BASE: u32 = 0xFE7F_8000;
+/// Exclusive upper bound of the Code Mods 0.2 runtime FormID range [design].
+pub const CODEMOD_RUNTIME_FORM_END: u32 = 0xFE80_0000;
 /// Ids of the scripts CompileScript made from text files, below the temporary
 /// references' [decision, as the lambdas'].
 pub const COMPILED_BASE: u32 = 0xFE20_0000;
@@ -3526,7 +3522,10 @@ impl<'a> Game<'a> {
         let mut game = Game {
             data,
             code_mod_events: None,
+            codemod_companion_deaths: BTreeSet::new(),
             code_mod_runtime: None,
+            codemod_av_temporary: BTreeMap::new(),
+            codemod_av_layers: BTreeMap::new(),
             ext: Default::default(),
             udf: Vec::new(),
             lambdas: Vec::new(),
@@ -3826,7 +3825,6 @@ impl<'a> Game<'a> {
             said_day: BTreeMap::new(),
             dialogue: None,
             talking_through: None,
-            player_lead: None,
             farewell_ending: false,
             line_after_menu: None,
             farewell_then: None,
@@ -3845,6 +3843,7 @@ impl<'a> Game<'a> {
             queued_ref_events: Vec::new(),
             action_refs: Default::default(),
             deferred_deaths: Vec::new(),
+            held_deaths: Vec::new(),
             actor_sources_stale: false,
             #[cfg(test)]
             actor_source_walks: 0,
@@ -6359,6 +6358,29 @@ impl<'a> Game<'a> {
         self.deferred_deaths.push((r, killer));
     }
 
+    /// `r` died of a hit while the host rolls dismemberment after hits: its OnDeath runs
+    /// once the roll is recorded ([`Game::run_held_deaths`]).
+    pub(crate) fn hold_death(&mut self, r: FormId, killer: Option<FormId>) {
+        self.held_deaths.push((r, killer));
+    }
+
+    /// The OnDeath blocks of the deaths from hits held for their dismemberment roll
+    /// ([`Game::hold_death`]): the host calls this once it has rolled the frame's hits, so
+    /// an OnDeath block's `IsLimbGone` sees the part the killing hit took. The three bounty
+    /// Fiends' OnDeath blocks pick the mangled head by `IsLimbGone 1` [observed:
+    /// FalloutNV.esm, CookCookScript 0x000F81BB, FiendVioletScript 0x000F81B9,
+    /// FiendDriverNephiScript 0x000F81BA; #7230]. In the original the OnDeath event came
+    /// fDyingTimer (2 s) after the death (npc-behaviour-compare.md §16.3), long after the
+    /// hit's dismemberment [hypothesis: that the roll comes before OnDeath; the 2 s
+    /// delay itself is not made here]. The next frame's [`Game::tick`] runs any left.
+    pub fn run_held_deaths(&mut self) {
+        while !self.held_deaths.is_empty() {
+            for (r, killer) in std::mem::take(&mut self.held_deaths) {
+                self.on_death(r, killer);
+            }
+        }
+    }
+
     /// The OnDeath blocks of deaths during the script run that just ended; deaths in those
     /// blocks run theirs after them.
     fn run_deferred_deaths(&mut self) {
@@ -6451,6 +6473,8 @@ impl<'a> Game<'a> {
     /// ran, each after the previous one was closed, layer5-captures.md §10.1–10.2].
     pub fn tick(&mut self) {
         self.frame += 1;
+        // A death from a hit whose dismemberment roll did not come in its frame.
+        self.run_held_deaths();
         self.sync_knvse_ini();
         self.expire_temp_refs();
         self.sync_player_level();
@@ -6532,22 +6556,7 @@ impl<'a> Game<'a> {
         let now = self.time;
         let ended: Vec<FormId> = self.script_looks.fading_out.iter().filter(|(_, &until)| until <= now).map(|(&r, _)| r).collect();
         for r in ended {
-            self.script_looks.fading_out.remove(&r);
-            let was = self.world.get(r).is_ok_and(|s| s.enabled());
-            if was {
-                if !self.enable_event_active.insert(r) {
-                    continue;
-                }
-                // The extender's OnDisable, matching plain Disable's PRE-update timing and
-                // null calling reference [hypothesis: not separately observed for a faded
-                // disable].
-                self.dispatch_event("OnDisable", vec![fnv_script::vm::XVal::Ref(r.0), fnv_script::vm::XVal::Num(0.0)], None);
-                self.enable_event_active.remove(&r);
-            }
-            let still_enabled = self.world.get(r).is_ok_and(|s| s.enabled());
-            if self.world.set_enabled(r, false).is_ok() && still_enabled {
-                self.script_looks.disabled_after_fade.push(r);
-            }
+            self.end_fade_out(r);
         }
         // `MoveToMarkerWithFade` moves whose fade out has ended.
         crate::functions::refs::finish_fade_moves(self);
@@ -8399,6 +8408,28 @@ impl<'a> Game<'a> {
     /// OnLoad, disabled ones included [hypothesis: OnLoad runs when the cell a reference
     /// is in now is loaded; observed for a disabled one, below; a moved one was not seen
     /// in the original].
+    /// End the `Disable 1` hold of `r` (`functions::refs::disable`): it is disabled now,
+    /// with the extender's OnDisable, and left for the engine to take
+    /// (`ScriptLooks::disabled_after_fade`).
+    fn end_fade_out(&mut self, r: FormId) {
+        self.script_looks.fading_out.remove(&r);
+        let was = self.world.get(r).is_ok_and(|s| s.enabled());
+        if was {
+            if !self.enable_event_active.insert(r) {
+                return;
+            }
+            // The extender's OnDisable, matching plain Disable's PRE-update timing and
+            // null calling reference [hypothesis: not separately observed for a faded
+            // disable].
+            self.dispatch_event("OnDisable", vec![fnv_script::vm::XVal::Ref(r.0), fnv_script::vm::XVal::Num(0.0)], None);
+            self.enable_event_active.remove(&r);
+        }
+        let still_enabled = self.world.get(r).is_ok_and(|s| s.enabled());
+        if self.world.set_enabled(r, false).is_ok() && still_enabled {
+            self.script_looks.disabled_after_fade.push(r);
+        }
+    }
+
     pub fn set_loaded(&mut self, cells: BTreeSet<FormId>) {
         let new: Vec<FormId> = cells.difference(&self.loaded_cells).copied().collect();
         let left: Vec<FormId> = self.loaded_cells.difference(&cells).copied().collect();
@@ -8416,6 +8447,24 @@ impl<'a> Game<'a> {
             self.fix_cell_levels(c);
         }
         self.loaded_cells = cells;
+        // A `Disable 1` hold of a reference whose cell was not loaded ends as its cell
+        // loads, before any of the cell's blocks run: the reference was not drawn, so no
+        // fade of it was showing [hypothesis: the original fades only what it draws, as
+        // `functions::refs::FADE_OUT_HOLD` notes]. Bison Steve's elevator (#6249): the
+        // repair's `Disable 1` of the far floor's GenericDestroyOnLoad trigger must read
+        // GetDisabled 1 in that trigger's OnLoad when the player rides down at once, or
+        // the OnLoad destroys the repaired door again
+        // (docs/spec-notes/doors.md §7).
+        let held: Vec<FormId> = self
+            .script_looks
+            .fading_out
+            .keys()
+            .copied()
+            .filter(|&r| self.cell_of(r).is_some_and(|c| new.contains(&c)))
+            .collect();
+        for r in held {
+            self.end_fade_out(r);
+        }
         // The references of a reset cell run their OnReset blocks, before OnLoad
         // (`crate::respawn`).
         for c in reset {
@@ -9989,7 +10038,7 @@ impl<'a> Game<'a> {
             lambdas: self.lambdas.iter().map(|d| SavedLambda { handle: Some(d.handle), unit: d.key.clone(), lambda: (*d.lambda).clone(), inst: d.inst }).collect(),
             // A created reference deleted since keeps no variables: its FormID is not
             // used again, so they could never be read.
-            nx: crate::nvse_nx::NxVars(self.nx.0.iter().filter(|(id, _)| !sim.deleted_created.contains_key(id)).map(|(k, v)| (*k, v.clone())).collect()),
+            nx: crate::nvse_nx::NxVars(self.nx.0.iter().filter(|(id, _)| !sim.deleted_created.contains_key(id) && !self.world.is_transient_reference(**id)).map(|(k, v)| (*k, v.clone())).collect()),
             // Inventory handles are live-only. Save authored refs, the player, and
             // created refs that the simulation snapshot will restore.
             persistent_overrides: self.other.persistent_overrides.iter()
@@ -9998,12 +10047,16 @@ impl<'a> Game<'a> {
                 .map(|(&id, &on)| (id, on)).collect(),
             sim,
             quests: self.quests.clone(),
-            instances: self.instances.iter().map(|(k, v)| (*k, v.clone())).collect(),
-            extra: self.extra.refs.iter().filter(|(id, _)| !omitted_misc.contains(*id)).map(|(&id, e)| (id, e.clone())).collect(),
+            instances: self.instances.iter()
+                .filter(|(key, _)| match **key {
+                    InstKey::Ref { reference } | InstKey::Item { holder: reference, .. } => !self.world.is_transient_reference(reference),
+                    _ => true,
+                }).map(|(k, v)| (*k, v.clone())).collect(),
+            extra: self.extra.refs.iter().filter(|(id, _)| !omitted_misc.contains(*id) && !self.world.is_transient_reference(**id)).map(|(&id, e)| (id, e.clone())).collect(),
             player: self.player.clone(),
             form_lists: self.form_lists.clone(),
             loaded_cells: self.loaded_cells.clone(),
-            moved: self.moved.difference(&omitted_misc).copied().collect(),
+            moved: self.moved.difference(&omitted_misc).copied().filter(|&id| !self.world.is_transient_reference(id)).collect(),
             menu,
             loading: self.loading,
             message_box: self.message_box.clone(),
@@ -10018,8 +10071,8 @@ impl<'a> Game<'a> {
             dialogue: self.dialogue.clone(),
             frame: self.frame,
             time: self.time,
-            pending_onload: self.pending_onload.clone(),
-            restored_onload: self.restored_onload.clone(),
+            pending_onload: self.pending_onload.iter().copied().filter(|&id| !self.world.is_transient_reference(id)).collect(),
+            restored_onload: self.restored_onload.iter().copied().filter(|&id| !self.world.is_transient_reference(id)).collect(),
             template_onloads_run: true,
             rng_word_pos: self.rng.get_word_pos().to_string(),
             forms,
@@ -10241,12 +10294,80 @@ impl<'a> Game<'a> {
     /// Living teammates, sorted by FormID, using the lazy `ExtraIndex`.
     pub(crate) fn teammates_indexed(&mut self) -> Vec<FormId> {
         self.extra.refresh_index();
-        self.extra.index
+        let mut out: Vec<FormId> = self
+            .extra
+            .index
             .teammates
             .iter()
             .copied()
             .filter(|r| *r != FormId::PLAYER_REF && self.extra.get(r).is_some_and(|e| e.teammate && !e.dead))
-            .collect()
+            .collect();
+        if !self.companions.mod_companions.is_empty() {
+            for &r in self.companions.mod_companions.keys() {
+                if self.is_teammate(r) && !self.extra.get(&r).is_some_and(|e| e.teammate) {
+                    out.push(r);
+                }
+            }
+            out.sort_unstable();
+            out.dedup();
+        }
+        out
+    }
+
+    /// Drain deaths that invalidate Phase 2C companion ownership.
+    pub fn take_codemod_companion_deaths(&mut self) -> BTreeSet<FormId> {
+        std::mem::take(&mut self.codemod_companion_deaths)
+    }
+
+    /// Replace or clear non-serialized Code Mods 0.2 layered actor-value overrides.
+    pub fn set_codemod_av_layers(
+        &mut self,
+        actor: FormId,
+        code: u16,
+        mut layers: Vec<crate::code_mod::AvLayer>,
+    ) {
+        if layers.is_empty() {
+            self.codemod_av_layers.remove(&(actor, code));
+            return;
+        }
+        layers.sort_by(|a, b| {
+            (a.priority, a.load_ordinal, &a.mod_id, &a.name).cmp(&(
+                b.priority,
+                b.load_ordinal,
+                &b.mod_id,
+                &b.name,
+            ))
+        });
+        self.codemod_av_layers.insert((actor, code), layers);
+    }
+
+    /// Fold active non-serialized Code Mods 0.2 actor-value layers onto `base_val`.
+    #[inline]
+    pub(crate) fn fold_codemod_av_layers(&self, actor: FormId, code: u16, base_val: f64) -> f64 {
+        if self.codemod_av_layers.is_empty() {
+            return base_val;
+        }
+        let Some(layers) = self.codemod_av_layers.get(&(actor, code)) else {
+            return base_val;
+        };
+        if layers.is_empty() {
+            return base_val;
+        }
+        let max_val = match code {
+            crate::actor_values::AGGRESSION => 3.0,
+            crate::actor_values::CONFIDENCE => 4.0,
+            _ => f32::MAX,
+        };
+        crate::code_mod::fold_av_layers(base_val, layers, max_val)
+    }
+
+    /// Whether `r` currently has the teammate flag from vanilla `RefExtra::teammate`
+    /// or an active non-serialized Code Mods 0.2 `set_companion` override.
+    #[inline]
+    pub fn has_teammate_flag(&self, r: FormId) -> bool {
+        r != FormId::PLAYER_REF
+            && (self.extra.get(&r).is_some_and(|e| e.teammate)
+                || self.companions.mod_companions.contains_key(&r))
     }
 }
 
@@ -10913,6 +11034,19 @@ impl Host for Exec<'_, '_> {
         if let Some(q) = self.game.plugin_questions.as_mut() {
             q.record(function, name, answer, unit, plugin);
         }
+    }
+
+    fn dynamic_plugin_version(&self, name: &str) -> Option<f64> {
+        // Report `"yUI"` at `140.0` (matching yUI v1.4d [observed: probe
+        // `w4c_b4_10_optional_dll_versions` in `tools/capture/nvse/catalogs/wave4c_extenders.json`
+        // (`yUI=140`) and `docs/spec-notes/ysi-filename.md`; zero yUI/ySI DLL, PDB, or
+        // third-party source consulted]) ONLY when yUI/ySI files (`NVSE\Plugins\yUI.ini`,
+        // `menus\ySI\ySI.ini`, or `menus\ySI\ySI.xml`) are installed in Data, keeping
+        // unmodded vanilla installs at absent (`0` / `-1`) [design].
+        if name.eq_ignore_ascii_case("yUI") && self.game.yui_installed() {
+            return Some(140.0);
+        }
+        None
     }
 
     fn box_callback(&mut self, func: fnv_script::vm::XVal) {

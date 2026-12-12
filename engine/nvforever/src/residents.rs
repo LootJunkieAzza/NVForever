@@ -1736,6 +1736,20 @@ pub struct Residents {
 /// Standalone packages own their simulation; in play mode `SimState` owns it
 /// [design: `drive`]. Shared by drawing and prefetch so neither selects a stale world.
 impl Residents {
+    /// Apply pending Code Mods 0.2 Phase 2C `ai-patrols` directives into `fnv_ai::Ai`.
+    pub fn apply_codemod_ai(
+        &mut self,
+        sets: Vec<(u32, u64, nvf_play::codemod_p2a::fnv_codemod::phase2c::AiOrderSpec)>,
+        clears: Vec<u32>,
+    ) {
+        for actor in clears {
+            self.core.ai.clear_codemod_directive(FormId(actor));
+        }
+        for (actor, token, order) in sets {
+            let directive = crate::codemod_content::to_ai_directive(token, &order);
+            self.core.ai.set_codemod_directive(FormId(actor), directive);
+        }
+    }
     /// A game places actor `id` itself from now on, here: its AI does not walk it until
     /// [`Residents::release_pose`] (a darts opponent, `darts_world.rs`) [design].
     pub fn hold_pose(&mut self, id: u32, pose: RemotePose) {
@@ -2288,7 +2302,8 @@ impl Core {
             let creature = matches!(game.world.forms.sig(base), Some(sig) if &sig == b"CREA" || &sig == b"LVLC");
             let label = format!("{} {id}", game.data.name(base));
             info!("ai [{}] {label}: created by a script (PlaceAtMe) at ({:.0}, {:.0}, {:.0}): a resident from there", self.clock_text, pos[0], pos[1], pos[2]);
-            self.add_resident(id, base.0, creature, 1.0, pos, label, true);
+            let draw_base = game.data.runtime_template_base(base).unwrap_or(base.0);
+            self.add_resident(id, draw_base, creature, 1.0, pos, label, true);
             if let Some(r) = self.list.last_mut().filter(|r| r.actor == id) {
                 r.first_steps = Some(FirstSteps::new("its creation by a script"));
                 r.at_once = true;
@@ -3061,10 +3076,13 @@ impl Core {
     /// (`fnv_ai::Ai::apply_navmesh_switches`, `apply_door_locks`, `apply_obstacles`).
     fn switch_navmeshes(&mut self, game: &mut Game, nav: &mut NavState) {
         use crate::profile::{ai_count, AiCount};
+        let Some(graph) = nav.graph_mut() else {
+            return;
+        };
         ai_count(AiCount::NavPolls, 1);
         ai_count(AiCount::SwitchesPolled, game.nav_switches.navmeshes.len());
         let span = info_span!("ai::nav_switches").entered();
-        let switched = self.ai.apply_navmesh_switches(game, &mut nav.graph);
+        let switched = self.ai.apply_navmesh_switches(game, graph);
         drop(span);
         if let Some(replanned) = switched {
             ai_count(AiCount::SwitchesChanged, 1);
@@ -3076,7 +3094,7 @@ impl Core {
         // (`fnv_ai::Ai::apply_door_locks`).
         crate::profile::ai_lock_serial(game.world.lock_serial());
         let span = info_span!("ai::door_locks").entered();
-        let locks = self.ai.apply_door_locks(game, &mut nav.graph);
+        let locks = self.ai.apply_door_locks(game, graph);
         drop(span);
         if let Some(again) = locks {
             ai_count(AiCount::LocksChanged, 1);
@@ -3086,11 +3104,11 @@ impl Core {
         // Doors enabled or disabled since open or close their ways: load doors (issue
         // #2566) and doors that open in place (#2405) (`fnv_ai::Ai::apply_door_presence`).
         let span = info_span!("ai::door_presence").entered();
-        let doors = self.ai.apply_door_presence(game, &mut nav.graph);
+        let doors = self.ai.apply_door_presence(game, graph);
         drop(span);
         if let Some(again) = doors {
             let who: Vec<String> = again.iter().map(|a| format!("{:08X}", a.0)).collect();
-            info!("nav: doors enabled or disabled; {} not in the world now; {} actors choose their package again [{}]", nav.graph.disabled_doors.len(), again.len(), who.join(", "));
+            info!("nav: doors enabled or disabled; {} not in the world now; {} actors choose their package again [{}]", graph.disabled_doors.len(), again.len(), who.join(", "));
         }
         // A door that opens in place that closed someone's way has opened (#2405,
         // `fnv_ai::Ai::apply_doors_opened`): the packages set aside come back.
@@ -3100,14 +3118,14 @@ impl Core {
         }
         // Obstacles enabled or disabled since cut or free the navmesh under them
         // (`fnv_ai::Ai::apply_obstacles`, docs/spec-notes/navmesh.md §7).
-        ai_count(AiCount::ObstaclesPolled, nav.graph.obstacles.len());
+        ai_count(AiCount::ObstaclesPolled, graph.obstacles.len());
         let span = info_span!("ai::obstacles").entered();
-        let obstacles = self.ai.apply_obstacles(game, &mut nav.graph);
+        let obstacles = self.ai.apply_obstacles(game, graph);
         drop(span);
         if let Some((changed, again)) = obstacles {
             ai_count(AiCount::ObstaclesChanged, 1);
-            let which: Vec<String> = changed.iter().map(|r| format!("{r:08X} {}", if nav.graph.obstacles.get(r).is_some_and(|o| o.enabled) { "on" } else { "off" })).collect();
-            info!("nav: obstacles switched [{}]; {} triangles cut now; {} actors plan their way again", which.join(", "), nav.graph.cut_triangles(), again.len());
+            let which: Vec<String> = changed.iter().map(|r| format!("{r:08X} {}", if graph.obstacles.get(r).is_some_and(|o| o.enabled) { "on" } else { "off" })).collect();
+            info!("nav: obstacles switched [{}]; {} triangles cut now; {} actors plan their way again", which.join(", "), graph.cut_triangles(), again.len());
         }
     }
 
@@ -3651,7 +3669,9 @@ impl Core {
                 if let Some(t) = use_target {
                     self.use_aims.insert(r.actor, t);
                 }
-                if tactics.posts.get(&r.actor).is_some_and(|p| p.kind == fnv_game::combat_group::PostKind::Cover) {
+                // A run to cover, or to hide from a target out of reach (§24), turns the
+                // way it goes.
+                if tactics.posts.get(&r.actor).is_some_and(|p| matches!(p.kind, fnv_game::combat_group::PostKind::Cover | fnv_game::combat_group::PostKind::Hide | fnv_game::combat_group::PostKind::Withdraw)) {
                     self.to_cover.insert(r.actor);
                 }
             }
@@ -3787,8 +3807,7 @@ impl Core {
                         | AiEvent::Talk { .. }
                         | AiEvent::NoTalk { .. }
                         | AiEvent::TalkUnseen { .. }
-                        | AiEvent::LeadsPlayer { .. }
-                        | AiEvent::LeadStuck { .. }
+                        | AiEvent::AwaitsTrigger { .. }
                         | AiEvent::WalkUp { .. }
                         | AiEvent::WalkedUp { .. }
                         | AiEvent::PushedBack { .. }
@@ -3815,6 +3834,8 @@ impl Core {
                         | AiEvent::Flee { .. }
                         | AiEvent::FleeArrived { .. }
                         | AiEvent::Cornered { .. }
+                        | AiEvent::OutOfReach { .. }
+                        | AiEvent::Reachable { .. }
                         | AiEvent::SearchOver { .. }
                         | AiEvent::PackageHolds { .. }
                         | AiEvent::SearchBack { .. }
@@ -4107,8 +4128,7 @@ fn describe(data: &GameData, world: &WorldData, e: &AiEvent) -> String {
         ),
         AiEvent::CaughtUp { target, away, stop_at, .. } => format!("has caught up with {}: {away:.0} units away, stops within {stop_at:.0}", n(target)),
         AiEvent::NoTalk { package, why } => format!("does not talk ({}): {why}", n(package)),
-        AiEvent::LeadsPlayer { package, to, away } => format!("walks the player into its trigger location ({}): {away:.0} units away, to ({:.0}, {:.0}, {:.0})", n(package), to[0], to[1], to[2]),
-        AiEvent::LeadStuck { package, left } => format!("stops walking the player into its trigger location ({}): no nearer for {} s, {left:.0} units short; talks where the player stands", n(package), fnv_ai::carry::LEAD_STUCK_SECONDS),
+        AiEvent::AwaitsTrigger { package, away } => format!("waits for the player to step into its trigger location ({}): {away:.0} units away; the player is not walked", n(package)),
         AiEvent::TalkUnseen { package, target, away } => format!("waits to talk to {} ({}): {away:.0} units away, with something solid between", n(target), n(package)),
         AiEvent::Hello { line, away } => format!("says hello to the player from {away:.0} units, line {line}"),
         AiEvent::IdleChatter { line, away } => format!("chatters ({away:.0} units from the player), line {line}"),
@@ -4223,6 +4243,19 @@ fn describe(data: &GameData, world: &WorldData, e: &AiEvent) -> String {
             "is cornered by {}: nowhere to flee, {}",
             if *from == FormId::PLAYER_REF { "the player".to_string() } else { n(from) },
             if *hides { "hides where it is, crouched" } else { "stands" }
+        ),
+        AiEvent::OutOfReach { target, why, away, end, at } => format!(
+            "cannot reach {}, {away:.0} units away: {}, twice; it closes in no more (aimed at ({:.0}, {:.0}, {:.0}){})",
+            if *target == FormId::PLAYER_REF { "the player".to_string() } else { n(target) },
+            why.text(),
+            at[0],
+            at[1],
+            at[2],
+            end.map_or(String::new(), |e| format!(", its way ends at ({:.0}, {:.0}, {:.0})", e[0], e[1], e[2]))
+        ),
+        AiEvent::Reachable { target, away } => format!(
+            "can reach {} again, {away:.0} units away: it closes in",
+            if *target == FormId::PLAYER_REF { "the player".to_string() } else { n(target) }
         ),
         AiEvent::SearchOver { why } => format!("stops searching: {why}"),
         AiEvent::PackageHolds { package, held: true } => format!("keeps to its package {} in the fight (Continue During Combat)", n(package)),
@@ -5505,6 +5538,47 @@ pub(crate) mod tests {
         assert!(heading_delta(drawn, want).abs() < 1e-5);
         assert_eq!(agent.walker.heading, want);
         assert_eq!(game.world.peek(actor).unwrap().rot[2], want);
+    }
+
+    /// A fleeing actor runs away from the attacker behind it: no lock on the attacker
+    /// (`npc_combat::runs_off`), so it is drawn at its walker's heading along its way and
+    /// does not strafe (its step is drawn forward, `nav::step_motion`). Locked as a flight
+    /// to cover was before, it was drawn turning to the attacker and strafing: backwards
+    /// [observed in NVForever 2026-12-10, a Freeside thug fleeing to cover].
+    #[test]
+    fn a_fleeing_actor_is_drawn_facing_its_way_not_its_attacker() {
+        use super::{BodyTurn, Clock, Residents};
+        use crate::outfits::tests::{actor_forms, empty_world_data, game, OTHER};
+        use fnv_game::combat_group::{FleeBy, Flight};
+        use fnv_nav::follow::{heading_delta, heading_of};
+
+        let forms = Box::leak(Box::new(actor_forms(vec![])));
+        let refs = Box::leak(Box::new(fnv_sim::RefTable::default()));
+        let mut game = game(fnv_sim::World::new(forms, refs, Default::default()));
+        let cell = FormId(0x200);
+        let feet = [0.0; 3];
+        let actor = game.world.place(OTHER, Some(cell), feet, [0.0; 3], 1).unwrap();
+        let mut residents = Residents::build(&empty_world_data(), &[], Clock { hour: Some(12.0), days_passed: Some(0.0), rate: 0.0 }, 100.0, true).unwrap();
+        residents.core.add_resident(actor, OTHER.0, false, 1.0, feet, actor.to_string(), false);
+        residents.core.ai.add(&game, actor).unwrap();
+        // Its way runs to -y; the attacker chasing it is behind, at +y.
+        let way = heading_of([0.0, -100.0]);
+        let attacker = [0.0, 400.0, 0.0];
+        residents.core.ai.agents.get_mut(&actor).unwrap().walker.heading = way;
+        let fleeing = Flight { from: FormId(0x4E00_0EC3), from_at: attacker, since: 1.0, spot: Some(([0.0, -1700.0, 0.0], FleeBy::Cover)), arrived: None, forced: false };
+        let lock = (!crate::npc_combat::runs_off(Some(fleeing))).then_some((0x4E00_0EC3, attacker));
+        assert!(lock.is_none(), "fleeing to cover, on its way: no lock on its attacker");
+        let dt = 1.0 / 60.0;
+        let agent = &residents.core.ai.agents[&actor];
+        let resident = &mut residents.core.list[0];
+        resident.aim_heading = None;
+        let heading = resident.drawn_heading(agent, feet, BodyTurn { lock, ..Default::default() }, dt);
+        assert!(heading_delta(heading, way).abs() < 1e-5, "drawn along its way");
+        assert!(resident.aim_heading.is_none(), "not strafing: its run is drawn forward");
+        // The former lock on the attacker: drawn turning to it, strafing.
+        let heading = resident.drawn_heading(agent, feet, BodyTurn { lock: Some((0x4E00_0EC3, attacker)), ..Default::default() }, dt);
+        assert!(resident.aim_heading.is_some());
+        assert!(heading_delta(heading, heading_of([0.0, 400.0])).abs() < heading_delta(way, heading_of([0.0, 400.0])).abs());
     }
 
     #[test]
