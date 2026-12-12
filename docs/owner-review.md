@@ -193,6 +193,12 @@ the bullet and note the ruling in the spec it links to.
   the order to survive short gaps only. Recommendation: the order ends with the finished
   searches, and survives everything shorter; then the two tests of 36771e3f5 change.
 
+- **Lying down in beds: on or off by default (#7423)?** Your #177 lays the player down on
+  every bed; the original opens the Sleep menu at once. A player asked for the original's
+  way, so Gameplay › Game "Lie down in beds" now chooses, **off by default**. To make
+  lying down the default, flip `LieDownInBeds`'s default and swap the homes of the smoke
+  scenarios sleep-bed-standing and sleep-goodsprings-24h ([furniture](spec-notes/furniture.md) §7).
+
 ## Tier 2: movement and controls feel
 
 - **The closer aiming camera and how fast the camera moves between spots (#6799).**

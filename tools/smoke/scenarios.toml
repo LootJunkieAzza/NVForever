@@ -5832,18 +5832,38 @@ order = [["test aid NVF_PLAY_TEST_WAIT: Point(0.677, 0.576)", "test aid NVF_PLAY
 [[scenario]]
 name = "sleep-goodsprings-24h"
 source = "CLAUDE.md: after changes to the wait and sleep menu or to the play clock it advances (fnv_sim::World::advance_hours, sky_follows_game)"
-note = "15:00, not 22:00 (as #5838): Easy Pete sleeps in the bed 0x00176ACE from 22:00 to 08:00 (EasyPeteSleepPackage), so at 22:00 the player's activation finds him on it and the bed is never used"
+note = "15:00, not 22:00 (as #5838): Easy Pete sleeps in the bed 0x00176ACE from 22:00 to 08:00 (EasyPeteSleepPackage), so at 22:00 the player's activation finds him on it and the bed is never used. The home (tools/smoke/fixtures/bed-lie-down-home) turns Lie down in beds on (off by default, #7423), so the player lies down first; sleep-bed-standing is the same bed with it off"
 areas = ["wait", "clock"]
-paths = ["engine/nvf-play/src/wait*", "crates/fnv-sim/src/world.rs", "crates/fnv-sim/src/actions.rs", "engine/nvforever/src/main.rs"]
-env = { NVF_PLAY_TEST_NEAR = "00176ACE", NVF_PLAY_TEST_ACTIVATE = "16", NVF_PLAY_TEST_WAIT = "22:open,23.5:hours=24,24.5:accept" }
+paths = ["engine/nvf-play/src/wait*", "crates/fnv-sim/src/world.rs", "crates/fnv-sim/src/actions.rs", "engine/nvforever/src/main.rs", "engine/nvf-play/src/furniture.rs", "engine/nvforever/src/furniture.rs", "tools/smoke/fixtures/bed-lie-down-home/"]
+env = { NVFOREVER_HOME = "{repo}/tools/smoke/fixtures/bed-lie-down-home", NVF_PLAY_TEST_NEAR = "00176ACE", NVF_PLAY_TEST_ACTIVATE = "16", NVF_PLAY_TEST_WAIT = "22:open,23.5:hours=24,24.5:accept" }
 args = ["--cell", "GSHouseInterior03", "--play", "--hour", "15"]
 run_seconds = 40
 expect = [
+  { text = "furniture: the player lies down on 00176ACE", label = "Lie down in beds on: the player lies down" },
   "wait menu: open as sleep (the player lies on a bed)",
   { re = 'sleep: hour \d+ of 24 passed:', count = 24 },
   "wait summary: the menu was opened 1 times (1 as sleep), 24 hours passed, 0 requests held by scripts",
 ]
 manual = "the 24th 'sleep: hour' line ends one date later at the time of day the menu opened at"
+
+[[scenario]]
+name = "sleep-bed-standing"
+source = "issue #7423 (docs/spec-notes/furniture.md §7, wait-menu.md §8): with Lie down in beds off (the default), activating a bed opens the Sleep menu at once for a sleep in that bed and the player stays standing, as in the original"
+note = "Easy Pete's bed 0x00176ACE at 15:00, as sleep-goodsprings-24h (he is not on it then), with the default settings: no NVFOREVER_HOME of its own. The Sleep menu opens with the activation at 16 s; three hours are slept"
+areas = ["wait"]
+paths = ["engine/nvf-play/src/wait*", "engine/nvf-play/src/furniture.rs", "engine/nvforever/src/furniture.rs"]
+env = { NVF_PLAY_TEST_NEAR = "00176ACE", NVF_PLAY_TEST_ACTIVATE = "16", NVF_PLAY_TEST_WAIT = "19:hours=3,20:accept" }
+args = ["--cell", "GSHouseInterior03", "--play", "--hour", "15"]
+run_seconds = 28
+expect = [
+  { text = "furniture: the player activated the bed 00176ACE; the Sleep menu opens without lying down (Lie Down in Beds off)", count = 1, label = "the bed's activation asks for the Sleep menu" },
+  "wait menu: open as sleep (the player activated a bed and stays standing)",
+  { re = 'sleep: hour \d+ of 3 passed:', count = 3 },
+]
+forbid = [
+  { text = "furniture: the player lies down on", label = "the player never lies down" },
+  { text = "furniture: the player is on 00176ACE", label = "the bed never holds the player" },
+]
 
 # ------------------------------------------------------------------ detection, alert, combat
 
@@ -17090,7 +17110,7 @@ expect = [
 [[scenario]]
 name = "crippled-sleep-heals"
 source = "crippled limbs (docs/spec-notes/crippled-limbs.md §6): a sleep heals crippled limbs outside Hardcore [observed: FalloutNV.esm MESG HelpHealingLimbs]"
-note = "15:00, not 22:00 (as #5838): Easy Pete sleeps in the bed 0x00176ACE from 22:00 to 08:00 (EasyPeteSleepPackage), so at 22:00 the player's activation finds him on it and the bed is never used. the console cripples the player's left leg; the player lies on the Goodsprings house bed (as sleep-goodsprings-24h) and sleeps 2 hours"
+note = "15:00, not 22:00 (as #5838): Easy Pete sleeps in the bed 0x00176ACE from 22:00 to 08:00 (EasyPeteSleepPackage), so at 22:00 the player's activation finds him on it and the bed is never used. the console cripples the player's left leg; the player activates the Goodsprings house bed (as sleep-bed-standing: Lie down in beds is off by default, #7423) and sleeps 2 hours"
 areas = ["wait", "combat"]
 paths = ["crates/fnv-game/src/needs.rs", "engine/nvf-play/src/aid.rs"]
 env = { NVF_PLAY_TEST_CONSOLE = "10:player.DamageAV LeftMobilityCondition 1000;10.5:close", NVF_PLAY_TEST_NEAR = "00176ACE", NVF_PLAY_TEST_ACTIVATE = "16", NVF_PLAY_TEST_WAIT = "22:open,23.5:hours=2,24.5:accept" }
@@ -17098,7 +17118,7 @@ args = ["--cell", "GSHouseInterior03", "--play", "--hour", "15", "--no-voice"]
 run_seconds = 34
 expect = [
   "combat: player's left leg crippled",
-  "wait menu: open as sleep (the player lies on a bed)",
+  "wait menu: open as sleep (the player activated a bed and stays standing)",
   { re = 'sleep: crippled limbs healed: Left Mobility Condition', label = "the first hour slept heals the leg" },
   "combat: player's left leg healed",
 ]
@@ -17106,14 +17126,14 @@ expect = [
 [[scenario]]
 name = "sleep-heals-health"
 source = "issue #1177: outside Hardcore a sleep restores all Health (and crippled limbs) [observed: the owner in the original, 2026-10-31]; a wait restores none (docs/spec-notes/wait-menu.md §10)"
-note = "15:00, not 22:00 (as #5838): Easy Pete sleeps in the bed 0x00176ACE from 22:00 to 08:00 (EasyPeteSleepPackage), so at 22:00 the player's activation finds him on it and the bed is never used. the console takes 50 Health from the player; the player lies on the Goodsprings house bed (as crippled-sleep-heals) and sleeps 2 hours"
+note = "15:00, not 22:00 (as #5838): Easy Pete sleeps in the bed 0x00176ACE from 22:00 to 08:00 (EasyPeteSleepPackage), so at 22:00 the player's activation finds him on it and the bed is never used. the console takes 50 Health from the player; the player activates the Goodsprings house bed (as crippled-sleep-heals) and sleeps 2 hours"
 areas = ["wait", "aid"]
 paths = ["crates/fnv-game/src/needs.rs", "engine/nvf-play/src/aid.rs"]
 env = { NVF_PLAY_TEST_CONSOLE = "10:player.DamageAV Health 50;10.5:close", NVF_PLAY_TEST_NEAR = "00176ACE", NVF_PLAY_TEST_ACTIVATE = "16", NVF_PLAY_TEST_WAIT = "22:open,23.5:hours=2,24.5:accept" }
 args = ["--cell", "GSHouseInterior03", "--play", "--hour", "15", "--no-voice"]
 run_seconds = 34
 expect = [
-  "wait menu: open as sleep (the player lies on a bed)",
+  "wait menu: open as sleep (the player activated a bed and stays standing)",
   { re = 'sleep: Health restored by \d+', label = "the first hour slept restores Health" },
   { re = 'wait: hour 2 passed for the player', label = "the second hour passes" },
 ]
