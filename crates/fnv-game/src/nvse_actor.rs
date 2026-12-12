@@ -237,8 +237,9 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
         // of the last two is unused; observed: nvse-third, all none on the player without a
         // conversation] read from the calling reference's own conversation
         // ([`dialogue_roles`]), none outside one; GetDialogueTarget then falls back to its
-        // running Dialogue package's target, which may be furniture or a marker [observed:
-        // the AI observer's GetDialogueTarget samples, tools/capture/observe_map.py] (#7074).
+        // running Dialogue package's target, which may be furniture or a marker [hypothesis:
+        // the AI observer's reader expects it, tools/capture/observe_map.py \conversations\; no
+        // recorded sample is cited] (#7074).
         "getdialoguetarget" | "getdialoguesubject" | "getdialoguespeaker" => {
             let caller = subject.filter(|r| r.0 != 0);
             let roles = caller.and_then(|r| dialogue_roles(g, r));
