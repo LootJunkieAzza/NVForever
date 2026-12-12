@@ -2934,8 +2934,8 @@ Changing presets keeps the custom values. Larger imports may use more RAM and GP
 ## Code Mods › Shader budget
 
 [design, #7469] Limits for new post-process shader registrations, not permissions.
-These controls do not enable shaders. Without a host supporting render.shader they
-only save preferences. Higher limits can reduce frame rates. Choose a number in
+These controls apply only to shader registrations with separate `render.shader` consent.
+Higher limits can reduce frame rates. Choose a number in
 `[Settings]`; the middle choice is the default. Asset presets never change these limits.
 
 ### `codemod-shader-max-loops`: Loop iterations

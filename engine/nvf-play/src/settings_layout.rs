@@ -7,7 +7,7 @@
 //! **Eight tabs, the original's four categories first** [design: #1953; the original's
 //! Settings opens Gameplay, Display, Audio and Controls, observed in the original's pause
 //! menu, 2026-11-09; the owner's menu overhaul, 2026-11-15]: Gameplay, Display, Audio,
-//! Controls, then Graphics, NVF Features, Tweaks, Debug and Code Mods ([`TAB_ORDER`]). Each tab lists
+//! Controls, then Graphics, NVF Features, Tweaks and Debug. Code Mods follows Debug when packages are discovered. Each tab lists
 //! its [`SECTIONS`] in order, each a **category**: a heading the player can open and close,
 //! an empty line after each open one ([`ResolvedLayout::tab_entries`]).
 //!
@@ -21,7 +21,7 @@
 //!
 //! **A row the table does not name** stays under the group it registered with, used as its
 //! tab with no heading, after the tab's named rows, in registry order; a group that is
-//! none of the tabs becomes a tab of its own after Code Mods ([`resolve_layout`]). The engine's
+//! none of the tabs becomes a tab of its own after the named tabs ([`resolve_layout`]). The engine's
 //! own rows are all named (a test keeps it so); the fallback is for what a later change
 //! adds before it places its row.
 //!
@@ -133,11 +133,14 @@ pub struct ResolvedLayout {
 /// missing optional row left out, a section left with none dropped), then each tab's
 /// unnamed rows, then the unnamed groups' tabs. Every registered row is in it once.
 pub fn resolve_layout(list: &[Setting]) -> ResolvedLayout {
-    if cfg!(target_os = "android") {
+    let mut layout = if cfg!(target_os = "android") {
         resolve_layout_with(list, &TAB_ORDER, MOBILE_SECTIONS, ANDROID_SECTIONS)
     } else {
         resolve_layout_with(list, &TAB_ORDER, &[], &[])
-    }
+    };
+    // Budget rows register only after package discovery. Keep other empty tabs.
+    layout.tabs.retain(|tab| tab.name != "Code Mods" || !tab.sections.is_empty());
+    layout
 }
 
 #[cfg(test)]
@@ -849,6 +852,16 @@ mod shared_table_tests {
             let p = layout.placement_of(i).unwrap();
             assert_eq!((p.tab, p.heading), (tab.as_str(), heading.as_deref()), "{key}: the reference places it under {tab} › {heading:?}, the page under {}", p.path());
         }
+    }
+
+    #[test]
+    fn runtime_layout_shows_code_mods_only_with_registered_budgets() {
+        let stock = super::resolve_layout(&registry(&[("difficulty", "Gameplay")]));
+        assert!(stock.tab("Code Mods").is_none());
+        assert!(stock.tab("Tweaks").is_some());
+
+        let installed = super::resolve_layout(&registry(&[("codemod-asset-budget", "Code Mods")]));
+        assert_eq!(installed.tab("Code Mods").unwrap().sections[0].placement.heading, Some("Asset budget"));
     }
 
     #[test]

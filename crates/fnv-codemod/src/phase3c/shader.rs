@@ -989,17 +989,15 @@ fn mod_post(uv: vec2<f32>, scene: vec4<f32>, u: ModPostUniforms) -> vec4<f32> {
     fn independently_adjustable_costs() {
         let source = program("for(var i=0u;i<64u;i++)", "c = c*0.9 + vec4f(0.02);");
         check(&source).unwrap();
-        for (limit, value) in [
-            (ShaderLimit::Trips, 32),
-            (ShaderLimit::Statements, 256),
-            (ShaderLimit::Expressions, 512),
+        for (limit, value, reason) in [
+            (ShaderLimit::Trips, 32, "iterations"),
+            (ShaderLimit::Statements, 256, "DAG statement cost"),
+            (ShaderLimit::Expressions, 512, "DAG expression cost"),
         ] {
             let mut budget = ShaderBudget::default();
             assert!(budget.set(limit, value));
-            assert!(
-                validate_and_sandbox_mod_post_wgsl(&source, budget).is_err(),
-                "{limit:?}"
-            );
+            let error = validate_and_sandbox_mod_post_wgsl(&source, budget).unwrap_err();
+            assert!(error.contains(reason), "{limit:?}: {error}");
         }
         let mut budget = ShaderBudget::default();
         for limit in [
@@ -1038,6 +1036,87 @@ fn mod_post(uv: vec2<f32>, scene: vec4<f32>, u: ModPostUniforms) -> vec4<f32> {
                     result.unwrap();
                 } else {
                     assert!(result.unwrap_err().contains("texture operations"));
+                }
+            }
+        }
+    }
+
+    fn assert_revalidated(pair: SandboxedModPostWgsl, source: &str) {
+        for (variant, emitted) in [("single", pair.single), ("MSAA", pair.msaa)] {
+            assert!(!emitted.contains("marker_not_for_driver"));
+            let module = naga::front::wgsl::parse_str(&emitted)
+                .unwrap_or_else(|error| panic!("{variant} shader failed to parse: {error}\n{source}"));
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::empty(),
+            )
+            .validate(&module)
+            .unwrap_or_else(|error| panic!("{variant} shader failed to validate: {error}\n{source}"));
+            assert_eq!(module.entry_points.len(), 1);
+            assert_eq!(module.entry_points[0].name, "fs_main");
+        }
+    }
+
+    fn repeated_texture_calls(taps: usize, call_levels: usize, depth: bool) -> String {
+        use std::fmt::Write as _;
+
+        let sample = if depth {
+            "vec4f(mod_depth(uv))"
+        } else {
+            "textureSampleLevel(scene_tex,scene_sampler,uv,0.)"
+        };
+        let samples = vec![sample; taps].join(" + ");
+        let mut functions = format!("fn sample0(uv:vec2f)->vec4f {{ return {samples}; }}\n");
+        for level in 1..=call_levels {
+            let inner = level - 1;
+            writeln!(
+                functions,
+                "fn sample{level}(uv:vec2f)->vec4f {{ return sample{inner}(uv) + sample{inner}(uv); }}"
+            )
+            .unwrap();
+        }
+        functions
+    }
+
+    #[test]
+    fn generated_loops_and_calls_obey_independent_trip_and_texture_budgets() {
+        for trip_cap in [16, 32, 64] {
+            for texture_cap in [16, 32] {
+                let mut budget = ShaderBudget::default();
+                assert!(budget.set(ShaderLimit::Trips, trip_cap));
+                assert!(budget.set(ShaderLimit::Textures, texture_cap));
+                assert!(budget.set(ShaderLimit::Statements, 4096));
+                assert!(budget.set(ShaderLimit::Expressions, 8192));
+                for (form, proven) in [("i++", true), ("i=i+1u", true), ("i+=2u", false)] {
+                    for taps in 1..=2 {
+                        for call_levels in 0..=2 {
+                            for depth in [false, true] {
+                                let per_trip = (taps << call_levels) * if depth { 2 } else { 1 };
+                                let texture_edge = texture_cap / per_trip;
+                                let functions = repeated_texture_calls(taps, call_levels, depth);
+                                for trips in [1, texture_edge.max(1), texture_edge + 1, trip_cap, trip_cap + 1] {
+                                    let header = format!("for(var i=0u;i<{trips}u;{form})");
+                                    let body = format!("c += sample{call_levels}(uv);");
+                                    let source = format!("{functions}{}", program(&header, &body));
+                                    let result = validate_and_sandbox_mod_post_wgsl(&source, budget);
+                                    let refused = if !proven || trips > trip_cap {
+                                        Some("iterations")
+                                    } else if trips * per_trip > texture_cap {
+                                        Some("texture operations")
+                                    } else {
+                                        None
+                                    };
+                                    match refused {
+                                        Some(reason) => {
+                                            let error = result.expect_err(&source);
+                                            assert!(error.contains(reason), "{error}\n{source}");
+                                        }
+                                        None => assert_revalidated(result.expect(&source), &source),
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
