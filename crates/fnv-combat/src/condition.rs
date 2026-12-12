@@ -54,8 +54,8 @@ pub fn armor_wear(r: &Rules, damage: f32) -> f32 {
 /// inflict to any worn armor item, as a percentage of the armor base health"]. The share
 /// is 1 until a script sets it [observed: docs/spec-notes/jip-records-7.md §5], so
 /// unmodded it caps nothing a piece still has.
-pub fn armor_wear_capped(r: &Rules, points: f32, health: u32) -> f32 {
-    points.max(0.0).min(r.damage_to_armor_max.clamp(0.0, 1.0) * health as f32)
+pub fn armor_wear_capped(r: &Rules, points: f32, health: i32) -> f32 {
+    points.max(0.0).min(r.damage_to_armor_max.clamp(0.0, 1.0) * health.max(0) as f32)
 }
 
 /// Armour condition at and above which a piece gives all its DT and DR [documented:
