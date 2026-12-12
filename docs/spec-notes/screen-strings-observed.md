@@ -55,6 +55,17 @@ under the title while the pointer is over that segment (placed with JIP `SetCurs
 | "Open Inventory", with "Wg 17/145" under the centre | `.049.wheel_12` |
 | "Use Melee", with the weapon's name under the centre | `.052.wheel_13` |
 
+## Crosshair: the activation prompt and Living Anatomy
+
+Run o40i: an actor placed with `PlaceAtMe` and `MoveTo player dx dy 0`, the player then
+turned to the world heading of that offset with `SetAngle Z` (in a later step; turning in
+the same step, from `GetHeadingAngle`, missed).
+
+| Text | Situation | Shot |
+|---|---|---|
+| "E) Talk" over "Sunny Smiles", centred under the crosshair | a Sunny Smiles placed 110 units in front, third person | `o40i_target5.016.sunny_0` |
+| "Gecko" under the red health bar, "HP:60 DT:0.00" under it, centred, in red | the perk `LivingAnatomy` added, a hostile gecko (`StartCombat player`) 220 units away, the view tilted down | `o40i_target5.049.gecko_3` |
+
 ## Pip-Boy STATS page
 
 The Status page's top bar reads `LVL`, `HP`, `AP` and `XP` with their values. Its side tabs
@@ -71,21 +82,57 @@ unsaved progress will be lost." on one line, and under it "Are you sure you want
 beside the first of three answers, one under the other: Main Menu, Exit Game, Cancel. The
 Quit item stays lit. Shot: `o40a_probe.059.quit_click`.
 
+## Pip-Boy ITEMS page
+
+Opened with F1 and a mouse click on the ITEMS button, the pointer over the first weapon (a
+9mm Pistol). The top bar reads `Wg 93/200`, `HP 200/200`, `DT 0.0` and `Caps 18`. The
+weapon's cards read `DAM` (dim: no ammunition), `WG 1.50`, `VAL 21`, `STR 2` and `CND`
+with its bar, and the ammunition line `9mm (13/8)`. Over the picture: `Repair R)` (dim) and
+`Mod X)`. The bottom row reads "Weapons — Apparel — Aid — Misc — Ammo". Shot:
+`o40f_pip.017.items_row0`.
+
+## Container menu
+
+`rBox.Activate player 1` on a footlocker placed beside the player. The left list is headed
+`ITEMS` with `Wg  93/200` under it, the right one by the container's name ("Footlocker"). At
+the bottom right: `Take All A)` over `Exit E)`. Shot: `o40d_menus.007.container`.
+
+## Help boxes
+
+The first visit to a Pip-Boy page opens its help box (menu 1059; the Apparel one, by a click
+on the ITEMS page's Apparel tab). Its title is the page's name, the text below, `Close E)` at
+the bottom right and `VDSG MANUAL` after the symbol at the foot. Shot:
+`o40f_pip.094.data_tab1_click`.
+
+## Fast travel
+
+A click on a World Map marker (`travel.rs` `OWN_QUESTION`, `Refusal::own_text`):
+
+| Shown | When | Shot |
+|---|---|---|
+| "Do you want to travel to Goodsprings Cemetery?", over "Yes" and "No" | outside, at the cemetery, on the cemetery's marker | `o40n_travel_out.041.q_c00_click` |
+| "You cannot fast travel from this location." | inside the Goodsprings store, on the Goodsprings marker; a HUD notice (the sad Vault Boy, top left), not a box | `o40k_travel.050.plain_m1_click` |
+
+The hovered marker is named under its icon with its reputation, "Goodsprings (Neutral)"
+(`o40k_travel.046.plain_m1_hover`); not compared with NVForever's map here.
+
 ## Key hints
 
-The level-up menu writes its keyboard hints as the key's letter followed by `)`, after the
-word: "Reset R)" and "Done A)". Shot: `o39i_quest_target.068.fp_target_01`.
+Every menu seen writes its keyboard hints as the key's letter followed by `)`, after the
+word:
+- the level-up menu: "Reset R)" and "Done A)" (`o39i_quest_target.068.fp_target_01`);
+- the Pip-Boy's Status page: "(9) Stimpak  S)" and "(3) Doctor's Bag  E)"
+  (`o40a_probe.007.f1`);
+- the Pip-Boy's ITEMS page: "Repair R)", "Mod X)" (`o40f_pip.017.items_row0`);
+- the container menu: "Take All A)", "Exit E)" (`o40d_menus.007.container`);
+- a help box: "Close E)" (`o40f_pip.094.data_tab1_click`).
 
 ## Not seen yet
 
-- **The fast-travel question and its refusals.** Not tried: it needs a click on the
-  Pip-Boy map.
-- **The Living Anatomy target line and the activation prompt.** In first person (F key),
-  turning the player with `SetAngle` after `MoveTo` never put the crosshair on the
-  settler (runs o39h–o39k), so no shot shows either.
-- **The Pip-Boy ITEMS columns (`WG`, `VAL`, `DAM`, …).** Not tried: the page buttons did not
-  answer key taps.
-
+- **The other fast-travel refusals** (in combat, enemies near, too heavy, in the air,
+  not found). Runs o40l/o40m (a gecko set on the player; carry weight lowered by 400) and
+  the second half of o40n did not open the Pip-Boy again: F1 sent right after
+  `CloseAllMenus`, or during the gecko's attack, did nothing.
 - **"Quest added", a second time.** In run o39k, `StartQuest VMS44` showed no message in
   40 s, so the console route is not reliable.
 
