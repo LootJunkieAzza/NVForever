@@ -898,7 +898,7 @@ fn measure(
     state.next = now + INTERVAL;
     let (Some(player), Some(sim)) = (player, sim.as_deref_mut()) else { return };
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
-    let settings = current_settings(&mut state, &rt.game);
+    let settings = current_settings(state, &rt.game);
     let half_field = settings.view_cone_half as f32;
     let exterior = location.as_deref().is_none_or(|l| l.interior.is_none());
     let reach = settings.max_distance(exterior) as f32;
