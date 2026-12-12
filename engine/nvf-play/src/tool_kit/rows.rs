@@ -499,8 +499,9 @@ impl Rows<'_> {
         // the rail). On [`Surface::Framed`], backed by a crisp recessed box with a 1-unit
         // HUD hairline border that spans the full click/drag target (no inner duplicate
         // border while typing).
+        let v_inset = if framed && value_rect.height() >= 32.0 { 2.0 } else { 0.0 };
         let value_inner = if framed {
-            Rect::from_min_max(egui::pos2(value_rect.left() + 2.0, value_rect.top() + 2.0), egui::pos2(value_rect.right() - 2.0, value_rect.bottom() - 2.0))
+            Rect::from_min_max(egui::pos2(value_rect.left() + 2.0, value_rect.top() + v_inset), egui::pos2(value_rect.right() - 2.0, value_rect.bottom() - v_inset))
         } else {
             value_rect
         };
@@ -511,11 +512,13 @@ impl Rows<'_> {
         let lit = row.lit || slid.dragged() || slid.has_focus() || typing;
         let c = self.row_color(lit);
         if framed {
-            let box_rect = Rect::from_min_max(egui::pos2(value_rect.left(), value_rect.top() + 2.0), egui::pos2(value_rect.right(), value_rect.bottom() - 2.0));
+            let box_rect = Rect::from_min_max(egui::pos2(value_rect.left(), value_rect.top() + v_inset), egui::pos2(value_rect.right(), value_rect.bottom() - v_inset));
             let border_a = if lit { 0.85 } else { CONTROL_BORDER_ALPHA };
             let fill = Color32::from_black_alpha((CONTROL_FILL_ALPHA * 255.0).round() as u8);
             self.ui.painter().rect_filled(box_rect, 0.0, fill);
             self.ui.painter().rect_stroke(box_rect, 0.0, Stroke::new(1.0, faint(self.rgb, border_a)), StrokeKind::Inside);
+            // Clip typed text inside the recessed box (egui 0.36.2 DragValue sets clip_text(false)).
+            value.set_clip_rect(value.clip_rect().intersect(value_inner));
         }
         let style = match self.value_styles.iter().find(|(k, _)| *k == c) {
             Some((_, s)) => s.clone(),
@@ -681,8 +684,7 @@ impl Rows<'_> {
         let left = (row.rect.left() + marker_w + label_w + 2.0 * GAP).min(row.rect.right() - value_w);
         let field = Rect::from_min_max(egui::pos2(left, row.rect.top()), row.rect.max);
         let mut at = self.inside(field, Layout::left_to_right(Align::Center));
-        let desired_w = if self.framed() { (field.width() - 8.0).max(value_w) } else { field.width() };
-        let resp = at.add(TextEdit::singleline(text).desired_width(desired_w).font(TextStyle::Body));
+        let resp = at.add(TextEdit::singleline(text).desired_width(field.width()).font(TextStyle::Body));
         let lit = row.lit || resp.has_focus();
         let label_rect = Rect::from_min_max(egui::pos2(row.rect.left() + marker_w, row.rect.top()), egui::pos2(left - GAP, row.rect.bottom()));
         let c = self.row_color(lit);
@@ -1125,6 +1127,6 @@ mod tests {
         let val_rect = slider.parts[1];
         assert!(val_rect.width() >= FRAMED_VALUE_W - 6.0, "framed value box is clickable across its width: {val_rect:?}");
         let field = &shown.rows[2];
-        assert!(field.parts[0].right() <= field.rect.right() + 0.5, "framed text field keeps inside the right margin: {:?} in {:?}", field.parts[0], field.rect);
+        assert!((field.parts[0].right() - field.rect.right()).abs() <= 1.0, "framed text field aligns flush with the right margin: {:?} in {:?}", field.parts[0], field.rect);
     }
 }
