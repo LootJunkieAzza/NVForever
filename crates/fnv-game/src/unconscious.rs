@@ -263,6 +263,13 @@ impl Game<'_> {
         let now = self.time;
         let facing_up = old.filter(|k| k.lying()).and_then(|k| k.facing_up);
         self.extra.entry(r).or_default().knocked_out = Some(KnockOut { cause, at: now, facing_up, held: false, rising: None, pushed, shove });
+        // What it last detected reads Hidden at once, as SetUnconscious's does: the engine
+        // stops measuring a body on the ground, and its last readings would otherwise
+        // stand until they expire (#7361). Up again, its next measurement decides. The
+        // player, only ever knocked down, keeps its own detections [design].
+        if r != FormId::PLAYER_REF {
+            self.forget_detected_by(r);
+        }
         self.emit(EventKind::KnockedOut { actor: r, cause: cause.name() });
         // JIP's ragdoll handlers: knocked down, knocked out, out of fatigue or paralysed,
         // when the body was not already lying [documented: SetOnRagdollEventHandler;
@@ -595,3 +602,7 @@ mod tests {
         assert!(Cause::Paralyzed.awake() && !Cause::Paralyzed.knockdown() && Cause::Paralyzed.rank() > Cause::Pushed.rank());
     }
 }
+
+#[cfg(test)]
+#[path = "knocked_out_detector_tests.rs"]
+mod knocked_out_detector_tests;
