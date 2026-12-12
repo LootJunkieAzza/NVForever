@@ -1113,6 +1113,8 @@ mod tests {
         presets.presets.push(preset);
         assert!(presets.pick("Warm Lamps"));
         let mut sky = crate::sky::authored_session_sky();
+        sky.climate.sunrise = (5.0, 7.0);
+        sky.climate.sunset = (18.0, 20.0);
         sky.hour = 0.0; // midnight exterior -> point_lights = 2.0
         app.insert_resource(presets);
         app.insert_resource(sky);

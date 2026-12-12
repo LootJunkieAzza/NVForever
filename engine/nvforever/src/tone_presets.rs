@@ -3105,7 +3105,7 @@ fog_density = 0.6
         assert!(TonePreset::from_toml("format = 1\n[atmosphere.exterior]\nnight = 1\n", "b").unwrap_err().contains("atmosphere.exterior.night"));
         assert!(TonePreset::from_toml("format = 1\n[tonemapping]\ninterior = 1\n", "b").unwrap_err().contains("tonemapping.interior"));
         let (_, bad) = TonePreset::from_toml_checked("format = 1\n[tonemapping.interior]\ncontrast = 1.2\n[bloom.exterior.dusk]\nintensity = 2\n", "t").unwrap();
-        assert_eq!(bad, vec!["tonemapping.interior.contrast", "bloom.exterior.dusk"]);
+        assert_eq!(bad, vec!["bloom.exterior.dusk", "tonemapping.interior.contrast"]);
     }
 
     #[test]
@@ -3121,6 +3121,8 @@ fog_density = 0.6
         assert!(state.pick("Period Exp"));
         app.insert_resource(state);
         let mut sky = crate::sky::authored_session_sky();
+        sky.climate.sunrise = (5.0, 7.0);
+        sky.climate.sunset = (18.0, 20.0);
         sky.hour = 12.0; // midday exterior
         app.insert_resource(sky);
         app.add_systems(Update, apply_preset);
