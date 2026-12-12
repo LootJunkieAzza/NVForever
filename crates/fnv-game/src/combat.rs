@@ -27,7 +27,11 @@
 //! - **A hit** lowers Health's damage part (as `DamageActorValue`), remembers the hit
 //!   (location, critical, attacker, weapon) and runs the target's OnHit (the attacker as
 //!   subject) and OnHitWith (the weapon) blocks [documented: block names, catalogue;
-//!   hypothesis: their order].
+//!   hypothesis: their order]. The extender's OnHit and OnHitWith events
+//!   (SetEventHandler) run before the damage, the blocks after it [documented:
+//!   SetEventHandler's event table; observed: npc-behaviour-compare.md §16.3] (#7373).
+//!   A hit on a corpse deals nothing but still runs both and is remembered as the last
+//!   hit [documented: GECK wiki OnHit, "Still runs on dead actors"] (#7374).
 //! - **Limb damage** (step C8): a hit on a body part lowers that part's condition actor
 //!   value (25–31, starting at 100) by the limb damage as a share of the part's pool, the
 //!   part's health percentage of the actor's maximum health: `loss = limb damage ÷
@@ -932,6 +936,25 @@ impl Game<'_> {
         Some(HitResult { health, max_health, immune: true, corpse, overkill: if corpse { damage.max(0.0) } else { 0.0 }, limb, crippled, ..HitResult::default() })
     }
 
+    /// A hit on a dead actor: it takes no damage, credits no one and does not die again,
+    /// but it remembers the hit (GetHitLocation and the like read it; the killing hit
+    /// stays the one that killed) and runs the target's OnHit and OnHitWith events and
+    /// blocks [documented: GECK wiki OnHit, "Still runs on dead actors. If a filter is
+    /// needed, check GetDead or GetLifeState."] (#7374). A disabled or deleted corpse
+    /// runs nothing [design]. JIP's hit handlers and the weapon's own OnHit block do not
+    /// run [hypothesis: the wiki does not say; observer check pending].
+    fn corpse_hit(&mut self, target: FormId, info: &HitInfo) {
+        if !self.present(target) {
+            return;
+        }
+        let this_hit = crate::game::LastHit { attacker: info.attacker, weapon: info.weapon, location: info.location, critical: info.critical, explosion: info.explosion };
+        self.extra.entry(target).or_default().last_hit = Some(this_hit);
+        self.ref_event(target, event::ON_HIT, info.attacker.map(|a| Value::Ref(a.0)), info.attacker);
+        if let Some(w) = info.weapon {
+            self.ref_event(target, event::ON_HIT_WITH, Some(Value::Ref(w.0)), info.attacker);
+        }
+    }
+
     /// Apply `damage` health damage to `target` (see the module notes).
     pub fn hit(&mut self, target: FormId, damage: f64, mut info: HitInfo) -> HitResult {
         // The difficulty scales the player's hits and the hits on the player, limb damage
@@ -944,6 +967,9 @@ impl Game<'_> {
         }
         let max_health = actor::actor_value_base(self, target, HEALTH);
         if let Some(result) = self.inactive_hit(target, damage, max_health, info.limb) {
+            if result.corpse {
+                self.corpse_hit(target, &info);
+            }
             return result;
         }
         // In a conversation with a player (co-op): only the players' hits land, or
@@ -1030,6 +1056,15 @@ impl Game<'_> {
         };
         self.jip.hits.insert(target, rec);
         self.jip_event("hit", Some(target), Vec::new());
+        // xNVSE's OnHit and OnHitWith events (SetEventHandler) run before the damage too,
+        // unlike the OnHit and OnHitWith blocks below [documented: SetEventHandler's event
+        // table, ext-events.md §2; observed: npc-behaviour-compare.md §16.3, the event
+        // reported Health 1.76 on the killing shot] (#7373). After JIP's hit handlers
+        // [hypothesis: their order].
+        self.ext_event(event::ON_HIT, target, info.attacker.map(|a| Value::Ref(a.0)));
+        if let Some(w) = info.weapon {
+            self.ext_event(event::ON_HIT_WITH, target, Some(Value::Ref(w.0)));
+        }
         actor::add_damage(self, target, HEALTH, dealt);
         let players_side = info.attacker.is_some_and(|a| self.kill_earns_xp(a) || self.is_coop_actor(a));
         if let Some(a) = info.attacker {
@@ -1060,9 +1095,10 @@ impl Game<'_> {
             let source = fnv_script::vm::XVal::Ref(info.attacker.map_or(0, |a| a.0));
             self.jip_event("healthdamage", Some(target), vec![fnv_script::vm::XVal::Num(-dealt), source]);
         }
-        self.ref_event(target, event::ON_HIT, info.attacker.map(|a| Value::Ref(a.0)), info.attacker);
+        // The target's own blocks, after the damage (their extender events ran before it).
+        self.ref_blocks(target, event::ON_HIT, info.attacker.map(|a| Value::Ref(a.0)), info.attacker);
         if let Some(w) = info.weapon {
-            self.ref_event(target, event::ON_HIT_WITH, Some(Value::Ref(w.0)), info.attacker);
+            self.ref_blocks(target, event::ON_HIT_WITH, Some(Value::Ref(w.0)), info.attacker);
         }
         // The weapon's own OnHit block (the boxing gloves' fatigue damage,
         // docs/spec-notes/unconscious.md §2.9) [hypothesis: after the target's blocks].
