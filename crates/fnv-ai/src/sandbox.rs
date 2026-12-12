@@ -425,7 +425,8 @@ impl Sandbox {
 
     /// The objects of the area: references of the centre's cell within the radius, at
     /// about the actor's height, present, not waiting out a failed way to them, not given
-    /// to another actor.
+    /// to another actor, and not flagged Ignored By Sandbox (XIBS: Nipton's captives'
+    /// restraint markers, #7351; `fnv_sim::refs::PlacedRef::ignored_by_sandbox`).
     fn objects(&self, game: &Game, taken: &BTreeMap<FormId, FormId>, actor: FormId, at: Place) -> Vec<(FormId, [f32; 3], f32)> {
         let refs = game.world.placed;
         let Some(cell) = goal::cell_of_place(refs, &self.centre) else { return Vec::new() };
@@ -436,6 +437,9 @@ impl Sandbox {
             .filter(|r| self.failed_objects.get(r).is_none_or(|f| game.time >= f.retry_at) && taken.get(r).is_none_or(|a| *a == actor))
             .filter_map(|r| {
                 let p = refs.get(*r)?;
+                if p.ignored_by_sandbox {
+                    return None;
+                }
                 let near = self.radius.is_infinite() || hdist(p.pos, self.centre.pos) <= self.radius;
                 (near && (p.pos[2] - at.pos[2]).abs() < 200.0 && game.present(*r)).then_some((*r, p.pos, p.rot[2]))
             })

@@ -4403,3 +4403,16 @@ capture setup, so every part of a check that needs an interior is still open.
      10 % health (`SetEquippedCurrentHealth <points> 5`): the card's DAM and DPS. Ours
      moves the card to the heading's figure if (a) shows the card falling below half
      condition [hypothesis: the issue's "done when"].
+
+## Added 2026-12-12 (Ignored By Sandbox furniture, #7351)
+
+300. **Do sandboxing actors stay off references flagged Ignored By Sandbox (XIBS)?**
+     (P2; #7351.) The GECK wiki's Reference page says the flag "appears not to work" in
+     New Vegas [documented: GECK wiki Reference]. Ours honours it [design]: a sandbox
+     never picks a flagged reference. In the original, at the Legion camp north of
+     Nipton (exterior cell 0x000DEBBE, about (6400, -72850, 9226)) with VNipton running:
+     watch `NVNiptonLegionaryDecanusREF` 0x001547C1 (package
+     DefaultSandboxCurrentLocation256) for a game hour (`set timescale to 600` speeds
+     it), and say whether he ever uses the captives' restraint markers 0x001547C0 or
+     0x001547BF (both XIBS) when they are free (kill or disable
+     `vNiptonSurvivorCaptive01REF` 0x00164755 first to free 0x001547C0).
