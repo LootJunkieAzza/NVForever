@@ -683,8 +683,8 @@ fn resurrect_generates_a_dead_actor_again_where_it_lies() {
     let first = g.take_resurrections();
     assert_eq!((first.len(), first[0].regenerated, first[0].animate), (1, false, false));
     // Killed, one item taken from the corpse, moved by a script, then raised with the
-    // animate flag: its own item list is not rolled again (what is left stays, capture
-    // rs1), and it stands where it was put.
+    // animate flag: it stands up as it was, nothing rolled again (what is left stays,
+    // capture rs1; #7395's captures), where it was put.
     call(&mut g, 0x108B, Some(ADULT_REF), &[r(PLAYER)]);
     call(&mut g, 0x1052, Some(ADULT_REF), &[r(MISC), n(1.0)]);
     let put = [150.0, -20.0, 8.0];
@@ -699,8 +699,8 @@ fn resurrect_generates_a_dead_actor_again_where_it_lies() {
     g.stand_where_the_body_lies(adult, [180.0, -10.0, 9.0]);
     assert_eq!(g.world.peek(adult).unwrap().pos, [180.0, -10.0, 9.0]);
     assert!(g.teleported.contains(&adult));
-    assert_eq!(g.rolls(adult), 1);
-    assert_eq!(g.take_resurrections(), vec![fnv_game::resurrect::Resurrection { actor: adult, animate: true, regenerated: true, rolls: 1, restocked: 0 }]);
+    assert_eq!(g.rolls(adult), 0, "ResurrectActor 1 rolls nothing (#7395)");
+    assert_eq!(g.take_resurrections(), vec![fnv_game::resurrect::Resurrection { actor: adult, animate: true, regenerated: true, rolls: 0, restocked: 0 }]);
     assert!(g.take_resurrections().is_empty());
 }
 

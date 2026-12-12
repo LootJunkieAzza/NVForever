@@ -11,7 +11,8 @@
 //! - **Generated again** [observed: owner, 2026-10-17: "resurrect rerolls any level list
 //!   or random gen on the actor record so if it comes from a template with an item list
 //!   or its a generic that can be male female all this will be re rolled on the
-//!   resurrected actor"]: a dead actor's random choices are rolled again
+//!   resurrected actor"]: with `ResurrectActor 0` (and the engine's revivals, below) a
+//!   dead actor's random choices are rolled again
 //!   ([`RefExtra::rolls`](crate::game::RefExtra::rolls), the seed
 //!   `fnv_sim::leveled::roll_seed`): the entry a leveled actor list stands for (which can
 //!   be a man or a woman), and, when its carried items come through such a pick, the
@@ -27,9 +28,28 @@
 //!   resurrects for every visit (VFactionSquadListSCRIPT: `rActor01.Resurrect`), each
 //!   with its weapons in leveled lists of its own item list: without this the second
 //!   squad came with fists, its guns left beside the first one's bodies [observed: owner
-//!   playtest 2026-11-15]. What scripts gave it otherwise stays (factions,
-//!   packages, actor values set, essential, AI off, dispositions) [hypothesis: the quests
-//!   that resurrect companions and Yes Man rely on it].
+//!   playtest 2026-11-15].
+//! - **The two modes** (#7395) [observed: captures t4b_07, 2026-12-11, two spawned
+//!   GSSettlerAAM given SetAV Variable05, ModAV Strength 3, AddItem Caps 123 and AddSpell
+//!   JasonBrightGlowSpell, killed and raised; and w6d7_38, 2026-11-25]:
+//!   - `ResurrectActor 0` (`Game::resurrect_actor` with 0) is a full reset: everything
+//!     above, and what scripts gave it goes: actor values set or modified, S.P.E.C.I.A.L.
+//!     included (Variable05 1 to 0, Strength 8 to 5), the spells added (IsSpellTarget 1 to
+//!     0) and the items added (Caps 123 to 0). Faction ranks stay (w6d7_38). The items: a
+//!     reference created at run time carries its record's items again
+//!     (`fnv_sim::World::reset_inventory`); a placed one keeps the rule above (rs1, Ringo,
+//!     kept a given Stimpak) [hypothesis: the captures that wiped the items raised
+//!     PlaceAtMe actors and rs1 a placed one; this split is how both are read].
+//!   - `ResurrectActor 1` stands it up as it was: nothing rolled again, no items made up
+//!     or taken, actor values, items and spells as scripts left them (Variable05 2, Strength
+//!     8, Caps 131, IsSpellTarget 1, all kept).
+//!   - Not settled by the captures and kept as they were [hypothesis]: packages,
+//!     essential, AI off, dispositions stay with both; the temporary modifiers of effects
+//!     still on it; the player (`ResurrectActor` on the player resets nothing).
+//!   - The engine's own revivals ([`Game::resurrect`]: SetUnconscious on a corpse,
+//!     ResurrectActorEx, ResurrectAll, a co-op revive, the player's death recovery) keep
+//!     the rules before #7395: rolled again, what scripts gave kept [hypothesis: the
+//!     captures tried ResurrectActor only].
 //! - **Where**: where its body lies [observed: rs1: Ringo's reference followed his
 //!   ragdoll from (685, -5602) to (730, -5609) and he stood up there, at once and still
 //!   after 180 frames], which is where it died or where a script moved the corpse
@@ -52,11 +72,13 @@
 //! - **Not loaded**: the rules are the same; it stays where it was and is drawn alive
 //!   when its cell is [observed: rs1: Chet killed and raised in the unloaded general
 //!   store, GetDead 0, position unchanged, standing when the player arrived].
-//! - It leaves combat (`Game::stop_combat`) [hypothesis: a new actor starts calm].
+//! - A dead actor leaves combat (`Game::stop_combat`), with either flag [hypothesis: a
+//!   new actor starts calm].
 //! - A roll that gives a pick with another record or race swaps the abilities the old
 //!   pick's record and race gave it (SPLO) for the new pick's, their effects with them
 //!   (`Game::regive_pick_abilities`, #7044) [hypothesis: as the roll itself, observed: owner 2026-10-17, "generated
-//!   again"]; an ability a script added stays, unless the old pick listed it too.
+//!   again"]; with `ResurrectActor 0` the abilities a script added go after it
+//!   (`Game::drop_added_spells`, #7395).
 //! - A dead actor's effect shaders played by script stop (`ScriptLooks::stop_all`): a
 //!   plasma or laser death plays its goo or ash until stopped, ending with the body
 //!   dissolved (GooificationEffect's script 0x000C7691: two `PlayMagicShaderVisuals`
@@ -76,8 +98,8 @@ pub struct Resurrection {
     pub actor: FormId,
     /// The animate flag (1: stand up; module notes).
     pub animate: bool,
-    /// It was dead and has been generated again (its look may have changed): the engine
-    /// draws it anew.
+    /// It was dead: the engine draws it anew, standing (its look may have changed when
+    /// its picks were rolled again; not with `ResurrectActor 1`, #7395).
     pub regenerated: bool,
     /// Its rolls after this one (`RefExtra::rolls`).
     pub rolls: u32,
@@ -85,12 +107,46 @@ pub struct Resurrection {
     pub restocked: u32,
 }
 
+/// How an actor is raised: the script command's two modes, or the engine's own
+/// revivals (module notes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Raise {
+    /// `ResurrectActor 0`: generated again from its record, what scripts gave it gone.
+    Reset,
+    /// `ResurrectActor 1`: up again as it was, nothing rolled or taken away.
+    AsItWas,
+    /// SetUnconscious on a corpse, ResurrectActorEx, ResurrectAll, a co-op revive, the
+    /// player's death recovery: generated again with what scripts gave it kept (the rules
+    /// before #7395, left as they were: the captures do not cover them).
+    Revive,
+}
+
 impl Game<'_> {
-    /// `actor.ResurrectActor animate` (module notes).
+    /// The engine's own revival of `r` (SetUnconscious on a corpse, ResurrectActorEx,
+    /// ResurrectAll, a co-op revive, the player's death recovery): healed, its picks
+    /// rolled again when dead, what scripts gave it kept (module notes). The script
+    /// command is [`Game::resurrect_actor`].
     pub fn resurrect(&mut self, r: FormId, animate: bool) {
-        let regenerated = self.is_dead(r);
+        self.raise(r, animate, Raise::Revive);
+    }
+
+    /// `actor.ResurrectActor animate` (module notes): with 0 a dead actor is generated
+    /// again and loses what scripts gave it (actor values set and modified, items added,
+    /// spells added); with 1 it stands up as it was, nothing rolled again [observed:
+    /// #7395's captures t4b_07 and w6d7_38].
+    pub fn resurrect_actor(&mut self, r: FormId, animate: bool) {
+        self.raise(r, animate, if animate { Raise::AsItWas } else { Raise::Reset });
+    }
+
+    fn raise(&mut self, r: FormId, animate: bool, how: Raise) {
+        let was_dead = self.is_dead(r);
+        // Generated again: its picks rolled anew (not with ResurrectActor 1).
+        let regenerate = was_dead && how != Raise::AsItWas;
+        // What scripts gave it goes: ResurrectActor 0 on a dead actor that is not the
+        // player (ResurrectActor on the player is not settled, resurrect.md §4).
+        let reset = regenerate && how == Raise::Reset && r != FormId::PLAYER_REF;
         // The abilities its pick gave it, read before the pick is rolled again (#7044).
-        let old_abilities = if regenerated { self.given_pick_abilities(r) } else { Vec::new() };
+        let old_abilities = if regenerate { self.given_pick_abilities(r) } else { Vec::new() };
         let e = self.extra.entry(r).or_default();
         e.dead = false;
         e.unconscious = false;
@@ -113,7 +169,7 @@ impl Game<'_> {
             e.limbs_gone.clear();
             e.dismembered_limb_velocity.clear();
         }
-        if regenerated {
+        if regenerate {
             e.rolls += 1;
         }
         let rolls = e.rolls;
@@ -124,25 +180,56 @@ impl Game<'_> {
         // A dead actor's shaders played by script stop: the death's goo or ash plays
         // until stopped and ends with the body dissolved, and the body drawn alive again
         // took it back on and stood there invisible (#6104).
-        if regenerated && self.script_looks.stop_all(r) {
+        if was_dead && self.script_looks.stop_all(r) {
             tracing::info!("resurrect: {r}: the effect shaders scripts played on its body stop");
         }
         let mut restocked = 0;
-        if regenerated {
-            restocked = self.roll_again(r, rolls);
+        if was_dead {
+            if regenerate {
+                restocked = self.roll_again(r, rolls, reset);
+            }
             self.stop_combat(r);
-            self.regive_pick_abilities(r, &old_abilities);
+            if regenerate {
+                self.regive_pick_abilities(r, &old_abilities);
+            }
+            if reset {
+                self.forget_what_scripts_gave(r);
+            }
         }
-        self.resurrections.push(Resurrection { actor: r, animate, regenerated, rolls, restocked });
+        self.resurrections.push(Resurrection { actor: r, animate, regenerated: was_dead, rolls, restocked });
+    }
+
+    /// ResurrectActor 0: the actor values scripts set or modified go back to the
+    /// record's, S.P.E.C.I.A.L. included, and the spells scripts added leave it with their
+    /// effects [observed: #7395's captures: t4b_07, Variable05 1 to 0, Strength 8 to 5,
+    /// JasonBrightGlowSpell gone; w6d7_38, ModAV gone]. Faction ranks stay [observed:
+    /// w6d7_38]. Its carried items are reset in [`Game::roll_again`].
+    fn forget_what_scripts_gave(&mut self, r: FormId) {
+        if let Some(e) = self.extra.get_mut(&r) {
+            e.actor_values.clear();
+            e.av_permanent.clear();
+            e.ability_mods.clear();
+        }
+        // The world holds an attribute's permanent value once one was set or modified.
+        if self.world.peek(r).is_some_and(|s| !s.actor_values.is_empty()) {
+            if let Ok(s) = self.world.get(r) {
+                s.actor_values.clear();
+            }
+            crate::functions::actor::sync_carry(self, r, crate::actor_values::STRENGTH);
+        }
+        self.drop_added_spells(r);
     }
 
     /// Roll the carried items of `r` again when they come through a leveled pick (its
     /// base or a template in its Inventory chain is a leveled actor list); an actor with
     /// its own item list keeps what it carries and has the items of that list made up
-    /// again (module notes): how many were added.
-    fn roll_again(&mut self, r: FormId, rolls: u32) -> u32 {
+    /// again (module notes): how many were added. With `reset` (ResurrectActor 0) a
+    /// reference created at run time carries its record's items again, what it was given
+    /// gone (module notes).
+    fn roll_again(&mut self, r: FormId, rolls: u32, reset: bool) -> u32 {
         let Some(base) = base_of(self, r) else { return 0 };
-        if !self.inventory_chain_has_list_edit(base) && self.data.template_sources_any_pick(base, |d| d.template_inventory).len() < 2 {
+        let through_pick = self.inventory_chain_has_list_edit(base) || self.data.template_sources_any_pick(base, |d| d.template_inventory).len() >= 2;
+        if !through_pick && !(reset && r.is_dynamic()) {
             let added = self.world.restock_inventory(r).unwrap_or_default();
             if !added.is_empty() {
                 let said = |items: &[(FormId, i32)]| items.iter().map(|(i, n)| format!("{n} {}", self.data.name(*i))).collect::<Vec<_>>().join(", ");
@@ -151,8 +238,10 @@ impl Game<'_> {
             }
             return added.iter().map(|(_, n)| *n as u32).sum();
         }
-        let source = self.runtime_template_source(base, roll_seed(r, rolls), self.leveled_at(r), |d| d.template_inventory).map(|(s, _)| s).filter(|&s| s != base);
-        self.world.set_inventory_source(r, source);
+        if through_pick {
+            let source = self.runtime_template_source(base, roll_seed(r, rolls), self.leveled_at(r), |d| d.template_inventory).map(|(s, _)| s).filter(|&s| s != base);
+            self.world.set_inventory_source(r, source);
+        }
         // A source with no carried items: it carries nothing (but a planted explosive's
         // live unit, `Extra::live`, #1640).
         if !self.world.reset_inventory(r).unwrap_or(true) {

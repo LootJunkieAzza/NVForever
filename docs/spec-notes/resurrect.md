@@ -29,6 +29,16 @@ companion's dialogue quest.
   `StartCombat player`), the NCR and Legion hit squads (four references raised in a row,
   then counted as spawns). One OnHit block calls `ResurrectActor` on its own actor when
   its Health is below 0, then `ResetHealth`, so it is called on actors that are not dead.
+- [observed: capture t4b_07_resurrect_semantics, 2026-12-11, Fallout: New Vegas
+  1.4.0.525 + xNVSE 6.4.9 + JIP LN 57.30; issue #7395] two spawned `GSSettlerAAM`
+  (`0x00104F02`, no TPLT, no CNTO) given `SetAV Variable05` (1 and 2), `ModAV Strength 3`
+  (5 to 8), `AddItem Caps 123`, `AddSpell JasonBrightGlowSpell` (an ability that is not
+  dispelled at death) and a timed burn (`CastImmediateOnSelf FlamerBurnEffectSpell`),
+  killed, raised after the burn ran out. `ResurrectActor 0`: Variable05 1 to 0,
+  Strength 8 to 5, Caps 123 to 0, IsSpellTarget JasonBrightGlowSpell 1 to 0.
+  `ResurrectActor 1`: Variable05 2, Strength 8, Caps 131, IsSpellTarget 1, all kept.
+  The earlier w6d7_38 (end of this note) agrees: 0 cleared ModAV and the added items, 1
+  kept them, both kept faction ranks.
 - [observed: capture rs1, 2026-10-17; request `resurrect-1.toml`, results in the probe
   session's notes `results/resurrect-1/`; save nvftest, GSGasStation] Ringo standing
   at (685, -5602, 7553), his start (529, -5650); given three Stimpaks (none of his own),
@@ -47,6 +57,15 @@ companion's dialogue quest.
   (none) for Ringo before and after, so the package itself is not checked.
 
 ## 2. The rules (`fnv_game::resurrect`)
+
+The two flags (#7395) [observed: t4b_07, w6d7_38]: `ResurrectActor 0`
+(`Game::resurrect_actor`) is a full reset, points 1 and 2 and point 2a; `ResurrectActor
+1` stands the actor up as it was, point 1 only: no roll (`RefExtra::rolls` unchanged),
+no items made up or taken, no abilities swapped, actor values, items and spells as
+scripts left them. The engine's own revivals (`Game::resurrect`: SetUnconscious on a
+corpse, ResurrectActorEx, ResurrectAll, a co-op revive, the player's death recovery)
+keep the rules as they were before #7395, points 1 and 2 without 2a [hypothesis: the
+captures tried ResurrectActor only].
 
 1. Not dead, not unconscious; killer and cause of death forgotten; every actor value's
    damage gone (the limbs' too) [observed: fp5 for health, cause and dead; hypothesis for
@@ -82,13 +101,32 @@ companion's dialogue quest.
      came back with fists [observed: owner playtest 2026-11-15]. A roll that gives other
      items than the last one adds them to what was left, so an unlooted body can come
      back with a little more than one roll's worth [design: accepted];
-   - it leaves combat (`Game::stop_combat`) [hypothesis: a new actor starts calm; rs1
-     read IsInCombat 0 after, but Ringo was never fighting].
-   - What scripts set stays: factions, packages, actor values set or modified,
-     essential, AI off, dispositions, spells added [hypothesis: the quests that raise
-     companions and Yes Man go on with them as they were]. Teammate state was cleared at
-     the death already (SetPlayerTeammate's wiki note, `Game::kill`).
-3. A **living** actor is only healed (point 1): nothing is rolled again [hypothesis:
+   - it leaves combat (`Game::stop_combat`), with either flag [hypothesis: a new actor
+     starts calm; rs1 read IsInCombat 0 after, but Ringo was never fighting].
+   - What scripts set otherwise stays: factions [observed: w6d7_38, ranks kept with
+     both flags], packages, essential, AI off, dispositions [hypothesis: not in the
+     captures]. Teammate state was cleared at the death already (SetPlayerTeammate's wiki
+     note, `Game::kill`).
+2a. **`ResurrectActor 0` only, not on the player**: what scripts gave it goes
+   [observed: t4b_07, w6d7_38]:
+   - actor values set (SetAV) or modified (ModAV), S.P.E.C.I.A.L. included
+     (`RefExtra::actor_values`, `av_permanent`, `ability_mods` and the world's
+     attribute values): back to the record's;
+   - spells added (AddSpell, `RefExtra::spells` less what the record, the race and the
+     engine give), their effects ended; a spell AddSpell put on the base
+     (`FormChanges::base_spells`) is marked removed for this reference so it does not
+     come back (`Game::drop_added_spells`) [hypothesis: the same for addictions and other
+     spell types; the capture tried an ability];
+   - items: a reference created at run time (PlaceAtMe) carries its record's items again,
+     what it was given gone (`fnv_sim::World::reset_inventory`); a placed reference keeps
+     the rule of point 2 (looted stays taken, given stays, its list made up)
+     [hypothesis: t4b_07 and w6d7_38 raised PlaceAtMe actors and wiped their items, rs1
+     raised placed Ringo and kept a given Stimpak; splitting by how the reference came to
+     be is how both are read, observer check still to make];
+   - not settled, kept [hypothesis]: the temporary modifiers of effects still on it
+     (`av_temporary`, they follow those effects), ResurrectActor on the player (resets
+     nothing).
+3. A **living** actor is only healed (point 1), with either flag: nothing is rolled again or reset [hypothesis:
    regenerating a living companion would strip its gear; the OnHit call above].
 4. **Where**: where its body lies [observed: rs1, the reference follows the ragdoll and
    the actor stands up there], which is where it died or where a script moved the corpse
