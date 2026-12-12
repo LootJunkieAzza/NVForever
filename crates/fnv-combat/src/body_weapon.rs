@@ -121,14 +121,17 @@ pub fn restrict_ranged(arms: &mut [Arm]) {
 
 /// The gun arm to take up when the gun in use (`current`) has spent its magazine, its
 /// target `d` units away: the usable gun other than it that suits the distance with the
-/// most damage per second; none when there is no such arm (it reloads instead). A
+/// most damage per second; none when there is no such arm (it reloads instead). It is
+/// judged by the band an arm in use keeps ([`KEEP_SLACK`]: a blast's radius itself), as a
+/// gun of the fight under way, not a fresh choice [design: the observer's bots fired
+/// missiles from 1,100-1,330 units, inside a fresh choice's widened blast floor]. A
 /// creature with several guns so takes turns with them, a turn lasting one magazine
 /// [hypothesis, #2739, fitted to observer check 221: a sentry bot's missile launcher
 /// (Clip Size 1) gives one missile a turn, its laser gatling (40) about two bursts, its
 /// minigun (255) 6-18 s; combat-rules.md §4.1].
 pub fn next_turn(arms: &[Arm], d: f32, current: Option<usize>) -> Option<usize> {
     (0..arms.len())
-        .filter(|&i| Some(i) != current && arms[i].usable && !arms[i].melee && suits(&arms[i], d, 0.0))
+        .filter(|&i| Some(i) != current && arms[i].usable && !arms[i].melee && suits(&arms[i], d, KEEP_SLACK))
         .max_by(|&a, &b| arms[a].dps.total_cmp(&arms[b].dps))
 }
 
@@ -186,6 +189,7 @@ mod tests {
         assert!(takes_turns(&arms));
         assert_eq!(next_turn(&arms, 1300.0, Some(0)), Some(1));
         assert_eq!(next_turn(&arms, 1300.0, Some(1)), Some(0));
+        assert_eq!(next_turn(&arms, 1100.0, Some(0)), Some(1), "outside the blast itself");
         assert_eq!(next_turn(&arms, 600.0, Some(0)), None, "the launcher's blast");
         assert!(!takes_turns(&[gatling, blade()]));
         assert!(!takes_turns(&[gatling, Arm { usable: false, ..launcher }]));
