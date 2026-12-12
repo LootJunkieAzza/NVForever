@@ -130,7 +130,7 @@ pub const MOBILE_SECTIONS: &[Section] = &[
 /// The rows the NVF Features tab may hold: only what the owner named there [design: owner
 /// 2026-11-15]. Adding a key needs the owner's word; a bigger gameplay change is offered to
 /// the owner for this tab, never moved here unasked (docs/design/settings-page.md).
-pub const NVF_FEATURES_KEYS: [&str; 28] = [
+pub const NVF_FEATURES_KEYS: [&str; 29] = [
     "advanced-movement",
     "movement-weight",
     "movement-inertia",
@@ -139,6 +139,8 @@ pub const NVF_FEATURES_KEYS: [&str; 28] = [
     "sprint",
     "poker-tables",
     "PipBoyGlance",
+    // How far the glanced Pip-Boy is held from the eye [owner 2026-12-11].
+    "PipBoyGlanceDistance",
     "weapon-inertia",
     "animation-smoothing",
     "camera-motion",
@@ -367,7 +369,7 @@ pub const SECTIONS: &[Section] = &[
     // The owner's own layout of the movement work (tech/movement-inertia, 2026-11-15).
     section(NVF_FEATURES_TAB, Some("Advanced Movement"), &["advanced-movement", "movement-weight"]),
     // Sprint after Advanced Recoil (#3000).
-    section(NVF_FEATURES_TAB, Some("Gameplay"), &["movement-inertia", "weapon-handling", "advanced-recoil", "sprint", "poker-tables", "PipBoyGlance"]),
+    section(NVF_FEATURES_TAB, Some("Gameplay"), &["movement-inertia", "weapon-handling", "advanced-recoil", "sprint", "poker-tables", "PipBoyGlance", "PipBoyGlanceDistance"]),
     // Third-person body motion after Camera Motion: its main switch, the list, the switch,
     // then the sliders [owner 2026-12-07, #6536].
     section(NVF_FEATURES_TAB, Some("Visual Only"), &["weapon-inertia", "animation-smoothing", "camera-motion", "third-person-motion", "third-person-head-look", "third-person-diagonal", "third-person-lean", "third-person-lag", "third-person-turn-sway", "third-person-head-bob", "third-person-interior-drop"]),
@@ -1171,6 +1173,7 @@ pub const NEEDS: &[(&str, &str, &str)] = &[
     ("crosshair-aim-third-person", "dynamic-crosshair", "Needs Dynamic Crosshair."),
     ("crosshair-scoped", "dynamic-crosshair", "Needs Dynamic Crosshair."),
     ("crosshair-aim-no-sights", "dynamic-crosshair", "Needs Dynamic Crosshair."),
+    ("PipBoyGlanceDistance", "PipBoyGlance", "Needs Pip-Boy Glance."),
     ("quick-loot-scale", "quick-loot", "Needs Quick Loot."),
     ("quick-loot-background", "quick-loot", "Needs Quick Loot."),
     ("quick-loot-weight", "quick-loot", "Needs Quick Loot."),

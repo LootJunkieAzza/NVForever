@@ -71,6 +71,32 @@ pub const GLANCE_HOLD: f32 = 0.31;
 /// The setting's key (`crate::settings`).
 pub const SETTING_KEY: &str = "PipBoyGlance";
 
+/// The Glance distance setting's key (`crate::settings`).
+pub const DISTANCE_KEY: &str = "PipBoyGlanceDistance";
+
+/// How far the glanced Pip-Boy is held from the eye, as a part of the default hold
+/// ([`Glance::distance`]): from half as far to half again as far, in steps of 5%, 100% the
+/// hold the glance always had [design: the owner's request, nearer or farther].
+pub const DISTANCE_RANGE: (f32, f32) = (0.5, 1.5);
+pub const DISTANCE_STEP: f32 = 0.05;
+pub const DISTANCE_DEFAULT: f32 = 1.0;
+
+/// The settings slider's part (0 to 1) for a glance distance, and back ([`DISTANCE_RANGE`]).
+pub fn distance_part(distance: f32) -> f32 {
+    let (lo, hi) = DISTANCE_RANGE;
+    ((distance - lo) / (hi - lo)).clamp(0.0, 1.0)
+}
+
+pub fn distance_from_part(part: f32) -> f32 {
+    let (lo, hi) = DISTANCE_RANGE;
+    let d = lo + part.clamp(0.0, 1.0) * (hi - lo);
+    ((d / DISTANCE_STEP).round() * DISTANCE_STEP).clamp(lo, hi)
+}
+
+fn distance_shown(part: f32) -> String {
+    format!("{:.0}%", distance_from_part(part) * 100.0)
+}
+
 /// The glance's setting, and the arm's phase as the body and the crosshair read it: a mirror of
 /// the Pip-Boy's while it is the live one ([`mirror`]).
 #[derive(Resource, Debug)]
@@ -80,11 +106,15 @@ pub struct Glance {
     pub phase: Phase,
     /// Seconds into the raise clip ([`GLANCE_HOLD`] while up).
     pub clip_time: f32,
+    /// The setting (NVF Features: Glance distance): how far the glanced Pip-Boy is from the
+    /// eye, a part of the default hold ([`DISTANCE_RANGE`]); nvforever `player_body.rs`
+    /// draws it that much smaller (farther) or bigger (nearer).
+    pub distance: f32,
 }
 
 impl Default for Glance {
     fn default() -> Self {
-        Glance { on: false, phase: Phase::Down, clip_time: 0.0 }
+        Glance { on: false, phase: Phase::Down, clip_time: 0.0, distance: DISTANCE_DEFAULT }
     }
 }
 
@@ -219,6 +249,25 @@ pub(super) fn setup(app: &mut App) {
             get: |w| w.resource::<Glance>().on,
             set: |w, on| w.resource_mut::<Glance>().on = on,
             slider: None,
+        },
+    );
+    crate::settings::add_setting(
+        app,
+        crate::settings::Setting {
+            key: DISTANCE_KEY,
+            group: crate::pause::GROUP_MENUS,
+            label: "Glance distance",
+            note: "How far from your eye the glanced Pip-Boy is held (50-150%): lower brings it nearer and bigger, higher farther and smaller. 100% is the default.",
+            switches: "",
+            get: |_| false,
+            set: |_, _| {},
+            slider: Some(crate::settings::Slider {
+                get: |w| distance_part(w.resource::<Glance>().distance),
+                set: |w, v| w.resource_mut::<Glance>().distance = distance_from_part(v),
+                min: 0.0,
+                step: DISTANCE_STEP / (DISTANCE_RANGE.1 - DISTANCE_RANGE.0),
+                shown: Some(distance_shown),
+            }),
         },
     );
 }
@@ -491,6 +540,27 @@ mod tests {
     }
     use crate::ItemUsed;
     use fnv_sim::forms::ItemKind;
+
+    #[test]
+    fn the_glance_distance_defaults_to_the_old_hold_and_keeps_to_its_range_and_steps() {
+        assert_eq!(Glance::default().distance, DISTANCE_DEFAULT);
+        assert_eq!(DISTANCE_DEFAULT, 1.0, "100%: the hold the glance always had");
+        let (lo, hi) = DISTANCE_RANGE;
+        assert!(lo < DISTANCE_DEFAULT && DISTANCE_DEFAULT < hi);
+        assert_eq!(distance_from_part(distance_part(DISTANCE_DEFAULT)), DISTANCE_DEFAULT, "the default is a slider step");
+        assert_eq!((distance_from_part(0.0), distance_from_part(1.0)), (lo, hi));
+        assert_eq!((distance_from_part(-1.0), distance_from_part(2.0)), (lo, hi), "clamped");
+        assert_eq!((distance_part(0.1), distance_part(9.0)), (0.0, 1.0), "clamped");
+        // Every slider step lands on a 5% step, and round-trips.
+        let step = DISTANCE_STEP / (hi - lo);
+        for i in 0..=((hi - lo) / DISTANCE_STEP).round() as i32 {
+            let d = distance_from_part(i as f32 * step);
+            assert!((d - (lo + i as f32 * DISTANCE_STEP)).abs() < 1e-5, "step {i}: {d}");
+            assert!((distance_from_part(distance_part(d)) - d).abs() < 1e-5);
+        }
+        assert_eq!(distance_shown(distance_part(1.0)), "100%");
+        assert_eq!(distance_shown(0.0), "50%");
+    }
 
     /// The screen of the rising arm read with its back or its edge to the eye, or its normal nearly straight up,
     /// leaves the turn as it is; one that faces the eye is measured as the whole turn, by the share of the rise made.
@@ -800,7 +870,7 @@ mod tests {
         world.insert_resource(Glance::default());
         world.run_system_once(mirror).unwrap();
         let mirrored = world.resource::<Glance>();
-        g = Glance { on: false, phase: mirrored.phase, clip_time: mirrored.clip_time };
+        g = Glance { on: false, phase: mirrored.phase, clip_time: mirrored.clip_time, ..Glance::default() };
         assert_eq!((g.phase, g.clip_time), (Phase::Up, GLANCE_HOLD));
         assert!(g.open() && g.shown());
         assert_eq!(Check::of(&g), Check::Glance);

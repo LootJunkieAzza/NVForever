@@ -178,9 +178,13 @@ pub const GLANCE_SWAY: f32 = 0.35;
 pub const GLANCE_SCALE: f32 = 0.46;
 pub const GLANCE_SHIFT: Vec2 = Vec2::new(-7.2, -1.9);
 
-/// [`GLANCE_SCALE`] and [`GLANCE_SHIFT`].
-fn glance_frame() -> (f32, Vec2) {
-    (GLANCE_SCALE, GLANCE_SHIFT)
+/// [`GLANCE_SCALE`] and [`GLANCE_SHIFT`], the picture drawn as from `distance` times the
+/// default hold's distance from the eye (the Glance distance setting,
+/// `nvf_play::pipboy::glance::Glance::distance`): nearer bigger, farther smaller; its place
+/// in the corner stays.
+fn glance_frame(distance: f32) -> (f32, Vec2) {
+    let (lo, hi) = nvf_play::pipboy::glance::DISTANCE_RANGE;
+    (GLANCE_SCALE / distance.clamp(lo, hi), GLANCE_SHIFT)
 }
 
 /// Whether the arms' sway runs this frame: as it always did (`advanced` movement inertia, the
@@ -6283,7 +6287,7 @@ fn drive_body(
                 let (to, ease) = if full { (pip_size.as_deref().map_or(PIPBOY_FOV, |s| s.device_fov(PIPBOY_FOV)), pipboy_ease(t)) } else { (GLANCE_FOV, glance_ease(t)) };
                 // The live Pip-Boy sits small in the lower left corner (`GLANCE_SCALE`,
                 // `GLANCE_SHIFT`), the full one as before.
-                let (scale, at) = if full { (1.0, Vec2::ZERO) } else { glance_frame() };
+                let (scale, at) = if full { (1.0, Vec2::ZERO) } else { glance_frame(glance.distance) };
                 shift = at * ease;
                 if !full {
                     turn = Quat::IDENTITY.slerp(Quat::from_rotation_z(glance_face.yaw) * Quat::from_rotation_x(glance_face.pitch), ease);
@@ -6878,6 +6882,15 @@ mod tests {
         // Put down from the hold (the clip mirrored past its `Hit`), still fully wide.
         assert_eq!(glance_ease(2.0 * HOLD_SECONDS - GLANCE_HOLD), 1.0);
         assert_eq!(glance_ease(CLIP_SECONDS), 0.0);
+    }
+
+    #[test]
+    fn the_glance_distance_draws_the_pip_boy_nearer_bigger_and_farther_smaller() {
+        use nvf_play::pipboy::glance::{DISTANCE_DEFAULT, DISTANCE_RANGE};
+        assert_eq!(glance_frame(DISTANCE_DEFAULT), (GLANCE_SCALE, GLANCE_SHIFT), "the default is the old hold");
+        assert!(glance_frame(DISTANCE_RANGE.0).0 > GLANCE_SCALE && glance_frame(DISTANCE_RANGE.1).0 < GLANCE_SCALE);
+        assert_eq!(glance_frame(0.0), glance_frame(DISTANCE_RANGE.0), "kept to its range");
+        assert_eq!(glance_frame(DISTANCE_RANGE.1).1, GLANCE_SHIFT, "its place in the corner stays");
     }
 
     #[test]

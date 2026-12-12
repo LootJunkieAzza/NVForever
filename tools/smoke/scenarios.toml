@@ -3502,7 +3502,7 @@ args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages"]
 run_seconds = 16
 expect = [
   { re = 'pause menu: inspect: shown \[NVF Features > Advanced Movement\], advanced-movement, movement-weight, , \[NVF Features > Gameplay\], movement-inertia, weapon-handling, advanced-recoil, sprint, poker-tables, PipBoyGlance$', label = "the Global Toggle, Movement Weight, an empty line, Gameplay with Sprint (#3000) and then Poker tables (2026-11-27), in the owner's order, and nothing after it in this window (the note: why ten lines of eleven)" },
-  { re = 'pause menu: inspect: NVF Features, .*lines 1-11 of 37$', label = "thirty-seven lines in the tab (24, Sprint, Light campfires, Poker tables, Pip-Boy glance, Third-person body motion's eight and Seamless doors, #6118); lines 1 to 11 drawn (the note)" },
+  { re = 'pause menu: inspect: NVF Features, .*lines 1-11 of 38$', label = "thirty-eight lines in the tab (24, Sprint, Light campfires, Poker tables, Pip-Boy glance, Glance distance, Third-person body motion's eight and Seamless doors, #6118); lines 1 to 11 drawn (the note)" },
   { text = "pause menu: inspect: window 11 lines, 11 drawn", label = "an 11-line window (the menu overhaul, #2804) drawing all eleven: its last is the Pip-Boy glance row" },
 ]
 
