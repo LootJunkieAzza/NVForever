@@ -752,7 +752,12 @@ mod tests {
             (m.add(tri(true)), m.add(tri(false)))
         };
         // Gone from the main world (RENDER_WORLD only): only the shape's first mesh to read.
-        let gone = Handle::<Mesh>::from(AssetId::<Mesh>::invalid());
+        let gone = {
+            let mut m = w.resource_mut::<Assets<Mesh>>();
+            let h = m.add(tri(true));
+            m.remove(&h);
+            h
+        };
         let joint = w.spawn_empty().id();
         let parent = w.spawn_empty().id();
         let skin = |n: usize| Some(SkinnedMesh { inverse_bindposes: binds.clone(), joints: vec![joint; n] });
