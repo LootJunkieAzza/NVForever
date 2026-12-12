@@ -611,10 +611,43 @@ mod tests {
 
     #[test]
     fn player_settings_and_packages_share_one_tab() {
+        use crate::settings::{add_setting, Setting, Settings};
+        use crate::settings_view::{project, Folding, Found, Visibility};
+
         let mut layout = SettingsLayout::default();
-        let layout = layout.refresh(&[]);
+        let stock = settings_rail(layout.refresh(&[]), SettingsScope::default());
+        assert!(!stock.contains(&RailItem::Tab(TAB)));
+        assert!(stock.contains(&RailItem::Defaults));
+
+        let temp = tempfile::tempdir().unwrap();
+        let home = fnv_install::EngineHome::new(temp.path());
+        installed(&home, "asset-pack", &["ui"], &[]);
+        let mut app = App::new();
+        app.insert_resource(discover(&home));
+        add_setting(&mut app, Setting {
+            key: "codemod-asset-budget",
+            group: TAB,
+            label: "Preset",
+            note: "",
+            switches: "",
+            get: |_| false,
+            set: |_, _| {},
+            slider: None,
+        });
+        let world = app.world();
+        let list = world.resource::<Settings>().list();
+        let layout = layout.refresh(list);
         let rail = settings_rail(layout, SCOPE);
         assert_eq!(rail.iter().filter(|r| **r == RailItem::Tab(TAB)).count(), 1);
         assert!(!rail.contains(&RailItem::Defaults));
+        assert_eq!(layout.placement_of(0).unwrap().heading, Some("Asset budget"));
+        let entries = project(
+            layout, list, SCOPE, &Visibility::of_world(world), &Found::default(), &Folding::default(),
+        );
+        let rows: Vec<_> = entries.iter().filter_map(|entry| match entry {
+            ViewEntry::Row(row) => Some(*row),
+            _ => None,
+        }).collect();
+        assert_eq!(rows, [RowId::Setting(0), RowId::Package(0)]);
     }
 }

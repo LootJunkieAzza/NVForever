@@ -7244,7 +7244,11 @@ mod tests {
         assert!(!rows_drawn.contains(&RowId::Setting(3)));
         // The rail: Search, Changed, the tabs; the heading links.
         let rail: Vec<RailItem> = buttons.iter().filter_map(|b| if let PauseButton::Rail(r) = b { Some(*r) } else { None }).collect();
-        assert_eq!(rail.len(), 2 + crate::settings_layout::TAB_ORDER.len());
+        let standard_tabs = crate::settings_layout::TAB_ORDER
+            .into_iter()
+            .filter(|tab| *tab != codemod_settings::TAB)
+            .map(RailItem::Tab);
+        assert_eq!(rail, [RailItem::Search, RailItem::Changed].into_iter().chain(standard_tabs).collect::<Vec<_>>());
         assert!(buttons.contains(&PauseButton::HeadingStep(-1)) && buttons.contains(&PauseButton::HeadingStep(1)));
         // Three rows, two headings and the empty line after the open Game: six lines.
         assert_eq!(world.resource::<PauseView>().drawn.as_ref().unwrap().entries.len(), 6);

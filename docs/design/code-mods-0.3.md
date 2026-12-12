@@ -66,8 +66,9 @@ Code Mods `0.3` (`api = "0.3"`) extends NVForever's sandboxed WebAssembly Compon
   multiply cost; each depth helper counts as two texture operations. Settings → Code Mods →
   Shader budget controls new admissions (defaults: 64 trips, 64 texture operations, 1024
   statements, 2048 expressions). Structural limits and permissions do not scale.
-  Bounded loops and the adjustable ranges require owner approval. Any future change
-  to shader admission limits requires owner approval.
+  Bounded loops and adjustable ranges require owner approval. Under the
+  [2026-12-11 owner decision in #7284](https://github.com/LootJunkieAzza/NVForever/pull/7284#issuecomment-7629697594),
+  any change to shader admission limits requires a new owner decision.
 - **Secondary Render-to-Texture (RTT) Cameras:**
   - `create-render-camera(spec)` (`camera-key`, `pos`, `rot`, `fov-deg` `15..=120`, `width`/`height` `64..=512`, `update-hz` `1..=60`), `update-render-camera(...)`, `bind-render-camera-to-hud(cam, rect)`, `bind-render-camera-to-mesh(cam, mesh-handle, part-name)`, `destroy-render-camera(handle)`.
   - Spawns a real Bevy `Camera3d` targeting an `Rgba8UnormSrgb` `Image` (`RENDER_ATTACHMENT | TEXTURE_BINDING | COPY_SRC`), throttled at `update-hz`, wired live to both 2D PiP HUD frames (`CodemodHudRttRoot`) and `.glb`/`procedural:*` mesh materials (restoring original materials on unbind/destroy/retire).
