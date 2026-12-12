@@ -487,7 +487,8 @@ game beyond the field test below [documented: `engine/nvf-assets/src/authored.rs
     outline, and the colour, normal and ORM inside it are the shifted texels'. The outline
     does not move with the relief: near the cut, the shifted colour may come from texels the
     cut leaves transparent (drawn opaque). A multisampled view whose prepass writes the soft
-    edge (`PREPASS_COVERAGE`) does no alpha test in the main pass at all and agrees already.
+    edge (`PREPASS_COVERAGE`) tests in the main pass only whether the prepass covered any
+    sample (#5823), from the same unshifted alpha, and agrees as well.
 - Checking it: `NVF_PBR_VIEW=height` draws the height as stored (white high, the original
   height, not the inverted depth), read at the unshifted coordinates, and dark blue on shapes
   without a depth map. The exit summary line adds the builds that applied a height-only
@@ -1287,6 +1288,53 @@ and is off by default and in both presets [design].
   parallax pipeline still draws, so the switch off is the free choice. Above 100 % the march
   reads up to twice as many steps' height maps at 200 % (its frame cost is not measured).
   Greyed while Terrain parallax is off or greyed (Authored materials, Terrain anti-tiling).
+- [design] **Contrast control** (#7403). The settings row Terrain parallax contrast
+  (`terrain-parallax-contrast`, right after Terrain parallax depth: 0 % to 100 % in steps of
+  10 %, 0 % by default, kept in the INI as the part 0 to 1 and taken to its nearest step on
+  reading) reshapes every height the march reads before its depth is taken. A height h (1
+  the top, where the march does not shift the ground; 0 the deepest) is read as
+  c(h) = 1 - (1 - h)^(1 + 2 s), s the row's part, so the depth drawn there is the layer's
+  depth x (1 - h)^(1 + 2 s) [documented: terrain.wesl `parallax_contrast_height` in
+  `parallax_depth_at`, terrain.rs `TerrainParallaxContrast`, `PARALLAX_CONTRAST_GAIN`]. At
+  every step c(0) = 0 and c(1) = 1, c rises with h, and c(h) is never below h:
+
+  | h | 0 % | 50 % (power 2) | 100 % (power 3) |
+  |---|---|---|---|
+  | 0 | 0 | 0 | 0 |
+  | 0.1 | 0.1 | 0.19 | 0.271 |
+  | 0.25 | 0.25 | 0.4375 | 0.578125 |
+  | 0.5 | 0.5 | 0.75 | 0.875 |
+  | 0.75 | 0.75 | 0.9375 | 0.984375 |
+  | 0.9 | 0.9 | 0.99 | 0.999 |
+  | 1 | 1 | 1 | 1 |
+
+  So at 100 % a place halfway down is drawn at an eighth of the depth instead of half: the
+  tops widen and stay at the surface, the floor of a crack keeps the full depth, and the
+  walls between steepen near the floor (the slope of the depth against h there grows from
+  1 to 3). The symmetric choice, a mix toward smoothstep(0, 1, h), was not taken: it lowers
+  every height below 0.5 (at 100 % h = 0.25 reads 0.156, drawn 0.094 of the depth deeper), which
+  sinks more of the ground that things stand on, the side effect the row is for avoiding
+  [design]. The part is sent in the folded material's uniform (`tile.z`, 0 at the default,
+  so the uniform at 0 % is the one without the row, bit for bit: the test
+  `the_uniform_at_the_contrast_rows_default_is_the_one_without_it`), and at 0 the shader's
+  `select` returns the height as read, so 0 % is today's picture exactly. `parallax_depth_at`
+  is the one reader of the height maps: the drawn march's linear search, its relief search
+  and, under Physical lighting, the self-shadow (`parallax_self_shadow`, through
+  `parallax_depth_at_taps`) read the same reshaped heights; so the self-shadow follows the
+  reshaped relief [documented: terrain.wesl; the look is not judged in pictures]. Height
+  blending's weights are not reshaped: they come from the diffuses' colours (terrain_weights.wesl
+  `terrain_height`), not from the height maps. The cost is one uniform read for each call of
+  the reader and one `pow` for each height map read, no texture read of its own (its frame
+  cost is not measured). What the row does not do: it does not reduce the floating of shapes
+  standing on low parts of a height map (the deepest point keeps the depth Terrain parallax
+  depth gives it; only the heights between are raised), it never moves the deepest point,
+  it does not change the march's scale or steps, and a height map of 0 and 1 only (as the
+  generated ground pack's top level) draws as at 0 %. Applied at once (`sync_parallax_contrast`,
+  as the depth's: noted in `ParallaxEdits`, dropped by the bake copy). Greyed as Terrain
+  parallax depth is. CPU statements of the curve and the march test the ends, the rise, the
+  identity at 0 % and the table (`the_contrast_curve_keeps_its_ends_rises_and_is_the_identity_at_0_percent`,
+  `the_contrast_keeps_the_deepest_and_the_tops_and_raises_the_rest`), and
+  `the_contrast_curves_shader_and_cpu_statements_agree` reads the shader's lines.
 - [design] **The march** (round 2 of #3322, after the main session's pictures of the
   generated ground pack, 2026-11-22: vertical streaks, doubled and stair-stepped stripes,
   smeared texture and seams with the switch on). Round 1 marched at most 8 layers and
