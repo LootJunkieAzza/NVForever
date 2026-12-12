@@ -346,20 +346,15 @@ kill 100 % and a torso kill 100 %: the torso part was the error.
 - a hit on a **corpse** ("KillActor can be called on dead actors to dismember limbs"
   [documented: GECK wiki KillActor]; shooting corpses dismembers them, an everyday sight in the
   original). A corpse hit uses the killing hit's odds, its part counted as crippled
-  [hypothesis: not measured]. For limb-targeted corpse hits (`HitInfo::limb`), `Game::hit`
-  applies pure limb condition wear (without firing live hit events or stats) and
-  `nvf_play::combat::dismember_check` waits until that limb's condition reaches `<= 0`
-  so stray bullets or extra shotgun pellets do not immediately roll dismemberment on intact
-  corpse limbs, while live killing blows and limb-less corpse blasts stay unchanged [design].
-  If a one-shot kill leaves a limb intact and unworn, follow-up hits must first consume
-  that limb's condition pool (the actor's max health multiplied by the part's health
-  percentage). NVForever starts rolling for dismemberment on the hit that brings the
-  condition to zero. Larger pools can take more follow-up hits at the same damage.
-  A limb already depleted when the actor died can roll on the first postmortem hit [design].
-  Corpse limb wear goes only to the dismemberment check. It does not queue a live cripple
-  notice, a disarm or a player flinch. The wear/depletion policy awaits owner approval or a controlled
-  original-game comparison of low-damage hits on intact and already-crippled corpse limbs.
-  Whether reaching zero is required for dismemberment in the original remains [hypothesis].
+  [hypothesis: not measured].
+  [design] For a targeted corpse hit, NVForever uses the existing limb damage
+  calculation and reports the remaining condition. Only the transition to zero
+  sets `HitResult::crippled`. This skips live hit events, credit, disarm, HUD
+  notices and flinch. God mode still prevents player damage.
+  Selection and odds stay unchanged for intact and depleted parts, live killing
+  blows and untargeted blasts. The original proposal to require depletion before
+  selection remains unconfirmed [hypothesis]. Neither run below measured a loss,
+  and the low-condition control started above zero.
 
   [observed: 2026-11-30, Fallout: New Vegas 1.4.0.525, xNVSE 6.4.9,
   JIP LN NVSE 57.30, NVForeverCapture 12, `FalloutNV.esm` only]. Generate the full- and

@@ -894,20 +894,14 @@ fn crit_gib(c: &Combat, parts: &ActorParts, script: Option<&ScriptState>, critic
     }
 }
 
-/// A hit that may dismember (`crate::dismember`): one that killed the actor, or landed on
-/// its corpse, on a body part. The player is not dismembered.
 #[cfg(test)]
 mod corpse_limb_depletion_tests;
 
+/// A hit that may dismember (`crate::dismember`): one that killed the actor, or landed on
+/// its corpse, on a body part. The player is not dismembered.
 pub(crate) fn dismember_check(target: FormId, part: Option<u8>, w: &WeaponStats, r: &HitResult, by: Option<FormId>, point: V3, dir: V3) -> Option<crate::dismember::Check> {
     let part = part.filter(|&p| p != WEAPON_PART && p != fnv_phys::gore::GORE_PART && p != fnv_phys::actors::WHOLE)?;
     if target == FormId::PLAYER_REF || !(r.died || r.corpse) {
-        return None;
-    }
-    // On a corpse, a limb hit only rolls dismemberment once that limb's condition is
-    // depleted (<= 0), rather than on every stray bullet or extra shotgun pellet
-    // [design; dismemberment.md §4.2].
-    if r.corpse && r.limb.is_some_and(|(_, c)| c > 0.0) {
         return None;
     }
     Some(crate::dismember::Check {
@@ -5144,8 +5138,7 @@ fn hit_actor(
     let mut r = with_world(rt, sim, |rt| rt.game.hit(target, dealt as f64, info));
     drop(span);
     if r.corpse {
-        // The caller still needs limb wear for dismemberment. Live hit feedback
-        // would disarm the corpse or queue a cripple notice.
+        // Keep the result for selection without live events, disarms or HUD feedback.
         return Some((r, None));
     }
     let blasted = blast_limbs(rt, sim, target, info, blast, &r);
@@ -5294,6 +5287,9 @@ fn hit_player(rt: &mut crate::script::Runtime, sim: &mut SimState, dealt: f32, i
     stats.player_hits += 1;
     if god_mode() {
         info!("combat: {by} hits the player for {dealt:.1} (god mode: no damage taken)");
+        if rt.game.is_dead(FormId::PLAYER_REF) {
+            return Some(HitResult { immune: true, corpse: true, ..HitResult::default() });
+        }
         // Still a hit: a crippled torso flinches (`player_flinch`).
         let torso_crippled = with_world(rt, sim, |rt| rt.game.is_crippled(FormId::PLAYER_REF, fnv_game::combat::TORSO));
         feedback.player_hits.push(PlayerHit { crippled: false, part_crippled: false, torso_crippled });

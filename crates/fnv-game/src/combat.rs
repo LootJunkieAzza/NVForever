@@ -706,17 +706,11 @@ impl Game<'_> {
         }
         let health = actor::actor_value(self, target, HEALTH).unwrap_or(0.0);
         let corpse = self.is_dead(target);
-        // Limb hits on a corpse still wear that limb's condition down so corpse
-        // dismemberment requires depleting the limb instead of rolling on every stray
-        // bullet or extra shotgun pellet (no live hit events or stats fire) [design;
-        // docs/spec-notes/dismemberment.md §4.2 notes corpse odds are unmeasured].
-        let (limb, crippled) = if corpse {
-            if let Some(l) = limb {
-                let (condition, crippled) = self.damage_limb(target, l, max_health);
-                (Some((l.condition, condition)), crippled)
-            } else {
-                (None, false)
-            }
+        // [design] Reuse condition bookkeeping without live hit events or credit.
+        // Corpse wear is observed independently of loss (dismemberment.md §4.2).
+        let (limb, crippled) = if let Some(l) = limb.filter(|_| corpse) {
+            let (condition, crippled) = self.damage_limb(target, l, max_health);
+            (Some((l.condition, condition)), crippled)
         } else {
             (None, false)
         };

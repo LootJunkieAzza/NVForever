@@ -6,7 +6,7 @@ Needs: Original Fallout: New Vegas with no gameplay mods, xNVSE and JIP LN NVSE 
 
 Spec: [#4800](https://github.com/LootJunkieAzza/NVForever/issues/4800), dismemberment §4.2.
 
-PR #4862 proposes decreasing the targeted limb's actor value on corpse impacts and rolling for dismemberment only after that limb reaches zero `[design]`. The corresponding original-game dismemberment gate is `[hypothesis]`.
+PR #4862 tracks condition wear only. Its earlier proposal to require zero condition before selection remains unconfirmed `[hypothesis]`. Compare matched intact and already-zero controls and count verified impacts to first loss. Record trials without loss separately.
 
 1. On a living target, verify that one directed hit reports the intended body part. Record the limb actor value and limb-gone status before and after the shot.
 2. With a fresh target, cause death without a weapon hit and confirm the target limb is intact. Record the same fields after each subsequent directed hit against the corpse. Capture JIP hit location and limb damage where available, and mark misses separately. Use `IsLimbGone` as the loss readback.
