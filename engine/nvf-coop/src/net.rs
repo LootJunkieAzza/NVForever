@@ -111,7 +111,12 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// lobby settings, carried by [`crate::repl::Effect::Lobby`] (tag 11), not an effect of its own.
 /// 201: the voice lane, an unreliable kind 32 packet ([`crate::voice`]) beside the reliable
 /// stream; an older host drops it as an unknown kind.
-pub const VERSION: u8 = 201;
+/// 233 adds two components on the change stream, an actor's critical stage
+/// ([`crate::repl::Value::Critical`]: the stage that culls a disintegrated body) and an
+/// ash or goo pile's source actor ([`crate::repl::Value::Pile`]), and the disintegration and
+/// goo shaders on the effects item ([`crate::repl::Effect::Shader`], tag 9, and `ShaderStop`,
+/// tag 10); an older host or guest cannot unpack them.
+pub const VERSION: u8 = 233;
 
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
