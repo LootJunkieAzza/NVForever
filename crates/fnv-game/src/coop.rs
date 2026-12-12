@@ -24,6 +24,10 @@ pub const FIRST_COOP_SLOT: u8 = 2;
 /// ShowBarterMenu and ShowCaravanMenu (`crate::functions`).
 const SHOW_BARTER_MENU: u16 = 0x1173;
 const SHOW_CARAVAN_MENU: u16 = 0x125A;
+/// ShowRepairMenu and ShowRecipeMenu (`crate::functions`): the repair and crafting
+/// services a vendor's line opens.
+const SHOW_REPAIR_MENU: u16 = 0x117A;
+const SHOW_RECIPE_MENU: u16 = 0x1250;
 /// AddItem and RemoveItem (`crate::functions`).
 const ADD_ITEM: u16 = 0x1002;
 const REMOVE_ITEM: u16 = 0x1052;
@@ -65,9 +69,23 @@ fn only_takes_leave(data: &GameData, d: &InfoDef) -> bool {
     d.has(crate::data::info_flag::GOODBYE) && d.choices.is_empty() && d.begin.into_iter().chain(d.end).all(calls_nothing)
 }
 
-/// [`Game::guest_lines`]: the lines that trade, deal Caravan or exchange a casino's
-/// chips, then ([`lines_leading_to`]) the lines that lead to one.
-fn guest_lines(data: &GameData) -> BTreeSet<FormId> {
+/// A line the guest set may follow through the topics it offers or adds (TCLT, NAME): its own scripts call
+/// nothing but the trade menus and name no quest. A line that moves a story quest and also adds a shop's
+/// topic stays the host's, whatever it adds [design].
+fn follows_topics(data: &GameData, d: &InfoDef) -> bool {
+    let menus_only = |u: crate::data::UnitId| {
+        let mut n = BTreeMap::new();
+        crate::intro::calls(&data.unit(u).program, &mut n);
+        // No quest named either: setting a quest's variable moves its story too.
+        n.keys().all(|o| [SHOW_BARTER_MENU, SHOW_CARAVAN_MENU, SHOW_REPAIR_MENU, SHOW_RECIPE_MENU].contains(o)) && crate::coop_services::quests_named(data, u).is_empty()
+    };
+    d.begin.into_iter().chain(d.end).all(menus_only)
+}
+
+/// [`Game::guest_lines`]: the lines that trade, deal Caravan, open the repair or crafting
+/// menu or exchange a casino's chips, and `services` (a doctor's heal, cure and rad
+/// removal, `crate::coop_services`), then ([`lines_leading_to`]) the lines that lead to one.
+fn guest_lines(data: &GameData, services: &BTreeSet<FormId>) -> BTreeSet<FormId> {
     let names = |u: crate::data::UnitId| {
         let mut n = BTreeMap::new();
         crate::intro::calls(&data.unit(u).program, &mut n);
@@ -75,15 +93,16 @@ fn guest_lines(data: &GameData) -> BTreeSet<FormId> {
     };
     let calls = |u: crate::data::UnitId| {
         let n = names(u);
-        [SHOW_BARTER_MENU, SHOW_CARAVAN_MENU].iter().any(|o| n.contains_key(o)) || exchanges_chips(data, data.unit(u))
+        [SHOW_BARTER_MENU, SHOW_CARAVAN_MENU, SHOW_REPAIR_MENU, SHOW_RECIPE_MENU].iter().any(|o| n.contains_key(o)) || exchanges_chips(data, data.unit(u))
     };
-    let seeds: BTreeSet<FormId> = data.infos.iter().filter(|(_, d)| d.begin.into_iter().chain(d.end).any(calls)).map(|(i, _)| *i).collect();
+    let mut seeds: BTreeSet<FormId> = data.infos.iter().filter(|(_, d)| d.begin.into_iter().chain(d.end).any(calls)).map(|(i, _)| *i).collect();
+    seeds.extend(services.iter().copied());
     let links = data.infos.iter().map(|(i, d)| GuestLink {
         info: *i,
         topic: d.topic,
         choices: &d.choices,
         adds: &d.add_topics,
-        quiet: d.begin.into_iter().chain(d.end).all(|u| says_nothing(data.unit(u))),
+        quiet: d.begin.into_iter().chain(d.end).all(|u| says_nothing(data.unit(u))) || follows_topics(data, d),
     });
     lines_leading_to(seeds, links.collect())
 }
@@ -96,9 +115,10 @@ struct GuestLink<'a> {
     choices: &'a [FormId],
     /// The topics it adds to those the player knows (NAME, AddTopic).
     adds: &'a [FormId],
-    /// It has no result script, or its scripts hold no statement: saying it changes no
-    /// story. A script that only sets variables is not quiet: a quest's variable can move
-    /// its story as a stage does.
+    /// It has no result script, or its scripts hold no statement, or they call nothing but
+    /// the trade menus and name no quest ([`follows_topics`]): saying it changes no story.
+    /// A script that names a quest is not quiet: a quest's variable can move its story as a
+    /// stage does.
     quiet: bool,
 }
 
@@ -859,13 +879,14 @@ impl Game<'_> {
     }
 
     /// The lines a co-op guest may choose ([`Game::coop_guest`]), found once: those whose
-    /// result scripts open the barter menu, deal a game of Caravan or exchange a casino's
-    /// chips (a cashier, `exchanges_chips`), and those whose choices, or added topics,
-    /// lead to one (`lines_leading_to`) [design:
-    /// a guest trades, plays and buys or cashes in chips, and leaves the quests to the
-    /// host].
+    /// result scripts open the barter, repair or crafting menu, deal a game of Caravan or
+    /// exchange a casino's chips (a cashier, `exchanges_chips`), a doctor's service lines
+    /// ([`Game::coop_services`]), and those whose choices, or added topics, lead to one
+    /// (`lines_leading_to`) [design: a guest trades, plays, repairs, crafts, is healed and
+    /// buys or cashes in chips, and leaves the quests to the host]. Each runs in the guest's
+    /// own game, on the guest's own inventory and character.
     pub fn guest_lines(&self) -> &BTreeSet<FormId> {
-        self.guest_lines.get_or_init(|| guest_lines(self.data))
+        self.guest_lines.get_or_init(|| guest_lines(self.data, &self.coop_services().lines))
     }
 
     /// A replication guest's own script started (`started`) or stopped quest `q`: a story
