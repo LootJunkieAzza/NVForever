@@ -2556,6 +2556,11 @@ pub struct Game<'a> {
     /// frame, nvf-play `coop_talk`; empty outside a session). Only the players' hits
     /// hurt them meanwhile, or nobody's ([`Game::coop_talk_kill`]; `combat::talk_guard`).
     pub coop_talking: BTreeSet<FormId>,
+    /// A co-op guest without Party mode: the actors whose StartConversation with this
+    /// player was refused (the talk is the host's, [`Game::open_dialogue`]), with when
+    /// (game seconds); E on one of them says to wait for the host
+    /// ([`Game::host_holds_talk`]). Not saved.
+    pub coop_host_talks: BTreeMap<FormId, f64>,
     /// Actors whose package change was held back because they were in a conversation with a
     /// player ([`Game::in_player_conversation`]), with the package asked for (what
     /// GetIsCurrentPackage answers meanwhile); each chooses again once it is over
@@ -3809,6 +3814,7 @@ impl<'a> Game<'a> {
             say_to_unsaid: Vec::new(),
             moving_talkers: BTreeSet::new(),
             coop_talking: BTreeSet::new(),
+            coop_host_talks: BTreeMap::new(),
             conversation_held: BTreeMap::new(),
             last_line_said: None,
             coop_talk_kill: true,

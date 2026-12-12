@@ -135,7 +135,8 @@ impl Reply {
 /// What a guest's game asks of the host.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Request {
-    Open { actor: FormId },
+    /// Talk to `actor`; `topic`: a script's force greet names its topic (none: the greeting).
+    Open { actor: FormId, topic: Option<FormId> },
     Pick { index: usize, info: FormId },
     Leave,
 }
@@ -222,6 +223,9 @@ pub struct PartyState {
     pub guest: Option<GuestTalk>,
     /// A guest: asked to open, with when; waits for the host's answer.
     pub opening: Option<(FormId, f64)>,
+    /// A guest: the opening asked for is a script's force greet (`Game::open_dialogue`), with
+    /// its topic: the host's refusal is not put on the screen (the player asked for nothing).
+    pub opening_forced: Option<Option<FormId>>,
     /// A guest: requests for the engine to send.
     pub out: Vec<Request>,
     /// A guest: the host refused the opening (the engine says so on screen).
@@ -561,6 +565,13 @@ impl Game<'_> {
     /// `actor`: the host checks the request and, if it stands, runs the greeting. The check
     /// is the module notes' one; a conversation of this guest's that was open is closed first.
     pub fn party_open(&mut self, guest: u8, at: Option<FormId>, items: &BTreeMap<FormId, i32>, actor: FormId) -> Reply {
+        self.party_open_topic(guest, at, items, actor, None)
+    }
+
+    /// [`Game::party_open`] on `topic` (none: the greeting): a guest's script force greet
+    /// names one (StartConversation's topic) [design: the host's world says what the
+    /// guest's script asked for, #7518].
+    pub fn party_open_topic(&mut self, guest: u8, at: Option<FormId>, items: &BTreeMap<FormId, i32>, actor: FormId, topic: Option<FormId>) -> Reply {
         let (speaker, through) = self.talker(actor);
         let place = through.unwrap_or(speaker);
         if let Err(why) = self.party_reach(guest, at, place, TALK_REACH) {
@@ -579,7 +590,7 @@ impl Game<'_> {
         let (started, conv, items_after) = self.party_swap(guest, items, None, |g| {
             // A script's scene is not held by the story gate, nor is a guest's talk: the
             // guest is where the NPC is.
-            let r = g.start_script_dialogue(actor, None);
+            let r = g.start_script_dialogue(actor, topic);
             if r.is_ok() && g.dialogue.is_some() {
                 g.party_run(&mut lines, 0);
                 g.party_add_services(speaker, false);
@@ -679,7 +690,21 @@ impl Game<'_> {
             return Err("a conversation is waiting for the host".into());
         }
         self.party.opening = Some((actor, self.time));
-        self.party.out.push(Request::Open { actor });
+        self.party.opening_forced = None;
+        self.party.out.push(Request::Open { actor, topic: None });
+        Ok((FormId(0), None))
+    }
+
+    /// A script's force greet of this player (StartConversation) on a guest with party mode
+    /// on: asked of the host as [`Game::party_ask_open`], with the script's `topic` (none:
+    /// the greeting). A refusal is logged, not shown: the player asked for nothing.
+    pub(crate) fn party_ask_open_topic(&mut self, actor: FormId, topic: Option<FormId>) -> Result<(FormId, Option<u32>), String> {
+        if self.party.opening.is_some() || self.party.guest.is_some() {
+            return Err("a conversation is waiting for the host".into());
+        }
+        self.party.opening = Some((actor, self.time));
+        self.party.opening_forced = Some(topic);
+        self.party.out.push(Request::Open { actor, topic });
         Ok((FormId(0), None))
     }
 
@@ -691,7 +716,11 @@ impl Game<'_> {
         }
         if let Then::Refused(why) = reply.then {
             if self.party.opening.take().is_some() {
-                self.party.refused = Some(why);
+                if self.party.opening_forced.take().is_some() {
+                    tracing::info!("party mode: the host did not open the script's force greet: {why:?}");
+                } else {
+                    self.party.refused = Some(why);
+                }
                 return;
             }
             // A pick the host would not run: the choices stay as they were, so the ones the
@@ -721,7 +750,7 @@ impl Game<'_> {
             }
             self.dialogue = Some(Conversation { actor, through: None, line: None, choices: Vec::new(), topic_list: false, lines: 0, then: None, ending: false });
             self.party.guest = Some(GuestTalk::default());
-            let topic = self.data.greeting.unwrap_or(FormId(0));
+            let topic = self.party.opening_forced.take().flatten().or(self.data.greeting).unwrap_or(FormId(0));
             self.emit(EventKind::DialogueStarted { actor, topic });
             self.consume_wake_talk(actor);
         }
@@ -833,6 +862,7 @@ impl Game<'_> {
         let now = self.time;
         if self.party.opening.is_some_and(|(_, at)| (now - at).abs() > WAIT) {
             self.party.opening = None;
+            self.party.opening_forced = None;
         }
         if self.party.guest.as_ref().is_some_and(|t| t.waiting.is_some_and(|at| (now - at).abs() > WAIT)) {
             self.party.closing = false;
