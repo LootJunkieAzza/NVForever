@@ -1160,3 +1160,33 @@ own clock when Inspect is interrupted during the blend.
 
 [hypothesis] Original-game Inspect cancellation timing and blending remain
 unprobed and may differ for these three interruptions.
+
+## 17. Other players' item use on their stand-ins (co-op)
+
+The original has no other players, so what a stand-in shows when its player uses an item
+is ours [design]; the clips are the data's.
+
+- **Which kind** [observed: `fnvtool esm decode --schema schemas/fnv` on FalloutNV.esm,
+  ALCH records (e.g. `--edid Stimpak`, FormID 0x00015169): the `ENIT` field `sound_consume`
+  names a SOUN record in 186 of the 189 ALCH records]: `NPCHumanDrinking…` (Soda, NukaCola,
+  BottleGulp, GlassGulp: the drinks), `NPCHumanEating…` (FoodChewy, FoodCrunchy, the
+  Mentats), `NPCHumanUsing…` (Stimpak, Jet, Psycho, Morphine, RadX, Radaway), and
+  `NPCHumanUsingComic` (magazines). Grouping [design]: food means eating, a drink
+  means drinking, chems and stimpaks mean injecting; so drinking drinks, eating eats, the
+  other `NPCHumanUsing…` inject, a comic and an item with no consume sound show nothing.
+- **Which clip** [observed: `fnvtool esm decode --schema schemas/fnv --formid 5C394` and
+  `--formid 9070F` on FalloutNV.esm: IDLE records, EDID as named below, the clip in `MODL`]: `SodaDrinkingStanding`
+  0x0005C394 plays `DrinkingStandingA.kf`; `3rdPSpecialIdleStimpak` 0x0009070F plays
+  `3rdP_SpecialIdle_Stempak.kf` (the NPCs' stimpak idle, `npc_stimpaks.rs`). No IDLE
+  record names a standing eating clip; `Characters\_Male\IdleAnims\EatIdle.kf` is in the
+  meshes archive, so it is the eating [hypothesis: the clip's name; nothing in the data
+  plays it].
+- **Layering** [design]: upper body only, over the stand-in's own locomotion, as its raised
+  Pip-Boy arm is (`pipboy_check::upper_clip`).
+- **Wire** [design]: `PlayerState::use_kind` (0 none, 1 eat, 2 drink, 3 inject) and
+  `PlayerState::uses`, a wrapping counter of the uses that have an animation. The others
+  play one use per step of the counter; the counter a peer is first seen with is only
+  remembered, so a late join or a rejoin replays nothing.
+- **Mods** [hypothesis: not done here]: an item whose consume sound is named otherwise gets
+  no use animation on the stand-in, and nothing breaks. Reading the kind from the item's own
+  equipment type, and the clip from the IDLE record at run time, would cover such items.
