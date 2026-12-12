@@ -63,7 +63,6 @@ pub enum HandleKind {
     Terminal,
     StatusEffect,
     VehicleJoint,
-    ReplicatedEntity,
     InteriorCell,
     DoorPortal,
     NavmeshRegion,
@@ -76,7 +75,7 @@ pub enum HandleKind {
 }
 
 impl HandleKind {
-    pub const ALL: [Self; 39] = [
+    pub const ALL: [Self; 38] = [
         Self::Light,
         Self::Beam,
         Self::Rope,
@@ -106,7 +105,6 @@ impl HandleKind {
         Self::Terminal,
         Self::StatusEffect,
         Self::VehicleJoint,
-        Self::ReplicatedEntity,
         Self::InteriorCell,
         Self::DoorPortal,
         Self::NavmeshRegion,
@@ -150,7 +148,6 @@ impl HandleKind {
             Self::Terminal => "terminal",
             Self::StatusEffect => "status-effect",
             Self::VehicleJoint => "vehicle-joint",
-            Self::ReplicatedEntity => "replicated-entity",
             Self::InteriorCell => "interior-cell",
             Self::DoorPortal => "door-portal",
             Self::NavmeshRegion => "navmesh-region",
@@ -190,7 +187,6 @@ impl HandleKind {
             Self::Vehicle | Self::VehicleJoint => CleanupDomain::Vehicle,
             Self::HudElement | Self::Terminal | Self::UiPanel => CleanupDomain::Ui,
             Self::Projectile => CleanupDomain::Combat,
-            Self::ReplicatedEntity => CleanupDomain::CoopNet,
             Self::InteriorCell | Self::DoorPortal | Self::NavmeshRegion => {
                 CleanupDomain::WorldBuilder
             }
@@ -219,7 +215,6 @@ pub enum CleanupDomain {
     Vehicle,
     Ui,
     Combat,
-    CoopNet,
     WorldBuilder,
     Gameplay,
 }
