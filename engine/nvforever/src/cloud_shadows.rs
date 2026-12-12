@@ -573,7 +573,7 @@ pub struct CoverVerdict<'a> {
 /// (set, WTHR layer) ([`active_slots`]) and texture, in [`active_layers`]' order. A texture the
 /// volume cannot read is left out of the cover as a backdrop when every layer naming it has a
 /// layer of its own weather in front (a higher WTHR layer, drawn over it on the dome) whose
-/// texture the volume can read: the night's starfield on layer 0 under the transparent
+/// texture the volume can read: the night's starfield on layer 0 under the near-transparent
 /// placeholders, Lonesome Road's opaque overcast on layer 0 under its clouds. Any other refuses
 /// the whole cover, on either side of a fade: a weather whose only layers the volume cannot read
 /// (nothing of its own left in front), or a layer drawn over its weather's clouds, which the
@@ -3254,7 +3254,7 @@ mod tests {
     }
 
     /// A layer the volume cannot read under a layer of its own weather it can (a backdrop: the
-    /// night weather's starfield on layer 0, in no archive, under the transparent placeholders;
+    /// night weather's starfield on layer 0, in no archive, under the near-transparent placeholders;
     /// Lonesome Road's opaque overcast on layer 0 under its clouds on layer 3) is left out of the
     /// cover and the rest is composed; the weather is shown flat only when such a layer has
     /// nothing of its own weather in front of it, on either side of a fade.

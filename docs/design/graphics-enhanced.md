@@ -4273,8 +4273,10 @@ and names its functions `vc_m2_*`); a run draws with it and nothing else.
     (NVWastelandClearNight: layer 0 `sky\NVWastelandStarfieldSky.dds`, in no archive, under three
     `sky\alpha.dds` placeholders [observed: fnvtool esm decode and bsa list, 2026-12-12]), which before
     this rule showed every night flat and made the volume vanish at the start of each evening fade, with
-    the day's clouds still in the sky; the night's own cover is empty, so at full night nothing is drawn
-    either way (`a clear sky: the cover is empty`). Six of Lonesome Road's weathers put the opaque BC1
+    the day's clouds still in the sky. The placeholders' alpha is not quite zero: the night's own cover
+    composes to 0.03 [observed: smoke run volumetric-clouds-clear-night, 2026-12-12, `volumetric clouds:
+    on, ... amount 0.03`], above the volume's empty mark, so at full night the volume draws that thin
+    cover where the flat placeholders stood (a nearly clear sky). Six of Lonesome Road's weathers put the opaque BC1
     overcast on layer 0 under clouds on layer 3, so they now draw the volume over a flat overcast
     (volumetric-medium.md, Known limits). Any other such layer (one drawn over its weather's readable
     layers, or a weather with no readable layer of its own) gives no absolute cover at all, also while
