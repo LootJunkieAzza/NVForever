@@ -809,7 +809,9 @@ fn sync_preset_point_lights(
         if point.is_none() && spot.is_none() {
             continue;
         }
-        let changed = (instance.preset_scale - scale).abs() > 1e-4 || (instance.preset_scale == 1.0) != (scale == 1.0);
+        let changed = (instance.preset_scale - scale).abs() > 1e-4
+            || (instance.preset_scale == 1.0) != (scale == 1.0)
+            || (instance.preset_scale == 0.0) != (scale == 0.0);
         if !changed {
             continue;
         }
