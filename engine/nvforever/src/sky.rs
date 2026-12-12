@@ -3310,7 +3310,7 @@ pub fn update_sky(
         Option<Res<nvf_play::creator::CreatorMenu>>,
         Option<Res<nvf_play::photo_mode::PhotoMode>>,
     ),
-    mut last_fair_sun: Local<([f32; 2], Option<[f32; 5]>)>,
+    mut last_fair_sun: Local<([f32; 2], Option<[f32; 6]>)>,
 ) {
     let mut cam = cam;
     // What the image space modifiers on the screen do to the Sunlight Dimmer and the
@@ -3346,13 +3346,11 @@ pub fn update_sky(
     let preset_vals = volume.2.as_deref().map_or_else(crate::tone_presets::SceneVisualValues::default, |t| t.effective_values(in_studio));
     let preset_light = preset_vals.lighting.resolve(sky.interior.is_some(), sky.sun_elevation());
     let preset_atmo = preset_vals.atmosphere;
-    // What the refresh below applies from the preset. Outdoors the sun's multiplier is not in
-    // it: the exterior sun light is set every frame before the refresh's early return. Indoors
-    // the directional light is set only in the refresh, so there it is. (The blend follows
-    // `sun_elevation`, from the sky's hour: under --play that moves in the half-minute steps
-    // that set `sky.changed` anyway.)
-    let key_sun = if sky.interior.is_some() { preset_light.sun } else { 1.0 };
-    let preset_key = [key_sun, preset_light.sky, preset_light.ambient, preset_atmo.fog_density, preset_atmo.sky_saturation];
+    let active_curve = crate::lights::active_tone_curve(volume.2.as_deref(), in_studio);
+    // What the refresh below applies from the preset: sun (scales the exterior sun disc/glare
+    // and the interior directional light), sky, ambient, fog_density, sky_saturation, and the
+    // active tonemapping curve code (which selects the sky's inverse curve in `tone_input.wesl`).
+    let preset_key = [preset_light.sun, preset_light.sky, preset_light.ambient, preset_atmo.fog_density, preset_atmo.sky_saturation, active_curve.code()];
     let preset_changed = last_fair_sun.1.is_none_or(|prev| {
         prev.iter().zip(preset_key.iter()).any(|(a, b)| (a - b).abs() > 1e-4 || (*a == 1.0) != (*b == 1.0))
     });
@@ -3452,8 +3450,15 @@ pub fn update_sky(
 
     // Daylight on every sky part that takes it (see SkyLight).
     let mut light = sky.light(fair_sun, fair_disc);
+    light.glow.w = active_curve.code();
     let flash = Vec3::from_array(sky.flash);
     light.glow += flash.extend(0.0);
+    // Align the sky dome's sun disc and sun glare with `[lighting] sun` (bit-identical at 1.0)
+    // [design, #7524].
+    if preset_light.sun != 1.0 {
+        light.sun = (light.sun.truncate() * preset_light.sun).extend(light.sun.w);
+        light.glare = (light.glare.truncate() * preset_light.sun).extend(light.glare.w);
+    }
     // Physical lighting night lunar scatter strength (0 by day, on new/absent moon, or outside
     // Physical lighting), packed into `twilight.w` so SkyLight keeps its 11-vec4 std140 layout.
     let phys_moon = if nvf_assets::authored::physical_pbr() && !crate::lights::display_clip() && sky.climate.has_moon() {
@@ -3477,9 +3482,10 @@ pub fn update_sky(
         let old = m.extension.light;
         // The night sky detail's fields are night_sky.rs's own: kept as they are.
         let new = SkyLight { params: light.params.with_y(old.params.y).with_z(old.params.z).with_w(old.params.w), moon: old.moon, night: old.night, ..light };
-        let same = |a: Vec4, b: Vec4| if ended { a == b } else { a.abs_diff_eq(b, 1e-3) };
+        let exact = ended || preset_changed;
+        let same = |a: Vec4, b: Vec4| if exact { a == b } else { a.abs_diff_eq(b, 1e-3) };
         let same_preset = |a: Vec4, b: Vec4| {
-            if ended || (a.x == 1.0) != (b.x == 1.0) || (a.y == 1.0) != (b.y == 1.0) {
+            if exact || (a.x == 1.0) != (b.x == 1.0) || (a.y == 1.0) != (b.y == 1.0) {
                 a == b
             } else {
                 a.abs_diff_eq(b, 1e-3)
