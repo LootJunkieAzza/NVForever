@@ -50,5 +50,61 @@ reading was unavailable. The samples do not resolve the path or a door crossing.
 In the [Nellis destination run](3052-nellis-school-schedule.md), this resident
 also changed position far from the gate, from (6514.5, -4302.7, 1018.5) at
 16.1530 to (7920.5, -5486.6, 1047.9) at 17.0827, still on `00025482` at level 3.
-That run used a different clock. The matched indoor comparison remains open,
-as do the trigger, the process tier and any rule covering all residents.
+That run used a different clock. The matched comparison below follows up on this
+initial result.
+
+## Matched indoor control, 2026-12-12
+
+[observed] The [schedule probe](../../../tools/capture/freeside_schedule.py)
+ran twice per arm in fresh Fallout: New Vegas 1.4.0.525 processes with xNVSE
+6.4.9, JIP LN 57.30 and FalloutNV.esm alone. Each disposable copy used
+executables copied from a separate vanilla stage, hard-linked staged archives,
+master and loose assets, and fresh process-local settings and save overlays.
+The probe printed each reading and appended it to one private text trace per
+copy. It made no saves. A preliminary launch without the loose assets ended
+before sampling and supplied no readings.
+
+Run the generator in an empty directory. Apply just the matching Data overlay
+to each staging copy and start at the main menu. All four callbacks followed the
+clock and start above. Only the gate callback moved the player at phase 5.
+All four recorded phases 0 through 90 with menu 0. From the phase 10 reset to
+3.0000 through phase 90 the player stayed in `000DABEA` outside the gate
+or `00103DF9` indoors. The resident reported processing level 3 and cell
+`00000000` (unavailable) in both arms over that interval.
+
+| Player | Last sample before 08:00 | Last sleep sample | First patrol sample |
+| --- | ---: | ---: | ---: |
+| Outside gate | 7.9049 | 8.0598 | 8.2147 |
+| Inside Doc Mitchell's house | 7.9498 | 8.1093 | 8.2735 |
+
+The first pair requested exit with `con_QuitGame` after phase 90. For the
+repeat pair, the generator omitted that command from both the final phase
+and the watchdog. The version linked above generates the repeat pair.
+After the two phase 90 lines were complete, an external controller matched
+the staged executable path to a unique process and called
+`CloseMainWindow` on that process alone.
+
+| Repeat | Last sample before 08:00 | Last sleep sample | First patrol sample |
+| --- | ---: | ---: | ---: |
+| Outside gate | 7.8734 | 8.1971 | 8.3610 |
+| Inside Doc Mitchell's house | 7.9274 | 8.0870 | 8.2418 |
+
+All four runs printed these actor readings at phases 42 and 43 respectively.
+
+~~~text
+actor 00175BA9 cell 00000000 pkg 00175B9B level 3 xyz 2163.9 4708.4 1032.0
+actor 00175BA9 cell 00000000 pkg 00025482 level 3 xyz 1379.8 3454.8 1018.5
+~~~
+
+From phase 10 onward, collapsing consecutive duplicates of the actor line
+gave the same five readings in the same order in all four runs. The game
+hours differed. Both original processes returned 0xC0000005 after the last
+sample. Both repeat processes accepted the normal window close request
+and also returned 0xC0000005 without timing out or requiring forced
+termination. Removing the scripted quit did not eliminate the access
+violation. Its cause remains unknown. All four exits were abnormal.
+
+This resident changed package and position even with the player indoors.
+The clock readings bound the change only to the intervals between samples.
+The trigger, intervening route, door traversal and any general processing
+rule remain [hypothesis].
