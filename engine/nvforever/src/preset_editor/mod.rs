@@ -412,6 +412,9 @@ fn apply_intents(world: &mut World) {
         return;
     }
     for intent in intents {
+        if !world.resource::<PresetEditor>().open {
+            break;
+        }
         apply(world, intent);
     }
 }

@@ -46,7 +46,7 @@ fn carry_sky(from: &SkyState, s: &mut SkyState) {
     s.shadow_layout = from.shadow_layout;
     s.grade = from.grade;
     s.time_scale = from.time_scale;
-    s.clock_running = from.clock_running;
+    s.carry_clock_from(from);
     s.days_passed = from.days_passed;
     s.clock_seen = from.clock_seen;
     s.fog_override = from.fog_override;
@@ -101,8 +101,7 @@ pub fn script_sky(
     let mut remake = false;
     if let Some(c) = climate.filter(|&c| c != sky.climate.form_id && *failed != Some(c)) {
         let weather = sky.weather.edid.clone();
-        let real_hour = sky.preview_saved_hour().unwrap_or(sky.hour);
-        match SkyState::with_climate(&world, c, args.weather.as_deref(), weather.as_deref(), real_hour, sky.rng) {
+        match SkyState::with_climate(&world, c, args.weather.as_deref(), weather.as_deref(), sky.real_hour(), sky.rng) {
             Ok(mut s) => {
                 // Preserve live SetWorldspaceImagespace / exterior SetCellImageSpace across
                 // same-worldspace climate rebuilds before carry_climate_sky runs.
@@ -167,8 +166,7 @@ pub fn switch(
         if start_sky.as_mut().is_some_and(|start| start.take_destination(to)) {
             return Ok(None);
         }
-        let real_hour = sky.preview_saved_hour().unwrap_or(sky.hour);
-        let mut s = SkyState::new(world, pinned, None, real_hour, sky.rng)?;
+        let mut s = SkyState::new(world, pinned, None, sky.real_hour(), sky.rng)?;
         carry_sky(sky, &mut s);
         Ok(Some(s))
     });

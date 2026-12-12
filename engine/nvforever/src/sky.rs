@@ -1031,7 +1031,7 @@ impl SkyState {
     /// including an unfinished fade, without importing the old climate's roll lists.
     pub(crate) fn carry_weather_from(&mut self, from: &SkyState) {
         // The clock goes on in the same step: what it has read of it, and given the fade.
-        if self.hour == from.hour {
+        if self.hour == from.real_hour() {
             (self.clock_ahead, self.fade_given) = (from.clock_ahead, from.fade_given);
         }
         // A script's weather not held is the weather system's to change: into a worldspace
@@ -1417,6 +1417,23 @@ impl SkyState {
     /// The original outdoor hour saved when the active temporary preview began, if any.
     pub fn preview_saved_hour(&self) -> Option<f32> {
         self.preview_clock.map(|c| c.hour)
+    }
+
+    /// The real (non-preview) game hour: the saved clock hour while a live tool previews
+    /// another time of day, or [`Self::hour`] otherwise [design, #7524]. Non-visual
+    /// observers (Code Mods weather ticks, cloud atmosphere jump tracking, worldspace
+    /// rebuilds) read this so preview scrubbing never perturbs simulation state.
+    pub fn real_hour(&self) -> f32 {
+        self.preview_clock.map_or(self.hour, |c| c.hour)
+    }
+
+    /// Carry the real (non-preview) clock state from `from` onto a rebuilt [`SkyState`]
+    /// (`worldspace.rs::carry_sky`) [design, #7524].
+    pub(crate) fn carry_clock_from(&mut self, from: &SkyState) {
+        self.clock_running = from.preview_clock.map_or(from.clock_running, |c| c.clock_running);
+        if self.hour == from.real_hour() {
+            self.sun_hour = from.preview_clock.map_or(from.sun_hour, |c| c.sun_hour);
+        }
     }
 
     /// Temporarily preview `hour` outdoors without rolling weather, advancing `days_passed`,
@@ -5442,6 +5459,20 @@ mod tests {
         assert_eq!(sky.clear_preview_hour(), Some(12.25));
         assert!(!sky.is_previewing_hour());
         assert_eq!((sky.hour, sky.sun_hour, sky.clock_running), (12.25, Some(12.26), true));
+
+        // Rebuilding a sky mid-preview (`worldspace.rs::carry_sky`) keeps the real clock,
+        // sub-step `sun_hour`, and `(clock_ahead, fade_given)` intact.
+        sky.clock_ahead = 0.004;
+        sky.fade_given = 0.002;
+        assert!(sky.set_preview_hour(19.0));
+        assert_eq!(sky.real_hour(), 12.25);
+        let mut rebuilt = SkyState { hour: sky.real_hour(), ..Default::default() };
+        rebuilt.carry_weather_from(&sky);
+        rebuilt.carry_clock_from(&sky);
+        assert_eq!((rebuilt.clock_running, rebuilt.sun_hour, rebuilt.clock_ahead, rebuilt.fade_given), (true, Some(12.26), 0.004, 0.002));
+        assert!(rebuilt.set_preview_hour(sky.hour));
+        assert_eq!(rebuilt.clear_preview_hour(), Some(12.25));
+        assert_eq!((rebuilt.hour, rebuilt.sun_hour, rebuilt.clock_running), (12.25, Some(12.26), true));
 
         // Entering an interior clears any active preview and refuses new ones.
         assert!(sky.set_preview_hour(6.5));
