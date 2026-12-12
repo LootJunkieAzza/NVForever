@@ -350,6 +350,7 @@ fn apply_framed_style(ui: &mut Ui) {
     s.text_styles.insert(TextStyle::Heading, bold(FRAMED_TITLE_EM));
     s.spacing.interact_size.y = ROW_FRAMED - 8.0;
     s.spacing.button_padding = egui::vec2(10.0, 3.0);
+    s.visuals.disabled_alpha = FRAMED_DISABLED_ALPHA;
     ui.set_style(s);
 }
 

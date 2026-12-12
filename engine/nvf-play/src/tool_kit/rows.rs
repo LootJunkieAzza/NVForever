@@ -614,7 +614,7 @@ impl Rows<'_> {
         let rgb = self.rgb;
         let label = items.iter().map(|(l, _)| *l).collect::<Vec<_>>().join(" ");
         let (i, focused) = self.nav.begin(RowKind::Buttons(items.len().min(255) as u8), &label, self.ui.is_enabled());
-        self.ui.add_space(GAP / 2.0);
+        self.ui.add_space(if framed { GAP } else { GAP / 2.0 });
         let mut out = None;
         let mut parts = Vec::with_capacity(items.len());
         let bar = self.ui.horizontal_wrapped(|ui| {

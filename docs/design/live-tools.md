@@ -28,7 +28,7 @@ The kit shares one colour/font/scale language in two surfaces (`Surface::Soft` a
   a borderless, wide-feathered dark sheet (`SHEET_RINGS = 4`, ~160-unit fade), roomy text
   (`ENTRY_EM = 31`), underlined tabs, and bare-text buttons.
 - **`Surface::Framed`** (utilitarian tools such as the visual preset editor [design]): a
-  crisp bounded dark panel (`FRAMED_BACKDROP = 0.88`, sharp corners) with a 1-unit
+  crisp bounded dark panel (`FRAMED_BACKDROP = 0.94`, sharp corners) with a 1-unit
   HUD-colour hairline border, four New Vegas-style corner ticks, a subtly tinted header
   bar, tighter compact typography (`FRAMED_ENTRY_EM = 25`, `ROW_FRAMED = 34`), framed
   tabs, section headings with trailing rules, recessed dark channels/boxes for sliders,
@@ -37,7 +37,7 @@ The kit shares one colour/font/scale language in two surfaces (`Surface::Soft` a
 
 | What | Soft (`Photo Mode`) | Framed (`Visual Preset Editor`, utilitarian tools) |
 |---|---|---|
-| Sheet | four stepped blurred dark rectangles (`TOP_MENU_SHADE`), ~160-unit fade, no frame [design] | bounded dark rectangle (`0.88`), 1-unit HUD hairline border, 4 bright corner ticks, tinted header band [design] |
+| Sheet | four stepped blurred dark rectangles (`TOP_MENU_SHADE`), ~160-unit fade, no frame [design] | bounded dark rectangle (`0.94`), 1-unit HUD hairline border, 4 bright corner ticks, tinted header band [design] |
 | Values and buttons | bare drag-or-type values (2–4 decimals) and frameless text buttons [design] | recessed dark value boxes (1-unit border, bright on hover/focus) and 1-unit-bordered buttons [design] |
 | Brightness | 255 title, chosen tab, hovered/focused row; 170 rest; 120 dim; 70 disabled [observed: photo_mode.rs] | same HUD tones plus 225 emphasis (section headings, resting slider thumb) and 170 inactive tabs on the crisp dark surface [design] |
 | Rows | `>` marker + faint bar; `< value >`; 2-unit rail / 4-unit fill / 6×18 tick [observed: photo_mode.rs] | 2-unit left accent bar + `>` + faint bar; bordered `<` / value / `>`; 6-unit recessed slider slot + 6×16 tick; section headings with trailing rule [design] |

@@ -53,19 +53,20 @@ pub const SELECT_ALPHA: f32 = 0.35;
 /// Utilitarian framed surface ([`super::Surface::Framed`]): a crisp dark panel bounded by a
 /// 1-unit hairline border and New Vegas-style corner ticks, with no wide feathered haze
 /// bleeding into the scene behind it [design].
-pub const FRAMED_BACKDROP: f32 = 0.88;
-pub const MODAL_FRAMED_BACKDROP: f32 = 0.93;
-pub const FRAMED_BORDER_ALPHA: f32 = 0.45;
-pub const MODAL_BORDER_ALPHA: f32 = 0.72;
+pub const FRAMED_BACKDROP: f32 = 0.94;
+pub const MODAL_FRAMED_BACKDROP: f32 = 0.96;
+pub const FRAMED_BORDER_ALPHA: f32 = 0.55;
+pub const MODAL_BORDER_ALPHA: f32 = 0.78;
+pub const FRAMED_DISABLED_ALPHA: f32 = 0.55;
 pub const CORNER_LEN: f32 = 12.0;
 pub const CORNER_THICK: f32 = 2.0;
 pub const HEADER_FILL_ALPHA: f32 = 0.08;
-pub const RULE_ALPHA: f32 = 0.30;
+pub const RULE_ALPHA: f32 = 0.34;
 pub const TAB_ACTIVE_ALPHA: f32 = 0.14;
-pub const CONTROL_FILL_ALPHA: f32 = 0.55;
-pub const CONTROL_BORDER_ALPHA: f32 = 0.34;
-pub const BUTTON_FILL_ALPHA: f32 = 0.42;
-pub const BUTTON_BORDER_ALPHA: f32 = 0.50;
+pub const CONTROL_FILL_ALPHA: f32 = 0.72;
+pub const CONTROL_BORDER_ALPHA: f32 = 0.44;
+pub const BUTTON_FILL_ALPHA: f32 = 0.65;
+pub const BUTTON_BORDER_ALPHA: f32 = 0.62;
 pub const FRAMED_PAD: f32 = 16.0;
 pub const FRAMED_MARKER_W: f32 = 18.0;
 pub const FRAMED_PANEL_RIGHT: f32 = 28.0;
