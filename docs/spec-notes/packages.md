@@ -508,6 +508,27 @@ orientation matters when pathing through doors" (north markers); unloaded actors
 not run their packages"; z height checks for destinations are broken; actors with "No
 Low Level Processing" travel only while the player is near.
 
+**No Low Level Processing and package choice** (#7417): an unloaded actor whose base is
+flagged No Low Level Processing (`ACBS` bit 9) neither chooses nor holds a scheduled
+package; unflagged unloaded actors do [documented: GECK wiki Category:NPC, "No Low Level
+Processing"] [observed: 2026-12-11, Fallout: New Vegas 1.4.0.525 (`040020D0`) + xNVSE
+6.4.9 + JIP LN 57.30, player inside `GSDocMitchellHouse` at 07:00, the target cells never
+visited: `NCRCFCarterREF` (0x000CEF3C, flagged, `NCRPrisonBlockB`) read
+`GetIsCurrentPackage` 0 for both its sleep (0x000E2DB0, 00:00-08:00) and its sandbox
+(0x000E2DA8, 08:00-24:00); `RSCharlieStepanicREF` (0x001271D7, flagged,
+`RSCharlieInterior`) read 0 for its sleep (0x00172E24, 22:00-06:00); the unflagged
+control `CliffBriscoeREF` (0x0008CD28, `NovacGiftShop`) read 1 for his shop package
+(0x000CD214, 06:00-23:00)]. The Goodsprings actors of ai-observer.md §7 are all unflagged
+in `FalloutNV.esm`, so their unloaded switches stand.
+Built (`Game::unloaded_without_low_level`, `crates/fnv-game/src/ai.rs`): such an actor,
+in a cell that is not loaded, is not chosen for when a script or condition asks for its
+package (GetIsCurrentPackage reads 0, GetCurrentAIPackage 0 for no package), and is left
+out of the periodic choice even when it already runs a package; once its cell loads it
+chooses as any actor does. Not observed, and so not built: whether a flagged actor that
+ran a package while loaded drops it when its cell unloads (we keep it, unchanged until
+the cell loads again) [hypothesis]; what an EvaluatePackage a script calls on such an
+actor does (we choose, as for any actor) [design].
+
 **Procedures**: a package runs procedures (`GetCurrentAIProcedure`, 0 TRAVEL … 45 SANDBOX,
 46 USE_IDLE_MARKER, 48 SITTING …): a Travel package runs TRAVEL while moving, then WAIT
 at the destination; Fallout behaviour can start a procedure without changing the package
@@ -1121,7 +1142,9 @@ packages, packages in no list, placed actors whose base lists packages).
 - The sandbox and ambush settings' values in the game (capture with `GetGameSetting`).
 - Low-level processing: whether and how unloaded actors advance their packages (the
   observer's tracked actors show where the game moves persistent NPCs while the player
-  is elsewhere).
+  is elsewhere). For actors flagged No Low Level Processing, see §3 (#7417): they do not
+  choose while unloaded; whether one drops the package it ran when its cell unloads is
+  still open.
 
 ## 7. ESM gap audit: AI and packages group (2026-10-21, branch claude/em1-ai-packages)
 
