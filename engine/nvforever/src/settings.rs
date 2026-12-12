@@ -4576,9 +4576,8 @@ dlss-model=Preset K
         let dir = std::env::temp_dir().join(format!("nvf-physical-no-pack-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("NVForever.ini");
-        let mut app = rows_app();
-        app.insert_resource(SettingsFile(Some(path.clone())));
-        app.world_mut().resource_mut::<Graphics>().physical_pbr = true;
+        let mut app = ini_app(&path, "[Settings]\nphysical-pbr=1\n", UpscalerChoice::Off, GivenSwitches::default());
+        assert!(app.world().resource::<Graphics>().physical_pbr, "the INI's choice read");
         let (physical, sss, glow) = (row(&app, "physical-pbr"), row(&app, "subsurface-scattering"), row(&app, "glow"));
         let status = |app: &App, i: usize| app.world().resource::<Settings>().disabled_status(app.world(), i);
         assert_eq!((status(&app, physical), status(&app, sss)), (None, None), "no answer from the mount: taken as a pack");
