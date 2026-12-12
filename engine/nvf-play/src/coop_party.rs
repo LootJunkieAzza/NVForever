@@ -320,6 +320,7 @@ fn talks(
     mut tables: Option<ResMut<Tables>>,
     lobby: Option<Res<LobbySettings>>,
     mut corner: Option<ResMut<crate::corner_messages::CornerMessages>>,
+    drawn: Query<(&crate::RefVisual, &Transform)>,
     mut held: Local<Held>,
 ) {
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
@@ -330,6 +331,11 @@ fn talks(
         return;
     };
     if tables.host {
+        // Where each actor is drawn, for the reach checks: only while a guest's request waits.
+        g.party.drawn.clear();
+        if tables.actions_in.iter().any(|a| a.2 == game::PARTY) {
+            g.party.drawn = drawn.iter().map(|(r, t)| (FormId(r.0), t.translation.to_array())).collect();
+        }
         host_talks(g, tables, party_on(lobby.as_deref()), &mut held);
     } else {
         guest_talks(g, tables, party_on(lobby.as_deref()), &mut held, &mut corner);
