@@ -565,15 +565,16 @@ pub struct Landed {
     pub point: V3,
     /// The shot's or blast's object effect; `None` for a weapon with none whose damage
     /// Fire Resistance resists (Tale of Two Wastelands' Flamer drops its "Burning"
-    /// object effect [observed: TaleOfTwoWastelands.esm WEAP 0000432D has no EITM]):
-    /// it burns with [`FALLBACK_BURN`].
+    /// object effect [observed: fnvtool esm decode, TaleOfTwoWastelands.esm WEAP
+    /// 0000432D: no EITM]): it burns with [`FALLBACK_BURN`].
     pub item: Option<FormId>,
     pub by: Option<FormId>,
 }
 
 /// The object effect a fire weapon without one sets the grass alight with, and burns
-/// whoever stands in it with: the Flamer's "Burning" [design; observed: FalloutNV.esm
-/// ENCH 00044B30 EnchFlamerEffect]. Looked up by Editor ID, so a load order without it
+/// whoever stands in it with: the Flamer's "Burning" [design; observed: fnvtool esm
+/// decode, FalloutNV.esm ENCH 00044B30: EnchFlamerEffect]. Looked up by Editor ID, so a
+/// load order without it
 /// lights nothing from such weapons.
 pub const FALLBACK_BURN: &str = "EnchFlamerEffect";
 
