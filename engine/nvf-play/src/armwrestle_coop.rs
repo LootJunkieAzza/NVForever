@@ -917,7 +917,7 @@ fn watch_meter(mut commands: Commands, watch: Res<ArmWatch>, tables: Option<Res<
         (Wrestler::Player(p), Some(t)) => t.name(p),
         (Wrestler::Player(p), None) => trf("Player {n}", &[("n", &p)]),
         // The NPC by its own name (the Goodsprings Settler).
-        (Wrestler::Npc(r), _) => sim.as_deref().and_then(|s| s.ref_name(None, r)).filter(|n| !n.is_empty()).map_or_else(|| tr("Opponent").to_string(), str::to_string),
+        (Wrestler::Npc(r), _) => sim.as_deref().and_then(|s| s.ref_name(None, r)).filter(|n| !n.is_empty()).map_or_else(|| tr("Opponent").to_string(), std::borrow::Cow::into_owned),
     };
     let (a, b) = (name(v.sides[0].who), name(v.sides[1].who));
     let line = match v.phase {
