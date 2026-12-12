@@ -326,6 +326,106 @@ mod tests {
         }
     }
 
+    /// The list of targets and `FragmentOutput`'s members under the def agree: one
+    /// `nvf_surface_<n>` member a target, at locations 1, 2, ... in the list's order.
+    #[test]
+    fn the_targets_match_forward_io() {
+        let source = include_str!("../../vendor/bevy_pbr/src/render/forward_io.wesl").replace("\r\n", "\n");
+        let start = source.find("struct FragmentOutput {").expect("FragmentOutput");
+        let body = &source[start..start + source[start..].find("\n}").expect("its end")];
+        let lines: Vec<&str> = body.lines().map(str::trim).filter(|l| !l.starts_with("//")).collect();
+        let members: Vec<&str> = lines.iter().copied().filter(|l| l.contains("nvf_surface_")).collect();
+        assert_eq!(members.len(), NVF_SURFACE_BUFFER_TARGETS.len(), "{members:?}");
+        for (n, member) in members.iter().enumerate() {
+            assert_eq!(*member, format!("@location({}) nvf_surface_{n}: vec4<f32>,", n + 1));
+            let at = lines.iter().position(|l| l == member).unwrap();
+            assert_eq!(lines[at - 1], format!("@if({NVF_SURFACE_BUFFER_DEF})"), "the member is under the def");
+        }
+        for (n, target) in NVF_SURFACE_BUFFER_TARGETS.iter().enumerate() {
+            assert_eq!(target.label, format!("nvf_surface_{n}"));
+        }
+    }
+
+    fn fragment(key: MeshPipelineKey) -> (Vec<ShaderDefVal>, Vec<Option<ColorTargetState>>) {
+        let mut defs = vec![ShaderDefVal::from("VERTEX_UVS")];
+        let mut targets = vec![Some(ColorTargetState { format: TextureFormat::Rgba16Float, blend: None, write_mask: ColorWrites::ALL })];
+        nvf_surface_buffer_fragment(key, &mut defs, &mut targets);
+        (defs, targets)
+    }
+
+    /// Off: no def, no target, the pipeline Bevy made. On: the def and one target a list entry.
+    #[test]
+    fn the_bit_adds_the_targets_and_the_def_and_nothing_without_it() {
+        let (defs, targets) = fragment(MeshPipelineKey::empty() | MeshPipelineKey::NVF_RT_EFFECTS | MeshPipelineKey::DEPTH_PREPASS);
+        assert_eq!(defs, vec![ShaderDefVal::from("VERTEX_UVS")]);
+        assert_eq!(targets.len(), 1);
+
+        let (defs, targets) = fragment(MeshPipelineKey::NVF_SURFACE_BUFFER);
+        assert_eq!(defs, vec![ShaderDefVal::from("VERTEX_UVS"), ShaderDefVal::from(NVF_SURFACE_BUFFER_DEF)]);
+        assert_eq!(targets.len(), 1 + NVF_SURFACE_BUFFER_TARGETS.len());
+        for (target, want) in targets[1..].iter().zip(NVF_SURFACE_BUFFER_TARGETS) {
+            assert_eq!(target, &Some(ColorTargetState { format: want.format, blend: None, write_mask: ColorWrites::ALL }));
+        }
+    }
+
+    /// The opt-out keeps the targets (a pipeline names every attachment of its pass) and writes
+    /// none of them; the main target is untouched, and without the bit nothing changes.
+    #[test]
+    fn writes_off_keeps_the_targets_unwritten() {
+        let descriptor = |key| {
+            let (shader_defs, targets) = fragment(key);
+            RenderPipelineDescriptor { fragment: Some(FragmentState { shader_defs, targets, ..default() }), ..default() }
+        };
+        let mut on = descriptor(MeshPipelineKey::NVF_SURFACE_BUFFER);
+        nvf_surface_buffer_writes_off(&mut on, MeshPipelineKey::NVF_SURFACE_BUFFER);
+        let targets = &on.fragment.as_ref().unwrap().targets;
+        assert_eq!(targets.len(), 1 + NVF_SURFACE_BUFFER_TARGETS.len());
+        assert_eq!(targets[0].as_ref().unwrap().write_mask, ColorWrites::ALL);
+        assert!(targets[1..].iter().all(|t| t.as_ref().unwrap().write_mask == ColorWrites::empty()));
+
+        let mut off = descriptor(MeshPipelineKey::empty());
+        let before = off.fragment.as_ref().unwrap().targets.clone();
+        nvf_surface_buffer_writes_off(&mut off, MeshPipelineKey::empty());
+        assert_eq!(off.fragment.as_ref().unwrap().targets, before);
+    }
+
+    /// The phase rule the specialization and the queue share (plan of #6151, risk 3): only what
+    /// the main opaque pass draws keeps the bit.
+    #[test]
+    fn only_opaque_phases_keep_the_bit() {
+        use RenderPhaseType::*;
+        let drawn = |alpha, phase, transmission| nvf_drawn_in_main_opaque_pass(nvf_main_pass_phase(alpha, phase, transmission));
+        for transmission in [false, true] {
+            assert!(drawn(AlphaMode::Opaque, Opaque, transmission));
+            assert!(drawn(AlphaMode::AlphaToCoverage, Opaque, transmission));
+            assert!(drawn(AlphaMode::Mask(0.5), AlphaMask, transmission));
+            for alpha in [AlphaMode::Blend, AlphaMode::Premultiplied, AlphaMode::Add, AlphaMode::Multiply] {
+                assert!(!drawn(alpha, Transparent, transmission), "{alpha:?}");
+            }
+        }
+        // A material that reads the transmission texture or renders before transmission (water,
+        // refracting shapes, marks under them) is transmissive on a view with
+        // `ScreenSpaceTransmission` (every Camera3d, nvf-assets nif_material.rs) ...
+        assert!(!drawn(AlphaMode::Opaque, Transmissive, true));
+        assert!(!drawn(AlphaMode::Blend, Transmissive, true));
+        // ... and drawn by its alpha mode on a view without it.
+        assert!(drawn(AlphaMode::Opaque, Transmissive, false));
+        assert!(!drawn(AlphaMode::Blend, Transmissive, false));
+    }
+
+    fn extracted(view: RetainedViewEntity) -> ExtractedView {
+        ExtractedView {
+            retained_view_entity: view,
+            clip_from_view: Mat4::IDENTITY,
+            world_from_view: GlobalTransform::default(),
+            clip_from_world: None,
+            target_format: TextureFormat::Rgba16Float,
+            viewport: UVec4::ZERO,
+            color_grading: default(),
+            invert_culling: false,
+        }
+    }
+
     /// bevy_pbr's view key takes the bit from the component, whatever the view's sample count,
     /// and a view without the component has the key it had without this module.
     #[test]
