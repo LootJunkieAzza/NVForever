@@ -14,7 +14,7 @@
 
 use crate::functions;
 use crate::game::Game;
-use crate::package::{flags, Clock, Day, PackageCheck, PackageDef, TargetKind};
+use crate::package::{flags, Clock, Day, LocationKind, PackageCheck, PackageDef, TargetKind};
 use crate::trace::EventKind;
 use fnv_sim::FormId;
 use std::collections::BTreeSet;
@@ -339,7 +339,7 @@ impl<'a> Game<'a> {
             }
             if let Some(p) = package {
                 self.package_doors(actor, p, flags::LOCK_DOORS_AT_START, flags::UNLOCK_DOORS_AT_START);
-                self.package_doors(actor, p, flags::LOCK_DOORS_AT_LOCATION, flags::UNLOCK_DOORS_AT_LOCATION);
+                self.package_location_doors(actor, p);
             }
             // Keep `current_package` at `package` while the outgoing package's Change
             // script and OnPackageChange run: if either calls EvaluatePackage,
@@ -361,15 +361,15 @@ impl<'a> Game<'a> {
     /// A package's door flags (`flags::LOCK_DOORS_AT_START` … `UNLOCK_DOORS_AT_LOCATION`):
     /// "the actor will lock or unlock all the doors in the cell" when the package starts or
     /// ends, and "for the duration of the package … will keep all doors in the cell locked
-    /// or unlocked" [documented: GECK wiki Packages, Door Flags]. The cell is the actor's;
+    /// or unlocked" [documented: GECK wiki Packages, Door Flags]. The cell is the actor's
+    /// (the "at location" flags go through [`Game::package_location_doors`], which first
+    /// checks the actor is at the package's location);
     /// only doors with an applicable lock (`World::lock_of`) are changed [design,
     /// #2538]. Lock and Unlock both change the source lock (`World::lock_source`), so a load
     /// door locked from the side without its own XLOC keeps its partner's level and key
     /// instead of gaining a keyless level-0 lock of its own [hypothesis, #2538, #7050:
-    /// capture run15b_a checked refusals and reads, not package locking]. The "at
-    /// location" flags are applied as the package starts and at each periodic choice
-    /// ([`Game::tick_packages`]) [design: how often the original checks is not known].
-    /// Returns how many doors changed.
+    /// capture run15b_a checked refusals and reads, not package locking]. Returns how many
+    /// doors changed.
     pub(crate) fn package_doors(&mut self, actor: FormId, package: FormId, lock: u32, unlock: u32) -> usize {
         let data = self.data;
         let Some(def) = self.package_def(&package) else { return 0 };
@@ -396,6 +396,52 @@ impl<'a> Game<'a> {
             self.package_door_notes.push((actor, package, locks, changed));
         }
         changed
+    }
+
+    /// The "at location" door flags (`flags::LOCK_DOORS_AT_LOCATION`,
+    /// `flags::UNLOCK_DOORS_AT_LOCATION`) of `package`, applied to the actor's cell only
+    /// while the actor is at the package's location ([`Game::at_package_location`]): not
+    /// in the cell it sets out from nor in the cells it walks through [observed:
+    /// 2026-12-11, #7415: a settler in GSGeneralStore given VRRCPapaKhanSleep, Lock Doors
+    /// At Location, location in Red Rock Canyon, left the store's front door unlocked on
+    /// every sample]. Checked as the package starts, at each periodic choice
+    /// ([`Game::tick_packages`]), and at once on arrival ([`Game::set_ai_phase`] leaving
+    /// `AiPhase::Travelling`, [`Game::package_goal_met`]) [design: how often the original
+    /// checks is not known]. Returns how many doors changed.
+    pub(crate) fn package_location_doors(&mut self, actor: FormId, package: FormId) -> usize {
+        if !self.package_def(&package).is_some_and(|d| d.has(flags::LOCK_DOORS_AT_LOCATION) || d.has(flags::UNLOCK_DOORS_AT_LOCATION)) {
+            return 0;
+        }
+        if !self.at_package_location(actor, package) {
+            return 0;
+        }
+        self.package_doors(actor, package, flags::LOCK_DOORS_AT_LOCATION, flags::UNLOCK_DOORS_AT_LOCATION)
+    }
+
+    /// Whether `actor` is at `package`'s location, for the door flags
+    /// ([`Game::package_location_doors`]) [design, #7415]:
+    /// - not while the layer that carries packages out reports it on its way
+    ///   (`AiPhase::Travelling`);
+    /// - when the location names a cell (In Cell), a reference (Near Reference, Near
+    ///   Linked Reference) or the actor's editor place (Near Editor Location), only in
+    ///   that cell (the reference's cell as it stands now);
+    /// - Near Current Location is where the actor is; a package with no location, or one
+    ///   whose place is a kind of object rather than a reference or whose form is not in
+    ///   the load order, has no cell to compare, so the actor counts as there (a headless
+    ///   game without the AI layer then keeps applying the flags in its cell, as before).
+    pub fn at_package_location(&self, actor: FormId, package: FormId) -> bool {
+        if self.extra.get(&actor).and_then(|e| e.ai_phase) == Some(AiPhase::Travelling) {
+            return false;
+        }
+        let Some(loc) = self.package_def(&package).and_then(|d| d.location) else { return true };
+        let cell = match loc.kind {
+            LocationKind::InCell(Some(c)) => Some(c),
+            LocationKind::NearReference(Some(r)) => self.cell_of(r),
+            LocationKind::NearLinked => self.linked_ref(actor).and_then(|r| self.cell_of(r)),
+            LocationKind::NearEditor => self.world.placed.get(actor).and_then(|p| p.cell),
+            _ => None,
+        };
+        cell.is_none_or(|c| self.cell_of(actor) == Some(c))
     }
 
     /// `EvaluatePackage`: the actor picks its package again ([`Game::select_package`])
@@ -543,11 +589,17 @@ impl<'a> Game<'a> {
             if let Some(e) = self.extra.get_mut(&actor) {
                 e.package_reached = true;
             }
+            if self.runs_packages() {
+                self.package_location_doors(actor, p);
+            }
             return;
         }
         let Some(e) = self.extra.get_mut(&actor) else { return };
         e.package_goal_met = true;
         if self.runs_packages() {
+            // The goal met is the place reached: the "at location" doors now, before the
+            // end script.
+            self.package_location_doors(actor, p);
             self.run_package_event(actor, p, 1);
         }
     }
@@ -587,11 +639,19 @@ impl<'a> Game<'a> {
 
     /// The layer that carries packages out tells what `actor` does within its package
     /// ([`AiPhase`]; `None`: it does not run the actor now).
+    /// An actor that stops travelling (and is still run) has arrived: the package's "at
+    /// location" door flags apply at once ([`Game::package_location_doors`]) rather than
+    /// at its next periodic choice.
     pub fn set_ai_phase(&mut self, actor: FormId, phase: Option<AiPhase>) {
-        match self.extra.get_mut(&actor) {
-            Some(e) => e.ai_phase = phase,
-            None if phase.is_some() => self.extra.entry(actor).or_default().ai_phase = phase,
-            None => {}
+        let before = match self.extra.get_mut(&actor) {
+            Some(e) => std::mem::replace(&mut e.ai_phase, phase),
+            None if phase.is_some() => std::mem::replace(&mut self.extra.entry(actor).or_default().ai_phase, phase),
+            None => None,
+        };
+        if before == Some(AiPhase::Travelling) && phase.is_some_and(|p| p != AiPhase::Travelling) && self.runs_packages() {
+            if let Some(p) = self.extra.get(&actor).and_then(|e| e.current_package) {
+                self.package_location_doors(actor, p);
+            }
         }
     }
 
@@ -931,9 +991,9 @@ impl<'a> Game<'a> {
             };
             let due = if now >= due {
                 self.update_package(a);
-                // Doors kept locked or unlocked while the package runs.
+                // Doors kept locked or unlocked while the actor is at the package's location.
                 if let Some(p) = self.extra.get(&a).and_then(|e| e.current_package) {
-                    self.package_doors(a, p, flags::LOCK_DOORS_AT_LOCATION, flags::UNLOCK_DOORS_AT_LOCATION);
+                    self.package_location_doors(a, p);
                 }
                 due + interval * ((now - due) / interval).floor().max(0.0) + interval
             } else {
