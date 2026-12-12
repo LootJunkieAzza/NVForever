@@ -2731,7 +2731,8 @@ fn only_the_hit_that_killed_is_the_killing_blow() {
     let mut o = Game::restore(&f.data, world, g.cfg, &old).unwrap();
     assert!(o.is_dead(npc));
     assert_eq!((call(&mut o, KILLING_BLOW_LIMB, &[]), call(&mut o, CAUSE, &[])), (-1.0, -1.0));
-    assert_eq!(call(&mut o, HIT_LOCATION, &[]), 1.0);
+    // The last hit is the one on the corpse (#7374: a corpse's hit is remembered).
+    assert_eq!(call(&mut o, HIT_LOCATION, &[]), 7.0);
 
     // Back from the dead the record is gone: a later death without a hit reads none.
     g.resurrect(npc, false);
