@@ -262,7 +262,8 @@ actor meshes`]:
   NVForever falls back to bone-weight selection (`fnv_actor::first_person::is_arm_bone`,
   `partition_arm_triangles`): triangles of non-cap, non-sleeve skinned shapes whose
   combined vertex weight on arm/hand bones (`Bip01 L/R UpperArm`, `UpArmTwistBone`,
-  `Forearm`, `ForeTwist*`, `Hand*`, `Thumb*`, `Finger*`; observed in
+  `Forearm`, `ForeTwist*`, `Hand*`, `Thumb*`, `Finger*`; observed with
+  `fnvtool nif decode --schema schemas/nif` on `Fallout - Meshes.bsa`, following child links in
   `meshes\characters\_male\skeleton.nif` and `meshes\characters\_1stperson\skeleton.nif`)
   is positive and at least half their total weight are drawn on the first-person arms rig
   (with weights on third-person-only bones such as `Bip01 L/RPauldron` or

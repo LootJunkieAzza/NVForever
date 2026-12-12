@@ -91,8 +91,9 @@ pub fn is_arm_body_part(bp: u16) -> bool {
 /// Whether `name` is an arm or hand bone of the human skeleton: the `Bip01 L UpperArm` and
 /// `Bip01 R UpperArm` branches (upper arm, twist bones, forearm, foretwist, hand, thumb,
 /// fingers), excluding torso, spine, clavicle, pauldron, head, leg, and weapon nodes
-/// [observed: `meshes\characters\_male\skeleton.nif` and
-/// `meshes\characters\_1stperson\skeleton.nif` node hierarchies; design, #3227, #6044].
+/// [observed: `fnvtool nif decode --schema schemas/nif` on `Fallout - Meshes.bsa`,
+/// following child links in `meshes\characters\_male\skeleton.nif` and
+/// `meshes\characters\_1stperson\skeleton.nif`; design, #3227, #6044].
 pub fn is_arm_bone(name: &str) -> bool {
     let s = name.trim().to_ascii_lowercase();
     let Some(rest) = s.strip_prefix("bip01 ") else { return false };
