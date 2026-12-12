@@ -90,8 +90,9 @@ const OK_SETTING: &str = "sOk";
 
 const NUMBERS: [&str; 4] = ["Zero", "One", "Two", "Three"];
 
+/// The title, in the chosen language (`lang/`).
 pub fn title(fame: usize, infamy: usize) -> &'static str {
-    TITLES[fame.min(3)][infamy.min(3)]
+    fnv_util::words::tr(TITLES[fame.min(3)][infamy.min(3)])
 }
 
 /// The description of a title: the game setting `sRepTitlePos<fame>Neg<infamy>Desc`
