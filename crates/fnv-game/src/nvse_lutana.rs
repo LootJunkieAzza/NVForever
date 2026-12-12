@@ -176,10 +176,10 @@ fn services_of(g: &Game, rec: FormId, f: FormId) -> u32 {
 
 /// The aggro radius as it stands for the actor record `rec` ([`ai_record`] of `f`):
 /// LNSetAggroRadius's, else the AI data `f` uses, its template resolved from `f` as
-/// `Game::aggro_radius` resolves it [observed: Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9
-/// + JIP LN 57.30, `w7_s4_01_aggro_radius_and_ally_call_radius`: `VERGSCoyote6REF`
-/// (`0x00157B38`, base `VSpawnTier1CoyoteMed`, template the LVLC `VEncTier1CoyoteMed`)
-/// reads `aggr=1024`, `CrCoyote`'s radius; #7032].
+/// `Game::aggro_radius` resolves it [observed: Fallout: New Vegas 1.4.0.525 with xNVSE
+/// 6.4.9 and JIP LN 57.30, `w7_s4_01_aggro_radius_and_ally_call_radius`:
+/// `VERGSCoyote6REF` (`0x00157B38`, base `VSpawnTier1CoyoteMed`, template the LVLC
+/// `VEncTier1CoyoteMed`) reads `aggr=1024`, `CrCoyote`'s radius; #7032].
 fn aggro_of(g: &Game, rec: FormId, f: FormId) -> u32 {
     g.other.lutana.aggro_radius.get(&rec).copied().unwrap_or_else(|| ai_source(g, f).and_then(|s| g.data.actors.get(&s)).map_or(0, |d| d.aggro_radius))
 }
