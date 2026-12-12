@@ -2623,7 +2623,8 @@ fn follow_volume(
     let in_studio = creator.as_deref().is_some_and(nvf_play::creator::CreatorMenu::in_studio);
     let sky_preset = presets.as_deref().map_or([1.0, 1.0], |t| {
         let v = t.effective_values(in_studio);
-        [v.lighting.resolve(false, sky.sun_elevation()).sky, v.atmosphere.sky_saturation]
+        let sun_elev = sky.sun_elevation();
+        [v.lighting.resolve(false, sun_elev).sky, v.atmosphere.resolve(false, sun_elev).sky_saturation]
     });
     // The live tuning's effective aids on top of the start values (#3032 stage 2e).
     let input = inputs(sky, c, &blended, temporal, sky_preset);

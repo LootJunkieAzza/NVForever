@@ -270,25 +270,31 @@ fn follow_target_lum(
     mut eye: ResMut<EyeCurve>,
     mut curves: ResMut<Assets<AutoExposureCompensationCurve>>,
     mut cameras: Query<&mut AutoExposure>,
-    mut told: Local<(bool, f32, f32, f32)>,
+    mut told: Local<(bool, f32, f32, f32, bool)>,
 ) {
     let hdr = screen.as_deref().and_then(|s| s.graded_hdr()).or_else(|| sky.as_deref().map(|s| s.cinematic().hdr));
     let physical = nvf_assets::authored::physical_pbr();
     let in_studio = creator.as_deref().is_some_and(nvf_play::creator::CreatorMenu::in_studio);
-    let adapt_preset = presets.as_deref().map_or(crate::tone_presets::AdaptationPreset::default(), |t| t.effective_values(in_studio).adaptation);
+    let (interior, sun_elev) = sky.as_deref().map_or((false, 0.0), |s| (s.interior.is_some(), s.sun_elevation()));
+    let adapt_preset = presets.as_deref().map_or(
+        crate::tone_presets::AdaptationSlot::default(),
+        |t| t.effective_adaptation(in_studio, interior, sun_elev),
+    );
     let mut target = sky.as_deref().map_or(BASE_TARGET_LUM, |s| s.cinematic().hdr.v[HDR_TARGET_LUM]);
-    if physical && sky.as_deref().is_some_and(|s| s.interior.is_some()) && target > 0.0 {
+    if physical && interior && target > 0.0 {
         target = target.min(BASE_TARGET_LUM);
     }
     let base_extra = modifier_ev(screen.as_deref().map_or(1.0, |s| s.hdr_ratio(HDR_TARGET_LUM)));
     let extra = if adapt_preset.ev_bias == 0.0 { base_extra } else { base_extra + adapt_preset.ev_bias };
     if (eye.target - target).abs() > 1e-3 || (eye.extra - extra).abs() > 1e-3 || eye.physical != physical || !told.0 {
-        // A modifier's change is logged in quarter-EV steps, not every frame; preset EV bias
-        // changes only on preset selection/reload and is logged separately when non-zero.
+        // Modifier and per-period preset EV changes are logged in quarter-EV steps (and on
+        // exact zero transitions), not every frame of a twilight blend.
         let base_step = (base_extra * 4.0).round() / 4.0;
-        let preset_changed = (adapt_preset.ev_bias - told.3).abs() > 1e-3;
+        let preset_step = (adapt_preset.ev_bias * 4.0).round() / 4.0;
+        let preset_active = adapt_preset.ev_bias != 0.0;
+        let preset_changed = preset_step != told.3 || preset_active != told.4;
         if (eye.target - target).abs() > 1e-3 || !told.0 || base_step != told.1 || preset_changed {
-            if adapt_preset.ev_bias == 0.0 {
+            if !preset_active {
                 info!("eye adaptation: Target LUM {target:.2}, brightens pictures averaging under {:.1} EV, modifiers {base_step:+.2} EV", reference_ev(target));
             } else {
                 info!(
@@ -300,7 +306,8 @@ fn follow_target_lum(
         }
         told.0 = true;
         told.1 = base_step;
-        told.3 = adapt_preset.ev_bias;
+        told.3 = preset_step;
+        told.4 = preset_active;
         eye.target = target;
         eye.extra = extra;
         eye.physical = physical;
