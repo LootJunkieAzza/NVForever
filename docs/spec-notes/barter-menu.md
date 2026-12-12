@@ -136,7 +136,13 @@ screen's height):
   0.0316 and has no exponent, so the page's default 1.5 is used [observed].
 - **Discount** [documented: GECK wiki ShowBarterMenu]: `ShowBarterMenu 50` makes the
   merchant sell at half and buy at one and a half of the normal prices; the parameter is
-  -100 to 100. It is applied after the limits [hypothesis].
+  -100 to 100. It is applied before the limits: the discounted multiplier is then held
+  at or above the item's value when buying and at or below it when selling, so a
+  discount only shows where the skill leaves room [observed by a player, not yet checked
+  by us: report R-GKMZ93AD (#7355) says the original's discount vendors keep prices at
+  or above base value; the log, Julie Farkas's `ShowBarterMenu 40` at Barter 70, does
+  not record the prices shown. An observer check of a discount vendor's Stimpak price at
+  a known Barter skill would settle it].
 - **The merchant's goods and caps** are its merchant container's (the XMRC of its
   reference) [observed: Chet's `VendorContainerChet` holds his stock and two vendor caps
   lists of 300; his own inventory holds a few items and pocket change]. The merchant's

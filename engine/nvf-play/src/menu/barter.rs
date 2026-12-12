@@ -8,8 +8,10 @@
 //!   more [documented: GECK wiki "Barter System Formula", owner export; the four settings'
 //!   values in FalloutNV.esm are the page's defaults, 1.55, -0.45, 0.45, 0.45].
 //! - `ShowBarterMenu <discount>` lowers what the merchant sells at and raises what it
-//!   buys at by that percentage [documented: GECK wiki ShowBarterMenu]; it applies after
-//!   the limits above [hypothesis: the order is not documented].
+//!   buys at by that percentage [documented: GECK wiki ShowBarterMenu]; it applies before
+//!   the limits above, so a discounted item still costs at least its value and a sale
+//!   still fetches at most it [observed by a player, not yet checked by us: report
+//!   R-GKMZ93AD, #7355, Julie Farkas's discount 40 at Barter 70; barter-menu.md §4].
 //! - A weapon's or armour's value falls with its condition: `fItemConditionValueBase + (1
 //!   − base) × fItemConditionValueMult × (condition percent / 10) ^
 //!   fItemConditionValueExp` [documented: GECK wiki "Item Condition And Value"; the
@@ -57,14 +59,16 @@ impl Prices {
         }
     }
 
-    /// What the player pays per unit of value, at this Barter skill and discount.
+    /// What the player pays per unit of value, at this Barter skill and discount: the
+    /// discount first, then the floor of the item's value (#7355).
     pub fn buying(&self, skill: f32, discount: i32) -> f32 {
-        (self.buy_base + skill * self.buy_mult / 100.0).max(1.0) * (1.0 - discount as f32 / 100.0)
+        ((self.buy_base + skill * self.buy_mult / 100.0) * (1.0 - discount as f32 / 100.0)).max(1.0)
     }
 
-    /// What the player is paid per unit of value.
+    /// What the player is paid per unit of value: the discount first, then the ceiling of
+    /// the item's value (#7355).
     pub fn selling(&self, skill: f32, discount: i32) -> f32 {
-        (self.sell_base + skill * self.sell_mult / 100.0).min(1.0) * (1.0 + discount as f32 / 100.0)
+        ((self.sell_base + skill * self.sell_mult / 100.0) * (1.0 + discount as f32 / 100.0)).min(1.0)
     }
 
     /// An item's value at a condition (0 to 1; `None`: an item without condition).
@@ -158,9 +162,26 @@ mod tests {
         assert!((p.selling(15.0, 0) - 0.5175).abs() < 1e-5);
         let generous = Prices { buy_mult: -2.0, sell_mult: 2.0, ..p };
         assert_eq!((generous.buying(100.0, 0), generous.selling(100.0, 0)), (1.0, 1.0));
-        // ShowBarterMenu 50: half the merchant's prices, half again for what it buys.
-        assert!((p.buying(100.0, 50) - 0.55).abs() < 1e-5);
-        assert!((p.selling(100.0, 50) - 1.35).abs() < 1e-5);
+    }
+
+    #[test]
+    fn the_discount_comes_before_the_limits() {
+        let p = Prices::default();
+        // No discount: 1.55 - 0.315 = 1.235 to buy, 0.45 + 0.315 = 0.765 to sell.
+        assert!((p.buying(70.0, 0) - 1.235).abs() < 1e-5);
+        assert!((p.selling(70.0, 0) - 0.765).abs() < 1e-5);
+        // Julie Farkas's discount 40 at Barter 70 (#7355): 1.235 × 0.6 = 0.741 is floored
+        // to the value, so a Stimpak (75) costs 75; 0.765 × 1.4 = 1.071 is capped at it.
+        assert_eq!(p.buying(70.0, 40), 1.0);
+        assert_eq!(price_text(75.0 * p.buying(70.0, 40)), "75");
+        assert_eq!(p.selling(70.0, 40), 1.0);
+        // Where the discounted price stays inside the limits it applies in full:
+        // Barter 0, discount 20: 1.55 × 0.8 = 1.24 to buy, 0.45 × 1.2 = 0.54 to sell.
+        assert!((p.buying(0.0, 20) - 1.24).abs() < 1e-5);
+        assert!((p.selling(0.0, 20) - 0.54).abs() < 1e-5);
+        // A negative discount raises buying and lowers selling past the limits' reach.
+        assert!((p.buying(100.0, -50) - 1.65).abs() < 1e-5);
+        assert!((p.selling(100.0, -50) - 0.45).abs() < 1e-5);
     }
 
     #[test]
