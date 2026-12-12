@@ -900,6 +900,9 @@ fn crit_gib(c: &Combat, parts: &ActorParts, script: Option<&ScriptState>, critic
     }
 }
 
+#[cfg(test)]
+mod corpse_limb_depletion_tests;
+
 /// A hit that may dismember (`crate::dismember`): one that killed the actor, or landed on
 /// its corpse, on a body part. The player is not dismembered.
 pub(crate) fn dismember_check(target: FormId, part: Option<u8>, w: &WeaponStats, r: &HitResult, by: Option<FormId>, point: V3, dir: V3) -> Option<crate::dismember::Check> {
@@ -4070,6 +4073,28 @@ fn blast_entry_ops(g: &mut fnv_game::Game, cause: Option<Cause>, target: FormId)
     (a, t)
 }
 
+/// The damage threshold `target` shows when no hit is under way (the Pip-Boy ITEMS page's
+/// heading, #7385): its armour and DT actor value (`armour_dt`, [`target_armor`]) with its
+/// own Modify Damage Threshold (defender) entries applied by the code a hit uses
+/// (`damage::PerkHooks::dt_defender`), as [`blast_entry_ops`] gathers them for a blast with no
+/// cause: no attacker and no weapon on the entries' tabs, so an entry with no condition on
+/// them counts (Toughness, Sub-Dermal Armor), one with a condition on them does not (Hit the
+/// Deck, which needs an explosive) [design; hypothesis: that the original's Pip-Boy DT counts
+/// the same entries; observed in the record: Sub-Dermal Armor's one entry, point 56, Add 4,
+/// has no condition, #7385].
+fn shown_dt_of(g: &mut fnv_game::Game, target: FormId, armour_dt: f32) -> f32 {
+    use damage::PerkHooks;
+    blast_entry_ops(g, None, target).1.dt_defender(armour_dt)
+}
+
+/// [`shown_dt_of`] in the played world: the DT the Pip-Boy shows for `target`. Without a
+/// script runtime, its armour and DT actor value alone.
+pub(crate) fn shown_dt(c: &Combat, mut script: Option<&mut ScriptState>, sim: &mut SimState, target: FormId) -> f32 {
+    let dt = target_armor(c, script.as_deref_mut(), sim, target).0;
+    let Some(rt) = script.and_then(|s| s.rt.as_mut()) else { return dt };
+    with_world(rt, sim, |rt| shown_dt_of(&mut rt.game, target, dt))
+}
+
 /// [`blast_entry_ops`] in the played world; without a script runtime, none.
 fn blast_perks(script: Option<&mut ScriptState>, sim: &mut SimState, cause: Option<Cause>, target: FormId) -> (damage::EntryOps, damage::EntryOps) {
     let Some(rt) = script.and_then(|s| s.rt.as_mut()) else { return Default::default() };
@@ -5233,6 +5258,15 @@ fn hit_deals_damage(r: Option<&HitResult>, dealt: f32) -> bool {
     dealt > 0.0 && r.is_none_or(|r| !r.immune)
 }
 
+/// Whether a hit landed on an actor already dead with damage to spare: it takes no health
+/// (`immune`), but its whole damage is overkill (`HitResult::overkill`), so a shot through
+/// a corpse still bleeds onto the floor under it, as `world_blood` does for a living
+/// actor [design: #6939's blood-under-corpse; #7398: the zero-damage gate of #6821 had
+/// stopped it]. A shot resisted to nothing leaves no overkill and no blood.
+fn hit_on_corpse(r: Option<&HitResult>) -> bool {
+    r.is_some_and(|r| r.corpse && r.overkill > 0.0)
+}
+
 /// A hit of `damage` (before armour) wears the armour `target` wears in `zone` (§17):
 /// the player's only. Another actor's armour keeps its condition [observed: Cook-Cook's
 /// armour stayed at health 85 and his DT at 13 through 60 hits, and the troopers' and
@@ -5751,6 +5785,10 @@ fn hit_actor_inner(
     let span = info_span!("combat::game_hit").entered();
     let mut r = with_world(rt, sim, |rt| rt.game.hit(target, dealt as f64, info));
     drop(span);
+    if r.corpse {
+        // Keep the result for selection without live events, disarms or HUD feedback.
+        return Some((r, None));
+    }
     let blasted = blast_limbs(rt, sim, target, info, blast, &r);
     r.crippled |= !blasted.is_empty();
     let name = sim.ref_name(Some(&rt.game), target.0).map_or_else(|| target.to_string(), std::borrow::Cow::into_owned);
@@ -5902,6 +5940,9 @@ fn hit_player(rt: &mut crate::script::Runtime, sim: &mut SimState, dealt: f32, i
     stats.player_hits += 1;
     if god_mode() {
         info!("combat: {by} hits the player for {dealt:.1} (god mode: no damage taken)");
+        if rt.game.is_dead(FormId::PLAYER_REF) {
+            return Some(HitResult { immune: true, corpse: true, ..HitResult::default() });
+        }
         // Still a hit: a crippled torso flinches (`player_flinch`).
         let torso_crippled = with_world(rt, sim, |rt| rt.game.is_crippled(FormId::PLAYER_REF, fnv_game::combat::TORSO));
         feedback.player_hits.push(PlayerHit { crippled: false, part_crippled: false, torso_crippled });
@@ -5911,6 +5952,9 @@ fn hit_player(rt: &mut crate::script::Runtime, sim: &mut SimState, dealt: f32, i
     with_world(rt, sim, |rt| hit_effects::apply(&mut rt.game, &mut stats.hit_effects, FormId::PLAYER_REF, effects, info.attacker));
     let limb_before = info.limb.and_then(|l| with_world(rt, sim, |rt| fnv_game::functions::actor_value(&mut rt.game, FormId::PLAYER_REF, l.condition).ok()));
     let mut r = with_world(rt, sim, |rt| rt.game.hit(FormId::PLAYER_REF, dealt as f64, info));
+    if r.corpse {
+        return Some(r);
+    }
     if let Some((before, (code, condition))) = limb_before.zip(r.limb).filter(|(before, (_, after))| before > after) {
         info!("combat: the player's {} takes {:.1}, condition {condition:.1}", limb_name(code), before - condition);
     }
@@ -6790,7 +6834,8 @@ fn actor_attacks(
     grenade_probe.receiver_done(time.elapsed_secs());
     for b in blows.read() {
         // The weapon: its own, else the Fists; a creature's own attack damage in the Fists'
-        // place [design: the Fists' other figures stand in for a creature's].
+        // place [design: the Fists' other figures stand in for a creature's], its critical
+        // damage too, and its blow always whole (no Fists' condition).
         let Some(id) = b.weapon.or(c.fists) else { continue };
         // [design] NPCs carrying an already-modded weapon (e.g. player-modded) apply its
         // weapon-mod stats (`WeaponStats::modded`) even when `npc-weapon-mods` is off;
@@ -6800,12 +6845,18 @@ fn actor_attacks(
         let game_ref = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
         script_weapon_critical_damage(game_ref, id, &mut w);
         script_weapon_on_hit(game_ref, id, &mut w);
+        // A creature's blow: its DATA Damage, and a critical adds it again (2× before
+        // armour), not the Fists' critical damage nor a script's change to it
+        // [observed: issue #7420's capture of 2026-12-11, combat-rules.md §2].
         if let Some(d) = b.creature_damage {
             w.base_damage = d.round() as i32;
+            w.crit_damage = d.round().max(0.0) as u32;
         }
         stats.actor_strikes += 1;
         let mut a = attacker(script.as_deref_mut(), &mut sim, &c.rules, b.attacker, &w, false);
         a.sneaking = sneak_attack(script.as_deref(), b.attacker, false, b.target);
+        // …and no UnarmedDamage actor value [observed: the same capture].
+        a.creature = b.creature_damage.is_some();
         // A person's power attack: × its direction's fDamagePowerAttack…Bonus, as the
         // player's (combat-rules.md §10.1); a creature's deals its usual damage.
         let power = b.anim.filter(|_| b.creature_damage.is_none()).and_then(fnv_combat::melee::PowerDir::of_group).map_or(1.0, |d| d.damage(&c.rules));
@@ -6816,7 +6867,7 @@ fn actor_attacks(
         let bp = (b.target == FormId::PLAYER_REF).then(|| player_body_part(c, &phys, player.as_deref(), b.point)).flatten();
         let located = script.as_ref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.tweaks.npc_melee_part_damage);
         let part = bp.as_ref().filter(|_| located).map_or_else(HitPart::default, BodyPart::hit_part);
-        let h = HitInput { weapon: &w, projectiles: 1, condition: if whole { 1.0 } else { item_condition(&sim, b.attacker, id) }, ammo_effects: &[], part, power };
+        let h = HitInput { weapon: &w, projectiles: 1, condition: if whole || b.creature_damage.is_some() { 1.0 } else { item_condition(&sim, b.attacker, id) }, ammo_effects: &[], part, power };
         if power != 1.0 {
             info!("combat: {}'s power attack {} on {}: damage x{power:.1}", b.attacker, b.anim.unwrap_or("?"), b.target);
         }
@@ -7686,7 +7737,7 @@ fn fly(
         // A blast whose object effect burns sets the grass under it alight
         // (`crate::grass_fire`); not one that threw up water.
         if let (Some(item), Some(g), None) = (x.enchantment, ground.as_ref(), water) {
-            c.fire_landed.push(crate::grass_fire::Landed { point: g.point, item, by: cause.map(|k| k.actor) });
+            c.fire_landed.push(crate::grass_fire::Landed { point: g.point, item: Some(item), by: cause.map(|k| k.actor) });
         }
         if let Some(e) = sfx.as_deref().and_then(|s| s.forms.explosions.get(&id)) {
             for sound in e.sound_1.into_iter().chain(e.sound_2) {
@@ -7980,9 +8031,10 @@ fn fly(
         let shooter = p.by.actor;
         c.marks.push(Mark::at(p.point, 0.3, MarkKind::Impact));
         // A shot that lands on the ground (not on an actor) with a weapon whose object
-        // effect burns sets the grass there alight (`crate::grass_fire`).
-        if let Some(item) = w.enchantment.filter(|_| p.actor.is_none() && !p.by.harmless) {
-            c.fire_landed.push(crate::grass_fire::Landed { point: p.point, item, by: (shooter != FormId(0)).then_some(shooter) });
+        // effect burns sets the grass there alight (`crate::grass_fire`); so does one with
+        // no object effect whose damage Fire Resistance resists (TTW's Flamer).
+        if p.actor.is_none() && !p.by.harmless && (w.enchantment.is_some() || crate::grass_fire::fire_weapon(w.resist.as_deref())) {
+            c.fire_landed.push(crate::grass_fire::Landed { point: p.point, item: w.enchantment, by: (shooter != FormId(0)).then_some(shooter) });
         }
         let bp = p.actor.and_then(|a| body_part(c, &parts, a, p.part)).or_else(|| {
             (p.actor == Some(PLAYER)).then(|| player_body_part(c, &phys, player.as_deref(), p.point)).flatten()
@@ -8178,7 +8230,8 @@ fn fly(
             crit_gib(c, &parts, script.as_deref(), d.critical && !a.sneaking, &mut check);
             dm.checks.push(check);
         }
-        if hit_deals_damage(r.as_ref(), d.dealt) {
+        let deals = hit_deals_damage(r.as_ref(), d.dealt);
+        if deals || hit_on_corpse(r.as_ref()) {
             // Blood on the wall or floor behind or below an organic actor ([`world_blood`]),
             // whatever the weapon's own impact: the struck part's blood impact (a hit on
             // the whole volume of an actor with published parts reads the first part
@@ -8209,6 +8262,8 @@ fn fly(
                     }
                 }
             }
+        }
+        if deals {
             wear_armor(c, &mut sim, &mut stats, target, Zone::of(bp.as_ref()), d.raw);
         }
         match r {
@@ -8674,6 +8729,13 @@ mod tests {
         assert!(!super::hit_deals_damage(Some(&zero), 0.0));
         assert!(!super::hit_deals_damage(None, 0.0));
         assert!(!super::hit_deals_damage(Some(&immune), 10.0));
+        // #7398: a corpse takes no damage but bleeds onto the world behind it.
+        let corpse = HitResult { immune: true, corpse: true, overkill: 10.0, ..HitResult::default() };
+        assert!(!super::hit_deals_damage(Some(&corpse), 0.0));
+        assert!(super::hit_on_corpse(Some(&corpse)));
+        assert!(!super::hit_on_corpse(Some(&HitResult { overkill: 0.0, ..corpse.clone() })));
+        assert!(!super::hit_on_corpse(Some(&immune)));
+        assert!(!super::hit_on_corpse(None));
     }
 
     use super::*;
@@ -9484,6 +9546,21 @@ mod tests {
             assert!(a.is_empty(), "no attacker's perks");
             assert_eq!(t.names(), ["Toughness"]);
             assert!(close(blast_on(&mut g, None, FormId::PLAYER_REF).dealt, 94.0));
+        }
+
+        /// The Pip-Boy's DT (#7385): an unconditioned defender DT entry adds to the armour's,
+        /// one conditioned on the attacker's weapon does not, and a hit with no cause meets
+        /// the same figure.
+        #[test]
+        fn the_shown_dt_counts_the_unconditioned_defender_entries() {
+            let f = fixture();
+            let mut g = game(&f, &[]);
+            assert!(close(shown_dt_of(&mut g, FormId::PLAYER_REF, 3.0), 3.0), "no perks: the armour's DT");
+            let mut g = game(&f, &[DECK, TOUGHNESS]);
+            let shown = shown_dt_of(&mut g, FormId::PLAYER_REF, 0.0);
+            assert!(close(shown, 6.0), "Toughness alone, not Hit the Deck: {shown}");
+            assert!(close(shown_dt_of(&mut g, FormId::PLAYER_REF, 3.0), 9.0));
+            assert!(close(blast_on(&mut g, None, FormId::PLAYER_REF).dt, shown));
         }
 
         #[test]
