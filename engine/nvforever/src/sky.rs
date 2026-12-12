@@ -1600,9 +1600,12 @@ impl SkyState {
 
     /// A colour type now as stored (0..255 per channel, blended on the bytes;
     /// `fnv_world::sky::Weather::color_bytes`), blended across a weather fade, with any
-    /// live session `SetWeatherRGBColor` overrides applied.
+    /// live session `SetWeatherRGBColor` overrides applied. Reads [`Self::real_hour`] so
+    /// gameplay stealth detection and script `GetCurrentSkyColor` queries stay isolated from
+    /// a live tool's temporary time-of-day preview [design, #7524].
     pub fn color_bytes(&self, ty: ColorType) -> [f32; 3] {
-        let of = |w: &Weather| w.color_bytes_with(&self.climate, ty, self.hour, self.weather_visual_overrides.colors.get(&w.form_id));
+        let hour = self.real_hour();
+        let of = |w: &Weather| w.color_bytes_with(&self.climate, ty, hour, self.weather_visual_overrides.colors.get(&w.form_id));
         let cur = of(&self.weather);
         match &self.prev {
             Some(p) => {
@@ -2017,6 +2020,16 @@ impl SkyState {
             return dir;
         }
         sun_direction(&self.climate, self.hour, SUN_SOUTH)
+    }
+
+    /// Direction towards the sun at [`Self::real_hour`], in game axes, so non-visual
+    /// gameplay checks (`detection.rs`) stay isolated from a live tool's temporary
+    /// time-of-day preview [design, #7524].
+    pub fn real_sun_dir_game(&self) -> [f32; 3] {
+        if let Some(dir) = self.codemod_override.as_deref().and_then(|o| o.sun_direction_game) {
+            return dir;
+        }
+        sun_direction(&self.climate, self.real_hour(), SUN_SOUTH)
     }
 
     /// Compass heading of the sun in degrees (0 north, 90 east).
@@ -5513,5 +5526,14 @@ mod tests {
             (rolls_before, rng_before, idx_before, 1),
             "previewing night must not flip VNight gates or advance volatility hour_index"
         );
+
+        // Gameplay stealth detection & `GetCurrentSkyColor` read `real_hour()` during preview.
+        let mut lit = mojave_dawn_sky(12.25);
+        let day_sun_dir = lit.real_sun_dir_game();
+        let day_fog = lit.color_bytes(ColorType::Fog);
+        assert!(lit.set_preview_hour(23.0));
+        assert_eq!(lit.real_sun_dir_game(), day_sun_dir, "real_sun_dir_game stays at real hour");
+        assert_ne!(lit.sun_dir_game(), day_sun_dir, "visual sun_dir_game moves to preview hour");
+        assert_eq!(lit.color_bytes(ColorType::Fog), day_fog, "color_bytes stays at real hour");
     }
 }
