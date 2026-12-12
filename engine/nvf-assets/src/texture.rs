@@ -830,7 +830,7 @@ impl TextureCache {
     /// The handles of the images the cache holds, clamped copies included (remembered
     /// failures hold none), for the GPU ledger ([`GpuLedger`](crate::release::GpuLedger)).
     pub fn handles(&self) -> impl Iterator<Item = &Handle<Image>> {
-        self.map.values().chain(self.clamped.values()).flatten().map(|(h, _)| h)
+        self.map.values().chain(self.clamped.values()).flatten().map(|(h, ..)| h)
     }
 
     /// Drop the textures nothing has used for `keep.secs` ([`KeepLimits`](crate::release::KeepLimits)):
@@ -873,7 +873,7 @@ impl TextureCache {
         let (map, clamped) = (&self.map, &self.clamped);
         let bytes = |(p, usage, clamp): &(String, TextureUsage, bool)| {
             let h = (if *clamp { clamped } else { map }).get(&(p.clone(), *usage));
-            h.and_then(|e| e.as_ref()).and_then(|(h, _)| images.get(h.id())).map_or(0, crate::release::image_bytes)
+            h.and_then(|e| e.as_ref()).and_then(|(h, ..)| images.get(h.id())).map_or(0, crate::release::image_bytes)
         };
         let drop = idle.over_bytes(now, bound, min_age, bytes);
         for ((p, usage, clamp), _) in &drop {
