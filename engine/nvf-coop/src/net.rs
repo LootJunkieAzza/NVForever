@@ -111,7 +111,9 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// lobby settings, carried by [`crate::repl::Effect::Lobby`] (tag 11), not an effect of its own.
 /// 201: the voice lane, an unreliable kind 32 packet ([`crate::voice`]) beside the reliable
 /// stream; an older host drops it as an unknown kind.
-pub const VERSION: u8 = 201;
+/// 203: the host's scene carries the story NPC it waits to talk to and the players not near it
+/// ([`SceneView::waiting`]), which a 198 guest cannot read and would drop the scene for.
+pub const VERSION: u8 = 203;
 
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
@@ -394,13 +396,16 @@ pub struct ClockView {
 /// [`SCENE_MODS_MAX`]; and, while a group is held, the textures its scripts swapped on
 /// references' shapes (`swaps`: reference FormID, shape name, texture path; a
 /// slideshow's slides), at most [`SCENE_SWAPS_MAX`], each string at most
-/// [`SWAP_TEXT_MAX`] bytes.
+/// [`SWAP_TEXT_MAX`] bytes. `waiting`: the story NPC whose talk the host holds until the
+/// players are near, and the ids of the players not near yet (at most [`MAX_GUESTS`]);
+/// each of those is offered a teleport to the host. `None`: the host waits for no one.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SceneView {
     pub locks: u8,
     pub mods: Vec<(u32, f32)>,
     pub worn: Vec<(u32, bool)>,
     pub swaps: Vec<(u32, String, String)>,
+    pub waiting: Option<(u32, Vec<u8>)>,
 }
 
 /// A line one of the host's NPCs is saying, as the host's game has it: the guests say it
@@ -2695,6 +2700,15 @@ pub(crate) fn encode(msg: &Msg) -> Vec<u8> {
                     b.extend_from_slice(s.as_bytes());
                 }
             }
+            match &v.waiting {
+                Some((npc, far)) if *npc != 0 => {
+                    let far = &far[..far.len().min(MAX_GUESTS)];
+                    b.extend_from_slice(&npc.to_le_bytes());
+                    b.push(far.len() as u8);
+                    b.extend_from_slice(far);
+                }
+                _ => b.extend_from_slice(&0u32.to_le_bytes()),
+            }
         }
         Msg::Voice(f) => {
             if let Some(body) = voice::encode(f) {
@@ -2914,7 +2928,17 @@ pub(crate) fn decode(b: &[u8]) -> Option<Msg> {
                 let (shape, texture) = (r.text(SWAP_TEXT_MAX)?, r.text(SWAP_TEXT_MAX)?);
                 swaps.push((on, shape, texture));
             }
-            Msg::Scene(SceneView { locks, mods, worn, swaps })
+            let npc = r.u32()?;
+            let waiting = if npc == 0 {
+                None
+            } else {
+                let n = r.u8()? as usize;
+                if n > MAX_GUESTS {
+                    return None;
+                }
+                Some((npc, r.take(n)?.to_vec()))
+            };
+            Msg::Scene(SceneView { locks, mods, worn, swaps, waiting })
         }
         31 => {
             let (seq, ms) = (r.u32()?, r.u32()?);
@@ -3100,7 +3124,7 @@ mod tests {
     }
 
     fn scene() -> SceneView {
-        SceneView { locks: 0x7F, mods: vec![(0x0101_013B, 0.25), (0x00AB_C101, 3.5)], worn: vec![(0x0100_F3A4, true), (0x0100_6E8F, false)], swaps: vec![(0x0101_38B2, "screen01:0".into(), "textures/slide03.dds".into())] }
+        SceneView { locks: 0x7F, mods: vec![(0x0101_013B, 0.25), (0x00AB_C101, 3.5)], worn: vec![(0x0100_F3A4, true), (0x0100_6E8F, false)], swaps: vec![(0x0101_38B2, "screen01:0".into(), "textures/slide03.dds".into())], waiting: None }
     }
 
     fn pose(reference: u32) -> ActorPose {
@@ -3118,6 +3142,7 @@ mod tests {
             Msg::Clock(ClockView { year: 2281.0, month: 9.0, day: 19.0, hour: 13.25, days_passed: 6.05 }),
             Msg::Scene(SceneView::default()),
             Msg::Scene(scene()),
+            Msg::Scene(SceneView { waiting: Some((0x0100_9E7C, vec![1, 3])), ..scene() }),
             Msg::Lines { seq: 3, lines: Vec::new() },
             Msg::Lines { seq: u32::MAX, lines: vec![line(); LINES_MAX] },
             Msg::Presence { list: LIST_ENABLED, serial: 7, page: 0, pages: 1, refs: Vec::new() },
@@ -3135,6 +3160,24 @@ mod tests {
             assert!(bytes.len() <= 1500, "{} bytes: {msg:?}", bytes.len());
             assert_eq!(decode(&bytes), Some(msg));
         }
+    }
+
+    /// The story wait rides the scene: with it the scene is longer, so a scene cut short
+    /// at it, or naming more far players than a lobby holds, does not parse.
+    #[test]
+    fn a_story_wait_in_the_scene_round_trips_and_is_bounded() {
+        let wait = SceneView { waiting: Some((0x0100_9E7C, vec![1, 2])), ..SceneView::default() };
+        let bytes = encode(&Msg::Scene(wait.clone()));
+        assert_eq!(decode(&bytes), Some(Msg::Scene(wait)));
+        assert!(decode(&bytes[..bytes.len() - 1]).is_none(), "a cut-short wait is no scene");
+        let none = encode(&Msg::Scene(SceneView::default()));
+        assert_eq!(decode(&none), Some(Msg::Scene(SceneView::default())), "no wait: none");
+        let many = SceneView { waiting: Some((7, vec![1; MAX_GUESTS + 3])), ..SceneView::default() };
+        assert_eq!(decode(&encode(&Msg::Scene(many))), Some(Msg::Scene(SceneView { waiting: Some((7, vec![1; MAX_GUESTS])), ..SceneView::default() })), "sent cut to a lobby's size");
+        let mut bad = encode(&Msg::Scene(SceneView { waiting: Some((7, vec![1])), ..SceneView::default() }));
+        let at = bad.len() - 2;
+        bad[at] = (MAX_GUESTS + 1) as u8;
+        assert!(decode(&bad).is_none(), "more far players than a lobby holds");
     }
 
     /// The world's floats must be finite: a message with one that is not does not parse.
