@@ -189,6 +189,25 @@ fn take_ap(script: Option<&mut ScriptState>, sim: &mut SimState, amount: f32) {
     }
 }
 
+/// The hold on the controls bound to B (`ControlHold::pad_back`): on while real time is
+/// on, and after it until the B that left is let go, since a control that acts on its
+/// release (the Pip-Boy) must not follow it [design: as the classic screen's B, issue
+/// #2311]. Its own system, after [`frame`]: `ControlInput` reads the hold, so `frame`
+/// cannot also write it.
+pub(super) fn hold_b(vats: Res<VatsMode>, pads: crate::pad::ActionPads, hold: Option<ResMut<ControlHold>>) {
+    let Some(mut hold) = hold else { return };
+    let b_down = pads.iter().any(|g| g.pressed(GamepadButton::East));
+    let want = held_back(vats.rt.is_some(), hold.pad_back, b_down);
+    if hold.pad_back != want {
+        hold.pad_back = want;
+    }
+}
+
+/// Whether B's controls are held back: real time is `on`, or they `were` and B is still down.
+pub fn held_back(on: bool, were: bool, b_down: bool) -> bool {
+    on || (were && b_down)
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn frame(
     (real, time, state, locks): (Res<Time<Real>>, Res<Time>, Res<State<PlayState>>, Res<ControlLocks>),
@@ -199,7 +218,7 @@ pub(super) fn frame(
     mut phys: ResMut<PhysState>,
     (player, control): (Res<Player>, Res<PlayerControl>),
     input: ControlInput,
-    (mates, mut hold): (Option<Res<SocialMates>>, ResMut<ControlHold>),
+    mates: Option<Res<SocialMates>>,
     mut hud: ResMut<HudMessage>,
     mut sounds: Sounds,
 ) {
@@ -210,13 +229,6 @@ pub(super) fn frame(
     let Some(combat) = combat else { return };
     let playing = *state.get() == PlayState::Playing;
     if v.rt.is_none() {
-        // The controls on B stay held back until the B that left is let go: one that acts
-        // on its release (the Pip-Boy) must not follow it [design: as the classic screen's B,
-        // issue #2311].
-        let b_down = input.pads.iter().any(|g| g.pressed(GamepadButton::East));
-        if hold.pad_back && !b_down {
-            hold.pad_back = false;
-        }
         if !ask || v.phase != Phase::Off {
             return;
         }
@@ -241,7 +253,6 @@ pub(super) fn frame(
         v.style = VatsStyle::RealTime;
         v.preview = Preview::default();
         v.rt = Some(Rt { cost, melee, ..Default::default() });
-        hold.pad_back = true;
         v.stats.entered += 1;
         sounds.play(v, "UIVATSEnter");
         info!(
@@ -489,4 +500,26 @@ mod tests {
         assert_eq!(rt.out[0].rounds, 2);
         assert!(rt.next.is_none() && rt.shown.is_none() && rt.blow.is_none());
     }
+
+    #[test]
+    fn bs_controls_stay_held_back_until_b_is_let_go() {
+        assert!(held_back(true, false, false), "on: held back");
+        assert!(held_back(false, true, true), "left with B: still held while B is down");
+        assert!(!held_back(false, true, false), "B let go: free again");
+        assert!(!held_back(false, false, true), "B outside real time is B");
+    }
+
+    /// The systems' parameters do not conflict (bevy's B0002 is a panic when the system
+    /// is first built, which no other test here does) [observed: the first laptop run,
+    /// `frame` wrote `ControlHold` while its `ControlInput` read it].
+    #[test]
+    fn the_systems_parameters_do_not_conflict() {
+        use bevy::ecs::system::IntoSystem;
+        let mut world = World::new();
+        let mut a = IntoSystem::into_system(frame);
+        a.initialize(&mut world);
+        let mut b = IntoSystem::into_system(hold_b);
+        b.initialize(&mut world);
+    }
+
 }
