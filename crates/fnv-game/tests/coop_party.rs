@@ -453,14 +453,12 @@ fn a_pick_the_host_refuses_leaves_the_guests_choices_as_they_were() {
     let shown = |g: &Game| -> Vec<FormId> { g.dialogue.as_ref().unwrap().choices.iter().map(|c| c.info).collect() };
     let before = shown(&guest);
     let at = before.iter().position(|i| *i == FormId(I_CHAT)).unwrap();
-    for why in [Refusal::Busy] {
-        later(&mut guest);
-        guest.choose(at).unwrap();
-        assert!(shown(&guest).is_empty(), "the list is held while the host answers");
-        guest.party_reply(Reply::refused(why));
-        assert_eq!(shown(&guest), before, "{why:?}: the guest is not left in a talk with no lines");
-        assert!(guest.party.guest.is_some(), "the talk is still open");
-    }
+    later(&mut guest);
+    guest.choose(at).unwrap();
+    assert!(shown(&guest).is_empty(), "the list is held while the host answers");
+    guest.party_reply(Reply::refused(Refusal::Busy));
+    assert_eq!(shown(&guest), before, "the guest is not left in a talk with no lines");
+    assert!(guest.party.guest.is_some(), "the talk is still open");
     assert_eq!(guest.party.notice, Some(Notice::PickRefused(Refusal::Busy)), "the player is told why nothing happened");
     // A pick the host does take is answered as always.
     later(&mut guest);
