@@ -80,14 +80,15 @@ pub enum EventKind {
     ArgUnread { opcode: String, name: String, unit: String, param: usize, got: String, wanted: String },
     /// `SendAssaultAlarm` with a faction parameter (`crate::crime::send_assault_alarm`,
     /// #2926, #7055): the victim, the first of the members near the player that turn
-    /// (none: nobody turns), and how many members of the faction were present and alive
-    /// (anywhere), disabled or deleted, dead. `faction` is none when the parameter reads
-    /// as no form.
+    /// (none: nobody turns), how many members turned (the victim among them), and how many
+    /// members of the faction were present and alive (anywhere), disabled or deleted,
+    /// dead. `faction` is none when the parameter reads as no form.
     AssaultAlarm {
         #[serde(skip_serializing_if = "Option::is_none")]
         caller: Option<FormId>,
         faction: Option<FormId>,
         victim: Option<FormId>,
+        turned: usize,
         alive: usize,
         absent: usize,
         dead: usize,

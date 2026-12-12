@@ -1002,12 +1002,18 @@ fn alarm_on_gang(g: &mut Game) {
     call(g, SEND_ASSAULT_ALARM, Some(STRANGER_REF), &[ArgValue::Value(Value::Ref(0x14)), ArgValue::Value(Value::Ref(GANG))]);
 }
 
-/// The trace's last `assault_alarm` event: (victim, alive, absent, dead).
-fn last_alarm(g: &Game) -> Option<(Option<FormId>, usize, usize, usize)> {
+/// The trace's last `assault_alarm` event, on Gang: (victim, turned, alive, absent, dead).
+fn last_alarm(g: &Game) -> Option<(Option<FormId>, usize, usize, usize, usize)> {
+    last_alarm_on(g, GANG)
+}
+
+/// The trace's last `assault_alarm` event, called by the stranger on `on`: (victim,
+/// turned, alive, absent, dead).
+fn last_alarm_on(g: &Game, on: u32) -> Option<(Option<FormId>, usize, usize, usize, usize)> {
     g.events.iter().rev().find_map(|e| match &e.kind {
-        fnv_game::trace::EventKind::AssaultAlarm { caller, faction, victim, alive, absent, dead } => {
-            assert_eq!((*caller, *faction), (Some(FormId(STRANGER_REF)), Some(FormId(GANG))));
-            Some((*victim, *alive, *absent, *dead))
+        fnv_game::trace::EventKind::AssaultAlarm { caller, faction, victim, turned, alive, absent, dead } => {
+            assert_eq!((*caller, *faction), (Some(FormId(STRANGER_REF)), Some(FormId(on))));
+            Some((*victim, *turned, *alive, *absent, *dead))
         }
         _ => None,
     })
@@ -1025,7 +1031,7 @@ fn an_assault_alarm_on_a_faction_turns_a_member_not_the_caller() {
     assert_eq!(crimes(&mut g), vec![(Kind::Assault, vec![FormId(FIEND_REF)])]);
     assert!(g.crime_enemy(FormId(FIEND_REF)));
     assert!(!g.crime_enemy(FormId(STRANGER_REF)));
-    assert_eq!(last_alarm(&g), Some((Some(FormId(FIEND_REF)), 1, 0, 0)));
+    assert_eq!(last_alarm(&g), Some((Some(FormId(FIEND_REF)), 1, 1, 0, 0)));
 }
 
 /// #2926: with no member present (disabled) or alive, nobody is the victim: no crime, and
@@ -1039,7 +1045,7 @@ fn an_assault_alarm_on_a_faction_with_no_member_turns_nobody() {
     alarm_on_gang(&mut g);
     assert_eq!(crimes(&mut g), vec![]);
     assert!(!g.crime_enemy(FormId(STRANGER_REF)) && !g.crime_enemy(FormId(FIEND_REF)));
-    assert_eq!(last_alarm(&g), Some((None, 0, 1, 0)));
+    assert_eq!(last_alarm(&g), Some((None, 0, 0, 1, 0)));
 
     let mut g = game(&f);
     assert!(g.kill(FormId(FIEND_REF), None));
@@ -1047,7 +1053,7 @@ fn an_assault_alarm_on_a_faction_with_no_member_turns_nobody() {
     alarm_on_gang(&mut g);
     assert_eq!(crimes(&mut g), vec![]);
     assert!(!g.crime_enemy(FormId(STRANGER_REF)));
-    assert_eq!(last_alarm(&g), Some((None, 0, 0, 1)));
+    assert_eq!(last_alarm(&g), Some((None, 0, 0, 0, 1)));
 }
 
 /// The form with no faction keeps the calling actor as the victim (SCPT 0x0002A43C's
@@ -1113,6 +1119,8 @@ fn an_assault_alarm_on_a_faction_turns_the_members_near_the_player_not_an_unload
     assert!(!g.crime_enemy(FormId(LEGIONARY_REF)), "the member in the unloaded cell stays calm");
     assert!(!g.crime_enemy(far), "the member out of reach stays calm");
     assert!(!g.crime_enemy(FormId(STRANGER_REF)));
+    let (victim, turned, ..) = last_alarm_on(&g, LEGION).expect("an assault_alarm event");
+    assert_eq!((victim, turned), (Some(FormId(DECANUS_REF)), 2), "the event counts the two members turned");
 }
 
 /// #7055: a member that ignores crime, the first by FormID, does not take the alarm and
@@ -1140,7 +1148,7 @@ fn an_assault_alarm_on_a_faction_with_no_member_near_turns_nobody_not_the_caller
     alarm_on_gang(&mut g);
     assert_eq!(crimes(&mut g), vec![]);
     assert!(!g.crime_enemy(FormId(STRANGER_REF)) && !g.crime_enemy(FormId(FIEND_REF)));
-    assert_eq!(last_alarm(&g), Some((None, 1, 0, 0)));
+    assert_eq!(last_alarm(&g), Some((None, 0, 1, 0, 0)));
 }
 
 fn restore<'a>(f: &'a Fixture, snap: &fnv_game::game::GameSnapshot) -> Game<'a> {

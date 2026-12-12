@@ -1479,7 +1479,7 @@ pub fn send_assault_alarm(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, St
                 Some(p) => (Some(p.faction), p.victims, p.alive, p.absent, p.dead),
                 None => (None, Vec::new(), 0, 0, 0),
             };
-            g.emit(crate::trace::EventKind::AssaultAlarm { caller, faction, victim: victims.first().copied(), alive, absent, dead });
+            g.emit(crate::trace::EventKind::AssaultAlarm { caller, faction, victim: victims.first().copied(), turned: victims.len(), alive, absent, dead });
             victims
         }
         None => vec![caller.ok_or("no victim")?],
