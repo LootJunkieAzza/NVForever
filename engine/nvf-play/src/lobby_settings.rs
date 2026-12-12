@@ -85,6 +85,8 @@ pub const GUEST_ONLY: &str = "Only a guest's game uses this.";
 pub enum Kind {
     Switch { default: bool },
     Choice { names: &'static [&'static str], default: &'static str },
+    /// Typed text of at most `max` bytes (the co-op username); empty by default.
+    Text { max: usize },
 }
 
 /// A row of the table ([`lobby_rows!`]).
@@ -108,6 +110,7 @@ impl RowSpec {
         match self.kind {
             Kind::Switch { default } => switch_text(default).to_string(),
             Kind::Choice { default, .. } => default.to_string(),
+            Kind::Text { .. } => String::new(),
         }
     }
 
@@ -117,8 +120,22 @@ impl RowSpec {
         match self.kind {
             Kind::Switch { .. } => crate::settings::parse_switch(text).map(|on| switch_text(on).to_string()),
             Kind::Choice { names, .. } => names.iter().find(|n| n.eq_ignore_ascii_case(text.trim())).map(|n| n.to_string()),
+            // Trimmed, as the INI reads it back.
+            Kind::Text { max } => Some(fit_text(text.trim(), max)),
         }
     }
+}
+
+/// `text` without control characters, cut to `max` bytes on a character boundary.
+pub fn fit_text(text: &str, max: usize) -> String {
+    let mut out = String::new();
+    for c in text.chars().filter(|c| !c.is_control()) {
+        if out.len() + c.len_utf8() > max {
+            break;
+        }
+        out.push(c);
+    }
+    out
 }
 
 fn switch_text(on: bool) -> &'static str {
@@ -137,6 +154,9 @@ macro_rules! lobby_rows {
     };
     (@spec own_switch $sec:literal $key:literal $label:literal $note:literal default: $d:tt requires: $r:tt) => {
         RowSpec { key: $key, section: $sec, label: $label, note: $note, requires: &$r, kind: Kind::Switch { default: $d }, personal: true }
+    };
+    (@spec own_text $sec:literal $key:literal $label:literal $note:literal max: $m:tt requires: $r:tt) => {
+        RowSpec { key: $key, section: $sec, label: $label, note: $note, requires: &$r, kind: Kind::Text { max: $m }, personal: true }
     };
     (@spec choice $sec:literal $key:literal $label:literal $note:literal names: $n:tt default: $d:tt requires: $r:tt) => {
         RowSpec { key: $key, section: $sec, label: $label, note: $note, requires: &$r, kind: Kind::Choice { names: &$n, default: $d }, personal: false }
@@ -193,6 +213,13 @@ lobby_rows! {
         }
     }
     "Social" {
+        own_text "username" {
+            label: "Username",
+            note: "Your name in co-op: shown to the host when you ask to join and over your head, whatever your character is called. Empty: your computer's user name.",
+            // The wire's name limit (nvf_coop::net::NAME_MAX).
+            max: 32,
+            requires: []
+        },
         switch "extra-coop-games" {
             label: "Extra co-op games",
             note: "Not used yet: no extra games are in this build, so nothing reads this. The host's choice will count for all.",
@@ -317,7 +344,7 @@ impl LobbySettings {
             .map(|r| {
                 let text = match r.kind {
                     Kind::Switch { .. } => switch_text(self.on_in(rows, r.key, false)).to_string(),
-                    Kind::Choice { .. } => self.raw_in(rows, r.key, false),
+                    Kind::Choice { .. } | Kind::Text { .. } => self.raw_in(rows, r.key, false),
                 };
                 (r.key.to_string(), text)
             })
@@ -507,7 +534,7 @@ pub fn is_on(world: &World, key: &str) -> bool {
 /// then the first requirement that is off.
 pub fn status_of(settings: &LobbySettings, hosting: bool, key: &str) -> Option<&'static str> {
     // The quest sharing answer is a guest's: it does nothing for the host of an open lobby.
-    if hosting && LobbySettings::spec(ROWS, key).is_some_and(|r| r.personal) {
+    if hosting && LobbySettings::spec(ROWS, key).is_some_and(|r| r.personal && !matches!(r.kind, Kind::Text { .. })) {
         return Some(GUEST_ONLY);
     }
     settings.status_in(ROWS, key)
@@ -532,7 +559,7 @@ pub fn views(settings: &LobbySettings, hosting: bool) -> Vec<RowView> {
         .map(|(row, r)| {
             let text = match r.kind {
                 Kind::Switch { .. } => switch_text(settings.on(r.key)).to_string(),
-                Kind::Choice { .. } => settings.choice(r.key),
+                Kind::Choice { .. } | Kind::Text { .. } => settings.choice(r.key),
             };
             RowView { row, text, locked: status_of(settings, hosting, r.key) }
         })
@@ -548,6 +575,8 @@ pub fn pressed(view: &RowView) -> Option<String> {
             let at = names.iter().position(|n| n.eq_ignore_ascii_case(&view.text)).map_or(0, |i| i + 1);
             names[at % names.len()].to_string()
         }
+        // Typed into, not pressed.
+        Kind::Text { .. } => return None,
     })
 }
 
@@ -644,6 +673,9 @@ mod tests {
             }
             if let Kind::Choice { names, default } = r.kind {
                 assert!(names.contains(&default), "{}: the default is one of its names", r.key);
+            }
+            if let Kind::Text { max } = r.kind {
+                assert!(r.personal && max > 0, "{}: a text row is each player's own", r.key);
             }
         }
         let listed: usize = SECTIONS.iter().map(|(_, k)| k.len()).sum();
@@ -820,7 +852,7 @@ mod tests {
         let keys = |h: &str| SECTIONS.iter().find(|(s, _)| *s == h).map(|(_, k)| k.to_vec()).unwrap();
         assert_eq!(keys("Gameplay"), ["friendly-fire", "kill-in-conversation", "difficulty-lock", "coop-ask", "coop-voice-range"]);
         assert_eq!(keys("Progression"), ["quest-sync"]);
-        assert_eq!(keys("Social"), ["extra-coop-games", "party-mode"]);
+        assert_eq!(keys("Social"), ["username", "extra-coop-games", "party-mode"]);
         for r in ROWS {
             assert!(SECTIONS.iter().any(|(h, k)| *h == r.section && k.contains(&r.key)), "{} is under its own section", r.key);
         }
@@ -854,7 +886,9 @@ mod tests {
         let s = LobbySettings::default();
         for v in views(&s, true) {
             let r = &ROWS[v.row];
-            assert_eq!(v.locked, if r.personal { Some(GUEST_ONLY) } else { None }, "{}", r.key);
+            // The username is the host's own name too: only the guest's switch is greyed.
+            let guest_only = r.personal && !matches!(r.kind, Kind::Text { .. });
+            assert_eq!(v.locked, if guest_only { Some(GUEST_ONLY) } else { None }, "{}", r.key);
         }
         assert!(views(&s, false).iter().all(|v| v.locked.is_none()), "before a lobby is open every row is editable");
     }
@@ -866,12 +900,34 @@ mod tests {
         assert_eq!(pressed(&v("1")).as_deref(), Some("0"));
     }
 
-    /// A value other than the row's default: a switch's opposite, a choice's last name.
+    /// A value other than the row's default: a switch's opposite, a choice's last name, a
+    /// typed name.
     fn changed(r: &RowSpec) -> String {
         match r.kind {
             Kind::Switch { default } => switch_text(!default).to_string(),
             Kind::Choice { names, default } => names.iter().find(|n| **n != default).map(|n| n.to_string()).unwrap_or_default(),
+            Kind::Text { .. } => "Courier Six".to_string(),
         }
+    }
+
+    #[test]
+    fn the_username_row_is_typed_text_kept_per_player() {
+        let r = ROWS.iter().find(|r| r.key == "username").unwrap();
+        assert_eq!(r.kind, Kind::Text { max: 32 });
+        assert_eq!(r.default_text(), "");
+        assert_eq!(r.normalize(" Six\u{7} "), Some("Six".into()), "control characters dropped, trimmed");
+        let cut = r.normalize(&"\u{e9}".repeat(40)).unwrap();
+        assert_eq!(cut.len(), 32);
+        let mut s = LobbySettings::default();
+        assert!(s.set_own("username", "Boone"));
+        assert!(!s.host_rows().iter().any(|(k, _)| k == "username"), "the host does not send it");
+        s.set_host(Some(vec![("username".into(), "Host".into())]));
+        assert_eq!(s.choice("username"), "Boone", "a guest keeps its own");
+        assert_eq!(status_of(&s, false, "username"), None, "a guest types its own");
+        assert_eq!(status_of(&LobbySettings::default(), true, "username"), None, "the host of an open lobby too");
+        let v = views(&s, false).into_iter().find(|v| ROWS[v.row].key == "username").unwrap();
+        assert_eq!(v.text, "Boone");
+        assert_eq!(pressed(&v), None, "typed into, not pressed");
     }
 
     #[test]

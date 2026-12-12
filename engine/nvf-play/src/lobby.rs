@@ -220,6 +220,9 @@ enum Sink {
     Password,
     JoinPassword,
     Search,
+    /// A text row of the Lobby menu (its place in [`crate::lobby_settings::ROWS`]): the
+    /// Username.
+    Row(usize),
 }
 
 /// Which screen is up.
@@ -462,6 +465,10 @@ pub struct LobbyScreen {
     lobby_tab: LobbyTab,
     rows: Vec<crate::lobby_settings::RowView>,
     set_ask: Option<(String, String)>,
+    /// The text row being typed into (its place in the table) and its text as typed: kept
+    /// at every change ([`Self::set_ask`]), shown as typed until the box is left.
+    field_row: Option<usize>,
+    field: String,
     /// A change of the wheel's loadout asked for (slot, the emote put in it or None to
     /// empty it), made by [`input`] next frame.
     edit: Option<(usize, Option<usize>)>,
@@ -814,6 +821,15 @@ fn sink(screen: &LobbyScreen, state: &LobbyState) -> Option<Sink> {
         Act::JoinPasswordBox => Some(Sink::JoinPassword),
         Act::SearchBox => Some(Sink::Search),
         Act::CodeBox | Act::Join if typing(screen, state) => Some(Sink::Code),
+        Act::Setting(i) if text_row(i).is_some() => Some(Sink::Row(i)),
+        _ => None,
+    }
+}
+
+/// The most bytes text row `i` of the Lobby menu holds; `None`: it is not a text row.
+fn text_row(i: usize) -> Option<usize> {
+    match crate::lobby_settings::ROWS.get(i)?.kind {
+        crate::lobby_settings::Kind::Text { max } => Some(max),
         _ => None,
     }
 }
@@ -826,15 +842,24 @@ fn text_of(screen: &mut LobbyScreen, to: Sink) -> &mut String {
         Sink::Password => &mut screen.host.password,
         Sink::JoinPassword => &mut screen.join_password,
         Sink::Search => &mut screen.search,
+        Sink::Row(_) => &mut screen.field,
     }
 }
 
 /// Typed characters into `to`: a code or an address (`ip:port`, an IPv6 address in
 /// brackets) in capitals, else any printable text, at most [`MAX_TEXT`] characters.
 fn type_into(screen: &mut LobbyScreen, to: Sink, t: &str) {
+    let row_max = match to {
+        Sink::Row(i) => text_row(i),
+        _ => None,
+    };
     let text = text_of(screen, to);
     for c in t.chars() {
-        if to == Sink::Code {
+        if let Some(max) = row_max {
+            if !c.is_control() && text.len() + c.len_utf8() <= max {
+                text.push(c);
+            }
+        } else if to == Sink::Code {
             if (c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | ':' | '[' | ']')) && text.len() < MAX_TYPED {
                 text.push(c.to_ascii_uppercase());
             }
@@ -852,7 +877,7 @@ fn enter_in(screen: &LobbyScreen, to: Sink) -> Option<Act> {
         Sink::JoinPassword if screen.tab == Tab::Code => Some(Act::Join),
         Sink::JoinPassword => Some(Act::JoinRow),
         Sink::Search => Some(Act::Refresh),
-        Sink::Title | Sink::Password => None,
+        Sink::Title | Sink::Password | Sink::Row(_) => None,
     }
 }
 
@@ -1167,7 +1192,19 @@ fn input(
             }
         }
     }
-    if let Some(to) = sink(&screen, &state) {
+    let to = sink(&screen, &state);
+    // A text row chosen: typed from its kept text; left: shown from the store again.
+    match to {
+        Some(Sink::Row(i)) if screen.field_row != Some(i) => {
+            screen.field = screen.rows.iter().find(|r| r.row == i).map(|r| r.text.clone()).unwrap_or_default();
+            screen.field_row = Some(i);
+        }
+        Some(Sink::Row(_)) => {}
+        _ if screen.field_row.is_some() => screen.field_row = None,
+        _ => {}
+    }
+    let field_before = screen.field.clone();
+    if let Some(to) = to {
         for k in typed.iter().filter(|k| k.state.is_pressed()) {
             match &k.logical_key {
                 Key::Backspace => {
@@ -1186,6 +1223,12 @@ fn input(
         }
     } else if keys.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter, KeyCode::Space]) {
         chosen = list.get(screen.selected).copied();
+    }
+    // A text row typed into: kept at once, as a press keeps a switch.
+    if let Some(Sink::Row(i)) = to {
+        if screen.field != field_before {
+            screen.set_ask = Some((crate::lobby_settings::ROWS[i].key.to_string(), screen.field.clone()));
+        }
     }
     if keys.any_just_pressed([KeyCode::ArrowUp, KeyCode::ArrowLeft]) {
         screen.selected = (screen.selected + list.len() - 1) % list.len();
@@ -1256,6 +1299,8 @@ fn take(screen: &mut LobbyScreen, state: &LobbyState, act: Act, asks: &mut Messa
             screen.lobby_tab = t;
             screen.selected = LobbyTab::ALL.iter().position(|x| *x == t).unwrap_or(0);
         }
+        // A text row is a box: chosen, then typed into.
+        Act::Setting(i) if text_row(i).is_some() => {}
         Act::Setting(i) => match screen.rows.iter().find(|r| r.row == i).filter(|r| r.locked.is_none()).and_then(crate::lobby_settings::pressed) {
             Some(text) => screen.set_ask = Some((crate::lobby_settings::ROWS[i].key.to_string(), text)),
             None => info!("lobby: row {i} cannot be changed here"),
@@ -1615,6 +1660,8 @@ fn row_text(v: &crate::lobby_settings::RowView) -> String {
     let value = match r.kind {
         crate::lobby_settings::Kind::Switch { .. } => on_off(v.text == "1").to_string(),
         crate::lobby_settings::Kind::Choice { .. } => tr_name(&v.text),
+        crate::lobby_settings::Kind::Text { .. } if v.text.trim().is_empty() => tr("(your computer's user name)").to_string(),
+        crate::lobby_settings::Kind::Text { .. } => v.text.clone(),
     };
     format!("{}: {}", tr(r.label), value)
 }
@@ -1663,7 +1710,11 @@ fn option_pieces(v: &mut Vec<Piece>, screen: &LobbyScreen, state: &LobbyState) {
         }
     }
     for r in &rows {
-        if r.locked.is_none() {
+        if r.locked.is_none() && text_row(r.row).is_some() {
+            // A text row is a box; while typed into it shows the text as typed.
+            let typed = (screen.field_row == Some(r.row)).then(|| crate::lobby_settings::RowView { text: screen.field.clone(), ..(*r).clone() });
+            v.push(Input(Act::Setting(r.row), row_text(typed.as_ref().unwrap_or(*r))));
+        } else if r.locked.is_none() {
             v.push(Button(Act::Setting(r.row), row_text(r)));
         } else {
             v.push(Off(row_text(r)));
@@ -2889,8 +2940,31 @@ mod tests {
         assert!(!acts(&host, &state).iter().any(|a| matches!(a, Act::Emotes)));
     }
 
+    /// The Username row: a box chosen and typed into, cut to the wire's name limit.
+    #[test]
+    fn the_username_row_is_a_box_typed_like_the_join_code() {
+        use crate::lobby_settings::{LobbySettings, ROWS};
+        let state = LobbyState::default();
+        let mut screen = opened(Mode::Options);
+        screen.rows = view_of(&LobbySettings::default(), false);
+        screen.lobby_tab = LobbyTab::Social;
+        let name = ROWS.iter().position(|r| r.key == "username").unwrap();
+        screen.selected = acts(&screen, &state).iter().position(|a| *a == Act::Setting(name)).unwrap();
+        assert_eq!(sink(&screen, &state), Some(Sink::Row(name)));
+        // Chosen (A, Enter or a click): nothing is asked, the box takes the typing.
+        run_take(&mut screen, &state, &[Act::Setting(name)]);
+        assert_eq!(screen.set_ask, None);
+        screen.field_row = Some(name);
+        type_into(&mut screen, Sink::Row(name), "Six\u{7}");
+        assert_eq!(screen.field, "Six");
+        assert!(pieces(&screen, &state).contains(&Piece::Input(Act::Setting(name), "Username: Six".into())));
+        type_into(&mut screen, Sink::Row(name), &"\u{e9}".repeat(40));
+        assert!(screen.field.len() <= 32 && screen.field.len() >= 31, "cut to the wire's name limit");
+        assert_eq!(enter_in(&screen, Sink::Row(name)), None, "Enter moves on");
+    }
+
     /// The menu's three tabs and what is on each, for the host (everything editable but the
-    /// guest's own switch) and for a guest (only its progression switch and its emotes).
+    /// guest's own switch) and for a guest (only its progression switch, its emotes and its username).
     #[test]
     fn mute_is_a_button_per_other_player_on_the_social_tab() {
         use crate::coop_mates::{Mate, SocialMates};
@@ -2971,7 +3045,9 @@ mod tests {
         run_take(&mut host, &state, &[tabs[2]]);
         let list = acts(&host, &state);
         assert!(list.contains(&Act::Emotes));
-        assert_eq!(list.into_iter().map(key).filter(|k| !k.is_empty()).collect::<Vec<_>>(), ["extra-coop-games", "party-mode"]);
+        assert_eq!(list.into_iter().map(key).filter(|k| !k.is_empty()).collect::<Vec<_>>(), ["username", "extra-coop-games", "party-mode"]);
+        let name = ROWS.iter().position(|r| r.key == "username").unwrap();
+        assert!(pieces(&host, &state).contains(&Piece::Input(Act::Setting(name), "Username: (your computer's user name)".into())));
         // A press asks for the row turned over; the store keeps it next frame.
         let games = ROWS.iter().position(|r| r.key == "extra-coop-games").unwrap();
         run_take(&mut host, &state, &[Act::Setting(games)]);
@@ -2998,7 +3074,8 @@ mod tests {
         run_take(&mut guest, &gs, &[Act::Back]);
         assert!(!guest.lines && guest.mode == Some(Mode::Options));
         run_take(&mut guest, &gs, &[tabs[2]]);
-        assert_eq!(acts(&guest, &gs), [tabs.clone(), vec![Act::Emotes, Act::Back]].concat(), "Social: Emotes only; the games options are the host's");
+        let name = ROWS.iter().position(|r| r.key == "username").unwrap();
+        assert_eq!(acts(&guest, &gs), [tabs.clone(), vec![Act::Emotes, Act::Setting(name), Act::Back]].concat(), "Social: Emotes and the username; the games options are the host's");
         let p = pieces(&guest, &gs);
         assert!(p.contains(&Piece::Off("Extra co-op games: On".into())));
         assert!(fits(&p));
