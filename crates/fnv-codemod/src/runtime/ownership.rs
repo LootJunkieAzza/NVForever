@@ -21,6 +21,7 @@ use crate::phase2b1::{Phase2b1Action, Phase2b1Command, Phase2b1Host};
 use crate::phase2c::{Phase2cAction, Phase2cCommand, Phase2cHost};
 use crate::phase2c1::{Phase2c1Action, Phase2c1Command, Phase2c1Host};
 use crate::phase2d::{Phase2dAction, Phase2dCommand, Phase2dHost};
+use crate::phase3_1_world::Phase3_1AssetsHost;
 use crate::phase3a::{ModRateLimiter, Phase3aAction, Phase3aCommand, Phase3aHost};
 use crate::phase3b::{Phase3bAction, Phase3bCommand, Phase3bHost};
 use crate::phase3c::{Phase3cAction, Phase3cCommand, Phase3cHost};
@@ -230,6 +231,7 @@ pub struct ScopeState {
     phase3e: Option<Arc<dyn Phase3eHost>>,
     phase3f: Option<Arc<dyn Phase3fHost>>,
     phase3h: Option<Arc<dyn Phase3hHost>>,
+    phase3_1_assets: Option<Arc<dyn Phase3_1AssetsHost>>,
     committed_sim_agent_keys: BTreeMap<OwnerScope, BTreeMap<HandleToken, String>>,
     committed_reverb_layers: BTreeMap<OwnerScope, BTreeSet<String>>,
     interop: InteropRegistry,
@@ -263,6 +265,7 @@ impl ScopeState {
             phase3e: None,
             phase3f: None,
             phase3h: None,
+            phase3_1_assets: None,
             committed_sim_agent_keys: BTreeMap::new(),
             committed_reverb_layers: BTreeMap::new(),
             interop: InteropRegistry::default(),
@@ -332,6 +335,10 @@ impl ScopeState {
         self.phase3b = Some(host);
     }
 
+    pub(super) fn phase3b(&self) -> Option<Arc<dyn Phase3bHost>> {
+        self.phase3b.clone()
+    }
+
     pub(super) fn set_phase3c(&mut self, host: Arc<dyn Phase3cHost>) {
         self.phase3c = Some(host);
     }
@@ -358,6 +365,25 @@ impl ScopeState {
         self.phase3h
             .as_ref()
             .map_or_else(Vec::new, |h| h.drain_events())
+    }
+
+    pub(super) fn set_phase3_1_assets(&mut self, host: Arc<dyn Phase3_1AssetsHost>) {
+        self.phase3_1_assets = Some(host);
+    }
+
+    pub(super) fn phase3_1_assets(&self) -> Option<Arc<dyn Phase3_1AssetsHost>> {
+        self.phase3_1_assets.clone()
+    }
+
+    pub(super) fn drain_phase3_1_events(&self) -> Vec<crate::phase3_1_world::ExtensionEvent> {
+        let mut out = self
+            .phase3_1_assets
+            .as_ref()
+            .map_or_else(Vec::new, |h| h.drain_events());
+        if let Some(p3b) = &self.phase3b {
+            out.extend(p3b.drain_v031_events());
+        }
+        out
     }
 
     pub(super) fn get_active_reverb_zone(&self) -> Option<ActiveReverbInfo> {
@@ -854,6 +880,29 @@ impl ScopeState {
         self.interop.drain_pending_topics()
     }
 
+    pub(super) fn shader_budget(&self) -> crate::phase3c::ShaderBudget {
+        self.phase3c.as_deref().map(|host| host.shader_budget()).unwrap_or_default()
+    }
+
+    pub(super) fn has_effective_post_shader(
+        &self,
+        owner: &OwnerScope,
+        mod_id: &str,
+        shader_key: &str,
+    ) -> bool {
+        let tx = self.open.get(owner);
+        if tx.is_some_and(|t| t.staged_post_shaders.values().any(|k| k == shader_key)) {
+            return true;
+        }
+        if let Some(tok) = self
+            .phase3c
+            .as_deref()
+            .and_then(|h| h.post_shader_token(mod_id, shader_key))
+        {
+            return !tx.is_some_and(|t| t.staged_removed_post_shaders.contains(&tok));
+        }
+        false
+    }
 
     pub(super) fn has_effective_render_camera(
         &self,
@@ -2159,6 +2208,9 @@ impl ScopeState {
         self.committed_reverb_layers.remove(owner);
         if let Some(phase3h) = &self.phase3h {
             phase3h.apply_actions(&[Phase3hAction::Scope(event)]);
+        }
+        if let Some(assets) = &self.phase3_1_assets {
+            assets.retire_owner(owner);
         }
         self.rate_limiter.remove_mod(&owner.mod_id);
         if owner.tier == TierKind::Gameplay {

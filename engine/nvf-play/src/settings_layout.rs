@@ -7,7 +7,7 @@
 //! **Eight tabs, the original's four categories first** [design: #1953; the original's
 //! Settings opens Gameplay, Display, Audio and Controls, observed in the original's pause
 //! menu, 2026-11-09; the owner's menu overhaul, 2026-11-15]: Gameplay, Display, Audio,
-//! Controls, then Graphics, NVF Features, Tweaks and Debug ([`TAB_ORDER`]). Each tab lists
+//! Controls, then Graphics, NVF Features, Tweaks, Debug and Code Mods ([`TAB_ORDER`]). Each tab lists
 //! its [`SECTIONS`] in order, each a **category**: a heading the player can open and close,
 //! an empty line after each open one ([`ResolvedLayout::tab_entries`]).
 //!
@@ -21,7 +21,7 @@
 //!
 //! **A row the table does not name** stays under the group it registered with, used as its
 //! tab with no heading, after the tab's named rows, in registry order; a group that is
-//! none of the tabs becomes a tab of its own after Debug ([`resolve_layout`]). The engine's
+//! none of the tabs becomes a tab of its own after Code Mods ([`resolve_layout`]). The engine's
 //! own rows are all named (a test keeps it so); the fallback is for what a later change
 //! adds before it places its row.
 //!
@@ -46,11 +46,11 @@ pub use nvf_settings_layout::*;
 use crate::settings::Setting;
 
 #[cfg(test)]
-pub const DESKTOP_TAB_ORDER: [&str; 8] = nvf_settings_layout::TAB_ORDER;
+pub const DESKTOP_TAB_ORDER: [&str; 9] = nvf_settings_layout::TAB_ORDER;
 #[cfg(target_os = "android")]
-pub const TAB_ORDER: [&str; 9] = MOBILE_TAB_ORDER;
+pub const TAB_ORDER: [&str; 10] = MOBILE_TAB_ORDER;
 #[cfg(not(target_os = "android"))]
-pub const TAB_ORDER: [&str; 8] = nvf_settings_layout::TAB_ORDER;
+pub const TAB_ORDER: [&str; 9] = nvf_settings_layout::TAB_ORDER;
 
 /// One line of a section: a registered row (its index in the registry) or a Controls row
 /// (its name after [`CONTROL_PREFIX`]).
@@ -585,6 +585,19 @@ mod shared_table_tests {
         ("god-mode", "Debug"),
         ("navmesh", "Debug"),
         ("terrain-wireframe", "Debug"),
+        ("codemod-asset-budget", "Code Mods"),
+        ("codemod-legacy-gltf-import", "Code Mods"),
+        ("codemod-gltf-max-texture-dim", "Code Mods"),
+        ("codemod-gltf-max-file-mb", "Code Mods"),
+        ("codemod-gltf-max-texture-mb", "Code Mods"),
+        ("codemod-gltf-max-textures", "Code Mods"),
+        ("codemod-gltf-max-nodes", "Code Mods"),
+        ("codemod-gltf-max-vertices", "Code Mods"),
+        ("codemod-gltf-max-keyframes", "Code Mods"),
+        ("codemod-shader-max-loops", "Code Mods"),
+        ("codemod-shader-max-textures", "Code Mods"),
+        ("codemod-shader-max-statements", "Code Mods"),
+        ("codemod-shader-max-expressions", "Code Mods"),
         ("send-reports", "Reports"),
         ("reports-delete", "Reports"),
         ("coop", "Gameplay"),
@@ -842,7 +855,7 @@ mod shared_table_tests {
         let list = registry(&[("difficulty", "Gameplay"), ("hud-scale-v2", "Display"), ("touch-dialogue", "Gameplay"), ("controller-ads-v1", "Controller")]);
         let at = |k: &str| list.iter().position(|s| s.key == k).unwrap();
         let l = super::resolve_desktop_layout(&list);
-        assert_eq!(l.tab_names()[..8], DESKTOP_TAB_ORDER);
+        assert_eq!(l.tab_names()[..DESKTOP_TAB_ORDER.len()], DESKTOP_TAB_ORDER);
         // None of the Android-only keys are named by desktop SECTIONS; they remain unnamed.
         assert_eq!(l.unnamed(), 3);
         assert_eq!(l.placement_of(at("hud-scale-v2")), Some(Placement::tab("Display")));
@@ -976,7 +989,7 @@ mod shared_table_tests {
         let list = registry(&[("difficulty", "Gameplay"), ("new-switch", "Gameplay"), ("odd-sound", "Sound"), ("x1", "Mods"), ("volume-master", "Sound"), ("x2", "Extras"), ("x3", "Mods")]);
         let l = resolve_layout(&list);
         // After Debug, in the order the groups first appear in the registry; Sound is not Audio.
-        assert_eq!(l.tab_names()[8..], ["Sound", "Mods", "Extras"]);
+        assert_eq!(l.tab_names()[TAB_ORDER.len()..], ["Sound", "Mods", "Extras"]);
         assert_eq!(keys(&list, &l, "Gameplay"), ["[Game]", "difficulty", "", "new-switch"]);
         assert_eq!(keys(&list, &l, "Sound"), ["odd-sound"]);
         assert_eq!(keys(&list, &l, "Audio"), ["[Volume]", "volume-master"]);
@@ -1332,7 +1345,7 @@ mod android_profile_tests {
         let list = registry(&[("difficulty", "Gameplay"), ("new-switch", "Gameplay"), ("odd-sound", "Sound"), ("x1", "Mods"), ("volume-master", "Sound"), ("x2", "Extras"), ("x3", "Mods")]);
         let l = resolve_layout(&list);
         // After Debug, in the order the groups first appear in the registry; Sound is not Audio.
-        assert_eq!(l.tab_names()[8..], ["Sound", "Mods", "Extras"]);
+        assert_eq!(l.tab_names()[TAB_ORDER.len()..], ["Sound", "Mods", "Extras"]);
         assert_eq!(keys(&list, &l, "Gameplay"), ["[Game]", "difficulty", "", "new-switch"]);
         assert_eq!(keys(&list, &l, "Sound"), ["odd-sound"]);
         assert_eq!(keys(&list, &l, "Audio"), ["[Volume]", "volume-master"]);
@@ -1472,7 +1485,7 @@ mod android_profile_tests {
             }
         }
         assert_eq!(before, list.iter().map(|s| (s.key, s.group, s.label, s.note)).collect::<Vec<_>>());
-        assert_eq!(resolve_desktop_layout(&list).tab_names()[..8], DESKTOP_TAB_ORDER);
+        assert_eq!(resolve_desktop_layout(&list).tab_names()[..DESKTOP_TAB_ORDER.len()], DESKTOP_TAB_ORDER);
     }
 
     #[test]
