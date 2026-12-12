@@ -49,6 +49,14 @@ pub enum AiPhase {
     There,
     /// In the area of a Sandbox package: what it does there.
     Sandbox(SandboxPhase),
+    /// A Flee Not Combat package has a threat within its distance: the actor runs from it,
+    /// or stands at the package's location facing it. The original runs a flee package of
+    /// its own then, read as IsFleeing 1, GetCurrentAIPackage 10 FLEE and
+    /// GetCurrentAIProcedure 16 FLEE (`functions::ai_state`) [observed: issue #7392's
+    /// capture, 2026-12-11, VMS49StaceyREF on VMS49ChaseePackage (0x0014EB37) fleeing
+    /// VMS49MaxREF: runtime package 0xFF00130B, 10 / 16 / IsFleeing 1 on 160 of 160
+    /// samples; docs/spec-notes/packages.md §4].
+    Fleeing,
 }
 
 /// What a sandboxing actor does ([`AiPhase::Sandbox`]).
@@ -566,6 +574,15 @@ impl<'a> Game<'a> {
             return false;
         }
         self.extra.get_mut(&actor).is_some_and(|e| std::mem::take(&mut e.ai_reset))
+    }
+
+    /// `actor` runs from a threat under its Flee Not Combat package ([`AiPhase::Fleeing`]),
+    /// out of combat: IsFleeing reads 1, and GetCurrentAIPackage and GetCurrentAIProcedure
+    /// read FLEE (10 and 16) [observed: issue #7392's capture].
+    pub fn flees_by_package(&self, actor: FormId) -> bool {
+        self.extra.get(&actor).is_some_and(|e| {
+            e.ai_phase == Some(AiPhase::Fleeing) && e.current_package.and_then(|p| self.package_def(&p)).is_some_and(|d| d.ty == crate::package::PackageType::FleeNotCombat)
+        })
     }
 
     /// The layer that carries packages out tells what `actor` does within its package

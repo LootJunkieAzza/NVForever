@@ -678,7 +678,13 @@ the player). No new run is planned for it in this round.
 follows these samples: GetIsAlerted is SetAlert's alone (0 in a fight); an actor in Combat
 or Lost keeps the target it fought as GetCombatTarget while it is out of sight; Lost reads
 procedure COMBAT 13 and package type COMBAT 5, no longer SEARCH 36 / SEARCH_FOR_ATTACKER 29.
-Alert alone (never fought) still reads SEARCH, uncaptured. How long the target is kept is
+Alert alone (never fought) read SEARCH until a capture settled it (#7391, 2026-12-11): a
+spawned LvlFiendGun brought to a never-detected Alert (ForceActorDetectionValue -10,
+GetPCDetectionState 1, GetDetected player 0, IsInCombat 1) and searching until the Alert
+ran out about 11 s later read package 5 COMBAT and procedure 13 COMBAT throughout, a
+run-time 0xFF… package, never 29 or 36 (a brief bark aside, 6 / 4) [observed: Fallout: New
+Vegas 1.4.0.525 + xNVSE 6.4.9 + JIP LN 57.30]. Alert now reads COMBAT 5 / 13 as Combat and
+Lost do. How long the target is kept is
 our own rule (until it dies or is forgotten, StopCombat or Normal) [design]; the original's
 is the open question of #2010 and observer check 6.
 
