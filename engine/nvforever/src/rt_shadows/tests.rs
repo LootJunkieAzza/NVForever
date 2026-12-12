@@ -948,7 +948,7 @@ fn the_door_check_counts_the_opened_leaves() {
 
 /// The bounce light's results are not changed by slice S2: its kernel's three ray queries (the
 /// gather, the near triangles', and the one shadow-ray window that the lamps' shadow rays and the
-/// library's window mode's rays towards the sun share since #7336, `clear_window`)
+/// exterior window's rays towards the sun share since #7336, `clear_window`)
 /// still meet every instance (mask 0xff) of
 /// its own one-instance structure, which the effects never build into or mask.
 #[test]

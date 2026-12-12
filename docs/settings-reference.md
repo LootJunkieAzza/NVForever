@@ -1897,21 +1897,39 @@ below cover them all.
 
 ### `rt-bounce-light`: Ray-traced bounce light
 
-- On the page: On: lamp and Pip-Boy light bounce around rooms. Needs ray tracing. Takes effect
-  at the next start.
-- In full: Indoors, each room's bounce light is solved on the GPU by ray tracing under its
+- On the page: On: light bounces around rooms; outdoors only with its own row on (not with
+  Physical lighting yet). Needs ray tracing. Takes effect at the next start.
+- In full: Lamp and Pip-Boy light bounce around rooms. Indoors, each room's bounce light is
+  solved on the GPU by ray tracing under its
   loading screen (the screen waits for it up to 1.5 s, else the visit keeps the stock
   light), and a lamp switched, moved or recoloured, or the Pip-Boy light, lights the room
-  again in play. Needs a GPU and driver
+  again in play. Outdoors, with Bounce light outdoors on, a grid around the camera measures
+  how much of the sky each spot sees and takes the sky's light away where it is hidden
+  (alleys, porches, under roofs); not under Physical lighting yet. Needs a GPU and driver
   with ray queries; on one without them, or short of a limit, the run keeps the stock light
   and the row says the reason for the rest of the run (nothing is saved of it): while on it
   can still be turned off, and once off it is greyed, so it cannot be turned on again on that
-  GPU (the same for the other two rows). Under Physical lighting it acts
+  GPU (the same for the other three rows). Under Physical lighting it acts
   with Reflections on authored materials on or off, and leaves a pack's reflections as they
   are; with them on, in a view with the reflection cube a NIF surface that is not an authored
   material gets no indirect light under Physical lighting, hence no bounce either. Read at the start. Off by default and in every preset; the original has no bounce light.
 - Command-line switches: `--graphics-only` (`rt-bounce-light`)
 - More: docs/design/rtgi-entry.md, docs/design/rtgi-live.md, docs/design/rtgi-volume.md
+- Registered in `engine/nvforever/src/rt_settings.rs`
+
+### `rt-bounce-light-outdoors`: Bounce light outdoors
+
+- On the page: On: alleys, porches and spots under roofs get less of the sky's light. Not
+  with Physical lighting yet. Takes effect at the next start.
+- In full: The exterior part of Ray-traced bounce light, opt-in: off by default and in every
+  preset, and turning Ray-traced bounce light on leaves it off until it is turned on here
+  (owner decision 2026-12-11 on #4992); off, the bounce light acts indoors only. Greyed while
+  Ray-traced bounce light is off, while Physical lighting is on (its light loop keeps the sky's own light
+  outdoors, so the grid is not run there), and with the reason when the device refused it in
+  this run (while off: an On row can still be turned off). Read at the start.
+- Command-line switches: `--graphics-only` (`rt-bounce-light-outdoors` turns it on, with
+  `rt-bounce-light`; the older `no-rt-bounce-light-outdoors` is still taken and changes nothing)
+- More: docs/design/rtgi-volume.md "The exterior window"
 - Registered in `engine/nvforever/src/rt_settings.rs`
 
 ### `rt-bounce-look`: Bounce light look

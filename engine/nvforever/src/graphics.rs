@@ -286,6 +286,9 @@ pub struct Graphics {
     /// The ray-traced bounce light (rt_settings.rs; off in every preset, fixed at the start)
     /// [design, #3009].
     pub rt_bounce_light: bool,
+    /// Its exterior part (off in every preset, and not turned on with the bounce light: opt-in)
+    /// [design, #3009; owner decision 2026-12-11 on #4992: outdoor bounce light is opt-in].
+    pub rt_bounce_outdoors: bool,
     /// Its look (Faithful in every preset) [design, #3009].
     pub rt_bounce_look: crate::rt_settings::Look,
     /// The ray-traced lamp shadows (off in every preset) [design, #3009].
@@ -301,7 +304,7 @@ pub const AUTHORED_REFLECTIONS_KEY: &str = "authored-reflections";
 /// The keys of `--graphics-only`: the settings page's switches and the anti-aliasing,
 /// shadow-filter, full-detail, distant-object, cloud-level and bounce-look choices that are not
 /// vanilla's, in the order of [`Graphics::describe`].
-pub const KEYS: [&str; 39] = [
+pub const KEYS: [&str; 40] = [
     "ambient-occlusion",
     "fine-shadows",
     "bloom",
@@ -338,6 +341,7 @@ pub const KEYS: [&str; 39] = [
     "ssgi",
     "distant-lights",
     "rt-bounce-light",
+    "rt-bounce-light-outdoors",
     "rt-bounce-look-softer",
     "rt-bounce-look-pronounced",
     "rt-lamp-shadows",
@@ -427,7 +431,11 @@ impl Graphics {
             // Off in every preset: a prototype of our own [design, #3032 stage 3].
             volumetric_light: false,
             // Off in every preset: additions of our own that need ray tracing [design, #3009].
+            // The outdoors row too, and turning the bounce light on leaves it off until the
+            // player turns it on [owner decision 2026-12-11 on #4992: outdoor bounce light is
+            // opt-in].
             rt_bounce_light: false,
+            rt_bounce_outdoors: false,
             rt_bounce_look: crate::rt_settings::Look::Faithful,
             rt_lamp_shadows: false,
         }
@@ -467,6 +475,7 @@ impl Graphics {
             "distant-lights" => &mut self.distant_lights,
             "volumetric-light" => &mut self.volumetric_light,
             crate::rt_settings::BOUNCE_KEY => &mut self.rt_bounce_light,
+            crate::rt_settings::OUTDOORS_KEY => &mut self.rt_bounce_outdoors,
             crate::rt_settings::LAMP_SHADOWS_KEY => &mut self.rt_lamp_shadows,
             _ => return None,
         })
@@ -504,11 +513,13 @@ impl Graphics {
                 "no-water-mirror" => g.water_mirror = false,
                 "no-authored-materials" => g.authored_materials = false,
                 "no-authored-reflections" => g.authored_reflections = false,
+                // Off already (opt-in since 2026-12-11); still taken, so older command lines run.
+                "no-rt-bounce-light-outdoors" => g.rt_bounce_outdoors = false,
                 "rt-bounce-look-softer" => g.rt_bounce_look = crate::rt_settings::Look::Softer,
                 "rt-bounce-look-pronounced" => g.rt_bounce_look = crate::rt_settings::Look::Pronounced,
                 _ => match g.switch(k) {
                     Some(on) => *on = true,
-                    None => return Err(format!("--graphics-only {k}: expected one of {}, no-glow, no-eye-adaptation, no-neon-glow, no-water-mirror, no-authored-materials, no-authored-reflections", KEYS.join(", "))),
+                    None => return Err(format!("--graphics-only {k}: expected one of {}, no-glow, no-eye-adaptation, no-neon-glow, no-water-mirror, no-authored-materials, no-authored-reflections, no-rt-bounce-light-outdoors", KEYS.join(", "))),
                 },
             }
         }
@@ -556,6 +567,7 @@ impl Graphics {
             (self.ssgi, "screen-space global illumination"),
             (self.distant_lights, "distant lights"),
             (self.rt_bounce_light, "ray-traced bounce light"),
+            (self.rt_bounce_light && self.rt_bounce_outdoors, "ray-traced bounce light outdoors"),
             // The look and the lamp shadows need the bounce light (rt_settings.rs `Choice::any`).
             (self.rt_bounce_light && self.rt_bounce_look != crate::rt_settings::Look::Faithful, self.rt_bounce_look.describe()),
             (self.rt_bounce_light && self.rt_lamp_shadows, "ray-traced lamp shadows"),
