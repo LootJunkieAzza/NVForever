@@ -948,7 +948,9 @@ Gameplay, Progression and Social tabs (the pause menu's Lobby entry, between Co-
   card's work unchanged, and 152 to 264 in Goodsprings, on the reference machine at 1080p.
   The copy is bit for bit, so the picture is unchanged. It is off by default (experimental);
   when it is on, the trade is up to one frame more input delay. It is off while Frame
-  generation or Latency reduction is on, and its rows grey then. Desktop only. Not in the
+  generation or Latency reduction is on, and its rows grey then. It is also skipped while
+  the window shows frames without vertical sync (Display sync off), where there is no wait
+  for it to hide; the log says so. Desktop only. Not in the
   original.
 - Command-line switches: none (`NVF_TEST_DEFERRED_PRESENT` is a test aid)
 - More: docs/spec-notes/deferred-present.md

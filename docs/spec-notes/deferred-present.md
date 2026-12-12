@@ -58,6 +58,14 @@ the same frame after the copy change (`target/bench/window-on-2.png`, `window-of
   (Reflex/Anti-Lag) is on: its markers describe the render thread's own present, which this
   path does not make. Both are guards in code and greyed rows (`nvf-settings-layout`
   `NEEDS`/`NEEDS_CHOICE`).
+- Bypassed while the primary window presents without vsync (`AutoNoVsync`, `Immediate`,
+  `Mailbox`; Display sync off), even with the row on: there `acquire()` does not wait for a
+  vertical blank, so the presenter hides little and adds a full-screen copy and a hand-over
+  between threads [hypothesis: #6865's reasoning, not yet measured. The §3 numbers were taken
+  with `AutoNoVsync` through the test aid and showed a gain, so the bypass needs an A/B on a
+  real machine under both kinds of mode]. `NVF_TEST_DEFERRED_PRESENT=1`/`=0` still wins over
+  the bypass, and latency reduction over the aid [design: #6865]. The log names the path
+  taken and why, at start-up and on each change (`decide` in the code, with its tests).
 - The second window of split screen keeps Bevy's path; one presenter per window is not built.
 - Desktop only: the Android loading screen presents the window itself and would not draw while
   the window is deferred, so the aid and its row are not built into the Android game.
