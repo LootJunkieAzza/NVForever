@@ -3299,6 +3299,7 @@ fn follow_npcs(
     (sfx, listener, mut sounds, mut sim, loc, second): (Option<Res<Sfx>>, Option<Res<Player>>, MessageWriter<PlaySound>, Option<ResMut<nvf_play::sim::SimState>>, Option<Res<Location>>, Option<Res<SecondListener>>),
     solo: Option<Res<nvf_play::save::SoloBase>>,
     mut knocked: Local<HashSet<u32>>,
+    mut stray: Local<HashMap<u32, f32>>,
     mut streamed_since: Local<Option<f32>>,
 ) {
     let now = time.elapsed_secs();
@@ -3605,16 +3606,24 @@ fn follow_npcs(
     // game's own clock would get it up after its time), and getting up when the host's
     // does; `knockouts.rs` draws the fall and the get-up from the game's knockout.
     knocked.retain(|r| coop.npcs.contains_key(r));
+    stray.retain(|r, _| coop.npcs.contains_key(r));
     for (&r, t) in &coop.npcs {
         let Some(&(_, s)) = t.samples.back() else { continue };
         let id = FormId(r);
         if g.is_dead(id) {
             knocked.remove(&r);
+            stray.remove(&r);
             continue;
         }
         let lying = g.knockout(id).is_some_and(|k| k.lying());
-        if s.has(npc_flag::KNOCKED) {
-            if !lying {
+        let mut since = stray.get(&r).copied();
+        let step = knockdown_step(s.has(npc_flag::KNOCKED), lying, knocked.contains(&r), &mut since, now);
+        match since {
+            Some(at) => stray.insert(r, at),
+            None => stray.remove(&r),
+        };
+        match step {
+            KnockStep::LieDown => {
                 let at = g.time;
                 let e = g.extra.entry(id).or_default();
                 e.knocked_out = Some(fnv_game::unconscious::KnockOut { cause: fnv_game::unconscious::Cause::KnockedDown, at, facing_up: None, held: false, rising: None, pushed: false, shove: None });
@@ -3622,18 +3631,87 @@ fn follow_npcs(
                 knocked.insert(r);
                 info!("co-op: {} is knocked down in the host's world: down here too", g.data.name(id));
             }
-        } else if knocked.remove(&r) {
-            let at = g.time;
-            let e = g.extra.entry(id).or_default();
-            e.unconscious = false;
-            if let Some(k) = e.knocked_out.as_mut().filter(|k| k.lying()) {
-                k.rising = Some(at);
-                info!("co-op: {} gets up in the host's world: up here too", g.data.name(id));
+            KnockStep::GetUp => {
+                knocked.remove(&r);
+                let at = g.time;
+                let e = g.extra.entry(id).or_default();
+                e.unconscious = false;
+                if let Some(k) = e.knocked_out.as_mut().filter(|k| k.lying()) {
+                    k.rising = Some(at);
+                    info!("co-op: {} gets up in the host's world: up here too", g.data.name(id));
+                }
             }
+            KnockStep::ClearStray => {
+                let at = g.time;
+                let e = g.extra.entry(id).or_default();
+                e.unconscious = false;
+                if let Some(k) = e.knocked_out.as_mut().filter(|k| k.lying()) {
+                    k.rising = Some(at);
+                    info!("co-op: {} lay knocked down here without the host's flag, no longer tracked by this game: got up (#6094)", g.data.name(id));
+                }
+            }
+            KnockStep::Adopt => {
+                knocked.insert(r);
+            }
+            KnockStep::Keep => {}
         }
     }
 }
 
+
+/// How long a remote NPC lies knocked down here without the host's flag before this game
+/// lets it get up (seconds). It was laid down here for the host's flag, and this game
+/// stopped following the NPC while it lay (no sample for [`NPC_FORGET`], or disabled by
+/// the host), so it no longer knows the knockdown as the host's and the flag's end would
+/// never get it up [design, #6094: a guest's NPC states follow only the host's; one second
+/// outlasts the flag's travel from the host].
+const STRAY_KNOCKDOWN_GRACE: f32 = 1.0;
+
+/// What a guest's game does with one remote NPC's knockdown this frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KnockStep {
+    Keep,
+    /// The host's flag is set and this NPC already lies here, not tracked as the host's
+    /// (followed again while still down): it is the host's knockdown from now on, so it
+    /// gets up with the host's.
+    Adopt,
+    /// The host's NPC lies and this one does not: lay it down, held.
+    LieDown,
+    /// The host's knockdown ended, which this game laid down: get it up.
+    GetUp,
+    /// It lies here, not tracked as the host's, and the host's flag has been absent for
+    /// [`STRAY_KNOCKDOWN_GRACE`]: get it up.
+    ClearStray,
+}
+
+/// A guest's remote NPC's knockdown follows only the host's flag: `host` is the flag,
+/// `lying` whether it lies here, `ours` whether this game laid it down for the host's
+/// flag, `since` when a knockdown here without the flag was first seen (kept by the
+/// caller). A knockdown lying here that this game does not track as the host's (it
+/// stopped following the NPC while it lay, and follows it again) is cleared once the
+/// flag has been absent for [`STRAY_KNOCKDOWN_GRACE`]. This player's own hits lay no
+/// remote NPC down: they go to the host (`nvf_play::combat`'s relay) [design, #6094].
+fn knockdown_step(host: bool, lying: bool, ours: bool, since: &mut Option<f32>, now: f32) -> KnockStep {
+    if host {
+        *since = None;
+        return if lying { if ours { KnockStep::Keep } else { KnockStep::Adopt } } else { KnockStep::LieDown };
+    }
+    if ours {
+        *since = None;
+        return KnockStep::GetUp;
+    }
+    if !lying {
+        *since = None;
+        return KnockStep::Keep;
+    }
+    let first = *since.get_or_insert(now);
+    if now - first >= STRAY_KNOCKDOWN_GRACE {
+        *since = None;
+        KnockStep::ClearStray
+    } else {
+        KnockStep::Keep
+    }
+}
 
 /// A shot of `weapon` fired by someone standing at `feet`, heard here: its 3D shoot sound,
 /// or its distant one beyond the 3D sound's reach, as `nvf_play::combat` plays an NPC's
@@ -4634,6 +4712,49 @@ fn state_line(id: u8, s: &PlayerState) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_knockdown_the_hosts_flag_never_asked_for_is_cleared_after_a_second() {
+        // Followed again after it was forgotten while down: it lies here untracked, and
+        // the host's flag is absent (the host's NPC got up meanwhile).
+        let mut since = None;
+        assert_eq!(knockdown_step(false, true, false, &mut since, 10.0), KnockStep::Keep, "seen first: kept for the grace");
+        assert_eq!(knockdown_step(false, true, false, &mut since, 10.9), KnockStep::Keep);
+        assert_eq!(knockdown_step(false, true, false, &mut since, 11.0), KnockStep::ClearStray);
+        assert_eq!(since, None, "cleared: the timer starts over");
+    }
+
+    #[test]
+    fn the_hosts_flag_arriving_in_time_keeps_the_knockdown_and_resets_the_timer() {
+        let mut since = None;
+        assert_eq!(knockdown_step(false, true, false, &mut since, 5.0), KnockStep::Keep);
+        assert_eq!(knockdown_step(true, true, false, &mut since, 5.5), KnockStep::Adopt);
+        assert_eq!(since, None);
+        // Flag gone again later: a fresh second, not the old one.
+        assert_eq!(knockdown_step(false, true, false, &mut since, 6.0), KnockStep::Keep);
+        assert_eq!(knockdown_step(false, true, false, &mut since, 6.5), KnockStep::Keep);
+    }
+
+    #[test]
+    fn an_untracked_knockdown_becomes_the_hosts_when_its_flag_arrives_and_gets_up_with_it() {
+        let mut since = None;
+        assert_eq!(knockdown_step(false, true, false, &mut since, 1.0), KnockStep::Keep);
+        // The host's flag arrives while it already lies: adopted, not left a stray.
+        assert_eq!(knockdown_step(true, true, false, &mut since, 1.4), KnockStep::Adopt);
+        // Once adopted (`ours`), the flag ending gets it up at once, not a second later.
+        assert_eq!(knockdown_step(true, true, true, &mut since, 2.0), KnockStep::Keep);
+        assert_eq!(knockdown_step(false, true, true, &mut since, 3.0), KnockStep::GetUp);
+    }
+
+    #[test]
+    fn a_knockdown_laid_for_the_host_gets_up_when_its_flag_ends_and_is_never_a_stray() {
+        let mut since = None;
+        assert_eq!(knockdown_step(true, false, false, &mut since, 1.0), KnockStep::LieDown);
+        assert_eq!(knockdown_step(false, true, true, &mut since, 9.0), KnockStep::GetUp);
+        // Not lying and no flag: nothing to do, however long.
+        assert_eq!(knockdown_step(false, false, false, &mut since, 20.0), KnockStep::Keep);
+        assert_eq!(since, None);
+    }
 
     #[test]
     fn a_shot_leaves_the_eyes_along_the_compass_heading_and_pitch() {
