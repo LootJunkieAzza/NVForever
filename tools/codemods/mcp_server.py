@@ -757,17 +757,17 @@ def run_self_test(repo_root: pathlib.Path = REPO_ROOT) -> int:
     init = handle_request({"jsonrpc": "2.0", "id": 1, "method": "initialize"}, repo_root)
     assert init and init["result"]["serverInfo"]["name"] == SERVER_INFO["name"]
     wit = tool_list_wit_interfaces({}, repo_root)
-    assert len(wit["wit_files"]) == 3, f"expected 3 WIT versions, got {len(wit['wit_files'])}"
+    assert {entry["api_version"] for entry in wit["wit_files"]} == set(API_VERSIONS)
     doc = tool_read_codemod_doc({"path": "docs/codemods/api-0.3.md", "max_chars": 120}, repo_root)
     assert "Code Mods API 0.3" in doc["content"]
-    scaf = tool_scaffold_codemod({"id": "demo-mod", "api": "0.3", "lang": "luau"})
+    scaf = tool_scaffold_codemod({"id": "demo-mod", "api": "0.3.1", "lang": "luau"})
     val = tool_validate_mod_manifest({"manifest_toml": scaf["files"]["codemod.toml"]})
     assert val["valid"], f"scaffold manifest invalid: {val}"
     res = list_resources(repo_root)
     assert any(r["uri"].endswith("llms.txt") for r in res)
     print(
         f"PASS nvforever-codemods-mcp self-test: "
-        f"{len(wit['wit_files'])} WIT files, {len(TOOLS_SPEC)} tools, {len(res)} resources"
+        f"{len(wit['wit_files'])} API selections, {len(TOOLS_SPEC)} tools, {len(res)} resources"
     )
     return 0
 

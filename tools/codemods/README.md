@@ -12,6 +12,7 @@ All responses are grounded directly in the live repository files
 
 - **`list_wit_interfaces`**: parses `schemas/codemod/wit*/world.wit` (`0.1`,
   `0.2`, `0.3`) and returns packages, interfaces, functions, and worlds.
+  The `0.3.1` selection describes the same `0.3.0` WIT ABI with shader requirements.
 - **`read_codemod_doc`**: reads allowlisted files under `docs/codemods/`,
   `docs/design/code-mods*.md`, or `schemas/codemod/` with strict path-traversal
   guards.

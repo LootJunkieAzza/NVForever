@@ -1,5 +1,5 @@
 # NVForever Code Mods — AI Authoring Index (llms.txt)
-# Clean-room, sandboxed WebAssembly Component Model platform (API 0.1, 0.2, 0.3).
+# Clean-room, sandboxed WebAssembly Component Model platform (API 0.1, 0.2, 0.3, 0.3.1).
 
 ## Core Documentation
 - docs/codemods/README.md: Overview, installation layout, and manifest basics.
