@@ -269,10 +269,23 @@ impl<'a> Game<'a> {
             // Keep the current list package when no other applies and its conditions
             // pass. Check them directly because a schedule or target problem can
             // short-circuit check_package before it reaches the conditions (#3041).
-            None => self.extra.get(&actor).and_then(|e| e.current_package).filter(|c| list.contains(c)).filter(|&c| {
-                self.check_package(actor, c) != PackageCheck::ConditionsFail
-                    && self.package_conditions_pass(actor, c)
-            }),
+            //
+            // Not an out-of-schedule package of an actor a script has put somewhere else
+            // since it was chosen (`RefExtra::package_relocated`): the move ended the
+            // errand, and the package's own hours are over (#3041: VERStalkersSouth01's
+            // day branch moves the 18 night stalkers to their holding interior one at a
+            // time and clears StalkersOn only after the last, so a stalker moved while
+            // still on its 23:00 raid would keep it at 08:00 and look for a road from a
+            // room with no door) [design].
+            None => {
+                let relocated = self.extra.get(&actor).is_some_and(|e| e.package_relocated);
+                self.extra.get(&actor).and_then(|e| e.current_package).filter(|c| list.contains(c)).filter(|&c| {
+                    let check = self.check_package(actor, c);
+                    check != PackageCheck::ConditionsFail
+                        && !(relocated && check == PackageCheck::OutOfSchedule)
+                        && self.package_conditions_pass(actor, c)
+                })
+            }
         };
         self.choosing_package.pop();
         valid.or(kept)

@@ -353,6 +353,30 @@ fn with_no_valid_package_the_actor_keeps_the_one_it_runs() {
 }
 
 #[test]
+fn an_out_of_schedule_package_is_not_kept_after_a_script_moved_the_actor() {
+    // #3041: a night stalker on its 23:00 raid, moved to its holding interior by the
+    // quest's day branch while the raid's condition (StalkersOn) still passes.
+    let f = fixture();
+    let actor = id(REF_I);
+    let night = id(P_NIGHT_COND);
+    let mut g = game(&f, None);
+    set(&mut g, G_SWITCH, 1.0);
+    set(&mut g, G_HOUR, 23.0);
+    assert_eq!(g.evaluate_package(actor), Some(night));
+    // The morning: out of its hours, its condition still passing, the actor keeps it.
+    set(&mut g, G_HOUR, 9.0);
+    assert_eq!(g.check_package(actor, night), PackageCheck::OutOfSchedule);
+    assert_eq!(g.evaluate_package(actor), Some(night));
+    // Moved by a script: the next choice lets it go.
+    g.extra.get_mut(&actor).unwrap().package_relocated = true;
+    assert_eq!(g.evaluate_package(actor), None);
+    assert_eq!(g.current_package(actor), None);
+    // In its hours again it is chosen as before.
+    set(&mut g, G_HOUR, 23.0);
+    assert_eq!(g.evaluate_package(actor), Some(night));
+}
+
+#[test]
 fn a_current_package_with_a_target_problem_is_kept_while_its_conditions_pass() {
     let f = fixture();
     let actor = id(REF_J);

@@ -1530,6 +1530,16 @@ PLAYERLAYMINE 56; the other PLAYER… topics have none.
      `low_update` updates the package first when `runs_packages()` is true, and `relocate`
      caps a non-`Coming` low-process actor's owed time to keep at least
      `SCRIPT_MOVE_HOLD` (10 s) before its next far walk].
+  4. Still in 0.9.2 [observed: player reports, 3,347 path failures on 609 installs; session
+     a500e200, 2026-12-12]: a player who spends long enough in character creation passes
+     midnight (23:00 to 00:28) before VCG01 200 sets 08:00, and the stalkers are on the
+     raid by then. A stalker moved while `StalkersOn` was still 1 had no package in its
+     hours, and the rule of item 1 kept the raid because its conditions still passed, so
+     it planned the raid from the room with no door 5 s after the move (the far-walk hold
+     of item 3 had run out). [design: `Game::select_package` does not keep an
+     out-of-schedule current package of an actor a script relocated since the package was
+     chosen (`RefExtra::package_relocated`); the actor has no package until one of its
+     list is in its hours again. Smoke `stalkers-past-midnight`.]
 
 ## 10. A Find package for the player: Cachino in Gomorrah (issue #2473)
 
