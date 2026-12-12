@@ -2431,6 +2431,38 @@ fn attacking_an_evil_factions_member_alerts_its_members_in_the_area() {
     }
 }
 
+/// #7368: a friend or ally of the player in an Evil faction that a script told to ignore
+/// friendly hits (SetIgnoreFriendlyHits 1) ignores the player's hits: no area alert, no
+/// grudge. Without the flag the area alert stands as before (#1538).
+#[test]
+fn ignoring_friendly_hits_skips_an_evil_factions_area_alert() {
+    use fnv_game::crime::faction_flags::EVIL;
+    use fnv_game::provocation::{ALLY, FRIEND};
+    const SET_ALLY: u16 = 0x1079;
+    let player = FormId::PLAYER_REF;
+    let (own, helper) = (FormId(OWN_REF), FormId(HELPER_REF));
+    let mut f = fixture();
+    f.data.faction_flags.insert(FormId(RATS), EVIL);
+    for ignores in [true, false] {
+        let mut g = game(&f);
+        only_near(&mut g, &[OWN_REF, HELPER_REF]);
+        // The rats, an Evil faction here, are the player's faction's allies.
+        let ctx = Ctx { unit: "test".into(), opcode: SET_ALLY, on: None, self_ref: None, action_ref: None, quest: None, inst: None, in_condition: false };
+        g.call_function(&ctx, &[form(RATS), form(PLAYER_FACTION), ArgValue::Value(Value::Num(1.0)), ArgValue::Value(Value::Num(1.0))]);
+        assert!(matches!(g.reaction_to(own, player), ALLY | FRIEND), "Own is the player's friend: {}", g.reaction_to(own, player));
+        g.extra.entry(own).or_default().ignore_friendly_hits = ignores;
+        let turned = g.attacked_by(own, player);
+        let notes = g.provocations.take_notes();
+        let alerted = notes.iter().any(|n| matches!(n, Note::AreaAlert { .. }));
+        if ignores {
+            assert!(!turned && !alerted && !g.would_attack(own, player) && !g.would_attack(helper, player), "{notes:?}");
+            assert!(notes.iter().any(|n| matches!(n, Note::Ignored { actor, .. } if *actor == own)), "{notes:?}");
+        } else {
+            assert!(turned && alerted, "{notes:?}");
+        }
+    }
+}
+
 #[test]
 fn a_very_aggressive_actor_leaves_a_neutral_outside_its_aggro_radius_alone() {
     // #2547: HELIOS One's guard dogs (Very Aggressive, aggro radius 2,000) went for the
@@ -3151,3 +3183,45 @@ fn start_combat_from_another_space_does_nothing() {
 }
 
 mod silver_rush_tests;
+
+#[test]
+fn healed_at_its_flee_spot_it_checks_again_without_a_boost() {
+    // #5542 [documented: GECK wiki Confidence, Flee Behavior, "In this case, Confidence is
+    // NOT modified"]: a fleeing actor that heals at its flee spot checks again whether to
+    // flee, its confidence as it was; healed enough, it fights again.
+    use fnv_game::combat_group::{spot_check, SpotCheck, Strength};
+    let f = fixture();
+    let mut g = game(&f);
+    let (helper, player) = (FormId(HELPER_REF), FormId::PLAYER_REF);
+    fighting(&mut g, HELPER_REF, PLAYER);
+    // Wounded to 10 against the player's 100 at even DPS: ratio 0.1, below Average's 0.1875.
+    g.awareness.tactics.strengths.insert(helper, Strength { health: 10.0, dps: 10.0 });
+    g.awareness.tactics.strengths.insert(player, Strength { health: 100.0, dps: 10.0 });
+    let first = g.flee_check(helper, 0.0);
+    assert!(first.flees, "{first:?}");
+    g.start_flight(helper, player, [0.0; 3]);
+    let now = g.time;
+    g.awareness.tactics.flights.get_mut(&helper).unwrap().arrived = Some(now);
+    // Unchanged and the wait not over: no check.
+    assert_eq!(spot_check(10.0, 10.0, false, false), None);
+    // A little healing (15, ratio 0.15): it checks, still flees, and stays hidden there.
+    g.awareness.tactics.strengths.insert(helper, Strength { health: 15.0, dps: 10.0 });
+    let why = spot_check(15.0, 10.0, false, false).unwrap();
+    assert_eq!(why, SpotCheck::Healed);
+    assert!(!why.flees_on());
+    let check = g.recheck_at_flee_spot(helper, why, 0.0);
+    assert!(check.flees && check.rating == first.rating, "{check:?}");
+    assert!(g.awareness.tactics.flights.contains_key(&helper));
+    // A stimpak's worth more (60, ratio 0.6): it fights again, confidence not raised.
+    g.awareness.tactics.strengths.insert(helper, Strength { health: 60.0, dps: 10.0 });
+    let why = spot_check(60.0, 15.0, false, false).unwrap();
+    assert_eq!(why, SpotCheck::Healed);
+    let check = g.recheck_at_flee_spot(helper, why, 0.0);
+    assert!(!check.flees && check.rating == first.rating, "{check:?}");
+    assert!(!g.awareness.tactics.boosts.contains_key(&helper), "healing raises no confidence");
+    assert!(!g.awareness.tactics.flights.contains_key(&helper), "it fights again");
+    // Hurt there instead, the same check raises it a level first.
+    g.start_flight(helper, player, [0.0; 3]);
+    let hurt = g.recheck_at_flee_spot(helper, spot_check(5.0, 60.0, false, false).unwrap(), 0.0);
+    assert_eq!(hurt.rating, first.rating + 1);
+}
