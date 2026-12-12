@@ -331,30 +331,6 @@ impl Launch {
         self.phase2d = Some(bridge);
     }
 
-    pub fn set_phase3a_bridge(&mut self, bridge: crate::codemod_p3a::Phase3aBridge) {
-        let mut manifests = Vec::new();
-        for id in &self.plan.order {
-            if let Some(package) = self.discovery.packages.get(id) {
-                if package.manifest.permissions.contains("net.sync") {
-                    if let Ok(sha256) = package.package_digest(Some(&self.vfs)) {
-                        manifests.push(fnv_codemod::phase3a::LocalModManifest {
-                            mod_id: package.manifest.id.clone(),
-                            version: package.manifest.version.to_string(),
-                            api: package.manifest.api.clone(),
-                            sha256,
-                        });
-                    }
-                }
-            }
-        }
-        bridge.set_local_manifests(manifests);
-        self.phase3a = Some(bridge);
-    }
-
-    pub fn phase3a_bridge(&self) -> Option<&crate::codemod_p3a::Phase3aBridge> {
-        self.phase3a.as_ref()
-    }
-
     pub fn set_phase3b_bridge(&mut self, bridge: crate::codemod_p3b::Phase3bBridge) {
         self.phase3b = Some(bridge);
     }
@@ -729,10 +705,6 @@ impl Session {
                         }
                         if let Some(bridge) = &launch.phase2d {
                             host.set_phase2d_host(Arc::new(bridge.clone()))
-                                .expect("fresh code-mod host has no guests");
-                        }
-                        if let Some(bridge) = &launch.phase3a {
-                            host.set_phase3a_host(Arc::new(bridge.clone()))
                                 .expect("fresh code-mod host has no guests");
                         }
                         if let Some(bridge) = &launch.phase3b {

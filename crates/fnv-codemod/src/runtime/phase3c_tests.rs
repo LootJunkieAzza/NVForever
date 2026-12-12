@@ -447,7 +447,7 @@ fn p3c_same_tick_remove_and_reregister_committed_camera_keys() {
 local cam_h = nil
 
 function on_init()
-    events_v03.subscribe("peer-left")
+    events_v03.subscribe("portal-traversed")
     cam_h = assert(render_fx.create_render_camera({
         camera_key = "drone",
         pos = { x = 0, y = 0, z = 100 },
@@ -460,7 +460,7 @@ function on_init()
 end
 
 function on_event_v03(ev)
-    if ev.kind == "peer-left" and cam_h ~= nil then
+    if ev.kind == "portal-traversed" and cam_h ~= nil then
         -- Same-tick destroy + re-register of a committed camera key must succeed.
         assert(render_fx.destroy_render_camera(cam_h))
         cam_h = assert(render_fx.create_render_camera({
@@ -489,7 +489,7 @@ end
         frame: 1,
         ..GameTime::default()
     });
-    host.dispatch_event_v03(Some(&mut game), crate::phase3a::EventV03::PeerLeft { peer_id: 1 });
+    host.dispatch_event_v03(Some(&mut game), crate::phase3a::EventV03::PortalTraversed { target_mod_id: None, portal_handle: 1, actor: 1, dst_cell: None });
     let create_cams = p3c
         .snapshot()
         .into_iter()
