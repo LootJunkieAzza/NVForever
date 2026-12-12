@@ -1600,11 +1600,13 @@ mod android_profile_tests {
     #[test]
     fn platform_profile_and_missing_optional_mobile_rows_keep_the_shared_page() {
         let list = registry(&[("difficulty", "Gameplay"), ("touch-gyro-v1", "Controller"), ("odd", "Mods")]);
-        let expected = if cfg!(target_os = "android") {
+        let mut expected = if cfg!(target_os = "android") {
             resolve_mobile_layout(&list)
         } else {
             resolve_desktop_layout(&list)
         };
+        // The explicit profile includes the optional tab in its table.
+        expected.tabs.retain(|tab| tab.name != "Code Mods");
         assert_eq!(super::resolve_layout(&list), expected);
         let mobile = resolve_mobile_layout(&list);
         assert_eq!(keys(&list, &mobile, MOBILE_TAB), ["[Gyroscope]", "touch-gyro-v1"]);
