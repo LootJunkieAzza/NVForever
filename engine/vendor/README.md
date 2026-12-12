@@ -1033,12 +1033,6 @@ partial chain faults off Metal is [hypothesis]. The checks take the cache lookup
 closure (`nvf_chain_loaded`, replacing upstream's per-pipeline `is_loaded` helpers) so the
 `nvf_chain_gate_tests` unit tests can build `PreprocessPipelines` without creating pipelines.
 
-EON diffuse lighting ([design, #4932]): `src/render/pbr_lighting.wesl` adds
-`LightingInput::nvf_eon_o_over_avg`. The engine's display shader fills this
-view-dependent factor once per fragment and reuses it across its direct lights.
-Skin, hair and transmissive shading use their own parameters through the
-shared diffuse BRDF and compute their dielectric transmission locally.
-
 Shared directional shadow cascades ([design, #5885 / #5966]): `src/render/light.rs`
 adds the extracted resource `NvfReuseDirectionalShadowMaps` (`donor_view` and
 `skip_views`). In `prepare_lights`, a skip view reuses the donor view's directional
@@ -1048,6 +1042,13 @@ writing its `GpuDirectionalCascade` uniforms. `extract_lights` keeps CPU caster 
 for every view so `prepare_lights` can fall back cleanly to drawing if the donor or its
 layer layout is unavailable. Without the resource (or with no donor/skip views),
 upstream's per-view directional shadow preparation runs unchanged.
+
+EON diffuse lighting ([design, #4932]): `src/render/pbr_lighting.wesl` adds
+`LightingInput::nvf_eon_o_over_avg`. The engine's display shader fills this
+view-dependent factor once per fragment and reuses it across its direct lights.
+Skin, hair and transmissive shading use their own parameters through the
+shared diffuse BRDF and compute their dielectric transmission locally.
+
 Unified group 2 mesh bind-group layouts ([design, #5820 / #5927]):
 `src/render/mesh_bindings.rs` (`MeshLayouts::unified_layouts_enabled`,
 `from_limits`) and `src/render/mesh.rs` (`UnifiedBindGroupCache`) unify group 2
@@ -1777,13 +1778,6 @@ MeshAllocator in-place reuse and dense index cache (`#4792`, `[design]`), marked
   and deallocation. Drop this patch if upstream adopts in-place slab reuse and dense
   allocator lookups.
 
-GPU diagnostics ([design, #4934]): `src/diagnostic/{internal,mod}.rs` and
-`src/renderer/render_context.rs` close spans by `SpanId`, keep encoder spans
-top-level, and sum matching GPU measurements per frame. The recorder reserves
-1024 timestamp queries, emits `zz:frame_gpu_wall`, and collects pipeline statistics
-only with `NVF_PLAY_TEST_PROFILE_STATS=1`. `src/gpu_readback.rs` completes failed
-maps and range reads so their staging buffers can be retired.
-
 Double-buffered CPU visibility list collection ([design, #5885 / #5966]): in
 `src/view/visibility/mod.rs`, `RenderVisibleEntitiesClass` adds a reusable
 `scratch_cpu_culling` buffer swapped with `entities_cpu_culling` in
@@ -1792,6 +1786,14 @@ allocating or freeing a `Vec` per view, and
 `collect_visible_cpu_culled_entities_for_subview` skips `sort_unstable_by_key` when the
 entity list is already sorted by `MainEntity` (covered by unit test
 `update_cpu_culled_entities_diffs_and_reuses_double_buffer`).
+
+GPU diagnostics ([design, #4934]): `src/diagnostic/{internal,mod}.rs` and
+`src/renderer/render_context.rs` close spans by `SpanId`, keep encoder spans
+top-level, and sum matching GPU measurements per frame. The recorder reserves
+1024 timestamp queries, emits `zz:frame_gpu_wall`, and collects pipeline statistics
+only with `NVF_PLAY_TEST_PROFILE_STATS=1`. `src/gpu_readback.rs` completes failed
+maps and range reads so their staging buffers can be retired.
+
 Per-frame render-phase and view-target map reuse ([design, #5873 / #5969]):
 `src/render_phase/mod.rs` iterates `&self.unbatchable_meshes` directly instead of cloning
 and rehashing each `(batch_set_key, bin_key)` key, and `src/view/mod.rs` reuses a `Local`
