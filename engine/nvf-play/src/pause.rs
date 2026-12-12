@@ -1169,11 +1169,14 @@ impl Entry {
     }
 }
 
-/// The quit question and its choices [design: NVForever's own words, #2984; the title is
-/// the Quit entry's own word].
-const WARNING_TITLE: &str = "Quit";
-const WARNING: &str = "Progress since your last save will not be kept.";
-const QUESTION: &str = "Leave the game?";
+/// The quit question and its choices [observed: screen-strings-observed.md,
+/// `o40a_probe.059.quit_click`: "WARNING:  Any unsaved progress will be lost." over "Are you
+/// sure you want to quit?", beside Main Menu, Exit Game and Cancel]. The original writes
+/// the warning word and its sentence on one line; here the word is the bold title line of
+/// the owner's layout [design: owner 2026-11-15].
+const WARNING_TITLE: &str = "Warning";
+const WARNING: &str = "Any unsaved progress will be lost.";
+const QUESTION: &str = "Are you sure you want to quit?";
 const CONFIRM: [&str; 3] = ["Main Menu", "Exit Game", "Cancel"];
 /// The keep question's answers [design].
 const KEEP_ANSWERS: [&str; 2] = ["Keep", "Revert"];

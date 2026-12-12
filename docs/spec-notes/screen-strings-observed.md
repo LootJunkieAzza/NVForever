@@ -1,16 +1,20 @@
-# On-screen strings seen in the running original (o39, 2026-12-03)
+# On-screen strings seen in the running original (o39, 2026-12-03; o40, 2026-12-12)
 
 Under the rule of #5560 (LEGAL.md), a word the original shows that is not in the data files
 may be used when it was seen on the original's screen in the running game. This page lists
-what capture batch o39 saw. Each entry cites the private screenshot it was read from.
+what capture batches o39 (#5566) and o40 (#7613) saw. Each entry cites the private screenshot it was read from.
 The pictures stay in the owner's private capture folder (`C:\fnv-private\capture\shots\`)
 and are never committed.
 
 How the shots were taken [observed]:
 - `nvf_capture` jobs, run unattended by `tools/capture/capture_run.py` on the owner's install
   (xNVSE 6.4.9, game 1.4.0.525, English, 1280 × 720 window).
-- Saves `nvftest` (Goodsprings, day 12) and `nvfBoone` (Boone hired).
+- Saves `nvftest` (Goodsprings, day 12; o40 found it standing in the general store) and
+  `nvfBoone` (Boone hired).
 - `{"screenshot": label}` steps, with the window kept in front.
+- o40 clicked with the mouse from inside the game: JIP `SetCursorPos x y` (window pixels)
+  and then xNVSE `TapKey 256` (the left button). The keyboard's arrow and Enter taps do not
+  move the menus.
 - Nothing was read out of `FalloutNV.exe` or its string tables. Each string below is what
   the picture shows.
 
@@ -32,6 +36,7 @@ Shown at the top centre while the player sneaks.
 | Text | When | Shot |
 |---|---|---|
 | "Quest added" over the quest's name in capitals ("WHEEL OF FORTUNE") | `StartQuest VMS44` + `SetObjectiveDisplayed VMS44 10 1`; it showed about 16 s later, queued behind other messages | `o39d_hud_words2.029.quest_done_020` |
+| "Quest completed" over the quest's name in capitals ("WHEEL OF FORTUNE") | `SetStage VMS44 10`, `SetObjectiveDisplayed VMS44 10 1`, then `SetStage VMS44 50` and `CompleteQuest VMS44`, the player at level 30 (no level-up menu); it showed within 2 s | `o40b_quest.018.a_done_02` |
 | "You have discovered" over the place's name in capitals ("NEIL'S SHACK") | `player.MoveTo` onto `NeilsShackMapMarker` | `o39a_hud_words.025.discover_20` |
 
 ## Companion wheel (`nvfBoone`, menu 1075)
@@ -61,6 +66,11 @@ General". The buttons read STATS, ITEMS and DATA. Shot: `o39c_menus.007.pipboy_a
 Items, top to bottom: Continue, Save, Load, Settings, Help, Quit. MCM adds "Mod
 Configuration" above them. Shot: `o39c_menus.017.pause_a`.
 
+Quit (clicked with the mouse) asks, at the left of the screen's middle: "WARNING:  Any
+unsaved progress will be lost." on one line, and under it "Are you sure you want to quit?"
+beside the first of three answers, one under the other: Main Menu, Exit Game, Cancel. The
+Quit item stays lit. Shot: `o40a_probe.059.quit_click`.
+
 ## Key hints
 
 The level-up menu writes its keyboard hints as the key's letter followed by `)`, after the
@@ -68,12 +78,6 @@ word: "Reset R)" and "Done A)". Shot: `o39i_quest_target.068.fp_target_01`.
 
 ## Not seen yet
 
-- **"Quest completed".** `CompleteQuest VMS44` and `SetStage VMS57 100` (a Complete Quest
-  stage) showed only the "Questin' Mark" challenge message in 40 s of shots. Completing
-  VMS57 also opened the level-up menu.
-- **The quit question.** JIP `ClickMenuButton` on the pause menu's Quit
-  (`StartMenu/NOGLOW_BRANCH/main_container/lb_item_hotrect:0`) closed the game straight
-  away, with no question on screen. Keyboard taps (Up, Enter) did not move the menu.
 - **The fast-travel question and its refusals.** Not tried: it needs a click on the
   Pip-Boy map.
 - **The Living Anatomy target line and the activation prompt.** In first person (F key),
