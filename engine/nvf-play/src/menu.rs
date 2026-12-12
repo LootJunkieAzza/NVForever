@@ -79,7 +79,8 @@ use crate::ui_pointer::PointerState;
 use bevy::ui::{RelativeCursorPosition,UiGlobalTransform};
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use fnv_sim::FormId;
-use model::{Command, MenuModel, Mode, Side};
+pub(crate) use model::Mode;
+use model::{Command, MenuModel, Side};
 use nvf_assets::GameData;
 
 /// The open menu, if any: `Some` while in `PlayState::Menu`, and while a barter menu is
@@ -303,7 +304,8 @@ fn f9_opens_nearest_container(
     let pos = space::to_game(cam.translation());
     match model::nearest_container(&sim.world, sim.refs, here.interior.map(FormId), FormId(here.world), pos) {
         Some((id, dist)) => {
-            let name = sim.base_of(id.0).and_then(|b| sim.name(b)).unwrap_or("?");
+            let name = sim.base_of(id.0).and_then(|b| sim.name(b));
+            let name = name.as_deref().unwrap_or("?");
             info!("F10: nearest container {id} ({name}) at {dist:.0} units");
             out.write(OpenContainer { container: id.0 });
         }
@@ -1459,11 +1461,17 @@ fn apply_input(
             // What the command moves is judged before it applies: a click on the row already
             // selected acts on it as `One` does (#6940).
             let moves_items = command_moves_items(m, cmd);
-            if let (true, Mode::Container(c)) = (moves_items && matches!(cmd, Command::One | Command::Select(..)), m.mode) {
-                let cap = script.as_mut().and_then(|s| s.rt.as_mut()).filter(|rt| rt.game.tweaks.quantity_companion_cap && rt.game.is_teammate(c)).map(|rt| {
+            // A teammate's Carry Weight, before every command that moves items: what the
+            // player gives it stops there, tweak or not (#7067).
+            if let (true, Mode::Container(c)) = (moves_items, m.mode) {
+                let cap = script.as_mut().and_then(|s| s.rt.as_mut()).filter(|rt| rt.game.is_teammate(c)).map(|rt| {
                     crate::script::with_world(rt, &mut sim, |rt| fnv_game::functions::actor_value(&mut rt.game, c, fnv_game::actor_values::CARRY_WEIGHT).unwrap_or(0.0)) as f32
                 });
-                m.companion_carry = cap;
+                m.teammate_capacity = cap;
+                if matches!(cmd, Command::One | Command::Select(..)) {
+                    let tweak = script.as_ref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.tweaks.quantity_companion_cap);
+                    m.companion_carry = cap.filter(|_| tweak);
+                }
             }
             // ShowOff:OnPreActivateInventoryItem / OnPreActivateInventoryItemAlt before
             // inventory item equip/unequip/use (Enter/Space or click on the selected row).
