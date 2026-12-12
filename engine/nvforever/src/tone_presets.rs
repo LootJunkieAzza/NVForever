@@ -671,12 +671,6 @@ impl Default for AdaptationSlot {
     }
 }
 
-impl AdaptationSlot {
-    pub fn is_default(self) -> bool {
-        self == Self::default()
-    }
-}
-
 /// Optional per-period overrides on `[adaptation]` (`[adaptation.exterior.*]`,
 /// `[adaptation.interior]`) [design, #7524].
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -832,12 +826,6 @@ pub struct AtmosphereSlot {
 impl Default for AtmosphereSlot {
     fn default() -> Self {
         Self { fog_density: 1.0, haze: 1.0, sky_saturation: 1.0, shafts: 1.0 }
-    }
-}
-
-impl AtmosphereSlot {
-    pub fn is_default(self) -> bool {
-        self == Self::default()
     }
 }
 
