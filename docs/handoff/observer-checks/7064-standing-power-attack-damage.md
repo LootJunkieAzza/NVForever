@@ -29,8 +29,8 @@ In the original:
    - a normal swing standing still (no direction key held);
    - a standing power attack (attack button held, no direction key);
    - a forward power attack (forward held), a backward one, a sideways one (left or right).
-4. Hit unseen by nobody's sneak bonus (stand in plain view) and mark any critical hit (the
-   HUD's message or the sound), then do one more of that kind.
+4. Stand in plain view (no sneak attack bonus) and mark any critical hit (the HUD's message
+   or the sound), then do one more of that kind.
 5. Optional: set `fDamagePowerAttackStandBonus` to 10 (`setgs fDamagePowerAttackStandBonus 10`)
    and do one standing power attack. If the damage jumps, the setting is read after all.
 
