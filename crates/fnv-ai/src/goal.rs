@@ -838,6 +838,23 @@ fn flee(game: &Game, nav: &NavGraph, actor: FormId, def: &PackageDef) -> Goal {
     Goal::Flee(Flee { from, distance: if n > 0 { n as f32 } else { flee_distance(game, actor) }, to })
 }
 
+/// Height of a floor for the furniture and idle markers an actor's package gives it:
+/// objects further above or below the actor than this are on another floor
+/// [our choice; the cap predates #7367].
+pub const SAME_FLOOR: f32 = 200.0;
+
+/// Whether an object `dz` units above (or below, negative) the actor may be used by a
+/// package whose reach across the floor is `reach`. A package of the whole cell
+/// ("in cell", infinite reach) uses every floor of it: a Sleep package's bed may be
+/// anywhere in the cell [documented: GECK wiki, Sleep Package; docs/design/actor-behaviour.md],
+/// a sandbox's objects come from the whole cell [design: actor-behaviour.md, Location
+/// radius]; one with a radius keeps to the actor's floor [design, #7367]. A sandbox object
+/// the actor finds no way to waits out the failed-route delays like any other
+/// (`Sandbox::failed`).
+pub fn on_reachable_floor(reach: f32, dz: f32) -> bool {
+    reach.is_infinite() || dz.abs() < SAME_FLOOR
+}
+
 /// The furniture a package gives an actor that has arrived at `at`, if any:
 /// - the package's location, when that reference (or the linked reference it names) is
 ///   furniture [observed: under Travel
@@ -883,8 +900,11 @@ pub(crate) fn package_furniture_at_goal(game: &Game, taken: &std::collections::B
         _ => return None,
     };
     // [design] Without a positive radius, keep the original 256-unit fallback.
-    let reach = if loc.radius > 0 { loc.radius as f32 } else { 256.0 };
-    let in_cell = matches!(loc.kind, LocationKind::InCell(_));
+    let reach = match loc.kind {
+        LocationKind::InCell(_) => f32::INFINITY,
+        _ if loc.radius > 0 => loc.radius as f32,
+        _ => 256.0,
+    };
     let centre = match (loc.kind, goal) {
         (LocationKind::InCell(_) | LocationKind::NearCurrent, _) => at,
         (_, Some(Goal::Near { place, .. })) => *place,
@@ -910,11 +930,10 @@ pub(crate) fn package_furniture_at_goal(game: &Game, taken: &std::collections::B
         .filter(|r| free(r) && flags(**r).is_some_and(|f| f & want != 0))
         .filter_map(|r| {
             let p = refs.get(*r)?;
-            if in_cell {
-                return Some((dist(p.pos, at.pos), *r));
-            }
-            let d = (p.pos[0] - centre.pos[0]).hypot(p.pos[1] - centre.pos[1]);
-            (d <= reach && (p.pos[2] - centre.pos[2]).abs() < 200.0).then_some((d, *r))
+            let [dx, dy, dz] = [p.pos[0] - centre.pos[0], p.pos[1] - centre.pos[1], p.pos[2] - centre.pos[2]];
+            let across = dx.hypot(dy);
+            // Use the radius across the floor, but rank in three dimensions [design, #7367].
+            (across <= reach && on_reachable_floor(reach, dz)).then(|| (across.hypot(dz), *r))
         })
         .collect();
     let excluded = eligibility.excluded_casual(game, actor, near.iter().map(|x| x.1));

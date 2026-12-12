@@ -138,3 +138,19 @@ fn unresolved_explicit_locations_do_not_search_near_the_actor() {
         }
     });
 }
+
+#[test]
+fn a_radius_search_ranks_chairs_across_the_border_in_three_dimensions() {
+    let point = [4090.0, 0.0, 0.0];
+    let mut across = placed(FormId(0x804), NEXT, [4140.0, 0.0, 0.0]);
+    across.base = CHAIR;
+    with_furniture(true, &[
+        placed(MARKER, CELL, point),
+        placed(CHAIR, CELL, [4090.0, 0.0, 100.0]),
+        across,
+    ], |game, space| {
+        let at = Place { space, pos: [4030.0, 0.0, 0.0] };
+        let def = package(PackageType::Eat, LocationKind::NearReference(Some(MARKER)), 64);
+        assert_eq!(choose(game, &def, at), Some(FormId(0x804)));
+    });
+}
