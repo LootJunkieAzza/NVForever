@@ -1035,6 +1035,7 @@ pub fn cell_water_center((x, y): (i32, i32), height: f32) -> Vec3 {
 
 /// The sky uses a directional light for the moon too. Only the sun can concentrate
 /// daylight on a submerged receiver, and dark weather supplies less direct light.
+#[cfg(test)]
 pub fn caustic_sun(sky: &SkyState) -> Vec4 {
     caustic_sun_scaled(sky, 1.0)
 }
