@@ -179,3 +179,47 @@ fn player_corpse_arm_depletion_skips_flinch_feedback() {
         assert!(hud.text().is_empty());
     });
 }
+
+#[test]
+fn god_mode_player_corpse_skips_wear_and_flinch() {
+    // God mode is process-wide. Isolate the switch from other player tests.
+    const CHILD: &str = "NVF_TEST_CORPSE_GOD_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "combat::corpse_limb_depletion_tests::god_mode_player_corpse_skips_wear_and_flinch", "--nocapture"])
+            .env(CHILD, "1").output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success() && stderr.contains("god-mode corpse checked"), "{stderr}");
+        return;
+    }
+    let mut a = app();
+    a.world_mut().resource_scope(|world, mut script: Mut<ScriptState>| {
+        let mut sim = world.resource_mut::<SimState>();
+        let rt = script.rt.as_mut().unwrap();
+        let arm = fnv_game::combat::LEFT_ARM;
+        let info = HitInfo {
+            limb: Some(LimbHit { condition: arm, health_percent: 25.0, damage: 300.0, points: true }),
+            ..HitInfo::default()
+        };
+        set_god_mode(true);
+        let mut stats = CombatStats::default();
+        let mut feedback = HitFeedback::default();
+        let live = hit_player(rt, &mut sim, 300.0, info, &mut stats, None, &[], &mut feedback, &[]).unwrap();
+        assert!(live.immune && !live.corpse);
+        assert_eq!(feedback.player_hits.len(), 1);
+        assert!(with_world(rt, &mut sim, |rt| rt.game.kill(FormId::PLAYER_REF, None)));
+        let condition = |rt: &mut crate::script::Runtime, sim: &mut SimState| {
+            with_world(rt, sim, |rt| fnv_game::functions::actor_value(&mut rt.game, FormId::PLAYER_REF, arm).unwrap())
+        };
+        let before = condition(rt, &mut sim);
+        assert!(before > 0.0);
+        let mut feedback = HitFeedback::default();
+        let dead = hit_player(rt, &mut sim, 300.0, info, &mut stats, None, &[], &mut feedback, &[]).unwrap();
+        assert!(dead.immune && dead.corpse && !dead.crippled && dead.limb.is_none());
+        assert_eq!(condition(rt, &mut sim), before);
+        assert_eq!(stats.player_hits, 2);
+        assert_eq!(stats.player_damage, 0.0);
+        assert!(feedback.player_hits.is_empty() && feedback.player_hurt.is_empty());
+    });
+    eprintln!("god-mode corpse checked");
+}
