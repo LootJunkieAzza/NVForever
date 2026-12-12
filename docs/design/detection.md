@@ -308,16 +308,33 @@ private survey]: WEAP 57 Loud / 119 Normal / 85 Silent; PROJ 1 / 90 / 4; EXPL 71
 8; IPCT 11 / 96 / 18; CREA 0 / 1,554 / 24. A level is worth iSoundLevelLoud, Normal or
 Silent (100 / 50 / 10), as a shot's.
 
-- **Impacts** raise their detection event (alert.md §4) at the impact record's (IPCT)
-  sound level [hypothesis: the impact's own loudness, its field's name]; an impact
-  without one at the firing weapon's, as before (the weapon as fired, its mods on: a
-  silenced shot's impact is Silent too). 85 weapons are Silent while their
-  projectiles are Normal, so the PROJ level is not the shot's.
-- **Projectiles in flight** raise an event where they are, at the PROJ's sound level,
-  owned by the shooter, once a measurement (0.25 s) for each projectile seen since the
-  last [hypothesis: PROJ VNAM is the noise of the projectile passing; a bullet passing an
-  actor alerts it, as the bullet whiz is heard]. A beam's event is a Beam event, others
-  Bullet.
+- **Each shot carries its own level** (#7418, #7364): the firing weapon's sound level as
+  fired, its unit's mods on (a Silence mod makes it Silent; weapon-mods.md §7), is set on
+  the shot when it leaves (`combat::By::sound`, `combat::shot_level`) and travels with its
+  drawn flight (`ShotVisual::shot`), its water splash and its impacts (`ImpactFx::shot`)
+  [design]. Nothing per shooter is kept between shots: before #7364 each actor's last
+  shot level was kept for good, and a later blow or explosion's ground impact without an
+  IPCT level by that actor was heard at it.
+- **A silenced shot stays Silent** in flight and on impact, whatever its PROJ and IPCT
+  levels [observed: #7418, 2026-12-11, Fallout: New Vegas 1.4.0.525 with xNVSE and JIP
+  LN, a sneaking player 300 units behind a restrained, facing-away LvlFiendGun firing 3
+  shots aimed to pass about 40 units beside it and land about 60 units from it: the
+  silenced .22 pistol (VNAM Silent) raised its detection value by 27, the 9mm pistol
+  (VNAM Normal) at the same angle by 147, 5.4 times as much, as iSoundLevelNormal ÷
+  iSoundLevelSilent = 5]. 85 weapons are Silent while their projectiles are Normal, so
+  the PROJ level is not the shot's.
+- **Impacts** of a plain shot raise their detection event (alert.md §4) at the impact
+  record's (IPCT) sound level [hypothesis: the impact's own loudness, its field's name];
+  without one at the shot's level [hypothesis]. An impact that is not a shot's (a melee
+  blow, an explosion's ground, a severed limb) is heard at its IPCT's level alone, and
+  without one raises a silent event (level 0) [design: #7364].
+- **Projectiles in flight** of a plain shot raise an event where they are, at the PROJ's
+  sound level, owned by the shooter, once a measurement (0.25 s) for each projectile seen
+  since the last [hypothesis: PROJ VNAM is the noise of the projectile passing; a bullet
+  passing an actor alerts it, as the bullet whiz is heard]; a silenced shot's at Silent
+  (above). A beam's event is a Beam event, others Bullet. Tests: nvforever detection.rs
+  `a_silenced_shots_flight_and_impact_are_silent`,
+  `a_blow_after_a_gunshot_keeps_no_stale_level`.
 - **Explosions** raise an Explosion event where they go off at the EXPL's sound level,
   owned by whoever set them off (the thrower, the shooter, the mine's placer); one with no
   known cause (a destruction stage) raises none [design]. Before, an explosion's dirt
