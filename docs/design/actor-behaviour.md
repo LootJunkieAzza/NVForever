@@ -1015,8 +1015,40 @@ in `crates/fnv-ai/tests/carry.rs` ("process levels") and `cell_buffer.rs`.
   and the package is set aside (§5.2); Holmes's own package also needs the player in
   WastelandNV.
 
-Not done: actors of cells never loaded are not handed to the AI at all, as before (an
-actor a script moves with MoveTo is: `take_moved`, §5.2).
+- **Persistent actors behind child-worldspace doors (#3052)**
+  [design, #3052]:
+  - Load doors from loaded cells into a child worldspace (one with a parent worldspace,
+    such as Oasis behind `WastelandDoorToOasis`, Freeside, or the Strip) hand over that
+    child worldspace's persistent actors to the AI (`Core::take_cells`), and the child
+    worldspace counts as buffered at Mid-Low while a door into it is in a currently
+    loaded cell (exterior or interior, `CellBuffer::note_doors`). The corresponding
+    original-game crossing and generalized handover rule are [hypothesis]. The
+    [Birch observer check](../handoff/observer-checks/3052-birch-oasis-gate.md)
+    [observed] on 2026-11-30 that Birch was on his greeting package in Low process
+    while the player was indoors, with gate-area coordinates and no reported cell.
+    He was in the loaded exterior cell at High process when the player reached the gate.
+    The probe measured player-to-marker distance. Birch's exact marker arrival is open.
+    Root worldspaces (`parent == None`, such as `WastelandNV` or
+    `Wasteland`) are excluded in both places so exit doors from child worldspaces never
+    dump the entire wasteland's persistent cell into AI or pin the whole wasteland
+    buffered against `EXTERIOR_CELLS`.
+  - The [Freeside check](../handoff/observer-checks/3052-freeside-north-schedule.md)
+    records a package and position change at level 3 while the player stayed outside.
+    The same resident moved during a distant run. Door proximity as the trigger and
+    the choice of processing tier in the original remain [hypothesis].
+  - Newly admitted offscreen child residents enter low processing before their first
+    update. The first interval is spread over 18 seconds by reference ID [design].
+    Far actors subsequently use the ordinary 120-second interval. The flag belongs
+    to the agent and clears on update or promotion to High. Arrival placement still
+    precedes the frame's script navmesh switches. TTW tail frame times on this
+    narrower change remain unmeasured.
+  - A package targeting an already loaded area adds no new admission path here.
+    The existing check for an active package leading into a newly loaded cell
+    (#5452), ordinary source loading and script moves (§5.2) still apply.
+    The [Nellis check](../handoff/observer-checks/3052-nellis-school-schedule.md)
+    recorded no teacher arrival in two runs without a school visit or in the
+    prior-visit control. Only player visits were tracked. Internal loading and
+    the original rule for Shorty's never-loaded interior remain [hypothesis].
 
 ### 5.10 Escort, Find, Use Item At, Ambush, Flee Not Combat (2026-10-17)
 
