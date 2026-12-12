@@ -872,7 +872,7 @@ fn systems_of<'a>(
                 .map(|def| {
                     let mesh = models.meshes.add(particle_mesh());
                     let entity = commands
-                        .spawn((Mesh3d(mesh.clone()), MeshMaterial3d(def.material.clone()), Transform::IDENTITY, Visibility::Hidden, NotShadowCaster, NoFrustumCulling, ChildOf(root)))
+                        .spawn((Mesh3d(mesh.clone()), MeshMaterial3d(def.material.clone()), Transform::IDENTITY, Visibility::Hidden, NotShadowCaster, NoFrustumCulling, crate::fsr::FsrReactive, ChildOf(root)))
                         .id();
                     if let Some(layer) = layer {
                         commands.entity(entity).insert(layer.clone());
