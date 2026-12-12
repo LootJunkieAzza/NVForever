@@ -4070,6 +4070,28 @@ fn blast_entry_ops(g: &mut fnv_game::Game, cause: Option<Cause>, target: FormId)
     (a, t)
 }
 
+/// The damage threshold `target` shows when no hit is under way (the Pip-Boy ITEMS page's
+/// heading, #7385): its armour and DT actor value (`armour_dt`, [`target_armor`]) with its
+/// own Modify Damage Threshold (defender) entries applied by the code a hit uses
+/// (`damage::PerkHooks::dt_defender`), as [`blast_entry_ops`] gathers them for a blast with no
+/// cause: no attacker and no weapon on the entries' tabs, so an entry with no condition on
+/// them counts (Toughness, Sub-Dermal Armor), one with a condition on them does not (Hit the
+/// Deck, which needs an explosive) [design; hypothesis: that the original's Pip-Boy DT counts
+/// the same entries; observed in the record: Sub-Dermal Armor's one entry, point 56, Add 4,
+/// has no condition, #7385].
+fn shown_dt_of(g: &mut fnv_game::Game, target: FormId, armour_dt: f32) -> f32 {
+    use damage::PerkHooks;
+    blast_entry_ops(g, None, target).1.dt_defender(armour_dt)
+}
+
+/// [`shown_dt_of`] in the played world: the DT the Pip-Boy shows for `target`. Without a
+/// script runtime, its armour and DT actor value alone.
+pub(crate) fn shown_dt(c: &Combat, mut script: Option<&mut ScriptState>, sim: &mut SimState, target: FormId) -> f32 {
+    let dt = target_armor(c, script.as_deref_mut(), sim, target).0;
+    let Some(rt) = script.and_then(|s| s.rt.as_mut()) else { return dt };
+    with_world(rt, sim, |rt| shown_dt_of(&mut rt.game, target, dt))
+}
+
 /// [`blast_entry_ops`] in the played world; without a script runtime, none.
 fn blast_perks(script: Option<&mut ScriptState>, sim: &mut SimState, cause: Option<Cause>, target: FormId) -> (damage::EntryOps, damage::EntryOps) {
     let Some(rt) = script.and_then(|s| s.rt.as_mut()) else { return Default::default() };
@@ -5231,6 +5253,15 @@ pub fn keeps_condition(actor: FormId, god: bool) -> bool {
 /// leave armour condition and floors untouched.
 fn hit_deals_damage(r: Option<&HitResult>, dealt: f32) -> bool {
     dealt > 0.0 && r.is_none_or(|r| !r.immune)
+}
+
+/// Whether a hit landed on an actor already dead with damage to spare: it takes no health
+/// (`immune`), but its whole damage is overkill (`HitResult::overkill`), so a shot through
+/// a corpse still bleeds onto the floor under it, as `world_blood` does for a living
+/// actor [design: #6939's blood-under-corpse; #7398: the zero-damage gate of #6821 had
+/// stopped it]. A shot resisted to nothing leaves no overkill and no blood.
+fn hit_on_corpse(r: Option<&HitResult>) -> bool {
+    r.is_some_and(|r| r.corpse && r.overkill > 0.0)
 }
 
 /// A hit of `damage` (before armour) wears the armour `target` wears in `zone` (§17):
@@ -8178,7 +8209,8 @@ fn fly(
             crit_gib(c, &parts, script.as_deref(), d.critical && !a.sneaking, &mut check);
             dm.checks.push(check);
         }
-        if hit_deals_damage(r.as_ref(), d.dealt) {
+        let deals = hit_deals_damage(r.as_ref(), d.dealt);
+        if deals || hit_on_corpse(r.as_ref()) {
             // Blood on the wall or floor behind or below an organic actor ([`world_blood`]),
             // whatever the weapon's own impact: the struck part's blood impact (a hit on
             // the whole volume of an actor with published parts reads the first part
@@ -8209,6 +8241,8 @@ fn fly(
                     }
                 }
             }
+        }
+        if deals {
             wear_armor(c, &mut sim, &mut stats, target, Zone::of(bp.as_ref()), d.raw);
         }
         match r {
@@ -8674,6 +8708,13 @@ mod tests {
         assert!(!super::hit_deals_damage(Some(&zero), 0.0));
         assert!(!super::hit_deals_damage(None, 0.0));
         assert!(!super::hit_deals_damage(Some(&immune), 10.0));
+        // #7398: a corpse takes no damage but bleeds onto the world behind it.
+        let corpse = HitResult { immune: true, corpse: true, overkill: 10.0, ..HitResult::default() };
+        assert!(!super::hit_deals_damage(Some(&corpse), 0.0));
+        assert!(super::hit_on_corpse(Some(&corpse)));
+        assert!(!super::hit_on_corpse(Some(&HitResult { overkill: 0.0, ..corpse.clone() })));
+        assert!(!super::hit_on_corpse(Some(&immune)));
+        assert!(!super::hit_on_corpse(None));
     }
 
     use super::*;
@@ -9484,6 +9525,21 @@ mod tests {
             assert!(a.is_empty(), "no attacker's perks");
             assert_eq!(t.names(), ["Toughness"]);
             assert!(close(blast_on(&mut g, None, FormId::PLAYER_REF).dealt, 94.0));
+        }
+
+        /// The Pip-Boy's DT (#7385): an unconditioned defender DT entry adds to the armour's,
+        /// one conditioned on the attacker's weapon does not, and a hit with no cause meets
+        /// the same figure.
+        #[test]
+        fn the_shown_dt_counts_the_unconditioned_defender_entries() {
+            let f = fixture();
+            let mut g = game(&f, &[]);
+            assert!(close(shown_dt_of(&mut g, FormId::PLAYER_REF, 3.0), 3.0), "no perks: the armour's DT");
+            let mut g = game(&f, &[DECK, TOUGHNESS]);
+            let shown = shown_dt_of(&mut g, FormId::PLAYER_REF, 0.0);
+            assert!(close(shown, 6.0), "Toughness alone, not Hit the Deck: {shown}");
+            assert!(close(shown_dt_of(&mut g, FormId::PLAYER_REF, 3.0), 9.0));
+            assert!(close(blast_on(&mut g, None, FormId::PLAYER_REF).dt, shown));
         }
 
         #[test]
