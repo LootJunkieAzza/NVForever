@@ -613,6 +613,14 @@ const DOOR_ASK_MARGIN: f32 = 96.0;
 /// it for this long, seconds [our choice; whether and when the game's actors go back is
 /// the capture `pc_actor_push`].
 pub const PUSHED_BACK_SECONDS: f64 = 2.0;
+/// How long a patrol that goes round holds at a furniture point with no patrol idle time
+/// (XPRD) before going on, game hours [observed: observer check
+/// 7147-wrangler-dealers-stand-at-marker, run o38, 2026-12-11: the Atomic Wrangler's
+/// blackjack dealer sat on his dealer marker for about 0.32 game hours each round, three
+/// rounds in the hour; no record field holding it was found: the package (PSDT duration
+/// 0, no XPRD on either point) and the furniture carry none, hypothesis: a built-in time
+/// of the furniture package the original makes at run time (type 21 in the run)].
+pub const PATROL_FURNITURE_STAY_HOURS: f64 = 0.32;
 /// A push moves an actor onto navmesh no higher or lower than this from where it
 /// stands, game units [our choice: about a step].
 const PUSH_MAX_STEP: f32 = 32.0;
@@ -3842,6 +3850,41 @@ impl Ai {
                 // hypothesis: the original uses the furniture at the point, as the
                 // dance idles conditioned on it (furniture.md §3) say].
                 self.use_patrol_furniture(game, actor, point);
+                return;
+            }
+            // A patrol that goes round (repeatable, or a chain that loops) and comes to
+            // furniture with no idle time holds there for a while
+            // ([`PATROL_FURNITURE_STAY_HOURS`]) and then goes on round; it gets on the
+            // furniture only when that is the chain's last point, and stands at its point
+            // otherwise. [observed: observer check 7147-wrangler-dealers-stand-at-marker,
+            // run o38 (#7381), 2026-12-11: the Atomic Wrangler's blackjack dealer
+            // (VWranglerBlackjackDealerDealPackage, repeatable: XMarkerHeading 0x00173987,
+            // then DealerMarker01 0x00161504, its last point, no XPRD) sits on the marker
+            // for about 0.32 game hours, walks to the heading marker, turns back and sits
+            // again 2-3 s later, three times in the hour; the roulette dealer
+            // (VWranglerRouletteDealerDealPackage: NVRouletteDealerMarker01 0x00161507, its
+            // first point, then the Roulette Table) never leaves his marker's point and
+            // never sits, GetSitting 0 throughout. Records: FalloutNV.esm, `fnvtool esm
+            // decode`.] [hypothesis: that the chain's last point decides whether the actor
+            // gets on the furniture; it is what tells the two dealers apart, and the census
+            // of 2026-12-11 finds furniture last in 24 of the 27 chains that reach it (the
+            // other two: a Fiend's WallMarker and a Powder Ganger's DinerStool01L on
+            // DefaultPatrolWeaponDrawn).] Before #7147 the dealers walked between their two
+            // points for ever. A patrol that goes once still walks past such furniture to
+            // its end (#5912's rule, in `patrol_on`).
+            let goes_round = route.as_ref().is_some_and(|(r, _)| (r.repeatable || r.loops_to.is_some()) && r.points.len() > 1);
+            let furniture = game.world.placed.get(point).is_some_and(|p| game.data.furniture.contains_key(&p.base));
+            if goes_round && furniture {
+                let last = route.as_ref().is_some_and(|(r, at)| at + 1 == r.points.len());
+                if last {
+                    self.use_patrol_furniture(game, actor, point);
+                }
+                let scale = game.world.time_scale().filter(|s| *s > 0.0).unwrap_or(30.0);
+                let seconds = PATROL_FURNITURE_STAY_HOURS * 3600.0 / scale;
+                let a = self.agents.get_mut(&actor).expect("listed");
+                a.activity = Activity::There;
+                a.wait_until = Some(game.time + seconds);
+                self.log(game, actor, AiEvent::PatrolWait { patrol_point: point, seconds: seconds as f32 });
                 return;
             }
             self.patrol_on(game, nav, actor);

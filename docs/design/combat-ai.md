@@ -357,7 +357,9 @@ on the player as soon as the player attacks one. Built as `Game::evil_area_alert
   one faction's name]. FiendsFactionNV is flagged Hidden, Evil and Track Crime
   [observed: FalloutNV.esm]. The player's teammates are left out.
 - **The attack**: a hit by the player (`Game::attacked_by`, before the friendly-hit
-  allowance: an ally's first hits no longer pass) or the player's kill of it
+  allowance: an ally's first hits no longer pass, but after a script's
+  SetIgnoreFriendlyHits 1 on a friend or ally, which still lets every hit pass and
+  raises no alert [design, #7368]) or the player's kill of it
   (`Game::player_kills`, so a Fiend killed in one blow counts). Not a stray hit on a
   victim already fighting someone else, as the owner's exception of §10.1.
 - **The area**: the loaded cells. Indoors the victim's own cell (Vault 3 is three
@@ -1806,7 +1808,10 @@ its target's chest and its explosion's radius:
 - **Spectators**: anyone else within the blast it would not attack (the player when not
   its target, bystanders) holds its fire, unless Ignore Damaging Spectators or its
   Responsibility is below iAvoidHurtingNonTargetsResponsibility. The setting is in no
-  master; we use 30 [hypothesis].
+  master; the engine's own default is 50 [observed: 2026-12-11, Fallout: New Vegas
+  1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30, unmodified `FalloutNV.esm`,
+  `GetNumericGameSetting iAvoidHurtingNonTargetsResponsibility` = 50.0; #7389], so an
+  actor with the default Responsibility (50) holds its fire around bystanders.
 
 It holds its fire until they are clear and keeps its post. Log: `npc combat: … holds
 fire: … would be caught in its blast at …`.
@@ -1896,6 +1901,28 @@ its blows), `crippled-torso-arms` (the player is held).
   style's hold timer (0.5–1.5 s): the "awkward delay". Log `npc combat: … attacks … on the
   run from … units (a lunge, closing at …)`; style summary counts. Smoke
   `combat-ghoul-lunge`.
+- **No lunge at a target backing out of reach** (`npc_combat::lunge_reaches`, #6101)
+  [design]: a lunge's clip carries the creature no nearer than its target's body
+  (`attack_anims::clamp_lunge`) and its legs wait for the clip, so a target moving away
+  gains `speed away × hit time` on it before the `Hit` key. A creature lunges (on the run
+  or within reach) only when that stays within the room between the bodies touching and
+  its strike distance; otherwise it keeps running and strikes with ordinary blows, whose
+  clips do not stop its legs. Before, a feral ghoul lunged from 223 units at a player
+  running backwards (273 units/s), stopped at the body in the clip's first frames, missed,
+  and needed about 3 s to catch up [observed in NVForever: smoke
+  `melee-chases-backing-player`, 5 of 8 blows landed, 2026-12-10]. A standing target, or
+  one coming at it or moving across, is lunged at as before.
+- **A target backing away is chased to its body** (`npc_combat::chase_stop`, #6101)
+  [design]: a creature whose target moves away from it at 40 units/s or more
+  (`fnv_ai::alert::CHASE_LEAD_MIN_SPEED`) closes in to `MELEE_STOP_GAP` from the target's
+  body, not to its strike distance, so a blow begun within reach still finds the target
+  there at its `Hit` key. A standing target, or one coming at it, sets the usual stop. Before,
+  the feral ghoul stopped about 120-138 units behind a player running backwards, began its
+  combo blows from 125-141 units (reach 138) and 4 of 9 missed [observed in NVForever:
+  smoke `melee-chases-backing-player`, 2026-12-11]; with the change 0 of 9 missed, the
+  player hit 8 times. An ordinary blow's hit time (`attack_anims::AttackTimes::hit`) is no longer taken
+  from a power attack's clip: after the ghoul's lunge (hit at 0.67 s) its blow on the run
+  had begun 232 units out by the lunge's time and missed.
 
 ### 18.4 Creatures' weapons (item 39, the nightkin's rebar club)
 
