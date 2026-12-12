@@ -237,6 +237,20 @@ on screen).
   npc-behaviour-compare.md §16.5].
 - An actor unconscious by SetUnconscious detects no one (`Game::detect`;
   perk-activation.md §2) [hypothesis].
+- A knocked-out NPC (any cause, a knockdown or paralysis too) detects no one either,
+  from the tick it goes down until it is up (#7361) [design]. The engine stops measuring
+  a body on the ground (it is ragdolled as a corpse), so without this its last readings
+  stood for up to 1 s: the sneak word kept [DETECTED], GetDetected read 1 and sneak
+  criticals were refused. `Game::knock` hides what it detected in place
+  (`Game::forget_detected_by`, as SetUnconscious does) rather than removing the pairs
+  (`Detections::forget_detector`, as a death does): a knockout ends, the pair keeps its
+  sight for GetLineOfSight, GetDetectionLevel reads 1 (unseen) not 0 (lost), and the
+  queries (GetDetected, GetDetectedActors, GetDetectingActors, the sneak detectors) need
+  no knockout check of their own, since they read the Detected band. `Game::detect`
+  holds a knocked-out detector's measurements at Hidden, so one taken while it lies or
+  gets up changes nothing; once the knockout is over its next measurement decides.
+  Other actors' detections of the body are kept. The player, only ever knocked down or
+  paralysed, keeps its own detections [design].
 - Crime witnesses, aggression (`aggro.rs`) and the AI's movement (`fnv-ai` carry.rs)
   treat a knocked-out actor as they treat SetUnconscious's.
 - Dialogue: `Game::start_dialogue` refuses a knocked-out or SetUnconscious actor; the
