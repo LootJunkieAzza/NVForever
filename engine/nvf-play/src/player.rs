@@ -2620,7 +2620,7 @@ mod tests {
         }
 
         let mut vats = consumable_look_app(false);
-        let mut mode = VatsMode::default();
+        let mut mode = VatsMode::for_test_classic(Phase::Off, None);
         assert!(!mode.holds_view());
         mode.phase = Phase::Marking;
         assert!(mode.holds_view());

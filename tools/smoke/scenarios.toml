@@ -45483,3 +45483,97 @@ order = [[
   { re = 'test aid: script Walk\("0x0016B095"\)', label = "the player is put in front of the town hall" },
   { text = "dialogue: conversation with vLegionaryVulpesIncultaREF started (topic GREETING)", label = "Vulpes greets the player" },
 ]]
+
+[[scenario]]
+name = "vats-realtime-automatic"
+source = "issue #5257: real-time V.A.T.S., hold to fire; each round costs the attack's AP shared over a burst's rounds (docs/design/vats-mode.md §22) [design]"
+note = "the 10mm SMG (Weap10mmSubmachineGun 00004321: 22 AP an attack, bursts of 4) among the Goodsprings dogs (god mode, so the AP are unlimited and the log shows each round's 5.5). V at 10 s turns real time on; the trigger held 1.5 s from 10.4 s fires the weapon's own stream at the lit part, every round rolled. Not yet run"
+areas = ["combat", "vats"]
+paths = ["engine/nvf-play/src/vats_mode/realtime.rs", "engine/nvf-play/src/vats_mode.rs", "engine/nvf-play/src/combat.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_SCRIPT = "3:combat:0x000F573F:player,3:combat:0x0013E5BB:player,3.2:set_av:0x000F573F:Health:2000,3.2:set_av:0x0013E5BB:Health:2000", NVF_PLAY_TEST_EQUIP = "00004321", NVF_PLAY_TEST_GIVE = "00004241:90", NVF_PLAY_TEST_CONTROL = "3:weapon,4.5:reload,10.2:aimvats", NVF_PLAY_TEST_KEYS = "10:v,10.4:mouse-left:1.5", NVF_PLAY_TEST_VATS_STYLE = "realtime" }
+args = ["--cell", "Goodsprings", "--pos=-45600,65000,7000", "--play", "--hour", "12", "--no-voice", "--no-messages", "--npc-packages", "000F573F,0013E5BB"]
+run_seconds = 16
+order = [[
+  { re = 'vats realtime: on \(Weap10mmSubmachineGun, 5\.5 AP a round \(22 an attack\)', label = "V turns real time on with the SMG: 5.5 AP a round" },
+  { re = 'vats realtime: shot at .*% to hit: (hit|missed) .*5\.5 AP', label = "a round at the lit part, its AP" },
+]]
+expect = [
+  { re = 'vats realtime: shot at ', min = 3, label = "the held trigger sends several rounds" },
+]
+forbid = [
+  { text = "vats mode: firing", label = "nothing is queued in real time" },
+]
+
+[[scenario]]
+name = "vats-realtime-miss"
+source = "issue #5257: a missed real-time V.A.T.S. round goes visibly wide and does not land on its target (docs/design/vats-mode.md §22) [design]"
+note = "vats-mode-miss's setup (a .357 among the Goodsprings dogs, Violetta killed at 3 s, god mode) in real time with every roll forced to miss: one pull at the lit part; the round leaves beside the dog and does not hit it. Not yet run"
+areas = ["combat", "vats"]
+paths = ["engine/nvf-play/src/vats_mode/realtime.rs", "engine/nvf-play/src/vats_mode.rs", "engine/nvf-play/src/combat.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_VATS_ROLL = "miss", NVF_PLAY_TEST_SCRIPT = "3:kill:0x0013E5BB", NVF_PLAY_TEST_EQUIP = "0008F216", NVF_PLAY_TEST_GIVE = "0008ED02:24", NVF_PLAY_TEST_CONTROL = "3:weapon,4.5:reload,10.2:aimvats", NVF_PLAY_TEST_KEYS = "10:v,10.4:mouse-left:0.2", NVF_PLAY_TEST_VATS_STYLE = "realtime" }
+args = ["--cell", "Goodsprings", "--pos=-45600,65000,7000", "--play", "--hour", "12", "--no-voice", "--no-messages", "--npc-packages", "000F573F,0013E5BB"]
+run_seconds = 14
+order = [[
+  { re = 'vats realtime: on \(Weap357Revolver', label = "real time on with the .357" },
+  { re = 'vats realtime: shot at .*% to hit: missed', label = "the roll misses (forced)" },
+]]
+forbid = [
+  { re = 'combat: hit 0x000F573F on ', label = "the missed round hits the dog" },
+]
+
+[[scenario]]
+name = "vats-realtime-melee"
+source = "issue #5257: real-time V.A.T.S. works for melee: a blow at the lit part within reach lands on its chance (docs/design/vats-mode.md §22) [design]"
+note = "vats-mode-melee's setup (a machete among the Goodsprings dogs, which come at the player, god mode) in real time with the roll forced to hit: V at 16 s, a swing at 16.4 s lands on the lit part. Not yet run"
+areas = ["combat", "vats"]
+paths = ["engine/nvf-play/src/vats_mode/realtime.rs", "engine/nvf-play/src/vats_mode.rs", "engine/nvf-play/src/combat.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_SCRIPT = "3:combat:0x000F573F:player,3:combat:0x0013E5BB:player", NVF_PLAY_TEST_EQUIP = "000CE569", NVF_PLAY_TEST_VATS_ROLL = "hit", NVF_PLAY_TEST_CONTROL = "3:weapon,16.2:aimvats", NVF_PLAY_TEST_KEYS = "16:v,16.4:mouse-left:0.2", NVF_PLAY_TEST_VATS_STYLE = "realtime" }
+args = ["--cell", "Goodsprings", "--pos=-45600,65000,7000", "--play", "--hour", "12", "--no-voice", "--no-messages", "--npc-packages", "000F573F,0013E5BB"]
+run_seconds = 22
+order = [[
+  { re = 'vats realtime: on \(WeapNVMachete, 20\.0 AP a blow', label = "real time on with the machete" },
+  { re = 'combat: vats mode blow on .*: .* struck', label = "the blow lands on the lit part" },
+  { re = 'vats realtime: blow at .*% to hit: hit .*20\.0 AP', label = "the blow's AP" },
+]]
+
+[[scenario]]
+name = "vats-realtime-pad-b-leaves"
+source = "issue #5257: in real time B on a controller just leaves V.A.T.S.; nothing is queued, and B opens no Pip-Boy (docs/design/vats-mode.md §22) [design]"
+note = "vats-classic-pad-b-returns' setup in real time: RB at 10 s turns it on, B at 11 s held 1.5 s leaves it with no Pip-Boy and no light (also not on the release). B at 14 s, out of it, opens the Pip-Boy as usual, the only open of the run. Not yet run"
+areas = ["combat", "vats", "controller"]
+paths = ["engine/nvf-play/src/vats_mode/realtime.rs", "engine/nvf-play/src/bindings.rs"]
+env = { NVFOREVER_HOME = "vats-realtime-pad-b-home", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_PAUSE = "1:2.5", NVF_PLAY_TEST_SETTINGS = "2:device:Controller", NVF_PLAY_TEST_SCRIPT = "3:combat:0x000F573F:player,3:combat:0x0013E5BB:player", NVF_PLAY_TEST_EQUIP = "0008F216", NVF_PLAY_TEST_GIVE = "0008ED02:24", NVF_PLAY_TEST_CONTROL = "3:weapon,4.5:reload,9.8:aimvats", NVF_PLAY_TEST_KEYS = "10:pad-RB,11:pad-B:1.5,14:pad-B", NVF_PLAY_TEST_VATS_STYLE = "realtime" }
+args = ["--cell", "Goodsprings", "--pos=-45600,65000,7000", "--play", "--hour", "12", "--no-voice", "--no-messages", "--npc-packages", "000F573F,0013E5BB"]
+run_seconds = 20
+order = [[
+  { text = "controls: input device Controller", label = "the controller is picked" },
+  { re = 'vats realtime: on \(Weap357Revolver', label = "RB turns real time on" },
+  { re = 'vats realtime: off \(B pressed\)', label = "B leaves it" },
+  { text = "test aid: real input Pad(East) pressed", label = "B again, out of real time" },
+  { re = 'menu: open Inventory', label = "the second B opens the Pip-Boy as usual" },
+]]
+expect = [
+  { re = 'menu: open Inventory', count = 1, label = "the B that left opened no Pip-Boy" },
+]
+forbid = [
+  { text = "flashlight: on", label = "the held B switched the flashlight" },
+  { text = "vats mode: firing", label = "nothing is queued in real time" },
+]
+
+[[scenario]]
+name = "vats-realtime-ap-out"
+source = "issue #5257: real-time V.A.T.S. drains AP slowly and ends below one round's AP with no softlock (docs/design/vats-mode.md §22) [design]"
+note = "no god mode (the AP must run out); the dogs are killed at 3 s so nothing fights. A .357 (26 AP a round) in real time from 8 s: the AP do not come back and drain at 2 a second, so the style ends by itself ('out of action points'); V again is refused for the AP; a pull at 60 s fires as always. Not yet run"
+areas = ["combat", "vats"]
+paths = ["engine/nvf-play/src/vats_mode/realtime.rs", "engine/nvf-play/src/vats_mode.rs", "engine/nvf-play/src/combat.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_SCRIPT = "3:kill:0x000F573F,3:kill:0x0013E5BB", NVF_PLAY_TEST_EQUIP = "0008F216", NVF_PLAY_TEST_GIVE = "0008ED02:24", NVF_PLAY_TEST_CONTROL = "3:weapon,4.5:reload", NVF_PLAY_TEST_KEYS = "8:v,58:v,60:mouse-left:0.2", NVF_PLAY_TEST_VATS_STYLE = "realtime" }
+args = ["--cell", "Goodsprings", "--pos=-45600,65000,7000", "--play", "--hour", "12", "--no-voice", "--no-messages", "--npc-packages", "000F573F,0013E5BB"]
+run_seconds = 64
+order = [[
+  { re = 'vats realtime: on \(Weap357Revolver, 26\.0 AP a round', label = "real time on" },
+  { re = 'vats realtime: off \(out of action points\)', label = "the drain ends it below one round's AP" },
+  { re = 'vats mode: refused: Not enough action points\.', label = "V again is refused for the AP" },
+]]
+forbid = [
+  { text = "panicked", label = "no crash" },
+]
