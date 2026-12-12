@@ -31,6 +31,11 @@ pub mod kind {
     pub const LOOSE: u8 = 0x12;
     /// Both ways: an explosion that went off in the sender's world ([`super::Blast`]).
     pub const BLAST: u8 = 0x13;
+    /// Host to guest: a shot whose flight the guest draws, for show only ([`super::Shot`]).
+    pub const SHOT: u8 = 0x16;
+    /// Both ways: an impact (a bullet's spark, decal, blood and sound) that took place in the
+    /// sender's world ([`super::Impact`]).
+    pub const IMPACT: u8 = 0x18;
 }
 
 /// The components of a reference.
@@ -519,6 +524,142 @@ pub fn unpack_blast(item: &[u8]) -> Option<Blast> {
     r.0.is_empty().then_some(b)
 }
 
+/// An impact that took place in the sender's game: a shot's spark or dust, its decal, its
+/// blood and its sound, where the shot met a surface or an actor. The other players see
+/// and hear it there. As with [`Blast`], each game decides its own shots (a hit's damage
+/// reaches the host's world as hits), so this carries the look and the sound only.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Impact {
+    /// The IPCT's form id.
+    pub ipct: u32,
+    pub pos: [f32; 3],
+    /// The surface's normal (a unit vector, within a tenth).
+    pub normal: [f32; 3],
+    /// The reference of the actor it struck (0: a surface), for the decal on its body.
+    pub actor: u32,
+    /// [`Impact::NO_SPRAY`], [`Impact::NO_DECAL`].
+    pub flags: u8,
+}
+
+impl Impact {
+    /// The impact shows no model (an actor flagged No Blood Spray).
+    pub const NO_SPRAY: u8 = 1;
+    /// The impact leaves no decal.
+    pub const NO_DECAL: u8 = 2;
+    /// Every bit a game may set.
+    pub const KNOWN: u8 = 3;
+}
+
+pub fn pack_impact(i: &Impact) -> Vec<u8> {
+    let mut out = vec![kind::IMPACT];
+    out.extend_from_slice(&i.ipct.to_le_bytes());
+    for v in i.pos.into_iter().chain(i.normal) {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out.extend_from_slice(&i.actor.to_le_bytes());
+    out.push(i.flags);
+    out
+}
+
+/// A [`kind::IMPACT`] item (None: it does not parse, a float is not finite, the normal is
+/// not a unit vector or a flag is unknown).
+pub fn unpack_impact(item: &[u8]) -> Option<Impact> {
+    let (&k, rest) = item.split_first()?;
+    if k != kind::IMPACT {
+        return None;
+    }
+    let mut r = Reader(rest);
+    let i = Impact { ipct: r.u32()?, pos: r.finite3()?, normal: r.finite3()?, actor: r.u32()?, flags: r.u8().filter(|f| f & !Impact::KNOWN == 0)? };
+    let len = i.normal.iter().map(|v| v * v).sum::<f32>().sqrt();
+    ((0.9..=1.1).contains(&len) && r.0.is_empty()).then_some(i)
+}
+
+/// A shot that left in the host's game, for the guests to draw: its flame, spray, beam or
+/// flying round. A projectile exists only in the game that simulates it, so a guest saw
+/// the muzzle flash alone; this carries what its own copy of the flight needs, which it
+/// draws and lets land (the impact and its sound) without a hit or any damage: those are
+/// the host's world's and reach the guest as its changes, hits and blasts ([`Blast`]).
+/// Host to guest only.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shot {
+    /// The PROJ's form id.
+    pub projectile: u32,
+    /// The weapon that fired it (its impact data set names the impact it leaves).
+    pub weapon: u32,
+    /// The actor that fired it (its reference; the player's is the player's reference).
+    pub shooter: u32,
+    /// Where it left (game space) and the way it flew (unit).
+    pub origin: [f32; 3],
+    pub dir: [f32; 3],
+    /// How long ago it left, milliseconds: the guest advances its copy by this much.
+    pub age_ms: u16,
+}
+
+impl Shot {
+    /// The longest `age_ms` a guest honours, milliseconds [design].
+    pub const AGE_MAX_MS: u16 = 250;
+}
+
+pub fn pack_shot(s: &Shot) -> Vec<u8> {
+    let mut out = vec![kind::SHOT];
+    for v in [s.projectile, s.weapon, s.shooter] {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    for v in s.origin.into_iter().chain(s.dir) {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out.extend_from_slice(&s.age_ms.to_le_bytes());
+    out
+}
+
+/// A [`kind::SHOT`] item (None: it does not parse, a float is not finite, the projectile
+/// is 0 or the direction is not a unit vector within a tenth).
+pub fn unpack_shot(item: &[u8]) -> Option<Shot> {
+    let (&k, rest) = item.split_first()?;
+    if k != kind::SHOT {
+        return None;
+    }
+    let mut r = Reader(rest);
+    let s = Shot { projectile: r.u32()?, weapon: r.u32()?, shooter: r.u32()?, origin: r.finite3()?, dir: r.finite3()?, age_ms: r.u16()? };
+    let len = (s.dir[0] * s.dir[0] + s.dir[1] * s.dir[1] + s.dir[2] * s.dir[2]).sqrt();
+    (r.0.is_empty() && s.projectile != 0 && (0.9..=1.1).contains(&len)).then_some(s)
+}
+
+/// The least time between two shots of one shooter and projectile that go to the guests,
+/// seconds: a flamer or a continuous beam fires many projectiles a second, each of which
+/// draws a stretch of flame or beam that lasts longer than this, so ten a second look
+/// like the whole stream [design: bandwidth; the original game's rates are not known here].
+pub const SHOT_GAP: f32 = 0.1;
+
+/// Lets a shooter's shots through no faster than [`SHOT_GAP`] a projectile ([`Shot`]).
+#[derive(Default, Debug)]
+pub struct ShotGate {
+    last: HashMap<(u32, u32), f32>,
+}
+
+impl ShotGate {
+    /// Entries kept at most; the stale ones go first [design].
+    const KEPT: usize = 256;
+
+    /// Whether `shooter`'s shot of `projectile` at `now` (seconds, any steady clock) goes
+    /// on; if it does, it is the one the next is measured from.
+    pub fn allow(&mut self, shooter: u32, projectile: u32, now: f32) -> bool {
+        if let Some(&at) = self.last.get(&(shooter, projectile)) {
+            if now >= at && now - at < SHOT_GAP {
+                return false;
+            }
+        }
+        if self.last.len() >= Self::KEPT {
+            self.last.retain(|_, at| now >= *at && now - *at < 2.0);
+        }
+        if self.last.len() >= Self::KEPT {
+            self.last.clear();
+        }
+        self.last.insert((shooter, projectile), now);
+        true
+    }
+}
+
 /// A visible side effect of a host script, played by each guest; and, the other way,
 /// the syncing screen's ask ([`Effect::Sync`]).
 #[derive(Clone, Debug, PartialEq)]
@@ -895,18 +1036,65 @@ pub fn fnv1a(b: &[u8]) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn item_kinds_are_unique() {
+        // Each reliable item kind byte names one item: two pieces of co-op sharing a byte
+        // (the shot and the mines once did) would read each other's items.
+        let kinds = [kind::CHANGES, kind::DIGEST, kind::EFFECTS, kind::CARRY, kind::LOOSE, kind::BLAST, kind::SHOT];
+        for (i, a) in kinds.iter().enumerate() {
+            assert!(!kinds[i + 1..].contains(a), "item kind {a:#x} is used twice");
+        }
+    }
+
     use super::*;
 
     /// Piece 1's kinds are 0x00-0x0F and the world's 0x10-0x2F; every one is a kind the
     /// guard lets through, and none shares a number.
     #[test]
     fn the_kinds_are_ones_the_guard_lets_through() {
-        let all = [kind::CHANGES, kind::DIGEST, kind::EFFECTS, kind::CARRY, kind::LOOSE, kind::BLAST];
+        let all = [kind::CHANGES, kind::DIGEST, kind::EFFECTS, kind::CARRY, kind::LOOSE, kind::BLAST, kind::SHOT, kind::IMPACT];
         for k in all {
             assert!(k <= crate::guard::ITEM_KIND_MAX);
         }
         assert!(all.iter().enumerate().all(|(i, a)| all[i + 1..].iter().all(|b| a != b)));
         assert!(all[..2].iter().all(|k| *k <= 0x0F) && all[2..].iter().all(|k| (0x10..=0x2F).contains(k)));
+    }
+
+    #[test]
+    fn a_shot_round_trips_and_refuses_what_is_not_one() {
+        let s = Shot { projectile: 0x0001_2345, weapon: 0x0001_2346, shooter: 0x0010_4F0A, origin: [-12000.5, 300.0, 64.25], dir: [0.0, 1.0, 0.0], age_ms: 40 };
+        assert_eq!(unpack_shot(&pack_shot(&s)), Some(s));
+        let mut bad = pack_shot(&s);
+        bad.push(0);
+        assert_eq!(unpack_shot(&bad), None, "trailing bytes");
+        assert_eq!(unpack_shot(&pack_shot(&s)[..10]), None, "short");
+        assert_eq!(unpack_shot(&pack_shot(&Shot { origin: [f32::NAN, 0.0, 0.0], ..s })), None, "not finite");
+        assert_eq!(unpack_shot(&pack_shot(&Shot { projectile: 0, ..s })), None, "no projectile");
+        assert_eq!(unpack_shot(&pack_shot(&Shot { dir: [0.0; 3], ..s })), None, "no direction");
+        assert_eq!(unpack_shot(&pack_shot(&Shot { dir: [5.0, 0.0, 0.0], ..s })), None, "not a unit direction");
+        assert_eq!(unpack_shot(&[kind::BLAST, 0, 0, 0, 0]), None, "another kind");
+        assert_eq!(unpack_blast(&pack_shot(&s)), None, "and not a blast");
+    }
+
+    #[test]
+    fn a_flamer_goes_through_ten_times_a_second_not_every_shot() {
+        let mut gate = ShotGate::default();
+        // A flamer fires every 1/32 s for a second: one in four goes (a tenth of a second
+        // is the gap, so the fourth frame, 0.125 s).
+        let sent = (0..32).filter(|i| gate.allow(7, 0x55, *i as f32 / 32.0)).count();
+        assert_eq!(sent, 8, "{sent}");
+        // Another shooter, or another projectile, is its own stream.
+        let mut gate = ShotGate::default();
+        assert!(gate.allow(7, 0x55, 0.0));
+        assert!(!gate.allow(7, 0x55, 0.05));
+        assert!(gate.allow(8, 0x55, 0.05) && gate.allow(7, 0x56, 0.05));
+        assert!(gate.allow(7, 0x55, 0.1 + 1e-3));
+        // A clock that went back lets it through; the table stays bounded.
+        assert!(gate.allow(7, 0x55, 0.0));
+        for i in 0..1000u32 {
+            gate.allow(i, 1, 5.0);
+        }
+        assert!(gate.last.len() <= ShotGate::KEPT);
     }
 
     #[test]
@@ -920,6 +1108,20 @@ mod tests {
         assert_eq!(unpack_blast(&pack_blast(&Blast { pos: [f32::NAN, 0.0, 0.0], ..b })), None, "not finite");
         assert_eq!(unpack_blast(&[kind::LOOSE, 0, 0, 0, 0]), None, "another kind");
         assert_eq!(unpack_blast(&pack_blast(&Blast { look: 3, ..b })), None, "a look there is not");
+    }
+
+    #[test]
+    fn an_impact_round_trips_and_refuses_what_is_not_one() {
+        let i = Impact { ipct: 0x0001_540D, pos: [-12000.5, 300.0, 64.25], normal: [0.0, 0.0, 1.0], actor: 0x0010_2030, flags: Impact::NO_DECAL };
+        assert_eq!(unpack_impact(&pack_impact(&i)), Some(i));
+        let mut bad = pack_impact(&i);
+        bad.push(0);
+        assert_eq!(unpack_impact(&bad), None, "trailing bytes");
+        assert_eq!(unpack_impact(&pack_impact(&i)[..8]), None, "short");
+        assert_eq!(unpack_impact(&pack_impact(&Impact { pos: [f32::NAN, 0.0, 0.0], ..i })), None, "not finite");
+        assert_eq!(unpack_impact(&pack_impact(&Impact { normal: [0.0, 0.0, 3.0], ..i })), None, "a normal that is not a unit one");
+        assert_eq!(unpack_impact(&pack_impact(&Impact { flags: 0x80, ..i })), None, "a flag there is not");
+        assert_eq!(unpack_impact(&pack_blast(&Blast { explosion: 1, pos: [0.0; 3], look: 0 })), None, "another kind");
     }
 
     fn every_kind() -> Vec<Change> {
