@@ -5998,6 +5998,49 @@ that turn RTGI on; no player's game reaches it until RTGI gets its row.
   6.49 ms). The trace was 87-89 % of the cost before, 60-65 % after.
 - **Screenshots**: before and after, posted on #4264.
 
+### 3.28 Thin surface buffer (#6151; no row, a developer aid in slice S1)
+
+[design, #6151] An addition of NVForever's own, not a fact about the original. Extra colour
+targets that the world camera's main opaque pass writes beside the picture, for screen-space
+passes that need what the depth alone cannot give. The first reader is to be a screen-space
+reflection pass (a later slice); none reads the buffer yet. The plan and its milestone 0
+(method (a), extra targets on the opaque pass) are on #6151.
+
+**Slice S1, the plumbing** (`surface_buffer.rs`; vendored `bevy_core_pipeline` and
+`bevy_pbr`, engine/vendor/README.md):
+
+- **One list of targets**: bevy_core_pipeline's `NVF_SURFACE_BUFFER_TARGETS`, today one
+  `Rgb10a2Unorm` target (`nvf_surface_0`, 4 bytes a pixel: 8.3 MB at 1920 x 1080), at fragment
+  location 1. A later slice adds a target there and a member in `FragmentOutput`; the test
+  `the_targets_match_forward_io` holds the two together.
+- **Attached** by the main opaque pass, cleared to 0 ("no data") each frame, on a view with
+  `NvfSurfaceBuffer`: the world camera's view, single-sample, HDR and perspective, inserted at
+  extraction while the developer aid `NVF_PLAY_DEBUG_SURFACE_BUFFER=1` is set (builds with
+  `dev-aids`, §3.23). Multisampled views never get it, so with multisampling (the default)
+  nothing changes even with the aid; anti-aliasing after the picture (TAA, FXAA, SMAA) and the
+  upscalers draw with one sample, so these are the views that get it. Under an upscaler the
+  buffer is the main texture's size and written inside the main pass's rectangle alone.
+- **One key bit**, `MeshPipelineKey::NVF_SURFACE_BUFFER` (35), whatever the number of targets:
+  with it a mesh pipeline gets the targets after the main one and the def
+  `NVF_SURFACE_BUFFER`, under which `FragmentOutput` gains its `nvf_surface_<n>` members. The
+  bit is taken off every draw the transmissive or transparent pass makes (water, refraction,
+  blended shapes, the sky, clouds, distant lights), by the queue's own phase rule, so only the
+  opaque and alpha-tested draws carry it; prepass, shadow and wireframe pipelines never do.
+- **Writers**: none of its own yet. A shader that returns `FragmentOutput` writes zero there (a
+  WGSL `var` is zero-initialised; nvf-shader-tests `surface_buffer` checks what Naga writes on
+  SPIR-V, HLSL and MSL). The first-person shapes' entry point returns its own struct, so their
+  pipelines keep the targets with their writes off (`nvf_surface_buffer_writes_off`): the
+  pixels under the arms and weapon keep what the world wrote there, which the first writing
+  slice has to settle.
+- **Off is main**: without the aid (every release build) one start line,
+  `surface buffer: off: no reader`, and nothing else: no system, component, key bit, def, target
+  or texture; every world material composes to the text it had before (nvf-shader-tests
+  `no_def_composes_as_main`). With the aid, one line says on (targets, size) or off and why
+  (`off: 4x multisampling`, `off: the view is not HDR`, `off: the view is not perspective`),
+  again only when that changes, as when multisampling is switched while playing.
+- **Cost**: it sits inside the `main_opaque_pass_3d` span; not measured yet. Smoke:
+  `surface-buffer-off`, `surface-buffer-on-single-sample`, `surface-buffer-off-msaa`.
+
 ## 4. Tried and dropped
 
 - **Bevy `ContactShadows`** on the sun (16 steps, 40 units, thickness 12): the right effect on
