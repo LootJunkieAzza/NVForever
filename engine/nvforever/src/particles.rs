@@ -387,6 +387,18 @@ struct ParticleGeometry {
     points: Vec<Vec3>,
 }
 
+impl ParticleGeometry {
+    /// The bytes its buffers hold room for (the profile's allocation count, #7556).
+    fn capacity_bytes(&self) -> usize {
+        self.positions.capacity() * 12 + self.normals.capacity() * 12 + self.uvs.capacity() * 8 + self.colors.capacity() * 16 + self.indices.capacity() * 4 + self.points.capacity() * 12
+    }
+
+    /// The squares (or ribbon segments) built: four vertices each.
+    fn squares(&self) -> usize {
+        self.positions.len() / 4
+    }
+}
+
 /// Shrink `v` to twice its length when it uses under a quarter of its capacity.
 fn trim<T>(v: &mut Vec<T>) {
     if v.len() < v.capacity() / 4 {
@@ -1379,7 +1391,13 @@ fn draw(
             continue;
         }
         let Some(mut mesh) = meshes.get_mut(&live.mesh) else { continue };
+        let before = counts.is_some().then(|| (std::time::Instant::now(), live.geometry.capacity_bytes()));
         live.geometry.rebuild(&live.def, &live.particles, right, up, back);
+        if let (Some(c), Some((t, cap))) = (counts.as_deref_mut(), before) {
+            // Reused buffers: only their growth allocates (#7556).
+            let grew = live.geometry.capacity_bytes().saturating_sub(cap);
+            c.built(crate::profile::ParticleKind::Regular, live.geometry.squares(), grew, t.elapsed().as_secs_f64(), 0);
+        }
         let matched = live.geometry.swap_into_mesh(&mut mesh);
         mesh.final_aabb = sort_bounds(live.sort_at);
         debug_assert!(matched, "particles: {}: mesh layout differs from particle_mesh's; geometry inserted", live.def.name);

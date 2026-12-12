@@ -99,6 +99,7 @@ fn mark_3d_meshes_as_changed_indexed(
     mut index: Local<MeshAssetIndex>,
     mut modified: Local<Vec<AssetId<Mesh>>>,
     mut stale: Local<Vec<Entity>>,
+    mut counts: Option<ResMut<crate::profile::MeshSyncCounts>>,
 ) {
     if !index.initialized {
         index.initialized = true;
@@ -116,14 +117,34 @@ fn mark_3d_meshes_as_changed_indexed(
     }
 
     modified.clear();
+    let started = counts.is_some().then(std::time::Instant::now);
+    let mut events = 0;
     for event in mesh_events.read() {
         if let AssetEvent::Modified { id } = event {
+            events += 1;
             if !modified.contains(id) {
                 modified.push(*id);
             }
         }
     }
+    // The profile times the same de-duplication with a set beside the list (#7556).
+    let timed = started.map(|t| {
+        let list = t.elapsed().as_secs_f64();
+        let t = std::time::Instant::now();
+        let mut seen = bevy::platform::collections::HashSet::with_capacity(modified.len());
+        let mut order = Vec::with_capacity(modified.len());
+        for id in modified.iter() {
+            if seen.insert(*id) {
+                order.push(*id);
+            }
+        }
+        std::hint::black_box(&order);
+        (list, t.elapsed().as_secs_f64())
+    });
     if modified.is_empty() {
+        if let (Some(c), Some((list, set))) = (counts.as_deref_mut(), timed) {
+            c.frame(events, 0, 0, list, set);
+        }
         return;
     }
 
@@ -142,6 +163,10 @@ fn mark_3d_meshes_as_changed_indexed(
     }
     for entity in stale.drain(..) {
         index.remove(entity);
+    }
+    if let (Some(c), Some((list, set))) = (counts.as_deref_mut(), timed) {
+        let marked = modified.iter().filter_map(|m| index.by_mesh.get(m)).map(Vec::len).sum();
+        c.frame(events, modified.len(), marked, list, set);
     }
 }
 
