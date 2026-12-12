@@ -502,7 +502,20 @@ location, in cell (radius ignored), near reference; the radius is editable.
     target; the wiki text quoted above does not mention furniture.]
 
 **Doors and packages**: the door flags lock or unlock all doors of the cell at the start,
-the end, or while at the location. Known New Vegas bugs listed on the wiki: door flags
+the end, or while at the location [documented: GECK wiki, Category:Packages, Door
+Flags]. The "at location" pair (general bits 5 and 8) does nothing in the cell the actor
+sets out from: a settler in GSGeneralStore given VRRCPapaKhanSleep (0x00140E5F, Lock
+Doors At Location, location in Red Rock Canyon) by AddScriptPackage and EvaluatePackage
+left the store's front door 0x00105BD6 unlocked on every sample [observed: 2026-12-11,
+FNV 1.4.0.525 + xNVSE 6.4.9 + JIP LN 57.30, #7415]. The engine applies the pair only
+while the actor is at the package's location (`Game::at_package_location`): never while
+the AI reports it travelling, and, when the location names a cell, a reference, the
+linked reference or the editor place, only in that cell; at the package's start, at each
+periodic choice, and at once on arrival (the AI's phase leaving Travelling, the goal or
+the place reached). A location with no cell to compare (none, Near Current Location, an
+object type) counts as there [design]. When the package ends, the pair simply stops
+being kept: doors stay as they are, and only the "at end" pair changes them then
+[hypothesis: not checked in the game]. Known New Vegas bugs listed on the wiki: door flags
 "can behave unexpectedly" and door locking packages "do not work correctly"; "cell
 orientation matters when pathing through doors" (north markers); unloaded actors "may
 not run their packages"; z height checks for destinations are broken; actors with "No
