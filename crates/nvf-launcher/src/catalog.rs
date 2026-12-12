@@ -38,24 +38,35 @@ const OWN_ROWS: &str = "the tab's own rows";
 /// of kind `kind` (`None`: built in, by the value).
 pub(crate) fn rule_holds(rule: &menu::Rule, kind: Option<&menu::Kind>, value: &str, name: &str) -> bool {
     if !rule.choices.is_empty() {
+        if rule.choices.iter().any(|c| c.eq_ignore_ascii_case(name)) {
+            return true;
+        }
         // A switch's choices are "On" and "Off", as the game's page reads them (nvf_play
-        // settings.rs `disabled_status`); the INI keeps it as `1` or `0` (#5135: Terrain
-        // parallax while anti-tiling is off).
-        let switch = matches!(kind, Some(menu::Kind::Switch)) || (kind.is_none() && rule.choices.iter().all(|c| c == "On" || c == "Off"));
-        let name = if switch { if switch_on(value) { "On" } else { "Off" } } else { name };
-        return rule.choices.iter().any(|c| c.eq_ignore_ascii_case(name));
+        // settings.rs `disabled_status`): a switch by its kind, a built-in row whose choices are
+        // all On/Off (the INI keeps it as `1` or `0`; #5135: Terrain parallax while anti-tiling
+        // is off), or built in by its value as the game reads a switch
+        // (`nvf_settings_layout::parse_switch`: `1`, `true`, `on`, ...; #3009, the ray-traced rows
+        // that need Physical lighting off).
+        let switch = match kind {
+            Some(menu::Kind::Switch) => true,
+            None => rule.choices.iter().all(|c| c == "On" || c == "Off") || nvf_settings_layout::parse_switch(value).is_some(),
+            _ => false,
+        };
+        return switch && rule.choices.iter().any(|c| c.eq_ignore_ascii_case(if switched_on(value) { "On" } else { "Off" }));
     }
     match kind {
         Some(menu::Kind::List { choices }) => choices.first().is_none_or(|c| c.name != name),
         Some(menu::Kind::Slider { .. }) => value.parse::<f32>().is_ok_and(|v| v >= 0.5),
-        _ => switch_on(value),
+        // A switch, or a row with no kind (built in): off as the game reads a switch off (`0`,
+        // `false`, `off`, `no`: a list's Off too), or no value.
+        _ => switched_on(value),
     }
 }
 
-/// A switch's INI value on, or a row with no kind (built in): off as `0`, a list's Off, or no
-/// value.
-fn switch_on(value: &str) -> bool {
-    !(value.is_empty() || value == "0" || value.eq_ignore_ascii_case("off"))
+/// Whether a switch's (or a built-in row's) INI value `value` is on: by the game's switch parser
+/// (`nvf_settings_layout::parse_switch`), else any value but none.
+fn switched_on(value: &str) -> bool {
+    nvf_settings_layout::parse_switch(value).unwrap_or(!value.trim().is_empty())
 }
 
 pub(crate) fn with_edits(mut text: String, changes: &std::collections::BTreeMap<String, String>) -> String {
@@ -411,8 +422,9 @@ const OLDER_SCENE_REFLECTIONS_KEY: &str = "scene-reflections";
 /// Scene from it too; a choice picked is written by its name, which the rule leaves alone.
 pub fn stored_rows(text: &str) -> std::collections::BTreeMap<String, String> {
     let mut rows: std::collections::BTreeMap<String, String> = fnv_install::ini_pairs(text, "Settings").into_iter().collect();
-    // As the game reads them (nvf_play settings.rs `parse_switch`, `ini_get`: the first line).
-    let on = |key: &str| fnv_install::ini_get(text, "Settings", key).is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "on" | "yes"));
+    // As the game reads them (`ini_get`: the first line; `nvf_settings_layout::parse_switch`,
+    // the game's own reader of a switch's words, which nvf_play's `parse_switch` hands on to).
+    let on = |key: &str| fnv_install::ini_get(text, "Settings", key).as_deref().and_then(nvf_settings_layout::parse_switch) == Some(true);
     let absent = |key: &str| fnv_install::ini_get(text, "Settings", key).is_none();
     if (on("authored-reflections") || absent("authored-reflections")) && on(OLDER_SCENE_REFLECTIONS_KEY) {
         rows.insert("authored-reflections".to_string(), "Scene".to_string());
@@ -739,7 +751,7 @@ mod tests {
         ] {
             assert!(settings.contains(line), "the game's with_older_scene_row changed (engine/nvforever/src/settings.rs): update stored_rows to match; missing {line}");
         }
-        assert!(read("nvf-play/src/settings.rs").contains("\"1\" | \"true\" | \"on\" | \"yes\" => Some(true),"), "the game's parse_switch takes other words for on");
+        assert!(read("nvf-play/src/settings.rs").contains("nvf_settings_layout::parse_switch(v)"), "the game's parse_switch no longer hands on to nvf_settings_layout's, which stored_rows uses");
         let graphics = read("nvforever/src/graphics.rs");
         assert!(graphics.contains("pub const AUTHORED_REFLECTIONS_KEY: &str = \"authored-reflections\";") && graphics.contains("Reflections::Scene => \"Scene\""));
     }

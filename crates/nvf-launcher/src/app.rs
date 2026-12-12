@@ -11,6 +11,7 @@ use crate::theme;
 use crate::tools::{self, Tool};
 use crate::update::{self, Msg, Phase};
 
+mod pictures;
 mod themes;
 use nvf_settings_layout::menu;
 use eframe::egui::{self, load::Bytes, Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Sense, Stroke, Vec2};
@@ -202,6 +203,7 @@ pub struct App {
     theme_applied: u64,
     /// The player's themes, the dropdown's state and the theme editor (src/app/themes.rs).
     themes: themes::Themes,
+    pictures: pictures::Pictures,
     words: HashMap<&'static str, &'static [&'static str]>,
     lists: HashMap<&'static str, &'static [&'static str]>,
     stored: BTreeMap<String, String>,
@@ -307,12 +309,17 @@ pub struct App {
     tools: Vec<Tool>,
     /// The name typed for a new tool.
     tool_name: String,
-    /// The tool whose name, path, arguments and folder are being edited.
+    /// The tool whose name, path, arguments, folder and close box are being
+    /// edited in the tool editor window (`tool_edit_window`).
     tool_edit: Option<usize>,
     tool_edit_name: String,
     tool_edit_path: String,
     tool_edit_args: String,
     tool_edit_work: String,
+    tool_edit_close: bool,
+    /// Why the editor's last Save was refused, shown in the window until the next Save or the
+    /// editor is opened again.
+    tool_edit_error: Option<String>,
     /// The programs already started once after the notice that they may change `Data`, by stored
     /// path (`tools-ack.txt`).
     tool_acks: std::collections::BTreeSet<String>,
@@ -500,6 +507,8 @@ pub struct App {
     /// Test aid: `NVF_LAUNCHER_SHOT=<file.png>[;page]` saves the window once the news has
     /// settled and closes (`NVF_LAUNCHER_PAGE`: home, settings, mods, game, coop, benchmark).
     shot: Option<(PathBuf, u32)>,
+    /// Frames the shot waited for a background picture.
+    shot_wait: u32,
 }
 
 /// One press of the Benchmark page's Run: what every run of it starts with, its runs and the
@@ -653,6 +662,8 @@ enum PathFor {
     /// The tool editor's Program box, for the tool whose editor opened it: an answer after the
     /// editor closed or moved to another tool is dropped.
     ToolEditPath(usize),
+    /// The tool editor's Start in box, guarded as `ToolEditPath`.
+    ToolEditWorkdir(usize),
     /// The NVForever.ini card's Game program box.
     IniExe,
     /// The Game page's game folder box.
@@ -667,6 +678,10 @@ enum ToolAct {
     Locate(usize),
     Edit(usize),
     Remove(usize),
+}
+
+/// What the tool editor window ended a frame with.
+enum ToolEditAct {
     Save,
     Cancel,
 }
@@ -898,6 +913,7 @@ impl App {
             scanlines: theme::Scanlines::Strong,
             theme_applied: u64::MAX,
             themes: themes::Themes::default(),
+            pictures: pictures::Pictures::default(),
             words: catalog::step_words(),
             lists: catalog::list_choices(),
             stored: BTreeMap::new(),
@@ -954,6 +970,8 @@ impl App {
             tool_edit_path: String::new(),
             tool_edit_args: String::new(),
             tool_edit_work: String::new(),
+            tool_edit_close: false,
+            tool_edit_error: None,
             tool_acks: Default::default(),
             tool_ask: None,
             path_box: None,
@@ -1055,6 +1073,7 @@ impl App {
             bench_upload: false,
             bench_uploads: HashMap::new(),
             shot: std::env::var_os("NVF_LAUNCHER_SHOT").map(|p| (PathBuf::from(p), 0)),
+            shot_wait: 0,
         };
         app.page = match std::env::var("NVF_LAUNCHER_PAGE").as_deref() {
             Ok("settings") => Page::Settings,
@@ -1434,6 +1453,11 @@ impl App {
         match launch::spawn(&exe, &start, &layers) {
             Ok(c) => {
                 self.child = Some(c);
+                // The game started: a picture decode cut short from here on is not the picture's
+                // fault (docs/design/install-layout.md, picture-loading).
+                if let Some(h) = &self.home {
+                    crate::picture_loader::clear_marker(&h.root);
+                }
                 self.message = Some((STARTING.into(), false));
                 if self.launcher_flag("CloseOnPlay", false) {
                     self.close_self(ctx, "The game started, and \"Close the launcher when the game starts\" is on.", false);
@@ -1767,6 +1791,13 @@ fn bench_scenes_line(ttw: bool) -> String {
 }
 
 impl eframe::App for App {
+    /// A decode cut short by closing is not a crash: the background picture's marker goes.
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Some(h) = &self.home {
+            crate::picture_loader::clear_marker(&h.root);
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let title = match &self.profile_pick {
             Some(name) if self.page == Page::Mods => format!("NVForever Launcher — {name}"),
@@ -1781,6 +1812,7 @@ impl eframe::App for App {
         if theme::p().scanlines {
             theme::scanlines(ctx, self.scanlines);
         }
+        self.background_picture(ctx);
         self.poll_news();
         self.poll_keeps(ctx);
         self.poll_install(ctx);
@@ -1826,7 +1858,7 @@ impl eframe::App for App {
         self.theme_editor_window(ctx);
         self.theme_popup_window(ctx);
         self.take_dropped(ctx);
-        egui::CentralPanel::default().frame(Frame::new().fill(theme::p().bg).inner_margin(Margin::symmetric(16, 8))).show(ui, |ui| match self.page {
+        egui::CentralPanel::default().frame(Frame::new().fill(theme::clear(theme::p().bg)).inner_margin(Margin::symmetric(16, 8))).show(ui, |ui| theme::backed(ui, theme::p().bg, |ui| match self.page {
             Page::Home => self.home_page(ui),
             Page::Settings => self.settings_page(ui),
             Page::Mods => self.mods_page(ui),
@@ -1846,12 +1878,13 @@ impl eframe::App for App {
                     self.benchmark_page(ui);
                 });
             }
-        });
+        }));
         self.separator_window(ctx);
         self.quick_window(ctx);
         self.manual_window(ctx);
         self.backup_cut_window(ctx);
         self.master_ask_window(ctx);
+        self.tool_edit_window(ctx);
         self.path_box_window(ctx);
         // Last, after everything that can draw a link (a post's Markdown is in the central
         // panel): egui's own link opening would skip the https rule.
@@ -1923,8 +1956,16 @@ fn take_links(ctx: &egui::Context) -> Vec<String> {
 
 impl App {
     fn test_shot(&mut self, ctx: &egui::Context) {
+        let loading = self.pictures.loading();
         let Some((path, frames)) = &mut self.shot else { return };
-        if self.news_rx.is_none() {
+        // A background picture must be drawn before the shot; one that never loads fails it.
+        if loading {
+            self.shot_wait += 1;
+            if self.shot_wait > 1200 {
+                eprintln!("launcher: screenshot {}: the background picture did not load", path.display());
+                std::process::exit(3);
+            }
+        } else if self.news_rx.is_none() {
             *frames += 1;
         }
         if *frames == 20 {
@@ -1948,7 +1989,7 @@ impl App {
 
 impl App {
     fn top_bar(&mut self, root: &mut egui::Ui) {
-        egui::Panel::top("top").frame(Frame::new().fill(theme::p().panel).inner_margin(Margin::symmetric(16, 8)).stroke(Stroke::new(1.0, theme::p().line))).show(root, |ui| {
+        egui::Panel::top("top").frame(Frame::new().fill(theme::clear(theme::p().panel)).inner_margin(Margin::symmetric(16, 8)).stroke(Stroke::new(1.0, theme::p().line))).show(root, |ui| theme::backed(ui, theme::p().panel, |ui| {
             ui.horizontal(|ui| {
                 ui.add(egui::Image::from_bytes("bytes://nvf-logo.png", LOGO).fit_to_exact_size(Vec2::splat(44.0)));
                 ui.vertical(|ui| {
@@ -1974,7 +2015,7 @@ impl App {
                     }
                 });
             });
-        });
+        }));
     }
 
     /// Writes one theme key without [`App::after_write`]'s reload, which would drop the
@@ -2013,7 +2054,7 @@ impl App {
     }
 
     fn nav(&mut self, root: &mut egui::Ui) {
-        egui::Panel::left("nav").exact_size(210.0).resizable(false).frame(Frame::new().fill(theme::p().panel).inner_margin(Margin::same(12))).show(root, |ui| {
+        egui::Panel::left("nav").exact_size(210.0).resizable(false).frame(Frame::new().fill(theme::clear(theme::p().panel)).inner_margin(Margin::same(12))).show(root, |ui| theme::backed(ui, theme::p().panel, |ui| {
             egui::ScrollArea::vertical().id_salt("nav").auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(4.0);
             for (page, name) in nav_pages(code_mods_tab_enabled()) {
@@ -2043,13 +2084,13 @@ impl App {
                 launch::open_url(REPO);
             }
             });
-        });
+        }));
     }
 
     fn bottom_bar(&mut self, root: &mut egui::Ui, ctx: &egui::Context, running: bool) {
         let pad_y: i8 = 4;
         let h = self.bar_h.clamp(48.0, 160.0);
-        egui::Panel::bottom("bottom").exact_size(h).resizable(false).frame(Frame::new().fill(theme::p().panel).inner_margin(Margin::symmetric(12, pad_y)).stroke(Stroke::new(1.0, theme::p().line))).show(root, |ui| {
+        egui::Panel::bottom("bottom").exact_size(h).resizable(false).frame(Frame::new().fill(theme::clear(theme::p().panel)).inner_margin(Margin::symmetric(12, pad_y)).stroke(Stroke::new(1.0, theme::p().line))).show(root, |ui| theme::backed(ui, theme::p().panel, |ui| {
             // The top edge resizes the bar. There is no drawn grip; the buttons fill the rest.
             let (grip, grip_resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 4.0), Sense::drag());
             if grip_resp.hovered() || grip_resp.dragged() {
@@ -2127,7 +2168,7 @@ impl App {
                     }
                 });
             });
-        });
+        }));
     }
 }
 
@@ -4418,21 +4459,24 @@ impl App {
                         act = Some(ToolAct::Remove(index));
                     }
                 });
-                if !tool.args.trim().is_empty() || !tool.workdir.trim().is_empty() {
-                    let mut line = tool.args.trim().to_string();
-                    if !tool.workdir.trim().is_empty() {
-                        line = format!("{line} · in {}", tool.workdir.trim());
-                    }
-                    ui.label(RichText::new(line).small().color(theme::p().weak));
+                let mut parts = Vec::new();
+                if !tool.args.trim().is_empty() {
+                    parts.push(tool.args.trim().to_string());
+                }
+                if !tool.workdir.trim().is_empty() {
+                    parts.push(format!("in {}", tool.workdir.trim()));
+                }
+                if tool.close {
+                    parts.push("closes the launcher".to_string());
+                }
+                if !parts.is_empty() {
+                    ui.label(RichText::new(parts.join(" · ")).small().color(theme::p().weak));
                 }
                 ui.separator();
             }
         });
-        if let Some(index) = self.tool_edit {
-            self.tool_edit_card(ui, index, &mut act);
-        }
         match act {
-            Some(ToolAct::Run(index)) => self.ask_or_run_tool(index),
+            Some(ToolAct::Run(index)) => self.ask_or_run_tool(ui.ctx(), index),
             Some(ToolAct::Locate(index)) => {
                 if cfg!(windows) {
                     if let Some(path) = pick_file("Locate the tool") {
@@ -4445,60 +4489,99 @@ impl App {
             }
             Some(ToolAct::Edit(index)) => self.begin_tool_edit(index),
             Some(ToolAct::Remove(index)) => self.remove_tool(index),
-            Some(ToolAct::Save) => self.save_tool_edit(),
-            Some(ToolAct::Cancel) => self.tool_edit = None,
             None => {}
         }
         self.tool_ask_window(ui.ctx());
     }
 
-    /// The row of boxes the Tools tab edits a tool with.
-    fn tool_edit_card(&mut self, ui: &mut egui::Ui, index: usize, act: &mut Option<ToolAct>) {
+    /// The tool editor, its own window while a tool's Edit… is open: Name, Program, Arguments,
+    /// Start in and the close box, with Save and Cancel at the bottom. Escape or
+    /// the close button is Cancel (Escape only while no path box is open over it).
+    fn tool_edit_window(&mut self, ctx: &egui::Context) {
+        let Some(index) = self.tool_edit else { return };
         if index >= self.tools.len() {
             self.tool_edit = None;
             return;
         }
-        card(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(RichText::new(format!("Edit {}", self.tool_edit_name)).small().color(theme::p().gold));
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Name").small().color(theme::p().weak));
-                ui.add(egui::TextEdit::singleline(&mut self.tool_edit_name).desired_width((ui.available_width() - 60.0).max(80.0)));
-            });
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Program").small().color(theme::p().weak));
-                ui.add(egui::TextEdit::singleline(&mut self.tool_edit_path).desired_width((ui.available_width() - 130.0).max(80.0)));
-                if ui.button("Locate…").clicked() {
-                    if cfg!(windows) {
-                        if let Some(path) = pick_file("Locate the tool") {
-                            let game_root = self.game().map(|g| g.root);
-                            self.tool_edit_path = tools::stored_path(&path, game_root.as_deref());
+        let game_root = self.game().map(|g| g.root);
+        let mut open = true;
+        let mut act: Option<ToolEditAct> = None;
+        let title = self.tools[index].name.clone();
+        egui::Window::new(format!("Edit {title}"))
+            .collapsible(false)
+            .resizable(false)
+            .constrain(true)
+            .max_size(fit_to_screen(ctx))
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.set_min_width(480.0);
+                let field = 320.0;
+                egui::Grid::new("tool-edit-grid").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
+                    ui.label(RichText::new("Name").small().color(theme::p().weak));
+                    ui.add(egui::TextEdit::singleline(&mut self.tool_edit_name).desired_width(field));
+                    ui.end_row();
+
+                    ui.label(RichText::new("Program").small().color(theme::p().weak));
+                    ui.horizontal(|ui| {
+                        ui.add(egui::TextEdit::singleline(&mut self.tool_edit_path).desired_width(field));
+                        if ui.button("Locate…").clicked() {
+                            if cfg!(windows) {
+                                if let Some(path) = pick_file("Locate the tool") {
+                                    self.tool_edit_path = tools::stored_path(&path, game_root.as_deref());
+                                }
+                            } else {
+                                // The box takes full paths: a stored path relative to the game folder is shown resolved.
+                                let shown = if self.tool_edit_path.trim().is_empty() { String::new() } else { tools::resolved_path(&self.tool_edit_path, game_root.as_deref()).display().to_string() };
+                                self.ask_path(PathBox::new("Locate the tool", PathKind::File, PathFor::ToolEditPath(index)).with_text(&shown));
+                            }
                         }
-                    } else {
-                        // The box takes full paths: a stored path relative to the game folder is shown resolved.
-                        let game_root = self.game().map(|g| g.root);
-                        let shown = if self.tool_edit_path.trim().is_empty() { String::new() } else { tools::resolved_path(&self.tool_edit_path, game_root.as_deref()).display().to_string() };
-                        self.ask_path(PathBox::new("Locate the tool", PathKind::File, PathFor::ToolEditPath(index)).with_text(&shown));
+                    });
+                    ui.end_row();
+
+                    ui.label(RichText::new("Arguments").small().color(theme::p().weak));
+                    ui.add(egui::TextEdit::singleline(&mut self.tool_edit_args).hint_text("for example -FNV -edit").desired_width(field));
+                    ui.end_row();
+
+                    ui.label(RichText::new("Start in").small().color(theme::p().weak));
+                    ui.horizontal(|ui| {
+                        ui.add(egui::TextEdit::singleline(&mut self.tool_edit_work).hint_text("the program's own folder when empty").desired_width(field));
+                        if ui.button("Browse…").clicked() {
+                            if cfg!(windows) {
+                                if let Some(path) = pick_folder("Start the tool in") {
+                                    self.tool_edit_work = tools::stored_path(&path, game_root.as_deref());
+                                }
+                            } else {
+                                let shown = if self.tool_edit_work.trim().is_empty() { String::new() } else { tools::resolved_path(&self.tool_edit_work, game_root.as_deref()).display().to_string() };
+                                self.ask_path(PathBox::new("Start the tool in", PathKind::Folder, PathFor::ToolEditWorkdir(index)).with_text(&shown));
+                            }
+                        }
+                    });
+                    ui.end_row();
+                });
+                ui.add_space(4.0);
+                ui.checkbox(&mut self.tool_edit_close, "Close the launcher when it starts");
+                if let Some(error) = &self.tool_edit_error {
+                    ui.label(RichText::new(error).small().color(theme::p().bad));
+                }
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.add(gold_button("Save", true)).clicked() {
+                        act = Some(ToolEditAct::Save);
                     }
-                }
+                    if ui.button("Cancel").clicked() {
+                        act = Some(ToolEditAct::Cancel);
+                    }
+                });
             });
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Arguments").small().color(theme::p().weak));
-                ui.add(egui::TextEdit::singleline(&mut self.tool_edit_args).hint_text("for example -FNV -edit").desired_width((ui.available_width() - 90.0).max(80.0)));
-            });
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Folder").small().color(theme::p().weak));
-                ui.add(egui::TextEdit::singleline(&mut self.tool_edit_work).hint_text("the program's own folder when empty").desired_width((ui.available_width() - 90.0).max(80.0)));
-            });
-            ui.horizontal(|ui| {
-                if ui.add(gold_button("Save", true)).clicked() {
-                    *act = Some(ToolAct::Save);
-                }
-                if ui.button("Cancel").clicked() {
-                    *act = Some(ToolAct::Cancel);
-                }
-            });
-        });
+        if !open || (self.path_box.is_none() && ctx.input(|i| i.key_pressed(egui::Key::Escape))) {
+            act = Some(ToolEditAct::Cancel);
+        }
+        match act {
+            Some(ToolEditAct::Save) => self.save_tool_edit(),
+            Some(ToolEditAct::Cancel) => self.tool_edit = None,
+            None => {}
+        }
     }
 
     /// Adds a tool the player picked, under the typed name or the program's own.
@@ -4509,7 +4592,7 @@ impl App {
             self.tool_name.trim().to_string()
         };
         let game_root = self.game().map(|g| g.root);
-        self.tools.push(Tool { name: name.clone(), path: tools::stored_path(path, game_root.as_deref()), args: String::new(), workdir: String::new() });
+        self.tools.push(Tool { name: name.clone(), path: tools::stored_path(path, game_root.as_deref()), args: String::new(), workdir: String::new(), ..Tool::default() });
         self.tool_name.clear();
         self.after_tools(format!("Added {name}. Set its arguments on its row."));
     }
@@ -4520,6 +4603,8 @@ impl App {
         self.tool_edit_path = tool.path;
         self.tool_edit_args = tool.args;
         self.tool_edit_work = tool.workdir;
+        self.tool_edit_close = tool.close;
+        self.tool_edit_error = None;
         self.tool_edit = Some(index);
     }
 
@@ -4528,7 +4613,7 @@ impl App {
         let name = self.tool_edit_name.trim().to_string();
         let path = self.tool_edit_path.trim().to_string();
         if name.is_empty() || path.is_empty() {
-            self.message = Some(("A tool needs a name and a program.".into(), true));
+            self.tool_edit_error = Some("A tool needs a name and a program.".into());
             return;
         }
         let Some(tool) = self.tools.get_mut(index) else {
@@ -4539,6 +4624,7 @@ impl App {
         tool.path = path;
         tool.args = self.tool_edit_args.trim().to_string();
         tool.workdir = self.tool_edit_work.trim().to_string();
+        tool.close = self.tool_edit_close;
         self.tool_edit = None;
         self.after_tools(format!("Saved {name}."));
     }
@@ -4548,8 +4634,28 @@ impl App {
             return;
         }
         let tool = self.tools.remove(index);
-        if self.tool_edit.is_some_and(|i| i == index) {
-            self.tool_edit = None;
+        // The rows below the removed one move up by one: the editor and an open path box or file
+        // dialog for a tool follow theirs, and close when it is the removed one.
+        self.tool_edit = self.tool_edit.and_then(|i| row_after_remove(i, index));
+        let path_row = match self.path_box.as_mut().map(|b| &mut b.purpose) {
+            Some(PathFor::LocateTool(i, _) | PathFor::ToolEditPath(i) | PathFor::ToolEditWorkdir(i)) => Some(i),
+            _ => None,
+        };
+        if let Some(i) = path_row {
+            match row_after_remove(*i, index) {
+                Some(moved) => *i = moved,
+                None => self.path_box = None,
+            }
+        }
+        let dialog_row = match self.path_dialog.as_mut().map(|(_, b)| &mut b.purpose) {
+            Some(PathFor::LocateTool(i, _) | PathFor::ToolEditPath(i) | PathFor::ToolEditWorkdir(i)) => Some(i),
+            _ => None,
+        };
+        if let Some(i) = dialog_row {
+            match row_after_remove(*i, index) {
+                Some(moved) => *i = moved,
+                None => self.path_dialog = None,
+            }
         }
         self.after_tools(format!("Removed {}. The program was not deleted.", tool.name));
     }
@@ -4566,12 +4672,12 @@ impl App {
     /// moved or replaced one counts as new) first gets the notice that it may change files in
     /// the game's `Data` folder (owner's decision on #5315, 2026-12-07); a program that is not
     /// found is not asked about, `run_tool` says so.
-    fn ask_or_run_tool(&mut self, index: usize) {
+    fn ask_or_run_tool(&mut self, ctx: &egui::Context, index: usize) {
         let Some(tool) = self.tools.get(index) else { return };
         let game_root = self.game().map(|g| g.root);
         let found = tools::resolved_path(&tool.path, game_root.as_deref()).is_file();
         if !found || self.tool_acks.contains(tool.path.trim()) {
-            self.run_tool(index);
+            self.run_tool(ctx, index);
         } else {
             self.tool_ask = Some((index, tool.path.trim().to_string()));
         }
@@ -4611,7 +4717,7 @@ impl App {
         if answer.is_some() || !open {
             self.tool_ask = None;
         }
-        if answer == Some(true) && self.run_tool(index) {
+        if answer == Some(true) && self.run_tool(ctx, index) {
             self.tool_acks.insert(tool.path.trim().to_string());
             if let Err(e) = self.write_tool_acks() {
                 self.message = Some((format!("Started {}. Not remembered, so its next Run asks again: {e}", tool.name), true));
@@ -4633,8 +4739,9 @@ impl App {
     }
 
     /// Starts a tool with its arguments, in its folder or its own. Nothing waits on it: it keeps
-    /// running beside the launcher, and a thread reaps it when it ends. Says whether it started.
-    fn run_tool(&mut self, index: usize) -> bool {
+    /// running beside the launcher, and a thread reaps it when it ends. A tool with its close box
+    /// ticked closes the launcher once it started, as Play does with CloseOnPlay. Says whether it started.
+    fn run_tool(&mut self, ctx: &egui::Context, index: usize) -> bool {
         let Some(tool) = self.tools.get(index).cloned() else { return false };
         let game_root = self.game().map(|g| g.root);
         let path = tools::resolved_path(&tool.path, game_root.as_deref());
@@ -4642,20 +4749,18 @@ impl App {
             self.message = Some((format!("{} is not at {}. Use Locate… to set it.", tool.name, path.display()), true));
             return false;
         }
-        let mut command = std::process::Command::new(&path);
-        command.args(tools::split_args(&tool.args));
         let workdir = tools::resolved_path(&tool.workdir, game_root.as_deref());
-        if !tool.workdir.trim().is_empty() && workdir.is_dir() {
-            command.current_dir(&workdir);
-        } else if let Some(parent) = path.parent() {
-            command.current_dir(parent);
-        }
+        let workdir = (!tool.workdir.trim().is_empty() && workdir.is_dir()).then_some(workdir);
+        let mut command = tools::tool_command(&tool, &path, workdir.as_deref());
         match command.spawn() {
             Ok(mut child) => {
                 std::thread::spawn(move || {
                     let _ = child.wait();
                 });
                 self.message = Some((format!("Started {}.", tool.name), false));
+                if tool.close {
+                    self.close_self(ctx, "A tool started, and its \"Close the launcher when it starts\" is on.", false);
+                }
                 true
             }
             Err(e) => {
@@ -5862,6 +5967,11 @@ impl App {
                 self.tool_edit_path = tools::stored_path(&path, game_root.as_deref());
             }
             PathFor::ToolEditPath(_) => {}
+            PathFor::ToolEditWorkdir(index) if self.tool_edit == Some(index) => {
+                let game_root = self.game().map(|g| g.root);
+                self.tool_edit_work = tools::stored_path(&path, game_root.as_deref());
+            }
+            PathFor::ToolEditWorkdir(_) => {}
             PathFor::IniExe => self.ini.exe = path.display().to_string(),
             PathFor::GameFolder => self.game_edit = path.display().to_string(),
             PathFor::LauncherExe => self.set_launcher_key("Exe", &path.display().to_string()),
@@ -6923,8 +7033,29 @@ impl App {
             return;
         }
         let Some(home) = self.home.clone() else { return };
+        // Windows does not rename a folder whose files are open [hypothesis: the game holds
+        // mod files open while it runs]; refusing keeps a rename all-or-nothing.
+        if self.running() {
+            self.message = Some(("The game is running: rename the mod after it closes.".into(), true));
+            return;
+        }
         match Self::rename_mod_dir(&home.mods(), &from, &to) {
             Ok(()) => {
+                // Its note, install source and installer choices follow it. If they cannot,
+                // the folder gets its old name back, so nothing is split between two names.
+                let recycle = home.root.join("recycle");
+                if let Err(e) = crate::modlist::move_mod_meta(&home.root.join("mod-meta"), &recycle, &from, &to) {
+                    let back = Self::rename_mod_dir(&home.mods(), &to, &from);
+                    self.message = Some((
+                        match back {
+                            Ok(()) => format!("{from} was not renamed: its notes and install record could not move ({e})."),
+                            Err(b) => format!("{from} was renamed to {to}, but its notes and install record could not move ({e}), and the old name could not be put back ({b})."),
+                        },
+                        true,
+                    ));
+                    return;
+                }
+                let not_rewritten = self.rename_in_saved_lists(&home, &from, &to);
                 self.mod_rows[index].name = to.clone();
                 if self.plugin_only_folder.as_deref() == Some(from.as_str()) {
                     self.plugin_only_folder = Some(to.clone());
@@ -6941,13 +7072,49 @@ impl App {
                 let tags = if had_tags { self.write_mod_tags() } else { Ok(()) };
                 self.refresh_plugin_notes();
                 self.log_mod(&format!("renamed {from} to {to}"));
+                let lists = if not_rewritten.is_empty() { String::new() } else { format!(" These lists could not be fully updated and may still name {from} (fix them by hand or rename back): {}.", not_rewritten.join(", ")) };
                 match tags {
-                    Ok(()) => self.message = Some((format!("Renamed {from} to {to}."), false)),
-                    Err(e) => self.message = Some((format!("Renamed {from} to {to}, but its tags were not saved: {e}"), true)),
+                    Ok(()) if not_rewritten.is_empty() => self.message = Some((format!("Renamed {from} to {to}."), false)),
+                    Ok(()) => self.message = Some((format!("Renamed {from} to {to}.{lists}"), true)),
+                    Err(e) => self.message = Some((format!("Renamed {from} to {to}, but its tags were not saved: {e}.{lists}"), true)),
                 }
             }
             Err(e) => self.message = Some((e, true)),
         }
+    }
+
+    /// Writes the new name into every list kept on disk that names the old one: the home's
+    /// `mod-order.txt` and `mod-locks.txt`, and each launcher profile's `modlist.txt` and
+    /// `locks.txt` (an MO2 instance's profiles and the dated backups are left as they are).
+    /// Otherwise a list opened later would find no folder by the old name and drop the mod.
+    /// Returns the lists that could not be written. A list and its side file are two writes:
+    /// when one of them fails the pair is reported, whichever it was, and nothing is undone
+    /// (the folder and its `mod-meta` already carry the new name) [design].
+    fn rename_in_saved_lists(&self, home: &EngineHome, from: &str, to: &str) -> Vec<String> {
+        let mut failed = Vec::new();
+        let read = |path: &Path| std::fs::read_to_string(path).unwrap_or_default();
+        let mut write_pair = |list: PathBuf, locks: PathBuf, rows: Vec<fnv_install::mod_order::ModLine>| {
+            if let Some((list_text, locks_text)) = crate::modlist::rename_in_list(rows, &read(&locks), from, to) {
+                let lock_write = if locks_text.is_empty() && !locks.exists() { Ok(()) } else { std::fs::write(&locks, locks_text) };
+                if std::fs::write(&list, list_text).is_err() || lock_write.is_err() {
+                    failed.push(list.display().to_string());
+                }
+            }
+        };
+        let order = home.root.join("mod-order.txt");
+        if order.is_file() {
+            write_pair(order.clone(), home.root.join(HOME_LOCKS), fnv_install::mod_order::read_mod_order(&read(&order)));
+        }
+        let profiles = home.root.join("profiles");
+        for entry in std::fs::read_dir(&profiles).into_iter().flatten().flatten() {
+            let dir = entry.path();
+            let list = dir.join("modlist.txt");
+            if !dir.is_dir() || !list.is_file() || !self.profile_owned(&dir) {
+                continue;
+            }
+            write_pair(list.clone(), dir.join(PROFILE_LOCKS), fnv_install::mod_order::read_modlist(&read(&list)));
+        }
+        failed
     }
 
     fn recycle_mod_at(&mut self, index: usize) {
@@ -9295,9 +9462,40 @@ fn preview(body: &str, open: bool) -> (&str, bool) {
     }
 }
 
+/// Where row `row` of a list is after row `removed` was taken out: one up when it was below,
+/// gone when it was that row.
+fn row_after_remove(row: usize, removed: usize) -> Option<usize> {
+    match row.cmp(&removed) {
+        std::cmp::Ordering::Less => Some(row),
+        std::cmp::Ordering::Equal => None,
+        std::cmp::Ordering::Greater => Some(row - 1),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rename_that_changes_only_the_case_is_refused() {
+        let t = std::env::temp_dir().join(format!("nvf-app-rename-case-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        std::fs::create_dir_all(t.join("Some Mod")).unwrap();
+        assert!(App::rename_mod_dir(&t, "Some Mod", "some mod").is_err());
+        assert!(t.join("Some Mod").is_dir());
+        // A real rename moves the folder.
+        App::rename_mod_dir(&t, "Some Mod", "Other Mod").unwrap();
+        assert!(t.join("Other Mod").is_dir() && !t.join("Some Mod").exists());
+        std::fs::remove_dir_all(&t).ok();
+    }
+
+    #[test]
+    fn a_removed_tool_row_moves_the_rows_below_it_up() {
+        assert_eq!(row_after_remove(0, 2), Some(0));
+        assert_eq!(row_after_remove(2, 2), None);
+        assert_eq!(row_after_remove(3, 2), Some(2));
+        assert_eq!(row_after_remove(1, 0), Some(0));
+    }
 
     #[test]
     fn mo2s_meta_ini_at_the_top_is_not_a_mod_file() {
@@ -9767,6 +9965,31 @@ mod tests {
         assert!(rule_holds(&rule("frame-generation", &["DLSS"]), None, "dlss", "DLSS"));
         assert!(!rule_holds(&rule("upscaler", &["FSR 3.1", "DLSS"]), None, "Off", "Off"));
         assert!(rule_holds(&rule(nvf_settings_layout::DEVICE_ROW, &["Controller"]), None, "controller", "controller"));
+        // A switch on one of its choices, On or Off, as the game names them (#3009).
+        assert!(rule_holds(&rule("physical-pbr", &["Off"]), Some(&menu::Kind::Switch), "0", "0"));
+        assert!(!rule_holds(&rule("physical-pbr", &["Off"]), Some(&menu::Kind::Switch), "1", "1"));
+        assert!(rule_holds(&rule("physical-pbr", &["Off"]), None, "0", "0"));
+        assert!(!rule_holds(&rule("physical-pbr", &["Off"]), None, "1", "1"));
+        assert!(rule_holds(&rule("physical-pbr", &["On"]), None, "1", "1"));
+        // A built-in switch written by hand as the game also reads it (true/false, on/off,
+        // yes/no, any case): a switch all the same.
+        for on in ["true", "On", "yes"] {
+            assert!(!rule_holds(&rule("physical-pbr", &["Off"]), None, on, on), "{on}");
+            assert!(rule_holds(&rule("physical-pbr", &["On"]), None, on, on), "{on}");
+            assert!(rule_holds(&rule("glow", &[]), None, on, on), "{on}");
+        }
+        for off in ["false", "no", "FALSE"] {
+            assert!(rule_holds(&rule("physical-pbr", &["Off"]), None, off, off), "{off}");
+            assert!(!rule_holds(&rule("glow", &[]), None, off, off), "{off}");
+            assert!(!rule_holds(&rule("glow", &[]), Some(&menu::Kind::Switch), off, off), "{off}");
+        }
+        // The shared rules of #3009's rows under Physical lighting (built in, by the value): the
+        // lamp shadows greyed, the look not (it sets the bounce's gain there).
+        let live_under_physical = |key: &str| nvf_settings_layout::needs(key).into_iter().filter(|r| r.parent == "physical-pbr").all(|r| rule_holds(&menu::Rule::of(r, |w| w.to_string()), None, "1", "1"));
+        assert!(!live_under_physical("rt-lamp-shadows"), "greyed under Physical lighting");
+        let live_without_physical = |key: &str| nvf_settings_layout::needs(key).into_iter().filter(|r| r.parent == "physical-pbr").all(|r| rule_holds(&menu::Rule::of(r, |w| w.to_string()), None, "0", "0"));
+        assert!(live_without_physical("rt-lamp-shadows"), "live with Physical lighting off");
+        assert!(live_under_physical("rt-bounce-look"), "live under Physical lighting");
         // A switch on one of its choices, On or Off, as the INI keeps it (#5135).
         for kind in [Some(&menu::Kind::Switch), None] {
             assert!(rule_holds(&rule("terrain-anti-tiling", &["Off"]), kind, "0", "0"));
