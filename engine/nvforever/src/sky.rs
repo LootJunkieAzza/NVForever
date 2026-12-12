@@ -780,6 +780,18 @@ pub struct SkyState {
     pub display_lights: DisplayLights,
     /// Active Code Mods 0.2 `weather-sky` folded override (`None` = empty-layer fast path).
     pub codemod_override: Option<Box<crate::codemod_weather::CodemodSkyOverride>>,
+    /// Saved game clock while a live tool (the Visual Preset Editor) previews another time
+    /// of day (`set_preview_hour` / `clear_preview_hour`) [design, #7524]. Never written back
+    /// to the game simulation (`sky_follows_game`) or saves.
+    preview_clock: Option<PreviewClock>,
+}
+
+/// Saved clock state during a live tool's temporary time-of-day preview [design, #7524].
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PreviewClock {
+    hour: f32,
+    sun_hour: Option<f32>,
+    clock_running: bool,
 }
 
 /// An overriding weather region of the worldspace and its weathers.
@@ -1008,6 +1020,7 @@ impl SkyState {
             cloud_upgrade: None,
             display_lights: DisplayLights::default(),
             codemod_override: None,
+            preview_clock: None,
         })
     }
 
@@ -1396,6 +1409,44 @@ impl SkyState {
         self.changed = true;
     }
 
+    /// Whether a temporary live-tool time-of-day preview override is active [design, #7524].
+    pub fn is_previewing_hour(&self) -> bool {
+        self.preview_clock.is_some()
+    }
+
+    /// The original outdoor hour saved when the active temporary preview began, if any.
+    pub fn preview_saved_hour(&self) -> Option<f32> {
+        self.preview_clock.map(|c| c.hour)
+    }
+
+    /// Temporarily preview `hour` outdoors without rolling weather, advancing `days_passed`,
+    /// or mutating the game simulation clock (`sky_follows_game` skips syncing while active)
+    /// [design, #7524]. Returns `false` indoors or on non-finite input.
+    pub fn set_preview_hour(&mut self, hour: f32) -> bool {
+        if self.interior.is_some() || !hour.is_finite() {
+            return false;
+        }
+        if self.preview_clock.is_none() {
+            self.preview_clock = Some(PreviewClock { hour: self.hour, sun_hour: self.sun_hour, clock_running: self.clock_running });
+            self.clock_running = false;
+        }
+        self.hour = hour.rem_euclid(24.0);
+        self.sun_hour = None;
+        self.changed = true;
+        true
+    }
+
+    /// End any temporary time-of-day preview and restore the saved `(hour, sun_hour,
+    /// clock_running)` [design, #7524]. Returns the restored hour if a preview was active.
+    pub fn clear_preview_hour(&mut self) -> Option<f32> {
+        let saved = self.preview_clock.take()?;
+        self.hour = saved.hour;
+        self.sun_hour = saved.sun_hour;
+        self.clock_running = saved.clock_running;
+        self.changed = true;
+        Some(saved.hour)
+    }
+
     /// Keep the weather through the next change the sky would make (the Improved Weather
     /// tweak's short trip).
     pub fn keep_weather_once(&mut self) {
@@ -1686,6 +1737,9 @@ impl SkyState {
 
     /// Switch between interior lighting (`Some`) and the worldspace's sky (`None`).
     pub fn set_interior(&mut self, lighting: Option<fnv_world::lighting::CellLighting>) {
+        if lighting.is_some() {
+            self.clear_preview_hour();
+        }
         self.interior = lighting;
         // Every Travel calls this, including same-cell exterior moves [design, #2531;
         // world.rs::travel]. Recheck the destination without repeating startup logs.
@@ -3335,7 +3389,7 @@ pub fn update_sky(
     let cam_pos = cam_t.translation;
     let to_bevy = game_to_bevy();
     let unit = light_unit();
-    if sky.time_scale > 0.0 && sky.clock_running && sky.interior.is_none() {
+    if sky.time_scale > 0.0 && sky.clock_running && sky.interior.is_none() && !sky.is_previewing_hour() {
         sky.clock_seen = true;
         let dt = time.delta_secs() * sky.time_scale;
         let h = sky.hour + dt;
@@ -3875,6 +3929,7 @@ mod tests {
             cloud_upgrade: None,
             display_lights: DisplayLights::default(),
             codemod_override: None,
+            preview_clock: None,
         };
         sky.place(Some(None), false);
         assert_eq!((sky.rolls, sky.pick), (0, SAVED), "the first look keeps the saved weather");
@@ -3953,6 +4008,7 @@ mod tests {
             cloud_upgrade: None,
             display_lights: DisplayLights::default(),
             codemod_override: None,
+            preview_clock: None,
         }
     }
 
@@ -5348,5 +5404,51 @@ mod tests {
         assert!(line.starts_with("twilight glow x0.00 (gate 0.") && line.ends_with(", dawn hold 0.00, sunrise begins 06:00)"), "{line}");
         let dusk = mojave_dawn_sky(20.17).twilight_line();
         assert!(dusk.contains(", dawn hold 1.00, sunrise begins 06:00)") && !dusk.contains("(gate 0.00"), "{dusk}");
+    }
+
+    #[test]
+    fn preview_hour_saves_and_restores_without_rolling_weather() {
+        let mut sky = SkyState {
+            climate: Climate { volatility: 255, ..Default::default() },
+            hour: 12.25,
+            sun_hour: Some(12.26),
+            clock_running: true,
+            days_passed: 7.0,
+            rng: DEFAULT_WEATHER_SEED,
+            ..Default::default()
+        };
+        assert!(!sky.is_previewing_hour());
+        assert_eq!(sky.clear_preview_hour(), None);
+
+        // Non-finite input is rejected without entering preview mode.
+        assert!(!sky.set_preview_hour(f32::NAN));
+        assert!(!sky.is_previewing_hour());
+
+        // Outdoors preview scrubs live without rolling weather or mutating days_passed/rng.
+        assert!(sky.set_preview_hour(18.5));
+        assert!(sky.is_previewing_hour());
+        assert_eq!(sky.preview_saved_hour(), Some(12.25));
+        assert_eq!(sky.hour, 18.5);
+        assert_eq!(sky.sun_light_hour(), 18.5);
+        assert!(!sky.clock_running);
+        assert_eq!((sky.days_passed, sky.rolls, sky.rng), (7.0, 0, DEFAULT_WEATHER_SEED));
+
+        // Second scrub updates hour while preserving the original saved hour.
+        assert!(sky.set_preview_hour(23.25));
+        assert_eq!(sky.preview_saved_hour(), Some(12.25));
+        assert_eq!(sky.hour, 23.25);
+
+        // Clearing restores exact saved (hour, sun_hour, clock_running).
+        assert_eq!(sky.clear_preview_hour(), Some(12.25));
+        assert!(!sky.is_previewing_hour());
+        assert_eq!((sky.hour, sky.sun_hour, sky.clock_running), (12.25, Some(12.26), true));
+
+        // Entering an interior clears any active preview and refuses new ones.
+        assert!(sky.set_preview_hour(6.5));
+        sky.set_interior(Some(fnv_world::lighting::CellLighting::default()));
+        assert!(!sky.is_previewing_hour());
+        assert_eq!(sky.hour, 12.25);
+        assert!(!sky.set_preview_hour(20.0));
+        assert_eq!(sky.hour, 12.25);
     }
 }
