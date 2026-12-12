@@ -42,9 +42,10 @@
 //! <path>`, `pause menu: delete cancelled`.
 //!
 //! **The settings page** (#1953; docs/design/settings-page.md) lists the rows of
-//! [`crate::settings`] and the controls of `crate::bindings` in nine tabs, the original's
+//! [`crate::settings`] and the controls of `crate::bindings` in eight standard tabs, the original's
 //! four categories first: Gameplay, Display, Audio, Controls, then Graphics, NVF Features,
-//! Tweaks, Debug and Code Mods (`crate::settings_layout` says each row's tab and category; a row it does
+//! Tweaks and Debug. Code Mods follows Debug when packages are discovered
+//! (`crate::settings_layout` says each row's tab and category; a row it does
 //! not name stays under the group it registered with) [design: #1953, the menu overhaul].
 //! Left of the column, from the rows' top, the rail lists Search, Changed and the tabs; the
 //! chosen tab's rows are in the middle over the darkened band (from near the view's top, as
@@ -1321,7 +1322,7 @@ const VALUE_PAD: f32 = 6.0;
 const METER_MIN: f32 = 100.0;
 /// The settings page's rows' top: higher than the column's (360 with the pause menu's
 /// five entries), where nine rows and the note under them ran off the bottom [design:
-/// #1210]. The rail starts there too: Search, Changed and nine tabs are eleven lines
+/// #1210]. The rail starts there too: Search, Changed and the eight standard tabs are ten lines
 /// [design: #1953, the menu overhaul].
 const OPTIONS_TOP: f32 = 120.0;
 /// The search's line over the rows [design: #1953; the heading links were there before the

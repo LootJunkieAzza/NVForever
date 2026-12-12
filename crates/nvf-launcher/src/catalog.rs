@@ -116,6 +116,21 @@ impl Catalog {
         Self::load_tabs(ini, &LAUNCHER_TABS, nvf_settings_layout::layout_stamp)
     }
 
+    /// Keep the optional Code Mods tab in step with the local package folders.
+    pub(crate) fn with_code_mods(mut self, installed: bool) -> Self {
+        const TAB: &str = "Code Mods";
+        if !installed {
+            self.tabs.retain(|(name, _)| name != TAB);
+            self.rows.retain(|row| row.tab != TAB);
+        } else if !self.tabs.iter().any(|(name, _)| name == TAB) {
+            // A menu exported before installation has no Code Mods rows yet.
+            let fallback = Self::built_in();
+            self.tabs.extend(fallback.tabs.into_iter().filter(|(name, _)| name == TAB));
+            self.rows.extend(fallback.rows.into_iter().filter(|row| row.tab == TAB));
+        }
+        self
+    }
+
     #[cfg(any(feature = "mobile", test))]
     pub(crate) fn load_mobile(ini: Option<&Path>, tabs: &[&str]) -> Catalog {
         Self::load_tabs(ini, tabs, nvf_settings_layout::mobile_layout_stamp)
@@ -450,6 +465,10 @@ mod tests {
         let c = Catalog::built_in();
         assert!(!c.from_game);
         assert_eq!(c.tab_names(), LAUNCHER_TABS, "the launcher's tabs, in the game's order");
+        let stock = c.clone().with_code_mods(false);
+        assert!(!stock.tab_names().contains(&"Code Mods".to_string()));
+        assert!(!stock.rows.iter().any(|row| row.tab == "Code Mods"));
+        assert_eq!(stock.with_code_mods(true), c);
         // Every row of those tabs where the game's table places it, in its order.
         let placed: Vec<(&str, &str)> = SECTIONS
             .iter()

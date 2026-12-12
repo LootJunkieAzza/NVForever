@@ -147,48 +147,8 @@ pub enum Phase3cAction {
     Scope(ScopeEvent),
 }
 
-/// Independent per-registration ceilings [design, #7469]. No guest setter.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ShaderLimit {
-    Trips,
-    Textures,
-    Statements,
-    Expressions,
-}
-
-impl ShaderLimit {
-    pub fn choices(self) -> [usize; 5] {
-        match self {
-            Self::Trips | Self::Textures => [16, 32, 64, 128, 256],
-            Self::Statements => [256, 512, 1024, 2048, 4096],
-            Self::Expressions => [512, 1024, 2048, 4096, 8192],
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ShaderBudget([u8; 4]);
-
-impl Default for ShaderBudget {
-    fn default() -> Self { Self([2; 4]) }
-}
-
-impl ShaderBudget {
-    pub fn value(self, limit: ShaderLimit) -> usize {
-        limit.choices()[self.0[limit as usize] as usize]
-    }
-
-    pub fn set(&mut self, limit: ShaderLimit, value: usize) -> bool {
-        let Some(index) = limit.choices().iter().position(|&n| n == value) else { return false };
-        self.0[limit as usize] = index as u8;
-        true
-    }
-}
-
 /// Host bridge for Phase 3C (`render-fx`).
 pub trait Phase3cHost: Send + Sync {
-    fn shader_budget(&self) -> ShaderBudget { ShaderBudget::default() }
-
     fn apply_actions(&self, actions: &[Phase3cAction]);
 
     /// Return the committed handle token if `mod_id` has an active post-shader with `shader_key`.
