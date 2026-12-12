@@ -36,8 +36,6 @@ struct Grade {
     // Photo mode's lens blur (bokeh.rs): the aperture (0: off), the focus (game units),
     // the largest disc (a part of the screen height).
     bokeh: vec4<f32>,
-    // SDR output: the grade's sRGB transfer skips `pow` (imagespace.wesl).
-    sdr_out: f32,
 }
 
 @group(0) @binding(0) var screen: texture_2d<f32>;
@@ -161,7 +159,8 @@ fn blur(uv: vec2<f32>, dir: vec2<f32>) -> vec4<f32> {
 // screen over the exposure [hypothesis, the count].
 const MOTION_TAPS: i32 = 12;
 
-// The depth prepass's value at `uv` (reverse depth: larger is nearer, 0 the sky).
+// The scene depth at `uv` (imagespace.rs `reads_main_depth`; reverse depth: larger is
+// nearer, 0 the sky).
 fn raw_depth(uv: vec2<f32>) -> f32 {
     let dims = vec2<i32>(textureDimensions(depth));
     let p = clamp(vec2<i32>(uv * vec2<f32>(dims)), vec2(0), dims - 1);

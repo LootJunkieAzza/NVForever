@@ -365,9 +365,9 @@ fn label(r: &RecipeDef) -> String {
 
 /// The recipes a category lists for the player now: its own or its subcategory's, their
 /// conditions passing, by name.
-fn listed(rt: &mut crate::script::Runtime, category: FormId) -> Vec<&'static RecipeDef> {
+fn listed(rt: &mut crate::script::Runtime, category: FormId) -> Vec<std::borrow::Cow<'static, RecipeDef>> {
     let data: &'static fnv_game::data::GameData = rt.game.data;
-    let mut out: Vec<&RecipeDef> = data.recipes.values().filter(|r| r.listed_under(category)).collect();
+    let mut out: Vec<std::borrow::Cow<'static, RecipeDef>> = data.recipes_in_category(category);
     // The record's conditions and AddRecipeCondition's (`fnv_game::nvse_jip12`).
     out.retain(|r| rt.game.conditions_pass(&r.conditions, Some(FormId::PLAYER_REF), None, "recipe") && rt.game.recipe_conditions_pass(r.form));
     out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.form.0.cmp(&b.form.0)));
@@ -411,15 +411,15 @@ pub(crate) fn refresh_open(rt: &mut crate::script::Runtime, sim: &mut SimState, 
         let now_recipe = v.rows.get(open.selected).map(|r| r.recipe);
         let max_make = now_recipe
             .filter(|&id| keep.is_none() || Some(id) == keep)
-            .and_then(|id| rt.game.data.recipes.get(&id))
+            .and_then(|id| rt.game.data.recipe(id))
             .map(|r| {
                 if free_crafting(rt) {
                     u32::MAX
                 } else {
                     crate::script::with_world(rt, sim, |rt| {
-                        if lacks(rt, r).is_empty() {
+                        if lacks(rt, &r).is_empty() {
                             let counts: Vec<(FormId, i64)> = r.ingredients.iter().map(|&(i, _)| (i, rt.game.world.item_count(FormId::PLAYER_REF, i).unwrap_or(0) as i64)).collect();
-                            times_possible(r, |i| counts.iter().find(|c| c.0 == i).map_or(0, |c| c.1))
+                            times_possible(&r, |i| counts.iter().find(|c| c.0 == i).map_or(0, |c| c.1))
                         } else {
                             0
                         }
@@ -453,7 +453,7 @@ pub(crate) fn view(rt: &mut crate::script::Runtime, sim: &mut SimState, open: &O
         let have = |rt: &mut crate::script::Runtime, item: FormId| rt.game.world.item_count(FormId::PLAYER_REF, item).unwrap_or(0) as i64;
         // The recipes that can be made now come first, each part by name (owner's
         // request 2026-10-26).
-        let mut listed: Vec<(&RecipeDef, bool)> = all.into_iter().filter(|r| filter.is_none_or(|f| r.subcategory == Some(f))).map(|r| (r, lacks(rt, r).is_empty())).collect();
+        let mut listed: Vec<(&RecipeDef, bool)> = all.iter().filter(|r| filter.is_none_or(|f| r.subcategory == Some(f))).map(|r| (r.as_ref(), lacks(rt, r).is_empty())).collect();
         listed.sort_by_key(|&(_, ready)| !ready);
         let shown: Vec<&RecipeDef> = listed.iter().map(|l| l.0).collect();
         let ysi_on = rt.game.ysi_active();
@@ -494,7 +494,7 @@ pub(crate) fn view(rt: &mut crate::script::Runtime, sim: &mut SimState, open: &O
         } else {
             Vec::new()
         };
-        let item = chosen.and_then(|r| r.outputs.first()).and_then(|o| match forms.get(o.0).map(|b| &b.data) {
+        let item = chosen.and_then(|r| r.outputs.first()).and_then(|o| match forms.get(o.0).as_deref().map(|b| &b.data) {
             Some(fnv_sim::forms::BaseData::Item(it)) => Some((it.weight, it.value, it.icon.clone())),
             _ => None,
         });
@@ -556,7 +556,7 @@ fn scripts_open(
     info!(
         "recipe menu: open {name} ({} recipes listed of {} known, {} ready; station {}): {}",
         v.rows.len(),
-        rt.game.data.recipes.len(),
+        rt.game.data.total_recipes_len(),
         v.rows.iter().filter(|r| r.ready).count(),
         open.station.map_or("none".to_string(), |s| s.to_string()),
         first.join(", ")
@@ -594,7 +594,7 @@ fn keys(
     mut moved: MessageReader<bevy::window::CursorMoved>,
     mut asked: MessageReader<RecipeInput>,
     mut commands: Commands,
-    (mut normal,preferences):(crate::menu::normal_services::Commits,crate::maintenance_touch::Requests),
+    (mut normal,preferences,mut p2b_hooks):(crate::menu::normal_services::Commits,crate::maintenance_touch::Requests,Option<ResMut<crate::codemod_p2b::Phase2bEventQueue>>),
 ) {
     let keys = keys.snapshot();
     let asked: Vec<RecipeInput> = asked.read().copied().collect();
@@ -685,11 +685,11 @@ fn keys(
         if keys.any_just_pressed(qty_accept.iter().copied()) || make || act("accept") {
             open.quantity = None;
             let chosen = v.rows.get(open.selected.min(v.rows.len().saturating_sub(1))).map(|r| r.recipe);
-            if let Some(recipe) = chosen.and_then(|f| rt.game.data.recipes.get(&f)) {
+            if let Some(recipe) = chosen.and_then(|f| rt.game.data.recipe(f)) {
                 crate::script::with_world(rt, &mut sim, |rt| {
                     dispatch_quantity_ok_click(&mut rt.game, open.category, recipe.form, to, most);
                 });
-                make_recipe(rt, &mut sim, recipe, to as u32, &mut sounds, corner.as_deref_mut());
+                make_recipe(rt, &mut sim, &recipe, to as u32, &mut sounds, corner.as_deref_mut(), p2b_hooks.as_deref_mut());
                 follow_made(rt, &mut sim, open, recipe.form);
                 if normal_confirmed {open.pointer_pick=false;}
             }
@@ -792,14 +792,14 @@ fn keys(
     };
     if keys.any_just_pressed(accept_keys.iter().copied()) || clicked == Some(RecipeButton::Accept) || act("accept") {
         let chosen = v.rows.get(open.selected.min(n.saturating_sub(1))).map(|r| r.recipe);
-        let Some(recipe) = chosen.and_then(|f| rt.game.data.recipes.get(&f)) else { return };
+        let Some(recipe) = chosen.and_then(|f| rt.game.data.recipe(f)) else { return };
         // Any can be made: how many? (module notes)
         let most = crate::script::with_world(rt, &mut sim, |rt| {
-            if !lacks(rt, recipe).is_empty() {
+            if !lacks(rt, &recipe).is_empty() {
                 return 0;
             }
             let counts: Vec<(FormId, i64)> = recipe.ingredients.iter().map(|&(i, _)| (i, rt.game.world.item_count(FormId::PLAYER_REF, i).unwrap_or(0) as i64)).collect();
-            times_possible(recipe, |i| counts.iter().find(|c| c.0 == i).map_or(0, |c| c.1))
+            times_possible(&recipe, |i| counts.iter().find(|c| c.0 == i).map_or(0, |c| c.1))
         });
         if should_prompt_quantity(rt.game.improved_recipe_menu(), most) {
             info!("recipe menu: how many? 1 of {most} ({:?})", recipe.name);
@@ -807,7 +807,7 @@ fn keys(
             sounds.write(UiSound { menu: UiMenu::Recipe, event: UiEvent::Opened });
             return;
         }
-        make_recipe(rt, &mut sim, recipe, 1, &mut sounds, corner.as_deref_mut());
+        make_recipe(rt, &mut sim, &recipe, 1, &mut sounds, corner.as_deref_mut(), p2b_hooks.as_deref_mut());
         follow_made(rt, &mut sim, open, recipe.form);
         // What the player has changed: draw it again.
         open.drawn = None;
@@ -853,20 +853,45 @@ fn dispatch_quantity_ok_click(
     )
 }
 
-/// After making `recipe` the ready recipes may have moved (they are listed first): the
-/// choice stays on it, kept in view.
+/// After making `recipe` the ready recipes may have moved (they are listed first). While
+/// the recipe can still be made the choice stays on it, kept in view. When that was the
+/// last of it, the recipe has dropped among those that cannot be made: the choice keeps
+/// its place in the list instead, so the next ready recipe is under it and the list does
+/// not jump to the bottom (#6523; our own rule [design], the original's is not observed).
 fn follow_made(rt: &mut crate::script::Runtime, sim: &mut SimState, open: &mut Open, recipe: FormId) {
     let v = view(rt, sim, open);
-    if let Some(i) = v.rows.iter().position(|r| r.recipe == recipe) {
+    let rows: Vec<(FormId, bool)> = v.rows.iter().map(|r| (r.recipe, r.ready)).collect();
+    if let Some(i) = choice_after_made(&rows, open.selected, recipe) {
         open.selected = i;
         open.pointer_pick = false;
-        open.first = keep_in_view(open.first, i, v.rows.len(), ROWS);
+        open.first = keep_in_view(open.first, i, rows.len(), ROWS);
     }
+}
+
+/// The row chosen after `recipe` was made, in the rebuilt list (`rows`: recipe and whether
+/// it can be made, the ready ones first): the recipe's own row while it is ready, else
+/// the place the choice had, held among the ready rows when there are any. `None` when
+/// the list is empty.
+fn choice_after_made(rows: &[(FormId, bool)], selected: usize, recipe: FormId) -> Option<usize> {
+    if let Some(i) = rows.iter().position(|&(id, ready)| id == recipe && ready) {
+        return Some(i);
+    }
+    let ready = rows.iter().filter(|r| r.1).count();
+    let last = if ready > 0 { ready } else { rows.len() }.checked_sub(1)?;
+    Some(selected.min(last))
 }
 
 /// Make `recipe` `times` times: the ingredients go, the outputs come, an "added" line
 /// each in the corner (module notes).
-fn make_recipe(rt: &mut crate::script::Runtime, sim: &mut SimState, recipe: &RecipeDef, times: u32, sounds: &mut MessageWriter<UiSound>, corner: Option<&mut crate::corner_messages::CornerMessages>) {
+fn make_recipe(
+    rt: &mut crate::script::Runtime,
+    sim: &mut SimState,
+    recipe: &RecipeDef,
+    times: u32,
+    sounds: &mut MessageWriter<UiSound>,
+    corner: Option<&mut crate::corner_messages::CornerMessages>,
+    p2b_hooks: Option<&mut crate::codemod_p2b::Phase2bEventQueue>,
+) {
     let forms = sim.forms;
     let made = crate::script::with_world(rt, sim, |rt| {
         let skill = recipe.skill.map_or(0.0, |(av, _)| fnv_game::functions::actor_value_capped(&mut rt.game, FormId::PLAYER_REF, av));
@@ -924,6 +949,13 @@ fn make_recipe(rt: &mut crate::script::Runtime, sim: &mut SimState, recipe: &Rec
                     rt.game.item_crafted(i, i64::from(k));
                 }
             });
+            if let Some(q) = p2b_hooks.filter(|q| q.wants(crate::codemod_p2b::Phase2bHook::Craft)) {
+                q.push(crate::codemod_p2b::Phase2bEvent::Craft {
+                    recipe: recipe.form,
+                    outputs: added.clone(),
+                    times,
+                });
+            }
             let what = added.iter().map(|(i, k)| format!("{k} x {}", crate::menu::model::display_name(forms, *i))).collect::<Vec<_>>().join(", ");
             if times > 1 {
                 info!("recipe menu: made {times} x {:?} ({what})", recipe.name);
@@ -1190,7 +1222,7 @@ fn spawn_prompt(root: &mut ChildSpawnerCommands, (amount, most): (i32, i32), wor
 /// [`view`] with the selected output's effects (`forms`: where they are read from).
 pub(crate) fn view_with_effects(rt: &mut crate::script::Runtime, sim: &mut SimState, open: &Open, forms: Option<&mut EffectForms>) -> View {
     let mut v = view(rt, sim, open);
-    let output = v.rows.get(v.selected).and_then(|r| rt.game.data.recipes.get(&r.recipe)).and_then(|r| r.outputs.first()).map(|o| o.0);
+    let output = v.rows.get(v.selected).and_then(|r| rt.game.data.recipe(r.recipe)).and_then(|r| r.outputs.first().copied()).map(|o| o.0);
     v.effects = output.zip(forms).and_then(|(o, f)| effects_of(sim, f, o));
     v
 }
@@ -1532,7 +1564,7 @@ mod tests {
         let recipe_for_sys = recipe.clone();
         app.add_systems(Update, move |mut script: ResMut<ScriptState>, mut sim: ResMut<SimState>, mut sounds: MessageWriter<UiSound>| {
             let rt = script.rt.as_mut().unwrap();
-            make_recipe(rt, &mut sim, &recipe_for_sys, 2, &mut sounds, None);
+            make_recipe(rt, &mut sim, &recipe_for_sys, 2, &mut sounds, None, None);
         });
         app.update();
 
@@ -1651,6 +1683,24 @@ mod tests {
         let after = view(rt, &mut sim, &open);
         assert_eq!(after.rows.iter().map(|r| (r.recipe, r.ready)).collect::<Vec<_>>(), vec![(FormId(RCPE_A), true), (FormId(RCPE_B), true)]);
         assert_eq!(after.rows[after.selected].recipe, FormId(RCPE_B));
+    }
+
+    #[test]
+    fn making_the_last_of_a_recipe_keeps_the_choice_among_the_ready_ones() {
+        let (a, b, c, d) = (FormId(1), FormId(2), FormId(3), FormId(4));
+        // Still ready: the choice follows the recipe to where it sorts now.
+        assert_eq!(choice_after_made(&[(a, true), (b, true), (c, false)], 0, b), Some(1));
+        // The last of `a` was made, it dropped below the ready ones: the choice keeps its
+        // place, the next ready recipe is under it.
+        assert_eq!(choice_after_made(&[(b, true), (c, true), (a, false), (d, false)], 0, a), Some(0));
+        // It was the last ready row: the choice steps to the ready row above.
+        assert_eq!(choice_after_made(&[(a, true), (b, true), (c, false), (d, false)], 2, c), Some(1));
+        // Nothing can be made any more: the place holds, within the list.
+        assert_eq!(choice_after_made(&[(a, false), (b, false)], 0, b), Some(0));
+        assert_eq!(choice_after_made(&[(a, false), (b, false)], 5, b), Some(1));
+        // The recipe is no longer listed (a filter): the place holds too.
+        assert_eq!(choice_after_made(&[(a, true), (b, true)], 1, d), Some(1));
+        assert_eq!(choice_after_made(&[], 0, a), None);
     }
 
     #[test]

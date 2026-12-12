@@ -645,7 +645,10 @@ fn start(
     mut corpses: Query<Waiting>,
     globals: Query<&GlobalTransform>,
     script: Option<Res<nvf_play::script::ScriptState>>,
+    visual_base: Option<Res<crate::codemod_visual::BaseGlobals>>,
 ) {
+    let global = |entity| visual_base.as_deref().and_then(|poses| poses.get(entity))
+        .or_else(|| globals.get(entity).ok());
     let reactive = script
         .as_deref()
         .and_then(|s| s.rt.as_ref())
@@ -668,12 +671,12 @@ fn start(
             }
             continue;
         }
-        let Ok(root) = globals.get(rig.nodes[0]) else { continue };
+        let Some(root) = global(rig.nodes[0]) else { continue };
         let scale = root.affine().matrix3.x_axis.length();
         let stored = ragdolls.rest.get(&rig.reference).filter(|s| s.len() == c.bones.len());
         let nodes: Option<Vec<Iso>> = match stored {
             Some(s) => s.iter().copied().collect(),
-            None => c.bones.iter().map(|&b| globals.get(rig.nodes[b]).ok().map(|g| game_iso(&g.affine()))).collect(),
+            None => c.bones.iter().map(|&b| global(rig.nodes[b]).map(|g| game_iso(&g.affine()))).collect(),
         };
         // A body is drawn its rest gap below its character's feet (`drawn_sink`), in the
         // ground's contact shell: its ragdoll starts at the character's height, clear of
