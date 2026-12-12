@@ -5414,6 +5414,7 @@ pub(crate) mod tests {
         use super::{Clock, Residents};
         use crate::outfits::tests::empty_world_data;
         use fnv_script::vm::XVal;
+        use fnv_game::game::Game;
         use fnv_sim::forms::{ActorBase, BaseData, BaseForm};
         const GECKO: FormId = FormId(0x40);
         let mut forms = fnv_sim::FormStore::default();
