@@ -46,6 +46,36 @@ pub const PRESS_ALPHA: f32 = 0.16;
 /// Selected text in a text field [design].
 pub const SELECT_ALPHA: f32 = 0.35;
 
+/// Utilitarian framed surface ([`super::Surface::Framed`]): a crisp dark panel bounded by a
+/// 1-unit hairline border and New Vegas-style corner ticks, with no wide feathered haze
+/// bleeding into the scene behind it [design].
+pub const FRAMED_BACKDROP: f32 = 0.88;
+pub const MODAL_FRAMED_BACKDROP: f32 = 0.93;
+pub const FRAMED_BORDER_ALPHA: f32 = 0.45;
+pub const MODAL_BORDER_ALPHA: f32 = 0.72;
+pub const CORNER_LEN: f32 = 12.0;
+pub const CORNER_THICK: f32 = 2.0;
+pub const HEADER_FILL_ALPHA: f32 = 0.08;
+pub const RULE_ALPHA: f32 = 0.30;
+pub const TAB_ACTIVE_ALPHA: f32 = 0.14;
+pub const CONTROL_FILL_ALPHA: f32 = 0.55;
+pub const CONTROL_BORDER_ALPHA: f32 = 0.34;
+pub const BUTTON_FILL_ALPHA: f32 = 0.42;
+pub const BUTTON_BORDER_ALPHA: f32 = 0.50;
+pub const FRAMED_PAD: f32 = 16.0;
+pub const FRAMED_MARKER_W: f32 = 18.0;
+pub const FRAMED_PANEL_RIGHT: f32 = 28.0;
+pub const FRAMED_TAB_PAD_X: f32 = 10.0;
+pub const FRAMED_TAB_GAP: f32 = 6.0;
+pub const FRAMED_TITLE_EM: f32 = 28.0;
+pub const FRAMED_ENTRY_EM: f32 = 25.0;
+pub const FRAMED_SMALL_EM: f32 = 21.0;
+pub const ROW_FRAMED: f32 = 34.0;
+pub const LIST_FRAMED: f32 = 30.0;
+pub const FRAMED_RAIL_H: f32 = 6.0;
+pub const FRAMED_TICK: Vec2 = Vec2::new(6.0, 16.0);
+pub const FRAMED_VALUE_W: f32 = 68.0;
+
 /// The window's inner margin: Photo Mode's `PAD` [observed: photo_mode.rs].
 pub const PAD: f32 = 22.0;
 /// The `>` marker's column: Photo Mode puts the label 24 units right of the marker

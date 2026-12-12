@@ -3,12 +3,13 @@
 //! [`ToolWindow`] and fills it with rows ([`Rows`]); the kit draws them in Photo Mode's look
 //! and egui does the interaction. Design notes: docs/design/live-tools.md.
 //!
-//! - **Photo Mode's look** [design]: a soft dark sheet behind the content with no frame,
-//!   the title in the menus' bold weight, rows in the HUD colour at four brightnesses
-//!   ([`Tone`]), a `>` marker and a faint bar on the row under the pointer, choices as
-//!   `< value >`, sliders as a thin rail with a filled part and a tick, tabs spread by
-//!   their widths with the chosen one underlined (`crate::photo_mode`'s panel, whose sizes
-//!   [`look`] takes) [observed: photo_mode.rs].
+//! - **Two surfaces, one language** [design]: [`Surface::Soft`] keeps Photo Mode's
+//!   borderless, wide-feathered dark sheet (`crate::photo_mode`'s panel, whose sizes
+//!   [`look`] takes) [observed: photo_mode.rs]; [`Surface::Framed`] gives utilitarian
+//!   editors a crisp bounded dark panel with a 1-unit HUD hairline border, four corner
+//!   ticks, a tinted header strip, framed inputs and bordered buttons that leave the scene
+//!   beside it un-vignetted. Both share the HUD colour at four brightnesses ([`Tone`]),
+//!   Roboto Condensed and the same focus/row model.
 //! - **The HUD colour, always** [design]: every colour is the live HUD colour
 //!   ([`crate::interface::hud_rgb`]) at a brightness or under an alpha, or black; egui's
 //!   own greys and blues are replaced ([`theme::style`]).
@@ -37,4 +38,4 @@ mod window;
 pub use look::{Look, Tone};
 pub use rows::{Nav, RowInfo, RowKind, Rows};
 pub use theme::{fonts, keep};
-pub use window::{modal, Density, Shell, Shown, ToolWindow};
+pub use window::{modal, Density, Shell, Shown, Surface, ToolModal, ToolWindow};

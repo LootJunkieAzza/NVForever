@@ -50,15 +50,31 @@ use super::look::*;
 use super::rows::{Nav, RowInfo, RowKind, Rows};
 use super::theme::bold;
 use crate::interface;
-use bevy_egui::egui::{self, epaint::RectShape, Align2, Color32, FontId, Frame, Id, Label, Order, Rect, RichText, Sense, Shape, Stroke, Ui, Vec2};
+use bevy_egui::egui::{self, epaint::RectShape, Align2, Color32, FontId, Frame, Id, Label, Order, Rect, RichText, Sense, Shape, Stroke, StrokeKind, TextStyle, Ui, Vec2};
 
 /// The room left under a tool's body for its buttons and notice lines until the window has
 /// been laid out once (then what comes after each body is measured) [design].
 const FOOTER_GUESS: f32 = 160.0;
 /// A dialog's width: Photo Mode's panel, more than the blur needs [design].
 const MODAL_W: f32 = PANEL_W;
-/// How dark the screen goes behind a dialog [design].
+/// How dark the screen goes behind a soft dialog [design].
 const MODAL_SHADE: u8 = 96;
+/// How dark the screen goes behind a framed dialog [design].
+const MODAL_FRAMED_SHADE: u8 = 136;
+
+/// How a tool window or dialog sits over the world [design].
+///
+/// - [`Surface::Soft`]: Photo Mode's borderless, wide-feathered dark sheet and bare-text
+///   controls.
+/// - [`Surface::Framed`]: a crisp utilitarian panel in the HUD colour (bounded dark backing,
+///   hairline border and New Vegas-style corner ticks, header bar, framed inputs and bordered
+///   buttons) that leaves the world outside its rectangle un-vignetted for live editing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Surface {
+    #[default]
+    Soft,
+    Framed,
+}
 
 /// How tall a tool's rows are: Photo Mode's (a label line with the track under it) or one
 /// line each (label, track and value side by side).
@@ -76,6 +92,7 @@ pub struct ToolWindow<'a> {
     width: f32,
     top: f32,
     density: Density,
+    surface: Surface,
     enabled: bool,
 }
 
@@ -89,9 +106,9 @@ pub struct Shown<R> {
 
 impl<'a> ToolWindow<'a> {
     /// A window under a fixed egui id (a translated title does not move it), Photo Mode's
-    /// width and top, roomy rows.
+    /// width, top and soft surface, roomy rows.
     pub fn new(id: impl egui::AsId, title: &'a str) -> Self {
-        ToolWindow { id: Id::new(id), title, subtitle: None, width: PANEL_W, top: PANEL_TOP, density: Density::Roomy, enabled: true }
+        ToolWindow { id: Id::new(id), title, subtitle: None, width: PANEL_W, top: PANEL_TOP, density: Density::Roomy, surface: Surface::Soft, enabled: true }
     }
 
     pub fn subtitle(self, s: &'a str) -> Self {
@@ -120,6 +137,10 @@ impl<'a> ToolWindow<'a> {
         ToolWindow { density: d, ..self }
     }
 
+    pub fn surface(self, s: Surface) -> Self {
+        ToolWindow { surface: s, ..self }
+    }
+
     /// Draws the window; `add` fills it through the [`Shell`].
     pub fn show<R>(self, ctx: &egui::Context, add: impl FnOnce(&mut Shell) -> R) -> Shown<R> {
         let id = self.id;
@@ -128,6 +149,10 @@ impl<'a> ToolWindow<'a> {
             // Its kept sizes are gone: measure them in this pass, show the next.
             ctx.request_discard("a tool window opened: its tabs and footer are measured first");
         }
+        let (pad, right_margin) = match self.surface {
+            Surface::Soft => (PAD, PANEL_RIGHT),
+            Surface::Framed => (FRAMED_PAD, FRAMED_PANEL_RIGHT),
+        };
         let width = self.width.max(nav.wanted_w);
         // Placed by the width it is drawn at: content that would not fit (a translated
         // button label too long to wrap) ran wider last pass, and the right edge stays at
@@ -136,7 +161,7 @@ impl<'a> ToolWindow<'a> {
         let rgb = interface::hud_rgb();
         let view = ctx.content_rect();
         let shown = egui::Area::new(id)
-            .fixed_pos(egui::pos2(view.right() - PANEL_RIGHT - placed_w, view.top() + self.top))
+            .fixed_pos(egui::pos2(view.right() - right_margin - placed_w, view.top() + self.top))
             .movable(false)
             // The kit places and sizes the window inside the view itself; egui's own
             // keeping-on-screen uses the pass before's size and moved it on opening frames.
@@ -144,9 +169,12 @@ impl<'a> ToolWindow<'a> {
             .order(Order::Middle)
             .show(ctx, |ui| {
                 Frame::NONE
-                    .inner_margin(PAD as i8)
+                    .inner_margin(pad as i8)
                     .show(ui, |ui| {
                         let sheet = ui.painter().add(Shape::Noop);
+                        if self.surface == Surface::Framed {
+                            apply_framed_style(ui);
+                        }
                         if !self.enabled {
                             // No interaction, no fade of its own; rows switched off inside
                             // still fade by the theme's amount (one copy of the style).
@@ -157,7 +185,7 @@ impl<'a> ToolWindow<'a> {
                             ui.disable();
                             ui.set_style(theme);
                         }
-                        let inner_w = width - 2.0 * PAD;
+                        let inner_w = width - 2.0 * pad;
                         ui.set_width(inner_w);
                         // egui hands an area last frame's size as its room (400 units on the
                         // first, its sizing pass), so a body's scroll area would never grow
@@ -168,13 +196,25 @@ impl<'a> ToolWindow<'a> {
                         // came out shorter, a different height each pass, and the window
                         // took four passes to settle [observed: the reopen tests, 2026-12-08].
                         ui.set_max_height(ui.ctx().content_rect().height());
-                        ui.add(Label::new(RichText::new(self.title).font(bold(TITLE_EM)).color(shade(rgb, BRIGHT))).wrap());
+                        let (title_em, small_em) = match self.surface {
+                            Surface::Soft => (TITLE_EM, SMALL_EM),
+                            Surface::Framed => (FRAMED_TITLE_EM, FRAMED_SMALL_EM),
+                        };
+                        ui.add(Label::new(RichText::new(self.title).font(bold(title_em)).color(shade(rgb, BRIGHT))).wrap());
                         if let Some(sub) = self.subtitle {
-                            ui.add(Label::new(RichText::new(sub).font(FontId::proportional(SMALL_EM)).color(shade(rgb, DIM))).wrap());
+                            ui.add(Label::new(RichText::new(sub).font(FontId::proportional(small_em)).color(shade(rgb, DIM))).wrap());
                         }
+                        let header_bottom = if self.surface == Surface::Framed {
+                            ui.add_space(6.0);
+                            let y = ui.cursor().top();
+                            ui.add_space(6.0);
+                            Some(y)
+                        } else {
+                            None
+                        };
                         let content_top = ui.max_rect().top();
                         let (out, bottoms, used) = {
-                            let mut shell = Shell { ui, nav: &mut nav, top: self.top, content_top, density: self.density, width: inner_w, rgb, bottoms: Vec::new(), used_after: Vec::new(), tab: None };
+                            let mut shell = Shell { ui, nav: &mut nav, top: self.top, content_top, density: self.density, surface: self.surface, pad, width: inner_w, rgb, bottoms: Vec::new(), used_after: Vec::new(), tab: None };
                             let out = add(&mut shell);
                             (out, std::mem::take(&mut shell.bottoms), std::mem::take(&mut shell.used_after))
                         };
@@ -186,7 +226,12 @@ impl<'a> ToolWindow<'a> {
                         if nav.after.iter().zip(&used).any(|(m, u)| (m - u).abs() > 0.5) {
                             ui.ctx().request_discard("a tool window's footer changed height");
                         }
-                        ui.painter().set(sheet, sheet_shape(ui.min_rect().expand(PAD)));
+                        let box_rect = ui.min_rect().expand(pad);
+                        let bg = match self.surface {
+                            Surface::Soft => sheet_shape(box_rect),
+                            Surface::Framed => framed_sheet_shape(box_rect, rgb, FRAMED_BACKDROP, FRAMED_BORDER_ALPHA, header_bottom),
+                        };
+                        ui.painter().set(sheet, bg);
                         out
                     })
                     .inner
@@ -204,31 +249,142 @@ impl<'a> ToolWindow<'a> {
     }
 }
 
-/// A dialog over everything, centred, the screen darkened behind it: the same sheet, its
+/// A dialog over everything, centred, the screen darkened behind it; its content as rows.
+/// Defaults to [`Surface::Soft`] so [`modal`] keeps Photo Mode's look; utilitarian tools
+/// pick [`Surface::Framed`] and an optional title bar [design].
+pub struct ToolModal<'a> {
+    id: Id,
+    title: Option<&'a str>,
+    width: f32,
+    surface: Surface,
+}
+
+impl<'a> ToolModal<'a> {
+    pub fn new(id: impl egui::AsId) -> Self {
+        ToolModal { id: Id::new(id), title: None, width: MODAL_W, surface: Surface::Soft }
+    }
+
+    pub fn title(self, title: &'a str) -> Self {
+        ToolModal { title: Some(title), ..self }
+    }
+
+    pub fn width(self, units: f32) -> Self {
+        ToolModal { width: units, ..self }
+    }
+
+    pub fn surface(self, s: Surface) -> Self {
+        ToolModal { surface: s, ..self }
+    }
+
+    pub fn show<R>(self, ctx: &egui::Context, add: impl FnOnce(&mut Rows) -> R) -> Shown<R> {
+        let id = self.id;
+        let (mut nav, opened) = take_nav(ctx, id);
+        if opened {
+            // egui shows a new area first in an unseen sizing pass: lay out again, so the
+            // dialog shows in the frame it opens.
+            ctx.request_discard("a tool dialog opened");
+        }
+        let (pad, shade_alpha) = match self.surface {
+            Surface::Soft => (PAD, MODAL_SHADE),
+            Surface::Framed => (FRAMED_PAD, MODAL_FRAMED_SHADE),
+        };
+        let rgb = interface::hud_rgb();
+        let shown = egui::Modal::new(id).frame(Frame::NONE.inner_margin(pad as i8)).backdrop_color(Color32::from_black_alpha(shade_alpha)).show(ctx, |ui| {
+            let sheet = ui.painter().add(Shape::Noop);
+            if self.surface == Surface::Framed {
+                apply_framed_style(ui);
+            }
+            let inner_w = self.width - 2.0 * pad;
+            ui.set_width(inner_w);
+            let header_bottom = if let Some(title) = self.title {
+                let em = match self.surface {
+                    Surface::Soft => TITLE_EM,
+                    Surface::Framed => FRAMED_TITLE_EM,
+                };
+                ui.add(Label::new(RichText::new(title).font(bold(em)).color(shade(rgb, BRIGHT))).wrap());
+                if self.surface == Surface::Framed {
+                    ui.add_space(6.0);
+                    let y = ui.cursor().top();
+                    ui.add_space(8.0);
+                    Some(y)
+                } else {
+                    ui.add_space(GAP);
+                    None
+                }
+            } else {
+                None
+            };
+            let out = {
+                let mut rows = Rows::new(ui, &mut nav, Density::Compact, self.surface, inner_w, rgb);
+                add(&mut rows)
+            };
+            let box_rect = ui.min_rect().expand(pad);
+            let bg = match self.surface {
+                Surface::Soft => sheet_shape(box_rect),
+                Surface::Framed => framed_sheet_shape(box_rect, rgb, MODAL_FRAMED_BACKDROP, MODAL_BORDER_ALPHA, header_bottom),
+            };
+            ui.painter().set(sheet, bg);
+            out
+        });
+        let rows = nav.rows().to_vec();
+        put_nav(ctx, id, nav);
+        Shown { inner: shown.inner, rows, rect: shown.response.rect }
+    }
+}
+
+/// A dialog over everything, centred, the screen darkened behind it: the soft sheet, its
 /// content as rows. Its rows are kept apart from any window's.
 pub fn modal<R>(ctx: &egui::Context, id: impl egui::AsId, add: impl FnOnce(&mut Rows) -> R) -> Shown<R> {
-    let id = Id::new(id);
-    let (mut nav, opened) = take_nav(ctx, id);
-    if opened {
-        // egui shows a new area first in an unseen sizing pass: lay out again, so the
-        // dialog shows in the frame it opens.
-        ctx.request_discard("a tool dialog opened");
+    ToolModal::new(id).show(ctx, add)
+}
+
+/// Applies the tighter utilitarian typography and control sizing to a framed panel or dialog
+/// without changing the context's shared [`Surface::Soft`] theme [design].
+fn apply_framed_style(ui: &mut Ui) {
+    let mut s = (**ui.style()).clone();
+    s.text_styles.insert(TextStyle::Small, FontId::proportional(FRAMED_SMALL_EM));
+    s.text_styles.insert(TextStyle::Body, FontId::proportional(FRAMED_ENTRY_EM));
+    s.text_styles.insert(TextStyle::Button, FontId::proportional(FRAMED_ENTRY_EM));
+    s.text_styles.insert(TextStyle::Monospace, FontId::monospace(FRAMED_ENTRY_EM));
+    s.text_styles.insert(TextStyle::Heading, bold(FRAMED_TITLE_EM));
+    s.spacing.interact_size.y = ROW_FRAMED - 8.0;
+    s.spacing.button_padding = egui::vec2(10.0, 3.0);
+    ui.set_style(s);
+}
+
+/// The crisp utilitarian backdrop for [`Surface::Framed`]: a sharp dark panel bounded by a
+/// 1-unit HUD-colour hairline border, four New Vegas-style corner ticks, and an optional
+/// tinted title header strip with a bottom rule [design].
+fn framed_sheet_shape(content: Rect, rgb: [u8; 3], backdrop: f32, border_alpha: f32, header_bottom: Option<f32>) -> Shape {
+    let fill = Color32::from_black_alpha((backdrop.clamp(0.0, 1.0) * 255.0).round() as u8);
+    let border = Stroke::new(1.0, faint(rgb, border_alpha));
+    let mut shapes = Vec::with_capacity(12);
+    shapes.push(Shape::Rect(RectShape::filled(content, 0.0, fill)));
+    if let Some(y) = header_bottom {
+        let header = Rect::from_min_max(content.min, egui::pos2(content.right(), y));
+        shapes.push(Shape::rect_filled(header, 0.0, faint(rgb, HEADER_FILL_ALPHA)));
+        shapes.push(Shape::line_segment([egui::pos2(content.left(), y), egui::pos2(content.right(), y)], Stroke::new(1.0, faint(rgb, RULE_ALPHA))));
     }
-    let rgb = interface::hud_rgb();
-    let shown = egui::Modal::new(id).frame(Frame::NONE.inner_margin(PAD as i8)).backdrop_color(Color32::from_black_alpha(MODAL_SHADE)).show(ctx, |ui| {
-        let sheet = ui.painter().add(Shape::Noop);
-        let inner_w = MODAL_W - 2.0 * PAD;
-        ui.set_width(inner_w);
-        let out = {
-            let mut rows = Rows::new(ui, &mut nav, Density::Compact, inner_w, rgb);
-            add(&mut rows)
-        };
-        ui.painter().set(sheet, sheet_shape(ui.min_rect().expand(PAD)));
-        out
-    });
-    let rows = nav.rows().to_vec();
-    put_nav(ctx, id, nav);
-    Shown { inner: shown.inner, rows, rect: shown.response.rect }
+    shapes.push(Shape::Rect(RectShape::stroke(content, 0.0, border, StrokeKind::Inside)));
+    // Four 2-unit-thick corner brackets inside the panel edges, like the HUD's corner ticks.
+    let tick = shade(rgb, BRIGHT);
+    let l = CORNER_LEN.min(content.width() * 0.25).min(content.height() * 0.25);
+    let t = CORNER_THICK;
+    let (x0, y0, x1, y1) = (content.left(), content.top(), content.right(), content.bottom());
+    let rects = [
+        Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x0 + l, y0 + t)),
+        Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x0 + t, y0 + l)),
+        Rect::from_min_max(egui::pos2(x1 - l, y0), egui::pos2(x1, y0 + t)),
+        Rect::from_min_max(egui::pos2(x1 - t, y0), egui::pos2(x1, y0 + l)),
+        Rect::from_min_max(egui::pos2(x0, y1 - t), egui::pos2(x0 + l, y1)),
+        Rect::from_min_max(egui::pos2(x0, y1 - l), egui::pos2(x0 + t, y1)),
+        Rect::from_min_max(egui::pos2(x1 - l, y1 - t), egui::pos2(x1, y1)),
+        Rect::from_min_max(egui::pos2(x1 - t, y1 - l), egui::pos2(x1, y1)),
+    ];
+    for r in rects {
+        shapes.push(Shape::rect_filled(r, 0.0, tick));
+    }
+    Shape::Vec(shapes)
 }
 
 /// The soft sheet behind `content` (its margins included).
@@ -270,6 +426,8 @@ pub struct Shell<'a> {
     top: f32,
     content_top: f32,
     density: Density,
+    surface: Surface,
+    pad: f32,
     width: f32,
     rgb: [u8; 3],
     /// The bottom of each body laid out so far this frame: each keeps its own scroll and
@@ -283,49 +441,104 @@ pub struct Shell<'a> {
 
 impl Shell<'_> {
     /// A strip of tabs, spread by their widths with even gaps of at least [`TAB_GAP`]; the
-    /// chosen one bright and underlined, a rule under the strip. The tab clicked, if it is
-    /// not the chosen one. The window widens to fit them in the same frame: a pass that
-    /// finds them wider than the window is laid out again at their width.
+    /// chosen one bright and underlined, a rule under the strip. On [`Surface::Framed`],
+    /// crisp bordered tab cells with a tinted active cell and full-width rule. The tab
+    /// clicked, if it is not the chosen one. The window widens to fit them in the same frame:
+    /// a pass that finds them wider than the window is laid out again at their width.
     pub fn tabs(&mut self, labels: &[&str], chosen: usize) -> Option<usize> {
-        let font = FontId::proportional(ENTRY_EM);
+        let framed = self.surface == Surface::Framed;
+        let font = FontId::proportional(if framed { FRAMED_ENTRY_EM } else { ENTRY_EM });
         let widths: Vec<f32> = labels.iter().map(|l| self.ui.painter().layout_no_wrap((*l).to_string(), font.clone(), Color32::PLACEHOLDER).size().x).collect();
-        let total: f32 = widths.iter().sum();
+        let pad_x = if framed { FRAMED_TAB_PAD_X } else { 0.0 };
+        let min_gap = if framed { FRAMED_TAB_GAP } else { TAB_GAP };
+        let cell_min: Vec<f32> = widths.iter().map(|w| w + 2.0 * pad_x).collect();
+        let total: f32 = cell_min.iter().sum();
         let gaps = labels.len().saturating_sub(1) as f32;
-        let wanted = total + gaps * TAB_GAP + 2.0 * PAD;
+        let wanted = total + gaps * min_gap + 2.0 * self.pad;
         // The widest strip of this pass, should a tool draw more than one.
         self.nav.wanted_now = self.nav.wanted_now.max(wanted);
-        if wanted > self.width + 2.0 * PAD + 0.5 {
+        if wanted > self.width + 2.0 * self.pad + 0.5 {
             // The tabs want a wider window than this pass has (new or longer labels): lay
             // out again at that width rather than show tabs running past the edge.
             self.ui.ctx().request_discard("a tool window's tabs widened it");
         }
-        let gap = if gaps > 0.0 { ((self.width - total) / gaps).max(TAB_GAP) } else { 0.0 };
         let enabled = self.ui.is_enabled();
         let (i, _) = self.nav.begin(RowKind::Tabs, &labels.join(" "), enabled);
-        let (strip, _) = self.ui.allocate_exact_size(egui::vec2(self.width, LIST_STEP + UNDERLINE + RULE + 4.0), Sense::hover());
+        let strip_h = if framed { LIST_FRAMED + UNDERLINE + 4.0 } else { LIST_STEP + UNDERLINE + RULE + 4.0 };
+        if framed {
+            self.ui.add_space(4.0);
+        }
+        let (strip, _) = self.ui.allocate_exact_size(egui::vec2(self.width, strip_h), Sense::hover());
         self.tab = Some(chosen);
-        let mut x = strip.left();
         let mut out = None;
         let mut parts = Vec::with_capacity(labels.len());
-        for (k, (label, w)) in labels.iter().zip(&widths).enumerate() {
-            let rect = Rect::from_min_max(egui::pos2(x, strip.top()), egui::pos2(x + w, strip.bottom() - RULE));
-            let resp = self.ui.interact(rect, self.ui.id().with(("nvf-tab", k)), Sense::click());
-            let lit = k == chosen || resp.hovered();
-            let c = shade(self.rgb, if lit { BRIGHT } else { DIM });
-            self.ui.painter().text(egui::pos2(x, strip.top() + LIST_STEP / 2.0), Align2::LEFT_CENTER, *label, font.clone(), c);
-            if k == chosen {
-                let bar = Rect::from_min_max(egui::pos2(x, rect.bottom() - UNDERLINE - 2.0), egui::pos2(x + w, rect.bottom() - 2.0));
-                self.ui.painter().rect_filled(bar, 0.0, c);
+        if framed {
+            let n = labels.len().max(1) as f32;
+            let extra = (self.width - total - gaps * min_gap).max(0.0) / n;
+            let mut x = strip.left();
+            let base_y = strip.bottom() - 1.0;
+            for (k, (label, min_w)) in labels.iter().zip(&cell_min).enumerate() {
+                let cw = min_w + extra;
+                let rect = Rect::from_min_max(egui::pos2(x, strip.top()), egui::pos2(x + cw, base_y));
+                let resp = self.ui.interact(rect, self.ui.id().with(("nvf-tab", k)), Sense::click());
+                let active = k == chosen;
+                let hovered = resp.hovered();
+                if active {
+                    self.ui.painter().rect_filled(rect, 0.0, faint(self.rgb, TAB_ACTIVE_ALPHA));
+                    let edge = Stroke::new(1.0, faint(self.rgb, FRAMED_BORDER_ALPHA));
+                    self.ui.painter().line_segment([rect.left_bottom(), rect.left_top()], edge);
+                    self.ui.painter().line_segment([rect.left_top(), rect.right_top()], edge);
+                    self.ui.painter().line_segment([rect.right_top(), rect.right_bottom()], edge);
+                    let bar = Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - UNDERLINE), rect.max);
+                    self.ui.painter().rect_filled(bar, 0.0, shade(self.rgb, BRIGHT));
+                } else if hovered {
+                    self.ui.painter().rect_filled(rect, 0.0, faint(self.rgb, HOVER_ALPHA));
+                }
+                let c = shade(self.rgb, if active || hovered { BRIGHT } else { NORMAL });
+                self.ui.painter().text(rect.center(), Align2::CENTER_CENTER, *label, font.clone(), c);
+                if resp.clicked() && !active {
+                    out = Some(k);
+                }
+                parts.push(rect);
+                x += cw + min_gap;
             }
-            if resp.clicked() && k != chosen {
-                out = Some(k);
+            self.ui.painter().hline(strip.x_range(), base_y, Stroke::new(1.0, faint(self.rgb, FRAMED_BORDER_ALPHA)));
+            self.ui.add_space(4.0);
+        } else {
+            let gap = if gaps > 0.0 { ((self.width - total) / gaps).max(TAB_GAP) } else { 0.0 };
+            let mut x = strip.left();
+            for (k, (label, w)) in labels.iter().zip(&widths).enumerate() {
+                let rect = Rect::from_min_max(egui::pos2(x, strip.top()), egui::pos2(x + w, strip.bottom() - RULE));
+                let resp = self.ui.interact(rect, self.ui.id().with(("nvf-tab", k)), Sense::click());
+                let lit = k == chosen || resp.hovered();
+                let c = shade(self.rgb, if lit { BRIGHT } else { DIM });
+                self.ui.painter().text(egui::pos2(x, strip.top() + LIST_STEP / 2.0), Align2::LEFT_CENTER, *label, font.clone(), c);
+                if k == chosen {
+                    let bar = Rect::from_min_max(egui::pos2(x, rect.bottom() - UNDERLINE - 2.0), egui::pos2(x + w, rect.bottom() - 2.0));
+                    self.ui.painter().rect_filled(bar, 0.0, c);
+                }
+                if resp.clicked() && k != chosen {
+                    out = Some(k);
+                }
+                parts.push(rect);
+                x += w + gap;
             }
-            parts.push(rect);
-            x += w + gap;
+            self.ui.painter().hline(strip.x_range(), strip.bottom() - RULE / 2.0, Stroke::new(RULE, shade(self.rgb, DIM)));
         }
-        self.ui.painter().hline(strip.x_range(), strip.bottom() - RULE / 2.0, Stroke::new(RULE, shade(self.rgb, DIM)));
         self.nav.end(i, strip, parts, false);
         out
+    }
+
+    /// A thin horizontal divider between sections of the shell (for example, above a footer
+    /// button bar) [design].
+    pub fn rule(&mut self) {
+        let h = if self.surface == Surface::Framed { GAP + 2.0 } else { RULE + 2.0 * GAP };
+        let (r, _) = self.ui.allocate_exact_size(egui::vec2(self.width, h), Sense::hover());
+        let stroke = match self.surface {
+            Surface::Soft => Stroke::new(RULE, shade(self.rgb, DIM)),
+            Surface::Framed => Stroke::new(1.0, faint(self.rgb, RULE_ALPHA)),
+        };
+        self.ui.painter().hline(r.x_range(), r.center().y, stroke);
     }
 
     /// A body of rows. It scrolls when it would run past the view (room left for what
@@ -340,8 +553,9 @@ impl Shell<'_> {
         self.used_after.push(after);
         let above = self.ui.cursor().top() - self.content_top;
         let view_h = self.ui.ctx().content_rect().height();
-        let room = (view_h - self.top - PAD - above - after - PAD).max(2.0 * LIST_STEP);
-        let (density, width, rgb) = (self.density, self.width, self.rgb);
+        let min_h = 2.0 * if self.surface == Surface::Framed { LIST_FRAMED } else { LIST_STEP };
+        let room = (view_h - self.top - self.pad - above - after - self.pad).max(min_h);
+        let (density, surface, width, rgb) = (self.density, self.surface, self.width, self.rgb);
         let nav = &mut *self.nav;
         let (out, height) = egui::ScrollArea::vertical()
             .id_salt(("nvf-tool-body", block, self.tab))
@@ -352,7 +566,7 @@ impl Shell<'_> {
                 // The rows take the width the scroll area gives its content: less the scroll
                 // bar's room when it shows, so the bar never widens the window.
                 let width = ui.available_width().min(width);
-                let out = add(&mut Rows::new(ui, nav, density, width, rgb));
+                let out = add(&mut Rows::new(ui, nav, density, surface, width, rgb));
                 (out, ui.min_rect().height())
             })
             .inner;
@@ -366,7 +580,8 @@ impl Shell<'_> {
 
     /// A notice line (saved, refused, unsaved changes) in the small print, wrapped.
     pub fn status(&mut self, line: &str, tone: Tone) {
-        self.ui.add(Label::new(RichText::new(line).font(FontId::proportional(SMALL_EM)).color(shade(self.rgb, tone.brightness()))).wrap());
+        let em = if self.surface == Surface::Framed { FRAMED_SMALL_EM } else { SMALL_EM };
+        self.ui.add(Label::new(RichText::new(line).font(FontId::proportional(em)).color(shade(self.rgb, tone.brightness()))).wrap());
     }
 
     /// The help lines, dim, last in the window.
@@ -595,5 +810,45 @@ mod tests {
         assert_eq!(h.click(parts[1].center(), draw).inner, Some(1));
         h.settle(draw);
         assert_eq!(h.click(parts[0].center(), draw).inner, None, "the chosen tab");
+    }
+
+    #[test]
+    fn framed_window_anchors_at_its_own_margin_and_widens_for_long_tabs() {
+        let h = Headless::new();
+        let right = crate::tool_kit::headless::VIEW.x - FRAMED_PANEL_RIGHT;
+        let short = h.settle(|ctx| {
+            ToolWindow::new("framed-short", "Tool").surface(Surface::Framed).density(Density::Compact).width(460.0).show(ctx, |s| {
+                s.tabs(&["Tone", "Grading", "Bloom", "Post"], 0);
+                s.rule();
+                s.rows(|r| r.buttons(&[("Save", false), ("Close", true)]));
+            })
+        });
+        assert!((short.rect.width() - 460.0).abs() < 1.0, "{:?}", short.rect);
+        assert!((short.rect.right() - right).abs() <= 0.5 + 1e-3, "framed margin: {:?}", short.rect);
+        let long = ["A rather long first tab", "And a second tab, longer", "Third"];
+        let wide = h.settle(|ctx| ToolWindow::new("framed-wide", "Tool").surface(Surface::Framed).width(460.0).show(ctx, |s| s.tabs(&long, 0)));
+        assert!(wide.rect.width() > 460.0 + 40.0, "{:?}", wide.rect);
+        assert!((wide.rect.right() - right).abs() <= 0.5 + 1e-3, "keeps framed right edge: {:?}", wide.rect);
+        let parts = &wide.rows[0].parts;
+        for w in parts.windows(2) {
+            assert!(w[1].left() - w[0].right() >= FRAMED_TAB_GAP - 0.5, "framed tabs never collide");
+        }
+    }
+
+    #[test]
+    fn framed_modal_settles_on_its_first_frame() {
+        let h = Headless::new();
+        let mut name = String::from("Look");
+        let draw = |ctx: &egui::Context, name: &mut String| {
+            ToolModal::new("framed-modal").title("Duplicate").surface(Surface::Framed).show(ctx, |r| {
+                r.text_field("Name", name);
+                r.buttons(&[("Save", true), ("Cancel", true)])
+            })
+        };
+        let first = h.pass(Vec::new(), |ctx| draw(ctx, &mut name));
+        let settled = h.settle(|ctx| draw(ctx, &mut name));
+        assert_eq!(first.rect, settled.rect);
+        assert_eq!(first.rows.len(), 2);
+        assert_eq!(h.click(settled.rows[1].parts[0].center(), |ctx| draw(ctx, &mut name)).inner, Some(0));
     }
 }

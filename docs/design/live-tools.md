@@ -20,17 +20,29 @@ A live tool is a panel over the running game: the visual preset editor today
 
 ## The look
 
-Photo Mode's panel (`engine/nvf-play/src/photo_mode.rs`) is the model; its sizes are the
-kit's tokens (`tool_kit/look.rs`, each with where it comes from) [observed: photo_mode.rs].
+The kit shares one colour/font/scale language in two surfaces (`Surface::Soft` and
+`Surface::Framed`), both drawn strictly in the player's HUD colour and Roboto Condensed
+(`tool_kit/look.rs`, each token with where it comes from) [design]:
 
-| What | How |
-|---|---|
-| Sheet | four stepped blurred dark rectangles behind the content (the top menus' 0.93 where they all lie), a soft edge about 160 units wide as Photo Mode's smoothstep, no frame [design] |
-| Values and buttons | slider values with two decimals as the editor showed them before; buttons as text with no frames, brighter under the pointer [design] |
-| Brightness | 255 title, chosen tab, hovered or focused row; 170 rows at rest; 120 dim lines, inactive tabs, rail, rules; 70 what cannot be used, all in the HUD colour [observed: Photo Mode's rows] |
-| Rows | a `>` marker and a faint bar under the row the pointer is on; choices as `< value >`; sliders as a 2-unit rail, a 4-unit filled part and a 6 x 18 tick [observed: photo_mode.rs] |
-| Tabs | spread by their widths with gaps of at least 16 units, the chosen one underlined, a rule under the strip; the panel widens for long translations [observed: photo_mode.rs] |
-| Type | the HUD's bundled Roboto Condensed only: rows at the menus' 31-unit em, small print at 24, the title at 36 in the menus' bold weight [documented: vector_font.rs; design: the title's size] |
+- **`Surface::Soft`** (Photo Mode's model [observed: `engine/nvf-play/src/photo_mode.rs`]):
+  a borderless, wide-feathered dark sheet (`SHEET_RINGS = 4`, ~160-unit fade), roomy text
+  (`ENTRY_EM = 31`), underlined tabs, and bare-text buttons.
+- **`Surface::Framed`** (utilitarian tools such as the visual preset editor [design]): a
+  crisp bounded dark panel (`FRAMED_BACKDROP = 0.88`, sharp corners) with a 1-unit
+  HUD-colour hairline border, four New Vegas-style corner ticks, a subtly tinted header
+  bar, tighter compact typography (`FRAMED_ENTRY_EM = 25`, `ROW_FRAMED = 34`), framed
+  tabs, section headings with trailing rules, recessed dark channels/boxes for sliders,
+  choices and numeric readouts, and 1-unit-bordered action buttons — leaving the 3D scene
+  outside the panel rectangle un-vignetted for live exposure and colour judgment.
+
+| What | Soft (`Photo Mode`) | Framed (`Visual Preset Editor`, utilitarian tools) |
+|---|---|---|
+| Sheet | four stepped blurred dark rectangles (`TOP_MENU_SHADE`), ~160-unit fade, no frame [design] | bounded dark rectangle (`0.88`), 1-unit HUD hairline border, 4 bright corner ticks, tinted header band [design] |
+| Values and buttons | bare drag-or-type values (2–4 decimals) and frameless text buttons [design] | recessed dark value boxes (1-unit border, bright on hover/focus) and 1-unit-bordered buttons [design] |
+| Brightness | 255 title, chosen tab, hovered/focused row; 170 rest; 120 dim; 70 disabled [observed: photo_mode.rs] | same HUD tones and alphas on the crisp dark surface [design] |
+| Rows | `>` marker + faint bar; `< value >`; 2-unit rail / 4-unit fill / 6×18 tick [observed: photo_mode.rs] | 2-unit left accent bar + `>` + faint bar; bordered `<` / value / `>`; 6-unit recessed slider slot + 6×16 tick; section headings with trailing rule [design] |
+| Tabs | spread with ≥16-unit gaps, chosen underlined, rule under strip [observed: photo_mode.rs] | bordered active tab cell with HUD tint + bottom accent bar across a 1-unit rule; widens for long translations [design] |
+| Type | Roboto Condensed: 31 rows, 24 small, 36 bold title [documented: vector_font.rs] | Roboto Condensed: 25 compact rows, 21 small, 28 bold title [design] |
 
 - **The HUD colour, always** [design]: every colour is the live HUD colour at a
   brightness or under an alpha, or black (`tool_kit/theme.rs`); egui's greys and blues are

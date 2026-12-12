@@ -3,9 +3,10 @@
 //! the two dialogs. It changes nothing itself: every press and slider is an [`Intent`] for
 //! `apply_intents` [design].
 //!
-//! Photo Mode's look in the HUD colour, anchored at the view's top right as Photo Mode's
-//! panel, 60 units from the top (its Grading tab is tall) [design]. The window and the
-//! dialogs have fixed ids, so a translated title does not move them.
+//! Utilitarian New Vegas look (`Surface::Framed`) in the HUD colour, anchored at the view's
+//! top right, 36 units from the top so the Grading tab stays clear of the bottom-right AP
+//! bar at 720p [design]. The window and the dialogs have fixed ids, so a translated title
+//! does not move them.
 
 use super::{draft, rows, Intent, Modal, PresetEditor, Tab, TABS};
 use crate::tone_presets::{PresetCurve, TonePreset, TonePresets};
@@ -13,14 +14,16 @@ use crate::tool_panel::ToolPanel;
 use bevy::prelude::*;
 use bevy_egui::{egui, EguiContexts};
 use fnv_util::words::tr;
-use nvf_play::tool_kit::{modal, Density, RowInfo, Tone, ToolWindow};
+use nvf_play::tool_kit::{Density, RowInfo, Surface, Tone, ToolModal, ToolWindow};
 
 const CURVES: [PresetCurve; 4] = [PresetCurve::Default, PresetCurve::TonyMcMapface, PresetCurve::AgX, PresetCurve::BlenderFilmic];
 
-/// The window's width in units: about the egui window's 380 pixels at 720p it replaces.
-const WIDTH: f32 = 500.0;
-/// The window's distance from the view's top in units [design: the Grading tab is tall].
-const TOP: f32 = 60.0;
+/// The window's width in units: utilitarian inspector width, leaving the rest of the frame
+/// clear for judging exposure and colour [design].
+const WIDTH: f32 = 460.0;
+/// The window's distance from the view's top in units: keeps the Grading tab clear of the
+/// bottom-right AP bar at 720p [design].
+const TOP: f32 = 36.0;
 
 /// A curve as the list shows it: the mode's own (`Default`) in the player's language, the
 /// others by their proper names.
@@ -56,65 +59,72 @@ fn ui(ctx: &egui::Context, e: &mut PresetEditor, presets: &TonePresets, linear: 
     let tab = TABS.iter().position(|t| *t == e.tab).unwrap_or(0);
     // While a dialog is up the window answers nothing (not even in the dialog's first
     // frame, or to a key on a focused slider) and its presets list closes.
-    let shown = ToolWindow::new("nvf-preset-editor", tr("Visual Preset Editor")).width(WIDTH).top(TOP).density(Density::Compact).enabled(e.modal == Modal::None).show(ctx, |s| {
-        s.rows(|r| {
-            // One row: < and > step through the presets, the name opens the whole list. An
-            // active preset whose name is gone shows none chosen.
-            let options: Vec<&str> = names.iter().map(String::as_str).collect();
-            let picked = r.enabled(!dirty, Some(tr("Save or revert first.")), |r| r.choice(tr("Presets"), &options, chosen.unwrap_or(usize::MAX)));
-            if let Some(k) = picked {
-                out.push(Intent::Pick(names[k].clone()));
+    let shown = ToolWindow::new("nvf-preset-editor", tr("Visual Preset Editor"))
+        .surface(Surface::Framed)
+        .width(WIDTH)
+        .top(TOP)
+        .density(Density::Compact)
+        .enabled(e.modal == Modal::None)
+        .show(ctx, |s| {
+            s.rows(|r| {
+                // One row: < and > step through the presets, the name opens the whole list. An
+                // active preset whose name is gone shows none chosen.
+                let options: Vec<&str> = names.iter().map(String::as_str).collect();
+                let picked = r.enabled(!dirty, Some(tr("Save or revert first.")), |r| r.choice(tr("Presets"), &options, chosen.unwrap_or(usize::MAX)));
+                if let Some(k) = picked {
+                    out.push(Intent::Pick(names[k].clone()));
+                }
+            });
+            if let Some(t) = s.tabs(&tabs, tab) {
+                out.push(Intent::Tab(TABS[t]));
+            }
+            let mut edit = active.clone();
+            s.rows(|r| {
+                if e.tab == Tab::Tone {
+                    let curves = CURVES.map(curve_name);
+                    let at = CURVES.iter().position(|c| *c == edit.curve).unwrap_or(0);
+                    if let Some(k) = r.choice(tr("Curve"), &curves, at) {
+                        edit.curve = CURVES[k];
+                    }
+                    if edit.curve.held_by_display_mode(linear) {
+                        r.line(tr("Applies under Physical lighting."), Tone::Dim);
+                    }
+                }
+                for row in rows(e.tab) {
+                    if let Some(h) = row.heading {
+                        r.heading(h);
+                    }
+                    if let Some((v, (lo, hi))) = draft::field_mut(&mut edit, row.key) {
+                        r.slider(row.label, v, lo..=hi);
+                    }
+                }
+            });
+            if edit != *active {
+                out.push(Intent::Edit(Box::new(edit)));
+            }
+            s.rule();
+            s.rows(|r| match r.buttons(&[(tr("Save"), dirty && savable), (tr("Duplicate"), true), (tr("Revert"), presets.draft.is_some()), (tr("Close"), true)]) {
+                Some(0) => out.push(Intent::Save),
+                Some(1) => out.push(Intent::AskName),
+                Some(2) => out.push(Intent::Revert),
+                Some(3) => out.push(Intent::Close),
+                _ => {}
+            });
+            if presets.bypassed {
+                s.status(tr("Showing Default"), Tone::Dim);
+            }
+            if dirty {
+                s.status(tr("Unsaved changes"), Tone::Normal);
+            }
+            if let Some(line) = &e.status {
+                s.status(line, Tone::Bright);
             }
         });
-        if let Some(t) = s.tabs(&tabs, tab) {
-            out.push(Intent::Tab(TABS[t]));
-        }
-        let mut edit = active.clone();
-        s.rows(|r| {
-            if e.tab == Tab::Tone {
-                let curves = CURVES.map(curve_name);
-                let at = CURVES.iter().position(|c| *c == edit.curve).unwrap_or(0);
-                if let Some(k) = r.choice(tr("Curve"), &curves, at) {
-                    edit.curve = CURVES[k];
-                }
-                if edit.curve.held_by_display_mode(linear) {
-                    r.line(tr("Applies under Physical lighting."), Tone::Dim);
-                }
-            }
-            for row in rows(e.tab) {
-                if let Some(h) = row.heading {
-                    r.heading(h);
-                }
-                if let Some((v, (lo, hi))) = draft::field_mut(&mut edit, row.key) {
-                    r.slider(row.label, v, lo..=hi);
-                }
-            }
-        });
-        if edit != *active {
-            out.push(Intent::Edit(Box::new(edit)));
-        }
-        s.rows(|r| match r.buttons(&[(tr("Save"), dirty && savable), (tr("Duplicate"), true), (tr("Revert"), presets.draft.is_some()), (tr("Close"), true)]) {
-            Some(0) => out.push(Intent::Save),
-            Some(1) => out.push(Intent::AskName),
-            Some(2) => out.push(Intent::Revert),
-            Some(3) => out.push(Intent::Close),
-            _ => {}
-        });
-        if presets.bypassed {
-            s.status(tr("Showing Default"), Tone::Dim);
-        }
-        if dirty {
-            s.status(tr("Unsaved changes"), Tone::Normal);
-        }
-        if let Some(line) = &e.status {
-            s.status(line, Tone::Bright);
-        }
-    });
     let mut drawn = shown.rows;
     match e.modal {
         Modal::None => {}
         Modal::Name => {
-            let asked = modal(ctx, "nvf-preset-editor-name", |r| {
+            let asked = ToolModal::new("nvf-preset-editor-name").title(tr("Duplicate")).surface(Surface::Framed).show(ctx, |r| {
                 r.text_field(tr("Name"), &mut e.name);
                 if let Some(line) = &e.status {
                     r.line(line, Tone::Bright);
@@ -128,8 +138,7 @@ fn ui(ctx: &egui::Context, e: &mut PresetEditor, presets: &TonePresets, linear: 
             drawn.extend(asked.rows);
         }
         Modal::CloseAsk => {
-            let asked = modal(ctx, "nvf-preset-editor-close", |r| {
-                r.line(tr("Unsaved changes"), Tone::Normal);
+            let asked = ToolModal::new("nvf-preset-editor-close").title(tr("Unsaved changes")).surface(Surface::Framed).show(ctx, |r| {
                 match r.buttons(&[(tr("Save"), savable), (tr("Discard"), true), (tr("Back"), true)]) {
                     Some(0) => out.push(Intent::SaveAndClose),
                     Some(1) => out.push(Intent::Discard),
