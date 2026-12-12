@@ -1,4 +1,4 @@
-//! Build the authored quest self-cast timing fixture for observer #300.
+//! Build the authored quest self-cast timing fixture for `quest_self_cast_timing.steps.json`.
 
 use fnv_script::FunctionTable;
 use fnv_script::compile::{Env, FormInfo, compile};

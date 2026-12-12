@@ -4403,31 +4403,3 @@ capture setup, so every part of a check that needs an interior is still open.
      10 % health (`SetEquippedCurrentHealth <points> 5`): the card's DAM and DPS. Ours
      moves the card to the heading's figure if (a) shows the card falling below half
      condition [hypothesis: the issue's "done when"].
-
-## Added 2026-12-07 (player CastImmediateOnSelf timing from quest GameMode, #5470)
-
-300. **When a quest `GameMode` block calls `player.CastImmediateOnSelf`, does `ScriptEffectStart` run immediately or after the block returns?**
-     (P2; #5470, `docs/spec-notes/scripts.md` §7.6, `crates/fnv-game/src/functions/magic.rs`
-     `cast_immediate_on_self`.) Ours `[design]`: player self-casts made directly
-     from a quest's `GameMode` block are deferred until its `GameMode` pass ends.
-     Quest `MenuMode` player self-casts
-     under an open message box wait for gameplay to resume. In the original game with a minimal test plugin
-     containing a running quest script and a self-cast script-archetype spell: in
-     `Begin GameMode`, set a global `Marker` to 1, call `player.CastImmediateOnSelf TestSpell`,
-     then set `Marker` to 2 on the next line; in `TestSpell`'s `Begin ScriptEffectStart`,
-     copy `Marker` to `EffectSawMarker` and increment a counter; on the following
-     `GameMode` tick (or a second `Begin GameMode` block), copy `EffectSawMarker` to
-     `NextTickSaw`. Record whether `EffectSawMarker` is 1 (synchronous inside the call)
-     or 2 (deferred until after the `GameMode` block returns), and whether `MenuMode`
-     matches or differs.
-
-     Two [recorded runs](https://github.com/jojokengly/NVForever/tree/432bda03eaf0c6fd5b683e8e87eda45eff7b0b88)
-     found marker 2 by the next GameMode tick; the second block's readout stayed at its
-     sentinel. The MenuMode effect started after dismissing the message box and read
-     marker 4. See `docs/spec-notes/scripts.md` §7.6 for the capture setup and values.
-
-     The follow-up makes the second block record the start count and write marker 5.
-     The fixture generator, shared capture job and NVForever replay are in the
-     [observer instructions](../../tools/capture/jobs/v11/quest_self_cast_observer.md).
-     Both original runs recorded zero starts in the second block, one effect start
-     reading marker 5, and the same marker on the next quest tick.

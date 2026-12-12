@@ -1147,7 +1147,7 @@ archetypes are Layer 6. In the intro walk-through the concussion spell (PlayerCo
 CastImmediateOnSelf) now starts its Concussion effect; its second effect's condition
 (PerceptionCondition ≤ 0) fails, so it does not start.
 
-[observed: observer #300, Fallout: New Vegas 1.4.0.525, xNVSE 6.4.9, JIP LN 57.30;
+[observed: `quest_self_cast_timing.steps.json`, Fallout: New Vegas 1.4.0.525, xNVSE 6.4.9, JIP LN 57.30;
 two runs on 2026-12-11 from a staged vanilla test save in Doc Mitchell's house
 with only FalloutNV.esm and the authored observer fixture active] In quest
 `GameMode`, the effect did not start on the line after the cast. It read
@@ -1155,7 +1155,7 @@ marker 2 and had started by the next quest tick. The second block's readout
 stayed at its -1 sentinel. In two follow-up runs with the same staged save,
 the second block recorded zero starts and wrote marker 5. The effect started
 once and read marker 5, which the next quest tick also read. The follow-up uses
-the same capture job with [a revised quest script](../../tools/capture/jobs/v11/quest_game_mode_boundary.gek).
+the same capture job with [`quest_game_mode_boundary.gek`](../../tools/capture/jobs/v11/quest_game_mode_boundary.gek).
 In quest `MenuMode` with a message box open, the start count stayed at 0
 through 120 capture loops. After dismissal and return to gameplay the count
 was 1 and the effect read the marker 4 written after the cast.

@@ -92,7 +92,8 @@ pub fn cast_immediate_on_self(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value
     let r = ctx.subject()?;
     let s = magic_item(g, a)?;
     if r == FormId::PLAYER_REF && matches!(ctx.inst, Some(InstKey::Quest { .. })) {
-        // Observer #300, docs/spec-notes/scripts.md §7.6.
+        // tools/capture/jobs/v11/quest_self_cast_timing.steps.json
+        // and quest_game_mode_boundary.gek (docs/spec-notes/scripts.md §7.6).
         if g.quest_self_cast_block == Some((g.depth, event::GAME_MODE)) {
             g.quest_self_casts.push(s);
             return none();

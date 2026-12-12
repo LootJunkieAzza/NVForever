@@ -1,4 +1,4 @@
-"""Replay observer #300 in NVForever against its authored quest fixture."""
+"""Replay the quest self-cast timing fixture in NVForever."""
 
 import argparse
 import hashlib

@@ -1,4 +1,4 @@
-# Quest self-cast timing (observer #300)
+# Quest self-cast timing capture and replay
 
 Both engines run the same authored fixture. Build it into a private staging
 directory and place it in a disposable copy of the game's `Data` directory.
