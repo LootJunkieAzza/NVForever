@@ -3245,7 +3245,7 @@ mod tests {
         // Mixed layers (a fade from a weather with readable layers to one whose only layer is
         // RGB): the whole cover is refused, whichever side the bad one is on.
         let bad: HashSet<String> = ["sky/rgb.dds".to_string()].into_iter().collect();
-        let refused = |layers: &[((usize, usize), &str)]| cover_verdict(layers, &bad).refused;
+        let refused = |layers: &[((usize, usize), &'static str)]| cover_verdict(layers, &bad).refused;
         assert_eq!(refused(&[((0, 0), "sky/a.dds"), ((1, 3), "sky/rgb.dds"), ((1, 0), "sky/b.dds")]), Some("sky/rgb.dds"));
         assert_eq!(refused(&[((0, 0), "sky/a.dds"), ((1, 0), "sky/rgb.dds")]), Some("sky/rgb.dds"));
         assert_eq!(refused(&[((0, 3), "sky/rgb.dds"), ((1, 0), "sky/a.dds")]), Some("sky/rgb.dds"));
@@ -3270,12 +3270,9 @@ mod tests {
         // the other weather's ranks.
         let day = [placeholder, placeholder, placeholder, clouds];
         for night_set in [0, 1] {
-            let mut fade: Vec<((usize, usize), &str)> = Vec::new();
-            for set in 0..2 {
-                for layer in 0..4 {
-                    fade.push(((set, layer), if set == night_set { night[layer].1 } else { day[layer] }));
-                }
-            }
+            let fade: Vec<((usize, usize), &str)> = (0..2)
+                .flat_map(|set| night.iter().zip(day).enumerate().map(move |(layer, (n, d))| ((set, layer), if set == night_set { n.1 } else { d })))
+                .collect();
             assert_eq!(cover_verdict(&fade, &bad), CoverVerdict { left_out: vec![star], refused: None }, "a fade, the night in set {night_set}");
         }
         // Every one of its weather's layers unreadable: flat, as before, also during a fade.

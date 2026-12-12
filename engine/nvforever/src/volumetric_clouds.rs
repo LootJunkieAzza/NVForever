@@ -4350,14 +4350,21 @@ pub(crate) mod tests {
     #[test]
     fn a_left_out_backdrop_stays_on_the_main_view() {
         let star = "sky\\NVWastelandStarfieldSky.dds";
-        let mut night = fnv_world::sky::Weather { form_id: 7, ..Default::default() };
-        night.cloud_textures = [Some(star.into()), Some("sky\\alpha.dds".into()), None, Some("sky\\alpha.dds".into())];
-        let mut day = fnv_world::sky::Weather { form_id: 8, ..Default::default() };
-        day.cloud_textures = [Some("sky\\alpha.dds".into()), None, None, Some("sky\\NVCloudlight.dds".into())];
-        let mut sky = crate::sky::SkyState::default();
-        sky.weather = day;
-        sky.prev = Some(night);
-        sky.fade = 0.5;
+        let night = fnv_world::sky::Weather {
+            form_id: 7,
+            cloud_textures: [Some(star.into()), Some("sky\\alpha.dds".into()), None, Some("sky\\alpha.dds".into())],
+            ..Default::default()
+        };
+        let day = fnv_world::sky::Weather {
+            form_id: 8,
+            cloud_textures: [Some("sky\\alpha.dds".into()), None, None, Some("sky\\NVCloudlight.dds".into())],
+            ..Default::default()
+        };
+        let sky = {
+            let mut sky = crate::sky::SkyState::default();
+            (sky.weather, sky.prev, sky.fade) = (day, Some(night), 0.5);
+            sky
+        };
         let cover = CloudCoverOutput {
             settling: None,
             uv_scale: Vec2::ONE,
@@ -4391,9 +4398,7 @@ pub(crate) mod tests {
         let night = app.world().resource::<CloudCoverPublished>().0.clone();
         {
             let mut sky = app.world_mut().resource_mut::<crate::sky::SkyState>();
-            let mut n = fnv_world::sky::Weather { form_id: 7, ..Default::default() };
-            n.cloud_textures[0] = Some(star.into());
-            sky.prev = Some(n);
+            sky.prev = Some(fnv_world::sky::Weather { form_id: 7, cloud_textures: [Some(star.into()), None, None, None], ..Default::default() });
         }
         app.world_mut().resource_mut::<CloudCoverPublished>().0 = None;
         app.update();
