@@ -50,6 +50,13 @@ This repository and its releases contain no content from the game:
 - no meshes, textures or animations (`.nif`, `.dds`, `.kf`, FaceGen `.egm`/`.egt`/`.tri`);
 - no audio, voice or lip-sync files (`.ogg`, `.wav`, `.mp3`, `.lip`);
 - no saves, no executables, no screenshots or frames rendered from game data.
+- no copied game text or values: no script source, dialogue, message, book or
+  quest-objective text and no record field values. Code, tests and notes name a record by
+  its FormID or EditorID and describe what it does in our own words (#6538).
+
+The engine also adds no game content of its own. What NVForever adds that the game does
+not have (a perk, an item, a minigame) is shipped as a code mod that registers it, not
+hard-coded in the engine (#6538).
 
 `.gitignore` blocks these file types so they cannot be committed by accident.
 
@@ -106,7 +113,10 @@ NVForever follows a clean-room process, in the spirit of OpenMW.
    `schemas/script/functions.json` (names, numbers and types only, cited as `xedit_index`
    or `xedit_param_types`), which the compiler's parameter table reads. That is the
    definitions used as documentation, in data, not their code (owner decision 2026-11-18,
-   #3006).
+   #3006). Mod Organizer 2's source code (GPL-3.0, the same licence as NVForever) may also
+   be read as documentation for how MO2 lays out its instance and profile files; no code
+   from it is copied, and any claim taken from it cites the MO2 file or function
+   (maintainer decision 2026-12-10, #7251).
 2. *The data files of a lawfully purchased copy.* We read the game's own archives and
    plugins and record what is in them: counts, layouts that decode with nothing left
    over, files that can be rewritten byte for byte.

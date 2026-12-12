@@ -2024,7 +2024,8 @@ pub fn start_aids() -> CloudAids {
 
 /// volumetric_clouds.wesl `CloudCompose`: x 1 when the view shows display values clipped (no
 /// Tony inverse); y 1 to hold (the proxy drawn, adding nothing, while its pipeline is asked for
-/// and the flat layers still show); z, w unused.
+/// and the flat layers still show); z 1 when Physical lighting uses linear medium + bicubic far
+/// upsample; w unused.
 #[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType, Reflect)]
 pub struct CloudComposeUniform {
     pub flags: Vec4,
@@ -2037,7 +2038,7 @@ pub struct CloudComposeUniform {
 pub fn compose_uniform(curve: crate::lights::ToneCurve, linear: bool, hold: bool) -> CloudComposeUniform {
     let flag = |b: bool| if b { 1.0 } else { 0.0 };
     let code = if linear { crate::lights::ToneCurve::Clipped.code() } else { curve.code() };
-    CloudComposeUniform { flags: Vec4::new(code, flag(hold), 0.0, 0.0) }
+    CloudComposeUniform { flags: Vec4::new(code, flag(hold), flag(linear), 0.0) }
 }
 
 /// The volume's material (volumetric_clouds.wesl): the composition's uniform and the medium's
@@ -2741,12 +2742,15 @@ pub(super) fn show_volume(
     let bound = request.trace.is_some() && medium.image.is_some() && !far_changed;
     let drawing = bound && medium.ready;
     let compose = compose_uniform(crate::lights::tone_curve(), nvf_assets::authored::physical_pbr(), !drawing);
-    let compose_changed = materials.get(&material.0).is_some_and(|m| m.params.flags.x != compose.flags.x || m.params.flags.y != compose.flags.y);
+    let compose_changed = materials.get(&material.0).is_some_and(|m| {
+        m.params.flags.x != compose.flags.x || m.params.flags.y != compose.flags.y || m.params.flags.z != compose.flags.z
+    });
     if far_changed || compose_changed {
         if let Some(mut m) = materials.get_mut(&material.0) {
             m.far = medium.image.clone();
             m.params.flags.x = compose.flags.x;
             m.params.flags.y = compose.flags.y;
+            m.params.flags.z = compose.flags.z;
         }
     }
     let want_vis = if bound { Visibility::Inherited } else { Visibility::Hidden };
@@ -2861,7 +2865,7 @@ fn physical_sun_hue(input: VolumeInputs, physical: bool) -> VolumeInputs {
 fn inputs(sky: &SkyState, c: &CloudCoverOutput, blended: &BlendedCover, temporal: bool, sky_preset: [f32; 2]) -> VolumeInputs {
     let [sky_mult, sky_sat] = sky_preset;
     let graded = |rgb: [f32; 3]| crate::sky::apply_sky_color_preset(rgb, sky_mult, sky_sat);
-    let (light_dir, light_strength) = direct_light(sky.sun_dir(), sky.sun_elevation(), sky.climate.has_moon());
+    let (light_dir, light_strength) = direct_light(sky.sun_light_dir(), sky.sun_light_elevation(), sky.climate.has_moon());
     // Under Physical lighting the clouds are lit as the dome they lie on is drawn: the
     // surfaces' sun colour and the physical sky's, in linear light (sky.rs
     // `physical_cloud_light`; graphics-enhanced.md §3.25), and composed without the
@@ -2872,7 +2876,11 @@ fn inputs(sky: &SkyState, c: &CloudCoverOutput, blended: &BlendedCover, temporal
         above_ground: crate::cloud_shadows::plane_above_ground(),
         uv_scale: c.uv_scale,
         drift: c.drift,
-        amount: blended.amount,
+        amount: sky
+            .codemod_override
+            .as_deref()
+            .and_then(|o| o.cloud_coverage)
+            .unwrap_or(blended.amount),
         bias: sky_bias(sky.weather.classification, sky.prev.as_ref().filter(|_| sky.fade < 1.0).map(|w| w.classification), sky.fade),
         light_dir,
         light_strength,
