@@ -260,6 +260,11 @@ watcher 91 in all five pairs (FAIL).
   (owner: whoever set them off) and CreateDetectionEvent [documented]. The catalogue adds
   that CreateDetectionEvent takes an owner, a level and an optional type (bullet 0, beam
   1, explosion 2, generic 3) [documented: catalogue notes].
+- A silenced shot is heard as Silent where it passes and where it lands, though its
+  projectile and impact records name Normal or Loud levels [observed: #7418, 2026-12-11:
+  a silenced .22 pistol's shot passing about 40 units beside a facing-away Fiend and
+  landing about 60 units from it raised his detection value by 27, a 9mm pistol's at the
+  same angle by 147; iSoundLevelNormal 50 ÷ iSoundLevelSilent 10 = 5].
 - Actors within fSneakMaxDistance test the event like a target. They ignore it if they
   would not act aggressively toward its owner, or if they are already in Combat; one that
   detects it (above −20) becomes Alert, and an Alert one adds the owner to its target list

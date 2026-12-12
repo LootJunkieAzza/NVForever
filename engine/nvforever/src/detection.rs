@@ -106,12 +106,16 @@
 //! Detection topic lines are logged here (`alert:` lines); how alerted actors look is
 //! `alert.rs`.
 //!
-//! **The events' sound levels** (docs/design/detection.md §8) [hypothesis; the original's
-//! are not documented]: an impact sounds at its IPCT's sound level, else the firing
-//! weapon's; a projectile in flight raises an event where it is each measurement at its
-//! PROJ's sound level (Beam for a beam, else Bullet), owned by the shooter; an explosion
-//! raises an Explosion event at its EXPL's level, owned by whoever set it off (none
-//! without a cause).
+//! **The events' sound levels** (docs/design/detection.md §8): a shot's impact sounds at
+//! its IPCT's sound level, else its shot's (the weapon as fired, its mods on), and a
+//! projectile in flight raises an event where it is each measurement at its PROJ's sound
+//! level (Beam for a beam, else Bullet), owned by the shooter [hypothesis]; a silenced
+//! shot's flight and impact are Silent whatever the PROJ and IPCT say [observed: #7418, a
+//! silenced .22 shot passing and landing beside a Fiend raised its detection about a
+//! fifth as much as a 9mm pistol's at the same angle]; an impact that is not a shot's (a
+//! blow, an explosion's ground, a severed limb) sounds at its IPCT's level alone, never at
+//! an earlier shot's (#7364) [design]; an explosion raises an Explosion event at its
+//! EXPL's level, owned by whoever set it off (none without a cause).
 
 use crate::limbs::ActorRig;
 use crate::locomotion::Dying;
@@ -122,7 +126,7 @@ use bevy::prelude::*;
 use bevy::tasks::{ComputeTaskPool, ParallelSlice};
 use fnv_combat::data::WeaponStats;
 use fnv_game::awareness::{Change, DetectionEvent, EventType, State};
-use fnv_game::detection::{Band, Settings, Situation};
+use fnv_game::detection::{Band, Settings, Situation, SoundLevel};
 use fnv_game::sight::in_view;
 use fnv_phys::{layers, Filter, Owner, Queries};
 use fnv_game::functions::senses::Motion;
@@ -236,11 +240,9 @@ pub struct DetectionState {
     headings: HashMap<u32, (f32, f32)>,
     /// The loudest shot each shooter fired since the last measurement.
     shots: HashMap<u32, f64>,
-    /// The sound level of each shooter's last shot: its impacts make that sound.
-    shot_levels: HashMap<u32, f64>,
-    /// Impacts of shots (where, whose, the IPCT's sound), and actors hit (who, by whom),
-    /// since the last measurement.
-    impacts: Vec<([f32; 3], u32, Option<f64>)>,
+    /// Impacts (where, whose, how loud: [`impact_loudness`]), and actors hit (who, by
+    /// whom), since the last measurement.
+    impacts: Vec<([f32; 3], u32, f64)>,
     hits: Vec<(u32, u32)>,
     /// Explosions since the last measurement: where, whose, how loud.
     explosions: Vec<([f32; 3], u32, f64)>,
@@ -807,14 +809,33 @@ type Inputs<'w> = (
 /// as it was fired, the mods on the message on (`WeaponStats::modded`: a Silence mod
 /// makes it Silent), not of whatever is equipped when the shot is measured; no weapon
 /// data, or no level, is silent. The shooter's loudest shot since the last measurement
-/// is its action sound (`shots`); its last shot's level is what its impacts sound like
-/// (`shot_levels`).
+/// is its action sound (`shots`). Its flight and impacts carry the shot's own level
+/// (`ShotVisual::shot`, `ImpactFx::shot`), not a shooter's last (#7364).
 fn hear_shot(state: &mut DetectionState, weapon: Option<&WeaponStats>, s: &ShotFired) {
-    let fired = weapon.map(|w| if s.mods == 0 { w.sound_level.clone() } else { w.modded(s.mods).sound_level });
-    let loud = fired.flatten().map_or(0.0, |l| state.settings.unwrap_or_default().firing_sound(&l));
+    let loud = nvf_play::combat::shot_level(weapon, s.mods).map_or(0.0, |l| state.settings.unwrap_or_default().level_sound(l));
     let heard = state.shots.entry(s.shooter.0).or_default();
     *heard = heard.max(loud);
-    state.shot_levels.insert(s.shooter.0, loud);
+}
+
+/// How loud an impact is (docs/design/detection.md §8): a shot's (`shot`, the weapon's
+/// level as fired) at its IPCT's sound level (`own`), else at the shot's [hypothesis], and
+/// Silent for a silenced shot whatever its IPCT says [observed: #7418]; what is not a
+/// shot's (a blow, an explosion's ground, a severed limb) at its IPCT's level alone, no
+/// level silent, never an earlier shot's (#7364) [design].
+fn impact_loudness(settings: &Settings, own: Option<SoundLevel>, shot: Option<SoundLevel>) -> f64 {
+    let level = match shot {
+        Some(SoundLevel::Silent) => Some(SoundLevel::Silent),
+        _ => own.or(shot),
+    };
+    level.map_or(0.0, |l| settings.level_sound(l))
+}
+
+/// How loud a projectile in flight is (docs/design/detection.md §8): its PROJ's sound
+/// level (`proj`) [hypothesis], Silent for a silenced shot's [observed: #7418], no level
+/// silent.
+fn flight_loudness(settings: &Settings, proj: Option<SoundLevel>, shot: Option<SoundLevel>) -> f64 {
+    let level = if shot == Some(SoundLevel::Silent) { proj.map(|_| SoundLevel::Silent) } else { proj };
+    level.map_or(0.0, |l| settings.level_sound(l))
 }
 
 /// Whether the player moves, for its footstep sound and IsMoving: faster than
@@ -862,13 +883,13 @@ fn measure(
         let loud = level.map_or(0.0, |l| state.settings.unwrap_or_default().firing_sound(l));
         let heard = state.shots.entry(s.shooter.0).or_default();
         *heard = heard.max(loud);
-        state.shot_levels.insert(s.shooter.0, loud);
     }
     let settings_now = state.settings.unwrap_or_default();
     let level = |l: Option<&str>| l.map(|l| settings_now.firing_sound(l));
+    let parse = |l: Option<&str>| l.and_then(SoundLevel::parse);
     for i in impacts.read().filter(|i| i.shooter.0 != 0) {
-        let own = level(sfx.as_deref().and_then(|s| s.forms.impacts.get(&i.impact)).and_then(|x| x.sound_level.as_deref()));
-        state.impacts.push((i.point, i.shooter.0, own));
+        let own = parse(sfx.as_deref().and_then(|s| s.forms.impacts.get(&i.impact)).and_then(|x| x.sound_level.as_deref()));
+        state.impacts.push((i.point, i.shooter.0, impact_loudness(&settings_now, own, i.shot)));
     }
     for b in booms.read() {
         let (Some(by), Some(c)) = (b.cause, combat.as_deref()) else { continue };
@@ -877,7 +898,7 @@ fn measure(
     }
     if let (Some(v), Some(c)) = (visuals.as_deref(), combat.as_deref()) {
         for f in v.flying.iter().filter(|f| f.owner.0 != 0) {
-            let loud = level(c.forms.projectiles.get(&f.projectile).and_then(|p| p.sound_level.as_deref())).unwrap_or(0.0);
+            let loud = flight_loudness(&settings_now, parse(c.forms.projectiles.get(&f.projectile).and_then(|p| p.sound_level.as_deref())), f.shot);
             state.flying.insert(f.id, (f.pos, f.owner.0, loud, f.beam.is_some()));
         }
     }
@@ -1115,7 +1136,6 @@ fn measure(
     let flying: Vec<_> = std::mem::take(&mut state.flying).into_values().collect();
     let mut raised = [0usize; 3];
     let hits = std::mem::take(&mut state.hits);
-    let shot_levels = state.shot_levels.clone();
     let (mut events, mut hurt) = (0, 0);
     let mut heard: Vec<(String, DetectionEvent, f64, f32)> = Vec::new();
     let player_shot = shots.get(&FormId::PLAYER_REF.0).copied().unwrap_or(0.0);
@@ -1310,8 +1330,7 @@ fn measure(
 
         // Detection events: impacts, projectiles in flight, explosions (the module
         // notes), CreateDetectionEvent.
-        for (at, by, own) in impacts {
-            let level = own.or_else(|| shot_levels.get(&by).copied()).unwrap_or(0.0);
+        for (at, by, level) in impacts {
             g.queue_detection_event(DetectionEvent { owner: FormId(by), at, level, kind: EventType::Bullet });
             raised[0] += 1;
         }
@@ -1768,9 +1787,9 @@ mod tests {
 
     /// #2117: a shot is heard at the loudness of the weapon as fired, its mod flags on
     /// the message: a Normal weapon with a Silence mod in slot 3 is Normal without the
-    /// mod and Silent with it, in the action sound and in the level its impacts get; a
-    /// mod that is not a silencer changes nothing, a naturally silent weapon stays
-    /// silent, and the loudest shot since the last measurement is kept.
+    /// mod and Silent with it; a mod that is not a silencer changes nothing, a naturally
+    /// silent weapon stays silent, and the loudest shot since the last measurement is
+    /// kept.
     #[test]
     fn a_shot_is_heard_at_the_modded_weapons_level() {
         use fnv_combat::data::WeaponMod;
@@ -1784,22 +1803,69 @@ mod tests {
         let heard = |w: &WeaponStats, mods: u8| {
             let mut state = DetectionState::default();
             hear_shot(&mut state, Some(w), &shot(7, mods));
-            (state.shots[&7], state.shot_levels[&7])
+            state.shots[&7]
         };
-        assert_eq!(heard(&pistol, 0), (normal, normal), "no mods: the base level");
-        assert_eq!(heard(&pistol, 4), (silent, silent), "the Silence slot's flag");
-        assert_eq!(heard(&pistol, 5), (silent, silent), "the Silence slot among others");
-        assert_eq!(heard(&pistol, 1), (normal, normal), "an unrelated mod");
-        assert_eq!(heard(&quiet, 0), (silent, silent), "a naturally silent weapon");
-        assert_eq!(heard(&quiet, 1), (silent, silent), "a naturally silent weapon, modded");
+        assert_eq!(heard(&pistol, 0), normal, "no mods: the base level");
+        assert_eq!(heard(&pistol, 4), silent, "the Silence slot's flag");
+        assert_eq!(heard(&pistol, 5), silent, "the Silence slot among others");
+        assert_eq!(heard(&pistol, 1), normal, "an unrelated mod");
+        assert_eq!(heard(&quiet, 0), silent, "a naturally silent weapon");
+        assert_eq!(heard(&quiet, 1), silent, "a naturally silent weapon, modded");
+        // The level its flight and impacts carry is the same (`combat::shot_level`).
+        assert_eq!(nvf_play::combat::shot_level(Some(&pistol), 4), Some(SoundLevel::Silent));
+        assert_eq!(nvf_play::combat::shot_level(Some(&pistol), 1), Some(SoundLevel::Normal));
+        assert_eq!(nvf_play::combat::shot_level(None, 4), None);
         // A weapon without data is not heard.
         let mut state = DetectionState::default();
         hear_shot(&mut state, None, &shot(8, 4));
-        assert_eq!((state.shots[&8], state.shot_levels[&8]), (0.0, 0.0));
-        // Loud then silenced: the action sound keeps the loudest, the impacts the last.
+        assert_eq!(state.shots[&8], 0.0);
+        // Loud then silenced: the action sound keeps the loudest.
         let mut state = DetectionState::default();
         hear_shot(&mut state, Some(&pistol), &shot(9, 0));
         hear_shot(&mut state, Some(&pistol), &shot(9, 4));
-        assert_eq!((state.shots[&9], state.shot_levels[&9]), (normal, silent));
+        assert_eq!(state.shots[&9], normal);
+    }
+
+    /// #7418: a silenced shot's flight and impact are Silent though its PROJ is Normal and
+    /// its IPCT Normal or Loud; a plain shot's are as before (the PROJ's level, the IPCT's
+    /// else the shot's).
+    #[test]
+    fn a_silenced_shots_flight_and_impact_are_silent() {
+        use SoundLevel::{Loud, Normal, Silent};
+        let d = Settings::default();
+        let (loud, normal, silent) = (d.level_sound(Loud), d.level_sound(Normal), d.level_sound(Silent));
+        // Silenced.
+        assert_eq!(flight_loudness(&d, Some(Normal), Some(Silent)), silent);
+        assert_eq!(flight_loudness(&d, Some(Loud), Some(Silent)), silent);
+        assert_eq!(impact_loudness(&d, Some(Normal), Some(Silent)), silent);
+        assert_eq!(impact_loudness(&d, Some(Loud), Some(Silent)), silent);
+        assert_eq!(impact_loudness(&d, None, Some(Silent)), silent);
+        // A PROJ without a level is not heard in flight, silenced or not.
+        assert_eq!(flight_loudness(&d, None, Some(Silent)), 0.0);
+        assert_eq!(flight_loudness(&d, None, Some(Normal)), 0.0);
+        // Plain shots: unchanged.
+        assert_eq!(flight_loudness(&d, Some(Normal), Some(Normal)), normal);
+        assert_eq!(flight_loudness(&d, Some(Normal), Some(Loud)), normal);
+        assert_eq!(flight_loudness(&d, Some(Normal), None), normal);
+        assert_eq!(impact_loudness(&d, Some(Loud), Some(Normal)), loud);
+        assert_eq!(impact_loudness(&d, Some(Normal), Some(Loud)), normal);
+        assert_eq!(impact_loudness(&d, None, Some(Loud)), loud);
+        assert_eq!(impact_loudness(&d, None, Some(Normal)), normal);
+    }
+
+    /// #7364: a blow's (or an explosion's ground) impact after the same actor's loud shot
+    /// is heard at its own IPCT's level, silent without one: nothing of the earlier shot
+    /// is kept for it.
+    #[test]
+    fn a_blow_after_a_gunshot_keeps_no_stale_level() {
+        let d = Settings::default();
+        let loud_gun = WeaponStats { sound_level: Some("Loud".into()), ..Default::default() };
+        let mut state = DetectionState::default();
+        hear_shot(&mut state, Some(&loud_gun), &ShotFired { projectile: FormId(1), weapon: FormId(2), mods: 0, shooter: FormId(7), at: None, dir: None });
+        assert_eq!(state.shots[&7], d.level_sound(SoundLevel::Loud));
+        // The blow's ImpactFx carries no shot level.
+        assert_eq!(impact_loudness(&d, None, None), 0.0);
+        assert_eq!(impact_loudness(&d, Some(SoundLevel::Normal), None), d.level_sound(SoundLevel::Normal));
+        assert_eq!(impact_loudness(&d, Some(SoundLevel::Silent), None), d.level_sound(SoundLevel::Silent));
     }
 }
