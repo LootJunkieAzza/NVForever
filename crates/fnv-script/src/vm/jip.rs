@@ -109,10 +109,14 @@ pub const JIP_NAMES: [&str; 1] = ["JIP NVSE Plugin"];
 /// 9.42–9.45 changelog features and Casino Rewards Fix 1.1 consumers were verified
 /// (#3179), promoted to 960 once the 9.50–9.60 changelog features, live
 /// `StewVal`/`StewieGetValue` settings, live `GetPipBoyMode`, and menu search-bar tile
-/// publication were verified (#3183), and promoted to 970 once the 9.65–9.70 changelog
+/// publication were verified (#3183), promoted to 970 once the 9.65–9.70 changelog
 /// features, `bPreventSwitchWhenEmptyingCategory`, and Barter Categories Icons' menu-open,
-/// menu-click, and key/button event paths were verified (#3184, ext-version.md §5.1);
-/// ttw_nvse stays at 1, as TTW only asks whether it is there. Higher versions (#3193)
+/// menu-click, and key/button event paths were verified (#3184), and promoted to 975 once
+/// the 9.71–9.75 features (`bRadiationCausesRadioStatic`, `bShowModNameInPerkDescriptions`
+/// live `StewVal`/`StewieGetValue` bindings, `bRememberWeaponAmmos`, `bRunningCostsAP`,
+/// `bBarterCheckActorBuySellFlags`, and modular `Tweaks\INIs`/`Tweaks\GameSettings` with
+/// explicit `NVForever.ini` override precedence) were verified (#3193, ext-version.md §5.1);
+/// ttw_nvse stays at 1, as TTW only asks whether it is there. Higher versions (980–1005)
 /// remain unpromoted until a gated feature requires and verifies them.
 ///
 /// The same holds for every other plugin whose functions the engine builds: a mod that
@@ -138,10 +142,10 @@ pub const JIP_NAMES: [&str; 1] = ["JIP NVSE Plugin"];
 ///
 /// UIO has no script functions: the engine reads its `uio\public` lists itself
 /// (`fnv_ui`), which is all the plugin does for a mod that asks whether it is there.
-/// Not reported, though the catalogue has functions of theirs: yUI (its two ySI trait
-/// functions are built, its menus are not, and a mod that finds it goes on to read its
-/// tiles), and the plugins whose registered name no page gives (ITR, One111, ppNVSE,
-/// vheyes-nvse and the smaller ones): ext-version.md §6.
+/// `"yUI"` stays out of [`PLUGINS`] so unmodded vanilla sessions leave it absent, while
+/// `Host::dynamic_plugin_version` reports `"yUI"` at `140.0` only when yUI/ySI Data files
+/// are installed. Still not reported: the plugins whose registered name no page gives
+/// (ITR, One111, ppNVSE, vheyes-nvse and the smaller ones): ext-version.md §6.
 pub const PLUGINS: [(&str, f64); 21] = [
     ("JIP NVSE Plugin", JIP_VERSION),
     ("JIP LN NVSE", JIP_VERSION),
@@ -159,7 +163,7 @@ pub const PLUGINS: [(&str, f64); 21] = [
     ("kNVSE", 37.0),
     ("JohnnyGuitarNVSE", 528.0),
     ("MCM Extensions", 1.0),
-    ("lStewieAl's Tweaks", 970.0),
+    ("lStewieAl's Tweaks", 975.0),
     ("ttw_nvse", 1.0),
     ("CUI", 120.0),
     ("hNVSE", 120.0),
